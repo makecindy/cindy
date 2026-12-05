@@ -445,6 +445,7 @@ export default {
             'src/main/bot-import/__tests__/skillArchive.integration.test.ts',
             'src/main/local-model-runtime/__tests__/ollamaInstall.integration.test.ts',
             'src/main/maker-host/__tests__/codexResponsesLifecycle.integration.test.ts',
+            'src/main/maker-host/__tests__/enterpriseModelRelay.integration.test.ts',
             'src/main/maker-host/__tests__/codexSmartNamespace.integration.test.ts',
             'src/main/maker-host/__tests__/codexHostedModelRefusal.integration.test.ts',
             'src/main/maker-host/__tests__/hostPiPackagesParity.integration.test.ts',

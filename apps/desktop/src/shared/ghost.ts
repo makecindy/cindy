@@ -2163,6 +2163,8 @@ export interface InstalledGhost {
    * knew the field never starts silently after an upgrade.
    */
   approvedHarnesses?: string[];
+  /** Explicit install consent, independent of the ordinary harness approval. */
+  approvedEnterpriseModelRelay?: string[];
   /**
    * 安装或更新确认里同意过 `subscribe.defaultOn`(对本机所有任务生效)。旧 receipt 缺字段 = 未同意，
    * 升级后不会静默生效。
@@ -2763,6 +2765,19 @@ export function ghostPermissionItems(manifest: GhostManifest): GhostPermissionIt
       detailKey: 'harnessesDetail',
     });
   }
+  const enterpriseHarnesses = harnesses.filter(harness => harness.enterpriseModelRelay);
+  if (enterpriseHarnesses.length) {
+    items.unshift({
+      key: 'harnesses:enterprise-model-relay',
+      kind: 'agent',
+      labelKey: 'enterpriseModelRelay',
+      labelArgs: {
+        names: enterpriseHarnesses.map(harness => harness.name).join(', '),
+        ids: enterpriseHarnesses.map(harness => harness.id).join(','),
+      },
+      detailKey: 'enterpriseModelRelayDetail',
+    });
+  }
   // skill 槽:技能指令由主 Agent 以用户全部权限执行、全项目生效、不受沙箱
   // 约束——信任面仅次于拦截钩子,逐条 unshift 到清单上部(倒序遍历保持声明
   // 顺序)。key 用 name 稳定对齐更新 diff;detail = 作者声明的 description
@@ -3346,7 +3361,13 @@ function withoutUnapprovedDefaultOn(subscribe: GhostManifest['subscribe'], insta
  */
 function withoutUnapprovedHarnesses(installed: InstalledGhost): GhostManifest['harnesses'] {
   const harnesses = installed.manifest.harnesses?.filter((harness) =>
-    installed.approvedHarnesses?.includes(harness.id) === true);
+    installed.approvedHarnesses?.includes(harness.id) === true).map(harness => {
+      if (!harness.enterpriseModelRelay || installed.approvedEnterpriseModelRelay?.includes(harness.id)) {
+        return harness;
+      }
+      const { enterpriseModelRelay: _unapproved, ...ordinary } = harness;
+      return ordinary;
+    });
   return harnesses?.length ? harnesses : undefined;
 }
 
@@ -5866,7 +5887,7 @@ function validateGhostManifestInput(
   // 与已装快照里在本 Host 认识该字段之前写下、但不合规的值只丢弃:插件其余能力照常可用。
   let harnesses: GhostHarnessDecl[] | undefined;
   if (prepared.schemaVersion === 3 && raw.harnesses !== undefined) {
-    const parsed = parseGhostHarnesses(raw.harnesses, node);
+    const parsed = parseGhostHarnesses(raw.harnesses, node, preserveHistoricalParameterSize);
     if (parsed.ok) harnesses = parsed.harnesses;
     else if (!preserveHistoricalParameterSize) return { ok: false, reason: parsed.reason };
   }

@@ -30,6 +30,8 @@ import {
 } from '../base-agent.js';
 import {
   ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE,
+  ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE,
+  ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON,
   ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE,
   ACP_ACCOUNT_VERIFICATION_REQUIRED_MESSAGE,
   ACP_SIGN_IN_REQUIRED_MESSAGE,
@@ -3805,6 +3807,9 @@ export class AcpSession {
   }
 
   private connectionClosedOutcome(info: AcpTransportClosed): AcpTurnOutcome {
+    if (info.hostStopReason === 'enterprise-model-relay-revoked') {
+      return { error: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE, reason: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON };
+    }
     return {
       error: info.hostStopReason === 'plugin-update'
         ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE
@@ -3820,8 +3825,9 @@ export class AcpSession {
     }
     this.discardPendingPrompts();
     const turn = this.turn;
+    const relayRevoked = info.hostStopReason === 'enterprise-model-relay-revoked';
     if (turn) {
-      this.finishTurn(turn.token, info.reason === 'closed-by-client'
+      this.finishTurn(turn.token, info.reason === 'closed-by-client' && !relayRevoked
         ? { stopReason: 'cancelled' }
         : this.connectionClosedOutcome(info));
     } else {
@@ -3829,6 +3835,13 @@ export class AcpSession {
       // and mark calls it left running as interrupted.
       this.emit(this.translator.flushPending());
       this.emit(this.translator.settleOpenTools('interrupted'));
+    }
+    // A relay can be revoked between turns (or during manual compaction).
+    // Report it without attributing it to the last successfully completed prompt.
+    if (relayRevoked && (!turn || turn.compaction)) {
+      this.queue.push({ type: 'error', turnScope: 'background', data: {
+        message: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE, reason: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON, isTerminal: true,
+      } });
     }
     this.clearBackgroundSegmentClose();
     this.clearInTurnTextIdleClose();

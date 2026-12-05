@@ -1,7 +1,10 @@
 import type { ByokCache } from './byokCache.js';
 import { BYOK_PROVIDERS_PATHS, BYOK_CREDENTIALS_PATH, isByokImageMode, type ByokProvider, type Provider } from '@cindy/model-providers';
 import {
+  normalizeByokInferenceBase,
   setByokCredentialReader,
+  setByokRelayAuthorityReader,
+  setReadyByokOrganizationReader,
   setByokEndpointReader,
   setByokManagedProviderReader,
 } from './byokCredentials.js';
@@ -104,7 +107,29 @@ export function createByokRuntime(
   onCindyAutoModelsChanged?: () => void,
 ) {
   let installed: readonly ByokConnection[] = [];
+  const relayAuthorities = new Map<string, object>();
+  setByokRelayAuthorityReader(providerId => relayAuthorities.get(providerId) ?? null);
+  const replaceInstalled = (next: readonly ByokConnection[]) => {
+    const previousById = new Map(installed.map(connection => [connection.provider.id, connection.credential]));
+    const live = new Set<string>();
+    for (const { provider, credential } of next) {
+      const id = provider.id;
+      live.add(id);
+      const previous = previousById.get(id);
+      if (!previous || previous.apiKey !== credential.apiKey
+        || normalizeByokInferenceBase(previous.endpoint) !== normalizeByokInferenceBase(credential.endpoint)) {
+        relayAuthorities.set(id, {});
+      }
+    }
+    for (const id of relayAuthorities.keys()) {
+      if (!live.has(id)) relayAuthorities.delete(id);
+    }
+    installed = next;
+  };
   let installedDirectory: readonly ByokProvider[] = [];
+  let installedOrganization: string | null = null;
+  setReadyByokOrganizationReader(providerId =>
+    installed.some(entry => entry.provider.id === providerId) ? installedOrganization : null);
   setByokCredentialReader((providerId, agent) => {
     const connection = installed.find((entry) => entry.provider.id === providerId);
     if (!connection) return null;
@@ -179,7 +204,8 @@ export function createByokRuntime(
       log.debug('byok.sync.request_succeeded', 'path=' + logLabel, 'elapsedMs=' + (Date.now() - startedAt));
       return response;
     },
-    replace: (_owner, connections, directory = connections.map((entry) => entry.provider)) => {
+    replace: (owner, connections, directory = connections.map((entry) => entry.provider)) => {
+      installedOrganization = owner?.organizationId ?? null;
       if (
         isDeepStrictEqual(installed, connections) &&
         isDeepStrictEqual(installedDirectory, directory)
@@ -207,7 +233,7 @@ export function createByokRuntime(
       const previous = installed;
 
       try {
-        installed = structuredClone(connections);
+        replaceInstalled(structuredClone(connections));
         installedDirectory = structuredClone(directory);
         setByokPricing(nextPricing);
         setManagedProviders(nextProviders);
@@ -222,7 +248,7 @@ export function createByokRuntime(
         if (directory.length === 0 && connections.length === 0) {
           // Logout and a successfully empty directory must never resurrect secrets
           // merely because a catalog listener failed while notifying a renderer.
-          installed = [];
+          replaceInstalled([]);
           installedDirectory = [];
           setByokPricing({});
           for (const gate of gates) gate.commit();
@@ -230,9 +256,9 @@ export function createByokRuntime(
         } else {
           // Retain only wholly unchanged connections. A revoked or rotated key
           // must not be resurrected as part of rolling back a display failure.
-          installed = previous.filter((entry) =>
+          replaceInstalled(previous.filter((entry) =>
             connections.some((next) => isDeepStrictEqual(entry, next)),
-          );
+          ));
           installedDirectory = structuredClone(directory);
           setByokPricing(nextPricing);
           for (const gate of gates) gate.commit();

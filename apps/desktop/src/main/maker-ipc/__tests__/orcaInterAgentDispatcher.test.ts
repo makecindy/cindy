@@ -226,6 +226,22 @@ describe('sender-chosen steering into an active turn', () => {
     targetSessionId: 'target-session', rawContent: 'Completed work', source: 'worker' as const,
     senderLabel: 'Worker', workerId: 'worker-1', meta: { source: 'orca', context: 'report-test' },
   };
+  // Unit: unlike BUSY, an unavailable grant returned by the Worker send port
+  // must not enqueue the same submission for another startup attempt.
+  it('does not silently queue an enterprise engine startup revocation', async () => {
+    const h = createHarness({
+      useHostSendTransaction: true,
+      sendToSessionInternal: vi.fn(async () => ({
+        ok: false, errorCode: 'AGENT_NOT_READY', message: 'Enterprise model authorization has expired.',
+      } as const)),
+    });
+    expect(await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(report)).toMatchObject({
+      ok: false, dispatchOutcome: { kind: 'host-send', accepted: false, code: 'SEND_FAILED' },
+    });
+    expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
+    expect(h.deps.sendToSessionInternal).toHaveBeenCalledOnce();
+  });
+
   const steerReport = { ...report, delivery: 'steer' as const };
   // Unit, #14225. Exercise idle Orca dispatch, the real queue and send-time routing.
   // The former direct path sent to A, bypassing the pending selection altogether.

@@ -41,6 +41,7 @@ export interface GhostHarnessDecl {
    */
   hostModelRouting?: GhostHarnessHostModelRouting;
   standaloneProvider?: boolean;
+  enterpriseModelRelay?: { protocol: 'anthropic-messages' };
   /** Future per-engine fields are preserved as data and never interpreted. */
   [key: string]: unknown;
 }
@@ -72,6 +73,7 @@ export type GhostHarnessesParse =
 export function parseGhostHarnesses(
   raw: unknown,
   node: { entry: string; entries?: readonly string[] } | undefined,
+  preserveHistorical = false,
 ): GhostHarnessesParse {
   if (!Array.isArray(raw) || raw.length === 0 || raw.length > GHOST_HARNESSES_MAX) {
     return { ok: false, reason: `harnesses must be an array of 1–${GHOST_HARNESSES_MAX} engines` };
@@ -114,11 +116,19 @@ export function parseGhostHarnesses(
     if (item.standaloneProvider !== undefined && typeof item.standaloneProvider !== 'boolean') {
       return { ok: false, reason: `Harness ${id} standaloneProvider must be a boolean` };
     }
+    const relay = item.enterpriseModelRelay;
+    const enterpriseModelRelay = item.protocol === 'acp' && isRecord(relay)
+      && relay.protocol === 'anthropic-messages' && Object.keys(relay).length === 1
+      ? { protocol: 'anthropic-messages' as const } : undefined;
+    if (relay !== undefined && !enterpriseModelRelay && !preserveHistorical) {
+      return { ok: false, reason: `Harness ${id} must declare enterpriseModelRelay.protocol as anthropic-messages on an ACP engine` };
+    }
     const extensions = Object.fromEntries(Object.entries(item).filter(([key]) =>
-      !['id', 'name', 'description', 'protocol', 'entry', 'locales', 'hostModelRouting', 'standaloneProvider'].includes(key)
+      !['id', 'name', 'description', 'protocol', 'entry', 'locales', 'hostModelRouting', 'standaloneProvider', 'enterpriseModelRelay'].includes(key)
       && !RESERVED_KEYS.has(key)));
     harnesses.push({
       ...extensions,
+      ...(enterpriseModelRelay ? { enterpriseModelRelay } : {}),
       id,
       name: item.name,
       ...(item.description !== undefined ? { description: item.description as string } : {}),
@@ -191,6 +201,16 @@ export const GHOST_HARNESS_HOST_TOOLS_ONLY_ARG = '--cindy-host-tools-only';
  * publish at least one account method receive it.
  */
 export const GHOST_HARNESS_ACCOUNT_DIR_ARG = '--cindy-account-dir';
+export const GHOST_ENTERPRISE_MODEL_RELAY_URL_ARG = '--cindy-enterprise-model-relay-url';
+export const GHOST_ENTERPRISE_MODEL_RELAY_TOKEN_ENV = 'CINDY_ENTERPRISE_MODEL_RELAY_TOKEN';
+export const GHOST_ENTERPRISE_MODEL_RELAY_METADATA_ENV = 'CINDY_ENTERPRISE_MODEL_RELAY_METADATA';
+
+export interface GhostEnterpriseModelRelayMetadata {
+  modelId: string;
+  protocol: 'anthropic-messages';
+  contextWindow?: number;
+  maxOutputTokens?: number;
+}
 
 /**
  * Wire protocols a host-routed plugin harness can speak against Cindy's single-session loopback

@@ -170,6 +170,7 @@ export interface PluginEngineView {
    * Present when this plugin harness can consume Cindy's host model providers and account pools
    * through a single-session loopback proxy instead of managing its own sign-in.
    */
+  enterpriseModelRelay?: true;
   hostModelRouting?: {
     protocols: Array<'openai-responses' | 'openai-chat' | 'anthropic-messages'>;
     providers?: string[];
@@ -262,6 +263,7 @@ export function parseOfferedPluginEngines(raw: unknown): PluginEngineView[] {
     if (!hostModelRouting) delete offered.hostModelRouting;
     if (view.hostModelRoutingDeclared !== true) delete offered.hostModelRoutingDeclared;
     if (view.standaloneProvider !== true) delete offered.standaloneProvider;
+    delete offered.enterpriseModelRelay;
     // The owner's picker and settings choices stay on the owner's computer: an engine that is
     // offered here is listed for this computer's tasks whether or not its owner hid it there.
     delete offered.hidden;
@@ -352,6 +354,23 @@ export function isPluginEngineSelectable(
   return engine.availability.state !== 'unavailable' && engine.suspended !== true;
 }
 
+function hasOrdinaryHostModelRouting(engine: Pick<PluginEngineView, 'hostModelRouting'>): boolean {
+  return Boolean(engine.hostModelRouting?.protocols.length);
+}
+
+/**
+ * Whether the engine declares the routing capability for this provider ID.
+ * The catalog and Main still validate provider provenance, the model and access.
+ */
+export function supportsPluginEngineHostProvider(
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'enterpriseModelRelay'>,
+  hostProviderId: string,
+): boolean {
+  return hostProviderId.startsWith('byok-')
+    ? engine.enterpriseModelRelay === true
+    : hasOrdinaryHostModelRouting(engine);
+}
+
 /**
  * True when a plugin harness only pairs with Cindy's own model providers (no standalone model
  * catalog or provider-managed accounts). Pure harnesses stay out of Settings → Model Providers and
@@ -359,14 +378,21 @@ export function isPluginEngineSelectable(
  * (Google Gemini accounts) and DeepSeek Harness.
  */
 export function isPureHostRoutedPluginEngine(
-  engine: Pick<PluginEngineView, 'hostModelRouting' | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider'> & {
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider' | 'enterpriseModelRelay'> & {
     models: readonly unknown[];
     disabledModels?: readonly unknown[];
   },
 ): boolean {
   if (engine.accounts || engine.standaloneProvider) return false;
   if (engine.models.length > 0 || (engine.disabledModels?.length ?? 0) > 0) return false;
-  return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared);
+  return Boolean(engine.hostModelRouting?.protocols.length || engine.hostModelRoutingDeclared || engine.enterpriseModelRelay);
+}
+
+/** Only enterprise relay is available: there is no engine-owned fallback model to offer. */
+export function isEnterpriseRelayOnlyPluginEngine(
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'models' | 'enterpriseModelRelay' | 'hostModelRoutingDeclared' | 'accounts' | 'standaloneProvider' | 'disabledModels'>,
+): boolean {
+  return engine.enterpriseModelRelay === true && !hasOrdinaryHostModelRouting(engine) && isPureHostRoutedPluginEngine(engine);
 }
 
 /**
@@ -398,7 +424,7 @@ function outboundApiProtocols(api: string | null | undefined): readonly string[]
 
 export type HostRoutedPluginEngineCandidate = Pick<
   PluginEngineView,
-  'key' | 'availability' | 'suspended' | 'hidden' | 'accountProviderOf' | 'hostModelRouting'
+  'key' | 'availability' | 'suspended' | 'hidden' | 'accountProviderOf' | 'hostModelRouting' | 'enterpriseModelRelay'
 > & { deviceId?: string | null };
 
 /**
@@ -416,7 +442,8 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
 ): T[] {
   // Host-routed harnesses are local-only (not offered for remote/borrowed computer model rows).
   if (deviceId != null) return [];
-  if (!isSupportedHostModelProxyProvider(entry.providerId, provider)) return [];
+  const enterprise = entry.providerId.startsWith('byok-');
+  if (enterprise ? provider?.source !== 'organization' : !isSupportedHostModelProxyProvider(entry.providerId, provider)) return [];
   const entryProtocols = new Set<string>();
   // Only match against protocols the provider endpoint actually serves (`outboundApi`), never the
   // model vendor's `nativeApi` (which may differ when a custom provider serves a model via compat).
@@ -430,11 +457,14 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
     ? provider.auth?.native === 'xai'
     : entry.providerId === 'xai' || entry.providerId.startsWith('xai-') || entry.providerId.startsWith('xai~');
   return engines.filter((engine) => {
-    if (!engine.hostModelRouting?.protocols.length) return false;
     if (engine.deviceId) return false;
     if (engine.accountProviderOf || engine.key.includes('~')) return false;
     if (!isPluginEngineSelectable(engine) || engine.hidden === true) return false;
-    const allowedProviders = engine.hostModelRouting.providers;
+    if (!supportsPluginEngineHostProvider(engine, entry.providerId)) return false;
+    if (enterprise) return entry.capabilities['claude-code']?.outboundApi === 'anthropic-messages';
+    const routing = engine.hostModelRouting;
+    if (!routing) return false;
+    const allowedProviders = routing.providers;
     if (allowedProviders?.length) {
       // Match the exact allowlist rule enforced by `createPluginHarnessModelProxyOpener`:
       // exact provider id, or xAI subscription account when the allowlist includes `'xai'`.
@@ -442,19 +472,20 @@ export function matchingHostRoutedPluginHarnesses<T extends HostRoutedPluginEngi
         entry.providerId === slug || (slug === 'xai' && isXaiSubscription));
       if (!providerMatches) return false;
     }
-    return engine.hostModelRouting.protocols.some((protocol) => entryProtocols.has(protocol));
+    return routing.protocols.some((protocol) => entryProtocols.has(protocol));
   });
 }
 
 function pickHostRoutedPluginHarnessCapability<
   TCap extends { outboundApi?: string | null; wireModelId?: string | null },
 >(
-  engine: Pick<PluginEngineView, 'hostModelRouting'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'enterpriseModelRelay'>,
   entry: {
     capabilities: Partial<Record<string, TCap>>;
   },
   preferredAgent?: string | null,
 ): TCap | undefined {
+  if (engine.enterpriseModelRelay && !engine.hostModelRouting?.protocols.length) return entry.capabilities['claude-code'];
   const supported = engine.hostModelRouting?.protocols;
   if (!supported?.length) return undefined;
   const supportedSet = new Set<string>(supported);
@@ -480,7 +511,7 @@ function pickHostRoutedPluginHarnessCapability<
  * already compatible, then following `codex → pi → claude-code` runtime order).
  */
 export function resolveHostRoutedPluginHarnessModelId(
-  engine: Pick<PluginEngineView, 'hostModelRouting'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'enterpriseModelRelay'>,
   entry: {
     modelId: string;
     capabilities: Partial<Record<string, { outboundApi?: string | null; wireModelId?: string | null }>>;
@@ -504,7 +535,7 @@ export function resolveHostRoutedPluginHarnessModelId(
  * capability on the same row that resolves to a distinct wire model id, e.g. `xai/grok-4.7` vs `grok-4.7`).
  */
 export function resolveHostRoutedPluginHarnessModelIds(
-  engine: Pick<PluginEngineView, 'hostModelRouting'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'enterpriseModelRelay'>,
   entry: {
     modelId: string;
     recommended?: string | null;
@@ -548,7 +579,7 @@ export function resolveHostRoutedPluginHarnessModelIds(
  * plugin harness row, matching the same protocol-compatible capability order as model resolution.
  */
 export function resolveHostRoutedPluginHarnessEfforts(
-  engine: Pick<PluginEngineView, 'hostModelRouting'>,
+  engine: Pick<PluginEngineView, 'hostModelRouting' | 'enterpriseModelRelay'>,
   entry: {
     capabilities: Partial<
       Record<

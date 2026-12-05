@@ -81,9 +81,11 @@ export interface BuildAcpAgentCoreOpts {
   openHostModelProxy?(
     key: string,
     route: { providerId: string; model?: string },
+    sessionId?: string,
   ): Promise<PluginHarnessModelProxyHandle>;
   /** Resolves the localized display name of a plugin engine (used by process monitor). */
   resolveHarnessDisplayName?(key: string): string | null;
+  supportsEnterpriseModelRelay?: true;
   /** Optional override for registering locally spawned ACP harness PIDs with the process monitor. */
   registerAcpProcess?(info: { pid: number; sessionId: string | null; label: string | null }): (() => void) | void;
   /** Optional in-task account verification recovery hook (Desktop only). */
@@ -178,8 +180,13 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
           if (!opts.openHostModelProxy) {
             throw new AgentStartupStoppedError(new Error('Host model routing for plugin harnesses is not available in this host'));
           }
+          if (options.hostModelRoute.providerId.startsWith('byok-') && !opts.supportsEnterpriseModelRelay) {
+            throw new AgentStartupStoppedError(new Error('Enterprise model relay is not supported on this host'));
+          }
           try {
-            modelProxy = await opts.openHostModelProxy(key, options.hostModelRoute);
+            modelProxy = options.hostModelRoute.providerId.startsWith('byok-')
+              ? await opts.openHostModelProxy(key, options.hostModelRoute, options.sessionId)
+              : await opts.openHostModelProxy(key, options.hostModelRoute);
           } catch (error) {
             throw error instanceof AgentStartupStoppedError ? error : new AgentStartupStoppedError(error);
           }
@@ -198,6 +205,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
                 token: modelProxy.token,
                 protocol: modelProxy.protocol,
                 modelId: modelProxy.modelId,
+                ...(modelProxy.enterprise ? { enterprise: modelProxy.enterprise } : {}),
               },
             } : {}),
           };
@@ -229,6 +237,8 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
           return proxyClosePromise;
         };
         const detachRevoked = activeProxy.onRevoked?.(() => {
+          // Stamp the Host cause before EOF, so a late wrapper response cannot mask it.
+          if (activeProxy.enterprise) proc.hostStopReason = 'enterprise-model-relay-revoked';
           void transport.close().catch(() => {});
         });
         transport.onClose(() => {
@@ -360,6 +370,7 @@ export interface InstallPluginEnginesCoreOpts {
   getMcpToolApprovalEvidence?: AgentDeps['getMcpToolApprovalEvidence'];
   preparePiExtraSpawnConfig: NonNullable<AgentDeps['preparePiExtraSpawnConfig']>;
   openHostModelProxy?: BuildAcpAgentCoreOpts['openHostModelProxy'];
+  supportsEnterpriseModelRelay?: true;
   verificationForTask?: AcpAgentDeps['verificationForTask'];
   wrapAgent?: (agent: AcpAgent) => AcpAgent;
   onActivity?: (key: string, accountDir?: string) => void;
@@ -391,6 +402,7 @@ export function installPluginEnginesCore(opts: InstallPluginEnginesCoreOpts): ()
         : getDesktopMcpToolApprovalEvidence,
       preparePiExtraSpawnConfig: opts.preparePiExtraSpawnConfig,
       ...(opts.openHostModelProxy ? { openHostModelProxy: opts.openHostModelProxy } : {}),
+      ...(opts.supportsEnterpriseModelRelay ? { supportsEnterpriseModelRelay: true } : {}),
       ...(opts.verificationForTask ? { verificationForTask: opts.verificationForTask } : {}),
       spawnHarness: (key, options) => (options ? registry.spawn(key, options) : registry.spawn(key)),
       resolveHarnessDisplayName: (key) => registry.list().find((item) => item.key === key)?.name ?? null,

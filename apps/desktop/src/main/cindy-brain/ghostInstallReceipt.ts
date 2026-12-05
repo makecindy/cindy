@@ -240,6 +240,7 @@ export interface GhostInstallReceipt {
    * 读到时按未知字段忽略,不判损坏。
    */
   approvedHarnesses?: string[];
+  approvedEnterpriseModelRelay?: string[];
   /** 同意过 `subscribe.defaultOn`;旧 receipt 缺字段 = 未同意。 */
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: string[];
@@ -1487,6 +1488,14 @@ export function approvedHarnessesField(raw: unknown, manifest: GhostManifest): {
   return approved.length > 0 ? { approvedHarnesses: approved } : {};
 }
 
+export function approvedEnterpriseModelRelayField(raw: unknown, manifest: GhostManifest): { approvedEnterpriseModelRelay?: string[] } {
+  if (!Array.isArray(raw)) return {};
+  const approved = declaredGhostHarnesses(manifest)
+    .filter(harness => harness.enterpriseModelRelay && raw.includes(harness.id))
+    .map(harness => harness.id);
+  return approved.length ? { approvedEnterpriseModelRelay: approved } : {};
+}
+
 /** 清单仍声明 `subscribe.defaultOn` 且确认里同意过才保留;清单不再声明时同意随之作废。 */
 export function runtimeDefaultOnField(raw: unknown, manifest: GhostManifest): { approvedRuntimeDefaultOn?: true } {
   return manifest.subscribe?.defaultOn === true && raw === true ? { approvedRuntimeDefaultOn: true } : {};
@@ -1502,6 +1511,7 @@ export function approvedFileOpenerExtensionsField(raw: unknown, manifest: GhostM
 
 export function createGhostInstallReceipt(input: {
   approvedHarnesses?: readonly string[];
+  approvedEnterpriseModelRelay?: readonly string[];
   approvedRuntimeDefaultOn?: boolean;
   approvedFileOpenerExtensions?: readonly string[];
   approvedCindyModelActions?: readonly string[];
@@ -1559,6 +1569,7 @@ export function createGhostInstallReceipt(input: {
     ...(input.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
     ...approvedCindyModelActionsField(input.approvedCindyModelActions, input.manifest),
     ...approvedHarnessesField(input.approvedHarnesses, input.manifest),
+    ...approvedEnterpriseModelRelayField(input.approvedEnterpriseModelRelay, input.manifest),
     ...runtimeDefaultOnField(input.approvedRuntimeDefaultOn, input.manifest),
     ...approvedFileOpenerExtensionsField(input.approvedFileOpenerExtensions, input.manifest),
     ...(input.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),
@@ -1784,6 +1795,7 @@ function validateReceipt(
       ...(value.companionsCapabilityApproved === true ? { companionsCapabilityApproved: true as const } : {}),
       ...approvedCindyModelActionsField(value.approvedCindyModelActions, manifestResult.manifest),
       ...approvedHarnessesField(value.approvedHarnesses, manifestResult.manifest),
+      ...approvedEnterpriseModelRelayField(value.approvedEnterpriseModelRelay, manifestResult.manifest),
       ...runtimeDefaultOnField(value.approvedRuntimeDefaultOn, manifestResult.manifest),
       ...approvedFileOpenerExtensionsField(value.approvedFileOpenerExtensions, manifestResult.manifest),
       ...(value.checksCapabilityApproved === true ? { checksCapabilityApproved: true as const } : {}),

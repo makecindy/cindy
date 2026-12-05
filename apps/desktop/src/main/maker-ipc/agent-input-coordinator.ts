@@ -58,7 +58,7 @@ import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
  * 它只提交 intent payload；排序、投递模式、回滚和持久化由本模块决定。
  */
 
-import { parseAgentErrorCode, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
 import { isPiImageInputUnsupportedError } from '../../shared/inputError.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
@@ -77,6 +77,7 @@ import { REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
 import type { touchUserSendInDb } from '../localDb/ipc/sessions.js';
 import type { AgentInputQueueSnapshotItem, AgentInputQueueSnapshotState } from '../localDb/agentInputQueueSnapshots.js';
 import type { UnsentInput, UnsentInputMutation } from '@cindy/device-link';
+import { HOST_STARTUP_ERROR_REASON } from '../maker-host/send-outcome.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
 import {
   codexReconnectRecoveryNote,
@@ -8329,6 +8330,41 @@ export class AgentInputCoordinator {
       else this.deps.onDiscardedQueuedMessage?.(sessionId, item);
       this.emit(sessionId);
       this.scheduleDrain(sessionId, 'runtime-plugin-skipped');
+      this.deps.onQueueEmptied?.(sessionId);
+      return;
+    }
+    if (result.kind === 'host-send' && result[HOST_STARTUP_ERROR_REASON] === ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON) {
+      // Retain the input outside the runnable queue. Only an explicit retry
+      // may resubmit it through normal startup and authorization checks.
+      latest.activeTurn = null;
+      this.clearCredentialSwitchWait(latest);
+      if (latest.remoteStartupLease?.clientId === item.clientId) {
+        this.cancelRemoteStartupLease(latest, { clearProjection: true });
+      }
+      if (item.autoResume) {
+        this.discardAutoResumeBeforeDispatch(sessionId, item);
+      } else if (!active.persisted) {
+        latest.pendingQueue = latest.pendingQueue.filter(q => q.clientId !== item.clientId);
+        this.removePendingCompactWaitClientId(latest, item.clientId);
+        if (canKeepUnsentInput(item)) {
+          this.keepUnsentInput(sessionId, latest, { generation: crypto.randomUUID(), item });
+        } else {
+          this.deps.onDiscardedQueuedMessage?.(sessionId, item);
+          this.discardReplayFollowers(sessionId, item);
+        }
+      }
+      this.notifyRejectedUserTurn(sessionId, item);
+      if (active.persisted) {
+        this.notifyUndispatchedUserTurn(sessionId, item, 'failed', result.message);
+        this.persistTerminalSendError(sessionId, result.message);
+        this.notifyPersistedSendRejected(sessionId, result.message, item);
+      }
+      latest.error = result.message;
+      latest.stickyError = null;
+      clearErrorProjectionSignals(latest);
+      setErrorProjectionSignals(latest, { reason: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON });
+      latest.recovery = null;
+      this.emit(sessionId);
       this.deps.onQueueEmptied?.(sessionId);
       return;
     }
