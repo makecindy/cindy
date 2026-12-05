@@ -13,6 +13,9 @@ const harnessKey = 'fixture-plugin:droid';
 const state = vi.hoisted(() => ({
   providers: [] as Provider[],
   generations: new Map<string, number>(),
+  enterpriseApproval: true,
+  organization: 'org-fixture' as string | null,
+  beforeWatch: undefined as (() => void) | undefined,
   fetch: vi.fn(),
   send: vi.fn(),
   opened: vi.fn<(...args: [Relay]) => Promise<Awaited<ReturnType<typeof openEnterpriseModelRelay>>>>(),
@@ -27,14 +30,14 @@ vi.mock('../../authManager.js', () => ({ onAuthStateChange: () => () => {} }));
 vi.mock('../../cindy-brain/index.js', () => ({
   findGhostForInstanceId: () => ({
     enabled: true, dir: '/fixtures/enterprise-plugin', approval: { state: 'approved', revision: '1' },
-    approvedEnterpriseModelRelay: ['droid'],
+    approvedEnterpriseModelRelay: state.enterpriseApproval ? ['droid'] : [],
   }),
-  readEnterpriseModelRelayOrganization: () => 'org-fixture',
+  readEnterpriseModelRelayOrganization: () => state.organization,
 }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   getPluginHarnessRegistry: () => ({
     list: () => [{ key: harnessKey, ghostId: 'fixture-plugin', harnessId: 'droid', name: 'Factory Droid', enterpriseModelRelay: true }],
-    onChange: () => () => {},
+    onChange: () => { state.beforeWatch?.(); return () => {}; },
   }),
 }));
 vi.mock('../../device-link/broadcast-tap.js', () => ({ captureDataOwnerBroadcastScope: vi.fn() }));
@@ -53,7 +56,10 @@ vi.mock('../provider-route.js', () => ({
   }),
   getProviderRouteCredentialRevision: (id: string) => state.generations.get(id) ?? 0,
 }));
-vi.mock('../enterpriseModelRelay.js', () => ({ openEnterpriseModelRelay: state.opened }));
+vi.mock('../enterpriseModelRelay.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../enterpriseModelRelay.js')>(),
+  openEnterpriseModelRelay: state.opened,
+}));
 vi.mock('../model-disable-store.js', () => ({
   readModelDisableOverrides: () => ({}),
   getHostModelAccessStore: () => ({ onChanged: () => () => {} }),
@@ -66,6 +72,11 @@ vi.mock('../../logger.js', () => ({ createLogger: () => ({ debug: vi.fn(), warn:
 import { installCompanyUsageCapture, installExecutionReporting } from '../../usage/companyTokenFacts.js';
 import { directCompanyTokenRoute } from '../../usage/companyTokenRoute.js';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
+import { AgentStartupStoppedError } from '@cindy/maker-core';
+import { pluginEngineHostProviderIdFromProviderId, pluginEngineHostRoutedProviderId, pluginEngineKeyFromProviderId } from '../../../shared/pluginEngines.js';
+import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
+import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator.js';
+import { createMakerSendTransaction, type MakerSendTransactionSession } from '../../maker-ipc/makerSendTransaction.js';
 import { MAKER_INVOKE } from '../../maker-ipc/channels.js';
 import { createByokRuntime } from '../../model-access/byokRuntime.js';
 import { openDesktopEnterpriseModelRelay } from '../enterpriseModelRelay.desktop.js';
@@ -78,9 +89,10 @@ const initial = {
   id: providerId, name: 'Enterprise fixture', connectionRevision: 1,
   models: [selectedModel],
 };
-async function setup() {
+async function setupAuthority() {
   const runtime = createByokRuntime();
-  runtime.setOwner({ scope: 'fixture-owner', organizationId: 'org-fixture' });
+  const owner = { scope: 'fixture-owner', organizationId: 'org-fixture' };
+  runtime.setOwner(owner);
   let revision = 0;
   async function sync(provider: typeof initial & { imageBinding?: ByokProvider['imageBinding'] } = initial, apiKey = 'invalid-fixture-key') {
     state.fetch.mockResolvedValueOnce({ schemaVersion: 1, organizationId: 'org-fixture', revision: String(++revision), providers: [provider] })
@@ -91,6 +103,14 @@ async function setup() {
     expect(runtime.getStatus().state).toBe('ready');
   }
   await sync();
+  return {
+    sync,
+    revoke: () => runtime.setOwner(null),
+    restore: async () => { runtime.setOwner(owner); await sync(); },
+  };
+}
+async function setup() {
+  const { sync } = await setupAuthority();
   await openDesktopEnterpriseModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task');
   const relay = state.opened.mock.lastCall![0];
   expect(relay.current()).toBe(true);
@@ -102,6 +122,9 @@ describe('Desktop enterprise relay authority and accounting', () => {
     vi.clearAllMocks();
     state.generations.clear();
     state.providers = [];
+    state.enterpriseApproval = true;
+    state.organization = 'org-fixture';
+    state.beforeWatch = undefined;
   });
 
   it.each([
@@ -120,6 +143,143 @@ describe('Desktop enterprise relay authority and accounting', () => {
     expect(relay.current()).toBe(true);
     await sync(next, 'invalid-rotated-fixture-key');
     expect(relay.current()).toBe(false);
+  });
+
+  // L, integration: use a real routed ACP input, Desktop grant reader, BYOK
+  // runtime, relay startup and the queue/send transaction. Revoke one live
+  // credential generation after the listener opens; ordinary coordinator
+  // fixtures inject the resulting error and cannot see the next preflight.
+  it('retains a revoked input across retries through Desktop relay preflight', async () => {
+    const authority = await setupAuthority();
+    const actual = await vi.importActual<typeof import('../enterpriseModelRelay.js')>('../enterpriseModelRelay.js');
+    state.opened.mockImplementationOnce(actual.openEnterpriseModelRelay)
+      .mockImplementationOnce(actual.openEnterpriseModelRelay);
+    state.beforeWatch = () => {
+      state.beforeWatch = undefined;
+      authority.revoke();
+    };
+    const sid = 'fixture-task';
+    const workingDir = '/fixtures/task';
+    const provider = pluginEngineHostRoutedProviderId(harnessKey, providerId);
+    const send = vi.fn<MakerSendTransactionSession['send']>(async (_message, opts) => {
+      await opts?.beforeProviderStart?.();
+      await opts?.onAccepted?.();
+      opts?.onDispatching?.();
+      return { accepted: true };
+    });
+    const session: MakerSendTransactionSession = {
+      id: sid, instanceId: 'fixture-runtime', agentKind: 'acp', model: modelId, workDir: workingDir,
+      remoteHostId: null, isTurnRunning: () => false, send,
+    };
+    let relay: Awaited<ReturnType<typeof openDesktopEnterpriseModelRelay>> | undefined;
+    const transaction = createMakerSendTransaction({
+      getResolvedMainLocale: () => null, getMainClassicalStyle: () => 'prose',
+      readMcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: () => {} }),
+      getSession: () => undefined, closeSession: async () => {}, closeSessionIfCurrent: async () => {},
+      preflightBotRuntimeResources: async () => {}, getSessionMeta: async () => ({}),
+      ensureRemoteReadyForSessionStart: async () => {}, checkWorkDirExists: async () => true,
+      statDirectory: async () => ({ isDirectory: () => true }), readSessionWorkingDirFromDb: async () => workingDir,
+      isOrcaMcpHydrated: () => true, buildCreateOptsWithStderr: opts => opts,
+      synthesizeOrcaVendorOptionsFromDb: async () => false, readSessionExtraDirsFromDb: async () => [],
+      withRehydrateCloseSuppressed: async (_id, fn) => fn(),
+      async bootstrapSession(opts) {
+        const key = pluginEngineKeyFromProviderId(opts.providerId);
+        const hostProvider = pluginEngineHostProviderIdFromProviderId(opts.providerId);
+        if (!key || !hostProvider) throw new Error('Expected a host-routed plugin task');
+        try {
+          relay = await openDesktopEnterpriseModelRelay(key, { providerId: hostProvider, model: opts.model }, opts.id);
+        } catch (error) {
+          // Same startup receipt as the production ACP connect transport.
+          throw error instanceof AgentStartupStoppedError ? error : new AgentStartupStoppedError(error);
+        }
+        return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      },
+      markOrcaRoleIfNeeded: async () => {}, broadcastSessionCreated: () => {},
+      prepareSendUserMessage: async (_id, message) => message as { type: 'user'; content: string },
+      createDbMessage: async () => {}, isSessionRunningError: () => false,
+      log: { info: vi.fn(), warn: vi.fn() },
+    });
+    const attempts: ReturnType<AgentInputCoordinatorDeps['sendToAgent']>[] = [];
+    const coordinator = new AgentInputCoordinator({
+      sendToAgent: (...args) => {
+        const dispatched = transaction.sendToAgentAccepted(...args).then(result => result.outcome);
+        attempts.push(dispatched);
+        return dispatched;
+      },
+      steerToAgent: async () => {}, abortSession: async () => {}, isTurnRunning: () => false,
+      hasPendingInteraction: () => false, getAgentKind: () => 'acp', getSdkSessionId: async () => undefined,
+      createUserMessage: async () => { throw new Error('Unexpected steer write'); },
+      touchUserSend: async () => {}, emitProjection: () => {},
+    });
+    const item = {
+      clientId: 'original', text: 'original task', persistedContent: 'original task',
+      model: modelId, workingDir, providerId: provider,
+      chatMessage: { clientId: 'original', role: 'user' as const, content: 'original task', isStreaming: false },
+      createOpts: { agentKind: 'acp' as const, workingDir, model: modelId, providerId: provider },
+    };
+    const retained = () => {
+      const projection = coordinator.getProjection(sid);
+      expect(projection).toMatchObject({
+        errorReason: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON, pendingQueue: [], recovery: null,
+        unsentInputs: [{ item: { clientId: item.clientId, text: item.text } }],
+      });
+      return projection.unsentInputs![0]!.generation;
+    };
+    const retry = (generation: string) =>
+      coordinator.mutateUnsentInput(sid, { clientId: item.clientId, generation, action: 'retry' });
+
+    const flush = async () => { for (let i = 0; i < 16; i += 1) await Promise.resolve(); };
+
+    try {
+      await coordinator.ensureQueueRestored(sid);
+      coordinator.enqueue(sid, item);
+      await flush();
+      expect(attempts).toHaveLength(1);
+      await attempts[0];
+      await flush();
+      const first = retained();
+      await retry(first);
+      await flush();
+      expect(attempts).toHaveLength(2);
+      await attempts[1];
+      await flush();
+      const second = retained();
+      expect(second).not.toBe(first);
+      expect(send).not.toHaveBeenCalled();
+      expect(state.opened).toHaveBeenCalledOnce(); // persistent revocation never opens a listener
+
+      await authority.restore();
+      await retry(second);
+      await flush();
+      expect(attempts).toHaveLength(3);
+      await attempts[2];
+      await flush();
+      expect(send).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ content: item.text }), expect.anything());
+      expect(coordinator.getProjection(sid).unsentInputs ?? []).toEqual([]);
+      expect(state.send).not.toHaveBeenCalled(); // no provider request in this test
+    } finally {
+      await relay?.close();
+      state.opened.mockReset();
+    }
+  });
+
+  // Unit: a previously approved receipt alone never permits a restart after
+  // the current organization source stops authorizing the engine.
+  it('reports startup revocation for an approved receipt whose organization is no longer current', async () => {
+    await setupAuthority();
+    state.organization = null;
+    await expect(openDesktopEnterpriseModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task'))
+      .rejects.toMatchObject({ cause: { info: { hostStopReason: 'enterprise-model-relay-revoked' } } });
+    expect(state.opened).not.toHaveBeenCalled();
+  });
+
+  it('keeps a first-time unapproved enterprise relay as an ordinary admission refusal', async () => {
+    await setupAuthority();
+    state.enterpriseApproval = false;
+    const refused = openDesktopEnterpriseModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task');
+    await expect(refused).rejects.toThrow('The selected enterprise model connection is not available.');
+    await expect(refused).rejects.not.toBeInstanceOf(AgentStartupStoppedError);
+    expect(state.opened).not.toHaveBeenCalled();
   });
 
   // Review G: the existing host authorization remains authoritative when the action

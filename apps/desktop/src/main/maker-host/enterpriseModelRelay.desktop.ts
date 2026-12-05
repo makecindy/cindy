@@ -11,7 +11,7 @@ import { recordModelTurnUsage, rebroadcastTodaySpend } from '../usageBroadcaster
 import { companyExecutionReporting, companyModelTokens, startCompanyUsage } from '../usage/companyTokenFacts.js';
 import { turnUsageAdmission } from '../usage/turnUsageAdmission.js';
 import { getActiveCatalog, onActiveCatalogChanged } from './active-catalog.js';
-import { openEnterpriseModelRelay } from './enterpriseModelRelay.js';
+import { enterpriseModelRelayRevokedStartupError, openEnterpriseModelRelay } from './enterpriseModelRelay.js';
 import { checkModelRoute, describeModelRouteRejection } from './model-route-guard.js';
 import { getHostModelAccessStore, readModelDisableOverrides } from './model-disable-store.js';
 import { outboundFetch } from './outbound-fetch.desktop.js';
@@ -23,16 +23,21 @@ const MESSAGES = 'anthropic-messages';
 export async function openDesktopEnterpriseModelRelay(
   harnessKey: string, route: { providerId: string; model?: string }, sessionId?: string,
 ) {
-  if (!sessionId || isAppSessionBoundaryPending()) {
-    throw new Error('Enterprise models for plugin engines require a ready local desktop task.');
-  }
+  const localTaskRequired = 'Enterprise models for plugin engines require a ready local desktop task.';
+  if (!sessionId) throw new Error(localTaskRequired);
+
   const registry = getPluginHarnessRegistry();
   const harness = registry.list().find(item => item.key === harnessKey);
   const ghost = harness && findGhostForInstanceId(harness.ghostId);
+  // Only this engine's prior enterprise approval can distinguish revocation
+  // from a first-time refusal. It is evidence for classification, not access.
+  const hadApproval = harness && ghost?.approvedEnterpriseModelRelay?.includes(harness.harnessId) === true;
+  const denied = (message: string) => hadApproval ? enterpriseModelRelayRevokedStartupError() : new Error(message);
+  if (isAppSessionBoundaryPending()) throw denied(localTaskRequired);
   const organization = harness?.enterpriseModelRelay && ghost && readEnterpriseModelRelayOrganization(harness.ghostId);
   const revision = ghost?.approval?.state === 'approved' ? ghost.approval.revision : undefined;
   if (!harness || !ghost || !organization || !revision) {
-    throw new Error('This plugin engine has not been approved to use enterprise models.');
+    throw denied('This plugin engine has not been approved to use enterprise models.');
   }
 
   const { providerId } = route;
@@ -55,7 +60,7 @@ export async function openDesktopEnterpriseModelRelay(
       ...provider, connected: true, suspended: isProviderDisabled(overrides, providerId),
       models: { [CLAUDE]: [{ ...model, disabled: model.disabled || isModelDisabled(overrides, providerId, modelId) }] },
     }], CLAUDE, modelId, providerId);
-    if (verdict.kind === 'reject') throw new Error(describeModelRouteRejection(verdict.reason, modelId, providerId));
+    if (verdict.kind === 'reject') throw denied(describeModelRouteRejection(verdict.reason, modelId, providerId));
     return verdict.kind === 'pass' ? model : undefined;
   };
   const current = () => {
@@ -71,7 +76,7 @@ export async function openDesktopEnterpriseModelRelay(
       && !!readAllowedModel();
   };
   const model = readAllowedModel();
-  if (!model || !current()) throw new Error('The selected enterprise model connection is not available.');
+  if (!model || !current()) throw denied('The selected enterprise model connection is not available.');
   const upstreamBase = readByokInferenceBase(providerId);
   if (!upstreamBase || new URL(upstreamBase).protocol !== 'https:') {
     throw new Error('The enterprise model connection does not have a secure endpoint.');

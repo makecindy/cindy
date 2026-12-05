@@ -164,6 +164,12 @@ interface EnterpriseModelRelayPorts {
   watchAuthority(recheck: () => void): () => void;
 }
 
+export function enterpriseModelRelayRevokedStartupError(): AgentStartupStoppedError {
+  return new AgentStartupStoppedError(new AcpConnectionClosedError({
+    reason: 'closed-by-client', hostStopReason: 'enterprise-model-relay-revoked',
+  }));
+}
+
 export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts): Promise<PluginHarnessModelProxyHandle> {
   const token = randomBytes(32).toString('base64url');
   const expected = Buffer.from(`Bearer ${token}`);
@@ -410,9 +416,7 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
   timer.unref();
   if (!current()) {
     await close();
-    throw new AgentStartupStoppedError(new AcpConnectionClosedError({
-      reason: 'closed-by-client', hostStopReason: 'enterprise-model-relay-revoked',
-    }));
+    throw enterpriseModelRelayRevokedStartupError();
   }
   return {
     url: proxy.url, token,
