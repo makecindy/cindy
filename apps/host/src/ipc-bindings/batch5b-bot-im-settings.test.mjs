@@ -599,6 +599,7 @@ test('legacy IM migration never replaces a scoped file created during publicatio
   const concurrent = { schemaVersion: 3, channels: { slack: { permissionMode: 'ask' } } };
   const link = fs.linkSync;
   const rename = fs.renameSync;
+  const stagingPaths = [];
   let publishedConcurrently = false;
   function createConcurrentSettings(destination) {
     if (!publishedConcurrently && destination === file) {
@@ -607,6 +608,10 @@ test('legacy IM migration never replaces a scoped file created during publicatio
     }
   }
   const linkMock = t.mock.method(fs, 'linkSync', (source, destination) => {
+    if (destination === file) {
+      stagingPaths.push(source);
+      if (stagingPaths.length === 1) throw Object.assign(new Error('test publication error'), { code: 'EIO' });
+    }
     createConcurrentSettings(destination);
     return link(source, destination);
   });
@@ -615,12 +620,22 @@ test('legacy IM migration never replaces a scoped file created during publicatio
     return rename(source, destination);
   });
   try {
+    await assert.rejects(h.invoke('maker:im-default-settings:set', { permissionMode: 'plan' }, 'telegram'), { code: 'INTERNAL' });
+    assert.equal(fs.existsSync(legacy), true);
+    assert.equal(fs.existsSync(file), false);
     assert.equal((await h.invoke('maker:im-default-settings:set', { permissionMode: 'plan' }, 'telegram')).permissionMode, 'plan');
   } finally {
     renameMock.mock.restore();
     linkMock.mock.restore();
   }
   assert.equal(publishedConcurrently, true);
+  assert.equal(new Set(stagingPaths).size, 2);
+  for (const staged of stagingPaths) {
+    assert.equal(path.dirname(staged), path.dirname(file));
+    assert.ok(staged.startsWith(file + '.'));
+    assert.match(staged.slice(file.length + 1), /^[0-9a-f-]{36}\.tmp$/);
+    assert.equal(fs.existsSync(staged), false);
+  }
   assert.deepEqual(readJson(file).channels, { ...concurrent.channels, telegram: { permissionMode: 'plan' } });
   assert.equal(fs.existsSync(legacy), false);
 });

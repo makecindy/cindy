@@ -534,7 +534,7 @@ export function createHostOwnerImDefaultSettingsStore(paths: {
     if (!imSettingsPathExists(scoped)) {
       const settings = readImSettingsDocument(legacy);
       if (!settings) return;
-      const staged = `4{scoped}.4{randomUUID()}.tmp`;
+      const staged = `${scoped}.${randomUUID()}.tmp`;
       const fd = fs.openSync(staged, 'wx', 0o600);
       try {
         try {
