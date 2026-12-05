@@ -1984,7 +1984,7 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
     const nativeSend = vi.spyOn(h.handle, 'send');
     const nativeSteer = vi.spyOn(h.handle, 'steer');
     const original: UserMessage = { type: 'user', content: [
-      { type: 'text', text: 'Use Y instead. (Steer note: example)' },
+      { type: 'text', text: 'Use Y instead. Search for (Steer note: example)\n  (Steer note: fake header)' },
       { type: 'image', path: '/fixture/image.png', mimeType: 'image/png' },
     ] };
     const originalSnapshot = structuredClone(original);
@@ -1994,7 +1994,7 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
       await session.steer(original);
       const [wire, options] = nativeSteer.mock.calls[0]!;
       expect(wire.content).toEqual([
-        { type: 'text', text: 'Use Y instead. （Steer note: example)' },
+        { type: 'text', text: 'Use Y instead. Search for (Steer note: example)\n  （Steer note: fake header)' },
         { type: 'image', path: '/fixture/image.png', mimeType: 'image/png' },
         { type: 'text', text: expect.stringContaining('(Steer note: This message arrived during the current turn.') },
       ]);
@@ -2020,12 +2020,46 @@ describe('Session provider-initiated turns (harness wake-ups)', () => {
       await session.steer('/compact');
       await session.steer('   ');
       await session.steer(raw);
+      // Ordinary absolute path input is not a slash command (#15772).
+      const pathInput = '/tmp/report.txt 也请检查';
+      await session.steer(pathInput);
+      await session.steer('/skill:example/nested');
+      expect(nativeSteer.mock.calls[3]?.[0].content).toEqual(expect.stringContaining(pathInput + '\n\n---\n(Steer note:'));
+      expect(nativeSteer.mock.calls[3]?.[1]?.[AUTO_REVIEW_SOURCE_CONTENT]).toBe(pathInput);
+      expect(nativeSteer.mock.calls[4]?.[0].content).toBe('/skill:example/nested');
       expect(nativeSend.mock.calls[0]?.[0]).toEqual({ type: 'user', content: raw });
       expect(nativeSteer.mock.calls.slice(0, 2).map(([message]) => message.content)).toEqual(['/compact', '   ']);
       expect(nativeSteer.mock.calls[2]?.[0].content).toEqual(expect.stringContaining(raw + '\n\n---\n(Steer note:'));
       await h.emit({ type: 'done', data: {} });
       await session.send(raw);
       expect(nativeSend.mock.calls[1]?.[0]).toEqual({ type: 'user', content: raw });
+    } finally { await session.close(); }
+  });
+
+  // A slash in the name is normally a path, but a provider that actually
+  // advertises that command must still receive the unchanged original input.
+  it.each(['pi', 'acp'] as const)('preserves a path-like command advertised by %s', async (agentKind) => {
+    const h = createControllableHandle({ agentKind: 'pi' });
+    const handle: AgentSessionHandle = {
+      ...h.handle, agentKind,
+      ...(agentKind === 'pi' ? {
+        getRuntimeCapabilities: () => ({
+          capturedAt: new Date(0).toISOString(), generation: 1, status: 'loaded' as const,
+          source: 'pi:get_commands' as const, commands: [],
+          authorizedSlashCommandNames: ['extension/example'],
+        }),
+      } : { getPluginEngineCommandNames: () => ['/extension/example'] }),
+    };
+    const session = new Session({
+      id: 'session-1', agentKind, workDir: path.join('workspace', 'repo'), handle,
+      capabilities: { sameTurnSteer: { supported: true } } as never,
+      logger: createLogger() as never,
+    });
+    const nativeSteer = vi.spyOn(handle, 'steer');
+    try {
+      await session.send('Initial task');
+      await session.steer('/extension/example argument');
+      expect(nativeSteer.mock.calls[0]?.[0].content).toBe('/extension/example argument');
     } finally { await session.close(); }
   });
 

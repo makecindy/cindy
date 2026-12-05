@@ -1517,7 +1517,7 @@ export class Session {
     const loopIntent = appendAutoReviewUserIntent(previousLoopIntent, autoReviewSourceContent, handleOpts);
     try {
       this.toolLoopUserIntent = loopIntent;
-      await this.handle.steer(withSteerContextNote(msg), { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
+      await this.handle.steer(withSteerContextNote(msg, this.handle), { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
       if (opts?.[SUPERSEDE_ASYNC_QUESTIONS] && !opts[ASYNC_QUESTION_ANSWER]) this.asyncUserQuestions.expire('superseded', pendingQuestions);
     } catch (error) {
       if (this.getTurnGeneration() === steerTurnGeneration && this.toolLoopUserIntent === loopIntent) {
@@ -4362,20 +4362,26 @@ const STEER_CONTEXT_NOTE =
   + 'If it changes or replaces earlier instructions, follow the updated request and explain what changed. '
   + 'If it adds separate information or work, cover both with an appropriate level of detail. Do not silently omit either.)';
 
-function withSteerContextNote(message: UserMessage): UserMessage {
+function withSteerContextNote(message: UserMessage, handle: AgentSessionHandle): UserMessage {
   const { content } = message;
-  const firstText = typeof content === 'string' ? content : content.find((block) => block.type === 'text')?.text;
-  // Native slash commands are not ordinary model inputs. Preserve the entire
-  // command (including its arguments) rather than changing the engine's parser.
-  if (firstText?.trimStart().startsWith('/')) return message;
+  const firstText = typeof content === 'string' ? content : content.filter((block) => block.type === 'text').find((block) => block.text.trim())?.text;
+  const slashName = firstText?.trimStart().match(/^\/([^\s]*)(?:\s|$)/)?.[1];
+  // Keep ambiguous single-component slash tokens and native Skill invocations
+  // intact. A multi-component absolute path is ordinary input unless the
+  // runtime explicitly advertises that exact command name.
+  if (slashName !== undefined && (
+    !slashName.includes('/') || slashName.startsWith('skill:')
+    || handle.getRuntimeCapabilities?.()?.authorizedSlashCommandNames?.includes(slashName)
+    || handle.getPluginEngineCommandNames?.().some((name) => name === slashName || name === `/${slashName}`)
+  )) return message;
   // Do not turn an empty input into a valid non-empty message.
   if (typeof content === 'string' ? !content.trim()
     : !content.some((block) => block.type !== 'text' || block.text.trim())) return message;
 
   // The note is constant; never interpolate sender data into it. Neutralize
-  // its reserved delimiter in untrusted text, like an Orca Queue note, without
-  // modifying the original message, source fields or other content.
-  const escapeNote = (text: string) => text.replace(/\(Steer note:/gi, (prefix) => `（${prefix.slice(1)}`);
+  // a reserved line-leading note prefix (including indented headers), while
+  // preserving literal inline references to the marker in ordinary user text.
+  const escapeNote = (text: string) => text.replace(/^([^\S\r\n]*)\((Steer note:)/gim, '$1（$2');
   const suffix = `\n\n---\n${STEER_CONTEXT_NOTE}`;
   return {
     ...message,
