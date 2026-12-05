@@ -9,6 +9,7 @@ import type { GhostEnterpriseModelRelayMetadata } from '@cindy/plugin-protocol';
 import type { PluginHarnessModelProxyHandle } from './pluginHarnessModelProxy.js';
 
 const PATH = '/v1/messages';
+const REVOKED_CODE = 'enterprise_relay_revoked';
 const FALLBACK_LIFETIME_MS = 24 * 60 * 60 * 1000;
 const RETRY_DELAYS_MS = [250, 750];
 const TRANSIENT_STATUS = new Set([502, 503, 504, 529]);
@@ -23,17 +24,17 @@ const ERROR_TYPES = [
 ] as const;
 type ErrorType = typeof ERROR_TYPES[number];
 
-function errorBody(type: ErrorType, message: string) {
-  return { type: 'error', error: { type, message } };
+function errorBody(type: ErrorType, message: string, code?: string) {
+  return { type: 'error', error: { type, message, ...(code ? { code } : {}) } };
 }
 
-function fail(res: ServerResponse, status: number, type: ErrorType, message: string, retryAfter?: string | null) {
+function fail(res: ServerResponse, status: number, type: ErrorType, message: string, retryAfter?: string | null, code?: string) {
   if (res.destroyed) return;
   res.writeHead(status, {
     'content-type': 'application/json', 'cache-control': 'no-store',
     ...(retryAfter ? { 'retry-after': retryAfter } : {}),
   });
-  res.end(JSON.stringify(errorBody(type, message)));
+  res.end(JSON.stringify(errorBody(type, message, code)));
 }
 
 function object(raw: unknown): Record<string, unknown> | undefined {
@@ -209,7 +210,7 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
       }
       if (!current()) {
         queueMicrotask(recheck);
-        return { status: 403, code: 'enterprise_relay_revoked', message: 'Enterprise model permission has changed. Restart the task engine.' };
+        return { status: 403, code: REVOKED_CODE, message: 'Enterprise model permission has changed. Restart the task engine.' };
       }
       if (method !== 'POST' || url !== PATH || headers.origin !== undefined || headers.upgrade !== undefined
         || headers['x-api-key'] !== undefined || !proxy || authority !== new URL(proxy.url).host) {
@@ -248,7 +249,7 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
             authorizeForward(signal);
             const upstream = ports.resolveUpstream();
             if (!upstream) {
-              fail(res, 403, 'permission_error', 'The enterprise model is no longer available. Restart the task engine.');
+              fail(res, 403, 'permission_error', 'The enterprise model is no longer available. Restart the task engine.', undefined, REVOKED_CODE);
               revoke();
               return;
             }
@@ -389,7 +390,7 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
           }
         } catch {
           if (!caller.signal.aborted && !res.headersSent && !res.destroyed) {
-            if (!current()) fail(res, 403, 'permission_error', 'Enterprise model permission has changed. Restart the task engine.');
+            if (!current()) fail(res, 403, 'permission_error', 'Enterprise model permission has changed. Restart the task engine.', undefined, REVOKED_CODE);
             else fail(res, 502, 'api_error', 'Could not reach the enterprise model supplier.');
           }
         } finally {

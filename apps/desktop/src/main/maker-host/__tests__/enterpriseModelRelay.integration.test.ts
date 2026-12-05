@@ -20,12 +20,12 @@ const model = 'example/chat';
 const upstreamKey = 'invalid-fixture-key';
 
 function fixture(outboundFetch: Ports['outboundFetch']) {
-  const state = { current: true, changed: () => {} };
+  const state = { current: true, upstreamReady: true, changed: () => {} };
   const recordUsage = vi.fn();
   const open = () => openEnterpriseModelRelay({
     metadata: { modelId: model, protocol: 'anthropic-messages', contextWindow: 10000 },
     current: () => state.current,
-    resolveUpstream: () => ({ url: 'https://example.invalid/v1/messages', key: upstreamKey }),
+    resolveUpstream: () => state.upstreamReady ? { url: 'https://example.invalid/v1/messages', key: upstreamKey } : null,
     outboundFetch,
     recordUsage,
     watchAuthority: fn => { state.changed = fn; return () => { state.changed = () => {}; }; },
@@ -55,6 +55,43 @@ describe('enterprise Messages relay over loopback', () => {
       expect(wrongModel.status).toBe(403);
       expect(await wrongModel.json()).toMatchObject({ type: 'error', error: { type: 'permission_error' } });
       expect(send).not.toHaveBeenCalled();
+    } finally { await proxy.close(); }
+  });
+
+  // A wrapper must stop retrying only a confirmed lost grant. Exercise all three
+  // boundaries via the real HTTP listener, without an actual upstream request.
+  it.each(['admission', 'missing upstream', 'failed dispatch'] as const)(
+    'returns a stable revocation code on %s',
+    async (boundary) => {
+      let loseAuthority: () => void;
+      const send = vi.fn<Ports['outboundFetch']>().mockImplementation(async () => {
+        loseAuthority();
+        throw new Error('fixture dispatch interrupted');
+      });
+      const { open, state } = fixture(send);
+      loseAuthority = () => { state.current = false; };
+      const proxy = await open();
+      try {
+        if (boundary === 'admission') loseAuthority();
+        if (boundary === 'missing upstream') state.upstreamReady = false;
+        const response = await request(proxy);
+        expect(response.status).toBe(403);
+        expect(await response.json()).toMatchObject({
+          type: 'error', error: { type: 'permission_error', code: 'enterprise_relay_revoked' },
+        });
+        expect(send).toHaveBeenCalledTimes(boundary === 'failed dispatch' ? 1 : 0);
+      } finally { await proxy.close(); }
+    },
+  );
+
+  it.each([402, 403, 429])('does not classify an upstream %s as revocation', async (status) => {
+    const send = vi.fn<Ports['outboundFetch']>().mockResolvedValue(new Response(null, { status }));
+    const proxy = await fixture(send).open();
+    try {
+      const response = await request(proxy);
+      expect(response.status).toBe(status);
+      expect((await response.json()).error).not.toHaveProperty('code');
+      expect(proxy.enterprise?.current()).toBe(true);
     } finally { await proxy.close(); }
   });
 
