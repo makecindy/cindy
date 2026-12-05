@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { deriveMyQuestions, currentMyQuestion } from '@/session/myQuestions';
 import {
   buildMobileMessageRenderItems,
   extractTodosFromMessage,
@@ -37,6 +38,33 @@ function toolUse(id: string, toolName: string, input: unknown, seconds: number):
     createdAt: at(seconds),
   });
 }
+
+describe('my questions', () => {
+  // Unit / ios-native-design.md §4: actual durable render projection, not role=user alone.
+  // Existing rendering tests don't check source ownership or the viewport's earlier question.
+  it('includes only own questions and finds the previous own question at the reading anchor', () => {
+    const user = (id: string, idx: number, agentMeta: RemoteMessage['agentMeta'] = null, content: unknown = id) =>
+      message({ id, role: 'user', createdAt: at(idx), agentMeta, content });
+    const items = buildMobileMessageRenderItems([
+      user('first', 1, null, 'first\n> quoted\nsecond'),
+      user('worker', 2, { origin: { kind: 'orca' } }, { orcaSource: 'worker', content: 'reply' }),
+      user('task', 3, { origin: { kind: 'session', senderSessionId: 'other' } }),
+      user('timer', 4, { origin: { kind: 'scheduler' } }),
+      user('plugin', 5, { sourcePlugin: { pluginId: 'plugin' } }),
+      user('shared', 5, { sharedTaskAuthor: { displayName: 'Teammate' } }),
+      user('guest', 6, { imSource: { im: 'feishu', userText: 'guest', origin: { sender: { isOwner: false } } } }),
+      user('owner', 7, { imSource: { im: 'feishu', userText: '<p>Owner</p>', origin: { sender: { isOwner: true } } } }),
+      user('legacy', 8, { hookSource: { im: 'feishu', userText: 'legacy' }, origin: { kind: 'scheduler', scheduleId: 'hook:feishu' } }),
+      user('phone', 9, { sourceDevice: { deviceId: 'phone', platform: 'mobile' } }),
+    ]);
+    const questions = deriveMyQuestions(items);
+    expect(questions.map(q => [q.clientId, q.preview])).toEqual([
+      ['first', 'first second'], ['owner', 'Owner'], ['legacy', 'legacy'], ['phone', 'phone'],
+    ]);
+    expect(currentMyQuestion(questions, items, { atEnd: false, anchor: { key: 'message-guest', viewportOffset: -20 } })).toBe('first');
+    expect(currentMyQuestion(questions, items, { atEnd: true, anchor: null })).toBe('phone');
+  });
+});
 
 describe('messageRenderModel', () => {
   // #6351: remote JSON must reach the actual work fold, not only normalization.

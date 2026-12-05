@@ -1,4 +1,14 @@
 {
+  "myQuestions": {
+    "title": "My questions",
+    "current": "Watching",
+    "loadEarlier": "Load earlier questions",
+    "loading": "Loading…",
+    "count_one": "{{count}} question",
+    "count_other": "{{count}} questions",
+    "attachments_one": "{{count}} attachment",
+    "attachments_other": "{{count}} attachments"
+  },
   "githubPrs": {
     "status": {
       "open": "Open",

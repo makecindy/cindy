@@ -1,4 +1,14 @@
 {
+  "myQuestions": {
+    "title": "我的提问",
+    "current": "正在看",
+    "loadEarlier": "加载更早的提问",
+    "loading": "正在加载…",
+    "count_one": "{{count}} 条",
+    "count_other": "{{count}} 条",
+    "attachments_one": "{{count}} 件附件",
+    "attachments_other": "{{count}} 件附件"
+  },
   "githubPrs": {
     "status": {
       "open": "开放中",

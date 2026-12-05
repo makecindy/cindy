@@ -1,4 +1,14 @@
 {
+  "myQuestions": {
+    "title": "내 질문",
+    "current": "보는 중",
+    "loadEarlier": "이전 질문 불러오기",
+    "loading": "불러오는 중…",
+    "count_one": "{{count}}개",
+    "count_other": "{{count}}개",
+    "attachments_one": "첨부 {{count}}개",
+    "attachments_other": "첨부 {{count}}개"
+  },
   "githubPrs": {
     "status": {
       "open": "열림",

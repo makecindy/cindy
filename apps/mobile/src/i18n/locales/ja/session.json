@@ -1,4 +1,14 @@
 {
+  "myQuestions": {
+    "title": "自分の質問",
+    "current": "閲覧中",
+    "loadEarlier": "以前の質問を読み込む",
+    "loading": "読み込み中…",
+    "count_one": "{{count}} 件",
+    "count_other": "{{count}} 件",
+    "attachments_one": "添付 {{count}} 件",
+    "attachments_other": "添付 {{count}} 件"
+  },
   "githubPrs": {
     "status": {
       "open": "オープン",

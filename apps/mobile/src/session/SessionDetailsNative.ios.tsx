@@ -44,9 +44,12 @@ export function SessionDetailsNative({
   onBack,
   children,
   footer,
+  pinnedTop,
+  renderScrollContent,
   contentPaddingTop = spacing.lg,
 }: SessionDetailsNativeProps) {
   const { colors, mode } = useTheme();
+  const [detent, setDetent] = useState<"medium" | "large">("medium");
   const { bottom: bottomInset } = useSafeAreaInsets();
   const presentation = useNativeSheetPresentation({
     kind: "details-sheet",
@@ -70,13 +73,14 @@ export function SessionDetailsNative({
           }
         }}
         onDismiss={() => {
+          setDetent("medium");
           presentation.markDismissed();
           onClosed?.();
         }}
       >
         <Group
           modifiers={[
-            presentationDetents(["medium", "large"], { selection: "medium" }),
+            presentationDetents(["medium", "large"], { selection: detent, onSelectionChange: value => { if (value === "medium" || value === "large") setDetent(value); } }),
             presentationDragIndicator("visible"),
           ]}
         >
@@ -90,16 +94,23 @@ export function SessionDetailsNative({
             <Group modifiers={[padding({ bottom: footer ? 0 : -bottomInset })]}>
               <RNHostView>
                 <View style={{ flex: 1 }}>
-                  <ScrollView
-                    keyboardShouldPersistTaps="handled"
-                    contentContainerStyle={{
-                      padding: spacing.lg,
-                      paddingTop: contentPaddingTop,
-                      paddingBottom: spacing.xxl + (footer ? 0 : bottomInset),
-                    }}
-                  >
-                    {children}
-                  </ScrollView>
+                  {pinnedTop}
+                  {renderScrollContent ? renderScrollContent({
+                    style: { flex: 1 },
+                    keyboardShouldPersistTaps: "handled",
+                    contentContainerStyle: { paddingHorizontal: spacing.lg, paddingBottom: spacing.xxl + bottomInset },
+                  }) : (
+                    <ScrollView
+                      keyboardShouldPersistTaps="handled"
+                      contentContainerStyle={{
+                        padding: spacing.lg,
+                        paddingTop: contentPaddingTop,
+                        paddingBottom: spacing.xxl + (footer ? 0 : bottomInset),
+                      }}
+                    >
+                      {children}
+                    </ScrollView>
+                  )}
                 </View>
               </RNHostView>
             </Group>

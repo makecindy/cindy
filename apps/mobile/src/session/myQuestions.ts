@@ -1,0 +1,70 @@
+import { isOwnQuestion, NAV_RAIL_PROMPT_MAX_CHARS, parseOrcaCommunicationContent, promptPreviewLine, resolveUserDisplayText } from '@cindy/maker-shared/message-search';
+import { sharedTaskAuthorName } from '@cindy/maker-shared';
+import type { MobileMessageRenderItem } from './messageRenderModel';
+import type { MessageReadingPosition } from './messageReadingPosition';
+import { mobileMessageHistoryRowKeyByIdentity } from './messageHistoryAnchorIdentity';
+
+export interface MyQuestion {
+  clientId: string;
+  rowKey: string;
+  preview: string;
+  attachmentsOnly?: number;
+}
+
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+
+/** Use the existing durable display rows; no second history fetch or wire projection. */
+export function deriveMyQuestions(items: readonly MobileMessageRenderItem[]): MyQuestion[] {
+  const questions: MyQuestion[] = [];
+  for (const item of items) {
+    if (item.type !== 'message') continue;
+    const m = item.message;
+    const meta = m.source.agentMeta;
+    if (m.role !== 'user' || m.kind !== 'user' || m.isSyntheticTrigger || m.systemCardType
+      || meta?.delivery === 'steer' || m.orcaCard) continue;
+    const rawHook = record(meta?.imSource) ?? record(meta?.hookSource);
+    const rawSender = record(record(rawHook?.origin)?.sender);
+    // Normalized mobile cards intentionally omit sender identity. Read the existing host
+    // metadata instead of changing the transport or the card's presentation.
+    const hookSource = rawHook ? {
+      im: typeof rawHook.im === 'string' ? rawHook.im : undefined,
+      userText: typeof rawHook.userText === 'string' ? rawHook.userText : undefined,
+      origin: rawSender ? { sender: { isOwner: rawSender.isOwner === true } } : undefined,
+    } : undefined;
+    const rawOrigin = record(meta?.origin);
+    const automationOrigin = ['scheduler', 'session', 'orca'].includes(String(rawOrigin?.kind)) ? rawOrigin : undefined;
+    const orca = parseOrcaCommunicationContent(m.body);
+    if (!isOwnQuestion({ sourcePlugin: m.sourcePlugin, sharedAuthorName: sharedTaskAuthorName(meta),
+      automationOrigin, hookSource }, orca)) continue;
+    let preview = promptPreviewLine(resolveUserDisplayText({ content: m.body, hookSource }, orca), true);
+    if (!preview) preview = (m.attachments ?? []).map(a => a.name).filter(Boolean).join(' · ');
+    preview = preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
+    const attachments = m.attachments?.length ?? 0;
+    if (!preview && !attachments) continue;
+    questions.push({ clientId: m.source.clientId, rowKey: item.key, preview,
+      ...(!preview && { attachmentsOnly: attachments }) });
+  }
+  return questions;
+}
+
+/** Bookmark uses the actual top row, not an estimated timestamp or latest turn. */
+export function currentMyQuestion(
+  questions: readonly MyQuestion[],
+  items: readonly MobileMessageRenderItem[],
+  position: MessageReadingPosition | undefined,
+): string | undefined {
+  if (position?.atEnd || !position?.anchor) return questions.at(-1)?.clientId;
+  const anchor = position.anchor;
+  const key = anchor.identityKey
+    ? mobileMessageHistoryRowKeyByIdentity(items, anchor.identityKey) ?? anchor.key
+    : anchor.key;
+  const index = items.findIndex(item => item.key === key);
+  if (index < 0) return questions.at(-1)?.clientId;
+  const byRow = new Map(questions.map(question => [question.rowKey, question.clientId]));
+  for (let i = index; i >= 0; i--) {
+    const clientId = byRow.get(items[i].key);
+    if (clientId) return clientId;
+  }
+  return questions[0]?.clientId;
+}

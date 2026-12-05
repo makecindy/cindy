@@ -43,6 +43,7 @@ vi.mock("react-native", async () => {
     Pressable: view,
     Text: view,
     TextInput: view,
+    FlatList: ({ data, renderItem }: any) => createElement("div", null, data.map((item: any, index: number) => createElement("div", { key: index }, renderItem({ item, index })))),
     ActivityIndicator: () => null,
     Alert: { alert: vi.fn() },
     Animated: {
@@ -75,6 +76,7 @@ vi.mock("lucide-react-native", () =>
       "Folder",
       "GitBranch",
       "Link2",
+      "List",
       "LogOut",
       "Monitor",
       "X",
@@ -119,8 +121,9 @@ vi.mock("@/session/SheetModal", () => ({
   },
 }));
 vi.mock("@/session/SheetSurface", () => ({
-  SheetSurface: ({ children, footer }: { children: ReactNode; footer?: ReactNode }) => <>{children}{footer}</>,
+  SheetSurface: ({ children, footer, pinnedTop, renderScrollContent, onBack }: { children: ReactNode; footer?: ReactNode; pinnedTop?: ReactNode; renderScrollContent?: (p: {}) => ReactNode; onBack?: () => void }) => <>{onBack && <button data-testid="test.back" onClick={onBack} />}{pinnedTop}{renderScrollContent ? renderScrollContent({}) : children}{footer}</>,
 }));
+vi.mock("@/theme/userBubblePreference", () => ({ useUserBubbleAppearance: () => ({ colors: undefined }) }));
 vi.mock("@/session/messageActions", () => ({ writeClipboardText: vi.fn(), formatModelShortLabel: (id: string) => id }));
 
 function baseProps(overrides: Partial<SessionMenuSheetProps> = {}) {
@@ -328,3 +331,34 @@ it('opens project moving from task details after the menu closes', async () => {
 
 // These menu tests exercise the entry only; the project form owns native media dependencies.
 vi.mock('../session/ProjectSettingsSheet', () => ({ ProjectSettingsSheet: () => null }));
+
+// Unit / ios-native-design.md §4: existing rename/worker tests don't cover the new same-sheet
+// question view. Minimal input: one own question with a valid jump target.
+it('opens my questions within the task sheet, returns to the menu and hides entry in Worker tasks', async () => {
+  const model = {
+    questions: [{ clientId: 'u1', rowKey: 'message-u1', preview: 'question preview' }],
+    current: vi.fn(() => 'u1'),
+    hasOlder: false,
+    loadingEarlier: false,
+    onLoadEarlier: vi.fn(),
+    onJump: vi.fn(),
+  };
+  const props = baseProps({ initialView: 'menu', myQuestions: model });
+  const { host, root, click } = await renderSheet(props);
+  try {
+    await click('session.myQuestions.entry');
+    expect(model.current).toHaveBeenCalledOnce();
+    expect(host.textContent).toContain('question preview');
+    await click('session.myQuestions.row.u1');
+    expect(model.onJump).toHaveBeenCalledWith('u1');
+    expect(host.querySelector('[data-testid="session.detailsSearch"]')).toBeNull();
+    await click('test.back');
+    expect(host.querySelector('[data-testid="session.detailsSearch"]')).not.toBeNull();
+    await act(async () => root.render(<SessionMenuSheet {...props} myQuestions={{ ...model, questions: [] }} />));
+    expect(host.querySelector('[data-testid="session.myQuestions.entry"]')).toBeNull();
+    await act(async () => root.render(<SessionMenuSheet {...props} session={{ ...props.session, orcaRole: 'worker' }} />));
+    expect(host.querySelector('[data-testid="session.myQuestions.entry"]')).toBeNull();
+  } finally {
+    await act(async () => root.unmount());
+  }
+});

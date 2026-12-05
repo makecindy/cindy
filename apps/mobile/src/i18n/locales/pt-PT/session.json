@@ -1,4 +1,16 @@
 {
+  "myQuestions": {
+    "title": "As minhas perguntas",
+    "current": "A ler",
+    "loadEarlier": "Carregar perguntas anteriores",
+    "loading": "A carregar…",
+    "count_one": "{{count}} pergunta",
+    "count_other": "{{count}} perguntas",
+    "attachments_one": "{{count}} anexo",
+    "attachments_other": "{{count}} anexos",
+    "count_many": "{{count}} perguntas",
+    "attachments_many": "{{count}} anexos"
+  },
   "githubPrs": {
     "status": {
       "open": "Aberto",

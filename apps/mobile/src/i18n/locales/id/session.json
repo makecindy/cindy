@@ -1,4 +1,14 @@
 {
+  "myQuestions": {
+    "title": "Pertanyaan saya",
+    "current": "Sedang dilihat",
+    "loadEarlier": "Muat pertanyaan sebelumnya",
+    "loading": "Memuat…",
+    "count_one": "{{count}} pertanyaan",
+    "count_other": "{{count}} pertanyaan",
+    "attachments_one": "{{count}} lampiran",
+    "attachments_other": "{{count}} lampiran"
+  },
   "githubPrs": {
     "status": {
       "open": "Terbuka",

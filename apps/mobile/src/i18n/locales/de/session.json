@@ -1,4 +1,14 @@
 {
+  "myQuestions": {
+    "title": "Meine Fragen",
+    "current": "Aktuell",
+    "loadEarlier": "Frühere Fragen laden",
+    "loading": "Wird geladen…",
+    "count_one": "{{count}} Frage",
+    "count_other": "{{count}} Fragen",
+    "attachments_one": "{{count}} Anhang",
+    "attachments_other": "{{count}} Anhänge"
+  },
   "githubPrs": {
     "status": {
       "open": "Offen",
