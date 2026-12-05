@@ -106,10 +106,10 @@ export function RefundRequestDialog({
 
   const statusBlock = current ? (
     <div className="rounded-lg border border-[var(--border-default)] px-3.5 py-3">
-      <p className="text-12 font-medium leading-5 text-[var(--confirm-title)]">
+      <p className="text-12 font-medium leading-[1.667] text-[var(--confirm-title)]">
         {t(`billing.orders.refundRequest.status.${current.status}`)}
       </p>
-      <p className="mt-0.5 text-12 leading-5 text-[var(--confirm-desc)]">
+      <p className="mt-0.5 text-12 leading-[1.667] text-[var(--confirm-desc)]">
         {current.message || t(`billing.orders.refundRequest.statusHint.${current.status}`)}
       </p>
     </div>
@@ -118,11 +118,11 @@ export function RefundRequestDialog({
   const content = progress ? statusBlock : (
     <div className="grid gap-3">
       {current?.status === 'REJECTED' && statusBlock}
-      <p className="text-12 leading-5 text-[var(--confirm-desc)]">
+      <p className="text-12 leading-[1.667] text-[var(--confirm-desc)]">
         {t('billing.orders.refundRequest.description')}
       </p>
       <label className="grid gap-1.5">
-        <span className="text-12 font-medium leading-5 text-[var(--confirm-title)]">
+        <span className="text-12 font-medium leading-[1.667] text-[var(--confirm-title)]">
           {t('billing.orders.refundRequest.reasonLabel')}
         </span>
         <Textarea
@@ -132,7 +132,7 @@ export function RefundRequestDialog({
           maxLength={MAX_REFUND_REASON_LENGTH}
           placeholder={t('billing.orders.refundRequest.reasonPlaceholder')}
           disabled={busy}
-          className="resize-none leading-5"
+          className="resize-none leading-[1.54]"
         />
       </label>
     </div>
