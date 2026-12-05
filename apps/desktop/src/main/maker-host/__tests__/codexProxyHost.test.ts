@@ -3731,8 +3731,9 @@ describe('codex proxy host', () => {
   });
 
   // Actual Codex host options + actual size controller/proxy; only the upstream
-  // is local. A 33 MiB text history fits the 42 MiB ingress but must stop at 32.
-  it('rejects a text-only Codex history between 32 and 42 MiB before upstream dispatch', async () => {
+  // is local. A 33 MiB text history fits the 42 MiB ingress but must stop at the
+  // 16 MiB single-request ceiling before dispatch.
+  it('rejects a text-only Codex history between 16 and 42 MiB before upstream dispatch', async () => {
     const host = await freshCodexProxyHost();
     const realRecovery = await vi.importActual<typeof import('../oversized-attachment-recovery.js')>('../oversized-attachment-recovery.js');
     mockState.requestSizeControllerFactory = realRecovery.createRequestSizeController;
@@ -3758,7 +3759,15 @@ describe('codex proxy host', () => {
       expect(raw.length).toBe(33 * 1024 * 1024);
       const response = await fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw });
       expect(response.status).toBe(413);
-      expect(await response.json()).toEqual({ error: { type: 'request_too_large', message: 'Request text exceeds the local 32 MiB request budget after image recovery.' } });
+      const rejected = await response.json() as { error: {
+        type: string; code: string; message: string; actualBytes: number; limitBytes: number;
+      } };
+      expect(rejected.error).toMatchObject({
+        type: 'request_too_large', code: 'cindy_request_body_limit',
+        actualBytes: raw.length, limitBytes: 16 * 1024 * 1024,
+      });
+      expect(rejected.error.message).toContain(`${raw.length.toLocaleString('en-US')} bytes`);
+      expect(rejected.error.message).toContain(`${(16 * 1024 * 1024).toLocaleString('en-US')} bytes`);
       expect(upstreamRequests).toBe(0);
       vi.stubEnv('XDT_REQUEST_SIZE_CONTROL_DISABLE', '1');
       const disabled = await fetch(`${proxy.url}/v1/responses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: raw });

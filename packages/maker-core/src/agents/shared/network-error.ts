@@ -27,6 +27,31 @@
 /** 仅在 Pi `auto_retry_end` 失败后使用：把「点一下重试」留给用户，Host 不再续跑。首次 aborted 不得打这个 reason。 */
 export const PI_GATEWAY_DROP_REASON = 'pi-gateway-drop';
 
+/**
+ * Pi 的原生重试因「请求超时 + 本轮零输出」而耗尽。与 `pi-gateway-drop` 分开：
+ * 上游确实应答了网关错误时仍归后者；这里只表示一条请求在超时内没有产生任何
+ * 字节输出，重发同一份请求不会带来新信息。该 reason 不进入自动续跑或候选路由
+ * 切换白名单，换模型也不会让过大的请求变小。
+ */
+export const PI_REQUEST_TIMEOUT_REASON = 'pi-request-timeout';
+
+/**
+ * Client-side request timeout class. This is deliberately narrower than
+ * `isNetworkishErrorMessage`: 502/503/504 and connection resets stay network
+ * failures and keep their existing retry/gateway-drop behavior. 408 is the
+ * structured HTTP timeout status.
+ */
+const GATEWAY_STATUS_PATTERN = /\b50[234]\b/;
+
+export function isTimeoutErrorMessage(message: string, errorStatus?: number): boolean {
+  if (errorStatus === 408) return true;
+  // 网关自己的 5xx 先排除：504 Gateway Timeout、502/503 正文里带「timed out」都是
+  // 上游网关的问题，重发同一份请求仍有意义，不能算成客户端的请求超时。
+  if (errorStatus === 502 || errorStatus === 503 || errorStatus === 504) return false;
+  if (GATEWAY_STATUS_PATTERN.test(message)) return false;
+  return /\bETIMEDOUT\b|Gateway Time-?out|Request timed out|The operation timed out|\btimed?\s+out\b/i.test(message);
+}
+
 export interface ReconnectAttempt {
   attempt: number;
   maxAttempts: number;

@@ -1358,6 +1358,115 @@ describe('pi translator', () => {
       .not.toHaveProperty('silentStop');
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：translatePiEvent → abort_retry 调用、终态 reason/文案。
+  // - Bug／规则依据：2026-11-29 同一 28.8 MB 请求被重发 6 次；pi-harness.md 重试耗尽段。
+  // - 现有覆盖缺口：旧用例只覆盖无 message_end 的 timeout，未覆盖结构化零输出证据。
+  // - 最小失败输入：stopReason=error、content=[]、无 usage、errorMessage=Request timed out；tier unit。
+  // Regression: 2026-11-29, a 28.8 MB request timed out at 300 s with zero
+  // output, then Pi replayed the identical body six times. Structured evidence
+  // (timeout + zero usage + no stream content) must cancel the native retry and
+  // report a reason that is not the gateway-drop network fallback.
+  it('cancels the first timeout-with-zero-output retry and reports pi-request-timeout', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const abortRetry = vi.fn();
+    ctx.abortAutoRetry = abortRetry;
+    const { queue, events } = makeQueue();
+    const timeout = 'Request timed out.: The operation was aborted. (20)';
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    // Simulate a prior tool round: the stream latch is still true and the retry
+    // starts without a fresh assistant message_start. A tool-result end must
+    // reset it, otherwise the zero-output timeout would look like it streamed.
+    ctx.attemptHadStreamContent = true;
+    translatePiEvent(ev({ type: 'message_end', message: { role: 'toolResult', content: [] } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', content: [], stopReason: 'error', errorMessage: timeout,
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'auto_retry_start', attempt: 1, maxAttempts: 6, errorMessage: timeout }), queue, ctx);
+
+    expect(abortRetry).toHaveBeenCalledExactlyOnceWith('timeout-zero-output');
+    expect(events.filter(event => event.type === 'error' && (event.data as { willRetry?: boolean }).willRetry === true))
+      .toHaveLength(0);
+
+    translatePiEvent(ev({ type: 'auto_retry_end', success: false, finalError: timeout }), queue, ctx);
+    const terminal = events.find(event => event.type === 'error' &&
+      (event.data as { isTerminal?: boolean }).isTerminal === true);
+    expect(terminal?.data).toMatchObject({
+      reason: 'pi-request-timeout',
+      message: 'Request timed out before the model produced any output.',
+    });
+
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    expect(events.filter(event => event.type === 'error')).toHaveLength(1);
+  });
+
+  // Real gateway failures and timeouts that already produced output keep the
+  // historical network classification and remain normally retryable.
+  it.each([
+    ['502 Bad Gateway', undefined],
+    // 504 的文案里就带 "Gateway Timeout"，旧正则把它当成客户端超时 → 零输出时
+    // abort_retry，用户就此失去剩余的网络重试与备用模型切换。
+    ['504 Gateway Timeout', undefined],
+    ['503 Service Unavailable: upstream timed out', undefined],
+    ['Request timed out.: The operation was aborted. (20)', 'partial output'],
+  ] as const)('keeps %s on pi-gateway-drop when retry is still meaningful', (finalError, streamedText) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const abortRetry = vi.fn();
+    ctx.abortAutoRetry = abortRetry;
+    const { queue, events } = makeQueue();
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'model-a' } }), queue, ctx);
+    if (streamedText) {
+      translatePiEvent(ev({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: streamedText } }), queue, ctx);
+    }
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', content: streamedText ? [{ type: 'text', text: streamedText }] : [],
+      stopReason: 'error', errorMessage: finalError,
+      ...(streamedText ? { usage: { input: 10, output: 1 } } : {}),
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'auto_retry_start', attempt: 1, maxAttempts: 6, errorMessage: finalError }), queue, ctx);
+    expect(abortRetry).not.toHaveBeenCalled();
+    translatePiEvent(ev({ type: 'auto_retry_end', success: false, finalError }), queue, ctx);
+
+    const terminal = events.find(event => event.type === 'error' &&
+      (event.data as { isTerminal?: boolean }).isTerminal === true);
+    expect(terminal?.data).toMatchObject({ reason: 'pi-gateway-drop' });
+  });
+
+  it('keeps the proxy request-limit rejection structured without retrying it', () => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const abortRetry = vi.fn();
+    ctx.abortAutoRetry = abortRetry;
+    const { queue, events } = makeQueue();
+    const body = JSON.stringify({ error: {
+      type: 'request_too_large', code: 'cindy_request_body_limit',
+      message: 'Request body is 27.4 MiB (28,766,422 bytes), above the 16.0 MiB (16,777,216 bytes) single-request limit, so it was stopped before upload. Start a new task or restart the buddy, and avoid reading whole files into context.',
+      actualBytes: 28_766_422, limitBytes: 16_777_216,
+    } });
+    const error = `413 ${body}`;
+
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_start', message: { role: 'assistant', model: 'model-a' } }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', content: [], stopReason: 'error', errorMessage: error,
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'auto_retry_start', attempt: 1, maxAttempts: 6, errorMessage: error }), queue, ctx);
+    expect(abortRetry).toHaveBeenCalledExactlyOnceWith('request-too-large');
+    translatePiEvent(ev({ type: 'auto_retry_end', success: false, finalError: error }), queue, ctx);
+
+    const terminal = events.find(event => event.type === 'error' &&
+      (event.data as { isTerminal?: boolean }).isTerminal === true);
+    expect(terminal?.data).toMatchObject({
+      reason: 'request-too-large',
+      message: expect.stringContaining('28,766,422 bytes'),
+    });
+    const terminalMessage = (terminal?.data as { message?: string } | undefined)?.message ?? '';
+    expect(terminalMessage).toContain('Start a new task or restart the buddy');
+    expect(terminalMessage).not.toContain('cindy_request_body_limit');
+  });
+
   it('does not duplicate a terminal error after Pi auto-retry is exhausted', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();

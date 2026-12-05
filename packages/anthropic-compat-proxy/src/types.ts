@@ -348,7 +348,8 @@ export interface ProxyOptions {
   /** 监听 host,默认 127.0.0.1 (loopback only;不要改成 0.0.0.0) */
   host?: string;
   /**
-   * 可选: 单条上游请求 body 上限(字节)。默认 32 MiB；无法恢复的超限请求回 413。
+   * 可选: 宿主入口内存／回退的 body 上限(字节)。默认 32 MiB；无法恢复的超限请求回 413。
+   * 主动的派发前请求体积控制见 `requestSizeController`（默认 16 MiB），它先于这个门槛生效。
    * Codex 走 Responses API 每轮全量重发 thread 历史,长会话(贴图 base64 / 加密
    * reasoning blob)会越过默认值,desktop 侧对 codex proxy 显式调大。
    * 正常 body 整段缓冲并 JSON.parse；启用附件恢复后，超限部分先落临时文件，

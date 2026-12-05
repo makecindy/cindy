@@ -653,6 +653,25 @@ it('creates one scratch directory only after preprocessing and persists removed 
   expect(state.addRef).toHaveBeenCalled();
 });
 
+// Test value
+// - Production entry: createRequestSizeController reads the host env override.
+// - Bug/rule: the 16 MiB ceiling must be adjustable, not hard-coded for one incident.
+// - Coverage gap: the existing threshold test injects triggerBytes directly and
+//   never exercises XDT_REQUEST_MAX_BYTES.
+// - Minimal failing input: 1 MiB override + ~1.1 MiB text body; unit tier.
+it('honors the XDT_REQUEST_MAX_BYTES ceiling for text-only requests', async () => {
+  vi.stubEnv('XDT_REQUEST_MAX_BYTES', String(1024 * 1024));
+  try {
+    const controller = createRequestSizeController(() => state.resolved, { prepare: vi.fn(async () => null) });
+    const raw = Buffer.from(JSON.stringify({ input: 'x'.repeat(1_100_000) }));
+    await expect(controller.control(raw, 'responses', {
+      signal: new AbortController().signal, route: {},
+    })).rejects.toMatchObject({ bytes: raw.length, limitBytes: 1024 * 1024 });
+  } finally {
+    vi.unstubAllEnvs();
+  }
+});
+
 // Real HTTP + shared host controller. Scale only the injected route budget so
 // equality/+1 tests stay small; Codex assembly separately covers production MiB.
 it.each(['responses', 'anthropic', 'chat'] as const)('enforces the text-only trigger without media side effects for %s', async format => {
@@ -691,7 +710,15 @@ it.each(['responses', 'anthropic', 'chat'] as const)('enforces the text-only tri
     expect(received).toHaveLength(1); expect(received[0].equals(equal)).toBe(true); assertNoMediaWork();
     const large = wire(threshold + 1);
     const rejected = await send(large); expect(rejected.status).toBe(413);
-    expect(await rejected.json()).toEqual({ error: { type: 'request_too_large', message: 'Request text exceeds the local 32 MiB request budget after image recovery.' } });
+    const rejectedJson = await rejected.json() as { error: {
+      type: string; code: string; message: string; actualBytes: number; limitBytes: number;
+    } };
+    expect(rejectedJson.error).toMatchObject({
+      type: 'request_too_large', code: 'cindy_request_body_limit',
+      actualBytes: large.length, limitBytes: threshold,
+    });
+    expect(rejectedJson.error.message).toContain(`${large.length.toLocaleString('en-US')} bytes`);
+    expect(rejectedJson.error.message).toContain(`${threshold.toLocaleString('en-US')} bytes`);
     expect(received).toHaveLength(1); assertNoMediaWork();
     vi.stubEnv('XDT_REQUEST_SIZE_CONTROL_DISABLE', '1');
     const disabled = await send(large); expect(disabled.status).toBe(200); await disabled.text();

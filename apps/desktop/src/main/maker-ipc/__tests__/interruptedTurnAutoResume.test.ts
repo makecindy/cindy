@@ -541,6 +541,8 @@ describe('isInterruptedTurnError', () => {
       ['加密内容失效', { message: 'invalid encrypted content' }],
       ['Pi certificate verification failed', { reason: 'tls-certificate-error', message: 'Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)' }],
       ['Pi auto-retry 耗尽后交给用户点重试', { reason: 'pi-gateway-drop', message: 'The operation timed out.' }],
+      ['Pi 超时且零输出', { reason: 'pi-request-timeout', message: 'Request timed out.' }],
+      ['本机请求体超限', { reason: 'request-too-large', message: 'Request body is too large' }],
       ['Codex 鉴权会话结束', { message: 'app_session_terminated' }],
     ] as Array<[string, Parameters<typeof isInterruptedTurnError>[0]]>) {
       expect(isInterruptedTurnError(signals), `${label} 不该自动重连`).toBe(false);

@@ -28,9 +28,13 @@ export {
   requestSizeModelFamily,
   hashImageBytes,
   routeInfoFor,
+  RequestTextTooLargeError,
+  isRequestTextTooLargeError,
+  resolveRequestSizeBytes,
   DEFAULT_QUICK_PATH_BYTES,
   DEFAULT_REQUEST_SIZE_TARGET,
   DEFAULT_REQUEST_SIZE_TRIGGER,
+  REQUEST_SIZE_MAX_BYTES_ENV,
   NOOP_IMAGE_PREPROCESSOR,
 } from './request-size-control.js';
 export type {

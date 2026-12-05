@@ -1,13 +1,13 @@
 import { win32 } from 'node:path';
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
-import { controlRequestSize, countInlineRequestImages, hasRequestMediaMarkers, mergeRequestSizeBudgets, readInlineImageBase64Hint, requestSizeBudgetAfterRejection, type InlineImagePreprocessor } from './request-size-control.js';
+import { controlRequestSize, countInlineRequestImages, hasRequestMediaMarkers, mergeRequestSizeBudgets, readInlineImageBase64Hint, requestSizeBudgetAfterRejection, resolveRequestSizeBytes, type InlineImagePreprocessor } from './request-size-control.js';
 import { classifyRequestSizeError } from './request-size-errors.js';
 
 /**
  * 测试价值
  * - 生产入口与可观察结果：controlRequestSize，验证代理发出的 wire body、替换文本、预算错误和稳定前缀。
- * - Bug／规则依据：长历史图片导致 413；请求大小控制的 32/14MiB、图数上限与前缀缓存契约。
+ * - Bug／规则依据：长历史图片导致 413；请求大小控制的 16/14MiB、图数上限与前缀缓存契约。
  * - 现有覆盖缺口：旧 recovery 只在溢出后顺序挪图，未覆盖三种 wire、assistant 回合、预处理和快速路径。
  * - 最小失败输入：一张 data URL、一个 tool_result 或 51 张微图，配合小型表驱动预算；tier：unit。
  * - 实测耗时：单独运行本文件约 0.4s（Vitest，含收集）。
@@ -242,12 +242,29 @@ describe('request size control', () => {
 
   it('fails locally when text alone cannot fit after all images are removed', async () => {
     const raw = Buffer.from(JSON.stringify({ instructions: 'x'.repeat(200), input: [{ role: 'user', content: [{ type: 'input_image', image_url: `data:image/png;base64,${imageData(1, 30)}` }] }] }));
-    await expect(controlRequestSize(raw, 'responses', { triggerBytes: 100, targetBytes: 10 }, preserve)).rejects.toThrow('REQUEST_TEXT_TOO_LARGE');
+    await expect(controlRequestSize(raw, 'responses', { triggerBytes: 100, targetBytes: 10 }, preserve))
+      .rejects.toMatchObject({ code: 'request_text_too_large', limitBytes: 100, bytes: expect.any(Number) });
   });
 
-  it('rejects a text-only request that crosses the trigger locally', async () => {
+  it('rejects a text-only request that crosses the trigger locally with its actual size', async () => {
     const raw = Buffer.from(JSON.stringify({ input: [{ role: 'user', content: [{ type: 'input_text', text: 'x'.repeat(200) }] }] }));
-    await expect(controlRequestSize(raw, 'responses', { triggerBytes: 100, targetBytes: 50 }, preserve)).rejects.toThrow('REQUEST_TEXT_TOO_LARGE');
+    await expect(controlRequestSize(raw, 'responses', { triggerBytes: 100, targetBytes: 50 }, preserve))
+      .rejects.toMatchObject({ code: 'request_text_too_large', bytes: raw.length, limitBytes: 100 });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：controlRequestSize 抛出带 bytes/limit 的结构化错误；
+  //   resolveRequestSizeBytes 决定派发前单请求上限。
+  // - Bug／规则依据：2026-11-29 超时事故；media-storage-and-protocols.md。
+  // - 现有覆盖缺口：旧断言只认字符串 REQUEST_TEXT_TOO_LARGE，拿不到实际体积。
+  // - 最小失败输入：100 字节触发线 + 略大的纯文本 body；tier unit。
+  it('defaults to the bounded single-request ceiling and accepts a safe override', () => {
+    expect(resolveRequestSizeBytes(undefined)).toBe(16 * 1024 * 1024);
+    expect(resolveRequestSizeBytes('8388608')).toBe(8 * 1024 * 1024);
+    // The documented floor is 1 MiB, below the 4 MiB quick path but still a real cap.
+    expect(resolveRequestSizeBytes(String(1024 * 1024))).toBe(1024 * 1024);
+    // A value below the 1 MiB floor is treated as invalid, not as a tiny cap.
+    expect(resolveRequestSizeBytes('100')).toBe(16 * 1024 * 1024);
   });
 });
 
@@ -364,13 +381,13 @@ it('removes only images still above their learned single-image limit', async () 
 
 // Rule selection is a production pure entry point: an advertised limit can be
 // below actual wire bytes yet above our current trigger. Its target must not
-// loosen the default 14 MiB window or a stricter previously learned window.
+// loosen the default 16 MiB ceiling or a stricter previously learned window.
 it('never loosens effective trigger or target when interpreting a rejection limit', () => {
   const MiB = 1024 * 1024;
   const error = { kind: 'request-too-large' as const, limitBytes: 40 * MiB };
   const actual = { bytes: 60 * MiB, images: 3 };
   expect(requestSizeBudgetAfterRejection(undefined, error, actual, 'gpt'))
-    .toMatchObject({ triggerBytes: 32 * MiB, targetBytes: 14 * MiB });
+    .toMatchObject({ triggerBytes: 16 * MiB, targetBytes: Math.floor(16 * MiB * 0.44) });
   expect(requestSizeBudgetAfterRejection({ triggerBytes: 16 * MiB, targetBytes: 6 * MiB }, error, actual, 'gpt'))
     .toMatchObject({ triggerBytes: 16 * MiB, targetBytes: 6 * MiB });
   const equalLimit = requestSizeBudgetAfterRejection(undefined, { kind: 'request-too-large', limitBytes: 14 * MiB }, { bytes: 14 * MiB, images: 3 }, 'gpt');
