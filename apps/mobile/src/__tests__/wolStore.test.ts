@@ -221,6 +221,34 @@ describe('Mobile wolStore', () => {
     }
     expect(calls['other-legacy']).toEqual(['probe', 'probe', 'probe']);
   });
+  // Cursor Bugbot（#15747）：结论作废（链路、版本或时间变了）时不再等 15 秒冷却，非强制的列表探测立即重问一次，
+  // 界面不会一直停在「需要更新」直到下拉刷新。
+  it('asks again right away, inside the cooldown, once the update-required verdict no longer holds', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    let probes = 0;
+    const invoke = vi.fn(async () => {
+      probes += 1;
+      throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', `channel '${WOL_WAKE_CHANNEL}' not allowed remotely`);
+    }) as unknown as MachineStatusInvoker;
+    const connection = { getConnectionEpoch: () => 4, getPeerLinkGeneration: () => 1 };
+    let version = '0.1.157';
+    const readWolPeer: MobileWolPeerReader = (deviceId) => ({
+      link: readWolPeerLinkIdentity({ connectionFor: () => connection }, deviceId),
+      appVersion: version,
+    });
+    const listProbe = () => probeDeviceListLive(invoke, [], [], { wolProxyTargets: ['legacy-mac'], readWolPeer });
+
+    await listProbe();
+    vi.advanceTimersByTime(5_000);
+    await listProbe();
+    expect(probes).toBe(1);
+
+    version = '0.1.161';
+    await listProbe();
+    expect(probes).toBe(2);
+  });
+
   // #15747 终审：结论有时间上限（对端重启升级但链路和版本都没变时靠它）；设备离线或移出列表即作废；
   // 探测在途时链路换了、或设备离线了，迟到的拒绝不记。都经设备列表的入口（probeDeviceListLive 与 syncMobileWolOnlineDevices）。
   // #15747 第 2 轮终审 P2：设备页刚挂载、目录还没读回时是空列表，不能当作全部离线；只有读回的目录里确实没有它才算移出。

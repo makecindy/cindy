@@ -15,6 +15,7 @@ import {
   collectWolInterfacesFromNetworkMap,
   createWolPeerVerdict,
   extractWolErrorCode,
+  isSameWolPeerLink,
   isWolPeerVerdictCurrent,
   matchWolInterfacesBySubnet,
   parseWolProbeReply,
@@ -533,7 +534,8 @@ export function createWolService(ports: WolServicePorts) {
     requests.add(pending);
     try {
       const raw = await ports.invokePeerWol(peerId, request);
-      unsupportedPeers.delete(peerId);
+      // Only an answer from the link still current speaks for the peer; a late one from an older link leaves the cache.
+      if (isSameWolPeerLink(linkAtRequest, ports.readPeerLinkIdentity(peerId))) unsupportedPeers.delete(peerId);
       return raw;
     } catch (error) {
       if (

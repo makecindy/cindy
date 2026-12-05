@@ -495,6 +495,43 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
     }
   });
 
+  // Cursor Bugbot（#15747）：旧链路上迟到的成功回包同样不能删掉新链路上已记下的结论。
+  it('keeps the verdict of the current link when a success from an older link arrives late', async () => {
+    const peer = deviceLinkPeer();
+    peer.supportsWol = true;
+    const held: { release?: () => void } = {};
+    let holdNextReply = false;
+    peer.beforeReply = () => {
+      if (!holdNextReply) return undefined;
+      holdNextReply = false;
+      return new Promise<void>((resolve) => { held.release = resolve; });
+    };
+    const { router } = sessionPair({ deviceLink: legacyDeviceLink(peer), connected: false });
+    const { service, settle, syncRounds } = wolServiceOver(router, tempDir, () => [legacyHostRow()]);
+    try {
+      holdNextReply = true;
+      const late = service.getControllerStatusSnapshot();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(held.release).toBeDefined();
+      // 回包在途时对端换成不支持 WOL 的版本重新建链，新链路上的同步被拒并记下结论。
+      peer.supportsWol = false;
+      peer.generation += 1;
+      await syncRounds(1);
+      expect(peer.rejected).toEqual(['profile']);
+      // 旧链路的回包按当时的版本作答（成功），晚于新结论到达。
+      peer.supportsWol = true;
+      held.release!();
+      await settle(late);
+      expect(peer.accepted).toEqual(['probe']);
+      peer.supportsWol = false;
+      await syncRounds(5);
+      expect(peer.rejected).toEqual(['profile']);
+    } finally {
+      router.stop();
+      service.dispose();
+    }
+  });
+
   // #15747 终审 P2：请求在途时设备被遗忘、移出目录或离线，迟到的拒绝不能再写回结论。
   it('does not write back a rejection for a peer forgotten, removed from the directory or gone offline in flight', async () => {
     const peer = deviceLinkPeer();

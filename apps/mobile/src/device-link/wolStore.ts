@@ -173,14 +173,17 @@ export async function probeMobileWolProxy(
   const now = options.now ?? Date.now;
   const existing = proxyEntries.get(proxyDeviceId);
   const verdict = updateRequiredVerdicts.get(proxyDeviceId);
+  let verdictExpired = false;
   if (existing?.kind === 'update-required' && verdict && options.readPeer) {
     const peer = options.readPeer(proxyDeviceId);
     // Same link and version, within the time limit: the older Cindy would reject again, even on an explicit refresh.
     if (isWolPeerVerdictCurrent(verdict, peer.link, peer.appVersion, now())) return existing;
     updateRequiredVerdicts.delete(proxyDeviceId);
+    // The link, version or time limit changed: the cached "needs update" is stale, so ask now rather than after cooldown.
+    verdictExpired = true;
   }
   const last = probedAt.get(proxyDeviceId) ?? 0;
-  if (!options.force && existing && now() - last < MOBILE_WOL_PROBE_COOLDOWN_MS) {
+  if (!options.force && !verdictExpired && existing && now() - last < MOBILE_WOL_PROBE_COOLDOWN_MS) {
     return existing;
   }
 
