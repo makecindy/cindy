@@ -735,18 +735,34 @@ export class MakerScheduleRunner implements ScheduleRunner {
    * 读最新启动提示词并捕获代数（先代数后值）。读取失败返回空 patch（保持
    * 原启动选项，由保存即退役与发布点栅栏收敛）。仅本机普通任务调用。
    */
+  /** 上一次成功读到的启动提示词（跨 fire 对照，用于区分用户清空与读取失败）。 */
+  private lastStartupPromptRead: string | undefined;
+
   private async readStartupPromptPatch(): Promise<{
     userPrompt?: string;
     startupUserPromptGeneration?: number;
   }> {
     const reader = this.deps.readCurrentUserPrompt;
     if (!reader) return {};
-    try {
-      const latest = await this.deps.maker.readLatestStartupUserPrompt(reader);
-      if (typeof latest.userPrompt === 'string') {
-        return { userPrompt: latest.userPrompt, startupUserPromptGeneration: latest.generation };
-      }
-    } catch { /* 读取失败保持原状 */ }
+    let latest = await this.deps.maker.readLatestStartupUserPrompt(reader);
+    if (typeof latest.userPrompt !== 'string') {
+      // 首读为空：区分「用户清空（稳定态，继续）」与「读取失败（瞬时）」——
+      // 先重试一次再判定（评审 PRRT_kwDOTgdRUs6__59P）。
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      latest = await this.deps.maker.readLatestStartupUserPrompt(reader);
+    }
+    if (typeof latest.userPrompt === 'string') {
+      this.lastStartupPromptRead = latest.userPrompt;
+      return { userPrompt: latest.userPrompt, startupUserPromptGeneration: latest.generation };
+    }
+    if (this.lastStartupPromptRead) {
+      // 曾读到过非空值而本轮两读皆空：读取失败而非用户清空。此时必须放弃
+      // 本轮 fire——若继续，Maker 自读同样失败并把新代数记在「无提示词」
+      // 会话上，发布栅栏按代数一致放行，自定义提示词就此静默丢失。
+      throw new Error(
+        'SCHEDULE_STARTUP_PROMPT_READ_EMPTY: prior fire read a prompt, this fire read empty twice; deferring fire',
+      );
+    }
     return {};
   }
 
@@ -2537,7 +2553,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let promptPatch: { userPrompt?: string; startupUserPromptGeneration?: number } = {};
     if (this.deps.readCurrentUserPrompt) {
       await this.deps.waitForStartupPromptSweep?.();
-      promptPatch = await this.readStartupPromptPatch();
+      try {
+        promptPatch = await this.readStartupPromptPatch();
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'SCHEDULE_STARTUP_PROMPT_READ_EMPTY';
+        await this.notifyFailureSilent(schedule, ctx, message);
+        throw error;
+      }
     }
     const createSessionOpts = {
       ...promptPatch,

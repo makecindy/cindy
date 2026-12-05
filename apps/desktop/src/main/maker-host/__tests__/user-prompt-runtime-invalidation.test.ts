@@ -153,12 +153,26 @@ describe('invalidateLocalUserPromptRuntimes', () => {
   });
 
   it('skips retiring a codex session when the marker write fails and reports it', async () => {
-    writeCodexMarker.mockRejectedValueOnce(new Error('marker write failed'));
+    // 两次都失败（含重试）才放弃退役；瞬时失败由重试治愈，不在此场景内
+    writeCodexMarker
+      .mockRejectedValueOnce(new Error('marker write failed'))
+      .mockRejectedValueOnce(new Error('marker write failed again'));
     const maker = fakeMaker([fakeSession('cx-1', 'codex')]);
     const result = await invalidateLocalUserPromptRuntimes(maker);
     // 关闭一个 resume 会跳过指令的 codex 运行时等于白关 —— 不退役并如实计数。
     expect(maker.closeCalls.map((call) => call.id)).toEqual([]);
     expect(result.failedSessionIds).toEqual(['cx-1']);
+    expect(writeCodexMarker).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a transient codex marker write failure and retires normally', async () => {
+    writeCodexMarker.mockRejectedValueOnce(new Error('marker write failed'));
+    const maker = fakeMaker([fakeSession('cx-1', 'codex')]);
+    const result = await invalidateLocalUserPromptRuntimes(maker);
+    // 首次失败后重试成功：退役照常，不计失败（评审 PRRT_kwDOTgdRUs6__59Q）
+    expect(writeCodexMarker).toHaveBeenCalledTimes(2);
+    expect(result.failedSessionIds).toEqual([]);
+    expect(maker.closeCalls.map((call) => call.id)).toEqual(['cx-1']);
   });
 
   it('collects per-session close failures without aborting the sweep', async () => {

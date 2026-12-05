@@ -165,12 +165,23 @@ export async function invalidateLocalUserPromptRuntimes(
     eligible.map(async (session: Session) => {
       if (session.agentKind === 'codex') {
         try {
-          await writeCodexHistoryHasProductPrompt(session.id, false);
-        } catch {
+          try {
+            await writeCodexHistoryHasProductPrompt(session.id, false);
+          } catch {
+            // 瞬时写入抖动先重试一次；仍失败再走下方降级
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            await writeCodexHistoryHasProductPrompt(session.id, false);
+          }
+        } catch (error) {
           // 标记写失败时退役会让下一次 resume 静默沿用旧指令（resume 会跳过
-          // developerInstructions）—— 宁可这次不退役，也不留下「关了却没换指令」
+          // developerInstructions）——宁可这次不退役，也不留下「关了却没换指令」
           // 的运行时；空闲回收通道会稍后补上，下一次用户发送本就透传最新值。
+          // 与冷行清扫同口径：失败必须留痕（评审 PRRT_kwDOTgdRUs6__59Q）。
           markerFailures.add(session.id);
+          log.warn(
+            `failed to write codex marker before retiring live session ${session.id}`,
+            error instanceof Error ? { error: error.message } : { error: String(error) },
+          );
           return 'marker-write-failed' as const;
         }
       }
