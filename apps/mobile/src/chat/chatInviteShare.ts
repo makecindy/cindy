@@ -1,4 +1,4 @@
-import { foreignChatInvitationRegion, foreignGroupPublicAddressRegion } from '@cindy/device-link';
+import { foreignChatInvitationRegion, groupPublicAddressHostRegion, parseGroupPublicAddress } from '@cindy/device-link';
 import { BUILD_AUTH_REGION, getMobileEndpointForRealm } from '@/config/env';
 import type { ApiFetchOptions } from '@/api/client';
 
@@ -25,9 +25,13 @@ function shareBase(value: () => string): string {
  */
 export function foreignChatInviteRegion(link: string): 'cn' | 'global' | null {
   try {
-    const base = getMobileEndpointForRealm(BUILD_AUTH_REGION, 'shareBaseUrl');
-    return foreignChatInvitationRegion(link, base, BUILD_AUTH_REGION)
-      ?? foreignGroupPublicAddressRegion(link, base, BUILD_AUTH_REGION);
+    // A public address needs only the Chat Server; compare its official host
+    // directly so a missing optional shareBaseUrl cannot hide a region mismatch.
+    if (parseGroupPublicAddress(link)) {
+      const region = groupPublicAddressHostRegion(link);
+      return region && region !== BUILD_AUTH_REGION ? region : null;
+    }
+    return foreignChatInvitationRegion(link, getMobileEndpointForRealm(BUILD_AUTH_REGION, 'shareBaseUrl'), BUILD_AUTH_REGION);
   } catch { return null; }
 }
 

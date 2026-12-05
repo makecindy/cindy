@@ -8,6 +8,7 @@ const h = vi.hoisted(() => ({
   build: 'cn' as 'cn' | 'global',
   // 故意与 build 不同：证明判定与解析都不看登录区服。
   realm: 'global' as 'cn' | 'global',
+  missingShare: false,
 }));
 
 vi.mock('@/config/env', () => ({
@@ -15,7 +16,7 @@ vi.mock('@/config/env', () => ({
   getActiveMobileSessionRealm: () => h.realm,
   getMobileEndpointForRealm: (realm: 'cn' | 'global', key: string) =>
     key === 'shareBaseUrl'
-      ? (realm === 'cn' ? 'https://share.cindy.com.cn' : 'https://share.cindy.app')
+      ? (h.missingShare ? '' : realm === 'cn' ? 'https://share.cindy.com.cn' : 'https://share.cindy.app')
       : '',
 }));
 
@@ -26,7 +27,7 @@ const token = 'C'.repeat(43);
 const cnLink = `https://share.cindy.com.cn/chat-invite/${id}`;
 const globalLink = `https://share.cindy.app/chat-invite/${id}`;
 
-afterEach(() => { vi.unstubAllGlobals(); h.build = 'cn'; h.realm = 'global'; });
+afterEach(() => { vi.unstubAllGlobals(); h.build = 'cn'; h.realm = 'global'; h.missingShare = false; });
 
 it('中国版登录国际区账号：自己生成的国内链接不算跨区', () => {
   h.build = 'cn';
@@ -52,6 +53,14 @@ it('非官方分享域名与非链接文本保持原样放行', () => {
   h.realm = 'global';
   expect(foreignChatInviteRegion(`https://share.example.test/chat-invite/${id}`)).toBeNull();
   expect(foreignChatInviteRegion('not a link')).toBeNull();
+});
+
+it('分享端点缺失时仍能识别官方公开群地址的跨区', () => {
+  h.build = 'cn';
+  h.missingShare = true;
+  expect(foreignChatInviteRegion('https://share.cindy.app/g/cindy')).toBe('global');
+  expect(foreignChatInviteRegion('https://share.cindy.com.cn/g/cindy')).toBeNull();
+  expect(foreignChatInviteRegion('cindy://public-group/cindy')).toBeNull();
 });
 
 it('口令解析的兜底 base 用安装包区域，不用登录区服', async () => {
