@@ -40,6 +40,7 @@ export interface BranchSyncReadOptions {
   signal?: AbortSignal;
   timeoutMs?: number;
   deadlineAtMs?: number;
+  resolveAuthorizedCheckout?: (checkout: string) => Promise<string>;
 }
 
 /** One request's Git access. Write paths use the default context and never change. */
@@ -291,15 +292,17 @@ async function readBranchSyncStatusWithin(
       }
     }
     if (checkouts.length > 1) return { ...status, blocked: 'multiple-checkouts' };
-    if (git.readOnly && checkouts.length === 1) {
+    let checkout = checkouts[0];
+    if (git.readOnly && checkout) {
+      if (options?.resolveAuthorizedCheckout) checkout = await options.resolveAuthorizedCheckout(checkout);
       // A checkout is only readable when Git proves it belongs to this repository's common dir.
       const baseCommon = await git.text(baseRepo, 'rev-parse', '--path-format=absolute', '--git-common-dir');
-      const checkoutCommon = await git.text(checkouts[0], 'rev-parse', '--path-format=absolute', '--git-common-dir');
+      const checkoutCommon = await git.text(checkout, 'rev-parse', '--path-format=absolute', '--git-common-dir');
       if (path.resolve(checkoutCommon) !== path.resolve(baseCommon)) {
         throw new ReadOnlyGitUnavailableError('checkout belongs to another repository');
       }
     }
-    status.checkoutPath = checkouts[0];
+    status.checkoutPath = checkout;
   }
   const dirty = status.checkoutPath
     ? dirtyPaths(

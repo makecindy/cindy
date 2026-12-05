@@ -14,7 +14,7 @@ import {
   reconcilePendingSafeDirectoryCleanups,
   suggestName,
 } from '../../../desktop/src/main/worktree/WorktreeManager.js';
-import { readBranchSyncStatus, readOriginDefaultBranch } from '../../../desktop/src/main/worktree/branchSync.js';
+import { readBranchSyncStatus, readOriginDefaultBranch, type BranchSyncReadOptions } from '../../../desktop/src/main/worktree/branchSync.js';
 import { createReadOnlyGitBudget, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
 import type { BranchSyncRequest } from '../../../desktop/src/shared/worktreeBranchSync.js';
@@ -28,6 +28,8 @@ import {
   readOwnerWorktreeScope,
   type OwnerStampLike,
 } from './worktree-read-scope.js';
+
+export type HostBranchSyncReadOptions = ReadOnlyGitBudget & Required<Pick<BranchSyncReadOptions, 'resolveAuthorizedCheckout'>>;
 
 export function detectHostWorktreeForRead(cwd: string, options?: ReadOnlyGitBudget) {
   const budget = createReadOnlyGitBudget(options);
@@ -109,7 +111,7 @@ export function createHostWorktreeLifecycle(profileDir: string) {
     async listAll(owner: OwnerStampLike, client?: CurrentDbClientSnapshot | null) {
       return registryForOwner(owner, client);
     },
-    branchSyncStatus: (request: BranchSyncRequest, options?: ReadOnlyGitBudget) =>
+    branchSyncStatus: (request: BranchSyncRequest, options: HostBranchSyncReadOptions) =>
       readBranchSyncStatus(request, { readOnly: true, ...options }),
     reconcilePendingSafeDirectoryCleanups: (...args: Parameters<typeof reconcilePendingSafeDirectoryCleanups>) => {
       ensureWriteEntry();

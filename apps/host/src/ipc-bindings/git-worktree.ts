@@ -37,7 +37,8 @@ import {
 import { listAllPrRefs, listPrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
-import { detectHostWorktreeForRead } from '../agent/worktree-lifecycle.js';
+import { detectHostWorktreeForRead, type HostBranchSyncReadOptions } from '../agent/worktree-lifecycle.js';
+import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 import type { BranchSyncRequest, BranchSyncStatus } from '../../../desktop/src/shared/worktreeBranchSync.js';
 import { branchSyncFailureMessage, parseBranchSyncRequest } from '../../../desktop/src/main/worktree/branchSyncHandlers.js';
@@ -56,7 +57,7 @@ export interface GitWorktreeLifecycleReads {
     client?: CurrentDbClientSnapshot | null,
   ): Promise<WorktreeMeta | null>;
   listAll(owner: OwnerStampLike, client?: CurrentDbClientSnapshot | null): Promise<WorktreeMeta[]>;
-  branchSyncStatus(request: BranchSyncRequest, options?: ReadOnlyGitBudget): Promise<BranchSyncStatus>;
+  branchSyncStatus(request: BranchSyncRequest, options: HostBranchSyncReadOptions): Promise<BranchSyncStatus>;
 }
 
 export interface GitWorktreeDeps {
@@ -328,8 +329,18 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
       await repoInsideScope(physical, scope, shared);
       try {
         // Read-only: no optional locks, no lazy fetch, no object writes, no ownership repair.
-        return await deps.getWorktree().branchSyncStatus({ ...request, baseRepo: physical }, shared);
+        return await deps.getWorktree().branchSyncStatus({ ...request, baseRepo: physical }, {
+          ...shared,
+          resolveAuthorizedCheckout: async (checkout) => {
+            const directory = path.isAbsolute(checkout) ? await resolveOwnedDirectory(checkout, scope) : null;
+            if (!directory || (directory !== physical && !(await repoInsideScope(directory, scope, shared)))) {
+              throwIpcError('PERMISSION_DENIED', 'Directory is outside this account projects');
+            }
+            return directory;
+          },
+        });
       } catch (error) {
+        if (isIpcError(error)) throw error;
         throwIpcError('INTERNAL', branchSyncFailureMessage(error));
       }
     }),
