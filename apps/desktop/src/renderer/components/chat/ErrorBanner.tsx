@@ -497,7 +497,9 @@ export function ErrorBanner({
           : undefined;
   const ipcRefusal = extractIpcError(new Error(error));
   const windowRefused = ipcRefusal?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN';
-  const reselectModel = windowRefused ? onReselectFailedModel : undefined;
+  const companionModelRequired = ipcRefusal?.code === 'PRECONDITION_FAILED'
+    && ipcRefusal.message.replace(/^\[PRECONDITION_FAILED\]\s*/, '').trim() === '请先选择已开启的伙伴模型';
+  const reselectModel = windowRefused || companionModelRequired ? onReselectFailedModel : undefined;
   const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
   const remoteErrorCode = parseAgentErrorCode(error)?.code;
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
@@ -660,7 +662,9 @@ export function ErrorBanner({
   const piCloudContextRecovery = agentKind === 'pi'
     ? /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?\[PI_STARTUP_CLOUD_CONTEXT_FILE\] ([^\r\n]+)\npi rpc timeout after \d+ms: [^\r\n]+$/.exec(error)?.[1]
     : undefined;
-  if (windowRefused) {
+  if (companionModelRequired) {
+    displayError = t('chat.errorBanner.companionModelRequired');
+  } else if (windowRefused) {
     displayError = t('ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
     hasSpecialGuidance = false;
   } else if (piCloudContextRecovery) {

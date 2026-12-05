@@ -1291,6 +1291,12 @@
       "settings": "操作",
       "sound": "聲音",
       "showConnectionInfo": "在畫面上顯示連線資訊",
+      "connectionRoute": "路線選擇",
+      "routeAuto": "自動",
+      "routeDirect": "直連",
+      "routeRelay": "中繼",
+      "connectionRouteHint": "自動依網路狀況選路；跨境直連卡頓時可切換至中繼。",
+      "connectionRouteRelayUnavailable": "目前網路未設定中繼，已自動退回直連。",
       "fullscreen": "全螢幕",
       "exitFullscreen": "結束全螢幕",
       "fps": "影格率",
@@ -1870,7 +1876,7 @@
       "deviceOnline": "線上",
       "deviceBusy": "忙碌",
       "deviceSeen": "最後上線：{{time}}",
-      "devicesRemoteSettings": "遠端控制設定",
+      "devicesManage": "裝置管理",
       "gateTitle": "登入後查看餘量",
       "gateBody": "在 Cindy 裡登入，或選擇跳過登入，這裡就會顯示訂閱餘量和今天的用量。",
       "settings": "管理",
@@ -3273,17 +3279,21 @@
         "localHint": "未登入狀態不使用 Cindy 帳號服務；請連線支援即時 ASR 的服務並配置獨立語音憑證。",
         "ariaLabel": "語音服務來源選擇",
         "options": {
-          "cindy": "Cindy 官方服務",
-          "byok": "自訂語音服務"
+          "cindy": "Cindy 預設",
+          "byok": "自訂"
         },
         "optionDescriptions": {
           "cindy": "使用 Cindy 帳號登入態，無需配置任何金鑰",
-          "byok": "使用具備 ASR 能力的服務及其獨立語音憑證"
+          "byok": "自選 Cindy AI 模型或自配即時 ASR 服務",
+          "cindyWithModel": "目前使用 {{model}} · 無需設定金鑰"
         },
         "asr": {
           "label": "識別模型",
           "hint": "語音轉文字使用的 ASR 模型。",
-          "ariaLabel": "語音識別模型選擇"
+          "ariaLabel": "語音識別模型選擇",
+          "byokGroup": "自配服務（BYOK）",
+          "cindyModel": "{{model}} · Cindy AI 閘道",
+          "cindyModelWithPrice": "{{model}} · 約 {{price}} / 分鐘"
         },
         "connectionTest": {
           "action": "測試連線",
@@ -3358,7 +3368,8 @@
           "codexRealtimeUnsupported": "Codex 登入不能用於即時語音識別，請選擇受支援的 ASR 服務。"
         },
         "manageProviders": "前往模型供應商",
-        "reset": "恢復預設"
+        "reset": "恢復預設",
+        "activeDefaultHint": "目前使用 {{model}} · Cindy 會自動為你更新推薦辨識模型，無需設定金鑰。"
       },
       "historyToggle": {
         "show": "展開近期歷史",
@@ -5482,6 +5493,31 @@
         "description": "本機儲存的 Bot ID、Secret 和 owner 繫結會被清除。",
         "confirm": "解綁",
         "cancel": "取消"
+      },
+      "qr": {
+        "description": "使用企業微信掃碼一鍵建立智慧機器人，確認後自動儲存憑證並連線。",
+        "scanned": "已掃碼，請在企業微信上確認建立…",
+        "connecting": "正在連線企業微信機器人…",
+        "openLink": "在瀏覽器開啟 QR Code",
+        "cancel": "取消授權",
+        "begin": "掃碼建立並連線",
+        "retry": "重新產生 QR Code",
+        "qrAlt": "企業微信機器人掃碼建立 QR Code",
+        "expiresIn": "QR Code 還有 {{seconds}} 秒過期",
+        "switchToManual": "已有機器人？手動填寫 Bot ID 與 Secret",
+        "switchToQr": "改用企業微信掃碼一鍵建立",
+        "openConsole": "開啟企業微信管理後台 ↗"
+      },
+      "saved": {
+        "errorHeading": "企業微信機器人連線失敗",
+        "conflictNote": "已儲存機器人憑證，但此 Bot ID 目前被其他裝置佔用。",
+        "errorNote": "機器人連結已保留，目前未能連線，可直接重新連線。",
+        "reconnect": "重新連線"
+      },
+      "lifecycleAnnouncement": {
+        "label": "上下線通知",
+        "cellLabel": "訊息通知",
+        "hint": "上下線時向 Bot 傳送通知訊息"
       }
     },
     "telegramBot": {
@@ -6576,6 +6612,11 @@
           "action": "更新",
           "updating": "更新中…",
           "installing": "下載完成，正在安裝…",
+          "autoUpdated": "已自動更新至 v{{version}}",
+          "permissionNotice": {
+            "title": "自動操作電腦需要重新授權",
+            "body": "cua-driver 已自動更新至 v{{version}}，macOS 要求重新授權後才能繼續操作電腦。點此開啟設定。"
+          },
           "toast": {
             "success": "cua-driver 已更新到最新版本",
             "failed": "cua-driver 更新失敗，請稍後重試"
@@ -8140,7 +8181,7 @@
           "discord": "在 Discord 開發者後台建立機器人，填入權杖。",
           "feishu": "在飛書或 Lark 開放平台建立應用，填入 App ID 和 App Secret。",
           "wechat": "掃碼連接你的個人微信。",
-          "wecom": "在企業微信管理後台建立智慧機器人，填入 Bot ID 和 Secret。",
+          "wecom": "使用企業微信掃碼一鍵建立智慧機器人，或手動填寫 Bot ID 與 Secret。",
           "dingtalk": "在釘釘開放平台建立機器人應用，填入 Client ID 和 Client Secret。"
         },
         "officialHint": "無需自建應用，直接連接你的 Cindy 帳號。",
@@ -9246,6 +9287,10 @@
       "yielded": {
         "shortcut": "預設按鍵與「{{name}}」的快速鍵衝突，已停用。點選右側可重新設定。",
         "voice": "預設鍵位因與語音輸入快速鍵衝突已自動讓位，點擊右側可重新設定"
+      },
+      "openCompanion": {
+        "label": "開啟夥伴對話",
+        "description": "開啟這位夥伴的主對話，並將焦點移到訊息輸入框。"
       },
       "quickSwitchRange": {
         "label": "快速切換至第 1–9 個可見任務",
@@ -13477,7 +13522,10 @@
         "label": "點名夥伴",
         "allBots": "所有夥伴",
         "groupBuddyTag": "群夥伴",
-        "allBotsHint": "僅夥伴"
+        "allBotsHint": "僅夥伴",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "開啟私聊",
+        "copyName": "複製名稱"
       },
       "composer": {
         "label": "群聊訊息",
@@ -15128,7 +15176,15 @@
           "attachmentsOmitted_other": "⚠️ 另有 {{count}} 個附件未傳送（企業微信單次最多傳送 {{max}} 個）。",
           "filesRejected_other": "⚠️ 有 {{count}} 個檔案附件未傳送（不在目前的工作目錄內或無法驗證）。",
           "imagesUnresolved_other": "⚠️ 有 {{count}} 張圖片未傳送（圖片已不存在或無法讀取）。",
-          "attachmentsFailed_other": "⚠️ 有 {{count}} 個附件傳送失敗，請稍後再試。"
+          "attachmentsFailed_other": "⚠️ 有 {{count}} 個附件傳送失敗，請稍後再試。",
+          "cardPrevPage": "上一頁",
+          "cardNextPage": "下一頁",
+          "cardPageDesc": "第 {{current}}/{{total}} 頁",
+          "thinking": "思考中…",
+          "lifecycleOnline": "🟢 Cindy 企業微信機器人已上線，傳訊息即可開始對話。",
+          "lifecycleOffline": "⚪ Cindy 企業微信機器人已離線。",
+          "welcomeBound": "你好！Cindy 企業微信機器人已就緒，直接傳訊息就能開始，傳送 /help 查看全部指令。",
+          "welcomeUnbound": "你好！傳一則訊息即可設為這台電腦的機器人主人，開始使用 Cindy，傳送 /help 查看全部指令。"
         }
       },
       "telegram": {
@@ -15435,12 +15491,16 @@
       "wecom": {
         "slash": {
           "new": "🌱 新任務已開始，之前的上下文已清空。",
-          "help": "🤖 可用指令：\n\n/new         開始新任務\n/stop        中止目前任務\n/exctr       結束現有接管\n/help        查看說明\n\n任務執行中可傳送 `!stop` 中止目前任務並清空排隊訊息。",
-          "unknownCommand": "無法辨識指令 `{{cmd}}`。可用指令：/new、/stop、/exctr、/help",
+          "help": "🤖 可用指令：\n\n/new         開始新任務（清空目前對話上下文）\n/project     切換專案目錄\n/model       切換模型\n/permission  切換權限模式\n/session     最近任務清單（快速接管續聊）\n/ctr         依專案遠端接管 desktop 任務\n/exctr       結束目前接管\n/settings    查看目前專案、模型與權限設定\n/stop        中止目前任務\n/help        查看說明\n\n任務執行中可傳送 `!stop` 立即中止並清空排隊訊息。",
+          "unknownCommand": "未識別指令 `{{cmd}}`。可用指令：/new、/project、/model、/permission、/session、/ctr、/exctr、/settings、/stop、/help",
           "detachedBySlash": "🚪 已結束接管，後續訊息回到企業微信對話。",
           "detachedByRevoke": "⚠️ desktop 端已收回接管，後續訊息回到企業微信對話。",
           "notAttached": "目前沒有正在接管的任務。",
-          "companionManagedCommand": "🧭 這個連線已交給夥伴，模型、權限和工作目錄跟隨夥伴設定。請在 Cindy 的夥伴設定裡修改。"
+          "companionManagedCommand": "🧭 這個連線已交給夥伴，模型、權限和工作目錄跟隨夥伴設定。請在 Cindy 的夥伴設定裡修改。",
+          "settings": "⚙️ 目前設定\n\n專案：{{workspace}}\nAgent：{{agent}}\n模型：{{model}}\n推理強度：{{effort}}\n權限：{{permission}}\n\n想改就傳 /project、/model、/permission～",
+          "settingsCompanion": "⚙️ 目前設定（夥伴）\n\n專案：{{workspace}}\nAgent：{{agent}}\n模型：{{model}}\n推理強度：{{effort}}\n權限：{{permission}}\n\n模型、權限和工作目錄跟隨夥伴設定，請在 Cindy 的夥伴設定裡修改。",
+          "companionDmNew": "🧭 這裡是夥伴的主對話，會一直接著聊，不會另開新任務。想換個話題直接說就好；需要單獨處理的事，夥伴會自己開背景任務。",
+          "companionLaneNew": "🌱 已為這個群組開始一段新對話，之前的上下文收起來了，從頭開始吧~"
         },
         "agent": {
           "completedNoText": "✅ 任務已完成（本輪沒有文字輸出）",
@@ -15482,7 +15542,13 @@
           },
           "ask": {
             "noOptionsHint": "_請直接回覆文字。_",
-            "resolved": "✅ 已選擇：{{option}}"
+            "resolved": "✅ 已選擇：{{option}}",
+            "multi": {
+              "title": "❓ 需要你確認幾件事",
+              "multiSelectHint": "（可複選）",
+              "submitLabel": "送出答案",
+              "selectedMark": "✅ "
+            }
           },
           "plan": {
             "title": "📋 執行計畫",
@@ -15530,7 +15596,25 @@
             "sessionBusyOldCardPlaceholder": "⏳ 該任務仍在執行，請稍後再試。",
             "sessionBusyPrompt": "⏳ **{{sessionTitle}}** 正在執行，請等待目前回合結束。",
             "takeoverLoadingPrompt": "⏳ 正在接管 **{{sessionTitle}}**…",
-            "newSessionWelcomePrompt": "✨ 已在 **{{workspaceName}}** 建立新任務，可以傳送第一則指令。"
+            "newSessionWelcomePrompt": "✨ 已在 **{{workspaceName}}** 建立新任務，可以傳送第一則指令。",
+            "recentSessions": {
+              "title": "🕑 最近的任務",
+              "hint": "點一個直接接管續聊（跨專案按時間排）· 想按專案挑用 /ctr · 🚪 退出取消",
+              "emptyBody": "_desktop 端還沒有活躍任務~ 先在 desktop 裡開一個再來_"
+            }
+          },
+          "project": {
+            "title": "📂 切個專案目錄",
+            "hint": "**目前**：{{name}}\n選一個專案，接下來的訊息就在那個目錄裡做事（會重開上下文，模型和權限設定保留）",
+            "emptyBody": "_desktop 端還沒有活躍的專案工作區~ 先在 desktop 裡開啟一個專案再來_",
+            "btnDialogue": "💬 回到對話",
+            "btnCancel": "🚪 算了",
+            "resolvedPick": "📂 已切到 **{{name}}** —— 新上下文已就位，直接傳指令開工。想回一般對話就傳 /project 選「回到對話」",
+            "resolvedDialogue": "💬 已回到對話目錄，上下文重新開始~",
+            "resolvedCancel": "🚪 沒切，維持現狀",
+            "switchFailed": "❌ 沒切過去：{{reason}}（目錄可能已被移動或刪除）",
+            "attachedUnsupported": "🎮 你正在用 /ctr 接管一個 desktop 任務——接管期間訊息直接進那個任務，不需要 /project。想切專案先 `/exctr` 退出接管",
+            "dialogueName": "對話（託管目錄）"
           }
         },
         "interaction": {
@@ -16291,7 +16375,7 @@
         "free": "限時免費",
         "discount": "立省 {{percent}}%",
         "perMillion": "模型標準價格",
-        "fixedFx": "按固定匯率 1 USD = 6.7 CNY 約算",
+        "fixedFx": "按參考匯率約算",
         "subscriptionEstimate": "價值估算，不代表實際帳單",
         "discountedVsStandard": "折扣中，較標準價省 {{percent}}%"
       },
@@ -17600,6 +17684,7 @@
       "failed": "圖片生成失敗，請重試"
     },
     "errorBanner": {
+      "companionModelRequired": "為此對話選擇可用模型，或到主力電腦的「設定 → 模型供應商 → 智慧路由 → 夥伴的模型」設定後重試原訊息。",
       "codexHelperUnavailable": "此任務已啟用 cindy_helper，但目前無法使用，任務結果可能無法回傳。",
       "codexHelperUnverified": "未能確認此任務的 cindy_helper 是否可用，任務結果可能無法回傳。",
       "requestFormatError": "應用程式送出的請求格式有誤，本次回覆未能完成。",
@@ -19717,6 +19802,7 @@
           }
         },
         "snoozeFailed": "無法儲存稍後處理時間，請檢查連線並確認任務所在電腦已更新。",
+        "completeFailed": "無法儲存「完成」，請檢查連線後重試。",
         "hours": "{{count}} 小時後",
         "hours_one": "{{count}} 小時後",
         "hours_other": "{{count}} 小時後",
@@ -20196,7 +20282,20 @@
         "fetchingRemote": "正在下載 {{percent}}%（{{received}} / {{total}} · {{speed}}）",
         "readErrorOffline": "與遠端裝置的連線已斷開，此檔案還沒有本地快取。恢復連線後再試",
         "readErrorRemoteFsUnavailable": "遠端環境尚未初始化，請先在任務中傳送一則訊息",
-        "fetchingRemoteUpload": "遠端準備中（上傳至中轉 {{percent}}%，{{received}} / {{total}} · {{speed}}）"
+        "fetchingRemoteUpload": "遠端準備中（上傳至中轉 {{percent}}%，{{received}} / {{total}} · {{speed}}）",
+        "spreadsheet": {
+          "viewModeAria": "表格檢視模式",
+          "tableView": "表格",
+          "sourceView": "原文",
+          "loading": "正在載入表格預覽…",
+          "emptySheet": "目前工作表為空",
+          "emptyFile": "檔案內容為空",
+          "sheetListAria": "工作表清單",
+          "dimensions": "{{rows}} 列 · {{cols}} 欄",
+          "truncatedNotice": "僅顯示前 {{shownRows}} 列、前 {{shownCols}} 欄（共 {{totalRows}} 列、{{totalCols}} 欄）",
+          "truncatedRowsNotice": "僅顯示前 {{shownRows}} 列（共 {{totalRows}} 列）",
+          "truncatedColsNotice": "僅顯示前 {{shownCols}} 欄（共 {{totalCols}} 欄）"
+        }
       },
       "sessionTabs": {
         "newSession": "新建任務",
@@ -21779,6 +21878,8 @@
       "catalogEmpty": "目前分類暫無技能",
       "local": "本地技能",
       "localEmpty": "還沒有本地技能",
+      "scanIncomplete": "部分技能未能載入，已載入的技能仍可使用",
+      "scanFailed": "未能載入本機技能",
       "installed": "已安裝",
       "globalScope": "全域",
       "sourceSkillhub": "SkillHub",
@@ -22526,7 +22627,7 @@
       "upstreamResponseIdleTimeout": "模型長時間沒有任何響應，本輪已自動中斷以免無限等待。已完成的工具呼叫都保留，可以直接發下一條訊息繼續。",
       "codexHistoryOversized": "圖片歷史太大，沒能自動恢復。請傳送「繼續」，Cindy 會接著完成目前任務。",
       "codexHistoryOversizedRemote": "這段歷史裡有過大的圖片，遠端壓縮送不出去。請在執行 Codex 的那台電腦上打開任務後再傳送，Cindy 會自動略去這些圖片並繼續。",
-      "codexCompactionNotConverging": "Codex 反覆壓縮上下文，但占用沒有降下來，這一輪已停止，避免一直循環。占空間的是固定說明和工具定義，壓縮去不掉。請新開一個任務繼續。",
+      "codexCompactionNotConverging": "Codex 反覆壓縮上下文，但回報的占用未能明顯降低，這一輪已自動停止，避免一直循環。原因尚未確定。",
       "codexCompactionNotConvergingModelSwitch": "Codex 反覆壓縮上下文，但占用沒有降下來，這一輪已停止。這個任務中途切換過模型，Codex 仍按切換前的上下文上限判斷。請切回原模型，或新開一個任務後再繼續。",
       "turnNoEventTimeout": "本輪長時間沒有任何進展（模型、工具與背景處理程序都沒有動靜），已自動中斷以免無限等待。可以直接發下一條訊息繼續。",
       "toolUseLoopDetected": "模型重複呼叫工具次數過多，Cindy 已停止這一輪以避免無限迴圈。可以傳送新訊息繼續。",
@@ -25541,6 +25642,7 @@
     "failed": "無法讀取或更新帳號。請檢查 CLI 登入和網路連線後重試。",
     "unreachable": "暫時連不上帳號服務，無法確認登入狀態。請檢查網路後重試。",
     "openDirectory": "開啟帳號目錄",
+    "claudeSettingsDirectoryHint": "使用者鉤子從此目錄的 settings.json 讀取。Cindy 不會在帳號目錄之間自動同步鉤子，包括 ~/.claude。",
     "openDirectoryFailed": "無法開啟帳號目錄，它可能已被移動或刪除。",
     "loginAgain": "重新登入",
     "login": "登入",
@@ -25704,8 +25806,8 @@
       "autoBalance": "其他來源配額偏緊或已有任務，優先用它分擔",
       "autoBalanceQuota": "綜合餘量與負載優先選它（還剩 {{left}}% 配額）",
       "lessBusy": "其他來源正在執行任務，先用空閒的它",
-      "paygFallback": "訂閱與共享暫不可用，改用按量付費來源兜底",
-      "paygReserve": "按量付費來源，其餘來源不可用時再兜底",
+      "paygFallback": "主力和備用都無法使用，改用按量付費的兜底來源",
+      "paygReserve": "按量付費的兜底來源，主力和備用都無法使用時啟用",
       "standbyQuotaNeutral": "還剩 {{left}}% 配額，{{reset}} 重設，這次沒輪到",
       "secondaryFallback": "主力來源暫不可用或較緊，改用備用來源",
       "secondaryReserve": "備用層級，主力來源可用時暫不使用",
@@ -25805,8 +25907,7 @@
       "tier": "優先順序",
       "tierAria": "「{{name}}」的優先順序",
       "tierHint": "依「主力 → 備用 → 兜底」順序選用，同層級內依配額與負載自動分配。",
-      "tierDefault": "預設",
-      "tierFollowSource": "跟隨來源",
+      "sourceTierHint": "每個來源預設都是主力，可以個別設為備用或兜底。",
       "tierOptions": {
         "primary": "主力",
         "secondary": "備用",

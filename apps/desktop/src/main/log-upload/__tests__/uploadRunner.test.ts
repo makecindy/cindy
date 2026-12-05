@@ -9,7 +9,8 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { AUTO_UPLOAD_MIN_INTERVAL_MS } from '../limits';
+import { AUTO_UPLOAD_MIN_INTERVAL_MS, MAX_LOGS_PER_BATCH } from '../limits';
+import { sendLogs } from '../logSink';
 import type { ClaimedMarker, PendingMarkerStore } from '../pendingMarkers';
 import type { CollectResult, LogUploadTarget, UploadRecord } from '../types';
 import {
@@ -395,5 +396,93 @@ describe('节流（崩溃-重启-崩溃循环）', () => {
     const manual = await runUpload(deps, { reason: 'manual', anchors: [], claimed: [] });
 
     expect(manual.kind).toBe('uploaded');
+  });
+});
+
+/**
+ * 测试价值（runUpload 透传多锚点与部分失败标记语义回归锁）
+ * - 生产入口与可观察结果：经 `runUpload` 接入真实 `sendLogs`，验证 `crash-backfill` 将完整
+ *   `request.anchors` 透传给发送层，第 2 批返回 503 时第 1 批已送达全部崩溃现场且 pending marker
+ *   被还原保留；全批 200 时正常清除标记；手动路径不传崩溃锚点。
+ * - Bug／规则依据：生产崩溃补传多批中途失败丢现场问题，以及
+ *   `docs/dev-rules/log-upload-and-redaction.md` §1.3 待补传标记原子清除不变量。
+ * - 现有覆盖缺口：相邻 `uploadRunner.test.ts` 用例均 mock 掉 `send`，未验证 `request.anchors`
+ *   透传至真实 `sendLogs` 及多批中断时的端到端标记收尾。
+ * - 最小失败输入：3 批共 1500 条日志含两个崩溃锚点，第 2 批返回 503；修复前第 1 批仅旧日志且不含崩溃现场。
+ * - tier：unit（内存 `fetchImpl` fake，无 I/O，单文件 < 5s）。
+ */
+describe('锚点透传与真实 sendLogs 分批收尾', () => {
+  it('多锚点 crash-backfill 第 2 批失败：第 1 批已送达两处崩溃现场，仍返回 failed 并保留全部标记；全成功后再清除', async () => {
+    const baseMs = Date.parse('2026-12-04T00:00:00.000Z');
+    const total = MAX_LOGS_PER_BATCH * 3;
+    const crashA = baseMs + 200 * 10_000;
+    const crashB = baseMs + 1450 * 10_000;
+    const records: UploadRecord[] = Array.from({ length: total }, (_, i) => ({
+      ts: new Date(baseMs + i * 10_000).toISOString(),
+      level: 'info',
+      src: 'main',
+      scope: 'lifecycle',
+      msg: i === 200 ? 'CRASH-A-FATAL' : i === 1450 ? 'CRASH-B-FATAL' : `line-${i}`,
+    }));
+
+    // 第一次补传：第 2 批 503 中断
+    const failFetch = vi
+      .fn<(input: string, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce({ status: 200 } as Response)
+      .mockResolvedValueOnce({ status: 503 } as Response);
+    const claims = [claim('tA', crashA), claim('tB', crashB)];
+    const first = harness({
+      collect: vi.fn(async () => collected(records, [crashA, crashB])),
+      send: (target, meta, recs, options) => sendLogs({ fetchImpl: failFetch }, target, meta, recs, options),
+    });
+
+    const failOutcome = await runUpload(first.deps, {
+      reason: 'crash-backfill',
+      anchors: [crashA, crashB],
+      claimed: claims,
+      crashToken: 'tA',
+      crashAtMs: crashA,
+    });
+
+    expect(failOutcome).toEqual({ kind: 'failed', status: 503 });
+    expect(failFetch).toHaveBeenCalledTimes(2);
+    const firstBatchLogs = (JSON.parse(failFetch.mock.calls[0][1]!.body as string) as {
+      __logs__: Array<Record<string, string>>;
+    }).__logs__;
+    expect(firstBatchLogs.some((l) => l.msg === 'CRASH-A-FATAL')).toBe(true);
+    expect(firstBatchLogs.some((l) => l.msg === 'CRASH-B-FATAL')).toBe(true);
+    // 关键不变量：部分成功必须保留全部 pending marker，不得清除
+    expect(first.markers.resolveClaimed).not.toHaveBeenCalled();
+    expect(first.markers.releaseClaimed).toHaveBeenCalledTimes(2);
+
+    // 下次启动重试：全部 3 批 200 成功 ⇒ 清除全部已覆盖标记
+    resetThrottleForTests();
+    const okFetch = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(
+      async () => ({ status: 200 } as Response),
+    );
+    const second = harness({
+      collect: vi.fn(async () => collected(records, [crashA, crashB])),
+      send: (target, meta, recs, options) => sendLogs({ fetchImpl: okFetch }, target, meta, recs, options),
+    });
+
+    const okOutcome = await runUpload(second.deps, {
+      reason: 'crash-backfill',
+      anchors: [crashA, crashB],
+      claimed: claims,
+      crashToken: 'tA',
+      crashAtMs: crashA,
+    });
+
+    expect(okOutcome).toEqual({ kind: 'uploaded', uploadCode: 'ABCD-2345', recordCount: total });
+    expect(okFetch).toHaveBeenCalledTimes(3);
+    expect(second.markers.resolveClaimed).toHaveBeenCalledTimes(2);
+    expect(second.markers.releaseClaimed).not.toHaveBeenCalled();
+  });
+
+  it('手动上传不向 send 传崩溃锚点', async () => {
+    const { deps, send } = harness();
+    await runUpload(deps, { reason: 'manual', anchors: [], claimed: [] });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]).toHaveLength(3);
   });
 });

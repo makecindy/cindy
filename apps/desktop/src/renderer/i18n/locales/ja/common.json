@@ -1291,6 +1291,12 @@
       "settings": "操作",
       "sound": "音声",
       "showConnectionInfo": "画面に接続情報を表示",
+      "connectionRoute": "経路の選択",
+      "routeAuto": "自動",
+      "routeDirect": "直接",
+      "routeRelay": "中継",
+      "connectionRouteHint": "自動はネットワーク状況に応じて経路を選びます。地域をまたぐ直接接続が不安定なときは中継に切り替えてください。",
+      "connectionRouteRelayUnavailable": "このネットワークには中継が設定されていないため、直接接続にフォールバックしました。",
       "fullscreen": "全画面表示",
       "exitFullscreen": "全画面表示を終了",
       "fps": "フレームレート",
@@ -1870,7 +1876,7 @@
       "deviceOnline": "オンライン",
       "deviceBusy": "使用中",
       "deviceSeen": "最終オンライン：{{time}}",
-      "devicesRemoteSettings": "リモート操作の設定",
+      "devicesManage": "デバイスを管理",
       "gateTitle": "ログインすると残りを確認できます",
       "gateBody": "Cindy にログインするか、ログインをスキップすると、ここにサブスクリプションの残りと今日の使用量が表示されます。",
       "settings": "管理",
@@ -3273,17 +3279,21 @@
         "localHint": "未ログイン状態では Cindy アカウントサービスを使用しません。リアルタイム ASR 対応サービスと専用の音声認証情報を設定してください。",
         "ariaLabel": "音声サービスソースの選択",
         "options": {
-          "cindy": "Cindy 公式サービス",
-          "byok": "カスタム音声サービス"
+          "cindy": "Cindy デフォルト",
+          "byok": "カスタム"
         },
         "optionDescriptions": {
           "cindy": "Cindy のログイン情報を使用し、キーの設定は不要です",
-          "byok": "ASR 対応サービスと専用の音声認証情報を使用します"
+          "byok": "Cindy AI のモデルまたは任意のリアルタイム ASR サービスを選択",
+          "cindyWithModel": "現在 {{model}} を使用中 · キー設定不要"
         },
         "asr": {
           "label": "認識モデル",
           "hint": "音声をテキストに変換する ASR モデル。",
-          "ariaLabel": "音声認識モデルの選択"
+          "ariaLabel": "音声認識モデルの選択",
+          "byokGroup": "独自サービス（BYOK）",
+          "cindyModel": "{{model}} · Cindy AI ゲートウェイ",
+          "cindyModelWithPrice": "{{model}} · 約 {{price}} / 分"
         },
         "connectionTest": {
           "action": "接続をテスト",
@@ -3358,7 +3368,8 @@
           "codexRealtimeUnsupported": "Codex ログインはリアルタイム音声認識には使用できません。対応する ASR サービスを選択してください。"
         },
         "manageProviders": "モデルプロバイダーを開く",
-        "reset": "既定に戻す"
+        "reset": "既定に戻す",
+        "activeDefaultHint": "現在 {{model}} を使用中 · Cindy が既定の音声認識モデルを自動更新します。キー設定は不要です。"
       },
       "historyToggle": {
         "show": "履歴を表示",
@@ -5482,6 +5493,31 @@
         "description": "保存済みの Bot ID、Secret、owner の紐付けをこのコンピューターから削除します。",
         "confirm": "連携解除",
         "cancel": "キャンセル"
+      },
+      "qr": {
+        "description": "WeCom で QR コードをスキャンしてスマートボットを作成します。承認すると認証情報が自動保存され接続されます。",
+        "scanned": "スキャンしました。WeCom アプリで作成を承認してください…",
+        "connecting": "WeCom ボットに接続中…",
+        "openLink": "ブラウザで QR ページを開く",
+        "cancel": "キャンセル",
+        "begin": "QR スキャンで作成して接続",
+        "retry": "QR コードを再生成",
+        "qrAlt": "WeCom ボット作成用 QR コード",
+        "expiresIn": "QR コードの有効期限まで残り {{seconds}} 秒",
+        "switchToManual": "ボットをお持ちですか？Bot ID と Secret を手動入力",
+        "switchToQr": "WeCom の QR スキャンに切り替え",
+        "openConsole": "WeCom 管理コンソールを開く ↗"
+      },
+      "saved": {
+        "errorHeading": "WeCom ボットの接続に失敗しました",
+        "conflictNote": "認証情報は保存されていますが、この Bot ID は別の端末で使用中です。",
+        "errorNote": "ボットの連携は保持されています。解除せずに再接続できます。",
+        "reconnect": "再接続"
+      },
+      "lifecycleAnnouncement": {
+        "label": "オンライン/オフライン通知",
+        "cellLabel": "メッセージ通知",
+        "hint": "接続・切断時に Bot へ通知メッセージを送信"
       }
     },
     "telegramBot": {
@@ -6576,6 +6612,11 @@
           "action": "更新",
           "updating": "更新中…",
           "installing": "ダウンロード完了、インストール中…",
+          "autoUpdated": "v{{version}} に自動更新しました",
+          "permissionNotice": {
+            "title": "コンピュータ自動操作の再許可が必要です",
+            "body": "cua-driver を v{{version}} に自動更新しました。コンピュータ自動操作を続けるには、macOS で権限を再度許可する必要があります。クリックして設定を開きます。"
+          },
           "toast": {
             "success": "cua-driver を最新バージョンに更新しました",
             "failed": "cua-driver の更新に失敗しました。しばらくしてからもう一度お試しください。"
@@ -9246,6 +9287,10 @@
       "yielded": {
         "shortcut": "既存の「{{name}}」と競合したため既定キーを譲りました。クリックして再設定できます。",
         "voice": "音声入力ショートカットと競合したため既定キーを譲りました。クリックして再設定できます。"
+      },
+      "openCompanion": {
+        "label": "仲間との会話を開く",
+        "description": "この仲間のメインの会話を開き、メッセージ入力欄にカーソルを移します。"
       },
       "quickSwitchRange": {
         "label": "表示中のタスク 1–9 へすばやく切替",
@@ -13477,7 +13522,10 @@
         "label": "仲間をメンション",
         "allBots": "すべての仲間",
         "groupBuddyTag": "グループの仲間",
-        "allBotsHint": "仲間のみ"
+        "allBotsHint": "仲間のみ",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "ダイレクトチャットを開く",
+        "copyName": "名前をコピー"
       },
       "composer": {
         "label": "グループチャットのメッセージ",
@@ -15128,7 +15176,15 @@
           "attachmentsOmitted_other": "⚠️ ほかに {{count}} 件の添付ファイルを送信していません（WeCom で一度に送信できるのは最大 {{max}} 件です）。",
           "filesRejected_other": "⚠️ {{count}} 件のファイル添付を送信していません（現在の作業ディレクトリ外にあるか、検証できませんでした）。",
           "imagesUnresolved_other": "⚠️ {{count}} 枚の画像を送信していません（画像が存在しないか、読み込めませんでした）。",
-          "attachmentsFailed_other": "⚠️ {{count}} 件の添付ファイルを送信できませんでした。しばらくしてからもう一度お試しください。"
+          "attachmentsFailed_other": "⚠️ {{count}} 件の添付ファイルを送信できませんでした。しばらくしてからもう一度お試しください。",
+          "cardPrevPage": "前へ",
+          "cardNextPage": "次へ",
+          "cardPageDesc": "{{current}}/{{total}} ページ",
+          "thinking": "考え中…",
+          "lifecycleOnline": "🟢 Cindy WeCom ボットがオンラインになりました。メッセージを送って始めましょう。",
+          "lifecycleOffline": "⚪ Cindy WeCom ボットがオフラインになりました。",
+          "welcomeBound": "こんにちは！Cindy WeCom ボットの準備ができました。メッセージを送るか、/help で全コマンドを確認できます。",
+          "welcomeUnbound": "こんにちは！メッセージを送るとこのコンピューターのオーナーとして紐付けられます。/help で全コマンドを確認できます。"
         }
       },
       "telegram": {
@@ -15435,12 +15491,16 @@
       "wecom": {
         "slash": {
           "new": "🌱 新しいタスクを開始しました。これまでのコンテキストはクリアされました。",
-          "help": "🤖 使用できるコマンド:\n\n/new         新しいタスクを開始\n/stop        現在のタスクを中止\n/exctr       リモート操作を終了\n/help        ヘルプを表示\n\nタスクの実行中に `!stop` を送ると、現在のタスクを中止して待機中のメッセージを消去します。",
-          "unknownCommand": "コマンド `{{cmd}}` は認識できません。使用できるコマンド: /new、/stop、/exctr、/help",
+          "help": "🤖 使用できるコマンド:\n\n/new         新しいタスクを開始\n/project     プロジェクトフォルダを切り替えて作業（bot 側で実行し、デスクトップは引き継ぎません）\n/model       モデルを切り替え\n/permission  権限モードを変更（auto / bypass / ask など）\n/session     最近のデスクトップのセッションを一覧表示。タップするとそのまま引き継いで続けられます\n/ctr         デスクトップのプロジェクトをリモートで引き継ぎ（引き継ぎ中にもう一度送るとセッションを切り替え）\n/exctr       リモート操作を終了\n/settings    現在のプロジェクト・Agent・モデル・推論強度・権限を確認\n/stop        現在のタスクを中止\n/help        ヘルプを表示\n\nタスクの実行中に `!stop` を送ると、現在のタスクを中止して待機中のメッセージを消去します。",
+          "unknownCommand": "コマンド `{{cmd}}` は認識できません。使用できるコマンド: /new、/project、/model、/permission、/session、/ctr、/exctr、/settings、/stop、/help",
           "detachedBySlash": "🚪 リモート操作を終了しました。以降のメッセージは WeCom の会話に戻ります。",
           "detachedByRevoke": "⚠️ Cindy Desktop 側でリモート操作が解除されました。以降のメッセージは WeCom の会話に戻ります。",
           "notAttached": "現在リモート操作中のタスクはありません。",
-          "companionManagedCommand": "🧭 この接続は仲間に任されているため、モデル・権限・作業ディレクトリは仲間の設定に従います。Cindy の仲間設定で変更してください。"
+          "companionManagedCommand": "🧭 この接続は仲間に任されているため、モデル・権限・作業ディレクトリは仲間の設定に従います。Cindy の仲間設定で変更してください。",
+          "settings": "⚙️ 現在の設定\n\nプロジェクト: {{workspace}}\nAgent: {{agent}}\nモデル: {{model}}\n推論強度: {{effort}}\n権限: {{permission}}\n\n変更するには /project、/model、/permission を送ってください。",
+          "settingsCompanion": "⚙️ 現在の設定（仲間）\n\nプロジェクト: {{workspace}}\nAgent: {{agent}}\nモデル: {{model}}\n推論強度: {{effort}}\n権限: {{permission}}\n\nモデル・権限・作業ディレクトリは仲間の設定に従います。Cindy の仲間の設定で変更してください。",
+          "companionDmNew": "🧭 ここは仲間のメイン会話で、ずっと続いていきます。新しいセッションは作りません。話題を変えたいときはそのまま伝えてください。別に進めるべき作業は、仲間が自分でバックグラウンドのセッションを開きます。",
+          "companionLaneNew": "🌱 このグループで新しい会話を始めました。これまでのコンテキストはしまっておきました。最初からどうぞ〜"
         },
         "agent": {
           "completedNoText": "✅ タスクが完了しました（このターンのテキスト出力はありません）",
@@ -15482,7 +15542,13 @@
           },
           "ask": {
             "noOptionsHint": "_テキストで直接返信してください。_",
-            "resolved": "✅ 選択しました: {{option}}"
+            "resolved": "✅ 選択しました: {{option}}",
+            "multi": {
+              "title": "❓ いくつか確認させてください",
+              "multiSelectHint": "（複数選択可）",
+              "submitLabel": "回答を送信",
+              "selectedMark": "✅ "
+            }
           },
           "plan": {
             "title": "📋 実行計画",
@@ -15530,7 +15596,25 @@
             "sessionBusyOldCardPlaceholder": "⏳ このタスクはまだ実行中です。しばらくしてからもう一度お試しください。",
             "sessionBusyPrompt": "⏳ **{{sessionTitle}}** は実行中です。現在のターンが終わるまでお待ちください。",
             "takeoverLoadingPrompt": "⏳ **{{sessionTitle}}** のリモート操作を開始しています…",
-            "newSessionWelcomePrompt": "✨ **{{workspaceName}}** に新しいタスクを作成しました。最初の指示を送ってください。"
+            "newSessionWelcomePrompt": "✨ **{{workspaceName}}** に新しいタスクを作成しました。最初の指示を送ってください。",
+            "recentSessions": {
+              "title": "🕑 最近のセッション",
+              "hint": "タップするとそのまま引き継いで続けられます（プロジェクトをまたいで新しい順）· プロジェクトから選ぶなら /ctr · 🚪 終了 でキャンセル",
+              "emptyBody": "_デスクトップにアクティブなセッションがまだありません。先にデスクトップで始めてください_"
+            }
+          },
+          "project": {
+            "title": "📂 プロジェクトフォルダを切り替え",
+            "hint": "**現在**: {{name}}\nプロジェクトを選ぶと、以降のメッセージはそのフォルダで作業します（文脈はリセットされ、モデルと権限の設定は維持されます）",
+            "emptyBody": "_デスクトップにアクティブなプロジェクトワークスペースがまだありません。先にデスクトップでプロジェクトを開いてください_",
+            "btnDialogue": "💬 チャットに戻る",
+            "btnCancel": "🚪 やめる",
+            "resolvedPick": "📂 **{{name}}** に切り替えました。新しい文脈の準備ができたので、指示を送ればすぐに始めます。通常のチャットに戻るには /project を送って「チャットに戻る」を選んでください",
+            "resolvedDialogue": "💬 チャット用のフォルダに戻りました。文脈は新しく始まります。",
+            "resolvedCancel": "🚪 切り替えず、そのままにしました",
+            "switchFailed": "❌ 切り替えられませんでした: {{reason}}（フォルダが移動または削除された可能性があります）",
+            "attachedUnsupported": "🎮 /ctr でデスクトップのセッションを引き継ぎ中です。引き継ぎ中のメッセージはそのセッションに直接届くので、/project は不要です。プロジェクトを切り替えるには、先に `/exctr` で引き継ぎを終了してください",
+            "dialogueName": "チャット（管理フォルダ）"
           }
         },
         "interaction": {
@@ -16292,7 +16376,7 @@
         "free": "期間限定無料",
         "discount": "{{percent}}%お得",
         "perMillion": "モデル標準価格",
-        "fixedFx": "固定レート 1 USD = 6.7 CNY による概算",
+        "fixedFx": "参考為替レートによる概算",
         "subscriptionEstimate": "価値の推定であり、実際の請求額ではありません",
         "discountedVsStandard": "割引中 · 標準価格から {{percent}}% お得"
       },
@@ -17601,6 +17685,7 @@
       "failed": "画像を生成できませんでした。もう一度お試しください"
     },
     "errorBanner": {
+      "companionModelRequired": "このチャットで利用できるモデルを選ぶか、メインのコンピューターで「設定 → モデルプロバイダー → スマートルーティング」から仲間のモデルを設定し、元のメッセージを再試行してください。",
       "codexHelperUnavailable": "このタスクでは cindy_helper が有効ですが、利用できません。タスクの結果を報告できない可能性があります。",
       "codexHelperUnverified": "このタスクの cindy_helper が利用可能か確認できませんでした。タスクの結果を報告できない可能性があります。",
       "requestFormatError": "アプリが送信したリクエストの形式に問題があり、返信を完了できませんでした。",
@@ -19717,6 +19802,7 @@
           }
         },
         "snoozeFailed": "後で処理する時刻を保存できませんでした。接続を確認し、タスクがあるコンピューターを更新してください。",
+        "completeFailed": "「完了」を保存できませんでした。接続を確認してもう一度お試しください。",
         "hours": "{{count}} 時間後",
         "hours_one": "{{count}} 時間後",
         "hours_other": "{{count}} 時間後",
@@ -20196,7 +20282,20 @@
         "fetchingRemote": "ダウンロード中 {{percent}}%（{{received}} / {{total}} · {{speed}}）",
         "readErrorOffline": "リモートデバイスとの接続が切断されており、このファイルはまだローカルにキャッシュされていません。再接続後にお試しください",
         "readErrorRemoteFsUnavailable": "リモート環境が未初期化です。先にこのセッションでメッセージを送信してください",
-        "fetchingRemoteUpload": "リモートで準備中（アップロード {{percent}}%、{{received}} / {{total}} · {{speed}}）"
+        "fetchingRemoteUpload": "リモートで準備中（アップロード {{percent}}%、{{received}} / {{total}} · {{speed}}）",
+        "spreadsheet": {
+          "viewModeAria": "表の表示モード",
+          "tableView": "表",
+          "sourceView": "原文",
+          "loading": "スプレッドシートのプレビューを読み込み中…",
+          "emptySheet": "このシートは空です",
+          "emptyFile": "このファイルは空です",
+          "sheetListAria": "ワークシート一覧",
+          "dimensions": "{{rows}} 行 · {{cols}} 列",
+          "truncatedNotice": "先頭 {{shownRows}} 行・{{shownCols}} 列のみ表示しています（全 {{totalRows}} 行・{{totalCols}} 列）",
+          "truncatedRowsNotice": "先頭 {{shownRows}} 行のみ表示しています（全 {{totalRows}} 行）",
+          "truncatedColsNotice": "先頭 {{shownCols}} 列のみ表示しています（全 {{totalCols}} 列）"
+        }
       },
       "sessionTabs": {
         "newSession": "新規セッション",
@@ -21779,6 +21878,8 @@
       "catalogEmpty": "このカテゴリにはスキルがありません",
       "local": "ローカルスキル",
       "localEmpty": "ローカルスキルはまだありません",
+      "scanIncomplete": "一部のスキルを読み込めませんでした。読み込めたスキルは引き続き使用できます。",
+      "scanFailed": "ローカルスキルを読み込めませんでした。",
       "installed": "インストール済み",
       "globalScope": "グローバル",
       "sourceSkillhub": "SkillHub",
@@ -22526,7 +22627,7 @@
       "upstreamResponseIdleTimeout": "モデルから長時間応答がなかったため、無限待機を避けるためこのターンを自動中断しました。完了したツール呼び出しは保持されています。次のメッセージを送信して続行できます。",
       "codexHistoryOversized": "画像の履歴が大きすぎて、自動では再開できません。「続けて」と送ると、Cindy が現在のタスクを再開します。",
       "codexHistoryOversizedRemote": "履歴に過大な画像があり、リモート圧縮を完了できません。Codex を実行している端末でこのタスクを開いて再送信してください。Cindy が画像を省略して続けます。",
-      "codexCompactionNotConverging": "Codex がコンテキストの圧縮を繰り返してもサイズが下がらないため、無限ループを避けるためにこのターンを停止しました。減らない分は固定の説明とツール定義です。新しいセッションを開始して続けてください。",
+      "codexCompactionNotConverging": "Codex がコンテキストの圧縮を繰り返しても報告されたサイズが十分に減らなかったため、ループを防ぐためにこのターンを自動的に停止しました。原因はまだ特定されていません。",
       "codexCompactionNotConvergingModelSwitch": "Codex がコンテキストの圧縮を繰り返してもサイズが下がらないため、このターンを停止しました。このタスクは途中でモデルを切り替えており、Codex は切り替え前の上限で判断しています。元のモデルに戻すか、新しいセッションを開始して続けてください。",
       "turnNoEventTimeout": "このターンは長時間まったく進展がなかったため（モデル・ツール・バックグラウンド処理のすべてが無反応）、無限待機を避けるため自動中断しました。次のメッセージを送信して続行できます。",
       "toolUseLoopDetected": "モデルがツール呼び出しを繰り返したため、無限ループを防ぐためこのターンを停止しました。新しいメッセージを送信して続行できます。",
@@ -25541,6 +25642,7 @@
     "failed": "アカウントの取得または更新ができませんでした。CLI のログインとネットワーク接続を確認して、もう一度お試しください。",
     "unreachable": "アカウントサービスに接続できないため、ログイン状態を確認できません。ネットワークを確認して、もう一度お試しください。",
     "openDirectory": "アカウントフォルダーを開く",
+    "claudeSettingsDirectoryHint": "ユーザーフックはこのディレクトリの settings.json から読み込まれます。Cindy は ~/.claude を含むアカウントディレクトリ間でフックを自動同期しません。",
     "openDirectoryFailed": "アカウントフォルダーを開けませんでした。移動または削除された可能性があります。",
     "loginAgain": "再ログイン",
     "login": "ログイン",
@@ -25705,8 +25807,8 @@
       "autoBalance": "他のソースの余裕が少ないため負荷分散で選択",
       "autoBalanceQuota": "クォータの余裕と負荷を考慮して優先（残り {{left}}%）",
       "lessBusy": "他のソースが実行中のため空いているこちらを先に使用",
-      "paygFallback": "サブスクリプションや共有ソースが使えないため従量課金へフォールバック",
-      "paygReserve": "従量課金ソース（他のソースが使えないときの予備）",
+      "paygFallback": "主力と予備が利用できないため、従量課金のフォールバックを使用",
+      "paygReserve": "従量課金のフォールバック。主力と予備が利用できないときに使用",
       "standbyQuotaNeutral": "残り {{left}}%、{{reset}} にリセット予定（今回は見送り）",
       "secondaryFallback": "主力ソースが利用不可または逼迫しているため、予備ソースを使用",
       "secondaryReserve": "予備段階。主力ソースが使える間は温存",
@@ -25806,8 +25908,7 @@
       "tier": "優先度",
       "tierAria": "「{{name}}」の優先度",
       "tierHint": "「主力 → 予備 → フォールバック」の順で選び、同じ段階内は配額と負荷で自動的に振り分けます。",
-      "tierDefault": "デフォルト",
-      "tierFollowSource": "ソースに従う",
+      "sourceTierHint": "各ソースの初期設定は「主力」です。個別に「予備」または「フォールバック」に変更できます。",
       "tierOptions": {
         "primary": "主力",
         "secondary": "予備",

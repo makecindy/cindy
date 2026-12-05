@@ -769,6 +769,8 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'notificationShowSessionEvent': () => undefined,
     'maker.autoTitle': (args) => rpc('/sessions/auto-title', args?.[0] ?? {}),
     'notificationSetAppAttentionCount': () => undefined,
+    // Device icon choices feed the desktop menu bar / tray panel; a browser has neither.
+    'menubarSetDeviceIconPrefs': () => undefined,
     'localDb.orcaWorkflows.getCollaborationSettings': () => ({ enabled: false }),
     'maker.agentResourceSettingsGet': () => ({ maxProcesses: 4, memoryLimitMb: 4096 }),
     'remoteSsh.list': () => STATIC.remoteSshHosts,
