@@ -491,6 +491,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     const mixed = [...twoGroups, week('monthly', 90, 20)];
     expect(estimatesOf(mixed, [weekly], model)).toEqual([null, null]);
     expect(estimatesOf(mixed, [weekly])).toEqual([weekly, null]);
+    expect(estimatesOf(mixed, [gemini])).toEqual([null, null]);
   });
 
   it('prevents unknown-tier accounts from collapsing to weight=1 beside calibrated peers', () => {
@@ -501,6 +502,64 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     expect(resolved[0]!.share).toBeCloseTo(0.5, 4);
     expect(resolved[1]!.share).toBeCloseTo(0.5, 4);
     expect(resolved[1]!.source).toBe('equal');
+    expect(resolved[1]!.fullUsd).toBeNull();
+  });
+
+  it.each([
+    { source: 'Claude', target: 'Gemini', plan: 'Pro', expectedWeight: 'plan-prior', expectedTokens: null },
+    { source: 'Claude', target: 'Gemini', plan: 'Ultra', expectedWeight: 'plan-prior', expectedTokens: null },
+    { source: 'Gemini', target: 'Gemini', plan: 'Pro', expectedWeight: 'tier-calibrated', expectedTokens: 20_000_000 },
+    { source: 'Gemini', target: 'Gemini', plan: 'Ultra', expectedWeight: 'tier-scaled', expectedTokens: 40_000_000 },
+    { source: 'account', target: 'Gemini', plan: 'Pro', expectedWeight: 'plan-prior', expectedTokens: null },
+  ])('borrows calibration only for comparable quota groups ($source to $target, $plan)', ({ source, target, plan, expectedWeight, expectedTokens }) => {
+    const window = (group: string, remainingPercent: number) => ({
+      label: group === 'account' ? 'weekly' : `${group} · weekly`,
+      remainingPercent,
+      resetsAt: NOW + 2 * HOUR,
+      windowMinutes: 10_080,
+    });
+    const modelFor = (group: string) => ({ id: group.toLowerCase() });
+    const base = { family: 'plugin:agy', name: 'Antigravity' };
+    const calibrated = {
+      ...base,
+      id: 'calibrated',
+      plan: 'Pro',
+      usage: { plugin: { windows: [window(source, 100), ...(source === 'account' ? [] : [window(source === 'Gemini' ? 'Claude' : 'Gemini', 50)])] } },
+      model: modelFor(source),
+      capacity: [readyEst({ poolKey: source === 'account' ? 'weekly' : capacityGroupPoolKey(source), fullUsd: 100, fullTokens: 20_000_000 })],
+    };
+    const warming = {
+      ...base,
+      id: 'warming',
+      plan,
+      usage: { plugin: { windows: [window('Claude', 90), window(target, 0)] } },
+      model: modelFor(target),
+      capacity: [readyEst({ poolKey: capacityGroupPoolKey(target), status: 'warming', fullUsd: null, fullTokens: null })],
+    };
+
+    for (const members of [[calibrated, warming], [warming, calibrated]]) {
+      const pool = computeWeightedQuotaPool(members, NOW);
+      expect(pool.members.find((member) => member.id === 'warming')).toMatchObject({
+        weightSource: expectedWeight,
+        fullTokens: expectedTokens,
+      });
+      expect(pool).toMatchObject({
+        calibrationCoverage: expectedTokens === null ? 'partial' : 'full',
+        totalFullTokens: expectedTokens === null ? null : 20_000_000 + expectedTokens,
+      });
+      expect(pool.recovery.nextWave).toMatchObject({ projectedPercent: 100, deltaTokens: expectedTokens });
+    }
+  });
+
+  it.each([
+    { donor: 'Claude', expectedWeight: 60 },
+    { donor: 'Gemini', expectedWeight: 100 },
+  ])('uses only comparable priced estimates to weigh unpriced calibration ($donor)', ({ donor, expectedWeight }) => {
+    const resolved = resolveMemberCapacityWeights([
+      { id: 'priced', family: 'plugin:agy', quotaGroupKey: capacityGroupPoolKey(donor), estimate: readyEst({ fullUsd: 100, fullWeightedTokens: 20_000_000 }) },
+      { id: 'unpriced', family: 'plugin:agy', quotaGroupKey: capacityGroupPoolKey('Gemini'), estimate: readyEst({ fullUsd: null, fullWeightedTokens: 20_000_000 }) },
+    ]);
+    expect(resolved[1]!.weight).toBeCloseTo(expectedWeight);
     expect(resolved[1]!.fullUsd).toBeNull();
   });
 

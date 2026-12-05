@@ -145,6 +145,8 @@ export interface ExtractedAccountQuotaState {
   shortWindow: QuotaPoolWindow | null;
   /** Every live limit of the account, so a second cycle window keeps capping a projected level. */
   levelWindows: QuotaLevelWindow[];
+  /** Canonical capacity key for a scoped quota group; null for the whole account. */
+  quotaGroupKey: string | null;
   /** Matched primary capacity estimate for this account (and model pool, if applicable). */
   primaryEstimate: SubscriptionCapacityEstimate | null;
   /** Matched 5h capacity estimate for this account (and model pool, if applicable). */
@@ -407,19 +409,19 @@ function extractWindowsFromUsage(
  */
 function selectAccountCapacityPair(
   estimates: readonly SubscriptionCapacityEstimate[] | null | undefined,
-  pluginGroupName: string | null,
+  quotaGroupKey: string | null,
 ): { primaryEstimate: SubscriptionCapacityEstimate | null; shortEstimate: SubscriptionCapacityEstimate | null } {
   if (!estimates?.length) return { primaryEstimate: null, shortEstimate: null };
 
-  if (pluginGroupName) {
-    const groupKey = capacityGroupPoolKey(pluginGroupName);
-    const groupShortKey = capacityShortPoolKey(groupKey);
-    const primary = estimates.find((e) => e.poolKey === groupKey) ?? null;
+  if (quotaGroupKey) {
+    const groupShortKey = capacityShortPoolKey(quotaGroupKey);
+    const primary = estimates.find((e) => e.poolKey === quotaGroupKey) ?? null;
     const shortEst = estimates.find((e) => e.poolKey === groupShortKey) ?? null;
     return { primaryEstimate: primary, shortEstimate: shortEst };
   }
 
-  const primaries = primaryCapacityEstimates(estimates);
+  const accountEstimates = estimates.filter((e) => !e.poolKey.startsWith('pool:'));
+  const primaries = primaryCapacityEstimates(accountEstimates);
   const primaryEstimate =
     primaries.find((e) => e.status === 'ready') ??
     primaries.find((e) => e.poolKey === 'weekly') ??
@@ -427,8 +429,8 @@ function selectAccountCapacityPair(
     null;
   const targetShortKey = primaryEstimate ? capacityShortPoolKey(primaryEstimate.poolKey) : CAPACITY_FIVE_HOUR_POOL_KEY;
   const shortEstimate =
-    estimates.find((e) => e.poolKey === targetShortKey && isShortCapacityPoolKey(e.poolKey)) ??
-    estimates.find((e) => isShortCapacityPoolKey(e.poolKey)) ??
+    accountEstimates.find((e) => e.poolKey === targetShortKey && isShortCapacityPoolKey(e.poolKey)) ??
+    accountEstimates.find((e) => isShortCapacityPoolKey(e.poolKey)) ??
     null;
   return { primaryEstimate, shortEstimate };
 }
@@ -529,7 +531,8 @@ export function extractAccountQuotaState(
   if (capacityPerGroup && !pluginGroupName && mainWindow.label) {
     pluginGroupName = parsePluginQuotaWindowLabel(mainWindow.label).groupName;
   }
-  const { primaryEstimate, shortEstimate } = selectAccountCapacityPair(input.capacity, pluginGroupName);
+  const quotaGroupKey = pluginGroupName ? capacityGroupPoolKey(pluginGroupName) : null;
+  const { primaryEstimate, shortEstimate } = selectAccountCapacityPair(input.capacity, quotaGroupKey);
 
   return {
     usableNowPercent,
@@ -538,6 +541,7 @@ export function extractAccountQuotaState(
     mainWindow,
     shortWindow,
     levelWindows,
+    quotaGroupKey,
     primaryEstimate,
     shortEstimate,
   };
@@ -919,6 +923,7 @@ export function computeWeightedQuotaPool(
       id: input.id,
       family: input.family,
       plan: input.plan,
+      quotaGroupKey: state.quotaGroupKey,
       estimate: state.primaryEstimate,
       shortEstimate: state.shortEstimate,
     })),

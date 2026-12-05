@@ -971,6 +971,8 @@ export interface CapacityWeightMemberInput {
   family?: string | null;
   /** Human-readable or raw plan label (e.g. 'Max 20x', 'Pro', 'Plus', 'Ultra'). */
   plan?: string | null;
+  /** Canonical scoped quota group key, even when this group has no estimate yet. */
+  quotaGroupKey?: string | null;
   /** Primary (weekly/monthly) capacity estimate for this member, if available. */
   estimate?: SubscriptionCapacityEstimate | null;
   /** Optional short-window (5h) capacity estimate for this member, if available. */
@@ -1121,10 +1123,10 @@ function medianPositive(values: readonly number[]): number | null {
  * Resolves comparable relative capacity weights across a set of subscription accounts / route
  * members using the 5-level cascade:
  *   1. Own ready calibrated capacity (`fullUsd`, or `fullWeightedTokens` converted cleanly).
- *   2. Same `(family, tierKey)` sibling calibrated average (instant warm-up for matching plans).
- *   3. Same `family` calibrated sibling scaled by tier multiplier ratio.
+ *   2. Calibrated sibling in the same family, quota group and plan tier.
+ *   3. Calibrated sibling in the same family and quota group, scaled by tier multiplier ratio.
  *   4. Static plan-tier weekly USD prior (weights only, no fabricated token display).
- *   5. Unknown tier: median of resolved same-family peers -> overall resolved median -> equal `1`.
+ *   5. Unknown tier: median of comparable peers -> overall resolved median -> equal `1` (weights only).
  */
 export function resolveMemberCapacityWeights(
   members: readonly CapacityWeightMemberInput[],
@@ -1134,20 +1136,21 @@ export function resolveMemberCapacityWeights(
   const parsed = members.map((member) => {
     const family = normalizeFamilyKey(member.family);
     const tier = normalizeCapacityPlanTier(family, member.plan);
+    const cohort = JSON.stringify([family, member.quotaGroupKey ?? null]);
     const est = member.estimate?.status === 'ready' ? member.estimate : null;
     const shortEst = member.shortEstimate?.status === 'ready' ? member.shortEstimate : null;
-    return { member, family, tier, est, shortEst };
+    return { member, cohort, tier, est, shortEst };
   });
 
-  // Collect USD-per-weighted-token ratio per family for converting unpriced weighted-token estimates.
-  const familyUsdPerWeighted = new Map<string, number[]>();
+  // Collect comparable USD-per-weighted-token ratios for unpriced weighted-token estimates.
+  const usdPerWeightedByCohort = new Map<string, number[]>();
   for (const row of parsed) {
     const usd = row.est?.fullUsd ?? null;
     const wt = row.est?.fullWeightedTokens ?? null;
     if (usd && usd > 0 && wt && wt > 0) {
-      const list = familyUsdPerWeighted.get(row.family) ?? [];
+      const list = usdPerWeightedByCohort.get(row.cohort) ?? [];
       list.push(usd / wt);
-      familyUsdPerWeighted.set(row.family, list);
+      usdPerWeightedByCohort.set(row.cohort, list);
     }
   }
 
@@ -1162,45 +1165,45 @@ export function resolveMemberCapacityWeights(
         weight: ownUsd,
         fullUsd: ownUsd,
         fullTokens: ownTokens,
-        family: row.family,
+        cohort: row.cohort,
         tier: row.tier,
       };
     }
     if (ownWt !== null) {
       const ratio =
-        medianPositive(familyUsdPerWeighted.get(row.family) ?? []) ??
+        medianPositive(usdPerWeightedByCohort.get(row.cohort) ?? []) ??
         DEFAULT_USD_PER_MILLION_WEIGHTED_TOKENS / 1_000_000;
       return {
         weight: Math.max(CAPACITY_MIN_FULL_USD, ownWt * ratio),
         fullUsd: null,
         fullTokens: ownTokens,
-        family: row.family,
+        cohort: row.cohort,
         tier: row.tier,
       };
     }
     return null;
   });
 
-  // Group calibrated peers by `(family, tierKey)` and by `family` (with known tier).
-  const byFamilyTier = new Map<string, { weights: number[]; usds: number[]; tokens: number[] }>();
-  const byFamilyWithTier = new Map<string, Array<{ weight: number; fullUsd: number | null; fullTokens: number | null; multiplier: number }>>();
+  // Index calibrated peers by cohort and plan tier, and by cohort across known tiers.
+  const byCohortTier = new Map<string, { weights: number[]; usds: number[]; tokens: number[] }>();
+  const byCohortWithTier = new Map<string, Array<{ weight: number; fullUsd: number | null; fullTokens: number | null; multiplier: number }>>();
   for (const entry of direct) {
     if (entry?.tier) {
-      const key = `${entry.family}|${entry.tier.tierKey}`;
-      const bucket = byFamilyTier.get(key) ?? { weights: [], usds: [], tokens: [] };
+      const key = `${entry.cohort}|${entry.tier.tierKey}`;
+      const bucket = byCohortTier.get(key) ?? { weights: [], usds: [], tokens: [] };
       bucket.weights.push(entry.weight);
       if (entry.fullUsd !== null) bucket.usds.push(entry.fullUsd);
       if (entry.fullTokens !== null) bucket.tokens.push(entry.fullTokens);
-      byFamilyTier.set(key, bucket);
+      byCohortTier.set(key, bucket);
 
-      const famList = byFamilyWithTier.get(entry.family) ?? [];
-      famList.push({
+      const peers = byCohortWithTier.get(entry.cohort) ?? [];
+      peers.push({
         weight: entry.weight,
         fullUsd: entry.fullUsd,
         fullTokens: entry.fullTokens,
         multiplier: entry.tier.multiplier,
       });
-      byFamilyWithTier.set(entry.family, famList);
+      byCohortWithTier.set(entry.cohort, peers);
     }
   }
 
@@ -1215,7 +1218,7 @@ export function resolveMemberCapacityWeights(
     if (own) {
       return {
         id: row.member.id,
-        family: row.family,
+        cohort: row.cohort,
         weight: own.weight,
         source: 'calibrated' as CapacityWeightSource,
         fullUsd: own.fullUsd,
@@ -1226,12 +1229,12 @@ export function resolveMemberCapacityWeights(
     }
 
     if (row.tier) {
-      const sameTier = byFamilyTier.get(`${row.family}|${row.tier.tierKey}`);
+      const sameTier = byCohortTier.get(`${row.cohort}|${row.tier.tierKey}`);
       const borrowedWeight = sameTier ? medianPositive(sameTier.weights) : null;
       if (sameTier && borrowedWeight !== null) {
         return {
           id: row.member.id,
-          family: row.family,
+          cohort: row.cohort,
           weight: borrowedWeight,
           source: 'tier-calibrated' as CapacityWeightSource,
           fullUsd: medianPositive(sameTier.usds),
@@ -1241,20 +1244,20 @@ export function resolveMemberCapacityWeights(
         };
       }
 
-      const famSiblings = byFamilyWithTier.get(row.family);
-      if (famSiblings && famSiblings.length > 0) {
-        const scaledWeights = famSiblings.map((s) => s.weight * (row.tier!.multiplier / s.multiplier));
-        const scaledUsds = famSiblings
+      const peers = byCohortWithTier.get(row.cohort);
+      if (peers && peers.length > 0) {
+        const scaledWeights = peers.map((s) => s.weight * (row.tier!.multiplier / s.multiplier));
+        const scaledUsds = peers
           .filter((s) => s.fullUsd !== null)
           .map((s) => s.fullUsd! * (row.tier!.multiplier / s.multiplier));
-        const scaledTokens = famSiblings
+        const scaledTokens = peers
           .filter((s) => s.fullTokens !== null)
           .map((s) => s.fullTokens! * (row.tier!.multiplier / s.multiplier));
         const w = medianPositive(scaledWeights);
         if (w !== null) {
           return {
             id: row.member.id,
-            family: row.family,
+            cohort: row.cohort,
             weight: w,
             source: 'tier-scaled' as CapacityWeightSource,
             fullUsd: medianPositive(scaledUsds),
@@ -1267,7 +1270,7 @@ export function resolveMemberCapacityWeights(
 
       return {
         id: row.member.id,
-        family: row.family,
+        cohort: row.cohort,
         weight: row.tier.defaultWeeklyUsd,
         source: 'plan-prior' as CapacityWeightSource,
         fullUsd: null,
@@ -1279,7 +1282,7 @@ export function resolveMemberCapacityWeights(
 
     return {
       id: row.member.id,
-      family: row.family,
+      cohort: row.cohort,
       weight: null as number | null,
       source: 'equal' as CapacityWeightSource,
       fullUsd: null,
@@ -1289,15 +1292,15 @@ export function resolveMemberCapacityWeights(
     };
   });
 
-  // Pass 3: Fill unknown-tier members using same-family median -> overall median -> 1.
-  const knownByFamily = new Map<string, number[]>();
+  // Pass 3: Fill unknown-tier weights using cohort median -> overall median -> 1.
+  const knownByCohort = new Map<string, number[]>();
   const allKnownWeights: number[] = [];
   for (const item of preliminary) {
     if (item.weight !== null && item.weight > 0) {
       allKnownWeights.push(item.weight);
-      const list = knownByFamily.get(item.family) ?? [];
+      const list = knownByCohort.get(item.cohort) ?? [];
       list.push(item.weight);
-      knownByFamily.set(item.family, list);
+      knownByCohort.set(item.cohort, list);
     }
   }
   const overallMedian = medianPositive(allKnownWeights) ?? 1;
@@ -1306,7 +1309,7 @@ export function resolveMemberCapacityWeights(
     const weight =
       item.weight !== null && item.weight > 0
         ? item.weight
-        : (medianPositive(knownByFamily.get(item.family) ?? []) ?? overallMedian);
+        : (medianPositive(knownByCohort.get(item.cohort) ?? []) ?? overallMedian);
     return { ...item, weight };
   });
 
