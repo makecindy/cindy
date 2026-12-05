@@ -38,7 +38,7 @@ import {
   subscriptionFamilyOf,
 } from '../usage/accountUsageLimit.js';
 import { readClaudeAccountUsageSnapshot } from '../usage/claudeAccountUsage.js';
-import { isGlmCodingPlanProviderId } from '../usage/glmCodingPlanUsage.js';
+import { isGlmCodingPlanTurnRoute } from '../usage/glmCodingPlanUsage.js';
 import { onCodexAutoResetRestored } from '../maker-ipc/usage.js';
 import { GoalController, GoalControllerDisposedError } from './controller';
 import { createMakerStartupGate } from '../maker-host/startup-gate.js';
@@ -169,7 +169,7 @@ export function startGoalController(deps: StartGoalControllerDeps): GoalControll
         // 所以只在本机会话里成立(远端会话的原文用的是那台机器的本地时间)。
         // 不读账号快照:这条路径没有订阅账号窗口可言。
         const glmResetAt = readGlmCodingPlanCycleResetAt(turnError, Date.now(), {
-          isGlmCodingPlan: isGlmCodingPlanProviderId(providerId),
+          isGlmCodingPlan: isGlmCodingPlanTurnRoute(providerId, agentKind, modelId),
           localTimeZoneTrusted: true,
         });
         if (glmResetAt !== null) return { limited: true, resetAtMs: glmResetAt };

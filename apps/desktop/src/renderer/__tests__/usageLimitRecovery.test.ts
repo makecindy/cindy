@@ -301,6 +301,10 @@ describe('usage limit recovery detection', () => {
     expect(isGlmCycleQuotaExhausted({ message: '已达到每周使用上限。' })).toBe(true);
     expect(isGlmCycleQuotaExhausted({ message: 'Too many requests' })).toBe(false);
     expect(isGlmCycleQuotaExhausted({ message: '请求过于频繁，请 1 分钟后再试' })).toBe(false);
+    // 只有 5 小时 / 每周是套餐的周期窗口:按量的 2 小时上限、以及「尚未用尽」都不是周期额度。
+    expect(isGlmCycleQuotaExhausted({ message: '已达到 2 小时的使用上限。' })).toBe(false);
+    expect(isGlmCycleQuotaExhausted({ message: '每周额度尚未用尽' })).toBe(false);
+    expect(isGlmCycleQuotaExhausted({ message: '本周额度已用尽，将于 2026-11-09 00:00:00 重置。' })).toBe(true);
     expect(isGlmCycleQuotaExhausted({ message: 'Your 5-minute limit resets in 1 min' })).toBe(false);
     expect(isGlmCycleQuotaExhausted(null)).toBe(false);
   });

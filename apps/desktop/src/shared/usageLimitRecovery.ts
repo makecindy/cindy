@@ -438,24 +438,33 @@ export function isBillingDepletionError(data: unknown): boolean {
 }
 
 /**
- * 智谱 GLM Coding Plan 的周期额度措辞：5 小时 / 每周窗口用尽。
- *
- * 只认「周期窗口 + 额度上限」的组合措辞。分钟级速率限制(「请求过于频繁」「每分钟 N 次」)
- * 不命中——那类报错既不写明周期窗口，也不给出周期重置时刻。
+ * 智谱 GLM Coding Plan 的周期窗口：5 小时窗口与每周窗口。其它小时数不是它的套餐窗口
+ * （按量的 2 小时 / 1 小时限流不是周期额度）。
  */
-const GLM_CYCLE_QUOTA_PATTERN =
-  /(?:\d+\s*小时|五\s*小时)\s*(?:的)?\s*(?:使用|积分)?\s*(?:上限|限额|额度|配额)|(?:每周|每\s*周|周)\s*(?:的)?\s*(?:使用|积分)?\s*(?:上限|限额|额度|配额)/;
+const GLM_CYCLE_WINDOW_PATTERN =
+  /(?<![0-9.])(?:5\s*小时|五\s*小时|每\s*周|本周|周)\s*(?:的)?\s*(?:使用|积分)?\s*(?:上限|限额|额度|配额)/;
+
+/** 「额度已经用尽」的措辞。 */
+const GLM_QUOTA_EXHAUSTED_PATTERN = /(?:已达到|已达|已超出|已超过|超出|超过|用尽|用完|耗尽|不足)/;
+
+/** 否定说法（「每周额度尚未用尽」）不能被当成用尽。 */
+const GLM_QUOTA_NOT_EXHAUSTED_PATTERN =
+  /(?:尚未|还未|未曾|还没|没有|未)\s*(?:达到|超出|超过|用尽|用完|耗尽)/;
 
 /**
  * 报错原文是否表明「周期额度已用尽」（智谱 GLM Coding Plan 的 5 小时 / 每周窗口）。
  *
- * 与「普通 429」的区别：普通 429 只是速率限制，文案里没有周期窗口的说法，
- * 也不会给出周期重置时刻——不能把它当成周期额度。
+ * 三个条件同时成立才算：文案里有周期窗口 + 额度计量词、有「用尽」的措辞、并且不是
+ * 「尚未用尽」这类否定说法。与「普通 429」的区别：普通 429 只是速率限制，文案里没有
+ * 周期窗口的说法，也不会给出周期重置时刻——不能把它当成周期额度。
  */
 export function isGlmCycleQuotaExhausted(data: unknown): boolean {
   const root = asRecord(data);
   if (!root) return false;
-  return GLM_CYCLE_QUOTA_PATTERN.test(collectText(collectRecords(root)));
+  const text = collectText(collectRecords(root));
+  return GLM_CYCLE_WINDOW_PATTERN.test(text)
+    && GLM_QUOTA_EXHAUSTED_PATTERN.test(text)
+    && !GLM_QUOTA_NOT_EXHAUSTED_PATTERN.test(text);
 }
 
 export function extractUsageLimitRecoveryHint(

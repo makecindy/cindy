@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 
 // 本机目录(供应商列表)是「来源是不是智谱 GLM Coding Plan」的判据;这里给一份可控的目录。
 const catalog = vi.hoisted(() => ({
-  providers: [] as Array<{ id: string; routing: Record<string, { upstream?: string }> }>,
+  providers: [] as Array<{
+    id: string;
+    routing: Record<string, { upstream?: string; authStrategy?: string; wireProtocol?: string }>;
+    models: Record<string, never[]>;
+  }>,
 }));
 vi.mock('../../maker-host/active-catalog.js', () => ({
   getActiveCatalog: () => ({ providers: catalog.providers }),
@@ -293,8 +297,26 @@ describe('UsageLimitAutoResume', () => {
         'API Error: Request rejected (429) · [1308][已达到 5 小时的使用上限。您的限额将在 2026-11-06 18:54:03 重置。]',
     };
 
-    function glmRoute(providerId: string, overrides: Partial<SessionUsageRoute> = {}) {
-      catalog.providers = [{ id: providerId, routing: {} }];
+    // 真实连接的两种上游:套餐端点(/api/anthropic)与按量端点(/api/paas/*)。
+    const CODING_ROUTE = {
+      upstream: 'https://open.bigmodel.cn/api/anthropic',
+      wireProtocol: 'anthropic-messages',
+      authStrategy: 'api-key-header',
+    };
+    const PAAS_ROUTE = {
+      upstream: 'https://open.bigmodel.cn/api/paas/v4',
+      wireProtocol: 'anthropic-messages',
+      authStrategy: 'api-key-header',
+    };
+
+    function glmRoute(
+      providerId: string,
+      overrides: Partial<SessionUsageRoute> = {},
+      routing: Record<string, { upstream?: string; authStrategy?: string; wireProtocol?: string }> = {
+        'claude-code': CODING_ROUTE,
+      },
+    ) {
+      catalog.providers = [{ id: providerId, routing, models: {} }];
       const route: SessionUsageRoute = {
         agentKind: 'claude-code', providerId, modelId: 'glm-5.3[1m]',
         agentDeviceId: null, remoteHostId: null, sdkSessionId: null,
@@ -327,7 +349,9 @@ describe('UsageLimitAutoResume', () => {
     });
 
     it('does not schedule the same wording on another API key provider', async () => {
-      const { route, deps } = glmRoute('deepseek');
+      const { route, deps } = glmRoute('deepseek', {}, {
+        'claude-code': { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' },
+      });
       const h = harness({
         now: () => NOW,
         resolveResetAt: (_id, signals) => resolveSessionUsageReset(route, signals, deps),
@@ -352,6 +376,16 @@ describe('UsageLimitAutoResume', () => {
       const { route, deps } = glmRoute('zhipu-coding-plan-cn', { remoteHostId: 'ssh' });
       deps.localFamilyOf.mockReturnValue('claude');
       // 报错来自远端主机:不带时区的时刻不按本机时区换算,也不因 GLM 例外而排期。
+      expect(await resolveSessionUsageReset(route, GLM_ERROR, deps)).toBeNull();
+    });
+
+    // 同一供应商可以同时配套餐端点与按量端点:判定必须落在**本轮**实际路由上,
+    // 不能因为「这个供应商有套餐」就给按量端点的 429 排期。
+    it('does not schedule the same wording on a pay-as-you-go route of the same provider', async () => {
+      const { route, deps } = glmRoute('zhipu', { agentKind: 'pi', modelId: 'glm-5.3' }, {
+        'claude-code': CODING_ROUTE,
+        pi: PAAS_ROUTE,
+      });
       expect(await resolveSessionUsageReset(route, GLM_ERROR, deps)).toBeNull();
     });
   });
