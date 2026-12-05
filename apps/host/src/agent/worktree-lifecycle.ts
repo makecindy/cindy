@@ -82,16 +82,11 @@ export function createHostWorktreeLifecycle(profileDir: string) {
     return projectWorktreeRegistry(entries, scope, owner);
   };
 
-  const hostCapabilities = async (probe: ReturnType<typeof detectCwd>) => ({
-    ...await probe, supportsRecoveryKeyDiscard: true, supportsCheckout: false,
-  });
-
   return {
     async detect(cwd: string, options?: ReadOnlyGitBudget) {
-      return hostCapabilities(detectCwd(cwd, options));
+      const result = await detectCwd(cwd, options);
+      return { ...result, supportsRecoveryKeyDiscard: true, supportsCheckout: false };
     },
-    detectForRead: (cwd: string, options?: ReadOnlyGitBudget) =>
-      hostCapabilities(detectHostWorktreeForRead(cwd, options)),
     async listBranches(baseRepo: string, options?: ReadOnlyGitBudget) {
       const budget = createReadOnlyGitBudget(options);
       const branches = await listBranches(baseRepo);

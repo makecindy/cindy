@@ -101,7 +101,7 @@ function getCleanupStore(): SafeDirectoryCleanupStoreBackend {
 configureWorktreeStorePorts({
   getStore,
   getCleanupStore,
-  getDataOwnerId: () => getActiveDataOwnerPushStamp().dataOwnerId,
+  getOwnerStamp: () => getActiveDataOwnerPushStamp(),
 });
 
 /**

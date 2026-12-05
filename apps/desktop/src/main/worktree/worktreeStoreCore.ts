@@ -9,6 +9,7 @@ import path from 'node:path';
 import type { WorktreeMeta } from './types';
 import { createLogger } from '../logger';
 import { withCrossProcessLock } from '../device-link/crossProcessLock';
+import type { DataOwnerPushStamp } from '../../shared/dataOwnerPush';
 
 const log = createLogger('worktreeStore');
 
@@ -34,12 +35,21 @@ export interface SafeDirectoryCleanupStoreBackend {
 export interface WorktreeStorePorts {
   getStore(): WorktreesStoreBackend;
   getCleanupStore(): SafeDirectoryCleanupStoreBackend;
-  getDataOwnerId(): string | null;
+  getOwnerStamp(): DataOwnerPushStamp;
 }
 
-function stampOwner(meta: WorktreeMeta): WorktreeMeta {
-  if (meta.ownerStamp?.dataOwnerId) return meta;
-  const ownerId = storePorts().getDataOwnerId();
+function isCurrentOwner(owner: DataOwnerPushStamp): boolean {
+  const current = storePorts().getOwnerStamp();
+  return current.dataOwnerId === owner.dataOwnerId && current.ownerGeneration === owner.ownerGeneration;
+}
+
+function stampOwner(owner: DataOwnerPushStamp, meta: WorktreeMeta, previous?: WorktreeMeta): WorktreeMeta {
+  const ownerId = owner.dataOwnerId;
+  if (!isCurrentOwner(owner)
+    || (previous?.ownerStamp && previous.ownerStamp.dataOwnerId !== ownerId)
+    || (meta.ownerStamp && meta.ownerStamp.dataOwnerId !== ownerId)) {
+    throw new Error('Worktree ownership changed before registry write');
+  }
   return ownerId ? { ...meta, ownerStamp: { dataOwnerId: ownerId } } : meta;
 }
 
@@ -165,9 +175,9 @@ export async function set(
   options?: WorktreeStoreSetOptions,
 ): Promise<void> {
   if (!sessionId) throw new Error('worktreeStore.set: sessionId is required');
-  const stamped = stampOwner(meta);
-  await mutateRegistry((map) => { map[sessionId] = stamped; }, beforeMutation);
-  if (options?.syncDb === false) return;
+  const owner = storePorts().getOwnerStamp();
+  await mutateRegistry((map) => { map[sessionId] = stampOwner(owner, meta, map[sessionId]); }, beforeMutation);
+  if (options?.syncDb === false || !isCurrentOwner(owner)) return;
   try {
     await setWorktreePathInDb(sessionId, meta.path);
   } catch (err) {
@@ -197,21 +207,21 @@ export async function replace(
   beforeMutation?: () => Promise<void>,
 ): Promise<void> {
   if (!sessionId) throw new Error('worktreeStore.replace: sessionId is required');
-  const ownerId = storePorts().getDataOwnerId();
+  const owner = storePorts().getOwnerStamp();
   await mutateRegistry((map) => {
-    const previousOwner = map[previousSessionId]?.ownerStamp?.dataOwnerId;
-    if (storePorts().getDataOwnerId() !== ownerId
-      || (previousOwner && previousOwner !== ownerId)
-      || (meta.ownerStamp?.dataOwnerId && meta.ownerStamp.dataOwnerId !== ownerId)) {
+    const previous = map[previousSessionId];
+    if (!owner.dataOwnerId || previous?.ownerStamp?.dataOwnerId !== owner.dataOwnerId) {
       throw new Error('Worktree ownership changed during transfer');
     }
-    if (expected && (JSON.stringify(map[previousSessionId]) !== JSON.stringify(expected)
-      || (previousSessionId !== sessionId && map[sessionId]))) {
+    if ((expected && JSON.stringify(previous) !== JSON.stringify(expected))
+      || (previousSessionId !== sessionId && map[sessionId])) {
       throw new Error('Worktree ownership changed during transfer');
     }
+    const stamped = stampOwner(owner, meta, previous);
     if (previousSessionId && previousSessionId !== sessionId) delete map[previousSessionId];
-    map[sessionId] = stampOwner(meta);
+    map[sessionId] = stamped;
   }, beforeMutation);
+  if (!isCurrentOwner(owner)) return;
   try {
     await setWorktreePathInDb(sessionId, meta.path);
   } catch (err) {

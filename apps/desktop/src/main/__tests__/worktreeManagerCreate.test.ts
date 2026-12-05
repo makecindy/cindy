@@ -262,7 +262,7 @@ describe('createWorktree naming authority', () => {
         },
       }),
       getCleanupStore: () => ({ get: () => [], set: () => {} }),
-      getDataOwnerId: () => 'test-owner',
+      getOwnerStamp: () => ({ dataOwnerId: 'test-owner', ownerGeneration: 1 }),
     });
     registry.configureWorktreeStoreDbSync(async (id, worktreePath) => {
       if (sessionPaths.has(id)) sessionPaths.set(id, worktreePath);

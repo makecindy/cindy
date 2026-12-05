@@ -112,6 +112,7 @@ function makeMeta(
     sourceBranch: 'main',
     createdAt,
     ephemeral: true,
+    ownerStamp: { dataOwnerId: currentOwner },
   };
 }
 
@@ -179,6 +180,33 @@ describe('WorktreePool safety', () => {
     expect(createWorktreeMock).toHaveBeenCalledOnce();
     expect(checkpointMock).not.toHaveBeenCalled();
     expect(storeMap.get(existing.sessionId)).toEqual(existing);
+  });
+
+  it('keeps each account’s pool and quota separate while preserving unattributed entries', async () => {
+    const pooled = makeMeta(baseRepo, 'account-a', '2026-05-26T00:00:00.000Z');
+    for (const meta of [pooled, ...Array.from({ length: 5 }, (_, index) =>
+      makeMeta(baseRepo, 'old-a-' + index, '2026-05-26T00:01:00.000Z'))]) {
+      fsSync.mkdirSync(meta.path, { recursive: true });
+      storeMap.set(meta.sessionId, meta);
+      if (meta === pooled) expect(await pool.releaseWorktree(meta.sessionId)).toBe('pooled');
+    }
+    currentOwner = 'owner-b';
+    const legacy = { ...makeMeta(baseRepo, 'legacy', '2026-05-26T00:02:00.000Z'), ownerStamp: undefined };
+    const owned = makeMeta(baseRepo, 'older-b', '2026-05-26T00:03:00.000Z');
+    const newest = makeMeta(baseRepo, 'active-b', '2026-05-26T00:04:00.000Z');
+    for (const meta of [legacy, owned, newest]) {
+      fsSync.mkdirSync(meta.path, { recursive: true });
+      storeMap.set(meta.sessionId, meta);
+    }
+    expect(await pool.releaseWorktree(legacy.sessionId)).toBe('preserved');
+    expect(await pool.releaseWorktree(newest.sessionId)).toBe('pooled');
+    expect(recyclePoolMock).not.toHaveBeenCalled();
+    currentOwner = 'owner-a';
+    await pool.drainOne(baseRepo);
+    expect(storeMap.get(pooled.sessionId)).toBeUndefined();
+    expect(storeMap.get(legacy.sessionId)).toEqual(legacy);
+    expect(storeMap.get(owned.sessionId)).toEqual(owned);
+    expect(storeMap.get(newest.sessionId)).toEqual(newest);
   });
 
   it('does not evict a worktree still referenced by an active session', async () => {

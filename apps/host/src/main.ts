@@ -2418,7 +2418,7 @@ const hostScheduler = createHostScheduler({
     worktree: {
       getForSession,
       listAll,
-      detectCwd: (cwd) => (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).detectForRead(cwd),
+      detectCwd: (cwd) => (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).detect(cwd),
       listBranches: (repo) => (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).listBranches(repo),
       suggestName: (repo) => (hostWorktreeLifecycle ??= createHostWorktreeLifecycle(resolveHostDataDir())).suggestName(repo),
       resolveCommit: revParseCommit,
