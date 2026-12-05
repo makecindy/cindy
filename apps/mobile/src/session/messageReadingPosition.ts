@@ -43,6 +43,7 @@ let hydration: { owner: typeof owner; epoch: number; done: Promise<void> } | und
 const hydrationListeners = new Set<() => void>();
 const touched = new Set<string>();
 const positions = new Map<string, { device: string; session: string; value?: MessageReadingPosition }>();
+const bookmarkScopeKey = (device?: string, session?: string) => JSON.stringify([device, session]);
 
 export function installMessageReadingPositionStorage(port: ReadingPositionStorage | undefined): void {
   storage = port;
@@ -207,8 +208,9 @@ export function hydrateMessageReadingPositions(accountKey = getMobileAuthOwner()
       if (typeof entry.device !== 'string' || !entry.device || typeof entry.session !== 'string' || !entry.session) continue;
       const value = parseSavedPosition(entry.value);
       if (!value) continue;
-      const entryKey = JSON.stringify([entry.device, entry.session]);
-      if (touched.has(entryKey)) continue;
+      const entryKey = bookmarkScopeKey(entry.device, entry.session);
+      if (touched.has(entryKey) || touched.has(bookmarkScopeKey(entry.device))
+        || touched.has(bookmarkScopeKey(undefined, entry.session)) || touched.has(bookmarkScopeKey())) continue;
       const existingEntry = positions.get(entryKey);
       if (existingEntry) {
         if (existingEntry.value === undefined) existingEntry.value = value;
@@ -300,7 +302,7 @@ export function clearPersistedMessageReadingPositions(accountKey?: string): Prom
 /** Small, account-scoped bookmarks only; message content stays in the existing history cache. */
 export function messageReadingPosition(device: string, session: string) {
   const capturedOwner = syncOwner();
-  const key = JSON.stringify([device, session]);
+  const key = bookmarkScopeKey(device, session);
   const entry = positions.get(key) ?? { device, session };
   positions.delete(key);
   positions.set(key, entry);
@@ -329,9 +331,7 @@ export function clearMessageReadingPositions(device?: string, session?: string) 
       removed = true;
     }
   }
-  if (device !== undefined && session !== undefined) {
-    touched.add(JSON.stringify([device, session]));
-    if (hydration?.owner === owner && hydration.epoch === storageEpoch) removed = true;
-  }
-  if (removed) schedulePersist();
+  const pendingRead = hydration?.owner === owner && hydration.epoch === storageEpoch;
+  if (pendingRead || (device !== undefined && session !== undefined)) touched.add(bookmarkScopeKey(device, session));
+  if (removed || pendingRead) schedulePersist();
 }

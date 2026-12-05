@@ -153,6 +153,47 @@ describe('recent message reading positions', () => {
     expect(messageReadingPosition('dev', 'cleared').read()).toBeUndefined();
   });
 
+  it.each(['device', 'session', 'all'] as const)('keeps a wildcard clear across delayed hydration and restart (%s)', async (scope) => {
+    let persisted: string | null = null;
+    let finishRead!: (value: string | null) => void;
+    const pendingRead = new Promise<string | null>((resolve) => { finishRead = resolve; });
+    const storage = {
+      getItem: async () => persisted,
+      setItem: async (_key: string, value: string) => { persisted = value; },
+      removeItem: async () => { persisted = null; },
+      getAllKeys: async () => [],
+    };
+    installMessageReadingPositionStorage(storage);
+    for (const device of ['dev', 'other-dev']) {
+      for (const session of ['task', 'other-task']) messageReadingPosition(device, session).write(position);
+    }
+    await flushMessageReadingPositions();
+
+    setMobileAuthOwner(null);
+    setMobileAuthOwner('reader');
+    installMessageReadingPositionStorage({ ...storage, getItem: () => pendingRead });
+    const hydration = hydrateMessageReadingPositions();
+    clearMessageReadingPositions(scope === 'device' ? 'dev' : undefined, scope === 'session' ? 'task' : undefined);
+    const flush = flushMessageReadingPositions();
+    finishRead(persisted);
+    await Promise.all([hydration, flush]);
+
+    const verify = () => {
+      for (const device of ['dev', 'other-dev']) {
+        for (const session of ['task', 'other-task']) {
+          const cleared = scope === 'all' || (scope === 'device' ? device === 'dev' : session === 'task');
+          expect(messageReadingPosition(device, session).read()).toEqual(cleared ? undefined : position);
+        }
+      }
+    };
+    verify();
+    setMobileAuthOwner(null);
+    setMobileAuthOwner('reader');
+    installMessageReadingPositionStorage(storage);
+    await hydrateMessageReadingPositions();
+    verify();
+  });
+
   it.each(['queued', 'writing'] as const)('does not keep an old account bookmark after a switch during flush (%s)', async (stage) => {
     const files = new Map<string, string>();
     let releaseStorage!: () => void;

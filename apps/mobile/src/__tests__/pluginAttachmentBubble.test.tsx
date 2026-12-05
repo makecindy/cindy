@@ -636,7 +636,7 @@ it('copies a kept row with the attachment prefix of the current UI language', as
 it.each([
   'before mount', 'after mount', 'empty', 'read failed', 'user drag', 'follow latest', 'newer tail', 'message link',
   'task switch', 'account switch', 'cleared', 'preloaded', 'row arrives later', 'late row after drag',
-  'same task new account', 'same task new device',
+  'same task new account', 'same task new device', 'leave before positioning',
 ] as const)('restores a persisted reading bookmark only for the eligible viewport (%s)', async (scenario) => {
   const { createRoot } = await import('react-dom/client');
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -657,14 +657,17 @@ it.each([
     removeItem: async () => {},
     getAllKeys: async () => [],
   });
-  let visibleRows = lateRow ? withoutAnchor : items;
+  const leaveBeforePositioning = scenario === 'leave before positioning';
+  let visibleRows = leaveBeforePositioning ? [] : lateRow ? withoutAnchor : items;
+  let tailFresh = true;
   let activeDevice = device;
   const render = (active = true, task = session, followLatestRequestKey?: number) => act(async () => {
     root.render(<MessageHistoryActive.Provider value={active}>
       <MessageRenderer items={visibleRows} remoteDeviceId={activeDevice} scrollResetKey={task}
         followLatestRequestKey={followLatestRequestKey}
         focusedItemKey={scenario === 'message link' ? items[1].key : undefined}
-        readingTail={{ clientId: scenario === 'newer tail' ? 'new-tail' : 'latest' }} />
+        readingTailFresh={tailFresh}
+        readingTail={{ clientId: scenario === 'newer tail' || leaveBeforePositioning ? 'new-tail' : 'latest' }} />
     </MessageHistoryActive.Provider>);
   });
   setMobileAuthOwner(account);
@@ -685,6 +688,17 @@ it.each([
   try {
     if (scenario === 'before mount') await finishRead();
     await render(scenario !== 'preloaded');
+    if (leaveBeforePositioning) {
+      expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
+      visibleRows = withoutAnchor;
+      tailFresh = false;
+      await render();
+      await finishRead();
+      expect(viewportHarness.scrollToIndex).not.toHaveBeenCalled();
+      await render(true, 'another-task');
+      expect(messageReadingPosition(device, session).read()?.readingTail?.clientId).toBe('latest');
+      return;
+    }
     if (scenario !== 'before mount') {
       if (scenario === 'message link') {
         expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();

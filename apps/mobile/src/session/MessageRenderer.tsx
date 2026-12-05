@@ -3179,25 +3179,28 @@ export function MessageRenderer({
     else if (!saved.atEnd) readingPosition?.write({ anchor: null, atEnd: true });
   }, [historyActive, historyPositioning, bookmarkHydrating, seekReadingBookmark, canUseReadingTail, readingPosition, listData, readingTail, focusedItemKey, scrollToBottom]);
 
-  const readingVisitRef = useRef<{ tail?: HistoryReadingTail } | null>(null);
+  const readingVisitRef = useRef<{ bookmark?: MessageReadingPosition; tail?: HistoryReadingTail } | null>(null);
   useLayoutEffect(() => {
     if (!historyActive || !readingPosition) return;
-    const visit: { tail?: HistoryReadingTail } = {};
+    const visit: NonNullable<typeof readingVisitRef.current> = {};
     readingVisitRef.current = visit;
     return () => {
       readingVisitRef.current = null;
       const saved = readingPosition.read();
-      if (saved && !saved.atEnd && visit.tail) {
+      if (saved && saved === visit.bookmark && visit.tail) {
         readingPosition.write({ ...saved, readingTail: visit.tail });
       }
     };
   }, [historyActive, readingPosition]);
   useLayoutEffect(() => {
     const visit = readingVisitRef.current;
-    if (visit && historyPositioning && canUseReadingTail() && readingTail
-      && entryBookmarkRef.current !== WAITING_FOR_ENTRY_BOOKMARK) {
-      visit.tail = readingTail;
-    }
+    if (!visit || !historyPositioning || !initialAnchorDoneRef.current || listData.length === 0
+      || entryBookmarkRef.current === WAITING_FOR_ENTRY_BOOKMARK || focusedItemKeyRef.current
+      || !canUseReadingTail() || !readingTail) return;
+    const bookmark = readingPosition?.read();
+    if (!bookmark || bookmark.atEnd) return;
+    visit.bookmark = bookmark;
+    visit.tail = readingTail;
   });
 
   // 视口切换：清掉上一条对话的定位与新消息提示。
