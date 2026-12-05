@@ -141,9 +141,13 @@ interface PluginRuntimeOptions {
  * owner roots and records as Desktop; no installation or approval is fabricated.
  * UI and account-dependent slots are attached separately by their owning services. */
 export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
+  const owner = activeOwnerScopeKey();
   const runtimeOwner = getActiveDataOwnerPushStamp();
   const assets = options.assets ?? await prepareHostPluginAssets();
-  const owner = activeOwnerScopeKey();
+  if (activeOwnerScopeKey() !== owner) {
+    if (!options.assets) await assets.close();
+    throw new Error('PLUGIN_OWNER_CHANGED');
+  }
   const log = options.log ?? createLogger('host-plugins');
   const root = (...parts: string[]) => ownerScopedPath(options.profileDir, options.ownerId, ...parts);
   const mutation = new GhostMutationCoordinator();
@@ -593,6 +597,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }),
   });
   const runtime = new GhostRuntime({ adapter: sandbox.adapter, log,
+    isInstallCurrent: isCurrent,
     startBlockedReason: () => profileHoldMessage() ?? chromiumFailure?.message ?? null,
     onStateChanged: (id, state) => {
       if (state !== 'running' && state !== 'starting') disposeRuntimeHostServices(id);
@@ -1305,10 +1310,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       // revision must still hold, so a full hold->resume cycle or replacement cannot
       // let this call borrow a later runtime under the same key.
       assertRunEpoch();
-      if (!result.ok) throwIpcError('INTERNAL', result.reason);
       if (revision(getGhost(storagePart)) !== expectedRevision) {
         throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed');
       }
+      if (!result.ok) throwIpcError('INTERNAL', result.reason);
       const state = runtime.stateOf(storagePart);
       // 'starting' is an honest concurrent answer; a stopped or missing sandbox is not.
       if (state !== 'running' && state !== 'starting') throwIpcError('INTERNAL', '意识未能启动');

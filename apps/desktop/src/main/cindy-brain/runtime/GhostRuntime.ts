@@ -48,6 +48,7 @@ interface GhostRuntimeOptions {
   now?: () => number;
   /** 宿主要求这个实例暂不启动时返回原因(如换库后缓存没清掉、需要重启应用)。 */
   startBlockedReason?: (id: string) => string | null;
+  isInstallCurrent?: (ghost: InstalledGhost) => boolean;
   log?: {
     info: (msg: string, meta?: Record<string, unknown>) => void;
     warn: (msg: string, meta?: Record<string, unknown>) => void;
@@ -110,6 +111,7 @@ export class GhostRuntime {
    * 即用户重新唤醒);stopping 拒绝(等熄灯完成)。
    */
   async spawn(ghost: InstalledGhost): Promise<{ ok: true; state: GhostRuntimeState } | { ok: false; reason: string }> {
+    if (this.options.isInstallCurrent?.(ghost) === false) return { ok: false, reason: 'Plugin installation changed' };
     const id = installedGhostStoragePart(ghost);
     const entry = this.getEntry(id);
     const identity = sandboxIdentity(ghost);
@@ -142,6 +144,10 @@ export class GhostRuntime {
       entry.loading = handle.load();
       await entry.loading;
     } catch (err) {
+      if (entry.handle === handle && this.options.isInstallCurrent?.(ghost) === false) {
+        this.stop(id);
+        return { ok: false, reason: 'Plugin installation changed' };
+      }
       // 入口都加载不出来按一次崩溃记账(坏 entry 反复 spawn 同样会熔断)。
       this.options.log?.warn('ghost sandbox load failed', { id, error: err instanceof Error ? err.message : String(err) });
       handle.destroy();
@@ -157,6 +163,10 @@ export class GhostRuntime {
     // 不借用后来同键的新运行态。
     if (entry.handle !== handle) {
       return { ok: false, reason: '沙箱启动已取消或被替代' };
+    }
+    if (this.options.isInstallCurrent?.(ghost) === false) {
+      this.stop(id);
+      return { ok: false, reason: 'Plugin installation changed' };
     }
     if (this.stateOf(id) === 'starting') this.setState(id, entry, 'running');
     return { ok: true, state: this.stateOf(id) };

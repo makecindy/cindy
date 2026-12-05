@@ -196,7 +196,8 @@ async function fixture(t, { executable, resident = true, node = false, services 
     { engine: 'pi', phase: 'call', sessionId: 'task', toolName: 'read', toolCallId: 'tool', input: {} },
     { pluginId: id, onFailure: 'block' });
   return { root, manager, runtime, id, archive, retiredPlugin, installed: installed.ghost, cleaned, gateway, call, control, pushes, warnings, terminalCleanup,
-    desktopExited: () => { desktopPresent = false; }, hold: () => runtime.pauseForDesktop(holdMessage) };
+    desktopEntered: () => { desktopPresent = true; }, desktopExited: () => { desktopPresent = false; },
+    hold: () => runtime.pauseForDesktop(holdMessage) };
 }
 
 function installBrowserSubstitute(t, { beforePage, beforeBinding, beforeToolAnswer } = {}) {
@@ -892,6 +893,23 @@ test('reload refuses when a hold lands during startup instead of reporting a sta
   const refusal = await f.runtime.reload(f.id).then(() => null, (error) => error);
   assert.equal(refusal?.code, 'PRECONDITION_FAILED');
   assert.notEqual(f.runtime.runtimeStates().states[f.id], 'running');
+});
+
+test('recommendations cannot write during either a profile lease hold or a runtime hold', async t => {
+  const browser = installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  await f.runtime.reconcile();
+  assert.deepEqual(await f.runtime.reload(f.id), { state: 'running' });
+  const items = [{ id: 'fixture', label: 'Fixture', prompt: 'Fixture prompt' }];
+  const send = (items) => browser.pages[0].send('send', { type: 'recommendations-update', items });
+  assert.deepEqual(await send(items), { ok: true });
+  f.desktopEntered();
+  assert.deepEqual(await send([]), { ok: false, errorCode: 'PRECONDITION_FAILED' });
+  f.desktopExited();
+  f.hold();
+  await assert.rejects(send([]));
+  assert.deepEqual(readGhostRecommendationEntries().find(entry => entry.id === f.id)?.items, items);
+  assert.equal(f.pushes.filter(push => push.channel === 'ghosts:recommendations-changed').length, 1);
 });
 
 // Integration (#3): 卸载已提交后若 profile 被桌面接管，派生视图清理必须按原账号
