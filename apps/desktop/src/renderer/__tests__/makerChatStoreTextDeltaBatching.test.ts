@@ -9110,6 +9110,31 @@ describe('makerChatStore text delta batching', () => {
     expect(hydrated.remoteContentTruncated).toBeUndefined();
   });
 
+  // #15873: an old controller fallback may omit ACP locations. Select the same
+  // authoritative row for input and presentation on duplicate or out-of-order pages.
+  it('keeps ACP locations with retained full input and accepts later full corrections', () => {
+    const map = (path: string | undefined, truncated: boolean) => makerChatStore.__mapServerMessagesForTest([{
+      id: 'm', clientId: 'c', sessionId: SESSION_ID, role: 'tool_use', toolUseId: 'r',
+      content: { toolName: 'File', acpKind: 'read', ...(path ? { acpLocations: [{ path }] } : {}),
+        input: { path: '/repo/wrong.js' } },
+      agentMeta: truncated ? { remoteContentTruncated: true } : null, createdAt: '2026-06-15T00:00:00Z',
+    }])[0];
+    const merge = makerChatStore.__hydratePersistedMessageForTest;
+    const oldPage = map(undefined, true);
+    let row = map('/repo/first.js', false);
+    for (const incoming of [oldPage, oldPage]) {
+      row = merge(row, incoming);
+      expect(row.acp?.path).toBe('/repo/first.js');
+    }
+    const slim = merge({ ...row, payloadCompacted: true }, oldPage);
+    expect(slim.payloadCompacted).toBe(true);
+    expect(slim.acp?.path).toBe('/repo/first.js');
+    row = merge(slim, map('/repo/new.js', false));
+    expect(row.payloadCompacted).toBeUndefined();
+    expect(merge(row, map('/repo/first.js', true)).acp?.path).toBe('/repo/new.js');
+    expect(merge(row, map(undefined, false)).acp?.path).toBeUndefined();
+  });
+
   it('allows richer truncated tool_use input to replace forced compact history', () => {
     const richerInput = {
       command: 'x'.repeat(4096),

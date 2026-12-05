@@ -214,6 +214,22 @@ it.each(['click', 'Enter', ' '])('opens the structured ACP read target via %s', 
   expect(readTextFilePreview).toHaveBeenCalledWith({ filePath: FILE_PATH });
 });
 
+// #15873: the keyed row keeps local disclosure state across a late tool update.
+it.each(['click', 'Enter', ' '])('collapses details before opening the late ACP target via %s', async key => {
+  const row = { ...mkTool('same-id', 'File ../../wrong.txt', {}), acp: { kind: 'read' } };
+  const view = render(<Harness message={row} />);
+  const button = screen.getByRole('button');
+  fireEvent.click(button);
+  expect(button.getAttribute('aria-expanded')).toBe('true');
+  view.rerender(<Harness message={{ ...row, acp: { kind: 'read', path: FILE_PATH } }} />);
+  const activate = () => key === 'click' ? fireEvent.click(button) : fireEvent.keyDown(button, { key });
+  activate();
+  expect(button.getAttribute('aria-expanded')).not.toBe('true');
+  expect(readTextFilePreview).not.toHaveBeenCalled();
+  activate();
+  await waitFor(() => expect(readTextFilePreview).toHaveBeenCalledWith({ filePath: FILE_PATH }));
+});
+
 it('uses the hydrated ACP target when the preview had no path', async () => {
   const row = { ...mkTool('compact', 'File ../../wrong.txt', {}), acp: { kind: 'read' } };
   vi.spyOn(makerChatStore, 'hasCompactedToolPayload').mockReturnValue(true);

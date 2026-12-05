@@ -6378,6 +6378,8 @@ function hydratePersistedMessage(
       persisted.remoteContentTruncated === true
     ) {
       hydrated.toolInput = existing.toolInput;
+      hydrated.acp = existing.acp;
+      hydrated.mcpToolName = existing.mcpToolName;
       hydrated.toolName = existing.toolName;
       hydrated.toolUseId = existing.toolUseId;
     }
@@ -6390,7 +6392,7 @@ function hydratePersistedMessage(
   }
   if (persisted.remoteRowsTrimmed !== true) delete hydrated.remoteRowsTrimmed;
   delete hydrated.isPendingPersist;
-  if (persisted.payloadCompacted !== true) delete hydrated.payloadCompacted;
+  if (persisted.payloadCompacted !== true && !preservedExistingContent) delete hydrated.payloadCompacted;
   return shallowEqualChatMessage(existing, hydrated) ? existing : hydrated;
 }
 
@@ -6399,7 +6401,12 @@ function shouldPreserveExistingContent(
   persisted: ChatMessage,
   options: HydratePersistedMessageOptions,
 ): boolean {
-  if (existing.payloadCompacted === true) return false;
+  if (existing.payloadCompacted === true) {
+    // A locally compacted ACP row still owns its location and on-demand full input.
+    return existing.role === 'tool_use' && persisted.role === 'tool_use' &&
+      !!(existing.acp || existing.mcpToolName) && existing.remoteContentTruncated !== true &&
+      persisted.remoteContentTruncated === true;
+  }
   if (existing.content === null || existing.content === undefined) return false;
   if (existing.role !== persisted.role) return false;
   if (persisted.remoteContentTruncated === true)

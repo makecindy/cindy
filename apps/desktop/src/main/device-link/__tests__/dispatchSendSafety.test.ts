@@ -779,6 +779,20 @@ describe('[14] sendInvokeResultSafe — 结果超限兜底', () => {
     expect(content.input?.command?.length).toBeLessThan(bigCommand.length);
   });
 
+  // #15873: the first history page on a controller may already be truncated.
+  it('retains the authoritative ACP location in a bounded tool envelope', () => {
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => { throw tooLarge(); });
+    const row = { role: 'tool_use', id: 'm1', clientId: 'c1', sessionId: 's1', toolUseId: 'read',
+      content: { toolName: 'File', acpKind: 'read', acpLocations: [{ path: '/repo/correct.js' }],
+        input: { path: '/repo/wrong.js', padding: 'x'.repeat(160 * 1024) } } };
+    __testing.sendInvokeResultSafe(mkClient({ sendInvokeResult }) as never, 'ctrl', 'req',
+      { ok: true, result: [row] }, 'local-db:messages:list');
+    expect(sendInvokeResult.mock.calls[1][2].result[0]).toMatchObject({
+      content: { acpKind: 'read', acpLocations: [{ path: '/repo/correct.js' }], input: { path: '/repo/wrong.js' } },
+      agentMeta: { remoteContentTruncated: true },
+    });
+  });
+
   it('消息页单条内容未超限但整帧仍超限 → 二次压缩到 MAX_FRAME_BYTES 内', () => {
     const sendInvokeResult = vi.fn().mockImplementationOnce(() => {
       throw tooLarge();

@@ -183,6 +183,7 @@ import { clearHistoryViewDeltas, withoutHistoryViewDeltaToken } from './historyV
 import { HISTORY_WORK_PATCH_CHANNEL } from '@cindy/maker-shared/message-window';
 import { mapHistoryViewMessages, type HistoryMessageSource, type HistoryViewItem } from '@cindy/maker-shared/message-window';
 import { createLogger } from '../logger';
+import { readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { projectMobileMessagePage, projectMobileToolPush } from './mobileToolProjection';
 import { createToolBodyPushProjector } from './toolBodyProjection';
 import { createToolResultLiveLimiter } from './toolResultLiveLimit';
@@ -5761,6 +5762,11 @@ function compactRemoteToolUseMetadata(record: Record<string, unknown>): Record<s
     if (typeof value === 'number' || typeof value === 'boolean' || value === null) {
       compacted[key] = value;
     }
+  }
+  // Keep the same structured target as the work row; never transmit a shortened file path.
+  const path = readAcpToolPresentation(record)?.path;
+  if (path && encodedByteLength(path) <= REMOTE_TOOL_USE_METADATA_STRING_LIMIT) {
+    compacted.acpLocations = [{ path }];
   }
   return compacted;
 }

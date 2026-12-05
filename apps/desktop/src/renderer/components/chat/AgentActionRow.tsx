@@ -1042,6 +1042,11 @@ export function AgentActionRow({
       onActivateOverride();
       return;
     }
+    // An open detail stays dismissible if this same tool row gains a preview target.
+    if (expanded) {
+      setExpanded(false);
+      return;
+    }
     let activeMessage = message;
     let activeInput = inp;
     let activeDescriptor = descriptor;
@@ -1121,7 +1126,7 @@ export function AgentActionRow({
     }
     // 兜底:文件类工具但拿不到 file_path 时,降级走就地展开 — 不再无意义
     // 地把 JSON 塞进全屏 lightbox。
-    setExpanded((prev) => !prev);
+    setExpanded(true);
   };
 
   const closeLightbox = () => setLightbox({ kind: 'none' });
