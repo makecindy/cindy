@@ -5296,11 +5296,11 @@ struct UsagePage: View {
       if items.isEmpty {
         caption(store.s("noUsage"))
       } else if items.count <= 3 {
-        HStack(alignment: .top, spacing: 0) {
+        HStack(alignment: .top, spacing: 10) {
           ForEach(Array(items.enumerated()), id: \.element.slice.id) { position, item in
-            if position > 0 { Spacer(minLength: 10) }
             splitCell(item.slice, share: shares[position], tokens: item.value)
-              .fixedSize()
+              .fixedSize(horizontal: false, vertical: true)
+              .frame(maxWidth: .infinity, alignment: .leading)
           }
         }
       } else {
