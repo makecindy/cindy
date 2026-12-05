@@ -538,6 +538,40 @@ export function registerHostDelegatedSync(input: {
 }
 
 /**
+ * Whether a Host-stamped push belongs to the account the windows currently show.
+ * Anything missing or malformed is rejected: an unstamped event cannot prove its owner.
+ */
+export function pushBelongsToOwner(
+  ownerStamp: unknown,
+  current: { readonly dataOwnerId: string | null; readonly ownerGeneration: number },
+): boolean {
+  if (!ownerStamp || typeof ownerStamp !== 'object') return false;
+  const stamp = ownerStamp as { dataOwnerId?: unknown; ownerGeneration?: unknown };
+  if (typeof stamp.dataOwnerId !== 'string' || typeof stamp.ownerGeneration !== 'number') return false;
+  return stamp.dataOwnerId === current.dataOwnerId
+    && stamp.ownerGeneration === current.ownerGeneration;
+}
+
+/**
+ * Whether the windows may show this Host scheduler event: no account switch in
+ * progress, and the Host stamp matches the account the Host last reported (the
+ * delegated auth state in client mode). A different local process generation is
+ * not a mismatch by itself.
+ */
+export function forwardScheduleEvent(input: {
+  readonly event: unknown;
+  readonly ownerStamp: unknown;
+  readonly boundaryPending: boolean;
+  readonly currentOwner: { readonly dataOwnerId: string | null; readonly ownerGeneration: number };
+  readonly send: (event: unknown) => void;
+}): boolean {
+  if (input.boundaryPending) return false;
+  if (!pushBelongsToOwner(input.ownerStamp, input.currentOwner)) return false;
+  input.send(input.event);
+  return true;
+}
+
+/**
  * Relay the host's runtime event stream into every window on the same push
  * channel the embedded runtime uses.
  */
@@ -559,6 +593,7 @@ export interface HostEventBridgeInput {
   readonly onInteractionDismissed?: (payload: unknown) => void;
   readonly onAuthChanged?: (payload: unknown) => void;
   readonly onPluginPush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
+  readonly onScheduleEvent?: (event: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
   readonly beforeEvents?: (signal: AbortSignal) => Promise<void>;
@@ -587,6 +622,8 @@ export function startHostEventBridge(input: HostEventBridgeInput): (() => void) 
         input.onInteractionDismissed?.({ sessionId: payload.sessionId, requestId: payload.requestId, reason: payload.reason });
       } else if (payload?.type === 'auth_changed') {
         input.onAuthChanged?.(payload);
+      } else if (payload?.type === 'schedule_event') {
+        input.onScheduleEvent?.(payload.event, payload.ownerStamp);
       } else if (payload?.type === 'plugin_push') {
         input.onPluginPush?.(payload.channel, payload.payload, payload.ownerStamp);
       } else if (payload?.type === 'settings_changed') {
