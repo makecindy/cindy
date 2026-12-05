@@ -13,7 +13,10 @@
 
 import { describe, expect, it } from 'vitest';
 
-import { evaluateRelaunchBusyActivity } from '../relaunchBusyActivity.js';
+import {
+  evaluateRelaunchBusyActivity,
+  evaluateUnattendedRelaunchBusyActivity,
+} from '../relaunchBusyActivity.js';
 
 const idle = {
   anySessionInTurn: () => false,
@@ -162,5 +165,103 @@ describe('evaluateRelaunchBusyActivity', () => {
     });
     expect(r.busy).toBe(true);
     expect(r.reasons).toEqual(['session-in-turn']);
+  });
+});
+
+// 测试价值：
+// - 依据：正式版空闲自动更新探针曾漏掉 5 类后台长活（Claude 后台、Ghost、后台 Bash、Cindy slot、Pi subagent），
+//   导致 10 分钟空闲后直接 forceQuit 强杀正在跑的后台任务。
+// - 现有覆盖缺口：上述 describe 只覆盖手动重启探针，未覆盖无人值守自动更新组合探针（含异步 Pi 探针、远程/登录边界与二次采样）。
+// - 最小失败输入：turn 空闲、无 scheduler running，仅 background-bash 或异步 Pi subagent 为 true。
+// - 生产入口与可观察结果：evaluateUnattendedRelaunchBusyActivity，断言各活跃源与抛错均返回 busy=true 且短路不误跑重 I/O。
+// - 依赖策略：纯依赖注入，零真实 I/O（unit tier）。
+describe('evaluateUnattendedRelaunchBusyActivity', () => {
+  const unattendedIdle = {
+    ...idle,
+    anyUnattendedSessionBlocker: () => false,
+    anyPiSubagentRunningAsync: async () => false,
+  };
+
+  it('全部空闲时放行无人值守自动重启', async () => {
+    await expect(evaluateUnattendedRelaunchBusyActivity(unattendedIdle)).resolves.toEqual({
+      busy: false,
+      reasons: [],
+    });
+  });
+
+  it.each([
+    ['unattended-session-blocker', { anyUnattendedSessionBlocker: () => true }],
+    ['claude-background-activity', { listClaudeBackgroundSessions: () => ['sess-bg'] }],
+    ['ghost-background-activity', { anyGhostSessionBusy: () => true }],
+    ['background-bash', { anyBackgroundBashRunning: () => true }],
+    ['cindy-slot-async-job', { anyCindySlotJobRunning: () => true }],
+    ['scheduler-run-running', { anySchedulerRunRunning: async () => true }],
+    ['pi-subagent', { anyPiSubagentRunningAsync: async () => true }],
+  ] as const)('任一活动源命中 %s 时阻断自动重启', async (expectedReason, patch) => {
+    const r = await evaluateUnattendedRelaunchBusyActivity({ ...unattendedIdle, ...patch });
+    expect(r.busy).toBe(true);
+    expect(r.reasons).toContain(expectedReason);
+  });
+
+  it('提供异步 Pi 探针时不调用同步 anyPiSubagentRunning 且 reject 时 fail closed', async () => {
+    let syncPiCalls = 0;
+    const r = await evaluateUnattendedRelaunchBusyActivity({
+      ...unattendedIdle,
+      anyPiSubagentRunning: () => {
+        syncPiCalls += 1;
+        return false;
+      },
+      anyPiSubagentRunningAsync: async () => {
+        throw new Error('agent home unreadable');
+      },
+    });
+    expect(syncPiCalls).toBe(0);
+    expect(r).toEqual({ busy: true, reasons: ['pi-subagent-probe-failed'] });
+  });
+
+  it('异步 Pi 扫描期间新起的后台 Bash 或远程阻断会被二次采样抓到', async () => {
+    let bgBashStarted = false;
+    const r = await evaluateUnattendedRelaunchBusyActivity({
+      ...unattendedIdle,
+      anyBackgroundBashRunning: () => bgBashStarted,
+      anyPiSubagentRunningAsync: async () => {
+        bgBashStarted = true;
+        return false;
+      },
+    });
+    expect(r.busy).toBe(true);
+    expect(r.reasons).toEqual(['background-bash']);
+  });
+
+  it('异步 Pi 扫描期间新起的 scheduler 任务（无 session 的 script/pre-run hook）会被后续检查抓到', async () => {
+    let schedulerRunning = false;
+    let schedulerCalls = 0;
+    const r = await evaluateUnattendedRelaunchBusyActivity({
+      ...unattendedIdle,
+      anyPiSubagentRunningAsync: async () => {
+        schedulerRunning = true;
+        return false;
+      },
+      anySchedulerRunRunning: async () => {
+        schedulerCalls += 1;
+        return schedulerRunning;
+      },
+    });
+    expect(schedulerCalls).toBe(1);
+    expect(r).toEqual({ busy: true, reasons: ['scheduler-run-running'] });
+  });
+
+  it('异步 Pi 已命中时短路不再查 scheduler（省一次 SQLite 往返）', async () => {
+    let schedulerCalls = 0;
+    const r = await evaluateUnattendedRelaunchBusyActivity({
+      ...unattendedIdle,
+      anyPiSubagentRunningAsync: async () => true,
+      anySchedulerRunRunning: async () => {
+        schedulerCalls += 1;
+        return false;
+      },
+    });
+    expect(schedulerCalls).toBe(0);
+    expect(r).toEqual({ busy: true, reasons: ['pi-subagent'] });
   });
 });

@@ -83,6 +83,31 @@ export interface RelaunchBusyActivity {
   reasons: string[];
 }
 
+function readSyncRelaunchActivitySources(
+  sources: RelaunchBusyActivitySources,
+  options?: { skipPiSubagent?: boolean },
+): string[] {
+  const hits: string[] = [];
+  const probe = (label: string, read: () => boolean): void => {
+    try {
+      if (read()) hits.push(label);
+    } catch {
+      // fail closed:读不出来就当它忙(见文件头)。标签带 -probe-failed 后缀,便于在日志里
+      // 区分「真的有活动」与「探针坏了」——两者都拦,但排查方向完全不同。
+      hits.push(`${label}-probe-failed`);
+    }
+  };
+  probe('session-in-turn', () => sources.anySessionInTurn());
+  probe('claude-background-activity', () => sources.listClaudeBackgroundSessions().length > 0);
+  probe('ghost-background-activity', () => sources.anyGhostSessionBusy());
+  probe('background-bash', () => sources.anyBackgroundBashRunning());
+  probe('cindy-slot-async-job', () => sources.anyCindySlotJobRunning());
+  if (!options?.skipPiSubagent) {
+    probe('pi-subagent', () => sources.anyPiSubagentRunning());
+  }
+  return hits;
+}
+
 /**
  * 五个内存来源每次都全查(不短路),让 reasons 能完整反映现场 —— 诊断「为什么拦了我」时,
  * 只知道第一个命中的来源不够用。成本是五次内存读,可忽略。
@@ -90,27 +115,7 @@ export interface RelaunchBusyActivity {
 export async function evaluateRelaunchBusyActivity(
   sources: RelaunchBusyActivitySources,
 ): Promise<RelaunchBusyActivity> {
-  const readSyncSources = (): string[] => {
-    const hits: string[] = [];
-    const probe = (label: string, read: () => boolean): void => {
-      try {
-        if (read()) hits.push(label);
-      } catch {
-        // fail closed:读不出来就当它忙(见文件头)。标签带 -probe-failed 后缀,便于在日志里
-        // 区分「真的有活动」与「探针坏了」——两者都拦,但排查方向完全不同。
-        hits.push(`${label}-probe-failed`);
-      }
-    };
-    probe('session-in-turn', () => sources.anySessionInTurn());
-    probe('claude-background-activity', () => sources.listClaudeBackgroundSessions().length > 0);
-    probe('ghost-background-activity', () => sources.anyGhostSessionBusy());
-    probe('background-bash', () => sources.anyBackgroundBashRunning());
-    probe('cindy-slot-async-job', () => sources.anyCindySlotJobRunning());
-    probe('pi-subagent', () => sources.anyPiSubagentRunning());
-    return hits;
-  };
-
-  const firstPass = readSyncSources();
+  const firstPass = readSyncRelaunchActivitySources(sources);
   // 已经确定要拦了就不必再查库 —— 结论不会变,省一次 SQLite 往返。
   if (firstPass.length > 0) return { busy: true, reasons: firstPass };
 
@@ -123,7 +128,7 @@ export async function evaluateRelaunchBusyActivity(
 
   // 查库期间可能有新 turn / 后台活动起来,复采一次同步源(理由同
   // updateRelaunchSafety.hasUpdateRelaunchBusyActivity 的二次采样)。
-  reasons.push(...readSyncSources());
+  reasons.push(...readSyncRelaunchActivitySources(sources));
 
   return { busy: reasons.length > 0, reasons };
 }
@@ -184,4 +189,65 @@ export async function evaluateRelaunchActivityStatus(
     ...(activeTaskCount !== undefined ? { activeTaskCount } : {}),
     hasNonResumableBackgroundWork,
   };
+}
+
+export interface UnattendedRelaunchBusyActivitySources extends RelaunchBusyActivitySources {
+  /**
+   * 无人值守自动重启的额外阻断条件（远程控制端正在观看、在途远程调用、账号边界切换、登录流等）。
+   * 手动点击重启刻意不纳进来，无人值守必须让路。
+   */
+  anyUnattendedSessionBlocker: () => boolean;
+  /**
+   * 可选的异步 Pi subagent 探针：用于 30s 周期性自动更新轮询，避免同步扫盘阻塞主进程事件循环。
+   * 未提供时沿用 sources.anyPiSubagentRunning()。
+   */
+  anyPiSubagentRunningAsync?: () => Promise<boolean>;
+}
+
+/**
+ * 无人值守空闲自动更新的忙闲判定：
+ * 复用全量 relaunch 活动来源（逻辑 turn、Claude/Ghost 后台活动、后台 Bash、Cindy slot、
+ * Pi subagent、scheduler running）并叠加无人值守专属阻断（远程控制端、在途远程调用、账号/登录边界）。
+ * 任一探针抛错均 fail closed，且每次异步 I/O 后都会复采同步源关闭竞态窗口。
+ */
+export async function evaluateUnattendedRelaunchBusyActivity(
+  sources: UnattendedRelaunchBusyActivitySources,
+): Promise<RelaunchBusyActivity> {
+  const probeUnattendedBlocker = (): string[] => {
+    try {
+      return sources.anyUnattendedSessionBlocker() ? ['unattended-session-blocker'] : [];
+    } catch {
+      return ['unattended-session-blocker-probe-failed'];
+    }
+  };
+
+  const blockerFirstPass = probeUnattendedBlocker();
+  if (blockerFirstPass.length > 0) return { busy: true, reasons: blockerFirstPass };
+
+  const useAsyncPi = Boolean(sources.anyPiSubagentRunningAsync);
+  const syncFirstPass = readSyncRelaunchActivitySources(sources, { skipPiSubagent: useAsyncPi });
+  if (syncFirstPass.length > 0) return { busy: true, reasons: syncFirstPass };
+
+  // 先做异步 Pi 扫盘，再查 SQLite scheduler，最后复采同步源：
+  // 若 Pi 扫盘期间启动了 script / pre-run hook 定时任务（不创建 session），后续 scheduler
+  // 查询能立即抓到；若异步查询期间启动了新的内存或远程活动，末尾同步复采也能抓到。
+  if (sources.anyPiSubagentRunningAsync) {
+    try {
+      if (await sources.anyPiSubagentRunningAsync()) return { busy: true, reasons: ['pi-subagent'] };
+    } catch {
+      return { busy: true, reasons: ['pi-subagent-probe-failed'] };
+    }
+  }
+
+  try {
+    if (await sources.anySchedulerRunRunning()) return { busy: true, reasons: ['scheduler-run-running'] };
+  } catch {
+    return { busy: true, reasons: ['scheduler-run-probe-failed'] };
+  }
+
+  const finalSyncReasons = [
+    ...probeUnattendedBlocker(),
+    ...readSyncRelaunchActivitySources(sources, { skipPiSubagent: useAsyncPi }),
+  ];
+  return { busy: finalSyncReasons.length > 0, reasons: finalSyncReasons };
 }
