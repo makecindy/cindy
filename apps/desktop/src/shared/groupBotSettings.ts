@@ -1,3 +1,5 @@
+import type { BotModelRoute } from './botModelChain.js';
+
 /**
  * Per-group × companion local execution settings (host-local, never shared chat state).
  * Mirrors the WeChat plugin's per-group controls (project, model, system prompt,
@@ -17,6 +19,19 @@ export interface GroupBotModelRouteOverride {
   effort?: string | null;
   fastMode?: boolean;
   modelGroup?: string | null;
+  agentDeviceId?: string | null;
+}
+
+export function groupBotModelRoute(override: GroupBotModelRouteOverride): BotModelRoute {
+  return {
+    harness: override.agentKind === 'claude-code' ? 'claude' : override.agentKind,
+    model: override.model,
+    providerId: override.providerId ?? null,
+    effort: override.effort ?? '',
+    fastMode: override.fastMode ?? false,
+    ...(override.agentDeviceId ? { agentDeviceId: override.agentDeviceId } : {}),
+    ...(override.modelGroup ? { modelGroup: override.modelGroup } : {}),
+  };
 }
 
 export interface GroupBotSettings {
@@ -104,6 +119,7 @@ export function normalizeGroupBotSettings(raw?: Partial<GroupBotSettings> | null
         model: rawRoute.model.trim(),
         ...(typeof rawRoute.providerId === 'string' && rawRoute.providerId.trim() ? { providerId: rawRoute.providerId.trim() } : { providerId: null }),
         ...(typeof rawRoute.effort === 'string' && rawRoute.effort.trim() ? { effort: rawRoute.effort.trim() } : { effort: null }),
+        ...(typeof rawRoute.agentDeviceId === 'string' && /^[A-Za-z0-9_.:-]{1,128}$/.test(rawRoute.agentDeviceId) ? { agentDeviceId: rawRoute.agentDeviceId } : {}),
         ...(typeof rawRoute.fastMode === 'boolean' ? { fastMode: rawRoute.fastMode } : {}),
         ...(typeof rawRoute.modelGroup === 'string' && rawRoute.modelGroup.trim() ? { modelGroup: rawRoute.modelGroup.trim() } : { modelGroup: null }),
       }

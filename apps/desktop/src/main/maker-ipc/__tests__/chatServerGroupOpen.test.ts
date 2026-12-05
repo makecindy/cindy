@@ -14,6 +14,7 @@ const fixture = vi.hoisted(() => ({ handle: vi.fn(), latencyMs: 100, profiles: [
   timing: null as null | ((route: string) => { serve: number; deliver: number }),
   offline: false, onFrame: null as null | ((socket: unknown, frame: Record<string, unknown>) => void),
   /** This computer's saved settings for every room; null means none, as for a history never imported. */
+  companionSettings: null as null | string,
   workspace: { projectDir: '/group/project', plans: {} } as Record<string, unknown> | null }));
 vi.mock('../../authManager.js', () => ({ getAccessToken: () => 'isolated-test-token', refresh: vi.fn(async () => true) }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.cindy.app' }));
@@ -25,7 +26,21 @@ vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ canDisplay
 vi.mock('../chatThreadIndexCache.js', () => ({ createChatThreadIndexCache: () => ({ peek: () => undefined, load: async () => null, save: vi.fn(), forget: vi.fn(), flush: async () => undefined, dispose: vi.fn() }), THREAD_INDEX_CACHE_MAX_ENTRIES: 120 }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/isolated' } }));
-vi.mock('node:fs', () => ({ existsSync: () => true, readFileSync: () => '{"baseUrl":"http://127.0.0.1:3018","auth":"cindy"}' }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    default: {
+      ...actual,
+      readFileSync: (file: string) => {
+        if (fixture.companionSettings && file.includes('chat-group-bot-settings')) return fixture.companionSettings;
+        throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' });
+      },
+      existsSync: () => false,
+    },
+    existsSync: () => true, readFileSync: () => '{"baseUrl":"http://127.0.0.1:3018","auth":"cindy"}'
+  };
+});
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
 vi.mock('../../localDb/client/current.js', () => ({ getDbClient: () => ({ drizzle: {
   select: () => ({ from: () => ({ where: () => Object.assign(Promise.resolve(fixture.profiles), {
@@ -479,7 +494,10 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(everyone.routes).toHaveLength(4);
   });
 
-  it('starts a claimed turn after context, scoped failures and the final lease check', async () => {
+  it.each([
+    { mode: 'follow', expectedDir: '/group/project' },
+    { mode: 'none', expectedDir: undefined },
+  ])('starts a claimed $mode turn after context, scoped failures and the final lease check', async ({ mode, expectedDir }) => {
     service.dispose();
     const botActor = '20000000-0000-4000-8000-000000000001';
     fixture.profiles = [{ id: 'local-bot', displayName: 'Bot', avatar: null, status: 'active' }];
@@ -501,11 +519,23 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
       }
       return response(route);
     });
-    service = withChatServer(local as unknown as BotGroupChatService, { onChanged,
-      validateProjectDir: async (dir: string) => ({ ok: true as const, dir }),
-      ensureLane: async () => ({ ok: true, sessionId: 'lane' }), abortLane: async () => {},
+    // The old group project is unavailable after explicitly choosing no project.
+    fixture.companionSettings = mode === 'none' ? JSON.stringify({
+      bots: { 'local-bot': { settings: { projectMode: 'none' }, runtime: { lastOwnerSeq: '1000' } } },
+    }) : null;
+    const validateProjectDir = vi.fn(async (dir: string) => mode === 'follow' ? { ok: true as const, dir } : { ok: false as const });
+    const ensureLane = vi.fn(async (_input: Parameters<BotGroupChatServiceDeps['ensureLane']>[0]) => ({ ok: true, sessionId: 'lane' }));
+    service = withChatServer(local as unknown as BotGroupChatService, { onChanged, validateProjectDir, ensureLane,
+      abortLane: async () => {},
       dispatch: async () => { order.push('dispatch'); dispatchedAt = Date.now(); return { ok: true }; } } as unknown as BotGroupChatServiceDeps);
-    await vi.advanceTimersByTimeAsync(3000);
+    try {
+      await vi.advanceTimersByTimeAsync(3000);
+    } finally {
+      fixture.companionSettings = null;
+    }
+    expect(ensureLane).toHaveBeenCalledWith(expect.objectContaining({ botId: 'local-bot' }));
+    expect(ensureLane.mock.calls[0]?.[0].projectDir).toBe(expectedDir);
+    expect(validateProjectDir).toHaveBeenCalledTimes(mode === 'follow' ? 1 : 0);
     // #11097 / unit: source-scoped failures depend on authorized history. The final
     // lease check follows that read to catch a stop while it was in flight.
     // This adds one necessary round (100ms here), not redundant snapshot/list reads.

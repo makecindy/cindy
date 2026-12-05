@@ -840,6 +840,7 @@ import {
   sessions,
   schedules,
 } from '../localDb/schema.js';
+import { groupBotModelRoute } from '../../shared/groupBotSettings.js';
 import { selectBotFallbackRoute, normalizeBotModelChain, type BotModelRoute } from '../../shared/botModelChain.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from './botModelRouteReconciler.js';
 import { BotRouteWaitingForIdleError } from './modelSelectionBusyError.js';
@@ -936,7 +937,7 @@ import { refineGroupTopic } from './groupTaskNaming.js';
 import { markGroupCindyTask } from './groupCollaborationSkill.js';
 import { listPrRefs } from '../git-context/prRefsStore.js';
 import { gitExec } from '../worktree/gitExec.js';
-import { BOT_GROUP_CLIENT_ID_PREFIX, botGroupLiveTaskStateOfPhase, isBotGroupInTaskClientId } from '../../shared/botGroupChat.js';
+import { BOT_GROUP_CLIENT_ID_PREFIX, botGroupLiveTaskStateOfPhase, isBotGroupInTaskClientId, parseBotGroupIdFromRouteKey } from '../../shared/botGroupChat.js';
 import { syncBotLanePermission, syncBotLinkedLanePermissions } from './botPermissionSync.js';
 import { ensureBotGroupLaneSession } from '../localDb/ipc/bots.js';
 import {
@@ -17448,21 +17449,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       parsed.patch.projectDir = checked.dir;
     }
     const entry = saveGroupBotSettingsPatch(parsed.groupId, parsed.botId, parsed.patch);
-    // Close active live group lanes for this (groupId, botId) so system prompt, guest memory,
-    // model override, project binding, and permission changes take effect on the very next turn.
-    const maker = getMakerIfReady();
-    if (maker) {
-      const rows = await getDbClient().drizzle
-        .select({ sessionId: botSessionLinks.sessionId })
-        .from(botSessionLinks)
-        .where(and(
-          eq(botSessionLinks.botId, parsed.botId),
-          eq(botSessionLinks.role, 'group'),
-          isNull(botSessionLinks.archivedAt),
-          like(botSessionLinks.routeKey, `group:${parsed.groupId}%`),
-        ));
-      await Promise.allSettled(rows.map((r) => maker.closeSession(r.sessionId)));
-    }
+    // The next dispatch reads the new lane settings and refreshes the runtime
+    // epoch before sending. Saving alone must not interrupt a running turn.
     return resolveGroupBotSettingsView(parsed.groupId, parsed.botId, entry);
   });
   ipcMain.handle(MAKER_INVOKE.GROUP_BOT_SETTINGS_RESUME_GUESTS, async (event, input: unknown) => {
@@ -20923,6 +20911,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       && !hasPendingAgentInteractionForSession(sessionId);
   };
 
+  const groupModelOverrideForLane = (row: { role: string; routeKey: string | null; botId: string }) => {
+    const groupId = row.role === 'group' && !row.routeKey?.includes(':mask:')
+      ? parseBotGroupIdFromRouteKey(row.routeKey) : null;
+    return groupId ? readGroupBotSettingsEntry(groupId, row.botId).settings.modelRoute : null;
+  };
   const reconcileBotModelRoute = createBotModelRouteReconciler({
     ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
     applied: createBotRouteAppliedStore(() => ownerScopedUserDataPath(), {
@@ -20947,6 +20940,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     read: async (sessionId, purpose) => {
       const [row] = await getDbClient().drizzle.select({
         capabilitiesJson: botProfileVersions.capabilitiesJson,
+        botId: botSessionLinks.botId,
+        role: botSessionLinks.role,
+        routeKey: botSessionLinks.routeKey,
         agentKind: sessions.agentKind,
         agentDeviceId: sessions.agentDeviceId,
         model: sessions.model,
@@ -20974,8 +20970,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           eq(sessions.status, 'active'),
         )).limit(1);
       if (!row) return null;
-      // An old routine lane follows its teammate's model like the other lanes.
-      const selection = await readEffectiveBotModelSelection(JSON.parse(row.capabilitiesJson));
+      const groupRoute = groupModelOverrideForLane(row);
+      const selection = groupRoute
+        ? { chain: [groupBotModelRoute(groupRoute)], followsCindyDefault: false }
+        : await readEffectiveBotModelSelection(JSON.parse(row.capabilitiesJson));
       const control = getSessionRuntimeControlSnapshot(sessionId);
       const intent = agentSwitchPending.get(sessionId);
       const live = maker.getSession(sessionId);
@@ -21128,6 +21126,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       .drizzle.select({
         capabilitiesJson: botProfileVersions.capabilitiesJson,
         remoteHostId: sessions.remoteHostId,
+        botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey,
       })
       .from(botSessionLinks)
       .innerJoin(
@@ -21147,6 +21146,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       )
       .limit(1);
     if (!row) return { isBot: false, candidate: null };
+    const groupRoute = groupModelOverrideForLane(row);
+    if (groupRoute && !groupRoute.modelGroup) return { isBot: true, candidate: null, routeLocked: true };
     let config: Record<string, unknown> = {};
     try {
       const parsed = JSON.parse(row.capabilitiesJson) as unknown;
@@ -21158,7 +21159,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     // A model group continues through its other sources before the next saved route.
     await refreshAutoModelGroupRoutes();
-    const chain = expandBotModelGroups(await readEffectiveBotModelChain(config), readModelGroupsConfigForSelected(), Date.now());
+    const configured = groupRoute ? [groupBotModelRoute(groupRoute)] : await readEffectiveBotModelChain(config);
+    const chain = expandBotModelGroups(configured, readModelGroupsConfigForSelected(), Date.now());
     const currentHarness = current.agentKind === 'claude-code' ? 'claude' : current.agentKind;
     const control = getSessionRuntimeControlSnapshot(controlSessionId);
     const [controlSession] = controlSessionId === sessionId ? [{ remoteHostId: row.remoteHostId }]
@@ -21197,7 +21199,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function readBotProfileModelGroupSelection(sessionId: string): Promise<ModelGroupSelection | null> {
     const [row] = await getDbClient()
-      .drizzle.select({ capabilitiesJson: botProfileVersions.capabilitiesJson })
+      .drizzle.select({
+        capabilitiesJson: botProfileVersions.capabilitiesJson,
+        botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey,
+      })
       .from(botSessionLinks)
       .innerJoin(
         botProfileVersions,
@@ -21215,6 +21220,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       )
       .limit(1);
     if (!row) return null;
+    const override = groupModelOverrideForLane(row);
+    if (override) return override.modelGroup ? { type: 'route', id: override.modelGroup } : null;
     try {
       const parsed = JSON.parse(row.capabilitiesJson) as unknown;
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;

@@ -9,6 +9,7 @@ import { SearchInput } from '@/components/ui/search-input';
 import { Select, type SelectOption } from '@/components/ui/select';
 import { SettingsCard, SettingsNotice, SettingsSection } from '@/components/ui/settings-rows';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { useModelRouteDevices } from '@/hooks/useModelRouteDevices';
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
 import { cn } from '@/lib/utils';
 import type { BotGroupSummary, ChatGroupAction } from '../../../shared/botGroupChat';
@@ -55,6 +56,7 @@ export interface ChatGroupBotProfileFallback {
   agentKind: GroupBotModelAgentKind;
   model: string;
   providerId?: string | null;
+  agentDeviceId?: string | null;
   effort?: string | null;
 }
 
@@ -90,6 +92,8 @@ export function ChatGroupBotControls({
   const [memberQuery, setMemberQuery] = useState('');
   const [optimisticAccess, setOptimisticAccess] = useState<'none' | 'chat' | 'tools' | null>(null);
 
+  const modelDeviceId = (view?.settings.modelRoute ?? botProfile)?.agentDeviceId ?? null;
+  const routeDevices = useModelRouteDevices({ controlledDeviceId: null, leadAgentDeviceId: modelDeviceId });
   const pickerAgentKind = (view?.settings.modelRoute?.agentKind ?? botProfile?.agentKind ?? 'claude-code');
   const pickerAgents = useModelPickerAgents(pickerAgentKind === 'acp' ? 'codex' : pickerAgentKind);
 
@@ -390,7 +394,7 @@ export function ChatGroupBotControls({
               <span className="text-12 leading-[1.5] text-[var(--text-secondary)]">{t(`${K}.model.label`)}</span>
               <ModelSelector
                 purpose="im-config"
-                remoteAgent={undefined}
+                remoteAgent={routeDevices.devices && { devices: routeDevices.devices, selectedDeviceId: modelDeviceId }}
                 fastModeConfigurable={false}
                 unifiedAgents={pickerAgents}
                 fallbackOption={{
@@ -400,11 +404,12 @@ export function ChatGroupBotControls({
                   onSelect: () => handleModelRouteChange(null),
                 }}
                 reselectEmitsChange
-                onUnifiedSelect={({ engine, modelId, providerId, effort }) => {
+                onUnifiedSelect={({ engine, modelId, providerId, effort, agentDevice }) => {
                   handleModelRouteChange({
                     agentKind: agentKindOfVendor(engine),
                     model: modelId,
                     providerId: providerId ?? null,
+                    agentDeviceId: agentDevice?.deviceId ?? null,
                     effort: effort ?? activeRoute.effort ?? 'high',
                     modelGroup: null,
                   });
@@ -476,7 +481,7 @@ export function ChatGroupBotControls({
                   disabled={locked}
                   placeholder={t(`${K}.systemPrompt.placeholder`)}
                   onChange={(event) => setPromptDraft(event.currentTarget.value)}
-                  className="w-full resize-y rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-2 text-13 leading-[1.5] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                  className="w-full resize-y rounded-lg border border-[var(--border-default)] bg-[var(--surface)] px-3 py-2 text-13 leading-[1.5] text-[var(--text-primary)] placeholder:text-[var(--text-placeholder)] outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
                 />
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-11 tabular-nums text-[var(--text-tertiary)]">
@@ -611,7 +616,7 @@ export function ChatGroupBotControls({
                           return (
                             <label
                               key={actorId}
-                              className="flex cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 hover:bg-[var(--surface-hover-soft)]"
+                              className="flex cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-[var(--surface-hover-soft)]"
                             >
                               <Checkbox
                                 checked={checked}

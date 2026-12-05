@@ -5,7 +5,7 @@ import {
   chatGroupThreadRouteKey, groupLaneGuestPolicy, groupLaneOfRouteKey, groupLaneUsesChatWorkspace,
   isReadOnlyProjectGroupLane, type ChatLaneAccess,
 } from '../../../shared/botGroupChat.js';
-import type { GroupBotModelRouteOverride } from '../../../shared/groupBotSettings.js';
+import { groupBotModelRoute, type GroupBotModelRouteOverride } from '../../../shared/groupBotSettings.js';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
 import { botProfileDir, ensureBotChatOnlyWorkspaceDir } from '../../maker-ipc/botProfileFolder.js';
 import type { readEffectiveBotPrimaryRoute } from '../../maker-host/bot-model-chain-settings-store.js';
@@ -66,18 +66,6 @@ export interface BotGroupLanePorts {
   sessionArchived(sessionId: string): void;
 }
 
-function overrideToBotModelRoute(override: GroupBotModelRouteOverride): BotModelRoute {
-  const harness: BotModelRoute['harness'] = override.agentKind === 'claude-code' ? 'claude' : override.agentKind;
-  return {
-    harness,
-    model: override.model,
-    providerId: override.providerId ?? null,
-    effort: (override.effort as BotModelRoute['effort']) ?? undefined,
-    fastMode: override.fastMode ?? false,
-    modelGroup: override.modelGroup ?? undefined,
-  };
-}
-
 export async function ensureBotGroupLane(
   ports: BotGroupLanePorts,
   input: BotGroupLaneInput,
@@ -101,6 +89,7 @@ export async function ensureBotGroupLane(
       workspaceKind: sessions.workspaceKind,
       model: sessions.model,
       agentKind: sessions.agentKind,
+      agentDeviceId: sessions.agentDeviceId,
       providerId: sessions.providerId,
       effort: sessions.effort,
       fastMode: sessions.fastMode,
@@ -124,7 +113,7 @@ export async function ensureBotGroupLane(
   owner.assertCurrent();
   const priorProject = existing?.projectDir ?? (existing?.workspaceKind === 'project' ? existing.workingDir : null);
   const legacyHome = !wantedProject && existing?.workingDir === path.join(botProfileDir(owner.userDataDir, input.botId), 'workspace');
-  const overrideRoute = input.modelRoute ? overrideToBotModelRoute(input.modelRoute) : null;
+  const overrideRoute = input.modelRoute ? groupBotModelRoute(input.modelRoute) : null;
 
   let loadedConfig: Record<string, unknown> | null = null;
   let loadedPrimaryRoute: BotModelRoute | null = null;
@@ -161,8 +150,9 @@ export async function ensureBotGroupLane(
     modelChanged = (
       existing.model !== overrideRoute.model
       || existing.agentKind !== botSessionAgentKind(overrideRoute)
+      || (existing.agentDeviceId ?? null) !== (overrideRoute.agentDeviceId ?? null)
       || (overrideRoute.providerId !== null && existing.providerId !== overrideRoute.providerId)
-      || (overrideRoute.effort !== undefined && existing.effort !== overrideRoute.effort)
+      || (input.modelRoute?.effort != null && existing.effort !== overrideRoute.effort)
       || existing.fastMode !== Boolean(overrideRoute.fastMode)
     );
   } else if (existing && input.modelRoute === null) {

@@ -1005,9 +1005,12 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         await ports.joinLaneRoom(s.room.id, bot.id);
         const source = await sourceRead;
         if (source?.origin === 'system') throw new Error('INVALID_EXECUTION_TRIGGER');
-        const folder = await projectFolders.forWork(s.room, { botId: bot.id,
-          request: source && source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null,
-          isCurrent: () => current() && running.get(execution.id) === run });
+        const followsProject = !localBotSettings || localBotSettings.projectMode === 'follow';
+        const folder = followsProject
+          ? await projectFolders.forWork(s.room, { botId: bot.id,
+            request: source && source.authorId === ports.selfId && !source.maskAttribution ? requestRepository(bodyText(source)) : null,
+            isCurrent: () => current() && running.get(execution.id) === run })
+          : { dir: null, continueConversation: false };
         let projectDir = folder.dir;
         if (localBotSettings?.projectMode === 'none') {
           projectDir = null;
@@ -1017,7 +1020,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
             : { ok: true as const, dir: localBotSettings.projectDir };
           if (!checked.ok) throw new Error('WORKDIR_UNAVAILABLE');
           projectDir = checked.dir;
-        } else if (guestPolicy === 'ro' && !projectDir && ports.groupBotSettings?.firstLinkedProjectDir) {
+        } else if (followsProject && guestPolicy === 'ro' && !projectDir && ports.groupBotSettings?.firstLinkedProjectDir) {
           projectDir = await ports.groupBotSettings.firstLinkedProjectDir(bot.id).catch(() => null);
         }
         // Read-only project mode requires a valid bound project folder; fall back safely to chat-only if none exists.
@@ -1065,7 +1068,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         const name = formatGroupTaskName(roomTitle, participant, t('bots.groupChat.mask.catchup.main'), subject);
         const lane = await deps.ensureLane({ botId: bot.id, groupId: s.room.id, ...name,
           ...(projectDir ? { projectDir } : {}),
-          ...(folder.continueConversation && !run.plan && (!localBotSettings || localBotSettings.projectMode === 'follow') ? { continueConversation: true } : {}),
+          ...(folder.continueConversation && !run.plan ? { continueConversation: true } : {}),
           ...(localBotSettings?.modelRoute ? { modelRoute: localBotSettings.modelRoute } : {}),
           chatAccess: {
             mode: execution.access_mode,

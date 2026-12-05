@@ -427,6 +427,7 @@ export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupS
         agentKind,
         model: typeof caps.model === 'string' ? caps.model : '',
         providerId: typeof caps.providerId === 'string' ? caps.providerId : null,
+        agentDeviceId: typeof caps.agentDeviceId === 'string' ? caps.agentDeviceId : null,
         effort: typeof caps.effort === 'string' ? caps.effort : null,
       };
     })() : undefined;

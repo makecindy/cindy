@@ -9261,7 +9261,7 @@ export class PiAgent extends BaseAgent {
       },
 
       async setExtraDirs(dirs: string[], libraryRoot?: string | null): Promise<void> {
-        if (reviewMode) return;
+        if (hardReadOnly) return;
         await writePermissionSnapshotOrFailClosed({
           ...requestedPermissionSnapshot,
           readOnlyRoots: [...dirs],
@@ -9270,7 +9270,7 @@ export class PiAgent extends BaseAgent {
       },
 
       async setWritableDirs(dirs: string[]): Promise<void> {
-        if (reviewMode) return;
+        if (hardReadOnly) return;
         await writePermissionSnapshotOrFailClosed({
           ...requestedPermissionSnapshot,
           writableRoots: [...dirs],

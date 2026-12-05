@@ -39,6 +39,7 @@ const modelRouteSchema = z.object({
   effort: z.string().nullable().optional(),
   fastMode: z.boolean().optional(),
   modelGroup: z.string().nullable().optional(),
+  agentDeviceId: z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/).nullable().optional(),
 }).nullable();
 
 const settingsSchema = z.object({
