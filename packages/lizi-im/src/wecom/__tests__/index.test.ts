@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
 import type { IMHost, IMMessageEvent } from "../../types.js";
-import { decodeWecomLane } from "../codec.js";
+import { decodeWecomLane, encodeWecomGroupLane } from "../codec.js";
 import { WecomIM } from "../index.js";
 
 type Handler = (payload?: unknown) => void;
@@ -1641,6 +1641,31 @@ describe("WecomIM routing and ownership", () => {
       },
     });
     expect(onAction).not.toHaveBeenCalled();
+  });
+
+  // PR #15698: a group approval's private destination and source must survive the final update.
+  it("keeps group approval context in the owner DM card and Markdown receipt", async () => {
+    const { host, secrets } = createHost();
+    secrets.set("wecom-owner-user-id", "owner-1");
+    const client = new FakeClient();
+    const im = new WecomIM(host, { clientFactory: () => client as never });
+    await im.init();
+    const body = "From group-1: review the deployment";
+    const note = "A group task needs your approval";
+    const { messageId } = await im.sendInteractiveCard(
+      encodeWecomGroupLane("group-1"),
+      { title: "Approve deployment", body, buttons: [{ id: "allow", label: "Allow" }] },
+      { deliverToOwnerDm: true, ownerDmNote: note },
+    );
+    expect(client.sendMessage).toHaveBeenNthCalledWith(1, "owner-1", expect.objectContaining({
+      template_card: expect.objectContaining({ sub_title_text: note + "\n\n" + body }),
+    }));
+    await im.updateInteractiveCard(messageId, { body: body + "\n\nApproved in Cindy", buttons: [] });
+    expect(client.sendMessage).toHaveBeenNthCalledWith(2, "owner-1", {
+      msgtype: "markdown", markdown: { content: note + "\n\n" + body + "\n\nApproved in Cindy" },
+    });
+    expect(client.sendMessage).toHaveBeenCalledTimes(2);
+    await im.dispose();
   });
 
   it("handles interactive template cards, pagination, actor authorization, and in-place updates", async () => {

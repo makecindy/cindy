@@ -140,6 +140,7 @@ interface CardRecord {
   chatId: string;
   targetId: string;
   deliveredToOwnerDm: boolean;
+  ownerDmNote?: string;
   questionRespondentId?: string;
   spec: InteractiveCardSpec;
   displayedSpec: InteractiveCardSpec;
@@ -628,12 +629,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
   async sendInteractiveCard(
     userId: string,
     spec: InteractiveCardSpec,
-    opts?: {
-      threadTs?: string;
-      fallbackOpenerId?: string;
-      deliverToOwnerDm?: boolean;
-      questionRespondentId?: string;
-    },
+    opts?: Parameters<RichChannelIM["sendInteractiveCard"]>[2],
   ): Promise<{ messageId: string }> {
     const client = this.requireConnectedClient();
     const generation = this.generation;
@@ -642,8 +638,11 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       opts?.deliverToOwnerDm && lane.kind === "group" && this.ownerUserId,
     );
     const targetId = deliverToOwnerDm ? this.ownerUserId : lane.targetId;
+    const ownerDmNote = deliverToOwnerDm ? opts?.ownerDmNote : undefined;
     const taskId = `cindy_${randomUUID().replace(/-/g, "")}`;
-    const built = buildWecomTemplateCard(spec, taskId, 0);
+    // The caller supplies the verified source summary in the permission body.
+    // This transport has no verified message URL to add to that summary.
+    const built = buildWecomTemplateCard(withOwnerDmNote(spec, ownerDmNote), taskId);
 
     // Full markdown companion when body is longer than template_card's compact quote area.
     if (built.longBodyMarkdown) {
@@ -663,6 +662,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
       chatId: lane.targetId,
       targetId,
       deliveredToOwnerDm: deliverToOwnerDm,
+      ...(ownerDmNote ? { ownerDmNote } : {}),
       ...(opts?.questionRespondentId
         ? { questionRespondentId: opts.questionRespondentId }
         : {}),
@@ -687,7 +687,8 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     if (opts?.questionRespondentId !== undefined) {
       record.questionRespondentId = opts.questionRespondentId;
     }
-    const built = buildWecomTemplateCard(spec, messageId, 0);
+    const visibleSpec = withOwnerDmNote(spec, record.ownerDmNote);
+    const built = buildWecomTemplateCard(visibleSpec, messageId);
     const client = this.client;
     if (!client || !client.isConnected) return;
 
@@ -715,7 +716,7 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     if (record.spec !== spec || !this.isCurrent(client, generation)) return;
     // Without a live click callback, publish the current body (including the text reply code).
     // A successful in-place update only needs a companion message when the body was truncated.
-    const markdown = updated ? built.longBodyMarkdown : spec.body.trim() || spec.title;
+    const markdown = updated ? built.longBodyMarkdown : visibleSpec.body.trim() || visibleSpec.title;
     if (markdown) await this.sendCardMarkdown(client, record.targetId, markdown);
   }
 
@@ -1372,10 +1373,10 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     if (!parsedKey) return;
 
     if (parsedKey.kind === "page") {
-      const built = buildWecomTemplateCard(record.spec, taskId, parsedKey.page);
+      const spec = record.spec;
+      const built = buildWecomTemplateCard(withOwnerDmNote(spec, record.ownerDmNote), taskId, parsedKey.page);
       if (typeof client.updateTemplateCard === "function") {
         try {
-          const spec = record.spec;
           await client.updateTemplateCard(frame, built.card);
           record.displayedSpec = spec;
         } catch (error) {
@@ -2190,6 +2191,10 @@ export class WecomIM extends BaseIM implements RichChannelIM {
     if (previous === null) this.host.secrets.remove(key);
     else this.host.secrets.write(key, previous);
   }
+}
+
+function withOwnerDmNote(spec: InteractiveCardSpec, note?: string): InteractiveCardSpec {
+  return note ? { ...spec, body: [note, spec.body.trim() || spec.title].filter(Boolean).join("\n\n") } : spec;
 }
 
 export function createWecomIM(host: IMHost, options?: WecomIMOptions): WecomIM {
