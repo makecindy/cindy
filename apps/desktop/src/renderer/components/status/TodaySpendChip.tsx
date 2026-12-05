@@ -54,7 +54,7 @@ import { useSessionUsageMoney, type SessionUsageMoney } from '@/hooks/useSession
 import { useSessionTokens } from '@/hooks/useSessionTokens';
 import { useUsageCostDetails } from '@/hooks/useUsageCostDetails';
 import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
-import { codexLimitBucketKey, GENERIC_BUCKET_KEYS } from '@cindy/maker-shared/codex-usage-buckets';
+import { codexLimitBucketKey, codexScopedQuotaGroupKey } from '@cindy/maker-shared/codex-usage-buckets';
 import { UsageCostDetails } from './UsageCostDetails';
 import { useChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
 import {
@@ -1256,6 +1256,7 @@ export function TodaySpendChip({
             : modelId,
         )
       : localAccountUsage;
+  const codexQuotaGroupKey = usesCodexQuotaForm ? codexScopedQuotaGroupKey([codexLimitBucketKey(accountUsage)]) : null;
   // 重置次数属于默认账号；任务用的是账号池里的其他账号时不显示。
   const {
     snapshot: codexRateLimits,
@@ -1993,7 +1994,7 @@ export function TodaySpendChip({
             : identityProvider?.subscriptionAccount?.identity;
       }
       if (!isAnyRemoteSession && !mixed && !usesDeepSeekAccountForm && localSubscriptionCapacity.length > 0
-        && (!usesCodexQuotaForm || GENERIC_BUCKET_KEYS.has(codexLimitBucketKey(accountUsage)))) {
+        && !codexQuotaGroupKey) {
         account = attachCapacityNotesToCard(
           account,
           localSubscriptionCapacity,
@@ -2118,6 +2119,7 @@ export function TodaySpendChip({
             name: account.identity ?? account.title ?? 'current',
             family: capacityProviderId ?? null,
             capacity: localSubscriptionCapacity ?? undefined,
+            quotaGroupKey: codexQuotaGroupKey,
             windows: poolWindows,
           },
         ],

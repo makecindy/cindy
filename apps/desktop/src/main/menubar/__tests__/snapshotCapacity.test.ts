@@ -90,6 +90,27 @@ function warmingEstimate(overrides: Partial<SubscriptionCapacityEstimate> = {}):
 }
 
 describe('menubar snapshot capacity presentation', () => {
+  it('keeps generic Codex calibration off the Spark row of a custom route', () => {
+    const generic = { id: 'gpt-5.3-codex', name: 'Codex' };
+    const spark = { id: 'gpt-5.3-codex-spark', name: 'Spark' };
+    const window = { kind: 'week', usedPercent: 0, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 } as const;
+    const account: MenubarSubscriptionInput = {
+      kind: 'subscription', id: 'openai', providerId: 'openai', family: 'codex', brand: 'Codex', logoSvg: '',
+      account: null, plan: 'Plus', credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW,
+      windows: [window],
+      codexBuckets: { codex: { limitName: 'Codex' }, codex_bengalfox: {
+        limitName: 'GPT-5.3-Codex-Spark', windows: [{ ...window, usedPercent: 100 }],
+      } },
+      capacity: [readyEstimate({ fullUsd: 900 })],
+    };
+    const view = buildMenubarView({ ...makeInput([account]), routes: [{
+      kind: 'custom', id: 'daily', name: 'Daily', sources: [generic, spark].map((model) => ({
+        model, name: model.name, logoSvg: '', members: [{ providerId: account.providerId, name: 'Codex', logoSvg: '', models: [model] }],
+      })),
+    }] });
+    expect(view.routing?.nodes['r:daily']?.cell.value).toBe('94');
+  });
+
   it.each([false, true])('uses the invited bucket for an account also listed on its own (reversed: %s)', (reversed) => {
     const claude = { id: 'claude', name: 'Claude' };
     const plugin: MenubarSubscriptionInput = {

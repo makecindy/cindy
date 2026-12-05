@@ -494,6 +494,30 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     expect(estimatesOf(mixed, [gemini])).toEqual([null, null]);
   });
 
+  it.each(['codex', '__default__'])('does not calibrate Spark from the generic Codex bucket (%s)', (genericKey) => {
+    const resetsAt = (NOW + 2 * HOUR) / 1000;
+    const member = {
+      id: 'codex', name: 'Codex', family: 'codex', plan: 'Plus',
+      capacity: [readyEst({ fullUsd: 900, fullTokens: 20_000_000 }), readyEst({
+        poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, windowMinutes: 300, fullTokens: 2_000_000,
+      })],
+      usage: { codex: { buckets: {
+        [genericKey]: { limitName: 'Codex', primary: { usedPercent: 0, windowMinutes: 10_080, resetsAt } },
+        codex_bengalfox: { limitName: 'GPT-5.3-Codex-Spark', primary: { usedPercent: 100, windowMinutes: 10_080, resetsAt } },
+      } } },
+    };
+    const spark = { id: 'chatgpt/gpt-5.3-codex-spark' };
+    const pool = computeWeightedQuotaPool([
+      { ...member, dedupeKey: 'generic', model: { id: 'gpt-5.3-codex' } },
+      { ...member, dedupeKey: 'spark', model: spark },
+    ], NOW);
+    expect(pool).toMatchObject({ usableNowPercent: 94, calibrationCoverage: 'partial', totalFullTokens: null });
+    expect(pool.members[0]).toMatchObject({ fullTokens: 20_000_000, weightSource: 'calibrated' });
+    expect(pool.members[1]).toMatchObject({ fullTokens: null, weightSource: 'plan-prior' });
+    expect(pool.recovery.nextWave).toMatchObject({ projectedPercent: 100, deltaTokens: null });
+    expect(extractAccountQuotaState({ ...member, model: spark }, NOW)).toMatchObject({ primaryEstimate: null, shortEstimate: null });
+  });
+
   it('prevents unknown-tier accounts from collapsing to weight=1 beside calibrated peers', () => {
     const resolved = resolveMemberCapacityWeights([
       { id: 'cal', family: 'claude', plan: 'Max 20x', estimate: readyEst({ fullUsd: 1400 }) },

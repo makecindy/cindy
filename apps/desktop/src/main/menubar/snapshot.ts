@@ -12,7 +12,7 @@ import { usageEngineKey } from '../../shared/usagePluginEngine.js';
  */
 
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { codexScopedQuotaGroupKey, matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
 import { earliestExpiringPerAccount, scopedLabelAppliesToModel } from '@cindy/maker-shared/mixed-balance';
 import {
   parsePluginQuotaWindowLabel,
@@ -1084,6 +1084,7 @@ class Builder {
     const separateBuckets = Object.entries(source.codexBuckets ?? {}).filter(([, bucket]) =>
       bucket.windows?.some((window) => liveWindows.includes(window)),
     ).map(([key]) => key);
+    const quotaGroupKey = codexScopedQuotaGroupKey(separateBuckets);
     const pluginGroups = source.family === 'plugin'
       ? [...new Set(liveWindows.map((window) => quotaWindowGroupKey({
           label: window.displayLabel ?? window.label, models: window.models,
@@ -1105,7 +1106,7 @@ class Builder {
       : capacityGroups.length > 1 && capacityIsPerQuotaGroup(accountGroups) ? capacityGroupOf(state.cycleLimit?.window) : null;
     return {
       id: source.id,
-      dedupeKey: separateBuckets.length > 0 ? JSON.stringify([accountKey, 'codex', separateBuckets.sort()])
+      dedupeKey: quotaGroupKey ? JSON.stringify([accountKey, quotaGroupKey])
         : pluginGroups.length > 0 ? JSON.stringify([accountKey, 'plugin', pluginGroups.sort()]) : accountKey,
       name: this.who(source),
       family: this.capacityFamily(source),
@@ -1121,6 +1122,7 @@ class Builder {
       })),
       capacity: source.capacity ?? null,
       capacityGroupName,
+      quotaGroupKey,
       hasCreditsBackup: source.creditsUnlimited || (source.credits ?? 0) > 0 || (source.prepaidUsd ?? 0) > 0,
     };
   }

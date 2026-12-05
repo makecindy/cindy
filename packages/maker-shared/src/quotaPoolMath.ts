@@ -22,7 +22,7 @@
  *
  * Pure math, zero React/Electron/Node runtime dependencies.
  */
-import { matchCodexBucketForModel } from './codexUsageBuckets.js';
+import { codexScopedQuotaGroupKey, matchCodexBucketEntryForModel } from './codexUsageBuckets.js';
 import {
   effectivePluginWindowMinutes,
   parsePluginQuotaWindowLabel,
@@ -111,11 +111,8 @@ export function quotaUsageBucketKey(
 ): string | null {
   const buckets = usage?.codex?.buckets;
   if (buckets && model?.id) {
-    const bucket = matchCodexBucketForModel(buckets, model.id.startsWith('chatgpt/') ? model.id.slice('chatgpt/'.length) : model.id, nowMs);
-    if (bucket && bucket !== matchCodexBucketForModel(buckets, undefined, nowMs)) {
-      const key = Object.keys(buckets).find((key) => buckets[key] === bucket);
-      return key === undefined ? null : JSON.stringify(['codex', [key]]);
-    }
+    const entry = matchCodexBucketEntryForModel(buckets, model.id.replace(/^chatgpt\//, ''), nowMs);
+    if (entry) return codexScopedQuotaGroupKey([entry[0]]);
   }
   const windows = usage?.plugin?.windows;
   if (!windows?.length) return null;
@@ -180,6 +177,8 @@ export interface QuotaPoolMemberInput {
    * worked out from the usage itself.
    */
   capacityGroupName?: string | null;
+  /** Canonical capacity identity when the caller supplies pre-extracted windows. */
+  quotaGroupKey?: string | null;
   /** Model filter when evaluating a model-scoped route or model row. */
   model?: PluginQuotaModelRef | null;
   /** Paused or disabled in route -> excluded from pool totals and recovery forecast. */
@@ -334,7 +333,7 @@ function extractWindowsFromUsage(
   usage: BalanceAccountUsage,
   nowMs: number,
   model?: PluginQuotaModelRef | null,
-): { windows: QuotaPoolWindow[]; pluginGroupName: string | null; capacityPerGroup: boolean } {
+): { windows: QuotaPoolWindow[]; pluginGroupName: string | null; capacityPerGroup: boolean; quotaGroupKey?: string | null } {
   const reported = usage.plugin?.windows;
   if (reported?.length) {
     const isLive = (w: PluginQuotaWindow): boolean =>
@@ -382,7 +381,8 @@ function extractWindowsFromUsage(
 
   if (usage.codex) {
     const codexModelId = model?.id ? model.id.replace(/^chatgpt\//, '') : undefined;
-    const bucket = matchCodexBucketForModel(usage.codex.buckets, codexModelId, nowMs);
+    const entry = matchCodexBucketEntryForModel(usage.codex.buckets, codexModelId, nowMs);
+    const bucket = entry?.[1];
     const out: QuotaPoolWindow[] = [];
     for (const slot of [bucket?.primary, bucket?.secondary]) {
       if (!slot || !finite(slot.usedPercent)) continue;
@@ -396,7 +396,7 @@ function extractWindowsFromUsage(
         kind: mins <= SHORT_WINDOW_MAX_MINUTES ? 'session' : mins >= 6 * 1440 ? 'week' : 'custom',
       });
     }
-    return { windows: out, pluginGroupName: null, capacityPerGroup: false };
+    return { windows: out, pluginGroupName: null, capacityPerGroup: false, quotaGroupKey: entry ? codexScopedQuotaGroupKey([entry[0]]) : null };
   }
 
   return { windows: [], pluginGroupName: null, capacityPerGroup: false };
@@ -440,11 +440,12 @@ function selectAccountCapacityPair(
  * `usableNowPercent` (constrained by 5h + cycle) and `cycleRemainingPercent` (long cycle).
  */
 export function extractAccountQuotaState(
-  input: Pick<QuotaPoolMemberInput, 'usage' | 'windows' | 'remainingPercent' | 'resetsAtMs' | 'windowMinutes' | 'capacity' | 'capacityGroupName' | 'model'>,
+  input: Pick<QuotaPoolMemberInput, 'usage' | 'windows' | 'remainingPercent' | 'resetsAtMs' | 'windowMinutes' | 'capacity' | 'capacityGroupName' | 'quotaGroupKey' | 'model'>,
   nowMs: number,
 ): ExtractedAccountQuotaState | null {
   let rawWindows: QuotaPoolWindow[] = [];
   let pluginGroupName = input.capacityGroupName ?? null;
+  let scopedQuotaGroupKey = input.quotaGroupKey ?? null;
   let capacityPerGroup = false;
 
   if (input.windows && input.windows.length > 0) {
@@ -455,6 +456,7 @@ export function extractAccountQuotaState(
     const extracted = extractWindowsFromUsage(input.usage, nowMs, input.model);
     rawWindows = extracted.windows;
     pluginGroupName = extracted.pluginGroupName;
+    scopedQuotaGroupKey = extracted.quotaGroupKey ?? null;
     capacityPerGroup = extracted.capacityPerGroup;
   } else if (finite(input.remainingPercent)) {
     const resetsAtMs = finite(input.resetsAtMs) && input.resetsAtMs > 0 ? input.resetsAtMs : null;
@@ -531,7 +533,7 @@ export function extractAccountQuotaState(
   if (capacityPerGroup && !pluginGroupName && mainWindow.label) {
     pluginGroupName = parsePluginQuotaWindowLabel(mainWindow.label).groupName;
   }
-  const quotaGroupKey = pluginGroupName ? capacityGroupPoolKey(pluginGroupName) : null;
+  const quotaGroupKey = scopedQuotaGroupKey ?? (pluginGroupName ? capacityGroupPoolKey(pluginGroupName) : null);
   const { primaryEstimate, shortEstimate } = selectAccountCapacityPair(input.capacity, quotaGroupKey);
 
   return {
