@@ -1133,13 +1133,23 @@ export class Scheduler extends EventEmitter {
       this.residentEnsureControllers.set(id, controllers);
     }
     controllers.add(controller);
-    let settled = false;
+    // 登记要同时盖住两件事才允许摘除（review r2 P1-2 + r16 Codex P1）：
+    //  1. 钩子自身 settle：race 超时后钩子仍可能在跑，编辑/删除/停机要还能
+    //     经 abortResidentEnsure 中止它；
+    //  2. 交接完成：钩子 settle 与「登记持有者」之间有一步续体调度，这期间若
+    //     已摘登记，stop()/pause/delete 扫描既看不到持有者（还没登记）也看不到
+    //     在飞拉起（已摘）——续体随后登记持有者落在快照之外，执行体绕过停机存活。
+    let hookSettled = false;
+    let handoffDone = false;
     const settle = () => {
-      if (settled) return;
-      settled = true;
+      if (!hookSettled || !handoffDone) return;
       const set = this.residentEnsureControllers.get(id);
       if (!set || !set.delete(controller)) return;
       if (set.size === 0) this.residentEnsureControllers.delete(id);
+    };
+    const markHookSettled = () => {
+      hookSettled = true;
+      settle();
     };
     // 中止观察必须先于钩子启动就绪（review r3 N-2）：abort 监听先挂，再处理
     // 已中止的外层 signal——AbortSignal 不重播已发生的 abort，后挂的监听
@@ -1154,6 +1164,8 @@ export class Scheduler extends EventEmitter {
     else outerSignal.addEventListener('abort', () => controller.abort(), { once: true });
     // 结局已定为中止：不再调钩子，按中止收尾（review r3 N-2）。
     if (controller.signal.aborted) {
+      hookSettled = true;
+      handoffDone = true;
       settle();
       throw await abortPromise;
     }
@@ -1173,10 +1185,13 @@ export class Scheduler extends EventEmitter {
         // 当场收尾 controller 直接冒泡，不挂迟到来排水——静默 rejection 会
         // 走迟来排水路径，对从未启动的执行体误调 release（review r9 Codex P2：
         // 核心诉求是登记必须收尾）。
+        hookSettled = true;
+        handoffDone = true;
         settle();
         throw syncErr;
       }
-      void hookPromise.catch(() => {}).then(settle, settle);
+      // 钩子成败只决定 race 结果；登记摘除在「胜出交接」或「迟到成功排水」里做。
+      void hookPromise.catch(() => {}).then(markHookSettled, markHookSettled);
       const ensured = await Promise.race([
         hookPromise,
         abortPromise,
@@ -1187,17 +1202,35 @@ export class Scheduler extends EventEmitter {
           }, capMs);
         }),
       ]);
+      // 胜出与「登记持有者」之间不得有 await：登记与上面 settle() 之间若插入
+      // 轮次，扫描就可能落在两者之间的空档上（见 settle 注释）。先登记持有者
+      // 再摘登记，两个动作同步完成；若这期间已被 abortResidentEnsure 摘走，
+      // 说明拆除/停机已认领这条拉起——持有登记不得复活，直接放掉执行体
+      // （review r16 Codex P1）。
+      const stillRegistered = this.residentEnsureControllers.get(id)?.has(controller) ?? false;
+      if (!stillRegistered) {
+        handoffDone = true;
+        settle();
+        await this.releaseResidentExecutorQuiet(schedule);
+        throw new Error('resident executor ensure aborted');
+      }
       // 执行体就绪即登记持有（review r5 A2）：登记表是停机的完整释放目标源，
       // 覆盖手动强投在非 active 行上建立的持有。
       this.residentExecutorHolders.set(id, schedule);
+      handoffDone = true;
+      settle();
       return ensured;
     } catch (err) {
+      // 本路不再认领执行体，但登记不摘（review r2 P1-2：钩子可能仍在跑，
+      // 编辑/删除仍要能中止它）；钩子真正落地后由下面排水收尾。
+      handoffDone = true;
       // race 已判负（中止/超时）：钩子可能无视 signal 迟到成功，留下一个新就绪
       // 却无人认领的执行体——持有登记只发生在 race 胜出路径（review r6 Codex P2）。
       // 迟到的成功此刻若既无持有、也无在飞拉起即将认领（它胜出后会登记持有），
       // 就地放掉，不留孤儿；有在飞拉起时放行，避免跟新持有打架。
       if (hookPromise) {
         void hookPromise.catch(() => {}).then(() => {
+          // markHookSettled 已在挂钩时执行（hookSettled=true）；这里补交接收尾。
           settle();
           if (this.residentExecutorHolders.has(id)) return;
           const pending = this.residentEnsureControllers.get(id);

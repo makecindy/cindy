@@ -12234,4 +12234,46 @@ describe('resident lifecycle (持续运行)', () => {
     expect(holders.size).toBe(0);
     updateSpy.mockRestore();
   });
+
+  it('r16 守卫：钩子落地与持有登记的交接窗口内拆除，执行体不复活', async () => {
+    const clock = new FakeClock();
+    let releaseCalls = 0;
+    let ensureCall = 0;
+    let resolveHook!: () => void;
+    const hookPending = new Promise<void>((resolve) => {
+      resolveHook = resolve;
+    });
+    const h = makeHarness({
+      clock,
+      ensureResidentExecutor: () => {
+        ensureCall += 1;
+        // create 的启动拉起即刻成功；到点投递的拉起挂在 hookPending 上。
+        if (ensureCall === 1) return Promise.resolve();
+        return hookPending;
+      },
+      releaseResidentExecutor: async () => {
+        releaseCalls += 1;
+      },
+      runnerImpl: async () => ({ sessionId: 'sess-r' }),
+    });
+    await h.scheduler.start();
+    const s = await h.scheduler.create(residentInput);
+    clock.advance(60_000);
+    const ticking = h.scheduler.tick();
+    await yieldUntil(() => ensureCall >= 2); // 到点投递的拉起在飞
+    // 同一同步段里先让钩子结算、再摘登记（stop/pause/delete 的认领路径）。
+    // 两个 promise 都已 settled 时 Promise.race 按数组顺序判胜 → 钩子胜出，
+    // 续体在「登记持有者」前复查发现已被拆除认领（codex r16 P1）。
+    resolveHook();
+    (h.scheduler as unknown as { abortResidentEnsure: (id: string) => void }).abortResidentEnsure(s.id);
+    await ticking;
+    // 拆除已认领这条拉起：执行体被就地放掉，持有登记不得复活。
+    await yieldUntil(() => releaseCalls >= 1);
+    const holders = (h.scheduler as unknown as {
+      residentExecutorHolders: Map<string, unknown>;
+    }).residentExecutorHolders;
+    expect(holders.has(s.id)).toBe(false);
+    expect(holders.size).toBe(0);
+    await h.scheduler.stop();
+  });
 });
