@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   quota: null as null | { spend: number; maxBudget: number; currency: string; fetchedAt: number; todaySpend: null },
   activities: [] as AgentIslandSessionSnapshot[], attentionListeners: new Set<() => void>(), publish: vi.fn(),
   openOverviewSession: vi.fn(), openLocalSession: vi.fn(),
-  openRemoteSettings: vi.fn(), onHelperMessage: null as null | ((message: MenubarHelperMessage) => void),
+  openDeviceManagement: vi.fn(), onHelperMessage: null as null | ((message: MenubarHelperMessage) => void),
   pool: null as SubscriptionPoolView | null, poolRead: vi.fn(), poolRefresh: vi.fn(),
   poolListeners: new Set<() => void>(),
   pluginEngines: [] as import('../../../shared/pluginEngines').PluginEngineView[],
@@ -59,14 +59,14 @@ vi.mock('../../authManager.js', () => ({ getActiveAuthRealm: () => mocks.authRea
 } }));
 vi.mock('../../billing/projection.js', async importOriginal => importOriginal());
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => mocks.balanceEndpoint }));
-vi.mock('../../deepLink.js', () => ({ openMainWindowRemoteControlSettings: mocks.openRemoteSettings, openMainWindowSession: mocks.openLocalSession }));
+vi.mock('../../deepLink.js', () => ({ openMainWindowDeviceManagement: mocks.openDeviceManagement, openMainWindowSession: mocks.openLocalSession }));
 vi.mock('../../device-link/providerShareGuest.js', () => ({
   providerShareAccessEpoch: () => mocks.sharedAccessEpoch,
   getReceivedShares: () => [{ shareId: 'share-one', memberId: 'member', providerId: 'anthropic', providerLabel: 'Claude', owner: { displayName: 'Private sharer' }, status: 'active', hostOnline: true, hostCapable: true }],
   onProviderShareReceivedChanged: (callback: () => void) => { mocks.sharedChanged = callback; return () => { mocks.sharedChanged = null; }; },
 }));
 vi.mock('../../device-link/providerShareRuntime.js', () => ({ readReceivedProviderShareQuota: (...args: unknown[]) => mocks.sharedRead(...args) }));
-vi.mock('../../device-link/index.js', () => ({}));
+vi.mock('../../device-link/index.js', () => ({ getSelfDeviceId: () => 'self' }));
 vi.mock('../../device-link/dispatch.desktop.js', () => ({ getActiveControllers: () => subscriptions.getControlControllers() }));
 vi.mock('../../device-link/ipc.js', () => ({ handleListDevices: () => mocks.listDevices(), defaultDeps: () => ({}) }));
 vi.mock('../../device-link/deviceName.js', () => ({ deviceName: () => 'Fixture' }));
@@ -132,7 +132,8 @@ vi.mock('../MacMenubarNativeHost.js', () => ({ MacMenubarNativeHost: class {
 vi.mock('../creditSamples.js', () => ({ CreditSampleStore: class { record() { return []; } }, estimateDailyBurn: () => null, largestCreditSample: () => null }));
 vi.mock('../collect.js', async (importOriginal) => ({ ...await importOriginal<typeof import('../collect')>(), collectMenubarInputs: (...args: unknown[]) => mocks.collect(...args) }));
 import { MenubarService } from '../service';
-import { QuotaPanelController } from '../../quota-overview/panelController';
+import { QuotaPanelController, refreshQuotaPanelsControlState } from '../../quota-overview/panelController';
+import { acceptMenubarDeviceIconPrefs, resetMenubarDeviceIconPrefsForTests } from '../deviceIcons';
 import { getQuotaOverviewService, QuotaOverviewService, readUsageWidgetSnapshot } from '../../quota-overview/service';
 import { beginAppSessionBoundary } from '../../appSessionState';
 const { collectMenubarInputs: collectActual } = await vi.importActual<typeof import('../collect')>('../collect');
@@ -148,7 +149,7 @@ beforeEach(() => {
   mocks.auth.mode = 'cloud'; mocks.auth.dataOwnerId = 'owner'; mocks.auth.ownerGeneration = 1;
   mocks.activities = []; mocks.attentionListeners.clear(); mocks.publish.mockReset();
   mocks.openOverviewSession.mockReset(); mocks.openLocalSession.mockReset();
-  mocks.openRemoteSettings.mockReset(); mocks.onHelperMessage = null;
+  mocks.openDeviceManagement.mockReset(); mocks.onHelperMessage = null;
   mocks.pool = null; mocks.poolRead.mockReset(); mocks.poolRefresh.mockReset(); mocks.poolListeners.clear();
   mocks.pluginPoolRead.mockReset(); mocks.pluginAccountListeners.clear(); mocks.pluginQuotaModelListeners.clear(); mocks.pluginQuotaModels = [];
   mocks.pluginEngines = []; mocks.pluginUsageRead.mockReset(); mocks.pluginEngineListeners.clear();
@@ -158,7 +159,7 @@ beforeEach(() => {
   subscriptions.__testing.reset();
   mocks.quota = { spend: 2, maxBudget: 10, currency: 'CNY', fetchedAt: Date.now(), todaySpend: null };
 });
-afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); });
+afterEach(() => { vi.clearAllTimers(); vi.useRealTimers(); resetMenubarDeviceIconPrefsForTests(); });
 
 function creditUsageFixture(available = '7') {
   return {
@@ -692,8 +693,8 @@ it.each([true, false])('lights only for active controllers and clears on exit (p
   subscriptions.updateControllerMetadata('phone', 'Travel iPhone');
   service.refreshControlState();
   expect(controllingNames()).toEqual(['Travel iPhone']);
-  mocks.onHelperMessage?.({ type: 'open-remote-control-settings' });
-  expect(mocks.openRemoteSettings).toHaveBeenCalledOnce();
+  mocks.onHelperMessage?.({ type: 'open-device-management' });
+  expect(mocks.openDeviceManagement).toHaveBeenCalledOnce();
   mocks.publish.mockClear();
   subscriptions.subscribe('mac', ['*']);
   subscriptions.updateControllerMetadata('mac', 'MacBook Air');
@@ -751,6 +752,22 @@ it('lists the account devices from the directory the overview already reads', as
     expect.objectContaining({ id: 'ipad', name: 'Kitchen', kind: 'tablet', system: 'iPadOS' }),
     expect.objectContaining({ id: 'pc', name: 'Office PC', system: 'Windows', online: false, lastSeenAtMs: Date.now() - 3_600_000 }),
   ]);
+  // 2026-12-05 owner report: the page ignored the icons chosen in Cindy. A push from the main window
+  // reaches the open panel at once, without waiting for the next build.
+  const phoneIcon = () => published.at(-1)?.devices?.find(row => row.id === 'phone')?.icon;
+  expect(phoneIcon()).not.toBe('preset:rocket');
+  acceptMenubarDeviceIconPrefs({ dataOwnerId: 'owner', ownerGeneration: 1, icons: { phone: 'rocket' }, cloudIds: [] }, { dataOwnerId: 'owner', generation: 1 });
+  refreshQuotaPanelsControlState();
+  expect(phoneIcon()).toBe('preset:rocket');
+  expect(published.at(-1)?.deviceIcons?.['preset:rocket']).toMatch(/^<svg /);
+  // A new picture keeps the row's key (`image:phone`); only the icon table changes.
+  for (const fill of ['A', 'B']) {
+    const picture = `data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAw${fill.repeat(44)}`;
+    acceptMenubarDeviceIconPrefs({ dataOwnerId: 'owner', ownerGeneration: 1, icons: { phone: picture }, cloudIds: [] }, { dataOwnerId: 'owner', generation: 1 });
+    refreshQuotaPanelsControlState();
+    expect(phoneIcon()).toBe('image:phone');
+    expect(published.at(-1)?.deviceIcons?.['image:phone']).toBe(picture);
+  }
   panel.handle({ type: 'settings', patch: { privacy: true } });
   await vi.advanceTimersByTimeAsync(0);
   expect(published.at(-1)?.devices?.map(row => row.kind)).toEqual(['computer', 'phone', 'tablet', 'tablet', 'computer']);

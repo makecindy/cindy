@@ -232,8 +232,10 @@ import { getActiveCatalog, getXdGatewayModels, markXdGatewayModelAccessUnknown, 
 import {
   setClaudeBackgroundActivityBroadcaster,
   setClaudeBackgroundCommandWorkBroadcaster,
+  setPluginEngineBackgroundWorkListener,
 } from '../../desktop/src/main/maker-host/claude-session-background-activity.js';
 import { buildModelsSyncRequest, parseModelsSyncPayload, withModelsSyncOverallDeadline } from '../../desktop/src/main/model-access/modelsSyncRefresh.js';
+import { applyUsdCnyRate } from '../../desktop/src/shared/usdCnyRate.js';
 import { createHostProviderConfig } from './agent/provider-config.js';
 import { createProviderRouteResolver } from './agent/provider-credentials.mjs';
 import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, readHostSessionActivityMeta, readHostWorkDetails, readMessagesList, readMessagesAroundClientId } from './agent/history.js';
@@ -1139,6 +1141,8 @@ const listProviders = createProviderCatalog({
     const payload = await withModelsSyncOverallDeadline(serverApi(request.path, { ...request.options, redactErrorDetails: true }));
     const parsed = parseModelsSyncPayload(payload);
     if (!parsed.ok) throw new Error('HOST_MODEL_ACCESS_INVALID_RESPONSE');
+    // Same reference rate as the desktop (shared/usdCnyRate.ts); the long-lived Host keeps it in memory.
+    applyUsdCnyRate(parsed.exchangeRate);
     return parsed.models;
   },
   readOwner: () => ({ ...getActiveAppSession(), pending: isAppSessionBoundaryPending() }),
@@ -1401,6 +1405,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const orcaMcp = createHostOrcaMcp({
     orca: ownerOrca,
     approval: orcaWorkerApproval,
+    readSessionActivity: async id => deviceLink?.getSessionActivitySnapshot(id) ?? null,
     getMaker: () => { if (!agentGraph) throw new Error('Agent runtime is unavailable'); return agentGraph.maker; },
     readProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     selection: runtimeSelection,
@@ -2751,6 +2756,14 @@ setClaudeBackgroundActivityBroadcaster((payload) => {
 });
 setClaudeBackgroundCommandWorkBroadcaster((payload) => {
   eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_BACKGROUND_WORK_CHANGED, payload });
+});
+setPluginEngineBackgroundWorkListener((sessionId, active, options) => {
+  eventHub.publish({
+    type: 'session_background_work',
+    sessionId,
+    active,
+    turnStarting: options.turnStarting,
+  });
 });
 
 // The working-directory move's ports (session-move.ts): the desktop's worktree registry (worktrees.json
