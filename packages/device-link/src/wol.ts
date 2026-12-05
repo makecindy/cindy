@@ -625,12 +625,14 @@ export function extractWolErrorCode(error: unknown): WolErrorCode | null {
 }
 
 /**
- * The link currently carrying one peer: the connection object, its connection epoch, and the peer's accepted link
- * generation (Agent-Net session links included when a session routing layer owns them). Any reconnect, link
- * re-accept in either direction, or carrier switch produces a different identity.
+ * The link currently carrying one peer: the connection object, the counter that numbers the peer's accepted links
+ * (an Agent-Net session layer and Device Link count separately, so the same number on another counter is another
+ * link), the epoch of the connection under that counter, and the link generation. Any reconnect, link re-accept in
+ * either direction, carrier switch or move between session and Device Link produces a different identity.
  */
 export interface WolPeerLinkIdentity {
   readonly carrier: object;
+  readonly counter: object;
   readonly connectionEpoch: number;
   readonly linkGeneration: number;
 }
@@ -639,6 +641,8 @@ export interface WolPeerLinkSource {
   connectionFor(deviceId: string): {
     getConnectionEpoch(): number;
     getPeerLinkGeneration(deviceId: string): number;
+    /** Present on a routing layer whose link generation comes from more than one counter. */
+    getPeerLinkGenerationSource?(deviceId: string): { readonly counter: object; readonly connectionEpoch: number };
   };
 }
 
@@ -648,9 +652,11 @@ export function readWolPeerLinkIdentity(
 ): WolPeerLinkIdentity | null {
   const carrier = source?.connectionFor(deviceId);
   if (!carrier) return null;
+  const generationSource = carrier.getPeerLinkGenerationSource?.(deviceId);
   return {
     carrier,
-    connectionEpoch: carrier.getConnectionEpoch(),
+    counter: generationSource?.counter ?? carrier,
+    connectionEpoch: generationSource?.connectionEpoch ?? carrier.getConnectionEpoch(),
     linkGeneration: carrier.getPeerLinkGeneration(deviceId),
   };
 }
@@ -668,6 +674,7 @@ export function isWolPeerVerdictCurrent(
   if (
     !current
     || current.carrier !== verdict.link.carrier
+    || current.counter !== verdict.link.counter
     || current.connectionEpoch !== verdict.link.connectionEpoch
     || current.linkGeneration !== verdict.link.linkGeneration
   ) {

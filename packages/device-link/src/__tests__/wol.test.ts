@@ -223,4 +223,23 @@ describe('LAN proxy WOL protocol helpers', () => {
     carrier = share;
     expect(isWolPeerVerdictCurrent(verdict, readWolPeerLinkIdentity(source, 'mac-mini'), '0.1.157')).toBe(false);
   });
+
+  it('treats the same generation number from another counter on one routing layer as another link', () => {
+    // A session routing layer numbers session links and Device Link links separately behind one carrier.
+    const deviceLinkCounter = {};
+    const sessionCounter = {};
+    let counter: object = deviceLinkCounter;
+    const router = {
+      getConnectionEpoch: () => 3,
+      getPeerLinkGeneration: () => 1,
+      getPeerLinkGenerationSource: () => ({ counter, connectionEpoch: 3 }),
+    };
+    const source = { connectionFor: () => router };
+    const verdict = { link: readWolPeerLinkIdentity(source, 'mac-mini')! };
+    expect(verdict.link.counter).toBe(deviceLinkCounter);
+    expect(isWolPeerVerdictCurrent(verdict, readWolPeerLinkIdentity(source, 'mac-mini'), null)).toBe(true);
+
+    counter = sessionCounter;
+    expect(isWolPeerVerdictCurrent(verdict, readWolPeerLinkIdentity(source, 'mac-mini'), null)).toBe(false);
+  });
 });

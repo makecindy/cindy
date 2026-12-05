@@ -35,8 +35,9 @@ const quiet = { debug() {}, info() {}, warn() {}, error() {} };
 const openPayload = { controllerName: 'test', protocolVersion: 1, appVersion: 'test' };
 const LEGACY_REJECTION = { code: 'CHANNEL_NOT_ALLOWED' as const, message: `channel '${WOL_WAKE_CHANNEL}' not allowed remotely` };
 
-/** b-controller（本机）与 a-host（被探测的另一台电脑）之间的一对内存会话，被控端按 `supportsWol` 回答 WOL 请求。 */
-function sessionPair() {
+/** b-controller（本机）与 a-host（被探测的另一台电脑）之间的一对内存会话，被控端按 `supportsWol` 回答 WOL 请求。
+ * 默认主连接是不连中转的真实 DeviceLinkClient；`deviceLink` 换成别的主连接，`connected: false` 时会话先不建。 */
+function sessionPair(options: { deviceLink?: DeviceLinkClient; connected?: boolean } = {}) {
   const sessions: Record<'host' | 'controller', SessionPeer | null> = { host: null, controller: null };
   const receivers: Record<'host' | 'controller', ((lane: SessionLane, data: Uint8Array) => void) | null> = {
     host: null,
@@ -88,7 +89,7 @@ function sessionPair() {
     }),
     createWebSocket: () => ({ send() {}, close() {}, on() {}, readyState: 0 }) as never,
   });
-  const router = routeSessionPeers(relayClient, controllerLinks, quiet);
+  const router = routeSessionPeers(options.deviceLink ?? relayClient, controllerLinks, quiet);
 
   const host = { supportsWol: false, rejected: [] as string[], accepted: [] as string[] };
   hostLinks.onFrame((env) => {
@@ -117,8 +118,31 @@ function sessionPair() {
         : { version: 1, selfSubnets: ['192.168.1.0/24'], wakeableTargets: [], remotePowerEnabled: false },
     });
   });
-  connect();
+  if (options.connected !== false) connect();
   return { router, controllerLinks, sessions, connect, host };
+}
+
+/** 本机与旧端之间原来的 Device Link 主连接：链路建过一次（代次 1），现在空闲；WOL 请求按旧版拒绝，记进 rejected。 */
+function legacyDeviceLink(rejected: string[]): DeviceLinkClient {
+  const client = {
+    onPresenceChanged: () => () => {},
+    onPeerStreamAccepted: () => () => {},
+    onPeerRouteStateChanged: () => () => {},
+    getConnectionEpoch: () => 3,
+    connectionFor: () => client,
+    getPeerLinkGeneration: () => 1,
+    isLinkReady: () => false,
+    needsLinkRecovery: () => false,
+    hasPendingRequestsTo: () => false,
+    getReliableSendQueueDepth: () => 0,
+    invoke: async (_dst: string, payload: InvokePayload) => {
+      rejected.push((payload.args?.[0] as WolRequest).op);
+      return { ok: false, error: LEGACY_REJECTION };
+    },
+    start: () => {},
+    stop: () => {},
+  };
+  return client as unknown as DeviceLinkClient;
 }
 
 describe('WOL unsupported-peer verdict bound to the real peer link identity', () => {
@@ -273,6 +297,66 @@ describe('WOL unsupported-peer verdict bound to the real peer link identity', ()
       expect(upgraded.outdatedProxyDeviceIds).toEqual([]);
       expect(host.accepted).toEqual(['probe']);
       expect(readWolPeerLinkIdentity(router, 'a-host')).toEqual(link);
+    } finally {
+      router.stop();
+      service.dispose();
+    }
+  });
+  // Codex 异构审查 P1：会话层与 Device Link 各数各的链路代次。旧端在 Device Link 上（代次 1）拒绝后升级，控制链路第一次
+  // 改在 Agent-Net 会话上建立，会话代次也是 1、连接代次不变、目录还没有版本：只比数字会一直沿用旧结论。
+  it('re-asks once when the link moves from Device Link to an Agent-Net session with the same generation number', async () => {
+    const deviceLinkRejected: string[] = [];
+    const { router, controllerLinks, connect, host } = sessionPair({ deviceLink: legacyDeviceLink(deviceLinkRejected), connected: false });
+    host.supportsWol = true;
+    let clock = 1_700_000_000_000;
+    const devices: WolAccountDevice[] = [
+      { deviceId: 'a-host', online: true, platform: 'darwin', appVersion: null, remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+    ];
+    const service = createWolService({
+      getUserDataDir: () => tempDir,
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'b-controller',
+      listAccountDevices: async () => devices,
+      isRemotePowerControlEnabled: () => false,
+      readNetworkInterfaces: () => ({}),
+      now: () => clock,
+      invokePeerWol: async (deviceId, request) => {
+        const result = await router.invoke(deviceId, { channel: WOL_WAKE_CHANNEL, args: [request] }, 10_000, { background: true });
+        if (result.ok) return result.result;
+        throw Object.assign(new Error(result.error.message || result.error.code), { code: result.error.code });
+      },
+      readPeerLinkIdentity: (deviceId) => readWolPeerLinkIdentity(router, deviceId),
+    });
+    const settle = async <T,>(work: Promise<T>): Promise<T> => {
+      await vi.advanceTimersByTimeAsync(0);
+      return work;
+    };
+    const syncRounds = async (rounds: number) => {
+      for (let round = 0; round < rounds; round += 1) {
+        await settle(service.syncOnlinePeers());
+        clock += 60_000;
+      }
+    };
+    try {
+      await syncRounds(3);
+      expect(deviceLinkRejected).toEqual(['profile']);
+      const onDeviceLink = readWolPeerLinkIdentity(router, 'a-host')!;
+
+      connect();
+      const opened = controllerLinks.openLink('a-host', openPayload);
+      await vi.advanceTimersByTimeAsync(0);
+      await opened;
+      const onSession = readWolPeerLinkIdentity(router, 'a-host')!;
+      expect(onSession.carrier).toBe(onDeviceLink.carrier);
+      expect(onSession.connectionEpoch).toBe(onDeviceLink.connectionEpoch);
+      expect(onSession.linkGeneration).toBe(onDeviceLink.linkGeneration);
+
+      await syncRounds(1);
+      expect(host.accepted).toEqual(['profile']);
+      const snapshot = await settle(service.getControllerStatusSnapshot());
+      expect(snapshot.outdatedProxyDeviceIds).toEqual([]);
+      expect(deviceLinkRejected).toEqual(['profile']);
+      expect(host.rejected).toEqual([]);
     } finally {
       router.stop();
       service.dispose();

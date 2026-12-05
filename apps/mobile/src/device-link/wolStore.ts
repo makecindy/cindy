@@ -57,6 +57,7 @@ export type MobileWolPeerReader = (deviceId: string) => {
 
 export const MOBILE_WOL_PROBE_COOLDOWN_MS = 15_000;
 const MAX_CONCURRENT_WOL_PROBES = 4;
+const MAX_UPDATE_REQUIRED_VERDICTS = 256;
 const WAKE_WAITING_TIMEOUT_MS = 60_000;
 
 interface Snapshot {
@@ -156,6 +157,8 @@ export async function probeMobileWolProxy(
   if (running) return running;
 
   const owner: MobileAuthOwnerGeneration = getMobileAuthOwner();
+  // The version the request was sent against; the link is read after the reply (a probe may open it).
+  const versionAtRequest = normalizeWolPeerAppVersion(options.readPeer?.(proxyDeviceId).appVersion);
   const req = (async (): Promise<MobileWolProxyEntry> => {
     try {
       const raw = await invoke<unknown>(proxyDeviceId, WOL_WAKE_CHANNEL, [{ op: 'probe' }], {
@@ -185,12 +188,14 @@ export async function probeMobileWolProxy(
       }
       const fetchedAt = now();
       if (extractWolErrorCode(error) === 'WOL_PROXY_UPDATE_REQUIRED') {
-        const peer = options.readPeer?.(proxyDeviceId);
-        const appVersion = normalizeWolPeerAppVersion(peer?.appVersion);
-        if (peer?.link) {
-          updateRequiredVerdicts.set(proxyDeviceId, appVersion ? { link: peer.link, appVersion } : { link: peer.link });
-        } else {
-          updateRequiredVerdicts.delete(proxyDeviceId);
+        const link = options.readPeer?.(proxyDeviceId).link;
+        updateRequiredVerdicts.delete(proxyDeviceId);
+        if (link) {
+          if (updateRequiredVerdicts.size >= MAX_UPDATE_REQUIRED_VERDICTS) {
+            const oldest = updateRequiredVerdicts.keys().next().value;
+            if (oldest !== undefined) updateRequiredVerdicts.delete(oldest);
+          }
+          updateRequiredVerdicts.set(proxyDeviceId, versionAtRequest ? { link, appVersion: versionAtRequest } : { link });
         }
         const next: MobileWolProxyEntry = { kind: 'update-required', fetchedAt };
         probedAt.set(proxyDeviceId, fetchedAt);

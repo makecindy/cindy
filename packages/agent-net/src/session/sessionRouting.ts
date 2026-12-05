@@ -363,6 +363,11 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     start: () => { links.start(); return target.start(); },
     stop: (options) => { desktopLeases.clear(); targetReturnStalled.clear(); links.stop(options); return target.stop(options); },
   };
+  /** getPeerLinkGeneration 的出处：会话层管着这个对端的代次时是会话层，否则是承载它的那条 Device Link 连接。 */
+  const generationSource = (dst: string) => {
+    const connection = target.connectionFor(dst);
+    return { counter: links.ownsGeneration(dst) ? links : connection, connectionEpoch: connection.getConnectionEpoch() };
+  };
   /** 业务拿到的连接要是这一层：入口里有不少「connectionFor(peer) === client」这样的身份比较，client 是这一层。 */
   const own = (connection: DeviceLinkClient): PeerLinks => ((connection as unknown) === target ? router : connection);
   const router: PeerLinks = {
@@ -380,6 +385,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
       return isScopedPeer(dst) ? scopedView(connection) : router;
     },
     crossAccountConnection: () => own(target.crossAccountConnection()),
+    getPeerLinkGenerationSource: generationSource,
   };
   /**
    * 一条跨账号分享连接的视图：按对端的收发与链路状态用这一层的（会话在就走会话，否则交回原客户端，它照样分到这条连接），
@@ -404,6 +410,7 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
         ...perPeer,
         connectionFor: (dst) => connection.connectionFor(dst),
         crossAccountConnection: () => connection.crossAccountConnection(),
+        getPeerLinkGenerationSource: generationSource,
       };
       views.set(connection, view);
     }
