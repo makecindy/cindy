@@ -501,7 +501,12 @@
     "learnBusyBody": "Es läuft bereits eine Lernaufgabe. Versuche es nach deren Abschluss erneut.",
     "learnFailedBody": "Start fehlgeschlagen: {{detail}}",
     "unknownError": "Unbekannter Fehler",
-    "goalNetworkResumed": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt"
+    "goalNetworkResumed": "Netzwerk wiederhergestellt — Ziel wird fortgesetzt",
+    "taskMove": {
+      "moved": "Von {{from}} nach {{to}} verschoben",
+      "modelChanged": "{{from}} ist hier nicht verfügbar, daher geht es mit {{to}} weiter",
+      "anotherComputer": "einem anderen Computer"
+    }
   },
   "queuePresentation": {
     "panel": {

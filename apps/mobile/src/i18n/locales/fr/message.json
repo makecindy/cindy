@@ -502,7 +502,12 @@
     "learnBusyBody": "Une tâche d'apprentissage est déjà en cours. Réessayez une fois qu'elle sera terminée.",
     "learnFailedBody": "Échec du lancement : {{detail}}",
     "unknownError": "Erreur inconnue",
-    "goalNetworkResumed": "Réseau rétabli — reprise de l’objectif"
+    "goalNetworkResumed": "Réseau rétabli — reprise de l’objectif",
+    "taskMove": {
+      "moved": "Déplacée de {{from}} vers {{to}}",
+      "modelChanged": "{{from}} n’est pas disponible ici, la suite se fait avec {{to}}",
+      "anotherComputer": "un autre ordinateur"
+    }
   },
   "queuePresentation": {
     "panel": {

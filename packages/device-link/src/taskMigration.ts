@@ -39,6 +39,24 @@ export interface MigrationFiles {
    */
   transcripts?: MigrationFile[];
 }
+/**
+ * A move ("continue on another computer"): the source task becomes read-only once the target
+ * has it. Only hosts declaring `taskMove` accept it; older hosts drop the field and copy instead,
+ * so controllers check the capability on both computers first.
+ */
+export interface TaskMoveOptions {
+  /** The task on the target starts its first turn by itself. */
+  autoContinue: boolean;
+  /** A running turn: move once it ends (a new message keeps the task here), or stop it now. */
+  whenRunning?: "wait" | "stop";
+}
+/** What stays on the source computer and is paused once the task moves. */
+export type TaskMoveBindingKind = "schedule" | "goal" | "share" | "im" | "bot-route";
+export interface TaskMoveBinding {
+  kind: TaskMoveBindingKind;
+  /** Display name (an automation's title), when the binding has one. */
+  name?: string;
+}
 export type TaskMigrationRequest =
   | {
       action: "preflight";
@@ -52,8 +70,12 @@ export type TaskMigrationRequest =
       sessionId: string;
       targetDeviceId: string;
       targetProject?: string | null;
+      move?: TaskMoveOptions;
     }
-  | { action: "status" | "retry" | "cancel" | "estimate"; sessionId: string }
+  | {
+      action: "status" | "retry" | "cancel" | "estimate" | "move-info";
+      sessionId: string;
+    }
   | {
       action: "receive";
       id: string;
@@ -115,6 +137,46 @@ export interface TaskMigrationView {
   externalTranscripts?: true;
   /** Bytes needed vs the limit, when `error` is a size failure. Absent on older hosts. */
   errorSize?: { needed: number; limit: number };
+  /** Moves tasks (as source and target), not only copies. Absent on older hosts. */
+  taskMove?: true;
+  /** The record is a move, not a copy. */
+  moving?: true;
+  /** A move accepted mid-turn, waiting for that turn to end. */
+  waitingForTurn?: true;
+  /**
+   * The move failed after the target may have received it, so the task stays fenced until the
+   * target confirms whether it has the task (`retry`), or that it does not (`cancel`).
+   */
+  confirming?: true;
+  /** The target computer's name as the source knew it when the move started. */
+  targetDeviceName?: string;
+  /** A completed move paused these bindings on the source; set them up again on the target. */
+  pausedBindings?: TaskMoveBinding[];
+  /** `move-info`: what the move dialog needs before starting. */
+  moveInfo?: {
+    running: boolean;
+    bindings: TaskMoveBinding[];
+    /** Why this task cannot move (an error code), when it cannot. */
+    blocked?: string;
+  };
+}
+
+function parseMoveOptions(value: unknown): TaskMoveOptions | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== "object" || Array.isArray(value))
+    throw new Error("MIGRATION_INVALID_REQUEST");
+  const move = value as Record<string, unknown>;
+  if (
+    typeof move.autoContinue !== "boolean" ||
+    (move.whenRunning !== undefined &&
+      move.whenRunning !== "wait" &&
+      move.whenRunning !== "stop")
+  )
+    throw new Error("MIGRATION_INVALID_REQUEST");
+  return {
+    autoContinue: move.autoContinue,
+    ...(move.whenRunning ? { whenRunning: move.whenRunning } : {}),
+  };
 }
 
 export function parseTaskMigrationRequest(
@@ -176,11 +238,18 @@ export function parseTaskMigrationRequest(
   }
 
   if (
-    ["status", "retry", "cancel", "estimate"].includes(String(r.action)) &&
+    ["status", "retry", "cancel", "estimate", "move-info"].includes(
+      String(r.action),
+    ) &&
     id(r.sessionId)
   )
     return {
-      action: r.action as "status" | "retry" | "cancel" | "estimate",
+      action: r.action as
+        | "status"
+        | "retry"
+        | "cancel"
+        | "estimate"
+        | "move-info",
       sessionId: r.sessionId,
     };
   if (
@@ -188,13 +257,16 @@ export function parseTaskMigrationRequest(
     id(r.sessionId) &&
     id(r.targetDeviceId) &&
     project(r.targetProject)
-  )
+  ) {
+    const move = parseMoveOptions(r.move);
     return {
       action: "start",
       sessionId: r.sessionId,
       targetDeviceId: r.targetDeviceId,
       targetProject: r.targetProject as string | null,
+      ...(move ? { move } : {}),
     };
+  }
   if (r.action === "receipt" && uuid(r.id) && id(r.sourceSessionId))
     return { action: r.action, id: r.id, sourceSessionId: r.sourceSessionId };
   if (

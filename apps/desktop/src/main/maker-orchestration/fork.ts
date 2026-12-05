@@ -754,6 +754,7 @@ function isSyntheticCodexAssistantRow(
           Boolean(meta.pluginModelRoute) ||
           Boolean(meta.contextRebuild) ||
           Boolean(meta.modelChange) ||
+          Boolean(meta.taskMove) ||
           Boolean(meta.mcpApp) ||
           Boolean(meta.systemCardType) ||
           Boolean(meta.goalCompletion) ||

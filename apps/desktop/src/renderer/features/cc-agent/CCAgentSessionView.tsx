@@ -249,6 +249,7 @@ import { refreshPendingAlerts } from '@/hooks/usePendingAlertAttention';
 import { CredentialSwitchWaitBanner } from '@/components/chat/CredentialSwitchWaitBanner';
 import { UpgradeBanner } from '@/components/chat/UpgradeBanner';
 import { WorktreeRestoreBanner } from '@/components/chat/WorktreeRestoreBanner';
+import { TaskMoveBanner } from './TaskMoveBanner';
 import { ConnectProviderBanner } from '@/components/onboarding/ConnectProviderBanner';
 import { Tip } from '@/components/ui/tooltip';
 import { RunningTokenCount } from './RunningTokenCount';
@@ -1109,7 +1110,7 @@ function CCAgentSessionContent({
   disableAutofocus = false,
   focusComposerOnOpen = false,
   shortcutFocusKey,
-  readOnly = false,
+  readOnly: readOnlyProp = false,
   botMentions,
   botIdentity,
   botInvitationStage,
@@ -1358,6 +1359,8 @@ function CCAgentSessionContent({
     sessionId && sessionBase
       ? sessionSnapshotPatchBufferRef.current.merge(sessionId, sessionBase)
       : null;
+  // Moving to, or continued on, another computer: this copy takes no input (the host enforces it).
+  const readOnly = readOnlyProp || !!session?.taskMove;
   const isOrcaLeadSessionView = session?.orcaRole === 'lead';
   useEffect(() => {
     if (!sessionId || !session || !canNavigateSession || readOnly
@@ -7584,6 +7587,10 @@ function CCAgentSessionContent({
             {/* worktree 恢复横幅(P1):worktree 已被回收(目录缺失、分支还在)时
               提供一键恢复。组件自查 restore-status,非 restorable 自渲染 null;
               与 error/streaming 互斥条件从轻——目录缺失是持续状态,不依赖错误出现。 */}
+            {viewVisible && session && !readOnlyProp && (
+              <TaskMoveBanner session={session} style={{ width: inputWidth }} />
+            )}
+
             {viewVisible && !readOnly && sessionId && rightSidebarDeviceLinkDeviceId !== undefined && !isStreaming && !agentStatus.isRunning && (
               <WorktreeRestoreBanner
                 key={JSON.stringify([rightSidebarDeviceLinkDeviceId, sessionId])}

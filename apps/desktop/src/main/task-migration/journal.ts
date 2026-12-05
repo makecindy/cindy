@@ -21,6 +21,20 @@ export interface IncomingMigration {
   retainedWorkingDirs?: string[];
   /** The copy created a new project folder, registered as a recent project once imported. */
   newProject?: true;
+  /** The task moved here (not a copy): how it continues once imported. */
+  move?: IncomingMove;
+}
+export interface IncomingMove {
+  autoContinue: boolean;
+  sourceDeviceName?: string;
+  /** Where the task worked on the source computer, for the continuation prompt. */
+  sourceWorkingDir?: string;
+  /** The task's model was unavailable here, so it continues on another one. */
+  model?: { from: string; to: string };
+  /** The arrival divider is written. */
+  divided?: true;
+  /** The first turn here was accepted. */
+  continued?: true;
 }
 export type MigrationRecord = (MigrationHandoff & { kind: 'outgoing' }) | IncomingMigration;
 const validId = (value: string) => /^[a-zA-Z0-9_-]{1,128}$/.test(value);

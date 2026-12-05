@@ -10,6 +10,7 @@ import { verdictForModelRoute } from '../maker-host/model-route-guard-live.js';
 import { describeModelRouteRejection } from '../maker-host/model-route-guard.js';
 import { SilentStopTurnLeaseGate, SessionTurnLeaseTracker } from './sessionTurnLease.js';
 import { prepareBotPermissionDispatch } from './botPermissionDispatch.js';
+import { assertTaskAcceptsInput } from '../task-migration/moveFence.js';
 
 export interface InstallSessionTurnObserverDeps {
   readonly onLocalTurnTerminal?: (session: Session, generation: number, event: AgentEvent) => void;
@@ -48,6 +49,9 @@ export function installSessionTurnObserver(deps: InstallSessionTurnObserverDeps,
         await channelTurn.beforeProviderStart();
         return;
       }
+      // Backstop for every local turn (IM, hooks, scheduler, Orca, recovery): a task that is
+      // moving to or already continues on another computer never starts a turn here.
+      assertTaskAcceptsInput(session.id);
       assertPermissionDispatch = await prepareBotPermissionDispatch(session);
       await deps.beforeLocalProviderStart?.(session);
       // 每条本地 Session.send 都经过这一个 Main-owned 边界，包括 renderer、IM、

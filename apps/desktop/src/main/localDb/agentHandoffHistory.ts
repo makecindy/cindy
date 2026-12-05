@@ -135,10 +135,11 @@ async function readHistoryPage(
       if (agentMeta && typeof agentMeta.contextRebuild === 'object' && agentMeta.contextRebuild) {
         return null;
       }
-      // 任务导入的时间线标记只用于显示。
+      // 任务导入、换电脑继续的时间线标记只用于显示。
       if (agentMeta && typeof agentMeta.sessionImport === 'object' && agentMeta.sessionImport) {
         return null;
       }
+      if (agentMeta && typeof agentMeta.taskMove === 'object' && agentMeta.taskMove) return null;
       let content: unknown = r.content;
       if (r.role !== 'user') {
         try {

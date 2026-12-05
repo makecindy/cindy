@@ -20,7 +20,9 @@ import {
   type MigrationFiles,
   type TaskMigrationRequest,
   type TaskMigrationView,
+  type TaskMoveBinding,
 } from '@cindy/device-link';
+import { fastModeFromStorage } from '@cindy/maker-shared';
 import { getDbClient, tryGetDbClient } from '../localDb/client/current';
 import { isOrcaReportStopSnapshotMarker } from '../localDb/agentInputQueueSnapshots';
 import { dialogueWorkspaceDayKey } from '../localDb/dialogueWorkspace';
@@ -59,11 +61,17 @@ import { physicalWorktreeKey, withWorktreeResourceLocks } from '../worktree/reso
 import { GitExecError } from '../worktree/gitExec';
 import { getMakerIfReady } from '../maker-host';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService';
-import { pickEnabledFallbackModel } from '../maker-host/model-route-guard';
+import { pickEnabledFallbackModel, resolveLenientRoute } from '../maker-host/model-route-guard';
 import { acpHarnessKeyFromProviderId, acpProviderIdForHarness } from '@cindy/maker-core';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses';
 import { advanceHandoff, canCancelHandoff, type MigrationHandoff } from './handoff';
-import { migrationScope, type MigrationRecord, type IncomingMigration } from './journal';
+import {
+  migrationScope,
+  type MigrationRecord,
+  type IncomingMigration,
+  type IncomingMove,
+} from './journal';
+import { setTaskMoveRunningProbe } from './moveFence';
 import {
   snapshotWorkspace,
   restoreWorkspace,
@@ -107,6 +115,65 @@ interface RunningCopy {
   abort: AbortController;
 }
 const running = new Map<string, RunningCopy>();
+setTaskMoveRunningProbe((sessionId) => {
+  for (const key of running.keys()) if (key.endsWith(`:${sessionId}`)) return true;
+  return false;
+});
+
+/** Display-only line in a moved task's conversation: "Moved from A to B". */
+export interface TaskMoveDivider {
+  direction: 'out' | 'in';
+  from: string;
+  to: string;
+  /** The task's model is unavailable on the target, which continues on this one. */
+  model?: { from: string; to: string };
+}
+/** What a move needs from the rest of the app. Bootstrap supplies it; importing it here cycles. */
+export interface TaskMoveHost {
+  /** Every dispatch-idle transition (a turn ended, was stopped, or the task closed). */
+  onIdle(listener: (sessionId: string) => void): () => void;
+  /** Stops the running turn; queued input stays (and keeps the task here). */
+  stopTurn(sessionId: string): Promise<void>;
+  /** Whether the user wrote to any of these tasks after `since` (ms). */
+  hasInputSince(sessionIds: string[], since: number): Promise<boolean>;
+  /** Starts the moved task's first turn here with a hidden prompt; idempotent by client id. */
+  continueTask(sessionId: string, clientId: string, message: string): Promise<void>;
+  /** Writes the divider row; idempotent by client id. */
+  writeDivider(sessionId: string, clientId: string, divider: TaskMoveDivider): Promise<void>;
+  bindings: {
+    list(sessionIds: string[]): Promise<TaskMoveBinding[]>;
+    /** Pauses what can be paused and returns it. Never throws for one binding. */
+    pause(sessionIds: string[]): Promise<TaskMoveBinding[]>;
+  };
+  /** The task's move state changed; renderers read the task again. */
+  patched(sessionId: string): void;
+  deviceName(deviceId: string): string | undefined;
+  selfName(): string;
+}
+let moveHost: TaskMoveHost | undefined;
+/** Member session id → lead session id, for moves waiting for a turn to end. */
+const waitingMoves = new Map<string, string>();
+const settling = new Set<string>();
+export function setTaskMoveHost(host: TaskMoveHost): void {
+  moveHost = host;
+  host.onIdle((sessionId) => {
+    const lead = waitingMoves.get(sessionId);
+    // Let the idle transition finish (pending completion, queue hand-off) before deciding.
+    if (lead) setImmediate(() => void settleWaitingMove(lead));
+  });
+}
+const moveMembers = (record: MigrationHandoff) => [
+  record.sessionId,
+  ...(record.workers ?? []).map((worker) => worker.sessionId),
+];
+function notifyMove(record: MigrationHandoff) {
+  if (!record.move) return;
+  for (const id of moveMembers(record)) moveHost?.patched(id);
+}
+function saveOutgoing(scope: Scope, record: MigrationHandoff & { kind: 'outgoing' }) {
+  scope.save(record);
+  notifyMove(record);
+}
 /** The target's cause never crosses the wire (only its code does), so keep it in this log. */
 const logTargetFailure =
   (action: 'preflight' | 'receive', copyId: string | null) =>
@@ -223,6 +290,19 @@ function view(scope: Scope, record: MigrationRecord | null): TaskMigrationView {
             ? {
                 targetDeviceId: record.targetDeviceId,
                 targetSessionId: record.targetSessionId,
+                ...(record.move
+                  ? {
+                      moving: true as const,
+                      ...(record.waitingForTurn ? { waitingForTurn: true as const } : {}),
+                      ...(record.confirming ? { confirming: true as const } : {}),
+                      ...(record.targetDeviceName
+                        ? { targetDeviceName: record.targetDeviceName }
+                        : {}),
+                      ...(record.pausedBindings?.length
+                        ? { pausedBindings: record.pausedBindings }
+                        : {}),
+                    }
+                  : {}),
                 ...(record.error ? { error: record.error } : {}),
                 ...(record.error && record.errorPath ? { errorPath: record.errorPath } : {}),
                 ...(record.skipped ? { skipped: record.skipped } : {}),
@@ -274,6 +354,8 @@ async function assertSource(
   scope: Scope,
   sessionId: string,
   worker = false,
+  /** A move may be accepted mid-turn: it waits for the turn to end (or stops it). */
+  allowRunning = false,
 ): Promise<SourceSession> {
   const row = await scope.db.queryOne<SourceSession>(
     'SELECT id, working_dir AS workingDir, project_dir AS projectDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, agent_device_id AS agentDeviceId, orca_remote_lead AS orcaRemoteLead, status, source, orca_role AS orcaRole, agent_kind AS agentKind, provider_id AS providerId, updated_at AS updatedAt FROM sessions WHERE id = ?',
@@ -311,13 +393,23 @@ async function assertSource(
   }
   const live = getMakerIfReady()?.getSession(sessionId);
   if (!sourceBoundary) throw new Error('MIGRATION_HOST_NOT_READY');
-  if (live?.isTurnRunning() || sourceBoundary.isBusy(sessionId))
+  if (!allowRunning && (live?.isTurnRunning() || sourceBoundary.isBusy(sessionId)))
     throw new Error('MIGRATION_TASK_RUNNING');
   return row;
 }
+function isMemberBusy(sessionId: string): boolean {
+  return (
+    !!getMakerIfReady()?.getSession(sessionId)?.isTurnRunning() ||
+    !!sourceBoundary?.isBusy(sessionId)
+  );
+}
 
-async function sourceGroup(scope: Scope, sessionId: string): Promise<SourceSession[]> {
-  const lead = await assertSource(scope, sessionId);
+async function sourceGroup(
+  scope: Scope,
+  sessionId: string,
+  allowRunning = false,
+): Promise<SourceSession[]> {
+  const lead = await assertSource(scope, sessionId, false, allowRunning);
   if (lead.orcaRole !== 'lead') return [lead];
   const team = await getActiveTeamByLead(sessionId);
   scope.assertCurrent();
@@ -332,7 +424,8 @@ async function sourceGroup(scope: Scope, sessionId: string): Promise<SourceSessi
     [team.id],
   );
   const members = [lead];
-  for (const row of rows) members.push(await assertSource(scope, row.sessionId, true));
+  for (const row of rows)
+    members.push(await assertSource(scope, row.sessionId, true, allowRunning));
   scope.assertCurrent();
   return members;
 }
@@ -350,6 +443,55 @@ interface WorkspaceBundle extends PortableWorkspace {
    * at the source folder's path under the home directory. Older sources omit it.
    */
   destination?: { kind: 'dialogue' } | { kind: 'project'; path: string[] };
+  /** A move: how the target continues the task. Absent on copies and from older sources. */
+  move?: {
+    autoContinue: boolean;
+    sourceDeviceName?: string;
+    sourceWorkingDir: string;
+    /** Each member's route and permission mode, by source session id. */
+    prefs: Record<string, MovedPrefs>;
+  };
+}
+/** A member's route and permission mode; the target keeps what it can run. */
+interface MovedPrefs {
+  agentKind: XdtshareAgentKind;
+  model: string | null;
+  effort: string | null;
+  permissionMode: string | null;
+  planMode: boolean;
+  fastMode: boolean | 'ultrafast';
+  providerId: string | null;
+}
+async function readMovedPrefs(
+  scope: Scope,
+  members: SourceSession[],
+): Promise<Record<string, MovedPrefs>> {
+  const prefs: Record<string, MovedPrefs> = {};
+  for (const member of members) {
+    const row = await scope.db.queryOne<{
+      model: string | null;
+      effort: string | null;
+      permissionMode: string | null;
+      planMode: number | null;
+      fastMode: number | null;
+      providerId: string | null;
+    }>(
+      'SELECT model, effort, permission_mode AS permissionMode, plan_mode_enabled AS planMode, fast_mode AS fastMode, provider_id AS providerId FROM sessions WHERE id = ?',
+      [member.id],
+    );
+    scope.assertCurrent();
+    if (!row) throw new Error('MIGRATION_TEAM_CHANGED');
+    prefs[member.id] = {
+      agentKind: member.agentKind,
+      model: row.model || null,
+      effort: row.effort || null,
+      permissionMode: row.permissionMode || null,
+      planMode: row.planMode === 1,
+      fastMode: fastModeFromStorage(row.fastMode),
+      providerId: row.providerId || null,
+    };
+  }
+  return prefs;
 }
 function copyDestination(lead: SourceSession): NonNullable<WorkspaceBundle['destination']> {
   if (lead.workspaceKind === 'dialogue') return { kind: 'dialogue' };
@@ -617,6 +759,16 @@ async function prepare(scope: Scope, record: MigrationHandoff) {
       const workspace: WorkspaceBundle = {
         ...snapshots[0],
         destination: copyDestination(members[0]),
+        ...(record.move
+          ? {
+              move: {
+                autoContinue: record.autoContinue !== false,
+                ...(moveHost ? { sourceDeviceName: moveHost.selfName() } : {}),
+                sourceWorkingDir: members[0].workingDir,
+                prefs: await readMovedPrefs(scope, members),
+              },
+            }
+          : {}),
         ...(result.externalTranscripts?.length
           ? {
               transcripts: result.externalTranscripts.map(({ path: ref, file, bytes }) => ({
@@ -931,6 +1083,8 @@ function launch(scope: Scope, record: MigrationHandoff & { kind: 'outgoing' }) {
     abort: new AbortController(),
   };
   running.set(key, live);
+  // A move takes no input from here on (moveFence.ts); renderers lock the task now.
+  notifyMove(record);
   // Every existing checkpoint doubles as a cancellation point for this copy.
   const copyScope: Scope = {
     ...scope,
@@ -949,11 +1103,13 @@ function launch(scope: Scope, record: MigrationHandoff & { kind: 'outgoing' }) {
       try {
         await advanceHandoff(current, {
           assertCurrent: copyScope.assertCurrent,
-          save: async (next) => scope.save({ ...next, kind: 'outgoing' }),
+          save: async (next) => saveOutgoing(scope, { ...next, kind: 'outgoing' }),
           prepare: (r) => prepare(copyScope, r),
           import: (r) => transfer(copyScope, r),
           cleanup: (r) => cleanupOutgoing(copyScope, r),
         });
+        // The target has the task; never let a later step undo that.
+        if (current.move) await finalizeMove(scope, current.id, current.sessionId);
       } catch (error) {
         if (!live.cancelRequested) throw error;
         // Same cleanup as cancelling a stopped copy, still under this copy's lock.
@@ -962,17 +1118,19 @@ function launch(scope: Scope, record: MigrationHandoff & { kind: 'outgoing' }) {
         if (latest?.kind !== 'outgoing' || latest.id !== record.id) return;
         await cleanupOutgoing(scope, latest);
         scope.assertCurrent();
-        scope.save({
+        saveOutgoing(scope, {
           ...latest,
           stage: 'cancelled',
           error: undefined,
           errorPath: undefined,
           errorSize: undefined,
+          waitingForTurn: undefined,
+          confirming: undefined,
         });
       }
     },
   )
-    .catch((error) => {
+    .catch(async (error) => {
       // The journal keeps the code and any blamed entry; the cause (git stderr, fs errno) exists only here.
       log.warn('task copy failed', {
         copyId: record.id,
@@ -985,23 +1143,163 @@ function launch(scope: Scope, record: MigrationHandoff & { kind: 'outgoing' }) {
       try {
         scope.assertCurrent();
         const latest = scope.read(record.sessionId);
-        if (latest?.kind === 'outgoing' && latest.id === record.id)
-          scope.save({
-            ...latest,
-            error: errorCode(error),
-            // A name can be up to 4096 characters; the start is enough to find it.
-            errorPath:
-              error instanceof MigrationPathError ? error.relPath.slice(0, 1024) : undefined,
-            errorSize:
-              error instanceof MigrationSizeError
-                ? { needed: error.neededBytes, limit: error.limitBytes }
-                : undefined,
-          });
+        if (latest?.kind !== 'outgoing' || latest.id !== record.id) return;
+        const failed = {
+          ...latest,
+          error: errorCode(error),
+          // A name can be up to 4096 characters; the start is enough to find it.
+          errorPath:
+            error instanceof MigrationPathError ? error.relPath.slice(0, 1024) : undefined,
+          errorSize:
+            error instanceof MigrationSizeError
+              ? { needed: error.neededBytes, limit: error.limitBytes }
+              : undefined,
+        };
+        if (!latest.move || latest.stage === 'complete') {
+          scope.save(failed);
+          return;
+        }
+        if (live.committing) {
+          // The target may have the task. Stay fenced until it says (retry or cancel ask it).
+          saveOutgoing(scope, { ...failed, confirming: true });
+          return;
+        }
+        // Nothing reached the target: the task stays here and takes input again. A retry packs
+        // it afresh, since it may change from now on.
+        await cleanupOutgoing(scope, latest).catch(() => undefined);
+        scope.assertCurrent();
+        saveOutgoing(scope, { ...failed, stage: 'cancelled', waitingForTurn: undefined });
       } catch {
         /* Preserve the old-owner journal; never write under a replacement account. */
       }
     })
-    .finally(() => running.delete(key));
+    .finally(() => {
+      running.delete(key);
+      notifyMove(record);
+    });
+}
+
+/**
+ * The target has the moved task: mark this copy, pause what would act on it here, and lock it
+ * for good. Idempotent; a crash before `finalized` is finished by the next status read.
+ */
+async function finalizeMove(scope: Scope, id: string, sessionId: string): Promise<void> {
+  const record = scope.read(sessionId);
+  if (
+    record?.kind !== 'outgoing' ||
+    record.id !== id ||
+    !record.move ||
+    record.stage !== 'complete' ||
+    record.finalized ||
+    !moveHost
+  )
+    return;
+  const host = moveHost;
+  const members = moveMembers(record);
+  const to = record.targetDeviceName ?? host.deviceName(record.targetDeviceId) ?? '';
+  for (const member of members)
+    await host
+      .writeDivider(member, `task-move:${record.id}:out`, {
+        direction: 'out',
+        from: host.selfName(),
+        to,
+      })
+      .catch((error) => log.warn('task move divider failed', { moveId: record.id, error }));
+  let paused: TaskMoveBinding[] = [];
+  try {
+    paused = await host.bindings.pause(members);
+  } catch (error) {
+    log.warn('task move could not pause bindings', { moveId: record.id, error });
+  }
+  scope.assertCurrent();
+  const latest = scope.read(sessionId);
+  if (latest?.kind !== 'outgoing' || latest.id !== id) return;
+  saveOutgoing(scope, {
+    ...latest,
+    finalized: true,
+    ...(paused.length ? { pausedBindings: paused } : {}),
+  });
+}
+
+function watchWaitingMove(record: MigrationHandoff) {
+  for (const id of moveMembers(record)) waitingMoves.set(id, record.sessionId);
+}
+function unwatchWaitingMove(leadId: string) {
+  for (const [member, lead] of waitingMoves) if (lead === leadId) waitingMoves.delete(member);
+}
+/**
+ * A move accepted mid-turn starts once every member is idle. The user writing to the task, or
+ * leaving input queued, in the meantime keeps it here.
+ */
+async function settleWaitingMove(leadId: string): Promise<void> {
+  if (settling.has(leadId)) return;
+  settling.add(leadId);
+  try {
+    let scope: Scope;
+    try {
+      scope = captureScope();
+    } catch {
+      return;
+    }
+    const record = scope.read(leadId);
+    if (
+      record?.kind !== 'outgoing' ||
+      !record.move ||
+      !record.waitingForTurn ||
+      record.stage !== 'preparing'
+    ) {
+      unwatchWaitingMove(leadId);
+      return;
+    }
+    if (running.has(`${scope.root}:${leadId}`) || !sourceBoundary || !moveHost) return;
+    watchWaitingMove(record);
+    const members = moveMembers(record);
+    let keep: string | null = null;
+    if (await moveHost.hasInputSince(members, record.waitingForTurn)) keep = 'MIGRATION_KEPT_HERE';
+    else if (members.some(isMemberBusy)) return;
+    else {
+      await sourceBoundary.drain();
+      try {
+        await sourceGroup(scope, leadId);
+      } catch (error) {
+        const code = errorCode(error);
+        if (code === 'MIGRATION_TASK_RUNNING') return;
+        keep = code === 'MIGRATION_TASK_QUEUED' ? 'MIGRATION_KEPT_HERE' : code;
+      }
+    }
+    let next: (MigrationHandoff & { kind: 'outgoing' }) | undefined;
+    await withSessionRouteLocks(members, () =>
+      withCrossProcessLock(
+        path.join(scope.root, `source-${leadId}.lock`),
+        { label: 'task-copy', waitMs: 0 },
+        async (lock) => {
+          if (!lock.held) return;
+          scope.assertCurrent();
+          const latest = scope.read(leadId);
+          if (latest?.kind !== 'outgoing' || latest.id !== record.id || !latest.waitingForTurn)
+            return;
+          if (keep) {
+            saveOutgoing(scope, {
+              ...latest,
+              stage: 'cancelled',
+              error: keep,
+              waitingForTurn: undefined,
+            });
+            return;
+          }
+          next = { ...latest, waitingForTurn: undefined };
+          scope.save(next);
+        },
+      ),
+    );
+    // Launch takes the same lock, so only once it is released (as start does).
+    if (next) launch(scope, next);
+    if (keep || next) unwatchWaitingMove(leadId);
+  } catch (error) {
+    log.warn('task move could not settle its wait', { sessionId: leadId, code: errorCode(error) });
+  } finally {
+    settling.delete(leadId);
+  }
 }
 
 async function receiveFile(scope: Scope, file: MigrationFile, destination: string) {
@@ -1139,6 +1437,7 @@ async function receive(
         // The record names a folder only after this copy created it, so a retry may reuse its own
         // still-empty folder rather than leaving `name 2` behind. (A process exit between creating
         // and recording leaves at most one empty folder.)
+        const move = readMoveBundle(workspace.move);
         const places = placements(scope, request, workspace.destination);
         const own = previous
           ? places.find((place) => place.parent === path.dirname(previous.workingDir))
@@ -1173,6 +1472,15 @@ async function receive(
           workingDir,
           ...(place.project ? { newProject: true } : {}),
           ...(retainedWorkingDirs.length ? { retainedWorkingDirs } : {}),
+          ...(move
+            ? {
+                move: {
+                  autoContinue: move.autoContinue,
+                  ...(move.sourceDeviceName ? { sourceDeviceName: move.sourceDeviceName } : {}),
+                  sourceWorkingDir: move.sourceWorkingDir,
+                },
+              }
+            : {}),
         };
         scope.save(record);
         await checkTargetResources(scope, request.targetProject, path.dirname(workingDir), {
@@ -1330,6 +1638,28 @@ async function receive(
                 fastMode: false,
               };
           }
+          // A move keeps each member's route and permission mode where this computer can run it.
+          let memberPrefs: Map<string, ShareImportDraftPrefs> | undefined;
+          if (move) {
+            const lead = keptPrefs(
+              providers,
+              move.prefs[request.sourceSessionId],
+              agentPrefs[preview.agentKind] ?? leadDraftPrefs,
+            );
+            if (lead) {
+              leadDraftPrefs = lead.prefs;
+              if (lead.model) {
+                record = { ...record, move: { ...record.move!, model: lead.model } };
+                scope.save(record);
+              }
+            }
+            memberPrefs = new Map();
+            for (const worker of record.workers ?? []) {
+              const kept = move.prefs[worker.sourceSessionId];
+              const resolved = kept && keptPrefs(providers, kept, agentPrefs[kept.agentKind]);
+              if (resolved) memberPrefs.set(worker.sessionId, resolved.prefs);
+            }
+          }
           const result = await commitShareImport(
             {
               draftId: inspected.draftId,
@@ -1345,6 +1675,7 @@ async function receive(
                 workingDir,
                 workers: record.workers,
                 agentPrefs,
+                ...(memberPrefs ? { memberPrefs } : {}),
                 availableAcpProviders,
                 externalTranscripts,
               },
@@ -1379,7 +1710,168 @@ async function activate(scope: Scope, record: IncomingMigration) {
   emitSessionCreated(active.sessionId);
   for (const worker of active.workers ?? [])
     emitSessionCreated(worker.sessionId, { includeArchived: true });
+  // The source waits for this reply before it locks its copy; continue without holding it up.
+  if (active.move) setImmediate(() => void arriveMoved(scope, active));
   return view(scope, active);
+}
+
+function readMoveBundle(value: unknown): WorkspaceBundle['move'] | undefined {
+  if (!value || typeof value !== 'object') return undefined;
+  const move = value as Record<string, unknown>;
+  const text = (v: unknown, max: number) =>
+    typeof v === 'string' && v.length > 0 && v.length <= max && !v.includes('\0');
+  if (
+    typeof move.autoContinue !== 'boolean' ||
+    !text(move.sourceWorkingDir, 4096) ||
+    (move.sourceDeviceName !== undefined && !text(move.sourceDeviceName, 256)) ||
+    !move.prefs ||
+    typeof move.prefs !== 'object' ||
+    Array.isArray(move.prefs)
+  )
+    throw new Error('MIGRATION_INVALID_MANIFEST');
+  const prefs: Record<string, MovedPrefs> = {};
+  for (const [id, raw] of Object.entries(move.prefs as Record<string, unknown>)) {
+    if (!raw || typeof raw !== 'object') throw new Error('MIGRATION_INVALID_MANIFEST');
+    const entry = raw as Record<string, unknown>;
+    const optional = (v: unknown) => v === null || text(v, 256);
+    if (
+      !['cc', 'codex', 'pi', 'acp'].includes(String(entry.agentKind)) ||
+      !optional(entry.model) ||
+      !optional(entry.effort) ||
+      !optional(entry.permissionMode) ||
+      !optional(entry.providerId) ||
+      typeof entry.planMode !== 'boolean' ||
+      !(typeof entry.fastMode === 'boolean' || entry.fastMode === 'ultrafast')
+    )
+      throw new Error('MIGRATION_INVALID_MANIFEST');
+    prefs[id] = entry as unknown as MovedPrefs;
+  }
+  return {
+    autoContinue: move.autoContinue,
+    ...(move.sourceDeviceName ? { sourceDeviceName: move.sourceDeviceName as string } : {}),
+    sourceWorkingDir: move.sourceWorkingDir as string,
+    prefs,
+  };
+}
+
+type ProviderViews = Awaited<
+  ReturnType<ReturnType<typeof getDesktopProviderService>['listProviders']>
+>;
+/**
+ * The member's own route when this computer can run it, else the nearest one it can (the same
+ * model through another source, then the engine default). The permission mode always carries.
+ */
+function keptPrefs(
+  providers: ProviderViews,
+  kept: MovedPrefs | undefined,
+  fallback: ShareImportDraftPrefs | undefined,
+): { prefs: ShareImportDraftPrefs; model?: { from: string; to: string } } | null {
+  if (!kept) return null;
+  const permissionMode = kept.permissionMode ?? undefined;
+  // Plugin engines keep their own model and engine; only the permission mode is ours to keep.
+  if (kept.agentKind === 'acp')
+    return { prefs: { ...fallback, permissionMode: permissionMode ?? 'ask' } };
+  const agent = kept.agentKind === 'cc' ? 'claude-code' : kept.agentKind;
+  const options = kept.effort ? { desiredEffort: kept.effort } : {};
+  let route = kept.model
+    ? resolveLenientRoute(providers, agent, kept.model, kept.providerId, options)
+    : null;
+  if (kept.model && !route?.model && kept.providerId)
+    route = resolveLenientRoute(providers, agent, kept.model, null, options);
+  const model = route?.model ?? fallback?.model;
+  if (!model) return null;
+  const sameModel = model === kept.model;
+  return {
+    prefs: {
+      model,
+      providerId: route?.model ? route.providerId : (fallback?.providerId ?? null),
+      effort: route?.model ? (route.effort ?? kept.effort ?? undefined) : fallback?.effort,
+      ...(permissionMode ? { permissionMode } : {}),
+      planMode: kept.planMode,
+      fastMode: sameModel ? kept.fastMode : false,
+    },
+    ...(kept.model && !sameModel ? { model: { from: kept.model, to: model } } : {}),
+  };
+}
+
+/** Hidden first prompt of a moved task on its new computer. */
+function continuationPrompt(move: IncomingMove, to: string, workingDir: string): string {
+  const from = move.sourceDeviceName ? `"${move.sourceDeviceName}"` : 'another computer';
+  const moved =
+    move.sourceWorkingDir && move.sourceWorkingDir !== workingDir
+      ? ` The working directory is now ${workingDir} (it was ${move.sourceWorkingDir}).`
+      : ` The working directory is ${workingDir}.`;
+  return [
+    `This task was just moved from ${from} to this computer ("${to}"), and continues here.${moved}`,
+    'The conversation and the project folder came along. Anything outside the project folder did not: other folders, running processes or servers, installed tools, environment variables and credentials.',
+    'Continue where the task left off. If the previous work was already done, check that the project is in place here, say so in a sentence or two, and wait for the next message.',
+  ].join('\n\n');
+}
+
+/** On the target: the divider, then the first turn when the user asked for it. */
+async function arriveMoved(scope: Scope, record: IncomingMigration): Promise<void> {
+  const host = moveHost;
+  if (!host || !record.move) return;
+  try {
+    let current = record;
+    if (!current.move!.divided) {
+      const divider: TaskMoveDivider = {
+        direction: 'in',
+        from: current.move!.sourceDeviceName ?? '',
+        to: host.selfName(),
+      };
+      await host.writeDivider(current.sessionId, `task-move:${current.id}:in`, {
+        ...divider,
+        ...(current.move!.model ? { model: current.move!.model } : {}),
+      });
+      for (const worker of current.workers ?? [])
+        await host.writeDivider(worker.sessionId, `task-move:${current.id}:in`, divider);
+      scope.assertCurrent();
+      current = { ...current, move: { ...current.move!, divided: true } };
+      scope.save(current);
+    }
+    if (current.move!.autoContinue && !current.move!.continued) {
+      await host.continueTask(
+        current.sessionId,
+        `task-move-continue:${current.id}`,
+        continuationPrompt(current.move!, host.selfName(), current.workingDir),
+      );
+      scope.assertCurrent();
+      scope.save({ ...current, move: { ...current.move!, continued: true } });
+    }
+  } catch (error) {
+    log.warn('moved task could not continue by itself', {
+      moveId: record.id,
+      error: error instanceof Error ? `${error.name}: ${error.message}` : String(error),
+    });
+  }
+}
+
+/** What the move dialog shows before starting: whether the task runs, what stays behind. */
+async function moveInfo(scope: Scope, sessionId: string): Promise<TaskMigrationView> {
+  const record = scope.read(sessionId);
+  let blocked: string | undefined;
+  let members: SourceSession[] = [];
+  try {
+    members = await sourceGroup(scope, sessionId, true);
+  } catch (error) {
+    blocked = errorCode(error);
+  }
+  if (!moveHost) blocked = 'MIGRATION_HOST_NOT_READY';
+  else if (record?.kind === 'outgoing' && record.move && record.stage === 'complete')
+    blocked = 'MIGRATION_TASK_MOVED';
+  else if (members[0]?.source === 'feishu') blocked = 'MIGRATION_FEISHU_TASK';
+  const ids = members.length ? members.map((member) => member.id) : [sessionId];
+  const bindings = moveHost ? await moveHost.bindings.list(ids).catch(() => []) : [];
+  scope.assertCurrent();
+  return {
+    ...view(scope, record),
+    moveInfo: {
+      running: members.some((member) => isMemberBusy(member.id)),
+      bindings,
+      ...(blocked ? { blocked } : {}),
+    },
+  };
 }
 
 export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationView> {
@@ -1449,6 +1941,7 @@ export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationV
       teamMigration: true,
       externalTranscripts: true,
       copyEstimate: true,
+      ...(moveHost ? { taskMove: true as const } : {}),
       agents: [
         ...(['cc', 'codex', 'pi'] as const).filter(
           (agent) => !!pickEnabledFallbackModel(providers, agent === 'cc' ? 'claude-code' : agent),
@@ -1474,7 +1967,26 @@ export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationV
     }
     throw new Error('MIGRATION_INVALID_REQUEST');
   }
-  if (request.action === 'status') return view(scope, scope.read(request.sessionId));
+  if (request.action === 'move-info') return moveInfo(scope, request.sessionId);
+  if (request.action === 'status') {
+    const record = scope.read(request.sessionId);
+    if (
+      record?.kind === 'outgoing' &&
+      record.move &&
+      !running.has(`${scope.root}:${record.sessionId}`)
+    ) {
+      // Picks up what an app restart (or a missed idle event) left behind.
+      if (record.waitingForTurn && record.stage === 'preparing') {
+        watchWaitingMove(record);
+        void settleWaitingMove(record.sessionId);
+      }
+      if (record.stage === 'complete' && !record.finalized)
+        void finalizeMove(scope, record.id, record.sessionId).catch((error) =>
+          log.warn('task move could not finish', { moveId: record.id, code: errorCode(error) }),
+        );
+    }
+    return view(scope, record);
+  }
   if (request.action === 'cancel') {
     // A running copy holds the source lock; signal it instead of waiting for the lock.
     const live = running.get(`${scope.root}:${request.sessionId}`);
@@ -1487,9 +1999,18 @@ export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationV
   }
   await fs.mkdir(scope.root, { recursive: true, mode: 0o700 });
   scope.assertCurrent();
+  const move = request.action === 'start' ? request.move : undefined;
+  if (request.action === 'start') {
+    // Say so before anything else (a busy lock, a source check): this copy only reads now.
+    const record = scope.read(request.sessionId);
+    if (record?.kind === 'outgoing' && record.move && record.stage === 'complete')
+      throw new Error('MIGRATION_TASK_MOVED');
+  }
   const initialMembers =
-    request.action === 'start' ? await sourceGroup(scope, request.sessionId) : [];
+    request.action === 'start' ? await sourceGroup(scope, request.sessionId, !!move) : [];
   let nextCopy: (MigrationHandoff & { kind: 'outgoing' }) | undefined;
+  let waiting: (MigrationHandoff & { kind: 'outgoing' }) | undefined;
+  let finishedMove: (MigrationHandoff & { kind: 'outgoing' }) | undefined;
   const result = await withSessionRouteLocks(
     [request.sessionId, ...initialMembers.map((member) => member.id)],
     () =>
@@ -1508,16 +2029,52 @@ export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationV
               running.has(`${scope.root}:${record.sessionId}`)
             )
               throw new Error('MIGRATION_CANNOT_CANCEL');
+            if (record.move && record.stage === 'transferring') {
+              // The target may already have it: ask before letting this copy take input again.
+              const receipt = await invoke(
+                record.targetDeviceId,
+                { action: 'receipt', id: record.id, sourceSessionId: record.sessionId },
+                scope,
+              ).catch(() => {
+                throw new Error('MIGRATION_TARGET_UNREACHABLE');
+              });
+              if (receipt.stage === 'active') {
+                await cleanupOutgoing(scope, record);
+                scope.assertCurrent();
+                const done = {
+                  ...record,
+                  stage: 'complete' as const,
+                  error: undefined,
+                  errorPath: undefined,
+                  errorSize: undefined,
+                  confirming: undefined,
+                };
+                saveOutgoing(scope, done);
+                finishedMove = done;
+                return view(scope, done);
+              }
+              if (receipt.stage) throw new Error('MIGRATION_CANNOT_CANCEL');
+            }
             // Closing a failed copy cancels it; keep its error code as the only trace of why.
-            const cancelled = { ...record, stage: 'cancelled' as const };
+            const cancelled = {
+              ...record,
+              stage: 'cancelled' as const,
+              waitingForTurn: undefined,
+              confirming: undefined,
+            };
             // Keep the journal retryable until its staging data is gone.
             await cleanupOutgoing(scope, record);
             scope.assertCurrent();
-            scope.save(cancelled);
+            saveOutgoing(scope, cancelled);
+            if (record.move) unwatchWaitingMove(record.sessionId);
             return view(scope, cancelled);
           }
 
           if (request.action === 'start') {
+            // A moved task continues elsewhere; this copy is only for reading.
+            if (record?.kind === 'outgoing' && record.move && record.stage === 'complete')
+              throw new Error('MIGRATION_TASK_MOVED');
+            if (move && !moveHost) throw new Error('MIGRATION_HOST_NOT_READY');
             if (
               record &&
               !(record.kind === 'outgoing' && ['cancelled', 'complete'].includes(record.stage)) &&
@@ -1529,7 +2086,9 @@ export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationV
             const target = await invoke(request.targetDeviceId, { action: 'caps' }, scope);
             if (request.targetProject && !target.projects?.includes(request.targetProject))
               throw new Error('MIGRATION_TARGET_UNKNOWN');
-            const members = await sourceGroup(scope, request.sessionId);
+            // Only a host that moves tasks can be trusted not to keep a second live copy.
+            if (move && target.taskMove !== true) throw new Error('MIGRATION_UNSUPPORTED');
+            const members = await sourceGroup(scope, request.sessionId, !!move);
             if (
               members.length !== initialMembers.length ||
               members.some((member, index) => member.id !== initialMembers[index].id)
@@ -1538,6 +2097,8 @@ export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationV
             const source = members[0];
             if (source.orcaRole === 'lead' && target.teamMigration !== true)
               throw new Error('MIGRATION_UNSUPPORTED');
+            // Its Feishu conversation would bring it back to life here, next to the moved one.
+            if (move && source.source === 'feishu') throw new Error('MIGRATION_FEISHU_TASK');
             const targetAcpProviders = new Set(
               Array.isArray(target.acpProviders) ? target.acpProviders : [],
             );
@@ -1570,15 +2131,59 @@ export async function requestTaskMigration(raw: unknown): Promise<TaskMigrationV
                   }
                 : {}),
               stage: 'preparing',
+              ...(move
+                ? {
+                    move: true as const,
+                    autoContinue: move.autoContinue,
+                    ...(moveHost!.deviceName(request.targetDeviceId)
+                      ? { targetDeviceName: moveHost!.deviceName(request.targetDeviceId) }
+                      : {}),
+                    ...(members.some((member) => isMemberBusy(member.id))
+                      ? { waitingForTurn: Date.now() }
+                      : {}),
+                  }
+                : {}),
             };
             scope.save(record);
+            if (record.waitingForTurn) {
+              waiting = record;
+              return view(scope, record);
+            }
           }
           if (!record || record.kind !== 'outgoing') throw new Error('MIGRATION_NOT_FOUND');
+          if (request.action === 'retry' && record.waitingForTurn) {
+            waiting = record;
+            return view(scope, record);
+          }
           nextCopy = record;
           return view(scope, record);
         },
       ),
   );
+  if (finishedMove) {
+    const done = finishedMove;
+    await finalizeMove(scope, done.id, done.sessionId);
+    return view(scope, scope.read(done.sessionId));
+  }
+  if (waiting) {
+    watchWaitingMove(waiting);
+    if (move?.whenRunning === 'stop' && moveHost) {
+      const host = moveHost;
+      // Stopping ends the turn; the idle event then starts the move.
+      await Promise.all(
+        moveMembers(waiting)
+          .filter(isMemberBusy)
+          .map((id) =>
+            host
+              .stopTurn(id)
+              .catch((error) => log.warn('task move could not stop the turn', { error })),
+          ),
+      );
+    }
+    // The turn may have ended while this was accepted.
+    setImmediate(() => void settleWaitingMove(waiting!.sessionId));
+    return view(scope, scope.read(waiting.sessionId));
+  }
   // Release admission before starting the background operation on the same lock.
   if (nextCopy) {
     launch(scope, nextCopy);

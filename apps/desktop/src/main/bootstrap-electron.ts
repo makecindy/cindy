@@ -22,6 +22,7 @@ import { mcpAppSchemePrivilege, registerMcpAppProtocol } from './mcp-apps/sandbo
 import { listWorktreeRecycleStatus, controlWorktreeRecycle } from './worktree/recycleControls';
 import { registerFilePeerIpc } from './device-link/filePeer';
 import { registerTaskMigrationIpc } from './task-migration/service';
+import { installTaskMoveHost } from './task-migration/moveHost.desktop';
 import { registerSetupMigration } from './setup-migration/register';
 import { registerLoginItemIpc } from './login-item-ipc.js';
 import { registerMenubarIpc } from './menubar/ipc.js';
@@ -12253,6 +12254,7 @@ app.on('ready', async () => {
       drain: drainPersistQueue,
     },
   );
+  installTaskMoveHost();
   registerSharedTaskIpc(isSharedTaskAvailable, isSharedTaskRelayOnline, waitForSharedTaskRelay);
   registerProviderShareIpc();
   configureSharedImageAccess({

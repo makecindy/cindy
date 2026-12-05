@@ -314,6 +314,11 @@ export interface CommitShareImportRuntimeScope {
     workingDir: string;
     workers?: Array<{ sourceSessionId: string; sessionId: string; workingDir: string }>;
     agentPrefs?: Partial<Record<XdtshareAgentKind, ShareImportDraftPrefs>>;
+    /**
+     * A move keeps each Worker's own route and permission mode (new session id → prefs the target
+     * already resolved), instead of the per-engine defaults and fixed permission of a copy.
+     */
+    memberPrefs?: ReadonlyMap<string, ShareImportDraftPrefs>;
     /** Canonical ACP plugin engine provider ids (`acp-plugin:<ghostId>:<harnessId>`) enabled on this computer. */
     availableAcpProviders?: ReadonlySet<string>;
     /** Transcript ref path → delivered file, for transcripts the exporter kept out of the zip. */
@@ -1036,7 +1041,9 @@ export async function commitShareImport(
         .filter((plan) =>
           plan.manifest.agentKind !== 'acp' &&
           !hasDraftModel(
-            runtimeScope.migration?.agentPrefs?.[plan.manifest.agentKind] ?? draftPrefs,
+            runtimeScope.migration?.memberPrefs?.get(plan.newId) ??
+              runtimeScope.migration?.agentPrefs?.[plan.manifest.agentKind] ??
+              draftPrefs,
             !!runtimeScope.migration || plan.manifest.agentKind === manifest.agentKind,
           ),
         )
@@ -1102,16 +1109,17 @@ export async function commitShareImport(
               orcaRole: 'worker' as const,
               snapshot: plan.snapshot,
               draftPrefs:
-                runtimeScope.migration?.agentPrefs?.[plan.manifest.agentKind] ?? draftPrefs,
+                runtimeScope.migration?.memberPrefs?.get(plan.newId) ??
+                runtimeScope.migration?.agentPrefs?.[plan.manifest.agentKind] ??
+                draftPrefs,
               // 导入端草稿偏好按 vendor 存,跨 vendor 的 Worker 用新建任务默认模型。
               applyDraftPrefs:
                 !!runtimeScope.migration || plan.manifest.agentKind === manifest.agentKind,
               fallbackRoute: fallbackRoutes.get(plan.manifest.agentKind) ?? null,
-              // 普通分享沿用 auto；迁移不继承源机器的权限授权。
+              // 普通分享沿用 auto；复制不继承源机器的权限授权；搬走沿用该成员原来的权限模式。
               permissionModeOverride: runtimeScope.migration
-                ? plan.manifest.agentKind === 'cc'
-                  ? 'default'
-                  : 'ask'
+                ? (runtimeScope.migration.memberPrefs?.get(plan.newId)?.permissionMode ??
+                  (plan.manifest.agentKind === 'cc' ? 'default' : 'ask'))
                 : 'auto',
               status:
                 runtimeScope.migration && plan.snapshot.status === 'archived'

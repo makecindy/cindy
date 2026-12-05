@@ -433,6 +433,11 @@
     "waitingMessage": "待遣之讯：{{text}}"
   },
   "systemCard": {
+    "taskMove": {
+      "moved": "已自 {{from}} 移至 {{to}}",
+      "modelChanged": "此处无 {{from}}，改以 {{to}} 续之",
+      "anotherComputer": "他机"
+    },
     "contextRebuild": {
       "labelOverflow": "已整上下文而续",
       "labelTimeout": "前轮无应，已整而续",

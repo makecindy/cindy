@@ -1847,6 +1847,17 @@ describe('context rebuild boundaries', () => {
   });
 });
 
+describe('normalizeRemoteMessages — task moved between computers', () => {
+  it('shows the persisted move divider instead of an empty assistant bubble', () => {
+    const taskMove = { direction: 'out', from: 'Laptop', to: 'Studio' };
+    expect(normalizeRemoteMessages([
+      message({ id: 'move', role: 'assistant', content: '', agentMeta: { taskMove } }),
+    ])).toMatchObject([{
+      kind: 'system', body: '', label: 'system:task-move', systemCardType: 'task-move', systemCardData: taskMove,
+    }]);
+  });
+});
+
 describe('normalizeRemoteMessages — /goal 持久记录与 plan_review 状态', () => {
   it('renders goal completion records as goal-complete system cards instead of empty assistant bubbles', () => {
     const items = normalizeRemoteMessages([

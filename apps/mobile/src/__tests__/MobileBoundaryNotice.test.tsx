@@ -13,7 +13,7 @@ vi.mock('react-native', async () => {
   return { View: view('div'), Pressable: view('button'), Text: view('span'), StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 } };
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
-vi.mock('lucide-react-native', () => ({ ChevronDown: () => null, ChevronRight: () => null, Layers: () => null, RefreshCw: () => null, Target: () => null }));
+vi.mock('lucide-react-native', () => ({ ChevronDown: () => null, ChevronRight: () => null, Layers: () => null, MonitorUp: () => null, RefreshCw: () => null, Target: () => null }));
 vi.mock('@legendapp/list/react-native', async () => ({ useRecyclingState: (await import('react')).useState }));
 vi.mock('@/theme', async () => {
   const { lightColors } = await import('@/theme/tokens');
@@ -59,7 +59,14 @@ describe('MobileBoundaryNotice', () => {
     expect(host.textContent).not.toContain(detail);
   });
 
-  it.each(['compact', 'goal-complete', 'goal-resumed', 'context-rebuild'] as const)('does not offer an empty expander for %s', (type) => {
+  it('marks a task that moved between computers, with a model it could not keep beneath', () => {
+    act(() => root.render(<MobileBoundaryNotice type="task-move" data={{ from: 'Laptop', to: 'Studio', model: { from: 'opus', to: 'sonnet' } }} />));
+    expect(host.textContent).toContain(i18n.t('message.systemCard.taskMove.moved', { from: 'Laptop', to: 'Studio' }));
+    expect(host.textContent).toContain(i18n.t('message.systemCard.taskMove.modelChanged', { from: 'opus', to: 'sonnet' }));
+    expect(host.querySelector('button')).toBeNull();
+  });
+
+  it.each(['compact', 'goal-complete', 'goal-resumed', 'context-rebuild', 'task-move'] as const)('does not offer an empty expander for %s', (type) => {
     act(() => root.render(<MobileBoundaryNotice type={type} />));
     expect(host.querySelector('button')).toBeNull();
     expect(host.textContent).not.toBe('');

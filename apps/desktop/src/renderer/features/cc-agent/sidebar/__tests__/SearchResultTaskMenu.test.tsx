@@ -283,6 +283,7 @@ describe('SearchResultTaskMenu', () => {
       'copySessionLink',
       'title',
       'moveToProject',
+      'menuItem',
       'exportShare',
       'openInNewWindowopenInNewWindowShortcutMac',
       'archived',

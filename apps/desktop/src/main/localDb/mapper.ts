@@ -13,6 +13,7 @@ import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { getImSidebarSessionChannel } from '@cindy/maker-shared/session-list';
 import { getHostAutoContinuePending, getHostInterruptedTurnStartedAt } from './sessionInterruptionBoot';
+import { readTaskMoveState } from '../task-migration/moveFence';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { PLUGIN_PAGE_ACTIVITY_PHASES, PLUGIN_PAGE_LIST_TEXT_MAX_CHARS, type PluginPageActivityPhase } from '@cindy/plugin-protocol';
@@ -260,6 +261,15 @@ export function boundSerializedMessageContent(
   }
 }
 
+/** Moving to or continued on another computer (read-only here). Never fails a task read. */
+function readTaskMoveStateSafely(sessionId: string) {
+  try {
+    return readTaskMoveState(sessionId);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Session 行 → 与原 HTTP 响应同形的 camel + ISO 对象。
  *
@@ -374,6 +384,8 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
   base.interruptedTurnStartedAt = getHostInterruptedTurnStartedAt(row.source, base, row.id);
   // Being continued automatically after restart: shown as waiting, not as an error.
   if (getHostAutoContinuePending(row.source, base, row.id)) base.autoContinuePending = true;
+  const taskMove = readTaskMoveStateSafely(row.id);
+  if (taskMove) base.taskMove = taskMove;
   if (row.source === 'plugin-page') return base;
   return { ...base, ...projectSessionRuntimeFields({ ...base, scheduledModelBaseline: row.scheduledModelBaseline, pendingModelChoice: row.pendingModelChoice }) };
 }

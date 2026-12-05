@@ -579,6 +579,22 @@ export function normalizeRemoteMessages(
         result.push(goalCard);
         continue;
       }
+      const taskMove = readRecord(message.agentMeta?.taskMove);
+      if (taskMove) {
+        result.push({
+          key: messageNormalizeKey(message),
+          source: message,
+          kind: 'system',
+          role: message.role,
+          label: 'system:task-move',
+          body: '',
+          systemCardType: 'task-move',
+          systemCardData: taskMove,
+          align: 'agent',
+          createdAt: message.createdAt,
+        });
+        continue;
+      }
       const routeNote = readRecord(message.agentMeta?.pluginModelRoute);
       if (routeNote) {
         result.push({

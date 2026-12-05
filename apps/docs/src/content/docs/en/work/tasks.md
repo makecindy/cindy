@@ -8,6 +8,9 @@ sources:
   - "apps/desktop/src/main/goal-host/controller.ts"
   - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
   - "apps/mobile/src/session/MessageRenderer.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/sidebar/TaskMoveDialog.tsx"
+  - "apps/desktop/src/renderer/features/cc-agent/TaskMoveBanner.tsx"
+  - "apps/desktop/src/main/task-migration/service.ts"
   - "docs/faq.md"
 verified: 2026-12-05
 verifiedRevision: 75820bf157dedb0e7c233e129d507a0e0e1e6076
@@ -22,3 +25,15 @@ For independent pieces of work, ask Cindy to create Workers and give each a scop
 ## See where a message came from
 
 In a task on desktop or mobile, select a message’s source label to open the task or group chat it came from. If the source location was saved, Cindy scrolls to the original conversation and highlights the corresponding message. Older messages without a saved location still open the source task or group chat.
+
+## Continue a task on another computer
+
+In the task menu (right-click the task in the sidebar, or **···** at the top of the task), choose **Continue on another computer…**, pick a computer and select **Move to <computer>**. The task moves there with its conversation and project files, and continues on that computer. The task on the original computer becomes read-only; a notice at the top says where it continues, and **Open on <computer>** takes you there.
+
+- By default the task continues as soon as it arrives. To have it wait for your next message instead, clear **Continue automatically when it arrives** in the dialog; Cindy remembers your choice.
+- If the task is running, choose whether to move it when the current turn ends or to stop it now and move it. Sending a new message while it waits keeps the task where it is.
+- The model, reasoning effort and permission mode stay the same. If the other computer doesn’t have the same model, the task continues with one that is available, and the divider in the conversation says so.
+- Automations, goals, share links and IM conversations don’t move with the task. They are paused on the original computer; set them up again on the new one if you need them.
+- Anything outside the project folder, running processes and servers, and the original computer’s sign-ins and settings stay behind.
+- Both computers need remote control turned on and a version of Cindy that supports moving tasks. Tasks from a Feishu / Lark chat can’t move yet.
+- If a move fails, the task stays on the original computer and works as before, so you can keep using it or try again. On your phone, a moved task’s input box says it now continues on another computer.

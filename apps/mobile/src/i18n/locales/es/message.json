@@ -502,7 +502,12 @@
     "learnBusyBody": "Ya se está ejecutando una tarea de aprendizaje. Inténtalo de nuevo después de que termine.",
     "learnFailedBody": "No se pudo iniciar: {{detail}}",
     "unknownError": "Error desconocido",
-    "goalNetworkResumed": "Red restablecida — reanudando el objetivo"
+    "goalNetworkResumed": "Red restablecida — reanudando el objetivo",
+    "taskMove": {
+      "moved": "Movida de {{from}} a {{to}}",
+      "modelChanged": "{{from}} no está disponible aquí, así que continúa con {{to}}",
+      "anotherComputer": "otra computadora"
+    }
   },
   "queuePresentation": {
     "panel": {

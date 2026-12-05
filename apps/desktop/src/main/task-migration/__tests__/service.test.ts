@@ -64,6 +64,8 @@ const state = vi.hoisted(() => ({
   },
   /** Target without the `externalTranscripts` capability. */
   oldTarget: false,
+  /** Target that only copies tasks (no `taskMove` capability). */
+  copyOnlyTarget: false,
   /** Target without `'acp'` in `caps.agents` (simulating an older target version). */
   oldTargetNoAcp: false,
   /** Enabled ACP plugin harnesses registered on each simulated device. */
@@ -116,6 +118,12 @@ vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => `${device()}:owner`,
   isAppSessionBoundaryPending: () => false,
 }));
+// The move fence reads the same journal through the owner context.
+vi.mock('../../ownerContext', () => ({
+  ownerScopedPath: (...parts: string[]) => path.join(state.root, device(), ...parts),
+  activeDataOwnerId: () => `${device()}:owner`,
+  ownerGeneration: () => 1,
+}));
 vi.mock('../../localDb/client/current', () => ({
   getDbClient: () => state.dbs.get(device()),
   tryGetDbClient: () => state.dbs.get(device()),
@@ -155,6 +163,7 @@ vi.mock('../../device-link', () => ({
       requestTaskMigration(args[0]),
     );
     if (state.oldTarget && args[0].action === 'caps') delete result.externalTranscripts;
+    if (state.copyOnlyTarget && args[0].action === 'caps') delete result.taskMove;
     if (state.oldTargetNoAcp && args[0].action === 'caps' && Array.isArray(result.agents)) {
       result.agents = result.agents.filter((a) => a !== 'acp');
       delete result.acpProviders;
@@ -402,7 +411,13 @@ vi.mock('../workspace', async (original) => ({
     if (state.restoresFail) throw new Error('restore interrupted');
   },
 }));
-import { requestTaskMigration, registerTaskMigrationIpc } from '../service';
+import {
+  requestTaskMigration,
+  registerTaskMigrationIpc,
+  setTaskMoveHost,
+  type TaskMoveHost,
+} from '../service';
+import { assertTaskAcceptsInput, readTaskMoveState } from '../moveFence';
 import { moveSessionProjectFromHost } from '../../mcp-integrations/moveSession';
 import { migrationScope } from '../journal';
 
@@ -460,6 +475,7 @@ describe('resumable cross-computer copy', () => {
     state.transcriptCount = 1;
     state.exportOversize = null;
     state.oldTarget = false;
+    state.copyOnlyTarget = false;
     state.importedTranscripts = [];
     state.recentProjects = [];
     state.archiveDownloadFails = false;
@@ -1516,5 +1532,213 @@ describe('resumable cross-computer copy', () => {
       error: 'MIGRATION_TARGET_MODEL_UNAVAILABLE',
     });
     expect(state.imports).not.toHaveBeenCalled();
+  });
+
+  // Moving (not copying) a task: the source stops taking input once the move starts, and for
+  // good once the target has it. Unit tier: the real service on both "computers" in one process,
+  // with the app wiring (idle events, dividers, bindings, first turn) recorded by a fake host.
+  describe('moving a task to another computer', () => {
+    const names: Record<string, string> = { A: 'Laptop', B: 'Studio' };
+    let idle: (sessionId: string) => void = () => {};
+    let host: {
+      [K in keyof TaskMoveHost]: K extends 'bindings'
+        ? { list: ReturnType<typeof vi.fn>; pause: ReturnType<typeof vi.fn> }
+        : ReturnType<typeof vi.fn>;
+    };
+    beforeEach(() => {
+      host = {
+        onIdle: vi.fn((listener: (sessionId: string) => void) => {
+          idle = listener;
+          return () => {};
+        }),
+        stopTurn: vi.fn(async (sessionId: string) => {
+          state.boundaryBusy = false;
+          idle(sessionId);
+        }),
+        hasInputSince: vi.fn(async () => false),
+        continueTask: vi.fn(async () => {}),
+        writeDivider: vi.fn(async () => {}),
+        bindings: { list: vi.fn(async () => []), pause: vi.fn(async () => []) },
+        patched: vi.fn(),
+        deviceName: vi.fn((id: string) => names[id]),
+        selfName: vi.fn(() => names[device()]),
+      };
+      setTaskMoveHost(host as unknown as TaskMoveHost);
+    });
+    const startMove = (move: { autoContinue: boolean; whenRunning?: 'wait' | 'stop' }) =>
+      requestTaskMigration({ action: 'start', sessionId: 'fork', targetDeviceId: 'B', move });
+    async function moved() {
+      await vi.waitFor(
+        async () => {
+          const status = await requestTaskMigration({ action: 'status', sessionId: 'fork' });
+          expect(status.stage).toBe('complete');
+          expect(migrationScope().read('fork')).toMatchObject({ finalized: true });
+        },
+        { timeout: process.platform === 'win32' ? 60_000 : 5_000 },
+      );
+      return requestTaskMigration({ action: 'status', sessionId: 'fork' });
+    }
+
+    it('moves the task, locks this copy for good and continues it on arrival', async () => {
+      host.bindings.pause.mockResolvedValue([{ kind: 'schedule', name: 'Nightly' }]);
+      const started = await startMove({ autoContinue: true });
+      expect(started).toMatchObject({ moving: true, targetDeviceName: 'Studio' });
+      const done = await moved();
+      const target = done.targetSessionId!;
+      expect(done).toMatchObject({
+        moving: true,
+        pausedBindings: [{ kind: 'schedule', name: 'Nightly' }],
+      });
+      expect(host.bindings.pause).toHaveBeenCalledWith(['fork']);
+      expect(host.writeDivider).toHaveBeenCalledWith('fork', `task-move:${target}:out`, {
+        direction: 'out',
+        from: 'Laptop',
+        to: 'Studio',
+      });
+      await vi.waitFor(() =>
+        expect(host.continueTask).toHaveBeenCalledWith(
+          target,
+          `task-move-continue:${target}`,
+          expect.stringContaining('moved from "Laptop" to this computer ("Studio")'),
+        ),
+      );
+      expect(host.writeDivider).toHaveBeenCalledWith(
+        target,
+        `task-move:${target}:in`,
+        expect.objectContaining({ direction: 'in', from: 'Laptop', to: 'Studio' }),
+      );
+      // Read-only here from now on: no input, no second move, and the dialog says why.
+      expect(readTaskMoveState('fork')).toEqual({
+        state: 'moved',
+        deviceId: 'B',
+        deviceName: 'Studio',
+        sessionId: target,
+      });
+      expect(() => assertTaskAcceptsInput('fork')).toThrow(/TASK_MOVED/);
+      expect(() => assertTaskAcceptsInput('sibling')).not.toThrow();
+      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_TASK_MOVED');
+      expect(
+        (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
+      ).toMatchObject({ blocked: 'MIGRATION_TASK_MOVED' });
+      expect(host.patched).toHaveBeenCalledWith('fork');
+      // A status read finishes nothing twice.
+      await requestTaskMigration({ action: 'status', sessionId: 'fork' });
+      expect(host.bindings.pause).toHaveBeenCalledTimes(1);
+    });
+
+    it('leaves the moved task waiting for the next message when asked to', async () => {
+      await startMove({ autoContinue: false });
+      const target = (await moved()).targetSessionId!;
+      await vi.waitFor(() =>
+        expect(host.writeDivider).toHaveBeenCalledWith(
+          target,
+          `task-move:${target}:in`,
+          expect.anything(),
+        ),
+      );
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(host.continueTask).not.toHaveBeenCalled();
+    });
+
+    it('lets the running turn finish first and moves once the task is idle', async () => {
+      state.boundaryBusy = true;
+      const info = await requestTaskMigration({ action: 'move-info', sessionId: 'fork' });
+      expect(info.moveInfo).toMatchObject({ running: true, bindings: [] });
+      const waiting = await startMove({ autoContinue: true });
+      expect(waiting).toMatchObject({ stage: 'preparing', waitingForTurn: true });
+      // The turn runs on and may still be answered: no fence, nothing packed yet.
+      expect(readTaskMoveState('fork')).toBeNull();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(state.snapshot).not.toHaveBeenCalled();
+      state.boundaryBusy = false;
+      idle('fork');
+      expect((await moved()).waitingForTurn).toBeUndefined();
+      expect(state.snapshot).toHaveBeenCalledTimes(1);
+    });
+
+    it('keeps the task here when the user writes to it before the turn ends', async () => {
+      state.boundaryBusy = true;
+      await startMove({ autoContinue: true });
+      host.hasInputSince.mockResolvedValue(true);
+      state.boundaryBusy = false;
+      idle('fork');
+      await vi.waitFor(async () =>
+        expect(await requestTaskMigration({ action: 'status', sessionId: 'fork' })).toMatchObject(
+          { stage: 'cancelled', error: 'MIGRATION_KEPT_HERE' },
+        ),
+      );
+      expect(host.hasInputSince).toHaveBeenCalledWith(['fork'], expect.any(Number));
+      expect(state.snapshot).not.toHaveBeenCalled();
+      expect(readTaskMoveState('fork')).toBeNull();
+      expect(state.imports).not.toHaveBeenCalled();
+    });
+
+    it('stops the running turn when asked to and then moves', async () => {
+      state.boundaryBusy = true;
+      await startMove({ autoContinue: true, whenRunning: 'stop' });
+      expect(host.stopTurn).toHaveBeenCalledWith('fork');
+      await moved();
+      expect(state.imports).toHaveBeenCalledTimes(1);
+    });
+
+    it('releases the task again when the move fails before the target could have it', async () => {
+      state.noSpace = true;
+      await startMove({ autoContinue: true });
+      expect(await settled()).toMatchObject({
+        stage: 'cancelled',
+        moving: true,
+        error: 'MIGRATION_NO_SPACE',
+      });
+      expect(readTaskMoveState('fork')).toBeNull();
+      expect(() => assertTaskAcceptsInput('fork')).not.toThrow();
+      // Trying again packs the task afresh.
+      state.noSpace = false;
+      await startMove({ autoContinue: true });
+      await moved();
+      expect(state.snapshot).toHaveBeenCalledTimes(2);
+    });
+
+    it('stays locked after a lost reply until the target confirms it has the task', async () => {
+      state.loseReply = 'receive';
+      await startMove({ autoContinue: true });
+      expect(await settled()).toMatchObject({ stage: 'transferring', confirming: true });
+      expect(readTaskMoveState('fork')?.state).toBe('moving');
+      expect(() => assertTaskAcceptsInput('fork')).toThrow(/TASK_MOVING/);
+      // Keeping it here asks the target first; it has the task, so the move is done.
+      const kept = await requestTaskMigration({ action: 'cancel', sessionId: 'fork' });
+      expect(kept.stage).toBe('complete');
+      expect(readTaskMoveState('fork')?.state).toBe('moved');
+      expect(state.imports).toHaveBeenCalledTimes(1);
+      expect(host.bindings.pause).toHaveBeenCalledTimes(1);
+    });
+
+    it('refuses targets that would keep a second live copy, and Feishu tasks', async () => {
+      state.copyOnlyTarget = true;
+      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_UNSUPPORTED');
+      state.copyOnlyTarget = false;
+      state.rows.get('A')!.get('fork')!.source = 'feishu';
+      await expect(startMove({ autoContinue: true })).rejects.toThrow('MIGRATION_FEISHU_TASK');
+      expect(
+        (await requestTaskMigration({ action: 'move-info', sessionId: 'fork' })).moveInfo,
+      ).toMatchObject({ blocked: 'MIGRATION_FEISHU_TASK' });
+      expect(state.snapshot).not.toHaveBeenCalled();
+    });
+
+    it('moves the whole team and locks every member', async () => {
+      await team();
+      await startMove({ autoContinue: true });
+      const done = await moved();
+      for (const id of ['fork', ...state.workers]) {
+        expect(readTaskMoveState(id)?.state).toBe('moved');
+        expect(host.writeDivider).toHaveBeenCalledWith(
+          id,
+          `task-move:${done.targetSessionId}:out`,
+          expect.objectContaining({ direction: 'out' }),
+        );
+      }
+      expect(host.bindings.pause).toHaveBeenCalledWith(['fork', ...state.workers]);
+      // A Worker points at its own counterpart on the target.
+      expect(readTaskMoveState('shared-worker')?.sessionId).not.toBe(done.targetSessionId);
+    });
   });
 });
