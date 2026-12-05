@@ -219,7 +219,12 @@ async function archiveDir(dir: string): Promise<string | null> {
   async function walk(current: string, relPrefix: string): Promise<void> {
     let entries;
     try { entries = await fs.readdir(current, { withFileTypes: true }); }
-    catch { return; }
+    catch (error) {
+      // A missing profile root is not yet an archive, but any unreadable
+      // subtree means a partial snapshot must never replace saved credentials.
+      if (current === dir && (error as NodeJS.ErrnoException)?.code === 'ENOENT') return;
+      throw error;
+    }
     for (const entry of entries) {
       if (entry.isSymbolicLink()) continue;
       const rel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;

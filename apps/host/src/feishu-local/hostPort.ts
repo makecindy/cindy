@@ -30,6 +30,7 @@ interface HostPortOptions {
   createStore?: typeof createCredentialStore;
   spawnFn?: NodeFeishuLocalPortOptions['spawnFn'];
   platform?: string;
+  keyringApplication?: string;
 }
 
 interface BoundCredentialAdapter {
@@ -50,9 +51,12 @@ export function createFeishuLocalHostPort(options: HostPortOptions): FeishuLocal
   let storePromise: ReturnType<typeof createCredentialStore> | null = null;
   const getStore = () => {
     if (!storePromise) {
+      const keyringApplication = (options.keyringApplication
+        ?? process.env.CINDY_HOST_KEYRING_APPLICATION)?.trim() || undefined;
       const pending = createStore({
         userDataDir: credentialDir,
         identityUserDir: options.profileDir,
+        ...(keyringApplication ? { keyringApplication } : {}),
       });
       // Only a successful store is reusable. A transient keyring failure must
       // not stay cached after the OS identity becomes available again.
