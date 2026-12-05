@@ -14,7 +14,7 @@ let bootAtMs = Date.now();
 export interface HostAutoContinuePendingRegistry {
   isPending(sessionId: string, startedAt: number): boolean;
   /** True when the outgoing patch must also clear the flag. */
-  noteTurnEnded(sessionId: string, resolvedThrough?: number, retainScheduled?: boolean): boolean;
+  noteTurnEnded(sessionId: string, resolvedThrough?: number): boolean;
 }
 
 let autoContinueRegistry: HostAutoContinuePendingRegistry | null = null;
@@ -34,9 +34,7 @@ export function noteHostAutoContinueSessionPatch(sessionId: string, patch: Recor
     ? patch.lastTurnEndedAt : 0;
   const clearedAt = typeof patch.clearedAt === 'string' ? Date.parse(patch.clearedAt) || 0 : 0;
   const resolvedThrough = Math.max(endedAt, clearedAt);
-  if (resolvedThrough > 0 && autoContinueRegistry.noteTurnEnded(sessionId, resolvedThrough)) return true;
-  return (typeof patch.hiddenAt === 'string' || patch.status === 'archived')
-    && autoContinueRegistry.noteTurnEnded(sessionId, undefined, true);
+  return resolvedThrough > 0 && autoContinueRegistry.noteTurnEnded(sessionId, resolvedThrough);
 }
 
 export function getSessionInterruptionBootAt(): number {

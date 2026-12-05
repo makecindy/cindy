@@ -126,7 +126,7 @@ describe('StartupAutoContinuePending', () => {
     expect(h.patches).toEqual([]);
   });
 
-  it('keeps the current interruption after an older turn update and reopens a scheduled task only at dispatch', () => {
+  it('keeps the current interruption through visibility changes until failure, timeout or a real acknowledgement', async () => {
     const h = createHarness([{ sessionId: 'unchanged', startedAt: 1000 }, { sessionId: 'returned', startedAt: 1000 }]);
     setHostAutoContinuePendingRegistry(h.registry);
     onTestFinished(() => setHostAutoContinuePendingRegistry(null));
@@ -134,17 +134,20 @@ describe('StartupAutoContinuePending', () => {
     expect(h.isPending('returned')).toBe(true);
     expect(noteHostAutoContinueSessionPatch('unchanged', { lastTurnEndedAt: 999 })).toBe(false);
     expect(noteHostAutoContinueSessionPatch('unchanged', { lastTurnEndedAt: null })).toBe(false);
-    expect(noteHostAutoContinueSessionPatch('returned', { hiddenAt: new Date(1100).toISOString() })).toBe(true);
+    expect(noteHostAutoContinueSessionPatch('returned', { hiddenAt: new Date(1100).toISOString() })).toBe(false);
     h.registry.decide('owner-a', ['unchanged', 'returned']);
     expect(h.isPending('unchanged')).toBe(true);
-    expect(h.isPending('returned')).toBe(false);
-    expect(noteHostAutoContinueSessionPatch('unchanged', { status: 'archived' })).toBe(true);
-    expect(h.isPending('unchanged')).toBe(false);
-    h.registry.noteDispatchStarting('returned', 1000);
     expect(h.isPending('returned')).toBe(true);
-    expect(h.patches).toEqual([['returned', { interruptedTurnStartedAt: null, autoContinuePending: true }]]);
-    expect(noteHostAutoContinueSessionPatch('returned', { lastTurnEndedAt: 1000 })).toBe(true);
+    h.registry.noteDispatched('unchanged');
+    expect(noteHostAutoContinueSessionPatch('unchanged', { status: 'archived' })).toBe(false);
+    h.registry.release('returned');
+    await h.flush();
+    expect(h.patches).toEqual([['returned', { interruptedTurnStartedAt: 1000, autoContinuePending: false }]]);
     expect(h.isPending('returned')).toBe(false);
+    expect(h.isPending('unchanged')).toBe(true);
+    await h.advanceBy(STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS);
+    expect(h.patches.at(-1)).toEqual(['unchanged', { interruptedTurnStartedAt: 1000, autoContinuePending: false }]);
+    expect(h.isPending('unchanged')).toBe(false);
   });
 
   it('does not re-show an interruption acknowledged while a dispatch release is reading it', async () => {
@@ -152,7 +155,9 @@ describe('StartupAutoContinuePending', () => {
     h.registry.decide('owner-a', ['task']);
     expect(h.isPending('task')).toBe(true);
     h.registry.release('task');
-    expect(h.registry.noteTurnEnded('task')).toBe(true);
+    setHostAutoContinuePendingRegistry(h.registry);
+    onTestFinished(() => setHostAutoContinuePendingRegistry(null));
+    expect(noteHostAutoContinueSessionPatch('task', { lastTurnEndedAt: 1000 })).toBe(true);
     await h.flush();
     expect(h.patches).toEqual([]);
   });

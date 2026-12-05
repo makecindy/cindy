@@ -31,7 +31,7 @@ export interface StartupAutoContinuePendingDeps {
 }
 
 interface BatchEntry {
-  waiting: boolean;
+  phase: 'scheduled' | 'waiting' | 'releasing';
   interruption: number | null;
   timer?: unknown;
 }
@@ -44,7 +44,6 @@ export class StartupAutoContinuePending {
   private decisionTimedOut = false;
   private decisionTimer: unknown = null;
   private readonly provisional = new Map<string, number | null>();
-  private readonly releases = new Map<string, BatchEntry>();
   private readonly batch = new Map<string, BatchEntry>();
 
   constructor(private readonly deps: StartupAutoContinuePendingDeps) {}
@@ -57,7 +56,7 @@ export class StartupAutoContinuePending {
       return true;
     }
     const entry = this.batch.get(sessionId);
-    if (!entry?.waiting) return false;
+    if (entry?.phase !== 'waiting') return false;
     entry.interruption = startedAt;
     return true;
   }
@@ -73,7 +72,7 @@ export class StartupAutoContinuePending {
     if (!this.deciding) {
       if (this.decisionTimedOut) {
         for (const sessionId of sessionIds) {
-          if (!this.batch.has(sessionId)) this.batch.set(sessionId, { waiting: false, interruption: null });
+          if (!this.batch.has(sessionId)) this.batch.set(sessionId, { phase: 'scheduled', interruption: null });
         }
       }
       return;
@@ -82,7 +81,7 @@ export class StartupAutoContinuePending {
     this.clearDecisionTimer();
     for (const sessionId of sessionIds) {
       const observed = this.provisional.get(sessionId);
-      this.batch.set(sessionId, { waiting: observed !== null, interruption: observed ?? null });
+      this.batch.set(sessionId, { phase: observed === null ? 'scheduled' : 'waiting', interruption: observed ?? null });
     }
     for (const [sessionId, startedAt] of this.provisional) {
       if (startedAt !== null && !this.batch.has(sessionId)) this.restoreInterruption(sessionId, startedAt);
@@ -93,10 +92,10 @@ export class StartupAutoContinuePending {
   noteDispatchStarting(sessionId: string, startedAt: number): void {
     if (this.scope !== this.deps.currentScope()) return;
     const entry = this.batch.get(sessionId);
-    if (!entry) return;
+    if (!entry || entry.phase === 'releasing') return;
     entry.interruption = startedAt;
-    if (!entry.waiting) {
-      entry.waiting = true;
+    if (entry.phase === 'scheduled') {
+      entry.phase = 'waiting';
       this.deps.broadcastPatch(sessionId, { interruptedTurnStartedAt: null, autoContinuePending: true });
     }
   }
@@ -105,7 +104,7 @@ export class StartupAutoContinuePending {
   noteDispatched(sessionId: string): void {
     if (this.scope !== this.deps.currentScope()) return;
     const entry = this.batch.get(sessionId);
-    if (!entry?.waiting) return;
+    if (entry?.phase !== 'waiting') return;
     this.deps.clearTimer(entry.timer);
     entry.timer = this.deps.setTimer(() => {
       this.deps.log('startup auto-continue not accepted in time', { sessionId });
@@ -117,36 +116,32 @@ export class StartupAutoContinuePending {
   release(sessionId: string): void {
     if (this.scope !== this.deps.currentScope()) return;
     const entry = this.batch.get(sessionId);
-    if (!entry) return;
+    if (!entry || entry.phase === 'releasing') return;
     this.deps.clearTimer(entry.timer);
-    this.batch.delete(sessionId);
-    if (entry.interruption !== null) void this.reveal(sessionId, entry);
+    if (entry.interruption === null) {
+      this.batch.delete(sessionId);
+      return;
+    }
+    entry.phase = 'releasing';
+    void this.reveal(sessionId, entry);
   }
 
   /**
-   * A boundary covers the recorded interruption, or the row stops being visible. True when
-   * the outgoing patch must clear waiting. Reversible visibility changes leave unissued work
-   * eligible for the runner's dispatch-time recheck, without hiding its error in the meantime.
+   * A boundary covers the recorded interruption, or the session was deleted. True when
+   * the outgoing patch must clear waiting. Visibility changes do not settle the interruption.
    */
-  noteTurnEnded(sessionId: string, resolvedThrough?: number, retainScheduled = false): boolean {
+  noteTurnEnded(sessionId: string, resolvedThrough?: number): boolean {
     if (this.scope !== this.deps.currentScope()) return false;
     const entry = this.batch.get(sessionId);
     const observed = this.provisional.get(sessionId);
-    const startedAt = entry?.interruption ?? this.releases.get(sessionId)?.interruption ?? observed;
+    const startedAt = entry?.interruption ?? observed;
     if (resolvedThrough !== undefined && (startedAt == null || resolvedThrough < startedAt)) return false;
     if (this.deciding) this.provisional.set(sessionId, null);
-    const releasing = this.releases.delete(sessionId);
-    const wasWaiting = entry?.waiting === true || releasing || observed != null;
     if (entry) {
       this.deps.clearTimer(entry.timer);
-      if (retainScheduled && entry.timer === undefined) {
-        entry.waiting = false;
-        entry.interruption = null;
-      } else {
-        this.batch.delete(sessionId);
-      }
+      this.batch.delete(sessionId);
     }
-    return wasWaiting;
+    return (entry !== undefined && entry.phase !== 'scheduled') || observed != null;
   }
 
   /** Owner boundary or quit: the runner is gone; the next owner decides afresh. */
@@ -154,7 +149,6 @@ export class StartupAutoContinuePending {
     this.clearDecisionTimer();
     for (const { timer } of this.batch.values()) this.deps.clearTimer(timer);
     this.batch.clear();
-    this.releases.clear();
     this.provisional.clear();
     this.deciding = false;
     this.decisionTimedOut = false;
@@ -189,7 +183,6 @@ export class StartupAutoContinuePending {
   }
 
   private async reveal(sessionId: string, entry: BatchEntry): Promise<void> {
-    this.releases.set(sessionId, entry);
     let startedAt = entry.interruption;
     try {
       startedAt = await this.deps.readBootInterruption(sessionId);
@@ -198,9 +191,9 @@ export class StartupAutoContinuePending {
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    if (this.releases.get(sessionId) !== entry) return;
-    this.releases.delete(sessionId);
-    if (this.scope === this.deps.currentScope() && !this.batch.get(sessionId)?.waiting) {
+    if (this.batch.get(sessionId) !== entry) return;
+    this.batch.delete(sessionId);
+    if (this.scope === this.deps.currentScope()) {
       this.restoreInterruption(sessionId, startedAt);
     }
   }

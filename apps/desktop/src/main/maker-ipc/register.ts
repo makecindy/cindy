@@ -2871,7 +2871,7 @@ export const startupAutoContinuePending = new StartupAutoContinuePending({
   isEnabled: () =>
     readInterruptedTurnAutoResumeSettings().enabled &&
     !(!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1'),
-  readBootInterruption: async (sessionId) => (await listInterruptedPendingRows({ sessionId }))[0]?.startedAt ?? null,
+  readBootInterruption: async (sessionId) => (await listInterruptedPendingRows({ releasingSessionId: sessionId }))[0]?.startedAt ?? null,
   broadcastPatch: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
   setTimer: (fn, delayMs) => {
     const timer = setTimeout(fn, delayMs);

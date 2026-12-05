@@ -1324,6 +1324,26 @@ describe('sessionActiveTurn', () => {
     expect(await listErrorTailPendingSessionIds()).toEqual(['s-visible']);
   });
 
+  it('rechecks a releasing interruption even if the task became hidden or archived', async () => {
+    const { listInterruptedPendingRows } = await import('../sessionActiveTurn.js');
+    const client = createTestDbClient();
+    const now = Date.now();
+    const startedAt = now - 1000;
+    await seedSession(client, 'hidden', { startedAt, source: 'desktop' });
+    await seedSession(client, 'archived', { startedAt, source: 'desktop' });
+    await seedSession(client, 'visible', { startedAt, source: 'desktop' });
+    await client.exec('UPDATE sessions SET hidden_at = ? WHERE id = ?', [now, 'hidden']);
+    await client.exec("UPDATE sessions SET status = 'archived' WHERE id = ?", ['archived']);
+    expect(await listInterruptedPendingRows()).toEqual([{ sessionId: 'visible', startedAt }]);
+    for (const sessionId of ['hidden', 'archived']) {
+      expect(await listInterruptedPendingRows({ releasingSessionId: sessionId })).toEqual([{ sessionId, startedAt }]);
+    }
+    await client.exec('UPDATE sessions SET last_turn_ended_at = ? WHERE id = ?', [now, 'hidden']);
+    await client.exec("UPDATE sessions SET status = 'deleted' WHERE id = ?", ['archived']);
+    expect(await listInterruptedPendingRows({ releasingSessionId: 'hidden' })).toEqual([]);
+    expect(await listInterruptedPendingRows({ releasingSessionId: 'archived' })).toEqual([]);
+  });
+
   it('hasAssistantProgressAfterMessage detects agent output after the user row', async () => {
     const { hasAssistantProgressAfterMessage } = await import('../sessionActiveTurn.js');
     const client = createTestDbClient();
