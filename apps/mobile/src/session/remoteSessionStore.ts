@@ -136,6 +136,9 @@ export const sessionPendingWrites = createPendingWriteTracker();
 // List-only previews reuse the existing counted tracker. Raw rows remain available
 // to details and metadata reconciliation until archive is actually confirmed.
 let sessionListRemovalPreviews = createPendingWriteTracker();
+const EMPTY_INBOX_COMPLETE_PREVIEWS: ReadonlySet<string> = new Set();
+let inboxCompletePreviewCounts = new Map<string, number>();
+let inboxCompletePreviewIdsSnapshot: ReadonlySet<string> = EMPTY_INBOX_COMPLETE_PREVIEWS;
 
 /**
  * 会话元数据写序守卫与出网队列(app 级单例):首页滑动操作与会话详情页菜单是同一组
@@ -4239,6 +4242,52 @@ export const remoteSessionStore = {
     return () => { release(); refresh(); };
   },
 
+  /**
+   * Optimistically hide a task only from the Inbox pending section while Done settles
+   * (e.g. pinned / active-automation / Orca lead rows that do not archive immediately).
+   * Pinned and other sections keep the task intact; releasing on failure restores it cleanly.
+   */
+  beginInboxCompletePreview(sessionId: string): () => void {
+    const counts = inboxCompletePreviewCounts;
+    counts.set(sessionId, (counts.get(sessionId) ?? 0) + 1);
+    inboxCompletePreviewIdsSnapshot = new Set(counts.keys());
+    bumpHomeStatusVersion();
+    emit();
+    let released = false;
+    return () => {
+      if (released || counts !== inboxCompletePreviewCounts) return;
+      released = true;
+      const remaining = (counts.get(sessionId) ?? 0) - 1;
+      if (remaining > 0) counts.set(sessionId, remaining);
+      else counts.delete(sessionId);
+      inboxCompletePreviewIdsSnapshot = counts.size > 0
+        ? new Set(counts.keys())
+        : EMPTY_INBOX_COMPLETE_PREVIEWS;
+      bumpHomeStatusVersion();
+      emit();
+    };
+  },
+
+  getInboxCompletePreviewIds(): ReadonlySet<string> {
+    return inboxCompletePreviewIdsSnapshot;
+  },
+
+  /** Clear local completed/error attention once explicit mark-read succeeds without racing newer events. */
+  clearSessionAttentionIfUnchanged(
+    sessionId: string,
+    expected: RemoteSessionLiveActivity | null | undefined,
+  ): boolean {
+    if (!expected || expected.phase === 'running' || expected.phase === 'needs-interaction') {
+      return false;
+    }
+    if (sessionLiveActivity.get(sessionId) !== expected) {
+      return false;
+    }
+    const changed = deleteSessionLiveActivity(sessionId);
+    if (changed) emit();
+    return changed;
+  },
+
   applySessionPatch(deviceId: string, sessionId: string, patch: Partial<RemoteSession>): void {
     // Local optimistic removals must fence a late startup cache just like remote pushes,
     // even when the removed row has not reached this shard yet.
@@ -5757,13 +5806,16 @@ export const remoteSessionStore = {
       // 右侧状态槽靠 phase+attention 点亮完成绿点 / 出错红点(与桌面侧栏同语义);
       // 已读(attention=false,桌面侧真实展示后 relay 会重发)或收尾包才删除条目。
       // isRunning 等运行态照常收敛,不受保留影响。
-      if (payload.attention === true) {
+      const turnInboxPolicy = phase === 'completed' && (payload.turnInboxPolicy === 'silent' || payload.turnInboxPolicy === 'notify')
+        ? payload.turnInboxPolicy : undefined;
+      if (payload.attention === true || turnInboxPolicy !== undefined) {
         changed = writeSessionLiveActivity(sessionId, {
           sessionId,
           phase,
           compactDetail,
           interactionKind: readString(payload, 'interactionKind') ?? undefined,
-          attention: true,
+          attention: payload.attention === true,
+          turnInboxPolicy,
         }) || changed;
       } else {
         changed = deleteSessionLiveActivity(sessionId) || changed;
@@ -6299,6 +6351,8 @@ export const remoteSessionStore = {
     sessionListRefreshSeen.clear();
     pendingTitlePreview.clear();
     sessionListRemovalPreviews = createPendingWriteTracker();
+    inboxCompletePreviewCounts = new Map();
+    inboxCompletePreviewIdsSnapshot = EMPTY_INBOX_COMPLETE_PREVIEWS;
     mergedSessions = [];
     visibleSessions = [];
     mergedSessionById.clear();
@@ -7103,7 +7157,8 @@ export function useRemoteSessionTitles(ids: readonly string[]): Record<string, s
 /** A hidden child can be opened without making it an ordinary Home list row. */
 export function useRemoteSessionDetail(deviceId: string, sessionId: string): RemoteSession | null {
   const read = useCallback(() => remoteSessionStore.getSessions().find(session =>
-    session.id === sessionId && session.deviceLinkDeviceId === deviceId)
+    session.id === sessionId && (session.deviceLinkDeviceId === deviceId
+      || (session.source !== 'plugin-page' && session.canonicalDeviceId === deviceId)))
     ?? remoteSessionStore.getPluginSessionOnDevice(deviceId, sessionId) ?? null, [deviceId, sessionId]);
   return usePausableRemoteSessionStoreSnapshot(read, read);
 }

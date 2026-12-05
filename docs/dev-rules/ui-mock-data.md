@@ -211,6 +211,7 @@ pnpm mobile:sim:whoami -- --mock --json
   还没有（只有组件测试）。
 - 邮件阅读页：`cindy://mail-preview?deviceId=cindy-visual-mock-mac&sessionId=visual-running&url=<编码后的地址>`，
   地址取 `apps/mobile/src/debug/mailVisualFixture.ts` 的 `VISUAL_MAIL_URLS`（宽版营销邮件、三封往来邮件），均为合成数据。
+- 任务页关联 PR 横条：`cindy://sessions/ui-mock-pr-card?deviceId=cindy-visual-mock-mac`（「PR 卡片各状态」任务）关联 7 条 PR：开放（含失败 / 进行中检查、合并冲突）、草稿无检查、GitLab MR、已合并、已关闭，输入框上方出现可横向滑动的卡片条；其他模拟任务没有关联 PR，用来看「不占位」。数据在 `apps/mobile/src/debug/prCardVisualFixture.ts`，回包结构与真实电脑相同；点按卡片会尝试打开对应网页。
 - 写邮件卡片：`cindy://sessions/visual-mail-draft?deviceId=cindy-visual-mock-mac`（仅手机端的模拟任务，含一张回复草稿卡）。
 - Agent 安装插件确认卡：`cindy://sessions/visual-plugin-install-card?deviceId=cindy-visual-mock-mac`，与 Host
   `buildGhostInstallConsentInteraction` 同形的 `cindy.plugin.install` 卡（自定义市场首装、长仓库名带 ref），看仓库一行、

@@ -223,6 +223,7 @@ export type UpstreamToDaemonMessage =
       targetDeviceId: string;
       payload: LinkOpenPayload;
       timeoutMs?: number;
+      requirePreSend?: boolean;
     }
   | {
       type: 'outbound-invoke';
@@ -230,6 +231,14 @@ export type UpstreamToDaemonMessage =
       targetDeviceId: string;
       payload: InvokePayload;
       timeoutMs?: number;
+      requirePreSend?: boolean;
+    }
+  | {
+      type: 'outbound-pre-send-check-result';
+      checkId: string;
+      ok: boolean;
+      errorCode?: string;
+      error?: string;
     }
   | {
       type: 'outbound-close-link';
@@ -272,6 +281,7 @@ export type DaemonToUpstreamMessage =
       connectionEpoch?: number;
       inboundLinks?: DaemonInboundLinkSnapshot[];
       presenceSnapshots?: PresenceSnapshot[];
+      outboundPreSendCheck?: boolean;
     }
   | {
       type: 'invoke';
@@ -306,6 +316,11 @@ export type DaemonToUpstreamMessage =
       result?: InvokeResultPayload;
       errorCode?: string;
       error?: string;
+    }
+  | {
+      type: 'outbound-pre-send-check';
+      id: string;
+      checkId: string;
     }
   | {
       type: 'peer-presence';

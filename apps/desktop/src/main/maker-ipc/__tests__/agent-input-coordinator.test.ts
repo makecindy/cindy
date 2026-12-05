@@ -27,6 +27,7 @@ import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop
 import { mcpAppModelContext } from '../../mcp-apps/runtime.js';
 import { applyQueueHold } from '../queueHoldHandler.js';
 import { telegramQuestionOrigin, stampTelegramQuestionAnswer, TELEGRAM_QUESTION_ORIGIN, hasTelegramQuestionRoute } from '../telegramQuestionReply';
+import { HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, runHostWake, stampHostWakeInput } from '../channelTurnSignal';
 import { FORWARDED_REQUEST_RECEIPT } from '../../../shared/forwardedRequest.js';
 import { BOT_GROUP_CLIENT_ID } from '../../../shared/botGroupChat.js';
 import { authorizeGroupTool, registerGroupToolAuthority } from '../botGroupToolAuthorization.js';
@@ -6582,6 +6583,70 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(hasTelegramQuestionRoute(h.sendToAgent.mock.calls[1][3][TELEGRAM_QUESTION_ORIGIN])).toBe(true);
   });
 
+  // Regression (2026-12-05, official Telegram): an input handoff continuation queued behind a turn
+  // answers in the chat whose turn asked for it. Production entry: enqueue inside the host's
+  // runHostWake dispatch → drain → retry; observable: the host-only route in the send options
+  // (makerSendTransaction resolves it). The same row enqueued outside that dispatch, or edited in
+  // the queue by the owner, is an app input. Minimal input: one queued row; unit tier.
+  it.each(['host', 'edited', 'outside'] as const)('dispatches a host wake route only with the %s row it was stamped on, retry included', async (state) => {
+    const h = createHarness();
+    const sid = `host-wake-${state}`;
+    h.setHasAssistantProgressAfter(async () => false);
+    const chatTurn = { id: sid, getCurrentTurnOrigin: () => ({ kind: 'user', surface: 'im' }) };
+    createChannelTurnObserver(chatTurn as unknown as Session).onDispatching();
+    const route = captureHostWakeRoute(sid);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    const item = makeItem('input-handoff-result:r1', '[UI_ACTION_TRIGGER]Input handoff ended');
+    if (state === 'outside') h.coordinator.enqueue(sid, item);
+    else await runHostWake(route, sid, item.clientId, async () => { h.coordinator.enqueue(sid, item); });
+    if (state === 'edited') h.coordinator.updateText(sid, item.clientId, 'edited in the queue');
+    h.setRunning(false);
+    h.coordinator.wakeSession(sid, 'idle');
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledOnce());
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+    await flush();
+    await h.coordinator.retryLastError(sid);
+    await vi.waitFor(() => expect(h.sendToAgent).toHaveBeenCalledTimes(2));
+    expect(route).toBeDefined();
+    expect(h.sendToAgent.mock.calls.map((call) => call[3][HOST_WAKE_ROUTE]))
+      .toEqual(state === 'host' ? [route, route] : [undefined, undefined]);
+  });
+
+  // Review (2026-12-05): a continuation sent directly to an idle task and retried after an overload
+  // lost its chat. Production entry: the recovery copy register stamps inside runHostWake →
+  // rememberDirectSessionInput → overload terminal → automatic retry; observable: the route in the
+  // retry's send options. A copy stamped outside the host's dispatch stays an app input. Unit tier.
+  it.each(['host', 'outside'] as const)('retries a directly sent %s input with the route it was stamped with', async (state) => {
+    const sid = `host-wake-direct-${state}`;
+    const runtime = { instanceId: 'live-direct' };
+    const h = createHarness();
+    h.setTurnSessionIdentity(runtime);
+    h.setTurnGeneration(2);
+    h.setResumableTurnErrorCandidate(signals => signals.reason === 'upstream-overload');
+    const takeover = { error: 'Selected model is at capacity.', attempt: 1, maxAttempts: 5, sessionTotal: 1 } as const;
+    h.setResumableTurnErrorTakeover(takeover);
+    const chatTurn = { id: sid, getCurrentTurnOrigin: () => ({ kind: 'user', surface: 'im' }) };
+    createChannelTurnObserver(chatTurn as unknown as Session).onDispatching();
+    const route = captureHostWakeRoute(sid);
+    const item = makeItem('input-handoff-result:r2', '[UI_ACTION_TRIGGER]Input handoff ended');
+    if (state === 'host') await runHostWake(route, sid, item.clientId, async () => stampHostWakeInput(sid, item));
+    else stampHostWakeInput(sid, item);
+    h.coordinator.rememberDirectSessionInput(runtime, 2, item, h.coordinator.getInputAbortSignal(sid),
+      { permissionMode: 'auto', planMode: false }, { allowTrustedHostDirect: true });
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'Selected model is at capacity.',
+      { reason: 'upstream-overload', codexErrorInfo: 'serverOverloaded' },
+      { sessionInstanceId: 'live-direct', sessionTurnGeneration: 2 });
+    h.setHasAssistantProgressAfter(async () => false);
+    await expect(h.coordinator.autoRetryLastError(sid, takeover.sessionTotal)).resolves.toBe('resumed');
+    await flush();
+    expect(route).toBeDefined();
+    expect(h.sendToAgent.mock.lastCall?.[3][HOST_WAKE_ROUTE]).toBe(state === 'host' ? route : undefined);
+  });
+
   it('zero-progress retry supersedes the failed user row once the clone is dispatched', async () => {
     // retry-supersede:零产出克隆重发会在历史里留下两条一模一样的 user 行
     // (旧行 + 克隆行)。克隆行落库并派发成功后必须软删旧行,且锚定的是
@@ -9199,6 +9264,105 @@ describe('AgentInputCoordinator send transaction', () => {
     await replayed.promise;
     expect(restored.sendToAgent).toHaveBeenCalledOnce();
     expect(restored.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: 'one\n\n---\n\ntwo' });
+  });
+
+  // #15619, unit. A stale snapshot covers two Claude turns. Read the actual IDs
+  // written through the harness's storage port before restarting a coordinator.
+  // Earlier batch tests never combined both persisted and unsent rows on restore.
+  it('restores only the undelivered Orca rows from a stale four-report snapshot', async () => {
+    const sid = 'four-report-restart';
+    const h = createHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    const dispatched = trackDispatches(h);
+    h.setRunning(true);
+    const ids = ['report-A', 'report-B', 'report-C', 'report-D'];
+    for (const [index, id] of ids.entries()) {
+      const sender = index < 2 ? 'worker-one' : 'worker-two';
+      h.coordinator.enqueue(sid, makeOrcaBatchItem(id, id, {
+        origin: { kind: 'orca', senderSessionId: sender, senderLabel: sender, displayText: id },
+      }));
+    }
+    const snapshot = JSON.stringify(h.persistQueueSnapshot.mock.calls.at(-1)![1]);
+    expect(JSON.parse(snapshot).map((row: AgentInputQueuedMessage) => row.clientId)).toEqual(ids);
+    const restartFromStaleSnapshot = async () => {
+      const restarted = createHarness();
+      restarted.setLoadQueueSnapshot(async () => JSON.parse(snapshot));
+      restarted.setGetPersistedClientIds(async (sessionId, requested) => new Set(
+        mocks.createMessage.mock.calls.filter(([id]) => id === sessionId)
+          .map(([, row]) => (row as { clientId: string }).clientId).filter(id => requested.includes(id)),
+      ));
+      await restarted.coordinator.ensureQueueRestored(sid);
+      return restarted;
+    };
+
+    finishTurn(h, sid);
+    await dispatched.next(ids[1]!);
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(ids.slice(0, 2));
+    const halfway = await restartFromStaleSnapshot();
+    expect(halfway.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(ids.slice(2));
+    expect(halfway.sendToAgent).not.toHaveBeenCalled();
+
+    finishTurn(h, sid);
+    await dispatched.next(ids[3]!);
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(ids.slice(2));
+    expect(dispatched.keys).toEqual(ids);
+    expect(h.persistQueueSnapshot.mock.calls.at(-1)![1]).toEqual([]);
+    const restarted = await restartFromStaleSnapshot();
+    restarted.coordinator.resume(sid);
+    await flush();
+    expect(restarted.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(restarted.sendToAgent).not.toHaveBeenCalled();
+  });
+
+  // #15619, unit: after one member was stored, the old crash snapshot silently
+  // dropped it even though the engine had not received the batch. Hold its
+  // pre-vendor hook and capture the actual persisted snapshots at both fences.
+  it('retains every preparing Orca member and fences the batch until vendor confirmation', async () => {
+    const h = createHarness({ awaitQueuePersistence: async () => {} });
+    const sid = 'preparing-orca-restart';
+    const written = deferred<void>();
+    const release = deferred<void>();
+    h.beforeDispatchUserTurn.mockImplementationOnce(async () => {
+      written.resolve();
+      await release.promise;
+    });
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    for (const id of ['A', 'B']) h.coordinator.enqueue(sid, makeOrcaBatchItem(id, id));
+    const dispatched = trackDispatches(h);
+    finishTurn(h, sid);
+    try {
+      await written.promise;
+      const rows = h.persistQueueSnapshot.mock.calls.at(-1)![1];
+      expect(rows.map(row => [row.clientId, row.orcaBatchDispatch])).toEqual([['A', 'preparing'], ['B', 'preparing']]);
+    } finally { release.resolve(); }
+    await dispatched.next('B');
+    expect(h.persistQueueSnapshot.mock.calls.some(([, rows]) => rows.length === 2
+      && rows.every(row => row.orcaBatchDispatch === 'unconfirmed'))).toBe(true);
+    expect(h.persistQueueSnapshot.mock.calls.at(-1)![1]).toEqual([]);
+  });
+
+  // #15619: rebuilding a restored queue row used to lose its host-owned dispatch phase.
+  it.each(['preparing', 'unconfirmed'] as const)('keeps the %s batch fence across edits and another restart', async phase => {
+    const sid = 'edited-restored-batch';
+    const queuedAt = 1_700_000_000_000;
+    const h = createHarness();
+    h.setLoadQueueSnapshot(async () => ['A', 'B'].map(id => ({
+      ...makeOrcaBatchItem(id, id), hostAcceptedAtMs: queuedAt, orcaBatchDispatch: phase,
+    })));
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.replaceQueuedMessage(sid, 'A', makeOrcaBatchItem('A', 'edited'))).toBe(true);
+    h.coordinator.updateQueuedWorkingDir(sid, '/new-dir');
+    const saved = h.persistQueueSnapshot.mock.calls.at(-1)![1];
+    expect(saved.map(row => [row.clientId, row.orcaBatchDispatch, row.hostAcceptedAtMs]))
+      .toEqual(['A', 'B'].map(id => [id, phase, queuedAt]));
+    const next = createHarness();
+    next.setLoadQueueSnapshot(async () => JSON.parse(JSON.stringify(saved)));
+    await next.coordinator.ensureQueueRestored(sid);
+    expect(next.coordinator.getProjection(sid).pendingQueue.map(row => [row.text, row.pendingBatchDispatch]))
+      .toEqual([['edited', true], ['B', true]]);
+    expect(next.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(next.sendToAgent).not.toHaveBeenCalled();
   });
 
   // 测试价值：经真实 drain / onTurnEvent / runSessionExecutionAction(retry) 与远端启动恢复入口。整批重试
@@ -17917,6 +18081,14 @@ describe('Orca report durable recovery', () => {
     const outcome = await h.coordinator.steerControlInput('lead', { item: report() }, {
       session: h.getTurnSessionIdentity(), turnGeneration: 0,
     });
+    const inFlight = h.persistQueueSnapshot.mock.calls.find(([, rows]) =>
+      rows.some(row => row.orcaReportDelivery?.steerUnconfirmed));
+    expect(inFlight).toBeDefined();
+    const crashed = createHarness({ awaitQueuePersistence: async () => {}, canRestoreOrcaReport: async () => true });
+    crashed.setLoadQueueSnapshot(async () => JSON.parse(JSON.stringify(inFlight![1])));
+    await crashed.coordinator.ensureQueueRestored('lead');
+    expect(crashed.coordinator.resumeRestoredQueueForStartup('lead')).toBe(false);
+    expect(crashed.coordinator.isPausedForUncertainDelivery('lead')).toBe(true);
     expect(outcome).toBe('queued');
     const saved = JSON.parse(JSON.stringify(h.persistQueueSnapshot.mock.calls.at(-1)![1]));
     const restarted = createHarness({ awaitQueuePersistence: async () => {}, canRestoreOrcaReport: async () => true });
@@ -17925,6 +18097,14 @@ describe('Orca report durable recovery', () => {
     await flush();
     expect(restarted.sendToAgent).not.toHaveBeenCalled();
     expect(restarted.coordinator.getProjection('lead').pendingQueue).toHaveLength(1);
+    // #15619: if the operator elects to resend an unacknowledged report,
+    // the receiving task must be able to identify the original queue attempt.
+    const originalTime = new Date(saved[0].hostAcceptedAtMs).toISOString();
+    restarted.coordinator.resume('lead');
+    await flush();
+    expect(restarted.sendToAgent.mock.calls[0]?.[1]).toMatchObject({
+      content: expect.stringContaining(`Possible duplicate. Originally queued at ${originalTime}`),
+    });
   });
 
   it('does not acknowledge an uncertain report until its paused snapshot is durable', async () => {

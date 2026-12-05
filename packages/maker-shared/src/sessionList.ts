@@ -114,6 +114,7 @@ export type RemoteSessionListMessage = RemoteSessionListMessageLike;
 export type RemoteSessionLiveActivityPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
 
 export interface RemoteSessionLiveActivity {
+  turnInboxPolicy?: 'silent' | 'notify';
   workingPhase?: string;
   sessionId: string;
   phase: RemoteSessionLiveActivityPhase;
@@ -196,6 +197,7 @@ export interface RemoteSessionScheduleInfo {
   /** An active PR follow-up currently targets this task, including between runs. */
   hasActiveFollowUp?: boolean;
   unreadRunIds: string[];
+  unreadFailedRunIds?: readonly string[];
   hasUnreadFailedRun?: boolean;
   latestFailedRun?: FailedScheduleRunSnapshot;
   unreadCount: number;
@@ -761,6 +763,9 @@ export function buildSessionScheduleIndex(
       // A recovered failure remains in history, but no longer represents an
       // unread task result. Use the same recovery set as the in-task notice.
       const isUnreadFailure = activeFailures.has(run.id) && isUnreadFailedScheduleRun(run);
+      const unreadFailedRunIds = isUnreadFailure
+        ? [...(existing?.unreadFailedRunIds ?? []), run.id]
+        : existing?.unreadFailedRunIds;
       if (isUnreadScheduleRun(run) && (run.status === 'success' || isUnreadFailure)) {
         unreadRunIds.push(run.id);
       }
@@ -786,7 +791,8 @@ export function buildSessionScheduleIndex(
         unreadRunIds,
         unreadCount: unreadRunIds.length,
         latestFailedRun,
-        hasUnreadFailedRun: existing?.hasUnreadFailedRun === true || isUnreadFailure,
+        unreadFailedRunIds,
+        hasUnreadFailedRun: !!unreadFailedRunIds?.length,
         running,
         latestRunAt: Math.max(existing?.latestRunAt ?? 0, firedAt),
       });
@@ -1158,11 +1164,15 @@ function mergeScheduleInfo(group: readonly RemoteSessionListItem[]): RemoteSessi
   const base = primary.scheduleInfo;
   if (!base) return null;
   const unreadRunIds = Array.from(new Set(group.flatMap((item) => item.scheduleInfo?.unreadRunIds ?? [])));
+  const unreadFailedRunIds = group.every((item) => !item.scheduleInfo?.hasUnreadFailedRun || item.scheduleInfo.unreadFailedRunIds)
+    ? Array.from(new Set(group.flatMap((item) => item.scheduleInfo?.unreadFailedRunIds ?? [])))
+    : undefined;
   return {
     ...base,
     hasActiveFollowUp: group.some((item) => item.scheduleInfo?.hasActiveFollowUp === true),
     allSchedulesStopped: group.every((item) => item.scheduleInfo?.allSchedulesStopped === true),
     unreadRunIds,
+    unreadFailedRunIds,
     unreadCount: unreadRunIds.length,
     hasUnreadFailedRun: group.some((item) => item.scheduleInfo?.hasUnreadFailedRun === true),
     running: group.some((item) => item.scheduleInfo?.running),

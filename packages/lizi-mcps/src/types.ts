@@ -349,6 +349,18 @@ export interface DedicatedScheduleSessionRequest {
   useWorktree?: boolean | 'auto';
   workingDir?: string;
   baseRef?: string;
+  /** Optional Smart Routing model group from `schedule_create.modelGroup` to resolve and bind onto the dedicated session. */
+  modelGroup?: string;
+  /** Optional schedule-level fallback route & context when provisioning a dedicated session with `modelGroup`. */
+  modelRoute?: {
+    agentKind?: 'claude-code' | 'codex' | 'pi' | 'acp';
+    model?: string;
+    providerId?: string;
+    effort?: string;
+    fastMode?: boolean | 'ultrafast';
+    agentDeviceId?: string;
+    localOnly?: boolean;
+  };
 }
 
 export interface ProvisionedDedicatedScheduleSession {

@@ -595,7 +595,12 @@
     "sourceShort_local": "Dossier local",
     "sourceHint_local": "Saisissez un nom pour créer un dossier ou choisissez un dossier existant.",
     "chooseExistingFolder": "Choisir un dossier existant",
-    "changeMainDirectory": "Modifier"
+    "changeMainDirectory": "Modifier",
+    "muteNotifications": "Couper les notifications",
+    "unmuteNotifications": "Autoriser les notifications",
+    "muteNotificationsHint": "Les tâches de ce projet restent silencieuses par défaut : les fins normales n’envoient aucune notification, n’affichent pas de point non lu et n’entrent pas dans À traiter. Les erreurs et demandes de confirmation continuent d’alerter normalement.",
+    "muteFailed": "Impossible de mettre à jour les notifications du projet. Veuillez réessayer.",
+    "mutedBadge": "En sourdine"
   },
   "navigation": {
     "unavailable": "Impossible d’ouvrir les paramètres de l’ordinateur cible. Vérifiez qu’il est en ligne et autorise le contrôle à distance ; mettez Cindy à jour si nécessaire."

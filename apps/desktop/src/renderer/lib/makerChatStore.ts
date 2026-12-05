@@ -119,6 +119,10 @@ import type { AgentMeta, MessageRole, Message, MessageAutomationOrigin } from '@
 import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { cancelPendingGhostCardTaskAutoArchive } from '@/cindy-brain/ghostCardTaskArchive';
 import {
+  clearSilentTurnArchivePending,
+  markSilentTurnArchivePending,
+} from '@/lib/silencedSessionDoneStore';
+import {
   readMessageSourceDevice,
   readMessageDispatchRoute,
   readMessageSourceGroup,
@@ -3079,6 +3083,8 @@ export interface SessionChatState {
   lastStopWasIm?: boolean;
   /** The last turn ran in a hidden Bot group lane; the group chat owns its alerts. */
   lastStopWasGroupLane?: boolean;
+  /** The last turn completed under unified turn silence (no alerts, no unread dot, no inbox bump). */
+  lastStopWasSilentCompletion?: boolean;
   incompleteGroupInput?: string;
   lastGroupTaskReply?: { clientId: string; content: string; answerId: string };
   /**
@@ -3311,6 +3317,7 @@ function createInitialState(): SessionChatState {
     lastStopWasSideTask: false,
     lastStopWasPrivateReply: false,
     lastStopWasGroupLane: false,
+    lastStopWasSilentCompletion: false,
     pendingTaskWake: 0,
     pendingTaskWakeDuringTurn: 0,
     pendingTaskWakeStarted: false,
@@ -5838,7 +5845,7 @@ function applyInputProjection(
       s.messages.filter((message) => !message.isPendingPersist).map((message) => message.clientId),
     );
     const authoritativeQueue = projectedQueue.filter(
-      (item) => !persistedMessageIds.has(item.clientId),
+      (item) => item.pendingBatchDispatch || !persistedMessageIds.has(item.clientId),
     );
     // 旧 projection 先到时保留仍在 enqueue RPC 在途中的本地 sending 行；
     // 一旦权威队列出现同 clientId，就由权威条目接管并移除本地标记。
@@ -7592,6 +7599,7 @@ export function handleStreamEvent(
         // The next running transition resets this marker for a new App turn.
         lastStopWasIm: event.turnOrigin ? event.turnOrigin.surface === 'im' : state.lastStopWasIm,
         lastStopWasGroupLane: (incomingMeta ?? state.lastAgentMeta)?.botGroupLane === true,
+        lastStopWasSilentCompletion: (incomingMeta ?? state.lastAgentMeta)?.silentCompletion === true,
         // agent-meta: turn 结束清空，下一 turn 重新累积。
         lastAgentMeta: null,
         queueAbortPending: false,
@@ -8600,6 +8608,7 @@ function handleStatusUpdate(
     lastStopWasPrivateReply: update.isRunning ? false : state.lastStopWasPrivateReply,
     lastStopWasIm: update.isRunning ? false : state.lastStopWasIm,
     lastStopWasGroupLane: update.isRunning ? false : state.lastStopWasGroupLane,
+    lastStopWasSilentCompletion: update.isRunning ? false : state.lastStopWasSilentCompletion,
     // 唤醒桥接:仅在 wake turn 真正启动(isRunning:true)时消费一个计数,或 wake turn
     // 失败时消费——后者表现为 Done + !isRunning 且主 turn 已经结束
     // (state.agentStatus.isRunning 已为 false),此时 isTurnStart 永远不会
@@ -9837,7 +9846,13 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         && event.turnOrigin.surface !== 'im' && state
         && !state.turnStoppedByUser && !state.lastStopWasSideTask
         && !state.lastStopWasPrivateReply && !state.lastStopWasGroupLane
+        && !state.lastStopWasSilentCompletion
         && !hasGithubStarBlockingWork();
+      if (isProductTurnDoneEvent(event) && event.agentMeta?.quietArchivePending === true) {
+        markSilentTurnArchivePending(sessionId);
+      } else if (event.type === 'error' && isTerminalErrorData(event.data)) {
+        clearSilentTurnArchivePending(sessionId);
+      }
       // Main stamps the accepted input before releasing the turn/draining the queue.
       // Never infer ownership from the last bubble: it may be a newer queued/steered input.
       const completedClientId = successful && typeof event.agentMeta?.replyToClientId === 'string'
@@ -10468,7 +10483,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         const nextMessages = userAwaitsHistoryView
           ? reserveEchoedLocalUser(sessionId, s, merged, mapped.clientId)
           : merged;
-        const pendingQueue = s.pendingQueue.filter((item) => item.clientId !== mapped.clientId);
+        const pendingQueue = s.pendingQueue.filter(
+          (item) => item.pendingBatchDispatch || item.clientId !== mapped.clientId,
+        );
         if (nextMessages === s.messages && pendingQueue.length === s.pendingQueue.length) return s;
         return {
           ...s,
@@ -21102,7 +21119,9 @@ export const makerChatStore = {
   wasLastStopSideTask,
   wasLastStopQuietCompletion: (sessionId: string): boolean => {
     const state = sessions.get(sessionId);
-    return state?.lastStopWasPrivateReply === true || state?.lastStopWasIm === true;
+    return state?.lastStopWasPrivateReply === true
+      || state?.lastStopWasIm === true
+      || state?.lastStopWasSilentCompletion === true;
   },
   getLastGroupTaskReply: (sessionId: string) => {
     const state = sessions.get(sessionId);
