@@ -612,8 +612,11 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       let node = accounts.get(key);
       if (!node) {
         const made = make();
+        const id = nodeId('account', key);
+        // 这一格自己的那份配额用格子的 id：占比和「尽情用」的那一份都按 id 对上，不靠显示名猜(两个账号可以同名)。
+        const poolMembers = made.poolMembers?.length === 1 ? [{ ...made.poolMembers[0]!, id }] : made.poolMembers;
         // 账号格带它所属供应商的图标：两列共用以后，两个供应商里同名的账号(同一个邮箱登了两家)靠图标分得开，不用顺着线找。
-        node = { id: nodeId('account', key), kind: 'account', ...made, icon: made.icon ?? <UserRound size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" /> };
+        node = { id, kind: 'account', ...made, ...(poolMembers ? { poolMembers } : {}), icon: made.icon ?? <UserRound size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" /> };
         accounts.set(key, node);
       }
       // 暂停的照样画出来，连线用虚线，与路由里停用的来源同一种写法。
@@ -1216,7 +1219,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       node.left = accountLeftPercent(only, t, now, model);
       const quotaKey = verifiedQuotaMember(only, model?.id, now);
       if (quotaKey && node.left != null && !only.paused) node.quotaParts = new Map([[quotaKey, node.left]]);
-      node.poolMembers = [poolMemberForAccount(`single\u0000${candidate.providerId}\u0000${only.id}`, candidate.providerId, only, only.identity || providerLabel, model)];
+      node.poolMembers = [poolMemberForAccount(node.id, candidate.providerId, only, only.identity || providerLabel, model)];
       node.usageCard = accountUsageCard(only, { providerName: providerLabel, label: only.identity || providerLabel, t, nowMs: now, locale });
       Object.assign(node, resetSoonOf(only, only.identity || providerLabel, model));
     }
@@ -1762,18 +1765,27 @@ export function routeBalanceSignature(balance: RouteBalance | null | undefined):
   const pool = balance.pool;
   return JSON.stringify([
     balance.name, balance.left, balance.resetSoon,
+    // 卡片上画出来的每一样都在这里：占比、双层水位、可用 token、每一波恢复，少一样那一样就不会更新。
     pool ? [
       pool.usableNowPercent,
       pool.cycleRemainingPercent,
       pool.lockedByShortPercent,
+      pool.shortThrottled,
+      pool.hasWeightedCapacity,
       pool.totalRemainingTokens,
       pool.totalFullTokens,
-      pool.recovery.nextWave?.atMs ?? null,
-      pool.recovery.nextWave?.deltaPercent ?? null,
-      pool.recovery.waves.length,
+      pool.totalUsableTokens,
+      pool.recovery.waves.map((wave) => [wave.atMs, wave.kind, wave.deltaPercent, wave.projectedPercent, wave.deltaTokens]),
+      pool.members.map((member) => [
+        member.id, member.sharePercent, Math.round(member.usableNowPercent), Math.round(member.cycleRemainingPercent),
+        member.mainWindow?.resetsAtMs ?? null, member.shortWindow?.resetsAtMs ?? null,
+      ]),
     ] : null,
     card ? [card.title, card.identity, card.emptyText, card.details, card.notices, card.expiring,
-      card.windows.map((row) => [row.key, row.title, row.window.utilization, row.window.resetsAt, row.detail])] : null,
+      card.windows.map((row) => [
+        row.key, row.title, row.window.utilization, row.window.resetsAt, row.detail,
+        row.sharePercent ?? null, row.cycleRemainingPercent ?? null,
+      ])] : null,
   ]);
 }
 const NO_ICON = () => null;

@@ -2,6 +2,7 @@ import { getModel, type ProviderView } from "@cindy/model-providers/registry";
 import type { AgentKind } from "@cindy/model-providers/types";
 import { matchCodexBucketForModel } from "@cindy/maker-shared/codex-usage-buckets";
 import type { MobileCodexRateLimitsResult } from "@cindy/maker-shared/device-link-contract";
+import { isShortQuotaWindow } from "@cindy/maker-shared/quota-pool-math";
 import type { MobileModelPricingMap } from "@/device-link/mobileMakerTransport";
 
 /** Desktop priceTierOf: standard USD output price; discounts do not change the tier. */
@@ -44,7 +45,21 @@ export interface MobileWeeklyQuota {
   windowMinutes: number | null;
   /** Present only when a live shorter window (e.g. 5h) throttles below the weekly remaining %. */
   cycleRemaining?: number;
+  /** The weekly window's own reset while `resetsAt` counts down the shorter window. */
+  cycleResetsAt?: number | null;
   shortThrottled?: boolean;
+}
+
+/**
+ * What the "use freely" check reads: the cycle's remaining and its own reset, never the 5h
+ * window a throttled reading shows.
+ */
+export function mobileCycleQuota(
+  quota: Pick<MobileWeeklyQuota, "remaining" | "resetsAt" | "cycleRemaining" | "cycleResetsAt" | "shortThrottled">,
+): { remaining: number; resetsAt: number | null } {
+  return quota.shortThrottled
+    ? { remaining: quota.cycleRemaining ?? quota.remaining, resetsAt: quota.cycleResetsAt ?? null }
+    : { remaining: quota.remaining, resetsAt: quota.resetsAt };
 }
 const object = (v: unknown): Record<string, unknown> =>
   v && typeof v === "object" && !Array.isArray(v)
@@ -77,7 +92,7 @@ export function mobileWeeklyQuota(
       (w) => w?.windowMinutes === 10080,
     );
     const shortWin = [bucket?.primary, bucket?.secondary].find(
-      (w) => typeof w?.windowMinutes === "number" && w.windowMinutes > 0 && w.windowMinutes <= 480,
+      (w) => typeof w?.windowMinutes === "number" && isShortQuotaWindow({ windowMinutes: w.windowMinutes }),
     );
     used = window?.usedPercent;
     resets = window?.resetsAt;
@@ -125,6 +140,7 @@ export function mobileWeeklyQuota(
           resetsAt: shortResetsAt ?? resetsAt,
           windowMinutes: shortWindowMinutes ?? windowMinutes,
           cycleRemaining: weeklyRemaining,
+          cycleResetsAt: resetsAt,
           shortThrottled: true,
         };
       }

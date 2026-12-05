@@ -26001,7 +26001,7 @@
     "quotaAverage": "Quota restant moyen : {{percent}} %",
     "quotaUpdating": "Quota en attente de mise à jour",
     "quotaResetSoon": "Réinitialisation proche",
-    "quotaAverageHint": "Quota hebdomadaire · Poids égal par compte",
+    "quotaAverageHint": "Quota hebdomadaire · Pondéré selon la taille du forfait",
     "quotaResetHint": "Au rythme actuel, il restera du quota à la réinitialisation : profitez-en.",
     "capacity": {
       "weeklyLabel": "Capacité hebd. estimée",
@@ -26379,16 +26379,10 @@
       "tokensRemaining": "~{{remaining}} / {{total}} tokens",
       "tokensRemainingPartial": "~{{remaining}} tokens calibrés",
       "recoveryTitle": "Prochaine récupération",
-      "recoveryUnlockShort": "+{{percent}}% dans {{duration}}",
-      "recoveryRefillShort": "+{{percent}}% dans {{duration}}",
       "recoveryKindUnlock": "débloque",
       "recoveryKindRefill": "réinitialise",
       "recoveryWaveTokens": "~{{tokens}} tokens",
-      "recoveryCadenceStaggered": "{{count}} comptes décalés · ~1 vague toutes les {{interval}}",
-      "recoveryCadenceShort": "Fenêtre 5h rechargée toutes les {{hours}}h",
-      "recoveryCadenceShortTokens": "Fenêtre 5h recharge ~{{tokens}} tokens toutes les {{hours}}h",
-      "memberShare": "{{percent}}%",
-      "weightingEstimatedNote": "Certaines sources se calibrent encore ; pondération selon le forfait.",
+      "memberShare": "{{percent}}% du total",
       "expiringTotal": "{{percent}}% du total",
       "expiringTotalTokens": "{{percent}}% du total · ~{{tokens}} tokens"
     }

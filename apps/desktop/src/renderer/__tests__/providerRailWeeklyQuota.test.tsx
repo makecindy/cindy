@@ -355,6 +355,34 @@ describe('provider weekly quota identity and windows', () => {
     mixedWithoutSource.unmount();
   });
 
+  // Review 2026-12-05 / unit: while the 5h window throttled an account, the header judged
+  // "use freely" on the 5h countdown, inviting the user to spend a weekly quota that resets in days.
+  it.each([
+    { weeklyResetHours: 6 * 24, soon: false },
+    { weeklyResetHours: 3, soon: true },
+  ])('judges "use freely" on the weekly reset in $weeklyResetHours h, not on the 5h countdown', async ({ weeklyResetHours, soon }) => {
+    const providerId = 'anthropic';
+    const accounts = [{
+      id: '0', identity: 'a@example.test', paused: false, status: 'ready', running: 0, limit: 4,
+      usage: { claude: {
+        fiveHour: { utilization: 95, resetsAt: Date.now() / 1000 + 3600 },
+        sevenDay: { utilization: 40, resetsAt: Date.now() / 1000 + weeklyResetHours * 3600 },
+      } },
+    }];
+    const command = vi.fn().mockResolvedValue({ providerId, configured: true, accounts });
+    Object.assign(window, { electronAPI: { subscriptionAccounts: { command, onChanged: () => () => {} } } });
+    const providers = [provider(providerId, { auth: { method: 'oauth', native: 'claude' } })];
+    const view = render(
+      <ModelSourceUsageProvider providers={providers} scope={{ deviceId: null }}>
+        <ModelPoolQuotaSummary providerId={providerId} />
+      </ModelSourceUsageProvider>,
+    );
+    await act(async () => {});
+    const label = view.container.querySelector('[data-pool-quota-summary]')?.getAttribute('aria-label') ?? '';
+    expect(label).toContain('5%');
+    expect(label.includes('subscriptionAccounts.quotaResetSoon')).toBe(soon);
+  });
+
   it('waits for every exhausted window on an account, then chooses the earliest recoverable account', () => {
     const now = 1_800_000_000_000;
     const status = (short: number, weekly: number) => modelAccountQuotaStatus('anthropic', { claude: {

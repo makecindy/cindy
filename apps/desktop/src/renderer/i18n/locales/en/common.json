@@ -25696,7 +25696,7 @@
     "quotaAverage": "Average remaining {{percent}}%",
     "quotaUpdating": "Quota updating",
     "quotaResetSoon": "Resets soon",
-    "quotaAverageHint": "Weekly quota · Equal weight per account",
+    "quotaAverageHint": "Weekly quota · Weighted by plan size",
     "quotaResetHint": "At the current pace, quota will still be left when it resets, so use it freely.",
     "capacity": {
       "weeklyLabel": "Est. weekly capacity",
@@ -26064,16 +26064,10 @@
       "tokensRemaining": "~{{remaining}} / {{total}} tokens",
       "tokensRemainingPartial": "~{{remaining}} tokens calibrated",
       "recoveryTitle": "Next recovery",
-      "recoveryUnlockShort": "+{{percent}}% in {{duration}}",
-      "recoveryRefillShort": "+{{percent}}% in {{duration}}",
       "recoveryKindUnlock": "unlocks",
       "recoveryKindRefill": "resets",
       "recoveryWaveTokens": "~{{tokens}} tokens",
-      "recoveryCadenceStaggered": "{{count}} accounts staggered · ~1 wave every {{interval}}",
-      "recoveryCadenceShort": "5h window refills every {{hours}}h",
-      "recoveryCadenceShortTokens": "5h window refills ~{{tokens}} tokens every {{hours}}h",
-      "memberShare": "{{percent}}%",
-      "weightingEstimatedNote": "Some sources are still calibrating; weighted by plan tier.",
+      "memberShare": "{{percent}}% share",
       "expiringTotal": "{{percent}}% of total",
       "expiringTotalTokens": "{{percent}}% of total · ~{{tokens}} tokens"
     }

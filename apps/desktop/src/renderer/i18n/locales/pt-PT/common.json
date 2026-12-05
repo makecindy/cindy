@@ -26001,7 +26001,7 @@
     "quotaAverage": "Quota média restante: {{percent}}%",
     "quotaUpdating": "Quota a aguardar atualização",
     "quotaResetSoon": "Reposição em breve",
-    "quotaAverageHint": "Quota semanal · Peso igual por conta",
+    "quotaAverageHint": "Quota semanal · Ponderada pelo tamanho do plano",
     "quotaResetHint": "Ao ritmo atual, vai sobrar quota na reposição: utilize à vontade.",
     "capacity": {
       "weeklyLabel": "Capacidade semanal est.",
@@ -26379,16 +26379,10 @@
       "tokensRemaining": "~{{remaining}} / {{total}} tokens",
       "tokensRemainingPartial": "~{{remaining}} tokens calibrados",
       "recoveryTitle": "Próxima recuperação",
-      "recoveryUnlockShort": "+{{percent}}% em {{duration}}",
-      "recoveryRefillShort": "+{{percent}}% em {{duration}}",
       "recoveryKindUnlock": "desbloqueia",
       "recoveryKindRefill": "repõe",
       "recoveryWaveTokens": "~{{tokens}} tokens",
-      "recoveryCadenceStaggered": "{{count}} contas escalonadas · ~1 vaga a cada {{interval}}",
-      "recoveryCadenceShort": "Janela de 5h recarrega a cada {{hours}}h",
-      "recoveryCadenceShortTokens": "Janela de 5h recarrega ~{{tokens}} tokens a cada {{hours}}h",
-      "memberShare": "{{percent}}%",
-      "weightingEstimatedNote": "Algumas fontes ainda estão a calibrar; peso estimado pelo plano.",
+      "memberShare": "{{percent}}% do total",
       "expiringTotal": "{{percent}}% do total",
       "expiringTotalTokens": "{{percent}}% do total · ~{{tokens}} tokens"
     }

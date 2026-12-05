@@ -24,11 +24,9 @@ import { readCachedSubscriptionPoolUsage } from '../subscription-accounts/runtim
 import { readAccountBinding } from '../subscription-accounts/store.js';
 import { peekCodexAccountUsageSnapshot } from '../usageBroadcaster.js';
 import { getReferenceModelPricing, getSubscriptionDirectValuePrice } from './referenceModelPricingCore.js';
-import { readVerifiedCodingPlanKeyDigest } from '../maker-host/provider-account-usage.js';
 import {
   claudeCapacityAccountKey,
   codexCapacityAccountKey,
-  codingPlanCapacityAccountKey,
   getSubscriptionCapacityStore,
   pluginCapacityAccountKey,
   xaiCapacityAccountKey,
@@ -264,25 +262,6 @@ function resolveTurnTarget(
       accountScopeKey: scopeKey,
       poolKeys: activePoolKeysOrWeekly(scopeKey, store),
     };
-  }
-
-  // Verified coding-plan providers (GLM, Kimi, OpenCode Go, StepFun): scoped strictly by
-  // `(providerId, agent, keyDigest)` so different engines or rotated keys never cross-contaminate.
-  if (providerId && providerId !== 'xd' && signal.agentKind !== 'acp') {
-    const verified = readVerifiedCodingPlanKeyDigest(providerId, signal.agentKind);
-    if (verified) {
-      const scopeKey = codingPlanCapacityAccountKey(providerId, verified.agent, verified.keyDigest);
-      const active = store.readPoolRecords(scopeKey).filter((record) => record.active !== null);
-      if (active.length > 0) {
-        return {
-          accountScopeKey: scopeKey,
-          poolKeys: active.map((record) => ({
-            poolKey: record.poolKey,
-            ...(record.poolLabel ? { poolLabel: record.poolLabel } : {}),
-          })),
-        };
-      }
-    }
   }
 
   return null;

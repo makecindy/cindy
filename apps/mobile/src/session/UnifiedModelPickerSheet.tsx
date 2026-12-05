@@ -78,7 +78,7 @@ import {
 import { useSessionModelMirrorVersion } from "./sessionModelMirror";
 import { UnifiedModelPickerView } from "./UnifiedModelPickerView";
 import { budgetRowDisabled, presentPickerPrice } from "./modelPickerRows";
-import { mobileWeeklyQuota } from "./mobileModelRowPresentation";
+import { mobileCycleQuota, mobileWeeklyQuota } from "./mobileModelRowPresentation";
 import { useMobileMixedBalances } from "./useMobileMixedBalances";
 import { modelBrand, type ModelBrand } from "@cindy/model-providers/model-brand";
 import type { ProviderLogoKind } from "@cindy/model-providers/branding";
@@ -2399,17 +2399,30 @@ export function UnifiedModelPickerSheet(
     );
     const anyRunnable =
       quota.members.length >= 2 && extractedMembers.some((ext) => ext !== null && ext.usableNowPercent > 0);
-    const overviewInputs = quota.members.map((member, index) => {
+    // The pool leaves out accounts it cannot read, so positions do not line up: match by id.
+    const weightedMemberOf = (index: number) => {
+      const id = quota.members![index]!.id ?? String(index);
+      return weightedPool.members.find((item) => item.id === id);
+    };
+    // What each row shows: usable now, or the cycle while another account can still run.
+    const shownRemaining = quota.members.map((member, index) => {
       const ext = extractedMembers[index];
-      const wm = weightedPool.members[index];
-      const remaining = ext !== null
+      return ext !== null
         ? Math.round(anyRunnable ? ext.cycleRemainingPercent : ext.usableNowPercent)
         : member.remaining ?? null;
-      return {
-        remaining,
-        resetsAt: member.resetsAt ?? null,
-        weight: wm?.share ?? 1,
-      };
+    });
+    // "Use freely" reads the cycle: its remaining and its own reset, never the 5h countdown.
+    const overviewInputs = quota.members.map((member, index) => {
+      const ext = extractedMembers[index];
+      const cycle = ext !== null
+        ? {
+            remaining: Math.round(ext.cycleRemainingPercent),
+            resetsAt: ext.mainWindow && ext.mainWindow.resetsAtMs !== null ? ext.mainWindow.resetsAtMs / 1000 : null,
+          }
+        : member.remaining === undefined
+          ? { remaining: null, resetsAt: null }
+          : mobileCycleQuota({ ...member, remaining: member.remaining, resetsAt: member.resetsAt ?? null });
+      return { ...cycle, weight: weightedMemberOf(index)?.share ?? 1 };
     });
     const overview = subscriptionQuotaOverview(overviewInputs, now);
     const average = overview.average === null ? null : (weightedPool.usableNowPercent ?? overview.average);
@@ -2422,8 +2435,10 @@ export function UnifiedModelPickerSheet(
       : t('models.unified.quotaAverage', { percent: average });
     const members = quota.members.map((member, index) => {
       const ext = extractedMembers[index];
-      const wm = weightedPool.members[index];
-      const memberRemaining = overview.members[index].remaining;
+      const wm = weightedMemberOf(index);
+      const resetSoon = overview.members[index].resetSoon;
+      const cycleResetsAt = overviewInputs[index]!.resetsAt;
+      const memberRemaining = overview.members[index].remaining === null ? null : shownRemaining[index]!;
       const memberCycle =
         ext !== null && memberRemaining !== null && Math.round(ext.cycleRemainingPercent) > memberRemaining + 1
           ? Math.round(ext.cycleRemainingPercent)
@@ -2442,14 +2457,16 @@ export function UnifiedModelPickerSheet(
           share,
           memberRemaining === null ? '—' : t('session.menu.usage.remaining', { percent: memberRemaining }),
           memberCycle !== undefined ? t('models.unified.mixed.cycleRemaining', { percent: memberCycle }) : null,
-          overview.members[index].resetSoon ? t('models.unified.quotaResetSoon') : null,
-          member.resetsAt ? formatQuotaResetCountdown(member.resetsAt, now, t, member.windowMinutes ?? null) : null,
+          resetSoon ? t('models.unified.quotaResetSoon') : null,
+          resetSoon && cycleResetsAt
+            ? formatQuotaResetCountdown(cycleResetsAt, now, t)
+            : member.resetsAt ? formatQuotaResetCountdown(member.resetsAt, now, t, member.windowMinutes ?? null) : null,
         ].filter(Boolean).join(' · '),
       };
     });
-    const nextReset = overview.nextResetIndex === null ? null : quota.members[overview.nextResetIndex];
+    const nextReset = overview.nextResetIndex === null ? null : overviewInputs[overview.nextResetIndex]!;
     const resetDescription = nextReset ? [
-      t('models.unified.quotaResetIn', { duration: formatQuotaResetCountdown(nextReset.resetsAt!, now, t, nextReset.windowMinutes ?? null) }),
+      t('models.unified.quotaResetIn', { duration: formatQuotaResetCountdown(nextReset.resetsAt!, now, t) }),
       t('session.menu.usage.remaining', { percent: overview.members[overview.nextResetIndex!].remaining }),
     ].filter(Boolean).join(' · ') : undefined;
     const expiringItems = quota.members.flatMap((member, index) => {

@@ -25661,7 +25661,7 @@
     "quotaAverage": "Rata-rata sisa {{percent}}%",
     "quotaUpdating": "Kuota menunggu pembaruan",
     "quotaResetSoon": "Segera direset",
-    "quotaAverageHint": "Kuota mingguan · Bobot sama per akun",
+    "quotaAverageHint": "Kuota mingguan · Dibobot menurut ukuran paket",
     "quotaResetHint": "Dengan laju saat ini, kuota masih akan tersisa saat reset, jadi pakai sepuasnya.",
     "capacity": {
       "weeklyLabel": "Est. kapasitas mingguan",
@@ -26029,16 +26029,10 @@
       "tokensRemaining": "~{{remaining}} / {{total}} token",
       "tokensRemainingPartial": "~{{remaining}} token terkalibrasi",
       "recoveryTitle": "Pemulihan berikutnya",
-      "recoveryUnlockShort": "+{{percent}}% dalam {{duration}}",
-      "recoveryRefillShort": "+{{percent}}% dalam {{duration}}",
       "recoveryKindUnlock": "terbuka",
       "recoveryKindRefill": "diatur ulang",
       "recoveryWaveTokens": "~{{tokens}} token",
-      "recoveryCadenceStaggered": "{{count}} akun bergiliran · ~1 gelombang tiap {{interval}}",
-      "recoveryCadenceShort": "Jendela 5j pulih tiap {{hours}}j",
-      "recoveryCadenceShortTokens": "Jendela 5j memulihkan ~{{tokens}} token tiap {{hours}}j",
-      "memberShare": "{{percent}}%",
-      "weightingEstimatedNote": "Sebagian sumber masih dikalibrasi; dibobot berdasarkan tingkat paket.",
+      "memberShare": "porsi {{percent}}%",
       "expiringTotal": "{{percent}}% dari total",
       "expiringTotalTokens": "{{percent}}% dari total · ~{{tokens}} token"
     }

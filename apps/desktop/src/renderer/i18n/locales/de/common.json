@@ -25698,7 +25698,7 @@
     "quotaAverage": "Ø verbleibend {{percent}} %",
     "quotaUpdating": "Kontingent wird aktualisiert",
     "quotaResetSoon": "Bald zurückgesetzt",
-    "quotaAverageHint": "Wochenkontingent · Konten gleich gewichtet",
+    "quotaAverageHint": "Wochenkontingent · Nach Tarifgröße gewichtet",
     "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen Kontingent übrig – jetzt frei nutzen.",
     "capacity": {
       "weeklyLabel": "Gesch. Wochenumfang",
@@ -26066,16 +26066,10 @@
       "tokensRemaining": "ca. {{remaining}} / {{total}} Tokens",
       "tokensRemainingPartial": "ca. {{remaining}} Tokens kalibriert",
       "recoveryTitle": "Nächste Erholung",
-      "recoveryUnlockShort": "+{{percent}}% in {{duration}}",
-      "recoveryRefillShort": "+{{percent}}% in {{duration}}",
       "recoveryKindUnlock": "entsperrt",
       "recoveryKindRefill": "zurückgesetzt",
       "recoveryWaveTokens": "ca. {{tokens}} Tokens",
-      "recoveryCadenceStaggered": "{{count}} Konten versetzt · ca. 1 Welle alle {{interval}}",
-      "recoveryCadenceShort": "5h-Fenster füllt sich alle {{hours}}h",
-      "recoveryCadenceShortTokens": "5h-Fenster füllt ca. {{tokens}} Tokens alle {{hours}}h",
-      "memberShare": "{{percent}}%",
-      "weightingEstimatedNote": "Einige Quellen kalibrieren noch; Gewichtung nach Tarifstufe.",
+      "memberShare": "{{percent}}% Anteil",
       "expiringTotal": "{{percent}}% insgesamt",
       "expiringTotalTokens": "{{percent}}% insgesamt · ca. {{tokens}} Tokens"
     }

@@ -16,7 +16,6 @@ import {
 } from '@cindy/maker-shared/plugin-engine-quota';
 import {
   CAPACITY_FIVE_HOUR_POOL_KEY,
-  CAPACITY_MONTHLY_POOL_KEY,
   CAPACITY_WEEKLY_POOL_KEY,
   capacityGroupPoolKey,
   capacityPoolKeyForWindow,
@@ -27,10 +26,6 @@ import {
   selectCodexCapacityWindow,
   type SubscriptionCapacityEstimate,
 } from '@cindy/maker-shared/subscription-capacity';
-import type { ProviderAccountUsageSnapshot } from '../../shared/providerAccountUsage.js';
-import { kimiUsageWindowMinutes } from '../../shared/kimiCodingUsage.js';
-import { opencodeGoUsageWindowMinutes } from '../../shared/opencodeGoUsage.js';
-import { currentStepFunPlanBuckets } from '../../shared/stepFunPlanUsage.js';
 import {
   isXaiWeeklyUsageCurrent,
   type ClaudeSubscriptionUsageSnapshot,
@@ -49,7 +44,6 @@ import { SubscriptionCapacityStore } from './subscriptionCapacityStore.js';
 
 const WEEK_MINUTES = 10_080;
 const FIVE_HOUR_MINUTES = 300;
-const MONTH_MINUTES = 30 * 1440;
 
 export interface LiveCapacityWindow {
   poolKey: string;
@@ -224,19 +218,6 @@ export function pluginCapacityAccountKey(baseEngineKey: string, accountId = 'def
 
 export function providerCapacityAccountKey(providerId: string): string {
   return `provider:${providerId}`;
-}
-
-/**
- * Verified per-credential scope key for coding-plan API-key providers (GLM, Kimi, OpenCode Go,
- * Bailian, StepFun). Scopes by `(providerId, agent, keyDigest)` so different engines on the same
- * provider or rotated API keys never mix calibration samples (never bare `provider:<id>`).
- */
-export function codingPlanCapacityAccountKey(
-  providerId: string,
-  agent: string,
-  keyDigest: string,
-): string {
-  return `coding:${providerId}:${agent}:${keyDigest}`;
 }
 
 export function xaiCapacityAccountKey(providerId: string): string {
@@ -544,129 +525,6 @@ export function extractXaiCapacityWindows(
   ];
 }
 
-/** Extracts live quota windows from coding-plan provider account snapshots (GLM, Kimi, OpenCode Go, Bailian, StepFun). */
-export function extractProviderAccountCapacityWindows(
-  snapshot: ProviderAccountUsageSnapshot | null | undefined,
-  nowMs: number,
-  options?: { includeShort?: boolean },
-): LiveCapacityWindow[] {
-  if (!snapshot) return [];
-  const includeShort = options?.includeShort === true;
-  const out: LiveCapacityWindow[] = [];
-
-  if (snapshot.kind === 'zhipu-coding-plan-quota' && !snapshot.noPlan) {
-    if (snapshot.weekly && Number.isFinite(snapshot.weekly.usedPercent)) {
-      const resetsAtMs = epochMs(snapshot.weekly.resetsAt);
-      if (resetsAtMs === null || resetsAtMs > nowMs) {
-        out.push({
-          poolKey: CAPACITY_WEEKLY_POOL_KEY,
-          windowMinutes: WEEK_MINUTES,
-          usedPercent: snapshot.weekly.usedPercent,
-          resetsAtMs,
-          percentPrecision: 'integer',
-        });
-      }
-    }
-    if ((includeShort || out.length === 0) && snapshot.fiveHour && Number.isFinite(snapshot.fiveHour.usedPercent)) {
-      const resetsAtMs = epochMs(snapshot.fiveHour.resetsAt);
-      if (resetsAtMs === null || resetsAtMs > nowMs) {
-        out.push({
-          poolKey: CAPACITY_FIVE_HOUR_POOL_KEY,
-          windowMinutes: FIVE_HOUR_MINUTES,
-          usedPercent: snapshot.fiveHour.usedPercent,
-          resetsAtMs,
-          percentPrecision: 'integer',
-        });
-      }
-    }
-    return out;
-  }
-
-  if (snapshot.kind === 'kimi-coding-quota') {
-    for (const w of snapshot.windows) {
-      if (!Number.isFinite(w.usedPercent)) continue;
-      const resetsAtMs = epochMs(w.resetsAt);
-      if (resetsAtMs !== null && resetsAtMs <= nowMs) continue;
-      const mins = kimiUsageWindowMinutes(w.id) ?? (w.id === 'limit_5h' ? FIVE_HOUR_MINUTES : WEEK_MINUTES);
-      const poolKey = capacityPoolKeyForWindow(mins);
-      if (poolKey === CAPACITY_FIVE_HOUR_POOL_KEY && !includeShort && snapshot.windows.some((x) => x.id === 'limit_7d')) continue;
-      if (!out.some((entry) => entry.poolKey === poolKey)) {
-        out.push({
-          poolKey,
-          windowMinutes: mins,
-          usedPercent: w.usedPercent,
-          resetsAtMs,
-          percentPrecision: 'integer',
-        });
-      }
-    }
-    return out;
-  }
-
-  if (snapshot.kind === 'opencode-go-quota') {
-    for (const w of snapshot.windows) {
-      if (!Number.isFinite(w.usedPercent)) continue;
-      const resetsAtMs = epochMs(w.resetsAt);
-      if (resetsAtMs !== null && resetsAtMs <= nowMs) continue;
-      const mins = opencodeGoUsageWindowMinutes(w.id) ?? (w.id === 'rolling' ? FIVE_HOUR_MINUTES : WEEK_MINUTES);
-      const poolKey = capacityPoolKeyForWindow(mins);
-      if (poolKey === CAPACITY_FIVE_HOUR_POOL_KEY && !includeShort && snapshot.windows.some((x) => x.id === 'weekly')) continue;
-      if (!out.some((entry) => entry.poolKey === poolKey)) {
-        out.push({
-          poolKey,
-          windowMinutes: mins,
-          usedPercent: w.usedPercent,
-          resetsAtMs,
-          percentPrecision: 'integer',
-        });
-      }
-    }
-    return out;
-  }
-
-  if (snapshot.kind === 'bailian-personal-quota') {
-    if (Number.isFinite(snapshot.usedPercent)) {
-      const resetsAtMs = epochMs(snapshot.resetsAt);
-      if (resetsAtMs === null || resetsAtMs > nowMs) {
-        out.push({
-          poolKey: CAPACITY_MONTHLY_POOL_KEY,
-          windowMinutes: MONTH_MINUTES,
-          usedPercent: snapshot.usedPercent,
-          resetsAtMs,
-          percentPrecision: 'integer',
-        });
-      }
-    }
-    return out;
-  }
-
-  if (snapshot.kind === 'stepfun-plan-quota') {
-    const active = currentStepFunPlanBuckets(snapshot, nowMs);
-    if (active.length > 0) {
-      // Pick the longest active subscription bucket (usually monthly or weekly cycle).
-      const main = active.reduce((best, bucket) => {
-        const bestEnd = best.resetsAt ?? best.expiresAt;
-        const currEnd = bucket.resetsAt ?? bucket.expiresAt;
-        return currEnd > bestEnd ? bucket : best;
-      });
-      const resetsAtMs = epochMs(main.resetsAt ?? main.expiresAt);
-      const spanMinutes = resetsAtMs !== null && resetsAtMs > nowMs
-        ? Math.max(WEEK_MINUTES, Math.round((resetsAtMs - nowMs) / 60_000))
-        : MONTH_MINUTES;
-      out.push({
-        poolKey: capacityPoolKeyForWindow(spanMinutes),
-        windowMinutes: spanMinutes,
-        usedPercent: main.usedPercent,
-        resetsAtMs,
-        percentPrecision: 'integer',
-      });
-    }
-    return out;
-  }
-
-  return out;
-}
-
 function observeLiveWindows(
   accountScopeKey: string,
   windows: readonly LiveCapacityWindow[],
@@ -786,25 +644,6 @@ export function observeXaiCapacityQuota(
   store: SubscriptionCapacityStore = defaultStore,
 ): void {
   observeLiveWindows(xaiCapacityAccountKey(providerId), extractXaiCapacityWindows(snapshot, nowMs), nowMs, store, 'xai');
-}
-
-export function observeProviderAccountCapacityQuota(
-  providerId: string,
-  snapshot: ProviderAccountUsageSnapshot | null | undefined,
-  nowMs = Date.now(),
-  identity?: { agent: string; keyDigest: string },
-  store: SubscriptionCapacityStore = defaultStore,
-): void {
-  if (!providerId.trim() || !identity?.agent || !identity?.keyDigest) return;
-  const windows = extractProviderAccountCapacityWindows(snapshot, nowMs, { includeShort: true });
-  if (windows.length === 0) return;
-  observeLiveWindows(
-    codingPlanCapacityAccountKey(providerId, identity.agent, identity.keyDigest),
-    windows,
-    nowMs,
-    store,
-    `coding:${providerId}:${identity.agent}`,
-  );
 }
 
 export function readCapacityEstimatesForWindows(

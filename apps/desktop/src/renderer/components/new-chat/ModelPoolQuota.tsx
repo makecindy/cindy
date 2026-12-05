@@ -68,7 +68,13 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
     const quota = pickerAccountWeeklyQuota(quotaProviderId, member, now);
     const status = modelAccountQuotaStatus(quotaProviderId, member.usage, now);
     const extracted = extractedList[index] ?? null;
-    const weightedMember = weightedPool?.members[index] ?? null;
+    const id = 'id' in member && typeof member.id === 'string' ? member.id : String(index);
+    // The pool leaves out accounts it cannot read, so positions do not line up: match by id.
+    const weightedMember = weightedPool?.members.find((item) => item.id === id) ?? null;
+    // "Use freely" is about the cycle: its own reset, never the 5h countdown shown while throttled.
+    const cycleResetsAt = extracted?.mainWindow
+      ? (extracted.mainWindow.resetsAtMs !== null ? extracted.mainWindow.resetsAtMs / 1000 : null)
+      : quota?.shortThrottled ? null : quota?.resetsAt ?? null;
     const recovery = status.pending ? t('quotaCard.resetPending')
       : status.reset ? t('subscriptionAccounts.quotaRecoverIn', { duration: formatQuotaResetDuration(status.reset, now, t) })
       : t('subscriptionAccounts.quotaExhausted');
@@ -76,7 +82,7 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
       ? Math.round(anyRunnable ? extracted.cycleRemainingPercent : extracted.usableNowPercent)
       : quota ? Math.round(100 - quota.usedPercent) : null;
     return {
-      id: 'id' in member && typeof member.id === 'string' ? member.id : String(index),
+      id,
       status,
       recovery: status.limited ? recovery : null,
       fiveHourLabel: status.fiveHourExhausted ? t('subscriptionAccounts.quotaFiveHourExhausted')
@@ -90,10 +96,19 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
       weight: weightedMember?.share ?? 1,
       resetsAt: quota?.resetsAt,
       reset: formatQuotaResetCountdown(quota?.resetsAt, now, t),
+      cycleResetsAt,
+      cycleReset: formatQuotaResetCountdown(cycleResetsAt, now, t),
     };
   });
   if (!members?.length) return null;
-  const overview = subscriptionQuotaOverview(members, now);
+  const overview = subscriptionQuotaOverview(
+    members.map((member) => ({
+      remaining: member.cycleRemaining ?? member.remaining,
+      resetsAt: member.cycleResetsAt,
+      weight: member.weight,
+    })),
+    now,
+  );
   const average = overview.average === null ? null : (weightedPool?.usableNowPercent ?? overview.average);
   const warning = modelQuotaWarning(members.map(m => m.status));
   const warningLabel = !warning ? null : warning.kind === 'low'
@@ -102,9 +117,17 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
     : warning.reset ? t('subscriptionAccounts.quotaRecoverIn', { duration: formatQuotaResetDuration(warning.reset, now, t) })
     : t('subscriptionAccounts.quotaExhausted');
   const nextReset = overview.nextResetIndex === null ? null : members[overview.nextResetIndex];
-  const mergedMembers = members.map((member, index) => ({ ...member, ...overview.members[index] }));
+  const mergedMembers = members.map((member, index) => {
+    const judged = overview.members[index]!;
+    return {
+      ...member,
+      remaining: judged.remaining === null ? null : member.remaining,
+      resetLevel: judged.resetLevel,
+      resetSoon: judged.resetSoon,
+    };
+  });
   const expiringItems = mergedMembers
-    .filter((member) => member.resetSoon && member.remaining !== null && member.resetsAt != null)
+    .filter((member) => member.resetSoon && member.remaining !== null && member.cycleResetsAt != null)
     .map((member) => ({
       key: member.id,
       remaining: member.cycleRemaining ?? member.remaining!,
@@ -127,7 +150,7 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
     warningLabel,
     resetParts: t('quotaCard.resetIn', { duration: '{time}' }).split('{time}'),
     resetDescription: nextReset
-      ? [nextReset.reset, t('quotaCard.remainingPercent', { percent: overview.members[overview.nextResetIndex!].remaining })].join(' · ')
+      ? [nextReset.cycleReset, t('quotaCard.remainingPercent', { percent: overview.members[overview.nextResetIndex!].remaining })].join(' · ')
       : null,
     label:
       average === null
@@ -192,12 +215,13 @@ export function ModelPoolQuotaDetails({ pool, accountInTitle = false }: { pool: 
           </div>}
           {member.fiveHourLabel && <div className={member.status.limited ? 'opacity-70' : member.status.low ? 'text-[var(--quota-bar-warn)]' : undefined}>{member.fiveHourLabel}</div>}
           {member.recovery && <div className="opacity-70">{member.recovery}</div>}
-          {member.reset && (
-            <div className={member.resetLevel === 'crit' || member.resetLevel === 'warn' ? QUOTA_SPARE_TEXT_CLASS : undefined}>
-              {member.resetSoon && <>{t('subscriptionAccounts.quotaResetSoon')} · </>}
-              {member.reset}
+          {member.resetSoon && member.cycleReset ? (
+            <div className={QUOTA_SPARE_TEXT_CLASS}>
+              {t('subscriptionAccounts.quotaResetSoon')} · {member.cycleReset}
             </div>
-          )}
+          ) : member.reset ? (
+            <div>{member.reset}</div>
+          ) : null}
         </div>
       ))}
       {pool.isPool && <div className="text-11">{t('subscriptionAccounts.quotaAverageHint')}</div>}

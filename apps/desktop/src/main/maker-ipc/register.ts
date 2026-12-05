@@ -3,8 +3,7 @@ import { withScheduledModelDispatch } from '../remote-agent/controller/scheduled
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { createBailianPersonalUsageAdapter } from '../maker-host/bailian-personal-usage.desktop.js';
-import { mutateBailianPersonalUsage, setBailianPersonalUsageAdapter, setProviderAccountUsageObserver } from '../maker-host/provider-account-usage.js';
-import { observeProviderAccountCapacityQuota } from '../usage/subscriptionCapacityQuota.js';
+import { mutateBailianPersonalUsage, setBailianPersonalUsageAdapter } from '../maker-host/provider-account-usage.js';
 import { createSessionModelChoiceStore, finalizeAppliedSessionModelChoice, parseSessionModelChoice, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
 import { bindFeishuCardInput } from '../im/feishu/taskCards.js';
 import { companionMergeIds, companionSwitchOptions, registerCompanionCloudControl } from '../companion-cloud/control.js';
@@ -9437,7 +9436,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return JSON.stringify({ dataOwnerId: session.dataOwnerId, generation: session.generation });
   });
   setBailianPersonalUsageAdapter(bailianUsage);
-  setProviderAccountUsageObserver(observeProviderAccountCapacityQuota);
   onAppSessionInvalidated(() => { void bailianUsage.clear(); });
 
   configureModelSettingsActions(registerProviderHandlers(cloudManagementProviderRegistry(createElectronIpcHandlerRegistry()), {

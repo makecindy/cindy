@@ -160,9 +160,12 @@ export function useGroupMemberAccounts(
 /** Every listed account displays its own quota; unavailable snapshots remain unknown. */
 export function GroupMemberAccountList({
   accounts,
+  providerId,
   hideAccountNames = false,
 }: {
   accounts: GroupMemberAccount[];
+  /** Names the plan-size table the accounts' shares are read from. */
+  providerId: string;
   hideAccountNames?: boolean;
 }) {
   const { t, i18n } = useTranslation();
@@ -170,7 +173,7 @@ export function GroupMemberAccountList({
   const nowMs = Date.now();
   const groupPool = computeSettingsAccountsPool(
     accounts.map((item) => item.account),
-    'group',
+    providerId,
     nowMs,
   );
   const shareById = new Map(

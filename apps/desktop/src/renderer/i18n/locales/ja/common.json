@@ -25550,7 +25550,7 @@
     "quotaAverage": "クォータ残り {{percent}}%（平均）",
     "quotaUpdating": "クォータ更新待ち",
     "quotaResetSoon": "まもなくリセット",
-    "quotaAverageHint": "週間クォータ · アカウントごとの単純平均",
+    "quotaAverageHint": "週間クォータ · プラン容量で加重平均",
     "quotaResetHint": "現在の利用ペースではリセット時にクォータが残る見込みです。思いきり使えます。",
     "capacity": {
       "weeklyLabel": "週間満額の目安",
@@ -25915,16 +25915,10 @@
       "tokensRemaining": "約 {{remaining}} / {{total}} tokens",
       "tokensRemainingPartial": "計測済み約 {{remaining}} tokens",
       "recoveryTitle": "次の回復予定",
-      "recoveryUnlockShort": "{{duration}}後に +{{percent}}% 解除",
-      "recoveryRefillShort": "{{duration}}後に +{{percent}}% 回復",
       "recoveryKindUnlock": "解除",
       "recoveryKindRefill": "リセット",
       "recoveryWaveTokens": "約 {{tokens}} tokens",
-      "recoveryCadenceStaggered": "{{count}} アカウントが分散回復 · 約 {{interval}} ごとに回復",
-      "recoveryCadenceShort": "5時間枠は {{hours}} 時間ごとに回復",
-      "recoveryCadenceShortTokens": "5時間枠は {{hours}} 時間ごとに約 {{tokens}} tokens 回復",
-      "memberShare": "{{percent}}%",
-      "weightingEstimatedNote": "一部ソースは計測中のため、プラン帯で重み付けしています。",
+      "memberShare": "配分 {{percent}}%",
       "expiringTotal": "全体の {{percent}}%",
       "expiringTotalTokens": "全体の {{percent}}% · 約 {{tokens}} tokens"
     }

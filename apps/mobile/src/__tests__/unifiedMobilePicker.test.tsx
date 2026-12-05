@@ -1371,6 +1371,23 @@ it('keeps a reset warning when another account makes the pool average unknown', 
   expect(test.view.groups[0].rows[0].quotaLabel).toBeNull();
 });
 
+// Review 2026-12-05 / unit: a 5h-throttled account was judged on its 5h countdown, so the pool invited
+// "use freely" an hour before a 5h reset although its weekly quota resets in days.
+it.each([
+  {weeklyResetsAt:6*86400,soon:false},
+  {weeklyResetsAt:3*3600,soon:true},
+])('judges a throttled account on its weekly reset at $weeklyResetsAt, not on the 5h countdown', async({weeklyResetsAt,soon})=>{
+  test.quotas={account:{accountIdentity:null,source:'claude',raw:null,members:[
+    {accountIdentity:'throttled@example.test',source:'claude',raw:null,remaining:30,resetsAt:3600,windowMinutes:300,cycleRemaining:60,cycleResetsAt:weeklyResetsAt,shortThrottled:true},
+    {accountIdentity:'steady@example.test',source:'claude',raw:null,remaining:50,resetsAt:5*86400},
+  ]}};
+  await mount();
+  const quota=test.view.groups[0].quota;
+  expect(quota.resetSoon).toBe(soon);
+  expect(quota.reset).toEqual(soon?{remaining:60,time:'3h',level:'crit'}:undefined);
+  expect(quota.label.includes('models.unified.quotaResetSoon')).toBe(soon);
+});
+
 // Unit: phone source rows share desktop's verified account identity, while saved routes survive.
 it('folds own duplicate subscriptions but keeps different workspaces and third-party shares', async () => {
   const base = { id: 'account', name: 'Primary', connected: true, agents: ['codex'], models: { codex: [{ id: 'model', name: 'Model' }] }, subscriptionAccountKeys: ['verified-a'] };

@@ -57,6 +57,14 @@ export function isImminentRecoveryWindow(atMs: number | null | undefined, nowMs:
   return typeof atMs === 'number' && Number.isFinite(atMs) && atMs > nowMs && atMs - nowMs <= QUOTA_RECOVERY_PREVIEW_WINDOW_MS;
 }
 
+/**
+ * A rate-limit window (5h and the like) as opposed to a quota cycle: marked as a session window,
+ * or at most six hours long. Every surface uses this one test.
+ */
+export function isShortQuotaWindow(window: { kind?: string | null; windowMinutes: number }): boolean {
+  return window.kind === 'session' || (window.windowMinutes > 0 && window.windowMinutes <= SHORT_WINDOW_MAX_MINUTES);
+}
+
 const finite = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
 const clampPercent = (value: number): number => Math.max(0, Math.min(100, value));
 const roundPercent = (value: number): number => Math.round(clampPercent(value));
@@ -77,22 +85,28 @@ export interface QuotaPoolWindow {
 }
 
 /**
- * Derives a stable model-group key from a plugin/share window label so that e.g.
- * `Gemini Models · 5h` pairs with `Gemini Models · weekly` while never pairing
- * `Gemini Models · 5h` with `Claude and GPT models · weekly`.
+ * The quota group of a window. Windows of one group pair as "5h on top of its cycle"; windows of
+ * different groups never do, so `Gemini · 5h` pairs with `Gemini · weekly` and never with
+ * `Claude and GPT models · weekly`.
+ *
+ * The models a window declares decide its group; without them, the group its label names
+ * ("Group · period"). A bare label with no models ("rolling", "weekly", "5 小时") belongs to the
+ * account-wide group: guessing from a word list turned every unknown or localized period into a
+ * group of its own, so its 5h window was read as a standalone cycle instead of the throttle on
+ * the account's weekly quota.
  */
-function deriveWindowGroupKey(label: string | null | undefined): string {
-  const raw = label?.trim();
-  if (!raw) return '';
-  const sep = raw.split(/\s*[·|]\s*/);
-  if (sep.length >= 2) {
-    return sep[0]!.trim().toLowerCase();
-  }
-  const lower = raw.toLowerCase();
-  if (/^(5h|5-?hour|weekly|week|7d|monthly|month|30d|daily|day|session|limit_)/.test(lower)) {
-    return '';
-  }
-  return lower;
+export function quotaWindowGroupKey(window: { label?: string | null; models?: readonly string[] | null }): string {
+  if (window.models && window.models.length > 0) return `models:${[...window.models].sort().join('\u0000')}`;
+  const parts = window.label?.trim().split(/\s*[·|]\s*/) ?? [];
+  return parts.length >= 2 ? parts[0]!.trim().toLowerCase() : '';
+}
+
+/** One limit of an account as the projection reads it. */
+export interface QuotaLevelWindow {
+  remainingPercent: number;
+  resetsAtMs: number | null;
+  /** Counts toward the full-cycle level; false for a 5h window sitting on top of a cycle. */
+  cycle: boolean;
 }
 
 export interface ExtractedAccountQuotaState {
@@ -106,6 +120,8 @@ export interface ExtractedAccountQuotaState {
   mainWindow: QuotaPoolWindow | null;
   /** Short rate-limit window (<=6h), when present alongside a longer cycle window. */
   shortWindow: QuotaPoolWindow | null;
+  /** Every live limit of the account, so a second cycle window keeps capping a projected level. */
+  levelWindows: QuotaLevelWindow[];
   /** Matched primary capacity estimate for this account (and model pool, if applicable). */
   primaryEstimate: SubscriptionCapacityEstimate | null;
   /** Matched 5h capacity estimate for this account (and model pool, if applicable). */
@@ -209,6 +225,8 @@ export interface WeightedQuotaMemberResult {
   usableTokens: number | null;
   mainWindow: QuotaPoolWindow | null;
   shortWindow: QuotaPoolWindow | null;
+  /** Every live limit of the account; absent on hand-built members, which fall back to main + short. */
+  levelWindows?: readonly QuotaLevelWindow[];
 }
 
 export type PoolCalibrationCoverage = 'full' | 'partial' | 'none';
@@ -301,7 +319,8 @@ function extractWindowsFromUsage(
           windowMinutes: mins,
           kind: mins <= SHORT_WINDOW_MAX_MINUTES ? 'session' : mins >= 6 * 1440 && mins <= 8 * 1440 ? 'week' : 'custom',
           label: w.label,
-          groupKey: deriveWindowGroupKey(w.label),
+          // The windows picked for one model all limit that model: one group.
+          groupKey: model ? '' : quotaWindowGroupKey(w),
         };
       });
     return { windows: live, pluginGroupName: selected.groupName ?? null };
@@ -407,8 +426,7 @@ export function extractAccountQuotaState(
 
   if (rawWindows.length === 0) return null;
 
-  const isShort = (w: QuotaPoolWindow): boolean =>
-    w.kind === 'session' || (w.windowMinutes > 0 && w.windowMinutes <= SHORT_WINDOW_MAX_MINUTES);
+  const isShort = isShortQuotaWindow;
 
   const tightest = (list: readonly QuotaPoolWindow[]): QuotaPoolWindow | null =>
     list.reduce<QuotaPoolWindow | null>(
@@ -421,7 +439,7 @@ export function extractAccountQuotaState(
   // is treated as its own primary cycle rather than a 5h throttle on the other group.
   const groups = new Map<string, QuotaPoolWindow[]>();
   for (const w of rawWindows) {
-    const key = w.groupKey !== undefined && w.groupKey !== null ? w.groupKey : deriveWindowGroupKey(w.label);
+    const key = w.groupKey !== undefined && w.groupKey !== null ? w.groupKey : quotaWindowGroupKey(w);
     const list = groups.get(key) ?? [];
     list.push(w);
     groups.set(key, list);
@@ -431,12 +449,20 @@ export function extractAccountQuotaState(
   let shortWindow: QuotaPoolWindow | null = null;
   let cycleRemainingPercent = 100;
   let usableNowPercent = 100;
+  const levelWindows: QuotaLevelWindow[] = [];
 
   for (const groupWindows of groups.values()) {
     const gLong = groupWindows.filter((w) => !isShort(w));
     const gShort = groupWindows.filter((w) => isShort(w));
     const gMain = tightest(gLong.length > 0 ? gLong : groupWindows);
     if (!gMain) continue;
+    for (const w of groupWindows) {
+      levelWindows.push({
+        remainingPercent: clampPercent(w.remainingPercent),
+        resetsAtMs: w.resetsAtMs,
+        cycle: gLong.length === 0 || !isShort(w),
+      });
+    }
     const gShortPaired = gLong.length > 0 ? tightest(gShort) : null;
     const gCycle = clampPercent(gMain.remainingPercent);
     const gUsable = gShortPaired
@@ -464,19 +490,111 @@ export function extractAccountQuotaState(
     lockedByShortPercent,
     mainWindow,
     shortWindow,
+    levelWindows,
     primaryEstimate,
     shortEstimate,
   };
 }
 
-interface RawRecoveryEvent {
-  atMs: number;
-  kind: 'unlock' | 'refill';
-  deltaPercent: number;
-  deltaTokens: number | null;
-  deltaUsd: number | null;
-  memberId: string;
-  memberName: string;
+/** The part of a member the projection reads. */
+type LevelMember = Pick<
+  WeightedQuotaMemberResult,
+  'usableNowPercent' | 'cycleRemainingPercent' | 'mainWindow' | 'shortWindow' | 'levelWindows'
+>;
+type ProjectableMember = LevelMember & { share: number };
+
+interface MemberLevel {
+  /** Full-cycle remaining % at that moment. */
+  cycle: number;
+  /** Immediately usable % at that moment. */
+  usable: number;
+}
+
+const resetsWithin = (window: { resetsAtMs: number | null } | null, nowMs: number, cutoffMs: number): boolean =>
+  window !== null && window.resetsAtMs !== null && window.resetsAtMs > nowMs && window.resetsAtMs <= cutoffMs;
+
+const currentLevels = (members: readonly LevelMember[]): MemberLevel[] =>
+  members.map((member) => ({ cycle: member.cycleRemainingPercent, usable: member.usableNowPercent }));
+
+/** A member's limits; hand-built members carry only their main and short windows. */
+function levelWindowsOf(member: LevelMember): readonly QuotaLevelWindow[] {
+  if (member.levelWindows) return member.levelWindows;
+  const windows: QuotaLevelWindow[] = [];
+  if (member.mainWindow) {
+    windows.push({ remainingPercent: member.mainWindow.remainingPercent, resetsAtMs: member.mainWindow.resetsAtMs, cycle: true });
+  }
+  if (member.shortWindow) {
+    windows.push({ remainingPercent: member.shortWindow.remainingPercent, resetsAtMs: member.shortWindow.resetsAtMs, cycle: false });
+  }
+  return windows;
+}
+
+/**
+ * The levels of one account right after `atMs`: every window that resets by then (plus the
+ * 30-minute cluster) is full again, and every other window keeps capping at what it has left. So
+ * a cycle reset does not clear the 5h window, and a weekly reset does not lift a monthly limit.
+ */
+export function quotaLevelAfterResets(
+  windows: readonly QuotaLevelWindow[],
+  atMs: number,
+  nowMs: number,
+): MemberLevel {
+  const cutoff = atMs + QUOTA_RECOVERY_CLUSTER_MS;
+  let cycle = 100;
+  let usable = 100;
+  for (const window of windows) {
+    const level = resetsWithin(window, nowMs, cutoff) ? 100 : clampPercent(window.remainingPercent);
+    if (window.cycle) cycle = Math.min(cycle, level);
+    usable = Math.min(usable, level);
+  }
+  return { cycle, usable: Math.min(cycle, usable) };
+}
+
+function memberLevelAt(member: LevelMember, atMs: number, nowMs: number): MemberLevel {
+  const windows = levelWindowsOf(member);
+  const cutoff = atMs + QUOTA_RECOVERY_CLUSTER_MS;
+  if (!windows.some((window) => resetsWithin(window, nowMs, cutoff))) {
+    return { cycle: member.cycleRemainingPercent, usable: member.usableNowPercent };
+  }
+  return quotaLevelAfterResets(windows, atMs, nowMs);
+}
+
+/** The percentage a pool displays for the given member levels (throttle rule of `computeWeightedQuotaPool`). */
+function poolLevelOf(
+  members: readonly ProjectableMember[],
+  levels: readonly MemberLevel[],
+): { percent: number; throttled: boolean } {
+  let cycleWeighted = 0;
+  let usableWeighted = 0;
+  let anyRunnable = false;
+  let anyLockedByShort = false;
+  members.forEach((member, index) => {
+    const level = levels[index]!;
+    cycleWeighted += member.share * level.cycle;
+    usableWeighted += member.share * level.usable;
+    if (level.usable > 0.5) anyRunnable = true;
+    if (level.cycle - level.usable > 0.5) anyLockedByShort = true;
+  });
+  const throttled = members.length === 1 ? anyLockedByShort : !anyRunnable && anyLockedByShort;
+  const cycle = roundPercent(cycleWeighted);
+  return { percent: throttled ? Math.min(cycle, roundPercent(usableWeighted)) : cycle, throttled };
+}
+
+/**
+ * The percentage the pool displays right after `atMs`, counted up from `usableNowPercent`. Both
+ * ends of the difference come from the members' rounded levels, so rounding alone never reads as
+ * a recovery, and a pool whose windows have all reset lands on exactly 100.
+ */
+function projectedPoolPercent(
+  members: readonly ProjectableMember[],
+  usableNowPercent: number,
+  atMs: number,
+  nowMs: number,
+): number {
+  const base = poolLevelOf(members, currentLevels(members)).percent;
+  const next = poolLevelOf(members, members.map((member) => memberLevelAt(member, atMs, nowMs))).percent;
+  if (next >= 100) return 100;
+  return clampPercent(usableNowPercent + Math.max(0, next - base));
 }
 
 /**
@@ -497,137 +615,110 @@ export function computeQuotaRecoveryForecast(
     shortFullUsd: number | null;
     mainWindow: QuotaPoolWindow | null;
     shortWindow: QuotaPoolWindow | null;
+    levelWindows?: readonly QuotaLevelWindow[];
   }[],
   currentUsablePercent: number,
   nowMs: number,
   allMembersCalibrated: boolean,
-  includeShortUnlocks = true,
 ): QuotaRecoveryForecast {
-  const events: RawRecoveryEvent[] = [];
-
-  for (const m of members) {
-    // 1. Short-window (5h) unlock: restores the cycle quota currently locked behind 5h throttle.
-    //    Only emitted when the pool itself is short-throttled so multi-account pools with healthy
-    //    runnable siblings stay on cycle totals without double-counting or alarming on single-account cooldowns.
-    if (
-      includeShortUnlocks &&
-      m.shortWindow &&
-      m.shortWindow.resetsAtMs !== null &&
-      m.shortWindow.resetsAtMs > nowMs &&
-      m.lockedByShortPercent >= 0.5
-    ) {
-      const deltaPercent = m.share * m.lockedByShortPercent;
-      const shortUsedFrac = clampPercent(100 - m.shortWindow.remainingPercent) / 100;
-      const lockedFrac = m.lockedByShortPercent / 100;
-      const deltaTokens =
-        m.shortFullTokens !== null
-          ? Math.round(
-              Math.min(
-                m.shortFullTokens * shortUsedFrac,
-                m.fullTokens !== null ? m.fullTokens * (m.cycleRemainingPercent / 100) : m.shortFullTokens,
-              ),
-            )
-          : m.fullTokens !== null
-            ? Math.round(m.fullTokens * lockedFrac)
-            : null;
-      const deltaUsd =
-        m.shortFullUsd !== null
-          ? Math.min(
-              m.shortFullUsd * shortUsedFrac,
-              m.fullUsd !== null ? m.fullUsd * (m.cycleRemainingPercent / 100) : m.shortFullUsd,
-            )
-          : m.fullUsd !== null
-            ? m.fullUsd * lockedFrac
-            : null;
-      events.push({
-        atMs: m.shortWindow.resetsAtMs,
-        kind: 'unlock',
-        deltaPercent,
-        deltaTokens,
-        deltaUsd,
-        memberId: m.id,
-        memberName: m.name,
-      });
-    }
-
-    // 2. Main-window (7d / monthly) refill: restores used cycle quota back to 100%.
-    if (
-      m.mainWindow &&
-      m.mainWindow.resetsAtMs !== null &&
-      m.mainWindow.resetsAtMs > nowMs &&
-      m.cycleRemainingPercent < 99.5
-    ) {
-      const usedCycle = 100 - m.cycleRemainingPercent;
-      // If 5h window was already reset before or alongside main reset, main reset contributes usedCycle;
-      // if no separate 5h reset happened before main reset (e.g. only 5h window exists), mainWindow IS the only reset.
-      const deltaPercent = m.share * usedCycle;
-      const usedFrac = usedCycle / 100;
-      const deltaTokens = m.fullTokens !== null ? Math.round(m.fullTokens * usedFrac) : null;
-      const deltaUsd = m.fullUsd !== null ? m.fullUsd * usedFrac : null;
-      events.push({
-        atMs: m.mainWindow.resetsAtMs,
-        kind: 'refill',
-        deltaPercent,
-        deltaTokens,
-        deltaUsd,
-        memberId: m.id,
-        memberName: m.name,
-      });
-    }
-  }
-
-  events.sort((a, b) => a.atMs - b.atMs);
-
-  // Cluster events within QUOTA_RECOVERY_CLUSTER_MS (30 min).
-  const clusters: RawRecoveryEvent[][] = [];
-  for (const ev of events) {
-    const last = clusters[clusters.length - 1];
-    if (last && ev.atMs - last[0]!.atMs <= QUOTA_RECOVERY_CLUSTER_MS) {
-      last.push(ev);
-    } else {
-      clusters.push([ev]);
-    }
-  }
-
-  let running = clampPercent(currentUsablePercent);
-  const waves: QuotaRecoveryWave[] = [];
-  for (const cluster of clusters) {
-    const rawDelta = cluster.reduce((sum, ev) => sum + ev.deltaPercent, 0);
-    const deltaPercent = Math.min(Math.max(0, Math.round(100 - running)), Math.round(rawDelta));
-    if (deltaPercent < 1) continue;
-    running = Math.min(100, running + deltaPercent);
-
-    const hasUnlock = cluster.some((ev) => ev.kind === 'unlock');
-    const hasRefill = cluster.some((ev) => ev.kind === 'refill');
-    const kind: QuotaRecoveryWave['kind'] =
-      hasUnlock && hasRefill ? 'mixed' : hasUnlock ? 'unlock' : 'refill';
-
-    const allHaveTokens = cluster.every((ev) => ev.deltaTokens !== null);
-    const allHaveUsd = cluster.every((ev) => ev.deltaUsd !== null);
-    const deltaTokens = allHaveTokens
-      ? cluster.reduce((sum, ev) => sum + (ev.deltaTokens ?? 0), 0)
-      : null;
-    const deltaUsd = allHaveUsd
-      ? cluster.reduce((sum, ev) => sum + (ev.deltaUsd ?? 0), 0)
-      : null;
-
-    const seenNames = new Set<string>();
-    const memberNames: string[] = [];
-    for (const ev of cluster) {
-      if (ev.memberName && !seenNames.has(ev.memberName)) {
-        seenNames.add(ev.memberName);
-        memberNames.push(ev.memberName);
+  // Every upcoming reset is a moment the displayed level may change.
+  const resets: Array<{ atMs: number; kind: 'unlock' | 'refill'; index: number }> = [];
+  members.forEach((member, index) => {
+    for (const window of levelWindowsOf(member)) {
+      if (window.resetsAtMs !== null && window.resetsAtMs > nowMs) {
+        resets.push({ atMs: window.resetsAtMs, kind: window.cycle ? 'refill' : 'unlock', index });
       }
     }
+  });
+  resets.sort((a, b) => a.atMs - b.atMs);
+
+  // Cluster resets within QUOTA_RECOVERY_CLUSTER_MS (30 min) of the first one.
+  const clusters: Array<typeof resets> = [];
+  for (const reset of resets) {
+    const last = clusters[clusters.length - 1];
+    if (last && reset.atMs - last[0]!.atMs <= QUOTA_RECOVERY_CLUSTER_MS) {
+      last.push(reset);
+    } else {
+      clusters.push([reset]);
+    }
+  }
+
+  // A wave is the difference between two projections of the same pool (`projectedPoolPercent`,
+  // which `projectPoolPercentAt` also returns), so the rows, the hatched level drawn next to the
+  // countdown and the final 100% cannot disagree. A 5h unlock therefore only counts where it
+  // changes what the pool displays: not in a multi-account pool that still has a runnable account.
+  const displayed = (level: MemberLevel, isThrottled: boolean): number =>
+    isThrottled ? level.usable : level.cycle;
+  let running = clampPercent(currentUsablePercent);
+  let levels = currentLevels(members);
+  let throttled = poolLevelOf(members, levels).throttled;
+  const waves: QuotaRecoveryWave[] = [];
+  for (const cluster of clusters) {
+    const atMs = cluster[0]!.atMs;
+    const previousLevels = levels;
+    const previousThrottled = throttled;
+    levels = members.map((member) => memberLevelAt(member, atMs, nowMs));
+    throttled = poolLevelOf(members, levels).throttled;
+    const projected = Math.max(running, projectedPoolPercent(members, currentUsablePercent, atMs, nowMs));
+    const deltaPercent = Math.round(projected - running);
+    if (deltaPercent < 1) continue;
+    running = projected;
+
+    let hasUnlock = false;
+    let hasRefill = false;
+    let contributors = 0;
+    let deltaTokens: number | null = 0;
+    let deltaUsd: number | null = 0;
+    const memberIds = new Set<string>();
+    const memberNames: string[] = [];
+    members.forEach((member, index) => {
+      const gain = displayed(levels[index]!, throttled) - displayed(previousLevels[index]!, previousThrottled);
+      if (gain <= 0.5) return;
+      contributors += 1;
+      const own = cluster.filter((reset) => reset.index === index);
+      const refilled = own.some((reset) => reset.kind === 'refill');
+      const unlocked = !refilled && own.some((reset) => reset.kind === 'unlock');
+      if (refilled) hasRefill = true;
+      if (unlocked) hasUnlock = true;
+      if (own.length > 0 && !memberIds.has(member.id)) {
+        memberIds.add(member.id);
+        if (member.name && !memberNames.includes(member.name)) memberNames.push(member.name);
+      }
+
+      const gained = gain / 100;
+      let tokens = member.fullTokens !== null ? Math.round(member.fullTokens * gained) : null;
+      let usd = member.fullUsd !== null ? member.fullUsd * gained : null;
+      if (unlocked && member.shortWindow) {
+        // A fresh 5h window gives back what was used of it, never more than the cycle still holds.
+        const shortUsed = clampPercent(100 - member.shortWindow.remainingPercent) / 100;
+        const cycleLeft = member.cycleRemainingPercent / 100;
+        if (member.shortFullTokens !== null) {
+          tokens = Math.round(
+            Math.min(
+              member.shortFullTokens * shortUsed,
+              member.fullTokens !== null ? member.fullTokens * cycleLeft : member.shortFullTokens,
+            ),
+          );
+        }
+        if (member.shortFullUsd !== null) {
+          usd = Math.min(
+            member.shortFullUsd * shortUsed,
+            member.fullUsd !== null ? member.fullUsd * cycleLeft : member.shortFullUsd,
+          );
+        }
+      }
+      deltaTokens = deltaTokens === null || tokens === null ? null : deltaTokens + tokens;
+      deltaUsd = deltaUsd === null || usd === null ? null : deltaUsd + usd;
+    });
 
     waves.push({
-      atMs: cluster[0]!.atMs,
-      kind,
+      atMs,
+      kind: hasUnlock && hasRefill ? 'mixed' : hasUnlock ? 'unlock' : 'refill',
       deltaPercent,
       projectedPercent: Math.round(running),
-      deltaTokens,
-      deltaUsd,
-      memberCount: new Set(cluster.map((ev) => ev.memberId)).size,
+      deltaTokens: contributors > 0 ? deltaTokens : null,
+      deltaUsd: contributors > 0 ? deltaUsd : null,
+      memberCount: memberIds.size,
       memberNames,
     });
   }
@@ -830,6 +921,7 @@ export function computeWeightedQuotaPool(
       shortFullUsd: resolved.shortFullUsd,
       mainWindow: state.mainWindow,
       shortWindow: state.shortWindow,
+      levelWindows: state.levelWindows,
     };
   });
 
@@ -899,7 +991,6 @@ export function computeWeightedQuotaPool(
     usableNowPercent,
     nowMs,
     calibrationCoverage === 'full',
-    shortThrottled,
   );
 
   return {
@@ -926,10 +1017,11 @@ export function computeWeightedQuotaPool(
  * Projects the pool's displayed usable remaining percentage (0..100) immediately after `atMs`,
  * applying the same capacity shares and multi-account `shortThrottled` rule as `computeWeightedQuotaPool`.
  *
- * Any member window resetting at or before `atMs + QUOTA_RECOVERY_CLUSTER_MS` is treated as
- * restored to 100%, so a tube or bar paired with countdown `atMs` always shows:
+ * Any member window resetting at or before `atMs + QUOTA_RECOVERY_CLUSTER_MS` is full again
+ * (`memberLevelAt`), so a tube or bar paired with countdown `atMs` always shows:
  *   - solid fill = immediately usable right now (`usableNowPercent`)
  *   - upper dashed/hatched recovery layer = projected usable level right after `atMs`
+ * and that level equals `projectedPercent` of the recovery wave starting at `atMs`.
  */
 export function projectPoolPercentAt(
   pool: Pick<WeightedQuotaPoolResult, 'usableNowPercent' | 'members'>,
@@ -938,47 +1030,7 @@ export function projectPoolPercentAt(
 ): number | null {
   if (pool.usableNowPercent === null || pool.members.length === 0) return null;
   if (!Number.isFinite(atMs) || atMs <= nowMs) return pool.usableNowPercent;
-
-  const cutoff = atMs + QUOTA_RECOVERY_CLUSTER_MS;
-  let cycleWeighted = 0;
-  let usableWeighted = 0;
-  let anyRunnable = false;
-  let anyLockedByShort = false;
-
-  for (const m of pool.members) {
-    const mainResets =
-      m.mainWindow !== null &&
-      m.mainWindow.resetsAtMs !== null &&
-      m.mainWindow.resetsAtMs > nowMs &&
-      m.mainWindow.resetsAtMs <= cutoff;
-    const shortResets =
-      m.shortWindow !== null &&
-      m.shortWindow.resetsAtMs !== null &&
-      m.shortWindow.resetsAtMs > nowMs &&
-      m.shortWindow.resetsAtMs <= cutoff;
-
-    const nextCycle = mainResets ? 100 : m.cycleRemainingPercent;
-    const nextShort = m.shortWindow
-      ? (shortResets || mainResets ? 100 : m.shortWindow.remainingPercent)
-      : nextCycle;
-    const nextUsable = Math.min(nextCycle, nextShort);
-
-    cycleWeighted += m.share * nextCycle;
-    usableWeighted += m.share * nextUsable;
-    if (nextUsable > 0.5) anyRunnable = true;
-    if (nextCycle - nextUsable > 0.5) anyLockedByShort = true;
-  }
-
-  const nextShortThrottled =
-    pool.members.length === 1
-      ? anyLockedByShort
-      : !anyRunnable && anyLockedByShort;
-
-  const nextCycleRounded = roundPercent(cycleWeighted);
-  const nextUsableRounded = nextShortThrottled
-    ? Math.min(nextCycleRounded, roundPercent(usableWeighted))
-    : nextCycleRounded;
-  return Math.max(pool.usableNowPercent, nextUsableRounded);
+  return Math.max(pool.usableNowPercent, projectedPoolPercent(pool.members, pool.usableNowPercent, atMs, nowMs));
 }
 
 /**
@@ -998,28 +1050,27 @@ export function shouldShowRecoveryPreview(
 
 /**
  * Returns the upper recovery waterline percentage (0..100) for a single member bar or segment,
- * honoring the 5-hour recovery preview horizon:
- * - Imminent main-cycle reset (≤ 5h): recovers to 100%.
- * - Active 5h throttle (with short reset ≤ 5h or unspecified): unlocks to `cycleRemainingPercent`.
- * - Otherwise null (distant resets stay clean without a dashed waterline).
+ * honoring the 5-hour recovery preview horizon: the level right after the first reset inside the
+ * horizon that raises it (`memberLevelAt`: a 5h unlock opens up to the cycle level, a cycle reset
+ * up to 100% or to what the 5h window still allows). A 5h window without a reset time yet is
+ * treated as about to open. Otherwise null (distant resets stay clean without a dashed waterline).
  */
 export function memberRecoveryTargetPercent(
-  member: Pick<WeightedQuotaMemberResult, 'usableNowPercent' | 'cycleRemainingPercent' | 'mainWindow' | 'shortWindow'> | null | undefined,
+  member: LevelMember | null | undefined,
   nowMs: number,
 ): number | null {
   if (!member) return null;
   const current = clampPercent(member.usableNowPercent);
-  if (
-    current < 99 &&
-    member.mainWindow &&
-    isImminentRecoveryWindow(member.mainWindow.resetsAtMs, nowMs)
-  ) {
-    return 100;
+  const imminent = levelWindowsOf(member)
+    .map((window) => window.resetsAtMs)
+    .filter((atMs): atMs is number => isImminentRecoveryWindow(atMs, nowMs))
+    .sort((a, b) => a - b);
+  for (const atMs of imminent) {
+    const next = clampPercent(memberLevelAt(member, atMs, nowMs).usable);
+    if (next > current + 1) return next;
   }
   const cycle = clampPercent(member.cycleRemainingPercent);
-  const shortImminent =
-    !member.shortWindow?.resetsAtMs || isImminentRecoveryWindow(member.shortWindow.resetsAtMs, nowMs);
-  if (shortImminent && cycle > current + 1) {
+  if (!member.shortWindow?.resetsAtMs && cycle > current + 1) {
     return cycle;
   }
   return null;

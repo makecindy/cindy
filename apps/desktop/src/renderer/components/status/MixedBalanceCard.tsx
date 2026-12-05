@@ -250,11 +250,14 @@ export function MixedBalanceMembers({ balance, t, nowMs = Date.now(), className 
           const left = Math.round(Math.max(0, Math.min(100, 100 - row.window.utilization)));
           const level = remainingQuotaLevel(left);
           const poolMember = memberByKey.get(row.key) ?? memberByName.get(row.title) ?? null;
+          // A row standing for several accounts (a provider inside a route) matches no single pool
+          // member: it keeps the share and the cycle level the graph worked out for it.
           const sharePercent =
-            pool?.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
-              ? poolMember.sharePercent
-              : null;
-          const memberRecovery = poolMember ? memberRecoveryTargetPercent(poolMember, nowMs) : null;
+            row.sharePercent
+            ?? (pool?.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0 ? poolMember.sharePercent : null);
+          const memberRecovery = poolMember
+            ? memberRecoveryTargetPercent(poolMember, nowMs)
+            : row.cycleRemainingPercent ?? null;
           const showMemberRecovery = memberRecovery !== null && memberRecovery > left + 0.5;
           return (
             <React.Fragment key={row.key}>

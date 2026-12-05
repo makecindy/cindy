@@ -5,6 +5,7 @@ import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
+import { isShortQuotaWindow } from '@cindy/maker-shared/quota-pool-math';
 import {
   combineWeeklyWithShortWindow,
   weeklyQuota,
@@ -50,7 +51,7 @@ function readWeeklyQuota(view: ProviderShareInsights): ProviderWeeklyQuota | nul
     nowMs,
   );
   const shortWindow = account.windows.find(
-    (item) => item.kind === 'session' || (typeof item.windowMinutes === 'number' && item.windowMinutes > 0 && item.windowMinutes <= 480),
+    (item) => isShortQuotaWindow({ kind: item.kind, windowMinutes: item.windowMinutes ?? 0 }),
   );
   return combineWeeklyWithShortWindow(
     weekly,

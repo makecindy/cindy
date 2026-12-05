@@ -281,4 +281,49 @@ describe('menubar snapshot capacity presentation', () => {
     expect(recovery!.value).toContain('percent=60');
     expect(recovery!.sub).toContain('tokens=');
   });
+
+  it('shows a plan measured on unpriced models in tokens, and keeps per-model limits out of the next-recovery fact', () => {
+    const base = {
+      kind: 'subscription' as const,
+      logoSvg: '<svg/>',
+      account: null,
+      plan: 'Pro',
+      credits: null,
+      creditsUnlimited: false,
+      prepaidUsd: null,
+      updatedAtMs: NOW,
+    };
+    const tokenOnly: MenubarSubscriptionInput = {
+      ...base,
+      id: 'glm',
+      providerId: 'zhipu',
+      family: 'zhipu',
+      brand: 'GLM',
+      windows: [{ kind: 'week', usedPercent: 50, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 }],
+      capacity: [readyEstimate({ fullUsd: null, remainingUsd: null, currentWindowUsd: 0 })],
+    };
+    // A model's own weekly limit about to reset is not the account recovering.
+    const scoped: MenubarSubscriptionInput = {
+      ...base,
+      id: 'anthropic',
+      providerId: 'anthropic',
+      family: 'claude',
+      brand: 'Claude',
+      windows: [
+        { kind: 'session', usedPercent: 10, resetsAtMs: RESET_5H, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 20, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
+        { kind: 'scoped', label: 'Fable', usedPercent: 100, resetsAtMs: NOW + 3_600_000, windowMinutes: 10_080 },
+      ],
+    };
+
+    const view = buildMenubarView(makeInput([tokenOnly, scoped]));
+    expect(view.details.glm!.facts.find((fact) => fact.label === 'fact.weeklyCapacity')).toMatchObject({
+      value: 'fact.capacityTokensOnly(tokens=42M)',
+      sub: 'fact.capacityLocalOnly',
+    });
+    expect(view.usage.plans).toMatchObject([
+      { sourceId: 'glm', ready: true, fullValue: 0, valueLabel: 'fact.capacityTokensOnly(tokens=42M)', meta: '50%' },
+    ]);
+    expect(view.details.anthropic!.facts.some((fact) => fact.label === 'fact.nextRecovery')).toBe(false);
+  });
 });

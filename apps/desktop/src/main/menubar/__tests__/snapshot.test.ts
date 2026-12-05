@@ -454,6 +454,33 @@ describe('buildMenubarView', () => {
     expect(view.details.alpha).toMatchObject({ bigValue: '0', action: { kind: 'open-settings' } });
   });
 
+  it('counts only a window of at most six hours as a throttle, and lets every other limit cap the hatched level', () => {
+    const cell = (source: MenubarSubscriptionInput) => buildMenubarView(input([source])).sources[0];
+    // A monthly limit below the weekly one is the cycle itself: no recovery is promised 12 days out.
+    const cappedByMonth = cell(codex('alpha', 0, {
+      windows: [
+        { kind: 'week', usedPercent: 20, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+        { kind: 'period', usedPercent: 80, resetsAtMs: NOW + 12 * DAY, windowMinutes: 43_200 },
+      ],
+    }));
+    expect(cappedByMonth).toMatchObject({ value: '20', fill: 0.2, when: '12d', whenLevel: 'normal' });
+    expect(cappedByMonth.cycleFill).toBeUndefined();
+    // 5h on a monthly plan without a weekly window: the 5h reset opens up to what the month holds.
+    expect(cell(codex('beta', 0, {
+      windows: [
+        { kind: 'session', usedPercent: 90, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+        { kind: 'period', usedPercent: 30, resetsAtMs: NOW + 12 * DAY, windowMinutes: 43_200 },
+      ],
+    }))).toMatchObject({ value: '10', fill: 0.1, cycleFill: 0.7, when: '2h', whenLevel: 'normal' });
+    // A weekly reset within the hour lifts the level only as far as the month still allows.
+    expect(cell(codex('gamma', 0, {
+      windows: [
+        { kind: 'week', usedPercent: 95, resetsAtMs: NOW + HOUR, windowMinutes: 10_080 },
+        { kind: 'period', usedPercent: 60, resetsAtMs: NOW + 12 * DAY, windowMinutes: 43_200 },
+      ],
+    }))).toMatchObject({ value: '5', cycleFill: 0.4, when: '1h' });
+  });
+
   it('names when a nearly empty source resets', () => {
     const low = codex('alpha', 92, {
       windows: [{ kind: 'session', usedPercent: 92, resetsAtMs: NOW + 3 * HOUR + 5 * 60_000, windowMinutes: 300 }],
@@ -552,6 +579,15 @@ describe('isLowOnEverything', () => {
   it('ignores sources it cannot read and stays quiet with nothing known', () => {
     const unread = codex('alpha', 0, { windows: [] });
     expect(isLowOnEverything(input([unread]))).toBe(false);
+  });
+
+  it('reads the cycle: a 5h window that reopens within hours is not running low', () => {
+    const windows = (weekUsed: number): MenubarSubscriptionInput['windows'] => [
+      { kind: 'session', usedPercent: 100, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300 },
+      { kind: 'week', usedPercent: weekUsed, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080 },
+    ];
+    expect(isLowOnEverything(input([codex('alpha', 0, { windows: windows(40) })]))).toBe(false);
+    expect(isLowOnEverything(input([codex('alpha', 0, { windows: windows(95) })]))).toBe(true);
   });
 });
 
@@ -1175,6 +1211,16 @@ describe('buildMenubarView routing tree', () => {
     expect(view.sources.map((cell) => [cell.value, cell.when])).toEqual([['90', '5d']]);
   });
 
+  it('keeps the whole share of an account read by two rows of a route when its quota is about to refill', () => {
+    const account = codex('solo', 20, { windows: [{ kind: 'week', usedPercent: 20, resetsAtMs: NOW + 14 * HOUR, windowMinutes: 10_080 }] });
+    const models = [{ id: 'gpt-6-astra', name: 'GPT-6 Astra' }, { id: 'gpt-6-nova', name: 'GPT-6 Nova' }];
+    const routing = routed([account], [{ kind: 'custom', id: 'daily', name: 'Daily', sources: models.map((model) => (
+      { model, name: 'OpenAI', logoSvg: '', members: [member('codex-solo', undefined, { models: [model] })] })) }]).routing!;
+    // Both rows are the one account at 80%: the route has 80% left, all of it refills in 14h, and it is named once.
+    expect(routing.nodes['r:daily']).toMatchObject({ cell: { value: '80', expiringPercent: 80 }, headlineExpiringPercent: 80 });
+    expect(routing.nodes['r:daily'].expiringItems).toHaveLength(1);
+  });
+
   it('draws no merged tube of one: a provider read as a single account keeps that account\'s tube', () => {
     const view = routed(anthropicPool, [anthropicRoute], { hidden: ['anthropic:account:sub2'] });
     expect(view.routing).toBeUndefined();
@@ -1250,16 +1296,17 @@ describe('buildMenubarView routing tree', () => {
     }]).routing!;
     expect(routing.scopes[0].nodeIds).toEqual(['m:auto:anthropic', 'a:plugin:antigravity']);
     // Inside the provider it reads the Claude pool (44% left, expiring in 14h); on its own it reads its tightest pool (8% left, 4d).
-    // Capacity-weighted across Codex Pro (weight 10, 50%) + Plugin Pro (weight 2, 44% expiring) → 49% total, 7% of pool expiring.
+    // Codex Pro and Antigravity Pro carry the same plan-size prior, read by provider id as in the app's own
+    // lists: (50 + 44) / 2 = 47% total, and the engine's 44% is 22% of the pool.
     const provider = routing.nodes['m:auto:anthropic'];
-    expect(provider.cell).toMatchObject({ value: '49', when: '14h', whenLevel: 'warn', expiringPercent: 7, resetsAtMs: NOW + 14 * HOUR });
+    expect(provider.cell).toMatchObject({ value: '47', when: '14h', whenLevel: 'warn', expiringPercent: 22, resetsAtMs: NOW + 14 * HOUR });
     expect(provider.childIds.map((id) => [routing.nodes[id].cell.value, routing.nodes[id].cell.when])).toEqual([['50', '3d'], ['44', '14h']]);
     expect(routing.nodes['a:plugin:antigravity'].cell).toMatchObject({ value: '8', when: '4d' });
     // Even though the engine appears in the merged provider and beside it, the expiring quota is counted once in the scope headline.
     expect(routing.scopes[0]).toMatchObject({
       headlineSecondary: '1 quota refills soon, so use it freely.',
       headlineAlert: true,
-      headlineExpiringPercent: 7,
+      headlineExpiringPercent: 22,
       headlineExpiringBadge: '1 to use freely',
     });
     expect(provider.headlineExpiringBadge).toBe('1 to use freely');

@@ -49,6 +49,7 @@ vi.mock('@/features/model-groups/providerAccountPools', async (importOriginal) =
 
 import type { TFunction } from 'i18next';
 import { accountRemainingPercent } from '@cindy/maker-shared/mixed-balance';
+import { computeWeightedQuotaPool } from '@cindy/maker-shared/quota-pool-math';
 
 import type { ModelGroupRoute, ModelGroupsConfig, ModelGroupSourceRoute } from '../../../../shared/modelGroups';
 import type { SubscriptionAccountView, SubscriptionPoolView } from '../../../../shared/subscriptionAccounts';
@@ -57,6 +58,7 @@ import {
   buildRelationGraph,
   relatedGraph,
   routeBalanceKey,
+  routeBalanceSignature,
   useRelationGraphData,
   useSelectionBalance,
   type CandidateNames,
@@ -180,6 +182,16 @@ it('gives a route the average of the accounts it uses and lists the ones about t
   expect(node.usageCard?.notices ?? []).toEqual([]);
   // 两个以上来源时卡片写「剩余 N%」，不写「平均」。
   expect(node.usageCard?.identity ?? '').not.toContain('average');
+
+  // 审查 2026-12-05：账号格自己的那份配额此前按显示名拼 id，同名账号对不上「尽情用」的占比；
+  // 指纹此前只看第一波恢复，成员占比变了卡片不重画。
+  const own = buildRelationGraph(input([route])).accounts.filter((cell) => cell.poolMembers?.length === 1);
+  expect(own.length).toBeGreaterThan(0);
+  for (const cell of own) expect(cell.poolMembers![0]!.id).toBe(cell.id);
+  const weighted = computeWeightedQuotaPool(own.map((cell) => cell.poolMembers![0]!), Date.now())!;
+  const balance = { name: 'Main', left: node.left ?? null, usageCard: node.usageCard ?? null, resetSoon: node.resetSoon ?? [], pool: weighted };
+  const moved = { ...weighted, members: weighted.members.map((member, index) => (index === 0 ? { ...member, sharePercent: member.sharePercent + 1 } : member)) };
+  expect(routeBalanceSignature({ ...balance, pool: moved })).not.toBe(routeBalanceSignature(balance));
 
   // 这个来源在路由里关掉了：路由不用它，不为它的账号提醒，也不拿它算平均。
   const off = routeNode([{ ...route, candidates: [{ ...route.candidates[0]!, off: true }] }]);

@@ -10,6 +10,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import { providerUsageReaderSource, providerWeeklyQuotaSource } from '../../../shared/providerQuotaSource';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { isShortQuotaWindow } from '@cindy/maker-shared/quota-pool-math';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
 import {
   splitCodexAccountUsagePayload,
@@ -178,7 +179,7 @@ export function codexWeeklyQuota(
     if (window.windowMinutes === 10_080) {
       const quota = weeklyQuota(window.usedPercent, window.resetsAt, nowMs);
       if (quota && !weekly) weekly = quota;
-    } else if (typeof window.windowMinutes === 'number' && window.windowMinutes > 0 && window.windowMinutes <= 480) {
+    } else if (typeof window.windowMinutes === 'number' && isShortQuotaWindow({ windowMinutes: window.windowMinutes })) {
       if (!shortWindow) shortWindow = window;
     }
   }

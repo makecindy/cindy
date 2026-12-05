@@ -604,19 +604,23 @@ function RailButtonView({
   const accountLines = pool?.hasAccountDetails ? pool.members.map((member) =>
     [
       member.identity,
+      // A number held down by the 5h window is not the weekly figure: say both, as the tooltip does.
       member.remaining === null
         ? '—'
-        : `${t('quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: member.remaining })}`,
+        : member.cycleRemaining !== null && member.cycleRemaining > member.remaining + 1
+          ? `${t('quotaCard.remainingPercent', { percent: member.remaining })} · ${t('modelGroups.balance.cycleRemaining', { percent: member.cycleRemaining })}`
+          : `${t('quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: member.remaining })}`,
       member.fiveHourLabel,
       member.recovery,
-      member.reset,
-      member.resetSoon ? t('subscriptionAccounts.quotaResetSoon') : null,
+      member.resetSoon && member.cycleReset
+        ? `${t('subscriptionAccounts.quotaResetSoon')} · ${member.cycleReset}`
+        : member.reset,
     ]
       .filter(Boolean)
       .join(' · '),
   ) : undefined;
   // 混合余额的格不为「快用完」提醒(换账号是路由的事)，角上只表示有配额可以尽情用(快重置、还用不完)：一个与提示点一样大的小饼图
-  // (黄色的那一块是还没用完的部分)，不用红色(提醒用足，不是报警)。
+  // (青绿色的那一块是还没用完的部分)，不用黄色或红色(是邀请放手去用，不是报警)。
   const mixedExpiringLeft = mixed ? (summarizePoolExpiring(mixed.resetSoon, mixed.pool)?.poolPercent ?? null) : null;
   const warning = mixed ? null : pool?.warning ?? pluginWarning ?? null;
   const resetSoonCount = mixed ? mixed.resetSoon.length : pool?.resetSoonCount ?? (pluginResetSoon ? 1 : 0);

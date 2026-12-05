@@ -25550,7 +25550,7 @@
     "quotaAverage": "平均余量 {{percent}}%",
     "quotaUpdating": "余量待新",
     "quotaResetSoon": "将重置",
-    "quotaAverageHint": "周限额 · 诸账号等权均值",
+    "quotaAverageHint": "周限额 · 依其量之大小权衡",
     "quotaResetHint": "依今耗速，重置时尚有余，可恣用之。",
     "capacity": {
       "weeklyLabel": "周满额参估",
@@ -25915,16 +25915,10 @@
       "tokensRemaining": "约 {{remaining}} / {{total}} tokens",
       "tokensRemainingPartial": "已校约 {{remaining}} tokens",
       "recoveryTitle": "下阶复充",
-      "recoveryUnlockShort": "{{duration}}后启 +{{percent}}%",
-      "recoveryRefillShort": "{{duration}}后复 +{{percent}}%",
       "recoveryKindUnlock": "启封",
       "recoveryKindRefill": "重置",
       "recoveryWaveTokens": "约 {{tokens}} tokens",
-      "recoveryCadenceStaggered": "{{count}} 号错时复充 · 约每 {{interval}} 一复",
-      "recoveryCadenceShort": "五时窗每 {{hours}} 时自复",
-      "recoveryCadenceShortTokens": "五时窗每 {{hours}} 时复约 {{tokens}} tokens",
       "memberShare": "占 {{percent}}%",
-      "weightingEstimatedNote": "数源尚在校准，暂以等阶权衡。",
       "expiringTotal": "占总额 {{percent}}%",
       "expiringTotalTokens": "占总额 {{percent}}% · 约 {{tokens}} tokens"
     }

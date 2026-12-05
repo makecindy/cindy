@@ -38,6 +38,7 @@ import {
 } from "@cindy/maker-shared/subscription-capacity";
 import type { BalancePool } from "./mobileMixedBalance";
 import {
+  mobileCycleQuota,
   mobileQuotaSource,
   mobileWeeklyQuota,
   quotaCountdown,
@@ -112,7 +113,7 @@ function quotaTimeKey(values: QuotaValues, now: number): string {
       quota && [
         quota.remaining,
         quota.resetsAt,
-        subscriptionQuotaOverview([quota], now).reset,
+        subscriptionQuotaOverview([mobileCycleQuota(quota)], now).reset,
         quota.resetsAt === null
           ? null
           : quotaCountdown(quota.resetsAt, now, undefined, quota.windowMinutes),

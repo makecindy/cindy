@@ -400,26 +400,24 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     children: Built[],
     countKey: 'routing.accounts' | 'routing.sources' | 'routing.models',
   ): Built => {
-    let groupPoolMembers: QuotaPoolMemberInput[];
+    // Custom route rows can target different model buckets on the same underlying account
+    // (e.g. Codex Spark vs Codex Astra); only disambiguate keys that appear in multiple rows.
+    const rowKeyCounts = new Map<string, number>();
     if (countKey === 'routing.models') {
-      // Custom route rows can target different model buckets on the same underlying account
-      // (e.g. Codex Spark vs Codex Astra); only disambiguate keys that appear in multiple rows.
-      const rowKeyCounts = new Map<string, number>();
       for (const child of children) {
         const keysInRow = new Set(child.poolMembers.map((m) => m.dedupeKey ?? m.id));
         for (const k of keysInRow) rowKeyCounts.set(k, (rowKeyCounts.get(k) ?? 0) + 1);
       }
-      groupPoolMembers = children.flatMap((child, idx) =>
-        child.poolMembers.map((member) => {
-          const baseKey = member.dedupeKey ?? member.id;
-          return (rowKeyCounts.get(baseKey) ?? 0) > 1
-            ? { ...member, dedupeKey: `${baseKey}::row:${idx}` }
-            : member;
-        }),
-      );
-    } else {
-      groupPoolMembers = children.flatMap((child) => child.poolMembers);
     }
+    const rowKeyOf = (key: string, idx: number): string =>
+      (rowKeyCounts.get(key) ?? 0) > 1 ? `${key}::row:${idx}` : key;
+    const groupPoolMembers: QuotaPoolMemberInput[] = children.flatMap((child, idx) =>
+      child.poolMembers.map((member) => {
+        const baseKey = member.dedupeKey ?? member.id;
+        const key = rowKeyOf(baseKey, idx);
+        return key === baseKey ? member : { ...member, dedupeKey: key };
+      }),
+    );
     const ownPoolMembers = children.flatMap((child) => child.ownPoolMembers);
     const pool = groupPoolMembers.length > 0 ? computeWeightedQuotaPool(groupPoolMembers, host.nowMs) : null;
     const value = pool?.usableNowPercent ?? averageRemainingPercent(children.map((child) => child.value));
@@ -430,8 +428,15 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const accountCount = accountIds.size > 1 ? accountIds.size : undefined;
     const uniqueExpiring = earliestExpiringPerAccount(children.flatMap((child) => child.expiring))
       .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
+    // The share is read per row, under the same keys as the pool members above, so an account
+    // split over several rows keeps its whole share; the list still names the account once.
     const expiringSummary = uniqueExpiring.length > 0
-      ? summarizePoolExpiring(uniqueExpiring, pool)
+      ? summarizePoolExpiring(
+          earliestExpiringPerAccount(
+            children.flatMap((child, idx) => child.expiring.map((leaf) => ({ ...leaf, key: rowKeyOf(leaf.key, idx) }))),
+          ),
+          pool,
+        )
       : null;
     const expiringPercent = expiringSummary?.poolPercent ?? null;
     const expiringItems = uniqueExpiring.map((entry) => entry.item);

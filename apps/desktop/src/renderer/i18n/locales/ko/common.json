@@ -25550,7 +25550,7 @@
     "quotaAverage": "평균 잔여량 {{percent}}%",
     "quotaUpdating": "잔여량 업데이트 대기",
     "quotaResetSoon": "곧 초기화",
-    "quotaAverageHint": "주간 할당량 · 계정별 동일 가중 평균",
+    "quotaAverageHint": "주간 할당량 · 플랜 용량 기준 가중 평균",
     "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남습니다. 마음껏 사용하세요.",
     "capacity": {
       "weeklyLabel": "주간 용량 참고",
@@ -25915,16 +25915,10 @@
       "tokensRemaining": "약 {{remaining}} / {{total}} tokens",
       "tokensRemainingPartial": "보정됨 약 {{remaining}} tokens",
       "recoveryTitle": "다음 회복 예정",
-      "recoveryUnlockShort": "{{duration}} 후 +{{percent}}% 해제",
-      "recoveryRefillShort": "{{duration}} 후 +{{percent}}% 회복",
       "recoveryKindUnlock": "해제",
       "recoveryKindRefill": "초기화",
       "recoveryWaveTokens": "약 {{tokens}} tokens",
-      "recoveryCadenceStaggered": "계정 {{count}}개 시차 회복 · 약 {{interval}}마다 한 번 회복",
-      "recoveryCadenceShort": "5시간 창은 {{hours}}시간마다 자동 회복",
-      "recoveryCadenceShortTokens": "5시간 창은 {{hours}}시간마다 약 {{tokens}} tokens 회복",
-      "memberShare": "{{percent}}%",
-      "weightingEstimatedNote": "일부 소스는 보정 중이며 플랜 등급 기준으로 가중치를 계산했습니다.",
+      "memberShare": "비중 {{percent}}%",
       "expiringTotal": "전체의 {{percent}}%",
       "expiringTotalTokens": "전체의 {{percent}}% · 약 {{tokens}} tokens"
     }

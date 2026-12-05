@@ -237,6 +237,8 @@ export const CAPACITY_RESET_TOLERANCE_MS = 10 * 60_000;
 export const CAPACITY_DROP_RESET_TOLERANCE_PERCENT = 0.5;
 export const CAPACITY_MIN_FULL_USD = 0.5;
 export const CAPACITY_MAX_FULL_USD = 50_000;
+/** Upper bound accepted for a peer's full-cycle token figures (local estimates stay far below). */
+export const CAPACITY_MAX_FULL_TOKENS = 10_000_000_000_000;
 export const CAPACITY_USD_TO_CNY_RATE = 6.7;
 
 const MINUTE_MS = 60_000;
@@ -963,9 +965,12 @@ const DEFAULT_USD_PER_MILLION_WEIGHTED_TOKENS = 3;
 function normalizeFamilyKey(raw: string | null | undefined): string {
   const lower = (raw ?? '').trim().toLowerCase();
   if (!lower) return 'unknown';
-  if (lower === 'anthropic' || lower === 'claude' || lower.startsWith('claude')) return 'claude';
-  if (lower === 'openai' || lower === 'codex' || lower.startsWith('chatgpt')) return 'codex';
-  if (lower === 'xai' || lower === 'grok') return 'grok';
+  // Callers pass a family name or a provider id, which may carry an account suffix
+  // ("anthropic:account:work"); every surface has to land on the same tier table.
+  const head = lower.split(':')[0]!;
+  if (head === 'anthropic' || head.startsWith('claude')) return 'claude';
+  if (head === 'openai' || head === 'codex' || head.startsWith('chatgpt')) return 'codex';
+  if (head === 'xai' || head === 'grok') return 'grok';
   if (lower === 'zhipu' || lower === 'glm' || lower.includes('zhipu') || lower.includes('zai')) return 'zhipu';
   if (lower === 'kimi' || lower.includes('kimi')) return 'kimi';
   if (lower.includes('antigravity') || lower === 'agy' || lower.endsWith(':agy')) return 'plugin:agy';
@@ -1307,15 +1312,26 @@ export function sanitizeSubscriptionCapacityEstimates(
         : undefined;
     const remainingPercent = finiteNonNegative(rec.remainingPercent);
     const cacheReadRatio = finiteNonNegative(rec.cacheReadRatio);
+    const fullUsd = finiteNonNegative(rec.fullUsd);
+    const fullTokens = finiteNonNegative(rec.fullTokens);
     const fullWeightedTokens = finiteNonNegative(rec.fullWeightedTokens);
     const remainingWeightedTokens = finiteNonNegative(rec.remainingWeightedTokens);
+    // A full-cycle figure is the account's weight in a pool: one beyond what a local estimate can
+    // reach would take over the pool's number, so such an entry is dropped like a malformed one.
+    if (
+      (fullUsd ?? 0) > CAPACITY_MAX_FULL_USD ||
+      (fullTokens ?? 0) > CAPACITY_MAX_FULL_TOKENS ||
+      (fullWeightedTokens ?? 0) > CAPACITY_MAX_FULL_TOKENS
+    ) {
+      continue;
+    }
     out.push({
       poolKey,
       ...(poolLabel ? { poolLabel } : {}),
       windowMinutes,
       status,
-      fullUsd: finiteNonNegative(rec.fullUsd),
-      fullTokens: finiteNonNegative(rec.fullTokens),
+      fullUsd,
+      fullTokens,
       ...(fullWeightedTokens !== null ? { fullWeightedTokens } : {}),
       remainingUsd: finiteNonNegative(rec.remainingUsd),
       remainingTokens: finiteNonNegative(rec.remainingTokens),
@@ -1324,7 +1340,7 @@ export function sanitizeSubscriptionCapacityEstimates(
       currentWindowUsd: finiteNonNegative(rec.currentWindowUsd) ?? 0,
       currentWindowTokens: finiteNonNegative(rec.currentWindowTokens) ?? 0,
       cacheReadRatio: cacheReadRatio !== null ? Math.min(1, cacheReadRatio) : null,
-      sampleCount: Math.max(0, Math.floor(finiteNonNegative(rec.sampleCount) ?? 0)),
+      sampleCount: Math.min(CAPACITY_MAX_SAMPLES_PER_POOL, Math.floor(finiteNonNegative(rec.sampleCount) ?? 0)),
       observedDeltaPercent: finiteNonNegative(rec.observedDeltaPercent) ?? 0,
       requiredDeltaPercent: finiteNonNegative(rec.requiredDeltaPercent) ?? CAPACITY_REQUIRED_DELTA_PERCENT,
       updatedAtMs: finiteNonNegative(rec.updatedAtMs) ?? 0,
