@@ -1,6 +1,7 @@
 import { findTrustedXdGhostForScript, getGhostCardService, getGhostPipeDispatcher } from '../cindy-brain/index.js';
 import { tryGetOrcaCollabService } from '../maker-ipc/register.js';
 import { getSessionRowSnapshotStrict, restoreArchivedSessionForSend } from '../localDb/ipc/sessions';
+import { type ResidentStateStoreShape } from './resident-state-store';
 import { SchedulerScriptCapabilityBroker as SharedBroker } from './script-capability-broker';
 import { readSubscriptionUsage } from '../subscription-accounts/runtime.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
@@ -12,8 +13,11 @@ import { getDeviceId } from '../authManager.js';
 import { SUBSCRIPTION_ACCOUNTS_CHANNEL } from '../../shared/subscriptionAccounts.js';
 
 export class SchedulerScriptCapabilityBroker extends SharedBroker {
-  constructor(deps: ConstructorParameters<typeof SharedBroker>[0] = {}) {
-    super(deps, {
+  constructor(
+    deps: ConstructorParameters<typeof SharedBroker>[0] & { residentStateStore?: ResidentStateStoreShape } = {},
+  ) {
+    const { residentStateStore, ...rest } = deps;
+    super(rest, {
       findTrustedXdGhostForScript: (...args) => findTrustedXdGhostForScript(...args),
       getGhostCardService: () => getGhostCardService(),
       getGhostPipeDispatcher: () => getGhostPipeDispatcher(),
@@ -32,6 +36,7 @@ export class SchedulerScriptCapabilityBroker extends SharedBroker {
           (target, channel, args, options) => remoteInvoke(target, channel, args, { ...options,
             preSend: () => { guard(); options?.preSend?.(); } }), device, request),
       },
+      residentStateStore,
     });
   }
 }

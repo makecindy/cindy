@@ -1,4 +1,6 @@
 import { projectForNewTask } from '../mcp-integrations/projectManagementCore.js';
+import * as path from 'node:path';
+import { ResidentStateStore } from './resident-state-store.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
 import { app } from 'electron';
 import { warnMissingHookNode } from './missing-hook-node.desktop.js';
@@ -186,6 +188,7 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
       broker: new SchedulerScriptCapabilityBroker({
         projectForNewTask,
         resolveDefaultModelRoute: resolveDefaultScheduleRoute,
+        residentStateStore: new ResidentStateStore(path.join(app.getPath('userData'), 'automation-state')),
       }),
       logger: deps.logger,
       notifier,

@@ -13,6 +13,7 @@ import type { GhostToolCallResult } from '../../shared/ghost.js';
 import { hasDeliveryNamespace, installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { validateFsRelPath } from '../cindy-brain/fsSlot.js';
 import { assertReviewSessionExternalInputAllowed } from '../reviewer/reviewSessionInputPolicy';
+import { type ResidentStateStoreShape } from './resident-state-store.js';
 import { isManagedScheduledTarget } from './restore-target';
 import { runProviderSharingRequest, type ProviderSharingPorts } from '../mcp-integrations/providerSharingTools.js';
 import { runProviderReadRequest, type ProviderReadPorts } from '../mcp-integrations/providerReadTools.js';
@@ -30,6 +31,8 @@ export interface SchedulerScriptRuntime {
   sessionDispatchAvailable?: () => boolean;
   getSessionRowSnapshotStrict: typeof import('../localDb/sessionDispatchSnapshot.js').getSessionRowSnapshotStrict;
   restoreArchivedSessionForSend: typeof import('../localDb/ipc/sessions').restoreArchivedSessionForSend;
+  /** 自动化自身状态文件存储（state.get/state.set）；未装配时两项能力不可用。 */
+  residentStateStore?: ResidentStateStoreShape;
   settings?: {
     captureScope(): () => void;
     deviceId(): string;
@@ -235,6 +238,8 @@ const SCRIPT_METHOD_CATALOG: ReadonlyArray<{
   { method: 'feishu.recent_chats', capability: 'feishu.read', params: '{count?≤50}', description: '按活跃时间倒序列最近飞书会话' },
   { method: 'feishu.recent_messages', capability: 'feishu.read', params: '{chat_id, count?≤50, start_time?}', description: '拉指定飞书会话最近消息(新→旧,start_time 增量)' },
   { method: 'sessions.dispatch', capability: 'sessions.dispatch', params: '{message, title?, target_session_id?, idempotency_key?, silent?}', description: '创建或唤醒 Cindy 会话并投递消息（silent=true 时本轮静默，正常完成不进收件箱待处理）' },
+  { method: 'state.get', capability: 'state.get', params: '{key}', description: '读本自动化自己状态文件里的一个键（文件缺失或键不存在返回 null）；与其他自动化完全隔离' },
+  { method: 'state.set', capability: 'state.set', params: '{key,value}', description: '合并写入本自动化状态文件的一个键；原子写入，整个文件上限 256 KB，超限整体拒绝且原状态不变' },
 ];
 
 /**
@@ -321,7 +326,8 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
             ...entry,
             available: entry.capability === null || (granted.has(entry.capability)
               && ((entry.capability !== 'settings.read' && entry.capability !== 'usage.read') || !!this.runtime.settings)
-              && (entry.capability !== 'sessions.dispatch' || this.runtime.sessionDispatchAvailable?.() !== false)),
+              && (entry.capability !== 'sessions.dispatch' || this.runtime.sessionDispatchAvailable?.() !== false)
+              && (!entry.capability.startsWith('state.') || !!this.runtime.residentStateStore)),
           })),
         };
       case 'settings.list_provider_share_members':
@@ -591,6 +597,24 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           target_last_user_send_at: result.targetLastUserSendAt,
           worktree_path: result.worktreePath,
         };
+      }
+      case 'state.get': {
+        requireCapability(granted, 'state.get');
+        const store = this.runtime.residentStateStore;
+        if (!store) fail('UNSUPPORTED_CAPABILITY', 'Automation state is unavailable on this host');
+        const key = requireString(params, 'key');
+        const state = store.read(context.schedule.id);
+        const found = Object.prototype.hasOwnProperty.call(state, key);
+        return { key, found, value: found ? (state[key] ?? null) : null };
+      }
+      case 'state.set': {
+        requireCapability(granted, 'state.set');
+        const store = this.runtime.residentStateStore;
+        if (!store) fail('UNSUPPORTED_CAPABILITY', 'Automation state is unavailable on this host');
+        const key = requireString(params, 'key');
+        if (!('value' in params)) fail('INVALID_ARGS', 'value is required');
+        store.set(context.schedule.id, key, params.value);
+        return { key, written: true };
       }
       default:
         fail('METHOD_NOT_FOUND', `script capability method not available: ${request.method}`);
