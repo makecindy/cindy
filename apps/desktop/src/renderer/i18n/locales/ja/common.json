@@ -1656,9 +1656,9 @@
       "scopeRoutes": "スマートルーティング",
       "left": "{{name}} は残り {{n}}% です。",
       "unread": "{{name}} はまだ取得できていません。",
-      "expiring_other": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
-      "expiringShort": "まもなく失効",
-      "expiringBadge_other": "{{count}} 件まもなく失効",
+      "expiring_other": "{{count}} 件の枠がまもなく満タンに戻ります。思いきり使えます",
+      "expiringShort": "思いきり使える",
+      "expiringBadge_other": "{{count}} 件 思いきり使える",
       "accounts_other": "アカウント {{count}} 件",
       "sources_other": "ソース {{count}} 件",
       "models_other": "モデル {{count}} 件",
@@ -1723,6 +1723,7 @@
       "full": "満タンです。",
       "relaxed": "ペースに余裕があります。",
       "onPace": "ペースは標準です。",
+      "useFreely": "{{window}}の枠は残り {{n}}%、あと {{duration}}で満タンに戻ります。思いきり使えます。",
       "windowRefresh": "{{window}}の枠は{{at}}に更新",
       "usedUpWithResets_other": "リセットがあと {{n}} 回使えます。使うとすぐ満タンに戻ります。"
     },
@@ -1804,7 +1805,12 @@
       "capacityDetailCache": "公開 API 参考価格とこの端末での {{samples}} 回のクォータ変動（計 {{delta}}%、キャッシュ参照 {{cache}}%）から算出。他端末の使用量は除外します。",
       "capacityWarmingProgress": "計測中 {{current}}% / {{target}}%",
       "capacityWarmingEmpty": "利用しながら校正中",
-      "capacityWarmingDetail": "この端末で累計 {{target}}% のクォータ消費を観測すると推定値が表示されます。"
+      "capacityWarmingDetail": "この端末で累計 {{target}}% のクォータ消費を観測すると推定値が表示されます。",
+      "nextRecovery": "次の回復予定",
+      "nextRecoveryUnlock": "+{{percent}}% 解除",
+      "nextRecoveryRefill": "+{{percent}}% 回復",
+      "nextRecoverySub": "{{duration}}後 · 約 {{tokens}} tokens",
+      "nextRecoverySubPlain": "{{duration}}後"
     },
     "action": {
       "newTask": "{{name}} で新しいタスクを開始",
@@ -25751,8 +25757,8 @@
     "quotaAverage": "クォータ残り {{percent}}%（平均）",
     "quotaUpdating": "クォータ更新待ち",
     "quotaResetSoon": "まもなくリセット",
-    "quotaAverageHint": "週間クォータ · アカウントごとの単純平均",
-    "quotaResetHint": "現在の利用ペースではリセット時にクォータが残る見込みです。24時間以内は黄色、6時間以内は赤色で表示します。",
+    "quotaAverageHint": "週間クォータ · プラン容量で加重平均",
+    "quotaResetHint": "現在の利用ペースではリセット時にクォータが残る見込みです。思いきり使えます。",
     "capacity": {
       "weeklyLabel": "週間満額の目安",
       "monthlyLabel": "月間満額の目安",
@@ -26106,12 +26112,21 @@
     "balance": {
       "current": "使用中",
       "sources": "すべてのソース",
-      "expiringShort": "まもなく失効",
-      "expiringTitle_one": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
-      "expiringTitle_other": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
+      "expiringShort": "思いきり使える",
+      "expiringTitle_one": "{{count}} 件の枠がまもなく満タンに戻ります。思いきり使えます",
+      "expiringTitle_other": "{{count}} 件の枠がまもなく満タンに戻ります。思いきり使えます",
       "expiringMore_one": "ほか {{count}} 件",
       "expiringMore_other": "ほか {{count}} 件",
-      "expiringHint": "リセット後は残りません。今のうちに使いましょう。"
+      "cycleRemaining": "周期残り {{percent}}%",
+      "tokensRemaining": "約 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "計測済み約 {{remaining}} tokens",
+      "recoveryTitle": "次の回復予定",
+      "recoveryKindUnlock": "解除",
+      "recoveryKindRefill": "リセット",
+      "recoveryWaveTokens": "約 {{tokens}} tokens",
+      "memberShare": "配分 {{percent}}%",
+      "expiringTotal": "全体の {{percent}}%",
+      "expiringTotalTokens": "全体の {{percent}}% · 約 {{tokens}} tokens"
     }
   },
   "projectSettings": {

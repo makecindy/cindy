@@ -1656,9 +1656,9 @@
       "scopeRoutes": "智慧路由",
       "left": "{{name}} 尚餘 {{n}}%。",
       "unread": "{{name}} 餘量未讀。",
-      "expiring_other": "{{count}} 份配額將屆期而未盡",
-      "expiringShort": "將屆期",
-      "expiringBadge_other": "{{count}} 份將屆期",
+      "expiring_other": "{{count}} 份配額將復盈，可恣用之",
+      "expiringShort": "可恣用",
+      "expiringBadge_other": "{{count}} 份可恣用",
       "accounts_other": "{{count}} 個名籍",
       "sources_other": "{{count}} 源",
       "models_other": "{{count}} 模型",
@@ -1723,6 +1723,7 @@
       "full": "盈矣。",
       "relaxed": "步調從容。",
       "onPace": "步調如常。",
+      "useFreely": "{{window}}尚餘 {{n}}%，{{duration}}後復盈，可恣用之。",
       "windowRefresh": "{{window}}之期，{{at}}更新",
       "usedUpWithResets_other": "尚有 {{n}} 次限額重置可用，用之即刻回滿。"
     },
@@ -1804,7 +1805,12 @@
       "capacityDetailCache": "依公開 API 參價與本機 {{samples}} 次限額之變（累 {{delta}}%，快取命中約 {{cache}}%）推算，他機耗用不計入校準。",
       "capacityWarmingProgress": "已採 {{current}}% / {{target}}%",
       "capacityWarmingEmpty": "尚待續用以校準",
-      "capacityWarmingDetail": "本機累觀 {{target}}% 限額耗用後，即自動呈其約估，唯於本地推算。"
+      "capacityWarmingDetail": "本機累觀 {{target}}% 限額耗用後，即自動呈其約估，唯於本地推算。",
+      "nextRecovery": "下階復充",
+      "nextRecoveryUnlock": "啟封 +{{percent}}%",
+      "nextRecoveryRefill": "復充 +{{percent}}%",
+      "nextRecoverySub": "{{duration}}後 · 約 {{tokens}} tokens",
+      "nextRecoverySubPlain": "{{duration}}後"
     },
     "action": {
       "newTask": "以 {{name}} 新開差事",
@@ -25751,8 +25757,8 @@
     "quotaAverage": "平均餘量 {{percent}}%",
     "quotaUpdating": "餘量待新",
     "quotaResetSoon": "將重置",
-    "quotaAverageHint": "週限額 · 諸帳號等權均值",
-    "quotaResetHint": "依今耗速，重置時或尚有餘：距重置 24 小時內示黃，6 小時內示紅。",
+    "quotaAverageHint": "週限額 · 依其量之大小權衡",
+    "quotaResetHint": "依今耗速，重置時尚有餘，可恣用之。",
     "capacity": {
       "weeklyLabel": "週滿額參估",
       "monthlyLabel": "月滿額參估",
@@ -26106,12 +26112,21 @@
     "balance": {
       "current": "方用",
       "sources": "諸源",
-      "expiringShort": "將屆期",
-      "expiringTitle_one": "{{count}} 份配額將屆期而未盡",
-      "expiringTitle_other": "{{count}} 份配額將屆期而未盡",
+      "expiringShort": "可恣用",
+      "expiringTitle_one": "{{count}} 份配額將復盈，可恣用之",
+      "expiringTitle_other": "{{count}} 份配額將復盈，可恣用之",
       "expiringMore_one": "另有 {{count}} 份",
       "expiringMore_other": "另有 {{count}} 份",
-      "expiringHint": "重置則不存，宜及今用之。"
+      "cycleRemaining": "週期餘 {{percent}}%",
+      "tokensRemaining": "約 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "已校約 {{remaining}} tokens",
+      "recoveryTitle": "下階復充",
+      "recoveryKindUnlock": "啟封",
+      "recoveryKindRefill": "重置",
+      "recoveryWaveTokens": "約 {{tokens}} tokens",
+      "memberShare": "佔 {{percent}}%",
+      "expiringTotal": "佔總額 {{percent}}%",
+      "expiringTotalTokens": "佔總額 {{percent}}% · 約 {{tokens}} tokens"
     }
   },
   "projectSettings": {

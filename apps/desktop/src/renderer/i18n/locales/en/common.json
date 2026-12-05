@@ -1675,11 +1675,11 @@
       "scopeRoutes": "Smart routing",
       "left": "{{name}} has {{n}}% left.",
       "unread": "{{name}} has no reading yet.",
-      "expiring_one": "{{count}} quota expiring unused",
-      "expiring_other": "{{count}} quotas expiring unused",
-      "expiringShort": "Expiring",
-      "expiringBadge_one": "{{count}} expiring",
-      "expiringBadge_other": "{{count}} expiring",
+      "expiring_one": "{{count}} quota refills soon, so use it freely",
+      "expiring_other": "{{count}} quotas refill soon, so use them freely",
+      "expiringShort": "Use freely",
+      "expiringBadge_one": "{{count}} to use freely",
+      "expiringBadge_other": "{{count}} to use freely",
       "accounts_one": "{{count}} account",
       "accounts_other": "{{count}} accounts",
       "sources_one": "{{count}} source",
@@ -1748,6 +1748,7 @@
       "full": "Full.",
       "relaxed": "Plenty of room at this pace.",
       "onPace": "On pace.",
+      "useFreely": "{{window}} quota has {{n}}% left and refills in {{duration}}. Use it freely.",
       "windowRefresh": "{{window}} window refreshes {{at}}",
       "usedUpWithResets_one": "{{n}} reset is available; using it refills right away.",
       "usedUpWithResets_other": "{{n}} resets are available; using one refills right away."
@@ -1831,7 +1832,12 @@
       "capacityDetailCache": "Estimated locally from {{samples}} quota deltas ({{delta}}% total, {{cache}}% cache reads) using public API reference prices. Usage on other devices is excluded from calibration.",
       "capacityWarmingProgress": "{{current}}% / {{target}}% sampled",
       "capacityWarmingEmpty": "Calibrating with local usage",
-      "capacityWarmingDetail": "Estimates appear after {{target}}% cumulative local quota usage is observed in this window."
+      "capacityWarmingDetail": "Estimates appear after {{target}}% cumulative local quota usage is observed in this window.",
+      "nextRecovery": "Next recovery",
+      "nextRecoveryUnlock": "+{{percent}}% unlocks",
+      "nextRecoveryRefill": "+{{percent}}% resets",
+      "nextRecoverySub": "in {{duration}} · ~{{tokens}} tokens",
+      "nextRecoverySubPlain": "in {{duration}}"
     },
     "action": {
       "newTask": "Start a task with {{name}}",
@@ -25896,8 +25902,8 @@
     "quotaAverage": "Average remaining {{percent}}%",
     "quotaUpdating": "Quota updating",
     "quotaResetSoon": "Resets soon",
-    "quotaAverageHint": "Weekly quota · Equal weight per account",
-    "quotaResetHint": "At the current pace, quota may remain at reset: yellow within 24 hours, red within 6 hours.",
+    "quotaAverageHint": "Weekly quota · Weighted by plan size",
+    "quotaResetHint": "At the current pace, quota will still be left when it resets, so use it freely.",
     "capacity": {
       "weeklyLabel": "Est. weekly capacity",
       "monthlyLabel": "Est. monthly capacity",
@@ -26254,12 +26260,21 @@
     "balance": {
       "current": "In use",
       "sources": "All sources",
-      "expiringShort": "Expiring",
-      "expiringTitle_one": "{{count}} quota expiring unused",
-      "expiringTitle_other": "{{count}} quotas expiring unused",
+      "expiringShort": "Use freely",
+      "expiringTitle_one": "{{count}} quota refills soon, so use it freely",
+      "expiringTitle_other": "{{count}} quotas refill soon, so use them freely",
       "expiringMore_one": "{{count}} more",
       "expiringMore_other": "{{count}} more",
-      "expiringHint": "Unused quota is lost at reset. Use it now."
+      "cycleRemaining": "Cycle {{percent}}%",
+      "tokensRemaining": "~{{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "~{{remaining}} tokens calibrated",
+      "recoveryTitle": "Next recovery",
+      "recoveryKindUnlock": "unlocks",
+      "recoveryKindRefill": "resets",
+      "recoveryWaveTokens": "~{{tokens}} tokens",
+      "memberShare": "{{percent}}% share",
+      "expiringTotal": "{{percent}}% of total",
+      "expiringTotalTokens": "{{percent}}% of total · ~{{tokens}} tokens"
     }
   },
   "projectSettings": {

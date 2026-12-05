@@ -25,7 +25,7 @@ import type {
 } from '@cindy/maker-shared/subscription-usage';
 import { isXaiWeeklyUsageCurrent } from '@cindy/maker-shared/subscription-usage';
 import { isSessionActivityRunning, type SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
-import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
+import { capacityPlanLabel, type SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
 
 import type { MenubarColor, MenubarUsageScope, MenubarUsageScopeData } from '../../shared/menubarQuota.js';
 import { sessionProviderSource } from '../../shared/sessionProviderSource.js';
@@ -708,6 +708,7 @@ export function subscriptionPoolSources(provider: ProviderView, pool: Subscripti
       plan: (source.family === 'claude'
         ? formatClaudeSubscriptionPlanLabel(account.plan, account.planTier, account.planDisplayName)
         : formatCodexPlanLabel(account.planType ?? account.plan)) ?? source.plan,
+      capacityPlan: capacityPlanLabel(source.family, account) ?? source.capacityPlan,
       accountKeys: [...(source.accountKeys ?? []), ...(account.accountKey ? [`${source.family}:verified:${account.accountKey}`] : []), ...(identity ? [`${source.family}:identity:${identity.toLowerCase()}`] : [])],
       pooled: true,
       consuming: account.running > 0,
@@ -759,6 +760,7 @@ export function claudeSource(
     ...(customName ? { label: customName, providerName: customName } : {}),
     account: provider.id === 'anthropic' ? null : accountIdentity(provider),
     plan: formatClaudeSubscriptionPlanLabel(snapshot?.subscriptionType, snapshot?.planTier, snapshot?.planDisplayName),
+    capacityPlan: capacityPlanLabel('claude', { plan: snapshot?.subscriptionType, planTier: snapshot?.planTier, planDisplayName: snapshot?.planDisplayName }),
     windows,
     credits: null,
     creditsUnlimited: false,
