@@ -148,6 +148,41 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     expect(pool.recovery.cadence.shortTypicalTokens).toBe(360_000_000);
   });
 
+  it.each([
+    { monthlyRemaining: null, percent: 100, tokens: 500_000_000, usd: 250 },
+    { monthlyRemaining: 20, percent: 20, tokens: 200_000_000, usd: 100 },
+  ])('caps the 5h recovery estimate at the projected cycle (monthly remaining: $monthlyRemaining)', ({ monthlyRemaining, percent, tokens, usd }) => {
+    const pool = computeWeightedQuotaPool(
+      [
+        {
+          id: 'solo',
+          name: 'Solo',
+          family: 'claude',
+          windows: [
+            { remainingPercent: 0, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300, kind: 'session' },
+            { remainingPercent: 0, resetsAtMs: NOW + HOUR, windowMinutes: 10_080, kind: 'week' },
+            ...(monthlyRemaining === null ? [] : [
+              { remainingPercent: monthlyRemaining, resetsAtMs: NOW + DAY, windowMinutes: 43_200, kind: 'period' as const },
+            ]),
+          ],
+          capacity: [
+            readyEst({ fullUsd: 500, fullTokens: 1_000_000_000 }),
+            readyEst({ poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, windowMinutes: 300, fullUsd: 250, fullTokens: 500_000_000 }),
+          ],
+        },
+      ],
+      NOW,
+    );
+
+    expect(pool.recovery.nextWave).toMatchObject({
+      atMs: NOW + 2 * HOUR,
+      kind: 'unlock',
+      projectedPercent: percent,
+      deltaTokens: tokens,
+      deltaUsd: usd,
+    });
+  });
+
   it('keeps multi-account pool on cycle capacity while any account is runnable, and switches to dual-layer 5h throttle only when all accounts are 5h-blocked', () => {
     const weeklyEst = readyEst({ fullUsd: 1000, fullTokens: 2_000_000_000 });
     // Case 1: Only 1 of 2 accounts is 5h-blocked; sibling is healthy -> NOT shortThrottled.

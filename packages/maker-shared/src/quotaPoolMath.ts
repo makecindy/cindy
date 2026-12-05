@@ -719,7 +719,8 @@ export function computeQuotaRecoveryForecast(
     const memberIds = new Set<string>();
     const memberNames: string[] = [];
     members.forEach((member, index) => {
-      const gain = displayed(levels[index]!, throttled) - displayed(previousLevels[index]!, previousThrottled);
+      const level = levels[index]!;
+      const gain = displayed(level, throttled) - displayed(previousLevels[index]!, previousThrottled);
       if (gain <= 0.5) return;
       contributors += 1;
       const own = cluster.filter((reset) => reset.index === index);
@@ -738,7 +739,7 @@ export function computeQuotaRecoveryForecast(
       if (unlocked && member.shortWindow) {
         // A fresh 5h window gives back what was used of it, never more than the cycle still holds.
         const shortUsed = clampPercent(100 - member.shortWindow.remainingPercent) / 100;
-        const cycleLeft = member.cycleRemainingPercent / 100;
+        const cycleLeft = level.cycle / 100;
         if (member.shortFullTokens !== null) {
           tokens = Math.round(
             Math.min(
