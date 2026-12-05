@@ -10,6 +10,8 @@ import path from 'node:path';
 
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
+import { MAX_OVERRIDE_ENTRIES_PER_SECTION } from '../model-plane/localCatalogOverrides.js';
+
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'model-catalog-overrides-test-'));
 const owner = { current: 'owner-a', generation: 1 };
 afterAll(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
@@ -27,8 +29,9 @@ vi.mock('../../ownerContext.js', () => ({
 
 const {
   MAX_MODEL_CATALOG_OVERRIDE_FILE_BYTES,
-  modelCatalogOverridePortableSettings,
+  ModelCatalogOverrideLossError,
   readModelCatalogOverrides,
+  modelCatalogOverridePortableSettings,
   readModelImageInputOverride,
   writeModelImageInputOverride,
 } = await import('../model-catalog-override-store.js');
