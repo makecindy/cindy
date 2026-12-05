@@ -604,6 +604,25 @@ describe('Claude Code translator: replies that only echo harness reminders', () 
     expect(doneSilentStopFlag(events)).toBeUndefined();
   });
 
+  it('replaces an over-long leading reminder that already streamed with the authoritative clean reply', async () => {
+    // 开头的 <system-reminder> 超过 4000 字扣留上限，流式时会原样放出；收尾去掉后要标成权威全文，
+    // 否则持久化层留着流式时的原文落库。
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker());
+    const longReminder = `<system-reminder>\n${'x'.repeat(4100)}\n</system-reminder>`;
+    const raw = `${longReminder}\n\n好的，我先看看日志。`;
+
+    pushStreamedTextMessage(queue, ctx, raw);
+    pushEndTurnResult(queue, ctx, raw);
+
+    const events = await drain(queue);
+    expect(textEvents(events).filter((t) => !t.isFinal).map((t) => t.text).join('')).toContain('<system-reminder>');
+    expect(textEvents(events).filter((t) => t.isFinal)).toEqual([
+      { text: '好的，我先看看日志。', isFinal: true, isFullText: true },
+    ]);
+    expect(doneSilentStopFlag(events)).toBeUndefined();
+  });
+
   it.each([
     ['a plain answer', '好的，我先看看这个项目的 README。'],
     ['an inline mention of the tag', 'Claude Code 会在上下文里插入 `<system-reminder>` 标签提醒模型。'],

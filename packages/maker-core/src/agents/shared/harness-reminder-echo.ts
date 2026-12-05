@@ -157,6 +157,8 @@ export function stripHarnessReminderEcho(text: string): string {
 export interface HarnessReminderEchoHold {
   echoPending?: string;
   echoSettled?: boolean;
+  /** 本块开头的提示块已在流式时扣下丢掉（放出去的文字里没有它们）。 */
+  echoDropped?: boolean;
 }
 
 /**
@@ -174,5 +176,6 @@ export function holdHarnessReminderEchoDelta(hold: HarnessReminderEchoHold, delt
   }
   hold.echoSettled = true;
   hold.echoPending = '';
+  if (leading.markers > 0) hold.echoDropped = true;
   return leading.markers > 0 ? combined.slice(leading.end) : combined;
 }

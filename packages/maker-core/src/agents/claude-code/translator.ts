@@ -1928,19 +1928,26 @@ function handleAssistant(
     if (block.type === 'text' && typeof block.text === 'string') {
       const prefix = `${parentStreamKey}:`;
       let streamedVisible = false;
+      let echoDroppedWhileStreaming = false;
       for (const [key, hold] of ctx.rt.streamStopTokenByKey) {
         if (key === parentStreamKey || key.startsWith(prefix)) {
           streamedVisible ||= hold.emitted;
+          echoDroppedWhileStreaming ||= hold.echoDropped === true;
           ctx.rt.streamStopTokenByKey.delete(key);
         }
       }
-      const visibleText = visibleClaudeText(block.text);
+      const citationFreeText = stripInternalWebCitations(block.text);
+      const visibleText = stripHarnessReminderEcho(citationFreeText);
       if (!parentToolUseId) ctx.turn.text += visibleText;
       if (visibleText.length > 0) {
         recordRootEmittedText(ctx, visibleText, parentToolUseId);
+        // 开头的提示块超过扣留上限时已原样流出，收尾才去掉：标成权威全文，让已显示和
+        // 待落库的文字整体换成去掉提示后的正文。
+        const leakedEcho = streamedVisible && !echoDroppedWhileStreaming && !parentToolUseId &&
+          visibleText !== citationFreeText;
         queue.push({
           type: 'text',
-          data: { text: visibleText, isFinal: true },
+          data: { text: visibleText, isFinal: true, ...(leakedEcho ? { isFullText: true } : {}) },
           source: 'claude-code',
           agentMeta: assistantMeta,
         });
