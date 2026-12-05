@@ -21,9 +21,11 @@ import type { AgentEvent, AgentTaskStatus, AgentTaskUsage, AgentTaskUpdateEventD
 import { normalizeWorkflowProgressEntries } from '@cindy/maker-shared/agent-task';
 import {
   extractNonSecretErrorSignals,
+  extractProviderSafetyRefusalCategory,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isCindyGatewayProxyTokenInvalidError,
   isProviderSafetyRefusalError,
+  isSafetyRefusalStopReason,
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
@@ -108,8 +110,16 @@ export interface TurnState {
     usageLimit?: boolean;
     /** Extracted before redaction, which can make an upstream JSON envelope unparsable. */
     modelAccessDenied?: boolean;
+    safetyRefusal?: boolean;
+    refusalCategory?: string;
     retryAttempt?: number;
     maxRetries?: number;
+  } | null;
+  /** Structured safety refusal metadata from `model_refusal_no_fallback` or assistant `stop_details`. */
+  pendingRefusal?: {
+    category?: string;
+    originalModel?: string;
+    refusedUserMessageUuid?: string;
   } | null;
   /**
    * 本 turn 是否由 maker 侧主动 interrupt(用户点停止 handle.abort() / upstream
@@ -606,6 +616,7 @@ function resetTurnState(turn: TurnState): void {
   turn.hasEmittedText = false;
   turn.uiEmittedText = '';
   turn.pendingApiError = null;
+  turn.pendingRefusal = null;
   turn.interruptRequested = false;
   turn.lastAssistantMsgHadSubstance = true;
   turn.lastAssistantRequestId = undefined;
@@ -1317,6 +1328,10 @@ function handleSystem(
     retry_delay_ms?: number;
     error_status?: number | null;
     error?: string;
+    original_model?: string;
+    request_id?: string | null;
+    api_refusal_category?: string | null;
+    refused_user_message_uuid?: string | null;
     // task_updated 专属:增量补丁(SDKTaskUpdatedMessage.patch)。只声明渲染需要的字段,
     // end_time / total_paused_ms / is_backgrounded 目前不进事件流。
     patch?: { status?: string; description?: string; error?: string };
@@ -1324,6 +1339,25 @@ function handleSystem(
   queue: EventQueue,
   ctx: TranslateContext,
 ): void {
+  if (msg.subtype === 'model_refusal_no_fallback') {
+    const category =
+      typeof msg.api_refusal_category === 'string' && msg.api_refusal_category.trim().length > 0
+        ? msg.api_refusal_category.trim().toLowerCase()
+        : undefined;
+    ctx.turn.pendingRefusal = {
+      ...(category ? { category } : {}),
+      ...(typeof msg.original_model === 'string' && msg.original_model ? { originalModel: msg.original_model } : {}),
+      ...(typeof msg.refused_user_message_uuid === 'string' && msg.refused_user_message_uuid
+        ? { refusedUserMessageUuid: msg.refused_user_message_uuid }
+        : {}),
+    };
+    ctx.log.warn('SDK ◀ model refusal without SDK fallback', {
+      ...(category ? { category } : {}),
+      ...(typeof msg.original_model === 'string' ? { model: msg.original_model } : {}),
+      ...(typeof msg.request_id === 'string' ? { requestId: msg.request_id } : {}),
+    });
+    return;
+  }
   if (msg.subtype === 'init' && typeof msg.session_id === 'string') {
     // model / permissionMode 优先用 SDK 在 init 里回执的真实值; effort SDK 不返回, 用 mutable 态。
     ctx.log.debug('SDK ▶ turn start (system init)', {
@@ -1700,7 +1734,11 @@ function recordRootEmittedText(ctx: TranslateContext, text: string, parentToolUs
 
 function handleAssistant(
   msg: {
-    message?: { content?: Array<Record<string, unknown>> };
+    message?: {
+      content?: Array<Record<string, unknown>>;
+      stop_reason?: string | null;
+      stop_details?: { type?: string; category?: string | null; explanation?: string | null } | null;
+    };
     error?: string;
     parent_tool_use_id?: string | null;
   },
@@ -1718,6 +1756,15 @@ function handleAssistant(
   ) {
     ctx.turn.lastAssistantRequestId = assistantMeta.requestId;
   }
+
+  const stopDetails = msg.message?.stop_details;
+  const stopDetailsIsRefusal =
+    typeof stopDetails?.type === 'string' && stopDetails.type.trim().toLowerCase() === 'refusal';
+  const stopDetailsCategory =
+    stopDetailsIsRefusal && typeof stopDetails?.category === 'string' && stopDetails.category.trim().length > 0
+      ? stopDetails.category.trim().toLowerCase()
+      : undefined;
+  const messageStopIsRefusal = isSafetyRefusalStopReason(msg.message?.stop_reason) || stopDetailsIsRefusal;
 
   // SDK API-error envelope: msg.error 是 SDKAssistantMessageError tag
   // (invalid_request / authentication_failed / rate_limit / server_error /
@@ -1744,12 +1791,22 @@ function handleAssistant(
       .trim();
     const errorMessage = errorText || `SDK error: ${msg.error}`;
     const errorSignals = extractNonSecretErrorSignals(errorMessage);
+    const safetyRefusal =
+      messageStopIsRefusal ||
+      ctx.turn.pendingRefusal != null ||
+      isProviderSafetyRefusalError(errorMessage);
+    const refusalCategory =
+      stopDetailsCategory ??
+      ctx.turn.pendingRefusal?.category ??
+      (safetyRefusal ? extractProviderSafetyRefusalCategory(errorMessage) : undefined);
     ctx.turn.pendingApiError = {
       ...ctx.turn.pendingApiError,
       message: redactSensitiveText(errorMessage),
       sdkError: redactSensitiveText(msg.error),
       agentMeta: assistantMeta,
-      modelAccessDenied: isModelAccessDenied(errorMessage, errorSignals.errorStatus),
+      modelAccessDenied: !safetyRefusal && isModelAccessDenied(errorMessage, errorSignals.errorStatus),
+      ...(safetyRefusal ? { safetyRefusal: true } : {}),
+      ...(refusalCategory ? { refusalCategory } : {}),
       ...(errorSignals.errorStatus !== undefined
         ? { errorStatus: errorSignals.errorStatus }
         : {}),
@@ -1765,6 +1822,16 @@ function handleAssistant(
   const parentToolUseId = typeof msg.parent_tool_use_id === 'string' && msg.parent_tool_use_id
     ? msg.parent_tool_use_id
     : undefined;
+  if (!parentToolUseId) {
+    if (messageStopIsRefusal) {
+      ctx.turn.pendingRefusal = {
+        ...ctx.turn.pendingRefusal,
+        ...(stopDetailsCategory ? { category: stopDetailsCategory } : {}),
+      };
+    } else {
+      ctx.turn.pendingRefusal = null;
+    }
+  }
   // Child envelopes interleave with the root stream; they are never its
   // transcript fallback (including when the next root wrapper omits parent).
   if (!parentToolUseId) ctx.rt.lastAssistantMeta = assistantMeta;
@@ -2527,8 +2594,12 @@ function handleResult(
   // ingestApiCallUsage 累进 currentTurn。若此时当成全 0, "消耗了 token 但 result 没带 usage"
   // 的正常轮会被误判成空响应 terminal error(Codex P2)。tracker.getTurnUsage() 在 endTurn
   // 之前读到的正是本轮 streamed 累计;真正的空网关响应该累计也为 0, 不影响判定。
+  const isRefusalStop =
+    isSafetyRefusalStopReason(msg.stop_reason) ||
+    ctx.turn.pendingRefusal != null ||
+    ctx.turn.pendingApiError?.safetyRefusal === true;
   const emitted = ctx.turn.uiEmittedText;
-  const full = !msg.is_error && typeof msg.result === 'string'
+  const full = !msg.is_error && !isRefusalStop && typeof msg.result === 'string'
     ? stripInternalWebCitations(msg.result)
     : '';
   let turnUsageDeltaAllZero: boolean;
@@ -2546,7 +2617,6 @@ function handleResult(
       trackerTurn.cacheRead === 0 &&
       trackerTurn.cacheCreate === 0;
   }
-  const isRefusalStop = msg.stop_reason === 'refusal';
   const isEmptyResponseTurn =
     !msg.is_error &&
     !isRefusalStop &&
@@ -2834,6 +2904,7 @@ function handleResult(
   // 存在于 result.result 兜出的未流式尾段;mismatch 分支由下方补扫兜底。
   const leakedMarkupGuard =
     !msg.is_error &&
+    !isRefusalStop &&
     !ctx.turn.interruptRequested &&
     !ctx.turn.sawCompactBoundary &&
     ctx.turn.toolUses === 0;
@@ -2894,14 +2965,28 @@ function handleResult(
   // 后 drain 出的 error_during_execution result 不是上游失败, 补 error 会把"用户点
   // 停止"误报成"执行失败"、并让 watchdog 场景双发 banner(见 TurnState 字段注释)。
   let modelAccessMessage: string | undefined;
-  if (!msg.is_error && !ctx.turn.interruptRequested && isRefusalStop
-    && ctx.turn.uiEmittedText.length === 0 && fallbackTail.length === 0) {
+  const pendingRefusalCategory =
+    ctx.turn.pendingRefusal?.category ?? ctx.turn.pendingApiError?.refusalCategory;
+  if (!msg.is_error && !ctx.turn.interruptRequested && isRefusalStop) {
+    const rawResult = typeof msg.result === 'string' ? msg.result.trim() : '';
+    const redactedRefusalResult = rawResult && isProviderSafetyRefusalError(rawResult)
+      ? redactSensitiveText(rawResult)
+      : '';
+    const refusalMessage =
+      ctx.turn.pendingApiError?.message ||
+      redactedRefusalResult ||
+      'The model provider blocked this response under its safety policy.';
+    const refusalCategory =
+      pendingRefusalCategory ??
+      extractProviderSafetyRefusalCategory(rawResult) ??
+      extractProviderSafetyRefusalCategory(ctx.turn.pendingApiError?.message ?? '');
     queue.push({
       type: 'error',
       data: {
-        message: 'The model provider blocked this response under its safety policy.',
+        message: refusalMessage,
         isTerminal: true,
         reason: PROVIDER_SAFETY_REFUSAL_REASON,
+        ...(refusalCategory ? { refusalCategory } : {}),
       },
       source: 'claude-code',
     });
@@ -2917,6 +3002,11 @@ function handleResult(
       [rawResult, errDetail, pendingApiError?.message].some((candidate) =>
         Boolean(candidate && isProviderSafetyRefusalError(candidate)),
       );
+    const refusalCategory = isSafetyRefusal
+      ? (pendingRefusalCategory ??
+          extractProviderSafetyRefusalCategory(rawResult) ??
+          extractProviderSafetyRefusalCategory(pendingApiError?.message ?? ''))
+      : undefined;
     const usageLimit =
       !isSafetyRefusal && (pendingApiError?.usageLimit === true || resultSignals.usageLimit);
     // 多个窗口同时被拒时取最晚的重置,早醒只会再撞一次限额。已过点也照带:
@@ -2950,7 +3040,10 @@ function handleResult(
     // 隐藏必败的 Retry(原样重发必然再撞同一个 4xx)并给出压缩 / 新开会话入口;
     // 文案匹配仅作历史持久化错误行的兜底(overload reason 同款分层)。
     const classifiedReason = isSafetyRefusal
-      ? { reason: PROVIDER_SAFETY_REFUSAL_REASON }
+      ? {
+          reason: PROVIDER_SAFETY_REFUSAL_REASON,
+          ...(refusalCategory ? { refusalCategory } : {}),
+        }
       : isContextOverflowTurn
         ? { reason: CONTEXT_OVERFLOW_REASON }
         : isCindyGatewayProxyTokenInvalidError({
@@ -2995,6 +3088,7 @@ function handleResult(
             message: 'The model provider blocked this response under its safety policy.',
             isTerminal: true,
             reason: PROVIDER_SAFETY_REFUSAL_REASON,
+            ...(refusalCategory ? { refusalCategory } : {}),
           }
         : { message: '任务执行失败（模型未返回错误详情）。', isTerminal: true, reason: 'turn-failed' },
       source: 'claude-code',
@@ -3031,7 +3125,9 @@ function handleResult(
           ...msg,
           result: msg.is_error
             ? modelAccessMessage ?? redactSensitiveText(msg.result)
-            : stripInternalWebCitations(msg.result),
+            : isRefusalStop
+              ? ''
+              : stripInternalWebCitations(msg.result),
         }
       : msg;
   const resultWithUsageSegments = {

@@ -551,7 +551,17 @@ export interface MobileMakerTransport {
   /** 读取该任务的智能路由绑定投影；旧电脑没有该 channel 时返回 null。 */
   getModelGroupSessionBinding(sessionId: string): Promise<unknown | null>;
   /** 任务出错时向被控电脑询问同一路由内的下一个可用来源；旧电脑返回 null。 */
-  getModelGroupSwitchOffer(sessionId: string, options?: { providerGroupExhausted?: boolean }): Promise<unknown | null>;
+  getModelGroupSwitchOffer(
+    sessionId: string,
+    options?: { providerGroupExhausted?: boolean; excludeCurrentModel?: boolean },
+  ): Promise<unknown | null>;
+  /** 请被控电脑立即应用横幅换源提议（含安全拒答干净重建与绑定）；旧电脑无该 channel 时返回 null。 */
+  applyModelGroupSwitchOffer(request: {
+    sessionId: string;
+    offer: Record<string, unknown>;
+    providerGroupExhausted?: boolean;
+    excludeCurrentModel?: boolean;
+  }): Promise<'switched' | 'stale' | 'failed' | null>;
   /** 请被控电脑在任务里写模型组那一行说明(远程不能裸写消息)。 */
   writeModelGroupRouteNote(request: { sessionId: string; note: Record<string, unknown> }): Promise<void>;
   getSessionTree(sessionId: string): Promise<unknown | null>;
@@ -1373,9 +1383,23 @@ export function createMobileMakerTransport({
       call<unknown | null>("model-groups:switch-offer", [{
         sessionId,
         ...(options?.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+        ...(options?.excludeCurrentModel ? { excludeCurrentModel: true } : {}),
       }])
         .catch((error: unknown) => {
           if (isPluginCatalogUnsupportedError(error)) return null;
+          throw error;
+        }),
+    applyModelGroupSwitchOffer: (request) =>
+      call<'switched' | 'stale' | 'failed'>("model-groups:apply-switch-offer", [request])
+        .catch((error: unknown) => {
+          const reason = formatRemoteError(error).replace(/^\[IPC_ERROR\]\s*/, '').trim();
+          if (
+            isPluginCatalogUnsupportedError(error)
+            || /^\[UNSUPPORTED_CAPABILITY\](?:\s|$)/.test(reason)
+            || reason === "[NOT_FOUND] no local IPC handler for channel 'model-groups:apply-switch-offer'"
+          ) {
+            return null;
+          }
           throw error;
         }),
     writeModelGroupRouteNote: async (request) => { await call("model-groups:route-note", [request]); },

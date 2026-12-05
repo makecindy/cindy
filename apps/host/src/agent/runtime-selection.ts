@@ -1,3 +1,5 @@
+import { eq } from 'drizzle-orm';
+import { createId } from '@paralleldrive/cuid2';
 import type { AgentKind, Effort, Maker, Session } from '@cindy/maker-core';
 import type { ProviderView } from '@cindy/model-providers';
 import { captureMessageDispatchRoute } from '@cindy/maker-shared/message-source';
@@ -120,6 +122,15 @@ import { rememberSessionLastLiveUsage } from '../../../desktop/src/main/maker-ip
 import { createSessionContextWindowBudgetReconcile, type SessionContextWindowBudgetReconcilePorts } from '../../../desktop/src/main/maker-ipc/sessionContextWindowBudgetReconcile.js';
 import { appliedContextWindowBudgets, pendingSessionContextWindowBudgetReconciles } from '../../../desktop/src/main/maker-ipc/sessionContextWindowBudgetState.js';
 import { createSessionRuntimeFallback } from '../../../desktop/src/main/maker-ipc/sessionRuntimeFallback.ts';
+import {
+  prepareCleanSafetyRefusalRetryWithPorts,
+  type CleanSafetyRefusalRetryRequest,
+} from '../../../desktop/src/main/maker-ipc/safetyRefusalCleanRetry.ts';
+import { commitContextRebuildWithPorts } from '../../../desktop/src/main/localDb/contextRebuildPersistence.ts';
+import { drainSessionActiveTurnWrites } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
+import { sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { getCurrentDbClientSnapshot, getDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { dbToMakerAgentKind } from '../../../desktop/src/shared/agentKindConversion.ts';
 import { createChannelModelGroupOverloadFallback } from '../../../desktop/src/main/maker-ipc/channelModelGroupFallback.ts';
 import { hasExplicitSessionTaskModel } from '../../../desktop/src/main/maker-ipc/botDelegationHistory.ts';
 import type { AgentHandoffPendingRegistry } from '../../../desktop/src/main/maker-ipc/agentHandoff.ts';
@@ -128,7 +139,6 @@ import { getUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { createPendingSessionRuntimeControlSettlement } from '../../../desktop/src/main/maker-ipc/pendingSessionRuntimeControlSettlement.ts';
 import { publishAgentEvent } from './turn-executor.mjs';
 import { createHostTurnSettlement } from './turn-settlement.ts';
-import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { getSessionEffort, getSessionFastMode, setSessionEffort as restoreEffort, setSessionFastMode as restoreFastMode } from '../../../desktop/src/main/maker-host/session-effort-store.js';
 import { readRuntimePluginSettings } from '../../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import { RuntimePluginControlError } from '../../../desktop/src/main/cindy-brain/runtimeControl.js';
@@ -193,6 +203,7 @@ export interface HostRuntimeSelectionDeps {
     ): void;
     readGeneration(sessionId: string): number;
     peek?(sessionId: string, retryClientId?: string): Promise<string | null>;
+    clear?(sessionId: string): void;
   };
   /** The providers the Host can route to, as its model settings list them. */
   listProviderViews(): Promise<ProviderView[]>;
@@ -987,6 +998,76 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     log: deps.log,
   }));
 
+  const prepareCleanSafetyRefusalRetry = (
+    sessionId: string,
+    request: CleanSafetyRefusalRetryRequest,
+  ) => {
+    const ownerScope = captureOwnerScope();
+    return prepareCleanSafetyRefusalRetryWithPorts<Session>({
+      withSendToSessionLock,
+      getLiveSession: (id) => maker().getSession(id),
+      closeSession: (id) => maker().closeSession(id, 'runtime-refresh'),
+      pendingSessionRuntimeFallbackRebuilds,
+      drainPersistQueue: () => drainSessionActiveTurnWrites(sessionId),
+      readSessionRow: async (id) => {
+        const [row] = await getDbClient()
+          .drizzle.select({
+            status: sessions.status,
+            agentKind: sessions.agentKind,
+            model: sessions.model,
+            providerId: sessions.providerId,
+            clearedAt: sessions.clearedAt,
+            remoteHostId: sessions.remoteHostId,
+            agentDeviceId: sessions.agentDeviceId,
+          })
+          .from(sessions)
+          .where(eq(sessions.id, id))
+          .limit(1);
+        if (!row) return null;
+        return {
+          status: row.status,
+          agentKind: row.agentKind === 'codex' || row.agentKind === 'pi' || row.agentKind === 'acp' ? row.agentKind : 'cc',
+          model: row.model ?? null,
+          providerId: row.providerId ?? null,
+          clearedAt: row.clearedAt ?? null,
+          remoteHostId: row.remoteHostId ?? null,
+          agentDeviceId: row.agentDeviceId ?? null,
+        };
+      },
+      listMessagesForAgentHandoff: (id, limit) => listMessagesForAgentHandoff(id, limit, undefined, 'replay'),
+      resolveHandoffWindow: async (id, route) => {
+        if (route.agentKind === 'acp') {
+          return route.providerId && route.model
+            ? getPluginEngineHandoffWindow(route.providerId, route.model) ?? null
+            : null;
+        }
+        if (!route.model) return null;
+        const budget = await deps.readStoredSessionContextWindowBudget(id);
+        return deps.resolveConfiguredContextWindow(
+          getActiveCatalog(),
+          dbToMakerAgentKind(route.agentKind),
+          route.providerId,
+          route.model,
+          budget,
+          'required',
+        );
+      },
+      readHandoffGeneration: (id) => deps.pendingHandoff.readGeneration(id),
+      setPendingHandoff: (id, handoff, generation) => deps.pendingHandoff.set(id, handoff, generation),
+      clearPendingHandoff: (id) => deps.pendingHandoff.clear?.(id),
+      commitContextRebuild: (id, handoff, meta) => commitContextRebuildWithPorts({
+        now: () => Date.now(),
+        createId: () => createId(),
+        tx: (name, args) => getDbClient().tx(name, args),
+      }, id, handoff, meta),
+      broadcastSessionPatched: (id, patch) => broadcastSessionPatched(id, patch, ownerScope),
+      log: deps.log,
+    }, sessionId, {
+      ...request,
+      isCurrent: () => request.isCurrent() && isOwnerScopeCurrent(ownerScope),
+    });
+  };
+
   const canUseModelGroupOverloadFallback = async (sessionId: string): Promise<boolean> => {
     if (!deps.modelGroups?.readAutoSwitchMode) return false;
     const row = await getSessionRowSnapshot(sessionId);
@@ -1007,6 +1088,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     canUseModelGroupOverloadFallback,
     canUseBotRuntimeFallback: async () => false,
     tryChannelModelGroupOverloadFallback,
+    prepareCleanSafetyRefusalRetry,
     registerSwitchedSessionVendorOptionsResolver(resolve) {
       imVendorOptions.add(resolve);
       return () => { imVendorOptions.delete(resolve); };
@@ -1235,6 +1317,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     sessionRuntimeCleanup,
     /** The interrupted-turn auto-resume's route change (auto-resume.ts), and the rebuild leases it marks. */
     maybeApplySessionRuntimeFallback,
+    prepareCleanSafetyRefusalRetry,
     pendingSessionRuntimeFallbackRebuilds,
     /**
      * The start admission of a task runtime (register.ts bootstrapSession's admitLocalRoute): a start
@@ -1589,7 +1672,8 @@ export function bindHostSessionRuntimeHooks(selection: {
 export function hostRuntimeSelectionQueueHooks(
   getSelection: () => Pick<HostRuntimeSelection,
     'applyPendingAgentSwitch' | 'hasPendingCredentialSwitch' | 'onTurnSettled' | 'deferredTurnSettlements' | 'holdTurnSettlements' | 'disposeTurnSettlements' | 'persistAgentPlanModeChange'
-    | 'maybeApplySessionRuntimeFallback' | 'pendingSessionRuntimeFallbackRebuilds' | 'admitLocalRoute' | 'readDispatchRoute'>,
+    | 'maybeApplySessionRuntimeFallback' | 'pendingSessionRuntimeFallbackRebuilds' | 'admitLocalRoute' | 'readDispatchRoute'>
+    & Partial<Pick<HostRuntimeSelection, 'prepareCleanSafetyRefusalRetry'>>,
   ports: { isSessionRestarting(sessionId: string): boolean; afterTurnSettled?(sessionId: string): void },
 ) {
   return {
@@ -1612,6 +1696,8 @@ export function hostRuntimeSelectionQueueHooks(
     // The interrupted-turn auto-resume's route change and its rebuild leases (auto-resume.ts).
     maybeApplySessionRuntimeFallback: (...args: Parameters<HostRuntimeSelection['maybeApplySessionRuntimeFallback']>) =>
       getSelection().maybeApplySessionRuntimeFallback(...args),
+    prepareCleanSafetyRefusalRetry: (...args: Parameters<HostRuntimeSelection['prepareCleanSafetyRefusalRetry']>) =>
+      getSelection().prepareCleanSafetyRefusalRetry?.(...args) ?? Promise.resolve(null),
     pendingSessionRuntimeFallbackRebuilds: {
       set: (session: Session, attemptToken: number) => getSelection().pendingSessionRuntimeFallbackRebuilds.set(session, attemptToken),
       delete: (session: Session) => getSelection().pendingSessionRuntimeFallbackRebuilds.delete(session),

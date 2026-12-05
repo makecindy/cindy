@@ -2340,7 +2340,8 @@ export function createMakerHookSessionRunner(
             return await failTerminally();
           }
           forceContinuation = forceContinuation || recovery.forceContinuation;
-          const useContinuationPrompt = hadAnyOutput || forceContinuation;
+          let useContinuationPrompt = hadAnyOutput || forceContinuation;
+          let preparedCleanRebuild = false;
           releaseAttemptResources();
           let sourceSwitch: { from: string; to: string } | undefined;
           let switchCause: ModelGroupSwitchCause = 'overload';
@@ -2356,10 +2357,16 @@ export function createMakerHookSessionRunner(
             const fallbackResult = activeSessionControl.tryChannelModelGroupOverloadFallback
               ? await activeSessionControl.tryChannelModelGroupOverloadFallback(req.sessionId, {
                   hasImages,
-                  ...(!useContinuationPrompt && userMessagePersisted ? { retryClientId: turnChangeAnchorClientId } : {}),
+                  ...((!useContinuationPrompt || recovery.forceCleanSession) && userMessagePersisted ? { retryClientId: turnChangeAnchorClientId } : {}),
                   ...(recovery.accountUnavailable ? { accountUnavailable: true } : {}),
                   ...(recovery.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
-                  ...(recovery.cause !== 'overload' ? { fallbackReason: recovery.cause } : {}),
+                  ...(recovery.excludeCurrentModel ? { excludeCurrentModel: true as const } : {}),
+                  ...(recovery.forceCleanSession ? { forceCleanSession: true as const } : {}),
+                  ...(recovery.fallbackReason
+                    ? { fallbackReason: recovery.fallbackReason }
+                    : recovery.cause !== 'overload'
+                      ? { fallbackReason: recovery.cause }
+                      : {}),
                   ...(recovery.allowBotFallback ? { allowBotFallback: true } : {}),
                   isCurrent: () =>
                     !req.isCancelRequested?.() && accountStillCurrent() && req.cancelSignal?.aborted !== true,
@@ -2380,6 +2387,11 @@ export function createMakerHookSessionRunner(
                 `hook Smart Routing/companion switch did not switch (session=${session.id.slice(-8)}, outcome=${fallbackResult.outcome})`,
               );
               return await failTerminally();
+            }
+            if (fallbackResult.cleanReplayOriginal === true) {
+              useContinuationPrompt = false;
+              hadAnyOutput = false;
+              forceContinuation = false;
             }
             sameSourceRetryAttempt = 0;
             sourceSwitch = fallbackResult.sourceSwitch;
@@ -2436,6 +2448,38 @@ export function createMakerHookSessionRunner(
                 errReason ?? undefined,
               );
             }
+            if (recovery.cleanRebuild && activeSessionControl.prepareCleanSafetyRefusalRetry) {
+              try {
+                const cleanRetry = await activeSessionControl.prepareCleanSafetyRefusalRetry(req.sessionId, {
+                  sourceUserClientId: userMessagePersisted ? turnChangeAnchorClientId : '',
+                  attemptToken: Date.now(),
+                  isCurrent: () =>
+                    !req.isCancelRequested?.() && accountStillCurrent() && req.cancelSignal?.aborted !== true,
+                });
+                if (req.isCancelRequested?.() || !accountStillCurrent()) {
+                  notifyTurnTerminalOnce();
+                  return fail(
+                    req.isCancelRequested?.()
+                      ? imText('imBot.text.hook.run.cancelledBeforeRun')
+                      : (err instanceof Error ? err.message : String(err)),
+                    '',
+                    errReason ?? undefined,
+                  );
+                }
+                if (cleanRetry?.rebuilt) {
+                  preparedCleanRebuild = true;
+                  if (cleanRetry.mode === 'replay-original') {
+                    useContinuationPrompt = false;
+                    hadAnyOutput = false;
+                    forceContinuation = false;
+                  }
+                }
+              } catch (cleanErr) {
+                log.warn(
+                  `hook clean safety-refusal rebuild failed; continuing retry (session=${session.id.slice(-8)}): ${cleanErr instanceof Error ? cleanErr.message : String(cleanErr)}`,
+                );
+              }
+            }
           }
           let releaseRetryLock = (): void => {};
           let retryTurnChangeSetStarted = false;
@@ -2469,7 +2513,7 @@ export function createMakerHookSessionRunner(
                 releaseRetryLock = (): void => {};
                 return await failTerminally();
               }
-              const needsRouteRefresh = recovery.action === 'switch-model-group' || preparedUnhealthy;
+              const needsRouteRefresh = recovery.action === 'switch-model-group' || preparedUnhealthy || preparedCleanRebuild;
               if (needsRouteRefresh) {
                 createOpts.resumeSessionId = undefined;
                 const recovered = await getSessionRowSnapshotStrict(req.sessionId);

@@ -547,14 +547,19 @@ export function useModelGroupSwitchOffer(
   deviceId?: string | null,
   /** 这次错误是供应商组整组拒绝(见 ModelGroupSwitchOfferHint)。 */
   providerGroupExhausted = false,
+  /** 这次错误是模型安全策略拦截：跳过同模型副本，优先推荐不同模型。 */
+  excludeCurrentModel = false,
 ): ModelGroupSwitchOffer | null {
   const [offer, setOffer] = useState<{ key: string; value: ModelGroupSwitchOffer } | null>(null);
   const key = enabled && sessionId
-    ? `${deviceId ?? ''}\u0000${sessionId}\u0000${errorKey ?? ''}\u0000${modelKey}\u0000${providerGroupExhausted ? 1 : 0}` : null;
+    ? `${deviceId ?? ''}\u0000${sessionId}\u0000${errorKey ?? ''}\u0000${modelKey}\u0000${providerGroupExhausted ? 1 : 0}\u0000${excludeCurrentModel ? 1 : 0}` : null;
   useEffect(() => {
     if (!key || !sessionId) return;
     let cancelled = false;
-    const hint = providerGroupExhausted ? { providerGroupExhausted: true } : {};
+    const hint = {
+      ...(providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+      ...(excludeCurrentModel ? { excludeCurrentModel: true } : {}),
+    };
     const request = deviceId
       ? getDeviceModelGroupSwitchOffer(deviceId, sessionId, hint)
       : window.electronAPI.modelGroups.switchOffer({ sessionId, ...hint });
@@ -562,7 +567,7 @@ export function useModelGroupSwitchOffer(
       .then((value) => { if (!cancelled) setOffer(value ? { key, value } : null); })
       .catch((err: unknown) => log.warn('model group switch offer unavailable', err));
     return () => { cancelled = true; };
-  }, [key, sessionId, deviceId, providerGroupExhausted]);
+  }, [key, sessionId, deviceId, providerGroupExhausted, excludeCurrentModel]);
   return offer && offer.key === key ? offer.value : null;
 }
 
@@ -572,9 +577,13 @@ export async function isModelGroupSwitchOfferCurrent(
   offer: ModelGroupSwitchOffer,
   deviceId?: string | null,
   providerGroupExhausted = false,
+  excludeCurrentModel = false,
 ): Promise<boolean> {
   try {
-    const hint = providerGroupExhausted ? { providerGroupExhausted: true } : {};
+    const hint = {
+      ...(providerGroupExhausted ? { providerGroupExhausted: true } : {}),
+      ...(excludeCurrentModel ? { excludeCurrentModel: true } : {}),
+    };
     const latest = deviceId
       ? await getDeviceModelGroupSwitchOffer(deviceId, sessionId, hint)
       : await window.electronAPI.modelGroups.switchOffer({ sessionId, ...hint });

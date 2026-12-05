@@ -170,6 +170,7 @@ export function ErrorMessageCard({
   if (extractIpcError(new Error(message))?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN') {
     fallbackText = t('ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
   } else if (isProviderSafetyRefusal) {
+    showRetry = canOfferRetry;
     fallbackText = externalProviderName
       ? t('chat.errorBanner.providerSafetyRefusalWithProvider', { provider: externalProviderName })
       : t('chat.errorBanner.providerSafetyRefusal');

@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { transpileModule, ScriptTarget } from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { parseAgentErrorCode, PROVIDER_SAFETY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import { shouldPreserveRuntimeFallbackAutoResume } from '../maker-ipc/interruptedTurnAutoResume';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../shared/modelGroups';
 import { computeModelGroupSwitchOffer } from '../model-groups/switchOffer';
@@ -66,6 +67,8 @@ function harness() {
     sessions: { status: 'status', id: 'id' }, eq: vi.fn(),
     runtimeSelectionRequiresModelWindowConfirmation: (result: { contextWindowConfirmationRequired?: number }) => result.contextWindowConfirmationRequired !== undefined,
     isRemoteModelSwitchRouteChangeError: () => false,
+    parseAgentErrorCode,
+    PROVIDER_SAFETY_REFUSAL_REASON,
     log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
   };
   const js = transpileModule(`${guard}\n${fallback}\nreturn { run: maybeApplySessionRuntimeFallback, allowed: canApplyAutomaticRuntimeSelection };`, {
@@ -185,6 +188,37 @@ describe('automatic runtime selection respects the user send boundary', () => {
     expect(h.readCandidate).toHaveBeenCalledOnce();
     expect(h.failed).not.toHaveBeenCalled();
     expect(h.apply).not.toHaveBeenCalled();
+  });
+
+  it('clears excludeCurrentModel and pins excludedModel to the original refused model after a bootstrap quota hop', async () => {
+    const h = harness();
+    h.readCandidate.mockResolvedValue({ isBot: false, candidate: null });
+    const firstSwitch = { ...h.candidate, providerId: 'acct-1', model: 'sonnet-5' };
+    const secondSwitch = { ...h.candidate, providerId: 'acct-2', model: 'sonnet-5' };
+    h.accept.mockImplementation(() => 0);
+    h.groupCandidate
+      .mockResolvedValueOnce({ candidate: firstSwitch })
+      .mockResolvedValueOnce({ candidate: secondSwitch });
+    h.switchAgent
+      .mockResolvedValueOnce({ switched: true, engineReady: false, bootstrapError: '[SUBSCRIPTION_ACCOUNT_LIMITED] quota full' } as never)
+      .mockResolvedValueOnce({ switched: true, engineReady: true });
+
+    expect(await h.run(
+      'session',
+      1,
+      1,
+      true,
+      undefined,
+      { accountUnavailable: false, hasImages: false, excludeCurrentModel: true, forceCleanSession: true },
+      PROVIDER_SAFETY_REFUSAL_REASON,
+    )).toMatchObject({ outcome: 'switched' });
+
+    expect(h.groupCandidate).toHaveBeenCalledTimes(2);
+    const secondRecovery = (h.groupCandidate.mock.calls[1] as unknown[])?.[3] as Record<string, unknown>;
+    expect(secondRecovery.excludeCurrentModel).toBeUndefined();
+    expect(secondRecovery.excludedModel).toBe('current');
+    expect(secondRecovery.accountUnavailable).toBe(true);
+    expect(secondRecovery.forceCleanSession).toBe(true);
   });
 
   it('reports chain exhaustion distinctly from a switched runtime', async () => {

@@ -17,6 +17,10 @@ export interface ChannelModelGroupOverloadFallbackOptions {
   accountUnavailable?: boolean;
   /** 供应商组整组额度耗尽（REMOTE_AGENT_GROUP_USAGE_LIMIT）时传 true，跳过该组其余电脑成员。 */
   providerGroupExhausted?: boolean;
+  /** 跳过同一 model ID（含跨账号/跨设备副本），例如模型安全护栏拒绝后必须切到其他模型。 */
+  excludeCurrentModel?: true;
+  /** 强制清理被拒上下文并重建干净原生会话（含同引擎同设备切换）。 */
+  forceCleanSession?: true;
   /** 切源原因（默认 'overload'，用于归因与状态行展示）。 */
   fallbackReason?: string;
   /** 允许未绑智能路由的伙伴任务回落到伙伴静态备用链。 */
@@ -26,6 +30,8 @@ export interface ChannelModelGroupOverloadFallbackOptions {
 export interface ChannelModelGroupOverloadFallbackResult {
   outcome: RuntimeFallbackResult<unknown>['outcome'];
   sourceSwitch?: { from: string; to: string };
+  /** 干净重建后确认零副作用，允许渠道直接重放原用户消息。 */
+  cleanReplayOriginal?: boolean;
 }
 
 export interface ChannelModelGroupOverloadFallbackPorts<RuntimeSession> {
@@ -115,6 +121,8 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
             accountUnavailable: options.accountUnavailable === true,
             hasImages: options.hasImages,
             ...(options.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
+            ...(options.excludeCurrentModel ? { excludeCurrentModel: true as const } : {}),
+            ...(options.forceCleanSession ? { forceCleanSession: true as const } : {}),
             ...(options.retryClientId ? { retryClientId: options.retryClientId } : {}),
           }
         : undefined;
@@ -126,12 +134,13 @@ export function createChannelModelGroupOverloadFallback<RuntimeSession>(
         isCurrent,
         groupRecovery,
         options.fallbackReason ?? (modelGroupEligible ? 'overload' : 'fallback'),
-        options.retryClientId,
+        ...(options.retryClientId ? [options.retryClientId] as const : []),
       );
       fallbackSession = fallback.session;
       return {
         outcome: fallback.outcome,
         ...(fallback.sourceSwitch ? { sourceSwitch: fallback.sourceSwitch } : {}),
+        ...(fallback.cleanReplayOriginal !== undefined ? { cleanReplayOriginal: fallback.cleanReplayOriginal } : {}),
       };
     } catch (error) {
       ports.log.warn('channel model-group overload fallback failed', {

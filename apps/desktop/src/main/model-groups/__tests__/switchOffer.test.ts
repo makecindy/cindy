@@ -266,6 +266,46 @@ describe('computeModelGroupSwitchOffer', () => {
     })).toMatchObject({ providerId: 'acct-b' });
   });
 
+  it('skips same-model copies across accounts and allows another model on the same connection when excludeCurrentModel is set', async () => {
+    const sameProviderOtherModel: ModelGroupCandidate = { agentKind: 'codex', providerId: 'acct-a', model: 'gpt-mini' };
+    const otherAccountSameModel: ModelGroupCandidate = { agentKind: 'codex', providerId: 'acct-b', model: 'gpt' };
+    const otherProviderOtherModel: ModelGroupCandidate = { agentKind: 'cc', providerId: 'anthropic', model: 'claude' };
+    const d = deps({
+      config: {
+        routes: [{
+          ...route('order'),
+          candidates: [CANDIDATES[0], otherAccountSameModel, sameProviderOtherModel, otherProviderOtherModel],
+        }],
+      },
+      facts: [FACTS[0], FACTS[3], fact('A mini', used(20)), FACTS[2]],
+    });
+    // Safety refusal recovery: skips otherAccountSameModel ('gpt') and picks sameProviderOtherModel ('gpt-mini').
+    expect(await computeModelGroupSwitchOffer(d, 's1', {
+      visited: new Set(),
+      accountUnavailable: false,
+      excludeCurrentModel: true,
+      recordUnavailable: vi.fn(),
+      current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
+    })).toMatchObject({ providerId: 'acct-a', model: 'gpt-mini' });
+
+    // Banner hint also respects excludeCurrentModel without banning the connection.
+    expect(await computeModelGroupSwitchOffer(d, 's1', undefined, { excludeCurrentModel: true }))
+      .toMatchObject({ providerId: 'acct-a', model: 'gpt-mini' });
+
+    // When every remaining candidate uses the same model ID, offer returns null.
+    const sameModelOnly = deps({
+      config: { routes: [{ ...route('order'), candidates: [CANDIDATES[0], otherAccountSameModel] }] },
+      facts: [FACTS[0], FACTS[3]],
+    });
+    expect(await computeModelGroupSwitchOffer(sameModelOnly, 's1', {
+      visited: new Set(),
+      accountUnavailable: false,
+      excludeCurrentModel: true,
+      recordUnavailable: vi.fn(),
+      current: { agentKind: 'codex', providerId: 'acct-a', model: 'gpt' },
+    })).toBeNull();
+  });
+
   it('gives the same answer when asked again (no rotate cursor or decision is advanced)', async () => {
     const d = deps({ config: { routes: [route('rotate')] } });
     const first = await computeModelGroupSwitchOffer(d, 's1');
@@ -1544,6 +1584,46 @@ describe('evaluateModelGroupBeforeSend', () => {
       accountId: 'second',
       sourceName: 'OpenAI · second@example.com',
       crossEngine: false,
+    });
+  });
+
+  it('honors explicit excludedModel so a bootstrap quota hop does not block healthy sibling accounts of the new model', async () => {
+    const route: ModelGroupRoute = {
+      id: 'safety-hop',
+      name: 'Safety Hop',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'cc', providerId: 'anthropic', accountId: 'acct-1', model: 'claude-opus-5-5' },
+        { agentKind: 'cc', providerId: 'anthropic', accountId: 'acct-2', model: 'claude-opus-5-5' },
+        { agentKind: 'cc', providerId: 'anthropic', accountId: 'acct-1', model: 'claude-sonnet-5' },
+        { agentKind: 'cc', providerId: 'anthropic', accountId: 'acct-2', model: 'claude-sonnet-5' },
+      ],
+    };
+    const pickedSonnetAcct1 = modelGroupCandidateKey(route.candidates[2]!);
+    const offer = await computeModelGroupSwitchOffer({
+      readBinding: () => ({ selection: { type: 'route', id: 'safety-hop' }, pickedKey: pickedSonnetAcct1, at: NOW }),
+      readSession: async () => ({ source: 'desktop', agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-5' }),
+      isShared: () => false,
+      hasGoal: async () => false,
+      config: () => ({ routes: [route] }),
+      candidateFacts: async () => [
+        { available: true, modelName: 'Opus 5.5', sourceName: 'Anthropic #1', windows: null },
+        { available: true, modelName: 'Opus 5.5', sourceName: 'Anthropic #2', windows: null },
+        { available: true, modelName: 'Sonnet 5', sourceName: 'Anthropic #1', windows: null },
+        { available: true, modelName: 'Sonnet 5', sourceName: 'Anthropic #2', windows: null },
+      ],
+      now: () => NOW,
+    }, 's-safety-hop', {
+      visited: new Set([modelGroupCandidateKey(route.candidates[0]!), pickedSonnetAcct1]),
+      accountUnavailable: true,
+      excludedModel: 'claude-opus-5-5',
+      recordUnavailable: () => {},
+      current: { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-5' },
+    });
+    expect(offer).toMatchObject({
+      providerId: 'anthropic',
+      accountId: 'acct-2',
+      model: 'claude-sonnet-5',
     });
   });
 });

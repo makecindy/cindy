@@ -4568,12 +4568,14 @@ export class AgentInputCoordinator {
     sessionId: string,
     attemptToken: number,
     /** Added to the recorded continuation, e.g. the model group's source switch (model-groups.md §4.6). */
-    resumeExtra?: Pick<AutoResumeInfo, 'agentSwitch'>,
+    resumeExtra?: Pick<AutoResumeInfo, 'agentSwitch'> & { forceReplayOriginal?: boolean },
   ): Promise<AutoRetryOutcome> {
+    const { forceReplayOriginal, ...autoResumeExtra } = resumeExtra ?? {};
     const { outcome } = await this.performRetryLastError(sessionId, {
       auto: true,
       attemptToken,
-      ...(resumeExtra ? { resumeExtra } : {}),
+      ...(autoResumeExtra.agentSwitch ? { resumeExtra: { agentSwitch: autoResumeExtra.agentSwitch } } : {}),
+      ...(forceReplayOriginal ? { forceReplayOriginal: true } : {}),
     });
     return outcome;
   }
@@ -4608,6 +4610,12 @@ export class AgentInputCoordinator {
       networkRecoveryWait?: { token: number; info: AutoResumeInfo; scheduledContinuation?: AgentInputQueuedMessage };
       /** Host-observed output already crossed the vendor boundary; never replay the original input. */
       forceContinuationOnly?: boolean;
+      /**
+       * Verified zero-side-effect clean rebuild (e.g. safety-refusal clean retry / fallback): replay the
+       * original user prompt on the fresh native session even if corrupted assistant text or an unexecuted
+       * tool_use was persisted before the refusal.
+       */
+      forceReplayOriginal?: boolean;
       beforeRecoveryDispatch?: () => Promise<void>;
       resumeExtra?: Pick<AutoResumeInfo, 'agentSwitch'>;
     },
@@ -4708,7 +4716,10 @@ export class AgentInputCoordinator {
     let recoveryCheckpoint: RecoveryCheckpoint | undefined;
     if (recovery.kind === 'active-turn') {
       let hasProgress = false;
-      if (this.deps.hasAssistantProgressAfter) {
+      if (opts?.forceReplayOriginal === true && !continuationOnly) {
+        hasProgress = false;
+        progressKnown = true;
+      } else if (this.deps.hasAssistantProgressAfter) {
         try {
           hasProgress = await this.deps.hasAssistantProgressAfter(sessionId, recovery.item.clientId);
           progressKnown = true;

@@ -330,6 +330,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'model-groups:unbind-session',
   'model-groups:get-session-binding',
   'model-groups:switch-offer',
+  'model-groups:apply-switch-offer',
   'model-groups:route-note',
   // —— 能力查询 ——
   'maker:get-capabilities',
@@ -1071,6 +1072,8 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   // 旧控制端仍按 60s 超时,超时后走既有预创建补偿;被控端执行不受此值影响。
   'worktree:create': 300_000,
   'worktree:restore-for-session': 300_000,
+  // 换源提议立即执行可能关闭旧会话并冷启动目标引擎，留足 60s 执行与回程余量。
+  'model-groups:apply-switch-offer': 60_000,
   // 被控端 await agent.startSession:Codex app-server 冷启动 + thread/start 没有更短
   // deadline,机器高负载时实测 41.6s / 42.4s(2026-11-18)。默认 30s 会让控制端先超时:
   // 被控端照样建完任务,控制端却当失败处理,首条消息没发、用户重试又建一个新任务,

@@ -544,4 +544,93 @@ describe('createChannelModelGroupOverloadFallback', () => {
       modelGroupAutoSwitch: false,
     })).toEqual({ action: 'stop' });
   });
+
+  it('does 1 clean same-model retry then switches to a different model at 0ms for safety refusals', () => {
+    const opusRefusal = {
+      reason: 'provider-safety-refusal',
+      sdkError: 'invalid_request',
+      message: "API Error: Opus 5.5's safeguards flagged this message. Details: [reasoning_extraction]",
+    };
+
+    // Smart Routing: attempt 0 -> clean retry same model; attempt 1 -> 0ms switch excluding current model.
+    expect(decideChannelFallbackRecovery({
+      errorData: opusRefusal,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+    })).toEqual({
+      action: 'retry-same-source',
+      attempt: 1,
+      maxAttempts: 1,
+      delayMs: 500,
+      forceContinuation: false,
+      cleanRebuild: true,
+    });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: opusRefusal,
+      sameSourceAttempt: 1,
+      totalAttempt: 1,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      delayMs: 0,
+      accountUnavailable: false,
+      providerGroupExhausted: false,
+      cause: 'failed',
+      excludeCurrentModel: true,
+      forceCleanSession: true,
+      fallbackReason: 'provider-safety-refusal',
+    });
+
+    // Single model (no Smart Routing, no Bot fallback): 1 clean retry then stop.
+    expect(decideChannelFallbackRecovery({
+      errorData: opusRefusal,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: false,
+    })).toEqual({
+      action: 'retry-same-source',
+      attempt: 1,
+      maxAttempts: 1,
+      delayMs: 500,
+      forceContinuation: false,
+      cleanRebuild: true,
+    });
+    expect(decideChannelFallbackRecovery({
+      errorData: opusRefusal,
+      sameSourceAttempt: 1,
+      totalAttempt: 1,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: false,
+    })).toEqual({ action: 'stop' });
+
+    // Bot fallback chain: 1 clean retry then switch with allowBotFallback.
+    expect(decideChannelFallbackRecovery({
+      errorData: opusRefusal,
+      sameSourceAttempt: 1,
+      totalAttempt: 1,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: false,
+      botFallback: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      delayMs: 0,
+      allowBotFallback: true,
+      excludeCurrentModel: true,
+      forceCleanSession: true,
+      fallbackReason: 'provider-safety-refusal',
+    });
+  });
 });

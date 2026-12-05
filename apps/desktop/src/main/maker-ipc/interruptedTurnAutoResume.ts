@@ -35,7 +35,10 @@ import {
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
-import { isProviderSafetyRefusalError } from '@cindy/maker-shared/error-redaction';
+import {
+  isProviderSafetyRefusalError,
+  PROVIDER_SAFETY_REFUSAL_REASON,
+} from '@cindy/maker-shared/error-redaction';
 
 /** 判定输入。字段全部可选：不同 agent / 不同失败路径能提供的信号不一样。 */
 export interface InterruptedTurnErrorSignals {
@@ -351,12 +354,29 @@ export function isAcpTransientEntityNotFoundError(signals: InterruptedTurnErrorS
   );
 }
 
+/** Single-model safety refusal gets one clean same-model retry before surfacing or falling back. */
+export const SAFETY_REFUSAL_MAX_CONSECUTIVE_ATTEMPTS = 1;
+/** Short delay clears the 250ms terminal-error drain without waiting for network backoff. */
+export const SAFETY_REFUSAL_RETRY_DELAY_MS = 500;
+
+export function isSafetyRefusalTurnSignals(signals: InterruptedTurnErrorSignals): boolean {
+  const reason = typeof signals.reason === 'string' ? signals.reason : '';
+  return (
+    signals.codexErrorInfo === 'cyberPolicy' ||
+    signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
+    signals.sdkError === 'content_filter' ||
+    isProviderSafetyRefusalError(typeof signals.message === 'string' ? signals.message : '', reason)
+  );
+}
+
 /**
  * 接管一次中断时记进续跑记录的 reason：原样沿用引擎信号，只把 Antigravity 上游瞬时 404 换成
- * CONTINUE-only 的 {@link ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON}。
+ * CONTINUE-only 的 {@link ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON}，并把识别到的
+ * 供应商安全拦截归一为 {@link PROVIDER_SAFETY_REFUSAL_REASON}。
  */
 export function autoResumeReasonForSignals(signals: InterruptedTurnErrorSignals): string | undefined {
   if (isAcpTransientEntityNotFoundError(signals)) return ACP_TRANSIENT_ENTITY_NOT_FOUND_AUTO_RESUME_REASON;
+  if (isSafetyRefusalTurnSignals(signals)) return PROVIDER_SAFETY_REFUSAL_REASON;
   return typeof signals.reason === 'string' && signals.reason.length > 0 ? signals.reason : undefined;
 }
 
@@ -390,13 +410,12 @@ export function isInterruptedTurnError(signals: InterruptedTurnErrorSignals): bo
   // first so a future stable reason cannot accidentally re-enable auto-resume.
   if (isOAuthAccountPoolUnavailableError(signals)) return false;
   const reason = typeof signals.reason === 'string' ? signals.reason : '';
-  if (
-    signals.codexErrorInfo === 'cyberPolicy' ||
-    signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
-    signals.sdkError === 'content_filter' ||
-    isProviderSafetyRefusalError(typeof signals.message === 'string' ? signals.message : '', reason)
-  ) {
-    return false;
+  // 上游安全策略拦截（如 Opus 5.5 safeguards `[reasoning_extraction]`、Codex cyberPolicy、
+  // Gemini SAFETY / PROHIBITED_CONTENT 等）在正常任务中偶发误报：允许先在当前模型做一次干净重试
+  // （由 hooks 限定 maxConsecutiveAttempts = 1 并重建干净原生会话），若走智能路由且仍被拒则换其他模型。
+  // 放在 sdkError / 4xx 检查之前，避免 Claude Code 带 `sdkError: 'invalid_request'` 的拒答信封被误拦。
+  if (isSafetyRefusalTurnSignals(signals)) {
+    return true;
   }
   // 例外先行：`upstream-overload` 是**已归类为可重试**的 reason，它本身就是比文案更可靠的
   // 权威判据（结构化优先于文案，与 overload-error.ts 的论证同源），直接放行、不再看文案。
@@ -601,6 +620,13 @@ interface GuardLogger {
 interface SessionGuardState {
   /** 本轮连续重连次数（模型有产出 / 人工介入 / 新一轮自动任务即归零）。 */
   consecutiveAttempts: number;
+  /**
+   * 本轮当前模型的安全护栏拒答重试次数。
+   * 刻意不随被拒轮次中的部分文本 / tool_use 产出归零，避免「先泄漏部分内容再被拒」
+   * 绕过单模型 1 次干净重试上限或让智能路由/伙伴永不触发换模型；仅在切到新来源、
+   * 真实用户发送、新一轮自动任务或会话重置时归零。
+   */
+  safetyRefusalAttempts: number;
   /** 当前滑动时间窗内的自动重连时间戳；模型有产出不归零，过期自然滑出，人工介入立即清空。 */
   episodeAttemptTimestamps: number[];
   /** 会话累计自动重连次数（只增，仅展示）。 */
@@ -726,6 +752,7 @@ export class InterruptedTurnAutoResumeGuard {
     now: number,
     maxEpisodeAttempts = INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
     maxConsecutiveAttempts = INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
+    currentConsecutive = s.consecutiveAttempts,
   ): number {
     if (s.episodeAttemptTimestamps.length > 0) {
       const cutoff = now - INTERRUPTED_TURN_EPISODE_WINDOW_MS;
@@ -734,7 +761,7 @@ export class InterruptedTurnAutoResumeGuard {
     if (
       s.exhaustedWarned &&
       s.episodeAttemptTimestamps.length < maxEpisodeAttempts &&
-      s.consecutiveAttempts < maxConsecutiveAttempts
+      currentConsecutive < maxConsecutiveAttempts
     ) {
       s.exhaustedWarned = false;
     }
@@ -746,6 +773,7 @@ export class InterruptedTurnAutoResumeGuard {
     if (!s) {
       s = {
         consecutiveAttempts: 0,
+        safetyRefusalAttempts: 0,
         episodeAttemptTimestamps: [],
         sessionTotalResumes: 0,
         lastTurnStartAt: 0,
@@ -797,7 +825,10 @@ export class InterruptedTurnAutoResumeGuard {
   noteSourceSwitched(sessionId: string, attemptToken: number): void {
     if (this.noteProgress(sessionId, attemptToken)) {
       const s = this.sessions.get(sessionId);
-      if (s) s.sourceSwitched = true;
+      if (s) {
+        s.sourceSwitched = true;
+        s.safetyRefusalAttempts = 0;
+      }
     }
   }
 
@@ -809,6 +840,7 @@ export class InterruptedTurnAutoResumeGuard {
   noteUserSend(sessionId: string): void {
     const s = this.state(sessionId);
     s.consecutiveAttempts = 0;
+    s.safetyRefusalAttempts = 0;
     s.episodeAttemptTimestamps = [];
     s.currentAttemptToken = null;
     s.pendingAttemptToken = null;
@@ -828,6 +860,7 @@ export class InterruptedTurnAutoResumeGuard {
     const s = this.sessions.get(sessionId);
     if (!s) return;
     s.consecutiveAttempts = 0;
+    s.safetyRefusalAttempts = 0;
     s.currentAttemptToken = null;
     s.pendingAttemptToken = null;
     s.sourceSwitched = false;
@@ -913,6 +946,7 @@ export class InterruptedTurnAutoResumeGuard {
     s.currentAttemptToken = null;
     s.pendingAttemptToken = null;
     s.consecutiveAttempts = 0;
+    s.safetyRefusalAttempts = 0;
     s.episodeAttemptTimestamps = [];
     s.sourceSwitched = false;
     s.exhaustedWarned = false;
@@ -936,7 +970,12 @@ export class InterruptedTurnAutoResumeGuard {
   onInterruptedTurn(
     sessionId: string,
     erroredAt: number,
-    options?: { enabled?: boolean; maxConsecutiveAttempts?: number; maxEpisodeAttempts?: number },
+    options?: {
+      enabled?: boolean;
+      maxConsecutiveAttempts?: number;
+      maxEpisodeAttempts?: number;
+      countAsSafetyRefusal?: boolean;
+    },
   ): InterruptedTurnResumeDecision {
     const s = this.state(sessionId);
     if (!(options?.enabled ?? this.deps.isEnabled(sessionId))) {
@@ -959,11 +998,19 @@ export class InterruptedTurnAutoResumeGuard {
     const now = this.now();
     const maxEpisodeAttempts = options?.maxEpisodeAttempts ?? INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS;
     const maxConsecutiveAttempts = options?.maxConsecutiveAttempts ?? INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS;
-    const episodeAttempts = this.pruneEpisodeWindow(s, now, maxEpisodeAttempts, maxConsecutiveAttempts);
+    const isSafetyRefusal = options?.countAsSafetyRefusal === true;
+    const currentConsecutive = isSafetyRefusal ? s.safetyRefusalAttempts : s.consecutiveAttempts;
+    const episodeAttempts = this.pruneEpisodeWindow(
+      s,
+      now,
+      maxEpisodeAttempts,
+      maxConsecutiveAttempts,
+      currentConsecutive,
+    );
     const exhaustedReason =
       episodeAttempts >= maxEpisodeAttempts
         ? 'episode'
-        : s.consecutiveAttempts >= maxConsecutiveAttempts
+        : currentConsecutive >= maxConsecutiveAttempts
           ? 'consecutive'
           : null;
     if (exhaustedReason) {
@@ -974,7 +1021,7 @@ export class InterruptedTurnAutoResumeGuard {
           {
             sessionId,
             reason: exhaustedReason,
-            consecutiveAttempts: s.consecutiveAttempts,
+            consecutiveAttempts: currentConsecutive,
             episodeAttempts,
           },
         );
@@ -982,9 +1029,12 @@ export class InterruptedTurnAutoResumeGuard {
       return {
         action: 'exhausted',
         reason: exhaustedReason,
-        consecutiveAttempts: s.consecutiveAttempts,
+        consecutiveAttempts: currentConsecutive,
         episodeAttempts,
       };
+    }
+    if (isSafetyRefusal) {
+      s.safetyRefusalAttempts += 1;
     }
     s.consecutiveAttempts += 1;
     s.episodeAttemptTimestamps.push(now);
@@ -993,7 +1043,7 @@ export class InterruptedTurnAutoResumeGuard {
     const attemptToken = s.sessionTotalResumes;
     s.currentAttemptToken = attemptToken;
     s.pendingAttemptToken = attemptToken;
-    const attempt = s.consecutiveAttempts;
+    const attempt = isSafetyRefusal ? s.safetyRefusalAttempts : s.consecutiveAttempts;
     const delayMs = interruptedTurnResumeDelayMs(attempt, this.deps.random);
     this.deps.log.debug('interrupted-turn auto-resume granted', {
       sessionId,
