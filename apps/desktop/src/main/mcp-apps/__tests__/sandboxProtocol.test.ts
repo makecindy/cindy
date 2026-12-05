@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, writeFile, symlink, rm, realpath, truncate } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, symlink, rm, realpath, truncate, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createPluginAssets } from '../pluginAssets.js';
@@ -143,6 +143,51 @@ describe('MCP App local protocol isolation', () => {
       expect((await read('data.json')).status).toBe(200);
       current = false;
       expect((await read('data.json')).status).toBe(404);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+  // Unit: the fetch URL from an installed page is encoded. Exercise the production
+  // frame gate and disk lookup, including two spellings that may be distinct on disk.
+  it('reads the exact asset name after decoding each URL segment once', async () => {
+    const dir = await mkdtemp(path.join(await realpath(tmpdir()), 'view-asset-names-'));
+    try {
+      const folder = '目录 一';
+      const nested = path.join(dir, 'web', folder);
+      await mkdir(nested, { recursive: true });
+      const assets = createPluginAssets(dir, 'web', 'web/page.html', 0, async () => {});
+      let handler!: (request: Request) => Promise<Response> | Response;
+      vi.spyOn(protocol, 'handle').mockImplementation((_scheme, callback) => { handler = callback; });
+      registerMcpAppProtocol();
+      supplyMcpAppDocument(document, 'renderer:1', undefined, undefined, undefined, assets);
+      const origin = 'cindy-mcp-app://' + document.viewId + '-view';
+      const fetchAsset = async (suffix: string) => {
+        const request = new Request(origin + '/__cindy/assets/' + suffix);
+        const authorize = vi.fn();
+        state.beforeHeaders!({ url: request.url, method: 'GET', webContentsId: 1, frame: { url: origin + assets.entryPath }, requestHeaders: {} } as never, authorize);
+        return handler(new Request(request, { headers: authorize.mock.calls[0][0].requestHeaders }));
+      };
+      for (const name of ['plain', 'two words', '中文', '中 文']) {
+        await writeFile(path.join(nested, name + '.json'), JSON.stringify(name));
+        expect(await (await fetchAsset(folder + '/' + name + '.json?build=2#version')).json()).toBe(name);
+      }
+      for (const separator of ['%2F', '%5c', '%252F', '%255C', '//']) {
+        expect((await fetchAsset(folder + separator + 'plain.json')).status).toBe(404);
+      }
+      for (const suffix of ['%00.json', 'a%0A.json', 'a%7F.json', '%ZZ.json', '%E4.json', '%252e%252e/plain.json']) {
+        expect((await fetchAsset(folder + '/' + suffix)).status).toBe(404);
+      }
+
+      const composed = 'café.json';
+      const decomposed = composed.normalize('NFD');
+      await writeFile(path.join(nested, composed), 'composed');
+      const nativeLookup = await readFile(path.join(nested, decomposed), 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return undefined;
+        throw error;
+      });
+      const alternate = await fetchAsset(folder + '/' + decomposed);
+      expect(alternate.status).toBe(nativeLookup === undefined ? 404 : 200);
+      if (nativeLookup === undefined) await writeFile(path.join(nested, decomposed), 'decomposed', { flag: 'wx' });
+      expect(await (await fetchAsset(folder + '/' + composed)).text()).toBe('composed');
+      expect(await (await fetchAsset(folder + '/' + decomposed)).text()).toBe(nativeLookup ?? 'decomposed');
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
   it('authenticates the real sandbox frame, never the top Renderer or a forged channel key', async () => {

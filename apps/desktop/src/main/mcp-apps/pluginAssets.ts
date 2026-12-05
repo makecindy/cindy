@@ -1,6 +1,5 @@
 import path from 'node:path';
 import { lstat, realpath } from 'node:fs/promises';
-import { isSafeGhostRelativePath } from '@cindy/plugin-protocol';
 import { readBoundedFileNoFollow } from '../utils/readBoundedFile.js';
 import { resolveGhostContentPath } from '../cindy-brain/ghostContentTree.js';
 
@@ -14,6 +13,22 @@ const MAX_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_PAGE_BYTES = 32 * 1024 * 1024;
 export const assetPrefix = '/__cindy/assets/';
 
+function decodeAssetPath(pathname: string): string | undefined {
+  // A percent-encoded UTF-8 scalar uses at most 12 characters.
+  if (pathname.length > 256 * 12) return;
+  const segments = pathname.split('/').map(segment => decodeURIComponent(segment));
+  for (const segment of segments) {
+    if (segment.length > 64 || !/^[\p{L}\p{Nd}_][\p{L}\p{M}\p{Nd} ._-]*$/u.test(segment) ||
+        /[. ]$|\p{Default_Ignorable_Code_Point}/u.test(segment)) return;
+    // Compare reserved names conservatively. Always look up the original spelling
+    // so filesystems that distinguish NFC and NFD can serve two distinct files.
+    const name = segment.normalize('NFKC').toUpperCase();
+    if (/^(?:MAIN\.JS|GHOST\.JSON)$|^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]) *(?:\.|$)/.test(name)) return;
+  }
+  const relative = segments.join('/');
+  return relative.length <= 256 ? relative : undefined;
+}
+
 /** One budget per local View. Reserve before allocating so parallel module loads share the limit. */
 export function createPluginAssets(directory: string, root: string, entry: string, htmlBytes: number, assertCurrent: () => Promise<void>) {
   const absoluteRoot = path.join(directory, root);
@@ -22,14 +37,15 @@ export function createPluginAssets(directory: string, root: string, entry: strin
   return {
     invalidatePending() { generation++; },
     entryPath: assetPrefix + entry.slice(root.length + 1),
-    async read(relative: string, request: Request): Promise<Response> {
-      if (request.method !== 'GET' || !isSafeGhostRelativePath(relative) ||
-          relative.split('/').some(segment => /\.$|^(?:main\.js|ghost\.json)$/i.test(segment))) return new Response(null, { status: 404 });
+    async read(pathname: string, request: Request): Promise<Response> {
+      if (request.method !== 'GET') return new Response(null, { status: 404 });
       const started = generation;
-      const type = mime.get(path.extname(relative).toLowerCase());
-      if (!type) return new Response(null, { status: 404 });
       let reserved = 0;
       try {
+        const relative = decodeAssetPath(pathname);
+        if (!relative) return new Response(null, { status: 404 });
+        const type = mime.get(path.extname(relative).toLowerCase());
+        if (!type) return new Response(null, { status: 404 });
         await assertCurrent();
         const file = await resolveGhostContentPath(directory, root + '/' + relative, { expect: 'file', label: 'plugin asset' });
         if (path.relative(absoluteRoot, await realpath(absoluteRoot)) !== '') return new Response(null, { status: 404 });
