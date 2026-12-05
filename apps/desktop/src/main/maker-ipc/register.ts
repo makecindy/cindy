@@ -1905,10 +1905,9 @@ import {
 import { hasTelegramQuestionRoute, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
 import {
   captureHostWakeRoute,
+  channelTurnReservation,
   channelTurnSourceFor,
   hostWakeRouteFor,
-  hostWakeTurnSource,
-  noteChannelTurnSource,
   runHostWake,
   stampHostWakeInput,
   type HostWakeRoute,
@@ -14758,11 +14757,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ? (prependNoteToWireUserMessage(withHandoff as HandoffWireMessage, sourceNote) as UserMessage)
         : withHandoff;
       // Idle direct sends never carry internal coordination (that is force-queued).
-      const releaseTurnSource = noteChannelTurnSource(session.id,
-        hostWakeTurnSource(session.id, hostWakeRouteFor(session.id, anchorClientId)) ?? channelTurnSourceFor(source?.origin, false));
+      const turnIntent = hostWakeRouteFor(session.id, anchorClientId) ?? channelTurnSourceFor(source?.origin, false);
       try {
         const sendResult = await session.send(outgoingMessage, {
           ...opts,
+          onTurnReserved: channelTurnReservation(session, turnIntent, opts.onTurnReserved),
           onAccepted: async (signal) => {
             await opts.onAccepted?.(signal);
             await beginTurnChangeSetAtDispatch(session, anchorClientId);
@@ -14819,8 +14818,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           gitSnapshotCoordinator?.onTurnAbort(session.id);
         }
         throw err;
-      } finally {
-        releaseTurnSource();
       }
     };
     return session.remoteHostId

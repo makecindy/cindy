@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { hasTelegramQuestionRoute } from './telegramQuestionReply.js';
-import type { Session } from '@cindy/maker-core';
+import type { Session, SessionSendOptions } from '@cindy/maker-core';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { createLogger } from '../logger';
 
@@ -30,20 +30,21 @@ type ChannelTurnListener = (
   source: ChannelTurnSource | undefined,
 ) => void | Promise<void>;
 const listeners = new Set<ChannelTurnListener>();
-/** Lives only for one Session.send call: the signal fires inside it, before provider output. */
-const pendingSources = new Map<string, { source: ChannelTurnSource | undefined }>();
+type ChannelTurnIntent = ChannelTurnSource | HostWakeRoute;
+const reservedSources = new WeakMap<Pick<Session, 'id'>, ChannelTurnIntent>();
 
 /**
  * Per task rather than per runtime (a cold resume replaces the Session): whether the last
  * dispatched turn was answered in the task's channel, and a count of app-only turns. In memory
  * only, so a restart forgets every route and nothing persisted can widen delivery.
  */
-interface DispatchLedger { relayed: boolean; localTurns: number }
+interface DispatchRecord { relayed: boolean }
+interface DispatchLedger { lastDispatch?: DispatchRecord; localTurns: number }
 const ledgers = new Map<string, DispatchLedger>();
 const MAX_LEDGERS = 512;
 
 function dispatchLedger(sessionId: string): DispatchLedger {
-  const ledger = ledgers.get(sessionId) ?? { relayed: false, localTurns: 0 };
+  const ledger = ledgers.get(sessionId) ?? { localTurns: 0 };
   ledgers.delete(sessionId);
   ledgers.set(sessionId, ledger);
   // An evicted task's routes fail closed: a fresh ledger never matches a route captured before.
@@ -57,34 +58,55 @@ function dispatchLedger(sessionId: string): DispatchLedger {
  * is created; the channel still checks its existing binding/account before delivery.
  */
 export function createChannelTurnObserver(session: Session) {
-  let source: ChannelTurnSource | undefined;
   // Harness wake-ups belong to this runtime; host wakes may outlive it and read the task ledger.
   let relayWake = false;
-  let rollback: { relayWake: boolean; ledger: DispatchLedger; relayed: boolean } | undefined;
+  let notified = false;
+  let rollback: { relayWake: boolean; ledger: DispatchLedger; previous?: DispatchRecord; dispatch: DispatchRecord } | undefined;
   return {
-    beforeProviderStart() {
-      source = pendingSources.get(session.id)?.source;
+    onTurnReserved() {
+      reservedSources.delete(session);
+      notified = false;
       rollback = undefined;
-      return publishChannelTurn(session, 'starting');
+    },
+    beforeProviderStart() {
+      const intent = reservedSources.get(session);
+      if (typeof intent === 'object') return;
+      notified = true;
+      return publishChannelTurn(session, 'starting', intent);
     },
     onDispatching() {
+      const intent = reservedSources.get(session);
+      reservedSources.delete(session);
+      const isHostWake = typeof intent === 'object';
+      const source = isHostWake ? hostWakeTurnSource(session.id, intent) ?? 'provider-wake-local' : intent;
       const origin = session.getCurrentTurnOrigin();
       const ledger = dispatchLedger(session.id);
-      rollback = { relayWake, ledger, relayed: ledger.relayed };
+      const previousRelayWake = relayWake;
       relayWake = isRelayedChannelTurnSource(source) || origin?.surface === 'im' || origin?.kind === 'scheduler'
         || hasTelegramQuestionRoute(origin);
-      ledger.relayed = relayWake;
+      const dispatch = { relayed: relayWake };
+      rollback = { relayWake: previousRelayWake, ledger, previous: ledger.lastDispatch, dispatch };
+      ledger.lastDispatch = dispatch;
       if (!relayWake) ledger.localTurns += 1;
+      if (isHostWake) {
+        notified = true;
+        void publishChannelTurn(session, 'starting', source);
+      }
     },
     onUndispatched() {
       // The app-turn count only grows: an undispatched (or unconfirmed) app send still retires
       // older routes, so a rollback can never revive one.
       if (rollback) {
         ({ relayWake } = rollback);
-        rollback.ledger.relayed = rollback.relayed;
+        rollback.dispatch.relayed = false;
+        if (rollback.ledger.lastDispatch === rollback.dispatch) rollback.ledger.lastDispatch = rollback.previous;
       }
       rollback = undefined;
-      return publishChannelTurn(session, 'undispatched');
+      reservedSources.delete(session);
+      if (notified) {
+        notified = false;
+        return publishChannelTurn(session, 'undispatched');
+      }
     },
     onProviderInitiatedTurn() {
       void publishProviderInitiatedTurn(session, relayWake);
@@ -98,10 +120,8 @@ export function onChannelTurn(listener: ChannelTurnListener): () => void {
   return () => { listeners.delete(listener); };
 }
 
-export async function publishChannelTurn(session: Session, phase: ChannelTurnPhase): Promise<void> {
-  const source = pendingSources.get(session.id)?.source;
-  pendingSources.delete(session.id);
-  await notifyListeners(session, phase, source);
+export function publishChannelTurn(session: Session, phase: ChannelTurnPhase, source?: ChannelTurnSource): Promise<void> {
+  return notifyListeners(session, phase, source);
 }
 
 /**
@@ -138,34 +158,16 @@ export function channelTurnSourceFor(
     : undefined;
 }
 
-/**
- * Mark the Session.send about to run; call the returned release once that send returns. Every send
- * registers, app sends included: when two sends of one task are in flight at once (one waiting on a
- * turn lease, say), whichever starts first cannot be told apart, so neither relays.
- */
-export function noteChannelTurnSource(
-  sessionId: string,
-  source: ChannelTurnSource | undefined,
-): () => void {
-  const entry = { source: pendingSources.has(sessionId) ? undefined : source };
-  pendingSources.set(sessionId, entry);
-  return () => {
-    if (pendingSources.get(sessionId) === entry) pendingSources.delete(sessionId);
+export function channelTurnReservation(
+  session: Pick<Session, 'id'>,
+  intent: ChannelTurnIntent | undefined,
+  onReserved?: SessionSendOptions['onTurnReserved'],
+): SessionSendOptions['onTurnReserved'] {
+  if (intent === undefined) return onReserved;
+  return (generation) => {
+    onReserved?.(generation);
+    reservedSources.set(session, intent);
   };
-}
-
-/** Wrap the Session.send that dispatches a message from `source`. */
-export async function withChannelTurnSource<T>(
-  sessionId: string,
-  source: ChannelTurnSource | undefined,
-  send: () => Promise<T>,
-): Promise<T> {
-  const release = noteChannelTurnSource(sessionId, source);
-  try {
-    return await send();
-  } finally {
-    release();
-  }
 }
 
 /**
@@ -189,13 +191,13 @@ export interface HostWakeRoute {
 export function noteAppSteer(sessionId: string): void {
   const ledger = ledgers.get(sessionId);
   if (!ledger) return;
-  ledger.relayed = false;
+  ledger.lastDispatch = undefined;
   ledger.localTurns += 1;
 }
 
 export function captureHostWakeRoute(sessionId: string): HostWakeRoute | undefined {
   const ledger = ledgers.get(sessionId);
-  return ledger?.relayed ? Object.freeze({ sessionId, ledger, localTurns: ledger.localTurns }) : undefined;
+  return ledger?.lastDispatch?.relayed ? Object.freeze({ sessionId, ledger, localTurns: ledger.localTurns }) : undefined;
 }
 
 /** `provider-wake` while the route is still current; otherwise the input is an ordinary app turn. */

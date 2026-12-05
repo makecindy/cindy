@@ -23,8 +23,8 @@ import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger'
 import type { Session } from '@cindy/maker-core';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import {
-  captureHostWakeRoute, channelTurnSourceFor, createChannelTurnObserver, hostWakeRouteFor, hostWakeRouteOf, hostWakeTurnSource,
-  runHostWake, stampHostWakeInput,
+  captureHostWakeRoute, channelTurnReservation, channelTurnSourceFor, createChannelTurnObserver, hostWakeRouteFor, hostWakeRouteOf,
+  noteAppSteer, onChannelTurn, runHostWake, stampHostWakeInput,
 } from '../channelTurnSignal.js';
 /**
  * #5788:插件 errand 派活走 sendToSessionInternal 的 lazy-resume 时,必须按会话落库的
@@ -207,21 +207,34 @@ function botTaskDispatchHarness(
   const asyncNoop = async () => undefined;
   const activity = new Map<string, number>();
   const touchSessionActivityInDb = vi.fn(async (id: string) => { activity.set(id, Date.now()); });
-  const sendFor = (session: { id: string }) => async (
-    _message: unknown,
-    opts: SendOptions & { onAccepted?: () => Promise<void>; onDispatching?: () => void },
-  ) => {
-    sendOptions.push(opts);
-    await opts.onAccepted?.();
-    try { opts.onDispatching?.(); } catch (error) {
-      if (error instanceof TurnDispatchRejectedError) return { accepted: false, reason: 'provider-rejected-before-dispatch' };
-      throw error;
-    }
-    sentTo.push({ sessionId: session.id, planMode: opts.planMode });
-    return { accepted: true };
+  const installSend = <Fixture extends { id: string }>(fixture: Fixture) => {
+    const session = Object.assign(fixture, { getCurrentTurnOrigin: () => undefined }) as unknown as Session;
+    const observer = createChannelTurnObserver(session);
+    return Object.assign(fixture, { send: async (_message: unknown, opts: SessionSendOptions) => {
+      sendOptions.push(opts);
+      const unsubscribe = onChannelTurn((runtime, phase, source) => {
+        if (runtime === session && phase === 'starting') turnSources.push({ sessionId: runtime.id, source });
+      });
+      try {
+        observer.onTurnReserved();
+        opts.onTurnReserved?.(1);
+        await observer.beforeProviderStart();
+        await opts.onAccepted?.(new AbortController().signal);
+        opts.onDispatching?.();
+        observer.onDispatching();
+        sentTo.push({ sessionId: session.id, planMode: opts.planMode });
+        return { accepted: true };
+      } catch (error) {
+        await observer.onUndispatched();
+        if (error instanceof TurnDispatchRejectedError) return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+        throw error;
+      } finally {
+        unsubscribe();
+      }
+    } });
   };
   for (const [id, session] of Object.entries(live)) {
-    if (!('send' in session)) Object.assign(session, { send: sendFor({ id }) });
+    if (!('send' in session)) installSend(Object.assign(session, { id }));
   }
   const dbChain = {
     from: () => dbChain,
@@ -253,9 +266,7 @@ function botTaskDispatchHarness(
     agentHandoffPending: { peek: asyncNoop },
     wireNoteMemory: createWireNoteMemory(),
     shouldPrependMobileClientPromptNote: () => false,
-    // Real reply-destination resolution; what each send asks for is recorded.
-    noteChannelTurnSource: (sessionId: string, source: unknown) => { turnSources.push({ sessionId, source }); return noop; },
-    channelTurnSourceFor, captureHostWakeRoute, hostWakeRouteFor, hostWakeTurnSource, runHostWake, stampHostWakeInput,
+    channelTurnReservation, channelTurnSourceFor, captureHostWakeRoute, hostWakeRouteFor, runHostWake, stampHostWakeInput,
     beginTurnChangeSetAtDispatch: asyncNoop,
     // Plugin-engine guards from register.ts use the real helpers.
     hasBuiltinAgentKind, requireBuiltinAgentKind, builtinAgentKindOrNull,
@@ -346,7 +357,7 @@ function botTaskDispatchHarness(
     ensureRemoteReadyForSessionStart: asyncNoop,
     bootstrapSession: async (opts: Record<string, unknown>) => {
       bootstrapped.push(opts);
-      return { session: { id: opts.id, agentKind: opts.agentKind, send: sendFor({ id: opts.id as string }) } };
+      return { session: installSend({ id: opts.id as string, agentKind: opts.agentKind }) };
     },
     markOrcaRoleIfNeeded: asyncNoop,
     assertDesktopSendDispatched: noop,
@@ -1867,7 +1878,7 @@ it.each(['chat', 'app'] as const)('queues a remote executor wake inside the rout
 // network error retried it. Production entry: the real inputHandoffContinuation's idle direct send;
 // observable: the route on the recovery copy left with the coordinator, which retries with it
 // (agent-input-coordinator.test.ts). A continuation without a route leaves an app copy. Unit tier.
-it.each([true, false])('leaves the recovery copy of a direct input handoff continuation on its route (route=%s)', async withRoute => {
+it.each(['chat', 'local', 'retired at acceptance'] as const)('dispatches and records recovery for a direct input handoff (%s)', async (destination) => {
   const runtime = { id: 'child', agentKind: 'codex', getTurnGeneration: () => 1, isTurnRunning: () => false,
     getStatus: () => 'active', stablePermissionModeState: { mode: 'ask' }, stablePlanModeState: { enabled: false } };
   const recoveries: unknown[] = [];
@@ -1880,12 +1891,17 @@ it.each([true, false])('leaves the recovery copy of a direct input handoff conti
       } },
     buildSessionControlInputItem: async (input: object) => ({ ...input, createOpts: {} }),
     captureSessionAgentRequest: async (_id: string, message: string) => ({ message }),
+    beginTurnChangeSetAtDispatch: async () => {
+      if (destination === 'retired at acceptance') noteAppSteer('child');
+    },
   });
-  const route = withRoute ? chatTurnRoute('child') : undefined;
+  const route = destination === 'local' ? undefined : chatTurnRoute('child');
   await h.inputHandoffContinuation('child', 'request', 'Input completed', route);
   expect(h.sentTo).toEqual([{ sessionId: 'child', planMode: false }]);
   expect(recoveries).toEqual([route]);
-  expect(h.turnSources).toEqual([{ sessionId: 'child', source: withRoute ? 'provider-wake' : undefined }]);
+  const source = destination === 'chat' ? 'provider-wake'
+    : destination === 'retired at acceptance' ? 'provider-wake-local' : undefined;
+  expect(h.turnSources).toEqual([{ sessionId: 'child', source }]);
 });
 
 describe('stored-mode Host dispatch keeps the persisted permission and Plan', () => {

@@ -17,7 +17,7 @@ import { createAttachmentNormalizer } from '../normalizeAttachments.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from '../attachmentReplay.js';
 import { promises as attachmentFs } from 'node:fs';
 import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
-import { HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, onChannelTurn } from '../channelTurnSignal';
+import { HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
 import { createAgentHandoffPendingRegistry } from '../agentHandoff.js';
 import { ROUTINE_TRIGGER_DATA_LEAD } from '../../../shared/botAutonomy.js';
@@ -722,6 +722,8 @@ it('answers a queued host wake in the chat only while its route is current', asy
   Object.assign(session, { getCurrentTurnOrigin: () => origin });
   const observer = createChannelTurnObserver(session as unknown as Session);
   vi.mocked(session.send).mockImplementation(async (message, opts) => {
+    observer.onTurnReserved();
+    opts?.onTurnReserved?.(1);
     await opts?.beforeProviderStart?.();
     await observer.beforeProviderStart();
     await opts?.onAccepted?.();
@@ -752,7 +754,7 @@ it('answers a queued host wake in the chat only while its route is current', asy
     await sendToAgentAccepted(session.id, 'second continuation', undefined, { [HOST_WAKE_ROUTE]: second });
     expect(second).toBeDefined();
     expect(seen.mock.calls.filter((call) => call[1] === 'starting').map((call) => call[2]))
-      .toEqual([undefined, 'provider-wake', undefined, undefined, undefined, undefined, undefined]);
+      .toEqual([undefined, 'provider-wake', undefined, 'provider-wake-local', undefined, undefined, 'provider-wake-local']);
   } finally { unsubscribe(); }
 });
 
@@ -771,6 +773,8 @@ it('relays neither of two overlapping sends of one task', async () => {
   const lease = new Promise<void>((resolve) => { releaseLease = resolve; });
   vi.mocked(session.send).mockImplementation(async (message, opts) => {
     if (JSON.stringify(message).includes('handoff ended')) await lease;
+    observer.onTurnReserved();
+    opts?.onTurnReserved?.(1);
     await opts?.beforeProviderStart?.();
     await observer.beforeProviderStart();
     await opts?.onAccepted?.();
@@ -784,11 +788,41 @@ it('relays neither of two overlapping sends of one task', async () => {
     const { sendToAgentAccepted } = createMakerSendTransaction(deps);
     const wake = sendToAgentAccepted(session.id, 'handoff ended', undefined, { [HOST_WAKE_ROUTE]: route });
     await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
-    await sendToAgentAccepted(session.id, 'typed in the app');
+    await session.send('typed in the app');
     releaseLease();
     await wake;
     expect(route).toBeDefined();
-    expect(seen.mock.calls.filter((call) => call[1] === 'starting').map((call) => call[2])).toEqual([undefined, undefined]);
+    expect(seen.mock.calls.filter((call) => call[1] === 'starting').map((call) => call[2])).toEqual([undefined, 'provider-wake-local']);
+  } finally { unsubscribe(); }
+});
+
+it.each(['before preparation', 'after preparation'] as const)('keeps a host wake local after an app steer %s', async (when) => {
+  const { deps, session } = createDeps();
+  Object.assign(session, { getCurrentTurnOrigin: () => ({ kind: 'user', surface: 'im' }) });
+  const observer = createChannelTurnObserver(session as unknown as Session);
+  observer.onDispatching();
+  const route = captureHostWakeRoute(session.id);
+  expect(route).toBeDefined();
+  Object.assign(session, { getCurrentTurnOrigin: () => undefined });
+  vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+    if (when === 'before preparation') noteAppSteer(session.id);
+    observer.onTurnReserved();
+    opts?.onTurnReserved?.(1);
+    await observer.beforeProviderStart();
+    await opts?.onAccepted?.();
+    if (when === 'after preparation') noteAppSteer(session.id);
+    opts?.onDispatching?.();
+    observer.onDispatching();
+    return { accepted: true };
+  });
+  const seen = vi.fn();
+  const unsubscribe = onChannelTurn(seen);
+  try {
+    const { sendToAgentAccepted } = createMakerSendTransaction(deps);
+    await sendToAgentAccepted(session.id, 'handoff ended', undefined, { [HOST_WAKE_ROUTE]: route });
+    expect(seen.mock.calls.filter((call) => call[1] === 'starting').map((call) => call[2]))
+      .toEqual(['provider-wake-local']);
+    expect(captureHostWakeRoute(session.id)).toBeUndefined();
   } finally { unsubscribe(); }
 });
 

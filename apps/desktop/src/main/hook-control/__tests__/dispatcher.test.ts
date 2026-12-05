@@ -23,12 +23,10 @@ import { observeHookTurn } from '../turnObserver';
 import {
   onChannelTurn,
   captureHostWakeRoute,
-  channelTurnSourceFor,
+  channelTurnReservation,
   createChannelTurnObserver,
   hostWakeRouteFor,
-  hostWakeTurnSource,
   runHostWake,
-  withChannelTurnSource,
   type HostWakeRoute,
 } from '../../maker-ipc/channelTurnSignal';
 import { bindRuntimeRecoveryNotice } from '../../im/shared/runtimeRecoveryNotice';
@@ -643,7 +641,7 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
       expect(turnEnds()).toHaveLength(3);
 
       // An actual new other-task request changes the destination again, including later wakes.
-      await withChannelTurnSource(h.session.id, 'other-task', () => h.session.send('other task request'));
+      await h.session.send('other task request', { onTurnReserved: channelTurnReservation(h.session, 'other-task') });
       await h.emit({ type: 'text', data: { text: 'Other task result.', isFinal: true } });
       await h.emit({ type: 'done' });
       await h.emit({ type: 'text', data: { text: 'Other task background result.', isFinal: true } });
@@ -699,9 +697,10 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
     // Production send boundary (idle direct send in register.ts; the queued path resolves the
     // same route from the item's receipt in makerSendTransaction).
     const send = (clientId: string, text: string, opts?: { origin: { kind: 'user'; surface: 'im' } }) =>
-      withChannelTurnSource(live!.session.id,
-        hostWakeTurnSource(live!.session.id, hostWakeRouteFor(live!.session.id, clientId)) ?? channelTurnSourceFor(undefined, false),
-        () => live!.session.send(text, opts));
+      live!.session.send(text, {
+        ...opts,
+        onTurnReserved: channelTurnReservation(live!.session, hostWakeRouteFor(live!.session.id, clientId)),
+      });
     // register.ts inputHandoffContinuation: the host dispatch of the handoff's own input.
     const continueHandoff = (route: HostWakeRoute | undefined, requestId: string) => {
       const clientId = `input-handoff-result:${requestId}`;
