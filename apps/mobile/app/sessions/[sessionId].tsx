@@ -12991,6 +12991,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                           providerName={errorProviderName(currentSession?.providerId)}
                           onClearError={clearQueueError}
                           onCancelUsageLimitWait={cancelUsageLimitWait}
+                          permissionMode={currentSession?.permissionMode}
                           queueSteerActions={{
                             preview: () => maker.input.previewQueueSteer(sessionId),
                             execute: async (token, ids) => {

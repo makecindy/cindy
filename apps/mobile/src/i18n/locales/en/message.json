@@ -378,6 +378,7 @@
     "steerAllIncluded": "Steer into this turn ({{count}})",
     "steerAllExcluded": "Keep in queue ({{count}})",
     "steerAllOtherSources": "Your messages and messages from other sources ({{count}})",
+    "steerAllAutoReviewNotice": "In Auto-review mode, steering multiple messages at once may block some replies. For more reliable delivery, steer messages one at a time, or use Full access only for tasks you trust.",
     "steerAllConfirm": "Steer {{count}} messages",
     "steerAllResult": "Steered {{steered}} messages; {{remaining}} remain queued",
     "steerAllError": "Could not steer messages",

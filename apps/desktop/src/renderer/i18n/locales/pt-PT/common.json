@@ -16806,6 +16806,7 @@
       "steerAllIncluded": "Inserir neste turno ({{count}})",
       "steerAllExcluded": "Manter na fila ({{count}})",
       "steerAllOtherSources": "As suas mensagens e mensagens de outras origens ({{count}})",
+      "steerAllAutoReviewNotice": "No modo de revisão automática, inserir várias mensagens de uma só vez pode bloquear algumas respostas. Para uma entrega mais fiável, insira as mensagens uma a uma ou use o acesso total apenas em tarefas de confiança.",
       "steerAllConfirm": "Inserir {{count}} mensagens",
       "steerAllResult": "{{steered}} inseridas, {{remaining}} continuam na fila",
       "steerAllError": "Falha ao inserir mensagens",

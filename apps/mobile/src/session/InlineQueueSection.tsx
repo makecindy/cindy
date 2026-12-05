@@ -50,6 +50,7 @@ export interface InlineQueueSectionProps {
   onRecoverHistory?: () => void;
   projection: InputProjection;
   queueSteerActions?: QueueSteerActions;
+  permissionMode?: string | null;
   isRunning?: boolean;
   sessionSource?: string | null;
   providerId?: string | null;
@@ -73,6 +74,7 @@ export function InlineQueueSection({
   onRecoverHistory,
   projection,
   queueSteerActions,
+  permissionMode,
   isRunning,
   sessionSource,
   providerId,
@@ -289,7 +291,7 @@ export function InlineQueueSection({
           {t('message.queue.steerUnsupportedNotice')}
         </Text>
       ) : null}
-      {(showQueueSteer || queueSteerRetained) && queueSteerActions && <QueueSteerAllButton projection={projection} actions={queueSteerActions} disabled={!!controlsDisabled || !showQueueSteer} onRetain={setQueueSteerRetained} />}
+      {(showQueueSteer || queueSteerRetained) && queueSteerActions && <QueueSteerAllButton projection={projection} actions={queueSteerActions} permissionMode={permissionMode} disabled={!!controlsDisabled || !showQueueSteer} onRetain={setQueueSteerRetained} />}
     </View>
   );
 }

@@ -15,7 +15,7 @@ export interface QueueSteerActions {
   execute(token: string, ids: string[]): Promise<QueueSteerResult>;
   notice(message: string): void;
 }
-export function QueueSteerAllButton({ projection, actions, disabled, onRetain }: { projection: InputProjection; actions: QueueSteerActions; disabled: boolean; onRetain: (running: boolean) => void }) {
+export function QueueSteerAllButton({ projection, actions, disabled, permissionMode, onRetain }: { projection: InputProjection; actions: QueueSteerActions; disabled: boolean; permissionMode?: string | null; onRetain: (running: boolean) => void }) {
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const [previewQueue, setPreviewQueue] = useState(projection.pendingQueue);
@@ -67,6 +67,9 @@ export function QueueSteerAllButton({ projection, actions, disabled, onRetain }:
             <Text style={styles.body}>{t('message.queue.steerAllReason.' + row.reason)}</Text>
           </View>)}
           {otherSourceCount > 0 && <Text style={styles.body}>{t('message.queue.steerAllOtherSources', { count: otherSourceCount })}</Text>}
+          {permissionMode === 'auto' && eligible.length >= 2 && (
+            <Text style={styles.notice}>{t('message.queue.steerAllAutoReviewNotice')}</Text>
+          )}
         </ScrollView>
         <Pressable style={styles.button} disabled={busy || disabled || !preview?.token || eligible.length < 2} onPress={() => void confirm()}><Text style={styles.title}>{t('message.queue.steerAllConfirm', { count: eligible.length })}</Text></Pressable>
       </View>
@@ -77,5 +80,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   button: { minHeight: 44, alignSelf: 'flex-end', justifyContent: 'center', paddingHorizontal: spacing.md, borderRadius: radius.pill },
   surface: { maxHeight: '75%', padding: spacing.lg, backgroundColor: colors.surfaceElevated, borderTopLeftRadius: radius.container, borderTopRightRadius: radius.container },
   title: { fontSize: typeScale.body, lineHeight: lineHeight.body, fontWeight: fontWeight.semibold, color: colors.textPrimary },
+  notice: { marginTop: spacing.md, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: colors.textSecondary },
   body: { fontSize: typeScale.footnote, lineHeight: lineHeight.caption, fontWeight: fontWeight.regular, color: colors.textSecondary },
 });

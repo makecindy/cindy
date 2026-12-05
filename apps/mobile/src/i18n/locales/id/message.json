@@ -378,6 +378,7 @@
     "steerAllIncluded": "Sisipkan ke giliran ini ({{count}})",
     "steerAllExcluded": "Tetap dalam antrean ({{count}})",
     "steerAllOtherSources": "Pesan Anda dan pesan dari sumber lain ({{count}})",
+    "steerAllAutoReviewNotice": "Dalam mode persetujuan otomatis, menyisipkan beberapa pesan sekaligus dapat memblokir sebagian balasan. Agar pengiriman lebih andal, sisipkan pesan satu per satu atau gunakan akses penuh hanya untuk tugas tepercaya.",
     "steerAllConfirm": "Sisipkan {{count}} pesan",
     "steerAllResult": "{{steered}} disisipkan, {{remaining}} tetap dalam antrean",
     "steerAllError": "Gagal menyisipkan pesan",

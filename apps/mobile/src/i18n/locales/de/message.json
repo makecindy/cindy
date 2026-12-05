@@ -378,6 +378,7 @@
     "steerAllIncluded": "Jetzt einfügen ({{count}})",
     "steerAllExcluded": "In Warteschlange lassen ({{count}})",
     "steerAllOtherSources": "Eigene Nachrichten und Nachrichten aus anderen Quellen ({{count}})",
+    "steerAllAutoReviewNotice": "Bei automatischer Prüfung können beim gleichzeitigen Einfügen mehrerer Nachrichten einige Antworten blockiert werden. Für eine zuverlässigere Zustellung Nachrichten einzeln einfügen oder Vollzugriff nur für vertrauenswürdige Aufgaben verwenden.",
     "steerAllConfirm": "{{count}} Nachrichten einfügen",
     "steerAllResult": "{{steered}} eingefügt, {{remaining}} bleiben in der Warteschlange",
     "steerAllError": "Einfügen fehlgeschlagen",

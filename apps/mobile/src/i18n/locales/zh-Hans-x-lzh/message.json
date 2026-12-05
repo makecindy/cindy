@@ -378,6 +378,7 @@
     "steerAllIncluded": "插于此轮（{{count}}）",
     "steerAllExcluded": "仍候（{{count}}）",
     "steerAllOtherSources": "己所发及他源之讯（{{count}}）",
+    "steerAllAutoReviewNotice": "自审时，数讯并插，或阻其复。欲稳其传，宜逐讯插话；唯可信差事用完全访问。",
     "steerAllConfirm": "插话 {{count}} 条",
     "steerAllResult": "已插话 {{steered}} 条，余 {{remaining}} 条仍候",
     "steerAllError": "插话未成",

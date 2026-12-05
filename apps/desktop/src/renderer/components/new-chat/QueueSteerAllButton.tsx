@@ -10,7 +10,7 @@ import { makerChatStore, type QueuedMessage } from '@/lib/makerChatStore';
 import type { QueueSteerPreview } from '../../../shared/agentInputQueue';
 import { getPendingQueueRowPresentation } from './pendingQueueRowPresentation';
 
-export function QueueSteerAllButton({ sessionId, queue, available, onRetain }: { sessionId: string; queue: QueuedMessage[]; available: boolean; onRetain: (running: boolean) => void }) {
+export function QueueSteerAllButton({ sessionId, queue, available, permissionMode, onRetain }: { sessionId: string; queue: QueuedMessage[]; available: boolean; permissionMode?: string | null; onRetain: (running: boolean) => void }) {
   const { t } = useTranslation();
   const [preview, setPreview] = useState<QueueSteerPreview | null>(null);
   const [previewQueue, setPreviewQueue] = useState<QueuedMessage[]>([]);
@@ -81,6 +81,9 @@ export function QueueSteerAllButton({ sessionId, queue, available, onRetain }: {
                 </div>)}
                 {otherSourceCount > 0 && <div className="text-12 text-[var(--text-secondary)]">{t('newChat.pendingQueue.steerAllOtherSources', { count: otherSourceCount })}</div>}
               </div>
+              {permissionMode === 'auto' && eligible.length >= 2 && (
+                <p className="text-12 text-[var(--text-secondary)]">{t('newChat.pendingQueue.steerAllAutoReviewNotice')}</p>
+              )}
               <Button disabled={busy || !available || !preview.token || eligible.length < 2} onClick={() => void confirm()}>{t('newChat.pendingQueue.steerAllConfirm', { count: eligible.length })}</Button>
             </div>
           )}

@@ -271,3 +271,19 @@ it('counts the user message that stays queued without selecting it for steering'
   await click('message.queue.steerAllConfirm');
   expect(actions.execute).toHaveBeenCalledExactlyOnceWith('turn', ['a', 'b']);
 });
+
+// Unit: real InlineQueueSection and confirmation sheet, #15364 dogfood:
+// existing queue tests do not cover Auto-review's multi-message limitation.
+it.each([
+  ['auto', 2, true],
+  ['auto', 1, false],
+  ['ask', 2, false],
+  ['bypassPermissions', 2, false],
+] as const)('shows the Auto-review notice only for multiple eligible rows (%s, %s)', async (permissionMode, count, visible) => {
+  const live = { ...EMPTY_INPUT_PROJECTION, pendingQueue: [taskMessage('a'), taskMessage('b')], queuePaused: false, queueSteerAll: { eligibleCount: 2 } };
+  const actions = { preview: vi.fn(async () => ({ token: 'turn', rows: [{ clientId: 'a', reason: null }, { clientId: 'b', reason: count === 2 ? null : 'pending' as const }] })), execute: vi.fn(), notice: vi.fn() };
+  await show({ projection: live, queueSteerActions: actions, permissionMode });
+  await act(async () => { [...host.querySelectorAll('button')].find(b => b.textContent === 'message.queue.steerAll')!.click(); });
+  expect(host.textContent).toContain('message.queue.steerAllConfirm');
+  expect(host.textContent?.includes('message.queue.steerAllAutoReviewNotice')).toBe(visible);
+});

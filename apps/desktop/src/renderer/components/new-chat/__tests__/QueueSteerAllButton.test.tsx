@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { QueuedMessage } from '@/lib/makerChatStore';
 
 const { previewQueueSteer, executeQueueSteer, refreshInputProjection } = vi.hoisted(() => ({
-  previewQueueSteer: vi.fn(async () => ({ token: 'turn', rows: [{ clientId: 'a', reason: null }, { clientId: 'b', reason: null }] })),
+  previewQueueSteer: vi.fn(async (): Promise<import('../../../../shared/agentInputQueue').QueueSteerPreview> => ({ token: 'turn', rows: [{ clientId: 'a', reason: null }, { clientId: 'b', reason: null }] })),
   executeQueueSteer: vi.fn(async () => ({ steered: 2, remaining: 0 })),
   refreshInputProjection: vi.fn(),
 }));
@@ -37,4 +37,20 @@ it('shows the remaining non-task message and steers only the two task messages',
   expect(screen.getByText('newChat.pendingQueue.steerAllOtherSources 1')).toBeTruthy();
   fireEvent.click(screen.getByRole('button', { name: 'newChat.pendingQueue.steerAllConfirm 2' }));
   await waitFor(() => expect(executeQueueSteer).toHaveBeenCalledExactlyOnceWith('receiver', 'turn', ['a', 'b']));
+});
+
+// Unit: real preview popover, reports from #15364 dogfood can be blocked by
+// Auto-review. Existing tests cover remaining counts, not mode-specific copy.
+// Minimum inputs: two eligible rows, a partial preview, and a non-Auto mode.
+it.each([
+  ['auto', 2, true],
+  ['auto', 1, false],
+  ['ask', 2, false],
+  ['bypassPermissions', 2, false],
+] as const)('shows the Auto-review notice only for multiple eligible rows (%s, %s)', async (permissionMode, count, visible) => {
+  previewQueueSteer.mockResolvedValueOnce({ token: 'turn', rows: [{ clientId: 'a', reason: null }, { clientId: 'b', reason: count === 2 ? null : 'pending' }] });
+  render(<QueueSteerAllButton sessionId="receiver" queue={[taskMessage('a'), taskMessage('b')]} permissionMode={permissionMode} available onRetain={vi.fn()} />);
+  fireEvent.click(screen.getByRole('button', { name: 'newChat.pendingQueue.steerAll' }));
+  await screen.findByText('newChat.pendingQueue.steerAllIncluded ' + count);
+  expect(!!screen.queryByText('newChat.pendingQueue.steerAllAutoReviewNotice')).toBe(visible);
 });
