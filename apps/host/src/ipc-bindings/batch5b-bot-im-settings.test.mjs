@@ -566,6 +566,65 @@ test('claimed legacy IM defaults are readable during hold and survive the first 
   assert.equal((await h.invoke('maker:im-default-settings:get', 'slack')).permissionMode, 'ask');
 });
 
+test('reset does not revive a claimed legacy document when the last scoped override is removed', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const legacy = path.join(h.profileDir, 'im-default-settings.json');
+  fs.writeFileSync(legacy, JSON.stringify({ agentKind: 'codex', model: 'old-route', permissionMode: 'ask' }));
+  fs.writeFileSync(path.join(h.profileDir, '.owner-namespace-claim-v1.json'), JSON.stringify({
+    version: 1, ownerKey: dataOwnerStorageKey(OWNER), complete: true,
+  }));
+  fs.mkdirSync(OWNER_ROOT(), { recursive: true });
+  fs.writeFileSync(IM_FILE(), JSON.stringify({ schemaVersion: 3, channels: { telegram: { permissionMode: 'plan' } } }));
+
+  const before = treeFingerprint(h.profileDir);
+  assert.equal((await h.invoke('maker:im-default-settings:get', 'telegram')).permissionMode, 'plan');
+  assert.deepEqual(treeFingerprint(h.profileDir), before);
+
+  const reset = await h.invoke('maker:im-default-settings:reset', 'telegram');
+  assert.equal(reset.isCustomized, false);
+  assert.equal(fs.existsSync(IM_FILE()), false);
+  assert.equal(fs.existsSync(legacy), false);
+  assert.equal((await h.invoke('maker:im-default-settings:get', 'slack')).isCustomized, false);
+});
+
+test('legacy IM migration never replaces a scoped file created during publication', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const legacy = path.join(h.profileDir, 'im-default-settings.json');
+  fs.writeFileSync(legacy, JSON.stringify({ agentKind: 'codex', model: 'old-route', permissionMode: 'ask' }));
+  fs.writeFileSync(path.join(h.profileDir, '.owner-namespace-claim-v1.json'), JSON.stringify({
+    version: 1, ownerKey: dataOwnerStorageKey(OWNER), complete: true,
+  }));
+
+  const file = IM_FILE();
+  const concurrent = { schemaVersion: 3, channels: { slack: { permissionMode: 'ask' } } };
+  const link = fs.linkSync;
+  const rename = fs.renameSync;
+  let publishedConcurrently = false;
+  function createConcurrentSettings(destination) {
+    if (!publishedConcurrently && destination === file) {
+      fs.writeFileSync(file, JSON.stringify(concurrent), { flag: 'wx' });
+      publishedConcurrently = true;
+    }
+  }
+  const linkMock = t.mock.method(fs, 'linkSync', (source, destination) => {
+    createConcurrentSettings(destination);
+    return link(source, destination);
+  });
+  const renameMock = t.mock.method(fs, 'renameSync', (source, destination) => {
+    if (source === legacy) createConcurrentSettings(destination);
+    return rename(source, destination);
+  });
+  try {
+    assert.equal((await h.invoke('maker:im-default-settings:set', { permissionMode: 'plan' }, 'telegram')).permissionMode, 'plan');
+  } finally {
+    renameMock.mock.restore();
+    linkMock.mock.restore();
+  }
+  assert.equal(publishedConcurrently, true);
+  assert.deepEqual(readJson(file).channels, { ...concurrent.channels, telegram: { permissionMode: 'plan' } });
+  assert.equal(fs.existsSync(legacy), false);
+});
+
 test('pending attribution refuses IM settings while a foreign claim stays isolated', { timeout: TEST_TIMEOUT_MS }, async t => {
   const h = await createHarness(t);
   const legacy = path.join(h.profileDir, 'im-default-settings.json');

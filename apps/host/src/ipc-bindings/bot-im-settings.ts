@@ -405,7 +405,6 @@ export function botImSettingsIpcBindings(deps: BotImSettingsDeps): Record<string
         // The backfill crossed awaits; the account and the exact database it wrote through must
         // still be the ones this save commits against, right now and inside the file lock.
         prepared?.assertStillCurrent();
-        imStore.prepareWrite(prepareWriteGuard(ctx, deps, holdGeneration));
         // The lock re-reads the on-disk document and merges this patch into the current channel:
         // a desktop write during the backfill (Slack, say) survives a queued Discord save.
         await imStore.writeImDefaultSettingsPatchAtomic(patch, channel, {
@@ -429,7 +428,6 @@ export function botImSettingsIpcBindings(deps: BotImSettingsDeps): Record<string
         }
         assertWritableHere(ctx, deps, holdGeneration);
         prepared?.assertStillCurrent();
-        imStore.prepareWrite(prepareWriteGuard(ctx, deps, holdGeneration));
         await imStore.resetImDefaultSettingsAtomic(channel, {
           assertWritable: () => { assertWritableHere(ctx, deps, holdGeneration); prepared?.assertStillCurrent(); },
         });
