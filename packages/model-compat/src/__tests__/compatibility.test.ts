@@ -568,7 +568,7 @@ describe('request-owned Responses compatibility', () => {
   it.each([
     { label: 'output_item.done', itemDone: true, direct: false },
     { label: 'response.completed', itemDone: false, direct: false },
-    { label: 'active call cleanup', itemDone: true, direct: true },
+    { label: 'arguments without identity', itemDone: true, direct: true },
   ])('does not match calls without identity ($label)', async ({ itemDone, direct }) => {
     const adapter = direct ? createResponsesCustomToolFunctionAdapter(['exec']) : createCodexResponsesCompatibilityAdapter();
     const request = adapter.adaptRequest({ tools: [
@@ -590,39 +590,56 @@ describe('request-owned Responses compatibility', () => {
       expect(frames.find(frame => frame.type === 'response.output_item.done').item).toEqual(unrelated);
     }
     if (direct) {
-      expect(frames).toContainEqual(expect.objectContaining({ type: 'response.custom_tool_call_input.done', input: 'text(1)' }));
+      expect(frames.some(frame => frame.type === 'response.custom_tool_call_input.done')).toBe(false);
     }
     expect(frames.at(-1).response.output).toEqual([unrelated, { type: 'custom_tool_call', name: 'exec', input: 'text(2)' }]);
   });
 
   it.each([
-    { label: 'active at terminal', itemDone: false, replacement: undefined, expected: 'text(1)' },
-    { label: 'completed at terminal', itemDone: true, replacement: undefined, expected: 'text(1)' },
-    { label: 'active slot reused', itemDone: false, replacement: 'ordinary', expected: '' },
-    { label: 'completed slot reused', itemDone: true, replacement: 'ordinary', expected: '' },
-  ])('scopes buffered input for an anonymous Code Mode call ($label)', async ({ itemDone, replacement, expected }) => {
+    { label: 'active at terminal', itemDone: false },
+    { label: 'completed at terminal', itemDone: true },
+  ])('uses only inline input when anonymous Code Mode calls share a tool name ($label)', async ({ itemDone }) => {
     const adapter = createCodexResponsesCompatibilityAdapter();
     const request = adapter.adaptRequest({ tools: [
       { type: 'custom', name: 'exec', description: 'Run JavaScript' },
       { type: 'function', name: 'ordinary' },
     ] }, 6) as { tools: Array<{ name: string }> };
     const item = { type: 'function_call', name: request.tools[0]!.name, arguments: '' };
-    const unrelated = { type: 'function_call', call_id: 'call_other', name: item.name, arguments: '{"input":"text(2)"}' };
+    const explicit = { ...item, arguments: '{"input":"text(2)"}' };
     const events = [
       { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '{"input":"text(1)"}' } },
-      { type: 'response.output_item.done', output_index: 0, item: unrelated },
+      { type: 'response.output_item.added', output_index: 1, item: explicit },
+      { type: 'response.output_item.done', output_index: 1, item: explicit },
       ...(itemDone ? [{ type: 'response.output_item.done', output_index: 0, item }] : []),
-      ...(replacement ? [{ type: 'response.output_item.added', output_index: 0, item: { ...item, name: replacement } }] : []),
-      { type: 'response.completed', response: { output: [item, unrelated] } },
+      { type: 'response.completed', response: { output: [explicit, item] } },
     ];
     const output = await responseText(adapter.createResponseTransform(6, { contentType: 'text/event-stream', contentEncoding: '' })!,
       events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
     const frames = output.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
-    const restored = { type: 'custom_tool_call', name: 'exec', input: 'text(1)' };
-    const unrelatedRestored = { ...restored, call_id: unrelated.call_id, input: 'text(2)' };
+    const restored = { type: 'custom_tool_call', name: 'exec', input: '' };
+    const explicitRestored = { ...restored, input: 'text(2)' };
     expect(frames.filter(frame => frame.type === 'response.output_item.done').map(frame => frame.item))
-      .toEqual(itemDone ? [unrelatedRestored, restored] : [unrelatedRestored]);
-    expect(frames.at(-1).response.output).toEqual([{ ...restored, input: expected }, unrelatedRestored]);
+      .toEqual(itemDone ? [explicitRestored, restored] : [explicitRestored]);
+    expect(frames.at(-1).response.output).toEqual([explicitRestored, restored]);
+  });
+
+  it('keeps arguments from a different item id out of the active tool call', async () => {
+    const adapter = createResponsesCustomToolFunctionAdapter(['exec']);
+    const request = adapter.adaptRequest({ tools: [{ type: 'custom', name: 'exec' }] }, 7) as { tools: Array<{ name: string }> };
+    const item = { type: 'function_call', name: request.tools[0]!.name, id: 'fc_a', call_id: 'call_a', arguments: '' };
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item },
+      { type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta: '{"input":"text(1)"}' },
+      { type: 'response.function_call_arguments.done', output_index: 0, item_id: 'fc_other', arguments: '{"input":"text(2)"}' },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { output: [item] } },
+    ];
+    const output = await responseText(adapter.createResponseTransform(7, { contentType: 'text/event-stream', contentEncoding: '' })!,
+      events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
+    const frames = output.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+    expect(frames).toContainEqual(events[2]);
+    expect(frames.find(frame => frame.type === 'response.output_item.done').item).toMatchObject({ input: 'text(1)' });
+    expect(frames.at(-1).response.output).toEqual([{ type: 'custom_tool_call', name: 'exec', id: 'ctc_a', call_id: 'call_a', input: 'text(1)' }]);
   });
 
   it.each(['nameless', 'anonymous'])('releases %s completed calls before accepting more active calls', async (kind) => {

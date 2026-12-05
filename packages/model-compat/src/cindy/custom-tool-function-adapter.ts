@@ -175,21 +175,20 @@ function callKey(item: Record<string, unknown>): string | undefined {
   return undefined;
 }
 
-type OutputCallKey = string | number;
+function nonEmptyId(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' ? value : undefined;
+}
 
 interface AdaptedCall {
   spec: ChatBridgeToolSpec;
   callId?: string;
-  key: OutputCallKey;
+  key: string;
+  itemId: string | undefined;
   arguments: string;
   hasExplicitCompletion: boolean;
 }
 
 type CompletedInput = { spec: ChatBridgeToolSpec; input: string };
-
-function completedInputSize(key: OutputCallKey, input: string): number {
-  return (typeof key === 'string' ? Buffer.byteLength(key, 'utf8') : 8) + Buffer.byteLength(input, 'utf8');
-}
 
 export interface ResponsesCustomToolFunctionAdapterOptions {
   /** Receives one shape-only WARN per adapted call whose arguments are not `{input:string}`. */
@@ -211,7 +210,7 @@ export interface ResponsesCustomToolFunctionAdapterOptions {
 class CustomToolResponseTransform extends Transform {
   private readonly decoder = new TextDecoder();
   private readonly calls = new Map<number, AdaptedCall>();
-  private readonly completedInputs = new Map<OutputCallKey, CompletedInput>();
+  private readonly completedInputs = new Map<string, CompletedInput>();
   private readonly reportedCallIds = new Set<string>();
   private malformedReports = 0;
   private pending = '';
@@ -267,10 +266,10 @@ class CustomToolResponseTransform extends Transform {
     });
   }
 
-  private rewriteItem(item: unknown, index?: number, terminalCalls?: ReadonlyMap<OutputCallKey, AdaptedCall>) {
+  private rewriteItem(item: unknown, index?: number, terminalCalls?: ReadonlyMap<string, AdaptedCall>) {
     if (!isObject(item) || item.type !== 'function_call') return null;
     const namedSpec = typeof item.name === 'string' ? this.specs.get(item.name) : undefined;
-    const key = index === undefined ? undefined : callKey(item) ?? (namedSpec && index >= 0 ? index : undefined);
+    const key = index === undefined ? undefined : callKey(item);
     const call = index === undefined || key === undefined ? undefined
       : terminalCalls ? terminalCalls.get(key) : this.calls.get(index);
     const sameCall = call?.key === key ? call : undefined;
@@ -290,23 +289,20 @@ class CustomToolResponseTransform extends Transform {
       input,
     };
     delete next.arguments;
-    return { item: normalizeToolItemId(next), input, spec, matching, key, savedInput };
+    return { item: normalizeToolItemId(next), input, spec, matching, key };
   }
 
-  private forgetCompletedInput(key: OutputCallKey): void {
-    const previous = this.completedInputs.get(key);
-    if (!previous) return;
-    this.completedInputs.delete(key);
-    this.completedInputBytes -= completedInputSize(key, previous.input);
-  }
-
-  private rememberCompletedInput(key: OutputCallKey, spec: ChatBridgeToolSpec, input: string): void {
+  private rememberCompletedInput(key: string, spec: ChatBridgeToolSpec, input: string): void {
     const previous = this.completedInputs.get(key);
     if (!previous && this.completedInputs.size >= MAX_ACTIVE_RESPONSE_CALLS) return;
-    const previousBytes = previous ? completedInputSize(key, previous.input) : 0;
-    const bytes = this.completedInputBytes - previousBytes + completedInputSize(key, input);
+    const keyBytes = Buffer.byteLength(key, 'utf8');
+    const previousBytes = previous ? keyBytes + Buffer.byteLength(previous.input, 'utf8') : 0;
+    const bytes = this.completedInputBytes - previousBytes + keyBytes + Buffer.byteLength(input, 'utf8');
     if (bytes > MAX_RESPONSE_ARGUMENT_BYTES) {
-      this.forgetCompletedInput(key);
+      if (previous) {
+        this.completedInputs.delete(key);
+        this.completedInputBytes -= previousBytes;
+      }
       return;
     }
     this.completedInputs.set(key, { spec, input });
@@ -325,27 +321,30 @@ class CustomToolResponseTransform extends Transform {
     const index = typeof event.output_index === 'number' ? event.output_index : -1;
     if (event.type === 'response.output_item.added' && index >= 0 && isObject(event.item)) {
       this.releaseActiveCall(index);
-      this.forgetCompletedInput(index);
       const spec = event.item.type === 'function_call' && typeof event.item.name === 'string'
         ? this.specs.get(event.item.name)
         : undefined;
       if (!spec) return null;
-      const argumentsText = typeof event.item.arguments === 'string' ? event.item.arguments : '';
-      if (this.calls.size >= MAX_ACTIVE_RESPONSE_CALLS) {
-        throw new Error('adapted custom tool response has too many active calls');
+      const key = callKey(event.item);
+      if (key !== undefined) {
+        const argumentsText = typeof event.item.arguments === 'string' ? event.item.arguments : '';
+        if (this.calls.size >= MAX_ACTIVE_RESPONSE_CALLS) {
+          throw new Error('adapted custom tool response has too many active calls');
+        }
+        const nextArgumentBytes = this.responseArgumentBytes + Buffer.byteLength(argumentsText, 'utf8');
+        if (nextArgumentBytes > MAX_RESPONSE_ARGUMENT_BYTES) {
+          throw new Error('adapted custom tool response arguments exceed the 16 MiB limit');
+        }
+        this.responseArgumentBytes = nextArgumentBytes;
+        this.calls.set(index, {
+          spec,
+          ...(typeof event.item.call_id === 'string' ? { callId: event.item.call_id } : {}),
+          key,
+          itemId: nonEmptyId(event.item.id),
+          arguments: argumentsText,
+          hasExplicitCompletion: false,
+        });
       }
-      const nextArgumentBytes = this.responseArgumentBytes + Buffer.byteLength(argumentsText, 'utf8');
-      if (nextArgumentBytes > MAX_RESPONSE_ARGUMENT_BYTES) {
-        throw new Error('adapted custom tool response arguments exceed the 16 MiB limit');
-      }
-      this.responseArgumentBytes = nextArgumentBytes;
-      this.calls.set(index, {
-        spec,
-        ...(typeof event.item.call_id === 'string' ? { callId: event.item.call_id } : {}),
-        key: callKey(event.item) ?? index,
-        arguments: argumentsText,
-        hasExplicitCompletion: false,
-      });
       const item: Record<string, unknown> = {
         ...event.item, type: 'custom_tool_call', name: spec.name, input: '',
       };
@@ -353,7 +352,8 @@ class CustomToolResponseTransform extends Transform {
       return [{ ...customToolEvent(event), item: normalizeToolItemId(item) }];
     }
 
-    const call = this.calls.get(index);
+    const active = this.calls.get(index);
+    const call = active && nonEmptyId(event.item_id) === active.itemId ? active : undefined;
     if (event.type === 'response.function_call_arguments.delta' && call) {
       if (!call.hasExplicitCompletion && typeof event.delta === 'string') {
         const deltaBytes = Buffer.byteLength(event.delta, 'utf8');
@@ -390,18 +390,16 @@ class CustomToolResponseTransform extends Transform {
     if (event.type === 'response.output_item.done' && isObject(event.item)) {
       const restored = this.rewriteItem(event.item, index);
       if (!restored) return null;
-      const { item, input, spec, matching, key, savedInput } = restored;
+      const { item, input, spec, matching, key } = restored;
       if (matching) this.releaseActiveCall(index);
-      if (key !== undefined && (typeof key === 'string' || matching || savedInput !== undefined)) {
-        this.rememberCompletedInput(key, spec, input);
-      }
+      if (key !== undefined) this.rememberCompletedInput(key, spec, input);
       return [{ ...customToolEvent(event), item }];
     }
     const terminal = event.type === 'response.completed' || event.type === 'response.failed'
       || event.type === 'response.incomplete' || event.type === 'response.cancelled';
     let rewritten = null;
     if (isObject(event.response) && Array.isArray(event.response.output)) {
-      const activeByKey = new Map<OutputCallKey, AdaptedCall>();
+      const activeByKey = new Map<string, AdaptedCall>();
       if (terminal) {
         for (const active of this.calls.values()) activeByKey.set(active.key, active);
       }
