@@ -330,6 +330,16 @@ describe('validateAgentNetIceServers', () => {
     });
     expect(parsed).toEqual({ v: 1, id: 'rtc-1', action: 'offer', sdp: 'v=0\r\n' });
   });
+
+  // PR #15732: older peers send no refusal reason. Unknown reasons must not
+  // opt into shorter retries. Unit coverage at the peer signal parser.
+  it('keeps legacy and unknown refusal reasons as plain RTC closes', () => {
+    const close = { v: 1, id: 'rtc-1', action: 'close' };
+    expect(parseAgentNetRtcSignal(close)).toEqual(close);
+    expect(parseAgentNetRtcSignal({ ...close, reason: 'unknown' })).toEqual(close);
+    const capacityDecline = { ...close, reason: 'capacity' };
+    expect(parseAgentNetRtcSignal(capacityDecline)).toEqual(capacityDecline);
+  });
 });
 
 describe('AgentNetWebRtcOverlay', () => {
@@ -547,7 +557,7 @@ describe('AgentNetWebRtcOverlay', () => {
     browserB.close();
   });
 
-  it('catches RTC runtime capacity errors without throwing out of onControl', () => {
+  it('declines with a plain close when the responder runtime is unavailable', () => {
     const fullRuntime: AgentNetRtcRuntime = {
       create() { throw new Error('RTC_RUNTIME_UNAVAILABLE'); },
     };
@@ -675,6 +685,84 @@ describe('AgentNetWebRtcOverlay', () => {
 });
 
 describe('createAgentNetRtcBridge / createAgentNetRtcHost', () => {
+  /** PR #15732: drive the real overlays over a pair of RTC bridges, as in
+   * Desktop's worker and capture process. The local-runtime tests never send a
+   * capacity refusal over the peer stream. Fill 16 slots, decline nine offers,
+   * release one slot and check that an answer comes back within 60 seconds.
+   * Tier: unit, virtual time and in-memory IPC / control streams.
+   */
+  it.each(['worker bridge', 'desktop bridge', 'capture host'] as const)(
+    'retries within a minute when responder capacity opens up at the %s',
+    async limit => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+      const { initiatorRuntime } = createLinkedRtcRuntimes();
+      const { responderRuntime } = createLinkedRtcRuntimes();
+      const connectBridge = (runtime: AgentNetRtcRuntime, bridgeLimit: number, hostLimit: number) => {
+        const bridge = createAgentNetRtcBridge({ maxPeers: bridgeLimit });
+        const host = createAgentNetRtcHost(runtime, event => queueMicrotask(() => bridge.receive(event)), { maxPeers: hostLimit });
+        const detach = bridge.attach(command => queueMicrotask(() => { void host.command(command); }));
+        return { runtime: bridge.runtime, close() { detach(); host.dispose(); } };
+      };
+      const desktop = connectBridge(responderRuntime, limit === 'desktop bridge' ? 16 : 17, 16);
+      const worker = connectBridge(desktop.runtime, limit === 'worker bridge' ? 16 : 17, 17);
+      const retryDelays: number[] = [];
+      const initiator = new AgentNetWebRtcOverlay({
+        runtime: initiatorRuntime,
+        role: 'initiator',
+        now: () => Date.now(),
+        onLog(_level, message) {
+          const delay = /delayMs=(\d+)$/.exec(message);
+          if (delay) retryDelays.push(Number(delay[1]));
+        },
+      });
+      const responder = new AgentNetWebRtcOverlay({ runtime: worker.runtime, role: 'responder' });
+      const offers: unknown[] = [];
+      const answers: unknown[] = [];
+      const initiatorPort: AgentNetRtcPeerPort = {
+        sendControl(message) {
+          if ((message.rtcSignal as { action?: string } | undefined)?.action === 'offer') offers.push(message.rtcSignal);
+          queueMicrotask(() => responder.onControl('phone', message, responderPort));
+        },
+        deliverDatagram() {},
+        relayRttMs: () => 100,
+      };
+      const responderPort: AgentNetRtcPeerPort = {
+        sendControl(message) {
+          if ((message.rtcSignal as { action?: string } | undefined)?.action === 'answer') answers.push(message.rtcSignal);
+          queueMicrotask(() => initiator.onControl('desktop', message, initiatorPort));
+        },
+        deliverDatagram() {},
+        relayRttMs: () => 100,
+      };
+      try {
+        const slots = Array.from({ length: 16 }, (_, index) =>
+          worker.runtime.create(`occupied-${index}`, { open() {}, datagram() {}, closed() {} }));
+        await Promise.all(slots.map(slot => slot.accept('v=0\r\ns=offer\r\n', DEFAULT_CLOUDFLARE_STUN_SERVERS)));
+        initiator.attachPeer('desktop', initiatorPort);
+        responder.attachPeer('phone', responderPort);
+        for (let attempt = 1; attempt <= 9; attempt += 1) {
+          await new Promise<void>(resolve => setImmediate(resolve));
+          expect(offers).toHaveLength(attempt);
+          expect(retryDelays).toHaveLength(attempt);
+          if (attempt < 9) await vi.advanceTimersByTimeAsync(retryDelays[attempt - 1]!);
+        }
+        expect(answers).toHaveLength(0);
+
+        slots[0]!.close();
+        await vi.advanceTimersByTimeAsync(60_000);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(offers).toHaveLength(10);
+        expect(answers).toHaveLength(1);
+      } finally {
+        initiator.close();
+        responder.close();
+        worker.close();
+        desktop.close();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('propagates backpressure (writable=false) and isolates host disposal without suspending shared runtime', async () => {
     let allowSend = true;
     const suspendSpy = vi.fn();

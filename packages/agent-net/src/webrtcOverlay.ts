@@ -57,7 +57,13 @@ export const DEFAULT_CLOUDFLARE_STUN_SERVERS: readonly AgentNetIceServer[] = Obj
 export type AgentNetRtcSignal =
   | { v: 1; id: string; action: 'offer'; sdp: string; iceServers?: AgentNetIceServer[] }
   | { v: 1; id: string; action: 'answer'; sdp: string }
-  | { v: 1; id: string; action: 'close' };
+  | { v: 1; id: string; action: 'close'; reason?: 'capacity' };
+
+export const AGENT_NET_RTC_CAPACITY_ERROR = 'RTC_CAPACITY';
+
+export function isAgentNetRtcCapacityError(error: unknown): boolean {
+  return error instanceof Error && error.message === AGENT_NET_RTC_CAPACITY_ERROR;
+}
 
 export interface AgentNetRtcOpenInfo {
   /** Selected ICE candidate pair classification: `'direct'` (host/srflx/prflx) or `'turn'` (relay). */
@@ -238,7 +244,9 @@ export function parseAgentNetRtcSignal(value: unknown): AgentNetRtcSignal | null
   if (!value || typeof value !== 'object') return null;
   const v = value as Record<string, unknown>;
   if (v.v !== 1 || typeof v.id !== 'string' || !ATTEMPT_ID_RE.test(v.id)) return null;
-  if (v.action === 'close') return { v: 1, id: v.id, action: 'close' };
+  if (v.action === 'close') {
+    return { v: 1, id: v.id, action: 'close', ...(v.reason === 'capacity' ? { reason: 'capacity' } : {}) };
+  }
   if (v.action === 'answer') {
     if (typeof v.sdp !== 'string' || v.sdp.length === 0 || v.sdp.length > AGENT_NET_WEBRTC_MAX_SDP_BYTES) return null;
     return { v: 1, id: v.id, action: 'answer', sdp: v.sdp };
@@ -615,8 +623,10 @@ export class AgentNetWebRtcOverlay {
 
   private handleSignal(peer: PeerRtcState, signal: AgentNetRtcSignal): void {
     if (signal.action === 'close') {
-      if (peer.attempt && peer.attempt.id === signal.id) {
-        this.failAttempt(peer, peer.attempt, 'peer-closed', false);
+      const attempt = peer.attempt;
+      if (attempt && attempt.id === signal.id) {
+        const capacityDecline = this.options.role === 'initiator' && !attempt.open && signal.reason === 'capacity';
+        this.failAttempt(peer, attempt, capacityDecline ? 'runtime-capacity' : 'peer-closed', false);
       }
       return;
     }
@@ -625,7 +635,7 @@ export class AgentNetWebRtcOverlay {
       if (this.options.role !== 'responder') return;
       if (peer.relayPreferred || peer.port.isRelayPreferred?.() || peer.port.isDirectUdp?.()) {
         // Relay is preferred or already on direct native UDP; decline WebRTC politely.
-        this.sendSignal(peer, { v: 1, id: signal.id, action: 'close' });
+        this.sendClose(peer, signal.id);
         return;
       }
       peer.capable = true;
@@ -638,8 +648,8 @@ export class AgentNetWebRtcOverlay {
       if (this.options.role !== 'initiator') return;
       const attempt = peer.attempt;
       if (!attempt || attempt.closed || attempt.id !== signal.id) return;
-      void attempt.session.answer(stripTcpHostCandidatesFromSdp(signal.sdp)).catch(() => {
-        this.failAttempt(peer, attempt, 'answer-failed');
+      void attempt.session.answer(stripTcpHostCandidatesFromSdp(signal.sdp)).catch(error => {
+        this.failAttempt(peer, attempt, isAgentNetRtcCapacityError(error) ? 'runtime-capacity' : 'answer-failed');
       });
     }
   }
@@ -670,8 +680,10 @@ export class AgentNetWebRtcOverlay {
       peer.retryTimer = null;
     }
     const id = `rtc-${++this.nextAttemptSeq}-${Math.random().toString(36).slice(2, 8)}`;
-    const attempt = this.createAttempt(peer, id);
-    if (!attempt) {
+    let attempt: ActiveAttempt;
+    try {
+      attempt = this.createAttempt(peer, id);
+    } catch {
       this.scheduleFailureRetry(peer, 'runtime-capacity');
       return;
     }
@@ -701,8 +713,8 @@ export class AgentNetWebRtcOverlay {
       if (!sent) {
         this.failAttempt(peer, attempt, 'signal-oversized', false);
       }
-    })().catch(() => {
-      this.failAttempt(peer, attempt, 'offer-failed');
+    })().catch(error => {
+      this.failAttempt(peer, attempt, isAgentNetRtcCapacityError(error) ? 'runtime-capacity' : 'offer-failed');
     });
   }
 
@@ -712,10 +724,11 @@ export class AgentNetWebRtcOverlay {
     offerSdp: string,
     peerIceServers?: readonly AgentNetIceServer[],
   ): void {
-    const attempt = this.createAttempt(peer, id);
-    if (!attempt) {
-      // Capacity full or duplicate ID: decline gracefully without disrupting Agent-Net.
-      this.sendSignal(peer, { v: 1, id, action: 'close' });
+    let attempt: ActiveAttempt;
+    try {
+      attempt = this.createAttempt(peer, id);
+    } catch (error) {
+      this.sendClose(peer, id, isAgentNetRtcCapacityError(error) ? 'capacity' : undefined);
       return;
     }
     peer.attempt = attempt;
@@ -734,12 +747,12 @@ export class AgentNetWebRtcOverlay {
       if (!sent) {
         this.failAttempt(peer, attempt, 'signal-oversized', true);
       }
-    }).catch(() => {
-      this.failAttempt(peer, attempt, 'accept-failed');
+    }).catch(error => {
+      this.failAttempt(peer, attempt, isAgentNetRtcCapacityError(error) ? 'runtime-capacity' : 'accept-failed');
     });
   }
 
-  private createAttempt(peer: PeerRtcState, id: string): ActiveAttempt | null {
+  private createAttempt(peer: PeerRtcState, id: string): ActiveAttempt {
     const attempt: ActiveAttempt = {
       id,
       session: null as unknown as AgentNetRtcSession,
@@ -802,9 +815,9 @@ export class AgentNetWebRtcOverlay {
           this.failAttempt(peer, attempt, reason ?? 'channel-closed', true);
         },
       });
-    } catch {
+    } catch (error) {
       attempt.closed = true;
-      return null;
+      throw error;
     }
 
     attempt.negotiationTimer = setTimeout(() => {
@@ -1062,7 +1075,7 @@ export class AgentNetWebRtcOverlay {
     }
   }
 
-  private teardownAttempt(peer: PeerRtcState, attempt: ActiveAttempt, notifyPeer: boolean): void {
+  private teardownAttempt(peer: PeerRtcState, attempt: ActiveAttempt, notifyPeer: boolean, closeReason?: 'capacity'): void {
     if (attempt.closed) return;
     attempt.closed = true;
     attempt.open = false;
@@ -1088,7 +1101,7 @@ export class AgentNetWebRtcOverlay {
     this.setPeerActive(peer, false, null, null);
     try { attempt.session.close(); } catch { /* ignore */ }
     if (notifyPeer) {
-      this.sendSignal(peer, { v: 1, id: attempt.id, action: 'close' });
+      this.sendClose(peer, attempt.id, closeReason);
     }
   }
 
@@ -1126,7 +1139,8 @@ export class AgentNetWebRtcOverlay {
   private failAttempt(peer: PeerRtcState, attempt: ActiveAttempt, reason: string, notifyPeer = true): void {
     if (attempt.closed) return;
     const wasActive = peer.active;
-    this.teardownAttempt(peer, attempt, notifyPeer);
+    const capacityDecline = this.options.role === 'responder' && !attempt.open && reason === 'runtime-capacity';
+    this.teardownAttempt(peer, attempt, notifyPeer, capacityDecline ? 'capacity' : undefined);
     if (wasActive) {
       this.options.onLog?.('warn', `agent-net webrtc fallback to relay peer=${peer.deviceId.slice(0, 8)} reason=${reason}`);
     }
@@ -1162,6 +1176,10 @@ export class AgentNetWebRtcOverlay {
     } else {
       this.setPeerActive(peer, false, null, null);
     }
+  }
+
+  private sendClose(peer: PeerRtcState, id: string, reason?: 'capacity'): void {
+    this.sendSignal(peer, { v: 1, id, action: 'close', ...(reason ? { reason } : {}) });
   }
 
   private sendSignal(peer: PeerRtcState, signal: AgentNetRtcSignal): boolean {
