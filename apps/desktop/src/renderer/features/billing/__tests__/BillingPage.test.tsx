@@ -4135,15 +4135,39 @@ describe('BillingPage order history', () => {
     expect(screen.getByRole('button', { name: 'billing.orders.refundRequest.viewAction' })).toBeTruthy();
   });
 
+  it('shows the submit receipt before history returns, preserves it over stale history, then shows newer progress', async () => {
+    const history = install([order()]);
+    const [fixture] = (await history()).records;
+    const submitted = refundRequest('SUBMITTED');
+    let finishRefresh!: (result: unknown) => void;
+    history.mockResolvedValueOnce({ records: [fixture], nextCursor: null })
+      .mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve; }))
+      .mockResolvedValueOnce({ records: [{
+        ...fixture, refundRequest: { ...submitted, status: 'REFUNDING', updatedAt: '2026-12-02T03:00:00.000Z' },
+      }], nextCursor: null });
+    vi.mocked(window.electronAPI.billing.createRefundRequest).mockResolvedValueOnce({
+      ok: true, request: { ...submitted, status: 'SUBMITTED' },
+    });
+
+    render(<BillingPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.refund.action' }));
+    await submitRefundReason();
+    expect(await screen.findByRole('button', { name: 'billing.orders.refundRequest.viewAction' })).toBeTruthy();
+    await act(async () => finishRefresh({ records: [fixture], nextCursor: null }));
+    fireEvent.click(screen.getByRole('button', { name: 'billing.orders.refundRequest.viewAction' }));
+    const dialog = await screen.findByRole('alertdialog');
+    expect(await within(dialog).findByText('billing.orders.refundRequest.status.REFUNDING')).toBeTruthy();
+  });
+
   it.each([
     { status: 'SUBMITTED', withdrawable: true },
     { status: 'REFUNDING', withdrawable: false },
-  ])('shows $status progress and only offers withdrawal before money moves', async ({ status, withdrawable }) => {
+  ])('shows $status progress, limits withdrawal, and preserves the receipt if refresh fails', async ({ status, withdrawable }) => {
     const history = install([order()]);
     const fixture = (await history()).records[0]!;
     history.mockResolvedValueOnce({ records: [{ ...fixture, refundRequest: refundRequest(status) }], nextCursor: null })
       .mockResolvedValueOnce({ records: [{ ...fixture, refundRequest: refundRequest(status) }], nextCursor: null })
-      .mockResolvedValue({ records: [{ ...fixture, refundRequest: refundRequest('CANCELED') }], nextCursor: null });
+      .mockRejectedValueOnce(new Error('History unavailable after withdrawal'));
     const billing = window.electronAPI.billing as unknown as Record<string, ReturnType<typeof vi.fn>>;
     billing.cancelRefundRequest!.mockResolvedValueOnce({ ok: true, request: refundRequest('CANCELED') });
 
@@ -4160,6 +4184,8 @@ describe('BillingPage order history', () => {
     await waitFor(() => expect(billing.cancelRefundRequest).toHaveBeenCalledWith({ requestId: 'rr_1' }));
     expect(uiMocks.toastSuccess).toHaveBeenCalledWith('billing.orders.refundRequest.canceled');
     expect(await screen.findByRole('button', { name: 'billing.orders.refund.action' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'billing.orders.history.retry' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'billing.orders.refundRequest.viewAction' })).toBeNull();
   });
 
   // The open progress dialog on page two must consume a late terminal result without turning into a new request form.

@@ -26,6 +26,7 @@ import {
   projectBillingGiftCardRedemption,
 } from './giftCard.js';
 import {
+  MAX_PAYMENT_HISTORY_ID_LENGTH,
   projectBillingCatalog,
   projectBillingCurrentSubscription,
   projectGiftCardPurchasePolicy,
@@ -214,8 +215,8 @@ function assertOnlyKeys(
   if (unknownKey) throwIpcError('INVALID_PARAMS', `${name}.${unknownKey} is not allowed`);
 }
 
-function requireBoundedString(value: unknown, name: string): string {
-  if (typeof value !== 'string' || value.length === 0 || value.length > ID_MAX_LENGTH) {
+function requireBoundedString(value: unknown, name: string, maxLength = ID_MAX_LENGTH): string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > maxLength) {
     throwIpcError('INVALID_PARAMS', `${name} must be a non-empty string`);
   }
   return value;
@@ -821,7 +822,7 @@ export function createBillingHandlers(
       if (payload.sourceType !== 'CREDIT_TOPUP' && payload.sourceType !== 'SUBSCRIPTION_INVOICE' && payload.sourceType !== 'GIFT_CARD') {
         throwIpcError('INVALID_PARAMS', 'sourceType is invalid');
       }
-      const sourceId = requireBoundedString(payload.sourceId, 'sourceId');
+      const sourceId = requireBoundedString(payload.sourceId, 'sourceId', MAX_PAYMENT_HISTORY_ID_LENGTH);
       const reason = typeof payload.reason === 'string' ? payload.reason.trim() : '';
       if (!reason || reason.length > MAX_REFUND_REASON_LENGTH) {
         throwIpcError('INVALID_PARAMS', `reason must be 1-${MAX_REFUND_REASON_LENGTH} characters`);
@@ -852,7 +853,7 @@ export function createBillingHandlers(
     [BILLING_INVOKE.CANCEL_REFUND_REQUEST]: protect(async (raw) => {
       const payload = requireObject(raw);
       assertOnlyKeys(payload, ['requestId'], 'payload');
-      const requestId = requireBoundedString(payload.requestId, 'requestId');
+      const requestId = requireBoundedString(payload.requestId, 'requestId', MAX_PAYMENT_HISTORY_ID_LENGTH);
       let response: unknown;
       try {
         response = await fetch<unknown>(`/api/billing/refund-requests/${encodeURIComponent(requestId)}/cancel`, {

@@ -45,6 +45,7 @@ import {
   type BillingPaymentOrder,
   type BillingPaymentHistory,
   type BillingPaymentHistoryRecord,
+  type BillingRefundRequest,
   type BillingPendingPlanChange,
   type BillingPurchasedGiftCard,
   type BillingSubscription,
@@ -146,6 +147,20 @@ function mergeTaxInvoice(order: BillingPaymentHistoryRecord, candidate?: Billing
   return isCurrentTaxInvoice(candidate, order.taxInvoice) && candidate !== order.taxInvoice
     ? { ...order, taxInvoice: candidate }
     : order;
+}
+
+function latestRefundRequest(
+  previous: BillingRefundRequest | null | undefined,
+  incoming: BillingRefundRequest | null | undefined,
+) {
+  if (!previous) return incoming;
+  if (!incoming) return previous;
+  // Match the server's latest-application order, then compare versions of the same application.
+  if (incoming.createdAt !== previous.createdAt) {
+    return incoming.createdAt > previous.createdAt ? incoming : previous;
+  }
+  if (incoming.id !== previous.id) return incoming.id > previous.id ? incoming : previous;
+  return incoming.updatedAt >= previous.updatedAt ? incoming : previous;
 }
 
 function decimalParts(value: string): { value: bigint; scale: number } | null {
@@ -488,7 +503,10 @@ export function BillingSettingsSection({
         ...list,
         records: list.records.map((order) => {
           const displayed = current.records.find(({ recordId }) => recordId === order.recordId);
-          return mergeTaxInvoice(mergeTaxInvoice(order, displayed?.taxInvoice), invoiceChanges.get(order.recordId));
+          return mergeTaxInvoice(mergeTaxInvoice({
+            ...order,
+            refundRequest: latestRefundRequest(displayed?.refundRequest, order.refundRequest),
+          }, displayed?.taxInvoice), invoiceChanges.get(order.recordId));
         }),
         ...(invoiceChanges.size > 0 && { taxInvoiceSupported: true }),
         cursor,
@@ -1385,6 +1403,14 @@ export function BillingSettingsSection({
                 ),
               }));
             }}
+            onRefundRequestChange={(recordId, request) => {
+              setOrderHistory((current) => ({
+                ...current,
+                records: current.records.map((order) => order.recordId === recordId
+                  ? { ...order, refundRequest: latestRefundRequest(order.refundRequest, request) }
+                  : order),
+              }));
+            }}
             onRetry={() => void loadOrders(ordersRequestRef.current.cursor, ordersRequestRef.current.previousCursors)}
             onRefresh={() => void loadOrders(orderHistory.cursor, orderHistory.previousCursors)}
             onNext={() => {
@@ -2212,6 +2238,7 @@ export function OrderHistoryCard({
   loading,
   error,
   onTaxInvoiceChange,
+  onRefundRequestChange,
   onNext,
   onPrevious,
   onRetry,
@@ -2226,6 +2253,7 @@ export function OrderHistoryCard({
   loading: boolean;
   error: boolean;
   onTaxInvoiceChange?: (recordId: string, invoice: BillingTaxInvoice) => void;
+  onRefundRequestChange?: (recordId: string, request: BillingRefundRequest) => void;
   onNext: () => void;
   onPrevious?: () => void;
   onRetry: () => void;
@@ -2482,7 +2510,10 @@ export function OrderHistoryCard({
         viewingProgress={refundSelection?.viewingProgress ?? false}
         refreshing={loading}
         onClose={() => setRefundSelection(null)}
-        onChanged={refreshRefundStatus}
+        onChanged={(recordId, request) => {
+          if (request) onRefundRequestChange?.(recordId, request);
+          refreshRefundStatus();
+        }}
         onUnsupported={(order, reason) => openRequest(order, { kind: 'refund', reason })}
       />
     </>

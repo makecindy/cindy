@@ -39,7 +39,7 @@ export function RefundRequestDialog({
   viewingProgress: boolean;
   refreshing: boolean;
   onClose: () => void;
-  onChanged: () => void;
+  onChanged: (recordId: string, request?: BillingRefundRequest) => void;
   onUnsupported: (order: BillingPaymentHistoryRecord, reason: string) => void;
 }) {
   const { t } = useTranslation();
@@ -73,14 +73,14 @@ export function RefundRequestDialog({
         const result = await billingApi.createRefundRequest(order, submittedReason);
         if (result.ok) {
           toast.success(t('billing.orders.refundRequest.submitted'));
-          onChanged();
+          onChanged(order.recordId, result.request);
           onClose();
         } else if (result.reason === 'UNSUPPORTED') {
           onClose();
           onUnsupported(order, submittedReason);
         } else {
           toast.error(t('billing.orders.refundRequest.notAvailable'));
-          onChanged();
+          onChanged(order.recordId);
           onClose();
         }
       } catch {
@@ -90,13 +90,13 @@ export function RefundRequestDialog({
   };
 
   const cancel = () => {
-    if (!current || !cancelable || busyRef.current) return;
+    if (!order || !current || !cancelable || busyRef.current) return;
     run(async () => {
       try {
         const result = await billingApi.cancelRefundRequest(current.id);
         if (result.ok) toast.success(t('billing.orders.refundRequest.canceled'));
         else toast.error(t('billing.orders.refundRequest.cancelFailed'));
-        onChanged();
+        onChanged(order.recordId, result.ok ? result.request : undefined);
         onClose();
       } catch {
         toast.error(t('billing.orders.refundRequest.cancelFailed'));

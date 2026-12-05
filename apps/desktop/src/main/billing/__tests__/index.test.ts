@@ -1170,6 +1170,29 @@ describe('refund request IPC', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
+  it('accepts the full history ID length for both mutations but rejects oversize IDs before fetching', async () => {
+    const { call, fetch } = harness();
+    const sourceId = 'o'.repeat(191);
+    const requestId = 'r'.repeat(191);
+    const scope = { sourceType: 'CREDIT_TOPUP', reason: 'x' };
+    fetch.mockResolvedValueOnce({ request: { ...serverRequest, sourceId, id: requestId } })
+      .mockResolvedValueOnce({ request: { ...serverRequest, sourceId, id: requestId, status: 'CANCELED' } });
+    await expect(call(BILLING_INVOKE.CREATE_REFUND_REQUEST, { ...scope, sourceId }))
+      .resolves.toMatchObject({ ok: true, request: { id: requestId } });
+    await expect(call(BILLING_INVOKE.CANCEL_REFUND_REQUEST, { requestId }))
+      .resolves.toMatchObject({ ok: true, request: { id: requestId, status: 'CANCELED' } });
+    expect(fetch).toHaveBeenNthCalledWith(1, '/api/billing/refund-requests', expect.objectContaining({
+      body: { ...scope, sourceId },
+    }));
+    expect(fetch).toHaveBeenNthCalledWith(2, `/api/billing/refund-requests/${requestId}/cancel`, expect.anything());
+
+    await expect(call(BILLING_INVOKE.CREATE_REFUND_REQUEST, { ...scope, sourceId: sourceId + 'o' }))
+      .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(call(BILLING_INVOKE.CANCEL_REFUND_REQUEST, { requestId: requestId + 'r' }))
+      .rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
   it('withdraws through the encoded id and reports a request that can no longer be withdrawn', async () => {
     const { call, fetch } = harness();
     fetch.mockResolvedValueOnce({ request: { ...serverRequest, status: 'CANCELED' } });
