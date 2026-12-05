@@ -160,6 +160,7 @@ import {
   AttachmentCollectionContext,
   MessageStreamPreviewScope,
   PreviewHostScope,
+  WorkGroupPreviewAncestors,
   WorkGroupPreviewScope,
   normalizedLiveCollectionItem,
   readOnlyCollectionItem,
@@ -777,6 +778,8 @@ export function ImageLightbox(props: ImageLightboxProps) {
   if (acceptedAnnotationEdit?.onDraftChange || latestAnnotationEdit?.onDraftChange) {
     draftOwnedByParentRef.current = true;
   }
+  const latestInitialStrokes =
+    requestedSourceRef.current.initialStrokes ?? latestAnnotationEdit?.initialStrokes;
   const contentProps: ImageLightboxContentProps = {
     ...activeSource,
     trackPresence: props.trackPresence,
@@ -787,12 +790,15 @@ export function ImageLightbox(props: ImageLightboxProps) {
     draftOwnedByParent:
       draftOwnedByParentRef.current || Boolean(acceptedAnnotationEdit?.onDraftChange),
     annotationDisabled,
-    initialStrokes: activeSource.initialStrokes ?? acceptedAnnotationEdit?.initialStrokes,
+    initialStrokes:
+      latestInitialStrokes ?? activeSource.initialStrokes ?? acceptedAnnotationEdit?.initialStrokes,
     annotationEdit:
       !annotationDisabled && acceptedAnnotationEdit
         ? {
             ...acceptedAnnotationEdit,
             initialStrokes:
+              latestAnnotationEdit?.initialStrokes ??
+              latestInitialStrokes ??
               activeSource.annotationEdit?.initialStrokes ??
               activeSource.initialStrokes ??
               acceptedAnnotationEdit.initialStrokes,
@@ -831,7 +837,8 @@ export function ImageLightbox(props: ImageLightboxProps) {
             initialStrokes:
               liveInitialStrokes ??
               baseAnnotationEdit?.initialStrokes ??
-              latestAnnotationEdit?.initialStrokes,
+              latestAnnotationEdit?.initialStrokes ??
+              latestInitialStrokes,
             onDraftChange:
               collectionAnnotationEdit?.onDraftChange ??
               latestAnnotationEdit?.onDraftChange ??
@@ -1107,6 +1114,26 @@ function ImageLightboxContent({
   const annotationDisabledRef = useRef(false);
   const annotationEditRef = useRef(annotationEdit);
   const strokesRef = useRef<AnnotationStroke[]>([]);
+  const liveParentStrokes = annotationEdit?.initialStrokes ?? initialStrokes ?? [];
+  const sameStrokePoints = (a: AnnotationStroke, b: AnnotationStroke): boolean =>
+    a.points.length === b.points.length &&
+    a.points.every((point, i) => point.x === b.points[i].x && point.y === b.points[i].y);
+  const sameStrokeArray = (
+    current: readonly AnnotationStroke[],
+    snapshot: readonly AnnotationStroke[],
+  ): boolean =>
+    current.length === snapshot.length &&
+    current.every((stroke, i) => sameStrokePoints(stroke, snapshot[i]));
+  const parentDraftStrokesRef = useRef<readonly AnnotationStroke[]>(liveParentStrokes);
+  const parentRevisionRef = useRef(0);
+  const publishedStrokesRef = useRef<readonly AnnotationStroke[]>([
+    ...baselineStrokesRef.current,
+  ]);
+  const publishedParentRevisionRef = useRef(0);
+  if (!sameStrokeArray(liveParentStrokes, parentDraftStrokesRef.current)) {
+    parentDraftStrokesRef.current = liveParentStrokes;
+    parentRevisionRef.current += 1;
+  }
   isAnnotatingRef.current = isAnnotating;
   annotationDisabledRef.current = annotationDisabled;
   annotationEditRef.current = annotationEdit;
@@ -1144,13 +1171,39 @@ function ImageLightboxContent({
     // A save/send has frozen its snapshot. Keep the editor unchanged until the
     // operation settles, so no later strokes can be silently dropped by its leave.
     if (annotationEditorLocked()) return;
-    strokesRef.current = next;
-    setStrokes(next);
+    const currentParentStrokes = parentDraftStrokesRef.current;
+    const previousPublished = publishedStrokesRef.current;
+    const previousLocalStrokes = strokesRef.current;
+    let reconciled = next;
+    // Another mounted editor may have published strokes through the same parent
+    // draft. Reconcile only after the parent prop actually changed; hosts that
+    // leave initialStrokes fixed are not treated as external writers.
+    if (
+      parentRevisionRef.current !== publishedParentRevisionRef.current &&
+      !sameStrokeArray(currentParentStrokes, previousPublished)
+    ) {
+      const added = next.filter(
+        (stroke) => !previousLocalStrokes.some((local) => sameStrokePoints(local, stroke)),
+      );
+      const removed = previousLocalStrokes.filter(
+        (stroke) => !next.some((entry) => sameStrokePoints(entry, stroke)),
+      );
+      const base = currentParentStrokes.filter(
+        (stroke) => !removed.some((entry) => sameStrokePoints(entry, stroke)),
+      );
+      reconciled = [...base, ...added];
+      baselineStrokesRef.current = currentParentStrokes;
+      setRedoStack([]);
+    }
+    strokesRef.current = reconciled;
+    setStrokes(reconciled);
+    publishedStrokesRef.current = reconciled;
+    publishedParentRevisionRef.current = parentRevisionRef.current;
     if (annotationDisabledRef.current) return;
     annotationEditRef.current?.onDraftChange?.({
-      strokes: next.map((stroke) => ({ points: [...stroke.points] })),
+      strokes: reconciled.map((stroke) => ({ points: [...stroke.points] })),
     });
-  }, [annotationEditorLocked]);
+  }, [annotationEditorLocked, setRedoStack]);
   const syncAnnotationDraftRef = useRef(syncAnnotationDraft);
   syncAnnotationDraftRef.current = syncAnnotationDraft;
 
@@ -1258,7 +1311,19 @@ function ImageLightboxContent({
   const activeCollection = useContext(ActivePreviewCollection);
   const messageStreamTrimHost = useContext(MessageStreamPreviewScope);
   const workGroupPreviewId = useContext(WorkGroupPreviewScope);
+  const workGroupAncestors = useContext(WorkGroupPreviewAncestors);
   const previewHostId = useContext(PreviewHostScope);
+  const previewAncestorHosts = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          [...workGroupAncestors, previewHostId, workGroupPreviewId].filter(
+            (id): id is string => typeof id === 'string',
+          ),
+        ),
+      ),
+    [workGroupAncestors, previewHostId, workGroupPreviewId],
+  );
   /** Single leave guard for close, collection switch, source retarget and unmount. */
   const requestClose = async (leave = handleClose): Promise<PreviewLeaveOutcome> => {
     if (confirmPendingRef.current || annotationEditorLocked()) return 'busy';
@@ -2322,6 +2387,9 @@ function ImageLightboxContent({
       }
       data-work-group-preview={workGroupPreviewId ?? undefined}
       data-preview-host={previewHostId ?? workGroupPreviewId ?? undefined}
+      data-preview-ancestor-hosts={
+        previewAncestorHosts.length ? JSON.stringify(previewAncestorHosts) : undefined
+      }
       role="dialog"
       aria-modal={false}
       tabIndex={-1}

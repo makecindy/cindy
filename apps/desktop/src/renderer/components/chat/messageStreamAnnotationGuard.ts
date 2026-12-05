@@ -18,6 +18,19 @@ export function focusBlockingAnnotationPreview(hasHistoricalWindow: boolean, str
   return true;
 }
 
+function previewAncestorHosts(preview: HTMLElement): readonly string[] {
+  const raw = preview.dataset.previewAncestorHosts;
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((id): id is string => typeof id === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
 /** Focus a portaled unsaved preview that belongs to a collapsible/replaceable host. */
 export function focusAnnotationPreviewForHost(hostId: string | null): boolean {
   if (!hostId) return false;
@@ -25,7 +38,9 @@ export function focusAnnotationPreviewForHost(hostId: string | null): boolean {
     document.querySelectorAll<HTMLElement>(UNSAVED_ANNOTATION_PREVIEW_SELECTOR),
   ).find(
     (candidate) =>
-      candidate.dataset.previewHost === hostId || candidate.dataset.workGroupPreview === hostId,
+      candidate.dataset.previewHost === hostId ||
+      candidate.dataset.workGroupPreview === hostId ||
+      previewAncestorHosts(candidate).includes(hostId),
   );
   if (!preview) return false;
   preview.focus({ preventScroll: true });

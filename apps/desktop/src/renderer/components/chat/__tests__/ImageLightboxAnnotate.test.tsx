@@ -97,6 +97,18 @@ function drawStroke(
   fireEvent.pointerUp(el, { pointerId, button, clientX: to.x, clientY: to.y });
 }
 
+function drawStrokeAt(
+  img: HTMLImageElement,
+  from: { x: number; y: number },
+  to: { x: number; y: number },
+) {
+  const el = img.parentElement;
+  if (!el) throw new Error('transform container missing');
+  fireEvent.pointerDown(el, { pointerId: 1, button: 0, clientX: from.x, clientY: from.y });
+  fireEvent.pointerMove(el, { pointerId: 1, clientX: to.x, clientY: to.y });
+  fireEvent.pointerUp(el, { pointerId: 1, button: 0, clientX: to.x, clientY: to.y });
+}
+
 function committedPaths(layer: 'outline' | 'stroke'): Element[] {
   return Array.from(
     document.body.querySelectorAll(
@@ -1200,6 +1212,61 @@ describe('ImageLightbox annotate mode', () => {
 
     expect(editB.onDraftChange).toHaveBeenCalled();
     expect(editA.onDraftChange).not.toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：两个挂载的 ImageLightbox 共用父附件草稿；第一个编辑器画一笔后，
+  //   第二个编辑器再画一笔仍保留两笔，而不是用旧的本地快照覆盖父草稿。
+  // - Bug／规则依据：#11952 round 56 review PRRT_kwDOTgdRUs7AFWjz。
+  // - 现有覆盖缺口：上一轮只覆盖单编辑器或集合项隔离，未覆盖同一 attachment ID 的兄弟编辑器。
+  // - 最小失败输入：两个同 src 编辑器打开标注 -> editor A 画线 -> editor B 画线；修复前父草稿只剩 B 的一笔。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('reconciles sibling editors with the current parent draft before publishing', async () => {
+    const onDraftChange = vi.fn();
+    function Host() {
+      const [strokes, setStrokes] = useState<Stroke[]>([]);
+      const annotationEdit = {
+        initialStrokes: strokes,
+        onDraftChange: ({ strokes: next }: { strokes: Stroke[] }) => {
+          onDraftChange({ strokes: next });
+          setStrokes(next);
+        },
+        onSave: vi.fn(),
+      };
+      return (
+        <>
+          <ImageLightbox
+            src={SRC}
+            onClose={vi.fn()}
+            initialStrokes={strokes}
+            annotationEdit={annotationEdit}
+          />
+          <ImageLightbox
+            src={SRC}
+            onClose={vi.fn()}
+            initialStrokes={strokes}
+            annotationEdit={annotationEdit}
+          />
+        </>
+      );
+    }
+    render(<Host />);
+    const images = Array.from(document.body.querySelectorAll<HTMLImageElement>('img'));
+    expect(images).toHaveLength(2);
+    images.forEach(loadImage);
+    const panels = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[data-lightbox-layer]'),
+    );
+    expect(panels).toHaveLength(2);
+    fireEvent.click(within(panels[0]).getByRole('button', { name: label('chat.media.annotate') }));
+    fireEvent.click(within(panels[1]).getByRole('button', { name: label('chat.media.annotate') }));
+
+    drawStrokeAt(images[0], { x: 10, y: 10 }, { x: 40, y: 40 });
+    await waitFor(() => expect(onDraftChange).toHaveBeenCalledTimes(1));
+    drawStrokeAt(images[1], { x: 60, y: 60 }, { x: 90, y: 90 });
+    await waitFor(() =>
+      expect(onDraftChange.mock.calls.at(-1)?.[0].strokes).toHaveLength(2),
+    );
   });
 
   // 测试价值

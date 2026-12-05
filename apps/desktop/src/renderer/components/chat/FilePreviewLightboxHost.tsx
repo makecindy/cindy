@@ -51,6 +51,7 @@ import {
   type PreviewLeaveOutcome,
 } from './AttachmentCollectionContext';
 import { ChatSessionFileProvider, type ChatSessionFileContextValue, useChatSessionFile } from './ChatSessionFileContext';
+import { focusAnnotationPreviewForHost } from './messageStreamAnnotationGuard';
 import { TextLightbox } from './lazyPreviewLightboxes';
 import { ToolPayloadLightbox, type ToolPayloadMode } from './ToolPayloadLightbox';
 
@@ -133,6 +134,12 @@ export function FilePreviewLightboxProvider({ children, messageStreamId = null }
   // 新变化,取到的还是旧版本,提示必须留着让用户能再点一次。
   const changeGen = useRef(0);
   const refreshGen = useRef(0);
+  const documentHostBlocked = useCallback(() => {
+    const current = previewRef.current;
+    return Boolean(
+      current?.kind === 'document' && focusAnnotationPreviewForHost(current.filePath),
+    );
+  }, []);
 
   const applyPreview = useCallback((request: FilePreviewRequest | null) => {
     pendingPreviewRef.current = undefined;
@@ -149,6 +156,7 @@ export function FilePreviewLightboxProvider({ children, messageStreamId = null }
         pendingPreviewRef.current = request;
         return;
       }
+      if (documentHostBlocked()) return;
       // Switching away from an image unmounts ImageLightbox. Settle its
       // annotation leave guard first so unsaved strokes are not silently lost.
       if (previewRef.current?.kind === 'image' && request.kind !== 'image') {
@@ -174,7 +182,7 @@ export function FilePreviewLightboxProvider({ children, messageStreamId = null }
       }
       applyPreview(request);
     },
-    [applyPreview],
+    [applyPreview, documentHostBlocked],
   );
 
   const close = useCallback(() => {
@@ -182,15 +190,17 @@ export function FilePreviewLightboxProvider({ children, messageStreamId = null }
       pendingPreviewRef.current = null;
       return;
     }
+    if (documentHostBlocked()) return;
     applyPreview(null);
-  }, [applyPreview]);
+  }, [applyPreview, documentHostBlocked]);
 
   const refresh = useCallback(() => {
+    if (documentHostBlocked()) return;
     // 只递增加计数,不在这里清提示:刷新可能只拿到历史副本(远端不可达)或直接失败,
     // 那时提示要留着,用户才能再点一次 —— 清了就再也看不到「视图不是最新的」。
     refreshGen.current = changeGen.current;
     setRefreshToken((token) => token + 1);
-  }, []);
+  }, [documentHostBlocked]);
 
   // 预览真的换成了最新内容才收起提示(issue #12851)。
   // 代次对不上 = 刷新在途时又来了新变化:面板里的还是旧版本,提示留着。

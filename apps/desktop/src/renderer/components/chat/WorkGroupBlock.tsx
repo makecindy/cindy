@@ -81,7 +81,7 @@ import {
   ACTIVITY_ROW_RADIUS_CLASS,
 } from './activityRowChrome';
 import { AgentActionRow } from './AgentActionRow';
-import { PreviewHostScope, WorkGroupPreviewScope } from './AttachmentCollectionContext';
+import { PreviewHostScope, WorkGroupPreviewAncestors, WorkGroupPreviewScope } from './AttachmentCollectionContext';
 import { focusAnnotationPreviewForHost } from './messageStreamAnnotationGuard';
 import { WorkStepSheen } from './ToolActivityRow';
 import { ThinkingCard, formatDuration } from './ThinkingCard';
@@ -524,12 +524,18 @@ function ExpandedWorkGroupChild({
 }
 
 export function WorkGroupBlock(props: WorkGroupBlockProps) {
-  return props.journal ? (
-    <WorkGroupPreviewScope.Provider value={props.blockId}>
-      <TeammateProcessBlock {...props} />
-    </WorkGroupPreviewScope.Provider>
-  ) : (
-    <ActivityWorkGroupBlock {...props} />
+  const ancestors = useContext(WorkGroupPreviewAncestors);
+  const scopeIds = useMemo(() => [...ancestors, props.blockId], [ancestors, props.blockId]);
+  return (
+    <WorkGroupPreviewAncestors.Provider value={scopeIds}>
+      {props.journal ? (
+        <WorkGroupPreviewScope.Provider value={props.blockId}>
+          <TeammateProcessBlock {...props} />
+        </WorkGroupPreviewScope.Provider>
+      ) : (
+        <ActivityWorkGroupBlock {...props} />
+      )}
+    </WorkGroupPreviewAncestors.Provider>
   );
 }
 

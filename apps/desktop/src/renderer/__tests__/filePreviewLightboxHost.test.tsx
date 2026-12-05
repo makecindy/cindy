@@ -330,6 +330,44 @@ it('flags the preview as changed only after the edit finishes, and refreshes on 
   expect(screen.queryByText(i18n.t('chat.filePreview.changed'))).toBeNull();
 });
 
+// 测试价值
+// - 生产入口与可观察结果：真实 FilePreviewLightboxProvider 的「文件已变更」刷新入口；
+//   存在文档宿主拥有的未保存图片预览时，点击不会递增 refreshToken，内容仍为 v1；
+//   预览移除后同一入口可正常刷新到 v2。
+// - Bug／规则依据：#11952 round 56 review PRRT_kwDOTgdRUs7AFWjx。
+// - 现有覆盖缺口：上一轮只覆盖关闭/源码/查找入口，未覆盖 refreshToken 重载。
+// - 最小失败输入：打开文稿 -> 注入 data-preview-host=FILE_PATH 的未保存预览 -> 点击刷新。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+it('keeps the document content when an embedded unsaved image preview blocks refresh', async () => {
+  render(<Harness message={readMessage} />);
+  fireEvent.click(screen.getByRole('button'));
+  await waitFor(() => expect(document.querySelector('[data-text-lightbox-overlay]')).toBeTruthy());
+
+  sessionMessages = [editMessage, editResult];
+  act(() => notifyStore?.());
+  await waitFor(() => expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy());
+
+  const preview = document.body.appendChild(document.createElement('div'));
+  preview.dataset.previewAnnotationUnsaved = 'true';
+  preview.dataset.previewHost = FILE_PATH;
+  preview.tabIndex = -1;
+  const focusSpy = vi.spyOn(preview, 'focus');
+  const callsBeforeRefresh = readTextFilePreview.mock.calls.length;
+  readTextFilePreview.mockResolvedValue({ success: true, data: 'v2', size: 2 });
+  try {
+    fireEvent.click(screen.getByText(i18n.t('chat.filePreview.changed')));
+    expect(screen.getByText('v1')).toBeTruthy();
+    expect(readTextFilePreview.mock.calls.length).toBe(callsBeforeRefresh);
+    expect(screen.getByText(i18n.t('chat.filePreview.changed'))).toBeTruthy();
+    expect(focusSpy).toHaveBeenCalled();
+  } finally {
+    preview.remove();
+  }
+
+  fireEvent.click(screen.getByText(i18n.t('chat.filePreview.changed')));
+  await waitFor(() => expect(screen.getByText('v2')).toBeTruthy());
+});
+
 it('flags the preview when an edit that was already running finishes', async () => {
   // 用户在编辑执行期间打开预览:编辑调用已经在会话里,只有执行结果还没到。
   sessionMessages = [editMessage];

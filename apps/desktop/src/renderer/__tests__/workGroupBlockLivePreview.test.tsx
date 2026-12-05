@@ -68,6 +68,7 @@ import {
   collectLiveWorkActivities,
   type WorkGroupChild,
 } from '@/components/chat/WorkGroupBlock';
+import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
 import { __test_internals as expandMemory } from '@/hooks/useExpandedBlockMemory';
 import type { ChatMessage } from '@/lib/makerChatStore';
 import { groupWorkRuns, type RenderItem, type WorkGroupChildItem } from '@/components/chat/messageWorkGroups';
@@ -420,6 +421,26 @@ describe('WorkGroupBlock — running latest-three preview', () => {
     }
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：focusAnnotationPreviewForHost 对嵌套组的祖先宿主链命中，
+  //   外层折叠守卫会聚焦并保留后代浮窗；修复前只按精确 ID 匹配而返回 false。
+  // - Bug／规则依据：#11952 round 56 review PRRT_kwDOTgdRUs7AFWjw。
+  // - 现有覆盖缺口：上一轮只覆盖单层 data-work-group-preview，没有祖先链。
+  // - 最小失败输入：portal 预览标记 inner + ancestor hosts [outer, inner] -> 查询 outer。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('keeps an outer group expanded for a nested descendant preview', () => {
+    const preview = document.body.appendChild(document.createElement('div'));
+    preview.dataset.previewAnnotationUnsaved = 'true';
+    preview.dataset.workGroupPreview = 'work:inner';
+    preview.dataset.previewAncestorHosts = JSON.stringify(['work:outer', 'work:inner']);
+    preview.tabIndex = -1;
+    try {
+      expect(focusAnnotationPreviewForHost('work:outer')).toBe(true);
+      expect(document.activeElement).toBe(preview);
+    } finally {
+      preview.remove();
+    }
+  });
 
   // 测试价值
   // - 生产入口与可观察结果：journal 分支的 WorkGroupBlock；正文预览不阻挡无关工具段，
