@@ -1,5 +1,5 @@
 import { hash } from 'node:crypto';
-import { compressImageBuffer, detectSupportedImageMime, imageCompressionCacheKey, isCompressedImageOutput, rememberCompressedImage } from '@cindy/maker-core/image-compressor';
+import { MODEL_IMAGE_PREVIEW_BUDGET, compressImageBuffer, detectSupportedImageMime, imageCompressionCacheKey, isCompressedImageOutput, rememberCompressedImage } from '@cindy/maker-core/image-compressor';
 import { acceptsWebpImageInput } from '@cindy/model-providers';
 import { readInlineImageBase64Hint, type ImageRouteInfo, type InlineImagePrepareInput, type InlineImagePreprocessor, type PreparedImage } from '@cindy/anthropic-compat-proxy';
 
@@ -56,14 +56,16 @@ export function createInlineImagePreprocessor(
     const bytes = input.bytes;
     // Returning null preserves the original bytes, including EXIF orientation.
     // Do this before cache lookup or encoder scheduling; tighten is unaffected.
-    if (maxBytes === undefined && detectSupportedImageMime(bytes) === 'image/jpeg') return { result: null, cacheable: true };
+    const needsPreview = maxBytes === undefined && !input.preserveDimensions && bytes.length > MODEL_IMAGE_PREVIEW_BUDGET.maxBytes;
+    if (!needsPreview && maxBytes === undefined && detectSupportedImageMime(bytes) === 'image/jpeg') return { result: null, cacheable: true };
     const { denied, rejectsWebp, acceptsWebp, deniedKey } = routeSignature(input.mimeType, input.route);
-    const request = { bytes, mimeType: input.mimeType, route: { acceptsWebp, rejectsWebp }, budget: maxBytes === undefined ? undefined : { maxBytes } };
+    const budget = maxBytes !== undefined ? { maxBytes } : needsPreview ? MODEL_IMAGE_PREVIEW_BUDGET : undefined;
+    const request = { bytes, mimeType: input.mimeType, route: { acceptsWebp, rejectsWebp }, budget };
     const key = imageCompressionCacheKey(bytes, request) + ':' + deniedKey;
     // A result fed back through a later request must never be JPEG-recompressed.
     // Explicit format rejection may convert our own WebP output losslessly.
     const convertRejectedWebp = maxBytes === undefined && rejectsWebp && detectSupportedImageMime(bytes) === 'image/webp';
-    if (maxBytes === undefined && !convertRejectedWebp && isCompressedImageOutput(bytes)) return { result: null, cacheable: true };
+    if (maxBytes === undefined && !needsPreview && !convertRejectedWebp && isCompressedImageOutput(bytes)) return { result: null, cacheable: true };
     if (cache.has(key)) {
       const hit = cache.get(key)!;
       cache.delete(key);
@@ -113,15 +115,28 @@ export function createInlineImagePreprocessor(
       pending.set(key, work);
       void work.finally(() => pending.delete(key));
     }
-    // Abort returns promptly, but encoding retains its semaphore until finished.
+    // A preview timeout covers both queued and running work. Keep the shared
+    // job and its slot until encoding finishes so a slow encoder cannot increase concurrency.
     return new Promise(resolve => {
-      const abort = () => { input.signal.removeEventListener('abort', abort); resolve({ result: null, cacheable: false }); };
-      input.signal.addEventListener('abort', abort, { once: true });
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const cleanup = () => {
+        clearTimeout(timer);
+        input.signal.removeEventListener('abort', fallback);
+      };
+      const fallback = () => {
+        cleanup();
+        resolve({ result: null, cacheable: false });
+      };
+      input.signal.addEventListener('abort', fallback, { once: true });
+      if (needsPreview) {
+        timer = setTimeout(fallback, 5_000);
+        timer.unref?.();
+      }
       void work!.then(result => {
-        input.signal.removeEventListener('abort', abort);
+        cleanup();
         const usable = !input.signal.aborted && enabled();
         resolve({ result: usable ? result : null, cacheable: usable && cache.has(key), cacheKey: key });
-      }, () => abort());
+      }, fallback);
     });
   };
 
@@ -130,7 +145,7 @@ export function createInlineImagePreprocessor(
     const hint = readInlineImageBase64Hint(input);
     if (hint) {
       const { acceptsWebp, rejectsWebp, deniedKey, mimeLower } = routeSignature(input.mimeType, input.route);
-      const rawKey = `${hash('blake2b512', hint.base64, 'hex')}:${mimeLower}:${acceptsWebp ? 1 : 0}:${rejectsWebp ? 1 : 0}:${deniedKey}`;
+      const rawKey = `${hash('blake2b512', hint.base64, 'hex')}:${mimeLower}:${acceptsWebp ? 1 : 0}:${rejectsWebp ? 1 : 0}:${deniedKey}:${input.preserveDimensions ? 1 : 0}`;
       const existing = base64Cache.get(rawKey);
       if (existing) {
         if (existing.kind === 'passthrough') {

@@ -143,7 +143,8 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
       if (property === 'startSession')
         return async (options: StartSessionOptions) => {
           const ref = parsePluginEngineProviderId(options.providerId);
-          if (!ref) return target.startSession(options);
+          // Host-routed harnesses borrow Cindy's own model provider / account pool, not plugin-owned accounts.
+          if (!ref || ref.hostProviderId) return target.startSession(options);
           const pooled = pluginEngineHasAccountPool(ref.engineKey);
           const owner = activeOwnerScopeKey();
           const routedAccountId = options.sessionId

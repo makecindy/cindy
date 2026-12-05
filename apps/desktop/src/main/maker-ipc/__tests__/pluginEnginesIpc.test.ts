@@ -60,9 +60,14 @@ vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
     else remoteAccess.allowed.delete(providerId);
   },
 }));
-// Cindy's two generic permission modes; the engine's permission menu is not what this file is about.
-vi.mock('@cindy/maker-core', () => ({
-  ACP_PERMISSION_MODES: [{ id: 'ask', displayName: 'Ask' }, { id: 'bypassPermissions', displayName: 'Allow all' }],
+// Cindy's generic permission modes for ACP engines.
+vi.mock('@cindy/maker-core', async (importOriginal) => ({
+  supportsAcpAutoReview: (await importOriginal<typeof import('@cindy/maker-core')>()).supportsAcpAutoReview,
+  ACP_PERMISSION_MODES: [
+    { id: 'ask', displayName: 'Ask' },
+    { id: 'auto', displayName: 'Auto-review' },
+    { id: 'bypassPermissions', displayName: 'Allow all' },
+  ],
 }));
 
 import {
@@ -189,7 +194,11 @@ describe('plugin engines with the settings from Settings → Model providers', (
         { id: 'deepseek-v4', displayName: 'DeepSeek-V4-Pro', efforts: ['low', 'high'], defaultEffort: 'high' },
         { id: 'deepseek-lite', displayName: 'DeepSeek Lite' },
       ],
-      permissionModes: [{ id: 'ask', displayName: 'Ask' }, { id: 'bypassPermissions', displayName: 'Allow all' }],
+      permissionModes: [
+        { id: 'ask', displayName: 'Ask' },
+        { id: 'auto', displayName: 'Auto-review' },
+        { id: 'bypassPermissions', displayName: 'Allow all' },
+      ],
       defaultPermissionMode: 'ask',
       remoteUse: { supported: true, enabled: false, shareSupported: false },
     };
@@ -197,6 +206,27 @@ describe('plugin engines with the settings from Settings → Model providers', (
     expect(JSON.stringify(ipc.list())).toBe(JSON.stringify([unchanged]));
     expect(JSON.stringify(ipc.listFromAnotherDevice())).toBe(JSON.stringify([unchanged]));
     expect(fs.existsSync(ipc.prefsFile())).toBe(false);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：listPluginEngineViews 对仅声明 [default, plan]（无 auto）的 ACP 插件，仍把 Cindy 的 auto 档插在 plan 之前、bypassPermissions 置末；已声明 auto 的插件则保持原顺序。
+  // - 最小失败输入与 tier：unit，harness.modes = ['default', 'plan']。
+  it('includes Cindy auto permission mode for engines whose declared modes omit auto', () => {
+    const ipc = register([dsh({ modes: ['default', 'plan'], defaultMode: 'default' })]);
+    expect(ipc.list()[0]?.permissionModes.map((m) => m.id)).toEqual(['default', 'auto', 'plan', 'bypassPermissions']);
+    expect(ipc.list()[0]?.defaultPermissionMode).toBe('default');
+
+    const withAuto = register([dsh({ modes: ['default', 'auto', 'acceptEdits', 'plan'], defaultMode: 'default' })]);
+    expect(withAuto.list()[0]?.permissionModes.map((m) => m.id)).toEqual([
+      'default', 'auto', 'acceptEdits', 'plan', 'bypassPermissions',
+    ]);
+  });
+
+  // PR #15535, unit: the list used before a session starts must match the live session's
+  // availability when the published modes provide no safe target for Auto-review.
+  it('omits Cindy auto-review for a plan-capable engine without a compatible mode', () => {
+    const ipc = register([dsh({ modes: ['acceptEdits', 'plan'] })]);
+    expect(ipc.list()[0]?.permissionModes.map((m) => m.id)).toEqual(['acceptEdits', 'plan', 'bypassPermissions']);
   });
 
   // #13225, unit: build the actual LIST reply for one engine with an in-budget icon.
@@ -276,12 +306,12 @@ describe('plugin engines with the settings from Settings → Model providers', (
   });
 
   it('gives a phone or another computer the engine as offered, without this computer’s settings details', async () => {
-    const ipc = register();
+    const ipc = register([dsh({ hostToolsOnly: true })]);
     await ipc.set({ key: KEY, name: 'Work DeepSeek', hidden: true, models: { ids: ['deepseek-lite'], disabled: true } });
     const [remote] = ipc.listFromAnotherDevice();
     // The name and the model list are what that reader offers; the hidden flag lets a controller of
     // this computer keep it out of its picker.
-    expect(remote).toMatchObject({ name: 'Work DeepSeek', hidden: true });
+    expect(remote).toMatchObject({ name: 'Work DeepSeek', hidden: true, hostToolsOnly: true });
     expect(remote!.models.map((model) => model.id)).toEqual(['deepseek-v4']);
     expect(remote).not.toHaveProperty('declaredName');
     expect(remote).not.toHaveProperty('disabledModels');

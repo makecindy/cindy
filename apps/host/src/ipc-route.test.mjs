@@ -22,7 +22,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import {
-  HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
+  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
 
 import { createHostServer } from './server.mjs';
@@ -74,10 +74,10 @@ const pinned = (extra = {}) => ({ authorization: `Bearer ${TOKEN}`, 'x-cindy-hos
   'x-cindy-ipc-contract': hostIpcFingerprint(ENTRY), ...extra });
 
 test('admission runs in order and the handler only runs for an admitted call', { timeout: TEST_TIMEOUT_MS }, async t => {
-  let calls = 0;
+  const documents = [];
   let owner = OWNER;
   const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => owner, unsupported: OTHERS,
-    bindings: { [CHANNEL]: async ([id]) => { calls++; return [{ id: `${id}-child` }]; } } });
+    bindings: { [CHANNEL]: async ([id], ctx) => { documents.push(ctx.callerDocument); return [{ id: `${id}-child` }]; } } });
   const webAuth = createWebAuth();
   const cookie = `cindy_host_web=${webAuth.exchange(webAuth.pair())}`;
   const request = await serve(t, { ipcRoute: route, webAuth });
@@ -89,7 +89,7 @@ test('admission runs in order and the handler only runs for an admitted call', {
     // [label, request, status, code]
     ['no credential', call({ 'x-cindy-host-instance': 'host-a' }), 401, 'unauthorized'],
     // A browser session learns nothing about registered names, known or not.
-    ['web caller, registered', call({ cookie }), 403, 'audience_denied'],
+    ['web caller, registered', call({ cookie, [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc' }), 403, 'audience_denied'],
     ['web caller, unknown', call({ cookie }, undefined, 'maker:nope'), 403, 'audience_denied'],
     ['missing instance pin', call({ authorization: `Bearer ${TOKEN}` }), 428, 'host_instance_required'],
     ['stale instance', call(pinned({ 'x-cindy-host-instance': 'host-old' })), 409, 'host_instance_changed'],
@@ -99,6 +99,9 @@ test('admission runs in order and the handler only runs for an admitted call', {
     ['older generation', call(pinned(), { args: ['parent'], owner: { ...OWNER, ownerGeneration: 2 } }), 409, 'owner_scope_changed'],
     ['no owner stamp', call(pinned(), { args: ['parent'] }), 400, 'INVALID_PARAMS'],
     ['blank id', call(pinned(), { args: ['  '], owner: OWNER }), 400, 'INVALID_PARAMS'],
+    ['browser origin with bearer', call(pinned({ host: 'localhost', origin: 'http://localhost', [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc' })), 403, 'audience_denied'],
+    ['repeat identity', call(pinned({ [HOST_IPC_CALLER_DOCUMENT_HEADER]: ['one', 'two'] })), 400, 'INVALID_PARAMS'],
+    ['oversized identity', call(pinned({ [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'x'.repeat(65) })), 400, 'INVALID_PARAMS'],
     ['extra argument', call(pinned(), { args: ['parent', 'x'], owner: OWNER }), 400, 'INVALID_PARAMS'],
   ];
   for (const [label, pending, status, expected] of rejected) {
@@ -106,11 +109,12 @@ test('admission runs in order and the handler only runs for an admitted call', {
     assert.equal(response.status, status, label);
     assert.equal(code(response), expected, label);
   }
-  assert.equal(calls, 0, 'no rejected call reached the handler');
+  assert.deepEqual(documents, [], 'no rejected call reached the handler');
 
   const ok = await call(pinned());
   assert.deepEqual([ok.status, ok.body], [200, { ok: true, result: [{ id: 'parent-child' }] }]);
-  assert.equal(calls, 1);
+  assert.equal((await call(pinned({ [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc_a-19' }))).status, 200);
+  assert.deepEqual(documents, [undefined, 'doc_a-19']);
 
   // Owner runtime gate (server) answers before the route when the account is not ready.
   const paused = await serve(t, { ipcRoute: route, isOwnerReady: () => false });
@@ -123,6 +127,7 @@ test('a read that straddles an account switch is dropped, and typed errors keep 
   const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => owner, unsupported: OTHERS,
     bindings: { [CHANNEL]: async ([id]) => {
       if (id === 'switch') { owner = { dataOwnerId: 'owner-2', ownerGeneration: 4 }; return [{ id: 'leaked' }]; }
+      if (id === 'switch-fail') { owner = { dataOwnerId: 'owner-2', ownerGeneration: 4 }; throw new Error('late failure'); }
       if (id === 'typed') throw Object.assign(new Error('[NOT_FOUND] Source task is unavailable'), { code: 'NOT_FOUND' });
       throw new Error('/private/path/db.sqlite is locked');
     } } });
@@ -132,6 +137,10 @@ test('a read that straddles an account switch is dropped, and typed errors keep 
   const straddled = await call('switch');
   assert.equal(straddled.status, 409);
   assert.deepEqual(straddled.body, { ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' } });
+  owner = OWNER;
+  const failedSwitch = await call('switch-fail');
+  assert.equal(failedSwitch.status, 409);
+  assert.deepEqual(failedSwitch.body, { ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' } });
   owner = OWNER;
   assert.deepEqual((await call('typed')).body, { ok: false, error: { code: 'NOT_FOUND', message: 'Source task is unavailable' } });
   // Untyped failures never serialise their text (paths, SQL) to the caller.
@@ -235,16 +244,77 @@ test('a result outside the contract is still returned, but logged as result_mism
     detail: 'result[0].title is not part of the contract' }]);
 });
 
+const STUB_BINDINGS_DEPS = {
+  getBotModelChain: () => { throw new Error('bot model chain store is not available in this stub'); },
+  getImProjectionPorts: async () => ({ providers: [] }),
+  prepareImDefaultSettingsChange: async () => {},
+  capturePushStamp: () => undefined,
+  broadcastBotReadStateChanged: () => {},
+  getWorktree: () => ({
+    getForSession: () => null,
+    listAll: () => [],
+    branchSyncStatus: async () => ({ branch: '', remoteOnly: false, ahead: 0, behind: 0, dirtyFiles: 0 }),
+  }),
+  skillhub: {
+    getMaker: () => { throw new Error('Unused SkillHub route'); },
+    getManagedSkillRoots: () => [], isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false, assertWritable: () => {}, profileHoldGeneration: () => 0,
+    fetch: () => async () => { throw new Error('Unused SkillHub route'); },
+  },
+  getLiveSession: () => undefined,
+  getContextLiveSession: () => undefined,
+  getUserDataDir: () => os.tmpdir(),
+  getCurrentDbPath: () => null,
+  getCurrentUserId: () => null,
+  resolveDbPathForUser: () => '',
+  isOwnerBoundaryPending: () => false,
+  isOwnerCurrent: () => true,
+  assertWritable: () => {},
+  profileHoldGeneration: () => 0,
+  getCodexHome: () => null,
+  getCodexBinaryPath: () => null,
+  getSelectableCatalog: () => ({ providers: [], modelRegistry: {} }),
+  resolveContextWindowBounds: () => ({
+    providerId: null, defaultWindow: null, maxWindow: null, modelLimit: null,
+    budget: null, budgetCustomized: false, defaultEffectiveWindow: null,
+    maxEffectiveWindow: null, effectiveWindowsReported: true,
+  }),
+  listProviderViews: async () => [],
+  listProviderIds: () => [],
+  withAvailabilityPolicyMutation: async (_providerId, run) => run(),
+  setRemoteProviderInvocationEnabled: async () => {},
+  refreshCustomProviders: async () => {},
+  hasCodexRuntime: () => false,
+  assertReviewSettingsUnlocked: async () => {},
+  updateSessionContextWindowBudget: async () => {},
+  refreshContextSettings: async () => {},
+  broadcastProviderChanged: () => {},
+  broadcastModelFavoritesChanged: () => {},
+  broadcastReferenceModelPricingChanged: () => {},
+  getUsageService: () => null,
+  getBrowserRuntime: () => null,
+  getCustomMcp: () => null,
+  getMcpDuplicates: () => null,
+  getMcpProviders: () => [],
+  broadcastMcpChanged: () => {},
+  refreshMcpHarnesses: async () => {},
+  getPiPackages: () => null,
+  isBotToolsetAvailable: () => false,
+  invalidatePiEnvironment: () => {},
+  refreshCodexMcpEnvironment: async () => ({ codexMcpRefreshed: true }),
+  getGhostSetupInteractionBridge: () => null,
+};
+
 test('Host bindings mirror the registry families, and the production table binds every entry once', { timeout: TEST_TIMEOUT_MS }, () => {
-  const families = createHostIpcFamilyBindings({ getLiveSession: () => undefined });
+  const families = createHostIpcFamilyBindings(STUB_BINDINGS_DEPS);
   assert.deepEqual(Object.keys(families), Object.keys(HOST_IPC_FAMILIES));
   for (const [family, bindings] of Object.entries(families)) {
     assert.deepEqual(Object.keys(bindings).sort(), HOST_IPC_FAMILIES[family].map(entry => entry.channel).sort(), family);
   }
   assert.throws(() => mergeHostIpcBindings({ a: { [CHANNEL]: () => [] }, b: { [CHANNEL]: () => [] } }), /bound twice \(again in b\)/);
   // Every registered entry bound, none left unsupported: the route's own startup check passes.
-  assert.doesNotThrow(() => createHostIpcRoute({ instanceId: 'h', readOwnerStamp: () => OWNER,
-    bindings: createHostIpcBindings({ getLiveSession: () => undefined }) }));
+  assert.doesNotThrow(() => createHostIpcRoute({ instanceId: 'h', readOwnerStamp: () => OWNER, assertWritable: () => {},
+    bindings: createHostIpcBindings(STUB_BINDINGS_DEPS) }));
 });
 
 // Type half: the ResultFields tables in ipc-bindings/ stop type checking when the
@@ -253,6 +323,13 @@ test('Host bindings mirror the registry families, and the production table binds
 test('every object in a registered result has a shape table equal to the registry schema', { timeout: TEST_TIMEOUT_MS }, () => {
   const objectTables = (schema, at, out = {}) => {
     if (schema.type === 'array') return objectTables(schema.items, `${at}[]`, out);
+    if (schema.type === 'record') return objectTables(schema.values, `${at}[*]`, out);
+    if (schema.type === 'oneOf') {
+      for (let i = 0; i < schema.variants.length; i += 1) {
+        objectTables(schema.variants[i], `${at}|${i}`, out);
+      }
+      return out;
+    }
     if (schema.type !== 'object') return out;
     out[at] = Object.fromEntries(Object.entries(schema.properties)
       .map(([key, property]) => [key, property.optional ? 'optional' : 'required']));
@@ -282,8 +359,8 @@ test('desktop proxy and Host route agree over real HTTP with the production bind
   const live = { listBackgroundTasks: () => tasks, countPendingWakeContinuations: () => 1 };
   let owner = OWNER;
   const events = [];
-  const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => owner, log: event => events.push(event),
-    bindings: createHostIpcBindings({ getLiveSession: id => (id === 'running' ? live : undefined) }) });
+  const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => owner, assertWritable: () => {}, log: event => events.push(event),
+    bindings: createHostIpcBindings({ ...STUB_BINDINGS_DEPS, getLiveSession: id => (id === 'running' ? live : undefined) }) });
   const server = createHostServer({ token: TOKEN, instanceId: 'host-a', probe: () => ({ runtime: { state: 'ready' } }),
     isOwnerReady: () => true, ipcRoute: route, getAuthState: () => ({ ...owner, canEnterApp: true }) });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -320,4 +397,211 @@ test('desktop proxy and Host route agree over real HTTP with the production bind
   const oldProxy = createHostIpcProxy({ baseUrl: `http://127.0.0.1:${old.address().port}`, token: TOKEN, instanceId: 'host-old',
     readOwner: () => view, applyAuthState: () => undefined });
   await assert.rejects(oldProxy.invoke(background, ['running']), { code: 'UNSUPPORTED_CAPABILITY' });
+});
+
+// Stage 4 Batch 0: generic IPC route write entries, HandlerContext (caller/owner/signal),
+// profile-writability gate, pre-aborted refusal, void results, and real HTTP abort propagation.
+test('write entries enforce assertWritable, receive frozen context, validate void results, and bail on aborted signal', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const writeEntry = {
+    channel: 'test:setting:write:v1',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [{ type: 'string', nonBlank: true, nullable: true }],
+    result: { type: 'void' },
+  };
+  let held = false;
+  let calls = 0;
+  let seenCtx = null;
+  let owner = OWNER;
+  const events = [];
+  const route = createHostIpcRoute({
+    instanceId: 'host-a',
+    entries: [writeEntry],
+    readOwnerStamp: () => owner,
+    assertWritable: () => { if (held) throw Object.assign(new Error('[PRECONDITION_FAILED] busy'), { code: 'PRECONDITION_FAILED', reason: 'HOST_PROFILE_RELEASE_FAILED' }); },
+    log: event => events.push(event),
+    bindings: {
+      [writeEntry.channel]: ([value], ctx) => {
+        calls++;
+        seenCtx = ctx;
+        if (value === 'leak') return { unexpected: true };
+        if (value === 'switch') { owner = { dataOwnerId: 'owner-2', ownerGeneration: 4 }; return undefined; }
+        return undefined;
+      },
+    },
+  });
+  const writeHeaders = {
+    authorization: `Bearer ${TOKEN}`,
+    'x-cindy-host-instance': 'host-a',
+    'x-cindy-ipc-contract': hostIpcFingerprint(writeEntry),
+  };
+
+  // Profile held: write fails closed with 409 before the handler runs.
+  held = true;
+  const heldRes = await route.handle({ channel: writeEntry.channel, caller: 'local-api:host-a', headers: writeHeaders, body: { args: ['ok'], owner: OWNER } });
+  assert.equal(heldRes.status, 409);
+  assert.deepEqual(heldRes.body, { ok: false, error: releaseFailure() });
+  assert.equal(calls, 0);
+
+  // Pre-aborted signal: rejected with 499 ABORTED before assertWritable or handler runs.
+  const preAborted = new AbortController();
+  preAborted.abort();
+  const abortedRes = await route.handle({ channel: writeEntry.channel, caller: 'local-api:host-a', headers: writeHeaders, body: { args: ['ok'], owner: OWNER }, signal: preAborted.signal });
+  assert.equal(abortedRes.status, 499);
+  assert.deepEqual(abortedRes.body, { ok: false, error: { code: 'ABORTED', message: 'Request aborted' } });
+  assert.equal(calls, 0);
+
+  // Writable: handler receives frozen ctx with verified caller, ingress owner, and live AbortSignal.
+  held = false;
+  const okRes = await route.handle({ channel: writeEntry.channel, caller: 'local-api:host-a', headers: writeHeaders, body: { args: [null], owner: OWNER } });
+  assert.equal(okRes.status, 200);
+  assert.deepEqual(okRes.body, { ok: true, result: undefined });
+  assert.equal(calls, 1);
+  assert.equal(seenCtx.caller, 'local');
+  assert.deepEqual(seenCtx.owner, OWNER);
+  assert.equal(seenCtx.signal.aborted, false);
+  assert.ok(Object.isFrozen(seenCtx) && Object.isFrozen(seenCtx.owner));
+
+  // Void entry returning a value logs result_mismatch; owner switch mid-write returns 409 owner_scope_changed.
+  const leakRes = await route.handle({ channel: writeEntry.channel, caller: 'local-api:host-a', headers: writeHeaders, body: { args: ['leak'], owner: OWNER } });
+  assert.equal(leakRes.status, 200);
+  assert.equal(events.at(-1).outcome, 'result_mismatch');
+  assert.equal(events.at(-1).detail, 'result must be undefined');
+
+  const switchRes = await route.handle({ channel: writeEntry.channel, caller: 'local-api:host-a', headers: writeHeaders, body: { args: ['switch'], owner: OWNER } });
+  assert.equal(switchRes.status, 409);
+  assert.deepEqual(switchRes.body, { ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' } });
+
+  // Fail closed at startup if any write entry is bound without an assertWritable gate.
+  assert.throws(() => createHostIpcRoute({
+    instanceId: 'host-a',
+    entries: [writeEntry],
+    readOwnerStamp: () => OWNER,
+    bindings: { [writeEntry.channel]: () => undefined },
+  }), /requires assertWritable/);
+});
+
+test('void write entry round-trips over real HTTP with desktop proxy and keeps signal live on normal POST', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const writeEntry = {
+    channel: 'test:void-write:v1',
+    contractVersion: 1,
+    audience: ['local'],
+    access: 'write',
+    sender: 'trusted-app-renderer',
+    params: [{ type: 'string', nonBlank: true }],
+    result: { type: 'void' },
+  };
+  let observedSignal = null;
+  const route = createHostIpcRoute({
+    instanceId: 'host-a',
+    entries: [writeEntry],
+    readOwnerStamp: () => OWNER,
+    assertWritable: () => undefined,
+    bindings: {
+      [writeEntry.channel]: (_args, ctx) => {
+        observedSignal = ctx.signal;
+        return undefined;
+      },
+    },
+  });
+  const server = createHostServer({
+    token: TOKEN, instanceId: 'host-a', probe: () => ({ runtime: { state: 'ready' } }),
+    isOwnerReady: () => true, ipcRoute: route, getAuthState: () => ({ ...OWNER, canEnterApp: true }),
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const proxy = createHostIpcProxy({
+    baseUrl: `http://127.0.0.1:${server.address().port}`, token: TOKEN, instanceId: 'host-a',
+    readOwner: () => ({ ...OWNER, canEnterApp: true }), applyAuthState: () => undefined,
+  });
+  assert.equal(await proxy.invoke(writeEntry, ['ok']), undefined);
+  assert.ok(observedSignal);
+  assert.equal(observedSignal.aborted, false);
+});
+
+test('client disconnect already completed during readJson aborts before the IPC handler runs', { timeout: TEST_TIMEOUT_MS }, async () => {
+  let calls = 0;
+  let loggedResolve;
+  const logged = new Promise(resolve => { loggedResolve = resolve; });
+  const events = [];
+  const route = createHostIpcRoute({
+    instanceId: 'host-a',
+    readOwnerStamp: () => OWNER,
+    unsupported: OTHERS,
+    log: event => { events.push(event); loggedResolve(); },
+    bindings: { [CHANNEL]: () => { calls++; return []; } },
+  });
+  const server = createHostServer({ token: TOKEN, instanceId: 'host-a', probe: () => ({}), isOwnerReady: () => true, ipcRoute: route });
+  const listeners = new Map();
+  const fakeRes = {
+    closed: false,
+    destroyed: false,
+    writableEnded: false,
+    headersSent: false,
+    setHeader() {},
+    writeHead() {},
+    end() { this.writableEnded = true; },
+    once(event, fn) { listeners.set(`res:${event}`, fn); return this; },
+    off(event, fn) { if (listeners.get(`res:${event}`) === fn) listeners.delete(`res:${event}`); return this; },
+  };
+  const fakeReq = {
+    method: 'POST',
+    url: hostIpcPath(CHANNEL),
+    headers: pinned({ host: '127.0.0.1' }),
+    aborted: false,
+    destroyed: false,
+    socket: { remoteAddress: '127.0.0.1' },
+    once(event, fn) { listeners.set(`req:${event}`, fn); return this; },
+    off(event, fn) { if (listeners.get(`req:${event}`) === fn) listeners.delete(`req:${event}`); return this; },
+    async *[Symbol.asyncIterator]() {
+      yield Buffer.from(JSON.stringify({ args: ['parent-1'], owner: OWNER }));
+      // Simulate the peer closing after the last body byte while readJson() resolves,
+      // before server.mjs attaches request/response abort listeners.
+      fakeRes.closed = true;
+    },
+  };
+  server.emit('request', fakeReq, fakeRes);
+  await logged;
+  assert.equal(calls, 0);
+  assert.equal(events[0]?.outcome, 'ABORTED');
+});
+
+test('HTTP client disconnect aborts ctx.signal inside an in-flight Host IPC handler', { timeout: TEST_TIMEOUT_MS }, async t => {
+  let startedResolve;
+  const started = new Promise(resolve => { startedResolve = resolve; });
+  let abortedResolve;
+  const aborted = new Promise(resolve => { abortedResolve = resolve; });
+  let loggedResolve;
+  const logged = new Promise(resolve => { loggedResolve = resolve; });
+  const events = [];
+  const route = createHostIpcRoute({
+    instanceId: 'host-a',
+    readOwnerStamp: () => OWNER,
+    unsupported: OTHERS,
+    log: event => { events.push(event); loggedResolve(); },
+    bindings: {
+      [CHANNEL]: async (_args, ctx) => {
+        startedResolve();
+        await new Promise((_resolve, reject) => {
+          if (ctx.signal.aborted) { abortedResolve(); reject(new Error('aborted')); return; }
+          ctx.signal.addEventListener('abort', () => { abortedResolve(); reject(new Error('aborted')); }, { once: true });
+        });
+        return [];
+      },
+    },
+  });
+  const server = createHostServer({ token: TOKEN, instanceId: 'host-a', probe: () => ({}), isOwnerReady: () => true, ipcRoute: route });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  const req = httpRequest(`http://127.0.0.1:${port}${hostIpcPath(CHANNEL)}`, { method: 'POST', headers: pinned() });
+  req.on('error', () => undefined);
+  req.end(JSON.stringify({ args: ['slow'], owner: OWNER }));
+  await started;
+  req.destroy();
+  await aborted;
+  await logged;
+  assert.equal(events[0]?.outcome, 'ABORTED');
 });

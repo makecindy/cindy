@@ -4,7 +4,7 @@ import type { DeviceProvidersPayload } from '@/device-link/deviceProvidersCache'
 import { clearAllDeviceProviders, fetchDeviceProviders, fetchDeviceProvidersFresh, getCachedDeviceProviders } from '@/device-link/deviceProvidersCache';
 import { buildAgentCapabilitiesCacheKey, commitAgentCapabilities, getAgentCapabilitiesGeneration, getCachedAgentCapabilities, resetAgentCapabilitiesCache } from '@/session/agentCapabilitiesCache';
 import { cacheNewSessionHostDefaults, clearNewSessionHostDefaults, getNewSessionHostDefaults } from '@/session/newSessionHostDefaultsCache';
-import { activateColdStartScope, clearColdStartAccount, coldStartRelayKey, flushColdStartCache, getColdStartValue, installColdStartStorage, putColdStartValue } from '@/session/mobileColdStartCache';
+import { activateColdStartScope, clearColdStartAccount, coldStartRelayKey, flushColdStartCache, getColdStartValue, installColdStartStorage, LAST_SESSION_WINDOW_MS, putColdStartValue } from '@/session/mobileColdStartCache';
 
 // 生产入口：取主机目录、能力和默认模型后重新挂载存储，检查冷启动可选项及真实落盘数据。
 // 依据 P1-4 与 engineering-conventions §8。原有缓存测试只驱逐内存，没有覆盖持久化、迟到读与跨域。
@@ -79,7 +79,7 @@ it('opens the picker from scrubbed disk rows, still requires fresh submit, and i
 it('recovers the latest snapshot at the next flush after a temporary storage failure', async () => {
   const route = { accountKey: owner, deviceId: device, sessionId: 'last-task', viewedAt: Date.now() };
   store.setItem.mockRejectedValueOnce(new Error('temporary disk failure'));
-  putColdStartValue('route', 'last', route, route.viewedAt + 2 * 60 * 60_000);
+  putColdStartValue('route', 'last', route, route.viewedAt + LAST_SESSION_WINDOW_MS);
   await flushColdStartCache();
   expect(entries.size).toBe(0);
   await flushColdStartCache();

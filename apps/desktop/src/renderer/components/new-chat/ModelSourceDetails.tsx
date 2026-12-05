@@ -1,3 +1,5 @@
+import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
+import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView } from '../../../shared/mimoTokenPlanUsage';
 import { kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
 import { opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -16,6 +18,7 @@ import {
 } from '@/lib/subscriptionPlanLabel';
 import { matchScopedWindowForModel } from '../../../shared/claudeSubscriptionUsage';
 import { isXaiWeeklyUsageCurrent } from '../../../shared/xaiSubscriptionUsage';
+import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { CHATGPT_MODEL_PREFIX } from '../../../shared/subscriptionModels';
 import { RESET_PENDING_MAX_MS } from '../status/quotaResetRollup';
@@ -30,6 +33,7 @@ import {
 import { QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { providerAccountLabel } from '@/lib/providerDisplayName';
+import { isBailianPersonalProviderView } from '@/lib/providerAccountUsageView';
 import { ModelPickerAccountProvider, useModelPickerAccount } from './ModelPickerAccount';
 
 type SourceUsage = ProviderUsageSnapshots & {
@@ -54,7 +58,7 @@ function SourceUsageProvider({
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
-  const { source, codex, claude, xai, kimi, opencodeGo } = useProviderUsageSnapshots(
+  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal } = useProviderUsageSnapshots(
     provider,
     scope,
     { web: true },
@@ -62,9 +66,9 @@ function SourceUsageProvider({
   const value = useMemo(() => {
     if (!source) return parent;
     const next = new Map(parent);
-    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo });
+    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
@@ -94,6 +98,7 @@ export function ModelSourceUsageProvider({
   const accountProviders = (enabled ? providers : [])
     .filter(
       (provider) =>
+        !isSourceRouteProviderId(provider.id) &&
         // Built-in subscriptions and providers Cindy created for subscription accounts
         // (2026-11-13): each shows the quota of its own accounts.
         (provider.id === 'anthropic' || provider.id === 'openai' || !!provider.subscriptionPool || !!provider.subscriptionAccountPool) &&
@@ -113,6 +118,7 @@ export function ModelSourceUsageProvider({
   // never this desktop's accounts, even for matching IDs.
   const content = enabled
     ? providers.reduce<ReactNode>((content, row) => {
+        if (isSourceRouteProviderId(row.id)) return content;
         // 供应商组：任务正经组在某台运行时读那台的账号，还没分到电脑时不显示某一台的配额。
         const group = groupUsageOf?.(row.id);
         if (group && (group.kind !== 'running' || !group.usage)) return content;
@@ -120,9 +126,12 @@ export function ModelSourceUsageProvider({
         const readerDeviceId =
           group?.kind === 'running' && group.usage ? group.usage.scope.deviceId : deviceId;
         const source = providerWeeklyQuotaSource(provider);
-        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go')
+        const stepFun = isStepFunPlanProvider(provider);
+        const mimo = isMimoTokenPlanUsageProviderView(provider);
+        const bailian = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isBailianPersonalProviderView(provider);
+        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo && !bailian)
           return content;
-        if (!source || provider.subscriptionAccount?.reconnectRequired) return content;
+        if ((!source && !stepFun && !mimo && !bailian) || provider.subscriptionAccount?.reconnectRequired) return content;
         return (
           <SourceUsageProvider
             key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`}
@@ -157,6 +166,7 @@ interface QuotaWindow {
   labelKey?: string;
   usedPercent: number;
   resetsAt?: number | null;
+  expiresAt?: number;
   windowMinutes?: number | null;
 }
 
@@ -180,6 +190,42 @@ function modelSourceQuota(
           windowMinutes: kimiUsageWindowMinutes(w.id),
         })) ?? [],
     };
+  if (usage.source === 'stepfun-plan')
+    return {
+      plan: null,
+      windows: currentStepFunPlanBuckets(usage.stepFunPlan, nowMs).map(window => ({
+        labelKey: 'providerAccountUsage.stepFunPlan.allowance',
+        usedPercent: window.usedPercent,
+        resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
+        ...(window.resetsAt === null ? { expiresAt: window.expiresAt / 1000 } : {}),
+      })),
+    };
+  if (usage.source === 'mimo-token-plan') {
+    const current = currentMimoTokenPlanSnapshot(usage.mimoTokenPlan, nowMs);
+    return {
+      plan: current?.planCode ? current.planCode.toUpperCase() : null,
+      windows: current
+        ? [{
+            labelKey: 'providerAccountUsage.mimo.period',
+            usedPercent: current.usedPercent,
+            resetsAt: current.resetsAt === null ? null : current.resetsAt / 1000,
+          }]
+        : [],
+    };
+  }
+  if (usage.source === 'bailian-personal') {
+    const snapshot = usage.bailianPersonal;
+    return {
+      plan: null,
+      windows: snapshot && (snapshot.resetsAt === null || snapshot.resetsAt > nowMs)
+        ? [{
+            labelKey: 'quotaCard.monthlyLabel',
+            usedPercent: snapshot.usedPercent,
+            resetsAt: snapshot.resetsAt === null ? null : snapshot.resetsAt / 1000,
+          }]
+        : [],
+    };
+  }
   if (usage.source === 'opencode-go')
     return {
       plan: null,
@@ -247,12 +293,14 @@ export function useModelSourceNow() { return useContext(ClockContext); }
 export function ModelSourceDetails({
   providerId,
   label,
+  customProviderName,
   accountIdentity,
   modelId,
   className,
 }: {
   providerId: string;
   label: string;
+  customProviderName?: boolean;
   accountIdentity?: string;
   modelId: string;
   className?: string;
@@ -320,7 +368,9 @@ export function ModelSourceDetails({
   const parts = windows
     .filter((window) => Number.isFinite(window.usedPercent))
     .map((window) => {
+      const expiryCountdown = formatCompactTimeUntilReset(window.expiresAt, nowMs, t);
       const countdown =
+        (expiryCountdown ? t('providerAccountUsage.stepFunPlan.expiresIn', { time: expiryCountdown }) : null) ??
         formatCompactTimeUntilReset(window.resetsAt, nowMs, t, window.windowMinutes) ??
         (window.labelKey ? t(window.labelKey) : null);
       // Do not present the previous period's percentage as a fresh quota.
@@ -333,6 +383,7 @@ export function ModelSourceDetails({
       return {
         countdown: pending ? t('quotaCard.resetPending') : (countdown ?? '—'),
         percentage: expired ? null : `${remaining}%`,
+        remaining: expired ? null : remaining,
         title: expired
           ? pending
             ? t('quotaCard.resetPending')
@@ -355,7 +406,7 @@ export function ModelSourceDetails({
     : pickerAccount
       ? pickerAccount.identity
       : accountIdentity;
-  const source = [providerAccountLabel(label, identity), plan].filter(Boolean).join(' · ');
+  const source = [providerAccountLabel(label, identity, t, customProviderName), plan].filter(Boolean).join(' · ');
   return (
     <div
       data-model-source-details
@@ -382,7 +433,7 @@ export function ModelSourceDetails({
             {tightest.percentage !== null && (
               <>
                 {' '}
-                <span className={QUOTA_TEXT_COLOR_CLASSES[quotaSeverity(tightest.used)]}>
+                <span className={tightest.remaining !== null && tightest.remaining <= 0 ? 'text-[var(--text-tertiary)]' : QUOTA_TEXT_COLOR_CLASSES[quotaSeverity(tightest.used)]}>
                   {tightest.percentage}
                 </span>
               </>

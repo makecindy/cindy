@@ -1,3 +1,8 @@
+import { currentStepFunPlanBuckets, isStepFunPlanProvider, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
+import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView, type MimoTokenPlanUsageSnapshot } from '../../../shared/mimoTokenPlanUsage';
+import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
+import { PROVIDER_ACCOUNT_USAGE_AGENTS } from '../../../shared/providerAccountUsage';
+import { isBailianPersonalProviderView } from '@/lib/providerAccountUsageView';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import type { KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
 import type { OpenCodeGoUsageSnapshot } from '../../../shared/opencodeGoUsage';
@@ -6,9 +11,11 @@ import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts';
 import { useModelPickerAccount, type ModelPickerAccountInfo } from './ModelPickerAccount';
 import type { ProviderView } from '@cindy/model-providers';
+import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import { providerUsageReaderSource, providerWeeklyQuotaSource } from '../../../shared/providerQuotaSource';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { isShortQuotaWindow } from '@cindy/maker-shared/quota-pool-math';
 import { useCodexRateLimits } from '@/hooks/useCodexRateLimits';
 import {
   splitCodexAccountUsagePayload,
@@ -31,7 +38,12 @@ import {
 
 export interface ProviderWeeklyQuota {
   usedPercent: number;
+  planAllowance?: boolean;
+  monthly?: boolean;
   resetsAt?: number | null;
+  /** Upper-layer cycle remaining percent when throttled by a tighter short window. */
+  cycleRemaining?: number | null;
+  shortThrottled?: boolean;
 }
 
 /**
@@ -135,6 +147,30 @@ export function weeklyQuota(
   return { usedPercent: Math.max(0, Math.min(100, used)), resetsAt };
 }
 
+/** Pair a live weekly quota with a tighter live short window (e.g. 5h) for dual-layer display. */
+export function combineWeeklyWithShortWindow(
+  weekly: ProviderWeeklyQuota | null,
+  shortUsed: unknown,
+  shortResetsAtSec: number | null | undefined,
+  nowMs: number,
+): ProviderWeeklyQuota | null {
+  if (!weekly) return null;
+  const short = weeklyQuota(shortUsed, shortResetsAtSec, nowMs);
+  if (!short) return weekly;
+  const weeklyRemaining = Math.round(100 - weekly.usedPercent);
+  const shortRemaining = Math.round(100 - short.usedPercent);
+  if (shortRemaining < weeklyRemaining) {
+    return {
+      ...weekly,
+      usedPercent: short.usedPercent,
+      resetsAt: short.resetsAt ?? weekly.resetsAt,
+      cycleRemaining: weeklyRemaining,
+      shortThrottled: true,
+    };
+  }
+  return weekly;
+}
+
 export function codexWeeklyQuota(
   view: CodexQuotaView | null,
   nowMs: number,
@@ -142,12 +178,19 @@ export function codexWeeklyQuota(
   // Only the account's generic bucket belongs on the provider icon. Model-specific
   // promotions cannot stand in for the account's quota, even when they arrived last.
   const bucket = matchCodexBucketForModel(view?.buckets, undefined, nowMs);
+  let weekly: ProviderWeeklyQuota | null = null;
+  let shortWindow: { usedPercent: number; resetsAt?: number | null } | null = null;
   for (const window of [bucket?.primary, bucket?.secondary]) {
-    if (window?.windowMinutes !== 10_080) continue;
-    const quota = weeklyQuota(window.usedPercent, window.resetsAt, nowMs);
-    if (quota) return quota;
+    if (!window) continue;
+    if (window.windowMinutes === 10_080) {
+      const quota = weeklyQuota(window.usedPercent, window.resetsAt, nowMs);
+      if (quota && !weekly) weekly = quota;
+    } else if (typeof window.windowMinutes === 'number' && isShortQuotaWindow({ windowMinutes: window.windowMinutes })) {
+      if (!shortWindow) shortWindow = window;
+    }
   }
-  return null;
+  if (!weekly) return null;
+  return combineWeeklyWithShortWindow(weekly, shortWindow?.usedPercent, shortWindow?.resetsAt, nowMs);
 }
 
 export { providerUsageReaderSource, providerWeeklyQuotaSource };
@@ -159,9 +202,12 @@ export function pickerAccountWeeklyQuota(providerId: string, account: ModelPicke
 }
 
 export interface ProviderUsageSnapshots {
-  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | null;
+  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'mimo-token-plan' | 'bailian-personal' | null;
   kimi?: KimiCodingUsageSnapshot | null;
   opencodeGo?: OpenCodeGoUsageSnapshot | null;
+  stepFunPlan?: StepFunPlanUsageSnapshot | null;
+  mimoTokenPlan?: MimoTokenPlanUsageSnapshot | null;
+  bailianPersonal?: BailianPersonalUsageSnapshot | null;
   codex: CodexQuotaView | null;
   claude: ClaudeSubscriptionUsageSnapshot | null;
   xai: XaiSubscriptionUsageSnapshot | null;
@@ -174,9 +220,9 @@ export interface ProviderUsageSnapshots {
 export function useProviderUsageSnapshots(
   provider: ProviderView,
   scope: ProviderUsageScope,
-  { web = false }: { web?: boolean } = {},
+  { web = false, allowBailianPersonal = true }: { web?: boolean; allowBailianPersonal?: boolean } = {},
 ): ProviderUsageSnapshots {
-  const source = providerWeeklyQuotaSource(provider);
+
   // Per-provider readers do not resolve accounts of providers Cindy created; those come from
   // the picker's account-pool read below.
   const reader = providerUsageReaderSource(provider);
@@ -186,6 +232,14 @@ export function useProviderUsageSnapshots(
   const selfDeviceId = useOptionalAuthDeviceId();
   const local = scope.deviceId === null || scope.deviceId === selfDeviceId;
   const remoteDeviceId = local ? null : scope.deviceId;
+  // Synthetic source-route entries (`sroute:*`) never own a plan quota of their own.
+  const ownsPlanQuota = local && !isSourceRouteProviderId(provider.id);
+  const source = ownsPlanQuota && isStepFunPlanProvider(provider)
+    ? 'stepfun-plan'
+    : ownsPlanQuota && isMimoTokenPlanUsageProviderView(provider)
+      ? 'mimo-token-plan'
+      : providerWeeklyQuotaSource(provider) ??
+        (ownsPlanQuota && allowBailianPersonal && isBailianPersonalProviderView(provider) ? 'bailian-personal' : null);
   const pickerAccount = useModelPickerAccount(provider.id, scope.deviceId);
   const { snapshot: localCodex } = useCodexRateLimits(local && reader === 'codex' && !pickerAccount, provider.id);
   const localWeb = useAccountUsage(
@@ -195,9 +249,14 @@ export function useProviderUsageSnapshots(
     undefined,
     provider.id,
   );
+  // Leave the engine unset so the main process picks whichever MiMo route has a stored key.
+  // Only a connection that also has a Bailian route needs pinning: unpinned reads go to Bailian first.
+  const mimoAgent = source === 'mimo-token-plan' && isBailianPersonalProviderView(provider)
+    ? PROVIDER_ACCOUNT_USAGE_AGENTS.find((agent) => isMimoTokenPlanUsageProviderView(provider, agent))
+    : undefined;
   const accountUsage = useProviderAccountUsage(
-    source === 'kimi' || source === 'opencode-go' ? provider : undefined,
-    undefined,
+    source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' || source === 'bailian-personal' ? provider : undefined,
+    mimoAgent,
     remoteDeviceId,
   );
   const localClaude = useClaudeSubscriptionUsage(local && reader === 'claude' && !pickerAccount, provider.id);
@@ -228,6 +287,12 @@ export function useProviderUsageSnapshots(
     source,
     kimi: source === 'kimi' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'kimi-coding-quota' ? accountUsage.result.snapshot : null,
+    stepFunPlan: source === 'stepfun-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
+      && accountUsage.result.snapshot.kind === 'stepfun-plan-quota' ? accountUsage.result.snapshot : null,
+    mimoTokenPlan: source === 'mimo-token-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
+      && accountUsage.result.snapshot.kind === 'mimo-token-plan-quota' ? accountUsage.result.snapshot : null,
+    bailianPersonal: source === 'bailian-personal' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
+      && accountUsage.result.snapshot.kind === 'bailian-personal-quota' ? accountUsage.result.snapshot : null,
     opencodeGo: source === 'opencode-go' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'opencode-go-quota' ? accountUsage.result.snapshot : null,
     codex,
@@ -244,7 +309,7 @@ export function useProviderWeeklyQuota(
 }
 
 /** Reuse one account reader for the rail's bar and short-window warning. */
-export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
+export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
   const [nowMs, setNowMs] = useState(Date.now);
   // Local display clock only; fetching and cached-first updates remain in the
   // existing hooks. Hide expired windows even when the panel is left open.
@@ -254,16 +319,51 @@ export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, 
     return () => clearInterval(timer);
   }, [source]);
   if (source === 'kimi') {
-    const window = kimi?.windows.find(w => w.id === 'limit_7d');
-    return weeklyQuota(window?.usedPercent, window?.resetsAt ? window.resetsAt / 1000 : null, nowMs);
+    const weeklyWindow = kimi?.windows.find(w => w.id === 'limit_7d');
+    const shortWindow = kimi?.windows.find(w => w.id === 'limit_5h');
+    const weekly = weeklyQuota(weeklyWindow?.usedPercent, weeklyWindow?.resetsAt ? weeklyWindow.resetsAt / 1000 : null, nowMs);
+    return combineWeeklyWithShortWindow(
+      weekly,
+      shortWindow?.usedPercent,
+      shortWindow?.resetsAt ? shortWindow.resetsAt / 1000 : null,
+      nowMs,
+    );
+  }
+  if (source === 'stepfun-plan') {
+    const buckets = currentStepFunPlanBuckets(stepFunPlan, nowMs);
+    const bucket = buckets.length === 1 ? buckets[0] : undefined;
+    return bucket ? { usedPercent: bucket.usedPercent, resetsAt: bucket.resetsAt === null ? null : bucket.resetsAt / 1000, planAllowance: true } : null;
+  }
+  if (source === 'mimo-token-plan') {
+    const current = currentMimoTokenPlanSnapshot(mimoTokenPlan, nowMs);
+    return current
+      ? {
+          usedPercent: current.usedPercent,
+          resetsAt: current.resetsAt === null ? null : current.resetsAt / 1000,
+          planAllowance: true,
+        }
+      : null;
+  }
+  if (source === 'bailian-personal' && bailianPersonal) {
+    const quota = weeklyQuota(bailianPersonal.usedPercent, bailianPersonal.resetsAt === null ? null : bailianPersonal.resetsAt / 1000, nowMs);
+    return quota ? { ...quota, monthly: true } : null;
   }
   if (source === 'opencode-go') {
-    const window = opencodeGo?.windows.find(w => w.id === 'weekly');
-    return weeklyQuota(window?.usedPercent, window?.resetsAt ? window.resetsAt / 1000 : null, nowMs);
+    const weeklyWindow = opencodeGo?.windows.find(w => w.id === 'weekly');
+    const rollingWindow = opencodeGo?.windows.find(w => w.id === 'rolling');
+    const weekly = weeklyQuota(weeklyWindow?.usedPercent, weeklyWindow?.resetsAt ? weeklyWindow.resetsAt / 1000 : null, nowMs);
+    return combineWeeklyWithShortWindow(
+      weekly,
+      rollingWindow?.usedPercent,
+      rollingWindow?.resetsAt ? rollingWindow.resetsAt / 1000 : null,
+      nowMs,
+    );
   }
   if (source === 'codex') return codexWeeklyQuota(codex, nowMs);
-  if (source === 'claude')
-    return weeklyQuota(claude?.sevenDay?.utilization, claude?.sevenDay?.resetsAt, nowMs);
+  if (source === 'claude') {
+    const weekly = weeklyQuota(claude?.sevenDay?.utilization, claude?.sevenDay?.resetsAt, nowMs);
+    return combineWeeklyWithShortWindow(weekly, claude?.fiveHour?.utilization, claude?.fiveHour?.resetsAt, nowMs);
+  }
   if (source === 'xai' && isXaiWeeklyUsageCurrent(xai, nowMs))
     return weeklyQuota(xai?.creditUsagePercent, xai?.resetsAt, nowMs);
   return null;

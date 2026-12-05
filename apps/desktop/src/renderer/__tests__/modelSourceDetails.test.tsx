@@ -59,7 +59,7 @@ vi.mock('@/hooks/useClaudeSubscriptionUsage', () => ({ useClaudeSubscriptionUsag
 vi.mock('@/hooks/useXaiSubscriptionUsage', () => ({ useXaiSubscriptionUsage: reads.xai }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, args?: { percent?: number }) =>
+    t: (key: string, args?: { percent?: number; time?: string }) =>
       ({
         'todaySpend.unit.day': '天',
         'todaySpend.unit.hour': '小时',
@@ -67,6 +67,7 @@ vi.mock('react-i18next', () => ({
         'todaySpend.unit.second': '秒',
         'quotaCard.resetPending': reads.pendingLabel,
         'quotaCard.remainingPercent': `剩余 ${args?.percent}%`,
+        'providerAccountUsage.stepFunPlan.expiresIn': `${args?.time}后到期`,
       })[key] ?? key,
   }),
 }));
@@ -75,6 +76,7 @@ import {
   ModelSourceUsageProvider,
 } from '@/components/new-chat/ModelSourceDetails';
 import { SessionSubscriptionAccountProvider } from '@/components/new-chat/SessionSubscriptionAccount';
+import { withSourceRouteProviders } from '@/features/model-groups/sourceRouteProviders';
 
 const quotaText = (text: string) => (_: string, node: Element | null) =>
   node?.textContent === text &&
@@ -138,6 +140,228 @@ afterEach(() => {
 });
 
 describe('model source second line', () => {
+  it('labels Step Plan allowance expiry without a reset and hides the expired quota', async () => {
+    const stepPlan: ProviderView = {
+      ...provider('stepfun-plan'), auth: { method: 'apiKey' }, agents: ['pi'],
+      routing: { pi: { upstream: 'https://api.stepfun.com/step_plan', authStrategy: 'api-key-header' } },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'stepfun-plan-quota', fetchedAt: now,
+        buckets: [{ total: '100', remaining: '61', usedPercent: 39, resetsAt: null, expiresAt: now + 2000 }],
+      },
+    }));
+    vi.stubGlobal('electronAPI', {
+      maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} },
+    });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[stepPlan]} scope={local}>
+          {details(stepPlan.id, 'step-5')}
+        </ModelSourceUsageProvider>,
+      );
+      expect(view.container.textContent).not.toContain('61%');
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).toContain('61%');
+      expect(view.container.textContent).toContain('2秒后到期');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(view.container.textContent).not.toContain('61%');
+      expect(view.container.textContent).not.toContain('后到期');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：ModelSourceUsageProvider + ModelSourceDetails 渲染 MiMo Token Plan 本机
+  //   档位与剩余百分比，周期过期后自动清空，远端作用域不发起本机读取。
+  // - 需求依据：小米 MiMo Token Plan 模型选择器与来源详情接入。
+  // - 现有覆盖缺口：此前模型选择器与来源详情无 mimo-token-plan 覆盖。
+  // - 最小失败输入与 tier：本机有效快照（2000ms 后过期）与远端作用域；unit/jsdom。
+  it('renders MiMo Token Plan remaining quota locally and clears it once the cycle ends', async () => {
+    const mimoPlan: ProviderView = {
+      ...provider('xiaomi-mimo-token-plan-cn'),
+      auth: { method: 'apiKey' },
+      agents: ['codex'],
+      routing: { codex: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' } },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready',
+      stale: false,
+      snapshot: {
+        kind: 'mimo-token-plan-quota',
+        planCode: 'pro',
+        periodStartAt: now - 86_400_000,
+        resetsAt: now + 2_000,
+        totalCredits: 10_000_000,
+        usedCredits: 1_500_000,
+        remainingCredits: 8_500_000,
+        usedPercent: 15,
+        autoRenew: true,
+        fetchedAt: now,
+      },
+    }));
+    vi.stubGlobal('electronAPI', {
+      maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} },
+    });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[mimoPlan]} scope={local}>
+          {details(mimoPlan.id, 'mimo-v2-pro')}
+        </ModelSourceUsageProvider>,
+      );
+      expect(view.container.textContent).not.toContain('85%');
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).toContain('PRO');
+      expect(view.container.textContent).toContain('85%');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(view.container.textContent).not.toContain('85%');
+      view.unmount();
+
+      render(
+        <ModelSourceUsageProvider providers={[mimoPlan]} scope={{ deviceId: 'remote-peer' }}>
+          {details(mimoPlan.id, 'mimo-v2-pro')}
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：ModelSourceUsageProvider → useProviderUsageSnapshots 对多条 MiMo 路由（无百炼）
+  //   不钉引擎，交给主进程挑有密钥的那条 MiMo 路由。
+  // - Bug 依据：PR #15817 review #4811357331（只给 Codex 配密钥时钉 claude-code 会得到 no-credentials）。
+  // - 现有覆盖缺口：此前仅覆盖百炼混合连接，未覆盖纯 MiMo 多引擎连接的读取参数。
+  // - 最小失败输入与 tier：claude-code 与 codex 都指向 MiMo 的自定义供应商；unit/jsdom。
+  it('leaves the engine unset for multi-engine MiMo connections so the host picks the keyed route', async () => {
+    const multi: ProviderView = {
+      ...provider('multi-mimo'),
+      source: 'user',
+      auth: { method: 'apiKey' },
+      agents: ['claude-code', 'codex'],
+      routing: {
+        'claude-code': { upstream: 'https://token-plan-cn.xiaomimimo.com/anthropic', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' },
+      },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async (_input: { providerId: string; agent?: string }) => ({
+      status: 'ready',
+      stale: false,
+      agent: 'codex',
+      snapshot: {
+        kind: 'mimo-token-plan-quota',
+        planCode: 'pro',
+        periodStartAt: now - 86_400_000,
+        resetsAt: now + 86_400_000,
+        totalCredits: 10_000_000,
+        usedCredits: 1_500_000,
+        remainingCredits: 8_500_000,
+        usedPercent: 15,
+        autoRenew: true,
+        fetchedAt: now,
+      },
+    }));
+    vi.stubGlobal('electronAPI', {
+      maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} },
+    });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[multi]} scope={local}>
+          {details(multi.id, 'mimo-v2-pro')}
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalled();
+      expect(fetchProviderAccountUsage.mock.calls[0]?.[0]).not.toHaveProperty('agent');
+      expect(view.container.textContent).toContain('85%');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：ModelSourceUsageProvider → useProviderUsageSnapshots → useProviderAccountUsage
+  //   在百炼与 MiMo 混合自定义供应商上显式传 MiMo 所属引擎（codex），不被主进程百炼分支截胡。
+  // - Bug 依据：PR #15817 review #4811054797。
+  // - 现有覆盖缺口：纯 MiMo 供应商未传 agent 也能通过，只有百炼+MiMo 混合路由才会暴露主进程抢占。
+  // - 最小失败输入与 tier：claude-code 配百炼、codex 配 MiMo 的自定义供应商；unit/jsdom。
+  it('pins the MiMo engine when a custom provider mixes Bailian and MiMo Token Plan routes', async () => {
+    const mixed: ProviderView = {
+      ...provider('mixed-bailian-mimo'),
+      source: 'user',
+      auth: { method: 'apiKey' },
+      agents: ['claude-code', 'codex'],
+      routing: {
+        'claude-code': {
+          upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+          catalogPresetId: 'aliyun-bailian-token-plan-cn',
+          usagePresetId: 'aliyun-bailian-token-plan-cn',
+          authStrategy: 'api-key-header',
+        },
+        codex: {
+          upstream: 'https://token-plan-cn.xiaomimimo.com/v1',
+          authStrategy: 'api-key-header',
+        },
+      },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async (input: { providerId: string; agent?: string }) =>
+      input.agent === 'codex'
+        ? {
+            status: 'ready',
+            stale: false,
+            agent: 'codex',
+            snapshot: {
+              kind: 'mimo-token-plan-quota',
+              planCode: 'pro',
+              periodStartAt: now - 86_400_000,
+              resetsAt: now + 86_400_000,
+              totalCredits: 10_000_000,
+              usedCredits: 1_500_000,
+              remainingCredits: 8_500_000,
+              usedPercent: 15,
+              autoRenew: true,
+              fetchedAt: now,
+            },
+          }
+        : {
+            status: 'ready',
+            stale: false,
+            snapshot: { kind: 'bailian-personal-quota', usedPercent: 40, resetsAt: null, fetchedAt: now },
+          },
+    );
+    vi.stubGlobal('electronAPI', {
+      maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} },
+    });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[mixed]} scope={local}>
+          {details(mixed.id, 'mimo-v2-pro')}
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: mixed.id, agent: 'codex' }),
+      );
+      expect(view.container.textContent).toContain('PRO');
+      expect(view.container.textContent).toContain('85%');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   // #9711 (unit): the production menu reader used the paused native Pro account
   // even when the only assignable pool account was Max. Existing tests only
   // exercised the default-account usage API, not a configured pool or its changes.
@@ -383,19 +607,26 @@ describe('model source second line', () => {
       expect(line.querySelector('span')?.className).toContain('truncate');
     }
   });
-  it.each([70, 71, 89, 90, 98])('warns only on the percentage at %s percent used', (used) => {
+  it.each([70, 71, 89, 90, 98, 99.6, 100])('warns only on the percentage at %s percent used and keeps exhausted 0% neutral gray', (used) => {
     reads.accounts['account-a'] = snapshot(used);
     render(
       <ModelSourceUsageProvider providers={[provider('account-a')]} scope={local}>
         {details()}
       </ModelSourceUsageProvider>,
     );
-    const percentage = screen.getByText(`${100 - used}%`);
+    const remaining = Math.round(100 - used);
+    const percentage = screen.getByText(`${remaining}%`);
     expect(percentage.className).toBe(
-      used >= 90 ? 'text-[var(--quota-bar-crit)]' : used >= 70 ? 'text-[var(--quota-bar-warn)]' : '',
+      remaining <= 0
+        ? 'text-[var(--text-tertiary)]'
+        : used >= 90
+          ? 'text-[var(--quota-bar-crit)]'
+          : used >= 70
+            ? 'text-[var(--quota-bar-warn)]'
+            : '',
     );
     expect(percentage.parentElement?.className).toBe('');
-    expect(percentage.parentElement?.textContent).toBe(`2小时 ${100 - used}%`);
+    expect(percentage.parentElement?.textContent).toBe(`2小时 ${remaining}%`);
   });
   it('shows only the source when the directory may not show account usage', () => {
     render(
@@ -785,4 +1016,128 @@ describe('model source for an existing task on a subscription account pool', () 
     expect(view.container.textContent).toContain('50%');
     expect(view.container.textContent).not.toMatch(/b@example|80%/);
   });
+});
+
+// Regression (unit): synthetic `sroute:` providers generated by withSourceRouteProviders
+// inherit base member auth/routing metadata, so ModelSourceUsageProvider previously queried
+// per-provider usage/pool channels with `sroute:*` (causing Unknown OpenAI account provider
+// on both local IPC and remote device-link).
+describe('synthetic source-route providers never query per-provider usage or pool channels', () => {
+  it.each([null, 'remote-peer'] as const)(
+    'skips per-provider codex/account/pool/plan reads for sroute: entries (device %s)',
+    async (deviceId) => {
+      const legacyCodex: ProviderView = {
+        ...provider('openai-11223344', 'codex'),
+        agents: ['codex'],
+        subscriptionAccountPool: 'openai',
+        models: { codex: [{ id: 'gpt-6-luna', name: 'GPT-6-LUNA', efforts: [] }] },
+      } as unknown as ProviderView;
+      const createdSub: ProviderView = {
+        ...provider('openai-sub-a1b2c3d4', 'codex'),
+        source: 'builtin',
+        agents: ['codex'],
+        auth: { method: 'oauth' },
+        subscriptionPool: 'openai',
+        models: { codex: [{ id: 'gpt-6-luna', name: 'GPT-6-LUNA', efforts: [] }] },
+      } as unknown as ProviderView;
+      const stepPlan: ProviderView = {
+        ...provider('stepfun-plan'),
+        auth: { method: 'apiKey' },
+        agents: ['pi'],
+        routing: { pi: { upstream: 'https://api.stepfun.com/step_plan', authStrategy: 'api-key-header' } },
+        access: { kind: 'api' },
+        models: { pi: [{ id: 'step-5', name: 'Step 5', efforts: [] }] },
+      } as unknown as ProviderView;
+      const merged = withSourceRouteProviders([legacyCodex, createdSub, stepPlan], {
+        sourceRoutes: [
+          {
+            id: 'auto:openai',
+            name: 'OpenAI',
+            strategy: 'expiring',
+            auto: true,
+            sources: [{ providerId: legacyCodex.id }, { providerId: createdSub.id }],
+          },
+          {
+            id: 'auto:openai-pool',
+            name: 'OpenAI Pool',
+            strategy: 'expiring',
+            auto: true,
+            sources: [{ providerId: createdSub.id }],
+          },
+          {
+            id: 'auto:stepfun',
+            name: 'StepFun',
+            strategy: 'expiring',
+            auto: true,
+            sources: [{ providerId: stepPlan.id }],
+          },
+        ],
+        routes: [
+          {
+            id: 'src:luna',
+            name: 'GPT-6-LUNA',
+            strategy: 'expiring',
+            parent: { id: 'auto:openai', name: 'OpenAI' },
+            candidates: [{ agentKind: 'codex', providerId: legacyCodex.id, model: 'gpt-6-luna' }],
+          },
+          {
+            id: 'src:pool',
+            name: 'GPT-6-LUNA',
+            strategy: 'expiring',
+            parent: { id: 'auto:openai-pool', name: 'OpenAI Pool' },
+            candidates: [{ agentKind: 'codex', providerId: createdSub.id, model: 'gpt-6-luna' }],
+          },
+          {
+            id: 'src:step',
+            name: 'Step 5',
+            strategy: 'expiring',
+            parent: { id: 'auto:stepfun', name: 'StepFun' },
+            candidates: [{ agentKind: 'pi', providerId: stepPlan.id, model: 'step-5' }],
+          },
+        ],
+      });
+      const virtualOnly = merged.providers.filter((item) => item.id.startsWith('sroute:'));
+      expect(virtualOnly.map((item) => item.id)).toEqual([
+        'sroute:auto:openai',
+        'sroute:auto:openai-pool',
+        'sroute:auto:stepfun',
+      ]);
+
+      const command = vi.fn(async () => ({ providerId: 'openai', configured: false, accounts: [] }));
+      const invoke = vi.fn(async () => ({ providerId: 'openai', configured: false, accounts: [] }));
+      const fetchProviderAccountUsage = vi.fn(async () => ({ status: 'unavailable', error: 'unsupported' }));
+      vi.stubGlobal('electronAPI', {
+        subscriptionAccounts: { command, onChanged: () => () => {} },
+        deviceLink: { invoke, onRemotePush: () => () => {} },
+        maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} },
+      });
+      try {
+        render(
+          <ModelSourceUsageProvider providers={virtualOnly} scope={{ deviceId }}>
+            <ModelSourceDetails providerId="sroute:auto:openai" label="OpenAI · 智能路由" modelId="gpt-6-luna" />
+          </ModelSourceUsageProvider>,
+        );
+        await act(async () => {});
+        expect(reads.codex).not.toHaveBeenCalledWith(true, expect.stringMatching(/^sroute:/));
+        expect(reads.web).not.toHaveBeenCalledWith(
+          undefined,
+          'codex',
+          expect.anything(),
+          expect.anything(),
+          expect.stringMatching(/^sroute:/),
+        );
+        expect(reads.remoteCodex).not.toHaveBeenCalledWith(
+          deviceId ?? expect.anything(),
+          expect.stringMatching(/^sroute:/),
+          expect.anything(),
+        );
+        expect(command).not.toHaveBeenCalled();
+        expect(invoke).not.toHaveBeenCalled();
+        expect(fetchProviderAccountUsage).not.toHaveBeenCalled();
+      } finally {
+        cleanup();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
 });

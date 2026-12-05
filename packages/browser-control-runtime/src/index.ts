@@ -2,6 +2,7 @@ export type {
   BrowserActKind,
   BrowserActRequest,
   BrowserControlAction,
+  BrowserControlCallOptions,
   BrowserControlErrorCode,
   BrowserControlRequest,
   BrowserControlResult,

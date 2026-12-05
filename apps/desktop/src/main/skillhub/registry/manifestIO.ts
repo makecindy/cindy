@@ -5,16 +5,17 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { app } from 'electron';
+import { getUserDataDir } from '../../userDataPath';
 import { RegistryError, type StoredManifest } from './types.js';
 import { sanitizeSkillName } from './derivations.js';
+import { renameSyncWithRetry, stageExclusiveFileSync } from '../../utils/atomicWriteFile.js';
 
 import { createLogger, maskPath } from '../../logger';
 
 const log = createLogger('manifestIO');
 
 export function manifestsRoot(): string {
-  return path.join(app.getPath('userData'), 'skillhub', 'manifests');
+  return path.join(getUserDataDir(), 'skillhub', 'manifests');
 }
 
 export function manifestPath(skillName: string): string {
@@ -26,14 +27,22 @@ export async function ensureRoot(): Promise<void> {
   await fs.promises.mkdir(manifestsRoot(), { recursive: true });
 }
 
-export async function readFile(skillName: string): Promise<StoredManifest | null> {
+/**
+ * strict is for paths that will write back: only ENOENT means "absent". A damaged file must stop
+ * the caller (the registry keeps the original instead of replacing it with a partial view);
+ * display-only reads keep degrading to null.
+ */
+export async function readFile(skillName: string, options: { strict?: boolean } = {}): Promise<StoredManifest | null> {
   const filePath = manifestPath(skillName);
   try {
     const raw = await fs.promises.readFile(filePath, 'utf-8');
     let parsed: StoredManifest;
     try {
       parsed = JSON.parse(raw) as StoredManifest;
-    } catch {
+    } catch (error) {
+      if (options.strict) {
+        throw new RegistryError('REGISTRY_IO_FAILED', `manifest ${filePath} is not valid JSON: ${String(error)}`, error);
+      }
       log.warn(`JSON 损坏，跳过: ${maskPath(filePath)}`);
       return null;
     }
@@ -43,12 +52,82 @@ export async function readFile(skillName: string): Promise<StoredManifest | null
         `manifest 文件 skillName 字段 "${parsed.skillName}" 与传入参数 "${skillName}" 不符`,
       );
     }
+    if (options.strict) assertStoredManifestShape(parsed, filePath);
     return parsed;
   } catch (err) {
     if (err instanceof RegistryError) throw err;
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ENOENT') return null;
     throw new RegistryError('REGISTRY_IO_FAILED', `读取 ${filePath} 失败: ${String(err)}`, err);
+  }
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Shape checks for a manifest that is about to be rewritten. Released clients only ever wrote
+ * schemaVersion 1 and the optional fields the migration fills in; anything else is stopped so a
+ * damaged file (or a damaged backup) is kept instead of being replaced by a partial view.
+ */
+export function assertStoredManifestShape(manifest: unknown, source: string): void {
+  if (!isPlainRecord(manifest)) throw new RegistryError('REGISTRY_CORRUPTED', `manifest ${source} is not an object`);
+  if (manifest.schemaVersion !== 1) {
+    throw new RegistryError('REGISTRY_CORRUPTED', `manifest ${source} has an unsupported schemaVersion`);
+  }
+  if (!isPlainRecord(manifest.installs)) {
+    throw new RegistryError('REGISTRY_CORRUPTED', `manifest ${source} has no install map`);
+  }
+  for (const [installPath, entry] of Object.entries(manifest.installs)) {
+    if (!isPlainRecord(entry)) {
+      throw new RegistryError('REGISTRY_CORRUPTED', `manifest ${source} has an invalid install entry`);
+    }
+    if (typeof entry.version !== 'string' || typeof entry.folderHash !== 'string'
+      || typeof entry.installedAt !== 'number' || !Number.isFinite(entry.installedAt)
+      || typeof entry.updatedAt !== 'number' || !Number.isFinite(entry.updatedAt)
+      || (entry.authorId !== undefined && typeof entry.authorId !== 'string')
+      || (entry.origin !== undefined && ['installed', 'published', 'learned', 'imported'].includes(String(entry.origin)) === false)
+      || (entry.autoSynced !== undefined && typeof entry.autoSynced !== 'boolean')
+      || (entry.catalogScope !== undefined && entry.catalogScope !== 'market' && entry.catalogScope !== 'team')
+      || (entry.catalogScopeMigrated !== undefined && entry.catalogScopeMigrated !== true)
+      || (entry.provenance !== undefined && !isPlainRecord(entry.provenance))) {
+      throw new RegistryError('REGISTRY_CORRUPTED', `manifest ${source} has an invalid install entry at ${installPath}`);
+    }
+  }
+}
+
+function lstatRegistryPath(file: string): fs.BigIntStats | undefined {
+  try {
+    return fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  } catch (error) {
+    throw new RegistryError('REGISTRY_IO_FAILED', `could not inspect registry path ${maskPath(file)}: ${String(error)}`, error);
+  }
+}
+
+/** The profile directory may be an alias. Its registry directories and entries may not. */
+export function assertRegistryPath(file: string): void {
+  const parents = [path.dirname(path.dirname(file)), path.dirname(file)];
+  for (const parent of parents) {
+    const stat = lstatRegistryPath(parent);
+    if (stat && !stat.isDirectory()) throw new RegistryError('REGISTRY_IO_FAILED', 'Invalid registry directory');
+  }
+  const stat = lstatRegistryPath(file);
+  if (stat && !stat.isFile()) throw new RegistryError('REGISTRY_IO_FAILED', 'Invalid registry file');
+}
+
+export function writeGuardedManifest(file: string, manifest: StoredManifest, check: () => void): void {
+  check();
+  assertRegistryPath(file);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  check();
+  const temporary = stageExclusiveFileSync(file, JSON.stringify(manifest, null, 2), 0o600);
+  try {
+    check();
+    assertRegistryPath(file);
+    renameSyncWithRetry(temporary, file, true);
+  } finally {
+    try { fs.unlinkSync(temporary); } catch { /* The file was already renamed or only our stage remains. */ }
   }
 }
 

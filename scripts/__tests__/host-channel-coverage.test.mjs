@@ -7,8 +7,8 @@ import { fileURLToPath } from 'node:url';
 
 import {
   HOST_IPC_ENTRIES_PREFIX, OWNERSHIP_RULES, SYNC_LOCAL_DOMAINS,
-  clientModeRegistrars, collectContractChannels, createConstResolver, createWindowApiScanner, classify, clientBehavior, isHostWork, isWindowClass,
-  moduleGroup, owningFile, rankUsage, renderMarkdown, requireResolvedContract, summarize,
+  checkCoverageInvariants, clientModeRegistrars, collectContractChannels, createConstResolver, createWindowApiScanner, classify, clientBehavior, embeddedOnlyRegistrars, isHostWork, isWindowClass,
+  moduleGroup, owningFile, rankUsage, renderMarkdown, requireResolvedContract, scanIpcRegistrations, summarize,
 } from '../host-channel-coverage.mjs';
 
 const main = (file) => `apps/desktop/src/main/${file}`;
@@ -378,4 +378,191 @@ test('delegation table re-reading contract entries is a pass-through, not an unr
   assert.deepEqual(values, ['maker:send']);
   // Only the shared contract is a pass-through; any other source must still resolve.
   assert.deepEqual(unresolved.map(entry => entry.expression), ['def.desktopChannel']);
+});
+
+test('checkCoverageInvariants passes when unresolved and rejected window channels are zero, and fails otherwise', () => {
+  const embedded = { registered: { invoke: ['clipboard:copy-text', 'get-window-maximized-state'], event: [] } };
+  const clientAll = { registered: { invoke: ['clipboard:copy-text', 'get-window-maximized-state'], event: [] } };
+  const clientMissing = { registered: { invoke: ['clipboard:copy-text'], event: [] } };
+  const baseRegs = [
+    { channel: 'clipboard:copy-text', kind: 'invoke', file: main('bootstrap-electron.ts'), line: 1, gui: ['clipboard'] },
+    { channel: 'get-window-maximized-state', kind: 'invoke', file: main('windowMaximizedStateIpc.ts'), line: 2, gui: [] },
+    { channel: 'agent-net-rtc:host:traffic', kind: 'invoke', file: main('device-link/linkTraffic.desktop.ts'), line: 3, gui: [] },
+  ];
+  const healthy = summarize({ registrations: baseRegs, unresolved: [], contract: new Set() }, embedded, clientAll);
+  assert.equal(healthy.rows.find(r => r.channel === 'get-window-maximized-state')?.category, 'B');
+  assert.equal(healthy.rows.find(r => r.channel === 'agent-net-rtc:host:traffic')?.reason, '设备互联与远程执行');
+  assert.deepEqual(checkCoverageInvariants(healthy), []);
+
+  const withUnresolved = summarize({
+    registrations: baseRegs,
+    unresolved: [{ file: main('foo.ts'), line: 10, expression: 'dynChannel' }],
+    contract: new Set(),
+  }, embedded, clientAll);
+  const unresolvedIssues = checkCoverageInvariants(withUnresolved);
+  assert.equal(unresolvedIssues.length, 1);
+  assert.match(unresolvedIssues[0], /unresolved IPC channel registrations \(1\)[\s\S]*foo\.ts:10 dynChannel/);
+
+  const withRejectedWindow = summarize({ registrations: baseRegs, unresolved: [], contract: new Set() }, embedded, clientMissing);
+  const windowIssues = checkCoverageInvariants(withRejectedWindow);
+  assert.equal(windowIssues.length, 1);
+  assert.match(windowIssues[0], /window-class IPC channels rejected in client mode \(1\): invoke:get-window-maximized-state/);
+
+  // Live source drift guard: catches a window-class channel moved out of client mode
+  // even when a stale client snapshot still lists it as local, AND catches a brand-new
+  // window-class channel added on an embedded-only path absent from both snapshots.
+  const sourceDrift = summarize({
+    registrations: [
+      { channel: 'clipboard:copy-text', kind: 'invoke', file: main('bootstrap-electron.ts'), line: 1, gui: ['clipboard'], enclosing: 'registerEmbeddedOnly' },
+      { channel: 'clipboard:brand-new', kind: 'invoke', file: main('bootstrap-electron.ts'), line: 2, gui: ['clipboard'], enclosing: 'registerEmbeddedOnly' },
+    ],
+    unresolved: [],
+    contract: new Set(),
+    clientRegistrars: [],
+    embeddedRegistrars: ['registerEmbeddedOnly'],
+  }, embedded, clientAll);
+  const driftIssues = checkCoverageInvariants(sourceDrift);
+  assert.equal(driftIssues.length, 1);
+  assert.match(driftIssues[0], /skipped on client-mode source path \(2\)/);
+  assert.match(driftIssues[0], /invoke:clipboard:copy-text/);
+  assert.match(driftIssues[0], /invoke:clipboard:brand-new/);
+});
+
+test('embeddedOnlyRegistrars detects embedded-only calls in real bootstrap-electron.ts', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const bootstrapPath = path.join(root, 'apps/desktop/src/main/bootstrap-electron.ts');
+  const sf = ts.createSourceFile(bootstrapPath, fs.readFileSync(bootstrapPath, 'utf8'), ts.ScriptTarget.ESNext, true);
+  const clientRegs = clientModeRegistrars(sf);
+  const embeddedOnly = embeddedOnlyRegistrars(sf, clientRegs);
+  assert.ok(embeddedOnly.has('registerMakerCoreIpc'));
+  assert.ok(embeddedOnly.has('registerModelGroupsIpc'));
+  assert.ok(!embeddedOnly.has('registerComputerUseIpc'));
+});
+
+/** In-memory TypeScript LanguageService for testing `scanIpcRegistrations` end to end. */
+function virtualService(ts, root, files) {
+  const slash = name => name.replaceAll('\\', '/');
+  const map = new Map(Object.entries(files).map(([name, text]) => [slash(name), text]));
+  const fileNames = [...map.keys()];
+  const options = { noResolve: true, noLib: true, types: [], target: ts.ScriptTarget.ESNext, strict: true };
+  const host = {
+    getScriptFileNames: () => fileNames,
+    getScriptVersion: () => '1',
+    getScriptSnapshot: name => (map.has(slash(name)) ? ts.ScriptSnapshot.fromString(map.get(slash(name))) : undefined),
+    getCurrentDirectory: () => slash(root),
+    getCompilationSettings: () => options,
+    getDefaultLibFileName: () => '',
+    fileExists: name => map.has(slash(name)),
+    readFile: name => map.get(slash(name)),
+  };
+  const service = ts.createLanguageService(host);
+  return { service, program: service.getProgram(), sources: fileNames };
+}
+
+test('scanIpcRegistrations resolves wrapper/object-map patterns and fails closed on dynamic or open types', () => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const ts = createRequire(path.join(root, 'apps/desktop/package.json'))('typescript');
+  const file = path.join(root, 'apps/desktop/src/main/virtual-scan.ts');
+  const source = [
+    'interface IpcMain { handle(channel: string, listener: (...args: any[]) => any): void; }',
+    'declare const ipcMain: IpcMain;',
+    'declare function pickDyn(): string;',
+    'declare const OPEN_MAP: Record<string, string>;',
+    'declare const OPEN_HANDLERS: Record<string, () => void>;',
+    'declare const ANY_OBJ: any;',
+    '',
+    '// 1. Positive: Record<string, ...> object literal and factory in Object.entries()',
+    'const STATIC_MAP: Record<string, () => void> = { "im:one": () => {}, "im:two": () => {} };',
+    'for (const [ch, h] of Object.entries(STATIC_MAP)) ipcMain.handle(ch, h);',
+    'function buildHandlers(): Record<string, () => void> {',
+    '  const EXTRA = { "factory:spread": () => {} } as const;',
+    '  return { ...EXTRA, "factory:direct": () => {} };',
+    '}',
+    'const FACTORY_MAP = buildHandlers();',
+    'for (const [ch, h] of Object.entries(FACTORY_MAP)) ipcMain.handle(ch, h);',
+    'declare const UNION_EXTRA: { "union:shared": () => void; "union:left": () => void } | { "union:shared": () => void; "union:right": () => void };',
+    'function buildUnionHandlers(): Record<string, () => void> {',
+    '  return { ...UNION_EXTRA, "union:fixed": () => {} };',
+    '}',
+    'const UNION_MAP = buildUnionHandlers();',
+    'for (const [ch, h] of Object.entries(UNION_MAP)) ipcMain.handle(ch, h);',
+    '',
+    '// 2. Positive: default-fallback wrappers (single ?? and nested ?? / ||)',
+    'function setupFallback(deps: { handleIpc?: (ch: string, h: () => void) => void }) {',
+    '  const handleIpc = deps.handleIpc ?? ((channel: string, handler: () => void) => ipcMain.handle(channel, handler));',
+    '  handleIpc("fallback:one", () => {});',
+    '  const nested = deps.handleIpc ?? (deps.handleIpc || ((channel: string, handler: () => void) => ipcMain.handle(channel, handler)));',
+    '  nested("fallback:nested", () => {});',
+    '}',
+    '',
+    '// 3. Positive: wrapper with object param including optional property omitted at one call site',
+    'interface TrafficChannels { req: string; opt?: string; }',
+    'function registerTraffic(channels: TrafficChannels) {',
+    '  ipcMain.handle(channels.req, () => {});',
+    '  if (channels.opt) ipcMain.handle(channels.opt, () => {});',
+    '}',
+    'const BASE_REQ = { req: "rtc:base" } as const;',
+    'registerTraffic({ ...BASE_REQ, opt: "rtc:opt" });',
+    'registerTraffic({ req: "rtc:only-req" });',
+    '',
+    '// 4. Negative: open types, computed dynamic keys, missing required prop, mixed factory, open spread MUST each independently remain unresolved',
+    'function registerReqOpen(channels: { req: string }) { ipcMain.handle(channels.req, () => {}); }',
+    'registerReqOpen(OPEN_MAP as unknown as { req: string });',
+    'function registerReqAny(channels: { req: string }) { ipcMain.handle(channels.req, () => {}); }',
+    'registerReqAny(ANY_OBJ);',
+    'function registerReqComputed(channels: { req: string }) { ipcMain.handle(channels.req, () => {}); }',
+    'registerReqComputed({ [pickDyn()]: "x" } as unknown as { req: string });',
+    'function registerReqMissing(channels: { req: string }) { ipcMain.handle(channels.req, () => {}); }',
+    'registerReqMissing({} as { req: string });',
+    '',
+    'function registerWithOpt(channels: { opt?: string }) { if (channels.opt) ipcMain.handle(channels.opt, () => {}); }',
+    'registerWithOpt(OPEN_MAP);',
+    '',
+    'function mixedFactory(flag: boolean): Record<string, () => void> {',
+    '  if (flag) return OPEN_HANDLERS;',
+    '  return { "mixed:only-one-branch": () => {} };',
+    '}',
+    'const MIXED = mixedFactory(true);',
+    'for (const [ch, h] of Object.entries(MIXED)) ipcMain.handle(ch, h);',
+    '',
+    'const OPEN_SPREAD: Record<string, () => void> = { ...OPEN_HANDLERS, "open-spread:static": () => {} };',
+    'for (const [ch, h] of Object.entries(OPEN_SPREAD)) ipcMain.handle(ch, h);',
+    'declare const OPEN_UNION: { "ou:a": () => void } | Record<string, () => void>;',
+    'const OPEN_UNION_SPREAD: Record<string, () => void> = { ...OPEN_UNION, "ou:fixed": () => {} };',
+    'for (const [ch, h] of Object.entries(OPEN_UNION_SPREAD)) ipcMain.handle(ch, h);',
+  ].join('\n');
+
+  const { service, program, sources } = virtualService(ts, root, { [file]: source });
+  const { registrations, unresolved } = scanIpcRegistrations(program, service, sources);
+  const channels = registrations.map(r => r.channel).sort();
+
+  assert.deepEqual(channels, [
+    'factory:direct',
+    'factory:spread',
+    'fallback:nested',
+    'fallback:one',
+    'im:one',
+    'im:two',
+    'rtc:base',
+    'rtc:only-req',
+    'rtc:opt',
+    'union:fixed',
+    'union:left',
+    'union:right',
+    'union:shared',
+  ]);
+
+  // Every negative case must independently fail closed as unresolved rather than being silently dropped or mis-resolved.
+  const unresolvedExprs = unresolved.map(u => u.expression).sort();
+  assert.deepEqual(unresolvedExprs, [
+    'ch',
+    'ch',
+    'ch',
+    'channels.opt',
+    'channels.req',
+    'channels.req',
+    'channels.req',
+    'channels.req',
+  ]);
 });

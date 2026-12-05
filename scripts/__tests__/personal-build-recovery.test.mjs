@@ -520,3 +520,60 @@ test('pre-spawn failure can be checked and retried, and recovered supervision fa
  }),/supervisor I\/O failed/);
  assert.equal(receipt.phase,'supervision-failed');assert.equal(receipt.recovered,true);assert.equal(receipt.verified,false);
 });
+
+test('trial writes the startup resume marker, clears it on failure, and does not block launch if unwritable', async t => {
+  const f = fixture(t);
+  const proof = { prepared: true, stopped: true, manualRequested: true, smokeVerified: true, profileVerified: true };
+  const dataDir = path.join(f.dir, 'resume-data');
+  const markerFile = path.join(dataDir, 'resume-interrupted-tasks-on-startup.json');
+
+  // 1. Successful trial leaves the marker ready for the newly launched app to consume.
+  f.j.beginManual(f.candidate, proof);
+  let tick = 1000;
+  await trial({ runtime: { dataDir }, automatic: { requireRemote: false, probationSeconds: 10 } }, f.j, f.candidate, {
+    start: (_c, _r, { beforeSpawn }) => {
+      assert.equal(fs.existsSync(markerFile), true);
+      beforeSpawn();
+      return { dir: f.dir, generation: 'ok' };
+    },
+    waitReady: async () => 51,
+    readHeartbeat: () => ({ healthy: true }),
+    snapshot: () => ({ pid: 51, ready: true }),
+    sleep: async ms => { tick += ms; f.clock(tick); },
+    stopLaunch: async () => {},
+  });
+  assert.equal(JSON.parse(fs.readFileSync(markerFile, 'utf8')).resume, true);
+
+  // 2. Failed trial clears its marker so a later unrelated launch does not auto-resume.
+  const fFail = fixture(t);
+  const failDataDir = path.join(fFail.dir, 'fail-data');
+  const failMarker = path.join(failDataDir, 'resume-interrupted-tasks-on-startup.json');
+  fFail.j.beginManual(fFail.candidate, proof);
+  await assert.rejects(
+    trial({ runtime: { dataDir: failDataDir }, automatic: { requireRemote: false, probationSeconds: 10 } }, fFail.j, fFail.candidate, {
+      start: () => {
+        assert.equal(fs.existsSync(failMarker), true);
+        throw Error('spawn failed');
+      },
+      stopLaunch: async () => {},
+    }),
+    /spawn failed/,
+  );
+  assert.equal(fs.existsSync(failMarker), false);
+
+  // 3. Unwritable dataDir never blocks starting the candidate.
+  const fBlocked = fixture(t);
+  const blockedDataDir = path.join(fBlocked.dir, 'blocked-file');
+  fs.writeFileSync(blockedDataDir, 'not-a-directory');
+  fBlocked.j.beginManual(fBlocked.candidate, proof);
+  let blockedTick = 1000;
+  const result = await trial({ runtime: { dataDir: blockedDataDir }, automatic: { requireRemote: false, probationSeconds: 10 } }, fBlocked.j, fBlocked.candidate, {
+    start: (_c, _r, { beforeSpawn }) => { beforeSpawn(); return { dir: fBlocked.dir, generation: 'unwritable' }; },
+    waitReady: async () => 52,
+    readHeartbeat: () => ({ healthy: true }),
+    snapshot: () => ({ pid: 52, ready: true }),
+    sleep: async ms => { blockedTick += ms; fBlocked.clock(blockedTick); },
+    stopLaunch: async () => {},
+  });
+  assert.equal(result.pid, 52);
+});

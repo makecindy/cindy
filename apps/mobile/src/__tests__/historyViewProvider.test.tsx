@@ -2199,13 +2199,18 @@ describe('Provider shared-task relay compatibility', () => {
     // Other devices and path changes do not invalidate the target. Its own WS snapshots must,
     // because a busy or name change can arrive in a replacement connection's hello.
     const globalBefore = context.presenceVersion;
+    const availBeforePath = context.availabilityVersion;
     await act(async () => {
-      client.presenceChanged(snap('mac-studio', { busy: true }));
-      client.presenceChanged(snap('mac-studio', { online: false, remoteControlEnabled: false }));
       client.peerPath({ deviceId: 'mbp-16', path: 'direct' });
       client.peerPath({ deviceId: 'mbp-16', path: 'relay' });
     });
     expect(context.presenceVersion).toBeGreaterThan(globalBefore);
+    expect(context.availabilityVersion).toBe(availBeforePath);
+    await act(async () => {
+      client.presenceChanged(snap('mac-studio', { busy: true }));
+      client.presenceChanged(snap('mac-studio', { online: false, remoteControlEnabled: false }));
+    });
+    expect(context.availabilityVersion).toBeGreaterThan(availBeforePath!);
     expect(context.getDevicePresenceEpoch!('mbp-16')).toBe(baseline);
 
     await act(async () => {
@@ -2592,7 +2597,7 @@ describe('Provider history handshake lifetime', () => {
       await act(async () => current.resolve(accepted(supported)));
       expect(await fresh.result).toBe('history page');
       expect(currentClient.invoke).toHaveBeenCalledTimes(1);
-      expect(currentClient.invoke).toHaveBeenCalledWith('host', { channel: historyChannel, args: [] }, undefined, expect.objectContaining({ preSend: expect.any(Function) }));
+      expect(currentClient.invoke).toHaveBeenCalledWith('host', { channel: historyChannel, args: [] }, 30_000, expect.objectContaining({ preSend: expect.any(Function) }));
       // A late old completion must not evict the new successful single-flight.
       await act(async () => { expect(await context.invoke('host', historyChannel)).toBe('history page'); });
       expect(currentClient.openLink).toHaveBeenCalledTimes(currentClient === client ? 2 : 1);

@@ -1997,6 +1997,15 @@ export class CodexAgent extends BaseAgent {
   private hosts = new Map<string, AppServerHost>();
   private skillDiscoveryHosts = new Set<AppServerHost>();
   private archiveHostKeys = new Set<string>();
+  private inFlightMemoryPreps = new Set<Promise<unknown>>();
+
+  private resolveMemoryScopeKeyForStart(
+    workingDir: string,
+    remoteHostId?: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    return resolveMemoryScopeKey(workingDir, remoteHostId, signal ? { signal } : undefined);
+  }
 
   /** Project the host's durable task status through Codex's own storage API. */
   async syncThreadArchiveState(opts: {
@@ -3938,6 +3947,7 @@ assertRouteCurrent();
       const startup = {
         signal, threadDispatched: false, retriedResume,
         cleanup: undefined as (() => Promise<void>) | undefined,
+        cancelMemoryPrep: undefined as (() => Promise<void>) | undefined,
         threadCleanup: undefined as (() => Promise<boolean>) | undefined,
         whenThreadReleased: undefined as (() => Promise<void>) | undefined,
         customContext: undefined as (() => Promise<void>) | undefined,
@@ -3948,6 +3958,7 @@ assertRouteCurrent();
           startup.customContext = cleanup ?? undefined;
         }, startup);
       } catch (error) {
+        await startup.cancelMemoryPrep?.();
         const retryCleanup = async (): Promise<void> => {
           if (startup.customContext) {
             try { await startup.threadCleanup?.(); }
@@ -4003,6 +4014,7 @@ assertRouteCurrent();
     opts: StartSessionOptions,
     registerFailedCustomContextStartupCleanup: (cleanup: (() => Promise<void>) | null) => void,
     startup: { signal: AbortSignal; threadDispatched: boolean; retriedResume: boolean; cleanup?: () => Promise<void>;
+      cancelMemoryPrep?: () => Promise<void>;
       threadCleanup?: () => Promise<boolean>; whenThreadReleased?: () => Promise<void>; customContext?: () => Promise<void> },
   ): Promise<AgentSessionHandle> {
     // scope 带完整 s:<sessionId> 前缀 → host logger 落盘时提取 business sessionId,
@@ -4010,6 +4022,10 @@ assertRouteCurrent();
     const sid = opts.sessionId ?? '';
     const log = this.deps.logger.child(sid ? `s:${sid}/codex` : 'codex');
     const reviewMode = opts.reviewMode === true;
+    const hardReadOnly = reviewMode || opts.readOnlyTools === true;
+    if (opts.readOnlyTools && (opts.remoteHostId || opts.deviceHosted)) {
+      throw new AgentStartupStoppedError(new Error('Read-only project access requires a local Codex runtime'));
+    }
     // 设备托管：Codex 在本机运行(本机的登录与供应商)，项目、文件与命令在任务所在电脑上。
     // 那台电脑经隧道提供 Codex 原生的 exec-server 环境，命令、读写与补丁都在那里执行；
     // Cindy 工具也经隧道。opts.workingDir 是本机影子目录。
@@ -4091,33 +4107,96 @@ assertRouteCurrent();
     // 本地会话额外做 git worktree 归一化 (#2379)。已注入的 makerMemoryScopeKey
     // (含 bot:) 原样透传。Maker Memory 关闭时跳过 git 探测 (Codex #2399 P1):
     // 解析结果本就不会被用, 失败还能空耗 3s timeout。
-    const memoryScopeKey = makerMemoryEnabled
-      ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId)))
-      : (opts.makerMemoryScopeKey ?? opts.workingDir);
-    // This per-session injection flag must not mutate the shared manager.
-    if (makerMemoryEnabled && makerMemory) {
-      try {
-        // 设备托管：记忆在任务所在电脑上，只用随启动选项带来的快照，不打开本机记忆库。
-        const memoryContext = await loadMemoryContext({
-          manager: makerMemory, scopeKey: memoryScopeKey, hosted: !!hosted,
-          snapshot: opts.makerMemoryIndexSnapshot, projectDirectory: opts.makerMemoryProjectDir,
-        });
-        makerMemoryRules = memoryContext.rules;
-        makerMemoryIndex = memoryContext.index;
-        memoryFlushController = new MemoryFlushController({
-          logger: log.child('memory-flush'),
-          workdir: memoryScopeKey,
-          agentKind: 'codex',
-        });
-        log.debug('maker memory loaded for session', {
-          rulesBytes: makerMemoryRules.length,
-          indexBytes: makerMemoryIndex.length,
-        });
-      } catch (e) {
-        log.warn('maker memory load failed at session start (skipping injection)', {
-          error: String(e),
-        });
+    // 提前发起异步加载但不阻塞 getSessionHost()/ensureStarted，把 Windows 上的
+    // git rev-parse 与 MEMORY.md 读盘与 codex app-server 冷启动并行重叠，到拼装
+    // developerInstructions / thread/start 前再汇合。
+    let memoryScopeKey = opts.makerMemoryScopeKey ?? opts.workingDir;
+    const memoryPrepAbort = new AbortController();
+    const abortMemoryPrep = () => {
+      if (!memoryPrepAbort.signal.aborted) memoryPrepAbort.abort();
+    };
+    let scopeProbePromise: Promise<unknown> | null = null;
+    startup.cancelMemoryPrep = async () => {
+      abortMemoryPrep();
+      // Wait for any in-flight git scope probe to exit after abort before
+      // startSession() returns to Maker, so Windows worktree cleanup cannot
+      // race with `git -C <workdir>` still holding the directory handle.
+      if (scopeProbePromise) {
+        await scopeProbePromise.catch(() => undefined);
       }
+    };
+    let memoryPrepPromise: Promise<{
+      scopeKey: string;
+      rules: string;
+      index: string;
+      flushController: MemoryFlushController | null;
+    }> | null = null;
+    if (makerMemoryEnabled && makerMemory) {
+      if (startup.signal.aborted) {
+        abortMemoryPrep();
+      } else {
+        startup.signal.addEventListener('abort', abortMemoryPrep, { once: true });
+      }
+      const prepPromise = (async () => {
+        let scopeKey = opts.makerMemoryScopeKey ?? opts.workingDir;
+        if (!opts.makerMemoryScopeKey) {
+          const probe = this.resolveMemoryScopeKeyForStart(
+            opts.workingDir,
+            opts.remoteHostId,
+            memoryPrepAbort.signal,
+          );
+          scopeProbePromise = probe;
+          try {
+            scopeKey = await probe;
+          } catch (e) {
+            log.warn('maker memory scope resolution failed at session start (falling back to workdir)', {
+              error: String(e),
+            });
+          } finally {
+            if (scopeProbePromise === probe) scopeProbePromise = null;
+          }
+        }
+        // Abort before touching MakerMemoryManager if startup already failed or
+        // CodexAgent.dispose() cancelled this startup, so Maker.shutdown() cannot
+        // race with a late SQLite store open after MakerMemoryManager.dispose().
+        if (memoryPrepAbort.signal.aborted || startup.signal.aborted) {
+          return { scopeKey, rules: '', index: '', flushController: null };
+        }
+        // This per-session injection flag must not mutate the shared manager.
+        // 设备托管：记忆在任务所在电脑上，只用随启动选项带来的快照，不打开本机记忆库。
+        try {
+          const memoryContext = await loadMemoryContext({
+            manager: makerMemory, scopeKey, hosted: !!hosted,
+            snapshot: opts.makerMemoryIndexSnapshot, projectDirectory: opts.makerMemoryProjectDir,
+          });
+          const flushController = new MemoryFlushController({
+            logger: log.child('memory-flush'),
+            workdir: scopeKey,
+            agentKind: 'codex',
+          });
+          log.debug('maker memory loaded for session', {
+            rulesBytes: memoryContext.rules.length,
+            indexBytes: memoryContext.index.length,
+          });
+          return {
+            scopeKey,
+            rules: memoryContext.rules,
+            index: memoryContext.index,
+            flushController,
+          };
+        } catch (e) {
+          log.warn('maker memory load failed at session start (skipping injection)', {
+            error: String(e),
+          });
+          return { scopeKey, rules: '', index: '', flushController: null };
+        }
+      })();
+      this.inFlightMemoryPreps.add(prepPromise);
+      void prepPromise.finally(() => {
+        startup.signal.removeEventListener('abort', abortMemoryPrep);
+        this.inFlightMemoryPreps.delete(prepPromise);
+      });
+      memoryPrepPromise = prepPromise;
     }
 
     const eventQueue: AsyncQueue<AgentEvent> = createAsyncQueue<AgentEvent>();
@@ -5549,20 +5628,21 @@ assertRouteCurrent();
     const currentWireEffort = () =>
       clampEffortForCodex(hosted ? (mutableCatalogModel ?? mutableModel) : mutableModel, mutableEffort);
     let mutablePermissionMode: PermissionMode =
-      reviewMode ? 'ask' : opts.permissionMode ?? 'ask';
-    let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || reviewMode ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
+      hardReadOnly ? 'ask' : opts.permissionMode ?? 'ask';
+    let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || hardReadOnly ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
     let mutableExtraDirs = [...(opts.extraDirs ?? [])];
-    let mutableWritableDirs = [...(opts.writableDirs ?? [])];
+    let mutableWritableDirs = hardReadOnly ? [] : [...(opts.writableDirs ?? [])];
     let autoReviewDirectoryGeneration = 0;
     let reviewReadGrants: Awaited<ReturnType<typeof buildReviewReadGrants>> = [];
-    if (reviewMode) {
+    if (hardReadOnly) {
+      const readPaths = reviewMode ? (opts.reviewReadPaths ?? []) : (opts.extraDirs ?? []);
       try {
         if (process.platform === 'win32') {
-          if ([opts.workingDir, ...(opts.reviewReadPaths ?? [])].some((candidate) => !isWindowsReviewLocalPath(candidate, opts.workingDir))) {
+          if ([opts.workingDir, ...readPaths].some((candidate) => !isWindowsReviewLocalPath(candidate, opts.workingDir))) {
             throw new Error('Windows Cindy Review requires local drive paths; UNC shares, device paths and alternate data streams are not supported. Use a local copy before retrying Review.');
           }
         }
-        reviewReadGrants = await buildReviewReadGrants(opts.workingDir, opts.reviewReadPaths ?? []);
+        reviewReadGrants = await buildReviewReadGrants(opts.workingDir, readPaths);
         if (process.platform === 'win32' && reviewReadGrants.some((grant) => !isWindowsReviewLocalPath(grant.realPath, opts.workingDir))) {
           throw new Error('Windows Cindy Review requires evidence paths that resolve to a local drive. Use a local copy before retrying Review.');
         }
@@ -5590,7 +5670,7 @@ assertRouteCurrent();
     // "武装"态 —— send 消耗它并立即 emit plan_mode_changed(false) 让勾选熄灭;
     // 本轮「计划 → 审阅 → 修订/批准」循环由 planCycleActive 承载:
     // 修订 turn 保持 plan, 批准/取消/计划轮空跑(没产出计划)/turn 失败都会结束循环。
-    let mutablePlanMode = !reviewMode && opts.planMode === true;
+    let mutablePlanMode = !hardReadOnly && opts.planMode === true;
     let planCycleActive = false;
     let currentTurnPlanModeActive = false;
     let pendingTurnStartPlanMode: boolean | null = null;
@@ -5629,8 +5709,8 @@ assertRouteCurrent();
     const sessionDynamicTools = [
       // Windows Review requires 0.156+ and exposes flat function tools. The legacy
       // ordinary provider gate concerns namespace tools, not these scoped reads.
-      ...(reviewMode && process.platform === 'win32' ? REVIEW_READ_TOOLS : []),
-      ...(!reviewMode && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
+      ...(hardReadOnly && process.platform === 'win32' ? REVIEW_READ_TOOLS : []),
+      ...(!hardReadOnly && !opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly && shouldRegisterAskUserDynamicTool(opts) ? [ASK_USER_DYNAMIC_TOOL] : []),
     ];
     const accountProviderId = this.deps.isCodexAccountProvider?.(opts.providerId) ? opts.providerId! : undefined;
     const nativeSubscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
@@ -5964,6 +6044,7 @@ assertRouteCurrent();
     }
 
     let initResp: Awaited<ReturnType<AppServerHost['ensureStarted']>>;
+    let refreshedSkills: Awaited<ReturnType<CodexAgent['listSkillsForHost']>> | undefined;
     try {
       assertCurrentHost('initialize');
       await host.selectModelProvider?.(threadModelProvider);
@@ -5980,6 +6061,7 @@ assertRouteCurrent();
         // app-server outlives threads; refreshing files alone leaves its cached
         // catalog available to the next thread after a plugin is disabled.
         const refreshed = await this.listSkillsForHost(host, opts.workingDir, true, CRITICAL_THREAD_RPC_TIMEOUT_MS);
+        refreshedSkills = refreshed;
         if (botSkillGrants !== undefined) {
           const unscopedError = refreshed.errors.find(error => !error.path);
           if (unscopedError) throw new Error(unscopedError.message);
@@ -6062,59 +6144,54 @@ assertRouteCurrent();
     );
     const capabilityRoutingProtocolSupported =
       supportsCodexCapabilityRoutingProtocol(initResp.userAgent);
-    if (reviewMode && !capabilityRoutingProtocolSupported) {
+    if (hardReadOnly && !capabilityRoutingProtocolSupported) {
       releaseHostBindingLeaseIfNeeded();
       throw new Error(
         `Cindy Review requires Codex app-server 0.145.0 or newer for plugin and Skill isolation (current: ${initResp.userAgent ?? 'unknown'})`,
       );
     }
+    // Local custom providers without a scoped runtime home use a control-plane
+    // host so skills/list cannot reload a reused ChatGPT OAuth session host.
+    // A scoped home (including guests) or a remote daemon owns its own catalog.
+    // See: https://github.com/makecindy/cindy/issues/3467
+    const skillDiscoveryHostKey = !opts.remoteHostId && !sessionStorage && sessionCredentialMode === 'provider-oauth'
+      ? codexLocalAuthHostIdentity(localControlPlaneHostKey('provider-oauth'), 'isolated')
+      : null;
+    const listSessionSkills = async (timeoutMs?: number, startupCatalog?: typeof refreshedSkills) => {
+      assertCurrentHost('Skill discovery');
+      if (skillDiscoveryHostKey === null) {
+        // Reuse the force-reloaded catalog just fetched on this same host and
+        // cwd right after prepareCodexSkills, avoiding a duplicate skills/list RPC.
+        const catalog = startupCatalog ?? await this.listSkillsForHost(host, opts.workingDir, false, timeoutMs);
+        assertCurrentHost('Skill discovery');
+        return catalog;
+      }
+      const skillDiscoveryHost = await this.getHost(undefined, 'provider-oauth', {
+        keyOverride: skillDiscoveryHostKey,
+        localAuthPolicy: 'isolated',
+        hostPurpose: 'control-plane',
+      });
+      const skillDiscoveryHostGeneration = this.hostGenerations.get(skillDiscoveryHostKey) ?? 0;
+      const assertCurrentSkillDiscoveryHost = (): void => {
+        assertCurrentHost('Skill discovery');
+        if (
+          this.hosts.get(skillDiscoveryHostKey) === skillDiscoveryHost
+          && (this.hostGenerations.get(skillDiscoveryHostKey) ?? 0) === skillDiscoveryHostGeneration
+        ) return;
+        log.warn('codex Skill discovery rejected after control-plane host replacement', {
+          hostKey: skillDiscoveryHostKey,
+          credentialMode: sessionCredentialMode,
+        });
+        throw new Error('Codex Skill discovery expired because its control-plane app-server was replaced');
+      };
+      assertCurrentSkillDiscoveryHost();
+      const catalog = await this.listSkillsForHost(skillDiscoveryHost, opts.workingDir, false, timeoutMs);
+      assertCurrentSkillDiscoveryHost();
+      return catalog;
+    };
     if (requiresCodexCapabilitySkillDiscovery(capabilityRoutingPolicy)) {
       try {
-        // Local custom providers use a dedicated control-plane host so skills/list
-        // cannot reload a reused ChatGPT OAuth session host. Remote sessions must
-        // keep discovery on their daemon because its cwd and CODEX_HOME are remote.
-        // See: https://github.com/makecindy/cindy/issues/3467
-        const useLocalSkillDiscoveryHost =
-          !opts.remoteHostId && sessionCredentialMode === 'provider-oauth';
-        const skillDiscoveryHostKey = useLocalSkillDiscoveryHost
-          ? codexLocalAuthHostIdentity(localControlPlaneHostKey('provider-oauth'), 'isolated')
-          : currentHostKey;
-        const skillDiscoveryHost = useLocalSkillDiscoveryHost
-          ? await this.getHost(undefined, 'provider-oauth', {
-              keyOverride: skillDiscoveryHostKey,
-              localAuthPolicy: 'isolated',
-              hostPurpose: 'control-plane',
-            })
-          : host;
-        const skillDiscoveryHostGeneration = useLocalSkillDiscoveryHost
-          ? (this.hostGenerations.get(skillDiscoveryHostKey) ?? 0)
-          : hostGeneration;
-        const assertCurrentSkillDiscoveryHost = (): void => {
-          assertCurrentHost('capability Skill discovery');
-          if (!useLocalSkillDiscoveryHost) return;
-          if (
-            this.hosts.get(skillDiscoveryHostKey) === skillDiscoveryHost
-            && (this.hostGenerations.get(skillDiscoveryHostKey) ?? 0)
-              === skillDiscoveryHostGeneration
-          ) {
-            return;
-          }
-          log.warn('codex Skill discovery rejected after control-plane host replacement', {
-            hostKey: skillDiscoveryHostKey,
-            credentialMode: sessionCredentialMode,
-          });
-          throw new Error(
-            'Codex Skill discovery expired because its control-plane app-server was replaced',
-          );
-        };
-        assertCurrentSkillDiscoveryHost();
-        const { skills, errors } = await this.listSkillsForHost(
-          skillDiscoveryHost,
-          opts.workingDir,
-          false,
-          CRITICAL_THREAD_RPC_TIMEOUT_MS,
-        );
-        assertCurrentSkillDiscoveryHost();
+        const { skills, errors } = await listSessionSkills(CRITICAL_THREAD_RPC_TIMEOUT_MS, refreshedSkills);
         capabilityRoutingConfig = {
           ...capabilityRoutingConfig,
           ...buildCodexCapabilitySkillConfigOverrides(capabilityRoutingPolicy, [
@@ -6135,7 +6212,7 @@ assertRouteCurrent();
         );
       }
     }
-    if (reviewMode || opts[LOCAL_AGENT_CLIENT]) {
+    if (hardReadOnly || opts[LOCAL_AGENT_CLIENT]) {
       try {
         assertCurrentHost('local capability isolation');
         // Native execution retains its project Skills and installed native plugins.
@@ -6365,13 +6442,13 @@ assertRouteCurrent();
     const resumeExcludeTurnsSupported = supportsCodexResumeExcludeTurns(initResp.userAgent);
     // Verified with 0.156.0: features.view_image removes the native reader.
     // 0.145.0 ignores this flag and reads images outside the permission scope.
-    if (reviewMode && process.platform === 'win32' && !codexUserAgentAtLeast(initResp.userAgent, [0, 156, 0])) {
+    if (hardReadOnly && process.platform === 'win32' && !codexUserAgentAtLeast(initResp.userAgent, [0, 156, 0])) {
       releaseHostBindingLeaseIfNeeded();
       throw new Error(
         `Windows Cindy Review requires Codex app-server 0.156.0 or newer to enforce scoped reads (current: ${initResp.userAgent ?? 'unknown'})`,
       );
     }
-    if (reviewMode && !readonlyReferenceDirsSupported) {
+    if (hardReadOnly && !readonlyReferenceDirsSupported) {
       releaseHostBindingLeaseIfNeeded();
       throw new Error(
         `Cindy Review requires Codex permission profiles from app-server 0.144.6 or newer (current: ${initResp.userAgent ?? 'unknown'})`,
@@ -6410,16 +6487,16 @@ assertRouteCurrent();
         ? `${sessionCodexHome.replace(/\/+$/, '')}/${sub}`
         : path.join(sessionCodexHome ?? '', sub);
     // 受邀者会话关闭 Codex 记忆，也不把本机的 CODEX_HOME 路径交给任务所在电脑的沙箱。
-    const codexExtraWritableRoots = reviewMode || !sessionCodexHome || hostedGuest
+    const codexExtraWritableRoots = hardReadOnly || !sessionCodexHome || hostedGuest
       ? []
       : [joinCodexHome('memories')];
     // 设备托管：工作区在任务所在电脑上，根目录用那台电脑的真实路径(随 exec-server 环境下发)。
     const runtimeWorkspaceRoots = (): string[] =>
-      reviewMode
+      hardReadOnly
         ? [opts.workingDir]
         : [...new Set([hosted?.workingDir ?? opts.workingDir, ...mutableExtraDirs, ...mutableWritableDirs])];
     const runtimeWritableRoots = (): string[] =>
-      reviewMode ? [] : [...new Set([hosted?.workingDir ?? opts.workingDir, ...mutableWritableDirs])];
+      hardReadOnly ? [] : [...new Set([hosted?.workingDir ?? opts.workingDir, ...mutableWritableDirs])];
     // Auto-review 传给 core 的会话平台(决定是否抹平 macOS /private firmlink)。远端会话的 host
     // process.platform 不代表远端 OS(host 可能 macOS、远端 Linux)——远端 OS 未接入前保守传 'linux'
     // 关掉抹平 → fail-closed(不把远端 /private/tmp 误当 /tmp 区内)。本地用真实 process.platform。
@@ -7222,7 +7299,7 @@ assertRouteCurrent();
     });
     function currentApprovalConfig(): CodexPermissionConfig {
       if (opts[LOCAL_AGENT_CLIENT]?.hostToolsOnly) return { approvalPolicy: 'never', sandbox: 'read-only' };
-      if (reviewMode) {
+      if (hardReadOnly) {
         return { approvalPolicy: 'never', sandbox: 'read-only' };
       }
       const config = mapPermissionToCodex(
@@ -7234,7 +7311,7 @@ assertRouteCurrent();
     }
 
     function currentWorkspacePermissionProfile(): string | undefined {
-      if (reviewMode) return REVIEW_PERMISSION_PROFILE;
+      if (hardReadOnly) return REVIEW_PERMISSION_PROFILE;
       if (
         readonlyReferenceDirsSupported
         && (mutableExtraDirs.length > 0 || mutableWritableDirs.length > 0)
@@ -7396,7 +7473,7 @@ assertRouteCurrent();
       const threadContextWindow = effectiveThreadContextWindow(contextLimit);
       const config = {
         // Apply transport defaults before the per-session Bot capability policy.
-        ...(reviewMode ? {} : readSessionMcpConfig()),
+        ...(hardReadOnly ? {} : readSessionMcpConfig()),
         ...capabilityRoutingConfig,
         ...customProviderThreadConfig,
         ...(opts.confirmHostedRuntimeSelection ? {
@@ -7420,7 +7497,7 @@ assertRouteCurrent();
         ...(permissionProfile === READONLY_REFERENCES_PERMISSION_PROFILE
           ? readonlyReferencesConfig()
           : {}),
-        ...(reviewMode ? reviewPermissionsConfig : {}),
+        ...(hardReadOnly ? reviewPermissionsConfig : {}),
         // Workspace routing reloads retained config without thread/start's RPC
         // overrides (Codex 0.156+). Keep the selected permission syntax in that
         // config too, otherwise our profile definitions have no default and
@@ -7430,7 +7507,7 @@ assertRouteCurrent();
             ? { default_permissions: permissionProfile }
             : { sandbox_mode: sandbox }
           : {}),
-        ...(reviewMode
+        ...(hardReadOnly
           ? {
               // Keep project instructions inside the approved Review root.
               // An empty marker list stops Codex from walking above cwd while
@@ -7523,7 +7600,7 @@ assertRouteCurrent();
       // A policy turn must make execution observable to the host. Read-only +
       // untrusted routes command/file escalations through the request handlers;
       // those handlers auto-accept non-forced actions in Auto mode.
-      const turnApprovalConfig: CodexPermissionConfig = reviewMode
+      const turnApprovalConfig: CodexPermissionConfig = hardReadOnly
         ? { approvalPolicy: 'never', sandbox: 'read-only' }
         : activeTurnPermissionPolicy && mutablePermissionMode !== 'bypassPermissions'
           ? {
@@ -7542,7 +7619,7 @@ assertRouteCurrent();
       };
       if (
         currentWorkspacePermissionProfile() !== undefined &&
-        (!activeTurnPermissionPolicy || mutablePermissionMode === 'bypassPermissions')
+        (hardReadOnly || !activeTurnPermissionPolicy || mutablePermissionMode === 'bypassPermissions')
       ) {
         // The profile was selected on thread/start or thread/resume. Repeating
         // the selector here makes Codex 0.145.0 reload its base config (which
@@ -7611,7 +7688,7 @@ assertRouteCurrent();
       pinnedSkill?: PinnedSkillInvocation,
       sourceContent?: UserMessage['content'],
     ): Promise<UserInput[]> => {
-      if (reviewMode) {
+      if (hardReadOnly) {
         if (pinnedSkill) {
           throw new Error('A pinned Skill invocation is not allowed in review mode');
         }
@@ -7658,7 +7735,7 @@ assertRouteCurrent();
       if (!slash) return toAppServerInput(content, opts.workingDir);
 
       try {
-        const { skills } = await this.listSkillsForCwd(opts.workingDir, false);
+        const { skills } = await listSessionSkills();
         // 受邀者：斜杠只解析它自己带来的技能与 Codex 自带技能，不把本机用户的技能文件交给模型。
         const skill = selectInvocableCodexSkill(
           guestSkillAllowed ? skills.filter((candidate) => guestSkillAllowed(candidate.path, candidate.scope)) : skills,
@@ -7848,6 +7925,19 @@ assertRouteCurrent();
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
         : localGhostRoster();
+    if (memoryPrepPromise) {
+      try {
+        const prepared = await awaitCodexRouteSelection(memoryPrepPromise, startupRouteSignal);
+        assertCurrentHost('maker memory load');
+        memoryScopeKey = prepared.scopeKey;
+        makerMemoryRules = prepared.rules;
+        makerMemoryIndex = prepared.index;
+        memoryFlushController = prepared.flushController;
+      } catch (error) {
+        releaseHostBindingLeaseIfNeeded();
+        throw error;
+      }
+    }
     const developerInstructions = buildCodexDeveloperInstructions({
       answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
       makerMemoryRules,
@@ -10267,6 +10357,7 @@ assertRouteCurrent();
         return;
       }
       if (isReconnectRecoveryEvent(event)) {
+        translatorRt.networkRetryNotice = null;
         consumeObservedCapacityAfterRecovery();
         clearReconnectStall();
         // Descendant/background events are filtered by the queue probe. Real
@@ -10612,7 +10703,7 @@ assertRouteCurrent();
       params: CommandExecutionRequestApprovalParams,
       rpc?: { requestId: string | number },
     ): Promise<CommandExecutionRequestApprovalResponse> => {
-      if (reviewMode) return { decision: 'decline' };
+      if (hardReadOnly) return { decision: 'decline' };
       // buffered/墓碑 turn 的审批请求不得上 UI (codex R12 P1) — 孤儿直接拒。
       const turnGate = gateServerRequestTurn(params.turnId, params.threadId);
       if (turnGate === false) return { decision: 'decline' };
@@ -10659,7 +10750,7 @@ assertRouteCurrent();
       params: FileChangeRequestApprovalParams,
       rpc?: { requestId: string | number },
     ): Promise<FileChangeRequestApprovalResponse> => {
-      if (reviewMode) return { decision: 'decline' };
+      if (hardReadOnly) return { decision: 'decline' };
       // buffered/墓碑 turn 的审批请求不得上 UI (codex R12 P1) — 孤儿直接拒。
       const turnGate = gateServerRequestTurn(params.turnId, params.threadId);
       if (turnGate === false) return { decision: 'decline' };
@@ -10872,7 +10963,7 @@ assertRouteCurrent();
       params: McpServerElicitationRequestParams,
       rpc?: { requestId: string | number },
     ): Promise<McpServerElicitationRequestResponse> => {
-      if (reviewMode) return { action: 'decline', content: null, _meta: null };
+      if (hardReadOnly) return { action: 'decline', content: null, _meta: null };
       // buffered/墓碑 turn 的 elicitation 不得上 UI / auto-approve (codex R12 P1)。
       const turnGate = gateServerRequestTurn(params.turnId, params.threadId);
       if (turnGate === false) return { action: 'decline', content: null, _meta: null };
@@ -11038,7 +11129,7 @@ assertRouteCurrent();
       params: PermissionsRequestApprovalParams,
       rpc?: { requestId: string | number },
     ): Promise<PermissionsRequestApprovalResponse> => {
-      if (reviewMode) return { permissions: {}, scope: 'turn' };
+      if (hardReadOnly) return { permissions: {}, scope: 'turn' };
       // buffered/墓碑 turn 的审批请求不得上 UI (codex R12 P1) — 孤儿直接拒
       // (空 permissions 即拒绝授权, 与非 accept 分支同款)。
       const turnGate = gateServerRequestTurn(params.turnId, params.threadId);
@@ -11445,7 +11536,7 @@ assertRouteCurrent();
       params: ToolRequestUserInputParams,
       meta: { requestId: string | number },
     ): Promise<ToolRequestUserInputResponse> => {
-      if (reviewMode) return { answers: {} };
+      if (hardReadOnly) return { answers: {} };
       // buffered/墓碑 turn 的输入请求不得上 UI (codex R12 P1) — 空 answers 即拒。
       const turnGate = gateServerRequestTurn(params.turnId, params.threadId);
       if (turnGate === false) return { answers: {} };
@@ -11523,7 +11614,7 @@ assertRouteCurrent();
       params: DynamicToolCallParams,
       meta: { requestId: string | number },
     ): Promise<DynamicToolCallResponse> => {
-      if (reviewMode && process.platform !== 'win32') {
+      if (hardReadOnly && process.platform !== 'win32') {
         return {
           contentItems: [{ type: 'inputText', text: 'Cindy Review does not allow dynamic tools.' }],
           success: false,
@@ -11547,7 +11638,7 @@ assertRouteCurrent();
           success: false,
         };
       }
-      if (reviewMode) {
+      if (hardReadOnly) {
         const readIsActive = () => !closed && isCurrentHost()
           && params.threadId === threadId && params.turnId === currentTurnId
           && !turnInterruptOrigins.has(params.turnId)
@@ -12155,6 +12246,13 @@ assertRouteCurrent();
       }
     };
 
+    function publishModelRequestRetry(): void {
+      eventQueue.push({
+        type: 'error', source: 'codex',
+        data: { message: 'Retrying the model request…', isTerminal: false, willRetry: true },
+      });
+    }
+
     /**
      * Continue one logical send after its authoritative failed terminal. Ordinary HTTP
      * body recovery may replay only zero-output turns. Summary recovery and Rustponses
@@ -12226,6 +12324,7 @@ assertRouteCurrent();
       });
 
       state.inFlight = true;
+      publishModelRequestRetry();
       void (async () => {
         if (summaryRecovery) {
           const previousProvider = threadModelProvider;
@@ -15807,6 +15906,7 @@ assertRouteCurrent();
                 }
               }
               log.info('thread/resume after stale daemon ok, retrying turn/start', { threadId });
+              publishModelRequestRetry();
               const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
                 ...criticalThreadRpcOptions(Method.TurnStart),
               });
@@ -16424,10 +16524,11 @@ assertRouteCurrent();
       },
 
       async setPermissionMode(newMode: PermissionMode) {
-        if (reviewMode) {
+        if (hardReadOnly) {
           log.debug('setPermissionMode ignored for host-owned hard read-only session', {
             requested: newMode,
             reviewMode,
+            readOnlyTools: opts.readOnlyTools === true,
           });
           return;
         }
@@ -16488,7 +16589,7 @@ assertRouteCurrent();
       },
 
       async setExtraDirs(newDirs: string[], libraryRoot?: string | null) {
-        if (reviewMode) return;
+        if (hardReadOnly) return;
         // 低版本不得假授权:setExtraDirs 非空必须闸 app-server ≥0.144.6,抛错留给宿主记 not-granted。
         if (newDirs.length > 0 && !readonlyReferenceDirsSupported) {
           throw new Error(
@@ -16506,7 +16607,7 @@ assertRouteCurrent();
       },
 
       async setWritableDirs(newDirs: string[]) {
-        if (reviewMode) return;
+        if (hardReadOnly) return;
         if (newDirs.length > 0 && !readonlyReferenceDirsSupported) {
           throw new Error(
             `Codex writable directories require app-server 0.144.6 or newer (current: ${initResp.userAgent ?? 'unknown'})`,
@@ -17376,6 +17477,10 @@ assertRouteCurrent();
   async dispose(): Promise<void> {
     this.routeResolutionAbort.abort(new Error('Codex route selection cancelled by dispose'));
     this.routeResolutionAbort = new AbortController();
+    // Drain any in-flight memory preparation (git scope probes aborted above
+    // and already-started loadMemoryContext() calls) so neither Windows
+    // worktree teardown nor MakerMemoryManager.dispose() races with them.
+    const memoryPrepSettlement = Promise.allSettled(Array.from(this.inFlightMemoryPreps));
     const skillDiscoveryRetirement = Promise.allSettled(Array.from(this.skillDiscoveryHosts, async (host) => {
       await host.retire('CodexAgent.dispose()', { throwOnTransportError: true });
       this.skillDiscoveryHosts.delete(host);
@@ -17443,6 +17548,7 @@ assertRouteCurrent();
     // 防止用户中途切 CODEX_HOME (改 auth / 重登) 后这边还拿着老路径。
     this.codexHome = null;
     await skillDiscoveryRetirement;
+    await memoryPrepSettlement;
     if (retirements.length > 0) {
       // 并发 shutdown — 互不依赖, 一起更快收完。失败不阻断其他。
       await Promise.allSettled(retirements);

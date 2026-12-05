@@ -47,12 +47,17 @@ test('disconnecting the owner cancels pending historical page confirmation', asy
 
 test('publishes the request and resolves the decision the client returns', async () => {
   const events = [];
-  const broker = createInteractionBroker({ hub: { publish: (event) => events.push(event) } });
+  const pendingSessions = [];
+  const broker = createInteractionBroker({
+    hub: { publish: (event) => events.push(event) },
+    onPendingInteraction: (sessionId) => pendingSessions.push(sessionId),
+  });
   const session = createSession();
   broker.attach(session, 'task-1');
 
   const decisionPromise = session.listener({ requestId: 'req-1', kind: 'permission' });
   await Promise.resolve();
+  assert.deepEqual(pendingSessions, ['task-1']);
   assert.deepEqual(events[0], {
     type: 'interaction_request',
     sessionId: 'task-1',

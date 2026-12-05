@@ -1515,6 +1515,8 @@ export class ClaudeCodeAgent extends BaseAgent {
     const sid = opts.sessionId ?? '';
     const log = this.deps.logger.child(sid ? `s:${sid}/claude-code` : 'claude-code');
     const reviewMode = opts.reviewMode === true;
+    const readOnlyTools = opts.readOnlyTools === true;
+    const hardReadOnly = reviewMode || readOnlyTools;
     // The routing policy this session actually runs under: user-registered MCP denials
     // (cua-driver → cindy_computer) apply to local runtimes only; see withoutUserMcpRoutes.
     const capabilityRouting = opts.remoteHostId
@@ -1537,9 +1539,12 @@ export class ClaudeCodeAgent extends BaseAgent {
       throw new Error('[REMOTE_AGENT_PROVIDER_NOT_ALLOWED] this provider is not allowed for remote use on this computer');
     }
     let reviewReadGrants: Awaited<ReturnType<typeof buildReviewReadGrants>> = [];
-    if (reviewMode) {
+    if (hardReadOnly) {
       try {
-        reviewReadGrants = await buildReviewReadGrants(opts.workingDir, opts.reviewReadPaths ?? []);
+        reviewReadGrants = await buildReviewReadGrants(
+          opts.workingDir,
+          reviewMode ? (opts.reviewReadPaths ?? []) : (opts.extraDirs ?? []),
+        );
       } catch (error) {
         // Claude has not spawned a CLI process before review grants are validated.
         throw new AgentStartupStoppedError(error);
@@ -1941,6 +1946,16 @@ export class ClaudeCodeAgent extends BaseAgent {
     let midConversationSystemProviderId = opts.providerId;
     const modelCapabilitiesKey = 'CLAUDE_CODE_MODEL_CAPABILITIES';
     let appliedMidConversationSystemFallback: string | undefined;
+    const toolSearchNeedsRebuild = async (model: string, providerId: string | null) => {
+      const resolve = this.deps.runtimeConfig.resolveClaudeToolSearch;
+      if (!resolve) return false;
+      const target = await resolve({
+        credentialMode: opts.remoteHostId && !providerId ? 'gateway-key'
+          : resolveAgentCredentialMode({ agentKind: 'claude-code', providerId, model }),
+        sessionProviderId: providerId, spawnMode: opts.remoteHostId ? 'remote' : 'local',
+      });
+      return target !== (remoteEnv ?? env).ENABLE_TOOL_SEARCH;
+    };
     const midConversationSystemFallbackFor = async (wireModel: string, providerId?: string | null) => {
       // Claude strips its long-context suffix before looking up capabilities.
       const selector = wireModel.replace(/\[1m\]$/, '');
@@ -2007,10 +2022,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
     }
 
-    const mcpProviders = reviewMode ? [] : this.deps.mcpProviders ?? [];
+    const mcpProviders = hardReadOnly ? [] : this.deps.mcpProviders ?? [];
     // host-owned 只读白名单在 session 启动时快照; 与 hooks / MCP 注册同样保持整条
     // 会话稳定, 避免中途改数组导致 CLI 权限规则与 prompt cache 前缀漂移。
-    const claudeAllowedTools = reviewMode
+    const claudeAllowedTools = hardReadOnly
       ? [...READ_ONLY_CLAUDE_TOOLS]
       : this.deps.claudeAllowedTools?.length
         ? [...this.deps.claudeAllowedTools]
@@ -2347,8 +2362,9 @@ export class ClaudeCodeAgent extends BaseAgent {
         hookSpecificOutput: {
           hookEventName: 'PreToolUse',
           permissionDecision: 'deny',
-          permissionDecisionReason:
-            'Cindy Review only permits read-only access to this task and its explicit artifacts.',
+          permissionDecisionReason: reviewMode
+            ? 'Cindy Review only permits read-only access to this task and its explicit artifacts.'
+            : 'Read-only project mode only permits reading files inside the authorized project directories.',
         },
       };
     };
@@ -2432,7 +2448,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (mcpPolicy === 'prompt-each-time') return decide('ask', 'This tool requires Cindy confirmation.');
       return { continue: true };
     };
-    const localClaudeHooks = reviewMode
+    const localClaudeHooks = hardReadOnly
       ? mergeClaudeHookSets(
           { PreToolUse: [{ hooks: [reviewReadOnlyHook] }] },
           nativeCliAuth ? workspaceSettingsConfigChangeHooks : undefined,
@@ -3402,12 +3418,12 @@ export class ClaudeCodeAgent extends BaseAgent {
     };
     let mutableEffort: Effort = opts.effort ?? 'high';
     let mutablePermissionMode: PermissionMode =
-      reviewMode ? 'ask' : opts.permissionMode ?? 'default';
+      hardReadOnly ? 'ask' : opts.permissionMode ?? 'default';
     // 计划模式(与 permissionMode 正交, **一次性选择**): mutablePlanMode 是 UI 勾选的
     // "武装"态 —— send 消耗它并立即 emit plan_mode_changed(false) 让勾选熄灭;
     // 本轮 plan turn 由 planTurnActive 承载(SDK 保持 plan 档): ExitPlanMode 批准
     // 提前切回底层档, 否则(取消 / 模型没提交计划)在 turn 结束时收尾。
-    let mutablePlanMode = !reviewMode && opts.planMode === true;
+    let mutablePlanMode = !hardReadOnly && opts.planMode === true;
     let planTurnActive = false;
     // SDK 当前是否处于 plan 档(跟踪我们最后一次 push / buildQuery 的档位)。
     // setPlanMode 在 turn 流式中递延 push(避免改写 in-flight turn 的工具权限),
@@ -7163,6 +7179,7 @@ export class ClaudeCodeAgent extends BaseAgent {
     const requireNativeModel = Symbol('requireNativeModel');
     const handle: AgentSessionHandle = {
       disabledSkillPaths: disabledSkillSnapshot,
+      appliedClaudeToolSearch: opts.remoteHostId ? undefined : env.ENABLE_TOOL_SEARCH,
       // IM turn policies carry requester authority the native classifier cannot see.
       getAutoReviewOwner: () => usesNativeClaudeAutoReview() && !activeTurnPermissionPolicy ? 'native' : 'cindy',
       reviewAutoPermissionAction: async (action) => {
@@ -8341,6 +8358,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         return expected.CLAUDE_CODE_AUTO_COMPACT_WINDOW !== liveEnv?.CLAUDE_CODE_AUTO_COMPACT_WINDOW
           || expected.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE !== liveEnv?.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
           || resolveMaxOutputTokens(model, provider) !== appliedMaxOutputTokens
+          || await toolSearchNeedsRebuild(model, provider)
           || (await midConversationSystemFallbackFor(
             sdkModelFor(model), target?.providerId !== undefined ? target.providerId : midConversationSystemProviderId,
           )) !== appliedMidConversationSystemFallback;
@@ -8362,6 +8380,10 @@ export class ClaudeCodeAgent extends BaseAgent {
         const targetProviderId = setModelOpts?.providerId !== undefined
           ? setModelOpts.providerId
           : mutableProviderId;
+        if (await toolSearchNeedsRebuild(newModel, targetProviderId)) {
+          const code = opts.remoteHostId ? 'REMOTE_MODEL_SWITCH_ROUTE_CHANGE' : 'CLAUDE_MODEL_SWITCH_REQUIRES_REBUILD';
+          throw Object.assign(new Error(`[${code}] Tool Search changed; switching models requires a session rebuild`), { code });
+        }
         // 远端会话切换模型/来源:远端 env 在 spawn 时已烤进 daemon,无法热改。若新
         // 模型/来源解析出的路由与当前不一致(路由类型或 env 内容变化),继续用旧
         // env 会以错误 endpoint/凭证打新模型(401/404/错租户)。重新解析比对,
@@ -8624,10 +8646,11 @@ export class ClaudeCodeAgent extends BaseAgent {
       },
 
       async setPermissionMode(newMode) {
-        if (reviewMode) {
+        if (hardReadOnly) {
           log.debug('setPermissionMode ignored for host-owned hard read-only session', {
             requested: newMode,
             reviewMode,
+            readOnlyTools,
           });
           return;
         }

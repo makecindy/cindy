@@ -59,6 +59,7 @@ export interface TunnelHttpResponse {
 
 export interface TunnelHandlers {
   trackStartupMcp?: boolean;
+  allowWebSockets?: boolean;
   http(request: TunnelHttpRequest, signal: AbortSignal): Promise<TunnelHttpResponse>;
   wsOpen(connId: string, path: string): void;
   wsMessage(connId: string, data: string): void;
@@ -220,7 +221,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
       if (callKey !== undefined) pendingExecCalls.set(callKey, cancel);
       res.once('close', release);
       const handshake = handshakes && parseMcpHandshakeRequest(req.method ?? 'GET', requestPath, body);
-      // 只有回包完整交给了 Agent 才算成功；Agent 先放弃（连接关闭）或出错都记为失败。
+      // 只有回包完整交给了 Agent 才算成功；出错记为失败，Agent 先放弃（连接关闭）记为没等到答复。
       const settleHandshake = handshake ? handshakes?.begin(handshake) : undefined;
       activity.httpStarted();
       try {
@@ -256,7 +257,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
         res.writeHead(502, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: { code: 'REMOTE_AGENT_TUNNEL', message } }));
       } finally {
-        settleHandshake?.('failed');
+        settleHandshake?.(abort.signal.aborted ? 'unanswered' : 'failed');
         release();
         activity.httpFinished();
       }
@@ -270,7 +271,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_FRAME_BYTES });
   server.on('upgrade', (req, socket, head) => {
     const wsPath = authorizedPath(req.url, req.headers.authorization, token);
-    if (closed || wsPath === null || connections.size >= MAX_WS_CONNECTIONS) {
+    if (closed || handlers.allowWebSockets === false || wsPath === null || connections.size >= MAX_WS_CONNECTIONS) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();
       return;

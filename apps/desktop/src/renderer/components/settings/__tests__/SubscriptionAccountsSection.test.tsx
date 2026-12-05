@@ -22,6 +22,7 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 import { SubscriptionAccountsSection, SubscriptionPoolViewCache } from '../SubscriptionAccountsSection';
 import { ExistingSubscriptionLogins } from '../ExistingSubscriptionLogins';
 import { MergeProviderButton } from '../SubscriptionPlacement';
+import { computeSettingsAccountsPool, PoolQuotaSummaryBanner } from '../SubscriptionCapacityStrip';
 
 /* 测试价值：多账号设置页曾给每个账号另画一条周用量条，又在底部重复原用量卡，且漏掉
  * 5 小时与分模型周窗口。经真实组件验证：默认账号行放原用量卡，其他账号用同一张卡显示
@@ -57,6 +58,47 @@ const view: SubscriptionPoolView = {
     },
   ],
 };
+
+it('counts each verified plugin login once in the settings quota pool', () => {
+  const now = Date.UTC(2026, 11, 5);
+  const available = {
+    ...view.accounts[0]!, id: 'available', label: 'Same label', accountKey: 'verified-a',
+    usage: { plugin: { updatedAt: now, windows: [{ label: 'weekly', windowMinutes: 10_080, remainingPercent: 100 }] } },
+  };
+  const duplicate = { ...available, id: 'same-login-other-directory' };
+  const exhausted = {
+    ...available, id: 'exhausted', accountKey: 'verified-b',
+    usage: { plugin: { updatedAt: now, windows: [{ label: 'weekly', windowMinutes: 10_080, remainingPercent: 0 }] } },
+  };
+  const family = 'acp-plugin:agy:antigravity';
+  for (const rows of [[available, duplicate, exhausted], [exhausted, duplicate, available]]) {
+    const result = computeSettingsAccountsPool(rows, family, now);
+    expect(result).toMatchObject({ measuredMemberCount: 2, usableNowPercent: 50 });
+  }
+  expect(computeSettingsAccountsPool([available, duplicate], family, now)).toBeNull();
+  const unverified = { ...duplicate, accountKey: undefined };
+  expect(computeSettingsAccountsPool([available, unverified, exhausted], family, now)).toMatchObject({ measuredMemberCount: 3 });
+});
+
+it.each([false, true])('uses one display mode for the settings pool value and segments (blocked: %s)', (blocked) => {
+  const now = Date.UTC(2026, 11, 5);
+  const accounts = view.accounts.map((account, index) => ({
+    ...account, planTier: 'max_20x', usage: { claude: {
+      source: 'oauth-endpoint' as const, updatedAt: now, scoped: [],
+      fiveHour: { utilization: blocked || index === 0 ? 100 : 10, resetsAt: (now + 3_600_000) / 1000 },
+      sevenDay: { utilization: 20, resetsAt: (now + 3 * 86_400_000) / 1000 },
+    } },
+  }));
+  const pool = computeSettingsAccountsPool(accounts, 'claude', now);
+  const { container } = render(<PoolQuotaSummaryBanner pool={pool} nowMs={now} />);
+  expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(blocked ? '0' : '80');
+  expect([...container.querySelectorAll('[data-pool-segment-remaining]')].map((segment) =>
+    segment.getAttribute('data-pool-segment-remaining'))).toEqual(blocked ? ['0', '0'] : ['80', '80']);
+  if (blocked) {
+    expect(screen.getByText('quotaCard.remainingPercent').className).toContain('--quota-bar-crit');
+    expect(screen.getByText('modelGroups.balance.cycleRemaining').className).not.toContain('--quota-bar-crit');
+  }
+});
 
 beforeEach(() => {
   confirmPlacement.mockClear();
@@ -593,7 +635,9 @@ describe('SubscriptionAccountsSection usage', () => {
     expect(within(second).getByText('providerGroup.member.limitOption')).toBeTruthy();
     expect(within(second).queryByText('providerGroup.member.limitUnlimited')).toBeNull();
   });
-  // The folder path used to be an always-visible disclosure under every account; it is now a menu action.
+  // #15309 review regression, unit: the real menu must expose the visible hooks hint as an
+  // accessible description, while preserving the concise action name, target and error toast.
+  // Previously aria-label hid that information from assistive technology; no copy is locked here.
   it('opens the account folder from the account menu and reports a failure', async () => {
     const openPath = vi.fn(async () => ({ success: false, error: 'missing' }));
     Object.assign(window.electronAPI, { openPath });
@@ -601,7 +645,10 @@ describe('SubscriptionAccountsSection usage', () => {
     render(<SubscriptionAccountsSection providerId="anthropic" />);
     const [, second] = await screen.findAllByRole('button', { name: 'providerGroup.member.moreAria' });
     fireEvent.pointerDown(second, { button: 0, ctrlKey: false, pointerType: 'mouse' });
-    fireEvent.click(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.openDirectory' }));
+    fireEvent.click(await screen.findByRole('menuitem', {
+      name: 'subscriptionAccounts.openDirectory',
+      description: 'subscriptionAccounts.claudeSettingsDirectoryHint',
+    }));
     await vi.waitFor(() => expect(openPath).toHaveBeenCalledWith('/home/.claude-second'));
     await vi.waitFor(() => expect(error).toHaveBeenCalledWith('subscriptionAccounts.openDirectoryFailed'));
     expect(screen.queryByText('/home/.claude-second')).toBeNull();

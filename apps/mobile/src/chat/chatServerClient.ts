@@ -22,6 +22,9 @@ import type { BotGroupPlanView } from '@cindy/maker-shared/botGroupChat';
 import { noteChatServerMediaAuthorized } from './chatServerMediaCache';
 
 
+/** Maximum older pages fetched while re-syncing a previously scrolled room; preserves `before` for manual scrollback. */
+export const CHAT_LOAD_MAX_BACKFILL_PAGES = 4;
+
 /** A Chat Server attachment read; `thumbnail` marks the bounded timeline rendition of an image. */
 export type ChatServerMedia = BotGroupAttachment & { thumbnail?: true };
 export interface ChatServerMediaOptions { thumbnail?: boolean }
@@ -135,6 +138,8 @@ export interface ChatLoadOptions {
   skipMetadata?: boolean;
   onMessages?: (partial: ChatPage) => void;
   shownMessageIds?: readonly string[];
+  /** Cap on uncached network backfill pages (cached local pages are never truncated). */
+  maxBackfillNetworkPages?: number;
 }
 /** `actorId` acts as one of the account's own actors (Chat Server `X-Chat-Actor`). */
 export type ChatRequest = <T>(path: string, method?: 'GET' | 'POST' | 'PATCH', body?: unknown, actorId?: string, signal?: AbortSignal) => Promise<T>;
@@ -1395,8 +1400,15 @@ export function createChatServerClient(request: ChatRequest, personalList = crea
       const messages = [...batch];
       let before = batch.length === 100 ? chatCursor(batch.at(-1)!.seq) : null;
       // Reauthorize and re-read the displayed window on invalidation, including edits/removals.
-      while (oldest && before && BigInt(before) > BigInt(chatCursor(oldest))) {
-        batch = await messagePage(room, `limit=100&before=${before}${threadQuery}`);
+      // Only cap actual uncached network fetches so deeply scrolled rooms served from the local
+      // ChatHistory cache never truncate on foreground/push; preserve `before` for manual scrollback.
+      const maxNetworkBackfill = options?.maxBackfillNetworkPages ?? CHAT_LOAD_MAX_BACKFILL_PAGES;
+      let networkBackfillPages = 0;
+      while (oldest && before && networkBackfillPages < maxNetworkBackfill && BigInt(before) > BigInt(chatCursor(oldest))) {
+        const query = `limit=100&before=${before}${threadQuery}`;
+        const cachedLocally = stored?.hasCachedPage?.(room, new URLSearchParams(query)) === true;
+        batch = await messagePage(room, query);
+        if (!cachedLocally) networkBackfillPages += 1;
         const next = batch.length === 100 ? chatCursor(batch.at(-1)!.seq) : null;
         if (next && BigInt(next) >= BigInt(before)) throw new Error('INVALID_CHAT_PAGE');
         messages.push(...batch); before = next;

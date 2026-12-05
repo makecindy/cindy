@@ -56,7 +56,17 @@ const {
   providerRefetch: vi.fn(async (): Promise<void> => undefined),
 }));
 
+const taskState = vi.hoisted(() => ({
+  rows: [] as import('../components/settings/providerTaskRows').ProviderTaskRow[],
+}));
+import { providerTaskSummary } from '../components/settings/providerTaskRows';
+// Keep the task-store fixture isolated from the existing settings regressions.
+vi.mock('@/components/settings/useProviderTasksInUse', () => ({
+  useProviderTasksInUse: () => ({ rows: taskState.rows, summary: providerTaskSummary(taskState.rows) }),
+}));
+
 vi.mock('react-i18next', () => ({
+  Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'zh-CN' } }),
 }));
 
@@ -204,12 +214,13 @@ function makeProvider(id: string, over?: Partial<ProviderView>): ProviderView {
   } as unknown as ProviderView;
 }
 
-function SearchProbe() {
+function SearchProbe({ onSearch }: { onSearch?: (search: string) => void }) {
   const location = useLocation();
+  React.useEffect(() => { onSearch?.(location.search); }, [location.search, onSearch]);
   return <div data-testid="search">{location.search}</div>;
 }
 
-function renderAt(search: string) {
+function renderAt(search: string, onSearch?: (search: string) => void) {
   return render(
     <MemoryRouter initialEntries={[`/settings${search}`]}>
       <Routes>
@@ -218,7 +229,7 @@ function renderAt(search: string) {
           element={
             <>
               <ProvidersSection />
-              <SearchProbe />
+              <SearchProbe onSearch={onSearch} />
             </>
           }
         />
@@ -228,6 +239,7 @@ function renderAt(search: string) {
 }
 
 beforeEach(() => {
+  taskState.rows = [];
   routingState.useReal = false;
   routingState.loaded = false;
   routingState.loadFailed = false;
@@ -1922,6 +1934,11 @@ describe('opening the providers page on Smart routing', () => {
   }
 
   it('opens on Smart routing on the first frame when routes are already loaded, without highlighting or flashing the first provider', async () => {
+    // Keep cold module transforms out of the assertion timeout while still rendering the real lazy panels.
+    await Promise.all([
+      import('../components/settings/ModelGroupsSection'),
+      import('../components/settings/OtherModelSettings'),
+    ]);
     routingState.loaded = true;
     routingState.config = { routes: [], sourceRoutes: [ROUTE] };
     const { onRoutingChange } = renderPage('?tab=providers');
@@ -2018,5 +2035,118 @@ describe('opening the providers page on Smart routing', () => {
     view.rerender(<MemoryRouter initialEntries={['/settings?tab=providers']}><ProvidersSection onRoutingChange={onRoutingChange} /></MemoryRouter>);
     await act(async () => { await Promise.resolve(); });
     expect(onRoutingChange).not.toHaveBeenCalledWith(true);
+  });
+});
+
+// Test value: real ProvidersSection header/menu/dialog; protects provider-settings §1
+// (one entry at each width, progressive list loading, Esc/focus). Existing settings tests
+// had no tasks in use. Minimal fixture is two statuses and 21 rows with a narrow detail;
+// ResizeObserver and IntersectionObserver are platform visibility inputs, not a copy
+// of the implementation. Unit tier, no IPC. Targeted case 1.47s execution;
+// the existing settings suite has a large import/mount graph (21s wall clock).
+describe('provider tasks in use', () => {
+  // Real dialog -> existing route deep link. Two bindings cover the wrong-target
+  // regression and prevent navigating to a foreign device's route (unit tier).
+  it('opens the task’s bound local route and leaves other-device labels noninteractive', async () => {
+    providersState.providers = [makeProvider('anthropic', { connected: true })];
+    const routeId = 'fixture/route:local';
+    const makeBoundRow = (id: string, selection: import('../../shared/modelGroups').ModelGroupSelection) => ({
+      session: {
+        id, title: id, agentKind: 'cc', model: 'claude-sonnet-4-6', status: 'active', workspaceKind: 'dialogue',
+        updatedAt: '2026-12-04T00:00:00Z',
+        modelGroupBinding: { selection, routeName: id, autoSwitch: false },
+      } as import('@/lib/ccAgent.types').Session,
+      status: 'idle' as const, activityAt: '2026-12-04T00:00:00Z',
+    });
+    taskState.rows = [
+      makeBoundRow('local task', { type: 'route', id: routeId }),
+      makeBoundRow('remote route task', { type: 'route', id: 'foreign-route', deviceId: 'other-device' }),
+    ];
+    const searches: string[] = [];
+    renderAt('?tab=providers&connect=anthropic&keep=fixture', search => searches.push(search));
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.providers.tasksInUse.tip' }));
+    const dialog = await screen.findByRole('dialog');
+    const labels = within(dialog).getAllByText('settings.providers.tasksInUse.smartRouting');
+    expect(labels).toHaveLength(2);
+    const local = within(dialog).getByRole('button', { name: 'settings.providers.tasksInUse.smartRouting' });
+    const remote = labels.find(label => label !== local)!;
+    expect(remote.closest('button')).toBeNull();
+    expect(remote.closest('[tabindex]')).toBe(dialog.querySelector('[tabindex="0"]'));
+    fireEvent.click(remote);
+    expect(screen.getByRole('dialog')).toBe(dialog);
+    fireEvent.click(local);
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+    expect(searches.map(search => new URLSearchParams(search)).some(params =>
+      params.get('tab') === 'model-groups' && params.get('route') === routeId && params.get('keep') === 'fixture',
+    )).toBe(true);
+    expect(new URLSearchParams(screen.getByTestId('search').textContent!).get('tab')).toBe('model-groups');
+  });
+
+  it('shows one entry, moves it into the menu at narrow width, and pages the dialog', async () => {
+    providersState.providers = [makeProvider('anthropic', { connected: true, hidden: true })];
+    const makeRow = (i: number, status: import('../components/settings/providerTaskRows').ProviderTaskStatus) => ({
+      session: { id: `task-${i}`, title: `Fixture task ${i}`, agentKind: 'cc', model: 'claude-sonnet-4-6', status: 'active', workspaceKind: 'dialogue', updatedAt: '2026-12-04T00:00:00Z' } as import('@/lib/ccAgent.types').Session,
+      status, activityAt: '2026-12-04T00:00:00Z',
+    });
+    taskState.rows = [makeRow(0, 'running'), ...Array.from({ length: 20 }, (_, i) => makeRow(i + 1, 'idle'))];
+    let width = 800;
+    const resizeCallbacks = new Set<ResizeObserverCallback>();
+    const intersectionCallbacks = new Set<IntersectionObserverCallback>();
+    const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(function (this: HTMLElement) {
+      return this.querySelector('[data-testid="provider-detail-identity"]') ? width : 0;
+    });
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      const hasPill = this.querySelector('[data-provider-tasks-pill]');
+      return { width: hasPill ? 260 : 100, height: 28, x: 0, y: 0, top: 0, left: 0, right: 260, bottom: 28, toJSON: () => ({}) };
+    });
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(private callback: ResizeObserverCallback) { resizeCallbacks.add(callback); }
+      observe() {}
+      unobserve() {}
+      disconnect() { resizeCallbacks.delete(this.callback); }
+    });
+    vi.stubGlobal('IntersectionObserver', class {
+      constructor(private callback: IntersectionObserverCallback) { intersectionCallbacks.add(callback); }
+      observe() {}
+      unobserve() {}
+      disconnect() { intersectionCallbacks.delete(this.callback); }
+    });
+    try {
+      renderAt('?tab=providers&connect=anthropic');
+      const pill = await screen.findByRole('button', { name: 'settings.providers.tasksInUse.tipRunning' });
+      expect(within(pill).getByText('settings.providers.tasksInUse.count.running')).toBeTruthy();
+      const hiddenBanner = screen.getByText('settings.providers.detail.hiddenBanner');
+      expect(within(hiddenBanner).queryByRole('button')).toBeNull();
+      fireEvent.click(pill);
+      const dialog = await screen.findByRole('dialog');
+      await waitFor(() => expect(document.activeElement).toBe(dialog.querySelector('[tabindex="0"]')));
+      expect(within(dialog).getByText('Fixture task 19')).toBeTruthy();
+      expect(within(dialog).queryByText('Fixture task 20')).toBeNull();
+      act(() => { for (const callback of [...intersectionCallbacks]) callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver); });
+      expect(within(dialog).getByText('Fixture task 20')).toBeTruthy();
+      expect(within(dialog).getByText('settings.providers.tasksInUse.allShown')).toBeTruthy();
+      fireEvent.keyDown(dialog, { key: 'Escape' });
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(pill));
+      // The browser delivers ResizeObserver before paint, not in React's event
+      // batch. The entry must have moved when the callback returns, before a
+      // frame can display the wrapped header. Do not wrap this crossing in act.
+      width = 420;
+      for (const callback of [...resizeCallbacks]) callback([], {} as ResizeObserver);
+      expect(screen.queryByRole('button', { name: 'settings.providers.tasksInUse.tipRunning' })).toBeNull();
+      expect(screen.getByTestId('provider-tasks-overflow-running')).toBeTruthy();
+      const more = screen.getByRole('button', { name: 'settings.providers.detail.moreActionsAria' });
+      fireEvent.pointerDown(more, { button: 0, ctrlKey: false });
+      const menu = await screen.findByRole('menu');
+      const first = within(menu).getAllByRole('menuitem')[0];
+      expect(within(first).getByText('settings.providers.tasksInUse.menu')).toBeTruthy();
+      fireEvent.click(first);
+      expect(await screen.findByRole('dialog')).toBeTruthy();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+      clientWidth.mockRestore();
+      rect.mockRestore();
+    }
   });
 });

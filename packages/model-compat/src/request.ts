@@ -1,3 +1,4 @@
+import { normalizeAgnesResponsesSearch } from './providers/agnes';
 import { mapReasoningEffort, REASONING_EFFORT_OMIT_SENTINEL } from './upstream/reasoning-effort';
 import type { OcxProviderConfig } from './upstream/types/provider';
 import { backfillWebSearchQueries, normalizeResponsesToolResultAdjacency, annotateEmptyResponsesToolOutputs } from './upstream/adapters/openai-responses';
@@ -108,6 +109,7 @@ export function normalizeProviderRequest(body: unknown, route: CompatibilityRout
     }
   }
   if (route.protocol !== 'openai-responses') return next;
+  if (route.harness === 'codex') next = normalizeAgnesResponsesSearch(next, route.upstreamBase);
   const normalized = normalizeXaiResponsesWebSearch(next, { baseUrl: route.upstreamBase });
   if (isPlainObject(normalized)) next = normalized;
   const promoted = normalizeOpenCodeGoAdditionalTools(next, route.upstreamBase.replace(/\/+$/, '') + '/responses');

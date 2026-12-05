@@ -1,7 +1,6 @@
 import { usePointerNavigationFocus } from './usePointerNavigationFocus';
 import { LIVE_TASK_PRIORITY } from '@cindy/maker-shared/live-task-priority';
 import { ResolvedProjectIcon } from './ResolvedProjectIcon';
-import { sessionProjectDirectory, sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
 import { SessionSnoozeAction, useSessionSnooze, type SnoozeAction } from './SessionSnoozeAction';
 import { SessionTaskMenu } from './SessionTaskMenu';
 import { isSharedTaskPeer } from '@cindy/device-link';
@@ -43,11 +42,12 @@ import type {
   ReactNode,
   RefObject,
 } from 'react';
-import { Archive, Check, ChevronRight, Crown, EllipsisVertical, Undo } from 'lucide-react';
+import { Archive, Check, ChevronRight, Crown, EllipsisVertical, MessageSquare, Undo } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { withSidebarNavigation, type SidebarNavigationProps } from './sidebarNavigation';
 
 import { cn } from '@/lib/utils';
+import { themeDecorRowProps } from '@/themes/decorationHooks';
 import { SessionStatusIcon } from './SessionStatusIcon';
 import { ScheduleBindingBadge } from './ScheduleBindingBadge';
 import { AutomationSessionButton } from './AutomationSessionButton';
@@ -88,6 +88,7 @@ import { SessionRenameInput } from '../SessionRenameInput';
 import { isNestedSessionRowAction, SidebarTitleMarquee, type SessionItemProps } from './SessionItem';
 import { SessionTooltip } from './SessionTooltip';
 import { RemoteProjectIcon } from './RemoteProjectIcon';
+import { resolveSidebarRowIdentity } from './sidebarRowIdentity';
 import { SessionOriginMark } from './SessionOriginMark';
 import { isRemoteSessionWriteBlocked } from '../lib/remoteSessionWriteGuard';
 import { canQueueOfflineSessionArchive } from '../lib/offlineSessionArchive';
@@ -111,7 +112,11 @@ import { useSessionAttentionUrgency } from '../contexts/SessionAttentionUrgencyC
 import { useRemoteSessionScheduleInfo } from '@/features/device-link/remoteProjectsStore';
 import { useRemoteSessionActivity } from '@/features/device-link/remoteSessionActivityStore';
 import { useSessionBoundSchedules } from '@/features/scheduler/lib/scheduleSessionBinding';
-import { projectSidebarSessionActivity, resolveSessionRowRightStatus } from './sidebarRightStatus';
+import {
+  isSessionAutoContinueWaiting,
+  projectSidebarSessionActivity,
+  resolveSessionRowRightStatus,
+} from './sidebarRightStatus';
 import { useSidebarIssueConfirm } from './useSidebarIssueConfirm';
 import { Tip } from '@/components/ui/tooltip';
 import { BotFollowMark, useSessionFollowers } from '@/features/bots/BotFollowMark';
@@ -187,6 +192,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   projectOptions = [],
   matchIndices,
   sourceLabel,
+  hideRemoteIcon = false,
+  insideAutomationGroup = false,
   variant = 'card',
   isFirst = false,
   hideBottomDivider = false,
@@ -214,7 +221,6 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const isUrgentFromContext = useSessionAttentionUrgency(session.id);
   const remoteActivity = useRemoteSessionActivity(session.id, session.deviceLinkDeviceId);
   const pluginPage = session.source === 'plugin-page';
-  const hoverText = pluginPage ? session.pluginPageHoverText : undefined;
   const [rowTooltipOpen, setRowTooltipOpen] = useState(false);
   const liveActivity = resolvePluginPageListActivity(session, session.deviceLinkDeviceId ? remoteActivity : islandActivity);
   const remoteSchedule = useRemoteSessionScheduleInfo(session.id, inboxMode ? session.deviceLinkDeviceId ?? null : undefined);
@@ -245,7 +251,11 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   // 队列里还有没派发的消息 → 会话不是空闲：气泡已经标「排队中」，
   // 侧栏行不能按空闲渲染(同一个事实，两处一致)(#11299)。
   const hasQueuedInput = useSessionQueuedInput(session.id);
-  const rightStatusKind = resolveSessionRowRightStatus(sessionActivity, hasQueuedInput);
+  const rightStatusKind = resolveSessionRowRightStatus(
+    sessionActivity,
+    hasQueuedInput,
+    isSessionAutoContinueWaiting(session),
+  );
   const isPinned = session.pinnedAt != null;
   const isEmpty = isEmptyDraftSession(session);
   const activityIso = inboxMode && session.status === 'archived'
@@ -273,10 +283,33 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const remoteWritesBlocked = isRemoteSessionWriteBlocked(session);
   const isAutomationGenerated = isAutomationGeneratedSession(session);
   const boundSchedules = useSessionBoundSchedules(session.id, session.deviceLinkDeviceId);
-  // The inbox sorts by what needs the user, so it drops the automation mark and the project
-  // name (the row's project icon already says where it belongs; 2026-11-18 user decision).
-  const showScheduleBindingBadge = !inboxMode && boundSchedules.length > 0;
-  const showAutomationTimer = !inboxMode && !showScheduleBindingBadge && isAutomationGenerated;
+  const { fields: taskInfoFields } = useTaskInfoFields();
+  const rowIdentity = resolveSidebarRowIdentity({
+    session,
+    taskInfoFields,
+    inboxMode,
+    sourceLabel,
+    hideRemoteIcon,
+    isAttached,
+    remoteIconKind,
+    remoteIconConnectionStatus,
+  });
+  const {
+    projectDir: rowProjectDir,
+    showLeftProjectIcon,
+    showLeftDialogueIcon,
+    hasLeftSlotIcon,
+    showInlineProjectIcon,
+    showInlineProjectName,
+    showHarness,
+    showAutomation,
+    showTeammate,
+    showRemoteIcon,
+    showTaskOriginMark,
+  } = rowIdentity;
+  // 自动化定时图标收进「任务信息 → 自动化图标」（默认关），普通列表与收件箱共用同一规则。
+  const showScheduleBindingBadge = showAutomation && boundSchedules.length > 0;
+  const showAutomationTimer = showAutomation && !showScheduleBindingBadge && isAutomationGenerated;
   const displayTitle = getSessionDisplayTitle(
     session,
     t(
@@ -298,6 +331,11 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   // Explicit archive of an offline computer's task is queued and replayed on reconnect.
   const canQueueOfflineArchive = !navigationOnly && canQueueOfflineSessionArchive(session);
   const pendingOfflineArchive = isArchived && canQueueOfflineArchive && isOfflineArchiveIntent(offlineInboxIntent);
+  const hoverText = pluginPage
+    ? session.pluginPageHoverText
+    : pendingOfflineArchive && !inboxMode
+      ? t('ccAgent.sidebar.inbox.pendingArchiveSync')
+      : undefined;
   const canQuickArchive =
     !navigationOnly && !isArchived && !isEmpty && (!remoteWritesBlocked || canQueueOfflineArchive);
   const canInboxComplete =
@@ -348,11 +386,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
   const listPreview = awaitingText ?? preparationText ?? runningDetail ?? bodyPreview;
   const cardPreview = awaitingText ?? preparationText ?? bodyPreview;
   // 任务信息复选(C / C' 期):卡片右下角信息槽内容,与整理菜单同源共享状态。
-  const { fields: taskInfoFields } = useTaskInfoFields();
-  const showProject = taskInfoFields.includes('project');
-  const showTeammate = taskInfoFields.includes('teammate');
   const hasTitleMarks = !!session.tags?.length || (showTeammate && followers.length > 0);
-  const inboxProject = inboxMode ? sessionTaskProjectIconDirectory(session) : null;
   const cardPrRefs = usePrRefsForSession(session.id);
   const cardInfoPrRef = taskInfoFields.includes('pr') ? cardPrRefs[0] : undefined;
   const cardInfoWorktree = useTaskInfoWorktree(session, taskInfoFields.includes('worktree'));
@@ -677,16 +711,43 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     />
   ) : null;
 
+  const leftIdentityIconKind = showLeftProjectIcon && rowProjectDir
+    ? 'project' as const
+    : showLeftDialogueIcon
+      ? 'dialogue' as const
+      : undefined;
+  const renderLeftIdentityIcon = (iconSize: number) =>
+    showLeftProjectIcon && rowProjectDir ? (
+      <span
+        className={cn(
+          'inline-flex shrink-0 items-center justify-center',
+          !isActive && !leftIconRunning && 'opacity-90 saturate-[0.88] group-hover/card:opacity-100 group-hover/card:saturate-100',
+        )}
+      >
+        <ResolvedProjectIcon
+          directory={rowProjectDir}
+          remoteHostId={session.remoteHostId}
+          deviceId={session.deviceLinkDeviceId}
+          name={sourceLabel}
+          size={iconSize}
+        />
+      </span>
+    ) : showLeftDialogueIcon ? (
+      <MessageSquare size={Math.max(12, iconSize - 2)} strokeWidth={1.75} aria-hidden className="shrink-0" />
+    ) : undefined;
+  const listIdentityIcon = renderLeftIdentityIcon(16);
+  const cardIdentityIcon = renderLeftIdentityIcon(13);
+
+  const alignListBodyToIconRail =
+    hasLeftSlotIcon && !showScheduleBindingBadge && !showAutomationTimer;
   const statusIconNode = (
-    <span className={cn(CARD_TITLE_STATUS_SLOT_CLASS, "empty:hidden", inboxMode && "!w-[18px]")} aria-hidden>
+    <span className={cn(CARD_TITLE_STATUS_SLOT_CLASS, 'empty:hidden', hasLeftSlotIcon && '!w-4')}>
       <SessionStatusIcon
-          hasSeparateStatusIndicator={rightStatusKind !== 'time'}
-          hideHarness={inboxProject ? !showProject : !taskInfoFields.includes('harness')}
-          identityIcon={showProject && inboxProject ? (
-            <ResolvedProjectIcon directory={inboxProject}
-              remoteHostId={session.remoteHostId} deviceId={session.deviceLinkDeviceId}
-              name={sourceLabel} size={18} />
-          ) : undefined}
+        hasSeparateStatusIndicator={rightStatusKind !== 'time'}
+        hideHarness={!showHarness}
+        hideArchivedIcon={inboxMode}
+        identityIcon={listIdentityIcon}
+        identityIconKind={leftIdentityIconKind}
         session={session}
         isRunning={leftIconRunning}
         isAttached={isAttached}
@@ -710,6 +771,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
     ) : showAutomationTimer ? (
       <AutomationSessionButton
         sessionId={session.id}
+        deviceLinkDeviceId={session.deviceLinkDeviceId}
         size={iconSize}
         activeForeground={isActive}
         centered
@@ -769,10 +831,10 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       onPointerCancelCapture={() => {
         dragStartTargetRef.current = null;
       }}
-      onPointerOver={hoverText ? (event) => {
+      onPointerOver={(event) => {
         setRowTooltipOpen(!isNestedSessionRowAction(event.target, event.currentTarget));
-      } : undefined}
-      onPointerLeave={hoverText ? () => setRowTooltipOpen(false) : undefined}
+      }}
+      onPointerLeave={() => setRowTooltipOpen(false)}
       onDragStart={handleDragStart}
       onDragEnd={(event) => {
         dragStartTargetRef.current = null;
@@ -854,18 +916,20 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       )}
       aria-current={isActive ? 'page' : undefined}
       aria-selected={isSelected || undefined}
+      {...themeDecorRowProps(isActive)}
     >
       {variant === 'list' ? (
         // ── list 变体:扁平 Telegram 风行 ── 第 1 行标题 + 右上角时间(hover 让位
         // 给 More/Archive 操作钮,逻辑同对话列表);下方最多 2 行预览。无卡片描边底色。
-        <div className={cn('relative px-2.5 py-2', SIDEBAR_LIST_ROW_HEIGHT_CLASS)}>
-          {/* 浅分割线:左右内缩(inset-x-2.5,短于圆角高亮方块、不触其圆角)。每行底部
-              一条 → 覆盖"行间分割 + 列表底";首行额外补一条顶线 → 列表顶。本行高亮
+        <div className={cn('relative pl-3 pr-2.5 py-2', SIDEBAR_LIST_ROW_HEIGHT_CLASS)}>
+          {/* 浅分割线:左右内缩,短于圆角高亮方块、不触其圆角。有左轨图标时左端对齐正文起点
+              (34px = 12px pl-3 + 16px 图标 + 6px 间距),避免横线从左轨图标下穿过。本行高亮
               (active/选中/hover)时整条隐藏——不在圆角方块上/下方露出横线。 */}
           <span
             aria-hidden
             className={cn(
-              'pointer-events-none absolute inset-x-2.5 bottom-0 h-px bg-[color-mix(in_srgb,hsl(var(--sidebar-border))_50%,transparent)] transition-opacity',
+              'pointer-events-none absolute right-2.5 bottom-0 h-px bg-[color-mix(in_srgb,hsl(var(--sidebar-border))_50%,transparent)] transition-opacity',
+              alignListBodyToIconRail ? 'left-[34px]' : 'left-3',
               isActive || isSelected || hideBottomDivider
                 ? 'opacity-0'
                 : 'group-hover/card:opacity-0',
@@ -875,7 +939,8 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             <span
               aria-hidden
               className={cn(
-                'pointer-events-none absolute inset-x-2.5 top-0 h-px bg-[color-mix(in_srgb,hsl(var(--sidebar-border))_50%,transparent)] transition-opacity',
+                'pointer-events-none absolute right-2.5 top-0 h-px bg-[color-mix(in_srgb,hsl(var(--sidebar-border))_50%,transparent)] transition-opacity',
+                alignListBodyToIconRail ? 'left-[34px]' : 'left-3',
                 isActive || isSelected ? 'opacity-0' : 'group-hover/card:opacity-0',
               )}
             />
@@ -933,14 +998,18 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                   {/* 任务标签常显、紧跟标题，不属于任务信息复选。 */}
                   <TaskTagDots tags={session.tags} />
                   {showTeammate && <BotFollowMark followers={followers} />}
-                  <SessionOriginMark
-                    session={session}
-                    isActive={isActive}
-                    suppressTaskOrigin={showTeammate && followers.length > 0 && Boolean(session.createdBySession?.botId)}
-                  />
-                  {remoteIconKind && (
+                  {showTaskOriginMark && (
+                    <SessionOriginMark
+                      session={session}
+                      isActive={isActive}
+                      suppressTaskOrigin={showTeammate && followers.length > 0 && Boolean(session.createdBySession?.botId)}
+                    />
+                  )}
+                  {showRemoteIcon && remoteIconKind && (
                     <RemoteProjectIcon
                       kind={remoteIconKind}
+                      deviceId={session.deviceLinkDeviceId}
+                      deviceInfo={{ fallbackName: session.deviceLinkDeviceName }}
                       size={12}
                       strokeWidth={1.8}
                       connectionStatus={remoteIconConnectionStatus}
@@ -952,7 +1021,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                     />
                   )}
                   {/* Agent 在另一台电脑运行(任务在本机)的标识在 Agent 图标上(信号波纹)。 */}
-                  {showProject && sourceLabel && !inboxMode ? (
+                  {showInlineProjectIcon || showInlineProjectName ? (
                     <span
                       title={sourceLabel}
                       data-project-source
@@ -963,12 +1032,16 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
                           : 'text-[var(--cmd-palette-item-meta)]',
                       )}
                     >
-                      {session.workspaceKind !== 'dialogue' && sessionProjectDirectory(session) && (
-                        <ResolvedProjectIcon directory={sessionProjectDirectory(session)!}
-                          remoteHostId={session.remoteHostId} deviceId={session.deviceLinkDeviceId}
-                          name={sourceLabel} size={14} />
+                      {showInlineProjectIcon && rowProjectDir && (
+                        <ResolvedProjectIcon
+                          directory={rowProjectDir}
+                          remoteHostId={session.remoteHostId}
+                          deviceId={session.deviceLinkDeviceId}
+                          name={sourceLabel}
+                          size={14}
+                        />
                       )}
-                      <span className="truncate">{sourceLabel}</span>
+                      {showInlineProjectName && sourceLabel && <span className="truncate">{sourceLabel}</span>}
                     </span>
                   ) : null}
                 </div>
@@ -1024,6 +1097,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             className={cn(
               'mt-1 overflow-hidden text-xs leading-[1.45]',
               '[display:-webkit-box] [-webkit-line-clamp:1] [-webkit-box-orient:vertical]',
+              alignListBodyToIconRail && 'pl-[22px]',
               rightStatusKind !== 'time' && 'pr-5',
               awaitingText
                 ? isActive
@@ -1249,12 +1323,9 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             )}
           >
             <SessionStatusIcon
-              hideHarness={inboxProject ? !showProject : !taskInfoFields.includes('harness')}
-              identityIcon={showProject && inboxProject ? (
-                <ResolvedProjectIcon directory={inboxProject}
-                  remoteHostId={session.remoteHostId} deviceId={session.deviceLinkDeviceId}
-                  name={sourceLabel} size={13} />
-              ) : undefined}
+              hideHarness={!showHarness}
+              identityIcon={cardIdentityIcon}
+              identityIconKind={leftIdentityIconKind}
               session={session}
               isRunning={leftIconRunning}
               isAttached={isAttached}
@@ -1263,15 +1334,19 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
               size={11}
             />
             {renderAutomationMeta(11)}
-            <SessionOriginMark
-              session={session}
-              isActive={isActive}
-              size={11}
-              suppressTaskOrigin={showTeammate && followers.length > 0 && Boolean(session.createdBySession?.botId)}
-            />
-            {remoteIconKind && (
+            {showTaskOriginMark && (
+              <SessionOriginMark
+                session={session}
+                isActive={isActive}
+                size={11}
+                suppressTaskOrigin={showTeammate && followers.length > 0 && Boolean(session.createdBySession?.botId)}
+              />
+            )}
+            {showRemoteIcon && remoteIconKind && (
               <RemoteProjectIcon
                 kind={remoteIconKind}
+                deviceId={session.deviceLinkDeviceId}
+                deviceInfo={{ fallbackName: session.deviceLinkDeviceName }}
                 size={11}
                 strokeWidth={1.8}
                 connectionStatus={remoteIconConnectionStatus}
@@ -1361,12 +1436,25 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       )}
     </div>
   );
-  return hoverText ? (
-    <SessionTooltip sessionId={session.id} prRefs={cardPrRefs} hoverText={hoverText}
-      controlledOpen={rowTooltipOpen} onOpenChange={setRowTooltipOpen}>
+  const tooltipMeta = {
+    session,
+    sourceLabel,
+    hasAutomation: boundSchedules.length > 0 || isAutomationGenerated,
+    followerNames: followers.length > 0 ? followers.map((bot) => bot.name) : undefined,
+  };
+  return (
+    <SessionTooltip
+      sessionId={session.id}
+      prRefs={cardPrRefs}
+      isAutomationSession={isAutomationGenerated && !insideAutomationGroup}
+      hoverText={hoverText}
+      meta={tooltipMeta}
+      controlledOpen={rowTooltipOpen}
+      onOpenChange={setRowTooltipOpen}
+    >
       {row}
     </SessionTooltip>
-  ) : row;
+  );
 });
 
 /** 右上角时间槽位——card / list 变体共用。默认显示 [worktree + 时间];hover/菜单打开

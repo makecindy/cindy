@@ -39,7 +39,7 @@ worktrees, follows pull requests, takes tasks from chat apps and runs automation
 | **Phone & remote** | iOS and Android apps: continue any task, browse its files, start long-running goals, and use **built-in remote desktop** to operate a connected computer. Your computers are the server — nothing to rent or self-host. |
 | **Switch harness mid-task** | Claude Code, Codex and Pi are installed for you. Start with one, hand the task to another halfway through, and keep going: the new harness receives a handoff of the work so far. More engines through ACP plugins. |
 | **Models** | Existing Claude and ChatGPT/Codex plans, your own API keys, local models (Cindy can set up Ollama or llama.cpp, or use LM Studio), or Cindy's model service. **Set a provider up on one computer and use it from your others.** |
-| **Parallel coding** | A lead agent splits the work across Workers, with **optional separate Git worktrees for local Workers**, mixed engines and models, and reviewer and tester roles. Workers can also run on your other computers or SSH hosts. See [team architecture](docs/dev-rules/orca-team-architecture.md). |
+| **Parallel coding** | A lead agent splits the work across Workers, with **optional separate Git worktrees for local Workers**, mixed engines and models, and reviewer and tester roles. Workers can also run on your other computers or SSH hosts. |
 | **Pull requests** | Open a PR, then let Cindy follow it in the background: failing CI, review comments, merge conflicts and merge state. GitHub and GitLab. |
 | **Developer tools** | Diff review, terminal and file editor in the app; optional per-task worktrees cleaned up when the task is archived. |
 | **Beyond code** | Operate desktop apps (computer use), a built-in browser or your own Chrome, and Android devices. Create Word, PowerPoint and Excel files, generate images and video, and talk by voice. |
@@ -237,12 +237,9 @@ the legacy field when the new endpoint is absent.
 
 ### Architecture
 
-- [`DESIGN.md`](DESIGN.md) — visual design system, color tokens, and UI conventions
-- [`docs/README.md`](docs/README.md) — complete documentation and rules index
 - [`docs/auth-realm-routing.md`](docs/auth-realm-routing.md) — organization SSO region discovery and session endpoint routing
 - [`CONTRIBUTING.en.md`](CONTRIBUTING.en.md) — contributor setup, validation, and submission workflow
-- [`AGENTS.md`](AGENTS.md) — engineering rules, launch/runtime contracts, and module boundaries
-- [`docs/dev-rules/`](docs/dev-rules/) — deep-dive architecture docs (e.g. multi-agent team orchestration, code-named Orca internally)
+- [`AGENTS.md`](AGENTS.md) — core verification commands and repository ground rules
 
 ## Contributing
 
@@ -255,14 +252,15 @@ Every commit needs a [Developer Certificate of Origin](DCO) sign-off
 (`git commit -s`); a DCO check on each pull request enforces it, and no CLA is
 required.
 Please also follow [`CODE_OF_CONDUCT.en.md`](CODE_OF_CONDUCT.en.md). For ordinary
-usage questions, see [`SUPPORT.en.md`](SUPPORT.en.md); report security issues
-privately through [`SECURITY.en.md`](SECURITY.en.md).
+usage questions, see [`SUPPORT.en.md`](SUPPORT.en.md); report unpublicized
+high-impact security vulnerabilities privately through [`SECURITY.en.md`](SECURITY.en.md).
 
 ## Security
 
-Never commit credentials or authorization files to the working tree. If you
-discover a security issue, follow [`SECURITY.en.md`](SECURITY.en.md) to report it
-privately rather than opening a public issue.
+Never commit credentials or authorization files to the working tree. Report
+unpublicized high-impact security vulnerabilities privately via
+[`SECURITY.en.md`](SECURITY.en.md); ordinary bugs, routine hardening, and fixes
+for already-public issues can go straight to public issues or pull requests.
 
 ## Privacy & telemetry
 

@@ -15,6 +15,7 @@ import type { ModelGroupSessionStart } from '../model-groups/sessionStart.js';
 import { markModelGroupSessionTaskEffort } from '../model-groups/sessionBindings.js';
 import type { OrcaRemoteWorkerProxySessionSeed } from '../localDb/client/tx/types.js';
 import {
+  resolveDefaultOrcaWorkerPermissionMode,
   resolveOrcaWorkerPermissionMode,
   type OrcaWorkerPermissionMode,
 } from '../../shared/orca-worker-permission-mode.js';
@@ -23,6 +24,8 @@ import {
 export interface OrcaTeamSnapshot {
   id: string;
   leadSessionId: string;
+  /** 团队创建时显式指定的 Worker 权限；缺省/ null = 未显式选择。 */
+  workerPermissionMode?: OrcaWorkerPermissionMode | null;
 }
 
 /** 解析 worker 默认 model/effort/fastMode 所需的 lead session 字段。 */
@@ -329,6 +332,11 @@ export interface OrcaWorkerCreateParams {
   /** 显式值用于本次创建；缺省读取全局 Worker 创建偏好。 */
   workerPermissionMode?: OrcaWorkerPermissionMode;
   /**
+   * 表单显示「跟随默认」时置 true：创建端按 Lead 权限与已保存偏好解析，
+   * 不再用团队级显式权限替换，保证弹窗显示的权限就是实际创建的权限。
+   */
+  followsWorkerPermissionDefault?: true;
+  /**
    * 运行设备：同账号另一台电脑的设备 id。指定时 Worker 的任务、目录与命令都在那台；
    * 缺省 = 与 Lead 的任务同一台。SSH Lead 不支持；远程 Agent Lead 可独立选工作电脑。
    */
@@ -366,7 +374,7 @@ export type OrcaRemoteWorkerOpenResult =
 /** enableOrca 已经创建 team 后，可复用同一 worker 创建内核。 */
 export interface OrcaWorkerCreateInTeamParams extends OrcaWorkerCreateParams {
   teamId: string;
-  workerPermissionMode: OrcaWorkerPermissionMode;
+  workerPermissionMode?: OrcaWorkerPermissionMode;
 }
 
 /** creation service 的 I/O 边界；register.ts 负责把 DB、Maker 与 broadcast 注入进来。 */
@@ -1129,10 +1137,9 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     return createWorkerInTeam({
       ...params,
       teamId: team.id,
-      workerPermissionMode:
-        params.workerPermissionMode === undefined
-          ? deps.getWorkerPermissionMode()
-          : resolveOrcaWorkerPermissionMode(params.workerPermissionMode),
+      ...(params.workerPermissionMode !== undefined
+        ? { workerPermissionMode: resolveOrcaWorkerPermissionMode(params.workerPermissionMode) }
+        : {}),
     }, assertCurrent);
   }
 
@@ -1166,11 +1173,8 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     if ((!request.useCreationPrefs || request.agent === 'acp') && request.agent) {
       return createResolvedWorkerInTeam({ ...request, agent: request.agent }, assertCurrent, onCreated);
     }
-    // 显式按模型组创建(未传 concrete agent): 不读手工创建偏好，交由模型组解析；不可用时 fail-closed。
+    // 显式按模型组创建(未传 concrete agent): 不读手工创建偏好，交由目标运行设备的模型组解析；不可用时 fail-closed。
     if (request.modelGroup && !request.agent) {
-      if (request.executionDeviceId !== undefined) {
-        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'model_group cannot be combined with execution_device_id' };
-      }
       return createResolvedWorkerInTeam(request, assertCurrent, onCreated, undefined, false);
     }
     const role = normalizeOrcaWorkerRole(request.role);
@@ -1218,6 +1222,15 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
     }
     // 同上：给 finishWorkerCreation 用的已确认 Lead。
     const workerLead: OrcaLeadSessionSnapshot = lead;
+    if (workingParams.workerPermissionMode === undefined) {
+      workingParams = {
+        ...workingParams,
+        workerPermissionMode: resolveDefaultOrcaWorkerPermissionMode(
+          deps.getWorkerPermissionMode(),
+          lead.permissionMode,
+        ),
+      };
+    }
     if (workingParams.worktree !== undefined && (!workingParams.worktree || typeof workingParams.worktree !== 'object'
       || Array.isArray(workingParams.worktree) || lead.remoteHostId || workingParams.executionDeviceId !== undefined
       || (lead.workspaceKind === 'dialogue' && workingParams.workingDir === undefined)
@@ -1225,7 +1238,7 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       || !deps.createWorkerWorktree || !deps.discardWorkerWorktree)) {
       return {ok: false, errorCode: 'INVALID_PARAMS', message: 'Worker worktree requires a local project'};
     }
-    if (workingParams.modelGroup && !deps.modelGroupStart) {
+    if (workingParams.modelGroup && workingParams.executionDeviceId === undefined && !deps.modelGroupStart) {
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Model groups are unavailable for this Worker location' };
     }
     const modelGroup = workingParams.modelGroup && workingParams.executionDeviceId === undefined ? await deps.modelGroupStart!.prepare(workingParams.modelGroup, {
@@ -1257,10 +1270,17 @@ export function createOrcaWorkerCreationService(deps: OrcaWorkerCreationDeps): O
       };
       rememberedRouting = undefined;
     }
-    if (!workingParams.agent) {
-      return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Worker agent is required' };
+    let resolvedAgent = workingParams.agent;
+    if (!resolvedAgent) {
+      // 跨电脑显式按模型组创建：执行端按 modelGroup 决定真实 agentKind/model/providerId；
+      // wire 协议要求 agentKind 非空且不为 acp，这里只传兼容占位，不改变远端选路。
+      if (workingParams.executionDeviceId !== undefined && workingParams.modelGroup) {
+        resolvedAgent = lead.agentKind === 'codex' || lead.agentKind === 'pi' ? lead.agentKind : 'claude-code';
+      } else {
+        return { ok: false, errorCode: 'INVALID_PARAMS', message: 'Worker agent is required' };
+      }
     }
-    const params: OrcaWorkerCreateInTeamParams = { ...workingParams, agent: workingParams.agent };
+    const params: OrcaWorkerCreateInTeamParams = { ...workingParams, agent: resolvedAgent };
     const workerLocation = resolveWorkerAgentDeviceId(params, lead, deps.isSelfDeviceId);
     if (!workerLocation.ok) {
       return { ok: false, errorCode: 'INVALID_PARAMS', message: workerLocation.message };
