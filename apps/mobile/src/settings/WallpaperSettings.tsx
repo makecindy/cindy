@@ -215,6 +215,7 @@ export function WallpaperSettings({
             onPreview={value => setDraft(value === null ? null : { blur: value })}
             onCommit={value => adjust({ blur: value })} />
           <ActionInfoRow label={t('settings.appearance.userBubble.reset')}
+            accessibilityLabel={t('settings.appearance.userBubble.reset')} chevron={false}
             onPress={() => adjust(defaultWallpaperAppearance)} testID="settings.wallpaper.resetAppearance" />
         </SettingsGroup>}
       </SettingsCardFill.Provider>
