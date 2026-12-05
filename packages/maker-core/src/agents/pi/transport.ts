@@ -425,6 +425,19 @@ export function attachJsonlReader(
 ): void {
   let decoder = new StringDecoder('utf8');
   let buffer = '';
+  // 还没拼进 buffer 的无换行 chunk。大帧按 64 KiB 管道块到达时,每块都
+  // `buffer += chunk; buffer.indexOf('\n')` 会把整行反复拍平、从头扫描,
+  // 一帧 O(长度²/块大小)(12 MiB 帧约 240ms 主线程)。无换行、未超限、未在丢帧
+  // 的块只记下来,等到出现换行、超限或 end 时一次拼接,再走原分帧逻辑。
+  let pendingParts: string[] = [];
+  let pendingChars = 0;
+  const takePending = (text: string): string => {
+    if (pendingParts.length === 0) return buffer + text;
+    const joined = `${buffer}${pendingParts.join('')}${text}`;
+    pendingParts = [];
+    pendingChars = 0;
+    return joined;
+  };
   let skippingOversizedLine = false;
 
   const resetDecoder = (): void => {
@@ -479,12 +492,25 @@ export function attachJsonlReader(
   };
 
   stream.on('data', (chunk: Buffer | string) => {
-    buffer += typeof chunk === 'string' ? chunk : decoder.write(chunk);
+    const text = typeof chunk === 'string' ? chunk : decoder.write(chunk);
+    if (
+      !skippingOversizedLine &&
+      !text.includes('\n') &&
+      buffer.length + pendingChars + text.length <= MAX_JSONL_BUFFER_CHARS
+    ) {
+      // 与原逻辑等价:无换行且未超限时 emitCompleteLines 什么也不做。
+      if (text.length > 0) {
+        pendingParts.push(text);
+        pendingChars += text.length;
+      }
+      return;
+    }
+    buffer = takePending(text);
     emitCompleteLines();
   });
 
   stream.on('end', () => {
-    buffer += decoder.end();
+    buffer = takePending(decoder.end());
     emitCompleteLines();
     if (!skippingOversizedLine && buffer.length > 0 && buffer.length <= MAX_JSONL_BUFFER_CHARS) {
       onLine(buffer.endsWith('\r') ? buffer.slice(0, -1) : buffer);

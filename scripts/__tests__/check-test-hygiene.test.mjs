@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 
 import {
 	compareWithBaseline,
+	main,
 	scanRepository,
 	scanTestSource,
 	TEST_FILE,
@@ -357,6 +358,60 @@ test("scanTestSource counts only unjustified hits for each rule", () => {
 		],
 		["domain object pause is not a real wait", "const meter = { pause(ms) {} }; meter.pause(1_000);", { realWaits: 0 }],
 		["domain object sleep is not a real wait", "const sleeper = { sleep(ms) {} }; sleeper.sleep(1_000);", { realWaits: 0 }],
+		// shortRealWaits (10ms-99ms real waits outside fake timers)
+		["10ms real timeout counts as shortRealWaits", "await new Promise(r => setTimeout(r, 10));", { realWaits: 0, shortRealWaits: 1 }],
+		["half-fake clock with Date.now spy and 20ms timeout counts as shortRealWaits", "vi.spyOn(Date, 'now').mockReturnValue(1_000); await new Promise(r => setTimeout(r, 20));", { realWaits: 0, shortRealWaits: 1 }],
+		["99ms timers/promises wait counts as shortRealWaits", "import { setTimeout as delay } from 'node:timers/promises'; await delay(99);", { realWaits: 0, shortRealWaits: 1 }],
+		["100ms timeout stays in realWaits, not shortRealWaits", "await new Promise(r => setTimeout(r, 100));", { realWaits: 1, shortRealWaits: 0 }],
+		["0ms macrotask flush and <10ms waits stay out of shortRealWaits", "setTimeout(done, 0); setTimeout(done, 9);", { realWaits: 0, shortRealWaits: 0 }],
+		["justified short real wait is exempt", "// real-wait: kernel pipe flush\nawait new Promise(r => setTimeout(r, 25));", { realWaits: 0, shortRealWaits: 0 }],
+		["fake timers exempt short real waits", "vi.useFakeTimers(); await new Promise(r => setTimeout(r, 25));", { realWaits: 0, shortRealWaits: 0 }],
+		["useFakeTimers({ toFake: ['Date'] }) does not fake setTimeout and still counts shortRealWaits", "vi.useFakeTimers({ toFake: ['Date'] }); await new Promise(r => setTimeout(r, 25));", { realWaits: 0, shortRealWaits: 1 }],
+		["useFakeTimers({ toFake: ['setTimeout', 'Date'] }) fakes setTimeout and exempts shortRealWaits", "vi.useFakeTimers({ toFake: ['setTimeout', 'Date'] }); await new Promise(r => setTimeout(r, 25));", { realWaits: 0, shortRealWaits: 0 }],
+		["useFakeTimers({ toFake: ['Date'] }) overrides earlier full useFakeTimers for setTimeout", "beforeEach(() => vi.useFakeTimers()); it('x', async () => { vi.useFakeTimers({ toFake: ['Date'] }); await new Promise(r => setTimeout(r, 25)); });", { realWaits: 0, shortRealWaits: 1 }],
+		["useFakeTimers({ ...defaults, toFake: ['Date'] }) honors trailing toFake after spread", "vi.useFakeTimers({ ...defaults, toFake: ['Date'] }); await new Promise(r => setTimeout(r, 25));", { realWaits: 0, shortRealWaits: 1 }],
+		["useFakeTimers({ toFake: ['Date'], ...overrides }) stays conservative when spread trails toFake", "vi.useFakeTimers({ toFake: ['Date'], ...overrides }); await new Promise(r => setTimeout(r, 25));", { realWaits: 0, shortRealWaits: 0 }],
+		["useFakeTimers({ ['toFake']: ['Date'] }) handles computed literal key", "vi.useFakeTimers({ ['toFake']: ['Date'] }); await new Promise(r => setTimeout(r, 25));", { realWaits: 0, shortRealWaits: 1 }],
+		["conditional useFakeTimers does not exempt a wait outside its branch", "it.each([false, true])('x', async (fake) => { if (fake) vi.useFakeTimers(); await new Promise(r => setTimeout(r, 25)); });", { realWaits: 0, shortRealWaits: 1 }],
+		["conditional useFakeTimers still exempts a wait inside the same branch", "it('x', async () => { if (fake) { vi.useFakeTimers(); await new Promise(r => setTimeout(r, 25)); } });", { realWaits: 0, shortRealWaits: 0 }],
+		["conditional useFakeTimers inside helper does not exempt caller wait", "function setup(fake) { if (fake) vi.useFakeTimers(); } it('x', async () => { setup(flag); await new Promise(r => setTimeout(r, 25)); });", { realWaits: 0, shortRealWaits: 1 }],
+		["conditionally registered beforeEach hook does not exempt sibling test wait", "if (flag) beforeEach(() => vi.useFakeTimers()); it('x', async () => { await new Promise(r => setTimeout(r, 25)); });", { realWaits: 0, shortRealWaits: 1 }],
+		["conditionally registered beforeAll helper reference does not exempt sibling test wait", "if (flag) beforeAll(vi.useFakeTimers); it('x', async () => { await new Promise(r => setTimeout(r, 25)); });", { realWaits: 0, shortRealWaits: 1 }],
+		["beforeEach and test inside the same conditional branch stay exempt", "if (flag) { beforeEach(() => vi.useFakeTimers()); it('x', async () => { await new Promise(r => setTimeout(r, 25)); }); }", { realWaits: 0, shortRealWaits: 0 }],
+		// nonBigintInode (stat/lstat/fstat .ino reads without { bigint: true })
+		["inline fs.statSync().ino without bigint counts", "import fs from 'node:fs'; expect(fs.statSync(p).ino).toBe(1);", { nonBigintInode: 1 }],
+		["explicit undefined options argument still counts", "import fs from 'node:fs'; expect(fs.statSync(p, undefined).ino).toBe(1);", { nonBigintInode: 1 }],
+		["explicit void 0 options and void 0 bigint value still count", "import fs from 'node:fs'; expect(fs.statSync(p, void 0).ino).toBe(1); expect(fs.statSync(p, { bigint: void 0 }).ino).toBe(1); const st = flag ? fs.statSync(p) : void 0; expect(st?.ino).toBe(1);", { nonBigintInode: 3 }],
+		["ternary branch with undefined still tracks non-bigint stat variable", "import fs from 'node:fs'; const st = flag ? fs.statSync(p) : undefined; expect(st?.ino).toBe(1);", { nonBigintInode: 1 }],
+		["shadowed local undefined parameter is treated conservatively as dynamic options", "import fs from 'node:fs'; function wrap(undefined) { return fs.statSync(p, undefined).ino; }", { nonBigintInode: 0 }],
+		["shorthand bigint bound to false counts", "import fs from 'node:fs'; const bigint = false; expect(fs.statSync(p, { bigint }).ino).toBe(1);", { nonBigintInode: 1 }],
+		["shorthand bigint bound to true is safe", "import fs from 'node:fs'; const bigint = true; expect(fs.statSync(p, { bigint }).ino).toBe(1n);", { nonBigintInode: 0 }],
+		["shorthand bigint from dynamic parameter is treated conservatively", "import fs from 'node:fs'; function check(bigint) { return fs.statSync(p, { bigint }).ino; }", { nonBigintInode: 0 }],
+		["property bigint bound to static false or undefined counts", "import fs from 'node:fs'; const useBigint = false; expect(fs.statSync(p, { bigint: useBigint }).ino).toBe(1); expect(fs.statSync(p, { bigint: undefined }).ino).toBe(1);", { nonBigintInode: 2 }],
+		["inline named lstatSync().ino without bigint counts", "import { lstatSync } from 'node:fs'; const id = lstatSync(p).ino;", { nonBigintInode: 1 }],
+		["async fs.promises.stat().ino without bigint counts", "import fs from 'node:fs'; const id = (await fs.promises.stat(p)).ino;", { nonBigintInode: 1 }],
+		["fs/promises named stat().ino without bigint counts", "import { stat } from 'node:fs/promises'; const s = await stat(p); expect(s.ino).toBe(1);", { nonBigintInode: 1 }],
+		["destructured ino from non-bigint fstatSync counts", "import { fstatSync } from 'node:fs'; const { ino } = fstatSync(fd);", { nonBigintInode: 1 }],
+		["explicit throwIfNoEntry without bigint still counts", "import fs from 'node:fs'; const st = fs.statSync(p, { throwIfNoEntry: false }); expect(st?.ino).toBe(1);", { nonBigintInode: 1 }],
+		["explicit bigint: false counts", "import fs from 'node:fs'; expect(fs.statSync(p, { bigint: false }).ino).toBe(1);", { nonBigintInode: 1 }],
+		["inline bigint: true is safe", "import fs from 'node:fs'; expect(fs.statSync(p, { bigint: true }).ino).toBe(1n);", { nonBigintInode: 0 }],
+		["bound variable with bigint: true and other options is safe", "import { lstatSync } from 'node:fs'; const st = lstatSync(p, { throwIfNoEntry: false, bigint: true }); expect(st?.ino).toBe(1n);", { nonBigintInode: 0 }],
+		["forwarded dynamic options parameter is not flagged", "import { statSync } from 'node:fs'; function wrap(file, options) { return statSync(file, options).ino; }", { nonBigintInode: 0 }],
+		["spread options object is not flagged", "import { statSync } from 'node:fs'; const st = statSync(file, { ...opts }); expect(st.ino).toBe(1n);", { nonBigintInode: 0 }],
+		["trailing bigint: false or undefined after spread still counts", "import fs from 'node:fs'; expect(fs.statSync(p, { ...opts, bigint: false }).ino).toBe(1); expect(fs.statSync(p, { ...opts, bigint: undefined }).ino).toBe(1); expect(fs.statSync(p, { [dyn]: true, bigint: false }).ino).toBe(1);", { nonBigintInode: 3 }],
+		["trailing spread or dynamic computed key after bigint: false stays conservative", "import fs from 'node:fs'; expect(fs.statSync(p, { bigint: false, ...opts }).ino).toBe(1n); expect(fs.statSync(p, { bigint: false, [dyn]: true }).ino).toBe(1n);", { nonBigintInode: 0 }],
+		["reading size or mtimeMs without .ino is not flagged", "import fs from 'node:fs'; const st = fs.statSync(p); expect(st.size).toBe(1);", { nonBigintInode: 0 }],
+		["shadowed local statSync or fs parameter is not flagged", "import fs from 'node:fs'; function check(fs) { return fs.statSync(p).ino; } const statSync = () => ({ ino: 1 }); statSync(p).ino;", { nonBigintInode: 0 }],
+		["shadowed local require binding is not treated as CommonJS fs loader", "const require = () => ({ statSync: () => ({ ino: 1 }) }); expect(require('fs').statSync(p).ino).toBe(1);", { nonBigintInode: 0 }],
+		["unbound CommonJS require('node:fs') still counts non-bigint .ino", "expect(require('node:fs').statSync(p).ino).toBe(1);", { nonBigintInode: 1 }],
+		["createRequire from node:module still counts non-bigint .ino", "import { createRequire } from 'node:module'; const req = createRequire(import.meta.url); expect(req('node:fs').statSync(p).ino).toBe(1);", { nonBigintInode: 1 }],
+		["dynamic import('node:fs') and destructured import('node:fs/promises') count non-bigint .ino", "const fs = await import('node:fs'); expect(fs.statSync(p).ino).toBe(1); const { stat } = await import('node:fs/promises'); expect((await stat(p)).ino).toBe(1);", { nonBigintInode: 2 }],
+		["named default import and destructured default/promises bindings count non-bigint .ino", "import { default as fs } from 'node:fs'; import { default as fsp } from 'node:fs/promises'; expect(fs.statSync(p).ino).toBe(1); expect((await fsp.stat(p)).ino).toBe(1); const { default: fsDyn, promises: { stat: pStat } } = await import('node:fs'); expect(fsDyn.statSync(p).ino).toBe(1); expect((await pStat(p)).ino).toBe(1);", { nonBigintInode: 4 }],
+		["reassigned stat variable overwritten with bigint: true is not flagged", "import { statSync } from 'node:fs'; let st = statSync(p); st = statSync(p, { bigint: true }); expect(st.ino).toBe(1n);", { nonBigintInode: 0 }],
+		["reassigned fs alias overwritten with local fake is not flagged", "import fs from 'node:fs'; let api = fs; api = { statSync: () => ({ ino: 1 }) }; expect(api.statSync(p).ino).toBe(1);", { nonBigintInode: 0 }],
+		["computed string literal bigint: true key is safe", "import fs from 'node:fs'; expect(fs.statSync(p, { ['bigint']: true }).ino).toBe(1n);", { nonBigintInode: 0 }],
+		["getter bigint option is treated conservatively as dynamic", "import fs from 'node:fs'; expect(fs.statSync(p, { get bigint() { return true; } }).ino).toBe(1n);", { nonBigintInode: 0 }],
+		["comment justification does not exempt nonBigintInode", "import fs from 'node:fs';\n// non-bigint-inode: legacy\nexpect(fs.statSync(p).ino).toBe(1);", { nonBigintInode: 1 }],
 	];
 	for (const [name, source, expected] of cases) {
 		const result = scanTestSource(source);
@@ -394,19 +449,19 @@ test("repository scan grants source exemptions only to explicit script contracts
 			appRead + "vi.resetModules(); setTimeout(done, 100);");
 		fs.writeFileSync(path.join(dbDir, "ordinary.test.ts"), appRead);
 		assert.deepEqual(await scanRepository(root), {
-			"apps/desktop/src/main/localDb/__tests__/migrationCompatibility.test.ts": { resetModules: 1, realWaits: 1, sourceReads: 0 },
-			"apps/desktop/src/main/localDb/__tests__/ordinary.test.ts": { resetModules: 0, realWaits: 0, sourceReads: 1 },
-			"scripts/__tests__/dev-docs-contract.test.mjs": { resetModules: 1, realWaits: 1, sourceReads: 0 },
-			...Object.fromEntries(designContracts.map(file => ["scripts/__tests__/" + file, { resetModules: 1, realWaits: 1, sourceReads: 0 }])),
-			"scripts/__tests__/ordinary.test.mjs": { resetModules: 0, realWaits: 0, sourceReads: 1 },
-			"scripts/__tests__/runner.test.mjs": { resetModules: 1, realWaits: 1, sourceReads: 1 },
+			"apps/desktop/src/main/localDb/__tests__/migrationCompatibility.test.ts": { resetModules: 1, realWaits: 1, shortRealWaits: 0, sourceReads: 0, nonBigintInode: 0 },
+			"apps/desktop/src/main/localDb/__tests__/ordinary.test.ts": { resetModules: 0, realWaits: 0, shortRealWaits: 0, sourceReads: 1, nonBigintInode: 0 },
+			"scripts/__tests__/dev-docs-contract.test.mjs": { resetModules: 1, realWaits: 1, shortRealWaits: 0, sourceReads: 0, nonBigintInode: 0 },
+			...Object.fromEntries(designContracts.map(file => ["scripts/__tests__/" + file, { resetModules: 1, realWaits: 1, shortRealWaits: 0, sourceReads: 0, nonBigintInode: 0 }])),
+			"scripts/__tests__/ordinary.test.mjs": { resetModules: 0, realWaits: 0, shortRealWaits: 0, sourceReads: 1, nonBigintInode: 0 },
+			"scripts/__tests__/runner.test.mjs": { resetModules: 1, realWaits: 1, shortRealWaits: 0, sourceReads: 1, nonBigintInode: 0 },
 		});
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });
 	}
 });
 
-test("compareWithBaseline only lets counts stay or shrink", () => {
+test("compareWithBaseline only lets counts stay or shrink", async () => {
 	const baseline = { "a.test.ts": { resetModules: 2 } };
 	const pass = compareWithBaseline(
 		{ "a.test.ts": { resetModules: 1, realWaits: 0, sourceReads: 0 } },
@@ -427,18 +482,14 @@ test("compareWithBaseline only lets counts stay or shrink", () => {
 		["a.test.ts:resetModules:2", "new.test.ts:realWaits:0"],
 	);
 
-	// Exercise the real CLI in its own Git repository. A same-PR JSON edit must
-	// not become trusted merely because it was committed or --update was used.
-	// Node resolves ESM entry points through symlinks; macOS os.tmpdir() may use
-	// /var while import.meta.url uses /private/var. Match the real CLI path so
-	// its main guard runs rather than silently exiting before creating a baseline.
+	// Exercise the real gate against a temporary Git repository. Run most state
+	// transitions in-process via main(..., { root, env }) to stay within the 5s
+	// unit budget, plus one real CLI subprocess smoke to guard the entrypoint.
 	const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "cindy-hygiene-ratchet-")));
 	const baselinePath = path.join(root, "scripts", "test-hygiene-baseline.json");
 	const testPath = path.join(root, "apps", "sample", "sample.test.ts");
 	const relativeTestPath = "apps/sample/sample.test.ts";
 	const scriptPath = path.join(root, "scripts", "check-test-hygiene.mjs");
-	// The copied CLI still uses Desktop's declared TypeScript parser; make that
-	// existing dependency available in this deliberately dependency-free repo.
 	const requireDesktop = createRequire(new URL("../../apps/desktop/package.json", import.meta.url));
 	const parserModules = path.dirname(path.dirname(path.dirname(requireDesktop.resolve("typescript"))));
 	const environment = { ...process.env, CI: "", GITHUB_EVENT_PATH: "", GITHUB_EVENT_NAME: "", GITHUB_BASE_REF: "", GITHUB_SHA: "", NODE_PATH: parserModules };
@@ -447,8 +498,21 @@ test("compareWithBaseline only lets counts stay or shrink", () => {
 	const commit = () => { git("add", "."); git("-c", "user.name=Hygiene Test", "-c", "user.email=hygiene@example.invalid", "commit", "-s", "-qm", "fixture"); return git("rev-parse", "HEAD"); };
 	const writeBaseline = files => fs.writeFileSync(baselinePath, JSON.stringify({ files }));
 	const writeReads = count => fs.writeFileSync(testPath, Array.from({ length: count }, (_, index) => "readFileSync(resolve(process.cwd(), 'src/input-" + index + ".ts'), 'utf8');").join("\n"));
-	const cli = (args = [], extraEnv = {}) => spawnSync(process.execPath, [scriptPath, ...args], { cwd: root, env: { ...environment, ...extraEnv }, encoding: "utf8" });
-	const output = result => (result.stdout ?? "") + (result.stderr ?? "");
+	const runGate = async (args = [], extraEnv = {}) => {
+		const lines = [];
+		try {
+			const status = await main(args, {
+				root,
+				env: { ...environment, ...extraEnv },
+				log: message => lines.push(String(message)),
+				error: message => lines.push(String(message)),
+			});
+			return { status, output: lines.join("\n") };
+		} catch (error) {
+			lines.push(`[test-hygiene] ${error.message}`);
+			return { status: 2, output: lines.join("\n") };
+		}
+	};
 	try {
 		fs.mkdirSync(path.dirname(testPath), { recursive: true });
 		fs.mkdirSync(path.dirname(scriptPath), { recursive: true });
@@ -458,12 +522,21 @@ test("compareWithBaseline only lets counts stay or shrink", () => {
 		git("init", "-q", "-b", "main");
 		const firstIntroduction = commit();
 		git("update-ref", "refs/remotes/origin/main", firstIntroduction);
-		const bootstrap = cli(["--update"]);
-		assert.equal(bootstrap.status, 0, output(bootstrap));
-		assert.match(output(bootstrap), /baseline updated: 1 files/);
+		const bootstrap = await runGate(["--update"]);
+		assert.equal(bootstrap.status, 0, bootstrap.output);
+		assert.match(bootstrap.output, /baseline updated: 1 files/);
 		assert.deepEqual(JSON.parse(fs.readFileSync(baselinePath, "utf8")).files,
 			{ [relativeTestPath]: { sourceReads: 1 } });
-		assert.equal(cli().status, 0);
+		// One real CLI subprocess smoke verifies the symlink-aware entrypoint guard.
+		const cliSmoke = spawnSync(process.execPath, [scriptPath], { cwd: root, env: environment, encoding: "utf8" });
+		assert.equal(cliSmoke.status, 0, (cliSmoke.stdout ?? "") + (cliSmoke.stderr ?? ""));
+		// Even before the bootstrapped baseline reaches the trusted Git base, a
+		// second --update must refuse to raise counts already recorded locally.
+		writeReads(2);
+		const raisedAfterBootstrap = await runGate(["--update"]);
+		assert.notEqual(raisedAfterBootstrap.status, 0);
+		assert.match(raisedAfterBootstrap.output, /refusing to raise sourceReads/i);
+		writeReads(1);
 		const trusted = commit();
 		git("update-ref", "refs/remotes/origin/main", trusted);
 		writeReads(2);
@@ -471,56 +544,130 @@ test("compareWithBaseline only lets counts stay or shrink", () => {
 		commit();
 		const raised = fs.readFileSync(baselinePath, "utf8");
 		for (const args of [[], ["--update"]]) {
-			const result = cli(args);
+			const result = await runGate(args);
 			assert.notEqual(result.status, 0, "committed hand-raised baseline must fail");
-			assert.match(output(result), /baseline.*(?:increase|raise)/i);
+			assert.match(result.output, /baseline.*(?:increase|raise)/i);
 			assert.equal(fs.readFileSync(baselinePath, "utf8"), raised);
 		}
 		const eventPath = path.join(root, "github-event.json");
 		// Regression: after fixing source debt, --update used to reject the old
-		// raised JSON before it could generate a safe replacement. The real CLI
+		// raised JSON before it could generate a safe replacement. The real gate
 		// must repair it while still rejecting outstanding increases above.
 		writeReads(1);
-		const repaired = cli(["--update"]);
-		assert.equal(repaired.status, 0, output(repaired));
+		const repaired = await runGate(["--update"]);
+		assert.equal(repaired.status, 0, repaired.output);
 		assert.deepEqual(JSON.parse(fs.readFileSync(baselinePath, "utf8")).files,
 			{ [relativeTestPath]: { sourceReads: 1 } });
 		writeReads(2);
 		writeBaseline({ [relativeTestPath]: { sourceReads: 2 } });
 		for (const [eventName, event] of [["pull_request", { pull_request: { base: { sha: trusted } } }], ["merge_group", { merge_group: { base_sha: trusted } }], ["push", { before: trusted }]]) {
 			fs.writeFileSync(eventPath, JSON.stringify(event));
-			const result = cli([], { GITHUB_EVENT_NAME: eventName, GITHUB_EVENT_PATH: eventPath, GITHUB_BASE_REF: eventName === "pull_request" ? "main" : "" });
+			const result = await runGate([], { GITHUB_EVENT_NAME: eventName, GITHUB_EVENT_PATH: eventPath, GITHUB_BASE_REF: eventName === "pull_request" ? "main" : "" });
 			assert.notEqual(result.status, 0, eventName);
-			assert.match(output(result), /baseline.*(?:increase|raise)/i);
+			assert.match(result.output, /baseline.*(?:increase|raise)/i);
 		}
 		fs.writeFileSync(eventPath, JSON.stringify({ pull_request: { base: { sha: "1".repeat(40) } } }));
-		const unavailableCommit = cli([], { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventPath, GITHUB_BASE_REF: "main" });
+		const unavailableCommit = await runGate([], { GITHUB_EVENT_NAME: "pull_request", GITHUB_EVENT_PATH: eventPath, GITHUB_BASE_REF: "main" });
 		assert.notEqual(unavailableCommit.status, 0);
-		assert.match(output(unavailableCommit), /trusted.*base/i);
+		assert.match(unavailableCommit.output, /trusted.*base/i);
 		for (const invalidBaseline of [{ files: { [relativeTestPath]: { sourceReads: "unlimited" } } }, { files: [] }, null]) {
 			fs.writeFileSync(baselinePath, JSON.stringify(invalidBaseline));
-			const invalid = cli();
+			const invalid = await runGate();
 			assert.notEqual(invalid.status, 0);
-			assert.match(output(invalid), /invalid baseline/i);
+			assert.match(invalid.output, /invalid baseline/i);
 		}
 		fs.unlinkSync(baselinePath);
 		for (const args of [[], ["--update"]]) {
-			const removed = cli(args);
+			const removed = await runGate(args);
 			assert.notEqual(removed.status, 0);
-			assert.match(output(removed), /baseline.*missing|baseline.*removed/i);
+			assert.match(removed.output, /baseline.*missing|baseline.*removed/i);
 			assert.equal(fs.existsSync(baselinePath), false);
 		}
 		writeBaseline({ [relativeTestPath]: { sourceReads: 1 } });
 		writeReads(0);
-		const tightened = cli(["--update"]);
-		assert.equal(tightened.status, 0, output(tightened));
+		const tightened = await runGate(["--update"]);
+		assert.equal(tightened.status, 0, tightened.output);
 		assert.deepEqual(JSON.parse(fs.readFileSync(baselinePath, "utf8")).files, {});
-		assert.equal(cli().status, 0);
+		const cleanCheck = await runGate();
+		assert.equal(cleanCheck.status, 0, cleanCheck.output);
+
+		// Legacy baseline without `rules` tracks only the 3 legacy rules: --update
+		// adopts newly introduced rules' current debt while keeping legacy counts
+		// locked, and once promoted to trusted base, raising a new rule or dropping
+		// tracked rules metadata must fail.
+		const newRulesSource = [
+			"import fs from 'node:fs';",
+			"readFileSync(resolve(process.cwd(), 'src/input.ts'), 'utf8');",
+			"setTimeout(done, 25);",
+			"expect(fs.statSync('a').ino).toBe(1);",
+		].join("\n");
+		fs.writeFileSync(testPath, newRulesSource);
+		fs.writeFileSync(baselinePath, JSON.stringify({
+			description: "legacy",
+			files: { [relativeTestPath]: { sourceReads: 1 } },
+		}, null, 2));
+		const legacyTrusted = commit();
+		git("update-ref", "refs/remotes/origin/main", legacyTrusted);
+
+		const beforeAdopt = await runGate();
+		assert.notEqual(beforeAdopt.status, 0);
+		assert.match(beforeAdopt.output, /shortRealWaits/);
+		assert.match(beforeAdopt.output, /nonBigintInode/);
+
+		fs.writeFileSync(testPath, newRulesSource + "\nreadFileSync(resolve(process.cwd(), 'src/input2.ts'), 'utf8');");
+		const raisedLegacy = await runGate(["--update"]);
+		assert.notEqual(raisedLegacy.status, 0);
+		assert.match(raisedLegacy.output, /refusing to raise sourceReads/i);
+
+		fs.writeFileSync(testPath, newRulesSource);
+		const adopted = await runGate(["--update"]);
+		assert.equal(adopted.status, 0, adopted.output);
+		const adoptedBody = JSON.parse(fs.readFileSync(baselinePath, "utf8"));
+		assert.deepEqual(adoptedBody.rules, ["resetModules", "realWaits", "shortRealWaits", "sourceReads", "nonBigintInode"]);
+		assert.deepEqual(adoptedBody.files, {
+			[relativeTestPath]: { shortRealWaits: 1, sourceReads: 1, nonBigintInode: 1 },
+		});
+		const afterAdopt = await runGate();
+		assert.equal(afterAdopt.status, 0, afterAdopt.output);
+
+		fs.writeFileSync(baselinePath, JSON.stringify({
+			...adoptedBody,
+			files: { [relativeTestPath]: { shortRealWaits: 2, sourceReads: 1, nonBigintInode: 1 } },
+		}, null, 2));
+		const inflatedNew = await runGate();
+		assert.notEqual(inflatedNew.status, 0);
+		assert.match(inflatedNew.output, /tightened/i);
+
+		fs.writeFileSync(baselinePath, JSON.stringify(adoptedBody, null, 2));
+		const promotedTrusted = commit();
+		git("update-ref", "refs/remotes/origin/main", promotedTrusted);
+
+		fs.writeFileSync(testPath, newRulesSource + "\nexpect(fs.statSync('b').ino).toBe(2);");
+		fs.writeFileSync(baselinePath, JSON.stringify({
+			...adoptedBody,
+			files: { [relativeTestPath]: { shortRealWaits: 1, sourceReads: 1, nonBigintInode: 2 } },
+		}, null, 2));
+		for (const args of [[], ["--update"]]) {
+			const raisedNew = await runGate(args);
+			assert.notEqual(raisedNew.status, 0, `expected failure for ${JSON.stringify(args)}`);
+			assert.match(raisedNew.output, /baseline.*(?:increase|raise)|refusing to raise/i);
+		}
+
+		fs.writeFileSync(testPath, newRulesSource);
+		fs.writeFileSync(baselinePath, JSON.stringify({
+			...adoptedBody,
+			rules: ["resetModules", "realWaits", "sourceReads"],
+			files: { [relativeTestPath]: { sourceReads: 1 } },
+		}, null, 2));
+		const droppedRule = await runGate();
+		assert.notEqual(droppedRule.status, 0);
+		assert.match(droppedRule.output, /invalid baseline rules/i);
+
 		git("update-ref", "-d", "refs/remotes/origin/main");
 		for (const args of [[], ["--update"]]) {
-			const missing = cli(args);
+			const missing = await runGate(args);
 			assert.notEqual(missing.status, 0);
-			assert.match(output(missing), /trusted.*base/i);
+			assert.match(missing.output, /trusted.*base/i);
 		}
 	} finally {
 		fs.rmSync(root, { recursive: true, force: true });

@@ -1,4 +1,9 @@
 import { closeFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
+import {
+  clearSetupMigrationOfferBanner,
+  closeSetupMigration,
+  stopSetupMigrationWalkthrough,
+} from '@/features/setup-migration/setupMigrationStore';
 import { resetTaskTagCatalogCache } from '@/features/task-tags/taskTagEvents';
 import {
   createContext,
@@ -16,7 +21,7 @@ import { soleLoginMethod } from '@cindy/auth-client';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { clearWorkersCache } from '@/features/cc-agent/hooks/useWorkers';
 import { setSelectedMachineOwner } from '@/features/device-link/selectedMachineStore';
-import { setCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
+import { setCurrentAuthDeviceId, useCurrentAuthDeviceId } from '@/lib/authDeviceIdStore';
 import { createLogger } from '@/lib/logger';
 import { getLoginEmailCaptchaGate } from '@/lib/loginCaptchaGate';
 import { toast } from '@/lib/toast';
@@ -49,6 +54,7 @@ import { setModelEnginePrefsOwner } from '@/state/modelEnginePrefs';
 import { setModelFavoritesOwner } from '@/state/modelFavorites';
 import { setRecentModelsOwner } from '@/state/recentModels';
 import { setProviderModelMemoryOwner } from '@/state/providerModelMemory';
+import { setModelDisplayNameCacheOwner } from '@/state/modelDisplayNameCache';
 import { setAgentDeviceModelMemoryOwner } from '@/state/agentDeviceModelMemory';
 import { setFavoriteAnchorMemoryOwner } from '@/state/favoriteAnchorMemory';
 import { setNewMakerDraftOwner } from '@/state/newMakerDraft';
@@ -114,7 +120,7 @@ export interface AuthContextValue {
   logout: () => Promise<void>;
   listAccounts: () => Promise<DesktopAccountSwitcherSnapshot>;
   syncAccounts: () => Promise<DesktopAccountSwitcherSnapshot>;
-  switchAccount: (accountKey: string) => Promise<void>;
+  switchAccount: (accountKey: string, options?: { interruptConfirmed?: boolean }) => Promise<void>;
   beginAddAccount: () => Promise<DesktopLoginActionResult>;
   cancelAddAccount: () => Promise<void>;
   /** null explicitly marks clients that cannot create a local identity. */
@@ -153,6 +159,9 @@ function publishDataOwnerGeneration(
   const ownerChanged = previousOwnerId !== dataOwnerId;
   if (ownerChanged) {
     closeFirstRunGuide();
+    closeSetupMigration();
+    stopSetupMigrationWalkthrough();
+    clearSetupMigrationOfferBanner();
     resetTaskTagCatalogCache();
     invalidateRemoteCatalogSnapshots();
   }
@@ -362,6 +371,8 @@ export function AuthProvider({
       setDataOwnerGenerationState(state.ownerGeneration);
       setNewMakerDraftOwner(state.dataOwnerId);
       setProviderModelMemoryOwner(state.dataOwnerId);
+      // trigger 展示名缓存同分区;换账号/登出时上一账号的名字随即清掉。
+      setModelDisplayNameCacheOwner(state.dataOwnerId);
       setAgentDeviceModelMemoryOwner(state.dataOwnerId);
       // 模型选择器的持久记忆与 newMakerDraft 同待遇:同一处、同一个 dataOwnerId、
       // 登出时同样传 null(state.dataOwnerId 在 signed-out 快照里就是 null,分区键退回
@@ -613,8 +624,12 @@ export function AuthProvider({
   const syncAccounts = useCallback(() => authServiceRef.current!.syncAccounts(), []);
 
   const switchAccount = useCallback(
-    (accountKey: string) =>
-      runDataOwnerBoundary(() => authServiceRef.current!.switchAccount(accountKey)),
+    (accountKey: string, options?: { interruptConfirmed?: boolean }) =>
+      runDataOwnerBoundary(() =>
+        options === undefined
+          ? authServiceRef.current!.switchAccount(accountKey)
+          : authServiceRef.current!.switchAccount(accountKey, options),
+      ),
     [runDataOwnerBoundary],
   );
 
@@ -773,12 +788,12 @@ export function AuthProvider({
 }
 
 /**
- * 本机设备 id（与 device-link 的本机 deviceId 同源）；不在 AuthProvider 内（独立预览、
- * 单测）或尚未初始化时为 null。只读展示用途（如判断一条消息是不是本机发出的），
- * 不抛错，便于在任意聊天视图里调用。
+ * 本机设备 id（与 device-link 的本机 deviceId 同源）。复用 AuthProvider 写入的只读快照，
+ * 全局确认框等 Provider 外的视图也保持相同设备身份；尚无快照的独立预览／单测为 null。
+ * 仅供展示与本机读取归一化，不替代 Main 的授权判断。
  */
 export function useOptionalAuthDeviceId(): string | null {
-  return useContext(AuthContext)?.deviceId ?? null;
+  return useCurrentAuthDeviceId() ?? null;
 }
 
 /** Data owner generation; 0 outside AuthProvider. Lets account-scoped views reload on a switch. */

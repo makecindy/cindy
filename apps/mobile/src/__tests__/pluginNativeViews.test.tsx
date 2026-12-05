@@ -313,6 +313,7 @@ vi.mock("@/auth/authOwnerGeneration", () => ({
   subscribeMobileAuthOwner: () => () => {},
 }));
 vi.mock('@/device-link/useDeviceProviders', () => ({ useDeviceProviders: () => ({ providers: [], ready: true }) }));
+vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => ({ invoke: vi.fn() }) }));
 vi.mock('@/device-link/useMobileMakerTransport', () => ({ useMobileMakerTransport: () => bridge.maker }));
 // This native-view fixture has no directory transport or Expo runtime. Remote directory
 // behavior is covered by remoteAgentCatalogsProviderShare and pluginModelPickerDraft.

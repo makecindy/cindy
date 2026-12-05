@@ -22,6 +22,8 @@ export type SessionQueueControlErrorCode =
   | 'NOT_FOUND'
   | 'QUEUED_MESSAGE_NOT_FOUND'
   | 'MESSAGE_CONSUMING'
+  | 'MESSAGE_HELD'
+  | 'QUEUE_HELD_BOUNDARY'
   | 'NOT_AUTHORIZED'
   | 'UNSUPPORTED_CAPABILITY'
   | 'INVALID_ARGS'
@@ -85,6 +87,7 @@ export interface SessionRuntimeRouteSource {
   providerDeviceName: string | null;
   accountId?: string | null;
   managedBy?: 'model-group' | 'provider-group' | null;
+  modelGroup?: { id: string; name: string } | null;
 }
 
 export interface SessionRuntimeSnapshot<Kind extends EngineKind = AgentKind> extends SessionActivitySnapshot {
@@ -146,6 +149,17 @@ export interface SessionControlDeps {
   }): Promise<
     ControlResult<{ queuedMessageId: string; position: number }, SessionQueueControlErrorCode>
   >;
+  /** 把队列停点移到这条消息上(至多一个)。 */
+  holdQueuedMessage(params: {
+    callerSessionId?: string;
+    targetSessionId: string;
+    queuedMessageId: string;
+  }): Promise<ControlResult<{ queuedMessageId: string }, SessionQueueControlErrorCode>>;
+  /** 解掉目标队列上的停点：session 调用只能解自己的，插件调用与设置停点同权限。 */
+  releaseQueueHold(params: {
+    callerSessionId?: string;
+    targetSessionId: string;
+  }): Promise<ControlResult<{ released: true }, SessionQueueControlErrorCode>>;
   steerSession(params: {
     callerSessionId?: string;
     targetSessionId: string;
@@ -176,6 +190,7 @@ export interface SessionControlDeps {
       harness?: AgentKind;
       agentDeviceId?: string | null;
       model?: string;
+      modelGroup?: string;
       providerId?: string | null;
       effort?: Effort;
       fastMode?: boolean | 'ultrafast';
@@ -190,6 +205,7 @@ export interface SessionControlDeps {
         effectiveProfile: SessionRuntimeProfile;
         pendingMutation: SessionRuntimeSnapshot['pendingMutation'];
         permissionMode?: PermissionMode;
+        modelGroup?: string;
       },
       'NOT_FOUND' | 'CONFLICT' | 'INVALID_ARGS' | 'ROUTE_UNAVAILABLE' | 'UNSUPPORTED_CAPABILITY' | RemoteSessionControlErrorCode
     > & { data?: Record<string, unknown> }
@@ -425,6 +441,71 @@ export function registerMoveSessionQueuedMessageTool(
   });
 }
 
+export function registerHoldSessionQueuedMessageTool(
+  registry: XdtHelperToolRegistry,
+  deps: SessionControlDeps,
+): void {
+  registry.register({
+    name: 'hold_session_queued_message',
+    category: 'control',
+    description:
+      '把队列停点挂到一条排队消息上:它之前的消息照常执行,到它为止不再自动发送,等你决定。' +
+      '至多一个停点,设新的会把旧的(包括用户手设的)顶掉。' +
+      SESSION_QUEUE_MANAGEABLE_SCOPE +
+      '失败码: QUEUED_MESSAGE_NOT_FOUND / MESSAGE_CONSUMING(已开始投递,停点没设上) / NOT_AUTHORIZED。',
+    inputShape: {
+      session_id: z.string().min(1).describe('目标 session id(操作自己任务的队列时传当前 session id)。'),
+      queued_message_id: z.string().min(1).describe('来自 send_to_session 或 list_session_queue 的消息 id。'),
+    },
+    handler: async ({ session_id, queued_message_id }) => {
+      const normalized = normalizeControlSessionId(session_id);
+      if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
+      const callerSessionId = requireCallerSession(deps);
+      if (!callerSessionId && deps.getSessionContext().hostCaller?.kind !== 'plugin') {
+        return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法校验消息所有权。');
+      }
+      const result = await deps.holdQueuedMessage({
+        callerSessionId: callerSessionId ?? undefined,
+        targetSessionId: normalized.sessionId,
+        queuedMessageId: queued_message_id,
+      });
+      if (!result.ok) return mapControlFailure(result);
+      return okPayload({ session_id: normalized.sessionId, queued_message_id: result.queuedMessageId, held: true });
+    },
+  });
+}
+
+export function registerReleaseSessionQueueHoldTool(
+  registry: XdtHelperToolRegistry,
+  deps: SessionControlDeps,
+): void {
+  registry.register({
+    name: 'release_session_queue_hold',
+    category: 'control',
+    description:
+      '解掉目标队列上的停点，队列恢复自动派发。session 调用只能解自己任务的队列；插件调用与设置停点同权限，由宿主复核插件身份。',
+    inputShape: {
+      session_id: z.string().min(1).describe('要解除停点的 session id。'),
+    },
+    handler: async ({ session_id }) => {
+      const normalized = normalizeControlSessionId(session_id);
+      if (!normalized.ok) return errorPayload('INVALID_ARGS', normalized.message);
+      // 插件没有自己的队列：与 hold/插话/排序 一致，插件可操作它正在服务的队列，
+      // 权限由宿主复核；只有既无 session 也无插件身份的调用才拒绝。
+      const callerSessionId = requireCallerSession(deps);
+      if (!callerSessionId && deps.getSessionContext().hostCaller?.kind !== 'plugin') {
+        return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，无法校验消息所有权。');
+      }
+      const result = await deps.releaseQueueHold({
+        callerSessionId: callerSessionId ?? undefined,
+        targetSessionId: normalized.sessionId,
+      });
+      if (!result.ok) return mapControlFailure(result);
+      return okPayload({ session_id: normalized.sessionId, held: false });
+    },
+  });
+}
+
 export function registerSteerSessionTool(
   registry: XdtHelperToolRegistry,
   deps: SessionControlDeps,
@@ -508,7 +589,7 @@ export function registerGetSessionRuntimeTool(
     description:
       '只读查询本机或同账号已授权电脑上 session 的统一状态（本机传 session_id 或省略查当前任务，跨电脑传 deviceId::sessionId）：' +
       '记录生命周期、运行/等待/正常结束/出错结束、标题工作流语义、开始时间、最后活动时间、动作摘要、优雅停止状态，' +
-      '以及运行时模型组合（含 provider_device_id 供应电脑）、脱敏来源投影（route_source：local/device/share、设备名、本机订阅账号槽位与路由托管方）、' +
+      '以及运行时模型组合（含 provider_device_id 供应电脑）、脱敏来源投影（route_source：local/device/share、设备名、本机订阅账号槽位、路由托管方与当前绑定的自定义路由/模型组 model_group）、' +
       '最近一次路由切换归因（last_route_change：时间/发起方/原因码/from→to）、待生效修改和 generation；' +
       'pending.source=user 表示用户在面板里登记、下一条消息发送时才生效的选择。不返回提示词正文、工具参数、邮箱或凭证。',
     inputShape: {
@@ -590,6 +671,7 @@ function routeSourcePayload(source: SessionRuntimeRouteSource) {
     provider_device_name: source.providerDeviceName,
     ...(source.accountId !== undefined ? { account_id: source.accountId } : {}),
     ...(source.managedBy !== undefined ? { managed_by: source.managedBy } : {}),
+    ...(source.modelGroup ? { model_group: source.modelGroup } : {}),
   };
 }
 
@@ -620,7 +702,8 @@ export function registerSetSessionRuntimeTool(
     name: 'set_session_runtime',
     category: 'control',
     description:
-      '原子调整当前、本机指定或同账号已授权电脑上任务（跨电脑传 deviceId::sessionId）的模型供应电脑（provider_device_id）、引擎（harness）、来源（provider_id）、模型、推理强度、Fast 与权限档。' +
+      '原子调整当前、本机指定或同账号已授权电脑上任务（跨电脑传 deviceId::sessionId）的自定义路由/模型组（model_group）、模型供应电脑（provider_device_id）、引擎（harness）、来源（provider_id）、模型、推理强度、Fast 与权限档。' +
+      '当用户说「把模型换成专家/苦工/某某路由」时，先用 list_available_models 查看 custom_routes[].id，再用 get_session_runtime 获取 generation，最后传 model_group: id 切换并绑定持续托管（可搭配 effort / fast / permission_mode，不可与 harness / model / provider_id / provider_device_id 同传）。' +
       '省略 session_id 时作用于当前任务；临时调整在忙碌任务的当前 turn 结束后生效。先用 get_session_runtime 或 get_task_digest 读取 generation，再用 expected_generation 防止覆盖并发修改。' +
       '提供 harness 时必须同时指定 model；提供 provider_device_id（或兼容别名 agent_device_id）时可单独切供应电脑（省略 harness/model 即保持当前引擎与模型、不沿用旧电脑的 provider_id），' +
       '也可搭配 harness/model/provider_id 一起切换。完整引擎选择或跨供应电脑切换会保存到目标任务并在下一条消息发送时切换（返回 next_send）；' +
@@ -629,6 +712,13 @@ export function registerSetSessionRuntimeTool(
     inputShape: {
       harness: z.enum(['claude-code', 'codex', 'pi']).optional().describe('目标执行引擎；提供时必须同时指定 model。'),
       session_id: z.string().min(1).optional().describe('目标 session id；省略时使用当前任务，跨电脑传 deviceId::sessionId。'),
+      model_group: z
+        .string()
+        .trim()
+        .min(1)
+        .max(64)
+        .optional()
+        .describe('自定义路由 / 模型组 id（取 list_available_models 的 custom_routes[].id 或 merged_provider_routes[].id）。按路由自动选路并绑定持续托管；不能与 harness / model / provider_id / provider_device_id / agent_device_id 同传，可搭配 effort / fast / permission_mode。'),
       provider_device_id: z
         .string()
         .min(1)
@@ -658,7 +748,7 @@ export function registerSetSessionRuntimeTool(
           '必填:先调用 get_session_runtime 或 get_task_digest 读取当前 generation 并原样传回,用于防止覆盖并发修改。',
         ),
     },
-    handler: async ({ session_id, harness, provider_device_id, agent_device_id, provider_id, model, effort, fast, permission_mode, expected_generation }) => {
+    handler: async ({ session_id, harness, model_group, provider_device_id, agent_device_id, provider_id, model, effort, fast, permission_mode, expected_generation }) => {
       const rawTarget = session_id ?? requireCallerSession(deps);
       if (!rawTarget) {
         return errorPayload('NO_SESSION_CONTEXT', '当前 MCP 调用没有绑定 session，请显式提供 session_id。');
@@ -673,10 +763,22 @@ export function registerSetSessionRuntimeTool(
       if (!devicePatch.ok) {
         return errorPayload('INVALID_ARGS', devicePatch.message);
       }
+      if (
+        model_group !== undefined
+        && (
+          harness !== undefined
+          || devicePatch.agentDeviceId !== undefined
+          || provider_id !== undefined
+          || model !== undefined
+        )
+      ) {
+        return errorPayload('INVALID_ARGS', 'model_group 不能与 harness / model / provider_id / provider_device_id 同时提供。');
+      }
       if (harness !== undefined && !model?.trim()) {
         return errorPayload('INVALID_ARGS', '提供 harness 时必须同时指定目标 model。');
       }
       if (
+        model_group === undefined &&
         devicePatch.agentDeviceId === undefined &&
         provider_id === undefined &&
         model === undefined &&
@@ -684,7 +786,7 @@ export function registerSetSessionRuntimeTool(
         fast === undefined &&
         permission_mode === undefined
       ) {
-        return errorPayload('INVALID_ARGS', '至少提供 provider_device_id、provider_id、model、effort、fast 或 permission_mode 之一。');
+        return errorPayload('INVALID_ARGS', '至少提供 model_group、provider_device_id、provider_id、model、effort、fast 或 permission_mode 之一。');
       }
       if (expected_generation === undefined) {
         // schema 已必填,此分支为纵深防御:任何绕过 zod 的调用路径仍拿到同一引导。
@@ -696,6 +798,7 @@ export function registerSetSessionRuntimeTool(
         expectedGeneration: expected_generation,
         patch: {
           ...(harness !== undefined ? { harness } : {}),
+          ...(model_group !== undefined ? { modelGroup: model_group } : {}),
           ...(devicePatch.agentDeviceId !== undefined ? { agentDeviceId: devicePatch.agentDeviceId } : {}),
           ...(provider_id !== undefined ? { providerId: provider_id } : {}),
           ...(model !== undefined ? { model } : {}),
@@ -709,6 +812,7 @@ export function registerSetSessionRuntimeTool(
         session_id: normalized.sessionId,
         status: result.status,
         generation: result.generation,
+        ...(result.modelGroup ? { model_group: result.modelGroup } : {}),
         ...(result.permissionMode !== undefined ? { permission_mode: result.permissionMode } : {}),
         effective: runtimeProfilePayload(result.effectiveProfile),
         pending: result.pendingMutation

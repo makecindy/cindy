@@ -659,12 +659,13 @@ describe('ModelSelector trigger variants', () => {
     const modelButton = { name: /Current: Opus 4\.8/ };
     const { rerender } = render(React.createElement(ModelSelector, props));
     expect(screen.getByRole('button', modelButton)).toBeTruthy();
-    // 这个文件里的 Popover 是常开的替身:只核对强度按钮带着「拉杆」这份内容;开合与 Esc 逐层关闭
-    // 由 ui:check 的 model-quick-config 场景在真实窗口里验证。
+    fireEvent.click(screen.getByRole('button', effortButton));
     const menu = document.querySelector('[data-effort-quick-menu]') as HTMLElement;
     expect(within(menu).getByRole('slider').getAttribute('aria-valuetext')).toBeTruthy();
 
     const selection = { type: 'route' as const, id: 'managed' };
+    // 自定义智能路由持续托管且落定具体模型时（!isSourceRoute），按钮显示路由名 + 半角括号极简短名 `(Opus 4.8)`，
+    // 且与普通模型交互统一：右侧同样拆出仅含思考强度的快捷按钮（不含速度档，2026-12-02 用户裁决）。
     rerender(React.createElement(ModelSelector, {
       ...props,
       modelGroups: {
@@ -674,8 +675,40 @@ describe('ModelSelector trigger variants', () => {
         onSelect: vi.fn(),
       },
     }));
+    const managedBtn = screen.getByRole('button', { name: /Managed route/ });
+    expect(managedBtn).toBeTruthy();
+    expect(managedBtn.querySelector('[data-model-group-trigger-model]')?.textContent).toBe('(Opus 4.8)');
+    expect(screen.getByRole('button', effortButton)).toBeTruthy();
+    const managedMenu = document.querySelector('[data-effort-quick-menu]') as HTMLElement;
+    expect(within(managedMenu).getByRole('slider')).toBeTruthy();
+    expect(within(managedMenu).queryByRole('radio')).toBeNull();
+
+    // pendingSwitch 未落定具体模型时，不显示括号短名，仍可调节思考强度。
+    rerender(React.createElement(ModelSelector, {
+      ...props,
+      modelGroups: {
+        config: { routes: [] },
+        active: selection,
+        managedMeta: { selection, routeName: 'Managed route', autoSwitch: false, pendingSwitch: true, deferredEffort: 'high' },
+        onSelect: vi.fn(),
+      },
+    }));
+    const pendingBtn = screen.getByRole('button', { name: /Managed route/ });
+    expect(pendingBtn.querySelector('[data-model-group-trigger-model]')).toBeNull();
+    expect(screen.getByRole('button', effortButton)).toBeTruthy();
+
+    // 合并供应商路由持续托管时（isSourceRoute: true），按钮仍显示具体模型名并叠路由角标，且同样拆出右侧快捷按钮。
+    rerender(React.createElement(ModelSelector, {
+      ...props,
+      modelGroups: {
+        config: { routes: [] },
+        active: selection,
+        managedMeta: { selection, routeName: 'Anthropic', isSourceRoute: true, autoSwitch: true },
+        onSelect: vi.fn(),
+      },
+    }));
     expect(screen.getByRole('button', modelButton)).toBeTruthy();
-    expect(screen.queryByRole('button', effortButton)).toBeNull();
+    expect(screen.getByRole('button', effortButton)).toBeTruthy();
   });
 
   it('keeps required model status tags as the fluid picker narrows', () => {
@@ -1619,7 +1652,13 @@ describe('ModelSelector trigger variants', () => {
 
   // Unit: the saved route is unchanged while its first account model read times out.
   // A complete empty list and a failed read previously rendered the same red error.
+  // Windows CI run 46749184550: finding the retry button did not mean discovery had
+  // settled. Hold the opening read in flight to cover that missing lifecycle boundary
+  // through the real selector, then retry and select from the confirmed catalog.
   it('keeps Astra identifiable and retries an unconfirmed subscription catalog', async () => {
+    let finishAutoRefresh!: (value: { ok: true }) => void;
+    const autoRefresh = new Promise<{ ok: true }>((resolve) => { finishAutoRefresh = resolve; });
+    requestProviderModelsAutoRefresh.mockImplementationOnce(() => autoRefresh);
     const source = { id: 'openai', name: 'OpenAI', connected: true, agents: ['codex'], routing: { codex: {} } };
     providersRef.providers = [{
       ...source, connected: false, subscriptionReadUnavailable: true, subscriptionModelsConfirmedAt: 123,
@@ -1634,13 +1673,26 @@ describe('ModelSelector trigger variants', () => {
     const view = render(React.createElement(ModelSelector, props));
     const trigger = screen.getByRole('button', { name: /模型列表暂未更新.*Astra from last confirmed list/i });
     fireEvent.click(trigger);
-    const retry = await screen.findByRole('button', { name: '重新读取模型' });
+    const retry = await screen.findByRole<HTMLButtonElement>('button', { name: '重新读取模型' });
+    expect(requestProviderModelsAutoRefresh).toHaveBeenCalledOnce();
+    expect(retry.disabled).toBe(true);
+    fireEvent.click(retry);
+    expect(refresh).not.toHaveBeenCalled();
+    await act(async () => { finishAutoRefresh({ ok: true }); await autoRefresh; });
+    await waitFor(() => { expect(retry.disabled).toBe(false); });
     await act(async () => { fireEvent.click(retry); });
     expect(refresh).toHaveBeenCalledWith('openai');
+    expect(refresh).toHaveBeenCalledOnce();
     expect(props.onReconnectSource).not.toHaveBeenCalled();
-    providersRef.providers = [{ ...source, models: { codex: [{ id: props.modelId, name: 'GPT-6.2 Astra', efforts: ['high'] }] } }];
+    providersRef.providers = [{ ...source, models: { codex: [
+      { id: props.modelId, name: 'GPT-6.2 Astra', efforts: ['high'] },
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', efforts: ['high'] },
+    ] } }];
     view.rerender(React.createElement(ModelSelector, { ...props, sourceDisconnected: false }));
     expect(screen.getByRole('button', { name: /Select model.*GPT-6.2 Astra/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '重新读取模型' })).toBeNull();
+    await act(async () => { fireEvent.click(screen.getByRole('option', { name: /GPT-6.2 Sol/ })); });
+    expect(props.onModelChange).toHaveBeenCalledWith('gpt-6.2-sol');
   });
 
   // Unit: a model read that could not reach the provider names the connection, not a stale list.

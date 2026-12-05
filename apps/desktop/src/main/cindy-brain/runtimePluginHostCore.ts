@@ -1,6 +1,6 @@
 import { eq } from 'drizzle-orm';
 import { isDataOwnerPushStamp, type DataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
-import { ghostControlPointActive, type GhostControlPointData, type GhostControlPointFailureAction,
+import { ghostControlPointActive, runtimePluginDefaultTargets, type GhostControlPointData, type GhostControlPointFailureAction,
   type GhostControlPointId, type GhostControlPointResult, type GhostOptimizingFailureAction,
   type GhostRuntimeControlPointResult, type InstalledGhost } from '../../shared/ghost.js';
 import { installedGhostLogicalIdentity, installedGhostStoragePart, resolvePluginInstanceQuery } from '../../shared/pluginIdentity.js';
@@ -10,12 +10,12 @@ import { getDbClient } from '../localDb/client/current.js';
 import * as localDbSchema from '../localDb/schema.js';
 import type { Logger } from '../logger.js';
 import type { GhostToolApprovalResolver } from '../maker-host/mcp-tool-approval-policy.js';
-import { readRuntimePluginSettings } from '../maker-host/runtime-plugin-settings.js';
+import { readRuntimePluginSettings, readTaskRuntimePluginSettings, setRuntimePluginDefaults } from '../maker-host/runtime-plugin-settings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isGhostCardModelRouteAvailable } from './ghostModelPicker.js';
 import type { GhostOwnerScope } from './ghostOwnerScope.js';
 import { createRuntimeContextProviders } from './runtimeContext.js';
-import { createRuntimePluginControl } from './runtimeControl.js';
+import { createRuntimePluginControl, type RuntimePluginDispatchTarget } from './runtimeControl.js';
 import { createStaticPromptProvider } from './staticPrompt.js';
 import { GhostSubscriptionGateway, isGhostEligibleSessionRow, isGhostSessionSwitchEligibleRow,
   isPrPublishFallbackEligibleRow,
@@ -97,11 +97,24 @@ export interface RuntimePluginHostPorts extends DeliveryPorts {
   modelRouteSources(): Parameters<typeof isGhostCardModelRouteAvailable>[1];
   /** Optional best-effort Node worker pre-warm for latency-sensitive runtime hooks. */
   warmNodeWorker?(ghost: InstalledGhost): Promise<void>;
+  onRuntimeControlApplied?(pluginId: string, sessionId: string): void;
+}
+
+/** 花名册广播时刷新默认生效快照:只在装卸/启停/换版的通知点做一次全量,派发不扫描。 */
+export function setRuntimePluginDefaultsFrom(ghosts: readonly InstalledGhost[]): void {
+  setRuntimePluginDefaults(runtimePluginDefaultTargets(ghosts, installedGhostStoragePart));
 }
 
 export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   const { availableGhosts, findGhostNotificationTarget, getGhostOwnerPushStamp,
     isGhostOwnerStampCurrent, findGhostForInstanceId, log } = ports;
+  // 默认生效的纯优化插件由花名册写入快照:这里在宿主创建时先填一次(两个进程各自启动),
+  // 之后由花名册变化点刷新;派发只读快照,不在请求路径上枚举安装目录。
+  try {
+    setRuntimePluginDefaultsFrom(availableGhosts());
+  } catch (error) {
+    log.warn('runtime plugin defaults unavailable at startup', error);
+  }
   const { getGhostSubscriptionGateway, dropGhost } = createSubscriptionGatewayReader(ports);
   /**
    * 会话是否在订阅事件的投递范围。默认只允许非 Orca 用户主任务；session-switch
@@ -260,11 +273,13 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
     if (!ghostRuntimeControl) {
       const base = createRuntimePluginControl({
         readSettings: readRuntimePluginSettings,
+        readTaskSettings: readTaskRuntimePluginSettings,
         captureOwner: () => {
           const owner = getGhostOwnerPushStamp();
           return () => isGhostOwnerStampCurrent(owner) && !isAppSessionBoundaryPending();
         },
         screen: (point, data, target, timeoutMs) => screenGhostControlPoint(point, data, target, timeoutMs),
+        onApplied: ports.onRuntimeControlApplied,
         warmSession: warmSessionPlugins,
       });
       ghostRuntimeControl = {
@@ -300,7 +315,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   function screenGhostControlPoint(
     point: 'will-start-turn' | 'will-model-request' | 'will-compose-context' | 'will-search-memory' | 'will-tool-call' | 'did-tool-result',
     data: GhostControlPointData,
-    target: { pluginId: string; onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction },
+    target: RuntimePluginDispatchTarget,
     timeoutMs?: number,
   ): Promise<GhostRuntimeControlPointResult>;
   function screenGhostControlPoint(
@@ -311,7 +326,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   async function screenGhostControlPoint(
     point: GhostControlPointId,
     data: GhostControlPointData,
-    target: { pluginId: string; onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction },
+    target: RuntimePluginDispatchTarget,
     timeoutMs?: number,
   ): Promise<GhostRuntimeControlPointResult> {
     const ownerStamp = getGhostOwnerPushStamp();

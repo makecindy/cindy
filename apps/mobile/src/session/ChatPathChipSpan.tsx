@@ -82,7 +82,7 @@ export function useChatPathInteraction({ candidate, streaming, explicitLink = fa
   const readVerdict = useCallback(
     () =>
       ctx && target
-        ? peekRemotePathVerdictForRender(ctx.deviceId, ctx.workdir, target.absPath)
+        ? peekRemotePathVerdictForRender(ctx, ctx.workdir, target.absPath)
         : undefined,
     [ctx, target],
   );
@@ -100,7 +100,7 @@ export function useChatPathInteraction({ candidate, streaming, explicitLink = fa
   const [cacheGen, setCacheGen] = usePathState(0);
   useEffect(() => {
     if (!ctx || !target) return;
-    const mine = remotePathVerdictKey(ctx.deviceId, ctx.workdir, target.absPath);
+    const mine = remotePathVerdictKey(ctx, ctx.workdir, target.absPath);
     return subscribeRemotePathVerdictChange((key) => {
       if (key === mine) setCacheGen((n) => n + 1);
     });
@@ -111,13 +111,13 @@ export function useChatPathInteraction({ candidate, streaming, explicitLink = fa
     setVerdict(readVerdict());
     if (!ctx || !target) return;
     // 有确定结论就不必重验;unknown 的限流由 verifyRemotePathCached 的负缓存承担。
-    if (peekRemotePathVerdict(ctx.deviceId, ctx.workdir, target.absPath)) return;
+    if (peekRemotePathVerdict(ctx, ctx.workdir, target.absPath)) return;
     // 流式中不发验证:半截路径会产生大量无意义 stat(与桌面 isStreaming gate 同理)。
     if (streaming) return;
     // workdir 外的 UNC 不自动验证(见 isUncPathOutsideWorkdir);显式链接仍可点,点击时才 stat。
     if (isUncPathOutsideWorkdir(ctx.workdir, target.absPath)) return;
     let cancelled = false;
-    void verifyRemotePathCached(ctx.deviceId, ctx.workdir, target.absPath, ctx.statPath).then(() => {
+    void verifyRemotePathCached(ctx, ctx.workdir, target.absPath, ctx.statPath).then(() => {
       // 不看返回值:结论已落缓存,统一重新派生。
       if (!cancelled) setVerdict(readVerdict());
     });

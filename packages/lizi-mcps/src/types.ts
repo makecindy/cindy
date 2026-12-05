@@ -173,6 +173,7 @@ export interface FeishuBotLaneScope {
 }
 
 export interface FeishuBotMcpHostDeps {
+  interactiveCard?(input: import('./feishuCardTool.js').FeishuCardToolInput, session: FeishuBotHostSession): Promise<unknown>;
   /**
    * 读取当前 session 的飞书逐轮作用域;非飞书轮次 / 轮次已结束返回 null。宿主实现
    * 用 `session.sessionId` + `sessionInstanceId` 查租约(旧实例借不到新实例权限)。
@@ -260,7 +261,21 @@ export type SlackToolBridgeResult =
  * status 工具必须带 teamId, server 拒绝猜测(AMBIGUOUS_TEAM)。旧 host 实现
  * 可能缺这两个字段, 消费方按 undefined 宽松处理。
  */
+export type SlackUploadConsentResult = 'authorized' | 'denied' | 'expired' | 'cancelled' | 'account_changed' | 'unavailable';
+export interface SlackUploadConsent {
+  current(): boolean;
+  sessionId: string;
+  teamId: string;
+  slackUserId: string;
+  filename?: string;
+  channelId?: string;
+  channelName?: string;
+  threadTs?: string;
+  signal: AbortSignal;
+}
+
 export interface SlackToolBridgeLike {
+  authorizeUpload?(input: SlackUploadConsent): Promise<SlackUploadConsentResult>;
   availability(): {
     connected: boolean;
     bound: boolean;
@@ -280,7 +295,20 @@ export interface SlackToolBridgeLike {
  * dispose 时为 null, 工具 fail-closed); workingDir 由 provider 从 ctx 绑定
  * (大结果落盘的钳制根)。
  */
+export interface SlackShareJournal {
+  lookup(key: string): Promise<string | null>;
+  claim(key: string): Promise<boolean>;
+  confirm(key: string, fileId: string): Promise<void>;
+}
+
 export interface SlackHookMcpDeps {
+  /** Proxy-aware fetch for local Slack byte uploads (the desktop passes outboundFetch). Defaults to the global fetch. */
+  outboundFetch?: import('@cindy/remote-file-service/slack-upload').SlackUploadFetch;
+  remoteFile?: {
+    inspect(host: string, root: string, file: string, beforeSend: () => Promise<void>): Promise<import('@cindy/remote-file-service/slack-upload').SlackFileSnapshot>;
+    post(host: string, root: string, file: string, snapshot: import('@cindy/remote-file-service/slack-upload').SlackFileSnapshot, url: string, beforeSend: () => Promise<void>): Promise<void>;
+  };
+  captureFileAction?(context: LiziMcpSessionContext): { key: string; current(): boolean; journal?: SlackShareJournal };
   compressInlineImage?: CompressInlineImageFn;
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   getSessionContext?: () => LiziMcpSessionContext;
@@ -301,12 +329,67 @@ export interface SlackHookMcpDeps {
  * coupling stays one-way (@cindy/mcps → @cindy/maker-scheduler types only;
  * @cindy/maker-scheduler still has zero runtime deps per Phase 1).
  */
+/**
+ * Dedicated-session provisioning request for `schedule_create({ dedicatedSession })`.
+ * Creates a new Cindy session (DB row + optional isolated git worktree, zero LLM turn)
+ * inheriting workspace, permissionMode, and default route from `sourceSessionId`, then binds
+ * the newly created schedule to that session atomically.
+ */
+export interface DedicatedScheduleSessionRequest {
+  sourceSessionId: string;
+  title?: string;
+  /**
+   * - `'auto'` (default): create an isolated git worktree when the resolved workingDir is a git repo;
+   *   when the resolved workingDir is not a git repo (e.g. a multi-repo workspace folder) or the source
+   *   session is a dialogue task, open a dedicated session directly without failing. Still fails closed
+   *   when git worktree creation fails on a git repo or an unregistered worktree.
+   * - `true`: strictly require an isolated git worktree (fail closed with WORKTREE_UNAVAILABLE otherwise).
+   * - `false`: open a dedicated session without creating a worktree.
+   */
+  useWorktree?: boolean | 'auto';
+  workingDir?: string;
+  baseRef?: string;
+  /** Optional Smart Routing model group from `schedule_create.modelGroup` to resolve and bind onto the dedicated session. */
+  modelGroup?: string;
+  /** Optional schedule-level fallback route & context when provisioning a dedicated session with `modelGroup`. */
+  modelRoute?: {
+    agentKind?: 'claude-code' | 'codex' | 'pi' | 'acp';
+    model?: string;
+    providerId?: string;
+    effort?: string;
+    fastMode?: boolean | 'ultrafast';
+    agentDeviceId?: string;
+    localOnly?: boolean;
+  };
+}
+
+export interface ProvisionedDedicatedScheduleSession {
+  sessionId: string;
+  title: string | null;
+  worktreeStatus?: 'ready' | 'skipped-non-git';
+  worktreePath?: string | null;
+  /** Invoked after `scheduler.create()` succeeds (e.g. to broadcast the newly created session). */
+  commit?: () => Promise<void> | void;
+  /** Invoked when pre-create stabilization or `scheduler.create()` fails, cleaning up session & worktree. */
+  rollback: () => Promise<void>;
+}
+
 export interface SchedulerMcpDeps {
   getSessionProject?: (sessionId: string) => Promise<{ projectDir: string | null; remoteHostId: string | null }>;
+  /**
+   * Optional host callback for `schedule_create({ dedicatedSession })`: provisions an empty
+   * dedicated session (inheriting config & permissionMode from `sourceSessionId`, plus optional
+   * isolated worktree) without running an LLM turn. Omitted = returns UNSUPPORTED_CAPABILITY.
+   */
+  provisionDedicatedSession?: (
+    request: DedicatedScheduleSessionRequest,
+  ) => Promise<ProvisionedDedicatedScheduleSession>;
   withAccountDataAccess?: import('./account-data-access.js').AccountDataAccess;
   /** Live per-call check (Bot main tasks may change automations only on their owner's own turn). */
   authorizeCall?: import('./tool-call-authority.js').ToolCallAuthorizer;
   getScheduler(): import('@cindy/maker-scheduler').Scheduler;
+  /** Live physical device ID, for matching qualified local task references without device discovery. */
+  getLocalDeviceId?: () => string | null;
   /** A Host without a desktop notifier opts out of the local create default. */
   supportsScheduleDesktopNotification?: boolean;
   describeUnsupportedReason?: (reason: ScheduleUnsupportedReason) => string;
@@ -790,6 +873,10 @@ export type ComputerMcpToolName =
   | 'press_key'
   | 'hotkey'
   | 'scroll'
+  | 'invoke_menu'
+  | 'bring_to_front'
+  | 'set_window_frame'
+  | 'run_steps'
   | 'zoom'
   | 'get_screen_size'
   | 'get_cursor_position'

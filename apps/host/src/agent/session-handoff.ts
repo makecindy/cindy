@@ -14,11 +14,15 @@ import { validateHandoffWorkingDir } from '../../../desktop/src/main/maker-ipc/h
 import { prepareHandoffWorktree, resolveHandoffBaseRepo } from '../../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import type { HandoffProvisioningService } from '../../../desktop/src/main/worktree/handoffProvisioning.js';
 import { createRemoteSessionOpener } from '../../../desktop/src/main/maker-ipc/remoteSessionCreation.js';
-import type { SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
+import type { SessionHandoffHostDiagnosticsDeps, SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
 import type { createHostSessionControl } from './session-control.js';
 import { resolveSessionExecutionSelection } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
+import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
+import type { ModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
+import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
+import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
 import { buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
-import { pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { withSessionPermissionChange } from '../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
 import { getForSession, listAll, revParseCommit } from '../../../desktop/src/main/worktree/WorktreeManager.js';
@@ -33,10 +37,13 @@ import { holdError } from './profile-hold.js';
 import type { createInputQueue } from './input-queue.mjs';
 import type { HostWorktreeLifecycle } from './worktree-lifecycle.js';
 
+const FIRST_GROUP_TASK_DELIVERY_TIMEOUT_MS = 60_000;
+
 export function createHostSessionHandoff(ports: {
   input: ReturnType<typeof createInputQueue>;
   worktree: HostWorktreeLifecycle;
   provisioning?: HandoffProvisioningService;
+  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'>;
   readProviders(): Promise<ProviderView[]>;
   agents(): readonly AgentKind[];
   hasCindyAiApiKey(): boolean;
@@ -45,6 +52,7 @@ export function createHostSessionHandoff(ports: {
   assertProviderExecutionSupported(id: string, providerId?: string | null): void;
   broadcastCreated(id: string): void;
   sessionControl?: ReturnType<typeof createHostSessionControl>;
+  hostDiagnostics?: SessionHandoffHostDiagnosticsDeps;
 }) {
   function captureOwner(write = false) {
     const owner = getCurrentDbClientSnapshot();
@@ -118,7 +126,7 @@ export function createHostSessionHandoff(ports: {
       targetLastUserSendAt: row.userSendAt == null ? null : new Date(row.userSendAt).toISOString() };
   }
 
-  async function send(params: SessionHandoffSendParams): Promise<SessionHandoffSendResult> {
+  async function send(params: SessionHandoffSendParams, onFirstGroupInputAccepted?: () => void): Promise<SessionHandoffSendResult> {
     const { targetSessionId: id, clientId, message, taskActionDeliveryGuard: guard } = params;
     const assertOwner = captureOwner(true);
     if (!clientId || !guard)
@@ -145,6 +153,7 @@ export function createHostSessionHandoff(ports: {
       }
       return await ports.input.enqueue(id, { clientId, text: message }, {
         ...params,
+        onFirstGroupInputAccepted,
         companion: companion !== null,
         validateTarget: () => validateSendTarget(id, assertOwner, companion),
         taskActionDeliveryGuard: Object.assign(async () => {
@@ -152,7 +161,7 @@ export function createHostSessionHandoff(ports: {
           await guard();
           assertOwner();
           companion?.assertCurrent();
-        }, { onSettled: guard.onSettled }),
+        }, { onSettled: guard.onSettled, onRecordedDispatchRejected: guard.onRecordedDispatchRejected }),
         onQueueAcceptanceStarted: () => { queueAcceptanceStarted = true; },
       });
     } catch (error) {
@@ -170,6 +179,49 @@ export function createHostSessionHandoff(ports: {
     }
   }
 
+  async function sendFirstGroupTaskInput(
+    params: SessionHandoffSendParams,
+    onAccepted: () => void,
+  ): Promise<SessionHandoffSendResult> {
+    const guard = params.taskActionDeliveryGuard;
+    if (!params.clientId || !guard) return send(params);
+    let accepted = false;
+    const settled = Promise.withResolvers<'settled' | 'recorded-not-dispatched' | 'timed-out'>();
+    const result = await send({
+      ...params,
+      taskActionDeliveryGuard: Object.assign(() => guard(), {
+        async onSettled() {
+          try { await guard.onSettled?.(); }
+          finally { settled.resolve('settled'); }
+        },
+        onRecordedDispatchRejected() { settled.resolve('recorded-not-dispatched'); },
+      }),
+    }, () => {
+      accepted = true;
+      onAccepted();
+    });
+    if (!result.ok) return result;
+    // Queue admission is earlier than the child's final authorization check.
+    // Keep the parent's tool call open until this input is dispatched or discarded.
+    const timeout = setTimeout(() => settled.resolve('timed-out'), FIRST_GROUP_TASK_DELIVERY_TIMEOUT_MS);
+    timeout.unref();
+    try {
+      const outcome = await settled.promise;
+      if (outcome === 'timed-out') {
+        return { ok: false, errorCode: 'DELIVERY_UNKNOWN',
+          message: 'Delivery could not be confirmed. Check the target history and queue before trying again.' };
+      }
+      if (outcome === 'recorded-not-dispatched') {
+        return { ok: false, errorCode: 'CREATED_NOT_DELIVERED',
+          message: 'The task was created and its first input was recorded, but the model did not receive it. Check the existing task before retrying.' };
+      }
+      return accepted ? result : { ok: false, errorCode: 'CREATED_NOT_DELIVERED',
+        message: 'The task was created, but its first input was discarded before it was recorded.' };
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
   const create = createRemoteSessionOpener({
     openSession,
     captureOwner: () => captureOwner(true),
@@ -178,6 +230,7 @@ export function createHostSessionHandoff(ports: {
       .from(sessions).where(eq(sessions.id, id)).limit(1))[0]),
     resolveProject: resolveSessionProject,
     validateDirectory: validateHandoffWorkingDir,
+    ...(ports.modelGroupStart ? { modelGroupStart: ports.modelGroupStart, localOnlyModelGroup: true } : {}),
     resolveExecution: async input => {
       if (input.agentKind === 'acp' || input.providerId !== undefined)
         throw Object.assign(new Error('Plugin engines are not supported on this Host'), { code: 'UNSUPPORTED_CAPABILITY' });
@@ -254,8 +307,10 @@ export function createHostSessionHandoff(ports: {
     broadcastCreated: ports.broadcastCreated,
   });
   return {
-    send, create, listProjects,
+    send, sendFirstGroupTaskInput, create, listProjects,
     ...(ports.sessionControl ? { sessionControl: ports.sessionControl } : {}),
+    ...(ports.modelGroupStart ? { supportsModelGroupCreate: true as const } : {}),
+    ...(ports.hostDiagnostics ? { hostDiagnostics: ports.hostDiagnostics } : {}),
     ...(ports.provisioning ? { supportsAsyncWorktreeCreate: true as const } : {}),
     async readModels(request: OrcaRemoteWorkerModelsRequest) {
       const assertOwner = captureOwner();
@@ -265,12 +320,24 @@ export function createHostSessionHandoff(ports: {
       const views = await ports.readProviders();
       assertOwner();
       const available = ports.agents();
+      const pluginEngineViews = listPluginEngineViews();
+      const allPluginEngines = pluginEngineDescriptors(pluginEngineViews);
+      await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
+      const routeDiscovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), {
+        providers: views,
+        pluginEngines: pluginEngineViews,
+      });
+      const routesPayload = {
+        ...(routeDiscovery.customRoutes.length > 0 ? { customRoutes: routeDiscovery.customRoutes } : {}),
+        ...(routeDiscovery.mergedProviderRoutes.length > 0 ? { mergedProviderRoutes: routeDiscovery.mergedProviderRoutes } : {}),
+      };
       if (request.agent === 'acp') {
-        return { agentDeviceId: null, pluginEngines: pluginEngineDescriptors() };
+        return { agentDeviceId: null, pluginEngines: allPluginEngines, ...routesPayload };
       }
-      const pluginEngines = !request.agent ? pluginEngineDescriptors() : [];
+      const pluginEngines = !request.agent ? allPluginEngines : [];
       return { agentDeviceId: null, ...deviceAvailableModelCatalog(views, available, request.agent),
-        ...(pluginEngines.length ? { pluginEngines } : {}) };
+        ...(pluginEngines.length ? { pluginEngines } : {}),
+        ...routesPayload };
     },
   };
 }

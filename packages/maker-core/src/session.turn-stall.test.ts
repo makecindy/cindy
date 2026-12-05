@@ -134,6 +134,24 @@ function createSession(
 }
 
 describe('Session turn stall watchdog', () => {
+  // #15184: the host can be waiting on Git after 45 minutes of silence
+  // in the Codex event stream. The exemption ends on completion or deadline.
+  it.each(['finish', 'deadline'] as const)('bounds a running project import until %s', async outcome => {
+    vi.useFakeTimers();
+    try {
+      const stub = createStubHandle();
+      const session = createSession(stub, { agentKind: 'codex', turnStallMs: 45 * 60_000 });
+      await session.send('import');
+      const finish = session.beginProjectImportWait();
+      await vi.advanceTimersByTimeAsync(46 * 60_000);
+      expect(stub.abort).not.toHaveBeenCalled();
+      if (outcome === 'finish') finish();
+      await vi.advanceTimersByTimeAsync((outcome === 'finish' ? 45 : 16) * 60_000);
+      expect(stub.abort).toHaveBeenCalledTimes(1);
+      await session.close();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('logs bounded activity refreshes, suspension, resumption and disarming', async () => {
     vi.useFakeTimers();
     try {
@@ -450,13 +468,15 @@ describe('Session turn stall watchdog', () => {
       let answer!: (decision: InteractionDecision) => void;
       session.setInteractionListener(() => new Promise((resolve) => { answer = resolve; }));
       await session.send('work');
-      const pending = stub.callInteraction({ kind: 'ask_user_question', requestId: 'question', toolUseId: 'question-item',
+      // #13394: blocking provider requests can arrive without a tool-use ID.
+      const pending = stub.callInteraction({ kind: 'ask_user_question', requestId: 'question',
         questions: [{ question: 'Optional scope?' }], ...(delivery === 'async' ? { delivery } : {}) });
       expect(session.getTurnControlSnapshot().pendingInteractionCount).toBe(delivery === 'async' ? 0 : 1);
       await vi.advanceTimersByTimeAsync(STALL_MS + 1);
       expect(stub.abort).toHaveBeenCalledTimes(delivery === 'async' ? 1 : 0);
       answer({ kind: 'ask_user_question', answers: {} });
       await pending;
+      expect(session.getTurnControlSnapshot().pendingInteractionCount).toBe(0);
       if (delivery === 'sync') {
         await vi.advanceTimersByTimeAsync(STALL_MS + 1);
         expect(stub.abort).toHaveBeenCalledOnce();

@@ -226,7 +226,8 @@ Cindy 显式设置:models.json、`settings.json` 的 `transport:sse` 与 `retry.
 `packages/maker-core/src/agents/pi/index.ts` 的 `switchModel` 末尾，
 回归见 `pi-provider-routing.test.ts` 的 thinking-level 用例。跨引擎切换提交时还会把这次选择写进
 本机偏好镜像（普通 send 走 lazy-create 只读镜像、不经过 bootstrap），避免远端推送未回流时新建会话
-用旧值。**仍未覆盖**：Bot 设置保存、agent/scheduler/IM 回滚等**旁路入口**热切 Pi 模型时没有 thinking
+用旧值。定时任务临时覆盖期间的显式点选也会保存这项选择，在下次手动发送恢复时传给 Pi，不修改临时会话。
+**仍未覆盖**：Bot 设置保存、agent/scheduler/IM 等**旁路入口**自行热切 Pi 模型时没有 thinking
 载体（`SessionRuntimeProfile` 不含该字段）。按目标快照收敛保证推理模型不丢通道；用户明确关过的
 思考（`setThinkingEnabled(false)` / 显式 `thinkingEnabled:false` / 启动关闭）由运行期意图标记
 保护，无载体切换不会重新开启。剩下的是本机偏好镜像里的 per-model 开关意图（记忆里关了、运行期
@@ -461,6 +462,11 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
    realpath 校验包含关系，传给 runner 的 argv 必须与 `config.runDir` 同一套原始绝对路径。
    dispose 未确认 runner 退出必须失败；Host 观察到的退出要能通过控制协议通知前台等待，不能只靠 status.json。
    Windows 上 SIGTERM 不得带 taskkill /F；前台若已读到终态必须先返回，不得被 Host 退出通知盖成失败。
+   Electron utilityProcess 在事件循环清空后**不会**自行退出（Node fork 会），靠自然退出的 runner
+   在 Desktop 上会常驻到 Cindy 退出（2026-12 一台 Mac mini 累积 631 个 NodeService、约 33 GB）。
+   因此 runner 发布终态后必须显式 `process.exit`；Desktop 入口另用 `exitWhenEventLoopIdle`
+   按 Node 语义兜底旧版 runner.cjs。runner 退出后的 `status` 查询，磁盘已有终态时按终态应答，
+   没有终态才回 exited。回归见 `cindySubagentRunner.test.ts` 与 `pi-startsession-cleanup.test.ts`。
 
 ### 4.1 包变更与执行终态
 
@@ -643,17 +649,18 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
 - [x] **prompt cache**:Pi 子进程默认注入 `PI_CACHE_RETENTION=long`；明确拒收该可选字段的
       provider 由 compat 自愈学习并关掉该字段(见下条)。已用 ChatGPT 订阅实例确认 `cacheRead`
       命中会端到端落库与展示。
-- [x] **provider compat 自愈**：Chat Completions / Responses 的最终请求实际含
+- [x] **provider compat 自愈**：缓存字段恢复中，Chat Completions / Responses 的最终请求实际含
       `prompt_cache_key` 或 `prompt_cache_retention`，且收到可靠的 HTTP 400 时，原生请求
       wrapper 可只移除这两个字段对照一次。明确拒收缓存字段与未知原因的可靠 400 均可进入；
       明确的鉴权、限流、上下文、模型、缺必填、类型或其他字段错误不试，不追逐厂商名单。
       对照前再次核对最终请求体与认证/路由身份，除两个缓存字段外必须相同；输入尚无
       文字/思考/工具调用或执行，未取消、未切路由且仍属于原输入，才允许对照。
-      同一输入最多一次；第二次仍失败就返回错误，不重复用户输入或工具副作用。
+      缓存恢复与下述 strict 恢复共用同一输入的一次对照预算；第二次仍失败就返回错误，
+      不重复用户输入或工具副作用，也不串联两种试探。
       **成功完成生成后才学习**，仅 HTTP 200、断流或取消均不学习；明确拒收记为
       `explicit`、有效期 **7 天**，未知原因记为 `opaque`、有效期 **24 小时**。
       成功对照不是因果证明，未知原因记录只是精确线路的短期性能提示，不是永久能力判定。
-      学习记录位于执行端的 `pi-native-compat-overrides.json`，键为 JSON 数组
+      缓存学习记录位于执行端的 `pi-native-compat-overrides.json`，键为 JSON 数组
       `[连接 ID, wire 模型 ID, SHA256(协议 + 真实端点)]`，端点包含路径、端口、查询参数；
       不保存原始 URL、凭证或错误正文，身份不完整不学习，连接/端点/协议变化不复用。
       旧无期限记录按原文件 mtime 固定给予 7 天期限，写其他线路不续期；无端点旧记录不套用。
@@ -678,6 +685,24 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
       不将子错误归给父任务学习/重放。子代理恢复和模型刷新时，模型与线路规则保持同代；
       旧快照缺规则不借历史规则，刷新失败回滚模型/设置和规则文件。设备互联/手机控制
       同一执行端路径，不重启应用、连接或其他任务。
+      **strict 工具混用恢复**仅适用于 `api === 'openai-completions'`、
+      `compat.supportsStrictMode === true`，且最终函数工具实际同时含 `strict: true` 与
+      非 strict 声明的请求。尚无同身份提示时，首个请求保留原声明；只有生成开始前收到可靠 HTTP 400，且 JSON
+      错误的 `message` 精确为 `Cannot use strict tool with non-strict tool in the same request`，
+      `param` 未指定、为空或为 `tools`，才允许使用上述共享预算移除函数工具的 `strict` 标志
+      对照一次。对照前请求体及认证/路由身份须保持不变；任何已开始的响应事件、输出、
+      工具动作、取消、插话或输入/线路切换均不开放重放。工具、schema、动态参数及其它请求
+      字段保留，缓存字段仅沿用该输入已经生效的缓存规则；其它 strict 能力及模型默认值不变。
+      strict 对照成功完成生成（`stop` 或 `toolUse`）后才记忆，失败、断流或取消不学习。
+      对照若遇到可重试的 502 等错误，同一输入内保留已确认的 strict-free 投影供 Pi 原生
+      重试使用，仍核对完整请求体与身份、输入有效且尚无响应进度；不增加或重置重试预算。
+      该输入临时标记不跨输入复用；只有后续原生尝试成功完成生成后，才升级为进程内提示。
+      提示只存在于当前包装器进程内，最多 **128** 条，满时淘汰最早加入项；不写入上述缓存
+      记录、不设缓存 TTL、不跨进程复用。键包含精确缓存线路键及请求身份摘要，隔离连接、
+      wire 模型、完整端点、协议、provider、认证和模型/请求 headers；凭证仅参与内存摘要。
+      后续只有相同身份、仍明确启用 strict 且工具实际混用时才应用提示。行为回归见
+      [`cache-recovery.test.ts`](../../packages/maker-core/src/agents/pi/__tests__/cache-recovery.test.ts)
+      及下列真实 Pi 集成测试；合成端点覆盖不代表报告者原网关与完整工具集合已验收。
       实现见 [`cache-recovery-source.ts`](../../packages/maker-core/src/agents/pi/cache-recovery-source.ts)、
       [`native-provider-adapter-source.ts`](../../packages/maker-core/src/agents/pi/native-provider-adapter-source.ts)；
       真实 Pi 回归见 [`cache-compatibility.integration.test.ts`](../../packages/maker-core/src/agents/pi/__tests__/cache-compatibility.integration.test.ts)，

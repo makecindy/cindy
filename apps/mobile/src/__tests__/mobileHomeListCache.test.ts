@@ -112,6 +112,8 @@ describe('mobileHomeListCache', () => {
     const { cacheHomeListSnapshot, getCachedHomeListSnapshot } = await import('@/session/mobileHomeListCache');
 
     await cacheHomeListSnapshot(USER_ID, [
+      // A creation preview must never cold-start as an ordinary task.
+      makeSession('preview', 'dev-a', { creationPreviewOnly: true }),
       makeSession('s-a1', 'dev-a', { updatedAt: isoAt(3) }),
       makeSession('s-a2', 'dev-a', { updatedAt: isoAt(5) }),
       makeSession('s-b1', 'dev-b', { updatedAt: isoAt(4) }),
@@ -593,5 +595,45 @@ describe('cached Home display order', () => {
     } finally {
       setItemSpy.mockRestore();
     }
+  });
+
+  it('reuses a splash-prefetched snapshot on first mount and drops it on logout', async () => {
+    const AsyncStorage = (await import('@react-native-async-storage/async-storage')).default;
+    const {
+      cacheHomeListSnapshot,
+      clearCachedHomeListSnapshot,
+      getCachedHomeListState,
+      prefetchCachedHomeListState,
+    } = await import('@/session/mobileHomeListCache');
+    await clearCachedHomeListSnapshot();
+    await cacheHomeListSnapshot(USER_ID, [makeSession('s1', 'dev-a', { title: 'Warm' })]);
+    const getItemSpy = vi.spyOn(AsyncStorage, 'getItem');
+    try {
+      prefetchCachedHomeListState(USER_ID);
+      prefetchCachedHomeListState(USER_ID);
+      const restored = await getCachedHomeListState(USER_ID);
+      expect(restored.devices[0]?.sessions[0]?.title).toBe('Warm');
+      expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+      prefetchCachedHomeListState(USER_ID);
+      await clearCachedHomeListSnapshot();
+      const afterLogout = await getCachedHomeListState(USER_ID);
+      expect(afterLogout.devices).toEqual([]);
+    } finally {
+      getItemSpy.mockRestore();
+    }
+  });
+
+  it('preserves confirmed ordinary source: null while keeping unknown source undefined', async () => {
+    await cacheHomeListSnapshot(USER_ID, [
+      makeSession('confirmed-null', 'mac', { source: null }),
+      makeSession('confirmed-desktop', 'mac', { source: 'desktop' }),
+      makeSession('unknown-source', 'mac', { source: undefined }),
+    ]);
+    const [cached] = await getCachedHomeListSnapshot(USER_ID);
+    const byId = new Map(cached.sessions.map((row) => [row.id, row]));
+    expect(byId.get('confirmed-null')?.source).toBeNull();
+    expect(byId.get('confirmed-desktop')?.source).toBe('desktop');
+    expect(byId.get('unknown-source')?.source).toBeUndefined();
   });
 });

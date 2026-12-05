@@ -10,7 +10,7 @@ import { z } from 'zod';
 
 import type { XdtHelperToolRegistry } from '../lizi_xdtHelperToolRegistry.js';
 import type { ControlResult } from '../types.js';
-import type { QueuedMessageControlErrorCode } from './update_queued_message.js';
+import { REMOTE_WORKER_QUEUE_LIMIT, type QueuedMessageControlErrorCode } from './update_queued_message.js';
 import { errorPayload, okPayload } from './_payload.js';
 
 export interface MoveQueuedMessageDeps {
@@ -50,7 +50,7 @@ export function registerMoveQueuedMessageTool(
   registry.register({
     name: 'move_queued_message',
     category: 'control',
-    description: DESCRIPTION,
+    description: DESCRIPTION + REMOTE_WORKER_QUEUE_LIMIT,
     inputShape: {
       worker_id: z
         .string()

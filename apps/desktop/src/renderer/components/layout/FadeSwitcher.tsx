@@ -57,6 +57,7 @@ export function FadeSwitcher({ children }: FadeSwitcherProps) {
   }, [reduceMotion]);
 
   const handleTransitionEnd = (e: TransitionEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
     if (e.propertyName === 'opacity') {
       setWillChange('auto'); // 动画结束清除 will-change
     }

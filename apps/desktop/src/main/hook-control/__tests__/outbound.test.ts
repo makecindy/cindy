@@ -78,7 +78,7 @@ describe('buildHookPromptNote', () => {
     expect(feishu).toContain('作为 飞书 / Lark 附件发回');
     expect(feishu).toContain('[飞书回复格式]');
     expect(feishu).toContain('回复会自动发回当前飞书 / Lark 对话');
-    expect(feishu).toContain('那是用户另行配置的个人机器人');
+    expect(feishu).toContain('不要用 cindy_feishu_bot 的 send_message_to_user、send_file_to_user 发送(它们发往用户另行配置的个人机器人),除非用户明确要求通过它们发送。');
     expect(feishu).not.toContain('本会话来自 Slack');
     expect(feishu).not.toContain('除非用户明确要求发到飞书');
     expect(feishu).not.toContain('[Telegram 回复格式]');

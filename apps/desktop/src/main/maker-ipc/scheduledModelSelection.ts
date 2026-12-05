@@ -4,6 +4,7 @@ import { actualSourceIdForModel, connectedProvidersForAgent, effectiveSourceIdFo
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission';
 import { resolveCompatibleSessionRuntimeEffort } from './sessionRuntimeControl';
 import { parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
+import { parseSessionModelChoice } from '../localDb/sessionModelChoice';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isIpcError } from '../../shared/ipc-errors';
 
@@ -16,6 +17,7 @@ export interface ScheduledModelSelection {
   providerId: string | null;
   effort: Effort | null;
   fastMode: boolean | 'ultrafast';
+  thinking?: boolean;
   /** Restored when returning from a temporary scheduled switch that narrowed permissionMode. */
   permissionMode?: ScheduledModelBaseline['permissionMode'];
 }
@@ -23,6 +25,9 @@ export interface ScheduledModelSelection {
 export type BuiltinScheduledModelSelection = Omit<ScheduledModelSelection, 'agentKind'> & {
   agentKind: AgentKind;
 };
+
+export type ScheduledModelPreferencePatch = Partial<Pick<ScheduledModelSelection,
+  'model' | 'providerId' | 'effort' | 'fastMode' | 'thinking'>>;
 
 export interface ScheduledModelSelectionLease {
   release: () => void;
@@ -37,6 +42,7 @@ export function createScheduledModelScope(deps: {
     };
     baseline: string | null;
     profileRevision?: string | null;
+    pendingModelChoice?: string | null;
   } | null>;
   write: (sessionId: string, baseline: ScheduledModelBaseline | null, profileRevision?: string | null, expectedBaseline?: string | null, restoredProfile?: ScheduledModelSelection) => Promise<void | boolean>;
   isBusy: (sessionId: string) => boolean;
@@ -47,11 +53,13 @@ export function createScheduledModelScope(deps: {
   /** Caller holds the send lock; true means the saved companion route was
    * applied and the exact failed baseline was retired without restoring it. */
   recoverUnavailableBaseline?: (sessionId: string, expectedBaseline: string) => Promise<boolean>;
+  /** A send went out on the current route because the saved baseline could not be restored yet. */
+  onRestoreDeferred?: (sessionId: string, error: unknown) => void;
 }) {
   const assertOwner = (owner: string | undefined) => {
     if (owner !== deps.ownerEpoch?.()) throw new Error('Account changed during scheduled model selection');
   };
-  return {
+  const scope = {
     async begin(sessionId: string): Promise<string | undefined> {
       const owner = deps.ownerEpoch?.();
       let row = await deps.read(sessionId);
@@ -107,6 +115,11 @@ export function createScheduledModelScope(deps: {
       // A permanent save owns the next selection, including across restart.
       // Keep its old baseline for retries until reconciliation accepts the save.
       if (baseline.pendingBotProfileVersion) return;
+      // A deferred user model/route selection (e.g. smart route or persisted remote manual pick)
+      // supersedes the pre-schedule baseline. Do not restore the obsolete baseline before the
+      // send transaction lands the user's newer choice.
+      const choice = parseSessionModelChoice(row?.pendingModelChoice ?? null)?.choice;
+      if (choice?.kind === 'route' || choice?.kind === 'manual') return;
       let restoredProfile: void | ScheduledModelSelection;
       try {
         restoredProfile = await deps.apply(sessionId, baseline);
@@ -126,7 +139,23 @@ export function createScheduledModelScope(deps: {
       assertOwner(owner);
       if (written === false) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope cleanup');
     },
+    /**
+     * The restore every send runs first (#15218). A baseline that cannot be restored yet — its
+     * computer is unreachable, or its model is not offered right now — must not hold the message:
+     * the send goes out on the current route and the baseline stays saved for the next send.
+     * A busy task and an account change keep their own handling.
+     */
+    async restoreBeforeSend(sessionId: string): Promise<void> {
+      const owner = deps.ownerEpoch?.();
+      try {
+        await scope.restore(sessionId);
+      } catch (error) {
+        if (error instanceof ScheduledModelSelectionBusyError || owner !== deps.ownerEpoch?.()) throw error;
+        deps.onRestoreDeferred?.(sessionId, error);
+      }
+    },
   };
+  return scope;
 }
 
 /** Fence even lanes linked after the settings save took its send-lock snapshot.
@@ -342,7 +371,7 @@ export async function applyScheduledModelSelection(
     getTarget: () => Promise<ScheduledModelTarget | null>;
     isBusy: () => boolean;
     resolveSelection: (selection: ScheduledModelSelection, target?: ScheduledModelTarget | null) => Promise<ScheduledModelSelection>;
-    switchHarness: (selection: ScheduledModelSelection) => Promise<{ engineReady: boolean; retryPending?: boolean }>;
+    switchHarness: (selection: ScheduledModelSelection) => Promise<{ engineReady: boolean; retryPending?: boolean; bootstrapError?: string }>;
     applyModel: (selection: ScheduledModelSelection) => Promise<void>;
   },
 ): Promise<ScheduledModelSelection> {
@@ -370,7 +399,12 @@ export async function applyScheduledModelSelection(
     // engine-only switching for execution-device Workers without relaxing that boundary.
     const { agentDeviceId: _location, ...harnessSelection } = resolved;
     const result = await deps.switchHarness(changesDevice ? resolved : harnessSelection);
-    if (!result.engineReady || result.retryPending) throwIpcError('HARNESS_SWITCH_NOT_READY', 'Scheduled Harness switch did not become ready');
+    if (!result.engineReady || result.retryPending) {
+      const bootstrapError = !result.retryPending && typeof result.bootstrapError === 'string'
+        ? result.bootstrapError.trim() : '';
+      if (bootstrapError) throw new Error(bootstrapError);
+      throwIpcError('HARNESS_SWITCH_NOT_READY', 'Scheduled Harness switch did not become ready');
+    }
   }
   // performSessionAgentSwitch already persisted the new plugin-engine route and starts it lazily on send.
   if (!needsSwitch || resolved.agentKind !== 'acp') {

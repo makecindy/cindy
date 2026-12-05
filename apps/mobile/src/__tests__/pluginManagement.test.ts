@@ -1400,6 +1400,15 @@ describe('confirmation sheet wording', () => {
   const install = (consent: Record<string, unknown>, permissions: any[]) => ({ requestId: 'r', initiator: 'user', origin: 'market',
     ...consent, facts: { kind: 'install', ghostId: 'demo', name: 'Demo', version: '1', permissions } }) as any;
 
+  it('pins the engine interruption warning and labels the destructive update action', () => {
+    const request = { ...confirmation(), consent: { ...confirmation().consent, runningEngineTurnCount: 2 } };
+    const consent = parsePluginManagementReceipt(request, 'operation-1').consent!;
+    const presentation = pluginConsentPresentation(consent, t);
+    expect(presentation.highRisk?.lines[0]).toBe('plugins.management.runningEngineTasksWarning(count=2)');
+    expect(presentation.allowLabel).toBe('plugins.management.confirmUpdateRunningEngine');
+    expect(() => parsePluginManagementReceipt({ ...request, consent: { ...request.consent, runningEngineTurnCount: 0 } }, 'operation-1')).toThrow('INVALID_RESPONSE');
+  });
+
   // Contract V2.4b (2026-11-25, #12731 00b3c1a6): a source switch is confirmed like a first install with the new source's
   // full permissions, and only `originSourceChanged` marks it, whatever the origin. An explicit replacement with the
   // plugin market's version comes as origin 'market' without a source; the phone cannot start one, but shows it like
@@ -1692,7 +1701,7 @@ describe('confirmation sheet wording', () => {
       ['plugins', 'notice.consentSource.repositoryMissingInstall'], ['plugins', 'notice.consentSource.repositoryMissingUpdate'],
       ['interaction', 'permission.installSourceUnverified']] as const;
     const languages = readdirSync(locales);
-    expect(languages).toHaveLength(12);
+    expect(languages).toHaveLength(13);
     for (const language of languages) for (const [file, key] of keys) {
       const value = read(language, file, key);
       expect(typeof value, `${language} ${key}`).toBe('string');

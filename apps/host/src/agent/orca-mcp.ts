@@ -20,13 +20,14 @@ import {
 } from '../../../desktop/src/main/maker-ipc/orcaDiagnostics.js';
 import { readLatestWorkerTurnError } from '../../../desktop/src/main/maker-ipc/orcaTurnErrorQuery.js';
 import { buildLocalProviderRoutingContext, localAvailableModels } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
-import { pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { markKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.js';
 import { getSessionRuntimeControlSnapshot } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
 import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
+import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
-import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
+import { readModelGroupsConfig, readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import type { OrcaWorkerApprovalContext } from '../../../desktop/src/main/maker-ipc/orcaWorkerApprovalContext.js';
 import type { HostOrca } from './orca.js';
 import type { createHostRuntimeSelection } from './runtime-selection.js';
@@ -103,6 +104,8 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
     cancelWorkerQueuedMessage: params => fromLead(params.callerLeadSessionId, () => team.cancelWorkerQueuedMessage(params)),
     mergeWorkerQueuedMessages: params => fromLead(params.callerLeadSessionId, () => team.mergeWorkerQueuedMessages(params)),
     steerWorkerQueuedMessage: params => fromLead(params.callerLeadSessionId, () => team.steerWorkerQueuedMessage(params)),
+    holdWorkerQueuedMessage: params => fromLead(params.callerLeadSessionId, () => team.holdWorkerQueuedMessage(params)),
+    releaseOwnQueueHold: params => fromLead(params.callerLeadSessionId, () => team.releaseOwnQueueHold(params)),
     moveWorkerQueuedMessage: params => fromLead(params.callerLeadSessionId, () => team.moveWorkerQueuedMessage(params)),
     idleWorker: params => fromLead(params.callerLeadSessionId, async () => {
       const result = await team.idleWorker(params);
@@ -217,7 +220,9 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
             { type: 'route', id: requestedModelGroup },
             modelGroupCandidateKey(resolved.route),
             Date.now(),
-            patch.effort !== undefined ? { taskEffort: true } : {},
+            patch.effort !== undefined
+              ? { taskEffort: true, ...(typeof patch.effort === 'string' ? { taskEffortLevel: patch.effort } : {}) }
+              : {},
           );
           return { ...result, workerId: found.workerId, sessionId: found.sessionId, modelGroup: requestedModelGroup };
         }
@@ -241,22 +246,27 @@ export function createHostOrcaMcp(ports: OrcaMcpPorts) {
             ...(result.agentDeviceId !== undefined ? { agentDeviceId: result.agentDeviceId } : {}),
             ...(result.locations ? { locations: result.locations } : {}),
             ...(result.pluginEngineCatalogUnavailable ? { pluginEngineCatalogUnavailable: true as const } : {}),
-            pluginEngines: result.pluginEngines ?? [] };
+            pluginEngines: result.pluginEngines ?? [],
+            ...(result.customRoutes?.length ? { customRoutes: result.customRoutes } : {}),
+            ...(result.mergedProviderRoutes?.length ? { mergedProviderRoutes: result.mergedProviderRoutes } : {}),
+            ...(result.modelGroups?.length ? { modelGroups: result.modelGroups } : {}) };
           return { ok: true as const, ...result };
         }
         const kinds: AgentKind[] = agent === 'acp' ? [] : agent ? [agent] : ['codex', 'claude-code', 'pi'];
-        const context = buildLocalProviderRoutingContext(await ports.readProviderViews());
+        const views = await ports.readProviderViews();
+        const context = buildLocalProviderRoutingContext(views);
+        const pluginEngineViews = listPluginEngineViews();
+        const pluginEngines = pluginEngineDescriptors(pluginEngineViews);
         await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
-        const modelGroups = readModelGroupsConfigForSelected().routes.map((route) => ({
-          id: route.id,
-          name: route.name,
-          strategy: route.strategy,
-          sources: route.candidates.filter((candidate) => !candidate.off).length,
-        }));
+        const routeDiscovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), {
+          providers: views,
+          pluginEngines: pluginEngineViews,
+        });
         return {
           ok: true as const, agentDeviceId: null,
-          ...((!agent || agent === 'acp') ? { pluginEngines: pluginEngineDescriptors() } : {}),
-          ...(modelGroups.length > 0 ? { modelGroups } : {}),
+          ...((!agent || agent === 'acp') ? { pluginEngines } : {}),
+          ...(routeDiscovery.customRoutes.length > 0 ? { customRoutes: routeDiscovery.customRoutes } : {}),
+          ...(routeDiscovery.mergedProviderRoutes.length > 0 ? { mergedProviderRoutes: routeDiscovery.mergedProviderRoutes } : {}),
           ...Object.fromEntries(kinds.map(kind => [kind === 'claude-code' ? 'claude_code' : kind,
             localAvailableModels(ports.getMaker().getCapabilities(kind).availableModels,
               context.availability[kind], context.resolveDefaultProviderIdForModel, kind)])),

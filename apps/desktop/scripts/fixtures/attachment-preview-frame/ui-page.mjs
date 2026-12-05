@@ -16,7 +16,7 @@ export default {
       'export function DrawioPreview() { throw new Error("draw.io is outside this fixture"); }',
   },
   cases: {
-    default: { about: 'A spreadsheet that cannot be previewed opens in a compact centered non-modal window' },
+    default: { about: 'An archive that cannot be previewed opens in a compact centered non-modal window' },
     markdown: { about: 'A Markdown document in a movable window beside the conversation' },
     image: { about: 'An image still uses the existing modal preview shell' },
     changed: { about: 'The same non-modal document window with the 「文件已变更」 hint at the top right' },

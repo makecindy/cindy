@@ -15,6 +15,7 @@ import {
   GHOST_MANIFEST_SUMMARY_MAX_CHARS,
   GHOST_MANIFEST_SCHEMA_VERSION,
   GHOST_MAIN_VIEW_ICONS,
+  GHOST_NETWORK_MAX_SECRETS,
   GHOST_OAUTH_SCOPES_MAX,
   GHOST_TOOLS_MAX,
   LEGACY_GHOST_SLOTS,
@@ -233,6 +234,50 @@ describe('Ghost manifest contract', () => {
         ],
       });
     });
+
+    it('parses hostModelRouting when available, skips unknown protocols, and rejects malformed shapes', () => {
+      const parsed = parseGhostHarnessAvailability({
+        harnesses: [
+          {
+            id: 'grok',
+            available: true,
+            remoteWorkspace: true,
+            guestWorkspace: true,
+            hostModelRouting: { protocols: ['openai-responses', 'future-proto-v9'], providers: ['xai'] },
+          },
+          {
+            id: 'offline',
+            available: false,
+            hostModelRouting: { protocols: ['openai-responses'] },
+          },
+          {
+            id: 'future-only',
+            available: true,
+            hostModelRouting: { protocols: ['future-proto-v9'] },
+          },
+        ],
+      }, ['grok', 'offline', 'future-only']);
+      expect(parsed).toEqual({
+        ok: true,
+        harnesses: [
+          {
+            id: 'grok',
+            available: true,
+            remoteWorkspace: true,
+            guestWorkspace: true,
+            hostModelRouting: { protocols: ['openai-responses'], providers: ['xai'] },
+          },
+          { id: 'offline', available: false },
+          { id: 'future-only', available: true },
+        ],
+      });
+      expect(parseGhostHarnessAvailability({
+        harnesses: [{ id: 'grok', available: true, hostModelRouting: { protocols: [] } }],
+      }, ['grok']).ok).toBe(false);
+      expect(parseGhostHarnessAvailability({
+        harnesses: [{ id: 'grok', available: true, hostModelRouting: { protocols: ['openai-responses'], providers: ['Bad Slug!'] } }],
+      }, ['grok']).ok).toBe(false);
+    });
   });
 
   it('validates static task prompt declarations while preserving older installed plugin behavior', () => {
@@ -252,6 +297,37 @@ describe('Ghost manifest contract', () => {
     const result = validateGhostManifest({ ...base, subscribe: { hooks } });
     expect(result).toMatchObject({ ok: true, manifest: { subscribe: { hooks } } });
     expect(validateGhostManifest({ ...base, subscribe: { hooks: ['will-user-message'] } }).ok).toBe(false);
+  });
+
+  // `subscribe.defaultOn` opts a pure optimisation plugin into applying to every task. It is accepted
+  // only with optimisation-only controls, so a provider can never become a default through it
+  // (plugin-security-and-authoring.md §5, protocol contract, unit).
+  it('accepts defaultOn only with optimisation-only runtime controls and keeps it in the manifest', () => {
+    const base = { ...validManifest, schemaVersion: 3, minCindyVersion: '0.1.61', slots: undefined };
+    const hooks = ['will-model-request', 'did-tool-result'];
+    expect(validateGhostManifest({ ...base, subscribe: { hooks, defaultOn: true } }))
+      .toMatchObject({ ok: true, manifest: { subscribe: { hooks, defaultOn: true } } });
+    for (const subscribe of [
+      { hooks, defaultOn: false }, { hooks, defaultOn: 'true' }, { defaultOn: true },
+      { hooks: ['will-model-request', 'will-start-turn'], defaultOn: true },
+    ]) expect(validateGhostManifest({ ...base, subscribe }).ok).toBe(false);
+    // Declared on a Host that did not know it: still installs, and is not a default there.
+    expect(validateGhostManifest({ ...base, subscribe: { hooks } })).toMatchObject({ ok: true, manifest: { subscribe: { hooks } } });
+    // Historical records from such a Host stay loadable; only the default-on capability is dropped.
+    for (const subscribe of [
+      { hooks, defaultOn: false }, { hooks, defaultOn: 'true' },
+      { hooks: ['will-model-request', 'will-start-turn'], defaultOn: true },
+    ]) {
+      const stored = validateStoredGhostManifest({ ...base, subscribe });
+      expect(stored.ok).toBe(true);
+      if (stored.ok) expect(stored.manifest.subscribe?.defaultOn).toBeUndefined();
+    }
+    const legacy = { ...base, subscribe: { defaultOn: false } };
+    const stored = validateStoredGhostManifest(legacy);
+    expect(stored.ok).toBe(true);
+    if (stored.ok) expect(stored.manifest.subscribe).toBeUndefined();
+    expect(validateStoredGhostManifest({ ...base, subscribe: {} }).ok).toBe(false);
+    expect(validateGhostManifest(legacy).ok).toBe(false);
   });
 
   it.each([2, 3])('preserves the optional Host task card visibility flag in schema v%s', (schemaVersion) => {
@@ -516,8 +592,34 @@ describe('Ghost manifest contract', () => {
     }
   });
 
-  it('accepts an oidc-token secret without a settings page and normalizes its exact host', () => {
-    const result = validateGhostManifest({
+  // 测试价值
+  // - 生产入口与可观察结果：validateGhostManifest 接受/拒绝 network.secrets 条数，安装与发布校验直接可见。
+  // - 规则依据：plugin-security-and-authoring §4/§6 的声明面边界与网络凭证预算。
+  // - 现有覆盖缺口：既有用例只覆盖 secret 字段形状，没有条数上限的边界。
+  // - 最小失败输入：第 7 条 secret；tier=unit，纯内存解析。
+  it('accepts up to GHOST_NETWORK_MAX_SECRETS user secrets and rejects more', () => {
+    const secrets = (count: number) => Array.from({ length: count }, (_, index) => ({
+      key: `provider_key_${index}`,
+      label: `Provider ${index}`,
+      inject: { header: 'X-Api-Key', format: '{value}', hosts: ['api.example.com'] },
+    }));
+    const manifest = (count: number) => ({
+      ...validManifest,
+      settingsHtml: 'settings.html',
+      tools: undefined,
+      slots: ['network'],
+      network: { hosts: ['api.example.com'], secrets: secrets(count) },
+    });
+
+    expect(GHOST_NETWORK_MAX_SECRETS).toBe(6);
+    expect(validateGhostManifest(manifest(GHOST_NETWORK_MAX_SECRETS)).ok).toBe(true);
+    expect(validateGhostManifest(manifest(GHOST_NETWORK_MAX_SECRETS + 1))).toMatchObject({
+      ok: false,
+      reason: expect.stringContaining(`1–${GHOST_NETWORK_MAX_SECRETS} 条`),
+    });
+  });
+
+  it('accepts an oidc-token secret without a settings page and normalizes its exact host', () => {    const result = validateGhostManifest({
       ...validManifest,
       tools: undefined,
       slots: ['network'],
@@ -2411,6 +2513,32 @@ describe('interactive page declarations', () => {
             file: 'ui/planner.html',
             csp: { connectDomains: ['https://api.example.com'] }
         }], tools: { help: { resourceUri: "ui://planner", visibility: ['model', 'app'] } } } } };
+  // Unit: the manifest validator must accept an explicitly declared origin without
+  // granting another protocol, host or port. Existing domain-only tests did not
+  // cover the loopback HTTP/WS grant that was rejected by hostname-only matching.
+  it.each([
+    { hosts: ['http://127.0.0.1:48731', 'ws://127.0.0.1:48731'], connectDomains: ['ws://127.0.0.1:48731'], resourceDomains: ['http://127.0.0.1:48731'], allowed: true },
+    { hosts: ['https://api.example.com:8443'], connectDomains: ['https://api.example.com:8443'], allowed: true },
+    { hosts: ['wss://stream.example.com'], connectDomains: ['wss://stream.example.com', 'wss://stream.example.com:443', 'wss://STREAM.example.com/'], allowed: true },
+    { hosts: ['http://[::1]:8080'], connectDomains: ['http://[::1]:8080'], allowed: true },
+    { hosts: ['api.example.com'], connectDomains: ['https://api.example.com'], allowed: true },
+    { hosts: ['*.example.com'], connectDomains: ['https://a.example.com'], allowed: true },
+    { hosts: ['api.example.com'], connectDomains: ['wss://api.example.com:9999'], allowed: true },
+    { hosts: ['ws://127.0.0.1:48731'], connectDomains: ['ws://127.0.0.1:48732'], allowed: false },
+    { hosts: ['ws://127.0.0.1:48731'], connectDomains: ['http://127.0.0.1:48731'], allowed: false },
+    { hosts: ['ws://127.0.0.1:48731'], connectDomains: ['ws://127.0.0.1:*'], allowed: false },
+    { hosts: ['ws://127.0.0.1:48731'], connectDomains: ['ws://localhost:48731'], allowed: false },
+    { hosts: ['http://[::1]:8080'], connectDomains: ['http://[::1]:8081'], allowed: false },
+    { hosts: ['wss://stream.example.com'], connectDomains: ['wss://stream.example.com:*'], allowed: false },
+    { hosts: ['https://api.example.com'], connectDomains: ['https://*.example.com'], allowed: false },
+  ])('matches CSP origins against network.hosts (%j)', ({ hosts, connectDomains, resourceDomains, allowed }) => {
+    const resource = { ...base.mcpApps.ui.resources[0], csp: { connectDomains, resourceDomains } };
+    const raw = { ...base, network: { hosts }, mcpApps: { ui: { ...base.mcpApps.ui, resources: [resource] } } };
+    const result = validateGhostManifest(raw);
+    expect(result.ok).toBe(allowed);
+    if (result.ok) expect(getPluginToolUi(result.manifest)?.resources).toEqual([resource]);
+    else expect(result.reason).toContain('页面域名必须在 network.hosts 内');
+  });
   // #11918, unit: a new declaration must be valid at install, while historical
   // snapshots keep their original approval data and all valid page declarations.
   it.each(['240', NaN, Infinity, -Infinity, {}, null])('rejects an invalid initialHeight %s only for a new package', initialHeight => {

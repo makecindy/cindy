@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProviderShareScopeChangedError } from '@cindy/device-link';
 import { createProviderShareDelegationChecks, startProviderShareDelegationRechecks,
-  type DelegationCheckResult } from '../providerShareDelegationChecks';
+  wakeProviderShareDelegationRechecks, type DelegationCheckResult } from '../providerShareDelegationChecks';
 import { checkProviderShareDelegation, clearProviderShareDelegationChecks,
   grantProviderShareDelegation, revokeProviderShareDelegation } from '../providerShareApi';
 
@@ -15,10 +15,12 @@ const api = vi.hoisted(() => ({
   selection: 'relay-a',
   fetch: vi.fn(),
   linkedGrant: vi.fn(),
+  warn: vi.fn(),
   executorProof: vi.fn<() => unknown>(() => null),
   waitExecutorProof: vi.fn<() => unknown>(() => null),
   checkAgentNet: vi.fn<() => Promise<unknown>>(async () => null),
 }));
+vi.mock('../../logger.js', () => ({ createLogger: () => ({ info() {}, warn: api.warn, debug() {}, error() {} }) }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => api.scope,
   isAppSessionBoundaryPending: () => false, getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: api.scope }) }));
 vi.mock('../../authManager.js', () => ({ getAuthState: () => ({ isAuthenticated: true }) }));
@@ -360,15 +362,24 @@ describe('authenticated delegation API', () => {
 
   // Unit / real grantProviderShareDelegation entry, synthetic Agent-Net & V1 HTTP.
   // Basis: docs/dev-rules/protocol-compatibility/agent-net-linked-provider-shares.md (mixed-mode fallback).
-  // Gap: transient /grants failure previously aborted allocation/renewal instead of falling back to V1.
-  it('falls back to V1 delegation on transient linked executor failure', async () => {
+  // Gap: transient /grants failure previously aborted allocation/renewal or swallowed failures silently without reason classification.
+  it.each([
+    { label: 'timeout', error: new Error('AGENT_NET_GRANTS_TIMEOUT'), expectedReason: 'reason=timeout' },
+    { label: 'exhausted CAS', error: Object.assign(new Error('changed'), { code: 'GRANT_CHANGED', status: 409 }), expectedReason: 'reason=grant_changed_exhausted' },
+    { label: 'relay 503', error: Object.assign(new Error('secret-token-xyz'), { code: 'RELAY_BUSY', status: 503 }), expectedReason: 'reason=relay_error' },
+  ])('falls back to V1 delegation on transient linked executor failure ($label) with a redacted warning', async ({ error, expectedReason }) => {
+    api.warn.mockClear();
     const generation = '11111111-1111-4111-8111-111111111111';
-    api.linkedGrant.mockRejectedValueOnce(new Error('AGENT_NET_GRANTS_TIMEOUT'));
+    api.linkedGrant.mockRejectedValueOnce(error);
     api.fetch.mockResolvedValueOnce({ expiresAt: 1_800_000, generation });
     const fallback = grantProviderShareDelegation(input, { linkedShareExecutor: true });
     await vi.advanceTimersByTimeAsync(0);
     await expect(fallback).resolves.toEqual({ expiresAt: 1_800_000, generation });
     expect(api.fetch).toHaveBeenCalledTimes(1);
+    expect(api.warn).toHaveBeenCalledTimes(1);
+    const logged = String(api.warn.mock.calls[0][0]);
+    expect(logged).toContain(expectedReason);
+    expect(logged).not.toContain('secret-token-xyz');
   });
 
   it.each([
@@ -414,6 +425,16 @@ describe('authenticated delegation API', () => {
     for (const [, opts] of api.fetch.mock.calls) {
       expect(opts).toMatchObject({ transientGatewayRetries: 1 });
     }
+  });
+
+  // Production 2026-12-03, unit: a linkedShareAgentNet foreground check on an executor
+  // whose Agent-Net relay is offline must reject as AGENT_NET_EXECUTOR_OFFLINE (transient
+  // unavailable so O fails over) instead of returning { active: false } -> REMOTE_AGENT_INVALID.
+  it('rejects foreground linkedShareAgentNet checks as AGENT_NET_EXECUTOR_OFFLINE when Agent-Net is disconnected', async () => {
+    await expect(checkProviderShareDelegation(input, '11111111-1111-4111-8111-111111111111', {
+      linkedShareAgentNet: true,
+    })).rejects.toThrow('AGENT_NET_EXECUTOR_OFFLINE');
+    expect(api.fetch).not.toHaveBeenCalled();
   });
 });
 
@@ -708,5 +729,70 @@ describe('periodic delegation rechecks', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(invalidate).not.toHaveBeenCalled();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  /**
+   * 测试价值
+   * - 生产入口与可观察结果：`wakeProviderShareDelegationRechecks()` 立即唤醒被本地 404 退避（非 429）推迟的
+   *   `startProviderShareDelegationRechecks` 后台检查；同时严格保留服务端 429 限流期限与共享 `minRetryAt`，
+   *   且不提前触发正常 60s 周期中的健康租约。
+   * - Bug／规则依据：PR #14803 Greptile review P2（`wakeAgentNetSharing()` 清空 `executorNotFoundBackoff` 后，
+   *   `startProviderShareDelegationRechecks` 的 `due` 排期仍停留在旧的 30m 期限上）。
+   * - 现有覆盖缺口：已有用例未覆盖 `retryAt` 推迟后的唤醒及 404 本地退避与 429 服务端限流的区分。
+   * - 最小失败输入：404 推迟 30 分钟的租约 + 429 推迟 5 分钟的租约 + 健康租约，在推迟窗口内调用 `wakeProviderShareDelegationRechecks()`。
+   * - tier：unit（fake timers，无网络 I/O）。
+   */
+  it('wakes locally 404-deferred rechecks immediately while preserving server 429 deadlines and healthy cadences', async () => {
+    const notFoundPeer = lease('not-found', 'one');
+    const ratePeer = lease('rate-limited', 'two');
+    const healthyPeer = lease('healthy', 'three');
+    let sharedFloor = 0;
+    const check = vi.fn(async (item: typeof notFoundPeer) => {
+      const now = Date.now();
+      if (item.peer === 'not-found' && check.mock.calls.filter(([arg]) => arg.peer === 'not-found').length === 1) {
+        throw Object.assign(new Error('NOT_FOUND'), { status: 404, retryAt: now + 30 * 60_000 });
+      }
+      if (item.peer === 'rate-limited') {
+        throw Object.assign(new Error('RATE_LIMITED'), { status: 429, code: 'RATE_LIMITED', retryAt: now + 5 * 60_000 });
+      }
+      return { active: true, ownerDeviceId: 'owner' };
+    });
+    const invalidate = vi.fn();
+    const stop = startProviderShareDelegationRechecks({
+      leases: () => [notFoundPeer, ratePeer, healthyPeer],
+      check,
+      invalidate,
+      minRetryAt: () => sharedFloor,
+      random: () => 0,
+    });
+    try {
+      // Initial checks at t=30s, 31s, 32s run once per peer.
+      await vi.advanceTimersByTimeAsync(33_000);
+      expect(check.mock.calls.map(([arg]) => arg.peer)).toEqual(['not-found', 'rate-limited', 'healthy']);
+
+      // Advance 5s: still well inside 30m (404), 5m (429), and 60s (healthy) windows.
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(check).toHaveBeenCalledTimes(3);
+
+      // Wake pulls forward ONLY the 404-deferred peer; 429 and healthy peers do not fire early.
+      wakeProviderShareDelegationRechecks();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(check.mock.calls.map(([arg]) => arg.peer)).toEqual(['not-found', 'rate-limited', 'healthy', 'not-found']);
+
+      // When shared account 429 floor is active, wake respects sharedFloor instead of probing early.
+      const callsBefore = check.mock.calls.length;
+      check.mockImplementationOnce(async () => {
+        throw Object.assign(new Error('NOT_FOUND'), { status: 404, retryAt: Date.now() + 30 * 60_000 });
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(check.mock.calls.slice(callsBefore).map(([arg]) => arg.peer)).toContain('not-found');
+      const afterSecond404 = check.mock.calls.length;
+      sharedFloor = Date.now() + 120_000;
+      wakeProviderShareDelegationRechecks();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(check.mock.calls.slice(afterSecond404).filter(([arg]) => arg.peer === 'not-found')).toHaveLength(0);
+    } finally {
+      stop();
+    }
   });
 });

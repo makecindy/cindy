@@ -72,6 +72,6 @@ export function computeToolchainThreadCapEnv(
  * 设置关闭时返回空对象(零行为变化)。供 runtime-configs 的 behaviorFlags 消费,
  * Claude 与 Codex 共用;调用方负责"远端 spawn 不注入"的分流。
  */
-export function toolchainThreadCapEnv(): Record<string, string> {
-  return computeToolchainThreadCapEnv(readAgentResourceSettings(), process.env);
+export function toolchainThreadCapEnv(baseEnv: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  return computeToolchainThreadCapEnv(readAgentResourceSettings(), baseEnv);
 }

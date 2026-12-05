@@ -154,7 +154,40 @@ const dualRuntime = {
   routing: { ...local[0]!.routing, pi: {} },
   models: { ...local[0]!.models, pi: local[0]!.models.codex },
 } as ProviderView;
+const billingSources = [
+  { providerId: 'openai', accountId: 'subscription', weight: 2 }, { providerId: 'demo-key' }, { providerId: 'byok-1' },
+  { providerId: 'openai', agentDeviceId: SHARES[0], off: true },
+];
+const billingConfig: ModelGroupsConfig = {
+  sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', auto: true, strategy: 'weighted', sources: billingSources }],
+  routes: GPT.map(([model, name]) => ({
+    id: 'src:' + model, name, strategy: 'weighted', parent: { id: 'auto:openai', name: 'OpenAI' },
+    candidates: billingSources.map(source => ({ ...gpt(source.providerId, model), ...source })),
+  })),
+};
+if (page.data.customBilling) billingConfig.routes.unshift({
+  id: 'custom-billing', name: 'Custom billing', strategy: 'weighted',
+  candidates: [
+    { ...gpt('demo-key', 'gpt-6-astra'), weight: 2 },
+    gpt('byok-1', 'gpt-6-astra'),
+    { ...gpt('openai', 'gpt-6-astra'), agentDeviceId: SHARES[0], off: true },
+  ],
+});
+const exhaustedProvider = page.data.codex ? 'openai' : 'demo-claude';
+const exhaustedName = page.data.codex ? 'Demo OpenAI' : 'Demo Claude';
+const exhaustedModel = page.data.codex ? 'gpt-6-sol' : 'claude-opus';
+const exhaustedSources = ['spent', 'ready'].map(accountId => ({ providerId: exhaustedProvider, accountId }));
+const exhaustedRoute = { id: `auto:${exhaustedProvider}`, name: exhaustedName, strategy: 'weighted' as const, auto: true as const, sources: exhaustedSources };
+const exhaustedConfig: ModelGroupsConfig = { sourceRoutes: [exhaustedRoute], routes: [{
+  id: `src:${exhaustedModel}`, name: exhaustedModel, strategy: 'weighted', parent: { id: exhaustedRoute.id, name: exhaustedRoute.name },
+  candidates: exhaustedSources.map(source => ({ ...source, agentKind: page.data.codex ? 'codex' : 'cc', model: exhaustedModel })),
+}] };
 let saved: ModelGroupsConfig = { routes: [config.routes[0]!] };
+const quotaRoute: ModelGroupsConfig = { routes: [{
+  id: 'quota', name: 'OpenAI', strategy: 'order', candidates: [
+    gpt('openai', 'gpt-6-astra'), { ...gpt('openai', 'gpt-6-astra'), agentDeviceId: 'mini' },
+  ],
+}] };
 // The `merged-source` case (2026-12-01 user decision): a route by model can take a model of a combined provider as one
 // source. It stores a reference to the combined provider (plus one real member for versions that do not know the field),
 // not the accounts it expands into. The route starts with one such source and one plain one; the picker adds more.
@@ -226,7 +259,7 @@ function MixedElsewhere() {
 }
 
 void mountPage({
-  host: (ctx) => (ctx.data.mergedSource ? (saved = ctx.data.busy ? busyConfig : mergedConfig) : null, {
+  host: (ctx) => (ctx.data.sourceStatus ? (saved = ctx.data.exhausted ? exhaustedConfig : billingConfig) : ctx.data.quotaHistory ? (saved = quotaRoute) : ctx.data.mergedSource ? (saved = ctx.data.busy ? busyConfig : mergedConfig) : null, {
     maker: {
       getModelContextLimit: async () => ({ limit: 400000, isCustomized: false }),
       onProvidersChanged: subscription('providersChanged'),
@@ -235,6 +268,20 @@ void mountPage({
     subscriptionAccounts: {
       command: async ({ providerId }: { providerId: string }) => {
         calls.accountReads.push(providerId);
+        if (ctx.data.exhausted && providerId === exhaustedProvider) return { providerId, kind: ctx.data.codex ? 'openai' : 'anthropic', strategy: 'weighted', configured: true, accounts: [
+          account('spent', 'week@example.com', ctx.data.codex ? codexUsage(20, 100) : claudeUsage(20, 100), { status: 'limited' }),
+          account('ready', 'daily@example.com', ctx.data.codex ? codexUsage(10, 30) : claudeUsage(10, 30)),
+        ] };
+        if (ctx.data.sourceStatus && providerId === 'openai') return {
+          providerId, kind: 'openai', configured: true, strategy: 'weighted', accounts: [
+            account('subscription', 'Demo Subscription', codexUsage(20, 25)),
+            account('imported-key', 'Demo API Key', null, { apiKey: { connectionId: 'demo-key',
+              checks: ['codex', 'pi'].map(agent => ({ agent, blocked: true,
+                result: { ok: false, code: 'QUOTA_EXCEEDED', billingCode: 'credit_balance_exhausted' } })),
+            } }),
+          ],
+        };
+        if (ctx.data.quotaHistory) return null;
         return POOLS[providerId] ?? Promise.reject(new Error('no pool'));
       },
       onChanged: () => () => {},
@@ -254,10 +301,11 @@ void mountPage({
     // A share answers only with what its owner opened; nothing about whose accounts they are. Only the map asks; the
     // route editor of the harness case keeps running without this API, as before.
     ...(ctx.data.harness ? {} : { providerShare: new Proxy({
-      // The route editor's picker (merged-source case) also starts the list of received shares: it gets none.
-      ...(ctx.data.mergedSource ? { onReceivedChanged: () => () => {}, onRemoteCatalogChanged: () => () => {} } : {}),
+      onReceivedChanged: () => () => {},
+      onRemoteCatalogChanged: () => () => {},
       command: async (command: { action: string; shareId: string; includeUsage?: boolean }) => {
-        if (ctx.data.mergedSource && command.action === 'received') return [];
+        if (command.action === 'received') return [];
+        if (command.action === 'received-snapshot') return { received: [], confirmedRegions: [] };
         if (command.action !== 'insights' || command.includeUsage) throw new Error(`unexpected share call ${command.action}`);
         calls.shareReads.push(command.shareId);
         return SHARE_QUOTA[command.shareId] ?? { version: 1, capabilities: { quota: false, usage: false }, status: { quota: 'disabled', usage: 'disabled' }, quota: null, usage: null };
@@ -277,13 +325,27 @@ void mountPage({
     resolve: async ({ selection, cachedQuota }: { selection: ModelGroupSelection; cachedQuota?: boolean }) => {
       // The map asks twice: readings on hand first, then the usual read. Only the first round is counted.
       if (cachedQuota) calls.resolved.push(selection.id);
-      const route = (ctx.data.harness || ctx.data.mergedSource ? saved : config).routes.find((item) => item.id === selection.id)!;
+      if (ctx.data.quotaHistory) {
+        const [local, remote] = quotaRoute.routes[0]!.candidates;
+        return { outcome: 'routed', trace: [local, ...(cachedQuota ? [remote] : [])].map((candidate) => ({
+          ...candidate, state: 'standby', why: 'order', sourceName: 'OpenAI', modelName: 'GPT-6-Astra',
+          quota: { usedPercent: candidate?.agentDeviceId ? 80 : 20, resetAtMs: Date.now() + 3600000, windowMs: 18000000 },
+        })) };
+      }
+      const route = (ctx.data.sourceStatus || ctx.data.harness || ctx.data.mergedSource ? saved : config).routes.find((item) => item.id === selection.id)!;
       return { outcome: 'routed', trace: route.candidates.map((candidate) => ({ ...candidate, modelName: candidate.model, sourceName: candidate.providerId,
-        state: 'standby', why: 'expiring', quota: quotaOf(candidate) })) };
+        state: 'standby', why: 'expiring', quota: ctx.data.exhausted ? { usedPercent: candidate.accountId === 'spent' ? 100 : 30, windowMs: 7 * 86400000, resetAtMs: reset } : candidate.providerId === 'demo-key' ? null : quotaOf(candidate) })) };
     },
   } }),
   render: (ctx) => {
-    if (ctx.data.mergedSource) {
+    if (ctx.data.sourceStatus) {
+      overviewFixture.engines = [];
+      overviewFixture.local = ctx.data.exhausted ? catalog([ctx.data.codex ? provider('openai', exhaustedName, 'codex', GPT, { subscriptionAccountPool: 'openai' })
+        : provider(exhaustedProvider, exhaustedName, 'claude-code', CLAUDE, { subscriptionAccountPool: 'anthropic' })]) : catalog([provider('openai', 'OpenAI', 'codex', GPT, { subscriptionAccountPool: 'openai' }),
+        { ...dualRuntime, id: 'demo-key', name: 'Demo API Key', subscriptionAccountKeys: undefined }, local[1]!]);
+      overviewFixture.remote[SHARES[0]!] = catalog([provider('openai', 'OpenAI', 'codex', GPT, { remoteInvocationEnabled: true })]);
+    }
+    if (ctx.data.sourceStatus || ctx.data.mergedSource || ctx.data.quotaHistory) {
       overviewFixture.editDevices = [{ deviceId: SHARES[0]!, name: 'Shared by Ada' }];
       return (
         <ConfirmDialogProvider>
