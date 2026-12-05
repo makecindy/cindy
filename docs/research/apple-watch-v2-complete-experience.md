@@ -1,6 +1,6 @@
 # Cindy Apple Watch 完整体验（V2）：对标 Claude Apple Watch + Cindy 任务闭环
 
-2026-12-02。本文记录在 V1 实时双向语音对话（PR #14662 / [apple-watch-voice-first-version.md](apple-watch-voice-first-version.md)）基础上，补齐 Apple Watch V2 完整产品体验的架构设计、协议演进、脱离 iPhone 独立直连边界与服务端增量评估、表盘 Complication 与 TestFlight 打包路径，以及本地自动化验证与真机待验收清单。
+2026-12-02。本文记录在 V1 实时双向语音对话（PR #14662）基础上，补齐 Apple Watch V2 完整产品体验的架构设计、协议演进、脱离 iPhone 独立直连边界与服务端增量评估、表盘 Complication 与 TestFlight 打包路径，以及本地自动化验证与真机待验收清单。
 
 ## 1. 对标 Claude Apple Watch 与 Cindy 能力矩阵
 
