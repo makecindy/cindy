@@ -1470,7 +1470,8 @@ import {
   diagnoseScheduleHookPluginForActiveOwner,
   getActiveOwnerPluginSkillProjection,
   getLiveScreenHost,
-  getGhostLastActivityAt,
+  getGhostLastAutonomousActivityAt,
+  getGhostLastUpgradeActivityAt,
   pluginLiveScreenViews,
   openFileWithPluginFileOpener,
   peekLivePluginHarnessPids,
@@ -1490,13 +1491,15 @@ import { getGhostSetupInteractionBridge } from './cindy-brain/ghostSetupInteract
 import {
   configurePluginIdleUpgradeGate,
   disposePluginIdleUpgradeGate,
-  notifyPluginIdleGlobalBusyActivity,
+  notifyPluginEngineIdle,
   notifyPluginIdleOwnerChanged,
+  notifyPluginIdleScreenLocked,
   notifyPluginIdleSystemResume,
   registerPluginMarketIpc,
   syncDefaultMarketPlugins,
   refreshForegroundMarketPlugins,
 } from './plugin-market/registerIpc.js';
+import { onPluginEngineTurnIdle } from './cindy-brain/pluginHarnesses.js';
 import {
   PluginMarketBackgroundSyncScheduler,
   PLUGIN_MARKET_PERIODIC_SYNC_MS,
@@ -3559,33 +3562,23 @@ setRemotePluginManagementServices({
 registerGhostIpc();
 registerPluginMarketIpc();
 configurePluginIdleUpgradeGate({
-  readSyncGlobalBusy: () => {
-    if (
-      isAppSessionBoundaryPending() ||
-      authManager.isAuthFlowBusy() ||
-      getUpdateRelaunchControllers().length > 0 ||
-      hasInFlightRemoteInvokes()
-    ) {
-      return true;
-    }
-    const sources = readRelaunchActivitySources();
-    return (
-      sources.anySessionInTurn() ||
-      sources.listClaudeBackgroundSessions().length > 0 ||
-      sources.anyGhostSessionBusy() ||
-      sources.anyBackgroundBashRunning() ||
-      sources.anyCindySlotJobRunning() ||
-      sources.anyPiSubagentRunning()
-    );
-  },
-  readAsyncGlobalBusy: async () =>
-    (await evaluateRelaunchBusyActivity(readRelaunchActivitySources())).busy,
-  readPluginLastActivityAt: getGhostLastActivityAt,
+  // Single-plugin updates only restart that plugin, never the whole Cindy app.
+  // Only app-level account/auth transitions block all plugins; per-plugin busy
+  // probes and interaction cooldowns guard active work on the target plugin itself.
+  readSyncGlobalBusy: () =>
+    isAppSessionBoundaryPending() || authManager.isAuthFlowBusy(),
+  readAsyncGlobalBusy: async () => false,
+  readPluginLastActivityAt: getGhostLastUpgradeActivityAt,
+  readPluginLastAutonomousActivityAt: getGhostLastAutonomousActivityAt,
   readSystemIdle: (thresholdSeconds) => ({
     idleState: powerMonitor.getSystemIdleState(thresholdSeconds),
     idleTimeSeconds: powerMonitor.getSystemIdleTime(),
   }),
 });
+const unsubscribePluginEngineIdle = onPluginEngineTurnIdle((ghostId) => {
+  notifyPluginEngineIdle(ghostId);
+});
+onQuit('plugin-engine-idle-listener', unsubscribePluginEngineIdle, 'sync');
 registerPluginPublisherIpc();
 registerPluginAuthorIpc();
 registerPluginContributionsIpc();
@@ -8282,7 +8275,6 @@ const registerIpcHandlers = () => {
         onAnySessionTurnKeepaliveChange: (isRunning) => {
           setMainWindowBackgroundThrottlingForActiveTurn(isRunning);
           notifyUpdateAutoRelaunchBusyStateChanged();
-          notifyPluginIdleGlobalBusyActivity();
         },
         refreshXdGatewayModels,
         waitForAccountProviderModelsReady: waitForCurrentAccountProviderModelsReady,
@@ -12139,7 +12131,6 @@ app.on('ready', async () => {
       updateRelaunchRemoteBusy = transition.nextBusy;
       if (transition.shouldNotify) {
         notifyUpdateAutoRelaunchBusyStateChanged();
-        notifyPluginIdleGlobalBusyActivity();
       }
     },
   });
@@ -12328,12 +12319,14 @@ app.on('ready', async () => {
   });
   onQuit('network-recovery-connectivity-signals', stopConnectivitySignals, 'sync');
   powerMonitor.on('unlock-screen', handleProviderModelScreenUnlock);
+  powerMonitor.on('lock-screen', notifyPluginIdleScreenLocked);
   powerMonitor.on('lock-screen', authCredentialRecovery.onScreenLock);
   powerMonitor.on('unlock-screen', authCredentialRecovery.onScreenUnlock);
   onQuit(
     'auth-credential-recovery',
     () => {
       authCredentialRecovery.dispose();
+      powerMonitor.removeListener('lock-screen', notifyPluginIdleScreenLocked);
       powerMonitor.removeListener('lock-screen', authCredentialRecovery.onScreenLock);
       powerMonitor.removeListener('unlock-screen', authCredentialRecovery.onScreenUnlock);
     },

@@ -28,6 +28,7 @@ import { observePluginEngineContextWindow, observePluginEngineModelDetails, reme
 import { createPluginEngineContextWatermarkStore } from './pluginEngineBriefingState.js';
 import {
   getPluginHarnessRegistry,
+  notifyPluginEngineTurnActivity,
   recordPluginHarnessActivity,
   trackPluginEngineSession,
   type PluginHarness,
@@ -296,6 +297,7 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
             throw error;
           } finally {
             opening = false;
+            notifyPluginEngineTurnActivity(ref.ghostId, { checkIdle: true });
           }
           const sessionHandle = handle;
           return new Proxy(handle, {
@@ -303,10 +305,22 @@ function withPluginEngineTurnTracking(agent: AcpAgent): AcpAgent {
               if (sessionProperty === 'send') {
                 return async (...args: Parameters<AgentSessionHandle['send']>) => {
                   preparingSends++;
+                  notifyPluginEngineTurnActivity(ref.ghostId);
                   try {
                     return await sessionHandle.send(...args);
                   } finally {
                     preparingSends--;
+                    notifyPluginEngineTurnActivity(ref.ghostId, { checkIdle: true });
+                  }
+                };
+              }
+              if (sessionProperty === 'events') {
+                return async function* () {
+                  for await (const event of session.events()) {
+                    yield event;
+                    if (isTerminalTurnEvent(event)) {
+                      notifyPluginEngineTurnActivity(ref.ghostId, { checkIdle: true });
+                    }
                   }
                 };
               }

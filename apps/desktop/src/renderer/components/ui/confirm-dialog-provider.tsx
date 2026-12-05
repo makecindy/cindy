@@ -104,7 +104,7 @@ export interface ConfirmWithCheckboxesOptions
 interface ConfirmDialogContextValue {
   confirm: (options: ConfirmOptions, signal?: AbortSignal) => Promise<boolean>;
   /** 三状态 confirm — 用于「保存 / 不保存 / 取消」这类需要区分 cancel 与 negative 的场景。 */
-  confirmThree: (options: ConfirmThreeOptions) => Promise<ConfirmThreeResult>;
+  confirmThree: (options: ConfirmThreeOptions, signal?: AbortSignal) => Promise<ConfirmThreeResult>;
   /** 带业务复选框(初始勾选态由 checkboxDefaultChecked 决定,缺省不勾;取消时 checked 恒为 false)。 */
   confirmWithCheckbox: (options: ConfirmWithCheckboxOptions) => Promise<{ ok: boolean; checked: boolean }>;
   /** 带多个独立业务复选框（取消时 checkedIds 恒为空数组）。 */
@@ -343,12 +343,29 @@ export function ConfirmDialogProvider({ children }: { children: ReactNode }) {
   );
 
   const confirmThree = useCallback(
-    (options: ConfirmThreeOptions): Promise<ConfirmThreeResult> => {
+    (options: ConfirmThreeOptions, signal?: AbortSignal): Promise<ConfirmThreeResult> => {
+      if (signal?.aborted) return Promise.resolve('cancel');
       return new Promise<ConfirmThreeResult>((resolve) => {
-        enqueue({ options, resolve });
+        let settled = false;
+        const item: QueueItem = {
+          options,
+          resolve: (r) => {
+            if (settled) return;
+            settled = true;
+            signal?.removeEventListener('abort', abort);
+            resolve(r);
+          },
+        };
+        const abort = () => (options.blocking ? abortBlocking : abortRegular)(item);
+        signal?.addEventListener('abort', abort, { once: true });
+        if (signal?.aborted) {
+          item.resolve('cancel');
+          return;
+        }
+        enqueue(item);
       });
     },
-    [enqueue],
+    [abortBlocking, abortRegular, enqueue],
   );
 
   const confirmWithCheckbox = useCallback(
