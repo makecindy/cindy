@@ -70,14 +70,6 @@ const h = vi.hoisted(() => ({
   })),
   emit: vi.fn(),
 }));
-vi.mock('../../agent-island/service.js', () => ({
-  getAgentIslandService: () => ({
-    subscribeSessionActivity(listener: Parameters<typeof h.activityListeners.add>[0]) {
-      h.activityListeners.add(listener);
-      return () => h.activityListeners.delete(listener);
-    },
-  }),
-}));
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
   BrowserWindow: { getAllWindows: () => [{
@@ -134,6 +126,10 @@ vi.mock('../semanticExit.js', () => ({
   isVoiceCompanionBindingValid: async () => h.bindingValid,
 }));
 vi.mock('../taskBridge.js', () => ({
+  subscribeVoiceSessionActivity(listener: Parameters<typeof h.activityListeners.add>[0]) {
+    h.activityListeners.add(listener);
+    return () => h.activityListeners.delete(listener);
+  },
   dispatchVoiceTask: h.dispatch,
   dispatchVoiceTaskWithReceipt: async (input: VoiceTaskDispatchInput) =>
     h.dispatchWithReceipt ? h.dispatchWithReceipt(input) : { ok: await h.dispatch(input) },
@@ -1336,11 +1332,13 @@ it('classifies error rows into sanitized structured results and emits immediate 
       summary: '运行数据库迁移命令',
     },
   });
-  h.readLiveStateImpl = null;
+  h.readLiveStateImpl = async () => null;
   await vi.advanceTimersByTimeAsync(1_200);
   expect(progresses).toHaveLength(1);
+  expect(call.nativeReconnectContext().liveSessionState?.phase).toBe('waiting_interaction');
 
   // Terminal quota error delivers sanitized structured JSON (never raw secret text).
+  h.readLiveStateImpl = null;
   h.liveState = { phase: 'idle', activeTurnRunning: false, pendingInteractionCount: 0, queue: [] };
   await messageStore.createMessage('main', {
     clientId: 'err-quota',
@@ -1463,6 +1461,7 @@ it('gates sync cursors on delivery receipts, preserves state on read timeout, tr
   // while cross-task transition from active -> empty emits changedToEmpty: true and
   // reconnect context does not resurrect stale call-start activeTasks.
   runningTasks = [];
+  listTasks.mockImplementationOnce(() => new Promise(() => undefined));
   h.readLiveStateImpl = () => new Promise<VoiceCallLiveSessionState | null>(() => undefined);
   const readsBefore = listTasks.mock.calls.length;
   for (const listener of h.activityListeners) {
@@ -1473,6 +1472,19 @@ it('gates sync cursors on delivery receipts, preserves state on read timeout, tr
   expect(listTasks).toHaveBeenCalledTimes(readsBefore);
   await vi.advanceTimersByTimeAsync(5_700);
   expect(listTasks).toHaveBeenCalledTimes(readsBefore + 1);
+  expect(syncUpdates.at(-1)?.activeTasksUpdate?.changedToEmpty).not.toBe(true);
+
+  h.readLiveStateImpl = async () => null;
+  acceptSync = false;
+  await messageStore.createMessage('main', { clientId: 'sync-declined', role: 'user', content: '等一下' });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(listTasks).toHaveBeenCalledTimes(readsBefore + 2);
+  expect(syncUpdates.at(-1)?.activeTasksUpdate?.changedToEmpty).not.toBe(true);
+
+  acceptSync = true;
+  await messageStore.createMessage('main', { clientId: 'sync-accepted', role: 'user', content: '继续' });
+  await vi.advanceTimersByTimeAsync(200);
+  expect(listTasks).toHaveBeenCalledTimes(readsBefore + 3);
   const lastSync = syncUpdates.at(-1);
   expect(lastSync?.state?.currentActionSummary).toBe('正在排查');
   expect(lastSync?.activeTasksUpdate).toEqual({

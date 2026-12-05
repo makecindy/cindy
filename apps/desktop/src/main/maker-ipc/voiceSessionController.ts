@@ -210,6 +210,7 @@ export interface VoiceSessionControllerDeps {
   openSessionWindow?(sessionId: string): void;
   /** Optional redacted summary of the first blocking pending interaction in a session. */
   getPendingInteractionSummary?(sessionId: string): VoiceCallPendingInteractionSummary | null;
+  subscribeActivity?: VoiceSessionController['subscribeActivity'];
   now?(): number;
 }
 
@@ -449,6 +450,7 @@ export function createVoiceSessionController(
     );
 
   return {
+    subscribeActivity: deps.subscribeActivity,
     async getState(targetSessionId): Promise<VoiceCallLiveSessionState | null> {
       try {
         await deps.ensureQueueRestored(targetSessionId).catch(() => undefined);

@@ -21969,6 +21969,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   setVoiceSessionController(createVoiceSessionController({
+    subscribeActivity: (listener) => getAgentIslandService()?.subscribeSessionActivity(listener),
     getSessionActivity: readCanonicalSessionActivity,
     getLiveSession: (sessionId) => maker.getSession(sessionId),
     ensureQueueRestored: (sessionId) => inputCoordinator.ensureQueueRestored(sessionId),

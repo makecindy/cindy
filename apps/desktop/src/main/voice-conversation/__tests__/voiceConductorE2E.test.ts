@@ -38,7 +38,6 @@ const h = vi.hoisted(() => ({
   broadcast: vi.fn(),
 }));
 
-vi.mock('../../agent-island/service.js', () => ({ getAgentIslandService: () => undefined }));
 vi.mock('electron', () => ({
   app: {
     getPath: () => '/tmp',

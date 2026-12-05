@@ -3,6 +3,7 @@ import type {
   VoiceCallLiveSessionState,
 } from '@cindy/maker-core';
 import type { AgentRequestReceipt } from '../../shared/forwardedRequest.js';
+import type { SessionActivityTransition } from '@cindy/maker-shared/session-activity';
 
 export type VoiceTaskAuthorizationGuard = {
   validate(): Promise<void>;
@@ -106,6 +107,7 @@ export type VoiceOpenTaskResult = {
 };
 
 export type VoiceSessionController = {
+  subscribeActivity?(listener: (transition: SessionActivityTransition) => void): (() => void) | undefined;
   getState(targetSessionId: string): Promise<VoiceCallLiveSessionState | null>;
   dispatch(input: VoiceTaskDispatchInput): Promise<VoiceTaskDispatchResult>;
   stopTurn(input: {
@@ -177,6 +179,9 @@ export async function readVoiceSessionState(
 ): Promise<VoiceCallLiveSessionState | null> {
   if (!sessionController) return null;
   return sessionController.getState(targetSessionId);
+}
+export function subscribeVoiceSessionActivity(listener: (transition: SessionActivityTransition) => void): (() => void) | undefined {
+  return sessionController?.subscribeActivity?.(listener);
 }
 export async function stopVoiceSessionTurn(input: {
   targetSessionId: string;

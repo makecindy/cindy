@@ -24,7 +24,6 @@ import {
 } from '../../shared/providerErrors.js';
 import { isContextOverflowErrorMessage } from '@cindy/maker-shared/context-overflow-error';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
-import { getAgentIslandService } from '../agent-island/service.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { remoteVisibleSessionSql } from '../localDb/ipc/botRemoteVisibility.js';
 import {
@@ -55,6 +54,7 @@ import {
   readVoiceCallUserName,
   readVoiceSessionState,
   stopVoiceSessionTurn,
+  subscribeVoiceSessionActivity,
   type VoiceOpenTaskResult,
   type VoiceSessionQueueAction,
   type VoiceSessionQueueManageResult,
@@ -580,7 +580,7 @@ export class CompanionCallDialogue {
   private async refreshLiveState(): Promise<void> {
     const readId = ++this.liveStateReadId;
     const result = await this.readLiveStateBounded();
-    if (result.ok && readId > this.appliedLiveStateReadId && !this.ended && this.current()) {
+    if (result.ok && result.state && readId > this.appliedLiveStateReadId && !this.ended && this.current()) {
       this.appliedLiveStateReadId = readId;
       this.latestLiveState = result.state;
     }
@@ -675,8 +675,7 @@ export class CompanionCallDialogue {
       }
       return { ok: true, tasks };
     } catch {
-      /* Minimal schemas in isolated unit tests omit optional session columns. */
-      return { ok: true, tasks: [] };
+      return { ok: false };
     }
   }
 
@@ -1467,7 +1466,7 @@ export class CompanionCallDialogue {
       this.scheduleChatSync();
     });
     if (this.input.nativeChatSync) {
-      this.unsubscribeActivity = getAgentIslandService()?.subscribeSessionActivity(
+      this.unsubscribeActivity = subscribeVoiceSessionActivity(
         ({ sessionId, previous, current }) => {
           if (previous?.phase === current?.phase && previous?.attention === current?.attention) return;
           if (sessionId === this.input.sessionId) {
@@ -1491,7 +1490,7 @@ export class CompanionCallDialogue {
   }
 
   private scheduleActiveTasksRefresh(): void {
-    if (this.ended || !this.current() || this.activeTasksRefreshTimer || this.forceActiveTasksCheck) return;
+    if (this.ended || !this.current() || this.activeTasksRefreshTimer) return;
     const now = (this.input.now ?? Date.now)();
     const remaining = this.lastActiveTasksSyncCheckAt + ACTIVE_TASKS_SYNC_MIN_INTERVAL_MS - now;
     if (remaining <= 0) {
@@ -1528,6 +1527,7 @@ export class CompanionCallDialogue {
   private async syncLiveChat(): Promise<void> {
     if (!this.input.nativeChatSync || this.ended || !this.current() || !this.db) return;
     this.syncingChat = true;
+    let activeTasksUnconfirmed = false;
     try {
       const rows = await this.db.client.query<{
         rowid: number;
@@ -1620,6 +1620,7 @@ export class CompanionCallDialogue {
         (newMessages.length > 0 &&
           now - this.lastActiveTasksSyncCheckAt >= ACTIVE_TASKS_SYNC_MIN_INTERVAL_MS);
       if (shouldCheckActiveTasks) {
+        activeTasksUnconfirmed = true;
         this.lastActiveTasksSyncCheckAt = now;
         this.forceActiveTasksCheck = false;
         clearTimeout(this.activeTasksRefreshTimer);
@@ -1656,6 +1657,8 @@ export class CompanionCallDialogue {
             summary: compact.summary,
             ...(changedToEmpty ? { changedToEmpty: true } : {}),
           };
+        } else {
+          activeTasksUnconfirmed = false;
         }
       }
 
@@ -1693,6 +1696,7 @@ export class CompanionCallDialogue {
           }
           if (nextActiveTasksFp !== null) {
             this.lastSyncedActiveTasksFingerprint = nextActiveTasksFp;
+            activeTasksUnconfirmed = false;
           }
         }
       }
@@ -1700,6 +1704,7 @@ export class CompanionCallDialogue {
       /* Live chat sync is best-effort and must never interrupt the voice call. */
     } finally {
       this.syncingChat = false;
+      if (activeTasksUnconfirmed && !this.ended && this.current()) this.forceActiveTasksCheck = true;
       if (this.chatSyncQueued && !this.ended && this.current()) {
         this.chatSyncQueued = false;
         this.scheduleChatSync();
