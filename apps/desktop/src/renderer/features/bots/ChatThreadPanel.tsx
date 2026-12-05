@@ -808,6 +808,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         locale={locale}
         shareScope={shareScope}
         sharing={sharing}
+        clampLongText
         readOnly={readOnly}
         onRichSend={text => sendRichAnswer(text, message.id)}
         reactionGroupId={group.id}
