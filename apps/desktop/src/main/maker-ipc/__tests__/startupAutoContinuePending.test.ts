@@ -126,6 +126,35 @@ describe('StartupAutoContinuePending', () => {
     expect(h.patches).toEqual([]);
   });
 
+  it.each(['before any projection', 'after the batch decision'] as const)(
+    'does not re-register an acknowledged interruption from a delayed read (%s)', async (timing) => {
+      const h = createHarness([{ sessionId: 'task', startedAt: 1000 }]);
+      setHostAutoContinuePendingRegistry(h.registry);
+      onTestFinished(() => setHostAutoContinuePendingRegistry(null));
+      if (timing === 'after the batch decision') h.registry.decide('owner-a', ['task']);
+      expect(noteHostAutoContinueSessionPatch('task', { lastTurnEndedAt: 1000 })).toBe(false);
+      expect(noteHostAutoContinueSessionPatch('task', { clearedAt: new Date(900).toISOString() })).toBe(false);
+      expect(h.isPending('task')).toBe(false);
+      if (timing === 'before any projection') h.registry.decide('owner-a', []);
+      h.registry.noteDispatchStarting('task', 1000);
+      h.registry.noteDispatched('task');
+      await h.advanceBy(STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS);
+      expect(h.patches).toEqual([]);
+    },
+  );
+
+  it('admits an interruption newer than an early acknowledgement and forgets it on owner change', () => {
+    const h = createHarness([{ sessionId: 'task', startedAt: 1000 }]);
+    expect(h.registry.noteTurnEnded('task', 1000)).toBe(false);
+    expect(h.isPending('task')).toBe(false);
+    expect(h.isPending('task', 1100)).toBe(true);
+    expect(h.isPending('task')).toBe(false);
+    h.registry.decide('owner-a', []);
+    expect(h.patches).toEqual([['task', { interruptedTurnStartedAt: 1100, autoContinuePending: false }]]);
+    h.switchOwner('owner-b');
+    expect(h.isPending('task')).toBe(true);
+  });
+
   it('does not restore alerts outside the visible list at decision, dispatch failure or timeout', async () => {
     const visible = ['excluded', 'timed-out', 'failed'].map((sessionId) => ({ sessionId, startedAt: 1000 }));
     const h = createHarness(visible);

@@ -30,9 +30,13 @@ export interface StartupAutoContinuePendingDeps {
   log(message: string, fields?: Record<string, unknown>): void;
 }
 
-interface BatchEntry {
-  phase: 'scheduled' | 'waiting' | 'releasing';
+interface InterruptionObservation {
   interruption: number | null;
+  resolvedThrough: number;
+}
+
+interface BatchEntry extends InterruptionObservation {
+  phase: 'scheduled' | 'waiting' | 'releasing';
   timer?: unknown;
 }
 
@@ -43,7 +47,7 @@ export class StartupAutoContinuePending {
   private deciding = false;
   private decisionTimedOut = false;
   private decisionTimer: unknown = null;
-  private readonly provisional = new Map<string, number | null>();
+  private readonly provisional = new Map<string, InterruptionObservation | null>();
   private readonly batch = new Map<string, BatchEntry>();
 
   constructor(private readonly deps: StartupAutoContinuePendingDeps) {}
@@ -51,13 +55,18 @@ export class StartupAutoContinuePending {
   /** Whether this session's pre-boot interruption is presented as "waiting to continue". */
   isPending(sessionId: string, startedAt: number): boolean {
     this.ensureScope();
-    if (this.deciding && this.provisional.get(sessionId) !== null) {
-      this.provisional.set(sessionId, startedAt);
+    if (this.deciding) {
+      const observed = this.provisional.get(sessionId);
+      if (observed === null || startedAt <= (observed?.resolvedThrough ?? 0)) return false;
+      this.provisional.set(sessionId, {
+        interruption: Math.max(observed?.interruption ?? 0, startedAt),
+        resolvedThrough: observed?.resolvedThrough ?? 0,
+      });
       return true;
     }
     const entry = this.batch.get(sessionId);
-    if (entry?.phase !== 'waiting') return false;
-    entry.interruption = startedAt;
+    if (entry?.phase !== 'waiting' || startedAt <= entry.resolvedThrough) return false;
+    entry.interruption = Math.max(entry.interruption ?? 0, startedAt);
     return true;
   }
 
@@ -72,7 +81,7 @@ export class StartupAutoContinuePending {
     if (!this.deciding) {
       if (this.decisionTimedOut) {
         for (const sessionId of sessionIds) {
-          if (!this.batch.has(sessionId)) this.batch.set(sessionId, { phase: 'scheduled', interruption: null });
+          if (!this.batch.has(sessionId)) this.batch.set(sessionId, { phase: 'scheduled', interruption: null, resolvedThrough: 0 });
         }
       }
       return;
@@ -81,10 +90,14 @@ export class StartupAutoContinuePending {
     this.clearDecisionTimer();
     for (const sessionId of sessionIds) {
       const observed = this.provisional.get(sessionId);
-      this.batch.set(sessionId, { phase: observed === null ? 'scheduled' : 'waiting', interruption: observed ?? null });
+      this.batch.set(sessionId, {
+        phase: observed === null ? 'scheduled' : 'waiting',
+        interruption: observed?.interruption ?? null,
+        resolvedThrough: observed?.resolvedThrough ?? 0,
+      });
     }
-    for (const [sessionId, startedAt] of this.provisional) {
-      if (startedAt !== null && !this.batch.has(sessionId)) this.restoreInterruption(sessionId, startedAt);
+    for (const [sessionId, observed] of this.provisional) {
+      if (observed?.interruption != null && !this.batch.has(sessionId)) this.restoreInterruption(sessionId, observed.interruption);
     }
     this.provisional.clear();
   }
@@ -92,8 +105,8 @@ export class StartupAutoContinuePending {
   noteDispatchStarting(sessionId: string, startedAt: number): void {
     if (this.scope !== this.deps.currentScope()) return;
     const entry = this.batch.get(sessionId);
-    if (!entry || entry.phase === 'releasing') return;
-    entry.interruption = startedAt;
+    if (!entry || entry.phase === 'releasing' || startedAt <= entry.resolvedThrough) return;
+    entry.interruption = Math.max(entry.interruption ?? 0, startedAt);
     if (entry.phase === 'scheduled') {
       entry.phase = 'waiting';
       this.deps.broadcastPatch(sessionId, { interruptedTurnStartedAt: null, autoContinuePending: true });
@@ -131,24 +144,36 @@ export class StartupAutoContinuePending {
    * the outgoing patch must clear waiting. Visibility changes do not settle the interruption.
    */
   noteTurnEnded(sessionId: string, resolvedThrough?: number): boolean {
-    if (this.scope !== this.deps.currentScope()) return false;
-    const entry = this.batch.get(sessionId);
-    const observed = this.provisional.get(sessionId);
-    const startedAt = entry?.interruption ?? observed;
-    if (resolvedThrough !== undefined && (startedAt == null || resolvedThrough < startedAt)) return false;
-    if (this.deciding) this.provisional.set(sessionId, null);
-    if (entry) {
-      this.deps.clearTimer(entry.timer);
-      this.batch.delete(sessionId);
+    this.ensureScope();
+    const boundary = resolvedThrough ?? Number.POSITIVE_INFINITY;
+    if (this.deciding) {
+      const observed = this.provisional.get(sessionId);
+      if (observed === null) return false;
+      const interruption = observed?.interruption ?? null;
+      const resolved = interruption !== null && interruption <= boundary;
+      this.provisional.set(sessionId, {
+        interruption: resolved ? null : interruption,
+        resolvedThrough: Math.max(observed?.resolvedThrough ?? 0, boundary),
+      });
+      return resolved;
     }
-    return (entry !== undefined && entry.phase !== 'scheduled') || observed != null;
+    const entry = this.batch.get(sessionId);
+    if (!entry) return false;
+    entry.resolvedThrough = Math.max(entry.resolvedThrough, boundary);
+    if (resolvedThrough !== undefined && (entry.interruption === null || entry.interruption > boundary)) return false;
+    this.deps.clearTimer(entry.timer);
+    this.batch.delete(sessionId);
+    return entry.phase !== 'scheduled';
   }
 
   /** Drop a stale alert projection, not a scheduled or dispatched continuation. */
   noteVisibilityLost(sessionId: string): boolean {
     if (this.scope !== this.deps.currentScope()) return false;
     if (this.batch.get(sessionId)?.phase === 'releasing') return this.batch.delete(sessionId);
-    return this.provisional.get(sessionId) != null && this.provisional.delete(sessionId);
+    const observed = this.provisional.get(sessionId);
+    if (observed?.interruption == null) return false;
+    this.provisional.set(sessionId, null);
+    return true;
   }
 
   /** Owner boundary or quit: the runner is gone; the next owner decides afresh. */
@@ -201,7 +226,7 @@ export class StartupAutoContinuePending {
     if (this.batch.get(sessionId) !== entry) return;
     this.batch.delete(sessionId);
     if (this.scope === this.deps.currentScope()) {
-      this.restoreInterruption(sessionId, startedAt);
+      this.restoreInterruption(sessionId, startedAt !== null && startedAt > entry.resolvedThrough ? startedAt : null);
     }
   }
 }
