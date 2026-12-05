@@ -1323,15 +1323,24 @@ function getOpenClipboardListContext(
   // Open ProseMirror slices omit the source list tags. The paired plain-text
   // flavor still carries the selected item's exact marker and indentation.
   const markerMatch = listName === 'ol'
-    ? /^([ \t]*)(\d+)([.)、])([ \t]+)/.exec(text)
+    ? /^([ \t]*)(\d+)([.)])([ \t]+)|^([ \t]*)(\d+)(、)/.exec(text)
     : /^([ \t]*)([+*•-])([ \t]+)/.exec(text);
   if (!markerMatch) return null;
   const marker = markerMatch[0];
-  const listMarker = listName === 'ol' ? markerMatch[3] : markerMatch[2];
-  const start = listName === 'ol' ? Number(markerMatch[2]) : 1;
+  const isCjkOrderedMarker = listName === 'ol' && markerMatch[7] !== undefined;
+  const listMarker = listName === 'ol'
+    ? (isCjkOrderedMarker ? markerMatch[7] : markerMatch[3])
+    : markerMatch[2];
+  const start = listName === 'ol'
+    ? Number(isCjkOrderedMarker ? markerMatch[6] : markerMatch[2])
+    : 1;
   if (!Number.isSafeInteger(start) || start < 1) return null;
-  const indent = markerMatch[1];
-  const separator = listName === 'ol' ? markerMatch[4] : markerMatch[3];
+  const indent = listName === 'ol'
+    ? (isCjkOrderedMarker ? markerMatch[5] : markerMatch[1])
+    : markerMatch[1];
+  const separator = listName === 'ol'
+    ? (isCjkOrderedMarker ? '' : markerMatch[4])
+    : markerMatch[3];
   return {
     name: listName,
     indent,
@@ -1498,13 +1507,20 @@ function parseOversizedStructuredClipboard(
   if (!html || html.length > htmlBudget || !editor) return null;
 
   const atomTags: string[] = [];
-  const atomHtmlTextRanges: Array<{ start: number; end: number }> = [];
+  const atomHtmlTextRanges: Array<{
+    start: number;
+    end: number;
+    order: number;
+    quoteSeparatorBefore?: boolean;
+    quoteSeparatorAfter?: boolean;
+  }> = [];
   type PastedTextProjection =
     | { kind: 'text'; text: string }
     | { kind: 'plain-clipboard'; textLength: number; lineBreaks: number; continuationIndent: string };
   const pastedTextHtmlRanges: Array<{
     start: number;
     end: number;
+    order: number;
     projection: PastedTextProjection;
   }> = [];
   const clipboardLists: OversizedClipboardList[] = [];
@@ -1519,6 +1535,8 @@ function parseOversizedStructuredClipboard(
   let paragraphHasContent = false;
   let paragraphIsQuoteOnly = false;
   let previousParagraphIsQuote = false;
+  let pendingInlineQuoteAtomIndex: number | null = null;
+  let alignmentOrder = 0;
   let clipboardTextDecoder: HTMLTextAreaElement | null = null;
   const flushClipboardText = (): boolean => {
     if (pendingClipboardText.length === 0) return true;
@@ -1541,6 +1559,7 @@ function parseOversizedStructuredClipboard(
     name: string;
     depth: number;
     textStart: number;
+    order: number;
     projection: PastedTextProjection;
   } | null = null;
   let index = 0;
@@ -1548,6 +1567,11 @@ function parseOversizedStructuredClipboard(
     const start = html.indexOf('<', index);
     if (start < 0) {
       if (html.slice(index) && !activeAtom && !activePastedText) {
+        if (pendingInlineQuoteAtomIndex !== null) {
+          const quoteRange = atomHtmlTextRanges[pendingInlineQuoteAtomIndex];
+          if (quoteRange) quoteRange.quoteSeparatorAfter = true;
+          pendingInlineQuoteAtomIndex = null;
+        }
         paragraphHasContent = true;
         paragraphIsQuoteOnly = false;
       }
@@ -1556,6 +1580,11 @@ function parseOversizedStructuredClipboard(
     }
     if (start > index) {
       if (!activeAtom && !activePastedText) {
+        if (pendingInlineQuoteAtomIndex !== null) {
+          const quoteRange = atomHtmlTextRanges[pendingInlineQuoteAtomIndex];
+          if (quoteRange) quoteRange.quoteSeparatorAfter = true;
+          pendingInlineQuoteAtomIndex = null;
+        }
         paragraphHasContent = true;
         paragraphIsQuoteOnly = false;
       }
@@ -1582,6 +1611,7 @@ function parseOversizedStructuredClipboard(
           pastedTextHtmlRanges.push({
             start: activePastedText.textStart,
             end: clipboardTextLength,
+            order: activePastedText.order,
             projection: activePastedText.projection,
           });
           activePastedText = null;
@@ -1596,10 +1626,10 @@ function parseOversizedStructuredClipboard(
         activeAtom.depth -= 1;
         if (activeAtom.depth === 0) {
           if (!flushClipboardText()) return null;
-          atomHtmlTextRanges[activeAtom.index] = {
-            start: activeAtom.textStart,
-            end: clipboardTextLength,
-          };
+          const atomRange = atomHtmlTextRanges[activeAtom.index];
+          if (!atomRange) return null;
+          atomRange.start = activeAtom.textStart;
+          atomRange.end = clipboardTextLength;
           activeAtom = null;
         }
       }
@@ -1681,7 +1711,13 @@ function parseOversizedStructuredClipboard(
     } else if (tag.closing && tag.name === 'p') {
       previousParagraphIsQuote = paragraphIsQuoteOnly;
       paragraphSeparatorIndex = null;
+      pendingInlineQuoteAtomIndex = null;
     } else if (!tag.closing && tag.name === 'br') {
+      if (pendingInlineQuoteAtomIndex !== null) {
+        const quoteRange = atomHtmlTextRanges[pendingInlineQuoteAtomIndex];
+        if (quoteRange) quoteRange.quoteSeparatorAfter = true;
+        pendingInlineQuoteAtomIndex = null;
+      }
       paragraphHasContent = true;
       pendingClipboardText.push('\n');
       const listItem = clipboardLists.at(-1)?.currentItem;
@@ -1694,6 +1730,11 @@ function parseOversizedStructuredClipboard(
     const isPastedTextChip = /\bdata-pasted-text-chip(?:\s|=|\/|>)/i.test(tag.raw);
     if (!isMention && !isQuote && !isPastedTextChip) continue;
     if (isPastedTextChip) {
+      if (pendingInlineQuoteAtomIndex !== null) {
+        const quoteRange = atomHtmlTextRanges[pendingInlineQuoteAtomIndex];
+        if (quoteRange) quoteRange.quoteSeparatorAfter = true;
+        pendingInlineQuoteAtomIndex = null;
+      }
       paragraphHasContent = true;
       if (tag.name !== 'span' || tag.raw.length > htmlBudget) return null;
       const attributes = readClipboardTagAttributes(
@@ -1722,6 +1763,7 @@ function parseOversizedStructuredClipboard(
       if (pastedText !== undefined && pastedText.length > text.length) return null;
       if (!flushClipboardText()) return null;
       const textStart = clipboardTextLength;
+      const order = alignmentOrder++;
       const listItem = clipboardLists.at(-1)?.currentItem;
       let projection: PastedTextProjection;
       if (pastedText !== undefined) {
@@ -1766,12 +1808,14 @@ function parseOversizedStructuredClipboard(
           name: tag.name,
           depth: 1,
           textStart,
+          order,
           projection,
         };
       } else {
         pastedTextHtmlRanges.push({
           start: textStart,
           end: textStart,
+          order,
           projection,
         });
       }
@@ -1780,6 +1824,8 @@ function parseOversizedStructuredClipboard(
     if (isMention && tag.name !== 'span') return null;
     if (tag.raw.length > MAX_OVERSIZED_CLIPBOARD_ATOM_TAG_LENGTH) return null;
 
+    const quoteSeparatorBefore =
+      isQuote && paragraphHasContent && clipboardLists.length === 0;
     if (isQuote && !paragraphHasContent && clipboardLists.length === 0) {
       paragraphIsQuoteOnly = true;
       if (paragraphSeparatorIndex !== null) {
@@ -1802,12 +1848,23 @@ function parseOversizedStructuredClipboard(
     } else if (!attributes.has('data-quote-text')) {
       return null;
     }
+    if (isMention && pendingInlineQuoteAtomIndex !== null) {
+      const quoteRange = atomHtmlTextRanges[pendingInlineQuoteAtomIndex];
+      if (quoteRange) quoteRange.quoteSeparatorAfter = true;
+      pendingInlineQuoteAtomIndex = null;
+    }
     const safeTag = `<span${safeAttributes}></span>`;
     atomBytes += safeTag.length;
     if (!flushClipboardText()) return null;
     const atomIndex = atomTags.length;
     atomTags.push(`<p>${safeTag}</p>`);
-    atomHtmlTextRanges.push({ start: clipboardTextLength, end: clipboardTextLength });
+    atomHtmlTextRanges.push({
+      start: clipboardTextLength,
+      end: clipboardTextLength,
+      order: alignmentOrder++,
+      ...(quoteSeparatorBefore ? { quoteSeparatorBefore: true } : {}),
+    });
+    if (isQuote && clipboardLists.length === 0) pendingInlineQuoteAtomIndex = atomIndex;
     if (!tag.raw.endsWith('/>')) {
       activeAtom = { name: tag.name, depth: 1, index: atomIndex, textStart: clipboardTextLength };
     }
@@ -1888,7 +1945,7 @@ function parseOversizedStructuredClipboard(
       atomIndex,
     })),
     ...pastedTextHtmlRanges.map((range) => ({ ...range, kind: 'pasted-text' as const })),
-  ].sort((left, right) => left.start - right.start || left.end - right.end);
+  ].sort((left, right) => left.start - right.start || left.end - right.end || left.order - right.order);
   let htmlTextCursor = 0;
   let alignedTextLength = 0;
   for (const event of alignmentEvents) {
@@ -1898,10 +1955,18 @@ function parseOversizedStructuredClipboard(
     alignedClipboardParts.push(precedingText);
     alignedTextLength += precedingText.length;
     if (event.kind === 'atom') {
+      if (event.quoteSeparatorBefore) {
+        alignedClipboardParts.push('\n\n');
+        alignedTextLength += 2;
+      }
       alignedAtomOffsets[event.atomIndex] = alignedTextLength;
       const projection = atomProjections[event.atomIndex];
       alignedClipboardParts.push(projection);
       alignedTextLength += projection.length;
+      if (event.quoteSeparatorAfter) {
+        alignedClipboardParts.push('\n\n');
+        alignedTextLength += 2;
+      }
     } else {
       if (event.projection.kind === 'text') {
         alignedClipboardParts.push(event.projection.text);

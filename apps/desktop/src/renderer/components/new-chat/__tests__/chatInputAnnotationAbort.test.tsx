@@ -1752,13 +1752,15 @@ it('keeps punctuation that belongs to the next atom out of the preceding project
       ],
     }],
   });
-  const clipboardRoot = document.createElement('div');
-  clipboardRoot.appendChild(DOMSerializer.fromSchema(schema).serializeFragment(sourceDoc.content));
-  const clipboardHtml = clipboardRoot.innerHTML;
-  const clipboardText = serializeEditorSlice(h.editor!, new Slice(sourceDoc.content, 0, 0));
-  expect(clipboardRoot.textContent).toContain('.env');
-
   const editorView = h.editor!.view;
+  await act(async () => h.editor!.commands.setContent(sourceDoc.toJSON()));
+  await act(async () => h.editor!.commands.selectAll());
+  const sourceSlice = editorView.state.selection.content();
+  const serialized = editorView.serializeForClipboard(sourceSlice);
+  const clipboardHtml = serialized.dom.innerHTML;
+  const clipboardText = serializeEditorSlice(h.editor!, sourceSlice);
+  expect(serialized.dom.textContent).toContain('.env');
+
   await act(async () => h.editor!.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] }));
   fireEvent.paste(editorView.dom, {
     clipboardData: {
@@ -2159,7 +2161,10 @@ it('keeps a repeated file reference aligned after an oversized source list marke
 // - 覆盖缺口：现有源列表回归序列化完整列表，没有测试部分列表选区的 slice context。
 // - 最小失败输入与 tier：有序列表项内含重复路径的大 chip 与同路径 file atom；unit。
 // - 性能预算：复用单个 ChatInput，且只创建一份 2M 正文。
-it('preserves references from an open ordered-list clipboard slice', async () => {
+it.each([
+  { marker: ')', separator: '  ', plainMarker: '3)  ' },
+  { marker: '、', separator: '', plainMarker: '3、' },
+])('preserves references from an open ordered-list clipboard slice ($marker)', async ({ marker, separator, plainMarker }) => {
   supplyRangeGeometry();
   h.localProviders = [sshProvider('paste-provider', [sshModel('paste-model')], 'claude-code')];
   const onSend = vi.fn().mockResolvedValue(true);
@@ -2181,7 +2186,7 @@ it('preserves references from an open ordered-list clipboard slice', async () =>
     type: 'doc',
     content: [{
       type: 'orderedList',
-      attrs: { start: 3, marker: ')', separator: '  ' },
+      attrs: { start: 3, marker, separator },
       content: [{
         type: 'listItem',
         content: [{
@@ -2211,7 +2216,7 @@ it('preserves references from an open ordered-list clipboard slice', async () =>
   const serialized = h.editor!.view.serializeForClipboard(slice);
   const clipboardHtml = serialized.dom.innerHTML;
   const clipboardText = serializeEditorSlice(h.editor!, slice);
-  expect(clipboardText.startsWith('3)  ')).toBe(true);
+  expect(clipboardText.startsWith(plainMarker)).toBe(true);
   expect(clipboardHtml).not.toMatch(/<\/?ol\b/i);
   expect(clipboardHtml).toContain('data-pm-slice=');
 
@@ -2231,6 +2236,74 @@ it('preserves references from an open ordered-list clipboard slice', async () =>
   expect(sentText).toBe(clipboardText);
   expect(sentText).toContain(referenceBody);
   expect(mentions).toEqual([{ type: 'file', name: 'target.ts', path: '/synthetic-workspace/target.ts' }]);
+});
+
+// 测试价值
+// - 生产入口与可观察结果：真实 ChatInput 往返包含同段超大正文及内联引用的剪贴板，发送保留全文和 quote 元数据。
+// - Bug 依据：#14934 review P2；ComposerQuoteNode 是 inline atom，序列化仍需在 quote 两侧建立块分隔。
+// - 现有覆盖缺口：既有回归将 quote 放在独立段落，未覆盖同一段落内超大 chip 后的 quote 边界。
+// - 最小失败输入与 tier：一个 >2M pasted-text chip、紧随其后的 quote atom 和尾部文本；unit。
+// - 性能预算：复用该文件的 ChatInput 组件图；大正文只构造和序列化一次。
+it('preserves an inline quote after an oversized pasted-text chip', async () => {
+  supplyRangeGeometry();
+  h.localProviders = [sshProvider('paste-provider', [sshModel('paste-model')], 'claude-code')];
+  const onSend = vi.fn().mockResolvedValue(true);
+  const view = renderComposer({
+    sessionId: 'composer-regression',
+    runtimeAgentKind: 'claude-code',
+    vendorKey: 'cc',
+    initialWorkingDir: '/synthetic-workspace',
+    initialModel: 'paste-model',
+    initialProviderId: 'paste-provider',
+    onSend,
+  });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  const largeBody = 'x'.repeat(2_000_001);
+  const quoteAttrs = {
+    text: 'quoted source context',
+    sourcePath: '/synthetic-workspace/target.ts',
+    startLine: 4,
+    endLine: 5,
+  };
+  const editorView = h.editor!.view;
+  const schema = editorView.state.schema;
+  const sourceDoc = schema.nodeFromJSON({
+    type: 'doc',
+    content: [{ type: 'paragraph', content: [
+      { type: 'pastedTextChip', attrs: { text: largeBody, display: 'Pasted text (1 line)' } },
+      { type: 'composerQuote', attrs: quoteAttrs },
+      { type: 'text', text: ' after' },
+    ] }],
+  });
+  await act(async () => h.editor!.commands.setContent(sourceDoc.toJSON()));
+  await act(async () => h.editor!.commands.selectAll());
+  const serialized = editorView.serializeForClipboard(editorView.state.selection.content());
+  const clipboardHtml = serialized.dom.innerHTML;
+  const clipboardText = serializeEditorSlice(h.editor!, editorView.state.selection.content());
+  expect(clipboardText).toContain(`${largeBody}\n\n`);
+  expect(clipboardHtml).toContain('data-composer-quote');
+
+  await act(async () => h.editor!.commands.setContent({ type: 'doc', content: [{ type: 'paragraph' }] }));
+  fireEvent.paste(editorView.dom, {
+    clipboardData: {
+      items: [],
+      getData: (type: string) => type === 'text/html' ? clipboardHtml : type === 'text/plain' ? clipboardText : '',
+    },
+  });
+  await waitFor(() => expect(view.container.querySelector('[data-composer-quote]')).not.toBeNull());
+  const pastedChipTexts: string[] = [];
+  h.editor!.state.doc.descendants((node) => {
+    if (node.type.name === 'pastedTextChip') pastedChipTexts.push(node.attrs.text);
+  });
+  expect(pastedChipTexts).toContain(largeBody);
+
+  const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  await act(async () => fireEvent.click(send));
+  await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+  expect(onSend.mock.calls[0][0]).toBe(clipboardText);
+  expect(onSend.mock.calls[0][6].quotesEncoded).toBe(true);
 });
 
 // 测试价值
