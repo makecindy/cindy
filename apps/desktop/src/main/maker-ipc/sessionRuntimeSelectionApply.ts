@@ -1243,16 +1243,12 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           contextTokensKnown,
           contextTokens,
         );
-        // Rebuilding Pi can retire the live source. A preview marked as a rebuild
-        // cannot prove its target capacity using a task budget or a display fallback.
-        if (localWindowRebuild && runtimeAgentKind === 'pi' && runtimeRouteChanged && piPreview?.action === 'rebuild' &&
-            runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection &&
-            resolveConfiguredContextWindow(getActiveCatalog(), 'pi', targetRouteProviderId,
-              model, sessionContextWindowBudget, 'required') === null) {
-          if (rehydratedColdPiRuntime) await withRehydrateCloseSuppressed(sessionId, () => maker.closeSession(sessionId));
-          throwIpcError(localModelWindowSwitchErrorCode('MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN'),
-            'Pi cannot rebuild this task with an unverified target context window');
-        }
+        // Local Pi `piPreview.action === 'rebuild'` only restarts the Pi child process
+        // (e.g. to reload `settings.json` compaction reserveTokens for a newly added or
+        // unverified custom model) while preserving `sdkSessionId` and native history.
+        // Keep local Pi fail-open when target capacity is unverified — matching hot/refresh
+        // and cold local Pi, Claude Code, and Codex — while verified smaller-window handoff
+        // (below via `planUserRuntimeModelSwitch`) and remote/SSH Pi boundaries stay strict.
         ownerPiFinalWindow = ownerWindowRebuild && runtimeAgentKind === 'pi' &&
           !!runtimeStatus.sdkSessionId && modelWindowContextNeedsProtection;
         const windowGateFailure = ownerWindowRebuild && runtimeAgentKind !== 'codex' &&
