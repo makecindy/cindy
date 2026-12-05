@@ -30,6 +30,21 @@ export function renameSyncWithRetry(from: string, to: string, retryWindowsPermis
   }
 }
 
+/** The caller owns the returned staging path, which was exclusively created beside the destination. */
+export function stageExclusiveFileSync(file: string, content: string, mode: number, suffix = '.tmp'): string {
+  const temporary = file + '.' + crypto.randomUUID() + suffix;
+  const fd = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
+    | (fs.constants.O_NOFOLLOW ?? 0), mode);
+  try {
+    try { fs.writeFileSync(fd, content, 'utf8'); fs.fsyncSync(fd); }
+    finally { fs.closeSync(fd); }
+    return temporary;
+  } catch (error) {
+    rmSyncQuiet(temporary);
+    throw error;
+  }
+}
+
 /**
  * 尽力删除,绝不外抛。清理残留文件失败(AV 占用)不能掩盖一次**已经成功**的
  * 写入,也不能中断一次尚可继续的写入;残留由下次写入清掉。maxRetries 交给

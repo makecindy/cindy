@@ -19,6 +19,11 @@ export interface SkillScanGrants {
   error?: string;
   entries: Array<{ root: string; projectRootKey?: string; builtIn?: boolean; pluginSnapshot?: ApprovedPluginSkillSnapshot }>;
   records: Array<{ skill: Skill; physicalIdentity: string; target: LocalSkillTarget | null; pluginSnapshot?: ApprovedPluginSkillSnapshot }>;
+  /**
+   * Single-file command/agent edits. These have no Skill record, so the file's own identity
+   * (from this exact scan) is the grant; a committed save renews it for the next save.
+   */
+  files: Array<{ source: string; physicalIdentity: string; projectRootKey?: string }>;
 }
 
 export function projectRootKey(value: unknown): string | null {
@@ -28,9 +33,12 @@ export function projectRootKey(value: unknown): string | null {
   const resolved = path.resolve(normalized);
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
+export function physicalIdentityFromDevIno(realPath: string, dev: bigint | string, ino: bigint | string): string {
+  return JSON.stringify([realPath, String(dev), String(ino)]);
+}
 export function physicalIdentity(source: string): string {
   const st = fs.statSync(source, { bigint: true });
-  return JSON.stringify([fs.realpathSync.native(source), st.dev.toString(), st.ino.toString()]);
+  return physicalIdentityFromDevIno(fs.realpathSync.native(source), st.dev, st.ino);
 }
 export function prepareSkillScanGrants(
   input: SkillScanGrantInput,
@@ -143,7 +151,27 @@ export function prepareSkillScanGrants(
       record.target.aliases = [...aliasesByIdentity.get(record.physicalIdentity)!];
     }
   }
-  return { entries, records };
+  const files: SkillScanGrants['files'] = [];
+  const seenFiles = new Set<string>();
+  for (const skill of skills) {
+    if (skill.kind === 'skill' || skill.builtIn === true || pluginManaged.has(skill)) continue;
+    const skillProjectRootKey = skill.scope === 'project' ? projectRootKey(skill.projectRoot) : undefined;
+    if (skill.scope === 'project' && !skillProjectRootKey) continue;
+    let root: string | null = null;
+    for (const candidate of [skill.discoveredPath, skill.absolutePath]) {
+      root = resolveGrant(candidate);
+      if (root) break;
+    }
+    if (!root) continue;
+    const fileKey = JSON.stringify([root, skillProjectRootKey ?? '']);
+    if (seenFiles.has(fileKey)) continue;
+    seenFiles.add(fileKey);
+    try {
+      files.push({ source: root, physicalIdentity: physicalIdentity(root),
+        ...(skillProjectRootKey ? { projectRootKey: skillProjectRootKey } : {}) });
+    } catch { /* A file whose identity cannot be read stays uneditable until the next scan. */ }
+  }
+  return { entries, records, files };
 }
 
 export async function validateRequestedProjects(
