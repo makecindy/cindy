@@ -309,14 +309,6 @@ export function AgentActivityBridge() {
   useEffect(() => {
     if (!native || !initialized || !isAuthenticated || !accountId ||
         !preferencesHydrated || !localEnabled) return;
-    let lastLive: {
-      scopeKey: string;
-      row: Pick<RemoteSession, "id" | "deviceLinkDeviceId">;
-      workerQuestion: boolean;
-    } | undefined;
-    const isLastLiveRow = (session: RemoteSession) =>
-      lastLive?.row.id === session.id &&
-      lastLive.row.deviceLinkDeviceId === session.deviceLinkDeviceId;
     const readRegistration = native.getPushRegistration?.bind(native);
     let snoozeTimer: ReturnType<typeof setTimeout> | undefined;
     const scheduleSnoozeWake = (sessions: ReturnType<typeof remoteSessionStore.getHomeSessions>, nowMs: number) => {
@@ -341,7 +333,11 @@ export function AgentActivityBridge() {
         controller.sync(true);
       }, Math.min(2_147_483_647, Math.max(50, earliest - nowMs + 50)));
     };
-    const controller = createAgentActivitySync(() => {
+    const controller = createAgentActivitySync<{
+      scopeKey: string;
+      row: Pick<RemoteSession, "id" | "deviceLinkDeviceId">;
+      workerQuestion: boolean;
+    }>((lastSent) => {
       // DeviceLinkProvider clears this store and its subscription ACKs on account
       // changes. Desktop rows carry userId: '' because their database is scoped
       // to the account already; that compatibility field is not an owner ID.
@@ -374,7 +370,7 @@ export function AgentActivityBridge() {
         remoteSessionStore,
         (session) => onlineRows.has(session) && !session.cacheSeeded && !session.pendingLocalCreation,
       );
-      const state = projectAgentActivity(
+      const projected = projectAgentActivity(
         online,
         (session) =>
           remoteSessionStore.getSessionLiveActivity(
@@ -388,13 +384,6 @@ export function AgentActivityBridge() {
           error: translate("devices.companions.avatarStatus.error"),
         },
         (session) => {
-          // The displayed row stays the Lead even when Home routes its tap to
-          // a Worker's question. Keep that row identity for offline retention.
-          lastLive = {
-            scopeKey,
-            row: { id: session.id, deviceLinkDeviceId: session.deviceLinkDeviceId },
-            workerQuestion: visibleWorkers.has(session.id),
-          };
           const target = workerTargets.get(session.id) ?? session;
           return Linking.createURL(`/sessions/${encodeURIComponent(target.id)}`, {
             queryParams: { deviceId: target.deviceLinkDeviceId! },
@@ -414,10 +403,24 @@ export function AgentActivityBridge() {
       // Only an online projection can confirm the displayed title and counts
       // for a scope. Cached rows can keep that content stale, never republish it
       // or prove that it belongs to a newly selected scope.
-      if (state) return JSON.stringify({ accountId: scope, state });
-      const lastLiveInScope = lastLive?.scopeKey === scopeKey ? lastLive : undefined;
+      if (projected) {
+        const { row, state } = projected;
+        return {
+          json: JSON.stringify({ accountId: scope, state }),
+          // Keep the displayed Lead's identity, even when a tap opens its Worker.
+          identity: {
+            scopeKey,
+            row: { id: row.id, deviceLinkDeviceId: row.deviceLinkDeviceId },
+            workerQuestion: visibleWorkers.has(row.id),
+          },
+        };
+      }
+      const lastLiveInScope = lastSent?.scopeKey === scopeKey ? lastSent : undefined;
       if (!narrowed || lastLiveInScope) {
         if (!narrowed && status !== "online") return undefined;
+        const isLastLiveRow = (session: RemoteSession) =>
+          lastLiveInScope?.row.id === session.id &&
+          lastLiveInScope.row.deviceLinkDeviceId === session.deviceLinkDeviceId;
         const readCachedVisibleWorkers = () => {
           // Older hosts supply a question only in live state, which is cleared
           // at disconnect. Reuse the last displayed question only to check its
@@ -444,7 +447,6 @@ export function AgentActivityBridge() {
           return matchesScope(session, cachedVisibleWorkers);
         })) return undefined;
       }
-      lastLive = undefined;
       return null;
     }, native, () => AppState.currentState === "active",
     readRegistration

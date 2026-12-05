@@ -58,7 +58,7 @@ describe('mobile Home live activity', () => {
       let value: string | null | undefined = 'running';
       const visible: Array<string | null> = [];
       let expired = false;
-      const controller = createAgentActivitySync(() => value, {
+      const controller = createAgentActivitySync(() => typeof value === 'string' ? { json: value, identity: value } : value, {
         setState: json => { visible.push(json); expired = false; },
         markStale: () => { expired = true; },
       });
@@ -86,7 +86,7 @@ describe('mobile Home live activity', () => {
     try {
       let value = 'running';
       const visible: Array<string | null> = [];
-      const controller = createAgentActivitySync(() => value, {
+      const controller = createAgentActivitySync(() => ({ json: value, identity: value }), {
         setState: json => visible.push(json), markStale: () => {},
       });
       controller.sync();
@@ -124,7 +124,7 @@ describe('mobile Home live activity', () => {
     const labels = { attention: 'Waiting', running: 'Working', completed: 'Done', error: 'Error' };
     const project = (rows: RemoteSession[]) => projectAgentActivity(rows,
       row => remoteSessionStore.getSessionLiveActivity(row.id, row.deviceLinkDeviceId), labels,
-      row => `cindy://sessions/${row.id}?deviceId=${row.deviceLinkDeviceId}`, 'Outdated');
+      row => `cindy://sessions/${row.id}?deviceId=${row.deviceLinkDeviceId}`, 'Outdated')?.state ?? null;
     const current = remoteSessionStore.getSessions();
     expect(project(current)).toMatchObject({ status: 'attention', detail: 'Waiting', count: 7,
       attentionCount: 1, runningCount: 5,
@@ -343,7 +343,7 @@ describe('mobile Home live activity', () => {
       read, labels, url, 'Outdated',
       { scope: hideScope, nowMs },
     );
-    expect(hideResult).toMatchObject({
+    expect(hideResult?.state).toMatchObject({
       status: 'error',
       title: 'Failed task',
       count: 3, // normalErr + normalDone + pinnedAuto
@@ -357,7 +357,7 @@ describe('mobile Home live activity', () => {
       selectedDevice: { deviceId: 'mac-b', name: 'Mac B' },
       vendorFilter: ['codex'],
     });
-    expect(projectAgentActivity([pinnedAuto, codexOld], read, labels, url, 'Outdated', { scope: deviceScope, nowMs }))
+    expect(projectAgentActivity([pinnedAuto, codexOld], read, labels, url, 'Outdated', { scope: deviceScope, nowMs })?.state)
       .toMatchObject({ status: 'running', title: 'Old codex', count: 1 });
     const recentScope = resolveMobileLiveActivityFilterScope({
       ...defaultHomeViewPreferences(),
@@ -381,7 +381,7 @@ describe('mobile Home live activity', () => {
     ]);
     expect(projectAgentActivity([normalDone], read, labels, url, 'Outdated', { projectAliases: mutedAliases, nowMs }))
       .toBeNull();
-    expect(projectAgentActivity([normalDone, normalErr], read, labels, url, 'Outdated', { projectAliases: mutedAliases, nowMs }))
+    expect(projectAgentActivity([normalDone, normalErr], read, labels, url, 'Outdated', { projectAliases: mutedAliases, nowMs })?.state)
       .toMatchObject({ status: 'error', count: 1 });
 
     // Inbox mode uses inboxFilters independently, excludes snoozed, idle teammate-own tasks, and optimistic completions.
@@ -413,7 +413,7 @@ describe('mobile Home live activity', () => {
       read, labels, url, 'Outdated',
       // Unit, #15784 r4810054342: finishing a failed task hides it just like a completed task.
       { scope: inboxScope, nowMs, inboxCompletePreviewIds: new Set([normalDone.id, normalErr.id]) },
-    )).toMatchObject({ status: 'running', title: 'Nightly run', count: 1 });
+    )?.state).toMatchObject({ status: 'running', title: 'Nightly run', count: 1 });
   });
 });
 
@@ -421,11 +421,12 @@ describe('mobile Home live activity', () => {
 // completed store event. A read from before recovery must never end a new task.
 it('bounds expiry reads while offline and ignores a result from an earlier disconnect', async () => {
   vi.useFakeTimers();
-  let value: string | undefined = 'first';
+  let value: string | null | undefined = 'first';
   let finish!: (expired: boolean) => void;
   const expiry = vi.fn(async () => false).mockImplementationOnce(() => new Promise(done => { finish = done; }));
   const setState = vi.fn();
-  const controller = createAgentActivitySync(() => value, { setState, markStale: vi.fn() }, () => true, expiry);
+  const read = vi.fn((_lastSent: string | undefined) => typeof value === 'string' ? { json: value, identity: value } : value);
+  const controller = createAgentActivitySync(read, { setState, markStale: vi.fn() }, () => true, expiry);
   try {
     controller.sync();
     value = undefined;
@@ -446,6 +447,11 @@ it('bounds expiry reads while offline and ignores a result from an earlier disco
     expiry.mockResolvedValueOnce(true);
     await vi.advanceTimersByTimeAsync(1_000);
     expect(setState).toHaveBeenLastCalledWith(null);
+    value = null;
+    vi.advanceTimersByTime(1_000);
+    controller.sync();
+    expect(read).toHaveBeenLastCalledWith(undefined);
+    expect(setState.mock.calls).toEqual([['first'], ['second'], [null]]);
     controller.dispose();
     expect(vi.getTimerCount()).toBe(0);
   } finally { controller.dispose(); vi.useRealTimers(); }

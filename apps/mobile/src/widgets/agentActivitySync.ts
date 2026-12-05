@@ -5,16 +5,19 @@ export interface AgentActivitySink {
   markStale(): void;
 }
 
+type AgentActivityWrite<Identity> = { json: string; identity: Identity };
+
 /** Coalesce store bursts without postponing the latest state indefinitely. Undefined
  * means the connection cannot attest to the snapshot; null means no tasks remain.
+ * The next read sees only the identity of the last state sent to native.
  * `isExpired` reports whether the activity on screen is past its stale date. */
-export function createAgentActivitySync(
-  read: () => string | null | undefined,
+export function createAgentActivitySync<Identity>(
+  read: (lastSent: Identity | undefined) => AgentActivityWrite<Identity> | null | undefined,
   sink: AgentActivitySink,
   canSync: () => boolean = () => true,
   isExpired?: () => Promise<boolean>,
 ) {
-  let last: string | null | undefined;
+  let last: AgentActivityWrite<Identity> | null | undefined;
   let lastWrite = -Infinity;
   let stale = false;
   let disposed = false;
@@ -23,6 +26,13 @@ export function createAgentActivitySync(
   let staleEpisode = 0;
   let lastCheck = -Infinity;
   let timer: ReturnType<typeof setTimeout> | undefined;
+
+  const write = (next: AgentActivityWrite<Identity> | null) => {
+    sink.setState(next?.json ?? null);
+    last = next;
+    lastWrite = Date.now();
+    stale = false;
+  };
 
   // Content nobody can confirm stays until its own stale date, then goes: an
   // absent activity is better than outdated information left on the Lock Screen.
@@ -42,10 +52,8 @@ export function createAgentActivitySync(
     checking = true;
     try {
       if (!(await isExpired()) || disposed || episode !== staleEpisode || !stale || !canSync()) return;
-      sink.setState(null);
+      write(null);
       mobileDebugLog("info", "lifecycle", "activity-local-sync", { outcome: "expired", recovered: false });
-      last = null;
-      lastWrite = Date.now();
     } catch {
       /* native module unavailable: the system still marks the activity stale */
     } finally {
@@ -67,8 +75,8 @@ export function createAgentActivitySync(
       timer = undefined;
       return;
     }
-    const json = read();
-    if (json === undefined) {
+    const next = read(last?.identity);
+    if (next === undefined) {
       if (!stale) {
         clearTimeout(timer);
         timer = undefined;
@@ -84,20 +92,19 @@ export function createAgentActivitySync(
     const elapsed = Date.now() - lastWrite;
     // Refresh the native stale deadline while a healthy foreground connection
     // still confirms the same task. No network request is involved.
-    if (!force && !stale && json === last && (json === null || elapsed < 60_000)) return;
-    if (!force && (json !== null || last === null) && elapsed < 1_000) {
+    const unchanged = next === null ? last === null : next.json === last?.json;
+    if (!force && !stale && unchanged && (next === null || elapsed < 60_000)) return;
+    if (!force && (next !== null || last === null) && elapsed < 1_000) {
       timer ??= setTimeout(() => { timer = undefined; sync(); }, 1_000 - elapsed);
       return;
     }
     clearTimeout(timer);
     timer = undefined;
-    sink.setState(json);
+    const recovered = stale;
+    write(next);
     mobileDebugLog("debug", "lifecycle", "activity-local-sync", {
-      outcome: json === null ? "ended" : "confirmed", recovered: stale,
+      outcome: next === null ? "ended" : "confirmed", recovered,
     });
-    last = json;
-    lastWrite = Date.now();
-    stale = false;
   };
   return {
     sync,

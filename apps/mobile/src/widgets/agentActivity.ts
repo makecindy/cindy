@@ -180,7 +180,7 @@ export function projectAgentActivity(
   url: (session: RemoteSession) => string,
   staleDetail: string,
   options?: ProjectAgentActivityOptions,
-): AgentActivityState | null {
+): { row: RemoteSession; state: AgentActivityState } | null {
   const nowMs = options?.nowMs ?? Date.now();
   const scope = options?.scope;
   const matchesScope = createMobileLiveActivityScopeMatcher(scope, { ...options, nowMs });
@@ -231,14 +231,17 @@ export function projectAgentActivity(
   const selected = candidates[0];
   if (!selected) return null;
   return {
-    status: selected.status,
-    title: [...selected.session.title].slice(0, 100).join(''),
-    // Never copy tool arguments or message previews onto a locked phone.
-    detail: labels[selected.status],
-    count: candidates.length,
-    runningCount: candidates.filter(candidate => candidate.status === 'running').length,
-    attentionCount: candidates.filter(candidate => candidate.status === 'attention').length,
-    url: url(selected.session),
-    staleDetail,
+    row: selected.session,
+    state: {
+      status: selected.status,
+      title: [...selected.session.title].slice(0, 100).join(''),
+      // Never copy tool arguments or message previews onto a locked phone.
+      detail: labels[selected.status],
+      count: candidates.length,
+      runningCount: candidates.filter(candidate => candidate.status === 'running').length,
+      attentionCount: candidates.filter(candidate => candidate.status === 'attention').length,
+      url: url(selected.session),
+      staleDetail,
+    },
   };
 }

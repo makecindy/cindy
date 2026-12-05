@@ -385,6 +385,51 @@ it.each(['tasks', 'inbox'] as const)('keeps unconfirmed %s content until it expi
   expect(mock.native.setState).toHaveBeenCalledExactlyOnceWith(null);
 });
 
+// The retained row must track the native write, not a coalesced replacement.
+it.each([false, true])('uses the last sent activity when a replacement clears (flushed=%s)', async flushed => {
+  const first: RemoteSession = {
+    id: 'first', userId: '', title: 'First task', workingDir: '/example', workspaceKind: 'project',
+    model: 'claude', effort: 'medium', permissionMode: 'default', fastMode: false,
+    status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  };
+  const second = { ...first, id: 'second', title: 'Higher-priority task' };
+  remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', [first]);
+  remoteSessionStore.setDeviceSessions('mac-b', 'Mac B', [second]);
+  remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: first.id, phase: 'running', attention: false,
+  });
+  await saveHomeViewPreferences({ hideIm: true }, 'tasks');
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.title).toBe(first.title);
+  mock.native.setState.mockClear();
+
+  await act(async () => {
+    remoteSessionStore.applyRemotePush('mac-b', SESSION_ACTIVITY_CHANNEL, {
+      sessionId: second.id, phase: 'needs-interaction', attention: true,
+    });
+    if (flushed) await vi.advanceTimersByTimeAsync(1_000);
+  });
+  if (flushed) expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.title).toBe(second.title);
+  else expect(mock.native.setState).not.toHaveBeenCalled();
+  mock.native.setState.mockClear();
+
+  mock.link.getConnectionState.mockImplementation(id => ({ status: id === 'mac-a' ? 'offline' : 'online' }));
+  mock.link.presenceVersion++;
+  await act(async () => {
+    remoteSessionStore.markDevicesOffline(['mac-a']);
+    root.render(createElement(AgentActivityBridge));
+    remoteSessionStore.setDeviceSessions('mac-b', 'Mac B', [{ ...second, status: 'archived' }]);
+    await vi.advanceTimersByTimeAsync(1_000);
+  });
+  if (flushed) expect(mock.native.setState).toHaveBeenCalledExactlyOnceWith(null);
+  else {
+    expect(mock.native.setState).not.toHaveBeenCalled();
+    await act(() => saveHomeViewPreferences({ hideAutomations: true }, 'tasks'));
+    expect(mock.native.setState).toHaveBeenCalledExactlyOnceWith(null);
+  }
+});
+
 it.each([
   { mode: 'tasks', identity: 'cloud' },
   { mode: 'inbox', identity: 'cindy' },
