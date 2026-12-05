@@ -23,7 +23,7 @@ export interface SkillScanGrants {
    * Single-file command/agent edits. These have no Skill record, so the file's own identity
    * (from this exact scan) is the grant; a committed save renews it for the next save.
    */
-  files: Array<{ source: string; physicalIdentity: string; projectRootKey?: string }>;
+  files: Array<{ source: string; physicalIdentity: string | null; projectRootKey?: string }>;
 }
 
 export function projectRootKey(value: unknown): string | null {

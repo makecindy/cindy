@@ -399,7 +399,7 @@ describe('backup restore compatibility', () => {
 describe('guarded registry writes keep an unreadable backup', () => {
   // Counterexample: main manifest gone, the only backup holds another live install. Two swallowed
   // read errors made reconcile report success and overwrite that backup with one new record.
-  it('stops when the backup read fails with EIO and leaves the backup untouched', async () => {
+  it.each([undefined, () => {}])('stops when the backup read fails with EIO and leaves it untouched (guard: %s)', async (check) => {
     const installPath = createSkillDir('existing-skill');
     await addInstall('existing-skill', installPath, makeEntry({ version: '1' }));
     fs.unlinkSync(manifestPath('existing-skill'));
@@ -416,7 +416,7 @@ describe('guarded registry writes keep an unreadable backup', () => {
     }) as typeof fs.promises.readFile);
     try {
       const result = await reconcileMineRegistry([{ name: 'existing-skill', absolutePath: addedPath,
-        version: '1.0.0', authorId: 'market-user', folderHash: 'deadbeef' }], () => {});
+        version: '1.0.0', authorId: 'market-user', folderHash: 'deadbeef' }], check);
       expect(result.success).toBe(true);
       expect(result.added).toBe(0);
       expect(result.failures).toHaveLength(1);
@@ -440,7 +440,7 @@ describe('guarded registry writes keep an unreadable backup', () => {
     const addedPath = createSkillDir('new-skill');
     const { reconcileMineRegistry } = await import('../../reconcileMineRegistry.js');
     const result = await reconcileMineRegistry([{ name: 'existing-skill', absolutePath: addedPath,
-      version: '1.0.0', authorId: 'market-user', folderHash: 'deadbeef' }], () => {});
+      version: '1.0.0', authorId: 'market-user', folderHash: 'deadbeef' }]);
     expect(result.added).toBe(0);
     expect(result.failures).toHaveLength(1);
     expect(result.failures[0]!.error).toMatch(/no install map/);
@@ -448,27 +448,23 @@ describe('guarded registry writes keep an unreadable backup', () => {
     expect(fs.readFileSync(backupManifestPath('existing-skill'), 'utf-8')).toBe(backupBefore);
   });
 
-  it('stops when a backup install path check hits ENOTDIR and leaves the backup untouched', async () => {
-    fs.mkdirSync(userDataDir, { recursive: true });
+  it('keeps the backup when an install ancestor is a file', async () => {
     const blockedRoot = path.join(userDataDir, 'blocked-volume');
-    fs.writeFileSync(blockedRoot, 'not a directory');
     const installPath = path.join(blockedRoot, 'skill');
-    fs.mkdirSync(path.dirname(backupManifestPath('offline-skill')), { recursive: true });
-    fs.writeFileSync(backupManifestPath('offline-skill'), JSON.stringify({
-      schemaVersion: 1, skillName: 'offline-skill', installs: { [installPath]: makeEntry() },
-    }));
+    await addInstall('offline-skill', installPath, makeEntry());
+    fs.writeFileSync(blockedRoot, 'not a directory');
+    fs.unlinkSync(manifestPath('offline-skill'));
     const backupBefore = fs.readFileSync(backupManifestPath('offline-skill'), 'utf-8');
     const addedPath = createSkillDir('new-skill');
     const { reconcileMineRegistry } = await import('../../reconcileMineRegistry.js');
     const result = await reconcileMineRegistry([{ name: 'offline-skill', absolutePath: addedPath,
-      version: '1.0.0', authorId: 'market-user', folderHash: 'deadbeef' }], () => {});
+      version: '1.0.0', authorId: 'market-user', folderHash: 'deadbeef' }]);
     expect(result.added).toBe(0);
     expect(result.failures[0]!.error).toMatch(/could not check registry install path/);
     expect(fs.existsSync(manifestPath('offline-skill'))).toBe(false);
     expect(fs.readFileSync(backupManifestPath('offline-skill'), 'utf-8')).toBe(backupBefore);
   });
 
-  // The liveness probe is part of the same guarded read: an access error is not "missing".
   it('stops when the install path check fails with EACCES and leaves the backup untouched', async () => {
     const installPath = createSkillDir('existing-skill');
     await addInstall('existing-skill', installPath, makeEntry({ version: '1' }));
@@ -478,7 +474,7 @@ describe('guarded registry writes keep an unreadable backup', () => {
     const { reconcileMineRegistry } = await import('../../reconcileMineRegistry.js');
     const access = vi.spyOn(fs.promises, 'access').mockImplementation((async (file: Parameters<typeof fs.promises.access>[0]) => {
       if (path.normalize(String(file)) === path.normalize(installPath)) {
-        throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+        throw Object.assign(new Error('install path probe failed'), { code: 'EACCES' });
       }
       return undefined;
     }) as typeof fs.promises.access);

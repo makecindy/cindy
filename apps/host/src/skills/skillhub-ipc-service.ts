@@ -267,7 +267,8 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       if (grant.projectRootKey) assertProject(getProjectRootsSync(), grant.projectRootKey);
     }
     assertLatest(ctx, revision);
-    if (ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source) || !matchesGrant(grant, source)) {
+    if (!revision.grants?.entries.includes(grant)
+      || ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source) || !matchesGrant(grant, source)) {
       throwIpcError('PERMISSION_DENIED', 'Path is no longer granted');
     }
     if (!grant.builtIn && !grant.pluginSnapshot && isPluginManagedSkillPath(source, ports.getManagedSkillRoots())) {
@@ -379,48 +380,44 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       else assertFileIdentity(file!);
     };
     check();
-    let commit: Parameters<NonNullable<Parameters<typeof writeSkillFile>[2]>>[0] | undefined;
-    const result = await writeSkillFile(params, check, committed => { commit = committed; });
+    const result = await writeSkillFile(params, check, commit => {
+      if (!file) return;
+      if (!hasDistinguishableIdentity(commit.dev, commit.ino)) {
+        grants.files = grants.files.filter(item => item !== file);
+        return;
+      }
+      const committed = physicalIdentityFromDevIno(commit.realPath, commit.dev, commit.ino);
+      let current: string | undefined;
+      try { current = physicalIdentity(file.source); }
+      catch { current = undefined; }
+      file.physicalIdentity = current === committed ? committed : null;
+    });
     assertCurrent(ctx);
     if (result.success) {
-      if (file && commit) {
-        if (!hasDistinguishableIdentity(commit.dev, commit.ino)) {
-          // A volume that reports no usable file id cannot prove which entity it holds. Drop this
-          // scan's file grant so the next save asks for a rescan instead of trusting equal zeros.
-          grants.files = grants.files.filter(item => item !== file);
-        } else {
-          // Renew only when the path still holds the entity this save committed. A replacement in
-          // the window keeps the stale identity, so the next save answers PRECONDITION_FAILED.
-          const committed = physicalIdentityFromDevIno(commit.realPath, commit.dev, commit.ino);
-          let current: string | undefined;
-          try { current = physicalIdentity(file.source); }
-          catch { current = undefined; }
-          if (current === committed) file.physicalIdentity = committed;
-        }
-      }
       ports.onLocalStateChanged(ctx.owner);
     }
     return result;
   }
 
-  function revokeGrantsUnder(grants: SkillScanGrants, root: string) {
-    const inTree = (value: string) => value === root || isPathWithin(root, value);
-    grants.entries = grants.entries.filter(entry => !inTree(entry.root));
-    grants.files = grants.files.filter(file => !inTree(file.source));
-    grants.records = grants.records.filter(item => !inTree(item.skill.absolutePath));
-  }
-
-  /** A rename that cannot be attested must not leave any document authorized under the old root. */
-  function revokeGrantsUnderRoot(root: string) {
-    for (const snapshot of scans.values()) {
-      if (snapshot.grants) revokeGrantsUnder(snapshot.grants, root);
+  function revokeRenamedGrants(record: SkillScanGrants['records'][number], grants: SkillScanGrants, keep?: SkillScanGrants) {
+    const snapshots = new Set([grants, ...[...scans.values()].flatMap(scan => scan.grants ? [scan.grants] : [])]);
+    const roots = new Set([record.skill.absolutePath]);
+    for (const snapshot of snapshots) {
+      for (const item of snapshot.records) {
+        if (item.physicalIdentity !== record.physicalIdentity) continue;
+        roots.add(item.skill.absolutePath);
+        roots.add(item.skill.discoveredPath);
+        for (const source of item.skill.discoveryPaths ?? []) roots.add(source);
+      }
     }
-  }
-
-  /** After a committed rename only the migrating document keeps its grants, now under the new root. */
-  function revokeGrantsUnderRootExcept(root: string, keep: SkillScanGrants) {
-    for (const snapshot of scans.values()) {
-      if (snapshot.grants && snapshot.grants !== keep) revokeGrantsUnder(snapshot.grants, root);
+    const affectedRoots = [...roots];
+    const inTree = (value: string) => affectedRoots.some(root => isPathWithin(root, value));
+    for (const snapshot of snapshots) {
+      if (snapshot === keep) continue;
+      snapshot.entries = snapshot.entries.filter(entry => entry.builtIn || entry.pluginSnapshot || !inTree(entry.root));
+      snapshot.files = snapshot.files.filter(file => !inTree(file.source));
+      snapshot.records = snapshot.records.filter(item => item.pluginSnapshot
+        || (item.physicalIdentity !== record.physicalIdentity && !inTree(item.skill.absolutePath)));
     }
   }
 
@@ -446,18 +443,15 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     const oldRoot = record.skill.absolutePath;
     const grants = revision.grants;
     if (!grants) return;
-    const revoke = () => {
-      revokeGrantsUnder(grants, oldRoot);
-      revokeGrantsUnderRoot(oldRoot);
-    };
+    const revoke = () => revokeRenamedGrants(record, grants);
     try {
       const [oldRealPath, oldDev, oldIno] = identityParts(record.physicalIdentity);
-      const lexical = path.resolve(newAbsolutePath);
       const physical = fs.realpathSync.native(newAbsolutePath);
+      const expected = path.join(path.dirname(oldRealPath), path.basename(newAbsolutePath));
       const stat = fs.lstatSync(newAbsolutePath, { bigint: true });
-      if (physical !== lexical || stat.isSymbolicLink() || !stat.isDirectory()
+      if (path.relative(expected, physical) !== '' || stat.isSymbolicLink() || !stat.isDirectory()
+        || !hasDistinguishableIdentity(oldDev, oldIno)
         || String(stat.dev) !== oldDev || String(stat.ino) !== oldIno
-        || path.dirname(lexical) !== path.dirname(path.resolve(oldRealPath))
         || ownerPathPolicy(ctx.owner.dataOwnerId).foreign(newAbsolutePath)
         || isPluginManagedSkillPath(newAbsolutePath, ports.getManagedSkillRoots())) {
         revoke();
@@ -467,7 +461,7 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       const rewrite = (value: string): string => {
         const relative = path.relative(oldRoot, value);
         if (relative === '') return physical;
-        if (relative && !relative.startsWith('..') && !path.isAbsolute(relative)) {
+        if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
           return path.join(physical, relative);
         }
         throw new Error('Grant is not inside the renamed tree');
@@ -507,11 +501,12 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
           entry.pluginSnapshot?.root ?? '']);
         if (seen.has(key)) return [];
         seen.add(key);
-        return [{ ...entry, root }];
+        return [root === entry.root ? entry : { ...entry, root }];
       });
       const files = grants.files.map(file => {
         if (!inside(file.source)) return file;
         const source = rewrite(file.source);
+        if (file.physicalIdentity === null) return { ...file, source };
         const [, dev, ino] = identityParts(file.physicalIdentity);
         return { ...file, source, physicalIdentity: physicalIdentityFromDevIno(source, dev, ino) };
       });
@@ -520,7 +515,7 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       grants.files = files;
       // The old path no longer holds this entity. Another scanned document must not keep a grant
       // that would reopen whatever later appears under the old name.
-      revokeGrantsUnderRootExcept(oldRoot, grants);
+      revokeRenamedGrants(record, grants, grants);
     } catch (error) {
       revoke();
     }

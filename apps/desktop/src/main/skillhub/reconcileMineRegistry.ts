@@ -37,10 +37,10 @@ export async function reconcileMineRegistry(
 
   for (const item of items) {
     const check = assertItemCurrent && (() => assertItemCurrent(item));
-    const guard: [check?: () => void] = check ? [check] : [];
+    const options = { strict: true, check };
     check?.();
     try {
-      const existing = await registryService.getInstall(item.name, item.absolutePath, ...guard);
+      const existing = await registryService.getInstall(item.name, item.absolutePath, options);
       check?.();
       if (existing) {
         const needsAuthorId = existing.authorId !== item.authorId && item.authorId !== '';
@@ -50,7 +50,7 @@ export async function reconcileMineRegistry(
           ...(needsAuthorId ? { authorId: item.authorId } : {}),
           ...(needsOrigin ? { origin: 'published' as const } : {}),
           updatedAt: Math.floor(Date.now() / 1000),
-        }, ...guard);
+        }, options);
         flipped++;
         continue;
       }
@@ -71,7 +71,7 @@ export async function reconcileMineRegistry(
         installedAt: nowSec,
         updatedAt: nowSec,
         origin: 'published',
-      }, ...guard);
+      }, options);
       added++;
     } catch (err) {
       check?.();
