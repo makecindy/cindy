@@ -1121,7 +1121,6 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
             .optional()
             // 五态语义只在 state 上写一次；这里不复制，避免两份说明各自漂移。
             .describe('Required in practice. The turn\'s conclusion; state carries the five settling states. Omitting it still delivers the message, but the Lead cannot tell a finished turn from one still running.'),
-        },
           silent: z
             .boolean()
             .optional()
