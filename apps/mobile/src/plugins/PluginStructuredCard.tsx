@@ -96,57 +96,72 @@ const MAX_PROGRESS_LINES = 4;
 function isStatus(value: unknown): value is StructuredStatus {
   return typeof value === 'string' && (STATUSES as readonly string[]).includes(value);
 }
-function texts(value: unknown, max: number): string[] {
-  return Array.isArray(value)
-    ? value.filter((line): line is string => typeof line === 'string' && line.length > 0 && line.length <= MAX_TEXT).slice(0, max)
-    : [];
+function isText(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= MAX_TEXT;
 }
-function shortText(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 && value.length <= MAX_TEXT ? value : undefined;
+function isTextList(value: unknown, max: number): value is string[] {
+  return Array.isArray(value) && value.length <= max && value.every(isText);
+}
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+function isActionId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z0-9_:-]{1,128}$/.test(value);
 }
 function parseRow(value: unknown): StructuredRow | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const v = value as Record<string, unknown>;
-  const lines = texts(v.lines, 4);
-  if (!lines.length) return undefined;
-  const end = shortText(v.end);
+  if (!isRecord(value)) return undefined;
+  const { status, lines, end, level, action, open } = value;
+  if (!isTextList(lines, 4) || !lines.length || (level !== 1 && level !== 2)
+    || (status !== undefined && !isStatus(status)) || (end !== undefined && !isText(end))
+    || (action !== undefined && !isActionId(action)) || (open !== undefined && typeof open !== 'boolean')) return undefined;
   return {
-    ...(isStatus(v.status) ? { status: v.status } : {}),
+    ...(status !== undefined ? { status } : {}),
     lines,
-    ...(end ? { end } : {}),
-    level: v.level === 2 ? 2 : 1,
-    ...(typeof v.action === 'string' && v.action.length <= 128 ? { action: v.action } : {}),
-    ...(v.open === true ? { open: true } : {}),
+    ...(end !== undefined ? { end } : {}),
+    level,
+    ...(action !== undefined ? { action } : {}),
+    ...(open !== undefined ? { open } : {}),
   };
 }
 
 /** Validates the host's structure hints; anything malformed is dropped, never guessed. */
 export function parseStructuredParts(value: unknown): StructuredParts | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const v = value as Record<string, unknown>;
+  if (!isRecord(value)) return undefined;
+  const { status, progress, callout, details } = value;
   const parts: StructuredParts = {};
-  if (isStatus(v.status)) parts.status = v.status;
-  const progress = v.progress as Record<string, unknown> | undefined;
-  if (progress && typeof progress === 'object' && Array.isArray(progress.segments)
-    && progress.segments.length > 0 && progress.segments.length <= MAX_SEGMENTS && progress.segments.every(isStatus)) {
-    const end = shortText(progress.end);
-    parts.progress = { segments: progress.segments, lines: texts(progress.lines, MAX_PROGRESS_LINES), ...(end ? { end } : {}) };
+  if (status !== undefined) {
+    if (!isStatus(status)) return undefined;
+    parts.status = status;
   }
-  const callout = texts(v.callout, 6);
-  if (callout.length) parts.callout = callout;
-  if (Array.isArray(v.details)) {
-    const details = v.details.slice(0, MAX_BLOCKS).flatMap((block): StructuredBlock[] => {
-      const b = block as Record<string, unknown> | null;
-      if (!b || typeof b !== 'object') return [];
-      if ('row' in b) {
-        const row = parseRow(b.row);
-        return row ? [{ row }] : [];
+  if (progress !== undefined) {
+    if (!isRecord(progress)) return undefined;
+    const { segments, lines, end } = progress;
+    if (!Array.isArray(segments) || !segments.length || segments.length > MAX_SEGMENTS || !segments.every(isStatus)
+      || !isTextList(lines, MAX_PROGRESS_LINES) || (end !== undefined && !isText(end))) return undefined;
+    parts.progress = { segments, lines, ...(end !== undefined ? { end } : {}) };
+  }
+  if (callout !== undefined) {
+    if (!isTextList(callout, 6) || !callout.length) return undefined;
+    parts.callout = callout;
+  }
+  if (details !== undefined) {
+    if (!Array.isArray(details) || !details.length || details.length > MAX_BLOCKS) return undefined;
+    const blocks: StructuredBlock[] = [];
+    for (const block of details) {
+      if (!isRecord(block) || ['row', 'text', 'action'].filter(key => key in block).length !== 1) return undefined;
+      if ('row' in block) {
+        const row = parseRow(block.row);
+        if (!row) return undefined;
+        blocks.push({ row });
+      } else if (isText(block.text)) {
+        blocks.push({ text: block.text });
+      } else if (isActionId(block.action)) {
+        blocks.push({ action: block.action });
+      } else {
+        return undefined;
       }
-      const text = shortText(b.text);
-      if (text) return [{ text }];
-      return typeof b.action === 'string' && b.action.length <= 128 ? [{ action: b.action }] : [];
-    });
-    if (details.length) parts.details = details;
+    }
+    parts.details = blocks;
   }
   return Object.keys(parts).length ? parts : undefined;
 }

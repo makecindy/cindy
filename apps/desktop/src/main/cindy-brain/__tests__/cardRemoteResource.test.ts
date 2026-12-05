@@ -530,6 +530,30 @@ describe('plugin-card-rich projection', () => {
     expect(settings.textHtml).toBe('<span data-ghost-status="success"></span><div>Release</div><div>尾</div>');
   });
 
+  it.each([false, true])('keeps only non-projected control text in structured regions (external links: %s)', externalLinks => {
+    const link = '<a data-ghost-link="https://example.com/">文档</a>';
+    const button = '<button data-ghost-action="x:retry">重试</button>';
+    const html = '<div data-ghost-progress="success">进度 <span data-ghost-row-end="">3 分 ' + button + '</span></div>'
+      + '<div data-ghost-callout="">说明 ' + link + ' ' + button + '</div>'
+      + '<div data-ghost-details=""><div data-ghost-row="">详情 ' + link + '</div></div>';
+    const rich = projectRichCardParts(html, { structured: true, externalLinks });
+    expect(rich.structured).toEqual({
+      progress: { segments: ['success'], lines: ['进度'], end: '3 分' },
+      callout: [externalLinks ? '说明' : '说明 文档'],
+      details: [{ row: { lines: [externalLinks ? '详情' : '详情 文档'], level: 1 } }],
+    });
+    expect(projectGhostCardActions(html, externalLinks, rich, false, true).filter(item => item.url).map(item => item.label))
+      .toEqual(externalLinks ? ['文档', '文档'] : []);
+  });
+
+  it('keeps the label of a detail control beyond the projected control limit', () => {
+    const html = Array.from({ length: 64 }, (_, index) => '<button data-ghost-action="x:' + index + '">操作</button>').join('')
+      + '<div data-ghost-details=""><div data-ghost-row="">详情 <button data-ghost-action="x:more">后续步骤</button></div></div>';
+    const rich = projectRichCardParts(html, { structured: true });
+    expect(rich.structured?.details).toEqual([{ row: { lines: ['详情 后续步骤'], level: 1 } }]);
+    expect(projectGhostCardActions(html, false, rich, false, true)).toHaveLength(64);
+  });
+
   // Rule (2026-11-06): parts that only hold while the PR is open leave the phone card once the title
   // bar's status says merged, for older phones too. Minimal input: the same card, open vs merged.
   it('drops open-only parts from every projection once the PR was merged', async () => {

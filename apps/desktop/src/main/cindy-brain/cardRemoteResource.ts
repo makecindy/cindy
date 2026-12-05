@@ -113,12 +113,12 @@ export function projectGhostCardBlocks(html: string, options: { inlineLinks?: bo
 const VOID_TAGS = new Set(['br', 'hr', 'img', 'input', 'meta', 'link', 'source', 'wbr', 'col', 'area', 'base', 'embed', 'track']);
 
 /** Top-level elements whose opening tag matches `marker`. Sanitized HTML is balanced. */
-function markedElements(html: string, marker: RegExp): Array<{ attrs: string; start: number; innerStart: number; innerEnd: number; end: number }> {
+function markedElements(html: string, marker: RegExp, accept?: (index: number, attrs: string) => boolean): Array<{ attrs: string; start: number; innerStart: number; innerEnd: number; end: number }> {
   const found: Array<{ attrs: string; start: number; innerStart: number; innerEnd: number; end: number }> = [];
   const tags = /<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/gi;
   for (let open = tags.exec(html); open; open = tags.exec(html)) {
     const name = open[2].toLowerCase();
-    if (open[1] || VOID_TAGS.has(name) || !marker.test(open[3])) continue;
+    if (open[1] || VOID_TAGS.has(name) || !marker.test(open[3]) || (accept && !accept(open.index, open[3]))) continue;
     const innerStart = tags.lastIndex;
     let depth = 1;
     for (let next = tags.exec(html); next; next = tags.exec(html)) {
@@ -281,7 +281,10 @@ const STRUCTURED_MAX_PROGRESS_LINES = 4;
 const STATUS_MARK = /(?:^|\s)data-ghost-status="[^"]+"/;
 const ROW_END_MARK = /(?:^|\s)data-ghost-row-end(?:=|\s|$)/;
 const DETAILS_MARK = /(?:^|\s)data-ghost-details(?:=|\s|$)/;
-const CONTROL_MARK = /(?:^|\s)(?:data-ghost-action|data-ghost-link)="[^"]+"/;
+const ROW_MARK = /(?:^|\s)data-ghost-row(?:=|\s|$)/;
+const CONTROL_MARK = /(?:^|\s)data-ghost-(?:action|link|session-link)="[^"]+"/;
+const DETAIL_ITEM_MARK = /(?:^|\s)data-ghost-(?:row(?:=|\s|$)|(?:action|link|session-link)="[^"]+")/;
+type ProjectedControls = ReadonlyMap<number, string | undefined>;
 
 function structuredLines(fragment: string, max: number): string[] {
   return cardLines(fragment).slice(0, max).map(line => line.slice(0, STRUCTURED_MAX_TEXT));
@@ -292,22 +295,24 @@ function structuredLines(fragment: string, max: number): string[] {
  * separator ("· 1 分") is how the plugin keeps "Lint · 1 分" on one line for older readers;
  * the phone draws the end on its own, so the separator is dropped.
  */
-function splitRowEnd(inner: string, extraCuts: Array<[number, number]> = []): { rest: string; end: string } {
-  // A row end inside a part that is already cut (e.g. the status mark) is not the row's end.
-  const end = markedElements(inner, ROW_END_MARK).find(el => !extraCuts.some(([from, to]) => el.start >= from && el.start < to));
+function splitRowEnd(inner: string): { rest: string; end: string } {
+  const end = markedElements(inner, ROW_END_MARK)[0];
   return {
-    rest: cutRanges(inner, mergeRanges([...extraCuts, ...(end ? [[end.start, end.end] as [number, number]] : [])])),
+    rest: end ? cutRanges(inner, [[end.start, end.end]]) : inner,
     end: end ? cardLines(inner.slice(end.innerStart, end.innerEnd)).join(' ').replace(/^[·•|\s]+/, '').slice(0, 120) : '',
   };
 }
 
-function structuredRow(attrs: string, inner: string): StructuredCardRow {
+function structuredControlCuts(inner: string, offset: number, controls: ProjectedControls): Array<[number, number]> {
+  return markedElements(inner, CONTROL_MARK, index => controls.has(offset + index)).map(el => [el.start, el.end]);
+}
+
+function structuredRow(attrs: string, inner: string, offset: number, controls: ProjectedControls, action?: string): StructuredCardRow {
   const status = markedElements(inner, STATUS_MARK)[0];
-  // Controls inside a row are drawn as controls (from `items`), not read as the row's text.
-  const controls = markedElements(inner, CONTROL_MARK).map(el => [el.start, el.end] as [number, number]);
-  const { rest, end } = splitRowEnd(inner, [...(status ? [[status.innerStart, status.innerEnd] as [number, number]] : []), ...controls]);
+  const cuts = structuredControlCuts(inner, offset, controls);
+  if (status) cuts.push([status.start, status.end]);
+  const { rest, end } = splitRowEnd(cutRanges(inner, mergeRanges(cuts)));
   const state = status ? readAttr(status.attrs, 'data-ghost-status') ?? '' : '';
-  const action = readAttr(attrs, 'data-ghost-action');
   return {
     ...(isGhostCardStatus(state) ? { status: state } : {}),
     lines: structuredLines(rest, 4),
@@ -319,21 +324,21 @@ function structuredRow(attrs: string, inner: string): StructuredCardRow {
 }
 
 /** The details region as rows, text lines and action references, in document order. */
-function structuredDetails(inner: string): StructuredCardBlock[] {
+function structuredDetails(inner: string, offset: number, controls: ProjectedControls): StructuredCardBlock[] {
   const blocks: StructuredCardBlock[] = [];
   const pushText = (fragment: string) => {
     for (const text of structuredLines(fragment, STRUCTURED_MAX_BLOCKS)) blocks.push({ text });
   };
   let cursor = 0;
-  for (const el of markedElements(inner, /(?:^|\s)(?:data-ghost-row(?:=|\s|$)|data-ghost-action=")/)) {
+  for (const el of markedElements(inner, DETAIL_ITEM_MARK, (index, attrs) => ROW_MARK.test(attrs) || controls.has(offset + index))) {
     pushText(inner.slice(cursor, el.start));
     cursor = el.end;
-    if (/(?:^|\s)data-ghost-row(?:=|\s|$)/.test(el.attrs)) {
-      const row = structuredRow(el.attrs, inner.slice(el.innerStart, el.innerEnd));
+    const action = controls.get(offset + el.start);
+    if (ROW_MARK.test(el.attrs)) {
+      const row = structuredRow(el.attrs, inner.slice(el.innerStart, el.innerEnd), offset + el.innerStart, controls, action);
       if (row.lines.length) blocks.push({ row });
-    } else {
-      const action = readAttr(el.attrs, 'data-ghost-action');
-      if (action && GHOST_CARD_ACTION_ID_RE.test(action)) blocks.push({ action });
+    } else if (action) {
+      blocks.push({ action });
     }
   }
   pushText(inner.slice(cursor));
@@ -345,7 +350,7 @@ function insideAny(index: number, ranges: ReadonlyArray<{ start: number; end: nu
 }
 
 /** Structure hints of the whole card plus the ranges whose text leaves the text block. */
-function projectStructuredCardParts(source: string, externalLinks: boolean): { parts: StructuredCardParts; cuts: Array<[number, number]> } | undefined {
+function projectStructuredCardParts(source: string, controls: ProjectedControls): { parts: StructuredCardParts; cuts: Array<[number, number]> } | undefined {
   const details = markedElements(source, DETAILS_MARK);
   const progressEl = markedElements(source, /(?:^|\s)data-ghost-progress="[^"]+"/).find(el => !insideAny(el.start, details));
   const callouts = markedElements(source, /(?:^|\s)data-ghost-callout(?:=|\s|$)/).filter(el => !insideAny(el.start, details));
@@ -359,21 +364,27 @@ function projectStructuredCardParts(source: string, externalLinks: boolean): { p
   const segments = progressEl ? parseGhostCardProgress(readAttr(progressEl.attrs, 'data-ghost-progress') ?? '') : null;
   const parts: StructuredCardParts = {};
   const cuts: Array<[number, number]> = [];
+  const innerWithoutControls = (element: { innerStart: number; innerEnd: number }): string => {
+    const inner = source.slice(element.innerStart, element.innerEnd);
+    return cutRanges(inner, structuredControlCuts(inner, element.innerStart, controls));
+  };
   if (statusEl && isGhostCardStatus(state)) {
     parts.status = state;
     cuts.push([statusEl.innerStart, statusEl.innerEnd]);
   }
   if (progressEl && segments) {
-    const { rest, end } = splitRowEnd(source.slice(progressEl.innerStart, progressEl.innerEnd));
+    const { rest, end } = splitRowEnd(innerWithoutControls(progressEl));
     parts.progress = { segments, lines: structuredLines(rest, STRUCTURED_MAX_PROGRESS_LINES), ...(end ? { end } : {}) };
     cuts.push([progressEl.start, progressEl.end]);
   }
-  const callout = callouts.flatMap(el => structuredLines(source.slice(el.innerStart, el.innerEnd), 6)).slice(0, 6);
-  if (callout.length) {
-    parts.callout = callout;
-    for (const el of callouts) cuts.push([el.start, el.end]);
-  }
-  const detailBlocks = details.flatMap(el => structuredDetails(source.slice(el.innerStart, el.innerEnd))).slice(0, STRUCTURED_MAX_BLOCKS);
+  const callout = callouts.flatMap(el => {
+    const inner = innerWithoutControls(el);
+    const lines = structuredLines(inner, 6);
+    if (lines.length || inner.length < el.innerEnd - el.innerStart) cuts.push([el.start, el.end]);
+    return lines;
+  }).slice(0, 6);
+  if (callout.length) parts.callout = callout;
+  const detailBlocks = details.flatMap(el => structuredDetails(source.slice(el.innerStart, el.innerEnd), el.innerStart, controls)).slice(0, STRUCTURED_MAX_BLOCKS);
   if (detailBlocks.length) {
     parts.details = detailBlocks;
     for (const el of details) cuts.push([el.start, el.end]);
@@ -381,10 +392,8 @@ function projectStructuredCardParts(source: string, externalLinks: boolean): { p
   if (!Object.keys(parts).length) return undefined;
   // A labelled link button is drawn as a control from its label, like a labelled action button,
   // but only where links reach the phone at all; otherwise its text is the only trace of it.
-  if (externalLinks) {
-    for (const el of markedElements(source, /(?:^|\s)data-ghost-link="[^"]+"/)) {
-      if (/^<button\b/i.test(source.slice(el.start)) && readAttr(el.attrs, 'aria-label')) cuts.push([el.innerStart, el.innerEnd]);
-    }
+  for (const el of markedElements(source, /(?:^|\s)data-ghost-link="[^"]+"/, index => controls.has(index))) {
+    if (/^<button\b/i.test(source.slice(el.start)) && readAttr(el.attrs, 'aria-label')) cuts.push([el.innerStart, el.innerEnd]);
   }
   return { parts, cuts };
 }
@@ -416,13 +425,16 @@ function cutRanges(input: string, ranges: ReadonlyArray<[number, number]>, offse
  * switches, a live indicator, and PR status slots. Their text leaves the text block so it is
  * not shown twice; older phones keep the plain projection.
  */
-export function projectRichCardParts(html: string, options: { structured?: boolean; externalLinks?: boolean } = {}): RichCardParts {
+export function projectRichCardParts(html: string, options: { structured?: boolean; externalLinks?: boolean; sessionLinks?: boolean } = {}): RichCardParts {
   const source = stripStyleAndScript(html);
   const cuts: Array<[number, number]> = [];
   // PR status slots and the task archive button belong to the phone's regular layout, so such cards stay on it
   // (the phone draws the structured layout only without them).
   const regularOnly = markedElements(source, /(?:^|\s)data-ghost-(?:pr-status|task-archive)="[^"]*"/).length > 0;
-  const structured = options.structured && !regularOnly ? projectStructuredCardParts(source, options.externalLinks ?? false) : undefined;
+  const structured = options.structured && !regularOnly
+    ? projectStructuredCardParts(source, new Map(cardActionElements(source, options.externalLinks ?? false, options.sessionLinks ?? false)
+      .map(({ tag, action }) => [tag.index!, action])))
+    : undefined;
   if (structured) cuts.push(...structured.cuts);
   const toggles = new Map<string, { title: string; hint?: string }>();
   for (const el of markedElements(source, /(?:^|\s)data-ghost-toggle="(?:on|off)"/)) {
@@ -559,6 +571,21 @@ function findDeclaredModelClearAction(html: string, actionId: string): RemotePlu
 }
 
 /** Input is already sanitizer-owned HTML. Only declared inert controls are projected. */
+function cardActionElements(source: string, externalLinks: boolean, sessionLinks: boolean): Array<{ tag: RegExpMatchArray; action?: string; url?: string }> {
+  const elements: Array<{ tag: RegExpMatchArray; action?: string; url?: string }> = [];
+  for (const tag of source.matchAll(/<([a-z][a-z0-9]*)\b([^>]*)>/gi)) {
+    const attrs = tag[2];
+    const sessionLink = readAttr(attrs, 'data-ghost-session-link');
+    const nativeSessionLink = sessionLinks && externalLinks && ghostCardSessionLinkId(sessionLink ?? '') ? sessionLink : undefined;
+    const action = nativeSessionLink ? undefined : readAttr(attrs, 'data-ghost-action');
+    const url = nativeSessionLink ?? readAttr(attrs, 'data-ghost-link');
+    if (!(action && GHOST_CARD_ACTION_ID_RE.test(action)) && !(externalLinks && url && isGhostCardLinkAllowed(url))) continue;
+    elements.push({ tag, action, url });
+    if (elements.length >= 64) break;
+  }
+  return elements;
+}
+
 export function projectGhostCardActions(
   html: string,
   externalLinks: boolean,
@@ -569,14 +596,9 @@ export function projectGhostCardActions(
   const source = stripStyleAndScript(html);
   const items: RemotePluginCardAction[] = [];
   const details = structured && rich ? markedElements(source, DETAILS_MARK) : [];
-  for (const match of source.matchAll(/<([a-z][a-z0-9]*)\b([^>]*)>/gi)) {
+  for (const { tag: match, action, url } of cardActionElements(source, externalLinks, sessionLinks)) {
     const attrs = match[2];
     const read = (name: string) => readAttr(attrs, name);
-    const sessionLink = read('data-ghost-session-link');
-    const nativeSessionLink = sessionLinks && externalLinks && ghostCardSessionLinkId(sessionLink ?? '') ? sessionLink : undefined;
-    const action = nativeSessionLink ? undefined : read('data-ghost-action');
-    const url = nativeSessionLink ?? read('data-ghost-link');
-    if (!(action && GHOST_CARD_ACTION_ID_RE.test(action)) && !(externalLinks && url && isGhostCardLinkAllowed(url))) continue;
     const after = source.slice(match.index! + match[0].length);
     const inner = after.slice(0, after.indexOf(`</${match[1]}>`) < 0 ? 256 : after.indexOf(`</${match[1]}>`));
     const label = read('aria-label') ?? decodeText(inner.replace(/<[^>]+>/g, '')).trim().slice(0, 512);
@@ -608,7 +630,6 @@ export function projectGhostCardActions(
       ...(parts?.length ? { displayParts: parts } : {}),
       ...(clearAction ? { clearAction } : {}),
       ...hints });
-    if (items.length >= 64) break;
   }
   return items;
 }
@@ -745,8 +766,9 @@ export function createGhostCardRemoteProvider(deps: {
       const mail = readMailCard(card.html), legacyMail = isLegacyMailCard(card.html);
       const obsolete = !!supersededBy || legacyMail;
       const externalLinks = deps.interactions?.externalLinks(card.ghostId) ?? false;
+      const sessionLinks = request.client.primitives.includes('plugin-card-session-links');
       const rich = Boolean(deps.interactions) && request.client.primitives.includes('plugin-card-actions') && request.client.primitives.includes('plugin-card-rich')
-        ? projectRichCardParts(html, { structured: !obsolete && !mail && request.client.primitives.includes(PLUGIN_CARD_STRUCTURED_PRIMITIVE), externalLinks }) : undefined;
+        ? projectRichCardParts(html, { structured: !obsolete && !mail && request.client.primitives.includes(PLUGIN_CARD_STRUCTURED_PRIMITIVE), externalLinks, sessionLinks }) : undefined;
       const textSource = rich?.textHtml ?? html;
       const blocks = supportsForms && (mail || legacyMail) ? [] : projectGhostCardBlocks(supportsForms ? omitGhostCardFormPreview(textSource) : textSource, { inlineLinks: externalLinks && linksAsActions });
       const prStatus = rich && !supersededBy ? await Promise.all(rich.prStatus.map(async (slot) => {
@@ -766,7 +788,7 @@ export function createGhostCardRemoteProvider(deps: {
         return facts?.allMerged ? { auto: archiveButton.auto && !facts.attached } : undefined;
       })() : undefined;
       const items = obsolete ? [] : await Promise.all(projectGhostCardActions(html, externalLinks, rich,
-        request.client.primitives.includes('plugin-card-session-links'), Boolean(rich?.structured)).map(async (action) => {
+        sessionLinks, Boolean(rich?.structured)).map(async (action) => {
         const prKey = rich && action.url ? githubPrKey(action.url) : undefined;
         const status = prKey ? await readPrStatus?.(prKey) : undefined;
         const next = action.submit && !supportsForms ? { ...action, disabled: true } : action;

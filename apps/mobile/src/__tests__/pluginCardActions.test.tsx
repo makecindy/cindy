@@ -770,7 +770,7 @@ describe("rich plugin card hints", () => {
 
     // Malformed hints are dropped whole and the card falls back to the regular layout.
     h.status = 'online';
-    await render({ structured: { progress: { segments: ['bogus'] } }, revision: '3' });
+    await render({ structured: { ...structured, details: [...structured.details, { row: { lines: [false], level: 1 } }] }, revision: '3' });
     expect(container.textContent).not.toContain('build 失败');
     expect(byLabel('收起详情')).not.toBeNull();
   });
