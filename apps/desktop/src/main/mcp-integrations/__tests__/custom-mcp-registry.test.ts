@@ -173,6 +173,37 @@ describe('refreshCustomMcpProviders', () => {
     expect(registered.at(-1)!().generation).toBe(2);
   });
 
+  // 账号切换：registry 的代次与墓碑是「同一个 owner 内」的状态，重置时必须清掉；
+  // 切走之后才落地的删除回调也不能把墓碑留给新 owner 的同名 id。
+  it('drops generation state on reset and ignores removals from the previous account', async () => {
+    const registered: Array<() => { generation?: number }> = [];
+    const registry = createCustomMcpRegistry({
+      listCustomMcpServers: storeMock.listCustomMcpServers,
+      readCustomMcpToken: () => null,
+      createAppServerProxy: () => new McpServer({ name: 'saved-http-facade', version: '1' }),
+      registerAppServer: (_id, read) => { registered.push(read as () => { generation?: number }); },
+      resetAppServers: () => {},
+      clearAppServerConfigs: () => { registered.length = 0; },
+    });
+    registry.registerCustomMcpArrays([]);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('reuse_id')]);
+    await registry.refreshCustomMcpProviders();
+    expect(registered.at(-1)!().generation).toBe(1);
+
+    const staleEpoch = registry.customMcpRegistryEpoch();
+    registry.noteCustomMcpRemoval('reuse_id');
+    // Account switch: resetMaker() -> resetCustomMcpRegistry().
+    registry.resetCustomMcpRegistry();
+    registered.length = 0;
+    // The delete callback of the previous owner lands late.
+    registry.noteCustomMcpRemoval('reuse_id', staleEpoch);
+
+    registry.registerCustomMcpArrays([]);
+    storeMock.listCustomMcpServers.mockResolvedValueOnce([config('reuse_id')]);
+    await registry.refreshCustomMcpProviders();
+    expect(registered.at(-1)!().generation).toBe(1);
+  });
+
   it('rejects an unread registry and retries on the next explicit startup', async () => {
     registerCustomMcpArrays([]);
     storeMock.listCustomMcpServers.mockRejectedValueOnce(new Error('read failed'));
