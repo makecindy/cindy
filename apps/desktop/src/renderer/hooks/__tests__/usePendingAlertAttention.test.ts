@@ -371,6 +371,17 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     expect(addMock).toHaveBeenCalledWith('resuming', 'error');
 
     clearMock.mockClear();
+    patchedListeners[0]!({
+      sessionId: 'resuming',
+      patch: { interruptedTurnStartedAt: null, autoContinuePending: true },
+    });
+    expect(clearMock).toHaveBeenCalledWith('resuming', { intent: 'explicit' });
+
+    patchedListeners[0]!({
+      sessionId: 'resuming',
+      patch: { interruptedTurnStartedAt: 1000, autoContinuePending: false },
+    });
+    clearMock.mockClear();
     patchedListeners[0]!({ sessionId: 'resuming', patch: { lastTurnEndedAt: Date.now() } });
     expect(clearMock).toHaveBeenCalledWith('resuming', { intent: 'explicit' });
   });

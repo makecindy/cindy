@@ -69,6 +69,18 @@ describe('host interruption evidence on serialized session rows', () => {
   });
 
   it.each([
+    { source: 'side-chat', sideChatPromoted: true },
+    { source: 'review' },
+    { source: 'desktop', hiddenAt: 950 },
+  ] as const)('preserves interruption evidence for sessions outside the auto-continue list: %j', (patch) => {
+    setSessionInterruptionBootAtForTests(2000);
+    setHostAutoContinuePendingRegistry({ isPending: () => true, noteTurnEnded: () => false });
+    const session = sessionToCamel(sessionRow({ activeTurnStartedAt: 1000, lastTurnEndedAt: 900, ...patch }));
+    expect(session.interruptedTurnStartedAt).toBe(1000);
+    expect(session.autoContinuePending).toBeUndefined();
+  });
+
+  it.each([
     { activeTurnStartedAt: 2000 },
     { activeTurnStartedAt: 2500 },
     { lastTurnEndedAt: 1000 },

@@ -592,7 +592,8 @@ export function broadcastSessionPatched(
       ? { ...rawPatch, updatedAt: new Date(rawPatch.updatedAt).toISOString() }
       : rawPatch;
   // A durable turn end resolves the interruption, ending any "waiting to continue" presentation.
-  const patch = 'lastTurnEndedAt' in normalizedPatch && noteHostAutoContinueTurnEnded(sessionId)
+  const patch = ('lastTurnEndedAt' in normalizedPatch || typeof normalizedPatch.clearedAt === 'string')
+    && noteHostAutoContinueTurnEnded(sessionId)
     ? { ...normalizedPatch, autoContinuePending: false }
     : normalizedPatch;
   if (patch.status === 'deleted' || 'sdkSessionId' in patch || 'clearedAt' in patch || 'agentDeviceId' in patch) {

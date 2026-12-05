@@ -1,5 +1,7 @@
 import { hasPendingSessionInterruption, type SessionInterruptionState } from '@cindy/maker-shared/session-activity';
-import { DESKTOP_VISIBLE_SESSION_SOURCES, type SessionSource } from '../../shared/sessionSource.js';
+import { DESKTOP_TASK_LIST_SESSION_SOURCES, DESKTOP_VISIBLE_SESSION_SOURCES, type SessionSource } from '../../shared/sessionSource.js';
+
+type InterruptionPresentationState = SessionInterruptionState & { hiddenAt?: string | null };
 
 /** One host boot boundary for the pending-alert query and session serialization. */
 let bootAtMs = Date.now();
@@ -39,20 +41,24 @@ export function getSessionInterruptionBootAt(): number {
  */
 export function getHostInterruptedTurnStartedAt(
   source: SessionSource | null,
-  session: SessionInterruptionState,
+  session: InterruptionPresentationState,
   sessionId?: string,
 ): number | null {
   const started = readBootInterruption(source, session);
-  return started !== null && sessionId !== undefined && isHostAutoContinuePending(sessionId) ? null : started;
+  return started !== null && sessionId !== undefined && mayPresentAutoContinue(source, session, sessionId) ? null : started;
 }
 
 /** True when this session's pre-boot interruption is being continued automatically. */
 export function getHostAutoContinuePending(
   source: SessionSource | null,
-  session: SessionInterruptionState,
+  session: InterruptionPresentationState,
   sessionId: string,
 ): boolean {
-  return readBootInterruption(source, session) !== null && isHostAutoContinuePending(sessionId);
+  return readBootInterruption(source, session) !== null && mayPresentAutoContinue(source, session, sessionId);
+}
+
+function mayPresentAutoContinue(source: SessionSource | null, session: InterruptionPresentationState, sessionId: string): boolean {
+  return source !== null && DESKTOP_TASK_LIST_SESSION_SOURCES.includes(source) && session.hiddenAt == null && isHostAutoContinuePending(sessionId);
 }
 
 function readBootInterruption(source: SessionSource | null, session: SessionInterruptionState): number | null {

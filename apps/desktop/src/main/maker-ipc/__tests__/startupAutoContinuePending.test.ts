@@ -26,7 +26,8 @@ function createHarness(interruptions: StartupBootInterruption[], overrides: Part
   const deps: StartupAutoContinuePendingDeps = {
     currentScope: () => scope,
     isEnabled: () => true,
-    listBootInterruptions: vi.fn(async () => interruptions),
+    listBootInterruptions: vi.fn(async (sessionId?: string) =>
+      sessionId ? interruptions.filter((row) => row.sessionId === sessionId) : interruptions),
     broadcastPatch: (sessionId, patch) => patches.push([sessionId, patch]),
     setTimer: (fn, delayMs) => {
       const timer: FakeTimer = { fn, fireAt: now + delayMs, cleared: false };
@@ -55,7 +56,7 @@ function createHarness(interruptions: StartupBootInterruption[], overrides: Part
     }
     now = target;
   };
-  return { registry, patches, flush, advanceBy, switchOwner: (next: string) => { scope = next; } };
+  return { registry, patches, flush, advanceBy, deps, switchOwner: (next: string) => { scope = next; } };
 }
 
 describe('StartupAutoContinuePending', () => {
@@ -111,6 +112,16 @@ describe('StartupAutoContinuePending', () => {
     await h.advanceBy(STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS);
     expect(h.registry.isPending('stuck')).toBe(false);
     expect(h.patches.at(-1)).toEqual(['stuck', { interruptedTurnStartedAt: 1100, autoContinuePending: false }]);
+    expect(vi.mocked(h.deps.listBootInterruptions).mock.calls).toEqual([[undefined], ['superseded'], ['stuck']]);
+  });
+
+  it.each(['batch decision', 'dispatch release'])('does not re-show an interruption acknowledged while reading for %s', async (reason) => {
+    const h = createHarness([{ sessionId: 'task', startedAt: 1000 }]);
+    h.registry.decide('owner-a', reason === 'batch decision' ? [] : ['task']);
+    if (reason === 'dispatch release') h.registry.release('task');
+    expect(h.registry.noteTurnEnded('task')).toBe(true);
+    await h.flush();
+    expect(h.patches).toEqual([]);
   });
 
   it('only drops the flag when a released task is no longer interrupted (it already started)', async () => {
@@ -139,6 +150,21 @@ describe('StartupAutoContinuePending', () => {
     const h = createHarness([{ sessionId: 'a', startedAt: 1000 }], { isEnabled: () => false });
     expect(h.registry.isPending('a')).toBe(false);
     expect(h.registry.noteTurnEnded('a')).toBe(false);
+  });
+
+  it('switches a slow startup batch back to waiting before dispatch and ends it on acceptance', async () => {
+    const h = createHarness([{ sessionId: 'late', startedAt: 1000 }]);
+    expect(h.registry.isPending('late')).toBe(true);
+    await h.advanceBy(STARTUP_AUTO_CONTINUE_DECISION_MAX_MS);
+    expect(h.patches).toEqual([['late', { interruptedTurnStartedAt: 1000, autoContinuePending: false }]]);
+
+    h.registry.decide('owner-a', ['late']);
+    h.registry.noteDispatchStarting('late');
+    h.registry.noteDispatched('late');
+    expect(h.patches.at(-1)).toEqual(['late', { interruptedTurnStartedAt: null, autoContinuePending: true }]);
+    expect(h.registry.noteTurnEnded('late')).toBe(true);
+    await h.advanceBy(STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS);
+    expect(h.patches).toHaveLength(2);
   });
 
   // Serialization asks once per interrupted row on every list read; the switch is a settings file.

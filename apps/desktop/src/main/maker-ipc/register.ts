@@ -2864,8 +2864,7 @@ export const startupAutoContinuePending = new StartupAutoContinuePending({
   isEnabled: () =>
     readInterruptedTurnAutoResumeSettings().enabled &&
     !(!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1'),
-  listBootInterruptions: async () =>
-    (await listInterruptedPendingRows()).map(({ sessionId, startedAt }) => ({ sessionId, startedAt })),
+  listBootInterruptions: (sessionId) => listInterruptedPendingRows({ sessionId }),
   broadcastPatch: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
   setTimer: (fn, delayMs) => {
     const timer = setTimeout(fn, delayMs);
@@ -3124,8 +3123,12 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     },
     isAutoResumeStopped: hasStartupAutoResumeStopped,
     probeConnectivity: probeHostOutboundConnectivity,
-    isStillEligible: async (sessionId) =>
-      scope === activeOwnerScopeKey() && isStartupInterruptedCandidateEligible(sessionId),
+    isStillEligible: async (sessionId) => {
+      if (scope !== activeOwnerScopeKey() || !(await isStartupInterruptedCandidateEligible(sessionId))
+        || scope !== activeOwnerScopeKey()) return false;
+      startupAutoContinuePending.noteDispatchStarting(sessionId);
+      return true;
+    },
     resumeSessionNow: resumeStartupInterruptedSessionNow,
     parkForNetworkRecovery: parkInterruptedSessionForNetworkRecovery,
     onBatchScheduled: (sessionIds) => startupAutoContinuePending.decide(scope, sessionIds),
