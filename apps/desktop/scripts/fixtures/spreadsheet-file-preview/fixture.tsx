@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { FileBodyView } from '../../../src/renderer/features/cc-agent/workdir-browse/FileBodyView';
 import { mountPage, subscription } from '../../ui-page/harness';
 
@@ -56,6 +57,36 @@ const xlsxSheets = [
   },
 ];
 
+function CsvFixture({ multiline }: { multiline: boolean }) {
+  const [visible, setVisible] = useState(true);
+  const content = multiline ? multilineCsv : csvContent;
+  return (
+    <main className="flex h-screen flex-col">
+      {multiline ? (
+        <button data-ui-page-control onClick={() => setVisible((value) => !value)}>
+          Toggle file tab
+        </button>
+      ) : null}
+      <div className={visible ? 'min-h-0 flex-1' : 'hidden'}>
+        <FileBodyView
+          workdir="/fixture"
+          relPath="sample.csv"
+          visible={visible}
+          allowEdit={false}
+          content={{
+            kind: 'text',
+            relPath: 'sample.csv',
+            content,
+            size: content.length,
+            mtimeMs: 1700000000000,
+            truncated: false,
+          }}
+        />
+      </div>
+    </main>
+  );
+}
+
 mountPage({
   host: (ctx) => ({
     appShortcuts: {
@@ -78,21 +109,5 @@ mountPage({
           }}
         />
       </main>
-    ) : (
-      <main className="flex h-screen flex-col">
-        <FileBodyView
-          workdir="/fixture"
-          relPath="sample.csv"
-          allowEdit={false}
-          content={{
-            kind: 'text',
-            relPath: 'sample.csv',
-            content: ctx.case === 'multiline' ? multilineCsv : csvContent,
-            size: ctx.case === 'multiline' ? multilineCsv.length : csvContent.length,
-            mtimeMs: 1700000000000,
-            truncated: false,
-          }}
-        />
-      </main>
-    ),
+    ) : <CsvFixture multiline={ctx.case === 'multiline'} />,
 });

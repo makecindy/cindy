@@ -374,17 +374,31 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   const isCsv = !!relPath && isCsvPath(relPath);
   const showCsvPreview = isCsv && !csvSource;
   const csvSourceText =
-    visible && showCsvPreview && content.kind === 'text'
+    showCsvPreview && content.kind === 'text'
       ? dirty && csvDraft !== null
         ? csvDraft
         : content.content
       : null;
-  const csvTable = useMemo(() => {
-    if (!relPath || csvSourceText === null) return null;
-    return parseDelimitedPreview(csvSourceText, {
-      delimiter: delimiterForSpreadsheetPath(relPath),
+  const [csvPreview, setCsvPreview] = useState<{
+    workdir: string;
+    relPath: string;
+    text: string;
+    table: ReturnType<typeof parseDelimitedPreview>;
+  } | null>(null);
+  const sameCsvFile = csvPreview?.workdir === workdir && csvPreview.relPath === relPath;
+  // Keep the mounted table (and its scroll position) when the sidebar hides
+  // this tab. Only a visible table can parse a new version of the source.
+  if (visible && relPath && csvSourceText !== null && (!sameCsvFile || csvPreview.text !== csvSourceText)) {
+    setCsvPreview({
+      workdir,
+      relPath,
+      text: csvSourceText,
+      table: parseDelimitedPreview(csvSourceText, { delimiter: delimiterForSpreadsheetPath(relPath) }),
     });
-  }, [csvSourceText, relPath]);
+  } else if (csvPreview && !sameCsvFile) {
+    setCsvPreview(null);
+  }
+  const csvTable = showCsvPreview && sameCsvFile ? csvPreview.table : null;
   const isText = content.kind === 'text';
   const isTruncated = content.kind === 'text' && content.truncated;
   // 可编辑条件:文本 + 未截断 + 有 relPath。Truncated 文件保存会把后半段截掉,
@@ -1170,6 +1184,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
                 truncatedRows={csvTable.truncatedRows}
                 truncatedColumns={csvTable.truncatedColumns}
                 headerMode="first-row"
+                visible={visible}
               />
             </div>
           </div>

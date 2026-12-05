@@ -33,6 +33,17 @@ export default {
       assert.ok(spacerHeight > 0, 'top spacer includes measured multiline rows');
       const heightAfter = await table.evaluate((el) => el.getBoundingClientRect().height);
       assert.ok(heightAfter >= heightBefore, 'measured rows retain their height offscreen');
+      const scrollBefore = await table.evaluate((el) => el.parentElement.scrollTop);
+      const toggle = page.getByRole('button', { name: 'Toggle file tab' });
+      await toggle.click();
+      await table.waitFor({ state: 'hidden' });
+      assert.equal(await table.count(), 1, 'hidden tab retains the mounted preview');
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      await toggle.click();
+      await table.waitFor({ state: 'visible' });
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const scrollAfter = await table.evaluate((el) => el.parentElement.scrollTop);
+      assert.equal(scrollAfter, scrollBefore, `reopening the tab keeps the scroll offset (${scrollBefore} → ${scrollAfter})`);
       return;
     }
 

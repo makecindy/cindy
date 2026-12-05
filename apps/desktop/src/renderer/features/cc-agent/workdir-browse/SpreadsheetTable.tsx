@@ -12,7 +12,7 @@
  */
 
 import { useMemo, useRef, type KeyboardEvent, type ReactNode } from 'react';
-import { useVirtualizer } from '@tanstack/react-virtual';
+import { observeElementRect, useVirtualizer } from '@tanstack/react-virtual';
 import { useTranslation } from 'react-i18next';
 
 import { Spinner } from '@/components/ui/spinner';
@@ -50,6 +50,8 @@ export interface SpreadsheetTableProps {
    * 'letters'   — sticky Excel-style A / B / C column headers, rows numbered from 1 (XLSX).
    */
   headerMode: 'first-row' | 'letters';
+  /** Retain virtual row geometry while a mounted sidebar tab is hidden. */
+  visible?: boolean;
   /** Optional top-left toolbar control (e.g. CSV Table / Source SegmentedControl). */
   toolbarLeft?: ReactNode;
   /** Optional bottom worksheet tabs (XLSX workbooks). */
@@ -71,6 +73,7 @@ export function SpreadsheetTable({
   truncatedRows = false,
   truncatedColumns = false,
   headerMode,
+  visible = true,
   toolbarLeft,
   sheetNames,
   activeSheetIndex = 0,
@@ -112,6 +115,13 @@ export function SpreadsheetTable({
     estimateSize: () => ESTIMATED_ROW_HEIGHT,
     overscan: 20,
     enabled: shouldVirtualize,
+    useCachedMeasurements: !visible,
+    // display:none is not a change to the logical viewport. Keep the last
+    // measured window so the browser can restore the same scroll offset.
+    observeElementRect: (instance, onChange) =>
+      observeElementRect(instance, (rect) => {
+        if (rect.height > 0) onChange(rect);
+      }),
   });
 
   const virtualItems = shouldVirtualize ? virtualizer.getVirtualItems() : [];

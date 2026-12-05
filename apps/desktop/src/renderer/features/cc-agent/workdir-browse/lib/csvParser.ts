@@ -8,13 +8,16 @@
  *   - Quotes only start a quoted field at field position 0 (`a"b` preserved as-is)
  *   - Trailing newline does not emit a phantom empty row
  *   - Unclosed quote at EOF closes gracefully without throwing
- *   - Bounded row/column window prevents huge files from freezing the renderer
+ *   - Bounds retained row/column counts and cell text without changing the source
  */
 
 import {
   SPREADSHEET_PREVIEW_MAX_COLUMNS,
   SPREADSHEET_PREVIEW_MAX_ROWS,
 } from '../../../../../shared/spreadsheetPreview';
+
+const MAX_FIELD_CHARS = 4096;
+const MAX_TABLE_CHARS = 512 * 1024;
 
 export interface ParsedDelimitedTable {
   rows: string[][];
@@ -45,27 +48,54 @@ export function parseDelimitedPreview(
   let row: string[] = [];
   let rowColCount = 0;
   let field = '';
+  let segmentStart = 0;
+  let fieldClipped = false;
+  let rowChars = 0;
+  let tableChars = 0;
+  let retainingRows = true;
   let inQuotes = false;
   let recordStarted = false;
   let atFieldStart = true;
 
-  const endField = (): void => {
-    if (rows.length < maxRows && rowColCount < maxColumns) {
+  const append = (source: string, start: number, end: number): void => {
+    if (start >= end || !retainingRows || rowColCount >= maxColumns) return;
+    const allowed = Math.min(end - start, MAX_FIELD_CHARS - field.length);
+    if (allowed > 0) field += source.slice(start, start + allowed);
+    if (allowed < end - start) fieldClipped = true;
+  };
+
+  const endField = (end: number): void => {
+    append(src, segmentStart, end);
+    if (retainingRows && rowColCount < maxColumns) {
+      if (fieldClipped) {
+        field = field.slice(0, MAX_FIELD_CHARS - 1);
+        // Never leave half of a surrogate pair at the clipping boundary.
+        const tail = field.charCodeAt(field.length - 1);
+        if (tail >= 0xd800 && tail <= 0xdbff) field = field.slice(0, -1);
+        field += '…';
+      }
       row.push(field);
+      rowChars += field.length;
     }
     rowColCount += 1;
     field = '';
+    fieldClipped = false;
     atFieldStart = true;
   };
 
-  const endRow = (): void => {
-    endField();
-    if (rowColCount > totalColumns) totalColumns = rowColCount;
+  const endRow = (end: number): void => {
+    endField(end);
+    totalColumns = Math.max(totalColumns, rowColCount);
     totalRows += 1;
-    if (rows.length < maxRows) {
+    if (retainingRows && tableChars + rowChars <= MAX_TABLE_CHARS) {
       rows.push(row);
+      tableChars += rowChars;
+    } else {
+      retainingRows = false;
     }
+    if (rows.length >= maxRows) retainingRows = false;
     row = [];
+    rowChars = 0;
     rowColCount = 0;
     recordStarted = false;
   };
@@ -75,14 +105,14 @@ export function parseDelimitedPreview(
 
     if (inQuotes) {
       if (ch === '"') {
+        append(src, segmentStart, i);
         if (src[i + 1] === '"') {
-          if (rows.length < maxRows && rowColCount < maxColumns) field += '"';
+          append(src, i, i + 1);
           i += 1;
         } else {
           inQuotes = false;
         }
-      } else if (rows.length < maxRows && rowColCount < maxColumns) {
-        field += ch;
+        segmentStart = i + 1;
       }
       continue;
     }
@@ -91,38 +121,32 @@ export function parseDelimitedPreview(
       inQuotes = true;
       atFieldStart = false;
       recordStarted = true;
+      segmentStart = i + 1;
       continue;
     }
     if (ch === delimiter) {
       recordStarted = true;
-      endField();
+      endField(i);
+      segmentStart = i + 1;
       continue;
     }
-    if (ch === '\r') {
-      if (src[i + 1] === '\n') i += 1;
-      endRow();
+    if (ch === '\r' || ch === '\n') {
+      endRow(i);
+      if (ch === '\r' && src[i + 1] === '\n') i += 1;
+      segmentStart = i + 1;
       continue;
-    }
-    if (ch === '\n') {
-      endRow();
-      continue;
-    }
-    if (rows.length < maxRows && rowColCount < maxColumns) {
-      field += ch;
     }
     atFieldStart = false;
     recordStarted = true;
   }
 
-  if (inQuotes || field.length > 0 || rowColCount > 0 || recordStarted) {
-    endRow();
-  }
+  if (recordStarted) endRow(src.length);
 
   return {
     rows,
     totalRows,
     totalColumns,
-    truncatedRows: totalRows > maxRows,
+    truncatedRows: totalRows > rows.length,
     truncatedColumns: totalColumns > maxColumns,
   };
 }

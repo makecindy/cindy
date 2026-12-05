@@ -100,6 +100,25 @@ describe('spreadsheetExt & csvParser', () => {
     ]);
   });
 
+  // PR #15715: dimension limits alone did not bound a long quoted field.
+  it('clips long fields without losing following cells or counting quoted newlines as rows', () => {
+    const text = 'x'.repeat(5000);
+    const data = parseDelimitedPreview(`Name,Notes,Count\nReport,"${text}\nContinued",2\nNext,OK,1`);
+    expect(data.rows[1]?.[1]).toBe(`${'x'.repeat(4095)}…`);
+    expect(data.rows[1]?.[2]).toBe('2');
+    expect(data.rows[2]).toEqual(['Next', 'OK', '1']);
+    expect(data.totalRows).toBe(3);
+  });
+
+  it('stops retaining rows when their preview text reaches the cumulative budget', () => {
+    const field = 'x'.repeat(4096);
+    const csv = Array.from({ length: 130 }, () => field).join('\n');
+    const data = parseDelimitedPreview(csv);
+    expect(data.rows).toHaveLength(128);
+    expect(data.totalRows).toBe(130);
+    expect(data.truncatedRows).toBe(true);
+  });
+
   it('enforces row and column bounds while reporting full dimensions', () => {
     const csv = 'a,b,c\n1,2,3\n4,5,6\n7,8,9\n';
     const parsed = parseDelimitedPreview(csv, { maxRows: 2, maxColumns: 2 });
@@ -175,6 +194,31 @@ describe('FileBodyView spreadsheet integration', () => {
     fireEvent.click(screen.getByRole('radio', { name: '表格' }));
     expect(screen.getByRole('cell', { name: '成都' })).toBeTruthy();
     expect(writeFileMock).not.toHaveBeenCalled();
+  });
+
+  // PR #15715: a mounted hidden tab retains its scroll container and must
+  // not parse an updated CSV until the user returns to it.
+  it('keeps the CSV preview mounted and defers hidden text changes', () => {
+    const view = (visible: boolean, text: string) => (
+      <FileBodyView
+        workdir="/workspace"
+        relPath="report.csv"
+        visible={visible}
+        content={{
+          kind: 'text', relPath: 'report.csv', content: text,
+          size: text.length, mtimeMs: 0, truncated: false,
+        }}
+      />
+    );
+    const { rerender } = render(view(true, 'Name\nInitial'));
+    const scroller = screen.getByRole('table').parentElement;
+    vi.mocked(parseDelimitedPreview).mockClear();
+    rerender(view(false, 'Name\nUpdated'));
+    expect(screen.getByRole('table').parentElement).toBe(scroller);
+    expect(parseDelimitedPreview).not.toHaveBeenCalled();
+    rerender(view(true, 'Name\nUpdated'));
+    expect(screen.getByRole('table').parentElement).toBe(scroller);
+    expect(screen.getByRole('cell', { name: 'Updated' })).toBeTruthy();
   });
 
   // PR #15715 round 2. The old last-result guard protected rendering, but
