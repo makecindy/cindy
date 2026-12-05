@@ -191,7 +191,9 @@ async function toWorkerSummary(deps: OrcaDiagnosticsDeps, worker: OrcaDiagnostic
   const worktree = worker.executionDevice ? undefined : deps.getWorkerWorktree?.(worker.sessionId);
   const sessionStatus = deps.getSessionStatus(worker.sessionId);
   const flow = await deps.getWorkerFlowStatus(worker.sessionId);
-  const activity = await deps.readSessionActivity?.(worker.sessionId);
+  // The persisted device identity is available even while remote runtime
+  // restoration is pending or failed; proxy-local activity is never evidence.
+  const activity = worker.executionDevice ? null : await deps.readSessionActivity?.(worker.sessionId);
   const waitingForUser = activity ? activity.phase === 'needs-interaction' : null;
   return {
     worker_id: worker.id,

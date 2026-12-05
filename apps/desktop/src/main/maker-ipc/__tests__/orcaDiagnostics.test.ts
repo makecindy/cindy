@@ -382,7 +382,9 @@ describe('projectOrcaTurnErrorSummary', () => {
 // PR2 unit: ownership affects archive behavior; cwd alone cannot distinguish inherited trees.
 // Existing diagnostics only cover the directory and queue state.
 it('reports only Worker-owned checkouts and never queries local ownership for execution-device Workers', async () => {
-  const deps = createDeps();
+  // Persisted execution identity remains authoritative before remote runtime
+  // restoration has tracked this proxy (#12038). Its local activity is unrelated.
+  const deps = createDeps({ readSessionActivity: vi.fn(async () => ({ phase: 'needs-interaction', interactionKind: 'permission' })) });
   const [base] = await deps.listWorkersByLead('lead');
   deps.listWorkersByLead = async () => ['owned', 'inherited', 'remote'].map(sessionId => ({...base!, sessionId,
     session: {...base!.session, workingDir: '/repo/.cindy-worktrees/tree'},
@@ -393,10 +395,11 @@ it('reports only Worker-owned checkouts and never queries local ownership for ex
   expect(result).toMatchObject({workers: [
     {session_id: 'owned', owns_worktree: true, worktree: {path: '/repo/.cindy-worktrees/tree', branch: 'cindy/new'}},
     {session_id: 'inherited', owns_worktree: false},
-    {session_id: 'remote', owns_worktree: false, working_dir: '/remote/project'},
+    {session_id: 'remote', owns_worktree: false, working_dir: '/remote/project', activity_phase: null, waiting_for_user: null, interaction_kind: null},
   ]});
   if (!result.ok) throw new Error('Expected workspace info');
   expect(result.workers[1]).not.toHaveProperty('worktree');
   expect(result.workers[2]).not.toHaveProperty('worktree');
   expect(deps.getWorkerWorktree).not.toHaveBeenCalledWith('remote');
+  expect(deps.readSessionActivity).not.toHaveBeenCalledWith('remote');
 });
