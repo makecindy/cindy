@@ -93,6 +93,8 @@ export {
   sanitizeWorkdir,
   buildMemoryScopeKey,
   buildBotMemoryScopeKey,
+  isUserMemoryScopeKey,
+  USER_MEMORY_SCOPE_KEY,
   parseBotMemoryScopeKey,
   memoryScopeDirName,
   buildFilename,
@@ -132,11 +134,6 @@ export {
 export { isBotMcpServerAllowed } from './agents/shared/bot-runtime-policy.js';
 export { resolveAllowedManagedSkills, snapshotManagedSkillGrants } from './agents/shared/managed-skill-policy.js';
 export { canonicalSkillPath, filterDisabledSkillEntries, isSkillDisabled, snapshotDisabledSkillPaths } from './agents/shared/skill-activation.js';
-export {
-  MemoryFlushController,
-  DEFAULT_FLUSH_THRESHOLDS,
-  type MemoryFlushControllerDeps,
-} from './memory/flush-controller.js';
 export { MAKER_MEMORY_RULES } from './memory/system-prompt.js';
 export { loadMemoryContext, readProjectCoreMemoryIndex } from './memory/context.js';
 

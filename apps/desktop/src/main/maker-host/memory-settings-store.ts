@@ -9,7 +9,12 @@ import { validateAdditionalSettingsOverrides } from '../../shared/settingsEditab
  *  三者都不持久化, 重启后用户上次设置丢失 → 这里收口落 JSON。
  *
  * 文件: <userData>/memory-settings.json
- *   { "maker": true, "claudeCode": true, "codex": true, "pi": true }
+ *   { "maker": true, "claudeCode": true, "codex": true }
+ *
+ * Cindy 记忆开着时它统一为所有 harness 管理记忆, Claude Code / Codex 的原生记忆不生效,
+ * 设置页也不显示那两行; 关掉 Cindy 记忆后才轮到 `claudeCode` / `codex` 生效并显示
+ * (docs/product-rules/cindy-memory.md §6)。旧版本的 `pi` 字段 (Pi 压缩摘要的开关) 已随该
+ * 功能移除, 读取时忽略, 不改写文件。
  *
  * 默认值跟原 runtime-configs.ts / maker-memory-host.ts 的硬编码对齐:
  *  - maker      : true (默认开启，用户可以关闭)
@@ -40,7 +45,7 @@ const log = desktopMakerLogger.child('memory-settings-store');
 export function inspectMemorySettings(ownerRoot: string) {
   return inspectSettingsFile({ filePath: () => settingsFilePath(ownerRoot), defaults: DEFAULTS, normalize,
     validate: (raw) => validateOptionalSettingsFields(raw, {
-      maker: isSettingBoolean, claudeCode: isSettingBoolean, codex: isSettingBoolean, pi: isSettingBoolean,
+      maker: isSettingBoolean, claudeCode: isSettingBoolean, codex: isSettingBoolean,
     }),
   });
 }
@@ -49,14 +54,14 @@ export interface MemorySettings {
   maker: boolean;
   claudeCode: boolean;
   codex: boolean;
-  pi: boolean;
+  /** Retired (Pi digest switch). Still in the frozen cloud snapshot and old files; never read or shown. */
+  pi?: boolean;
 }
 
 const DEFAULTS: MemorySettings = {
   maker: true,
   claudeCode: true,
   codex: true,
-  pi: true,
 };
 
 export const MEMORY_SETTINGS_KEYS = ['maker', 'claudeCode', 'codex', 'pi'] as const;
@@ -91,7 +96,6 @@ function normalize(raw: unknown): MemorySettings {
     maker: typeof r.maker === 'boolean' ? r.maker : DEFAULTS.maker,
     claudeCode: typeof r.claudeCode === 'boolean' ? r.claudeCode : DEFAULTS.claudeCode,
     codex: typeof r.codex === 'boolean' ? r.codex : DEFAULTS.codex,
-    pi: typeof r.pi === 'boolean' ? r.pi : DEFAULTS.pi,
   };
 }
 
@@ -130,7 +134,7 @@ export function readMemorySettingsState(): OverrideSettingsState<MemorySettings>
 /**
  * 写一个字段, 落盘 + 更新 cache. 失败抛错让 IPC handler 反馈给 UI。
  */
-export function writeMemorySetting<K extends keyof MemorySettings>(
+export function writeMemorySetting<K extends Exclude<keyof MemorySettings, 'pi'>>(
   key: K,
   value: MemorySettings[K],
   options?: { preserveDefault?: boolean },
@@ -155,7 +159,7 @@ export function writeMemorySetting<K extends keyof MemorySettings>(
 export function preserveLegacyMakerMemoryDisabled(
   legacyRendererValue: boolean | null,
 ): MemorySettings {
-  const state = currentStore().readState();
+  const state = readMemorySettingsState();
   if (state.customizedKeys.includes('maker')) return state.value;
   if (legacyRendererValue === true) {
     // The new default is true, so keep an explicit legacy opt-in durable.

@@ -38228,13 +38228,12 @@ describe('CodexAgent compaction storm escalation', () => {
     expect(message).not.toContain('model-b');
   });
 
-  it('开着 Maker Memory 时同样熔断(改成无条件回调没打断 flush 路径)', async () => {
-    // 上面两条用例走的是默认的 makerMemory 关闭态 —— 那正是改动前的空洞:
-    // onCompactBoundary 只在 memoryFlushController 存在时注册, 关掉 Maker Memory
-    // 的用户连压缩边界都收不到。这条补另一侧: 开着 memory 时熔断照旧, memory flush
-    // 的通知语义没被无条件化改坏。
-    // 记 debug 日志确认真的走进了 memory 开启分支 —— stub 形状不对时代码会静默
-    // 退回 controller=null, 这条用例就会悄悄退化成上面那条的副本。
+  it('开着 Maker Memory 时同样熔断(压缩边界回调与 Maker Memory 开关无关)', async () => {
+    // 上面的用例走的是默认的 makerMemory 关闭态。压缩边界回调曾经只在 Maker Memory
+    // 开启时才注册, 关掉的用户连熔断一起失去; 改成无条件注册后, 这条补另一侧:
+    // 开着 memory (会话启动时注入了记忆索引) 时熔断照旧。
+    // 记 debug 日志确认真的走进了 memory 开启分支 —— stub 形状不对时启动路径会静默
+    // 跳过记忆注入, 这条用例就会悄悄退化成上面那条的副本。
     const debugMessages: string[] = [];
     const spyLogger: Logger = {
       trace() {}, debug(msg: string) { debugMessages.push(msg); }, info() {},
@@ -38247,9 +38246,7 @@ describe('CodexAgent compaction storm escalation', () => {
         {
           logger: spyLogger,
           makerMemory: {
-            async getStore() {
-              return { async getIndex() { return ''; } };
-            },
+            async getPromptIndex() { return ''; },
           },
         } as never,
       ),
@@ -39266,10 +39263,10 @@ describe('Codex startup memory preparation overlap', () => {
         {
           registerCodexMcpThreadContext,
           makerMemory: {
-            async getStore(scopeKey: string) {
+            async getPromptIndex(scopeKey: string) {
               memoryStarted = true;
               await memoryGate;
-              return { async getIndex() { return `# Index for ${scopeKey}`; } };
+              return `# Index for ${scopeKey}`;
             },
           },
         } as never,
@@ -39342,9 +39339,9 @@ describe('Codex startup memory preparation overlap', () => {
         { makerMemoryEnabled: true },
         {
           makerMemory: {
-            async getStore() {
+            async getPromptIndex() {
               await memoryGate;
-              return { async getIndex() { return ''; } };
+              return '';
             },
           },
         } as never,
@@ -39361,7 +39358,7 @@ describe('Codex startup memory preparation overlap', () => {
       })).rejects.toThrow('app-server failed to start');
 
       // dispose() must wait for the already in-flight loadMemoryContext() to settle
-      // so Maker.shutdown() cannot dispose MakerMemoryManager while getStore() is running.
+      // so Maker.shutdown() cannot dispose MakerMemoryManager while getPromptIndex() is running.
       let disposeFinished = false;
       const disposePromise = agent.dispose().then(() => { disposeFinished = true; });
       await new Promise<void>((resolve) => setImmediate(resolve));
@@ -39389,12 +39386,12 @@ describe('Codex startup memory preparation overlap', () => {
       let resolveScope!: (scopeKey: string) => void;
       const scopeGate = new Promise<string>((resolve) => { resolveScope = resolve; });
       let receivedSignal: AbortSignal | undefined;
-      const getStore = vi.fn(async () => ({ async getIndex() { return ''; } }));
+      const getPromptIndex = vi.fn(async () => '');
       const agent = new CodexAgent(
         createDeps(
           { makerMemoryEnabled: true },
           {
-            makerMemory: { getStore },
+            makerMemory: { getPromptIndex },
           } as never,
         ),
       );
@@ -39455,7 +39452,7 @@ describe('Codex startup memory preparation overlap', () => {
           expect(await handledStart).toBeInstanceOf(Error);
         }
         await new Promise<void>((resolve) => setImmediate(resolve));
-        expect(getStore).not.toHaveBeenCalled();
+        expect(getPromptIndex).not.toHaveBeenCalled();
       } finally {
         resolveScope('/repo');
         await agent.dispose();

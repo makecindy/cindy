@@ -304,25 +304,27 @@ describe('shared native cloud settings', () => {
     const memory = document.querySelector<HTMLElement>(
       '#settings-search-target-personalization-memory',
     )!;
-    const switches = within(memory).getAllByRole('switch');
-    expect(switches[1].matches(':disabled')).toBe(true);
-    expect(switches[2].matches(':disabled')).toBe(true);
-    fireEvent.click(switches[0]);
-    await ready(switches[0]);
-    await waitFor(() => expect(switches[1].matches(':disabled')).toBe(false));
-    expect(switches[3].matches(':disabled')).toBe(true);
+    const switches = () => within(memory).getAllByRole('switch');
+    // While Cindy memory is on it manages every harness: only its own switch is shown.
+    expect(switches()).toHaveLength(1);
+    const maker = switches()[0];
+    fireEvent.click(maker);
+    await ready(maker);
+    await waitFor(() => expect(switches()).toHaveLength(3));
+    expect(switches()[1].matches(':disabled')).toBe(false);
+    expect(switches()[2].matches(':disabled')).toBe(false);
     expect(save.mock.calls[0][1]).toEqual({ maker: false });
     // Turning Cindy memory back on must not save the agent switches as customized.
-    fireEvent.click(switches[1]);
+    fireEvent.click(switches()[1]);
     await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
-    await ready(switches[0]);
-    fireEvent.click(switches[0]);
+    await ready(maker);
+    fireEvent.click(maker);
     await waitFor(() => expect(save).toHaveBeenCalledTimes(3));
     // Back to the default it had before this page wrote it: the override is cleared, not rewritten.
     expect(save.mock.calls[2][1]).toEqual({});
     expect(save.mock.calls[2][2]).toEqual(['maker']);
-    await ready(switches[0]);
-    expect(switches[1].getAttribute('aria-checked')).toBe('false');
+    await ready(maker);
+    await waitFor(() => expect(switches()).toHaveLength(1));
   });
   it('removes obsolete global compaction controls and reads only current domains', async () => {
     let read: MockInstance<CloudSettingsClient['read']>;
@@ -1065,17 +1067,16 @@ describe('optimistic cloud writes', () => {
     const maker = await memory();
     // Someone else changed the group after this page read it.
     const [stale] = await client.read(['memory']);
-    await original(stale, { pi: false });
+    await original(stale, { maker: false });
     fireEvent.click(maker);
     await waitFor(() => expect(failure()?.[0]).toBe('cloudSettings.sync.conflict'));
     // A retry would write over the other change.
     expect(failure()?.[1]).toBeUndefined();
     expect(save).toHaveBeenCalledTimes(1);
     const section = maker.closest('section')!;
-    await waitFor(() =>
-      expect(within(section).getAllByRole('switch')[3].getAttribute('aria-checked')).toBe('false'),
-    );
-    expect(maker.getAttribute('aria-checked')).toBe('true');
+    // The instance value wins: Cindy memory is off there, so the agent switches show up.
+    await waitFor(() => expect(within(section).getAllByRole('switch')).toHaveLength(3));
+    expect(within(section).getAllByRole('switch')[0].getAttribute('aria-checked')).toBe('false');
   });
 });
 

@@ -370,7 +370,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       makerMemory: {
         isEnabled: () => true,
         getProjectMemoryDirectory: () => undefined,
-        getStore: async () => ({ getIndex: async () => 'fixture Host memory index' }),
+        getPromptIndex: async () => 'fixture Host memory index',
       },
     }),
   });
