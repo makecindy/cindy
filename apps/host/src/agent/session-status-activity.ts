@@ -28,6 +28,8 @@ import {
   readSessionActivityFlags,
   removeAgentIslandSession,
   resetAgentIslandState,
+  resumeAgentIslandBackgroundWork,
+  setAgentIslandSessionBackgroundWork,
   setAgentIslandSessionDisplaySuppressed,
   type AgentIslandInteractionRequest,
 } from '../../../desktop/src/main/agent-island/state.js';
@@ -153,6 +155,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
   const hydratingSessions = new Set<string>();
   const stoppingSessions = new Set<string>();
   const stoppedSessions = new Map<string, number>();
+  const archivedSessions = new Set<string>();
   const silentStopPending = new Map<string, AgentEvent>();
   const deferredCompletions = new DeferredSessionCompletions(id => ports.hasPendingQueuedWork?.(id) === true, MAX_SILENT_STOP_PENDING);
   const standaloneInteractionSessions = new Set<string>();
@@ -383,13 +386,18 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
     foregroundTimer.unref?.();
   };
 
-  const publishNow = () => {
-    if (disposed) return;
+  const publishStateNow = () => {
     clearStreamPublishTimer();
     syncDisplaySuppression();
     relay.publish(buildNotificationActivityList());
     scheduleForegroundPublish();
     schedulePruneTimer();
+  };
+
+  const publishNow = () => {
+    if (disposed) return;
+    publishStateNow();
+    if (resumeAgentIslandBackgroundWork(state, now())) publishStateNow();
   };
 
   const scheduleCoalescedPublish = () => {
@@ -630,12 +638,24 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         return;
       }
 
+      if (event.type === 'session_background_work') {
+        const active = event.active === true;
+        if (active && archivedSessions.has(id)) return;
+        const turnStarting = event.turnStarting === true;
+        if (setAgentIslandSessionBackgroundWork(state, hydrateMeta(id), active, now(), { turnStarting })) {
+          ensureSessionMetaHydrated(id);
+          publishNow();
+        }
+        return;
+      }
+
       if (event.type === 'session_created' || event.type === 'session_changed') {
         const session = event.session && typeof event.session === 'object' ? event.session as Record<string, unknown> : null;
         const patch = event.patch && typeof event.patch === 'object' ? event.patch as Record<string, unknown> : null;
         const status = typeof patch?.status === 'string' ? patch.status : typeof event.status === 'string' ? event.status : null;
         const removed = event.action === 'delete' || event.action === 'discard_provisional' || status === 'deleted' || status === 'archived';
         if (removed) {
+          lruAdd(archivedSessions, id, MAX_META_CACHE);
           stoppingSessions.delete(id);
           stoppedSessions.delete(id);
           silentStopPending.delete(id);
@@ -654,6 +674,9 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
             publishNow();
           }
           return;
+        }
+        if (status === 'active' || event.type === 'session_created' || event.action === 'create') {
+          archivedSessions.delete(id);
         }
         const source = session ?? patch;
         if (source) {
@@ -718,6 +741,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
 
       let releasedHold = false;
       if (isRunningStatusEvent(agentEvent) || agentEvent.type === 'tool_use') {
+        archivedSessions.delete(id);
         clearCompletedSilencedRunForNewActivity(id);
         if (!state.sessions.get(id)?.running) {
           lruSet(
@@ -849,6 +873,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       clearAllSilencedRuns();
       stoppingSessions.clear();
       stoppedSessions.clear();
+      archivedSessions.clear();
       silentStopPending.clear();
       deferredCompletions.clear();
       standaloneInteractionSessions.clear();
@@ -872,6 +897,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
       clearAllSilencedRuns();
       stoppingSessions.clear();
       stoppedSessions.clear();
+      archivedSessions.clear();
       silentStopPending.clear();
       deferredCompletions.clear();
       standaloneInteractionSessions.clear();
