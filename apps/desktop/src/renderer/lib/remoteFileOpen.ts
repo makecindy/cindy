@@ -262,12 +262,13 @@ function verdictKey(
   absPath: string,
   modifiedWindow?: RemoteModifiedWindow,
 ): string {
-  const endpoint =
-    origin.kind === 'device' ? `dev:${origin.deviceId}` : `ssh:${origin.remoteHostId}`;
-  return (
-    `${endpoint}|${workdir}|${absPath}` +
-    (modifiedWindow ? `|mtime:${modifiedWindow.startMs}:${modifiedWindow.endMs}` : '')
-  );
+  const endpoint = origin.kind === 'ssh'
+    ? ['ssh', origin.remoteHostId]
+    : origin.ssh
+      ? ['device-ssh', origin.deviceId, origin.ssh.remoteHostId, origin.ssh.sessionId]
+      : ['device', origin.deviceId];
+  const windowKey = modifiedWindow ? [modifiedWindow.startMs, modifiedWindow.endMs] : null;
+  return JSON.stringify([endpoint, workdir, absPath, windowKey]);
 }
 
 /** 缓存 key(供订阅方按 key 过滤变化通知)。 */
