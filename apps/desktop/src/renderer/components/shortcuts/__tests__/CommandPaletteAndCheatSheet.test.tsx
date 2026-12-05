@@ -60,6 +60,15 @@ vi.mock('@/hooks/useRemoteSshHosts', () => ({
   useRemoteSshHosts: () => [],
 }));
 
+vi.mock('@/hooks/useRecentWorkdirs', () => ({
+  useRecentWorkdirs: () => ({
+    entries: [{ path: '/srv/scratch-notes', lastUsedAt: '2026-11-30T10:00:00.000Z' }],
+    isLoading: false,
+    error: null,
+    refresh: vi.fn(),
+  }),
+}));
+
 vi.mock('@/hooks/useCCSessions', () => ({
   useCCSessions: () => ({ sessions: mocks.sessions }),
 }));
@@ -216,6 +225,17 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     }
   });
 
+  // Review 2026-12-05: the sidebar also lists recently used projects that have no tasks yet.
+  it('finds a recent project that has no tasks, as the sidebar lists it', () => {
+    render(
+      <MemoryRouter>
+        <CommandPaletteDialog open mode="all" activeSessionId={null} onClose={vi.fn()} />
+      </MemoryRouter>,
+    );
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: '@scratch' } });
+    expect(optionLabels()).toEqual(['scratch-notes']);
+  });
+
   it('enters a project with Tab or →, returns with Backspace or ⇧Tab, and opens a task with the sidebar following', async () => {
     const user = userEvent.setup();
     const onClose = vi.fn();
@@ -251,7 +271,19 @@ describe('CommandPaletteDialog and ShortcutCheatSheetDialog', () => {
     expect(document.activeElement).toBe(input);
     expect(input.value).toBe('@alpha');
     expect(screen.queryByRole('button', { name: 'shortcuts.palette.exitProject' })).toBeNull();
+
+    // A focused result row answers the same keys as the input: → / Tab enter, ← returns.
+    act(() => screen.getAllByRole('option')[0].focus());
+    await user.keyboard('{ArrowRight}');
+    expect(document.activeElement).toBe(input);
+    expect(optionLabels()).toEqual(['Fix login redirect', 'Tidy auth helpers']);
+    act(() => screen.getAllByRole('option')[0].focus());
+    await user.keyboard('{ArrowLeft}');
+    expect(document.activeElement).toBe(input);
+    expect(input.value).toBe('@alpha');
+    act(() => screen.getAllByRole('option')[0].focus());
     await user.keyboard('{Tab}');
+    expect(document.activeElement).toBe(input);
 
     await user.keyboard('{ArrowDown}{Enter}');
     expect(onClose).toHaveBeenCalledTimes(1);

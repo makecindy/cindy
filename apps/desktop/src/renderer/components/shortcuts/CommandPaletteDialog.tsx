@@ -61,6 +61,8 @@ import { formatSidebarTime } from '@/features/cc-agent/lib/formatSidebarTime';
 import { highlightSegments } from '@/features/cc-agent/lib/highlightSegments';
 import { useProjectAliases } from '@/features/cc-agent/hooks/useProjectAliases';
 import { useProjectGroups } from '@/features/cc-agent/hooks/useProjectGroups';
+import { buildPersistentLocalProjects } from '@/features/cc-agent/lib/projectGrouping';
+import { useRecentWorkdirs } from '@/hooks/useRecentWorkdirs';
 import { useTaskListMode } from '@/hooks/useTaskListMode';
 import { requestProjectFocus } from '@/state/pendingProjectFocus';
 import type { Session } from '@/lib/ccAgent.types';
@@ -620,13 +622,19 @@ function CommandPaletteContent({
     return [...merged.values()].sort((a, b) => sessionActivityTime(b) - sessionActivityTime(a));
   }, [localSessions, remoteSessions]);
 
-  // 项目分组与侧边栏同一套规则（别名、worktree、远程设备），面板里的项目名才和侧边栏一致。
+  // 项目分组与侧边栏同一套规则（别名、worktree、远程设备），面板里的项目名才和侧边栏一致；
+  // 最近用过、暂时没有任务的本机项目侧边栏也会列出，面板同样要能搜到。
   const { aliases: projectAliases } = useProjectAliases();
+  const { entries: recentWorkdirs } = useRecentWorkdirs();
+  const persistentLocalProjects = useMemo(
+    () => buildPersistentLocalProjects(recentWorkdirs, localSessions, window.electronAPI.platform),
+    [recentWorkdirs, localSessions],
+  );
   const projectGroups = useProjectGroups(
     paletteSessions,
     projectAliases,
     true,
-    undefined,
+    persistentLocalProjects,
     window.electronAPI.platform,
     undefined,
     paletteSessions,
@@ -992,6 +1000,24 @@ function CommandPaletteContent({
                         onFocus={() => setActiveIndex(index)}
                         onKeyDown={(event) => {
                           if (event.nativeEvent.isComposing) return;
+                          // 焦点在结果行上时，进入 / 退出项目的按键与输入框一致：项目行的 Tab / → 进入；
+                          // 项目内搜索词为空时 ⌫ / ← 返回。
+                          const plainKey = !(event.altKey || event.ctrlKey || event.metaKey || event.shiftKey);
+                          if (plainKey && item.projectKey && (event.key === 'Tab' || event.key === 'ArrowRight')) {
+                            event.preventDefault();
+                            enterProject(item);
+                            return;
+                          }
+                          if (
+                            plainKey &&
+                            projectScope &&
+                            query === '' &&
+                            (event.key === 'Backspace' || event.key === 'ArrowLeft')
+                          ) {
+                            event.preventDefault();
+                            exitProject();
+                            return;
+                          }
                           if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
                           const direction = event.key === 'ArrowDown' ? 1 : -1;
                           const nextIndex = (index + direction + filteredItems.length) % filteredItems.length;
