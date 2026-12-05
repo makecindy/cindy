@@ -2345,6 +2345,19 @@ describe('Manual-only Ghost discovery and read gates', () => {
     }
   });
 
+  it.each([
+    ['expansion', 'ﬃ'.repeat(110)],
+    ['contraction', '\u1100\u1161'.repeat(800)],
+  ])('keeps the matched context in manual snippets after NFKC %s', async (_kind, prefix) => {
+    const ghost = manualOnlyGhost();
+    listMock.mockReturnValue([ghost]);
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), prefix + ' quota per project');
+    const result = await makeDeps().readGhostManual({ ghostId: 'workflow-guide', path: 'workflow-guide', query: 'quota' });
+    expect(result.hits?.[0]?.snippet).toContain(' quota per project');
+  });
+
   it('recovers a missed section via the full outline and reconstructs a paged section with nested clauses', async () => {
     const ghost = manualOnlyGhost();
     listMock.mockReturnValue([ghost]);
