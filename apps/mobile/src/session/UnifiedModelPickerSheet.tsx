@@ -2418,7 +2418,8 @@ export function UnifiedModelPickerSheet(
         : member.remaining === undefined
           ? { remaining: null, resetsAt: null }
           : mobileCycleQuota({ ...member, remaining: member.remaining, resetsAt: member.resetsAt ?? null });
-      return { ...cycle, weight: weightedMemberOf(index)?.share ?? 1 };
+      const weighted = weightedMemberOf(index);
+      return { ...cycle, weight: weighted?.share ?? 1, usableRemaining: weighted?.usableNowPercent ?? null };
     });
     const overview = subscriptionQuotaOverview(overviewInputs, now);
     const average = overview.average === null ? null : (weightedPool.usableNowPercent ?? overview.average);
@@ -2461,17 +2462,16 @@ export function UnifiedModelPickerSheet(
       };
     });
     const nextReset = overview.nextResetIndex === null ? null : overviewInputs[overview.nextResetIndex]!;
-    const resetDescription = nextReset ? [
+    const resetDescription = nextReset && overview.reset ? [
       t('models.unified.quotaResetIn', { duration: formatQuotaResetCountdown(nextReset.resetsAt!, now, t) }),
-      t('session.menu.usage.remaining', { percent: overview.members[overview.nextResetIndex!].remaining }),
+      t('session.menu.usage.remaining', { percent: overview.reset.remaining }),
     ].filter(Boolean).join(' · ') : undefined;
     const expiringItems = quota.members.flatMap((member, index) => {
       const mOverview = overview.members[index];
-      if (!mOverview.resetSoon || mOverview.remaining === null) return [];
-      const ext = extractedMembers[index];
+      if (!mOverview.resetSoon) return [];
       return [{
         key: member.id ?? String(index),
-        remaining: ext ? Math.round(ext.cycleRemainingPercent) : mOverview.remaining,
+        remaining: mOverview.reminderRemaining,
       }];
     });
     const expiringPoolPercent = expiringItems.length > 0

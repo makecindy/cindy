@@ -1384,8 +1384,23 @@ it.each([
   await mount();
   const quota=test.view.groups[0].quota;
   expect(quota.resetSoon).toBe(soon);
-  expect(quota.reset).toEqual(soon?{remaining:60,time:'3h',level:'crit'}:undefined);
+  expect(quota.reset).toEqual(soon?{remaining:30,time:'3h',level:'crit'}:undefined);
   expect(quota.label.includes('models.unified.quotaResetSoon')).toBe(soon);
+});
+
+it('only counts the spendable remainder of the retained verified login in the picker pie', async () => {
+  const soon = { source: 'claude', raw: null, remaining: 80, resetsAt: 3 * 3600 };
+  test.quotas = { account: { accountIdentity: null, source: 'claude', raw: null, members: [
+    { ...soon, id: 'first', accountKey: 'verified-a' },
+    { ...soon, id: 'duplicate', accountKey: 'verified-a' },
+    { ...soon, id: 'blocked', accountKey: 'verified-b', remaining: 0, resetsAt: 3600,
+      cycleRemaining: 80, cycleResetsAt: 3 * 3600, shortThrottled: true },
+  ] } };
+  await mount();
+  const quota = test.view.groups[0].quota;
+  expect(quota.mixed.expiringLeft).toBe(40);
+  expect(quota.members.map((member: { label: string }) => member.label.includes('models.unified.quotaResetSoon')))
+    .toEqual([true, false, false]);
 });
 
 // Unit: phone source rows share desktop's verified account identity, while saved routes survive.

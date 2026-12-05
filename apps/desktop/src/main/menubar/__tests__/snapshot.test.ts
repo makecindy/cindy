@@ -1518,6 +1518,21 @@ describe('buildMenubarView routing tree', () => {
     expect(routing.nodes[merged.childIds[1]!].cell.expiringPercent).toBe(80);
   });
 
+  it('reads the live cycle both in the account tube and its route after a short window expires', () => {
+    const account = pooled('anthropic', 'anthropic', 20, {
+      family: 'claude', brand: 'Claude',
+      windows: [
+        { kind: 'session', usedPercent: 100, resetsAtMs: NOW, windowMinutes: 300 },
+        { kind: 'week', usedPercent: 20, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 },
+      ],
+    });
+    const view = routed([account, pooled('anthropic:account:sub2', 'anthropic', 20)], [anthropicRoute]);
+    const routing = view.routing!;
+    const merged = routing.nodes['m:auto:anthropic'];
+    expect(merged.cell).toMatchObject({ value: '80', fill: 0.8, when: '3d' });
+    expect(routing.nodes[merged.childIds[0]!].cell).toMatchObject({ value: '80', fill: 0.8, when: '4d' });
+  });
+
   it('keeps multi-account merged tubes on weighted cycle capacity while any account is runnable, and enters dual-layer 5h mode only when all are 5h-blocked', () => {
     const partialBlocked = [
       pooled('anthropic', 'anthropic', 20, {

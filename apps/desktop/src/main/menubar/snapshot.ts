@@ -430,7 +430,7 @@ function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
  * stand for the one in use.
  */
 function subscriptionState(source: MenubarSubscriptionInput, nowMs: number): SubscriptionState {
-  const windows = source.windows.map((window) => windowState(window, nowMs));
+  const windows = source.windows.filter((window) => isLiveQuotaWindow(window, nowMs)).map((window) => windowState(window, nowMs));
   const limits = windows.filter((state) => state.window.kind !== 'scoped');
   const focused = focusedPluginLimits(source, limits, nowMs);
   const tightestOf = (candidates: WindowState[]) =>

@@ -86,6 +86,7 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
       identity: member.identity ?? t('providerGroup.member.accountFallback', { index: index + 1 }),
       remaining: preferredRemaining,
       cycleRemaining: extracted !== null ? Math.round(extracted.cycleRemainingPercent) : null,
+      usableRemaining: weightedMember?.usableNowPercent ?? null,
       sharePercent: weightedPool?.hasWeightedCapacity && weightedMember && weightedMember.sharePercent > 0
         ? weightedMember.sharePercent
         : null,
@@ -100,6 +101,7 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
   const overview = subscriptionQuotaOverview(
     members.map((member) => ({
       remaining: member.cycleRemaining ?? member.remaining,
+      usableRemaining: member.usableRemaining,
       resetsAt: member.cycleResetsAt,
       weight: member.weight,
     })),
@@ -120,13 +122,14 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
       remaining: judged.remaining === null ? null : member.remaining,
       resetLevel: judged.resetLevel,
       resetSoon: judged.resetSoon,
+      reminderRemaining: judged.reminderRemaining,
     };
   });
   const expiringItems = mergedMembers
     .filter((member) => member.resetSoon && member.remaining !== null && member.cycleResetsAt != null)
     .map((member) => ({
       key: member.id,
-      remaining: member.cycleRemaining ?? member.remaining!,
+      remaining: member.reminderRemaining,
     }));
   const poolExpiringPercent =
     members.length > 1 && expiringItems.length > 0
@@ -145,8 +148,8 @@ export function useModelPoolQuota(providerId: string, deviceId?: string | null, 
     warning,
     warningLabel,
     resetParts: t('quotaCard.resetIn', { duration: '{time}' }).split('{time}'),
-    resetDescription: nextReset
-      ? [nextReset.cycleReset, t('quotaCard.remainingPercent', { percent: overview.members[overview.nextResetIndex!].remaining })].join(' · ')
+    resetDescription: nextReset && overview.reset
+      ? [nextReset.cycleReset, t('quotaCard.remainingPercent', { percent: overview.reset.remaining })].join(' · ')
       : null,
     label:
       average === null

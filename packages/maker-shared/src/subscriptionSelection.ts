@@ -67,7 +67,12 @@ export function subscriptionQuotaAccounts<
  * absolute capacities are not yet available. A missing/expired member makes the average unknown;
  * known members may still carry a reset reminder. */
 export function subscriptionQuotaOverview(
-  accounts: readonly { remaining?: number | null; resetsAt?: number | null; weight?: number | null }[],
+  accounts: readonly {
+    remaining?: number | null;
+    resetsAt?: number | null;
+    weight?: number | null;
+    usableRemaining?: number | null;
+  }[],
   nowMs: number,
 ) {
   const members = accounts.map((account) => {
@@ -90,10 +95,14 @@ export function subscriptionQuotaOverview(
         ? account.weight
         : 1;
     const leftMs = resetMs === null ? 0 : resetMs - nowMs;
-    const resetLevel = resetTimeLevel(leftMs, remaining !== null && willLeaveQuotaUnused({
+    const usable = account.usableRemaining === undefined ? remaining : account.usableRemaining;
+    const reminderRemaining = remaining !== null && typeof usable === 'number' && Number.isFinite(usable)
+      ? Math.max(0, Math.min(remaining, Math.round(usable)))
+      : 0;
+    const resetLevel = resetTimeLevel(leftMs, reminderRemaining > 0 && remaining !== null && willLeaveQuotaUnused({
       usedPercent: 100 - remaining, windowMs: 7 * 24 * 60 * 60_000, leftMs,
     }));
-    return { remaining, resetLevel, resetSoon: resetLevel !== 'normal', weight };
+    return { remaining, resetLevel, resetSoon: resetLevel !== 'normal', reminderRemaining, weight };
   });
   const nextResetIndex = members.reduce<number | null>((earliest, member, index) => {
     if (!member.resetSoon) return earliest;
@@ -110,7 +119,7 @@ export function subscriptionQuotaOverview(
     members: members.map(({ weight: _w, ...rest }) => rest),
     nextResetIndex,
     reset: nextResetIndex === null ? null : {
-      remaining: members[nextResetIndex].remaining!, time: resetTime!, level: members[nextResetIndex].resetLevel,
+      remaining: members[nextResetIndex].reminderRemaining, time: resetTime!, level: members[nextResetIndex].resetLevel,
     },
     average:
       members.length && totalWeight > 0 && members.every((member) => member.remaining !== null)
