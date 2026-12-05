@@ -399,7 +399,7 @@ it.each([true, false])('handles DeepSeek reasoning replay with silent encrypted 
       message: 'This request does not support user-supplied input item IDs.',
     },
   };
-  const stale = { type: 'reasoning', id: 'rs_deepseek', encrypted_content: null, summary: [] };
+  const stale = { type: 'item_reference', id: 'rs_deepseek' };
   const sealed = { type: 'reasoning', id: 'rs_deepseek_sealed', encrypted_content: 'opaque-foreign', summary: [] };
   const message = { type: 'message', role: 'user', content: [{ type: 'input_text', text: '继续' }] };
   const invalidEncrypted = {
@@ -475,6 +475,57 @@ it.each([true, false])('handles DeepSeek reasoning replay with silent encrypted 
   }
 });
 
+const BRIDGED_REASONING = {
+  type: 'reasoning', id: 'rs_bridge', summary: [], encrypted_content: 'cindy-pi-history-v1:e30=',
+};
+
+it('sends a complete stateless OAuth HTTP replay without foreign reasoning on the first request', async () => {
+  const stale = { type: 'reasoning', id: 'rs_stale', summary: [{ type: 'summary_text', text: 'private' }] };
+  const staleRef = { type: 'item_reference', id: stale.id };
+  const bridgedRef = { type: 'item_reference', id: BRIDGED_REASONING.id };
+  const native = { type: 'reasoning', id: 'rs_native', summary: [], encrypted_content: 'gAAAA-openai' };
+  const nativeRef = { type: 'item_reference', id: native.id };
+  const report = { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'Inspection complete.' }] };
+  const toolCall = { type: 'function_call', call_id: 'call_inspect', name: 'inspect', arguments: '{}' };
+  const toolResult = { type: 'function_call_output', call_id: 'call_inspect', output: '8 workers' };
+  const compacted = { type: 'compaction', encrypted_content: 'gAAAA-compact' };
+  const input = [stale, staleRef, BRIDGED_REASONING, bridgedRef, native, nativeRef, toolCall, toolResult, report, compacted];
+  const sent: Array<{ input: unknown[] }> = [];
+  const upstream = createServer(async (req, res) => {
+    const body = JSON.parse(await readBody(req));
+    sent.push(body);
+    const isCompleteReplay = body.store === false && body.previous_response_id == null && body.conversation == null;
+    const rejectsReplay = isCompleteReplay && body.input.some((item: { id?: string }) =>
+      item.id === stale.id || item.id === BRIDGED_REASONING.id);
+    res.writeHead(rejectsReplay ? 400 : 200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ output: [] }));
+  });
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  proxyUpstream.url = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  try {
+    setCodexProxyAuthInjection('oauth-bearer');
+    await ensureCodexProxyReady();
+    registerComposed('session-isolation', 'thread-isolation', 'PRODUCT_PROMPT');
+    const body = { model: 'gpt-6.2-sol', store: false, input };
+    expect((await postReplay(body, 'thread-isolation')).status).toBe(200);
+    expect(sent.map(request => request.input)).toEqual([[native, nativeRef, toolCall, toolResult, report, compacted]]);
+    const linked = [
+      { ...body, previous_response_id: 'resp_persisted' },
+      { ...body, conversation: 'conv_persisted' },
+      { ...body, store: true },
+    ];
+    for (const request of linked) {
+      expect((await postReplay(request, 'thread-isolation')).status).toBe(200);
+    }
+    expect(sent.slice(1).map(request => request.input)).toEqual(linked.map(request => request.input));
+  } finally {
+    unregister('session-isolation');
+    await disposeCodexProxy();
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+  }
+});
+
 it('strips unverifiable unencrypted reasoning on full OAuth WebSocket replay and recovers unsupported_persisted_item_context via HTTP fallback', async () => {
   const rustponsesError = {
     type: 'error',
@@ -494,7 +545,7 @@ it('strips unverifiable unencrypted reasoning on full OAuth WebSocket replay and
   const fullReplay = {
     type: 'response.create',
     model: 'gpt-6.1-sol',
-    input: [foreignNullReasoning, foreignOmittedReasoning, nativeReasoning, compaction, userMessage],
+    input: [foreignNullReasoning, foreignOmittedReasoning, BRIDGED_REASONING, nativeReasoning, compaction, userMessage],
   };
   const incrementalContinuation = {
     type: 'response.create',
@@ -544,7 +595,7 @@ it('strips unverifiable unencrypted reasoning on full OAuth WebSocket replay and
     const sibling = connect('thread-sibling');
     await Promise.all([once(socket, 'open'), once(sibling, 'open')]);
 
-    // Full replay drops reasoning items without encrypted_content while preserving native reasoning and compaction.
+    // Full replay drops incompatible reasoning while preserving native reasoning and compaction.
     const firstReply = once(socket, 'message');
     socket.send(JSON.stringify(fullReplay));
     await firstReply;
