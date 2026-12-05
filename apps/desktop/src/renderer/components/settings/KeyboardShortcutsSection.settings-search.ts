@@ -3,7 +3,7 @@ import {
   APP_SHORTCUT_DEFINITIONS,
   isAppShortcutAvailableOnPlatform,
 } from '../../../shared/appShortcuts';
-import { defineSettings, type SettingsSearchModule } from './settingsSearchTypes';
+import { defineSettings, type SettingsSearchContext, type SettingsSearchModule } from './settingsSearchTypes';
 
 /** Static search metadata owned by this settings module; no component mounting or IPC. */
 export const keyboardShortcutsSettings = defineSettings({
@@ -72,8 +72,8 @@ export const appShortcutSettings = defineSettings(Object.fromEntries(
     descriptionKey: definition.descriptionKey,
     aliases: definition.id === 'region-screenshot' ? ['screen capture'] : undefined,
     sectionKey: 'settings.tabs.shortcuts',
-    isVisible: ({ platform }: { platform: string }) =>
-      isAppShortcutAvailableOnPlatform(definition.id, platform),
+    isVisible: ({ platform, linuxX11 }: SettingsSearchContext) =>
+      isAppShortcutAvailableOnPlatform(definition.id, platform, linuxX11),
   }]),
 ));
 

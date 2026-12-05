@@ -1,3 +1,4 @@
+import { QUEUED_TURN_BATCH } from '../queuedTurnBatch.js';
 /**
  * accepted 回调 runner 的错误分流。
  *
@@ -54,6 +55,31 @@ describe('queued acceptance settlement', () => {
     await callbacks.rollback('s', item.clientId);
     expect(rollback).toHaveBeenCalledExactlyOnceWith('cancelled-before-dispatch');
     expect(commit).not.toHaveBeenCalled();
+  });
+
+  // Batch next-turn contract: two provisional accepted callbacks share one
+  // dispatch outcome; prior single-row coverage cannot catch leaked tail receipts.
+  // Minimal input: two IDs, one reject followed by one success; tier: unit.
+  it('unwinds every accepted row in reverse order and commits each retry once', async () => {
+    const callbacks = createQueuedAcceptedCallbacks();
+    const second = { ...item, clientId: 'tail' };
+    const options = { ...sendOpts, [QUEUED_TURN_BATCH]: [{ ...sendOpts.persistUserMessage!, clientId: second.clientId }] };
+    const events: string[] = [];
+    for (const row of [item, second]) callbacks.register(row.clientId,
+      () => { events.push('accept:' + row.clientId); },
+      () => { events.push('rollback:' + row.clientId); },
+      () => { events.push('commit:' + row.clientId); });
+    for (const row of [item, second]) await callbacks.run('s', row);
+    await callbacks.settle('s', options, { kind: 'session-dispatch', source: 'orca', dispatched: false,
+      reason: 'cancelled-before-dispatch', message: 'cancelled', context: 'test' });
+    for (const row of [item, second]) await callbacks.run('s', row);
+    const outcome = { kind: 'session-dispatch' as const, source: 'orca', dispatched: true as const };
+    await callbacks.settle('s', options, outcome);
+    await callbacks.settle('s', options, outcome);
+    expect(events).toEqual([
+      'accept:' + item.clientId, 'accept:tail', 'rollback:tail', 'rollback:' + item.clientId,
+      'accept:' + item.clientId, 'accept:tail', 'commit:tail', 'commit:' + item.clientId,
+    ]);
   });
 
   it('discarding an unaccepted item has no accepted, commit or rollback side effects', async () => {

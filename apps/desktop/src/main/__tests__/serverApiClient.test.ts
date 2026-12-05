@@ -291,6 +291,20 @@ describe('serverApiFetch', () => {
     expect(h.transport).toHaveBeenCalledTimes(6);
   });
 
+  // Unit: plugin review withdrawal returns HTTP 204 with no JSON body. The shared
+  // client used to reject this successful mutation and leave the UI stale.
+  it('accepts 204 without a body while retaining malformed JSON rejection', async () => {
+    mocks.netFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await expect(serverApiFetch<void>('/api/plugins/example/reviews/mine', {
+      baseUrl: 'https://api.example.invalid', method: 'DELETE',
+    })).resolves.toBeUndefined();
+    expect(mocks.logger.warn).not.toHaveBeenCalled();
+    mocks.netFetch.mockResolvedValueOnce(new Response('', { status: 200 }));
+    await expect(serverApiFetch('/api/plugins/example/reviews/mine', {
+      baseUrl: 'https://api.example.invalid',
+    })).rejects.toMatchObject({ code: 'EMPTY_RESPONSE', statusCode: 200 });
+  });
+
   // Unit: cancellation must cover HTTP and a shared auth refresh. Existing retry
   // tests did not abort during either stage, allowing a late query after its deadline.
   it.each(['fetch', 'refresh'] as const)('cancels during %s without a late HTTP retry or logout', async stage => {
@@ -1292,6 +1306,59 @@ describe('serverApiFetch', () => {
       expect(transport).toHaveBeenCalledTimes(1);
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(invalidateSession).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Live-acceptance P1 #2: rawFetch must enforce timeoutMs and caller AbortSignal even
+  // when the underlying fetch() or response.json() ignores abort and never settles.
+  it('enforces timeoutMs and caller abort even when fetch or response.json ignores signal', async () => {
+    vi.useFakeTimers();
+    try {
+      const hangingFetch = vi.fn(() => new Promise<Response>(() => {}));
+      const client = createServerApiClient({
+        fetch: hangingFetch,
+        locale: () => 'en',
+        log: mocks.logger,
+        auth: { getAccessToken: () => 'token-a', refresh: vi.fn(async () => false), invalidateSession: vi.fn() },
+      });
+
+      const timedOut = client('/v1/me', {
+        baseUrl: 'https://chat.example.invalid',
+        timeoutMs: 1_000,
+        redactErrorDetails: true,
+      }).catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await timedOut).toMatchObject({ code: 'NETWORK_ERROR', statusCode: 0 });
+
+      const cancelBody = vi.fn(async () => undefined);
+      const hangingBodyFetch = vi.fn(async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        body: { cancel: cancelBody },
+        json: () => new Promise(() => {}),
+      }) as unknown as Response);
+      const bodyClient = createServerApiClient({
+        fetch: hangingBodyFetch,
+        locale: () => 'en',
+        log: mocks.logger,
+        auth: { getAccessToken: () => 'token-a', refresh: vi.fn(async () => false), invalidateSession: vi.fn() },
+      });
+
+      const caller = new AbortController();
+      const abortReason = new Error('CALLER_INVALIDATED');
+      const aborted = bodyClient('/v1/actors', {
+        baseUrl: 'https://chat.example.invalid',
+        timeoutMs: 10_000,
+        signal: caller.signal,
+        redactErrorDetails: true,
+      }).catch((err: unknown) => err);
+      await Promise.resolve();
+      caller.abort(abortReason);
+      expect(await aborted).toBe(abortReason);
+      expect(cancelBody).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
     }

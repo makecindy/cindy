@@ -29,6 +29,7 @@ vi.mock('../device-link/broadcast-tap', () => ({
 }));
 
 import { vi } from 'vitest';
+import { openMcpAppCindyLink, parseMcpAppCindyLink } from '../mcp-apps/cindyLinks';
 import {
   parseDeepLink,
   buildFocusDeepLink,
@@ -295,6 +296,24 @@ describe('user-initiated main-window focus', () => {
 });
 
 describe('internal main-window navigation', () => {
+  // MCP Apps owner boundary, unit: a settings link queued without the main
+  // window may only be consumed by the account that owned its View.
+  it('drops a pending App settings link when the data owner changes', () => {
+    const link = parseMcpAppCindyLink('cindy://settings-link/providers?device=test-device');
+    expect(link).not.toBeNull();
+    const generation = owner.generation;
+    setDeepLinkMainWindow(null);
+    try {
+      openMcpAppCindyLink(link!);
+      expect(takePendingDeepLink()).toEqual(link?.target);
+      openMcpAppCindyLink(link!);
+      owner.generation++;
+      expect(takePendingDeepLink()).toBeNull();
+    } finally {
+      takePendingDeepLink();
+      owner.generation = generation;
+    }
+  });
   // #913 / #500: workspace focus:true must navigate without taking the OS foreground.
   // Existing tests cover explicit clicks, not background navigation or a hidden/loading main window.
   // Production entry: openMainWindowSession; minimal input: focus:'if-active', no focused app window.
@@ -931,6 +950,58 @@ describe('findOpenShareFileInArgv', () => {
         '/tmp/team.cshare',
       ]),
     ).toBe('/tmp/team.cshare');
+  });
+
+  // Production entry: findOpenShareFileInArgv called by bootstrap-electron cold-start and second-instance handlers.
+  // Basis: Linux .desktop file association (%U) passes double-clicked .cshare / .xdtshare as positional path or file:// URI.
+  // Gap: existing implementation only checked --open-share-file, silently dropping OS double-click launches on Linux.
+  // Minimal failing input: ['cindy', '/tmp/session.cshare'] or ['cindy', 'file:///tmp/my%20chat.cshare'].
+  // Tier: unit.
+  // POSIX positional paths and file:// URIs only come from Linux .desktop launches;
+  // Windows argv routing deliberately accepts only drive/UNC paths.
+  it.runIf(process.platform !== 'win32').each([
+    {
+      label: 'positional POSIX .cshare path',
+      argv: ['cindy', '/tmp/session.cshare'],
+      expected: '/tmp/session.cshare',
+    },
+    {
+      label: 'positional legacy .xdtshare path after Chromium flag',
+      argv: ['cindy', '--allow-file-access-from-files', '/tmp/Legacy.XDTSHARE'],
+      expected: '/tmp/Legacy.XDTSHARE',
+    },
+    {
+      label: 'local file:/// URI with percent-encoded spaces',
+      argv: ['cindy', 'file:///home/user/my%20share.cshare'],
+      expected: '/home/user/my share.cshare',
+    },
+    {
+      label: 'file://localhost URI',
+      argv: ['cindy', 'file://localhost/tmp/team.xdtshare'],
+      expected: '/tmp/team.xdtshare',
+    },
+  ])('parses Linux file-association argv: $label', ({ argv, expected }) => {
+    expect(findOpenShareFileInArgv(argv)).toBe(expected);
+  });
+
+  it.each([
+    {
+      label: 'remote host file:// URI is rejected',
+      argv: ['cindy', 'file://evil.example/team.cshare'],
+      expected: null,
+    },
+    {
+      label: 'relative path is rejected',
+      argv: ['cindy', 'relative/session.cshare'],
+      expected: null,
+    },
+    {
+      label: 'path belonging to --open-folder is ignored',
+      argv: ['cindy', OPEN_FOLDER_FLAG, '/tmp/dir.cshare'],
+      expected: null,
+    },
+  ])('rejects unusable file-association argv: $label', ({ argv, expected }) => {
+    expect(findOpenShareFileInArgv(argv)).toBe(expected);
   });
 });
 

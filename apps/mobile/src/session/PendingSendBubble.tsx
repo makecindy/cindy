@@ -82,6 +82,7 @@ import {
   type ThemeColors,
 } from '@/theme';
 import { radius, spacing, typeScale } from '@/theme/tokens';
+import { createReadingStyles } from '@/theme/useReadingStyles';
 import { useUserBubbleAppearance } from '@/theme/userBubblePreference';
 
 /** 与已发送消息上的来源标签同一组图标(自动化 Timer / 任务 Send / Orca Bot / 插件 Ghost)。 */
@@ -334,7 +335,7 @@ export function PendingSendBubble({
   resolveRemoteMedia?: ResolveRemoteMediaFn;
   onOpenImage?: (payload: MessagePayload) => void;
 }) {
-  const styles = useThemedStyles(makeStyles);
+  const styles = usePendingReadingStyles();
   const { colors } = useTheme();
   const { t } = useTranslation();
   // 待发送的一定是自己的消息;与落定后的正式气泡同色,避免发出瞬间换色。
@@ -342,6 +343,7 @@ export function PendingSendBubble({
   const spinning = pendingSendSpins(item.phase);
   const editing = item.phase === 'editing';
   const failed = item.phase === 'failed';
+  const accepted = item.phase === 'accepted';
   const mutateFailed = (action: 'retry' | 'delete') => {
     if (item.unsentGeneration) {
       actions.onMutateUnsent?.({ clientId: item.clientId, generation: item.unsentGeneration, action });
@@ -499,7 +501,7 @@ export function PendingSendBubble({
         </View>
       ) : null}
       <View style={styles.bubbleRow}>
-        {!queued ? <Pressable
+        {!queued && !accepted ? <Pressable
           accessibilityHint={item.hint ?? undefined}
           accessibilityLabel={item.source
             ? t('message.queue.withSource', { source: item.source.label, message: statusLabel })
@@ -913,3 +915,5 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   statusActionTextDisabled: { color: colors.textTertiary, fontWeight: fontWeight.regular },
   pressed: { opacity: 0.72 },
 });
+
+const usePendingReadingStyles = createReadingStyles(makeStyles, ['bubbleText']);

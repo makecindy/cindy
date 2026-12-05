@@ -59,6 +59,7 @@ import { isAllowedRemoteMcpUrl, isDesktopLoopbackMcpUrl } from './piMcpTransport
 import { RUNTIME_MCP_NAMES_KEY } from '../maker-host/agentCapabilityCatalog.js';
 import { hasImChannelVendorOptions } from '../../shared/botImConnection.js';
 import { REMOTE_COLLAB_SERVER_NAMES } from './codexHttpBridge.js';
+import { CustomMcpProvider } from './custom-mcp-provider.js';
 
 
 interface StartedPiBridge {
@@ -74,14 +75,22 @@ interface StartedPiBridge {
 }
 
 /** Shared MCP transport with launcher-owned runtime and credentials. */
-export function createPiEnvironment(ports: { startCodexHttpBridge: ReturnType<typeof import('./codexHttpBridge.js').createCodexHttpBridgeRuntime>['startCodexHttpBridge']; withMcpRouteIdentity: ReturnType<typeof import('./codexHttpBridge.js').createCodexHttpBridgeRuntime>['withMcpRouteIdentity']; }) {
+export function createPiEnvironment(ports: { startCodexHttpBridge: ReturnType<typeof import('./codexHttpBridge.js').createCodexHttpBridgeRuntime>['startCodexHttpBridge']; withMcpRouteIdentity: ReturnType<typeof import('./codexHttpBridge.js').createCodexHttpBridgeRuntime>['withMcpRouteIdentity']; ensureMcpProvidersReady?: () => Promise<void>; }) {
 const { startCodexHttpBridge, withMcpRouteIdentity } = ports;
 
 
 let startPromise: Promise<StartedPiBridge | null> | null = null;
 let activeGeneration: StartedPiBridge | null = null;
 let environmentEpoch = 0;
+let shutdownEpoch = 0;
 let nextGeneration = 0;
+let providerSnapshot: McpProvider[] | null = null;
+
+function providersChanged(providers: McpProvider[]): boolean {
+  return providerSnapshot !== null && (providerSnapshot.length !== providers.length
+    || providerSnapshot.some((provider, index) => provider.name !== providers[index]?.name
+      || (provider instanceof CustomMcpProvider && provider !== providers[index])));
+}
 const generations = new Set<StartedPiBridge>();
 // 轮 40-w4-t10 MEDIUM:关停门闩 —— shutdownPiEnvironment 期间 ensureBridge
 // 不得重启 bridge(否则「界面以为已关/旧会话收口, 实际又冒出新 bridge」)。
@@ -166,6 +175,9 @@ async function getPiExtraSpawnConfig(
   logger: MakerLogger,
   sessionCtx?: PiExtraSpawnConfigContext,
 ): Promise<PiExtraSpawnConfig | null> {
+  const observedShutdownEpoch = shutdownEpoch;
+  await ports.ensureMcpProvidersReady?.();
+  if (environmentShuttingDown || observedShutdownEpoch !== shutdownEpoch) return null;
   const vendorOptions = sessionCtx ? (sessionCtx.vendorOptions ??= {}) : {};
   vendorOptions[RUNTIME_MCP_NAMES_KEY] = [];
   const started = await ensureBridge(providers, logger);
@@ -385,17 +397,26 @@ async function getPiExtraSpawnConfig(
       // expectedCtx 代际比较由 bridge.unregisterSessionCtx 内部按引用做:同
       // session 覆盖注册后,旧 close 的迟到 dispose 不误删新 ctx。token 注销
       // 同理(expectedToken 比较),成对清理。
+      // 实例级 transport 必须先按 sessionInstanceId 精准关闭:若新实例已覆盖
+      // sessionCtxById,unregisterSessionCtx 会按引用保护早退、跳过按 sessionId
+      // 清扫,没有这一步旧实例名下 15–20+ 个 McpServer 会长期滞留主进程堆。
       disposeSessionCtx: () => {
         try {
           receiptRecorder?.dispose();
         } finally {
           try {
-            bridge.unregisterSessionCtx(sessionId, liziCtx);
+            if (sessionCtx?.sessionInstanceId) {
+              bridge.closeSessionInstance(sessionCtx.sessionInstanceId);
+            }
           } finally {
             try {
-              bridge.unregisterSessionToken(sessionId, sessionToken, tokenGeneration);
+              bridge.unregisterSessionCtx(sessionId, liziCtx);
             } finally {
-              disposeLease();
+              try {
+                bridge.unregisterSessionToken(sessionId, sessionToken, tokenGeneration);
+              } finally {
+                disposeLease();
+              }
             }
           }
         }
@@ -433,6 +454,7 @@ function invalidatePiEnvironment(): void {
   const current = activeGeneration;
   activeGeneration = null;
   startPromise = null;
+  providerSnapshot = null;
   if (current) retireGeneration(current);
 }
 
@@ -440,6 +462,7 @@ async function shutdownPiEnvironment(): Promise<void> {
   // 轮 40-w4-t10 MEDIUM:先置关停门闩再收口 —— 关停期间 ensureBridge fail-closed。
   environmentShuttingDown = true;
   environmentEpoch += 1;
+  shutdownEpoch += 1;
   const pending = startPromise;
   const current = activeGeneration;
   activeGeneration = null;
@@ -463,6 +486,7 @@ async function shutdownPiEnvironment(): Promise<void> {
 function resetPiEnvironmentForTest(): void {
   startPromise = null;
   activeGeneration = null;
+  providerSnapshot = null;
   nextGeneration = 0;
   generations.clear();
   environmentShuttingDown = false;
@@ -476,15 +500,24 @@ async function ensureBridge(
   // 轮 40-w4-t10 MEDIUM:关停期间 fail-closed —— 不重启 bridge。
   if (environmentShuttingDown) return null;
   for (;;) {
+    // Registry refresh mutates the array in place. A cached bridge must keep its
+    // original factories for leased sessions, but new sessions need a new generation.
+    if (providersChanged(providers)) {
+      invalidatePiEnvironment();
+    }
+    const observedEpoch = environmentEpoch;
+    const observedShutdownEpoch = shutdownEpoch;
     if (!startPromise) {
+      providerSnapshot = [...providers];
       const epoch = environmentEpoch;
-      const pending = doStart(providers, logger.child('pi-environment'))
-        .then((raw) => {
-          // 轮 26 HIGH-2:30s 超时已把 startPromise 清空(调用方拿到 null 返回),
+      const pending = doStart(providerSnapshot, logger.child('pi-environment'))
+        .then(async (raw) => {
+          // 轮 26 HIGH-2:30s 超时或换代/关停已把 startPromise 清空,
           // 这里若仍注册 generation 会与下次 doStart 双 bridge + 端口泄漏。
-          // 对称 .catch 的守卫:stale 结果直接 shutdown 丢弃。
+          // 对称 .catch 的守卫:stale 结果 await shutdown 丢弃,确保
+          // shutdownPiEnvironment() 返回前废弃桥也已关停。
           if (startPromise !== pending) {
-            void raw?.bridge?.shutdown().catch(() => {});
+            await raw?.bridge?.shutdown().catch(() => {});
             return null;
           }
           if (!raw) return null;
@@ -510,6 +543,7 @@ async function ensureBridge(
       startPromise = pending;
     }
     const pending = startPromise;
+    let timedOut = false;
     // 轮 24 LOW-6:startPromise 挂起(listen 永不回调等罕见 OS 异常)时不能死等
     // —— 30s 超时后清空 startPromise 返回 null(本次会话无 MCP, 下次会话重试)。
     // 轮 40-w4 HIGH:成功路径必须先 clearTimeout —— 否则 pending 正常 resolve
@@ -518,6 +552,7 @@ async function ensureBridge(
     const started = await Promise.race([
       new Promise<null>((resolve) => {
         const timer = setTimeout(() => {
+          timedOut = true;
           if (startPromise === pending) startPromise = null;
           resolve(null);
         }, 30_000);
@@ -531,7 +566,19 @@ async function ensureBridge(
       }),
       pending,
     ]);
-    if (!started) return null;
+    if (timedOut || environmentShuttingDown || observedShutdownEpoch !== shutdownEpoch) {
+      return null;
+    }
+    if (!started) {
+      // invalidatePiEnvironment() 在 doStart 在途期间触发时，旧 pending 会废弃旧桥并返回
+      // null；此时不是超时也不是关停，按新 epoch 重试启动，避免在途 ACP/Pi 会话误降级为无 MCP。
+      if (observedEpoch !== environmentEpoch) continue;
+      return null;
+    }
+    if (providersChanged(providers)) {
+      invalidatePiEnvironment();
+      continue;
+    }
     if (!started.retired) return started;
     if (startPromise === pending) startPromise = null;
   }

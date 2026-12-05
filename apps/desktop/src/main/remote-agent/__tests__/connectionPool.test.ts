@@ -392,6 +392,22 @@ let catTarget = '';
 let nextNativeId: string | null = null;
 
 /** 假 Agent：会话 id 接回 resumeSessionId；按消息内容干活。 */
+/**
+ * agy 在答复 session/new 前连上给它的每个 MCP（#13143）；插件引擎替身照样经隧道连上 cindy_exec，
+ * 否则启动期门禁按「没有工具」拒绝。
+ */
+async function connectStartupTools(tunnel: { url: string; token: string }): Promise<void> {
+  for (const [id, method] of [[1, 'initialize'], [2, 'tools/list']] as const) {
+    const response = await fetch(`${tunnel.url}/mcp/cindy_exec`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${tunnel.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
+    });
+    await response.arrayBuffer();
+    if (response.status !== 200) throw new Error(`cindy_exec ${method} failed with ${response.status}`);
+  }
+}
+
 function fakeAgent(input: HostedStartInput): AgentSessionHandle {
   scenario.started.push(input);
   const events = queue();
@@ -440,7 +456,20 @@ function fakeAgent(input: HostedStartInput): AgentSessionHandle {
           scenario.releaseHold = resolve;
         });
       } else if (text === 'bg') {
-        say(await tool('Bash', { command: 'while [ ! -e bg.go ]; do sleep 0.01; done; echo bg-finished', run_in_background: true }));
+        // One Node timer waits for the gate. Git Bash's external sleep starts
+        // another Windows process on every iteration, coupling this pool test to
+        // MSYS process scheduling even after the test has written bg.go.
+        fs.rmSync(path.join(project, 'bg.ready'), { force: true });
+        fs.writeFileSync(path.join(project, 'bg.cjs'), `
+          const fs = require('node:fs');
+          fs.writeFileSync('bg.ready', '');
+          const timer = setInterval(() => {
+            if (!fs.existsSync('bg.go')) return;
+            clearInterval(timer);
+            console.log('bg-finished');
+          }, 10);
+        `);
+        say(await tool('Bash', { command: 'node bg.cjs', run_in_background: true }));
       } else if (text.startsWith('read ')) {
         say(await tool('BashOutput', { bash_id: text.slice(5) }));
       } else if (text === 'cat') {
@@ -508,7 +537,7 @@ let host: ReturnType<typeof createRemoteAgentHost>;
 let intercept: ((request: Record<string, unknown>) => unknown) | null;
 let opens: number;
 
-function createHost() {
+function createHost(extra: Partial<Parameters<typeof createRemoteAgentHost>[0]> = {}) {
   return createRemoteAgentHost({
     readLimits: () => limits,
     isAgentAvailable: () => true,
@@ -517,6 +546,7 @@ function createHost() {
     captureOwner: () => 'owner',
     isOwnerCurrent: () => true,
     runsRoot: hostRoot,
+    ...extra,
   });
 }
 
@@ -597,6 +627,25 @@ async function ask(handle: AgentSessionHandle, watcher: ReturnType<typeof watch>
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** The real command must be waiting in the controller's project before releasing its Agent. */
+async function waitForBackgroundReady(): Promise<void> {
+  await vi.waitFor(() => expect(fs.existsSync(path.join(project, 'bg.ready'))).toBe(true), { timeout: 5_000, interval: 20 });
+}
+
+/** BashOutput is incremental: keep earlier bytes while waiting for a natural, successful exit. */
+async function finishBackground(handle: AgentSessionHandle, events: ReturnType<typeof watch>, id: string): Promise<void> {
+  fs.writeFileSync(path.join(project, 'bg.go'), '');
+  let output = '';
+  await vi.waitFor(async () => {
+    const latest = await ask(handle, events, `read ${id}`);
+    output += /<output>\n([\s\S]*?)\n<\/output>/.exec(latest)?.[1] ?? '';
+    expect(latest).toContain('<status>completed</status>');
+    expect(latest).toContain('<exit_code>0</exit_code>');
+    // The child may exit after readBackground sampled the output file's size.
+    expect(output).toContain('bg-finished');
+  }, { timeout: 5_000, interval: 20 });
+}
 
 beforeEach(() => {
   root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-ra-pool-')));
@@ -1147,6 +1196,10 @@ describe('remote connection pool with a real host', () => {
     expect(await ask(b, bEvents, 'again')).toBe('ok:again');
   });
 
+  // Windows CI run 46708454094's failure is reproducible when external sleep
+  // outlives the 5s output budget. The real startRemoteAgentSession + Host +
+  // cindy_exec path remains under test; only the finite child fixture changes.
+  // Unit: a ready local child, one released slot, and reads by the original ID.
   it('keeps background commands on this computer across a release and reads them by the same id', async () => {
     const pool = newPool();
     const a = await start(pool);
@@ -1154,6 +1207,7 @@ describe('remote connection pool with a real host', () => {
     const started = await ask(a, events, 'bg');
     const id = /with ID: (\S+?)\./.exec(started)?.[1];
     expect(id).toBeTruthy();
+    await waitForBackgroundReady();
     // 本机执行器里的后台命令不算忙：a 照样有资格让出。
     await sleep(5);
     await start(pool);
@@ -1162,8 +1216,8 @@ describe('remote connection pool with a real host', () => {
     await sleep(5);
     expect(await ask(a, events, `read ${id}`)).toContain('<status>running</status>');
     expect(scenario.started[2].options.resumeSessionId).toBe(a.id);
-    fs.writeFileSync(path.join(project, 'bg.go'), '');
-    await vi.waitFor(async () => expect(await ask(a, events, `read ${id}`)).toContain('bg-finished'), { timeout: 5_000, interval: 20 });
+    await finishBackground(a, events, id!);
+    expect(await ask(a, events, 'after-background')).toBe('ok:after-background');
     expect(scenario.started).toHaveLength(3);
   });
 
@@ -1178,6 +1232,7 @@ describe('remote connection pool with a real host', () => {
       const started = await ask(a, events, 'bg');
       const id = /with ID: (\S+?)\./.exec(started)?.[1];
       expect(id).toBeTruthy();
+      await waitForBackgroundReady();
       const nativeA = a.id;
       await sleep(5);
       // 对方巡检：不忙且闲置满设置的时长，收回。
@@ -1187,8 +1242,8 @@ describe('remote connection pool with a real host', () => {
       expect(await ask(a, events, `read ${id}`)).toContain('<status>running</status>');
       expect(scenario.started).toHaveLength(2);
       expect(scenario.started[1].options.resumeSessionId).toBe(nativeA);
-      fs.writeFileSync(path.join(project, 'bg.go'), '');
-      await vi.waitFor(async () => expect(await ask(a, events, `read ${id}`)).toContain('bg-finished'), { timeout: 5_000, interval: 20 });
+      await finishBackground(a, events, id!);
+      expect(await ask(a, events, 'after-background')).toBe('ok:after-background');
     } finally {
       vi.useRealTimers();
     }
@@ -1740,6 +1795,7 @@ describe('remote connection pool with a real host', () => {
       pluginEngines: {
         isOffered: (providerId) => providerId === 'acp-plugin:p:h',
         start: async (input) => {
+          await connectStartupTools(input.tunnel);
           const inner = fakeAgent({ ...input, kind: 'pi' });
           const caps = {
             ...baseCapabilities,
@@ -2296,13 +2352,32 @@ describe('remote connection pool with a real host', () => {
   // 生产入口：真实 startRemoteAgentSession ↔ createRemoteAgentHost 经 /mcp/cindy_exec 启动后台命令。
   // 2026-11-30 事故回归：后台工作命令自然退出后自动通过 backgroundContinuation 唤醒会话，
   // 且用户调用 abort() 后停止前启动的旧作业不再误唤醒。
-  it('auto-wakes the session when a cindy_exec background job exits and suppresses pre-abort jobs after abort()', async () => {
+  // 2026-12-02 回归(Antigravity 插件引擎)：回合在后台命令跑完前就结束，从回合结束到唤醒之间界面显示空闲。
+  // 执行器经 backgroundCommandWork 上报「仍会唤醒会话的命令有没有」：回合结束时命令还在跑报有，退出报没有，
+  // 停止回合后停止前的命令不再算(修复前没有任何上报)。远程 Claude Code 与插件引擎走同一条执行器路径。
+  it.each([
+    ['a remote Claude Code session', 'claude-code'],
+    ['a plugin engine session', 'acp'],
+  ] as const)('auto-wakes %s when a cindy_exec background job exits, reports the work until then, and suppresses pre-abort jobs after abort()', async (_label, kind) => {
+    if (kind === 'acp') {
+      await host.dispose();
+      host = createHost({
+        pluginEngines: {
+          isOffered: (providerId) => providerId === 'acp-plugin:p:h',
+          start: async (input) => {
+            await connectStartupTools(input.tunnel);
+            return { ...fakeAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const };
+          },
+        },
+      });
+    }
     const sessionId = randomUUID();
     const dispatched: Array<{ sessionId: string; clientId: string; message: string }> = [];
-    const handle = await startRemoteAgentSession('claude-code', {
+    const work: Array<{ sessionId: string; reporterId: string; working: boolean }> = [];
+    const handle = await startRemoteAgentSession(kind, {
       sessionId,
       workingDir: project,
-      model: 'm1',
+      ...(kind === 'acp' ? { model: 'gemini-4-neon', providerId: 'acp-plugin:p:h' } : { model: 'm1' }),
     } as StartSessionOptions, {
       ...deps(undefined),
       backgroundContinuation: {
@@ -2312,16 +2387,21 @@ describe('remote connection pool with a real host', () => {
           return { ok: true, queuedMessageId: input.clientId };
         },
       },
+      backgroundCommandWork: (sid, reporterId, working) => work.push({ sessionId: sid, reporterId, working }),
     });
     opened.push(handle);
     const events = watch(handle);
     const goFile = path.join(project, 'bg.go');
     fs.rmSync(goFile, { force: true });
+    const reported = () => work.map((item) => item.working);
 
     const startedText = await ask(handle, events, 'bg');
     const firstId = /ID: (bash_[0-9a-f]+)/.exec(startedText)?.[1];
     expect(firstId).toBeTruthy();
     expect(startedText).toContain('notified automatically when it finishes');
+    // 回合已经结束(ask 等到了 done)，命令还在跑：任务仍在后台工作。
+    expect(reported()).toEqual([true]);
+    expect(work[0]).toMatchObject({ sessionId });
 
     fs.writeFileSync(goFile, 'go');
     await vi.waitFor(() => {
@@ -2330,18 +2410,188 @@ describe('remote connection pool with a real host', () => {
     expect(dispatched[0]).toMatchObject({ sessionId });
     expect(dispatched[0]!.message).toContain(firstId!);
     expect(dispatched[0]!.message).toContain('exit code 0');
+    expect(reported()).toEqual([true, false]);
 
     // Start a second background job, then abort before it finishes: it must NOT wake the session.
     fs.rmSync(goFile, { force: true });
     const secondText = await ask(handle, events, 'bg');
     const secondId = /ID: (bash_[0-9a-f]+)/.exec(secondText)?.[1];
     expect(secondId).toBeTruthy();
+    expect(reported()).toEqual([true, false, true]);
     await handle.abort();
+    // 停止前启动的命令跑完也不再唤醒会话：立即不再算作仍在工作。
+    expect(reported()).toEqual([true, false, true, false]);
     fs.writeFileSync(goFile, 'go');
     await vi.waitFor(async () => {
       const output = await ask(handle, events, `read ${secondId}`);
       expect(output).toContain('<status>completed</status>');
     }, { timeout: 5_000 });
     expect(dispatched).toHaveLength(1);
+    expect(reported()).toEqual([true, false, true, false]);
+    // 都来自同一个执行器。
+    expect(new Set(work.map((item) => item.reporterId)).size).toBe(1);
+  });
+
+  // 2026-12-02 回归(远程 ACP 在空闲态遭遇远端重启时 proxyHandle.onInterrupted 因 !running 静默返回,
+  // 需由 startRemote 在释放连接时回调 onRemotePluginEngineReset 清空旧进程遗留的后台活动态,且不碰本机执行器命令):
+  // - 生产入口与可观察结果: startRemoteAgentSession('acp') 正常完成一轮后处于空闲态,远端 host.abortAll()
+  //   释放连接时触发 onRemotePluginEngineReset(sessionId),且不误清本机 cindy_exec 后台命令。
+  // - 现有覆盖缺口: 既有 remote_agent_restarted 用例仅覆盖回合进行中(hasActiveTurn=true)的 Claude Code 会话。
+  // - 最小失败输入: 远程 ACP 会话空闲后 host.abortAll() 触发 restart release。
+  // - tier: unit(进程内 loopback host 夹具)。
+  it('resets plugin-engine background state when an idle remote ACP run restarts without clearing local executor work', async () => {
+    await host.dispose();
+    host = createHost({
+      pluginEngines: {
+        isOffered: (providerId) => providerId === 'acp-plugin:p:h',
+        start: async (input) => {
+          await connectStartupTools(input.tunnel);
+          return { ...fakeAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const };
+        },
+      },
+    });
+    let loseRun = false;
+    let injected = false;
+    intercept = (request) =>
+      request.op !== 'poll'
+        ? undefined
+        : host.handle(CONTROLLER, request).then((result) => {
+            if (!loseRun || injected) return result;
+            injected = true;
+            return {
+              runs: (request.runs as Array<{ runId: string; cursor: number }>).map((run) => ({
+                ...run,
+                missing: true,
+              })),
+            };
+          });
+    const sessionId = randomUUID();
+    const resets: string[] = [];
+    const work: boolean[] = [];
+    const handle = await startRemoteAgentSession('acp', {
+      sessionId,
+      workingDir: project,
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:p:h',
+    } as StartSessionOptions, {
+      ...deps(undefined),
+      backgroundContinuation: {
+        dispatch: async () => ({ ok: true }),
+      },
+      backgroundCommandWork: (_sid, _reporterId, working) => work.push(working),
+      onRemotePluginEngineReset: (sid) => resets.push(sid),
+    });
+    opened.push(handle);
+    const events = watch(handle);
+    const goFile = path.join(project, 'bg.go');
+    fs.rmSync(goFile, { force: true });
+
+    try {
+      await ask(handle, events, 'bg');
+      expect(work).toEqual([true]);
+      expect(resets).toEqual([]);
+
+      // 空闲态下远端重启(missing):释放旧 ACP 连接时应通知清插件引擎后台态,而本机 cindy_exec 后台命令仍保持运行。
+      loseRun = true;
+      await host.abortAll();
+      await vi.waitFor(() => {
+        expect(injected).toBe(true);
+        expect(resets).toEqual([sessionId]);
+      }, { timeout: 5_000 });
+      expect(work).toEqual([true]);
+    } finally {
+      intercept = null;
+      fs.writeFileSync(goFile, 'go');
+      if (work.at(-1) === true) {
+        await vi.waitFor(() => {
+          expect(work.at(-1)).toBe(false);
+        }, { timeout: 5_000 });
+      }
+    }
+  });
+
+  // 2026-12-03 回归(同一 poll 批次包含 [tool_use, done(end_turn), closed(provider-restarting)] 时,
+  // onEvent(done) 同步把 hasActiveTurn 置为 false,若在 onClosed 同步调 onRemotePluginEngineReset,
+  // 随后 EventQueue 消费 tool_use+done 会把已死远端进程的工具重新写回 engineOpenTools 点亮 31 分钟):
+  // - 生产入口与可观察结果: 经真实 startRemoteAgentSession('acp') + runClient + proxyHandle EventQueue,
+  //   单批交付 tool_use + done + closed(provider-restarting) 后,onRemotePluginEngineReset 必须在消费者收到
+  //   tool_use 与 done 之后才执行。
+  // - 现有覆盖缺口: 上方空闲重启测试在事件全部消费完毕后才注入 missing,未覆盖同批尾包竞态。
+  // - 最小失败输入: 一次 poll 响应的 NDJSON 同批包含 tool_use、done(end_turn) 与 closed(provider-restarting)。
+  // - tier: unit(进程内 loopback host 夹具)。
+  it('runs onRemotePluginEngineReset strictly after queued events from the same poll batch are consumed', async () => {
+    await host.dispose();
+    host = createHost({
+      pluginEngines: {
+        isOffered: (providerId) => providerId === 'acp-plugin:p:h',
+        start: async (input) => {
+          await connectStartupTools(input.tunnel);
+          return { ...fakeAgent({ ...input, kind: 'pi' }), agentKind: 'acp' as const };
+        },
+      },
+    });
+    let injectBatch = false;
+    let injected = false;
+    intercept = (request) =>
+      request.op !== 'poll'
+        ? undefined
+        : host.handle(CONTROLLER, request).then((result) => {
+            if (!injectBatch || injected) return result;
+            injected = true;
+            const ndjson = [
+              JSON.stringify({
+                t: 'event',
+                event: {
+                  type: 'tool_use',
+                  data: { toolUseId: 'tail-open-tool', toolName: 'run_command', input: { command: 'echo hi' } },
+                },
+              }),
+              JSON.stringify({
+                t: 'event',
+                event: { type: 'done', data: { stopReason: 'end_turn' } },
+              }),
+              JSON.stringify({ t: 'closed', reason: 'provider-restarting' }),
+            ].join('\n') + '\n';
+            const chunk = Buffer.from(ndjson, 'utf8');
+            return {
+              runs: (request.runs as Array<{ runId: string; cursor: number }>).map((run) => ({
+                runId: run.runId,
+                cursor: run.cursor + chunk.length,
+                data: chunk.toString('base64'),
+                done: true,
+              })),
+            };
+          });
+    const sessionId = randomUUID();
+    const order: string[] = [];
+    const handle = await startRemoteAgentSession('acp', {
+      sessionId,
+      workingDir: project,
+      model: 'gemini-4-neon',
+      providerId: 'acp-plugin:p:h',
+    } as StartSessionOptions, {
+      ...deps(undefined),
+      onRemotePluginEngineReset: () => order.push('reset'),
+    });
+    opened.push(handle);
+    const consumer = (async () => {
+      for await (const event of handle.events()) {
+        if (event.type === 'tool_use') order.push('tool_use');
+        if (event.type === 'done') order.push('done');
+      }
+    })();
+
+    try {
+      injectBatch = true;
+      await host.abortAll();
+      await vi.waitFor(() => {
+        expect(injected).toBe(true);
+        expect(order).toEqual(['tool_use', 'done', 'reset']);
+      }, { timeout: 5_000 });
+    } finally {
+      intercept = null;
+      await handle.close();
+      await consumer;
+    }
   });
 });

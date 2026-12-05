@@ -532,19 +532,22 @@ describe('teammate host labels', () => {
 describe('TeammatesSection header', () => {
   const header = () => screen.getByRole('button', { name: 'bots.title' });
 
-  // Unit: the opt-in restores read avatars without changing fold or expanded style.
-  // Existing attention-only tests lack this override; one read and one unread bot
-  // distinguish all-avatars from the default, including remount and disabling it again.
-  it.each(['list', 'icons'] as const)('toggles collapsed avatars independently of %s mode and remembers the choice', async mode => {
+  // Unit: collapsed avatars only belong to list mode. In list mode the opt-in restores
+  // read avatars without changing fold or expanded style; in icons mode the option is
+  // hidden and collapsing only keeps attention chats even if the list-mode toggle is stored on.
+  it('toggles collapsed avatars in list mode, remembers the choice, and hides/ignores it in icons mode', async () => {
     mocks.profiles = [bot({ id: 'idle', name: 'Idle' }), bot({ id: 'unread', name: 'Unread' })];
     mocks.unread = { unread: 1 };
-    writeTeammatesViewMode('fixture-owner', mode);
+    writeTeammatesViewMode('fixture-owner', 'list');
     writeTeammatesSectionCollapsed('fixture-owner', true);
     await renderSidebar();
     expect(screen.queryByRole('button', { name: 'Idle' })).toBeNull();
     expect(screen.queryByText('Idle')).toBeNull();
-    const toggleAvatars = (checked: boolean) => {
+    const openViewMenu = () => {
       fireEvent.keyDown(screen.getByRole('button', { name: 'ccAgent.sidebar.viewStyle' }), { key: 'Enter' });
+    };
+    const toggleAvatars = (checked: boolean) => {
+      openViewMenu();
       const option = screen.getByRole('menuitemcheckbox', { name: 'bots.list.showCollapsedTeammateAvatars' });
       expect(option.getAttribute('aria-checked')).toBe(String(checked));
       fireEvent.click(option);
@@ -553,19 +556,33 @@ describe('TeammatesSection header', () => {
     expect(header().getAttribute('aria-expanded')).toBe('false');
     expect(screen.getByRole('button', { name: 'Idle' })).toBeTruthy();
     expect(readCollapsedTeammateAvatars('fixture-owner')).toBe(true);
-    expect(readTeammatesViewMode('fixture-owner')).toBe(mode);
+    expect(readTeammatesViewMode('fixture-owner')).toBe('list');
     cleanup();
     await renderSidebar();
     expect(screen.getByRole('button', { name: 'Idle' })).toBeTruthy();
     fireEvent.click(header());
     expect(header().getAttribute('aria-expanded')).toBe('true');
-    expect(mode === 'list' ? screen.getByText('Idle') : screen.getByRole('button', { name: 'Idle' })).toBeTruthy();
+    expect(screen.getByText('Idle')).toBeTruthy();
     fireEvent.click(header());
+
+    // Switching to icons mode hides the collapsed-avatars option and collapses read avatars normally.
+    openViewMenu();
+    fireEvent.click(screen.getByRole('menuitem', { name: 'bots.list.viewIcons' }));
+    expect(readTeammatesViewMode('fixture-owner')).toBe('icons');
+    expect(header().getAttribute('aria-expanded')).toBe('false');
+    expect(screen.queryByRole('button', { name: 'Idle' })).toBeNull();
+    expect(screen.getByRole('button', { name: /^Unread ·/ })).toBeTruthy();
+    openViewMenu();
+    expect(screen.queryByRole('menuitemcheckbox', { name: 'bots.list.showCollapsedTeammateAvatars' })).toBeNull();
+    // Switching back to list mode restores the saved collapsed-avatars option and behavior.
+    fireEvent.click(screen.getByRole('menuitem', { name: 'ccAgent.sidebar.viewStyleListWide' }));
+    expect(screen.getByRole('button', { name: 'Idle' })).toBeTruthy();
+
     toggleAvatars(true);
     expect(header().getAttribute('aria-expanded')).toBe('false');
     expect(screen.queryByRole('button', { name: 'Idle' })).toBeNull();
     expect(screen.queryByText('Idle')).toBeNull();
-    expect(mode === 'list' ? screen.getByText('Unread') : screen.getByRole('button', { name: /^Unread ·/ })).toBeTruthy();
+    expect(screen.getByText('Unread')).toBeTruthy();
     expect(readCollapsedTeammateAvatars('fixture-owner')).toBe(false);
   });
 

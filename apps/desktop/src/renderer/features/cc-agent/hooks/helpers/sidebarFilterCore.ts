@@ -43,6 +43,7 @@ export const VENDOR_KEY = 'cc-agent.sidebar.filter.vendor';
 export const GROUP_BY_KEY = 'cc-agent.sidebar.filter.groupBy';
 export const GROUP_DIALOGUE_KEY = 'cc-agent.sidebar.filter.groupDialogue';
 export const GROUP_AUTOMATION_KEY = 'cc-agent.sidebar.filter.groupAutomation';
+export const GROUP_IM_KEY = 'cc-agent.sidebar.filter.groupIm';
 export const GROUP_PLUGIN_KEY = 'cc-agent.sidebar.filter.groupPlugin';
 export const GROUP_DEVICE_KEY = 'cc-agent.sidebar.filter.groupDevice';
 export const DEVICE_GROUP_COLLAPSED_KEY = 'cc-agent.sidebar.deviceGroupCollapsed';
@@ -95,7 +96,18 @@ export type FilterProjectOrder = 'activity' | 'custom';
  * 任务行右侧信息项（复选）。存储数组的顺序 = 用户勾选先后(nextTaskInfoAfterToggle
  * 按序追加),列表行据此渲染(2026-08-12 用户裁决);菜单里选项的排列另有固定顺序。
  */
-export type TaskInfoField = 'time' | 'pr' | 'worktree' | 'tokens' | 'cost' | 'harness' | 'project' | 'teammate';
+export type TaskInfoField =
+  | 'time'
+  | 'pr'
+  | 'worktree'
+  | 'tokens'
+  | 'cost'
+  | 'harness'
+  | 'project'
+  | 'projectName'
+  | 'automation'
+  | 'teammate'
+  | 'remote';
 export type ManualProjectDropPosition = 'before' | 'after';
 
 const STATUS_VALUES: ReadonlySet<string> = new Set<FilterStatus>(['active', 'archived', 'all']);
@@ -122,6 +134,8 @@ const SIDEBAR_CONTENT_FILTER_KEY_FRAGMENTS = [
   LAST_ACTIVITY_KEY,
   'cc-agent.sidebar.filter.hideAutomations',
   'cc-agent.sidebar.filter.inbox.hideAutomations',
+  'cc-agent.sidebar.filter.hideIm',
+  'cc-agent.sidebar.filter.inbox.hideIm',
   'cc-agent.sidebar.filter.hideTaskCreated',
   'cc-agent.sidebar.filter.inbox.hideTaskCreated',
 ] as const;
@@ -552,6 +566,28 @@ export function persistGroupAutomation(groupAutomation: boolean): void {
   }
 }
 
+/** 「IM 归为一组」开关：true = 来自 IM 的任务收进「IM」组；默认开启，与自动化/对话同约定。 */
+export function loadGroupIm(): boolean {
+  const storage = safeStorage();
+  if (!storage) return true;
+  try {
+    return storage.getItem(GROUP_IM_KEY) !== 'false';
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to read groupIm:', err);
+    return true;
+  }
+}
+
+export function persistGroupIm(groupIm: boolean): void {
+  const storage = safeStorage();
+  if (!storage) return;
+  try {
+    storage.setItem(GROUP_IM_KEY, String(groupIm));
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist groupIm:', err);
+  }
+}
+
 /** 默认开启，与其它任务分组使用相同的显示偏好约定。 */
 export function loadGroupPlugin(): boolean {
   try {
@@ -570,7 +606,7 @@ export function persistGroupPlugin(groupPlugin: boolean): void {
   }
 }
 
-const HIDE_AUTOMATIONS_KEYS: Record<TaskListMode, string> = {
+export const HIDE_AUTOMATIONS_KEYS: Record<TaskListMode, string> = {
   tasks: 'cc-agent.sidebar.filter.hideAutomations',
   inbox: 'cc-agent.sidebar.filter.inbox.hideAutomations',
 };
@@ -589,7 +625,26 @@ export function persistHideAutomations(hide: boolean, mode: TaskListMode): void 
   }
 }
 
-const HIDE_TASK_CREATED_KEYS: Record<TaskListMode, string> = {
+export const HIDE_IM_KEYS: Record<TaskListMode, string> = {
+  tasks: 'cc-agent.sidebar.filter.hideIm',
+  inbox: 'cc-agent.sidebar.filter.inbox.hideIm',
+};
+
+export function loadHideIm(mode: TaskListMode): boolean {
+  try { return safeStorage()?.getItem(HIDE_IM_KEYS[mode]) === 'true'; } catch { return false; }
+}
+
+export function persistHideIm(hide: boolean, mode: TaskListMode): void {
+  try {
+    if (hide) safeStorage()?.setItem(HIDE_IM_KEYS[mode], 'true');
+    else safeStorage()?.removeItem(HIDE_IM_KEYS[mode]);
+    notifySidebarFilterChange();
+  } catch (err) {
+    log.warn('[useSidebarFilter] failed to persist im hide filter:', err);
+  }
+}
+
+export const HIDE_TASK_CREATED_KEYS: Record<TaskListMode, string> = {
   tasks: 'cc-agent.sidebar.filter.hideTaskCreated',
   inbox: 'cc-agent.sidebar.filter.inbox.hideTaskCreated',
 };
@@ -608,19 +663,45 @@ export function persistHideTaskCreated(hide: boolean, mode: TaskListMode): void 
   }
 }
 
+/** 「筛选」一级行计数：只数「只看哪些」的维度，不含「隐藏」开关（自动化 / IM / 由其他任务创建 / 伙伴的任务）。 */
+export function sidebarNarrowFilterCount(filter: {
+  projects: FilterProjects;
+  vendor: FilterVendor;
+  lastActivity: FilterLastActivity;
+  creators: FilterCreators;
+  pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
+}): number {
+  return Number(filter.projects !== 'all')
+    + Number(filter.vendor !== 'all')
+    + Number((filter.pluginSources ?? 'all') !== 'all')
+    + Number(filter.lastActivity !== 'all')
+    + Number(Array.isArray(filter.creators) && filter.creators.length > 0);
+}
+
+/** 「隐藏」一级行生效项数：自动化任务 / IM 任务 / 由其他任务创建的任务 / 伙伴的任务（creators === 'none'）。 */
+export function sidebarHideCount(filter: {
+  creators: FilterCreators;
+  hideAutomations: boolean;
+  hideIm?: boolean;
+  hideTaskCreated?: boolean;
+}): number {
+  return (filter.hideAutomations ? 1 : 0)
+    + (filter.hideIm ? 1 : 0)
+    + (filter.hideTaskCreated ? 1 : 0)
+    + (filter.creators === 'none' ? 1 : 0);
+}
+
 export function sidebarContentFilterCount(filter: {
   projects: FilterProjects;
   vendor: FilterVendor;
   lastActivity: FilterLastActivity;
   creators: FilterCreators;
   hideAutomations: boolean;
+  hideIm?: boolean;
   pluginSources?: import('@cindy/maker-shared/mcp-apps').PluginSessionFilter;
   hideTaskCreated?: boolean;
 }): number {
-  return Number(filter.projects !== 'all') + Number(filter.vendor !== 'all')
-    + Number((filter.pluginSources ?? 'all') !== 'all')
-    + Number(filter.lastActivity !== 'all') + Number(filter.creators !== 'all')
-    + (filter.hideAutomations ? 1 : 0) + (filter.hideTaskCreated ? 1 : 0);
+  return sidebarNarrowFilterCount(filter) + sidebarHideCount(filter);
 }
 
 /* ============================== groupDevice load/persist ============================== */
@@ -896,8 +977,22 @@ export function migrateLegacyManualSort(): void {
 
 /* ============================== taskInfo load/persist ============================== */
 
-// These identifiers were always visible before version 2 of the preference.
-const ROW_IDENTITY_FIELDS = ['harness', 'project', 'teammate'] as const;
+// Version 3 elegant defaults: only project icon (left anchor in ungrouped / pinned / inbox rows)
+// and activity time are enabled by default. Other row identifiers remain opt-in.
+const ROW_IDENTITY_FIELDS = [
+  'project',
+  'projectName',
+  'harness',
+  'automation',
+  'teammate',
+  'remote',
+] as const;
+const LEGACY_V2_DEFAULT_SET: ReadonlySet<string> = new Set([
+  'time',
+  'harness',
+  'project',
+  'teammate',
+]);
 const TASK_INFO_VALUES: ReadonlySet<string> = new Set<TaskInfoField>([
   'time',
   'pr',
@@ -906,12 +1001,14 @@ const TASK_INFO_VALUES: ReadonlySet<string> = new Set<TaskInfoField>([
   'cost',
   ...ROW_IDENTITY_FIELDS,
 ]);
-/** 默认显示最近活动时间与行身份标识。任务标签不属于可选信息项，始终跟在标题后显示。 */
-export const DEFAULT_TASK_INFO_FIELDS: readonly TaskInfoField[] = ['time', ...ROW_IDENTITY_FIELDS];
+/** 默认仅显示最近活动时间与左锚点项目图标。任务标签不属于可选信息项，始终跟在标题后显示。 */
+export const DEFAULT_TASK_INFO_FIELDS: readonly TaskInfoField[] = ['time', 'project'];
 
 /**
  * 兼容旧 string[] 与带版本号的字段列表，保留字段及顺序（全不选合法）。
  * 旧版本存下的 'tags' 已不是信息项，按未知值静默丢弃。
+ * v2 未改动的旧默认组合（time + harness + project + teammate）自动迁至 v3 精简默认（time + project）；
+ * 用户显式定制过的选择保持原样。
  */
 export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[] {
   const storage = safeStorage();
@@ -927,7 +1024,9 @@ export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[
   try {
     const parsed = JSON.parse(raw);
     const legacy = Array.isArray(parsed);
-    if (!legacy && parsed?.version !== 1 && parsed?.version !== 2) return [...DEFAULT_TASK_INFO_FIELDS];
+    if (!legacy && parsed?.version !== 1 && parsed?.version !== 2 && parsed?.version !== 3) {
+      return [...DEFAULT_TASK_INFO_FIELDS];
+    }
     const values = legacy ? parsed : parsed.fields;
     if (!Array.isArray(values)) return [...DEFAULT_TASK_INFO_FIELDS];
     const seen = new Set<string>();
@@ -938,9 +1037,13 @@ export function loadTaskInfoFields(mode: TaskListMode = 'tasks'): TaskInfoField[
       cleaned.push(value as TaskInfoField);
     }
     if (legacy || parsed.version === 1) {
-      for (const field of ROW_IDENTITY_FIELDS) {
-        if (!seen.has(field)) cleaned.push(field);
-      }
+      if (!seen.has('project')) cleaned.push('project');
+    } else if (
+      parsed.version === 2 &&
+      cleaned.length === LEGACY_V2_DEFAULT_SET.size &&
+      cleaned.every((field) => LEGACY_V2_DEFAULT_SET.has(field))
+    ) {
+      return [...DEFAULT_TASK_INFO_FIELDS];
     }
     return cleaned;
   } catch (err) {
@@ -953,7 +1056,7 @@ export function persistTaskInfoFields(fields: readonly TaskInfoField[], mode: Ta
   const storage = safeStorage();
   if (!storage) return;
   try {
-    storage.setItem(sidebarModeKey(TASK_INFO_KEY, mode), JSON.stringify({ version: 2, fields }));
+    storage.setItem(sidebarModeKey(TASK_INFO_KEY, mode), JSON.stringify({ version: 3, fields }));
   } catch (err) {
     log.warn('[useSidebarFilter] failed to persist taskInfo:', err);
   }
@@ -1200,6 +1303,147 @@ export function mergeVisibleReorder(
   // visibleNewOrder 里不在 currentFullOrder 的新置顶 id(刚 pin)→ 追加末尾。
   for (const id of queue) result.push(id);
   return result;
+}
+
+export interface VisibleProjectReorderMove {
+  movedId: string;
+  oldIndex: number;
+  newIndex: number;
+}
+
+function resolveCollapsedSingleMove(
+  visibleBefore: readonly string[],
+  visibleNewOrder: readonly string[],
+  comparisonKey: (id: string) => string,
+  move?: VisibleProjectReorderMove,
+): { movedIdentity: string; targetIdentity: string; position: ManualProjectDropPosition } | null {
+  if (
+    move &&
+    move.oldIndex !== move.newIndex &&
+    move.oldIndex >= 0 &&
+    move.newIndex >= 0 &&
+    move.oldIndex < visibleBefore.length &&
+    move.newIndex < visibleNewOrder.length
+  ) {
+    const movedIdentity = comparisonKey(move.movedId);
+    if (
+      comparisonKey(visibleBefore[move.oldIndex] as string) === movedIdentity &&
+      comparisonKey(visibleNewOrder[move.newIndex] as string) === movedIdentity
+    ) {
+      if (move.newIndex < move.oldIndex) {
+        const nextNeighbor = visibleNewOrder[move.newIndex + 1];
+        if (nextNeighbor != null) {
+          return {
+            movedIdentity,
+            targetIdentity: comparisonKey(nextNeighbor),
+            position: 'before',
+          };
+        }
+      } else {
+        const prevNeighbor = visibleNewOrder[move.newIndex - 1];
+        if (prevNeighbor != null) {
+          return {
+            movedIdentity,
+            targetIdentity: comparisonKey(prevNeighbor),
+            position: 'after',
+          };
+        }
+      }
+    }
+  }
+
+  if (visibleBefore.length !== visibleNewOrder.length || visibleBefore.length < 2) return null;
+  const beforeIds = visibleBefore.map(comparisonKey);
+  const afterIds = visibleNewOrder.map(comparisonKey);
+  let firstDiff = -1;
+  let lastDiff = -1;
+  for (let i = 0; i < beforeIds.length; i += 1) {
+    if (beforeIds[i] !== afterIds[i]) {
+      if (firstDiff < 0) firstDiff = i;
+      lastDiff = i;
+    }
+  }
+  if (firstDiff < 0 || lastDiff <= firstDiff) return null;
+
+  if (afterIds[firstDiff] === beforeIds[lastDiff]) {
+    let matchesUpward = true;
+    for (let i = firstDiff + 1; i <= lastDiff; i += 1) {
+      if (afterIds[i] !== beforeIds[i - 1]) {
+        matchesUpward = false;
+        break;
+      }
+    }
+    if (matchesUpward) {
+      return {
+        movedIdentity: afterIds[firstDiff] as string,
+        targetIdentity: afterIds[firstDiff + 1] as string,
+        position: 'before',
+      };
+    }
+  }
+
+  if (afterIds[lastDiff] === beforeIds[firstDiff]) {
+    let matchesDownward = true;
+    for (let i = firstDiff; i < lastDiff; i += 1) {
+      if (afterIds[i] !== beforeIds[i + 1]) {
+        matchesDownward = false;
+        break;
+      }
+    }
+    if (matchesDownward) {
+      return {
+        movedIdentity: afterIds[lastDiff] as string,
+        targetIdentity: afterIds[lastDiff - 1] as string,
+        position: 'after',
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
+ * 合并可见项目列表的拖拽重排到全量手动序。
+ * - 未折叠溢出时沿用 mergeVisibleReorder（保持跨机器/筛选隐藏项原槽位）。
+ * - 折叠溢出时，在当前设备段和筛选范围的完整项目序（含折叠项）内相邻插入，
+ *   再填回该范围原有的槽位；其它设备和被过滤项目不移动。
+ */
+export function applyVisibleProjectReorder(
+  currentFullOrder: readonly string[],
+  visibleBefore: readonly string[],
+  visibleNewOrder: readonly string[],
+  options: {
+    collapsedScope?: readonly string[];
+    move?: VisibleProjectReorderMove;
+    comparisonKey?: (id: string) => string;
+  },
+): string[] {
+  const keyOf = options.comparisonKey ?? ((id: string) => id);
+  if (!options.collapsedScope) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const scopeIdentities = new Set(options.collapsedScope.map(keyOf));
+  const scopedOrder = currentFullOrder.filter((id) => scopeIdentities.has(keyOf(id)));
+  const scopedIdentities = new Set(scopedOrder.map(keyOf));
+  if (visibleNewOrder.some((id) => !scopedIdentities.has(keyOf(id)))) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const resolved = resolveCollapsedSingleMove(visibleBefore, visibleNewOrder, keyOf, options.move);
+  if (!resolved || resolved.movedIdentity === resolved.targetIdentity) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const sourceIndex = scopedOrder.findIndex((id) => keyOf(id) === resolved.movedIdentity);
+  if (sourceIndex < 0) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const [sourceRepresentative] = scopedOrder.splice(sourceIndex, 1);
+  const targetIndex = scopedOrder.findIndex((id) => keyOf(id) === resolved.targetIdentity);
+  if (targetIndex < 0) {
+    return mergeVisibleReorder(currentFullOrder, visibleNewOrder, keyOf);
+  }
+  const insertIndex = resolved.position === 'after' ? targetIndex + 1 : targetIndex;
+  scopedOrder.splice(insertIndex, 0, sourceRepresentative as string);
+  return mergeVisibleReorder(currentFullOrder, scopedOrder, keyOf);
 }
 
 /** Build the same pinned drag request for the expanded sidebar and collapsed rail. */

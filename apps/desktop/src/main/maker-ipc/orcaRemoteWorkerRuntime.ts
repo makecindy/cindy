@@ -12,6 +12,8 @@
  */
 import {
   type InputDeliveryProjection,
+  type OrcaRemoteWorkerModelIdentity,
+  readOrcaWorkerModelIdentity,
   DL_HISTORY_MESSAGES_CHANNEL,
   ORCA_REMOTE_WORKER_RELEASE_CHANNEL,
 } from '@cindy/device-link';
@@ -146,6 +148,7 @@ interface WorkerState {
   awaiting: AwaitingReport | null;
   /** 运行设备上的工作目录(只做展示)；重启后首次轮询时补读。 */
   workingDir: string | null;
+  modelIdentity?: OrcaRemoteWorkerModelIdentity;
   persistence: Promise<void>;
   reporting: Promise<void> | null;
   delivery: ReportDelivery | undefined;
@@ -400,7 +403,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     return {
       states,
       blockedHead: recovery?.kind === 'queue-head' && pendingQueue[0]?.clientId === recovery.clientId
-        && projection?.error?.startsWith('LAZY_CREATE_FAILED: [SUBSCRIPTION_ACCOUNT_UNAVAILABLE]')
+        && /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED): \[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\]/.test(projection?.error ?? '')
         && states[clientIds.indexOf(recovery.clientId)] === 'pending' ? recovery.clientId : undefined,
       dispatchedInput: projection?.dispatchedInput,
       // autoResumePending covers backoff and preparation; it is absent while the
@@ -525,7 +528,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       const receipt = await deps.readLeadReportReceipt(state.ref.leadSessionId, noticeId);
       const isCurrent = () => current(state) && state.awaiting === awaiting && awaiting.clientIds === pendingIds;
       if (!isCurrent()) return;
-      const message = `运行设备上的订阅账号不可用，派活消息 ${blocked} 仍在 Worker 队首。请在运行设备的任务中检查账号后重试原消息，避免重复派活。`;
+      const message = `运行设备上的订阅账号不可用，派活消息 ${blocked} 仍在 Worker 队首。可在本机打开该 Worker 的任务，重试原消息或撤回它，让后续消息继续。`;
       if (receipt !== 'unknown' || await deps.notifyBlockedInput(state.ref, noticeId, message, isCurrent)) {
         notice.retryAt = Infinity;
       }
@@ -621,14 +624,20 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       }
     }
     let active: Map<string, boolean>;
+    let identities: Map<string, OrcaRemoteWorkerModelIdentity | undefined>;
     try {
       const result = (await deps.invoke(deviceId, 'maker:list-active', [
-        { summary: true, snapshotVersion: 2 },
-      ])) as { sessions?: Array<{ sessionId?: unknown; isTurnRunning?: unknown }> };
+        { summary: true, snapshotVersion: 2, orcaWorkerModelSessionIds: states.map(state => state.ref.remoteSessionId) },
+      ])) as { sessions?: Array<{ sessionId?: unknown; isTurnRunning?: unknown; workerModelIdentity?: unknown }> };
       active = new Map(
         (Array.isArray(result?.sessions) ? result.sessions : [])
           .filter((entry) => typeof entry.sessionId === 'string')
           .map((entry) => [entry.sessionId as string, entry.isTurnRunning === true]),
+      );
+      identities = new Map(
+        (Array.isArray(result?.sessions) ? result.sessions : [])
+          .filter(entry => typeof entry.sessionId === 'string')
+          .map(entry => [entry.sessionId as string, readOrcaWorkerModelIdentity(entry.workerModelIdentity)]),
       );
       if (!states.some(current)) return;
       setReachable(deviceId, true);
@@ -643,7 +652,9 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       if (state.workingDir === null) await readWorkingDir(state);
       if (!current(state)) continue;
       const running = active.get(state.ref.remoteSessionId) === true;
-      const changed = running !== state.inTurn;
+      const identity = identities.get(state.ref.remoteSessionId);
+      const changed = running !== state.inTurn || JSON.stringify(identity) !== JSON.stringify(state.modelIdentity);
+      state.modelIdentity = identity;
       state.inTurn = running;
       try {
         await checkAwaiting(state, running);
@@ -891,6 +902,10 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
 
     hasPendingReport(proxySessionId: string): boolean {
       return workers.get(proxySessionId)?.awaiting != null;
+    },
+
+    modelIdentity(proxySessionId: string): OrcaRemoteWorkerModelIdentity | undefined {
+      return workers.get(proxySessionId)?.modelIdentity;
     },
 
     workingDir(proxySessionId: string): string | null {

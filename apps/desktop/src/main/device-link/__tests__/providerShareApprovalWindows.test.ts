@@ -10,6 +10,7 @@ const clipboard = vi.hoisted(() => ({ remember: vi.fn() }));
 vi.mock('../providerShareAvailability.js', () => ({ prepareShareAvailability: vi.fn(async () => null) }));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => state.scope,
+  getDataOwnerLifetime: () => 0,
   isAppSessionBoundaryPending: () => state.boundaryPending,
 }));
 vi.mock('../../textClipboard.js', () => ({ rememberIssuedClipboardText: clipboard.remember }));

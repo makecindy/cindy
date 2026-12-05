@@ -783,7 +783,7 @@ export class Maker {
     // Visible application tasks use the ordinary persistence path, but their
     // remote engine need not be installed on this controller either. The same
     // holds for a plugin engine of another computer: the plugin lives there.
-    const agent = (opts[LOCAL_AGENT_CLIENT] || opts.agentKind === 'acp') && opts.agentDeviceId
+    const agent = opts.agentDeviceId && (this.startDeviceAgentSession || opts[LOCAL_AGENT_CLIENT] || opts.agentKind === 'acp')
       ? this.agents[opts.agentKind] : this.requireAgent(opts.agentKind);
     const id = opts.id ?? generateSessionId();
     const localPiPackageGeneration = (
@@ -857,13 +857,13 @@ export class Maker {
       try {
         await this.lifecycleHooks.onBeforeStart({
           agentKind: opts.agentKind,
-          workingDir: opts.workingDir,
+          workingDir: startOpts.workingDir,
           ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
         });
       } catch (err) {
         this.logger.warn('lifecycleHooks.onBeforeStart threw; continuing session startup', {
           sessionId: id,
-          workingDir: opts.workingDir,
+          workingDir: startOpts.workingDir,
           error: String(err),
         });
       }
@@ -1252,6 +1252,8 @@ export class Maker {
       sessionInstanceId,
       agentKind: meta.agentKind,
       workDir: startOpts.workingDir,
+      projectDir: meta.projectDir,
+      workspaceKind: meta.workspaceKind,
       handle,
       hostStartupPreferences: opts.hostStartupPreferences,
       beforeTurn: this.lifecycleHooks.beforeTurn,
@@ -1263,6 +1265,7 @@ export class Maker {
       ),
       logger: this.logger,
       permissionMode: startOpts.permissionMode,
+      resumedFromNativeSession: Boolean(startOpts.resumeSessionId),
       // 透传 remoteHostId 让 host 层在 hot path 上能 O(1) 判 local/remote
       // (不用每次 send 回 DB 读 SessionMeta — register.ts checkWorkDirExists 走这条)。
       remoteHostId: meta.remoteHostId ?? null,
@@ -2027,7 +2030,10 @@ export class Maker {
    *              optional runtime 不注册 agent，并在这里明确返回 false。
    * authReady / identity: 走 deps.auth.getState()。
    */
-  async getAgentStatus(agentKind: AgentKind): Promise<{
+  async getAgentStatus(
+    agentKind: AgentKind,
+    options?: { binaryOnly?: boolean },
+  ): Promise<{
     binaryReady: boolean;
     binaryPath: string | null;
     authReady: boolean;
@@ -2046,6 +2052,16 @@ export class Maker {
       binaryPath = agent.getBinaryPath() || null;
     } catch {
       binaryPath = null;
+    }
+    // Callers that only gate on binary availability (send readiness, plugin route
+    // checks) can skip agent.getAuthState(), avoiding synchronous CLI spawns /
+    // auth-file reconciliation on every send.
+    if (options?.binaryOnly) {
+      return {
+        binaryReady: binaryPath !== null,
+        binaryPath,
+        authReady: false,
+      };
     }
     const auth = await agent.getAuthState();
     return {

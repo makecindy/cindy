@@ -55,6 +55,16 @@ describe('plugin delivery contract', () => {
     organizationId: null, defaultInstall: false,
     currentRelease: { id: 'release-1', version: '1.0.0', sha256: 'a'.repeat(64), sizeBytes: 42,
       publishedAt: '2026-07-19T00:00:00.000Z', icon: null } };
+  // Unit: a filtered catalogue must explicitly acknowledge its contract and contain only official public rows.
+  // One unacknowledged page or one community row distinguishes the compatibility/security branches.
+  it('validates the optional official model filter acknowledgement', () => {
+    const page = { schemaVersion: 2, plugins: [candidate], nextCursor: null, counts: null };
+    expect(parsePluginCatalogPage(page)).not.toHaveProperty('filterApplied');
+    expect(parsePluginCatalogPage({ ...page, filterApplied: 'official-model-engines' }).filterApplied).toBe('official-model-engines');
+    expect(() => parsePluginCatalogPage({ ...page, filterApplied: 'unknown' })).toThrow();
+    expect(() => parsePluginCatalogPage({ ...page, filterApplied: 'official-model-engines',
+      plugins: [{ ...candidate, publisherKind: 'personal' }] })).toThrow();
+  });
   it('keeps full catalog counts independent of the page size and rejects legacy removals on read pages', () => {
     const page = { schemaVersion: 2, plugins: [candidate], nextCursor: 'next',
       counts: { all: 200, public: 200, organization: 0, personal: 0 } };

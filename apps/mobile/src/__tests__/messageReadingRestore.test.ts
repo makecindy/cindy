@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
+import { shouldRestoreMobileReadingPosition } from '@/session/messageReadingPosition';
 
 // Execute the production initial-position effect with a deterministic native list boundary.
 const source = ts.createSourceFile('renderer.tsx', readFileSync(resolve(process.cwd(),
@@ -26,13 +27,17 @@ function visit(node: ts.Node) {
 }
 visit(source);
 
-function restore(focused: string | null = null, key = 'message') {
+function restore(
+  focused: string | null = null,
+  key = 'message',
+  options?: { listData?: Array<{ key: string }>; tailKey?: string },
+) {
   const scrollToIndex = vi.fn();
   const scrollToEndProgrammatically = vi.fn();
   const bindings = {
     historyPositioning: true,
     initialAnchorDoneRef: { current: false },
-    listData: [{ key: 'message' }],
+    listData: options?.listData ?? [{ key: 'message' }],
     initialRevealProgress: { setValue: vi.fn() },
     setListRevealed: vi.fn(),
     initialRevealGenerationRef: { current: 0 },
@@ -41,7 +46,13 @@ function restore(focused: string | null = null, key = 'message') {
     MOBILE_INITIAL_REVEAL_MAX_MS: 300,
     Easing: { step1: vi.fn() },
     focusedItemKeyRef: { current: focused },
-    reopeningPosition: { atEnd: false, anchor: { key, viewportOffset: -37 } },
+    reopeningPosition: {
+      atEnd: false,
+      anchor: { key, viewportOffset: -37 },
+      ...(options?.tailKey ? { readingTail: { clientId: options.tailKey } } : {}),
+    },
+    shouldRestoreMobileReadingPosition, canUseReadingTail: () => true,
+    readingTailRef: { current: { clientId: options?.listData?.at(-1)?.key ?? 'message' } },
     mobileMessageHistoryRowKeyByIdentity: vi.fn(),
     nearBottomRef: { current: true },
     setIsAwayFromBottom: vi.fn(),
@@ -76,6 +87,17 @@ describe('initial reading position', () => {
     expect(result.scrollToEndProgrammatically).toHaveBeenCalledWith(false);
     expect(result.nearBottomRef.current).toBe(true);
   });
+  it('opens at latest when newer messages arrived after the bookmark was saved', () => {
+    const result = restore(null, 'older', {
+      listData: [{ key: 'older' }, { key: 'new-reply' }],
+      tailKey: 'older',
+    });
+    expect(result.scrollToIndex).not.toHaveBeenCalled();
+    expect(result.scrollToEndProgrammatically).toHaveBeenCalledWith(false);
+    expect(result.nearBottomRef.current).toBe(true);
+  });
+
+
 });
 
 describe('reading position after real row measurements', () => {

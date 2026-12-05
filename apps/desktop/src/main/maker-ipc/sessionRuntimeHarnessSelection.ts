@@ -65,6 +65,19 @@ export function userStagedSelectionProjection(
   return profile ? { generation, source: 'user', profile } : null;
 }
 
+/** A resolved model group replaces a staged route as a whole, even when it picks the live location. */
+export function workerModelGroupRouteAxes(
+  target: { agentKind: SessionRuntimeProfile['agentKind']; agentDeviceId: string | null },
+  effective: Pick<SessionRuntimeProfile, 'agentKind' | 'agentDeviceId'> | null | undefined,
+  hasStagedSelection: boolean,
+): { harness?: SessionRuntimeProfile['agentKind']; agentDeviceId?: string | null } {
+  return {
+    ...(hasStagedSelection || target.agentKind !== effective?.agentKind ? { harness: target.agentKind } : {}),
+    ...(hasStagedSelection || !effective || target.agentDeviceId !== (effective.agentDeviceId ?? null)
+      ? { agentDeviceId: target.agentDeviceId } : {}),
+  };
+}
+
 export interface HarnessRuntimeSelectionDeps {
   withSessionLock<T>(sessionId: string, run: () => Promise<T>): Promise<T>;
   ownerEpoch(): string;

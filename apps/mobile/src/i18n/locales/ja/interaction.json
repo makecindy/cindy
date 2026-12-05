@@ -1,6 +1,32 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "「",
+    "metaSuffix": "」から · 匿名化済み",
+    "recordingInfo": "接続・音声デバイス等のログのみ、チャットは含みません。最大 {{mb}} MB、{{days}} 日間保持。",
+    "recordingStatus": "記録中 · {{size}}",
+    "reproduceHint": "問題を再現して戻り、「再現済み、アップロード」をタップ",
+    "estimateSize": "約 {{size}} KB",
+    "recent": "直近 30 分",
+    "all": "すべて（{{days}} 日以内）",
+    "reproducedUpload": "再現済み、アップロード",
+    "autoClose": "24 時間後に自動で記録を停止",
+    "noUpload": "アップロードしない",
+    "noThanks": "今は不要",
+    "enable": "記録を開始",
+    "upload": "アップロード",
+    "working": "準備中…",
+    "uploading": "アップロード中…",
+    "sending": "タスクに送信中…",
+    "failed": "完了できませんでした。再試行してください。",
+    "retry": "再試行",
+    "messageRecent": "スマートフォンの診断ログ（直近 30 分）",
+    "messageAll": "スマートフォンの診断ログ（すべての記録）",
+    "messageSinceEnabled": "スマートフォンの診断ログ（記録開始以降）",
+    "fileName": "スマートフォンの診断ログ {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "インストール",
+    "installSourceUnverified": "このコンピューターからこのカスタムマーケットのリポジトリ情報が届いていないため、スマートフォンからはインストールできません。そのコンピューターの Cindy とこのマーケットを更新してから、Agent に再試行させることができます。ここでは拒否のみできます。インストールするにはコンピューターで確認してください。",
     "mcpComplete": "完了",
     "mcpCancel": "キャンセル",
     "mode": {
@@ -44,6 +70,8 @@
     "exit": "プランモードを終了"
   },
   "panel": {
+    "recommended": "推奨",
+    "recommendedOption": "{{label}}（推奨）",
     "questionUnanswered": "未回答",
     "questionWithdrawn": "回答は不要になりました",
     "withdrawnDraft": "この質問への回答は不要になりました。\n{{reason}}\n下書きは保存されています。補足として送信できます。",
@@ -169,6 +197,10 @@
       "title": "リモートリクエストの対応が必要です",
       "label": "リクエスト"
     },
+    "phone_diagnostics": {
+      "title": "スマートフォンの診断ログ",
+      "label": "診断ログ"
+    },
     "input_handoff": {
       "title": "代理入力が必要です",
       "label": "代理入力"
@@ -178,6 +210,7 @@
     "readError": "巻き戻しプレビューを読み込めませんでした。再同期してからやり直してください。",
     "noFilesNote": "このメッセージ以降にプロジェクトファイルの変更はありません。続行すると後のチャットが削除されます。",
     "conversationOnlyNote": "利用できる Git の保存ポイントがないため、プロジェクトファイルを復元できません。続行するとこのメッセージ以降のチャットが削除され、ファイルは以前の状態に戻りません。",
+    "queuedBatchMessages": "このターンの以下のメッセージがまとめて取り消されます：",
     "gitSafetyDisabledNote": "Git の安全な保存ポイントが無効なため、プロジェクトファイルを復元できません。パソコンの設定で有効にしてください。続行するとこのメッセージ以降のチャットが削除されます。",
     "moreFiles": "他に {{count}} 件のファイル",
     "stats": "{{count}} 件のファイル · +{{insertions}} / -{{deletions}} 行",
@@ -210,6 +243,17 @@
     "fromWorkerNamed": "Worker「{{role}}」からのメッセージ",
     "fromWorker": "Worker からのメッセージ",
     "fromWorkerBatch": "システムから報告された {{count}} 件の Worker 結果",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "Worker の報告 {{count}} 件",
+      "task": "別のタスク",
+      "autoDone": "Worker の完了後に自動で返送",
+      "autoFailed": "Worker が異常終了 · 自動で返送",
+      "openTask": "タスクを開く",
+      "expand": "全文を表示",
+      "collapse": "折りたたむ"
+    },
     "emptyMessageBody": "（空のメッセージ）"
   },
   "contextSheet": {
@@ -221,7 +265,8 @@
       "complete": "完了",
       "budgetLimited": "上限に到達",
       "usageLimited": "使用量制限中",
-      "capacityLimited": "モデルサービスが混雑"
+      "capacityLimited": "モデルサービスが混雑",
+      "networkWaiting": "ネットワーク復旧待ち"
     },
     "goalLabel": "ゴール",
     "goalObjectiveAccessibility": "ゴールの内容",
@@ -246,7 +291,8 @@
     "enablePhotoPermission": "写真アクセスをオンにする",
     "enable": "オンにする",
     "icloudTimeout": "写真がまだ iCloud からダウンロード中で、タイムアウトしました。ネットワークを確認して再試行してください。",
-    "photoNotReadable": "この写真は現在読み込めません（iCloud からのダウンロードが未完了の可能性があります）。後でもう一度お試しください。"
+    "photoNotReadable": "この写真は現在読み込めません（iCloud からのダウンロードが未完了の可能性があります）。後でもう一度お試しください。",
+    "goalNetworkHint": "ネットワークまたはプロキシが一時的に利用できません。復旧後に目標を自動で再開します"
   },
   "pluginSetup": {
     "remoteDesktop": "デスクトップを開く",

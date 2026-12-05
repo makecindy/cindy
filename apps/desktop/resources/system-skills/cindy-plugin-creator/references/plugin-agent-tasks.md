@@ -241,6 +241,8 @@ await cindy.tasks.updatePage({ taskId, phase: 'completed', preview: '已检查 3
 - 独立完成一项工作：`cindy.tasks.create` 新建普通任务，再用 `send` 开始执行。保存 taskId 后可继续同一任务。
 - 需要更新插件页面：查询 `getRun/listRuns` 与 `readMessages`；没有默认回叫，不自动唤醒伙伴或 Agent。
 
+任务权限、模型设置及后续管理见 §4.11.4，可调用 `ghost_forge_guide({section:"4.11.4"})` 读取。
+
 用户界面统一叫「新建任务」「打开任务」「继续任务」。任务能使用什么模型、工具和权限，由普通任务配置与用户授权决定。
 插件身份／业务关联在调用方保存，不把普通任务做成另一种产品对象。伙伴的完成回叫只属于伙伴自己的流程。
 
@@ -252,7 +254,7 @@ await cindy.tasks.updatePage({ taskId, phase: 'completed', preview: '已检查 3
 
 插件需要向项目、已有任务或伙伴投递内容时，使用独立的 `cindy.targets`（仅本机 Desktop 逻辑页，需要同时声明并获批 `agent.tasks: true` 与独立的 `agent.targets: true`）。先检查 `typeof cindy.targets?.list === 'function'`；旧客户端没有此入口，不调用私有 IPC 或自动改投别处。Host 只提供查询、解析和投递；选择 UI、临时选择及固定目标配置由插件自己维护。独立权限 `agent:targets` 会在既有安装/更新确认中展示；旧 tasks 批准和历史未知字段不授予目标访问。缺新批准只阻止新接口，首次调用复用既有宿主确认，不影响旧插件能力。
 
-- `list({targetKind:'project'|'task'|'bot'})`：返回 `{targets:[{kind,id,label,detail}]}`，只含本机可用目标的名称和目录/说明，不含消息历史。插件可自行搜索和展示列表，最近活动只用于排序。
+- `list({targetKind:'project'|'task'|'bot'})`：返回 `{targets:[{kind,id,label,detail,alias?}]}`，只含本机可用目标的名称和目录/说明，不含消息历史。插件可自行搜索和展示列表，最近活动只用于排序。项目的 `label` 优先用用户在 Cindy 侧栏设置的名称；用户改过名时 `alias` 为该名称，`label` 与它一致；未改过名或别名读取失败时没有 `alias`，`label` 回退目录名。`detail` 始终为目录路径。认项目请用 `id`，不要依赖 `label`、`alias` 匹配。
 - `resolve({target:{kind,id}})`：复核已保存或本次选择的目标，返回最新 `{kind,id,label,detail}`。只查询，不创建任务、不打开 UI、不保存绑定；固定目标失效返回 TARGET_UNAVAILABLE，不自动替换。插件可将 `{kind,id}` 存入自己的配置。project 的 id 是 Cindy 已有项目目录，task/bot 的 id 是任务/伙伴标识。
 - `resolve({session:sessionId})`：按会话查询同样的目标元数据。普通可用任务返回 `kind:'task'`，伙伴主对话返回 `kind:'bot'` 且 `id` 为伙伴 ID；伙伴的其他会话、失效或不可用会话返回 `TARGET_UNAVAILABLE`。`session` 与 `target` 必须二选一，同时传入返回 `INVALID_PARAMS`；只查询，不创建或切换会话。
 - `send({target:{kind,id},requestKey,text,context?,title?,autoTitle?,route?,permissionMode?,delivery?,attachments?})`：直接指定目标，Host 当次复核。project 在目录中新建普通任务，可传统一模型目录的 route 和已授权范围内的 permissionMode；task/bot 沿用接收方模型、权限、目录，不接受 route 或 permissionMode。`delivery` 为 `queue | steer`，缺省 queue；project 不接受 steer。steer 尝试同轮注入，不停止当前轮，空闲或插话暂不可用时入队。返回 `{taskId,accepted:true,delivery:"queue"|"steer"}` 表示实际接受路径，不表示执行完成。筛查拒绝返回 DELIVERY_REJECTED，不入队重试；ACK 未知返回 DELIVERY_UNCERTAIN，不得换键重发。不开放读取任意任务历史或改模。
@@ -334,7 +336,7 @@ IM 里的一个提问，Agent 常常用 `send_to_session` 开一件任务去做�
 任务里会再起一轮，但这一轮不是插件发的，插件原本读不到它，结果就停在 Cindy 里。
 `tasks.capabilities().followUps === true` 时，`tasks.send` 可以另传 `followUps: true`（只接受 `true`）：
 
-- 这一轮里用 `send_to_session` **新开**的任务会被记下。它之后发回本任务的每条消息，宿主都排成单独的一轮，
+- 这一轮里用 `send_to_session` **新开**的任务会被记下。支持跨电脑关联的宿主也会记下在同账号另一台电脑上新开的任务。它之后发回本任务的每条消息，宿主都排成单独的一轮，
   并为本插件记一条**后续轮次**：`getRun` / `listRuns` 照常能读到，带 `followUpOf`（开出那件任务的 runId），
   进展（`progressForRun`）和最终回答（`outputMessageId`）的读法与普通 run 相同。
 - 只认那件任务的来信：用户在 Cindy 里对本任务说的话、别的任务发来的消息、这一轮之外开的任务都不会变成后续轮次。
@@ -349,6 +351,10 @@ IM 里的一个提问，Agent 常常用 `send_to_session` 开一件任务去做�
   （例如只为主人本人的提问开启）。
 - `followUps` 只在为 `true` 时参与幂等摘要，不带它的请求与旧版一样。旧 Host 没有该能力时不要传（会被当作未知字段拒绝），
   这时结果仍只留在 Cindy。
+
+## 4.11.4 插件任务的权限与管理
+
+任务创建、目标选择与投递见 §4.11.3。
 
 ### 新建任务的权限选择（可选）
 
@@ -479,7 +485,7 @@ const page = await cindy.tasks.readMessages({ taskId: task.taskId, limit: 50 });
 Codex 使用已结束的 commentary，Claude 和 Pi 使用明确以调用工具结束的助手文本。
 没有明确进展的轮次可以只发最终答复。旧宿主继续按原有的 outputMessageId 读取最终答复。
 
-**边生成边显示（新增接口，尚未发布）**：`capabilities().runPreview === true` 时，`getRun` 在
+**边生成边显示**：`capabilities().runPreview === true` 时，`getRun` 在
 `status === 'running'` 且任务当前执行的正是这次输入时，可额外返回 `preview: { text }`：
 Agent 正在输出的那一段回答（最多 32768 个 UTF-16 字符，超出只保留开头），已去掉内部引用标记。
 它只是过程中的草稿：一次工具调用后会从新的一段重新开始，不是完整回答，也不是最终结果；
@@ -575,6 +581,13 @@ instanceId、generation、outcome（completed/failed/cancelled/interrupted）及
 - 只读，不能发送消息、修改、归档或停止任务；需要这些操作请改用 `cindy.tasks` / `cindy.targets` 并声明对应权限。状态变化不推送，插件自行按需刷新。
 
 `openSession({sessionId, deviceId?})` 可在桌面主窗口打开本机或同账号其他电脑上的可见普通会话，包括独立对话。除 `agent.observe` 外，还需声明并获批 `agent.hostTools: ['history']`。先检测 `typeof cindy.observe?.openSession === 'function'`。远程目标传设备 ID 和原始会话 ID 两个字段。如 `list_sessions` 返回 `deviceId::sessionId`，取该设备组的 ID 并移除会话 ID 的设备前缀。省略设备或传 `local` 表示本机。宿主按指定设备核验目标，返回 `{opened:true}` 表示已交给原生导航；不可见或不存在返回 `TARGET_UNAVAILABLE`，远程连接不可用返回 `REMOTE_UNAVAILABLE`。本方法只导航，不返回会话数据。
+
+`sessionStatus({sessionIds, deviceId?})` 用于给已有的普通项目任务或独立对话显示侧栏状态点。先检测 `typeof cindy.observe?.sessionStatus === 'function'`。沿用 `openSession` 的 `agent.observe` 和 `agent.hostTools: ['history']` 批准。仅有 `observe` 批准的插件仍可通过 `projectTasks` 查看本机项目任务。
+
+- 在 Desktop 插件逻辑页调用。按会话记录所在电脑分组，每批传 1–200 个原始 ID。记录可以保存在 Desktop 或无界面 Host，`deviceId` 指保存记录的电脑。设备前缀的处理与 `openSession` 相同。可省略 `deviceId` 来查本机。
+- 结果形如 `{sessions:[{id:'s1',status:'awaiting'}]}`。同一 ID 在一批中只返回一次。状态取 `running | awaiting | error | done | idle`，`done` 表示侧栏仍有完成提醒。侧边追问在提升为独立任务后可查。隐藏、已删除、伙伴、Worker、Review 和缺失的 ID 均省略。回包只含 ID 和状态。
+- 跨电脑 Worker 在派活和执行两端均省略，已释放的 Worker 记录也会省略。Lead 汇总所属电脑上的待确认和错误。桌面侧栏还能叠加来自另一台电脑的 Worker 提问提示，这个提示只在控制端展示。仅有尚未派发的输入时，桌面可显示 `queued`，插件收到 `idle`。
+- 设备离线或回包无效时抛出 `REMOTE_UNAVAILABLE`，远程版本缺少该能力时抛出 `UNSUPPORTED_CAPABILITY`，权限不足时抛出 `PERMISSION_DENIED`。遇到错误或条目缺失时隐藏对应状态点。仅在打开视图或用户刷新时按需读取，切换账号、设备或失去批准时丢弃已显示及在途结果。
 
 ## 4.11.9 查看伙伴和状态
 

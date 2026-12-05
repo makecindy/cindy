@@ -16,10 +16,11 @@ export default {
       'export function DrawioPreview() { throw new Error("draw.io is outside this fixture"); }',
   },
   cases: {
-    default: { about: 'A spreadsheet that cannot be previewed opens in a compact centered non-modal window' },
-    markdown: { about: 'A Markdown document in a movable window beside the conversation' },
-    image: { about: 'An image still uses the existing modal preview shell' },
-    changed: { about: 'The same non-modal document window with the 「文件已变更」 hint at the top right' },
+    default: { about: 'An archive that cannot be previewed opens in a compact centered panel over the dimmed conversation' },
+    markdown: { about: 'A Markdown document in the same floating panel' },
+    image: { about: 'An image in the same floating panel' },
+    changed: { about: 'The same document panel with the 「文件已变更」 hint at the top right' },
+ origin/main
     stale: { about: 'A remote file whose refetch only reached a cached copy, marked 「历史副本」 in the header' },
   },
   async ready(page) {

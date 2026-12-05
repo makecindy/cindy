@@ -203,21 +203,25 @@ const AI_RENAME_BUSINESS_ERROR_KEYS = {
  * 无素材 / 供应商不支持 → 给出对应操作;老被控端没有该 channel / 版本不匹配 →
  * 提示升级;链路不通 → 提示离线;其余通用失败。
  */
-export function aiRenameFailureText(error: unknown): string {
+export function aiRenameFailureKey(error: unknown): string {
   const directCode = error instanceof Error ? readErrorCode(error) : '';
   const text = error instanceof Error ? `${directCode} ${error.message}` : String(error);
   for (const [code, key] of Object.entries(AI_RENAME_BUSINESS_ERROR_KEYS)) {
     if (text.includes(`[${code}]`) || directCode === code) {
-      return i18n.t(key);
+      return key;
     }
   }
   if (text.includes('CHANNEL_NOT_ALLOWED') || text.includes('VERSION_MISMATCH')) {
-    return i18n.t('session.menu.aiRenameUnsupported');
+    return 'session.menu.aiRenameUnsupported';
   }
   if (AI_RENAME_OFFLINE_ERROR_CODES.some((code) => text.includes(code))) {
-    return i18n.t('session.menu.aiRenameOffline');
+    return 'session.menu.aiRenameOffline';
   }
-  return i18n.t('session.menu.aiRenameFailed');
+  return 'session.menu.aiRenameFailed';
+}
+
+export function aiRenameFailureText(error: unknown): string {
+  return i18n.t(aiRenameFailureKey(error));
 }
 
 function readErrorCode(error: Error): string {

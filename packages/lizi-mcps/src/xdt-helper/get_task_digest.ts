@@ -37,6 +37,8 @@ export interface TaskDigestRoute {
   source_kind?: 'local' | 'device' | 'share';
   /** 供应电脑名称（脱敏：分享来源为 null，共享任务省略）。 */
   provider_device_name?: string | null;
+  /** 若由自定义路由 / 模型组持续托管，给出路由 id 与名称（共享任务省略）。 */
+  model_group?: { id: string; name: string };
 }
 
 /** Observed routes may include plugin engines outside the runtime selection contract. */
@@ -142,6 +144,7 @@ export function boundTaskDigest(raw: TaskDigestWire): TaskDigestWire {
     delete digest.last_route_change;
     if (digest.current_route) {
       delete digest.current_route.provider_device_name;
+      delete digest.current_route.model_group;
     }
   }
   if (payloadBytes(digest) > TASK_DIGEST_MAX_BYTES) {

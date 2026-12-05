@@ -44,7 +44,7 @@
     }
   },
   "upload": {
-    "shareReceiveFailed": "Não foi possível concluir o recebimento dos arquivos compartilhados. Libere espaço de armazenamento e reabra esta tela para tentar novamente.",
+    "shareReceiveFailed": "Não foi possível concluir o recebimento do conteúdo compartilhado. Reabra esta tela para tentar novamente.",
     "emptyFile": "Este arquivo está vazio e não pode ser enviado como anexo.",
     "fileTooLarge": "O arquivo excede {{limit}}, por isso só pode ser enviado por uma conexão direta com o computador, que não está disponível no momento. Verifique se o Cindy do computador está atualizado, mantenha este aplicativo aberto e tente novamente.",
     "cancelled": "Envio do anexo cancelado.",
@@ -103,7 +103,6 @@
     "missingRefinerTargetProvider": "O refinamento de voz está indisponível. Entre novamente em {{appName}} e tente de novo.",
     "emptyTranscript": "O reconhecimento de fala não retornou texto. Grave novamente.",
     "speakerFiltered": "Voz de outra pessoa ignorada",
-    "undoRefinement": "Restaurar original",
     "connectionInterrupted": "A conexão de voz foi interrompida. Verifique sua rede e tente novamente.",
     "recognitionStalled": "O reconhecimento de voz parou de retornar resultados. Tente novamente.",
     "transcriptKept": "{{message}} O texto reconhecido até agora foi mantido — você pode editá-lo diretamente.",
