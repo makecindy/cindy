@@ -77,7 +77,7 @@ export type { ClaudeSubagentTaskRegistration, ClaudeSubagentTaskUsage, PiRemoteF
 export type { AppliedRemoteRuntimeSelection, DeviceHostedLinkActivity } from './agents/base-agent.js';
 
 // core
-export { bindAsyncQuestionChannelReply } from './agents/shared/async-user-questions.js';
+export { withAsyncQuestionChannelReply, type AsyncQuestionChannelReply } from './agents/shared/async-user-questions.js';
 export * from './session.js';
 export * from './session-send-outcome.js';
 export * from './maker.js';

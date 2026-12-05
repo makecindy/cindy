@@ -330,7 +330,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import {
   toSessionDispatchOutcome, verifyPiResponsesCompletion, PI_CACHE_RECOVERY_EXPECTATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
@@ -387,7 +387,6 @@ import {
 import { createId } from '@paralleldrive/cuid2';
 import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import {
-  ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX,
   normalizeAndStampAskUserDecision,
 } from '@cindy/maker-shared/interaction';
 import { permissionModeOrAsk, resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
@@ -1902,7 +1901,7 @@ import {
   publishUiTurnDispatching,
   publishUiTurnUndispatched,
 } from './uiContinuationSignal.js';
-import { hasChannelQuestionRoute, questionSourceTurn, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
+import { createAsyncQuestionInputDispatcher } from './asyncQuestionInput.js';
 import { channelTurnSourceFor, noteChannelTurnSource } from './channelTurnSignal.js';
 import { readSilentStopAutoResumeSettings } from '../maker-host/silent-stop-auto-resume-store.js';
 import {
@@ -25245,67 +25244,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,
   });
   setRemoteInputPeerReadyListener(deviceId => inputCoordinator.onRemoteAccountDeviceReady(deviceId));
-  asyncQuestionInputDispatcher = async (session, text, signal, requestId, displayText, origin, attachments) => {
-    const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
-    const pausedBeforeAnswer = inputCoordinator.getProjection(session.id).queuePaused;
-    const inputGeneration = inputCoordinator.getGeneration(session.id);
-    // Stop aborts this boundary without bumping the generation, so capture it before any await.
-    const inputSignal = inputCoordinator.getInputAbortSignal(session.id, inputGeneration);
-    await inputCoordinator.ensureQueueRestored(session.id);
-    const assertCurrent = () => {
-      if (signal.aborted || inputSignal.aborted || maker.getSession(session.id) !== session || inputCoordinator.getGeneration(session.id) !== inputGeneration) throw new Error('Question session changed');
-      if (inputCoordinator.isExecutionPaused(session.id)) throw new Error('Question session is paused');
-      if (sharedTask && (!sharedTask.isCurrent() || !sharedTask.authorize('input.send'))) throw new Error('[PERMISSION_DENIED] SharedTask task access denied');
-    };
-    const meta = await maker.getSessionMeta(session.id);
-    assertCurrent();
-    if (!meta) throw new Error('Question session is no longer available');
-    const hash = createHash('sha256').update(text);
-    if (attachments?.length) {
-      hash.update('\0');
-      hash.update(JSON.stringify(attachments.map((file) => [
-        file.url ?? '',
-        file.path,
-        file.name,
-        file.size,
-        file.mimeType,
-        file.annotated === true,
-        file.base64 ? file.base64.length : 0,
-      ])));
-    }
-    const digest = hash.digest('hex');
-    // The question card already shows this answer: history keeps the readable copy for
-    // search, previews and older clients, and this identity keeps it out of the conversation.
-    let item = await buildSessionControlInputItem({ targetSessionId: session.id, message: text,
-      persistedContent: displayText, clientId: `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}${requestId}:${digest}`, meta, inheritTargetPlanMode: true,
-      ...(attachments?.length ? { files: attachments } : {}) });
-    item = stampSharedTaskInput(item, sharedTask, item.createOpts);
-    item = stampTrustedDeviceLinkQueuedOrigin(
-      stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), isDeviceLinkInvoke()),
-      isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(),
-    );
-    assertCurrent();
-    const channelAnswer = !sharedTask && hasChannelQuestionRoute(origin);
-    if (channelAnswer) stampTelegramQuestionAnswer(item, origin);
-    if (!pausedBeforeAnswer && (!channelAnswer || session.getCurrentTurnOrigin() === questionSourceTurn(origin))) {
-      const outcome = await inputCoordinator.steerControlInput(session.id, { item }, {
-        session, turnGeneration: session.getTurnGeneration(), beforeMutation: async () => assertCurrent(),
-      });
-      // An uncertain ACK is already held in the coordinator's paused queue. Never resume or replay it.
-      if (outcome === 'steered' || outcome === 'queued') {
-        noteAsyncQuestionReplyClientId(requestId, item.clientId);
-        return;
-      }
-      if (outcome === 'rejected') throw new Error('Question answer was not accepted');
-    }
-    assertCurrent();
-    inputCoordinator.enqueue(session.id, item);
-    noteAsyncQuestionReplyClientId(requestId, item.clientId);
-    // An answer submitted after Stop explicitly resumes; a newer Stop still wins the race.
-    // An ACK-uncertain steer keeps its protective pause: only an explicit user decision may re-dispatch it.
-    if (pausedBeforeAnswer && inputCoordinator.getProjection(session.id).queuePaused &&
-      !inputCoordinator.isPausedForUncertainDelivery(session.id)) inputCoordinator.resume(session.id);
-  };
+  asyncQuestionInputDispatcher = createAsyncQuestionInputDispatcher({
+    maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId,
+    stampOrigin(item, sharedTask) {
+      item = stampSharedTaskInput(item, sharedTask, item.createOpts);
+      item = stampTrustedDeviceLinkQueuedOrigin(
+        stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), isDeviceLinkInvoke()),
+        isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(),
+      );
+      return item;
+    },
+  });
 
   explicitStopImpl = async (sessionId, options) => {
     await inputCoordinator.ensureQueueRestored(sessionId);

@@ -1,4 +1,3 @@
-import { bindAsyncQuestionChannelReply } from '@cindy/maker-core';
 import { channelQuestionAnswerOrigin } from '../maker-ipc/telegramQuestionReply.js';
 import { beginOfficialCardTurn, observeOfficialFeishuReply } from './taskCards.js';
 /**
@@ -36,12 +35,13 @@ import { beginChannelToolScope, type HookTurnScope } from '../im/shared/channelT
 import { restoreAutoReviewUserIntent } from '../maker-ipc/autoReviewUserIntent.js';
 import { getSessionRuntimeStartOverride } from '../maker-ipc/sessionRuntimeControl.js';
 
-import { randomUUID } from 'node:crypto';
+import { randomUUID, createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import { TASK_IMAGE_MAX_BYTES } from '../cindy-media/taskImageDeliveryCore.js';
 import { readImRuntimePorts, type ImRuntimePorts } from '../im/shared/runtimePorts.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
 import { listMessagesForAgentHandoff } from '../localDb/agentHandoffHistory.js';
 import { isUnsafeLocalTaskImagePath, localTaskImagePath, rewriteTaskImageReferences } from '../cindy-media/taskImageMarkdown';
@@ -2039,13 +2039,13 @@ export function createMakerHookSessionRunner(
                 const send = req.sendQuestionReply;
                 if (question.delivery === 'async' && send && req.source?.im === 'feishu') {
                   const questionSession = session;
-                  const key = randomUUID();
-                  const observe = observeOfficialFeishuReply(session.id, final => send(final, key));
-                  const activate = (instance: object) => instance === questionSession ? observe(instance) : undefined;
+                  const owner = getCurrentDbClientSnapshot();
+                  const activate = (instance: object, clientId: string = randomUUID()) => instance === questionSession
+                    ? observeOfficialFeishuReply(questionSession.id, final => send(final, createHash('sha256').update(clientId).digest('hex')), owner)(instance)
+                    : undefined;
                   const answerOrigin = channelQuestionAnswerOrigin(origin, activate);
                   await req.onQuestion!(question, { ...controls, answer(decision) {
-                    bindAsyncQuestionChannelReply(decision, { origin: answerOrigin, onDispatching: () => activate(questionSession) });
-                    controls.answer(decision);
+                    controls.answer(decision, { origin: answerOrigin, onDispatching: () => activate(questionSession) });
                   } });
                 } else {
                   await req.onQuestion!(question, controls);

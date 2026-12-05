@@ -180,7 +180,7 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/maker-core')>();
   return {
     Session: actual.Session,
-    bindAsyncQuestionChannelReply: actual.bindAsyncQuestionChannelReply,
+    withAsyncQuestionChannelReply: actual.withAsyncQuestionChannelReply,
     hasSessionPermissionUpdates: actual.hasSessionPermissionUpdates,
     isAutoReviewUnavailableNotice: actual.isAutoReviewUnavailableNotice,
     isAutoReviewNoAvailableModelNotice: actual.isAutoReviewNoAvailableModelNotice,
@@ -4592,7 +4592,7 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
     fakeMaker.createSession.mockResolvedValueOnce(session as never);
     fakeMaker.getSession.mockReturnValue(session);
     const answer = Promise.withResolvers<import('@cindy/maker-core').InteractionDecision>();
-    installDesktopInteractionHandler(session, () => answer.promise, undefined, (_id, decision) => answer.resolve(decision));
+    installDesktopInteractionHandler(session, () => answer.promise, undefined, (_id, decision) => answer.resolve({ ...decision }));
     let click!: (button: string, text?: string) => Promise<boolean>;
     const publisher = createHookQuestionPublisher({ requestId: 'turn', sequential: true,
       send: () => true, register: (_id, callback) => { click = callback; return () => {}; } });
