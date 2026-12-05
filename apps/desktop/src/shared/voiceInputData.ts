@@ -1,7 +1,11 @@
 import {
+  normalizeRealtimeTierVoicePreferences,
   normalizeRealtimeVoicePreferences,
   normalizeRealtimeVoiceSelection,
+  normalizeRealtimeVoiceTier,
   type RealtimeVoiceSelection,
+  type RealtimeVoiceTier,
+  type RealtimeVoiceTierVoicePreferences,
 } from './realtimeVoice.js';
 import {
   normalizeCompanionVoiceOverrides,
@@ -108,7 +112,11 @@ export interface VoiceInputDictionaryCandidate {
 export interface VoiceInputSettings {
   /** App-wide default voice conversation mode override; absent follows DEFAULT_VOICE_CALL_MODE ('realtime'). */
   voiceCallMode?: VoiceCallMode | null;
-  /** App-wide global realtime voice selection override; absent follows the available catalog. */
+  /** Server-switchable recommended realtime tier override ('pro'); absent follows 'standard'. */
+  defaultRealtimeTier?: RealtimeVoiceTier | null;
+  /** Per-tier voice/speed preferences while following recommended tiers (never snapshots modelId). */
+  realtimeTierVoicePreferences?: RealtimeVoiceTierVoicePreferences;
+  /** App-wide global realtime voice selection override (Custom mode); absent follows recommended tiers. */
   defaultRealtimeSelection?: RealtimeVoiceSelection | null;
   /** Last saved global realtime selection when cleared/switched, for picker continuity. */
   previousDefaultRealtimeSelection?: RealtimeVoiceSelection | null;
@@ -665,6 +673,11 @@ export function normalizeVoiceInputSettings(
   if (!raw || typeof raw !== 'object') return defaults;
   const candidate = raw as Partial<VoiceInputSettings>;
   const voiceCallMode = normalizeVoiceCallMode(candidate.voiceCallMode);
+  const rawRealtimeTier = normalizeRealtimeVoiceTier(candidate.defaultRealtimeTier);
+  const defaultRealtimeTier = rawRealtimeTier === 'pro' ? 'pro' : undefined;
+  const realtimeTierVoicePreferences = normalizeRealtimeTierVoicePreferences(
+    candidate.realtimeTierVoicePreferences,
+  );
   const defaultRealtimeSelection = normalizeRealtimeVoiceSelection(candidate.defaultRealtimeSelection);
   const previousDefaultRealtimeSelection = normalizeRealtimeVoiceSelection(
     candidate.previousDefaultRealtimeSelection,
@@ -690,6 +703,8 @@ export function normalizeVoiceInputSettings(
       : defaults.shortcut;
   return {
     ...(voiceCallMode ? { voiceCallMode } : {}),
+    ...(defaultRealtimeTier ? { defaultRealtimeTier } : {}),
+    ...(Object.keys(realtimeTierVoicePreferences).length ? { realtimeTierVoicePreferences } : {}),
     ...(defaultRealtimeSelection ? { defaultRealtimeSelection } : {}),
     ...(previousDefaultRealtimeSelection ? { previousDefaultRealtimeSelection } : {}),
     ...(defaultSentencePlaybackOverride !== undefined ? { defaultSentencePlaybackOverride } : {}),

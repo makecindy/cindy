@@ -426,6 +426,8 @@ export interface AgentInputQueuedMessage {
         displayText?: string;
         /** 发出本条的 Lead / Worker 会话；接收方据此渲染可点击的来源标签。老快照没有。 */
         senderSessionId?: string;
+        /** 发出本条消息时，来源任务中对应那一段对话的锚点消息 clientId（仅用于点击定位）。 */
+        senderMessageClientId?: string;
         autoBridge?: true;
         autoBridgeBatchCount?: number;
       }
@@ -449,6 +451,8 @@ export interface AgentInputQueuedMessage {
          */
         kind: 'session';
         senderSessionId: string;
+        /** 发出本条消息时，来源任务中对应那一段对话的锚点消息 clientId（仅用于点击定位）。 */
+        senderMessageClientId?: string;
         /** 原始可编辑正文；单独保留以兼容未来可能加入的派发包装。 */
         displayText: string;
         /**
@@ -703,8 +707,9 @@ export function queuedMessageRetryToken(queued: AgentInputQueuedMessage): string
 
 /**
  * 队列崩溃恢复快照不能持久化跨设备引用正文、瞬时 Bot 状态或尚未落库的
- * 原用户消息自动继续标记。它们只在当前进程内存中存活；恢复后正文保留
- * fail-closed 标记，Bot 状态必须重新查询，手动恢复不能冒充自动继续。
+ * 原用户消息自动继续标记。它们只在当前进程内存中存活；恢复后引用只保留
+ * 快照标记（被控端不在本机重新解析，只把链接文字发给 Agent），Bot 状态必须
+ * 重新查询，手动恢复不能冒充自动继续。
  */
 export function sanitizeQueuedMessageForPersistence(
   item: AgentInputQueuedMessage,

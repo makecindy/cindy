@@ -96,7 +96,7 @@ type DispatchResult =
   | { ok: false; errorCode: string; message: string };
 
 /** `permissionSynced`: the lane was reused and its permission reconciled just now (`syncLanePermission`). */
-type LaneResult = { ok: true; sessionId: string; created?: boolean; replacedSessionId?: string; permissionSynced?: boolean } | { ok: false; errorCode: string; message: string };
+type LaneResult = { ok: true; sessionId: string; workingDir?: string; created?: boolean; replacedSessionId?: string; permissionSynced?: boolean } | { ok: false; errorCode: string; message: string };
 
 interface TurnExecution {
   instanceId: string;

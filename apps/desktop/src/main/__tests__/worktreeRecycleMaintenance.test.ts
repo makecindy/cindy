@@ -600,6 +600,56 @@ describe('durable worktree maintenance', () => {
     }
   });
 
+  // Requests paused before recycling could finish purged temporary folders (ENOENT on the lost
+  // .git, archive retry already spent) stayed paused for good. Unit: real folders, in-memory
+  // journal; minimal input is that record whose directory now holds only empty folders.
+  it('retries an emptied worktree once and relabels a missing-Git pause with a surviving file without retrying it', async () => {
+    const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-emptied-tree-migrate-'));
+    try {
+      const repoDir = path.join(tmp, 'repo');
+      const emptiedPath = path.join(repoDir, '.cindy-worktrees', 'emptied-wt');
+      const filledPath = path.join(repoDir, '.cindy-worktrees', 'filled-wt');
+      await fs.mkdir(path.join(emptiedPath, 'src', 'nested'), { recursive: true });
+      await fs.mkdir(filledPath, { recursive: true });
+      await fs.writeFile(path.join(filledPath, 'draft.txt'), 'uncommitted');
+      const makePaused = async (id: string, wtPath: string): Promise<WorktreeRecycleRecord> => ({
+        ...record(id),
+        meta: { ...record(id).meta, baseRepo: repoDir, path: wtPath },
+        reason: 'ENOENT',
+        attempts: 3,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
+        directoryIdentity: formatDirectoryIdentity(await fs.lstat(wtPath, { bigint: true })),
+        legacyArchiveRetry: true,
+        largeListingRetry: true,
+      });
+      state.records = [await makePaused('emptied-wt', emptiedPath), {
+        ...await makePaused('filled-wt', filledPath), emptiedTreeRetry: true,
+      }];
+      state.rows = ['emptied-wt', 'filled-wt'].map((id) => ({ id, status: 'archived', source: 'desktop', currentDatabase: true }));
+      closeAndRecycle.mockImplementation(async (sessionId: string) => {
+        const index = state.records.findIndex((item) => item.meta.sessionId === sessionId);
+        state.records[index] = { ...state.records[index], reason: 'git-metadata-missing', retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 10 } };
+      });
+
+      await maintenance.start();
+      expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('emptied-wt', 'archived');
+      expect(state.records[0].emptiedTreeRetry).toBe(true);
+      expect(state.records[1]).toMatchObject({
+        reason: 'git-metadata-missing', attempts: 3, emptiedTreeRetry: true,
+        retryPolicy: { state: 'paused', failures: 3, failedWorkMs: 2_000 },
+      });
+      expect(await fs.readFile(path.join(filledPath, 'draft.txt'), 'utf8')).toBe('uncommitted');
+
+      // One-shot budget: a later start does not loop if recycling pauses again.
+      maintenance.stop();
+      maintenance = new WorktreeRecycleMaintenance({ isReady: () => ready, recycleCurrentSession: closeAndRecycle });
+      await maintenance.start();
+      expect(closeAndRecycle).toHaveBeenCalledOnce();
+    } finally {
+      await fs.rm(tmp, { recursive: true, force: true });
+    }
+  });
+
   // Unit: automatic recycling must distinguish adjacent NTFS IDs even though
   // old Number stats collapsed them. Equal identities from filesystems with no birthtime still work.
   it('rejects rounded legacy identities for recycling and keeps exact equality without birthtime', async () => {

@@ -73,6 +73,8 @@ export interface MessageSessionOrigin {
    * device-link/sharedTaskMessageOrigin），此时标签只显示通用文案且不可点击。
    */
   senderSessionId?: string;
+  /** 发送方任务里触发这条消息所在对话段的锚点消息 clientId；点击来源标签时定位并高亮。 */
+  senderMessageClientId?: string;
   /** 发送时的来源任务标题快照；实时标题拿不到时回退用。 */
   senderSessionTitle?: string;
   /** 来源任务属于某个伙伴时：标签显示伙伴名与头像（名字优先取实时资料，其次用快照）。 */
@@ -105,7 +107,15 @@ export type MessageAutomationOrigin = MessageSchedulerOrigin | MessageSessionOri
 export type StoredMessageOrigin =
   | MessageSchedulerOrigin
   | (MessageSessionOrigin & { displayText?: string })
-  | { kind: 'orca'; senderLabel?: string; displayText?: string; senderSessionId?: string; autoBridge?: true; autoBridgeBatchCount?: number };
+  | {
+      kind: 'orca';
+      senderLabel?: string;
+      displayText?: string;
+      senderSessionId?: string;
+      senderMessageClientId?: string;
+      autoBridge?: true;
+      autoBridgeBatchCount?: number;
+    };
 
 /** 新任务「让插件选」的结果记录(第一条消息下方的一行说明)。 */
 export interface PluginModelRouteNote {
@@ -468,6 +478,11 @@ export interface Session {
   /** Host time when the task was explicitly archived (ISO 8601). Missing on older hosts and legacy/idle-archived rows. */
   archivedAt?: string | null;
   /**
+   * Host time of the last inbox Done on a task that stays open (active automation or pin), ISO 8601.
+   * null = never handled; missing (`undefined`) = the host predates it, so reading still settles the task.
+   */
+  inboxHandledAt?: string | null;
+  /**
    * 用户最近一次"按下发送"的时刻（ISO 8601，null = 从未发过）。
    * Sidebar 排序唯一时间轴：null ⟺ 草稿（归未分类），非 null 即按倒序上浮。
    * 与 updatedAt 解耦——改 model/effort/title 等字段不会动它。
@@ -481,6 +496,8 @@ export interface Session {
   source?: SessionSource;
   /** 外部 IM 渠道标识（如 'wechat' / 'slack' / 'feishu' / 'x'，或通用 'im'）。 */
   imChannel?: string | null;
+  /** 最近一条有效 user 消息是否由自动化任务发出（不含官方 IM hook）。 */
+  lastUserTurnFromAutomation?: boolean;
   /** This follow-up is also visible as an independent task. */
   sideChatPromoted?: true;
   /** Host-owned teammate link, also used by the existing history API. Display only. */
@@ -504,6 +521,12 @@ export interface Session {
   activeTurnStartedAt?: number | null;
   /** Host-confirmed pre-boot interruption generation; absent on older hosts. */
   interruptedTurnStartedAt?: number | null;
+  /**
+   * The host is continuing this pre-boot interruption automatically after restart: show
+   * "waiting to continue" instead of an error (`interruptedTurnStartedAt` is withheld meanwhile).
+   * Only meaningful while the turn is still unended; absent on older hosts.
+   */
+  autoContinuePending?: boolean;
   lastTurnEndedAt?: number | null;
   /**
    * worktree-parallel-sessions: 本 session 绑定的 git worktree 绝对路径（null = 无 worktree）。

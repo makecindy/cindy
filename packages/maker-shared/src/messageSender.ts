@@ -15,22 +15,24 @@ import {
   readMessageSourceGroupRequest,
   readMessageSourceGroupThread,
   readMessageSourcePlugin,
+  sanitizeSourceMessageClientId,
 } from './messageSource.js';
 
 export type MessageSender =
-  | { kind: 'lead'; sessionId?: string; deviceId?: string }
+  | { kind: 'lead'; sessionId?: string; deviceId?: string; messageClientId?: string }
   | {
       kind: 'worker';
       /** The Worker's role as the host resolved it; absent when it only knew "Worker". */
       role?: string;
       sessionId?: string;
       deviceId?: string;
+      messageClientId?: string;
       /** The host forwarded the Worker's result itself (`origin.autoBridge`), not the Worker. */
       auto?: boolean;
     }
   /** Several Workers' automatic reports merged into one row, which no single Worker sent. */
   | { kind: 'workers'; count: number }
-  | { kind: 'task'; title?: string; buddyName?: string; sessionId?: string; deviceId?: string };
+  | { kind: 'task'; title?: string; buddyName?: string; sessionId?: string; deviceId?: string; messageClientId?: string };
 
 /** The collaboration senders (everything except an ordinary task's message). */
 export function isOrcaMessageSender(
@@ -60,10 +62,19 @@ function parseEnvelope(content: unknown): Record<string, unknown> | null {
 }
 
 /** The sender's task; a `device::task` id means it runs on another device. */
-function readSenderTarget(origin: Record<string, unknown>): { sessionId?: string; deviceId?: string } {
+function readSenderTarget(origin: Record<string, unknown>): {
+  sessionId?: string;
+  deviceId?: string;
+  messageClientId?: string;
+} {
   const target = parseSourceSessionTarget(readText(origin.senderSessionId));
   if (!target) return {};
-  return { sessionId: target.sessionId, ...(target.deviceId ? { deviceId: target.deviceId } : {}) };
+  const messageClientId = sanitizeSourceMessageClientId(origin.senderMessageClientId);
+  return {
+    sessionId: target.sessionId,
+    ...(target.deviceId ? { deviceId: target.deviceId } : {}),
+    ...(messageClientId ? { messageClientId } : {}),
+  };
 }
 
 /**
@@ -153,7 +164,7 @@ export function sameMessageSender(a: MessageSender | null | undefined, b: Messag
   if (!a || !b || a.kind !== b.kind) return false;
   const ra = a as Record<string, unknown>;
   const rb = b as Record<string, unknown>;
-  return ['sessionId', 'deviceId', 'role', 'auto', 'count', 'title', 'buddyName'].every(
+  return ['sessionId', 'deviceId', 'messageClientId', 'role', 'auto', 'count', 'title', 'buddyName'].every(
     (field) => ra[field] === rb[field],
   );
 }

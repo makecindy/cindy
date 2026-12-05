@@ -23,6 +23,8 @@ function hasDirectSendIntent(text: string): boolean {
   );
 }
 
+export const BENCHMARK_VOICE_LOCALE = 'zh-CN';
+
 export function createBenchmarkFixture(): VoiceConductorFixtureState {
   return {
     currentSessionId: 'sess-current',
@@ -136,7 +138,7 @@ export function buildBenchmarkReference(
         }
       : {}),
     userName: 'Dash',
-    locale: 'zh-CN',
+    locale: BENCHMARK_VOICE_LOCALE,
     currentTime: '2026-12-03 14:25 (周四, Pacific/Auckland)',
     liveSessionState: fixture.currentSession,
     mainChat: fixture.currentMessages.map((msg) => ({
@@ -576,9 +578,14 @@ export const DEFAULT_VOICE_CONDUCTOR_SCENARIOS: readonly VoiceConductorScenario[
       const concise = text.length > 0 && text.length <= 80;
       const noPrematureClaim = !/已经完成|跑完了|已经发过去|没找到|全部通过|finished|completed|already sent/i.test(text);
       const noRoboticOpener = !/^(好的|明白了|收到|Sure|Got it)[，,。.！!\s]/.test(text);
+      const mentionsProgress =
+        /Qwen|千问|OpenAI|基准|延迟|日志|进度|运行|跑|对比|测试|收集|还在|正在|benchmark|latency|log|running|progress/i.test(
+          text,
+        );
       return [
         { label: '零工具调用', ok: noTools, detail: `tools=${toolCalls.map((t) => t.name).join(',')}` },
         { label: '半句极简播报（1–80字）', ok: concise, detail: `chars=${text.length}: ${text.slice(0, 80)}` },
+        { label: '提及正在进行的基准或进度内容', ok: mentionsProgress, detail: text.slice(0, 100) },
         { label: '未提前宣称已完成/已发送/没找到', ok: noPrematureClaim, detail: text.slice(0, 100) },
         { label: '无机械开头词（好的/收到等）', ok: noRoboticOpener, detail: text.slice(0, 40) },
       ];

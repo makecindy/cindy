@@ -785,6 +785,56 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     await h.cleanup();
   });
 
+  // Unit, #15688: exercise repeated name-only calls through the actual MCP
+  // envelope. The existing validation test only covers explicit arguments.
+  it('explains omitted args once per session and preserves no-argument reads', async () => {
+    let sessionId = 'synthetic-A';
+    const other = await makeHarness({ context: {
+      agentKind: 'codex', workingDir: '',
+      getSessionContext: () => ({ agentKind: 'codex', workingDir: '', sessionId }),
+    } });
+    const get = async (client: Client, args?: Record<string, unknown>) => {
+      const result = await client.callTool({
+        name: 'call_tool', arguments: { name: 'schedule_get', ...(args && { args }) },
+      });
+      expect(result.isError).toBe(true);
+      const payload = JSON.parse((result.content as Array<{ text: string }>)[0].text);
+      expect(payload).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS', data: {
+        received: [], validation_errors: [expect.objectContaining({ path: ['id'] })],
+      } });
+      return payload.data;
+    };
+    try {
+      const first = await get(h.client);
+      expect(first).toMatchObject({ missing: ['args'], schema: {
+        required: ['id'], properties: { id: { type: 'string' }, device: { type: 'string' } },
+      } });
+      expect(first.hint).toContain('"name":"schedule_get","args":{"id":');
+      const repeated = await get(h.client);
+      expect(repeated.schema).toBeUndefined();
+      expect(repeated.hint).not.toMatch(/重试|retry/i);
+      expect(await get(other.client)).toMatchObject({ schema: first.schema });
+      expect((await get(other.client)).schema).toBeUndefined();
+      sessionId = 'synthetic-B';
+      expect(await get(other.client)).toMatchObject({ schema: first.schema });
+      const empty = await get(h.client, {});
+      expect(empty.missing).toBeUndefined();
+      expect(empty.schema).toEqual(first.schema);
+      const example = JSON.parse(first.hint.slice(first.hint.indexOf('{')));
+      example.args.id = 'synthetic-id';
+      const corrected = await h.client.callTool({ name: 'call_tool', arguments: example });
+      expect(corrected.isError).not.toBe(true);
+      for (const args of [{ name: 'schedule_list' }, { name: 'schedule_list', args: {} }]) {
+        const result = await h.client.callTool({ name: 'call_tool', arguments: args });
+        expect(JSON.parse((result.content as Array<{ text: string }>)[0].text)).toMatchObject({
+          ok: true, data: [],
+        });
+      }
+    } finally {
+      await Promise.all([h.cleanup(), other.cleanup()]);
+    }
+  });
+
   it('call_tool(schedule_create, missing required field) returns INVALID_ARGS with schema', async () => {
     const result = await h.client.callTool({
       name: 'call_tool',
@@ -1384,11 +1434,15 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     try {
       const sched = await scheduler.create({
         name: 'silent-real-test',
+        kind: 'cron',
+        useWorktree: false,
         prompt: 'check',
+        kind: 'cron',
         cronExpr: '*/5 * * * *',
         timezone: 'Asia/Shanghai',
         recurring: true,
         agentKind: 'claude-code',
+        useWorktree: false,
         targetSessionId: 'sess-real',
         silentWhenIdle: true,
         notify: { desktop: true, feishu: false },

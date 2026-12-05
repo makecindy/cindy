@@ -740,7 +740,7 @@ try {
   // 2. A review through a Codex profile in the customized auxiliary chain (release table row 4):
   //    maker.oneShot('codex') reuses the local Codex host, so the request crosses this runtime's
   //    loopback proxy and must carry its token. The fixture's answer is not a review verdict,
-  //    so the tool-loop review continues; what matters is the route.
+  //    so the tool-loop reviewer reports an unparseable answer; what matters is the route.
   const chainFile = ownerScopedUserDataPath('auxiliary-model-settings.json');
   await fs.mkdir(path.dirname(chainFile), { recursive: true });
   await fs.writeFile(chainFile, JSON.stringify({ models: ['codex-gpt-5.4-mini'] }));
@@ -756,7 +756,7 @@ try {
   assert.ok(reviewRequests.length >= 1, 'the review reached the upstream through Codex');
   assert.ok(reviewRequests.every(request => request.url.endsWith('/responses')), 'as Codex Responses requests');
   assert.equal(rejectedCount(await logText()), rejectedBeforeReview, 'no review request was refused at the gate');
-  assert.equal(loopDecision, 'continue');
+  assert.equal(loopDecision, 'unparseable');
   console.log(`PASS a tool-loop review through a Codex profile crosses the loopback proxy with its token (${reviewRequests.length} upstream request(s), 0 refusals)`);
 
   // A synthetic ChatGPT login in the profile, so the next host uses cindy_openai with WebSockets.

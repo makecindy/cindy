@@ -26,7 +26,7 @@ vi.mock('@/lib/errorDiagnosisPrompt', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/lib/errorDiagnosisPrompt')>(), prefillErrorDiagnosisDraft: mocks.prefill,
 }));
 vi.mock('@/lib/toast', () => ({ toast: { error: mocks.error, info: mocks.info } }));
-import { StartupRecoveryDialogs } from '../StartupRecoveryDialogs';
+import { STARTUP_AUTO_RESUME_NOTICE_MS, StartupRecoveryDialogs } from '../StartupRecoveryDialogs';
 beforeAll(async () => {
   await i18next.use(initReactI18next).init({ lng: 'zh-CN', resources: { 'zh-CN': { translation: zhCN } }, interpolation: { escapeValue: false } });
 });
@@ -140,7 +140,7 @@ it.each([
   mocks.get.mockResolvedValue(null);
   mocks.startupSummary.mockResolvedValue({ mode, count: 3 });
   render(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
-  await waitFor(() => expect(mocks.info).toHaveBeenCalledWith(expectedToast));
+  await waitFor(() => expect(mocks.info).toHaveBeenCalledWith(expectedToast, { duration: STARTUP_AUTO_RESUME_NOTICE_MS }));
   expect(screen.queryByRole('alertdialog')).toBeNull();
   expect(mocks.candidates).not.toHaveBeenCalled();
 });
@@ -156,5 +156,5 @@ it('waits until localDbGateStatus is ready before querying startupAutoResumeSumm
   mocks.db.localDbGateStatus = 'ready';
   view.rerender(<MemoryRouter><StartupRecoveryDialogs /></MemoryRouter>);
   await waitFor(() => expect(mocks.startupSummary).toHaveBeenCalledTimes(1));
-  await waitFor(() => expect(mocks.info).toHaveBeenCalledWith('已自动继续 2 个上次中断的任务'));
+  await waitFor(() => expect(mocks.info).toHaveBeenCalledWith('已自动继续 2 个上次中断的任务', { duration: STARTUP_AUTO_RESUME_NOTICE_MS }));
 });

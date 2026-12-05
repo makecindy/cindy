@@ -155,7 +155,7 @@ import {
 import { HighlightedCodeText } from './HighlightedCodeText';
 import { buildComposerTouchLayout } from '@/session/composerTouchLayout';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
-import { WorkRhythmBar, WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
+import { WorkOverviewLine, WorkRhythmBar, WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
 import { CompactActivityIndicator, ToolActivityRow, toolActivityStyles } from './ToolActivityRow';
 import {
   joinChatQuoteTextSegments,
@@ -181,6 +181,8 @@ import { ModelMismatchNotice } from '@/session/ModelMismatchNotice';
 import { NoticeExplainButton } from '@/session/NoticeExplainSheet';
 import { resolveMobileErrorExplain } from '@/session/chatErrorExplain';
 import { messageCostParts } from '@cindy/maker-shared/usage-cost-details';
+import { streamingSpeechText } from '@cindy/maker-shared/speech-text';
+import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 import { buildMobileMessageMenu, type MobileMessageMenuActionId } from '@/session/messageActionMenu';
 import { isShareableMessage } from '@/session/shareSelectionStore';
 import {
@@ -424,6 +426,7 @@ import {
 import type { ContinuationInFlightProjectionCapability } from '@/session/types';
 import {
   mobileWorkActivityKey,
+  mobileWorkFoldCounts,
   mobileWorkFoldRhythm,
   projectMobileWorkActivities,
   projectLiveMobileWorkActivities,
@@ -697,8 +700,10 @@ interface MessageActions {
   onDeleteMessage?: (clientId: string) => void;
   onLoadEarlier?: () => void | Promise<void>;
   onOpenForkOrigin?: () => void;
-  /** 「由任务「X」发送」来源标签点击:跳到同一设备上的来源任务。 */
-  onOpenOriginSession?: (sessionId: string) => void;
+  /** 「由任务「X」发送」来源标签点击:跳到同一设备或指定设备上的来源任务与来源对话段。 */
+  onOpenOriginSession?: (sessionId: string, focusClientId?: string) => void;
+  /** 群聊来源（sourceGroup / groupRequest / groupThread）点击:跳到原群聊及对应消息或话题。 */
+  onOpenSourceGroup?: (group: { groupId: string; messageId?: string; threadRootId?: string }) => void;
   /**
    * 本机(这台手机)的 device-link 设备 id:设备来源标签只标「别的设备」发来的消息,
    * 本机发出的不标(shouldShowSourceDevice)。
@@ -801,6 +806,7 @@ export function MessageRenderer({
   onRetryImageDelivery,
   onOpenForkOrigin,
   onOpenOriginSession,
+  onOpenSourceGroup,
   viewerDeviceId,
   onOpenSourceDevice,
   onOpenSessionLink,
@@ -2035,6 +2041,7 @@ export function MessageRenderer({
   const stableDeleteMessage = useLatestHandler(onDeleteMessage);
   const stableOpenForkOrigin = useLatestHandler(onOpenForkOrigin);
   const stableOpenOriginSession = useLatestHandler(onOpenOriginSession);
+  const stableOpenSourceGroup = useLatestHandler(onOpenSourceGroup);
   const stableOpenSourceDevice = useLatestHandler(onOpenSourceDevice);
   const stableOpenSessionLink = useLatestHandler(onOpenSessionLink);
   const stablePreviewRewind = useLatestHandler(onPreviewRewind);
@@ -2067,6 +2074,7 @@ export function MessageRenderer({
     onDeleteMessage: stableDeleteMessage,
     onOpenForkOrigin: stableOpenForkOrigin,
     onOpenOriginSession: stableOpenOriginSession,
+    onOpenSourceGroup: stableOpenSourceGroup,
     viewerDeviceId,
     onOpenSourceDevice: stableOpenSourceDevice,
     onOpenSessionLink: stableOpenSessionLink,
@@ -2130,6 +2138,7 @@ export function MessageRenderer({
     stableForkMessage,
     stableOpenForkOrigin,
     stableOpenOriginSession,
+    stableOpenSourceGroup,
     viewerDeviceId,
     stableOpenSourceDevice,
     stableLoadToolInput,
@@ -3861,22 +3870,55 @@ function SourceLabelWithId({
   );
 }
 
+function isNavigableSourceGroupId(groupId: string | undefined): boolean {
+  const id = groupId?.trim();
+  return Boolean(id && id !== '.' && id !== '..' && !id.includes('/') && !id.includes('\\'));
+}
+
 /** 另一个任务经工具发来的消息:气泡上方的来源标签,点按跳来源任务(对齐桌面 AutomationOriginBadge)。 */
 function SessionOriginLabel({
   align,
   origin,
   onOpen,
+  onOpenGroup,
   sourceMeta,
 }: {
   align: 'user' | 'agent';
   origin: NonNullable<NormalizedRemoteMessage['sessionOrigin']>;
-  onOpen?: (sessionId: string) => void;
+  onOpen?: (sessionId: string, focusClientId?: string) => void;
+  onOpenGroup?: (group: { groupId: string; messageId?: string; threadRootId?: string }) => void;
   /** 原始 agentMeta:长按 ID 与桌面悬停、排队行同源(伙伴给伙伴 ID + 任务 ID)。 */
   sourceMeta?: unknown;
 }) {
   const { colors } = useTheme();
   const { t } = useTranslation();
+  const groupOrigin = origin.groupRequest ?? origin.groupThread;
+  if (groupOrigin) {
+    const canOpenGroup = Boolean(onOpenGroup && isNavigableSourceGroupId(groupOrigin.groupId));
+    const groupIdLines = [
+      t('message.renderer.sourceGroupId', { id: groupOrigin.groupId }),
+      t('message.renderer.sourceMemberId', { id: groupOrigin.speakerId }),
+    ].join('\n');
+    return (
+      <SourceLabelWithId
+        align={align}
+        icon={<MessageSquare color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.thin} />}
+        idText={groupIdLines}
+        label={sessionOriginLabel(origin)}
+        onPress={canOpenGroup
+          ? () => onOpenGroup!({
+              groupId: groupOrigin.groupId,
+              ...(groupOrigin.messageId ? { messageId: groupOrigin.messageId } : {}),
+              ...(groupOrigin.threadRootId ? { threadRootId: groupOrigin.threadRootId } : {}),
+            })
+          : undefined}
+        openHint={t('message.renderer.groupViewChat')}
+        testID="message.sessionOrigin"
+      />
+    );
+  }
   const senderSessionId = origin.senderSessionId;
+  const senderMessageClientId = origin.senderMessageClientId;
   return (
     <SourceLabelWithId
       align={align}
@@ -3885,7 +3927,10 @@ function SessionOriginLabel({
         ?? (senderSessionId ? t('message.renderer.sourceSessionId', { id: senderSessionId }) : undefined)}
       label={sessionOriginLabel(origin)}
       onPress={onOpen && senderSessionId && parseSourceSessionTarget(senderSessionId)
-        ? () => onOpen(senderSessionId)
+        ? () => {
+            if (senderMessageClientId) onOpen(senderSessionId, senderMessageClientId);
+            else onOpen(senderSessionId);
+          }
         : undefined}
       openHint={t('message.renderer.openSessionOrigin')}
       testID="message.sessionOrigin"
@@ -4265,14 +4310,21 @@ function MessageBubble({
   const longMessageCollapsed = shouldCollapseLongMessage && !longMessageExpanded;
   // label 走 i18n.t,所以语言必须进依赖:否则用户在任务页挂载期间切语言,菜单会一直
   // 停在切换前的语言,直到 capability 变化或组件重挂。
+  const readAloud = useContext(ReplyReadAloudContext);
+  const readAvailable = Boolean(readAloud);
+  const readableText = useMemo(() => readAvailable && item.message.kind === 'assistant' && item.message.turnCompleted
+    ? streamingSpeechText(copyText, true) : '', [readAvailable, item.message.kind, item.message.turnCompleted, copyText]);
+  const readAction = readAloud && clientId && item.message.kind === 'assistant' && item.message.turnCompleted && !isStreamingAssistant
+    && !item.message.systemCardType && !actions.intermediateProcess && readableText
+    ? (readAloud.messageId === clientId ? 'stopReadAloud' : 'readAloud') : undefined;
   const messageMenu = useMemo(() => buildMobileMessageMenu({
-    canSideChat,
+    readAction, canSideChat,
     canAddToChat,
     canCopyLink,
     canDelete,
     canEditInMenu: editInMenu && !editing,
     canRewind,
-  }), [canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
+  }), [readAction, canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
   const actionBar = useMemo(() => buildMessageActionBarPresentation({
     align: isUser ? 'user' : 'agent',
     canCopy,
@@ -4380,13 +4432,18 @@ function MessageBubble({
   ]);
   const selectMenuAction = useCallback((id: MobileMessageMenuActionId) => {
     if (!clientId) return;
+    if (id === 'read-aloud') return readAloud?.start(clientId);
+    if (id === 'stop-read-aloud') {
+      if (readAloud?.messageId === clientId) return readAloud.stop();
+      return;
+    }
     if (id === 'rewind') return selectControlAction('rewind');
     if (id === 'edit') return selectControlAction('edit');
     if (id === 'delete') return selectControlAction('delete');
     if (id === 'add-to-chat') return actions.onAddMessageToComposer?.(clientId);
     if (id === 'side-chat') return actions.onSideChatMessage?.(copyText);
     actions.onCopyMessageLink?.(clientId);
-  }, [actions, clientId, copyText, selectControlAction]);
+  }, [actions, clientId, copyText, readAloud, selectControlAction]);
   const openMessageActionMenu = useCallback(() => {
     playHaptic('selection');
     if (usesSystemActionMenu()) {
@@ -4720,6 +4777,7 @@ function MessageBubble({
           ) : null}
           <CompanionTaskLetterOpen
             senderSessionId={item.message.sessionOrigin?.senderSessionId}
+            senderMessageClientId={item.message.sessionOrigin?.senderMessageClientId}
             onOpenSession={actions.onOpenOriginSession}
           />
         </View>
@@ -4762,6 +4820,14 @@ function MessageBubble({
             ? t('message.renderer.groupSentNamed', { name: item.message.sourceGroup.name })
             : t('message.renderer.groupSent')}
           idText={t('message.renderer.sourceGroupId', { id: item.message.sourceGroup.groupId })}
+          onPress={actions.onOpenSourceGroup && isNavigableSourceGroupId(item.message.sourceGroup.groupId)
+            ? () => actions.onOpenSourceGroup!({
+                groupId: item.message.sourceGroup!.groupId,
+                ...(item.message.sourceGroup!.messageId ? { messageId: item.message.sourceGroup!.messageId } : {}),
+                ...(item.message.sourceGroup!.threadRootId ? { threadRootId: item.message.sourceGroup!.threadRootId } : {}),
+              })
+            : undefined}
+          openHint={t('message.renderer.groupViewChat')}
           testID="message.groupSource"
         />
       ) : null}
@@ -4776,6 +4842,7 @@ function MessageBubble({
           align={isUser ? 'user' : 'agent'}
           origin={item.message.sessionOrigin}
           onOpen={actions.onOpenOriginSession}
+          onOpenGroup={actions.onOpenSourceGroup}
           sourceMeta={item.message.source.agentMeta}
         />
       ) : null}
@@ -5728,6 +5795,18 @@ function WorkGroupCard({
   // its current narration and group (`openTail`) below the closed header.
   const summary = item.key.startsWith('work-summary-');
   const rhythm = useMemo(() => (summary ? mobileWorkFoldRhythm(item.children) : ''), [summary, item.children]);
+  // Opened, the fold starts with the step counts that name the ticks; a lone step has no bar.
+  const overview = useMemo(() => {
+    if (!summary || !expanded) return null;
+    const counts = mobileWorkFoldCounts(item.children);
+    const steps = counts.slice(0, 4).reduce((sum, count) => sum + count, 0);
+    return steps < 2 ? null : {
+      counts,
+      total: t('chat.workGroup.rhythm.steps', { count: steps }),
+      labels: (['thinking', 'looking', 'acting', 'editing', 'failed'] as const)
+        .map((kind) => t(`chat.workGroup.rhythm.kind.${kind}`)),
+    };
+  }, [summary, expanded, item.children, t]);
   const tailCount = summary ? Math.max(0, Math.min(item.openTail ?? 0, item.children.length)) : 0;
   // A Host older than the three-line preview sends up to five lines; show the rows a current Host would.
   const hostLines = isStreaming ? item.deferred?.lines : undefined;
@@ -5847,7 +5926,7 @@ function WorkGroupCard({
         title={title}
         heading={<WorkTimelineHeading key={item.key} running={isStreaming} title={title}
           elapsed={isStreaming && startedAtIso ? <WorkGroupElapsed sinceIso={startedAtIso} /> : undefined} />}
-        afterChevron={rhythm ? <WorkRhythmBar rhythm={rhythm} running={isStreaming} /> : undefined}
+        afterChevron={rhythm ? <WorkRhythmBar rhythm={rhythm} /> : undefined}
         layout={layout}
         testID="message.workGroupToggle"
         variant={header.variant}
@@ -5858,6 +5937,7 @@ function WorkGroupCard({
             !timeline.size && styles.rail,
             !timeline.size && { borderLeftWidth: 1, paddingLeft: layout.railPaddingLeft },
           ]}>
+            {overview && !holdLines && <WorkOverviewLine {...overview} />}
             {holdLines && lineRows}
             {item.deferred?.loading && (
               <CompactActivityIndicator color={colors.textTertiary} size={header.iconSize} />
@@ -6796,9 +6876,15 @@ function OrcaAgentMessage({ message, messageKey, actions }: {
   const layout = useMemo(() => buildMessageContentLayout({ screenWidth: actions.screenWidth }), [actions.screenWidth]);
   const bodyLineHeight = StyleSheet.flatten(styles.messageText)?.lineHeight ?? lineHeight.body;
   const senderSessionId = message.sessionOrigin?.senderSessionId;
+  const senderMessageClientId =
+    message.sessionOrigin?.senderMessageClientId
+    ?? (sender.kind !== 'workers' ? sender.messageClientId : undefined);
   const openOrigin = actions.onOpenOriginSession;
   const onOpen = openOrigin && senderSessionId && parseSourceSessionTarget(senderSessionId)
-    ? () => openOrigin(senderSessionId)
+    ? () => {
+        if (senderMessageClientId) openOrigin(senderSessionId, senderMessageClientId);
+        else openOrigin(senderSessionId);
+      }
     : undefined;
   return (
     <AgentMessageView
@@ -10021,6 +10107,8 @@ function isCompanionTaskLetterOrigin(message: NormalizedRemoteMessage): boolean 
   if (
     message.kind !== 'user'
     || !message.sessionOrigin
+    || message.sessionOrigin.groupRequest
+    || message.sessionOrigin.groupThread
     || message.sourcePlugin
     || message.hookSource
     || message.orcaCard
@@ -10869,8 +10957,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   workGroupStack: { gap: 0 },
   workGroupElapsed: {
     color: colors.textTertiary,
-    fontFamily: monoFont,
     fontSize: typeScale.caption,
+    fontVariant: ['tabular-nums'],
     lineHeight: lineHeight.caption,
   },
   workThinkingRow: {
@@ -11029,8 +11117,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   payloadDiffStats: {
     color: colors.textSecondary,
-    fontFamily: monoFont,
     fontSize: typeScale.footnote,
+    fontVariant: ['tabular-nums'],
     lineHeight: lineHeight.bodySmall,
   },
   payloadDiffFilePreviewBlock: {

@@ -94,6 +94,15 @@ export async function prepareFeishuCardReply(sessionId: string, clientId: string
   const row = await readOwnedTaskCard(sessionId, receipt.cardId);
   if (owner !== getCurrentDbClientSnapshot()) return;
   const personal = row.route.channel === 'personal' ? (await import('../im/feishu/personalCards.js')).sendPersonalCardReply : undefined;
+  return observeOfficialFeishuReply(sessionId, async final => {
+    if (personal) return personal(row, final, clientId);
+    const route = currentOfficialCardRoute(row);
+    route.assertCurrent();
+    await route.sendReply(final, clientId);
+  }, owner);
+}
+
+export function observeOfficialFeishuReply(sessionId: string, send: (final: string) => Promise<void>, owner = getCurrentDbClientSnapshot()) {
   return (instance: object) => {
     const ports = readImRuntimePorts();
     const session = ports.maker().getSession(sessionId);
@@ -107,11 +116,8 @@ export async function prepareFeishuCardReply(sessionId: string, clientId: string
       if (!sameTurn || owner !== getCurrentDbClientSnapshot() || ports.maker().getSession(sessionId) !== session) return;
       const final = observer.finalText();
       if (!final.trim()) return;
-      if (personal) return personal(row, final, clientId);
-      const route = currentOfficialCardRoute(row);
-      route.assertCurrent();
-      await route.sendReply(final, clientId);
-    }).catch(() => log.warn('Feishu card continuation did not deliver a final reply'));
+      await send(final);
+    }).catch(() => log.warn('Feishu continuation did not deliver a final reply'));
     return () => observer.stop();
   };
 }

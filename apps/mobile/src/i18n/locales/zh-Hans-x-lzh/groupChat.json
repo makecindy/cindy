@@ -61,7 +61,9 @@
     "all": "众人",
     "allHint": "仅真人",
     "label": "点名同伴",
-    "avatarHint": "于草稿末点名此同伴。",
+    "memberAction": "@ {{name}}",
+    "copyName": "录其名",
+    "avatarHint": "轻按见选单，长按则点名。",
     "allBots": "诸同伴",
     "groupBuddyTag": "群中同伴",
     "allBotsHint": "仅同伴"
