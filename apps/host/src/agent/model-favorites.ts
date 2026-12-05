@@ -122,7 +122,10 @@ export async function getHostModelFavorites(): Promise<RemoteModelFavorite[]> {
 }
 
 /** Apply one atomic CAS mutation and return the persisted wire-compatible snapshot. */
-export async function applyHostModelFavorite(mutation: unknown): Promise<RemoteModelFavorite[]> {
+export async function applyHostModelFavorite(
+  mutation: unknown,
+  assertWritable?: () => void,
+): Promise<RemoteModelFavorite[]> {
   if (mutation === undefined) throwIpcError('INVALID_PARAMS', 'Favorite operation required');
   const scope = currentScope();
   let operation;
@@ -133,6 +136,7 @@ export async function applyHostModelFavorite(mutation: unknown): Promise<RemoteM
   }
   const next = await store.update(current => {
     assertScope(scope);
+    assertWritable?.();
     if (operation.kind === 'add') {
       const config = operation.item;
       const identity = configIdentity(config);
