@@ -57,6 +57,54 @@ export function isOpenRouterModelsUrl(value: string): boolean {
   } catch { return false; }
 }
 
+/** Nous Research Inference publishes OpenRouter-compatible USD/token pricing on its official models endpoint. */
+function isNousModelsUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.origin === 'https://inference-api.nousresearch.com'
+      && url.pathname.replace(/\/+$/, '') === '/v1/models'
+      && !url.username && !url.password;
+  } catch { return false; }
+}
+
+function parseNonNegativeCost(raw: unknown, scale = 1): number | undefined {
+  if ((typeof raw !== 'string' || raw.trim() === '') && typeof raw !== 'number') return undefined;
+  const amount = Number(raw) * scale;
+  return Number.isFinite(amount) && amount >= 0 ? (amount === 0 ? 0 : amount) : undefined;
+}
+
+/** OpenCode Zen/Go publish text token rates directly in USD per 1M tokens under `cost.text`. */
+function parseOpenCodeTextCost(record: Record<string, unknown>): Record<string, number> {
+  if (record.type !== undefined && record.type !== 'chat' && record.type !== 'decision') return {};
+  const cost = record.cost && typeof record.cost === 'object' && !Array.isArray(record.cost)
+    ? (record.cost as Record<string, unknown>) : undefined;
+  const text = cost?.text && typeof cost.text === 'object' && !Array.isArray(cost.text)
+    ? (cost.text as Record<string, unknown>) : undefined;
+  if (!text) return {};
+  const inputObj = text.input && typeof text.input === 'object' && !Array.isArray(text.input)
+    ? (text.input as Record<string, unknown>) : undefined;
+  const outputObj = text.output && typeof text.output === 'object' && !Array.isArray(text.output)
+    ? (text.output as Record<string, unknown>) : undefined;
+  const out: Record<string, number> = {};
+  if (inputObj && (inputObj.unit === undefined || inputObj.unit === 'mtok')) {
+    const input = parseNonNegativeCost(inputObj.price);
+    if (input !== undefined) out.input = input;
+    const cache = inputObj.cache && typeof inputObj.cache === 'object' && !Array.isArray(inputObj.cache)
+      ? (inputObj.cache as Record<string, unknown>) : undefined;
+    if (cache) {
+      const cacheRead = parseNonNegativeCost(cache.read);
+      if (cacheRead !== undefined) out.cacheRead = cacheRead;
+      const cacheWrite = parseNonNegativeCost(cache.write);
+      if (cacheWrite !== undefined) out.cacheWrite = cacheWrite;
+    }
+  }
+  if (outputObj && (outputObj.unit === undefined || outputObj.unit === 'mtok')) {
+    const output = parseNonNegativeCost(outputObj.price);
+    if (output !== undefined) out.output = output;
+  }
+  return out;
+}
+
 /** Only the official, unfiltered OpenHubs endpoint is a complete account inventory. */
 export function isOpenHubsModelsUrl(value: string): boolean {
   try {
@@ -74,7 +122,7 @@ function openCodeModelsChannel(value: string | undefined): "zen" | "go" | undefi
   if (!value) return;
   try {
     const url = new URL(value);
-    if (url.origin !== 'https://opencode.ai') return;
+    if (url.origin !== 'https://opencode.ai' || url.username || url.password) return;
     const path = url.pathname.replace(/\/+$/, '');
     if (path === '/zen/go/v1/models' || path === '/inference/go/v1/models') return 'go';
     if (path === '/zen/v1/models' || path === '/inference/v1/models') return 'zen';
@@ -378,39 +426,44 @@ export function parseModelsListResponse(
       delete discoveredMetadata.contextWindowMax;
     }
     // OpenRouter speech pricing is per character or generated second, not per token.
-    // Do not project it into the chat cost fields. Other OpenRouter/Vercel/Magpie entries
-    // document USD per token; never apply those units to arbitrary proxies.
+    // Do not project it into the chat cost fields. Other OpenRouter/Nous/Vercel/Magpie entries
+    // document USD per token and OpenCode documents USD per 1M tokens under `cost.text`;
+    // never apply those units to arbitrary proxies.
+    const isOpenRouter = sourceUrl !== undefined && isOpenRouterModelsUrl(sourceUrl);
+    const isNous = sourceUrl !== undefined && isNousModelsUrl(sourceUrl);
+    const speechPricing =
+      openRouterSpeech ||
+      (isNous &&
+        Array.isArray(architecture?.output_modalities) &&
+        architecture.output_modalities.includes('speech'));
     const rawPricing =
       record.pricing && typeof record.pricing === "object" && !Array.isArray(record.pricing)
         ? (record.pricing as Record<string, unknown>)
         : undefined;
     const prices =
-      !openRouterSpeech &&
+      !speechPricing &&
       (magpieCatalog ||
-        (sourceUrl &&
-          (isOpenRouterModelsUrl(sourceUrl) || (isVercel && record.type === 'language'))))
+        isOpenRouter ||
+        isNous ||
+        (isVercel && record.type === 'language'))
         ? rawPricing
         : undefined;
-    const discoveredCost = Object.fromEntries(
-      (isVercel ? [
-        ['input', 'input'], ['output', 'output'],
-        ['input_cache_read', 'cacheRead'], ['input_cache_write', 'cacheWrite'],
-      ] : [
-        ["prompt", "input"],
-        ["completion", "output"],
-        ["input_cache_read", "cacheRead"],
-        ["input_cache_write", "cacheWrite"],
-      ]).flatMap(([source, target]) => {
-        const raw = prices?.[source!];
-        if (
-          (typeof raw !== "string" || raw.trim() === "") &&
-          typeof raw !== "number"
-        )
-          return [];
-        const amount = Number(raw) * 1_000_000;
-        return Number.isFinite(amount) && amount >= 0 ? [[target, amount]] : [];
-      }),
-    );
+    const discoveredCost = openCode
+      ? parseOpenCodeTextCost(record)
+      : Object.fromEntries(
+          (isVercel ? [
+            ['input', 'input'], ['output', 'output'],
+            ['input_cache_read', 'cacheRead'], ['input_cache_write', 'cacheWrite'],
+          ] : [
+            ["prompt", "input"],
+            ["completion", "output"],
+            ["input_cache_read", "cacheRead"],
+            ["input_cache_write", "cacheWrite"],
+          ]).flatMap(([source, target]) => {
+            const amount = parseNonNegativeCost(prices?.[source!], 1_000_000);
+            return amount !== undefined ? [[target, amount]] : [];
+          }),
+        );
     const discoveredSource = discoveredMagpieSource(record);
     out.push({
       id,

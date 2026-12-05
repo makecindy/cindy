@@ -22,7 +22,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import {
-  HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
+  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
 
 import { createHostServer } from './server.mjs';
@@ -74,10 +74,10 @@ const pinned = (extra = {}) => ({ authorization: `Bearer ${TOKEN}`, 'x-cindy-hos
   'x-cindy-ipc-contract': hostIpcFingerprint(ENTRY), ...extra });
 
 test('admission runs in order and the handler only runs for an admitted call', { timeout: TEST_TIMEOUT_MS }, async t => {
-  let calls = 0;
+  const documents = [];
   let owner = OWNER;
   const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => owner, unsupported: OTHERS,
-    bindings: { [CHANNEL]: async ([id]) => { calls++; return [{ id: `${id}-child` }]; } } });
+    bindings: { [CHANNEL]: async ([id], ctx) => { documents.push(ctx.callerDocument); return [{ id: `${id}-child` }]; } } });
   const webAuth = createWebAuth();
   const cookie = `cindy_host_web=${webAuth.exchange(webAuth.pair())}`;
   const request = await serve(t, { ipcRoute: route, webAuth });
@@ -89,7 +89,7 @@ test('admission runs in order and the handler only runs for an admitted call', {
     // [label, request, status, code]
     ['no credential', call({ 'x-cindy-host-instance': 'host-a' }), 401, 'unauthorized'],
     // A browser session learns nothing about registered names, known or not.
-    ['web caller, registered', call({ cookie }), 403, 'audience_denied'],
+    ['web caller, registered', call({ cookie, [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc' }), 403, 'audience_denied'],
     ['web caller, unknown', call({ cookie }, undefined, 'maker:nope'), 403, 'audience_denied'],
     ['missing instance pin', call({ authorization: `Bearer ${TOKEN}` }), 428, 'host_instance_required'],
     ['stale instance', call(pinned({ 'x-cindy-host-instance': 'host-old' })), 409, 'host_instance_changed'],
@@ -99,6 +99,9 @@ test('admission runs in order and the handler only runs for an admitted call', {
     ['older generation', call(pinned(), { args: ['parent'], owner: { ...OWNER, ownerGeneration: 2 } }), 409, 'owner_scope_changed'],
     ['no owner stamp', call(pinned(), { args: ['parent'] }), 400, 'INVALID_PARAMS'],
     ['blank id', call(pinned(), { args: ['  '], owner: OWNER }), 400, 'INVALID_PARAMS'],
+    ['browser origin with bearer', call(pinned({ host: 'localhost', origin: 'http://localhost', [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc' })), 403, 'audience_denied'],
+    ['repeat identity', call(pinned({ [HOST_IPC_CALLER_DOCUMENT_HEADER]: ['one', 'two'] })), 400, 'INVALID_PARAMS'],
+    ['oversized identity', call(pinned({ [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'x'.repeat(65) })), 400, 'INVALID_PARAMS'],
     ['extra argument', call(pinned(), { args: ['parent', 'x'], owner: OWNER }), 400, 'INVALID_PARAMS'],
   ];
   for (const [label, pending, status, expected] of rejected) {
@@ -106,11 +109,12 @@ test('admission runs in order and the handler only runs for an admitted call', {
     assert.equal(response.status, status, label);
     assert.equal(code(response), expected, label);
   }
-  assert.equal(calls, 0, 'no rejected call reached the handler');
+  assert.deepEqual(documents, [], 'no rejected call reached the handler');
 
   const ok = await call(pinned());
   assert.deepEqual([ok.status, ok.body], [200, { ok: true, result: [{ id: 'parent-child' }] }]);
-  assert.equal(calls, 1);
+  assert.equal((await call(pinned({ [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc_a-19' }))).status, 200);
+  assert.deepEqual(documents, [undefined, 'doc_a-19']);
 
   // Owner runtime gate (server) answers before the route when the account is not ready.
   const paused = await serve(t, { ipcRoute: route, isOwnerReady: () => false });
@@ -123,6 +127,7 @@ test('a read that straddles an account switch is dropped, and typed errors keep 
   const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => owner, unsupported: OTHERS,
     bindings: { [CHANNEL]: async ([id]) => {
       if (id === 'switch') { owner = { dataOwnerId: 'owner-2', ownerGeneration: 4 }; return [{ id: 'leaked' }]; }
+      if (id === 'switch-fail') { owner = { dataOwnerId: 'owner-2', ownerGeneration: 4 }; throw new Error('late failure'); }
       if (id === 'typed') throw Object.assign(new Error('[NOT_FOUND] Source task is unavailable'), { code: 'NOT_FOUND' });
       throw new Error('/private/path/db.sqlite is locked');
     } } });
@@ -132,6 +137,10 @@ test('a read that straddles an account switch is dropped, and typed errors keep 
   const straddled = await call('switch');
   assert.equal(straddled.status, 409);
   assert.deepEqual(straddled.body, { ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' } });
+  owner = OWNER;
+  const failedSwitch = await call('switch-fail');
+  assert.equal(failedSwitch.status, 409);
+  assert.deepEqual(failedSwitch.body, { ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' } });
   owner = OWNER;
   assert.deepEqual((await call('typed')).body, { ok: false, error: { code: 'NOT_FOUND', message: 'Source task is unavailable' } });
   // Untyped failures never serialise their text (paths, SQL) to the caller.
@@ -236,6 +245,22 @@ test('a result outside the contract is still returned, but logged as result_mism
 });
 
 const STUB_BINDINGS_DEPS = {
+  getBotModelChain: () => { throw new Error('bot model chain store is not available in this stub'); },
+  getImProjectionPorts: async () => ({ providers: [] }),
+  prepareImDefaultSettingsChange: async () => {},
+  capturePushStamp: () => undefined,
+  broadcastBotReadStateChanged: () => {},
+  getWorktree: () => ({
+    getForSession: () => null,
+    listAll: () => [],
+    branchSyncStatus: async () => ({ branch: '', remoteOnly: false, ahead: 0, behind: 0, dirtyFiles: 0 }),
+  }),
+  skillhub: {
+    getMaker: () => { throw new Error('Unused SkillHub route'); },
+    getManagedSkillRoots: () => [], isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false, assertWritable: () => {}, profileHoldGeneration: () => 0,
+    fetch: () => async () => { throw new Error('Unused SkillHub route'); },
+  },
   getLiveSession: () => undefined,
   getContextLiveSession: () => undefined,
   getUserDataDir: () => os.tmpdir(),
@@ -245,6 +270,7 @@ const STUB_BINDINGS_DEPS = {
   isOwnerBoundaryPending: () => false,
   isOwnerCurrent: () => true,
   assertWritable: () => {},
+  profileHoldGeneration: () => 0,
   getCodexHome: () => null,
   getCodexBinaryPath: () => null,
   getSelectableCatalog: () => ({ providers: [], modelRegistry: {} }),
@@ -254,10 +280,29 @@ const STUB_BINDINGS_DEPS = {
     maxEffectiveWindow: null, effectiveWindowsReported: true,
   }),
   listProviderViews: async () => [],
+  listProviderIds: () => [],
+  withAvailabilityPolicyMutation: async (_providerId, run) => run(),
+  setRemoteProviderInvocationEnabled: async () => {},
+  refreshCustomProviders: async () => {},
+  hasCodexRuntime: () => false,
   assertReviewSettingsUnlocked: async () => {},
   updateSessionContextWindowBudget: async () => {},
   refreshContextSettings: async () => {},
   broadcastProviderChanged: () => {},
+  broadcastModelFavoritesChanged: () => {},
+  broadcastReferenceModelPricingChanged: () => {},
+  getUsageService: () => null,
+  getBrowserRuntime: () => null,
+  getCustomMcp: () => null,
+  getMcpDuplicates: () => null,
+  getMcpProviders: () => [],
+  broadcastMcpChanged: () => {},
+  refreshMcpHarnesses: async () => {},
+  getPiPackages: () => null,
+  isBotToolsetAvailable: () => false,
+  invalidatePiEnvironment: () => {},
+  refreshCodexMcpEnvironment: async () => ({ codexMcpRefreshed: true }),
+  getGhostSetupInteractionBridge: () => null,
 };
 
 test('Host bindings mirror the registry families, and the production table binds every entry once', { timeout: TEST_TIMEOUT_MS }, () => {
@@ -278,6 +323,13 @@ test('Host bindings mirror the registry families, and the production table binds
 test('every object in a registered result has a shape table equal to the registry schema', { timeout: TEST_TIMEOUT_MS }, () => {
   const objectTables = (schema, at, out = {}) => {
     if (schema.type === 'array') return objectTables(schema.items, `${at}[]`, out);
+    if (schema.type === 'record') return objectTables(schema.values, `${at}[*]`, out);
+    if (schema.type === 'oneOf') {
+      for (let i = 0; i < schema.variants.length; i += 1) {
+        objectTables(schema.variants[i], `${at}|${i}`, out);
+      }
+      return out;
+    }
     if (schema.type !== 'object') return out;
     out[at] = Object.fromEntries(Object.entries(schema.properties)
       .map(([key, property]) => [key, property.optional ? 'optional' : 'required']));

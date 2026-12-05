@@ -26,19 +26,23 @@
 
 import { isProfileReleaseFailure } from '../shared/ipc-errors.js';
 import { createMainI18n } from './i18n.js';
+import { randomUUID } from 'node:crypto';
 import type { IpcMainInvokeEvent } from 'electron';
 import {
   HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER,
+  HOST_IPC_CALLER_DOCUMENT_HEADER,
   HOST_IPC_DEFAULT_TIMEOUT_MS,
   HOST_IPC_ENTRIES,
   HOST_IPC_MANIFEST_PATH,
   HOST_IPC_MANIFEST_TIMEOUT_MS,
   HOST_IPC_PROTOCOL,
   HOST_IPC_REJECTION,
+  checkHostIpcValue,
   hostIpcFingerprint,
   hostIpcPath,
   type HostIpcEntry,
+  type HostIpcSchema,
   type HostIpcSenderKind,
 } from '@cindy/maker-shared/host-ipc-registry';
 
@@ -64,8 +68,10 @@ export interface HostIpcProxyDeps {
   readonly log?: (message: string, meta?: Record<string, unknown>) => void;
 }
 
+interface CallerDocument { readonly id: string; readonly signal: AbortSignal }
+
 export interface HostIpcProxy {
-  invoke(entry: HostIpcEntry, args: readonly unknown[]): Promise<unknown>;
+  invoke(entry: HostIpcEntry, args: readonly unknown[], document?: CallerDocument): Promise<unknown>;
   /** Forget the negotiated manifest; the next call negotiates again (e.g. after the event stream reconnects). */
   invalidate(): void;
 }
@@ -96,21 +102,30 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   let attaching: Promise<string | null> | null = null;
   let reattaching: Promise<string | null> | null = null;
   let refreshing: Promise<void> | null = null;
+  /** Calls whose work may outlive their reply; invalidate() cancels only the wait. */
+  const waitingForAcceptedWork = new Set<AbortController>();
 
   async function post(path: string, body: unknown, options: {
-    timeoutMs: number; instance?: string | null; contract?: string;
+    timeoutMs: number; instance?: string | null; contract?: string; document?: CallerDocument;
+    /** The handler may keep working after it accepts the request (run-now). */
+    acceptedWork?: boolean;
   }): Promise<Reply> {
     const controller = new AbortController();
+    const document = options.document;
+    document?.signal.throwIfAborted();
+    const signal = document ? AbortSignal.any([controller.signal, document.signal]) : controller.signal;
     const timer = setTimeout(() => controller.abort(), options.timeoutMs);
+    if (options.acceptedWork) waitingForAcceptedWork.add(controller);
     try {
       const response = await doFetch(`${deps.baseUrl}${path}`, {
         method: 'POST',
         redirect: 'error',
-        signal: controller.signal,
+        signal,
         headers: {
           'content-type': 'application/json',
           authorization: `Bearer ${deps.token}`,
           ...(options.instance ? { [HOST_INSTANCE_HEADER]: options.instance } : {}),
+          ...(document ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id } : {}),
           ...(options.contract ? { [HOST_IPC_CONTRACT_HEADER]: options.contract } : {}),
         },
         body: JSON.stringify(body ?? null),
@@ -119,12 +134,42 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       let parsed: unknown = null;
       try { parsed = text ? JSON.parse(text) : null; } catch { parsed = null; }
       return { status: response.status, body: parsed };
-    } catch {
-      if (controller.signal.aborted) throw createIpcError('CONNECTION_TIMEOUT', 'Host did not answer in time');
+    } catch (error) {
+      if (document?.signal.aborted) {
+        // The Host may already have accepted this call. A page revoke (initiated
+        // navigation, window close) gives us no trustworthy answer, so report the
+        // dedicated unknown outcome and let the run record decide. Never replay.
+        if (options.acceptedWork && error === document.signal.reason) {
+          throw createIpcError('RESULT_UNKNOWN', 'The page changed after the Host received the request');
+        }
+        // Before sending, the window's own abort reason still wins.
+        document.signal.throwIfAborted();
+      }
+      if (controller.signal.aborted) {
+        // The request was written; a missing answer cannot prove the work failed.
+        if (options.acceptedWork) {
+          throw createIpcError('RESULT_UNKNOWN', 'The Host took the request; its answer never arrived');
+        }
+        throw createIpcError('CONNECTION_TIMEOUT', 'Host did not answer in time');
+      }
+      // A connection that never opened is a pre-send failure even for a channel
+      // whose answer may follow acceptance.
+      if (options.acceptedWork && !neverOpened(error)) {
+        throw createIpcError('RESULT_UNKNOWN', 'The Host took the request; its answer never arrived');
+      }
       throw new ReattachNeeded('Host connection failed', options.instance ?? null);
     } finally {
       clearTimeout(timer);
+      if (options.acceptedWork) waitingForAcceptedWork.delete(controller);
     }
+  }
+
+  /** A connection that never opened cannot have delivered the request. */
+  function neverOpened(error: unknown): boolean {
+    const cause = (error as { cause?: { code?: unknown } }).cause;
+    const code = typeof cause?.code === 'string' ? cause.code : '';
+    return code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN'
+      || code === 'EHOSTUNREACH' || code === 'ENETUNREACH' || code === 'UND_ERR_CONNECT_TIMEOUT';
   }
 
   /** Learn or confirm the Host instance; `ready` is required before anything is forwarded. */
@@ -224,7 +269,14 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
 
   function interpret(entry: HostIpcEntry, reply: Reply, instance: string): unknown {
     const body = reply.body as { ok?: unknown; result?: unknown; error?: unknown } | null;
-    if (reply.status === 200 && body?.ok === true) return body.result;
+    if (reply.status === 200 && body?.ok === true) {
+      // A channel whose work may already run must answer with a verifiable
+      // result; a mangled success (relay, proxy) proves nothing about the run.
+      if (entry.awaitsAcceptedWork && checkHostIpcValue(entry.result, body.result)) {
+        throw createIpcError('RESULT_UNKNOWN', `The Host accepted ${entry.channel} but its answer could not be verified`);
+      }
+      return body.result;
+    }
     const error = body?.error as { code?: unknown; message?: unknown } | string | undefined;
     // Route rejections arrive enveloped; server middleware answers `{ error: '<code>' }`.
     const code = typeof error === 'string' ? error : typeof error?.code === 'string' ? error.code : null;
@@ -265,38 +317,90 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           throw createIpcError(error.code, safe);
         }
         if (isIpcErrorCode(code)) throw createIpcError(code, message);
+        // Only an accepted-work call turns an unidentifiable reply into an
+        // unknown outcome; other channels keep the internal-failure fallback.
+        if (entry.awaitsAcceptedWork) {
+          throw createIpcError('RESULT_UNKNOWN', `The Host accepted ${entry.channel} but its answer could not be verified`);
+        }
         throw createIpcError('INTERNAL', `Host ${entry.channel} failed`);
     }
+  }
+
+  /**
+   * Explicit own undefined keys mean "clear" only where the entry opts in
+   * (nullable patch fields). JSON would drop them and the Host would keep the
+   * old value, so encode those as null; omitted keys stay omitted so the Host
+   * keeps its value. Other nullable fields keep ordinary JSON semantics.
+   */
+  function encodeNullableUndefined(schema: HostIpcSchema, value: unknown): unknown {
+    if (!value || typeof value !== 'object') return value;
+    if (schema.type === 'array') {
+      return Array.isArray(value) ? value.map(item => encodeNullableUndefined(schema.items, item)) : value;
+    }
+    if (schema.type !== 'object' || Array.isArray(value)) return value;
+    const input = value as Record<string, unknown>;
+    const output: Record<string, unknown> = {};
+    for (const key of Object.keys(input)) {
+      const property = schema.properties[key];
+      const item = input[key];
+      if (item === undefined) {
+        if (property?.nullable && property.encodeUndefinedAsNull) output[key] = null;
+        continue;
+      }
+      output[key] = property ? encodeNullableUndefined(property, item) : item;
+    }
+    return output;
   }
 
   async function attempt(
     entry: HostIpcEntry,
     args: readonly unknown[],
     owner: HostIpcOwnerView,
+    document?: CallerDocument,
     explicitInstance?: string,
   ): Promise<unknown> {
     const instance = explicitInstance ?? instanceId ?? (await attach());
     if (!instance) throw createIpcError('CONNECTION_FAILED', 'Host is not reachable');
     const fingerprint = hostIpcFingerprint(entry);
     const offered = await negotiated(instance);
+    document?.signal.throwIfAborted();
     if (offered.get(entry.channel) !== fingerprint || mismatched.has(entry.channel)) throw unsupported(entry);
     // JSON.stringify turns trailing `undefined` array elements into `null`, which would fail
     // non-nullable optional trailing positional params on the Host. Trim trailing `undefined`
     // so calling `fn(a, undefined)` matches omitted optional args `fn(a)`.
     let wireEnd = args.length;
     while (wireEnd > 0 && args[wireEnd - 1] === undefined) wireEnd -= 1;
-    const wireArgs = wireEnd === args.length ? args : args.slice(0, wireEnd);
+    const trimmed = wireEnd === args.length ? args : args.slice(0, wireEnd);
+    const wireArgs = trimmed.map((value, index) => {
+      const schema = entry.params[index];
+      return schema ? encodeNullableUndefined(schema, value) : value;
+    });
     const reply = await post(hostIpcPath(entry.channel), {
       args: wireArgs, owner: { dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration },
-    }, { timeoutMs: entry.timeoutMs ?? HOST_IPC_DEFAULT_TIMEOUT_MS, instance, contract: fingerprint });
+    }, {
+      timeoutMs: entry.timeoutMs ?? HOST_IPC_DEFAULT_TIMEOUT_MS,
+      acceptedWork: entry.awaitsAcceptedWork === true,
+      instance,
+      contract: fingerprint,
+      document,
+    });
+    if (document?.signal.aborted) {
+      // The reply belongs to a document that was replaced while it was in flight.
+      // Discard it; for accepted work the Host owns the outcome now.
+      if (entry.awaitsAcceptedWork) {
+        throw createIpcError('RESULT_UNKNOWN', 'The page changed while waiting; the run record is the source of truth');
+      }
+      document.signal.throwIfAborted();
+    }
     return interpret(entry, reply, instance);
   }
 
   return {
-    async invoke(entry, args) {
+    async invoke(entry, args, document) {
+      document?.signal.throwIfAborted();
       const before = { instanceId, owner: deps.readOwner() };
       try {
-        return await attempt(entry, args, before.owner);
+        return await attempt(entry, args, before.owner, document);
       } catch (error) {
         if (!(error instanceof ReattachNeeded)) throw error;
         if (entry.access !== 'read') {
@@ -326,7 +430,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
         if (!sameAccount) throw createIpcError('OWNER_CHANGED', 'The active account changed; try again');
         try {
           // The manifest check inside attempt() refuses a changed or missing contract.
-          return await attempt(entry, args, after, attached);
+          return await attempt(entry, args, after, document, attached);
         } catch (retryError) {
           if (retryError instanceof ReattachNeeded) {
             throw createIpcError('CONNECTION_FAILED', 'Lost the connection to the Host; try again');
@@ -338,6 +442,10 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     invalidate() {
       manifest = null;
       mismatched.clear();
+      // The window moved to another owner or Host: stop waiting for answers to
+      // work that may already run there. The work itself is not cancelled.
+      for (const controller of waitingForAcceptedWork) controller.abort();
+      waitingForAcceptedWork.clear();
     },
   };
 }
@@ -353,19 +461,44 @@ export function registerHostIpcProxies(input: {
   readonly proxy: HostIpcProxy;
   readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent) => void>>;
   readonly entries?: readonly HostIpcEntry[];
+  readonly trackWebContents?: (track: (sender: IpcMainInvokeEvent['sender']) => void) => void;
 }): string[] {
   const target = input.ipcMain as typeof input.ipcMain & { __originalHandle?: RawHandle };
   const rawHandle = (target.__originalHandle ?? target.handle).bind(target);
   const entries = input.entries ?? HOST_IPC_ENTRIES;
+  // One signal cancels every in-flight invocation for the old document. The
+  // next document receives a fresh token even when its WebContents is reused.
+  const documents = new WeakMap<IpcMainInvokeEvent['sender'], { id: string; abort: AbortController }>();
+  const newDocument = () => ({ id: randomUUID(), abort: new AbortController() });
+  function currentDocument(sender: IpcMainInvokeEvent['sender']) {
+    let document = documents.get(sender);
+    if (document) return document;
+    document = newDocument();
+    documents.set(sender, document);
+    const revoke = () => documents.get(sender)?.abort.abort(createIpcError('CONNECTION_CANCELLED', 'The window document changed'));
+    sender.once('destroyed', () => { revoke(); documents.delete(sender); });
+    sender.on('did-start-navigation', (details, _url, isInPlace, isMainFrame) => {
+      if ((details.isMainFrame ?? isMainFrame) && !(details.isSameDocument ?? isInPlace)) revoke();
+    });
+    // Until commit, even the outgoing main frame must use the revoked signal.
+    const renew = () => {
+      if (documents.get(sender)?.abort.signal.aborted) documents.set(sender, newDocument());
+    };
+    sender.on('did-navigate', () => { revoke(); documents.set(sender, newDocument()); });
+    sender.on('did-stop-loading', renew); // A cancelled navigation may keep the old frame.
+    return document;
+  }
   for (const entry of entries) {
     if (typeof input.admit[entry.sender] !== 'function') throw new Error(`No sender admission for ${entry.sender}`);
   }
+  input.trackWebContents?.(currentDocument);
   for (const entry of entries) {
     const admit = input.admit[entry.sender];
     input.ipcMain.removeHandler(entry.channel);
     rawHandle(entry.channel, async (event, ...args) => {
       admit(event);
-      return input.proxy.invoke(entry, args);
+      const { id, abort } = currentDocument(event.sender);
+      return input.proxy.invoke(entry, args, { id, signal: abort.signal });
     });
   }
   return entries.map((entry) => entry.channel);

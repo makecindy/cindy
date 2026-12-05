@@ -12,11 +12,22 @@
  */
 
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
+import { GIT_WORKTREE_RESULT_FIELDS, gitWorktreeIpcBindings, type GitWorktreeDeps } from './git-worktree.js';
+import {
+  BOT_IM_SETTINGS_RESULT_FIELDS,
+  botImSettingsIpcBindings,
+  type BotImSettingsDeps,
+} from './bot-im-settings.js';
 import {
   DATABASE_SIZE_WARNING_RESULT_FIELDS,
   databaseSizeWarningIpcBindings,
   type DatabaseSizeWarningDeps,
 } from './database-size-warning.js';
+import {
+  MAKER_BROWSER_RESULT_FIELDS,
+  makerBrowserIpcBindings,
+  type MakerBrowserDeps,
+} from './maker-browser.js';
 import {
   MAKER_COMPACTION_RESULT_FIELDS,
   makerCompactionIpcBindings,
@@ -33,6 +44,41 @@ import {
   type MakerCoreSettingsDeps,
 } from './maker-core-settings.js';
 import {
+  MAKER_MCP_RESULT_FIELDS,
+  makerMcpIpcBindings,
+  type MakerMcpDeps,
+} from './maker-mcp.js';
+import {
+  MAKER_MODEL_FAVORITES_RESULT_FIELDS,
+  makerModelFavoritesIpcBindings,
+  type MakerModelFavoritesDeps,
+} from './maker-model-favorites.js';
+import {
+  MAKER_MODEL_SETTINGS_RESULT_FIELDS,
+  makerModelSettingsIpcBindings,
+  type MakerModelSettingsDeps,
+} from './maker-model-settings.js';
+import {
+  MAKER_PI_PACKAGES_RESULT_FIELDS,
+  makerPiPackagesIpcBindings,
+  type MakerPiPackagesDeps,
+} from './maker-pi-packages.js';
+import {
+  MAKER_PLUGINS_RESULT_FIELDS,
+  makerPluginsIpcBindings,
+  type MakerPluginsDeps,
+} from './maker-plugins.js';
+import {
+  MAKER_RUNTIME_ROUTES_RESULT_FIELDS,
+  makerRuntimeRoutesIpcBindings,
+  type MakerRuntimeRoutesDeps,
+} from './maker-runtime-routes.js';
+import {
+  MAKER_SCHEDULE_RESULT_FIELDS,
+  makerScheduleIpcBindings,
+  type MakerScheduleDeps,
+} from './maker-schedule.js';
+import {
   MAKER_SESSION_BACKGROUND_ACTIVITY_RESULT_FIELDS,
   makerSessionBackgroundActivityIpcBindings,
 } from './maker-session-background-activity.js';
@@ -42,6 +88,18 @@ import {
   type MakerSessionBackgroundTasksDeps,
 } from './maker-session-background-tasks.js';
 import { MAKER_SIDE_CHAT_RESULT_FIELDS, makerSideChatIpcBindings } from './maker-side-chat.js';
+import {
+  PLUGIN_MARKET_RESULT_FIELDS,
+  pluginMarketIpcBindings,
+  type PluginMarketIpcDeps,
+} from './plugin-market.js';
+import {
+  MAKER_USAGE_RESULT_FIELDS,
+  makerUsageIpcBindings,
+  type MakerUsageDeps,
+} from './maker-usage.js';
+
+import { SKILLHUB_RESULT_FIELDS, skillhubIpcBindings, type SkillhubIpcDeps } from './skillhub.js';
 
 export type { HostIpcHandlerContext };
 export type HostIpcBinding = (args: readonly unknown[], ctx: HostIpcHandlerContext) => unknown;
@@ -63,32 +121,71 @@ export type ResultFields<T> = { readonly [K in keyof T]-?: {} extends Pick<T, K>
 export type HostIpcResultFields = Readonly<Record<string, Readonly<Record<string, Readonly<Record<string, 'optional' | 'required'>>>>>>;
 
 export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
+  ...BOT_IM_SETTINGS_RESULT_FIELDS,
   ...DATABASE_SIZE_WARNING_RESULT_FIELDS,
+  ...GIT_WORKTREE_RESULT_FIELDS,
+  ...MAKER_BROWSER_RESULT_FIELDS,
   ...MAKER_COMPACTION_RESULT_FIELDS,
   ...MAKER_CONTEXT_WINDOW_RESULT_FIELDS,
   ...MAKER_CORE_SETTINGS_RESULT_FIELDS,
+  ...MAKER_MCP_RESULT_FIELDS,
+  ...MAKER_MODEL_FAVORITES_RESULT_FIELDS,
+  ...MAKER_MODEL_SETTINGS_RESULT_FIELDS,
+  ...MAKER_PI_PACKAGES_RESULT_FIELDS,
+  ...MAKER_PLUGINS_RESULT_FIELDS,
+  ...MAKER_RUNTIME_ROUTES_RESULT_FIELDS,
+  ...MAKER_SCHEDULE_RESULT_FIELDS,
   ...MAKER_SESSION_BACKGROUND_ACTIVITY_RESULT_FIELDS,
   ...MAKER_SESSION_BACKGROUND_TASKS_RESULT_FIELDS,
   ...MAKER_SIDE_CHAT_RESULT_FIELDS,
+  ...MAKER_USAGE_RESULT_FIELDS,
+  ...PLUGIN_MARKET_RESULT_FIELDS,
+  ...SKILLHUB_RESULT_FIELDS,
 };
 
 export type HostIpcBindingsDeps =
+  & BotImSettingsDeps
   & DatabaseSizeWarningDeps
+  & GitWorktreeDeps
+  & MakerBrowserDeps
   & MakerCompactionDeps
   & MakerContextWindowDeps
   & MakerCoreSettingsDeps
-  & MakerSessionBackgroundTasksDeps;
+  & MakerMcpDeps
+  & MakerModelFavoritesDeps
+  & MakerModelSettingsDeps
+  & MakerPiPackagesDeps
+  & MakerPluginsDeps
+  & MakerRuntimeRoutesDeps
+  & MakerScheduleDeps
+  & MakerSessionBackgroundTasksDeps
+  & MakerUsageDeps
+  & PluginMarketIpcDeps
+  & SkillhubIpcDeps;
 
 /** Bindings per registry family, keyed by family name (sorted to match HOST_IPC_FAMILIES). */
 export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<string, Record<string, HostIpcBinding>> {
   return {
+    'bot-im-settings': botImSettingsIpcBindings(deps),
     'database-size-warning': databaseSizeWarningIpcBindings(deps),
+    'git-worktree': gitWorktreeIpcBindings(deps),
+    'maker-browser': makerBrowserIpcBindings(deps),
     'maker-compaction': makerCompactionIpcBindings(deps),
     'maker-context-window': makerContextWindowIpcBindings(deps),
     'maker-core-settings': makerCoreSettingsIpcBindings(deps),
+    'maker-mcp': makerMcpIpcBindings(deps),
+    'maker-model-favorites': makerModelFavoritesIpcBindings(deps),
+    'maker-model-settings': makerModelSettingsIpcBindings(deps),
+    'maker-pi-packages': makerPiPackagesIpcBindings(deps),
+    'maker-plugins': makerPluginsIpcBindings(deps),
+    'maker-runtime-routes': makerRuntimeRoutesIpcBindings(deps),
+    'maker-schedule': makerScheduleIpcBindings(deps),
     'maker-session-background-activity': makerSessionBackgroundActivityIpcBindings(),
     'maker-session-background-tasks': makerSessionBackgroundTasksIpcBindings(deps),
     'maker-side-chat': makerSideChatIpcBindings(),
+    'maker-usage': makerUsageIpcBindings(deps),
+    'plugin-market': pluginMarketIpcBindings(deps),
+    skillhub: skillhubIpcBindings(deps),
   };
 }
 

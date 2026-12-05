@@ -196,7 +196,7 @@ describe('Host MCP duplicate choices match the desktop', () => {
     expect(h.reads.length).toBe(bothReadsBefore);
   });
 
-  it('read nothing outside the fixture and returns no way to write from the Host', () => {
+  it('reads nothing outside the fixture and exposes only the Host duplicate-choice operations', () => {
     // Every path outside the fixture was an ancestor's project file, answered as absent.
     expect(h.outside.length).toBeGreaterThan(0);
     for (const file of h.outside) {
@@ -204,7 +204,9 @@ describe('Host MCP duplicate choices match the desktop', () => {
       expect(h.root.startsWith(path.dirname(path.basename(file) === '.mcp.json' ? file : path.dirname(file))),
         JSON.stringify({ root: h.root, candidate: file })).toBe(true);
     }
-    expect(Object.keys(host)).toEqual(['resolveLocalMcpDuplicateChoices']);
+    expect(Object.keys(host).sort()).toEqual([
+      'listMcpDuplicates', 'resolveLocalMcpDuplicateChoices', 'saveMcpDuplicateChoice',
+    ]);
   });
 
   it('read the user-level configuration from the fixture home, never from the real one', () => {

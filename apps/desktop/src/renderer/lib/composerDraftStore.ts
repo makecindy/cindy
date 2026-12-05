@@ -9,10 +9,12 @@
  * session A leaks into session B when the user clicks B in the sidebar.
  *
  * Scope:
- * - In-memory only. The Map lives for the lifetime of the renderer process.
- * - NOT persisted across app restart (intentional — matches current product
- *   expectation that "session-scoped draft" is a soft convenience, not durable
- *   state).
+ * - The Map is the source of truth and lives for the renderer process.
+ * - Task composer TEXT survives an app restart (2026-12-05, aligned with
+ *   Mobile): `composerDraftPersistence` mirrors it to localStorage per account
+ *   and reads it back when the data owner is set. Attachments, browser comments,
+ *   group-chat state and routing intents stay in memory only; scoped composers
+ *   (keys containing `:`) are not persisted at all.
  *
  * Lifecycle:
  * - `saveDraft` is called by `useAttachments` (when sessionId changes, before
@@ -51,6 +53,13 @@ import type { JSONContent } from '@tiptap/core';
 import { leadingSlashInvocation } from '@cindy/maker-shared';
 import { createLogger } from '@/lib/logger';
 import { cleanupStagedChatAttachmentFiles } from './chatAttachmentStageCleanup';
+import {
+  COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS,
+  isPersistableComposerDraftSessionId,
+  readPersistedComposerDrafts,
+  removePersistedComposerDraft,
+  writePersistedComposerDraft,
+} from './composerDraftPersistence';
 import {
   insertComposerDocumentForRestore,
   normalizeComposerDocumentJSON,
@@ -267,6 +276,99 @@ function draftKey(sessionId: string): string {
 export function setComposerDraftOwner(ownerId: string | null): void {
   if (activeDataOwnerId !== ownerId) setBotGroupThreadAttachmentUrls([]);
   activeDataOwnerId = ownerId;
+  hydratePersistedDrafts();
+}
+
+// ─── Restart persistence (text only; see composerDraftPersistence) ───────────
+
+const SIGNED_OUT_OWNER_PREFIX = `owner:${encodeURIComponent('signed-out')}:`;
+/** Owner namespaces already read back in this renderer (once per owner). */
+const hydratedOwnerPrefixes = new Set<string>();
+const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+let flushOnPageHideRegistered = false;
+
+function isPersistableDraftKey(sessionId: string, key: string): boolean {
+  return !key.startsWith(SIGNED_OUT_OWNER_PREFIX) && isPersistableComposerDraftSessionId(sessionId);
+}
+
+/**
+ * Read back the current owner's saved texts. Entries already in memory win:
+ * they are newer than anything written before this renderer started.
+ */
+function hydratePersistedDrafts(): void {
+  if (!activeDataOwnerId) return;
+  const prefix = ownerPrefix();
+  if (hydratedOwnerPrefixes.has(prefix)) return;
+  hydratedOwnerPrefixes.add(prefix);
+  for (const { sessionId, text } of readPersistedComposerDrafts(prefix)) {
+    const key = `${prefix}${sessionId}`;
+    if (drafts.has(key)) continue;
+    drafts.set(key, { text, attachments: [] });
+    const set = listeners.get(key);
+    if (set)
+      for (const fn of set) {
+        try {
+          fn();
+        } catch (err) {
+          log.warn('listener threw:', err);
+        }
+      }
+    recomputeDraftPresence(sessionId, key);
+  }
+}
+
+function persistDraftText(key: string): void {
+  const text = drafts.get(key)?.text;
+  if (text && tiptapDocHasContent(text)) writePersistedComposerDraft(key, text);
+  else removePersistedComposerDraft(key);
+}
+
+function schedulePersistDraft(sessionId: string, key: string): void {
+  if (!isPersistableDraftKey(sessionId, key)) return;
+  const pending = persistTimers.get(key);
+  if (pending) clearTimeout(pending);
+  persistTimers.set(
+    key,
+    setTimeout(() => {
+      persistTimers.delete(key);
+      persistDraftText(key);
+    }, COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS),
+  );
+  if (!flushOnPageHideRegistered) {
+    flushOnPageHideRegistered = true;
+    try {
+      globalThis.addEventListener?.('pagehide', flushComposerDraftPersistence);
+    } catch {
+      // No window (tests / workers): debounced writes still land.
+    }
+  }
+}
+
+function dropPersistedDraft(sessionId: string, key: string): void {
+  if (!isPersistableDraftKey(sessionId, key)) return;
+  const pending = persistTimers.get(key);
+  if (pending) clearTimeout(pending);
+  persistTimers.delete(key);
+  removePersistedComposerDraft(key);
+}
+
+/**
+ * Write every pending text now. Runs on `pagehide` (window close / app quit):
+ * first settle the editors' own pending keystroke saves, then the debounce.
+ */
+export function flushComposerDraftPersistence(): void {
+  for (const flush of [...draftFlushers.values()]) {
+    try {
+      flush();
+    } catch (err) {
+      log.warn('draft flush threw:', err);
+    }
+  }
+  for (const [key, timer] of [...persistTimers]) {
+    clearTimeout(timer);
+    persistTimers.delete(key);
+    persistDraftText(key);
+  }
 }
 
 /**
@@ -565,6 +667,7 @@ function saveDraftAtKey(
   // keystroke saves (which are silent) too.
   recomputeDraftPresence(sessionId, key);
   syncDraftUrlsToMain();
+  schedulePersistDraft(sessionId, key);
 }
 
 /**
@@ -579,6 +682,7 @@ export function clearDraft(sessionId: string): void {
   const key = draftKey(sessionId);
   drafts.delete(key);
   remoteOptimisticRecoveries.delete(key);
+  dropPersistedDraft(sessionId, key);
   recomputeDraftPresence(sessionId);
   syncDraftUrlsToMain();
 }
@@ -644,6 +748,7 @@ export function clearDraftAndNotify(sessionId: string): void {
   }
   drafts.delete(key);
   remoteOptimisticRecoveries.delete(key);
+  dropPersistedDraft(sessionId, key);
   recomputeDraftPresence(sessionId);
   syncDraftUrlsToMain();
 }

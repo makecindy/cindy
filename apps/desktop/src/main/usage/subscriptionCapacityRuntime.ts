@@ -9,10 +9,13 @@ import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import {
   CAPACITY_WEEKLY_POOL_KEY,
   capacityGroupPoolKey,
+  capacityShortPoolKey,
+  computeWeightedEffectiveTokens,
 } from '@cindy/maker-shared/subscription-capacity';
 
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
-import { USD_TO_CNY_FIXED_RATE, type ModelPriceQuote, type RegionalMoney } from '../../shared/regionalMoney.js';
+import { type ModelPriceQuote, type RegionalMoney } from '../../shared/regionalMoney.js';
+import { usdToCnyRate } from '../../shared/usdCnyRate.js';
 import { CHATGPT_MODEL_PREFIX, isExclusiveXaiModelId, XAI_MODEL_PREFIX } from '../../shared/subscriptionModels.js';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
@@ -70,7 +73,7 @@ const REFERENCE_PROVIDER_SCAN_ORDER = [
 export function resolveTurnCanonicalUsd(signal: SubscriptionCapacityTurnSignal): number {
   if (signal.money && Number.isFinite(signal.money.amount) && signal.money.amount > 0) {
     return signal.money.currency === 'CNY'
-      ? signal.money.amount / USD_TO_CNY_FIXED_RATE
+      ? signal.money.amount / usdToCnyRate()
       : signal.money.amount;
   }
   const totalTokens =
@@ -85,7 +88,7 @@ export function resolveTurnCanonicalUsd(signal: SubscriptionCapacityTurnSignal):
   const computed = computePriceQuoteTurnMoney(signal.tokens, quote);
   if (!computed || !(computed.amount > 0)) return 0;
   return computed.currency === 'CNY'
-    ? computed.amount / USD_TO_CNY_FIXED_RATE
+    ? computed.amount / usdToCnyRate()
     : computed.amount;
 }
 
@@ -192,7 +195,7 @@ function resolveCodexTurnTarget(providerId: string, accountId: string, ownAccoun
   const bucket = native || agentKind === 'codex'
     ? selectCodexGenericCapacityBucket(usage, modelId, nowMs)
     : legacy?.webSnapshot;
-  const poolKeys = extractCodexCapacityWindows(bucket, nowMs).map(({ poolKey }) => ({ poolKey }));
+  const poolKeys = extractCodexCapacityWindows(bucket, nowMs, { includeShort: true }).map(({ poolKey }) => ({ poolKey }));
   return poolKeys.length > 0 ? { accountScopeKey: codexCapacityAccountKey(accountId), poolKeys } : null;
 }
 
@@ -212,7 +215,13 @@ function resolveTurnTarget(
     if (!accountId) return null;
     const scopeKey = pluginCapacityAccountKey(pluginRef.engineKey, accountId);
     const pool = resolvePluginPoolKey(scopeKey, pluginRef.providerId, model, nowMs, store);
-    return pool ? { accountScopeKey: scopeKey, poolKeys: [pool] } : null;
+    if (!pool) return null;
+    const poolKeys: Array<{ poolKey: string; poolLabel?: string }> = [pool];
+    const shortKey = capacityShortPoolKey(pool.poolKey);
+    if (shortKey !== pool.poolKey && store.readPoolRecords(scopeKey).some((rec) => rec.poolKey === shortKey && rec.active !== null)) {
+      poolKeys.push({ poolKey: shortKey, ...(pool.poolLabel ? { poolLabel: pool.poolLabel } : {}) });
+    }
+    return { accountScopeKey: scopeKey, poolKeys };
   }
 
   const poolRef = resolveSubscriptionPoolProvider(providerId);
@@ -271,8 +280,9 @@ export function recordSubscriptionCapacityTurn(
       Math.max(0, signal.tokens.outputTokens) +
       Math.max(0, signal.tokens.cacheReadTokens) +
       Math.max(0, signal.tokens.cacheCreateTokens);
+    const weightedTokens = computeWeightedEffectiveTokens(signal.tokens);
     const usd = resolveTurnCanonicalUsd(signal);
-    if (usd <= 0 && totalTokens <= 0) return false;
+    if (usd <= 0 && totalTokens <= 0 && weightedTokens <= 0) return false;
 
     const target = resolveTurnTarget(signal, atMs, store);
     if (!target) return false;
@@ -287,6 +297,7 @@ export function recordSubscriptionCapacityTurn(
           usd,
           tokens: totalTokens,
           cacheReadTokens: Math.max(0, signal.tokens.cacheReadTokens),
+          weightedTokens,
           atMs,
         })
       ) {

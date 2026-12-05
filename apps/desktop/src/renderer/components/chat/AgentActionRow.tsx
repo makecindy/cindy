@@ -1267,14 +1267,14 @@ export function AgentActionRow({
         {repeatCount && repeatCount > 1 && (
           <span
             data-agent-action-repeat-count={repeatCount}
-            className="shrink-0 font-mono text-11 leading-[1.454545] tabular-nums text-[var(--text-tertiary)]"
+            className="shrink-0 text-11 leading-[1.454545] tabular-nums text-[var(--text-tertiary)]"
           >
             ×{repeatCount}
           </span>
         )}
         {!timelineState && <span className="flex-1" />}
         {stats && (
-          <span className="font-mono text-13 font-medium shrink-0 flex gap-1">
+          <span className="text-13 font-medium tabular-nums shrink-0 flex gap-1">
             <span className="text-[var(--diff-add-fg)]">+{stats.add}</span>
             <span className="text-[var(--diff-del-fg)]">-{stats.del}</span>
           </span>

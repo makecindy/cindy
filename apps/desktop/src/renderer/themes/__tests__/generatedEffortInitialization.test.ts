@@ -16,7 +16,8 @@ describe('generated effort inputs initialize without DOM or circular imports', (
       expect(colorRegistry.getColors()).toEqual(first);
       // Governance §4: keep the legacy shadow-chip-raised ID in both import orders.
       // 2026-11-27: + search-input-bg.
-      expect(first.length).toBe(586);
+      // 2026-12-05: + quota-bar-spare.
+      expect(first.length).toBe(587);
       expect(first[0].id).toBe('surface');
       expect(effort.effortTierColor('high')).toBe('#3B82F6');
       expect(effort.effortTierColor('unknown')).toBe('#14B8A6');

@@ -79,6 +79,51 @@ function loadAdapter(initialAliases: Alias[] = [], network?: { fetch: unknown; s
 }
 
 describe('Cindy native provider refresh bridge', () => {
+  // #15133, unit: production prepared provider and alias stream -> native event
+  // hook. Existing refresh tests do not cover parser-boundary field errors.
+  // Minimum failure: done.arguments absent for an active function-call slot.
+  it.each([false, true])('validates Responses arguments in the native stream (alias=%s)', async alias => {
+    const model = { provider: 'fixture', id: 'old', api: 'openai-responses', baseUrl: 'http://127.0.0.1:9/v1' };
+    let requestOptions: any;
+    const stream = (_model: unknown, _context: unknown, options: unknown) => {
+      requestOptions = options;
+      return (async function* () {})();
+    };
+    const h = loadAdapter(alias ? [{ id: 'fixture', name: 'Fixture', provider: 'openai' }] : [],
+      { stream, fetch: vi.fn(), local: true });
+    h.setModels([model]);
+    const adapter = await h.adapter.registerCindyNativeProviderAdapters(h.pi);
+    await adapter.refresh({ nonce: 'initial', env: {}, aliases: alias
+      ? [{ id: 'fixture', name: 'Fixture', provider: 'openai' }] : [] }, h.ctx, new Set());
+    await h.handlers.get('session_start')!({}, h.ctx);
+    const observed = vi.fn();
+    const prepared = await h.ctx.modelRegistry.runtime.prepareRequest(model, {});
+    const events = await prepared.provider.streamSimple(model, { messages: [] }, { onProviderStreamEvent: observed });
+    for await (const _event of events as AsyncIterable<unknown>) { /* Drain the native adapter. */ }
+    const event = { type: 'response.function_call_arguments.done', output_index: 0 };
+    // Pi ignores unmatched slots. Keep that native behavior and custom tools.
+    await requestOptions.onProviderStreamEvent(event, model);
+    await requestOptions.onProviderStreamEvent({ type: 'response.output_item.added', output_index: 0,
+      item: { type: 'custom_tool_call' } }, model);
+    await requestOptions.onProviderStreamEvent(event, model);
+    await requestOptions.onProviderStreamEvent({ type: 'response.output_item.added', output_index: 0,
+      item: { type: 'function_call' } }, model);
+    for (const argumentsValue of [undefined, null, 1, {}]) {
+      await expect(requestOptions.onProviderStreamEvent({ ...event, arguments: argumentsValue }, model))
+        .rejects.toThrow('response.function_call_arguments.done: arguments must be a string');
+    }
+    for (const argumentsValue of ['', '{}', '{"path":"sample.txt"}']) {
+      const valid = { ...event, arguments: argumentsValue };
+      await requestOptions.onProviderStreamEvent(valid, model);
+      expect(observed).toHaveBeenLastCalledWith(valid, model);
+    }
+    const unrelated = new TypeError('unrelated parser error');
+    observed.mockRejectedValueOnce(unrelated);
+    await expect(requestOptions.onProviderStreamEvent({ type: 'response.output_text.delta', delta: 'ok' }, model))
+      .rejects.toBe(unrelated);
+    expect(observed).toHaveBeenCalledTimes(8);
+  });
+
   // Unit: original prepared transport -> private completion receipt. The cache refresh
   // tests don't cover direct key recovery; mere text with no completed Responses status failed open.
   it('attests the native Responses request credential and only a real completed generation', async () => {
@@ -147,7 +192,9 @@ describe('Cindy native provider refresh bridge', () => {
     expect(prepared.provider.auth).toEqual({ apiKey: 'preserved-auth' });
     await prepared.provider.streamSimple(prepared.model, { messages: [] }, prepared.options);
     expect(wrap).toHaveBeenCalledWith(model, options, expect.any(Function), 'managed');
-    expect(stream).toHaveBeenCalledWith(model, { messages: [] }, options);
+    expect(stream).toHaveBeenCalledWith(model, { messages: [] }, {
+      ...options, onProviderStreamEvent: expect.any(Function),
+    });
   });
   it.each(['original', 'newer', 'removed'])('preserves extension provider ownership across catalog refresh: %s', async owner => {
     const fallbackStream = vi.fn(async function* () {});

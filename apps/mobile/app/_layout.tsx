@@ -19,6 +19,7 @@ import { PeerFileTransport } from '@/device-link/peerFileTransport';
 import { noteRootCommitted } from '@/debug/jsErrorGuard';
 import { startLocalDiagnostics } from '@/debug/localDiagnostics';
 import { startHistoryDiskBackgroundFlush } from '@/session/historyDiskBackgroundFlush';
+import { beginBackgroundWork } from '@/notifications/backgroundWork';
 import { MobileOutboxBridge } from '@/session/MobileOutboxBridge';
 import { RemoteHistoryPrefetchBridge } from '@/session/RemoteHistoryPrefetchBridge';
 import { UsageWidgetBridge } from '@/widgets/UsageWidgetBridge';
@@ -88,6 +89,7 @@ import {
   StartupSplashOverlay,
   useStartupSplash,
 } from '@/components/StartupSplashOverlay';
+import { StartupSplashStatusBarBridge } from '@/components/StartupSplashStatusBarBridge';
 import { registerDevCacheMenu } from '@/debug/devCacheMenu';
 import { migrateLegacySessionMessageCache } from '@/session/mobileSessionMessageCache';
 import { startJsStallWatchdog } from '@/debug/jsStallWatchdog';
@@ -204,7 +206,7 @@ function NavigationGate() {
   const segments = useSegments();
   useEffect(() => { void removeLegacyClipboardInvitationHistory(); }, []);
   const { mode, colors, preferenceReady } = useTheme();
-  const { releaseSplash, splashActive } = useStartupSplash();
+  const { releaseSplash, splashActive, nativeBridgeActive, splashStatusBarStyle } = useStartupSplash();
   // 状态栏样式由 react-native-screens 的 screenOptions 统一驱动（iOS 走 VC-based 通道，
   // Android 经 ScreenWindowTraits -> WindowInsetsControllerCompat 在每次切页时同步，
   // 防止远程桌面等全屏页设置 statusBarHidden 后把 didSetStatusBarAppearance 置位并让
@@ -218,9 +220,10 @@ function NavigationGate() {
     platform: Platform.OS,
     mode,
     splashActive,
-    showNativeBridge: splashHandoff.showNativeBridge,
+    showNativeBridge: splashHandoff.showNativeBridge || nativeBridgeActive,
     stageTheme,
     inAuthGroup: isLoginStageSegment(segments[0]),
+    customSplashStatusBarStyle: splashStatusBarStyle,
   });
   useAndroidStatusBarSync(statusBarStyle);
   const navigationTheme = useMemo(
@@ -581,8 +584,8 @@ const PlatformWallpaperProvider = supportsAppWallpaper(Platform.OS) ? WallpaperP
 
 function RootLayout() {
   useEffect(() => startLocalDiagnostics(), []);
-  // 离开任务时只暂存历史快照，切到后台时再写盘（见 parkHistoryDiskWrite）。
-  useEffect(() => startHistoryDiskBackgroundFlush(), []);
+  // 离开任务时只暂存历史快照，切到非活跃/后台时借助系统后台任务额度落盘（见 parkHistoryDiskWrite）。
+  useEffect(() => startHistoryDiskBackgroundFlush({ beginWork: beginBackgroundWork }), []);
   // JS 报错兜底的启动窗口从根布局首次提交起算(见 jsErrorGuard):窗口内报错照旧致命,
   // 留给热更新的错误恢复回滚;窗口之后才显示错误页 / 继续运行。
   useEffect(() => {
@@ -670,6 +673,9 @@ function RootLayout() {
               <StartupSplashOverlay
                 hidden={endpointGate.status === 'error' || forcedUpdate !== null}
               >
+                <StartupSplashStatusBarBridge
+                  blocked={endpointGate.status === 'error' || forcedUpdate !== null}
+                />
                 <ConnectionNoticeProvider>{body}</ConnectionNoticeProvider>
                 <AndroidUpdateSheet />
                 <MobileUpdateNoticeSheet />

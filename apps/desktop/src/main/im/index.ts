@@ -114,11 +114,13 @@ import {
   registerBotImPersonalAdoptionIpc,
 } from './shared/botImPersonalAdoption';
 import { registerBotImFeishuRegistrationIpc } from './shared/botImFeishuRegistrationIpc';
+import { registerBotImWecomRegistrationIpc } from './shared/botImWecomRegistrationIpc';
 import { readTelegramBehavior } from './telegram/behaviorStore';
 import { readBotImConnection, secretKeyPrefixFor } from './shared/botImConnectionStore';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { ownerScopedImSecrets } from './ownerScopedStorage';
-import { backfillLegacyImDefaultRoutes, backfillLegacyImDefaultRoutesAtStartup } from './shared/channelDefaultRouteSync';
+import { backfillLegacyImDefaultRoutesAtStartup } from './shared/channelDefaultRouteSync';
+import { prepareImDefaultSettingsChangeWith, type PreparedImDefaultSettingsChange } from './defaultSettingsPrepareCore';
 import type { ImDefaultSettingsChannel } from '../../shared/imDefaultSettings';
 import { createSerializedConnectionLifecycle } from './connectionLifecycle';
 import {
@@ -158,6 +160,7 @@ export function registerBotImConnectionIpc(): void {
   registerBotImPersonalAdoptionIpc();
   registerPersonalChannelIpc();
   registerBotImFeishuRegistrationIpc();
+  registerBotImWecomRegistrationIpc();
 }
 export {
   registerTelegramBotConfigIpc,
@@ -892,26 +895,14 @@ configureImAccountScope({
  */
 export async function prepareImDefaultSettingsChange(
   channel: ImDefaultSettingsChannel | undefined,
-): Promise<void> {
-  if (!channel) return;
-  const config = getImOrchestrator(channel)?.adapter.config;
-  if (!config) return;
-  // owner 边界(PR #5155 review P1): 回填跨多个 await, 期间登出/换号会让全局
-  // getDbClient 指向新 owner —— 进入时捕获 owner epoch 与 DbClient, 回填全程复用
-  // 同一客户端; 结束后校验边界未变, 变了就失败重试, 绝不把 A 发起的保存写进 B。
-  const ownerEpoch = captureSessionRuntimeControlOwnerEpoch();
-  const dbClient = getDbClient();
-  try {
-    await backfillLegacyImDefaultRoutes(channel, config, dbClient);
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err);
-    log.warn(`default route backfill failed for ${channel} (blocking settings save): ${msg}`);
-    throw new Error(msg);
-  }
-  if (!sessionRuntimeControlOwnerEpochMatches(ownerEpoch)) {
-    log.warn(`default route backfill raced an owner switch for ${channel}; save aborted for retry`);
-    throw new Error('app session owner changed during backfill; retry the save');
-  }
+): Promise<PreparedImDefaultSettingsChange | null> {
+  return prepareImDefaultSettingsChangeWith({
+    readOrchestratorConfig: source => getImOrchestrator(source)?.adapter.config,
+    captureOwnerEpoch: captureSessionRuntimeControlOwnerEpoch,
+    ownerEpochMatches: sessionRuntimeControlOwnerEpochMatches,
+    getDbClient,
+    log,
+  }, channel);
 }
 
 /**

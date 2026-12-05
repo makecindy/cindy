@@ -947,6 +947,8 @@ interface PeerTransportState {
   reliable: boolean;
   /** 本机可靠 stream 是否已被对端确认可接收；只控制 local → remote 发送。 */
   sendPhase: ReliableSendPhase;
+  /** The V1 relay lost this device since its last authenticated link handshake. */
+  relayPeerWentOffline?: boolean;
   /** 本机是否已提交对端 stream 基线；只控制 remote → local 接收。 */
   receiveReady: boolean;
   /** 新版入站 accept 等待对端回显 request id；新 offer 会原子替换旧代。 */
@@ -1683,10 +1685,15 @@ export class DeviceLinkClient {
       stream.unackedNonPush = false;
     }
     this.delayedAckTimers.clear();
-    this.messageReuse.clear();
-    this.historyViewDelta.clear();
-    if (retainResultCache) this.invokeResultCache.fence();
-    else this.invokeResultCache.clear();
+    if (retainResultCache) {
+      this.messageReuse.fence();
+      this.historyViewDelta.fence();
+      this.invokeResultCache.fence();
+    } else {
+      this.messageReuse.clear();
+      this.historyViewDelta.clear();
+      this.invokeResultCache.clear();
+    }
     this.invokeDeltaBases.clear();
     this.inboundInvokeTransfer.clear();
     this.inboundInvokeChannels.clear();
@@ -1757,7 +1764,7 @@ export class DeviceLinkClient {
   /** Even unlinked reads queue behind a previously negotiated reliable link. */
   needsLinkRecovery(dst: string): boolean {
     const peer = this.peerTransport.get(dst);
-    return !!peer?.reliable && !this.isPeerSendReady(peer);
+    return !!peer?.reliable && (!this.isPeerSendReady(peer) || (peer.relayPeerWentOffline === true && !peer.outboundExplicitlyClosed));
   }
 
   /** Mirror admission uses the existing authorized path; reliable peers still need send readiness. */
@@ -2469,8 +2476,12 @@ export class DeviceLinkClient {
        * refused by `preSend`, the queue or the route, or expired before writing. A handshake's writes never count.
        */
       onRequestWritten?: () => void;
+      /** Local only. Retire this one invoke if cancelled before any command frame is written. */
+      cancelBeforeWrite?: AbortSignal;
       /** Opt in one scheduled setModel call. Checked again immediately before writing its replacement. */
       assertScheduledModelCurrent?: () => void;
+      /** The caller owns the single retry; retain the scheduled first-write guard only. */
+      skipScheduledModelRetry?: true;
       /**
        * Allow sending on an unlinked/legacy Device Link transport even when this peer's old Device Link
        * was explicitly closed, used by `routeSessionPeers` only while the peer's active control link is
@@ -2478,6 +2489,7 @@ export class DeviceLinkClient {
        */
       allowClosedTargetTransport?: boolean },
   ): Promise<InvokeResultPayload> {
+    options?.cancelBeforeWrite?.throwIfAborted();
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) {
       throw new DeviceLinkError('NOT_CONNECTED', 'not connected to relay');
     }
@@ -2509,6 +2521,7 @@ export class DeviceLinkClient {
         await hooks.checkBeforeSendAsync();
         hooks.checkBeforeSend();
       }
+      options?.cancelBeforeWrite?.throwIfAborted();
       if (wirePayload.channel === 'git-context:github-read' && !this.getPeerTransport(dst).supportsGithubRead) {
         return { ok: false as const, error: { code: 'IPC_ERROR' as const, message: 'GITHUB_READ_UNSUPPORTED: update the target computer to use GitHub queries' } };
       }
@@ -2566,6 +2579,7 @@ export class DeviceLinkClient {
               noteRequestWritten();
             } : undefined,
             onCreatedControls: hooks.setUnderlyingControls,
+            cancelBeforeWrite: options?.cancelBeforeWrite,
             ...(options?.preSend ? { preSend: hooks.checkBeforeSend } : {}),
             ...(hooks.checkBeforeSendAsync ? { preSendAsync: hooks.checkBeforeSendAsync } : {}),
             beforeFirstWrite: id === requestId ? scheduledGuard : scheduledGuard && checkModelRetry,
@@ -2594,7 +2608,7 @@ export class DeviceLinkClient {
       try {
         outcome = await attempt(requestId, false, wireTimeoutMs);
       } catch (error) {
-        if (!(error instanceof RetiredUnwrittenRequest) || !scheduledGuard) throw error;
+        if (!(error instanceof RetiredUnwrittenRequest) || !scheduledGuard || options?.skipScheduledModelRetry) throw error;
         await new Promise<void>(resolve => setTimeout(resolve, SCHEDULED_MODEL_RETRY_DELAY_MS));
         const elapsed = Math.max(this.monotonicNow() - sentAt, Date.now() - sentWallAt);
         const remaining = Math.floor(effectiveSlotBudgetMs - elapsed);
@@ -2639,7 +2653,7 @@ export class DeviceLinkClient {
       }
       throw error;
     };
-    if (!bypassInvokeScheduling(payload) && !options?.preSendAsync) {
+    if (!bypassInvokeScheduling(payload) && !options?.preSendAsync && !options?.cancelBeforeWrite) {
       const scopeKey = `${this.connEpoch}\u0000${this.opts.frameAuth?.(this.ws)?.peerChallenge ? 'signed' : 'plain'}`;
       const coalesced = this.listingReadCoalescer.run(
         scopeKey,
@@ -2677,6 +2691,7 @@ export class DeviceLinkClient {
     return (bypassInvokeScheduling(payload) ? send() : this.invokeScheduler.run(
       dst, priority,
       slotBudgetMs, send, { channel: payload.channel, request: createRequestId(), source: options?.diagnosticSource ?? 'client' },
+      options?.cancelBeforeWrite,
     )).catch(logAdmissionError);
   }
 
@@ -2968,6 +2983,7 @@ export class DeviceLinkClient {
     canRerouteBeforeWrite?: () => boolean,
     /** `onFirstWrite` runs once with the first socket write of this request (see `invoke` `onRequestWritten`). */
     lifecycle?: {
+      cancelBeforeWrite?: AbortSignal;
       beforeFirstWrite?: () => void;
       onFirstWrite?: () => void;
       onCreatedControls?: (controls: ListingUnderlyingControls) => void;
@@ -3032,8 +3048,21 @@ export class DeviceLinkClient {
     };
 
     return new Promise<Envelope>((resolve, reject) => {
+      const cancelSignal = lifecycle?.cancelBeforeWrite;
+      const rejectUnwritten = () => {
+        if (firstWriteAt !== undefined || !this.pending.delete(id)) return;
+        detachCancel();
+        clearTimeout(timer);
+        if (env.dst) {
+          this.settleOutboundRouteAttemptsForId(env.dst, id);
+          if (env.kind === 'invoke') this.dropReliablePendingForRequest(env.dst, id);
+        }
+        reject(new DOMException('The request was cancelled before its first write.', 'AbortError'));
+      };
+      const detachCancel = () => cancelSignal?.removeEventListener('abort', rejectUnwritten);
       const expire = (cancelled = false) => {
         if (!this.pending.delete(id)) return;
+        detachCancel();
         // Retirement replaces the original frame with a small skip and may send
         // it immediately. Preserve the causal evidence before that mutation.
         const transportSnapshot = env.dst ? this.transportDiagnostic(env.dst) : undefined;
@@ -3066,6 +3095,7 @@ export class DeviceLinkClient {
           if (firstWriteAt === undefined && lifecycle?.beforeFirstWrite) {
             try { lifecycle.beforeFirstWrite(); } catch (error) {
               if (this.pending.delete(id)) {
+                detachCancel();
                 clearTimeout(timer);
                 if (env.dst) {
                   this.settleOutboundRouteAttemptsForId(env.dst, id);
@@ -3088,6 +3118,7 @@ export class DeviceLinkClient {
         noteFirstWrite: () => {
           if (firstWriteAt !== undefined) return;
           firstWriteAt = this.monotonicNow();
+          detachCancel();
           lifecycle?.onFirstWrite?.();
           if (env.kind === 'invoke') this.reportInvokeMetric(env.payload as InvokePayload);
           // Only the first write can move the deadline. Replays and partial writes
@@ -3102,11 +3133,13 @@ export class DeviceLinkClient {
         },
         hasWritten: () => firstWriteAt !== undefined,
         resolve: (frame) => {
+          detachCancel();
           clearTimeout(timer);
           logFinished('ok', undefined, frame);
           resolve(frame);
         },
         reject: (err) => {
+          detachCancel();
           clearTimeout(timer);
           // Batch failures can share an error, but each request has its own
           // delivery status (including partial writes). Never mutate the shared error.
@@ -3154,6 +3187,8 @@ export class DeviceLinkClient {
         pendingRequest.firstWrittenMonotonicAt = () => firstWriteAt;
       }
       this.pending.set(id, pendingRequest);
+      if (cancelSignal?.aborted) { rejectUnwritten(); return; }
+      cancelSignal?.addEventListener('abort', rejectUnwritten, { once: true });
       if (
         env.kind === 'invoke'
         && env.dst
@@ -3178,6 +3213,7 @@ export class DeviceLinkClient {
         pendingRequest.retryAfterPeerReset = () => {
           if (this.pending.get(id) !== pendingRequest) return;
           this.pending.delete(id);
+          detachCancel();
           clearTimeout(timer);
           this.settleOutboundRouteAttemptsForId(env.dst!, id);
           this.dropReliablePendingForRequest(env.dst!, id);
@@ -3219,6 +3255,7 @@ export class DeviceLinkClient {
         }
       } catch (err) {
         this.pending.delete(id);
+        detachCancel();
         clearTimeout(timer);
         if (err instanceof DeviceLinkUnsentInvokeError && env.dst && !pendingRequest.hasWritten()) {
           this.settleOutboundRouteAttemptsForId(env.dst, id);
@@ -4198,7 +4235,11 @@ export class DeviceLinkClient {
         if (snap.online === false) {
           if (!this.retainDirectPathOnSignalingLoss(snap.deviceId, true)) {
             this.detachDirectPath(snap.deviceId, 'peer-offline');
-            if (!isScopedPeer(snap.deviceId)) this.peerOfflineGate.markOffline(snap.deviceId);
+            if (!isScopedPeer(snap.deviceId)) {
+              this.peerOfflineGate.markOffline(snap.deviceId);
+              const peer = this.peerTransport.get(snap.deviceId);
+              if (peer?.reliable && !this.opts.reliablePeerTransport?.()) peer.relayPeerWentOffline = true;
+            }
           }
         } else {
           this.clearSameAccountDirectGrace(snap.deviceId);
@@ -7993,6 +8034,7 @@ export class DeviceLinkClient {
       clearTimeout(peer.pendingLinkConfirmation.timer);
     }
     peer.sendPhase = 'ready';
+    peer.relayPeerWentOffline = false;
     peer.pendingLinkConfirmation = null;
     this.emitPeerSendProgress(dst);
     // Defer until this handshake commits; negotiation never occupies the reliable FIFO.

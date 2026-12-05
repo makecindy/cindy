@@ -16,6 +16,7 @@ import type {
   BackendResult,
   BackendRuntimeShape,
   BrowserBackend,
+  BrowserBackendCallOptions,
 } from './types.js';
 import {
   BrowserProxyAuthCoordinator,
@@ -219,7 +220,7 @@ export class ExternalChromeBackend implements BrowserBackend {
     return value;
   }
 
-  async call(request: BackendRequest): Promise<BackendResult> {
+  async call(request: BackendRequest, options?: BrowserBackendCallOptions): Promise<BackendResult> {
     if (this.quiescing && request.action !== 'stop') {
       return this.withBackendIdentity(request, {
         ok: false,
@@ -228,7 +229,12 @@ export class ExternalChromeBackend implements BrowserBackend {
         message: 'managed browser is shutting down; new calls are not accepted',
       });
     }
-    const result = await this.enqueue(() => this.trackTabOpen(request, () => this.handleCall(request)));
+    const result = await this.enqueue(() =>
+      this.trackTabOpen(request, () => {
+        options?.assertBeforeStart?.();
+        return this.handleCall(request, options);
+      }),
+    );
     this.linkHandoff?.ensure();
     return this.withBackendIdentity(request, result);
   }
@@ -284,7 +290,7 @@ export class ExternalChromeBackend implements BrowserBackend {
     return redactBrowserProxyRoute(this.route);
   }
 
-  private async handleCall(request: BackendRequest): Promise<BackendResult> {
+  private async handleCall(request: BackendRequest, options?: BrowserBackendCallOptions): Promise<BackendResult> {
     if (
       (request.proxyServer !== undefined || request.proxyAllowedHostnames !== undefined)
       && request.action !== 'start'
@@ -328,7 +334,7 @@ export class ExternalChromeBackend implements BrowserBackend {
       } catch (err) {
         return invalidRequest(request.action, redactBrowserProxyText(err));
       }
-      return this.startInRoute(requested);
+      return this.startInRoute(requested, options?.assertBeforeStart);
     }
     if (request.action === 'stop') {
       return this.stopBrowser(request);
@@ -495,10 +501,15 @@ export class ExternalChromeBackend implements BrowserBackend {
     return result;
   }
 
-  private async startInRoute(requested: BrowserProxyRoute): Promise<BackendResult> {
+  private async startInRoute(
+    requested: BrowserProxyRoute,
+    assertBeforeStart?: () => void,
+  ): Promise<BackendResult> {
+    assertBeforeStart?.();
     const requestedKey = browserProxyRouteKey(requested);
     const currentStatus = await this.runtime.call({ action: 'status' });
     if (typeof currentStatus.status === 'number') this.used = true;
+    assertBeforeStart?.();
     const state = runningState(currentStatus);
     // Defence in depth: `handleCall` already refuses `start` while the route is
     // blocked, so this branch is not reachable in that state today. Keep the
@@ -521,6 +532,7 @@ export class ExternalChromeBackend implements BrowserBackend {
       && !hardBlocked
       && (state === 'running' || (await this.resolveLiveness(currentStatus)) !== 'gone');
     if (sameRouteAlive) {
+      assertBeforeStart?.();
       // The process is confirmed alive on the route we still hold, so a block
       // this path was allowed past — transient by definition — has served its
       // purpose and must lift; otherwise ordinary traffic stays refused until
@@ -550,6 +562,7 @@ export class ExternalChromeBackend implements BrowserBackend {
     const processMayExist = state !== 'stopped'
       || (!this.route && (await this.resolveLiveness(currentStatus)) !== 'gone');
 
+    assertBeforeStart?.();
     if (processMayExist && !this.route) {
       const cdpHttpUrl = this.resolveCdpHttpUrl();
       const expectedUserDataDir = this.resolveManagedUserDataDir();
@@ -561,11 +574,13 @@ export class ExternalChromeBackend implements BrowserBackend {
           message: 'cannot apply browser proxy route because the pre-existing browser identity cannot be verified',
         };
       }
+      assertBeforeStart?.();
       const closed = await (this.options.closeAdoptedBrowser ?? closeAdoptedManagedBrowser)(
         cdpHttpUrl,
         expectedUserDataDir,
       );
       if (!closed) {
+        assertBeforeStart?.();
         // The adopted close proves ownership through a CDP handshake. When the
         // browser outlived its launcher the handshake still works, but the
         // browser can refuse to exit — and on Windows the launcher is gone, so
@@ -586,10 +601,12 @@ export class ExternalChromeBackend implements BrowserBackend {
       await this.disposeAuth();
       this.route = undefined;
     } else if (processMayExist || this.route) {
+      assertBeforeStart?.();
       const stopped = await this.stopCurrentRuntime();
       if (!stopped.ok) return { ...stopped, action: 'start' };
     }
 
+    assertBeforeStart?.();
     const createRuntime = this.options.createRuntime;
     if (!createRuntime) {
       if (requested.mode === 'proxied') {
@@ -610,15 +627,48 @@ export class ExternalChromeBackend implements BrowserBackend {
         message: redactBrowserProxyText(err),
       };
     }
+    assertBeforeStart?.();
+    const previousRuntime = this.runtime;
+    const previousRuntimeRoute = this.runtimeRoute;
     this.runtime = nextRuntime;
     this.runtimeRoute = requested;
     this.runtimeOwnsNextLaunch = false;
     this.route = undefined;
     this.used = true;
     let started: BrowserControlResult;
+    // The host guard must survive the runtime's own async launch boundary
+    // (reconcile/probe/profile write/spawn), not just the checks above. Record
+    // refusals so a changed profile hold or owner generation keeps the host's
+    // original error instead of becoming a generic start failure.
+    let refusedError: unknown;
+    const forgetRefusedRuntime = () => {
+      this.runtime = previousRuntime;
+      this.runtimeRoute = previousRuntimeRoute;
+      this.runtimeOwnsNextLaunch = false;
+      this.routeBlocked = true;
+      this.routeBlockedByUnprovenLiveness = true;
+      this.forceDirectOnReset = true;
+    };
+    const guardedStart = assertBeforeStart
+      ? () => {
+          try {
+            assertBeforeStart();
+          } catch (err) {
+            refusedError = err;
+            throw err;
+          }
+        }
+      : undefined;
     try {
-      started = await nextRuntime.call({ action: 'start' });
+      started = await nextRuntime.call(
+        { action: 'start' },
+        guardedStart ? { assertBeforeStart: guardedStart } : undefined,
+      );
     } catch (err) {
+      if (refusedError !== undefined) {
+        forgetRefusedRuntime();
+        throw refusedError;
+      }
       await this.stopAndForget(nextRuntime);
       return {
         ok: false,
@@ -626,6 +676,10 @@ export class ExternalChromeBackend implements BrowserBackend {
         errorCode: 'BROWSER_RUNTIME_ACTION_FAILED',
         message: redactBrowserProxyText(err),
       };
+    }
+    if (refusedError !== undefined) {
+      forgetRefusedRuntime();
+      throw refusedError;
     }
     if (!started.ok) {
       await this.stopAndForget(nextRuntime);

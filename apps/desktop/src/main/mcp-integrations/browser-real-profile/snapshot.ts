@@ -438,7 +438,6 @@ function publishStagedSnapshot(options: {
 
   pruneNonAuthProfileState(destProfileDir);
   pruneExtraChromeProfiles(destDir);
-  fs.rmSync(stagingDir, { recursive: true, force: true });
 }
 
 async function copySqliteDatabase(src: string, dest: string, optional: boolean): Promise<void> {
@@ -486,6 +485,7 @@ export async function snapshotRealProfile(options: {
   source: InstalledChromium;
   destDir: string;
   platform?: NodeJS.Platform;
+  assertBeforePublish?: () => void;
 }): Promise<SnapshotResult> {
   const platform = options.platform ?? process.platform;
   const destDir = options.destDir;
@@ -629,13 +629,15 @@ export async function snapshotRealProfile(options: {
       copiedRelative.add(relative);
     }
 
+    const stagedMarker = completeMarkerPath(stagingDir);
+    const marker = completeMarkerPath(destDir);
+    fs.writeFileSync(stagedMarker, JSON.stringify({ sourceProfile, sourceKind: options.source.kind }), 'utf8');
+    options.assertBeforePublish?.();
     publishStagedSnapshot({ stagingDir, destDir, copiedRelative });
-
-    await fs.promises.writeFile(
-      path.join(destDir, COMPLETE_MARKER),
-      JSON.stringify({ sourceProfile, sourceKind: options.source.kind }),
-      'utf8',
-    );
+    fs.renameSync(stagedMarker, marker);
+    const discard = options.assertBeforePublish
+      ? captureSnapshotCleanup(marker, filesCopied.map(relative => path.join(destDir, relative)))
+      : undefined;
 
     return {
       destDir,
@@ -643,11 +645,30 @@ export async function snapshotRealProfile(options: {
       sourceProfile,
       filesCopied,
       ...(warnings.length ? { warnings } : {}),
+      ...(discard ? { discard } : {}),
     };
-  } catch (err) {
+  } finally {
     if (stagingDir) fs.rmSync(stagingDir, { recursive: true, force: true });
-    throw err;
   }
+}
+
+function captureSnapshotCleanup(marker: string, files: readonly string[]): () => void {
+  const identity = (file: string) => {
+    const stat = fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
+    return stat?.isFile() ? [stat.dev, stat.ino, stat.birthtimeNs].join(':') : null;
+  };
+  const markerIdentity = identity(marker);
+  const owned = [...files.flatMap(file => [file, ...SQLITE_SIDECARS.map(suffix => file + suffix)]), marker]
+    .flatMap(file => {
+      const publishedIdentity = identity(file);
+      return publishedIdentity ? [{ file, publishedIdentity }] : [];
+    });
+  return () => {
+    for (const { file, publishedIdentity } of owned) {
+      if (markerIdentity === null || identity(marker) !== markerIdentity) break;
+      if (identity(file) === publishedIdentity) fs.rmSync(file, { force: true });
+    }
+  };
 }
 
 function completeMarkerPath(destDir: string): string {

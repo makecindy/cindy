@@ -1,6 +1,17 @@
+import { loadGatewayRealtimeGuide, peekGatewayRealtimeGuide } from '../model-access/index.js';
+import { stripGoalVerdictBlock } from '@cindy/maker-shared/goal-verdict';
+import { richAnswerText } from '@cindy/maker-shared/rich-answer';
+import { remoteMessageCompletesTurn } from '@cindy/maker-shared/remote-turn-cost';
+import { isTopLevelTitleAssistant } from '../localDb/latestMessageText.logic.js';
+import { getDbClient } from '../localDb/client/current.js';
+import { visibleMessageText } from '../localDb/conversationSearch.pure.js';
 import { createHash } from 'node:crypto';
 import { CompanionCallDialogue } from './dialogue.js';
-import { normalizeRealtimeVoiceSelection } from '../../shared/realtimeVoice.js';
+import {
+  normalizeRealtimeVoiceSelection,
+  normalizeRealtimeVoiceTier,
+  normalizeRealtimeVoiceTierVoicePreference,
+} from '../../shared/realtimeVoice.js';
 import { loadSpeechVoices } from './voices.js';
 import { realtimeCustomVoiceConnection, realtimeModels, resolveRealtimeConnection, type RealtimeConnection } from './realtimeModels.js';
 import { realtimeHeaders, realtimeSocketUrl } from './realtimeProtocol.js';
@@ -14,7 +25,11 @@ import {
   normalizeSpeechModelSelection,
   type VoiceConversationPreference,
 } from '../../shared/voiceConversation.js';
-import { getActiveCatalog, getXdGatewayModels } from '../maker-host/active-catalog.js';
+import {
+  getActiveCatalog,
+  getXdGatewayModels,
+  getXdRealtimeVoiceDefaults,
+} from '../maker-host/active-catalog.js';
 import { readCachedGenericOAuthAccessToken, readGenericOAuthAccessToken } from '../maker-host/generic-oauth.desktop.js';
 import { getModelVisibilityOverride, waitForModelVisibilityMirror } from '../maker-host/model-visibility-mirror.js';
 import { getProviderSecretStore, readCustomProviderKey } from '../secrets/providerSecretStore.js';
@@ -50,8 +65,10 @@ import {
   resolveEffectiveVoiceCallConfig,
   updateCompanionVoiceOverride,
   updateCompanionVoicePreference,
+  reconcileRealtimeTierVoicePreference,
   updateGlobalOpeningGreeting,
   updateGlobalRealtimePreference,
+  updateGlobalRealtimeTierPreference,
   updateGlobalSpeechPreference,
   updateGlobalVoiceMode,
   updateRealtimeVoicePreference,
@@ -181,6 +198,8 @@ export function registerVoiceConversationIpc(deps: {
     return {
       catalog: getActiveCatalog(),
       gatewayModels: getXdGatewayModels(),
+      realtimeVoiceDefaults: getXdRealtimeVoiceDefaults(),
+      realtimeGuide: peekGatewayRealtimeGuide,
       gatewayAllowed: getAppCapabilities().canUseCindyGateway,
       disabled: isProviderModelRouteDisabled,
       visibilityOverride: getModelVisibilityOverride,
@@ -192,6 +211,13 @@ export function registerVoiceConversationIpc(deps: {
         apiKey: getProviderSecretStore().get('xd') ?? '',
       }),
     };
+  };
+  const prepareRealtimeModels = async () => {
+    const owner = activeOwnerScopeKey();
+    await Promise.all(realtimeModels(catalogDeps()).filter(model => model.providerId === 'xd')
+      .map(model => loadGatewayRealtimeGuide(model.id)));
+    if (activeOwnerScopeKey() !== owner) throw new Error('changing_account');
+    return realtimeModels(catalogDeps());
   };
   const assertCompanion = async (botId: string, sessionId: string) => {
     const bot = await getBotRemoteResourceSource(botId);
@@ -228,11 +254,28 @@ export function registerVoiceConversationIpc(deps: {
         getVoiceInputSettings: () => deps.getSettings(),
       }),
     realtimeConnection: selection => resolveRealtimeConnection(catalogDeps(), selection),
+    realtimeGuide: loadGatewayRealtimeGuide,
     ...deps,
     log,
     owner: () => (isAppSessionBoundaryPending() ? 'changing-account' : activeOwnerScopeKey()),
     assertCompanion,
     assertSession,
+    readCompletedReply: async (sessionId, messageId) => {
+      const row = await getDbClient().queryOne<{ content: string; agentMeta: string | null }>(
+        `SELECT m.content, m.agent_meta AS agentMeta
+         FROM messages m JOIN sessions s ON s.id = m.session_id
+         WHERE m.session_id = ? AND m.client_id = ? AND m.role = 'assistant'
+           AND m.rewind_at IS NULL AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)
+         LIMIT 1`,
+        [sessionId, messageId],
+      );
+      if (!row?.agentMeta) return '';
+      const meta = JSON.parse(row.agentMeta);
+      if (!remoteMessageCompletesTurn({ role: 'assistant', agentMeta: meta }) || !isTopLevelTitleAssistant(meta) ||
+          meta.assistantPhase === 'commentary' || meta.voiceCall || meta.systemCardType) return '';
+      const body = visibleMessageText('assistant', row.content, { preserveWhitespace: true });
+      return richAnswerText(stripGoalVerdictBlock(body));
+    },
     models: () => speechModels(catalogDeps()),
     connection: (selection) => resolveSpeechConnection(catalogDeps(), selection),
     prepareConnection: (selection) => resolveSpeechConnectionForRequest(catalogDeps(), selection),
@@ -252,6 +295,7 @@ export function registerVoiceConversationIpc(deps: {
     service,
     assertCompanion,
     assertSession,
+    supportsReplyPlayback: true,
     assertCompanionBot: async (botId) => {
       const bot = await getBotRemoteResourceSource(botId);
       if (bot.hiddenAt !== null) throw new Error('invalid_companion');
@@ -275,6 +319,24 @@ export function registerVoiceConversationIpc(deps: {
       const mergedPatch: Partial<VoiceInputSettings> = {};
       if ('mode' in patch && patch.mode !== undefined) {
         Object.assign(mergedPatch, updateGlobalVoiceMode(patch.mode));
+      }
+      if (
+        ('realtimeTier' in patch && patch.realtimeTier !== undefined) ||
+        ('realtimeTierVoice' in patch && patch.realtimeTierVoice !== undefined)
+      ) {
+        const tier =
+          patch.realtimeTier !== undefined
+            ? patch.realtimeTier
+            : (globalVoicePreference(next).realtimeTier ?? 'standard');
+        Object.assign(
+          mergedPatch,
+          reconcileRealtimeTierVoicePreference(
+            next,
+            tier,
+            patch.realtimeTierVoice,
+            realtimeModels(catalogDeps()),
+          ),
+        );
       }
       if ('realtimeSelection' in patch && patch.realtimeSelection !== undefined) {
         if (patch.realtimeSelection) {
@@ -320,6 +382,12 @@ export function registerVoiceConversationIpc(deps: {
       ),
     waitForCatalogReady: () => waitForModelVisibilityMirror(),
     realtimeModels: () => realtimeModels(catalogDeps()),
+    prepareRealtimeModels,
+    prepareRealtimeGuide: async modelId => {
+      const owner = activeOwnerScopeKey();
+      await loadGatewayRealtimeGuide(modelId);
+      if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) throw new Error('changing_account');
+    },
     speechModels: () => speechModels(catalogDeps()),
     log,
   });
@@ -357,6 +425,11 @@ export function registerVoiceConversationIpc(deps: {
         log.warn('IPC operation failed', { operation: name });
         if (error instanceof SpeechError && error.code === 'timeout')
           throwIpcError('VOICE_SPEECH_TIMEOUT', 'Speech response timed out.');
+        if (error instanceof Error && error.message === 'realtime_guide_outdated')
+          throwIpcError(
+            'VOICE_REALTIME_GUIDE_OUTDATED',
+            'Realtime voice settings changed. Open Voice settings and try again.',
+          );
         if (
           (error instanceof SpeechError && error.code === 'quota') ||
           (error instanceof Error && error.message === 'quota_exceeded')
@@ -374,7 +447,7 @@ export function registerVoiceConversationIpc(deps: {
   });
   handle('realtime-models', async () => {
     await waitForModelVisibilityMirror();
-    return realtimeModels(catalogDeps());
+    return prepareRealtimeModels();
   });
   handle('realtime-custom-voices', async (event, raw, requestId) => {
     const id = boundedString(requestId, 'requestId', 64);
@@ -478,6 +551,33 @@ export function registerVoiceConversationIpc(deps: {
     if (mode === undefined) throwIpcError('INVALID_PARAMS', 'Invalid voice call mode');
     return globalVoicePreference(deps.updateSettings(updateGlobalVoiceMode(mode)));
   });
+  handle('set-global-realtime-tier', (_event, rawTier, rawVoicePref) => {
+    if (isAppSessionBoundaryPending()) throw new Error('changing_account');
+    const tier = rawTier === null ? null : normalizeRealtimeVoiceTier(rawTier);
+    if (tier === undefined) throwIpcError('INVALID_PARAMS', 'Invalid realtime voice tier');
+    let voicePref: ReturnType<typeof normalizeRealtimeVoiceTierVoicePreference> | null | undefined;
+    if (rawVoicePref !== undefined) {
+      if (rawVoicePref === null) {
+        voicePref = null;
+      } else {
+        voicePref = normalizeRealtimeVoiceTierVoicePreference(rawVoicePref);
+        if (voicePref === undefined) {
+          throwIpcError('INVALID_PARAMS', 'Invalid realtime voice tier preference');
+        }
+      }
+    }
+    const settings = deps.getSettings();
+    return globalVoicePreference(
+      deps.updateSettings(
+        reconcileRealtimeTierVoicePreference(
+          settings,
+          tier,
+          voicePref,
+          realtimeModels(catalogDeps()),
+        ),
+      ),
+    );
+  });
   handle('set-global-realtime', (_event, value) => {
     if (isAppSessionBoundaryPending()) throw new Error('changing_account');
     const selection = value === null ? null : normalizeRealtimeVoiceSelection(value);
@@ -547,7 +647,7 @@ export function registerVoiceConversationIpc(deps: {
     return resolveEffectiveVoiceCallConfig({
       settings: deps.getSettings(),
       botId,
-      realtimeModels: realtimeModels(catalogDeps()),
+      realtimeModels: await prepareRealtimeModels(),
       speechModels: service.models(),
     });
   });
@@ -599,7 +699,8 @@ export function registerVoiceConversationIpc(deps: {
       };
       return operation === 'start'
         ? service.start(event.sender.id, input)
-        : service.startPlayback(event.sender.id, input);
+        : service.startPlayback(event.sender.id, input, value.messageId === undefined
+          ? undefined : boundedString(value.messageId, 'messageId', 256));
     });
   }
   ipcMain.on('voice-conversation:audio', (event, raw: unknown) => {
@@ -752,16 +853,27 @@ export function registerVoiceConversationIpc(deps: {
       const rawModels = Array.isArray(value.models)
         ? value.models.map(parseModelSpec).filter((m): m is NonNullable<typeof m> => m !== null)
         : [];
-      const models = rawModels.length
+      const catalogXdModels: Array<{ modelId: string; voice: string; label?: string }> =
+        realtimeModels(catalogDeps())
+          .filter((model) => model.providerId === 'xd')
+          .map((model) => ({
+            modelId: model.id,
+            voice: model.realtimeVoice?.defaultVoiceId || defaultVoice,
+          }));
+      const models: Array<{ modelId: string; voice: string; label?: string }> = rawModels.length
         ? rawModels
-        : [
-            { modelId: 'cindy/realtime', voice: defaultVoice },
-            { modelId: 'cindy/realtime-pro', voice: defaultVoice },
-          ];
+        : catalogXdModels.length
+          ? catalogXdModels
+          : [
+              { modelId: 'cindy/realtime', voice: defaultVoice },
+              { modelId: 'cindy/realtime-pro', voice: defaultVoice },
+            ];
       const targetKind = value.targetKind === 'session' ? 'session' : 'companion';
       const scenarioIds = Array.isArray(value.scenarioIds)
         ? value.scenarioIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
         : undefined;
+      const split =
+        value.split === 'core' || value.split === 'held-out' ? value.split : 'all';
       const runs =
         typeof value.runs === 'number' && Number.isFinite(value.runs)
           ? Math.max(1, Math.min(10, Math.floor(value.runs)))
@@ -835,6 +947,7 @@ export function registerVoiceConversationIpc(deps: {
         mode: 'cdp',
         targetKind,
         scenarioIds,
+        split,
         runs,
         probeProtocol,
         audioVad,
