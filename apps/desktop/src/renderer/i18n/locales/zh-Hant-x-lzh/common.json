@@ -9253,6 +9253,10 @@
           "label": "內置終端優先受 Ctrl 捷徑",
           "description": "焦點在終端時，留 Shell、Vim、Tmux 之 Ctrl+B/C/E/K/N/F/R 等鍵，獨留 Ctrl+` 以出。"
         },
+        "vimMode": {
+          "label": "Vim 之法",
+          "description": "非書寫時或輸入框常態下，按 f 顯可點擊處之捷徑標；於談話輸入框按 Esc 入常態，行 w/b/e/$/^/d/y/c 諸法。"
+        },
         "voiceInput": {
           "label": "聲入捷徑",
           "description": "於聲入規制中定按言與轉字捷徑"
@@ -17183,6 +17187,9 @@
       "directDoneToast": "已清理 {{count}} 個 worktree，釋放約 {{size}}",
       "directNothingRemoved": "所選 worktree 目前不可自動清理",
       "directFailed": "清理 worktree 失敗"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -26235,5 +26242,37 @@
     "allow": "許遠端終端",
     "allowHint": "許已登門之同名籍裝置，以今系統戶權於此機啟互動終端。決不授於共享差事之客；閉之即斷諸活躍遠端終端。",
     "saveError": "未能更遠端終端之設，請重試。"
+  },
+  "vimium": {
+    "hintsOverlayAria": "捷徑導引標",
+    "help": {
+      "title": "Vim 捷徑一覽",
+      "footerHint": "按 ? 或 Esc 闔之；常態下按 Enter 仍可發訊。",
+      "groups": {
+        "navigation": "捷徑導引與捲頁",
+        "motions": "輸入框態勢與遊移",
+        "editing": "輸入框刪改"
+      },
+      "items": {
+        "hints": "顯可點擊處之捷徑標（Esc 止之）",
+        "scrollMain": "上下捲動主幅",
+        "scrollHalfPage": "半幅上下捲動主幅",
+        "scrollSidebar": "上下捲動左欄",
+        "toggleHelp": "啟闔此捷徑覽表",
+        "enterNormal": "入常態（復按則止所行任務）",
+        "enterInsert": "入書寫態",
+        "moveCharLine": "左右上下遊移",
+        "moveWord": "進退詞首與詞末（W/B/E 以空白分）",
+        "moveLineEdge": "行首 / 首實字 / 行末",
+        "moveDocEdge": "赴文首 / 文末",
+        "delete": "刪所指 / 刪整行 / 刪至行末",
+        "yank": "錄所指 / 錄整行",
+        "change": "改所指 / 改整行 / 改至行末並書寫",
+        "deleteChar": "刪當字 / 前字 / 易字",
+        "paste": "貼於其後 / 其前",
+        "undoRedo": "復原 / 重行",
+        "countPrefix": "冠數以重行多次"
+      }
+    }
   }
 }

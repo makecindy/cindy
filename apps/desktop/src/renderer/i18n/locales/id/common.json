@@ -9300,6 +9300,10 @@
           "label": "Izinkan terminal bawaan menerima pintasan Ctrl terlebih dahulu",
           "description": "Pertahankan tombol Shell, Vim, dan Tmux (Ctrl+B, C, E, K, N, F, R) di dalam terminal, dan sisihkan Ctrl+` untuk keluar."
         },
+        "vimMode": {
+          "label": "Mode Vim",
+          "description": "Tekan f di luar area ketik (atau saat mode Normal) untuk menampilkan label navigasi cepat elemen yang bisa diklik; tekan Esc di kotak obrolan untuk masuk ke mode Normal (w, b, e, $, ^, d, y, c)."
+        },
         "voiceInput": {
           "label": "Pintasan input suara",
           "description": "Atur tombol pintasan tekan untuk bicara dan dikte suara di pengaturan input suara"
@@ -17253,6 +17257,9 @@
       "directDoneToast": "Membersihkan {{count}} worktree, membebaskan ~{{size}}",
       "directNothingRemoved": "worktree terpilih tidak dapat dibersihkan dengan aman",
       "directFailed": "Gagal membersihkan worktree"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -26348,5 +26355,37 @@
     "allow": "Izinkan terminal jarak jauh",
     "allowHint": "Izinkan perangkat dengan akun yang sama untuk membuka shell interaktif di komputer ini dengan izin pengguna lokal Anda. Tidak pernah tersedia untuk tamu tugas bersama. Mematikannya segera menutup semua terminal jarak jauh yang aktif.",
     "saveError": "Tidak dapat memperbarui pengaturan terminal jarak jauh. Coba lagi."
+  },
+  "vimium": {
+    "hintsOverlayAria": "Label navigasi cepat",
+    "help": {
+      "title": "Pintasan Mode Vim",
+      "footerHint": "Tekan ? atau Esc untuk menutup. Enter tetap mengirim pesan di mode Normal.",
+      "groups": {
+        "navigation": "Navigasi & Gulir",
+        "motions": "Mode Input & Pergerakan",
+        "editing": "Pengeditan Input"
+      },
+      "items": {
+        "hints": "Tampilkan label navigasi yang bisa diklik (Esc untuk batal)",
+        "scrollMain": "Gulir tampilan utama ke bawah / atas",
+        "scrollHalfPage": "Gulir tampilan utama setengah halaman ke bawah / atas",
+        "scrollSidebar": "Gulir bilah samping kiri ke bawah / atas",
+        "toggleHelp": "Tampilkan atau sembunyikan panduan pintasan ini",
+        "enterNormal": "Masuk ke mode Normal (tekan lagi untuk hentikan tugas)",
+        "enterInsert": "Masuk ke mode Insert",
+        "moveCharLine": "Pindah kiri / bawah / atas / kanan",
+        "moveWord": "Kata berikutnya / sebelumnya / akhir kata (W/B/E per spasi)",
+        "moveLineEdge": "Awal baris / karakter pertama / akhir baris",
+        "moveDocEdge": "Awal / akhir dokumen",
+        "delete": "Hapus rentang / baris / sampai akhir baris",
+        "yank": "Salin rentang / baris",
+        "change": "Ubah rentang / baris / sampai akhir baris",
+        "deleteChar": "Hapus di / sebelum kursor / ganti karakter",
+        "paste": "Tempel setelah / sebelum kursor",
+        "undoRedo": "Urungkan / ulangi",
+        "countPrefix": "Ulangi tindakan N kali"
+      }
+    }
   }
 }

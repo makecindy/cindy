@@ -55,6 +55,16 @@ import {
 } from './ComposerListNodes';
 import { WindowsSelectionReplacement } from './WindowsSelectionReplacement';
 import { ComposerLineEdgeKeymap } from './ComposerLineEdgeKeymap';
+import {
+  ComposerVimExtension,
+  handleComposerVimKeyDown,
+  resetComposerVimToInsert,
+  setComposerVimEnabled,
+  type ComposerVimSnapshot,
+} from './composerVim';
+import { Badge } from '@/components/ui/badge';
+import { isVimHintsActive, useVimModeEnabled } from '@/lib/vimModePreference';
+import { scrollMainPane } from '@/lib/vimiumHints';
 import { useVoiceProcessingIndicator } from '../../voice-input/useVoiceProcessingIndicator';
 import { EmptyDocSelectionGuard } from './EmptyDocSelectionGuard';
 import { restoreComposerDocument } from './restoreComposerDocument';
@@ -1436,6 +1446,14 @@ export function ChatInput({
   const { t } = useTranslation();
   const navigate = useNavigate();
   const { preference: composerSendShortcutPreference } = useComposerSendShortcutPreference();
+  const [vimModeEnabled] = useVimModeEnabled();
+  const [composerVimState, setComposerVimState] = useState<ComposerVimSnapshot>({
+    enabled: vimModeEnabled,
+    mode: 'insert',
+    pendingKeys: '',
+  });
+  const onComposerVimStateChangeRef = useRef(setComposerVimState);
+  onComposerVimStateChangeRef.current = setComposerVimState;
   const { preference: followUpBehavior, setPreference: setFollowUpBehavior } =
     useComposerFollowUpPreference();
   // 发送键上的投递提示指向「另一种方式」时为 true,发送键图标随之变化。
@@ -2565,6 +2583,11 @@ export function ChatInput({
       ComposerLineEdgeKeymap.configure({
         enabled: window.electronAPI.platform === 'darwin',
       }),
+      // 可选 Vim 模式（默认关闭）：支持 Esc 进入 Normal 模式及 w/b/e/$/^/d/y/c 等经典操作。
+      ComposerVimExtension.configure({
+        enabled: vimModeEnabled,
+        onStateChange: (snapshot) => onComposerVimStateChangeRef.current(snapshot),
+      }),
       // 空输入框全选 / 全选后删空都会在行首留一块幽灵高亮(空 paragraph 被整体框进
       // AllSelection,删空后 Chromium 的 DOM selection 也不跟着折叠)。见模块头注释。
       EmptyDocSelectionGuard,
@@ -2950,9 +2973,26 @@ export function ChatInput({
           return true;
         }
 
+        // Vim 模式（默认关闭）：位于 palette / Tab / 权限轮切之后、原有 Esc 停止任务之前。
+        // - Insert 模式下第 1 次 Esc 切回 Normal 模式，不停止运行中的任务；
+        // - Normal 模式下再按 Esc（无挂起操作符时）交回下方原有逻辑（取消排队编辑 / 停止任务）；
+        // - Vimium 快速导航提示层或预览浮层打开时让位给顶层浮层。
+        if (!isVimHintsActive() && !(event.key === 'Escape' && hasOpenLightboxLayer())) {
+          if (
+            handleComposerVimKeyDown(view, event, {
+              editor: editorRef.current,
+              onBoundaryVerticalScroll: (direction) => {
+                scrollMainPane(direction, 'step');
+              },
+            })
+          ) {
+            return true;
+          }
+        }
+
         // ESC — back out of the topmost thing the user is interacting with.
         if (event.key === 'Escape') {
-          if (hasOpenLightboxLayer()) return false;
+          if (isVimHintsActive() || hasOpenLightboxLayer()) return false;
           if (
             queueEditingClientIdRef.current &&
             queueEditCancelAllowedRef.current &&
@@ -3339,6 +3379,16 @@ export function ChatInput({
   useEffect(() => {
     editorRef.current = editor;
   }, [editor]);
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    setComposerVimEnabled(editor.view, vimModeEnabled);
+  }, [editor, vimModeEnabled]);
+
+  useEffect(() => {
+    if (!editor || editor.isDestroyed) return;
+    resetComposerVimToInsert(editor.view);
+  }, [editor, sessionId]);
 
   useEffect(() => {
     if (!editor) return;
@@ -3826,7 +3876,8 @@ export function ChatInput({
       // 应先消费 Esc；它们的 handler 注册在 document 或组件层，晚于本 window capture handler 执行。
       if (
         event.key === 'Escape' &&
-        (hasOpenLightboxLayer() || (
+        (isVimHintsActive() ||
+          hasOpenLightboxLayer() || (
           event.target instanceof Element &&
           event.target.closest('[role="alertdialog"], [data-morph-side]')
         ))
@@ -10693,6 +10744,19 @@ export function ChatInput({
                       : 'flex items-center gap-2'
                   }
                 >
+                  {vimModeEnabled && composerVimState.mode === 'normal' && (
+                    <Badge
+                      tone="accent"
+                      size="xs"
+                      mono
+                      data-testid="composer-vim-mode-badge"
+                      aria-live="polite"
+                    >
+                      {composerVimState.pendingKeys
+                        ? `${t('newChat.vim.normalBadge')} ${composerVimState.pendingKeys}`
+                        : t('newChat.vim.normalBadge')}
+                    </Badge>
+                  )}
                   {/* 次槽 Stop 必须在语音按钮左边 —— 见 showSecondaryStop 定义处的
                  双槽语义与"语音按钮位置守恒"说明, 不要挪到语音与 Send 之间。 */}
                   {showSecondaryStop && (

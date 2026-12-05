@@ -397,6 +397,29 @@ html:lang(ko) {
 .ProseMirror {
   caret-color: var(--caret-accent);
 }
+.ProseMirror[data-vim-mode='normal'] {
+  caret-color: transparent;
+}
+.ProseMirror[data-vim-mode='normal'] .vim-normal-cursor {
+  background-color: var(--accent-cta-bg);
+  color: var(--accent-pure-cta-fg);
+  border-radius: 2px;
+}
+.ProseMirror[data-vim-mode='normal'] .vim-normal-cursor-node {
+  outline: 1.5px solid var(--accent-cta-bg);
+  outline-offset: 1px;
+  border-radius: 4px;
+}
+.ProseMirror[data-vim-mode='normal'] .vim-normal-cursor-eol {
+  display: inline-block;
+  width: 0.55em;
+  height: 1.15em;
+  vertical-align: text-bottom;
+  background-color: var(--accent-cta-bg);
+  border-radius: 2px;
+  opacity: 0.85;
+  pointer-events: none;
+}
 .cm-editor .cm-content {
   caret-color: var(--caret-accent) !important;
 }

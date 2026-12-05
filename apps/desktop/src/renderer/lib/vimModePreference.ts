@@ -1,0 +1,73 @@
+import { useSyncExternalStore } from 'react';
+
+/**
+ * 是否启用 Vim 模式（全局 `f` 快速导航 + 聊天输入框 Normal 模式编辑）。
+ *
+ * 遵守 override-only 契约：默认关闭（false），不落盘；仅显式开启时写 '1'，
+ * 关闭回默认时删除存储键。跨窗口通过 storage 事件实时同步。
+ */
+export const VIM_MODE_STORAGE_KEY = 'keyboard.vimMode';
+
+/** 挂载在 document.body.dataset 上的旗标：Vimium 快速导航提示层激活时为 '1'。 */
+export const VIM_HINTS_ACTIVE_DATASET_KEY = 'vimHintsActive';
+
+/** 挂载在编辑器 DOM 上的属性名：'normal' | 'insert'，供全局 `f` 触发判据读取。 */
+export const VIM_MODE_DOM_ATTR = 'data-vim-mode';
+
+const listeners = new Set<() => void>();
+let storageBound = false;
+
+function ensureStorageListener(): void {
+  if (storageBound || typeof window === 'undefined') return;
+  storageBound = true;
+  window.addEventListener('storage', (event) => {
+    if (event.key === VIM_MODE_STORAGE_KEY || event.key === null) {
+      listeners.forEach((listener) => listener());
+    }
+  });
+}
+
+export function getVimModeEnabled(): boolean {
+  try {
+    return localStorage.getItem(VIM_MODE_STORAGE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+export function setVimModeEnabled(enabled: boolean): void {
+  try {
+    if (enabled) {
+      localStorage.setItem(VIM_MODE_STORAGE_KEY, '1');
+    } else {
+      localStorage.removeItem(VIM_MODE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage write errors in restricted contexts.
+  }
+  listeners.forEach((listener) => listener());
+}
+
+export function subscribeVimModeEnabled(listener: () => void): () => void {
+  ensureStorageListener();
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function useVimModeEnabled(): [boolean, (enabled: boolean) => void] {
+  const enabled = useSyncExternalStore(
+    subscribeVimModeEnabled,
+    getVimModeEnabled,
+    () => false,
+  );
+  return [enabled, setVimModeEnabled];
+}
+
+export function isVimHintsActive(): boolean {
+  return (
+    typeof document !== 'undefined' &&
+    document.body?.dataset?.[VIM_HINTS_ACTIVE_DATASET_KEY] === '1'
+  );
+}
