@@ -9,52 +9,241 @@ import { randomUUID } from 'node:crypto';
  */
 const FILE = 'bot-route-applied.v1.json';
 const MAX_ENTRIES = 5_000;
+const MAX_READ_ATTEMPTS = 3;
 
-export function createBotRouteAppliedStore(root: () => string) {
-  let loaded: { root: string; entries: Map<string, string> } | null = null;
+export interface BotRouteAppliedStoreOptions {
+  /** Optional owner epoch getter; when changed, queued writes for a retired owner are rejected before disk IO. */
+  ownerEpoch?: () => string;
+}
+
+type StatIdentityResult =
+  | { status: 'present'; identity: string }
+  | { status: 'missing' }
+  | { status: 'error'; error: unknown };
+
+type SnapshotReadResult =
+  | { status: 'loaded'; entries: Map<string, string>; identity: string }
+  | { status: 'missing'; entries: Map<string, string> }
+  | { status: 'damaged' }
+  | { status: 'unstable'; fallbackEntries: Map<string, string> }
+  | { status: 'error'; error: unknown };
+
+function formatIdentity(stat: {
+  dev: bigint;
+  ino: bigint;
+  size: bigint;
+  mtimeNs: bigint;
+  ctimeNs: bigint;
+}): string {
+  return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+}
+
+function createRetiredOwnerError(): Error {
+  return Object.assign(new Error('[OWNER_CHANGED] Bot route applied store owner changed'), {
+    code: 'OWNER_CHANGED',
+  });
+}
+
+export function createBotRouteAppliedStore(
+  root: () => string,
+  options?: BotRouteAppliedStoreOptions,
+) {
+  let loaded: { root: string; fileIdentity: string | null; entries: Map<string, string> } | null = null;
   let writing = Promise.resolve();
 
-  const load = async (): Promise<Map<string, string>> => {
-    const dir = root();
-    if (loaded?.root === dir) return loaded.entries;
-    const entries = new Map<string, string>();
+  const statIdentity = async (file: string): Promise<StatIdentityResult> => {
     try {
-      const raw = JSON.parse(await fs.readFile(path.join(dir, FILE), 'utf8')) as unknown;
-      const sessions = raw && typeof raw === 'object' ? (raw as { sessions?: unknown }).sessions : null;
-      if (sessions && typeof sessions === 'object' && !Array.isArray(sessions)) {
-        for (const [id, key] of Object.entries(sessions)) if (typeof key === 'string') entries.set(id, key);
+      return { status: 'present', identity: formatIdentity(await fs.stat(file, { bigint: true })) };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+        return { status: 'missing' };
       }
-    } catch {
-      // Missing or damaged: every task re-applies its teammate's configuration once.
+      return { status: 'error', error };
     }
-    loaded = { root: dir, entries };
-    return entries;
+  };
+
+  const readSnapshot = async (dir: string): Promise<SnapshotReadResult> => {
+    const file = path.join(dir, FILE);
+    let lastParsed: Map<string, string> | null = null;
+
+    for (let attempt = 0; attempt < MAX_READ_ATTEMPTS; attempt += 1) {
+      const before = await statIdentity(file);
+      if (before.status === 'error') {
+        if (loaded?.root === dir) loaded = null;
+        return { status: 'error', error: before.error };
+      }
+      if (before.status === 'present') {
+        if (loaded && loaded.root === dir && loaded.fileIdentity === before.identity) {
+          return { status: 'loaded', entries: loaded.entries, identity: before.identity };
+        }
+      } else {
+        if (loaded && loaded.root === dir && loaded.fileIdentity === null) {
+          return { status: 'missing', entries: loaded.entries };
+        }
+        const afterMissing = await statIdentity(file);
+        if (afterMissing.status === 'error') {
+          if (loaded?.root === dir) loaded = null;
+          return { status: 'error', error: afterMissing.error };
+        }
+        if (afterMissing.status === 'missing') {
+          const empty = new Map<string, string>();
+          loaded = { root: dir, fileIdentity: null, entries: empty };
+          return { status: 'missing', entries: empty };
+        }
+        // File appeared concurrently; loop to read the new contents rather than caching ENOENT.
+        continue;
+      }
+
+      let handle: Awaited<ReturnType<typeof fs.open>> | null = null;
+      let openedIdentity: string;
+      let text: string;
+      let pathAfterRead: StatIdentityResult;
+      try {
+        handle = await fs.open(file, 'r');
+        const statBeforeRead = await handle.stat({ bigint: true });
+        openedIdentity = formatIdentity(statBeforeRead);
+        text = await handle.readFile({ encoding: 'utf8' });
+        const statAfterRead = await handle.stat({ bigint: true });
+        if (formatIdentity(statAfterRead) !== openedIdentity) {
+          continue;
+        }
+        // Check path identity while the opened fd still pins the inode so a
+        // concurrent atomic rename cannot recycle the same inode number before verification.
+        pathAfterRead = await statIdentity(file);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          continue;
+        }
+        // Transient read failure: never cache an empty map as a valid snapshot.
+        if (loaded?.root === dir) loaded = null;
+        return { status: 'error', error };
+      } finally {
+        await handle?.close().catch(() => undefined);
+      }
+
+      if (pathAfterRead.status === 'error') {
+        if (loaded?.root === dir) loaded = null;
+        return { status: 'error', error: pathAfterRead.error };
+      }
+      const pathMatches = pathAfterRead.status === 'present' && pathAfterRead.identity === openedIdentity;
+
+      const entries = new Map<string, string>();
+      try {
+        const raw = JSON.parse(text) as unknown;
+        const sessions = raw && typeof raw === 'object' ? (raw as { sessions?: unknown }).sessions : null;
+        if (sessions && typeof sessions === 'object' && !Array.isArray(sessions)) {
+          for (const [id, key] of Object.entries(sessions)) if (typeof key === 'string') entries.set(id, key);
+        }
+      } catch {
+        // Damaged file: retry if another writer replaced it concurrently; otherwise report damaged without caching.
+        if (!pathMatches) continue;
+        const recheck = await statIdentity(file);
+        if (recheck.status === 'error') {
+          if (loaded?.root === dir) loaded = null;
+          return { status: 'error', error: recheck.error };
+        }
+        if (recheck.status !== 'present' || recheck.identity !== openedIdentity) continue;
+        if (loaded?.root === dir) loaded = null;
+        return { status: 'damaged' };
+      }
+
+      if (pathMatches) {
+        loaded = { root: dir, fileIdentity: openedIdentity, entries };
+        return { status: 'loaded', entries, identity: openedIdentity };
+      }
+      // Another writer replaced the file between open/read and path check: discard stale bytes and reread.
+      lastParsed = entries;
+    }
+
+    // Continuous churn across bounded retries: never pin possibly stale bytes in cache,
+    // and mark unstable so writers refuse to clobber concurrent updates.
+    if (loaded?.root === dir) loaded = null;
+    return { status: 'unstable', fallbackEntries: lastParsed ?? new Map() };
   };
 
   return {
     async get(sessionId: string): Promise<string | undefined> {
-      return (await load()).get(sessionId);
+      const capturedDir = root();
+      const snapshot = await readSnapshot(capturedDir);
+      if (snapshot.status === 'loaded') return snapshot.entries.get(sessionId);
+      if (snapshot.status === 'unstable') return snapshot.fallbackEntries.get(sessionId);
+      return undefined;
     },
     async set(sessionId: string, key: string): Promise<void> {
-      const dir = root();
-      const entries = await load();
-      if (entries.get(sessionId) === key) return;
-      entries.delete(sessionId);
-      entries.set(sessionId, key);
-      while (entries.size > MAX_ENTRIES) entries.delete(entries.keys().next().value as string);
-      const snapshot = JSON.stringify({ version: 1, sessions: Object.fromEntries(entries) });
-      writing = writing.catch(() => {}).then(async () => {
-        await fs.mkdir(dir, { recursive: true });
-        const file = path.join(dir, FILE);
+      // Bind target directory and owner epoch at call entry so queued writes
+      // never leak across an account switch onto the new owner's directory.
+      const capturedDir = root();
+      const capturedEpoch = options?.ownerEpoch?.();
+      const assertCurrentOwner = () => {
+        if (root() !== capturedDir) throw createRetiredOwnerError();
+        if (options?.ownerEpoch && options.ownerEpoch() !== capturedEpoch) {
+          throw createRetiredOwnerError();
+        }
+      };
+      assertCurrentOwner();
+
+      const run = writing.catch(() => {}).then(async () => {
+        assertCurrentOwner();
+        const snapshot = await readSnapshot(capturedDir);
+        assertCurrentOwner();
+        if (snapshot.status !== 'loaded' && snapshot.status !== 'missing') {
+          if (snapshot.status === 'error') {
+            throw snapshot.error instanceof Error
+              ? snapshot.error
+              : new Error('Failed to read bot route applied snapshot before write');
+          }
+          throw Object.assign(
+            new Error(`Refusing to overwrite bot route applied store (${snapshot.status})`),
+            { code: 'EAGAIN' },
+          );
+        }
+
+        const entries = new Map(snapshot.entries);
+        if (entries.get(sessionId) === key) return;
+        entries.delete(sessionId);
+        entries.set(sessionId, key);
+        while (entries.size > MAX_ENTRIES) entries.delete(entries.keys().next().value as string);
+        const payload = JSON.stringify({ version: 1, sessions: Object.fromEntries(entries) });
+
+        assertCurrentOwner();
+        await fs.mkdir(capturedDir, { recursive: true });
+        assertCurrentOwner();
+        const file = path.join(capturedDir, FILE);
         const temp = `${file}.${randomUUID()}.tmp`;
+        let published = false;
         try {
-          await fs.writeFile(temp, snapshot, { mode: 0o600 });
+          await fs.writeFile(temp, payload, { mode: 0o600 });
+          assertCurrentOwner();
+          // Confirm the on-disk file was not replaced between readSnapshot and commit.
+          const current = await statIdentity(file);
+          const expectedIdentity = snapshot.status === 'loaded' ? snapshot.identity : null;
+          const matchesExpected = expectedIdentity === null
+            ? current.status === 'missing'
+            : current.status === 'present' && current.identity === expectedIdentity;
+          if (!matchesExpected) {
+            if (current.status === 'error') {
+              throw current.error instanceof Error
+                ? current.error
+                : new Error('Failed to verify bot route applied file before commit');
+            }
+            throw Object.assign(
+              new Error('Bot route applied file changed concurrently before commit'),
+              { code: 'EAGAIN' },
+            );
+          }
+          assertCurrentOwner();
           await fs.rename(temp, file);
+          published = true;
         } finally {
-          await fs.rm(temp, { force: true });
+          // Clear cache on publish so the next read binds identity strictly to the on-disk inode.
+          if (published && loaded?.root === capturedDir) {
+            loaded = null;
+          }
+          await fs.rm(temp, { force: true }).catch(() => undefined);
         }
       });
-      await writing;
+      writing = run.catch(() => {});
+      await run;
     },
   };
 }

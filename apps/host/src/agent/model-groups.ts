@@ -381,6 +381,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     readFallbackCandidate,
     readBeforeSendSessionRow,
     evaluateTurnRouting: runtime.evaluateTurnRouting,
+    pickModelGroupRoute: runtime.pickModelGroupRoute,
     describeTurnSwitchCause,
     expandAuxiliaryRouteRef: auxRefs.expandAuxiliaryRouteRef,
     subagentRouteMembers: (routeId: string) =>

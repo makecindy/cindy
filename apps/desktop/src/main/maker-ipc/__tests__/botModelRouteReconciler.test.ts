@@ -1,7 +1,12 @@
+import fs from 'node:fs';
+import fsp from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { withSendToSessionLock } from '../sendToSessionLock';
 import { createScheduledModelScope } from '../scheduledModelSelection';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler';
+import { createBotRouteAppliedStore } from '../botRouteAppliedStore';
 import type { BotModelRoute } from '../../../shared/botModelChain';
 import { acceptSessionRuntimeMutation, cancelPendingSessionRuntimeMutation, clearSessionRuntimeControlState,
   getSessionRuntimeControlSnapshot, type SessionRuntimeProfile } from '../sessionRuntimeControl';
@@ -747,4 +752,305 @@ it.each(['same-engine', 'cross-engine'] as const)('keeps accepted recovery until
   } finally {
     clearSessionRuntimeControlState(sessionId);
   }
+});
+
+describe('botRouteAppliedStore concurrent replacement safety', () => {
+  it('discards stale bytes and rereads instead of pinning them to a newer inode when an independent writer replaces the file between read and trailing stat', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-applied-race-'));
+    const targetFile = path.join(tmpDir, 'bot-route-applied.v1.json');
+    try {
+      const chain: BotModelRoute[] = [
+        { harness: 'codex', model: 'luna', providerId: 'xd', effort: 'medium', fastMode: false },
+      ];
+      const taskChoice: SessionRuntimeProfile = {
+        agentKind: 'claude-code',
+        model: 'sonnet',
+        providerId: 'sub',
+        effort: 'high',
+        fastMode: false,
+      };
+      const sharedRead = async () => ({
+        chain,
+        current: taskChoice,
+        hasRuntimeOverride: false,
+      });
+
+      // Seed an older applied key so Reader R reads bytes that do NOT match the
+      // current chain (causing stale bytes to resolve to Codex instead of Claude).
+      await createBotRouteAppliedStore(() => tmpDir).set('bot-race', 'stale-older-chain-key');
+
+      const readerStore = createBotRouteAppliedStore(() => tmpDir);
+      const readerReconcile = createBotModelRouteReconciler({
+        ownerEpoch: () => 'owner',
+        read: sharedRead,
+        apply: vi.fn(async () => undefined),
+        applied: readerStore,
+      });
+
+      const writerStore = createBotRouteAppliedStore(() => tmpDir);
+      const writerReconcile = createBotModelRouteReconciler({
+        ownerEpoch: () => 'owner',
+        read: sharedRead,
+        apply: vi.fn(async () => undefined),
+        applied: writerStore,
+      });
+
+      let readerOpened = false;
+      let interleaved = false;
+      let resolveReachedPostReadStat!: () => void;
+      const reachedPostReadStat = new Promise<void>((resolve) => {
+        resolveReachedPostReadStat = resolve;
+      });
+      let resolveWriterCommitted!: () => void;
+      const writerCommitted = new Promise<void>((resolve) => {
+        resolveWriterCommitted = resolve;
+      });
+
+      const originalOpen = fsp.open;
+      const originalStat = fsp.stat;
+      const openSpy = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+        if (args[0] === targetFile && args[1] === 'r' && !interleaved) {
+          readerOpened = true;
+        }
+        return originalOpen(...args);
+      }) as typeof fsp.open);
+      const statSpy = vi.spyOn(fsp, 'stat').mockImplementation((async (
+        target: Parameters<typeof fsp.stat>[0],
+        options?: Parameters<typeof fsp.stat>[1],
+      ) => {
+        if (target === targetFile && readerOpened && !interleaved) {
+          // Reader R has already opened and read the stale Codex snapshot from
+          // the old fd and is now checking path identity. Pause here while the
+          // independent writer atomically replaces bot-route-applied.v1.json.
+          interleaved = true;
+          resolveReachedPostReadStat();
+          await writerCommitted;
+        }
+        return (originalStat as (...args: unknown[]) => Promise<unknown>)(target, options);
+      }) as typeof fsp.stat);
+
+      try {
+        const readerFirstPreview = readerReconcile.preview('bot-race');
+        await reachedPostReadStat;
+
+        await writerReconcile.acceptTaskChoice('bot-race');
+        resolveWriterCommitted();
+
+        const firstResult = await readerFirstPreview;
+        expect(firstResult).toEqual(taskChoice);
+      } finally {
+        openSpy.mockRestore();
+        statSpy.mockRestore();
+      }
+
+      // Subsequent queries on the SAME reader must continue returning Claude
+      // (never stuck on stale bytes pinned under the new file identity) and
+      // must match a brand-new reader.
+      const freshReconcile = createBotModelRouteReconciler({
+        ownerEpoch: () => 'owner',
+        read: sharedRead,
+        apply: vi.fn(async () => undefined),
+        applied: createBotRouteAppliedStore(() => tmpDir),
+      });
+      const expectedFresh = await freshReconcile.preview('bot-race');
+      expect(expectedFresh).toEqual(taskChoice);
+      expect(await readerReconcile.preview('bot-race')).toEqual(expectedFresh);
+      expect(await readerReconcile.preview('bot-race')).toEqual(expectedFresh);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not cache an empty snapshot after a transient read failure', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-applied-err-'));
+    const targetFile = path.join(tmpDir, 'bot-route-applied.v1.json');
+    try {
+      await createBotRouteAppliedStore(() => tmpDir).set('bot-err', 'persisted-key');
+      const readerStore = createBotRouteAppliedStore(() => tmpDir);
+
+      const originalOpen = fsp.open;
+      let failedOnce = false;
+      const openSpy = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+        if (args[0] === targetFile && args[1] === 'r' && !failedOnce) {
+          failedOnce = true;
+          throw Object.assign(new Error('transient EACCES'), { code: 'EACCES' });
+        }
+        return originalOpen(...args);
+      }) as typeof fsp.open);
+
+      try {
+        expect(await readerStore.get('bot-err')).toBeUndefined();
+      } finally {
+        openSpy.mockRestore();
+      }
+
+      expect(failedOnce).toBe(true);
+      expect(await readerStore.get('bot-err')).toBe('persisted-key');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('binds directory and owner epoch at set() entry so queued writes never leak across an account switch', async () => {
+    const dirA = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-applied-owner-a-'));
+    const dirB = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-applied-owner-b-'));
+    const fileA = path.join(dirA, 'bot-route-applied.v1.json');
+    const fileB = path.join(dirB, 'bot-route-applied.v1.json');
+    try {
+      await createBotRouteAppliedStore(() => dirA).set('orig-a', 'key-orig-a');
+      await createBotRouteAppliedStore(() => dirB).set('orig-b', 'key-orig-b');
+
+      let currentDir = dirA;
+      let currentEpoch = 'owner-a-1';
+      const store = createBotRouteAppliedStore(() => currentDir, {
+        ownerEpoch: () => currentEpoch,
+      });
+
+      let resolveFirstRenameDone!: () => void;
+      const firstRenameDone = new Promise<void>((resolve) => {
+        resolveFirstRenameDone = resolve;
+      });
+      let resolveReleaseFirst!: () => void;
+      const releaseFirst = new Promise<void>((resolve) => {
+        resolveReleaseFirst = resolve;
+      });
+
+      const originalRename = fsp.rename;
+      let pausedFirst = false;
+      const renameSpy = vi.spyOn(fsp, 'rename').mockImplementation((async (...args: Parameters<typeof fsp.rename>) => {
+        const res = await originalRename(...args);
+        if (args[1] === fileA && !pausedFirst) {
+          pausedFirst = true;
+          resolveFirstRenameDone();
+          await releaseFirst;
+        }
+        return res;
+      }) as typeof fsp.rename);
+
+      try {
+        // 1) Start Write #1 for Account A; pause right after its rename finishes while still holding the queue.
+        const writeA1 = store.set('session-a1', 'key-a1');
+        await firstRenameDone;
+
+        // 2) Enqueue Write #2 for Account A while Write #1 is still in flight.
+        const writeA2 = store.set('session-a2', 'key-a2');
+
+        // 3) Switch active account to B before releasing Write #1.
+        currentDir = dirB;
+        currentEpoch = 'owner-b-1';
+        resolveReleaseFirst();
+
+        await writeA1;
+        await expect(writeA2).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+      } finally {
+        renameSpy.mockRestore();
+      }
+
+      const rawA = JSON.parse(fs.readFileSync(fileA, 'utf8')) as { sessions: Record<string, string> };
+      const rawB = JSON.parse(fs.readFileSync(fileB, 'utf8')) as { sessions: Record<string, string> };
+      expect(rawA.sessions).toEqual({ 'orig-a': 'key-orig-a', 'session-a1': 'key-a1' });
+      expect(rawB.sessions).toEqual({ 'orig-b': 'key-orig-b' });
+
+      // 4) Same directory but rotated ownerEpoch (A -> B -> A) must also reject queued stale-epoch writes.
+      currentDir = dirA;
+      currentEpoch = 'owner-a-2';
+      let resolvePauseEpoch!: () => void;
+      const pauseEpoch = new Promise<void>((resolve) => { resolvePauseEpoch = resolve; });
+      let resolveReleaseEpoch!: () => void;
+      const releaseEpoch = new Promise<void>((resolve) => { resolveReleaseEpoch = resolve; });
+      let pausedSecond = false;
+      const renameSpy2 = vi.spyOn(fsp, 'rename').mockImplementation((async (...args: Parameters<typeof fsp.rename>) => {
+        const res = await originalRename(...args);
+        if (args[1] === fileA && !pausedSecond) {
+          pausedSecond = true;
+          resolvePauseEpoch();
+          await releaseEpoch;
+        }
+        return res;
+      }) as typeof fsp.rename);
+      try {
+        const firstNewEpoch = store.set('session-a3', 'key-a3');
+        await pauseEpoch;
+        const staleEpochWrite = store.set('session-a4', 'key-a4');
+        currentEpoch = 'owner-a-3';
+        resolveReleaseEpoch();
+        await firstNewEpoch;
+        await expect(staleEpochWrite).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+      } finally {
+        renameSpy2.mockRestore();
+      }
+
+      const rawAFinal = JSON.parse(fs.readFileSync(fileA, 'utf8')) as { sessions: Record<string, string> };
+      expect(rawAFinal.sessions).toEqual({
+        'orig-a': 'key-orig-a',
+        'session-a1': 'key-a1',
+        'session-a3': 'key-a3',
+      });
+    } finally {
+      fs.rmSync(dirA, { recursive: true, force: true });
+      fs.rmSync(dirB, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to overwrite existing sessions when pre-write read fails (EACCES) or remains unstable across retries', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bot-route-applied-preserve-'));
+    const targetFile = path.join(tmpDir, 'bot-route-applied.v1.json');
+    try {
+      const seed = createBotRouteAppliedStore(() => tmpDir);
+      await seed.set('s1', 'key-1');
+      await seed.set('s2', 'key-2');
+
+      const writer = createBotRouteAppliedStore(() => tmpDir);
+
+      // 1) One-shot EACCES on pre-write open: set() must reject and preserve s1 & s2 intact.
+      const originalOpen = fsp.open;
+      let injectedError = false;
+      const openSpy = vi.spyOn(fsp, 'open').mockImplementation((async (...args: Parameters<typeof fsp.open>) => {
+        if (args[0] === targetFile && args[1] === 'r' && !injectedError) {
+          injectedError = true;
+          throw Object.assign(new Error('transient EACCES on write-read'), { code: 'EACCES' });
+        }
+        return originalOpen(...args);
+      }) as typeof fsp.open);
+      try {
+        await expect(writer.set('s3', 'key-3')).rejects.toMatchObject({ code: 'EACCES' });
+      } finally {
+        openSpy.mockRestore();
+      }
+      expect(injectedError).toBe(true);
+      expect((JSON.parse(fs.readFileSync(targetFile, 'utf8')) as { sessions: Record<string, string> }).sessions)
+        .toEqual({ s1: 'key-1', s2: 'key-2' });
+
+      // After transient error clears, set() succeeds and merges all three sessions.
+      await writer.set('s3', 'key-3');
+      expect((JSON.parse(fs.readFileSync(targetFile, 'utf8')) as { sessions: Record<string, string> }).sessions)
+        .toEqual({ s1: 'key-1', s2: 'key-2', s3: 'key-3' });
+
+      // 2) Continuous path identity churn across all 3 read attempts: set() must reject (EAGAIN) without clobbering.
+      const churnWriter = createBotRouteAppliedStore(() => tmpDir);
+      const originalStat = fsp.stat;
+      let fakeVersion = 1n;
+      const statSpy = vi.spyOn(fsp, 'stat').mockImplementation((async (
+        target: Parameters<typeof fsp.stat>[0],
+        options?: Parameters<typeof fsp.stat>[1],
+      ) => {
+        const real = await (originalStat as (...args: unknown[]) => Promise<unknown>)(target, options);
+        if (target === targetFile && options && typeof options === 'object' && 'bigint' in options && options.bigint) {
+          const bigStat = real as { mtimeNs: bigint };
+          fakeVersion += 1n;
+          return { ...(real as object), mtimeNs: bigStat.mtimeNs + fakeVersion };
+        }
+        return real;
+      }) as typeof fsp.stat);
+      try {
+        await expect(churnWriter.set('s4', 'key-4')).rejects.toMatchObject({ code: 'EAGAIN' });
+      } finally {
+        statSpy.mockRestore();
+      }
+      expect((JSON.parse(fs.readFileSync(targetFile, 'utf8')) as { sessions: Record<string, string> }).sessions)
+        .toEqual({ s1: 'key-1', s2: 'key-2', s3: 'key-3' });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

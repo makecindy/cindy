@@ -226,6 +226,35 @@ describe('SettingsReader — project settings', () => {
     expect(reader.readProjectPluginSetting(workingDir, 'ssh')).toBeNull();
     expect(reader.readProjectPluginSetting(workingDir, 'scheduler')).toBe(false);
   });
+
+  it('serializes concurrent project and global writes so neither update is lost', async () => {
+    await Promise.all([
+      reader.writeProjectPluginSetting(workingDir, 'ssh', false),
+      reader.writeProjectPluginSetting(workingDir, 'docs', false),
+    ]);
+    expect(reader.readProjectPluginSetting(workingDir, 'ssh')).toBe(false);
+    expect(reader.readProjectPluginSetting(workingDir, 'docs')).toBe(false);
+
+    await Promise.all([
+      reader.writeGlobalPluginSetting('ssh', false),
+      reader.writeGlobalPluginSetting('docs', false),
+      reader.commitUserDefaults({ set: { feishu_bot: false } }),
+    ]);
+    expect(reader.readGlobalPluginSetting('ssh')).toBe(false);
+    expect(reader.readGlobalPluginSetting('docs')).toBe(false);
+    expect(reader.readGlobalPluginSetting('feishu_bot')).toBe(false);
+  });
+
+  it('refuses held writes via assertWritable before creating directories or lock files', async () => {
+    const freshProject = path.join(workingDir, 'untouched-project');
+    const holdErr = () => {
+      throw Object.assign(new Error('[PRECONDITION_FAILED] profile held'), { code: 'PRECONDITION_FAILED' });
+    };
+    await expect(
+      reader.writeProjectPluginSetting(freshProject, 'ssh', false, { assertWritable: holdErr }),
+    ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+    expect(fs.existsSync(freshProject)).toBe(false);
+  });
 });
 
 describe('SettingsReader — known plugin IDs', () => {

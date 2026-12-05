@@ -333,10 +333,11 @@ export function createBotModelRouteReconciler(deps: {
       const state = await deps.read(sessionId, 'preview');
       if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
       if (!state?.chain.length) return null;
+      const previous = parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion
+        ? '' : configured.get(sessionId) ?? await deps.applied?.get(sessionId).catch(() => undefined);
       const route = await resolveConfiguredRoute(
         sessionId, state,
-        parseScheduledModelBaseline(state.scheduledModelBaseline)?.pendingBotProfileVersion
-          ? '' : configured.get(sessionId),
+        previous,
         draftChain ? normalizeBotModelChain(draftChain) : undefined,
       );
       if (deps.ownerEpoch() !== epoch) throw new Error('Bot model route owner changed');
