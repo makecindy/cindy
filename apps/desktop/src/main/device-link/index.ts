@@ -873,8 +873,9 @@ const revokedByRemote = new Set<string>();
 let peerAccessRevision = 0;
 
 /** Cache partitions for model location discovery also change when an explicit reopen succeeds. */
-export function getPeerAccessRevision(): number {
-  return peerAccessRevision;
+export function getPeerAccessRevision(deviceId?: string): string {
+  if (deviceId === undefined) return String(peerAccessRevision);
+  return `${getRemoteLinkCloseEpoch(deviceId)}:${revokedByRemote.has(deviceId)}`;
 }
 
 /** The peer has withdrawn this computer's outbound access. Independent of inbound control. */

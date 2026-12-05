@@ -911,6 +911,9 @@ export function agentDeviceCatalogFailure(err: unknown): {
   message: string;
 } {
   const message = err instanceof Error ? err.message : String(err);
+  if (message.startsWith('[PROVIDER_ROUTE_UNAVAILABLE]')) {
+    return { ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE', message };
+  }
   const share = SHARE_ROUTE_REJECTION.exec(message)?.[1] as
     | 'REMOTE_AGENT_SHARE_PAUSED'
     | 'REMOTE_AGENT_SHARE_REMOVED'

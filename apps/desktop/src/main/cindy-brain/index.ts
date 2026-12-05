@@ -3110,16 +3110,16 @@ export function setGhostAgentTurnRunner(runner: GhostAgentTurnRunner | null): vo
   getGhostAgentSlot().setRunner(runner);
 }
 
-const ghostAgentModelsCache = createGhostAgentModelsCache();
+const ghostAgentModelsCache = createGhostAgentModelsCache({ accessRevision: id => ghostPeerAccessRevision?.(id) });
 let listGhostAgentLocations: (() => Promise<GhostAgentLocationsReadResult>) | null = null;
-let ghostPeerAccessRevision: (() => number) | undefined;
+let ghostPeerAccessRevision: ((deviceId?: string) => string) | undefined;
 let readGhostAgentRemoteViews: ((agentDeviceId: string) => Promise<ProviderView[]>) | null = null;
 let readGhostAgentRemotePluginEngines: ((agentDeviceId: string) => Promise<readonly PluginEngineView[]>) | null = null;
 let readGhostAgentRemoteStatus: RemotePluginRouteAgentStatus | null = null;
 
 /** maker-ipc 注入设备列表与跨设备目录读取；静态 import device-link 会成环。 */
 export function setGhostAgentModelLocationSources(sources: {
-  peerAccessRevision: () => number;
+  peerAccessRevision: (deviceId?: string) => string;
   listLocations: () => Promise<GhostAgentLocationsReadResult>;
   readRemoteViews: (agentDeviceId: string) => Promise<ProviderView[]>;
   readRemotePluginEngines?: (agentDeviceId: string) => Promise<readonly PluginEngineView[]>;
@@ -10569,8 +10569,7 @@ export function registerGhostIpc(): void {
   };
   setGhostAgentModelsProvider(async (instanceId, agentDeviceId) => {
     const owner = activeOwnerScopeKey();
-    const revision = ghostPeerAccessRevision?.();
-    const cacheOwner = JSON.stringify([owner, revision]);
+    const revision = ghostPeerAccessRevision?.(agentDeviceId);
     if (!findGhostForInstanceId(instanceId)?.enabled) {
       return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Plugin unavailable' };
     }
@@ -10579,8 +10578,8 @@ export function registerGhostIpc(): void {
       if (!readRemote) {
         return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Model catalog unavailable' };
       }
-      const catalog = await ghostAgentModelsCache.catalog(cacheOwner, agentDeviceId, () => readRemote(agentDeviceId));
-      if (owner !== activeOwnerScopeKey() || revision !== ghostPeerAccessRevision?.() || !findGhostForInstanceId(instanceId)?.enabled) {
+      const catalog = await ghostAgentModelsCache.catalog(owner, agentDeviceId, () => readRemote(agentDeviceId));
+      if (owner !== activeOwnerScopeKey() || revision !== ghostPeerAccessRevision?.(agentDeviceId) || !findGhostForInstanceId(instanceId)?.enabled) {
         return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Plugin unavailable' };
       }
       return withGhostModelDescriptions(catalog, describeGhostModel);
@@ -10608,7 +10607,7 @@ export function registerGhostIpc(): void {
     }
     const withGroups = modelGroupsSummary.length > 0 ? { modelGroups: modelGroupsSummary } : {};
     if (!listGhostAgentLocations) return { ...projected, supportsRemoteRoutes: true, ...withGroups };
-    const locations = await ghostAgentModelsCache.locations(cacheOwner, listGhostAgentLocations);
+    const locations = await ghostAgentModelsCache.locations(owner, listGhostAgentLocations);
     if (owner !== activeOwnerScopeKey() || !findGhostForInstanceId(instanceId)?.enabled) {
       return { ok: false, errorCode: 'NOT_AVAILABLE', message: 'Plugin unavailable' };
     }
