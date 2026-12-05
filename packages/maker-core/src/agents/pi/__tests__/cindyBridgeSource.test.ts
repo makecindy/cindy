@@ -52,6 +52,38 @@ it('strips Fast control paths from shell environments without mutating the runne
   expect(input.CINDY_PI_TASK_SYSTEM_PROMPT_FILE).toBe('/fixture/task-system-prompt.md');
 });
 
+it('only exempts TodoWrite registered by the internal plan extension', () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('function isCindyInternalTodoWrite');
+  const end = source.indexOf('function currentPermissionState', start);
+  expect(start).toBeGreaterThan(-1);
+  expect(end).toBeGreaterThan(start);
+  const compiled = ts.transpileModule(source.slice(start, end) + '\nresult = isCindyInternalTodoWrite;', {
+    compilerOptions: { target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const sandbox: { result?: (api: any, toolName: string) => boolean } = {};
+  runInNewContext(compiled, sandbox);
+  const decide = sandbox.result!;
+
+  expect(decide({
+    getAllTools: () => [{
+      name: 'TodoWrite',
+      sourceInfo: { path: '/home/user/.pi/internal-extensions/cindy-plan.js' },
+    }],
+  }, 'TodoWrite')).toBe(true);
+  expect(decide({
+    getAllTools: () => [{
+      name: 'TodoWrite',
+      sourceInfo: { path: '/home/user/.pi/node_modules/pi-todo/index.js' },
+    }],
+  }, 'TodoWrite')).toBe(false);
+  expect(decide({ getAllTools: () => [] }, 'TodoWrite')).toBe(false);
+  expect(decide({}, 'TodoWrite')).toBe(false);
+  expect(decide({
+    getAllTools: () => [{ name: 'TodoWrite', sourceInfo: { path: 'C:\\tmp\\cindy-plan.js' } }],
+  }, 'TodoWrite')).toBe(false);
+});
+
 it('keeps text-only policy local and ordinary tools independent of host UI failures', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const helperStart = source.indexOf('let textOnlyTurnActive = false');
@@ -69,7 +101,8 @@ it('keeps text-only policy local and ordinary tools independent of host UI failu
     randomBytes,
     guestToolGate: null,
     currentPermissionState: () => { permissionReads++; return { reviewOnly: false, mode: 'bypassPermissions' }; },
-    pi: { on: (event: string, callback: (event: any, ctx: any) => any) => { handlers.set(event, callback); } },
+    pi: { on: (event: string, callback: (event: any, ctx: any) => any) => { handlers.set(event, callback); },
+      getAllTools: () => [{ name: 'TodoWrite', sourceInfo: { path: '/fixture/internal-extensions/cindy-plan.js' } }] },
   });
   const ctx = { ui: { confirm: () => { throw new Error('UI unavailable'); } }, isIdle: () => true };
   const tool = handlers.get('tool_call')!;

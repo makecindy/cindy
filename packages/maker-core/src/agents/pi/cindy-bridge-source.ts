@@ -50,7 +50,7 @@ import { projectPiPackageCommandDiagnostic, projectPiManagedCommandFailure } fro
 import { shellInputRedirectionParserSource } from "../shared/shell-input-redirections.js";
 import { PI_SUBAGENT_TOOL_NAME } from "@cindy/maker-shared/agent-task";
 import { CINDY_SUBAGENT_TOOL_NAME } from "./cindy-subagent-source.js";
-import { CINDY_TODO_WRITE_TOOL_NAME } from "./cindy-plan-source.js";
+import { CINDY_PLAN_EXTENSION_FILENAME, CINDY_TODO_WRITE_TOOL_NAME } from "./cindy-plan-source.js";
 import { PI_NATIVE_SUBAGENT_CALL_ENTRY, piRetryActiveBranch } from "./session-tree.js";
 
 const SHELL_INPUT_REDIRECTION_PARSER_SOURCE = shellInputRedirectionParserSource();
@@ -2136,6 +2136,18 @@ async function runtimeModelControl(ctx: any, input: any): Promise<any> {
     return { ...result, request: rehydrateModelRequest(result.request, (token: string) => keptTexts!.get(token)) };
   }
   return result;
+}
+
+function isCindyInternalTodoWrite(piApi: any, toolName: string): boolean {
+  if (toolName !== ${JSON.stringify(CINDY_TODO_WRITE_TOOL_NAME)}) return false;
+  try {
+    const tool = piApi.getAllTools?.().find((entry: any) => entry?.name === toolName);
+    const sourcePath = tool?.sourceInfo?.path;
+    return typeof sourcePath === 'string'
+      && /(^|[\\/])internal-extensions[\\/]${CINDY_PLAN_EXTENSION_FILENAME.replace('.', '\\.')}$/.test(sourcePath);
+  } catch {
+    return false;
+  }
 }
 
 function currentPermissionState(): {
@@ -5641,7 +5653,8 @@ export default async function cindyBridge(piApi: any) {
     }
     if (event.toolName === 'ask_user_question') return;
     // 计划清单只写会话内状态，不碰文件/命令/网络；Ask/Auto/Full access 均不弹框。
-    if (event.toolName === ${JSON.stringify(CINDY_TODO_WRITE_TOOL_NAME)}) return;
+    // 仅放行本扩展注册的实例，避免同名原生/第三方工具借用这项豁免。
+    if (isCindyInternalTodoWrite(pi, event.toolName)) return;
     if (FILE_WRITE_BUILTINS.has(event.toolName)) {
       try {
         // Internal synchronization point: the host snapshots only the target file for
