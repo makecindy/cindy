@@ -97,7 +97,7 @@ interface InFlightCapacityTurn {
   model: string | null;
   agentKind: string | null;
   startedAtMs: number;
-  generation?: number;
+  generation: number;
   pendingBookings: number;
   finalReceived: boolean;
   settleByMs?: number;
@@ -193,7 +193,22 @@ export function markLocalCapacityTurnInFlight(
   isUserProviderRoute = false,
   generation?: number,
 ): void {
-  if (!sessionId) return;
+  if (!sessionId || generation === undefined) return;
+  const sessions = currentInFlightTurns();
+  if (!sessions) return;
+  const turns: CapacitySessionTurns = sessions.get(sessionId) ?? { held: new Set() };
+  const previous = turns.current;
+  if (previous) {
+    if (generation <= previous.generation) {
+      if (generation === previous.generation && !previous.finalReceived) {
+        previous.settleByMs = undefined;
+        previous.settledScope = undefined;
+      }
+      return;
+    }
+    boundCapacityTurnSettlement(sessionId, previous);
+    turns.current = undefined;
+  }
   const id = providerId?.trim() || null;
   const modelId = model?.trim() || null;
   const bookingProvider = agentKind === 'claude-code'
@@ -202,20 +217,6 @@ export function markLocalCapacityTurnInFlight(
       : id ?? 'anthropic'
     : id;
   const family = capacityTurnFamily(bookingProvider, modelId, agentKind);
-  const sessions = currentInFlightTurns();
-  if (!sessions) return;
-  const turns: CapacitySessionTurns = sessions.get(sessionId) ?? { held: new Set() };
-  const previous = turns.current;
-  if (previous) {
-    const scope = previous.settledScope !== undefined ? previous.settledScope : inFlightTurnAccountScope(sessionId, previous);
-    if (previous.pendingBookings && scope !== undefined) {
-      previous.settledScope = scope;
-      previous.settleByMs ??= Date.now() + CAPACITY_TURN_SETTLE_MS;
-    } else {
-      removeCapacityTurn(turns, previous);
-    }
-    turns.current = undefined;
-  }
   if (!family) return;
   const turn: InFlightCapacityTurn = {
     family,
@@ -233,12 +234,11 @@ export function markLocalCapacityTurnInFlight(
 }
 
 function capacityTurnForEvent(turns: CapacitySessionTurns | undefined, generation?: number): InFlightCapacityTurn | undefined {
-  const current = turns?.current;
-  if (generation === undefined || current?.generation === generation) return current;
-  for (const turn of turns?.held ?? []) {
+  if (generation === undefined || !turns) return;
+  if (turns.current?.generation === generation) return turns.current;
+  for (const turn of turns.held) {
     if (turn.generation === generation) return turn;
   }
-  return current?.generation === undefined ? current : undefined;
 }
 
 function removeCapacityTurn(turns: CapacitySessionTurns, turn: InFlightCapacityTurn): void {
@@ -246,25 +246,22 @@ function removeCapacityTurn(turns: CapacitySessionTurns, turn: InFlightCapacityT
   if (turns.current === turn) turns.current = undefined;
 }
 
-export function resumeLocalCapacityTurn(sessionId: string, generation?: number): void {
-  const current = currentInFlightTurns()?.get(sessionId)?.current;
-  if (!current || current.finalReceived || current.settleByMs === undefined) return;
-  current.generation = generation ?? current.generation;
-  current.settleByMs = undefined;
-  current.settledScope = undefined;
+function boundCapacityTurnSettlement(sessionId: string, turn: InFlightCapacityTurn): void {
+  if (turn.settleByMs !== undefined) return;
+  turn.settledScope = inFlightTurnAccountScope(sessionId, turn);
+  turn.settleByMs = Date.now() + CAPACITY_TURN_SETTLE_MS;
 }
 
 /** Idle status and errors bound the wait; neither proves the final usage event has arrived. */
 export function settleLocalCapacityTurn(sessionId: string, generation?: number): void {
+  if (generation === undefined) return;
   const turn = capacityTurnForEvent(currentInFlightTurns()?.get(sessionId), generation);
-  if (turn && turn.settleByMs === undefined) {
-    turn.settledScope = inFlightTurnAccountScope(sessionId, turn);
-    turn.settleByMs = Date.now() + CAPACITY_TURN_SETTLE_MS;
-  }
+  if (turn) boundCapacityTurnSettlement(sessionId, turn);
 }
 
 /** Capture the exact foreground hold before any async recording or delivery side effects. */
 export function beginLocalCapacityBooking(sessionId: string, final: boolean, generation?: number): (() => void) | undefined {
+  if (generation === undefined) return;
   const turns = currentInFlightTurns()?.get(sessionId);
   const turn = capacityTurnForEvent(turns, generation);
   if (!turns || !turn) return;
@@ -273,7 +270,7 @@ export function beginLocalCapacityBooking(sessionId: string, final: boolean, gen
   return () => {
     if (currentInFlightTurns()?.get(sessionId) !== turns || !turns.held.has(turn)) return;
     turn.pendingBookings -= 1;
-    if (!turn.pendingBookings && (turn.finalReceived || turn !== turns.current)) removeCapacityTurn(turns, turn);
+    if (!turn.pendingBookings && turn.finalReceived) removeCapacityTurn(turns, turn);
   };
 }
 

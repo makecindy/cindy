@@ -70,12 +70,12 @@ export function handleSessionEvent(
     if (session.agentKind === 'acp') observePluginEngineEvent(session.id, prepared.event);
     return;
   }
-  const finishBooking = !session.remoteHostId && !session.agentDeviceId && event.turnScope !== 'background'
+  const finishBooking = prepared.capacityGeneration !== undefined
     && (event.type === 'done' || isTerminalTurnErrorEvent(event) || (
       event.type === 'account_usage' && event.source === 'codex'
       && (event.data as { type?: unknown } | undefined)?.type === 'codex/usage_receipt'
     )) && admitUsage?.() !== false
-    ? beginLocalCapacityBooking(session.id, prepared.finalCapacityBooking, event.sessionTurnGeneration)
+    ? beginLocalCapacityBooking(session.id, prepared.finalCapacityBooking, prepared.capacityGeneration)
     : undefined;
   const delivery = deliverSessionEvent(deps, session, prepared, stream);
   const terminal = finishSessionTerminalEvent(deps, session, prepared, delivery);
