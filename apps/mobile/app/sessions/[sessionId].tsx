@@ -223,7 +223,6 @@ import { shouldClearOperationErrorAfterSync, type SessionOperationError } from '
 import { createTransientTopicSubscriptionCoordinator } from '@/device-link/transientTopicSubscription';
 import { useMobileMakerTransport } from '@/device-link/useMobileMakerTransport';
 import { findRemoteHistoryView, useRemoteHistoryView } from '@/session/remoteHistoryView';
-import { replaceCachedSessionMessages } from '@/session/mobileSessionMessageCache';
 import { HistoryViewHandoff, historyAfter, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
 import { ErrorNotice, ErrorNoticeAction } from '@/components/ErrorNotice';
 import {
@@ -1420,19 +1419,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   ), [historyView.view]);
   const handoff = useMemo(() => historyHandoff.reconcile(historyView.snapshot, rawMessages),
     [historyHandoff, rawMessages, historyView.snapshot]);
-  const retiredRawCacheKeyRef = useRef('');
   const rawFallbackLoggedKeyRef = useRef('');
   useEffect(() => {
     if (!deviceId || !sessionId) return;
     const taskKey = `${deviceId}:${sessionId}`;
-    if (historyView.snapshot.ready && !isHistoryViewUnavailable(historyView.snapshot.error)) {
-      if (retiredRawCacheKeyRef.current === taskKey) return;
-      retiredRawCacheKeyRef.current = taskKey;
-      // History views now own this task's cold cache; retire legacy session-messages-v1
-      // so later cache clears or eviction cannot resurface stale raw rows.
-      void replaceCachedSessionMessages(deviceId, sessionId, []).catch(() => undefined);
-      return;
-    }
     if (
       !historyView.cacheRestoring
       && !historyView.snapshot.ready
@@ -8197,7 +8187,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           // 启动失败(LEARN_BUSY / CHANNEL_NOT_ALLOWED 等):恢复草稿供用户重试。
           restoreDraftAfterFailure();
         }
-        remoteSessionStore.appendLocalSystemCard(sessionId, 'learn', cardData);
+        remoteSessionStore.appendLocalSystemCard(sessionId, 'learn', cardData, undefined, deviceId);
         if (!independent) voiceDictionaryLearningTrackerRef.current?.flush();
         // 成功时草稿已在乐观第一拍清空;失败时上方已恢复——两路都跟到底部。
         requestMessageListFollowLatest();
@@ -8232,7 +8222,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             session: sessionAtSend,
           });
         }
-        remoteSessionStore.appendLocalSystemCard(sessionId, localSystemCommand, data);
+        remoteSessionStore.appendLocalSystemCard(sessionId, localSystemCommand, data, undefined, deviceId);
         if (!independent) voiceDictionaryLearningTrackerRef.current?.flush();
         // 草稿已在乐观第一拍清空,这里只需跟到底部。
         requestMessageListFollowLatest();

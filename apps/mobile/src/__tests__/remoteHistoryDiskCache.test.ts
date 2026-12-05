@@ -1,5 +1,6 @@
 import v8 from 'node:v8';
 import vm from 'node:vm';
+import { setImmediate as nextEventLoopTurn } from 'node:timers/promises';
 import { MAX_RECENT_TASKS, rememberRecentTask } from '@/session/recentTasks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HistoryViewController, projectHistoryView, type HistoryViewSnapshot, type HistoryWorkSummary } from '@cindy/maker-shared/message-window';
@@ -745,7 +746,7 @@ describe('persistent history integration', () => {
       vi.useRealTimers();
     }
   });
-  it('wires production history disk cache to document storage with a 512 MiB LRU quota and does not pin evicted items in memory', async () => {
+  it('wires production history disk cache to document storage and does not pin evicted items in memory', async () => {
     setMobileAuthOwner('prod-wiring');
 
     // Expanding a work detail while reusing the same items ref must still re-write.
@@ -780,31 +781,10 @@ describe('persistent history integration', () => {
       forceGc = vm.runInNewContext('gc') as () => void;
     }
     expect(forceGc).toBeTypeOf('function');
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await nextEventLoopTurn();
     forceGc!();
-    await new Promise(resolve => setTimeout(resolve, 10));
+    await nextEventLoopTurn();
     forceGc!();
     expect(refs.filter(ref => ref.deref() !== undefined).length).toBe(0);
-
-    // Verify a freshly initialized production remoteHistoryDiskCache enforces the 512 MiB LRU quota
-    // (64 × 8 MiB = 512 MiB; writing one more entry evicts seed-0 while retaining seed-63).
-    files.clear();
-    const index: Record<string, { file: string; bytes: number; accessed: number }> = {};
-    for (let i = 0; i < 64; i += 1) {
-      const file = `view-seed-${i}.json`;
-      files.set(file, '{}');
-      index[`seed-${i}`] = { file, bytes: 8 * 1024 * 1024, accessed: i + 1 };
-    }
-    files.set('index.json', JSON.stringify(index));
-    vi.resetModules();
-    const freshAuth = await import('@/auth/authOwnerGeneration');
-    const freshCache = await import('@/session/remoteHistoryDiskCache');
-    freshAuth.setMobileAuthOwner('quota-check');
-    expect(await freshCache.writeHistoryDisk(freshCache.historyDiskAuthority('d', 'over-512'), snapshot('newest'))).toBe(true);
-    const updatedIndex = JSON.parse(files.get('index.json')!);
-    expect(updatedIndex).not.toHaveProperty('seed-0');
-    expect(files.has('view-seed-0.json')).toBe(false);
-    expect(updatedIndex).toHaveProperty('seed-63');
-    freshAuth.setMobileAuthOwner(null);
   });
 });

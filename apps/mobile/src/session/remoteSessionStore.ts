@@ -63,6 +63,7 @@ import {
 import {
   cacheSessionMessagesIfCurrent,
   cacheSessionListMessage,
+  isLocalSessionMessage,
   captureSessionMessageCacheWriteAuthority,
   getCachedSessionMessages,
   isSessionMessageCacheWriteAuthorityCurrent,
@@ -4419,8 +4420,11 @@ export const remoteSessionStore = {
     const listOnly = existing.length > 0 && !!listKeys
       && existing.every((message) => listKeys.has(messageKey(message)));
     if (existing.length > 0 && !listOnly) {
-      if (textFlushed) emit();
-      return;
+      list = list.filter(isLocalSessionMessage);
+      if (list.length === 0) {
+        if (textFlushed) emit();
+        return;
+      }
     }
     const existingKeys = new Set(existing.map(messageKey));
     const next = normalizeMessages([...list.filter((message) => !existingKeys.has(messageKey(message))), ...existing]);
@@ -4997,9 +5001,10 @@ export const remoteSessionStore = {
     cardType: MobileSystemCardType,
     data: Record<string, unknown> = {},
     createdAt = new Date(),
+    deviceId = sessionDeviceIndex.get(sessionId),
   ): string {
     const clientId = `mobile-system-${cardType}-${createdAt.getTime()}-${Math.random().toString(36).slice(2, 8)}`;
-    this.appendMessage(sessionId, {
+    const message: RemoteMessage = {
       id: clientId,
       clientId,
       sessionId,
@@ -5010,7 +5015,11 @@ export const remoteSessionStore = {
       createdAt: createdAt.toISOString(),
       systemCardType: cardType,
       systemCardData: data,
-    }, { hostTimeAuthoritative: false });
+    };
+    this.appendMessage(sessionId, message, { hostTimeAuthoritative: false });
+    if (deviceId && retentionForSession(sessionId) === 'regular') {
+      void cacheSessionListMessage(deviceId, sessionId, message);
+    }
     return clientId;
   },
 

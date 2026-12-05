@@ -103,7 +103,7 @@ export function createHistoryDiskIO(
   const listDir = (dir: Directory) =>
     dir.exists ? dir.list().filter(item => item instanceof File).map(item => item.name) : [];
 
-  return {
+  const io: HistoryDiskIO & { exists(name: string): Promise<boolean> } = {
     async exists(name) {
       if (documentDirectory && new File(documentDirectory, name).exists) return true;
       return new File(cacheDirectory, name).exists;
@@ -172,4 +172,15 @@ export function createHistoryDiskIO(
       if (firstError !== undefined) throw firstError;
     },
   };
+  if (documentDirectory && excludeFromBackupFn) {
+    io.promoteLegacy = async (name, text, getIndex) => {
+      if (new File(documentDirectory, name).exists || !new File(cacheDirectory, name).exists) return;
+      if (!await ensureDocumentBackupExcluded()) return;
+      const index = getIndex();
+      if (index === null) return;
+      if (!new File(documentDirectory, 'index.json').exists) await io.write('index.json', index);
+      await io.write(name, text);
+    };
+  }
+  return io;
 }

@@ -12,7 +12,7 @@ function stringJsonBytes(value: string, limit: number): number {
   if (value.length + bytes > limit) return Infinity;
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
-    if (code < 0x20) {
+    if (code < 0x20 || code === 0x2028 || code === 0x2029) {
       bytes += 6;
     } else if (code === 0x22 || code === 0x5c) {
       bytes += 2;
@@ -85,6 +85,7 @@ export function historyExactValueBytes(value: unknown, limit: number, depth = 0)
 }
 export interface HistoryDiskIO {
   read(name: string): Promise<string | null>;
+  promoteLegacy?(name: string, text: string, getIndex: () => string | null): Promise<void>;
   write(name: string, text: string): Promise<void>;
   remove(name: string): Promise<void>;
   files(): Promise<string[]>;
@@ -187,15 +188,19 @@ export class HistoryDiskStore {
       return Boolean(entry && entry.bytes <= HISTORY_DISK_ITEM_BYTES);
     }).catch(() => false).finally(guard.leave);
   }
-  private scheduleAccessPersist(key: string, file: string, accessed: number): void {
+  private scheduleReadMaintenance(key: string, file: string, text: string, persistAccess: boolean): void {
+    if (!this.io.promoteLegacy && !persistAccess) return;
     const guard = this.enterKey(key);
     // Run serialized after read() resolves so cold-open paint never waits on index.json IO
     // and an index write failure never turns a valid disk hit into a cache miss.
     void this.run(async () => {
       if (!guard.isCurrent() || !this.entries) return;
       const current = this.entries[key];
-      if (!current || current.file !== file || current.accessed < accessed) return;
-      await this.persist();
+      if (!current || current.file !== file) return;
+      try {
+        await this.io.promoteLegacy?.(file, text, () => guard.isCurrent() ? JSON.stringify(this.entries) : null);
+      } catch { /* Keep the cache copy readable if promotion fails. */ }
+      if (persistAccess && guard.isCurrent()) await this.persist();
     }).catch(() => undefined).finally(guard.leave);
   }
   read(key: string, current: () => boolean): Promise<string | null> {
@@ -218,9 +223,7 @@ export class HistoryDiskStore {
         entry.accessed = now;
         // With no eviction quota an access time has no durable meaning; with a finite quota,
         // throttle and defer access-time index rewrites off the cold-open read path.
-        if (Number.isFinite(this.budget) && staleAccess) {
-          this.scheduleAccessPersist(key, entry.file, now);
-        }
+        this.scheduleReadMaintenance(key, entry.file, text, Number.isFinite(this.budget) && staleAccess);
       }
       return text;
     }).catch(() => null).finally(guard.leave);
@@ -237,6 +240,7 @@ export class HistoryDiskStore {
       const existing = this.entries![key];
       if (existing && this.writtenDigests.get(key) === digest) {
         existing.accessed = Date.now();
+        this.scheduleReadMaintenance(key, existing.file, text, false);
         return true;
       }
       const file = `view-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}.json`;

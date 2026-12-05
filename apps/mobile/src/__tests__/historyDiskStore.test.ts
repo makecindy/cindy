@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { HistoryDiskStore, HISTORY_DISK_BUDGET_BYTES, HISTORY_DISK_DOCUMENT_BUDGET_BYTES, HISTORY_DISK_ITEM_BYTES, historyValueBytes, type HistoryDiskIO } from '../session/historyDiskStore';
+import { HistoryDiskStore, HISTORY_DISK_BUDGET_BYTES, HISTORY_DISK_DOCUMENT_BUDGET_BYTES, HISTORY_DISK_ITEM_BYTES, historyExactValueBytes, historyValueBytes, type HistoryDiskIO } from '../session/historyDiskStore';
 
 function fixture(budget = HISTORY_DISK_BUDGET_BYTES) {
   const files = new Map<string, string>();
@@ -13,6 +13,10 @@ function fixture(budget = HISTORY_DISK_BUDGET_BYTES) {
 }
 const current = () => true;
 describe('history disk cache', () => {
+  it('budgets six JSON escape bytes per Unicode line separator near the item limit', () => {
+    const text = '\u2028\u2029'.repeat(Math.floor(HISTORY_DISK_ITEM_BYTES / 12));
+    expect(historyExactValueBytes(text, HISTORY_DISK_ITEM_BYTES - 8)).toBe(Infinity);
+  });
   it('bounds nested accounting without copying or visiting the remaining details', () => {
     const late = vi.fn(() => 'must not visit');
     const value = ['x'.repeat(1000), { get content() { return late(); } }];

@@ -248,9 +248,13 @@ export class HistoryViewController<T extends HistoryMessageSource> {
     const delayMs = HISTORY_GAP_BRIDGE_RETRY_BASE_MS * Math.max(1, pending.failedAttempts);
     this.gapRetryTimer = setTimeout(() => {
       this.gapRetryTimer = null;
-      if (this.isActive() && generation === this.generation && this.pendingGap === pending && !this.pagePromise) {
-        void this.runGapBridge(generation);
-      }
+      const resume = () => {
+        if (this.isActive() && generation === this.generation && this.pendingGap === pending && !this.gapRetryTimer) {
+          void this.runGapBridge(generation);
+        }
+      };
+      if (this.pagePromise) void this.pagePromise.then(resume);
+      else resume();
     }, delayMs);
   }
   /** Pagination feedback only; background validation must not disturb the reading viewport. */
@@ -613,6 +617,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
           // 读取失败过去不留任何诊断:界面停在缓存上,事后无从判断是没发出去还是发出去失败了。
           this.publish({ loading: false, error }, 'failed',
             { read: older ? 'older' : 'latest', code: historyViewErrorCode(error) });
+          if (older && this.pendingGap) this.scheduleGapRetry(generation, this.pendingGap);
         }
       }
     }
@@ -649,7 +654,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       && stitched.hasMore === this.state.hasMore
       && stitched.nextCursor === this.state.nextCursor) {
       // Notify subscribers that isBridgingGap() transitioned to false so disk persistence commits.
-      this.publish({}, 'older', undefined, gapDiagnostic);
+      this.publish({ error: null }, 'older', undefined, gapDiagnostic);
       return;
     }
     const mergedDetails = this.mergePriorDetails(stableItems, pending.prior.details);
@@ -658,6 +663,7 @@ export class HistoryViewController<T extends HistoryMessageSource> {
       details: this.trimCollapsedDetails(this.state.expanded, stableItems, mergedDetails),
       hasMore: stitched.hasMore,
       nextCursor: stitched.nextCursor,
+      error: null,
     }, 'older', undefined, gapDiagnostic);
     for (const summary of historyWorkSummaries(stableItems)) {
       if (this.state.expanded.has(summary.key)) void this.loadDetails(summary);

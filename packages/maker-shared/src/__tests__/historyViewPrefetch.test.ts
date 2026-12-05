@@ -330,6 +330,43 @@ describe('history read ahead', () => {
     expect(overlapController.getSnapshot().nextCursor).toBe('98');
   });
 
+  it('resumes a pending gap bridge after the foreground scroll reuses a failed page', async () => {
+    const timedWork = (id: number): HistoryViewItem<HistoryMessageSource> => ({
+      type: 'work', key: 'w-' + id, summary: { ...summary('w-' + id, 'r1', id), startedAtMs: id },
+    });
+    vi.useFakeTimers();
+    try {
+      let rejectFirst!: (error: Error) => void;
+      const firstOlder = new Promise<HistoryViewPage<HistoryMessageSource>>((_, reject) => { rejectFirst = reject; });
+      const page = vi.fn(async (before?: string): Promise<HistoryViewPage<HistoryMessageSource>> => {
+        if (!before) return { version: 1 as const, items: [timedWork(20)], hasMore: true, nextCursor: '20' };
+        if (page.mock.calls.length === 2) return firstOlder;
+        return { version: 1 as const, items: [timedWork(5), timedWork(15)], hasMore: true, nextCursor: '5' };
+      });
+      const controller = new HistoryViewController<HistoryMessageSource>({
+        page, details: vi.fn(), expanded: vi.fn(async () => undefined),
+        publishLatestBeforeGap: true, maxGapPages: HISTORY_VIEW_GAP_MAX_PAGES,
+      });
+      await controller.restoreCachedView(async () => ({
+        items: [timedWork(4), timedWork(5)], details: new Map(), expanded: new Set(), ready: true,
+        hasMore: false, nextCursor: null, loading: false, error: null,
+      }));
+      await controller.refresh();
+      const scroll = controller.refresh(true);
+      rejectFirst(new Error('INVOKE_TIMEOUT'));
+      await scroll;
+      expect(controller.isBridgingGap()).toBe(true);
+      expect(page).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(800);
+      expect(page).toHaveBeenCalledTimes(3);
+      expect(controller.isBridgingGap()).toBe(false);
+      expect(controller.getSnapshot().error).toBeNull();
+      expect(controller.getSnapshot().items.map(item => item.key)).toEqual(['w-4', 'w-5', 'w-15', 'w-20']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('with publishLatestBeforeGap publishes fresh latest immediately without blocking, then bridges the gap and stitches prior cache', async () => {
     const timedWork = (id: number, rev = 'r1'): HistoryViewItem<HistoryMessageSource> => ({
       type: 'work',

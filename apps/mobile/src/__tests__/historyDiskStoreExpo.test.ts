@@ -47,6 +47,7 @@ vi.mock('expo-file-system/legacy', () => ({
   },
 }));
 import { createHistoryDiskIO } from '../session/historyDiskStoreExpo';
+import { HistoryDiskStore } from '../session/historyDiskStore';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
 
 beforeEach(() => {
@@ -73,6 +74,27 @@ describe('Expo history disk IO', () => {
     expect(state.files.get('file:///documents/history-views-v1/view-a.json')).toBe('updated');
     expect(state.files.has('file:///cache/history-views-v1/view-a.json')).toBe(false);
     expect(await io.read('view-a.json')).toBe('updated');
+  });
+  it('reads a legacy hit before the backup probe finishes, then promotes unchanged history and its index', async () => {
+    const cached = 'file:///cache/history-views-v1/';
+    const persistent = 'file:///documents/history-views-v1/';
+    const body = '{"cached":true}';
+    state.files.set(cached + 'view-a.json', body);
+    state.files.set(cached + 'index.json', JSON.stringify({ task: {
+      file: 'view-a.json', bytes: body.length, accessed: Date.now(),
+    } }));
+    let allowBackupExclusion!: (excluded: boolean) => void;
+    const exclusion = new Promise<boolean>(resolve => { allowBackupExclusion = resolve; });
+    const io = createHistoryDiskIO('history-views-v1', { excludeFromBackup: () => exclusion });
+    const store = new HistoryDiskStore(io);
+    expect(await store.read('task', () => true)).toBe(body);
+    expect(state.files.has(persistent + 'view-a.json')).toBe(false);
+    allowBackupExclusion(true);
+    expect(await store.write('task', body, () => true)).toBe(true);
+    expect(state.files.get(persistent + 'view-a.json')).toBe(body);
+    expect(state.files.has(cached + 'view-a.json')).toBe(false);
+    const reopened = new HistoryDiskStore(io);
+    expect(await reopened.read('task', () => true)).toBe(body);
   });
   it('removes files from both document and legacy cache directories', async () => {
     const io = createHistoryDiskIO('chat-history-v1');
