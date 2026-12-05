@@ -6145,59 +6145,48 @@ assertRouteCurrent();
         `Cindy Review requires Codex app-server 0.145.0 or newer for plugin and Skill isolation (current: ${initResp.userAgent ?? 'unknown'})`,
       );
     }
-    if (requiresCodexCapabilitySkillDiscovery(capabilityRoutingPolicy)) {
-      try {
-        // Local custom providers use a dedicated control-plane host so skills/list
-        // cannot reload a reused ChatGPT OAuth session host. Remote sessions must
-        // keep discovery on their daemon because its cwd and CODEX_HOME are remote.
-        // See: https://github.com/makecindy/cindy/issues/3467
-        const useLocalSkillDiscoveryHost =
-          !opts.remoteHostId && sessionCredentialMode === 'provider-oauth';
-        const skillDiscoveryHostKey = useLocalSkillDiscoveryHost
-          ? codexLocalAuthHostIdentity(localControlPlaneHostKey('provider-oauth'), 'isolated')
-          : currentHostKey;
-        const skillDiscoveryHost = useLocalSkillDiscoveryHost
-          ? await this.getHost(undefined, 'provider-oauth', {
-              keyOverride: skillDiscoveryHostKey,
-              localAuthPolicy: 'isolated',
-              hostPurpose: 'control-plane',
-            })
-          : host;
-        const skillDiscoveryHostGeneration = useLocalSkillDiscoveryHost
-          ? (this.hostGenerations.get(skillDiscoveryHostKey) ?? 0)
-          : hostGeneration;
-        const assertCurrentSkillDiscoveryHost = (): void => {
-          assertCurrentHost('capability Skill discovery');
-          if (!useLocalSkillDiscoveryHost) return;
-          if (
-            this.hosts.get(skillDiscoveryHostKey) === skillDiscoveryHost
-            && (this.hostGenerations.get(skillDiscoveryHostKey) ?? 0)
-              === skillDiscoveryHostGeneration
-          ) {
-            return;
-          }
-          log.warn('codex Skill discovery rejected after control-plane host replacement', {
-            hostKey: skillDiscoveryHostKey,
-            credentialMode: sessionCredentialMode,
-          });
-          throw new Error(
-            'Codex Skill discovery expired because its control-plane app-server was replaced',
-          );
-        };
-        assertCurrentSkillDiscoveryHost();
+    // Local custom providers without a scoped runtime home use a control-plane
+    // host so skills/list cannot reload a reused ChatGPT OAuth session host.
+    // A scoped home (including guests) or a remote daemon owns its own catalog.
+    // See: https://github.com/makecindy/cindy/issues/3467
+    const skillDiscoveryHostKey = !opts.remoteHostId && !sessionStorage && sessionCredentialMode === 'provider-oauth'
+      ? codexLocalAuthHostIdentity(localControlPlaneHostKey('provider-oauth'), 'isolated')
+      : null;
+    const listSessionSkills = async (timeoutMs?: number, startupCatalog?: typeof refreshedSkills) => {
+      assertCurrentHost('Skill discovery');
+      if (skillDiscoveryHostKey === null) {
         // Reuse the force-reloaded catalog just fetched on this same host and
         // cwd right after prepareCodexSkills, avoiding a duplicate skills/list RPC.
-        // provider-oauth uses an isolated control-plane host (#3467) and always queries it.
-        const { skills, errors } =
-          !useLocalSkillDiscoveryHost && refreshedSkills
-            ? refreshedSkills
-            : await this.listSkillsForHost(
-                skillDiscoveryHost,
-                opts.workingDir,
-                false,
-                CRITICAL_THREAD_RPC_TIMEOUT_MS,
-              );
-        assertCurrentSkillDiscoveryHost();
+        const catalog = startupCatalog ?? await this.listSkillsForHost(host, opts.workingDir, false, timeoutMs);
+        assertCurrentHost('Skill discovery');
+        return catalog;
+      }
+      const skillDiscoveryHost = await this.getHost(undefined, 'provider-oauth', {
+        keyOverride: skillDiscoveryHostKey,
+        localAuthPolicy: 'isolated',
+        hostPurpose: 'control-plane',
+      });
+      const skillDiscoveryHostGeneration = this.hostGenerations.get(skillDiscoveryHostKey) ?? 0;
+      const assertCurrentSkillDiscoveryHost = (): void => {
+        assertCurrentHost('Skill discovery');
+        if (
+          this.hosts.get(skillDiscoveryHostKey) === skillDiscoveryHost
+          && (this.hostGenerations.get(skillDiscoveryHostKey) ?? 0) === skillDiscoveryHostGeneration
+        ) return;
+        log.warn('codex Skill discovery rejected after control-plane host replacement', {
+          hostKey: skillDiscoveryHostKey,
+          credentialMode: sessionCredentialMode,
+        });
+        throw new Error('Codex Skill discovery expired because its control-plane app-server was replaced');
+      };
+      assertCurrentSkillDiscoveryHost();
+      const catalog = await this.listSkillsForHost(skillDiscoveryHost, opts.workingDir, false, timeoutMs);
+      assertCurrentSkillDiscoveryHost();
+      return catalog;
+    };
+    if (requiresCodexCapabilitySkillDiscovery(capabilityRoutingPolicy)) {
+      try {
+        const { skills, errors } = await listSessionSkills(CRITICAL_THREAD_RPC_TIMEOUT_MS, refreshedSkills);
         capabilityRoutingConfig = {
           ...capabilityRoutingConfig,
           ...buildCodexCapabilitySkillConfigOverrides(capabilityRoutingPolicy, [
@@ -7741,7 +7730,7 @@ assertRouteCurrent();
       if (!slash) return toAppServerInput(content, opts.workingDir);
 
       try {
-        const { skills } = await this.listSkillsForCwd(opts.workingDir, false);
+        const { skills } = await listSessionSkills();
         // 受邀者：斜杠只解析它自己带来的技能与 Codex 自带技能，不把本机用户的技能文件交给模型。
         const skill = selectInvocableCodexSkill(
           guestSkillAllowed ? skills.filter((candidate) => guestSkillAllowed(candidate.path, candidate.scope)) : skills,
