@@ -49,7 +49,7 @@ import {
 	osascriptCloseDarwinTerminalTtyArgs,
 	osascriptCloseDarwinGhosttyTtyArgs,
 	writeDarwinTerminalLaunchScript,
-	darwinTerminalSourceCommand,
+	darwinTerminalLaunchCommand,
 	prepareDarwinTerminalLaunch,
 	resolveDarwinTerminalBackend,
 	formatDarwinTerminalTabTitle,
@@ -238,27 +238,28 @@ test("macOS Terminal launch runs command before activating Terminal", () => {
 	);
 });
 
-test("macOS Terminal launch sends a short source command for long dev commands", {
-	skip: process.platform === "win32",
+test("macOS Terminal launch runs long dev commands in a separate foreground shell", {
+	skip: process.platform !== "darwin",
 }, () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-terminal-launch-"));
 	const marker = path.join(dir, "ran.txt");
 	// 超过 tty canonical 行上限 1024 字节,模拟长 worktree 路径 + 大量 unset 的真实命令。
-	const command = `PADDING='${"x".repeat(1600)}'; echo "ok $PADDING" > '${marker}'`;
+	const command = `PADDING='${"x".repeat(1600)}'; echo "ok $PADDING" > '${marker}'; exit 7`;
 	const scriptPath = writeDarwinTerminalLaunchScript(command, dir);
-	const sourceCommand = darwinTerminalSourceCommand(scriptPath);
+	const launchCommand = darwinTerminalLaunchCommand(scriptPath);
 
-	assert.ok(sourceCommand.length < 1024, "Terminal input must stay under MAX_CANON");
+	assert.ok(launchCommand.length < 1024, "Terminal input must stay under MAX_CANON");
 	assert.equal(fs.statSync(scriptPath).mode & 0o777, 0o600);
 
-	const result = spawnSync("/bin/sh", ["-c", sourceCommand], { encoding: "utf8" });
+	const result = spawnSync("/bin/sh", ["-c", `${launchCommand}; test "$?" -eq 7 && echo shell-still-running`], { encoding: "utf8" });
 	assert.equal(result.status, 0, result.stderr);
+	assert.equal(result.stdout.trim(), "shell-still-running");
 	assert.equal(fs.readFileSync(marker, "utf8").trim(), `ok ${"x".repeat(1600)}`);
-	assert.equal(fs.existsSync(scriptPath), false, "launch script removes itself once sourced");
+	assert.equal(fs.existsSync(scriptPath), false, "launch script removes itself once executed");
 	fs.rmSync(dir, { recursive: true, force: true });
 });
 
-test("macOS Terminal launch passes only the short source command to do script", {
+test("macOS Terminal launch passes only the short launch command to do script", {
 	skip: process.platform === "win32",
 }, () => {
 	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-terminal-args-"));
@@ -267,7 +268,7 @@ test("macOS Terminal launch passes only the short source command to do script", 
 	const devCommand = args.at(-1);
 
 	assert.ok(appleScriptLines(args).includes("set targetTab to do script devCommand"));
-	assert.equal(devCommand, darwinTerminalSourceCommand(scriptPath));
+	assert.equal(devCommand, darwinTerminalLaunchCommand(scriptPath));
 	assert.ok(devCommand.length < 1024, "Terminal input must stay under MAX_CANON");
 	assert.ok(!args.some((arg) => arg.includes("y".repeat(1600))), "long command must not reach do script");
 	assert.ok(fs.readFileSync(scriptPath, "utf8").includes(command));
@@ -2457,10 +2458,10 @@ test("macOS Ghostty launch opens named tab, falls back in auto mode, and fails c
     assert.equal(fb.fallback, true);
     assert.equal(fallbackSpawns.length, 1);
     assert.equal(fallbackRuns.length, 2);
-    assert.equal(fallbackRuns[1].args.at(-1), darwinTerminalSourceCommand(fb.scriptPath));
+    assert.equal(fallbackRuns[1].args.at(-1), darwinTerminalLaunchCommand(fb.scriptPath));
     assert.equal(fallbackSpawns[0].args.at(-1), "/dev/ttys004");
     const watcherLines = appleScriptLines(fallbackSpawns[0].args);
-    assert.ok(watcherLines.includes("repeat with targetWindow in windows"));
+    assert.ok(watcherLines.includes("repeat with targetWindow in (get windows)"));
     assert.ok(watcherLines.includes("if (tty of targetTab) is targetTty then"));
     assert.match(fallbackWarnings.join("\n"), /falling back to Terminal\.app/);
     assert.ok(fs.existsSync(fb.scriptPath));

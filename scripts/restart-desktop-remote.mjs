@@ -139,16 +139,16 @@ const watchDarwinTerminalTabScript = Object.freeze([
   'if application "Terminal" is not running then return',
   'set foundTab to false',
   'tell application "Terminal"',
-  'repeat with targetWindow in windows',
+  'repeat with targetWindow in (get windows)',
   'try',
-  'repeat with targetTab in tabs of targetWindow',
+  'repeat with targetTab in (get tabs of targetWindow)',
   'if (tty of targetTab) is targetTty then',
   'if busy of targetTab is false then',
   'try',
   'if (count of tabs of targetWindow) is 1 then',
-  'close targetWindow',
+  'close (contents of targetWindow)',
   'else',
-  'close targetTab',
+  'close (contents of targetTab)',
   'end if',
   'end try',
   'return',
@@ -903,7 +903,7 @@ export function shellSingleQuote(value) {
 // Terminal 的 `do script` 把命令当键盘输入送进新标签页的 tty;新窗口的 shell 还没接管
 // 输入时 tty 处于 canonical 模式,单行超过 MAX_CANON(1024 字节)会被截断,整条命令
 // 静默不执行(worktree 路径长、需清除的环境变量多时实测 ~1600 字节)。完整命令先写进
-// 临时脚本,Terminal 只收一条短的 source 命令;脚本第一行删掉自身,不留残留文件。
+// 临时脚本,Terminal 只收一条短的 zsh 命令;启动和等待回车都在同一个前台子进程里。
 export function writeDarwinTerminalLaunchScript(command, dir = os.tmpdir()) {
   const scriptPath = path.join(dir, `cindy-desktop-dev-${randomBytes(6).toString('hex')}.sh`);
   fs.writeFileSync(scriptPath, `rm -f -- ${shellSingleQuote(scriptPath)}\n${command}\n`, {
@@ -912,15 +912,15 @@ export function writeDarwinTerminalLaunchScript(command, dir = os.tmpdir()) {
   return scriptPath;
 }
 
-export function darwinTerminalSourceCommand(scriptPath) {
-  return `. ${shellSingleQuote(scriptPath)}`;
+export function darwinTerminalLaunchCommand(scriptPath) {
+  return `/bin/zsh -f ${shellSingleQuote(scriptPath)}`;
 }
 
 export function prepareDarwinTerminalLaunch(command, dir = os.tmpdir()) {
   const scriptPath = writeDarwinTerminalLaunchScript(command, dir);
   return {
     scriptPath,
-    args: osascriptLaunchDarwinTerminalArgs(darwinTerminalSourceCommand(scriptPath)),
+    args: osascriptLaunchDarwinTerminalArgs(darwinTerminalLaunchCommand(scriptPath)),
   };
 }
 
@@ -1630,8 +1630,8 @@ export function launchDarwinDevTerminal(command, {
 } = {}) {
   const { backend, explicit } = resolveDarwinTerminalBackend({ env, existsSync, appPaths });
   const scriptPath = writeDarwinTerminalLaunchScript(command, dir);
-  const sourceCommand = darwinTerminalSourceCommand(scriptPath);
-  // osascript 在命令真正被终端读取之前失败（自动化权限被拒、脚本错误）时临时脚本不会被 source，
+  const launchCommand = darwinTerminalLaunchCommand(scriptPath);
+  // osascript 在命令真正被终端读取之前失败（自动化权限被拒、脚本错误）时临时脚本不会被执行，
   // 首行自删不会发生；按失败退出尽力删除，避免留下含开发环境变量的文件。
   const removeScript = () => {
     try {
@@ -1642,7 +1642,7 @@ export function launchDarwinDevTerminal(command, {
   };
 
   const launchTerminalApp = () => {
-    const result = runCommand('osascript', osascriptLaunchDarwinTerminalArgs(sourceCommand), {
+    const result = runCommand('osascript', osascriptLaunchDarwinTerminalArgs(launchCommand), {
       timeout: DARWIN_TERMINAL_APPLESCRIPT_TIMEOUT_MS,
     });
     const receipt = /^created(?: (\/dev\/tty[a-z0-9]+))?$/.exec(String(result.stdout ?? '').trim());
