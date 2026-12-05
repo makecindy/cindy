@@ -217,6 +217,42 @@ describe('SecondaryWindowRightSidebarCoordinator', () => {
     });
     expect(sends).toHaveLength(0);
   });
+
+  it.each([
+    { persistable: true, claimed: false },
+    { persistable: true, claimed: true },
+    { persistable: false, claimed: false },
+    { persistable: false, claimed: true },
+  ])('hands off a terminal draft (persistable=$persistable, already claimed=$claimed)', ({ persistable, claimed }) => {
+    const source = fakeWindow(1).win;
+    const target = fakeWindow(2).win;
+    const sendToWindow = vi.fn();
+    const coordinator = new SecondaryWindowRightSidebarCoordinator({
+      getLiveAppContentWindows: () => [source, target],
+      sendToWindow,
+    });
+    coordinator.onSecondaryWindowOpened(target, 'session-a');
+    if (claimed) coordinator.claimForSecondaryWindow(target, 'session-a');
+
+    const draft = { contextKey: 'task-and-device', submitted: false, connection: { host: 'edited-alias' } };
+    const tab = { id: 'terminal-1', kind: 'terminal', state: persistable ? null : { created: false }, terminalDraft: draft };
+    const snapshot = { sessionId: 'session-a', tabs: [tab], activeTabId: persistable ? null : tab.id, persistable };
+    const payload = { targetWindowId: target.id, sessionId: snapshot.sessionId, reveal: true, snapshot };
+    const parsed = parseRightSidebarHandoffPayload({
+      ...payload,
+      snapshot: { ...snapshot, tabs: [{
+        ...tab,
+        terminalDraft: { ...draft, ticket: 'launch-ticket', connection: { ...draft.connection, identityFile: '/private/key' } },
+      }] },
+    });
+    expect(coordinator.receiveHandoffFromWindow(source, parsed)).toBe(true);
+
+    if (claimed) {
+      expect(sendToWindow).toHaveBeenLastCalledWith(target, SECONDARY_WINDOW_HANDOFF_RIGHT_SIDEBAR_CHANNEL, payload);
+    } else {
+      expect(coordinator.claimForSecondaryWindow(target, snapshot.sessionId)).toEqual({ reveal: true, snapshot });
+    }
+  });
 });
 
 describe('secondary window right-sidebar IPC payload validation', () => {
@@ -244,7 +280,7 @@ describe('secondary window right-sidebar IPC payload validation', () => {
       snapshot: { sessionId: 's1', activeTabId: 't1', persistable: false },
     });
 
-    // 非法 targetWindowId / 跨 session snapshot / persistable:true 均拒绝
+    // 非法 targetWindowId / 跨 session snapshot / 空的持久化快照均拒绝
     expect(() =>
       parseRightSidebarHandoffPayload({ targetWindowId: 0, sessionId: 's1', reveal: true }),
     ).toThrow(/INVALID_PARAMS/);
