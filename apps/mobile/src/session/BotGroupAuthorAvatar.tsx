@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
+import { Platform, Pressable, StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import type { BotGroupMemberView } from '@cindy/maker-shared/botGroupChat';
 import { canMentionBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
@@ -8,7 +8,7 @@ import { copyMessageText } from './messageActions';
 import { botGroupMentionDisplayName } from './botGroupMentions';
 import { BOT_GROUP_MESSAGE_AVATAR_SIZE, BotGroupAvatar, type BotGroupIdentity } from './BotGroupAvatars';
 
-const MENTION_HIT_SLOP = (44 - BOT_GROUP_MESSAGE_AVATAR_SIZE) / 2;
+const TOUCH_PADDING = (44 - BOT_GROUP_MESSAGE_AVATAR_SIZE) / 2;
 
 export function BotGroupAuthorAvatar({ deviceId, identity, online, style, member, onMention, assistantEnabled, children }: {
   deviceId: string;
@@ -30,9 +30,8 @@ export function BotGroupAuthorAvatar({ deviceId, identity, online, style, member
   const name = botGroupMentionDisplayName(member);
   const mentionLabel = t('groupChat.mention.memberAction', { name });
   const openMenu = () => setMenuOpen(true);
-  const trigger = <Pressable style={style}
+  const trigger = <Pressable style={styles.touchTarget}
     testID={`botGroup.avatarMention.${member.botId}`}
-    hitSlop={MENTION_HIT_SLOP}
     accessibilityLabel={identity.name}
     accessibilityRole="button"
     accessibilityHint={t('groupChat.mention.avatarHint')}
@@ -47,10 +46,9 @@ export function BotGroupAuthorAvatar({ deviceId, identity, online, style, member
     }}
     onPress={openMenu}
     onLongPress={mention}>
-    {avatar}
+    <View style={style}>{avatar}</View>
   </Pressable>;
-  if (!menuOpen) return trigger;
-  return <AnchoredPullDownMenu open onOpenChange={setMenuOpen}
+  return <AnchoredPullDownMenu style={styles.anchor} open={menuOpen} onOpenChange={setMenuOpen}
     actions={[{ id: 'mention', title: mentionLabel }, { id: 'copy', title: t('groupChat.mention.copyName') }]}
     onAction={id => {
       if (id === 'mention') mention();
@@ -59,3 +57,9 @@ export function BotGroupAuthorAvatar({ deviceId, identity, online, style, member
     {trigger}
   </AnchoredPullDownMenu>;
 }
+
+// Keep the 44-point target inside its anchor's bounds and the avatar in its original layout slot.
+const styles = StyleSheet.create({
+  anchor: { margin: -TOUCH_PADDING },
+  touchTarget: { padding: TOUCH_PADDING },
+});

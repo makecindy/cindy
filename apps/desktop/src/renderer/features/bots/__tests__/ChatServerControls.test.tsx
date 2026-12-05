@@ -1699,6 +1699,20 @@ describe('chat interaction controls', () => {
       })));
     });
 
+    // Unit, #15735: the avatar shortcut must use committed IME text and its new caret.
+    it('inserts an avatar mention after the IME commits in the middle of a topic draft', async () => {
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, authorBotId: 'bo', authorName: 'Bo' }, replies: [], hasMore: false });
+      const input = renderThread();
+      const avatar = await screen.findByTestId('bot-group-author-avatar-mention');
+      fireEvent.compositionStart(input);
+      type(input, 'ci 完成', 2);
+      fireEvent.click(avatar);
+      fireEvent.compositionEnd(input, { data: '词' });
+      type(input, '词 完成', 1);
+      await waitFor(() => expect(input.value).toBe('词 @Bo 完成'));
+      expect(document.activeElement).toBe(input);
+    });
+
     it('disables left-click mention in an archived topic while keeping right-click copy name', async () => {
       const roster = [
         { botId: 'peer-1', actorId: 'peer-1', name: 'Human', actorKind: 'human' as const, isSelf: false, status: 'active' as const, avatar: '', avatarColor: '' },

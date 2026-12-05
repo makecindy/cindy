@@ -226,24 +226,28 @@ export function useBotGroupMentionPicker({
     textareaRef.current?.focus();
   };
 
-  const choose = (option: MentionOption | undefined) => {
-    if (!option || !query || disabledRef.current) return;
+  // Blurring lets the IME commit before we read text and full-text selection offsets.
+  const settleComposition = (apply: (input: BotGroupTextInput) => void): boolean => {
     const input = textareaRef.current;
     const element = botGroupInputElement(input);
-    if (!composingRef.current || !input || !element) {
-      applyChoice(option, text, query.start, caret);
-      return;
-    }
-    // A pointer pick can finish composition. Let the IME settle the draft before
-    // replacing the query, whose length may have changed when the IME committed.
+    if (!composingRef.current || !input || !element) return false;
     element.blur();
     requestAnimationFrame(() => {
-      if (textareaRef.current !== input || element.ownerDocument.activeElement !== element.ownerDocument.body) return;
+      if (!disabledRef.current && textareaRef.current === input && element.ownerDocument.activeElement === element.ownerDocument.body) {
+        apply(input);
+      }
+    });
+    return true;
+  };
+
+  const choose = (option: MentionOption | undefined) => {
+    if (!option || !query || disabledRef.current) return;
+    if (!settleComposition(input => {
       const value = input.value;
       const end = input.selectionStart ?? value.length;
       const current = findBotGroupMentionQuery(value, end, activeMembers);
       if (current?.start === query.start) applyChoice(option, value, current.start, end);
-    });
+    })) applyChoice(option, text, query.start, caret);
   };
 
   /** Typing reads the updated DOM; programmatic edits supply the previous range. */
@@ -399,6 +403,25 @@ export function useBotGroupMentionPicker({
       const target = activeMembers.find(member => member.botId === memberId && member.isSelf !== true);
       if (!target) return false;
       const input = textareaRef.current;
+      const apply = (value: string, selection: { start: number; end: number }) => {
+        const next = insertBotGroupMemberMention(value, trackedRef.current, selection, target);
+        if (!next) return false;
+        if (next.duplicated) {
+          input?.focus();
+          input?.setSelectionRange(next.caret, next.caret);
+          return true;
+        }
+        if (!applyTextAndCaret(next)) return false;
+        trackedRef.current = next.tracked;
+        setTracked(next.tracked);
+        input?.focus();
+        return true;
+      };
+      if (settleComposition(committed => {
+        const value = committed.value;
+        apply(value, { start: committed.selectionStart ?? value.length, end: committed.selectionEnd ?? value.length });
+      })) return true;
+      const value = textRef.current;
       const domEl = botGroupInputElement(input);
       const isActive = Boolean(domEl && domEl.ownerDocument.activeElement === domEl);
       const selection = isActive && input && pendingCaretRef.current === null
@@ -406,18 +429,7 @@ export function useBotGroupMentionPicker({
         : hasSelectionRef.current
           ? selectionRef.current
           : { start: textRef.current.length, end: textRef.current.length };
-      const next = insertBotGroupMemberMention(textRef.current, trackedRef.current, selection, target);
-      if (!next) return false;
-      if (next.duplicated) {
-        input?.focus();
-        input?.setSelectionRange(next.caret, next.caret);
-        return true;
-      }
-      if (!applyTextAndCaret(next)) return false;
-      trackedRef.current = next.tracked;
-      setTracked(next.tracked);
-      input?.focus();
-      return true;
+      return apply(value, selection);
     },
     tracked,
     setTracked,

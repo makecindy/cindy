@@ -1977,10 +1977,13 @@ describe('group composer', () => {
     const root = message('root', 1, { authorBotId: 'person', authorName: person.name, authorKind: 'user', isSelf: false });
     await render(group({ openPlan: null, members: [...members, person], messages: [root] }), 'ready', root.id, '');
     await type('Draft');
+    const trigger = byId('botGroup.avatarMention.person');
     await click('botGroup.avatarMention.person');
     expect(h.row.value).toBe('Draft');
     await click('anchor.action.copy');
     expect((await import('expo-clipboard')).setStringAsync).toHaveBeenCalledWith(person.name);
+    // Closing the menu keeps the original focus target available for the next tap.
+    expect(byId('botGroup.avatarMention.person')).toBe(trigger);
     expect(h.row.value).toBe('Draft');
     await click('botGroup.avatarMention.person');
     await click('anchor.action.mention');
