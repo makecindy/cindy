@@ -95,7 +95,7 @@ export function RunHistoryPane({
   );
   const [feishu, setFeishu] = useState<{ id: string; token?: string; name?: string; state: string } | null>(null);
   const [confirming, setConfirming] = useState(false);
-  const deliveryApi = window.electronAPI.maker.schedule.feishuDelivery;
+  const deliveryApi = window.electronAPI?.maker?.schedule?.feishuDelivery;
   useEffect(() => {
     let current = true;
     if (s.targetSessionId && deliveryApi) {
@@ -104,7 +104,7 @@ export function RunHistoryPane({
     } else setFeishu(null);
     return () => { current = false; };
   }, [s.id, s.targetSessionId, s.updatedAt, runs, deliveryApi]);
-  const grantButton = feishu?.id === s.id && feishu.state === 'confirm' && feishu.name && feishu.token ? (
+  const grantButton = typeof deliveryApi === 'function' && feishu?.id === s.id && feishu.state === 'confirm' && feishu.name && feishu.token ? (
     <button type="button" disabled={confirming} className="text-sm underline" onClick={async () => {
       setConfirming(true);
       try {

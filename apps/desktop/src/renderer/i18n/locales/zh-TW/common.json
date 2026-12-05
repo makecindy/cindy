@@ -20252,8 +20252,8 @@
   },
   "scheduler": {
     "feishuConfirm": "確認將此計畫的後續結果傳送至「{{name}}」",
-    "feishuUnavailable": "結果保留在這台電腦。請檢查原來的飛書連線及對話綁定。",
-    "feishuConfirmChanged": "計畫或綁定已變更，請重新開啟詳情確認。",
+    "feishuUnavailable": "結果保留在這台電腦。請檢查原來的飛書連線及連結的對話。",
+    "feishuConfirmChanged": "計畫或連結的對話已變更，請重新開啟詳情確認。",
     "feishuDelivery": {
       "owner": "與機器人主人的私聊",
       "sent": "{{kind}}已送達飛書。",
@@ -20261,10 +20261,10 @@
       "unknown": "{{kind}}的送達狀態不明，請查看原對話。",
       "text": "文字",
       "card": "卡片",
-      "CONFIRM": "尚未授權，或計畫、綁定已變更。請在計畫詳情確認。",
+      "CONFIRM": "尚未授權，或計畫或連結的對話已變更。請在計畫詳情確認。",
       "UNSUPPORTED": "目前的伺服器尚不支援排程建立卡片。",
       "INVALID_ARGS": "卡片參數不正確。",
-      "BINDING_MISMATCH": "飛書綁定已變更，請重新確認。",
+      "BINDING_MISMATCH": "連結的飛書對話已變更，請重新確認。",
       "BOUND_SCOPE_UNAVAILABLE": "原飛書對話無法使用。",
       "NOT_CHAT_MEMBER": "主人已離開群組，或機器人無權查看成員。",
       "RATE_LIMITED": "傳送過於頻繁。",
