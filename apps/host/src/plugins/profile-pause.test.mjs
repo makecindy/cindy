@@ -914,7 +914,8 @@ test('recommendations cannot write during either a profile lease hold or a runti
 
 // Integration (#3): 卸载已提交后若 profile 被桌面接管，派生视图清理必须按原账号
 // 暂停并在同一账号 resume 后继续；旧实现直接 return，重启前那条清理就丢了。
-test('uninstall defers post-commit cleanup during a hold and finishes it after resume', async t => {
+for (const leaseOnly of [false, true]) test(
+  `uninstall defers post-commit cleanup during a ${leaseOnly ? 'lease-only hold' : 'runtime hold'} and finishes after resume`, async t => {
   installBrowserSubstitute(t);
   const f = await fixture(t, { resident: false });
   await f.runtime.reconcile();
@@ -936,7 +937,8 @@ test('uninstall defers post-commit cleanup during a hold and finishes it after r
   const realRunExclusive = f.manager.runExclusiveMutation.bind(f.manager);
   t.mock.method(f.manager, 'runExclusiveMutation', async (...args) => {
     const result = await realRunExclusive(...args);
-    f.hold();
+    if (leaseOnly) f.desktopEntered();
+    else f.hold();
     return result;
   });
   f.pushes.length = 0;
@@ -948,6 +950,7 @@ test('uninstall defers post-commit cleanup during a hold and finishes it after r
   assert.equal(readGhostUnread(f.id)?.at, 1);
   assert.deepEqual(f.pushes.filter((push) =>
     push.channel === 'ghosts:recent-usage-changed' || push.channel === 'ghosts:badge'), []);
+  assert.equal(f.runtime.pluginPauseFailure()?.errorCode, 'PRECONDITION_FAILED');
 
   f.desktopExited();
   assert.equal(await f.runtime.resumeAfterDesktop(), true);
@@ -973,6 +976,31 @@ test('enabling a plugin replays only badges its current manifest still declares'
   assert.equal(f.pushes.some((push) => push.channel === 'ghosts:badge' && push.payload.unread === true), false);
   assert.ok(f.pushes.some((push) => push.channel === 'ghosts:badge' &&
     push.payload.ghostId === f.id && push.payload.unread === false));
+});
+
+test('enable preserves revoked unread when the profile lease is taken immediately after commit', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  await f.runtime.reconcile();
+  await f.runtime.setEnabled(f.id, false);
+  markGhostUnread(f.id, 'summary', 1);
+  f.pushes.length = 0;
+  const persist = f.manager.setEnabled.bind(f.manager);
+  t.mock.method(f.manager, 'setEnabled', async (...args) => {
+    const result = await persist(...args);
+    f.desktopEntered();
+    return result;
+  });
+  assert.deepEqual(await f.runtime.setEnabled(f.id, true), { ok: true });
+  assert.equal(readGhostUnread(f.id)?.at, 1);
+  assert.equal(f.pushes.some(push => push.channel === 'ghosts:badge'), false);
+  assert.equal(f.runtime.pluginPauseFailure()?.errorCode, 'PRECONDITION_FAILED');
+  f.desktopExited();
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  assert.equal(readGhostUnread(f.id), null);
+  assert.deepEqual(f.pushes.filter(push => push.channel === 'ghosts:badge').map(push => push.payload), [
+    { ghostId: f.id, unread: false },
+  ]);
 });
 
 test('enabling a plugin that still declares badge replays the retained unread state', async t => {

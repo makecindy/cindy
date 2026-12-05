@@ -182,6 +182,14 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   let restoring: Pause | null = null;
   const uninstallRecovery = new AsyncLocalStorage<Pause>();
   const pausedReason = () => desktopPause?.reason ?? restoring?.reason;
+  const profileLeaseHeld = () => options.isProfileHeld?.() === true;
+  const profileLeaseHoldReason = 'HOST_PROFILE_IN_USE_BY_DESKTOP: profile is held';
+  const canWritePluginProjection = () => current() && !pausedReason() && !profileLeaseHeld();
+  function observeProfileLeaseHold(): boolean {
+    if (!profileLeaseHeld()) return false;
+    if (current() && !desktopPause) pauseForDesktop(profileLeaseHoldReason);
+    return true;
+  }
   const profileHoldMessage = () => {
     const held = pausedReason();
     return held ? holdRefusal(held).message : null;
@@ -448,7 +456,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const badge = new GhostBadgeSlot({
     getGhost,
     mark: (ghostId, summary, at) => {
-      if (!current() || pausedReason() || options.isProfileHeld?.() === true) return false;
+      if (!canWritePluginProjection()) return false;
       try {
         for (const evictedId of markGhostUnread(ghostId, summary, at).evicted) {
           publish('ghosts:badge', { ghostId: evictedId, unread: false });
@@ -463,7 +471,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       }
     },
     clear: (ghostId) => {
-      if (!current() || pausedReason() || options.isProfileHeld?.() === true) return false;
+      if (!canWritePluginProjection()) return false;
       try {
         return clearGhostUnread(ghostId) !== null;
       } catch (error) {
@@ -545,7 +553,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       if (request?.type === 'recommendations-update') {
         const liveGhost = getGhost(id);
         if (!liveGhost || !liveGhost.enabled) return Promise.resolve({ ok: false, errorCode: 'GHOST_ASLEEP' });
-        if (options.isProfileHeld?.() === true) return Promise.resolve(pluginPauseFailure() ?? { ok: false, errorCode: 'PRECONDITION_FAILED' });
+        if (!canWritePluginProjection()) return Promise.resolve(pluginPauseFailure() ?? { ok: false, errorCode: 'PRECONDITION_FAILED' });
         const updated = replaceGhostRecommendations(id, (payload as { items?: unknown }).items);
         if (updated.ok) publish('ghosts:recommendations-changed', {});
         return Promise.resolve(updated);
@@ -739,9 +747,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     });
   }
   const canSweepRevokedUnread = () =>
-    current() &&
-    !pausedReason() &&
-    options.isProfileHeld?.() !== true &&
+    canWritePluginProjection() &&
     matchesHostIpcOwnerStamp(runtimeOwner, getActiveDataOwnerPushStamp());
   function sweepRevokedUnread(ghosts: readonly InstalledGhost[]): void {
     if (!canSweepRevokedUnread()) return;
@@ -845,7 +851,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   async function resumeAfterDesktop(): Promise<boolean> {
     const pause = desktopPause;
-    const canResume = () => current() && !options.isProfileHeld?.();
+    const canResume = () => current() && !profileLeaseHeld();
     if (!pause || pause.resuming || !canResume()) return false;
     pause.resuming = true;
     try {
@@ -979,7 +985,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           },
           start: key => { suspended.delete(key); runtime.resetFuse(key); },
           didChange: async (_targetId, nextEnabled) => {
-            if (targetStoragePart && current() && !pausedReason()) {
+            if (targetStoragePart && !observeProfileLeaseHold() && canWritePluginProjection()) {
               if (!nextEnabled) {
                 badge.forget(targetStoragePart);
                 publish('ghosts:badge', { ghostId: targetStoragePart, unread: false });
@@ -1066,16 +1072,14 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       if (opts?.entry && deferredUninstallCleanup.get(id) !== opts.entry) {
         throw new PostUninstallSupersededError('PLUGIN_UNINSTALL_SUPERSEDED');
       }
+      if (observeProfileLeaseHold()) throw holdError(pausedReason() ?? profileLeaseHoldReason);
       if (opts?.recoveryPause) {
         if (desktopPause) throw holdError(desktopPause.reason);
-        if (opts.recoveryPause !== restoring || options.isProfileHeld?.()) {
-          throw holdError(restoring?.reason ?? 'HOST_PROFILE_IN_USE_BY_DESKTOP: profile is held');
+        if (opts.recoveryPause !== restoring) {
+          throw holdError(restoring?.reason ?? profileLeaseHoldReason);
         }
       } else {
         assertPluginAvailable();
-        if (options.isProfileHeld?.()) {
-          throw holdError('HOST_PROFILE_IN_USE_BY_DESKTOP: profile is held');
-        }
       }
       if (isInstanceInstalled(id)) {
         throw new PostUninstallSupersededError('PLUGIN_REINSTALLED');
@@ -1126,7 +1130,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       log.warn('plugin post-uninstall cleanup deferred until resume', { id, pending: outcome.pending.length });
       // 若此刻已无 hold/恢复窗口，这条待办等不到下一次 resume：立即独立排队再消费一次，
       // 让晚到的登记在本轮安装链之后清净。仍有 hold 时交给 resume 负责，避免重复调度。
-      if (!desktopPause && !restoring && !options.isProfileHeld?.() && current()) {
+      if (canWritePluginProjection()) {
         void flushDeferredUninstallCleanup().catch(error => {
           log.warn('plugin deferred post-uninstall cleanup failed', { error: String(error) });
         });
