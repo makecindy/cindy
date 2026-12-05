@@ -114,6 +114,14 @@ it('uses content deduplication on Android without an iOS version API', async () 
   h.read.mockResolvedValue(other); await state('background'); await state('active');
   expect(getChatInviteIntent()?.link).toBe(other);
 });
+it('does not revive a copied public address after opening its native link', async () => {
+  const native = 'cindy://public-group/cindy';
+  h.read.mockResolvedValue('https://share.cindy.app/g/cindy');
+  receiveChatInviteLink(native); await render();
+  expect(getChatInviteIntent()?.link).toBe(native); close();
+  await state('background'); await state('active');
+  expect(getChatInviteIntent()).toBeNull();
+});
 it('keeps an explicit invitation ahead of automatic detection', async () => {
   receiveChatInviteLink(canonical); await render(); expect(h.read).not.toHaveBeenCalled(); close();
   await state('background'); await state('active'); expect(getChatInviteIntent()).toBeNull();

@@ -1,4 +1,5 @@
-import { getActiveMobileSessionRealm, getMobileEndpointForRealm } from '@/config/env';
+import { foreignChatInvitationRegion, groupPublicAddressHostRegion, parseGroupPublicAddress } from '@cindy/device-link';
+import { BUILD_AUTH_REGION, getMobileEndpointForRealm } from '@/config/env';
 import type { ApiFetchOptions } from '@/api/client';
 
 export interface ChatInviteShares {
@@ -16,6 +17,22 @@ function shareBase(value: () => string): string {
       (base.protocol !== 'https:' && !(base.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname)))) throw new Error();
     return base.origin;
   } catch { throw new Error('CHAT_ENDPOINT_UNAVAILABLE'); }
+}
+
+/** The link's region when it belongs to another region's official Share Server.
+ * Use the install region, the same source as generated links, so an org account in
+ * another realm does not make the app reject its own invitation.
+ */
+export function foreignChatInviteRegion(link: string): 'cn' | 'global' | null {
+  try {
+    // A public address needs only the Chat Server; compare its official host
+    // directly so a missing optional shareBaseUrl cannot hide a region mismatch.
+    if (parseGroupPublicAddress(link)) {
+      const region = groupPublicAddressHostRegion(link);
+      return region && region !== BUILD_AUTH_REGION ? region : null;
+    }
+    return foreignChatInvitationRegion(link, getMobileEndpointForRealm(BUILD_AUTH_REGION, 'shareBaseUrl'), BUILD_AUTH_REGION);
+  } catch { return null; }
 }
 
 /** Reuse mobile auth refresh; the captured account/realm fences every request. */
@@ -80,7 +97,9 @@ export function createChatInviteShares(deps: {
 export async function resolveChatInviteShare(id: string, signal: AbortSignal,
   baseUrl?: string): Promise<string> {
   if (!/^[A-Za-z0-9_-]{32}$/.test(id)) throw new Error('INVALID_INVITATION_LINK');
-  const base = shareBase(() => baseUrl ?? getMobileEndpointForRealm(getActiveMobileSessionRealm(), 'shareBaseUrl'));
+  // 兜底也走安装包区域：与生成链接、跨区判定同源。用登录区服的话，中国版登录国际区
+  // 账号后会拿国内邀请去海外分享服务器换口令，直接 CHAT_ENDPOINT_UNAVAILABLE。
+  const base = shareBase(() => baseUrl ?? getMobileEndpointForRealm(BUILD_AUTH_REGION, 'shareBaseUrl'));
   const response = await fetch(`${base}/api/chat-invites/${id}/token`, {
     method: 'POST', redirect: 'error', cache: 'no-store', signal,
   });

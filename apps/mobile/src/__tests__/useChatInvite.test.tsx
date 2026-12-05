@@ -4,8 +4,8 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ fetch: vi.fn(), owner: 'one', preview: vi.fn(), accept: vi.fn(), close: vi.fn(), joined: vi.fn(), view: vi.fn(), uuid: 0 }));
-vi.mock('@/config/env', () => ({ getActiveMobileSessionRealm: () => 'global', getMobileEndpointForRealm: (realm: string, key: string) => realm === 'global' && key === 'shareBaseUrl' ? 'https://own-share.example.test' : '' }));
+const h = vi.hoisted(() => ({ fetch: vi.fn(), owner: 'one', preview: vi.fn(), accept: vi.fn(), close: vi.fn(), joined: vi.fn(), view: vi.fn(), uuid: 0, buildRegion: 'global' as 'cn' | 'global' }));
+vi.mock('@/config/env', () => ({ get BUILD_AUTH_REGION() { return h.buildRegion; }, getActiveMobileSessionRealm: () => 'global', getMobileEndpointForRealm: (_realm: string, key: string) => key === 'shareBaseUrl' ? 'https://own-share.example.test' : '' }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => `operation-${++h.uuid}` }));
 vi.mock('@/chat/useChatServer', () => ({ useChatClient: () => {
   const owner = h.owner;
@@ -23,7 +23,7 @@ function App() { model = useChatInvite(props); return null; }
 const render = () => act(async () => root.render(createElement(App)));
 const deferred = <T,>() => { let resolve!: (v: T) => void; const promise = new Promise<T>(r => { resolve = r; }); return { promise, resolve }; };
 beforeEach(() => {
-  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); vi.useFakeTimers(); vi.clearAllMocks(); h.owner = 'one';
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); vi.useFakeTimers(); vi.clearAllMocks(); h.owner = 'one'; h.buildRegion = 'global';
   vi.stubGlobal('fetch', h.fetch); h.fetch.mockReset().mockImplementation(async () => Response.json({ token }));
   h.preview.mockResolvedValue(preview); h.accept.mockResolvedValue({ groupId: 'group' });
   root = createRoot(document.createElement('div')); props = { visible: true, link: token, onClose: h.close, onJoined: h.joined };
@@ -212,6 +212,69 @@ it('resolves a shared link at its own endpoint and reuses the normalized token d
   h.accept.mockRejectedValueOnce(new Error('offline')); await act(async () => model.accept());
   await act(async () => model.retry());
   expect(h.accept.mock.calls[0][1]).toBe(h.accept.mock.calls[1][1]); expect(h.fetch).toHaveBeenCalledOnce();
+});
+// Incident: a CN app received a global link and resolved it as if it belonged to CN.
+// The current endpoint must never be the silent fallback for the other region's link.
+it('guides a cross-region share link without resolving or previewing it', async () => {
+  props.link = undefined; props.onTargetChange = vi.fn(); await render();
+  await act(async () => model.setInput(`https://share.cindy.com.cn/chat-invite/${'s'.repeat(32)}`));
+  await act(async () => model.read());
+  expect(model.error).toBe('region'); expect(model.preview).toBeUndefined();
+  expect(h.fetch).not.toHaveBeenCalled(); expect(h.preview).not.toHaveBeenCalled(); expect(h.accept).not.toHaveBeenCalled();
+});
+it('keeps a same-region official share link on the configured endpoint', async () => {
+  props.link = `https://share.cindy.app/chat-invite/${'s'.repeat(32)}`; await render();
+  expect(model.phase).toBe('preview');
+  expect(h.fetch).toHaveBeenCalledExactlyOnceWith(`https://own-share.example.test/api/chat-invites/${'s'.repeat(32)}/token`,
+    expect.objectContaining({ method: 'POST', redirect: 'error', signal: expect.any(AbortSignal) }));
+  expect(h.preview).toHaveBeenCalledExactlyOnceWith(token, h.fetch.mock.calls[0][1].signal);
+});
+// The visible contract: a manual link stays editable, an external link only closes,
+// and neither path asks the current region's Share Server for a token.
+it.each([false, true])('shows the cross-region guidance without joining (manual=%s)', async manual => {
+  const link = `https://share.cindy.com.cn/chat-invite/${'s'.repeat(32)}`;
+  props.link = manual ? undefined : link;
+  await act(async () => root.render(createElement(ChatInviteSheet, props)));
+  if (manual) {
+    await act(async () => h.view.mock.lastCall![0].model.setInput(link));
+    await act(async () => h.view.mock.lastCall![0].primary.onPress());
+  }
+  const view = h.view.mock.lastCall![0];
+  expect(view.model.error).toBe('region');
+  expect(view.message).toBe('sharedTask.invitationDifferentServer');
+  expect(view.input).toBe(manual);
+  expect(view.primary.label).toBe(manual ? 'groupChat.invitation.previewInvite' : 'groupChat.invitation.close');
+  expect(h.fetch).not.toHaveBeenCalled(); expect(h.preview).not.toHaveBeenCalled(); expect(h.accept).not.toHaveBeenCalled();
+});
+// The install region decides the link domain, not the signed-in realm. A CN app with a
+// global org account must not reject the CN link it just generated for itself.
+it('does not reject its own install-region link when the signed-in realm differs', async () => {
+  h.buildRegion = 'cn';
+  props.link = undefined; await render();
+  await act(async () => model.setInput(`https://share.cindy.com.cn/chat-invite/${'s'.repeat(32)}`));
+  await act(async () => model.read());
+  expect(model.error).toBeUndefined(); expect(model.phase).toBe('preview');
+  expect(h.fetch).toHaveBeenCalledOnce(); expect(h.preview).toHaveBeenCalledOnce();
+  expect(h.accept).not.toHaveBeenCalled();
+});
+it('guides a cross-region public group link without previewing it', async () => {
+  h.buildRegion = 'cn';
+  props.link = undefined; props.onTargetChange = vi.fn(); await render();
+  const link = 'https://share.cindy.app/g/cindy-feedback';
+  await act(async () => model.setInput(link));
+  await act(async () => model.read());
+  expect(model.error).toBe('region'); expect(model.preview).toBeUndefined();
+  expect(props.onTargetChange).toHaveBeenCalledWith(link);
+  expect(h.preview).not.toHaveBeenCalled(); expect(h.accept).not.toHaveBeenCalled();
+});
+it('keeps an official public group URL as the manual target for clipboard dedup', async () => {
+  h.buildRegion = 'global';
+  props.link = undefined; props.onTargetChange = vi.fn(); await render();
+  const link = 'https://share.cindy.app/g/cindy-feedback';
+  await act(async () => model.setInput(link));
+  await act(async () => model.read());
+  expect(model.phase).toBe('preview');
+  expect(props.onTargetChange).toHaveBeenLastCalledWith(link);
 });
 it('cancels shared-token lookup before a late response can preview or navigate', async () => {
   const pending = deferred<Response>(); h.fetch.mockReturnValueOnce(pending.promise);

@@ -116,8 +116,9 @@ export function ChatInviteDialog({ groupId, initialLink = '', malformedLink = fa
         const result = await api().previewInvite({ link });
         if (!current()) return;
         if (!result.ok) {
-          setUnusable(chatErrorKey(result.errorCode) === key('invalidInvite'));
-          setError(t(chatErrorKey(result.errorCode))); return;
+          const errorKey = chatErrorKey(result.errorCode);
+          setUnusable(errorKey === key('invalidInvite') || errorKey === 'sharedTask.invitationDifferentServer');
+          setError(t(errorKey)); return;
         }
         // Already a member: the invitation's only remaining purpose is to open the group.
         if (result.joined) { onJoined?.(result.groupId); onClose(); return; }

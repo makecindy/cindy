@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { randomUUID } from 'expo-crypto';
 import { parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
-import { resolveChatInviteShare } from './chatInviteShare';
+import { foreignChatInviteRegion, resolveChatInviteShare } from './chatInviteShare';
 import { parseChatInviteLink } from './chatInviteIntent';
 import { useChatClient } from './useChatServer';
 import type { MobileChatInvitePreview } from './chatServerClient';
@@ -19,7 +19,7 @@ export interface ChatInviteSheetProps {
   onJoined(groupId: string): void;
 }
 type Phase = 'input' | 'reading' | 'preview' | 'joining' | 'error';
-type Failure = 'format' | 'invalid' | 'expired' | 'forbidden' | 'auth' | 'network' | 'uncertain';
+type Failure = 'format' | 'invalid' | 'expired' | 'forbidden' | 'auth' | 'network' | 'uncertain' | 'region';
 type State = { owner: string; phase: Phase; preview?: MobileChatInvitePreview; error?: Failure };
 function failure(error: unknown): Failure {
   const code = (error as { code?: string })?.code ?? (error instanceof Error ? error.message : '');
@@ -57,7 +57,13 @@ export function useChatInvite(props: ChatInviteSheetProps) {
     let token = address ? `cindy://public-group/${address}` : parseChatInvitationToken(target.current);
     const shareId = address ? null : parseChatInvitationShareId(target.current);
     if (!token && !shareId) { setState({ owner: api.owner, phase: 'error', error: 'format' }); return; }
-    if (!accept) callbacks.current.onTargetChange?.(address ? token! : shareId ? target.current : `cindy://chat-invite/${token}`);
+    // Record the manual target before a region refusal: the clipboard hook deduplicates
+    // by this value, so closing the error must not reopen the same link next foreground.
+    // Keep an official public-address URL as the manual target so its host stays available.
+    if (!accept) callbacks.current.onTargetChange?.(address ? parseChatInviteLink(target.current) ?? token! : shareId ? target.current : `cindy://chat-invite/${token}`);
+    // A link from the other region is resolved only by that region's app. Keep the
+    // manual input editable and never let the current endpoint accept it silently.
+    if (foreignChatInviteRegion(target.current)) { setState({ owner: api.owner, phase: 'error', error: 'region' }); return; }
     // Existing members see their status first; opening never accepts the invitation again.
     if (accept && state.phase === 'preview' && state.owner === api.owner && state.preview?.joined && api.current()) {
       receipt.current = { owner: api.owner, groupId: state.preview.groupId };

@@ -24,6 +24,23 @@ async function create() {
   await act(async () => { render(<ChatInviteDialog groupId="room" onClose={vi.fn()} />); });
 }
 describe('invitation validity', () => {
+  it('shows the cross-region hint and keeps a pasted link editable', async () => {
+    mocks.previewInvite.mockResolvedValue({ ok: false, errorCode: 'INVITATION_REGION_MISMATCH' });
+    render(<ChatInviteDialog onClose={vi.fn()} />);
+    fireEvent.change(screen.getByRole('textbox'), { target: { value: `https://share.cindy.app/chat-invite/${'s'.repeat(32)}` } });
+    await act(async () => fireEvent.click(screen.getByRole('button', { name: k('previewInvite') })));
+    expect((await screen.findByRole('alert')).textContent).toBe('sharedTask.invitationDifferentServer');
+    expect((screen.getByRole('textbox') as HTMLInputElement).value).toContain('share.cindy.app');
+    expect(screen.getByRole('button', { name: k('previewInvite') })).toBeTruthy();
+    expect(mocks.acceptInvite).not.toHaveBeenCalled();
+  });
+  it('closes rather than retrying a cross-region link opened from outside', async () => {
+    mocks.previewInvite.mockResolvedValue({ ok: false, errorCode: 'INVITATION_REGION_MISMATCH' });
+    render(<ChatInviteDialog initialLink={link} onClose={vi.fn()} />);
+    expect((await screen.findByRole('alert')).textContent).toBe('sharedTask.invitationDifferentServer');
+    expect(screen.queryByRole('button', { name: k('retryInvite') })).toBeNull();
+    expect(screen.getByRole('button', { name: 'bots.close' })).toBeTruthy();
+  });
   it('automatically generates a link after creation with just close and copy actions', async () => {
     render(<ChatInviteDialog groupId="new-room" created onClose={vi.fn()} />);
     expect(screen.getByRole('heading').textContent).toBe(k('groupCreated'));
