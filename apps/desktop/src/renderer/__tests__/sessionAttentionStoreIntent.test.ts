@@ -549,4 +549,21 @@ describe('sessionAttentionStore restart persistence (done only)', () => {
     fresh.hydrateSessionAttentionForOwner('att-alice');
     expect(fresh.getSessionAttentionKind('p-done')).toBeUndefined();
   });
+
+  it('a read broadcast from main drops a persisted dot this window never loaded', async () => {
+    setDataOwnerGeneration('att-alice', 1);
+    addSessionAttention('p-done', 'done');
+
+    // reset-modules: 模拟另一个窗口(内存里没有 p-done,也未读回)
+    vi.resetModules();
+    const other = await import('@/lib/sessionAttentionStore');
+    (await import('@/contexts/dataOwnerGeneration')).setDataOwnerGeneration('att-alice', 1);
+    other.applyMainSessionAttentionCleared('p-done', 'passive');
+
+    // reset-modules: 模拟应用重启后读回
+    vi.resetModules();
+    const fresh = await import('@/lib/sessionAttentionStore');
+    fresh.hydrateSessionAttentionForOwner('att-alice');
+    expect(fresh.getSessionAttentionKind('p-done')).toBeUndefined();
+  });
 });

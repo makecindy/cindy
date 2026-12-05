@@ -588,8 +588,8 @@ export function clearSessionAttention(
 export function applyMainSessionAttentionCleared(sessionId: string, intent: AttentionClearIntent): void {
   if (intent === 'passive' && attentionMap.get(sessionId) === 'error') return;
   groupReplyAttention.delete(sessionId);
-  if (!attentionMap.delete(sessionId)) return;
-  emit();
+  // 本窗口内存里没有也要删持久记录(可能是另一窗口写的),否则重启后绿点又亮。
+  if (attentionMap.delete(sessionId)) emit();
   persistDoneState([sessionId]);
 }
 
