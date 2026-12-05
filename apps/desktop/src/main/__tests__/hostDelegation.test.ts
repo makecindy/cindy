@@ -14,6 +14,8 @@ import {
   installUnsupportedMakerFallbacks,
   registerHostDelegatedIpc,
   registerHostDelegatedSync,
+  forwardScheduleEvent,
+  pushBelongsToOwner,
   resolveHostDelegation,
   startHostEventBridge,
 } from '../host-delegation';
@@ -421,6 +423,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     let projectAliasesNotified = false;
     const errors: unknown[] = [];
     const pluginPushes: unknown[] = [];
+    const scheduleEvents: Array<{ event: unknown; ownerStamp: unknown }> = [];
 
     const server = http.createServer((req, res) => {
       try {
@@ -443,7 +446,8 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
           res.write('data: {"seq":10,"type":"subagent_runs_changed","sessionId":"s1"}\n\n');
           res.write('data: {"seq":11,"type":"right_sidebar_tabs_changed","sessionId":"s1"}\n\n');
           res.write('data: {"seq":12,"type":"plugin_push","channel":"ghosts:changed","payload":{"ghosts":[]}}\n\n');
-          res.write('data: {"seq":13,"type":"group_resource_changed","groupId":"group-fixture","ownerStamp":{"dataOwnerId":"list-owner","ownerGeneration":7}}\n\n');
+          res.write('data: {"seq":13,"type":"schedule_event","event":{"type":"fired","scheduleId":"s1","runId":"r1"},"ownerStamp":{"dataOwnerId":"o1","ownerGeneration":3}}\n\n');
+          res.write('data: {"seq":14,"type":"group_resource_changed","groupId":"group-fixture","ownerStamp":{"dataOwnerId":"list-owner","ownerGeneration":7}}\n\n');
         } else {
           res.writeHead(404);
           res.end();
@@ -465,6 +469,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
       onInputProjection: (payload) => projections.push(payload),
       onInteractionRequest: (payload) => interactions.push(payload),
       onPluginPush: (channel, payload, ownerStamp) => pluginPushes.push({ channel, payload, ownerStamp }),
+      onScheduleEvent: (event, ownerStamp) => scheduleEvents.push({ event, ownerStamp }),
       onSettingsChanged: (domain, value) => settingsChanged.push({ domain, value }),
       onSessionChanged: (event) => sessionEvents.push(event),
       onMessageCreated: (event) => messageEvents.push(event),
@@ -483,7 +488,7 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
 
     // Wait for the stream events to process
     for (let i = 0; i < 20; i++) {
-      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 2) break;
+      if (historyChanges.length >= 3 && sidebarChanges.length && pluginPushes.length >= 2 && scheduleEvents.length) break;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
 
@@ -502,6 +507,10 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
         ownerStamp: { dataOwnerId: 'list-owner', ownerGeneration: 7 },
       },
     ]);
+    expect(scheduleEvents).toEqual([{
+      event: { type: 'fired', scheduleId: 's1', runId: 'r1' },
+      ownerStamp: { dataOwnerId: 'o1', ownerGeneration: 3 },
+    }]);
     expect(settingsChanged).toEqual([{ domain: 'appearance', value: { theme: 'dark' } }]);
     expect(sessionEvents).toEqual([{ seq: 2, type: 'session_changed', action: 'create', sessionId: 's1' }]);
     expect(messageEvents).toEqual([{ seq: 3, type: 'message_created', sessionId: 's1', messageId: 'm1' }]);
@@ -512,6 +521,76 @@ describe('claimProxiedChannels and unsupported fallbacks', () => {
     ]);
     expect(sidebarChanges).toEqual([{ sessionId: 's1' }]);
     expect(projectAliasesNotified).toBe(true);
+  });
+});
+
+describe('forwardScheduleEvent', () => {
+  const send = () => {
+    const sent: unknown[] = [];
+    return { sent, send: (event: unknown) => { sent.push(event); } };
+  };
+
+  it('uses the Host authoritative stamp, not the local process generation', () => {
+    const hostAuthoritative = { dataOwnerId: 'owner-a', ownerGeneration: 7 };
+    const localGeneration = { dataOwnerId: 'owner-a', ownerGeneration: 42 };
+    const out = send();
+    const event = { type: 'fired', scheduleId: 's1', runId: 'r1' };
+    expect(forwardScheduleEvent({
+      event,
+      ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 7 },
+      boundaryPending: false,
+      currentOwner: hostAuthoritative,
+      send: out.send,
+    })).toBe(true);
+    expect(out.sent).toEqual([event]);
+    // The old local-generation comparison would have dropped this valid event.
+    expect(pushBelongsToOwner({ dataOwnerId: 'owner-a', ownerGeneration: 7 }, localGeneration)).toBe(false);
+  });
+
+  it('drops a stale Host generation', () => {
+    const out = send();
+    expect(forwardScheduleEvent({
+      event: { type: 'completed' },
+      ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 6 },
+      boundaryPending: false,
+      currentOwner: { dataOwnerId: 'owner-a', ownerGeneration: 7 },
+      send: out.send,
+    })).toBe(false);
+    expect(out.sent).toEqual([]);
+  });
+
+  it('after a reconnect only the new Host generation passes', () => {
+    const out = send();
+    const next = { dataOwnerId: 'owner-a', ownerGeneration: 8 };
+    expect(forwardScheduleEvent({ event: {}, ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 7 },
+      boundaryPending: false, currentOwner: next, send: out.send })).toBe(false);
+    expect(forwardScheduleEvent({ event: { type: 'read' }, ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 8 },
+      boundaryPending: false, currentOwner: next, send: out.send })).toBe(true);
+  });
+
+  it('drops everything while an account switch is pending', () => {
+    const out = send();
+    expect(forwardScheduleEvent({ event: {}, ownerStamp: { dataOwnerId: 'owner-a', ownerGeneration: 7 },
+      boundaryPending: true, currentOwner: { dataOwnerId: 'owner-a', ownerGeneration: 7 }, send: out.send })).toBe(false);
+    expect(out.sent).toEqual([]);
+  });
+});
+
+describe('pushBelongsToOwner', () => {
+  const current = { dataOwnerId: 'owner-a', ownerGeneration: 4 };
+
+  it('accepts only a well-formed stamp for the account the window shows', () => {
+    expect(pushBelongsToOwner({ dataOwnerId: 'owner-a', ownerGeneration: 4 }, current)).toBe(true);
+    expect(pushBelongsToOwner({ dataOwnerId: 'owner-b', ownerGeneration: 4 }, current)).toBe(false);
+    expect(pushBelongsToOwner({ dataOwnerId: 'owner-a', ownerGeneration: 3 }, current)).toBe(false);
+  });
+
+  it('rejects a missing or malformed stamp instead of guessing an owner', () => {
+    expect(pushBelongsToOwner(undefined, current)).toBe(false);
+    expect(pushBelongsToOwner(null, current)).toBe(false);
+    expect(pushBelongsToOwner({ dataOwnerId: 'owner-a' }, current)).toBe(false);
+    expect(pushBelongsToOwner({ dataOwnerId: 'owner-a', ownerGeneration: '4' }, current)).toBe(false);
+    expect(pushBelongsToOwner('owner-a', current)).toBe(false);
   });
 });
 

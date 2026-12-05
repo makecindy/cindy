@@ -313,8 +313,13 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     return { ok: true as const, service, sessionId: context.sessionId, requester: row?.title?.trim().slice(0, 120) };
   };
   let redactSshText: ((snapshot: SshHostSnapshotLike, text: string) => string) | undefined;
+  let remoteSshModule: Promise<typeof import('../remote-ssh/index.js')> | null = null;
   const loadRemoteSsh = async () => {
-    const remoteSsh = await import('../remote-ssh/index.js');
+    remoteSshModule ??= import('../remote-ssh/index.js').catch((error) => {
+      remoteSshModule = null;
+      throw error;
+    });
+    const remoteSsh = await remoteSshModule;
     redactSshText = (snapshot, text) =>
       remoteSsh.redactSshSensitiveText(snapshot.config, text);
     return remoteSsh;
@@ -1979,10 +1984,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
               sshConfigProblem = remoteSsh.remoteSshConfigProblem();
               return pool.list().map(({ config, status }) => ({
                 kind: 'ssh' as const, id: config.id, hostname: config.hostname, port: config.port, user: config.user, connection: status,
+                ...(config.hostKeyAlias ? { hostKeyAlias: config.hostKeyAlias } : {}),
               }));
             },
             sshConfigProblem: () => sshConfigProblem,
-            isSshKeyKnown: async (hostname, port) => (await loadRemoteSsh()).isRemoteHostKeyKnown(hostname, port),
+            isSshKeyKnown: async (hostname, port, hostKeyAlias) => (await loadRemoteSsh()).isRemoteHostKeyKnown(hostname, port, hostKeyAlias),
             readSsh: async (id, options) => {
               const remoteSsh = await loadRemoteSsh();
               await remoteSsh.ensureRemoteHostReady(id, options);
