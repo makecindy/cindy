@@ -14,6 +14,7 @@ import {
   type CurrentDbClientSnapshot,
 } from '../../../desktop/src/main/localDb/client/current.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 
 export interface SessionDirectoryRow {
@@ -41,9 +42,10 @@ export interface OwnerStampLike {
 const ROOT_REALPATH_CONCURRENCY = 8;
 
 /** Resolve a caller-supplied path off the request thread; null when it is gone or unreadable. */
-async function physicalDirectory(candidate: string): Promise<string | null> {
+async function physicalDirectory(candidate: string, timeoutMs = 5_000): Promise<string | null> {
+  if (timeoutMs <= 0) return null;
   try {
-    return await realpath(candidate);
+    return await runBoundedWorkdirOperation(candidate, 'owner-worktree-realpath:' + candidate, timeoutMs, () => realpath(candidate));
   } catch {
     return null;
   }
@@ -116,13 +118,9 @@ export async function readOwnerWorktreeScope(
       if (candidate) candidates.add(candidate);
     }
   }
-  const resolved = await mapBounded([...candidates], ROOT_REALPATH_CONCURRENCY, signal, async (candidate) => {
-    try {
-      return await realpath(candidate);
-    } catch {
-      return null;
-    }
-  });
+  const deadline = performance.now() + 5_000;
+  const resolved = await mapBounded([...candidates], ROOT_REALPATH_CONCURRENCY, signal,
+    (candidate) => physicalDirectory(candidate, deadline - performance.now()));
   return { sessions: byId, roots: [...new Set(resolved.filter((root): root is string => root !== null))] };
 }
 
@@ -131,12 +129,8 @@ export async function resolveOwnedDirectory(
   candidate: string,
   scope: OwnerWorktreeScope,
 ): Promise<string | null> {
-  let physical: string;
-  try {
-    physical = await realpath(candidate);
-  } catch {
-    return null;
-  }
+  const physical = await physicalDirectory(candidate);
+  if (!physical) return null;
   return scope.roots.some((root) => isWithinPhysicalRoot(physical, root)) ? physical : null;
 }
 
@@ -191,8 +185,8 @@ export function projectWorktreeRegistry(
   return entries.filter((meta) => {
     if (!meta || typeof meta !== 'object') return false;
     if (typeof meta.sessionId !== 'string' || typeof meta.path !== 'string') return false;
-    if (scope.sessions.has(meta.sessionId)) return true;
     const stamp = (meta as { ownerStamp?: OwnerStampLike }).ownerStamp;
-    return Boolean(stamp && typeof stamp.dataOwnerId === 'string' && stamp.dataOwnerId === ownerId);
+    if (stamp !== undefined) return stamp?.dataOwnerId === ownerId;
+    return scope.sessions.has(meta.sessionId);
   }).map(wireWorktreeMeta);
 }

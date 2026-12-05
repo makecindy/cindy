@@ -34,7 +34,7 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { gitWorktreeIpcBindings } from './git-worktree.ts';
-import { assertReadOnlyGitReady, ReadOnlyGitUnavailableError } from '../../../desktop/src/main/worktree/readOnlyGit.ts';
+import { assertReadOnlyGitReady, readOnlyGitExec, ReadOnlyGitUnavailableError } from '../../../desktop/src/main/worktree/readOnlyGit.ts';
 import { isWithinPhysicalRoot } from '../agent/worktree-read-scope.ts';
 
 function execGit(cwd, args, input) {
@@ -153,6 +153,7 @@ async function hostHarness(context, root) {
   return {
     t, profile, db, lifecycle, logs, invoke,
     setHeld: value => { held = value; },
+    setDbOwner: userId => setCurrentDbClient(client, userId),
     insertSession: (id, workingDir, remoteHostId = null) => db.prepare(
       'INSERT INTO sessions (id, source, status, workspace_kind, working_dir, remote_host_id) VALUES (?, ?, ?, ?, ?, ?)',
     ).run(id, DESKTOP_VISIBLE_SESSION_SOURCES[0], 'active', 'project', workingDir, remoteHostId),
@@ -169,6 +170,11 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
   git('init', '-b', 'main');
   git('config', 'user.email', 'fixture@example.invalid');
   git('config', 'user.name', 'Fixture');
+  git('config', 'core.fsmonitor', 'true');
+  const monitor = await readOnlyGitExec(['config', '--get', 'core.fsmonitor'], repo);
+  assert.equal(monitor.stdout.trim(), 'false');
+  assert.equal(git('config', '--get', 'core.fsmonitor').trim(), 'true');
+  git('config', '--unset', 'core.fsmonitor');
   fs.writeFileSync(path.join(repo, 'README.md'), 'fixture\n');
   git('add', 'README.md');
   git('commit', '-m', 'initial');
@@ -223,6 +229,7 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
     path: path.join(outside, '.cindy-worktrees', 'other') };
   const stampedOther = { ...meta, sessionId: 'stamped-other', name: 'stamped-other',
     ownerStamp: { dataOwnerId: 'synthetic-b' } };
+  harness.insertSession('stamped-other', repo);
   // Same repository as this account's project, but another account created it: the path must not
   // attribute it back to us.
   const otherSameRepo = { ...meta, sessionId: 'other-same-repo', name: 'shared-repo',
@@ -283,6 +290,8 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
   harness.insertSession('linked-session', linked);
   const linkedHead = await harness.invoke('git-context:get', [linked]);
   assert.equal(linkedHead.head.branch, 'cindy/real');
+  harness.setDbOwner('synthetic-b');
+  await assert.rejects(harness.invoke('worktree:list-all', []), { code: 'OWNER_CHANGED' });
   assert.deepEqual(harness.logs.filter(event => event.outcome === 'result_mismatch'), []);
 });
 

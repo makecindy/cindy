@@ -34,18 +34,12 @@ export interface SafeDirectoryCleanupStoreBackend {
 export interface WorktreeStorePorts {
   getStore(): WorktreesStoreBackend;
   getCleanupStore(): SafeDirectoryCleanupStoreBackend;
-}
-
-let ownerIdResolver: () => string | null = () => null;
-
-/** Bound by each launcher: the stable account id every new registration belongs to. */
-export function configureWorktreeStoreOwner(next: () => string | null): void {
-  ownerIdResolver = next;
+  getDataOwnerId(): string | null;
 }
 
 function stampOwner(meta: WorktreeMeta): WorktreeMeta {
   if (meta.ownerStamp?.dataOwnerId) return meta;
-  const ownerId = ownerIdResolver();
+  const ownerId = storePorts().getDataOwnerId();
   return ownerId ? { ...meta, ownerStamp: { dataOwnerId: ownerId } } : meta;
 }
 
@@ -171,7 +165,8 @@ export async function set(
   options?: WorktreeStoreSetOptions,
 ): Promise<void> {
   if (!sessionId) throw new Error('worktreeStore.set: sessionId is required');
-  await mutateRegistry((map) => { map[sessionId] = stampOwner(meta); }, beforeMutation);
+  const stamped = stampOwner(meta);
+  await mutateRegistry((map) => { map[sessionId] = stamped; }, beforeMutation);
   if (options?.syncDb === false) return;
   try {
     await setWorktreePathInDb(sessionId, meta.path);
@@ -202,13 +197,14 @@ export async function replace(
   beforeMutation?: () => Promise<void>,
 ): Promise<void> {
   if (!sessionId) throw new Error('worktreeStore.replace: sessionId is required');
+  const stamped = stampOwner(meta);
   await mutateRegistry((map) => {
     if (expected && (JSON.stringify(map[previousSessionId]) !== JSON.stringify(expected)
       || (previousSessionId !== sessionId && map[sessionId]))) {
       throw new Error('Worktree ownership changed during transfer');
     }
     if (previousSessionId && previousSessionId !== sessionId) delete map[previousSessionId];
-    map[sessionId] = stampOwner(meta);
+    map[sessionId] = stamped;
   }, beforeMutation);
   try {
     await setWorktreePathInDb(sessionId, meta.path);

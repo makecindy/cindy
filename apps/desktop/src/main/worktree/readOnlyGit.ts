@@ -70,10 +70,8 @@ export function readOnlyGitOptions(budget: ReadOnlyGitBudget = {}): GitExecOpts 
 /** First Git version that honours GIT_NO_LAZY_FETCH. */
 const NO_LAZY_FETCH_MAJOR = 2;
 const NO_LAZY_FETCH_MINOR = 42;
-const PARTIAL_CLONE_CACHE_TTL_MS = 60_000;
 
-let gitVersion: { key: string; value: [number, number] | null } | null = null;
-const partialCloneCache = new Map<string, { value: boolean; expiresAt: number }>();
+let gitVersion: { key: string; value: [number, number] } | null = null;
 
 function gitBinaryKey(): string {
   return process.platform === 'win32' ? (process.env.PATH ?? process.env.Path ?? '') : (process.env.PATH ?? '');
@@ -90,7 +88,7 @@ async function readGitVersion(budget: ReadOnlyGitBudget): Promise<[number, numbe
   } catch {
     value = null;
   }
-  gitVersion = { key, value };
+  if (value) gitVersion = { key, value };
   return value;
 }
 
@@ -119,9 +117,6 @@ async function configOrAbsent(
 
 /** A partial clone is the only repository shape where a read can trigger a network fetch. */
 async function isPartialClone(cwd: string, budget: ReadOnlyGitBudget): Promise<boolean | 'unknown'> {
-  const key = path.resolve(cwd);
-  const cached = partialCloneCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.value;
   try {
     const options = readOnlyGitOptions(budget);
     // Two independent signals. Treeless clones commonly set only remote.*.promisor and leave
@@ -130,17 +125,10 @@ async function isPartialClone(cwd: string, budget: ReadOnlyGitBudget): Promise<b
     const promisors = extension?.trim()
       ? null
       : await configOrAbsent(['config', '--get-regexp', '^remote\\..*\\.promisor$'], cwd, options);
-    const value = Boolean(extension?.trim()) || Boolean(promisors?.trim());
-    // Only a confirmed partial clone is safe to reuse. A complete repository can turn into a
-    // promisor clone at any moment (a filtered fetch writes the same config), so a cached
-    // "complete" answer would let a later read download objects. New Git never reaches this
-    // probe: it honours GIT_NO_LAZY_FETCH, so the repeated query only costs old Git two reads.
-    if (value) partialCloneCache.set(key, { value: true, expiresAt: Date.now() + PARTIAL_CLONE_CACHE_TTL_MS });
-    return value;
+    return Boolean(extension?.trim()) || Boolean(promisors?.trim());
   } catch {
     // The probe itself failed: we cannot prove this is not a partial clone, so do not cache a
     // negative and let the caller answer "unknown".
-    partialCloneCache.delete(key);
     return 'unknown';
   }
 }
@@ -168,7 +156,7 @@ export function readOnlyGitExec(
   budget: ReadOnlyGitBudget = {},
   overrides: GitExecOpts = {},
 ): Promise<GitExecResult> {
-  return gitExec(args, cwd, {
+  return gitExec(['-c', 'core.fsmonitor=false', ...args], cwd, {
     ...readOnlyGitOptions(budget),
     ...overrides,
     extraEnv: { ...READ_ONLY_GIT_ENV, ...overrides.extraEnv },

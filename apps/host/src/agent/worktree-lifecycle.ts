@@ -18,15 +18,11 @@ import { readBranchSyncStatus, readOriginDefaultBranch } from '../../../desktop/
 import { createReadOnlyGitBudget, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { readWorktreesForRead } from '../../../desktop/src/main/worktree/worktreeStore.js';
 import type { BranchSyncRequest } from '../../../desktop/src/shared/worktreeBranchSync.js';
-import {
-  configureWorktreeStoreDbSync,
-  configureWorktreeStoreOwner,
-} from '../../../desktop/src/main/worktree/worktreeStoreCore.js';
+import { configureWorktreeStoreDbSync } from '../../../desktop/src/main/worktree/worktreeStoreCore.js';
 import { getDbClient, type CurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { eq } from 'drizzle-orm';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
-import { getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import {
   projectWorktreeRegistry,
   readOwnerWorktreeScope,
@@ -58,30 +54,12 @@ export function createHostWorktreeLifecycle(profileDir: string) {
       .where(eq(sessions.id, sessionId));
   };
   configureWorktreeStoreDbSync(syncWorktreePath);
-  // New registrations carry the stable account id; a re-login keeps the same owner.
-  configureWorktreeStoreOwner(() => {
-    try {
-      return getActiveDataOwnerPushStamp().dataOwnerId;
-    } catch {
-      return null;
-    }
-  });
   configureWorktreeManagerPorts({
     ...cancellation,
     recycleManagedWorktree: async () => {
       throwIpcError('UNSUPPORTED_CAPABILITY', 'General Worktree archive recovery is not available in the Node Host');
     },
   });
-
-  /** Read-only Git probe: no ownership repair, no optional locks, one shared deadline. */
-  const readOnlyDetect = (cwd: string, options?: ReadOnlyGitBudget) => {
-    const budget = createReadOnlyGitBudget(options);
-    return detectCwd(cwd, {
-      repairSafeDirectory: false,
-      signal: budget.signal,
-      deadlineAtMs: budget.deadlineAtMs,
-    });
-  };
 
   /** Entries this account may see; anything unattributable in the shared registry stays hidden. */
   const registryForOwner = async (
@@ -97,7 +75,7 @@ export function createHostWorktreeLifecycle(profileDir: string) {
 
   return {
     async detect(cwd: string, options?: ReadOnlyGitBudget) {
-      const result = await readOnlyDetect(cwd, options);
+      const result = await detectCwd(cwd, options);
       // The Host does not expose the main-checkout switch invoked by this flag.
       return { ...result, supportsRecoveryKeyDiscard: true, supportsCheckout: false };
     },

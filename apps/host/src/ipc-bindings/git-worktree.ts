@@ -36,8 +36,8 @@ import {
 } from '../../../desktop/src/main/git-context/sessionDirResolver.js';
 import { listAllPrRefs, listPrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
 import { detectCwd } from '../../../desktop/src/main/worktree/WorktreeManager.js';
-import { createReadOnlyGitBudget, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
-import { gitExec } from '../../../desktop/src/main/worktree/gitExec.js';
+import { createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
+import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 import type { BranchSyncRequest, BranchSyncStatus } from '../../../desktop/src/shared/worktreeBranchSync.js';
 import { branchSyncFailureMessage, parseBranchSyncRequest } from '../../../desktop/src/main/worktree/branchSyncHandlers.js';
@@ -190,6 +190,9 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
     if (!client) {
       throwIpcError('PERMISSION_DENIED', 'No active account owns this request');
     }
+    if (client.userId !== ctx.owner.dataOwnerId) {
+      throwIpcError('OWNER_CHANGED', 'Git request belongs to an inactive account');
+    }
     const admission: HostAdmission = { client, owner: ctx.owner };
     const result = await run(admission);
     assertCurrent(ctx);
@@ -234,9 +237,10 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
   /** The Git directory a HEAD is read from must stay inside the account roots. */
   function authorizeGitDir(scope: Awaited<ReturnType<typeof readOwnerWorktreeScope>>) {
     return async (gitDir: string): Promise<boolean> => {
-      const commonDir = await resolveGitCommonDir(gitDir);
-      if (await scopeAuthorizesDirectory(scope, commonDir)) return true;
-      return scopeAuthorizesDirectory(scope, gitDir);
+      if (!(await scopeAuthorizesDirectory(scope, gitDir))) return false;
+      const commonDir = await runBoundedWorkdirOperation(gitDir, 'git-common-dir:' + gitDir, 5_000, () => resolveGitCommonDir(gitDir))
+        .catch(() => null);
+      return commonDir !== null && scopeAuthorizesDirectory(scope, commonDir);
     };
   }
 
@@ -251,16 +255,12 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
     shared: ReadOnlyGitBudget,
   ): Promise<boolean> {
     try {
-      const { stdout } = await gitExec(['rev-parse', '--path-format=absolute', '--git-common-dir'], workdir, {
-        repairSafeDirectory: false,
-        disableAutoMaintenance: true,
-        extraEnv: { LC_ALL: 'C', GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' },
-        signal: shared.signal,
-        deadlineAtMs: shared.deadlineAtMs,
-      });
-      const commonDir = stdout.trim();
-      if (!commonDir) return true;
-      if (await scopeAuthorizesDirectory(scope, commonDir)) return true;
+      const { stdout } = await readOnlyGitExec(
+        ['rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'], workdir, shared,
+      );
+      const dirs = stdout.replace(/\r?\n$/, '').split(/\r?\n/);
+      if (dirs.length === 2 && dirs.every(dir => path.isAbsolute(dir))
+        && (await Promise.all(dirs.map(dir => scopeAuthorizesDirectory(scope, dir)))).every(Boolean)) return true;
       throwIpcError('PERMISSION_DENIED', 'Directory is outside this account projects');
     } catch (error) {
       const stderr = (error as { stderr?: string }).stderr ?? '';

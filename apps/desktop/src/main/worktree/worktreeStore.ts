@@ -2,6 +2,7 @@
 
 import path from 'node:path';
 
+import { getActiveDataOwnerPushStamp } from '../appSessionState.js';
 import { getUserDataDir } from '../userDataPath.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
 import {
@@ -97,7 +98,11 @@ function getCleanupStore(): SafeDirectoryCleanupStoreBackend {
   return cleanup;
 }
 
-configureWorktreeStorePorts({ getStore, getCleanupStore });
+configureWorktreeStorePorts({
+  getStore,
+  getCleanupStore,
+  getDataOwnerId: () => getActiveDataOwnerPushStamp().dataOwnerId,
+});
 
 /**
  * Read-only registry snapshot for the Host's browse channels.
