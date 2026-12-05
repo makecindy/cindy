@@ -4410,7 +4410,7 @@ function compactToolInputForMemory(input: unknown, toolName: string, acp?: AcpTo
       slim[key] = null;
     }
   }
-  if (typeof obj.command === 'string') {
+  if (!acp && typeof obj.command === 'string') {
     slim.command =
       obj.command.length > LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS
         ? obj.command.slice(0, LONG_TURN_COMPACT_COMMAND_PREVIEW_CHARS)

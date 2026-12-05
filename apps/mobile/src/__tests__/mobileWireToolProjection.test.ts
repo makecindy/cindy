@@ -53,6 +53,26 @@ describe('Desktop tool projection consumed by Mobile', () => {
     }
   });
 
+  // The strings below are fixtures. A wire command preview may end before a
+  // second command; only complete input may drive the built-in intent parser.
+  it.each(['Bash', 'bash', 'exec'])('does not infer inspection from shortened ACP %s commands', toolName => {
+    const command = 'cat ' + 'a'.repeat(270) + ' && echo changed > output';
+    const phase = (row: RemoteMessage) => summarizeWorkPhase(projectMobileWorkActivities([{
+      type: 'tool_group', key: 'steps', tools: normalizeRemoteMessages([row]),
+    }], true).activities);
+    for (const [text, expected] of [[command, 3], ['cat fixtures/a.js', 2]] as const) {
+      const source = { ...tool, content: { toolName, acpKind: 'execute', input: { command: text, padding: 'x'.repeat(5000) } } };
+      const preview = projectMobileToolMessage(source) as RemoteMessage;
+      expect(preview.mobileToolInputProjection).toBeDefined();
+      for (const row of [source, preview, projectMobileToolMessage(preview) as RemoteMessage]) {
+        expect(phase(row).counts[expected]).toBe(1);
+      }
+    }
+    const legacy = { ...tool, content: { toolName, acpKind: 'execute', mobilePayloadProjected: true,
+      input: { command: command.slice(0, 253) + '...' } } };
+    expect(phase(legacy).counts[3]).toBe(1);
+  });
+
   it('keeps mounted MCP identity ahead of an ACP kind on live and durable wire previews', () => {
     const data = { toolName: 'Change file', mcpToolName: 'mcp:cindy:ghost_call', acpKind: 'edit',
       input: { TargetFile: 'irrelevant.js', ghost_id: 'art', namespace: null, tool: 'open', padding: 'x'.repeat(5000) } };

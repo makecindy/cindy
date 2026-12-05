@@ -13,19 +13,25 @@ export interface MessageNormalizeSourceMessageLike {
 export interface AcpToolPresentation {
   kind: string;
   path?: string;
+  legacyCommandPreview?: true;
 }
 
 export function readAcpToolPresentation(content: unknown): AcpToolPresentation | undefined {
   const record = readRecord(content);
   const kind = readNonEmptyString(record?.acpKind);
   if (!kind || readNonEmptyString(record?.mcpToolName)) return undefined;
+  const input = readRecord(record?.input);
+  // Older hosts placed a possibly shortened command in an ordinary input field.
+  const legacyCommandPreview = record?.mobilePayloadProjected === true
+    && typeof input?.command === 'string' && input.acpCommandComplete !== true;
+  const hints: AcpToolPresentation = legacyCommandPreview ? { kind, legacyCommandPreview: true } : { kind };
   if (Array.isArray(record?.acpLocations)) {
     for (const location of record.acpLocations) {
       const path = readNonEmptyString(readRecord(location)?.path)?.trim();
-      if (path) return { kind, path };
+      if (path) return { ...hints, path };
     }
   }
-  return { kind };
+  return hints;
 }
 
 export interface MessageNormalizeToolUse {

@@ -521,6 +521,11 @@ export function describeToolUse(
 
   const acp = options?.acp;
   if (acp) {
+    const preview = readNonEmptyString(inp?.acpCommandPreview)
+      ?? (acp.legacyCommandPreview ? readNonEmptyString(inp?.command) : undefined);
+    if (preview && (acp.kind === 'execute' || toolName === 'Bash' || toolName === 'bash' || toolName === 'exec')) {
+      return { kind: 'command', toolName, command: preview, ...withCwd(inp) };
+    }
     const path = acp.path ?? readNonEmptyString(inp?.file_path) ?? readNonEmptyString(inp?.path)
       ?? readNonEmptyString(inp?.AbsolutePath) ?? readNonEmptyString(inp?.TargetFile);
     if (acp.kind === 'read' || acp.kind === 'edit') {
@@ -636,14 +641,23 @@ export function describeToolUse(
 // ── 内部辅助 ────────────────────────────────────────────────────────────────
 
 /** Keep only the small structured target of an ACP step when releasing the full input. */
-export function compactAcpToolInput(toolName: string, input: unknown, acp: AcpToolPresentation): Record<string, string> {
+export function compactAcpToolInput(toolName: string, input: unknown, acp: AcpToolPresentation): Record<string, unknown> {
   const descriptor = describeToolUse(toolName, input, { acp, includeCommandIntent: false });
-  const slim: Record<string, string> = {};
+  const slim: Record<string, unknown> = {};
   // A shortened path could open a different file. Keep the exact path or fall back to the title.
   const path = descriptor.kind === 'file' ? descriptor.filePath : descriptor.kind === 'search' ? descriptor.path : undefined;
   if (path && !acp.path && path.length <= 4096) slim.path = path;
   if (descriptor.kind === 'search' && descriptor.pattern) slim.pattern = truncateToolText(descriptor.pattern, 512);
-  if (descriptor.kind === 'command' && descriptor.command) slim.command = truncateToolText(descriptor.command, 256);
+  if (descriptor.kind === 'command' && descriptor.command) {
+    const source = readRecord(input);
+    if (descriptor.command.length > 256 || acp.legacyCommandPreview || source?.acpCommandPreview) {
+      slim.acpCommandPreview = truncateToolText(descriptor.command, 256);
+    } else {
+      slim.command = descriptor.command;
+      slim.acpCommandComplete = true;
+      if (descriptor.description) slim.description = truncateToolText(descriptor.description, 256);
+    }
+  }
   return slim;
 }
 
