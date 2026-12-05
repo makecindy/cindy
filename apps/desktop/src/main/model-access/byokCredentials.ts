@@ -3,6 +3,27 @@ let keyReader: (providerId: string, agent: string) => string | null = () => null
 let endpointReader: (providerId: string) => string | null = () => null;
 let managedProviderReader: (providerId: string) => boolean = () => false;
 
+// Opaque Main-only stamp: differs when usable key or endpoint changes, not with catalog metadata.
+let relayAuthorityReader: (providerId: string) => object | null = () => null;
+
+export function setByokRelayAuthorityReader(next: typeof relayAuthorityReader): void {
+  relayAuthorityReader = next;
+}
+
+export function readByokRelayAuthority(providerId: string): object | null {
+  return relayAuthorityReader(providerId);
+}
+
+let readyOrganizationReader: (providerId: string) => string | null = () => null;
+
+export function setReadyByokOrganizationReader(next: typeof readyOrganizationReader): void {
+  readyOrganizationReader = next;
+}
+
+export function readReadyByokOrganization(providerId: string): string | null {
+  return readyOrganizationReader(providerId);
+}
+
 export function setByokCredentialReader(next: typeof keyReader): void {
   keyReader = next;
 }
@@ -26,7 +47,9 @@ export function isInstalledByokProvider(providerId: string): boolean {
 
 /** Live OpenAI-images origin: no trailing slash, no trailing `/v1`. */
 export function readByokInferenceBase(providerId: string): string | null {
-  const endpoint = endpointReader(providerId)?.trim();
-  if (!endpoint) return null;
-  return endpoint.replace(/\/+$/, '').replace(/\/v1$/, '');
+  return normalizeByokInferenceBase(endpointReader(providerId));
+}
+
+export function normalizeByokInferenceBase(endpoint: string | null): string | null {
+  return endpoint?.trim().replace(/\/+$/, '').replace(/\/v1$/, '') || null;
 }

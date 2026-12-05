@@ -150,6 +150,18 @@ describe('opening a task on a plugin engine', () => {
 
   // 测试价值(2026-11-27)：本机在设置页停用自己另一台电脑的插件引擎后，新建任务准入必须拒绝该远端来源，但不影响
   // 跨账号收到的分享(share:*)。生产入口：admitPluginEngineSession。最小失败输入：同账号设备停用回调返回 true。tier: unit。
+  // Review G: remote input targets the original host; remote execution still must not
+  // move the enterprise credential. Minimal input is the same approved route plus a device.
+  it('admits a local enterprise engine and refuses execution on another computer', () => {
+    const local = { ...harness({ state: 'available' }), enterpriseModelRelay: true as const };
+    const input = body({ providerId: `acp-plugin:${local.key}@byok-claude-code`, model: 'byok-claude-code/sonnet' });
+    expect(admitPluginEngineSession(input, [local])).toMatchObject({
+      providerId: input.providerId, model: input.model,
+    });
+    expect(() => admitPluginEngineSession({ ...input, agentDeviceId: 'other-computer' }, [local]))
+      .toThrow('仅能在本机使用');
+  });
+
   it('refuses a same-account remote plugin engine disabled locally while leaving received shares untouched', () => {
     const disabled = (deviceId: string, providerId: string) =>
       deviceId === 'mac-mini' && providerId === 'acp-plugin:_ns__local__dsh-acp:dsh';

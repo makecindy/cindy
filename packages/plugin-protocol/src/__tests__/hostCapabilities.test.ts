@@ -152,6 +152,7 @@ describe('hostCapabilities protocol contracts', () => {
         'scheduler.dedicatedSession': true,
         'scheduler.modelGroup': true,
         'scheduler.prTrigger': true,
+        'models.enterprisePluginRelay': false,
         'models.publicPrices': false,
         'models.remoteRoutes': false,
         'tasks.hiddenTasks': false,

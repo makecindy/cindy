@@ -115,6 +115,7 @@ import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import {
   isPluginEngineEffort,
   pluginEngineHostProviderIdFromProviderId,
+  supportsPluginEngineHostProvider,
 } from '../../../shared/pluginEngines';
 import {
   PluginEngineSessionPanel,
@@ -541,9 +542,16 @@ function hostRoutedPluginEngineModelName(
   hostProviderId: string,
   modelId: string,
 ): string | undefined {
-  if (!engine?.hostModelRouting?.protocols.length) return undefined;
+  if (!engine || !supportsPluginEngineHostProvider(engine, hostProviderId)) return undefined;
   const provider = providers.find((item) => item.id === hostProviderId);
   if (!provider) return undefined;
+  if (hostProviderId.startsWith('byok-')) {
+    if (provider.source !== 'organization') return undefined;
+    const model = findCatalogModel(provider, modelId, 'claude-code', { exact: true });
+    return model && modelProtocolComparison(provider, { 'claude-code': model }).forAgent('claude-code')?.outbound === 'anthropic-messages'
+      ? model.name : undefined;
+  }
+
   // Same runtime preference as the ordinary host proxy. Resolve labels without
   // changing the provider, wire model, or any of the engine's capabilities.
   const agents = ['codex', 'pi', 'claude-code'] as const;

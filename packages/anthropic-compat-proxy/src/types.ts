@@ -246,6 +246,9 @@ export interface ProxyLogger {
 export interface InboundAdmissionCtx {
   method: string;
   url: string;
+  /** Original authority and credential multiplicity, never forwarded upstream. */
+  authority?: string;
+  authorizationCount?: number;
   /** Mutable: an admitted request may have its credential headers rewritten here. */
   headers: Record<string, string>;
 }
@@ -282,6 +285,8 @@ export interface ProxyOptions {
    * `ctx.headers` before routing (the same object the proxy forwards). Not set = no check.
    */
   authorizeInbound?: (ctx: InboundAdmissionCtx) => InboundRejection | null;
+  /** Use the Messages error envelope for HTTP request-body admission failures. */
+  anthropicRequestErrors?: boolean;
   /** Host-owned, request-frozen enforcement before routing, including opaque/local-handler paths.
    * Throws fail closed. Ordinary requests return null and retain their zero-copy response path. */
   requestGuard?: (ctx: RequestTransformCtx) => {

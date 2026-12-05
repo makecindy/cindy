@@ -334,6 +334,19 @@ it('asks for task engines as their own permission and records only the engines t
     return result.manifest;
   };
   const dsh = { id: 'dsh', name: 'DeepSeek Harness', protocol: 'acp', entry: 'engine.js' };
+  // Unit, plugin security §§3/5: ordinary harness receipts cannot supply enterprise approval.
+  const legacyRelayManifest = withNode([{ ...dsh, enterpriseModelRelay: { protocol: 'anthropic-messages' } }]);
+  const previouslyInstalled = { ...installed(legacyRelayManifest), approvedHarnesses: ['dsh'] };
+  const relayPrompt = userPrompt(true);
+  const relayPolicy = { mode: 'prompt' as const, initiator: 'user' as const, origin: 'forge' as const, prompt: relayPrompt };
+  const relayDecision = await obtainGhostInstallConsent(relayPolicy, previouslyInstalled, legacyRelayManifest, reviewedDigest);
+  expect(relayPrompt.mock.calls[0][0].facts).toMatchObject({
+    kind: 'update', added: [expect.objectContaining({ key: 'harnesses:enterprise-model-relay' })],
+  });
+  expect(verifyGhostPackageApproval(relayDecision, previouslyInstalled, legacyRelayManifest, reviewedDigest).approvedEnterpriseModelRelay).toEqual(['dsh']);
+  expect(verifyGhostPackageApproval({ mode: 'exempt', reason: 'server-default-install' }, null, legacyRelayManifest, reviewedDigest).approvedEnterpriseModelRelay).toEqual([]);
+
+
   const next = withNode([dsh]);
   const prompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
   const policy = { mode: 'prompt' as const, prompt, initiator: 'user' as const, origin: 'market' as const };

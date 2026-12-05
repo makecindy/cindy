@@ -3730,7 +3730,7 @@ function validateGhostManifestInput(value: unknown, preserveHistoricalParameterS
   // 但不合本规则的值只丢弃,不让已装插件失效。
   let harnesses: GhostHarnessDecl[] | undefined;
   if (prepared.schemaVersion === 3 && raw.harnesses !== undefined) {
-    const parsed = parseGhostHarnesses(raw.harnesses, node);
+    const parsed = parseGhostHarnesses(raw.harnesses, node, preserveHistoricalParameterSize);
     if (parsed.ok) harnesses = parsed.harnesses;
     else if (!preserveHistoricalParameterSize) return { ok: false, reason: parsed.reason };
   }
