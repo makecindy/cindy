@@ -2498,6 +2498,24 @@
         "aria": "Stil der Sitzungsliste wechseln"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Hintergrundliste",
+          "import": "Lokale Dateien hinzufügen",
+          "add": "Integriertes Bild hinzufügen",
+          "current": "Aktueller Hintergrund",
+          "remove": "Entfernen",
+          "next": "Nächster Hintergrund",
+          "stop": "Wiedergabe beenden",
+          "order": "Reihenfolge",
+          "sequence": "Der Reihe nach",
+          "random": "Zufällig",
+          "trigger": "Hintergrund wechseln",
+          "manual": "Manuell",
+          "interval": "In Zeitabständen",
+          "startup": "Beim Start",
+          "minutes": "Intervall (Minuten)",
+          "error": "Die Hintergrundliste konnte nicht aktualisiert werden."
+        },
         "title": "Hintergrundbild",
         "description": "Eine Cindy-Szene, ein Bild oder ein Video für die gesamte App auswählen, unabhängig vom Design.",
         "reset": "Zurücksetzen",

@@ -2460,6 +2460,24 @@
         "aria": "切换任务列表显示方式"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "壁纸轮播列表",
+          "import": "追加本地文件",
+          "add": "加入内置壁纸",
+          "current": "当前壁纸",
+          "remove": "移除",
+          "next": "下一张",
+          "stop": "停止轮播",
+          "order": "播放顺序",
+          "sequence": "顺序",
+          "random": "随机",
+          "trigger": "切换时机",
+          "manual": "手动切换",
+          "interval": "定时切换",
+          "startup": "启动时切换",
+          "minutes": "间隔（分钟）",
+          "error": "无法更新壁纸轮播列表。"
+        },
         "title": "壁纸",
         "description": "为整个应用选择 Cindy 场景、自己的图片或视频，主题保持独立。",
         "reset": "恢复默认",

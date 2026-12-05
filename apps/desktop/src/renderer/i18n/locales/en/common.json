@@ -2498,6 +2498,24 @@
         "aria": "Switch session list style"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Wallpaper playlist",
+          "import": "Add local files",
+          "add": "Add built-in wallpaper",
+          "current": "Current wallpaper",
+          "remove": "Remove",
+          "next": "Next wallpaper",
+          "stop": "Stop playlist",
+          "order": "Playback order",
+          "sequence": "In order",
+          "random": "Random",
+          "trigger": "Switch wallpapers",
+          "manual": "Manually",
+          "interval": "At intervals",
+          "startup": "On startup",
+          "minutes": "Interval (minutes)",
+          "error": "Could not update the wallpaper playlist."
+        },
         "title": "Wallpaper",
         "description": "Choose a Cindy scene, image or video for the whole app, independently of the theme.",
         "reset": "Reset",

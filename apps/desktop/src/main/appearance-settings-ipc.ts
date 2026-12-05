@@ -48,10 +48,15 @@ import {
 import {
   deleteCompanionWallpaper,
   importCompanionCustomWallpaper,
+  advanceAutomaticWallpaper,
+  changeWallpaperPlaylist,
   importCustomWallpaper,
   removeCompanionCustomWallpaper,
   removeCustomWallpaper,
 } from './custom-wallpaper.js';
+import { isPlaylistBuiltin, type PlaylistAction } from '../shared/wallpaperPlaylist.js';
+import { wallpaperPlaylist } from './wallpaper-playlist-store.js';
+import { createLogger } from './logger.js';
 import { parseThemeSelection } from '../shared/appearanceDefinition.js';
 import { APPEARANCE_RESET_FIELDS, appearanceResetPatch } from './appearance/definition.js';
 import { applyDockIcon } from './app-icon.js';
@@ -98,6 +103,37 @@ export function registerAppearanceSettingsIpc(): void {
     return readSelectedPluginFont(role);
   });
 
+  // One clock in the main process, shared by all app windows.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const schedule = () => {
+    clearTimeout(timer);
+    const state = wallpaperPlaylist.read();
+    if (state.trigger !== 'interval' || state.entries.length < 2 || !state.current) return;
+    timer = setTimeout(() => advance('interval'), state.minutes * 60_000);
+    timer.unref();
+  };
+  const advance = (trigger: 'interval' | 'startup') => {
+    void advanceAutomaticWallpaper(trigger).catch(() => {
+      createLogger('wallpaper-playlist').warn('Automatic wallpaper change failed');
+      schedule();
+    });
+  };
+  wallpaperPlaylist.onChanged(() => {
+    schedule();
+    broadcast(readAppearanceSettings());
+  });
+  if (wallpaperPlaylist.read().trigger === 'startup') advance('startup');
+  else schedule();
+
+  ipcMain.handle('appearance-settings:wallpaper-playlist', async (event, action: PlaylistAction) => {
+    assertTrustedAppRendererEvent(event);
+    try {
+      return await changeWallpaperPlaylist(action, BrowserWindow.fromWebContents(event.sender) ?? undefined);
+    } catch {
+      throwIpcError('INVALID_PARAMS', 'Unable to update wallpaper playlist');
+    }
+  });
+
   // Local Desktop appearance only: no remote allowlist and no renderer-supplied path.
   ipcMain.handle('appearance-settings:ensure-wallpaper-video', async (event, id: unknown) => {
     assertTrustedAppRendererEvent(event);
@@ -136,7 +172,9 @@ export function registerAppearanceSettingsIpc(): void {
   ipcMain.handle('appearance-settings:remove-wallpaper', async (event) => {
     assertTrustedAppRendererEvent(event);
     try {
-      await removeCustomWallpaper();
+      const { current } = wallpaperPlaylist.read();
+      if (current && !isPlaylistBuiltin(current)) await changeWallpaperPlaylist({ type: 'remove', key: current });
+      else await removeCustomWallpaper();
       const settings = readAppearanceSettings();
       broadcast(settings);
       return settings;
@@ -152,6 +190,7 @@ export function registerAppearanceSettingsIpc(): void {
 
   ipcMain.handle('appearance-settings:reset', async (event) => {
     assertTrustedAppRendererEvent(event);
+    if (wallpaperPlaylist.read().current) await changeWallpaperPlaylist({ type: 'stop' });
     return resetAppearanceFromSettings();
   });
 
@@ -170,6 +209,7 @@ export function registerAppearanceSettingsIpc(): void {
     assertTrustedAppRendererEvent(event);
     if (!Array.isArray(raw) || !raw.length || raw.length > APPEARANCE_RESET_FIELDS.length ||
         raw.some(field => !APPEARANCE_RESET_FIELDS.includes(field))) throwIpcError('INVALID_PARAMS', 'Invalid appearance reset');
+    if (raw.includes('wallpaper') && wallpaperPlaylist.read().current) await changeWallpaperPlaylist({ type: 'stop' });
     const settings = await writeAppearanceSettingsPatch(appearanceResetPatch(raw));
     publishAppearanceFromOwner(settings);
     return settings;
@@ -615,6 +655,12 @@ export async function updateAppearanceFromSettings(rawPatch: unknown, options?: 
     }
     return patch;
   }) : await writeAppearanceSettingsPatch(patch);
+  if (patch.wallpaperId !== undefined && wallpaperPlaylist.read().current) {
+    await changeWallpaperPlaylist({ type: 'stop' });
+    const selected = readAppearanceSettings();
+    publishAppearanceFromOwner(selected);
+    return selected;
+  }
   publishAppearanceFromOwner(settings);
   return settings;
 }

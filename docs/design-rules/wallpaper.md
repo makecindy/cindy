@@ -208,6 +208,17 @@ Static / Dynamic choice: Static and reduced motion show a paused frame; Dynamic 
 and pauses when hidden/minimized. Playback failure releases the decoder, leaves the theme surface
 visible and shows an actionable error in wallpaper settings. The custom video tile uses a film icon
 instead of opening a second decoder for a thumbnail.
+Desktop Appearance also offers a local playlist. Append a batch of images and MP4s,
+append more files later, or add built-in artworks. Each local item keeps its display
+filename and its own reference to managed media. The ordered entries and the current
+entry survive restart independently of the original single-wallpaper preference.
+Next starts the playlist and advances it in order or at random without repeating the
+current item when alternatives exist. Choose manual, interval (in minutes), or
+once per application start. Stop restores single-wallpaper mode and keeps the list.
+Removal releases only media no other playlist item, custom setting, companion,
+theme or official asset still references. All windows use the same application clock.
+Motion, visibility and blur continue to use the shared wallpaper controls.
+
 Wallpaper Visibility ranges from 0% (hidden) to 100% (fully visible), in 1% steps
 (user decision, 2026-10-05). Static images use the theme-surface veil with opacity equal to
 100% minus visibility. Video uses visibility directly as the displayed frame's opacity over

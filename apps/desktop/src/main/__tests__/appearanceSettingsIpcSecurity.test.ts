@@ -36,6 +36,9 @@ vi.mock('../appSessionState.js', () => ({
   activeOwnerScopeKey: () => mocks.owner,
   isAppSessionBoundaryPending: () => mocks.boundaryPending,
 }));
+vi.mock('../wallpaper-playlist-store.js', () => ({
+  wallpaperPlaylist: { read: () => ({ trigger: 'manual', current: null }), onChanged: vi.fn() },
+}));
 vi.mock('../custom-wallpaper.js', () => ({
   importCustomWallpaper: mocks.importWallpaper,
   removeCustomWallpaper: mocks.removeWallpaper,

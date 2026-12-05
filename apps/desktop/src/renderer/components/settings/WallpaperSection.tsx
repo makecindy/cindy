@@ -1,3 +1,4 @@
+import { WallpaperPlaylistCard } from './WallpaperPlaylistCard';
 import { appearanceSettings } from './AppearanceSection.settings-search';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { useTranslation } from 'react-i18next';
@@ -635,6 +636,7 @@ export function WallpaperSection() {
           onBusyChange={setBusy}
         />
       </div>
+      <WallpaperPlaylistCard />
     </SettingsSection>
   );
 }

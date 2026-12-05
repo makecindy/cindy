@@ -11,6 +11,7 @@ interface Dependencies {
   store: OverrideSettingsFile<AppearanceSettings>;
   resolveTheme(selection: ThemeSelection, retainWallpaper: (url: string) => void): Promise<ThemeAppearanceDefaults>;
   wallpaper(): { url: string; fallbackUrl?: string };
+  playlistSelection?(): Pick<AppearanceSettings, 'wallpaperId'> & Partial<Pick<AppearanceSettings, 'customWallpaperUrl'>> | undefined;
   cleanupMedia?(): Promise<void>;
 }
 
@@ -59,7 +60,15 @@ export class AppearanceService {
     value.customizedKeys = customizedKeys;
     return { defaults, value, customizedKeys, isCustomized: customizedKeys.length > 0 };
   }
-  readState() { return this.compose(this.raw()); }
+  readState() {
+    const state = this.compose(this.raw());
+    const selection = this.deps.playlistSelection?.();
+    if (selection) {
+      state.value = { ...state.value, ...selection };
+      delete state.value.customWallpaperFallbackUrl;
+    }
+    return state;
+  }
   read() { return this.readState().value; }
   snapshot(): AppearanceSnapshot {
     const settings = structuredClone(this.readState().value);
