@@ -545,11 +545,40 @@ test('Host session activity tracker projects post-turn background work as runnin
     tracker.handleEvent({ type: 'session_background_work', sessionId: 's-bg-defer', active: false, turnStarting: true });
     tracker.handleEvent({ sessionId: 's-bg-defer', event: { type: 'status', data: { isRunning: true } } });
     assert.equal(tracker.getSessionActivity('s-bg-defer')?.phase, 'running');
+  } finally {
+    tracker.dispose();
+  }
+});
 
-    // 3. Archived sessions ignore stale background work activation.
-    tracker.handleEvent({ type: 'session_changed', sessionId: 's-bg-work', patch: { status: 'archived' } });
-    tracker.handleEvent({ type: 'session_background_work', sessionId: 's-bg-work', active: true, turnStarting: false });
-    assert.equal(tracker.getSessionActivity('s-bg-work'), null);
+test('Host session activity stays absent after archive until the task is restored', () => {
+  const emitted = [];
+  const tracker = createHostSessionActivityTracker({ emit: payload => emitted.push(payload), minIntervalMs: 0, streamCoalesceMs: 0 });
+  const sessionId = 's-archived-work';
+  const running = { sessionId, event: { type: 'status', data: { isRunning: true } } };
+  const backgroundWork = { type: 'session_background_work', sessionId, active: true };
+
+  try {
+    tracker.handleEvent(running);
+    tracker.handleEvent({ type: 'session_changed', sessionId, patch: { status: 'archived' } });
+    assert.equal(tracker.getSessionActivity(sessionId), null);
+    const afterArchive = emitted.length;
+
+    for (const lateEvent of [
+      backgroundWork,
+      running,
+      { sessionId, event: { type: 'tool_use', data: { toolUseId: 'tool-1', name: 'Bash' } } },
+      { type: 'session_changed', action: 'create', sessionId, includeArchived: true },
+    ]) {
+      tracker.handleEvent(lateEvent);
+      tracker.handleEvent(backgroundWork);
+      assert.equal(tracker.getSessionActivity(sessionId), null, lateEvent.event?.type ?? lateEvent.type);
+    }
+    assert.deepEqual(emitted.slice(afterArchive).filter(payload => payload.sessionId === sessionId), []);
+
+    tracker.handleEvent({ type: 'session_changed', sessionId, patch: { status: 'active' } });
+    tracker.handleEvent(backgroundWork);
+    assert.equal(tracker.getSessionActivity(sessionId)?.phase, 'running');
+    assert.equal(emitted.at(-1)?.phase, 'running');
   } finally {
     tracker.dispose();
   }

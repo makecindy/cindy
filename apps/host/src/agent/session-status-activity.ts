@@ -539,6 +539,8 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
 
       const id = typeof event.sessionId === 'string' && event.sessionId ? event.sessionId : null;
       if (!id) return;
+      const isSessionChange = event.type === 'session_created' || event.type === 'session_changed';
+      if (!isSessionChange && archivedSessions.has(id)) return;
 
       if (event.type === 'turn_stop_requested') {
         lruAdd(stoppingSessions, id, MAX_STOPPED_SESSIONS);
@@ -640,7 +642,6 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
 
       if (event.type === 'session_background_work') {
         const active = event.active === true;
-        if (active && archivedSessions.has(id)) return;
         const turnStarting = event.turnStarting === true;
         if (setAgentIslandSessionBackgroundWork(state, hydrateMeta(id), active, now(), { turnStarting })) {
           ensureSessionMetaHydrated(id);
@@ -649,10 +650,11 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
         return;
       }
 
-      if (event.type === 'session_created' || event.type === 'session_changed') {
+      if (isSessionChange) {
         const session = event.session && typeof event.session === 'object' ? event.session as Record<string, unknown> : null;
         const patch = event.patch && typeof event.patch === 'object' ? event.patch as Record<string, unknown> : null;
         const status = typeof patch?.status === 'string' ? patch.status : typeof event.status === 'string' ? event.status : null;
+        const created = (event.type === 'session_created' || event.action === 'create') && event.includeArchived !== true;
         const removed = event.action === 'delete' || event.action === 'discard_provisional' || status === 'deleted' || status === 'archived';
         if (removed) {
           lruAdd(archivedSessions, id, MAX_META_CACHE);
@@ -675,7 +677,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
           }
           return;
         }
-        if (status === 'active' || event.type === 'session_created' || event.action === 'create') {
+        if (status === 'active' || created) {
           archivedSessions.delete(id);
         }
         const source = session ?? patch;
@@ -689,7 +691,7 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
             if (metaChanged || typeof source.notificationsMuted === 'boolean') publishNow();
           }
         }
-        if (event.type === 'session_created' || event.action === 'create') {
+        if (created) {
           const inflightRunId = getInflightSilencedRunId(id);
           if (inflightRunId && !state.sessions.get(id)?.running && !silencedRelayHolds.has(id)) {
             silencedRelayHolds.hold(
@@ -741,7 +743,6 @@ export function createHostSessionActivityTracker(ports: HostSessionActivityTrack
 
       let releasedHold = false;
       if (isRunningStatusEvent(agentEvent) || agentEvent.type === 'tool_use') {
-        archivedSessions.delete(id);
         clearCompletedSilencedRunForNewActivity(id);
         if (!state.sessions.get(id)?.running) {
           lruSet(
