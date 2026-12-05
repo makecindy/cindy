@@ -191,6 +191,7 @@ import { requestSessionSwitch } from '@/features/cc-agent/lib/sessionSwitchComma
 import { makeFolderPickerNewMakerRouteState } from '@/features/cc-agent/lib/newMakerRouteState';
 import { makeGenericNewMakerRouteState } from '@/features/cc-agent/lib/genericNewMakerRouteState';
 import { resolveSessionRoute, standardSessionRoute } from '@/lib/orcaSessionIdentity';
+import { CompanionShortcutBindings } from '@/features/bots/CompanionShortcutBindings';
 import { canonicalBotSessionId, ensureBotProfilesLoaded, getBotProfiles, useBotProfiles } from '@/features/bots/botStore';
 import { useCompanionCloud } from '@/features/bots/companionCloudStore';
 import { companionWallpaperKeyFromLocation } from '@/features/bots/companionWallpaperKey';
@@ -2341,6 +2342,7 @@ export function MainLayout() {
     <FeatureSidebarSlotProvider
       isCollapsed={sidebarPeek.isPeekVisible ? false : isSidebarCollapsed || isRailMode}
     >
+      <CompanionShortcutBindings />
       <FirstRunGuide />
       {!isSecondaryWindow() && <PrimaryWindowAgentIslandRemoteSync />}
       {!isSecondaryWindow() && <PrimaryWindowStartupToasts />}

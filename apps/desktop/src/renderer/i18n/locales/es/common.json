@@ -3358,17 +3358,21 @@
         "localHint": "Los servicios de la cuenta de Cindy no están disponibles sin iniciar sesión; conecta un servicio ASR en tiempo real con credenciales de voz independientes.",
         "ariaLabel": "Fuente del servicio de voz",
         "options": {
-          "cindy": "Servicio oficial Cindy",
-          "byok": "Servicio de voz personalizado"
+          "cindy": "Cindy predeterminado",
+          "byok": "Personalizado"
         },
         "optionDescriptions": {
           "cindy": "Usa tu inicio de sesión de Cindy; no hace falta configurar claves",
-          "byok": "Utiliza un servicio compatible con ASR y sus propias credenciales de voz"
+          "byok": "Elige un modelo de Cindy AI o tu propio servicio ASR en tiempo real",
+          "cindyWithModel": "Actualmente {{model}} · Sin claves que configurar"
         },
         "asr": {
           "label": "Modelo de reconocimiento",
           "hint": "Modelo ASR utilizado para conversión de voz a texto.",
-          "ariaLabel": "Modelo de reconocimiento de voz"
+          "ariaLabel": "Modelo de reconocimiento de voz",
+          "byokGroup": "Servicios propios (BYOK)",
+          "cindyModel": "{{model}} · Pasarela Cindy AI",
+          "cindyModelWithPrice": "{{model}} · Aprox. {{price}} / min"
         },
         "connectionTest": {
           "action": "Probar conexión",
@@ -3443,7 +3447,8 @@
           "codexRealtimeUnsupported": "El inicio de sesión de Codex no se puede usar para el reconocimiento de voz en tiempo real. Elige un servicio ASR compatible."
         },
         "manageProviders": "Abrir proveedores de modelos",
-        "reset": "Restablecer los valores predeterminados"
+        "reset": "Restablecer los valores predeterminados",
+        "activeDefaultHint": "Usando actualmente {{model}} · Cindy gestiona y actualiza el modelo predeterminado automáticamente, sin configurar claves."
       },
       "historyToggle": {
         "show": "Mostrar historial reciente",
@@ -6741,6 +6746,11 @@
           "action": "Actualizar",
           "updating": "Actualizando…",
           "installing": "Descarga completa, instalando…",
+          "autoUpdated": "Actualizado automáticamente a v{{version}}",
+          "permissionNotice": {
+            "title": "La automatización de la computadora necesita permisos de nuevo",
+            "body": "cua-driver se actualizó automáticamente a v{{version}}. macOS requiere volver a conceder los permisos para continuar con la automatización de la computadora. Haz clic para abrir Configuración."
+          },
           "toast": {
             "success": "cua-driver se actualizó a la versión más reciente",
             "failed": "No se pudo actualizar cua-driver. Inténtalo de nuevo más tarde."
@@ -9427,6 +9437,10 @@
       "yielded": {
         "shortcut": "El atajo predeterminado cedió ante tu asignación «{{name}}». Haz clic para asignar otra tecla.",
         "voice": "El atajo predeterminado cedió ante tu atajo de entrada de voz. Haz clic para asignar otra tecla."
+      },
+      "openCompanion": {
+        "label": "Abrir el chat del amigo",
+        "description": "Abre su conversación principal y sitúa el cursor en el campo del mensaje."
       },
       "quickSwitchRange": {
         "label": "Cambio rápido a tareas visibles 1–9",
@@ -26072,6 +26086,7 @@
     "failed": "No se pudo leer o actualizar la cuenta. Comprueba el inicio de sesión de la CLI y la conexión, e inténtalo de nuevo.",
     "unreachable": "No se pudo conectar con el servicio de la cuenta, así que no se puede confirmar el inicio de sesión. Comprueba la red e inténtalo de nuevo.",
     "openDirectory": "Abrir carpeta de la cuenta",
+    "claudeSettingsDirectoryHint": "Los hooks de usuario se leen de settings.json en este directorio. Cindy no sincroniza automáticamente los hooks entre directorios de cuentas, incluido ~/.claude.",
     "openDirectoryFailed": "No se pudo abrir la carpeta de la cuenta. Puede que se haya movido o eliminado.",
     "loginAgain": "Iniciar sesión nuevamente",
     "login": "Iniciar sesión",

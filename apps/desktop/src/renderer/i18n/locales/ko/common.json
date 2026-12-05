@@ -3273,17 +3273,21 @@
         "localHint": "로그인하지 않은 상태에서는 Cindy 계정 서비스를 사용하지 않습니다. 실시간 ASR 지원 서비스와 별도의 음성 인증 정보를 설정하세요.",
         "ariaLabel": "음성 서비스 소스 선택",
         "options": {
-          "cindy": "Cindy 공식 서비스",
-          "byok": "사용자 지정 음성 서비스"
+          "cindy": "Cindy 기본",
+          "byok": "사용자 지정"
         },
         "optionDescriptions": {
           "cindy": "Cindy 로그인 정보를 사용하며 키 설정이 필요 없습니다",
-          "byok": "ASR 지원 서비스와 별도의 음성 인증 정보를 사용합니다"
+          "byok": "Cindy AI 모델 또는 직접 설정한 실시간 ASR 서비스 선택",
+          "cindyWithModel": "현재 {{model}} 사용 중 · 키 설정 불필요"
         },
         "asr": {
           "label": "인식 모델",
           "hint": "음성을 텍스트로 변환하는 ASR 모델.",
-          "ariaLabel": "음성 인식 모델 선택"
+          "ariaLabel": "음성 인식 모델 선택",
+          "byokGroup": "직접 설정 서비스(BYOK)",
+          "cindyModel": "{{model}} · Cindy AI 게이트웨이",
+          "cindyModelWithPrice": "{{model}} · 분당 약 {{price}}"
         },
         "connectionTest": {
           "action": "연결 테스트",
@@ -3358,7 +3362,8 @@
           "codexRealtimeUnsupported": "Codex 로그인은 실시간 음성 인식에 사용할 수 없습니다. 지원되는 ASR 서비스를 선택하세요."
         },
         "manageProviders": "모델 제공자 열기",
-        "reset": "기본값으로 복원"
+        "reset": "기본값으로 복원",
+        "activeDefaultHint": "현재 {{model}} 사용 중 · Cindy가 기본 음성 인식 모델을 자동으로 업데이트하며 별도 키 설정이 필요 없습니다."
       },
       "historyToggle": {
         "show": "최근 기록 펼치기",
@@ -6601,6 +6606,11 @@
           "action": "업데이트",
           "updating": "업데이트 중…",
           "installing": "다운로드 완료, 설치 중…",
+          "autoUpdated": "v{{version}}(으)로 자동 업데이트됨",
+          "permissionNotice": {
+            "title": "컴퓨터 자동 조작 권한을 다시 허용해야 합니다",
+            "body": "cua-driver가 v{{version}}(으)로 자동 업데이트되었습니다. 컴퓨터 자동 조작을 계속하려면 macOS에서 권한을 다시 허용해야 합니다. 클릭하면 설정이 열립니다."
+          },
           "toast": {
             "success": "cua-driver가 최신 버전으로 업데이트되었습니다",
             "failed": "cua-driver 업데이트에 실패했습니다. 잠시 후 다시 시도해 주세요."
@@ -9271,6 +9281,10 @@
       "yielded": {
         "shortcut": "기존 “{{name}}” 설정과 충돌해 기본 키가 양보되었습니다. 클릭해 다시 지정할 수 있습니다.",
         "voice": "음성 입력 단축키와 충돌해 기본 키가 양보되었습니다. 클릭해 다시 지정할 수 있습니다."
+      },
+      "openCompanion": {
+        "label": "동반자 대화 열기",
+        "description": "이 동반자의 기본 대화를 열고 메시지 입력란에 커서를 놓습니다."
       },
       "quickSwitchRange": {
         "label": "표시된 작업 1–9로 빠르게 전환",
@@ -25623,6 +25637,7 @@
     "failed": "계정을 읽거나 업데이트하지 못했습니다. CLI 로그인과 네트워크 연결을 확인한 후 다시 시도하세요.",
     "unreachable": "계정 서비스에 연결할 수 없어 로그인 상태를 확인하지 못했습니다. 네트워크를 확인한 후 다시 시도하세요.",
     "openDirectory": "계정 폴더 열기",
+    "claudeSettingsDirectoryHint": "사용자 훅은 이 디렉터리의 settings.json에서 읽습니다. Cindy는 ~/.claude를 포함한 계정 디렉터리 간에 훅을 자동으로 동기화하지 않습니다.",
     "openDirectoryFailed": "계정 폴더를 열 수 없습니다. 이동되었거나 삭제되었을 수 있습니다.",
     "loginAgain": "다시 로그인",
     "login": "로그인",
