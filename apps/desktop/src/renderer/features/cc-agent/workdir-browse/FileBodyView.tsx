@@ -618,10 +618,13 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   // 这个 handler 只在 FileBodyView 挂载期间存在,其它路由下完全不消费这个
   // 组合键。事件通过 window CustomEvent 派发给同路由下的 WorkdirBrowseSidebar,
   // 解耦两侧组件。
+  // A cached-file shell can mount another FileBodyView once readCached
+  // resolves. Only the visible text body that renders DocSearchBar owns find.
+  const ownsDocumentFind = visible && isText;
   useEffect(() => {
-    const release = acquireFindInPage();
-    return () => release();
-  }, []);
+    if (!ownsDocumentFind) return;
+    return acquireFindInPage();
+  }, [ownsDocumentFind]);
 
   // Bail when an app-level mermaid source modal is open. The modal mounts
   // AFTER us so any capture listener it registers can't preempt our
@@ -644,7 +647,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       });
       return true;
     },
-    { stopImmediate: true },
+    { enabled: ownsDocumentFind, stopImmediate: true },
   );
 
   useAppShortcut(
@@ -759,7 +762,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   // 注:这块 effect 必须放在 closeSearch (useCallback) 之后 —— deps 数组
   // 在 render 时同步求值,放前面会撞 const 的 temporal dead zone。
   useEffect(() => {
-    if (!barVisible) return;
+    if (!ownsDocumentFind || !barVisible) return;
     const handler = (e: KeyboardEvent) => {
       if (e.key !== 'Escape' || getTextPreviewHost()) return;
       e.preventDefault();
@@ -769,7 +772,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     };
     window.addEventListener('keydown', handler, true);
     return () => window.removeEventListener('keydown', handler, true);
-  }, [barVisible, closeSearch]);
+  }, [barVisible, closeSearch, ownsDocumentFind]);
 
   // ── Project-search jump (URL ?search&line) ─────────────────────────────
   // 父组件从 workdir-browse 的搜索面板里点命中行 → URL 带上 ?search & ?line。
@@ -1610,27 +1613,18 @@ function CachedFileBody({
       />
     );
   }
-  if (text !== null && /\.svg$/i.test(stat.relPath) && !isDrawioPath(stat.relPath)) {
+  const isCachedSvg = /\.svg$/i.test(stat.relPath) && !isDrawioPath(stat.relPath);
+  const isCachedCsv = isCsvPath(stat.relPath);
+  if (text !== null && (isCachedSvg || isCachedCsv)) {
+    const previewPath = isCachedCsv ? stat.relPath : cacheBase;
     return (
       <FileBodyView
         workdir={cacheDir}
-        relPath={cacheBase}
+        relPath={previewPath}
+        visible={visible}
         allowEdit={false}
         content={{
-          kind: 'text', relPath: cacheBase, content: text,
-          size: stat.size, mtimeMs: stat.mtimeMs, truncated: textTruncated,
-        }}
-      />
-    );
-  }
-  if (text !== null && isCsvPath(stat.relPath)) {
-    return (
-      <FileBodyView
-        workdir={cacheDir}
-        relPath={stat.relPath}
-        allowEdit={false}
-        content={{
-          kind: 'text', relPath: stat.relPath, content: text,
+          kind: 'text', relPath: previewPath, content: text,
           size: stat.size, mtimeMs: stat.mtimeMs, truncated: textTruncated,
         }}
       />

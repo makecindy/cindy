@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { FileBodyView } from '../../../src/renderer/features/cc-agent/workdir-browse/FileBodyView';
+import { FileBodyView, type FileBodyViewProps } from '../../../src/renderer/features/cc-agent/workdir-browse/FileBodyView';
 import { mountPage, subscription } from '../../ui-page/harness';
 
 const csvContent = [
@@ -57,9 +57,20 @@ const xlsxSheets = [
   },
 ];
 
-function CsvFixture({ multiline }: { multiline: boolean }) {
+const longXlsxRows = Array.from({ length: 230 }, (_, i) => [`仓库 ${i + 1}`, '第一行\n第二行\n第三行']);
+
+function PreviewFixture({ scenario }: { scenario: string }) {
   const [visible, setVisible] = useState(true);
-  const content = multiline ? multilineCsv : csvContent;
+  const multiline = scenario === 'multiline' || scenario === 'xlsx-multiline';
+  const relPath = scenario.startsWith('xlsx') ? 'sample.xlsx' : 'sample.csv';
+  const text = scenario === 'multiline' ? multilineCsv : csvContent;
+  const stat = { type: 'file' as const, relPath, size: text.length, mtimeMs: 1700000000000 };
+  const content: FileBodyViewProps['content'] =
+    scenario === 'cached'
+      ? { kind: 'cached', stat, cachePath: '/fixture/cache-copy' }
+      : relPath.endsWith('.xlsx')
+        ? { kind: 'binary', stat }
+        : { kind: 'text', relPath, content: text, size: stat.size, mtimeMs: stat.mtimeMs, truncated: false };
   return (
     <main className="flex h-screen flex-col">
       {multiline ? (
@@ -67,21 +78,8 @@ function CsvFixture({ multiline }: { multiline: boolean }) {
           Toggle file tab
         </button>
       ) : null}
-      <div className={visible ? 'min-h-0 flex-1' : 'hidden'}>
-        <FileBodyView
-          workdir="/fixture"
-          relPath="sample.csv"
-          visible={visible}
-          allowEdit={false}
-          content={{
-            kind: 'text',
-            relPath: 'sample.csv',
-            content,
-            size: content.length,
-            mtimeMs: 1700000000000,
-            truncated: false,
-          }}
-        />
+      <div className={visible ? 'flex min-h-0 flex-1 flex-col' : 'hidden'}>
+        <FileBodyView workdir="/fixture" relPath={relPath} visible={visible} allowEdit={false} content={content} />
       </div>
     </main>
   );
@@ -93,21 +91,13 @@ mountPage({
       getState: () => ({ platform: ctx.platform, overrides: {}, globalFailures: [] }),
       onChanged: subscription('shortcuts'),
     },
+    fileBrowser: {
+      readCached: async () => ({ ok: true, kind: 'text', content: csvContent }),
+    },
     readSpreadsheetPreview: async ({ sheetIndex = 0 }: { sheetIndex?: number }) =>
-      xlsxSheets[sheetIndex] ?? xlsxSheets[0],
+      ctx.case === 'xlsx-multiline'
+        ? { ...xlsxSheets[0], rows: longXlsxRows, totalRows: longXlsxRows.length, totalColumns: 2 }
+        : (xlsxSheets[sheetIndex] ?? xlsxSheets[0]),
   }),
-  render: (ctx) =>
-    ctx.case === 'xlsx' ? (
-      <main className="flex h-screen flex-col">
-        <FileBodyView
-          workdir="/fixture"
-          relPath="sample.xlsx"
-          allowEdit={false}
-          content={{
-            kind: 'binary',
-            stat: { relPath: 'sample.xlsx', type: 'file', size: 7342, mtimeMs: 1700000000000 },
-          }}
-        />
-      </main>
-    ) : <CsvFixture multiline={ctx.case === 'multiline'} />,
+  render: (ctx) => <PreviewFixture scenario={ctx.case} />,
 });

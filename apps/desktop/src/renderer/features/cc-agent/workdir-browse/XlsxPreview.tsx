@@ -190,6 +190,7 @@ export function XlsxPreview({
       truncatedRows={state.data.truncatedRows}
       truncatedColumns={state.data.truncatedColumns}
       headerMode="letters"
+      visible={visible}
       sheetNames={state.data.sheetNames}
       activeSheetIndex={state.data.sheetIndex}
       onSelectSheet={handleSelectSheet}
