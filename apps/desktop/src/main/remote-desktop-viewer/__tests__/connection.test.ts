@@ -576,6 +576,7 @@ it.each([true, false])(
         hostMute: false,
         clipboardSync: false,
         lockOnExit: true,
+        connectionRoute: 'auto',
       }),
       credentials: { dispose, run: vi.fn() },
     });
@@ -1119,8 +1120,8 @@ describe('device screen view', () => {
       'CREDENTIAL_UNAVAILABLE',
     );
     expect(credentials.run).not.toHaveBeenCalled();
-    // Closing, even for a local lock, never locks the computer showing the device.
-    connection.close(generation, true);
+    // Closing never locks the computer showing the device.
+    connection.close(generation);
     await vi.waitFor(() =>
       expect(request).toHaveBeenLastCalledWith(
         'computer-a',
@@ -1153,5 +1154,38 @@ it.each([true, false])('negotiates idle protection only for capable hosts: %s', 
   expect(request.mock.calls.at(-1)?.[1].idleTimeoutMinutes).toBe(supported ? 5 : undefined);
   await connection.preferences(generation, { idleTimeoutMinutes: 1 });
   expect(request.mock.calls.at(-1)?.[1].idleTimeoutMinutes).toBe(supported ? 1 : undefined);
+  connection.deactivate();
+});
+
+// Unit (§3.2): changing connectionRoute must not invalidate privacy/mute/clipboard safety state
+// or re-send privacyScreen RPCs during media route rebuild.
+it('preserves active safety state when switching connectionRoute', async () => {
+  let preferences = { ...DEFAULT_VIEWER_PREFERENCES, privacyScreen: true };
+  const request = vi.fn(async (_target, message, check): Promise<unknown> => {
+    check();
+    if (message.op === 'capabilities') return { privacyScreen: true };
+    if (message.op === 'start') return { lease: 'lease', controlling: true };
+    if (message.op === 'privacyScreen') return { enabled: true };
+    return { controlling: true };
+  });
+  const connection = new RemoteViewerConnection({
+    owner: () => 'owner',
+    request,
+    readClipboard: () => '',
+    writeClipboard: () => {},
+    preferences: () => preferences,
+    savePreferences: async (_device, patch) => (preferences = { ...preferences, ...patch }),
+  });
+  connection.bind({ deviceId: 'host', name: 'Computer' });
+  connection.setActive(true);
+  const generation = connection.generation;
+  await connection.request(generation, { op: 'capabilities' });
+  await connection.request(generation, { op: 'start', displayId: '1', control: true });
+  expect(await connection.safety(generation)).toMatchObject({ privacyActive: true });
+  expect(request.mock.calls.filter(([, m]) => m.op === 'privacyScreen')).toHaveLength(1);
+
+  await connection.preferences(generation, { connectionRoute: 'direct' });
+  expect(await connection.safety(generation)).toMatchObject({ privacyActive: true });
+  expect(request.mock.calls.filter(([, m]) => m.op === 'privacyScreen')).toHaveLength(1);
   connection.deactivate();
 });

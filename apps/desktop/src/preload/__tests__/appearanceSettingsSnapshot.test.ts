@@ -107,10 +107,23 @@ describe.each(['main', 'sidebar'] as const)('%s preload appearance snapshot', (k
     } else {
       expect(Object.keys(bridge).sort()).toEqual([
         'ensureWallpaperImage', 'ensureWallpaperVideo', 'get', 'getSync', 'importWallpaper', 'loadPluginFont',
-        'onChanged', 'onWallpaperDownloadProgress', 'removeWallpaper', 'reset', 'resetFields', 'selectTheme', 'setPatch',
+        'onChanged', 'onWallpaperDownloadProgress', 'onWallpaperPlaylistChanged', 'removeWallpaper',
+        'reset', 'resetFields', 'selectTheme', 'setPatch', 'wallpaperPlaylist',
       ]);
       // Full themes add only trusted app-content mutations; sidebar above stays
       // read-only. Exercise the real preload routing, not a handwritten bridge.
+      await exposed.appearanceSettings.wallpaperPlaylist({ type: 'next' });
+      expect(mocks.invoke).toHaveBeenLastCalledWith('appearance-settings:wallpaper-playlist', { type: 'next' });
+      const changedPlaylist = vi.fn();
+      const unsubscribePlaylist = exposed.appearanceSettings.onWallpaperPlaylistChanged(changedPlaylist);
+      const notify = () => mocks.listeners.get('appearance-settings:wallpaper-playlist-changed')
+        ?.forEach(listener => listener(privilegedEvent));
+      notify();
+      expect(changedPlaylist).toHaveBeenCalledOnce();
+      expect(changedPlaylist.mock.calls[0]).not.toContain(privilegedEvent);
+      unsubscribePlaylist();
+      notify();
+      expect(changedPlaylist).toHaveBeenCalledOnce();
       const selection = { mode: 'dark', familyId: 'theme-local' };
       await exposed.appearanceSettings.selectTheme(selection);
       expect(mocks.invoke).toHaveBeenLastCalledWith('appearance-settings:select-theme', selection);

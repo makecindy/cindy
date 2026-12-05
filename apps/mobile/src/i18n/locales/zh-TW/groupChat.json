@@ -61,7 +61,9 @@
     "all": "所有人",
     "allHint": "僅真人",
     "label": "點名夥伴",
-    "avatarHint": "在草稿末尾點名這位夥伴。",
+    "memberAction": "@ {{name}}",
+    "copyName": "複製名稱",
+    "avatarHint": "輕點開啟成員選單，長按可直接點名。",
     "allBots": "所有夥伴",
     "groupBuddyTag": "群夥伴",
     "allBotsHint": "僅夥伴"

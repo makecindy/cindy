@@ -1,3 +1,4 @@
+import type { FeishuCardRequest, FeishuCardResult, FeishuCardSubmission, FeishuCardReceipt } from './feishuCards';
 /**
  * slack-hook-protocol/types.ts
  * ---------------------------------------------------------------------------
@@ -238,6 +239,10 @@ export const HOOK_MESSAGE_TYPES = [
   'query.response',
   'task.cancel',
   'session.archive',
+  'feishu.card.request',
+  'feishu.card.result',
+  'feishu.card.submit',
+  'feishu.card.receipt',
   'interaction.request',
   'interaction.decision',
   'interaction.cancel',
@@ -2148,6 +2153,10 @@ export type HookMessage =
   | HookQueryResponseMessage
   | HookTaskCancelMessage
   | HookSessionArchiveMessage
+  | HookEnvelope<'feishu.card.request', FeishuCardRequest>
+  | HookEnvelope<'feishu.card.result', FeishuCardResult>
+  | HookEnvelope<'feishu.card.submit', FeishuCardSubmission>
+  | HookEnvelope<'feishu.card.receipt', FeishuCardReceipt>
   | HookInteractionRequestMessage
   | HookInteractionDecisionMessage
   | HookInteractionCancelMessage

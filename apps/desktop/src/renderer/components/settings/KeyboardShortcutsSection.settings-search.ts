@@ -42,6 +42,16 @@ export const keyboardShortcutsSettings = defineSettings({
     sectionKey: 'settings.shortcuts.compatibility.title',
     descriptionKey: 'settings.shortcuts.compatibility.terminalPreferCtrl.description',
   },
+  vimMode: {
+    id: 'settings.shortcuts.compatibility.vimMode',
+    fallbackTargetId: 'settings-panel-shortcuts',
+    tab: 'shortcuts',
+    targetId: 'settings-shortcut-vim-mode',
+    titleKey: 'settings.shortcuts.compatibility.vimMode.label',
+    sectionKey: 'settings.shortcuts.compatibility.title',
+    descriptionKey: 'settings.shortcuts.compatibility.vimMode.description',
+    aliases: ['vim', 'vimium', 'normal mode', 'hint'],
+  },
   relatedVoiceInputShortcut: {
     id: 'settings.shortcuts.compatibility.voiceInput',
     fallbackTargetId: 'settings-panel-shortcuts',

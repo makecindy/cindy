@@ -198,7 +198,8 @@ export function UnifiedModelRail({
                 })
           : undefined;
         // 合并整个供应商的路由：额度按排在最前、没停用的那个成员显示，悬停写明是谁的(它自己没有账号)。
-        const routeMember = item.kind === 'provider' && isSourceRouteProviderId(item.providerId)
+        const isSourceRoute = item.kind === 'provider' && isSourceRouteProviderId(item.providerId);
+        const routeMember = isSourceRoute
           ? routeUsageMember?.(item.providerId) ?? null : null;
         const routeMemberShare = routeMember && isProviderShareAgentDeviceId(routeMember.agentDeviceId) ? routeMember.agentDeviceId : null;
         // 只认任务所在电脑上的格：别的电脑上的供应商与引擎按那台电脑自己读到的显示。读不到混合余额时走下面原来的写法。
@@ -317,7 +318,8 @@ export function UnifiedModelRail({
                     : null
               }
               label={label}
-              accountIdentity={routeMember ? undefined : accountIdentity}
+              customProviderName={provider?.customName}
+              accountIdentity={isSourceRoute ? undefined : accountIdentity}
               {...(routeMemberName
                 ? { groupNote: t('modelGroups.picker.quotaOf', { name: routeMemberName }) }
                 : groupNote ? { groupNote } : {})}
@@ -326,7 +328,7 @@ export function UnifiedModelRail({
               itemKey={key}
               onClick={() => onSelect(item)}
               disabled={interactionDisabled}
-              provider={providerUsage ? (routeMember ? (routeMemberShare ? undefined : routeMember.provider) : usageProvider) : undefined}
+              provider={providerUsage ? (isSourceRoute ? (routeMember && !routeMemberShare ? routeMember.provider : undefined) : usageProvider) : undefined}
               pluginEngine={pluginEngineQuotaTarget}
               usageDeviceId={
                 routeMember
@@ -348,6 +350,7 @@ export function UnifiedModelRail({
 
 interface RailButtonProps {
   label: string;
+  customProviderName?: boolean;
   accountIdentity?: string;
   /** 供应商组那一格:用量读的是哪台(或还没分到电脑),账号名跟在这一句后面。 */
   groupNote?: string;
@@ -530,6 +533,7 @@ function ProviderQuotaButton(props: RailButtonProps & { provider: ProviderView }
 
 function RailButtonView({
   label,
+  customProviderName,
   accountIdentity,
   groupNote,
   isActive,
@@ -561,11 +565,11 @@ function RailButtonView({
     ? pool.label
     : remaining === null
       ? null
-      : `${t('quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
+      : `${t(ownQuota?.planAllowance && mixed?.left == null ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
   const reset = formatQuotaResetCountdown(quota?.resetsAt, Date.now(), t);
   // 供应商组：组名不带某一台的账号，账号跟在「当前在 {电脑} 上运行」后面。
-  const displayLabel = groupNote ? label : providerAccountLabel(label, accountIdentity);
-  const note = groupNote ? providerAccountLabel(groupNote, accountIdentity) : null;
+  const displayLabel = groupNote ? label : providerAccountLabel(label, accountIdentity, t, customProviderName);
+  const note = groupNote ? providerAccountLabel(groupNote, accountIdentity, t) : null;
   const accountLines = pool?.hasAccountDetails ? pool.members.map((member) =>
     [
       member.identity,
