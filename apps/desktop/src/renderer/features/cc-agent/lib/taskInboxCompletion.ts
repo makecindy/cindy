@@ -23,16 +23,15 @@ export async function shouldKeepCompletedTaskActive(
  */
 export async function markCompletedTaskHandled(
   id: string,
-  session?: Pick<Session, 'deviceLinkDeviceId' | 'inboxHandledAt'>,
+  session?: Pick<Session, 'deviceLinkDeviceId' | 'inboxHandledAt' | 'lastActivityAt' | 'userSendAt'>,
 ): Promise<boolean> {
-  if (session && session.inboxHandledAt === undefined) return true;
-  const target: sessionService.SessionStatusWriteTarget | undefined = !session
-    ? undefined
-    : session.deviceLinkDeviceId
-      ? { kind: 'device-link', deviceId: session.deviceLinkDeviceId }
-      : { kind: 'local' };
+  if (!session) return false;
+  if (session.inboxHandledAt === undefined) return true;
+  const target: sessionService.SessionStatusWriteTarget = session.deviceLinkDeviceId
+    ? { kind: 'device-link', deviceId: session.deviceLinkDeviceId }
+    : { kind: 'local' };
   try {
-    const updated = await sessionService.patchMeta(id, { inboxHandled: true }, target);
+    const updated = await sessionService.patchMeta(id, { inboxHandled: session.lastActivityAt ?? session.userSendAt ?? null }, target);
     return updated.inboxHandledAt != null;
   } catch {
     return false;

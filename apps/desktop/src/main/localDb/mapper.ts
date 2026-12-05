@@ -564,7 +564,7 @@ export function sessionPatchToRow(
     notificationsMuted?: boolean;
     snoozedUntil?: string | null;
     /** Inbox Done on a task that stays open: the host stamps its own time. */
-    inboxHandled?: true;
+    inboxHandled?: string | null;
     status?: SessionStatus;
     orcaRole?: OrcaRole | null;
     extraDirs?: string[];
@@ -607,7 +607,7 @@ export function sessionPatchToRow(
     out.snoozedAt = patch.snoozedUntil === null ? null : Date.now();
   }
   if (patch.notificationsMuted !== undefined) out.notificationsMuted = !!patch.notificationsMuted;
-  if (patch.inboxHandled === true) out.inboxHandledAt = Date.now();
+  if (patch.inboxHandled !== undefined) out.inboxHandledAt = Date.now();
   if (patch.status !== undefined) {
     out.status = patch.status;
     out.snoozedUntil = null;

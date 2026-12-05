@@ -129,7 +129,11 @@ describe('mobile offlineInboxIntents', () => {
   // 2026-12-05 user decision: reading never settles a task. sess-5 is on a host without the handled
   // time (read only, legacy); sess-6's host keeps it (inboxHandledAt: null), so its offline Done must
   // also record the handled time or the task returns to Pending after reconnecting.
-  it('replays snooze and enforces fail-closed host checks on reconnect complete', async () => {
+  it.each([
+    { error: null, queued: false },
+    { error: 'TIMEOUT', queued: true },
+    { error: 'PRECONDITION_FAILED', queued: false },
+  ])('replays snooze and enforces fail-closed host checks on reconnect complete ($error)', async ({ error, queued }) => {
     const raw1 = makeSession({ id: 'sess-1' });
     const raw2 = makeSession({ id: 'sess-2', title: 'Dirty task' });
     const raw3 = makeSession({ id: 'sess-3', title: 'Shared task' });
@@ -148,9 +152,10 @@ describe('mobile offlineInboxIntents', () => {
     await queueMobileOfflineInboxComplete('user-a', 'dev-1', 'sess-6', raw6);
 
     const handledAt = '2026-11-26T11:00:00.000Z';
-    const patchMeta = vi.fn(async (_dev: string, id: string, patch: Record<string, unknown>) =>
-      makeSession({ id, ...(patch.inboxHandled ? { inboxHandledAt: handledAt } : patch as Partial<RemoteSession>) }),
-    );
+    const patchMeta = vi.fn(async (_dev: string, id: string, patch: Record<string, unknown>) => {
+      if (id === raw6.id && error) throw new Error(error);
+      return makeSession({ id, ...(id === raw6.id ? { inboxHandledAt: handledAt } : patch as Partial<RemoteSession>) });
+    });
     const markAutomationTaskRead = vi.fn(async () => undefined);
     const notifyRejected = vi.fn();
 
@@ -179,13 +184,17 @@ describe('mobile offlineInboxIntents', () => {
     expect(patchMeta).toHaveBeenCalledWith('dev-1', 'sess-1', { snoozedUntil: until });
     expect(markAutomationTaskRead).toHaveBeenCalledWith('dev-1', raw5);
     expect(markAutomationTaskRead).toHaveBeenCalledWith('dev-1', raw6);
-    expect(patchMeta).toHaveBeenCalledWith('dev-1', 'sess-6', { inboxHandled: true });
+    expect(patchMeta).toHaveBeenCalledWith('dev-1', 'sess-6', { inboxHandled: raw6.lastActivityAt });
     const home = remoteSessionStore.getHomeSessions();
-    expect(home.find((s) => s.id === 'sess-6')).toMatchObject({ status: 'active', inboxHandledAt: handledAt });
+    if (!queued) {
+      expect(home.find((s) => s.id === 'sess-6')).toMatchObject({ status: 'active', inboxHandledAt: error ? null : handledAt });
+    }
     expect(home.find((s) => s.id === 'sess-5')?.inboxHandledAt).toBeUndefined();
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-2' }), 'dirty-worktree');
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-3' }), 'attached');
     expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'sess-4' }), 'preflight-unknown');
-    expect(getMobileOfflineInboxIntentsForDevice('dev-1')).toEqual([]);
+    expect(getMobileOfflineInboxIntentsForDevice('dev-1').map(intent => intent.sessionId)).toEqual(queued ? [raw6.id] : []);
+    if (error && !queued) expect(notifyRejected).toHaveBeenCalledWith(expect.objectContaining({ sessionId: raw6.id }), 'complete-failed');
+    else expect(notifyRejected).not.toHaveBeenCalledWith(expect.objectContaining({ sessionId: raw6.id }), expect.anything());
   });
 });

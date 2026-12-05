@@ -1915,11 +1915,12 @@ describe('local-db:sessions:update handler wiring', () => {
   // Production entries: sessions:update (this computer's Done) and patch-meta (a controller's or the
   // phone's Done). Before this change both refused the flag, so the task could never leave Pending.
   // Contract: the host stamps its own clock, mirrors receive inboxHandledAt rather than the request
-  // flag, updated_at is untouched (sidebar order), and anything but `true` writes nothing.
+  // flag, updated_at is untouched (sidebar order), and a retry of a stale timestamp writes nothing.
   it.each([invokeUpdate, invokePatchMeta])('records inbox Done with the host clock through %o', async (invoke) => {
-    h.sqlite!.prepare('UPDATE sessions SET updated_at = 1 WHERE id = ?').run('codex-local');
+    h.sqlite!.prepare('UPDATE sessions SET updated_at = 1, last_activity_at = 2 WHERE id = ?').run('codex-local');
+    const inboxHandled = new Date(2).toISOString();
     const before = Date.now();
-    await invoke('codex-local', { inboxHandled: true });
+    await invoke('codex-local', { inboxHandled });
     const row = h.sqlite!.prepare('SELECT inbox_handled_at AS handled, updated_at AS updated FROM sessions WHERE id = ?')
       .get('codex-local') as { handled: number; updated: number };
     expect(row.handled).toBeGreaterThanOrEqual(before);
@@ -1929,6 +1930,8 @@ describe('local-db:sessions:update handler wiring', () => {
       patch: { inboxHandledAt: new Date(row.handled).toISOString() },
     });
     h.tapWindowBroadcast.mockClear();
+    h.sqlite!.prepare('UPDATE sessions SET last_activity_at = 3 WHERE id = ?').run('codex-local');
+    await expect(invoke('codex-local', { inboxHandled })).rejects.toThrow('[PRECONDITION_FAILED]');
     await expect(invoke('codex-local', { title: 'Do not apply', inboxHandled: false })).rejects.toThrow('[INVALID_PARAMS]');
     expect(h.sqlite!.prepare('SELECT title, inbox_handled_at AS handled FROM sessions WHERE id = ?').get('codex-local'))
       .toEqual({ title: expect.not.stringMatching('Do not apply'), handled: row.handled });

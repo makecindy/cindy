@@ -122,6 +122,7 @@ import { createLogger } from '../../logger';
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../../shared/sessionSource.js';
 import { assertSessionContextWindowBudgetPatch } from '../sessionContextWindowBudgetPatch.js';
 import { isSessionSettingsOnlyPatch } from '../sessionSettingsOnlyPatch.js';
+import { inboxHandledWhere, validateInboxHandledPatch } from '../inboxHandled.js';
 import {
   pruneSessionContextWindowBudget,
   readSessionContextWindowBudget,
@@ -432,6 +433,7 @@ async function writeSessionPatch(
   setObj: ReturnType<typeof sessionPatchToRow>,
   status: unknown,
   beforeWrite?: () => void,
+  inboxHandled?: string | null,
 ): Promise<void> {
   if (Object.keys(setObj).length === 0) return;
   if (status === 'active') await noteSessionsRestoring([sessionId], db);
@@ -448,11 +450,14 @@ async function writeSessionPatch(
     .update(sessions)
     .set(effectiveSetObj)
     .where(
-      deletedIsTerminal
+      inboxHandled !== undefined ? inboxHandledWhere(sessionId, inboxHandled) : deletedIsTerminal
         ? and(eq(sessions.id, sessionId), ne(sessions.status, 'deleted'))
         : eq(sessions.id, sessionId),
     )
     .run();
+  if (inboxHandled !== undefined && result.changes === 0) {
+    throwIpcError('PRECONDITION_FAILED', 'Inbox activity changed before completion');
+  }
   if (!deletedIsTerminal || result.changes > 0) return;
 
   const [existing] = await db
@@ -1965,7 +1970,7 @@ export async function updateSessionInDb(
 ): Promise<ReturnType<typeof sessionToCamel>> {
   moveGuard?.assertCurrent();
   validateSnoozeTime(p.snoozedUntil);
-  validateInboxHandled(p.inboxHandled);
+  validateInboxHandledPatch(p);
   const discardWorktreeChanges = validateDiscardWorktreeChanges(discardRequested, p.status);
   const deleteTarget = validateDeleteTarget(deleteRequested, p.status);
   if (discardWorktreeChanges && p.workingDir !== undefined) {
@@ -2088,6 +2093,7 @@ export async function updateSessionInDb(
               moveGuard?.assertCurrent();
               if (!isOwnerScopeCurrent(ownerScope)) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
             },
+            p.inboxHandled as string | null | undefined,
           );
         }
         cleanupSessionRuntimeForTerminalStatus(sid, p.status);
@@ -2210,13 +2216,13 @@ export async function updateSessionInDb(
       p.pinnedAt !== undefined ||
       p.notificationsMuted !== undefined ||
       p.snoozedUntil !== undefined ||
-      inboxHandled === true
+      inboxHandled !== undefined
     ) {
       if (isOwnerScopeCurrent(ownerScope)) {
         broadcastSessionPatched(sid, { ...broadcastPatch,
           ...(p.clearedAt !== undefined ? { runtimeLastRouteChange: null } : {}),
           ...(p.snoozedUntil !== undefined || p.status !== undefined ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {}),
-          ...(inboxHandled === true ? { inboxHandledAt: updated.inboxHandledAt } : {}),
+          ...(inboxHandled !== undefined ? { inboxHandledAt: updated.inboxHandledAt } : {}),
         }, ownerScope);
       }
     }
@@ -2372,7 +2378,7 @@ export async function patchSessionMetaInDb(
     title?: string;
     pinnedAt?: string | null;
     snoozedUntil?: string | null;
-    inboxHandled?: true;
+    inboxHandled?: string | null;
   },
   options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<void> } } = {},
 ): Promise<ReturnType<typeof sessionToCamel>> {
@@ -2381,7 +2387,7 @@ export async function patchSessionMetaInDb(
   const discardWorktreeChanges = validateDiscardWorktreeChanges(discardRequested, patch.status);
   const deleteTarget = validateDeleteTarget(deleteRequested, patch.status);
   validateSnoozeTime(patch.snoozedUntil);
-  validateInboxHandled(patch.inboxHandled);
+  validateInboxHandledPatch(rawPatch);
   for (const k of Object.keys(rawPatch)) {
     if (!REMOTE_EDITABLE_META.has(k)) {
       throwIpcError('INVALID_PARAMS', `field not allowed in patch-meta: ${k}`);
@@ -2514,7 +2520,7 @@ export async function patchSessionMetaInDb(
         // All asynchronous preparation has finished. Once this write is issued,
         // cancellation does not roll back a committed lifecycle transition.
         if (options.signal?.aborted) throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
-        await writeSessionPatch(db, sessionId, setObj, patch.status, assertPatchCurrent);
+        await writeSessionPatch(db, sessionId, setObj, patch.status, assertPatchCurrent, patch.inboxHandled);
       }
       const row = await selectSessionWithCount(db, sessionId);
       if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
@@ -2561,7 +2567,7 @@ export async function patchSessionMetaInDb(
     const archivePatch = patch.status !== undefined ? { archivedAt: updated.archivedAt } : {};
     // The request flag is not a session field; mirrors receive the host-stamped time instead.
     const { inboxHandled, ...fieldPatch } = patch;
-    const handledPatch = inboxHandled ? { inboxHandledAt: updated.inboxHandledAt } : {};
+    const handledPatch = inboxHandled !== undefined ? { inboxHandledAt: updated.inboxHandledAt } : {};
     const broadcastPatch =
       fieldPatch.pinnedAt === undefined ? fieldPatch : {
         ...fieldPatch, pinnedAt: updated.pinnedAt, ...(updated.pinnedAt == null && { summary: null }),
@@ -3538,11 +3544,6 @@ export async function persistPluginSessionImChannelInDb(
 }
 
 /** Done is the only inbox handling event; the host stamps its own clock, so callers send just `true`. */
-function validateInboxHandled(value: unknown): void {
-  if (value !== undefined && value !== true) {
-    throwIpcError('INVALID_PARAMS', 'inboxHandled must be true');
-  }
-}
 
 /** Only scheduled wake times are subject to the one-year limit. */
 function validateSnoozeTime(value: unknown): void {

@@ -596,21 +596,22 @@ it.each([
   { reason: 'automation', reply: '2026-12-05T08:00:00.000Z' },
   { reason: 'automation', reply: undefined },
 ])('records the handled time for a $reason task on Done (host reply: $reply)', async ({ reason, reply }) => {
-  const original = { ...task, status: 'active', inboxHandledAt: null,
+  const original = { ...task, id: 'inbox-handled-task', status: 'active', inboxHandledAt: null,
     pinnedAt: reason === 'pinned' ? '2026-11-25T00:00:00Z' : null } as RemoteSession;
   remoteSessionStore.upsertDeviceSession('old-shard', 'Host', original);
+  expect(remoteSessionStore.getSessions().find(s => s.id === original.id)?.inboxHandledAt).toBeNull();
   mocks.invoke.mockImplementation(async (_device: string, channel: string) => {
     if (channel === 'local-db:sessions:patch-meta') return { ...original, inboxHandledAt: reply };
     if (channel === 'maker:schedule:list') return [];
     if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
     return undefined;
   });
-  mount(undefined, (session) => reason === 'automation' && session.id === 'task');
+  mount(undefined, (session) => reason === 'automation' && session.id === original.id);
   await act(async () => actions.sessionSwipeControls.onComplete?.(original));
   await act(async () => { await vi.dynamicImportSettled(); });
   const writes = mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta');
-  expect(writes.map(call => call.slice(0, 3))).toEqual([['host', 'local-db:sessions:patch-meta', ['task', { inboxHandled: true }]]]);
-  const row = remoteSessionStore.getSessions().find(s => s.id === 'task');
+  expect(writes.map(call => call.slice(0, 3))).toEqual([['host', 'local-db:sessions:patch-meta', [original.id, { inboxHandled: null }]]]);
+  const row = remoteSessionStore.getSessions().find(s => s.id === original.id);
   expect(row?.status).toBe('active');
   expect(row?.inboxHandledAt).toBe(reply ?? null);
   if (reply) expect(Alert.alert).not.toHaveBeenCalled();

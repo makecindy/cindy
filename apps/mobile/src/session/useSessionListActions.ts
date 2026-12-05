@@ -863,11 +863,12 @@ export function useSessionListActions(options?: {
       Alert.alert(t('devices.list.alert.actionFailed'), t('devices.list.error.sessionDeviceNotFound'));
       return false;
     }
+    const inboxHandled = session.lastActivityAt ?? session.userSendAt ?? null;
     try {
       const updated = await withTransientRemoteRetry(() => invoke<RemoteSession>(
         devices.rpcDeviceId,
         'local-db:sessions:patch-meta',
-        [session.id, { inboxHandled: true }],
+        [session.id, { inboxHandled }],
       ));
       if (typeof updated?.inboxHandledAt !== 'string') {
         Alert.alert(t('devices.list.alert.actionFailed'));

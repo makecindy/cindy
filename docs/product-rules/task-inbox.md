@@ -172,7 +172,8 @@ GitHub 插件的「合并后自动归档」在任务页触发，任务列表和�
 
 置顶或绑着自动化的任务点「完成」不归档，读过与点过在数据上原本没有区别，因此在任务所属电脑的
 `sessions.inbox_handled_at` 记下最近一次「完成」的宿主时间（毫秒）。控制端与手机经 patch-meta 发送
-`{ inboxHandled: true }`，由宿主按自己的时钟写入，并随 sessions 推送与远程镜像缓存下发 ISO 字段
+`{ inboxHandled: activityAt }`（`lastActivityAt ?? userSendAt ?? null`），由宿主在活动时间仍相符时按自己的时钟写入，
+避免延迟或重试确认点击之后的新结果。处理时间随 sessions 推送与远程镜像缓存下发 ISO 字段
 `inboxHandledAt`；写入前先清本轮未读，写入失败时任务留在待处理并提示「未能保存『完成』」。
 共享规则 `taskInboxHandled` 认为处理时间不早于任务最近活动时间（`lastActivityAt`，缺失时用 `userSendAt`）
 即已处理。最近活动时间只在出现要给用户看的新东西时前进：安静的自动化轮次不推进它，因此不会把已处理的任务送回待处理。
