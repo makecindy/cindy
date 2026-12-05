@@ -179,7 +179,7 @@ describe('agent messages in a collaboration', () => {
     const workerOpen = screen.getByRole('button', { name: 'chat.userMessage.agentSender.openWorker' });
     expect(workerOpen.hasAttribute('data-split-pane-route-action')).toBe(false);
     fireEvent.click(workerOpen);
-    expect(mocks.reveal).toHaveBeenCalledWith('lead-1', { focusWorkerSessionId: 'worker-1' });
+    expect(mocks.reveal).toHaveBeenCalledWith('lead-1', { focusWorkerSessionId: 'worker-1', searchJump: null });
     cleanup();
 
     vi.stubGlobal('electronAPI', { localDb: { sessions: { get: vi.fn().mockResolvedValue({ id: 'lead-9', orcaRole: 'lead' }) } } });

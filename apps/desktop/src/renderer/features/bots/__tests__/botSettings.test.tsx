@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => {
   onboarding: false,
   selectableDevices: [] as Array<{ deviceId: string; name: string; platform: string; online: boolean }>,
   readSession: sessionGet,
+  locationState: null as unknown,
   initialSearch: '' as string,
   listCustomMcpServers: vi.fn<(context?: CustomMcpListContext) => Promise<CustomMcpListResult>>(),
   getSession: sessionGet,
@@ -77,6 +78,7 @@ vi.mock('react-router-dom', async (importOriginal) => {
   return {
     ...actual,
     useParams: () => mocks.params,
+    useLocation: () => ({ state: mocks.locationState }),
     useNavigate: () => mocks.navigate,
     useSearchParams: () => {
       const [params, setParams] = useState(() => new URLSearchParams(mocks.initialSearch));
@@ -250,6 +252,7 @@ beforeEach(() => {
   mocks.openPath.mockReset();
   mocks.openPath.mockResolvedValue({ success: true });
   mocks.initialSearch = '';
+  mocks.locationState = null;
   mocks.profiles = [];
   mocks.profilesLoaded = true;
   mocks.profileLoadError = false;
@@ -571,6 +574,25 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.queryByTestId('model-selector')).toBeNull();
     expect(createCanonicalSession).not.toHaveBeenCalled();
     expect(mocks.updateBotProfile).not.toHaveBeenCalled();
+  });
+
+  it('preserves the source message jump when opening the canonical buddy task', async () => {
+    const existing = bot();
+    mocks.profiles = [existing];
+    mocks.params = { botId: existing.id };
+    mocks.locationState = {
+      searchJump: {
+        kind: 'conversation-search', sessionId: existing.canonicalSessionId,
+        messageId: 'source-message', messageIdKind: 'clientId',
+      },
+    };
+    mocks.readSession.mockResolvedValue({ id: existing.canonicalSessionId, status: 'active', source: 'bot' });
+
+    render(<BotsHomeView />);
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-1/session/bot-1-chat', {
+      replace: true, state: mocks.locationState,
+    }));
   });
 
   it.each(['missing', 'archived', 'foreign'])('requires a model before rebuilding a %s canonical task', async (state) => {

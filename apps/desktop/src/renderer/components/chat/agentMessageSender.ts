@@ -165,7 +165,7 @@ export function useAgentSenderContext(sender: MessageSender, hostSessionId: stri
                   messageClientId: target.messageClientId,
                 },
               }
-            : { focusWorkerSessionId: worker.sessionId };
+            : { focusWorkerSessionId: worker.sessionId, searchJump: null };
           void revealOrcaWorkersTab(hostSessionId, revealOpts).catch(() =>
             toast.error(t('chat.markdownRenderer.openLinkFailed')));
         },

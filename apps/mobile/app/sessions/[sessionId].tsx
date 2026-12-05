@@ -12,7 +12,6 @@ import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { playHaptic } from '@/platform/haptics';
-import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { MobileVoiceCallBar } from '@/voice-call/MobileVoiceCallBar';
 import {
@@ -795,6 +794,7 @@ import {
 } from '@/session/sessionDrawerNavigation';
 import {
   navigateToCollabSession,
+  resolveOrcaSourceSessionTarget,
   type CollabSessionStateLike,
 } from '@/session/collabSessionNavigation';
 import type { RemoteSessionListItem } from '@/session/sessionList';
@@ -11736,7 +11736,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   // 跨电脑来源按宿主记录的设备打开；无前缀的历史来源仍属于当前任务所在设备。
   const openOriginSession = useCallback((originSessionId: string, focusClientId?: string) => {
     if (isSharedTaskPeer(deviceId)) return;
-    const target = parseSourceSessionTarget(originSessionId);
+    const target = resolveOrcaSourceSessionTarget(originSessionId, deviceId, collab.team.workers);
     const targetDeviceId = target?.deviceId ?? deviceId;
     if (!target || !targetDeviceId) return;
     if (target.sessionId === sessionId && targetDeviceId === deviceId) {
@@ -11760,7 +11760,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
         : {}),
     });
-  }, [deviceId, deviceName, router, sessionId]);
+  }, [collab.team.workers, deviceId, deviceName, router, sessionId]);
 
   // 群聊来源标签点击:进入对应群聊并定位到发言或话题（对齐桌面 botGroupSourcePath）。
   const openSourceGroup = useCallback((group: { groupId: string; messageId?: string; threadRootId?: string }) => {

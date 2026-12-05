@@ -78,8 +78,8 @@ function withWorkerOpenIntent(
   next.focusWorkerHintRevision = (state.focusWorkerHintRevision ?? 0) + 1;
   if (hasFocusIntent) {
     next.focusWorkerSessionId = opts.focusWorkerSessionId ?? null;
-    // 显式 null 是“清 worker open intent”；切到新的无锚点聚焦意图时也必须清掉残留的旧 searchJump。
-    if (!hasSearchJump && (opts.focusWorkerSessionId === null || state.searchJump)) {
+    if (!hasSearchJump && (next.focusWorkerSessionId === null ||
+        (state.searchJump && next.focusWorkerSessionId !== state.focusWorkerSessionId))) {
       next.searchJump = null;
     }
   }
@@ -217,7 +217,7 @@ export async function consumeOrcaWorkersFocusHint(
 ): Promise<void> {
   await consumeOrcaWorkersIntent(leadSessionId, tabId, revision, (state) => ({
     ...state,
-    focusWorkerSessionId: null,
+    focusWorkerSessionId: state.searchJump ? state.focusWorkerSessionId : null,
     focusWorkerHintRevision: revision,
   }));
 }
@@ -230,6 +230,7 @@ export async function consumeOrcaWorkersSearchJump(
 ): Promise<void> {
   await consumeOrcaWorkersIntent(leadSessionId, tabId, revision, (state) => ({
     ...state,
+    focusWorkerSessionId: state.searchJump ? null : state.focusWorkerSessionId,
     searchJump: null,
   }));
 }
