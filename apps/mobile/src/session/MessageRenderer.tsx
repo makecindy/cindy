@@ -964,23 +964,6 @@ export function MessageRenderer({
   );
   // undefined = new activation; null = consumed or yielded to a user action.
   const entryBookmarkRef = useRef<MessageReadingPosition | typeof WAITING_FOR_ENTRY_BOOKMARK | null | undefined>(undefined);
-  const lastActiveTailRef = useRef<HistoryReadingTail>(undefined);
-  useLayoutEffect(() => {
-    if (historyActive && historyPositioning && canUseReadingTail() && readingTail) {
-      lastActiveTailRef.current = readingTail;
-    }
-  }, [historyActive, historyPositioning, readingPosition, readingTail, canUseReadingTail]);
-  useLayoutEffect(() => {
-    if (!historyActive || !readingPosition) return;
-    return () => {
-      const saved = readingPosition.read();
-      const tail = lastActiveTailRef.current;
-      lastActiveTailRef.current = undefined;
-      if (entryBookmarkRef.current !== WAITING_FOR_ENTRY_BOOKMARK && saved && !saved.atEnd && tail) {
-        readingPosition.write({ ...saved, readingTail: tail });
-      }
-    };
-  }, [historyActive, readingPosition]);
   const firstUserMessageClientId = useMemo(
     () => findFirstUserMessageClientId(itemsForStructureRef.current),
     [itemStructureIdentity],
@@ -1141,7 +1124,6 @@ export function MessageRenderer({
   const prevHistoryViewportKeyRef = useRef(historyViewportKey);
   if (prevHistoryViewportKeyRef.current !== historyViewportKey) {
     prevHistoryViewportKeyRef.current = historyViewportKey;
-    lastActiveTailRef.current = undefined;
     processViewport.resume();
     visibleCompanionReplyKeysRef.current.clear();
     listMetricsRef.current = { footerSize: 0, headerSize: 0 };
@@ -3196,6 +3178,27 @@ export function MessageRenderer({
     if (!nearBottomRef.current) scrollToBottom(false);
     else if (!saved.atEnd) readingPosition?.write({ anchor: null, atEnd: true });
   }, [historyActive, historyPositioning, bookmarkHydrating, seekReadingBookmark, canUseReadingTail, readingPosition, listData, readingTail, focusedItemKey, scrollToBottom]);
+
+  const readingVisitRef = useRef<{ tail?: HistoryReadingTail } | null>(null);
+  useLayoutEffect(() => {
+    if (!historyActive || !readingPosition) return;
+    const visit: { tail?: HistoryReadingTail } = {};
+    readingVisitRef.current = visit;
+    return () => {
+      readingVisitRef.current = null;
+      const saved = readingPosition.read();
+      if (saved && !saved.atEnd && visit.tail) {
+        readingPosition.write({ ...saved, readingTail: visit.tail });
+      }
+    };
+  }, [historyActive, readingPosition]);
+  useLayoutEffect(() => {
+    const visit = readingVisitRef.current;
+    if (visit && historyPositioning && canUseReadingTail() && readingTail
+      && entryBookmarkRef.current !== WAITING_FOR_ENTRY_BOOKMARK) {
+      visit.tail = readingTail;
+    }
+  });
 
   // 视口切换：清掉上一条对话的定位与新消息提示。
   useEffect(() => {

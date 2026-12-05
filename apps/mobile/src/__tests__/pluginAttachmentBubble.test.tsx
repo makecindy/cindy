@@ -750,7 +750,7 @@ it.each([
 // Unit regression #14561: mount once, deactivate and reactivate the same
 // LegendList. Remount-based tests cannot exercise this native viewport path.
 it.each([
-  'newer', 'unchanged', 'focused', 'before leaving', 'cached entry', 'user took over',
+  'newer', 'unchanged', 'focused', 'before leaving', 'switch task', 'switch device', 'cached entry', 'user took over',
   'native scroll', 'layout scroll', 'initial seek', 'raw refocus',
 ] as const)('rechecks a retained bookmark on activation (%s)', async (outcome) => {
   const { createRoot } = await import('react-dom/client');
@@ -762,10 +762,10 @@ it.each([
   const next = msg('new', 'assistant', 'Latest');
   const items = buildMobileMessageRenderItems([old]);
   const render = (active: boolean, messages = items, focusedItemKey?: string,
-    readingTailFresh: boolean | (() => boolean) = true) => act(async () => {
+    readingTailFresh: boolean | (() => boolean) = true, task = session, device = dev) => act(async () => {
     root.render(<MessageHistoryActive.Provider value={active}>
       <MessageHistoryPositioning.Provider value={active}>
-        <MessageRenderer items={messages} remoteDeviceId={dev} scrollResetKey={session} focusedItemKey={focusedItemKey}
+        <MessageRenderer items={messages} remoteDeviceId={device} scrollResetKey={task} focusedItemKey={focusedItemKey}
           readingTail={{ clientId: messages === items ? old.clientId : next.clientId }} readingTailFresh={readingTailFresh} />
       </MessageHistoryPositioning.Provider>
     </MessageHistoryActive.Provider>);
@@ -781,6 +781,17 @@ it.each([
     const firstVisitFresh = () => detailGeneration === 1;
     if (nativeScroll) vi.useFakeTimers();
     await render(true, items, undefined, rawRefocus ? firstVisitFresh : !cachedEntry);
+    if (outcome === 'switch task' || outcome === 'switch device') {
+      await render(true, latest);
+      await render(true, items, undefined, true,
+        outcome === 'switch task' ? 'another-task' : session,
+        outcome === 'switch device' ? 'another-device' : dev);
+      expect(bookmark.read()?.readingTail?.clientId).toBe(next.clientId);
+      viewportHarness.scrollToEnd.mockClear();
+      await render(true, latest);
+      expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
+      return;
+    }
     if (outcome === 'before leaving') await render(true, latest);
     if (!cachedEntry) await render(false);
     if (outcome === 'user took over') await act(async () => viewportHarness.list.onScrollBeginDrag({

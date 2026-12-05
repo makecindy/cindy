@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { invalidateMobileAuthOwnerForSwitch, setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import {
   clearMessageReadingPositions,
   clearPersistedMessageReadingPositions,
@@ -151,5 +151,48 @@ describe('recent message reading positions', () => {
     expect(messageReadingPosition('dev', 'updated').read()).toEqual(withWrites ? latest : position);
     expect(messageReadingPosition('dev', 'new').read()).toEqual(withWrites ? latest : undefined);
     expect(messageReadingPosition('dev', 'cleared').read()).toBeUndefined();
+  });
+
+  it.each(['queued', 'writing'] as const)('does not keep an old account bookmark after a switch during flush (%s)', async (stage) => {
+    const files = new Map<string, string>();
+    let releaseStorage!: () => void;
+    let storageStarted!: () => void;
+    const paused = new Promise<void>((resolve) => { releaseStorage = resolve; });
+    const started = new Promise<void>((resolve) => { storageStarted = resolve; });
+    let writeCount = 0;
+    installMessageReadingPositionStorage({
+      getItem: async (key) => {
+        if (stage === 'queued') {
+          storageStarted();
+          await paused;
+        }
+        return files.get(key) ?? null;
+      },
+      setItem: async (key, value) => {
+        writeCount += 1;
+        if (stage === 'writing') {
+          storageStarted();
+          await paused;
+        }
+        files.set(key, value);
+      },
+      removeItem: async (key) => { files.delete(key); },
+      getAllKeys: async () => [...files.keys()],
+    });
+    const hydration = stage === 'queued' ? hydrateMessageReadingPositions() : Promise.resolve();
+    const old = messageReadingPosition('dev', 'task');
+    old.write(position);
+    const flush = flushMessageReadingPositions();
+    await started;
+    invalidateMobileAuthOwnerForSwitch();
+    const purge = clearPersistedMessageReadingPositions();
+    setMobileAuthOwner('next-reader');
+    const current = messageReadingPosition('dev', 'task');
+    releaseStorage();
+    await Promise.all([hydration, flush, purge]);
+    expect(writeCount).toBe(stage === 'queued' ? 0 : 1);
+    expect(files.size).toBe(0);
+    expect(old.read()).toBeUndefined();
+    expect(current.read()).toBeUndefined();
   });
 });
