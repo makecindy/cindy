@@ -52,8 +52,10 @@ describe('remote Orca Worker creation context', () => {
 
     expect(chatInput).toContain('const remoteModelListStatus = resolveRemoteModelListStatus({');
     expect(chatInput).toContain("remoteModelListStatus !== 'ready'");
-    expect(chatInput).toContain('if (remoteModelListBlocked) {');
-    expect(chatInput).toContain('remoteModelListBlocked ||');
+    expect(chatInput).toContain('const pendingPluginSend = usesPendingPluginEngine(deliveryMode);');
+    expect(chatInput).toContain('if (!pendingPluginSend && remoteModelListBlocked) {');
+    expect(chatInput).toMatch(/const modeBlocked = .*?&& !usesPendingPluginEngine\(mode\) &&\s*\(remoteModelListBlocked \|\|/);
+    expect(chatInput).toContain('const sendButtonDisabled = commonSendDisabled || modeBlocked(defaultDeliveryMode);');
 
     const sendPreflightStart = chatInput.indexOf('// 预检(通用、provider-aware)');
     const sendPreflightEnd = chatInput.indexOf('// 评论截图并入发送附件', sendPreflightStart);

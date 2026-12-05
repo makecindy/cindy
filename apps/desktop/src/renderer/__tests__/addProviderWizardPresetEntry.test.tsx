@@ -18,7 +18,9 @@ import { isAgentSelectableModel, mergeDiscoveredRuntimeModels, buildUserProvider
 
 
 const testI18n = vi.hoisted(() => ({ language: 'zh-CN' }));
-vi.mock('react-i18next', () => ({
+// The legacy setup lazily loads plugin settings, which initializes i18n.
+vi.mock('react-i18next', async (importOriginal) => ({
+  ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: (key: string, options?: { name?: string }) => key === 'settings.ghosts.detail.settingsTitle' ? options?.name ?? key : key, i18n: testI18n }),
 }));
 

@@ -311,9 +311,9 @@ describe('ChatInput model source switching wiring', () => {
 
     const selectorBlock = chatInputSource.slice(selectorStart, selectorEnd + 2);
 
-    expect(selectorBlock).toContain('sourceDisconnected={selectedSourceDisconnected}');
+    expect(selectorBlock).toContain('sourceDisconnected={!pluginEngineSwitchIntent && selectedSourceDisconnected}');
     // A highlighted same-model replacement must still emit the user's explicit source choice.
-    expect(selectorBlock).toContain("reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}");
+    expect(selectorBlock).toContain("reselectEmitsChange={(!pluginEngineSwitchIntent && selectedSourceDisconnected) || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}");
   });
 
   it('routes unknown target-window failures through the provider-aware settings action', () => {
