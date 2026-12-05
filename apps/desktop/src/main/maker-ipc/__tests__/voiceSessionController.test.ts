@@ -488,6 +488,7 @@ describe('createVoiceSessionController', () => {
           snoozedAt: null,
           userSendAt: now - 10_000,
           lastActivityAt: now - 5_000,
+          inboxHandledAt: null,
           activeTurnStartedAt: null,
           lastTurnEndedAt: now - 5_000,
           clearedAt: null,

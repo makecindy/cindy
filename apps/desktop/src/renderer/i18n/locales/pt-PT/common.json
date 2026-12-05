@@ -20088,6 +20088,7 @@
           }
         },
         "snoozeFailed": "Não foi possível guardar a hora. Verifique a ligação e atualize o computador onde está a tarefa.",
+        "completeFailed": "Não foi possível guardar «Concluído». Verifique a ligação e tente novamente.",
         "hours": "Daqui a {{count}} horas",
         "hours_one": "Daqui a {{count}} hora",
         "hours_many": "Daqui a {{count}} horas",
@@ -20620,7 +20621,20 @@
         "fetchingRemote": "A transferir {{percent}}% ({{received}} / {{total}} · {{speed}})",
         "readErrorOffline": "Sem ligação ao dispositivo remoto e este ficheiro ainda não tem uma cópia em cache local. Tente novamente após restabelecer a ligação",
         "readErrorRemoteFsUnavailable": "O ambiente remoto ainda não foi inicializado — envie primeiro uma mensagem nesta sessão",
-        "fetchingRemoteUpload": "A preparar no dispositivo remoto (a enviar {{percent}}%, {{received}} / {{total}} · {{speed}})"
+        "fetchingRemoteUpload": "A preparar no dispositivo remoto (a enviar {{percent}}%, {{received}} / {{total}} · {{speed}})",
+        "spreadsheet": {
+          "viewModeAria": "Modo de visualização de tabela",
+          "tableView": "Tabela",
+          "sourceView": "Origem",
+          "loading": "A carregar pré-visualização da folha de cálculo…",
+          "emptySheet": "Esta folha está vazia",
+          "emptyFile": "Este ficheiro está vazio",
+          "sheetListAria": "Folhas de cálculo",
+          "dimensions": "{{rows}} linhas · {{cols}} col.",
+          "truncatedNotice": "A mostrar as primeiras {{shownRows}} linhas e {{shownCols}} colunas de {{totalRows}} linhas e {{totalCols}} colunas",
+          "truncatedRowsNotice": "A mostrar as primeiras {{shownRows}} de {{totalRows}} linhas",
+          "truncatedColsNotice": "A mostrar as primeiras {{shownCols}} de {{totalCols}} colunas"
+        }
       },
       "sessionTabs": {
         "newSession": "Nova sessão",

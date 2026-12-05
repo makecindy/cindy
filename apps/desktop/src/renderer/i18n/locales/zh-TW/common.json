@@ -19772,6 +19772,7 @@
           }
         },
         "snoozeFailed": "無法儲存稍後處理時間，請檢查連線並確認任務所在電腦已更新。",
+        "completeFailed": "無法儲存「完成」，請檢查連線後重試。",
         "hours": "{{count}} 小時後",
         "hours_one": "{{count}} 小時後",
         "hours_other": "{{count}} 小時後",
@@ -20251,7 +20252,20 @@
         "fetchingRemote": "正在下載 {{percent}}%（{{received}} / {{total}} · {{speed}}）",
         "readErrorOffline": "與遠端裝置的連線已斷開，此檔案還沒有本地快取。恢復連線後再試",
         "readErrorRemoteFsUnavailable": "遠端環境尚未初始化，請先在任務中傳送一則訊息",
-        "fetchingRemoteUpload": "遠端準備中（上傳至中轉 {{percent}}%，{{received}} / {{total}} · {{speed}}）"
+        "fetchingRemoteUpload": "遠端準備中（上傳至中轉 {{percent}}%，{{received}} / {{total}} · {{speed}}）",
+        "spreadsheet": {
+          "viewModeAria": "表格檢視模式",
+          "tableView": "表格",
+          "sourceView": "原文",
+          "loading": "正在載入表格預覽…",
+          "emptySheet": "目前工作表為空",
+          "emptyFile": "檔案內容為空",
+          "sheetListAria": "工作表清單",
+          "dimensions": "{{rows}} 列 · {{cols}} 欄",
+          "truncatedNotice": "僅顯示前 {{shownRows}} 列、前 {{shownCols}} 欄（共 {{totalRows}} 列、{{totalCols}} 欄）",
+          "truncatedRowsNotice": "僅顯示前 {{shownRows}} 列（共 {{totalRows}} 列）",
+          "truncatedColsNotice": "僅顯示前 {{shownCols}} 欄（共 {{totalCols}} 欄）"
+        }
       },
       "sessionTabs": {
         "newSession": "新建任務",

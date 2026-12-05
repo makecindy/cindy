@@ -20088,6 +20088,7 @@
           }
         },
         "snoozeFailed": "Impossible de conserver l’heure du report. Vérifiez la connexion et mettez à jour l’ordinateur hébergeant cette tâche.",
+        "completeFailed": "Impossible d’enregistrer « Terminé ». Vérifiez la connexion et réessayez.",
         "hours": "Dans {{count}} heures",
         "hours_one": "Dans {{count}} heure",
         "hours_many": "Dans {{count}} heures",
@@ -20620,7 +20621,20 @@
         "fetchingRemote": "Téléchargement {{percent}} % ({{received}} / {{total}} · {{speed}})",
         "readErrorOffline": "Déconnecté de l'appareil distant et ce fichier n'a pas encore de cache local. Réessayez après la reconnexion",
         "readErrorRemoteFsUnavailable": "L'environnement distant n'est pas encore initialisé : envoyez d'abord un message dans cette session",
-        "fetchingRemoteUpload": "Préparation sur la machine distante (envoi {{percent}} %, {{received}} / {{total}} · {{speed}})"
+        "fetchingRemoteUpload": "Préparation sur la machine distante (envoi {{percent}} %, {{received}} / {{total}} · {{speed}})",
+        "spreadsheet": {
+          "viewModeAria": "Mode d’affichage du tableau",
+          "tableView": "Tableau",
+          "sourceView": "Source",
+          "loading": "Chargement de l’aperçu du tableur…",
+          "emptySheet": "Cette feuille est vide",
+          "emptyFile": "Ce fichier est vide",
+          "sheetListAria": "Feuilles de calcul",
+          "dimensions": "{{rows}} lignes · {{cols}} col.",
+          "truncatedNotice": "Affichage des {{shownRows}} premières lignes et {{shownCols}} premières colonnes sur {{totalRows}} lignes et {{totalCols}} colonnes",
+          "truncatedRowsNotice": "Affichage des {{shownRows}} premières lignes sur {{totalRows}}",
+          "truncatedColsNotice": "Affichage des {{shownCols}} premières colonnes sur {{totalCols}}"
+        }
       },
       "sessionTabs": {
         "newSession": "Nouvelle session",
