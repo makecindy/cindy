@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "Cota do plano"
+      "allowance": "Cota do plano",
+      "resetsAt": "Renova em {{at}}",
+      "expiresAt": "Expira em {{at}}",
+      "expiresIn": "Expira em {{time}}"
     },
     "bailian": {
       "dashboard": "Abrir o painel de uso do Bailian",
@@ -1736,6 +1739,7 @@
       "lastsDays": "~{{n}}d restantes",
       "lastsDaysShort": "{{n}}d",
       "resetsIn": "Renova em {{duration}}",
+      "expiresAt": "Expira {{date}}",
       "credits": "créditos"
     },
     "a11y": {

@@ -1537,6 +1537,7 @@ export function stepFunPlanSource(provider: ProviderView, result: ProviderAccoun
     windows: currentStepFunPlanBuckets(snapshot, nowMs).map(bucket => ({
       kind: 'custom', label: 'Step Plan', usedPercent: bucket.usedPercent,
       resetsAtMs: bucket.resetsAt, windowMinutes: 0,
+      ...(bucket.resetsAt === null ? { expiresAtMs: bucket.expiresAt } : {}),
     })),
     credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: snapshot?.fetchedAt ?? null,
   };

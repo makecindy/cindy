@@ -95,7 +95,10 @@ function contentKey(store: DesktopWidgetStore): string {
   return JSON.stringify({
     name: state.deviceName,
     ...snapshot,
-    sources: snapshot.sources.map(({ when: _when, ...source }) => source),
+    sources: snapshot.sources.map(({ when, ...source }) =>
+      // A live subscription without a reset can carry a fixed expiry label.
+      source.kind === 'subscription' && source.resetsAtMs === null && !source.stale
+        ? { ...source, when } : source),
   });
 }
 

@@ -164,6 +164,7 @@ interface QuotaWindow {
   labelKey?: string;
   usedPercent: number;
   resetsAt?: number | null;
+  expiresAt?: number;
   windowMinutes?: number | null;
 }
 
@@ -194,6 +195,7 @@ function modelSourceQuota(
         labelKey: 'providerAccountUsage.stepFunPlan.allowance',
         usedPercent: window.usedPercent,
         resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
+        ...(window.resetsAt === null ? { expiresAt: window.expiresAt / 1000 } : {}),
       })),
     };
   if (usage.source === 'mimo-token-plan') {
@@ -351,7 +353,9 @@ export function ModelSourceDetails({
   const parts = windows
     .filter((window) => Number.isFinite(window.usedPercent))
     .map((window) => {
+      const expiryCountdown = formatCompactTimeUntilReset(window.expiresAt, nowMs, t);
       const countdown =
+        (expiryCountdown ? t('providerAccountUsage.stepFunPlan.expiresIn', { time: expiryCountdown }) : null) ??
         formatCompactTimeUntilReset(window.resetsAt, nowMs, t, window.windowMinutes) ??
         (window.labelKey ? t(window.labelKey) : null);
       // Do not present the previous period's percentage as a fresh quota.
