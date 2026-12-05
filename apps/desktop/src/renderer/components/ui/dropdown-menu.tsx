@@ -424,11 +424,16 @@ const DropdownMenuContent = React.forwardRef<
           sideOffset={sideOffset}
           onPointerDownOutside={(event) => {
             onPointerDownOutside?.(event);
-            const target = event.detail.originalEvent.target;
+            const { button, ctrlKey, target } = event.detail.originalEvent;
             // Radix keeps the dismissable layer mounted during the exit animation.
             // A press on this trigger belongs to the trigger's open toggle.
-            if (outsideGuard.blockOutsideClick && target instanceof Node &&
-                outsideGuard.triggerRef.current?.contains(target)) {
+            if (
+              outsideGuard.blockOutsideClick &&
+              button === 0 &&
+              !ctrlKey &&
+              target instanceof Node &&
+              outsideGuard.triggerRef.current?.contains(target)
+            ) {
               event.preventDefault();
             }
           }}

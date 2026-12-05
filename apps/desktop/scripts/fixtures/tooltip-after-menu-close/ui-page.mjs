@@ -19,12 +19,24 @@ export default {
         }
       ` });
       const trigger = page.getByRole('button', { name: 'more' });
+      const openMenu = page.locator('[role="menu"][data-state="open"]');
+      const exitingMenu = page.locator('[role="menu"][data-state="closed"]');
       await trigger.click();
-      await page.locator('[role="menu"][data-state="open"]').waitFor();
+      await openMenu.waitFor();
       await page.mouse.click(620, 300);
-      await page.locator('[role="menu"][data-state="closed"]').waitFor();
+      await exitingMenu.waitFor();
       await trigger.click();
-      await page.locator('[role="menu"][data-state="open"]').waitFor({ timeout: 2000 });
+      await openMenu.waitFor({ timeout: 2000 });
+      for (const click of [
+        { button: 'right' },
+        { button: 'middle' },
+        { modifiers: ['Control'] },
+      ]) {
+        await trigger.click(click);
+        await exitingMenu.waitFor({ timeout: 2000 });
+        await trigger.click();
+        await openMenu.waitFor({ timeout: 2000 });
+      }
       return;
     }
 
