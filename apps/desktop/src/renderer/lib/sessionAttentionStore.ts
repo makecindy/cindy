@@ -1,5 +1,6 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import {
+  getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
   subscribeDataOwnerGeneration,
   type DataOwnerGeneration,
@@ -14,6 +15,10 @@ import {
   getRemoteSessionActivity,
   subscribeRemoteSessionActivity,
 } from '@/features/device-link/remoteSessionActivityStore';
+import {
+  readPersistedSessionAttentionDone,
+  updatePersistedSessionAttentionDone,
+} from './sessionAttentionPersistence';
 
 /**
  * 卡片/rail 瓷砖角标语义(决定 AttentionDot 颜色,全端与灵动岛统一):
@@ -85,6 +90,40 @@ function emit(): void {
   idSnapshot = new Set(attentionMap.keys());
   kindSnapshot = new Map(attentionMap);
   for (const l of listeners) l();
+}
+
+// —— 绿点跨重启保留(只存本机任务的 done,见 sessionAttentionPersistence) ——
+const hydratedAttentionOwners = new Set<string>();
+
+/** 把这些任务的最新状态同步到当前账号的持久记录(只改动这几条)。 */
+function persistDoneState(sessionIds: Iterable<string>): void {
+  const ownerId = getDataOwnerGeneration().dataOwnerId;
+  if (!ownerId) return;
+  const changes = new Map<string, boolean>();
+  for (const sessionId of sessionIds) {
+    changes.set(
+      sessionId,
+      attentionMap.get(sessionId) === 'done' && getSessionDeviceId(sessionId) === undefined,
+    );
+  }
+  updatePersistedSessionAttentionDone(ownerId, changes);
+}
+
+/**
+ * 账号确定后读回上次退出前的绿点(每个账号每个窗口一次)。只改界面状态,
+ * 不发「标记未读」IPC:Dock 角标数字由侧栏投影统计,不需要也不应该重放
+ * 完成提醒(灵动岛卡片 / 通知)。内存里已有状态的任务以内存为准。
+ */
+export function hydrateSessionAttentionForOwner(ownerId: string | null): void {
+  if (!ownerId || hydratedAttentionOwners.has(ownerId)) return;
+  hydratedAttentionOwners.add(ownerId);
+  let changed = false;
+  for (const sessionId of readPersistedSessionAttentionDone(ownerId)) {
+    if (attentionMap.has(sessionId)) continue;
+    attentionMap.set(sessionId, 'done');
+    changed = true;
+  }
+  if (changed) emit();
 }
 
 function markSystemAttention(sessionId: string): void {
@@ -510,6 +549,7 @@ export function addSessionAttention(sessionId: string, kind: AttentionKind = 'do
   attentionMap.set(sessionId, kind);
   emit();
   markSystemAttention(sessionId);
+  persistDoneState([sessionId]);
 }
 
 /**
@@ -526,7 +566,10 @@ export function clearSessionAttention(
   if (intent === 'passive' && attentionMap.get(sessionId) === 'error') return false;
   groupReplyAttention.delete(sessionId);
   const removed = attentionMap.delete(sessionId);
-  if (removed) emit();
+  if (removed) {
+    emit();
+    persistDoneState([sessionId]);
+  }
   // explicit = 告警已处置 / 已消失:即使本地没有角标条目(renderer 重载丢内存态 /
   // 未读来自 schedule 元数据),main 侧灵动岛可能仍挂着未读 error,桥接必须照发;
   // passive 保持原语义(真的删了本地条目才同步 badge)。
@@ -548,6 +591,7 @@ export function applyMainSessionAttentionCleared(sessionId: string, intent: Atte
   groupReplyAttention.delete(sessionId);
   if (!attentionMap.delete(sessionId)) return;
   emit();
+  persistDoneState([sessionId]);
 }
 
 function parseAttentionClearedPayload(
@@ -594,7 +638,10 @@ export function clearSessionAttentionMany(
     // 同上:explicit 对全部请求的 id 桥接,不只对本地删除成功的。
     if (removed || intent === 'explicit') bridgeSessionIds.push(sessionId);
   }
-  if (changed > 0) emit();
+  if (changed > 0) {
+    emit();
+    persistDoneState(bridgeSessionIds);
+  }
   for (const sessionId of bridgeSessionIds) clearSystemAttention(sessionId, intent);
   return changed;
 }
