@@ -1,4 +1,5 @@
 import { messageContentToPreview } from './messageNormalize.js';
+import { isHookSchedulerOrigin } from './messageSource.js';
 import { stripTrailingPathSeparators } from './pathText.js';
 import { presentationDate, presentationText, type PresentationLocalizer } from './presentationLocalization.js';
 import { isSyntheticTriggerText } from './syntheticTrigger.js';
@@ -71,6 +72,11 @@ export interface RemoteSessionListSessionLike extends SessionInterruptionState {
    * 旧主机缺省时由 getImSidebarSessionChannel 从 source / companion.role==='channel' 兜底。
    */
   imChannel?: string | null;
+  /**
+   * 最近一条有效 user 消息是否由自动化任务发出（不含复用 scheduler 形态的官方 IM hook）。
+   * 宿主持久化读模型投影；旧主机缺省时由隐藏筛选结合 scheduleInfo 兜底。
+   */
+  lastUserTurnFromAutomation?: boolean;
   status: 'active' | 'archived' | 'deleted' | string;
   title: string;
   updatedAt: string;
@@ -1016,6 +1022,36 @@ export function isTeammateRoutineSession(session: RemoteSessionListItem['session
  */
 export function isAutomationSidebarSession(session: RemoteSessionListItem['session']): boolean {
   return isAutomationGeneratedSession(session) || isTeammateRoutineSession(session);
+}
+
+/** 判断一条 user 消息的 agentMeta 是否属于真实自动化发出的消息（排除复用 scheduler 形态的官方 IM hook）。 */
+export function isAutomationSentUserMeta(agentMeta: unknown): boolean {
+  if (!agentMeta || typeof agentMeta !== 'object' || Array.isArray(agentMeta)) return false;
+  const record = agentMeta as { origin?: unknown; hookSource?: unknown };
+  if (record.hookSource != null) return false;
+  const origin = record.origin;
+  if (!origin || typeof origin !== 'object' || Array.isArray(origin)) return false;
+  return (origin as { kind?: unknown }).kind === 'scheduler' && !isHookSchedulerOrigin(origin);
+}
+
+/**
+ * 「隐藏 → 自动化任务」统一判定（桌面侧栏、手机首页/收件箱与灵动岛共用）：
+ *   1. 自动化生成的任务（`source === 'scheduler'`、历史 `[Schedule] ` 前缀、伙伴例行任务）；
+ *   2. 最近一条有效 user 消息由自动化发出（如 PR 跟进等绑定了定时的普通任务，详情显示「由自动化任务发送」）；
+ *   3. 旧主机未下发 `lastUserTurnFromAutomation` 时，按当前存在启用中的自动跟进且已运行过兜底（排除伙伴主对话）。
+ */
+export function isAutomationHiddenSidebarSession(
+  session: Pick<RemoteSessionListSessionLike, 'source' | 'title' | 'orcaRole' | 'companion' | 'lastUserTurnFromAutomation'>,
+  scheduleInfo?: Pick<RemoteSessionScheduleInfo, 'hasActiveFollowUp' | 'latestRunAt'> | null,
+): boolean {
+  if (isAutomationSidebarSession(session as RemoteSessionListItem['session'])) return true;
+  if (session.lastUserTurnFromAutomation === true) return true;
+  if (session.lastUserTurnFromAutomation === false) return false;
+  return Boolean(
+    scheduleInfo?.hasActiveFollowUp === true
+    && scheduleInfo.latestRunAt > 0
+    && session.companion?.role !== 'canonical',
+  );
 }
 
 /** 内置 IM / 外部消息渠道的 sessions.source 枚举（个人 IM 机器人 + 官方/共享机器人）。 */

@@ -1,5 +1,5 @@
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
-import { isImSidebarSession } from '@cindy/maker-shared/session-list';
+import { isAutomationHiddenSidebarSession, isImSidebarSession } from '@cindy/maker-shared/session-list';
 import {
   isTeammateProjectPath,
   teammateFolderName,
@@ -20,7 +20,6 @@ import {
   type FilterVendor,
 } from '../hooks/helpers/sidebarFilterCore';
 import type { UseSidebarFilterReturn } from '../hooks/useSidebarFilter';
-import { isAutomationSidebarSession } from './automationSidebarGrouping';
 import { sessionActivityMs } from './dateSessionGrouping';
 import { normalizeWorkingDir, projectIdentityKeyForSession } from './projectGrouping';
 import {
@@ -81,7 +80,7 @@ export function filterSidebarTasks(
   const cutoff = cutoffForLastActivity(lastActivity, now);
   if (!hideAutomations && !hideIm && !hideTaskCreated && creators === 'all' && cutoff === null) return sessions;
   return sessions.filter(session =>
-    (!hideAutomations || !isAutomationSidebarSession(session))
+    (!hideAutomations || !isAutomationHiddenSidebarSession(session))
     && (!hideIm || !isImSidebarSession(session))
     && (!hideTaskCreated || !session.createdBySession)
     && (cutoff === null || sessionActivityMs(session) >= cutoff)
@@ -181,7 +180,7 @@ function isSessionHiddenWithPrepared(
     if (folder && demotedFolders.has(folder)) return true;
   }
 
-  if (rules.hideAutomations && isAutomationSidebarSession(normalized)) return true;
+  if (rules.hideAutomations && isAutomationHiddenSidebarSession(normalized)) return true;
   if (rules.hideIm && isImSidebarSession(normalized)) return true;
   if (rules.hideTaskCreated && Boolean(normalized.createdBySession)) return true;
   if (cutoff !== null && sessionActivityMs(normalized) < cutoff) return true;

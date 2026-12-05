@@ -1,3 +1,4 @@
+import { isAutomationSentUserMeta } from '@cindy/maker-shared/session-list';
 import { createMessageClearRecovery } from '../../desktop/src/main/localDb/messageClearRecovery.js';
 import { supersedeRetriedUserTurnWithPorts } from '../../desktop/src/main/localDb/retriedUserTurnSupersede.js';
 import { readVisiblePiUserEntry, patchMessageAgentMetaWithResultRow } from '../../desktop/src/main/localDb/messageMutations.js';
@@ -99,6 +100,14 @@ export function createHostMessageStore(deps: {
         messageId: message.id,
         message,
       });
+      const meta = message.agentMeta as { autoResume?: unknown } | null | undefined;
+      if (row.role === "user" && meta?.autoResume !== true) {
+        deps.publish({
+          type: "session_changed",
+          sessionId,
+          patch: { lastUserTurnFromAutomation: isAutomationSentUserMeta(meta) },
+        });
+      }
     }
     // The desktop createMessage hook (localDb/ipc/messages.ts): every published row records its PR
     // references, broadcast or not, without waiting; corrections settle it first (messagePrRefs.ts).

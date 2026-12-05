@@ -112,3 +112,31 @@ export const SESSION_LIST_IM_CHANNEL_SQL = `(
     ELSE NULLIF(trim(sessions.im_channel), '')
   END
 )`;
+
+/**
+ * 最近一条有效 user 消息是否由真实自动化发出（排除复用 scheduler 形态的官方 IM hook、
+ * 已 rewind、早于 cleared_at 与崩溃自动续跑 autoResume 行）。
+ * 用于统一「隐藏自动化任务」与详情区「由自动化任务发送」口径，复用 idx_messages_session_created 索引。
+ */
+export const SESSION_LIST_LAST_USER_TURN_FROM_AUTOMATION_SQL = `(
+  CASE
+    WHEN sessions.source = 'scheduler' THEN 1
+    ELSE COALESCE((
+      SELECT CASE
+        WHEN json_valid(m.agent_meta)
+          AND json_extract(m.agent_meta, '$.origin.kind') = 'scheduler'
+          AND COALESCE(json_extract(m.agent_meta, '$.origin.scheduleId'), '') NOT LIKE 'hook:%'
+          AND json_extract(m.agent_meta, '$.hookSource') IS NULL
+        THEN 1
+        ELSE 0
+      END
+      FROM messages m
+      WHERE m.session_id = sessions.id
+        AND m.role = 'user'
+        AND m.rewind_at IS NULL
+        AND (sessions.cleared_at IS NULL OR m.created_at > sessions.cleared_at)
+        AND (m.agent_meta IS NULL OR CASE WHEN json_valid(m.agent_meta) THEN json_extract(m.agent_meta, '$.autoResume') END IS NOT 1)
+      ORDER BY m.created_at DESC, m.rowid DESC LIMIT 1
+    ), 0)
+  END
+)`;

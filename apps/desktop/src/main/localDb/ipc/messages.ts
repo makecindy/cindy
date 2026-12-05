@@ -32,6 +32,7 @@ import {
 } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 import { historyViewLeaves, isHistoryViewUnavailable } from '@cindy/maker-shared/message-window';
+import { isAutomationSentUserMeta } from '@cindy/maker-shared/session-list';
 import { projectMcpAppHistory } from '../../mcp-apps/history.js';
 
 import { getDbClient } from '../client/current';
@@ -240,15 +241,35 @@ async function maybeBroadcastSessionListPreview(
     return;
   }
   const emptyRow = row.role === 'assistant' && isEmptyAssistantContent(row.content);
-  if (isCurrent?.() === false || (!emptyRow && latest?.clientId !== row.clientId)) return;
+  const isLatest = emptyRow || latest?.clientId === row.clientId;
+  if (isCurrent?.() === false) return;
   if (!isOwnerBroadcastScopeCurrent(ownerScope)) return;
+  if (!isLatest) {
+    // 自动化或用户刚发完消息、assistant 行紧接着落库时，preview 已由 assistant 接管，
+    // 仍需把本轮 user 消息的 lastUserTurnFromAutomation 广播给侧栏/手机。
+    if (row.role === 'user' && latest?.role === 'assistant') {
+      broadcastOwnedPayload(
+        'local-db:sessions:patched',
+        {
+          sessionId,
+          patch: { lastUserTurnFromAutomation: isAutomationSentUserMeta(parseAgentMetaRecord(row.agentMeta)) },
+        },
+        ownerScope,
+      );
+    }
+    return;
+  }
   const preview = emptyRow
     ? extractMessagePreview(latest?.content, latest?.role)
     : extractMessagePreview(row.content, row.role);
+  const patch: Record<string, unknown> = { preview };
+  if (row.role === 'user') {
+    patch.lastUserTurnFromAutomation = isAutomationSentUserMeta(parseAgentMetaRecord(row.agentMeta));
+  }
   // 不在这里落库。insert/update 事务已经把 list_preview 置空；事后 persist 无法
   // 校验同一 clientId 的内容版本，交错改写会把旧正文写回非 NULL 缓存。
   // 侧栏即时刷新靠广播；下次 list/回填从 messages 现算。
-  broadcastOwnedPayload('local-db:sessions:patched', { sessionId, patch: { preview } }, ownerScope);
+  broadcastOwnedPayload('local-db:sessions:patched', { sessionId, patch }, ownerScope);
 }
 
 function isAutoResumeUserRow(agentMetaJson: string | null): boolean {

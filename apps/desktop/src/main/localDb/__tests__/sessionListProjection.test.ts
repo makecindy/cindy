@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { extractMessagePreview, finalizePlainPreview, sessionToCamel } from '../mapper';
 import type { SessionRowWithCount } from '../mapper';
 import { sessions } from '../schema';
-import { IM_SESSION_CHANNEL_SQL } from '../sessionQueries';
+import { IM_SESSION_CHANNEL_SQL, LAST_USER_TURN_FROM_AUTOMATION_SQL } from '../sessionQueries';
 import {
   LATEST_VISIBLE_PREVIEW_FILTER_SQL,
   LIST_PREVIEW_EXTRACT_SQL,
@@ -484,6 +484,83 @@ describe('session list projection backfill SQL', () => {
       expect(byId.get('builtin-x')).toBeNull();
       expect(byId.get('slack-slimmed')).toBe('slack');
       expect(byId.get('plugin-slimmed')).toBe('wechat');
+    } finally {
+      sqlite.close();
+    }
+  });
+
+  // Unit: LAST_USER_TURN_FROM_AUTOMATION_SQL matches the latest visible non-autoResume user turn,
+  // distinguishing real scheduler messages from human turns, official IM hooks, rewound rows, and cleared history.
+  it('projects lastUserTurnFromAutomation accurately across scheduler, human, hook, autoResume, rewind, and clear', () => {
+    const sqlite = new Database(':memory:');
+    try {
+      sqlite.exec(`
+        CREATE TABLE sessions (
+          id TEXT PRIMARY KEY,
+          source TEXT NOT NULL DEFAULT 'desktop',
+          cleared_at INTEGER
+        );
+        CREATE TABLE messages (
+          id TEXT PRIMARY KEY,
+          session_id TEXT NOT NULL,
+          role TEXT NOT NULL,
+          content TEXT NOT NULL,
+          agent_meta TEXT,
+          rewind_at INTEGER,
+          created_at INTEGER NOT NULL
+        );
+      `);
+      const insertSession = sqlite.prepare('INSERT INTO sessions (id, source, cleared_at) VALUES (?, ?, ?)');
+      const insertMsg = sqlite.prepare(
+        'INSERT INTO messages (id, session_id, role, content, agent_meta, rewind_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      );
+
+      // 1. Scheduler-owned session short-circuits to 1 even without messages
+      insertSession.run('sched-source', 'scheduler', null);
+
+      // 2. Desktop PR follow-up task whose latest user message is from a schedule (followed by assistant reply)
+      insertSession.run('pr-followup', 'desktop', null);
+      insertMsg.run('m1', 'pr-followup', 'user', '"fix bug"', JSON.stringify({ origin: { kind: 'session', senderSessionId: 'p1' } }), null, 10);
+      insertMsg.run('m2', 'pr-followup', 'user', '"check PR"', JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'sched-15717', scheduleName: 'PR #15717' } }), null, 20);
+      insertMsg.run('m3', 'pr-followup', 'assistant', '"all checks passed"', null, null, 25);
+
+      // 3. Desktop task where human replied after a scheduler turn -> flips back to 0
+      insertSession.run('human-replied', 'desktop', null);
+      insertMsg.run('m4', 'human-replied', 'user', '"check PR"', JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'sched-1' } }), null, 10);
+      insertMsg.run('m5', 'human-replied', 'user', '"merge it"', null, null, 20);
+
+      // 4. autoResume user row after a scheduler turn is ignored -> stays 1
+      insertSession.run('auto-resumed', 'desktop', null);
+      insertMsg.run('m6', 'auto-resumed', 'user', '"check PR"', JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'sched-2' } }), null, 10);
+      insertMsg.run('m7', 'auto-resumed', 'user', '"continue"', JSON.stringify({ autoResume: true }), null, 20);
+
+      // 5. Official Slack hook reusing origin.kind='scheduler' with hook: prefix -> NOT automation (0)
+      insertSession.run('official-slack-hook', 'desktop', null);
+      insertMsg.run('m8', 'official-slack-hook', 'user', '"hi from slack"', JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'hook:slack:team1' }, hookSource: { im: 'slack' } }), null, 10);
+
+      // 6. Rewound scheduler message falls back to prior human message -> 0
+      insertSession.run('rewound-sched', 'desktop', null);
+      insertMsg.run('m9', 'rewound-sched', 'user', '"human"', null, null, 10);
+      insertMsg.run('m10', 'rewound-sched', 'user', '"cron"', JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'sched-3' } }), 30, 20);
+
+      // 7. Cleared session ignores pre-clear scheduler message -> 0
+      insertSession.run('cleared-sched', 'desktop', 50);
+      insertMsg.run('m11', 'cleared-sched', 'user', '"old cron"', JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'sched-4' } }), null, 20);
+
+      const db = drizzle(sqlite);
+      const rows = db
+        .select({ id: sessions.id, flag: LAST_USER_TURN_FROM_AUTOMATION_SQL })
+        .from(sessions)
+        .all();
+      const byId = new Map(rows.map((r) => [r.id, Boolean(r.flag)]));
+
+      expect(byId.get('sched-source')).toBe(true);
+      expect(byId.get('pr-followup')).toBe(true);
+      expect(byId.get('human-replied')).toBe(false);
+      expect(byId.get('auto-resumed')).toBe(true);
+      expect(byId.get('official-slack-hook')).toBe(false);
+      expect(byId.get('rewound-sched')).toBe(false);
+      expect(byId.get('cleared-sched')).toBe(false);
     } finally {
       sqlite.close();
     }

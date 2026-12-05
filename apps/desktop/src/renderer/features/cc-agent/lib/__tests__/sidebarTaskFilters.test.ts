@@ -395,4 +395,34 @@ describe('isSessionHiddenBySidebarRules', () => {
     expect(loadHideIm('tasks')).toBe(false);
     expect(loadHideIm('inbox')).toBe(true);
   });
+
+  // Unit: hideAutomations hides desktop sessions whose latest visible user turn was sent by an automation
+  // (e.g. PR follow-up schedules) while keeping human-replied desktop sessions visible.
+  it('hides automation-sent desktop tasks when hideAutomations is enabled', () => {
+    const prFollowUp = makeSession({
+      id: 'pr-15717',
+      title: '#15717 PR follow-up',
+      source: 'desktop',
+      lastUserTurnFromAutomation: true,
+    });
+    const humanReplied = makeSession({
+      id: 'human-1',
+      title: 'Human chat',
+      source: 'desktop',
+      lastUserTurnFromAutomation: false,
+    });
+
+    const kept = filterSidebarTasks(
+      [prFollowUp, humanReplied],
+      { hideAutomations: true, creators: 'all', lastActivity: 'all' },
+      emptyCreators,
+    );
+    expect(kept.map((s) => s.id)).toEqual(['human-1']);
+
+    const ctx = baseContext({
+      rules: { ...baseContext().rules, hideAutomations: true },
+    });
+    expect(isSessionHiddenBySidebarRules(prFollowUp, ctx)).toBe(true);
+    expect(isSessionHiddenBySidebarRules(humanReplied, ctx)).toBe(false);
+  });
 });

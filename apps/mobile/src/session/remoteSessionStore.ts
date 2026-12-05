@@ -1863,6 +1863,8 @@ const SESSION_METADATA_FIELDS = new Set([
   'snoozedUntil',
   'snoozedAt',
   'imAttached',
+  'imChannel',
+  'lastUserTurnFromAutomation',
   'tags',
   'hasDraft',
   'hasPausedQueue',

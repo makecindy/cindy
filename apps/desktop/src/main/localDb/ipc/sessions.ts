@@ -2118,7 +2118,7 @@ export async function updateSessionInDb(
       // 已过时;置顶卡片优先用 summary 而非 preview,不清就会继续显示旧任务摘要。
       // 与 clearedAt 同一句 UPDATE 置空，避免崩溃后非 NULL 缓存绕过 clear 边界。
       if (isOwnerScopeCurrent(ownerScope)) {
-        broadcastSessionPatched(sid, { summary: null, preview: null }, ownerScope);
+        broadcastSessionPatched(sid, { summary: null, preview: null, lastUserTurnFromAutomation: false }, ownerScope);
       }
       void recomputePrRefsForSession(sid).catch(() => undefined);
     }
