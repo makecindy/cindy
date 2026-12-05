@@ -4088,16 +4088,28 @@ html.dark:is([data-wallpaper-active='true'], [data-desktop-background='true']) {
 [class~='bg-[var(--search-input-bg)]'] { --wallpaper-glass-fill: var(--search-input-bg); }
 .bg-sidebar-item-active { --wallpaper-glass-fill: hsl(var(--sidebar-item-active)); }
 
-/* A selected task inside an elevated project card needs its own visible fill. */
-:where(.pinned-project-card) :where([data-sidebar-session-row][aria-current='page']).bg-sidebar-item-active {
-  --pinned-project-active-fill: color-mix(
-    in srgb,
-    hsl(var(--sidebar-item-active)) 86%,
-    var(--sidebar-item-active-foreground)
-  );
-  --task-tag-ring-bg: var(--pinned-project-active-fill);
-  --wallpaper-glass-fill: var(--pinned-project-active-fill);
-  background-color: var(--pinned-project-active-fill);
+/* Emphasize the outline without changing the fill behind status icons. */
+:where(.pinned-project-card) [data-sidebar-session-row][aria-current='page'] {
+  outline: 1px solid color-mix(in srgb, var(--text-primary) 44%, transparent);
+  outline-offset: -1px;
+}
+
+/* The inline worktree control stays in the visible line when text wraps. */
+:where(.pinned-project-card) [data-task-info-piece='worktree']:has([data-worktree-reveal]) {
+  order: -1;
+}
+:where(.pinned-project-card) [data-task-info-piece='worktree']:has([data-worktree-reveal]) > [aria-hidden] {
+  display: none;
+}
+
+/* Keep keyboard focus on the visible control while it owns the slot. */
+:where(.pinned-project-card) [data-task-info-layer]:has([data-worktree-reveal]:focus-visible) {
+  width: auto;
+  opacity: 1;
+}
+:where(.pinned-project-card) [data-task-info-layer]:has([data-worktree-reveal]:focus-visible) ~ [data-task-actions-layer] {
+  opacity: 0;
+  pointer-events: none;
 }
 
 :where(html:is([data-theme='cindy-light'], [data-theme='cindy-dark']):is([data-wallpaper-active='true'], [data-desktop-background='true']) :is(

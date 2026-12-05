@@ -306,6 +306,7 @@ function WorktreePiece({ info }: { info: SessionWorktreeInfo }) {
       <button
         type="button"
         aria-label={openLabel}
+        data-worktree-reveal
         onClick={(event) => {
           event.stopPropagation();
           void window.electronAPI
@@ -362,7 +363,12 @@ export function SessionInfoMeta({
         <WorktreePiece info={worktree} />
       )}
       {pieces.map((piece, index) => (
-        <span key={piece.key} className="flex shrink-0 items-center gap-1" title={piece.title}>
+        <span
+          key={piece.key}
+          data-task-info-piece={piece.key}
+          className="flex shrink-0 items-center gap-1"
+          title={piece.title}
+        >
           {(index > 0 ||
             (prRef && !pieces.some((p) => p.key === 'pr')) ||
             (worktree && !pieces.some((p) => p.key === 'worktree'))) && (

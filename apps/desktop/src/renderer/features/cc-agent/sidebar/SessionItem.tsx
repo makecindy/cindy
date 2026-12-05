@@ -1325,6 +1325,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
               buttons 又不显示,右侧变空白。 */}
           <div className="grid h-6 grid-cols-[max-content] items-center justify-items-end [.pinned-project-card_&]:max-w-full [.pinned-project-card_&]:grid-cols-[minmax(0,max-content)]">
             <div
+              data-task-info-layer
               className={cn(
                 'col-start-1 row-start-1 flex items-center gap-1',
                 '[.pinned-project-card_&]:max-w-full [.pinned-project-card_&]:overflow-hidden',
@@ -1332,10 +1333,10 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                 'transition-opacity duration-[120ms]',
                 hasHoverActions && !archivePending &&
                   'group-hover:opacity-0 group-hover:w-0 group-hover:overflow-hidden group-focus-within/slot:opacity-0 group-focus-within/slot:w-0 group-focus-within/slot:overflow-hidden',
-                hasHoverActions && actionsOpen && 'opacity-0 w-0 overflow-hidden',
-                archivePending && 'opacity-0 w-0 overflow-hidden',
+                hasHoverActions && actionsOpen && 'opacity-0 w-0 overflow-hidden [.pinned-project-card_&]:invisible',
+                archivePending && 'opacity-0 w-0 overflow-hidden [.pinned-project-card_&]:invisible',
                 // mod+1..9 序号徽标出现时同样让位:徽标独占行尾,不与时间/badge 并排。
-                ordinalBadgeLabel != null && 'opacity-0 w-0 overflow-hidden',
+                ordinalBadgeLabel != null && 'opacity-0 w-0 overflow-hidden [.pinned-project-card_&]:invisible',
               )}
             >
               {cindyMakePreparing && rightStatusKind === 'running' ? (
@@ -1425,6 +1426,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
                   ) : null}
                 </div>
                 <div
+                  data-task-actions-layer
                   className={cn(
                     'absolute right-0 top-0 flex h-6 items-center gap-0.5',
                     actionsOpen
