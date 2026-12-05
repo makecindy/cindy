@@ -193,10 +193,10 @@ interface InFlightMainWrite {
  *
  * 正常路径仍走异步 `fs.WriteStream`（不阻塞事件循环），但把未提交给 `WriteStream` 的行
  * 保留在 `mainPendingQueue`，由 `setImmediate` 单飞批量泵入（等待 `fs.open` 完成，不把待写
- * 过早推入未打开流的私有队列）。在致命崩溃/退出热路径调用 `flushMainLogSync()` 时：
- * 1) 先核对 `mainInFlights` 中已提交但回调尚未返回的批次——若尚未落盘则接管其 payload
- *    并终止旧流，确保先于后续队列按严格顺序同步落盘；若已落盘则跳过避免重复；
- * 2) 再将 `mainPendingQueue` 一次性同步追加落盘。
+ * 过早推入未打开流的私有队列）。完成状态严格以写操作回调为准：在致命崩溃/退出热路径调用
+ * `flushMainLogSync()` 时，所有尚未回调确认的 `mainInFlights` 批次都会中止旧流并排在
+ * `mainPendingQueue` 之前按严格原序同步落盘，绝不通过文件内容后缀猜测完成态，避免重复行被
+ * 误判已落盘而丢失或乱序。
  */
 const mainPendingQueue: PendingMainWrite[] = [];
 const MAX_BACKOFF_FATAL_QUEUE = 32;
@@ -913,43 +913,6 @@ function pumpMainQueue(): void {
 }
 
 /**
- * 同步校验 `filePath` 末尾字节是否已完整包含 `expectedText`（fail-safe，绝不抛异常，无 fd 泄漏）。
- * 用于 `flushMainLogSync()` 判定飞行中的 `WriteStream` 批次是否已进入内核文件尾：
- * - 已落盘：直接跳过避免重复写入；
- * - 未落盘：接管该批次 payload 并排在后续待写行之前同步落盘，保证顺序与完整性。
- */
-function fileEndsWithSync(filePath: string, expectedText: string): boolean {
-  const expected = Buffer.from(expectedText, 'utf8');
-  if (expected.length === 0) return true;
-  let fd: number | undefined;
-  try {
-    fd = fs.openSync(filePath, 'r');
-    const size = fs.fstatSync(fd).size;
-    if (size < expected.length) return false;
-    const buf = Buffer.allocUnsafe(expected.length);
-    let offset = 0;
-    while (offset < expected.length) {
-      const bytesRead = fs.readSync(
-        fd,
-        buf,
-        offset,
-        expected.length - offset,
-        size - expected.length + offset,
-      );
-      if (bytesRead <= 0) return false;
-      offset += bytesRead;
-    }
-    return buf.equals(expected);
-  } catch {
-    return false;
-  } finally {
-    if (fd !== undefined) {
-      try { fs.closeSync(fd); } catch { /* ignore */ }
-    }
-  }
-}
-
-/**
  * 将一批格式化好的 main 日志行同步追加到 `main-<dateKey>.log`（fail-safe，绝不抛异常）。
  *
  * 安全不变量：若当天文件尚未确认写入格式哨兵且目标文件尚不存在或为 0 字节，会在批次头部
@@ -986,6 +949,9 @@ function appendMainLinesSync(dateKey: string, payload: string, hasSentinel: bool
   } catch (err) {
     // 坏盘 / 只读 / 权限失败 / ENOSPC 时绝不抛二次异常，记录失败原因后静默降级。
     reportSlotFailure(mainSlot, 'write', err);
+    if (!mainSyncMode && mainSlot.stream === null) {
+      scheduleSlotRetry(mainSlot);
+    }
   }
 }
 
@@ -1023,37 +989,19 @@ export function flushMainLogSync(options?: FlushMainLogSyncOptions): void {
 
   const toFlush: PendingMainWrite[] = [];
 
-  // 先核对所有已交给异步 WriteStream 但回调尚未返回的在途批次：
-  // - 若目标文件尾已包含该批次字节，说明 libuv 写盘已落盘，仅补同步哨兵标记而不重复写；
-  // - 若尚未落盘，则中止旧流并把该批次排在后续待写行之前同步落盘，防止失序、丢失或破坏 byte-0 哨兵。
+  // 严格以写操作自身回调状态为准（不通过文件内容后缀推测完成态）：
+  // 凡仍在 mainInFlights 中尚未回调确认的批次，一律中止对应旧流并排在 mainPendingQueue
+  // 之前按严格原序同步落盘，确保重复相同日志不会被误判跳过，也不丢行、不乱序、不破坏 byte-0 哨兵。
   if (mainInFlights.length > 0) {
-    const flights = mainInFlights.slice();
+    const flights = mainInFlights.splice(0);
     const streamsToDestroy = new Set<fs.WriteStream>();
-    let fIdx = 0;
-    while (fIdx < flights.length) {
-      const dateKey = flights[fIdx].dateKey;
-      let combinedPayload = '';
-      let hasSentinel = false;
-      const groupFlights: InFlightMainWrite[] = [];
-      while (fIdx < flights.length && flights[fIdx].dateKey === dateKey) {
-        const flight = flights[fIdx];
-        combinedPayload += flight.payload;
-        if (flight.hasSentinel) hasSentinel = true;
-        groupFlights.push(flight);
-        fIdx++;
-      }
-      const filePath = dailyLogPath(mainSlot, dateKey);
-      if (fileEndsWithSync(filePath, combinedPayload)) {
-        if (hasSentinel && mainSlot.dateKey === dateKey) {
-          mainSlot.sentinelWritten = true;
-        }
-      } else {
-        toFlush.push({ dateKey, line: combinedPayload, isSentinel: hasSentinel });
-        for (const flight of groupFlights) {
-          removeMainInFlight(flight);
-          streamsToDestroy.add(flight.stream);
-        }
-      }
+    for (const flight of flights) {
+      toFlush.push({
+        dateKey: flight.dateKey,
+        line: flight.payload,
+        isSentinel: flight.hasSentinel,
+      });
+      streamsToDestroy.add(flight.stream);
     }
     for (const staleStream of streamsToDestroy) {
       if (mainSlot.stream === staleStream) {

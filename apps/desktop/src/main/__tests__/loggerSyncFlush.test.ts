@@ -256,79 +256,134 @@ describe('logger mainSlot synchronous flush on fatal/shutdown hot path', () => {
     expect(collected.records.some((r) => r.msg.includes('early-boot-crash-before-first-async-flush'))).toBe(true);
   });
 
-  // 回归依据（PR Review P1）：异步 WriteStream 已接收批次（含格式哨兵或先发日志）但尚未落盘时发生崩溃，
-  // flushMainLogSync() 必须把该在途批次按原序排在后续崩溃日志之前同步落盘并中止旧流，避免丢行、乱序或破坏 byte-0 哨兵；
-  // 若该在途批次实际已写入文件尾，则不得重复写入。
-  it.each(['unlanded', 'already-landed'] as const)(
-    'preserves strict order and byte-0 sentinel when an in-flight WriteStream batch is %s at flush time',
-    async (inFlightState) => {
-      // reset-modules: fresh logger instance to hold a single in-flight write deterministically.
-      vi.resetModules();
-      vi.useFakeTimers();
-      try {
-        const inFlightDone: Array<() => void> = [];
-        const capturedMainStreams: Writable[] = [];
-        vi.spyOn(fs, 'createWriteStream').mockImplementation((file) => {
-          const isMain = String(file).endsWith('.log');
-          const stream = new Writable({
-            write(chunk, _encoding, done) {
-              if (isMain) {
-                if (inFlightState === 'already-landed') {
-                  fs.appendFileSync(String(file), chunk);
-                }
-                inFlightDone.push(() => done());
-                return;
-              }
-              done();
-            },
-          });
-          if (isMain) capturedMainStreams.push(stream);
-          process.nextTick(() => stream.emit('open'));
-          return stream as fs.WriteStream;
+  // 回归依据（PR Review P1）：异步 WriteStream 已接收批次（含格式哨兵、先发日志，甚至与文件尾完全同字节的重复行）
+  // 但写回调尚未完成时发生崩溃，flushMainLogSync() 必须严格按写操作完成状态接管全部在途批次并排在后续崩溃日志之前
+  // 同步落盘、中止旧流，绝不靠文件尾字节匹配猜测完成态以免重复行被误判跳过而丢失或乱序。
+  it('flushes an unconfirmed in-flight WriteStream batch ahead of queued crash logs with byte-0 sentinel intact', async () => {
+    // reset-modules: fresh logger instance to hold a single in-flight write deterministically.
+    vi.resetModules();
+    vi.useFakeTimers();
+    try {
+      const inFlightDone: Array<() => void> = [];
+      const capturedMainStreams: Writable[] = [];
+      vi.spyOn(fs, 'createWriteStream').mockImplementation((file) => {
+        const isMain = String(file).endsWith('.log');
+        const stream = new Writable({
+          write(_chunk, _encoding, done) {
+            if (isMain) {
+              inFlightDone.push(() => done());
+              return;
+            }
+            done();
+          },
         });
+        if (isMain) capturedMainStreams.push(stream);
+        process.nextTick(() => stream.emit('open'));
+        return stream as fs.WriteStream;
+      });
 
-        const logger = await import('../logger.js');
-        logger.initLogger({ isDev: false, level: 'info', logDir, version: '0.1.159-test' });
-        const mainLogPath = logger.getCurrentMainLogPath();
+      const logger = await import('../logger.js');
+      logger.initLogger({ isDev: false, level: 'info', logDir, version: '0.1.159-test' });
+      const mainLogPath = logger.getCurrentMainLogPath();
 
-        // 触发异步泵：把 [sentinel, === App started ===] 推进 mainInFlights，回调暂不返回。
-        await vi.advanceTimersByTimeAsync(0);
-        expect(inFlightDone).toHaveLength(1);
+      // 触发异步泵：把 [sentinel, === App started ===] 推进 mainInFlights，回调暂不返回。
+      await vi.advanceTimersByTimeAsync(0);
+      expect(inFlightDone).toHaveLength(1);
 
-        // 在异步批次仍在途时发生崩溃并同步刷盘。
-        logger.createLogger('lifecycle').error('fatal-crash-while-async-write-in-flight');
-        logger.flushMainLogSync({ enterSyncMode: true });
+      // 在异步批次仍在途时发生崩溃并同步刷盘。
+      logger.createLogger('lifecycle').error('fatal-crash-while-async-write-in-flight');
+      logger.flushMainLogSync({ enterSyncMode: true });
 
-        const content = fs.readFileSync(mainLogPath, 'utf8');
-        const lines = content.trimEnd().split('\n');
-        expect(lines[0]).toContain(`[logger] ${RECORD_FORMAT_SENTINEL_MSG}`);
-        expect(content.indexOf(RECORD_FORMAT_SENTINEL_MSG)).toBeLessThan(content.indexOf('=== App started ==='));
-        expect(content.indexOf('=== App started ===')).toBeLessThan(
-          content.indexOf('fatal-crash-while-async-write-in-flight'),
-        );
-        expect(content.split(RECORD_FORMAT_SENTINEL_MSG).length - 1).toBe(1);
-        expect(content.split('=== App started ===').length - 1).toBe(1);
-        expect(content.split('fatal-crash-while-async-write-in-flight').length - 1).toBe(1);
+      const content = fs.readFileSync(mainLogPath, 'utf8');
+      const lines = content.trimEnd().split('\n');
+      expect(lines[0]).toContain(`[logger] ${RECORD_FORMAT_SENTINEL_MSG}`);
+      expect(content.indexOf(RECORD_FORMAT_SENTINEL_MSG)).toBeLessThan(content.indexOf('=== App started ==='));
+      expect(content.indexOf('=== App started ===')).toBeLessThan(
+        content.indexOf('fatal-crash-while-async-write-in-flight'),
+      );
+      expect(content.split(RECORD_FORMAT_SENTINEL_MSG).length - 1).toBe(1);
+      expect(content.split('=== App started ===').length - 1).toBe(1);
+      expect(content.split('fatal-crash-while-async-write-in-flight').length - 1).toBe(1);
+      expect(capturedMainStreams[0]?.destroyed).toBe(true);
 
-        if (inFlightState === 'unlanded') {
-          expect(capturedMainStreams[0]?.destroyed).toBe(true);
-        }
+      // 释放挂起的回调后仍不得产生任何重复行。
+      inFlightDone.shift()!();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fs.readFileSync(mainLogPath, 'utf8')).toBe(content);
 
-        // 释放挂起的回调后仍不得产生任何重复行。
-        inFlightDone.shift()!();
-        await vi.advanceTimersByTimeAsync(0);
-        expect(fs.readFileSync(mainLogPath, 'utf8')).toBe(content);
+      const collected = await runCollectLogs(logDir);
+      expect(collected.stats.filesSkippedLegacyFormat).toBe(0);
+      expect(
+        collected.records.some((r) => r.msg.includes('fatal-crash-while-async-write-in-flight')),
+      ).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
-        const collected = await runCollectLogs(logDir);
-        expect(collected.stats.filesSkippedLegacyFormat).toBe(0);
-        expect(
-          collected.records.some((r) => r.msg.includes('fatal-crash-while-async-write-in-flight')),
-        ).toBe(true);
-      } finally {
-        vi.useRealTimers();
-      }
-    },
-  );
+  it('does not skip an unconfirmed in-flight batch whose bytes match the existing file suffix (repeated identical lines)', async () => {
+    // reset-modules: fresh logger instance with frozen timestamp to emit two byte-identical lines.
+    vi.resetModules();
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 11, 5, 16, 0, 0, 123));
+      let writeIndex = 0;
+      const heldDone: Array<() => void> = [];
+      vi.spyOn(fs, 'createWriteStream').mockImplementation((file) => {
+        const isMain = String(file).endsWith('.log');
+        const stream = new Writable({
+          write(chunk, _encoding, done) {
+            if (!isMain) {
+              done();
+              return;
+            }
+            writeIndex++;
+            if (writeIndex <= 2) {
+              // 前两批（哨兵+启动行、第一条重复行）已真实落盘并完成回调。
+              fs.appendFileSync(String(file), chunk);
+              done();
+              return;
+            }
+            // 第三批（同毫秒完全同字节的第二条重复行）仍在途、尚未落盘。
+            heldDone.push(() => done());
+          },
+        });
+        process.nextTick(() => stream.emit('open'));
+        return stream as fs.WriteStream;
+      });
+
+      const logger = await import('../logger.js');
+      logger.initLogger({ isDev: false, level: 'info', logDir, version: '0.1.159-test' });
+      const mainLogPath = logger.getCurrentMainLogPath();
+      const log = logger.createLogger('lifecycle');
+
+      // 批 1：哨兵 + 启动行落盘。
+      await vi.advanceTimersByTimeAsync(0);
+      // 批 2：第一条重复致命行落盘（此时文件尾正好是这条日志的精确字节）。
+      log.error('repeated-identical-fatal');
+      await vi.advanceTimersByTimeAsync(0);
+      // 批 3：同毫秒再发一条完全同字节的日志，进入 mainInFlights 但尚未写入磁盘。
+      log.error('repeated-identical-fatal');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(heldDone).toHaveLength(1);
+
+      // 紧接着发出后续关机日志并同步刷盘：绝不能因文件尾已匹配就跳过批 3。
+      log.info('beginShutdown timeoutMs=2000 reason=uncaughtException');
+      logger.flushMainLogSync({ enterSyncMode: true });
+
+      const content = fs.readFileSync(mainLogPath, 'utf8');
+      const repeatedCount = content.split('repeated-identical-fatal').length - 1;
+      expect(repeatedCount).toBe(2);
+      const secondRepeatedPos = content.lastIndexOf('repeated-identical-fatal');
+      const shutdownPos = content.indexOf('beginShutdown timeoutMs=2000 reason=uncaughtException');
+      expect(secondRepeatedPos).toBeLessThan(shutdownPos);
+
+      heldDone.shift()!();
+      await vi.advanceTimersByTimeAsync(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('keeps async logging working without duplicates after a one-off flushMainLogSync() without enterSyncMode', async () => {
     // reset-modules: fresh logger instance not latched into sync mode.
