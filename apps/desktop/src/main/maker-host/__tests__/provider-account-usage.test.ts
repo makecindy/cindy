@@ -1421,6 +1421,14 @@ describe('Command Code subscription quota', () => {
     // Mixed-route provider prioritizes MiMo when agent omitted, and respects explicit agent pinning.
     expect(resolveProviderAccountUsage('mimo-mixed')?.integrationId).toBe('mimo-token-plan-quota-v1');
     expect(resolveProviderAccountUsage('mimo-mixed', 'claude-code')?.integrationId).toBe('deepseek-balance-v1');
+    // Unpinned reads fall through to the MiMo runtime that actually has a stored key (review #4811357331).
+    setAccountUsageKeyReader((_id, agent) => (agent === 'codex' ? 'tp-codex-only-key' : null));
+    expect(resolveProviderAccountUsage('mimo-cn')).toMatchObject({
+      integrationId: 'mimo-token-plan-quota-v1',
+      agent: 'codex',
+      key: 'tp-codex-only-key',
+    });
+    setAccountUsageKeyReader(() => 'tp-personal-secret-key');
 
     const [cc, codex] = await Promise.all([
       readProviderAccountUsage({ providerId: 'mimo-cn', agent: 'claude-code' }),

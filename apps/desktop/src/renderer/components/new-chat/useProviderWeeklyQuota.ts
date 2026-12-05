@@ -1,6 +1,7 @@
 import { currentStepFunPlanBuckets, isStepFunPlanProvider, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
 import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView, type MimoTokenPlanUsageSnapshot } from '../../../shared/mimoTokenPlanUsage';
 import { PROVIDER_ACCOUNT_USAGE_AGENTS } from '../../../shared/providerAccountUsage';
+import { isBailianPersonalProviderView } from '@/lib/providerAccountUsageView';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import type { KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
 import type { OpenCodeGoUsageSnapshot } from '../../../shared/opencodeGoUsage';
@@ -206,7 +207,9 @@ export function useProviderUsageSnapshots(
     undefined,
     provider.id,
   );
-  const mimoAgent = source === 'mimo-token-plan'
+  // Leave the engine unset so the main process picks whichever MiMo route has a stored key.
+  // Only a connection that also has a Bailian route needs pinning: unpinned reads go to Bailian first.
+  const mimoAgent = source === 'mimo-token-plan' && isBailianPersonalProviderView(provider)
     ? PROVIDER_ACCOUNT_USAGE_AGENTS.find((agent) => isMimoTokenPlanUsageProviderView(provider, agent))
     : undefined;
   const accountUsage = useProviderAccountUsage(
