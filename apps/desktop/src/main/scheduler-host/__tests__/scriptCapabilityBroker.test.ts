@@ -1619,6 +1619,10 @@ describe("SchedulerScriptCapabilityBroker state capabilities", () => {
       .rejects.toMatchObject({ code: "STALE_GENERATION" });
     await expect(broker.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), { schedule: schedule({ id: "sched-1" }), generation: 1 }))
       .rejects.toMatchObject({ code: "STALE_GENERATION" });
+    await expect(broker.call({ method: "host.capabilities", params: {} }, new Set([]), { schedule: schedule({ id: "sched-1" }), generation: 1 }))
+      .rejects.toMatchObject({ code: "STALE_GENERATION" });
+    await expect(broker.call({ method: "notify", params: { title: "t", body: "b" } }, new Set(["notify"]), { schedule: schedule({ id: "sched-1" }), generation: 1 }))
+      .rejects.toMatchObject({ code: "STALE_GENERATION" });
     const fresh = new SharedBroker({} as never, {
       residentStateStore: new ResidentStateStore(dir),
       residentLeaseStore: {

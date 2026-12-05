@@ -93,6 +93,7 @@ export class ResidentScriptExecutor {
   private stderrWindowStart = Date.now();
   private stderrWindowCount = 0;
   private stderrDropped = 0;
+  private killFallbackTimer: NodeJS.Timeout | null = null;
   private readonly stderrLinesPerSecond: number;
   private peerProtocol: 'cindy-script/1' | 'xdt-maker-script/1' | null = null;
   private readonly session = createScriptFrameSession({ mode: 'resident' });
@@ -196,6 +197,8 @@ export class ResidentScriptExecutor {
     child.stdout?.on('data', (chunk: Buffer) => this.onStdout(chunk));
     child.stderr?.on('data', (chunk: Buffer) => this.onStderr(chunk));
     child.on('error', error => this.handleExit(null, null, error));
+    // 子进程可能让后代继承 stdio，导致 close 迟迟不来；exit 已经能判定主进程结束。
+    child.on('exit', (code, signal) => this.handleExit(code, signal));
     child.on('close', (code, signal) => this.handleExit(code, signal));
     this.writeFrame({
       type: 'start' as const,
@@ -279,6 +282,15 @@ export class ResidentScriptExecutor {
       } catch {
         // ignore
       }
+    }
+    // 子进程句柄极端情况下不回调 close（僵尸/重建句柄），不能让监督器永久等退出。
+    if (!this.killFallbackTimer) {
+      this.killFallbackTimer = setTimeout(() => {
+        if (!this.exited) {
+          this.handleExit(null, 'SIGKILL', new Error('执行体在强制终止后未退出'));
+        }
+      }, 2_000);
+      this.killFallbackTimer.unref?.();
     }
   }
 
@@ -429,7 +441,14 @@ export class ResidentScriptExecutor {
   private handleExit(code: number | null, signal: NodeJS.Signals | null, error?: Error): void {
     if (this.exited) return;
     this.exited = true;
+    if (this.killFallbackTimer) {
+      clearTimeout(this.killFallbackTimer);
+      this.killFallbackTimer = null;
+    }
     this.exitInfo = { code, signal, ...(error ? { error } : {}) };
+    // 正常退出同样要撤销进程面板登记，否则面板会留下一个已经不存在的脚本条目。
+    this.unregisterProcess?.();
+    this.unregisterProcess = null;
     if (this.eventWaiter) {
       const waiter = this.eventWaiter;
       this.eventWaiter = null;

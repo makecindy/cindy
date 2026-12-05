@@ -354,6 +354,9 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
     context: { schedule: Schedule; runId?: string; generation?: number },
   ): Promise<unknown> {
     const params = request.params;
+    // 代次门卫放在所有方法之前：旧执行体的通道连元方法和只读工具都不该再触达。
+    // 非 resident 调用保持同步登记（无代次时不插入微任务边界，既有通道时序不变）。
+    if (context.generation !== undefined) await this.assertResidentGeneration(context);
     // runId 维度隔离:scheduler 并发跑多个 schedule 时,broker 单例的在途
     // 登记簿按 run 分桶,finalizeActiveCalls 只收本 run(缺省进共享桶)。
     const runId = context.runId ?? '';
@@ -641,7 +644,6 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
         };
       }
       case 'state.get': {
-        await this.assertResidentGeneration(context);
         requireCapability(granted, 'state.get');
         const store = resolveResidentStateStore(this.runtime);
         if (!store) fail('UNSUPPORTED_CAPABILITY', 'Automation state is unavailable on this host');
@@ -651,7 +653,6 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
         return { key, found, value: found ? (state[key] ?? null) : null };
       }
       case 'notify': {
-        await this.assertResidentGeneration(context);
         requireCapability(granted, 'notify');
         const notifyUser = this.runtime.notifyUser;
         if (!notifyUser) fail('UNSUPPORTED_CAPABILITY', 'Notifications are unavailable on this host');
@@ -672,7 +673,6 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
         return { delivered: true, remaining: 10 - recent.length };
       }
       case 'state.set': {
-        await this.assertResidentGeneration(context);
         requireCapability(granted, 'state.set');
         const store = resolveResidentStateStore(this.runtime);
         if (!store) fail('UNSUPPORTED_CAPABILITY', 'Automation state is unavailable on this host');

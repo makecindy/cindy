@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Schedule, ScheduleResidentConfig } from '@cindy/maker-scheduler';
 
 import type { ResidentLease, ResidentLeaseStore } from '../resident-lease-store';
-import { ResidentSupervisor } from '../resident-supervisor';
+import { ResidentSupervisor, sumProcessTreeKb } from '../resident-supervisor';
 import { QUIT_RESWEEP_BUDGET_MS } from '../../quit-budget';
 import type { ResidentExecutorOptions, ResidentScriptExecutor } from '../resident-script-runner';
 
@@ -79,7 +79,10 @@ function schedule(overrides: Partial<Schedule> = {}): Schedule {
 type FakeOptions = {
   exitOnStop?: boolean;
   ready?: boolean;
+  /** 在 start 后延迟这么久再发 ready（fake timer 下单位毫秒）。 */
+  readyAfterMs?: number;
   sendEvent?: (seq: number) => Promise<unknown>;
+  dropped?: number;
 };
 
 function makeFake(events: FakeOptions = {}) {
@@ -96,10 +99,13 @@ function makeFake(events: FakeOptions = {}) {
     hasExited: false,
     lastActiveAtValue: Date.now(),
     stderrTail: '',
+    stderrDroppedCount: events.dropped ?? 0,
     appendRestartMarker: () => {},
     start: () => {
       if (events.ready === false) return;
-      queueMicrotask(() => options.onReady({ type: 'ready', protocol: 'cindy-script/1', lifecycle: 'resident', heartbeatIntervalMs: 1_000 }));
+      const ready = () => options.onReady({ type: 'ready', protocol: 'cindy-script/1', lifecycle: 'resident', heartbeatIntervalMs: 1_000 });
+      if (events.readyAfterMs !== undefined) setTimeout(ready, events.readyAfterMs);
+      else queueMicrotask(ready);
     },
     sendEvent: (seq: number) =>
       events.sendEvent?.(seq) ??
@@ -188,6 +194,32 @@ describe('ResidentSupervisor lifecycle', () => {
     expect(leaseStore.rows.get(input.id)?.generation).toBe(2);
   });
 
+  it('ignores a script self-reported memory reading when the host samples a leak', async () => {
+    const sampled: number[] = [];
+    const { supervisor, fakes } = harness({
+      fake: { ready: true },
+      supervisor: {
+        sampleMemoryMb: async () => {
+          sampled.push(Date.now());
+          return 300;
+        },
+      },
+    });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    // 每次心跳都自报 1MB：不能让宿主侧连续超限计数被清零。重启后代次会换执行体，
+    // 心跳必须发给当前执行体，否则用例会先撞上心跳超时而不是内存上限。
+    for (let i = 0; i < 30; i += 1) {
+      const current = fakes[fakes.length - 1]!.executor as unknown as { options: ResidentExecutorOptions };
+      current.options.onHeartbeat({ type: 'heartbeat', protocol: 'cindy-script/1', memoryBytes: 1024 * 1024 });
+      await vi.advanceTimersByTimeAsync(1_000);
+      if (fakes[0]!.state.killCalls > 0) break;
+    }
+    expect(sampled.length).toBeGreaterThanOrEqual(3);
+    expect(fakes[0]!.state.killCalls).toBe(1);
+    expect(supervisor.statusFor(input.id).state).toBe('backoff');
+  });
+
   it('fails an executor that never becomes ready within the start timeout', async () => {
     const { supervisor, fakes } = harness({ fake: { ready: false } });
     const input = schedule();
@@ -203,6 +235,57 @@ describe('ResidentSupervisor lifecycle', () => {
     await vi.advanceTimersByTimeAsync(1_100);
     expect((await outcome)?.message).toMatch(/启动超时|未发出 ready/);
     expect(fakes[0]!.state.killCalls).toBe(1);
+    // 启动超时是可重试故障，不应打成「未 ready 硬熔断」。
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(supervisor.statusFor(input.id).state).not.toBe('circuit_open');
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(fakes.length).toBe(2);
+  });
+
+  it('does not count a slow start as a dead heartbeat after restart', async () => {
+    const { supervisor, fakes } = harness({ fake: { readyAfterMs: 1_500 } });
+    const input = schedule({
+      residentConfig: config({ heartbeatTimeoutMs: 1_000, startTimeoutMs: 5_000 }),
+    });
+    const started = supervisor.ensure({
+      schedule: input,
+      config: input.residentConfig as Required<ScheduleResidentConfig>,
+      signal: signal(),
+    });
+    await vi.advanceTimersByTimeAsync(1_600);
+    await started;
+    expect(fakes).toHaveLength(1);
+    // 心跳超时 → 杀 → 退避 1s；第二个实例启动慢于心跳超时，但不能被当死。
+    await vi.advanceTimersByTimeAsync(2_000);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(fakes).toHaveLength(2);
+    expect(fakes[0]!.state.killCalls).toBe(1);
+    expect(fakes[1]!.state.killCalls).toBe(0);
+    expect(supervisor.statusFor(input.id).state).toBe('ready');
+  });
+
+  it('keeps starting after an aborted ensure so the next caller can reuse it', async () => {
+    const { supervisor, fakes } = harness({ fake: { readyAfterMs: 500 } });
+    const input = schedule();
+    const controller = new AbortController();
+    const started = supervisor.ensure({
+      schedule: input,
+      config: input.residentConfig as Required<ScheduleResidentConfig>,
+      signal: controller.signal,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    controller.abort();
+    await expect(started).rejects.toThrow(/aborted/);
+    // 取消等待不等于停掉执行体：不应把刚拉起的子进程杀掉。
+    expect(fakes[0]!.state.stopCalls).toBe(0);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(supervisor.statusFor(input.id).state).toBe('ready');
+    await expect(supervisor.ensure({
+      schedule: input,
+      config: input.residentConfig as Required<ScheduleResidentConfig>,
+      signal: signal(),
+    })).resolves.toBeUndefined();
+    expect(fakes).toHaveLength(1);
   });
 
   it('keeps a long event alive while heartbeats keep arriving', async () => {
@@ -290,6 +373,21 @@ describe('ResidentSupervisor lifecycle', () => {
     expect(fakes[0]!.state.killCalls).toBe(1);
     expect(supervisor.statusFor(input.id).state).toBe('stopped');
     await vi.advanceTimersByTimeAsync(5_000);
+    expect(fakes).toHaveLength(1);
+  });
+
+  it('cancels a pending backoff restart when a newer generation took over', async () => {
+    const { supervisor, leaseStore, fakes } = harness({ fake: { ready: true } });
+    const input = schedule();
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    fakes[0]!.executor.kill();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(supervisor.statusFor(input.id).state).toBe('backoff');
+
+    const row = leaseStore.rows.get(input.id)!;
+    leaseStore.rows.set(input.id, { ...row, generation: row.generation + 1 });
+    await vi.advanceTimersByTimeAsync(1_500);
+    expect(supervisor.statusFor(input.id).state).toBe('stopped');
     expect(fakes).toHaveLength(1);
   });
 
@@ -432,6 +530,137 @@ describe('ResidentSupervisor lifecycle', () => {
     expect(Date.now() - started).toBeLessThanOrEqual(QUIT_RESWEEP_BUDGET_MS + 50);
     expect(fakes[0]!.state.killCalls).toBe(1);
     expect(supervisor.statusFor(input.id).state).toBe('stopped');
+  });
+
+  it('coalesces concurrent ensures for the same schedule into one executor', async () => {
+    const { supervisor, fakes } = harness({ fake: { readyAfterMs: 200 } });
+    const input = schedule();
+    const config = input.residentConfig as Required<ScheduleResidentConfig>;
+    const first = supervisor.ensure({ schedule: input, config, signal: signal() });
+    const second = supervisor.ensure({ schedule: input, config, signal: signal() });
+    await vi.advanceTimersByTimeAsync(200);
+    await Promise.all([first, second]);
+    expect(fakes).toHaveLength(1);
+    expect(supervisor.statusFor(input.id).state).toBe('ready');
+  });
+
+  it('makes repeated shutdown calls idempotent', async () => {
+    const { supervisor, fakes } = harness({ fake: { ready: true } });
+    const input = schedule();
+    await supervisor.ensure({
+      schedule: input,
+      config: input.residentConfig as Required<ScheduleResidentConfig>,
+      signal: signal(),
+    });
+    const first = supervisor.shutdown(2_500);
+    const second = supervisor.shutdown(2_500);
+    expect(second).toBe(first);
+    await vi.advanceTimersByTimeAsync(100);
+    await Promise.all([first, second]);
+    expect(fakes[0]!.state.stopCalls).toBe(1);
+  });
+
+  it('reports dropped stderr lines in the exit error', async () => {
+    const { supervisor, fakes, leaseStore } = harness({ fake: { ready: true, dropped: 7 } });
+    const input = schedule();
+    await supervisor.ensure({
+      schedule: input,
+      config: input.residentConfig as Required<ScheduleResidentConfig>,
+      signal: signal(),
+    });
+    fakes[0]!.executor.kill();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(leaseStore.rows.get(input.id)?.lastError).toMatch(/丢弃 7 行/);
+  });
+
+  it('does not start a fresh executor for a release during the cooldown window', async () => {
+    const { supervisor, fakes } = harness({
+      fake: { ready: true },
+      supervisor: { sampleMemoryMb: async () => null, notify: () => {} },
+    });
+    const input = schedule({ residentConfig: config({ maxRestartsPerHour: 0, heartbeatTimeoutMs: 60_000 }) });
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    fakes[0]!.executor.kill();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(supervisor.statusFor(input.id).state).toBe('circuit_open');
+
+    await supervisor.release({ schedule: input, signal: signal() });
+    expect(supervisor.statusFor(input.id).state).toBe('stopped');
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(supervisor.statusFor(input.id).state).toBe('stopped');
+    expect(fakes).toHaveLength(1);
+  });
+
+  it('does not reopen the breaker when released while waiting for cooldown', async () => {
+    const notified: string[] = [];
+    const { supervisor, fakes } = harness({
+      fake: { ready: true },
+      supervisor: {
+        sampleMemoryMb: async () => null,
+        notify: ({ kind, reason }) => {
+          notified.push(`${kind}:${reason}`);
+        },
+      },
+    });
+    const input = schedule({ residentConfig: config({ maxRestartsPerHour: 0, heartbeatTimeoutMs: 60_000 }) });
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    fakes[0]!.executor.kill();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(supervisor.statusFor(input.id).state).toBe('circuit_open');
+
+    await supervisor.release({ schedule: input, signal: signal() });
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(supervisor.statusFor(input.id).state).toBe('stopped');
+    expect(fakes).toHaveLength(1);
+    expect(notified).toHaveLength(1);
+  });
+
+  it('sweeps the previous generation before starting and never kills its own executor', async () => {
+    const { supervisor, leaseStore, fakes } = harness({ fake: { ready: true } });
+    const input = schedule();
+    leaseStore.rows.set(input.id, {
+      scheduleId: input.id,
+      generation: 7,
+      state: 'ready',
+      pid: 8_888,
+      startedAt: 900_000,
+      lastActiveAt: 900_000,
+      restartCount: 0,
+      restartTimestamps: [],
+      lastError: null,
+      updatedAt: 900_000,
+    });
+    const killed: number[] = [];
+    const deps = supervisor as unknown as { deps: Record<string, unknown> };
+    deps.deps.isPidAlive = (pid: number) => pid === 8_888 || pid === fakes[0]?.executor.pid;
+    deps.deps.readProcessStartTime = async (pid: number) => {
+      if (pid === 8_888) return 900_000;
+      return fakes[0]?.executor.startedAt ?? null;
+    };
+    deps.deps.killProcessTree = (pid: number) => killed.push(pid);
+
+    await supervisor.ensure({ schedule: input, config: input.residentConfig as Required<ScheduleResidentConfig>, signal: signal() });
+    expect(killed).toEqual([8_888]);
+    expect(fakes).toHaveLength(1);
+    expect(fakes[0]!.state.killCalls).toBe(0);
+    expect(supervisor.statusFor(input.id).state).toBe('ready');
+
+    // 启动后并发触发的清扫仍必须跳过本实例持有的执行体。
+    expect(await supervisor.sweepOrphans()).toBe(0);
+    expect(killed).toEqual([8_888]);
+    expect(fakes[0]!.state.killCalls).toBe(0);
+  });
+
+  it('sums a Windows process tree instead of only the root working set', () => {
+    const rows = [
+      { pid: 10, ppid: 1, memoryKb: 100 },
+      { pid: 11, ppid: 10, memoryKb: 50 },
+      { pid: 12, ppid: 11, memoryKb: 25 },
+      { pid: 13, ppid: 10, memoryKb: 5 },
+      { pid: 14, ppid: 1, memoryKb: 999 },
+    ];
+    expect(sumProcessTreeKb(rows, 10)).toBe(180);
+    expect(sumProcessTreeKb(rows, 99)).toBeNull();
   });
 
   it('uses the stop grace and force-kills when the script ignores stop', async () => {

@@ -234,8 +234,12 @@ export function createProcessMonitorSampler(
         memoryKb += member.memoryKb;
         if (!isOsHelperProcess(member)) processCount += 1;
       }
+      // 常驻脚本与 task-host 一样由本进程实际 spawn 并登记，允许从面板终止；
+      // 其余角色仍不提供终止授权。
       const terminable =
-        row.startIdentity != null && registrationMatchesKind && registeredRole === 'task-host';
+        row.startIdentity != null &&
+        registrationMatchesKind &&
+        (registeredRole === 'task-host' || (kind === 'script' && registeredRole === 'control-plane-service'));
       const liveSessionId =
         registrationMatchesKind ? registration?.sessionId ?? null : null;
       // 标题解析在后台进行（不阻塞采样帧）：首帧可能还没有，下一帧生效；

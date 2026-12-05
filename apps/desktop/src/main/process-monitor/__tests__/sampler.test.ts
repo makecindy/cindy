@@ -157,6 +157,29 @@ describe('createProcessMonitorSampler', () => {
     });
   });
 
+  it('常驻脚本由控制面登记时可从资源面板终止', async () => {
+    const { sampler } = makeHarness({
+      snapshot: snapshotOf([
+        osRow({ pid: 706, ppid: SELF_PID, cmdLineLower: 'python resident.py' }),
+      ]),
+      deps: {
+        resolveAgentProcessRegistration: (pid) => ({
+          kind: 'script',
+          role: 'control-plane-service',
+          sessionId: null,
+          instanceId: `instance:${pid}`,
+          label: '夜间巡检',
+        }),
+      },
+    });
+    expect(entryByPid(await sampler.sample(), 706)).toMatchObject({
+      kind: 'agent-script',
+      label: '夜间巡检',
+      terminable: true,
+      processInstanceId: 'instance:706',
+    });
+  });
+
   it('Codex 角色未知时按不可终止处理', async () => {
     const { sampler } = makeHarness({
       snapshot: snapshotOf([

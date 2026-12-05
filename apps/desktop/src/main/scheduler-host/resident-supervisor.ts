@@ -92,6 +92,8 @@ interface Instance {
   generation: number;
   state: ResidentInstanceState;
   everReady: boolean;
+  /** 启动超时已被 watchdog 记账；随后退出走重启而不是「未 ready 硬熔断」。 */
+  startTimedOut: boolean;
   desired: boolean;
   stopping: boolean;
   executor: ResidentScriptExecutor | null;
@@ -111,7 +113,10 @@ interface Instance {
   circuitUntil: number | null;
   hardCircuit: boolean;
   backoffTimer: ReturnType<typeof setTimeout> | null;
+  /** 已为哪一代安排过退避重启；同一代退出与启动等待会同时报错，只能记一次。 */
+  restartScheduledGeneration: number | null;
   starting: Promise<void> | null;
+  attaching: Promise<void> | null;
   readyWaiters: Array<{ resolve(): void; reject(error: Error): void }>;
   pendingEvent: PendingEvent | null;
   releaseWaiters: Array<() => void>;
@@ -140,6 +145,7 @@ export class ResidentSupervisor {
   private watchdog: ReturnType<typeof setInterval> | null = null;
   private lastTickAt = 0;
   private shuttingDown = false;
+  private shutdownPromise: Promise<void> | null = null;
   private sweeping: Promise<number> | null = null;
 
   constructor(private readonly deps: ResidentSupervisorDeps) {
@@ -218,7 +224,7 @@ export class ResidentSupervisor {
         inst.pendingEvent = null;
         inst.state = 'ready';
         inst.lastActivityAt = this.now();
-        inst.consecutiveMemoryOver = 0;
+        // 内存连续超限只由宿主采样复位：脚本自己报的 memoryBytes 不能清零计数。
         void this.flushLease(inst, { state: 'ready', lastActiveAt: inst.lastActivityAt });
         if (!outcome.frame.ok) {
           const message = outcome.frame.error?.message ?? '执行体报告事件失败';
@@ -286,17 +292,22 @@ export class ResidentSupervisor {
   }
 
   /** 应用退出：停止接收事件，全部发停止，预算内等待后杀树；不阻塞调用方超过预算。 */
-  async shutdown(budgetMs: number): Promise<void> {
+  shutdown(budgetMs: number): Promise<void> {
+    if (this.shutdownPromise) return this.shutdownPromise;
     this.shuttingDown = true;
     this.clearWatchdog();
     const instances = [...this.instances.values()];
-    await Promise.all(instances.map(async inst => {
+    this.shutdownPromise = Promise.all(instances.map(async inst => {
       inst.desired = false;
       inst.stopping = true;
       this.clearBackoff(inst);
       const budget = Math.max(1, Math.min(budgetMs, inst.config.stopGraceMs));
-      await this.stopInstance(inst, new AbortController().signal, budget);
-    }));
+      // stopInstance 在宽限耗尽后还会等 1s 确认进程树退出；退出预算要把它算进去，
+      // 否则应用退出总耗时会超过调用方给的预算。
+      const grace = Math.max(1, budget - 1_000);
+      await this.stopInstance(inst, new AbortController().signal, grace);
+    })).then(() => {});
+    return this.shutdownPromise;
   }
 
   /** 启动时按租约核对并清理上一代执行体。返回清理数量（测试/日志用）。 */
@@ -306,8 +317,18 @@ export class ResidentSupervisor {
       const store = this.deps.leaseStore as ResidentLeaseStore & { list?: () => Promise<ResidentLease[]> };
       const leases = typeof store.list === 'function' ? await store.list() : [];
       let cleaned = 0;
+      // 本进程正在监督的执行体不是孤儿：takeover 刚写入同一代租约时，扫到的
+      // 就是自己刚起的 pid，误杀会立刻触发重启甚至硬熔断。
+      const localPids = new Set<number>();
+      for (const instance of this.instances.values()) {
+        if (instance.executor && !instance.executor.hasExited) {
+          const pid = instance.executor.pid;
+          if (pid !== null) localPids.add(pid);
+        }
+      }
       for (const lease of leases) {
         if (!lease.pid || !ACTIVE_LEASE_STATES.has(lease.state)) continue;
+        if (localPids.has(lease.pid)) continue;
         try {
           const alive = this.deps.isPidAlive ? this.deps.isPidAlive(lease.pid) : isPidAlive(lease.pid);
           if (!alive) {
@@ -412,6 +433,7 @@ export class ResidentSupervisor {
       generation: 0,
       state: 'stopped',
       everReady: false,
+      startTimedOut: false,
       desired: false,
       stopping: false,
       executor: null,
@@ -431,7 +453,9 @@ export class ResidentSupervisor {
       circuitUntil: null,
       hardCircuit: false,
       backoffTimer: null,
+      restartScheduledGeneration: null,
       starting: null,
+      attaching: null,
       readyWaiters: [],
       pendingEvent: null,
       releaseWaiters: [],
@@ -461,6 +485,23 @@ export class ResidentSupervisor {
     if (inst.starting) {
       await this.waitForReady(inst, signal, waitMs);
       return;
+    }
+    if (inst.attaching) {
+      // 另一个 ensure 正在接管并拉起同一个执行体：不能并发再起一个，也不能在
+      // 它落 pid 之前做孤儿清扫（清扫只看库里的租约，会扫到上一代 pid）。
+      try {
+        await inst.attaching;
+      } catch {
+        // 启动失败走下面的常规分支重新判断/重试。
+      }
+      if (inst.executor && !inst.executor.hasExited) {
+        if (inst.state === 'ready' || inst.state === 'busy') return;
+        this.killExecutor(inst, 'stale-state');
+      }
+    }
+    if (!inst.executor) {
+      // 启动前先回收上一代残留：否则旧执行体与本代并存，事件/能力可能发错代次。
+      await this.sweepOrphans();
     }
     if (inst.executor && !inst.executor.hasExited) {
       // 活着的旧执行体：只有 ready/busy 才可复用，其余状态先回收。
@@ -535,6 +576,8 @@ export class ResidentSupervisor {
       inst.lastError = null;
       inst.state = 'starting';
       inst.everReady = false;
+      inst.startTimedOut = false;
+      inst.lastActivityAt = this.now();
       inst.startedAt = null;
       inst.pid = null;
       let executor: ResidentScriptExecutor | null = null;
@@ -556,6 +599,8 @@ export class ResidentSupervisor {
         heartbeatIntervalMs: inst.config.heartbeatIntervalMs,
         handleCall: (method, params) => {
           if (!stillCurrent()) return Promise.reject(codeError('STALE_GENERATION', '执行体代次已失效'));
+          // 任何入站帧都算活性：工具调用往返可能比心跳间隔更长，不能只看心跳。
+          inst.lastActivityAt = this.now();
           return this.deps.callCapability({
             schedule: inst.schedule,
             generation: inst.generation,
@@ -600,6 +645,13 @@ export class ResidentSupervisor {
       await this.waitForStartOutcome(inst, signal);
     })();
     inst.starting = job;
+    let tracked: Promise<void>;
+    tracked = job.finally(() => {
+      if (inst.attaching === tracked) inst.attaching = null;
+    });
+    // job 由本方法 await；派生出的 tracked 失败不能被当成未处理拒绝。
+    void tracked.catch(() => {});
+    inst.attaching = tracked;
     try {
       await job;
     } finally {
@@ -610,6 +662,10 @@ export class ResidentSupervisor {
   private waitForStartOutcome(inst: Instance, signal?: AbortSignal): Promise<void> {
     // ready 可能早于本等待注册（极快启动/测试替身），先按当前状态结算，避免空等到超时。
     if (inst.state === 'ready' || inst.state === 'busy') return Promise.resolve();
+    // 启动等待注册前就进入终态（未 ready 即退出、被释放或熔断）时立即失败，不能空等到启动超时。
+    if (inst.state === 'circuit_open' || inst.state === 'failed' || inst.state === 'stopped') {
+      return Promise.reject(new Error(inst.lastError ?? '执行体启动失败'));
+    }
     if (signal?.aborted) return Promise.reject(abortError());
     return new Promise<void>((resolve, reject) => {
       let settled = false;
@@ -628,7 +684,8 @@ export class ResidentSupervisor {
         reject: (error: Error) => finish(error),
       };
       const onAbort = () => {
-        inst.executor?.sendStop('aborted');
+        // 等待方取消不等于执行体要停：启动继续在后台完成，下一次 ensure 直接复用。
+        // 若启动最终失败，startInstance 的超时/退出路径仍会回收并按策略重启。
         finish(abortError());
       };
       const timer = setTimeout(() => {
@@ -637,6 +694,7 @@ export class ResidentSupervisor {
           return;
         }
         inst.lastError = '执行体未在启动超时内就绪';
+        inst.startTimedOut = true;
         this.killExecutor(inst, 'start-timeout');
         finish(new Error(inst.lastError));
       }, inst.config.startTimeoutMs);
@@ -651,6 +709,7 @@ export class ResidentSupervisor {
     if (inst.state === 'circuit_open' || inst.state === 'stopping' || inst.state === 'completed') return;
     inst.state = 'ready';
     inst.everReady = true;
+    inst.startTimedOut = false;
     inst.attempt = 0;
     inst.lastActivityAt = this.now();
     inst.pid = inst.executor.pid;
@@ -677,18 +736,9 @@ export class ResidentSupervisor {
 
   private handleHeartbeat(inst: Instance, frame: { memoryBytes?: number }): void {
     inst.lastActivityAt = this.now();
-    if (frame.memoryBytes !== undefined) {
-      const mb = frame.memoryBytes / (1024 * 1024);
-      inst.lastMemoryMb = mb;
-      if (mb > inst.config.memoryLimitMb) {
-        inst.consecutiveMemoryOver += 1;
-        if (inst.consecutiveMemoryOver >= MEMORY_LIMIT_STREAK) {
-          inst.lastError = `内存连续 ${MEMORY_LIMIT_STREAK} 次超过 ${inst.config.memoryLimitMb}MB`;
-          this.killExecutor(inst, 'memory-limit');
-        }
-      } else {
-        inst.consecutiveMemoryOver = 0;
-      }
+    // 自报值只用于展示；内存压力计数只看宿主采样（D8）。
+    if (typeof frame.memoryBytes === 'number' && Number.isFinite(frame.memoryBytes)) {
+      inst.lastMemoryMb = Math.round(frame.memoryBytes / (1024 * 1024));
     }
     if (this.now() - inst.lastLeaseFlushAt >= LEASE_ACTIVITY_FLUSH_MS) {
       void this.flushLease(inst, { lastActiveAt: inst.lastActivityAt });
@@ -754,11 +804,25 @@ export class ResidentSupervisor {
       void this.flushLease(inst, { state: 'completed', pid: null, startedAt: null });
       return;
     }
-    const detail = info.error?.message ?? `code=${info.code ?? 'null'}`;
+    // 启动等待已经为这一代安排过重试（退出事件晚于启动 reject），不能再记一次重启。
+    if (inst.restartScheduledGeneration === inst.generation) return;
+    const dropped = inst.executor?.stderrDroppedCount ?? 0;
+    const detail = (info.error?.message ?? `code=${info.code ?? 'null'}`) +
+      (dropped > 0 ? `；stderr 超过每秒上限，丢弃 ${dropped} 行` : '');
     if (!inst.everReady) {
       inst.lastError = `未发出 ready 就结束（${detail}）`;
       this.settleReady(inst, new Error(inst.lastError));
-      this.openCircuit(inst, inst.lastError, true);
+      if (!inst.startTimedOut) {
+        this.openCircuit(inst, inst.lastError, true);
+        return;
+      }
+      // 启动超时属于可重试故障；只有「未超时却直接退出」才是硬熔断。
+      inst.startTimedOut = false;
+      if (!inst.desired || this.shuttingDown) {
+        void this.flushLease(inst, { state: 'failed', pid: null, startedAt: null, lastError: inst.lastError });
+        return;
+      }
+      this.scheduleRestart(inst, inst.lastError);
       return;
     }
     inst.state = 'failed';
@@ -786,6 +850,7 @@ export class ResidentSupervisor {
     inst.restartCount += 1;
     inst.attempt += 1;
     inst.state = 'backoff';
+    inst.restartScheduledGeneration = inst.generation;
     inst.lastError = reason;
     void this.flushLease(inst, {
       state: 'backoff',
@@ -799,6 +864,7 @@ export class ResidentSupervisor {
     this.clearBackoff(inst);
     inst.backoffTimer = setTimeout(() => {
       inst.backoffTimer = null;
+      inst.restartScheduledGeneration = null;
       if (!inst.desired || this.shuttingDown) return;
       void this.startInstance(inst).catch(error => {
         inst.lastError = error instanceof Error ? error.message : String(error);
@@ -806,6 +872,8 @@ export class ResidentSupervisor {
           scheduleId: inst.schedule.id,
           error: inst.lastError,
         });
+        // 退出回调已经为这一代安排过重启：启动等待随后也会 reject，不能再记一次。
+        if (inst.restartScheduledGeneration === inst.generation) return;
         if (!inst.everReady && inst.restartCount === 0) {
           this.openCircuit(inst, inst.lastError, true);
           return;
@@ -822,7 +890,9 @@ export class ResidentSupervisor {
     inst.circuitUntil = hard ? null : this.now() + inst.config.breakerCooldownMs;
     inst.lastError = reason;
     this.clearBackoff(inst);
+    this.settleReady(inst, new Error(reason));
     void this.flushLease(inst, { state: 'circuit_open', pid: null, startedAt: null, lastError: reason });
+    if (!inst.desired || this.shuttingDown) return;
     Promise.resolve(this.deps.notify?.({ schedule: inst.schedule, kind: 'circuit_open', reason })).catch(error => {
       this.deps.logger?.warn?.('[resident-supervisor] circuit notification failed', {
         scheduleId: inst.schedule.id,
@@ -916,6 +986,7 @@ export class ResidentSupervisor {
       clearTimeout(inst.backoffTimer);
       inst.backoffTimer = null;
     }
+    inst.restartScheduledGeneration = null;
   }
 
   private async flushLease(inst: Instance, patch: ResidentLeasePatch): Promise<void> {
@@ -942,12 +1013,18 @@ export class ResidentSupervisor {
   }
 
   private retireSuperseded(inst: Instance): void {
+    inst.desired = false;
+    inst.stopping = true;
+    this.clearBackoff(inst);
     if (inst.executor && !inst.executor.hasExited) {
-      inst.desired = false;
-      inst.stopping = true;
-      this.clearBackoff(inst);
       this.killExecutor(inst, 'generation-superseded');
+      return;
     }
+    // 没有执行体时也必须离开退避态：否则 watchdog 会按旧代次继续重启，
+    // 与库里更新的代次争抢同一份租约。
+    inst.state = 'stopped';
+    inst.pid = null;
+    this.settleReady(inst, new Error('generation superseded'));
   }
 
   // ===== 定时巡检 =====
@@ -981,10 +1058,19 @@ export class ResidentSupervisor {
     for (const id of ids) {
       const inst = this.instances.get(id);
       if (!inst) continue;
+      // 终态实例不再读库或推进状态机；对象留到 delete/重启，不影响下次管理。
+      if (inst.state === 'completed' || inst.state === 'failed') continue;
       if (inst.state === 'circuit_open' && !inst.hardCircuit && inst.circuitUntil !== null &&
         now >= inst.circuitUntil && inst.desired && !inst.stopping && !this.shuttingDown) {
         // 不清 circuitUntil：ready 时据此判定「冷却后的首次成功」并清零计数。
         void this.startInstance(inst).catch(error => {
+          if (!inst.desired || inst.stopping || this.shuttingDown) {
+            // 等待冷却期间被暂停/释放：不要再开熔断，也不要把暂停误判成故障。
+            inst.state = 'stopped';
+            inst.lastError = null;
+            this.settleReady(inst, new Error('执行体已停止'));
+            return;
+          }
           inst.lastError = error instanceof Error ? error.message : String(error);
           this.openCircuit(inst, inst.lastError, false);
         });
@@ -1022,22 +1108,29 @@ export class ResidentSupervisor {
         inst.lastMemorySampleAt = now;
         const pid = executor.pid;
         if (pid) {
-          const mb = await this.sampleMemory(pid);
-          if (mb !== null) {
-            inst.memorySamples += 1;
-            inst.lastMemoryMb = mb;
-            if (mb > inst.config.memoryLimitMb) {
-              inst.consecutiveMemoryOver += 1;
-              if (inst.consecutiveMemoryOver >= MEMORY_LIMIT_STREAK) {
-                inst.lastError = `内存连续 ${MEMORY_LIMIT_STREAK} 次超过 ${inst.config.memoryLimitMb}MB`;
-                this.killExecutor(inst, 'memory-limit');
-              }
-            } else {
-              inst.consecutiveMemoryOver = 0;
-            }
-          }
+          // 采样可能跨进程（Windows 进程树）耗时，不能阻塞其它执行体的心跳判定。
+          void this.checkMemoryPressure(inst, pid, inst.generation);
         }
       }
+    }
+  }
+
+  private async checkMemoryPressure(inst: Instance, pid: number, generation: number): Promise<void> {
+    const mb = await this.sampleMemory(pid);
+    if (mb === null) return;
+    // 采样期间可能已重启或停止：过期样本不能作用到新代次。
+    if (inst.generation !== generation || !inst.executor || inst.executor.hasExited) return;
+    if (inst.state !== 'ready' && inst.state !== 'busy') return;
+    inst.memorySamples += 1;
+    inst.lastMemoryMb = mb;
+    if (mb > inst.config.memoryLimitMb) {
+      inst.consecutiveMemoryOver += 1;
+      if (inst.consecutiveMemoryOver >= MEMORY_LIMIT_STREAK) {
+        inst.lastError = `内存连续 ${MEMORY_LIMIT_STREAK} 次超过 ${inst.config.memoryLimitMb}MB`;
+        this.killExecutor(inst, 'memory-limit');
+      }
+    } else {
+      inst.consecutiveMemoryOver = 0;
     }
   }
 
@@ -1137,19 +1230,8 @@ async function sampleRssMb(pid: number): Promise<number | null> {
       const match = /VmRSS:\s+(\d+) kB/.exec(status);
       return match ? Number(match[1]) / 1024 : null;
     }
+    if (process.platform === 'win32') return sampleWindowsTreeMb(pid);
     const { execFile } = await import('node:child_process');
-    if (process.platform === 'win32') {
-      const output = await new Promise<string>((resolve, reject) => {
-        execFile(
-          'powershell.exe',
-          ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid} -ErrorAction Stop).WorkingSet64`],
-          { windowsHide: true },
-          (error, stdout) => (error ? reject(error) : resolve(stdout)),
-        );
-      });
-      const bytes = Number(output.trim());
-      return Number.isFinite(bytes) ? bytes / (1024 * 1024) : null;
-    }
     const output = await new Promise<string>((resolve, reject) => {
       execFile('ps', ['-o', 'rss=', '-p', String(pid)], (error, stdout) => (error ? reject(error) : resolve(stdout)));
     });
@@ -1158,6 +1240,51 @@ async function sampleRssMb(pid: number): Promise<number | null> {
   } catch {
     return null;
   }
+}
+
+/** Windows 上只看根进程会漏掉脚本自己拉起的子进程；按进程树求和。 */
+let windowsTreeSnapshot: { at: number; rows: Promise<readonly { pid: number; ppid: number; memoryKb: number }[]> } | null = null;
+
+async function sampleWindowsTreeMb(pid: number): Promise<number | null> {
+  const now = Date.now();
+  if (!windowsTreeSnapshot || now - windowsTreeSnapshot.at > 5_000) {
+    windowsTreeSnapshot = {
+      at: now,
+      rows: import('../process-monitor/agent-scan.js').then(snapshot =>
+        snapshot.scanOsProcesses().then(result => result.rows),
+      ),
+    };
+  }
+  const rows = await windowsTreeSnapshot.rows;
+  const totalKb = sumProcessTreeKb(rows, pid);
+  return totalKb === null ? null : totalKb / 1024;
+}
+
+/** 按 PPID 子树求和；根不在快照里返回 null。导出让内存树口径有独立用例。 */
+export function sumProcessTreeKb(
+  rows: readonly { pid: number; ppid: number; memoryKb: number }[],
+  rootPid: number,
+): number | null {
+  const memoryByPid = new Map<number, number>();
+  const byParent = new Map<number, number[]>();
+  for (const row of rows) {
+    memoryByPid.set(row.pid, row.memoryKb);
+    const children = byParent.get(row.ppid);
+    if (children) children.push(row.pid);
+    else byParent.set(row.ppid, [row.pid]);
+  }
+  if (!memoryByPid.has(rootPid)) return null;
+  let totalKb = 0;
+  const stack = [rootPid];
+  const seen = new Set<number>();
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (seen.has(current)) continue;
+    seen.add(current);
+    totalKb += memoryByPid.get(current) ?? 0;
+    stack.push(...(byParent.get(current) ?? []));
+  }
+  return totalKb;
 }
 
 function killTree(pid: number): void {
