@@ -959,6 +959,8 @@ export interface CapacityWeightMemberInput {
   plan?: string | null;
   /** Canonical scoped quota group key, even when this group has no estimate yet. */
   quotaGroupKey?: string | null;
+  /** Live primary window duration; null when ambiguous, omitted for estimate-only inputs. */
+  primaryWindowMinutes?: number | null;
   /** Primary (weekly/monthly) capacity estimate for this member, if available. */
   estimate?: SubscriptionCapacityEstimate | null;
   /** Optional short-window (5h) capacity estimate for this member, if available. */
@@ -1121,8 +1123,8 @@ function medianPositive(values: readonly number[]): number | null {
  * Resolves comparable relative capacity weights across a set of subscription accounts / route
  * members using the 5-level cascade:
  *   1. Own ready calibrated capacity (`fullUsd`, or `fullWeightedTokens` converted cleanly).
- *   2. Calibrated sibling in the same family, quota group and plan tier.
- *   3. Calibrated sibling in the same family and quota group, scaled by tier multiplier ratio.
+ *   2. Calibrated sibling in the same family, quota group, window duration and plan tier.
+ *   3. Calibrated sibling in the same family, quota group and duration, scaled by tier multiplier ratio.
  *   4. Static plan-tier weekly USD prior (weights only, no fabricated token display).
  *   5. Unknown tier: median of comparable peers -> overall resolved median -> equal `1` (weights only).
  */
@@ -1134,8 +1136,12 @@ export function resolveMemberCapacityWeights(
   const parsed = members.map((member) => {
     const family = normalizeFamilyKey(member.family);
     const tier = normalizeCapacityPlanTier(family, member.plan);
-    const cohort = JSON.stringify([family, member.quotaGroupKey ?? null]);
-    const est = member.estimate?.status === 'ready' ? member.estimate : null;
+    const windowMinutes = member.primaryWindowMinutes === undefined
+      ? member.estimate?.windowMinutes ?? null
+      : member.primaryWindowMinutes;
+    const cohort = JSON.stringify([family, member.quotaGroupKey ?? null, windowMinutes]);
+    const est = member.estimate?.status === 'ready' && member.estimate.windowMinutes === windowMinutes
+      ? member.estimate : null;
     const shortEst = member.shortEstimate?.status === 'ready' ? member.shortEstimate : null;
     return { member, cohort, tier, est, shortEst };
   });

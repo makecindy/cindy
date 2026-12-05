@@ -657,7 +657,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     // An account taken out of the engine is the same engine: it borrows its sibling's calibration.
     expect(shares([
       { id: 'own', family: engine, plan: 'Pro', estimate: readyEst({ fullUsd: 900 }) },
-      { id: 'taken-out', family: `${engine}~a1b2c3d4`, plan: 'Pro' },
+      { id: 'taken-out', family: `${engine}~a1b2c3d4`, plan: 'Pro', primaryWindowMinutes: 10_080 },
     ])).toEqual([[50, 'calibrated'], [50, 'tier-calibrated']]);
   });
 
@@ -778,15 +778,41 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
   });
 
   it.each([
-    { donor: 'Claude', expectedWeight: 60 },
-    { donor: 'Gemini', expectedWeight: 100 },
-  ])('uses only comparable priced estimates to weigh unpriced calibration ($donor)', ({ donor, expectedWeight }) => {
+    { donor: 'Claude', donorMinutes: 10_080, expectedWeight: 60 },
+    { donor: 'Gemini', donorMinutes: 43_200, expectedWeight: 60 },
+    { donor: 'Gemini', donorMinutes: 10_080, expectedWeight: 100 },
+  ])('uses only comparable priced estimates to weigh unpriced calibration ($donor, $donorMinutes)', ({ donor, donorMinutes, expectedWeight }) => {
     const resolved = resolveMemberCapacityWeights([
-      { id: 'priced', family: 'plugin:agy', quotaGroupKey: capacityGroupPoolKey(donor), estimate: readyEst({ fullUsd: 100, fullWeightedTokens: 20_000_000 }) },
+      { id: 'priced', family: 'plugin:agy', quotaGroupKey: capacityGroupPoolKey(donor), estimate: readyEst({ windowMinutes: donorMinutes, fullUsd: 100, fullWeightedTokens: 20_000_000 }) },
       { id: 'unpriced', family: 'plugin:agy', quotaGroupKey: capacityGroupPoolKey('Gemini'), estimate: readyEst({ fullUsd: null, fullWeightedTokens: 20_000_000 }) },
     ]);
     expect(resolved[1]!.weight).toBeCloseTo(expectedWeight);
     expect(resolved[1]!.fullUsd).toBeNull();
+  });
+
+  it.each([
+    { plan: 'Plus', windowMinutes: 300, fullTokens: null, weightSource: 'plan-prior' },
+    { plan: 'Pro', windowMinutes: 300, fullTokens: null, weightSource: 'plan-prior' },
+    { plan: 'Plus', windowMinutes: 43_200, fullTokens: null, weightSource: 'plan-prior' },
+    { plan: 'Pro', windowMinutes: 10_080, fullTokens: 10_000_000_000, weightSource: 'tier-scaled' },
+    { plan: 'Plus', windowMinutes: 10_080, fullTokens: 1_000_000_000, weightSource: 'tier-calibrated' },
+  ])('borrows Codex capacity only for the live cycle ($plan, $windowMinutes)', ({ plan, windowMinutes, fullTokens, weightSource }) => {
+    const usage = (minutes: number, usedPercent: number, resetHours: number) => ({
+      codex: { buckets: { codex: { limitName: 'Codex', primary: {
+        windowMinutes: minutes, usedPercent, resetsAt: (NOW + resetHours * HOUR) / 1000,
+      } } } },
+    });
+    const donor = {
+      id: 'donor', name: 'Codex Plus', family: 'codex', plan: 'Plus', usage: usage(10_080, 0, 48),
+      capacity: [readyEst({ fullUsd: 500, fullTokens: 1_000_000_000 })],
+    };
+    const target = { id: 'target', name: 'Codex', family: 'codex', plan, usage: usage(windowMinutes, 90, 2) };
+    for (const members of [[donor, target], [target, donor]]) {
+      const pool = computeWeightedQuotaPool(members, NOW);
+      expect(pool.members.find((member) => member.id === 'target')).toMatchObject({ weightSource, fullTokens });
+      expect(pool.recovery.nextWave?.deltaTokens).toBe(fullTokens === null ? null : fullTokens * 0.9);
+      expect(pool.totalFullTokens).toBe(fullTokens === null ? null : donor.capacity[0]!.fullTokens! + fullTokens);
+    }
   });
 
   it.each([false, true])('keeps a distinct calibration for each quota bucket of one account (reversed: %s)', (reversed) => {

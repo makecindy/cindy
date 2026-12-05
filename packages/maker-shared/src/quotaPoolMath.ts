@@ -585,8 +585,7 @@ export function extractAccountQuotaState(
     levelWindows,
     canReadCapacityAmounts: (capacityAmountsAllowed ?? (groups.size === 1))
       && rawWindows.every((window) => window.kind !== 'scoped')
-      && hasUniqueCapacityWindows
-      && (!primaryEstimate || primaryEstimate.windowMinutes === mainWindow.windowMinutes),
+      && hasUniqueCapacityWindows,
     quotaGroupKey,
     primaryEstimate,
     shortEstimate: !shortWindow || shortEstimate?.windowMinutes === shortWindow.windowMinutes ? shortEstimate : null,
@@ -992,6 +991,7 @@ export function computeWeightedQuotaPool(
       family: input.usage?.claude ? 'claude' : input.usage?.codex ? 'codex' : input.family,
       plan: input.plan,
       quotaGroupKey: state.quotaGroupKey,
+      primaryWindowMinutes: state.canReadCapacityAmounts ? state.mainWindow?.windowMinutes ?? null : null,
       estimate: state.primaryEstimate,
       shortEstimate: state.shortEstimate,
     })),
