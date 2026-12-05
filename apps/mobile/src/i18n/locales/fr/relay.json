@@ -6,6 +6,17 @@
     "updateRequired": "Installez la dernière version de l’application pour utiliser Agent-Net.",
     "notConfigured": "Ce relais ne propose pas encore Agent-Net. Mettez-le à jour ou rejoignez un relais V2.",
     "failed": "Impossible de modifier les réglages Agent-Net. Vérifiez la connexion au relais et réessayez.",
+    "failedAt": "Impossible de modifier les réglages Agent-Net : échec de {{step}}.",
+    "approvalRequired": "Le serveur a refusé l’identité de ce téléphone : la réinscription nécessite une approbation (DEVICE_REENROLLMENT_REQUIRES_APPROVAL).",
+    "identityRevoked": "Le serveur a révoqué l’identité Agent-Net de ce téléphone (DEVICE_REVOKED).",
+    "steps": {
+      "availability": "la vérification de la disponibilité d’Agent-Net",
+      "identity": "la préparation de l’identité du téléphone",
+      "directory": "la préparation de l’annuaire signé des appareils",
+      "directoryCache": "la lecture de l’annuaire enregistré",
+      "rejoin": "la réinscription à Agent-Net",
+      "preferences": "l’enregistrement des réglages"
+    },
     "removedOff": "Ce téléphone a été retiré de votre compte, Agent-Net a donc été désactivé. Réactivez-le pour le réintégrer.",
     "refused": "Agent-Net a refusé ce téléphone : il se connecte sans Agent-Net pour le moment. Rejoignez Agent-Net pour vous y reconnecter.",
     "rejoin": "Rejoindre Agent-Net",

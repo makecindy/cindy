@@ -6,6 +6,17 @@
     "updateRequired": "请安装新版应用以使用 Agent-Net。",
     "notConfigured": "当前中转尚未提供 Agent-Net，请更新中转或加入 V2 中转。",
     "failed": "未能修改 Agent-Net 设置，请检查中转连接后重试。",
+    "failedAt": "未能修改 Agent-Net 设置：{{step}}失败。",
+    "approvalRequired": "服务端拒绝了此手机的身份：重新登记需要批准（DEVICE_REENROLLMENT_REQUIRES_APPROVAL）。",
+    "identityRevoked": "服务端已撤销此手机的 Agent-Net 身份（DEVICE_REVOKED）。",
+    "steps": {
+      "availability": "检查 Agent-Net 可用性",
+      "identity": "准备本机身份",
+      "directory": "准备签名设备名册",
+      "directoryCache": "读取已保存的设备名册",
+      "rejoin": "重新加入 Agent-Net",
+      "preferences": "保存设置"
+    },
     "removedOff": "这台手机已从账号中移除，Agent-Net 已自动关闭。重新打开即可重新加入。",
     "refused": "Agent-Net 拒绝了这台手机，现在先不用 Agent-Net 连接。重新加入后会再连 Agent-Net。",
     "rejoin": "重新加入 Agent-Net",

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useAuth } from '@/auth/AuthContext';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { MOBILE_VISUAL_MOCK_ENABLED, getOfficialAgentNetApiBaseUrl, getOfficialDeviceLinkApiBaseUrl } from '@/config/env';
 import { ActionInfoRow, SettingsGroup, SettingsSwitchRow } from '@/session/SettingsGroupRows';
@@ -10,8 +11,17 @@ import { ensureMobileAgentNetIdentity } from './agentNetIdentity';
 import { readMobileAgentNetDirectory, writeMobileAgentNetDirectory } from './agentNetDirectoryCache';
 import { setMobileAgentNetPreferences, useMobileAgentNetPreferences, waitForMobileAgentNetPreferences } from './agentNetPreferences';
 import { useMobileAgentNetIdentityRefused } from './agentNetRefusal';
-import { mobileAgentNetEnableFailureKey, mobileAgentNetRejoinFailureKey, prepareMobileAgentNetEnable, rejoinMobileDeviceForAgentNet,
+import { mobileAgentNetEnableFailureKey, mobileAgentNetFailureDiagnostic, mobileAgentNetRejoinFailureKey, prepareMobileAgentNetEnable, rejoinMobileDeviceForAgentNet,
   retryMobileAgentNetAfterRefusal } from './deviceRejoin';
+
+const FAILURE_STEPS = {
+  availability: 'relay.agentNet.steps.availability',
+  identity: 'relay.agentNet.steps.identity',
+  directory: 'relay.agentNet.steps.directory',
+  directoryCache: 'relay.agentNet.steps.directoryCache',
+  rejoin: 'relay.agentNet.steps.rejoin',
+  preferences: 'relay.agentNet.steps.preferences',
+} as const;
 
 export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
   const { t } = useTranslation(), auth = useAuth(), preferences = useMobileAgentNetPreferences();
@@ -32,6 +42,7 @@ export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
     if (busy) return;
     if (MOBILE_VISUAL_MOCK_ENABLED) { setMock(previous => ({ ...previous, ...patch })); return; }
     const owner = getMobileAuthOwner();
+    let step: keyof typeof FAILURE_STEPS = 'availability';
     setBusy(true); setMessage(null);
     try {
       if (patch.enabled) {
@@ -39,9 +50,14 @@ export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
         const options = { deviceId: auth.deviceId, deviceName, getAccessToken: auth.getAccessToken };
         // Signed roster first (offline: the stored one); a phone removed from the account rejoins here (deviceRejoin.ts).
         await prepareMobileAgentNetEnable({
-          identity: () => ensureMobileAgentNetIdentity(options),
-          refreshDirectory: async identity => writeMobileAgentNetDirectory(identity, await identity.api.directory()),
-          hasLocalDirectory: async identity => !!(await readMobileAgentNetDirectory(identity)),
+          identity: () => { step = 'identity'; return ensureMobileAgentNetIdentity(options); },
+          refreshDirectory: async identity => { step = 'directory'; await writeMobileAgentNetDirectory(identity, await identity.api.directory()); },
+          hasLocalDirectory: async identity => {
+            step = 'directoryCache';
+            const cached = !!(await readMobileAgentNetDirectory(identity));
+            step = 'directory';
+            return cached;
+          },
           official: () => getActiveSelfHostedRelay() === null,
           listed: async () => {
             try {
@@ -50,12 +66,20 @@ export function AgentNetSettingsGroup({ deviceName }: { deviceName: string }) {
               return list.devices.some(device => device.deviceId === options.deviceId);
             } catch { return null; }
           },
-          rejoin: rejoinMobileDeviceForAgentNet,
+          rejoin: () => { step = 'rejoin'; return rejoinMobileDeviceForAgentNet(); },
         });
       }
       if (!isMobileAuthOwnerCurrent(owner)) throw new Error('AGENT_NET_OWNER_CHANGED');
+      step = 'preferences';
       await setMobileAgentNetPreferences(patch);
-    } catch (error) { if (isMobileAuthOwnerCurrent(owner)) setMessage(t(mobileAgentNetEnableFailureKey(error))); }
+    } catch (error) {
+      if (isMobileAuthOwnerCurrent(owner)) {
+        mobileDebugLog('warn', 'device-link', 'agent-net settings change failed', { step, ...mobileAgentNetFailureDiagnostic(error) });
+        const key = mobileAgentNetEnableFailureKey(error);
+        setMessage(t('relay.agentNet.failedAt', { step: t(FAILURE_STEPS[step]) })
+          + (key === 'relay.agentNet.failed' ? '' : ' ' + t(key)));
+      }
+    }
     finally { setBusy(false); }
   }
   async function rejoin() {

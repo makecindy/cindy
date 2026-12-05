@@ -6,6 +6,17 @@
     "updateRequired": "请装新版应用，以用 Agent-Net。",
     "notConfigured": "此中继尚无 Agent-Net，请更新或加入 V2 中继。",
     "failed": "Agent-Net 设置未成，请核中继连线再试。",
+    "failedAt": "Agent-Net 设置未成：{{step}}失利。",
+    "approvalRequired": "服务端拒此机身份：重登须批准（DEVICE_REENROLLMENT_REQUIRES_APPROVAL）。",
+    "identityRevoked": "服务端已撤此机 Agent-Net 身份（DEVICE_REVOKED）。",
+    "steps": {
+      "availability": "查 Agent-Net 可用否",
+      "identity": "备本机身份",
+      "directory": "备签名设备名册",
+      "directoryCache": "读已存设备名册",
+      "rejoin": "重入 Agent-Net",
+      "preferences": "存设置"
+    },
     "removedOff": "此机已自帐号除名，Agent-Net 已自闭。复启即可重新加入。",
     "refused": "Agent-Net 拒此机，今姑不用 Agent-Net 连线。重新加入，则复连 Agent-Net。",
     "rejoin": "重新加入 Agent-Net",

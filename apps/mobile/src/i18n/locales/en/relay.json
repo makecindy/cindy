@@ -6,6 +6,17 @@
     "updateRequired": "Install the latest app to use Agent-Net.",
     "notConfigured": "This relay does not provide Agent-Net yet. Update it or join a V2 relay.",
     "failed": "Could not change Agent-Net settings. Check the relay connection and try again.",
+    "failedAt": "Could not change Agent-Net settings: {{step}} failed.",
+    "approvalRequired": "The service refused this phone’s identity: re-enrollment requires approval (DEVICE_REENROLLMENT_REQUIRES_APPROVAL).",
+    "identityRevoked": "The service revoked this phone’s Agent-Net identity (DEVICE_REVOKED).",
+    "steps": {
+      "availability": "checking Agent-Net availability",
+      "identity": "preparing this phone’s identity",
+      "directory": "preparing the signed device directory",
+      "directoryCache": "reading the saved device directory",
+      "rejoin": "rejoining Agent-Net",
+      "preferences": "saving settings"
+    },
     "removedOff": "This phone was removed from your account, so Agent-Net was turned off. Turn it on again to rejoin.",
     "refused": "Agent-Net refused this phone, so it’s connecting without Agent-Net for now. Rejoin to connect over Agent-Net again.",
     "rejoin": "Rejoin Agent-Net",
