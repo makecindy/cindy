@@ -14134,15 +14134,15 @@
             "guestSectionTitle": "群成員提問與權限",
             "scopeCaption": "修改後會在本群下一則回覆生效，僅套用於目前這台電腦。",
             "statusPaused": "群成員已暫停",
-            "statusReadOnly": "唯讀綁定專案",
+            "statusReadOnly": "僅可查閱關聯專案",
             "statusAuto": "最高自動核准",
             "statusSameAsOwner": "同夥伴權限",
             "statusCustom": "已單獨設定",
             "project": {
               "label": "專案",
               "followWith": "跟隨群組與夥伴（{{name}}）",
-              "followNone": "跟隨群組與夥伴（未綁定專案）",
-              "none": "純對話（不綁定專案）"
+              "followNone": "跟隨群組與夥伴（未關聯專案）",
+              "none": "純對話（不關聯專案）"
             },
             "model": {
               "label": "模型",
@@ -14180,9 +14180,9 @@
               "recommendedTag": "推薦",
               "chatTitle": "僅對話",
               "chatHint": "只依夥伴人設、規則與本群提示詞回答，不呼叫工具或讀取檔案。",
-              "readOnlyTitle": "唯讀綁定專案",
-              "readOnlyHint": "可唯讀查閱已綁定專案的程式碼與文件以準確答疑；禁止修改檔案、執行寫入指令或存取私人工具與目錄。",
-              "readOnlyNoProjectHint": "目前沒有可用的綁定專案。請在上方選擇專案，或先給夥伴綁定專案，否則將按純對話模式回覆。",
+              "readOnlyTitle": "僅可查閱關聯專案",
+              "readOnlyHint": "可唯讀查閱關聯專案的程式碼與文件以準確答疑；禁止修改檔案、執行寫入指令或存取私人工具與目錄。",
+              "readOnlyNoProjectHint": "目前沒有可用的關聯專案。請在上方選擇專案，或先為夥伴關聯專案，否則將按純對話模式回覆。",
               "autoTitle": "最高自動核准",
               "autoHint": "可使用 {{name}} 的工具，權限上限為自動核准；高風險操作仍受攔截，且不暴露你的個人資料。",
               "sameAsOwnerTitle": "所有群成員都和我一樣",
