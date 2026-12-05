@@ -2344,6 +2344,11 @@ export function ChatInput({
   // 只在选路沿用它时才用得上(由发送回调在选路后检查)。输入框不按底层模型先挡下发送(model-groups.md §5)。
   // 插件引擎同理：它用自己的模型与登录，内置模型的来源检查不适用。
   const sendRoutesOwnModel = (!sessionId && (!!modelGroups?.active || !!pluginModels?.active)) || pluginEngineActive;
+  // 排队后的下一轮会应用插件切换；插话仍交给当前这一轮的引擎。
+  const usesPendingPluginEngine = useCallback(
+    (mode: MessageDeliveryMode) => !!pluginEngineSwitchIntent && mode === 'queue',
+    [pluginEngineSwitchIntent],
+  );
   const remoteModelListBlocked = !sendRoutesOwnModel && (
     (!!catalogDeviceId && enforceConnectedSourceGate && remoteModelListStatus !== 'ready') ||
     (!!sshCodexHostId && sshCodexProviders.status !== 'ready'));
@@ -2395,13 +2400,13 @@ export function ChatInput({
   // Only the unchanged session selection may delegate source readiness to the host. A new user
   // selection must pass the normal source checks, including optimistic switches.
   const unchangedHostSelection = !!sessionId &&
-    !composerSelection.pending && !agentSwitchIntent && !pendingRemoteSwitch &&
+    !composerSelection.pending && !agentSwitchIntent && !pluginEngineSwitchIntent && !pendingRemoteSwitch &&
     activeModel === composerSelection.current.model && currentModelAgentKind === composerSelection.current.agentKind &&
     (activeProviderId ?? null) === (composerSelection.current.providerId ?? null);
 
   const pendingManagedRouteSwitch = !!sessionId &&
     modelGroups?.managedMeta?.pendingSwitch === true &&
-    !agentSwitchIntent && !pendingRemoteSwitch &&
+    !agentSwitchIntent && !pluginEngineSwitchIntent && !pendingRemoteSwitch &&
     activeModel === composerSelection.display.model && currentModelAgentKind === composerSelection.display.agentKind &&
     (activeProviderId ?? null) === (composerSelection.display.providerId ?? null);
 
@@ -6280,7 +6285,8 @@ export function ChatInput({
 
         // device-link 模型清单未结算或真实读取失败时禁止发送。模型选择器会同步显示
         // loading / error；这里兜住快捷键、语音等间接派发入口，避免旧快照继续路由。
-        if (remoteModelListBlocked) {
+        const pendingPluginSend = usesPendingPluginEngine(deliveryMode);
+        if (!pendingPluginSend && remoteModelListBlocked) {
           if (remoteModelListStatus === 'error' || (sshCodexHostId && sshCodexProviders.status === 'error')) {
             toast.error(t('newChat.modelSelector.remoteLoadFailed'));
           } else {
@@ -6294,7 +6300,7 @@ export function ChatInput({
         // 弹窗给出明确原因 + 去设置入口,而不是让请求出去撞一个原始错误码。
         // Send 按钮已被 selectedSourceDisconnected 禁用,此 guard 兜底覆盖间接派发路径。
         const managedSourceRecovery = canRecoverManagedSource && deliveryMode !== 'steer';
-        if (selectedSourceDisconnected && !canAttemptBaselineRecovery && !managedSourceRecovery) {
+        if (!pendingPluginSend && selectedSourceDisconnected && !canAttemptBaselineRecovery && !managedSourceRecovery) {
           const goConnect = await confirmDialog({
             title: t('newChat.sourceDisconnected.title'),
             description: t('newChat.sourceDisconnected.description'),
@@ -6322,7 +6328,7 @@ export function ChatInput({
         // 非聊天来源不该被当成"可以发"放行(issue #882 第 3 点,2026-07 review)。
         if (
           enforceConnectedSourceGate && !canAttemptBaselineRecovery &&
-          currentModelAgentKind && !sendRoutesOwnModel && !managedSourceRecovery &&
+          currentModelAgentKind && !sendRoutesOwnModel && !pendingPluginSend && !managedSourceRecovery &&
           // 旧被控端明确不支持 provider:list 时，控制端没有可检查的来源镜像；
           // 与模型列表一致交给 capabilities + 被控端发送链路做兼容回退。
           !(deviceLinkDeviceId && remoteProviders.unsupported)
@@ -6875,6 +6881,7 @@ export function ChatInput({
       remoteProviders.unsupported,
       remoteModelListBlocked,
       sendRoutesOwnModel,
+      usesPendingPluginEngine,
       remoteModelListStatus,
       sshCodexHostId,
       sshCodexProviders.status,
@@ -9742,9 +9749,6 @@ export function ChatInput({
       )
     : Boolean(
     disabled || sendBlocked || sessionModelLoading || waitingForFolders ||
-    // device-link 模型目录仍在读取或真实失败 → 禁止旧快照继续发送；旧端明确
-    // unsupported 已由 remoteModelListStatus 归并为 ready，不会误伤兼容回退。
-    remoteModelListBlocked ||
     // host 尚未完成切换意图登记时不能发送，否则 maker:send 可能先被旧引擎消费。
     agentSwitchInFlight ||
     sendDispatchInFlight ||
@@ -9752,8 +9756,8 @@ export function ChatInput({
     (voiceBusyOnCurrentComposer &&
       (voiceInput.state === 'submitting' || voiceInput.state === 'refining')),
   );
-  const modeBlocked = (mode: MessageDeliveryMode) => !queueEditActive && sourceGateApplies &&
-    !(canRecoverManagedSource && mode === 'queue');
+  const modeBlocked = (mode: MessageDeliveryMode) => !queueEditActive && !usesPendingPluginEngine(mode) &&
+    (remoteModelListBlocked || (sourceGateApplies && !(canRecoverManagedSource && mode === 'queue')));
   const sendButtonDisabled = commonSendDisabled || modeBlocked(defaultDeliveryMode);
   // Send / Stop 双槽语义 (voice busy = voiceInput.isBusy = listening|submitting|refining,
   // 判定为何用 isBusy 而不是 isListening 见下方第三段):
@@ -10548,7 +10552,7 @@ export function ChatInput({
                     // 任务,以及「下条消息」才生效的切换待定期间(那时调的是待切换目标的强度与速度,
                     // handleEffortChange / handleFastModeChange 会重登记意图)。写入与面板里那一行同一条链路。
                     // 任务归属尚未解析(冷启动)或没有任何已连接来源时不给。
-                    showEffortShortcut={deviceLinkDeviceId !== undefined && !noConnectedSource}
+                    showEffortShortcut={deviceLinkDeviceId !== undefined && (!!pluginEngineSwitchIntent || !noConnectedSource)}
                     fastMode={composerSelection.display.fastMode}
                     currentSelection={sessionId && runtimeAgentKind ? composerSelection.current : undefined}
                     onFastModeChange={handleFastModeChange}
@@ -10734,7 +10738,7 @@ export function ChatInput({
                     // 意图期与 activeModel 同一份目标快照(null = 跟随目标引擎默认路由);
                     // 无意图才回到会话 runtime 的 selectedProviderId。
                     currentProviderId={activeProviderId}
-                    sourceDisconnected={selectedSourceDisconnected}
+                    sourceDisconnected={!pluginEngineSwitchIntent && selectedSourceDisconnected}
                     draftModelWarning={draftModelUnavailable ? draftModelStatus : null}
                     // Only the untouched saved selection follows the host's silent switch; a new
                     // pick goes through the ordinary source checks.
@@ -10744,7 +10748,7 @@ export function ChatInput({
                     {...(taskSourceProvider ? { taskSourceProvider } : {})}
                     // 断开来源回落到默认来源后,面板会高亮同模型的回落行;点击该行必须重新
                     // 发出来源选择,把显示中的默认来源钉回会话的显式来源。
-                    reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}
+                    reselectEmitsChange={(!pluginEngineSwitchIntent && selectedSourceDisconnected) || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}
                     // 已建会话按实际路由口径解析当前来源(含停用拷贝,跟真实扣费路由);
                     // 草稿是新路由选择,保持准入口径(PR #744 review 第十轮)。
                     actualRoute={!!sessionId}

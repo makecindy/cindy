@@ -2350,4 +2350,67 @@ describe('plugin engine favorites', () => {
     }));
     expect(screen.getByRole('button', { name: 'newChat.modelSelector.source.reconnect' })).toBeTruthy();
   });
+
+  // 测试价值：旧内置来源已断开(sourceDisconnected: true)时，登记待切插件引擎(pluginEnginePending)后，
+  // ModelSelector 触发器与浮层顶部均不再显示旧来源的「已断开 / 重新连接」告警，撤销切换后恢复提示。
+  // 最小失败输入：actualRoute + sourceDisconnected=true + pluginEnginePending 指向 Antigravity / gemini-4-neon。tier: unit。
+  it('suppresses disconnected built-in source warning banner while a plugin-engine switch is pending', async () => {
+    const deadProvider = {
+      id: 'dead-source',
+      name: 'Dead Source',
+      kind: 'builtin',
+      category: 'direct',
+      connected: false,
+      agents: ['claude-code'],
+      models: { 'claude-code': [{ id: 'claude-opus-5', name: 'Opus 5', efforts: ['medium', 'high'] }] },
+      routing: { 'claude-code': { enabled: true } },
+    } as unknown as NonNullable<React.ComponentProps<typeof ModelSelector>['providersOverride']>[number];
+    const agyLocal: NonNullable<React.ComponentProps<typeof ModelSelector>['pluginEnginePending']>['engine'] = {
+      key: 'antigravity:agy',
+      providerId: 'acp-plugin:antigravity:agy',
+      ghostId: 'antigravity',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      availability: { state: 'available' },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['low', 'medium', 'high'], defaultEffort: 'high' }],
+      permissionModes: [],
+      defaultPermissionMode: 'ask',
+    };
+    const baseProps = {
+      purpose: 'chat' as const,
+      modelId: 'claude-opus-5',
+      effort: 'high' as const,
+      onModelChange: vi.fn(),
+      onEffortChange: vi.fn(),
+      providersOverride: [deadProvider],
+      currentProviderId: 'dead-source',
+      actualRoute: true,
+      sourceDisconnected: true,
+      onReconnectSource: vi.fn(),
+      vendorKey: 'cc' as const,
+      remoteAgent: undefined,
+    };
+
+    const view = render(React.createElement(ModelSelector, {
+      ...baseProps,
+      pluginEnginePending: {
+        providerId: agyLocal.providerId,
+        engine: agyLocal,
+        engineName: agyLocal.name,
+        modelId: 'gemini-4-neon',
+        effort: 'high',
+      },
+    }));
+
+    const trigger = document.querySelector<HTMLElement>('button[aria-haspopup="listbox"]')!;
+    expect(trigger.getAttribute('aria-label')).not.toContain('disconnected');
+    await act(async () => { fireEvent.click(trigger); });
+    expect(screen.queryByRole('button', { name: 'newChat.modelSelector.source.reconnect' })).toBeNull();
+
+    view.rerender(React.createElement(ModelSelector, {
+      ...baseProps,
+      pluginEnginePending: undefined,
+    }));
+    expect(screen.getByRole('button', { name: 'newChat.modelSelector.source.reconnect' })).toBeTruthy();
+  });
 });

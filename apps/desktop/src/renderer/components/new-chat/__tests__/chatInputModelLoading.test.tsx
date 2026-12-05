@@ -42,7 +42,8 @@ type ModelSelectorProps = ComponentProps<typeof import('../ModelSelector').Model
 
 const h = vi.hoisted(() => ({ t: (key: string, _options?: { shortcut?: string }) => key, confirm: vi.fn(), editor: null as Editor | null, listening: false, voiceDraftText: '', stop: vi.fn().mockResolvedValue(undefined),
   cancel: vi.fn().mockResolvedValue(undefined),
-  setModel: vi.fn(), selectModel: undefined as ModelSelectorProps['onModelChange'] | undefined, selectEffort: undefined as string | null | undefined, selectEffortChange: undefined as ModelSelectorProps['onEffortChange'] | undefined, selectPermissionMode: undefined as undefined | ((mode: string) => Promise<void> | void), remoteProviders: [] as ProviderView[],
+  setModel: vi.fn(), selectModel: undefined as ModelSelectorProps['onModelChange'] | undefined, selectProvider: undefined as ModelSelectorProps['onProviderChange'] | undefined, selectEffort: undefined as string | null | undefined, selectEffortChange: undefined as ModelSelectorProps['onEffortChange'] | undefined, selectPermissionMode: undefined as undefined | ((mode: string) => Promise<void> | void), remoteProviders: [] as ProviderView[],
+  capabilities: null as { hasFastMode?: boolean; supportsSessionAgentSwitch?: boolean } | null,
   setThinkingEnabled: vi.fn(), selectThinking: undefined as undefined | ((enabled: boolean) => void | boolean | Promise<void | boolean>), thinkingValue: undefined as boolean | undefined,
   switchSessionAgent: vi.fn(),
   localProviders: [] as ProviderView[],
@@ -98,9 +99,10 @@ vi.mock('../ModelSelector', async (original) => {
   const actual = await original<typeof import('../ModelSelector')>();
   return { ...actual, ModelSelector: (props: ModelSelectorProps) => {
     if (h.renderRealModelSelector) return <actual.ModelSelector {...props} />;
-    const { modelId, onModelChange, onEffortChange, disabled, effort, sshCodex, onThinkingChange, thinkingEnabled } = props;
+    const { modelId, onModelChange, onProviderChange, onEffortChange, disabled, effort, sshCodex, onThinkingChange, thinkingEnabled } = props;
     h.sshCodex = sshCodex;
     h.selectModel = onModelChange;
+    h.selectProvider = onProviderChange;
     h.selectEffort = effort;
     h.selectEffortChange = onEffortChange;
     h.selectThinking = onThinkingChange;
@@ -145,7 +147,7 @@ vi.mock('@/hooks/useDeviceProviders', () => ({ useDeviceProviders: () => ({ prov
 vi.mock('@/hooks/useModelAccessStatus', () => ({ useModelAccessStatus: () => ({ accountTier: null }) }));
 vi.mock('@/hooks/useConnectedSource', () => ({ useConnectedSource: () => ({ hasConnectedSource: true, loading: false }) }));
 vi.mock('@/hooks/useAvailableAgents', () => ({ useAvailableAgents: () => ({ agents: [], loading: false }) }));
-vi.mock('@/hooks/useAgentCapabilities', async (original) => ({ ...await original<typeof import('@/hooks/useAgentCapabilities')>(), useAgentCapabilities: () => ({ capabilities: null, loading: false }) }));
+vi.mock('@/hooks/useAgentCapabilities', async (original) => ({ ...await original<typeof import('@/hooks/useAgentCapabilities')>(), useAgentCapabilities: () => ({ capabilities: h.capabilities, loading: false }) }));
 
 vi.mock('@/state/newMakerDraft', async (original) => {
   const actual = await original<typeof import('@/state/newMakerDraft')>();
@@ -178,7 +180,7 @@ const attachments: ComponentProps<typeof ChatInput>['attachmentState'] = {
   pendingFileMentionsVersion: 0, consumePendingFileMentions: () => [],
   removeFile: noOp, updateFile: noOp, discardFiles: noOp, clearFiles: noOp, restoreFiles: (files) => [...files],
 };
-beforeEach(() => { h.platform = 'darwin'; h.listening = false; h.voiceDraftText = ''; h.processing = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
+beforeEach(() => { h.platform = 'darwin'; h.listening = false; h.voiceDraftText = ''; h.processing = null; h.capabilities = null; h.stop.mockClear(); h.cancel.mockClear(); h.selectProvider = undefined; h.selectEffort = undefined; h.selectEffortChange = undefined; h.selectPermissionMode = undefined; window.electronAPI = api; vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} }); });
 afterEach(() => { cleanup(); clearDraft('queue-shortcut'); clearPromptRecommendationSession('queue-shortcut'); h.remoteProviders = []; h.localProviders = []; h.remoteStatus = 'ready'; h.sshCatalogHosts = []; h.sshCodex = undefined; h.setModel.mockReset(); h.confirm.mockReset(); h.ghosts = []; h.showPluginChoices = false; h.providerCall.mockReset(); h.subscriptionAccounts = undefined; h.t = (key) => key; vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 const props = {
@@ -1944,4 +1946,224 @@ it('routes Cmd+Enter through steer when idle with a paused or held queue while k
   await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter', metaKey: true }); });
   await waitFor(() => expect(onSendEmpty).toHaveBeenCalledTimes(1));
   expect(modeOf(onSendEmpty)).toBe('queue');
+});
+
+// The ACP session itself can send. Once it selects a built-in target with an
+// explicit missing provider, the real composer must disable the send button.
+it('blocks a disconnected target source when switching from a plugin to a built-in engine', async () => {
+  const sessionId = 'plugin-switch-to-disconnected-source';
+  const sessionProps = {
+    ...props,
+    sessionId,
+    deviceLinkDeviceId: null,
+    runtimeAgentKind: null,
+    initialModel: 'gemini-4-neon',
+    onSend: vi.fn().mockResolvedValue(true),
+    pluginEngineSession: {
+      providerId: 'acp-plugin:antigravity:agy',
+      agentDeviceId: null,
+      engine: null,
+      engineName: 'Antigravity',
+      modelId: 'gemini-4-neon',
+      onSelectModel: vi.fn(),
+    },
+  };
+  const view = render(<ChatInput {...sessionProps} />);
+  try {
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
+    await act(async () => { h.editor!.commands.setContent('<p>Continue on Codex</p>'); });
+    expect(send.disabled).toBe(false);
+    await act(async () => {
+      makerChatStore.mirrorAgentSwitchIntent(sessionId, {
+        targetAgentKind: 'codex',
+        model: 'gpt-6',
+        providerId: 'removed',
+        agentDeviceId: null,
+      });
+    });
+    view.rerender(<ChatInput {...sessionProps} />);
+    expect(send.disabled).toBe(true);
+  } finally {
+    makerChatStore.clearAgentSwitchIntent(sessionId);
+  }
+});
+
+// Unit/jsdom: the real composer must apply each delivery mode's source rules
+// when the running turn's provider has disappeared and a plugin switch is pending.
+// Without a pending switch both keyboard actions would use the same source gate.
+it('queues the plugin switch while still checking the current source for running-turn steer', async () => {
+  const sessionId = 'plugin-switch-running-turn';
+  const onSend = vi.fn().mockResolvedValue(true);
+  const sessionProps = {
+    ...props,
+    sessionId,
+    deviceLinkDeviceId: null,
+    initialModel: 'gpt-6',
+    initialProviderId: 'removed',
+    isStreaming: true,
+    onQueueSteer: vi.fn(),
+    onSend,
+  };
+  const view = render(<ChatInput {...sessionProps} />);
+  try {
+    await act(async () => {
+      h.editor!.commands.setContent('<p>Continue on Gemini</p>');
+      makerChatStore.mirrorAgentSwitchIntent(sessionId, {
+        targetAgentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:antigravity:agy',
+        agentDeviceId: null,
+      });
+    });
+    view.rerender(<ChatInput {...sessionProps} />);
+    await act(async () => {
+      fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter', metaKey: true });
+    });
+    expect(h.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'newChat.sourceDisconnected.title' }));
+    expect(onSend).not.toHaveBeenCalled();
+
+    await act(async () => {
+      fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter' });
+    });
+    expect(onSend).toHaveBeenCalledTimes(1);
+    expect(onSend.mock.calls[0]?.[6]).toMatchObject({ deliveryMode: 'queue' });
+  } finally {
+    makerChatStore.clearAgentSwitchIntent(sessionId);
+  }
+});
+
+// Unit/jsdom: exercise real ChatInput sends from local and remote built-in
+// sessions, clearing the pending switch, and reselecting the current Fast model.
+// Before the fix a missing old source disables the next send even after an ACP
+// selection. The test also guards the built-in configuration during reselection.
+it('skips built-in disconnected source gating while a plugin-engine switch intent is pending', async () => {
+  const sendLabel = () => screen.getByRole('button', { name: 'newChat.sendButton.send' }) as HTMLButtonElement;
+
+  // 1) Local built-in task whose old source disconnected, then switches to a plugin engine.
+  const deadSessionId = 'plugin-switch-from-dead-source';
+  const deadRoute = { agentKind: 'codex' as const, model: 'retired-model', providerId: 'removed', effort: null, fastMode: false };
+  const onSendDead = vi.fn().mockResolvedValue(true);
+  const deadProps = {
+    ...props,
+    sessionId: deadSessionId,
+    deviceLinkDeviceId: null,
+    initialModel: deadRoute.model,
+    initialProviderId: deadRoute.providerId,
+    runtimeEffective: deadRoute,
+    onSend: onSendDead,
+  };
+  try {
+    const view = render(<ChatInput {...deadProps} />);
+    await act(async () => { h.editor!.commands.setContent('<p>Continue on Gemini</p>'); });
+    expect(sendLabel().disabled).toBe(true);
+
+    await act(async () => {
+      makerChatStore.mirrorAgentSwitchIntent(deadSessionId, {
+        targetAgentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:antigravity:agy',
+        effort: 'high',
+        fastMode: false,
+        agentDeviceId: null,
+      });
+    });
+    view.rerender(<ChatInput {...deadProps} />);
+    expect(sendLabel().disabled).toBe(false);
+    await act(async () => { fireEvent.click(sendLabel()); });
+    await waitFor(() => expect(onSendDead).toHaveBeenCalledTimes(1));
+    expect(h.confirm).not.toHaveBeenCalled();
+
+    // Clearing the plugin-engine switch intent restores the built-in disconnected-source gate.
+    await act(async () => { makerChatStore.clearAgentSwitchIntent(deadSessionId); });
+    view.rerender(<ChatInput {...deadProps} />);
+    await act(async () => { h.editor!.commands.setContent('<p>Back on dead source</p>'); });
+    expect(sendLabel().disabled).toBe(true);
+  } finally {
+    makerChatStore.clearAgentSwitchIntent(deadSessionId);
+  }
+
+  // 2) Built-in task running on another computer switches back to a local plugin engine (agentDeviceId: null):
+  // catalogDeviceId flips to local while activeProviderId still holds the remote computer's providerId.
+  cleanup();
+  h.confirm.mockClear();
+  const remoteSessionId = 'plugin-switch-from-remote-agent';
+  const remoteRoute = { agentKind: 'codex' as const, model: 'gpt-6', providerId: 'remote-only-account', effort: null, fastMode: false };
+  const onSendRemote = vi.fn().mockResolvedValue(true);
+  const remoteProps = {
+    ...props,
+    sessionId: remoteSessionId,
+    deviceLinkDeviceId: null,
+    agentDeviceId: 'other-mac',
+    initialModel: remoteRoute.model,
+    initialProviderId: remoteRoute.providerId,
+    runtimeEffective: remoteRoute,
+    onSend: onSendRemote,
+  };
+  try {
+    const remoteView = render(<ChatInput {...remoteProps} />);
+    await act(async () => {
+      makerChatStore.mirrorAgentSwitchIntent(remoteSessionId, {
+        targetAgentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:antigravity:agy',
+        effort: 'high',
+        fastMode: false,
+        agentDeviceId: null,
+      });
+    });
+    remoteView.rerender(<ChatInput {...remoteProps} />);
+    await act(async () => { h.editor!.commands.setContent('<p>Switch from remote codex to local Gemini</p>'); });
+    expect(sendLabel().disabled).toBe(false);
+    // Also exercise the keyboard Enter dispatch path that triggers the sourceDisconnected confirmDialog guard.
+    await act(async () => { fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter' }); });
+    await waitFor(() => expect(onSendRemote).toHaveBeenCalledTimes(1));
+    expect(h.confirm).not.toHaveBeenCalled();
+  } finally {
+    makerChatStore.clearAgentSwitchIntent(remoteSessionId);
+  }
+
+  // 3) Canceling a pending plugin-engine switch back to the current built-in engine via same-engine-reselect
+  // must preserve currentModelAgentKind so Fast mode is not wiped to false during performProviderChange.
+  cleanup();
+  const reselectSessionId = 'plugin-switch-same-engine-reselect';
+  const fastModel = { ...sshModel('gpt-6'), supportsFastMode: true };
+  h.localProviders = [sshNativeCodexProvider([fastModel])];
+  h.capabilities = { hasFastMode: true, supportsSessionAgentSwitch: true };
+  h.switchSessionAgent.mockResolvedValueOnce({ switched: false, sameEngineRevision: 7 });
+  h.setModel.mockResolvedValueOnce({ deferred: false });
+  const reselectRoute = { agentKind: 'codex' as const, model: 'gpt-6', providerId: 'openai', effort: null, fastMode: false };
+  const reselectProps = {
+    ...props,
+    sessionId: reselectSessionId,
+    deviceLinkDeviceId: null,
+    hideRuntimeControls: false,
+    sessionOrcaRole: null,
+    initialModel: reselectRoute.model,
+    initialProviderId: reselectRoute.providerId,
+    runtimeEffective: reselectRoute,
+    onSend: vi.fn().mockResolvedValue(true),
+  };
+  try {
+    const reselectView = render(<ChatInput {...reselectProps} />);
+    await act(async () => {
+      makerChatStore.mirrorAgentSwitchIntent(reselectSessionId, {
+        targetAgentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:antigravity:agy',
+        effort: 'high',
+        fastMode: false,
+        agentDeviceId: null,
+      });
+    });
+    reselectView.rerender(<ChatInput {...reselectProps} />);
+    await waitFor(() => expect(h.selectProvider).toBeTypeOf('function'));
+    await act(async () => {
+      await h.selectProvider!('openai', 'gpt-6', undefined, true);
+    });
+    await waitFor(() => expect(h.setModel).toHaveBeenCalledTimes(1));
+    expect(h.setModel.mock.calls[0][3]).toBe(7);
+    expect(h.setModel.mock.calls[0][4]).toMatchObject({ fastMode: true });
+  } finally {
+    makerChatStore.clearAgentSwitchIntent(reselectSessionId);
+  }
 });
