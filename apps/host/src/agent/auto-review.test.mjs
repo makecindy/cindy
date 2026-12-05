@@ -217,11 +217,11 @@ test('an Auto review falls back to the customized auxiliary chain after the dedi
   assert.ok(f.gateway.requests.some(r => r.model && r.model !== 'cindy/auto-review'));
 });
 
-test('an unavailable tool-loop review lets the task continue, as on the desktop', { timeout: TEST_TIMEOUT_MS }, async t => {
+test('a failed tool-loop request reports its source, as on the desktop', { timeout: TEST_TIMEOUT_MS }, async t => {
   t = lifoCleanup(t);
   const f = await fixture(t, { customChain: ['litellm-deepseek-v4-flash'] });
   f.gateway.set(() => ({ status: 500 }));
-  assert.equal(await f.review.toolLoopReviewer(loopRequest, { signal: new AbortController().signal }), 'continue');
+  assert.equal(await f.review.toolLoopReviewer(loopRequest, { signal: new AbortController().signal }), 'request_failed');
 });
 
 // Release table row 4 (24a): the loopback proxy reports a failing native Auto classifier; the

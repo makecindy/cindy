@@ -135,9 +135,11 @@ Codex code mode 下脚本在后台运行，模型同时继续回应；app-server
 快速重复照常计数。上述判据命中只算“疑似”（`final: false`）：host 通过
 `MakerDeps.toolLoopReviewer`（Pi / Codex）与 `AgentDeps.toolLoopReviewer`（Claude Code）
 注入同一个辅助模型复核入口，由 `agents/shared/tool-loop-review.ts` 的 `ToolLoopMonitor`
-在后台复核，Agent 不暂停。只有明确 stop 才中断；continue、失败、20 秒超时、无效回答
-或未注入复核 → 接下来 20 次普通结果不再报疑似。每个 turn 最多复核 3 次
-（Claude Code 各子代理共用这 3 次），用完后放行疑似且不再请求辅助模型，最终硬上限仍有效；
+在后台复核，Agent 不暂停。模型回答 STOP 时中断，CONTINUE 时给予 20 次普通结果的宽限。
+复核缺席、无候选、请求失败、超时或回答无效时，若调度工具连续四次以相同参数收到完全相同的
+结构化 INVALID_ARGS 校验拒绝，则中断；对成功轮询、截图和可恢复错误仍给予宽限。
+会话日志的 outcome 区分模型判断、失败原因和跳过原因，decision 记录守卫选择的动作。每个 turn 最多复核 3 次
+（Claude Code 各子代理共用这 3 次），用完后按上述缺席策略处理，最终硬上限仍有效；
 进行中的复核会等到结论；放行额度按普通结果计，节奏轮询同样消耗；
 复核结果晚于 turn 结束、接管、关闭或拆离开始到达时丢弃；复核期间若新的普通结果已不再疑似
 （模式被打破），或新结果的调用不属于被复核的调用集合（模式被替换），进行中的复核同样作废；结论到达时

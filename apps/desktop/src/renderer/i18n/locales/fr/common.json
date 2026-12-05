@@ -6035,6 +6035,7 @@
       },
       "health": {
         "configTitle": "Aucun modèle auxiliaire n’est disponible",
+        "loopReviewUnavailable": "Les appels répétés à un outil peuvent se poursuivre sans vérification par le modèle. Les limites de boucle restent en vigueur.",
         "configDescription": "Le nommage automatique des tâches, les résumés des tâches épinglées, l’Aide et les tâches de plugins comme la traduction des sous-titres sont concernés. Corrigez les problèmes ci-dessous ou choisissez d’autres modèles disponibles sous Personnalisé.",
         "runtimeTitle": "Les dernières requêtes aux modèles auxiliaires ont échoué",
         "runtimeDescription": "Le réseau ou le service est peut-être temporairement indisponible. Cet avis disparaît de lui-même dès que les requêtes aboutissent. S’il persiste, choisissez d’autres modèles disponibles sous Personnalisé.",

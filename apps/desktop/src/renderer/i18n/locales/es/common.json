@@ -6035,6 +6035,7 @@
       },
       "health": {
         "configTitle": "No hay ningún modelo auxiliar disponible",
+        "loopReviewUnavailable": "Las llamadas repetidas a herramientas pueden continuar sin revisión del modelo. Los límites finales de los bucles siguen vigentes.",
         "configDescription": "Afecta al nombrado automático de tareas, los resúmenes de tareas fijadas, la ayuda y las tareas de complementos, como la traducción de subtítulos. Corrige los problemas siguientes o elige otros modelos disponibles en Personalizado.",
         "runtimeTitle": "Las últimas solicitudes a los modelos auxiliares fallaron",
         "runtimeDescription": "Puede que la red o el servicio no estén disponibles temporalmente. Este aviso desaparece solo cuando las solicitudes vuelven a funcionar. Si sigue apareciendo, elige otros modelos disponibles en Personalizado.",
