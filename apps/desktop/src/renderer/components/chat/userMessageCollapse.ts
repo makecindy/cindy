@@ -171,9 +171,24 @@ export function useUserMessageAutoCollapse(
     const remembered = readMeasuredCollapse(content, threshold);
     if (remembered === undefined) measure();
     else setShouldCollapse(remembered);
-    const observer = new ResizeObserver(measure);
+    let rafId: number | null = null;
+    const scheduleMeasure = () => {
+      if (typeof requestAnimationFrame === 'undefined') {
+        measure();
+        return;
+      }
+      if (rafId !== null) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        measure();
+      });
+    };
+    const observer = new ResizeObserver(scheduleMeasure);
     observer.observe(el);
-    return () => observer.disconnect();
+    return () => {
+      observer.disconnect();
+      if (rafId !== null) cancelAnimationFrame(rafId);
+    };
   }, [content, enabled, threshold]);
 
   return { mirrorRef, shouldCollapse };

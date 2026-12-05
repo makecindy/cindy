@@ -51,6 +51,11 @@ export function setModelGroupSourceCatalog(value: SourceCatalog): void {
   catalog = { scope: ownerScope(), value };
 }
 
+/** The stored routes changed (this process wrote them, or the file was edited); catalog refreshes do not fire it. */
+export function onModelGroupsStoredChanged(listener: () => void): () => void {
+  return store.onChanged(listener);
+}
+
 function readStored(): ModelGroupsConfig {
   store.invalidateIfChanged();
   return store.read();

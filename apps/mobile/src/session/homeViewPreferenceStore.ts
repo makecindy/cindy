@@ -38,6 +38,8 @@ export interface HomeViewPreferences {
   pinnedOrder: string[];
   /** 缺省关,与手机端「对话」同一默认:自动化运行的任务收进「自动化」目录。 */
   groupAutomation: boolean;
+  /** 缺省关,与手机端「自动化」同一默认:来自 IM 的任务收进「IM」目录。 */
+  groupIm: boolean;
   sortBy: HomeListSortBy;
   statusFilter: HomeStatusFilter;
   /** 缺省按最近活动;手动时项目行按 manualProjectOrder,对话仍跟任务排序。 */
@@ -53,6 +55,7 @@ export interface HomeViewPreferences {
   vendorFilter: HomeVendorFilter;
   lastActivityFilter: HomeLastActivityFilter;
   hideAutomations?: boolean;
+  hideIm?: boolean;
   hideTaskCreated?: boolean;
   /** 旧记录的顶层筛选属于普通任务列表；收件箱的选择单独保存。 */
   inboxFilters?: HomeModeDisplayPreferences;
@@ -73,6 +76,7 @@ export interface HomeViewPreferencePatch {
   pinnedSort?: HomePinnedSort;
   pinnedOrder?: { owner: string; keys: string[] };
   groupAutomation?: boolean;
+  groupIm?: boolean;
   sortBy?: HomeListSortBy;
   statusFilter?: HomeStatusFilter;
   projectOrder?: HomeProjectOrder;
@@ -84,6 +88,7 @@ export interface HomeViewPreferencePatch {
   vendorFilter?: HomeVendorFilter;
   lastActivityFilter?: HomeLastActivityFilter;
   hideAutomations?: boolean;
+  hideIm?: boolean;
   hideTaskCreated?: boolean;
   taskListMode?: 'tasks' | 'inbox';
   viewMode?: HomeListViewMode;
@@ -141,6 +146,7 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
   assign('groupByProject', patch.groupByProject);
   assign('groupDialogue', patch.groupDialogue);
   assign('groupAutomation', patch.groupAutomation);
+  assign('groupIm', patch.groupIm);
   assign('sortBy', patch.sortBy);
   assign('statusFilter', patch.statusFilter);
   assign('projectOrder', patch.projectOrder);
@@ -181,7 +187,7 @@ async function writeHomeViewPreferences(patch: HomeViewPreferencePatch, filterMo
     if (patch.lastActivityFilter === 'all') delete filters.lastActivityFilter;
     else filters.lastActivityFilter = patch.lastActivityFilter;
   }
-  for (const field of ['hideAutomations', 'hideTaskCreated'] as const) {
+  for (const field of ['hideAutomations', 'hideIm', 'hideTaskCreated'] as const) {
     if (patch[field] === true) filters[field] = true;
     if (patch[field] === false) delete filters[field];
   }
@@ -225,6 +231,7 @@ function emptyPreferences(): HomeViewPreferences {
     pinnedOrder: [],
     groupDialogue: false,
     groupAutomation: false,
+    groupIm: false,
     selectedDevice: null,
     sortBy: 'recency',
     statusFilter: 'active',
@@ -250,6 +257,7 @@ function readFilters(record: Record<string, unknown>, owner: string): HomeFilter
     vendorFilter: normalizeVendorFilter(record.vendorFilter),
     lastActivityFilter: normalizeLastActivityFilter(record.lastActivityFilter),
     ...(record.hideAutomations === true ? { hideAutomations: true } : {}),
+    ...(record.hideIm === true ? { hideIm: true } : {}),
     ...(record.hideTaskCreated === true ? { hideTaskCreated: true } : {}),
   };
 }
@@ -276,6 +284,7 @@ function normalizeStoredPreferences(value: unknown, owner: string): HomeViewPref
     pinnedOrder: readStringList(readRecord(record.pinnedOrders)?.[owner]),
     groupDialogue: record.groupDialogue === true,
     groupAutomation: record.groupAutomation === true,
+    groupIm: record.groupIm === true,
     selectedDevice: deviceId
       ? { deviceId, name: deviceName || deviceId }
       : null,

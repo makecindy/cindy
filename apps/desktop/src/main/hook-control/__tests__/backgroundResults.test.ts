@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createBackgroundResults } from '../backgroundResults';
 import { setSilencedRunProbe } from '../../scheduler-host/silent-output';
+import { createTurnNotificationRegistry, stampTurnCompletionPolicy } from '../../maker-ipc/turnNotificationState';
 import type { HookContinuationWatchRequest, HookSessionRunner } from '../dispatcher';
 
 function fixture(key = 'telegram:dm:bot:user:g0') {
@@ -149,6 +150,20 @@ describe('IM session background results', () => {
     f.watch().onSettling?.(origin('notified-run'));
     f.watch().onEnd(result);
     expect(f.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses the terminal event after the project silence record is cleared', () => {
+    const f = fixture();
+    const registry = createTurnNotificationRegistry({ isProjectKeyMuted: () => true });
+    f.output.start('session', '/work');
+    registry.beginTurn('session', { mode: 'notify', projectKey: 'local:/work' });
+    const origin = { kind: 'scheduler' as const, scheduleId: 's', runId: 'ordinary-run' };
+    const completion = { type: 'done' as const, data: {}, turnOrigin: origin };
+    stampTurnCompletionPolicy(registry, 'session', completion);
+    registry.settleTurn('session', 'done');
+    f.watch().onSettling?.(origin, completion);
+    f.watch().onEnd(result);
+    expect(f.send).not.toHaveBeenCalled();
   });
 
   it('ignores empty output and admits the following turn during attachment collection', () => {

@@ -22,10 +22,13 @@ import {
   requireCanonicalProjectDirectory,
   validateProjectDirectories,
 } from './projectDirectoryValidation.js';
+import { createLogger } from './logger.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 
 import { inferProjectsRoot } from './projectRootInference.js';
 export { inferProjectsRoot } from './projectRootInference.js';
+
+const log = createLogger('project-creation');
 
 export async function projectCreationRoot(): Promise<string> {
   const configured = readProjectsRootDirectory();
@@ -125,23 +128,28 @@ export async function prepareNewProject(
     }
     if (!owned) throwIpcError('ALREADY_EXISTS', 'Could not allocate a project directory');
   }
-  const identity = owned ? await fs.lstat(directory) : null;
+  const identity = owned ? await fs.lstat(directory, { bigint: true }) : null;
   let cloneStarted = false;
   const cleanup = async () => {
     if (!identity) return;
-    const current = await fs.lstat(directory).catch(() => null);
+    const current = await fs.lstat(directory, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error;
+      return null;
+    });
     if (
-      current &&
-      !current.isSymbolicLink() &&
-      current.dev === identity.dev &&
-      current.ino === identity.ino
+      !current ||
+      !current.isDirectory() ||
+      current.dev !== identity.dev ||
+      current.ino !== identity.ino ||
+      current.birthtimeNs !== identity.birthtimeNs
     ) {
-      if (cloneStarted) await fs.rm(directory, { recursive: true, force: true });
-      else
-        await fs.rmdir(directory).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
-        });
+      return;
     }
+    if (cloneStarted) await fs.rm(directory, { recursive: true, force: true });
+    else
+      await fs.rmdir(directory).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOTEMPTY' && error.code !== 'EEXIST') throw error;
+      });
   };
   try {
     const lexical = validateLocalProjectDirectory(directory);
@@ -202,7 +210,12 @@ export async function prepareNewProject(
     }
     return { directory, cleanup };
   } catch (error) {
-    await cleanup();
+    try {
+      await cleanup();
+    } catch (cleanupError) {
+      const busy = (cleanupError as NodeJS.ErrnoException).code === 'EBUSY';
+      log.warn('Could not clean up the allocated directory after project creation failed', { busy });
+    }
     throw error;
   }
 }

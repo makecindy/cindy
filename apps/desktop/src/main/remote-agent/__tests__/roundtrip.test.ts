@@ -1,3 +1,4 @@
+import { QUEUED_TURN_BATCH } from '../../maker-ipc/queuedTurnBatch.js';
 import * as availability from '../../device-link/providerShareAvailability.js';
 import { runSessionCreationAttempt, captureSessionCreationCancellation } from '../../localDb/sessionRuntimeCleanup';
 /**
@@ -92,6 +93,7 @@ const { historyInvoke, historyOpenLink, historyCloseEpoch, historyCloseListeners
     historyCloseListeners: new Set<(peer: string) => void>(), historyCrossRegion: vi.fn(() => false), historyLogger: logger };
 });
 vi.mock('../../device-link/index.js', () => ({
+  isDeviceLinkPeerOnline: vi.fn(() => false),
   remoteBackgroundInvoke: (...args: unknown[]) => historyInvoke(...args),
   openRemoteLink: (...args: unknown[]) => historyOpenLink(...args),
   getRemoteLinkCloseEpoch: (peer: string) => historyCloseEpoch(peer),
@@ -4863,8 +4865,10 @@ describe('shared startup lease budget', () => {
     const accepted = vi.fn();
     const coordinator = new AgentInputCoordinator({
       sendToAgent: async (_id, message, _create, options) => {
-        options.persistUserMessage?.onPersisting?.();
-        await options.persistUserMessage?.onPersisted?.();
+        for (const row of [options.persistUserMessage, ...(options[QUEUED_TURN_BATCH] ?? [])]) {
+          row?.onPersisting?.();
+          await row?.onPersisted?.();
+        }
         const content = typeof message === 'string' ? message : message.content;
         if (typeof content !== 'string') throw new Error('Expected text fixture input');
         await session.send(content, options);
@@ -4905,16 +4909,13 @@ describe('shared startup lease budget', () => {
         coordinator.resume(session.id);
         await flush();
       }
-      await vi.waitFor(() => expect(accepted.mock.calls.map(([, item]) => item.clientId)).toEqual(['reply-1']));
-      const resumedRun = [...f.runs.values()].at(-1)!;
-      f.emit(resumedRun, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
-      await flush();
       await vi.waitFor(() => expect(accepted.mock.calls.map(([, item]) => item)).toMatchObject(inputs));
+      const resumedRun = [...f.runs.values()].at(-1)!;
       f.emit(resumedRun, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
       await vi.advanceTimersByTimeAsync(1000);
       expect(coordinator.getProjection(session.id).pendingQueue).toEqual([]);
       expect(accepted).toHaveBeenCalledTimes(2);
-      expect(f.calls.filter(call => call.method === 'send')).toHaveLength(3);
+      expect(f.calls.filter(call => call.method === 'send')).toHaveLength(2);
       expect(f.calls.filter(call => call.op === 'open')).toHaveLength(2);
     } finally {
       coordinator.onSessionClosed(session.id);

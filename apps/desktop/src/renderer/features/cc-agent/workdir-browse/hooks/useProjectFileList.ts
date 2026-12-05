@@ -59,6 +59,8 @@ interface Snapshot {
 }
 
 // Module-level singleton cache —— 同 workdir 跨 component 实例 / 跨 RSB tab 共享。
+// 设 LRU 上限，防止一天内切几十个 worktree 时全仓文件路径数组常驻渲染进程堆。
+const MAX_CACHED_PROJECT_FILE_LISTS = 16;
 const cache = new Map<string, Snapshot>();
 // inflight 携带结果本身:piggyback 方直接消费 promise 的解析值,不从 cache 回读
 // —— fetch 失败(catch 分支)或被 refresh 失效(gen 不匹配)时都不写 cache,回读
@@ -69,8 +71,10 @@ const inflight = new Map<string, Promise<{ snap: Snapshot; error: string | null 
 // 让下次筛选把刷新前的数据当成新鲜缓存。
 const invalidationGen = new Map<string, number>();
 
+let nextInvalidationGen = 1;
+
 function bumpInvalidation(cacheKey: string): void {
-  invalidationGen.set(cacheKey, (invalidationGen.get(cacheKey) ?? 0) + 1);
+  invalidationGen.set(cacheKey, nextInvalidationGen++);
 }
 
 function isStale(snap: Snapshot, now: number): boolean {
@@ -103,7 +107,13 @@ async function fetchOnce(
     };
     // 启动以来发生过 refresh 失效 → 这份结果已过期,只用于本次展示,不进缓存。
     if ((invalidationGen.get(cacheKey) ?? 0) === genAtStart) {
+      cache.delete(cacheKey);
       cache.set(cacheKey, snap);
+      while (cache.size > MAX_CACHED_PROJECT_FILE_LISTS) {
+        const oldest = cache.keys().next().value;
+        if (oldest === undefined) break;
+        cache.delete(oldest);
+      }
     }
     return { snap, error: res.error ?? null };
   } catch (err) {

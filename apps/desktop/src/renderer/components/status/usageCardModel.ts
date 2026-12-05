@@ -1,3 +1,4 @@
+import { currentStepFunPlanBuckets, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
 import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
 /** Provider snapshots are adapted here; the card renders only this common presentation model. */
 import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
@@ -9,6 +10,7 @@ import type { XaiRateLimitSnapshot } from '@/hooks/useXaiRateLimit';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../../shared/claudeSubscriptionUsage';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
+import { selectCodexCapacityWindow } from '@cindy/maker-shared/subscription-capacity';
 import type {
   DeepSeekAccountUsageSnapshot,
   ZhipuCodingPlanQuotaSnapshot,
@@ -39,6 +41,9 @@ export interface UsageCardWindow {
   };
   /** Only set when the provider supplies a known duration and observation time. */
   paceWindowMinutes?: number;
+  capacityWindow?: { poolKey: string; windowMinutes: number } | null;
+  /** Ready-only local API-equivalent capacity line rendered under the calibrated window in popovers. */
+  capacityNote?: string;
   detail?: string;
   /** Composition of this window, not independently enforceable quota windows. */
   breakdown?: ReadonlyArray<{ label: string; value: string }>;
@@ -269,6 +274,7 @@ export function buildCodexUsageCard(
   locale?: string,
 ): UsageCardAccount {
   const windows: UsageCardWindow[] = [];
+  const capacityWindow = selectCodexCapacityWindow(snapshot, nowMs);
   for (const key of ['primary', 'secondary'] as const) {
     const window = snapshot?.[key];
     if (!window || !Number.isFinite(window.usedPercent)) continue;
@@ -278,6 +284,7 @@ export function buildCodexUsageCard(
       showRemaining: true,
       window: { utilization: window.usedPercent, resetsAt: window.resetsAt },
       paceWindowMinutes: window.windowMinutes === 10_080 ? 10_080 : undefined,
+      capacityWindow: capacityWindow?.slot === key ? capacityWindow : null,
     });
   }
   const details: string[] = [];
@@ -496,5 +503,28 @@ export function buildBailianPersonalUsageCard(snapshot: BailianPersonalUsageSnap
     }] : [],
     updatedAt: current?.fetchedAt,
     emptyText: current ? undefined : t('quotaCard.waiting'),
+  };
+}
+
+export function buildStepFunPlanUsageCard(
+  snapshot: StepFunPlanUsageSnapshot | null,
+  t: TFunction,
+  locale: string,
+  now = Date.now(),
+): UsageCardAccount {
+  const format = new Intl.NumberFormat(locale);
+  const windows = currentStepFunPlanBuckets(snapshot, now).map((bucket, index) => ({
+    key: `stepfun-plan-${index}`,
+    title: t('providerAccountUsage.stepFunPlan.allowance'),
+    showRemaining: true,
+    window: { utilization: bucket.usedPercent, resetsAt: bucket.resetsAt === null ? null : bucket.resetsAt / 1000 },
+
+  }));
+  return {
+    title: 'Step Plan', windows, updatedAt: snapshot?.fetchedAt,
+    details: currentStepFunPlanBuckets(snapshot, now).map(bucket =>
+      `${format.format(BigInt(bucket.remaining))} / ${format.format(BigInt(bucket.total))} Credits`,
+    ),
+    emptyText: windows.length ? undefined : t(snapshot ? 'quotaCard.noWindows' : 'quotaCard.waiting'),
   };
 }

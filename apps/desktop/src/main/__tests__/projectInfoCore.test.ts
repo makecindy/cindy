@@ -20,6 +20,8 @@ const h = vi.hoisted(() => ({
   register: vi.fn(),
   validateRoot: vi.fn(),
   directories: {} as Record<string, Array<{ path: string; access: 'read' | 'write' }>>,
+  mutedProjects: [] as string[],
+  setMuted: vi.fn(),
 }));
 vi.mock('../appSessionState.js', () => ({
   ownerScopedUserDataPath: (file: string) => '/mock/' + file,
@@ -65,6 +67,11 @@ vi.mock('../projectIconStore.js', () => ({
   readProjectIcons: () => h.icons,
   setProjectIcon: h.set,
 }));
+vi.mock('../projectNotificationMuteStore.js', () => ({
+  readMutedProjects: () => h.mutedProjects,
+  isProjectKeyMutedSync: (key: string) => h.mutedProjects.includes(key),
+  setProjectNotificationsMuted: h.setMuted,
+}));
 vi.mock('../localDb/ipc/projectAliasesCore.js', () => ({
   listProjectAliases: h.read,
   upsertProjectAlias: h.rename,
@@ -85,6 +92,8 @@ beforeEach(() => {
   vi.resetAllMocks();
   clearWritableDirectoryPickerGrantsForTesting();
   h.directories = {};
+  h.mutedProjects = [];
+  h.setMuted.mockReset().mockResolvedValue(undefined);
   h.cleanup.mockResolvedValue(undefined);
   h.register.mockResolvedValue(true);
   h.validateRoot.mockImplementation(async (workingDir) => ({ ok: true, workingDir }));
@@ -518,4 +527,40 @@ it('confirms only new SSH access and never writes a cancelled or stale request',
   expect(h.setDirectories).not.toHaveBeenCalled();
   await save([write]);
   expect(h.setDirectories).toHaveBeenCalledWith(key, [write], expect.any(Function));
+});
+
+it('toggles notificationsMuted directly and rolls back profile mute changes if alias write fails', async () => {
+  await expect(
+    saveFromHost({ ...h.stamp, projectKey: 'local:/repo', field: 'notificationsMuted', value: 'yes' }),
+  ).rejects.toThrow('INVALID_PARAMS');
+  expect(h.setMuted).not.toHaveBeenCalled();
+
+  h.setMuted.mockImplementationOnce(async (key: string, muted: boolean) => {
+    h.mutedProjects = muted ? [key] : [];
+  });
+  const saved = await saveFromHost({
+    ...h.stamp,
+    projectKey: 'local:/repo',
+    field: 'notificationsMuted',
+    value: true,
+  });
+  expect(h.setMuted).toHaveBeenCalledWith('local:/repo', true, expect.any(Function));
+  expect(saved.mutedProjects).toEqual(['local:/repo']);
+  expect(h.rename).not.toHaveBeenCalled();
+
+  h.setMuted.mockClear();
+  h.mutedProjects = [];
+  h.rename.mockRejectedValueOnce(new Error('DB unavailable'));
+  await expect(
+    saveFromHost({
+      ...h.stamp,
+      projectKey: 'local:/repo',
+      field: 'profile',
+      value: { name: 'Renamed', notificationsMuted: true },
+    }),
+  ).rejects.toThrow('DB unavailable');
+  expect(h.setMuted.mock.calls.map((args) => args.slice(0, 2))).toEqual([
+    ['local:/repo', true],
+    ['local:/repo', false],
+  ]);
 });

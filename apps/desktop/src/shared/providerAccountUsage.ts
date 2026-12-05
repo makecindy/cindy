@@ -10,6 +10,7 @@ import type { BailianPersonalUsageSnapshot } from './bailianPersonalUsage';
  * `error`，renderer 按 code 渲染分类文案与重试入口。快照本身不含任何密钥材料。
  */
 
+import type { StepFunPlanUsageSnapshot } from './stepFunPlanUsage';
 import type { CommandCodeUsageSnapshot } from './commandCodeUsage';
 import type { KimiCodingUsageSnapshot } from './kimiCodingUsage';
 import type { OpenCodeGoUsageSnapshot } from './opencodeGoUsage';
@@ -24,6 +25,9 @@ export function isZhipuCodingPlanPath(path: string): boolean {
 export function isZhipuCodingPlanRoute(route: Provider['routing'][AgentKind]): boolean {
   if (!route?.upstream || route.disabled) return false;
   const url = URL.parse(route.upstream);
+  // The regular GLM API and Coding Plan share the Messages endpoint.
+  const preset = route.usagePresetId ?? route.catalogPresetId;
+  if (url?.pathname.startsWith('/api/anthropic') && (preset === 'zhipu-glm-cn' || preset === 'zhipu-glm-global')) return false;
   return url !== null
     && ZHIPU_CODING_PLAN_ORIGINS.some(origin => origin === url.origin)
     && isZhipuCodingPlanPath(url.pathname);
@@ -62,6 +66,7 @@ export type ProviderAccountUsageSnapshot =
   | ZhipuCodingPlanQuotaSnapshot
   | KimiCodingUsageSnapshot
   | OpenCodeGoUsageSnapshot
+  | StepFunPlanUsageSnapshot
   | CommandCodeUsageSnapshot
   | BailianPersonalUsageSnapshot;
 
@@ -138,6 +143,8 @@ export function getProviderAccountUsageDashboardUrl(upstream: string): string | 
         return ZHIPU_CODING_PLAN_USAGE_URL;
       case 'https://api.z.ai':
         return 'https://z.ai/manage-apikey/coding-plan/personal/my-plan';
+      case 'https://api.stepfun.com':
+        return 'https://platform.stepfun.com/account-overview';
       case 'https://opencode.ai':
         return 'https://opencode.ai/console';
     }

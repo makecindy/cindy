@@ -20,6 +20,7 @@ function harness(options: { live?: boolean; allowed?: boolean } = {}) {
     hostPid: 1,
     remoteInputAvailable: () => true,
     liveViewAvailable: () => allowed,
+    captureWakeRoute: () => undefined,
     continueAgent: async () => {},
     terminalRetentionMs: 0,
     sessionTiming: { now: () => clock, sleep: async (ms) => { clock += ms; }, finishingDelayMs: 5 },

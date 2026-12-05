@@ -38,6 +38,8 @@ export interface OrcaWorkerPanelProps {
   deviceId?: string | null;
   /** Lead 的 Agent 运行设备：null = 已确认本机，undefined = 任务信息尚未解析。 */
   agentDeviceId?: string | null;
+  /** Lead 当前权限档；完全访问时新建 Worker 弹窗默认完全访问。 */
+  leadPermissionMode?: string | null;
   /** SSH 远程 Lead:worker 创建面板的模型清单按 SSH 口径过滤(见 CreateWorkerPopover.sshRemote)。 */
   sshRemote?: boolean;
   /** tab active && RSB 未折叠 && 窗口可见。挂载但不可见时不能清红点 / ack 消息。 */
@@ -107,6 +109,7 @@ export function OrcaWorkerPanel({
   leadSessionId,
   deviceId,
   agentDeviceId,
+  leadPermissionMode,
   sshRemote,
   viewVisible,
   chatRealtime = true,
@@ -339,6 +342,7 @@ export function OrcaWorkerPanel({
         catalogHostDeviceId={workerAgentDevices.catalogHostDeviceId}
         // 本机与 Device Link 远端 Lead 均可选插件引擎；未解析、SSH 与共享访客保持关闭。
         pluginEnginesEnabled={deviceId !== undefined && !sshRemote && !isSharedTaskPeer(deviceId ?? '')}
+        leadPermissionMode={leadPermissionMode}
       />
       <EditWorkerPopover
         open={!!editWorker}
