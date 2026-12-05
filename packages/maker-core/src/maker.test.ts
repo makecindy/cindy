@@ -1763,7 +1763,11 @@ describe('Maker before-start lifecycle hook', () => {
       agents: { codex: createAgent(startSession) },
       storage: createStorage(),
       logger: createLogger(),
-      lifecycleHooks: { onBeforeStart },
+      lifecycleHooks: {
+        // #15457: project Bots may resolve a different cwd during preparation.
+        prepareStartOptions: (_id, options) => { options.workingDir = '/prepared'; },
+        onBeforeStart,
+      },
     });
 
     await maker.createSession({
@@ -1776,7 +1780,7 @@ describe('Maker before-start lifecycle hook', () => {
     expect(order).toEqual(['prepare', 'start']);
     expect(onBeforeStart).toHaveBeenCalledWith({
       agentKind: 'codex',
-      workingDir: '/repo',
+      workingDir: '/prepared',
     });
   });
 

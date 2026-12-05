@@ -26,3 +26,11 @@
 .msg-markdown li {
   margin-inline-start: var(--space-6);
 }
+
+.msg-markdown li ul {
+  list-style-type: circle;
+}
+
+.msg-markdown li li ul {
+  list-style-type: square;
+}

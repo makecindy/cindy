@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Bacakan",
+    "stopReadAloud": "Hentikan pembacaan",
+    "readAloudFailed": "Gagal membacakan balasan ini",
     "title": "Panggilan Suara",
     "saved": "Rekaman tersimpan",
     "you": "Kamu",
@@ -312,6 +315,7 @@
     "mediaDeviceLinkHint": "Sebelum dibuka, ponsel akan meminta perangkat jarak jauh mengunggah media ini.",
     "controlDelete": "Hapus pesan",
     "controlEdit": "Ubah",
+    "editQueuedBatchFollower": "Pesan ini dikirim pada giliran yang sama dengan pesan sebelumnya. Mundurkan giliran itu sebelum mengirim ulang.",
     "controlRewind": "Kembali ke sini",
     "controlFork": "Jalankan tugas baru dari sini",
     "markdownDocAriaLabel": "isi pesan",
@@ -376,6 +380,8 @@
     "clearError": "Hapus error",
     "usageLimitAutoContinueAt": "Dilanjutkan otomatis pada {{time}}",
     "usageLimitAutoContinueCancel": "Batalkan lanjut otomatis",
+    "networkRecoveryAutoContinue": "Dilanjutkan otomatis saat jaringan pulih",
+    "networkRecoveryRemoteDeviceAutoContinue": "Dilanjutkan otomatis saat perangkat tersambung kembali",
     "noRetryContent": "Tidak ada konten untuk dikirim ulang. Hapus error lalu masukkan lagi.",
     "piImageInputUnsupported": "Input gambar belum diaktifkan untuk model Pi saat ini. Beralih ke model yang mendukung gambar; kalau ini model kustom, aktifkan “Mendukung input gambar” di pengaturan penyedia, lalu buat tugas Pi baru.",
     "codexResumeNotReady": "Codex belum bisa melanjutkan tugas ini saat ini. Coba lagi nanti.",
@@ -439,7 +445,7 @@
       "handoffTitleEnglishSource": "Serah terima — ringkasan konteks yang dikirim ke lanjutan percakapan ini setelah penataan, teks aslinya berbahasa Inggris (bukan bagian dari riwayat obrolan; hanya ditampilkan di sini)"
     },
     "compact": {
-      "savedTokens": "Hemat {{tokens}} token",
+      "tokensBeforeAfter": "{{before}} → {{after}} token",
       "manual": "Pemadatan manual",
       "auto": "Pemadatan otomatis",
       "aria": "Obrolan dipadatkan"
@@ -453,6 +459,7 @@
       "failed": "Gagal menyambung kembali",
       "neutral": "Sambungkan lagi",
       "usageReset": "Penggunaan pulih, dilanjutkan otomatis",
+      "networkRecovered": "Jaringan pulih — dilanjutkan otomatis",
       "pending": "Menghubungkan ulang…",
       "continuingWithProgress": "Melanjutkan otomatis ({{attempt}}/{{total}})…",
       "pendingWithProgress": "Menyambung ulang {{attempt}}/{{total}}…",
@@ -489,7 +496,8 @@
     "learnFailed": "Pembelajaran Skill gagal dimulai",
     "learnBusyBody": "Sudah ada satu tugas pembelajaran yang sedang berjalan. Coba lagi setelah selesai.",
     "learnFailedBody": "Gagal memulai: {{detail}}",
-    "unknownError": "Error tidak dikenal"
+    "unknownError": "Error tidak dikenal",
+    "goalNetworkResumed": "Jaringan pulih — melanjutkan target"
   },
   "queuePresentation": {
     "panel": {

@@ -815,3 +815,109 @@ it('caches and freezes verified delegations in scopedPeerTarget across guest and
   await pushDelegations(hostSocket, []);
   expect(hostSocket.scopedPeerTarget(guestPeer)).toBeNull();
 });
+
+/** 测试价值
+ * - 生产入口与可观察结果：Desktop 侧真实 `AgentNetWorkerSocket.sendGuarded()` 经 `worker.postMessage` 将带 `SharedArrayBuffer`
+ *   原子代次的 `wireGuard` 传入工作线程（剥离不可克隆的 `isAuthorized` 闭包）；主线程在帧刚入 worker 邮箱、尚未被 worker 消费前
+ *   递增原子代次，worker 侧 `Atomics.load` 立即识别撤权并落到禁用替代帧或丢弃，同时 `bufferedAmount` 记账不漂移。
+ * - Bug 依据：PR #15381 评审（#6183993461），`AgentNetWorkerSocket` 到 worker 线程的消息队列此前无法传递终端授权门禁。
+ * - 现有覆盖缺口：nativeTransport.test.ts 覆盖同线程 AgentNetSocket + NativeTransport，不跨 `worker_threads` 结构化克隆与原子共享内存。
+ * - 最小失败输入：向真实 worker 发出带 `SharedArrayBuffer` 的 `sendGuarded`（含不可克隆闭包）后立刻 `Atomics.add` 撤权。
+ * - tier：unit，真实 `AgentNetWorkerSocket` 与内联 worker 线程。
+ */
+it('forwards SharedArrayBuffer wireGuard across AgentNetWorkerSocket worker boundary and observes main-thread atomic revocation', async () => {
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+    import { parentPort } from 'node:worker_threads';
+    const isAuthorized = (guard) => {
+      if (!guard?.epochs) return true;
+      for (const check of guard.epochs) {
+        if (Atomics.load(new Int32Array(check.buffer), 0) !== check.expected) return false;
+      }
+      return true;
+    };
+    parentPort.on('message', (message) => {
+      if (message?.type === 'init') {
+        parentPort.postMessage({ type: 'ready' });
+        return;
+      }
+      if (message?.type === 'frame') {
+        setTimeout(() => {
+          let emitted = message.frame;
+          if (message.wireGuard && !isAuthorized(message.wireGuard)) {
+            emitted = message.wireGuard.replacement;
+          }
+          parentPort.postMessage({ type: 'ack', bytes: message.bytes });
+          if (emitted !== null) {
+            parentPort.postMessage({ type: 'frame-in', frame: emitted });
+          }
+        }, 15);
+        return;
+      }
+      if (message?.type === 'close') {
+        parentPort.postMessage({ type: 'closed', code: message.code ?? 1000 });
+      }
+    });
+  `));
+
+  const client = {
+    base: 'http://relay.invalid',
+    path: (value: string) => value,
+    delegation: undefined,
+    rootPublicKey: 'root',
+    identity: { deviceId: 'host-ws' },
+    certificate: { subject: 'u1' },
+    transport: { ownerPinnedHttp: false, createWebSocket: () => { throw new Error('unused'); } },
+  } as unknown as AgentNetClient;
+
+  const socket = await AgentNetWorkerSocket.open({
+    workerFile,
+    client,
+    userId: 'u1',
+    uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+  });
+  cleanup.push(() => socket.terminate());
+
+  const received: string[] = [];
+  socket.on('message', (raw: { toString(): string }) => {
+    received.push(raw.toString());
+  });
+
+  const wireEpoch = new Int32Array(new SharedArrayBuffer(4));
+  const expected = Atomics.load(wireEpoch, 0);
+  const replacementFrame = JSON.stringify({ v: 1, kind: 'invoke-result', id: 'r1', payload: { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_TERMINAL_DISABLED]' } } });
+
+  // Send guarded invoke-result and guarded data push (with non-cloneable isAuthorized closure),
+  // plus an unguarded closed(disabled) push; then revoke atomically before worker processes mailbox.
+  socket.sendGuarded(
+    JSON.stringify({ v: 1, kind: 'invoke-result', id: 'r1', payload: { ok: true, result: { data: 'WORKER_SECRET' } } }),
+    {
+      isAuthorized: () => Atomics.load(wireEpoch, 0) === expected,
+      epochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected }],
+      replacement: replacementFrame,
+    },
+  );
+  socket.sendGuarded(
+    JSON.stringify({ v: 1, kind: 'push', payload: { channel: 'device-link:remote-terminal:event:v1', payload: { data: 'WORKER_PUSH_SECRET' } } }),
+    {
+      isAuthorized: () => Atomics.load(wireEpoch, 0) === expected,
+      epochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected }],
+      replacement: null,
+    },
+  );
+  socket.send(
+    JSON.stringify({ v: 1, kind: 'push', payload: { channel: 'device-link:remote-terminal:event:v1', payload: { event: { type: 'closed', reason: 'disabled' } } } }),
+  );
+
+  // Revoke on main thread immediately after postMessage (frames still waiting in worker).
+  Atomics.add(wireEpoch, 0, 1);
+
+  await vi.waitFor(() => {
+    expect(received).toHaveLength(2);
+    expect(socket.bufferedAmount).toBe(0);
+  });
+  const combined = received.join('\n');
+  expect(combined).not.toContain('WORKER_SECRET');
+  expect(combined).not.toContain('WORKER_PUSH_SECRET');
+  expect(received[0]).toBe(replacementFrame);
+  expect(received[1]).toContain('"reason":"disabled"');
+});

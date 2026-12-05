@@ -62,6 +62,7 @@ import {
   type RemoteAgentPayload,
   type RemoteAgentPollResult,
   type RemoteAgentReply,
+  type RemoteAgentWalkApproval,
   type RemoteAgentRequest,
   type RemoteAgentReshareBatch,
   type RemoteAgentReshareEntry,
@@ -130,6 +131,7 @@ import {
 import {
   isRemoteExecMcpUnreadyError,
   REMOTE_EXEC_MCP_UNREADY_MESSAGE,
+  skippedStartupMcpServerCount,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
 import { createMcpPrewarmReplay, decodeMcpPrewarm, MCP_PREWARM_PATH, MCP_PREWARM_TIMEOUT_MS } from '../mcpStartupPrewarm';
@@ -575,6 +577,7 @@ interface Run {
   activeAt: number;
   /** 控制端最近一次在 poll 里报 hold 的时间(中转时接着报给组内电脑)。 */
   heldAt?: number;
+  relayWalkApproval?: { approval: RemoteAgentWalkApproval; receivedAt: number };
   /** 本轮发出了未答异步用户提问卡的剩余待答计数：温和提前回收绝不打断任意未答提问卡。 */
   asyncQuestionsPending?: number;
   /** 回到某条消息后、下一轮跑完前：Claude Code 要到下一次发送才截断对话，结束进程会丢掉这次回退。 */
@@ -2457,6 +2460,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           await handle.close({ reason: 'navigation' }).catch(() => undefined);
           throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);
         }
+        const skippedServers = skippedStartupMcpServerCount(handshakes);
+        if (skippedServers) {
+          // 答复了错误的服务由引擎单独跳过，不拦整个任务；记个数便于排查。
+          deps.log?.info('remote agent: plugin engine started; MCP servers that answered with errors are skipped', {
+            runId: run.id,
+            skippedServers,
+            attemptedServers: Object.keys(handshakes).length,
+          });
+        }
         // 握手后以引擎实际选中的模型复核权限，防止请求获准模型失败后静默留在未授权的默认模型上运行。
         const activeModel = currentPluginEngineModel(run, handle) ?? PLUGIN_ENGINE_DEFAULT_MODEL;
         if (!run.providerId || !deps.pluginEngines?.isOffered(run.providerId, run.controller, activeModel)) {
@@ -2734,8 +2746,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const record = run.trust === 'guest' ? deps.recordGuestUsage : deps.recordOwnerUsage;
     // 换了账号之后迟到的这一轮不记：用量账本按账号存放，记进去会落到新账号名下。
     if ((!record && !run.turnUsage) || (event.type !== 'done' && event.type !== 'status') || !deps.isOwnerCurrent(run.owner)) return;
-    // 插件引擎用它自己的账号直连厂商：同账号电脑不另记用量，受邀者仍记轮次与引擎上报的 token 供分享管理页查看。
-    if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && run.trust !== 'guest') return;
     run.usageMeter ??= createGuestUsageMeter(run.kind);
     try {
       const observed = run.usageMeter.observe(event, model ?? '');
@@ -3328,6 +3338,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           relayClosed(reason, error, idleReclaimed);
         },
         // 受邀者那边还有这个任务的工作(它在拉取本机时报的 hold)：接着报给组内电脑，免得那台按闲置收回。
+        walkApproval: () => {
+          const waiting = run.relayWalkApproval;
+          if (!waiting || now() - waiting.receivedAt >= REMOTE_AGENT_READ_WAIT_MS * 3) return undefined;
+          const connId = relayMemberConnId(attempt, waiting.approval.connId);
+          return connId ? { ...waiting.approval, connId } : undefined;
+        },
         holdsRemote: () => run.heldAt !== undefined && now() - run.heldAt < REMOTE_HOLD_FRESH_MS,
       }, randomUUID, deps.log);
       run.relay = backend;
@@ -3930,7 +3946,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
 
   async function poll(
     controller: string,
-    wanted: ReadonlyArray<{ runId: string; cursor: number; hold?: true }>,
+    wanted: Extract<RemoteAgentRequest, { op: 'poll' }>['runs'],
     waitMs: number,
     signal?: AbortSignal,
     /** 控制端按回程速度要的上限（协议里已限在 POLL_MIN–POLL_MAX）；旧控制端不带，按 POLL_MAX。 */
@@ -3938,13 +3954,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
   ): Promise<RemoteAgentPollResult> {
     const touch = (updateHold: boolean) => {
       const t = now();
-      for (const { runId, hold } of wanted) {
+      for (const { runId, hold, walkApproval } of wanted) {
         const run = runs.get(key(controller, runId));
         if (!run || !delegatedRunAllowed(run)) continue;
         run.lastReadAt = t;
         // Only apply the snapshot when this request arrives; an older long poll returning later must
         // not clear a newer hold received with a process startup reply.
         if (!updateHold) continue;
+        if (run.relay) run.relayWalkApproval = walkApproval ? { approval: walkApproval, receivedAt: t } : undefined;
+        else if (walkApproval) run.tunnel?.walkApproval?.(walkApproval);
         // 控制端那边还有这个任务的工作在进行：按有活动算，不按闲置收回。
         if (hold) run.activeAt = run.heldAt = t;
         else run.heldAt = undefined;

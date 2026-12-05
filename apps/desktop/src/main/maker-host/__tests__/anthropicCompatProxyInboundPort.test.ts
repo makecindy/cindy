@@ -56,6 +56,32 @@ describe('the optional inbound check port', () => {
   });
 });
 
+// Unit: exercise the real Claude routing transform. An unregistered SDK session
+// must never enter the payload policy, and a previous mapping must stop qualifying.
+it('binds Claude payload scope to the current host session mapping', async () => {
+  const eligible: Array<() => boolean> = [];
+  const policy: NonNullable<AnthropicCompatProxyHostPorts['withRuntimeModelRequestPolicy']> = (decision, identity) => {
+    expect(identity).toMatchObject({ agentKind: 'cc', sessionId: 'main' });
+    eligible.push(identity.companionEligible!);
+    return Promise.resolve(decision);
+  };
+  const proxy = createAnthropicCompatProxyHost({ ...ports(), withRuntimeModelRequestPolicy: policy });
+  let sessionId: string | null = 'main';
+  proxy.setClaudeProxySessionIdResolver(sdkId => sdkId === 'registered-sdk' ? sessionId : null);
+  const route = proxy.createModelRoutingTransform();
+  const request = { model: 'claude-sonnet', messages: [{ role: 'user', content: 'body' }] };
+  const send = (sdkId: string) => route(request, {
+    reqId: 1, method: 'POST', url: '/v1/messages', headers: { 'x-claude-code-session-id': sdkId },
+  });
+  await send('unregistered-sdk');
+  expect(eligible).toHaveLength(0);
+  await send('registered-sdk');
+  expect(eligible).toHaveLength(1);
+  expect(eligible[0]!()).toBe(true);
+  sessionId = null;
+  expect(eligible[0]!()).toBe(false);
+});
+
 // #10523, unit: the old initialized flag let concurrent ensure callers return
 // early and permanently disabled retries after a rejected creation. Inject only
 // the listener factory; exercise the production lifecycle and launch endpoint.

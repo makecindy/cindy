@@ -4,7 +4,7 @@ export type BotGroupInitialPaste = { before: string; text: string; selected: str
 export type BotGroupTextInput = Pick<
   HTMLTextAreaElement,
   'value' | 'selectionStart' | 'selectionEnd' | 'maxLength' | 'focus' | 'setSelectionRange'
-> & { element?: HTMLElement };
+> & { element?: HTMLElement; isMultiline?: () => boolean };
 
 export function botGroupInputElement(input: BotGroupTextInput | null): HTMLElement | null {
   return input?.element ?? (input as HTMLTextAreaElement | null);

@@ -185,13 +185,15 @@ PR #101 之后，Orca 的 main 侧业务由独立 service 承接，`register.ts`
 
 `cindy_orca` 直接注册到顶层，而不是藏在 `list_tools/call_tool` 后面；模型在“开协同 / 派 worker”时需要稳定发现 `start_team/create_worker`。实现见 `packages/lizi-mcps/src/orca/server.ts` 的 `createOrcaMcpServer`、`DirectToolSink`、`OrcaMcpDeps`。
 
-Worker 权限是 **Worker 创建偏好**，与 Agent、模型、effort、Fast 的“下次创建默认值”同类，不是 Lead 权限的继承项，也不是 Team 数据库字段：
+Worker 权限默认优先遵循**完全访问 Lead**：当 Lead 本身处于完全访问（`bypassPermissions`）时，未显式指定权限的新建 Worker（包括 UI 弹窗与 MCP `start_team` / `create_worker` / `create_workers`）默认就是 `bypassPermissions`，不受历史保存的全局或角色 `auto` 偏好降级，也不会因此覆写非完全访问任务使用的全局 `auto` 偏好；用户或 Lead 仍可本次显式改选 `auto`。非完全访问 Lead 继续沿用 **Worker 创建偏好**（与 Agent、模型、effort、Fast 的“下次创建默认值”同类，只有团队显式指定的权限单独记录在团队行上）：
 
 - 真源是 renderer `workerCreationPrefs` localStorage；main 只保存内存镜像，应用启动和偏好变化时由 renderer 同步。
-- 没有保存过权限偏好时，产品默认是 `bypassPermissions`（Full access）；这只是可选择的初始值，不是固定模式。UI 每次创建 Worker 都可改选 `auto` 或 `bypassPermissions`，提交后成为下一次默认值；已经保存过的选择继续优先，不随产品默认值变化而改写。
-- MCP `start_team` 可显式指定 `worker_permission_mode`；省略时沿用当前偏好。显式从 `auto` 升级到 `bypassPermissions` 时，Main 必须在写入偏好或创建 Team 前等待宿主持有的用户确认，不能只依赖 MCP 审批、tool 描述或 prompt；取消／超时不得产生副作用。确认通过后才更新 main 镜像，并通知 renderer 回写同一份 localStorage。已由用户保存为 `bypassPermissions` 时，后续沿用不重复确认。
-- `create_worker` / `create_workers` 省略权限参数，统一读取当前偏好；不继承 Lead 的 `sessions.permission_mode`，也不修改已经创建的 Worker。
+- 没有保存过权限偏好时，产品默认是 `bypassPermissions`（Full access）；这只是可选择的初始值，不是固定模式。UI 每次创建 Worker 都可改选 `auto` 或 `bypassPermissions`，提交后成为下一次默认值；在非完全访问 Lead 中，已经保存过的选择继续优先，不随产品默认值变化而改写。
+- MCP `start_team` 可显式指定 `worker_permission_mode`；省略时若 Lead 已是完全访问则默认 `bypassPermissions`，否则沿用当前偏好。非完全访问 Lead 显式从 `auto` 升级到 `bypassPermissions` 时，Main 必须在写入偏好或创建 Team 前等待宿主持有的用户确认，不能只依赖 MCP 审批、tool 描述或 prompt；取消／超时不得产生副作用。确认通过后才更新 main 镜像，并通知 renderer 回写同一份 localStorage。已由用户保存为 `bypassPermissions` 时，后续沿用不重复确认；Lead 本身已是完全访问时，传 `bypassPermissions` 仅作用于当前 Team、不弹出重复确认也不改写全局 `auto` 偏好。
+- `create_worker` / `create_workers` 省略权限参数：若当前 Team 由 `start_team` 显式指定过模式则沿用该模式，否则完全访问 Lead 默认 `bypassPermissions`、其余 Lead 读取当前偏好；不修改已经创建的 Worker。显式选择写在团队记录的可空权限字段里（老团队为 null、不回填），重启或换进程后仍然生效，不会因为内存缓存丢失而静默升回完全访问。插件托管任务仍受宿主 `override` 约束保持 `auto`。
 - device-link 新控制端只有在被控端 capabilities 明确声明支持 Worker 权限选择时才允许开启协同；已有旧版远程 Team 继续兼容旧创建行为，不宣称或回写该端不支持的偏好。
+- 桌面远控和移动端只在被控端的 `maker:worker-permission-preference` 回包声明 `followsLeadPermissionDefault: true` 时展示继承的完全访问，提交时省略权限参数，由被控端解析。旧端不声明时保持原有权限偏好和角色记忆，不用显式「完全访问」模拟继承，避免覆盖被控端的全局偏好。复用既有读取和创建请求，不增 IPC 次数、轮询或中转字段。
+- 创建弹窗按「跟随默认」提交时会带上 `followsWorkerPermissionDefault`，创建端按 Lead 权限与已保存偏好解析，不再用团队级显式权限替换；这样弹窗里看到的权限就是实际创建的权限。用户或 Lead 在弹窗里显式选择时照旧按选择创建。
 
 工具注册是全局可见 + handler 拒绝：
 
@@ -542,31 +544,39 @@ runtime 已在线的 session 之后才成为 Lead（例如从协同面板开启�
    `imageFiles` / `agentMessageTextWithImages`、`orcaImageAttachments.ts` 与 `register.ts` 的
    `validateImageAttachments`。
 
-1d. **系统兜底回报在 Lead drain 前合批（状态：不变量）**<br>
-   只有 `sendAutoBridgeToLead` 经 dispatcher 盖章 `origin.autoBridge=true` 的 Worker 回报可合批；主动
-   `send_to_lead`、Lead 派单、用户消息、scheduler / 插件 / 会话来源都不得命中。coordinator 在真正 drain 队首前，
-   只把连续且派发配置（model / effort / permissionMode / workingDir / createOpts / vendorOptions）相同的系统兜底回报
-   原子合并为一条：保留首条 `clientId`、`hostAcceptedAtMs`、队列位置与创建时间，移除项走既有 discard settlement；
-   durable 报告合批另保留全部成员的交付 ID、Worker ID 和来源 session 作为宿主私有证据。只有全部目标都具备恢复资格时才继承自动恢复资格；
-   重启逐成员复核现有团队关系，Stop／未知发送结果仍封住整个批次。普通编辑与主动合并不继承该资格。
-   被合并 ID 的取消回执必须在完整批次快照保存成功后才写，持久化等待覆盖两步；两步之间退出时，批次内成员 ID 仍可证明 pending，
-   快照失败时旧的单条报告保持可恢复。该证据不进入消息正文、远端协议或队列投影。
-   Worker 主动合并 durable 报告也走同一回执身份转移与持久化顺序；编辑和主动合并仅撤销自动恢复资格，不能抹掉尚未结清的交付 ID。
-   合并本身一次交换、一次 emit/持久化，随后 drain 取出队首会再投影一次（中间态是“已合批仍在队首”，崩溃恢复按
-   clientId 与已落库行去重，不会二次发送）。发给模型的批次正文以 `[Auto-bridged batch: N worker reports]` 开头，按原顺序
-   保留每条 Worker 的 `[From Orca Worker ...(worker_id)]` 身份前缀、`[Auto-bridged: ...]` 状态与完整正文（供 Lead 路由）；
-   可见/持久化正文剥掉模型向批次头与 `worker_id` 内部标识、保留 role 前缀以区分多 Worker（单条可见正文无 role 行）；
-   共享访客的消息与排队投影都只拿这份可见正文，看不到 worker_id。持久化仍用既有
-   `{orcaSource:'worker',content}` 信封，`origin.autoBridgeBatchCount` 记录该批条数；origin 保留首条 `senderSessionId` 作
-   Host 团队授权证据（`taskActionHost.readOrcaTeam` 承重，仅宿主校验用）。所有展示/投影消费点必须对批次加闸门、不据此归属首个 Worker：
-   `messageSourceIdEntries`（悬停/长按 ID）、`describeHandoffUserSource`（交接摘要）、两端数量型标题与访客脱敏均已按 `autoBridge/autoBridgeBatchCount` 提前返回。不跨用户消息、不重排、不额外等待；
-   构造失败、附件 / 引用、非法计数或配置不一致时保留原条目逐条派发。合批受上限约束（均衡档：最多 8 条、批次正文累计 ≤32000 字符，
-   字符预算为主、条数兜底，见 `AUTO_BRIDGE_BATCH_MAX_ITEMS / AUTO_BRIDGE_BATCH_MAX_CHARS`）：条数按真实报告数累计（已合批项按其 `autoBridgeBatchCount`，而非队列行数），retry/re-flatten 不绕过上限；字符预算按含批次头/分隔符的最终正文预估（builder 再兜底校验最终条数与长度）；加入下一条会超限即停止合批，剩余回报留到
-   下一轮 drain 再合批，以保留轮间 compact 机会；队首必发（哪怕单条超预算也单独派发），不截断任何单条回报。暂停、编辑锁、插话、恢复与重试沿用 coordinator
-   既有守卫。批次界面用数量型标题，不把整批归到首个 Worker，也不提供只跳首个 Worker 的来源链接。Lead prompt 规则 7
-   只声明按批次头一次处理批内各回报，不改变派单 / 静默 / 终态验收边界。实现指针：`orcaAutoBridgeBatch.ts`、
-   `agent-input-coordinator.ts` 的 `coalesceAutoBridgeHead`、`orcaInterAgentDispatcher.ts` 的 `resolveOrigin`；回归见
-   `orcaInterAgentDispatcher.test.ts` 的 auto-bridge queue coalescing 用例。
+1d. **下一轮自动派发队首连续消息（状态：不变量）**<br>
+   coordinator 在自动 drain 或用户恢复队列时选择队首连续的一段；不等待新消息，不改变顺序，不额外调用插话。
+   仅同一来源任务（senderSessionId + senderBotId）、同一 Orca Lead 发给同一 Worker 的消息、
+   同一目标 Lead 收到的 Worker 主动回报（可来自不同 Worker）或同一目标 Lead 的系统兜底回报，且派发设置
+   （model / effort / permissionMode / workingDir / createOpts 含 planMode / vendorOptions、来源设备等）一致才合批；
+   真人输入仍逐条派发；scheduler、插件与群消息等独立回发、带主人授权的委派、非 session 来源的授权守卫、合成触发、恢复、重试、优先中断、来源不明的条目单独派发。
+   普通 send_to_session 的每条 taskAction guard 在内容筛查之前和落库前独立校验；已撤销的条目独立结清，其他条目继续派发，
+   暂时无法检查则保留未派发条目供重试。重新启动后丢失的授权不能凭来源恢复。
+   停点、编辑锁、/compact 分界及恢复暂停均不能跨越，恢复暂停期间每条 Worker 回报必须独立具备恢复资格。
+   最多 8 条、预估批次正文含包装不超过 32000 字符；首条必发且不截断。通过宿主内容筛查的成员
+   一次交给引擎，其他任务来源批次仅在该次模型载荷中注明数量和条目编号；每条保持原 clientId、正文、附件、来源、
+   独立自动审核原话、落库行与 accepted / commit / rollback 回执。新批次每行的可选 agentMeta.queuedBatchHeadClientId
+   指向同一队首（首行指向自己），不标为插话；回退按一次原生派发计数。Orca 协同消息仍不支持直接回退；其他任务来源批次定位到首行，预览列出所有同批撤回消息，
+   提交须确认预览所列身份，跟随行禁止编辑重发。旧缺省字段与既有插话行沿用原有计数行为（Codex 插话回退的既有轮次计数问题见 #15286）；
+   未送达且结果确定时恢复原顺序，未知送达结果不自动重发。每个成员的结局不差于它单独派发时：
+   派发前停止、启动失败或会话关闭时队首按单条处理（取消行加重试入口），后续成员按原顺序回到队列：
+   未落库的原样回队；已落库或写入中的成员不撤回原行，改以重试副本回队（`supersedesUserClientId` 指向原行，
+   沿用单条重试的 recoverySourceClientId 链路，派发后取代原行，历史不重复），用户发新消息时副本按队列顺序发出，显式暂停不解除。
+   副本带已接受附件重放标记，标记以独立快照记录落盘，旧版本读取时忽略。Stop 时已回滚的 accepted 回执不在副本上重跑，与单条重试一致。
+   派发后零产出失败时，克隆重试按原顺序把整批一次交给引擎，人工重试的每个克隆各自取代旧行，有产出时只续跑；
+   额度等待快照附带已落库的后续成员，重启后仍整批重放，队列快照不保存重放关联，重启后剩余副本逐条派发。
+   自动重试在派发前被丢弃时，后续克隆随队首一起丢弃；控制重试的授权逐条绑定到每个克隆，撤销后整批都不再发送。新批次不写合并后的队列行或合并身份。
+   主动回报与系统兜底回报不混批。主动回报的模型正文以 `[N worker reports, in the order they were sent]` 开头，
+   沿用正文之间的分隔符，逐条保留自己的 Worker 身份前缀与历史来源；
+   混合发送方的主动回报之后仍有排队消息时，Queue note 逐条列出来源名称，不以队首发送方代称「same sender」。
+   系统兜底回报的模型正文仍以 `[Auto-bridged batch: N worker reports]` 开头，按顺序保留每条
+   `[From Orca Worker ...(worker_id)]` 身份前缀、`[Auto-bridged: ...]` 状态及正文，历史和访客只使用各行原有可见内容。
+   旧版本合批仍兼容：`origin.autoBridgeBatchCount`、`mergedDeliveryClientIds`、durable `members` 原样恢复与结算，
+   不再次合批；旧批次展示保持数量型标题与访客脱敏。Worker 主动合并的身份转移及取消回执仍须等待完整快照保存；
+   普通编辑与主动合并不继承自动恢复资格，不能抹掉尚未结清的交付 ID。
+   实现指针：`queuedTurnBatch.ts`、`agent-input-coordinator.ts` 的 `selectDrainBatch`、
+   `makerSendTransaction.ts` 的单次发送逐条持久化。回归见 `agent-input-coordinator.test.ts`、
+   `orcaInterAgentDispatcher.test.ts`、`makerSendTransaction.test.ts`。
 
 2. **accepted 才能产生运行副作用（状态：不变量）**<br>
    只有底层 send accepted 后，才能把 worker 标成 `running`、建立 auto-bridge pending 并广播 UI；dispatch 失败必须 rollback 到 accepted 前状态，且 rollback 不得覆盖已有终态。实现指针：`orcaTeamService.ts` 的 `dispatchResolvedWorker` 与 `rollbackAcceptedDispatchState`。
@@ -803,9 +813,15 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
       意外流 EOF 即使未观察到工具结果也只发续跑指令，避免重投可能已执行的派活。用户停止、明确非可恢复错误（含非路由/非池的账号限额）与重试预算耗尽仍沿用原有处置。
     - **回报里写明可以原地继续**：`bridgeWorkerCompletion` 在异常终止回报正文之后附一段 Host note
       （`buildWorkerFailureRecoveryNote`）：Worker 的对话、工作目录与未提交改动都在，状态为 `error`；
-      继续就向同一个 Worker `send_to_worker`，用量上限或模型不可用时先用 `cindy_orca` 的
-      `set_worker_runtime` 给它换路线（坑点 #6 的发送边界切换，运行设备 Worker 不适用）；归档重建会丢上下文。它是回报正文的一部分（用户在 Lead 对话里也看得到），不进系统提示词。
-      Worker 的用量上限仍不走普通任务的等待续跑（`isUsageLimitAutoResumeEligible`），由 Lead 决定。
+      继续就向同一个 Worker `send_to_worker`。用量上限时保留所选模型，先由它的供应商组换同模型的其他账号；这些账号耗尽后
+      按已配置的模型回退顺序续跑，没有可用候选才回报限额。Lead 主动要换路线时用 `cindy_orca` 的 `set_worker_runtime`
+      （坑点 #6 的发送边界切换，运行设备 Worker 不适用）；归档重建会丢上下文。它是回报正文的一部分（用户在 Lead 对话里也看得到），不进系统提示词。
+      Worker 的用量上限仍不走普通任务的等待续跑（`isUsageLimitAutoResumeEligible`）。已绑定模型组且自动换来源开着的 Worker，
+      组内同模型账号耗尽、且本轮换电脑没改动路线时，由 `accountsExhausted` 把中断的输入交给模型组恢复续跑，不回报 Lead；
+      模型组也没有可用候选时才回报，由 Lead 决定（2026-12-04，PR #11873；规则正文见
+      [供应商组](../product-rules/provider-groups.md) §6.1「组内同模型账号耗尽后按模型组续跑」，依据
+      [模型组](../product-rules/model-groups.md) §4.1「换来源」与 §4.7）。回归见 `orcaTeamService.test.ts` 的恢复说明断言与
+      `provider-group/__tests__/service.test.ts` 的 `offers configured model recovery after exhausting same-model accounts`。
     - **直投派活明确失败时用户可以手动继续（2026-11-24）**：起因是一个 Worker 的直投派活撞上
       5 小时用量上限，错误横幅既没有「重试」也没有「继续」——直投派活不经队列，明确错误（非意外中断）
       落到无 active turn 的收尾，既不留重试记录也不标可续跑。现在同一回执（实例、轮次一致、未被用户停止、
@@ -825,7 +841,8 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
       Lead 用的是自己的 `set_worker_runtime`（按调用方自己团队里的 worker_id / session_id 定位，运行设备 Worker
       回 `REMOTE_WORKER_NOT_SUPPORTED`，属 Orca 写操作、逐次走任务权限；`expected_generation` 可省，省略时以调用时
       的 generation 做并发保护），背后仍是 `sessionControlService.setSessionRuntime`。`send_to_worker` 因订阅账号
-      （上限、需登录、不可用）起不来时仍回 `AGENT_NOT_READY`，正文先说明原因、重置时刻与「换路线或等待」，原错误
+      （上限、需登录、不可用）起不来时仍回 `AGENT_NOT_READY`，正文先说明原因与重置时刻，再提示换账号时保留所选模型、
+      这些账号耗尽后按已配置的模型回退顺序，最后给出「用 `set_worker_runtime` 换来源，或等待」（2026-12-04，PR #11873），原错误
       附在后面（`workerRouteFailureHint`）。Agent 侧的 `get_session_runtime` 也投影用户在面板里登记的选择
       （`pending.source=user`），宿主内部读取不变。回归见 `orcaTeamService.test.ts`、
       `sessionRuntimeHarnessSelection.test.ts`、`orcaModelSelectionIntent.test.ts` 与 lizi-mcps `sessionContext.test.ts`。
@@ -935,13 +952,13 @@ Worker turn 被 vendor 报终止型 error，但 interrupted-turn auto-resume 仍
    Worker 有未处理交互（AskUserQuestion / 权限 / 计划审阅 / 插件设置 / 代输入）或任务为
    `awaiting` 时显示蓝点，切到 Worker 再切走也保留，直到交互处理完且任务
    awaiting 消失；完成未读绿点仍只在未选中时显示。优先级为
-   出错 > 待处理 > 完成未读。折叠入口仅汇总出错和待处理，出错优先，完成未读留在各 Worker 的列表行和标签上。
+   出错 > 待处理 > 完成未读。折叠入口仅汇总出错和待处理，出错优先，完成未读留在各 Worker 的列表行和标签上。右侧栏收起时的展开按钮提醒（`RightSidebarToggleWithOrcaAttention.tsx` → `useOrcaWorkersUrgentAttentionTone`）沿用同一口径，仅在 Worker 出错（红）或等待确认（蓝）时显示，不显示完成未读绿点。
    红、蓝、绿圆点分别表示出错、待处理、完成未读，使用读屏标签。列表和平铺标签将圆点放在行尾居中，
    鼠标悬停或键盘焦点进入时由操作按钮替换。列表选中项用对勾表示。出错项用红色图标和圆点表示，
    行、平铺标签和下拉触发按钮的底色、边框沿用各自的普通与选中样式。
    左侧使用与模型选择器同源的模型图标（模型条目 icon 优先，缺省取供应商标；来源未知回退引擎图标），
    智能路由托管显示星标、远程 Agent 显示天线，两者互斥，保留运行呼吸。24px 平铺标签与收起入口使用
-   模型选择器的紧凑 12.3px 图标，角标同比例缩小（星标 7px），仅带角标时多留 2px 名称间距；
+   模型选择器的紧凑 12.3px 图标，角标同比例缩小（路由角标 8px），仅带角标时多留 2px 名称间距；
    两种列表行与详情维持 13px。标签详情在状态右侧显示圆点，
    字段依次为项目或执行设备、模型与档位、引擎、必要时的 Worker 标识；
    同名 Worker 或标识和角色名不同的 Worker 在详情显示完整标识。

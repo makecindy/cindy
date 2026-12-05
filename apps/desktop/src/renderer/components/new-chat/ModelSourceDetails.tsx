@@ -1,3 +1,4 @@
+import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
 import { opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
@@ -54,7 +55,7 @@ function SourceUsageProvider({
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
-  const { source, codex, claude, xai, kimi, opencodeGo } = useProviderUsageSnapshots(
+  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan } = useProviderUsageSnapshots(
     provider,
     scope,
     { web: true },
@@ -62,9 +63,9 @@ function SourceUsageProvider({
   const value = useMemo(() => {
     if (!source) return parent;
     const next = new Map(parent);
-    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo });
+    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
@@ -120,9 +121,10 @@ export function ModelSourceUsageProvider({
         const readerDeviceId =
           group?.kind === 'running' && group.usage ? group.usage.scope.deviceId : deviceId;
         const source = providerWeeklyQuotaSource(provider);
-        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go')
+        const stepFun = isStepFunPlanProvider(provider);
+        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun)
           return content;
-        if (!source || provider.subscriptionAccount?.reconnectRequired) return content;
+        if ((!source && !stepFun) || provider.subscriptionAccount?.reconnectRequired) return content;
         return (
           <SourceUsageProvider
             key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`}
@@ -179,6 +181,15 @@ function modelSourceQuota(
           resetsAt: w.resetsAt === null ? null : w.resetsAt / 1000,
           windowMinutes: kimiUsageWindowMinutes(w.id),
         })) ?? [],
+    };
+  if (usage.source === 'stepfun-plan')
+    return {
+      plan: null,
+      windows: currentStepFunPlanBuckets(usage.stepFunPlan, nowMs).map(window => ({
+        labelKey: 'providerAccountUsage.stepFunPlan.allowance',
+        usedPercent: window.usedPercent,
+        resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
+      })),
     };
   if (usage.source === 'opencode-go')
     return {
@@ -247,12 +258,14 @@ export function useModelSourceNow() { return useContext(ClockContext); }
 export function ModelSourceDetails({
   providerId,
   label,
+  customProviderName,
   accountIdentity,
   modelId,
   className,
 }: {
   providerId: string;
   label: string;
+  customProviderName?: boolean;
   accountIdentity?: string;
   modelId: string;
   className?: string;
@@ -333,6 +346,7 @@ export function ModelSourceDetails({
       return {
         countdown: pending ? t('quotaCard.resetPending') : (countdown ?? '—'),
         percentage: expired ? null : `${remaining}%`,
+        remaining: expired ? null : remaining,
         title: expired
           ? pending
             ? t('quotaCard.resetPending')
@@ -355,7 +369,7 @@ export function ModelSourceDetails({
     : pickerAccount
       ? pickerAccount.identity
       : accountIdentity;
-  const source = [providerAccountLabel(label, identity), plan].filter(Boolean).join(' · ');
+  const source = [providerAccountLabel(label, identity, t, customProviderName), plan].filter(Boolean).join(' · ');
   return (
     <div
       data-model-source-details
@@ -382,7 +396,7 @@ export function ModelSourceDetails({
             {tightest.percentage !== null && (
               <>
                 {' '}
-                <span className={QUOTA_TEXT_COLOR_CLASSES[quotaSeverity(tightest.used)]}>
+                <span className={tightest.remaining !== null && tightest.remaining <= 0 ? 'text-[var(--text-tertiary)]' : QUOTA_TEXT_COLOR_CLASSES[quotaSeverity(tightest.used)]}>
                   {tightest.percentage}
                 </span>
               </>

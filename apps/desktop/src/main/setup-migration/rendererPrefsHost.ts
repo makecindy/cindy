@@ -18,7 +18,7 @@ import {
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
 } from '../appSessionState.js';
-import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
+import { guardTrustedAppRendererIpcOnEvent } from '../security/trustedAppRenderer.js';
 
 const REPLY_TIMEOUT_MS = 8000;
 
@@ -45,7 +45,7 @@ export function registerSetupMigrationRendererHost(): SetupMigrationRendererHost
   const hosts = new Map<number, WebContents>();
   const pending = new Map<string, { sender: number; settle(reply?: SetupMigrationHostReply): void }>();
   ipcMain.on(SETUP_MIGRATION_IPC.HOST_READY, (event) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, SETUP_MIGRATION_IPC.HOST_READY)) return;
     const id = event.sender.id;
     if (hosts.has(id)) return;
     hosts.set(id, event.sender);
@@ -55,7 +55,7 @@ export function registerSetupMigrationRendererHost(): SetupMigrationRendererHost
     });
   });
   ipcMain.on(SETUP_MIGRATION_IPC.HOST_REPLY, (event, reply: SetupMigrationHostReply) => {
-    assertTrustedAppRendererEvent(event);
+    if (!guardTrustedAppRendererIpcOnEvent(event, SETUP_MIGRATION_IPC.HOST_REPLY)) return;
     if (!reply || typeof reply.requestId !== 'string') return;
     const request = pending.get(reply.requestId);
     if (request?.sender === event.sender.id) request.settle(reply);

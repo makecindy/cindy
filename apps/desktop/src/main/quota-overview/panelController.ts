@@ -31,6 +31,7 @@ import {
   openMainWindowVoiceSettings,
 } from '../deepLink.js';
 import { getActiveControllers } from '../device-link/dispatch.desktop.js';
+import { deviceName } from '../device-link/deviceName.js';
 import { getResolvedMainLocale, mainStringKeysUnder, rawMainString } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
 import {
@@ -44,6 +45,7 @@ import { getDesktopNotificationsEnabled } from '../notificationService.js';
 import { emptyMenubarInputs } from '../menubar/collect.js';
 import { MENUBAR_HARNESS_LOGOS } from '../menubar/logos.js';
 import { buildMenubarActivities } from '../menubar/activity.js';
+import { buildMenubarDevices } from '../menubar/devices.js';
 import { buildMenubarView, isLowOnEverything, type MenubarBuildInput } from '../menubar/snapshot.js';
 import { buildMenubarUiStrings, createMenubarTranslate } from '../menubar/strings.js';
 import { currentLedgerCurrency } from '../usage/ledgerCurrency.js';
@@ -100,6 +102,8 @@ export class QuotaPanelController {
   private readonly overview: QuotaOverviewService;
   private started = false;
   private lastView: MenubarView | null = null;
+  /** Device directory of the last build; the controllers on top of it change between builds. */
+  private deviceDirectory: QuotaOverviewBuild['devices'] = null;
   /** Null until the first build, so launching while low does not notify. */
   private wasLow: boolean | null = null;
   private lowNotification: Notification | null = null;
@@ -212,10 +216,10 @@ export class QuotaPanelController {
   /** Remote activity updates the indicator immediately, independently of usage collection. */
   refreshControlState(): void {
     if (!this.started || !this.lastView || this.lastView.gate) return;
-    const control = controlState();
+    const control = this.controlState();
     if (
       this.lastView.remotelyControlled === control.remotelyControlled
-      && JSON.stringify(this.lastView.remoteControllerNames) === JSON.stringify(control.remoteControllerNames)
+      && JSON.stringify(this.lastView.devices) === JSON.stringify(control.devices)
     ) return;
     this.show({ ...this.lastView, ...control });
   }
@@ -273,7 +277,8 @@ export class QuotaPanelController {
   private publish(build: QuotaOverviewBuild): void {
     const gate = build.view.gate ?? undefined;
     this.viewOwnerId = build.ownerId;
-    this.show({ ...build.view, ...this.taskOverview(gate), ...controlState(gate) });
+    this.deviceDirectory = build.devices ?? null;
+    this.show({ ...build.view, ...this.taskOverview(gate), ...this.controlState(gate) });
     if (gate) {
       // The first real build after signing in counts as a first build again.
       this.wasLow = null;
@@ -298,7 +303,27 @@ export class QuotaPanelController {
     });
     this.wasLow = null;
     this.viewOwnerId = getActiveAppSession().dataOwnerId;
-    this.show({ ...view, ...this.taskOverview('sign-in'), ...controlState('sign-in') });
+    this.deviceDirectory = null;
+    this.show({ ...view, ...this.taskOverview('sign-in'), ...this.controlState('sign-in') });
+  }
+
+  /**
+   * Remote control and the devices page: the controllers are read live, the directory is the one the
+   * last build read. Signed out there is neither.
+   */
+  private controlState(gate?: MenubarGate): Pick<MenubarView, 'remotelyControlled' | 'devices'> {
+    const controllers = gate ? [] : getActiveControllers();
+    const locale = getResolvedMainLocale();
+    return {
+      remotelyControlled: controllers.length > 0,
+      devices: gate ? [] : buildMenubarDevices({
+        directory: this.deviceDirectory ?? null,
+        controllers,
+        selfName: deviceName(),
+        privacy: this.overview.settings.privacy,
+        t: createMenubarTranslate(locale, key => rawMainString(key, locale)),
+      }),
+    };
   }
 
   /** Unread changes must not wait for quota/history/network reads to finish. */
@@ -387,9 +412,9 @@ export class QuotaPanelController {
         return;
       }
       const { current, available } = await inspectAppDefaultModel();
-      const route = current && current.providerId === providerId
+      const route = current && current.harness !== 'acp' && !current.agentDeviceId && current.providerId === providerId
         ? current
-        : available.find((option) => option.route.providerId === providerId)?.route ?? null;
+        : available.find((option) => option.route.harness !== 'acp' && !option.route.agentDeviceId && option.route.providerId === providerId)?.route ?? null;
       if (route) applyNewMakerDraftRoute(route);
       else log.info('no model available for quota panel task', { providerId });
     } catch (error) {
@@ -397,14 +422,6 @@ export class QuotaPanelController {
     }
     this.deps.openNewTask();
   }
-}
-
-function controlState(gate?: MenubarGate): Pick<MenubarView, 'remotelyControlled' | 'remoteControllerNames'> {
-  const controllers = gate ? [] : getActiveControllers();
-  return {
-    remotelyControlled: controllers.length > 0,
-    remoteControllerNames: controllers.map(controller => controller.name),
-  };
 }
 
 function showMainWindow(): void {

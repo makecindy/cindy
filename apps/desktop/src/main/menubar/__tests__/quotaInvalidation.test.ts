@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { DEFAULT_MENUBAR_SETTINGS, type MenubarHelperMessage } from '../../../shared/menubarQuota';
+import { providerShareHostPeer } from '@cindy/device-link';
+import { DEFAULT_MENUBAR_SETTINGS, type MenubarHelperMessage, type MenubarView } from '../../../shared/menubarQuota';
+import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc';
 import { emptyMenubarInputs } from '../collect';
 import * as subscriptions from '../../device-link/subscriptions';
 import type { AgentIslandSessionSnapshot } from '../../../shared/agentIsland';
@@ -668,6 +670,10 @@ it('masks companion names and message bodies in privacy mode', async () => {
   service.stop();
 });
 
+/** Who the last published view says is controlling this computer, as its device rows name them. */
+const controllingNames = () => (mocks.publish.mock.lastCall?.[0] as MenubarView | undefined)?.devices
+  ?.filter(row => row.controlling).map(row => row.name);
+
 // Unit regression: dev builds forced the native indicator on with no controllers.
 // Existing coverage only used packaged builds; exercise the published state in both modes.
 it.each([true, false])('lights only for active controllers and clears on exit (packaged=%s)', async (isPackaged) => {
@@ -681,27 +687,105 @@ it.each([true, false])('lights only for active controllers and clears on exit (p
   subscriptions.subscribe('phone', ['session:chat']);
   subscriptions.updateControllerMetadata('phone', 'Dash’s iPhone');
   service.refreshControlState();
-  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: true, remoteControllerNames: ['Dash’s iPhone'] }));
+  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: true }));
+  expect(controllingNames()).toEqual(['Dash’s iPhone']);
   subscriptions.updateControllerMetadata('phone', 'Travel iPhone');
   service.refreshControlState();
-  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remoteControllerNames: ['Travel iPhone'] }));
+  expect(controllingNames()).toEqual(['Travel iPhone']);
   mocks.onHelperMessage?.({ type: 'open-remote-control-settings' });
   expect(mocks.openRemoteSettings).toHaveBeenCalledOnce();
   mocks.publish.mockClear();
   subscriptions.subscribe('mac', ['*']);
   subscriptions.updateControllerMetadata('mac', 'MacBook Air');
   service.refreshControlState();
-  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remoteControllerNames: ['Travel iPhone', 'MacBook Air'] }));
+  expect(controllingNames()).toEqual(['MacBook Air', 'Travel iPhone']);
   subscriptions.clearController('phone');
   service.refreshControlState();
-  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: true, remoteControllerNames: ['MacBook Air'] }));
+  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: true }));
+  expect(controllingNames()).toEqual(['MacBook Air']);
   mocks.publish.mockClear();
   service.refreshControlState();
   expect(mocks.publish).not.toHaveBeenCalled();
   subscriptions.clearController('mac');
   service.refreshControlState();
-  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: false, remoteControllerNames: [] }));
+  // No directory was read and nothing controls this computer: no device chip.
+  expect(mocks.publish).toHaveBeenLastCalledWith(expect.objectContaining({ remotelyControlled: false, devices: [] }));
   service.stop();
+});
+
+// 2026-12-05 owner request (the remote-control strip leaves the overview for a header device chip),
+// unit: real QuotaPanelController -> overview -> device directory. The chip and its page list the
+// account's devices from the directory the overview already reads for shared quota, so they add no
+// server read; another person's share device stays out, and Hide personal information names each
+// device by its kind. Minimal input: this computer, a phone, an offline PC and a share host; then
+// every directory read failing for half an hour.
+it('lists the account devices from the directory the overview already reads', async () => {
+  overview = new QuotaOverviewService();
+  mocks.deviceLink = true;
+  const device = (deviceId: string, name: string, extra: Partial<DeviceLinkDeviceView> = {}): DeviceLinkDeviceView => ({
+    deviceId, name, platform: 'darwin', appVersion: null, lastSeenAt: null, online: true, busy: false,
+    remoteControlEnabled: true, controlEnabled: true, isSelf: false, ...extra,
+  });
+  // Phones and tablets report no model (mobile hello has no deviceInfo); only names tell a tablet.
+  const devices = [
+    device('pc', 'Office PC', { platform: 'win32', online: false, lastSeenAt: new Date(Date.now() - 3_600_000).toISOString() }),
+    device(providerShareHostPeer('share-one', 'host'), 'Friend’s Mac'),
+    device('phone', 'Dash’s iPhone', { platform: 'ios', deviceInfo: { modelLabel: 'iPhone 17' } }),
+    device('ipad', 'Kitchen', { platform: 'ios', selfName: 'iPad' }),
+    device('tab', 'Galaxy Tab S9', { platform: 'android' }),
+    device('self', 'Studio', { isSelf: true }),
+  ];
+  mocks.listDevices.mockResolvedValue({ devices });
+  mocks.collect.mockImplementation(async (deps: MenubarCollectDeps) => {
+    await deps.readRemoteSubscriptions?.();
+    return emptyMenubarInputs(Date.now(), 'Fixture');
+  });
+  const published: MenubarView[] = [];
+  const panel = new QuotaPanelController({ publish: view => published.push(view), open() {} }, { openNewTask() {}, overview });
+  panel.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(published.at(-1)?.devices).toEqual([
+    expect.objectContaining({ id: 'self', name: 'Studio', isSelf: true, system: 'macOS' }),
+    expect.objectContaining({ id: 'phone', name: 'Dash’s iPhone', kind: 'phone', system: 'iOS', online: true }),
+    expect.objectContaining({ id: 'tab', name: 'Galaxy Tab S9', kind: 'tablet', system: 'Android' }),
+    expect.objectContaining({ id: 'ipad', name: 'Kitchen', kind: 'tablet', system: 'iPadOS' }),
+    expect.objectContaining({ id: 'pc', name: 'Office PC', system: 'Windows', online: false, lastSeenAtMs: Date.now() - 3_600_000 }),
+  ]);
+  panel.handle({ type: 'settings', patch: { privacy: true } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(published.at(-1)?.devices?.map(row => row.kind)).toEqual(['computer', 'phone', 'tablet', 'tablet', 'computer']);
+  expect(JSON.stringify(published.at(-1))).not.toMatch(/Studio|iPhone|Office PC|Kitchen|Galaxy/);
+  expect(mocks.listDevices).toHaveBeenCalledTimes(1);
+  // Review (2026-12-05): a cached directory whose source window had already ended (budget 0) was
+  // stamped as freshly read and shown for another 20 minutes.
+  mocks.listDevices.mockResolvedValue({ devices, stale: true, displayBudget: { remainingMs: 0 } });
+  await vi.advanceTimersByTimeAsync(10 * 60_000 + 1_000);
+  expect(mocks.listDevices.mock.calls.length).toBeGreaterThan(1);
+  expect(published.at(-1)?.devices).toEqual([]);
+  // Review (2026-12-05): the remainder is what is left when the read returns; counting it from the
+  // request start hid a directory whose read took longer than its remaining window.
+  let slowReadPublish = -1;
+  mocks.listDevices.mockImplementation(() => new Promise(resolve => {
+    setTimeout(() => {
+      if (slowReadPublish < 0) slowReadPublish = published.length;
+      resolve({ devices, partial: true, displayBudget: { remainingMs: 30_000 } });
+    }, 40_000);
+  }));
+  await vi.advanceTimersByTimeAsync(11 * 60_000);
+  expect(slowReadPublish).toBeGreaterThan(0);
+  expect(published[slowReadPublish]?.devices).toHaveLength(5);
+  // The slow read moved the overview's next read to its next 5-minute build past the interval.
+  mocks.listDevices.mockResolvedValue({ devices });
+  await vi.advanceTimersByTimeAsync(15 * 60_000);
+  expect(published.at(-1)?.devices).toHaveLength(5);
+  // Review (2026-12-05): reads failing for good (this computer offline) kept republishing the last
+  // directory, so the chip went on counting devices as online. Past two closed-panel reads it goes.
+  const calls = mocks.listDevices.mock.calls.length;
+  mocks.listDevices.mockRejectedValue(new Error('offline'));
+  await vi.advanceTimersByTimeAsync(31 * 60_000);
+  expect(mocks.listDevices.mock.calls.length).toBeGreaterThan(calls);
+  expect(published.at(-1)?.devices).toEqual([]);
+  panel.stop();
 });
 function clearQuota() {
   mocks.quota = null; mocks.revision++;

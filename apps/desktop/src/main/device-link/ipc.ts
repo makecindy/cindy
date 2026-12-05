@@ -74,7 +74,23 @@ import {
   type DeviceLinkPeerPathPreference,
   type DeviceLinkState,
   type DeviceLinkPeerLinksSnapshot,
+  type DeviceLinkWolPowerAction,
+  type DeviceLinkWolPowerResult,
+  type DeviceLinkWolStatusSnapshot,
+  type DeviceLinkWolWakeResult,
 } from '../../shared/deviceLinkIpc';
+import {
+  buildWolRelayDirectoryScope,
+  configureDesktopWolTransport,
+  desktopWolService,
+  getDesktopWolAccountScope,
+  readTrustedWolProxyIdsForAccount,
+  WOL_OFFICIAL_DIRECTORY_SCOPE,
+  WOL_WAKE_CHANNEL,
+  type WolAccountDevice,
+  type WolAccountDirectorySnapshot,
+} from './wolService.desktop';
+import { resolveWolExplicitlyDisabledOnline } from './controllerPresenceDirectory.js';
 import type { AgentNetRejoinOutcome } from './deviceRejoin.js';
 import {
   getDeviceLinkStatus,
@@ -93,6 +109,10 @@ import {
   clearDeviceResponsiveness,
   setRemoteControlEnabled,
   setKeepAwakeEnabled,
+  setRemoteTerminalEnabled,
+  setRemotePowerControlEnabled,
+  setWolTrustedProxyDevice,
+  getSelfDeviceId,
   rejoinThisDevice,
   openRemoteLink,
   closeRemoteLink,
@@ -217,7 +237,14 @@ export interface DeviceLinkIpcDeps {
   /** 远程连接拓扑:持久化并立即应用单台设备的 Agent-Net 选路偏好 */
   setPeerPathPreference?(deviceId: string, preference: DeviceLinkPeerPathPreference): Promise<void>;
   setEnabled(enabled: boolean): Promise<void>;
+  setRemoteTerminalEnabled?(enabled: boolean): Promise<void>;
   setKeepAwake(enabled: boolean): Promise<void>;
+  setRemotePowerControlEnabled?(enabled: boolean): Promise<void>;
+  onDevicesListed?(
+    devices: readonly WolAccountDevice[],
+    meta?: { accountAuthoritative: boolean; directoryScope?: string },
+  ): void;
+  onDeviceDeleted?(deviceId: string): void;
   /** 本机被移除后「重新加入」(deviceRejoin.ts)。 */
   rejoin?(): Promise<{ agentNet: AgentNetRejoinOutcome }>;
   /** `signal` 是调用方的期限信号:目录读用它把「fetch + 刷新等待 + 重试」一起框住。 */
@@ -280,7 +307,9 @@ export function defaultDeps(): DeviceLinkIpcDeps {
       const s = readDeviceLinkSettings();
       return {
         remoteControlEnabled: s.remoteControlEnabled,
+        remoteTerminalEnabled: s.remoteTerminalEnabled,
         keepAwake: s.keepAwake,
+        ...(s.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
         linkStatus: getDeviceLinkStatus(),
         directDataDeviceIds: getDirectDataDeviceIds(),
         connectionIssue: getDeviceLinkConnectionIssue(),
@@ -298,7 +327,20 @@ export function defaultDeps(): DeviceLinkIpcDeps {
       setAgentNetPeerPathPreference(deviceId, preference);
     },
     setEnabled: setRemoteControlEnabled,
+    setRemoteTerminalEnabled,
     setKeepAwake: setKeepAwakeEnabled,
+    setRemotePowerControlEnabled: (enabled: boolean) => setRemotePowerControlEnabled(enabled),
+    onDevicesListed: (devices, meta) => {
+      void desktopWolService.syncOnlinePeers({
+        devices,
+        authoritative: meta?.accountAuthoritative === true,
+        ...(meta?.directoryScope ? { directoryScope: meta.directoryScope } : {}),
+      }).catch(() => undefined);
+    },
+    onDeviceDeleted: (deviceId) => {
+      desktopWolService.forgetDevice(deviceId);
+      void setWolTrustedProxyDevice(deviceId, false).catch(() => undefined);
+    },
     rejoin: rejoinThisDevice,
     // 官方中转或自建中转(凭证与 401 语义不同,见 deviceLinkApi.ts)。
     apiFetch: (path, opts) => deviceLinkApiFetch(path, opts),
@@ -408,7 +450,9 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
   // account-scoped Device Link state from signed-out/local sessions.
   return {
     remoteControlEnabled: false,
+    remoteTerminalEnabled: false,
     keepAwake: state.keepAwake,
+    ...(state.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
     linkStatus: 'stopped',
     connectionIssue: null,
     // 无 device-link 能力(未登录 / 本地会话)不是“被本机另一实例占用”,按 false 上报。
@@ -431,6 +475,20 @@ export async function handleSetEnabled(
   return { remoteControlEnabled: enabled };
 }
 
+export async function handleSetRemoteTerminalEnabled(
+  deps: DeviceLinkIpcDeps,
+  enabled: unknown,
+): Promise<{ remoteTerminalEnabled: boolean }> {
+  if (typeof enabled !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
+  }
+  if (!deps.setRemoteTerminalEnabled) {
+    throwIpcError('INTERNAL', 'remote terminal setting unavailable');
+  }
+  await deps.setRemoteTerminalEnabled(enabled);
+  return { remoteTerminalEnabled: enabled };
+}
+
 export async function handleSetKeepAwake(
   deps: DeviceLinkIpcDeps,
   enabled: unknown,
@@ -440,6 +498,98 @@ export async function handleSetKeepAwake(
   }
   await deps.setKeepAwake(enabled);
   return { keepAwake: enabled };
+}
+
+export async function handleSetRemotePowerControlEnabled(
+  deps: DeviceLinkIpcDeps,
+  enabled: unknown,
+): Promise<{ remotePowerControlEnabled: boolean }> {
+  if (typeof enabled !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
+  }
+  if (!deps.setRemotePowerControlEnabled) {
+    throwIpcError('INTERNAL', 'remote power control setting unavailable');
+  }
+  await deps.setRemotePowerControlEnabled(enabled);
+  return { remotePowerControlEnabled: enabled };
+}
+
+export async function handleGetWolStatus(): Promise<DeviceLinkWolStatusSnapshot> {
+  const snapshot = await desktopWolService.getControllerStatusSnapshot();
+  const trustedProxyDeviceIds = readTrustedWolProxyIdsForAccount(
+    readDeviceLinkSettings().wolTrustedProxyDeviceIdsByAccount,
+    getDesktopWolAccountScope(),
+  );
+  return {
+    ...snapshot,
+    trustedProxyDeviceIds,
+  };
+}
+
+export async function handleSetWolTrustedProxy(
+  deviceId: unknown,
+  trusted: unknown,
+): Promise<{ deviceId: string; trusted: boolean; trustedProxyDeviceIds: string[] }> {
+  if (typeof deviceId !== 'string' || !deviceId.trim()) {
+    throwIpcError('INVALID_PARAMS', 'deviceId is required');
+  }
+  if (typeof trusted !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'trusted must be a boolean');
+  }
+  const normalized = deviceId.trim();
+  const trustedProxyDeviceIds = await setWolTrustedProxyDevice(normalized, trusted);
+  return { deviceId: normalized, trusted, trustedProxyDeviceIds };
+}
+
+export async function handleWakeDevice(
+  targetDeviceId: unknown,
+  preferredProxyDeviceId?: unknown,
+): Promise<DeviceLinkWolWakeResult> {
+  if (typeof targetDeviceId !== 'string' || !targetDeviceId.trim()) {
+    throwIpcError('INVALID_PARAMS', 'targetDeviceId is required');
+  }
+  const proxy =
+    typeof preferredProxyDeviceId === 'string' && preferredProxyDeviceId.trim()
+      ? preferredProxyDeviceId.trim()
+      : undefined;
+  const result = await desktopWolService.wakeTargetFromController(targetDeviceId.trim(), proxy);
+  if (result.ok) {
+    return {
+      ok: true,
+      alreadyOnline: result.reply.alreadyOnline,
+      proxyDeviceId: result.reply.proxyDeviceId,
+      packetsSent: result.reply.packetsSent,
+    };
+  }
+  return {
+    ok: false,
+    errorCode: result.errorCode,
+    message: result.message,
+  };
+}
+
+export async function handleRemotePowerDevice(
+  targetDeviceId: unknown,
+  action: unknown,
+): Promise<DeviceLinkWolPowerResult> {
+  if (typeof targetDeviceId !== 'string' || !targetDeviceId.trim()) {
+    throwIpcError('INVALID_PARAMS', 'targetDeviceId is required');
+  }
+  if (action !== 'sleep' && action !== 'restart') {
+    throwIpcError('INVALID_PARAMS', 'action must be sleep or restart');
+  }
+  const result = await desktopWolService.requestRemotePowerFromController(
+    targetDeviceId.trim(),
+    action as DeviceLinkWolPowerAction,
+  );
+  if (result.ok) {
+    return { ok: true, action: result.reply.action };
+  }
+  return {
+    ok: false,
+    errorCode: result.errorCode,
+    message: result.message,
+  };
 }
 
 /** 本机被移除后「重新加入」(deviceRejoin.ts):失败按界面要告诉用户的情况归类。 */
@@ -566,6 +716,37 @@ export function __resetDeviceListCoalescingForTests(): void {
   invalidateProviderDirectoryContinuity();
 }
 
+const wolDevicesByListResult = new WeakMap<object, WolAccountDirectorySnapshot>();
+
+export function readWolDirectorySnapshotForListResult(
+  listed: DeviceListResult,
+): WolAccountDirectorySnapshot {
+  const cached = wolDevicesByListResult.get(listed);
+  if (cached) return cached;
+  const authoritative = listed.stale !== true && listed.partial !== true && listed.accountDirectory === true;
+  return {
+    authoritative,
+    ...(listed.accountDirectory === true ? { directoryScope: WOL_OFFICIAL_DIRECTORY_SCOPE } : {}),
+    pruneAuthoritative: authoritative,
+    devices: listed.devices.map((device) => mapDeviceViewToWolAccountDevice(device, false)),
+  };
+}
+
+function mapDeviceViewToWolAccountDevice(
+  projectedDevice: DeviceLinkDeviceView,
+  explicitlyDisabledOnline: boolean,
+): WolAccountDevice {
+  return {
+    deviceId: projectedDevice.deviceId,
+    online: projectedDevice.online,
+    platform: projectedDevice.platform,
+    remoteControlEnabled: projectedDevice.remoteControlEnabled,
+    remoteControlExplicitlyDisabled: explicitlyDisabledOnline,
+    controlEnabled: projectedDevice.controlEnabled,
+    isSelf: projectedDevice.isSelf,
+  };
+}
+
 export function handleListDevices(
   deps: DeviceLinkIpcDeps,
 ): Promise<DeviceListResult> {
@@ -602,11 +783,20 @@ export function handleListDevices(
         controller.abort(Object.assign(new Error('设备目录读取超时'), { name: 'TimeoutError' }));
       }, DIRECTORY_READ_TIMEOUT_MS);
       issuedSeq = currentDirectoryRetrySequence();
-      const officialRelay = activeSelfHostedRelay() === null;
+      const activeRelay = activeSelfHostedRelay();
+      const officialRelay = activeRelay === null;
+      const relayDirectoryScope = activeRelay
+        ? buildWolRelayDirectoryScope(activeRelay.relayId || activeRelay.baseUrl)
+        : WOL_OFFICIAL_DIRECTORY_SCOPE;
       return deps.apiFetch<{ devices: DeviceLinkServerDeviceView[]; partial?: boolean; encryptedOnly?: true }>(
         '/api/device-link/devices',
         { timeoutMs: DIRECTORY_READ_TIMEOUT_MS, signal: controller.signal },
-      ).then(result => ({ ...result, accountDirectory: officialRelay && result.encryptedOnly !== true }))
+      ).then(result => ({
+        ...result,
+        accountDirectory: officialRelay && result.encryptedOnly !== true,
+        wolSourceDirectoryScope: relayDirectoryScope,
+        wolDirectoryScope: result.encryptedOnly === true ? undefined : relayDirectoryScope,
+      }))
         .catch((error: unknown) => {
         // 429 的 Retry-After:服务端明确说了多久之后再问。把期限带给调用方(渲染进程的目录
         // 退避要让过它),否则限流窗口里每个挂载的窗口都会继续追问,延长限流并放大共享
@@ -710,7 +900,19 @@ export function handleListDevices(
         authoritative && isLatestDirectorySnapshot,
         !isLatestDirectorySnapshot,
       );
-      return {
+      const wolRowAuthoritative = authoritative && isLatestDirectorySnapshot && Array.isArray(result.devices);
+      // Only a complete, fresh, latest official account directory (not self-hosted relay or
+      // encrypted-only transport subset) proves account-wide absence for WOL wake/profile checks.
+      const wolAccountAuthoritative = wolRowAuthoritative && result.accountDirectory === true;
+      // Preserve the originating directory scope even on partial / stale / encryptedOnly snapshots
+      // so wakes admitted from those rows still cancel if that directory subsequently removes the target.
+      const wolSourceDirectoryScope = result.wolSourceDirectoryScope;
+      // Complete, fresh, latest member directory scope (official or a specific self-hosted relay;
+      // undefined for encryptedOnly / partial / stale / superseded) governs scoped profile pruning.
+      const wolDirectoryScope = wolRowAuthoritative ? result.wolDirectoryScope : undefined;
+      const wolPruneAuthoritative = Boolean(wolDirectoryScope);
+      const wolDevices: WolAccountDevice[] = [];
+      const projected = {
         devices: reconciled.devices.map(device => {
           const deviceId = device.deviceId;
           const nonMobile = !isMobilePlatform(device.platform);
@@ -719,6 +921,18 @@ export function handleListDevices(
           const controlAvailable = deps.isPeerControlAvailable?.(deviceId) !== false;
           const presenceFresh = deps.isPresenceFreshAfterRequest?.(deviceId, presenceRequestEpoch) === true;
           const evidence = appliedEvidence.get(deviceId);
+          // Separate authoritative explicit online disable from UI reachability (`controlAvailable`),
+          // so transient transport/control-path unavailability or superseded snapshots never purge
+          // cached WOL profiles.
+          const explicitlyDisabledOnline = resolveWolExplicitlyDisabledOnline({
+            authoritative: wolRowAuthoritative,
+            presenceFresh,
+            current,
+            evidence,
+            retained,
+            deviceOnline: device.online === true,
+            deviceRemoteControlEnabled: device.remoteControlEnabled,
+          });
           const projectDesktopFlag = (
             available: boolean,
             preferCurrent: boolean,
@@ -734,59 +948,78 @@ export function handleListDevices(
             return typeof flag === 'boolean' ? { remoteDesktopEnabled: flag } : {};
           };
           const { remoteDesktopEnabled: _deviceDesktopEnabled, ...deviceWithoutDesktop } = device;
+          let projectedDevice: DeviceLinkDeviceView;
           if (presenceFresh) {
             const online = current?.online === true || (current?.online !== false && retained);
             const available = current?.available === true && current.disabled !== true && nonMobile;
-            return {
+            projectedDevice = {
               ...deviceWithoutDesktop,
               online,
               remoteControlEnabled: available,
               ...projectDesktopFlag(available, true),
             };
-          }
-          if (evidence) {
+          } else if (evidence) {
             if (!evidence.online) {
               const available = retained && nonMobile && controlAvailable && current?.disabled !== true;
-              return retained
+              projectedDevice = retained
                 ? { ...deviceWithoutDesktop, online: true, remoteControlEnabled: available, ...projectDesktopFlag(available, false) }
                 : { ...deviceWithoutDesktop, remoteControlEnabled: false };
+            } else {
+              const available = nonMobile && evidence.enabled === true;
+              projectedDevice = {
+                ...deviceWithoutDesktop,
+                online: true,
+                remoteControlEnabled: available,
+                ...projectDesktopFlag(available, false),
+              };
             }
-            const available = nonMobile && evidence.enabled === true;
-            return {
-              ...deviceWithoutDesktop,
-              online: true,
-              remoteControlEnabled: available,
-              ...projectDesktopFlag(available, false),
-            };
-          }
-          // A bounded cached REST row is not new presence/control evidence.
-          // Keep only the target whose current authenticated data path is verified.
-          // Fresh REST rows still use raw evidence above and retained direct below.
-          if (stale) {
-            const online = deps.isDeviceDataPathAvailable?.(deviceId) ?? retained;
-            return { ...device, online, remoteControlEnabled: nonMobile && controlAvailable && current?.disabled !== true };
-          }
-          if (current?.disabled === true) {
-            return { ...deviceWithoutDesktop, online: device.online === true || retained, remoteControlEnabled: false };
-          }
-          if (device.online === true) {
+          } else if (stale) {
+            // A bounded cached REST row is not new presence/control evidence.
+            // Keep only the target whose current authenticated data path is verified.
+            // Fresh REST rows still use raw evidence above and retained direct below.
+            // This device itself (`isSelf`) never opens an outbound control link to
+            // itself, so derive its live stale status from local link/control state.
+            if (device.isSelf) {
+              const local = deps.getState();
+              const online =
+                local.standby !== true &&
+                local.linkStatus !== 'stopped' &&
+                (local.linkStatus === 'online' || (local.directDataDeviceIds?.length ?? 0) > 0);
+              const available = online && nonMobile && local.remoteControlEnabled === true;
+              projectedDevice = {
+                ...deviceWithoutDesktop,
+                online,
+                remoteControlEnabled: available,
+                ...(available && typeof device.remoteDesktopEnabled === 'boolean'
+                  ? { remoteDesktopEnabled: device.remoteDesktopEnabled }
+                  : {}),
+              };
+            } else {
+              const online = deps.isDeviceDataPathAvailable?.(deviceId) ?? retained;
+              projectedDevice = { ...device, online, remoteControlEnabled: nonMobile && controlAvailable && current?.disabled !== true };
+            }
+          } else if (current?.disabled === true) {
+            projectedDevice = { ...deviceWithoutDesktop, online: device.online === true || retained, remoteControlEnabled: false };
+          } else if (device.online === true) {
             const available = nonMobile && device.remoteControlEnabled === true && controlAvailable;
-            return {
+            projectedDevice = {
               ...deviceWithoutDesktop,
               remoteControlEnabled: available,
               ...projectDesktopFlag(available, false),
             };
-          }
-          if (retained) {
+          } else if (retained) {
             const available = nonMobile && controlAvailable;
-            return {
+            projectedDevice = {
               ...deviceWithoutDesktop,
               online: true,
               remoteControlEnabled: available,
               ...projectDesktopFlag(available, false),
             };
+          } else {
+            projectedDevice = stale ? { ...device, online: false } : device;
           }
-          return stale ? { ...device, online: false } : device;
+          wolDevices.push(mapDeviceViewToWolAccountDevice(projectedDevice, explicitlyDisabledOnline));
+          return projectedDevice;
         }),
         ...(stale ? { stale: true as const } : {}),
         ...(result.accountDirectory && authoritative ? { accountDirectory: true as const } : {}),
@@ -798,6 +1031,19 @@ export function handleListDevices(
         // 服务端限流给出的重试期限:调用方的退避要让过它(见 handleListDevices)。
         ...(retryDeadlineMs > 0 ? { retryAtMs: retryDeadlineMs } : {}),
       };
+      wolDevicesByListResult.set(projected, {
+        devices: wolDevices,
+        authoritative: wolAccountAuthoritative,
+        ...(wolSourceDirectoryScope ? { directoryScope: wolSourceDirectoryScope } : {}),
+        pruneAuthoritative: wolPruneAuthoritative,
+      });
+      if (wolRowAuthoritative) {
+        deps.onDevicesListed?.(wolDevices, {
+          accountAuthoritative: wolAccountAuthoritative,
+          ...(wolDirectoryScope ? { directoryScope: wolDirectoryScope } : {}),
+        });
+      }
+      return projected;
     },
     (err: unknown) => {
       if (activeOwnerScopeKey() !== owner) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device directory account changed');
@@ -931,7 +1177,11 @@ export async function handleDeleteDevice(
       `/api/device-link/devices/${encodeURIComponent(deviceId)}`,
       { method: 'DELETE' },
     );
-    if (deleted.deleted) { forgetPeerControlState(deviceId); handleCloseLink(deps, deviceId); }
+    if (deleted.deleted) {
+      forgetPeerControlState(deviceId);
+      deps.onDeviceDeleted?.(deviceId);
+      handleCloseLink(deps, deviceId);
+    }
     return deleted;
   } catch (err) {
     rethrowServerError(err);
@@ -1854,11 +2104,12 @@ function sanitizeInboundProjectAliases(
   scanState: SessionListScanState,
 ): { projectAliases?: CachedProjectAliases; chargedBytes: number } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { chargedBytes: 0 };
-  const source = raw as { platform?: unknown; aliases?: unknown };
+  const source = raw as { platform?: unknown; aliases?: unknown; mutedProjects?: unknown };
   if (
     typeof source.platform !== 'string'
     || source.platform.length > 64
     || !Array.isArray(source.aliases)
+    || (source.mutedProjects !== undefined && !Array.isArray(source.mutedProjects))
   ) {
     return { chargedBytes: 0 };
   }
@@ -1867,7 +2118,9 @@ function sanitizeInboundProjectAliases(
     return { chargedBytes: 0 };
   }
   const structural = measureStructuralBudget(
-    source.aliases,
+    source.mutedProjects !== undefined
+      ? { aliases: source.aliases, mutedProjects: source.mutedProjects }
+      : source.aliases,
     MIRROR_CACHE_PROJECT_ALIASES_STRUCTURAL_BUDGET,
   );
   const structuralWork = structuralWorkBytes(
@@ -1883,7 +2136,11 @@ function sanitizeInboundProjectAliases(
   if (!reserveScanBudget(scanState, structuralWork)) {
     return { chargedBytes: 0 };
   }
-  const parsed = cachedProjectAliases({ platform: source.platform, aliases: source.aliases });
+  const parsed = cachedProjectAliases({
+    platform: source.platform,
+    aliases: source.aliases,
+    ...(source.mutedProjects !== undefined ? { mutedProjects: source.mutedProjects } : {}),
+  });
   if (!parsed) return { chargedBytes: structuralWork };
   let bytes: number;
   try {
@@ -2423,6 +2680,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     assertTrustedAppRendererEvent(e);
     return gated(handleSetEnabled)(deps, enabled);
   });
+  ipcMain.handle(DEVICE_LINK_INVOKE.SET_REMOTE_TERMINAL_ENABLED, (e, enabled: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    return gated(handleSetRemoteTerminalEnabled)(deps, enabled);
+  });
   ipcMain.handle(DEVICE_LINK_INVOKE.SET_KEEP_AWAKE, (_e, enabled: unknown) =>
     handleSetKeepAwake(deps, enabled),
   );
@@ -2755,5 +3016,44 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     const intents = await getOfflineInboxIntentStore().clearDevice(deviceId);
     deps.broadcast(DEVICE_LINK_PUSH.OFFLINE_INBOX_INTENTS_CHANGED, { intents });
     return intents;
+  });
+
+  configureDesktopWolTransport({
+    getSelfDeviceId: () => getSelfDeviceId(),
+    listAccountDevices: async () => readWolDirectorySnapshotForListResult(await handleListDevices(deps)),
+    invokePeerWol: async (deviceId, request) => {
+      const result = await deps.invoke(deviceId, WOL_WAKE_CHANNEL, [request], { background: true });
+      if (result.ok) return result.result;
+      throw Object.assign(new Error(result.error.message || result.error.code), {
+        code: result.error.code,
+      });
+    },
+  });
+
+  ipcMain.handle(DEVICE_LINK_INVOKE.WOL_GET_STATUS, (e) => {
+    assertTrustedAppRendererEvent(e);
+    requireDeviceLinkCapability();
+    return handleGetWolStatus();
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.WOL_WAKE_DEVICE, (e, payload: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    requireDeviceLinkCapability();
+    const p = (payload ?? {}) as { targetDeviceId?: unknown; preferredProxyDeviceId?: unknown };
+    return handleWakeDevice(p.targetDeviceId, p.preferredProxyDeviceId);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.WOL_SET_REMOTE_POWER_ENABLED, (e, enabled: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    return handleSetRemotePowerControlEnabled(deps, enabled);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.WOL_REMOTE_POWER_DEVICE, (e, payload: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    requireDeviceLinkCapability();
+    const p = (payload ?? {}) as { targetDeviceId?: unknown; action?: unknown };
+    return handleRemotePowerDevice(p.targetDeviceId, p.action);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.WOL_SET_TRUSTED_PROXY, (e, payload: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    const p = (payload ?? {}) as { deviceId?: unknown; trusted?: unknown };
+    return handleSetWolTrustedProxy(p.deviceId, p.trusted);
   });
 }
