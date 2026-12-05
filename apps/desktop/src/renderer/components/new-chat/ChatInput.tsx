@@ -24,6 +24,7 @@ import { useStableTranslation as useTranslation } from '@/hooks/useStableTransla
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
 import { requiresFullAccessConfirmation } from '@cindy/maker-shared/permission-mode';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { AttachmentRejectionStrip, ThumbnailStrip } from './ComposerAttachments';
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from './ComposerCard';
@@ -748,9 +749,11 @@ interface ChatInputProps {
   voiceConversationActive?: boolean;
   /**
    * Pending messages live in MessageStream. This snapshot supports the
-   * empty-composer steer shortcut.
+   * empty-composer steer shortcut and paused-queue jump-the-queue sends.
    */
   pendingQueue?: QueuedMessage[];
+  /** True while the session's input queue is paused (Stop / restore / uncertain steer). */
+  queuePaused?: boolean;
   /** Queue row currently loaded into this shared composer. */
   queueEditingClientId?: string | null;
   /** Save the shared composer's complete text/reference/attachment snapshot. */
@@ -1305,6 +1308,7 @@ export function ChatInput({
   voiceConversationDisabledReason,
   voiceConversationActive = false,
   pendingQueue,
+  queuePaused = false,
   queueEditingClientId = null,
   onQueueEditSubmit,
   onQueueEditCancel,
@@ -1583,16 +1587,23 @@ export function ChatInput({
   }, [onStop]);
   const showStopButtonRef = useRef(showStopButton);
   showStopButtonRef.current = showStopButton;
-  // Only surfaces that can steer a running turn (the task view) honor a steer default.
-  const runningDeliveryMode: MessageDeliveryMode = onQueueSteer ? followUpBehavior : 'queue';
+  const visibleQueueHead = pendingQueue?.find((item) => !isHiddenPendingQueueClientId(item.clientId));
+  const hasPausedQueue = Boolean(visibleQueueHead && (queuePaused || visibleQueueHead.held === true));
+  const hasPausedQueueRef = useRef(hasPausedQueue);
+  hasPausedQueueRef.current = hasPausedQueue;
+  // Running turns require engine same-turn steer support (`onQueueSteer`), whereas
+  // an idle paused queue jumps ahead as a normal turn regardless of same-turn steer.
+  const deliveryChoiceContext = showStopButton || hasPausedQueue;
+  const canSteerInCurrentContext = showStopButton ? Boolean(onQueueSteer) : hasPausedQueue;
+  const runningDeliveryMode: MessageDeliveryMode = canSteerInCurrentContext ? followUpBehavior : 'queue';
   const alternateDeliveryMode: MessageDeliveryMode = runningDeliveryMode === 'steer' ? 'queue' : 'steer';
   // The same surfaces offer both modes for one message: with Enter as the send key,
   // modifier+Enter (and modifier+click) sends it the other way. Key handlers read the ref.
-  const canSteerRunningTurnRef = useRef(Boolean(onQueueSteer));
-  canSteerRunningTurnRef.current = Boolean(onQueueSteer);
+  const canSteerRunningTurnRef = useRef(canSteerInCurrentContext);
+  canSteerRunningTurnRef.current = canSteerInCurrentContext;
   // What a click or the configured submit command sends: the follow-up default
-  // while a turn runs, an ordinary send otherwise.
-  const defaultDeliveryMode: MessageDeliveryMode = showStopButton ? runningDeliveryMode : 'queue';
+  // while a turn runs or the queue is paused, an ordinary send otherwise.
+  const defaultDeliveryMode: MessageDeliveryMode = deliveryChoiceContext ? runningDeliveryMode : 'queue';
 
   // turnGen 继续作为 renderer 侧请求代次；跨 session / 新 turn 的真实归属由
   // promptRecommendationStore 的 sessionId + completion revision + requestSeq 保证。
@@ -3102,6 +3113,7 @@ export function ChatInput({
         // send and voice state machines.
         const enterIntent = resolveComposerEnterIntent(event, getComposerSendShortcutPreference(), {
           turnRunning: showStopButtonRef.current,
+          queuePaused: hasPausedQueueRef.current,
           platform: window.electronAPI?.platform,
           followUpBehavior: getComposerFollowUpBehavior(),
           alternateOnModifier: canSteerRunningTurnRef.current,
@@ -3861,6 +3873,7 @@ export function ChatInput({
       const editorForEnter = editorRef.current;
       const enterIntent = resolveComposerEnterIntent(event, sendShortcutPreference, {
         turnRunning: showStopButtonRef.current,
+        queuePaused: hasPausedQueueRef.current,
         platform,
         followUpBehavior: getComposerFollowUpBehavior(),
         alternateOnModifier: canSteerRunningTurnRef.current,
@@ -9739,11 +9752,11 @@ export function ChatInput({
       !hasVoiceDraftText &&
       !voiceBusyOnCurrentComposer,
   );
-  // 任务运行中、主槽是可用的发送键、当前界面能插话时,这条消息有「排队 / 插话」两种发法:
+  // 任务运行中（或队列暂停）、主槽是可用的发送键、当前界面能插话时,这条消息有「排队 / 插话」两种发法:
   // 发送键的悬停提示换成 SendDeliveryTip。录音、编辑排队消息、松手发送期间保持原有提示。
   const deliveryChoiceAvailable =
-    showStopButton &&
-    Boolean(onQueueSteer) &&
+    deliveryChoiceContext &&
+    canSteerInCurrentContext &&
     !queueEditActive &&
     !mainSlotIsStop &&
     !mainSlotIsVoice &&
@@ -10819,7 +10832,7 @@ export function ChatInput({
                             ? t('newChat.chatInput.voiceInput.releaseToSend')
                             : voiceInput.isListening && !sendButtonDisabled
                               ? `${t('newChat.chatInput.voiceInput.finishAndSend')} · ${composerSendShortcutLabel}`
-                              : showStopButton
+                              : deliveryChoiceContext
                                 ? `${t(`newChat.sendButton.${runningDeliveryMode}`)} · ${composerSendShortcutLabel}`
                                 : !sendButtonDisabled
                                   ? composerSendShortcutPreference === 'modifier-enter'
@@ -10869,7 +10882,7 @@ export function ChatInput({
                                 ? t('bots.voiceMode.startConversation')
                                 : queueEditActive
                                 ? t('newChat.pendingQueue.editSaveAria')
-                                : showStopButton
+                                : deliveryChoiceContext
                                   ? t(`newChat.sendButton.${runningDeliveryMode}`)
                                   : [t('newChat.sendButton.send'), draftModelStatus].filter(Boolean).join(' · ')
                             }
