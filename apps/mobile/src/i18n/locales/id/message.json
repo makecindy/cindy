@@ -123,7 +123,8 @@
       "modeSpeech": "Sintesis suara",
       "modeSpeechShort": "Menggunakan model percakapan tugas dan sintesis suara",
       "restoreFollowGlobal": "Kembali ikuti pengaturan global",
-      "companionOverrideFootnote": "Pengaturan khusus rekan hanya mencakup mode dan suara. Atur model, kecepatan, dan pembacaan per kalimat di pengaturan Suara global."
+      "companionOverrideFootnote": "Pengaturan khusus rekan hanya mencakup mode dan suara. Atur model, kecepatan, dan pembacaan per kalimat di pengaturan Suara global.",
+      "estimatedPerMinute": "Sekitar {{price}} / mnt sesuai pemakaian"
     }
   },
   "piSubagentControl": {
@@ -330,6 +331,9 @@
     "groupSentNamed": "Dikirim dari grup “{{name}}”",
     "groupSent": "Dikirim dari grup",
     "sourceGroupId": "ID Grup: {{id}}",
+    "groupRequestSent": "Dari grup “{{group}}” · {{name}}",
+    "groupThreadSent": "Dikirim oleh “{{name}}” di Thread dalam “{{group}}”",
+    "groupViewChat": "Lihat obrolan grup",
     "selectText": "Pilih teks",
     "you": "Kamu",
     "recentActivity": "Aktivitas terbaru"

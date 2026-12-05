@@ -359,6 +359,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   // The execution owner, not a UI attachment, owns the browser bridge. The same
   // slot keeps pairing/provenance rules and stops accepted jobs on owner change.
   const browserExtensions = new GhostBrowserExtensionSlot({
+    assertAdmission: assertPluginAvailable,
     getGhost, policyDir: () => root('browser-extension'), ownerScopeKey: () => owner,
     isVerifiedOfficial: ghost => !hostRuntimeLayout().packaged || identity.isVerifiedPublicMarket(installedGhostStoragePart(ghost)),
     sendToGhost: async (id, payload) => { assertPluginAvailable(); return sandbox.deliver(id, payload, { failOnUncertain: true }); },

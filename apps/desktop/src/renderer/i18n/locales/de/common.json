@@ -2498,6 +2498,24 @@
         "aria": "Stil der Sitzungsliste wechseln"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Hintergrundliste",
+          "import": "Lokale Dateien hinzufügen",
+          "add": "Integriertes Bild hinzufügen",
+          "current": "Aktueller Hintergrund",
+          "remove": "Entfernen",
+          "next": "Nächster Hintergrund",
+          "stop": "Wiedergabe beenden",
+          "order": "Reihenfolge",
+          "sequence": "Der Reihe nach",
+          "random": "Zufällig",
+          "trigger": "Hintergrund wechseln",
+          "manual": "Manuell",
+          "interval": "In Zeitabständen",
+          "startup": "Beim Start",
+          "minutes": "Intervall (Minuten)",
+          "error": "Die Hintergrundliste konnte nicht aktualisiert werden."
+        },
         "title": "Hintergrundbild",
         "description": "Eine Cindy-Szene, ein Bild oder ein Video für die gesamte App auswählen, unabhängig vom Design.",
         "reset": "Zurücksetzen",
@@ -3736,7 +3754,19 @@
         },
         "realtimeModel": {
           "label": "Echtzeit-Sprachmodell",
-          "hint": "Für Vollduplex-Echtzeitgespräche."
+          "hint": "Für Vollduplex-Echtzeitgespräche.",
+          "tiers": {
+            "standard": "Standard (Empfohlen)",
+            "pro": "Hohe Qualität (Pro)",
+            "custom": "Benutzerdefiniert",
+            "customHint": "Kompatibles Cindy-AI- oder eigenes BYOK-Echtzeitmodell wählen"
+          },
+          "tierOptionWithPrice": "{{model}} · ca. {{price}} / Min.",
+          "tierActiveHint": "Aktuell aktiv: {{model}}",
+          "tierActiveHintWithPrice": "Aktuell aktiv: {{model}} · ca. {{price}} / Min., nutzungsabhängig",
+          "customModelLabel": "Benutzerdefiniertes Modell",
+          "customModelHint": "Wähle ein kompatibles Cindy-AI-Echtzeitmodell oder einen eigenen Anbieter.",
+          "byokGroup": "Eigener API-Schlüssel (BYOK)"
         },
         "speechModel": {
           "label": "Sprachsynthese-Modell",
@@ -11135,6 +11165,7 @@
         "identity": "Verzeichnisidentität muss geprüft werden",
         "conflict": "Ungelöste Merge-Konflikte",
         "submodule": "Enthält initialisierte Git-Submodule",
+        "missing": "Git-Daten fehlen",
         "failed": "Bereinigung konnte nicht abgeschlossen werden",
         "pending": "In der Warteschlange"
       },
@@ -14796,6 +14827,7 @@
         "add": "Echtzeit-Audiomodelle hinzufügen",
         "off": "Sprachsynthese verwenden",
         "proTitle": "Echtzeit-Sprache Pro",
+        "estimatedPerMinute": "Ca. {{price}}/Min.",
         "standardCostHint": "Die Standard-Stufe reagiert schnell und ist günstiger, typischerweise ca. {{price}}/Min. (Abrechnung nach tatsächlichem Token-Verbrauch; variiert je nach Gesprächsdichte und Dauer).",
         "proCostHint": "Die Pro-Stufe bietet besseres Sprachverständnis und präzisere Befolgung, typischerweise ca. {{price}}/Min. (höherer Tarif als Standard, Abrechnung nach tatsächlichem Token-Verbrauch; variiert je nach Gesprächsdichte und Dauer).",
         "standardOptionHint": "Ca. {{price}}/Min. · Standard-Stufe, schnelle Antwort, nutzungsbasiert",
@@ -14901,6 +14933,7 @@
         "quota": "Kontingent oder Guthaben aufgebraucht. Prüfe dein Anbieterkonto oder wechsle zu einem anderen Modell.",
         "send": "Diese Nachricht wurde nicht angenommen. Dein Text bleibt unten erhalten.",
         "speech": "Die Antwort konnte nicht vorgelesen werden. Die Textantwort bleibt im Gespräch.",
+        "guideOutdated": "Die Spracheinstellungen des Modells wurden geändert. Öffne die Spracheinstellungen und versuche es erneut.",
         "speechTimeout": "Zeitüberschreitung bei der Sprachantwort"
       },
       "voiceIdHint": "Gib eine Stimmen-ID ein, die für dieses Anbieterkonto verfügbar ist.",
@@ -16026,6 +16059,7 @@
           "companionDmNew": "Hier teilst du dir eine langlebige Sitzung mit dem Freund, Verlauf und Gedächtnis bleiben also erhalten. Um den Kontext aufzuräumen, starte den Freund in Cindy neu.",
           "newConversation": "Neue Unterhaltung gestartet.",
           "unknownCommand": "Unbekannter Befehl. Sende /help, um die verfügbaren Befehle zu sehen.",
+          "queueExpired": "[{{receivedAt}}] Diese WeChat-Nachricht wurde nach 30 Minuten in der Warteschlange noch nicht verarbeitet. Bitte sende sie mit ihren Anhängen erneut.",
           "overloaded": "Gerade sind viele WeChat-Aufgaben offen. Versuch es später noch einmal."
         },
         "preDispatch": {
@@ -19292,6 +19326,7 @@
       "createSessionFailed": "Sitzung konnte nicht erstellt werden. Versuche es erneut",
       "piRemoteUnsupported": "Pi läuft nur lokal und kann keine SSH-Remotehosts nutzen. Wechsle zu Claude oder Codex, um diesen Host zu nutzen.",
       "localWorktreeCleanupPending": "Die vorherige lokale Worktree-Sitzung wartet noch auf die Bereinigung. Versuche es erneut, sobald die Bereinigung abgeschlossen ist.",
+      "worktreeTemporaryLocation": "Dieses Repository liegt in einem temporären Systemordner, der regelmäßig bereinigt wird. Änderungen in diesem Worktree können verloren gehen. Lege längerfristige Arbeit in einem anderen Ordner ab.",
       "remoteWorktreeCleanupPending": "Der vorherige Remote-Worktree wartet noch auf die Bereinigung. Verbinde das Gerät erneut und versuche es noch einmal.",
       "remoteWorktreeCleanupOpenSettings": "Worktree-Bereinigung",
       "remoteWorktreeCleanup": {
@@ -19533,7 +19568,8 @@
         "running": "Wird ausgeführt",
         "needsAttention": "Wartet auf deine Eingabe",
         "done": "Abgeschlossen — zum Anzeigen klicken",
-        "error": "Fehlgeschlagen — zum Anzeigen klicken"
+        "error": "Fehlgeschlagen — zum Anzeigen klicken",
+        "autoContinuePending": "Wartet auf automatische Fortsetzung"
       },
       "scheduleBinding": {
         "label": "Mit Automatisierung verknüpft",
@@ -19948,6 +19984,7 @@
           "worktreeRecycleSingleTitle": "Bereinigung für Worktree „{{name}}“ pausiert",
           "worktreeRecycleConflictDesc": "Ungelöste Git-Merge-Konflikte haben die automatische Bereinigung gestoppt. Löse sie oder behalte das Verzeichnis.",
           "worktreeRecycleSubmoduleDesc": "Initialisierte Git-Submodule haben die automatische Bereinigung gestoppt. Entferne sie oder behalte das Verzeichnis.",
+          "worktreeRecycleMissingDesc": "Die Git-Daten des Verzeichnisses fehlen, vermutlich vom System gelöscht oder verschoben. Die automatische Bereinigung wurde gestoppt. Lösche es selbst, wenn du es nicht mehr brauchst, oder behalte das Verzeichnis.",
           "worktreeRecycleIdentityDesc": "Die Verzeichnisidentität muss geprüft werden, bevor die automatische Bereinigung fortgesetzt werden kann.",
           "worktreeRecycleStorageDesc": "Speicherplatz oder Berechtigungen haben die automatische Bereinigung blockiert.",
           "worktreeRecycleIntegrityDesc": "Die Sicherungsprüfung ist fehlgeschlagen; das Verzeichnis wurde unverändert behalten.",

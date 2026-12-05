@@ -340,6 +340,7 @@ struct MBRouteNode: Decodable, Equatable, Identifiable {
   let quotaAlert: MBQuotaAlert?
   let childIds: [String]
   let detailId: String?
+  let detailGroupId: String?
 }
 
 struct MBRoutingScope: Decodable, Equatable, Identifiable {
@@ -1168,7 +1169,7 @@ final class MenubarStore: ObservableObject {
         routePath.append(node.id)
       }
     } else if let detail = node.detailId, view?.details[detail] != nil {
-      openDetail(detail)
+      openDetail(detail, groupId: node.detailGroupId)
     }
   }
 

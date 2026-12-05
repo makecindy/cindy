@@ -2495,6 +2495,24 @@
         "aria": "Ganti gaya daftar sesi"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Daftar latar belakang",
+          "import": "Tambah berkas lokal",
+          "add": "Tambah latar bawaan",
+          "current": "Latar saat ini",
+          "remove": "Hapus",
+          "next": "Latar berikutnya",
+          "stop": "Hentikan pemutaran",
+          "order": "Urutan pemutaran",
+          "sequence": "Berurutan",
+          "random": "Acak",
+          "trigger": "Ganti latar",
+          "manual": "Manual",
+          "interval": "Berkala",
+          "startup": "Saat aplikasi dimulai",
+          "minutes": "Jeda (menit)",
+          "error": "Daftar latar belakang gagal diperbarui."
+        },
         "title": "Wallpaper",
         "description": "Pilih scene Cindy, gambar, atau video untuk seluruh aplikasi, terlepas dari tema.",
         "reset": "Pulihkan default",
@@ -3733,7 +3751,19 @@
         },
         "realtimeModel": {
           "label": "Model suara waktu nyata",
-          "hint": "Digunakan untuk panggilan suara dua arah secara waktu nyata."
+          "hint": "Digunakan untuk panggilan suara dua arah secara waktu nyata.",
+          "tiers": {
+            "standard": "Default (Standar)",
+            "pro": "Kualitas tinggi (Pro)",
+            "custom": "Kustom",
+            "customHint": "Pilih model suara waktu nyata Cindy AI atau BYOK yang kompatibel"
+          },
+          "tierOptionWithPrice": "{{model}} · sekitar {{price}} / mnt",
+          "tierActiveHint": "Saat ini menggunakan {{model}}",
+          "tierActiveHintWithPrice": "Saat ini menggunakan {{model}} · sekitar {{price}} / mnt sesuai pemakaian",
+          "customModelLabel": "Model kustom",
+          "customModelHint": "Pilih dari model suara waktu nyata Cindy AI yang kompatibel atau penyedia Anda sendiri.",
+          "byokGroup": "Kunci API Sendiri (BYOK)"
         },
         "speechModel": {
           "label": "Model sintesis suara",
@@ -11119,6 +11149,7 @@
         "identity": "Identitas direktori perlu diperiksa",
         "conflict": "Konflik merge yang belum selesai",
         "submodule": "Berisi submodul Git yang sudah diinisialisasi",
+        "missing": "Data Git hilang",
         "failed": "Pembersihan tidak selesai",
         "pending": "Dalam antrean"
       },
@@ -14780,6 +14811,7 @@
         "add": "Tambah model audio real-time",
         "off": "Pakai sintesis suara",
         "proTitle": "Suara real-time Pro",
+        "estimatedPerMinute": "Sekitar {{price}}/menit",
         "standardCostHint": "Tingkat Standar menawarkan respons cepat dengan biaya lebih rendah, biasanya sekitar {{price}}/menit (ditagih berdasarkan pemakaian token aktual; bervariasi sesuai kepadatan percakapan dan durasi).",
         "proCostHint": "Tingkat Pro menawarkan pemahaman ucapan dan kepatuhan instruksi yang lebih kuat, biasanya sekitar {{price}}/menit (ditagih berdasarkan pemakaian token aktual dengan tarif lebih tinggi dari Standar; bervariasi sesuai kepadatan percakapan dan durasi).",
         "standardOptionHint": "Sekitar {{price}}/menit · Tingkat Standar, respons cepat, sesuai pemakaian",
@@ -14885,6 +14917,7 @@
         "quota": "Kuota atau saldo habis. Periksa akun penyedia atau beralih ke model lain.",
         "send": "Pesan ini tidak diterima. Teksnya tetap disimpan.",
         "speech": "Gagal membacakan balasan. Balasan teks tetap ada di obrolan.",
+        "guideOutdated": "Setelan suara model telah berubah. Buka setelan suara dan coba lagi.",
         "speechTimeout": "Respons suara kehabisan waktu"
       },
       "voiceIdHint": "Isi Voice ID yang tersedia untuk akun penyedia ini.",
@@ -16010,6 +16043,7 @@
           "companionDmNew": "Di sini kamu berbagi satu tugas jangka panjang dengan Rekan, jadi riwayat dan memori tetap tersimpan. Untuk merapikan konteks, mulai ulang Rekan di Cindy.",
           "newConversation": "Obrolan baru sudah dimulai.",
           "unknownCommand": "Perintah tidak dikenal. Kirim /help untuk melihat perintah yang tersedia.",
+          "queueExpired": "[{{receivedAt}}] Pesan WeChat ini sudah mengantre 30 menit dan belum diproses. Kirim ulang pesan beserta lampirannya.",
           "overloaded": "Tugas WeChat sedang banyak, coba lagi nanti."
         },
         "preDispatch": {
@@ -19275,6 +19309,7 @@
       "createSessionFailed": "Gagal membuat sesi. Coba lagi.",
       "piRemoteUnsupported": "Pi hanya berjalan lokal dan tidak bisa memakai host SSH jarak jauh. Beralih ke Claude atau Codex untuk memakai host ini.",
       "localWorktreeCleanupPending": "Sesi worktree lokal sebelumnya masih menunggu pembersihan. Coba lagi setelah pembersihan selesai.",
+      "worktreeTemporaryLocation": "Repositori ini ada di folder sementara sistem yang dibersihkan secara berkala, jadi perubahan di worktree ini bisa hilang. Simpan pekerjaan jangka panjang di folder lain.",
       "remoteWorktreeCleanupPending": "Worktree jarak jauh sebelumnya masih menunggu pembersihan. Sambungkan lagi perangkat lalu coba lagi.",
       "remoteWorktreeCleanupOpenSettings": "Pembersihan worktree",
       "remoteWorktreeCleanup": {
@@ -19516,7 +19551,8 @@
         "running": "Berjalan",
         "needsAttention": "Menunggu tindakanmu",
         "done": "Selesai — klik untuk melihat",
-        "error": "Gagal — klik untuk melihat"
+        "error": "Gagal — klik untuk melihat",
+        "autoContinuePending": "Menunggu dilanjutkan otomatis"
       },
       "scheduleBinding": {
         "label": "Terikat ke otomasi",
@@ -19931,6 +19967,7 @@
           "worktreeRecycleSingleTitle": "Pembersihan worktree “{{name}}” dijeda",
           "worktreeRecycleConflictDesc": "Konflik merge Git yang belum selesai menghentikan pembersihan otomatis. Selesaikan atau simpan direktorinya.",
           "worktreeRecycleSubmoduleDesc": "Submodul Git yang sudah diinisialisasi menghentikan pembersihan otomatis. Hapus atau simpan direktorinya.",
+          "worktreeRecycleMissingDesc": "Data Git di direktori ini hilang, mungkin dibersihkan sistem atau dipindahkan. Pembersihan otomatis dihentikan. Hapus sendiri jika tidak diperlukan lagi, atau simpan direktorinya.",
           "worktreeRecycleIdentityDesc": "Identitas direktori perlu ditinjau sebelum pembersihan otomatis bisa lanjut.",
           "worktreeRecycleStorageDesc": "Ruang disk atau izin menghalangi pembersihan otomatis.",
           "worktreeRecycleIntegrityDesc": "Verifikasi cadangan gagal; direktori disimpan utuh.",

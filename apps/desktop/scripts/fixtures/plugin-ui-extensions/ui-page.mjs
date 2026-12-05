@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 
 async function checkSidebarSection(page, ui) {
   await page.emulateMedia({ colorScheme: ui.theme, reducedMotion: 'no-preference' });
-  const toggle = page.getByRole('button', { name: '示例摘要 · 插件界面示例', exact: true });
+  const toggle = page.getByRole('button', { name: '示例摘要', exact: true });
   const following = page.getByRole('button', { name: '任务操作', exact: true });
   const frame = page.locator('aside iframe');
   const panel = page.locator('aside dialog');
@@ -110,11 +110,11 @@ export default {
     'attachment-error': { about: 'Localized processing error keeps the original attachment' },
     'sidebar-section': { about: 'Slow sidebar App, animated resizing and collapse, and in-memory height reuse' },
   },
-  async ready(page) { await page.getByRole('button', { name: '示例摘要 · 插件界面示例', exact: true }).waitFor(); },
+  async ready(page) { await page.getByRole('button', { name: '示例摘要', exact: true }).waitFor(); },
   async check(page, ui) {
     assert.equal(await page.locator('iframe').count(), 0);
     assert.ok(await page.getByRole('button', { name: '打开示例工作台 · 插件界面示例', exact: true }).isVisible());
-    assert.ok(await page.getByRole('button', { name: '示例摘要 · 插件界面示例', exact: true }).isVisible());
+    assert.ok(await page.getByRole('button', { name: '示例摘要', exact: true }).isVisible());
     if (ui.case === 'sidebar-section') return checkSidebarSection(page, ui);
     if (ui.case === 'input' || ui.case === 'attachment-error') {
       await page.getByText('示例引用：记录 · 插件界面示例', { exact: true }).waitFor();
@@ -135,6 +135,6 @@ export default {
       await page.getByRole('button', { name: await ui.t('settings.defaults.restore'), exact: true }).waitFor({ state: 'visible' });
       assert.equal(await size.inputValue(), '12');
     }
-    if (ui.case !== 'menu') await page.getByRole('button', { name: '示例摘要 · 插件界面示例', exact: true }).hover();
+    if (ui.case !== 'menu') await page.getByRole('button', { name: '示例摘要', exact: true }).hover();
   },
 };

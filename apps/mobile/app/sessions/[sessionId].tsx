@@ -12,7 +12,6 @@ import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { playHaptic } from '@/platform/haptics';
-import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { MobileVoiceCallBar } from '@/voice-call/MobileVoiceCallBar';
 import {
@@ -116,7 +115,6 @@ import {
   MessagesSquare,
   Mic,
   Pencil,
-  Pin,
   Plus,
   RefreshCw,
   Search,
@@ -124,6 +122,7 @@ import {
   Square,
   Target,
   Terminal,
+  Timer,
   UsersRound,
   Zap,
   X,
@@ -791,7 +790,7 @@ import {
   shouldShowCachedHistoryNotice,
 } from '@/session/sessionEmptyState';
 import { deferScheduleIndexHydration } from '@/session/scheduleIndexDefer';
-import { sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
+import { isSessionBoundToScheduleInIndexCache, sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
 import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
 import { useTaskAutoArchive } from '@/session/useTaskAutoArchive';
 import { taskAutoArchive } from '@/plugins/taskAutoArchive';
@@ -811,6 +810,7 @@ import {
 } from '@/session/sessionDrawerNavigation';
 import {
   navigateToCollabSession,
+  resolveOrcaSourceSessionTarget,
   type CollabSessionStateLike,
 } from '@/session/collabSessionNavigation';
 import type { RemoteSessionListItem } from '@/session/sessionList';
@@ -11910,18 +11910,53 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   ]);
 
   // 跨电脑来源按宿主记录的设备打开；无前缀的历史来源仍属于当前任务所在设备。
-  const openOriginSession = useCallback((originSessionId: string) => {
-    const target = parseSourceSessionTarget(originSessionId);
+  const openOriginSession = useCallback((originSessionId: string, focusClientId?: string) => {
+    if (isSharedTaskPeer(deviceId)) return;
+    const target = resolveOrcaSourceSessionTarget(originSessionId, deviceId, collab.team.workers);
     const targetDeviceId = target?.deviceId ?? deviceId;
     if (!target || !targetDeviceId) return;
-    if (target.sessionId === sessionId && targetDeviceId === deviceId) return;
+    if (target.sessionId === sessionId && targetDeviceId === deviceId) {
+      if (focusClientId) {
+        router.setParams({
+          focusClientId,
+          focusRequestKey: String(Date.now()),
+        });
+      }
+      return;
+    }
     const targetDevice = remoteSessionStore.getDeviceIdentity().find((item) => item.deviceId === targetDeviceId);
     pushSessionDrillDown(router, {
       sessionId: target.sessionId,
       deviceId: targetDeviceId,
       deviceName: targetDevice?.name ?? (targetDeviceId === deviceId ? deviceName : targetDeviceId),
+      ...(focusClientId
+        ? {
+            focusClientId,
+            focusRequestKey: String(Date.now()),
+          }
+        : {}),
     });
-  }, [deviceId, deviceName, router, sessionId]);
+  }, [collab.team.workers, deviceId, deviceName, router, sessionId]);
+
+  // 群聊来源标签点击:进入对应群聊并定位到发言或话题（对齐桌面 botGroupSourcePath）。
+  const openSourceGroup = useCallback((group: { groupId: string; messageId?: string; threadRootId?: string }) => {
+    if (isSharedTaskPeer(deviceId)) return;
+    const id = group.groupId.trim();
+    if (!id || id === '.' || id === '..' || id.includes('/') || id.includes('\\')) return;
+    const uuidRe = /^[0-9a-f-]{36}$/i;
+    const messageId = group.messageId?.trim();
+    const validMessageId = messageId && uuidRe.test(messageId) ? messageId : undefined;
+    const threadRootId = group.threadRootId?.trim();
+    const validThreadRootId = validMessageId && threadRootId && uuidRe.test(threadRootId) ? threadRootId : undefined;
+    router.push({
+      pathname: '/companions/groups/[groupId]',
+      params: {
+        groupId: id,
+        ...(validMessageId ? { messageId: validMessageId } : {}),
+        ...(validThreadRootId ? { threadRootId: validThreadRootId } : {}),
+      },
+    });
+  }, [deviceId, router]);
 
   // 「从手机 / 电脑「X」发送」设备标签点击:打开设备详情。设备清单已加载且不含该设备时
   // 直接提示已移除;清单还没拉到时照常进入详情页,由详情页给出「未找到」。
@@ -12234,6 +12269,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               liveScreen={taskLiveScreens[0] ? {
                 label: taskLiveScreens[0].name,
                 onPress: () => openTaskLiveScreen(taskLiveScreens[0]),
+              } : undefined}
+              automation={!isDeviceAccessRevoked && !isSharedTaskAccessRevoked && !sessionManagedByHost && !!deviceId && (
+                currentSession?.source === 'scheduler'
+                || isSessionBoundToScheduleInIndexCache(deviceId, sessionId)
+              ) ? {
+                label: t('devices.list.menu.groupAutomation'),
+                onPress: () => {
+                  guardedPush({
+                    pathname: '/automations/[deviceId]',
+                    params: { deviceId },
+                  });
+                },
               } : undefined}
               onToggleSearch={() => {
                 if (searchOpen) closeSearch();
@@ -13062,7 +13109,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     onLoadToolInput={loadToolInput}
                     onRetryImageDelivery={isSharedTaskPeer(deviceId) ? undefined : retryImageDelivery}
                     onOpenForkOrigin={forkOrigin ? openForkOrigin : undefined}
-                    onOpenOriginSession={openOriginSession}
+                    onOpenOriginSession={isSharedTaskPeer(deviceId) ? undefined : openOriginSession}
+                    onOpenSourceGroup={isSharedTaskPeer(deviceId) ? undefined : openSourceGroup}
                     // 设备来源标签只标别的设备发来的消息:本机发出的不标。
                     viewerDeviceId={auth.deviceId}
                     onOpenSourceDevice={openSourceDevice}
@@ -13985,6 +14033,7 @@ function SessionHeaderBar({
   onOpenUsage,
   onOpenRemoteDesktop,
   liveScreen,
+  automation,
   onTitleDoubleTap,
   onToggleSearch,
   pendingCount,
@@ -14024,6 +14073,8 @@ function SessionHeaderBar({
    * 文件移到「更多 → 打开」。远程桌面始终在最左。
    */
   liveScreen?: { label: string; onPress(): void };
+  /** 绑定自动化或由自动化创建时展示可点击入口，跳转该设备的自动化页面。 */
+  automation?: { label: string; onPress(): void };
   /** 双击标题直接打开重命名;不可重命名时不传。 */
   onTitleDoubleTap?: () => void;
   onToggleSearch(): void;
@@ -14141,7 +14192,7 @@ function SessionHeaderBar({
   if (horizontalSystemHeader) {
     const files = overview?.actions.find((action) => action.id === 'files');
     return <>{projectSettings}<SessionStackHeader projectIcon={projectIcon} titleMaxWidth={nativeTitleMaxWidth}
-      title={title} pinned={!messageOnly && !!currentSession?.pinnedAt}
+      title={title} automation={automation}
       tags={isDeviceAccessRevoked ? undefined : currentSession?.tags} onTagsPress={onOpenSettings}
       onTitleDoubleTap={titleDoubleTap} syncing={syncing} syncingImmediately={syncingImmediately} notice={notice}
       available={!!currentSession} detailsOnly={workerHeader}
@@ -14190,10 +14241,10 @@ function SessionHeaderBar({
       {nativeHeader ? <SessionHeaderNativeTitle
         title={sharedTaskEnded ? t('sharedTask.ended') : title}
         projectIcon={projectIcon}
+          automation={automation}
           tags={isDeviceAccessRevoked ? undefined : currentSession?.tags}
           onTagsPress={onOpenSettings}
           onTitleDoubleTap={titleDoubleTap}
-        pinned={!messageOnly && !!currentSession?.pinnedAt}
         syncing={syncing}
         syncingImmediately={syncingImmediately}
         notice={notice}
@@ -14201,13 +14252,6 @@ function SessionHeaderBar({
       // 双击标题改名;不参与读屏焦点,读屏用户从「任务详情」进入重命名。
       <View style={styles.sessionHeaderTextBlock}>
         <View style={styles.sessionHeaderTitleRow}>
-          {!messageOnly && currentSession?.pinnedAt ? (
-            <Pin
-              color={colors.textTertiary}
-              size={iconSize.sm}
-              strokeWidth={iconStroke.regular}
-            />
-          ) : null}
           {projectIcon}
           <Pressable accessible={false} disabled={!titleDoubleTap} onPress={handleTitlePress}
             style={{ flexShrink: 1, minWidth: 0, minHeight: 44, justifyContent: 'center' }} testID="session.titleArea">
@@ -14215,6 +14259,21 @@ function SessionHeaderBar({
             {sharedTaskEnded ? t('sharedTask.ended') : title}
           </Text>
           </Pressable>
+          {automation ? (
+            <Pressable
+              accessibilityLabel={automation.label}
+              accessibilityRole="button"
+              hitSlop={8}
+              onPress={automation.onPress}
+              testID="session.headerAutomation"
+            >
+              <Timer
+                color={colors.textTertiary}
+                size={iconSize.sm}
+                strokeWidth={iconStroke.regular}
+              />
+            </Pressable>
+          ) : null}
           <TaskTagDots
               tags={isDeviceAccessRevoked ? undefined : currentSession?.tags}
               maxVisible={7}

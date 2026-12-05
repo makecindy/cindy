@@ -6,9 +6,11 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/main/goal-host/controller.ts"
+  - "apps/desktop/src/renderer/components/chat/MessageSourceLabels.tsx"
+  - "apps/mobile/src/session/MessageRenderer.tsx"
   - "docs/faq.md"
-verified: 2026-12-02
-verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+verified: 2026-12-05
+verifiedRevision: 75820bf157dedb0e7c233e129d507a0e0e1e6076
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -16,3 +18,7 @@ verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
 3. Review the result in the task and send follow-up instructions there. For work with several steps, give a completion condition, such as “continue until these three tests pass”.
 
 For independent pieces of work, ask Cindy to create Workers and give each a scope. Open a Worker's task to see progress or add a request. With the GitHub or GitLab plugin connected, you can also ask Cindy to follow a particular PR or MR.
+
+## See where a message came from
+
+In a task on desktop or mobile, select a message’s source label to open the task or group chat it came from. If the source location was saved, Cindy scrolls to the original conversation and highlights the corresponding message. Older messages without a saved location still open the source task or group chat.

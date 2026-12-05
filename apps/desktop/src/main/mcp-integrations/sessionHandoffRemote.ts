@@ -24,7 +24,7 @@ export interface RemoteSessionHandoffRequest {
   action?: 'create';
   create?: RemoteSessionCreation;
   message: string;
-  sender: { sessionId: string; title?: string } | { kind: 'plugin'; pluginId: string; name?: string };
+  sender: { sessionId: string; title?: string; messageClientId?: string } | { kind: 'plugin'; pluginId: string; name?: string };
   requestSource?: ForwardedRequestSource;
   taskActionReceipt?: string;
   silent?: boolean;
