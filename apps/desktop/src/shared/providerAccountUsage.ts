@@ -12,6 +12,12 @@ import type { BailianPersonalUsageSnapshot } from './bailianPersonalUsage';
 
 import type { StepFunPlanUsageSnapshot } from './stepFunPlanUsage';
 import type { CommandCodeUsageSnapshot } from './commandCodeUsage';
+import {
+  GITHUB_COPILOT_DASHBOARD_URL,
+  GITHUB_COPILOT_USAGE_ENDPOINT,
+  githubCopilotUsageEndpoint,
+  type GithubCopilotUsageSnapshot,
+} from './githubCopilotUsage';
 import type { KimiCodingUsageSnapshot } from './kimiCodingUsage';
 import type { OpenCodeGoUsageSnapshot } from './opencodeGoUsage';
 
@@ -65,7 +71,8 @@ export type ProviderAccountUsageSnapshot =
   | OpenCodeGoUsageSnapshot
   | StepFunPlanUsageSnapshot
   | CommandCodeUsageSnapshot
-  | BailianPersonalUsageSnapshot;
+  | BailianPersonalUsageSnapshot
+  | GithubCopilotUsageSnapshot;
 
 /** 智谱 GLM Coding Plan 一个计费窗口的已用比例与重置时间。 */
 export interface ZhipuCodingPlanWindow {
@@ -128,6 +135,9 @@ export const ZHIPU_CODING_PLAN_USAGE_URL = 'https://www.bigmodel.cn/coding-plan/
 
 /** 按官方端点选择看板，不从界面语言或 Cindy 区域推断账号所属网站。 */
 export function getProviderAccountUsageDashboardUrl(upstream: string): string | undefined {
+  if (upstream === GITHUB_COPILOT_USAGE_ENDPOINT || githubCopilotUsageEndpoint(upstream) !== null) {
+    return GITHUB_COPILOT_DASHBOARD_URL;
+  }
   try {
     switch (new URL(upstream).origin) {
       case 'https://api.kimi.com':

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { AgentKind, Provider } from '@cindy/model-providers';
+import { providerPresetOAuth, type AgentKind, type Provider } from '@cindy/model-providers';
 
 import {
   invalidateKimiAccountUsage,
@@ -1218,5 +1218,339 @@ describe('Command Code subscription quota', () => {
     current.routing['claude-code']!.upstream = 'https://proxy.example/provider';
     current.routing.codex!.upstream = 'https://proxy.example/provider/v1';
     expect(await readProviderAccountUsage({ providerId: 'command-code' })).toEqual({ status: 'unsupported' });
+  });
+});
+
+describe('GitHub Copilot OAuth account quota', () => {
+  const copilotOAuth = providerPresetOAuth('github-copilot')!;
+  const businessBody = {
+    copilot_plan: 'business',
+    quota_reset_date_utc: '2026-12-01T00:00:00.000Z',
+    quota_snapshots: {
+      chat: { entitlement: 0, remaining: 0, percent_remaining: 100, unlimited: true },
+      completions: { entitlement: 0, remaining: 0, percent_remaining: 100, unlimited: true },
+      premium_interactions: {
+        entitlement: 300,
+        remaining: 240,
+        percent_remaining: 80,
+        unlimited: false,
+      },
+    },
+  };
+  let current: Provider;
+  let githubToken: string | null;
+  const fetcher = vi.fn<typeof fetch>();
+
+  beforeEach(() => {
+    resetProviderAccountUsageForTest();
+    nowMs = 1_000_000;
+    githubToken = 'synthetic-github-oauth-token';
+    current = mkProvider({
+      id: 'github-copilot',
+      name: 'GitHub Copilot',
+      source: 'user',
+      auth: { method: 'oauth', oauth: copilotOAuth },
+      routing: {
+        'claude-code': { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+        codex: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+        pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+      },
+    });
+    setAccountUsageProviderReader((id) => (id === 'github-copilot' ? current : undefined));
+    setAccountUsageOAuthReader(() => githubToken, async () => {});
+    setAccountUsageKeyReader(() => 'unexpected-api-key');
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'owner-1', generation: 1 }));
+    setAccountUsageNow(() => nowMs);
+    fetcher.mockReset().mockImplementation(async () => jsonRes(businessBody));
+    setAccountUsageFetch(fetcher);
+  });
+
+  it('queries /copilot_internal/user with the GitHub OAuth token across official Copilot hosts', async () => {
+    const result = await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+    expect(result).toEqual({
+      status: 'ready',
+      stale: false,
+      agent: 'pi',
+      dashboardUrl: 'https://github.com/settings/copilot',
+      snapshot: {
+        kind: 'github-copilot-quota',
+        planLabel: 'Business',
+        planScope: 'organization',
+        tokenBasedBilling: false,
+        resetsAt: Date.parse('2026-12-01T00:00:00.000Z'),
+        windows: [
+          {
+            id: 'premium_interactions',
+            unit: 'requests',
+            usedPercent: 20,
+            remaining: 240,
+            entitlement: 300,
+            overagePermitted: false,
+            overageCount: 0,
+            resetsAt: Date.parse('2026-12-01T00:00:00.000Z'),
+          },
+        ],
+        pooledQuota: null,
+        included: ['chat', 'completions'],
+        fetchedAt: nowMs,
+      },
+    });
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+      'https://api.github.com/copilot_internal/user',
+      expect.objectContaining({
+        redirect: 'error',
+        headers: {
+          Authorization: 'Bearer synthetic-github-oauth-token',
+          Accept: 'application/json',
+          'X-GitHub-Api-Version': '2025-04-01',
+          'User-Agent': 'GitHubCopilotChat/0.35.0',
+        },
+      }),
+    );
+
+    // Logout / provider mutation invalidates cached Copilot snapshots.
+    invalidateKimiAccountUsage();
+    githubToken = null;
+    expect(await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' })).toEqual({
+      status: 'unavailable',
+      error: 'no-credentials',
+    });
+  });
+
+  it('never sends non-Copilot OAuth or API keys to api.github.com even on official Copilot hosts', async () => {
+    current = { ...current, auth: { method: 'apiKey' } };
+    expect(await readProviderAccountUsage({ providerId: 'github-copilot' })).toEqual({ status: 'unsupported' });
+
+    current = {
+      ...current,
+      auth: { method: 'oauth', oauth: copilotOAuth },
+      routing: {
+        pi: { upstream: 'https://api.business.githubcopilot.com/v1', authStrategy: 'oauth-token' },
+      },
+    };
+    expect(await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' })).toEqual({
+      status: 'unsupported',
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('never leaks the GitHub OAuth token to a mixed Kimi route on the same connection', async () => {
+    current = {
+      ...current,
+      routing: {
+        'claude-code': { upstream: 'https://api.kimi.com/coding', authStrategy: 'oauth-token' },
+        pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+      },
+    };
+    // Session scoped to the non-Copilot engine is unsupported and performs zero network calls.
+    expect(
+      await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'claude-code' }),
+    ).toEqual({ status: 'unsupported' });
+    expect(fetcher).not.toHaveBeenCalled();
+
+    // Provider-wide settings view skips the Kimi route and queries GitHub Copilot via the pi route.
+    const settingsResult = await readProviderAccountUsage({ providerId: 'github-copilot' });
+    expect(settingsResult).toMatchObject({
+      status: 'ready',
+      agent: 'pi',
+      snapshot: { kind: 'github-copilot-quota', planLabel: 'Business' },
+    });
+    expect(fetcher).toHaveBeenCalledExactlyOnceWith(
+      'https://api.github.com/copilot_internal/user',
+      expect.anything(),
+    );
+  });
+
+  it.each<{ label: string; headers: Record<string, string> }>([
+    {
+      label: 'primary x-ratelimit-remaining=0',
+      headers: { 'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1180' },
+    },
+    {
+      label: 'secondary Retry-After',
+      headers: { 'x-ratelimit-remaining': '42', 'x-ratelimit-reset': '1999', 'retry-after': '90' },
+    },
+  ])(
+    'preserves cached Copilot quota as stale and backs off on HTTP 403 rate limit ($label), while bare 403 revokes auth',
+    async ({ headers }) => {
+      await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+      expect(fetcher).toHaveBeenCalledTimes(1);
+
+      nowMs += 30 * 60_000 + 1; // 2_800_001 -> adjust reset header relative to current nowMs
+      const resetOffsetHeaders: Record<string, string> = { ...headers };
+      if (resetOffsetHeaders['x-ratelimit-reset'] === '1180') {
+        resetOffsetHeaders['x-ratelimit-reset'] = String(Math.floor(nowMs / 1000) + 180);
+      }
+      const expectedUntil =
+        headers['x-ratelimit-remaining'] === '0' ? Math.floor(nowMs / 1000) * 1000 + 180_000 : nowMs + 90_000;
+
+      fetcher.mockResolvedValueOnce(jsonRes({ message: 'API rate limit exceeded' }, 403, resetOffsetHeaders));
+      const limited = await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+      expect(limited).toMatchObject({
+        status: 'ready',
+        stale: true,
+        error: 'rate-limited',
+        snapshot: { kind: 'github-copilot-quota', planLabel: 'Business' },
+      });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      // Polling and manual refresh inside the backoff window do not hit GitHub again and expose retryAt.
+      nowMs += 20_000;
+      expect(
+        await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi', forceRefresh: true }),
+      ).toMatchObject({
+        status: 'ready',
+        stale: true,
+        error: 'rate-limited',
+        retryAt: expectedUntil,
+      });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+
+      // Once backoff expires, a real bare 403 (revoked OAuth / org block) clears the cached snapshot.
+      nowMs = expectedUntil + 1;
+      fetcher.mockResolvedValueOnce(jsonRes({ message: 'Resource protected by organization SAML' }, 403));
+      expect(await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' })).toEqual({
+        status: 'unavailable',
+        error: 'auth',
+        dashboardUrl: 'https://github.com/settings/copilot',
+      });
+    },
+  );
+
+  it('tracks pooled quota reset boundaries for adaptive refresh even when windows is empty', async () => {
+    const resetAtMs = nowMs + 60_000;
+    const pooledBody = {
+      copilot_plan: 'business',
+      token_based_billing: true,
+      quota_reset_date_utc: new Date(resetAtMs).toISOString(),
+      quota_snapshots: {
+        chat: { entitlement: '0', percent_remaining: 100, unlimited: true, has_quota: false },
+        completions: { entitlement: '0', percent_remaining: 100, unlimited: true, has_quota: false },
+        premium_interactions: {
+          entitlement: '0',
+          percent_remaining: 100,
+          unlimited: true,
+          has_quota: true,
+          credits_used: 420,
+        },
+      },
+    };
+    fetcher.mockImplementation(async () => jsonRes(pooledBody));
+
+    const first = await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+    expect(first).toMatchObject({
+      status: 'ready',
+      snapshot: {
+        kind: 'github-copilot-quota',
+        planLabel: 'Business',
+        planScope: 'organization',
+        tokenBasedBilling: true,
+        windows: [],
+        pooledQuota: { unit: 'ai-credits', creditsUsed: 420, depleted: false, resetsAt: resetAtMs },
+      },
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Before reset boundary: cache stays fresh.
+    nowMs += 30_000;
+    await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Crossing the pooled reset boundary triggers an adaptive refresh despite idle TTL.
+    nowMs = resetAtMs + 1_000;
+    await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('shares Copilot in-flight, cache, and bare-403 auth revocation across Settings and session runtimes', async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    fetcher.mockImplementationOnce(async () => {
+      await firstGate;
+      return jsonRes(businessBody);
+    });
+
+    // Settings (agent omitted) and local session chip (agent='pi') coalesce into one upstream request.
+    const settingsRead = readProviderAccountUsage({ providerId: 'github-copilot' });
+    const sessionRead = readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+    releaseFirst();
+    const [settingsRes, sessionRes] = await Promise.all([settingsRead, sessionRead]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(settingsRes).toMatchObject({ status: 'ready', stale: false, agent: 'claude-code' });
+    expect(sessionRes).toMatchObject({ status: 'ready', stale: false, agent: 'pi' });
+
+    // A third runtime ('codex') hits the same shared account cache with zero network calls.
+    expect(await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'codex' })).toMatchObject({
+      status: 'ready',
+      stale: false,
+      agent: 'codex',
+    });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // When one slot receives a bare 403 auth revocation, every runtime sees unavailable/auth immediately.
+    nowMs += 20_000;
+    fetcher.mockResolvedValueOnce(jsonRes({ message: 'Bad credentials' }, 403));
+    expect(
+      await readProviderAccountUsage({ providerId: 'github-copilot', forceRefresh: true }),
+    ).toEqual({
+      status: 'unavailable',
+      error: 'auth',
+      dashboardUrl: 'https://github.com/settings/copilot',
+    });
+    expect(await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' })).toEqual({
+      status: 'unavailable',
+      error: 'auth',
+      dashboardUrl: 'https://github.com/settings/copilot',
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps cached Copilot snapshot as stale with retryAt when a manual refresh hits rate limit', async () => {
+    await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+
+    // Past the 15s manual-refresh cooldown, a manual refresh hitting 403 rate limit keeps the card alive.
+    nowMs += 20_000;
+    const expectedUntil = nowMs + 90_000;
+    fetcher.mockResolvedValueOnce(jsonRes({ message: 'API rate limit exceeded' }, 403, { 'retry-after': '90' }));
+    expect(
+      await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi', forceRefresh: true }),
+    ).toMatchObject({
+      status: 'ready',
+      stale: true,
+      error: 'rate-limited',
+      retryAt: expectedUntil,
+      snapshot: { kind: 'github-copilot-quota', planLabel: 'Business' },
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：readProviderAccountUsage + invalidateKimiAccountUsage（供应商变更广播调用的同一入口）；
+  //   反复变更后再读 DeepSeek，仍命中已缓存余额，不重复请求上游。
+  // - Bug／规则依据：合并主干后 Copilot 账户缓存键与 GLM / Step Plan 一样改为 JSON 数组，原 ':github-copilot-quota-v1:'
+  //   子串匹配失效；每次变更都遗留一条旧 revision 的 Copilot 快照，挤占 256 条缓存上限。
+  // - 现有覆盖缺口：首个 Copilot 用例在失效后把令牌置空，只断言 no-credentials，没有检查旧 Copilot 条目是否被清掉。
+  // - 最小失败输入：先缓存一份 DeepSeek 余额，再做 256 轮「供应商变更 + 读取 Copilot」。
+  // - tier：unit（内存 fetch fake 与注入时钟，无真实等待）。
+  // - 实测耗时：约 25 ms。
+  it('drops superseded Copilot snapshots on provider changes so other cached quotas stay cached', async () => {
+    const deepSeek = mkProvider();
+    setAccountUsageProviderReader((id) => (id === 'github-copilot' ? current : id === 'deepseek' ? deepSeek : undefined));
+    setAccountUsageKeyReader((id) => (id === 'deepseek' ? 'synthetic-deepseek-key' : null));
+    fetcher.mockImplementation(async (input) =>
+      jsonRes(String(input).startsWith('https://api.deepseek.com/') ? DEEPSEEK_BALANCE : businessBody));
+    const deepSeekReads = () =>
+      fetcher.mock.calls.filter(([input]) => String(input).startsWith('https://api.deepseek.com/')).length;
+
+    expect(await readProviderAccountUsage({ providerId: 'deepseek' })).toMatchObject({ status: 'ready' });
+    for (let change = 0; change < 256; change += 1) {
+      invalidateKimiAccountUsage();
+      await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+    }
+    expect(await readProviderAccountUsage({ providerId: 'deepseek' })).toMatchObject({ status: 'ready', stale: false });
+    expect(deepSeekReads()).toBe(1);
   });
 });

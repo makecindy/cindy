@@ -10,6 +10,7 @@ import type { ProviderAccountUsageError } from '../../../shared/providerAccountU
  */
 
 import { isCommandCodeProviderView } from '../../../shared/commandCodeUsage';
+import { isGithubCopilotProviderView } from '../../../shared/githubCopilotUsage';
 import { isKimiCodingProviderView } from '../../../shared/kimiCodingUsage';
 import { isOpenCodeGoProviderView } from '../../../shared/opencodeGoUsage';
 import { useTranslation } from 'react-i18next';
@@ -26,7 +27,7 @@ import { isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { useProviderAccountUsage } from '../../hooks/useProviderAccountUsage';
 import { Button } from '../ui/button';
 import { QuotaHoverCard } from '../status/QuotaHoverCard';
-import { buildBailianPersonalUsageCard, buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard, buildStepFunPlanUsageCard } from '../status/usageCardModel';
+import { buildBailianPersonalUsageCard, buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildGithubCopilotUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard, buildStepFunPlanUsageCard } from '../status/usageCardModel';
 
 export function ProviderAccountUsageModule({
   provider,
@@ -43,6 +44,7 @@ export function ProviderAccountUsageModule({
   const kimi = !stepFun && isKimiCodingProviderView(provider);
   const opencodeGo = !stepFun && isOpenCodeGoProviderView(provider);
   const commandCode = !stepFun && isCommandCodeProviderView(provider);
+  const githubCopilot = isGithubCopilotProviderView(provider);
   const bailian = !stepFun && !reader && isBailianPersonalProviderView(provider);
   const [bailianBusy, setBailianBusy] = useState(false);
   const [bailianFailure, setBailianFailure] = useState<ProviderAccountUsageError | null>(null);
@@ -58,9 +60,10 @@ export function ProviderAccountUsageModule({
       setBailianFailure('unknown');
     } finally { setBailianBusy(false); }
   }
-  const usage = useProviderAccountUsage(bailian || deepSeek || zhipu || kimi || opencodeGo || commandCode || stepFun ? provider : undefined, undefined, null, {}, reader);
+  const usage = useProviderAccountUsage(bailian || deepSeek || zhipu || kimi || opencodeGo || commandCode || stepFun || githubCopilot ? provider : undefined, undefined, null, {}, reader);
   const dashboardUrl = usage.result?.dashboardUrl ?? getProviderAccountUsageDashboardUrlView(provider);
-  if (!bailian && !deepSeek && !zhipu && !kimi && !opencodeGo && !commandCode && !stepFun) return null;
+  if (!bailian && !deepSeek && !zhipu && !kimi && !opencodeGo && !commandCode && !stepFun && !githubCopilot) return null;
+  if (githubCopilot && (!usage.supported || usage.result?.status === 'unsupported')) return null;
   const snapshot = usage.result?.status === 'ready' ? usage.result.snapshot : null;
   const errorText = bailian && bailianFailure === 'official-cli-missing'
     ? t('providerAccountUsage.bailian.cliMissing')
@@ -69,12 +72,14 @@ export function ProviderAccountUsageModule({
       : bailian && usage.result?.status === 'unavailable'
         ? t(`providerAccountUsage.bailian.error.${usage.result.error}`)
       : usage.result?.status === 'unavailable'
-      ? t(`providerAccountUsage.${kimi ? 'kimi.' : ''}error.${usage.result.error}`)
+      ? t(`providerAccountUsage.${kimi ? 'kimi.' : githubCopilot ? 'githubCopilot.' : ''}error.${usage.result.error}`)
       : null;
   const account = bailian
     ? buildBailianPersonalUsageCard(snapshot?.kind === 'bailian-personal-quota' ? snapshot : null, t)
     : kimi
     ? buildKimiUsageCard(snapshot?.kind === 'kimi-coding-quota' ? snapshot : null, t)
+    : githubCopilot
+    ? buildGithubCopilotUsageCard(snapshot?.kind === 'github-copilot-quota' ? snapshot : null, t, locale)
     : opencodeGo
     ? buildOpenCodeGoUsageCard(snapshot?.kind === 'opencode-go-quota' ? snapshot : null, t)
     : stepFun
@@ -86,7 +91,7 @@ export function ProviderAccountUsageModule({
     : buildZhipuUsageCard(snapshot?.kind === 'zhipu-coding-plan-quota' ? snapshot : null, t);
   if (errorText && !snapshot) account.emptyText = errorText;
   // 余额来自哪个引擎的密钥：同一供应商各引擎可用不同账户，标注免得用户误读。
-  if (!bailian && !kimi && usage.result?.status === 'ready' && usage.result.agent) {
+  if (!bailian && !kimi && !githubCopilot && usage.result?.status === 'ready' && usage.result.agent) {
     account.identity ??=
       usage.result.agent === 'claude-code'
         ? 'Claude Code'
@@ -95,8 +100,10 @@ export function ProviderAccountUsageModule({
           : 'Pi';
   }
 
-  if ((bailian || kimi || opencodeGo || commandCode || stepFun) && usage.result?.status === 'ready' && usage.result.stale) {
-    account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+  if ((bailian || kimi || opencodeGo || commandCode || stepFun || githubCopilot) && usage.result?.status === 'ready' && usage.result.stale) {
+    // Copilot 保留组织共享池耗尽等提示；其它供应商沿用主干：过期时只显示过期提示。
+    const staleNotice = { text: t('providerAccountUsage.kimi.stale'), tone: 'warn' as const };
+    account.notices = githubCopilot ? [...(account.notices ?? []), staleNotice] : [staleNotice];
   }
 
   return (
@@ -108,7 +115,7 @@ export function ProviderAccountUsageModule({
       <QuotaHoverCard
         variant="embedded"
         account={account}
-        dashboardLabel={bailian ? t('providerAccountUsage.bailian.dashboard') : opencodeGo || commandCode ? undefined : kimi ? t('providerAccountUsage.kimi.usage') : stepFun ? 'Step Plan' : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
+        dashboardLabel={bailian ? t('providerAccountUsage.bailian.dashboard') : opencodeGo || commandCode ? undefined : kimi ? t('providerAccountUsage.kimi.usage') : githubCopilot ? t('providerAccountUsage.githubCopilot.usage') : stepFun ? 'Step Plan' : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
         onOpenDashboard={!opencodeGo && !commandCode && dashboardUrl ? () => void window.electronAPI.openExternal(dashboardUrl) : undefined}
       >
         {bailian && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
@@ -122,7 +129,7 @@ export function ProviderAccountUsageModule({
               <Button data-settings-search-action="Disconnect the Bailian account quota session after a failed read" variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>}
           </>}
         </div>}
-        {(kimi || opencodeGo || commandCode || stepFun) && <div className="px-4 pb-2"><Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button></div>}
+        {(kimi || opencodeGo || commandCode || stepFun || githubCopilot) && <div className="px-4 pb-2"><Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button></div>}
       </QuotaHoverCard>
     </div>
   );

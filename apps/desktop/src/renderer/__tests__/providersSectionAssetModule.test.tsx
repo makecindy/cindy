@@ -314,6 +314,81 @@ it('keeps the manual refresh action after the first OpenCode Go quota snapshot',
   expect(screen.getByRole('button', { name: 'providerAccountUsage.kimi.refresh' })).toBeTruthy();
 });
 
+it('renders GitHub Copilot Business quota without engine identity or API-key error wording', async () => {
+  const copilotProvider = {
+    id: 'github-copilot',
+    connected: true,
+    auth: {
+      method: 'oauth',
+      oauth: {
+        flow: 'device-code',
+        deviceAuthorizationUrl: 'https://github.com/login/device/code',
+        tokenUrl: 'https://github.com/login/oauth/access_token',
+        clientId: 'Iv1.b507a08c87ecfe98',
+        scopes: 'read:user',
+      },
+    },
+    routing: {
+      pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' },
+    },
+  } as ProviderView;
+  Object.assign(window.electronAPI, { openExternal: vi.fn(async () => undefined) });
+  Object.assign(window.electronAPI.maker, {
+    fetchProviderAccountUsage: vi
+      .fn()
+      .mockResolvedValueOnce({
+        status: 'ready',
+        stale: false,
+        agent: 'pi',
+        dashboardUrl: 'https://github.com/settings/copilot',
+        snapshot: {
+          kind: 'github-copilot-quota',
+          planLabel: 'Business',
+          planScope: 'organization',
+          tokenBasedBilling: true,
+          resetsAt: null,
+          fetchedAt: Date.now(),
+          windows: [
+            {
+              id: 'premium_interactions',
+              unit: 'ai-credits',
+              usedPercent: 20,
+              remaining: 1520,
+              entitlement: 1900,
+              overagePermitted: false,
+              overageCount: 0,
+              resetsAt: null,
+            },
+          ],
+          pooledQuota: null,
+          included: ['chat', 'completions'],
+        },
+      })
+      .mockResolvedValueOnce({
+        status: 'unavailable',
+        error: 'auth',
+        dashboardUrl: 'https://github.com/settings/copilot',
+      }),
+  });
+
+  const view = render(<ProviderAccountUsageModule provider={copilotProvider} />);
+  await screen.findByText('Business');
+  expect(screen.queryByText('Pi')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'providerAccountUsage.githubCopilot.usage' }));
+  expect(window.electronAPI.openExternal).toHaveBeenCalledExactlyOnceWith('https://github.com/settings/copilot');
+
+  fireEvent.click(screen.getByRole('button', { name: 'providerAccountUsage.kimi.refresh' }));
+  await screen.findByText('providerAccountUsage.githubCopilot.error.auth');
+  view.unmount();
+
+  // Disconnected Copilot connections must not stay stuck on a loading card.
+  const disconnected = render(
+    <ProviderAccountUsageModule provider={{ ...copilotProvider, connected: false }} />,
+  );
+  expect(disconnected.container.firstChild).toBeNull();
+  disconnected.unmount();
+});
+
 // 测试价值
 // - 生产入口与可观察结果：ProviderAccountUsageModule → QuotaHoverCard；保留的 Bailian 余量明确标记为过期，断开操作可用。
 // - Bug 依据：PR #14976 当前 head 的 review #4774910172。
@@ -345,6 +420,67 @@ it('marks a retained Bailian quota snapshot as stale in provider settings', asyn
   expect(status.textContent).toContain('providerAccountUsage.kimi.stale');
   expect(screen.getByTestId('quota-window')).toBeTruthy();
   expect(screen.getByRole('button', { name: 'providerAccountUsage.bailian.disconnect' })).toBeTruthy();
+});
+
+// 测试价值
+// - 生产入口与可观察结果：ProviderAccountUsageModule → QuotaHoverCard；快照过期时 OpenCode Go 只剩过期提示（与主干一致），
+//   Copilot 额外保留组织共享池耗尽提示。
+// - Bug／规则依据：本 PR 把过期提示从「替换」改成「追加」时作用到了所有供应商，连带改变了 OpenCode Go、Kimi、Bailian 等卡片。
+// - 现有覆盖缺口：已有 stale 用例只断言出现过期提示，没有断言卡片上其余提示是被替换还是被保留。
+// - 最小失败输入与 tier：带受限窗口的 OpenCode Go 过期快照、共享池已耗尽的 Copilot 过期快照；unit。
+// - 实测耗时：约 60 ms。
+it('keeps earlier notices beside the stale notice only for GitHub Copilot', async () => {
+  const fetchProviderAccountUsage = vi.fn();
+  Object.assign(window.electronAPI.maker, { fetchProviderAccountUsage });
+  const noticeTexts = async () => (await screen.findAllByTestId('quota-status')).map((node) => node.textContent);
+
+  fetchProviderAccountUsage.mockResolvedValueOnce({
+    status: 'ready',
+    stale: true,
+    snapshot: {
+      kind: 'opencode-go-quota',
+      fetchedAt: Date.now(),
+      windows: [{ id: 'weekly', usedPercent: 100, limited: true, resetsAt: null }],
+    },
+  });
+  const openCodeGo = render(<ProviderAccountUsageModule provider={{
+    id: 'opencode-go', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' } },
+  } as ProviderView} />);
+  expect(await noticeTexts()).toEqual(['providerAccountUsage.kimi.stale']);
+  openCodeGo.unmount();
+
+  fetchProviderAccountUsage.mockResolvedValueOnce({
+    status: 'ready',
+    stale: true,
+    agent: 'pi',
+    snapshot: {
+      kind: 'github-copilot-quota',
+      planLabel: 'Enterprise',
+      planScope: 'organization',
+      tokenBasedBilling: true,
+      resetsAt: null,
+      fetchedAt: Date.now(),
+      windows: [],
+      pooledQuota: { unit: 'ai-credits', creditsUsed: 206141, depleted: true, resetsAt: null },
+      included: [],
+    },
+  });
+  render(<ProviderAccountUsageModule provider={{
+    id: 'github-copilot', connected: true,
+    auth: { method: 'oauth', oauth: {
+      flow: 'device-code',
+      deviceAuthorizationUrl: 'https://github.com/login/device/code',
+      tokenUrl: 'https://github.com/login/oauth/access_token',
+      clientId: 'Iv1.b507a08c87ecfe98',
+      scopes: 'read:user',
+    } },
+    routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' } },
+  } as ProviderView} />);
+  expect(await noticeTexts()).toEqual([
+    'providerAccountUsage.githubCopilot.pooledLimitReached',
+    'providerAccountUsage.kimi.stale',
+  ]);
 });
 
 // 测试价值

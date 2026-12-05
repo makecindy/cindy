@@ -1,3 +1,4 @@
+import { isGithubCopilotProviderView } from '../../../shared/githubCopilotUsage';
 import { isKimiCodingProviderView, kimiUsageWindowMinutes } from '../../../shared/kimiCodingUsage';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { isOpenCodeGoProviderView, opencodeGoUsageWindowMinutes } from '../../../shared/opencodeGoUsage';
@@ -138,6 +139,8 @@ import {
   buildClaudeUsageCard,
   buildCodexUsageCard,
   buildDeepSeekUsageCard,
+  buildGithubCopilotUsageCard,
+  githubCopilotWindowLabel,
   buildXaiUsageCard,
   buildZhipuUsageCard,
   buildKimiUsageCard,
@@ -1143,7 +1146,16 @@ export function TodaySpendChip({
   const usesKimiCodingForm = !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isKimiCodingProviderView(selectedQuotaProvider);
   const usesOpenCodeGoForm = !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isOpenCodeGoProviderView(selectedQuotaProvider);
   const usesBailianPersonalForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
-  const usesProviderAccountUsageForm = usesStepFunPlanForm || usesBailianPersonalForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
+  const usesGithubCopilotForm =
+    !isAnyRemoteSession
+    && Boolean(
+      selectedQuotaProvider?.connected
+      && !selectedQuotaProvider.suspended
+      && !selectedQuotaProvider.removed
+      && providerAccountAgent
+      && isGithubCopilotProviderView(selectedQuotaProvider, providerAccountAgent),
+    );
+  const usesProviderAccountUsageForm = usesStepFunPlanForm || usesBailianPersonalForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm || usesGithubCopilotForm;
   const providerAccountUsage = useProviderAccountUsage(
     usesProviderAccountUsageForm && providerAccountAgent ? selectedQuotaProvider : undefined,
     providerAccountAgent,
@@ -1599,6 +1611,8 @@ export function TodaySpendChip({
             : usesBailianPersonalForm
               ? t('providerAccountUsage.bailian.dashboard')
             : usesStepFunPlanForm ? 'Step Plan'
+            : usesGithubCopilotForm
+              ? t('providerAccountUsage.githubCopilot.usage')
             : usesDeepSeekAccountForm
             ? t('providerAccountUsage.openDashboard')
             : usesZhipuCodingPlanForm
@@ -1647,6 +1661,16 @@ export function TodaySpendChip({
         label: w.id === 'monthly'
           ? t('providerAccountUsage.kimi.limit_month_total')
           : formatCompactTimeUntilReset(w.resetsAt === null ? null : w.resetsAt / 1000, windowLabelNowMs, t, opencodeGoUsageWindowMinutes(w.id)) ?? t(w.id === 'rolling' ? 'providerAccountUsage.kimi.limit_5h' : 'providerAccountUsage.kimi.limit_7d'),
+        remainingPercent: 100 - w.usedPercent,
+        resetsAtMs: w.resetsAt,
+        resetPending: isResetPending(w.resetsAt, windowLabelNowMs),
+        level: quotaLevelFromUsed(w.usedPercent),
+      })) : [])
+    : usesGithubCopilotForm
+    ? (providerAccountSnapshot?.kind === 'github-copilot-quota' && providerAccountUsage.result?.status === 'ready' && !providerAccountUsage.result.stale
+      ? providerAccountSnapshot.windows.slice(0, 2).map(w => ({
+        key: w.id,
+        label: githubCopilotWindowLabel(w, t),
         remainingPercent: 100 - w.usedPercent,
         resetsAtMs: w.resetsAt,
         resetPending: isResetPending(w.resetsAt, windowLabelNowMs),
@@ -1771,6 +1795,7 @@ export function TodaySpendChip({
       && !isClaudeSubscription
       && !usesZhipuCodingPlanForm
       && !usesKimiCodingForm
+      && !usesGithubCopilotForm
       && !quotaPopoverOpen
     ) {
       return undefined;
@@ -1786,6 +1811,7 @@ export function TodaySpendChip({
     isClaudeSubscription,
     usesZhipuCodingPlanForm,
     usesKimiCodingForm,
+    usesGithubCopilotForm,
     quotaPopoverOpen,
     windowLabelNowMs,
     chipResetsAtMsList,
@@ -1887,6 +1913,29 @@ export function TodaySpendChip({
       ...(usesDeepSeekAccountForm && deepSeekBalanceSegment ? [deepSeekBalanceSegment] : []),
       ...windowSegments,
     ];
+    if (
+      usesGithubCopilotForm
+      && providerAccountSnapshot?.kind === 'github-copilot-quota'
+      && providerAccountUsage.result?.status === 'ready'
+      && !providerAccountUsage.result.stale
+      && windowSegments.length === 0
+    ) {
+      if (providerAccountSnapshot.pooledQuota?.depleted) {
+        chipSegments.push(
+          <span key="copilot-pooled-limit" className="text-[var(--error-fg)]">
+            {t('providerAccountUsage.githubCopilot.chipPooledLimitReached')}
+          </span>,
+        );
+      } else if (providerAccountSnapshot.pooledQuota) {
+        chipSegments.push(
+          providerAccountSnapshot.planLabel
+            ? t('providerAccountUsage.githubCopilot.chipPooled', { plan: providerAccountSnapshot.planLabel })
+            : t('providerAccountUsage.githubCopilot.chipPooledNoPlan'),
+        );
+      } else if (providerAccountSnapshot.planLabel) {
+        chipSegments.push(providerAccountSnapshot.planLabel);
+      }
+    }
     if (isClaudeSubscription && isClaudeSessionRejected(claudeSubscriptionUsage, modelId)) {
       chipSegments.push(
         <span key="claude-rejected" className="text-[var(--error-fg)]">
@@ -1938,6 +1987,8 @@ export function TodaySpendChip({
         ? buildKimiUsageCard(providerAccountSnapshot?.kind === 'kimi-coding-quota' ? providerAccountSnapshot : null, t)
         : usesStepFunPlanForm
         ? buildStepFunPlanUsageCard(providerAccountSnapshot?.kind === 'stepfun-plan-quota' ? providerAccountSnapshot : null, t, formatterLocale, windowLabelNowMs)
+        : usesGithubCopilotForm
+        ? buildGithubCopilotUsageCard(providerAccountSnapshot?.kind === 'github-copilot-quota' ? providerAccountSnapshot : null, t, formatterLocale, windowLabelNowMs)
         : usesOpenCodeGoForm
         ? buildOpenCodeGoUsageCard(providerAccountSnapshot?.kind === 'opencode-go-quota' ? providerAccountSnapshot : null, t)
         : usesCodexQuotaForm
@@ -1964,9 +2015,13 @@ export function TodaySpendChip({
                   t,
                 )
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
-      if ((usesBailianPersonalForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [{ text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+      if ((usesBailianPersonalForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesGithubCopilotForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) {
+        // Copilot 保留组织共享池耗尽等提示；其它供应商沿用主干：过期时只显示过期提示。
+        const staleNotice = { text: t('providerAccountUsage.kimi.stale'), tone: 'warn' as const };
+        account.notices = usesGithubCopilotForm ? [...(account.notices ?? []), staleNotice] : [staleNotice];
+      }
       if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
-        account.emptyText = t(`providerAccountUsage.${usesBailianPersonalForm ? 'bailian.' : usesKimiCodingForm ? 'kimi.' : ''}error.${providerAccountUsage.result.error}`);
+        account.emptyText = t(`providerAccountUsage.${usesBailianPersonalForm ? 'bailian.' : usesKimiCodingForm ? 'kimi.' : usesGithubCopilotForm ? 'githubCopilot.' : ''}error.${providerAccountUsage.result.error}`);
       }
       if (
         !usesProviderAccountUsageForm &&

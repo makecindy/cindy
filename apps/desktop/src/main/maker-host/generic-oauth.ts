@@ -406,6 +406,15 @@ function readCachedGenericOAuthAccessToken(
   return readBlob(providerId)?.access_token ?? null;
 }
 
+/** 仅供官方 GitHub Copilot 账户配额查询读取原始 GitHub OAuth 令牌；其它 OAuth 契约一律不返回。 */
+function readCachedCopilotGitHubToken(
+  providerId: string,
+  oauth: OAuthProviderDescriptor | undefined,
+): string | null {
+  if (!oauth || providerOAuthContract(oauth) !== 'copilot') return null;
+  return readBlob(providerId)?.refresh_token?.trim() || null;
+}
+
 // ── 登录流 ─────────────────────────────────────────────────────────────────────
 /** 回环回调监听（端口来自描述符；缺省 0 = OS 随机分配）。 */
 class CallbackListener {
@@ -944,5 +953,5 @@ async function discoverGenericOAuthModels(
     ? issueModelSourceSnapshot(models, agent ?? 'claude-code', modelSourceRequestSignature(url, { headers }))
     : null;
 }
-return { readGenericOAuthAccessToken, getGenericOAuthLoginGeneration, configureGenericOAuth, hasGenericOAuthLogin, logoutGenericOAuth, removeGenericOAuthCredentialsReversibly, resetGenericOAuthMemoryCache, refreshGenericOAuthIfNeeded, readCachedGenericOAuthAccessToken, cancelGenericOAuthLogin, stopGenericOAuth, runGenericOAuthLogin, deriveModelsDiscoveryUrl, discoverGenericOAuthModels };
+return { readGenericOAuthAccessToken, getGenericOAuthLoginGeneration, configureGenericOAuth, hasGenericOAuthLogin, logoutGenericOAuth, removeGenericOAuthCredentialsReversibly, resetGenericOAuthMemoryCache, refreshGenericOAuthIfNeeded, readCachedGenericOAuthAccessToken, readCachedCopilotGitHubToken, cancelGenericOAuthLogin, stopGenericOAuth, runGenericOAuthLogin, deriveModelsDiscoveryUrl, discoverGenericOAuthModels };
 }
