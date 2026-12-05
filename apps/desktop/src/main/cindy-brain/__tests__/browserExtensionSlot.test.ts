@@ -1182,3 +1182,50 @@ it('forwards onOpenTask to created bridges and keeps plugin act requests free of
     await f.slot.dispose();
   }
 });
+
+// Regression (#2): activate 跨越 entry.ready / nativeRetry 之后才真正安装与写
+// .page-control.json。准入（owner/hold/取消）在每一步之前复核；拒绝时只清理
+// 本次自己的临时文件，不留下注册或页面控制选择。
+describe('browserExtensionSlot · 准入复核', () => {
+  it('准入撤销后既不注册 native，也不写页面控制选择', async () => {
+    let refuse = false;
+    let refuseInsideInstall = false;
+    const install = vi.fn(async () => {
+      if (refuseInsideInstall)
+        return { ok: false as const, error: 'NATIVE_BINDING_UNAVAILABLE' as const, reason: 'ADMISSION_REFUSED' };
+      return { ok: true as const };
+    });
+    const { slot, dir, settle } = await makeSlot({
+      assertAdmission: () => { if (refuse) throw new Error('profile held'); },
+      createNativeBinding: () => ({
+        token: 'f'.repeat(64),
+        install,
+        close: vi.fn(async () => undefined),
+        status: () => 'ready' as const,
+      }),
+    });
+    const ghosts = [extGhost()];
+    slot.reconcile(ghosts);
+    await settle();
+    expect(install).toHaveBeenCalledTimes(1);
+    const pageControl = path.join(dir, '.page-control.json');
+
+    refuse = true;
+    expect(await slot.activate('_root__my-browser')).toBe(false);
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(await fs.stat(pageControl).catch(() => null)).toBeNull();
+
+    // The refusal lands after activate's own pre-check, inside the real install.
+    refuse = false;
+    refuseInsideInstall = true;
+    expect(await slot.activate('_root__my-browser')).toBe(false);
+    expect(install).toHaveBeenCalledTimes(2);
+    expect(await fs.stat(pageControl).catch(() => null)).toBeNull();
+
+    refuseInsideInstall = false;
+    expect(await slot.activate('_root__my-browser')).toBe(true);
+    expect(JSON.parse(await fs.readFile(pageControl, 'utf8'))).toMatchObject({
+      instanceId: '_root__my-browser',
+    });
+  });
+});

@@ -65,6 +65,11 @@ export interface BrowserExtensionSlotDeps {
   isVerifiedOfficial(ghost: InstalledGhost): boolean;
   /** Trusted main-window confirmation for an explicit registration switch. */
   confirmNativeTakeover?(ghost: InstalledGhost): Promise<boolean>;
+  /**
+   * Caller-owned admission (owner, profile hold, revocation). Re-checked before every
+   * native registration and cache publication step.
+   */
+  assertAdmission?(): void;
   getGhost(id: string): InstalledGhost | null;
   /** 把转交事件投到插件逻辑页;false = 逻辑页不在线。 */
   sendToGhost(ghostId: string, payload: unknown): boolean | Promise<boolean>;
@@ -212,6 +217,11 @@ export class GhostBrowserExtensionSlot {
       ? 'plugin-selection-required' : 'plugin-missing';
   }
 
+  /** Boolean form of the admission check for write sites that own their own cleanup. */
+  private admits(assertAdmission?: () => void): boolean {
+    try { this.deps.assertAdmission?.(); assertAdmission?.(); return true; } catch { return false; }
+  }
+
   private start(instanceId: string, ghost: InstalledGhost, ownerScopeKey: string): void {
     const needs = ghost.manifest.browserExtension!;
     const cacheDir = this.deps.policyDir();
@@ -237,6 +247,8 @@ export class GhostBrowserExtensionSlot {
               ])).digest('hex'),
             }),
             confirmTakeover: () => this.deps.confirmNativeTakeover?.(ghost) ?? Promise.resolve(false),
+            // Re-checked inside the binding before every registration/write.
+            admit: this.deps.assertAdmission ? () => this.deps.assertAdmission?.() : undefined,
             assertCurrent: () => {
               const current = this.deps.getGhost(instanceId);
               if (this.disposed || !current?.enabled || current.approval.state !== 'approved' ||
@@ -328,6 +340,11 @@ export class GhostBrowserExtensionSlot {
   private nativeInstallFinished(entry: Entry, result: Awaited<ReturnType<NativeBinding['install']>>): void {
     clearTimeout(entry.nativeRetryTimer);
     entry.nativeRetryTimer = undefined;
+    if (!result.ok && result.reason === 'ADMISSION_REFUSED') {
+      entry.nativeRetryAt = (this.deps.now ?? Date.now)() + 30_000;
+      this.scheduleNativeRetry(entry);
+      return;
+    }
     if (result.ok) {
       if (entry.nativeFailureReason)
         this.deps.log?.info('browser extension native binding restored', { instanceId: entry.instanceId });
@@ -619,22 +636,26 @@ export class GhostBrowserExtensionSlot {
   // ── 页面控制:Browser Use 的「我的浏览器」执行端 ─────────────────────────
 
   /** Called only by the trusted main-window action, never by plugin code. */
-  async activate(instanceId: string): Promise<boolean> {
+  async activate(instanceId: string, assertAdmission?: () => void): Promise<boolean> {
+    const admitted = () => this.admits(assertAdmission);
+    if (!admitted()) return false;
     const gate = this.entryFor(instanceId);
     if (!gate.ok) return false;
     const { entry } = gate;
     await entry.ready;
     if (entry.closing || this.updating.has(instanceId) || this.entries.get(instanceId) !== entry) return false;
+    // Startup crosses an await: re-check admission before any install or write.
+    if (!admitted()) return false;
     if (entry.native) {
       // Explicit activation is the recovery boundary for blocked failures. Let any automatic
       // install finish first, and keep shutdown waiting for this install as well.
       await entry.nativeRetry;
-      if (!this.isLive(entry) || this.updating.has(instanceId)) return false;
+      if (!this.isLive(entry) || this.updating.has(instanceId) || !admitted()) return false;
       clearTimeout(entry.nativeRetryTimer);
       entry.nativeRetryTimer = undefined;
       entry.nativeFailures = 0;
       const install = entry.native.install(entry.bridge.listeningPort,
-        entry.ghost.manifest.browserExtension!.extensionIds, { takeover: true });
+        entry.ghost.manifest.browserExtension!.extensionIds, { takeover: true, admit: assertAdmission });
       entry.nativeRetry = install;
       try {
         const result = await install;
@@ -645,18 +666,24 @@ export class GhostBrowserExtensionSlot {
       }
     }
     const current = this.deps.getGhost(instanceId);
-    if (this.updating.has(instanceId) || !current || entrySignature(current, this.deps.ownerScopeKey()) !== entry.signature) return false;
+    if (!admitted() || this.updating.has(instanceId) || !current || entrySignature(current, this.deps.ownerScopeKey()) !== entry.signature) return false;
     if (mayProvidePageControl(current)) {
       const file = path.join(entry.cacheDir, '.page-control.json');
       const temp = file + '.' + crypto.randomUUID() + '.tmp';
       try {
         await fs.mkdir(entry.cacheDir, { recursive: true, mode: 0o700 });
+        if (!admitted() || !this.isLive(entry)) return false;
         await fs.writeFile(temp, JSON.stringify({ instanceId, source: entry.source }), { mode: 0o600 });
         if (entry.closing || this.updating.has(instanceId) || this.deps.policyDir() !== entry.cacheDir) return false;
+        // The write crossed an await, and the rename is the visible commit.
+        if (!admitted()) return false;
         await fs.rename(temp, file);
-      } finally { await fs.rm(temp, { force: true }); }
+      } finally {
+        // Only this activation's own temporary file is ever removed.
+        await fs.rm(temp, { force: true });
+      }
     }
-    return true;
+    return admitted();
   }
 
   getPageControl(): UserBrowserPageControl | null {
@@ -752,12 +779,16 @@ export class GhostBrowserExtensionSlot {
     const file = this.policyFile(cacheDir, instanceId);
     const tmp = `${file}.${crypto.randomUUID()}.tmp`;
     try {
+      if (!this.admits()) return;
       await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+      if (!this.admits() || this.deps.policyDir() !== cacheDir) return;
       await fs.writeFile(
         tmp,
         JSON.stringify({ version: 1, source, trustedClients: saved.trustedClients }),
         { mode: 0o600 },
       );
+      // Cache writes must not land for an owner that paused while the write was in flight.
+      if (!this.admits() || this.deps.policyDir() !== cacheDir) { await fs.rm(tmp, { force: true }); return; }
       await fs.rename(tmp, file);
     } catch (err) {
       await fs.rm(tmp, { force: true }).catch(() => undefined);
