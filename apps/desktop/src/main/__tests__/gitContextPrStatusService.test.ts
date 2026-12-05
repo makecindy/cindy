@@ -213,17 +213,15 @@ describe('PR summary', () => {
     expect(await fetchPrSummary({ graphql } as unknown as GithubClient, Q)).toMatchObject({ unresolved: 0, checks: null });
   });
 
-  it('counts conversation and review comments in full, or not at all', async () => {
-    const pr = { state: 'OPEN', headRefOid: 'head', comments: { totalCount: 3 } as { totalCount?: number } | null,
-      reviewThreads: { nodes: [{ isResolved: false, comments: { totalCount: 2 } }, { isResolved: true, comments: { totalCount: 1 } }],
-        pageInfo: { hasNextPage: false } } };
+  it('reports GitHub\'s comment total even when review threads are cut off, and never guesses one', async () => {
+    const pr: Record<string, unknown> = { state: 'OPEN', headRefOid: 'head', totalCommentsCount: 13,
+      reviewThreads: { nodes: [{ isResolved: false }], pageInfo: { hasNextPage: true } } };
     const client = { graphql: vi.fn().mockResolvedValue({ repository: { pullRequest: pr } }) } as unknown as GithubClient;
-    expect(await fetchPrRemoteGraphql(client, Q)).toMatchObject({ unresolved_count: 1, comment_count: 6 });
-    pr.reviewThreads.pageInfo.hasNextPage = true;
+    expect(await fetchPrRemoteGraphql(client, Q)).toMatchObject({ unresolved_count: null, comment_count: 13 });
+    delete pr.totalCommentsCount;
     expect(await fetchPrRemoteGraphql(client, Q)).toMatchObject({ comment_count: null });
-    pr.reviewThreads.pageInfo.hasNextPage = false;
-    pr.comments = null;
-    expect(await fetchPrRemoteGraphql(client, Q)).toMatchObject({ unresolved_count: 1, comment_count: null });
+    pr.totalCommentsCount = -1;
+    expect(await fetchPrRemoteGraphql(client, Q)).toMatchObject({ comment_count: null });
   });
 
   it('returns refreshed counts on the first expired UI request while sharing in-flight work', async () => {

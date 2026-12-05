@@ -141,8 +141,8 @@ export type PrStatusResult =
       /** 未解决 review thread 数;null = 查询失败 / token 不支持 GraphQL。 */
       unresolvedCount: number | null;
       /**
-       * Every comment on the request, replies included (GitHub: conversation + review comments;
-       * GitLab: user notes). Missing on older hosts; null means unavailable, not zero.
+       * Every comment on the request, replies included (GitHub `totalCommentsCount`; GitLab user
+       * notes). Missing on older hosts; null means unavailable, not zero.
        */
       commentCount?: number | null;
       /** Missing on older hosts; null means unavailable, not zero. */
