@@ -15990,6 +15990,7 @@
           "delayedReply": "Verzögerte Antwort, erstellt am {{createdAt}} auf deine am {{receivedAt}} empfangene Nachricht. Der Inhalt ist möglicherweise veraltet.",
           "delayedReplyQuestion": "Ursprüngliche Nachricht: {{question}}",
           "stillProcessing": "Wird noch bearbeitet…",
+          "queueExpired": "Diese Nachricht konnte vor Ablauf der Wartezeit nicht bearbeitet werden. Bitte sende sie erneut.",
           "ownerOnlyCommands": "Nur der Besitzer kann Bot-Befehle verwenden.",
           "companionManagedCommand": "Öffne diesen Freund in Cindy: Das Modell änderst du in den Einstellungen des Freundes, die Berechtigungen unter dem Eingabefeld der Unterhaltung.",
           "help": "Verfügbare Befehle: /new neue Unterhaltung; /stop aktuelle Ausführung stoppen; /stop all alle Ausführungen stoppen; /status Status anzeigen; /help Hilfe anzeigen.",

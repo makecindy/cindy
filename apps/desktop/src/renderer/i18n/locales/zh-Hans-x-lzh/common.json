@@ -15912,6 +15912,7 @@
           "delayedReply": "此复迟至，成于 {{createdAt}}，答 {{receivedAt}} 所收旧讯，所述或已过时。",
           "delayedReplyQuestion": "原讯：{{question}}",
           "stillProcessing": "差事犹在理中…",
+          "queueExpired": "此讯久候未理，请重发。",
           "ownerOnlyCommands": "唯主人可用机器人之令。",
           "companionManagedCommand": "请于 Cindy 开此同伴：模型于同伴之设中调之，权柄于言谈输入框下易之。",
           "help": "可用之令：/new 新开言谈；/stop 止当前之行；/stop all 尽止诸行；/status 观其状；/help 观说明。",

@@ -15912,6 +15912,7 @@
           "delayedReply": "這則延遲回覆於 {{createdAt}} 產生，對應 {{receivedAt}} 收到的舊訊息，內容可能已過時。",
           "delayedReplyQuestion": "原訊息：{{question}}",
           "stillProcessing": "任務仍在處理中…",
+          "queueExpired": "這則訊息等候逾時，未能處理。請重新傳送。",
           "ownerOnlyCommands": "只有主人可以使用機器人指令。",
           "companionManagedCommand": "請在 Cindy 中開啟這位夥伴：模型在夥伴設定中調整，權限在對話輸入框下方切換。",
           "help": "可用指令：/new 新對話；/stop 中止目前執行；/stop all 中止全部執行；/status 查看狀態；/help 查看說明。",

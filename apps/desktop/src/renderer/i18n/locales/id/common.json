@@ -15974,6 +15974,7 @@
           "delayedReply": "Balasan tertunda disiapkan pada {{createdAt}}, untuk pesan kamu yang diterima pada {{receivedAt}}. Isinya mungkin sudah kedaluwarsa.",
           "delayedReplyQuestion": "Pesan asli: {{question}}",
           "stillProcessing": "Tugas masih diproses…",
+          "queueExpired": "Pesan ini kedaluwarsa dalam antrean dan belum diproses. Silakan kirim ulang.",
           "ownerOnlyCommands": "Hanya pemilik yang bisa memakai perintah bot.",
           "companionManagedCommand": "Buka Rekan ini di Cindy: model diatur di pengaturan Rekan, izin diganti di bawah kotak input obrolan.",
           "help": "Perintah yang tersedia: /new obrolan baru; /stop hentikan eksekusi saat ini; /stop all hentikan semua eksekusi; /status lihat status; /help lihat bantuan.",

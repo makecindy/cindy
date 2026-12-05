@@ -1123,6 +1123,7 @@ export type WechatCommitPollBatchResult =
     };
 
 export interface WechatLeaseNextTaskArgs {
+  expiredReply: string;
   bindingEpoch: string;
   now: number;
   leaseUntil: number;
@@ -1234,6 +1235,7 @@ export interface WechatRecordOutboxFailureResult {
 }
 
 export interface WechatStopAllArgs {
+  expiredReply?: string;
   bindingEpoch: string;
   now: number;
   errorCode: string;

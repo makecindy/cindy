@@ -15912,6 +15912,7 @@
           "delayedReply": "지연된 답변입니다. {{receivedAt}}에 받은 메시지에 대해 {{createdAt}}에 작성되었으며, 내용이 오래되었을 수 있습니다.",
           "delayedReplyQuestion": "원래 메시지: {{question}}",
           "stillProcessing": "아직 처리 중이에요…",
+          "queueExpired": "대기 시간이 초과되어 이 메시지를 처리하지 못했습니다. 다시 보내 주세요.",
           "ownerOnlyCommands": "봇 명령은 소유자만 사용할 수 있습니다.",
           "companionManagedCommand": "Cindy에서 이 동반자를 열어 주세요. 모델은 동반자 설정에서 바꾸고, 권한은 대화 입력창 아래에서 전환합니다.",
           "help": "사용 가능한 명령: /new 새 대화, /stop 현재 실행 중단, /stop all 모든 실행 중단, /status 상태 보기, /help 도움말 보기.",

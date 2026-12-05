@@ -16138,6 +16138,7 @@
           "delayedReply": "Resposta atrasada, preparada em {{createdAt}} para a tua mensagem recebida em {{receivedAt}}. O conteúdo pode estar desatualizado.",
           "delayedReplyQuestion": "Mensagem original: {{question}}",
           "stillProcessing": "Ainda em processamento…",
+          "queueExpired": "Esta mensagem expirou na fila e não foi processada. Volte a enviá-la.",
           "ownerOnlyCommands": "Só o proprietário pode usar os comandos do bot.",
           "companionManagedCommand": "Abra este amigo no Cindy: o modelo muda-se nas definições do amigo e as permissões por baixo da caixa de entrada da conversa.",
           "help": "Comandos disponíveis: /new nova conversa; /stop parar a execução atual; /stop all parar todas as execuções; /status ver o estado; /help ver a ajuda.",
