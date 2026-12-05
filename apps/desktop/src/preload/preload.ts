@@ -45,6 +45,12 @@ import {
 import type { ByokStatus } from '../shared/modelAccess.js';
 import type { LocalPluginOauthRequest, LocalPluginSecretRequest } from '../shared/pluginOauth';
 import { REMOTE_VIEWER } from '../shared/remoteDesktopViewer';
+import { DEVICE_TERMINAL } from '../shared/deviceTerminal';
+import {
+  parseWindowNavigationGestureEvent,
+  WINDOW_NAVIGATION_GESTURE_CHANNEL,
+  type WindowNavigationGestureEvent,
+} from '../shared/navigationGestures';
 import {
   LOGIN_ITEM_GET_CHANNEL,
   LOGIN_ITEM_SET_CHANNEL,
@@ -716,6 +722,7 @@ const fanOutWindowMaximizedChange = createIpcFanOut('window-maximized-change');
 // 窗口是否对用户不可见(最小化 / hide)。装饰动画闸门用它兜底 —— backgroundThrottling
 // 关闭时 Renderer 的 document.visibilityState 会一直停在 visible,见 main 侧注释。
 const fanOutWindowHiddenChange = createIpcFanOut('window-hidden-change');
+const fanOutWindowNavigationGesture = createIpcFanOut(WINDOW_NAVIGATION_GESTURE_CHANNEL);
 const fanOutApplicationMenuCommand = createIpcFanOut('app-menu:command');
 // 首登轻量数据迁移(mToc)弹窗阶段推送(confirm / running / done / failed)
 const fanOutLegacyMigrationState = createIpcFanOut('legacy-migration:state');
@@ -945,6 +952,7 @@ const fanOutMakerAuthStateChanged = createIpcFanOut('maker:auth:state-changed');
 const fanOutPluginEnginesChanged = createIpcFanOut('maker:plugin-engines-changed');
 const fanOutMakerAuthLoginProgress = createIpcFanOut('maker:auth:login-progress');
 // 自定义供应商增删改广播 → 各 useProviders 实例 refetch（设置页列表 + 对话模型选择器 live 刷新）。
+const fanOutBailianQuotaChanged = createIpcFanOut('maker:provider:bailian-quota-changed');
 const fanOutMakerProvidersChanged = createIpcFanOut('maker:provider:changed');
 const fanOutMakerChatEmbeddingChanged = createIpcFanOut('maker:chat-embedding:changed');
 const fanOutMakerLocalModelStatus = createIpcFanOut('maker:local-model:status');
@@ -1026,7 +1034,9 @@ const fanOutDeviceLinkControlledState = createIpcFanOut('device-link:controlled-
 const fanOutDeviceLinkAccessRevoked = createIpcFanOut('device-link:access-revoked');
 const fanOutDeviceLinkControlTargetChanged = createIpcFanOut('device-link:control-target-changed');
 const fanOutDeviceLinkControlEnabledChanged = createIpcFanOut('device-link:control-enabled-changed');
+const fanOutDeviceLinkRemoteTerminalEnabledChanged = createIpcFanOut('device-link:remote-terminal-enabled-changed');
 const fanOutDeviceLinkKeepAwakeChanged = createIpcFanOut('device-link:keep-awake-changed');
+const fanOutDeviceLinkRemotePowerControlChanged = createIpcFanOut('device-link:remote-power-control-changed');
 const fanOutLocalNetworkChanged = createIpcFanOut(LOCAL_NETWORK_LOCAL.CHANGED);
 const fanOutRemoteDesktopGuideChanged = createIpcFanOut(DESKTOP_LOCAL.GUIDE_CHANGED);
 const fanOutProviderShareOwnedChanged = createIpcFanOut(PROVIDER_SHARE_IPC.OWNED_CHANGED);
@@ -1774,6 +1784,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke('ghosts:event-sources'),
     runtimePlugins: (sessionId: string, settings?: import('../shared/pluginRuntime').RuntimePluginSettings): Promise<import('../shared/pluginRuntime').RuntimePluginSettings> =>
       ipcRenderer.invoke('maker:runtime-plugins', sessionId, settings),
+    companionPayloadPlugins: (botId: string, pluginId?: string, enabled?: boolean): Promise<string[]> =>
+      ipcRenderer.invoke('maker:companion-payload-plugins', botId, pluginId, enabled),
     /** 新任务「让插件选」：第一条消息发出前问一次插件用哪个模型(仅本机窗口)。 */
     /** 新任务模型选择器里的插件模型(仅本机窗口,不进 device-link)。 */
     listPickerModels: (): Promise<GhostPickerModel[]> => ipcRenderer.invoke('ghosts:models:list'),
@@ -1886,6 +1898,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ): Promise<{
       card: { callId: string; ghostId: string; html: string; height: number; v: number } | null;
     }> => ipcRenderer.invoke('ghosts:card:get', callId),
+    taskArchiveStatus: (id: string) => ipcRenderer.invoke('ghosts:task-archive-status', id),
     listCardsBySession: (
       sessionId: string,
     ): Promise<{
@@ -2022,6 +2035,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
 
   pluginMarket: {
+    reviewTarget: (request: import('../shared/pluginMarket').PluginReviewTargetRequest): Promise<import('../shared/pluginMarket').PluginReviewTarget> =>
+      ipcRenderer.invoke('plugin-market:review-target', request),
+    reviews: (target: import('../shared/pluginMarket').PluginReviewTarget, cursor?: string | null): Promise<import('@cindy/plugin-protocol').PluginReviewsPage> =>
+      ipcRenderer.invoke('plugin-market:reviews', target, cursor),
+    myReview: (target: import('../shared/pluginMarket').PluginReviewTarget): Promise<import('@cindy/plugin-protocol').MyPluginReviewResponse> =>
+      ipcRenderer.invoke('plugin-market:my-review', target),
+    putMyReview: (target: import('../shared/pluginMarket').PluginReviewTarget, input: Pick<import('@cindy/plugin-protocol').PutMyPluginReview, 'anonymous' | 'stars' | 'text'>): Promise<import('@cindy/plugin-protocol').PutMyPluginReviewResponse> =>
+      ipcRenderer.invoke('plugin-market:put-my-review', target, input),
+    deleteMyReview: (target: import('../shared/pluginMarket').PluginReviewTarget): Promise<void> =>
+      ipcRenderer.invoke('plugin-market:delete-my-review', target),
     lookup: (ghostIds: string[]): Promise<import('../shared/pluginMarket').PluginMarketSnapshot> =>
       ipcRenderer.invoke('plugin-market:lookup', ghostIds),
     query: (input: import('../shared/pluginMarket').PluginMarketQuery): Promise<import('../shared/pluginMarket').PluginMarketPage> =>
@@ -2812,8 +2835,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.invoke('auth:accounts:list'),
   authSyncAccounts: (): Promise<DesktopAccountSwitcherSnapshot> =>
     ipcRenderer.invoke('auth:accounts:sync'),
-  authSwitchAccount: (accountKey: string): Promise<void> =>
-    ipcRenderer.invoke('auth:accounts:switch', accountKey),
+  authSwitchAccount: (accountKey: string, options?: { interruptConfirmed?: boolean }): Promise<void> =>
+    options === undefined
+      ? ipcRenderer.invoke('auth:accounts:switch', accountKey)
+      : ipcRenderer.invoke('auth:accounts:switch', accountKey, options),
   authBeginAddAccount: (): Promise<DesktopLoginActionResult> =>
     ipcRenderer.invoke('auth:accounts:begin-add'),
   authCancelAddAccount: (): Promise<void> => ipcRenderer.invoke('auth:accounts:cancel-add'),
@@ -3378,8 +3403,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
    * fire-and-forget。
    */
   syncNewMakerDraft: (snapshot: {
+    appDefaultModelRequestId?: string;
     ownerStamp: import('../shared/dataOwnerPush').DataOwnerPushStamp;
     selectedRoute?: import('../shared/botModelChain').BotModelRoute;
+    selectedAppDefaultRoute?: import('../shared/botModelChain').BotModelRoute;
+    selectedOverlay?: import('../shared/appDefaultModelSelection').AppDefaultModelOverlay;
     selectedPluginEngine?: import('../shared/pluginEngines').NewTaskPluginEngineSelection;
     lastByVendor: Partial<
       Record<
@@ -3397,6 +3425,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
         effortByModel: Record<string, string>;
         fastByModel: Record<string, boolean | 'ultrafast'>;
       }
+    >;
+    agentDeviceModelMemory?: Record<
+      string,
+      Record<
+        string,
+        {
+          effortByModel: Record<string, string>;
+          fastByModel: Record<string, boolean | 'ultrafast'>;
+        }
+      >
     >;
     /** 「新建会话默认启用 worktree」勾选记忆(vendor 无关根字段,远程草稿播种用)。 */
     worktreeEnabled: boolean;
@@ -3636,6 +3674,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(BILLING_INVOKE.REVEAL_PURCHASED_GIFT_CARD, payload),
     sendPurchasedGiftCardEmail: (payload) =>
       ipcRenderer.invoke(BILLING_INVOKE.SEND_PURCHASED_GIFT_CARD_EMAIL, payload),
+    createTaxInvoice: (payload) =>
+      ipcRenderer.invoke(BILLING_INVOKE.CREATE_TAX_INVOICE, payload),
+    cancelTaxInvoice: (payload) =>
+      ipcRenderer.invoke(BILLING_INVOKE.CANCEL_TAX_INVOICE, payload),
   } satisfies BillingRendererApi,
 
   // ── Workdir File Browser (vscode-style file tree + content viewer) ──
@@ -3821,12 +3863,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /**
      * 聊天流文件取回:远端绝对路径 → 本地缓存副本(fetch-到缓存-再操作)。
      * 进度沿用 onTransferProgress,按 requestId 关联请求。失败按 code 分流:
-     * OUTSIDE_WORKDIR(SSH workdir 外,明确占位)/ NOT_FOUND / FETCH_FAILED。
+     * FORBIDDEN / OUTSIDE_WORKDIR / NOT_FOUND / FETCH_FAILED。
      */
     previewHtml: (params: {
       origin:
         | { kind: 'local' }
-        | { kind: 'device'; deviceId: string }
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
         | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
@@ -3834,7 +3876,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }): Promise<{ ok: true; url: string }> => ipcRenderer.invoke('maker:html-preview:open', params),
     cancelHtmlPreview: (requestId: string): Promise<{ ok: true }> => ipcRenderer.invoke('maker:html-preview:cancel', requestId),
     chatFetch: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
       requestId?: string;
@@ -3842,7 +3886,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       | { ok: true; cachePath: string; stale: boolean; size: number }
       | {
           ok: false;
-          code: 'BAD_ARGS' | 'OUTSIDE_WORKDIR' | 'NOT_FOUND' | 'FETCH_FAILED';
+          code: 'BAD_ARGS' | 'OUTSIDE_WORKDIR' | 'FORBIDDEN' | 'NOT_FOUND' | 'FETCH_FAILED';
           message?: string;
         }
     > => ipcRenderer.invoke('maker:chat-file:fetch', params),
@@ -3851,7 +3895,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
      * 进度沿用 onTransferProgress,按 requestId 关联请求。
      */
     chatDownload: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
       /** 进度推送回带此 id,用于区分同一路径上的并行请求。 */
@@ -3863,6 +3909,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
           code:
             | 'BAD_ARGS'
             | 'OUTSIDE_WORKDIR'
+            | 'FORBIDDEN'
             | 'NOT_FOUND'
             | 'FETCH_FAILED'
             | 'REMOTE_UNSUPPORTED'
@@ -3879,12 +3926,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ),
     /** 聊天流文件 chip 点亮预检:远端精确 stat。file=点亮;nonfile=保持纯文本;unknown=乐观点亮。 */
     chatStat: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
       modifiedWindow?: { startMs: number; endMs: number | null };
-    }): Promise<{ verdict: 'file' | 'directory' | 'nonfile' | 'unknown' }> =>
+    }): Promise<{ verdict: 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown' }> =>
       ipcRenderer.invoke('maker:chat-file:stat', params),
+    /** SSH 会话的 `~` / `~/...` 展开与存在性判定(经远端 statAbs)。 */
+    chatResolveHome: (params: {
+      origin: { kind: 'ssh'; remoteHostId: string };
+      href: string;
+    }): Promise<{ status: 'unique' | 'none'; candidates: string[]; kind?: 'file' | 'directory' }> =>
+      ipcRenderer.invoke('maker:chat-file:resolve-home', params),
   },
 
   // ── Project-wide text search (rg-backed, NDJSON stream) ──
@@ -5141,6 +5196,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   prepareCrashDiagnosis: (): Promise<import('../shared/crashDiagnosis').CrashDiagnosisEvidence | null> =>
     ipcRenderer.invoke('crash-diagnosis:prepare'),
   dismissCrashDiagnosis: (): Promise<void> => ipcRenderer.invoke('crash-diagnosis:dismiss'),
+  consumeStartupResumeInterruptedTasks: (): Promise<boolean> =>
+    ipcRenderer.invoke('startup:consume-resume-interrupted-tasks'),
 
   // ── 客户端日志上报(Settings → About)──
   // 真相在 main:是否配置了上报目标、是否已同意隐私政策、开关的 override 状态都由 main
@@ -5613,6 +5670,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 关掉 backgroundThrottling 的窗口里 document.visibilityState 不可信,只能靠这条。
   onWindowHiddenChange: fanOutWindowHiddenChange,
 
+  // 跨平台前进/后退导航手势与鼠标侧键事件（macOS swipe、Win/Linux app-command、滚动生命周期）。
+  onWindowNavigationGesture: (
+    callback: (event: WindowNavigationGestureEvent) => void,
+  ): (() => void) =>
+    fanOutWindowNavigationGesture((payload) => {
+      const parsed = parseWindowNavigationGestureEvent(payload);
+      if (parsed) callback(parsed);
+    }),
+
   // ── Release notes (per-version, fetched from CDN by main) ──
   // Platform is resolved in main via getPlatformKey() to keep the CDN path
   // axis identical to the hot-update manifest.
@@ -5637,6 +5703,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // 隧道(远程会话控制)在 M3 接入。
   openRemoteDesktop: (target: { deviceId: string; name: string; handoff?: string }): Promise<void> =>
     ipcRenderer.invoke(REMOTE_VIEWER.OPEN, target),
+  // 设备终端窗口：只传设备，ssh 别名由 main 查。
+  openDeviceTerminal: (target: { deviceId: string; name: string }): Promise<void> =>
+    ipcRenderer.invoke(DEVICE_TERMINAL.OPEN, target),
   remoteDesktop: {
     state: (checkWindowsSupport) => ipcRenderer.invoke(DESKTOP_LOCAL.STATE, checkWindowsSupport),
     onPermissionGuideChanged: (listener) => fanOutRemoteDesktopGuideChanged(() => listener()),
@@ -5666,6 +5735,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
   },
   // 供应商分享：分享者管理与受邀者申请走同一个命令通道(只接受本机应用窗口)。
   providerShare: {
+    readReceivedNotes: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<Record<string, string>> =>
+      ipcRenderer.invoke(PROVIDER_SHARE_IPC.READ_NOTES, owner),
+    setReceivedNote: (owner: import('../shared/dataOwnerPush').DataOwnerPushStamp, shareId: string, note: string): Promise<void> =>
+      ipcRenderer.invoke(PROVIDER_SHARE_IPC.SET_NOTE, owner, shareId, note),
+    onReceivedNotesChanged: createIpcFanOut(PROVIDER_SHARE_IPC.NOTES_CHANGED),
     exportRoster: (providerId: string, owner: import('../shared/dataOwnerPush').DataOwnerPushStamp): Promise<void> =>
       ipcRenderer.invoke(PROVIDER_SHARE_IPC.EXPORT_ROSTER, providerId, owner),
     command: (command: ProviderShareCommand): Promise<unknown> =>
@@ -5712,7 +5786,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
       ipcRenderer.invoke(TASK_MIGRATION_LOCAL_CHANNEL, deviceId, request),
     getState: (): Promise<{
       remoteControlEnabled: boolean;
+      remoteTerminalEnabled?: boolean;
       keepAwake: boolean;
+      remotePowerControlEnabled?: boolean;
       linkStatus: 'stopped' | 'connecting' | 'online';
       directDataDeviceIds?: string[];
       connectionIssue: {
@@ -5729,8 +5805,31 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }> => ipcRenderer.invoke('device-link:get-state'),
     setEnabled: (enabled: boolean): Promise<{ remoteControlEnabled: boolean }> =>
       ipcRenderer.invoke('device-link:set-enabled', enabled),
+    setRemoteTerminalEnabled: (enabled: boolean): Promise<{ remoteTerminalEnabled: boolean }> =>
+      ipcRenderer.invoke('device-link:set-remote-terminal-enabled', enabled),
     setKeepAwake: (enabled: boolean): Promise<{ keepAwake: boolean }> =>
       ipcRenderer.invoke('device-link:set-keep-awake', enabled),
+    setRemotePowerControlEnabled: (
+      enabled: boolean,
+    ): Promise<{ remotePowerControlEnabled: boolean }> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.WOL_SET_REMOTE_POWER_ENABLED, enabled),
+    getWolStatus: (): Promise<import('../shared/deviceLinkIpc').DeviceLinkWolStatusSnapshot> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.WOL_GET_STATUS),
+    wakeDevice: (
+      targetDeviceId: string,
+      preferredProxyDeviceId?: string,
+    ): Promise<import('../shared/deviceLinkIpc').DeviceLinkWolWakeResult> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.WOL_WAKE_DEVICE, { targetDeviceId, preferredProxyDeviceId }),
+    remotePowerDevice: (
+      targetDeviceId: string,
+      action: import('../shared/deviceLinkIpc').DeviceLinkWolPowerAction,
+    ): Promise<import('../shared/deviceLinkIpc').DeviceLinkWolPowerResult> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.WOL_REMOTE_POWER_DEVICE, { targetDeviceId, action }),
+    setWolTrustedProxy: (
+      deviceId: string,
+      trusted: boolean,
+    ): Promise<{ deviceId: string; trusted: boolean; trustedProxyDeviceIds: string[] }> =>
+      ipcRenderer.invoke(DEVICE_LINK_INVOKE.WOL_SET_TRUSTED_PROXY, { deviceId, trusted }),
     setDeviceControlEnabled: (
       deviceId: string,
       enabled: boolean,
@@ -5823,7 +5922,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     onControlTargetChanged: fanOutDeviceLinkControlTargetChanged,
     /** 「保持电脑唤醒」在其它共享 userData 实例被翻转后推送,payload: { keepAwake: boolean } */
     onKeepAwakeChanged: fanOutDeviceLinkKeepAwakeChanged,
+    onRemotePowerControlChanged: fanOutDeviceLinkRemotePowerControlChanged,
     onControlEnabledChanged: fanOutDeviceLinkControlEnabledChanged,
+    onRemoteTerminalEnabledChanged: fanOutDeviceLinkRemoteTerminalEnabledChanged,
     /** 同机单持有者仲裁角色变化,payload: { standby: boolean }。 */
     onOwnershipChanged: fanOutDeviceLinkOwnershipChanged,
     /** 另一台电脑在用本机设备身份的确认 / 撤销,payload: { conflict } */
@@ -6866,6 +6967,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       interruptedResumeCandidates: (): Promise<
         { sessionId: string; interruptedAt: number; activity: string | null }[]
       > => ipcRenderer.invoke('local-db:sessions:interrupted-resume-candidates'),
+      /** 启动期无人值守中断任务自动恢复摘要，供轻量提示消费。 */
+      startupAutoResumeSummary: (): Promise<{
+        mode: 'resumed' | 'waiting-network' | 'disabled' | 'none';
+        count: number;
+      }> => ipcRenderer.invoke('local-db:sessions:startup-auto-resume-summary'),
       /** 红点派生的周期性重算源:尾部停在未 dismissed 错误行的 active 会话 id。
        *  与 interruptedPending 分开消费——后者只在启动首拉一次(它对正在跑的 turn
        *  天然成立,周期性重跑会把运行中的会话误判为中断)。 */
@@ -7673,6 +7779,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
      * 供应商账户余额查询（API Key 计费连接的余额卡）。查询型结构化结果：
      * ready 带 snapshot；unsupported / unavailable(error) 不拖拽 UI，快照不含密钥材料。
      */
+    setBailianQuotaConnection: (input: { providerId: string; action: 'connect' | 'disconnect' }): Promise<import('../shared/providerAccountUsage').ProviderAccountUsageResult> =>
+      ipcRenderer.invoke('maker:provider:bailian-quota-connection', input),
     fetchProviderAccountUsage: (input: {
       providerId: string;
       forceRefresh?: boolean;
@@ -7738,6 +7846,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       failure?: import('@cindy/model-providers').ProviderModelDiscoveryFailureView;
     }> => ipcRenderer.invoke('maker:provider:models-rediscover', providerId),
     /** 自定义供应商变更广播订阅（返回 off）。 */
+    onBailianQuotaChanged: fanOutBailianQuotaChanged,
     onProvidersChanged: fanOutMakerProvidersChanged,
     localModelStatus: (): Promise<import('../shared/localModelRuntime').LocalRuntimeStatus> =>
       ipcRenderer.invoke('maker:local-model:status'),
@@ -9047,7 +9156,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
       isCustomized: boolean;
       defaultMode: 'off' | 'existing-git' | 'all-projects';
       defaultAutoSnapshotEnabled: boolean;
-    }> => ipcRenderer.invoke('maker:git-safety:set', mode),
+    }> =>
+      ipcRenderer.invoke(
+        'maker:git-safety:set',
+        typeof mode === 'boolean' ? (mode ? 'all-projects' : 'off') : mode,
+      ),
     gitSafetyReset: (): Promise<{
       mode: 'off' | 'existing-git' | 'all-projects';
       autoSnapshotEnabled: boolean;
@@ -9339,6 +9452,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       clientId: string,
     ): Promise<{
       canRewind: boolean;
+      queuedBatchMessages?: { clientId: string; content: string }[];
       error?: string;
       filesChanged?: string[];
       insertions?: number;
@@ -9347,7 +9461,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     rewindCommit: (
       sessionId: string,
       clientId: string,
-      opts?: { requireLatestUser?: boolean; stopIfRunning?: boolean; allowFileRestore?: boolean },
+      opts?: { requireLatestUser?: boolean; stopIfRunning?: boolean; allowFileRestore?: boolean; confirmedBatchClientIds?: readonly string[] },
     ): Promise<unknown> => ipcRenderer.invoke('maker:rewind:commit', sessionId, clientId, opts),
     createSideChat: (sourceSessionId: string) => ipcRenderer.invoke('maker:side-chat:v1', sourceSessionId),
     listSideChats: (sourceSessionId: string) => ipcRenderer.invoke('maker:side-chat:list:v1', sourceSessionId),
@@ -9447,6 +9561,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
         device?: string;
         forceRefresh?: boolean;
       }): Promise<unknown> => ipcRenderer.invoke('maker:usage:history', opts),
+      /** 本机订阅套餐容量估算（只读、无敏感信息）。 */
+      getSubscriptionCapacity: (query: {
+        providerId?: string | null;
+        sessionId?: string | null;
+      }): Promise<import('@cindy/maker-shared/subscription-capacity').SubscriptionCapacityEstimate[]> =>
+        ipcRenderer.invoke('maker:usage:subscription-capacity', query),
       /** Claude USD 推送 (per-turn, agentKind=claude-code 时订阅它)。 */
       onTodaySpendChanged: fanOutMakerUsageTodaySpend,
       /** Codex token 推送 (per-turn, agentKind=codex 时订阅它)。 */

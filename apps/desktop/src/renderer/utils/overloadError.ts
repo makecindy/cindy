@@ -99,6 +99,7 @@ export function parseOverloadRetryProgress(
  * 两侧改动必须同步。
  */
 export const GOAL_OVERLOAD_LAST_REASON = 'model service at capacity';
+export const GOAL_NETWORK_OUTAGE_LAST_REASON = 'network unavailable';
 
 /**
  * 目标是否正处于「上游过载退避」而非账号限流。
@@ -112,4 +113,11 @@ export function isGoalCapacityBackoff(
   lastReason: string | null | undefined,
 ): boolean {
   return status === 'usageLimited' && lastReason === GOAL_OVERLOAD_LAST_REASON;
+}
+
+export function isGoalNetworkWaiting(
+  status: string | null | undefined,
+  lastReason: string | null | undefined,
+): boolean {
+  return status === 'usageLimited' && lastReason === GOAL_NETWORK_OUTAGE_LAST_REASON;
 }

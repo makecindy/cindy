@@ -131,6 +131,7 @@ import {
 import {
   isRemoteExecMcpUnreadyError,
   REMOTE_EXEC_MCP_UNREADY_MESSAGE,
+  skippedStartupMcpServerCount,
   unreadyStartupMcpServers,
 } from '../execMcpHandshake';
 import { createMcpPrewarmReplay, decodeMcpPrewarm, MCP_PREWARM_PATH, MCP_PREWARM_TIMEOUT_MS } from '../mcpStartupPrewarm';
@@ -2459,6 +2460,15 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           await handle.close({ reason: 'navigation' }).catch(() => undefined);
           throw new Error(REMOTE_EXEC_MCP_UNREADY_MESSAGE);
         }
+        const skippedServers = skippedStartupMcpServerCount(handshakes);
+        if (skippedServers) {
+          // 答复了错误的服务由引擎单独跳过，不拦整个任务；记个数便于排查。
+          deps.log?.info('remote agent: plugin engine started; MCP servers that answered with errors are skipped', {
+            runId: run.id,
+            skippedServers,
+            attemptedServers: Object.keys(handshakes).length,
+          });
+        }
         // 握手后以引擎实际选中的模型复核权限，防止请求获准模型失败后静默留在未授权的默认模型上运行。
         const activeModel = currentPluginEngineModel(run, handle) ?? PLUGIN_ENGINE_DEFAULT_MODEL;
         if (!run.providerId || !deps.pluginEngines?.isOffered(run.providerId, run.controller, activeModel)) {
@@ -2736,8 +2746,6 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     const record = run.trust === 'guest' ? deps.recordGuestUsage : deps.recordOwnerUsage;
     // 换了账号之后迟到的这一轮不记：用量账本按账号存放，记进去会落到新账号名下。
     if ((!record && !run.turnUsage) || (event.type !== 'done' && event.type !== 'status') || !deps.isOwnerCurrent(run.owner)) return;
-    // 插件引擎用它自己的账号直连厂商：同账号电脑不另记用量，受邀者仍记轮次与引擎上报的 token 供分享管理页查看。
-    if (run.kind === REMOTE_AGENT_PLUGIN_ENGINE_KIND && run.trust !== 'guest') return;
     run.usageMeter ??= createGuestUsageMeter(run.kind);
     try {
       const observed = run.usageMeter.observe(event, model ?? '');

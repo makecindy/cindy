@@ -197,6 +197,30 @@ it.each(['tasks', 'inbox'] as const)('cleans each mode independently when starti
   expect(view.result.current.projects).toEqual(['local:/kept']);
 });
 
+// Unit: external writes used to restore only on remount. Check global and inactive-mode settings.
+it('applies external sidebar changes to the active list and inbox projection', () => {
+  const { result, unmount } = renderHook(() => useSidebarFilter(new Set(), SNAPSHOT));
+  const write = (key: string, value: string) => {
+    localStorage.setItem(key, value);
+    window.dispatchEvent(new StorageEvent('storage', { key }));
+  };
+  act(() => {
+    write('cc-agent.sidebar.filter.status', 'archived');
+    write('cc-agent.sidebar.filter.inbox.hideIm', 'true');
+    write('cc-agent.sidebar.filter.groupDevice', 'false');
+  });
+  expect(result.current.status).toBe('archived');
+  expect(result.current.inbox.hideIm).toBe(true);
+  expect(result.current.groupDevice).toBe(false);
+  act(() => {
+    localStorage.clear();
+    window.dispatchEvent(new StorageEvent('storage', { key: null }));
+  });
+  expect(result.current.status).toBe('active');
+  expect(result.current.inbox.hideIm).toBe(false);
+  unmount();
+});
+
 describe('pinned sidebar persistence', () => {
   // 用户回归：最近活动下拖拽把显示顺序写成手动顺序。现有用例只测切换偏好，
   // 未覆盖 reorder 入口。两条手动置顶在跨窗口切换时取消拖拽，拒绝反序回调；unit。

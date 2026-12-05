@@ -506,16 +506,23 @@ describe('messagePresentation', () => {
     expect(todoStatusPresentation('pending')).toEqual({ status: 'pending' });
   });
 
-  it('detects common textual and structured tool failures', () => {
-    expect(isToolErrorLike(message('json', { secondaryBody: '{"status":"failed"}' }))).toBe(true);
-    expect(isToolErrorLike(message('text', { secondaryBody: 'process exited with exit code 2' }))).toBe(true);
-    expect(isToolErrorLike(message('ok', { secondaryBody: '{"ok":true}' }))).toBe(false);
-    // 成功结果里的空 errors 数组不是失败；非空数组仍是。
-    expect(isToolErrorLike(message('empty-errors', { secondaryBody: '{"ok":true,"errors":[]}' }), false)).toBe(false);
-    expect(isToolErrorLike(message('errors', { secondaryBody: '{"errors":["boom"]}' }), false)).toBe(true);
-    // 关闭关键词启发式后只信结构化错误记录。
-    expect(isToolErrorLike(message('kw-off', { secondaryBody: 'build failed with error' }), false)).toBe(false);
-    expect(isToolErrorLike(message('rec-on', { secondaryBody: '{"status":"failed"}' }), false)).toBe(true);
+  // 依据:节奏条 / 步骤行把成功的命令标成失败(输出里出现 error、failed、0 failed 等字样即标红)。
+  // 入口 isToolErrorLike 是执行类工具行与工作节奏共用的失败判定;最小失败输入见 `成功输出` 各行。
+  it.each([
+    ['结构化错误记录', '{"status":"failed"}', true],
+    ['非空 errors 数组', '{"errors":["boom"]}', true],
+    ['引擎上报失败时落盘的标记', '<tool_use_error>command not found: pnpm</tool_use_error>', true],
+    ['无标记历史里行首的退出码', 'Exit code 2\nsrc/a.ts(3,1): error TS2304', true],
+    ['首行失败句式', 'Error: listen EADDRINUSE :::3000', true],
+    ['整段只有引擎摘要 failed', 'failed', true],
+    ['成功记录', '{"ok":true}', false],
+    ['成功记录里的空 errors 数组', '{"ok":true,"errors":[]}', false],
+    ['成功输出:测试汇总', 'Tests  42 passed, 0 failed\nDone in 3.1s', false],
+    ['成功输出:日志里提到错误与超时', 'retrying after timeout\nwarning: stderr is not a tty\nbuild succeeded', false],
+    ['成功输出:句中提到退出码', 'previous run: process exited with exit code 2', false],
+    ['成功输出:中文日志', '已处理 3 个文件,0 个失败,无异常', false],
+  ])('execution tools fail only on explicit signals: %s', (_name, secondaryBody, failed) => {
+    expect(isToolErrorLike(message('result', { secondaryBody }))).toBe(failed);
   });
 
   it('does not flag content-output tools (read/search/web) as errors by result keywords', () => {
@@ -601,11 +608,22 @@ describe('messagePresentation', () => {
     }));
     expect(readZhFailed.hasError).toBe(true);
 
-    // 命令类输出仍走关键词启发式(stderr 关键词是真实失败信号)。
+    // 命令类工具多认一条:行首的退出码(无 <tool_use_error> 标记的历史里命令失败的形态)。
     const bashFailed = summarizeToolRowPresentation(message('bash-fail', {
-      secondaryBody: 'process exited with exit code 2',
+      secondaryBody: 'Exit code 2\nerror TS2304: Cannot find name',
     }));
     expect(bashFailed.hasError).toBe(true);
+    // 同样的文本出现在读文件的结果里只是内容。
+    const readLog = summarizeToolRowPresentation(message('read-log', {
+      label: 'Read',
+      source: {
+        clientId: 'read-log',
+        content: { toolName: 'Read', input: { file_path: '/repo/build.log' } },
+        createdAt: '2026-01-01T00:00:00.000Z',
+      },
+      secondaryBody: 'step 1 ok\nExit code 2\nerror TS2304: Cannot find name',
+    }));
+    expect(readLog.hasError).toBe(false);
   });
 
   it('summarizes folded work groups with only the desktop summary row visible', () => {

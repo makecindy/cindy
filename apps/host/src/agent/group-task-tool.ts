@@ -79,6 +79,19 @@ export function createHostGroupTaskTool(ports: {
         origin: { kind: 'session', senderSessionId: dispatcherSessionId, senderSessionTitle: source.title, displayText: message,
           ...(proof?.sourceGroup ? { sourceGroup: proof.sourceGroup } : {}) },
         taskActionDeliveryGuard: guard, resumeWithStoredPermissionMode: true,
+        ...(options.silent === true
+          ? {
+              silent: true,
+              ...(!target
+                ? {
+                    quietArchiveOnSilentComplete: {
+                      startedAtMs: Date.now(),
+                      createdForSilentDispatch: true,
+                    },
+                  }
+                : {}),
+            }
+          : {}),
       };
       const opening = created;
       const result = opening && input

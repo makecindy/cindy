@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { buildMobileMessageRenderItems, type MobileMessageRenderItem } from '@/session/messageRenderModel';
 import { summarizeToolRowPresentation } from '@/session/messagePresentation';
 import {
+  projectLiveMobileWorkActivities,
   projectMobileWorkActivities,
-  projectRecentMobileWorkActivities,
   sameMobileWorkToolActivity,
   type MobileProjectedToolActivity,
 } from '@/session/workActivityProjection';
@@ -79,7 +79,7 @@ describe('mobile work activity projection', () => {
     }
   });
 
-  it('expands structured Codex commands and keeps only the latest five live actions', () => {
+  it('expands structured Codex commands and keeps only the latest three live actions', () => {
     const commandActions = Array.from({ length: 6 }, (_, index) => ({
       type: 'read',
       command: `cat src/file-${index}.ts`,
@@ -112,14 +112,30 @@ describe('mobile work activity projection', () => {
       expect(row.label).toContain('file-0.ts');
     }
 
-    const recent = projectRecentMobileWorkActivities(group.children, true, 5);
+    const recent = projectLiveMobileWorkActivities(group.children, true);
     expect(recent.map((activity) => activity.key)).toEqual([
-      'exec-1:action:1',
-      'exec-1:action:2',
       'exec-1:action:3',
       'exec-1:action:4',
       'exec-1:action:5',
     ]);
+  });
+
+  // Basis: P4-1 (xdanger/cindy#118) — the phone shows the same folded rows as Desktop and Host
+  // lines: a slow call still running keeps the first row while later calls settle.
+  // Minimum: call 1 running, calls 2–5 settled → calls 1, 4, 5. Tier: unit.
+  it('pins an older call that is still running to the first live row', () => {
+    const settled = [2, 3, 4, 5].flatMap((index) => [
+      toolUse(`read-${index}`, 'Read', { file_path: `/repo/src/${index}.ts` }, index * 2),
+      message({ id: `result-${index}`, role: 'tool_result', toolUseId: `read-${index}`, content: 'ok',
+        createdAt: `2026-01-01T00:00:${String(index * 2 + 1).padStart(2, '0')}.000Z` }),
+    ]);
+    const group = activeWorkGroup([
+      message({ id: 'user', role: 'user', content: 'test it', createdAt: '2026-01-01T00:00:00.000Z' }),
+      toolUse('test-1', 'Bash', { command: 'pnpm test' }, 1),
+      ...settled,
+    ]);
+    expect(projectLiveMobileWorkActivities(group.children, true).map((activity) => activity.key))
+      .toEqual(['test-1', 'read-4', 'read-5']);
   });
 
   it('de-duplicates repeated reads without dropping intervening reasoning', () => {

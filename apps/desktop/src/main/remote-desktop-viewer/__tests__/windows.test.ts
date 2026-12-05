@@ -9,6 +9,8 @@ const fixture = vi.hoisted(() => ({
   debug: vi.fn(),
   canUseDeviceLink: true,
   persistedMode: 'cloud',
+  /** The viewer's 「断开后保护这台电脑」 choice. */
+  lockOnExit: false,
 }));
 vi.mock('electron', () => ({
   BrowserWindow: { fromWebContents: () => null },
@@ -34,7 +36,7 @@ vi.mock('../preferences', () => ({
     privacyScreen: false,
     hostMute: false,
     clipboardSync: false,
-    lockOnExit: false,
+    lockOnExit: fixture.lockOnExit,
   }),
   writeViewerPreferences: async (_target: string, patch: object) => ({
     audio: true,
@@ -129,6 +131,7 @@ afterEach(() => {
   fixture.handlers.clear();
   fixture.owner = 'a:1';
   fixture.canUseDeviceLink = true;
+  fixture.lockOnExit = false;
   fixture.persistedMode = 'cloud';
   fixture.debug.mockClear();
   vi.restoreAllMocks();
@@ -484,7 +487,17 @@ it('keeps the session through native hide/minimize, forwards visibility, and end
 });
 
 // Unit: physical controller lock/sleep must retire viewer authority before async stop.
-it.each(['lock-screen', 'suspend'])('ends the remote desktop on local %s without automatic resume', async (signal) => {
+// User decision 2026-12-05: this computer locking or sleeping is not someone at the
+// controlled one leaving its privacy screen. The stop asks for protection only when the
+// viewer chose it (the host then covers, never forcibly locks); turned off, the other
+// computer is left as chosen.
+it.each([
+  ['lock-screen', true],
+  ['suspend', true],
+  ['lock-screen', false],
+  ['suspend', false],
+] as const)('ends the remote desktop on local %s without automatic resume (protection %s)', async (signal, lockOnExit) => {
+  fixture.lockOnExit = lockOnExit;
   const sender: any = { id: 100 };
   manager = new RemoteDesktopViewerWindows((value) => value === sender);
   manager.register();
@@ -500,7 +513,9 @@ it.each(['lock-screen', 'suspend'])('ends the remote desktop on local %s without
   expect(call(REMOTE_VIEWER.STATE, win).active).toBe(false);
   await Promise.resolve();
   await Promise.resolve();
-  expect(fixture.calls.map((args) => args[2][0])).toContainEqual({ op: 'stop', lease: 'lease-a', lockScreen: true });
+  expect(fixture.calls.map((args) => args[2][0])).toContainEqual(
+    lockOnExit ? { op: 'stop', lease: 'lease-a', lockScreen: true } : { op: 'stop', lease: 'lease-a' },
+  );
   powerMonitor.emit('unlock-screen');
   expect(call(REMOTE_VIEWER.STATE, win).active).toBe(false);
 });
@@ -602,6 +617,49 @@ it.each(['pending', 'live'] as const)(
     } finally { views.endAll(); }
   },
 );
+
+it('disposes closed bound viewer windows after the idle window while preserving the prewarmed spare', async () => {
+  vi.useFakeTimers();
+  try {
+    const sender: any = { id: 100 };
+    manager = new RemoteDesktopViewerWindows((value) => value === sender, undefined, 10_000);
+    manager.register();
+    manager.open(sender, { deviceId: 'a', name: 'A' });
+    const a = fixture.windows[0];
+    const spare = fixture.windows[1];
+    call(REMOTE_VIEWER.READY, a);
+    call(REMOTE_VIEWER.PRESENTED, a);
+    const { generation } = call(REMOTE_VIEWER.STATE, a);
+
+    // Closing starts the idle disposal timer, but reopening before it expires cancels disposal and reuses `a`.
+    call(REMOTE_VIEWER.CLOSE, a, generation);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(a.isDestroyed()).toBe(false);
+    manager.open(sender, { deviceId: 'a', name: 'A' });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(a.isDestroyed()).toBe(false);
+    expect(a.isVisible()).toBe(true);
+
+    // Closing again and letting the full idle window elapse disposes the inactive bound window `a`,
+    // leaving the single unbound prewarmed spare shell intact.
+    const nextGen = call(REMOTE_VIEWER.STATE, a).generation;
+    call(REMOTE_VIEWER.CLOSE, a, nextGen);
+    expect(a.isDestroyed()).toBe(false);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(a.isDestroyed()).toBe(true);
+    expect(spare.isDestroyed()).toBe(false);
+
+    // Reopening `a` later binds the warm spare shell and prewarms one fresh spare.
+    manager.open(sender, { deviceId: 'a', name: 'A' });
+    expect(fixture.windows).toHaveLength(3);
+
+    // reset() must not re-arm idle disposal timers via controller.dispose().
+    manager.reset();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it('keeps one viewer window per computer across reopen, handoff clicks, rename and minimized state', async () => {
   const sender: any = { id: 100 };

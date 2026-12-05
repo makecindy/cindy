@@ -176,28 +176,64 @@ export function useMenuPanel<T extends HTMLElement>(
     options,
   }: { highlight?: boolean; lockWidth?: boolean; options?: MenuHighlightOptions } = {},
 ) {
-  const [panel, setPanel] = React.useState<T | null>(null);
-  const ref = React.useCallback(
+  const panelRef = React.useRef<T | null>(null);
+  const cleanupWidthRef = React.useRef<(() => void) | null>(null);
+  const cleanupHighlightRef = React.useRef<(() => void) | null>(null);
+  const configRef = React.useRef({ highlight, lockWidth, options });
+  configRef.current = { highlight, lockWidth, options };
+
+  const syncPanel = React.useCallback((node: T | null) => {
+    cleanupWidthRef.current?.();
+    cleanupWidthRef.current = null;
+    cleanupHighlightRef.current?.();
+    cleanupHighlightRef.current = null;
+    if (!node) return;
+    const cfg = configRef.current;
+    // Width is locked once laid out, so a row turning 500 can never widen the panel.
+    if (cfg.lockWidth) {
+      cleanupWidthRef.current = lockMenuWidth(node);
+    }
+    if (cfg.highlight) {
+      const layer = Array.from(
+        node.querySelectorAll<HTMLElement>(`[${MENU_HIGHLIGHT_LAYER_ATTR}]`),
+      ).find((el) => el.parentElement === node);
+      if (layer) {
+        cleanupHighlightRef.current = attachMenuHighlight(node, layer, cfg.options);
+      }
+    }
+  }, []);
+
+  // Re-sync only when highlight / lockWidth toggles on an already-mounted panel.
+  const mountedRef = React.useRef(false);
+  React.useEffect(() => {
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      return;
+    }
+    syncPanel(panelRef.current);
+  }, [highlight, lockWidth, syncPanel]);
+
+  React.useEffect(
+    () => () => {
+      cleanupWidthRef.current?.();
+      cleanupWidthRef.current = null;
+      cleanupHighlightRef.current?.();
+      cleanupHighlightRef.current = null;
+    },
+    [],
+  );
+
+  // Avoid useState in the ref callback so mounting a menu does not trigger a second
+  // React commit during open.
+  return React.useCallback(
     (node: T | null) => {
-      setPanel(node);
+      if (panelRef.current !== node) {
+        panelRef.current = node;
+        syncPanel(node);
+      }
       if (typeof forwarded === 'function') forwarded(node);
       else if (forwarded) forwarded.current = node;
     },
-    [forwarded],
+    [forwarded, syncPanel],
   );
-  // Width is locked once laid out, so a row turning 500 can never widen the panel.
-  React.useEffect(
-    () => (panel && lockWidth ? lockMenuWidth(panel) : undefined),
-    [panel, lockWidth],
-  );
-  const optionsRef = React.useRef(options);
-  optionsRef.current = options;
-  React.useEffect(() => {
-    if (!highlight || !panel) return;
-    const layer = Array.from(
-      panel.querySelectorAll<HTMLElement>(`[${MENU_HIGHLIGHT_LAYER_ATTR}]`),
-    ).find((el) => el.parentElement === panel);
-    return layer ? attachMenuHighlight(panel, layer, optionsRef.current) : undefined;
-  }, [highlight, panel]);
-  return ref;
 }

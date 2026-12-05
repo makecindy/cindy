@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { createIpcError, type IpcErrorCode } from '../../shared/ipc-errors.js';
 import { toWorkdirRel } from '../../shared/workdirPath.js';
 import type { HtmlPreviewArgs } from './html-preview.js';
@@ -32,12 +33,33 @@ export async function statSshPreviewMetadata(
   signal?.throwIfAborted();
   if (args.origin.kind !== 'ssh') throw new Error('BAD_ARGS');
   const options = { beforeSend: () => signal?.throwIfAborted() };
-  await browser.request(args.origin.remoteHostId, 'stat', {
-    workdir: args.workdir,
-    relPath: toWorkdirRel(args.workdir, args.absPath)!,
-  }, options);
-  signal?.throwIfAborted();
-  return browser.request(args.origin.remoteHostId, 'stat', { workdir: root, relPath }, options);
+  const entryRel = toWorkdirRel(args.workdir, path.posix.resolve(args.absPath));
+  if (entryRel) {
+    await browser.request(
+      args.origin.remoteHostId,
+      'stat',
+      { workdir: args.workdir, relPath: entryRel },
+      options,
+    );
+    signal?.throwIfAborted();
+    return browser.request(args.origin.remoteHostId, 'stat', { workdir: root, relPath }, options);
+  }
+  // Outside-workdir HTML preview: strictly confined to the HTML file's own
+  // directory (`baseDir: root`), enforced via lexical + realpath + sensitive
+  // blocklist on the remote daemon.
+  const targetAbs = path.posix.join(root, relPath);
+  const res = await browser.request(
+    args.origin.remoteHostId,
+    'statAbs',
+    { absPath: targetAbs, baseDir: root },
+    options,
+  );
+  return {
+    relPath,
+    type: res.type,
+    size: res.size,
+    mtimeMs: res.mtimeMs,
+  };
 }
 
 /** Closed vocabulary; never expose the remote error text or path to the UI. */

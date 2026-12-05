@@ -461,6 +461,8 @@ function seededGoal(partial: Partial<GoalState> = {}): GoalState {
     tokensUsed: 0,
     noProgressStreak: 0,
     usageResetAt: null,
+    networkFirstFailedAt: null,
+    networkOnlineAttempts: 0,
     lastReason: null,
     agentKind: 'claude-code',
     startedAt: 100,

@@ -20,7 +20,9 @@ export function SessionMessageStream({
     painted?.expanded === history?.expanded && painted?.details === history?.details;
   const ready = useInitialPaint(() =>
     !(workerPane && props.sessionId && sameContent) &&
-      (!!props.hasMoreMessages || props.messages.length >= RENDER_WINDOW_INITIAL_ITEMS),
+      (workerPane
+        ? !!props.hasMoreMessages || props.messages.length >= RENDER_WINDOW_INITIAL_ITEMS
+        : !props.historyLoaded ? !!props.hasMoreMessages : props.messages.length >= RENDER_WINDOW_INITIAL_ITEMS * 3),
   );
   useEffect(() => {
     if (ready && workerPane && props.sessionId && (history || props.messages.length)) {

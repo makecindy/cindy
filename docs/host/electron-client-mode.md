@@ -57,6 +57,7 @@ CINDY_HOST_API=http://127.0.0.1:3456 pnpm --filter desktop dev
 | `app-shortcuts:read` / `write` | `POST /api/settings/shortcuts/*` |
 | `local-db:project-aliases:list` / `set` / `delete` | `POST /api/project-aliases/*` |
 | `auth:refresh` / `auth:get-state` | `POST /api/auth/*`（单写者令牌刷新） |
+| `update-relaunch:blocking-activity` / `blocking-summary` | `POST /api/relaunch/*`（仅受信任本机客户端；合并窗口本地驱动维护状态并默认失败关闭） |
 | 事件流 | `GET /events`（带序号断线重连补读） → `maker:event` 及各项设置/会话/消息广播 |
 
 ## 实测发现并修掉的问题
@@ -103,7 +104,8 @@ Host 直接复用 Desktop 的 `GhostManager`（同一实现），只注入 owner
 - 启用开关走插件开关（`maker:plugins:set-enabled`），客户端模式下仍未支持，所以设置页里只有
   状态、安装、更新与授权可用。
 - 驱动安装、更新与授权引导在窗口进程里执行。客户端升级换窗口时，释放检查（`host-platform/client.desktop.ts`
-  的 `freeze`，`canReleaseClient` 一段）没有把它们算进去，换窗口会打断正在进行的安装。归窗口交接任务处理。
+  的 `freeze`）现已纳入 `pauseComputerDriverMaintenanceForClientUpgrade`、在途安装/更新/授权操作与授权引导窗口检查；
+  有在途维护时拒绝冻结，冻结期间拒绝新的安装/更新/授权准入，直至 `resume` 或连接关闭。
 
 ## 明确未迁移（客户端模式下会显式失败）
 
@@ -122,7 +124,8 @@ Orca 协同、记忆与文件工具等仍由 Desktop 内 Runtime 提供，不会
 注意：`registerMakerIpcsAfterSplash` 在客户端模式下只调用它 `if (hostClientMode)` 分支里的注册函数。
 本该留在窗口的 `maker:computer:*` 10 个已移进 `registerComputerUseIpc`，在这个分支里注册（见上文
 “窗口本地处理的‘电脑使用’通道”）；`maker:browser:*` 2 个归 Host，仍回 `UNSUPPORTED_CAPABILITY`；
-`update-relaunch:*` 两个问的是 Host 持有的运行状态，归交接任务，今天仍回 `No handler registered`。
+`update-relaunch:blocking-activity` 与 `update-relaunch:blocking-summary` 已纳入共享合同（`HOST_CONTRACT_CHANNELS`，
+由 `apps/host/src/relaunch-activity.ts` 复用桌面同一核心并叠加窗口本地驱动维护检查，仅向可信本机原生客户端开放）。
 清单（[channel-coverage.md](channel-coverage.md)）从源码读出这个分支调用的注册函数：客户端快照录制之后
 新加的窗口本地注册记为“源码判定”，重录快照后以快照为准；分支被改名或挪走时清单生成直接失败。
 
