@@ -1396,6 +1396,27 @@ describe('plugin model price quotes', () => {
     });
   });
 
+  it('keeps an excluded-provider route unpriced instead of falling through to a sibling provider', async () => {
+    const f = fixture();
+    // xd route 被投影排除（XD 售价不进公开参考价层），但目录里真实存在；
+    // openai 同名模型有价。限定请求 `xd/gpt-5.5` 不得回退吃 openai 的价。
+    const xdBlocked = {
+      schemaVersion: 5,
+      models: [{
+        routes: [
+          { providerId: 'xd', modelId: 'gpt-5.5', agents: ['claude-code'], referencePrices: [price(2)] },
+          { providerId: 'openai', modelId: 'gpt-5.5', agents: ['codex'], referencePrices: [price(1.25)] },
+        ],
+      }],
+    };
+    const answer = body(await pricesCall(f, ['xd/gpt-5.5'], 'quote', xdBlocked));
+    expect(answer.quotes[0].quotes).toHaveLength(0);
+    // 裸名不受影响：仍聚合到 openai 的有价报价。
+    const bare = body(await pricesCall(f, ['gpt-5.5'], 'quote', xdBlocked));
+    expect(bare.quotes[0].quotes).toHaveLength(1);
+    expect(bare.quotes[0].quotes[0]).toMatchObject({ providerId: 'openai', modelId: 'gpt-5.5' });
+  });
+
   it('answers unknown tools, truncates oversized batches, and skips non-string names', async () => {
     const f = fixture();
     expect(code(await pricesCall(f, ['x'], 'list', registry()))).toBe('UNKNOWN_TOOL');

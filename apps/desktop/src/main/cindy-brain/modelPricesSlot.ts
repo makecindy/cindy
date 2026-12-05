@@ -120,6 +120,10 @@ function projectQuote(
 interface QuoteIndex {
   byModel: Map<string, PluginModelPriceQuote[]>;
   routeModelIds: Map<string, string[]>;
+  /** 目录里遇到过的全部 providerId（含被投影排除的，如 `xd`）：provider 提示
+   * 是否命中目录的判据用——被排除 provider 的限定请求不能当成未知前缀剥掉，
+   * 否则会拿别家价目冒充。 */
+  knownProviders: Set<string>;
   /** 目录里声明了 route、但此快照 `at` 无活跃价的 modelId（小写）。解析层需要
    * 「模型存在但此刻无价」的事实：否则剥离 key 回退会拿兄弟 route 的价目冒充
    * 该模型——unpriced 必须保持 unpriced。 */
@@ -130,16 +134,24 @@ function collectQuotes(
   registry: ModelRegistry | null | undefined,
   at: string,
 ): QuoteIndex {
-  const index: QuoteIndex = { byModel: new Map(), routeModelIds: new Map(), unpricedModelIds: new Map() };
+  const index: QuoteIndex = { byModel: new Map(), routeModelIds: new Map(), knownProviders: new Set(), unpricedModelIds: new Map() };
   if (!registry) return index;
   for (const entry of registry.models ?? []) {
     for (const route of entry.routes ?? []) {
       const providerId = route.providerId;
       const modelId = route.modelId;
       if (!providerId || !modelId) continue;
+      index.knownProviders.add(providerId);
       // XD/Cindy AI 的售价只认登录账号对应的 Gateway /models 响应；公共 registry
       // 只提供用户自带 API/OAuth 的参考价，不能让离线目录伪装成 XD 售价。
-      if (providerId === 'xd') continue;
+      if (providerId === 'xd') {
+        // 被排除 provider 的 route 也记入 unpriced 声明：`xd/gpt-5.5` 的限定请求
+        // 必须保持 unpriced，不得让剥离 key 回退吃别家的价。
+        const unpriced = index.unpricedModelIds.get(providerId) ?? new Set<string>();
+        unpriced.add(modelId.toLowerCase());
+        index.unpricedModelIds.set(providerId, unpriced);
+        continue;
+      }
       const engineAgents: EngineAgent[] = [];
       for (const agent of route.agents ?? []) {
         if ((ENGINE_AGENTS as readonly string[]).includes(agent)) {
@@ -229,7 +241,7 @@ export function resolvePluginModelPrices(
     // 同一份判法。那份规则只看 provider 不看模型名，所以必须按 provider 逐个求候选；
     // 带 provider 提示时只在提示命中的报价里解析，提示未命中目录就如实报未收录。
     const hint = providerHint.toLowerCase();
-    const hintedProviders = [...index.routeModelIds.keys()].filter(
+    const hintedProviders = [...index.knownProviders].filter(
       (providerId) => providerId.toLowerCase() === hint,
     );
     // provider 提示命中目录 → 只在命中的 provider 里解析；提示未命中（如 `x/vendor/glm-5.3-flash`
