@@ -44,6 +44,7 @@ import { MAKER_SESSION_BACKGROUND_ACTIVITY_IPC } from './hostIpcEntries/makerSes
 import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
 import { MAKER_SIDE_CHAT_IPC } from './hostIpcEntries/makerSideChat.js';
 import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
+import { PLUGIN_MARKET_IPC } from './hostIpcEntries/pluginMarket.js';
 import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
 
 /** Who may call an entry. Only the profile bearer (`local-api:*`) is admitted on the generic route. */
@@ -192,6 +193,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-session-background-tasks': MAKER_SESSION_BACKGROUND_TASKS_IPC,
   'maker-side-chat': MAKER_SIDE_CHAT_IPC,
   'maker-usage': MAKER_USAGE_IPC,
+  'plugin-market': PLUGIN_MARKET_IPC,
   skillhub: SKILLHUB_IPC,
 };
 

@@ -494,6 +494,15 @@ describe('host IPC proxy · write entries never replay', () => {
     expect(host.ipc).toHaveLength(1);
   });
 
+  it('refreshes auth once and drops a read answer on owner_scope_changed', async () => {
+    const { host, proxy, applied } = fakeHost();
+    const client = proxy();
+    host.replies.push(() => ({ status: 409, body: { ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' } } }));
+    await expect(client.invoke(ENTRY, ['parent'])).rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+    await vi.waitFor(() => expect(applied).toHaveLength(1));
+    expect(host.ipc).toHaveLength(1);
+  });
+
   it('does not let a concurrent write failure mask a same-Host ownerGeneration bump during read reattach', async () => {
     const { host, proxy } = fakeHost();
     host.offered.set(WRITE_ENTRY.channel, WRITE_FP);
