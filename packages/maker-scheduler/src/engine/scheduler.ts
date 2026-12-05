@@ -4183,9 +4183,11 @@ export class Scheduler extends EventEmitter {
     }
     try {
       await this.persistPaused(id);
-      // Durable from here: settling the cancelled runs must not depend on whether
-      // this caller is still connected.
-      this.noteMutationCommitted?.();
+      // 这里**不调** noteMutationCommitted：与 pause 不同，delete 的末步是行删除，
+      // 它必须继续受调用方的写入约束。上游把「已持久化的决定」定义为可重试的
+      // paused 终态：删除失败（busy / hold / 断连）时行就停在 paused，执行体已放掉，
+      // 由用户重试；提前脱离会连最后一次 DELETE 也豁免掉，删除反而会成功而
+      // 丢掉「无法删行时停在 paused」这一可恢复语义（review r10）。
       // 先中断 in-flight,等它们 settle,再删 schedule 行。否则被删 schedule 名下的
       // in-flight run 会继续跑到底(原行为),用户点删除后看到的是"还在跑"。
       // abort + 等待逻辑见 abortInflightAndWait。
