@@ -6519,7 +6519,7 @@ it('waits for readable completed process before explaining final-only history', 
 it('keeps inspected tool details open when group work becomes history', async () => {
   const process = { groupId: 'g1', executionId: 'inspected', sessionId: 'inspected-lane', clientId: 'source', deviceId: 'original-mac' };
   const original = makerChatStore.getSnapshot(process.sessionId);
-  const snapshot = { ...original, messages: [{ clientId: 'tool', role: 'tool_use' as const,
+  const snapshot: typeof original = { ...original, messages: [{ clientId: 'tool', role: 'tool_use',
     content: '', toolName: 'Change file', payloadCompacted: true, acp: { kind: 'edit', path: '/repo/notes.md' }, botPrivateReply: true,
     replyToClientId: 'bot-group:g1:inspected:bot', createdAt: new Date(1000).toISOString() }] };
   const read = vi.spyOn(makerChatStore, 'getSnapshot').mockReturnValue(snapshot);
