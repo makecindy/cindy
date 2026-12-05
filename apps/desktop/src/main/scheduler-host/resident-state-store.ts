@@ -29,6 +29,16 @@ function storeFail(code: string, message: string): never {
   throw error;
 }
 
+/** 递归拒绝值内任何层级的 "__proto__" 键：状态文件不携带原型语义怪键。 */
+function hasProtoKey(value: unknown): boolean {
+  if (!value || typeof value !== 'object') return false;
+  if (Array.isArray(value)) return value.some(hasProtoKey);
+  for (const [k, v] of Object.entries(value)) {
+    if (k === '__proto__' || hasProtoKey(v)) return true;
+  }
+  return false;
+}
+
 export class ResidentStateStore {
   constructor(private readonly dir: string) {}
 
@@ -42,7 +52,7 @@ export class ResidentStateStore {
       if (raw === null) return {};
       const parsed: unknown = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        storeFail('STATE_CORRUPT', `state file is not a JSON object: ${file}`);
+        storeFail('STATE_CORRUPT', `state file is not a JSON object: ${file}; delete the file to reset state`);
       }
       return parsed as Record<string, unknown>;
     } catch (error) {
@@ -50,7 +60,7 @@ export class ResidentStateStore {
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
       if (error && typeof error === 'object' && 'code' in error) throw error;
       if (error instanceof SyntaxError) {
-        storeFail('STATE_CORRUPT', `state file is not valid JSON: ${file}`);
+        storeFail('STATE_CORRUPT', `state file is not valid JSON: ${file}; delete the file to reset state`);
       }
       throw error;
     }
@@ -59,6 +69,7 @@ export class ResidentStateStore {
   /** 合并写入一个键；先算序列化大小，超限整体拒绝且不落盘。 */
   set(scheduleId: string, key: string, value: unknown): void {
     if (typeof key !== 'string' || !key) storeFail('INVALID_ARGS', 'key is required');
+    if (value === undefined) storeFail('INVALID_ARGS', 'value is required');
     if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
       storeFail('INVALID_ARGS', `key is not allowed: ${key}`);
     }
@@ -67,6 +78,9 @@ export class ResidentStateStore {
       serializedValue = JSON.stringify(value) ?? 'null';
     } catch {
       storeFail('INVALID_ARGS', 'value must be JSON-serializable');
+    }
+    if (hasProtoKey(JSON.parse(serializedValue))) {
+      storeFail('INVALID_ARGS', `key is not allowed: __proto__`);
     }
     const state = this.read(scheduleId);
     state[key] = JSON.parse(serializedValue) as unknown;

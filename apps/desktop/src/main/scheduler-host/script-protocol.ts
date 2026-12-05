@@ -90,7 +90,7 @@ export interface CancelFrame {
   reason?: string;
 }
 
-/** Ask the resident executor to exit; the host answers with `event_result`. */
+/** Ask the resident executor to exit; the script answers with a final `complete`. */
 export interface StopFrame {
   type: 'stop';
   reason?: string;
@@ -101,10 +101,10 @@ export interface StopFrame {
 export interface ReadyFrame {
   protocol: ScriptProtocolName;
   type: 'ready';
-  /** Scripts only send `ready` in resident mode. */
+  /** Scripts only send `ready` in resident mode, and it must be the first frame. */
   lifecycle: ScriptLifecycle;
-  /** Echo of the `start` heartbeat interval. */
-  heartbeatIntervalMs?: number;
+  /** Echo of the negotiated heartbeat interval (required; see spec §heartbeat). */
+  heartbeatIntervalMs: number;
 }
 
 export interface EventResultFrame {
@@ -251,11 +251,10 @@ function validateReadyFrame(record: Record<string, unknown>): string | null {
   if (record.lifecycle !== 'resident') {
     return 'script "ready" frame must carry lifecycle "resident"';
   }
-  if (
-    record.heartbeatIntervalMs !== undefined &&
-    !isFiniteNonNegativeNumber(record.heartbeatIntervalMs)
-  ) {
-    return 'script "ready" frame has an invalid heartbeatIntervalMs';
+  // Spec §heartbeat: the script MUST echo the negotiated interval, so the
+  // field is required (not merely optional) on a resident "ready" frame.
+  if (!isFiniteNonNegativeNumber(record.heartbeatIntervalMs)) {
+    return 'script "ready" frame must echo the negotiated heartbeatIntervalMs';
   }
   return null;
 }
@@ -336,25 +335,43 @@ export function createScriptFrameSession(options: { mode: ScriptFrameMode }): Sc
       if (mode !== 'resident') {
         return result;
       }
-      if (result.frame.type === 'ready') {
+      const frame = result.frame;
+      if (frame.type === 'ready') {
+        if (readySeen) {
+          return {
+            ok: false,
+            fatal: false,
+            error: new Error('dropping duplicate "ready" frame; the script already declared resident lifecycle'),
+          };
+        }
         readySeen = true;
         return result;
       }
-      if (result.frame.type === 'complete' && !readySeen) {
+      if (!readySeen) {
+        // Spec §ready: "ready" MUST be the first frame. API misuse (call /
+        // complete) is a fatal wire-contract violation; timing-only frames
+        // (heartbeat / event_result) are dropped so a stale client fails via
+        // liveness instead of crashing the reader.
+        if (frame.type === 'call' || frame.type === 'complete') {
+          const noun = frame.type === 'call' ? 'calling host methods' : 'completing';
+          return {
+            ok: false,
+            fatal: true,
+            error: new Error(`resident script must declare itself with a "ready" frame before ${noun}`),
+          };
+        }
         return {
           ok: false,
-          fatal: true,
-          error: new Error(
-            'resident script must declare itself with a "ready" frame before completing',
-          ),
+          fatal: false,
+          error: new Error(`dropping "${frame.type}" frame received before "ready"`),
         };
       }
-      if (result.frame.type === 'event_result' && !expectedEventSeqs.delete(result.frame.seq)) {
+      if (frame.type === 'event_result' && !expectedEventSeqs.delete(frame.seq)) {
         return {
           ok: false,
           fatal: false,
           error: new Error(
-            `dropping "event_result" frame with seq ${result.frame.seq}: no matching in-flight event`,
+            `dropping "event_result" frame with seq ${frame.seq}: no matching in-flight event`,
           ),
         };
       }

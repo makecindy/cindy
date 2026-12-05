@@ -132,13 +132,15 @@ describe('script wire codec (resident mode roundtrip over fake streams)', () => 
     }
   });
 
-  it('roundtrips a ready frame without an echoed heartbeat interval', async () => {
+  it('rejects a ready frame without the heartbeat interval echo (spec §heartbeat MUST)', async () => {
     const bare = { ...ready };
     delete (bare as { heartbeatIntervalMs?: number }).heartbeatIntervalMs;
     const results = await roundtrip([bare], 'resident');
-    expect(results[0]).toMatchObject({ ok: true });
-    if (results[0].ok) {
-      expect(results[0].frame).toEqual(bare);
+    expect(results[0]).toMatchObject({ ok: false, fatal: true });
+    if (!results[0].ok) {
+      expect(results[0].error.message).toBe(
+        'script "ready" frame must echo the negotiated heartbeatIntervalMs',
+      );
     }
   });
 
@@ -204,7 +206,7 @@ describe('script wire codec (resident mode strict validation)', () => {
     expect(result).toMatchObject({
       ok: false,
       error: expect.objectContaining({
-        message: 'script "ready" frame has an invalid heartbeatIntervalMs',
+        message: 'script "ready" frame must echo the negotiated heartbeatIntervalMs',
       }),
     });
   });
@@ -317,7 +319,7 @@ describe('script frame session (resident sequencing rules)', () => {
       );
     }
     const ready = serializeScriptFrame(
-      { protocol: SCRIPT_PROTOCOL, type: 'ready', lifecycle: 'resident' } as unknown as Record<string, unknown>,
+      { protocol: SCRIPT_PROTOCOL, type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: 1000 } as unknown as Record<string, unknown>,
       SCRIPT_PROTOCOL,
     ).trim();
     expect(session.parse(ready, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
@@ -326,6 +328,12 @@ describe('script frame session (resident sequencing rules)', () => {
 
   it('drops event_result frames whose seq has no in-flight event, without fatality', () => {
     const session = createScriptFrameSession({ mode: 'resident' });
+    // 宿主只在 ready 之后派发事件；先走完握手再验证回执序号规则。
+    const handshake = serializeScriptFrame(
+      { protocol: SCRIPT_PROTOCOL, type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: 1000 } as unknown as Record<string, unknown>,
+      SCRIPT_PROTOCOL,
+    ).trim();
+    expect(session.parse(handshake, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
     session.expectEvent(1);
     const reply = (seq: number) =>
       serializeScriptFrame(
@@ -357,13 +365,48 @@ describe('script frame session (resident sequencing rules)', () => {
     expect(session.parse(complete, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
   });
 
-  it('drops event_result frames in resident mode when the seq matches no in-flight event, without killing the reader', () => {
+  it('accepts event_result with a registered seq and consumes the registration', () => {
     const session = createScriptFrameSession({ mode: 'resident' });
+    const handshake = serializeScriptFrame(
+      { protocol: SCRIPT_PROTOCOL, type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: 1000 } as unknown as Record<string, unknown>,
+      SCRIPT_PROTOCOL,
+    ).trim();
+    expect(session.parse(handshake, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
     session.expectEvent(7);
     const late = serializeScriptFrame(
       { protocol: SCRIPT_PROTOCOL, type: 'event_result', seq: 7, ok: false, error: { code: 'x', message: 'y' } } as unknown as Record<string, unknown>,
       SCRIPT_PROTOCOL,
     ).trim();
     expect(session.parse(late, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
+    // 同一序号第二次回执:注册已被消费,应丢弃而非接受。
+    expect(session.parse(late, SCRIPT_PROTOCOL)).toMatchObject({ ok: false, fatal: false });
+  });
+
+  it('drops heartbeat frames arriving before ready without killing the reader', () => {
+    const session = createScriptFrameSession({ mode: 'resident' });
+    const early = serializeScriptFrame(
+      { protocol: SCRIPT_PROTOCOL, type: 'heartbeat', memoryBytes: 1024 } as unknown as Record<string, unknown>,
+      SCRIPT_PROTOCOL,
+    ).trim();
+    expect(session.parse(early, SCRIPT_PROTOCOL)).toMatchObject({ ok: false, fatal: false });
+  });
+
+  it('rejects host calls before ready as fatal (spec §ready: first frame)', () => {
+    const session = createScriptFrameSession({ mode: 'resident' });
+    const call = serializeScriptFrame(
+      { protocol: SCRIPT_PROTOCOL, type: 'call', id: 'c1', method: 'settings.read' } as unknown as Record<string, unknown>,
+      SCRIPT_PROTOCOL,
+    ).trim();
+    expect(session.parse(call, SCRIPT_PROTOCOL)).toMatchObject({ ok: false, fatal: true });
+  });
+
+  it('drops duplicate ready frames non-fatally', () => {
+    const session = createScriptFrameSession({ mode: 'resident' });
+    const readyLine = serializeScriptFrame(
+      { protocol: SCRIPT_PROTOCOL, type: 'ready', lifecycle: 'resident', heartbeatIntervalMs: 15000 } as unknown as Record<string, unknown>,
+      SCRIPT_PROTOCOL,
+    ).trim();
+    expect(session.parse(readyLine, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
+    expect(session.parse(readyLine, SCRIPT_PROTOCOL)).toMatchObject({ ok: false, fatal: false });
   });
 });

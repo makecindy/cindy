@@ -1606,4 +1606,18 @@ describe("SchedulerScriptCapabilityBroker state capabilities", () => {
     await expect(bare.call({ method: "state.set", params: { key: "k", value: 1 } }, new Set(["state.set"]), { schedule: schedule() }))
       .rejects.toMatchObject({ code: "UNSUPPORTED_CAPABILITY" });
   });
+
+  it("factory runtimes resolve the store lazily and exactly once", async () => {
+    let built = 0;
+    const factory = () => {
+      built += 1;
+      return new ResidentStateStore(dir);
+    };
+    const broker = new SchedulerScriptCapabilityBroker(
+      { residentStateStoreFactory: factory } as never,
+    );
+    await broker.call({ method: "state.set", params: { key: "k", value: 1 } }, new Set(["state.set"]), { schedule: schedule() });
+    await broker.call({ method: "state.get", params: { key: "k" } }, new Set(["state.get"]), { schedule: schedule() });
+    expect(built).toBe(1);
+  });
 });

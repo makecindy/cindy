@@ -116,7 +116,7 @@ def state_read(key: str) -> dict:
 
     返回 {"found": bool, "value": ...};键不存在时 found=False、value=None。
     状态文件按自动化隔离(自动化乙读不到自动化甲的值),宿主侧单文件上限
-    256KB(超限返回 STATE_TOO_LARGE)。免申请免扫描,适合游标/去重集合。
+    256KB(超限返回 STATE_TOO_LARGE)。需在能力清单里声明 state.get/state.set 并由宿主授予；适合游标/去重集合。
     """
     return call_rpc("state.get", {"key": key})
 
@@ -129,18 +129,16 @@ def state_write(key: str, value: Any) -> dict:
     return call_rpc("state.set", {"key": key, "value": value})
 
 
-def run_events(
-    handler: Callable[[dict], Any],
-    heartbeat_interval_ms: int | None = None,
-) -> None:
+def run_events(handler: Callable[[dict], Any]) -> None:
     """常驻入口:进入事件循环直到宿主 stop 或输入结束。
 
     handler(event) 收到 {"seq", "runId", "trigger", "firedAt", "metadata"};
     返回 None(安静成功)/ str(摘要,进运行历史)/ dict(可含 summary、quiet);
-    抛异常按 HANDLER_ERROR 回帧,不中断循环。心跳自动发送(宿主在 start 帧
-    建议 heartbeatIntervalMs;脚本可用参数覆盖)。退出后进程应直接 return。
+    抛异常按 HANDLER_ERROR 回帧,不中断循环。心跳自动发送:节奏由宿主在
+    start 帧里建议(heartbeatIntervalMs),ready 时回显——脚本不自定间隔。
+    退出后进程应直接 return。
     """
-    return _client.run_events(handler, heartbeat_interval_ms)
+    return _client.run_events(handler)
 
 
 def sessions_dispatch(

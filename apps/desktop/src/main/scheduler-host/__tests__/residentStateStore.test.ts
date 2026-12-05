@@ -86,4 +86,36 @@ describe('ResidentStateStore', () => {
     const store = new ResidentStateStore(dir);
     expect(() => store.read('sched-1')).toThrowError(expect.objectContaining({ code: 'STATE_CORRUPT' }));
   });
+
+  it('recovers from a crash-window .bak when the main state file is missing', () => {
+    const store = new ResidentStateStore(dir);
+    store.set('sched-1', 'cursor', 7);
+    // 正常写入不留 .bak；模拟写侧幂换崩溃窗口的残留：main 被换出、.bak 是唯一快照。
+    fs.renameSync(path.join(dir, 'sched-1.json'), `${path.join(dir, 'sched-1.json')}.bak`);
+    expect(store.read('sched-1')).toEqual({ cursor: 7 });
+    expect(fs.existsSync(path.join(dir, 'sched-1.json'))).toBe(true);
+  });
+
+  it('rejects state.set calls without a value (INVALID_ARGS)', () => {
+    const store = new ResidentStateStore(dir);
+    expect(() => store.set('sched-1', 'k', undefined)).toThrowError(
+      expect.objectContaining({ code: 'INVALID_ARGS' }),
+    );
+  });
+
+  it('rejects __proto__ keys instead of poisoning the JSON prototype', () => {
+    const store = new ResidentStateStore(dir);
+    expect(() => store.set('sched-1', '__proto__', 1)).toThrowError(/not allowed/i);
+    expect(() => store.set('sched-1', 'constructor', 1)).toThrowError(/not allowed/i);
+    expect(() => store.set('sched-1', 'nested', { ['__proto__']: 1 })).toThrowError(/not allowed/i);
+    expect(fs.readdirSync(dir)).toEqual([]);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+  });
+
+  it('accepts writes that exactly fill the 256KB cap (boundary)', () => {
+    const store = new ResidentStateStore(dir);
+    const filler = 'x'.repeat(RESIDENT_STATE_MAX_BYTES - JSON.stringify({}).length - '"k":""'.length - 1);
+    store.set('sched-1', 'k', filler);
+    expect(store.read('sched-1')).toEqual({ k: filler });
+  });
 });

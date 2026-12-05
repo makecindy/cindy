@@ -57,11 +57,24 @@ function fail(code: string, message: string): never {
 }
 
 /** 惰性解析状态存储（可为实例或工厂；工厂结果不缓存，每态调用独立求值）。 */
+const resolvedResidentStores = new WeakMap<
+  object,
+  ResidentStateStoreShape | null
+>;
+
+/**
+ * 解析 runtime 上的状态存储：实例直接用；工厂函数解析一次并按 runtime 缓存，
+ * 避免 available 检查与每次 call 重复构造（工厂可能有副作用）。
+ */
 function resolveResidentStateStore(
   runtime: Pick<SchedulerScriptRuntime, 'residentStateStore'>,
 ): ResidentStateStoreShape | undefined {
+  const cached = resolvedResidentStores.get(runtime);
+  if (cached !== undefined) return cached ?? undefined;
   const raw = runtime.residentStateStore;
-  return typeof raw === 'function' ? raw() : raw;
+  const store = typeof raw === 'function' ? raw() : raw;
+  resolvedResidentStores.set(runtime, store ?? null);
+  return store ?? undefined;
 }
 
 function requireCapability(

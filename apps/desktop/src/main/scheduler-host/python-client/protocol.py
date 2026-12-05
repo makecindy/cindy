@@ -49,7 +49,11 @@ class _Transport:
     """线程安全的 JSONL 读写。写出加锁;读取在首次取帧时起后台线程,
     逐行解析后按类型路由:call_result 进按 id 的挂起表,event/cancel/stop
     进事件队列,EOF 先清挂起表再放 None 哨兵(挂起的 call 立刻失败,
-    不会永久阻塞)。"""
+    不会永久阻塞)。
+
+    EOF 或 complete 收尾后进入关闭态:EOF 只关读侧(_eof,挂起表立即
+  失败),complete 关写侧(_closed)。此后新 call 立即失败、
+    写帧抛错,不会静默挂死。"""
 
     def __init__(self, reader: IO[str], writer: IO[str]):
         self._reader = reader
@@ -59,6 +63,9 @@ class _Transport:
         self._pending: dict[str, "queue.Queue[dict[str, Any]]"] = {}
         self._pending_lock = threading.Lock()
         self._reader_thread: threading.Thread | None = None
+        self._closed = False
+        # EOF(半关闭):宿主不再发帧;挂起表立即失败,但写侧保持可用(stop 后仍须发 complete)。
+        self._eof = False
 
     def _start_reader(self) -> None:
         if self._reader_thread is not None:
@@ -96,12 +103,24 @@ class _Transport:
                 # event / cancel / stop 交给事件循环处理。
                 self._frames.put(frame)
 
-        self._reader_thread = threading.Thread(target=pump, daemon=True)
+        self._reader_thread = threading.Thread(
+            target=pump, name="script-protocol-reader", daemon=True
+        )
         self._reader_thread.start()
 
     def register_pending(self, frame_id: str) -> "queue.Queue[dict[str, Any]]":
         waiter: "queue.Queue[dict[str, Any]]" = queue.Queue(maxsize=1)
         with self._pending_lock:
+            if self._closed or self._eof:
+                # EOF/complete 后的新 call:预填失败应答,不写帧不等待。
+                waiter.put({
+                    "ok": False,
+                    "error": {
+                        "code": "TRANSPORT_CLOSED",
+                        "message": "host closed the script channel",
+                    },
+                })
+                return waiter
             self._pending[frame_id] = waiter
         return waiter
 
@@ -110,18 +129,29 @@ class _Transport:
             return self._pending.pop(frame_id, None)
 
     def _fail_pending(self, code: str, message: str) -> None:
-        """清空挂起表并逐个填错误应答:EOF 后挂起的 call 立即失败。"""
+        """清空挂起表并逐个填错误应答:EOF 后挂起的 call 立即失败。
+
+        EOF 是半关闭(宿主不再发帧,不代表不收帧):置 _eof 拒绝后续新 call,
+        但不关写侧 —— 收到 stop 后仍必须能写出最终 complete 帧。
+        """
         with self._pending_lock:
             pending = list(self._pending.values())
             self._pending.clear()
+            self._eof = True
         for waiter in pending:
             waiter.put({"ok": False, "error": {"code": code, "message": message}})
 
     def write_frame(self, frame: dict[str, Any]) -> None:
+        if self._closed:
+            raise RpcError("TRANSPORT_CLOSED", "script channel is closed; no more frames")
         data = json.dumps(frame, ensure_ascii=False)
         with self._write_lock:
             self._writer.write(data + "\n")
             self._writer.flush()
+
+    def close_write(self) -> None:
+        """complete 收尾后关写侧:迟到的工作线程结果不再写帧。"""
+        self._closed = True
 
     def next_frame(self, timeout: float | None = None) -> dict[str, Any] | None:
         """None 返回值区分超时与 EOF 哨兵。首次调用拉起读线程。"""
@@ -151,7 +181,10 @@ class DuplexClient:
         self._cancelled_seqs: set[int] = set()
         self._cancel_lock = threading.Lock()
         self._heartbeat_thread: threading.Thread | None = None
+        self._heartbeat_stop = threading.Event()
         self._stop_requested = False
+        # 收尾闸:stop/EOF 后置位,迟到的事件结果不再写帧。
+        self._completed = False
         # 常驻事件派发:单工作线程按到达顺序处理(事件之间不并发,
         # 与宿主"来一件事处理一件"的语义一致),stop/EOF 时有界收尾。
         self._event_queue: "queue.Queue[dict[str, Any]]" = queue.Queue()
@@ -223,8 +256,9 @@ class DuplexClient:
         lifecycle = frame.get("lifecycle")
         self.lifecycle = lifecycle if isinstance(lifecycle, str) else "one-shot"
         interval = frame.get("heartbeatIntervalMs")
-        if isinstance(interval, (int, float)) and interval >= MIN_HEARTBEAT_INTERVAL_MS:
-            self.heartbeat_interval_ms = int(interval)
+        if isinstance(interval, (int, float)):
+            # 低于下限的提示值取下限,不静默忽略。
+            self.heartbeat_interval_ms = max(int(interval), MIN_HEARTBEAT_INTERVAL_MS)
         self._started = True
 
     # ------------------------------------------------------------------
@@ -251,12 +285,19 @@ class DuplexClient:
         raise RpcError(error.get("code", "INTERNAL"), error.get("message", "host call failed"))
 
     def emit_complete(self, result_text: str, primary_session_id: str | None = None) -> None:
+        if self._started and self.lifecycle == "resident":
+            raise RpcError(
+                "BAD_FRAME",
+                "resident scripts must not call emit_complete; stop/EOF already sends it",
+            )
         self._ensure_started()
         self._write_frame({
             "type": "complete",
             "resultText": result_text,
             "primarySessionId": primary_session_id,
         })
+        # complete 是终帧:关写侧,迟到的工作线程/后收代码不再写帧。
+        self._transport.close_write()
 
     # ------------------------------------------------------------------
     # 持续运行(resident)API
@@ -265,7 +306,6 @@ class DuplexClient:
     def run_events(
         self,
         handler: Callable[[dict[str, Any]], Any],
-        heartbeat_interval_ms: int | None = None,
     ) -> None:
         """持续运行事件循环:发 ready、单个事件工作线程顺序处理并回
         event_result、按间隔自动心跳;收到 stop 帧后收尾在途事件、发
@@ -274,8 +314,7 @@ class DuplexClient:
         handler(event) 返回 None(安静成功)/ str(摘要)/ dict(可含
         summary / quiet);抛异常按 ok=false 回 {code:'HANDLER_ERROR'}。
         host 的 cancel 使命令作废:完成后回 CANCELLED 而不是结果。
-        仅当宿主以常驻方式(lifecycle=resident)启动时可用。
-        """
+        仅当宿主以常驻方式(lifecycle=resident)启动时可用。"""
         self._ensure_started()
         if self.lifecycle != "resident":
             raise RpcError(
@@ -283,8 +322,6 @@ class DuplexClient:
                 "host did not start this script in resident mode; run_events is unavailable",
             )
         interval = self.heartbeat_interval_ms
-        if isinstance(heartbeat_interval_ms, int) and heartbeat_interval_ms >= MIN_HEARTBEAT_INTERVAL_MS:
-            interval = heartbeat_interval_ms
         if interval is None:
             interval = DEFAULT_HEARTBEAT_INTERVAL_MS
         self.heartbeat_interval_ms = interval
@@ -310,12 +347,19 @@ class DuplexClient:
                 frame_type = frame.get("type")
                 if frame_type == "stop":
                     reason = frame.get("reason")
+                    self._completed = True  # 迟到的 event_result 不再写帧
                     self._shutdown_event_loop()
                     # 协议契约:收到 stop 后必须发 complete 并退出;在途事件
-                    # 已在 _shutdown_event_loop 有界收尾。
-                    self.emit_complete(
-                        f"stopped ({reason})" if isinstance(reason, str) and reason else "stopped"
-                    )
+                    # 已在 _shutdown_event_loop 有界收尾。这里直接写终帧
+                    # (emit_complete 在 resident 生命周期下被禁止调用)。
+                    self._write_frame({
+                        "type": "complete",
+                        "resultText": (
+                            f"stopped ({reason})" if isinstance(reason, str) and reason else "stopped"
+                        ),
+                        "primarySessionId": None,
+                    })
+                    self._transport.close_write()
                     return
                 if frame_type == "cancel":
                     seq = frame.get("seq")
@@ -353,7 +397,9 @@ class DuplexClient:
                     return
                 self._handle_event(handler, frame)
 
-        self._event_worker = threading.Thread(target=loop, daemon=True)
+        self._event_worker = threading.Thread(
+            target=loop, name="script-protocol-worker", daemon=True
+        )
         self._event_worker.start()
 
     def _shutdown_event_loop(self) -> None:
@@ -363,26 +409,31 @@ class DuplexClient:
             self._event_worker.join(timeout=EVENT_DRAIN_TIMEOUT_S)
             self._event_worker = None
         self._stop_requested = True
+        self._completed = True
         if self._heartbeat_thread is not None:
-            self._heartbeat_thread.join(timeout=2.0)
+            self._heartbeat_stop.set()
+            self._heartbeat_thread.join(timeout=1.0)
             self._heartbeat_thread = None
 
     def _start_heartbeat(self, interval_ms: int) -> None:
         if self._heartbeat_thread is not None:
             return
         interval_s = max(interval_ms, MIN_HEARTBEAT_INTERVAL_MS) / 1000.0
+        self._heartbeat_stop.clear()
 
         def beat() -> None:
             while not self._stop_requested:
-                threading.Event().wait(interval_s)
-                if self._stop_requested:
+                # Event.wait 可被收尾立即唤醒,不用干等满间隔。
+                if self._heartbeat_stop.wait(interval_s):
                     return
                 try:
                     self._write_frame({"type": "heartbeat"})
                 except (OSError, ValueError):
                     return
 
-        self._heartbeat_thread = threading.Thread(target=beat, daemon=True)
+        self._heartbeat_thread = threading.Thread(
+            target=beat, name="script-protocol-heartbeat", daemon=True
+        )
         self._heartbeat_thread.start()
 
     def _cancelled(self, seq: int) -> bool:
@@ -413,7 +464,7 @@ class DuplexClient:
                 "firedAt": frame.get("firedAt"),
                 "metadata": frame.get("metadata"),
             })
-        except Exception as error:  # noqa: BLE001 - 事件处理失败必须回帧
+        except BaseException as error:  # noqa: BLE001 - SystemExit/中断也必须回帧
             _warn(f"event handler raised: {error}")
             self._reply_event(seq, ok=False, error={"code": "HANDLER_ERROR", "message": str(error)})
             self._release_cancel(seq)
@@ -437,6 +488,9 @@ class DuplexClient:
         self._release_cancel(seq)
 
     def _reply_event(self, seq: int, ok: bool, **extra: Any) -> None:
+        if self._completed:
+            # stop/EOF 收尾后迟到的工作线程结果:静默丢弃,不再写帧。
+            return
         frame: dict[str, Any] = {"type": "event_result", "seq": seq, "ok": ok}
         frame.update(extra)
         try:

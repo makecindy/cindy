@@ -131,7 +131,7 @@ stdin/stdout 各一路 JSONL,每行一帧。新脚本的出站帧使用
 ```jsonc
 // host → script
 {"protocol":"cindy-script/1","type":"start","context":{…},"lifecycle":"resident","heartbeatIntervalMs":30000}
-{"protocol":"cindy-script/1","type":"event","seq":3,"trigger":"interval","runId":"…","firedAt":1710000000000}
+{"protocol":"cindy-script/1","type":"event","seq":3,"trigger":"schedule","runId":"…","firedAt":1710000000000}
 {"protocol":"cindy-script/1","type":"cancel","seq":3,"reason":"superseded"}
 {"protocol":"cindy-script/1","type":"stop","reason":"schedule-paused"}
 
@@ -144,7 +144,9 @@ stdin/stdout 各一路 JSONL,每行一帧。新脚本的出站帧使用
 
 约束:单帧 ≤256KB;并发 in-flight call ≤16(超发返回 `TOO_MANY_REQUESTS`);
 `complete` 只能发一次;stdout 出现任何非协议内容整轮判协议违规。编码恒为 UTF-8
-(两端均是;`protocol.py` 已处理 Windows 下的 locale 默认编码问题)。常驻模式
-下 ready 前的任何非 call/complete 帧、ready 后的非法字段（如 `event_result`
+（两端均是;`protocol.py` 已处理 Windows 下的 locale 默认编码问题)。常驻模式
+下宿主在 ready 前收到 `complete`/host call 会直接杀进程（脚本过旧或非常驻
+脚本——不会重试），收到重复 ready、无主 event_result 等会话级违规则丢弃该帧
+并记日志;ready 后的非法字段（如 `event_result`
 缺 `seq`/`ok`、`heartbeat.memoryBytes` 非数）都会被 host
 拒绝:会话级违规丢弃该帧并记日志,致命违规杀进程。

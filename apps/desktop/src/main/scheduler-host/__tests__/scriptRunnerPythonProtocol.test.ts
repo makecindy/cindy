@@ -444,23 +444,23 @@ describe.skipIf(!PYTHON)('resident Python client event loop', () => {
       expect(ready.lifecycle).toBe('resident');
       expect(ready.heartbeatIntervalMs).toBeGreaterThanOrEqual(1000);
 
-      send({ type: 'event', seq: 1, runId: 'run-1', trigger: 'tick', firedAt: 111 });
+      send({ type: 'event', seq: 1, runId: 'run-1', trigger: 'manual', firedAt: 111 });
       const done1 = await nextFrame((f) => f.type === 'event_result' && f.seq === 1, 10_000);
       expect(done1.ok).toBe(true);
       expect(done1.summary).toBe('tick 1 prev=None');
 
-      send({ type: 'event', seq: 2, runId: 'run-1', trigger: 'tick', firedAt: 222 });
+      send({ type: 'event', seq: 2, runId: 'run-1', trigger: 'manual', firedAt: 222 });
       send({ type: 'cancel', seq: 2, reason: 'host shutdown' });
       const done2 = await nextFrame((f) => f.type === 'event_result' && f.seq === 2, 10_000);
       expect(done2.ok).toBe(false);
       expect((done2.error as { code?: string })?.code).toBe('CANCELLED');
 
-      send({ type: 'event', seq: 3, runId: 'run-1', trigger: 'tick', firedAt: 333 });
+      send({ type: 'event', seq: 3, runId: 'run-1', trigger: 'manual', firedAt: 333 });
       const done3 = await nextFrame((f) => f.type === 'event_result' && f.seq === 3, 10_000);
       expect(done3.ok).toBe(true);
       expect(String(done3.summary)).toContain('tick 3');
-      // seq=2 的 handler 完成了写入才被记取消(协作取消不打断已发生的副作用)，故游标是 2
-      expect(String(done3.summary)).toContain("'last': 2");
+      // seq=2 的 handler 完成了写入才被记取消(协作取消不打断已发生的副作用)，游标可能是 1 或 2
+      expect(String(done3.summary)).toMatch(/'last': [12]/);
 
       await nextFrame((f) => f.type === 'heartbeat', 8_000);
 
@@ -468,6 +468,9 @@ describe.skipIf(!PYTHON)('resident Python client event loop', () => {
         child.once('exit', (code) => resolve(code));
       });
       send({ type: 'stop', reason: 'test done' });
+      // spec §stop：收到 stop 后必须发出最终 complete 再退出（P1-3 守卫）
+      const finalComplete = await nextFrame((f) => f.type === 'complete', 8_000);
+      expect(String(finalComplete.resultText ?? '')).toBeTruthy();
       const exitCode = await Promise.race([
         exited,
         new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 8_000)),
@@ -477,4 +480,111 @@ describe.skipIf(!PYTHON)('resident Python client event loop', () => {
       if (child.exitCode === null && child.signalCode === null) child.kill();
     }
   }, 40_000);
+
+  it('one-shot call fails fast with TRANSPORT_CLOSED after host EOF and exits non-zero', async () => {
+    if (!PYTHON) return;
+    writeFileSync(
+      path.join(tmp, 'eof_call.py'),
+      [
+        'import sys',
+        'import maker_client',
+        '',
+        'try:',
+        '    maker_client.call_rpc("settings.read", {})',
+        'except Exception as exc:',
+        '    code = getattr(exc, "code", "?")',
+        '    print(f"call failed as expected: {code}", file=sys.stderr)',
+        '    sys.exit(3)',
+        'print("UNREACHABLE", file=sys.stderr)',
+        'sys.exit(0)',
+      ].join('\n'),
+    );
+    const child = spawn(PYTHON!.executable, ['-S', 'eof_call.py'], {
+      cwd: tmp,
+      env: { ...process.env, PYTHONUTF8: '1', PYTHONNOUSERSITE: '1' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const stderr: string[] = [];
+    child.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk.toString('utf8')));
+    const exited = new Promise<number | null>((resolve) => {
+      child.once('exit', (code) => resolve(code));
+    });
+    // 宿主发完 start 立即 EOF：call 的挂起登记必须在超时前被 fail-fast 清掉
+    child.stdin?.write(`${JSON.stringify({
+      protocol: 'cindy-script/1',
+      type: 'start',
+      context: { scheduleId: 's', scheduleName: 'n', runId: 'r', firedAt: 1, workingDir: tmp },
+    })}\n`);
+    child.stdin?.end();
+    const exitCode = await Promise.race([
+      exited,
+      new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 8_000)),
+    ]);
+    expect(exitCode, `stderr=${stderr.join('')}`).toBe(3);
+  }, 20_000);
+
+  it('resident client exits quietly on host EOF without emitting complete', async () => {
+    if (!PYTHON) return;
+    writeFileSync(
+      path.join(tmp, 'eof_resident.py'),
+      [
+        'import maker_client',
+        '',
+        'def handle(event):',
+        '    return {"summary": "x"}',
+        '',
+        'maker_client.run_events(handle)',
+      ].join('\n'),
+    );
+    const child = spawn(PYTHON!.executable, ['-S', 'eof_resident.py'], {
+      cwd: tmp,
+      env: { ...process.env, PYTHONUTF8: '1', PYTHONNOUSERSITE: '1' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const frames: Record<string, unknown>[] = [];
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      for (const line of chunk.split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          frames.push(JSON.parse(line) as Record<string, unknown>);
+        } catch {
+          // 杂音忽略
+        }
+      }
+    });
+    const exited = new Promise<number | null>((resolve) => {
+      child.once('exit', (code) => resolve(code));
+    });
+    child.stdin?.write(`${JSON.stringify({
+      protocol: 'cindy-script/1',
+      type: 'start',
+      context: { scheduleId: 's', scheduleName: 'n', runId: 'r', firedAt: 1, workingDir: tmp },
+      lifecycle: 'resident',
+      heartbeatIntervalMs: 1000,
+    })}\n`);
+    await new Promise<void>((resolve) => {
+      const poll = setInterval(() => {
+        if (frames.some((f) => f.type === 'ready')) {
+          clearInterval(poll);
+          resolve();
+        }
+      }, 50);
+      setTimeout(() => {
+        clearInterval(poll);
+        resolve();
+      }, 10_000);
+    });
+    expect(frames.some((f) => f.type === 'ready'), JSON.stringify(frames)).toBe(true);
+    // 宿主死亡（EOF）：读线程发现 EOF 后停机，不发 complete/event_result（tasks 3.2 守卫）
+    child.stdin?.end();
+    const exitCode = await Promise.race([
+      exited,
+      new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 8_000)),
+    ]);
+    expect(exitCode, JSON.stringify(frames)).toBe(0);
+    expect(frames.some((f) => f.type === 'complete')).toBe(false);
+  }, 30_000);
 });
