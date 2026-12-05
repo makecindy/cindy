@@ -17,7 +17,8 @@
   行尾文字开头的分隔符（`·`、`•`、`|`）由宿主去掉：插件可以在行尾位开头放一个视觉隐藏的「 · 」，
   让旧读者和读屏把「Lint · 1 分」读在同一行。
 - `data-ghost-disclosure="open|closed"`（`button`）：这颗按钮展开或收起卡片的某个区域。
-- App 图标位新增 `refresh-cw`、`bell`、`file-text`、`external-link`（见[App 图标位](plugin-card-app-icon.md)）。
+- App 图标位 `data-ghost-icon` 用在 `span` / `div` 上，值须在 `GHOST_CARD_ICONS` 中登记；本次新增
+  `refresh-cw`、`bell`、`file-text`、`external-link`。桌面端用相应的 App 图标替换兜底图形；旧宿主忽略未知图标名，保留插件提供的兜底图形。
 
 手机读取 `plugin-results` 时在 `plugin-card-rich` 之外再声明 `plugin-card-structured`。只有同时声明了两者的
 读者，宿主才在 `plugin-card-actions.data` 里附带 `structured`（`status`、`progress{segments,lines,end?}`、
@@ -47,3 +48,7 @@
   官方与自建中转透传既有 remote-resource 请求，不需要升级。
 
 回归入口：`cardSanitizer.test.ts`、`cardRemoteResource.test.ts`、`pluginCardActions.test.tsx`。
+
+手机模拟任务「Actions 进度卡各状态」（`cindy://sessions/ui-mock-actions-card?deviceId=cindy-visual-mock-mac`）
+覆盖运行中（展开详情和一个作业的步骤）、设置展开、作业失败和等待环境审批。数据在
+`apps/mobile/src/debug/actionsCardVisualFixture.ts`，由插件 HTML 经桌面宿主净化和投影生成；点按按钮只请求模拟电脑，不改变卡片。

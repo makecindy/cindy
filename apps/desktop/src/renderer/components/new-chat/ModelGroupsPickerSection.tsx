@@ -18,7 +18,7 @@ import { cn } from '@/lib/utils';
 
 import {
   MODEL_GROUP_EFFORTS,
-  modelGroupUniformEffort,
+  modelGroupRouteEffort,
   type ModelGroupSelection,
   type ModelGroupSessionBindingView,
   type ModelGroupsConfig,
@@ -33,6 +33,7 @@ export interface ModelGroupQuickEffortConfig {
   recommended: Effort | null;
   recommendedLabel?: string;
   unselectedLabel?: string | null;
+  canCommitCurrent?: boolean;
   labelOf: (effort: Effort) => string;
   onEffortChange: (effort: Effort) => void | boolean | Promise<void | boolean>;
   hint?: string | null;
@@ -93,7 +94,7 @@ export interface ModelGroupsPickerProps {
   devices?: readonly ModelGroupsPickerDevice[];
   /**
    * 新任务草稿选中智能路由时，底栏拉杆只改这个任务的推理强度，不改路由本身(2026-11-29 用户裁决)。
-   * value null = 没调过，按路由默认推理强度；拖回路由默认档时传 null 清除覆盖。发出后由主进程记在任务的托管绑定上。
+   * value null 表示使用路由设置，草稿显示路由默认档。发出后由主进程把手动覆盖记在任务的托管绑定上。
    */
   taskEffort?: { value: string | null; onChange(effort: string | null): void };
 }
@@ -119,7 +120,7 @@ interface PickerRow {
   hint: string;
   /** 不含静态推理强度的副标题（来源数 · 选法），行尾显示实时强度按钮时避免副标题与之冲突。 */
   hintWithoutEffort: string;
-  /** 启用来源共同的推理强度(显示名)。按钮上写在路由名后面。 */
+  /** 路由默认推理强度的显示名。 */
   effortLabel?: string;
   /** 供应商路由在这个模型上的展开：列在那条供应商路由的名字下面。 */
   parent?: { id: string; name: string };
@@ -134,12 +135,8 @@ export function useModelGroupPickerRows(config: ModelGroupsConfig, deviceId?: st
 export function buildModelGroupPickerRows(config: ModelGroupsConfig, t: TFunction, deviceId?: string): PickerRow[] {
   // 隐藏了的供应商路由不列(设置页里能找回)；用户排的在前，供应商路由在后，与设置页同一顺序。
   return config.routes.filter((route) => !route.hidden).map((route) => {
-    const effort = modelGroupUniformEffort(route);
-    const effortLabel = effort
-      ? t(`effortLevels.${effort}`, { defaultValue: effort })
-      : !route.parent
-        ? t('modelGroups.picker.customEffort')
-        : undefined;
+    const effort = modelGroupRouteEffort(route);
+    const effortLabel = effort ? t(`effortLevels.${effort}`, { defaultValue: effort }) : undefined;
     const baseParts = [
       t('modelGroups.sourceCount', { count: route.candidates.length }),
       t(`modelGroups.strategy.${route.strategy}.title`),
@@ -439,6 +436,7 @@ export function ModelGroupsPickerSection({
             speed={null}
             hint={activeEffort.hint}
             resetAction={activeEffort.resetAction ?? null}
+            canCommitCurrent={activeEffort.canCommitCurrent}
             action={activeEffort.action ? {
               label: activeEffort.action.label,
               onClick: () => {
