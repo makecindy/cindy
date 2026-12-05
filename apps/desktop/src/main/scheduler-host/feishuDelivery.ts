@@ -1,6 +1,7 @@
 import { bindingStore } from '../im/binding.js';
 import type { SessionRowSnapshot } from '../localDb/sessionDispatchSnapshot.js';
 import { createLogger } from '../logger.js';
+import { projectOutboundImText } from '../im/shared/outboundRichAnswer.js';
 import { imText } from '../im/shared/imText.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { and, desc, eq, gte, isNull, sql } from 'drizzle-orm';
@@ -236,7 +237,9 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
       return output;
     } catch (err) {
       // A rejected retry cannot establish the result of the previous attempt.
-      report.card = replay ? 'UNKNOWN' : reasonOf(err);
+      const reason = reasonOf(err);
+      // The official service can lose the binding after Feishu has accepted the create.
+      report.card = replay || (official && report.pending && reason === 'CARD_UNAVAILABLE') ? 'UNKNOWN' : reason;
       if (report.card !== 'UNKNOWN') delete report.pending;
       await record();
       throw err;
@@ -252,9 +255,11 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
     if (text.trim() && report.text !== 'sent' && report.text !== 'UNKNOWN') {
       try {
         await check();
+        const outbound = projectOutboundImText(text, { final: true, hideLocalImages: true });
+        const message = outbound.trim() ? outbound : imText('richAnswer.incomplete');
         await saveRunDelivery(runId, { ...report, text: 'UNKNOWN' }, owner);
         await check();
-        await channel!.sendText(text, 'schedule-' + runId, check);
+        await channel!.sendText(message, 'schedule-' + runId, check);
         report.text = 'sent';
       } catch (err) { report.text = reasonOf(err); }
     } else if (prepareError && !report.text) report.text = 'CONNECTION';

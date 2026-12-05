@@ -145,6 +145,21 @@ it.each([1, 1025])('delivers with newer run history (%i entries)', async count =
   } finally { run.release(); }
 });
 
+// Unit: the scheduled official send previously forwarded native UI data and machine-local
+// paths verbatim. Inspect the final text handed to the real run's transport boundary.
+it.each([
+  ['```cindy-ui\n{"version":1,"seq":1,"op":"create","id":"result","kind":"heading","props":{"text":"完成"}}\n```\n\n[报告](/local/result.txt)', '### 完成\n\n报告'],
+  ['```cindy', '部分内容未能显示。'],
+])('delivers a readable final message to Feishu for %j', async (source, expected) => {
+  await authorizeSavedSchedule(schedule, 'desktop');
+  const run = await begin();
+  try {
+    await run.finish(source);
+    expect(send).toHaveBeenCalledExactlyOnceWith(expected, 'schedule-' + runId, expect.any(Function));
+    expect(readRunDeliveries()(runId)).toEqual({ text: 'sent' });
+  } finally { run.release(); }
+});
+
 // Unit: silent completion must persist its disposition without using the outbound transport.
 it('records a silent official run without sending its final text', async () => {
   await authorizeSavedSchedule(schedule, 'desktop');
@@ -181,7 +196,7 @@ it.each([
   ['CARD_SCHEDULE_UNSUPPORTED', '不支持定时任务'], ['UNSUPPORTED', '不支持定时任务'], ['OUTCOME_UNKNOWN', '送达状态未知'],
   ['CARD_SEND_UNKNOWN', '送达状态未知'], ['INVALID_ARGS', '参数'], ['BINDING_MISMATCH', '绑定已变更'],
   ['BOUND_SCOPE_UNAVAILABLE', '对话已不可用'], ['NOT_CHAT_MEMBER', '查询群成员'], ['RATE_LIMITED', '太频繁'],
-  ['IDEMPOTENCY_CONFLICT', '内容发生变化'], ['CARD_UNAVAILABLE', '无法发送'],
+  ['IDEMPOTENCY_CONFLICT', '内容发生变化'], ['CARD_UNAVAILABLE', '送达状态未知'],
   ['FEISHU_300301', '300301'], ['CARD_PERMISSION_MISSING_ORG_APP', '企业自建机器人'],
 ])('keeps a card failure visible even when the final text arrives: %s', async (code, reason) => {
   const owner = ownerTurn(true);
@@ -204,11 +219,11 @@ it.each([
   } finally { current.release(); }
 });
 
-it('reuses both the card and its bound request after an uncertain send across runner restart', async () => {
+it.each(['OUTCOME_UNKNOWN', 'CARD_UNAVAILABLE'])('reuses the card and bound request after restart when create returns %s', async code => {
   await authorizeSavedSchedule(schedule, 'desktop');
   const first = await begin();
-  apply.mockRejectedValueOnce(new Error('OUTCOME_UNKNOWN'));
-  try { await expect(runFeishuCard(card, host)).rejects.toThrow('OUTCOME_UNKNOWN'); } finally { first.release(); }
+  apply.mockRejectedValueOnce(new Error(code));
+  try { await expect(runFeishuCard(card, host)).rejects.toThrow(code); } finally { first.release(); }
   const resumed = await begin();
   try {
     await expect(runFeishuCard({ ...card, operationId: 'different' }, host)).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
