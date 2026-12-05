@@ -2724,6 +2724,7 @@ const ghostsIpcService = createHostGhostsIpcService({
 const ipcRoute = createHostIpcRoute({
   instanceId,
   bindings: createHostIpcBindings({
+    getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     skillhub: {
       getMaker: () => {
         if (!agentGraph) throwIpcError('PRECONDITION_FAILED', 'Agent runtime is not ready');
