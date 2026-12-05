@@ -559,4 +559,212 @@ describe('logger mainSlot synchronous flush on fatal/shutdown hot path', () => {
       vi.useRealTimers();
     }
   });
+
+  // 回归依据（Codex Review P1）：跨午夜切流时 flushQueuedLinesForOldStream 写给旧流的收尾批次
+  // 必须纳入 mainInFlights 跟踪，且不得阻塞新一天活跃流；若在旧流写回调完成前即发生致命崩溃，
+  // flushMainLogSync() 必须同步补写旧日期未完成批次并中止旧流；旧流已提前销毁时则直接同步落盘旧日期行。
+  it('tracks midnight rollover writes in-flight without blocking Day-2 and flushes them on fatal crash', async () => {
+    // reset-modules: fresh logger instance driven by fake wall clock across midnight rollover.
+    vi.resetModules();
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 11, 5, 23, 59, 59, 0));
+      const day1MainStreams: Writable[] = [];
+      let mainOpenCount = 0;
+      let day1WriteCount = 0;
+
+      vi.spyOn(fs, 'createWriteStream').mockImplementation((file) => {
+        const filePath = String(file);
+        const isMain = filePath.endsWith('.log');
+        const openIdx = isMain ? ++mainOpenCount : 0;
+        const stream = new Writable({
+          write(chunk, _encoding, done) {
+            if (isMain && openIdx === 1) {
+              day1WriteCount++;
+              if (day1WriteCount === 1) {
+                // Day 1 首写正常落盘完成。
+                fs.appendFileSync(filePath, chunk);
+                done();
+                return;
+              }
+              // Day 1 跨天收尾写故意挂起不落盘，模拟崩溃发生在旧流写完成之前。
+              return;
+            }
+            if (isMain) {
+              fs.appendFileSync(filePath, chunk);
+            }
+            done();
+          },
+        });
+        if (isMain && openIdx === 1) {
+          day1MainStreams.push(stream);
+        }
+        process.nextTick(() => stream.emit('open'));
+        return stream as fs.WriteStream;
+      });
+
+      const logger = await import('../logger.js');
+      logger.initLogger({ isDev: false, level: 'info', logDir, version: '0.1.159-test' });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const day1LogPath = path.join(logDir, 'main-2026-12-05.log');
+      const day2LogPath = path.join(logDir, 'main-2026-12-06.log');
+      expect(fs.existsSync(day1LogPath)).toBe(true);
+
+      // Day 1 排队一条日志（尚未泵出），同一事件循环内跨午夜写入 Day 2 日志，
+      // 确保走的是 ensureDailySlot -> flushQueuedLinesForOldStream 路径。
+      const log = logger.createLogger('lifecycle');
+      log.info('day1-rollover-queued-line');
+      expect(day1WriteCount).toBe(1);
+
+      vi.setSystemTime(new Date(2026, 11, 6, 0, 0, 1, 0));
+      log.info('day2-async-line-while-day1-retiring');
+      expect(day1WriteCount).toBe(2);
+      // 推进一个事件循环：验证 Day 1 退役旧流的在途写不阻塞 Day 2 新流正常落盘。
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(fs.readFileSync(day2LogPath, 'utf8')).toContain('day2-async-line-while-day1-retiring');
+      expect(fs.readFileSync(day1LogPath, 'utf8')).not.toContain('day1-rollover-queued-line');
+
+      // 此时 Day 1 跨天收尾批次仍未完成，立刻发生致命崩溃并同步刷盘。
+      log.fatal('day2-fatal-before-day1-rollover-finishes');
+      logger.flushMainLogSync({ enterSyncMode: true });
+
+      const day1Content = fs.readFileSync(day1LogPath, 'utf8');
+      expect(day1Content.split('day1-rollover-queued-line').length - 1).toBe(1);
+      expect(day1MainStreams[0]?.destroyed).toBe(true);
+
+      const day2Content = fs.readFileSync(day2LogPath, 'utf8');
+      expect(day2Content.split('\n')[0]).toContain(`[logger] ${RECORD_FORMAT_SENTINEL_MSG}`);
+      expect(day2Content.split('day2-async-line-while-day1-retiring').length - 1).toBe(1);
+      expect(day2Content.split('day2-fatal-before-day1-rollover-finishes').length - 1).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // 回归依据（Codex Review P1）：跨午夜切流时若旧流已提前销毁，仍排队中的旧日期日志不得静默丢弃，
+  // 应通过 fail-safe 同步追加落盘到旧日期文件。
+  it('sync-flushes queued Day-1 lines when old stream is already destroyed before midnight rollover', async () => {
+    // reset-modules: fresh logger instance driven by fake wall clock across midnight rollover.
+    vi.resetModules();
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 11, 5, 23, 59, 59, 0));
+      const day1MainStreams: Writable[] = [];
+      let mainOpenCount = 0;
+
+      vi.spyOn(fs, 'createWriteStream').mockImplementation((file) => {
+        const filePath = String(file);
+        const isMain = filePath.endsWith('.log');
+        const openIdx = isMain ? ++mainOpenCount : 0;
+        const stream = new Writable({
+          write(chunk, _encoding, done) {
+            if (isMain) fs.appendFileSync(filePath, chunk);
+            done();
+          },
+        });
+        if (isMain && openIdx === 1) day1MainStreams.push(stream);
+        process.nextTick(() => stream.emit('open'));
+        return stream as fs.WriteStream;
+      });
+
+      const logger = await import('../logger.js');
+      logger.initLogger({ isDev: false, level: 'info', logDir, version: '0.1.159-test' });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const log = logger.createLogger('lifecycle');
+      log.info('day1-queued-before-destroyed-rollover');
+      // 同一事件循环内旧流提前销毁且墙钟已跨午夜（尚未进入 setImmediate 泵），
+      // 此时下一条 Day 2 日志直接进入 ensureDailySlot -> flushQueuedLinesForOldStream。
+      day1MainStreams[0]?.destroy();
+      vi.setSystemTime(new Date(2026, 11, 6, 0, 0, 1, 0));
+
+      log.info('day2-line-after-destroyed-day1');
+      await vi.advanceTimersByTimeAsync(0);
+
+      const day1Content = fs.readFileSync(path.join(logDir, 'main-2026-12-05.log'), 'utf8');
+      const day2Content = fs.readFileSync(path.join(logDir, 'main-2026-12-06.log'), 'utf8');
+      expect(day1Content.split('day1-queued-before-destroyed-rollover').length - 1).toBe(1);
+      expect(day2Content.split('day2-line-after-destroyed-day1').length - 1).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // 回归依据（Codex Review P1）：mainSlot 写流报错（如 ENOSPC）进入退避时，
+  // 应丢弃普通待写行以避免内存增长，但必须保留在途和排队中的当前日期 FATAL 行，
+  // 以便紧随其后的 flushMainLogSync() 在磁盘恢复后按原序落盘。
+  it('preserves in-flight and queued FATAL lines while dropping non-fatal lines when stream errors', async () => {
+    // reset-modules: fresh logger instance with deterministic in-flight write error on mainSlot.
+    vi.resetModules();
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.useFakeTimers();
+    try {
+      const failPendingWrite: Array<(err: Error) => void> = [];
+      let mainWriteCount = 0;
+
+      vi.spyOn(fs, 'createWriteStream').mockImplementation((file) => {
+        const filePath = String(file);
+        const isMain = filePath.endsWith('.log');
+        const stream = new Writable({
+          write(chunk, _encoding, done) {
+            if (isMain) {
+              mainWriteCount++;
+              if (mainWriteCount === 1) {
+                // 首写（哨兵 + 启动行）正常落盘。
+                fs.appendFileSync(filePath, chunk);
+                done();
+                return;
+              }
+              // 第二次写（包含在途 FATAL）挂起，随后以 ENOSPC 失败。
+              failPendingWrite.push((err) => done(err));
+              return;
+            }
+            done();
+          },
+        });
+        process.nextTick(() => stream.emit('open'));
+        return stream as fs.WriteStream;
+      });
+
+      const logger = await import('../logger.js');
+      logger.initLogger({ isDev: false, level: 'info', logDir, version: '0.1.159-test' });
+      const mainLogPath = logger.getCurrentMainLogPath();
+      await vi.advanceTimersByTimeAsync(0);
+
+      const log = logger.createLogger('process');
+      // 触发第二批异步写进入在途状态（含 FATAL 行）。
+      log.fatal('fatal-inflight-must-survive');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(failPendingWrite).toHaveLength(1);
+
+      // 趁第二批仍在途时继续排队普通日志与 FATAL 日志。
+      log.info('non-fatal-queued-must-be-dropped');
+      log.fatal('fatal-queued-must-survive-stream-error');
+
+      // 流写失败（ENOSPC），触发 write 回调与 stream.on('error') 进入退避。
+      failPendingWrite.shift()!(Object.assign(new Error('ENOSPC: disk full'), { code: 'ENOSPC' }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      expect(logger.getLogStreamHealth().main.active).toBe(false);
+      expect(logger.getLogStreamHealth().main.lastFailure?.code).toBe('ENOSPC');
+
+      // 紧随其后的崩溃同步刷盘（此时真实 fs.appendFileSync 成功）必须保住全部 FATAL 且不写普通行。
+      logger.flushMainLogSync({ enterSyncMode: true });
+
+      const content = fs.readFileSync(mainLogPath, 'utf8');
+      expect(content.split('\n')[0]).toContain(`[logger] ${RECORD_FORMAT_SENTINEL_MSG}`);
+      expect(content.split('fatal-inflight-must-survive').length - 1).toBe(1);
+      expect(content.split('fatal-queued-must-survive-stream-error').length - 1).toBe(1);
+      expect(content.indexOf('fatal-inflight-must-survive')).toBeLessThan(
+        content.indexOf('fatal-queued-must-survive-stream-error'),
+      );
+      expect(content).not.toContain('non-fatal-queued-must-be-dropped');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
