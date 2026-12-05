@@ -5,7 +5,7 @@
  * - 最小失败输入为一个真实目录、一个重用的凭据或一个声明完成但对象仍在的回执。
  * - tier 为进程内联调。原生回收站替身只移动隔离临时目录内的对象。
  * - 2026-12-06：真实同账号控制端在一笔卸载租约期间 mkdir；已批准插件跨过快照根 mkdir
- *   进入账号排空或桌面 hold。核对目录拒绝、只读成功及快照不发布。
+ *   进入账号排空或桌面 hold。核对目录拒绝、只读成功、快照不发布及启用按准入回 409。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -646,7 +646,7 @@ test('native Skill uninstall credentials and both restart outcomes over producti
     let transition;
     const finished = await run(invoke, async source => {
       const pending = setPluginEnabled(true);
-      await Promise.race([entered.promise, pending.then(async response => assert.fail('Did not enter mkdir: ' + response.status + ' ' + await response.text()))]);
+      await Promise.race([entered.promise, pending.then(async response => assert.fail('Did not enter mkdir: ' + response.status + ' ' + await response.clone().text()))]);
       const draining = Promise.withResolvers();
       enteredHandoff = draining.resolve;
       transition = desktopHold ? holdThroughMonitor() : handoff(() => {});
@@ -654,7 +654,10 @@ test('native Skill uninstall credentials and both restart outcomes over producti
       assert.equal(isDraining(), true);
       assert.equal(held, desktopHold);
       resume.resolve();
-      assert.ok((await pending).status >= 400);
+      const rejected = await pending;
+      const rejection = await rejected.json();
+      assert.equal(rejected.status, 409, JSON.stringify(rejection));
+      assert.equal(rejection.error, 'PRECONDITION_FAILED');
       snapshotsDuringHold.push({ desktopHold, entries: fs.readdirSync(snapshots, { recursive: true }) });
       assert.equal(manager.findInstalledInstance(pluginId).enabled, false);
       await trashItem(source);

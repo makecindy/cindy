@@ -1,5 +1,5 @@
 import { findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
-import { runNativeSkillUninstall } from './skillhub/nativeTrash.js';
+import { continueNativeSkillCleanupRetry, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
@@ -1745,8 +1745,7 @@ function installHostClientMode(): boolean {
           if (current.dataOwnerId !== retryOwner.dataOwnerId || current.ownerGeneration !== retryOwner.ownerGeneration) {
             throwIpcError('OWNER_CHANGED', 'Skill uninstall account changed');
           }
-          await uninstall({ absolutePath: retry.source });
-          return { complete: true };
+          return continueNativeSkillCleanupRetry(retry.source, uninstall, notifySkillChange);
         }
       }
       if (entry.channel === 'skillhub:set-enabled' || entry.channel === 'skillhub:retry-uninstall-cleanup') notifySkillChange();

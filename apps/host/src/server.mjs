@@ -22,6 +22,7 @@ import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
+const NATIVE_SKILL_UNINSTALL_PATH = HOST_IPC_PATH_PREFIX + encodeURIComponent('skillhub:uninstall');
 
 function send(response, status, body, extraHeaders = {}) {
   response.writeHead(status, { ...JSON_HEADERS, ...extraHeaders });
@@ -175,7 +176,7 @@ export function createHostServer(input) {
         return null;
       };
       const nativeUninstallDrain = logoutFlight && !ownerPaused && deps.isNativeSkillDraining?.()
-        && request.method === 'POST' && url.pathname === HOST_IPC_PATH_PREFIX + encodeURIComponent('skillhub:uninstall')
+        && request.method === 'POST' && url.pathname === NATIVE_SKILL_UNINSTALL_PATH
         && isTrustedNativeClient();
       const ownerRequest = (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth/') && url.pathname !== '/api/me')
         || ['/control/platform', '/control/remote', '/control/telegram', '/control/feishu', '/control/discord', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
