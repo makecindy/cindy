@@ -3,7 +3,6 @@ import {
   buildWorkRhythm,
   clipToColumns,
   mergeWorkPhaseSummaries,
-  narrationHeadline,
   pickLiveWorkPreview,
   projectWorkTimeline,
   segmentTeammateWork,
@@ -15,6 +14,7 @@ import {
   type WorkTimelineNode,
 } from '@cindy/maker-shared/work-activity-projection';
 import { formatToolRowText, type ToolRowWording } from '@cindy/maker-shared/message-presentation';
+import { narrationHeadline } from './workPhaseHeadline';
 /**
  * WorkGroupBlock
  * ---------------------------------------------------------------------------

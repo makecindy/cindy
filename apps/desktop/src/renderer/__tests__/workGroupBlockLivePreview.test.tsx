@@ -300,8 +300,9 @@ describe('running work fold (P4-2)', () => {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     const onJump = vi.fn();
     render(samplingTimeline([message('u1', 'user', 'Fix the build'),
-      segment('t1', 'git status', 'clean'), segment('t2', 'pnpm build', 'Error: exit code 2'),
-      message('p1', 'assistant', 'The **build** fails; checking the config.'), segment('t3', 'pnpm test', 'ok'),
+      segment('t1', 'git status', 'clean'), message('h1', 'thinking', '***Inspecting*** `**kwargs`'),
+      segment('t2', 'pnpm build', 'Error: exit code 2'),
+      message('p1', 'assistant', 'The **build *fails***; checking the config.'), segment('t3', 'pnpm test', 'ok'),
       message('final', 'assistant', 'Fixed the config.', { turnCompleted: true })], false, onJump));
     const fold = screen.getByTestId('work-summary-t1');
     const [first, second] = [...fold.querySelectorAll<HTMLButtonElement>('.work-rhythm-cluster')];
@@ -314,7 +315,7 @@ describe('running work fold (P4-2)', () => {
     expect(screen.getAllByTestId('direct-tool').map((node) => node.textContent)).toEqual(['git status', 'pnpm build']);
     // The opened fold starts with the turn in numbers, counted from the same steps as the ticks.
     const overview = fold.querySelector('[data-work-rhythm-overview]')!;
-    expect(overview.textContent).toContain('chat.workGroup.rhythm.steps:3');
+    expect(overview.textContent).toContain('chat.workGroup.rhythm.steps:4');
     expect(overview.querySelector('[data-rhythm-kind="error"]')!.textContent).toContain('1');
     // The failed entry of the overview leads to the same step.
     fireEvent.click(overview.querySelector('[data-rhythm-kind="error"]')!);
@@ -332,6 +333,9 @@ describe('running work fold (P4-2)', () => {
     const card = document.querySelector('[data-work-rhythm-card]')!;
     expect(card.textContent).toContain('The build fails; checking the config.');
     expect(card.textContent).toContain('chat.workGroup.rhythm.openPhase');
+    fireEvent.blur(second);
+    fireEvent.focus(first);
+    expect(document.querySelector('[data-work-rhythm-card]')?.textContent).toContain('Inspecting **kwargs');
   });
 
   it('opens a merged success cluster at its first step even when the fold is already open', () => {

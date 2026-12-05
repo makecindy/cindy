@@ -5,7 +5,7 @@ import { renderHistoryView } from '../historyViewRender.js';
 import { HISTORY_WORK_LINE_LIMIT, HISTORY_WORK_LINE_MAX_BYTES, HISTORY_WORK_LINES_MAX_BYTES, projectHistoryWorkLines } from '../historyWorkLines.js';
 
 import {
-  buildWorkRhythm, mergeWorkPhaseSummaries, narrationHeadline, pickLiveWorkPreview, projectLiveWorkPreview, projectWorkActivities,
+  buildWorkRhythm, mergeWorkPhaseSummaries, pickLiveWorkPreview, projectLiveWorkPreview, projectWorkActivities,
   projectWorkTimeline, summarizeWorkPhase, workBeatForStep, WORK_RHYTHM_MAX_BEATS, type WorkActivityMessageLike,
 } from '../workActivityProjection.js';
 
@@ -286,25 +286,6 @@ describe('work rhythm bar', () => {
       editedFiles: [{ fileName: 'a.ts', path: '/repo/src/a.ts' }, { fileName: 'a.ts', path: '/repo/test/a.ts' }],
     });
     expect(mergeWorkPhaseSummaries([phase, later]).beats).toHaveLength(10);
-  });
-
-  // 测试价值：narrationHeadline 把阶段前的说明文字变成卡片标题。说明是 Markdown，标题是纯文本的一行；
-  // 不去标记会把 `**`、反引号和链接地址原样塞进提示里，不按显示宽度截断则中文标题比英文长一倍。unit tier。
-  it.each([
-    ['**构建**在类型检查阶段失败，先定位 `config.ts`。\n\n第二段', '构建在类型检查阶段失败，先定位 config.ts。'],
-    ['```sh\npnpm build\n```\n\n---\nThen [the log](https://example.com/log) says *why*.', 'Then the log says why.'],
-    ['- first item\n- second item', 'first item'],
-    ['a'.repeat(100), `${'a'.repeat(84)}…`],
-    ['[Draft] [report](report.md)![chart](chart.png) ready', '[Draft] reportchart ready'],
-    ['[report](report.md) | [scratch](draft', 'report | [scratch](draft'],
-    ['检查 **kwargs、__init__.py、*.py 和 *.ts', '检查 **kwargs、__init__.py、*.py 和 *.ts'],
-    ['**构建**后查 `**kwargs`、`` `[x](file)` `` 和 `__init__`', '构建后查 **kwargs、`[x](file)` 和 __init__'],
-    ['__加粗__、~~旧方案~~和 *重点*，保留 **args', '加粗、旧方案和 重点，保留 **args'],
-    ['**检查 `**kwargs`** 和 [打开 `__init__.py`](file)', '检查 **kwargs 和 打开 __init__.py'],
-    ['字'.repeat(60), `${'字'.repeat(42)}…`],
-    ['\n\n', ''],
-  ])('titles a phase with the first line of its narration as plain text: %#', (markdown, headline) => {
-    expect(narrationHeadline(markdown)).toBe(headline);
   });
 });
 
