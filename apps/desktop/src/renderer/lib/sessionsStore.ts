@@ -56,6 +56,7 @@ import type { Session } from '@/lib/ccAgent.types';
 import * as sessionService from '@/lib/sessionService';
 import type { ListStatusFilter } from '@/lib/sessionService';
 import { createLogger } from '@/lib/logger';
+import { toast } from '@/lib/toast';
 import {
   DEFAULT_DRAFT_SESSION_TITLE,
   isDefaultDraftSessionTitle,
@@ -1548,6 +1549,9 @@ if (typeof window !== 'undefined') {
   if (sessionsPush) {
     sessionsPush.onPatched(({ sessionId, patch }, ownerStamp) => {
       if (!isDataOwnerPushCurrent(ownerStamp)) return;
+      const multiboxWarnings = (patch as Partial<Session> & { worktreeMultiboxWarnings?: string[] })
+        .worktreeMultiboxWarnings;
+      if (multiboxWarnings?.length) toast.warning(multiboxWarnings.join('\n'));
       if (patch.status === 'archived' || patch.status === 'deleted') {
         clearSilentTurnArchivePending(sessionId);
       }
