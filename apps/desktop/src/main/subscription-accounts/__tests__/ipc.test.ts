@@ -218,6 +218,7 @@ beforeEach(() => {
   h.remoteModels = null;
   h.placement = {};
   h.accountNames = {};
+  h.order = [];
   h.apiMembers = {};
   h.created = {};
   h.placementUnreadable = false;
