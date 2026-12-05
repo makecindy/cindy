@@ -93,6 +93,7 @@ import {
 import { setVoiceTaskDispatch, setVoiceSessionController, setVoiceCallMemoryReader, setVoiceCallUserMemoryReader, setVoiceCallUserNameReader } from '../voice-conversation/taskBridge.js';
 import {
   createVoiceSessionController,
+  summarizeInteractionRequestForVoice,
   VOICE_OPEN_TASK_SQL,
   VOICE_VISIBLE_SESSIONS_SQL,
   type VoiceVisibleSessionRow,
@@ -21978,6 +21979,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   setVoiceSessionController(createVoiceSessionController({
+    subscribeActivity: (listener) => getAgentIslandService()?.subscribeSessionActivity(listener),
     getSessionActivity: readCanonicalSessionActivity,
     getLiveSession: (sessionId) => maker.getSession(sessionId),
     ensureQueueRestored: (sessionId) => inputCoordinator.ensureQueueRestored(sessionId),
@@ -22054,6 +22056,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return row ?? null;
     },
     openSessionWindow: (sessionId) => openMainWindowSession(sessionId, { focus: true }),
+    getPendingInteractionSummary: (sessionId) => {
+      for (const entry of getPendingInteractionsForSession(sessionId)) {
+        const summary = summarizeInteractionRequestForVoice(
+          entry.request as Parameters<typeof summarizeInteractionRequestForVoice>[0],
+        );
+        if (summary) return summary;
+      }
+      return null;
+    },
   }));
 
   // ─── 把 internal 业务函数发布到 module-level holder ────────────────────
