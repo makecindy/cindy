@@ -12,7 +12,12 @@ import { createHash } from 'node:crypto';
 
 import {
   LibraryVault,
+  libraryOrphanStateFile,
+  readBoundedSettingsFile,
+  readBoundedSettingsFileStrict,
   readLibraryOverviewCold,
+  readEffectiveLibraryOrphaned,
+  readEffectiveLibraryOrphanedStrict,
   validateLibraryRelPath,
   DEFAULT_LIBRARY_LIMITS,
   type LibraryVaultDeps,
@@ -1099,17 +1104,509 @@ describe('LibraryVault', () => {
       expect(await reopened.write({ path: 'new.txt', content: 'allowed' })).toMatchObject({ ok: true });
     });
 
-    it('markOrphaned / clearOrphaned 往返;invalidate 后 open 拒绝', async () => {
+    it('markOrphaned / clearOrphaned 往返：代次状态文件可清除、可重新置回;invalidate 后 open 拒绝', async () => {
       const vault = makeVault();
       await vault.open();
+      const createdAt = vault.getMeta()!.createdAt;
+      const metaDir = path.join(libraryRoot, '.cindy-library');
+      const metaPath = path.join(metaDir, 'meta.json');
+      const stateFile = libraryOrphanStateFile(metaDir, 'test-ghost', createdAt);
+      const metaBefore = fs.readFileSync(metaPath, 'utf8');
       expect(await vault.markOrphaned('测试意识')).toBeNull();
       expect(vault.getMeta()?.orphaned?.name).toBe('测试意识');
+      expect(JSON.parse(fs.readFileSync(stateFile, 'utf8'))).toMatchObject({
+        version: 1, ghostId: 'test-ghost', metaCreatedAt: createdAt, state: 'orphaned', name: '测试意识',
+      });
+      // 代次状态文件：meta.json 不承载 orphaned，clear 也不会改写它。
+      expect((JSON.parse(metaBefore) as { orphaned?: unknown }).orphaned).toBeUndefined();
       expect(await vault.clearOrphaned()).toBeNull();
       expect(vault.getMeta()?.orphaned).toBeUndefined();
+      expect(fs.readFileSync(metaPath, 'utf8')).toBe(metaBefore);
+      expect(JSON.parse(fs.readFileSync(stateFile, 'utf8'))).toMatchObject({
+        version: 1, ghostId: 'test-ghost', metaCreatedAt: createdAt, state: 'cleared',
+      });
+      expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: false });
+      // cleared 之后可以重新标回孤立。
+      expect(await vault.markOrphaned('再次卸载')).toBeNull();
+      expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: true });
       await vault.invalidate();
       const res = await vault.open();
       expect(res.ok).toBe(false);
       if (!res.ok) expect(res.errorCode).toBe('LIBRARY_UNAVAILABLE');
+    });
+
+    it('markExistingOrphaned: 空库零建目录/零写盘，held 在 lstat/写前拦截并保留原 meta', async () => {
+      // 1. 缺失库在首趟 lstat 命中 hold：零 mkdir、零 meta.json，且把准入错原样上抛给续办队列。
+      const absentVault = makeVault();
+      let held = false;
+      const realLstat = fs.promises.lstat;
+      const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation(async (target, opts) => {
+        try {
+          return await realLstat(target, opts as Parameters<typeof fs.promises.lstat>[1]);
+        } finally {
+          if (!held && String(target) === libraryRoot) held = true;
+        }
+      });
+      const mkdirSpy = vi.spyOn(fs.promises, 'mkdir');
+      try {
+        await expect(absentVault.markExistingOrphaned('测试意识', {
+          assertCurrent: () => { if (held) throw new Error('HELD_DURING_LSTAT'); },
+        })).rejects.toThrow('HELD_DURING_LSTAT');
+        expect(mkdirSpy).not.toHaveBeenCalled();
+        expect(fs.existsSync(path.join(libraryRoot, '.cindy-library', 'meta.json'))).toBe(false);
+      } finally {
+        lstatSpy.mockRestore();
+        mkdirSpy.mockRestore();
+      }
+
+      // 2. 正常状态下缺失库同样零 mkdir、零 meta.json。
+      const mkdirCleanSpy = vi.spyOn(fs.promises, 'mkdir');
+      try {
+        expect(await absentVault.markExistingOrphaned('测试意识', { assertCurrent: () => {} })).toBeNull();
+        expect(mkdirCleanSpy).not.toHaveBeenCalled();
+        expect(fs.existsSync(libraryRoot)).toBe(false);
+      } finally {
+        mkdirCleanSpy.mockRestore();
+      }
+
+      // 3. 已有库在写临时文件后命中 hold：抛准入错、清理自己的 tmp、不改 meta.json；恢复后成功标 orphaned。
+      const existing = makeVault();
+      await existing.open();
+      const metaPath = path.join(libraryRoot, '.cindy-library', 'meta.json');
+      const beforeMeta = fs.readFileSync(metaPath, 'utf8');
+      const createdAt = (JSON.parse(beforeMeta) as { createdAt: number }).createdAt;
+      held = false;
+      const realOpen = fs.promises.open;
+      const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation(async (target, flags, mode) => {
+        const fh = await realOpen(target, flags, mode);
+        if (!held && String(target).endsWith('.tmp')) held = true;
+        return fh;
+      });
+      try {
+        await expect(existing.markExistingOrphaned('已存意识', {
+          assertCurrent: () => { if (held) throw new Error('HELD_BEFORE_WRITE'); },
+        })).rejects.toThrow('HELD_BEFORE_WRITE');
+      } finally {
+        openSpy.mockRestore();
+      }
+      expect(fs.readFileSync(metaPath, 'utf8')).toBe(beforeMeta);
+      expect(fs.readdirSync(path.join(libraryRoot, '.cindy-library', 'tmp'))).toEqual([]);
+
+      expect(await existing.markExistingOrphaned('已存意识', { assertCurrent: () => {} })).toBeNull();
+      // 代次状态文件：meta.json 一个字节都不动，orphaned 只落在本代次的 orphan-<hash>.json。
+      expect(fs.readFileSync(metaPath, 'utf8')).toBe(beforeMeta);
+      const marker = JSON.parse(fs.readFileSync(
+        libraryOrphanStateFile(path.join(libraryRoot, '.cindy-library'), 'test-ghost', createdAt), 'utf8',
+      )) as { version: number; ghostId: string; metaCreatedAt: number; state: string; name: string };
+      expect(marker).toMatchObject({ version: 1, ghostId: 'test-ghost', state: 'orphaned', name: '已存意识' });
+      expect(marker.metaCreatedAt).toBe(createdAt);
+    });
+
+    it('markExistingOrphaned: win32 首次 rename 前采集源身份的窗口内 held 仍零 rename 并原样上抛', async () => {
+      // withWin32TransientRetry 在首次 operation() 之前先异步采集源文件/目录锚点身份，
+      // 旧实现把准入交给重试前的 assertCurrent，这个窗口内 held 仍会执行一次 rename。
+      const vault = makeVault();
+      await vault.open();
+      const metaPath = path.join(libraryRoot, '.cindy-library', 'meta.json');
+      const before = fs.readFileSync(metaPath, 'utf8');
+      let held = false;
+      const renames: string[] = [];
+      const realLstat = fs.promises.lstat;
+      const realRename = fs.promises.rename;
+      const platformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+      const lstatSpy = vi.spyOn(fs.promises, 'lstat').mockImplementation((async (target, opts) => {
+        const result = await realLstat(target, opts as Parameters<typeof fs.promises.lstat>[1]);
+        // 只认写好的 .tmp：captureWin32RetryAnchors 在 tmp 还不存在时读不到身份。
+        if (!held && String(target).endsWith('.tmp') && fs.existsSync(String(target))) held = true;
+        return result;
+      }) as typeof fs.promises.lstat);
+      const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation((async (from, to) => {
+        renames.push(String(to));
+        return realRename(from, to);
+      }) as typeof fs.promises.rename);
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+      try {
+        await expect(vault.markExistingOrphaned('窗口意识', {
+          assertCurrent: () => { if (held) throw new Error('HELD_DURING_IDENTITY'); },
+        })).rejects.toThrow('HELD_DURING_IDENTITY');
+        expect(renames.filter((to) => to === metaPath)).toHaveLength(0);
+        expect(renames).toHaveLength(0);
+      } finally {
+        Object.defineProperty(process, 'platform', platformDescriptor!);
+        renameSpy.mockRestore();
+        lstatSpy.mockRestore();
+      }
+      expect(fs.readFileSync(metaPath, 'utf8')).toBe(before);
+      expect((JSON.parse(before) as { orphaned?: unknown }).orphaned).toBeUndefined();
+      const metaDirNames = fs.readdirSync(path.join(libraryRoot, '.cindy-library'));
+      expect(metaDirNames.filter((name) => name.startsWith('orphan-'))).toEqual([]);
+      expect(fs.readdirSync(path.join(libraryRoot, '.cindy-library', 'tmp'))).toEqual([]);
+    });
+
+    it('markExistingOrphaned: 并发原子替换 meta.json 后旧代次文件自动失效，且零覆写新对象', async () => {
+      const vault = makeVault();
+      await vault.open();
+      const metaDir = path.join(libraryRoot, '.cindy-library');
+      const metaPath = path.join(metaDir, 'meta.json');
+      const markerPath = libraryOrphanStateFile(metaDir, 'test-ghost', 100);
+      // 旧快照 createdAt=100；另一写者在本轮读取之后、标记落地之前原子替换成 createdAt=999。
+      fs.writeFileSync(metaPath, JSON.stringify({ version: 1, ghostId: 'test-ghost', createdAt: 100 }, null, 2));
+      let replaced = false;
+      const realOpen = fs.promises.open;
+      const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation((async (target, flags, mode) => {
+        if (!replaced && String(target).endsWith('.tmp')) {
+          replaced = true;
+          const replacement = path.join(metaDir, 'concurrent.json');
+          fs.writeFileSync(replacement, JSON.stringify({ version: 1, ghostId: 'test-ghost', createdAt: 999 }, null, 2));
+          fs.renameSync(replacement, metaPath);
+        }
+        return realOpen(target, flags, mode);
+      }) as typeof fs.promises.open);
+      try {
+        expect(await vault.markExistingOrphaned('并存意识', { assertCurrent: () => {} })).toBeNull();
+      } finally {
+        openSpy.mockRestore();
+      }
+      expect(replaced).toBe(true);
+      // 新对象一个字节都没被旧快照覆盖。
+      expect(JSON.parse(fs.readFileSync(metaPath, 'utf8'))).toEqual({ version: 1, ghostId: 'test-ghost', createdAt: 999 });
+      // 状态文件绑定的是读到的 createdAt:100，与磁盘 999 不匹配 → 自动失效。
+      expect(JSON.parse(fs.readFileSync(markerPath, 'utf8'))).toMatchObject({
+        version: 1, ghostId: 'test-ghost', metaCreatedAt: 100, state: 'orphaned', name: '并存意识',
+      });
+      expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: false });
+      const reopened = makeVault();
+      await reopened.open();
+      expect(reopened.getMeta()?.createdAt).toBe(999);
+      expect(reopened.getMeta()?.orphaned).toBeUndefined();
+      expect(fs.readdirSync(path.join(metaDir, 'tmp'))).toEqual([]);
+    });
+
+    it('markExistingOrphaned: 正常写入代次状态文件，冷概览与新实例可见，clearOrphaned 双清且不写 meta.json', async () => {
+      const vault = makeVault();
+      await vault.open();
+      const metaDir = path.join(libraryRoot, '.cindy-library');
+      const metaPath = path.join(metaDir, 'meta.json');
+      const createdAt = vault.getMeta()!.createdAt;
+      const markerPath = libraryOrphanStateFile(metaDir, 'test-ghost', createdAt);
+      const metaBefore = fs.readFileSync(metaPath, 'utf8');
+      expect(await vault.markExistingOrphaned('正常孤立', { assertCurrent: () => {} })).toBeNull();
+      expect(fs.readFileSync(metaPath, 'utf8')).toBe(metaBefore);
+      expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: true });
+      const reopened = makeVault();
+      await reopened.open();
+      expect(reopened.getMeta()?.orphaned?.name).toBe('正常孤立');
+      expect(await reopened.clearOrphaned()).toBeNull();
+      expect(reopened.getMeta()?.orphaned).toBeUndefined();
+      expect(JSON.parse(fs.readFileSync(markerPath, 'utf8'))).toMatchObject({ state: 'cleared' });
+      // 代次状态文件布局下 clearOrphaned 不触碰 meta.json。
+      expect(fs.readFileSync(metaPath, 'utf8')).toBe(metaBefore);
+      expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: false });
+    });
+
+    it('老布局 meta.json 自带 orphaned 仍被识别，clearOrphaned 用 cleared 状态屏蔽老字段且不改写 meta.json', async () => {
+      const metaDir = path.join(libraryRoot, '.cindy-library');
+      const metaPath = path.join(metaDir, 'meta.json');
+      fs.mkdirSync(metaDir, { recursive: true });
+      const legacyMeta = JSON.stringify({
+        version: 1, ghostId: 'test-ghost', createdAt: 77, orphaned: { at: 5, name: '老标记' },
+      }, null, 2);
+      fs.writeFileSync(metaPath, legacyMeta);
+      expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: true });
+      const vault = makeVault();
+      await vault.open();
+      expect(vault.getMeta()?.orphaned?.name).toBe('老标记');
+      expect(await vault.clearOrphaned()).toBeNull();
+      expect(vault.getMeta()?.orphaned).toBeUndefined();
+      // 老布局存量库的 meta.json 一字不动，老字段由本代次 cleared 状态屏蔽。
+      expect(fs.readFileSync(metaPath, 'utf8')).toBe(legacyMeta);
+      expect(JSON.parse(fs.readFileSync(
+        libraryOrphanStateFile(metaDir, 'test-ghost', 77), 'utf8',
+      ))).toMatchObject({ version: 1, ghostId: 'test-ghost', metaCreatedAt: 77, state: 'cleared' });
+      expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: false });
+      // 重新卸载可以再置回孤立。
+      expect(await vault.markOrphaned('再次卸载')).toBeNull();
+      expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: true });
+    });
+
+    it.each(['EIO', 'malformed JSON', 'invalid schema'] as const)(
+      'clearOrphaned: meta 读取失败（%s）时保留孤立标记并允许重试', async (failure) => {
+        const vault = makeVault();
+        await vault.open();
+        expect(await vault.markOrphaned('保留的标记')).toBeNull();
+        const metaDir = path.join(libraryRoot, '.cindy-library');
+        const metaPath = path.join(metaDir, 'meta.json');
+        const statePath = libraryOrphanStateFile(metaDir, 'test-ghost', vault.getMeta()!.createdAt);
+        const originalMeta = await fs.promises.readFile(metaPath, 'utf8');
+        const originalState = await fs.promises.readFile(statePath, 'utf8');
+        const realOpen = fs.promises.open;
+        const openSpy = failure === 'EIO' ? vi.spyOn(fs.promises, 'open').mockImplementation(async (...args) => {
+          if (args[0] === metaPath) throw Object.assign(new Error(failure), { code: failure });
+          return realOpen(...args);
+        }) : null;
+        if (!openSpy) await fs.promises.writeFile(metaPath, failure === 'malformed JSON' ? '{' : '{}');
+        try {
+          expect(await vault.clearOrphaned()).toMatchObject({ ok: false });
+          expect(vault.getMeta()?.orphaned?.name).toBe('保留的标记');
+          expect(await fs.promises.readFile(statePath, 'utf8')).toBe(originalState);
+        } finally {
+          openSpy?.mockRestore();
+          if (!openSpy) await fs.promises.writeFile(metaPath, originalMeta);
+        }
+        expect(await vault.clearOrphaned()).toBeNull();
+        expect(vault.getMeta()?.orphaned).toBeUndefined();
+        expect(JSON.parse(await fs.promises.readFile(statePath, 'utf8'))).toMatchObject({ state: 'cleared' });
+      },
+    );
+
+    it('clearOrphaned: meta 真正缺失时只清内存，不写入代次状态', async () => {
+      const vault = makeVault();
+      await vault.open();
+      expect(await vault.markOrphaned('已卸载')).toBeNull();
+      const metaDir = path.join(libraryRoot, '.cindy-library');
+      const statePath = libraryOrphanStateFile(metaDir, 'test-ghost', vault.getMeta()!.createdAt);
+      const originalState = await fs.promises.readFile(statePath, 'utf8');
+      await fs.promises.unlink(path.join(metaDir, 'meta.json'));
+      expect(await vault.clearOrphaned()).toBeNull();
+      expect(vault.getMeta()?.orphaned).toBeUndefined();
+      expect(await fs.promises.readFile(statePath, 'utf8')).toBe(originalState);
+    });
+
+    it('clearOrphaned: 磁盘 meta.json 已换代时零覆写、不删新代次状态文件', async () => {
+      const metaDir = path.join(libraryRoot, '.cindy-library');
+      const metaPath = path.join(metaDir, 'meta.json');
+      // 旧实例在 createdAt=100 + 老式 orphaned 的代次上打开（内存里带着 orphaned）。
+      fs.mkdirSync(metaDir, { recursive: true });
+      fs.writeFileSync(metaPath, JSON.stringify({
+        version: 1, ghostId: 'test-ghost', createdAt: 100, orphaned: { at: 1, name: '旧代次' },
+      }, null, 2));
+      const vault = makeVault();
+      await vault.open();
+      expect(vault.getMeta()?.orphaned?.name).toBe('旧代次');
+      // 旧实例打开之后，磁盘被原子换入同 owner、createdAt=999 且带老式 orphaned 的新对象。
+      const replacement = path.join(metaDir, 'next.json');
+      fs.writeFileSync(replacement, JSON.stringify({
+        version: 1, ghostId: 'test-ghost', createdAt: 999, orphaned: { at: 5, name: '新代次' },
+      }, null, 2));
+      fs.renameSync(replacement, metaPath);
+      // 新代次自己的状态文件也必须原样保留。
+      const newStateFile = libraryOrphanStateFile(metaDir, 'test-ghost', 999);
+      fs.writeFileSync(newStateFile, JSON.stringify({
+        version: 1, ghostId: 'test-ghost', metaCreatedAt: 999, state: 'orphaned', at: 6, name: '新代次标记',
+      }, null, 2));
+      const beforeMeta = fs.readFileSync(metaPath, 'utf8');
+      const beforeMarker = fs.readFileSync(newStateFile, 'utf8');
+
+      expect(await vault.clearOrphaned()).toBeNull();
+      expect(vault.getMeta()?.orphaned).toBeUndefined();
+      expect(fs.readFileSync(metaPath, 'utf8')).toBe(beforeMeta);
+      expect(fs.readFileSync(newStateFile, 'utf8')).toBe(beforeMarker);
+      expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: true });
+    });
+
+    it('clearOrphaned: 在写本代次 cleared 状态期间并发换入 createdAt=999 也不触碰新代次', async () => {
+      const metaDir = path.join(libraryRoot, '.cindy-library');
+      const metaPath = path.join(metaDir, 'meta.json');
+      const oldMeta = JSON.stringify({
+        version: 1, ghostId: 'test-ghost', createdAt: 100, orphaned: { at: 1, name: '旧代次' },
+      }, null, 2);
+      fs.mkdirSync(metaDir, { recursive: true });
+      fs.writeFileSync(metaPath, oldMeta);
+      const vault = makeVault();
+      await vault.open();
+      const newStateFile = libraryOrphanStateFile(metaDir, 'test-ghost', 999);
+      let swapped = false;
+      const realOpen = fs.promises.open;
+      const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation((async (target, flags, mode) => {
+        if (!swapped && String(target).includes('cindy-library') && String(target).endsWith('.tmp')) {
+          swapped = true;
+          const replacement = path.join(metaDir, 'next.json');
+          fs.writeFileSync(replacement, JSON.stringify({
+            version: 1, ghostId: 'test-ghost', createdAt: 999, orphaned: { at: 5, name: '新代次' },
+          }, null, 2));
+          fs.renameSync(replacement, metaPath);
+          fs.writeFileSync(newStateFile, JSON.stringify({
+            version: 1, ghostId: 'test-ghost', metaCreatedAt: 999, state: 'orphaned', at: 6, name: '新代次标记',
+          }, null, 2));
+        }
+        return realOpen(target, flags, mode);
+      }) as typeof fs.promises.open);
+      try {
+        expect(await vault.clearOrphaned()).toBeNull();
+      } finally {
+        openSpy.mockRestore();
+      }
+      expect(swapped).toBe(true);
+      expect(vault.getMeta()?.orphaned).toBeUndefined();
+      expect(JSON.parse(fs.readFileSync(metaPath, 'utf8'))).toMatchObject({ createdAt: 999 });
+      expect(JSON.parse(fs.readFileSync(newStateFile, 'utf8'))).toMatchObject({
+        metaCreatedAt: 999, state: 'orphaned', name: '新代次标记',
+      });
+      expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: true });
+      // 旧代次自己的 cleared 文件只影响旧代次，物理路径与新代次不相交。
+      expect(fs.readFileSync(metaPath, 'utf8')).not.toBe(oldMeta);
+    });
+
+    it('clearOrphaned: 本代次状态写成 cleared、别的代次状态文件不动', async () => {
+      const vault = makeVault();
+      await vault.open();
+      const metaDir = path.join(libraryRoot, '.cindy-library');
+      const createdAt = vault.getMeta()!.createdAt;
+      const foreignStateFile = libraryOrphanStateFile(metaDir, 'test-ghost', createdAt + 1);
+      fs.writeFileSync(foreignStateFile, JSON.stringify({
+        version: 1, ghostId: 'test-ghost', metaCreatedAt: createdAt + 1, state: 'orphaned', at: 8, name: '别的代次',
+      }, null, 2));
+      const foreignMarker = fs.readFileSync(foreignStateFile, 'utf8');
+      expect(await vault.clearOrphaned()).toBeNull();
+      // 别的代次的文件不属于本实例，绝不能被删或改。
+      expect(fs.readFileSync(foreignStateFile, 'utf8')).toBe(foreignMarker);
+      expect(await readLibraryOverviewCold(libraryRoot, 'test-ghost')).toMatchObject({ orphaned: false });
+    });
+
+    it('readEffectiveLibraryOrphaned: 非阻塞有界读，超尺寸与非普通文件安全回退', async () => {
+      const metaDir = path.join(libraryRoot, '.cindy-library');
+      fs.mkdirSync(metaDir, { recursive: true });
+      const meta = { ghostId: 'test-ghost', createdAt: 1 };
+      const markerPath = libraryOrphanStateFile(metaDir, meta.ghostId, meta.createdAt);
+      // 64 KiB 上限之外：直接回退，不读取整份内容。
+      fs.writeFileSync(markerPath, JSON.stringify({
+        version: 1, ghostId: 'test-ghost', metaCreatedAt: 1, state: 'orphaned', at: 1, name: 'x'.repeat(70 * 1024),
+      }));
+      expect(await readEffectiveLibraryOrphaned(metaDir, meta)).toBeUndefined();
+      // 非普通文件（目录）同样回退。
+      fs.rmSync(markerPath, { force: true });
+      fs.mkdirSync(markerPath);
+      expect(await readEffectiveLibraryOrphaned(metaDir, meta)).toBeUndefined();
+      fs.rmdirSync(markerPath);
+      // 正常状态可读，且 POSIX 下 open 带 O_NONBLOCK / O_NOFOLLOW。
+      fs.writeFileSync(markerPath, JSON.stringify({
+        version: 1, ghostId: 'test-ghost', metaCreatedAt: 1, state: 'orphaned', at: 2, name: 'ok',
+      }));
+      const flagsSeen: number[] = [];
+      const realOpen = fs.promises.open;
+      const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation((async (target, flags, mode) => {
+        if (String(target) === markerPath) flagsSeen.push(Number(flags));
+        return realOpen(target, flags, mode);
+      }) as typeof fs.promises.open);
+      try {
+        expect(await readEffectiveLibraryOrphaned(metaDir, meta)).toEqual({ at: 2, name: 'ok' });
+      } finally {
+        openSpy.mockRestore();
+      }
+      expect(flagsSeen).toHaveLength(1);
+      if (fs.constants.O_NOFOLLOW) {
+        expect(flagsSeen[0] & fs.constants.O_NOFOLLOW).toBe(fs.constants.O_NOFOLLOW);
+      }
+      if (process.platform !== 'win32') {
+        expect(flagsSeen[0] & fs.constants.O_NONBLOCK).toBe(fs.constants.O_NONBLOCK);
+      }
+      // cleared 状态直接屏蔽老式 meta.orphaned；删除状态文件才回退老字段。
+      fs.writeFileSync(markerPath, JSON.stringify({
+        version: 1, ghostId: 'test-ghost', metaCreatedAt: 1, state: 'cleared', at: 3,
+      }));
+      expect(await readEffectiveLibraryOrphaned(metaDir, { ...meta, orphaned: { at: 9, name: 'legacy' } })).toBeUndefined();
+      fs.rmSync(markerPath, { force: true });
+      expect(await readEffectiveLibraryOrphaned(metaDir, { ...meta, orphaned: { at: 9, name: 'legacy' } }))
+        .toEqual({ at: 9, name: 'legacy' });
+    });
+
+    it('readEffectiveLibraryOrphanedStrict: 仅 ENOENT 回退老布局，I/O 失败/畸形/错代拒绝', async () => {
+      const metaDir = path.join(libraryRoot, '.cindy-library');
+      fs.mkdirSync(metaDir, { recursive: true });
+      const meta = { ghostId: 'test-ghost', createdAt: 1 };
+      // 代次文件缺失（ENOENT）才回退 meta.json 老式字段。
+      expect(await readEffectiveLibraryOrphanedStrict(metaDir, { ...meta, orphaned: { at: 4, name: 'legacy' } }))
+        .toEqual({ at: 4, name: 'legacy' });
+      const markerPath = libraryOrphanStateFile(metaDir, meta.ghostId, meta.createdAt);
+      fs.writeFileSync(markerPath, JSON.stringify({
+        version: 1, ghostId: 'test-ghost', metaCreatedAt: 1, state: 'cleared', at: 2,
+      }));
+      // 已知 cleared 直接生效（屏蔽老字段）。
+      expect(await readEffectiveLibraryOrphanedStrict(metaDir, { ...meta, orphaned: { at: 4, name: 'legacy' } }))
+        .toBeUndefined();
+      // 畸形 JSON / 错代记录都拒绝，不能当 cleared。
+      fs.writeFileSync(markerPath, '{not json');
+      await expect(readEffectiveLibraryOrphanedStrict(metaDir, meta))
+        .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
+      fs.writeFileSync(markerPath, JSON.stringify({
+        version: 1, ghostId: 'test-ghost', metaCreatedAt: 999, state: 'cleared', at: 2,
+      }));
+      await expect(readEffectiveLibraryOrphanedStrict(metaDir, meta))
+        .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
+      // 容错读语义不变：同样的畸形/错代记录仍按「没有可用标记」回退老布局。
+      expect(await readEffectiveLibraryOrphaned(metaDir, { ...meta, orphaned: { at: 4, name: 'legacy' } }))
+        .toEqual({ at: 4, name: 'legacy' });
+      // I/O 失败原样向上抛，容错读仍按回退处理。
+      fs.writeFileSync(markerPath, JSON.stringify({
+        version: 1, ghostId: 'test-ghost', metaCreatedAt: 1, state: 'orphaned', at: 2, name: 'ok',
+      }));
+      const realOpen = fs.promises.open;
+      const openSpy = vi.spyOn(fs.promises, 'open').mockImplementation((async (target, flags, mode) => {
+        if (String(target) === markerPath) throw Object.assign(new Error('injected read failure'), { code: 'EIO' });
+        return realOpen(target, flags, mode);
+      }) as typeof fs.promises.open);
+      try {
+        await expect(readEffectiveLibraryOrphanedStrict(metaDir, meta)).rejects.toMatchObject({ code: 'EIO' });
+        expect(await readEffectiveLibraryOrphaned(metaDir, { ...meta, orphaned: { at: 4, name: 'legacy' } }))
+          .toEqual({ at: 4, name: 'legacy' });
+      } finally {
+        openSpy.mockRestore();
+      }
+      // 合法 orphaned 记录。
+      expect(await readEffectiveLibraryOrphanedStrict(metaDir, meta)).toEqual({ at: 2, name: 'ok' });
+    });
+
+    it('readBoundedSettingsFile*: 无 O_NOFOLLOW 时拒绝有效/悬空符号链接，只有真正 ENOENT 才算缺失', async () => {
+      const metaDir = path.join(libraryRoot, '.cindy-library');
+      fs.mkdirSync(metaDir, { recursive: true });
+      const meta = { ghostId: 'test-ghost', createdAt: 1 };
+      const markerPath = libraryOrphanStateFile(metaDir, meta.ghostId, meta.createdAt);
+      const outside = path.join(tmpRoot, 'outside-cleared.json');
+      if (process.platform === 'win32') {
+        fs.mkdirSync(outside);
+        fs.symlinkSync(outside, markerPath, 'junction');
+      } else {
+        fs.writeFileSync(outside, JSON.stringify({
+          version: 1, ghostId: 'test-ghost', metaCreatedAt: 1, state: 'cleared', at: 2,
+        }));
+        fs.symlinkSync(outside, markerPath, 'file');
+      }
+      const openSpy = vi.spyOn(fs.promises, 'open');
+      try {
+        await expect(readBoundedSettingsFileStrict(markerPath, 65536, { noFollowFlag: null }))
+          .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
+        expect(openSpy.mock.calls.some(([target]) => target === markerPath)).toBe(false);
+      } finally {
+        openSpy.mockRestore();
+      }
+      expect(await readBoundedSettingsFile(markerPath, 65536, { noFollowFlag: null })).toBeNull();
+      await expect(readEffectiveLibraryOrphanedStrict(
+        metaDir, { ...meta, orphaned: { at: 9, name: 'legacy' } }, { noFollowFlag: null },
+      )).rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
+      // 容错概览语义不变：链接不可用按「没有可用标记」回退老布局。
+      expect(await readEffectiveLibraryOrphaned(
+        metaDir, { ...meta, orphaned: { at: 9, name: 'legacy' } }, { noFollowFlag: null },
+      )).toEqual({ at: 9, name: 'legacy' });
+
+      // 悬空链接：open 的 ENOENT 不能被当成真正缺失（不得回退 legacy）。
+      fs.rmSync(markerPath);
+      fs.symlinkSync(path.join(tmpRoot, 'missing-target.json'), markerPath, 'junction');
+      await expect(readBoundedSettingsFileStrict(markerPath, 65536, { noFollowFlag: null }))
+        .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
+      expect(await readBoundedSettingsFile(markerPath, 65536, { noFollowFlag: null })).toBeNull();
+      await expect(readEffectiveLibraryOrphanedStrict(
+        metaDir, { ...meta, orphaned: { at: 9, name: 'legacy' } }, { noFollowFlag: null },
+      )).rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
+
+      // 真正不存在的路径仍返回 missing；普通文件照常可读。
+      expect(await readBoundedSettingsFileStrict(path.join(metaDir, 'absent.json'), 65536, { noFollowFlag: null }))
+        .toEqual({ kind: 'missing' });
+      fs.rmSync(markerPath);
+      fs.writeFileSync(markerPath, JSON.stringify({
+        version: 1, ghostId: 'test-ghost', metaCreatedAt: 1, state: 'orphaned', at: 3, name: 'ok',
+      }));
+      expect(await readBoundedSettingsFileStrict(markerPath, 65536, { noFollowFlag: null }))
+        .toMatchObject({ kind: 'ok' });
     });
   });
 
@@ -1687,6 +2184,36 @@ describe('LibraryVault', () => {
       vi.useRealTimers();
       vi.restoreAllMocks();
       nativeReplace.mockReset();
+    });
+
+    it.each(['clear', 'mark'] as const)('win32 孤立状态 %s 退避期间撤销宿主准入时不发布', async (operation) => {
+      let admitted = true;
+      const assertCurrent = vi.fn(async () => admitted);
+      const vault = makeVault({ assertCurrent });
+      await vault.open();
+      expect(await vault.markOrphaned('原标记')).toBeNull();
+      const metaDir = path.join(libraryRoot, '.cindy-library');
+      const statePath = libraryOrphanStateFile(metaDir, 'test-ghost', vault.getMeta()!.createdAt);
+      const originalState = await fs.promises.readFile(statePath, 'utf8');
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
+      const realRename = fs.promises.rename.bind(fs.promises);
+      let attempts = 0;
+      vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+        if (to === statePath && ++attempts === 1) throw errno('EPERM');
+        await realRename(from, to);
+      });
+      const timer = watchNextFakeTimer();
+      const result = operation === 'clear' ? vault.clearOrphaned() : vault.markOrphaned('不应发布');
+      await timer.timerScheduled;
+      timer.dispose();
+      admitted = false;
+      await vi.runOnlyPendingTimersAsync();
+      expect(await result).toMatchObject({ ok: false });
+      expect(attempts).toBe(1);
+      expect(vault.getMeta()?.orphaned?.name).toBe('原标记');
+      expect(await fs.promises.readFile(statePath, 'utf8')).toBe(originalState);
+      expect(await fs.promises.readdir(path.join(metaDir, 'tmp'))).toEqual([]);
     });
 
     // r4788359418: first open writes meta.json before usageDirectory exists, so the guard alone
