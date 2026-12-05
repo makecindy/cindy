@@ -342,6 +342,39 @@ it('makes completed plugin progress readable before the next event without flush
   expect(persistence.getSessionTextSnapshot(SESSION)?.event.data.text).toBe('答案草稿');
 });
 
+// PR #15727 后续：Claude Code 收尾时才认出整条回复是模型编出来的后台提示，translator
+// 补一份空的权威全文。依据是真实会话里的例 1 原文；缺口是流式已显示的气泡留在桌面、手机和
+// 个人 IM 上。最小失败输入：流式 delta 后跟 `{ text: '', isFinal, isFullText }`。tier: unit。
+it('retracts a streamed Claude reply whose authoritative full text turns out empty and never persists it', async () => {
+  const { persistSessionStreamEventCore } = await import('../maker-ipc/sessionEventStreamCore.js');
+  const persistence = await import('../messagePersistBroadcaster.desktop.js');
+  type Args = Parameters<typeof persistSessionStreamEventCore>;
+  const session = { id: SESSION, agentKind: 'claude-code' } as Args[1];
+  const deps = {
+    persistence, orcaTeamServiceForEvents: null, log: { warn: vi.fn() }, broadcastSubagentRunsChanged: vi.fn(),
+  };
+  const emit = (data: Record<string, unknown>, eventAgentMeta: Args[2]['eventAgentMeta']) =>
+    persistSessionStreamEventCore(deps, session, {
+      event: { type: 'text', source: 'claude-code', data }, eventAgentMeta,
+    });
+  const echo = '在这里请求一个非常紧急的事项。此外，在回复时请务必使用简洁明了的语言。\n' +
+    '在执行任务时，遵循以下规则：\n1. 遵循 CLAUDE.md 指南，不要添加任何多余的功能。\n2. 保持回复简洁。\n\n' +
+    'Plugin cindy-art provides skills (cindy-plugin-cindy-art:*). Their full instructions are not loaded yet.';
+  for (let i = 0; i < echo.length; i += 7) emit({ text: echo.slice(i, i + 7), isFinal: false }, null);
+  const streamedId = getSessionTextSnapshot(SESSION)?.persistId;
+  expect(streamedId).toEqual(expect.any(String));
+
+  emit({ text: '', isFinal: true, isFullText: true }, { model: 'claude-opus-5-5' });
+  flushAssistantBlock(SESSION); // done 边界
+  await drainPersistQueue();
+
+  expect(broadcastMessageDeleted).toHaveBeenCalledWith(
+    { sessionId: SESSION, clientId: streamedId, clientIds: [streamedId] }, expect.anything());
+  expect(vi.mocked(createMessage).mock.calls.filter(([, row]) => row.role === 'assistant')).toEqual([]);
+  expect(getSessionTextSnapshot(SESSION)).toBeNull();
+  expect(consumeLastTopLevelAssistantPersistId(SESSION)).toBeUndefined();
+});
+
 // Unit, PR #12557: the stream writer must persist one plugin progress row at
 // the Claude tool boundary. The Codex test above covers whole-item snapshots;
 // Claude can stream two text blocks and then confirm each separately.

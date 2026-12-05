@@ -549,8 +549,9 @@ describe('Claude Code translator: replies that only echo harness reminders', () 
     expect(events.some((e) => e.type === 'error')).toBe(false);
   });
 
-  it('marks the plugin-and-rules echo for auto-resume and keeps it out of the final text and done result', async () => {
-    // 这一形态正文在前、提示在后，流式开头无法判定，前半段会照常流出；收尾时整条判为假提示。
+  it('retracts the streamed part of the plugin-and-rules echo and marks the turn for auto-resume', async () => {
+    // 这一形态正文在前、提示在后，流式开头无法判定，前半段会照常流出；收尾时整条判为假提示，
+    // 要补一份空的权威全文，让各端把已经显示的部分撤掉。
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(new UsageTracker());
 
@@ -558,7 +559,15 @@ describe('Claude Code translator: replies that only echo harness reminders', () 
     pushEndTurnResult(queue, ctx, ECHO_PLUGIN_RULES);
 
     const events = await drain(queue);
-    expect(textEvents(events).filter((t) => t.isFinal)).toEqual([]);
+    const texts = events.filter((e) => e.type === 'text');
+    const streamed = texts.filter((e) => (e.data as { isFinal?: boolean }).isFinal !== true);
+    expect(streamed.map((e) => (e.data as { text: string }).text).join('')).toContain('在这里请求一个非常紧急的事项');
+    const finals = texts.filter((e) => (e.data as { isFinal?: boolean }).isFinal === true);
+    expect(finals.map((e) => e.data)).toEqual([{ text: '', isFinal: true, isFullText: true }]);
+    // 个人 IM 的分段引擎只把带 agentMeta 的 final 当作整块替换。
+    expect(finals[0]?.agentMeta).toBeTruthy();
+    expect(events.indexOf(finals[0]!)).toBeGreaterThan(events.indexOf(streamed.at(-1)!));
+    expect(events.indexOf(finals[0]!)).toBeLessThan(events.findIndex((e) => e.type === 'done'));
     expect(doneResult(events)).toBe('');
     expect(doneSilentStopFlag(events)).toBe(true);
   });

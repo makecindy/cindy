@@ -113,6 +113,22 @@ describe('createTurnPresenter — buffer-replace 策略(个人 IM 渠道现有�
   });
 });
 
+// PR #15727 后续：Claude Code 收尾时认出整条是假提示，补一份空的权威全文（带 agentMeta）。
+// 缺口：已流出的正文留在 IM 的流式卡片和最终回帖里。tier: unit。
+describe('createTurnPresenter — 空的 Claude 块终稿撤掉已流出的正文', () => {
+  it.each(['buffer-replace', 'finalized-segments'] as const)('%s', (mode) => {
+    const p = createTurnPresenter({ mode });
+    for (const chunk of ['在这里请求一个非常紧急的事项。', '\n\nPlugin cindy-art provides skills (cindy-plugin-cindy-art:*).']) {
+      p.applyText(text(chunk, false, { source: 'claude-code' }));
+    }
+    expect(p.wholeText()).toContain('在这里请求');
+    p.applyText(text('', true, { source: 'claude-code', agentMeta: { requestId: 'msg_1' } }));
+    p.seal();
+    expect(p.wholeText().trim()).toBe('');
+    expect(p.finalText().trim()).toBe('');
+  });
+});
+
 describe('createTurnPresenter — finalized-segments 策略(官方 bot 现有行为)', () => {
   it('isFinal 逐条追加进已定稿段, 不整体替换; 多消息 turn 的正文全部保留', () => {
     const p = createTurnPresenter({ mode: 'finalized-segments' });

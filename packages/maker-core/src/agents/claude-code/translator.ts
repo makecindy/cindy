@@ -1927,8 +1927,10 @@ function handleAssistant(
     const block = blockRaw as { type?: string; text?: string; name?: string; id?: string; input?: unknown; thinking?: string; signature?: string };
     if (block.type === 'text' && typeof block.text === 'string') {
       const prefix = `${parentStreamKey}:`;
-      for (const key of ctx.rt.streamStopTokenByKey.keys()) {
+      let streamedVisible = false;
+      for (const [key, hold] of ctx.rt.streamStopTokenByKey) {
         if (key === parentStreamKey || key.startsWith(prefix)) {
+          streamedVisible ||= hold.emitted;
           ctx.rt.streamStopTokenByKey.delete(key);
         }
       }
@@ -1939,6 +1941,15 @@ function handleAssistant(
         queue.push({
           type: 'text',
           data: { text: visibleText, isFinal: true },
+          source: 'claude-code',
+          agentMeta: assistantMeta,
+        });
+      } else if (streamedVisible && !parentToolUseId && block.text.trim().length > 0) {
+        // 流式时已经放出去的文字，收尾才认出整条是假提示：发一份空的权威全文，
+        // 让各端把已显示的部分撤掉（持久化层据此丢弃这一块并广播删除）。
+        queue.push({
+          type: 'text',
+          data: { text: '', isFinal: true, isFullText: true },
           source: 'claude-code',
           agentMeta: assistantMeta,
         });
