@@ -10,7 +10,8 @@ import { classifyVisionCapability, isByokProviderId, type AgentKind, type Catalo
 import { claudeModelFamily, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
 import { modelImageInputDefault } from '../../shared/modelImageInputOverride.js';
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
-import { USD_TO_CNY_FIXED_RATE, type ModelPricingCatalog } from '../../shared/regionalMoney.js';
+import { type ModelPricingCatalog } from '../../shared/regionalMoney.js';
+import { usdToCnyRate } from '../../shared/usdCnyRate.js';
 import {
   expandMergedSources,
   modelGroupCandidateKey,
@@ -36,7 +37,7 @@ import {
   formatPluginEngineAccountLabel,
   formatProviderAccountLabel,
 } from '../../shared/subscriptionProviderName.js';
-import { defaultModelGroupSourceTier } from '../../shared/providerQuotaSource.js';
+import { isPayAsYouGoRoute } from '../../shared/providerQuotaSource.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
 import { isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { applyRouteWeightStep, type RouteWeightStep } from '../provider-group/scheduler.js';
@@ -234,18 +235,18 @@ function listedPrice(view: ProviderView | undefined, agent: AgentKind, model: Ca
   if (!quote || quote.source === 'subscription-reference') return null;
   const effective = (view.id === 'xd' || isByokProviderId(view.id)) && validPrice(model.cost?.output) ? model.cost.output : quote.outputPerMtok;
   if (!validPrice(effective)) return null;
-  return quote.currency === 'CNY' ? effective / USD_TO_CNY_FIXED_RATE : effective;
+  return quote.currency === 'CNY' ? effective / usdToCnyRate() : effective;
 }
 
 /**
- * 别的电脑上或分享来的来源的标价：只看那个位置目录里这个模型自带的价格(人民币按固定汇率折算)，不借本机同 ID 连接的
- * 参考价或自定价；订阅、没有价格时按没有标价。
+ * 别的电脑上或分享来的来源的标价：只看那个位置目录里这个模型自带的价格，不借本机同 ID 连接的
+ * 参考价或自定价；订阅、没有价格时按没有标价。人民币按 usdToCnyRate() 折成美元。
  */
 function remoteListedPrice(view: ProviderView | undefined, model: CatalogModel | undefined): number | null {
   if (!view || !model || view.access?.kind === 'subscription') return null;
   const output = model.cost?.output;
   if (!validPrice(output)) return null;
-  return model.currency === 'CNY' ? output / USD_TO_CNY_FIXED_RATE : output;
+  return model.currency === 'CNY' ? output / usdToCnyRate() : output;
 }
 
 /**
@@ -524,11 +525,6 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         const supportedEfforts = (modelEntry?.efforts ?? []).filter(isPluginEngineEffort);
         const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
         const acceptsImage = acpCandidateAcceptsImage(detail, candidate.model);
-        const defaultTier = defaultModelGroupSourceTier({
-          agentKind: 'acp',
-          providerId: candidate.providerId,
-          agentDeviceId,
-        });
         const buildFact = (probeAvailable: boolean): ModelGroupCandidateFacts => {
           const poolFact = baseEligible && !candidate.accountId && deps.poolQuota
             ? deps.poolQuota({ agentDeviceId, providerId: candidate.providerId, model: candidate.model, modelName, agentKind: 'acp' }, now, quota)
@@ -555,7 +551,6 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             sourceName: finalSourceName,
             windows: poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null),
             ...(poolFact?.inner ? { inner: poolFact.inner } : {}),
-            defaultTier,
             ...(needsPrice ? { price: null } : {}),
             ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
             ...(acceptsImage !== undefined ? { acceptsImage } : {}),
@@ -633,14 +628,13 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
       const sourceName = accountFact?.label
         ? formatProviderAccountLabel(view ?? { id: candidate.providerId, name: baseSourceName }, accountFact.label)
         : baseSourceName;
-      const defaultTier = defaultModelGroupSourceTier({
-        agentKind: candidate.agentKind,
+      const payAsYouGo = isPayAsYouGoRoute({
+        agent,
         providerId: candidate.providerId,
         agentDeviceId,
         provider: view,
         accountPayAsYouGo: accountFact?.payAsYouGo ?? poolFact?.payAsYouGo,
       });
-      const payAsYouGo = defaultTier === 'fallback';
       const sourceRunning = candidate.accountId
         ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
         : running;
@@ -666,7 +660,6 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         windows: effectiveWindows,
         ...(effectiveInner ? { inner: effectiveInner } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
-        defaultTier,
         ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
         ...(needsPrice
           ? { price: agentDeviceId ? remoteListedPrice(view, model) : listedPrice(view, agent, model, pricing) }

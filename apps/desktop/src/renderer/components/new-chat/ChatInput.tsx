@@ -24,6 +24,7 @@ import { useStableTranslation as useTranslation } from '@/hooks/useStableTransla
 import type { AgentInputReference } from '@cindy/maker-shared/agent-input-projection';
 import { CINDY_MAKE_ENABLED } from '@cindy/maker-shared/cindy-make-feature';
 import { requiresFullAccessConfirmation } from '@cindy/maker-shared/permission-mode';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { AttachmentRejectionStrip, ThumbnailStrip } from './ComposerAttachments';
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from './ComposerCard';
@@ -680,6 +681,8 @@ interface ChatInputProps {
   /** Initial model from session data. When provided, overrides activeModel. */
   initialModel?: string;
   draftModelPending?: boolean;
+  /** Incrementing nonce to play a one-shot border highlight on the model selector pill (e.g. per-workdir auto-switch). */
+  modelChangeCue?: number;
   /** Initial effort from session data. null explicitly means the model has no effort selector. */
   initialEffort?: Effort | null;
   /** 持久化基线档（session.runtimeBaseline.effort）。投影把 effort 折成 null→''（如远程
@@ -746,9 +749,11 @@ interface ChatInputProps {
   voiceConversationActive?: boolean;
   /**
    * Pending messages live in MessageStream. This snapshot supports the
-   * empty-composer steer shortcut.
+   * empty-composer steer shortcut and paused-queue jump-the-queue sends.
    */
   pendingQueue?: QueuedMessage[];
+  /** True while the session's input queue is paused (Stop / restore / uncertain steer). */
+  queuePaused?: boolean;
   /** Queue row currently loaded into this shared composer. */
   queueEditingClientId?: string | null;
   /** Save the shared composer's complete text/reference/attachment snapshot. */
@@ -893,6 +898,7 @@ interface ChatInputProps {
    * 「回复」 on a companion message puts its quote above this composer, ready to type the reply.
    */
   focusRequest?: unknown;
+  shortcutFocusKey?: string;
   /**
    * Whether this composer should consume hardware send / voice / text commands.
    * Split panes keep every ChatInput mounted; only the focused owner may act.
@@ -1275,6 +1281,7 @@ export function ChatInput({
   modelMemoryOverride,
   initialModel,
   draftModelPending,
+  modelChangeCue = 0,
   initialEffort,
   baselineEffort,
   initialProviderId,
@@ -1301,6 +1308,7 @@ export function ChatInput({
   voiceConversationDisabledReason,
   voiceConversationActive = false,
   pendingQueue,
+  queuePaused = false,
   queueEditingClientId = null,
   onQueueEditSubmit,
   onQueueEditCancel,
@@ -1327,6 +1335,7 @@ export function ChatInput({
   disableAutofocus = false,
   focusOnStorageKeyChange = false,
   focusRequest,
+  shortcutFocusKey,
   ownsHardwareComposerActions = true,
   extraDirs,
   writableDirs,
@@ -1463,7 +1472,7 @@ export function ChatInput({
   const onComposerTypingRef = useRef(onComposerTyping);
   onComposerTypingRef.current = onComposerTyping;
   // session 切换时 ChatInput/Editor 会复用；推荐资格必须等目标草稿完成水合后再判断。
-  const [, setComposerHydrationGeneration] = useState(0);
+  const [composerHydrationGeneration, setComposerHydrationGeneration] = useState(0);
   // 完整输入框空判断:不仅检查 ProseMirror 文档是否为空,还检查附件、浏览器评论和语音稿。
   // 避免在用户放好了附件/评论/语音稿但正文为空时,仍发起付费的 predictNextPrompt 调用。
   const voiceDraftTextRef = useRef('');
@@ -1578,16 +1587,23 @@ export function ChatInput({
   }, [onStop]);
   const showStopButtonRef = useRef(showStopButton);
   showStopButtonRef.current = showStopButton;
-  // Only surfaces that can steer a running turn (the task view) honor a steer default.
-  const runningDeliveryMode: MessageDeliveryMode = onQueueSteer ? followUpBehavior : 'queue';
+  const visibleQueueHead = pendingQueue?.find((item) => !isHiddenPendingQueueClientId(item.clientId));
+  const hasPausedQueue = Boolean(visibleQueueHead && (queuePaused || visibleQueueHead.held === true));
+  const hasPausedQueueRef = useRef(hasPausedQueue);
+  hasPausedQueueRef.current = hasPausedQueue;
+  // Running turns require engine same-turn steer support (`onQueueSteer`), whereas
+  // an idle paused queue jumps ahead as a normal turn regardless of same-turn steer.
+  const deliveryChoiceContext = showStopButton || hasPausedQueue;
+  const canSteerInCurrentContext = showStopButton ? Boolean(onQueueSteer) : hasPausedQueue;
+  const runningDeliveryMode: MessageDeliveryMode = canSteerInCurrentContext ? followUpBehavior : 'queue';
   const alternateDeliveryMode: MessageDeliveryMode = runningDeliveryMode === 'steer' ? 'queue' : 'steer';
   // The same surfaces offer both modes for one message: with Enter as the send key,
   // modifier+Enter (and modifier+click) sends it the other way. Key handlers read the ref.
-  const canSteerRunningTurnRef = useRef(Boolean(onQueueSteer));
-  canSteerRunningTurnRef.current = Boolean(onQueueSteer);
+  const canSteerRunningTurnRef = useRef(canSteerInCurrentContext);
+  canSteerRunningTurnRef.current = canSteerInCurrentContext;
   // What a click or the configured submit command sends: the follow-up default
-  // while a turn runs, an ordinary send otherwise.
-  const defaultDeliveryMode: MessageDeliveryMode = showStopButton ? runningDeliveryMode : 'queue';
+  // while a turn runs or the queue is paused, an ordinary send otherwise.
+  const defaultDeliveryMode: MessageDeliveryMode = deliveryChoiceContext ? runningDeliveryMode : 'queue';
 
   // turnGen 继续作为 renderer 侧请求代次；跨 session / 新 turn 的真实归属由
   // promptRecommendationStore 的 sessionId + completion revision + requestSeq 保证。
@@ -3097,6 +3113,7 @@ export function ChatInput({
         // send and voice state machines.
         const enterIntent = resolveComposerEnterIntent(event, getComposerSendShortcutPreference(), {
           turnRunning: showStopButtonRef.current,
+          queuePaused: hasPausedQueueRef.current,
           platform: window.electronAPI?.platform,
           followUpBehavior: getComposerFollowUpBehavior(),
           alternateOnModifier: canSteerRunningTurnRef.current,
@@ -3856,6 +3873,7 @@ export function ChatInput({
       const editorForEnter = editorRef.current;
       const enterIntent = resolveComposerEnterIntent(event, sendShortcutPreference, {
         turnRunning: showStopButtonRef.current,
+        queuePaused: hasPausedQueueRef.current,
         platform,
         followUpBehavior: getComposerFollowUpBehavior(),
         alternateOnModifier: canSteerRunningTurnRef.current,
@@ -4604,6 +4622,17 @@ export function ChatInput({
     }
   }, [editor, storageKey]);
 
+  // A shortcut can arrive before the session gate, editor or draft is ready.
+  // Focus only this hydrated editor. Native typing then uses its normal draft path.
+  const consumedShortcutFocus = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!shortcutFocusKey || consumedShortcutFocus.current === shortcutFocusKey ||
+        !editor || editor.isDestroyed || composerTypingLocked || !editor.isEditable ||
+        !hasHydratedRef.current || editorStorageKeyRef.current !== storageKey) return;
+    consumedShortcutFocus.current = shortcutFocusKey;
+    editor.view.focus();
+  }, [shortcutFocusKey, editor, composerTypingLocked, storageKey, composerHydrationGeneration]);
+
   // A focus request from the owner (see the `focusRequest` prop). The caret goes back to where
   // it was; an editor that already has focus (mid IME composition included) is left alone.
   const focusRequestRef = useRef(focusRequest);
@@ -4987,8 +5016,14 @@ export function ChatInput({
   // Slash 指令与 $意识一致:doc 保持可逐字编辑的普通文本,完整命中当前 roster
   // 时才由 decoration 显示确认胶囊。异步 roster 刷新不进入 keystroke 热路径。
   useEffect(() => {
-    setSlashCommandRoster(editor, composerSlashCommands);
-  }, [editor, composerSlashCommands]);
+    const roster = buddy
+      ? composerSlashCommands.map((command) => {
+          const buddyLabel = buddySkillLabel(command, buddy);
+          return buddyLabel ? { ...command, buddyLabel } : command;
+        })
+      : composerSlashCommands;
+    setSlashCommandRoster(editor, roster);
+  }, [editor, composerSlashCommands, buddy]);
   // 意识指令源($ 触发):复用窗口级已装意识快照,避免输入触发符时同步扫盘。
   // 目录级禁用同判:被禁用的意识不进 $ 菜单(与胶囊 / 发送期展开同源)。
   const isGhostSigil = trigger.kind === 'slash' && trigger.sigil === '$';
@@ -9717,11 +9752,11 @@ export function ChatInput({
       !hasVoiceDraftText &&
       !voiceBusyOnCurrentComposer,
   );
-  // 任务运行中、主槽是可用的发送键、当前界面能插话时,这条消息有「排队 / 插话」两种发法:
+  // 任务运行中（或队列暂停）、主槽是可用的发送键、当前界面能插话时,这条消息有「排队 / 插话」两种发法:
   // 发送键的悬停提示换成 SendDeliveryTip。录音、编辑排队消息、松手发送期间保持原有提示。
   const deliveryChoiceAvailable =
-    showStopButton &&
-    Boolean(onQueueSteer) &&
+    deliveryChoiceContext &&
+    canSteerInCurrentContext &&
     !queueEditActive &&
     !mainSlotIsStop &&
     !mainSlotIsVoice &&
@@ -10441,6 +10476,7 @@ export function ChatInput({
                   {!sessionModelLoading && <ModelSelector
                     purpose="chat"
                     draftModelPending={draftModelPending}
+                    changeCue={modelChangeCue}
                     openRequest={modelPickerRequest}
                     toggleRequest={shortcutModelPickerToggleRequest}
                     shortcut={
@@ -10796,7 +10832,7 @@ export function ChatInput({
                             ? t('newChat.chatInput.voiceInput.releaseToSend')
                             : voiceInput.isListening && !sendButtonDisabled
                               ? `${t('newChat.chatInput.voiceInput.finishAndSend')} · ${composerSendShortcutLabel}`
-                              : showStopButton
+                              : deliveryChoiceContext
                                 ? `${t(`newChat.sendButton.${runningDeliveryMode}`)} · ${composerSendShortcutLabel}`
                                 : !sendButtonDisabled
                                   ? composerSendShortcutPreference === 'modifier-enter'
@@ -10846,7 +10882,7 @@ export function ChatInput({
                                 ? t('bots.voiceMode.startConversation')
                                 : queueEditActive
                                 ? t('newChat.pendingQueue.editSaveAria')
-                                : showStopButton
+                                : deliveryChoiceContext
                                   ? t(`newChat.sendButton.${runningDeliveryMode}`)
                                   : [t('newChat.sendButton.send'), draftModelStatus].filter(Boolean).join(' · ')
                             }

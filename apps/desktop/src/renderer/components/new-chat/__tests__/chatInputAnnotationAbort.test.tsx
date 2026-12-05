@@ -6,6 +6,7 @@
  * 相同:外部宿主服务全部惰性,编辑器、输入框状态与发送派发真实运行。
  */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
 import * as cindyImport from '@/cindy-brain/importCindyFile';
@@ -608,6 +609,27 @@ it('keeps unsaved editor text when an unmounted composer finishes caching an ima
   } finally {
     vi.useRealTimers();
   }
+});
+
+// #15768, unit. A shortcut arriving while the destination is read-only must
+// survive until that editor can accept input, even with another composer mounted.
+it('types one character only in the newly writable shortcut destination without sending', async () => {
+  supplyRangeGeometry();
+  const previous = renderComposer({ draftKey: 'shortcut-a', shortcutFocusKey: 'entry-a' });
+  const first = await waitFor(() => {
+    expect(previous.container.querySelector('.ProseMirror')).toBe(document.activeElement);
+    return document.activeElement!;
+  });
+  const next = renderComposer({ draftKey: 'shortcut-b', shortcutFocusKey: 'entry-b', disabled: true });
+  expect(first).toBe(document.activeElement);
+  next.rerender(<ChatInput {...next.props} disabled={false} />);
+  const destination = next.container.querySelector('.ProseMirror');
+  await waitFor(() => expect(document.activeElement).toBe(destination));
+  await userEvent.keyboard('x');
+  expect(destination?.textContent).toBe('x');
+  expect(first.textContent).toBe('');
+  expect(next.props.onSend).not.toHaveBeenCalled();
+  expect(previous.props.onSend).not.toHaveBeenCalled();
 });
 
 // Companion chat 「回复」 bug: the quote appeared above the composer but focus stayed on the
@@ -1214,6 +1236,13 @@ it('shows the buddy Skill name and submits the selected invocation for each same
       else fireEvent.mouseDown(row);
     });
     await waitFor(() => expect(h.editor!.getText().trim()).toBe(`/${invocation}`));
+    // #15749 / unit: the real editor previously rendered the entire internal
+    // invocation after selection even though the menu displayed the buddy name.
+    if (invocation === buddyCommand) {
+      expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')?.textContent).toBe(`${buddyName}:`);
+    } else {
+      expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')).toBeNull();
+    }
     const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
     await waitFor(() => expect(send.disabled).toBe(false));
     await act(async () => { fireEvent.click(send); });

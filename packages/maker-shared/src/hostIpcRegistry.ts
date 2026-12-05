@@ -32,9 +32,13 @@ import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.
 import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
 import { MAKER_CONTEXT_WINDOW_IPC } from './hostIpcEntries/makerContextWindow.js';
 import { MAKER_CORE_SETTINGS_IPC } from './hostIpcEntries/makerCoreSettings.js';
+import { MAKER_MODEL_FAVORITES_IPC } from './hostIpcEntries/makerModelFavorites.js';
+import { MAKER_MODEL_SETTINGS_IPC } from './hostIpcEntries/makerModelSettings.js';
+import { MAKER_RUNTIME_ROUTES_IPC } from './hostIpcEntries/makerRuntimeRoutes.js';
 import { MAKER_SESSION_BACKGROUND_ACTIVITY_IPC } from './hostIpcEntries/makerSessionBackgroundActivity.js';
 import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
 import { MAKER_SIDE_CHAT_IPC } from './hostIpcEntries/makerSideChat.js';
+import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
 
 /** Who may call an entry. Only the profile bearer (`local-api:*`) is admitted on the generic route. */
 export type HostIpcAudience = 'local';
@@ -72,10 +76,22 @@ export type HostIpcSchema = (
     readonly enum?: readonly string[];
   }
   | { readonly type: 'number'; readonly integer?: boolean }
-  | { readonly type: 'boolean' }
+  | { readonly type: 'boolean'; readonly literal?: boolean }
   | { readonly type: 'void' }
   | { readonly type: 'array'; readonly items: HostIpcSchema; readonly maxItems?: number }
   | { readonly type: 'object'; readonly properties: Readonly<Record<string, HostIpcSchema>> }
+  | {
+    /** Plain object with user-data keys; validation reports keyless `${at}[*]` so keys are never logged. */
+    readonly type: 'record';
+    readonly values: HostIpcSchema;
+    readonly maxEntries?: number;
+    readonly maxKeyLength?: number;
+  }
+  | {
+    /** Union of allowed schemas; succeeds when any variant matches. */
+    readonly type: 'oneOf';
+    readonly variants: readonly HostIpcSchema[];
+  }
 ) & {
   /** Object property or trailing positional param: may be absent (JSON drops `undefined`; proxy trims trailing `undefined`). */
   readonly optional?: boolean;
@@ -143,9 +159,13 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-compaction': MAKER_COMPACTION_IPC,
   'maker-context-window': MAKER_CONTEXT_WINDOW_IPC,
   'maker-core-settings': MAKER_CORE_SETTINGS_IPC,
+  'maker-model-favorites': MAKER_MODEL_FAVORITES_IPC,
+  'maker-model-settings': MAKER_MODEL_SETTINGS_IPC,
+  'maker-runtime-routes': MAKER_RUNTIME_ROUTES_IPC,
   'maker-session-background-activity': MAKER_SESSION_BACKGROUND_ACTIVITY_IPC,
   'maker-session-background-tasks': MAKER_SESSION_BACKGROUND_TASKS_IPC,
   'maker-side-chat': MAKER_SIDE_CHAT_IPC,
+  'maker-usage': MAKER_USAGE_IPC,
 };
 
 const byChannel = (a: HostIpcEntry, b: HostIpcEntry) => (a.channel < b.channel ? -1 : a.channel > b.channel ? 1 : 0);
@@ -217,7 +237,9 @@ export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'v
       if (schema.integer && !Number.isInteger(value)) return `${at} must be an integer`;
       return null;
     case 'boolean':
-      return typeof value === 'boolean' ? null : `${at} must be a boolean`;
+      if (typeof value !== 'boolean') return `${at} must be a boolean`;
+      if (schema.literal !== undefined && value !== schema.literal) return `${at} is not an allowed value`;
+      return null;
     case 'array': {
       if (!Array.isArray(value)) return `${at} must be an array`;
       if (schema.maxItems !== undefined && value.length > schema.maxItems) return `${at} has too many items`;
@@ -239,6 +261,24 @@ export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'v
         if (problem) return problem;
       }
       return null;
+    }
+    case 'record': {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return `${at} must be an object`;
+      const record = value as Record<string, unknown>;
+      const keys = Object.keys(record);
+      if (schema.maxEntries !== undefined && keys.length > schema.maxEntries) return `${at} has too many entries`;
+      for (const key of keys) {
+        if (schema.maxKeyLength !== undefined && key.length > schema.maxKeyLength) return `${at}[*] key is too long`;
+        const problem = checkHostIpcValue(schema.values, record[key], `${at}[*]`);
+        if (problem) return problem;
+      }
+      return null;
+    }
+    case 'oneOf': {
+      for (const variant of schema.variants) {
+        if (checkHostIpcValue(variant, value, at) === null) return null;
+      }
+      return `${at} did not match any allowed shape`;
     }
   }
 }

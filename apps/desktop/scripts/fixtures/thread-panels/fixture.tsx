@@ -40,6 +40,15 @@ const actionReplies = [
     reactions: withReactions ? [{ emoji: '👍', count: 1, me: false }] : [],
   })),
 ];
+const mentionMembers = [
+  { actorId: 'me', botId: 'me', actorKind: 'human' as const, isSelf: true, name: 'You', role: 'owner' as const, status: 'active' as const, avatar: '', avatarColor: '' },
+  { actorId: 'peer-1', botId: 'peer-1', actorKind: 'human' as const, isSelf: false, name: '林安', role: 'admin' as const, department: '产品设计', status: 'active' as const, avatar: '', avatarColor: '' },
+  { actorId: bot.id, botId: bot.id, actorKind: 'bot' as const, isOwned: true, name: bot.name, status: 'active' as const, avatar: bot.avatar, avatarColor: '' },
+];
+const mentionRoot = { ...root, authorKind: 'user' as const, isSelf: false, authorBotId: 'peer-1', authorName: '林安', content: '大家看下这个方案有没有遗漏？' };
+const mentionReplies = [
+  { ...root, id: 'reply-bot', sequence: 2, content: '我这边确认没问题，随时可以开始。' },
+];
 const report = '| 日期 | 站点 | 访问量 | 下载点击 | 访客 |\n| --- | --- | --- | --- | --- |\n| `2026-10-28` | `shop-cindy` | 4388 | 1048 | 759 |\n| `2026-10-29` | `shop-cindy` | 3621 | 639 | 466 |';
 const reportName = '2026-10-29-Cindy双站逐日来源明细-完整报表.csv';
 const reportRoot = { ...root, content: report + '\n\n交付物：逐日、分来源明细，可用 Excel 打开。', attachments: [
@@ -75,9 +84,9 @@ function Scenario({ kind }: { kind: string }) {
         <button type="button" onClick={() => setClosed(false)} data-ui-page-control>Reopen thread</button> : null}
     </div>
     {closed ? <span data-closed="" /> : kind.startsWith('group') ? <ChatThreadPanel
-      group={{ id: 'fixture-group', members: [], supportsMessageReaders: kind === 'group-narrow',
-        messages: [kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : root] } as unknown as BotGroupDetail}
-      rootId="root" onClose={() => setClosed(true)} /> : <BotDmThreadPanel
+      group={{ id: 'fixture-group', members: kind === 'group-member-mention' ? mentionMembers : [], supportsMessageReaders: kind === 'group-narrow',
+        messages: [kind === 'group-narrow' ? reportRoot : kind === 'group-actions' ? actionRoot : kind === 'group-member-mention' ? mentionRoot : root] } as unknown as BotGroupDetail}
+      rootId="root" onOpenBotChat={kind === 'group-member-mention' ? () => undefined : undefined} canOpenBotChat={member => member?.botId === bot.id} onClose={() => setClosed(true)} /> : <BotDmThreadPanel
       bot={bot} rootSessionId="fixture-main" rootClientId="root"
       state={kind === 'failed' ? { kind: 'failed', message: '暂时无法打开话题 · Could not open topic' } : { kind: 'opening' }}
       mentions={[]} lastAssistantAt={null} onRetry={() => undefined} onClose={() => setClosed(true)} />}
@@ -109,8 +118,8 @@ void mountPage({
           readers: [{ actorId: 'fixture-reader', name: 'Fixture reader', readAt: null, formerMember: true }],
         } }),
         thread: async () => ({ ok: true,
-          root: ctx.case === 'group-actions' ? actionRoot : ctx.case === 'group-narrow' ? reportRoot : ['group-attachments', 'group-cache-pending'].includes(ctx.case) ? { ...root, content: '图片附件验收 · Attachment check' } : root,
-          replies: ctx.case === 'group-actions' ? actionReplies : ctx.case === 'group-narrow' ? [narrowSelfReply] : [], hasMore: false, following }),
+          root: ctx.case === 'group-actions' ? actionRoot : ctx.case === 'group-narrow' ? reportRoot : ctx.case === 'group-member-mention' ? mentionRoot : ['group-attachments', 'group-cache-pending'].includes(ctx.case) ? { ...root, content: '图片附件验收 · Attachment check' } : root,
+          replies: ctx.case === 'group-actions' ? actionReplies : ctx.case === 'group-member-mention' ? mentionReplies : ctx.case === 'group-narrow' ? [narrowSelfReply] : [], hasMore: false, following }),
         reply: async (input: unknown) => { sends.push(input); return { ok: true, messageId: 'fixture-image-reply' }; },
         followThread: async (input: { following: boolean }) => {
           following = input.following;

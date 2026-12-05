@@ -9,7 +9,7 @@ describe('parseHelperMessage', () => {
     expect(parseHelperMessage({ type: 'panel', open: true })).toEqual({ type: 'panel', open: true });
     expect(parseHelperMessage({ type: 'open-session', sessionId: 's1' })).toEqual({ type: 'open-session', sessionId: 's1' });
     expect(parseHelperMessage({ type: 'refresh', extra: 1 })).toEqual({ type: 'refresh' });
-    expect(parseHelperMessage({ type: 'open-remote-control-settings' })).toEqual({ type: 'open-remote-control-settings' });
+    expect(parseHelperMessage({ type: 'open-device-management' })).toEqual({ type: 'open-device-management' });
   });
 
   // Routing tree (2026-12-03), unit: the scope message the tabs send was dropped by this parser,

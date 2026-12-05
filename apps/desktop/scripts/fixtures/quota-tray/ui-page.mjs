@@ -5,12 +5,13 @@ export default {
   real: 'QuotaTray, its settings/detail/usage pages, shared presentation contract and buildMenubarView',
   notCovered: 'OS tray hover, native window positioning, persisted user settings and Swift rendering',
   cases: {
-    'usage-money': { about: 'Token-first usage totals and full currency precision on paid spend and fee-only rows', viewport: { width: 320, height: 700 } },
+    'usage-money': { about: 'Token-first usage totals and full currency precision on paid spend and fee-only task rows', viewport: { width: 320, height: 700 } },
     default: { about: 'Eight unread tasks, default clipping, settings, provider details and usage navigation' },
     crowded: { about: 'Nine sources at the widest panel: every value on one line inside its column, tubes level', viewport: { width: 368, height: 700 } },
     'detail-fit': { about: 'A four-window plugin engine detail settles at one height when the window follows the card' },
     'capacity-plans': { about: 'Local subscription capacity FactCard provenance expansion and Usage page Plans ranking tab', viewport: { width: 332, height: 700 } },
     devices: { about: 'Header device button (others online, controlled dot) and the devices page with offline folded away' },
+    'usage-lens': { about: 'Usage chart opens on the model tab; the engine tab names each plugin engine', viewport: { width: 332, height: 760 } },
   },
   async check(page, ui) {
     await page.locator('html[data-quota-painted=true]').waitFor();
@@ -19,6 +20,7 @@ export default {
     if (ui.case === 'detail-fit') return checkDetailFit(page, ui);
     if (ui.case === 'capacity-plans') return checkCapacityPlans(page, ui);
     if (ui.case === 'devices') return checkDevices(page, ui);
+    if (ui.case === 'usage-lens') return checkUsageLens(page, ui);
     const natural = Number(await page.locator('html').getAttribute('data-quota-natural-height'));
     await page.setViewportSize({ width: 332, height: Math.ceil(natural) });
     const count = await page.locator('.task-row').count();
@@ -54,7 +56,6 @@ export default {
     await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
     await page.getByRole('button', { name: await ui.t('menubar.ui.range7'), exact: true }).click();
     await ui.capture('usage');
-    await page.getByRole('button', { name: await ui.t('menubar.ui.listTasks'), exact: true }).click();
     await page.locator('.usage-page .task-row').click();
     if (await page.locator('html').getAttribute('data-opened-session') !== 'usage-task') {
       throw new Error('Usage task did not open its session');
@@ -135,7 +136,8 @@ export default {
 };
 
 // #14329 + token-first usage: verify primary token totals and preserve full localized currency
-// precision on paid spend and zero-token fee-only model/task rows across the 10,000 cutoff.
+// precision on paid spend and zero-token fee-only task rows across the 10,000 cutoff. (Fee-only
+// model rows went with the model list under the chart, owner feedback 2026-12-05.)
 async function checkUsageMoney(page, ui) {
   const amount = (value, currency = 'CNY') => new Intl.NumberFormat(ui.locale, { style: 'currency', currency }).format(value);
   await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
@@ -147,7 +149,6 @@ async function checkUsageMoney(page, ui) {
   const auxiliary = await ui.t('usageHistory.auxiliary.label');
   const auxiliaryRow = usage.locator('.tile .setting').filter({ has: page.getByText(auxiliary, { exact: true }) });
   await auxiliaryRow.getByText('2.0M', { exact: true }).waitFor();
-  await usage.getByText(amount(100.01), { exact: true }).waitFor();
   await usage.locator('small').filter({ hasText: '10.8M' }).first().waitFor();
   await usage.locator('small').filter({ hasText: amount(10001) }).first().waitFor();
   await ui.capture('usage-range');
@@ -159,7 +160,6 @@ async function checkUsageMoney(page, ui) {
   await usage.locator('small').filter({ hasText: amount(10001) }).first().waitFor();
   if (!(await total.innerText()).startsWith('75.6M')) throw new Error('Selected day lost token-first summary: ' + await total.innerText());
   await ui.capture('usage-day');
-  await page.getByRole('button', { name: await ui.t('menubar.ui.listTasks'), exact: true }).click();
   await usage.getByText('12.4M', { exact: true }).first().waitFor();
   await usage.getByText(amount(26221.17, 'USD'), { exact: true }).waitFor();
   await ui.capture('usage-task');
@@ -239,6 +239,55 @@ function crowdedRowIssues(settled) {
   return settled ? issues.length === 0 : issues;
 }
 
+/**
+ * Owner request 2026-12-05: the usage chart leads with models; engines are the second tab and
+ * name each plugin engine (Antigravity, DSH) instead of one "plugin engine" bucket. The model
+ * list under the chart is gone, since the Models tab already shows the models; today's tasks remain.
+ */
+async function checkUsageLens(page, ui) {
+  await page.getByTitle(await ui.t('menubar.ui.expandUsage'), { exact: true }).click();
+  const usage = page.locator('.usage-page');
+  const modelsTab = usage.getByRole('button', { name: await ui.t('menubar.ui.lensModels'), exact: true });
+  const enginesTab = usage.getByRole('button', { name: await ui.t('menubar.ui.lensEngines'), exact: true });
+  if (await modelsTab.getAttribute('aria-pressed') !== 'true') throw new Error('Usage chart did not open on models');
+  const split = usage.locator('.tile').first();
+  for (const name of ['Opus 5.5', 'GPT-6.2 Astra', await ui.t('menubar.ui.other')]) {
+    await split.locator('.setting').filter({ hasText: name }).first().waitFor();
+  }
+  // Every model row is in the chart's legend; none repeats in a list below it.
+  await usage.locator('.list-title').filter({ hasText: await ui.t('menubar.ui.listTasks') }).waitFor();
+  if (await usage.locator('.setting').count() !== await split.locator('.setting').count()) throw new Error('Model list still under the chart');
+  const headline = usage.locator('.usage-total');
+  const rangeTotal = await headline.innerText();
+  await ui.capture('usage-models');
+  await enginesTab.click();
+  for (const name of ['Codex', 'Claude Code', 'Antigravity', 'DSH']) {
+    await split.locator('.setting').filter({ hasText: name }).first().waitFor();
+  }
+  if (await split.locator('.setting').filter({ hasText: await ui.t('menubar.harness.acp') }).count()) {
+    throw new Error('Engine tab fell back to the generic plugin engine');
+  }
+  if (await headline.innerText() !== rangeTotal) throw new Error('Engine tab changed the range total');
+  await ui.capture('usage-engines');
+
+  const today = async () => {
+    const chart = await usage.locator('.chart').boundingBox();
+    await page.mouse.move(chart.x + chart.width - 1, chart.y + chart.height / 2);
+    const total = Number((await headline.innerText()).trim().split(/\s+/)[0].replace(/M$/, ''));
+    const parts = (await split.locator('.setting b').allTextContents()).map(value => Number(value.replace(/M$/, '')));
+    if (total !== parts.reduce((sum, value) => sum + value, 0)) throw new Error('Today’s legend does not add up to the headline');
+    return total;
+  };
+  const engineToday = await today();
+  if (engineToday !== 54) throw new Error('Today’s total does not match the fixture');
+  await modelsTab.click();
+  if (await today() !== engineToday) throw new Error('Switching usage tabs changed today’s total');
+  await usage.getByRole('button', { name: await ui.t('menubar.ui.range7'), exact: true }).click();
+  if (await today() !== engineToday) throw new Error('Switching the range changed today’s total');
+  await usage.getByRole('button', { name: await ui.t('menubar.ui.range30'), exact: true }).click();
+  await enginesTab.click();
+}
+
 async function checkCapacityPlans(page, ui) {
   await page.locator('.source').first().click();
   await page.locator('.rings').waitFor();
@@ -282,8 +331,8 @@ async function checkDevices(page, ui) {
   await offline.click();
   if (await offline.getAttribute('aria-expanded') !== 'true' || await rows.count() !== 6) throw new Error('Offline devices did not unfold');
   await ui.capture('devices');
-  await page.getByRole('button', { name: await ui.t('menubar.ui.devicesRemoteSettings') }).click();
-  if (await page.locator('html').getAttribute('data-opened-remote-settings') !== 'true') throw new Error('Remote control settings did not open');
+  await page.getByRole('button', { name: await ui.t('menubar.ui.devicesManage') }).click();
+  if (await page.locator('html').getAttribute('data-opened-device-management') !== 'true') throw new Error('Device management did not open');
   await page.getByRole('button', { name: await ui.t('menubar.ui.back'), exact: true }).click();
   await page.locator('.page[data-leaving]').waitFor({ state: 'detached' });
   if (!await button.isVisible()) throw new Error('Overview did not return from the devices page');

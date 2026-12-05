@@ -46,17 +46,20 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
 import { AgentActionRow } from '@/components/chat/AgentActionRow';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
+import { TextLightbox } from '@/components/chat/TextLightbox';
 import { FilePreviewLightboxProvider } from '@/components/chat/FilePreviewLightboxHost';
 import { i18n } from '@/i18n';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { LOCAL_FILE_ORIGIN } from '@/lib/sessionFileOrigin';
+
+const scrollToLine = vi.hoisted(() => vi.fn());
 
 vi.mock('mermaid', () => ({ default: { initialize: vi.fn(), parse: vi.fn() } }));
 vi.mock('@/components/markdown/PlaintextEditor', async () => {
   const { forwardRef, useImperativeHandle } = await import('react');
   return {
     PlaintextEditor: forwardRef(({ initialValue }: { initialValue: string }, ref) => {
-      useImperativeHandle(ref, () => ({ scrollToLine: vi.fn(), search: { clear: vi.fn() } }));
+      useImperativeHandle(ref, () => ({ scrollToLine, search: { clear: vi.fn() } }));
       return <pre>{initialValue}</pre>;
     }),
   };
@@ -163,6 +166,7 @@ function RemoteHarness({ message }: { message?: ChatMessage }) {
 beforeEach(() => {
   sessionMessages = [];
   notifyStore = null;
+  scrollToLine.mockClear();
   readTextFilePreview.mockReset();
   readTextFilePreview.mockResolvedValue({ success: true, data: 'v1', size: 2 });
   chatFetch.mockReset();
@@ -332,4 +336,18 @@ it('keeps the changed prompt when a new edit lands while the refresh is in fligh
   fireEvent.click(screen.getByText(i18n.t('chat.filePreview.changed')));
   await waitFor(() => expect(screen.getByText('v3')).toBeTruthy());
   expect(screen.queryByText(i18n.t('chat.filePreview.changed'))).toBeNull();
+});
+
+// PR #15715: the existing host tests cover plain text without a line target.
+// With a CSV line target the editor must be present before it can navigate.
+it('opens a CSV citation at the requested source line', async () => {
+  const csv = 'name,count\nfirst,1\nsecond,2';
+  readTextFilePreview.mockResolvedValue({ success: true, data: csv, size: csv.length });
+  render(<TextLightbox filePath="/repo/report.csv" initialLine={3} onClose={vi.fn()} />);
+  await waitFor(() => expect(scrollToLine).toHaveBeenCalledWith(3));
+  expect(screen.queryByRole('table')).toBeNull();
+
+  const tableLabel = i18n.t('ccAgent.workdirBrowse.fileBody.spreadsheet.tableView');
+  fireEvent.click(screen.getByRole('radio', { name: tableLabel }));
+  expect(screen.getByRole('table')).toBeTruthy();
 });
