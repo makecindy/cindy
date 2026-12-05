@@ -239,7 +239,9 @@ export function createImOrchestrator(
     channelDefaultRoute: defaultRouteSync,
     // 发送前故障恢复与桌面直发同源；健康上下文交给 Session 原生压缩。
     canSwitchAccount: (sessionId) => canSwitchTaskAccount(sessionId),
-    prepareUnhealthySession: (sessionId, retry) => prepareUnhealthySessionForSend(sessionId, retry),
+    prepareUnhealthySession: async (sessionId, retry, outboundUserClientId) => {
+      await prepareUnhealthySessionForSend(sessionId, retry, outboundUserClientId);
+    },
     ...(canUseModelGroupOverloadFallback
       ? { canUseModelGroupOverloadFallback: (sessionId) => canUseModelGroupOverloadFallback(sessionId) }
       : {}),

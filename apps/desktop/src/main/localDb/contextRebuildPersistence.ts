@@ -20,6 +20,7 @@ export async function commitContextRebuildWithPorts(
       | 'idle-gap';
     sourceUserClientId: string | null;
     handoffCoverage?: HandoffCoverage;
+    followUpHandoff?: string;
     /** 'acp' = plugin engine task; readers that only know the built-in engines ignore it. */
     sourceAgentKind?: 'cc' | 'codex' | 'pi' | 'acp';
     sourceModel?: string | null;
@@ -37,6 +38,7 @@ export async function commitContextRebuildWithPorts(
     markerContent: JSON.stringify({
       handoff,
       handoffCoverage: meta.handoffCoverage,
+      ...(meta.followUpHandoff === undefined ? {} : { followUpHandoff: meta.followUpHandoff }),
       consumed: false,
       reason: meta.reason,
       sourceUserClientId: meta.sourceUserClientId,
