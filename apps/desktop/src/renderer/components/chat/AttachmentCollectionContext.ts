@@ -49,7 +49,7 @@ export const AttachmentCollectionContext = createContext<
   readonly AttachmentCollectionItem[] | null
 >(null);
 /** Marks previews whose host lives in MessageStream's trimmable render window. */
-export const MessageStreamPreviewScope = createContext(false);
+export const MessageStreamPreviewScope = createContext<string | null>(null);
 /** Marks portaled previews opened from a collapsible work group by stable group id. */
 export const WorkGroupPreviewScope = createContext<string | null>(null);
 /** Marks portaled previews whose host can be replaced by a local view-state transition. */

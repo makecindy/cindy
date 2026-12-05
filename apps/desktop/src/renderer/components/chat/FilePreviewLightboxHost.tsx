@@ -117,7 +117,7 @@ export function FileChangedBadge({ onClick }: { onClick(): void }) {
  * 挂在 MessageStream 顶层(会话文件上下文之内),所以远程会话的文件来源与
  * 工作目录都跟着会话走,浮层内容与右侧栏文件浏览器一致。
  */
-export function FilePreviewLightboxProvider({ children }: { children?: ReactNode }) {
+export function FilePreviewLightboxProvider({ children, messageStreamId = null }: { children?: ReactNode; messageStreamId?: string | null }) {
   const { workingDir } = useChatSessionFile();
   const [preview, setPreview] = useState<FilePreviewRequest | null>(null);
   const previewRef = useRef<FilePreviewRequest | null>(null);
@@ -256,7 +256,7 @@ export function FilePreviewLightboxProvider({ children }: { children?: ReactNode
 
   return (
     <FilePreviewLightboxContext.Provider value={value}>
-      <MessageStreamPreviewScope.Provider value={true}>
+      <MessageStreamPreviewScope.Provider value={messageStreamId}>
         {children}
       </MessageStreamPreviewScope.Provider>
       {preview?.kind === 'diff' ? (

@@ -34,6 +34,7 @@ export function useConfirmSwitchAwayIfDirty() {
     async (currentRelPath: string | null, nextRelPath: string | null): Promise<boolean> => {
       if (!currentRelPath || (nextRelPath !== null && currentRelPath === nextRelPath)) return true;
       const handle = getActiveFileBodyHandle();
+      if (handle?.hasUnsavedAnnotationPreview()) return false;
       if (!handle || !handle.isDirty()) return true;
       const choice = await confirmThree({
         title: t('ccAgent.workdirBrowse.confirmSwitchAway.title'),

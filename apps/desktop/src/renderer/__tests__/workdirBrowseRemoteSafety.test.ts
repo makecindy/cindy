@@ -40,6 +40,16 @@ const fileContentSource = readFileSync(
   'utf8',
 );
 
+const fileBodySource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'workdir-browse', 'FileBodyView.tsx'),
+  'utf8',
+);
+
+const markdownImageHostSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'markdown', 'MarkdownImageLightboxHost.tsx'),
+  'utf8',
+);
+
 let sessionSeq = 0;
 function session(partial: Partial<Session>): Session {
   sessionSeq += 1;
@@ -233,6 +243,22 @@ describe('workdir browse remote safety', () => {
     expect(sidebarBrowseSource).not.toContain('__nav-away__');
     expect(sidebarBrowseSource).toContain('confirmSwitchAway(currentSelectedFile, null)');
     expect(dirtyConfirmSource).toContain('nextRelPath: string | null');
+  });
+
+
+  // 测试价值
+  // - 生产入口与可观察结果：文件树切文件、搜索跳转和关闭 active tab 前，
+  //   active FileBodyView 的嵌套图片未保存预览会阻止宿主卸载。
+  // - Bug／规则依据：#11952 round 52 review PRRT_kwDOTgdRUs7AC6XS。
+  // - 现有覆盖缺口：切文件守卫只检查文本编辑器 dirty，Markdown 图片预览没有宿主身份。
+  // - 最小失败输入：FileBodyView 内打开图片并标注 -> 选择另一个文件；修复前直接卸载宿主。
+  // - tier：guard；本文件集中校验跨兄弟组件的切文件守卫契约，失效会丢失未保存笔迹。
+  it('checks the active file body preview before every file-switch host unmount', () => {
+    expect(dirtyConfirmSource).toContain('hasUnsavedAnnotationPreview()');
+    expect(routeSource).toContain('hasUnsavedAnnotationPreview()');
+    expect(fileBodySource).toContain('focusAnnotationPreviewForHost(fileBodyHostId)');
+    expect(fileBodySource).toContain('hostId={fileBodyHostId}');
+    expect(markdownImageHostSource).toContain('PreviewHostScope.Provider value={hostId}');
   });
 
   it('keeps empty workdir from reading local files', () => {

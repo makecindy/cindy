@@ -45,6 +45,7 @@ import {
   Suspense,
   useCallback,
   useEffect,
+  useId,
   useImperativeHandle,
   useLayoutEffect,
   useMemo,
@@ -74,6 +75,7 @@ import {
 import { MermaidLightboxHost } from '@/components/markdown/MermaidLightboxHost';
 import { MermaidSourceEditorHost } from '@/components/markdown/MermaidSourceEditor';
 import { MarkdownImageLightboxHost } from '@/components/markdown/MarkdownImageLightboxHost';
+import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
 import { SelectionQuoteButton } from '@/components/chat/SelectionQuoteButton';
 import { resolveLocalPath, toLocalFileUrl } from '@/lib/localPathResolver';
 import type { RemoteMediaOrigin } from '../../../../shared/remoteMediaUrl';
@@ -208,6 +210,8 @@ export interface FileBodyHandle {
   isDirty(): boolean;
   /** 写入磁盘。无 dirty 时直接 resolve(true) 不做任何 IO。返回 false = 写入失败。 */
   save(): Promise<boolean>;
+  /** Focus and keep an unsaved image preview owned by this file body. */
+  hasUnsavedAnnotationPreview(): boolean;
 }
 
 export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(function FileBodyView(
@@ -228,6 +232,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
   },
   ref,
 ) {
+  const fileBodyHostId = useId();
   const { t } = useTranslation();
   const saveFileShortcut = useAppShortcutDisplay('save-file');
   // chat-text-quote:正文根容器 ref,SelectionQuoteButton 用它判定选区归属。
@@ -591,8 +596,9 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     () => ({
       isDirty: () => allowEdit && editMode && dirty,
       save: () => (allowEdit ? writeToDisk() : Promise.resolve(true)),
+      hasUnsavedAnnotationPreview: () => focusAnnotationPreviewForHost(fileBodyHostId),
     }),
-    [allowEdit, editMode, dirty, writeToDisk],
+    [allowEdit, editMode, dirty, fileBodyHostId, writeToDisk],
   );
 
   // 同步把当前 FileBodyView 的 handle 注册到 module-level singleton,让
@@ -603,9 +609,10 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
     setActiveFileBodyHandle({
       isDirty: () => allowEdit && editMode && dirty,
       save: () => (allowEdit ? writeToDisk() : Promise.resolve(true)),
+      hasUnsavedAnnotationPreview: () => focusAnnotationPreviewForHost(fileBodyHostId),
     });
     return () => setActiveFileBodyHandle(null);
-  }, [allowEdit, editMode, dirty, writeToDisk]);
+  }, [allowEdit, editMode, dirty, fileBodyHostId, writeToDisk]);
 
   // ── find-in-page / search-in-project capture ───────────────────────────
   // 组合键定义在 shared/appShortcuts registry (默认 Ctrl/Cmd+F 与
@@ -1066,7 +1073,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
       <MermaidSourceEditorHost />
       {/* Same event-bridge pattern for rendered markdown images → full-screen
           ImageLightbox on click. */}
-      <MarkdownImageLightboxHost sessionId={sessionId} />
+      <MarkdownImageLightboxHost sessionId={sessionId} hostId={fileBodyHostId} />
       {/* 右上角浮动操作区。
           - markdown:没有切换按钮和未保存 chip,变更后静默自动保存。
           - alwaysEdit (code/text):没有按钮,只在 dirty 时挂 amber "未保存" chip。

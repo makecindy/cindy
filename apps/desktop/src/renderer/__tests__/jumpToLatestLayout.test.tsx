@@ -9,6 +9,9 @@ import { expect, it, vi } from 'vitest';
 
 import { focusBlockingAnnotationPreview } from '../components/chat/messageStreamAnnotationGuard';
 
+const STREAM_A = 'message-stream-A';
+const STREAM_B = 'message-stream-B';
+
 // Execute the real callbacks against React commits: the old history window and
 // the latest window have different heights. A source-string contract would not
 // detect measuring the old DOM before React finishes switching windows. The
@@ -103,7 +106,7 @@ function mountJumpFixture(
       syncMessageViewport: vi.fn(),
       finishProgrammaticScroll: () => false, refreshViewportAnchor: vi.fn(), CHIP_JUMP_SAFETY_MS: 1000,
       clearHistoryWindowAnchor: (sync = false) => {
-        if (focusBlockingAnnotationPreview(windowKey !== null)) return false;
+        if (focusBlockingAnnotationPreview(windowKey !== null, STREAM_A)) return false;
         if (sync) flushSync(() => setFirstVisibleItemKey(null));
         else setFirstVisibleItemKey(null);
         return true;
@@ -177,7 +180,7 @@ it('keeps the historical window while a message image preview has unsaved annota
   vi.useFakeTimers();
   const preview = document.body.appendChild(document.createElement('div'));
   preview.dataset.previewAnnotationUnsaved = 'true';
-  preview.dataset.previewAnnotationTrimHost = '';
+  preview.dataset.previewAnnotationTrimHost = STREAM_A;
   preview.tabIndex = -1;
   const fixture = mountJumpFixture(preview, 'old-history', 8000);
   try {
@@ -289,13 +292,13 @@ it('keeps the historical window when force-follow would unmount an annotation pr
 it('guards the manual scroll-to-tail render-window trim', () => {
   const preview = document.body.appendChild(document.createElement('div'));
   preview.dataset.previewAnnotationUnsaved = 'true';
-  preview.dataset.previewAnnotationTrimHost = '';
+  preview.dataset.previewAnnotationTrimHost = STREAM_A;
   preview.tabIndex = -1;
   const setFirstVisibleItemKey = vi.fn();
   const setIsNearBottom = vi.fn();
   const setUnreadKeys = vi.fn();
   const clearHistoryWindowAnchor = vi.fn(() => {
-    if (focusBlockingAnnotationPreview(true)) return false;
+    if (focusBlockingAnnotationPreview(true, STREAM_A)) return false;
     setFirstVisibleItemKey(null);
     return true;
   });
@@ -388,14 +391,45 @@ it('guards rail navigation re-anchor outside the current window', () => {
 //   重锚直接跳过 DOM 查询。
 // - 最小失败输入：默认尾窗 + 未保存预览 + hostWillBeTrimmed=true；修复前返回 false。
 // - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
+
+// 测试价值
+// - 生产入口与可观察结果：focusBlockingAnnotationPreview 按 MessageStream 实例 id
+//   匹配裁窗标记；分屏 A/B 各有一张未保存预览时，A 的导航不会聚焦 B 的预览。
+// - Bug／规则依据：#11952 round 52 review PRRT_kwDOTgdRUs7AC6XV。
+// - 现有覆盖缺口：上一轮 document.querySelector 命中任意裁窗预览，跨 pane 误拦截。
+// - 最小失败输入：A/B 两个 trim-host 标记 + guard(true, STREAM_A)；修复前可能聚焦 B。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
+it('matches only the initiating message stream instance', () => {
+  const makePreview = (streamId: string) => {
+    const preview = document.body.appendChild(document.createElement('div'));
+    preview.dataset.previewAnnotationUnsaved = 'true';
+    preview.dataset.previewAnnotationTrimHost = streamId;
+    preview.tabIndex = -1;
+    return preview;
+  };
+  const previewA = makePreview(STREAM_A);
+  const previewB = makePreview(STREAM_B);
+  try {
+    expect(focusBlockingAnnotationPreview(true, STREAM_A)).toBe(true);
+    expect(document.activeElement).toBe(previewA);
+    expect(focusBlockingAnnotationPreview(true, STREAM_B)).toBe(true);
+    expect(document.activeElement).toBe(previewB);
+    expect(focusBlockingAnnotationPreview(true, 'message-stream-C')).toBe(false);
+  } finally {
+    previewA.remove();
+    previewB.remove();
+  }
+});
+
 it('guards host-trimming navigation from the default tail window', () => {
   const preview = document.body.appendChild(document.createElement('div'));
   preview.dataset.previewAnnotationUnsaved = 'true';
-  preview.dataset.previewAnnotationTrimHost = '';
+  preview.dataset.previewAnnotationTrimHost = STREAM_A;
   preview.tabIndex = -1;
   const bindings = {
     useCallback: (callback: () => unknown) => callback,
     focusBlockingAnnotationPreview,
+    streamInstanceId: STREAM_A,
     firstVisibleItemKeyRef: { current: null },
   };
   try {

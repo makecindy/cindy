@@ -12,7 +12,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 
-import { AttachmentCollectionContext } from '@/components/chat/AttachmentCollectionContext';
+import { AttachmentCollectionContext, PreviewHostScope } from '@/components/chat/AttachmentCollectionContext';
 import { ImageGalleryContext } from '@/components/chat/ImageGalleryContext';
 import { ImageLightbox, imageSourceSnapshotFields } from '@/components/chat/ImageLightbox';
 
@@ -27,10 +27,13 @@ type MarkdownImageLightboxState = ReturnType<typeof imageSourceSnapshotFields> &
 
 export function MarkdownImageLightboxHost({
   sessionId,
+  hostId,
 }: {
   /** 宿主会话 id:文件浏览器不在 ChatSessionFileContext provider 内,显式传给
    *  lightbox 才能启用"发送到对话"。不传则该动作不显示。 */
   sessionId?: string;
+  /** Stable FileBodyView identity for the nested preview host guard. */
+  hostId: string;
 }) {
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
@@ -58,7 +61,8 @@ export function MarkdownImageLightboxHost({
   return (
     <AttachmentCollectionContext.Provider value={null}>
       <ImageGalleryContext.Provider value={opening.gallery ?? null}>
-        <ImageLightbox
+        <PreviewHostScope.Provider value={hostId}>
+          <ImageLightbox
           {...imageSourceSnapshotFields(opening)}
           onClose={() => setOpening(null)}
           onSourceChangeCancelled={(displayed) =>
@@ -66,7 +70,8 @@ export function MarkdownImageLightboxHost({
               current ? { ...current, ...imageSourceSnapshotFields(displayed) } : current,
             )
           }
-        />
+          />
+        </PreviewHostScope.Provider>
       </ImageGalleryContext.Provider>
     </AttachmentCollectionContext.Provider>
   );

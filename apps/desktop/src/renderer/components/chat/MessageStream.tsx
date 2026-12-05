@@ -41,6 +41,7 @@ import {
   memo,
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -3529,6 +3530,7 @@ export function MessageStream({
   ownsHardwareScrollActions = true,
   onInlinePlanVisibilityChange,
 }: MessageStreamProps) {
+  const streamInstanceId = useId();
   const { i18n, t } = useTranslation();
   const pluginUi = usePluginUiMessageCandidates(sessionId);
   const historyView = sessionId ? getRemoteHistoryView(sessionId) : undefined;
@@ -4881,8 +4883,8 @@ export function MessageStream({
   // the current host even when the default tail window has no anchor.
   const blockAnnotationRenderWindowTrim = useCallback(
     (hostWillBeTrimmed = firstVisibleItemKeyRef.current !== null) =>
-      focusBlockingAnnotationPreview(hostWillBeTrimmed),
-    [],
+      focusBlockingAnnotationPreview(hostWillBeTrimmed, streamInstanceId),
+    [streamInstanceId],
   );
   // One writer for every anchor → null return to the tail window. `sync` keeps
   // the jump-to-bottom measurement after React commits the new render window.
@@ -7348,7 +7350,7 @@ export function MessageStream({
     <ChatSessionFileProvider value={sessionFileValue}>
       {/* 文件预览浮层的会话级宿主(issue #12851):预览属于「用户正在看这个文件」,
         不属于任何一行工具 —— 工具行被重建时浮层必须留着。 */}
-      <FilePreviewLightboxProvider key={sessionId}>
+      <FilePreviewLightboxProvider key={sessionId} messageStreamId={streamInstanceId}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
         <>
           <div className="relative h-full w-full">

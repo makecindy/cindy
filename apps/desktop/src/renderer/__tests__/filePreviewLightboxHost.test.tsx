@@ -532,17 +532,17 @@ it('keeps the stable host preview outside the row trim scope', async () => {
     <ChatSessionFileProvider
       value={{ sessionId: SESSION_ID, workingDir: WORKDIR, origin: LOCAL_FILE_ORIGIN }}
     >
-      <FilePreviewLightboxProvider>
+      <FilePreviewLightboxProvider messageStreamId="stream-A">
         <ScopeControls />
       </FilePreviewLightboxProvider>
     </ChatSessionFileProvider>,
   );
-  expect(document.querySelector('[data-child-scope]')?.getAttribute('data-child-scope')).toBe('true');
+  expect(document.querySelector('[data-child-scope]')?.getAttribute('data-child-scope')).toBe('stream-A');
   fireEvent.click(screen.getByRole('button', { name: 'open image' }));
   await waitFor(() => expect(document.querySelector('[data-image-lightbox]')).toBeTruthy());
   expect(
     document.querySelector('[data-image-lightbox]')?.getAttribute('data-host-scope'),
-  ).toBe('false');
+  ).toBe('null');
 });
 
 // 测试价值

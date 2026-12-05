@@ -2315,7 +2315,7 @@ function ImageLightboxContent({
       data-preview-window-mode={panelMode}
       data-preview-annotation-unsaved={viewerLocalAnnotationPending ? 'true' : undefined}
       data-preview-annotation-trim-host={
-        viewerLocalAnnotationPending && messageStreamTrimHost ? '' : undefined
+        viewerLocalAnnotationPending && messageStreamTrimHost ? messageStreamTrimHost : undefined
       }
       data-work-group-preview={workGroupPreviewId ?? undefined}
       data-preview-host={previewHostId ?? workGroupPreviewId ?? undefined}
