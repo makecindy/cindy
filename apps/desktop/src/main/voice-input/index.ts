@@ -106,6 +106,7 @@ import {
   type VoiceInputMicrophonePermissionCache,
 } from './permissions.js';
 import { systemAudioMuteGuard } from './SystemAudioMuteGuard.js';
+import { onQuit } from '../lifecycle.js';
 import { VoiceInputOperationQueue } from './VoiceInputOperationQueue.js';
 import {
   awaitGlobalOverlayPasteSnapshot,
@@ -2457,10 +2458,12 @@ export function registerVoiceInputIpc(): void {
   }) ?? null;
   if (!appRestoreRegistered) {
     appRestoreRegistered = true;
-    app.once('before-quit', () => {
+    onQuit('voice-input-system-audio', async () => {
       discardManagedVoiceInputPressPrewarm('app_quit');
-      void systemAudioMuteGuard.restoreAll();
-    });
+      // The guard retains the original snapshot after a failed restore.
+      // Retry once inside the quit coordinator's existing async budget.
+      await systemAudioMuteGuard.restoreAll().catch(() => systemAudioMuteGuard.restoreAll());
+    }, 'async');
     // 用户去系统设置里授权或撤销后回到应用:缓存跟着刷新,长按语音按最新授权状态生效。
     app.on('browser-window-focus', () => {
       refreshMicrophonePermissionCache();

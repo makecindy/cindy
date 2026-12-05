@@ -76,6 +76,7 @@ export function useTaskLiveScreens(
             REMOTE_DESKTOP_CHANNEL,
             [{ op: "capabilities" }],
           );
+          if (cancelled) return;
           if (!(caps?.version === 1 && caps.enabled && caps.liveScreens === true)) {
             unsupported = true;
             publish([]);

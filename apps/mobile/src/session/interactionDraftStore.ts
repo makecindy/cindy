@@ -95,6 +95,7 @@ function cloneDraft(draft: AskUserDraft): AskUserDraft {
   return {
     answers: { ...draft.answers },
     ...(draft.skippedKeys?.length ? { skippedKeys: [...draft.skippedKeys] } : {}),
+    ...(draft.confirmedKeys ? { confirmedKeys: [...draft.confirmedKeys] } : {}),
     currentIndex: Math.max(0, Math.floor(draft.currentIndex)),
     customInput: draft.customInput,
     ...(draft.questionsIdentity !== undefined ? { questionsIdentity: draft.questionsIdentity } : {}),
