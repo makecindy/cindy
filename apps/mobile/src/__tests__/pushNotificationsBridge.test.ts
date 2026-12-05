@@ -12,7 +12,10 @@ const state = vi.hoisted(() => ({
   enabled: true,
   uploads: [] as string[],
   reads: 0,
+  syncAttempts: [] as Array<string | undefined>,
+  beforeRecovery: undefined as (() => Promise<void>) | undefined,
   failNextSync: false,
+  failSyncAlways: false,
   confirmed: false,
   nativeToken: 'initial-token',
   unregisterAttempts: 0,
@@ -48,8 +51,10 @@ vi.mock('@/notifications/pushNotifications', () => ({
     return true;
   },
   syncPushRegistration: async (opts: { skipConfirmed?: boolean; deviceToken?: { type: 'ios'; data: string } }) => {
+    state.syncAttempts.push(opts.deviceToken?.data);
+    if (!opts.deviceToken) await state.beforeRecovery?.();
     if (opts.skipConfirmed && state.confirmed) return 'registered';
-    if (state.failNextSync) {
+    if (state.failSyncAlways || state.failNextSync) {
       state.confirmed = false;
       state.failNextSync = false;
       throw new Error('temporarily offline');
@@ -69,7 +74,8 @@ vi.mock('@/notifications/pushNotifications', () => ({
 const roots: ReturnType<typeof createRoot>[] = [];
 afterEach(async () => {
   await act(async () => { for (const root of roots) root.unmount(); });
-  roots.length = 0; state.uploads = []; state.reads = 0; state.failNextSync = false; state.enabled = true; state.confirmed = false;
+  roots.length = 0; state.uploads = []; state.reads = 0; state.failNextSync = false; state.failSyncAlways = false; state.enabled = true; state.confirmed = false;
+  state.syncAttempts = []; state.beforeRecovery = undefined;
   state.nativeToken = 'initial-token'; state.unregisterAttempts = 0; state.pendingUnregister = false;
   vi.unstubAllGlobals();
 });
@@ -92,6 +98,66 @@ it('settles native callbacks and uploads only changed event tokens without anoth
   state.enabled = false;
   await act(async () => { state.listener?.({ type: 'ios', data: 'disabled-token' }); });
   expect(state.uploads).not.toContain('disabled-token');
+});
+
+it('does not retry the same failed native token event', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const root = createRoot(document.createElement('div')); roots.push(root);
+  state.failSyncAlways = true;
+  await act(async () => { root.render(createElement(PushNotificationsBridge)); });
+  for (let event = 0; event < 3; event++) {
+    await act(async () => { state.listener?.({ type: 'ios', data: 'same-token' }); });
+  }
+  expect(state.syncAttempts).toEqual([undefined, 'same-token']);
+  expect(state.uploads).toEqual([]);
+});
+
+it.each(['foreground', 'profile'] as const)('replays %s recovery queued during a failed startup registration', async (source) => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const root = createRoot(document.createElement('div')); roots.push(root);
+  const auth = state.auth;
+  const startup = Promise.withResolvers<void>();
+  state.beforeRecovery = () => startup.promise;
+  state.failNextSync = true;
+  try {
+    await act(async () => { root.render(createElement(PushNotificationsBridge)); });
+    await act(async () => {
+      if (source === 'foreground') {
+        for (const listener of state.foregroundListeners) listener('active');
+      } else {
+        state.auth = { ...auth, user: { ...auth.user } };
+        root.render(createElement(PushNotificationsBridge));
+      }
+    });
+    expect(state.syncAttempts).toEqual([undefined]);
+    state.beforeRecovery = undefined;
+    await act(async () => { startup.resolve(); });
+    expect(state.syncAttempts.filter(token => token === undefined)).toHaveLength(2);
+    expect(state.uploads).toContain('initial-token');
+  } finally {
+    state.auth = auth;
+  }
+});
+
+it('does not chain immediate foreground replays while registration keeps failing', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const root = createRoot(document.createElement('div')); roots.push(root);
+  const startup = Promise.withResolvers<void>();
+  const replay = Promise.withResolvers<void>();
+  state.beforeRecovery = () => startup.promise;
+  state.failSyncAlways = true;
+  const foreground = () => act(async () => {
+    for (const listener of state.foregroundListeners) listener('active');
+  });
+  await act(async () => { root.render(createElement(PushNotificationsBridge)); });
+  await foreground();
+  state.beforeRecovery = () => replay.promise;
+  await act(async () => { startup.resolve(); });
+  expect(state.syncAttempts).toEqual([undefined, undefined]);
+  await foreground();
+  state.beforeRecovery = undefined;
+  await act(async () => { replay.resolve(); });
+  expect(state.syncAttempts).toEqual([undefined, undefined]);
 });
 
 // Unit regression: refreshing the same signed-in profile must not re-upload
