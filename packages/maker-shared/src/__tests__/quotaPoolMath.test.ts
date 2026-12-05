@@ -216,6 +216,27 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     expect(sonnet.recovery.nextWave).toMatchObject({ deltaPercent: 20, deltaTokens: 200_000_000, deltaUsd: 100 });
   });
 
+  it.each([false, true])('does not join disjoint model scopes under the same plugin label (reversed: %s)', (reversed) => {
+    const windows = [
+      { label: 'Models · 5h', models: ['claude-opus-4-6'], windowMinutes: 300, remainingPercent: 10, resetsAt: NOW + HOUR },
+      { label: 'Models · weekly', models: ['gemini-4-neon'], windowMinutes: 10_080, remainingPercent: 80, resetsAt: NOW + DAY },
+    ];
+    const member = {
+      id: 'engine', name: 'Antigravity', family: 'plugin:agy',
+      usage: { plugin: { windows: reversed ? [...windows].reverse() : windows } },
+      capacity: [
+        readyEst({ fullTokens: 1_000_000_000, fullUsd: 500 }),
+        readyEst({ poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, windowMinutes: 300, fullTokens: 100_000_000, fullUsd: 40 }),
+      ],
+    };
+    const account = computeWeightedQuotaPool([member], NOW);
+    expect(account).toMatchObject({ usableNowPercent: 10, cycleRemainingPercent: 10, shortThrottled: false, totalUsableTokens: null });
+    expect(account.recovery.nextWave).toMatchObject({ projectedPercent: 80, deltaTokens: null, deltaUsd: null });
+    const model = computeWeightedQuotaPool([{ ...member, model: { id: 'gemini-4-neon' } }], NOW);
+    expect(model).toMatchObject({ usableNowPercent: 80, totalUsableTokens: null });
+    expect(model.recovery.nextWave).toMatchObject({ projectedPercent: 100, deltaTokens: null, deltaUsd: null });
+  });
+
   it('models 5h throttling as dual-layer usableNow vs cycleRemaining and forecasts 5h unlock wave', () => {
     const fiveHourEst = readyEst({
       poolKey: CAPACITY_FIVE_HOUR_POOL_KEY,

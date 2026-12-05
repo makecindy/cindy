@@ -161,7 +161,7 @@ import {
   strongerQuotaLevel,
   type QuotaLevel,
 } from '@cindy/maker-shared/quota-level';
-import { computeWeightedQuotaPool, type WeightedQuotaPoolResult } from '@cindy/maker-shared/quota-pool-math';
+import { computeWeightedQuotaPool, quotaPoolWindowsFromCodexBucket, type WeightedQuotaPoolResult } from '@cindy/maker-shared/quota-pool-math';
 import { QUOTA_TEXT_COLOR_CLASSES } from './QuotaBar';
 import { MixedBalanceHeader, mixedBalanceSections, mixedBalanceSegments } from './MixedBalanceCard';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
@@ -2097,7 +2097,9 @@ export function TodaySpendChip({
 
   let singleAccountPool: WeightedQuotaPoolResult | null = null;
   if (!mixed && account.windows.length > 0) {
-    const poolWindows = account.windows.flatMap((row) => {
+    const claudePoolUsage = isClaudeSubscription && claudeSubscriptionUsage ? { claude: claudeSubscriptionUsage } : undefined;
+    const poolWindows = usesCodexQuotaForm ? quotaPoolWindowsFromCodexBucket(accountUsage, windowLabelNowMs)
+      : claudePoolUsage ? undefined : account.windows.flatMap((row) => {
       const windowMinutes = row.capacityWindow?.windowMinutes ?? row.paceWindowMinutes;
       if (typeof windowMinutes !== 'number' || !Number.isFinite(windowMinutes) || windowMinutes <= 0) return [];
       return [{
@@ -2110,7 +2112,7 @@ export function TodaySpendChip({
             : null,
       }];
     });
-    if (poolWindows.length > 0) {
+    if (poolWindows?.length || claudePoolUsage) {
       const computed = computeWeightedQuotaPool(
         [
           {
@@ -2120,6 +2122,8 @@ export function TodaySpendChip({
             capacity: localSubscriptionCapacity ?? undefined,
             quotaGroupKey: codexQuotaGroupKey,
             windows: poolWindows,
+            usage: claudePoolUsage,
+            model: modelId ? { id: modelId } : undefined,
           },
         ],
         windowLabelNowMs,

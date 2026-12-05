@@ -22,7 +22,7 @@
  *
  * Pure math, zero React/Electron/Node runtime dependencies.
  */
-import { codexScopedQuotaGroupKey, matchCodexBucketEntryForModel } from './codexUsageBuckets.js';
+import { codexScopedQuotaGroupKey, matchCodexBucketEntryForModel, type BucketSnapshotLike } from './codexUsageBuckets.js';
 import {
   effectivePluginWindowMinutes,
   parsePluginQuotaWindowLabel,
@@ -106,6 +106,10 @@ export function quotaWindowGroupKey(window: { label?: string | null; models?: re
 
 function hasSingleQuotaGroup(keys: readonly string[]): boolean {
   return new Set(keys.filter(Boolean)).size <= 1;
+}
+
+function hasSinglePluginModelScope(windows: readonly PluginQuotaWindow[]): boolean {
+  return hasSingleQuotaGroup(windows.map(({ models }) => quotaWindowGroupKey({ models })));
 }
 
 export function quotaUsageBucketKey(
@@ -334,6 +338,23 @@ function matchClaudeScoped(
     : [];
 }
 
+export function quotaPoolWindowsFromCodexBucket(bucket: BucketSnapshotLike | null | undefined, nowMs: number): QuotaPoolWindow[] {
+  const windows: QuotaPoolWindow[] = [];
+  for (const slot of [bucket?.primary, bucket?.secondary]) {
+    if (!slot || !finite(slot.usedPercent)) continue;
+    const resetsAtMs = finite(slot.resetsAt) && slot.resetsAt > 0 ? slot.resetsAt * 1000 : null;
+    if (resetsAtMs !== null && resetsAtMs <= nowMs) continue;
+    const mins = finite(slot.windowMinutes) && slot.windowMinutes > 0 ? slot.windowMinutes : WEEK_MINUTES;
+    windows.push({
+      remainingPercent: clampPercent(100 - slot.usedPercent),
+      resetsAtMs,
+      windowMinutes: mins,
+      kind: mins <= SHORT_WINDOW_MAX_MINUTES ? 'session' : mins >= 6 * 1440 ? 'week' : 'custom',
+    });
+  }
+  return windows;
+}
+
 function extractWindowsFromUsage(
   usage: BalanceAccountUsage,
   nowMs: number,
@@ -350,7 +371,7 @@ function extractWindowsFromUsage(
     const accountWindows = reported.filter(isLive);
     const capacityGroups = accountWindows.map((w) => parsePluginQuotaWindowLabel(w.label).groupName);
     const onePool = capacityIsOnePool(capacityGroups);
-    const accountScopeKnown = onePool && hasSingleQuotaGroup(accountWindows.map((window, index) => {
+    const accountScopeKnown = onePool && hasSinglePluginModelScope(accountWindows) && hasSingleQuotaGroup(accountWindows.map((window, index) => {
       const name = capacityGroups[index];
       return name ? capacityGroupPoolKey(name) : quotaWindowGroupKey(window);
     }));
@@ -358,10 +379,13 @@ function extractWindowsFromUsage(
     const capacityGroupName = onePool ? null : selected.groupName ?? null;
     const selectedLive = selected.windows.filter(isLive);
     const selectedPoolKey = capacityGroupName ? capacityGroupPoolKey(capacityGroupName) : null;
-    const canReadCapacityAmounts = accountScopeKnown || (capacityPerGroup && selectedPoolKey !== null && selectedLive.every((window) => {
+    const inSelectedCapacityGroup = (window: PluginQuotaWindow): boolean => {
       const name = parsePluginQuotaWindowLabel(window.label).groupName;
       return name !== null && capacityGroupPoolKey(name) === selectedPoolKey;
-    }));
+    };
+    const canReadCapacityAmounts = accountScopeKnown || (capacityPerGroup && selectedPoolKey !== null
+      && selectedLive.every(inSelectedCapacityGroup)
+      && hasSinglePluginModelScope(accountWindows.filter(inSelectedCapacityGroup)));
     const live = selectedLive
       .map((w): QuotaPoolWindow => {
         const mins = effectivePluginWindowMinutes(w) ?? WEEK_MINUTES;
@@ -403,21 +427,12 @@ function extractWindowsFromUsage(
   if (usage.codex) {
     const codexModelId = model?.id ? model.id.replace(/^chatgpt\//, '') : undefined;
     const entry = matchCodexBucketEntryForModel(usage.codex.buckets, codexModelId, nowMs);
-    const bucket = entry?.[1];
-    const out: QuotaPoolWindow[] = [];
-    for (const slot of [bucket?.primary, bucket?.secondary]) {
-      if (!slot || !finite(slot.usedPercent)) continue;
-      const resetsAtMs = finite(slot.resetsAt) && slot.resetsAt > 0 ? slot.resetsAt * 1000 : null;
-      if (resetsAtMs !== null && resetsAtMs <= nowMs) continue;
-      const mins = finite(slot.windowMinutes) && slot.windowMinutes > 0 ? slot.windowMinutes : WEEK_MINUTES;
-      out.push({
-        remainingPercent: clampPercent(100 - slot.usedPercent),
-        resetsAtMs,
-        windowMinutes: mins,
-        kind: mins <= SHORT_WINDOW_MAX_MINUTES ? 'session' : mins >= 6 * 1440 ? 'week' : 'custom',
-      });
-    }
-    return { windows: out, pluginGroupName: null, capacityPerGroup: false, quotaGroupKey: entry ? codexScopedQuotaGroupKey([entry[0]]) : null };
+    return {
+      windows: quotaPoolWindowsFromCodexBucket(entry?.[1], nowMs),
+      pluginGroupName: null,
+      capacityPerGroup: false,
+      quotaGroupKey: entry ? codexScopedQuotaGroupKey([entry[0]]) : null,
+    };
   }
 
   return { windows: [], pluginGroupName: null, capacityPerGroup: false };

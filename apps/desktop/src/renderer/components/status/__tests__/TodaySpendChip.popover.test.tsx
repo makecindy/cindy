@@ -535,6 +535,47 @@ describe('TodaySpendChip credit snapshot time', () => {
 });
 
 describe('TodaySpendChip Claude subscription popover', () => {
+  it.each(['Claude', 'Codex', 'Codex scoped'] as const)('waits for the raw short limit before forecasting recovery (%s)', (provider) => {
+    const now = Date.now() / 1000;
+    const claude = provider === 'Claude';
+    if (claude) {
+      mocks.claudeSnapshot = {
+        fiveHour: { utilization: 100, resetsAt: now + 7200 },
+        sevenDay: { utilization: 80, resetsAt: now + 3600 },
+      };
+    } else {
+      mocks.codexAuthInjection = 'oauth-bearer';
+      mocks.codexSnapshot = {
+        limitId: provider === 'Codex scoped' ? 'codex-spark' : 'codex',
+        primary: { usedPercent: 100, windowMinutes: 300, resetsAt: now + 7200 },
+        secondary: { usedPercent: 80, windowMinutes: 10_080, resetsAt: now + 3600 },
+      };
+    }
+    if (claude) renderClaudeSubscriptionChip();
+    else render(<TodaySpendChip vendorKey="codex" providerId="openai" sessionId="short-window" />);
+    const { card } = openCardFromHover();
+    const recovery = within(card).getByTestId('quota-recovery');
+    expect(recovery.textContent).toContain('modelGroups.balance.recoveryKindUnlock');
+    expect(recovery.textContent).toContain('+100%');
+    expect(recovery.textContent).not.toContain('+80%');
+  });
+
+  it('keeps an applicable Claude model cap after the account weekly window resets', () => {
+    const now = Date.now() / 1000;
+    mocks.claudeSnapshot = {
+      sevenDay: { utilization: 80, resetsAt: now + 3600 },
+      scoped: [
+        { modelDisplayName: 'Opus', utilization: 90, resetsAt: now + 7200 },
+        { modelDisplayName: 'Sonnet', utilization: 100, resetsAt: now + 10_800 },
+      ],
+    };
+    renderClaudeSubscriptionChip();
+    const { card } = openCardFromHover();
+    const recovery = within(card).getByTestId('quota-recovery');
+    expect(recovery.textContent).toContain('+90%');
+    expect(recovery.textContent).not.toContain('+80%');
+  });
+
   // F13 unit: exercise the task entry, where quota data and read details come
   // from separate hooks. A detail read failure must keep the available meter.
   it('keeps task quota visible and connects its failed-read retry action', () => {
