@@ -3977,6 +3977,8 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
       expect(spawned[1].args).toEqual(['--cindy-remote-workspace', '--cindy-guest-workspace']);
       await broker.spawnHarness('node-ghost', 'dsh');
       expect(spawned[2].args).toEqual([]);
+      await broker.spawnHarness('node-ghost', 'dsh', { remoteWorkspace: true, hostToolsOnly: true });
+      expect(spawned[3].args).toEqual(['--cindy-remote-workspace', '--cindy-host-tools-only']);
     } finally { broker.destroyAll(); }
   });
 

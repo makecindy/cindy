@@ -87,6 +87,8 @@ export interface PluginHarnessSpawnOptions {
    * the plugin published both `remoteWorkspace` and `guestWorkspace` for this engine.
    */
   guestWorkspace?: boolean;
+  /** Require the live engine to advertise the restricted ACP session contract. */
+  hostToolsOnly?: boolean;
   /**
    * Single-session loopback proxy bound to one Cindy host provider + model. Refused unless the
    * plugin published `hostModelRouting` supporting `protocol`.
@@ -106,6 +108,7 @@ export interface PluginHarness {
   remoteWorkspace?: true;
   /** The plugin says this engine isolates personal context/tools for shared users. */
   guestWorkspace?: true;
+  hostToolsOnly?: true;
   /** The plugin says this engine can run against Cindy's host model providers via loopback proxy. */
   hostModelRouting?: GhostHarnessHostModelRouting;
   /** `${ghostId}:${harnessId}`,任务记录里的稳定标识。 */
@@ -259,6 +262,7 @@ function projectHarnesses(deps: PluginHarnessRegistryDeps, ghosts: InstalledGhos
           : {}),
         ...(status?.remoteWorkspace ? { remoteWorkspace: true } : {}),
         ...(status?.remoteWorkspace && status?.guestWorkspace ? { guestWorkspace: true } : {}),
+        ...(status?.remoteWorkspace && status?.hostToolsOnly ? { hostToolsOnly: true } : {}),
         ...(status?.hostModelRouting ? {
           hostModelRouting: {
             protocols: [...status.hostModelRouting.protocols],
@@ -646,6 +650,9 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         if (options?.guestWorkspace && !current.guestWorkspace) {
           throw new Error(`Task engine ${current.name} cannot be shared with other accounts`);
         }
+        if (options?.hostToolsOnly && (!options.remoteWorkspace || options.guestWorkspace || !current.hostToolsOnly)) {
+          throw new Error('[REMOTE_AGENT_UNSUPPORTED] This plugin engine does not support application tools only.');
+        }
         if (options?.hostModelProxy) {
           if (!current.hostModelRouting?.protocols.includes(options.hostModelProxy.protocol)) {
             throw new Error(`Task engine ${current.name} does not support host model routing for protocol ${options.hostModelProxy.protocol}`);
@@ -658,6 +665,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       const spawnOptions: PluginHarnessSpawnOptions = {
         ...(options?.remoteWorkspace || options?.guestWorkspace ? { remoteWorkspace: true } : {}),
         ...(options?.guestWorkspace ? { guestWorkspace: true } : {}),
+        ...(options?.hostToolsOnly ? { hostToolsOnly: true } : {}),
         ...(options?.accountDir !== undefined ? { accountDir: options.accountDir } : {}),
         ...(options?.hostModelProxy ? { hostModelProxy: options.hostModelProxy } : {}),
       };

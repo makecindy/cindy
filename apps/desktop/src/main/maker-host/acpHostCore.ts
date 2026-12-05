@@ -189,6 +189,7 @@ export function buildAcpAgentCore(opts: BuildAcpAgentCoreOpts): AcpAgent {
           const spawnOptions: PluginHarnessSpawnOptions = {
             ...(options?.remoteWorkspace ? { remoteWorkspace: true } : {}),
             ...(options?.guestWorkspace ? { guestWorkspace: true } : {}),
+            ...(options?.hostToolsOnly ? { hostToolsOnly: true } : {}),
             ...(options?.accountDir ? { accountDir: options.accountDir } : {}),
             ...(modelProxy ? {
               hostModelProxy: {
