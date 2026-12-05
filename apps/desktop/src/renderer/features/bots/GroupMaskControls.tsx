@@ -68,12 +68,12 @@ function MaskIndicator({ mask, onTakeOver }: { mask: GroupMaskPresentation; onTa
         <p role="alert" className="min-w-0 flex-1 text-13 leading-normal text-[var(--text-danger)]">{t(key('saveError'))}</p>
         <Button size="sm" variant="secondary" disabled={mask.saving} onClick={mask.retry}>{t(key('retry'))}</Button>
       </div>}
-      {mask.settings.enabled && mask.settings.trigger === 'always' ? <Button size="sm" variant="secondary" className="w-full" disabled={mask.saving}
-        onClick={() => mask.update({ enabled: false })}>{t(key('stop'))}</Button>
-        : mask.status === 'enabled' ? <Button size="sm" variant="secondary" className="w-full"
-        onClick={() => { mask.participate(); setFocusInput(true); setOpen(false); }}>{t(key('takeover'))}</Button>
+      {mask.settings.enabled && mask.settings.trigger === 'always' ? <Button size="sm" variant="secondary" compact title={t(key('stop'))} className="w-full min-w-0" disabled={mask.saving}
+        onClick={() => mask.update({ enabled: false })}><span className="min-w-0 truncate">{t(key('stop'))}</span></Button>
+        : mask.status === 'enabled' ? <Button size="sm" variant="secondary" compact title={t(key('takeover'))} className="w-full min-w-0"
+        onClick={() => { mask.participate(); setFocusInput(true); setOpen(false); }}><span className="min-w-0 truncate">{t(key('takeover'))}</span></Button>
         : mask.status === 'paused' || mask.status === 'waiting' && mask.settings.trigger === 'manual'
-          ? <Button size="sm" variant="secondary" className="w-full" onClick={() => { mask.resume(); setOpen(false); }}>{t(key('resume'))}</Button> : null}
+          ? <Button size="sm" variant="secondary" compact title={t(key('resume'))} className="w-full min-w-0" onClick={() => { mask.resume(); setOpen(false); }}><span className="min-w-0 truncate">{t(key('resume'))}</span></Button> : null}
       <button type="button" className="flex min-h-8 w-full items-center justify-between text-13 outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         onClick={() => { setOpen(false); openSettings(); }}>{t(key('settings'))}<ChevronRight size={14} /></button>
     </PopoverContent>

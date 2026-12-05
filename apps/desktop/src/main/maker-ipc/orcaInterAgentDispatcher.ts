@@ -74,6 +74,8 @@ export interface DispatchOrcaInterAgentMessageParams {
   autoBridge?: true;
   /** 发送方显式选择；缺省排队。steer 只在目标正在运行时插进当前 turn。 */
   delivery?: 'queue' | 'steer';
+  /** True = 静默轮次投递（不发通知、不亮未读绿点、不顶置列表、不放进待处理）。 */
+  silent?: boolean;
   /** 可选, 随消息发给目标的本机图片绝对路径; 仅本机 session 支持, SSH 远端目标拒绝。 */
   imagePaths?: string[];
   /** Synchronous reserve boundary hook; must return before drain is scheduled. */
@@ -186,6 +188,8 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
   getSessionMeta: (sessionId: string) => Promise<TSessionMeta | null>;
   directWorkerRecovery?: {
     getInputAbortSignal(sessionId: string): AbortSignal;
+    /** Tags host-only routing metadata (e.g. smart-routing auto-switch mode) on a direct Worker's createOpts. */
+    tagDirectWorkerCreateOpts?(sessionId: string, createOpts: AgentInputCreateOpts): Promise<void>;
     rememberDirectWorkerInput(runtime: object, generation: number, item: AgentInputQueuedMessage, signal: AbortSignal): () => void;
   };
   getSessionRowSnapshot: (sessionId: string) => Promise<OrcaInterAgentSessionRowSnapshot | null>;
@@ -193,6 +197,8 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
   /** A newly promoted runtime must finish the current turn and hydrate before accepting a report. */
   needsOrcaRuntimeRefresh?(sessionId: string): boolean;
   /** Apply a deferred route while the per-session send lock is held. */
+  hasPendingSameAgentSelection?: (sessionId: string) => boolean;
+  hasSavedModelChoice?: (sessionId: string) => Promise<boolean>;
   applyPendingAgentSwitch?: (sessionId: string) => Promise<void>;
   hasPendingAgentSwitch?: (sessionId: string) => boolean;
   peekPendingHandoff?: (sessionId: string) => Promise<string | null>;
@@ -299,6 +305,7 @@ export interface OrcaInterAgentDispatcher {
   rollbackQueuedOrcaInterAgentAcceptedCallback: (
     sessionId: string,
     clientId: string | undefined,
+    retain?: boolean,
   ) => Promise<void>;
   settleQueuedOrcaInterAgentAcceptedCallback: (
     sessionId: string,
@@ -452,9 +459,16 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       await params.onAccepted?.();
       if (recovery && runtime && generation !== undefined && signal && !signal.aborted) {
         const createOpts = await deps.buildCreateOptsForQueuedSession(params.targetSessionId, meta);
+        const [agentMessageText, origin] = await Promise.all([
+          buildAgentMessageText(),
+          resolveOrigin(),
+          recovery.tagDirectWorkerCreateOpts?.(params.targetSessionId, createOpts).catch(() => {}),
+        ]);
+        if (signal.aborted || deps.getLiveSession(params.targetSessionId) !== runtime
+          || runtime.getTurnGeneration?.() !== generation) return;
         const item = buildQueuedOrcaInterAgentMessage({
-          clientId, agentMessageText: await buildAgentMessageText(), persistedContent,
-          origin: await resolveOrigin(), createOpts, files: imageFiles,
+          clientId, agentMessageText, persistedContent,
+          origin, createOpts, files: imageFiles,
         });
         revokeDirectReceipt = recovery.rememberDirectWorkerInput(runtime, generation, item, signal);
       }
@@ -514,6 +528,7 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         origin: await resolveOrigin(),
         createOpts,
         ...(imageFiles.length ? { files: imageFiles } : {}),
+        ...(params.silent === true ? { silent: true } : {}),
       });
       if (params.source === 'worker' && params.workerId) {
         queued.orcaReportDelivery = { workerId: params.workerId };
@@ -557,6 +572,10 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
     // 插话只由发送方显式选择（delivery=steer），且只对正在运行的目标尝试；空闲目标照常直发。
     const liveTurn = deps.getLiveSession(params.targetSessionId);
     if (params.delivery === 'steer' && liveTurn?.isTurnRunning?.() === true) {
+      if (params.silent === true) {
+        steerFallbackReason = 'STEER_UNSUPPORTED';
+        return enqueueQueuedMessage('silent orca input queued for its own turn');
+      }
       if (params.source === 'worker' && deps.needsOrcaRuntimeRefresh?.(params.targetSessionId)) {
         return enqueueQueuedMessage('orca report queued until role runtime is ready');
       }
@@ -633,7 +652,8 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       }
     }
 
-    const shouldQueue = (params.source === 'worker' && !deps.getLiveSession(params.targetSessionId))
+    const shouldQueue = params.silent === true
+      || (params.source === 'worker' && !deps.getLiveSession(params.targetSessionId))
       || deps.shouldQueueNewTurn(params.targetSessionId, params.source === 'worker')
       || deps.hasSendToSessionLock(params.targetSessionId)
       || deps.getLiveSession(params.targetSessionId)?.isTurnRunning?.() === true;
@@ -711,6 +731,12 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
       const dispatchLive = async (): Promise<DispatchOrcaInterAgentMessageResult | null> => {
         if (params.source === 'worker' && deps.shouldQueueNewTurn(params.targetSessionId, true)) {
           return enqueueQueuedMessage('orca report queued after input boundary changed');
+        }
+        // User choices belong to the next new turn. Queue the original input under the
+        // send lock so normal preparation restores the choice before opening a runtime.
+        if ((params.source === 'lead' && deps.hasPendingSameAgentSelection?.(params.targetSessionId))
+          || await deps.hasSavedModelChoice?.(params.targetSessionId)) {
+          return enqueueQueuedMessage('orca input queued for pending model selection');
         }
         // Orca delivery bypasses the ordinary renderer send transaction. Apply
         // the same deferred route boundary before reading the live session.
@@ -1120,6 +1146,7 @@ function buildQueuedOrcaInterAgentMessage(params: {
   origin: NonNullable<AgentInputQueuedMessage['origin']>;
   createOpts: AgentInputCreateOpts;
   files?: AgentInputSerializedFile[];
+  silent?: boolean;
 }): AgentInputQueuedMessage {
   const createdAt = new Date().toISOString();
   return {
@@ -1133,6 +1160,7 @@ function buildQueuedOrcaInterAgentMessage(params: {
     workingDir: params.createOpts.workingDir,
     vendorOptions: params.createOpts.vendorOptions,
     ...(params.files?.length ? { files: params.files } : {}),
+    ...(params.silent === true ? { silent: true as const } : {}),
     chatMessage: {
       clientId: params.clientId,
       role: 'user',

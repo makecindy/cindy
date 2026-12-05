@@ -1,27 +1,24 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import type {
-  CloudInstanceCapacity,
-  CloudSettingsRendererApi,
-} from '../../../shared/cloudSettingsClient';
+import type { CloudSettingsRendererApi } from '../../../shared/cloudSettingsClient';
 import type { CloudInstanceView } from '../../../shared/cloudInstanceControl';
 import { stableInstanceState, canChangeInstancePower } from './instanceState';
 import { isForeground, onForegroundChange } from './foreground';
 import { cloudBusyRetryAfterMs } from '../../../shared/cloudSettingsErrors';
-import {
-  SETTLE_DELAYS_MS,
-  useSettleUnknown,
-  useSettleUnknownByKey,
-  type SettleState,
-} from './useSettleUnknown';
+import { SETTLE_DELAYS_MS, useSettleUnknownByKey } from './useSettleUnknown';
 import { cloudRefusalKey } from './refusal';
 
 export type CloudInstancesApi = Pick<
   CloudSettingsRendererApi,
-  'instanceList' | 'instanceClaim' | 'instanceInitialize' | 'instancePower'
-> &
-  Partial<Pick<CloudSettingsRendererApi, 'instanceCapacity'>> & {
+  'instanceList' | 'instanceInitialize' | 'instancePower'
+> & {
     onLoginCompleted?(cb: () => void): () => void;
   };
 /** A sleep or wake just requested; `uncertain` while its unknown result is read back. */
@@ -36,9 +33,6 @@ export type PowerNote = {
   kind: 'notTaken' | 'unreadable' | 'refused';
   refusal?: string;
 };
-/** An unknown claim: being read back, not claimed after all, or the list could not be read. */
-export type ClaimState = SettleState | 'notClaimed';
-
 /** The sleep confirmation, as the card asks it (and as a simulated frame shows it). */
 export const sleepConfirmation = (t: (key: string, values?: Record<string, string>) => string, name: string) => ({
   title: t('cloudSettings.instance.sleepTitle', { name }),
@@ -55,16 +49,47 @@ const powerVerdict = (list: readonly CloudInstanceView[], pending: PowerPending)
     : 'notDone';
 
 /**
- * The owner's CIS instance list with its claim, login and power actions, polled once per view:
+ * The owner's CIS instance list with its login and power actions, polled once per view:
  * every 30 s, every 5 s while an instance is changing, never while the window is hidden.
- * Membership discovery is read-only; only an explicit claim ensures a first instance.
- * A claim, sleep or wake with an unknown result is read back, never submitted again.
+ * Reading it never creates, signs in or wakes an instance. New instances are not claimed from the
+ * client: only instances the owner already has are listed and managed.
+ * A sleep or wake with an unknown result is read back, never submitted again.
  * Each instance sleeps and wakes on its own: one still waking never holds up another.
  */
+let cloudInstancesCacheByReader = new WeakMap<
+  object,
+  { owner: DataOwnerGeneration; instances: CloudInstanceView[] }
+>();
+subscribeDataOwnerGeneration(() => {
+  cloudInstancesCacheByReader = new WeakMap();
+});
+
+function readCachedCloudInstances(api: CloudInstancesApi): CloudInstanceView[] | null {
+  const cached = cloudInstancesCacheByReader.get(api.instanceList);
+  if (!cached || !isDataOwnerGenerationCurrent(cached.owner) || cached.instances.length === 0) {
+    return null;
+  }
+  return cached.instances;
+}
+
+function writeCachedCloudInstances(
+  api: CloudInstancesApi,
+  owner: DataOwnerGeneration,
+  instances: CloudInstanceView[],
+): void {
+  if (!isDataOwnerGenerationCurrent(owner)) return;
+  cloudInstancesCacheByReader.set(api.instanceList, { owner, instances });
+}
+
 export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: string) => void) {
   const { t } = useTranslation();
   const { confirm } = useConfirmDialog();
-  const [instances, setInstances] = useState<CloudInstanceView[] | null>(null);
+  const ownerGeneration = useSyncExternalStore(
+    subscribeDataOwnerGeneration,
+    getDataOwnerGeneration,
+    getDataOwnerGeneration,
+  );
+  const [instances, setInstances] = useState<CloudInstanceView[] | null>(() => readCachedCloudInstances(api));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
   // Failed list reads, counted so a caller can try again after each (useBlockRetry).
@@ -80,11 +105,6 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
   const [refusedPower, setRefusedPower] = useState<ReadonlyMap<string, PowerNote>>(
     () => new Map(),
   );
-  const [notClaimed, setNotClaimed] = useState(false);
-  // How many instances the owner has and may have; another is offered only below the limit.
-  // Read with the list when its length changes or on an explicit refresh, never on a timer.
-  const [capacity, setCapacity] = useState<CloudInstanceCapacity | null>(null);
-  const capacityCount = useRef(-1);
   const powerRef = useRef<ReadonlyMap<string, PowerPending>>(new Map());
   const markPower = (deviceId: string, value: PowerPending | undefined) => {
     const next = new Map(powerRef.current);
@@ -103,6 +123,7 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
   const notBefore = useRef(0);
   const live = useRef(false),
     inFlight = useRef(false),
+    loadTokenRef = useRef(0),
     openWhenReady = useRef<string | undefined>(undefined);
   const settlePower = (verdict: 'done' | 'notDone', pending: PowerPending) => {
     if (!live.current) return;
@@ -114,8 +135,10 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
     }
   };
   const readList = async () => {
+    const owner = getDataOwnerGeneration();
     const next = await api.instanceList({});
-    if (live.current) {
+    if (live.current && isDataOwnerGenerationCurrent(owner)) {
+      writeCachedCloudInstances(api, owner, next);
       setInstances(next);
       setError(undefined);
     }
@@ -127,35 +150,21 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
     check: async (pending) => powerVerdict(await readList(), pending),
     onSettled: settlePower,
   });
-  const claimCheck = useSettleUnknown<readonly string[]>({
-    delays: SETTLE_DELAYS_MS.claim,
-    // Found: the list has an instance it did not have when the claim was sent.
-    check: async (known) =>
-      (await readList()).some((view) => !known.includes(view.deviceId)) ? 'done' : 'notDone',
-    onSettled: (verdict) => {
-      if (live.current) setNotClaimed(verdict === 'notDone');
-    },
-  });
-  const checks = useRef({ power: powerCheck, claim: claimCheck });
-  checks.current = { power: powerCheck, claim: claimCheck };
+  const checks = useRef({ power: powerCheck });
+  checks.current = { power: powerCheck };
   const load = useCallback(
-    async (explicit = false) => {
+    async () => {
       if (inFlight.current || Date.now() < notBefore.current) return;
+      const token = ++loadTokenRef.current;
       inFlight.current = true;
       try {
+        const owner = getDataOwnerGeneration();
         const next = await api.instanceList({});
-        const counted =
-          api.instanceCapacity && (explicit || capacityCount.current !== next.length)
-            ? await api.instanceCapacity({}).catch(() => null)
-            : undefined;
-        if (live.current) {
+        if (live.current && isDataOwnerGenerationCurrent(owner)) {
+          writeCachedCloudInstances(api, owner, next);
           setInstances(next);
           setError(undefined);
-          if (counted !== undefined) {
-            capacityCount.current = next.length;
-            setCapacity(counted);
-          }
-          const { power: powerState, claim } = checks.current;
+          const { power: powerState } = checks.current;
           for (const pending of powerRef.current.values()) {
             // A list that answers after the read-backs ran out settles them as well.
             if (pending.uncertain && powerState.entries.get(pending.deviceId)?.state === 'unreadable') {
@@ -185,11 +194,6 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
               if (arrived(deviceId, action)) kept = without(kept, deviceId);
             return kept;
           });
-          if (claim.state === 'unreadable' && claim.context) {
-            const known = claim.context;
-            claim.stop();
-            setNotClaimed(!next.some((view) => !known.includes(view.deviceId)));
-          }
           setRefusedPower((notes) => {
             let kept = notes;
             for (const note of notes.values())
@@ -205,18 +209,26 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
           setFailures((count) => count + 1);
         }
       } finally {
-        inFlight.current = false;
+        if (loadTokenRef.current === token) inFlight.current = false;
       }
     },
     [api],
   );
+  const seenOwnerRef = useRef<DataOwnerGeneration>(ownerGeneration);
   useEffect(() => {
     live.current = true;
+    if (seenOwnerRef.current !== ownerGeneration) {
+      seenOwnerRef.current = ownerGeneration;
+      loadTokenRef.current += 1;
+      inFlight.current = false;
+      setInstances(readCachedCloudInstances(api));
+      setError(undefined);
+    }
     void load();
     return () => {
       live.current = false;
     };
-  }, [load]);
+  }, [api, load, ownerGeneration]);
   useEffect(
     () =>
       api.onLoginCompleted?.(() => {
@@ -224,9 +236,7 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
       }),
     [api, load],
   );
-  const checking =
-    [...powerCheck.entries.values()].some((entry) => entry.state === 'checking') ||
-    claimCheck.state === 'checking';
+  const checking = [...powerCheck.entries.values()].some((entry) => entry.state === 'checking');
   // An update was just requested from the card's dialog: the list is read every 2 s for 30 s, so
   // the card moves from scheduled to updating soon.
   const [hurrying, setHurrying] = useState(0);
@@ -273,32 +283,16 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
       if (!api.onLoginCompleted) openWhenReady.current = deviceId;
     }
   };
-  const act = async (claim: boolean, deviceId?: string) => {
-    if (inFlight.current || claimCheck.state) return;
+  /** Starts the sign-in of an instance the owner already has. */
+  const act = async (deviceId: string) => {
+    if (inFlight.current) return;
     inFlight.current = true;
     setBusy(true);
     setError(undefined);
-    let creating = claim;
     try {
-      if (claim) {
-        setNotClaimed(false);
-        const next = await api.instanceClaim({});
-        if (!live.current) return;
-        setInstances(next);
-        creating = false;
-        capacityCount.current = -1;
-        if (next.length === 1 && next[0]!.loginRequired) await initialize(next[0]!.deviceId);
-        else if (next.length === 1) openWhenReady.current = next[0]!.deviceId;
-      } else if (deviceId) await initialize(deviceId);
+      await initialize(deviceId);
     } catch (caught) {
-      if (live.current) {
-        // A refusal created nothing: it says why, and is not read back.
-        const refusal = cloudRefusalKey(caught);
-        if (refusal) setError(refusal);
-        // An unknown claim is read back from the list; claiming again could make a second one.
-        else if (creating) void claimCheck.start(instances?.map((view) => view.deviceId) ?? []);
-        else setError('loginFailed');
-      }
+      if (live.current) setError(cloudRefusalKey(caught) ?? 'loginFailed');
     } finally {
       inFlight.current = false;
       if (live.current) setBusy(false);
@@ -371,45 +365,6 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
     const action = notTaken.get(deviceId);
     return action && { deviceId, action, kind: 'notTaken' };
   };
-  /** Asks first, then claims one more instance; a new one waiting for its sign-in starts it. */
-  const claimAnother = async () => {
-    if (inFlight.current || claimCheck.state || error) return;
-    const ok = await confirm({
-      title: t('cloudSettings.onboarding.claimAnotherTitle'),
-      description: t('cloudSettings.onboarding.claimAnotherBody'),
-      confirmText: t('cloudSettings.onboarding.claimAnother'),
-      autoFocusConfirm: true,
-    });
-    if (!ok || !live.current || inFlight.current) return;
-    inFlight.current = true;
-    setBusy(true);
-    setError(undefined);
-    setNotClaimed(false);
-    const known = instances?.map((view) => view.deviceId) ?? [];
-    let unknown = false;
-    try {
-      const next = await api.instanceClaim({ another: true });
-      if (!live.current) return;
-      setInstances(next);
-      const created = next.find((view) => !known.includes(view.deviceId));
-      if (created?.loginRequired) await initialize(created.deviceId);
-    } catch (caught) {
-      if (!live.current) return;
-      const refusal = cloudRefusalKey(caught);
-      if (refusal) setError(refusal);
-      else {
-        unknown = true;
-        void claimCheck.start(known);
-      }
-    } finally {
-      inFlight.current = false;
-      if (live.current) {
-        setBusy(false);
-        capacityCount.current = -1;
-        if (!unknown) await load();
-      }
-    }
-  };
   return {
     instances,
     busy,
@@ -423,14 +378,8 @@ export function useCloudInstances(api: CloudInstancesApi, onOpen: (deviceId: str
     powerNote,
     /** After this instance's power read-backs ran out: read the list once more. */
     reloadPower: powerCheck.reload,
-    claim: (claimCheck.state ?? (notClaimed ? 'notClaimed' : undefined)) as ClaimState | undefined,
-    /** After the claim read-backs ran out: read the list once more, never claim again. */
-    reloadClaim: claimCheck.reload,
     load,
     act,
     power,
-    /** How many the owner has and may have; null when CIS did not say. */
-    capacity,
-    claimAnother,
   };
 }

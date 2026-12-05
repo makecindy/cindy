@@ -110,10 +110,119 @@ describe('buildEnvironmentHealthAlerts', () => {
           firedAt: 610,
           finishedAt: 630,
         },
+        {
+          runId: 'r-overload-structured',
+          scheduleId: 's-7',
+          scheduleName: 'PR #81',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: '[UPSTREAM_OVERLOADED] Selected model is at capacity. Please try a different model.',
+          firedAt: 620,
+          finishedAt: 640,
+        },
+        {
+          runId: 'r-overload-legacy-zh',
+          scheduleId: 's-8',
+          scheduleName: 'PR #602',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: '⚠️ 模型服务繁忙：上游暂时没有可用容量。请直接在这里重发这条消息重试，或在 Cindy 里换一个模型。（在桌面端点「重试」也能继续任务，但结果不会回到这条消息里。）',
+          firedAt: 630,
+          finishedAt: 650,
+        },
+        {
+          runId: 'r-precheck-quiet-dns',
+          scheduleId: 's-9',
+          scheduleName: 'PR #99',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'precheck',
+          preRunBlocked: true,
+          preRunTransientQuiet: true,
+          prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac Studio', failures: 1, retryAt: 900 },
+          errorMsg: 'pre-run hook failed: dns',
+          firedAt: 640,
+          finishedAt: 650,
+        },
+        {
+          runId: 'r-precheck-quiet-json',
+          scheduleId: 's-10',
+          scheduleName: 'torchlight2 主线巡检',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'precheck',
+          preRunBlocked: true,
+          preRunTransientQuiet: true,
+          errorMsg: 'pre-run hook failed with exit code 1: main-scan failed (status 1): unexpected end of JSON input',
+          firedAt: 650,
+          finishedAt: 660,
+        },
       ],
     });
 
     expect(alerts).toEqual([]);
+  });
+
+  it('excludes direct execution failures superseded by clean turns while keeping escalated prechecks and persistent blockers', () => {
+    const alerts = buildEnvironmentHealthAlerts({
+      scheduleRuns: [
+        {
+          runId: 'r-superseded-direct',
+          scheduleId: 's-superseded-direct',
+          scheduleName: 'PR #14284',
+          scheduleStatus: 'active',
+          sessionId: 'sess-clean-turn',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: 'upstream 503',
+          firedAt: 100,
+          finishedAt: 200,
+        },
+        {
+          runId: 'r-pool-limited',
+          scheduleId: 's-pool-limited',
+          scheduleName: '模型目录补登记',
+          scheduleStatus: 'active',
+          sessionId: 'sess-clean-turn',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: '[SUBSCRIPTION_POOL_MODEL_LIMITED] Subscription usage limit for this model\nresetAtMs=1796320799000',
+          firedAt: 100,
+          finishedAt: 200,
+        },
+        {
+          runId: 'r-escalated-dns',
+          scheduleId: 's-escalated-dns',
+          scheduleName: 'PR #200',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'precheck',
+          preRunBlocked: true,
+          prCheckDiagnosis: { kind: 'dns', host: 'api.github.com', device: 'Mac Studio', failures: 48, retryAt: 900 },
+          errorMsg: 'pre-run hook failed: dns',
+          firedAt: 100,
+          finishedAt: 200,
+        },
+      ],
+      scheduleSessions: [
+        {
+          id: 'sess-clean-turn',
+          userSendAt: 170,
+          activeTurnStartedAt: 205,
+          lastTurnEndedAt: 290,
+          hasErrorTail: false,
+        },
+      ],
+    });
+
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]).toMatchObject({
+      kind: 'automation-stalled',
+      titleParams: { count: 2 },
+      descriptionParams: { names: 'PR #200、模型目录补登记' },
+    });
   });
 
   it('excludes superseded auto-resume failures after clean session progress while keeping precheck, error-tail, and auth blockers', () => {
@@ -265,7 +374,7 @@ describe('buildEnvironmentHealthAlerts', () => {
       ],
       prAuth: {
         github: { reason: 'gh-not-logged-in', affectedPrCount: 3 },
-        gitlab: { reason: 'glab-missing', affectedPrCount: 1, host: 'gitlab.xd.com' },
+        gitlab: { reason: 'glab-not-logged-in', affectedPrCount: 1, host: 'gitlab.xd.com' },
       },
       auxiliaryHealth: {
         status: 'unavailable',
@@ -306,6 +415,39 @@ describe('buildEnvironmentHealthAlerts', () => {
       type: 'navigate',
       path: GITLAB_PLUGIN_SETTINGS_PATH,
     });
+    expect(alerts[2].titleKey).toBe('ccAgent.sidebar.inbox.health.gitlabNotLoggedInTitle');
+    expect(alerts[2].fingerprint).toBe('gitlab-auth:glab-not-logged-in:gitlab.xd.com');
+
+    // Dismissed gitlab-auth alert stays dismissed when additional MRs on the same host fail.
+    const moreAffected = buildEnvironmentHealthAlerts({
+      prAuth: {
+        gitlab: {
+          reason: 'glab-not-logged-in',
+          affectedPrCount: 4,
+          host: 'gitlab.xd.com',
+          hosts: ['gitlab.xd.com'],
+        },
+      },
+    });
+    expect(filterDismissedEnvironmentHealthAlerts(moreAffected, new Set([alerts[2].fingerprint]))).toEqual([]);
+
+    // A newly expired second GitLab host changes the fingerprint so the alert resurfaces.
+    const secondHostExpired = buildEnvironmentHealthAlerts({
+      prAuth: {
+        gitlab: {
+          reason: 'glab-not-logged-in',
+          affectedPrCount: 5,
+          host: 'gitlab.xd.com',
+          hosts: ['gitlab.xd.com', 'git.other.internal'],
+        },
+      },
+    });
+    expect(secondHostExpired[0].fingerprint).toBe(
+      'gitlab-auth:glab-not-logged-in:git.other.internal,gitlab.xd.com',
+    );
+    expect(
+      filterDismissedEnvironmentHealthAlerts(secondHostExpired, new Set([alerts[2].fingerprint])),
+    ).toHaveLength(1);
     expect(alerts[3].action).toEqual({
       type: 'navigate',
       path: AUXILIARY_MODEL_SETTINGS_PATH,
@@ -313,7 +455,23 @@ describe('buildEnvironmentHealthAlerts', () => {
     expect(alerts[4].descriptionKey).toBe(
       'ccAgent.sidebar.inbox.health.automationMissingPluginDesc',
     );
-    expect(alerts[4].action).toEqual({
+    expect(alerts[4].actionLabelKey).toBe(
+      'ccAgent.sidebar.inbox.health.actions.resolveWithAi',
+    );
+    expect(alerts[4].action).toMatchObject({
+      type: 'resolve-automations-with-ai',
+      failures: [
+        expect.objectContaining({
+          scheduleId: 'sched-pr',
+          runId: 'run-fail',
+          reasonCategory: 'missing-plugin',
+        }),
+      ],
+    });
+    expect(alerts[4].secondaryActionLabelKey).toBe(
+      'ccAgent.sidebar.inbox.health.actions.inspectAutomation',
+    );
+    expect(alerts[4].secondaryAction).toEqual({
       type: 'navigate',
       path: '/cc-agent/scheduled?focus=sched-pr',
     });
@@ -349,7 +507,19 @@ describe('buildEnvironmentHealthAlerts', () => {
 
     expect(first).toHaveLength(2);
     expect(first[0].action).toEqual({ type: 'navigate', path: PROVIDERS_SETTINGS_PATH });
-    expect(first[1].action).toEqual({ type: 'navigate', path: AUTOMATIONS_PAGE_PATH });
+    expect(first[1].action).toMatchObject({
+      type: 'resolve-automations-with-ai',
+      failures: [
+        expect.objectContaining({ scheduleId: 's1', reasonCategory: 'execution' }),
+        expect.objectContaining({ scheduleId: 's2', reasonCategory: 'precheck' }),
+      ],
+    });
+    expect(first[1].secondaryAction).toEqual({ type: 'navigate', path: AUTOMATIONS_PAGE_PATH });
+    expect(first[1].descriptionKey).toBe('ccAgent.sidebar.inbox.health.automationMultiMixedDesc');
+    expect(first[1].reasonSegments).toEqual([
+      { labelKey: 'ccAgent.sidebar.inbox.health.automationReasonSegment.execution', count: 1 },
+      { labelKey: 'ccAgent.sidebar.inbox.health.automationReasonSegment.precheck', count: 1 },
+    ]);
 
     const dismissed = new Set([first[0].fingerprint]);
     expect(filterDismissedEnvironmentHealthAlerts(first, dismissed).map((a) => a.kind)).toEqual([
@@ -426,5 +596,166 @@ describe('buildEnvironmentHealthAlerts', () => {
     const dismissed = new Set([singleConflict[0].fingerprint]);
     expect(filterDismissedEnvironmentHealthAlerts(singleConflict, dismissed)).toEqual([]);
     expect(filterDismissedEnvironmentHealthAlerts(multi, dismissed)).toHaveLength(1);
+  });
+
+  it('keeps legacy subscription errors ambiguous in single alerts, groups, and AI context', () => {
+    const legacyRun = {
+      runId: 'r-legacy',
+      scheduleId: 's-legacy',
+      scheduleName: 'Legacy automation',
+      scheduleStatus: 'active' as const,
+      status: 'failed' as const,
+      failureKind: 'execution' as const,
+      errorMsg: 'The task subscription account requires login or quota reset',
+      firedAt: 100,
+    };
+    const [single] = buildEnvironmentHealthAlerts({ scheduleRuns: [legacyRun] });
+    expect(single).toMatchObject({
+      descriptionKey: 'chat.subscriptionAccountError.legacy',
+      action: { failures: [{ reasonCategory: 'subscription-ambiguous' }] },
+    });
+
+    const [mixed] = buildEnvironmentHealthAlerts({ scheduleRuns: [
+      legacyRun,
+      { ...legacyRun, runId: 'r-quota', scheduleId: 's-quota', errorMsg: '[SUBSCRIPTION_ACCOUNT_LIMITED] limited' },
+    ] });
+    expect(mixed).toMatchObject({
+      titleKey: 'ccAgent.sidebar.inbox.health.automationMultiTitle',
+      reasonSegments: expect.arrayContaining([
+        { labelKey: 'ccAgent.sidebar.inbox.health.automationReasonSegment.subscriptionLimited', count: 1 },
+      ]),
+    });
+  });
+
+  it('surfaces uniform subscription quota causes with earliest reset time and single-item quota copy', () => {
+    const now = 1_796_165_000_000;
+    const earlierReset = 1_796_320_799_000;
+    const laterReset = 1_796_490_000_000;
+
+    const multiQuota = buildEnvironmentHealthAlerts({
+      now,
+      locale: 'en',
+      scheduleRuns: [
+        {
+          runId: 'r-drift',
+          scheduleId: '7fcbb72f',
+          scheduleName: 'Drift Check',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: `[SUBSCRIPTION_ACCOUNT_LIMITED] waiting\nresetAtMs=${earlierReset}`,
+          firedAt: now - 5_000,
+        },
+        {
+          runId: 'r-pr',
+          scheduleId: '854a6ea6',
+          scheduleName: 'PR #9838',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: `[SUBSCRIPTION_ACCOUNT_LIMITED] waiting\nresetAtMs=${laterReset}`,
+          firedAt: now - 3_000,
+        },
+        {
+          runId: 'r-cat',
+          scheduleId: 'd618d09d',
+          scheduleName: 'Catalog Sync',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: `[SUBSCRIPTION_POOL_MODEL_LIMITED] limit\nresetAtMs=${earlierReset + 1000}`,
+          firedAt: now - 1_000,
+        },
+      ],
+    });
+
+    expect(multiQuota).toHaveLength(1);
+    expect(multiQuota[0]).toMatchObject({
+      kind: 'automation-stalled',
+      titleKey: 'ccAgent.sidebar.inbox.health.automationMultiSubscriptionLimitedTitle',
+      titleParams: { count: 3 },
+      descriptionKey: 'ccAgent.sidebar.inbox.health.automationMultiSubscriptionLimitedUntilDesc',
+      actionLabelKey: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi',
+      secondaryActionLabelKey: 'ccAgent.sidebar.inbox.health.actions.viewAutomations',
+      secondaryAction: { type: 'navigate', path: AUTOMATIONS_PAGE_PATH },
+    });
+    expect(multiQuota[0].descriptionParams?.names).toBe('Drift Check、PR #9838 +1');
+    expect(typeof multiQuota[0].descriptionParams?.resetAt).toBe('string');
+
+    const singleQuota = buildEnvironmentHealthAlerts({
+      now,
+      locale: 'en',
+      scheduleRuns: [
+        {
+          runId: 'r-only',
+          scheduleId: 's-only',
+          scheduleName: 'PR #9838',
+          scheduleStatus: 'active',
+          status: 'failed',
+          failureKind: 'execution',
+          errorMsg: `[SUBSCRIPTION_ACCOUNT_LIMITED] waiting\nresetAtMs=${laterReset}`,
+          firedAt: now - 1_000,
+        },
+      ],
+    });
+    expect(singleQuota).toHaveLength(1);
+    expect(singleQuota[0].descriptionKey).toBe(
+      'ccAgent.sidebar.inbox.health.automationSubscriptionLimitedUntilDesc',
+    );
+    expect(typeof singleQuota[0].descriptionParams?.resetAt).toBe('string');
+  });
+});
+
+describe('automation failure cause copy', () => {
+  const baseRun = {
+    runId: 'r',
+    scheduleId: 's',
+    scheduleName: 'A',
+    scheduleStatus: 'active' as const,
+    status: 'failed' as const,
+    failureKind: 'execution' as const,
+    firedAt: 100,
+  };
+  const rebuildMsg = 'scheduled task auto-resume failed: schedule model switch requires rebuilding the session before dispatch (model "gpt-5"). The prompt was not sent. Use Run now to retry the automation.';
+
+  it('names a session rebuild and a plugin-engine refusal instead of a model outage', () => {
+    const [rebuild] = buildEnvironmentHealthAlerts({
+      scheduleRuns: [{ ...baseRun, scheduleId: 's1', errorMsg: rebuildMsg }],
+    });
+    expect(rebuild).toMatchObject({
+      descriptionKey: 'ccAgent.sidebar.inbox.health.automationSessionRebuildDesc',
+      action: { failures: [{ reasonCategory: 'session-rebuild' }] },
+    });
+
+    const [engine] = buildEnvironmentHealthAlerts({
+      scheduleRuns: [{ ...baseRun, scheduleId: 's2', errorMsg: 'Scheduled tasks is not available for tasks running on a plugin engine.' }],
+    });
+    expect(engine).toMatchObject({
+      descriptionKey: 'ccAgent.sidebar.inbox.health.automationPluginEngineDesc',
+      action: { failures: [{ reasonCategory: 'plugin-engine' }] },
+    });
+
+    const [model] = buildEnvironmentHealthAlerts({
+      scheduleRuns: [{ ...baseRun, scheduleId: 's3', errorMsg: 'schedule route unavailable: provider "openai" is disabled for model "gpt-5"' }],
+    });
+    expect(model).toMatchObject({
+      descriptionKey: 'ccAgent.sidebar.inbox.health.automationModelUnavailableDesc',
+      action: { failures: [{ reasonCategory: 'model-unavailable' }] },
+    });
+  });
+
+  it('keeps every mixed cause so the breakdown adds up to the blocked count', () => {
+    const scheduleRuns = [
+      { ...baseRun, runId: 'a', scheduleId: 's1', errorMsg: '[SUBSCRIPTION_ACCOUNT_LIMITED] limited' },
+      { ...baseRun, runId: 'b', scheduleId: 's2', failureKind: 'precheck' as const, preRunBlocked: true as const },
+      { ...baseRun, runId: 'c', scheduleId: 's3', errorMsg: rebuildMsg },
+      { ...baseRun, runId: 'd', scheduleId: 's4', errorMsg: 'Scheduled tasks is not available for tasks running on a plugin engine.' },
+      { ...baseRun, runId: 'e', scheduleId: 's5', errorMsg: 'unexpected crash' },
+    ];
+    const [alert] = buildEnvironmentHealthAlerts({ scheduleRuns });
+    expect(alert.titleParams).toEqual({ count: 5 });
+    expect(alert.descriptionKey).toBe('ccAgent.sidebar.inbox.health.automationMultiMixedDesc');
+    expect(alert.reasonSegments).toHaveLength(5);
+    expect(alert.reasonSegments!.reduce((sum, segment) => sum + segment.count, 0)).toBe(5);
   });
 });

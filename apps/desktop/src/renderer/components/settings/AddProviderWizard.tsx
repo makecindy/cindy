@@ -2,7 +2,7 @@ import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import { ANTIGRAVITY_MARK_DATA_URL, isAntigravityPluginId, isAntigravityPluginName } from '@cindy/maker-shared/branding';
 import { useFirstRunGuideConnectionDialog } from '@/features/first-run-guide/firstRunGuideStore';
 import { isBuiltinApiKeyProviderId } from '../../../shared/providerSecrets';
-import { BUNDLED_CATALOG, providerSetupLink, providerPresetOAuth, providerPresetOAuthRuntimes, buildUserProvider, isMimoTokenPlanPreset } from '@cindy/model-providers';
+import { BUNDLED_CATALOG, openAiSpecializedModelDefaults, providerSetupLink, providerPresetOAuth, providerPresetOAuthRuntimes, buildUserProvider, isMimoTokenPlanPreset } from '@cindy/model-providers';
 import { bindProviderPresetRuntime, providerEndpointBindings, bindProviderEndpoint } from '@cindy/model-providers';
 /**
  * AddProviderWizard —— 「添加供应商」三步向导(2026-07 模型供应商重构)。
@@ -20,7 +20,7 @@ import { bindProviderPresetRuntime, providerEndpointBindings, bindProviderEndpoi
  * 上探测式灰态)。
  */
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import * as Dialog from '@radix-ui/react-dialog';
 import { useDialogExit } from '@/hooks/useDialogExit';
@@ -60,6 +60,10 @@ import { SubscriptionSignInChoices, type SubscriptionSignInTarget } from './Subs
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import type { OfficialModelPlugin } from '../../../shared/pluginMarket';
 import { OfficialModelPluginStep } from './OfficialModelPluginStep';
+import {
+  GOOGLE_GEMINI_SUBSCRIPTION_NAME,
+  GoogleGeminiSubscriptionStep,
+} from './GoogleGeminiSubscriptionStep';
 import { useOfficialModelPlugins } from './useOfficialModelPlugins';
 import { cardIcon, ProviderRow } from './ProviderRow';
 import { LocalOllamaInstall, offersManagedOllamaInstall } from './LocalOllamaInstall';
@@ -112,6 +116,8 @@ interface AddProviderWizardProps {
   providers: ProviderView[];
   entry?: WizardEntry;
   showOfficialModelPlugins?: boolean;
+  /** Jump to the Plugins tab when an existing Antigravity install requires manual recovery. */
+  onOpenPluginPage?: (ghostInstanceId?: string) => void;
   /** 连接失败已在向导内提示；父级只恢复草稿，不再提示目录目标失效。 */
   onEntryUnavailable?: (reason?: 'target-unavailable' | 'connection-failed') => void;
   /** 「自定义端点」卡片 → 关闭向导并打开完整表单。 */
@@ -123,10 +129,15 @@ interface AddProviderWizardProps {
 
 type Selection =
   | { kind: 'oauth'; provider: ProviderView }
-  | { kind: 'preset'; preset: ProviderPreset }
+  | { kind: 'preset'; preset: ProviderPreset; recommendationPreset?: ProviderPreset }
   /** 内置 API-key 供应商(如 Gemini 图像来源,2026-07):保存 key 即连接,无自定义供应商落库。 */
   | { kind: 'builtinApiKey'; provider: ProviderView }
-  | { kind: 'ollama-onboarding' };
+  | { kind: 'ollama-onboarding' }
+  | {
+      kind: 'google-gemini-subscription';
+      owner: ReturnType<typeof getDataOwnerGeneration>;
+      knownPlugin?: OfficialModelPlugin;
+    };
 
 type PresetBaseUrls = Partial<Record<AgentKind, string>>;
 
@@ -330,6 +341,7 @@ export function AddProviderWizard({
   entry,
   onEntryUnavailable,
   showOfficialModelPlugins,
+  onOpenPluginPage,
   onOpenCustomForm: openCustomForm,
   onClose: notifyClosed,
   onDone: notifyDone,
@@ -360,11 +372,16 @@ export function AddProviderWizard({
   }, [entry]);
   const [pluginStep, setPluginStep] = useState<{ item: OfficialModelPlugin; owner: ReturnType<typeof getDataOwnerGeneration> }>();
   const [query, setQuery] = useState('');
+  const supportsGoogleGeminiSubscription = Boolean(showOfficialModelPlugins && !setupSource);
+  const directGoogleGeminiEntry = entry?.kind === 'google-gemini-subscription' && supportsGoogleGeminiSubscription;
   // entry(左栏检测建议 / 引导卡直达):目录里找得到该渠道才直达授权步,否则回落目录页。
   const entryProvider =
     entry?.kind === 'builtin' ? providers.find((x) => x.id === entry.providerId) : undefined;
   const [sel, setSel] = useState<Selection | null>(() => {
     if (detected) return { kind: 'preset', preset: detected.preset };
+    if (directGoogleGeminiEntry) {
+      return { kind: 'google-gemini-subscription', owner: getDataOwnerGeneration() };
+    }
     if (!entryProvider) return null;
     return entryProvider.auth?.method === 'apiKey'
       ? { kind: 'builtinApiKey', provider: entryProvider }
@@ -399,7 +416,7 @@ export function AddProviderWizard({
     browserLoginRef: accountLoginRef,
   });
   // Step 3 拉取态
-  const [step, setStep] = useState<1 | 2 | 3>(entryProvider || detected ? 2 : 1);
+  const [step, setStep] = useState<1 | 2 | 3>(entryProvider || detected || directGoogleGeminiEntry ? 2 : 1);
   const [fetchState, setFetchState] = useState<
     | { status: 'idle' }
     | { status: 'fetching' }
@@ -433,6 +450,7 @@ export function AddProviderWizard({
         name: string;
         checked: boolean;
         recommended: boolean;
+        explicitSelection?: boolean;
         speechReference?: boolean;
         manualSpeech?: boolean;
         realtime?: boolean;
@@ -540,8 +558,19 @@ export function AddProviderWizard({
   const q = query.trim().toLowerCase();
   const activePluginStep = pluginStep && isDataOwnerGenerationCurrent(pluginStep.owner) ? pluginStep : undefined;
   const officialPlugins = useOfficialModelPlugins(step === 1 && !activePluginStep && !!showOfficialModelPlugins, i18n.language);
-  const matchingPlugins = officialPlugins.items.filter(item =>
-    !q || [item.name, item.ghostId, item.description].some(value => value?.toLowerCase().includes(q)));
+  const knownAntigravityPlugin = useMemo(
+    () => officialPlugins.items.find(item => isAntigravityPluginId(item.ghostId) || isAntigravityPluginName(item.name)),
+    [officialPlugins.items],
+  );
+  const googleGeminiSearchHaystack = `${GOOGLE_GEMINI_SUBSCRIPTION_NAME} antigravity agy ${t('settings.providers.wizard.metaOAuth')}`.toLowerCase();
+  const showGoogleGeminiSubscription = supportsGoogleGeminiSubscription
+    && (!q || q.split(/\s+/).every(token => googleGeminiSearchHaystack.includes(token)));
+  const matchingPlugins = officialPlugins.items.filter(item => {
+    if (supportsGoogleGeminiSubscription && (isAntigravityPluginId(item.ghostId) || isAntigravityPluginName(item.name))) {
+      return false;
+    }
+    return !q || [item.name, item.ghostId, item.description].some(value => value?.toLowerCase().includes(q));
+  });
   const filteredOauth = q
     ? oauthChoices.filter((p) => p.name.toLowerCase().includes(q))
     : oauthChoices;
@@ -650,6 +679,22 @@ export function AddProviderWizard({
     setApiKey('');
     setStep(2);
   }, [consumePresetEntry]);
+  const pickGoogleGeminiSubscription = useCallback(() => {
+    if (savingRef.current) return;
+    consumePresetEntry();
+    const draft = oauthDraftRef.current;
+    oauthDraftRef.current = null;
+    if (draft) void api.deleteCustomProvider(draft.id).catch(() => undefined);
+    fetchSeqRef.current += 1;
+    setManualModelIds({});
+    setSel({
+      kind: 'google-gemini-subscription',
+      owner: getDataOwnerGeneration(),
+      knownPlugin: knownAntigravityPlugin,
+    });
+    setApiKey('');
+    setStep(2);
+  }, [consumePresetEntry, knownAntigravityPlugin]);
   const pickBuiltinApiKey = useCallback((provider: ProviderView) => {
     if (savingRef.current) return;
     consumePresetEntry();
@@ -763,7 +808,8 @@ export function AddProviderWizard({
 
   useEffect(() => {
     if (entry?.kind === 'builtin' && !providers.some(p => p.id === entry.providerId)) onEntryUnavailable?.();
-  }, [entry, providers, onEntryUnavailable]);
+    if (entry?.kind === 'google-gemini-subscription' && !supportsGoogleGeminiSubscription) onEntryUnavailable?.();
+  }, [entry, providers, supportsGoogleGeminiSubscription, onEntryUnavailable]);
 
   const llamaCppEntryConsumed = useRef(false);
   useEffect(() => {
@@ -942,7 +988,8 @@ export function AddProviderWizard({
                 [agent]: model.userModelConfig?.discoveredCost ?? model.discoveredCost },
             });
           }
-          setSel({ kind: 'preset', preset: { ...preset, runtimes: config.runtimes } });
+          // Discovery supplies the available routes, not their recommendation defaults.
+          setSel({ kind: 'preset', preset: { ...preset, runtimes: config.runtimes }, recommendationPreset: preset });
           setName(config.name);
           setPresetBaseUrls(Object.fromEntries(Object.entries(config.runtimes).map(([a, rt]) => [a, rt!.baseUrl])));
           setPicks(choices);
@@ -1147,7 +1194,7 @@ export function AddProviderWizard({
         if (!rt) {
           return [];
         }
-        const runtimeBaseUrl = presetRuntimeBaseUrl(preset, agent, presetBaseUrls);
+        const runtimeBaseUrl = preset.id === 'sub2api' ? rt.baseUrl : presetRuntimeBaseUrl(preset, agent, presetBaseUrls);
         const sources: {
           baseUrl: string;
           modelsUrl: string | null;
@@ -1180,10 +1227,10 @@ export function AddProviderWizard({
             const glmProbe = !source.route && isGlmPresetRoute(source.baseUrl, preset.id);
             const reuseDetection = !glmProbe && detected?.catalog?.ok && agent === detected.agent
               && apiKey === detected.apiKey && source.baseUrl === detected.preset.runtimes[agent]?.baseUrl
-              && !source.route && !source.modelsUrl?.includes('client_version=');
+              && !source.route && preset.id !== 'sub2api' && !source.modelsUrl?.includes('client_version=');
             const r = reuseDetection ? detected!.catalog! : await api.fetchProviderModels({
               ...(glmProbe ? { catalogPresetId: preset.id, refreshBatch: glmRefreshBatch }
-                : preset.id === 'zhipu-coding-plan-cn' ? { catalogPresetId: preset.id } : {}),
+                : preset.id === 'zhipu-coding-plan-cn' || preset.id === 'sub2api' ? { catalogPresetId: preset.id } : {}),
               ...(detected ? { redirect: 'error' as const } : {}),
               agent,
               baseUrl: source.baseUrl,
@@ -1439,11 +1486,16 @@ export function AddProviderWizard({
   const handleFinish = useCallback(async () => {
     if (savingRef.current || !sel || sel.kind !== 'preset') return;
     const preset = sel.preset;
+    const recommendationPreset = sel.recommendationPreset ?? preset;
+    const recommendedModelIds = new Set(configuredPresetAgents(recommendationPreset).flatMap(agent =>
+      recommendationPreset.runtimes[agent]!.models.filter(model => model.defaultEnabled !== false).map(model => model.id),
+    ));
     const selected = [...picks.entries()]
       .filter(([, value]) => (!value.speechReference && !value.realtimeReference) || value.checked)
       .map(([id, v]) => ({
         id,
         checked: v.checked,
+        useRecommendation: v.recommended && !v.explicitSelection && recommendedModelIds.has(id),
         name: v.name,
         agents: v.agents,
         contextWindows: v.contextWindows,
@@ -1490,6 +1542,13 @@ export function AddProviderWizard({
           .filter((m) => m.agents.includes(agent))
           .map((m) => {
             const presetModel = rt.models.find((candidate) => candidate.id === m.id);
+            // Discovery can add this model to other engines, but only the
+            // preset's recommended engines start enabled without a user pick.
+            const enabled = m.checked && (!m.useRecommendation || (
+              recommendationPreset.runtimes[agent]?.models.some(
+                (candidate) => candidate.id === m.id && candidate.defaultEnabled !== false,
+              ) === true
+            ));
             // Only interface facts belong to discovery. Preset defaults follow a live reference.
             const discoveredMetadata = m.discoveredMetadata?.[agent] ?? {};
             // Current picks own visibility; an old disabled draft must not override
@@ -1505,7 +1564,7 @@ export function AddProviderWizard({
               name: m.name,
               // Selecting a model follows native-engine defaults; it is not an
               // explicit opt-in to every compatibility engine carrying the model.
-              ...(!m.checked ? { defaultEnabled: false } : {}),
+              ...(!enabled ? { defaultEnabled: false } : {}),
               discoveredMetadata,
               discoveredSource: m.discoveredSources?.[agent],
               discoverySnapshotId: m.discoverySnapshotIds?.[agent],
@@ -1614,17 +1673,34 @@ export function AddProviderWizard({
       isRealtimeModel({ id, discoveredMetadata: value.discoveredMetadata?.[agent] }, modelRegistry)));
   const realtimeIds = new Set(realtimePicks.map(([id]) => id));
   const generalPicks = [...picks.entries()].filter(([id]) => !speechIds.has(id) && !realtimeIds.has(id));
-  const setAllGeneralPicks = (checked: boolean) => setPicks(previous => {
+  // Derived from the execution endpoint. Never write this fallback to discoveredMetadata.
+  const specializedDefaults = (id: string, agent: AgentKind) => sel?.kind === 'preset'
+    ? openAiSpecializedModelDefaults(id, detected?.config.runtimes[agent]?.models.find(m => m.id === id)?.route?.baseUrl
+      ?? picks.get(id)?.routes?.[agent]?.baseUrl ?? presetRuntimeBaseUrl(sel.preset, agent, presetBaseUrls))
+    : undefined;
+  const pickSections = [
+    { mode: 'audio_transcription', heading: 'newChat.modelSelector.category.stt', rows: [] as typeof generalPicks },
+    { mode: 'realtime', heading: 'newChat.modelSelector.category.realtime', rows: [] as typeof generalPicks },
+    { mode: undefined, heading: 'settings.providers.speechSetup.otherModels', rows: [] as typeof generalPicks },
+  ];
+  for (const pick of generalPicks) {
+    const value = pick[1];
+    const section = pickSections.find(({ mode }) => mode && value.agents.some(agent =>
+      (value.discoveredMetadata?.[agent]?.mode ?? specializedDefaults(pick[0], agent)?.mode) === mode));
+    (section ?? pickSections[2]!).rows.push(pick);
+  }
+  const visibleSections = pickSections.filter(section => section.rows.length > 0);
+  const setAllGeneralPicks = (rows: typeof generalPicks, checked: boolean) => setPicks(previous => {
     const next = new Map(previous);
-    for (const [id] of generalPicks) {
+    for (const [id] of rows) {
       const value = next.get(id);
-      if (value && value.checked !== checked) next.set(id, { ...value, checked });
+      if (value && (value.checked !== checked || checked)) next.set(id, { ...value, checked, explicitSelection: true });
     }
     return next;
   });
   const togglePick = (id: string) => setPicks(previous => {
     const next = new Map(previous); const value = next.get(id);
-    if (value) next.set(id, { ...value, checked: !value.checked });
+    if (value) next.set(id, { ...value, checked: !value.checked, explicitSelection: true });
     return next;
   });
   const checkedCount = [...picks.values()].filter((v) => v.checked).length;
@@ -1678,7 +1754,9 @@ export function AddProviderWizard({
                       ? presetDisplayName(sel.preset, i18n.language)
                       : sel.kind === 'ollama-onboarding'
                         ? t('settings.providers.local.title')
-                        : sel.provider.name,
+                        : sel.kind === 'google-gemini-subscription'
+                          ? GOOGLE_GEMINI_SUBSCRIPTION_NAME
+                          : sel.provider.name,
                 })
               : t('settings.providers.wizard.title');
 
@@ -1705,7 +1783,7 @@ export function AddProviderWizard({
       >
         {activePluginStep ? (
           <OfficialModelPluginStep item={activePluginStep.item} owner={activePluginStep.owner}
-            onBack={() => setPluginStep(undefined)} onDone={() => onDone()} />
+            onBack={() => setPluginStep(undefined)} onDone={(providerId) => onDone(providerId)} />
         ) : <>
         {/* 头部:标题居左 + 步骤指示居右,同一行(2026-07 定稿原型形态)。 */}
         <div className="flex items-center justify-between gap-4 px-4 pb-3 pt-4">
@@ -1856,7 +1934,7 @@ export function AddProviderWizard({
                     ))}
                   </>
                 )}
-                {listedOauth.length > 0 && (
+                {(listedOauth.length > 0 || showGoogleGeminiSubscription) && (
                   <>
                     <GroupLabel>{t('settings.providers.wizard.groupSubscription')}</GroupLabel>
                     {listedOauth.map((p) => (
@@ -1868,6 +1946,15 @@ export function AddProviderWizard({
                         onClick={() => pickOauth(p)}
                       />
                     ))}
+                    {showGoogleGeminiSubscription && (
+                      <ProviderRow
+                        key="google-gemini-subscription"
+                        icon={cardIcon({ providerId: GEMINI_API_PRESET_ID, name: GOOGLE_GEMINI_SUBSCRIPTION_NAME })}
+                        name={GOOGLE_GEMINI_SUBSCRIPTION_NAME}
+                        meta={t('settings.providers.wizard.metaOAuth')}
+                        onClick={pickGoogleGeminiSubscription}
+                      />
+                    )}
                   </>
                 )}
 
@@ -1924,7 +2011,7 @@ export function AddProviderWizard({
                     })}
                   </>
                 )}
-                {showOfficialModelPlugins && (matchingPlugins.length > 0 || officialPlugins.failed || officialPlugins.hasMore) && (
+                {showOfficialModelPlugins && (matchingPlugins.length > 0 || officialPlugins.failed || officialPlugins.hasMore || officialPlugins.loading) && (
                   <>
                     <GroupLabel>{t('settings.providers.wizard.officialModelPlugins')}</GroupLabel>
                     {matchingPlugins.map(item => (
@@ -1940,6 +2027,7 @@ export function AddProviderWizard({
                     ))}
                   </>
                 )}
+                {officialPlugins.loading && <p role="status" className="px-3 py-2 text-13 text-[var(--text-secondary)]">{t('settings.providers.wizard.pluginLoading')}</p>}
                 {officialPlugins.hasMore && (
                   <Button variant="secondary" data-settings-search-action="Load the next page of official model plugins" onClick={officialPlugins.loadMore}>
                     {t('settings.ghosts.contribution.loadMore')}
@@ -1989,6 +2077,22 @@ export function AddProviderWizard({
               </span>
               <LocalOllamaInstall canInstall={ollamaCanInstall} onReady={() => connectOllama()} />
             </div>
+          )}
+          {step === 2 && sel?.kind === 'google-gemini-subscription' && (
+            <GoogleGeminiSubscriptionStep
+              owner={sel.owner}
+              knownPlugin={sel.knownPlugin}
+              onUseApiKey={
+                presets.some((preset) => preset.id === GEMINI_API_PRESET_ID)
+                  ? () => {
+                      const geminiPreset = presets.find((preset) => preset.id === GEMINI_API_PRESET_ID);
+                      if (geminiPreset) pickPreset(geminiPreset, true);
+                    }
+                  : undefined
+              }
+              onOpenPluginPage={onOpenPluginPage}
+              onDone={(providerId) => onDone(providerId)}
+            />
           )}
           {step === 2 && sel?.kind === 'oauth' && (
             <div className="flex flex-col gap-4">
@@ -2276,21 +2380,24 @@ export function AddProviderWizard({
                         return next;
                       });
                     }} />}
-                  {(speechPicks.length > 0 || realtimePicks.length > 0) && generalPicks.length > 0 && <p className="text-13 font-medium text-[var(--text-primary)]">{t('settings.providers.speechSetup.otherModels')}</p>}
-                  {generalPicks.length > 0 && (
+                  {visibleSections.map(({ mode, heading, rows }) => (
+                    <Fragment key={heading}>
+                      {(mode || visibleSections.length > 1 || speechPicks.length > 0 || realtimePicks.length > 0) && (
+                        <p className="text-13 font-medium text-[var(--text-primary)]">{t(heading)}</p>
+                      )}
                     <div
                       className="flex flex-col overflow-hidden rounded-xl border"
                       style={{ borderColor: 'var(--border-default)' }}
                     >
                       <div className="flex items-center gap-3 px-3.5 py-2.5">
-                        <Button data-settings-search-action="Select all ordinary models in the preset provider draft" variant="secondary" size="xs" tone="quiet" compact type="button" onClick={() => setAllGeneralPicks(true)}>
+                        <Button data-settings-search-action="Select all ordinary models in the preset provider draft" variant="secondary" size="xs" tone="quiet" compact type="button" onClick={() => setAllGeneralPicks(rows, true)}>
                           {t('settings.providers.custom.fetch.selectAll')}
                         </Button>
-                        <Button data-settings-search-action="Clear all ordinary model selections in the preset provider draft" variant="secondary" size="xs" tone="quiet" compact type="button" onClick={() => setAllGeneralPicks(false)}>
+                        <Button data-settings-search-action="Clear all ordinary model selections in the preset provider draft" variant="secondary" size="xs" tone="quiet" compact type="button" onClick={() => setAllGeneralPicks(rows, false)}>
                           {t('settings.providers.custom.fetch.clearAll')}
                         </Button>
                       </div>
-                      {generalPicks.map(([id, v]) => (
+                      {rows.map(([id, v]) => (
                         <label
                           key={id}
                           className="flex cursor-pointer items-center gap-2.5 border-t px-3.5 py-2.5 text-left transition-colors hover:bg-[var(--settings-menu-bg-hover)]"
@@ -2306,6 +2413,11 @@ export function AddProviderWizard({
                             style={{ color: 'var(--settings-section-title)' }}
                           >
                             {v.name}
+                            {v.agents.every(agent => specializedDefaults(id, agent)?.mode === 'web_search') && (
+                              <span className="block whitespace-normal text-12 text-[var(--text-secondary)]">
+                                {t('settings.providers.models.advanced.searchModelUnavailable')}
+                              </span>
+                            )}
                           </span>
                           {/* 双 runtime 预设里单端归属的模型,标注能力事实(与管理页同措辞)。 */}
                           {presetAgents.length > 1 && v.agents.length === 1 && (
@@ -2329,7 +2441,8 @@ export function AddProviderWizard({
                         </label>
                       ))}
                     </div>
-                  )}
+                    </Fragment>
+                  ))}
                   {showManualModelFallback && (
                     <div
                       className="flex flex-col gap-3 rounded-xl border p-3.5"

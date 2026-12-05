@@ -1,6 +1,10 @@
 import os from 'node:os';
 
 import { nodeWebstorageEnabled } from './shared/node-webstorage.mjs';
+import {
+  DEFAULT_LOCAL_VITEST_MAX_WORKERS,
+  resolveExplicitLocalVitestMaxWorkers,
+} from './shared/vitest-local-workers.mjs';
 
 const vitestBin = (...args) => ({ type: 'packageBin', bin: 'vitest', args });
 // The unit tier pins the threads pool. Vitest's default `forks` pool keeps
@@ -110,6 +114,8 @@ const desktopE2eInclude = [
   'src/main/remote-agent/__tests__/startupProbe.e2e.test.ts',
 ];
 const mobileGuardInclude = [
+  // Metro resolution order: a generic file must never hide a platform file (reads the directory and Metro config).
+  'src/__tests__/platformFileResolution.test.ts',
   // Swift/delegate authorization, recording lifecycle, and native clipping are cross-runtime contracts.
   'src/__tests__/mobileNativeBoundaryContracts.test.ts',
   'src/__tests__/messageNativeLifecycleContracts.test.ts',
@@ -343,11 +349,14 @@ const desktopGuardInclude = [
 
 export function desktopUnitWorkerCount(
   availableParallelism = os.availableParallelism(),
+  env = process.env,
 ) {
+  const override = resolveExplicitLocalVitestMaxWorkers(env);
+  if (override !== undefined) return override;
   const available = Number.isFinite(availableParallelism)
     ? Math.floor(availableParallelism)
     : 1;
-  return Math.max(1, Math.min(8, available));
+  return Math.max(1, Math.min(DEFAULT_LOCAL_VITEST_MAX_WORKERS, available));
 }
 
 const noCollectableWorkspace = (name, cwd, reason = noCollectableTestsReason) => ({
@@ -375,6 +384,7 @@ const requiredUnitWorkspace = (name, cwd, { workers = 1, execution, pool, exclud
 export default {
   workspaces: [
     requiredUnitWorkspace('cindy-headless', 'apps/cindy-headless'),
+    requiredUnitWorkspace('@cindy/remote-daemon', 'apps/remote-daemon'),
     noCollectableWorkspace('@cindy/host', 'apps/host',
       'Uses node:test and runs in the dedicated Host regressions CI job on macOS, Windows and Linux (pnpm --dir apps/host test).'),
     {
@@ -423,7 +433,7 @@ export default {
         },
         integration: {
           status: 'manual',
-          reason: 'Local Agent protocol tests use real sockets; Skill archive regressions transfer large encrypted files; Host compatibility and Pi parity run isolated subprocesses.',
+          reason: 'Local Agent protocol tests use real sockets; Skill archive regressions transfer large encrypted files; Ollama Linux archive extraction spawns real system tar; Host compatibility and Pi parity run isolated subprocesses.',
           execution: 'exclusive',
           coverage: 'allowlist',
           command: vitestBin('run', '--maxWorkers=2'),
@@ -431,6 +441,7 @@ export default {
             'src/main/local-agent/__tests__/*.integration.test.ts',
             'src/main/device-link/__tests__/linkTraffic.integration.test.ts',
             'src/main/bot-import/__tests__/skillArchive.integration.test.ts',
+            'src/main/local-model-runtime/__tests__/ollamaInstall.integration.test.ts',
             'src/main/maker-host/__tests__/codexResponsesLifecycle.integration.test.ts',
             'src/main/maker-host/__tests__/codexSmartNamespace.integration.test.ts',
             'src/main/maker-host/__tests__/codexHostedModelRefusal.integration.test.ts',
@@ -629,7 +640,26 @@ export default {
     requiredUnitWorkspace('@cindy/im', 'packages/lizi-im'),
     requiredUnitWorkspace('@cindy/mcps', 'packages/lizi-mcps'),
     requiredUnitWorkspace('@cindy/maker-cc-manager', 'packages/maker-cc-manager'),
-    requiredUnitWorkspace('@cindy/maker-remote-ssh', 'packages/maker-remote-ssh'),
+    {
+      name: '@cindy/maker-remote-ssh',
+      cwd: 'packages/maker-remote-ssh',
+      status: 'required',
+      tiers: {
+        unit: {
+          status: 'required',
+          command: unitVitestCommand(),
+          exclude: ['src/__tests__/installer-download.integration.test.ts'],
+        },
+        integration: {
+          status: 'manual',
+          reason: 'Installer download policy exercises three real Bash bootstrap scripts.',
+          execution: 'exclusive',
+          coverage: 'allowlist',
+          command: vitestBin('run', '--pool=forks', '--maxWorkers=1'),
+          include: ['src/__tests__/installer-download.integration.test.ts'],
+        },
+      },
+    },
     // 轮 42:新包 maker-pi-manager(TS 单例 pi daemon)已随 SSH remote 交付;
     // 漏登记会让 test-workspaces 的 manifest 覆盖校验失败(全量门禁拒跑)。
     {

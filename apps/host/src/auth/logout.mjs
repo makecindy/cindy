@@ -28,25 +28,79 @@ import {
  * }} deps
  * @returns {Promise<{signedOut: true, serverRevoked: boolean, detail?: string}>}
  */
+function readLogoutVaultAndTombstones(store) {
+  const raw = store.read(AUTH_ACCOUNT_VAULT_KEY);
+  const vault = raw ? JSON.parse(raw) : { version: 1, activeAccountKey: null, resources: {}, passports: {} };
+  if (![1, 2].includes(vault.version) || !vault.resources || !vault.passports) throw new Error('Saved accounts are unavailable');
+  const tombstoneRaw = store.read(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY);
+  const tombstones = tombstoneRaw ? JSON.parse(tombstoneRaw) : { version: 1, accountKeys: [] };
+  if (tombstones.version !== 1 || !Array.isArray(tombstones.accountKeys)) throw new Error('Saved account logout state is unavailable');
+  vault.loggedOutAccountKeys = [...new Set([...(vault.loggedOutAccountKeys ?? []), ...tombstones.accountKeys])];
+  return vault;
+}
+
+/**
+ * Resolve the logged-out account's ownerId/passportId from the saved vault by exact
+ * `(realm, refreshToken)` match when `accountUser` is cleared (e.g. startup error state — §9.7).
+ * Never falls back to `vault.activeAccountKey` before attempting `refresh()`: after a partial
+ * rollback `activeAccountKey` may still name another account.
+ */
+function resolveExactOwnerFromVaultForSession(vault, record) {
+  for (const resource of Object.values(vault.resources ?? {})) {
+    if (resource?.realm === record.realm && resource?.refreshToken === record.refreshToken && resource?.metadata?.membershipId) {
+      return { ownerId: resource.metadata.membershipId, passportId: resource.metadata.passportId || '' };
+    }
+  }
+  return null;
+}
+
+function persistLogoutTombstone(store, vault, { realm, ownerId, passportId }) {
+  const key = accountVaultKey(realm, ownerId);
+  removeLoggedOutVaultAccount(vault, {
+    accountKey: key,
+    realm,
+    passportId: passportId || vault.resources[key]?.metadata?.passportId || '',
+  });
+  vault.signedOutAt = Date.now();
+  store.write(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, JSON.stringify({ version: 1, accountKeys: vault.loggedOutAccountKeys }));
+  store.write(AUTH_ACCOUNT_VAULT_KEY, JSON.stringify({ ...vault, version: 1 }));
+}
+
+/**
+ * @param {{
+ *   ownerId?: string, passportId?: string,
+ *   store: {read(key: string): string | null, write(key: string, value: string): void, remove(key: string): void},
+ *   refresh(refreshToken: string): Promise<{accessToken: string, refreshToken?: string, membership?: {id?: string, passportId?: string}}>,
+ *   logout(accessToken: string): Promise<void>,
+ * }} deps
+ * @returns {Promise<{signedOut: true, serverRevoked: boolean, detail?: string}>}
+ */
 export async function logoutHostSession(deps) {
   const record = parseAuthSessionRecord(deps.store.read(AUTH_SESSION_KEY));
+  let tombstoneWritten = false;
+  let resolvedOwnerId = deps.ownerId;
+  let resolvedPassportId = deps.passportId;
+
   // Persist the same tombstone Desktop observes before removing compatibility
   // records. Otherwise opening Desktop restores the supposedly signed-out user.
-  if (deps.ownerId && record) {
-    const key = accountVaultKey(record.realm, deps.ownerId);
-    const raw = deps.store.read(AUTH_ACCOUNT_VAULT_KEY);
-    const vault = raw ? JSON.parse(raw) : { version: 1, activeAccountKey: null, resources: {}, passports: {} };
-    if (![1, 2].includes(vault.version) || !vault.resources || !vault.passports) throw new Error('Saved accounts are unavailable');
-    const tombstoneRaw = deps.store.read(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY);
-    const tombstones = tombstoneRaw ? JSON.parse(tombstoneRaw) : { version: 1, accountKeys: [] };
-    if (tombstones.version !== 1 || !Array.isArray(tombstones.accountKeys)) throw new Error('Saved account logout state is unavailable');
-    vault.loggedOutAccountKeys = [...new Set([...(vault.loggedOutAccountKeys ?? []), ...tombstones.accountKeys])];
-    removeLoggedOutVaultAccount(vault, { accountKey: key, realm: record.realm,
-      passportId: deps.passportId || vault.resources[key]?.metadata?.passportId || '',
-    });
-    vault.signedOutAt = Date.now();
-    deps.store.write(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, JSON.stringify({ version: 1, accountKeys: vault.loggedOutAccountKeys }));
-    deps.store.write(AUTH_ACCOUNT_VAULT_KEY, JSON.stringify({ ...vault, version: 1 }));
+  // In startup error state `deps.ownerId` may be absent; infer from exact token match (§9.7).
+  if (record) {
+    const vault = readLogoutVaultAndTombstones(deps.store);
+    if (!resolvedOwnerId) {
+      const exact = resolveExactOwnerFromVaultForSession(vault, record);
+      if (exact) {
+        resolvedOwnerId = exact.ownerId;
+        resolvedPassportId = resolvedPassportId || exact.passportId;
+      }
+    }
+    if (resolvedOwnerId) {
+      persistLogoutTombstone(deps.store, vault, {
+        realm: record.realm,
+        ownerId: resolvedOwnerId,
+        passportId: resolvedPassportId,
+      });
+      tombstoneWritten = true;
+    }
   }
   let serverRevoked = false;
   let detail;
@@ -54,6 +108,15 @@ export async function logoutHostSession(deps) {
   if (record) {
     try {
       const tokens = await deps.refresh(record.refreshToken);
+      if (!tombstoneWritten && tokens?.membership?.id) {
+        const vault = readLogoutVaultAndTombstones(deps.store);
+        persistLogoutTombstone(deps.store, vault, {
+          realm: record.realm,
+          ownerId: tokens.membership.id,
+          passportId: tokens.membership.passportId || resolvedPassportId,
+        });
+        tombstoneWritten = true;
+      }
       if (tokens.accessToken) {
         await deps.logout(tokens.accessToken);
         serverRevoked = true;

@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
 import { compareDevicesByName } from '@/features/device-link/deviceSort';
+import { regionalWebsiteUrl } from '@/lib/regionalWebsiteUrl';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 
@@ -91,43 +92,9 @@ export function resolveMobileRemotePresentation(
   };
 }
 
-const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
-
-/**
- * https 之外只放行本机回环 —— `config/endpoint.dev.json.example` 的
- * `websiteUrl` 是 `http://localhost:3000`,开发机不该看到一个禁用的二维码;
- * 但公网 http 仍然拒绝,免得区域配置被改成明文站点。
- */
-function parseWebsiteUrl(value: string): URL | null {
-  try {
-    const url = new URL(value);
-    if (url.username || url.password) return null;
-    if (url.protocol === 'https:') return url;
-    return url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname) ? url : null;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 官网 CN 主站是 `cindy.cn`,打包配置里的 `cindy.com.cn` 只是会 302 过去的别名。
- * 二维码是给手机扫的,直接给最终地址少一跳,也避免手机上先闪一下跳转页。
- */
-const WEBSITE_HOST_ALIASES: Record<string, string> = {
-  'cindy.com.cn': 'cindy.cn',
-  'www.cindy.com.cn': 'cindy.cn',
-  'www.cindy.cn': 'cindy.cn',
-  'www.cindy.app': 'cindy.app',
-};
-
 export function resolveMobileDownloadUrl(websiteUrl: string): string | null {
-  const website = parseWebsiteUrl(websiteUrl);
-  if (!website) return null;
-
-  const downloadUrl = new URL('/download/', website);
-  const canonicalHost = WEBSITE_HOST_ALIASES[downloadUrl.hostname];
-  if (canonicalHost) downloadUrl.hostname = canonicalHost;
-  return downloadUrl.toString();
+  const website = regionalWebsiteUrl(websiteUrl);
+  return website ? new URL('/download/', website).href : null;
 }
 
 function getQrDataUrl(downloadUrl: string): Promise<string> {
@@ -566,15 +533,20 @@ export function MobileDownloadDialog({
                         !hasLinkedMobile && 'max-w-[260px]',
                       )}
                     >
+                      {/* 已连过设备时码同样是登录码：说清楚扫码能直接登录，而不是只能下载。 */}
                       {hasLinkedMobile
-                        ? t('sidebar.mobileDownload.scanAnother')
+                        ? loginQrPayload
+                          ? t('sidebar.mobileDownload.scanAnotherToLogin')
+                          : t('sidebar.mobileDownload.scanAnother')
                         : loginQrPayload
                           ? t('sidebar.mobileDownload.scanToLogin')
                           : t('sidebar.mobileDownload.scanToOpen')}
                     </p>
                     {hasLinkedMobile ? (
                       <p className="mt-1 text-12 leading-[1.5] text-[var(--confirm-desc)]">
-                        {t('sidebar.mobileDownload.scanAnotherHint')}
+                        {loginQrPayload
+                          ? t('sidebar.mobileDownload.scanToLogin')
+                          : t('sidebar.mobileDownload.scanAnotherHint')}
                       </p>
                     ) : null}
                     {handoffExpired ? (

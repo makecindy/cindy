@@ -21,7 +21,10 @@
  * 可观察结果：中继停止读取、最早一笔写入等待超过上限后，之后的数据报不再写进连接（中继恢复读取后
  * 收不到），并记一条警告；队列重新流动后恢复写入；停顿前正常写入的数据报一个不少。
  * 现有覆盖缺口：此前只有 1 MiB 字节上限，慢连接上在到达它之前已经排了几分钟。
- * 最小失败输入：中继暂停读取，填满系统缓冲直到本进程开始排队（仍远低于 1 MiB），等待超过上限后再发几个数据报。
+ * 最小失败输入：传输挂起一笔写入及其完成回调（仍远低于 1 MiB），推进单调钟超过上限后再发几个数据报。
+ * CI 回归：#14361 的 macOS native CI 中，暂停接收端后 bufferedAmount 短暂大于零，并不保证
+ * 80ms 后最老写仍未完成；系统缓冲可能已经接走它。这里控制传输写完成边界，不依赖 TCP 缓冲大小。
+ * tier：unit，真实 WorkerSocket 与内联 worker，内存传输仅控制写入/完成，不替换生产队列。
  *
  * 中转连接状态（同一生产入口，Desktop 据此在设置页说明「连不上中转」）：中转连接打开时报连着并马上测一次往返（远程连接页显示），
  * 中转断开后报断开并发一次事件。
@@ -41,14 +44,16 @@
  * 对端走直连还是中转（同一生产入口，worker 的 `path` 消息与状态快照，日志是排查线上连接的唯一记录）：
  * Bug：2026-11-21 一份对比报告据日志写「电脑之间都经中转」，实际 8 台里 6 台直连：连接都是先经中转建立再换到直连，
  * 而日志只在建立和断开时记路径。可观察结果：快照里已连上的对端换了路径时记一行「moved from … to …」，来回跳动时
- * 在间隔内只记一次、间隔过后记下最后停在哪条路；建立与断开各记一行，没连上过的对端不记。
+ * 在间隔内只记一次、间隔过后记下最后停在哪条路，并写明快照看到了几次切换（2026-12-03：现场日志里相邻两行相隔 30 秒，
+ * 仅凭时间戳无法判断其中有几次往返）；建立与断开各记一行，没连上过的对端不记。
  * 现有覆盖缺口：路径日志此前没有测试。最小失败输入：对端经中转连上，快照先后报直连、中转、直连，再断开。
  */
 import { afterEach, expect, it, vi } from 'vitest';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import net from 'node:net';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { AgentNetClient } from '@cindy/agent-net-relay/client';
+import type { Delegation } from '@cindy/agent-net-protocol';
 import { AgentNetWorkerSocket } from '../workerSocket.js';
 
 const fakeWorker = new URL('data:text/javascript,' + encodeURIComponent(`
@@ -97,20 +102,21 @@ it('discards a still-CONNECTING network socket without an uncaught error when cl
   expect(ws.readyState).toBe(WebSocket.CLOSED);
 });
 
-async function openAgainstRelay(options: { autoPong: boolean; keepalive?: { intervalMs: number; timeoutMs: number }; networkChangeProbeMs?: number; relayStuckMs?: number; workerFile?: URL }) {
+async function openAgainstRelay(options: { autoPong: boolean; keepalive?: { intervalMs: number; timeoutMs: number }; networkChangeProbeMs?: number; relayStuckMs?: number; workerFile?: URL;
+  grant?: Pick<Delegation, 'id' | 'expiresAt'>; onRelayClosed?: Parameters<typeof AgentNetWorkerSocket.open>[0]['onRelayClosed'] }) {
   const relay = new WebSocketServer({ host: '127.0.0.1', port: 0, autoPong: options.autoPong });
   await once(relay, 'listening');
   const accepted = once(relay, 'connection') as Promise<[WebSocket]>;
   const base = `http://127.0.0.1:${(relay.address() as net.AddressInfo).port}`;
   const client = {
-    base, path: (value: string) => value, delegation: undefined, rootPublicKey: 'root',
+    base, path: (value: string) => value, delegation: options.grant, rootPublicKey: 'root',
     identity: { deviceId: 'unit-device' }, certificate: { subject: 'unit-user' },
     transport: { ownerPinnedHttp: false, createWebSocket: (url: string, opts: WebSocket.ClientOptions) => new WebSocket(url, opts) },
   } as unknown as AgentNetClient;
   const warnings: string[] = [];
   const infos: string[] = [];
   const socket = await AgentNetWorkerSocket.open({
-    workerFile: options.workerFile ?? fakeWorker, client, userId: 'unit-user',
+    workerFile: options.workerFile ?? fakeWorker, client, userId: 'unit-user', onRelayClosed: options.onRelayClosed,
     log: { info: (line: string) => { infos.push(line); }, warn: (line: string) => { warnings.push(line); } },
     uplinkKeepalive: options.keepalive ?? { intervalMs: 10, timeoutMs: 50 },
     ...(options.networkChangeProbeMs ? { networkChangeProbeMs: options.networkChangeProbeMs } : {}),
@@ -118,8 +124,95 @@ async function openAgainstRelay(options: { autoPong: boolean; keepalive?: { inte
   } as Parameters<typeof AgentNetWorkerSocket.open>[0]);
   cleanup.push(() => { socket.terminate(); for (const peer of relay.clients) peer.terminate(); relay.close(); });
   const [server] = await accepted;
-  return { server, warnings, infos, socket, relay };
+  return { server, warnings, infos, socket, relay, client };
 }
+
+// Unit, real Main websocket close: a 4410 previously lost its server reason before
+// sharing diagnostics saw it. One known reason and one private input cover that gap.
+it.each(['access unavailable', 'PRIVATE_TOKEN user@example.test'])('reports only a fixed relay close category (%s)', async reason => {
+  const { server, infos, socket } = await openAgainstRelay({ autoPong: true, keepalive: { intervalMs: 10_000, timeoutMs: 10_000 } });
+  const closed = once(socket, 'relay-closed');
+  server.close(4410, reason);
+  const category = reason === 'access unavailable' ? reason : 'other';
+  expect(await closed).toEqual([4410, category]);
+  expect(infos).toContain(`agent-net relay connection closed code=4410 reason=${category}`);
+  expect(JSON.stringify(infos)).not.toContain('PRIVATE_TOKEN');
+});
+
+// Unit, real network close while open() is pending: late listeners miss this
+// initial rejection. The construction-time callback must precede the rejection.
+it('reports an initial relay refusal through the callback before the worker becomes ready', async () => {
+  const relay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  cleanup.push(() => { for (const peer of relay.clients) peer.terminate(); relay.close(); });
+  await once(relay, 'listening');
+  relay.once('connection', server => server.close(4410, 'access unavailable'));
+  const base = `http://127.0.0.1:${(relay.address() as net.AddressInfo).port}`;
+  const client = { base, path: (value: string) => value, identity: { deviceId: 'unit-device' }, transport: {
+    createWebSocket: (url: string, options: WebSocket.ClientOptions) => new WebSocket(url, options),
+  } } as unknown as AgentNetClient;
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.on('message', message => {
+  if (message.type === 'init') parentPort.postMessage({ type: 'ws-open', id: 1, url: message.client.base.replace(/^http/, 'ws') + '/ws', headers: {} });
+  if (message.type === 'ws-event' && message.event === 'close') parentPort.postMessage({ type: 'failed', code: 'AGENT_NET_CLOSED_' + message.value });
+});
+`));
+  const onRelayClosed = vi.fn();
+  const opened = AgentNetWorkerSocket.open({ workerFile, client, userId: 'unit-user', onRelayClosed });
+  await expect(opened).rejects.toThrow('AGENT_NET_CLOSED_4410');
+  expect(onRelayClosed).toHaveBeenCalledExactlyOnceWith(4410, 'access unavailable', undefined, undefined);
+});
+
+// Worker/Main protocol, unit: a hello timeout reaches open() through `failed`,
+// without a relay close. Previous tests only covered server-initiated rejection.
+it.each(['AGENT_NET_HANDSHAKE_TIMEOUT', 'AGENT_NET_UPGRADE_401', 'AGENT_NET_UPGRADE_503'])(
+  'preserves the worker open failure without a relay close (%s)', async code => {
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.once('message', () => parentPort.postMessage({ type: 'failed', code: ${JSON.stringify(code)} }));
+`));
+  const client = { identity: { deviceId: 'unit-device' }, transport: {} } as unknown as AgentNetClient;
+  const onRelayClosed = vi.fn();
+  await expect(AgentNetWorkerSocket.open({ workerFile, client, userId: 'unit-user', onRelayClosed })).rejects.toThrow(code);
+  expect(onRelayClosed).not.toHaveBeenCalled();
+});
+
+// Unit, real Main replaceClient + WebSockets: worker-requested old closes must
+// be silent. A candidate refusal uses its creation snapshot even after Main's
+// renewal deadline, when neither this.client nor the pending Map can identify it.
+it.each([false, true])('keeps local renewal closes out and correlates candidate refusals (after timeout=%s)', async late => {
+  const old = { id: 'same-grant', expiresAt: 1000 }, next = { ...old, expiresAt: 2000 };
+  const onRelayClosed = vi.fn();
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+let initial, renewal;
+const open = (id, value) => parentPort.postMessage({ type: 'ws-open', id, url: value.base.replace(/^http/, 'ws') + '/ws', headers: {}, grant: value.delegation });
+parentPort.on('message', message => {
+  if (message.type === 'init') { initial = message.client; parentPort.postMessage({ type: 'ready' }); open(1, initial); }
+  if (message.type === 'renew') { renewal = message; parentPort.postMessage({ type: 'ws-close', id: 1 }); if (!${late}) open(2, renewal.client); }
+  if (message.type === 'network-changed' && ${late} && renewal) open(2, renewal.client);
+  if (message.type === 'ws-event' && message.id === 2 && message.event === 'close') parentPort.postMessage({ type: 'renewed', id: renewal.id, code: 'AGENT_NET_CLOSED_' + message.value });
+});
+`));
+  const f = await openAgainstRelay({ autoPong: true, workerFile, grant: old, onRelayClosed,
+    keepalive: { intervalMs: 60_000, timeoutMs: 60_000 } });
+  try {
+    if (late) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const oldClosed = once(f.server, 'close'), connected = once(f.relay, 'connection');
+    const renewal = f.socket.replaceClient({ ...f.client, delegation: next } as unknown as AgentNetClient);
+    const rejected = expect(renewal).rejects.toThrow(late ? 'AGENT_NET_RENEW_TIMEOUT' : 'AGENT_NET_CLOSED_4410');
+    await oldClosed;
+    expect(onRelayClosed).not.toHaveBeenCalled();
+    if (late) { await vi.advanceTimersByTimeAsync(15_000); await rejected; f.socket.networkChanged(); }
+    const [candidate] = await connected as [WebSocket];
+    const closed = once(f.socket, 'relay-closed');
+    candidate.close(4410, 'access unavailable');
+    await closed;
+    if (!late) await rejected;
+    expect(onRelayClosed).toHaveBeenCalledExactlyOnceWith(4410, 'access unavailable', undefined, next);
+    expect(f.infos.filter(line => line.includes('connection closed'))).toEqual(['agent-net relay connection closed code=4410 reason=access unavailable']);
+  } finally { vi.useRealTimers(); }
+});
 
 it('drops a relay connection whose pings are never answered, so the worker reconnects it (2026-11-13)', async () => {
   const { server, warnings } = await openAgainstRelay({ autoPong: false });
@@ -334,32 +427,44 @@ parentPort.on('message', (m) => {
 `));
 
 const tick = () => new Promise<void>((resolve) => { setImmediate(resolve); });
-const sleep = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
 it('stops queueing datagrams behind a relay connection that no longer moves, and resumes once it does (2026-11-13)', async () => {
-  const relay = new WebSocketServer({ host: '127.0.0.1', port: 0 });
-  await once(relay, 'listening');
-  const accepted = once(relay, 'connection') as Promise<[WebSocket, { socket: net.Socket }]>;
-  const base = `http://127.0.0.1:${(relay.address() as net.AddressInfo).port}`;
-  let uplink!: WebSocket;
+  const tags = new Map<number, number>();
+  const pending: Array<() => void> = [];
+  let paused = false;
+  const uplink = Object.assign(new EventEmitter(), {
+    readyState: WebSocket.OPEN as number,
+    bufferedAmount: 0,
+    send(data: Uint8Array, _options: unknown, done: () => void) {
+      const packet = Buffer.from(data);
+      this.bufferedAmount += packet.length;
+      const flush = () => {
+        this.bufferedAmount -= packet.length;
+        tags.set(packet[0], (tags.get(packet[0]) ?? 0) + 1);
+        done();
+      };
+      if (paused) pending.push(flush); else flush();
+    },
+    terminate() { this.readyState = WebSocket.CLOSED; uplink.emit('close', 1006); },
+  });
+  const connected = once(uplink, 'open');
   const client = {
-    base, path: (value: string) => value, delegation: undefined, rootPublicKey: 'root',
+    base: 'http://relay.invalid', path: (value: string) => value, delegation: undefined, rootPublicKey: 'root',
     identity: { deviceId: 'unit-device' }, certificate: { subject: 'unit-user' },
-    transport: { ownerPinnedHttp: false, createWebSocket: (url: string, opts: WebSocket.ClientOptions) => (uplink = new WebSocket(url, opts)) },
+    transport: { ownerPinnedHttp: false, createWebSocket: () => { setImmediate(() => uplink.emit('open')); return uplink; } },
   } as unknown as AgentNetClient;
   const warnings: string[] = [];
-  let moving!: () => void;
-  const movedAgain = new Promise<void>((resolve) => { moving = resolve; });
+  const infos: string[] = [];
   const socket = await AgentNetWorkerSocket.open({
     workerFile: datagramWorker, client, userId: 'unit-user', uplinkMaxQueueDelayMs: 30,
     uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
-    log: { info: (line: string) => { if (line.includes('send queue moving again')) moving(); }, warn: (line: string) => { warnings.push(line); } },
+    log: { info: (line: string) => { infos.push(line); }, warn: (line: string) => { warnings.push(line); } },
   } as Parameters<typeof AgentNetWorkerSocket.open>[0]);
-  cleanup.push(() => { socket.terminate(); for (const peer of relay.clients) peer.terminate(); relay.close(); });
-  const [server, request] = await accepted;
-  if (uplink.readyState !== WebSocket.OPEN) await once(uplink, 'open');
-  const tags = new Map<number, number>();
-  server.on('message', (data: Buffer) => { tags.set(data[0], (tags.get(data[0]) ?? 0) + 1); });
+  cleanup.push(() => socket.terminate());
+  await connected;
+  let now = 1_000;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  cleanup.push(() => clock.mockRestore());
   /** Resolves once Main has handled every datagram the worker produced for this frame. */
   const emit = async (tag: number, count: number, size: number) => {
     socket.send(JSON.stringify({ tag, count, size }));
@@ -367,24 +472,30 @@ it('stops queueing datagrams behind a relay connection that no longer moves, and
   };
 
   // Healthy sending that lasts longer than the delay budget loses nothing.
-  for (let i = 0; i < 3; i++) { await emit(0, 4, 1024); await sleep(25); }
-  // The relay stops reading: fill the system buffers until writes start waiting in this process.
-  request.socket.pause();
-  for (let i = 0; i < 1024 && uplink.bufferedAmount === 0; i++) await emit(1, 1, 64 * 1024);
-  expect(uplink.bufferedAmount).toBeGreaterThan(0);
+  for (let i = 0; i < 3; i++) { await emit(0, 4, 1024); now += 25; }
+  // Hold the oldest write AND its completion until after the drop assertion.
+  paused = true;
+  await emit(1, 1, 64 * 1024);
+  expect(pending).toHaveLength(1);
+  expect(uplink.bufferedAmount).toBe(64 * 1024);
   // Far below the old 1 MiB cap, which therefore cannot be what drops the next datagrams.
   expect(uplink.bufferedAmount).toBeLessThan(512 * 1024);
-  await sleep(80);
+  now += 31;
   await emit(2, 8, 1024);
-  request.socket.resume();
-  // Main reports when the queue moves again; a build without the limit never does, so also accept an emptied queue.
-  await Promise.race([movedAgain, (async () => { while (uplink.bufferedAmount > 0) await tick(); await sleep(50); })()]);
+  expect(pending).toHaveLength(1);
+  expect(uplink.bufferedAmount).toBe(64 * 1024);
+  paused = false;
+  for (const flush of pending.splice(0)) flush();
   await emit(3, 1, 1024);
-  while (!tags.has(3)) await tick();
 
   expect(tags.get(0)).toBe(12);
+  expect(tags.get(1)).toBe(1);
   expect(tags.has(2)).toBe(false);
-  expect(warnings).toEqual([expect.stringMatching(/^agent-net relay send queue has not moved for \d+ms \(\d+ bytes waiting\); dropping new datagrams/)]);
+  expect(tags.get(3)).toBe(1);
+  expect(warnings).toEqual(['agent-net relay send queue has not moved for 31ms (65536 bytes waiting); dropping new datagrams until it does, the transport resends them']);
+  expect(infos.filter(line => line.includes('send queue moving again'))).toEqual([
+    'agent-net relay send queue moving again; dropped 8 datagrams (8 KiB, 0 bytes still waiting)',
+  ]);
 });
 
 it('keeps a relay connection that answers pings past the silence budget', async () => {
@@ -434,9 +545,18 @@ parentPort.on('message', (m) => {
   expect(lines()).toHaveLength(2);
   now += 1;
   await post(status('relay'));
-  expect(lines().slice(2)).toEqual(['agent-net peer peer-a moved from direct to relay']);
+  // The line after the interval says how many moves it stands for (2026-12-03: read as 30 s on the relay, each time).
+  expect(lines().slice(2)).toEqual(['agent-net peer peer-a moved from direct to relay (3 moves seen in the last 0s)']);
+  now += 39;
+  await post(status('direct'), status('relay'));
+  expect(lines()).toHaveLength(3);
+  now += 1;
+  await post(status('relay'), status('relay'));
+  expect(lines().slice(3)).toEqual(['agent-net peer peer-a back on relay (2 moves seen in the last 0s)']);
+  now += 1;
+  await post(status('direct'));
   await post({ type: 'path', id: 'peer-a', path: null }, status(null));
-  expect(lines().slice(3)).toEqual(['agent-net peer peer-a disconnected']);
+  expect(lines().slice(4)).toEqual(['agent-net peer peer-a disconnected (1 move seen since the last path log)']);
   await post({ type: 'udp-rebound', reason: 'udp-blackhole' }, { type: 'udp-rebound', reason: 'bogus' });
   expect(infos).toContain('agent-net rebound UDP socket (reason=udp-blackhole)');
   expect(infos).toContain('agent-net rebound UDP socket (reason=unknown)');
@@ -476,4 +596,328 @@ parentPort.on('message', (m) => {
   socket.setStunServers(['agent-net-stun.cindy.com.cn:3479', 'agent-net-stun.cindy.app:3479']);
   await vi.waitFor(() => expect(warnings).toEqual(['stuns:agent-net-stun.cindy.com.cn:3479,agent-net-stun.cindy.app:3479']));
   expect(infos).toEqual(['init-port:41641']);
+});
+
+/**
+ * 测试价值
+ * - 生产入口与可观察结果：`AgentNetWorkerSocket` 收到 worker 的带码 `ws-close`（如 29m00s 访客续签）或宿主
+ *   `terminate()` 时，对 OPEN 状态中继 WebSocket 发送 `close(1000, 'client_close')` 并在超时后兜底 `terminate()`；
+ *   不带码的 `ws-close`（异常中止）仍直接 `terminate()`。
+ * - Bug／规则依据：sh-prod 实测 15 小时 ~10,023 次 `closeCode=1006`，其中 74% 来自桌面端 worker 续签关闭。
+ * - 现有覆盖缺口：已有 workerSocket 测试仅覆盖无 code 的 `ws-close` 与 CONNECTING 丢弃，未覆盖优雅 1000 关闭帧。
+ * - 最小失败输入：内联 worker 对 OPEN stub WebSocket 发出 `{ type: 'ws-close', id, code: 1000, reason: 'client_close' }`
+ *   与 `{ type: 'ws-close', id }`，以及宿主调用 `socket.terminate()`。
+ * - tier：unit（内联最小 worker + stub WebSocket，无真实网络）。
+ */
+it('closes OPEN relay websockets gracefully on coded ws-close and host terminate, while preserving immediate terminate for uncoded ws-close', async () => {
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+import { parentPort } from 'node:worker_threads';
+parentPort.on('message', (m) => {
+  if (m.type === 'init') {
+    parentPort.postMessage({ type: 'ws-open', id: 1, url: 'ws://relay.invalid/ws', headers: {} });
+    parentPort.postMessage({ type: 'ws-open', id: 2, url: 'ws://relay.invalid/ws', headers: {} });
+    parentPort.postMessage({ type: 'ws-open', id: 3, url: 'ws://relay.invalid/ws', headers: {} });
+    parentPort.postMessage({ type: 'ready' });
+  }
+  if (m.type === 'frame') {
+    const cmd = JSON.parse(m.frame);
+    parentPort.postMessage(cmd);
+  }
+});
+`));
+  const sockets: Array<EventEmitter & { readyState: number; bufferedAmount: number; close: ReturnType<typeof vi.fn>; terminate: ReturnType<typeof vi.fn>; send: ReturnType<typeof vi.fn> }> = [];
+  const makeStub = () => {
+    const ws = Object.assign(new EventEmitter(), {
+      readyState: WebSocket.OPEN as number,
+      bufferedAmount: 0,
+      close: vi.fn((code?: number) => {
+        ws.readyState = WebSocket.CLOSING;
+        setImmediate(() => { ws.readyState = WebSocket.CLOSED; ws.emit('close', code ?? 1000, Buffer.from('client_close')); });
+      }),
+      terminate: vi.fn(() => { ws.readyState = WebSocket.CLOSED; ws.emit('close', 1006, Buffer.alloc(0)); }),
+      send: vi.fn(),
+    });
+    sockets.push(ws);
+    setImmediate(() => ws.emit('open'));
+    return ws;
+  };
+  const client = {
+    base: 'http://relay.invalid', path: (value: string) => value, delegation: undefined, rootPublicKey: 'root',
+    identity: { deviceId: 'unit-device' }, certificate: { subject: 'unit-user' },
+    transport: { ownerPinnedHttp: false, createWebSocket: () => makeStub() as unknown as WebSocket },
+  } as unknown as AgentNetClient;
+  const socket = await AgentNetWorkerSocket.open({
+    workerFile, client, userId: 'unit-user',
+    uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+  });
+  cleanup.push(() => socket.terminate());
+  await vi.waitFor(() => expect(sockets).toHaveLength(3));
+
+  // Coded ws-close (graceful renewal / normal close) sends 1000 Close frame.
+  socket.send(JSON.stringify({ type: 'ws-close', id: 1, code: 1000, reason: 'client_close' }));
+  await vi.waitFor(() => expect(sockets[0].close).toHaveBeenCalledWith(1000, 'client_close'));
+  expect(sockets[0].terminate).not.toHaveBeenCalled();
+
+  // Uncoded ws-close (abnormal terminate) still calls terminate() directly.
+  socket.send(JSON.stringify({ type: 'ws-close', id: 2 }));
+  await vi.waitFor(() => expect(sockets[1].terminate).toHaveBeenCalledTimes(1));
+  expect(sockets[1].close).not.toHaveBeenCalled();
+
+  // Host terminate() gracefully closes remaining OPEN relay socket with 1000 instead of ripping TCP.
+  socket.terminate();
+  expect(sockets[2].close).toHaveBeenCalledWith(1000, 'client_close');
+  expect(sockets[2].terminate).not.toHaveBeenCalled();
+});
+
+// Unit: AgentNetWorkerSocket.scopedPeerTarget caches verified delegation snapshots from the worker (both guest and host branches),
+// freezes them against in-place tampering, immediately rejects expired or clock-rolled-back delegations/executors,
+// and invalidates on revocation, generation update, or replaceClient.
+// Entry: AgentNetWorkerSocket.open + scopedPeerTarget + replaceClient; minimal failing input: worker delivers signed delegation then expires/rolls back/revokes/replaces it; tier: unit.
+it('caches and freezes verified delegations in scopedPeerTarget across guest and host branches while enforcing expiry, clock rollback, replaceClient, and revocation', async () => {
+  const { createDelegation, generateIdentity, issueCertificate, signature } = await import('@cindy/agent-net-relay');
+  const { delegationPayload } = await import('@cindy/agent-net-protocol');
+  const { providerShareGuestPeer, providerShareHostPeer } = await import('@cindy/device-link');
+
+  const now = Date.now();
+  const root = generateIdentity('root-ws');
+  const host = generateIdentity('host-ws');
+  const exec = generateIdentity('exec-ws');
+  const guest = generateIdentity('guest-ws');
+  const hostCert = issueCertificate(root.signingPrivateKey, {
+    networkId: 'account:ws-test', subject: 'ws-user', identity: host, role: 'owner', now, lifetimeMs: 600_000,
+  });
+  const execCert = issueCertificate(root.signingPrivateKey, {
+    networkId: 'account:ws-test', subject: 'ws-user', identity: exec, role: 'member', now, lifetimeMs: 600_000,
+  });
+  const buildDelegation = (generation: string, execExpiresAt: number, delExpiresAt: number, id?: string) => {
+    const base = createDelegation(host, hostCert, {
+      ...(id ? { id } : {}),
+      kind: 'provider-share', resourceId: 'share-ws', guest,
+      scope: { memberId: 'member-ws', guestSubject: 'guest-sub', memberVersion: 1 },
+      now, lifetimeMs: delExpiresAt - now,
+    });
+    const unsigned = { ...base, executors: [{ generation, certificate: execCert, expiresAt: execExpiresAt }] };
+    return { ...unsigned, signature: signature(host.signingPrivateKey, delegationPayload(unsigned)) };
+  };
+  const initial = buildDelegation('gen-1', now + 60_000, now + 120_000);
+  const rotated = buildDelegation('gen-2', now + 60_000, now + 120_000, initial.id);
+  const renewed = buildDelegation('gen-3', now + 90_000, now + 180_000);
+  const tampered = { ...initial, resourceId: 'share-tampered' };
+
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+    import { parentPort } from 'node:worker_threads';
+    parentPort.on('message', (m) => {
+      if (m.type === 'init') {
+        parentPort.postMessage({ type: 'ready' });
+        return;
+      }
+      if (m.type === 'renew') {
+        parentPort.postMessage({ type: 'renewed', id: m.id });
+        return;
+      }
+      if (m.type === 'frame') {
+        const cmd = JSON.parse(m.frame);
+        if (cmd.type === 'push-delegations') {
+          parentPort.postMessage({ type: 'delegations', delegations: cmd.delegations });
+        }
+      }
+    });
+  `));
+  const guestClient = {
+    base: 'http://relay.invalid', path: (value: string) => value, delegation: initial, rootPublicKey: root.signingKey,
+    identity: guest, certificate: hostCert,
+    transport: { ownerPinnedHttp: false, createWebSocket: () => { throw new Error('unused'); } },
+  } as unknown as AgentNetClient;
+  const guestSocket = await AgentNetWorkerSocket.open({
+    workerFile, client: guestClient, userId: 'ws-user',
+    uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+  });
+  cleanup.push(() => guestSocket.terminate());
+
+  const hostPeer = providerShareHostPeer('share-ws', host.deviceId);
+  const execPeer = providerShareHostPeer('share-ws', exec.deviceId);
+  const unrelatedPeer = providerShareHostPeer('share-other', host.deviceId);
+
+  const pushDelegations = async (sock: AgentNetWorkerSocket, delegations: unknown[]) => {
+    const arrived = once(sock, 'delegations');
+    sock.send(JSON.stringify({ type: 'push-delegations', delegations }));
+    await arrived;
+  };
+
+  // Guest branch: tampered delegation is rejected on arrival; valid delegation is accepted and frozen.
+  await pushDelegations(guestSocket, [tampered, initial]);
+  const hit1 = guestSocket.scopedPeerTarget(execPeer);
+  const hit2 = guestSocket.scopedPeerTarget(execPeer);
+  expect(hit1?.relayId).toBe(exec.deviceId);
+  expect(hit1?.delegation).toBe(hit2?.delegation);
+  expect(Object.isFrozen(hit1!.delegation)).toBe(true);
+  expect(Object.isFrozen(hit1!.delegation.executors![0])).toBe(true);
+  expect(() => { (hit1!.delegation as { resourceId: string }).resourceId = 'forged'; }).toThrow(TypeError);
+  expect(guestSocket.scopedPeerTarget(unrelatedPeer)).toBeNull();
+
+  // Clock rollback (< issuedAt - 30s), executor expiry, and delegation expiry all fail immediately.
+  const dateNowSpy = vi.spyOn(Date, 'now');
+  try {
+    dateNowSpy.mockReturnValue(initial.issuedAt - 30_001);
+    expect(guestSocket.scopedPeerTarget(hostPeer)).toBeNull();
+
+    dateNowSpy.mockReturnValue(now + 60_000);
+    expect(guestSocket.scopedPeerTarget(execPeer)).toBeNull();
+    expect(guestSocket.scopedPeerTarget(hostPeer)?.relayId).toBe(host.deviceId);
+
+    dateNowSpy.mockReturnValue(now + 120_000);
+    expect(guestSocket.scopedPeerTarget(hostPeer)).toBeNull();
+  } finally {
+    dateNowSpy.mockRestore();
+  }
+
+  // Generation switch immediately replaces cached delegation; replaceClient clears stale grant binding.
+  await pushDelegations(guestSocket, [rotated]);
+  expect(guestSocket.scopedPeerTarget(execPeer)?.delegation.executors?.[0]?.generation).toBe('gen-2');
+
+  await guestSocket.replaceClient({ ...guestClient, delegation: renewed } as unknown as AgentNetClient);
+  // Old delegation (initial.id) no longer matches renewed.id after replaceClient.
+  expect(guestSocket.scopedPeerTarget(execPeer)).toBeNull();
+  await pushDelegations(guestSocket, [renewed]);
+  expect(guestSocket.scopedPeerTarget(execPeer)?.delegation.executors?.[0]?.generation).toBe('gen-3');
+
+  await pushDelegations(guestSocket, []);
+  expect(guestSocket.scopedPeerTarget(execPeer)).toBeNull();
+  expect(guestSocket.scopedPeerTarget(hostPeer)).toBeNull();
+
+  // Host branch (`client.delegation` undefined): verifies loop lookup, freeze, clock rollback, expiry, and revocation.
+  const hostClient = {
+    base: 'http://relay.invalid', path: (value: string) => value, delegation: undefined, rootPublicKey: root.signingKey,
+    identity: host, certificate: hostCert,
+    transport: { ownerPinnedHttp: false, createWebSocket: () => { throw new Error('unused'); } },
+  } as unknown as AgentNetClient;
+  const hostSocket = await AgentNetWorkerSocket.open({
+    workerFile, client: hostClient, userId: 'ws-user',
+    uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+  });
+  cleanup.push(() => hostSocket.terminate());
+
+  const guestPeer = providerShareGuestPeer('share-ws', 'member-ws', guest.deviceId);
+  await pushDelegations(hostSocket, [initial]);
+  const hostHit = hostSocket.scopedPeerTarget(guestPeer);
+  expect(hostHit?.relayId).toBe('guest:' + initial.id);
+  expect(Object.isFrozen(hostHit!.delegation)).toBe(true);
+
+  const hostNowSpy = vi.spyOn(Date, 'now');
+  try {
+    hostNowSpy.mockReturnValue(initial.issuedAt - 30_001);
+    expect(hostSocket.scopedPeerTarget(guestPeer)).toBeNull();
+    hostNowSpy.mockReturnValue(initial.expiresAt);
+    expect(hostSocket.scopedPeerTarget(guestPeer)).toBeNull();
+  } finally {
+    hostNowSpy.mockRestore();
+  }
+  await pushDelegations(hostSocket, []);
+  expect(hostSocket.scopedPeerTarget(guestPeer)).toBeNull();
+});
+
+/** 测试价值
+ * - 生产入口与可观察结果：Desktop 侧真实 `AgentNetWorkerSocket.sendGuarded()` 经 `worker.postMessage` 将带 `SharedArrayBuffer`
+ *   原子代次的 `wireGuard` 传入工作线程（剥离不可克隆的 `isAuthorized` 闭包）；主线程在帧刚入 worker 邮箱、尚未被 worker 消费前
+ *   递增原子代次，worker 侧 `Atomics.load` 立即识别撤权并落到禁用替代帧或丢弃，同时 `bufferedAmount` 记账不漂移。
+ * - Bug 依据：PR #15381 评审（#6183993461），`AgentNetWorkerSocket` 到 worker 线程的消息队列此前无法传递终端授权门禁。
+ * - 现有覆盖缺口：nativeTransport.test.ts 覆盖同线程 AgentNetSocket + NativeTransport，不跨 `worker_threads` 结构化克隆与原子共享内存。
+ * - 最小失败输入：向真实 worker 发出带 `SharedArrayBuffer` 的 `sendGuarded`（含不可克隆闭包）后立刻 `Atomics.add` 撤权。
+ * - tier：unit，真实 `AgentNetWorkerSocket` 与内联 worker 线程。
+ */
+it('forwards SharedArrayBuffer wireGuard across AgentNetWorkerSocket worker boundary and observes main-thread atomic revocation', async () => {
+  const workerFile = new URL('data:text/javascript,' + encodeURIComponent(`
+    import { parentPort } from 'node:worker_threads';
+    const isAuthorized = (guard) => {
+      if (!guard?.epochs) return true;
+      for (const check of guard.epochs) {
+        if (Atomics.load(new Int32Array(check.buffer), 0) !== check.expected) return false;
+      }
+      return true;
+    };
+    parentPort.on('message', (message) => {
+      if (message?.type === 'init') {
+        parentPort.postMessage({ type: 'ready' });
+        return;
+      }
+      if (message?.type === 'frame') {
+        setTimeout(() => {
+          let emitted = message.frame;
+          if (message.wireGuard && !isAuthorized(message.wireGuard)) {
+            emitted = message.wireGuard.replacement;
+          }
+          parentPort.postMessage({ type: 'ack', bytes: message.bytes });
+          if (emitted !== null) {
+            parentPort.postMessage({ type: 'frame-in', frame: emitted });
+          }
+        }, 15);
+        return;
+      }
+      if (message?.type === 'close') {
+        parentPort.postMessage({ type: 'closed', code: message.code ?? 1000 });
+      }
+    });
+  `));
+
+  const client = {
+    base: 'http://relay.invalid',
+    path: (value: string) => value,
+    delegation: undefined,
+    rootPublicKey: 'root',
+    identity: { deviceId: 'host-ws' },
+    certificate: { subject: 'u1' },
+    transport: { ownerPinnedHttp: false, createWebSocket: () => { throw new Error('unused'); } },
+  } as unknown as AgentNetClient;
+
+  const socket = await AgentNetWorkerSocket.open({
+    workerFile,
+    client,
+    userId: 'u1',
+    uplinkKeepalive: { intervalMs: 60_000, timeoutMs: 120_000 },
+  });
+  cleanup.push(() => socket.terminate());
+
+  const received: string[] = [];
+  socket.on('message', (raw: { toString(): string }) => {
+    received.push(raw.toString());
+  });
+
+  const wireEpoch = new Int32Array(new SharedArrayBuffer(4));
+  const expected = Atomics.load(wireEpoch, 0);
+  const replacementFrame = JSON.stringify({ v: 1, kind: 'invoke-result', id: 'r1', payload: { ok: false, error: { code: 'IPC_ERROR', message: '[REMOTE_TERMINAL_DISABLED]' } } });
+
+  // Send guarded invoke-result and guarded data push (with non-cloneable isAuthorized closure),
+  // plus an unguarded closed(disabled) push; then revoke atomically before worker processes mailbox.
+  socket.sendGuarded(
+    JSON.stringify({ v: 1, kind: 'invoke-result', id: 'r1', payload: { ok: true, result: { data: 'WORKER_SECRET' } } }),
+    {
+      isAuthorized: () => Atomics.load(wireEpoch, 0) === expected,
+      epochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected }],
+      replacement: replacementFrame,
+    },
+  );
+  socket.sendGuarded(
+    JSON.stringify({ v: 1, kind: 'push', payload: { channel: 'device-link:remote-terminal:event:v1', payload: { data: 'WORKER_PUSH_SECRET' } } }),
+    {
+      isAuthorized: () => Atomics.load(wireEpoch, 0) === expected,
+      epochs: [{ buffer: wireEpoch.buffer as SharedArrayBuffer, expected }],
+      replacement: null,
+    },
+  );
+  socket.send(
+    JSON.stringify({ v: 1, kind: 'push', payload: { channel: 'device-link:remote-terminal:event:v1', payload: { event: { type: 'closed', reason: 'disabled' } } } }),
+  );
+
+  // Revoke on main thread immediately after postMessage (frames still waiting in worker).
+  Atomics.add(wireEpoch, 0, 1);
+
+  await vi.waitFor(() => {
+    expect(received).toHaveLength(2);
+    expect(socket.bufferedAmount).toBe(0);
+  });
+  const combined = received.join('\n');
+  expect(combined).not.toContain('WORKER_SECRET');
+  expect(combined).not.toContain('WORKER_PUSH_SECRET');
+  expect(received[0]).toBe(replacementFrame);
+  expect(received[1]).toContain('"reason":"disabled"');
 });

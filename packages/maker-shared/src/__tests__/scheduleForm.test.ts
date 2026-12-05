@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import fc from 'fast-check';
 import {
   formatScheduleDeadline,
   parseScheduleDeadline,
@@ -741,4 +742,94 @@ it('rejects pre-run install and removal when an older host cannot persist either
     expect(() => applyScheduleWireCompat(input, options)).toThrow(SchedulePreRunHookUnsupportedError);
     expect(applyScheduleWireCompat(input, { ...options, supportsPreRunHook: true })).toBe(input);
   }
+});
+
+/*
+ * 测试价值（properties from fix history）
+ * - 生产入口与可观察结果：手机自动化编辑表单 `createMobileScheduleDraft` → `validateMobileScheduleDraft`
+ *   → `buildMobileScheduleInput`；用户打开一个已有自动化、什么都不改直接保存时发给电脑的写入内容。
+ * - Bug 依据：73501d45f25（不足整分钟的间隔被四舍五入改写）、439de16587d（表单表达不了的间隔，
+ *   只改提示词也被清空）、28afb1e98a0（没指定模型的任务保存时写死 Sonnet 4.6）、2e25ed9a204
+ *   （Pi 任务的 Fast 被丢弃）、e8179c4733c（不能整除 60 的分钟间隔被接受，映射成跨整点不等距的 cron）。
+ * - 现有覆盖缺口：上方用例各固定一个字段；这里随机组合间隔、cron、时区、Harness、模型、推理强度、
+ *   通知与工作区，要求「打开再保存」不改变任务原本声明的任何字段。
+ * - 最小失败输入：intervalMs = 30500（回退 73501d45f25 后保存成 60000）；model 缺省（回退
+ *   28afb1e98a0 后保存成 claude-sonnet-4-6）。
+ * - tier：unit（纯函数）；实测耗时：整文件约 1 s。
+ */
+describe('mobile schedule form properties from fix history', () => {
+  const agentKinds = ['claude-code', 'codex', 'pi'] as const;
+  const efforts = [undefined, '', 'low', 'high', 'max', 'turbo'];
+  const scheduleArb = fc.record({
+    name: fc.constantFrom('巡检', ' Daily report ', 'x'),
+    prompt: fc.constantFrom('检查项目状态', '  keep spaces  '),
+    cronExpr: fc.constantFrom('0 9 * * *', '30 8 * * 1-5', '*/15 * * * *', '0 0 1 * *'),
+    timezone: fc.constantFrom('Asia/Shanghai', 'America/New_York', 'Europe/London', 'Australia/Lord_Howe'),
+    manual: fc.boolean(),
+    intervalMs: fc.oneof(
+      fc.constant(undefined),
+      fc.constantFrom(1, 2, 5, 7, 15, 30, 45, 60, 90, 120, 360, 1440).map((minutes) => minutes * 60_000),
+      fc.integer({ min: 1_000, max: 6 * 3_600_000 }),
+    ),
+    agentKind: fc.constantFrom(...agentKinds),
+    model: fc.constantFrom(undefined, '', 'gpt-5.5', ' claude-opus-5 '),
+    providerId: fc.constantFrom(undefined, '', 'provider-a'),
+    effort: fc.constantFrom(...efforts),
+    fastMode: fc.constantFrom(undefined, true, false, 'ultrafast' as const),
+    modelGroup: fc.constantFrom(undefined, null, 'route-1'),
+    workspaceKind: fc.constantFrom('project' as const, 'dialogue' as const),
+    useWorktree: fc.boolean(),
+    notify: fc.record({ desktop: fc.boolean(), feishu: fc.boolean(), wecomGroup: fc.boolean() }),
+    persistentSession: fc.boolean(),
+    silentWhenIdle: fc.boolean(),
+    preRunHook: fc.constantFrom(undefined, null, { command: 'git fetch', timeoutMs: 30_000 }),
+  });
+
+  it('opening a schedule and saving it unchanged writes back what the schedule stated', () => {
+    fc.assert(fc.property(scheduleArb, (spec) => {
+      const source = schedule({ ...spec, recurring: !spec.manual, workingDir: '/repo/project' });
+      const draft = createMobileScheduleDraft(source);
+      const input = buildMobileScheduleInput(draft);
+      const recurring = !spec.manual;
+      expect(input.recurring).toBe(recurring);
+      expect(input.manual).toBe(!recurring);
+      // Cadence: the stored interval survives exactly, whatever the form can display.
+      expect(input.intervalMs).toBe(recurring ? spec.intervalMs ?? null : null);
+      if (spec.intervalMs === undefined || !recurring) expect(input.cronExpr).toBe(spec.cronExpr);
+      expect(input.timezone).toBe(spec.timezone);
+      // Model selection: nothing is invented and nothing the schedule chose is dropped.
+      expect(input.agentKind).toBe(spec.agentKind);
+      expect(input.model).toBe(spec.model?.trim() || undefined);
+      expect(input.providerId).toBe(spec.providerId?.trim() || undefined);
+      expect(input.effort).toBe(['low', 'high', 'max'].includes(spec.effort ?? '') ? spec.effort : undefined);
+      expect(input.fastMode).toBe(spec.agentKind === 'claude-code' ? undefined : spec.fastMode ?? false);
+      expect(input.modelGroup).toBe(spec.modelGroup ? spec.modelGroup : undefined);
+      // Workspace, notification and behaviour switches.
+      expect(input.workspaceKind).toBe(spec.workspaceKind);
+      expect(input.workingDir).toBe(spec.workspaceKind === 'project' ? '/repo/project' : undefined);
+      expect(input.useWorktree).toBe(spec.workspaceKind === 'project' && spec.useWorktree);
+      expect(input.notify).toEqual(spec.notify);
+      expect(input.persistentSession).toBe(spec.persistentSession);
+      expect(input.silentWhenIdle).toBe(spec.silentWhenIdle);
+      expect(input.preRunHook).toEqual(spec.preRunHook);
+      expect(input.name).toBe(spec.name.trim());
+      expect(input.prompt).toBe(spec.prompt);
+    }), { seed: 0x6b01, numRuns: 400 });
+  });
+
+  it('every minute interval the form accepts maps to a cron with the same even cadence across the hour', () => {
+    fc.assert(fc.property(fc.integer({ min: 1, max: 59 }), (minutes) => {
+      const draft = updateDraftIntervalMinutes(createMobileScheduleDraft(schedule()), String(minutes));
+      if (validateMobileScheduleDraft(draft) !== null) return;
+      const input = buildMobileScheduleInput(draft);
+      expect(input.intervalMs).toBe(minutes * 60_000);
+      // Fire minutes within one hour under the produced minute field; the gaps,
+      // including the wrap into the next hour, must all equal the interval.
+      const field = input.cronExpr.split(' ')[0];
+      const step = field === '*' ? 1 : Number(/^\*\/(\d+)$/.exec(field)?.[1]);
+      const fires = Array.from({ length: 60 }, (_, minute) => minute).filter((minute) => minute % step === 0);
+      const gaps = fires.map((minute, index) => (fires[index + 1] ?? fires[0] + 60) - minute);
+      expect(new Set(gaps)).toEqual(new Set([minutes]));
+    }), { seed: 0x6b02, numRuns: 120 });
+  });
 });

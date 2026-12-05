@@ -62,6 +62,10 @@ vi.mock('./index', () => ({
   getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
   setKeepAwakeEnabled: vi.fn(),
+  setRemoteTerminalEnabled: vi.fn(),
+  setRemotePowerControlEnabled: vi.fn(),
+  setWolTrustedProxyDevice: vi.fn(async () => []),
+  getSelfDeviceId: () => 'self',
   rejoinThisDevice: vi.fn(),
   providerShareHostInvoke: vi.fn(),
   revokeController: vi.fn(),
@@ -93,6 +97,7 @@ vi.mock('./index', () => ({
 }));
 vi.mock('../device-link/index', () => ({
   getDeviceLinkStatus: () => 'online',
+  noteControllerDisplayName: vi.fn(),
   getDeviceLinkPeerLinks: () => ({ links: [], relayRttMs: null }),
   hasOfflineDirectPath: () => false,
   isDeviceDataPathAvailable: dataPath.available,
@@ -103,6 +108,10 @@ vi.mock('../device-link/index', () => ({
   getDeviceIdentityConflict: () => null,
   getUnresponsiveDeviceIds: () => [],
   setKeepAwakeEnabled: vi.fn(),
+  setRemoteTerminalEnabled: vi.fn(),
+  setRemotePowerControlEnabled: vi.fn(),
+  setWolTrustedProxyDevice: vi.fn(async () => []),
+  getSelfDeviceId: () => 'self',
   rejoinThisDevice: vi.fn(),
   providerShareHostInvoke: vi.fn(),
   revokeController: vi.fn(),
@@ -164,6 +173,7 @@ import {
   handleRejoin,
   handleSetDeviceControlEnabled,
   handleListDevices,
+  readWolDirectorySnapshotForListResult,
   defaultDeps,
   __resetDeviceListCoalescingForTests,
   handleRenameDevice,
@@ -191,6 +201,7 @@ import {
   normalizeCachedDeviceName,
 } from '../device-link/settings-store.desktop';
 import { __testing as refcountTesting } from '../device-link/subscriptionRefcount';
+import { setSelfHostedRelaySource } from '../device-link/selfHostedRelayRouting';
 import {
   applyControllerDisplayNamePresence,
   createControllerDisplayNameFreshnessTracker,
@@ -314,6 +325,7 @@ describe('device-link IPC handlers', () => {
 
     expect(handleGetState(deps)).toEqual({
       remoteControlEnabled: false,
+      remoteTerminalEnabled: false,
       keepAwake: true,
       linkStatus: 'stopped',
       connectionIssue: null,
@@ -403,12 +415,36 @@ describe('device-link IPC handlers', () => {
     const second = handleListDevices(deps);
     expect(apiFetch).toHaveBeenCalledTimes(1);
     resolveFirst?.({ devices: [] });
-    await expect(first).resolves.toEqual({ devices: [],
+    await expect(first).resolves.toEqual({ devices: [], accountDirectory: true,
       displayBudget: { remainingMs: expect.any(Number) } });
-    await expect(second).resolves.toEqual({ devices: [],
+    await expect(second).resolves.toEqual({ devices: [], accountDirectory: true,
       displayBudget: { remainingMs: expect.any(Number) } });
     await handleListDevices(deps);
     expect(apiFetch).toHaveBeenCalledTimes(2);
+  });
+
+  // PR #15182: a complete encrypted-only snapshot covers a transport subset.
+  it('does not mark the encrypted-only directory as an account directory', async () => {
+    __resetDeviceListCoalescingForTests();
+    const apiFetch = vi.fn().mockResolvedValue({ devices: [], encryptedOnly: true });
+    const result = await handleListDevices(makeDeps({ apiFetch }));
+    expect(result.accountDirectory).toBeUndefined();
+    expect(result.partial).toBeUndefined();
+  });
+
+  // PR #15182: a successful private directory only proves membership of that relay.
+  it('does not mark a complete self-hosted directory as an account directory', async () => {
+    __resetDeviceListCoalescingForTests();
+    setSelfHostedRelaySource(() => ({
+      relayId: 'private', name: 'Private', baseUrl: 'https://relay.example.invalid', role: 'member',
+      credential: 'test', deviceId: 'local', signingSeed: 'test', ownerPublicKey: 'test',
+    }));
+    try {
+      const result = await handleListDevices(makeDeps({ apiFetch: vi.fn().mockResolvedValue({ devices: [] }) }));
+      expect(result).toEqual({ devices: [], displayBudget: { remainingMs: expect.any(Number) } });
+    } finally {
+      setSelfHostedRelaySource(null);
+    }
   });
 
   // A directory read that consumes its whole display window (sleep / clock jump
@@ -912,6 +948,79 @@ describe('device-link IPC handlers', () => {
       { deviceId: 'neighbour', online: false },
     ]);
   });
+  it.each([
+    [
+      'relay online + remote control enabled keeps self available even without a peer data path',
+      { linkStatus: 'online' as const, remoteControlEnabled: true, standby: false, directDataDeviceIds: [] },
+      { online: true, remoteControlEnabled: true, remoteDesktopEnabled: true },
+    ],
+    [
+      'relay online + remote control disabled strips remoteControlEnabled and remoteDesktopEnabled',
+      { linkStatus: 'online' as const, remoteControlEnabled: false, standby: false, directDataDeviceIds: [] },
+      { online: true, remoteControlEnabled: false, remoteDesktopEnabled: undefined },
+    ],
+    [
+      'relay reconnecting with active direct peer keeps self available on stale directory',
+      { linkStatus: 'connecting' as const, remoteControlEnabled: true, standby: false, directDataDeviceIds: ['member'] },
+      { online: true, remoteControlEnabled: true, remoteDesktopEnabled: true },
+    ],
+    [
+      'relay reconnecting without direct peers reports self offline',
+      { linkStatus: 'connecting' as const, remoteControlEnabled: true, standby: false, directDataDeviceIds: [] },
+      { online: false, remoteControlEnabled: false, remoteDesktopEnabled: undefined },
+    ],
+    [
+      'stopped link reports self offline even if directDataDeviceIds is non-empty',
+      { linkStatus: 'stopped' as const, remoteControlEnabled: true, standby: false, directDataDeviceIds: ['member'] },
+      { online: false, remoteControlEnabled: false, remoteDesktopEnabled: undefined },
+    ],
+    [
+      'standby instance reports self offline even if cached row was online',
+      { linkStatus: 'online' as const, remoteControlEnabled: true, standby: true, directDataDeviceIds: ['member'] },
+      { online: false, remoteControlEnabled: false, remoteDesktopEnabled: undefined },
+    ],
+  ])('listDevices: stale snapshot projects isSelf from local state (%s)', async (_label, localState, expected) => {
+    const selfRow = {
+      deviceId: 'self-studio', name: 'Mac Studio', platform: 'darwin', appVersion: '1.0.0',
+      lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true,
+      remoteDesktopEnabled: true, controlEnabled: true, isSelf: true,
+    };
+    const peerRow = {
+      deviceId: 'member', name: 'Member', platform: 'darwin', appVersion: '1.0.0',
+      lastSeenAt: null, online: true, busy: false, remoteControlEnabled: true,
+      controlEnabled: true, isSelf: false,
+    };
+    const apiFetch = vi.fn()
+      .mockResolvedValueOnce({ devices: [selfRow, peerRow] })
+      .mockRejectedValueOnce(new ServerApiError('SERVICE_UNAVAILABLE', 503, 'temporarily unavailable'));
+    const deps = makeDeps({
+      apiFetch,
+      // Self never opens an outbound peer data path to itself; only peer has one.
+      isDeviceDataPathAvailable: deviceId => deviceId === 'member',
+      getState: () => ({
+        keepAwake: false,
+        connectionIssue: null,
+        controlledBy: [],
+        revokedControllers: [],
+        disabledControlDeviceIds: [],
+        unresponsiveDeviceIds: [],
+        ...localState,
+      }),
+    });
+    await handleListDevices(deps);
+    const listed = await handleListDevices(deps);
+    expect(listed.stale).toBe(true);
+    const self = listed.devices.find(d => d.deviceId === 'self-studio');
+    const peer = listed.devices.find(d => d.deviceId === 'member');
+    expect(self).toMatchObject({
+      deviceId: 'self-studio',
+      isSelf: true,
+      online: expected.online,
+      remoteControlEnabled: expected.remoteControlEnabled,
+    });
+    expect(self?.remoteDesktopEnabled).toBe(expected.remoteDesktopEnabled);
+    expect(peer).toMatchObject({ deviceId: 'member', online: true, remoteControlEnabled: true });
+  });
   it.each(['success', 'failure'])('listDevices:账号切换后旧请求的 %s 不得跟随新账号结果', async outcome => {
     let resolve!: (value: unknown) => void, reject!: (error: unknown) => void;
     const apiFetch = vi.fn().mockImplementationOnce(() => new Promise((yes, no) => { resolve = yes; reject = no; }))
@@ -1307,6 +1416,7 @@ describe('device-link IPC handlers', () => {
     });
 
     await expect(handleListDevices(deps)).resolves.toEqual({
+      accountDirectory: true,
       devices: [
         {
           deviceId: 'dev-1',
@@ -1350,6 +1460,7 @@ describe('device-link IPC handlers', () => {
     });
 
     await expect(handleListDevices(deps)).resolves.toEqual({
+      accountDirectory: true,
       devices: [
         {
           deviceId: 'dev-1',
@@ -1620,6 +1731,7 @@ describe('device-link IPC handlers', () => {
     });
 
     await expect(handleListDevices(deps)).resolves.toEqual({
+      accountDirectory: true,
       devices: [
         {
           deviceId: 'dev-1',
@@ -1962,7 +2074,7 @@ describe('device-link controller handlers', () => {
     expect(deps.unsubscribe).toHaveBeenCalledWith('dev-2', ['sessions']);
   });
 
-  it('unsubscribe 失败恢复引用:relay 退订失败后引用仍在,后续 unsubscribe 重试转发(防推送泄漏)', async () => {
+  it('unsubscribe 失败不残留 phantom ref：仍允许后续重试转发，但不再被重连重放复活', async () => {
     const deps = makeDeps({
       unsubscribe: vi
         .fn()
@@ -1970,17 +2082,19 @@ describe('device-link controller handlers', () => {
         .mockResolvedValue({ ok: true, result: { ok: true } }),
     });
     await handleSubscribe(deps, 'dev-2', ['sessions'], 1);
-    // 第一次:relay 退订超时 → 抛错,但引用被恢复(不能默默丢掉退订意图)
+    // 第一次:relay 退订超时 → 抛错，同时本地引用降 0（避免重连时被 replayScheduler 反复复活）
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).rejects.toThrowError(
       /\[DEVICE_LINK_TIMEOUT\]/,
     );
     expect(deps.unsubscribe).toHaveBeenCalledTimes(1);
-    // 第二次(重试):引用还在 → 再次向 relay 转发并成功
+    expect(refcountTesting.refCount('dev-2', 'sessions')).toBe(0);
+    expect(refcountTesting.snapshotSubscriptions('dev-2')).toEqual([]);
+    // 第二次(重试):recordUnsubscribe 对未登记 topic 幂等返回降零 → 仍向 relay 转发并成功
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).resolves.toEqual({ ok: true });
     expect(deps.unsubscribe).toHaveBeenCalledTimes(2);
   });
 
-  it('unsubscribe 本地背压时恢复引用，避免未发送的退订意图丢失', async () => {
+  it('unsubscribe 本地背压时不残留 phantom ref，且后续重试照常转发', async () => {
     const deps = makeDeps({
       unsubscribe: vi
         .fn()
@@ -1991,6 +2105,7 @@ describe('device-link controller handlers', () => {
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).rejects.toThrowError(
       /\[DEVICE_LINK_BUSY\]/,
     );
+    expect(refcountTesting.refCount('dev-2', 'sessions')).toBe(0);
     await expect(handleUnsubscribe(deps, 'dev-2', ['sessions'], 1)).resolves.toEqual({ ok: true });
     expect(deps.unsubscribe).toHaveBeenCalledTimes(2);
   });
@@ -2051,8 +2166,9 @@ describe('device-link controller handlers', () => {
     expect(deps.unsubscribe).toHaveBeenCalledWith('dev-2', ['sessions']); // 看得到 ref → 真转发退订
     resolveSub({ ok: true, result: { ok: true } });
     await subPromise;
-    // 关键:无残留 phantom ref(否则后续真实订阅者的 unsubscribe 不转发 → 推送泄漏)。
+    // 关键:无残留 phantom ref，且晚到的 subscribe 成功后再补发一次 best-effort 退订清理被控端残留。
     expect(refcountTesting.refCount('dev-2', 'sessions')).toBe(0);
+    expect(deps.unsubscribe).toHaveBeenCalledTimes(2);
   });
 
   // #8979 r4523117284 / unit: renderer ACK reuse depends on Main retaining the
@@ -2155,9 +2271,10 @@ describe('device-link revoke / restore handlers', () => {
 describe('device-link settings normalize', () => {
   it('非法输入回落默认值,布尔严格校验', () => {
     expect(settingsTesting.normalize(null)).toEqual({
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
+      remoteTerminalEnabled: false,
       remoteControlEnabled: false,
       keepAwake: false,
       revokedControllers: [],
@@ -2165,9 +2282,21 @@ describe('device-link settings normalize', () => {
       lastKnownDeviceNames: {},
     });
     expect(settingsTesting.normalize({})).toEqual({
+      agentNetEnabled: true,
+      agentNetOnlyEncrypted: false,
+      remoteDesktopEnabled: false,
+      remoteTerminalEnabled: false,
+      remoteControlEnabled: false,
+      keepAwake: false,
+      revokedControllers: [],
+      disabledControlDeviceIds: [],
+      lastKnownDeviceNames: {},
+    });
+    expect(settingsTesting.normalize({ agentNetEnabled: false })).toEqual({
       agentNetEnabled: false,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
+      remoteTerminalEnabled: false,
       remoteControlEnabled: false,
       keepAwake: false,
       revokedControllers: [],
@@ -2175,9 +2304,10 @@ describe('device-link settings normalize', () => {
       lastKnownDeviceNames: {},
     });
     expect(settingsTesting.normalize({ remoteControlEnabled: 'true' })).toEqual({
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
+      remoteTerminalEnabled: false,
       remoteControlEnabled: false,
       keepAwake: false,
       revokedControllers: [],
@@ -2185,9 +2315,10 @@ describe('device-link settings normalize', () => {
       lastKnownDeviceNames: {},
     });
     expect(settingsTesting.normalize({ remoteControlEnabled: true })).toEqual({
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
+      remoteTerminalEnabled: false,
       remoteControlEnabled: true,
       keepAwake: false,
       revokedControllers: [],
@@ -2202,9 +2333,10 @@ describe('device-link settings normalize', () => {
         disabledControlDeviceIds: [' dev-1 ', 'dev-1', '', 42, 'dev-2'],
       }),
     ).toEqual({
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
+      remoteTerminalEnabled: false,
       remoteControlEnabled: false,
       keepAwake: false,
       revokedControllers: [],
@@ -2224,14 +2356,761 @@ describe('device-link settings normalize', () => {
         },
       }),
     ).toEqual({
-      agentNetEnabled: false,
+      agentNetEnabled: true,
       agentNetOnlyEncrypted: false,
       remoteDesktopEnabled: false,
+      remoteTerminalEnabled: false,
       remoteControlEnabled: false,
       keepAwake: false,
       revokedControllers: [],
       disabledControlDeviceIds: [],
       lastKnownDeviceNames: { 'dev-1': 'MacBook Pro' },
     });
+  });
+
+  // Regression (PR #15380): handleListDevices must separate UI control reachability
+  // (`isPeerControlAvailable === false`) from authoritative explicit online disable
+  // when invoking `onDevicesListed`, so transient transport unavailability never purges
+  // cached WOL profiles while explicit online disable does.
+  it('handleListDevices preserves WOL profile on transient control-path unavailability and marks explicit online disable', async () => {
+    const listedBatches: Array<readonly import('../device-link/wolServiceCore.js').WolAccountDevice[]> = [];
+    const depsTransient = makeDeps({
+      apiFetch: vi.fn(async () => ({
+        devices: [
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', online: true, remoteControlEnabled: true, isSelf: true },
+          { deviceId: 'target-pc', name: 'Target', platform: 'win32', online: true, remoteControlEnabled: true, isSelf: false },
+        ],
+      })) as unknown as DeviceLinkIpcDeps['apiFetch'],
+      isPeerControlAvailable: () => false,
+      onDevicesListed: (devices) => { listedBatches.push(devices); },
+    });
+
+    const uiTransient = await handleListDevices(depsTransient);
+    expect(uiTransient.devices.find(d => d.deviceId === 'target-pc')?.remoteControlEnabled).toBe(false);
+    expect(listedBatches).toHaveLength(1);
+    expect(listedBatches[0]!.find(d => d.deviceId === 'target-pc')?.remoteControlExplicitlyDisabled).toBe(false);
+
+    // Explicit online disable from server MUST set remoteControlExplicitlyDisabled: true.
+    __resetDeviceListCoalescingForTests();
+    const depsExplicitOff = makeDeps({
+      apiFetch: vi.fn(async () => ({
+        devices: [
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', online: true, remoteControlEnabled: true, isSelf: true },
+          { deviceId: 'target-pc', name: 'Target', platform: 'win32', online: true, remoteControlEnabled: false, isSelf: false },
+          { deviceId: 'offline-pc', name: 'Offline', platform: 'win32', online: false, remoteControlEnabled: false, isSelf: false },
+        ],
+      })) as unknown as DeviceLinkIpcDeps['apiFetch'],
+      onDevicesListed: (devices) => { listedBatches.push(devices); },
+    });
+
+    await handleListDevices(depsExplicitOff);
+    expect(listedBatches).toHaveLength(2);
+    expect(listedBatches[1]!.find(d => d.deviceId === 'target-pc')?.remoteControlExplicitlyDisabled).toBe(true);
+    expect(listedBatches[1]!.find(d => d.deviceId === 'offline-pc')?.remoteControlExplicitlyDisabled).toBe(false);
+
+    // Partial directory returned by handleListDevices MUST preserve authoritative: false
+    // in readWolDirectorySnapshotForListResult so WOL op:profile returns retryable WOL_UNAVAILABLE
+    // instead of WOL_PROFILE_FORBIDDEN when an authorized proxy is temporarily omitted.
+    __resetDeviceListCoalescingForTests();
+    const depsPartial = makeDeps({
+      apiFetch: vi.fn(async () => ({
+        partial: true,
+        devices: [
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', online: true, remoteControlEnabled: true, isSelf: true },
+        ],
+      })) as unknown as DeviceLinkIpcDeps['apiFetch'],
+      onDevicesListed: (devices) => { listedBatches.push(devices); },
+    });
+    const partialResult = await handleListDevices(depsPartial);
+    expect(listedBatches).toHaveLength(2); // non-authoritative list does not invoke onDevicesListed
+    const partialSnapshot = readWolDirectorySnapshotForListResult(partialResult);
+    expect(partialSnapshot.authoritative).toBe(false);
+    const [{ createWolService }, osMod] = await Promise.all([
+      import('../device-link/wolServiceCore.js'),
+      import('node:os'),
+    ]);
+    const targetWol = createWolService({
+      getUserDataDir: () => osMod.tmpdir(),
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'self-mac',
+      listAccountDevices: async () => partialSnapshot,
+      isRemotePowerControlEnabled: () => false,
+      isControllerAuthorized: () => true,
+      isProfileProxyAuthorized: (id) => id === 'proxy-pc',
+      invokePeerWol: async () => { throw new Error('unused'); },
+    });
+    await expect(
+      targetWol.handleRemoteRequest({ op: 'profile' }, 'proxy-pc', { controllerPlatform: 'darwin', isMobileController: false }),
+    ).rejects.toThrow(/\[WOL_UNAVAILABLE\]/);
+
+    // Background refresh started AFTER an older IPC handleListDevices and completed FIRST:
+    // `isLatestControllerDisplayNameDirectoryRefresh` is false while `latestDeviceListRequest`
+    // is NOT replaced. The superseded IPC snapshot MUST be marked `authoritative: false`
+    // so omitting a newly-registered proxy cannot trigger explicit [WOL_PROFILE_FORBIDDEN] revocation.
+    __resetDeviceListCoalescingForTests();
+    let resolveOldApiFetch!: (value: unknown) => void;
+    let latestSeq = 0;
+    const depsSuperseded = makeDeps({
+      beginControllerDisplayNameDirectoryRefresh: () => ++latestSeq,
+      isLatestControllerDisplayNameDirectoryRefresh: (seq) => seq === latestSeq,
+      waitForNewerControllerDisplayNameDirectoryRefresh: async () => { /* newer bg refresh already finished */ },
+      apiFetch: vi.fn(
+        () => new Promise((resolve) => { resolveOldApiFetch = resolve; }),
+      ) as unknown as DeviceLinkIpcDeps['apiFetch'],
+      onDevicesListed: (devices) => { listedBatches.push(devices); },
+    });
+    const oldListPromise = handleListDevices(depsSuperseded);
+    // Simulate background refresh starting later (advancing sequence) and finishing before old IPC fetch.
+    latestSeq += 1;
+    resolveOldApiFetch({
+      devices: [
+        { deviceId: 'self-mac', name: 'Self', platform: 'darwin', online: true, remoteControlEnabled: true, isSelf: true },
+      ],
+    });
+    const supersededResult = await oldListPromise;
+    expect(listedBatches).toHaveLength(2); // superseded snapshot does not trigger onDevicesListed
+    const supersededSnapshot = readWolDirectorySnapshotForListResult(supersededResult);
+    expect(supersededSnapshot.authoritative).toBe(false);
+    const targetWolSuperseded = createWolService({
+      getUserDataDir: () => osMod.tmpdir(),
+      getAccountScope: () => 'global:user-1',
+      getSelfDeviceId: () => 'self-mac',
+      listAccountDevices: async () => supersededSnapshot,
+      isRemotePowerControlEnabled: () => false,
+      isControllerAuthorized: () => true,
+      isProfileProxyAuthorized: (id) => id === 'proxy-pc',
+      invokePeerWol: async () => { throw new Error('unused'); },
+    });
+    await expect(
+      targetWolSuperseded.handleRemoteRequest({ op: 'profile' }, 'proxy-pc', { controllerPlatform: 'darwin', isMobileController: false }),
+    ).rejects.toThrow(/\[WOL_UNAVAILABLE\]/);
+
+    // Real background directory refresh (runAuthoritativeBackgroundDirectoryRefresh) starting AFTER
+    // an older IPC handleListDevices and finishing FIRST with an authoritative empty directory MUST
+    // purge already-persisted profiles AND invalidate first-time in-flight profile syncs even though
+    // the superseded IPC call skips onDevicesListed.
+    __resetDeviceListCoalescingForTests();
+    const [fsMod, pathMod, { createWolRegistryStore }, { runAuthoritativeBackgroundDirectoryRefresh }] = await Promise.all([
+      import('node:fs'),
+      import('node:path'),
+      import('../device-link/wolRegistryStore.js'),
+      import('../device-link/controllerPresenceDirectory.js'),
+    ]);
+    const wolTempDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'cindy-ipc-bg-wol-'));
+    try {
+      let releaseFirstInFlight!: (value: unknown) => void;
+      const bgWol = createWolService({
+        getUserDataDir: () => wolTempDir,
+        getAccountScope: () => 'global:user-1',
+        getSelfDeviceId: () => 'self-mac',
+        listAccountDevices: async () => [],
+        isRemotePowerControlEnabled: () => false,
+        invokePeerWol: (deviceId) => {
+          if (deviceId === 'peer-first-inflight') {
+            return new Promise((resolve) => { releaseFirstInFlight = resolve; });
+          }
+          return Promise.resolve({
+            version: 1,
+            interfaces: [{ mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+            remotePowerEnabled: false,
+          });
+        },
+      });
+      const freshReader = createWolRegistryStore({ getUserDataDir: () => wolTempDir });
+      // Seed an existing persisted profile for target-existing.
+      await bgWol.syncOnlinePeers([
+        { deviceId: 'self-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'target-existing', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ]);
+      expect(freshReader.getDevice('global:user-1', 'target-existing')).not.toBeNull();
+
+      // Start a first-time in-flight profile sync for peer-first-inflight (no prior disk record).
+      const inFlightFirst = bgWol.syncOnlinePeers([
+        { deviceId: 'self-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'target-existing', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+        { deviceId: 'peer-first-inflight', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ]);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      // Start old IPC handleListDevices FIRST (seq = 1).
+      let resolveOldIpc!: (value: unknown) => void;
+      let bgSeq = 0;
+      let bgPromise: Promise<boolean> | null = null;
+      const ipcListedAfterBg: unknown[] = [];
+      const depsRace = makeDeps({
+        beginControllerDisplayNameDirectoryRefresh: () => ++bgSeq,
+        isLatestControllerDisplayNameDirectoryRefresh: (seq) => seq === bgSeq,
+        waitForNewerControllerDisplayNameDirectoryRefresh: async () => { await bgPromise; },
+        apiFetch: vi.fn(
+          () => new Promise((resolve) => { resolveOldIpc = resolve; }),
+        ) as unknown as DeviceLinkIpcDeps['apiFetch'],
+        onDevicesListed: (devices) => {
+          ipcListedAfterBg.push(devices);
+          void bgWol.syncOnlinePeers(devices);
+        },
+      });
+      const oldIpcPromise = handleListDevices(depsRace);
+
+      // Start background refresh SECOND (seq = 2) and finish FIRST with authoritative empty directory.
+      const bgRefreshSeq = ++bgSeq;
+      bgPromise = runAuthoritativeBackgroundDirectoryRefresh({
+        fetchDirectory: async (): Promise<{
+          devices: Array<{ deviceId: string; online?: boolean; platform?: string | null; remoteControlEnabled?: boolean }>;
+        }> => ({ devices: [] }),
+        getOwnerScope: () => 'directory-owner-a:0',
+        isGenerationStale: () => false,
+        isSuperseded: () => bgRefreshSeq !== bgSeq,
+        isLinkOnline: () => true,
+        onAuthoritativeResult: (result) => {
+          void bgWol.syncOnlinePeers({
+            authoritative: true,
+            devices: (result.devices ?? []).map((d) => ({
+              deviceId: d.deviceId,
+              online: d.online === true,
+              platform: d.platform ?? null,
+              remoteControlEnabled: d.remoteControlEnabled === true,
+              remoteControlExplicitlyDisabled: d.online === true && d.remoteControlEnabled === false,
+              controlEnabled: true,
+              isSelf: d.deviceId === 'self-mac',
+            })),
+          });
+        },
+      });
+      expect(await bgPromise).toBe(true);
+      // Persisted profile must already be purged by the background refresh.
+      expect(freshReader.getDevice('global:user-1', 'target-existing')).toBeNull();
+
+      // Now old IPC resolves (superseded -> skips onDevicesListed) and late first-time profile resolves.
+      resolveOldIpc({
+        devices: [
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', online: true, remoteControlEnabled: true, isSelf: true },
+          { deviceId: 'target-existing', name: 'Existing', platform: 'win32', online: true, remoteControlEnabled: true, isSelf: false },
+          { deviceId: 'peer-first-inflight', name: 'First', platform: 'win32', online: true, remoteControlEnabled: true, isSelf: false },
+        ],
+      });
+      await oldIpcPromise;
+      releaseFirstInFlight({
+        version: 1,
+        interfaces: [{ mac: 'A4:83:E7:12:34:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+        remotePowerEnabled: false,
+      });
+      await inFlightFirst;
+
+      expect(ipcListedAfterBg).toHaveLength(0);
+      expect(freshReader.getDevice('global:user-1', 'target-existing')).toBeNull();
+      expect(freshReader.getDevice('global:user-1', 'peer-first-inflight')).toBeNull();
+
+      // Regression (PR #15380):
+      // 1) A hung background directory fetch whose stale row says online+disabled MUST NOT purge
+      //    a cached WOL profile after a newer real-time presence already confirmed remoteControlEnabled: true.
+      // 2) Missing/malformed `devices` payloads ({} or non-array) MUST NOT be treated as an
+      //    authoritative empty list, whereas explicit `devices: []` DOES purge.
+      const {
+        applyControllerPresenceDirectorySnapshot,
+        createControllerPresenceFreshnessTracker,
+        markControllerPresenceFresh,
+        resolveWolExplicitlyDisabledOnline,
+      } = await import('../device-link/controllerPresenceDirectory.js');
+
+      await bgWol.syncOnlinePeers([
+        { deviceId: 'self-mac', online: true, platform: 'darwin', remoteControlEnabled: true, controlEnabled: true, isSelf: true },
+        { deviceId: 'target-fresh', online: true, platform: 'win32', remoteControlEnabled: true, controlEnabled: true, isSelf: false },
+      ]);
+      expect(freshReader.getDevice('global:user-1', 'target-fresh')).not.toBeNull();
+
+      const freshness = createControllerPresenceFreshnessTracker();
+      const presenceRequestEpoch = freshness.epoch;
+      const presenceState = new Map<string, { online: boolean; available: boolean; disabled: boolean }>();
+      type BgRow = { deviceId: string; online?: boolean; platform?: string | null; remoteControlEnabled?: boolean };
+      let resolveStaleBg!: (value: { devices?: BgRow[] }) => void;
+
+      const staleBgPromise = runAuthoritativeBackgroundDirectoryRefresh({
+        fetchDirectory: () => new Promise<{ devices?: BgRow[] }>((resolve) => { resolveStaleBg = resolve; }),
+        getOwnerScope: () => 'directory-owner-a:0',
+        isGenerationStale: () => false,
+        isSuperseded: () => false,
+        isLinkOnline: () => true,
+        onAuthoritativeResult: (result, hasDeviceList) => {
+          const appliedEvidence = new Map<string, { online: boolean; enabled?: boolean }>();
+          applyControllerPresenceDirectorySnapshot({
+            devices: result.devices ?? [],
+            requestEpoch: presenceRequestEpoch,
+            selfDeviceId: 'self-mac',
+            freshness,
+            getOnline: (id) => presenceState.get(id)?.online,
+            setOnline: (id, online) => {
+              const prev = presenceState.get(id) ?? { online, available: online, disabled: false };
+              presenceState.set(id, { ...prev, online });
+            },
+            forgetOnline: (id) => { presenceState.delete(id); },
+            setPlatform: () => {},
+            setName: () => {},
+            shouldNotifyPeerOnline: () => false,
+            onPeerBecameOnline: () => {},
+            onPeerControlEvidence: (id, ev) => { appliedEvidence.set(id, ev); },
+          });
+          if (!hasDeviceList || !Array.isArray(result.devices)) return;
+          const wolDevices = result.devices.map((d) => {
+            const presenceFresh = (freshness.epochByDevice.get(d.deviceId) ?? 0) > presenceRequestEpoch;
+            const current = presenceState.get(d.deviceId);
+            const evidence = appliedEvidence.get(d.deviceId);
+            return {
+              deviceId: d.deviceId,
+              online: presenceFresh ? current?.online === true : evidence ? evidence.online : d.online === true,
+              platform: d.platform ?? null,
+              remoteControlEnabled: presenceFresh
+                ? current?.online === true && current?.available === true && current?.disabled !== true
+                : evidence
+                  ? evidence.online && evidence.enabled === true
+                  : d.remoteControlEnabled === true,
+              remoteControlExplicitlyDisabled: resolveWolExplicitlyDisabledOnline({
+                authoritative: true,
+                presenceFresh,
+                current,
+                evidence,
+                deviceOnline: d.online === true,
+                deviceRemoteControlEnabled: d.remoteControlEnabled,
+              }),
+              controlEnabled: true,
+              isSelf: d.deviceId === 'self-mac',
+            };
+          });
+          void bgWol.syncOnlinePeers({ devices: wolDevices, authoritative: true });
+        },
+      });
+
+      // Newer real-time presence lands while background directory request is still pending:
+      // target-fresh is online with remote control ENABLED.
+      markControllerPresenceFresh(freshness, 'target-fresh');
+      presenceState.set('target-fresh', { online: true, available: true, disabled: false });
+
+      // Stale background directory response arrives claiming target-fresh is online+disabled.
+      resolveStaleBg({
+        devices: [
+          { deviceId: 'self-mac', online: true, platform: 'darwin', remoteControlEnabled: true },
+          { deviceId: 'target-fresh', online: true, platform: 'win32', remoteControlEnabled: false },
+        ],
+      });
+      await staleBgPromise;
+      expect(freshReader.getDevice('global:user-1', 'target-fresh')).not.toBeNull();
+
+      // Missing `devices` ({}) and non-array `devices` MUST NOT wipe cached WOL profiles.
+      for (const malformed of [{} as { devices?: never[] }, { devices: 'invalid' as unknown as never[] }]) {
+        await runAuthoritativeBackgroundDirectoryRefresh({
+          fetchDirectory: async () => malformed,
+          getOwnerScope: () => 'directory-owner-a:0',
+          isGenerationStale: () => false,
+          isSuperseded: () => false,
+          isLinkOnline: () => true,
+          onAuthoritativeResult: (result, hasDeviceList) => {
+            if (!hasDeviceList || !Array.isArray(result.devices)) return;
+            void bgWol.syncOnlinePeers({ devices: [], authoritative: true });
+          },
+        });
+        expect(freshReader.getDevice('global:user-1', 'target-fresh')).not.toBeNull();
+      }
+
+      // Explicit empty array (`devices: []`) DOES purge cached WOL profiles.
+      await runAuthoritativeBackgroundDirectoryRefresh({
+        fetchDirectory: async () => ({ devices: [] as Array<{ deviceId: string }> }),
+        getOwnerScope: () => 'directory-owner-a:0',
+        isGenerationStale: () => false,
+        isSuperseded: () => false,
+        isLinkOnline: () => true,
+        onAuthoritativeResult: (result, hasDeviceList) => {
+          if (!hasDeviceList || !Array.isArray(result.devices)) return;
+          void bgWol.syncOnlinePeers({ devices: [], authoritative: true });
+        },
+      });
+      expect(freshReader.getDevice('global:user-1', 'target-fresh')).toBeNull();
+    } finally {
+      fsMod.rmSync(wolTempDir, { recursive: true, force: true });
+    }
+  });
+
+  // Regression (PR #15380): switching to a self-hosted relay or receiving an `encryptedOnly`
+  // transport-subset directory (`accountDirectory !== true`) must NOT prune cached WOL profiles
+  // for sleeping devices on another relay/transport, while still invalidating returned rows that
+  // are explicitly online+disabled and returning retryable `[WOL_UNAVAILABLE]` for absent proxies.
+  // Minimal failing input: self-hosted relay & encryptedOnly directory omitting sleeping-official-pc.
+  // Tier: unit.
+  it('preserves sleeping WOL profiles across self-hosted relay and encryptedOnly subsets while applying explicit per-device disables', async () => {
+    const fsMod = await import('node:fs');
+    const osMod = await import('node:os');
+    const pathMod = await import('node:path');
+    const { createWolRegistryStore } = await import('../device-link/wolRegistryStore.js');
+    const { createWolService } = await import('../device-link/wolServiceCore.js');
+    const wolTempDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'cindy-ipc-wol-relay-scope-'));
+    try {
+      const seedStore = createWolRegistryStore({ getUserDataDir: () => wolTempDir });
+      seedStore.upsertDevice('global:user-1', 'sleeping-official-pc', [
+        { mac: 'A4:83:E7:44:55:66', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ], undefined, { directoryScope: 'official' });
+      seedStore.upsertDevice('global:user-1', 'relay-peer-disabled', [
+        { mac: 'A4:83:E7:77:88:99', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ]);
+
+      let latestListResult: Awaited<ReturnType<typeof handleListDevices>> | null = null;
+      const wolService = createWolService({
+        getUserDataDir: () => wolTempDir,
+        getAccountScope: () => 'global:user-1',
+        getSelfDeviceId: () => 'self-mac',
+        listAccountDevices: async () => (
+          latestListResult
+            ? readWolDirectorySnapshotForListResult(latestListResult)
+            : { devices: [], authoritative: false }
+        ),
+        isRemotePowerControlEnabled: () => false,
+        isControllerAuthorized: () => true,
+        isProfileProxyAuthorized: (id) => id === 'sleeping-official-pc',
+        invokePeerWol: async () => ({
+          version: 1,
+          interfaces: [],
+          remotePowerEnabled: false,
+        }),
+        readNetworkInterfaces: () => ({
+          en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: '00:11:22:33:44:55', internal: false, cidr: '192.168.1.10/24' }],
+        }),
+      });
+      const freshReader = createWolRegistryStore({ getUserDataDir: () => wolTempDir });
+
+      // 1) Self-hosted relay returns only devices on that private relay (omits sleeping-official-pc,
+      //    includes relay-peer-disabled which is online with remoteControlEnabled=false).
+      __resetDeviceListCoalescingForTests();
+      setSelfHostedRelaySource(() => ({
+        relayId: 'private-lan', name: 'Private LAN', baseUrl: 'https://private-relay.example.invalid', role: 'member',
+        credential: 'test', deviceId: 'self-mac', signingSeed: 'test', ownerPublicKey: 'test',
+      }));
+      try {
+        const listedCalls: Array<{ accountAuthoritative?: boolean }> = [];
+        latestListResult = await handleListDevices(makeDeps({
+          apiFetch: vi.fn().mockResolvedValue({
+            devices: [
+              { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+              { deviceId: 'relay-peer-disabled', name: 'Relay Peer', platform: 'win32', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: false, isSelf: false },
+            ],
+          }),
+          onDevicesListed: (devices, meta) => {
+            listedCalls.push({ accountAuthoritative: meta?.accountAuthoritative });
+            void wolService.syncOnlinePeers({
+              devices,
+              authoritative: meta?.accountAuthoritative === true,
+              ...(meta?.directoryScope ? { directoryScope: meta.directoryScope } : {}),
+            });
+          },
+        }));
+        expect(listedCalls).toEqual([{ accountAuthoritative: false }]);
+        expect(readWolDirectorySnapshotForListResult(latestListResult).authoritative).toBe(false);
+        await Promise.resolve();
+        await Promise.resolve();
+        // Absent sleeping device on official relay MUST be preserved; online-disabled peer on this relay IS invalidated.
+        expect(freshReader.getDevice('global:user-1', 'sleeping-official-pc')).not.toBeNull();
+        expect(freshReader.getDevice('global:user-1', 'relay-peer-disabled')).toBeNull();
+        // Absent authorized proxy calling op:profile during relay-scoped view gets retryable WOL_UNAVAILABLE.
+        await expect(
+          wolService.handleRemoteRequest({ version: 1, op: 'profile' }, 'sleeping-official-pc'),
+        ).rejects.toThrow('[WOL_UNAVAILABLE]');
+      } finally {
+        setSelfHostedRelaySource(null);
+      }
+
+      // 2) Official relay returning an `encryptedOnly` transport subset also must NOT prune sleeping-official-pc.
+      __resetDeviceListCoalescingForTests();
+      let encryptedMeta: { accountAuthoritative: boolean; directoryScope?: string } | undefined;
+      latestListResult = await handleListDevices(makeDeps({
+        apiFetch: vi.fn().mockResolvedValue({
+          encryptedOnly: true,
+          devices: [
+            { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+          ],
+        }),
+        onDevicesListed: (devices, meta) => {
+          encryptedMeta = meta;
+          void wolService.syncOnlinePeers({
+            devices,
+            authoritative: meta?.accountAuthoritative === true,
+            ...(meta?.directoryScope ? { directoryScope: meta.directoryScope } : {}),
+          });
+        },
+      }));
+      expect(encryptedMeta).toEqual({ accountAuthoritative: false });
+      expect(readWolDirectorySnapshotForListResult(latestListResult).authoritative).toBe(false);
+      await Promise.resolve();
+      expect(freshReader.getDevice('global:user-1', 'sleeping-official-pc')).not.toBeNull();
+
+      // 3) Full official account directory omitting sleeping-official-pc DOES prune it.
+      __resetDeviceListCoalescingForTests();
+      let officialMeta: { accountAuthoritative: boolean; directoryScope?: string } | undefined;
+      latestListResult = await handleListDevices(makeDeps({
+        apiFetch: vi.fn().mockResolvedValue({
+          devices: [
+            { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+          ],
+        }),
+        onDevicesListed: (devices, meta) => {
+          officialMeta = meta;
+          void wolService.syncOnlinePeers({
+            devices,
+            authoritative: meta?.accountAuthoritative === true,
+            ...(meta?.directoryScope ? { directoryScope: meta.directoryScope } : {}),
+          });
+        },
+      }));
+      expect(officialMeta).toEqual({ accountAuthoritative: true, directoryScope: 'official' });
+      expect(readWolDirectorySnapshotForListResult(latestListResult).authoritative).toBe(true);
+      await Promise.resolve();
+      expect(freshReader.getDevice('global:user-1', 'sleeping-official-pc')).toBeNull();
+    } finally {
+      fsMod.rmSync(wolTempDir, { recursive: true, force: true });
+    }
+  });
+
+  // Regression (PR #15380): collecting a peer's WOL profile on a self-hosted relay, letting it
+  // sleep, switching to the official relay (whose complete directory omits that self-hosted-only
+  // device), and switching back to the original self-hosted relay MUST preserve the profile and
+  // still wake the sleeping target; only removal from its own relay prunes it.
+  // Minimal failing input: self-hosted sync -> sleep -> official directory refresh -> switch back -> wake.
+  // Tier: unit.
+  it('preserves self-hosted-only sleeping WOL profile across switching to official relay and back, and wakes it', async () => {
+    const fsMod = await import('node:fs');
+    const osMod = await import('node:os');
+    const pathMod = await import('node:path');
+    const { createWolRegistryStore } = await import('../device-link/wolRegistryStore.js');
+    const { createWolService } = await import('../device-link/wolServiceCore.js');
+    const wolTempDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'cindy-ipc-wol-roundtrip-'));
+    try {
+      let latestListResult: Awaited<ReturnType<typeof handleListDevices>> | null = null;
+      const sentPackets: Array<{ broadcast: string; port: number; bytes: number }> = [];
+      const wolService = createWolService({
+        getUserDataDir: () => wolTempDir,
+        getAccountScope: () => 'global:user-1',
+        getSelfDeviceId: () => 'self-mac',
+        listAccountDevices: async () => (
+          latestListResult
+            ? readWolDirectorySnapshotForListResult(latestListResult)
+            : { devices: [], authoritative: false }
+        ),
+        isRemotePowerControlEnabled: () => false,
+        isControllerAuthorized: () => true,
+        isProfileProxyAuthorized: () => true,
+        invokePeerWol: async (peerId, req) => {
+          if (peerId === 'self-hosted-only-pc' && req.op === 'profile') {
+            return {
+              version: 1,
+              interfaces: [{ mac: 'A4:83:E7:AA:BB:CC', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' }],
+              remotePowerEnabled: false,
+            };
+          }
+          throw new Error('unexpected invokePeerWol');
+        },
+        readNetworkInterfaces: () => ({
+          en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: '00:11:22:33:44:55', internal: false, cidr: '192.168.1.10/24' }],
+        }),
+        sendUdpPacket: async (packet, broadcast, port, beforeSend) => {
+          beforeSend?.();
+          sentPackets.push({ broadcast, port, bytes: packet.length });
+        },
+      });
+      const freshReader = createWolRegistryStore({ getUserDataDir: () => wolTempDir });
+      const privateRelayConfig = {
+        relayId: 'private-office',
+        name: 'Private Office',
+        baseUrl: 'https://private-office.example.invalid',
+        role: 'member' as const,
+        credential: 'test',
+        deviceId: 'self-mac',
+        signingSeed: 'test',
+        ownerPublicKey: 'test',
+      };
+
+      const syncTasks: Array<Promise<void>> = [];
+      const runList = (devices: Array<Record<string, unknown>>) => handleListDevices(makeDeps({
+        apiFetch: vi.fn().mockResolvedValue({ devices }),
+        onDevicesListed: (wolDevices, meta) => {
+          syncTasks.push(wolService.syncOnlinePeers({
+            devices: wolDevices,
+            authoritative: meta?.accountAuthoritative === true,
+            ...(meta?.directoryScope ? { directoryScope: meta.directoryScope } : {}),
+          }));
+        },
+      }));
+
+      // 1) Collect online self-hosted-only-pc profile via private self-hosted relay.
+      __resetDeviceListCoalescingForTests();
+      setSelfHostedRelaySource(() => privateRelayConfig);
+      try {
+        latestListResult = await runList([
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+          { deviceId: 'self-hosted-only-pc', name: 'Office PC', platform: 'win32', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: false },
+        ]);
+        await Promise.all(syncTasks.splice(0));
+        const storedAfterCollect = freshReader.getDevice('global:user-1', 'self-hosted-only-pc');
+        expect(storedAfterCollect?.interfaces[0]?.mac).toBe('A4:83:E7:AA:BB:CC');
+        expect(storedAfterCollect?.directoryScopes?.[0]).toMatch(/^relay:/);
+      } finally {
+        setSelfHostedRelaySource(null);
+      }
+
+      // 2) Target sleeps; user switches to official relay whose complete directory does NOT contain self-hosted-only-pc.
+      __resetDeviceListCoalescingForTests();
+      latestListResult = await runList([
+        { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+      ]);
+      await Promise.all(syncTasks.splice(0));
+      expect(readWolDirectorySnapshotForListResult(latestListResult).authoritative).toBe(true);
+      expect(freshReader.getDevice('global:user-1', 'self-hosted-only-pc')).not.toBeNull();
+
+      // 3) User switches back to the original private relay while self-hosted-only-pc is STILL sleeping -> wake MUST succeed.
+      __resetDeviceListCoalescingForTests();
+      setSelfHostedRelaySource(() => privateRelayConfig);
+      try {
+        latestListResult = await runList([
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+          { deviceId: 'self-hosted-only-pc', name: 'Office PC', platform: 'win32', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: false, busy: false, remoteControlEnabled: true, isSelf: false },
+        ]);
+        await Promise.all(syncTasks.splice(0));
+        const wakeReply = await wolService.executeLocalWake('self-hosted-only-pc', 'controller-ios');
+        expect(wakeReply.alreadyOnline).toBe(false);
+        expect(wakeReply.packetsSent).toBe(1);
+        expect(sentPackets).toEqual([{ broadcast: '192.168.1.255', port: 9, bytes: 102 }]);
+
+        // 4) Once removed from its own private relay directory, it IS pruned.
+        __resetDeviceListCoalescingForTests();
+        latestListResult = await runList([
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+        ]);
+        await Promise.all(syncTasks.splice(0));
+        expect(freshReader.getDevice('global:user-1', 'self-hosted-only-pc')).toBeNull();
+      } finally {
+        setSelfHostedRelaySource(null);
+      }
+    } finally {
+      fsMod.rmSync(wolTempDir, { recursive: true, force: true });
+    }
+  });
+
+  // Regression (PR #15380):
+  // (1) Desktop `handleListDevices` synchronously fires `onDevicesListed` BEFORE returning its
+  //     snapshot. When `executeLocalWake` itself reads an empty directory via `handleListDevices`,
+  //     official absence MUST return `[WOL_TARGET_NOT_REGISTERED]` and self-hosted absence MUST
+  //     return retryable `[WOL_UNAVAILABLE]` (never misreported as `[WOL_TARGET_UNKNOWN]`).
+  // (2) A `partial: true` snapshot from `handleListDevices` retains its originating `directoryScope`
+  //     (with `pruneAuthoritative: false`), so a wake admitted by that partial snapshot still aborts
+  //     in `beforeSend` with 0 packets sent if a complete official directory subsequently removes
+  //     the target even when another relay's profile remains on disk.
+  // Tier: unit.
+  it('preserves absence error codes across Desktop onDevicesListed callback order and cancels wakes admitted by partial IPC snapshots', async () => {
+    const fsMod = await import('node:fs');
+    const osMod = await import('node:os');
+    const pathMod = await import('node:path');
+    const { createWolRegistryStore } = await import('../device-link/wolRegistryStore.js');
+    const { createWolService } = await import('../device-link/wolServiceCore.js');
+    const wolTempDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'cindy-ipc-wol-callback-order-'));
+    try {
+      const seedStore = createWolRegistryStore({ getUserDataDir: () => wolTempDir });
+      seedStore.upsertDevice('global:user-1', 'target-pc', [
+        { mac: 'A4:83:E7:12:34:56', broadcastAddress: '192.168.1.255', subnetCidr: '192.168.1.0/24' },
+      ], undefined, { directoryScope: 'relay:other-private' });
+
+      let nextApiResponse: { devices: Array<Record<string, unknown>>; partial?: boolean } = { devices: [] };
+      let suspendNextUdp = false;
+      let markUdpEntered!: () => void;
+      const udpEntered = new Promise<void>((resolve) => {
+        markUdpEntered = resolve;
+      });
+      let releaseUdpSend!: () => void;
+      let packetsSent = 0;
+
+      const listViaDesktopIpc = async () => {
+        __resetDeviceListCoalescingForTests();
+        const listed = await handleListDevices(makeDeps({
+          apiFetch: vi.fn().mockResolvedValue(nextApiResponse),
+          onDevicesListed: (wolDevices, meta) => {
+            void wolService.syncOnlinePeers({
+              devices: wolDevices,
+              authoritative: meta?.accountAuthoritative === true,
+              ...(meta?.directoryScope ? { directoryScope: meta.directoryScope } : {}),
+            });
+          },
+        }));
+        return readWolDirectorySnapshotForListResult(listed);
+      };
+
+      const wolService = createWolService({
+        getUserDataDir: () => wolTempDir,
+        getAccountScope: () => 'global:user-1',
+        getSelfDeviceId: () => 'self-mac',
+        listAccountDevices: listViaDesktopIpc,
+        isRemotePowerControlEnabled: () => false,
+        isControllerAuthorized: () => true,
+        isProfileProxyAuthorized: () => true,
+        invokePeerWol: async () => ({ version: 1, interfaces: [], remotePowerEnabled: false }),
+        readNetworkInterfaces: () => ({
+          en0: [{ address: '192.168.1.10', netmask: '255.255.255.0', family: 'IPv4', mac: '00:11:22:33:44:55', internal: false, cidr: '192.168.1.10/24' }],
+        }),
+        sendUdpPacket: async (_packet, _broadcast, _port, beforeSend) => {
+          if (suspendNextUdp) {
+            suspendNextUdp = false;
+            markUdpEntered();
+            await new Promise<void>((resolve) => {
+              releaseUdpSend = resolve;
+            });
+          }
+          beforeSend?.();
+          packetsSent += 1;
+        },
+      });
+
+      // 1) Official empty directory via real handleListDevices callback order -> WOL_TARGET_NOT_REGISTERED.
+      nextApiResponse = { devices: [] };
+      await expect(
+        wolService.executeLocalWake('target-pc', 'controller-ios'),
+      ).rejects.toThrow('[WOL_TARGET_NOT_REGISTERED]');
+
+      // 2) Self-hosted empty directory via real handleListDevices callback order -> retryable WOL_UNAVAILABLE.
+      setSelfHostedRelaySource(() => ({
+        relayId: 'private-empty',
+        name: 'Private Empty',
+        baseUrl: 'https://private-empty.example.invalid',
+        role: 'member',
+        credential: 'test',
+        deviceId: 'self-mac',
+        signingSeed: 'test',
+        ownerPublicKey: 'test',
+      }));
+      try {
+        nextApiResponse = { devices: [] };
+        await expect(
+          wolService.executeLocalWake('target-pc', 'controller-ios'),
+        ).rejects.toThrow('[WOL_UNAVAILABLE]');
+      } finally {
+        setSelfHostedRelaySource(null);
+      }
+
+      // 3) Partial official directory admits wake into UDP wait -> complete official empty directory
+      //    arrives -> beforeSend aborts with 0 packets sent even while relay:other-private profile stays on disk.
+      nextApiResponse = {
+        partial: true,
+        devices: [
+          { deviceId: 'self-mac', name: 'Self', platform: 'darwin', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: true, busy: false, remoteControlEnabled: true, isSelf: true },
+          { deviceId: 'target-pc', name: 'Target PC', platform: 'win32', appVersion: '1.0.0', lastSeenAt: '2026-04-17T00:00:00Z', online: false, busy: false, remoteControlEnabled: true, isSelf: false },
+        ],
+      };
+      suspendNextUdp = true;
+      const wakeFromPartial = wolService.executeLocalWake('target-pc', 'controller-ios');
+      await udpEntered;
+
+      nextApiResponse = { devices: [] };
+      const completeOfficialSnapshot = await listViaDesktopIpc();
+      expect(completeOfficialSnapshot.authoritative).toBe(true);
+      expect(seedStore.getDevice('global:user-1', 'target-pc')?.directoryScopes).toEqual(['relay:other-private']);
+
+      releaseUdpSend();
+      await expect(wakeFromPartial).rejects.toThrow('[WOL_TARGET_UNKNOWN]');
+      expect(packetsSent).toBe(0);
+    } finally {
+      fsMod.rmSync(wolTempDir, { recursive: true, force: true });
+    }
   });
 });

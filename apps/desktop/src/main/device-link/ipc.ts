@@ -5,7 +5,7 @@
  * ipcMain.handle 只做 adapter),__tests__ 用内存 harness 直接调 handler body。
  */
 
-import { cachedProjectAliases } from '@cindy/maker-shared/project-alias-sync';
+import { cachedProjectAliases, type CachedProjectAliases } from '@cindy/maker-shared/project-alias-sync';
 import { promises as pluginFileFs } from 'node:fs';
 import { PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES } from '@cindy/plugin-protocol';
 import { capturePluginOauthPeer } from '../plugin-oauth/runtime.js';
@@ -28,6 +28,7 @@ import { t } from '../i18n.desktop';
 import { createHash, randomBytes } from 'node:crypto';
 import { ipcMain, shell, clipboard, dialog, BrowserWindow } from 'electron';
 import { MCP_APPS_INVOKE } from '../../shared/mcpApps.js';
+import { isGithubPluginWriteInvoke } from '../../shared/githubReadInvoke.js';
 import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../shared/pluginEngines.js';
 import { currentOauthIdentityScope, trustOauthPeer } from '../plugin-oauth/desktopIdentity.js';
 import { RemotePluginOauthUnsupportedError, resolveOauthPeerIdentity } from '../plugin-oauth/identityResolver.js';
@@ -48,8 +49,10 @@ import {
 } from '@cindy/device-link';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import { ServerApiError, serverApiFetch } from '../serverApiClient.desktop';
+import { desktopCloudComputerClient } from './cloudComputerClient';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { deviceLinkApiFetch, resolveDeviceLinkApiBase } from './deviceLinkApi.desktop.js';
+import { activeSelfHostedRelay } from './selfHostedRelayRouting.js';
 import {
   __resetDirectoryThrottleForTests,
   clearDirectoryRetryDeadline,
@@ -71,7 +74,23 @@ import {
   type DeviceLinkPeerPathPreference,
   type DeviceLinkState,
   type DeviceLinkPeerLinksSnapshot,
+  type DeviceLinkWolPowerAction,
+  type DeviceLinkWolPowerResult,
+  type DeviceLinkWolStatusSnapshot,
+  type DeviceLinkWolWakeResult,
 } from '../../shared/deviceLinkIpc';
+import {
+  buildWolRelayDirectoryScope,
+  configureDesktopWolTransport,
+  desktopWolService,
+  getDesktopWolAccountScope,
+  readTrustedWolProxyIdsForAccount,
+  WOL_OFFICIAL_DIRECTORY_SCOPE,
+  WOL_WAKE_CHANNEL,
+  type WolAccountDevice,
+  type WolAccountDirectorySnapshot,
+} from './wolService.desktop';
+import { resolveWolExplicitlyDisabledOnline } from './controllerPresenceDirectory.js';
 import type { AgentNetRejoinOutcome } from './deviceRejoin.js';
 import {
   getDeviceLinkStatus,
@@ -90,6 +109,10 @@ import {
   clearDeviceResponsiveness,
   setRemoteControlEnabled,
   setKeepAwakeEnabled,
+  setRemoteTerminalEnabled,
+  setRemotePowerControlEnabled,
+  setWolTrustedProxyDevice,
+  getSelfDeviceId,
   rejoinThisDevice,
   openRemoteLink,
   closeRemoteLink,
@@ -102,6 +125,7 @@ import {
   restoreController,
   broadcast,
   applyControllerDisplayNameListSnapshot,
+  noteControllerDisplayName,
   applyControllerPresenceListSnapshot,
   beginControllerDisplayNameDirectoryRefresh,
   captureControllerDisplayNameRequestEpoch,
@@ -157,8 +181,13 @@ import { setDirectoryThrottleOwnerSource } from './directoryThrottle.js';
 setDirectoryThrottleOwnerSource(activeOwnerScopeKey);
 import {
   coerceCachedSession,
-  getMirrorCache,
+  MAX_CACHED_SESSIONS_PER_DEVICE,
   MAX_CACHED_TEXT_CHARS,
+  sessionListActivityTime,
+  type CoerceSessionWorkBudget,
+} from '../../shared/mirrorCacheSessionList.js';
+import {
+  getMirrorCache,
   MirrorCachePurgeError,
   type CachedDeviceSessions,
   type MirrorCache,
@@ -169,6 +198,7 @@ import {
   recordSubscribe,
   recordUnsubscribe,
   recordWindowGone,
+  snapshotSubscriptions,
   resetDevice as resetSubscriptionRefcountForDevice,
   resetAll as resetSubscriptionRefcount,
 } from './subscriptionRefcount';
@@ -207,7 +237,14 @@ export interface DeviceLinkIpcDeps {
   /** 远程连接拓扑:持久化并立即应用单台设备的 Agent-Net 选路偏好 */
   setPeerPathPreference?(deviceId: string, preference: DeviceLinkPeerPathPreference): Promise<void>;
   setEnabled(enabled: boolean): Promise<void>;
+  setRemoteTerminalEnabled?(enabled: boolean): Promise<void>;
   setKeepAwake(enabled: boolean): Promise<void>;
+  setRemotePowerControlEnabled?(enabled: boolean): Promise<void>;
+  onDevicesListed?(
+    devices: readonly WolAccountDevice[],
+    meta?: { accountAuthoritative: boolean; directoryScope?: string },
+  ): void;
+  onDeviceDeleted?(deviceId: string): void;
   /** 本机被移除后「重新加入」(deviceRejoin.ts)。 */
   rejoin?(): Promise<{ agentNet: AgentNetRejoinOutcome }>;
   /** `signal` 是调用方的期限信号:目录读用它把「fetch + 刷新等待 + 重试」一起框住。 */
@@ -270,7 +307,9 @@ export function defaultDeps(): DeviceLinkIpcDeps {
       const s = readDeviceLinkSettings();
       return {
         remoteControlEnabled: s.remoteControlEnabled,
+        remoteTerminalEnabled: s.remoteTerminalEnabled,
         keepAwake: s.keepAwake,
+        ...(s.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
         linkStatus: getDeviceLinkStatus(),
         directDataDeviceIds: getDirectDataDeviceIds(),
         connectionIssue: getDeviceLinkConnectionIssue(),
@@ -288,7 +327,20 @@ export function defaultDeps(): DeviceLinkIpcDeps {
       setAgentNetPeerPathPreference(deviceId, preference);
     },
     setEnabled: setRemoteControlEnabled,
+    setRemoteTerminalEnabled,
     setKeepAwake: setKeepAwakeEnabled,
+    setRemotePowerControlEnabled: (enabled: boolean) => setRemotePowerControlEnabled(enabled),
+    onDevicesListed: (devices, meta) => {
+      void desktopWolService.syncOnlinePeers({
+        devices,
+        authoritative: meta?.accountAuthoritative === true,
+        ...(meta?.directoryScope ? { directoryScope: meta.directoryScope } : {}),
+      }).catch(() => undefined);
+    },
+    onDeviceDeleted: (deviceId) => {
+      desktopWolService.forgetDevice(deviceId);
+      void setWolTrustedProxyDevice(deviceId, false).catch(() => undefined);
+    },
     rejoin: rejoinThisDevice,
     // 官方中转或自建中转(凭证与 401 语义不同,见 deviceLinkApi.ts)。
     apiFetch: (path, opts) => deviceLinkApiFetch(path, opts),
@@ -338,25 +390,6 @@ const DEVICE_LINK_CODE_MAP: Record<string, IpcErrorCode> = {
   PEER_RESET: 'DEVICE_LINK_NOT_CONNECTED',
   BACKPRESSURE: 'DEVICE_LINK_BUSY',
 };
-
-/**
- * unsubscribe 失败后是否应**恢复引用重试**。判据是「失败后远端订阅是否仍存活」:
- *  - 链路仍在但这一帧 unsubscribe 丢了/超时(INVOKE_TIMEOUT)，或本地背压在发送前拒绝
- *    (BACKPRESSURE)→ 远端订阅还在 → 恢复,让
- *    后续 unsubscribe / 窗口销毁重试把它清掉。
- *  - 其它失败(NOT_CONNECTED / LINK_NOT_OPEN / DEVICE_OFFLINE 链路断;ACCESS_REVOKED / REMOTE_DISABLED
- *    被控端已 clearController 清掉本控制端订阅表;CHANNEL_NOT_ALLOWED 老被控端根本不支持该 channel)→
- *    远端无存活订阅可清 → **不恢复**:恢复只会留下永不释放的 phantom ref(阻断别窗口的真实退订 →
- *    被控端对已无 UI 订阅者的 topic 持续推送)。
- * 注:抛出的 DeviceLinkError 只覆盖链路/超时类码;ACCESS_REVOKED / REMOTE_DISABLED 等终态走的是
- * `!result.ok` 结果分支(那里一律不恢复),故本函数只需放行发送状态不确定/未发送的两类错误。
- */
-function isRetryableUnsubscribeError(err: unknown): boolean {
-  return (
-    err instanceof DeviceLinkError
-    && (err.code === 'INVOKE_TIMEOUT' || err.code === 'BACKPRESSURE')
-  );
-}
 
 function rethrowDeviceLinkError(err: unknown): never {
   if (err instanceof DeviceLinkError) {
@@ -417,7 +450,9 @@ export function handleGetState(deps: DeviceLinkIpcDeps): DeviceLinkState {
   // account-scoped Device Link state from signed-out/local sessions.
   return {
     remoteControlEnabled: false,
+    remoteTerminalEnabled: false,
     keepAwake: state.keepAwake,
+    ...(state.remotePowerControlEnabled === true ? { remotePowerControlEnabled: true } : {}),
     linkStatus: 'stopped',
     connectionIssue: null,
     // 无 device-link 能力(未登录 / 本地会话)不是“被本机另一实例占用”,按 false 上报。
@@ -440,6 +475,20 @@ export async function handleSetEnabled(
   return { remoteControlEnabled: enabled };
 }
 
+export async function handleSetRemoteTerminalEnabled(
+  deps: DeviceLinkIpcDeps,
+  enabled: unknown,
+): Promise<{ remoteTerminalEnabled: boolean }> {
+  if (typeof enabled !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
+  }
+  if (!deps.setRemoteTerminalEnabled) {
+    throwIpcError('INTERNAL', 'remote terminal setting unavailable');
+  }
+  await deps.setRemoteTerminalEnabled(enabled);
+  return { remoteTerminalEnabled: enabled };
+}
+
 export async function handleSetKeepAwake(
   deps: DeviceLinkIpcDeps,
   enabled: unknown,
@@ -449,6 +498,98 @@ export async function handleSetKeepAwake(
   }
   await deps.setKeepAwake(enabled);
   return { keepAwake: enabled };
+}
+
+export async function handleSetRemotePowerControlEnabled(
+  deps: DeviceLinkIpcDeps,
+  enabled: unknown,
+): Promise<{ remotePowerControlEnabled: boolean }> {
+  if (typeof enabled !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'enabled must be a boolean');
+  }
+  if (!deps.setRemotePowerControlEnabled) {
+    throwIpcError('INTERNAL', 'remote power control setting unavailable');
+  }
+  await deps.setRemotePowerControlEnabled(enabled);
+  return { remotePowerControlEnabled: enabled };
+}
+
+export async function handleGetWolStatus(): Promise<DeviceLinkWolStatusSnapshot> {
+  const snapshot = await desktopWolService.getControllerStatusSnapshot();
+  const trustedProxyDeviceIds = readTrustedWolProxyIdsForAccount(
+    readDeviceLinkSettings().wolTrustedProxyDeviceIdsByAccount,
+    getDesktopWolAccountScope(),
+  );
+  return {
+    ...snapshot,
+    trustedProxyDeviceIds,
+  };
+}
+
+export async function handleSetWolTrustedProxy(
+  deviceId: unknown,
+  trusted: unknown,
+): Promise<{ deviceId: string; trusted: boolean; trustedProxyDeviceIds: string[] }> {
+  if (typeof deviceId !== 'string' || !deviceId.trim()) {
+    throwIpcError('INVALID_PARAMS', 'deviceId is required');
+  }
+  if (typeof trusted !== 'boolean') {
+    throwIpcError('INVALID_PARAMS', 'trusted must be a boolean');
+  }
+  const normalized = deviceId.trim();
+  const trustedProxyDeviceIds = await setWolTrustedProxyDevice(normalized, trusted);
+  return { deviceId: normalized, trusted, trustedProxyDeviceIds };
+}
+
+export async function handleWakeDevice(
+  targetDeviceId: unknown,
+  preferredProxyDeviceId?: unknown,
+): Promise<DeviceLinkWolWakeResult> {
+  if (typeof targetDeviceId !== 'string' || !targetDeviceId.trim()) {
+    throwIpcError('INVALID_PARAMS', 'targetDeviceId is required');
+  }
+  const proxy =
+    typeof preferredProxyDeviceId === 'string' && preferredProxyDeviceId.trim()
+      ? preferredProxyDeviceId.trim()
+      : undefined;
+  const result = await desktopWolService.wakeTargetFromController(targetDeviceId.trim(), proxy);
+  if (result.ok) {
+    return {
+      ok: true,
+      alreadyOnline: result.reply.alreadyOnline,
+      proxyDeviceId: result.reply.proxyDeviceId,
+      packetsSent: result.reply.packetsSent,
+    };
+  }
+  return {
+    ok: false,
+    errorCode: result.errorCode,
+    message: result.message,
+  };
+}
+
+export async function handleRemotePowerDevice(
+  targetDeviceId: unknown,
+  action: unknown,
+): Promise<DeviceLinkWolPowerResult> {
+  if (typeof targetDeviceId !== 'string' || !targetDeviceId.trim()) {
+    throwIpcError('INVALID_PARAMS', 'targetDeviceId is required');
+  }
+  if (action !== 'sleep' && action !== 'restart') {
+    throwIpcError('INVALID_PARAMS', 'action must be sleep or restart');
+  }
+  const result = await desktopWolService.requestRemotePowerFromController(
+    targetDeviceId.trim(),
+    action as DeviceLinkWolPowerAction,
+  );
+  if (result.ok) {
+    return { ok: true, action: result.reply.action };
+  }
+  return {
+    ok: false,
+    errorCode: result.errorCode,
+    message: result.message,
+  };
 }
 
 /** 本机被移除后「重新加入」(deviceRejoin.ts):失败按界面要告诉用户的情况归类。 */
@@ -495,6 +636,8 @@ export async function handleSetDeviceControlEnabled(
 
 type DeviceListResult = {
   devices: DeviceLinkDeviceView[];
+  /** This snapshot covers the account, not just a selected relay or transport. */
+  accountDirectory?: true;
   /** True only when this is the bounded last-known directory, not a fresh REST answer. */
   stale?: true;
   /**
@@ -573,6 +716,37 @@ export function __resetDeviceListCoalescingForTests(): void {
   invalidateProviderDirectoryContinuity();
 }
 
+const wolDevicesByListResult = new WeakMap<object, WolAccountDirectorySnapshot>();
+
+export function readWolDirectorySnapshotForListResult(
+  listed: DeviceListResult,
+): WolAccountDirectorySnapshot {
+  const cached = wolDevicesByListResult.get(listed);
+  if (cached) return cached;
+  const authoritative = listed.stale !== true && listed.partial !== true && listed.accountDirectory === true;
+  return {
+    authoritative,
+    ...(listed.accountDirectory === true ? { directoryScope: WOL_OFFICIAL_DIRECTORY_SCOPE } : {}),
+    pruneAuthoritative: authoritative,
+    devices: listed.devices.map((device) => mapDeviceViewToWolAccountDevice(device, false)),
+  };
+}
+
+function mapDeviceViewToWolAccountDevice(
+  projectedDevice: DeviceLinkDeviceView,
+  explicitlyDisabledOnline: boolean,
+): WolAccountDevice {
+  return {
+    deviceId: projectedDevice.deviceId,
+    online: projectedDevice.online,
+    platform: projectedDevice.platform,
+    remoteControlEnabled: projectedDevice.remoteControlEnabled,
+    remoteControlExplicitlyDisabled: explicitlyDisabledOnline,
+    controlEnabled: projectedDevice.controlEnabled,
+    isSelf: projectedDevice.isSelf,
+  };
+}
+
 export function handleListDevices(
   deps: DeviceLinkIpcDeps,
 ): Promise<DeviceListResult> {
@@ -609,10 +783,21 @@ export function handleListDevices(
         controller.abort(Object.assign(new Error('设备目录读取超时'), { name: 'TimeoutError' }));
       }, DIRECTORY_READ_TIMEOUT_MS);
       issuedSeq = currentDirectoryRetrySequence();
-      return deps.apiFetch<{ devices: DeviceLinkServerDeviceView[]; partial?: boolean }>(
+      const activeRelay = activeSelfHostedRelay();
+      const officialRelay = activeRelay === null;
+      const relayDirectoryScope = activeRelay
+        ? buildWolRelayDirectoryScope(activeRelay.relayId || activeRelay.baseUrl)
+        : WOL_OFFICIAL_DIRECTORY_SCOPE;
+      return deps.apiFetch<{ devices: DeviceLinkServerDeviceView[]; partial?: boolean; encryptedOnly?: true }>(
         '/api/device-link/devices',
         { timeoutMs: DIRECTORY_READ_TIMEOUT_MS, signal: controller.signal },
-      ).catch((error: unknown) => {
+      ).then(result => ({
+        ...result,
+        accountDirectory: officialRelay && result.encryptedOnly !== true,
+        wolSourceDirectoryScope: relayDirectoryScope,
+        wolDirectoryScope: result.encryptedOnly === true ? undefined : relayDirectoryScope,
+      }))
+        .catch((error: unknown) => {
         // 429 的 Retry-After:服务端明确说了多久之后再问。把期限带给调用方(渲染进程的目录
         // 退避要让过它),否则限流窗口里每个挂载的窗口都会继续追问,延长限流并放大共享
         // 目录压力。期限按桶身份(账号成员) + 中转记:换账号不该继承上一个账号的限流期限,
@@ -715,7 +900,19 @@ export function handleListDevices(
         authoritative && isLatestDirectorySnapshot,
         !isLatestDirectorySnapshot,
       );
-      return {
+      const wolRowAuthoritative = authoritative && isLatestDirectorySnapshot && Array.isArray(result.devices);
+      // Only a complete, fresh, latest official account directory (not self-hosted relay or
+      // encrypted-only transport subset) proves account-wide absence for WOL wake/profile checks.
+      const wolAccountAuthoritative = wolRowAuthoritative && result.accountDirectory === true;
+      // Preserve the originating directory scope even on partial / stale / encryptedOnly snapshots
+      // so wakes admitted from those rows still cancel if that directory subsequently removes the target.
+      const wolSourceDirectoryScope = result.wolSourceDirectoryScope;
+      // Complete, fresh, latest member directory scope (official or a specific self-hosted relay;
+      // undefined for encryptedOnly / partial / stale / superseded) governs scoped profile pruning.
+      const wolDirectoryScope = wolRowAuthoritative ? result.wolDirectoryScope : undefined;
+      const wolPruneAuthoritative = Boolean(wolDirectoryScope);
+      const wolDevices: WolAccountDevice[] = [];
+      const projected = {
         devices: reconciled.devices.map(device => {
           const deviceId = device.deviceId;
           const nonMobile = !isMobilePlatform(device.platform);
@@ -724,6 +921,18 @@ export function handleListDevices(
           const controlAvailable = deps.isPeerControlAvailable?.(deviceId) !== false;
           const presenceFresh = deps.isPresenceFreshAfterRequest?.(deviceId, presenceRequestEpoch) === true;
           const evidence = appliedEvidence.get(deviceId);
+          // Separate authoritative explicit online disable from UI reachability (`controlAvailable`),
+          // so transient transport/control-path unavailability or superseded snapshots never purge
+          // cached WOL profiles.
+          const explicitlyDisabledOnline = resolveWolExplicitlyDisabledOnline({
+            authoritative: wolRowAuthoritative,
+            presenceFresh,
+            current,
+            evidence,
+            retained,
+            deviceOnline: device.online === true,
+            deviceRemoteControlEnabled: device.remoteControlEnabled,
+          });
           const projectDesktopFlag = (
             available: boolean,
             preferCurrent: boolean,
@@ -739,61 +948,81 @@ export function handleListDevices(
             return typeof flag === 'boolean' ? { remoteDesktopEnabled: flag } : {};
           };
           const { remoteDesktopEnabled: _deviceDesktopEnabled, ...deviceWithoutDesktop } = device;
+          let projectedDevice: DeviceLinkDeviceView;
           if (presenceFresh) {
             const online = current?.online === true || (current?.online !== false && retained);
             const available = current?.available === true && current.disabled !== true && nonMobile;
-            return {
+            projectedDevice = {
               ...deviceWithoutDesktop,
               online,
               remoteControlEnabled: available,
               ...projectDesktopFlag(available, true),
             };
-          }
-          if (evidence) {
+          } else if (evidence) {
             if (!evidence.online) {
               const available = retained && nonMobile && controlAvailable && current?.disabled !== true;
-              return retained
+              projectedDevice = retained
                 ? { ...deviceWithoutDesktop, online: true, remoteControlEnabled: available, ...projectDesktopFlag(available, false) }
                 : { ...deviceWithoutDesktop, remoteControlEnabled: false };
+            } else {
+              const available = nonMobile && evidence.enabled === true;
+              projectedDevice = {
+                ...deviceWithoutDesktop,
+                online: true,
+                remoteControlEnabled: available,
+                ...projectDesktopFlag(available, false),
+              };
             }
-            const available = nonMobile && evidence.enabled === true;
-            return {
-              ...deviceWithoutDesktop,
-              online: true,
-              remoteControlEnabled: available,
-              ...projectDesktopFlag(available, false),
-            };
-          }
-          // A bounded cached REST row is not new presence/control evidence.
-          // Keep only the target whose current authenticated data path is verified.
-          // Fresh REST rows still use raw evidence above and retained direct below.
-          if (stale) {
-            const online = deps.isDeviceDataPathAvailable?.(deviceId) ?? retained;
-            return { ...device, online, remoteControlEnabled: nonMobile && controlAvailable && current?.disabled !== true };
-          }
-          if (current?.disabled === true) {
-            return { ...deviceWithoutDesktop, online: device.online === true || retained, remoteControlEnabled: false };
-          }
-          if (device.online === true) {
+          } else if (stale) {
+            // A bounded cached REST row is not new presence/control evidence.
+            // Keep only the target whose current authenticated data path is verified.
+            // Fresh REST rows still use raw evidence above and retained direct below.
+            // This device itself (`isSelf`) never opens an outbound control link to
+            // itself, so derive its live stale status from local link/control state.
+            if (device.isSelf) {
+              const local = deps.getState();
+              const online =
+                local.standby !== true &&
+                local.linkStatus !== 'stopped' &&
+                (local.linkStatus === 'online' || (local.directDataDeviceIds?.length ?? 0) > 0);
+              const available = online && nonMobile && local.remoteControlEnabled === true;
+              projectedDevice = {
+                ...deviceWithoutDesktop,
+                online,
+                remoteControlEnabled: available,
+                ...(available && typeof device.remoteDesktopEnabled === 'boolean'
+                  ? { remoteDesktopEnabled: device.remoteDesktopEnabled }
+                  : {}),
+              };
+            } else {
+              const online = deps.isDeviceDataPathAvailable?.(deviceId) ?? retained;
+              projectedDevice = { ...device, online, remoteControlEnabled: nonMobile && controlAvailable && current?.disabled !== true };
+            }
+          } else if (current?.disabled === true) {
+            projectedDevice = { ...deviceWithoutDesktop, online: device.online === true || retained, remoteControlEnabled: false };
+          } else if (device.online === true) {
             const available = nonMobile && device.remoteControlEnabled === true && controlAvailable;
-            return {
+            projectedDevice = {
               ...deviceWithoutDesktop,
               remoteControlEnabled: available,
               ...projectDesktopFlag(available, false),
             };
-          }
-          if (retained) {
+          } else if (retained) {
             const available = nonMobile && controlAvailable;
-            return {
+            projectedDevice = {
               ...deviceWithoutDesktop,
               online: true,
               remoteControlEnabled: available,
               ...projectDesktopFlag(available, false),
             };
+          } else {
+            projectedDevice = stale ? { ...device, online: false } : device;
           }
-          return stale ? { ...device, online: false } : device;
+          wolDevices.push(mapDeviceViewToWolAccountDevice(projectedDevice, explicitlyDisabledOnline));
+          return projectedDevice;
         }),
         ...(stale ? { stale: true as const } : {}),
+        ...(result.accountDirectory && authoritative ? { accountDirectory: true as const } : {}),
         // 一条腿读到的目录:行是新鲜的,但缺席不算数 —— 渲染侧据此不剪枝、继续追问。
         ...(partial ? { partial: true as const } : {}),
         // Never drop an exhausted budget: absent means an old endpoint with no
@@ -802,6 +1031,19 @@ export function handleListDevices(
         // 服务端限流给出的重试期限:调用方的退避要让过它(见 handleListDevices)。
         ...(retryDeadlineMs > 0 ? { retryAtMs: retryDeadlineMs } : {}),
       };
+      wolDevicesByListResult.set(projected, {
+        devices: wolDevices,
+        authoritative: wolAccountAuthoritative,
+        ...(wolSourceDirectoryScope ? { directoryScope: wolSourceDirectoryScope } : {}),
+        pruneAuthoritative: wolPruneAuthoritative,
+      });
+      if (wolRowAuthoritative) {
+        deps.onDevicesListed?.(wolDevices, {
+          accountAuthoritative: wolAccountAuthoritative,
+          ...(wolDirectoryScope ? { directoryScope: wolDirectoryScope } : {}),
+        });
+      }
+      return projected;
     },
     (err: unknown) => {
       if (activeOwnerScopeKey() !== owner) throw new Error('[DEVICE_LINK_NOT_CONNECTED] device directory account changed');
@@ -904,11 +1146,15 @@ export async function handleRenameDevice(
   } else {
     throwIpcError('INVALID_PARAMS', 'name is required');
   }
+  const owner = activeOwnerScopeKey();
   try {
     const renamed = await deps.apiFetch<{ deviceId: string; name: string; manualName?: string | null }>(
       `/api/device-link/devices/${encodeURIComponent(deviceId)}`,
       { method: 'PATCH', body: { name: nextName } },
     );
+    if (activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending()) {
+      noteControllerDisplayName(deviceId, renamed.name, { selfName: null });
+    }
     return renamed;
   } catch (err) {
     rethrowServerError(err);
@@ -931,7 +1177,11 @@ export async function handleDeleteDevice(
       `/api/device-link/devices/${encodeURIComponent(deviceId)}`,
       { method: 'DELETE' },
     );
-    if (deleted.deleted) { forgetPeerControlState(deviceId); handleCloseLink(deps, deviceId); }
+    if (deleted.deleted) {
+      forgetPeerControlState(deviceId);
+      deps.onDeviceDeleted?.(deviceId);
+      handleCloseLink(deps, deviceId);
+    }
     return deleted;
   } catch (err) {
     rethrowServerError(err);
@@ -1026,6 +1276,8 @@ export async function handleInvoke(
   // App RPCs require the dedicated Main/frame binding, including for remote cards.
   // Never forward Renderer-supplied View IDs through the general preload bridge.
   if (channel === MCP_APPS_INVOKE) throwIpcError('PERMISSION_DENIED', 'MCP_APP_FRAME_REQUIRED');
+  if (isGithubPluginWriteInvoke(channel, args))
+    throwIpcError('PERMISSION_DENIED', 'GitHub plugin attribution is Host-only');
   if (channel === PLUGIN_OAUTH_CHANNEL || channel === PLUGIN_SECRET_LOCAL_CHANNEL || channel === PLUGIN_CONNECTION_LOCAL_CHANNEL
     || channel === INPUT_HANDOFF_LOCAL_CHANNEL || channel === INPUT_HANDOFF_REMOTE_LOCAL_CHANNEL
     || channel === INPUT_HANDOFF_LOCAL_PICTURE_CHANNEL || channel === INPUT_HANDOFF_LOCAL_RAISE_CHANNEL || channel === INPUT_HANDOFF_REMOTE_PICTURE_CHANNEL
@@ -1353,7 +1605,19 @@ export async function handleSubscribe(
     rethrowDeviceLinkError(err);
   }
   // 错误结果(非异常,如 ACCESS_REVOKED / REMOTE_DISABLED / CHANNEL_NOT_ALLOWED)同样视作未订上 → 撤 ref。
-  if (!result.ok) recordUnsubscribe(windowId, normalizedDeviceId, topicList, registration);
+  if (!result.ok) {
+    recordUnsubscribe(windowId, normalizedDeviceId, topicList, registration);
+  } else {
+    // 并发退订竞态兜底:若 subscribe 在途期间所有持有窗口都已退订(引用已降 0),
+    // 被控端可能后收到 subscribe 而残留订阅;补发一次 best-effort unsubscribe 收尾。
+    const liveTopics = new Set(
+      snapshotSubscriptions(normalizedDeviceId).find((ref) => ref.deviceId === normalizedDeviceId)?.topics ?? [],
+    );
+    const staleTopics = topicList.filter((topic) => !liveTopics.has(topic));
+    if (staleTopics.length > 0) {
+      void deps.unsubscribe(normalizedDeviceId, staleTopics).catch(() => undefined);
+    }
+  }
   return unwrapSubscribeResult(result);
 }
 
@@ -1380,14 +1644,14 @@ export async function handleUnsubscribe(
   try {
     result = await deps.unsubscribe(deviceId, toUnsub);
   } catch (err) {
-    // 链路仍在但单帧丢失(INVOKE_TIMEOUT)，或发送前被本地背压拒绝(BACKPRESSURE)时，
-    // 恢复引用等待重试；链路断开等其它异常不恢复(见 isRetryableUnsubscribeError)。
-    if (isRetryableUnsubscribeError(err)) recordSubscribe(windowId, deviceId, toUnsub);
+    // 不把已离开的窗口重新塞回活跃订阅表:recordUnsubscribe 对未登记 topic 本就幂等返回降零,
+    // 重试仍会转发到对端;若重新 recordSubscribe,不仅在调用方不重试时变成永久 phantom ref,
+    // 还会让断线重连后的 subscriptionReplayScheduler 反复把用户已离开的 session 订阅回去。
     rethrowDeviceLinkError(err);
   }
   // 错误结果(非异常):ACCESS_REVOKED / REMOTE_DISABLED / CHANNEL_NOT_ALLOWED / IPC_ERROR 都是终态 ——
   // 被控端要么已清掉本控制端订阅表(撤销 / 关被控),要么根本不支持该 channel,远端无存活订阅可重试。
-  // **不恢复**引用(恢复会留下永不释放的 phantom ref → 阻断别窗口真实退订 → 被控端持续推送),直接按码抛。
+  // 直接按码抛,不保留残留引用。
   return unwrapSubscribeResult(result);
 }
 
@@ -1403,7 +1667,7 @@ export async function handleUnsubscribe(
  */
 const MIRROR_CACHE_MAX_INBOUND_MESSAGES = 500;
 const MIRROR_CACHE_MAX_INBOUND_DEVICES = 64;
-/** 每设备的会话条数上限(store 内部还会按 MAX_CACHED_SESSIONS_PER_DEVICE 再裁一次)。 */
+/** 每设备入站扫描的会话条数硬上限(随后按活跃度去重收敛到 MAX_CACHED_SESSIONS_PER_DEVICE)。 */
 const MIRROR_CACHE_MAX_INBOUND_SESSIONS_PER_DEVICE = 500;
 /** 单条(一条消息 / 一台设备)序列化后的字节上限。 */
 /**
@@ -1418,13 +1682,111 @@ const MIRROR_CACHE_MAX_TOTAL_BYTES = 4 * 1024 * 1024;
 const MIRROR_CACHE_MAX_DEPTH = 16;
 const MIRROR_CACHE_MAX_NODES_PER_ITEM = 20_000;
 
+interface StructuralBudget {
+  readonly maxDepth: number;
+  readonly maxNodes: number;
+  readonly maxChars: number;
+}
+
+const DEFAULT_ITEM_STRUCTURAL_BUDGET: StructuralBudget = {
+  maxDepth: MIRROR_CACHE_MAX_DEPTH,
+  maxNodes: MIRROR_CACHE_MAX_NODES_PER_ITEM,
+  maxChars: MIRROR_CACHE_MAX_ITEM_CHARS,
+};
+
 /**
- * 结构体量预检:不序列化,只走一遍计数。深度或节点数超限即判不合格。
+ * 单条投影会话的独立预算:在单条级别隔离病态/超大项,不连坐整台设备。
+ * 合法投影会话至多 ~51 个节点、数 KB;100 条 × 128 节点 + 4000 别名节点 < 20_000,
+ * 且累计字节严格卡在 MIRROR_CACHE_MAX_ITEM_BYTES 内,保证合法大设备不会在整台预检中被误丢。
+ */
+const MIRROR_CACHE_MAX_SESSION_BYTES = 32 * 1024;
+const MIRROR_CACHE_SESSION_STRUCTURAL_BUDGET: StructuralBudget = {
+  maxDepth: 6,
+  maxNodes: 128,
+  maxChars: MIRROR_CACHE_MAX_SESSION_BYTES,
+};
+
+/** 单台设备项目别名表的独立预算:防止异常大别名表挤占或连坐整台设备的会话。 */
+const MIRROR_CACHE_MAX_PROJECT_ALIASES_BYTES = 64 * 1024;
+const MIRROR_CACHE_PROJECT_ALIASES_STRUCTURAL_BUDGET: StructuralBudget = {
+  maxDepth: 4,
+  maxNodes: 4_000,
+  maxChars: MIRROR_CACHE_MAX_PROJECT_ALIASES_BYTES,
+};
+
+/**
+ * 单次 putSessionList IPC 允许同步解析、结构遍历与序列化的总扫描工作预算。
+ * 设为输出上限的 2 倍(8MB):既能让 8 台 500 条真实会话(~4.4MB)的直调输入完整扫描,
+ * 又在受损 Renderer 通过 V8 structuredClone 共享引用发送 64×500 膨胀载荷(含前置清洗或结构拒绝)时
+ * 将同步 CPU 与序列化总量封顶在 ~8MB 内。
+ */
+const MIRROR_CACHE_MAX_SESSION_LIST_SCAN_BYTES = 2 * MIRROR_CACHE_MAX_TOTAL_BYTES;
+/** 单个结构节点与无效/被拒条目的最小扫描工作折算，避免零预算遍历 64×500 病态载荷。 */
+const MIRROR_CACHE_SCAN_NODE_WORK_BYTES = 64;
+const MIRROR_CACHE_MIN_SESSION_SCAN_WORK_BYTES = 64;
+const MIRROR_CACHE_MIN_REJECTED_WORK_BYTES = 256;
+
+interface SessionListScanState {
+  remainingScanBytes: number;
+  droppedSessions: number;
+  droppedAliases: number;
+  scanBudgetReached: boolean;
+}
+
+interface StructuralBudgetResult {
+  readonly ok: boolean;
+  readonly nodes: number;
+  readonly chars: number;
+}
+
+/**
+ * 预扣累计扫描预算(用于 `JSON.parse` / `sanitizeSourceName` / `cachedProjectAliases` 等前置工作):
+ * 剩余预算不足以覆盖本次预估开销时立刻标记达顶并返回 `false`，由调用方跳过后续同步工作。
+ */
+function reserveScanBudget(scanState: SessionListScanState, units: number): boolean {
+  if (units <= 0) return scanState.remainingScanBytes > 0;
+  if (units > scanState.remainingScanBytes) {
+    scanState.remainingScanBytes = 0;
+    scanState.scanBudgetReached = true;
+    return false;
+  }
+  scanState.remainingScanBytes -= units;
+  return true;
+}
+
+/**
+ * 记账已发生的扫描/拒绝/序列化工作量:即使条目最终被结构或体积校验拒绝也照样扣减,
+ * 防止受损 Renderer 通过共享引用零成本遍历或绕过前置工作核算。
+ */
+function chargeScanBudget(scanState: SessionListScanState, units: number): void {
+  if (units <= 0) return;
+  scanState.remainingScanBytes = Math.max(0, scanState.remainingScanBytes - units);
+}
+
+function structuralWorkBytes(
+  result: StructuralBudgetResult,
+  budget: StructuralBudget,
+  minBytes: number,
+): number {
+  const estimated = Math.max(
+    result.chars,
+    result.nodes * MIRROR_CACHE_SCAN_NODE_WORK_BYTES,
+    minBytes,
+  );
+  // 单条工作量封顶在单条预算内:单条携带数 MB 标量的病态项只被隔离丢弃,不会一口气打光 8MB 预算连坐同设备合法条目。
+  return Math.min(budget.maxChars, estimated);
+}
+
+/**
+ * 结构体量预检:不序列化,只走一遍计数。深度、节点数或标量字符数超限即判不合格,并返回已遍历计数供调用方计入预算。
  *
  * 顺序很重要 —— 先做这一步再 `JSON.stringify`:对病态嵌套 / 超宽对象直接序列化,本身就是
  * 那个「一次调用拖住 main 进程」的攻击面(review: codex P1)。
  */
-function withinStructuralBudget(value: unknown): boolean {
+function measureStructuralBudget(
+  value: unknown,
+  budget: StructuralBudget = DEFAULT_ITEM_STRUCTURAL_BUDGET,
+): StructuralBudgetResult {
   let nodes = 0;
   // 标量字符预算:一条里塞一个超大字符串(或超长键名)时,结构预检只把它算作**一个节点**,
   // 于是随后的 JSON.stringify 要先把整份分配 + 走完才撞上 512KB 上限 —— 那时内存已经吃进去了
@@ -1432,11 +1794,11 @@ function withinStructuralBudget(value: unknown): boolean {
   let chars = 0;
   const withinChars = (text: string): boolean => {
     chars += text.length;
-    return chars <= MIRROR_CACHE_MAX_ITEM_CHARS;
+    return chars <= budget.maxChars;
   };
   const walk = (node: unknown, depth: number): boolean => {
-    if (depth > MIRROR_CACHE_MAX_DEPTH) return false;
-    if (++nodes > MIRROR_CACHE_MAX_NODES_PER_ITEM) return false;
+    if (depth > budget.maxDepth) return false;
+    if (++nodes > budget.maxNodes) return false;
     if (typeof node === 'string') return withinChars(node);
     if (Array.isArray(node)) {
       for (const child of node) if (!walk(child, depth + 1)) return false;
@@ -1457,7 +1819,15 @@ function withinStructuralBudget(value: unknown): boolean {
     }
     return true;
   };
-  return walk(value, 0);
+  const ok = walk(value, 0);
+  return { ok, nodes, chars };
+}
+
+function withinStructuralBudget(
+  value: unknown,
+  budget: StructuralBudget = DEFAULT_ITEM_STRUCTURAL_BUDGET,
+): boolean {
+  return measureStructuralBudget(value, budget).ok;
 }
 
 /**
@@ -1729,6 +2099,157 @@ export async function handleMirrorCacheGetSessionList(
   };
 }
 
+function sanitizeInboundProjectAliases(
+  raw: unknown,
+  scanState: SessionListScanState,
+): { projectAliases?: CachedProjectAliases; chargedBytes: number } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return { chargedBytes: 0 };
+  const source = raw as { platform?: unknown; aliases?: unknown; mutedProjects?: unknown };
+  if (
+    typeof source.platform !== 'string'
+    || source.platform.length > 64
+    || !Array.isArray(source.aliases)
+    || (source.mutedProjects !== undefined && !Array.isArray(source.mutedProjects))
+  ) {
+    return { chargedBytes: 0 };
+  }
+  if (scanState.remainingScanBytes <= 0) {
+    scanState.scanBudgetReached = true;
+    return { chargedBytes: 0 };
+  }
+  const structural = measureStructuralBudget(
+    source.mutedProjects !== undefined
+      ? { aliases: source.aliases, mutedProjects: source.mutedProjects }
+      : source.aliases,
+    MIRROR_CACHE_PROJECT_ALIASES_STRUCTURAL_BUDGET,
+  );
+  const structuralWork = structuralWorkBytes(
+    structural,
+    MIRROR_CACHE_PROJECT_ALIASES_STRUCTURAL_BUDGET,
+    MIRROR_CACHE_MIN_REJECTED_WORK_BYTES,
+  );
+  if (!structural.ok) {
+    chargeScanBudget(scanState, structuralWork);
+    scanState.droppedAliases += 1;
+    return { chargedBytes: structuralWork };
+  }
+  if (!reserveScanBudget(scanState, structuralWork)) {
+    return { chargedBytes: 0 };
+  }
+  const parsed = cachedProjectAliases({
+    platform: source.platform,
+    aliases: source.aliases,
+    ...(source.mutedProjects !== undefined ? { mutedProjects: source.mutedProjects } : {}),
+  });
+  if (!parsed) return { chargedBytes: structuralWork };
+  let bytes: number;
+  try {
+    bytes = Buffer.byteLength(JSON.stringify(parsed) ?? '', 'utf8');
+  } catch {
+    const extra = Math.max(0, MIRROR_CACHE_MAX_PROJECT_ALIASES_BYTES - structuralWork);
+    chargeScanBudget(scanState, extra);
+    scanState.droppedAliases += 1;
+    return { chargedBytes: structuralWork + extra };
+  }
+  const extra = Math.max(0, bytes - structuralWork);
+  chargeScanBudget(scanState, extra);
+  if (bytes > MIRROR_CACHE_MAX_PROJECT_ALIASES_BYTES) {
+    scanState.droppedAliases += 1;
+    return { chargedBytes: structuralWork + extra };
+  }
+  return { projectAliases: parsed, chargedBytes: Math.max(structuralWork, bytes) };
+}
+
+/**
+ * 单设备入站会话的有界筛选与活跃度收敛:
+ *  1. 先按 MIRROR_CACHE_MAX_INBOUND_SESSIONS_PER_DEVICE 截断扫描(不触碰超限元素),
+ *     并与整次 IPC 共享扫描工作预算(覆盖前置 JSON 解析/名字清洗、结构拒绝分支与序列化,防 64×500 共享引用放大);
+ *  2. 逐条白名单投影并做单条结构/字节预算,病态或超大单条只丢自身、不连坐整台设备;
+ *  3. 按 id 去重并按活跃度降序收敛到 MAX_CACHED_SESSIONS_PER_DEVICE,同时确保整台设备
+ *     序列化体积不超 MIRROR_CACHE_MAX_ITEM_BYTES,避免合法大设备在进入 store 缩容前被整台丢弃。
+ */
+function boundedDeviceSessions(
+  rawSessions: readonly unknown[],
+  baseDeviceBytes: number,
+  scanState: SessionListScanState,
+): { sessions: Record<string, unknown>[]; sessionsBytes: number } {
+  const byId = new Map<
+    string,
+    { session: Record<string, unknown>; bytes: number; activityAt: number }
+  >();
+  const workBudget: CoerceSessionWorkBudget = {
+    consume: (units) => reserveScanBudget(scanState, units),
+  };
+  for (
+    const rawSession of rawSessions.slice(0, MIRROR_CACHE_MAX_INBOUND_SESSIONS_PER_DEVICE)
+  ) {
+    if (scanState.remainingScanBytes <= 0) {
+      scanState.scanBudgetReached = true;
+      break;
+    }
+    const session = coerceCachedSession(rawSession, workBudget);
+    if (!session) {
+      if (scanState.scanBudgetReached) break;
+      chargeScanBudget(scanState, MIRROR_CACHE_MIN_SESSION_SCAN_WORK_BYTES);
+      continue;
+    }
+    const structural = measureStructuralBudget(session, MIRROR_CACHE_SESSION_STRUCTURAL_BUDGET);
+    if (!structural.ok) {
+      chargeScanBudget(
+        scanState,
+        structuralWorkBytes(
+          structural,
+          MIRROR_CACHE_SESSION_STRUCTURAL_BUDGET,
+          MIRROR_CACHE_MIN_REJECTED_WORK_BYTES,
+        ),
+      );
+      scanState.droppedSessions += 1;
+      continue;
+    }
+    // 结构校验通过时同样按已遍历节点/键名字符预扣工作预算(对齐 sanitizeInboundProjectAliases)，
+    // 防止含大量 undefined 属性的宽对象经 JSON.stringify 折叠成几十字节后绕过 8MB 扫描上限。
+    const structuralWork = structuralWorkBytes(
+      structural,
+      MIRROR_CACHE_SESSION_STRUCTURAL_BUDGET,
+      MIRROR_CACHE_MIN_SESSION_SCAN_WORK_BYTES,
+    );
+    if (!reserveScanBudget(scanState, structuralWork)) {
+      break;
+    }
+    let bytes: number;
+    try {
+      bytes = Buffer.byteLength(JSON.stringify(session) ?? '', 'utf8');
+    } catch {
+      chargeScanBudget(scanState, Math.max(0, MIRROR_CACHE_MAX_SESSION_BYTES - structuralWork));
+      scanState.droppedSessions += 1;
+      continue;
+    }
+    chargeScanBudget(scanState, Math.max(0, bytes - structuralWork));
+    if (bytes > MIRROR_CACHE_MAX_SESSION_BYTES) {
+      scanState.droppedSessions += 1;
+      continue;
+    }
+    byId.set(session.id as string, {
+      session,
+      bytes,
+      activityAt: sessionListActivityTime(session),
+    });
+  }
+  const sorted = [...byId.values()]
+    .sort((a, b) => b.activityAt - a.activityAt)
+    .slice(0, MAX_CACHED_SESSIONS_PER_DEVICE);
+  const maxSessionArrayBytes = Math.max(0, MIRROR_CACHE_MAX_ITEM_BYTES - baseDeviceBytes);
+  const sessions: Record<string, unknown>[] = [];
+  let sessionsBytes = 0;
+  for (const entry of sorted) {
+    const added = entry.bytes + (sessions.length > 0 ? 1 : 0);
+    if (sessionsBytes + added > maxSessionArrayBytes) break;
+    sessionsBytes += added;
+    sessions.push(entry.session);
+  }
+  return { sessions, sessionsBytes };
+}
+
 export async function handleMirrorCachePutSessionList(
   cache: MirrorCache,
   devices: unknown,
@@ -1742,39 +2263,99 @@ export async function handleMirrorCachePutSessionList(
   expectedAccountCounter?: unknown,
 ): Promise<{ ok: true }> {
   if (!Array.isArray(devices)) throwIpcError('INVALID_PARAMS', 'devices must be an array');
-  // 先把外层数组截断,再逐台把 sessions 截断,最后对整批做结构 / 字节预算。
-  // 顺序很重要:`map` 之前必须先 slice —— 否则一次超长 devices 数组会让 main 同步遍历全量
-  // 并再分配一份等长的新数组(含对象展开),64 台的上限要等 boundedItems 才生效,那时内存
-  // 已经吃进去了。截断之后才是「设备数不多但某台带着几十万个 session」这一层(review: codex P1)。
-  // 逐台**只挑需要的三个字段**,不做对象展开:一台设备对象可以带上几十万个自有属性,
-  // 展开会让 main 先枚举 + 复制整份,结构 / 字节预算要等 boundedItems 才生效(review: codex P1)。
-  // session 先经过与落盘侧相同的白名单投影;否则完整 session 上的 summary / extra
-  // 字段会在投影前触发预算,把本可缓存的会话误判成 oversized(review: codex P1)。
-  const trimmed = devices.slice(0, MIRROR_CACHE_MAX_INBOUND_DEVICES).map((device) => {
-    if (!device || typeof device !== 'object') return device;
-    const source = device as { deviceId?: unknown; deviceName?: unknown; projectAliases?: unknown; sessions?: unknown };
-    const sessions: Record<string, unknown>[] = [];
-    if (Array.isArray(source.sessions)) {
-      for (
-        const rawSession of source.sessions.slice(0, MIRROR_CACHE_MAX_INBOUND_SESSIONS_PER_DEVICE)
-      ) {
-        const session = coerceCachedSession(rawSession);
-        if (session) sessions.push(session);
-      }
+  // 先把外层数组截断,再在单遍显式循环里逐台按活跃度、扫描工作量与总输出字节预算收敛。
+  // 顺序很重要:遍历前必须先 slice —— 否则超长 devices 数组会让 main 同步遍历全量并分配新数组,
+  // 截断之后才是「设备数不多但某台带着几十万个 session」这一层(review: codex P1)。
+  // 逐台**只挑需要的四个字段**,不做对象展开,同时共享总扫描工作预算(8MB,覆盖前置清洗/解析、
+  // 结构拒绝分支与序列化)与总输出预算(4MB)并在达顶时早停 + 聚合告警,既消除 500 条合法会话(~540KB)
+  // 被 512KB 单项预检整台丢弃的缺陷,又防止恶意 Renderer 借共享引用在 64×500 规模上放大 CPU 或日志写入。
+  const boundedDevices: Array<{
+    deviceId: string | undefined;
+    deviceName: string | undefined;
+    projectAliases?: CachedProjectAliases;
+    sessions: Record<string, unknown>[];
+  }> = [];
+  const scanState: SessionListScanState = {
+    remainingScanBytes: MIRROR_CACHE_MAX_SESSION_LIST_SCAN_BYTES,
+    droppedSessions: 0,
+    droppedAliases: 0,
+    scanBudgetReached: false,
+  };
+  let totalBytes = 0;
+  let payloadBudgetReached = false;
+  for (const device of devices.slice(0, MIRROR_CACHE_MAX_INBOUND_DEVICES)) {
+    if (scanState.remainingScanBytes <= 0) {
+      scanState.scanBudgetReached = true;
+      break;
     }
-    return {
-      deviceId: typeof source.deviceId === 'string'
-        && isCacheIdWithinLimit(source.deviceId, 'deviceId')
-        ? source.deviceId
-        : undefined,
-      deviceName: typeof source.deviceName === 'string'
-        ? source.deviceName.slice(0, MAX_CACHED_TEXT_CHARS)
-        : undefined,
-      ...(source.projectAliases && withinStructuralBudget(source.projectAliases)
-        ? { projectAliases: cachedProjectAliases(source.projectAliases) } : {}),
-      sessions,
+    if (!device || typeof device !== 'object' || Array.isArray(device)) continue;
+    const source = device as {
+      deviceId?: unknown;
+      deviceName?: unknown;
+      projectAliases?: unknown;
+      sessions?: unknown;
     };
-  });
+    const deviceId =
+      typeof source.deviceId === 'string' && isCacheIdWithinLimit(source.deviceId, 'deviceId')
+        ? source.deviceId
+        : undefined;
+    const aliasResult =
+      deviceId !== undefined
+        ? sanitizeInboundProjectAliases(source.projectAliases, scanState)
+        : { chargedBytes: 0 };
+    if (scanState.scanBudgetReached) break;
+    const projectAliases = aliasResult.projectAliases;
+    const header: {
+      deviceId: string | undefined;
+      deviceName: string | undefined;
+      projectAliases?: CachedProjectAliases;
+      sessions: Record<string, unknown>[];
+    } = {
+      deviceId,
+      deviceName:
+        typeof source.deviceName === 'string'
+          ? source.deviceName.slice(0, MAX_CACHED_TEXT_CHARS)
+          : undefined,
+      ...(projectAliases ? { projectAliases } : {}),
+      sessions: [],
+    };
+    const baseBytes = Buffer.byteLength(JSON.stringify(header) ?? '', 'utf8');
+    chargeScanBudget(scanState, Math.max(0, baseBytes - aliasResult.chargedBytes));
+    if (totalBytes + baseBytes > MIRROR_CACHE_MAX_TOTAL_BYTES) {
+      payloadBudgetReached = true;
+      break;
+    }
+    let sessionsBytes = 0;
+    if (deviceId !== undefined && Array.isArray(source.sessions)) {
+      const bounded = boundedDeviceSessions(source.sessions, baseBytes, scanState);
+      header.sessions = bounded.sessions;
+      sessionsBytes = bounded.sessionsBytes;
+    }
+    const deviceBytes = baseBytes + sessionsBytes;
+    if (totalBytes + deviceBytes > MIRROR_CACHE_MAX_TOTAL_BYTES) {
+      payloadBudgetReached = true;
+      break;
+    }
+    totalBytes += deviceBytes;
+    boundedDevices.push(header);
+    if (scanState.scanBudgetReached) break;
+  }
+  if (scanState.droppedAliases > 0) {
+    log.warn(
+      `mirror cache session-list: dropped oversized projectAliases on ${scanState.droppedAliases} device(s)`,
+    );
+  }
+  if (scanState.droppedSessions > 0) {
+    log.warn(
+      `mirror cache session-list: dropped ${scanState.droppedSessions} oversized or invalid session(s)`,
+    );
+  }
+  if (scanState.scanBudgetReached) {
+    log.warn('mirror cache session-list: scan budget reached, ignoring the rest');
+  }
+  if (payloadBudgetReached) {
+    log.warn('mirror cache session-list: payload budget reached, ignoring the rest');
+  }
   const ownerRootAtHandler = ownerScopedUserDataPath('device-link-mirror-cache');
   const expectedOwner =
     typeof expectedOwnerToken === 'string'
@@ -1790,11 +2371,7 @@ export async function handleMirrorCachePutSessionList(
       ? expectedAccountCounter
       : undefined;
   try {
-    await cache.writeSessionList(
-      boundedItems(trimmed, MIRROR_CACHE_MAX_INBOUND_DEVICES, 'session-list'),
-      expectedOwner,
-      expectedAccount,
-    );
+    await cache.writeSessionList(boundedDevices, expectedOwner, expectedAccount);
   } catch (err) {
     // 快照写空(最后一台设备离场)或清理期间的补偿删除失败时,盘上会留着本该消失的设备
     // 元数据 —— 登记重试,而不是把失败咽下去。
@@ -2103,6 +2680,10 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     assertTrustedAppRendererEvent(e);
     return gated(handleSetEnabled)(deps, enabled);
   });
+  ipcMain.handle(DEVICE_LINK_INVOKE.SET_REMOTE_TERMINAL_ENABLED, (e, enabled: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    return gated(handleSetRemoteTerminalEnabled)(deps, enabled);
+  });
   ipcMain.handle(DEVICE_LINK_INVOKE.SET_KEEP_AWAKE, (_e, enabled: unknown) =>
     handleSetKeepAwake(deps, enabled),
   );
@@ -2118,6 +2699,22 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
       baseUrl:() => getClientEndpoint('modelAccessApiBaseUrl'), cache:'no-store',
       timeoutMs:5000, redactErrorDetails:true, expectedErrors:[{status:403},{status:404}],
     });
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_LIST, async (event) => {
+    assertTrustedAppRendererEvent(event);
+    return desktopCloudComputerClient.list();
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_POWER, async (event, payload: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    return desktopCloudComputerClient.power(payload);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.CLOUD_COMPUTER_RECONNECT, async (event, payload: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const computerId =
+      payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? (payload as { computerId?: unknown }).computerId
+        : undefined;
+    return desktopCloudComputerClient.reconnect(computerId);
   });
   ipcMain.handle(
     DEVICE_LINK_INVOKE.LIST_DEVICES,
@@ -2419,5 +3016,44 @@ export function registerDeviceLinkIpc(deps: DeviceLinkIpcDeps = defaultDeps()): 
     const intents = await getOfflineInboxIntentStore().clearDevice(deviceId);
     deps.broadcast(DEVICE_LINK_PUSH.OFFLINE_INBOX_INTENTS_CHANGED, { intents });
     return intents;
+  });
+
+  configureDesktopWolTransport({
+    getSelfDeviceId: () => getSelfDeviceId(),
+    listAccountDevices: async () => readWolDirectorySnapshotForListResult(await handleListDevices(deps)),
+    invokePeerWol: async (deviceId, request) => {
+      const result = await deps.invoke(deviceId, WOL_WAKE_CHANNEL, [request], { background: true });
+      if (result.ok) return result.result;
+      throw Object.assign(new Error(result.error.message || result.error.code), {
+        code: result.error.code,
+      });
+    },
+  });
+
+  ipcMain.handle(DEVICE_LINK_INVOKE.WOL_GET_STATUS, (e) => {
+    assertTrustedAppRendererEvent(e);
+    requireDeviceLinkCapability();
+    return handleGetWolStatus();
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.WOL_WAKE_DEVICE, (e, payload: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    requireDeviceLinkCapability();
+    const p = (payload ?? {}) as { targetDeviceId?: unknown; preferredProxyDeviceId?: unknown };
+    return handleWakeDevice(p.targetDeviceId, p.preferredProxyDeviceId);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.WOL_SET_REMOTE_POWER_ENABLED, (e, enabled: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    return handleSetRemotePowerControlEnabled(deps, enabled);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.WOL_REMOTE_POWER_DEVICE, (e, payload: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    requireDeviceLinkCapability();
+    const p = (payload ?? {}) as { targetDeviceId?: unknown; action?: unknown };
+    return handleRemotePowerDevice(p.targetDeviceId, p.action);
+  });
+  ipcMain.handle(DEVICE_LINK_INVOKE.WOL_SET_TRUSTED_PROXY, (e, payload: unknown) => {
+    assertTrustedAppRendererEvent(e);
+    const p = (payload ?? {}) as { deviceId?: unknown; trusted?: unknown };
+    return handleSetWolTrustedProxy(p.deviceId, p.trusted);
   });
 }

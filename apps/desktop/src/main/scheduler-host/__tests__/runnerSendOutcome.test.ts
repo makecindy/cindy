@@ -92,6 +92,9 @@ function createSessionHarness(sendImpl: SendImpl): FakeSessionHarness {
     id: 'scheduler-session',
     agentKind: 'codex',
     send,
+    getStatus: () => 'active',
+    hasStartedClosing: () => false,
+    manageAsyncUserQuestions: () => ({ questions: [] }),
     onEvent(listener: (event: AgentEvent) => void) {
       listeners.push(listener);
       return off;
@@ -179,6 +182,7 @@ function createRunnerHarness(
   };
   const maker = {
     createSession: vi.fn(async () => session),
+    getSession: vi.fn((id: string) => session.id === id ? session : undefined),
     getSessionMeta: vi.fn(async () => null),
     isSessionAlive: vi.fn(() => false),
     closeSession: vi.fn(async () => undefined),
@@ -367,7 +371,7 @@ describe('MakerScheduleRunner send outcome policy', () => {
     if (explicit) {
       expect(acquirePendingAgentSwitch).toHaveBeenCalledWith('scheduler-session', ctx.signal, {
         agentKind: 'codex', model: 'gpt-5.5-codex', providerId: 'xd', effort: 'high', fastMode: true,
-      });
+      }, undefined, expect.any(Function));
     } else {
       expect(acquirePendingAgentSwitch).toHaveBeenCalledWith('scheduler-session', ctx.signal);
     }

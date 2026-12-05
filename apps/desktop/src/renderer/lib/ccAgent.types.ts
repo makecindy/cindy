@@ -89,6 +89,8 @@ export interface MessageSessionOrigin {
   orcaSenderLabel?: string;
   /** 系统合批总条数；不把整批归到首个 Worker。 */
   orcaAutoBridgeBatchCount?: number;
+  /** 宿主替 Worker 自动回传的结果（origin.autoBridge）；界面显示自动回传图标并隐藏正文开头的宿主说明行。 */
+  orcaAutoBridge?: true;
   /** true = 由 Orca 落库来源（kind:'orca'）投影而来。 */
   orca?: true;
 }
@@ -186,9 +188,12 @@ export interface CcMeta {
    * user bubble was sent as a normal next-turn message or as same-turn 插话.
    */
   delivery?: 'turn' | 'steer';
+  /** Main-owned ID of the first message sent in this native queued turn (including on the first row). */
+  queuedBatchHeadClientId?: string;
   /** Host-owned authorization evidence; IPC callers cannot mint or replace it. */
   autoReviewUserText?: string
-    | { text: string; acceptedAt: number }
+    | { text: string; acceptedAt: number; replyClientId?: string }
+    | { kind: 'pending' }
     | { kind: 'scheduled-continuation' }
     | AgentRequestReceipt;
 
@@ -299,7 +304,7 @@ export interface CcMeta {
    * "用量已恢复,继续目标")。同 goalCompletion,renderer 据此渲成 system card 分隔条,
    * 不进 prompt。
    */
-  goalNotice?: 'usage-resumed' | 'capacity-resumed';
+  goalNotice?: 'usage-resumed' | 'capacity-resumed' | 'network-resumed';
 
   /** Context rebuilt in-place. Older hosts may omit the coverage marker. */
   contextRebuild?: ContextRebuildMeta;
@@ -335,6 +340,13 @@ export interface CcMeta {
   botTaskCoordination?: boolean;
   /** Turn of a Bot's hidden group-chat lane; the group chat surfaces its result and failures. */
   botGroupLane?: boolean;
+  /** Host-stamped marker on a user input dispatched as a preset-silent turn. */
+  silentInput?: boolean;
+  /** Host-stamped marker on a terminal `done` event whose turn completed silently. */
+  silentCompletion?: boolean;
+  turnInboxPolicy?: 'silent' | 'notify';
+  /** Host-stamped marker when a quiet silent task is being auto-archived immediately after `done`. */
+  quietArchivePending?: boolean;
   botAuthorization?: import('../../shared/botAuthorization').BotAuthorizationCard;
   /** Market opening: starter choices rendered as buttons below the message until the user speaks. */
   botStarterOptions?: string[];
@@ -412,8 +424,8 @@ export interface Session {
   fastMode: boolean | 'ultrafast';
   /** Host-only temporary route; absent on older Desktop/device-link peers. */
   runtimeGeneration?: number;
-  runtimeBaseline?: SessionRuntimeProfileProjection;
-  runtimeEffective?: SessionRuntimeProfileProjection;
+  runtimeBaseline?: SessionRuntimeProfileProjection | null;
+  runtimeEffective?: SessionRuntimeProfileProjection | null;
   runtimePending?: SessionRuntimePendingProjection | null;
   /** Host projection of the most recent committed route change; absent on older hosts or unchanged tasks. */
   runtimeLastRouteChange?: {
@@ -467,6 +479,8 @@ export interface Session {
   agentKind: AgentKind;
   /** 会话来源。scheduler 表示由自动化任务创建；缺失时按 desktop 兼容旧 payload。 */
   source?: SessionSource;
+  /** 外部 IM 渠道标识（如 'wechat' / 'slack' / 'feishu' / 'x'，或通用 'im'）。 */
+  imChannel?: string | null;
   /** This follow-up is also visible as an independent task. */
   sideChatPromoted?: true;
   /** Host-owned teammate link, also used by the existing history API. Display only. */

@@ -1,0 +1,86 @@
+import { useRef, useState } from 'react';
+import { mountPage, type UiPageContext } from '../../ui-page/harness';
+import { MarketPluginCard } from '../../../src/renderer/features/plugin/GhostPluginPage';
+import { PluginCatalogView } from '../../../src/renderer/features/plugin/PluginCatalogView';
+import { emptyPluginBrowserCache, type PluginBrowserCache } from '../../../src/renderer/features/plugin/PluginCatalogBrowser';
+import type { PluginCatalogFilter } from '../../../src/renderer/features/plugin/lib/pluginMarketPresentation';
+import type { PluginMarketItem, PluginMarketPage, PluginMarketQuery } from '../../../src/shared/pluginMarket';
+
+const noop = () => {};
+const base: PluginMarketItem = {
+  pluginId: 'fixture-0', ghostId: 'fixture', namespace: null, name: 'Fixture', description: '',
+  author: 'Cindy', publisherKind: 'official', scope: 'public', sourceType: 'server',
+  sourceMarketName: null, organizationId: null, defaultInstall: false,
+  releaseId: 'fixture-release', version: '1.0.0', publishedAt: '2026-11-09T00:00:00Z',
+  icon: null, installState: 'not-installed', enabled: null,
+};
+const official: Array<[string, string]> = [
+  ['GitLab', 'Work with the GitLab projects, merge requests and pipelines you can access.'],
+  ['Notion', 'Search and read pages, query data sources and update page content.'],
+  ['GitHub', 'Search repositories, review pull requests and manage issues.'],
+  ['Google Drive', 'Find, read and organize the files in your drive.'],
+];
+const community: Array<[string, string]> = [
+  ['ntfy', 'Send notifications to your phone and desktop.'],
+  ['Weekly Report', 'Draft a weekly report from your tasks and calendar.'],
+  ['Pixel Stickers', 'Post expressions anywhere on your desktop.'],
+  ['Markdown Tables', 'Turn copied spreadsheets into Markdown tables.'],
+];
+const team: Array<[string, string]> = [
+  ['XD Atlassian', 'Query and update Jira issues and Confluence pages.'],
+  ['XD Feishu', 'Read and write Feishu documents, sheets and calendars.'],
+  ['Budget Board', 'Review purchase requests and team budgets.'],
+  ['Release Desk', 'Follow builds and release approvals for your team.'],
+];
+const items = [
+  ...official.map(([name, description], index) => ({ ...base, pluginId: `official-${index}`, ghostId: `official-${index}`, name, description })),
+  ...community.map(([name, description], index) => ({ ...base, pluginId: `community-${index}`, ghostId: `community-${index}`,
+    name, description, publisherKind: 'personal' as const })),
+  ...team.map(([name, description], index) => ({ ...base, pluginId: `team-${index}`, ghostId: `team-${index}`, name, description,
+    scope: 'organization' as const, organizationId: 'fixture-team', author: 'XD' })),
+];
+
+function page(input: PluginMarketQuery, enterprise: boolean): Promise<PluginMarketPage> {
+  // A second cursor page never settles, so the footer keeps the long-catalog state.
+  if (input.cursor) return new Promise(() => {});
+  const rows = items.filter(item => enterprise || item.scope !== 'organization').filter(item =>
+    input.scope === 'public' ? item.scope === 'public' : input.scope === 'organization' ? item.scope === 'organization' : true);
+  return Promise.resolve({
+    items: rows, nextCursor: 'more', unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
+    sort: input.sort ?? 'default',
+    sorts: [{ key: 'default', label: '最近更新' }, { key: 'downloads', label: '下载量' }],
+    counts: enterprise
+      ? { all: 150, public: 122, official: 33, community: 89, organization: 28, personal: 0, custom: 0 }
+      : { all: 122, public: 122, official: 33, community: 89, organization: 0, personal: 0, custom: 0 },
+  });
+}
+
+function Fixture({ ctx }: { ctx: UiPageContext }) {
+  const enterprise = ctx.case !== 'personal';
+  const searching = ctx.case.endsWith('search');
+  const [scope, setScope] = useState<PluginCatalogFilter>(ctx.case.endsWith('team') ? 'organization' : 'official');
+  const [query, setQuery] = useState(searching ? 'Git' : '');
+  const [total, setTotal] = useState<number | null>(null);
+  const cacheRef = useRef<PluginBrowserCache>(emptyPluginBrowserCache());
+  const scrollRef = useRef<HTMLElement | null>(null);
+  const tabsRef = useRef<HTMLDivElement | null>(null);
+  return (
+    <div className="h-screen">
+      <PluginCatalogView catalog={{
+        query, onQueryChange: setQuery, searchScope: scope, onSearchScope: setScope,
+        scrollRef, onScroll: noop, tabsRef, tab: 'market', onSelectTab: noop,
+        target: {}, installedTotal: 6, installedCount: searching ? 0 : undefined,
+        market: {
+          cacheRef, ownerKey: 'fixture', revision: '1', scope, onScope: setScope,
+          showOrganization: enterprise, visible: true, total,
+          onCounts: counts => { if (!query.trim()) setTotal(counts?.all ?? null); },
+          loadPage: input => page(input, enterprise),
+          renderItem: (item, metric) => <MarketPluginCard item={item} metric={metric} busy={false}
+            onSelect={noop} onInstall={noop} onIconLoadError={noop} />,
+        },
+      }} />
+    </div>
+  );
+}
+
+mountPage({ route: '/plugins', render: ctx => <Fixture ctx={ctx} /> });

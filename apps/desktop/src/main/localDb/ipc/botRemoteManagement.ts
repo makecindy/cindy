@@ -1,5 +1,6 @@
 import { fillBotModelGroupRoutes, listBotModelGroupsForRemote, readEffectiveBotModelChain, writeBotModelChainSettings } from '../../maker-host/bot-model-chain-settings-store.js';
-import type { RemoteResourceHostContext } from '../../device-link/remoteResourceRegistry.js';
+import { extractIpcError } from '../../../shared/ipcError.js';
+import { RemoteResourceRegistryError, type RemoteResourceHostContext } from '../../device-link/remoteResourceRegistry.js';
 import { botRemoteResourceFromSource } from './botRemoteResourceProjection.js';
 import { resolveAvailableTaskModels } from '../../maker-ipc/appDefaultModelControl.js';
 import type { BotModelRoute } from '../../../shared/botModelChain.js';
@@ -86,27 +87,44 @@ const getEditor = createBotRemoteEditors({ ...deps,
   },
   async create(input) {
     const owner = deps.owner(); deps.assertOwner(owner);
-    let source;
-    try { source = await getBotRemoteResourceSource(input.id); }
-    catch (error) {
-      // Only absence admits creation; a transient read failure must not start a second intent.
-      if (!(error instanceof Error) || !error.message.includes('[NOT_FOUND]')) throw error;
-    }
-    deps.assertOwner(owner);
+    const readIntent = async () => {
+      try { return await getBotRemoteResourceSource(input.id); }
+      catch (error) {
+        // Only an authoritative miss permits a new profile or a definite name rejection.
+        if (extractIpcError(error)?.code !== 'NOT_FOUND') throw error;
+        return null;
+      } finally { deps.assertOwner(owner); }
+    };
+    let source = await readIntent();
     if (!source) {
       if (input.capabilities) await validateModelChain(input.capabilities.modelChainOverride);
       else {
         const chain = await readEffectiveBotModelChain({});
         deps.assertOwner(owner);
-        if (!chain.length) throwIpcError('INVALID_PARAMS', 'Model route unavailable');
+        if (!chain.length) throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Model route unavailable');
         // Match the primary advertised by the creation form, without rejecting
         // an otherwise usable default because an optional backup is unavailable.
-        await validateModelChain(chain.slice(0, 1));
+        try { await validateModelChain(chain.slice(0, 1)); }
+        catch (error) {
+          deps.assertOwner(owner);
+          if (extractIpcError(error)?.code === 'INVALID_PARAMS')
+            throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Model route unavailable');
+          throw error;
+        }
       }
       deps.assertOwner(owner);
-      await createBotProfile({ ...input, prepareInvitation: true });
+      try {
+        await createBotProfile({ ...input, prepareInvitation: true });
+      } catch (error) {
+        deps.assertOwner(owner);
+        if (extractIpcError(error)?.code !== 'ALREADY_EXISTS') throw error;
+        // A concurrent delivery of this intent may already own the ID. Reconcile it before
+        // allowing the controller to discard its request ID and start a renamed creation.
+        source = await readIntent();
+        if (!source) throw new RemoteResourceRegistryError('ALREADY_EXISTS', 'Buddy name already exists');
+      }
       deps.assertOwner(owner);
-      source = await getBotRemoteResourceSource(input.id);
+      source ??= await getBotRemoteResourceSource(input.id);
     }
     deps.assertOwner(owner);
     if (source.status !== 'active') throwIpcError('PRECONDITION_FAILED', 'Buddy unavailable');
@@ -150,7 +168,7 @@ async function getInvitation(context: RemoteResourceHostContext, botId: string) 
   const resource = botRemoteResourceFromSource(source);
   if (source.invitation?.stage !== 'failed' || source.status !== 'active') return resource;
   const revision = `${source.currentVersion}:${source.invitation.stage}:${source.status}`;
-  return settings.bindResource(context, { ...resource, revision, actions: [{ id: 'retry-invitation', label: { fallback: 'Try Again', translations: { 'zh-CN': '重试', 'zh-TW': '重試', ja: '再試行', ko: '다시 시도' , "es":"Volver a intentar","fr":"Réessayer","de":"Erneut versuchen","pt-PT":"Tentar novamente","pt-BR":"Tentar novamente","zh-Hant-x-lzh":"再試","zh-Hans-x-lzh":"再试"} } }] }, async () => {
+  return settings.bindResource(context, { ...resource, revision, actions: [{ id: 'retry-invitation', label: { fallback: 'Try Again', translations: { 'zh-CN': '重试', 'zh-TW': '重試', ja: '再試行', ko: '다시 시도' , "es":"Volver a intentar","fr":"Réessayer","de":"Erneut versuchen","pt-PT":"Tentar novamente","pt-BR":"Tentar novamente","id":"Coba lagi","zh-Hant-x-lzh":"再試","zh-Hans-x-lzh":"再试"} } }] }, async () => {
     const current = await getBotRemoteResourceSource(botId); deps.assertOwner(owner);
     return `${current.currentVersion}:${current.invitation?.stage}:${current.status}`;
   }, async request => {

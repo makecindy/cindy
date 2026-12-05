@@ -55,6 +55,7 @@ import {
   type SubscriptionProvider,
 } from '../../../shared/subscriptionAccounts';
 
+import { PROVIDER_PANE_HEADER_CLASS } from './ProviderAccountHeader';
 import { ReadOnlyProviderModelSection, readOnlyProviderModels } from './ReadOnlyProviderModels';
 import { useDeviceProviderSubscriptionCard } from './useProviderSubscriptionCard';
 
@@ -228,7 +229,18 @@ export function OwnRemoteProviderRows({
               >
                 {name}
               </span>
-              <span className="shrink-0 select-none text-11 tabular-nums" style={{ color: 'var(--text-tertiary)' }}>
+              <span
+                className={cn(
+                  'select-none text-11 tabular-nums',
+                  !entry.provider.suspended && entry.group ? 'min-w-0 max-w-[55%] truncate' : 'shrink-0',
+                )}
+                title={
+                  !entry.provider.suspended && entry.group
+                    ? t('settings.providers.remote.groupBadge', { count: providerGroupDeviceCount(entry.group.members) })
+                    : undefined
+                }
+                style={{ color: 'var(--text-tertiary)' }}
+              >
                 {entry.provider.suspended ? t('settings.providers.pill.suspended') : entry.group
                   ? t('settings.providers.remote.groupBadge', { count: providerGroupDeviceCount(entry.group.members) })
                   : t('settings.providers.models.modelCount', {
@@ -266,7 +278,7 @@ export function OwnRemoteProviderDetail({ entry, pendingShareRequests = 0, onMan
   );
   return (
     <div data-testid="own-remote-provider-detail" className="flex min-h-0 flex-1 flex-col">
-      <div className="shrink-0 px-5 py-4">
+      <div className={PROVIDER_PANE_HEADER_CLASS}>
         <div className="flex flex-wrap items-center gap-3 gap-y-2">
           <div className="flex min-w-0 flex-auto basis-[220px] items-center gap-3">
             <div

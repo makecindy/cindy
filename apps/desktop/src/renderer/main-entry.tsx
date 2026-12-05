@@ -62,8 +62,10 @@ const disposeHiddenAnimationGate = installHiddenAnimationGate();
 // Codex maker 化后, codex 事件流走 makerChatStore 内部的 maker:event 监听器,
 // 不再需要专门的 codex progress dispatcher。
 
-migrateLegacyVoiceInputRendererStorage();
-void syncVoiceInputGlobalShortcut(getVoiceInputSettings().shortcut);
+if (!isSecondaryWindow()) {
+  migrateLegacyVoiceInputRendererStorage();
+  void syncVoiceInputGlobalShortcut(getVoiceInputSettings().shortcut);
+}
 void bootstrapSilentEncryptedRetryFromMain();
 // 对话语义索引开关 —— 先同步 signed-out 镜像；AuthContext 提交稳定 owner 后会切换
 // owner 分区并重拉 Main 真值，迟到的启动响应会被 revision fence 丢弃。
@@ -210,29 +212,36 @@ void (async () => {
     import.meta.hot?.dispose(disposeRsbBrowserBridge);
   }
 
-  // 主视图挂载前完成 memory 与 Git safety 真值同步及旧配置迁移，确保用户可交互的
-  // toggle、回退入口不会在镜像迁移完成前和启动快照并发。浮窗不消费这些设置，跳过
-  // 同步以免多个 renderer 争写共享 localStorage。
-  await bootstrapMemorySettingsFromMain();
-  await bootstrapGitSafetySettingsFromMain();
-
-  // 认证预热独立于统计同意与 SDK 生命周期;AuthProvider 复用同一任务和最新快照。
+  // 认证预热与 App 模块加载同步并发起，不再被 memory / Git safety IPC 串行阻塞。
+  // 辅助窗口已在上方全部 return，此处触发 import('./App') 仍满足安全延迟约束。
   const auth = createAuthService();
   void auth.initialize().catch((error: unknown) => {
     createLogger('auth-service').error('auth prewarm failed', error);
   });
   window.addEventListener('pagehide', () => auth.dispose(), { once: true });
 
-  // TapDB 在线活跃上报 — 只在主视图启用,避免 voice-input 浮窗的弹出被算成 PV。
-  // 这里只挂"同意闸":SDK 是否初始化由 main 的 analytics-settings 决定,用户没
-  // 同意过《隐私政策》时一个字节都不会发出去(见 analytics/tapdbClient.ts)。
-  initTapdb(auth);
+  const appModulePromise = import('./App');
+
+  if (isSecondaryWindow()) {
+    // 副窗口复用主窗口已落入共享 localStorage 的镜像，后台刷新真值而不卡首屏挂载；
+    // TapDB 在线活跃上报仅主窗启用，避免多开副窗虚增 PV。
+    void bootstrapMemorySettingsFromMain();
+    void bootstrapGitSafetySettingsFromMain();
+  } else {
+    // 主视图挂载前完成 memory 与 Git safety 真值同步及旧配置迁移，与 App 模块加载并行。
+    await Promise.all([
+      bootstrapMemorySettingsFromMain(),
+      bootstrapGitSafetySettingsFromMain(),
+    ]);
+    // TapDB 在线活跃上报 — 只在主视图启用,避免 voice-input 浮窗与多开副窗被算成 PV。
+    // 这里只挂"同意闸":SDK 是否初始化由 main 的 analytics-settings 决定,用户没
+    // 同意过《隐私政策》时一个字节都不会发出去(见 analytics/tapdbClient.ts)。
+    initTapdb(auth);
+  }
 
   // 顶层 boundary:App 内 RouterProvider 之上的 provider 链渲染崩溃时兜底
   // (路由子树的崩溃仍由 router.tsx 的 errorElement 就近接住)。
-  // App 必须延迟到辅助窗口分流之后再加载:完整 App 的 useApiKey 等模块会在
-  // ghost/secondary renderer 启动时触发 safe-storage-read,被 main 正确拒绝并制造噪声。
-  const { App } = await import('./App');
+  const { App } = await appModulePromise;
   root.render(
     <TopLevelErrorBoundary>
       <App />

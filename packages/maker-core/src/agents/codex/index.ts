@@ -42,7 +42,7 @@ import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
-import { readCodexThreadMcpServerTools, readCodexThreadMcpServersTools } from './mcp-server-tools.js';
+import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
 import { CODEX_ACCOUNT_RATE_LIMITS_TIMEOUT_MS, readAccountRateLimitsWithRefresh } from './app-server/account-rate-limits.js';
 
 import {
@@ -60,6 +60,8 @@ import {
   TurnPermissionPolicyUnsupportedError,
   TurnDispatchRejectedError,
   type AgentSessionHandle,
+  type AppliedRemoteRuntimeSelection,
+  type RemoteRuntimeAxes,
   type AgentDeps,
   type CodexDownshiftModelRejection,
   type CodexUpstreamCapacitySignal,
@@ -337,6 +339,7 @@ import {
   type ThreadTurnsListResponse,
   type ThreadResumeParams,
   type ThreadResumeResponse,
+  type ThreadSettings,
   type ThreadSettingsUpdateParams,
   type ThreadSettingsUpdateResponse,
   type ThreadStartParams,
@@ -417,7 +420,7 @@ function statusTextForItem(item: { type?: string; command?: string; tool?: strin
  * 把 minimal 收敛到 low。max / ultra 直接透传，不再静默降级为 xhigh(issue #352)。
  * 某模型是否真支持某档位由目录 efforts 与 UI/reconcile 门控保证。
  */
-function clampEffortForCodex(model: string, e: Effort): CodexEffort | undefined {
+function clampEffortForCodex(model: string, e: Effort | null): CodexEffort | undefined {
   // Desktop's persisted no-effort sentinel is an empty string, not a Codex enum.
   // Keep it in session state, but let app-server use its default on the wire.
   if (!e) return undefined;
@@ -442,9 +445,9 @@ function isStoredCodexEffort(value: unknown): value is Effort {
 }
 
 function reconcileMutableEffortFromThreadSettings(
-  current: Effort,
+  current: Effort | null,
   reported: unknown,
-): Effort {
+): Effort | null {
   // null / '' / 'none' / anything outside the stored levels: keep the task's level.
   if (!isStoredCodexEffort(reported)) return current;
   // A persisted no-effort choice stays empty; a server default must not fill it.
@@ -917,6 +920,16 @@ function normalizeServiceTier(serviceTier: ServiceTier | null | undefined): Serv
 
 function fastModeFromServiceTier(serviceTier: ServiceTier | null | undefined): boolean | 'ultrafast' {
   return serviceTier === 'ultrafast' ? 'ultrafast' : normalizeServiceTier(serviceTier) === 'fast';
+}
+
+function readNativeRuntimeSelection(
+  model: unknown, effort: unknown, serviceTier: unknown,
+): AppliedRemoteRuntimeSelection | undefined {
+  if (typeof model !== 'string' || !model) return;
+  if (effort !== null && effort !== 'none' && !isStoredCodexEffort(effort)) return;
+  if (serviceTier !== null && serviceTier !== 'default' && serviceTier !== 'fast'
+    && serviceTier !== 'priority' && serviceTier !== 'flex' && serviceTier !== 'ultrafast') return;
+  return { model, effort: effort === 'none' ? null : effort, fastMode: fastModeFromServiceTier(serviceTier) };
 }
 
 function skillDescription(skill: SkillMetadata): string | undefined {
@@ -1984,6 +1997,15 @@ export class CodexAgent extends BaseAgent {
   private hosts = new Map<string, AppServerHost>();
   private skillDiscoveryHosts = new Set<AppServerHost>();
   private archiveHostKeys = new Set<string>();
+  private inFlightMemoryPreps = new Set<Promise<unknown>>();
+
+  private resolveMemoryScopeKeyForStart(
+    workingDir: string,
+    remoteHostId?: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
+    return resolveMemoryScopeKey(workingDir, remoteHostId, signal ? { signal } : undefined);
+  }
 
   /** Project the host's durable task status through Codex's own storage API. */
   async syncThreadArchiveState(opts: {
@@ -3278,21 +3300,6 @@ assertRouteCurrent();
     customContextProviderId?: string | null,
     nativeSubscriptionAccount?: NativeSubscriptionAccount,
   ): Promise<AppServerHost> {
-    const seq = (this.createHostSeqByKey.get(key) ?? 0) + 1;
-    this.createHostSeqByKey.set(key, seq);
-    // 诊断日志: 正常每次 dispose 之间 seq 只应该出现一次。出现 seq>=2 或 hadHost=true
-    // = in-flight 去重失效, 多个 codex app-server 子进程被 spawn, 前面的会变孤儿。
-    // 正常路径走 info, 异常路径才升级到 error, 避免首次启动刷 ERROR 误导排查。
-    const hadHost = this.hosts.has(key);
-    const abnormal = seq > 1 || hadHost;
-    const level = abnormal ? 'error' : 'info';
-    this.deps.logger[level]('codex createHost: spawning app-server', {
-      seq,
-      hadHost,
-      key,
-      credentialMode: credentialMode ?? 'fallback',
-      generation,
-    });
     const assertCurrentGeneration = (stage: string): void => {
       if (routeIsCurrent && !routeIsCurrent()) throw new CodexRouteSelectionChangedError();
       if ((this.hostGenerations.get(key) ?? 0) === generation) return;
@@ -3576,6 +3583,11 @@ assertRouteCurrent();
         };
       }
     }
+    const prepareCatalog = this.deps.prepareCodexNativeRequestCatalog;
+    const prepareNativeRequestCatalog = !remoteHostId && !nativeStorageOnly
+      && (!hostPurpose || hostPurpose === 'custom-context') && env.CODEX_HOME && prepareCatalog
+      ? () => prepareCatalog(env.CODEX_HOME, extraArgs)
+      : undefined;
     if (baseExtraArgs.length > 0) {
       this.deps.logger.info('Codex plugin runtime disabled for local app-server', {
         plugins: false,
@@ -3598,7 +3610,7 @@ assertRouteCurrent();
     // 改由 desktop 侧在 session start 前置完成 (remote-ssh/codex-remote-mcp.ts):
     // 往远端 config.toml 写 mcp_servers 段, daemon 经 SSH remote-forward 直连
     // 本机 HTTP bridge, tool call 按 params._meta.threadId 路由(与本地一致)。
-    let createTransport: (modelProvider?: string) => import('./app-server/transport.js').Transport;
+    let createTransport: (modelProvider?: string, catalogArgs?: string[]) => import('./app-server/transport.js').Transport;
     if (remoteHostId) {
       if (!this.deps.getRemoteCodexTransport) {
         throw new Error(
@@ -3609,12 +3621,12 @@ assertRouteCurrent();
       createTransport = () => provider(remoteHostId);
     } else {
       const binaryPath = this.deps.binaryPath;
-      createTransport = (modelProvider) => createStdioTransport({
+      createTransport = (modelProvider, catalogArgs = extraArgs) => createStdioTransport({
         binaryPath,
         env,
         extraArgs: modelProvider
-          ? [...extraArgs, '-c', `model_provider=${JSON.stringify(modelProvider)}`]
-          : extraArgs,
+          ? [...catalogArgs, '-c', `model_provider=${JSON.stringify(modelProvider)}`]
+          : catalogArgs,
         // 必须把注销函数交回 transport：进程退出后登记要随之移除，
         // 退出回收（codex-tool-tree-reaper）据此认领 PID，残留登记遇 PID 复用会误杀。
         onProcessSpawned: (pid, child) => this.deps.registerLocalCodexAppServerProcess?.({
@@ -3629,6 +3641,7 @@ assertRouteCurrent();
 
     const host = new AppServerHost({
       createTransport,
+      prepareNativeRequestCatalog,
       supportsModelProviderSelection: codexProxyActive && !remoteHostId,
       defaultModelProviderId,
       externalAuth,
@@ -3705,6 +3718,21 @@ assertRouteCurrent();
       await host.retire('CodexAgent host creation superseded');
       throw error;
     }
+    const seq = (this.createHostSeqByKey.get(key) ?? 0) + 1;
+    this.createHostSeqByKey.set(key, seq);
+    // 诊断日志: 正常每次 dispose 之间 seq 只应该出现一次。出现 seq>=2 或 hadHost=true
+    // = in-flight 去重失效, 多个 codex app-server 子进程被 spawn, 前面的会变孤儿。
+    // 放在鉴权/前置准备与代次校验之后登记，避免前置失败重试污染计数并误报 ERROR。
+    const hadHost = this.hosts.has(key);
+    const abnormal = seq > 1 || hadHost;
+    const level = abnormal ? 'error' : 'info';
+    this.deps.logger[level]('codex createHost: spawning app-server', {
+      seq,
+      hadHost,
+      key,
+      credentialMode: credentialMode ?? 'fallback',
+      generation,
+    });
     this.hosts.set(key, host);
     if (nativeSubscriptionAccount) this.subscriptionAccountHosts.add(host);
     // 登记超集归一化后的实际 spawn 形态,供后续复用仲裁。
@@ -3919,6 +3947,7 @@ assertRouteCurrent();
       const startup = {
         signal, threadDispatched: false, retriedResume,
         cleanup: undefined as (() => Promise<void>) | undefined,
+        cancelMemoryPrep: undefined as (() => Promise<void>) | undefined,
         threadCleanup: undefined as (() => Promise<boolean>) | undefined,
         whenThreadReleased: undefined as (() => Promise<void>) | undefined,
         customContext: undefined as (() => Promise<void>) | undefined,
@@ -3929,6 +3958,7 @@ assertRouteCurrent();
           startup.customContext = cleanup ?? undefined;
         }, startup);
       } catch (error) {
+        await startup.cancelMemoryPrep?.();
         const retryCleanup = async (): Promise<void> => {
           if (startup.customContext) {
             try { await startup.threadCleanup?.(); }
@@ -3984,6 +4014,7 @@ assertRouteCurrent();
     opts: StartSessionOptions,
     registerFailedCustomContextStartupCleanup: (cleanup: (() => Promise<void>) | null) => void,
     startup: { signal: AbortSignal; threadDispatched: boolean; retriedResume: boolean; cleanup?: () => Promise<void>;
+      cancelMemoryPrep?: () => Promise<void>;
       threadCleanup?: () => Promise<boolean>; whenThreadReleased?: () => Promise<void>; customContext?: () => Promise<void> },
   ): Promise<AgentSessionHandle> {
     // scope 带完整 s:<sessionId> 前缀 → host logger 落盘时提取 business sessionId,
@@ -4072,33 +4103,96 @@ assertRouteCurrent();
     // 本地会话额外做 git worktree 归一化 (#2379)。已注入的 makerMemoryScopeKey
     // (含 bot:) 原样透传。Maker Memory 关闭时跳过 git 探测 (Codex #2399 P1):
     // 解析结果本就不会被用, 失败还能空耗 3s timeout。
-    const memoryScopeKey = makerMemoryEnabled
-      ? (opts.makerMemoryScopeKey ?? (await resolveMemoryScopeKey(opts.workingDir, opts.remoteHostId)))
-      : (opts.makerMemoryScopeKey ?? opts.workingDir);
-    // This per-session injection flag must not mutate the shared manager.
-    if (makerMemoryEnabled && makerMemory) {
-      try {
-        // 设备托管：记忆在任务所在电脑上，只用随启动选项带来的快照，不打开本机记忆库。
-        const memoryContext = await loadMemoryContext({
-          manager: makerMemory, scopeKey: memoryScopeKey, hosted: !!hosted,
-          snapshot: opts.makerMemoryIndexSnapshot, projectDirectory: opts.makerMemoryProjectDir,
-        });
-        makerMemoryRules = memoryContext.rules;
-        makerMemoryIndex = memoryContext.index;
-        memoryFlushController = new MemoryFlushController({
-          logger: log.child('memory-flush'),
-          workdir: memoryScopeKey,
-          agentKind: 'codex',
-        });
-        log.debug('maker memory loaded for session', {
-          rulesBytes: makerMemoryRules.length,
-          indexBytes: makerMemoryIndex.length,
-        });
-      } catch (e) {
-        log.warn('maker memory load failed at session start (skipping injection)', {
-          error: String(e),
-        });
+    // 提前发起异步加载但不阻塞 getSessionHost()/ensureStarted，把 Windows 上的
+    // git rev-parse 与 MEMORY.md 读盘与 codex app-server 冷启动并行重叠，到拼装
+    // developerInstructions / thread/start 前再汇合。
+    let memoryScopeKey = opts.makerMemoryScopeKey ?? opts.workingDir;
+    const memoryPrepAbort = new AbortController();
+    const abortMemoryPrep = () => {
+      if (!memoryPrepAbort.signal.aborted) memoryPrepAbort.abort();
+    };
+    let scopeProbePromise: Promise<unknown> | null = null;
+    startup.cancelMemoryPrep = async () => {
+      abortMemoryPrep();
+      // Wait for any in-flight git scope probe to exit after abort before
+      // startSession() returns to Maker, so Windows worktree cleanup cannot
+      // race with `git -C <workdir>` still holding the directory handle.
+      if (scopeProbePromise) {
+        await scopeProbePromise.catch(() => undefined);
       }
+    };
+    let memoryPrepPromise: Promise<{
+      scopeKey: string;
+      rules: string;
+      index: string;
+      flushController: MemoryFlushController | null;
+    }> | null = null;
+    if (makerMemoryEnabled && makerMemory) {
+      if (startup.signal.aborted) {
+        abortMemoryPrep();
+      } else {
+        startup.signal.addEventListener('abort', abortMemoryPrep, { once: true });
+      }
+      const prepPromise = (async () => {
+        let scopeKey = opts.makerMemoryScopeKey ?? opts.workingDir;
+        if (!opts.makerMemoryScopeKey) {
+          const probe = this.resolveMemoryScopeKeyForStart(
+            opts.workingDir,
+            opts.remoteHostId,
+            memoryPrepAbort.signal,
+          );
+          scopeProbePromise = probe;
+          try {
+            scopeKey = await probe;
+          } catch (e) {
+            log.warn('maker memory scope resolution failed at session start (falling back to workdir)', {
+              error: String(e),
+            });
+          } finally {
+            if (scopeProbePromise === probe) scopeProbePromise = null;
+          }
+        }
+        // Abort before touching MakerMemoryManager if startup already failed or
+        // CodexAgent.dispose() cancelled this startup, so Maker.shutdown() cannot
+        // race with a late SQLite store open after MakerMemoryManager.dispose().
+        if (memoryPrepAbort.signal.aborted || startup.signal.aborted) {
+          return { scopeKey, rules: '', index: '', flushController: null };
+        }
+        // This per-session injection flag must not mutate the shared manager.
+        // 设备托管：记忆在任务所在电脑上，只用随启动选项带来的快照，不打开本机记忆库。
+        try {
+          const memoryContext = await loadMemoryContext({
+            manager: makerMemory, scopeKey, hosted: !!hosted,
+            snapshot: opts.makerMemoryIndexSnapshot, projectDirectory: opts.makerMemoryProjectDir,
+          });
+          const flushController = new MemoryFlushController({
+            logger: log.child('memory-flush'),
+            workdir: scopeKey,
+            agentKind: 'codex',
+          });
+          log.debug('maker memory loaded for session', {
+            rulesBytes: memoryContext.rules.length,
+            indexBytes: memoryContext.index.length,
+          });
+          return {
+            scopeKey,
+            rules: memoryContext.rules,
+            index: memoryContext.index,
+            flushController,
+          };
+        } catch (e) {
+          log.warn('maker memory load failed at session start (skipping injection)', {
+            error: String(e),
+          });
+          return { scopeKey, rules: '', index: '', flushController: null };
+        }
+      })();
+      this.inFlightMemoryPreps.add(prepPromise);
+      void prepPromise.finally(() => {
+        startup.signal.removeEventListener('abort', abortMemoryPrep);
+        this.inFlightMemoryPreps.delete(prepPromise);
+      });
+      memoryPrepPromise = prepPromise;
     }
 
     const eventQueue: AsyncQueue<AgentEvent> = createAsyncQueue<AgentEvent>();
@@ -5526,7 +5620,9 @@ assertRouteCurrent();
     // is registered onto this thread's smart subagent routes, which would
     // override a subagent's own low and make "never stored" look chosen.
     let hasSelectedEffort = opts.effort !== undefined;
-    let mutableEffort: Effort = opts.effort ?? 'high';
+    let mutableEffort: Effort | null = opts.effort ?? 'high';
+    const currentWireEffort = () =>
+      clampEffortForCodex(hosted ? (mutableCatalogModel ?? mutableModel) : mutableModel, mutableEffort);
     let mutablePermissionMode: PermissionMode =
       reviewMode ? 'ask' : opts.permissionMode ?? 'ask';
     let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || reviewMode ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
@@ -5943,6 +6039,7 @@ assertRouteCurrent();
     }
 
     let initResp: Awaited<ReturnType<AppServerHost['ensureStarted']>>;
+    let refreshedSkills: Awaited<ReturnType<CodexAgent['listSkillsForHost']>> | undefined;
     try {
       assertCurrentHost('initialize');
       await host.selectModelProvider?.(threadModelProvider);
@@ -5959,6 +6056,7 @@ assertRouteCurrent();
         // app-server outlives threads; refreshing files alone leaves its cached
         // catalog available to the next thread after a plugin is disabled.
         const refreshed = await this.listSkillsForHost(host, opts.workingDir, true, CRITICAL_THREAD_RPC_TIMEOUT_MS);
+        refreshedSkills = refreshed;
         if (botSkillGrants !== undefined) {
           const unscopedError = refreshed.errors.find(error => !error.path);
           if (unscopedError) throw new Error(unscopedError.message);
@@ -6087,12 +6185,18 @@ assertRouteCurrent();
           );
         };
         assertCurrentSkillDiscoveryHost();
-        const { skills, errors } = await this.listSkillsForHost(
-          skillDiscoveryHost,
-          opts.workingDir,
-          false,
-          CRITICAL_THREAD_RPC_TIMEOUT_MS,
-        );
+        // Reuse the force-reloaded catalog just fetched on this same host and
+        // cwd right after prepareCodexSkills, avoiding a duplicate skills/list RPC.
+        // provider-oauth uses an isolated control-plane host (#3467) and always queries it.
+        const { skills, errors } =
+          !useLocalSkillDiscoveryHost && refreshedSkills
+            ? refreshedSkills
+            : await this.listSkillsForHost(
+                skillDiscoveryHost,
+                opts.workingDir,
+                false,
+                CRITICAL_THREAD_RPC_TIMEOUT_MS,
+              );
         assertCurrentSkillDiscoveryHost();
         capabilityRoutingConfig = {
           ...capabilityRoutingConfig,
@@ -6248,7 +6352,8 @@ assertRouteCurrent();
       { 'skills.config': hostSkillPaths.map((skillPath) => ({ path: skillPath, enabled: true })) });
     // 受邀者(另一个账号)不读本机用户的技能停用偏好(本机技能在上面已整体关闭)。
     const disabledSkillPaths = opts.remoteHostId || isolatedBotProfile(opts.botRuntimeProfile) || reviewMode || hostedGuest
-      ? [] : [...(this.deps.getDisabledSkillPaths?.() ?? [])];
+      ? [] : [...(await this.deps.getDisabledSkillPaths?.() ?? [])];
+    assertCurrentHost('Local Skill configuration');
     // 任务所在电脑提供了托管技能(已作为项目技能放在影子目录)：共用 CODEX_HOME 里本机的那份对这个线程停用。
     if (hosted?.controllerManagedSkills && !hostedGuest && !reviewMode) {
       for (const skill of await this.deps.getManagedSkills?.() ?? []) if (skill.path) disabledSkillPaths.push(skill.path);
@@ -6684,6 +6789,10 @@ assertRouteCurrent();
             logicalSubagentId: update.taskId,
             parentToolUseId: update.taskId,
           },
+          ...(update.subagentTranscript ? {
+            subagentTranscript: update.subagentTranscript,
+            subagentTranscriptChildren: [...new Set(update.subagentTranscript.map(entry => entry.childId))],
+          } : {}),
           ...(update.agentPath ? { title: update.agentPath } : {}),
           ...(update.model !== undefined ? { model: update.model } : {}),
           ...(update.lastToolName ? { lastToolName: update.lastToolName } : {}),
@@ -7332,13 +7441,14 @@ assertRouteCurrent();
     };
     let threadReleaseProof: Promise<void> | undefined;
     startup.whenThreadReleased = () => threadReleaseProof ??= host.whenThreadOwnerReleased(threadOwner);
-    function criticalThreadRpcOptions(): { timeoutMs: number; extendWhileProgress?: RequestProgressDeadline } {
+    function criticalThreadRpcOptions(method?: typeof Method.TurnStart): { timeoutMs: number; extendWhileProgress?: RequestProgressDeadline } {
       const linkActivity = hosted?.linkActivity;
       if (!linkActivity) return { timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS };
       return {
         timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
         extendWhileProgress: {
           lastProgressAt: () => linkActivity().lastActivityAt,
+          ...(method === Method.TurnStart ? { lastApprovalAt: () => linkActivity().lastWalkApprovalAt } : {}),
           idleMs: HOSTED_THREAD_RPC_IDLE_MS,
           maxMs: HOSTED_THREAD_RPC_MAX_MS,
           describe: () => describeDeviceHostedLinkActivity(linkActivity()),
@@ -7372,6 +7482,9 @@ assertRouteCurrent();
         ...(reviewMode ? {} : readSessionMcpConfig()),
         ...capabilityRoutingConfig,
         ...customProviderThreadConfig,
+        ...(opts.confirmHostedRuntimeSelection ? {
+          model_reasoning_effort: clampEffortForCodex(mutableCatalogModel ?? mutableModel, opts.effort ?? null) ?? 'none',
+        } : {}),
         // Install while the thread is created/resumed: a later switch to Auto
         // changes the turn reviewer without rebuilding this thread config.
         ...nativeContinuationConfig,
@@ -7557,7 +7670,7 @@ assertRouteCurrent();
           mode: 'plan',
           settings: {
             model: mutableModel,
-            reasoning_effort: clampEffortForCodex(mutableModel, mutableEffort) ?? null,
+            reasoning_effort: currentWireEffort() ?? null,
             developer_instructions: null,
           },
         };
@@ -7568,7 +7681,7 @@ assertRouteCurrent();
           mode: 'default',
           settings: {
             model: mutableModel,
-            reasoning_effort: clampEffortForCodex(mutableModel, mutableEffort) ?? null,
+            reasoning_effort: currentWireEffort() ?? null,
             developer_instructions: developerInstructions,
           },
         };
@@ -7775,7 +7888,7 @@ assertRouteCurrent();
         ...(smartSubagentRoutes
           ? {
               smartSubagentRoutes,
-              ...(hasSelectedEffort ? { reasoningEffort: mutableEffort } : {}),
+              ...(hasSelectedEffort ? { reasoningEffort: mutableEffort ?? undefined } : {}),
             }
           : {}),
       });
@@ -7818,6 +7931,19 @@ assertRouteCurrent();
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
         : localGhostRoster();
+    if (memoryPrepPromise) {
+      try {
+        const prepared = await awaitCodexRouteSelection(memoryPrepPromise, startupRouteSignal);
+        assertCurrentHost('maker memory load');
+        memoryScopeKey = prepared.scopeKey;
+        makerMemoryRules = prepared.rules;
+        makerMemoryIndex = prepared.index;
+        memoryFlushController = prepared.flushController;
+      } catch (error) {
+        releaseHostBindingLeaseIfNeeded();
+        throw error;
+      }
+    }
     const developerInstructions = buildCodexDeveloperInstructions({
       answerDeliveryPrompt: reviewMode ? undefined : this.deps.runtimeConfig.answerDeliveryPrompt,
       makerMemoryRules,
@@ -7871,14 +7997,16 @@ assertRouteCurrent();
     let expectedMcpNeedsRecheck = false;
     let mcpRecoveryAttempts = 0;
     let mcpRecoveryNotBefore = 0;
+    let orcaProbeNotBefore = 0;
     let mcpRecoveryAbort: AbortController | undefined;
     let mcpRecoveryPending: Promise<void> | null = null;
     let reportedHelperState: string | undefined;
-    const expectedGatewayNames = ['cindy_helper', 'cindy'];
+    const expectedGatewayNames = ['cindy_helper', 'cindy', 'cindy_orca'];
     const expectedRuntimeMcpConfig = (): Record<string, unknown> | null => {
       const config = currentThreadWorkspaceConfig().config;
       if (!config || reviewMode) return null;
-      const expected = expectedGatewayNames.filter(name => config[`mcp_servers.${name}.enabled`] !== false
+      const expected = expectedGatewayNames.filter(name => (name !== 'cindy_orca' || vo.orcaRole === 'lead')
+        && config[`mcp_servers.${name}.enabled`] !== false
         && ['url', 'command'].some(key => {
           const value = config[`mcp_servers.${name}.${key}`];
           return typeof value === 'string' && value.trim().length > 0;
@@ -7886,10 +8014,16 @@ assertRouteCurrent();
       if (!expected.length) return null;
       return Object.fromEntries(Object.entries(config).filter(([key]) => expected.some(name => key.startsWith(`mcp_servers.${name}.`))));
     };
-    const readExpectedMcpTools = (config: Record<string, unknown>) => readCodexThreadMcpServersTools(
-      (method, params, requestOpts) => host.request(method, params, requestOpts), threadId,
-      expectedGatewayNames.filter(name => Object.keys(config).some(key => key.startsWith(`mcp_servers.${name}.`))),
-    );
+    const readExpectedMcpTools = async (config: Record<string, unknown>, respectOrcaBackoff = false) => {
+      const expected = expectedGatewayNames.filter(name => Object.keys(config).some(key => key.startsWith(`mcp_servers.${name}.`)));
+      const deadline = Date.now() + 5_000;
+      const reports = await Promise.all(expected.map(async name => [name,
+        respectOrcaBackoff && name === 'cindy_orca' && Date.now() < orcaProbeNotBefore ? null : await readCodexThreadMcpServerTools(
+          (method, params, requestOpts) => host.request(method, params, requestOpts), threadId, name, deadline - Date.now(),
+        ).catch(() => undefined),
+      ] as const));
+      return new Map(reports);
+    };
     const reportExpectedRuntimeMcpAvailability = async (
       knownReports?: Awaited<ReturnType<typeof readExpectedMcpTools>>, signal?: AbortSignal,
     ): Promise<void> => {
@@ -7906,7 +8040,10 @@ assertRouteCurrent();
       }
       if (closed || threadId !== checkedThreadId || !isCurrentHost()
         || JSON.stringify(expectedRuntimeMcpConfig()) !== JSON.stringify(mcpConfig)) return;
-      expectedMcpNeedsRecheck = !reports || [...reports.values()].some(report => report.state === 'failed' || report.state === 'pending');
+      if (reports?.has('cindy_orca') && reports.get('cindy_orca') === undefined) {
+        orcaProbeNotBefore = Date.now() + 30_000;
+      }
+      expectedMcpNeedsRecheck = !reports || [...reports.values()].some(report => !report || report.state === 'failed' || report.state === 'pending');
       // A healthy helper does not prove that the plugin gateway initialized.
       // Keep its independently failed client eligible for the same cold resume.
       const helperExpected = Object.keys(mcpConfig).some(key => key.startsWith('mcp_servers.cindy_helper.'));
@@ -7933,11 +8070,59 @@ assertRouteCurrent();
       eventQueue.push({ type: 'text', data: { code, text: message, isFinal: true }, standaloneText: true, source: 'codex' });
     };
 
+    let hostedThreadModelCatalog: unknown;
+    const canDispatchHostedTier = async (
+      model: string, provider: string, speed: AppliedRemoteRuntimeSelection['fastMode'],
+    ): Promise<boolean> => {
+      if (!speed) return true;
+      const readTier = this.deps.supportsCodexNativeRequestTier;
+      if (!sessionCodexHome || !readTier) return false;
+      const checkedThread = threadId;
+      const checkedWriter = host.writerCandidate;
+      const catalog = host.getNativeRequestCatalog();
+      if (catalog.kind === 'unconfirmed') return false;
+      const pinnedCatalogPath = catalog.kind === 'pinned' ? catalog.catalogPath : undefined;
+      try {
+        // config/read only reads this local app-server's effective configuration.
+        // model/list can refresh the live supplier catalog, so never use it here.
+        const { config } = await host.request<{ config?: Record<string, unknown> }>(
+          Method.ConfigRead, { includeLayers: false, cwd: opts.workingDir }, { timeoutMs: 5_000 },
+        );
+        if (!config || (config.model_provider ?? 'openai') !== provider) return false;
+        // Config reads can see changes made after process launch. Only trust a
+        // custom catalog passed to the process at spawn, never the current file.
+        if ((config.model_catalog_json ?? undefined) !== pinnedCatalogPath
+          || (hostedThreadModelCatalog != null && hostedThreadModelCatalog !== pinnedCatalogPath)) return false;
+        const supported = await readTier({
+          codexHome: sessionCodexHome,
+          model,
+          ...(pinnedCatalogPath ? { pinnedCatalogPath } : {}),
+          tier: speed === 'ultrafast' ? 'ultrafast' : 'priority',
+        });
+        return supported && threadId === checkedThread && host.writerCandidate === checkedWriter && isCurrentHost();
+      } catch {
+        return false;
+      }
+    };
+    let appliedHostedStartupSelection: AppliedRemoteRuntimeSelection | undefined;
+    const captureHostedStartupSelection = async (reply: ThreadStartResponse | ThreadResumeResponse) => {
+      if (!opts.confirmHostedRuntimeSelection) return;
+      appliedHostedStartupSelection = reply.modelProvider && (!threadModelProvider || reply.modelProvider === threadModelProvider)
+        ? readNativeRuntimeSelection(reply.model, reply.reasoningEffort, reply.serviceTier)
+        : undefined;
+      if (appliedHostedStartupSelection && !await canDispatchHostedTier(
+        appliedHostedStartupSelection.model, reply.modelProvider, appliedHostedStartupSelection.fastMode,
+      )) appliedHostedStartupSelection = undefined;
+      if (appliedHostedStartupSelection) {
+        mutableModel = appliedHostedStartupSelection.model;
+        mutableEffort = appliedHostedStartupSelection.effort;
+        hasSelectedEffort = mutableEffort !== null;
+      }
+    };
     /**
      * Start a replacement thread after the exact provider proof that the
-     * persisted thread has no rollout. This is intentionally narrower than a
-     * generic resume retry: historical threads must continue to resume, while
-     * a thread/start id created before its first accepted turn is not resumable.
+     * persisted thread has no rollout. A thread/start id created before its
+     * first accepted turn is not resumable.
      */
     const startFreshThread = async (): Promise<void> => {
       const params: ThreadStartParams = {
@@ -7954,16 +8139,21 @@ assertRouteCurrent();
       // Codex answers thread/start only after its own startup work, including an
       // upstream warm-up request; keep the wait visible apart from host start-up.
       const threadStartBeganAt = Date.now();
-      const resp = await withMcpDiscoveryContext(() => {
-          assertCurrentHost('thread/start dispatch');
-          return host.request<ThreadStartResponse>(Method.ThreadStart, params, {
-            ...criticalThreadRpcOptions(), threadOwner,
-            beforeDispatch: () => {
-              assertCurrentHost('thread/start write');
-              startup.threadDispatched = true;
-            },
-          });
+      const resp = await withMcpDiscoveryContext(async () => {
+        assertCurrentHost('thread/start dispatch');
+        const response = await host.request<ThreadStartResponse>(Method.ThreadStart, params, {
+          ...criticalThreadRpcOptions(), threadOwner,
+          beforeDispatch: () => {
+            assertCurrentHost('thread/start write');
+            startup.threadDispatched = true;
+          },
         });
+        assertCurrentHost('thread/start');
+        threadId = response.thread.id;
+        // A mounted server may initialize immediately after the lease ends.
+        registerRootCodexMcpContext();
+        return response;
+      });
       assertCurrentHost('thread/start');
       if (Object.hasOwn(resp, 'serviceTier')) {
         serviceTierState.value = normalizeServiceTier(resp.serviceTier) ?? null;
@@ -7972,7 +8162,8 @@ assertRouteCurrent();
         mutableModel = resp.model;
         mutableCatalogModel = resp.model;
       }
-      threadId = resp.thread.id;
+      hostedThreadModelCatalog = params.config?.model_catalog_json;
+      await captureHostedStartupSelection(resp);
       await recordNativeThreadLocation(resp.thread);
       codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
       refreshCodexAutoReviewerRoute(threadId);
@@ -8021,6 +8212,53 @@ assertRouteCurrent();
      * 返回本次入队任务的 promise；队列本身恢复后续任务，不吞必须执行的失败。
      */
     let settingsUpdateChain: Promise<void> = Promise.resolve();
+    let hostedSettingsConfirmation: ((threadId: string, settings: ThreadSettings | undefined) => void) | undefined;
+    let unconfirmedHostedSettingsWrite = false;
+    const applyHostedThreadSettings = (patch: Omit<ThreadSettingsUpdateParams, 'threadId'>) => {
+      const operation = settingsUpdateChain.then(async () => {
+        const selectedThread = threadId;
+        if (!selectedThread || closed || !codexThreadModelProviderId || unconfirmedHostedSettingsWrite
+          || isTurnStartPending || handle.isTurnRunning?.()) {
+          throw new Error('Codex cannot confirm settings on the current native thread');
+        }
+        const nativeProvider = codexThreadModelProviderId;
+        const confirmation = Promise.withResolvers<ThreadSettings | undefined>();
+        let rejectedTier = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await host.request<ThreadSettingsUpdateResponse>(Method.ThreadSettingsUpdate, { threadId: selectedThread, ...patch }, {
+            timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
+            beforeDispatch: () => {
+              assertCurrentHost('hosted thread/settings/update');
+              if (closed || threadId !== selectedThread) throw new Error('Codex native thread changed');
+              hostedSettingsConfirmation = (id, settings) => {
+                if (id !== selectedThread) return;
+                if (!settings) rejectedTier = true;
+                confirmation.resolve(settings);
+              };
+            },
+          });
+          // The RPC acknowledges submission. Only the native thread snapshot
+          // proves application. Older engines may ACK without emitting one.
+          timer = setTimeout(() => confirmation.resolve(undefined), 2_000);
+          const settings = await confirmation.promise;
+          assertCurrentHost('hosted thread/settings/updated');
+          const applied = settings?.modelProvider === nativeProvider && nativeProvider === codexThreadModelProviderId
+            ? readNativeRuntimeSelection(settings.model, settings.effort, settings.serviceTier)
+            : undefined;
+          if (!applied || !await canDispatchHostedTier(applied.model, nativeProvider, applied.fastMode)
+            || rejectedTier || closed || threadId !== selectedThread || isTurnStartPending || handle.isTurnRunning?.()) {
+            throw new Error('Codex did not confirm the requested native settings');
+          }
+          return applied;
+        } finally {
+          hostedSettingsConfirmation = undefined;
+          clearTimeout(timer);
+        }
+      });
+      settingsUpdateChain = operation.then(() => undefined, () => undefined);
+      return operation;
+    };
     const pushThreadSettings = (patch: Omit<ThreadSettingsUpdateParams, 'threadId'>, requireApplied = false): Promise<void> => {
       if (!threadId || closed) return Promise.resolve();
       const run = settingsUpdateChain.then(async () => {
@@ -8028,6 +8266,9 @@ assertRouteCurrent();
         if (skipIfStaleHost('thread/settings/update')) return;
         try {
           const effectivePatch = opts.fastModePolicy?.isAllowed() === false ? { ...patch, serviceTier: null } : patch;
+          // This ACK-only legacy write may still emit an untagged notification.
+          // Future confirmed changes must use a fresh native thread binding.
+          if (hosted) unconfirmedHostedSettingsWrite = true;
           await host.request<ThreadSettingsUpdateResponse>(Method.ThreadSettingsUpdate, { threadId, ...effectivePatch });
         } catch (e) {
           const mustApplyNative = requireApplied && !hostUsesCodexProxy;
@@ -8189,6 +8430,8 @@ assertRouteCurrent();
           }
         }
         threadId = resp.thread.id;
+        hostedThreadModelCatalog = params.config?.model_catalog_json;
+        await captureHostedStartupSelection(resp);
         await recordNativeThreadLocation(resp.thread);
         codexThreadModelProviderId = resp.modelProvider?.trim() || undefined;
         refreshCodexAutoReviewerRoute(threadId);
@@ -8726,12 +8969,17 @@ assertRouteCurrent();
           assertRecoveryCurrent();
           let reports;
           try {
-            reports = await awaitCodexRouteSelection(readExpectedMcpTools(expectedRuntimeMcpConfig()!), recoverySignal);
+            reports = await awaitCodexRouteSelection(readExpectedMcpTools(expectedRuntimeMcpConfig()!, true), recoverySignal);
           } catch { assertRecoveryCurrent(); return; }
           assertRecoveryCurrent();
           await reportExpectedRuntimeMcpAvailability(reports, recoverySignal);
           assertRecoveryCurrent();
-          if (![...reports.values()].some(report => report.state === 'failed')) return;
+          if (![...reports.values()].some(report => report?.state === 'failed')) {
+            const onlyOrcaNeedsRecheck = reports.has('cindy_orca') && !reports.get('cindy_orca')
+              && [...reports].every(([name, report]) => name === 'cindy_orca' || (report && report.state !== 'pending'));
+            if (onlyOrcaNeedsRecheck) mcpRecoveryNotBefore = orcaProbeNotBefore;
+            return;
+          }
           // Unloading a thread also stops native children/terminals. Leave those
           // intact, and unknown background state is busy, just as idle cleanup.
           if (await awaitCodexRouteSelection(handle.hasLiveBackgroundWork!().catch(() => true), recoverySignal)) return;
@@ -8740,7 +8988,7 @@ assertRouteCurrent();
           mcpRecoveryNotBefore = Date.now() + 30_000 * mcpRecoveryAttempts;
           log.info('recovering failed Codex task MCP', {
             threadId, attempt: mcpRecoveryAttempts,
-            servers: [...reports].filter(([, report]) => report.state === 'failed').map(([name]) => name),
+            servers: [...reports].filter(([, report]) => report?.state === 'failed').map(([name]) => name),
           });
           await withMcpDiscoveryContext(async () => {
             assertRecoveryCurrent();
@@ -8892,7 +9140,7 @@ assertRouteCurrent();
     }>();
     const liveAskUserByRequestId = new Map<string, LiveAskUserRequest>();
     const asyncQuestionItemsByTurn = new Map<string, Set<string>>();
-    registerRootCodexMcpContext();
+    if (registeredRootCodexThreadId !== threadId) registerRootCodexMcpContext();
     let mcpElicitationSeq = 0;
 
     const codexSessionApprovalSuggestions = () =>
@@ -10081,17 +10329,19 @@ assertRouteCurrent();
         codexErrorInfo?: unknown;
       } | null | undefined;
       const message = typeof data?.message === 'string' ? data.message : null;
-      const reconnectAttempt =
+      const isNonTerminalRetryError =
         event.type === 'error' &&
         data?.isTerminal !== true &&
-        data?.willRetry !== false &&
-        message !== null ? parseReconnectAttemptMessage(message) : null;
-      if (reconnectAttempt) {
-        const isCapacityNotice =
-          data?.reason === UPSTREAM_OVERLOAD_REASON || data?.codexErrorInfo === 'serverOverloaded';
+        data?.willRetry !== false;
+      const reconnectAttempt =
+        isNonTerminalRetryError && message !== null ? parseReconnectAttemptMessage(message) : null;
+      const isCapacityNotice =
+        isNonTerminalRetryError &&
+        (data?.reason === UPSTREAM_OVERLOAD_REASON || data?.codexErrorInfo === 'serverOverloaded');
+      if (reconnectAttempt || isCapacityNotice) {
         if (isCapacityNotice && !reconnectStallCapacitySignal) {
           reconnectStallCapacitySignal = {
-            code: 'server_is_overloaded',
+            code: 'server_overloaded',
             ...(typeof data?.errorStatus === 'number' ? { status: data.errorStatus } : {}),
             observedAt: Date.now(),
           };
@@ -10105,7 +10355,7 @@ assertRouteCurrent();
         // The queue probe sees only accepted root-turn events. Keep the latest
         // known gateway status within this retry episode; progress clears it.
         if (reconnectStallTurnId) {
-          reconnectStallAttempt = reconnectAttempt;
+          if (reconnectAttempt) reconnectStallAttempt = reconnectAttempt;
           if (data?.errorStatus === 502 || data?.errorStatus === 503 || data?.errorStatus === 504) {
             reconnectStallErrorStatus = data.errorStatus;
           }
@@ -14352,6 +14602,7 @@ assertRouteCurrent();
         // 时 server 会把它降级, 这里第一时间感知, getFastMode() 立刻反映正确值, 不必等
         // 某个 turn 的响应推断。通知恒带完整 ThreadSettings, 故 serviceTier 总是 present。
         const s = params.threadSettings;
+        hostedSettingsConfirmation?.(params.threadId, s);
         const before = serviceTierState.value ?? null;
         const beforeModel = mutableModel;
         serviceTierState.value = normalizeServiceTier(s.serviceTier) ?? null;
@@ -14408,6 +14659,11 @@ assertRouteCurrent();
         log.warn('Codex Guardian warning', { threadId: params.threadId, message: params.message });
       },
       warning: (params) => {
+        // App-server can keep the configured tier in its snapshot while
+        // explicitly dropping it from requests for an unsupported model.
+        if (params.threadId && /^Configured service tier .+ will be omitted from requests\.$/.test(params.message)) {
+          hostedSettingsConfirmation?.(params.threadId, undefined);
+        }
         if (params.message.startsWith(CODEX_HTTPS_FALLBACK_WARNING_PREFIX)) {
           log.info('codex fell back to HTTPS transport; reconnect deadline cleared', { threadId });
           clearReconnectStall();
@@ -14722,6 +14978,18 @@ assertRouteCurrent();
           log,
           previousCompactionModelRejection: downshiftRejection,
           onSamplingAttemptFailed: () => assistantReplyByTurn.delete(effectiveParams.turnId),
+          onCapacityRetry: ({ errorStatus, turnId: retryTurnId }) => {
+            if (!reconnectStallCapacitySignal) {
+              handleObservedUpstreamCapacity(
+                {
+                  code: 'server_overloaded',
+                  ...(errorStatus !== undefined ? { status: errorStatus } : {}),
+                  observedAt: Date.now(),
+                },
+                { turnId: retryTurnId ?? currentTurnId, emitNotice: false },
+              );
+            }
+          },
           tryTakeOverOverload: () => {
             // 只接管 app-server 本来就不重试的容量拒绝(原始 willRetry !== true)。
             // TurnRetryTracker 把持续 retry 升级成终态的那条路径不接管：那说明
@@ -14913,6 +15181,29 @@ assertRouteCurrent();
       get id() { return sdkSessionId ?? '<pending>'; },
       agentKind: 'codex',
       get model() { return mutableModel; },
+      get appliedHostedStartupSelection() { return appliedHostedStartupSelection; },
+      async applyHostedRuntimeSelection(model, { providerId, effort, fastMode }) {
+        if (reviewMode || manualCompact || (fastMode && opts.fastModePolicy?.isAllowed() === false)
+          || await modelSwitchRequiresRebuild(model, { providerId })) {
+          throw new Error('Codex cannot apply the selection on the current native thread');
+        }
+        const nativeEffort = effort === null ? undefined : clampEffortForCodex(model, effort);
+        if (effort !== null && nativeEffort !== effort) throw new Error('Codex cannot apply the requested effort');
+        const applied = await applyHostedThreadSettings({
+          model,
+          effort: nativeEffort ?? 'none',
+          serviceTier: fastMode === 'ultrafast' ? 'ultrafast' : fastMode ? 'fast' : null,
+        });
+        if (applied.effort === effort && applied.fastMode === fastMode) {
+          mutableCatalogModel = model;
+          mutableProviderId = providerId;
+          mutableModel = applied.model;
+          mutableEffort = applied.effort;
+          hasSelectedEffort = applied.effort !== null;
+          refreshCodexAutoReviewerRoute(threadId);
+        }
+        return applied;
+      },
       get codexProxyActive() { return hostUsesCodexProxy; },
       get codexHostKey() { return currentHostKey; },
       get codexThreadModelProviderId() { return codexThreadModelProviderId; },
@@ -15132,7 +15423,7 @@ assertRouteCurrent();
           threadId,
           input: turnInput,
           ...turnWorkspaceConfig,
-          effort: clampEffortForCodex(mutableModel, mutableEffort),
+          effort: currentWireEffort(),
           // 强制 reasoning summary='auto' — 不依赖用户 ~/.codex/config.toml 写没写
           // model_reasoning_summary, 让 thinking 文本在所有用户机器上一致流式出。
           // (v2.rs:5801-5803 turn/start 的 summary 会 override server config)
@@ -15407,7 +15698,7 @@ assertRouteCurrent();
               // 且无人可解（review #844 codex P1）。与正常 turn/start 同款边界。
               const resp = await host.request<TurnStartResponse>(Method.TurnStart,
                 { ...turnParams, threadId, ...(continueNativeHistory ? { input: [] } : {}) }, {
-                ...criticalThreadRpcOptions(),
+                ...criticalThreadRpcOptions(Method.TurnStart),
               });
               // **发出后再复检**：RPC 在途期间 Stop / close / 撤单都拦不住它——
               // 计时器早已清空，cancelOverloadRetry 无从取消；abort() 又因为
@@ -15508,7 +15799,7 @@ assertRouteCurrent();
         let initialStartSettledByCancel = false;
         try {
           const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
-            ...criticalThreadRpcOptions(),
+            ...criticalThreadRpcOptions(Method.TurnStart),
           });
           markTurnConfigAccepted();
           adoptUnidentifiedDeadTurn(resp, initialStartSeq);
@@ -15571,7 +15862,7 @@ assertRouteCurrent();
               } else if (resumeServiceTierGeneration !== serviceTierMutationGeneration) {
                 void pushThreadSettings({ serviceTier: serviceTierState.value ?? null });
               }
-              turnParams.effort = clampEffortForCodex(mutableModel, mutableEffort);
+              turnParams.effort = currentWireEffort();
               if (mutableModel && mutableModel !== 'gpt-5') {
                 turnParams.model = mutableModel;
               } else {
@@ -15592,7 +15883,7 @@ assertRouteCurrent();
               if (turnParams.collaborationMode) {
                 turnParams.collaborationMode.settings.model = mutableModel;
                 turnParams.collaborationMode.settings.reasoning_effort =
-                  clampEffortForCodex(mutableModel, mutableEffort) ?? null;
+                  currentWireEffort() ?? null;
               }
               workspacePermissionProfileActive = 'permissions' in turnThreadWorkspaceConfig;
               workspacePermissionProfileFingerprint = workspacePermissionProfileActive
@@ -15613,7 +15904,7 @@ assertRouteCurrent();
               }
               log.info('thread/resume after stale daemon ok, retrying turn/start', { threadId });
               const resp = await host.request<TurnStartResponse>(Method.TurnStart, turnParams, {
-                ...criticalThreadRpcOptions(),
+                ...criticalThreadRpcOptions(Method.TurnStart),
               });
               markTurnConfigAccepted();
               adoptUnidentifiedDeadTurn(resp, initialStartSeq);
@@ -16119,7 +16410,10 @@ assertRouteCurrent();
         interactionResolver = resolver;
       },
 
-      requiresModelSwitchRebuild: modelSwitchRequiresRebuild,
+      async requiresModelSwitchRebuild(model, target?: { providerId?: string | null; remoteRuntimeAxes?: RemoteRuntimeAxes }) {
+        return (target?.remoteRuntimeAxes !== undefined && unconfirmedHostedSettingsWrite)
+          || modelSwitchRequiresRebuild(model, target);
+      },
 
       // ── Phase 3: 运行时切换 (下一 turn 才生效, 内部已是 mutable 闭包) ──
       async setModel(
@@ -16392,6 +16686,7 @@ assertRouteCurrent();
       async setVendorOptions(patch: Record<string, unknown>) {
         // Keep the same vendorOptions object so active MCP handlers and the
         // host bridge see runtime Orca role/workflow updates by reference.
+        if (patch.orcaRole === 'lead' && vo.orcaRole !== 'lead') expectedMcpNeedsRecheck = true;
         Object.assign(vo, patch);
         registerRootCodexMcpContext();
         for (const descendantThreadId of descendantMcpThreadIds) {
@@ -16767,12 +17062,15 @@ assertRouteCurrent();
       const hosts = new Map([...this.hosts].filter(([key]) => key.startsWith('local')));
       const generations = new Map([...this.hostGenerations].filter(([key]) => key.startsWith('local')));
       const writerCandidates = new Map([...hosts.values()].map((host) => [host, host.writerCandidate]));
+      const threadSubscribed = new Map([...hosts.values()].map((host) => [host, host.hasThreadSubscription(opts.threadId)]));
       for (const host of hosts.values()) observedHosts.add(host);
       const registryCurrent = () => {
         const currentHosts = [...this.hosts].filter(([key]) => key.startsWith('local'));
         const currentGenerations = [...this.hostGenerations].filter(([key]) => key.startsWith('local'));
         return currentHosts.length === hosts.size && currentGenerations.length === generations.size
-          && currentHosts.every(([key, host]) => hosts.get(key) === host && writerCandidates.get(host) === host.writerCandidate)
+          && currentHosts.every(([key, host]) => hosts.get(key) === host
+            && writerCandidates.get(host) === host.writerCandidate
+            && threadSubscribed.get(host) === host.hasThreadSubscription(opts.threadId))
           && currentGenerations.every(([key, generation]) => generations.get(key) === generation);
       };
       const settleRetirements = async () => {
@@ -16797,18 +17095,27 @@ assertRouteCurrent();
       // it runs on; without it a session's own host looked like another writer and every explicit
       // route apply closed and relinked an unchanged session.
       const subscriptionAccount = opts[NATIVE_SUBSCRIPTION_ACCOUNT];
-      const targetKey = localSessionHostIdentity({
+      const baseIdentity = {
         sessionId: opts.sessionId ?? '', accountProviderId,
         accountSessionHost: subscriptionAccount !== undefined || accountProviderId !== undefined
           || this.deps.isolateCodexAccountSessions === true,
         reviewMode: opts.reviewMode === true,
         customContext: typeof contextWindow === 'number' && Number.isFinite(contextWindow) && contextWindow > 0,
-        storage, policy: selection.policy, environmentIdentity: companionEnvironment?.identity,
-      }) + (subscriptionAccount ? `:subscription:${subscriptionAccount.id}` : '');
+        policy: selection.policy, environmentIdentity: companionEnvironment?.identity,
+      };
+      const subscriptionSuffix = subscriptionAccount ? `:subscription:${subscriptionAccount.id}` : '';
+      const targetKey = localSessionHostIdentity({ ...baseIdentity, storage }) + subscriptionSuffix;
+      const freshLiveKey = storage ? localSessionHostIdentity(baseIdentity) + subscriptionSuffix : targetKey;
       if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
       for (const [key, host] of hosts) {
         if (!registryCurrent()) break;
         if (key === targetKey || !host.writerCandidate) continue;
+        // A session created via thread/start (without resumeSessionId) runs on the un-suffixed
+        // host key, then indexes its rollout location. While that same host still holds the live
+        // subscription for opts.threadId, an unchanged route stays on this host instead of closing
+        // and relinking it; once unsubscribed/closed, the next resume opens targetKey (with
+        // `:storage:...`), so a retained writer still requires transfer.
+        if (key === freshLiveKey && threadSubscribed.get(host)) continue;
         let cursor: string | null = null;
         do {
           const result: { data: string[]; nextCursor?: string | null } | null = await awaitCodexRouteSelection(
@@ -17165,6 +17472,10 @@ assertRouteCurrent();
   async dispose(): Promise<void> {
     this.routeResolutionAbort.abort(new Error('Codex route selection cancelled by dispose'));
     this.routeResolutionAbort = new AbortController();
+    // Drain any in-flight memory preparation (git scope probes aborted above
+    // and already-started loadMemoryContext() calls) so neither Windows
+    // worktree teardown nor MakerMemoryManager.dispose() races with them.
+    const memoryPrepSettlement = Promise.allSettled(Array.from(this.inFlightMemoryPreps));
     const skillDiscoveryRetirement = Promise.allSettled(Array.from(this.skillDiscoveryHosts, async (host) => {
       await host.retire('CodexAgent.dispose()', { throwOnTransportError: true });
       this.skillDiscoveryHosts.delete(host);
@@ -17232,6 +17543,7 @@ assertRouteCurrent();
     // 防止用户中途切 CODEX_HOME (改 auth / 重登) 后这边还拿着老路径。
     this.codexHome = null;
     await skillDiscoveryRetirement;
+    await memoryPrepSettlement;
     if (retirements.length > 0) {
       // 并发 shutdown — 互不依赖, 一起更快收完。失败不阻断其他。
       await Promise.allSettled(retirements);

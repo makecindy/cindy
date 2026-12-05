@@ -34,6 +34,7 @@ import { memberBudgetStatus } from '../../device-link/providerShareBudgetCalcula
 import {
   createRemoteAgentHost,
   hostSessionIdFor,
+  MAX_DIRECT_GUEST_OPERATIONS,
   type GroupRelayMember,
   type GroupRelayPlan,
   type HostedStartInput,
@@ -267,6 +268,7 @@ function startFailurePolicy(
 function setup(options: {
   plans?: GroupRelayPlan[];
   miniCapable?: boolean;
+  isMemberAllowed?: (providerId: string, memberKey: string) => boolean;
   switchWorthy?: (failure: RelayRunFailure) => boolean;
   /** mini 这台的 Agent 表现。 */
   mini?: { failStart?: boolean; endImmediately?: boolean; onSend?: (record: Started) => void | Promise<void>;
@@ -318,6 +320,7 @@ function setup(options: {
       }
       return { invoke: poller.invoke, poller };
     }),
+    ...(options.isMemberAllowed ? { isMemberAllowed: vi.fn(options.isMemberAllowed) } : {}),
     // 与本机任务同一个判定：默认换下一台(guestRelay 的判定见 provider-group/__tests__/guestRelay.test.ts)。
     noteStartFailure: vi.fn<RemoteAgentGroupRelayDeps['noteStartFailure']>(() => true),
     noteRunFailure: vi.fn((_providerId: string, _member: GroupRelayMember, failure: RelayRunFailure) =>
@@ -368,6 +371,7 @@ async function openAsGuest(env: ReturnType<typeof setup>, guest: string, payload
     },
     onRequest: async () => ({ type: 'callback', value: undefined }),
     onWs: () => undefined,
+    walkApproval: observer?.walkApproval,
     onClosed: (reason, error, idleReclaimed) => {
       closedReason = reason;
       observer?.onClosed?.(reason, error, idleReclaimed);
@@ -391,6 +395,35 @@ function switchTokenIn(stream: Awaited<ReturnType<typeof openAsGuest>>['stream']
 }
 
 describe('provider group relay for shared users', () => {
+  // Refs #15392, unit: cover both registered RunClients and the owner poll parser.
+  // An outstanding guest prompt must retain its request id across repeated member polls.
+  it('renews only the current member connection while a guest walk prompt is open', async () => {
+    const observed: Array<{ connId: string; requestId: number }> = [];
+    const env = setup({ intercept: async (_device, request, forward) => {
+      if (request.op === 'poll') {
+        for (const run of request.runs as Array<{ walkApproval?: (typeof observed)[number] }>) {
+          if (run.walkApproval) observed.push(run.walkApproval);
+        }
+      }
+      return forward();
+    } });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION), {
+      walkApproval: () => ({ connId: 'r1-c2', requestId: 81 }),
+    });
+    try {
+      for (let i = 0; i < 2; i++) {
+        env.memberStarted.mini[0].emit({ type: 'status', source: 'claude-code', data: { status: 'poll' } });
+        await waitFor(() => observed.length > i);
+      }
+      expect(observed).toContainEqual({ connId: 'c2', requestId: 81 });
+      expect(observed.every(entry => entry.connId === 'c2' && entry.requestId === 81)).toBe(true);
+    } finally {
+      await guest.client.close('close', 'navigation');
+      await env.owner.dispose();
+      await Promise.all(Object.values(env.members).map(member => member.dispose()));
+    }
+  });
+
   // #9985 unit: G's real proxy must retain an unfinished M -> O -> G close.
   // Existing relay tests only observed closed frames, not the consuming handle.
   // An unfinished EOF also follows the existing group failure policy (§6.1).
@@ -1428,7 +1461,8 @@ describe('provider group relay for shared users', () => {
       else if (controller === other) await gate;
       return null;
     });
-    const host = fakeAgentHost('full-relay-boundary', [], { trust: () => 'guest', directGuestExecution: {
+    const warn = vi.fn();
+    const host = fakeAgentHost('full-relay-boundary', [], { trust: () => 'guest', log: { info: vi.fn(), warn }, directGuestExecution: {
       ownerScope: () => 'owner', allocate, status() {}, release: async () => {}, switch: async () => ({}), usage() {},
       delegate: async () => false, forget: () => false,
       sessionAllowed: () => true, sessionDelegated: () => false,
@@ -1440,7 +1474,7 @@ describe('provider group relay for shared users', () => {
     try {
       await entered;
       // The distinct operations are real admitted work, not duplicate waiters.
-      fillers = Promise.all(Array.from({ length: 255 }, (_, i) => host.handle(other, { ...request, sessionId: `queued-${i}` })));
+      fillers = Promise.all(Array.from({ length: MAX_DIRECT_GUEST_OPERATIONS - 1 }, (_, i) => host.handle(other, { ...request, sessionId: `queued-${i}` })));
       const uploadId = '33333333-3333-4333-8333-333333333333';
       const bytes = Buffer.from('invalid gzip');
       await host.handle(peer, { op: 'upload', uploadId, index: 0, data: bytes.toString('base64') });
@@ -1449,13 +1483,28 @@ describe('provider group relay for shared users', () => {
         payload: { uploadId, chunks: 1, bytes: bytes.length } })).rejects.toThrow();
       await host.handle(peer, { op: 'open', runId: runId(), agentKind: 'claude-code',
         payload: { json: openPayload('relay-task', { relay: relayKeyFor(GUEST_A) }) } });
-      later = Promise.allSettled([host.handle(peer, request)]);
+      later = Promise.allSettled([host.handle(peer, request), host.handle(peer, { ...request, sessionId: 'task-2' })]);
       release(); await head; await fillers;
-      expect(await later).toEqual([expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({
-        message: expect.stringContaining('too many pending shared task operations'),
-      }) })]);
+      expect(await later).toEqual([
+        expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({
+          message: expect.stringContaining('too many pending shared task operations'),
+        }) }),
+        expect.objectContaining({ status: 'rejected', reason: expect.objectContaining({
+          message: expect.stringContaining('too many pending shared task operations'),
+        }) }),
+      ]);
+      const queueWarns = warn.mock.calls.filter(([msg]) => msg === 'remote agent direct guest operation queue is full');
+      expect(queueWarns).toHaveLength(1);
+      expect(queueWarns[0][1]).toEqual({
+        stage: 'queue',
+        reason: 'capacity',
+        activeCount: MAX_DIRECT_GUEST_OPERATIONS,
+        queueCount: 2,
+        limit: MAX_DIRECT_GUEST_OPERATIONS,
+        suppressed: 0,
+      });
       await expect(host.handle(peer, request)).resolves.toBeNull();
-      expect(allocate).toHaveBeenCalledTimes(257);
+      expect(allocate).toHaveBeenCalledTimes(MAX_DIRECT_GUEST_OPERATIONS + 1);
     } finally { release(); await head; await fillers; await later; await host.abortAll(); await host.dispose(); }
   });
 
@@ -3780,4 +3829,219 @@ it('does not acknowledge a repeated direct fork whose native index write failed'
     await expect(fork()).resolves.toMatchObject({ newSdkSessionId: 'native-old-fork' });
     expect(JSON.parse(fs.readFileSync(file, 'utf8'))[digest].nativeIds).toEqual(['native-old', 'native-old-fork']);
   } finally { spy.mockRestore(); await host.dispose(); }
+});
+
+// Unit, production runHost open/fork entry: concurrent non-strict guest-sessions.json writes must
+// coalesce into one JSON.stringify + atomic rename per batch (same-tick and in-flight), while
+// strict writes stay fail-closed and never drop waiting non-strict updates or leave stale tmps.
+it('coalesces concurrent non-strict guest-sessions writes, preserves strict isolation, and sweeps stale tmps', async () => {
+  const burstSize = 9;
+  const nativeStartGate = Promise.withResolvers<void>();
+  let nativeStartsReady = 0;
+  const host = fakeAgentHost('index-coalesce', [], {
+    beforeStart: async () => {
+      // Workspace I/O can finish at different times. Start native registration as one burst.
+      if (++nativeStartsReady === burstSize) nativeStartGate.resolve();
+      await nativeStartGate.promise;
+    },
+    trust: (controller) => isProviderSharePeer(controller) ? 'guest' : 'owner',
+    directGuestExecution: {
+      ownerScope: () => 'account-one', allocate: async () => null,
+      status() {}, release: async () => {}, switch: async () => ({}), usage() {},
+      sessionAllowed: () => true, sessionDelegated: () => true,
+      delegate: async () => true, forget: () => true,
+    },
+  });
+  const file = path.join(root, 'index-coalesce', 'guest-sessions.json');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const deadTmp = `${file}.999999.11111111-1111-4111-8111-111111111111.tmp`;
+  const agedLegacyTmp = `${file}.22222222-2222-4222-8222-222222222222.tmp`;
+  fs.writeFileSync(deadTmp, 'stale');
+  fs.writeFileSync(agedLegacyTmp, 'stale');
+  const oldTime = new Date(Date.now() - 15 * 60_000);
+  fs.utimesSync(agedLegacyTmp, oldTime, oldTime);
+
+  const realRename = fs.promises.rename.bind(fs.promises);
+  let indexRenames = 0;
+  const firstRenameReady = Promise.withResolvers<void>();
+  const firstRenameGate = Promise.withResolvers<void>();
+  let failStrictWrite = false;
+  const renameSpy = vi.spyOn(fs.promises, 'rename').mockImplementation(async (from, to) => {
+    if (String(to) === file) {
+      indexRenames++;
+      if (indexRenames === 1) {
+        firstRenameReady.resolve();
+        await firstRenameGate.promise;
+      }
+      if (failStrictWrite && fs.readFileSync(String(from), 'utf8').includes('share-strict')) {
+        failStrictWrite = false;
+        throw new Error('injected strict failure');
+      }
+    }
+    return realRename(from, to);
+  });
+
+  const openGuest = async (index: number) => {
+    const peer = providerShareGuestPeer('share-burst', `member-${index}`, `guest-pc-${index}`);
+    const id = runId();
+    await host.handle(peer, {
+      op: 'open',
+      runId: id,
+      agentKind: 'claude-code',
+      payload: { json: openPayload(`task-${index}`) },
+    });
+    return { peer, id };
+  };
+
+  try {
+    // 1. Same-tick burst of 5 non-strict guest opens starts write #1; hold it in flight.
+    const batch1 = Promise.all([0, 1, 2, 3, 4].map(openGuest));
+    await firstRenameReady.promise;
+    // 2. While write #1 is in flight, 4 more non-strict opens arrive and join the single pending batch.
+    const batch2 = Promise.all([5, 6, 7, 8].map(openGuest));
+    const guests = (await Promise.all([batch1, batch2])).flat();
+    // Let the open continuations enqueue initial registration against the already-loaded index.
+    await new Promise<void>((resolve) => { setImmediate(resolve); });
+    firstRenameGate.resolve();
+    await Promise.all(guests.map(({ peer, id }) => waitForStarted(host, peer, id)));
+
+    // Without coalescing, 9 opens * 2 recordGuestSession calls = 18 full renames; coalescing cuts this sharply.
+    expect(indexRenames).toBeLessThanOrEqual(6);
+    const savedAfterBurst = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(Object.keys(savedAfterBurst)).toHaveLength(burstSize);
+    for (const { peer } of guests) {
+      const d = createHash('sha256').update(peer).digest('hex').slice(0, 32);
+      expect(savedAfterBurst[d]).toMatchObject({ controller: peer });
+      expect(savedAfterBurst[d].nativeIds.length).toBeGreaterThan(0);
+    }
+
+    // 3. A failing strict write must reject without dropping a concurrent non-strict update.
+    const directPeer = providerShareGuestPeer('share-strict', 'member-strict', 'guest-strict');
+    failStrictWrite = true;
+    const strictOp = host.handle(OWNER_DEVICE, {
+      op: 'delegate', action: 'grant', shareId: 'share-strict', memberId: 'member-strict', guestDeviceId: 'guest-strict',
+      sessionId: 'strict-task', cleanupEpoch: 1, providerId: 'shared-provider', model: 'claude-opus',
+      generation: '33333333-3333-4333-8333-333333333333',
+    });
+    const nonStrictOp = openGuest(9);
+    await expect(strictOp).rejects.toThrow('injected strict failure');
+    const { peer, id } = await nonStrictOp;
+    await waitForStarted(host, peer, id);
+    const dStrict = createHash('sha256').update(directPeer).digest('hex').slice(0, 32);
+    const dGuest9 = createHash('sha256').update(peer).digest('hex').slice(0, 32);
+    const savedFinal = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(savedFinal[dStrict]).toBeUndefined();
+    expect(savedFinal[dGuest9]).toBeDefined();
+    expect(savedFinal[dGuest9].nativeIds.length).toBeGreaterThan(0);
+  } finally {
+    firstRenameGate.resolve();
+    nativeStartGate.resolve();
+    renameSpy.mockRestore();
+    await host.dispose();
+  }
+
+  // 4. Stale tmp leftovers were swept cleanly.
+  expect(fs.existsSync(deadTmp)).toBe(false);
+  expect(fs.existsSync(agedLegacyTmp)).toBe(false);
+});
+
+// Unit, 2026-12-04 incident (provider-groups.md §4/§9): pausing or removing a group member must
+// immediately block the next send or resume on existing relayed and local-hosted guest sessions,
+// emitting a group-switch token when a replacement exists and never invoking the disabled member.
+describe('immediate pause/remove enforcement on existing guest sessions', () => {
+  it('blocks next send on a live relayed guest run after member pause and emits switch token', async () => {
+    let miniAllowed = true;
+    let miniSends = 0;
+    const env = setup({
+      plans: [
+        { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO },
+        { kind: 'member', ...MEMBER_STUDIO },
+      ],
+      isMemberAllowed: (_providerId, memberKey) => (memberKey === MEMBER_MINI.memberKey ? miniAllowed : true),
+      mini: { onSend: () => { miniSends += 1; } },
+    });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    await guest.client.call('send', [{ content: 'turn-1', attachments: [] }, {}]);
+    expect(miniSends).toBe(1);
+
+    // Pause/remove MINI while the guest session stays live.
+    miniAllowed = false;
+    await expect(guest.client.call('send', [{ content: 'turn-2', attachments: [] }, {}])).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    expect(miniSends).toBe(1);
+    await waitFor(() => switchTokenIn(guest.stream) !== undefined);
+    const token = switchTokenIn(guest.stream)!;
+    await guest.client.close('close', 'navigation');
+
+    // Guest hands off with the token and seamlessly reopens on STUDIO.
+    const moved = await openAsGuest(env, GUEST_A, openPayload(SESSION, {
+      acceptsGroupSwitch: true,
+      groupSwitchToken: token,
+    }));
+    expect(env.memberStarted.studio).toHaveLength(1);
+    await moved.client.close('close', 'navigation');
+  });
+
+  it('blocks resuming a guest session on a paused/removed relayed member and issues switch token without opening it', async () => {
+    let miniAllowed = true;
+    const env = setup({
+      plans: [
+        { kind: 'member', ...MEMBER_MINI },
+        { kind: 'member', ...MEMBER_STUDIO },
+      ],
+      isMemberAllowed: (_providerId, memberKey) => (memberKey === MEMBER_MINI.memberKey ? miniAllowed : true),
+    });
+    const first = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    const nativeId = String(first.started.id);
+    await first.client.close('close', 'navigation');
+    expect(env.memberStarted.mini).toHaveLength(1);
+
+    // Pause MINI, then guest attempts to resume its native session on O.
+    miniAllowed = false;
+    const stream: Array<{ t: 'state'; state: Record<string, unknown> }> = [];
+    const poller = new RemoteAgentPoller(async (args) => jsonRoundTrip(await env.owner.handle(GUEST_A, jsonRoundTrip(args[0]))));
+    const client = new RemoteAgentRunClient(runId(), poller, {
+      onEvent: () => undefined,
+      onState: (state) => { stream.push({ t: 'state', state }); },
+      onRequest: async () => ({ type: 'callback', value: undefined }),
+      onWs: () => undefined,
+      onClosed: () => undefined,
+    }, () => `22222222-2222-4222-8222-${String(++runSeq).padStart(12, '0')}`);
+    await expect(client.open('claude-code', openPayload(SESSION, {
+      acceptsGroupSwitch: true,
+      options: { resumeSessionId: nativeId },
+    }))).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    // MINI must never be opened again for the paused resume.
+    expect(env.memberStarted.mini).toHaveLength(1);
+    expect(stream.some((item) => typeof item.state.providerGroupSwitch === 'string')).toBe(true);
+  });
+
+  it('blocks next send on a local-hosted guest run when O pauses local for external tasks, skipping local account swap', async () => {
+    let localAllowed = true;
+    let ownerSends = 0;
+    const canSwitchLocalAccount = vi.fn(async () => true);
+    const env = setup({
+      plans: [
+        { kind: 'local' },
+        { kind: 'member', ...MEMBER_STUDIO },
+      ],
+      isMemberAllowed: (_providerId, memberKey) => (memberKey === 'local' ? localAllowed : true),
+      owner: {
+        onSend: () => { ownerSends += 1; },
+        canSwitchLocalAccount,
+      },
+    });
+    const guest = await openAsGuest(env, GUEST_A, openPayload(SESSION, { acceptsGroupSwitch: true }));
+    await guest.client.call('send', [{ content: 'turn-1', attachments: [] }, {}]);
+    expect(ownerSends).toBe(1);
+
+    // O pauses its own local member ("暂停对外分配"): guest's next send is blocked immediately,
+    // does not swap to another local account on O, and gets a switch token for STUDIO.
+    localAllowed = false;
+    await expect(guest.client.call('send', [{ content: 'turn-2', attachments: [] }, {}])).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_UNAVAILABLE/);
+    expect(ownerSends).toBe(1);
+    expect(canSwitchLocalAccount).not.toHaveBeenCalled();
+    await waitFor(() => switchTokenIn(guest.stream) !== undefined);
+    await guest.client.close('close', 'navigation');
+  });
 });

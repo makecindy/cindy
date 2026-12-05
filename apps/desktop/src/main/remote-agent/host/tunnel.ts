@@ -9,9 +9,16 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
 
+import type { RemoteAgentWalkApproval } from '@cindy/device-link';
 import type { DeviceHostedLinkActivity } from '@cindy/maker-core';
 import { WebSocketServer, type WebSocket } from 'ws';
 
+import {
+  createMcpHandshakeTracker,
+  mcpHandshakeOutcome,
+  parseMcpHandshakeRequest,
+  type McpHandshakeSnapshot,
+} from '../execMcpHandshake';
 import { TunnelLinkActivity } from './linkActivity';
 
 /** 单个请求体上限(与反向请求载荷上限一致)。 */
@@ -51,6 +58,7 @@ export interface TunnelHttpResponse {
 }
 
 export interface TunnelHandlers {
+  trackStartupMcp?: boolean;
   http(request: TunnelHttpRequest, signal: AbortSignal): Promise<TunnelHttpResponse>;
   wsOpen(connId: string, path: string): void;
   wsMessage(connId: string, data: string): void;
@@ -64,6 +72,9 @@ export interface RunTunnel {
   closeWs(connId: string): void;
   /** 这条隧道上的往来记录(见 linkActivity.ts)。 */
   linkActivity(): DeviceHostedLinkActivity;
+  walkApproval?(approval: RemoteAgentWalkApproval): void;
+  /** 结束插件引擎的启动观测并取出各 MCP 服务的握手结果。 */
+  mcpHandshakes(): McpHandshakeSnapshot;
   close(): Promise<void>;
 }
 
@@ -133,6 +144,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
   let nextConn = 0;
   let closed = false;
   const activity = new TunnelLinkActivity();
+  let handshakes = handlers.trackStartupMcp ? createMcpHandshakeTracker() : undefined;
 
   const server: Server = createServer((req: IncomingMessage, res: ServerResponse) => {
     void (async () => {
@@ -207,6 +219,9 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
       };
       if (callKey !== undefined) pendingExecCalls.set(callKey, cancel);
       res.once('close', release);
+      const handshake = handshakes && parseMcpHandshakeRequest(req.method ?? 'GET', requestPath, body);
+      // 只有回包完整交给了 Agent 才算成功；出错记为失败，Agent 先放弃（连接关闭）记为没等到答复。
+      const settleHandshake = handshake ? handshakes?.begin(handshake) : undefined;
       activity.httpStarted();
       try {
         const response = await handlers.http({
@@ -226,6 +241,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
         }
         res.writeHead(response.status, Object.fromEntries(response.headers));
         res.end(response.body);
+        if (!abort.signal.aborted) settleHandshake?.(mcpHandshakeOutcome(response.status, response.body));
       } catch (error) {
         if (res.destroyed || res.writableEnded) return;
         if (streamId !== undefined) {
@@ -240,6 +256,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
         res.writeHead(502, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: { code: 'REMOTE_AGENT_TUNNEL', message } }));
       } finally {
+        settleHandshake?.(abort.signal.aborted ? 'unanswered' : 'failed');
         release();
         activity.httpFinished();
       }
@@ -305,6 +322,12 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
       ws.close();
     },
     linkActivity: () => activity.snapshot(),
+    walkApproval: approval => activity.walkApproval(approval),
+    mcpHandshakes: () => {
+      const snapshot = handshakes?.finish() ?? {};
+      handshakes = undefined;
+      return snapshot;
+    },
     async close() {
       if (closed) return;
       closed = true;

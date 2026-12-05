@@ -8,7 +8,7 @@ const f = vi.hoisted(() => ({
   root: '', endpoint: 'https://fake.invalid', usage: null as any, connected: true, scope: 'owner', epoch: 0, self: 'owner-pc', remote: true, budget: false,
   invoke: vi.fn(), netFetch: vi.fn(), log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }, request: vi.fn(), remember: vi.fn(), reconcile: vi.fn(), apply: vi.fn(), invalidate: vi.fn(),
   members: [] as any[], leases: [] as any[], group: { allowFast: false } as { allowFast: boolean } | undefined,
-  fast: { revision: 7, allowFast: false }, subscription: false, agentNetShares: new Set<string>(),
+  fast: { revision: 7, allowFast: false }, subscription: false, agentNetShares: new Set<string>(), legacyAllowed: true,
 }));
 vi.mock('electron', () => ({ net: { fetch: (...args: any[]) => f.netFetch(...args) } }));
 vi.mock('../../i18n.desktop.js', () => ({ getResolvedMainLocale: () => 'zh-CN' }));
@@ -25,9 +25,15 @@ vi.mock('../../provider-group/managementScope.js', () => ({ captureProviderManag
   const scope = f.scope; return () => { if (scope !== f.scope) throw new Error('account changed'); };
 } }));
 vi.mock('../providerShareApi.js', () => ({ providerShareOwnerKey: () => f.scope,
+  isLegacyProviderShareAvailabilityAllowed: () => f.legacyAllowed,
   isAgentNetProviderShare: (shareId: string | undefined) => !!shareId && f.agentNetShares.has(shareId) }));
 vi.mock('../providerShareAvailabilityPolicy.js', () => ({ withAvailabilityPolicyLock: (work: () => unknown) => work(), rememberAvailabilityShare: (...args: any[]) => f.remember(...args) }));
-vi.mock('../providerShareAvailabilityGuests.js', () => ({ knownStandbyGuests: () => realGuests.knownStandbyGuests(), reconcileStandbyGuest: (...args: any[]) => f.reconcile(...args) }));
+vi.mock('../providerShareAvailabilityGuests.js', () => ({
+  knownStandbyGuests: () => realGuests.knownStandbyGuests(),
+  pendingCleanupStandbyGuests: () => realGuests.pendingCleanupStandbyGuests(),
+  standbyGuestFenceState: (controller: string) => realGuests.standbyGuestFenceState(controller),
+  reconcileStandbyGuest: (...args: any[]) => f.reconcile(...args),
+}));
 vi.mock('../../provider-group/store.js', () => ({ readProviderGroup: () => f.group }));
 vi.mock('../../provider-group/fastPolicyStore.js', () => ({ groupFastPolicyStore: { receive: async () => {}, requireOrigin: () => {}, outgoing: () => ({ group: f.fast }) } }));
 vi.mock('../../provider-group/runtime.js', () => ({ getProviderGroupDirectory: () => ({ resolveMembers: async () => f.members }) }));
@@ -43,14 +49,15 @@ vi.mock('../../maker-host/subscription-fast-policy.js', () => ({ notifySubscript
 vi.mock('../providerShareUsageStore.js', async importOriginal => ({ ...await importOriginal<object>(), getProviderShareUsageStore: () => f.usage }));
 import { createProviderShareUsageStore } from '../providerShareUsageStore.js';
 import { createRemoteAgentHost } from '../../remote-agent/host/runHost.js';
-import { publishShareAvailability, prepareShareAvailability, refreshStandbyGuests, allocateShareAvailability, readShareAvailabilityCatalog, beginShareAvailabilityTurn } from '../providerShareAvailability.js';
+import { publishShareAvailability, prepareShareAvailability, refreshStandbyGuests, allocateShareAvailability, lookupShareAvailability, readShareAvailabilityCatalog, beginShareAvailabilityTurn } from '../providerShareAvailability.js';
 import {
   resetAllStandbySyncBackoff,
   resetStandbyPublishBackoff,
   resetStandbyUsageBackoff,
 } from '../providerShareAvailabilityBackoff.js';
 import { flushStandbyUsage, importStandbyUsage, recordStandbyUsage } from '../providerShareAvailabilityUsage.js';
-import { readDeviceProviderCatalog, readRemoteProviderRoute } from '../../remote-agent/controller/deviceCatalog.js';
+import { readDeviceProviderCatalog } from '../../remote-agent/controller/deviceCatalog.js';
+import { readRemoteProviderRoute } from '../../remote-agent/controller/deviceCatalog.desktop.js';
 import { remoteAgentProviders } from '../../../renderer/components/new-chat/unifiedModelSelection.js';
 vi.mock('../../device-link', () => ({ remoteBackgroundInvoke: (...args: unknown[]) => f.invoke(...args) }));
 const realApi = await vi.importActual<typeof import('../../serverApiClient.desktop.js')>('../../serverApiClient.desktop.js');
@@ -62,7 +69,7 @@ const owned = { shareId: 'share', hostDeviceId: 'owner-pc', providerId: 'group',
   beforeEach(async () => {
   vi.clearAllMocks();
   resetAllStandbySyncBackoff();
-  f.group = { allowFast: false }; f.fast = { revision: 7, allowFast: false }; f.subscription = false; f.agentNetShares.clear();
+  f.group = { allowFast: false }; f.fast = { revision: 7, allowFast: false }; f.subscription = false; f.agentNetShares.clear(); f.legacyAllowed = true;
   realDelegation.clearProviderShareDelegations(); f.apply.mockReset(); f.reconcile.mockReset(); f.invalidate.mockReset();
   f.endpoint = 'https://fake.invalid';
   dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-availability-'));
@@ -75,83 +82,156 @@ const owned = { shareId: 'share', hostDeviceId: 'owner-pc', providerId: 'group',
 });
 afterEach(() => { realDelegation.clearProviderShareDelegations(); fs.rmSync(dir, { recursive: true, force: true }); });
 describe('standby client production entry points (all identities/providers are local fakes)', () => {
-  // Unit: periodic/event refresh used to resend every settled 404. Two retained
-  // guests and real HTTP error parsing expose physical requests, independent
-  // recovery, and foreground admission without a cached successful grant.
-  it('paces missing standby probes while healthy guests and foreground admission remain fresh', async () => {
-    vi.useFakeTimers();
-    const missing = providerShareGuestPeer('missing', 'member', 'guest');
-    const healthy = providerShareGuestPeer('healthy', 'member', 'guest');
-    await realGuests.reconcileStandbyGuest(missing, 1);
-    await realGuests.reconcileStandbyGuest(healthy, 1);
-    let recovered = false;
+  // Unit (G3): dormant historical guests in provider-share-standby-members.json
+  // used to trigger /prepare every 60s + every event (~715k/day per share).
+  // Minimal input: one dormant guest, one live standby lease holder, and one
+  // foreground reapproval (joinedAt 1 -> 2). Dormant gets 0 background probes,
+  // live lease stays fresh and revokes promptly, and foreground admission still
+  // triggers cleanup before granting.
+  it('skips dormant historical guests in background refresh while keeping live leases and foreground reapproval cleanup fresh', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] });
+    vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
+    f.self = 'standby';
+    f.invalidate.mockImplementation(realDelegation.invalidateProviderShareDelegation);
+    f.reconcile.mockImplementation(realGuests.reconcileStandbyGuest);
+    const cleanup = vi.fn(async () => {});
+    realGuests.configureStandbyGuestCleanup(cleanup);
+    const dormant = providerShareGuestPeer('dormant', 'member', 'guest');
+    const active = providerShareGuestPeer('active', 'member', 'guest');
+    await realGuests.reconcileStandbyGuest(dormant, 1);
+    await realGuests.reconcileStandbyGuest(active, 1);
+    await realDelegation.applyProviderShareDelegation('owner-pc', {
+      op: 'delegate', action: 'grant', shareId: 'active', memberId: 'member', guestDeviceId: 'guest',
+      sessionId: 'task-1', providerId: 'local', model: 'allowed', generation: 'generation',
+    }, async () => ({ active: true, ownerDeviceId: 'owner-pc', generation: 'generation', expiresAt: Date.now() + 600_000 }), true);
+    f.leases = realDelegation.delegatedProviderShareLeases();
     f.request.mockImplementation(realApi.serverApiFetch);
-    f.netFetch.mockImplementation(async (url: string) => url.includes('/missing/') && !recovered
-      ? Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 })
-      : Response.json({ joinedAt: 1, assignments: [] }));
+    let activeRevoked = false;
+    let dormantJoinedAt = 1;
+    f.netFetch.mockImplementation(async (url: string) => {
+      if (url.includes('/active/')) {
+        return activeRevoked
+          ? Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 })
+          : Response.json({
+            joinedAt: 1, ownerDeviceId: 'owner-pc', groupProviderId: 'group', allowFast: false, revision: 1,
+            assignments: [{ shareId: 'active', memberId: 'member', guestDeviceId: 'guest', sessionId: 'task-1',
+              executorDeviceId: 'standby', providerId: 'local', kind: 'codex', model: 'allowed',
+              generation: 'generation', expiresAt: Date.now() + 600_000 }],
+          });
+      }
+      return Response.json({ joinedAt: dormantJoinedAt, assignments: [] });
+    });
     const count = (share: string) => f.netFetch.mock.calls.filter(([url]) => String(url).includes(`/${share}/`)).length;
     try {
       await refreshStandbyGuests();
-      await refreshStandbyGuests(); // model/group event immediately after settle
-      expect(count('missing')).toBe(1);
-      expect(count('healthy')).toBe(2);
       await vi.advanceTimersByTimeAsync(60_000);
       await refreshStandbyGuests();
       await vi.advanceTimersByTimeAsync(60_000);
       await refreshStandbyGuests();
+      expect(count('dormant')).toBe(0);
+      expect(count('active')).toBe(3);
+      expect(realGuests.knownStandbyGuests()).toEqual([dormant, active]);
+
+      // Live lease revocation on 404 takes effect immediately and stops further polling.
+      activeRevoked = true;
+      await refreshStandbyGuests();
+      expect(count('active')).toBe(4);
+      expect(realDelegation.delegatedProviderShareSessionAllowed(active, 'task-1')).toBe(false);
+      f.leases = realDelegation.delegatedProviderShareLeases();
       await vi.advanceTimersByTimeAsync(60_000);
       await refreshStandbyGuests();
-      expect(count('missing')).toBe(3); // next periodic tick is in the 120s failure window
-      expect(count('healthy')).toBe(5);
-      expect(realGuests.knownStandbyGuests()).toEqual([missing, healthy]);
-      expect(f.reconcile).toHaveBeenCalledTimes(5);
-      recovered = true;
-      await prepareShareAvailability(missing); // native open cannot be deferred by a probe failure
-      expect(count('missing')).toBe(4);
-      await refreshStandbyGuests();
-      expect(count('missing')).toBe(5); // success clears only this peer's failure window
+      expect(count('active')).toBe(4);
+      expect(count('dormant')).toBe(0);
+
+      // Foreground admission for the dormant guest still verifies fresh and cleans up on joinedAt change.
+      dormantJoinedAt = 2;
+      await prepareShareAvailability(dormant);
+      expect(count('dormant')).toBe(1);
+      expect(cleanup).toHaveBeenCalledExactlyOnceWith(dormant, true);
     } finally { vi.useRealTimers(); }
   });
-  // Unit: prior coverage tested single preparation errors, not background
-  // cooldown isolation. One failed refresh followed by a boundary/new lease
-  // must still reach the physical transport, without borrowing old permission.
+  // Unit (G3): interrupted cleanup (pendingCleanup === true after EBUSY/restart)
+  // must keep retrying in refreshStandbyGuests with 1m->30m backoff on 404/400/409,
+  // respect account/endpoint/generation boundaries, and stop once cleanup finishes.
   it.each(['account', 'endpoint', 'generation', 'transient'] as const)(
-    'keeps fresh background validation after %s', async boundary => {
+    'retries pendingCleanup guests with scope-isolated backoff across %s', async boundary => {
       const peer = providerShareGuestPeer('share', 'member', 'guest');
-      await realGuests.reconcileStandbyGuest(peer, 1);
+      const setPendingCleanup = () => {
+        fs.writeFileSync(
+          path.join(f.root, 'provider-share-standby-members.json'),
+          JSON.stringify({ members: { [peer]: { joinedAt: 2, pendingCleanup: true } } }),
+        );
+      };
+      setPendingCleanup();
       f.request.mockRejectedValue(Object.assign(new Error('absent'), { code: boundary === 'transient' ? 'TIMEOUT' : 'NOT_FOUND' }));
       await refreshStandbyGuests();
       if (boundary === 'account') f.scope = 'other';
       if (boundary === 'endpoint') f.endpoint = 'https://other.invalid';
-      if (boundary === 'generation') f.root = `${dir}/new-generation`;
-      // Keep the stored history available in the simulated new generation.
-      if (boundary === 'generation') await realGuests.reconcileStandbyGuest(peer, 1);
-      f.request.mockResolvedValue({ joinedAt: 1, assignments: [] });
+      if (boundary === 'generation') {
+        f.root = `${dir}/new-generation`;
+        fs.mkdirSync(f.root, { recursive: true });
+        setPendingCleanup();
+      }
+      f.request.mockResolvedValue({ joinedAt: 2, assignments: [] });
       await refreshStandbyGuests();
       expect(f.request).toHaveBeenCalledTimes(2);
     },
   );
-  it('recovers on a later periodic probe without granting during the failure window', async () => {
-    vi.useFakeTimers();
+  it('paces failing pendingCleanup retries with backoff and stops polling after cleanup finishes', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
+    f.reconcile.mockImplementation(realGuests.reconcileStandbyGuest);
+    const cleanup = vi.fn(async () => {});
+    realGuests.configureStandbyGuestCleanup(cleanup);
     const peer = providerShareGuestPeer('share', 'member', 'guest');
-    await realGuests.reconcileStandbyGuest(peer, 1);
-    f.request.mockRejectedValue(Object.assign(new Error('absent'), { code: 'NOT_FOUND' }));
+    fs.writeFileSync(
+      path.join(f.root, 'provider-share-standby-members.json'),
+      JSON.stringify({ members: { [peer]: { joinedAt: 2, pendingCleanup: true } } }),
+    );
+    f.request.mockImplementation(realApi.serverApiFetch);
+    let recovered = false;
+    f.netFetch.mockImplementation(async () => recovered
+      ? Response.json({ joinedAt: 2, assignments: [] })
+      : Response.json({ error: { code: 'NOT_FOUND' } }, { status: 404 }));
     try {
       await refreshStandbyGuests();
-      f.request.mockResolvedValue({ joinedAt: 1, assignments: [] });
+      expect(f.netFetch).toHaveBeenCalledTimes(1);
+      // Immediate retry stays in 1m backoff window.
       await refreshStandbyGuests();
-      expect(f.request).toHaveBeenCalledTimes(1);
+      expect(f.netFetch).toHaveBeenCalledTimes(1);
       expect(f.apply).not.toHaveBeenCalled();
-      await vi.advanceTimersByTimeAsync(60_000);
+
+      // Advance past 1m window -> second probe fails and doubles backoff to 2m.
+      vi.setSystemTime(new Date('2026-12-01T00:01:00Z'));
       await refreshStandbyGuests();
-      expect(f.request).toHaveBeenCalledTimes(2);
-      expect(f.reconcile).toHaveBeenCalledWith(peer, 1);
+      expect(f.netFetch).toHaveBeenCalledTimes(2);
+      vi.setSystemTime(new Date('2026-12-01T00:02:59Z'));
+      await refreshStandbyGuests();
+      expect(f.netFetch).toHaveBeenCalledTimes(2);
+
+      // Recovery after 2m window runs cleanup, clears pendingCleanup, and stops future background polls.
+      recovered = true;
+      vi.setSystemTime(new Date('2026-12-01T00:03:00Z'));
+      await refreshStandbyGuests();
+      expect(f.netFetch).toHaveBeenCalledTimes(3);
+      expect(cleanup).toHaveBeenCalledExactlyOnceWith(peer, true);
+      expect(realGuests.pendingCleanupStandbyGuests()).toEqual([]);
       expect(realGuests.knownStandbyGuests()).toEqual([peer]);
+
+      vi.setSystemTime(new Date('2026-12-01T01:00:00Z'));
+      await refreshStandbyGuests();
+      expect(f.netFetch).toHaveBeenCalledTimes(3);
     } finally { vi.useRealTimers(); }
   });
-  it.each(['account', 'endpoint', 'generation'] as const)('discards a late failed background probe after %s changes', async boundary => {
+  it.each(['account', 'endpoint', 'generation'] as const)('discards a late failed pendingCleanup probe after %s changes', async boundary => {
     const peer = providerShareGuestPeer('share', 'member', 'guest');
-    await realGuests.reconcileStandbyGuest(peer, 1);
+    const setPendingCleanup = () => {
+      fs.writeFileSync(
+        path.join(f.root, 'provider-share-standby-members.json'),
+        JSON.stringify({ members: { [peer]: { joinedAt: 2, pendingCleanup: true } } }),
+      );
+    };
+    setPendingCleanup();
     const response = Promise.withResolvers<unknown>();
     f.request.mockReturnValueOnce(response.promise);
     const old = refreshStandbyGuests();
@@ -160,9 +240,10 @@ describe('standby client production entry points (all identities/providers are l
     if (boundary === 'endpoint') f.endpoint = 'https://other.invalid';
     if (boundary === 'generation') {
       f.root = `${dir}/new-generation`;
-      await realGuests.reconcileStandbyGuest(peer, 1);
+      fs.mkdirSync(f.root, { recursive: true });
+      setPendingCleanup();
     }
-    f.request.mockResolvedValue({ joinedAt: 1, assignments: [] });
+    f.request.mockResolvedValue({ joinedAt: 2, assignments: [] });
     await prepareShareAvailability(peer); // cannot join the old in-flight scope
     response.reject(Object.assign(new Error('old 404'), { code: 'NOT_FOUND' }));
     await rejected;
@@ -170,17 +251,16 @@ describe('standby client production entry points (all identities/providers are l
     expect(f.request).toHaveBeenCalledTimes(3);
     expect(f.invalidate).not.toHaveBeenCalled();
   });
-  // Real lease store prunes both wall and monotonic deadlines. A fresh O grant
-  // must bypass an older probe failure; an expired/revoked grant cannot do so.
-  it.each(['live', 'expired', 'revoked'] as const)('keeps the %s lease boundary during probe cooldown', async state => {
-    vi.useFakeTimers();
+  // Real lease store prunes both wall and monotonic deadlines. Only a live
+  // standby lease is refreshed in background; expired/revoked leases leave
+  // livePeers immediately and trigger zero background /prepare probes.
+  it.each(['live', 'expired', 'revoked'] as const)('keeps the %s standby lease boundary in refreshStandbyGuests', async state => {
+    vi.useFakeTimers({ toFake: ['Date', 'performance'] });
     f.self = 'standby';
     f.invalidate.mockImplementation(realDelegation.invalidateProviderShareDelegation);
     const peer = providerShareGuestPeer('share', 'member', 'guest');
     await realGuests.reconcileStandbyGuest(peer, 1);
-    f.request.mockRejectedValue(Object.assign(new Error('absent'), { code: 'NOT_FOUND' }));
     try {
-      await refreshStandbyGuests();
       await realDelegation.applyProviderShareDelegation('owner-pc', {
         op: 'delegate', action: 'grant', shareId: 'share', memberId: 'member', guestDeviceId: 'guest',
         sessionId: 'task', providerId: 'local', model: 'allowed', generation: 'generation',
@@ -193,7 +273,7 @@ describe('standby client production entry points (all identities/providers are l
       f.leases = realDelegation.delegatedProviderShareLeases();
       f.request.mockResolvedValue({ joinedAt: 1, assignments: [] });
       await refreshStandbyGuests();
-      expect(f.request).toHaveBeenCalledTimes(state === 'live' ? 2 : 1);
+      expect(f.request).toHaveBeenCalledTimes(state === 'live' ? 1 : 0);
       // A live grant gets a fresh read; the empty server assignment revokes it.
       expect(realDelegation.delegatedProviderShareSessionAllowed(peer, 'task')).toBe(false);
     } finally { vi.useRealTimers(); }
@@ -854,8 +934,10 @@ describe('standby client production entry points (all identities/providers are l
     f.agentNetShares.add(agentNetOwned.shareId);
     const agentNetGuest = providerShareGuestPeer(agentNetOwned.shareId, 'member', 'guest');
     const legacyGuest = providerShareGuestPeer(owned.shareId, 'member', 'guest');
-    await realGuests.reconcileStandbyGuest(agentNetGuest, 1);
-    await realGuests.reconcileStandbyGuest(legacyGuest, 1);
+    f.leases = [
+      { peer: agentNetGuest, sessionId: 'task-a', lease: { availability: true, nonce: 'a' } },
+      { peer: legacyGuest, sessionId: 'task-b', lease: { availability: true, nonce: 'b' } },
+    ];
     f.request.mockImplementation(async (reqPath: string) => {
       if (reqPath.endsWith('/policy')) return { revision: 5, executors: [] };
       if (reqPath.endsWith('/prepare')) return { joinedAt: 1, assignments: [] };
@@ -908,6 +990,380 @@ describe('standby client production entry points (all identities/providers are l
       await vi.advanceTimersByTimeAsync(1_000);
       expect(await structured503Pending).toMatchObject({ statusCode: 503 });
       expect(f.netFetch).toHaveBeenCalledTimes(4);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit (G3): publishShareAvailability used to rewrite identical policies every
+  // 60s and abort the loop on 409 without retry or backoff. Minimal input: one
+  // share with server-returned revision, transient CAS 409, and persistent 409.
+  it('deduplicates unchanged publishes, retries one transient CAS 409, and backs off persistent 409 without blocking healthy shares', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-01T00:00:00Z'));
+    let revision = 5;
+    f.request.mockImplementation(async (reqPath: string, opts?: { body?: { policy?: { revision?: number } } }) => {
+      if (reqPath.endsWith('/policy')) return { revision, executors: [] };
+      if (reqPath.endsWith('/publish')) {
+        expect(opts?.body?.policy?.revision).toBe(revision);
+        revision += 1;
+        return { revision };
+      }
+      return {};
+    });
+    try {
+      await publishShareAvailability([owned]);
+      expect(f.request.mock.calls.map(([p]) => p)).toEqual([
+        '/api/device-link/provider-shares/availability/share/policy',
+        '/api/device-link/provider-shares/availability/share/publish',
+      ]);
+
+      // Unchanged policy at the same server revision skips /publish and rememberAvailabilityShare.
+      f.request.mockClear();
+      f.remember.mockClear();
+      await publishShareAvailability([owned]);
+      expect(f.request.mock.calls.map(([p]) => p)).toEqual([
+        '/api/device-link/provider-shares/availability/share/policy',
+      ]);
+      expect(f.remember).not.toHaveBeenCalled();
+
+      // External server revision bump (e.g. disable) invalidates dedupe and republishes.
+      revision = 9;
+      f.request.mockClear();
+      await publishShareAvailability([owned]);
+      expect(f.request.mock.calls.map(([p]) => p)).toEqual([
+        '/api/device-link/provider-shares/availability/share/policy',
+        '/api/device-link/provider-shares/availability/share/publish',
+      ]);
+
+      // Transient CAS 409: server advances revision between /policy and /publish -> retries once with fresh revision and succeeds.
+      revision = 12;
+      let casConflictOnce = true;
+      f.request.mockClear();
+      f.request.mockImplementation(async (reqPath: string) => {
+        if (reqPath.endsWith('/policy')) return { revision, executors: [] };
+        if (reqPath.endsWith('/publish')) {
+          if (casConflictOnce) {
+            casConflictOnce = false;
+            revision = 13;
+            throw Object.assign(new Error('revision conflict'), { statusCode: 409, code: 'HTTP_409' });
+          }
+          revision += 1;
+          return { revision };
+        }
+        return {};
+      });
+      await publishShareAvailability([owned]);
+      expect(f.request.mock.calls.map(([p]) => p)).toEqual([
+        '/api/device-link/provider-shares/availability/share/policy',
+        '/api/device-link/provider-shares/availability/share/publish',
+        '/api/device-link/provider-shares/availability/share/policy',
+        '/api/device-link/provider-shares/availability/share/publish',
+      ]);
+
+      // Persistent 409 (same revision on re-read): backs off without a redundant second publish and does not block healthy shares.
+      const conflicting = { ...owned, shareId: 'conflict-share' } as ProviderShareOwned;
+      const healthy = { ...owned, shareId: 'healthy-share' } as ProviderShareOwned;
+      await f.usage.reconcileMemberGenerations('owner', 'owner-pc', [conflicting, healthy]);
+      f.request.mockClear();
+      f.request.mockImplementation(async (reqPath: string) => {
+        if (reqPath.includes('/conflict-share/')) {
+          if (reqPath.endsWith('/policy')) return { revision: 20, executors: [] };
+          throw Object.assign(new Error('persistent conflict'), { statusCode: 409, code: 'HTTP_409' });
+        }
+        return reqPath.endsWith('/policy') ? { revision: 1, executors: [] } : { revision: 2 };
+      });
+      await publishShareAvailability([conflicting, healthy]);
+      expect(f.request.mock.calls.filter(([p]) => String(p).includes('/conflict-share/publish'))).toHaveLength(1);
+      expect(f.request.mock.calls.filter(([p]) => String(p).includes('/healthy-share/publish'))).toHaveLength(1);
+
+      // Inside 1m backoff window, conflicting share is skipped while local revocation (!enabledLocally) bypasses 409 backoff once.
+      f.request.mockClear();
+      await publishShareAvailability([conflicting]);
+      expect(f.request).not.toHaveBeenCalled();
+      f.remote = false;
+      f.request.mockImplementation(async (reqPath: string) => {
+        if (reqPath.endsWith('/policy')) return { revision: 20, executors: [] };
+        throw Object.assign(new Error('disabled conflict'), { statusCode: 409, code: 'HTTP_409' });
+      });
+      await publishShareAvailability([conflicting]);
+      expect(f.request.mock.calls.filter(([p]) => String(p).endsWith('/publish'))).toHaveLength(1);
+
+      // Repeated disabled-mode 409 must obey exponential backoff rather than bypassing every minute.
+      f.request.mockClear();
+      await publishShareAvailability([conflicting]);
+      expect(f.request).not.toHaveBeenCalled();
+      vi.setSystemTime(new Date('2026-12-01T00:00:59Z'));
+      await publishShareAvailability([conflicting]);
+      expect(f.request).not.toHaveBeenCalled();
+      vi.setSystemTime(new Date('2026-12-01T00:01:00Z'));
+      f.request.mockImplementation(async (reqPath: string) => reqPath.endsWith('/policy') ? { revision: 20, executors: [] } : { revision: 21 });
+      await publishShareAvailability([conflicting]);
+      expect(f.request.mock.calls.map(([p]) => p)).toEqual([
+        '/api/device-link/provider-shares/availability/conflict-share/policy',
+        '/api/device-link/provider-shares/availability/conflict-share/publish',
+      ]);
+    } finally { vi.useRealTimers(); }
+  });
+
+  // Unit (G3 review P1): direct/linked-share delegation must fail closed on
+  // persisted pendingCleanup or unreadable standby-members file, and a dormant
+  // standby fence must prevent locallyProvenProviderShareDelegation from skipping
+  // foreground prepareShareAvailability / reapproval cleanup on open.
+  it('enforces the persisted standby cleanup fence across direct delegation and open admission', async () => {
+    f.self = 'standby';
+    f.reconcile.mockImplementation(realGuests.reconcileStandbyGuest);
+    f.invalidate.mockImplementation(realDelegation.invalidateProviderShareDelegation);
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    const memberFile = path.join(f.root, 'provider-share-standby-members.json');
+    const grant = {
+      op: 'delegate' as const, action: 'grant' as const, shareId: 'share', memberId: 'member',
+      guestDeviceId: 'guest', sessionId: 'direct-task', providerId: 'local', model: 'allowed',
+      generation: 'generation',
+    };
+    const approve = async () => ({ active: true as const, ownerDeviceId: 'owner-pc', generation: 'generation', expiresAt: Date.now() + 60_000 });
+
+    // 1) pendingCleanup === true blocks direct delegation installation and access.
+    fs.writeFileSync(memberFile, JSON.stringify({ members: { [peer]: { joinedAt: 2, pendingCleanup: true } } }));
+    await expect(realDelegation.applyProviderShareDelegation('owner-pc', grant, approve, false))
+      .rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+    expect(realDelegation.delegatedProviderShareGuestAccess(peer)).toBeNull();
+    expect(realDelegation.locallyProvenProviderShareDelegation(peer)).toBe(false);
+
+    // 2) Unreadable standby-members file also fails closed for direct delegation.
+    fs.writeFileSync(memberFile, '{corrupted');
+    await expect(realDelegation.applyProviderShareDelegation('owner-pc', grant, approve, false))
+      .rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+    expect(realDelegation.delegatedProviderShareGuestAccess(peer)).toBeNull();
+
+    // 3) Clean dormant fence allows direct lease installation, keeps
+    // locallyProvenProviderShareDelegation false so open still runs prepareShareAvailability,
+    // and fails closed if reapproval cleanup fails with EBUSY (even when caller catches prepare).
+    fs.writeFileSync(memberFile, JSON.stringify({ members: { [peer]: { joinedAt: 1 } } }));
+    await realDelegation.applyProviderShareDelegation('owner-pc', grant, approve, false);
+    expect(realDelegation.delegatedProviderShareGuestAccess(peer)).toMatchObject({ shareId: 'share', memberId: 'member' });
+    expect(realDelegation.delegatedProviderShareSessionAllowed(peer, 'direct-task')).toBe(true);
+    expect(realDelegation.locallyProvenProviderShareDelegation(peer)).toBe(false);
+
+    realGuests.configureStandbyGuestCleanup(async () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); });
+    f.request.mockResolvedValueOnce({ joinedAt: 2, assignments: [] });
+    try { await prepareShareAvailability(peer); } catch { /* dispatch open catches prepare errors */ }
+    expect(realDelegation.delegatedProviderShareGuestAccess(peer)).toBeNull();
+    expect(realDelegation.delegatedProviderShareSessionAllowed(peer, 'direct-task')).toBe(false);
+  });
+
+  // Unit (G3): locally disabled shares (no provider group or remote disabled)
+  // used to poll policy/publish/usage-read every 60s or 30m forever. Minimal input:
+  // one share with f.group = undefined hitting 404, then re-enabling the group.
+  it('converges locally disabled shares to zero background policy/usage 404 probes until re-enabled', async () => {
+    f.group = undefined;
+    f.request.mockImplementation(async () => {
+      throw Object.assign(new Error('not found'), { statusCode: 404, code: 'NOT_FOUND' });
+    });
+
+    await publishShareAvailability([owned]);
+    await importStandbyUsage(owned.shareId);
+    expect(f.request.mock.calls.map(([p]) => p)).toEqual([
+      '/api/device-link/provider-shares/availability/share/policy',
+      '/api/device-link/provider-shares/availability/share/usage-read',
+    ]);
+    expect(f.remember).not.toHaveBeenCalled();
+
+    // Converged disabled: repeated ticks send zero policy/usage-read requests.
+    f.request.mockClear();
+    await publishShareAvailability([owned]);
+    await importStandbyUsage(owned.shareId);
+    expect(f.request).not.toHaveBeenCalled();
+
+    // Re-enabling a provider group immediately clears convergence and resumes sync.
+    f.group = { allowFast: false };
+    f.request.mockImplementation(async (reqPath: string) => {
+      if (reqPath.endsWith('/policy')) return { revision: 1, executors: [] };
+      if (reqPath.endsWith('/publish')) return { revision: 2 };
+      return [];
+    });
+    await publishShareAvailability([owned]);
+    await importStandbyUsage(owned.shareId);
+    expect(f.request.mock.calls.map(([p]) => p)).toEqual([
+      '/api/device-link/provider-shares/availability/share/policy',
+      '/api/device-link/provider-shares/availability/share/publish',
+      '/api/device-link/provider-shares/availability/share/usage-read',
+    ]);
+  });
+
+  // 依据：PR #14634 第六轮复审 P2 回归（离线分享备用目录 HTTP 网关错误退避重试期间停用插件，重试发包前必须拦截且不再调用传输层）。
+  // 覆盖缺口：此前 readShareAvailabilityCatalog 未将插件 preSend 传入 shareAvailabilityRequest 的 baseUrl 动态钩子。
+  // 最小失败输入（unit）：首次目录 HTTP 返回 503 进入退避等待，等待期间撤销 preSend，推进计时器后断言 net.fetch 仅被调用 1 次。
+  it('aborts offline-share standby catalog HTTP retry before hitting transport when preSend is revoked during backoff', async () => {
+    vi.useFakeTimers();
+    try {
+      let authorized = true;
+      const firstAttempt = Promise.withResolvers<void>();
+      f.request.mockImplementation((...args: Parameters<typeof realApi.serverApiFetch>) =>
+        realApi.serverApiFetch(...args));
+      f.netFetch.mockImplementation(async () => {
+        firstAttempt.resolve();
+        return new Response(JSON.stringify({ code: 'GATEWAY_ERROR', message: 'bad gateway' }), {
+          status: 503,
+          headers: { 'content-type': 'application/json' },
+        });
+      });
+
+      const pending = readShareAvailabilityCatalog('share', {
+        preSend: () => {
+          if (!authorized) throw new Error('PLUGIN_REVOKED');
+        },
+      });
+      const rejection = expect(pending).rejects.toThrow('PLUGIN_REVOKED');
+
+      await firstAttempt.promise;
+      await vi.advanceTimersByTimeAsync(1);
+      // Plugin permission is revoked while serverApiFetch is waiting in transient gateway retry backoff.
+      authorized = false;
+      await vi.advanceTimersByTimeAsync(10_000);
+
+      await rejection;
+      expect(f.netFetch).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit (server-channel-review / sh-prod 404 polling): foreground link-open and
+  // task-open callers hit /prepare on every retry and every V1 direct task open
+  // without backoff, plain HTTP_404 skipped standby lease invalidation / lookup
+  // null fallback, and encrypted-only mode still hit legacy availability endpoints.
+  it('backs off opportunistic prepare probes, skips direct task leases without a fence, handles HTTP_404, and respects encrypted-only mode', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-03T00:00:00Z'));
+    f.self = 'standby';
+    f.request.mockImplementation(realApi.serverApiFetch);
+    f.invalidate.mockImplementation(realDelegation.invalidateProviderShareDelegation);
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    const prepareCalls = () => f.netFetch.mock.calls.filter(([url]) => String(url).includes('/share/prepare')).length;
+    try {
+      // 1) Opportunistic probe on plain HTTP 404 (without NOT_FOUND business code) backs off 1m -> 2m and suppresses repeat WARNs.
+      f.netFetch.mockImplementation(async () => Response.json({ message: 'Not Found' }, { status: 404 }));
+      await expect(prepareShareAvailability(peer, { opportunistic: true, forLinkOpen: true })).rejects.toMatchObject({ statusCode: 404, code: 'HTTP_404' });
+      expect(prepareCalls()).toBe(1);
+      const warnsAfterFirst = f.log.warn.mock.calls.length;
+      // Inside 1m backoff window: repeated link-open / open probes send zero HTTP requests.
+      await prepareShareAvailability(peer, { opportunistic: true, forLinkOpen: true });
+      await prepareShareAvailability(peer, { opportunistic: true, sessionId: 'other-task' });
+      expect(prepareCalls()).toBe(1);
+
+      // At 1m boundary: second probe fails and escalates to 2m without extra WARNs.
+      vi.setSystemTime(new Date('2026-12-03T00:01:00Z'));
+      await expect(prepareShareAvailability(peer, { opportunistic: true, forLinkOpen: true })).rejects.toMatchObject({ statusCode: 404 });
+      expect(prepareCalls()).toBe(2);
+      expect(f.log.warn.mock.calls.length).toBe(warnsAfterFirst);
+      vi.setSystemTime(new Date('2026-12-03T00:02:59Z'));
+      await prepareShareAvailability(peer, { opportunistic: true, forLinkOpen: true });
+      expect(prepareCalls()).toBe(2);
+
+      // 2) Non-opportunistic prepare (active standby lease recheck) still probes live and invalidates on plain HTTP_404.
+      await realDelegation.applyProviderShareDelegation('owner-pc', {
+        op: 'delegate', action: 'grant', shareId: 'share', memberId: 'member', guestDeviceId: 'guest',
+        sessionId: 'standby-task', providerId: 'local', model: 'allowed', generation: 'generation',
+      }, async () => ({ active: true, ownerDeviceId: 'owner-pc', generation: 'generation', expiresAt: Date.now() + 60_000 }), true);
+      f.leases = realDelegation.delegatedProviderShareLeases();
+      await expect(prepareShareAvailability(peer)).rejects.toMatchObject({ statusCode: 404, code: 'HTTP_404' });
+      expect(prepareCalls()).toBe(3);
+      expect(realDelegation.delegatedProviderShareSessionAllowed(peer, 'standby-task')).toBe(false);
+      await expect(lookupShareAvailability('share', 'standby-task')).resolves.toBeNull();
+
+      // 3) Valid direct non-availability lease skips opportunistic /prepare for that session (or link-open)
+      // when no legacy standby fence exists, but still probes unleased sessions or when a clean fence exists.
+      resetAllStandbySyncBackoff();
+      f.netFetch.mockClear();
+      await realDelegation.applyProviderShareDelegation('owner-pc', {
+        op: 'delegate', action: 'grant', shareId: 'share', memberId: 'member', guestDeviceId: 'guest',
+        sessionId: 'direct-task', providerId: 'local', model: 'allowed', generation: 'generation',
+      }, async () => ({ active: true, ownerDeviceId: 'owner-pc', generation: 'generation', expiresAt: Date.now() + 60_000 }), false);
+      f.leases = realDelegation.delegatedProviderShareLeases();
+      await prepareShareAvailability(peer, { opportunistic: true, forLinkOpen: true });
+      await prepareShareAvailability(peer, { opportunistic: true, sessionId: 'direct-task' });
+      expect(prepareCalls()).toBe(0);
+      // Unleased second task still probes once.
+      f.netFetch.mockResolvedValueOnce(Response.json({ message: 'Not Found' }, { status: 404 }));
+      await expect(prepareShareAvailability(peer, { opportunistic: true, sessionId: 'second-task' })).rejects.toMatchObject({ statusCode: 404 });
+      expect(prepareCalls()).toBe(1);
+      // Dormant clean legacy fence forces live probe on first open despite direct lease.
+      resetAllStandbySyncBackoff();
+      fs.writeFileSync(path.join(f.root, 'provider-share-standby-members.json'), JSON.stringify({ members: { [peer]: { joinedAt: 1 } } }));
+      f.netFetch.mockResolvedValueOnce(Response.json({ message: 'Not Found' }, { status: 404 }));
+      await expect(prepareShareAvailability(peer, { opportunistic: true, sessionId: 'direct-task' })).rejects.toMatchObject({ statusCode: 404 });
+      expect(prepareCalls()).toBe(2);
+
+      // 4) Remote control off skips opportunistic prepare; encrypted-only mode skips all legacy availability sync/probes.
+      resetAllStandbySyncBackoff();
+      f.netFetch.mockClear();
+      f.remote = false;
+      await prepareShareAvailability(peer, { opportunistic: true, forLinkOpen: true });
+      expect(f.netFetch).not.toHaveBeenCalled();
+
+      f.remote = true;
+      f.self = 'owner-pc';
+      f.legacyAllowed = false;
+      await recordStandbyUsage(
+        { shareId: 'share', memberId: 'member', guestDeviceId: 'guest', sessionId: 's1', generation: 'gen-1' },
+        [{ model: 'allowed', turns: 1, inputTokens: 5, outputTokens: 2, cacheReadTokens: 0, cacheCreateTokens: 0, sdkCostUsd: 0 }],
+      );
+      await publishShareAvailability([owned]);
+      await prepareShareAvailability(peer);
+      await importStandbyUsage('share');
+      await flushStandbyUsage();
+      await expect(lookupShareAvailability('share', 's1')).resolves.toBeNull();
+      expect(f.netFetch).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // Unit (provider-sharing-direct-execution / reapproval fence): a guest with a
+  // dormant clean standby fence that previously entered opportunistic /prepare
+  // backoff without leases must bypass backoff once a direct lease arrives, so
+  // member reapproval still triggers reconcileStandbyGuest and fails closed if
+  // cleanup fails with EBUSY. Minimal failing input: clean fence + 404 backoff +
+  // direct lease within the 1m backoff window + joinedAt bump with EBUSY cleanup.
+  it('bypasses opportunistic prepare backoff for a dormant clean fence once a direct lease exists and fails closed on EBUSY cleanup', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-03T00:00:00Z'));
+    f.self = 'standby';
+    f.request.mockImplementation(realApi.serverApiFetch);
+    f.reconcile.mockImplementation(realGuests.reconcileStandbyGuest);
+    f.invalidate.mockImplementation(realDelegation.invalidateProviderShareDelegation);
+    const peer = providerShareGuestPeer('share', 'member', 'guest');
+    const memberFile = path.join(f.root, 'provider-share-standby-members.json');
+    const prepareCalls = () => f.netFetch.mock.calls.filter(([url]) => String(url).includes('/share/prepare')).length;
+    try {
+      // 1) Dormant clean fence with no leases hits 404 -> enters 1m backoff and skips repeat link-open probes.
+      fs.writeFileSync(memberFile, JSON.stringify({ members: { [peer]: { joinedAt: 1 } } }));
+      f.netFetch.mockResolvedValueOnce(Response.json({ message: 'Not Found' }, { status: 404 }));
+      await expect(prepareShareAvailability(peer, { opportunistic: true, forLinkOpen: true })).rejects.toMatchObject({ statusCode: 404 });
+      expect(prepareCalls()).toBe(1);
+      await prepareShareAvailability(peer, { opportunistic: true, forLinkOpen: true });
+      expect(prepareCalls()).toBe(1);
+
+      // 2) Still inside the 1m backoff window (+10s), O grants a direct non-availability lease.
+      vi.setSystemTime(new Date('2026-12-03T00:00:10Z'));
+      await realDelegation.applyProviderShareDelegation('owner-pc', {
+        op: 'delegate', action: 'grant', shareId: 'share', memberId: 'member', guestDeviceId: 'guest',
+        sessionId: 'direct-task', providerId: 'local', model: 'allowed', generation: 'generation',
+      }, async () => ({ active: true, ownerDeviceId: 'owner-pc', generation: 'generation', expiresAt: Date.now() + 60_000 }), false);
+      f.leases = realDelegation.delegatedProviderShareLeases();
+      expect(realDelegation.delegatedProviderShareSessionAllowed(peer, 'direct-task')).toBe(true);
+
+      // 3) Opportunistic prepare on open MUST bypass backoff, verify joinedAt live, persist pendingCleanup, and fail closed.
+      realGuests.configureStandbyGuestCleanup(async () => { throw Object.assign(new Error('busy'), { code: 'EBUSY' }); });
+      f.netFetch.mockResolvedValueOnce(Response.json({
+        ownerDeviceId: 'owner-pc', groupProviderId: 'group', revision: 1, allowFast: false, joinedAt: 2, assignments: [],
+      }));
+      await expect(prepareShareAvailability(peer, { opportunistic: true, sessionId: 'direct-task' })).rejects.toThrow('busy');
+      expect(prepareCalls()).toBe(2);
+      expect(realGuests.standbyGuestFenceState(peer)).toBe('pending_cleanup');
+      expect(realDelegation.delegatedProviderShareGuestAccess(peer)).toBeNull();
+      expect(realDelegation.delegatedProviderShareSessionAllowed(peer, 'direct-task')).toBe(false);
     } finally {
       vi.useRealTimers();
     }

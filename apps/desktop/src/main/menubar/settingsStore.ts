@@ -11,8 +11,10 @@ import path from 'node:path';
 
 import {
   DEFAULT_MENUBAR_SETTINGS,
+  MENUBAR_ROUTING_SCOPES,
   MENUBAR_STATUS_TEXT_MODES,
   MENUBAR_USAGE_SCOPES,
+  type MenubarRoutingScopeId,
   type MenubarSettings,
   type MenubarSettingsPatch,
 } from '../../shared/menubarQuota.js';
@@ -49,6 +51,8 @@ export function normalizeMenubarSettings(raw: unknown): MenubarSettings {
     privacy: typeof r.privacy === 'boolean' ? r.privacy : d.privacy,
     currency: r.currency === 'USD' || r.currency === 'CNY' ? r.currency : d.currency,
     scope: MENUBAR_USAGE_SCOPES.includes(r.scope as never) ? (r.scope as MenubarSettings['scope']) : d.scope,
+    // No default: until the user picks a scope in the panel, main chooses (merged providers first).
+    ...(MENUBAR_ROUTING_SCOPES.includes(r.routingScope as never) ? { routingScope: r.routingScope as MenubarRoutingScopeId } : {}),
   };
 }
 
@@ -71,6 +75,7 @@ export function sanitizeMenubarSettingsPatch(raw: unknown): MenubarSettingsPatch
             : typeof r[key] === 'boolean';
     if (valid) (patch as Record<string, unknown>)[key] = normalized[key];
   }
+  if (normalized.routingScope && 'routingScope' in r) patch.routingScope = normalized.routingScope;
   return patch;
 }
 
@@ -92,5 +97,26 @@ export function writeMenubarSettings(patch: MenubarSettingsPatch): MenubarSettin
   return store.read();
 }
 
-/** New-computer setup: values the user changed here (docs/product-rules/new-device-setup-migration.md). */
-export const menubarPortableSettings = portableOverrideSettings(store);
+const REMOTE_MENUBAR_SOURCE_PREFIX = 'remote:';
+
+function stripRemoteMenubarIds(values: Record<string, unknown>): Record<string, unknown> {
+  const out: Record<string, unknown> = { ...values };
+  for (const key of ['order', 'hidden', 'shown'] as const) {
+    if (!Array.isArray(out[key])) continue;
+    const raw = out[key] as unknown[];
+    const filtered = raw.filter(
+      (id): id is string => typeof id === 'string' && !id.startsWith(REMOTE_MENUBAR_SOURCE_PREFIX),
+    );
+    if (filtered.length === 0 && raw.length > 0) {
+      delete out[key];
+    } else {
+      out[key] = filtered;
+    }
+  }
+  return out;
+}
+
+/** New-computer setup: values the user changed here, minus device-bound `remote:` source ids (docs/product-rules/new-device-setup-migration.md). */
+export const menubarPortableSettings = portableOverrideSettings(store, {
+  filter: stripRemoteMenubarIds,
+});

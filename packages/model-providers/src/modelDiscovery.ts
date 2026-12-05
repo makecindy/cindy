@@ -1,18 +1,52 @@
+import { parseCopilotAccountUrl } from './copilotAccountUrl.js';
 import { discoveredMagpieSource } from './modelSource.js';
 import {
   pickModelMetadata,
   type DiscoveredModel,
+  type ModelMetadata,
 } from "./modelMetadataLayers.js";
+
+/** Public OpenAI's ID-only catalog omits the endpoint required by these models. */
+export function openAiSpecializedModelDefaults(id: string, baseUrl: string | undefined): ModelMetadata | undefined {
+  if (!baseUrl || !id.startsWith('gpt-')) return undefined;
+  try {
+    const url = new URL(baseUrl);
+    if (url.origin !== 'https://api.openai.com' || url.pathname.replace(/\/+$/, '') !== '/v1'
+        || url.username || url.password || url.search || url.hash) return undefined;
+  } catch {
+    return undefined;
+  }
+  switch (id) {
+    case 'gpt-5-search-api':
+      return { mode: 'web_search', nativeApi: 'openai-completions' };
+    case 'gpt-transcribe':
+      return { mode: 'audio_transcription', nativeApi: 'openai-audio-transcriptions' };
+    case 'gpt-live-transcribe':
+      return { mode: 'realtime', nativeApi: null, modalities: { input: ['audio'], output: ['text'] } };
+    case 'gpt-realtime-translate':
+      // The translation session has its own endpoint and cannot run a voice-agent session.
+      return { mode: 'realtime', nativeApi: null, modalities: { input: ['audio'], output: ['audio', 'text'] } };
+    default:
+      return undefined;
+  }
+}
 
 /** The official Copilot account endpoints share one models discovery contract. */
 export function copilotModelsUrl(value: string): URL | undefined {
-  let url: URL;
-  try { url = new URL(value); } catch { return undefined; }
-  if (url.protocol !== 'https:' || url.port || url.username || url.password
-    || !/^api\.(?:(?:individual|business|enterprise)\.)?githubcopilot\.com$/.test(url.hostname)
-    || !/^\/(?:v1\/?|(?:v1\/)?models\/?)?$/.test(url.pathname)) return undefined;
+  const url = parseCopilotAccountUrl(value);
+  if (!url || !/^\/(?:v1\/?|(?:v1\/)?models\/?)?$/.test(url.pathname)) return undefined;
   url.pathname = '/models';
   return url;
+}
+
+function copilotEndpointApi(endpoints: unknown) {
+  if (!Array.isArray(endpoints)) return undefined;
+  if (endpoints.includes('/responses')) return 'openai-responses';
+  if (endpoints.length === 1) {
+    if (endpoints[0] === '/chat/completions') return 'openai-completions';
+    if (endpoints[0] === '/v1/messages') return 'anthropic-messages';
+  }
+  return null;
 }
 
 /** OpenRouter exposes one unpaginated catalog; Anthropic headers select a rewritten CLI view. */
@@ -138,11 +172,20 @@ export function parseModelsListResponse(
     const generationMethods = item && typeof item === 'object'
       ? (item as { supportedGenerationMethods?: unknown }).supportedGenerationMethods
       : undefined;
-    const google = item && typeof item === 'object'
+    const isGoogleResource = item && typeof item === 'object'
       && typeof (item as { name?: unknown }).name === 'string'
       && (item as { name: string }).name.startsWith('models/')
-      && Array.isArray(generationMethods)
-      && generationMethods.includes('generateContent')
+      && Array.isArray(generationMethods);
+    const googleModelId = isGoogleResource ? (item as { name: string }).name.slice('models/'.length) : '';
+    const googleGenerate = isGoogleResource && generationMethods.includes('generateContent');
+    // Conversational Gemini Live models expose `bidiGenerateContent` instead of `generateContent`.
+    // Exclude dedicated translation streams (`*-translate*`) from conversational voice discovery.
+    const googleLive = isGoogleResource
+      && !googleGenerate
+      && generationMethods.includes('bidiGenerateContent')
+      && /^gemini-[a-z0-9.-]*(?:-live(?:$|-)|-native-audio(?:$|-))/i.test(googleModelId)
+      && !/(?:^|-)(?:translate|transcribe|whisper|asr)(?:$|-)/i.test(googleModelId);
+    const google = (googleGenerate || googleLive)
       ? item as { name: string; displayName?: string; inputTokenLimit?: number; outputTokenLimit?: number }
       : undefined;
     const id =
@@ -263,10 +306,9 @@ export function parseModelsListResponse(
     const openRouterSpeech = sourceUrl !== undefined && isOpenRouterModelsUrl(sourceUrl)
       && Array.isArray(architecture?.output_modalities)
       && architecture.output_modalities.includes('speech');
-    const endpoints = record.supported_endpoints;
-    const copilotApi = copilot && Array.isArray(endpoints)
-      ? (endpoints.includes('/responses') ? 'openai-responses' : null) : undefined;
+    const copilotApi = copilot ? copilotEndpointApi(record.supported_endpoints) : undefined;
     const glmRealtime = glmModels && id === 'glm-realtime-flash';
+    const liveRealtime = glmRealtime || googleLive;
     const discoveredMetadata = { ...nestedLimits, ...pickModelMetadata(record), ...pickModelMetadata({
       nativeApi: record.nativeApi !== undefined ? record.nativeApi
         : record.native_api !== undefined ? record.native_api : copilotApi,
@@ -275,9 +317,9 @@ export function parseModelsListResponse(
       )
         ? { name }
         : {}),
-      mode: record.mode ?? info.mode ?? (glmRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? (openRouterSpeech ? 'audio_speech' : undefined) ??
+      mode: record.mode ?? info.mode ?? (liveRealtime ? 'realtime' : undefined) ?? elevenLabsMode ?? (openRouterSpeech ? 'audio_speech' : undefined) ??
         (isVercel && record.type === 'language' ? 'chat' : isVercel ? record.type : undefined),
-      modalities: modalities ?? (glmRealtime && (record.mode ?? info.mode ?? 'realtime') === 'realtime'
+      modalities: modalities ?? (liveRealtime && (record.mode ?? info.mode ?? 'realtime') === 'realtime'
         ? { input: ['audio', 'text'], output: ['audio', 'text'] } : undefined),
       officialDocs: record.officialDocs,
       description: record.description,
@@ -313,7 +355,7 @@ export function parseModelsListResponse(
           ? [] : undefined),
       supportsToolCalls: Array.isArray(record.supported_parameters)
         ? record.supported_parameters.includes("tools")
-        : info.supports_function_calling ?? capabilities.trained_for_tool_use,
+        : info.supports_function_calling ?? capabilities.trained_for_tool_use ?? (googleLive ? true : undefined),
       reasoningRequired: reasoning?.required ?? reasoning?.mandatory,
       defaultEffort: rawDefault === "none" ? null : rawDefault,
       supportsFastMode: record.supports_fast_mode ?? record.supportsServiceTier ??
