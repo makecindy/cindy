@@ -162,8 +162,9 @@ import {
   usePluginEngineIdentity,
   useRemotePluginEngines,
 } from '@/hooks/usePluginEngines';
-import { PLUGIN_ENGINES_INVOKE, type PluginEngineView } from '../../../../shared/pluginEngines';
+import { PLUGIN_ENGINES_INVOKE, pluginEngineHostRoutedProviderId, type PluginEngineView } from '../../../../shared/pluginEngines';
 import { createIpcError } from '../../../../shared/ipc-errors';
+import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 
 const modes: PluginEngineView['permissionModes'] = [
   { id: 'ask', displayName: 'Ask' },
@@ -979,6 +980,46 @@ describe('agent working modes of a plugin engine', () => {
       fireEvent.click(options[1]!);
     });
     expect(onPermissionModeChange).toHaveBeenCalledWith('acceptEdits');
+  });
+});
+
+// 回归：选择器 §2.1 要求触发按钮显示实际选择。现有自有模型测试不覆盖 @供应商、
+// 且引擎不报模型的草稿；unit（jsdom）渲染真实 ModelSelector，核对按钮文字和读屏名称。
+describe('host-routed plugin engine trigger', () => {
+  const grok = engine('grok-plugin:grok', 'Grok', { hostModelRouting: { protocols: ['openai-responses'] } });
+  const grokId = 'grok-4.7';
+  const row = (id: string, name: string): CatalogModel => ({
+    id, name, contextWindow: 200_000, efforts: [], defaultEffort: null,
+  });
+  const source = (id: string, model: CatalogModel, source: ProviderView['source']): ProviderView => ({
+    id, name: id, source, agents: ['codex'], auth: { method: 'oauth' }, connected: true,
+    routing: { codex: { wireProtocol: 'openai-responses', upstream: 'https://fixture.invalid', authStrategy: 'oauth-passthrough' } },
+    models: { codex: [model] },
+  });
+  const xai = source('xai', row(grokId, 'Grok 4.7'), 'builtin');
+  const renderTrigger = (view: PluginEngineView, hostProviderId: string, modelId: string, providers: ProviderView[]) =>
+    render(React.createElement(ModelSelector, {
+      purpose: 'chat', modelId: 'claude-opus-5', effort: '', vendorKey: 'cc', remoteAgent: undefined,
+      onModelChange: vi.fn(), onEffortChange: vi.fn(), providersOverride: providers,
+      pluginEngines: {
+        engines: [view],
+        active: { providerId: pluginEngineHostRoutedProviderId(view.key, hostProviderId), modelId },
+        onSelect: vi.fn(),
+      },
+    }));
+
+  it('shows the selected model name from the chosen host provider', () => {
+    const unrelated = source('other-source', row(grokId, 'Wrong source name'), 'user');
+    renderTrigger(grok, xai.id, grokId, [unrelated, xai]);
+    const trigger = screen.getByRole('button', { name: 'Select model. Current: Grok · Grok 4.7' });
+    expect(trigger.textContent).toBe('Grok 4.7');
+  });
+
+  it('keeps the unavailable label when only another source knows the model', () => {
+    const unrelated = source('other-source', row(grokId, 'Wrong source name'), 'user');
+    renderTrigger(grok, xai.id, grokId, [unrelated]);
+    const trigger = screen.getByRole('button', { name: 'Select model. Current: Grok · Model details unavailable' });
+    expect(trigger.textContent).not.toContain(grokId);
   });
 });
 
