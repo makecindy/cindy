@@ -12,6 +12,7 @@ import {
   Suspense,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -662,7 +663,11 @@ function SplitPanePreviewScope({
   paneKey: string;
   children: ReactNode;
 }) {
-  const ancestors = useMemo(() => [paneKey], [paneKey]);
+  const parentAncestors = useContext(WorkGroupPreviewAncestors);
+  const ancestors = useMemo(
+    () => [...parentAncestors, paneKey],
+    [parentAncestors, paneKey],
+  );
   return (
     <WorkGroupPreviewAncestors.Provider value={ancestors}>
       <PreviewHostScope.Provider value={paneKey}>{children}</PreviewHostScope.Provider>

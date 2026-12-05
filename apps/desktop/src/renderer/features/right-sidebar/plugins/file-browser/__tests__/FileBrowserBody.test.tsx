@@ -10,6 +10,7 @@ import type { FileBrowserState } from '../index';
 import '../index';
 import { getTabKind } from '../../../registry';
 import { saveExpandedSet } from '@/features/cc-agent/workdir-browse/lib/expandedStore';
+import type { TabCloseInterceptor } from '../../../store';
 
 vi.mock('@/components/chat/ImageLightbox', () => ({ ImageLightbox: () => null }));
 vi.mock('@/features/cc-agent/workdir-browse/hooks/useConfirmSwitchAwayIfDirty', () => ({
@@ -17,7 +18,12 @@ vi.mock('@/features/cc-agent/workdir-browse/hooks/useConfirmSwitchAwayIfDirty', 
 }));
 afterEach(() => vi.unstubAllGlobals());
 
-function mountBrowser(workdir: string, initial: FileBrowserState, save = (_state: FileBrowserState) => {}) {
+function mountBrowser(
+  workdir: string,
+  initial: FileBrowserState,
+  save = (_state: FileBrowserState) => {},
+  setCloseInterceptor: (interceptor: TabCloseInterceptor | null) => () => void = () => () => {},
+) {
   function Tab() {
     const [state, setState] = useState(initial);
     return <FileBrowserBody
@@ -26,12 +32,52 @@ function mountBrowser(workdir: string, initial: FileBrowserState, save = (_state
           const next = Object.assign({}, state, patch);
           save(next);
           setState(next);
-        }, onVisibilityChange: vi.fn(), setCloseInterceptor: () => () => {} }}
+        }, onVisibilityChange: vi.fn(), setCloseInterceptor }}
       state={state}
     />;
   }
   return render(<Tab />);
 }
+
+// 测试价值
+// - 生产入口与可观察结果：关闭 file-browser 侧栏页签会先调用注册的 close interceptor；
+//   有 viewer-local 未保存标注时关闭被否决，焦点回到浮窗编辑器。
+// - Bug／规则依据：#11952 round 66 review PRRT_kwDOTgdRUs7AKVpy。
+// - 现有覆盖缺口：既有文件浏览器测试只覆盖目录读取、HTML 预览与远端暂停，没有覆盖页签卸载守卫。
+// - 最小失败输入：tabId=browser + 该 tab 的未保存预览标记 -> 调用 close interceptor；修复前没有注册守卫。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+it('keeps a file-browser tab open while its unsaved annotation preview is open', async () => {
+  let interceptor: TabCloseInterceptor | undefined;
+  const setCloseInterceptor = vi.fn((next: TabCloseInterceptor | null) => {
+    interceptor = next ?? undefined;
+    return () => {
+      if (interceptor === next) interceptor = undefined;
+    };
+  });
+  vi.stubGlobal('electronAPI', {
+    fileBrowser: {
+      listDir: async () => [], onEvent: () => () => {}, startWatch: vi.fn(), stopWatch: vi.fn(),
+    },
+    search: { onEvent: () => () => {} },
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+  const marker = document.createElement('div');
+  marker.dataset.previewAnnotationUnsaved = 'true';
+  marker.dataset.previewHost = 'browser';
+  marker.dataset.previewAncestorHosts = JSON.stringify(['browser']);
+  marker.tabIndex = -1;
+  document.body.append(marker);
+  try {
+    const view = mountBrowser('/project', { selectedFilePath: null }, undefined, setCloseInterceptor);
+    await waitFor(() => expect(interceptor).toBeTypeOf('function'));
+    const outcome = await interceptor?.();
+    expect(outcome).toBe(false);
+    expect(document.activeElement).toBe(marker);
+    view.unmount();
+  } finally {
+    marker.remove();
+  }
+});
 
 // #11392, unit: a root watcher failure with a cached child made the visible
 // retry button a no-op. Hook tests cannot exercise which action that button runs.

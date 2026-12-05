@@ -1244,7 +1244,9 @@ function ImageLightboxContent({
         (stroke) => !removed.some((entry) => sameStrokePoints(entry, stroke)),
       );
       reconciled = [...base, ...added];
-      baselineStrokesRef.current = currentParentStrokes;
+      // The baseline must exclude strokes this discard/undo removed from the
+      // parent snapshot; otherwise a later discard republishes them.
+      baselineStrokesRef.current = base;
       setRedoStack([]);
     }
     strokesRef.current = reconciled;

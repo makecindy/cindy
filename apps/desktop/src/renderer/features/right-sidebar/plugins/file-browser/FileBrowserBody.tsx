@@ -43,6 +43,7 @@ import { isGlobalDropIntercepted } from '@/lib/globalDropIntercept';
 import { useFileBrowserPreference } from '@/hooks/useFileBrowserPreference';
 import { toast } from '@/lib/toast';
 import { ImageLightbox, imageSourceSnapshotFields } from '@/components/chat/ImageLightbox';
+import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
 import {
   useSessionScopedTreeWidth,
   TREE_MIN_WIDTH,
@@ -154,6 +155,12 @@ function FileBrowserBodyWithWorkdir({
   const [windowHidden, setWindowHidden] = useState(isWindowHidden);
   useEffect(() => window.electronAPI?.onWindowHiddenChange?.(setWindowHidden), []);
   const visible = active !== false && shellVisible !== false && documentVisible && !windowHidden;
+  // A portaled image editor is outside this tab's DOM, so tab teardown must
+  // settle its viewer-local strokes through the same host predicate.
+  useEffect(
+    () => ctx.setCloseInterceptor(() => !focusAnnotationPreviewForHost(ctx.tabId)),
+    [ctx, ctx.tabId],
+  );
   // 设置页「显示被忽略的目录」开关(默认关)。进 useFileTree 的 store key →
   // 切换开关会换一份 store,listDir 与 watcher 都用新 matcher 重建,
   // 目录列表立即重新拉取(不需要用户手动刷新)。

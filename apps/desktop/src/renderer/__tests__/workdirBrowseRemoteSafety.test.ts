@@ -70,6 +70,11 @@ const userMessageSource = readFileSync(
   'utf8',
 );
 
+const rightSidebarShellSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'right-sidebar', 'RightSidebarShell.tsx'),
+  'utf8',
+);
+
 let sessionSeq = 0;
 function session(partial: Partial<Session>): Session {
   sessionSeq += 1;
@@ -371,6 +376,28 @@ describe('workdir browse remote safety', () => {
     expect(
       userMessageSource.match(/setEditingWithPreviewGuard\(false\)/g)?.length,
     ).toBeGreaterThanOrEqual(2);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：关闭单个侧栏页签、关闭其他、关闭所有及历史页签清理都要先守住
+  //   viewer-local 未保存标注；每个 tab 子树发布稳定宿主与祖先宿主标识。
+  // - Bug／规则依据：#11952 round 66 review PRRT_kwDOTgdRUs7AKVpy。
+  // - 现有覆盖缺口：文件浏览器 interceptor 测试只覆盖注册入口，未覆盖 Shell 的批量关闭与宿主发布。
+  // - 最小失败输入：带未保存预览的 tab -> close others/all；修复前批量入口直接 closeTab。
+  // - tier：guard；新增一份 guard-tier 源码读取，断言跨文件接线。
+  it('guards sidebar tab teardown with one tab-scoped preview predicate', () => {
+    expect(rightSidebarShellSource).toContain(
+      'if (focusAnnotationPreviewForHost(tabId)) return;',
+    );
+    expect(
+      rightSidebarShellSource.match(/focusAnnotationPreviewForHosts\(targets\)/g)?.length,
+    ).toBe(2);
+    expect(rightSidebarShellSource).toContain(
+      '<WorkGroupPreviewAncestors.Provider value={previewAncestorHosts}>',
+    );
+    expect(rightSidebarShellSource).toContain(
+      '<PreviewHostScope.Provider value={tab.id}>',
+    );
   });
 
   it('keeps empty workdir from reading local files', () => {

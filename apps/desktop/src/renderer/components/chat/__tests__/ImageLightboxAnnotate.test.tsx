@@ -1395,6 +1395,102 @@ describe('ImageLightbox annotate mode', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：两个兄弟编辑器共享父草稿；较旧编辑器放弃自己的笔迹后，
+  //   后续 Close → Discard 不能再把已放弃的笔迹写回附件。
+  // - Bug／规则依据：#11952 round 66 review PRRT_kwDOTgdRUs7AKVp1。
+  // - 现有覆盖缺口：兄弟编辑器保存/reconcile 用例没有覆盖 discard 基线与第二次 discard。
+  // - 最小失败输入：A 画 X -> B 画 Y -> A 放弃 -> A 关闭并选择放弃；修复前最后草稿恢复 [X, Y]。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('does not resurrect discarded strokes in a reconciled sibling editor', async () => {
+    const onDraftChange = vi.fn();
+    function Host() {
+      const [strokes, setStrokes] = useState<Stroke[]>([]);
+      const annotationEdit = {
+        initialStrokes: strokes,
+        onDraftChange: ({ strokes: next }: { strokes: Stroke[] }) => {
+          onDraftChange({ strokes: next });
+          setStrokes(next);
+        },
+        onSave: vi.fn(),
+      };
+      return (
+        <ConfirmDialogProvider>
+          <ImageLightbox
+            src={SRC}
+            onClose={vi.fn()}
+            initialStrokes={strokes}
+            annotationEdit={annotationEdit}
+          />
+          <ImageLightbox
+            src={SRC}
+            onClose={vi.fn()}
+            initialStrokes={strokes}
+            annotationEdit={annotationEdit}
+          />
+        </ConfirmDialogProvider>
+      );
+    }
+    render(<Host />);
+    const images = Array.from(document.body.querySelectorAll<HTMLImageElement>('img'));
+    expect(images).toHaveLength(2);
+    images.forEach(loadImage);
+    const panels = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[data-lightbox-layer]'),
+    );
+    expect(panels).toHaveLength(2);
+    fireEvent.click(within(panels[0]).getByRole('button', { name: label('chat.media.annotate') }));
+    fireEvent.click(within(panels[1]).getByRole('button', { name: label('chat.media.annotate') }));
+
+    drawStrokeAt(images[0], { x: 10, y: 10 }, { x: 40, y: 40 });
+    await waitFor(() =>
+      expect(onDraftChange.mock.calls.at(-1)?.[0].strokes).toHaveLength(1),
+    );
+    drawStrokeAt(images[1], { x: 60, y: 60 }, { x: 90, y: 90 });
+    await waitFor(() =>
+      expect(onDraftChange.mock.calls.at(-1)?.[0].strokes).toHaveLength(2),
+    );
+    const combined = onDraftChange.mock.calls.at(-1)?.[0].strokes as Stroke[];
+    const siblingStroke = combined[1];
+
+    await act(async () => {
+      fireEvent.click(
+        within(panels[0]).getByRole('button', { name: label('chat.media.annotateDiscard') }),
+      );
+    });
+    const discardDialog = await screen.findByRole('alertdialog');
+    await act(async () => {
+      fireEvent.click(
+        within(discardDialog).getByRole('button', {
+          name: label('chat.media.annotateDiscardConfirmAction'),
+        }),
+      );
+    });
+    await waitFor(() =>
+      expect(onDraftChange.mock.calls.at(-1)?.[0].strokes).toEqual([siblingStroke]),
+    );
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+
+    await act(async () => {
+      fireEvent.click(
+        within(panels[0]).getByRole('button', { name: label('chat.lightbox.close') }),
+      );
+    });
+    const closeDialog = screen.queryByRole('alertdialog');
+    if (closeDialog) {
+      await act(async () => {
+        fireEvent.click(
+          within(closeDialog).getByRole('button', {
+            name: label('chat.media.annotateDiscardConfirmAction'),
+          }),
+        );
+      });
+    }
+    await waitFor(() =>
+      expect(onDraftChange.mock.calls.at(-1)?.[0].strokes).toEqual([siblingStroke]),
+    );
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：ImageLightbox 的集合实时元数据与独立离开结算；清空草稿后返回
   //   不复活旧笔迹；独立关闭保存期间的新宿主请求在保存完成后仍被应用。
   // - Bug／规则依据：#11952 round 14 review PRRT_kwDOTgdRUs66r4HB、
