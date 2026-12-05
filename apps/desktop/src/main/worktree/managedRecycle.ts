@@ -366,10 +366,11 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       await assertManagedResourcePath(meta, store.getAllPaths());
       // Temporary-folder purges delete old files, .git included, and leave the folders behind.
       // Close the alert without deleting unverified paths or unregistering a live resource.
-      if (!(await hasGitLink(meta.path)) && await isEmptiedWorktree(meta.path)) {
+      if ((record.phase === 'pending' || record.phase === 'snapshotted')
+        && !(await hasGitLink(meta.path)) && await isEmptiedWorktree(meta.path)) {
         if (!(await canRemove())) return defer('referenced-before-removal');
         if (await directoryIdentity(meta.path) !== identity) return defer('directory-replaced');
-        if (!(await hasGitLink(meta.path))) {
+        if (!(await hasGitLink(meta.path)) && await isEmptiedWorktree(meta.path)) {
           record.retryPolicy = { ...policy, state: 'kept' };
           record.reason = 'git-metadata-missing';
           record.nextAttemptAt = 0;

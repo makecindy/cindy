@@ -228,6 +228,24 @@ describe('shared worktree recycling', () => {
     expect(state.registry.has(meta.sessionId)).toBe(true);
     expect(onRemoved).not.toHaveBeenCalled();
   });
+  it('pauses for missing Git data if a draft appears while rechecking the owner of an emptied worktree', async () => {
+    await emptyWorktreeContents();
+    const record = (await readRecycleRecord(meta.path))!;
+    await writeRecycleRecord({ ...record, attempts: 2,
+      retryPolicy: { state: 'retrying', failures: 2, failedWorkMs: 0 },
+    });
+    const draft = path.join(meta.path, 'src', 'nested', 'notes.txt');
+    const canRemove = vi.fn(async () => {
+      await fs.writeFile(draft, 'new draft');
+      return true;
+    }).mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+    expect(await recycleManagedWorktree(meta, { canRemove })).toBe(false);
+    expect(await readRecycleRecord(meta.path)).toMatchObject({
+      phase: 'pending', reason: 'git-metadata-missing', retryPolicy: { state: 'paused' },
+    });
+    expect(await fs.readFile(draft, 'utf8')).toBe('new draft');
+    expect(physicalRm).not.toHaveBeenCalled();
+  });
   it.each([
     ['a file', (folder: string) => fs.writeFile(path.join(folder, 'notes.txt'), 'still here')],
     // A link to a folder must never be walked or treated as an empty folder.
@@ -495,7 +513,7 @@ describe('shared worktree recycling', () => {
     });
     expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('uncommitted contents');
   });
-  it('partial EBUSY deletion retries unchanged surviving bytes', async () => {
+  it.each(['saved file', 'empty folders'])('resumes a partial EBUSY deletion with %s remaining', async (residue) => {
     const actual = await vi.importActual<typeof import('../worktree/runtimeLeases')>('../worktree/runtimeLeases');
     vi.mocked(readWorktreeRuntimePaths).mockImplementation(actual.readWorktreeRuntimePaths);
     const borrowerProfile = path.join(state.root, 'borrower-profile');
@@ -503,6 +521,9 @@ describe('shared worktree recycling', () => {
       await fs.mkdir(path.join(profile, '.dev-instances'), { recursive: true });
     }
     const rm = fs.rm;
+    const draft = path.join(meta.path, 'draft.txt');
+    const nestedFolder = path.join(meta.path, 'src', 'nested');
+    await fs.mkdir(nestedFolder, { recursive: true });
     const fail = vi.spyOn(fs, 'rm').mockImplementation(async (target, options) => {
       if (String(target) === meta.path) throw Object.assign(new Error('locked'), { code: 'EBUSY' });
       return rm(target, options);
@@ -511,7 +532,11 @@ describe('shared worktree recycling', () => {
       if (args.includes('--show-toplevel')) return { stdout: meta.path };
       if (args.includes('--git-common-dir')) return { stdout: path.join(meta.baseRepo, '.git') };
       if (args.includes('--git-dir')) return { stdout: path.join(meta.baseRepo, '.git', 'worktrees', 'one') };
-      if (args.includes('remove')) { await rm(path.join(meta.path, '.git'), { force: true }); throw new Error('EBUSY'); }
+      if (args.includes('remove')) {
+        await rm(path.join(meta.path, '.git'), { force: true });
+        if (residue === 'empty folders') await rm(draft, { force: true });
+        throw new Error('EBUSY');
+      }
       return { stdout: '' };
     });
     expect(await recycle()).toBe(false);
@@ -519,11 +544,14 @@ describe('shared worktree recycling', () => {
     expect(state.registry.has(meta.sessionId)).toBe(true);
     await expect(fs.stat(path.join(meta.path, '.git'))).rejects.toMatchObject({ code: 'ENOENT' });
     state.userData = borrowerProfile;
-    expect(await fs.readFile(path.join(meta.path, 'draft.txt'), 'utf8')).toBe('uncommitted contents');
+    if (residue === 'saved file') expect(await fs.readFile(draft, 'utf8')).toBe('uncommitted contents');
+    else expect(await fs.readdir(meta.path)).toEqual(['src']);
     state.userData = '';
     fail.mockRestore();
     expect(await recycle()).toBe(true);
     expect(snapshot).toHaveBeenCalledTimes(1);
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
+    expect(state.registry.has(meta.sessionId)).toBe(false);
   });
   it('does not report success when Git returns success but the directory remains', async () => {
     const originalGit = git.getMockImplementation()!;
