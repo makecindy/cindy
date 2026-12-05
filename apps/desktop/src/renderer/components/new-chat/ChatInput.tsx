@@ -1582,10 +1582,8 @@ export function ChatInput({
   }, [onStop]);
   const showStopButtonRef = useRef(showStopButton);
   showStopButtonRef.current = showStopButton;
-  const hasPausedQueue = Boolean(
-    (queuePaused && pendingQueue?.some((item) => !isHiddenPendingQueueClientId(item.clientId))) ||
-      pendingQueue?.[0]?.held === true,
-  );
+  const visibleQueueHead = pendingQueue?.find((item) => !isHiddenPendingQueueClientId(item.clientId));
+  const hasPausedQueue = Boolean(visibleQueueHead && (queuePaused || visibleQueueHead.held === true));
   const hasPausedQueueRef = useRef(hasPausedQueue);
   hasPausedQueueRef.current = hasPausedQueue;
   // Running turns require engine same-turn steer support (`onQueueSteer`), whereas

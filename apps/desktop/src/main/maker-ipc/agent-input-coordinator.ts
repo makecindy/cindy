@@ -873,6 +873,7 @@ interface ActiveTurn {
   /** Display provenance only; never changes input scheduling or execution. */
   replyInputClientIds?: string[];
   item: AgentInputQueuedMessage | null;
+  bypassQueuePause?: boolean;
   /** Original rows reserved for this send; never collapse their delivery identities. */
   batchItems?: AgentInputQueuedMessage[];
   batchPersistedClientIds?: Set<string>;
@@ -3900,14 +3901,12 @@ export class AgentInputCoordinator {
         latest.recovery = null;
         // 视觉 capability 拒绝发生在 Pi RPC 之前，投递结果确定为“未接收”。把原消息
         // 恢复到队首并留下 typed recovery；用户切换到视觉模型后可原样重试。与 ack
-        // 超时不同，这里不暂停队列，因为不存在重复投递风险。marker 已被 Stop/clear
+        // 超时不同，这里不改变队列暂停状态，因为不存在重复投递风险。marker 已被 Stop/clear
         // 清掉时不会进本分支，因此不会把显式丢弃的消息复活。
         if (imagePromptRejected || isPiImageInputUnsupportedError(err)) {
           this.movePreparedItemToQueueFront(latest, item);
           this.movePendingCompactWaitClientIdToFront(latest, item.clientId);
           latest.recovery = { kind: 'queue-head', clientId: item.clientId };
-          latest.queuePaused = false;
-          latest.queuePausedByRestore = false;
         }
         // 投递结果不确定(ack 超时 / post-send abort,见 isSteerDeliveryUncertainError):
         // 把该消息物化到队首(composer 入口的插话不在队列里,不物化则"结果不确定"
@@ -4213,6 +4212,7 @@ export class AgentInputCoordinator {
     assertSharedTaskQueueMutation(sharedTask, sessionId, 'agent.stop');
     if (sharedTask) opts = { ...opts, keepQueue: true };
     const state = this.getState(sessionId);
+    if (state.activeTurn) delete state.activeTurn.bypassQueuePause;
     this.revokeOwnerManualCompanionFailover(state);
     const preserveQueue = opts?.keepQueue === true;
     state.lastStopPreservedQueue = preserveQueue && !opts?.discardActiveInput;
@@ -7456,6 +7456,7 @@ export class AgentInputCoordinator {
     const refreshVersion = state.botCapabilityRefreshVersion;
     const items = this.selectDrainBatch(state, drainHead);
     const replay = this.replayBatches.get(drainHead);
+    const bypassQueuePause = this.pauseBypassInputs.has(drainHead);
     let head = drainHead;
     for (const item of items) {
       this.pauseBypassInputs.delete(item);
@@ -7477,6 +7478,7 @@ export class AgentInputCoordinator {
     this.invalidateAbortBoundaryForNewTurn(state);
     const active: ActiveTurn = {
       item: head,
+      ...(bypassQueuePause ? { bypassQueuePause } : {}),
       ...(items.length > 1 ? { batchItems: items, batchPersistedClientIds: new Set<string>(),
         replyInputClientIds: items.map(item => item.clientId) } : {}),
       delivery: 'turn',
@@ -8622,7 +8624,7 @@ export class AgentInputCoordinator {
     ) {
       return;
     }
-    this.prependQueueHeadIfMissing(latest, item);
+    this.requeueAfterTransientDispatchFailure(latest, active, item);
     latest.error = null;
     clearErrorProjectionSignals(latest);
     latest.stickyError = null;
@@ -9047,7 +9049,7 @@ export class AgentInputCoordinator {
     if (this.abandonAutoResumeAfterTransientFailure(sessionId, latest, item, 'session-running')) {
       return;
     }
-    this.prependQueueHeadIfMissing(latest, item);
+    this.requeueAfterTransientDispatchFailure(latest, active, item);
     latest.error = null;
     clearErrorProjectionSignals(latest);
     latest.stickyError = null;
@@ -9060,6 +9062,15 @@ export class AgentInputCoordinator {
     });
     this.emit(sessionId);
     this.scheduleSessionRunningRetry(sessionId, `send:${reason}`);
+  }
+
+  private requeueAfterTransientDispatchFailure(
+    state: SessionInputState,
+    active: ActiveTurn,
+    item: AgentInputQueuedMessage,
+  ): void {
+    this.prependQueueHeadIfMissing(state, item);
+    if (active.bypassQueuePause && state.pendingQueue[0] === item) this.pauseBypassInputs.add(item);
   }
 
   private retainUnconfirmedSteer(state: SessionInputState, item: AgentInputQueuedMessage): void {

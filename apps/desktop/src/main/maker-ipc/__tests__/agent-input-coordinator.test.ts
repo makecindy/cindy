@@ -24587,6 +24587,85 @@ describe('queue message hold (stop point)', () => {
     expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('a');
   });
 
+  it.each(['CREDENTIAL_SWITCH_BUSY', 'SESSION_RUNNING'] as const)(
+    'retries a direct composer steer after %s without releasing the paused queue',
+    async (code) => {
+      vi.useFakeTimers();
+      const { h, sid } = await withQueued(['a']);
+      h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+
+      h.sendToAgent.mockResolvedValueOnce(hostSendFailure(code, code, { busySessionIds: ['blocker'] }));
+      await expect(h.coordinator.steer(sid, makeItem('urgent', 'urgent'), { touchUserSend: true })).resolves.toBe(true);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(queuedIds(h, sid)).toEqual(['urgent', 'a']);
+
+      if (code === 'CREDENTIAL_SWITCH_BUSY') h.coordinator.onExternalTurnSettled('blocker');
+      else await vi.advanceTimersByTimeAsync(250);
+      await flush();
+
+      expect(h.sendToAgent.mock.calls.map((call) => call[3].persistUserMessage?.clientId)).toEqual(['urgent', 'urgent']);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(queuedIds(h, sid)).toEqual(['a']);
+      expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    },
+  );
+
+  it('does not restore the pause bypass when Stop precedes a transient send result', async () => {
+    vi.useFakeTimers();
+    const { h, sid } = await withQueued(['a']);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+
+    const sendResult = deferred<ReturnType<typeof hostSendFailure>>();
+    h.sendToAgent.mockReturnValueOnce(sendResult.promise);
+    await h.coordinator.steer(sid, makeItem('urgent', 'urgent'), { touchUserSend: true });
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    sendResult.resolve(hostSendFailure('SESSION_RUNNING', 'SESSION_RUNNING'));
+    await flush();
+    await vi.advanceTimersByTimeAsync(250);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedIds(h, sid)).toEqual(['a']);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+  });
+
+  it('keeps the previous queue paused after removing a rejected direct image steer', async () => {
+    const { h, sid } = await withQueued(['a']);
+    h.setAgentKind('acp');
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+
+    await h.coordinator.steer(sid, makeItem('urgent', 'urgent'), { touchUserSend: true });
+    await flush();
+    h.setRunning(true);
+    h.steerToAgent.mockRejectedValueOnce(new TurnDispatchRejectedError('oversized', { diagnostic: 'acp-image-prompt-too-large' }));
+    await expect(h.coordinator.steer(sid, makeItem('image', 'describe this image'), { touchUserSend: true })).resolves.toBe(false);
+    expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'queue-head', clientId: 'image' });
+
+    h.coordinator.remove(sid, 'image');
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedIds(h, sid)).toEqual(['a']);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+  });
+
   it('dispatches a direct composer steer ahead of a held queue head while keeping the stop point intact', async () => {
     const { h, sid } = await withQueued(['a', 'b']);
     h.coordinator.hold(sid, 'a');

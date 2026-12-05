@@ -1863,7 +1863,7 @@ it('routes Cmd+Enter through steer when idle with a paused or held queue while k
       sessionId="held-queue-steer"
       isStreaming={false}
       queuePaused={false}
-      pendingQueue={[makeQueued('q-held', true)]}
+      pendingQueue={[makeQueued('remote-exec-bg:wakeup'), makeQueued('q-held', true)]}
       onQueueSteer={vi.fn()}
       onSend={onSendHeld}
     />,
