@@ -1111,42 +1111,40 @@ export function resolveMemberCapacityWeights(
   }
 
   // Pass 1: Own calibrated members.
-  const direct = new Map<
-    string,
-    { weight: number; fullUsd: number | null; fullTokens: number | null; family: string; tier: NormalizedCapacityPlanTier | null }
-  >();
-  for (const row of parsed) {
-    if (!row.est) continue;
+  const direct = parsed.map((row) => {
+    if (!row.est) return null;
     const ownUsd = row.est.fullUsd && row.est.fullUsd > 0 ? row.est.fullUsd : null;
     const ownWt = row.est.fullWeightedTokens && row.est.fullWeightedTokens > 0 ? row.est.fullWeightedTokens : null;
     const ownTokens = row.est.fullTokens && row.est.fullTokens > 0 ? row.est.fullTokens : null;
     if (ownUsd !== null) {
-      direct.set(row.member.id, {
+      return {
         weight: ownUsd,
         fullUsd: ownUsd,
         fullTokens: ownTokens,
         family: row.family,
         tier: row.tier,
-      });
-    } else if (ownWt !== null) {
+      };
+    }
+    if (ownWt !== null) {
       const ratio =
         medianPositive(familyUsdPerWeighted.get(row.family) ?? []) ??
         DEFAULT_USD_PER_MILLION_WEIGHTED_TOKENS / 1_000_000;
-      direct.set(row.member.id, {
+      return {
         weight: Math.max(CAPACITY_MIN_FULL_USD, ownWt * ratio),
         fullUsd: null,
         fullTokens: ownTokens,
         family: row.family,
         tier: row.tier,
-      });
+      };
     }
-  }
+    return null;
+  });
 
   // Group calibrated peers by `(family, tierKey)` and by `family` (with known tier).
   const byFamilyTier = new Map<string, { weights: number[]; usds: number[]; tokens: number[] }>();
   const byFamilyWithTier = new Map<string, Array<{ weight: number; fullUsd: number | null; fullTokens: number | null; multiplier: number }>>();
-  for (const entry of direct.values()) {
-    if (entry.tier) {
+  for (const entry of direct) {
+    if (entry?.tier) {
       const key = `${entry.family}|${entry.tier.tierKey}`;
       const bucket = byFamilyTier.get(key) ?? { weights: [], usds: [], tokens: [] };
       bucket.weights.push(entry.weight);
@@ -1166,13 +1164,13 @@ export function resolveMemberCapacityWeights(
   }
 
   // Pass 2: Resolve every member with calibrated / tier-calibrated / tier-scaled / plan-prior.
-  const preliminary = parsed.map((row) => {
+  const preliminary = parsed.map((row, index) => {
     const shortFullTokens =
       row.shortEst?.fullTokens && row.shortEst.fullTokens > 0 ? row.shortEst.fullTokens : null;
     const shortFullUsd =
       row.shortEst?.fullUsd && row.shortEst.fullUsd > 0 ? row.shortEst.fullUsd : null;
 
-    const own = direct.get(row.member.id);
+    const own = direct[index];
     if (own) {
       return {
         id: row.member.id,

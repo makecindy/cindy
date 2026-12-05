@@ -308,7 +308,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     return built;
   };
   const orderOf = new Map(host.visible.map((source, index) => [source.id, index]));
-  const accountKeys = new Map(host.visible.map((source) => [source.id, accountKeyOf(source)]));
+  const visibleById = new Map(host.visible.map((source) => [source.id, source]));
 
   const expiringLine = (count: number): string => t('headline.sentence', { text: t('routing.expiring', { count, n: count }) });
   const alertFor = (built: readonly Built[]): MenubarQuotaAlert | undefined =>
@@ -707,13 +707,35 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const expiringBuckets = built.flatMap((item) => item.expiring);
     const uniqueExpiring = earliestExpiringPerAccount(expiringBuckets)
       .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
-    const scopeMembers = built.flatMap((item) => item.ownPoolMembers).map((member) => id === 'routes' ? member : {
-      ...member, dedupeKey: accountKeys.get(member.id) ?? member.dedupeKey,
+    const measured = built.flatMap((item) => item.ownPoolMembers);
+    const invitations = new Map(uniqueExpiring.map((item) => [item.key, item]));
+    const byAccount = new Map<string, QuotaPoolMemberInput[]>();
+    if (id !== 'routes') for (const member of measured) {
+      const source = visibleById.get(member.id);
+      const key = source ? accountKeyOf(source) : (member.dedupeKey ?? member.id);
+      const accounts = byAccount.get(key) ?? [];
+      accounts.push(member);
+      byAccount.set(key, accounts);
+    }
+    const scopeMembers = id === 'routes' ? measured : [...byAccount].flatMap(([key, accounts]) => {
+      const invitation = invitations.get(key);
+      const first = accounts[0]!;
+      const invited = invitation && accounts.find((member) =>
+        member.id === invitation.item.detailId && (member.dedupeKey ?? member.id) === invitation.poolKey,
+      );
+      if (invited) return [{ ...invited, dedupeKey: key }];
+      if (accounts.length === 1) return [{ ...first, dedupeKey: key }];
+      return [...new Map(accounts.map((member) => [member.id, member])).values()].map((member) => {
+        const source = visibleById.get(member.id);
+        const canonical = source ? host.read(source).poolMember : undefined;
+        return { ...(canonical ?? member), dedupeKey: key };
+      });
     });
     const scopePool = scopeMembers.length > 0 ? computeWeightedQuotaPool(scopeMembers, host.nowMs) : null;
-    const expiringPercent = uniqueExpiring.length > 0
-      ? (summarizePoolExpiring(id === 'routes' ? earliestExpiringPerAccount(expiringBuckets.map((leaf) => ({ ...leaf, key: leaf.poolKey }))) : uniqueExpiring, scopePool)?.poolPercent ?? null)
-      : null;
+    const scopeExpiring = id === 'routes'
+      ? earliestExpiringPerAccount(expiringBuckets.map(({ poolKey, name, remaining, resetsAt }) => ({ key: poolKey, name, remaining, resetsAt })))
+      : uniqueExpiring.map(({ key, name, remaining }) => ({ key, name, remaining }));
+    const expiringPercent = summarizePoolExpiring(scopeExpiring, scopePool)?.poolPercent ?? null;
     const expiringItems = uniqueExpiring.map((entry) => entry.item);
     return {
       id,

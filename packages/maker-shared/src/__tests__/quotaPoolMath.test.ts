@@ -409,6 +409,16 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     expect(resolved[1]!.fullUsd).toBeNull();
   });
 
+  it.each([false, true])('keeps a distinct calibration for each quota bucket of one account (reversed: %s)', (reversed) => {
+    const members = [
+      { id: 'engine', dedupeKey: 'engine:claude', name: 'Engine', remainingPercent: 100, capacity: [readyEst({ fullUsd: 100, fullTokens: 20_000_000 })] },
+      { id: 'engine', dedupeKey: 'engine:gemini', name: 'Engine', remainingPercent: 0, resetsAtMs: NOW + 2 * HOUR, capacity: [readyEst({ fullUsd: 900, fullTokens: 180_000_000 })] },
+    ];
+    const pool = computeWeightedQuotaPool(reversed ? [...members].reverse() : members, NOW);
+    expect(pool).toMatchObject({ usableNowPercent: 10, totalFullTokens: 200_000_000, totalRemainingTokens: 20_000_000 });
+    expect(pool.recovery.nextWave).toMatchObject({ projectedPercent: 100, deltaPercent: 90, deltaTokens: 180_000_000 });
+  });
+
   it('calibrates unpriced models via cache-weighted effective tokens and uses 5% threshold for integer local samples', () => {
     const quota = {
       accountScopeKey: 'openai:acct-1',

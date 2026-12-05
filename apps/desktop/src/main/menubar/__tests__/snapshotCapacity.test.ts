@@ -90,6 +90,35 @@ function warmingEstimate(overrides: Partial<SubscriptionCapacityEstimate> = {}):
 }
 
 describe('menubar snapshot capacity presentation', () => {
+  it.each([false, true])('uses the invited bucket for an account also listed on its own (reversed: %s)', (reversed) => {
+    const claude = { id: 'claude', name: 'Claude' };
+    const plugin: MenubarSubscriptionInput = {
+      kind: 'subscription', id: 'engine', providerId: 'engine', family: 'plugin', brand: 'Engine', logoSvg: '',
+      label: 'Same name', accountKeys: ['verified-engine'], account: null, plan: null,
+      credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW,
+      windows: [
+        { kind: 'week', label: 'Claude · Weekly', models: ['claude'], usedPercent: 20, resetsAtMs: NOW + 21_600_000, windowMinutes: 10_080 },
+        { kind: 'week', label: 'Gemini · Weekly', models: ['gemini'], usedPercent: 80, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
+      ],
+      capacity: [readyEstimate({ poolKey: capacityGroupPoolKey('Claude'), fullUsd: 100 }), readyEstimate({ poolKey: capacityGroupPoolKey('Gemini'), fullUsd: 900 })],
+    };
+    const other: MenubarSubscriptionInput = {
+      ...plugin, id: 'other', providerId: 'other', family: 'claude', accountKeys: ['verified-other'],
+      windows: [{ kind: 'week', usedPercent: 30, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 }],
+      capacity: [readyEstimate({ fullUsd: 900 })],
+    };
+    const view = buildMenubarView({ ...makeInput(reversed ? [other, plugin] : [plugin, other]), routes: [{
+      kind: 'merged', id: 'team', name: 'Team', members: [
+        { providerId: 'engine', name: 'Engine', logoSvg: '', models: [claude], partial: true },
+        { providerId: 'other', name: 'Other', logoSvg: '' },
+      ],
+    }] });
+    const scope = view.routing?.scopes[0];
+    expect(scope?.expiringItems?.map((item) => item.detailId)).toEqual(['engine']);
+    expect(scope?.headlineExpiringPercent).toBe(8);
+    expect(view.routing?.nodes['m:team']?.headlineExpiringPercent).toBe(8);
+  });
+
   it('weights a routed model with its capacity group instead of the first calibrated group', () => {
     const plugin: MenubarSubscriptionInput = {
       kind: 'subscription', id: 'engine', providerId: 'engine', family: 'plugin', brand: 'Engine', logoSvg: '',
