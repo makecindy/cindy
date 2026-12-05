@@ -9305,6 +9305,10 @@
           "label": "內建終端機優先接收 Ctrl 快速鍵",
           "description": "焦點在內建終端機內時，保留 Shell、Vim、Tmux 的 Ctrl+B/C/E/K/N/F/R 等按鍵，僅保留 Ctrl+` 跳出。"
         },
+        "vimMode": {
+          "label": "Vim 模式",
+          "description": "在非輸入狀態或輸入框 Normal 模式下按 f 顯示可點擊元素的快速導覽標籤；在訊息輸入框按 Esc 進入 Normal 模式，支援 w/b/e/$/^/d/y/c 等操作。"
+        },
         "voiceInput": {
           "label": "語音輸入快速鍵",
           "description": "在語音輸入設定中配置按住說話與語音轉文字快速鍵"
@@ -17274,6 +17278,9 @@
       "directDoneToast": "已清理 {{count}} 個 worktree，釋放約 {{size}}",
       "directNothingRemoved": "所選 worktree 目前不可自動清理",
       "directFailed": "清理 worktree 失敗"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -26338,5 +26345,37 @@
     "allow": "允許遠端終端",
     "allowHint": "允許已登入的同帳號裝置以目前系統使用者權限在此電腦開啟互動式終端。絕不對共享任務訪客開放；關閉後將立即中斷所有活躍遠端終端。",
     "saveError": "無法更新遠端終端設定，請重試。"
+  },
+  "vimium": {
+    "hintsOverlayAria": "快速導覽標籤",
+    "help": {
+      "title": "Vim 模式快速鍵",
+      "footerHint": "按 ? 或 Esc 關閉；Normal 模式下按 Enter 仍可傳送訊息。",
+      "groups": {
+        "navigation": "快速導覽與捲動",
+        "motions": "輸入框模式與移動",
+        "editing": "輸入框編輯操作"
+      },
+      "items": {
+        "hints": "顯示可點擊元素導覽標籤（Esc 取消）",
+        "scrollMain": "向下 / 向上捲動主顯示區",
+        "scrollHalfPage": "半頁向下 / 向上捲動主顯示區",
+        "scrollSidebar": "向下 / 向上捲動左側導覽列",
+        "toggleHelp": "顯示或關閉目前快速鍵速查",
+        "enterNormal": "進入 Normal 模式（再按一次停止執行中任務）",
+        "enterInsert": "進入 Insert 編輯模式",
+        "moveCharLine": "向左 / 下 / 上 / 右移動",
+        "moveWord": "下一詞首 / 上一詞首 / 詞尾（W/B/E 按空白分詞）",
+        "moveLineEdge": "行首 / 首個非空字元 / 行尾",
+        "moveDocEdge": "跳至文件開頭 / 結尾",
+        "delete": "依範圍刪除 / 刪除整行 / 刪至行尾",
+        "yank": "依範圍複製 / 複製整行",
+        "change": "修改範圍 / 整行 / 至行尾並進入 Insert",
+        "deleteChar": "刪除游標處 / 前一字元 / 取代字元",
+        "paste": "在游標後 / 前貼上",
+        "undoRedo": "復原 / 重做",
+        "countPrefix": "數字前綴重複執行次數"
+      }
+    }
   }
 }
