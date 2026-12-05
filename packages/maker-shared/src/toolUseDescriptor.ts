@@ -635,6 +635,18 @@ export function describeToolUse(
 
 // ── 内部辅助 ────────────────────────────────────────────────────────────────
 
+/** Keep only the small structured target of an ACP step when releasing the full input. */
+export function compactAcpToolInput(toolName: string, input: unknown, acp: AcpToolPresentation): Record<string, string> {
+  const descriptor = describeToolUse(toolName, input, { acp, includeCommandIntent: false });
+  const slim: Record<string, string> = {};
+  // A shortened path could open a different file. Keep the exact path or fall back to the title.
+  const path = descriptor.kind === 'file' ? descriptor.filePath : descriptor.kind === 'search' ? descriptor.path : undefined;
+  if (path && !acp.path && path.length <= 4096) slim.path = path;
+  if (descriptor.kind === 'search' && descriptor.pattern) slim.pattern = truncateToolText(descriptor.pattern, 512);
+  if (descriptor.kind === 'command' && descriptor.command) slim.command = truncateToolText(descriptor.command, 256);
+  return slim;
+}
+
 function fileDescriptor(
   toolName: string,
   action: 'read' | 'edit' | 'create',

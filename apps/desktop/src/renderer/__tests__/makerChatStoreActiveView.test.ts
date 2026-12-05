@@ -1758,10 +1758,11 @@ describe('makerChatStore active view tracking', () => {
     const parallelTool = dbToolUseMessage(
       sessionId,
       'parallel-write',
-      'Write',
-      { file_path: '/repo/src/parallel.ts', content: bigFileBody },
+      'Change file',
+      { TargetFile: '/repo/src/parallel.ts', content: bigFileBody },
       new Date(BASE_TIME.getTime() + 1800).toISOString(),
     );
+    Object.assign(parallelTool.content as object, { acpKind: 'edit' });
     const intervening = Array.from({ length: 5 }, (_, i) =>
       dbMessage(
         sessionId,
@@ -1880,6 +1881,8 @@ describe('makerChatStore active view tracking', () => {
     expect(compactedRes?.payloadCompacted).toBe(true);
     expect(compactedRes?.content.length).toBeLessThan(recoverableStdout.length);
     expect(compactedParallel?.payloadCompacted).toBe(true);
+    expect(compactedParallel?.acp).toEqual({ kind: 'edit' });
+    expect(compactedParallel?.toolInput).toEqual({ path: '/repo/src/parallel.ts' });
     expect(compactedParallelRes?.payloadCompacted).toBe(true);
 
     // Oversized live (>8KB) tool_result stays uncompacted so active-turn tail beyond SQLite's 8KB cap is never lost.

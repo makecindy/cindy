@@ -25,6 +25,20 @@ function result(use: HistoryMessageSource, content: string) {
 }
 
 describe('projectHistoryWorkLines', () => {
+  // #15870 review: kind can arrive without any structured target. A readable
+  // title is display text only; no edit artifact or command can be inferred from it.
+  it('keeps opaque ACP titles and beat levels without inventing file paths or command input', () => {
+    const title = 'File ../../fixtures/example.js';
+    const kinds = ['read', 'edit', 'search', 'execute'];
+    const rows = kinds.map(acpKind => row('tool_use', { acpKind, toolName: title, input: {} }));
+    const lines = projectHistoryWorkLines(rows, false, 4);
+    expect(lines.map(line => line.kind === 'tool' && formatToolRowText(line.descriptor).label))
+      .toEqual(['读取 ' + title, '编辑 ' + title, '搜索 ' + title, title]);
+    expect(summarizeWorkPhase(lines)).toMatchObject({ counts: { 1: 0, 2: 2, 3: 1, 4: 1 }, editedFiles: [] });
+    expect(lines[0]).toMatchObject({ descriptor: { kind: 'file', filePath: '' } });
+    expect(lines[3]).toMatchObject({ descriptor: { kind: 'command', command: '' } });
+  });
+
   // #15870: opaque ACP titles used to turn every step into a command and a read
   // containing a nonzero exit code into a failure. Compare live rows with stored history.
   it('classifies ACP steps and outcomes consistently while running and after reopening', () => {

@@ -64,6 +64,7 @@ import { nextHistoryCacheReceipt, isHistoryCacheReceipt, historyCacheReceiptFoll
 import { isHistoryDetailTool, hasVisibleHistoryResult, historyViewEndMs } from '@cindy/maker-shared/message-window';
 import { SESSION_SYNC_CHANNEL, projectionContainsInput, remoteInputRefusal, type UnsentInputMutation } from '@cindy/device-link';
 import { isRemoteTextDelta, readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from '@cindy/maker-shared/message-window';
+import { compactAcpToolInput } from '@cindy/maker-shared/tool-use-descriptor';
 import { parseMessageToolUse, type AcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import {
   getDataOwnerGeneration,
@@ -4384,10 +4385,10 @@ function isLongTurnCompactExemptTool(toolName: string): boolean {
  * row keeps its verb, file chip, and summary without retaining multi-MB file/diff strings in
  * V8 heap during hours-long single turns. Full input is rehydrated from SQLite on expand/click.
  */
-function compactToolInputForMemory(input: unknown): unknown {
+function compactToolInputForMemory(input: unknown, toolName: string, acp?: AcpToolPresentation): unknown {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
   const obj = input as Record<string, unknown>;
-  const slim: Record<string, unknown> = {};
+  const slim: Record<string, unknown> = acp ? compactAcpToolInput(toolName, input, acp) : {};
   for (const key of [
     'file_path',
     'path',
@@ -4499,7 +4500,7 @@ function _compactLongTurnToolPayloads(sessionId: string, maxCompactEnd?: number)
       if (_valueCharacters(row.toolInput) <= LONG_TURN_COMPACT_PAYLOAD_CHARS) continue;
       const compacted: ChatMessage = {
         ...row,
-        toolInput: compactToolInputForMemory(row.toolInput),
+        toolInput: compactToolInputForMemory(row.toolInput, toolName, row.acp),
         payloadCompacted: true,
       };
       nextMessages[i] = compacted;
