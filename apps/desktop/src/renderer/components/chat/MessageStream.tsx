@@ -7869,6 +7869,7 @@ export function MessageStream({
                 onJump={handleNavRailJump}
                 onNavCoverageChange={setNavRailCoversNav}
                 sessionId={sessionId}
+                // 只重置刻度几何与预览等临时状态；筛选选择由全局偏好跨任务保留。
                 resetKey={sessionId}
               />
             )}

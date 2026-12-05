@@ -9631,7 +9631,9 @@
         "exported": "\"{{name}}\"의 .cindy 파일을 내보냈습니다",
         "exportFailed": "\"{{name}}\"을(를) 내보내지 못했습니다. 다시 시도하세요",
         "projectDisabled": "이 프로젝트에서 \"{{name}}\"을(를) 껐습니다",
-        "projectEnabled": "\"{{name}}\"이(가) 이 프로젝트에서 전역 설정을 따릅니다"
+        "projectEnabled": "\"{{name}}\"이(가) 이 프로젝트에서 전역 설정을 따릅니다",
+        "updateScheduled": "현재 작업이 끝난 뒤 \"{{name}}\"을(를) 업데이트하도록 예약했습니다",
+        "scheduledUpdateFailed": "예약된 ‘{{name}}’ 업데이트에 실패했습니다. 다시 업데이트해 보세요."
       },
       "panelError": {
         "crashed": "이 플러그인이 충돌했습니다",
@@ -9750,7 +9752,11 @@
         "sourceChangedIsolated": "이 업데이트는 설치된 버전과 다른 소스에서 가져옵니다. 기존 계정과 데이터는 별도로 보관되므로 업데이트 후 계정을 다시 연결하세요.",
         "marketSourceChanged": "이 업데이트는 플러그인 마켓의 버전으로 전환합니다. 기존 계정과 데이터는 별도로 보관됩니다. 업데이트 후 계정을 다시 연결하세요.",
         "runningEngineTasksWarning": "이 플러그인의 엔진을 사용 중인 작업이 {{count}}개 있습니다. 업데이트하면 엔진이 다시 시작되며 이 작업들이 중단됩니다.",
-        "confirmUpdateRunningEngine": "작업 중단 후 업데이트"
+        "confirmUpdateRunningEngine": "작업 중단 후 업데이트",
+        "runningEngineTasksWarningDeferrable": "이 플러그인의 엔진을 사용 중인 작업이 {{count}}개 있습니다. 지금 업데이트하면 작업이 중단되며, 작업이 끝난 뒤 자동으로 업데이트할 수도 있습니다.",
+        "deferUpdateAfterTasks": "작업 후 업데이트",
+        "updateScheduled": "업데이트 예정",
+        "updateScheduledAria": "\"{{name}}\"은(는) 현재 작업이 끝나면 v{{version}}(으)로 업데이트됩니다"
       },
       "trust": {
         "official": "Cindy 공식 플러그인",
@@ -14154,7 +14160,87 @@
           "accessToolsTitle": "도구와 정보도 사용",
           "accessToolsHint": "{{name}}의 기존 도구와 내 개인 정보를 쓸 수 있고 결과는 모두에게 보여요. 기존 승인 규칙은 그대로이며, 권한을 거둬도 이미 끝난 작업은 되돌릴 수 없어요.",
           "capabilitiesRow": "{{name}}의 도구와 권한",
-          "accessMenu": "이 그룹 권한"
+          "accessMenu": "이 그룹 권한",
+          "botControls": {
+            "runtimeSectionTitle": "그룹 실행 설정",
+            "guestSectionTitle": "그룹 멤버 질문 및 권한",
+            "scopeCaption": "변경 사항은 이 그룹의 다음 답변부터 적용되며 이 컴퓨터에만 저장됩니다.",
+            "statusPaused": "멤버 답변 일시정지",
+            "statusReadOnly": "프로젝트 읽기 전용",
+            "statusAuto": "자동 승인 한도",
+            "statusSameAsOwner": "소유자와 동일 권한",
+            "statusCustom": "개별 설정됨",
+            "project": {
+              "label": "프로젝트",
+              "followWith": "그룹 및 동반자 따르기 ({{name}})",
+              "followNone": "그룹 및 동반자 따르기 (프로젝트 없음)",
+              "none": "대화 전용 (프로젝트 없음)"
+            },
+            "model": {
+              "label": "모델",
+              "followBot": "동반자 따르기",
+              "resetToBot": "모델을 동반자 설정으로 되돌리기"
+            },
+            "systemPrompt": {
+              "label": "그룹 시스템 프롬프트",
+              "empty": "미설정 (동반자 SOUL 및 규칙 따름)",
+              "edit": "설정",
+              "collapse": "접기",
+              "clear": "지우기",
+              "placeholder": "예: 3문장 이내로 간결하게 답변하고, Cindy 관련 질문만 처리하세요."
+            },
+            "memory": {
+              "label": "그룹 멤버 질문 시 동반자 기억 읽기 허용",
+              "hint": "켜면 {{name}}의 핵심 기억을 읽기 전용으로 참조합니다(개인 USER.md는 노출되지 않음)."
+            },
+            "guestEnabled": {
+              "label": "그룹 멤버도 질문 가능",
+              "hint": "켜면 다른 멤버가 {{name}}을 멘션하거나 인용할 때 이 그룹의 설정으로 답변합니다."
+            },
+            "whoCanAsk": {
+              "label": "질문 가능한 사람",
+              "allTitle": "모든 그룹 멤버",
+              "allHint": "그룹 내 누구나 멘션하거나 인용하면 답변합니다.",
+              "trustedTitle": "신뢰하는 사람만",
+              "trustedHint": "아래에서 선택한 멤버의 질문만 답변하고 나머지는 조용히 무시합니다.",
+              "selectedCount": "{{count}}명 선택됨",
+              "searchPlaceholder": "그룹 멤버 검색",
+              "empty": "일치하는 멤버가 없습니다"
+            },
+            "guestPerm": {
+              "label": "그룹 멤버 권한",
+              "recommendedTag": "추천",
+              "chatTitle": "대화만 허용",
+              "chatHint": "도구나 파일 접근 없이 동반자 성격·규칙·그룹 지침만으로 답변합니다.",
+              "readOnlyTitle": "연결된 프로젝트 읽기 전용",
+              "readOnlyHint": "연결된 프로젝트 파일과 문서를 읽기 전용으로 검색합니다. 쓰기·수정 명령 및 개인 도구는 차단됩니다.",
+              "readOnlyNoProjectHint": "사용 가능한 연결 프로젝트가 없습니다. 위에서 프로젝트를 선택하거나 동반자에 연결하세요.",
+              "autoTitle": "자동 승인 한도",
+              "autoHint": "자동 승인 범위 내에서 {{name}}의 도구를 사용할 수 있습니다.",
+              "sameAsOwnerTitle": "나와 동일한 권한",
+              "sameAsOwnerHint": "허용된 그룹 멤버의 요청을 {{name}} 자체 권한으로 실행합니다.",
+              "sameAsOwnerWarning": "주의: 허용된 그룹 멤버가 {{name}}을 통해 이 컴퓨터에서 파일을 읽고 쓰거나 명령을 실행할 수 있습니다."
+            },
+            "permissionConfirm": {
+              "confirm": "확인",
+              "auto": {
+                "title": "그룹 멤버에게 {{name}} 도구 사용을 허용할까요?",
+                "description": "그룹 멤버가 자동 승인 한도 내에서 {{name}}의 도구를 사용할 수 있으며 결과는 그룹에 공개됩니다."
+              },
+              "same-as-owner": {
+                "title": "그룹 멤버에게 나와 같은 권한을 줄까요?",
+                "description": "허용된 멤버의 요청이 {{name}}의 전체 권한으로 이 컴퓨터에서 실행됩니다."
+              }
+            },
+            "idleLimit": {
+              "label": "내가 발언하지 않을 때 멤버 답변 제한",
+              "hint": "내 발언 없이 연속 {{limit}}회 답변하면 자동으로 일시정지됩니다.",
+              "maxLabel": "연속 답변 한도",
+              "countOption": "{{count}}회",
+              "pausedNotice": "연속 {{count}}회 답변하여 멤버 답변이 일시정지되었습니다.",
+              "resume": "재개"
+            }
+          }
         }
       },
       "lifecycle": {

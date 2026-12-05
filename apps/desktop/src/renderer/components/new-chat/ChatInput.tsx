@@ -177,7 +177,7 @@ import {
   type PluginEngineSessionPickerProps,
   type PluginEnginesPickerProps,
 } from './PluginEnginesSection';
-import { PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES, isSamePluginEngineChoice } from '@/lib/pluginEngineSelection';
+import { PLUGIN_ENGINE_FALLBACK_PERMISSION_MODES, findPluginEngineForDisplay, isSamePluginEngineChoice } from '@/lib/pluginEngineSelection';
 import type { ModelGroupsPickerProps } from './ModelGroupsPickerSection';
 import {
   enqueueEffortChange,
@@ -1952,8 +1952,7 @@ export function ChatInput({
     const targetDeviceId = pluginEngineSwitchIntent.agentDeviceId === undefined
       ? (agentDeviceId ?? null)
       : pluginEngineSwitchIntent.agentDeviceId;
-    const engine = pluginEngines?.engines.find((item) =>
-      isSamePluginEngineChoice(item, { providerId, deviceId: targetDeviceId })) ?? null;
+    const engine = findPluginEngineForDisplay(pluginEngines?.engines, { providerId, deviceId: targetDeviceId }) ?? null;
     return {
       providerId,
       engine,

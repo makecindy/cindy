@@ -9631,7 +9631,9 @@
         "exported": "已输「{{name}}」之 .cindy 卷",
         "exportFailed": "输「{{name}}」未成，请再试",
         "projectDisabled": "已于此案禁用「{{name}}」",
-        "projectEnabled": "「{{name}}」于此案复从全域之设"
+        "projectEnabled": "「{{name}}」于此案复从全域之设",
+        "updateScheduled": "已排定于目下差事毕后更新「{{name}}」",
+        "scheduledUpdateFailed": "「{{name}}」未能如期更新，宜再试。"
       },
       "panelError": {
         "crashed": "此法器崩矣",
@@ -9750,7 +9752,11 @@
         "sourceChangedIsolated": "此番更新所出之源，与已装之版不同。旧名籍与数据隔离保留，须重新连接名籍。",
         "marketSourceChanged": "此次更新将改为法器坊之版。旧名籍与数据隔离保留，须重新连接名籍。",
         "runningEngineTasksWarning": "目下有 {{count}} 桩差事正用此法器之引擎。更新将重启引擎并中断诸差事。",
-        "confirmUpdateRunningEngine": "中断差事并更新"
+        "confirmUpdateRunningEngine": "中断差事并更新",
+        "runningEngineTasksWarningDeferrable": "目下有 {{count}} 桩差事正用此法器之引擎。即刻更新将中断诸差事，亦可待差事毕后自动更新。",
+        "deferUpdateAfterTasks": "差事毕后更新",
+        "updateScheduled": "待更新",
+        "updateScheduledAria": "「{{name}}」将于目下差事毕后更新至 v{{version}}"
       },
       "trust": {
         "official": "Cindy 官方法器",
@@ -14154,6 +14160,86 @@
             "noneHint": "止本群一切系统告知，未读之讯仍存。",
             "saving": "正存之…",
             "saveFailed": "告知之设未能存，请再试。"
+          },
+          "botControls": {
+            "runtimeSectionTitle": "本群运行设置",
+            "guestSectionTitle": "群成员提问与权限",
+            "scopeCaption": "修改后会在本群下一条回复生效，仅作用于当前这台电脑。",
+            "statusPaused": "群成员已暂停",
+            "statusReadOnly": "只读绑定项目",
+            "statusAuto": "最高自动审批",
+            "statusSameAsOwner": "同伙伴权限",
+            "statusCustom": "已单独设置",
+            "project": {
+              "label": "项目",
+              "followWith": "跟随群和伙伴（{{name}}）",
+              "followNone": "跟随群和伙伴（未绑定项目）",
+              "none": "纯对话（不绑定项目）"
+            },
+            "model": {
+              "label": "模型",
+              "followBot": "跟随伙伴",
+              "resetToBot": "模型改回跟随伙伴"
+            },
+            "systemPrompt": {
+              "label": "本群系统提示词",
+              "empty": "未单独设置（跟随伙伴人设与规则）",
+              "edit": "设置",
+              "collapse": "收起",
+              "clear": "清空",
+              "placeholder": "例如：说话简短，尽量不超过 3 句；只回答 Cindy 相关问题，非 Cindy 问题礼貌拒绝，防止滥用。"
+            },
+            "memory": {
+              "label": "允许群成员读取伙伴记忆",
+              "hint": "开启后，群成员提问时会参考 {{name}} 自己的核心记忆（只读、不暴露你的个人资料）。伙伴人设与规则始终生效。"
+            },
+            "guestEnabled": {
+              "label": "群成员也能提问",
+              "hint": "开启后，其他群成员 @ {{name}} 或引用它的消息也会得到回答，使用这个群的项目、模型与规则。"
+            },
+            "whoCanAsk": {
+              "label": "谁能提问",
+              "allTitle": "所有群成员",
+              "allHint": "群里任何人 @ 它或引用它的消息，都会得到回答。",
+              "trustedTitle": "只有我信任的人",
+              "trustedHint": "仅下列勾选的群成员可以提问，其他人的提问静默忽略。",
+              "selectedCount": "已选 {{count}} 人",
+              "searchPlaceholder": "搜索群成员",
+              "empty": "没有匹配的群成员"
+            },
+            "guestPerm": {
+              "label": "群成员的权限",
+              "recommendedTag": "推荐",
+              "chatTitle": "唯言谈",
+              "chatHint": "只按伙伴人设、规则与本群提示词回答，不调用工具或读取文件。",
+              "readOnlyTitle": "只读绑定项目",
+              "readOnlyHint": "可只读查阅已绑定的项目代码和文档来准确答疑；禁止修改文件、执行写命令或访问私人工具与目录。",
+              "readOnlyNoProjectHint": "今未系项目。请于上选定，或先为同伴系项目，否则唯以纯言谈相答。",
+              "autoTitle": "最高自动审批",
+              "autoHint": "可使用 {{name}} 的工具，权限上限为自动审批；高风险操作仍受拦截，且不暴露你的个人资料。",
+              "sameAsOwnerTitle": "所有群成员都和我一样",
+              "sameAsOwnerHint": "允许提问的群成员都按 {{name}} 自身的权限档执行，和你自己提问一样。",
+              "sameAsOwnerWarning": "注意：开启后，允许提问的群成员都能让 {{name}} 按自身权限在这台电脑上读写文件或运行命令。"
+            },
+            "permissionConfirm": {
+              "confirm": "确认开启",
+              "auto": {
+                "title": "允许群成员使用 {{name}} 的工具？",
+                "description": "群成员将可在自动审批上限内调用 {{name}} 的工具，执行结果对全群可见。"
+              },
+              "same-as-owner": {
+                "title": "让群成员拥有和你一样的权限？",
+                "description": "允许提问的群成员将按 {{name}} 自身的权限档在这台电脑上执行操作（若 {{name}} 为完全访问，将不再经你确认）。"
+              }
+            },
+            "idleLimit": {
+              "label": "我没发言时，限制回复群友",
+              "hint": "你未在群里发言时，连续回复群友满 {{limit}} 次后自动暂停，等你在群里发言或点「恢复」解除。",
+              "maxLabel": "连续回复上限",
+              "countOption": "{{count}} 次",
+              "pausedNotice": "已连续回复群友 {{count}} 次，当前暂停回复群友。",
+              "resume": "恢复"
+            }
           }
         }
       },
