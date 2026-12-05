@@ -23,7 +23,7 @@
  *     tailTurnsToDrop + 原生边界交给 maker-core。
  */
 
-import { and, asc, desc, eq, gt, gte, isNull, lt, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gt, gte, isNull, lt, or, sql } from 'drizzle-orm';
 import { createId } from '@paralleldrive/cuid2';
 
 import { getDbClient } from '../localDb/client/current';
@@ -32,6 +32,8 @@ import { scheduleNativeHistoryBackupCleanup } from '../remote-agent/controller/n
 import { assertTaskActionCurrent, runTaskActionRewindBoundary } from '../maker-ipc/taskActionAuthorization.js';
 import { sessions, messages } from '../localDb/schema';
 import { sessionToCamel } from '../localDb/mapper';
+import { LAST_USER_TURN_FROM_AUTOMATION_SQL } from '../localDb/sessionQueries.js';
+import { broadcastSessionPatched } from '../localDb/ipc/sessions.js';
 import { listMessagesForAgentHandoff, type MessageDeletedPayload } from '../localDb/ipc/messages.js';
 import {
   captureDataOwnerBroadcastScope,
@@ -42,7 +44,7 @@ import {
 import type { RewindCommitArgs } from '../localDb/client/tx/types';
 import { getMaker, withRehydrateCloseSuppressed } from '../maker-host/index.js';
 import { syncBackgroundCommandWork } from '../maker-host/claude-background-command-work-sync.js';
-import { buildHandoff } from '../maker-ipc/agentHandoff.js';
+import { buildHandoff, extractPlainText } from '../maker-ipc/agentHandoff.js';
 import { readGitSafetySettings } from '../maker-host/git-safety-settings-store.js';
 import { ownerScopedUserDataPath } from '../appSessionState';
 import { SnapshotAttemptStore } from '../git-snapshot/snapshotAttemptStore';
@@ -200,6 +202,7 @@ interface RewindContext {
   userUuid?: string;
   /** Codex thread/rollback 或 Pi fork(entryId) 从尾部裁剪的完整 turn 数。 */
   tailTurnsToDrop?: number;
+  queuedBatchMessages?: RewindBatchMessage[];
   codexUserMessages?: CodexRewindUserMessage[];
   /** DB 事务保留用 uuid；旧数据里可能是 synthetic block uuid，和 SDK anchor 不同。 */
   preserveMessageUuid?: string;
@@ -215,18 +218,37 @@ interface RewindContext {
   detached?: true;
 }
 
+export interface RewindBatchMessage {
+  clientId: string;
+  content: string;
+}
+export type RewindPreviewResult = RewindFilesResult & { queuedBatchMessages?: RewindBatchMessage[] };
+
+function readQueuedBatchHead(agentMeta: string | null): string | undefined {
+  try {
+    const value: unknown = JSON.parse(agentMeta ?? 'null')?.queuedBatchHeadClientId;
+    return typeof value === 'string' && value.length > 0 ? value : undefined;
+  } catch { return undefined; }
+}
+
+function batchVisibleContent(content: string): string {
+  try { return extractPlainText(JSON.parse(content)); }
+  catch { return extractPlainText(content); }
+}
+
 /** target 及其之后仍可见的 user 消息(按时间线)；不含 target 时说明它已不在当前时间线。 */
 async function loadTailUserTurns(
   sessionId: string,
   target: { rowid: number; createdAt: number },
 ): Promise<Array<{ rowid: number; clientId: string; createdAt: number }>> {
   const db = getDbClient().drizzle;
-  return db
+  const rows = await db
     .select({
       rowid: messageRowid,
       id: messages.id,
       clientId: messages.clientId,
       createdAt: messages.createdAt,
+      agentMeta: messages.agentMeta,
     })
     .from(messages)
     .where(
@@ -241,6 +263,19 @@ async function loadTailUserTurns(
       ),
     )
     .orderBy(asc(messages.createdAt), asc(messageRowid));
+  // Only the new explicit batch marker affects counting. Existing steer rows
+  // and legacy rows intentionally keep their previous behavior. Codex steer
+  // rewind turn accounting is tracked separately in #15286.
+  const countedBatches = new Set<string>();
+  return rows.flatMap(row => {
+    const head = readQueuedBatchHead(row.agentMeta);
+    if (!head) return [row];
+    if (countedBatches.has(head)) return [];
+    countedBatches.add(head);
+    // Deleting the visible head alone must not erase the surviving native turn.
+    // Keep its original clientId for the file savepoint lookup.
+    return [{ ...row, clientId: head }];
+  });
 }
 
 async function loadRewindContext(
@@ -304,12 +339,13 @@ async function loadRewindContext(
       : 'claude-code';
 
   // 2. 取 target user 消息
-  const [target] = await db
+  let [target] = await db
     .select({
       rowid: messageRowid,
       id: messages.id,
       clientId: messages.clientId,
       role: messages.role,
+      content: messages.content,
       agentMeta: messages.agentMeta,
       createdAt: messages.createdAt,
     })
@@ -321,6 +357,33 @@ async function loadRewindContext(
   }
   if (target.role !== 'user') {
     throw rewindError('NOT_USER_MESSAGE', 'rewind 只能在 user 消息上发起');
+  }
+
+  const batchHead = readQueuedBatchHead(target.agentMeta);
+  let queuedBatchMessages: RewindBatchMessage[] | undefined;
+  if (batchHead) {
+    let source: unknown;
+    try { source = JSON.parse(target.agentMeta ?? 'null')?.origin?.kind; } catch { /* fail closed */ }
+    if (source !== 'session') {
+      throw rewindError('REWIND_UNSUPPORTED_HISTORY', 'Rewind to a message before this queued collaboration turn');
+    }
+    if (opts?.requireLatestUser && batchHead !== target.clientId) {
+      throw rewindError('REWIND_TARGET_NOT_LATEST', 'This message was sent in the same turn as earlier messages. Rewind the turn before sending again.');
+    }
+    const batchRows = await db.select({
+      rowid: messageRowid, id: messages.id, clientId: messages.clientId, role: messages.role,
+      content: messages.content, agentMeta: messages.agentMeta, createdAt: messages.createdAt,
+    }).from(messages).where(and(eq(messages.sessionId, sessionId), eq(messages.role, 'user'),
+      isNull(messages.rewindAt),
+      sql`CASE WHEN json_valid(${messages.agentMeta}) THEN json_extract(${messages.agentMeta}, '$.queuedBatchHeadClientId') END = ${batchHead}`,
+    )).orderBy(asc(messages.createdAt), asc(messageRowid));
+    if (batchRows[0]?.clientId !== batchHead || !batchRows.some(row => row.clientId === clientId)) {
+      throw rewindError('REWIND_UNSUPPORTED_HISTORY', 'The original queued turn is no longer available for rewind');
+    }
+    if (batchRows.length > 1) queuedBatchMessages = batchRows.map(row => ({
+      clientId: row.clientId, content: batchVisibleContent(row.content),
+    }));
+    target = batchRows[0];
   }
 
   // edit-last-message: SDK 副作用之前的第一道 main 侧最新校验(见
@@ -384,6 +447,7 @@ async function loadRewindContext(
       targetRowid: target.rowid,
       targetMessageId: target.id,
       targetClientId: target.clientId,
+      ...(queuedBatchMessages ? { queuedBatchMessages } : {}),
       agentKind: 'acp',
       codexUserMessages,
       workDir: makerSession?.workDir ?? detachedRow?.workingDir ?? undefined,
@@ -407,6 +471,7 @@ async function loadRewindContext(
       targetRowid: target.rowid,
       targetMessageId: target.id,
       targetClientId: target.clientId,
+      ...(queuedBatchMessages ? { queuedBatchMessages } : {}),
       agentKind,
       tailTurnsToDrop: tailTurns.length,
       codexUserMessages,
@@ -505,6 +570,7 @@ async function loadRewindContext(
     targetRowid: target.rowid,
     targetMessageId: target.id,
     targetClientId: target.clientId,
+    ...(queuedBatchMessages ? { queuedBatchMessages } : {}),
     agentKind,
     assistantUuid: detached ? undefined : assistantUuid,
     userUuid,
@@ -526,9 +592,13 @@ async function loadRewindContext(
 export async function previewRewindAtMessage(
   sessionId: string,
   clientId: string,
-): Promise<RewindFilesResult> {
+): Promise<RewindPreviewResult> {
   const ctx = await loadRewindContext(sessionId, clientId);
+  const result = await previewRewindContext(sessionId, ctx.targetClientId, ctx);
+  return { ...result, ...(ctx.queuedBatchMessages ? { queuedBatchMessages: ctx.queuedBatchMessages } : {}) };
+}
 
+async function previewRewindContext(sessionId: string, clientId: string, ctx: RewindContext): Promise<RewindFilesResult> {
   const makerSession = getMaker().getSession(sessionId);
   if (ctx.agentKind === 'acp') {
     const workDir = makerSession?.workDir ?? ctx.workDir;
@@ -941,6 +1011,8 @@ export interface RewindCommitOptions {
   requireLatestUser?: boolean;
   allowFileRestore?: boolean;
   ownerScope?: DataOwnerBroadcastScope;
+  /** Echo of the displayed batch members; old controllers fail closed. */
+  confirmedBatchClientIds?: readonly string[];
 }
 
 export async function commitRewindAtMessage(
@@ -952,6 +1024,14 @@ export async function commitRewindAtMessage(
   const dbClient = getDbClient();
   const ownerScope = opts?.ownerScope ?? captureDataOwnerBroadcastScope();
   const ctx = await loadRewindContext(sessionId, clientId, opts);
+  if (ctx.queuedBatchMessages && (ctx.queuedBatchMessages.length !== opts?.confirmedBatchClientIds?.length ||
+    !ctx.queuedBatchMessages.every((row, index) => row.clientId === opts?.confirmedBatchClientIds?.[index]))) {
+    throw rewindError('REWIND_UNSUPPORTED_HISTORY', 'Preview and confirm every message of this queued turn before rewinding');
+  }
+  if (clientId !== ctx.targetClientId) {
+    clientId = ctx.targetClientId;
+    await assertTaskActionCurrent(sessionId, clientId);
+  }
   await assertTaskActionCurrent();
 
   // makerSession 必有 (loadRewindContext 已 guard); 这里只为类型收紧。
@@ -1219,11 +1299,18 @@ export async function commitRewindAtMessage(
     tapWindowBroadcast('local-db:messages:deleted', payload, ownerScope.ownerStamp);
   }
 
-  const [row] = await getDbClient().drizzle.select().from(sessions).where(eq(sessions.id, sessionId));
+  const [row] = await dbClient.drizzle.select({
+    ...getTableColumns(sessions),
+    lastUserTurnFromAutomation: LAST_USER_TURN_FROM_AUTOMATION_SQL,
+  }).from(sessions).where(eq(sessions.id, sessionId));
   if (!row) {
     throw new Error('Rewind session 更新后查询失败');
   }
-  const session = sessionToCamel({ ...row, messageCount: 0 });
+  const lastUserTurnFromAutomation = Boolean(row.lastUserTurnFromAutomation);
+  if (firstRewoundClientId && isDataOwnerBroadcastScopeCurrent(ownerScope)) {
+    broadcastSessionPatched(sessionId, { lastUserTurnFromAutomation }, ownerScope);
+  }
+  const session = sessionToCamel({ ...row, lastUserTurnFromAutomation, messageCount: 0 });
   // session-git-pr-context:rewind 软删消息后重算 PR 引用——只出现在被
   // 回滚段里的 PR 不该再挂在会话徽标上。fire-and-forget,失败仅 warn。
   // 放在返回值查询之后，避免辅助重算抢占主流程的 DB 读路径。

@@ -452,7 +452,7 @@ function getExpoAudioNativeModule(): ExpoAudioNativeModule | null {
   return expoAudioNativeModule ?? null;
 }
 
-function decodeBase64ToArrayBuffer(base64: string): ArrayBuffer {
+export function decodeBase64ToArrayBuffer(base64: string): ArrayBuffer {
   const binary = typeof atob === 'function'
     ? atob(base64)
     : decodeBase64(base64);

@@ -332,6 +332,35 @@ describe('isInterruptedTurnError', () => {
         isContinuationOnly: false,
       }),
     ).toBe(false);
+    // 2026-12-04 incident: terminal error drain (250ms) calls closeFromRuntime()
+    // (closeReason='unexpected', wasClosedByRuntime=true) on non-continuation-only
+    // errors such as `acp-request-failed`. Keep the already-approved retry alive
+    // across runtime self-close, while still rejecting explicit or non-runtime closes.
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({
+        ...waiting,
+        leasedAttemptToken: undefined,
+        isContinuationOnly: false,
+        wasClosedByRuntime: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({
+        ...waiting,
+        leasedAttemptToken: undefined,
+        isContinuationOnly: false,
+        wasClosedByRuntime: true,
+        closeReason: 'requested',
+      }),
+    ).toBe(false);
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({
+        ...waiting,
+        leasedAttemptToken: undefined,
+        isContinuationOnly: false,
+        wasClosedByRuntime: false,
+      }),
+    ).toBe(false);
   });
 
   it('rejects oversized-history classification so auto-resume cannot loop', () => {
@@ -1170,8 +1199,139 @@ describe('InterruptedTurnAutoResumeGuard', () => {
       { reason: 'acp-usage-limit', message: '502 Bad Gateway' },
       false,
     ],
+    [
+      'ACP 瞬时 NOT_FOUND (code 404): Requested entity was not found. 放行自动续跑 (#14975)',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 404,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+    ],
+    [
+      'ACP 无 status 的 Requested entity was not found. 仍放行自动续跑 (#14975)',
+      {
+        reason: 'acp-request-failed',
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+    ],
+    [
+      '确定性 404 (model_not_found) 不自动续跑',
+      { reason: 'acp-request-failed', errorStatus: 404, message: 'HTTP 404: model_not_found' },
+      false,
+    ],
+    [
+      '普通 404 Not Found 不自动续跑',
+      { reason: 'acp-request-failed', errorStatus: 404, message: 'HTTP 404 Not Found' },
+      false,
+    ],
+    [
+      '非 404 的 400 状态码不越过 4xx 护栏',
+      { reason: 'acp-request-failed', errorStatus: 400, message: 'Requested entity was not found.' },
+      false,
+    ],
+    [
+      '无 sdkError 但正文显式携带 model_not_found 时不触发 404 entity-not-found 例外',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 404,
+        message: 'HTTP 404 model_not_found: Requested entity was not found.',
+      },
+      false,
+    ],
+    [
+      '正向防回归：含 /models/gemini-2.5-pro:streamGenerateContent URL 的 NOT_FOUND (code 404): Requested entity was not found. 仍放行 (#14975)',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 404,
+        message: 'ACP session/prompt failed (-32603): agent executor error: Post "https://daily-cloudcode-pa.googleapis.com/v1internal/models/gemini-2.5-pro:streamGenerateContent?alt=sse": NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+    ],
   ])('acp-request-failed 判定：%s', (_label, signals, expected) => {
     expect(isInterruptedTurnError(signals)).toBe(expected);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：isInterruptedTurnError；显式结构化确定性分类（sdkError / codexErrorInfo）
+  //   优先于文本兼容白名单（含 404 Requested entity was not found 例外与 Bad Gateway/503 兜底），
+  //   防止确定性模型缺失/权限/配额/非法请求失败被误判为可自动续跑。
+  // - Bug／规则依据：PR #15022 P1 review 指出 `sdkError: 'model_not_found'` 会在 404
+  //   Requested entity was not found 分支前漏出，且确定性分类需按不变量成族拦截。
+  // - 现有覆盖缺口：已有用例仅覆盖 8 个旧 sdkError 与部分 codexErrorInfo，未覆盖新增确定性分类及与 404/503 文案叠加。
+  // - 最小失败输入：`{ reason: 'acp-request-failed', sdkError: 'model_not_found', errorStatus: 404, message: 'NOT_FOUND (code 404): Requested entity was not found.' }`。
+  // - tier：unit（纯函数表驱动）。
+  it.each([
+    [
+      'sdkError=model_not_found + 404 + Requested entity was not found. 拒绝自动续跑',
+      {
+        reason: 'acp-request-failed',
+        sdkError: 'model_not_found',
+        errorStatus: 404,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+    ],
+    [
+      'sdkError=model_not_found 无 errorStatus + Requested entity was not found. 拒绝自动续跑',
+      {
+        sdkError: 'model_not_found',
+        message: 'NOT_FOUND: Requested entity was not found.',
+      },
+    ],
+    ...[
+      'user_model_access_denied',
+      'invalid_request_error',
+      'account_on_hold',
+      'max_output_tokens',
+      'agent_start_failed',
+    ].flatMap((sdkError): Array<[string, Parameters<typeof isInterruptedTurnError>[0]]> => [
+      [
+        `sdkError=${sdkError} 即使带 404 Requested entity was not found. 也拒绝`,
+        {
+          reason: 'acp-request-failed',
+          sdkError,
+          errorStatus: 404,
+          message: 'NOT_FOUND (code 404): Requested entity was not found.',
+        },
+      ],
+      [
+        `sdkError=${sdkError} 即使带 503/Bad Gateway 文案也拒绝`,
+        {
+          reason: 'acp-request-failed',
+          sdkError,
+          errorStatus: 503,
+          message: '502 Bad Gateway',
+        },
+      ],
+    ]),
+    ...[
+      'contextWindowExceeded',
+      'sessionBudgetExceeded',
+      'unauthorized',
+      'badRequest',
+      'sandboxError',
+      'threadRollbackFailed',
+    ].flatMap((codexErrorInfo): Array<[string, Parameters<typeof isInterruptedTurnError>[0]]> => [
+      [
+        `codexErrorInfo=${codexErrorInfo} 即使带 404 Requested entity was not found. 也拒绝`,
+        {
+          codexErrorInfo,
+          errorStatus: 404,
+          message: 'NOT_FOUND (code 404): Requested entity was not found.',
+        },
+      ],
+      [
+        `codexErrorInfo=${codexErrorInfo} 即使带 503/Bad Gateway 文案也拒绝`,
+        {
+          codexErrorInfo,
+          errorStatus: 503,
+          message: '502 Bad Gateway',
+        },
+      ],
+    ]),
+  ])('显式确定性分类优先于文本兼容白名单：%s', (_label, signals) => {
+    expect(isInterruptedTurnError(signals)).toBe(false);
   });
 
   // 测试价值

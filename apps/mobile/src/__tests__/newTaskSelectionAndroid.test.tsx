@@ -9,9 +9,17 @@ const surface = vi.hoisted(() => ({ props: null as any, mounts: 0 }));
 const driveMenu = vi.hoisted(() => ({ props: null as any }));
 vi.mock("react-native", () => ({
   View: ({ children }: any) => <div>{children}</div>,
+  Pressable: ({ children, onPress, disabled, testID }: any) => (
+    <button data-testid={testID} disabled={disabled} onClick={onPress}>
+      {typeof children === "function" ? children({ pressed: false }) : children}
+    </button>
+  ),
   ActivityIndicator: () => <span>loading</span>,
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
   useWindowDimensions: () => ({ width: 400, height: 800 }),
+}));
+vi.mock("@/platform/ClassicSwipeable", () => ({
+  default: ({ children }: any) => <div>{children}</div>,
 }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 20, bottom: 20 }),
@@ -23,8 +31,10 @@ vi.mock("@/components/AppText", () => ({
   Text: ({ children }: any) => <span>{children}</span>,
 }));
 vi.mock("@/theme", () => ({
+  fontWeight: {},
   iconSize: {},
   lineHeight: {},
+  radius: {},
   spacing: {},
   typeScale: {},
   useTheme: () => ({ colors: {} }),
@@ -38,6 +48,7 @@ vi.mock("lucide-react-native", () => ({
   FolderPlus: () => null,
   Laptop: () => null,
   MessageCircle: () => null,
+  X: () => null,
 }));
 vi.mock("@/session/NewTaskSelectionRow", () => ({
   NewTaskSelectionRow: ({ title, testID, selected, disabled, onPress }: any) => (
@@ -243,6 +254,24 @@ it("shows the current project but does not dispatch its disabled selection", () 
   expect(row.disabled).toBe(true);
   click("workspaceProjectOption");
   expect(props.onProject).not.toHaveBeenCalled();
+});
+
+// PR #14562 / unit: missing host directories stay removable but cannot be selected into a new draft.
+it("disables selecting a missing workspace row while keeping its remove button active", () => {
+  const onRemoveWorkspace = vi.fn();
+  render({
+    page: "workspace",
+    onRemoveWorkspace,
+    workspaces: [{ title: "Gone", workingDir: "D:/gone", exists: false, removable: true }],
+  });
+  const row = container.querySelector('[data-testid="newSession.workspaceProjectOption"]') as HTMLButtonElement;
+  const removeBtn = container.querySelector('[data-testid="newSession.workspaceProjectRemove"]') as HTMLButtonElement;
+  expect(row.disabled).toBe(true);
+  click("workspaceProjectOption");
+  expect(props.onProject).not.toHaveBeenCalled();
+  expect(removeBtn.disabled).toBe(false);
+  click("workspaceProjectRemove");
+  expect(onRemoveWorkspace).toHaveBeenCalledExactlyOnceWith("D:/gone");
 });
 
 // PR #9826: returning from a pending browse must not gate the new-task workspace page.

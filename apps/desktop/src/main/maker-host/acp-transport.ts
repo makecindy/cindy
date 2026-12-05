@@ -69,7 +69,10 @@ export function createAcpProcessTransport(proc: NodeWorkerProcess, logger: Logge
       // Endpoint diagnostics only (the plugin writes logs to stderr); never stdout payloads.
       logger.warn('acp endpoint exited', { detail, stderrTail: stderrTail.slice(-1_024) });
     }
-    fireClose({ reason: closingByClient ? 'closed-by-client' : 'peer-exited', detail });
+    fireClose({
+      reason: closingByClient ? 'closed-by-client' : 'peer-exited', detail,
+      ...(!closingByClient && proc.hostStopReason ? { hostStopReason: proc.hostStopReason } : {}),
+    });
     markExited();
   });
   proc.on('error', (error) => {

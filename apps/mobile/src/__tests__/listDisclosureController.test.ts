@@ -5,6 +5,7 @@ import {
   commitRegisteredLevel,
   createDisclosureController,
   detachDisclosureScope,
+  holdDisclosureWindow,
   openDisclosureWindow,
   runDisclosure,
   type DisclosureLevel,
@@ -123,5 +124,61 @@ describe('list disclosure controller', () => {
     expect(controller.setLevel).toBeNull();
     expect(controller.timer).toBeNull();
     expect(controller.pending).toEqual([]);
+  });
+
+  it('holds the disclosure window open across a slow drag so full-swipe release applies synchronously', () => {
+    const { controller, levels } = mountScope();
+    const release = holdDisclosureWindow(controller, 2, true);
+    commitRegisteredLevel(controller, 2);
+    expect(levels).toEqual([2]);
+    // Slow long swipe lasting longer than the normal tail must not expire the window.
+    vi.advanceTimersByTime(DISCLOSURE_WINDOW_TAIL_MS * 3);
+    expect(levels).toEqual([2]);
+    expect(controller.registered).toBe(2);
+
+    const apply = vi.fn();
+    runDisclosure(controller, apply, 2, true);
+    expect(apply).toHaveBeenCalledTimes(1);
+    expect(controller.pending).toEqual([]);
+
+    release();
+    // Repeated release is idempotent.
+    release();
+    vi.advanceTimersByTime(DISCLOSURE_WINDOW_TAIL_MS - 10);
+    expect(levels).toEqual([2]);
+    vi.advanceTimersByTime(10);
+    expect(levels).toEqual([2, 0]);
+    expect(controller.registered).toBe(0);
+  });
+
+  it('keeps the window held until every concurrent hold releases and ignores stale releases after unmount', () => {
+    const { controller, levels } = mountScope();
+    const releaseA = holdDisclosureWindow(controller, 2, true);
+    const releaseB = holdDisclosureWindow(controller, 2, true);
+    commitRegisteredLevel(controller, 2);
+    releaseA();
+    vi.advanceTimersByTime(DISCLOSURE_WINDOW_TAIL_MS * 2);
+    expect(levels).toEqual([2]);
+
+    detachDisclosureScope(controller);
+    const remountLevels: DisclosureLevel[] = [];
+    controller.setLevel = (level) => { remountLevels.push(level); };
+    const releaseNew = holdDisclosureWindow(controller, 2, true);
+    commitRegisteredLevel(controller, 2);
+    // Stale release from prior mount must not affect the new scope's active hold.
+    releaseB();
+    vi.advanceTimersByTime(DISCLOSURE_WINDOW_TAIL_MS * 2);
+    expect(remountLevels).toEqual([2]);
+    releaseNew();
+    vi.advanceTimersByTime(DISCLOSURE_WINDOW_TAIL_MS);
+    expect(remountLevels).toEqual([2, 0]);
+  });
+
+  it('returns a noop release when holding is disabled by reduced motion or unmounted scope', () => {
+    const { controller, levels } = mountScope();
+    const release = holdDisclosureWindow(controller, 2, false);
+    release();
+    expect(levels).toEqual([]);
+    expect(controller.activeHolds.size).toBe(0);
   });
 });

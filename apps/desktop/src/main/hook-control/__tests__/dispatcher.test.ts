@@ -22,8 +22,12 @@ import {
 import { observeHookTurn } from '../turnObserver';
 import {
   onChannelTurn,
+  captureHostWakeRoute,
+  channelTurnReservation,
   createChannelTurnObserver,
-  withChannelTurnSource,
+  hostWakeRouteFor,
+  runHostWake,
+  type HostWakeRoute,
 } from '../../maker-ipc/channelTurnSignal';
 import { bindRuntimeRecoveryNotice } from '../../im/shared/runtimeRecoveryNotice';
 import { setMainLocale } from '../../i18n.desktop';
@@ -234,6 +238,7 @@ function makeDispatcher(overrides?: {
   mediaStore?: HookMediaStore;
   config?: HookConnectionConfig | null;
   prepareWorktree?: HookDispatcherDeps['prepareWorktree'];
+  prepareWorktreeTimeoutMs?: HookDispatcherDeps['prepareWorktreeTimeoutMs'];
   buildContextPrefix?: HookDispatcherDeps['buildContextPrefix'];
   collectGroupHistoryImages?: HookDispatcherDeps['collectGroupHistoryImages'];
   dialogue?: HookDispatcherDeps['dialogue'];
@@ -262,6 +267,7 @@ function makeDispatcher(overrides?: {
     mediaStore: overrides?.mediaStore,
     runner,
     prepareWorktree: overrides?.prepareWorktree,
+    prepareWorktreeTimeoutMs: overrides?.prepareWorktreeTimeoutMs,
     buildContextPrefix: overrides?.buildContextPrefix,
     collectGroupHistoryImages: overrides?.collectGroupHistoryImages,
     dialogue: overrides?.dialogue,
@@ -635,7 +641,7 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
       expect(turnEnds()).toHaveLength(3);
 
       // An actual new other-task request changes the destination again, including later wakes.
-      await withChannelTurnSource(h.session.id, 'other-task', () => h.session.send('other task request'));
+      await h.session.send('other task request', { onTurnReserved: channelTurnReservation(h.session, 'other-task') });
       await h.emit({ type: 'text', data: { text: 'Other task result.', isFinal: true } });
       await h.emit({ type: 'done' });
       await h.emit({ type: 'text', data: { text: 'Other task background result.', isFinal: true } });
@@ -645,6 +651,104 @@ describe('harness wake-ups of an IM-bound task (real Session)', () => {
       expect(c.ofType('turn.end').filter((frame) => frame.payload.background).every(
         (frame) => frame.payload.externalKey === externalKey && frame.payload.sessionId === h.session.id,
       )).toBe(true);
+    } finally {
+      d.dispose();
+      await live?.session.close();
+    }
+  });
+
+  // Regression (2026-12-05, official Telegram group): the turn asked the owner to sign in through an
+  // input handoff and ended; the continuation Cindy sent after sign-in produced the result, which
+  // stayed in Cindy. The route is captured as the handoff starts and outlives the runtime (the
+  // continuation may cold-resume the task). It holds only while no app turn was dispatched since,
+  // and only the host's own dispatch carries it: the same clientId typed elsewhere is an app turn.
+  it('returns an input handoff continuation to the chat whose turn asked for it, and nothing else', async () => {
+    const externalKey = 'telegram:group:bot:-100200:user-7:g1';
+    let live: ReturnType<typeof wakeableSession> | undefined;
+    const run = vi.fn(async (req: HookRunRequest): Promise<HookRunOutcome> => {
+      live = wakeableSession(req.sessionId);
+      const observer = hookSessionObserver(live.session, req.onTurnTerminal);
+      await live.session.send(req.prompt, { origin: { kind: 'user', surface: 'im' } });
+      await observer.finished;
+      return { status: 'ok', finalText: observer.finalText(), errorMessage: null, durationMs: 1 };
+    });
+    let watchedEnds = 0;
+    const watchContinuation = vi.fn((req: HookContinuationWatchRequest) => {
+      const observer = hookSessionObserver(live!.session, () => req.onSettling?.());
+      req.onClaim();
+      void observer.finished.then(
+        () => req.onEnd({ status: 'ok', finalText: observer.finalText(), errorMessage: null, durationMs: 1 }),
+        (error: unknown) => req.onEnd({ status: 'error', finalText: '', errorMessage: String(error), durationMs: 1 }),
+      ).finally(() => { watchedEnds += 1; });
+      return () => observer.stop();
+    });
+    const bindings = memoryBindings();
+    bindings.findBySession = (sessionId) => bindings.get('conn-1', externalKey) === sessionId
+      ? [{ connectionId: 'conn-1', externalKey }] : [];
+    const { d } = makeDispatcher({
+      runner: { isBusy: () => false, inspect: async () => null, run, watchContinuation },
+      bindings,
+      subscribeChannelTurn: (listener) =>
+        onChannelTurn((session, phase, source) => listener(session.id, session.workDir, phase, source)),
+    });
+    const c = collector();
+    d.onConnected('conn-1', c.send, [HOOK_FEATURE_SESSION_RESULT]);
+    const turnEnds = () => c.ofType('turn.end').map((frame) => [frame.payload.background ?? false, frame.payload.finalText]);
+    // Production send boundary (idle direct send in register.ts; the queued path resolves the
+    // same route from the item's receipt in makerSendTransaction).
+    const send = (clientId: string, text: string, opts?: { origin: { kind: 'user'; surface: 'im' } }) =>
+      live!.session.send(text, {
+        ...opts,
+        onTurnReserved: channelTurnReservation(live!.session, hostWakeRouteFor(live!.session.id, clientId)),
+      });
+    // register.ts inputHandoffContinuation: the host dispatch of the handoff's own input.
+    const continueHandoff = (route: HostWakeRoute | undefined, requestId: string) => {
+      const clientId = `input-handoff-result:${requestId}`;
+      return runHostWake(route, live!.session.id, clientId, () => send(clientId, '[Input handoff ended] status=succeeded'));
+    };
+    const answer = async (text: string) => {
+      await live!.emit({ type: 'text', data: { text, isFinal: true } }, { keepRunning: true });
+      await live!.emit({ type: 'done' });
+    };
+    try {
+      d.handleDispatch('conn-1', dispatch({ externalKey }), c.send);
+      await vi.waitFor(() => expect(live).toBeDefined());
+      const sessionId = live!.session.id;
+      // The agent asks for the handoff during the chat's turn (input-handoff service launch).
+      await live!.emit({ type: 'text', data: { text: 'Sign-in handoff started; I will continue once you are in.', isFinal: true } },
+        { keepRunning: true });
+      const asked = captureHostWakeRoute(sessionId);
+      await live!.emit({ type: 'done' });
+      await vi.waitFor(() => expect(turnEnds()).toEqual([[false, 'Sign-in handoff started; I will continue once you are in.']]));
+
+      // The task's runtime was closed while the owner signed in; the continuation cold-resumes it.
+      await live!.session.close();
+      live = wakeableSession(sessionId);
+      await continueHandoff(asked, 'r1');
+      await answer('Juice-1 results.');
+      await vi.waitFor(() => expect(turnEnds().at(-1)).toEqual([true, 'Juice-1 results.']));
+
+      // The same id typed in the app is not the host's dispatch: it stays in Cindy, and as an
+      // app turn it also keeps a later continuation there.
+      const beforeAppTurn = captureHostWakeRoute(sessionId);
+      await send('input-handoff-result:r2', 'typed in the app');
+      await answer('app answer');
+      await continueHandoff(beforeAppTurn, 'r2');
+      await answer('after app turn');
+
+      // A handoff asked for in an app turn stays there even if a chat turn came in meanwhile.
+      const askedInApp = captureHostWakeRoute(sessionId);
+      await send('chat-input', 'meanwhile in the chat', { origin: { kind: 'user', surface: 'im' } });
+      await answer('chat answer');
+      await continueHandoff(askedInApp, 'r3');
+      await answer('desktop handoff result');
+
+      await vi.waitFor(() => expect(watchedEnds).toBe(5));
+      expect(turnEnds()).toEqual([
+        [false, 'Sign-in handoff started; I will continue once you are in.'],
+        [true, 'Juice-1 results.'],
+      ]);
+      expect(run).toHaveBeenCalledOnce();
     } finally {
       d.dispose();
       await live?.session.close();
@@ -1713,6 +1817,35 @@ describe('dispatcher 核心语义', () => {
   });
 
   it.each([
+    { sessionId: 'takeover', resumableArchive: false },
+    { sessionId: null, resumableArchive: true },
+  ])('等待会话检查时取消，不接管或恢复任务（指定任务 $sessionId）', async ({ sessionId, resumableArchive }) => {
+    const message = telegramDispatch({ sessionId });
+    const bindings = memoryBindings();
+    bindings.set('conn-1', message.externalKey, 'previous');
+    const fr = fakeRunner();
+    const info = { workingDir: WS_DIR, usable: !resumableArchive, resumableArchive };
+    let finishInspect!: (value: typeof info) => void;
+    const inspect = vi.fn(() => new Promise<typeof info>((resolve) => { finishInspect = resolve; }));
+    const restoreArchivedSession = vi.fn(async () => { info.usable = true; });
+    const { d } = makeDispatcher({ runner: { ...fr.runner, inspect }, bindings, restoreArchivedSession });
+    const c = collector();
+
+    d.handleDispatch('conn-1', message, c.send);
+    await tick();
+    expect(inspect).toHaveBeenCalledTimes(1);
+    d.cancel('conn-1', message.requestId);
+    finishInspect(info);
+    await tick();
+
+    expect(bindings.get('conn-1', message.externalKey)).toBe('previous');
+    expect(restoreArchivedSession).not.toHaveBeenCalled();
+    expect(fr.calls).toHaveLength(0);
+    expect(c.ofType('task.ack')).toEqual([]);
+    d.dispose();
+  });
+
+  it.each([
     { sessionId: 'other-task', workingDir: WS_DIR },
     { sessionId: null, workingDir: path.resolve('/outside-the-project') },
   ])('未绑定或已移出项目的归档任务保持归档 ($sessionId)', async ({ sessionId, workingDir }) => {
@@ -2451,7 +2584,10 @@ describe('dispatcher 核心语义', () => {
 
     d.handleDispatch('conn-1', dispatch({ sessionId: 'sess-dead', workspace: null }), c.send);
     await tick();
-    expect(prepareWorktree).toHaveBeenCalledWith(nestedRoot);
+    expect(prepareWorktree).toHaveBeenCalledWith(
+      nestedRoot,
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
     expect(c.last('task.ack')?.payload).toMatchObject({
       result: 'accepted',
       sessionId: 'fresh-session',
@@ -4063,6 +4199,205 @@ describe('worktree 并发隔离(prepareWorktree)', () => {
     expect(c.last('task.ack')!.payload).toMatchObject({ result: 'queued', sessionId: 'wt-s-1' });
     fr.finish();
     fr.finish();
+  });
+
+  it('task.cancel 在预建 worktree 期间立刻中止 signal、不复活执行并释放后续任务', async () => {
+    const fr = fakeRunner();
+    const lateCleanup = vi.fn(async () => {});
+    let firstSignal: AbortSignal | undefined;
+    let resolveFirst!: (res: PrepareWorktreeResult) => void;
+    let calls = 0;
+    const { d, bindings } = makeDispatcher({
+      runner: fr.runner,
+      prepareWorktree: async (_dir, options) => {
+        calls += 1;
+        if (calls === 1) {
+          firstSignal = options?.signal;
+          return new Promise<PrepareWorktreeResult>((resolve) => {
+            resolveFirst = resolve;
+          });
+        }
+        return {
+          ok: true,
+          sessionId: 'wt-second',
+          path: path.join(WS_DIR, '.xdt-worktrees', 'wt-second'),
+          cleanup: async () => {},
+        };
+      },
+    });
+    const c = collector();
+
+    d.handleDispatch(
+      'conn-1',
+      dispatch({ requestId: 'r-hung', externalKey: 'feishu:chat-1:msg-1' }),
+      c.send,
+    );
+    await tick();
+    expect(firstSignal).toBeDefined();
+    expect(firstSignal?.aborted).toBe(false);
+
+    // 服务端 40s 超时发来 task.cancel
+    d.cancel('conn-1', 'r-hung');
+    expect(firstSignal?.aborted).toBe(true);
+
+    // 模拟底层 git-multibox 在被 kill 后晚到返回（哪怕误返回成功也不能复活或泄漏 worktree）
+    resolveFirst({
+      ok: true,
+      sessionId: 'wt-late',
+      path: path.join(WS_DIR, '.xdt-worktrees', 'wt-late'),
+      cleanup: lateCleanup,
+    });
+    await tick();
+
+    expect(c.ofType('task.ack')).toEqual([]);
+    expect(fr.calls).toHaveLength(0);
+    expect(lateCleanup).toHaveBeenCalledTimes(1);
+    expect(bindings.get('conn-1', 'feishu:chat-1:msg-1')).toBeNull();
+
+    d.handleDispatch(
+      'conn-1',
+      dispatch({ requestId: 'r-hung', externalKey: 'feishu:chat-1:msg-1' }),
+      c.send,
+    );
+    await tick();
+    expect(calls).toBe(1);
+    expect(c.ofType('task.ack')).toEqual([]);
+    expect(fr.calls).toHaveLength(0);
+
+    // 后续新任务不被 worktreeChain 堵死，可正常拿到新 worktree
+    d.handleDispatch(
+      'conn-1',
+      dispatch({ requestId: 'r-next', externalKey: 'feishu:chat-2:msg-2' }),
+      c.send,
+    );
+    await tick();
+    expect(c.last('task.ack')!.payload).toMatchObject({ result: 'accepted', sessionId: 'wt-second' });
+    expect(fr.calls).toHaveLength(1);
+    fr.finish();
+  });
+
+  it('task.cancel 取消排队等待 worktreeChain 的任务时不会再触发其 prepareWorktree', async () => {
+    const fr = fakeRunner();
+    let releaseFirst!: () => void;
+    const calledFor: string[] = [];
+    const { d } = makeDispatcher({
+      runner: fr.runner,
+      prepareWorktree: async (dir) => {
+        calledFor.push(dir);
+        if (calledFor.length === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve;
+          });
+        }
+        return {
+          ok: true,
+          sessionId: `wt-${calledFor.length}`,
+          path: path.join(dir, '.xdt-worktrees', `wt-${calledFor.length}`),
+          cleanup: async () => {},
+        };
+      },
+    });
+    const c = collector();
+
+    d.handleDispatch('conn-1', dispatch({ requestId: 'r-1', externalKey: 'feishu:k1' }), c.send);
+    await tick();
+    d.handleDispatch('conn-1', dispatch({ requestId: 'r-2', externalKey: 'feishu:k2' }), c.send);
+    await tick();
+
+    // r-2 还在等 r-1 释放 worktreeChain 时被取消
+    d.cancel('conn-1', 'r-2');
+    releaseFirst();
+    await tick();
+
+    expect(calledFor).toHaveLength(1);
+    expect(c.ofType('task.ack').map((m) => m.payload.requestId)).toEqual(['r-1']);
+    expect(fr.calls).toHaveLength(1);
+    fr.finish();
+  });
+
+  it('prepareWorktree 超时后自动中止、回退共享目录并释放 worktreeChain', async () => {
+    vi.useFakeTimers();
+    try {
+      const fr = fakeRunner();
+      const lateCleanup = vi.fn(async () => {});
+      let firstSignal: AbortSignal | undefined;
+      let resolveLate!: (res: PrepareWorktreeResult) => void;
+      let calls = 0;
+      const { d } = makeDispatcher({
+        runner: fr.runner,
+        prepareWorktreeTimeoutMs: 30,
+        prepareWorktree: async (_dir, options) => {
+          calls += 1;
+          if (calls === 1) {
+            firstSignal = options?.signal;
+            // 刻意不响应 signal，验证兜底 detachGrace 也能释放链并回收晚到结果
+            return new Promise<PrepareWorktreeResult>((resolve) => {
+              resolveLate = resolve;
+            });
+          }
+          return {
+            ok: true,
+            sessionId: 'wt-after-timeout',
+            path: path.join(WS_DIR, '.xdt-worktrees', 'wt-after-timeout'),
+            cleanup: async () => {},
+          };
+        },
+      });
+      const c = collector();
+
+      d.handleDispatch('conn-1', dispatch({ requestId: 'r-timeout', externalKey: 'feishu:t1' }), c.send);
+      await vi.advanceTimersByTimeAsync(150);
+
+      expect(firstSignal?.aborted).toBe(true);
+      expect(c.ofType('task.ack')).toHaveLength(1);
+      expect(fr.calls[0]).toMatchObject({ isNew: true, workingDir: WS_DIR });
+
+      // 后续任务可正常建 worktree，不再被永久堵死
+      d.handleDispatch('conn-1', dispatch({ requestId: 'r-ok', externalKey: 'feishu:t2' }), c.send);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(c.last('task.ack')!.payload).toMatchObject({ result: 'accepted', sessionId: 'wt-after-timeout' });
+
+      // 超时脱离后的晚到结果会被自动回收
+      resolveLate({
+        ok: true,
+        sessionId: 'wt-orphan',
+        path: path.join(WS_DIR, '.xdt-worktrees', 'wt-orphan'),
+        cleanup: lateCleanup,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(lateCleanup).toHaveBeenCalledTimes(1);
+      fr.finish();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('deactivateAccount 会中止正在预建 worktree 的请求而不会无限卡死 drain', async () => {
+    const fr = fakeRunner();
+    let seenSignal: AbortSignal | undefined;
+    const { d } = makeDispatcher({
+      runner: fr.runner,
+      prepareWorktree: async (_dir, options) => {
+        seenSignal = options?.signal;
+        return new Promise<PrepareWorktreeResult>((resolve) => {
+          options?.signal?.addEventListener(
+            'abort',
+            () => resolve({ ok: false, message: 'Worktree creation aborted' }),
+            { once: true },
+          );
+        });
+      },
+    });
+    const c = collector();
+
+    d.handleDispatch('conn-1', dispatch({ requestId: 'r-deact', externalKey: 'feishu:d1' }), c.send);
+    await tick();
+    expect(seenSignal?.aborted).toBe(false);
+
+    await d.deactivateAccount();
+    expect(seenSignal?.aborted).toBe(true);
+    expect(c.ofType('task.ack')).toEqual([]);
+    expect(fr.calls).toHaveLength(0);
   });
 });
 
