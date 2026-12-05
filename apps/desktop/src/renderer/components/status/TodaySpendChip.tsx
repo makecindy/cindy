@@ -1142,18 +1142,18 @@ export function TodaySpendChip({
         : vendorKey === 'pi'
           ? 'pi'
           : undefined;
+  const usesCommandCodeForm = !isAnyRemoteSession && !!providerAccountAgent
+    && isCommandCodeProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesStepFunPlanForm = !isAnyRemoteSession && !!providerAccountAgent && isStepFunPlanProvider(selectedQuotaProvider, providerAccountAgent);
   const usesDeepSeekAccountForm =
-    !usesStepFunPlanForm && !isAnyRemoteSession && Boolean(hasDeepSeekOfficialRouteView(selectedQuotaProvider));
+    !usesCommandCodeForm && !usesStepFunPlanForm && !isAnyRemoteSession && Boolean(hasDeepSeekOfficialRouteView(selectedQuotaProvider));
   const usesZhipuCodingPlanForm =
-    !usesStepFunPlanForm && !isAnyRemoteSession && Boolean(isZhipuCodingPlanProviderView(selectedQuotaProvider));
-  const usesKimiCodingForm = !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isKimiCodingProviderView(selectedQuotaProvider);
-  const usesOpenCodeGoForm = !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isOpenCodeGoProviderView(selectedQuotaProvider);
+    !usesCommandCodeForm && !usesStepFunPlanForm && !isAnyRemoteSession && Boolean(isZhipuCodingPlanProviderView(selectedQuotaProvider));
+  const usesKimiCodingForm = !usesCommandCodeForm && !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isKimiCodingProviderView(selectedQuotaProvider);
+  const usesOpenCodeGoForm = !usesCommandCodeForm && !usesStepFunPlanForm && !remoteHostId && !accountUnreadable && isOpenCodeGoProviderView(selectedQuotaProvider);
   const usesBailianPersonalForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && isBailianPersonalProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesMimoTokenPlanForm = !usesStepFunPlanForm && !isAnyRemoteSession && !!providerAccountAgent && Boolean(isMimoTokenPlanProviderView(selectedQuotaProvider, providerAccountAgent));
   const usesExistingProviderAccountForm = usesStepFunPlanForm || usesBailianPersonalForm || usesMimoTokenPlanForm || usesDeepSeekAccountForm || usesZhipuCodingPlanForm || usesKimiCodingForm || usesOpenCodeGoForm;
-  const usesCommandCodeForm = !usesExistingProviderAccountForm && !isAnyRemoteSession && !!providerAccountAgent
-    && isCommandCodeProviderView(selectedQuotaProvider, providerAccountAgent);
   const usesProviderAccountUsageForm = usesExistingProviderAccountForm || usesCommandCodeForm;
   const providerAccountUsage = useProviderAccountUsage(
     usesProviderAccountUsageForm && providerAccountAgent ? selectedQuotaProvider : undefined,

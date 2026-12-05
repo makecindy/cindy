@@ -330,6 +330,7 @@ export function UnifiedModelRail({
               onClick={() => onSelect(item)}
               disabled={interactionDisabled}
               provider={providerUsage ? (isSourceRoute ? (routeMember && !routeMemberShare ? routeMember.provider : undefined) : usageProvider) : undefined}
+              routeQuota={isSourceRoute}
               pluginEngine={pluginEngineQuotaTarget}
               usageDeviceId={
                 routeMember
@@ -361,6 +362,7 @@ interface RailButtonProps {
   onClick: () => void;
   disabled: boolean;
   provider?: ProviderView;
+  routeQuota?: boolean;
   pluginEngine?: { key: string; deviceId: string | null };
   usageDeviceId: string | null;
   shareDeviceId?: string | null;
@@ -523,7 +525,9 @@ function SharedProviderQuotaButton(props: RailButtonProps & { shareDeviceId: str
 function ProviderQuotaButton(props: RailButtonProps & { provider: ProviderView }) {
   const { t } = useTranslation();
   const pickerAccount = useModelPickerAccount(props.provider.id, props.usageDeviceId);
-  const usage = useProviderUsageSnapshots(props.provider, { deviceId: props.usageDeviceId ?? null });
+  const usage = useProviderUsageSnapshots(props.provider, { deviceId: props.usageDeviceId ?? null }, {
+    allowBailianPersonal: !props.routeQuota,
+  });
   const quota = useWeeklyQuotaFromSnapshots(usage);
   const pool = useModelPoolQuota(props.provider.id, props.usageDeviceId, usage);
   const identity = pool?.isPool
@@ -591,13 +595,16 @@ function RailButtonView({
     mixed?.left != null
       ? mixed.pool?.shortThrottled === true
       : pool?.shortThrottled === true || ownQuota?.shortThrottled === true;
+  const quotaLabelKey = mixed?.left == null && ownQuota?.monthly
+    ? 'quotaCard.monthlyLabel'
+    : ownQuota?.planAllowance && mixed?.left == null ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel';
   const quotaLabel = pool?.hasAccountDetails
     ? pool.label
     : remaining === null
       ? null
       : showDualLayer && isShortThrottled
         ? `${t('quotaCard.remainingPercent', { percent: remaining })} · ${t('modelGroups.balance.cycleRemaining', { percent: cycleRemaining })}`
-        : `${t(mixed?.left == null ? ownQuota?.labelKey ?? (ownQuota?.planAllowance ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel') : 'quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
+        : `${t(mixed?.left == null ? ownQuota?.labelKey ?? quotaLabelKey : quotaLabelKey)} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
   const reset = formatQuotaResetCountdown(quota?.resetsAt, nowMs, t);
   // 供应商组：组名不带某一台的账号，账号跟在「当前在 {电脑} 上运行」后面。
   const displayLabel = groupNote ? label : providerAccountLabel(label, accountIdentity, t, customProviderName);

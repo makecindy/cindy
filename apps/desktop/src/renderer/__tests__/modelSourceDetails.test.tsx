@@ -207,6 +207,45 @@ describe('model source second line', () => {
     }
   });
 
+  it('shows separate Command Code accounts per runtime beside a different plan family', async () => {
+    const connection: ProviderView = {
+      ...provider('mixed-plan'), auth: { method: 'apiKey' }, agents: ['pi', 'codex', 'claude-code'],
+      routing: {
+        pi: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+        'claude-code': { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' },
+      },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent: string }) => ({
+      status: 'ready', stale: false, agent, snapshot: {
+        kind: 'command-code-quota', planId: agent === 'pi' ? 'goat' : 'pro', fetchedAt: now,
+        windows: [{ id: 'weekly', usedPercent: agent === 'pi' ? 25 : 60, resetsAt: null }],
+      },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[connection]} scope={local}>
+          <ModelSourceDetails providerId={connection.id} label="Pi model" modelId="pi" agent="pi" />
+          <ModelSourceDetails providerId={connection.id} label="Claude model" modelId="claude" agent="claude-code" />
+          <ModelSourceDetails providerId={connection.id} label="Codex model" modelId="codex" agent="codex" />
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      const rows = view.container.querySelectorAll('[data-model-source-details]');
+      expect(rows[0].textContent).toContain('GOAT');
+      expect(rows[0].textContent).toContain('75%');
+      expect(rows[1].textContent).toContain('PRO');
+      expect(rows[1].textContent).toContain('40%');
+      expect(rows[2].textContent).toBe('Codex model');
+      expect(fetchProviderAccountUsage.mock.calls.map(([input]) => input.agent).sort()).toEqual(['claude-code', 'pi']);
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('renders Step Plan remaining quota when the local account snapshot arrives', async () => {
     const stepPlan: ProviderView = {
       ...provider('stepfun-plan'), auth: { method: 'apiKey' }, agents: ['pi'],

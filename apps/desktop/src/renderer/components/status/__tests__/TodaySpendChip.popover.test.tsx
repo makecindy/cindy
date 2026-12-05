@@ -515,7 +515,10 @@ it('renders Command Code windows, live countdown, and monthly credits in the tas
     source: 'user',
     connected: true,
     auth: { method: 'apiKey' },
-    routing: { codex: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' } },
+    routing: {
+      codex: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+      'claude-code': { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' },
+    },
   } as ProviderView];
   const now = Date.now();
   mocks.fetchProviderAccountUsage.mockResolvedValue({

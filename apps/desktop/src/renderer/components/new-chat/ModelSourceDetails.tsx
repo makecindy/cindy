@@ -1,4 +1,6 @@
 import { isCommandCodeProviderView } from '../../../shared/commandCodeUsage';
+import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
+import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import { COMMAND_CODE_WINDOW_LABELS } from '../status/usageCardModel';
 import { currentStepFunPlanBuckets, isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView } from '../../../shared/mimoTokenPlanUsage';
@@ -35,16 +37,25 @@ import {
 import { QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { providerAccountLabel } from '@/lib/providerDisplayName';
+import { isBailianPersonalProviderView } from '@/lib/providerAccountUsageView';
 import { ModelPickerAccountProvider, useModelPickerAccount } from './ModelPickerAccount';
 
 type SourceUsage = ProviderUsageSnapshots & {
-  source: NonNullable<ProviderUsageSnapshots['source']>;
+  commandCodeByRuntime: Partial<Record<AgentKind, CommandCodeUsageSnapshot | null>>;
 };
 const NO_USAGE: ReadonlyMap<string, SourceUsage> = new Map();
 const UsageContext = createContext<ReadonlyMap<string, SourceUsage>>(NO_USAGE);
 const ClockContext = createContext(0);
 
-/** One reader per connection, shared by all model/favorite/sizing rows. Existing
+function useCommandCodeRuntimeQuota(provider: ProviderView, local: boolean, agent: AgentKind) {
+  const enabled = local && isCommandCodeProviderView(provider, agent);
+  const { result } = useProviderAccountUsage(enabled ? provider : undefined, agent);
+  if (!enabled) return undefined;
+  return result?.status === 'ready' && !result.stale && result.snapshot.kind === 'command-code-quota'
+    ? result.snapshot : null;
+}
+
+/** Readers are shared by all model/favorite/sizing rows. Existing
  * account-scoped hooks own fetching and invalidation; this context only composes views. */
 function SourceUsageProvider({
   usageKey,
@@ -59,17 +70,24 @@ function SourceUsageProvider({
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
-  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, commandCode, commandCodeRuntime } = useProviderUsageSnapshots(
+  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal } = useProviderUsageSnapshots(
     provider,
     scope,
-    { web: true },
+    { web: true, readCommandCode: false },
   );
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const local = scope.deviceId === null || scope.deviceId === selfDeviceId;
+  const claudeCodeQuota = useCommandCodeRuntimeQuota(provider, local, 'claude-code');
+  const codexQuota = useCommandCodeRuntimeQuota(provider, local, 'codex');
+  const piQuota = useCommandCodeRuntimeQuota(provider, local, 'pi');
   const value = useMemo(() => {
-    if (!source) return parent;
+    if (!source && claudeCodeQuota === undefined && codexQuota === undefined && piQuota === undefined) return parent;
     const next = new Map(parent);
-    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, commandCode, commandCodeRuntime });
+    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal,
+      commandCodeByRuntime: { 'claude-code': claudeCodeQuota, codex: codexQuota, pi: piQuota },
+    });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, commandCode, commandCodeRuntime]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal, claudeCodeQuota, codexQuota, piQuota]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
@@ -129,10 +147,11 @@ export function ModelSourceUsageProvider({
         const source = providerWeeklyQuotaSource(provider);
         const stepFun = isStepFunPlanProvider(provider);
         const mimo = isMimoTokenPlanUsageProviderView(provider);
-        const commandCode = !source && (readerDeviceId === null || readerDeviceId === selfDeviceId) && isCommandCodeProviderView(provider);
-        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo && !commandCode)
+        const bailian = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isBailianPersonalProviderView(provider);
+        const commandCode = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isCommandCodeProviderView(provider);
+        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo && !bailian && !commandCode)
           return content;
-        if ((!source && !stepFun && !mimo && !commandCode) || provider.subscriptionAccount?.reconnectRequired) return content;
+        if ((!source && !stepFun && !mimo && !bailian && !commandCode) || provider.subscriptionAccount?.reconnectRequired) return content;
         return (
           <SourceUsageProvider
             key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`}
@@ -172,7 +191,7 @@ interface QuotaWindow {
 }
 
 function modelSourceQuota(
-  usage: SourceUsage | undefined,
+  usage: ProviderUsageSnapshots | undefined,
   modelId: string,
   nowMs: number,
 ): {
@@ -213,16 +232,19 @@ function modelSourceQuota(
         : [],
     };
   }
-  if (usage.source === 'command-code')
+  if (usage.source === 'bailian-personal') {
+    const snapshot = usage.bailianPersonal;
     return {
-      plan: usage.commandCode?.planId?.toUpperCase() ?? null,
-      windows: usage.commandCode?.windows.map(window => ({
-        labelKey: COMMAND_CODE_WINDOW_LABELS[window.id],
-        titleIncludesLabel: true,
-        usedPercent: window.usedPercent,
-        resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
-      })) ?? [],
+      plan: null,
+      windows: snapshot && (snapshot.resetsAt === null || snapshot.resetsAt > nowMs)
+        ? [{
+            labelKey: 'quotaCard.monthlyLabel',
+            usedPercent: snapshot.usedPercent,
+            resetsAt: snapshot.resetsAt === null ? null : snapshot.resetsAt / 1000,
+          }]
+        : [],
     };
+  }
   if (usage.source === 'opencode-go')
     return {
       plan: null,
@@ -358,12 +380,18 @@ export function ModelSourceDetails({
     return { percent, title: [name, memberPlan, detail || '—'].filter(Boolean).join(' · ') };
   });
   const sourceUsage = usages.get(providerId);
-  // A connection may have separate keys and routes for each runtime.
-  const quota = modelSourceQuota(
-    sourceUsage?.source === 'command-code' && (!agent || sourceUsage.commandCodeRuntime !== agent) ? undefined : sourceUsage,
-    modelId,
-    nowMs,
-  );
+  const commandCode = agent ? sourceUsage?.commandCodeByRuntime[agent] : undefined;
+  const quota: ReturnType<typeof modelSourceQuota> = commandCode === undefined
+    ? modelSourceQuota(sourceUsage, modelId, nowMs)
+    : {
+        plan: commandCode?.planId?.toUpperCase() ?? null,
+        windows: commandCode?.windows.map(window => ({
+          labelKey: COMMAND_CODE_WINDOW_LABELS[window.id],
+          titleIncludesLabel: true,
+          usedPercent: window.usedPercent,
+          resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
+        })) ?? [],
+      };
   const { windows } = quota;
   const plan = pickerAccount
     ? codex
