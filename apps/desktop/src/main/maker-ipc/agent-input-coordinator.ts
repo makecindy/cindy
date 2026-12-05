@@ -6753,7 +6753,18 @@ export class AgentInputCoordinator {
     if (!item.sessionRefs || item.sessionRefs.length === 0) return [];
     if (item.trustedSessionReferenceContexts) return item.trustedSessionReferenceContexts;
     if (item.sessionReferencesRequireTrustedSnapshot) {
-      throw new Error('Remote session reference snapshot is missing; edit and resend the message.');
+      // The controller's snapshot lives only in memory, so a row restored after
+      // a restart keeps just this marker. Resolving the refs here could read the
+      // wrong task in this device's database, and failing would leave the row
+      // stuck at the head of the queue (retry, send-now and a desktop edit that
+      // keeps the link all land here again). Send the raw link text without the
+      // quoted history, the same fallback the controller uses when it cannot
+      // resolve the refs itself.
+      log.warn('session reference snapshot unavailable; sending link text only', {
+        clientId: item.clientId,
+        referenceCount: item.sessionRefs.length,
+      });
+      return [];
     }
     try {
       return await (this.deps.resolveSessionReferences?.(item.sessionRefs, {

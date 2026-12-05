@@ -3397,20 +3397,83 @@ describe('AgentInputCoordinator trusted session reference snapshots', () => {
     });
   });
 
-  it('fails closed instead of interpreting a controller ref against local SQLite', async () => {
-    const h = createHarness();
-    h.coordinator.enqueue(
-      'target-session',
-      makeItem('quoted-2', 'compare cindy://session/source-session', {
-        sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device' }],
-        sessionReferencesRequireTrustedSnapshot: true,
-      }),
-    );
-    await flush();
+  // Production entries: enqueue drain and queued steer (send-now) of a row that
+  // kept only the snapshot marker. Observable result: the Agent gets the raw link
+  // text, local SQLite is never asked to resolve the controller ref, and no error
+  // is surfaced. Before the fix both paths threw "snapshot is missing" and the
+  // row stayed at the queue head forever. tier: unit.
+  it.each(['send', 'steer'] as const)(
+    'sends a marker-only controller ref as link text without resolving it locally (%s)',
+    async (path) => {
+      const h = createHarness();
+      const sid = 'target-session';
+      const text = 'compare cindy://session/source-session';
+      if (path === 'steer') h.setRunning(true);
+      const projection = h.coordinator.enqueue(
+        sid,
+        makeItem('quoted-2', text, {
+          sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device' }],
+          sessionReferencesRequireTrustedSnapshot: true,
+        }),
+      );
+      if (path === 'steer') {
+        await expect(
+          h.coordinator.steer(sid, projection.pendingQueue[0]!, { removeFromQueue: true }),
+        ).resolves.toBe(true);
+      }
+      await flush();
 
-    expect(h.resolveSessionReferences).not.toHaveBeenCalled();
-    expect(h.sendToAgent).not.toHaveBeenCalled();
-    expect(latestProjection(h.projections).error).toContain('snapshot is missing');
+      const agentCall = path === 'send' ? h.sendToAgent : h.steerToAgent;
+      expect(h.resolveSessionReferences).not.toHaveBeenCalled();
+      expect(agentCall).toHaveBeenCalledTimes(1);
+      expect(agentCall.mock.calls[0]?.[1]).toEqual({ type: 'user', content: text });
+      expect(latestProjection(h.projections).error).toBeNull();
+      expect(latestProjection(h.projections).pendingQueue).toHaveLength(0);
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        'session reference snapshot unavailable; sending link text only',
+        { clientId: 'quoted-2', referenceCount: 1 },
+      );
+    },
+  );
+
+  // Production path: a phone message with a quoted task waits in a busy queue,
+  // the desktop restarts, and the queue is restored from its crash snapshot
+  // (sanitizeQueuedMessageForPersistence drops the in-memory snapshot). Observable
+  // result: on resume the restored row is sent as link text and the row queued
+  // behind it is no longer blocked. Before the fix the restored head failed on
+  // every drain, retry and send-now. tier: unit (in-memory snapshot round trip).
+  it('does not block the queue on a reference row restored after a restart', async () => {
+    const sid = 'target-session';
+    const live = createHarness();
+    await live.coordinator.ensureQueueRestored(sid);
+    live.setRunning(true);
+    const text = 'cindy://session/source-session 你看要不要根据这个优化一下？';
+    live.coordinator.enqueue(sid, makeItem('phone-quote', text, {
+      sessionRefs: [{ sessionId: 'source-session', deviceId: 'source-device' }],
+      trustedSessionReferenceContexts: [trustedContext],
+      sessionReferencesRequireTrustedSnapshot: true,
+    }));
+    live.coordinator.enqueue(sid, makeItem('behind', 'next message'));
+    await flush();
+    const persisted = JSON.parse(JSON.stringify(live.persistQueueSnapshot.mock.calls.at(-1)?.[1]));
+
+    const restarted = createHarness();
+    restarted.setLoadQueueSnapshot(async () => persisted);
+    await restarted.coordinator.ensureQueueRestored(sid);
+    restarted.coordinator.resume(sid);
+    await flush();
+    expect(restarted.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(restarted.sendToAgent.mock.calls[0]?.[1]).toEqual({ type: 'user', content: text });
+    expect(JSON.stringify(restarted.sendToAgent.mock.calls[0]?.[1])).not.toContain(
+      'authoritative remote history',
+    );
+    expect(restarted.coordinator.getProjection(sid).error).toBeNull();
+
+    finishTurn(restarted, sid);
+    await flush();
+    expect(restarted.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(restarted.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'next message' });
+    expect(restarted.resolveSessionReferences).not.toHaveBeenCalled();
   });
 
   it('does not expose quoted history bodies through renderer projections', () => {
