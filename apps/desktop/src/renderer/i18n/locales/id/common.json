@@ -5942,6 +5942,7 @@
       },
       "health": {
         "configTitle": "Semua model pendukung tidak tersedia",
+        "loopReviewUnavailable": "Pemanggilan alat yang berulang dapat berlanjut tanpa peninjauan model. Batas akhir perulangan tetap berlaku.",
         "configDescription": "Penamaan otomatis tugas, ringkasan tugas tersemat, Help, dan tugas plugin (misalnya terjemahan subtitle) akan terdampak. Perbaiki masalah berikut, atau tentukan model lain yang tersedia.",
         "runtimeTitle": "Model pendukung gagal beberapa kali belakangan ini",
         "runtimeDescription": "Mungkin jaringan atau layanan sedang bermasalah; pesan ini hilang sendiri setelah pulih. Jika terus muncul, tentukan model lain yang tersedia.",

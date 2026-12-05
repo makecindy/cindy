@@ -5956,6 +5956,7 @@
       },
       "health": {
         "configTitle": "No auxiliary model is available",
+        "loopReviewUnavailable": "Repeated tool actions may continue without model review. The final loop limits still apply.",
         "configDescription": "Automatic task naming, pinned task summaries, Help and plugin tasks such as subtitle translation are affected. Fix the issues below, or choose other available models under Custom.",
         "runtimeTitle": "Recent auxiliary model requests failed",
         "runtimeDescription": "The network or service may be temporarily unavailable. This notice clears on its own once requests succeed. If it keeps appearing, choose other available models under Custom.",

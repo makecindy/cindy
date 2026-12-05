@@ -5957,6 +5957,7 @@
       },
       "health": {
         "configTitle": "Kein Hilfsmodell verfügbar",
+        "loopReviewUnavailable": "Wiederholte Werkzeugaufrufe können ohne Modellprüfung weiterlaufen. Die Obergrenzen für Schleifen gelten weiterhin.",
         "configDescription": "Betroffen sind automatische Aufgabentitel, Zusammenfassungen angehefteter Aufgaben, die Hilfe und Plugin-Aufgaben wie die Untertitelübersetzung. Behebe die Probleme unten oder wähle unter „Benutzerdefiniert“ andere verfügbare Modelle aus.",
         "runtimeTitle": "Die letzten Anfragen an Hilfsmodelle sind fehlgeschlagen",
         "runtimeDescription": "Netzwerk oder Dienst sind möglicherweise vorübergehend nicht erreichbar. Dieser Hinweis verschwindet von selbst, sobald Anfragen wieder gelingen. Wenn er bestehen bleibt, wähle unter „Benutzerdefiniert“ andere verfügbare Modelle aus.",

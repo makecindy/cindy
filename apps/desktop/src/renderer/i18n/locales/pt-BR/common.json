@@ -6035,6 +6035,7 @@
       },
       "health": {
         "configTitle": "Nenhum modelo auxiliar está disponível",
+        "loopReviewUnavailable": "Chamadas repetidas a ferramentas podem continuar sem revisão pelo modelo. Os limites finais de repetição continuam em vigor.",
         "configDescription": "Afeta a nomeação automática de tarefas, os resumos de tarefas fixadas, a Ajuda e as tarefas de plugins, como a tradução de legendas. Corrija os problemas abaixo ou escolha outros modelos disponíveis em Personalizado.",
         "runtimeTitle": "As últimas solicitações aos modelos auxiliares falharam",
         "runtimeDescription": "A rede ou o serviço podem estar temporariamente indisponíveis. Este aviso some sozinho quando as solicitações voltarem a funcionar. Se continuar aparecendo, escolha outros modelos disponíveis em Personalizado.",

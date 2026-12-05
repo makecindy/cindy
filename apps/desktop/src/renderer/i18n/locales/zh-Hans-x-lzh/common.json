@@ -5894,6 +5894,7 @@
       },
       "health": {
         "configTitle": "辅佐模型皆不可用",
+        "loopReviewUnavailable": "屡调器具，差事或未经模型复核而续行。循环之限仍在。",
         "configDescription": "差事自动命名、置顶差事摘要、Help 与法器差事（如字幕翻译）皆受其累。请治下列诸弊，或于自拟中择他可用之模型。",
         "runtimeTitle": "辅佐模型近屡请而败",
         "runtimeDescription": "或网络、或服务暂有不谐，复常则此示自去。若久而不去，可于自拟中择他可用之模型。",
