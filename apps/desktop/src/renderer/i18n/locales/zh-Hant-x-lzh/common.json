@@ -1864,7 +1864,7 @@
       "deviceOnline": "在線",
       "deviceBusy": "忙",
       "deviceSeen": "{{time}}在線",
-      "devicesRemoteSettings": "遠端操控之設",
+      "devicesManage": "理裝置",
       "gateTitle": "登門後觀餘量",
       "gateBody": "於 Cindy 中登門，或擇「略登門」，此處即顯訂閱餘量與今日耗用。",
       "settings": "掌理",

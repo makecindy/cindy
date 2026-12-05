@@ -1935,7 +1935,7 @@
       "deviceOnline": "En línea",
       "deviceBusy": "Ocupado",
       "deviceSeen": "Última conexión: {{time}}",
-      "devicesRemoteSettings": "Ajustes de control remoto",
+      "devicesManage": "Gestionar dispositivos",
       "gateTitle": "Inicia sesión para ver lo que queda",
       "gateBody": "Inicia sesión en Cindy o elige Omitir inicio de sesión, y este panel mostrará tu cuota de suscripción y el uso de hoy.",
       "settings": "Administrar",

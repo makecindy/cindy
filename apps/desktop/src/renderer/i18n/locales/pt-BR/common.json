@@ -1935,7 +1935,7 @@
       "deviceOnline": "On-line",
       "deviceBusy": "Ocupado",
       "deviceSeen": "Visto {{time}}",
-      "devicesRemoteSettings": "Configurações de controle remoto",
+      "devicesManage": "Gerenciar dispositivos",
       "gateTitle": "Entre para ver o que resta",
       "gateBody": "Entre no Cindy ou escolha Pular login, e este painel mostrará sua cota de assinatura e o uso de hoje.",
       "settings": "Gerenciar",

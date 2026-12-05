@@ -5670,8 +5670,8 @@ struct DevicesPage: View {
           .transition(.opacity)
         }
       }
-      SettingsLinkRow(title: store.s("devicesRemoteSettings")) {
-        controller.emitAndClose(["type": "open-remote-control-settings"])
+      SettingsLinkRow(title: store.s("devicesManage")) {
+        controller.emitAndClose(["type": "open-device-management"])
       }
       .padding(EdgeInsets(top: 14, leading: 12, bottom: 12, trailing: 12))
     }

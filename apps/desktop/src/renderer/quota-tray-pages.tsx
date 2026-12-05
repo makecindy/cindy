@@ -298,7 +298,7 @@ function DeviceRowIcon({ view, device }: { view: MenubarView; device: MenubarDev
 }
 
 /** The devices page, as the Swift panel's `DevicesPage` lays it out: online, then offline folded away. */
-export function Devices({ view, now, onOpenSettings }: { view: MenubarView; now: number; onOpenSettings: () => void }) {
+export function Devices({ view, now, onOpenDeviceManagement }: { view: MenubarView; now: number; onOpenDeviceManagement: () => void }) {
   const s = view.strings;
   const [offlineShown, setOfflineShown] = useState(false);
   const devices = view.devices ?? [];
@@ -336,6 +336,6 @@ export function Devices({ view, now, onOpenSettings }: { view: MenubarView; now:
       </button>
       {offlineShown && offline.map(row)}
     </>}
-    <button type="button" className="tile devices-settings" onClick={onOpenSettings}>{s.devicesRemoteSettings}<ArrowUpRight size={14} aria-hidden="true"/></button>
+    <button type="button" className="tile devices-settings" onClick={onOpenDeviceManagement}>{s.devicesManage}<ArrowUpRight size={14} aria-hidden="true"/></button>
   </div>;
 }

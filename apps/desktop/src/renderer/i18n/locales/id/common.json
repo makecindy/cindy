@@ -1897,7 +1897,7 @@
       "deviceOnline": "Online",
       "deviceBusy": "Sibuk",
       "deviceSeen": "Terakhir online {{time}}",
-      "devicesRemoteSettings": "Pengaturan kontrol jarak jauh",
+      "devicesManage": "Kelola perangkat",
       "gateTitle": "Masuk untuk melihat sisa",
       "gateBody": "Masuk ke Cindy, atau pilih “Lewati masuk”, dan panel ini menampilkan sisa langganan serta penggunaan hari ini.",
       "settings": "Kelola",

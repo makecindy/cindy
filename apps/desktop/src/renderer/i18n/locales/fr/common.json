@@ -1935,7 +1935,7 @@
       "deviceOnline": "En ligne",
       "deviceBusy": "Occupé",
       "deviceSeen": "Vu {{time}}",
-      "devicesRemoteSettings": "Réglages du contrôle à distance",
+      "devicesManage": "Gérer les appareils",
       "gateTitle": "Connectez-vous pour voir ce qu'il vous reste",
       "gateBody": "Connectez-vous à Cindy, ou choisissez Ignorer la connexion, et ce panneau affichera votre quota d'abonnement et la consommation du jour.",
       "settings": "Gérer",

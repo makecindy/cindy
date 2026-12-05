@@ -271,7 +271,7 @@ mountPage({
       subscribe: callback => { listener = callback; return () => { listener = undefined; }; },
       refresh: () => listener?.(build()), openApp: () => {},
       openSession: id => { document.documentElement.dataset.openedSession = id; }, detailAction: () => {},
-      openProviderSettings: () => {}, openRemoteControlSettings: () => { document.documentElement.dataset.openedRemoteSettings = 'true'; },
+      openProviderSettings: () => {}, openDeviceManagement: () => { document.documentElement.dataset.openedDeviceManagement = 'true'; },
       resize: height => { document.documentElement.dataset.quotaNaturalHeight = String(height); },
       updateSettings: patch => { settings = { ...settings, ...patch }; listener?.(build()); },
     };
