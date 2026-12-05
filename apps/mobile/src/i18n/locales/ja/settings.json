@@ -614,6 +614,9 @@
     "openSettings": "設定を開く",
     "wrongCode": "Cindy のログインコードではありません"
   },
+  "entryWidget": {
+    "cindyTask": "Cindy タスク"
+  },
   "voice": {
     "sectionTitle": "音声",
     "label": "音声会話と認識",

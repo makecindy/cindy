@@ -614,6 +614,9 @@
     "openSettings": "打开系统设置",
     "wrongCode": "这不是 Cindy 的登录二维码"
   },
+  "entryWidget": {
+    "cindyTask": "Cindy 任务"
+  },
   "voice": {
     "sectionTitle": "语音",
     "label": "语音对话与识别",

@@ -22,6 +22,13 @@ import {
   readNewSessionPreferences,
   saveNewSessionPreferences,
 } from "./newSessionPreferenceStore";
+import { readNewSessionDefaults } from "./newSessionDefaultsStore";
+import {
+  DEFAULT_NEW_SESSION_DEFAULTS,
+  resolveNewSessionDefaultWorkspace,
+  type NewSessionDefaultProfileKey,
+  type NewSessionDefaults,
+} from "./newSessionDefaults";
 import type { DeviceLinkInvokeOptions } from "../device-link/DeviceLinkContext";
 import { withTransientRemoteRetry } from "../device-link/remoteRetry";
 import { unresponsiveDevicesStore } from "../device-link/unresponsiveDevicesStore";
@@ -95,8 +102,10 @@ interface WorkspaceIdentity {
   >;
   newSessionPreferences: NewSessionStoredPreferences | null;
   newSessionPreferencesLoaded: boolean;
+  newSessionDefaults: NewSessionDefaults | null;
   preferredDefaultDevice: NewSessionDeviceOption | null;
   setNewSessionPreferences: Setter<NewSessionStoredPreferences | null>;
+  setNewSessionDefaults: Setter<NewSessionDefaults | null>;
   setBrowseOpen: Setter<boolean>;
   loadBrowsePath: (path: string) => Promise<void>;
 }
@@ -107,12 +116,14 @@ export interface NewSessionWorkspacePreferencesInput extends Pick<
   | "initialWorkingDir"
   | "newSessionPreferences"
   | "newSessionPreferencesLoaded"
+  | "newSessionDefaults"
   | "workingDirPreferenceOverridesRef"
   | "workspaceKindPreferenceOverridesRef"
   | "userTouchedWorkspaceRef"
   | "userTouchedDeviceRef"
   | "preferredDefaultDevice"
   | "setNewSessionPreferences"
+  | "setNewSessionDefaults"
 > {
   setNewSessionPreferencesLoaded: Setter<boolean>;
   deferDefaultDevice?: boolean;
@@ -125,6 +136,10 @@ export interface NewSessionWorkspacePreferencesInput extends Pick<
   setSelectedDeviceId: Setter<string>;
   setSelectedDeviceName: Setter<string>;
   setDevicePickerOpen: Setter<boolean>;
+  /** 读取期间用户已保存过默认：不要用迟到的读取结果覆盖。 */
+  defaultsEditedRef?: RefObject<boolean>;
+  /** 档案若显式指定了工作区，由 useNewSessionInitialWorkspace 落定记忆模式不再插手。 */
+  originProfile?: NewSessionDefaultProfileKey;
 }
 
 /** The initial async preference read never replaces a choice made in this form. */
@@ -141,6 +156,8 @@ export function useNewSessionWorkspacePreferences(
     workingDirPreferenceOverridesRef,
     workspaceKindPreferenceOverridesRef,
     initialWorkingDir,
+    newSessionDefaults,
+    setNewSessionDefaults,
     userTouchedWorkspaceRef,
     setDraft,
     userTouchedDeviceRef,
@@ -153,13 +170,15 @@ export function useNewSessionWorkspacePreferences(
     setSelectedDeviceId,
     setSelectedDeviceName,
     setDevicePickerOpen,
+    originProfile,
   } = input;
   const appliedInitialWorkspaceKindRef = useRef(false);
   useEffect(() => {
     let cancelled = false;
     setNewSessionPreferencesLoaded(false);
-    void readNewSessionPreferences()
-      .then((preferences) => {
+    // 默认设置与上次选择一起读完再落设备 / 工作区，避免先按旧记忆画一次再跳。
+    void Promise.all([readNewSessionPreferences(), readNewSessionDefaults()])
+      .then(([preferences, defaults]) => {
         if (cancelled) return;
         // A late initial read must not replace directories explicitly chosen while it was pending.
         setNewSessionPreferences({
@@ -173,6 +192,9 @@ export function useNewSessionWorkspacePreferences(
             ...(workspaceKindPreferenceOverridesRef?.current ?? {}),
           },
         });
+        if (!input.defaultsEditedRef?.current) setNewSessionDefaults(defaults);
+        // 工作区模式统一由 useNewSessionInitialWorkspace 按默认设置 / 上次选择决定，
+        // 这里不再先写一次，避免弹窗改默认后无法重新生效。
       })
       .finally(() => {
         if (!cancelled) setNewSessionPreferencesLoaded(true);
@@ -181,9 +203,23 @@ export function useNewSessionWorkspacePreferences(
       cancelled = true;
     };
   }, []);
+  // 设置弹窗保存后默认会变；用户已经手动动过电脑或工作区时，不把新默认套到
+  // 当前这次新建上（Q10）。首次读取（previous 为 null）仍按默认落设备。
+  const appliedDeviceDefaultsRef = useRef<string | null>(null);
   useEffect(() => {
     if (!newSessionPreferencesLoaded || deferDefaultDevice) return;
     if (userTouchedDeviceRef.current) return;
+    const defaultsKey = JSON.stringify(newSessionDefaults ?? DEFAULT_NEW_SESSION_DEFAULTS);
+    const previousDefaults = appliedDeviceDefaultsRef.current;
+    if (
+      previousDefaults !== null
+      && previousDefaults !== defaultsKey
+      && userTouchedWorkspaceRef.current
+    ) {
+      appliedDeviceDefaultsRef.current = defaultsKey;
+      return;
+    }
+    appliedDeviceDefaultsRef.current = defaultsKey;
     const key = [
       routeDeviceId,
       routeDeviceName,
@@ -204,6 +240,7 @@ export function useNewSessionWorkspacePreferences(
     deviceOptions,
     initialWorkingDir,
     newSessionPreferences?.device?.deviceId,
+    newSessionDefaults,
     newSessionPreferencesLoaded,
     preferredDefaultDevice?.deviceId,
     preferredDefaultDevice?.name,
@@ -223,6 +260,11 @@ export function useNewSessionWorkspacePreferences(
     if (!userTouchedDeviceRef.current && selectedDeviceId !== targetDeviceId) {
       return;
     }
+    const profileWorkspaceKind = newSessionDefaults?.[originProfile ?? 'app']?.workspace.kind;
+    const effectiveDefaultKind = profileWorkspaceKind === 'follow-app'
+      ? newSessionDefaults?.app.workspace.kind
+      : profileWorkspaceKind;
+    if (effectiveDefaultKind === 'dialogue' || effectiveDefaultKind === 'project') return;
     appliedInitialWorkspaceKindRef.current = true;
     if (initialWorkingDir || userTouchedWorkspaceRef.current) return;
     const workspaceKind = resolveInitialNewSessionWorkspaceKind({
@@ -242,6 +284,8 @@ export function useNewSessionWorkspacePreferences(
     newSessionPreferencesLoaded,
     preferredDefaultDevice?.deviceId,
     selectedDeviceId,
+    newSessionDefaults,
+    originProfile,
   ]);
 }
 
@@ -411,15 +455,25 @@ export interface NewSessionInitialWorkspaceInput extends Pick<
   | "selectedDeviceId"
   | "draft"
   | "newSessionPreferencesLoaded"
+  | "userTouchedWorkspaceRef"
   | "userTouchedDeviceRef"
   | "preferredDefaultDevice"
   | "initialWorkingDir"
   | "initialWorkspaceKeyRef"
   | "newSessionPreferences"
+  | "newSessionDefaults"
+  | "workingDirPreferenceOverridesRef"
+  | "workspaceKindPreferenceOverridesRef"
   | "setBrowseOpen"
   | "loadBrowsePath"
 > {
+  browseOpen: boolean;
   recentWorkspaces: ReturnType<typeof buildRecentWorkspaceOptions>;
+  /** 当前页来源：应用内 / 桌面小组件。决定读哪一份默认档案。 */
+  originProfile: NewSessionDefaultProfileKey;
+  patchDraft: (patch: Partial<NewSessionDraft>) => void;
+  /** 调用方带副作用的落目录动作(关面板、清错误);不传就只改草稿。 */
+  selectWorkingDir?: (path: string) => void;
   /** 被控端登记项目目录这次读是否已落定;没落定时先别用清单定初始工作区。 */
   registeredProjectsSettled: boolean;
   /**
@@ -427,7 +481,6 @@ export interface NewSessionInitialWorkspaceInput extends Pick<
    * 到点把用户正在用的面板换成目录浏览器,是打断而不是帮忙。
    */
   explicitSelectionOpen?: boolean;
-  selectWorkingDir: (path: string) => void;
 }
 
 /** 被控端「最近项目」登记表:与桌面 folder picker 同源,任务归档不会让它消失。 */
@@ -731,6 +784,9 @@ export function useRegisteredProjects(
  * 定下新建页的初始目录:有候选(记住的目录、会话推导或登记行里的项目)就直接用;
  * 只有清单空着时等登记行一小会儿,最多等 INITIAL_WORKSPACE_WAIT_MS,到点回落成
  * 打开目录浏览器——不能因为一次远端读一直空等。
+ * 先按来源档案（应用内 / 桌面小组件）的默认工作区落定；档案是「跟随上次」时再走
+ * 原来的记忆链。只在默认电脑已落定、用户没手动选过工作区时执行；默认或设备变化会
+ * 重新应用。
  */
 export function useNewSessionInitialWorkspace(
   input: NewSessionInitialWorkspaceInput,
@@ -740,6 +796,7 @@ export function useNewSessionInitialWorkspace(
     draft,
     newSessionPreferencesLoaded,
     userTouchedDeviceRef,
+    userTouchedWorkspaceRef,
     preferredDefaultDevice,
     initialWorkingDir,
     initialWorkspaceKeyRef,
@@ -747,7 +804,13 @@ export function useNewSessionInitialWorkspace(
     registeredProjectsSettled,
     explicitSelectionOpen = false,
     newSessionPreferences,
+    newSessionDefaults,
+    workingDirPreferenceOverridesRef,
+    workspaceKindPreferenceOverridesRef,
+    originProfile,
+    patchDraft,
     selectWorkingDir,
+    browseOpen,
     setBrowseOpen,
     loadBrowsePath,
   } = input;
@@ -766,18 +829,27 @@ export function useNewSessionInitialWorkspace(
     // 页面离开了就别再兜底:这个决定已经没有意义了。
     clearWaitTimer();
   }, [clearWaitTimer]);
+  // 设置弹窗保存后默认会变；换电脑仍要恢复那台电脑的记忆，但用户已经手动换过
+  // 电脑时，不把新默认套用到当前这次新建上（Q10「未手动动过才立即生效」）。
+  const workspaceTriggerRef = useRef<{ deviceId: string; defaultsKey: string } | null>(null);
   useEffect(() => {
-    // 不需要/不能定初始工作区时(对话模式、已有目录、等默认设备同步),之前起的
-    // 计时器也要撤掉,别让它在几百毫秒后把用户推进目录浏览器。
+    // 不需要/不能定初始工作区时(没有电脑、等默认设备同步),之前起的计时器也要撤掉,
+    // 别让它在几百毫秒后把用户推进目录浏览器。
+    if (!selectedDeviceId) {
+      clearWaitTimer();
+      return;
+    }
+    // 用户已手动选过本次工作区时不再覆盖默认；但换电脑会清空目录，这时仍要
+    // 恢复那台电脑的记忆（原逻辑同样在空目录时继续）。手动选的「对话」跨换电脑
+    // 保留，不被另一台电脑的模式默认顶掉。
     if (
-      !selectedDeviceId ||
-      draft.workspaceKind !== "project" ||
-      draft.workingDir.trim()
+      userTouchedWorkspaceRef.current
+      && (browseOpen || draft.workspaceKind === 'dialogue' || draft.workingDir.trim())
     ) {
       clearWaitTimer();
       return;
     }
-    // 恢复项目模式后，等默认设备同步完成再选目录，避免借用上一台电脑的路径。
+    // 等默认设备同步完成再选工作区，避免借用上一台电脑的路径。
     if (!newSessionPreferencesLoaded) {
       clearWaitTimer();
       return;
@@ -790,27 +862,74 @@ export function useNewSessionInitialWorkspace(
       return;
     }
 
-    const key = `${selectedDeviceId}:${initialWorkingDir ?? ""}`;
+    const defaults = newSessionDefaults ?? DEFAULT_NEW_SESSION_DEFAULTS;
+    const defaultsKey = JSON.stringify(defaults);
+    const previousTrigger = workspaceTriggerRef.current;
+    const deviceChanged = !previousTrigger || previousTrigger.deviceId !== selectedDeviceId;
+    const defaultsChanged = !previousTrigger || previousTrigger.defaultsKey !== defaultsKey;
+    if (!deviceChanged && defaultsChanged && userTouchedDeviceRef.current) {
+      workspaceTriggerRef.current = { deviceId: selectedDeviceId, defaultsKey };
+      clearWaitTimer();
+      return;
+    }
+    workspaceTriggerRef.current = { deviceId: selectedDeviceId, defaultsKey };
+    const decision = resolveNewSessionDefaultWorkspace({
+      defaults,
+      profile: originProfile,
+      deviceId: selectedDeviceId,
+      initialWorkingDir,
+      followLastKind: newSessionPreferences?.workspaceKind ?? null,
+      rememberedKind: workspaceKindPreferenceOverridesRef?.current?.[selectedDeviceId]
+        ?? newSessionPreferences?.workspaceKindByDevice?.[selectedDeviceId]
+        ?? null,
+      // 草稿当前的模式是兜底：没存过模式时，不把用户手上选好的模式改掉。
+      initialKind: draft.workspaceKind,
+      rememberedWorkingDir: workingDirPreferenceOverridesRef?.current?.[selectedDeviceId]
+        ?? newSessionPreferences?.workingDirByDevice?.[selectedDeviceId]
+        ?? null,
+      recentWorkspaces,
+    });
+    // 键包含默认本身：弹窗改默认后能重新应用；最近项目后来重排不会反复改草稿。
+    const key = [
+      selectedDeviceId,
+      initialWorkingDir ?? "",
+      originProfile,
+      JSON.stringify(defaults),
+    ].join("\u0000");
     if (initialWorkspaceKeyRef.current === key) {
       clearWaitTimer();
       return;
     }
     // 换了决定(切电脑等)就别让上一台电脑的计时器到点改写这个决定。
     if (waitTimerRef.current?.key !== key) clearWaitTimer();
-    // 先用该设备记住的上次显式选择(#4103),没有再取最近项目首项。
-    const rememberedWorkingDir =
-      newSessionPreferences?.workingDirByDevice?.[selectedDeviceId] ?? null;
-    // 有候选就直接用(记住的目录、会话推导或登记行里的项目都算):不等清单落定,
+
+    // 有目录就直接落定(记住的目录、会话推导或登记行里的项目都算):不等清单落定,
     // 这跟本次改动之前的行为一致,不会因为一次远端读把新建页卡住。
-    const initialWorkspace = pickInitialNewSessionWorkspace(
-      draft.workingDir,
-      recentWorkspaces,
-      rememberedWorkingDir,
-    );
-    if (initialWorkspace) {
+    if (decision.kind === "project" && decision.workingDir) {
       clearWaitTimer();
       initialWorkspaceKeyRef.current = key;
-      selectWorkingDir(initialWorkspace);
+      if (draft.workspaceKind !== "project" || draft.workingDir !== decision.workingDir) {
+        patchDraft({ workspaceKind: "project", workingDir: decision.workingDir });
+      }
+      selectWorkingDir?.(decision.workingDir);
+      if (browseOpen) setBrowseOpen(false);
+      return;
+    }
+
+    // 默认 / 记忆是「对话」:直接落到对话,不进目录浏览器。
+    if (decision.kind === "dialogue") {
+      clearWaitTimer();
+      initialWorkspaceKeyRef.current = key;
+      if (draft.workspaceKind !== "dialogue" || draft.workingDir.trim()) {
+        patchDraft({ workspaceKind: "dialogue", workingDir: "" });
+      }
+      if (browseOpen) setBrowseOpen(false);
+      return;
+    }
+
+    // 草稿里已经有目录(恢复的任务草稿):不覆盖用户手上的目录,也不开浏览器。
+    if (draft.workingDir.trim()) {
+      clearWaitTimer();
       return;
     }
 
@@ -839,21 +958,32 @@ export function useNewSessionInitialWorkspace(
     }
     clearWaitTimer();
     initialWorkspaceKeyRef.current = key;
+    if (draft.workspaceKind !== "project") {
+      patchDraft({ workspaceKind: "project", workingDir: "" });
+    }
     setBrowseOpen(true);
     void loadBrowsePath("~");
   }, [
     selectedDeviceId,
     draft.workspaceKind,
     draft.workingDir,
+    browseOpen,
     initialWorkingDir,
     loadBrowsePath,
     recentWorkspaces,
     registeredProjectsSettled,
     explicitSelectionOpen,
     selectWorkingDir,
+    patchDraft,
+    setBrowseOpen,
     newSessionPreferencesLoaded,
     newSessionPreferences?.workingDirByDevice,
+    newSessionPreferences?.workspaceKind,
+    newSessionPreferences?.workspaceKindByDevice,
+    newSessionDefaults,
+    originProfile,
     preferredDefaultDevice?.deviceId,
+    userTouchedWorkspaceRef,
     clearWaitTimer,
   ]);
 }

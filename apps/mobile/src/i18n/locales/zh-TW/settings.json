@@ -614,6 +614,9 @@
     "openSettings": "開啟系統設定",
     "wrongCode": "這不是 Cindy 的登入 QR 碼"
   },
+  "entryWidget": {
+    "cindyTask": "Cindy 任務"
+  },
   "voice": {
     "sectionTitle": "語音",
     "label": "語音對話與辨識",

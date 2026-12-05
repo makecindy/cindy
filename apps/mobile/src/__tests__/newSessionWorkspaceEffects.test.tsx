@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { i18n } from '@/i18n';
-import { act, createElement, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { act, createElement, useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -13,6 +13,12 @@ import {
   type NewSessionStoredPreferences,
   type NewSessionWorkspaceKind,
 } from '@/session/newSession';
+import {
+  DEFAULT_NEW_SESSION_DEFAULTS,
+  resolveNewSessionDefaultDevice,
+  type NewSessionDefaults,
+} from '@/session/newSessionDefaults';
+import { readNewSessionDefaults } from '@/session/newSessionDefaultsStore';
 
 import { createInitialNewSessionDraft, patchNewSessionDraft, restoreNewSessionDraft } from '@/session/newSessionForm';
 import { INITIAL_WORKSPACE_WAIT_MS, useNewSessionStashedDraft, useNewSessionWorkspacePreferences, useNewSessionWorkspaceActions, useNewSessionInitialWorkspace, useRegisteredProjects } from '@/session/useNewSessionWorkspace';
@@ -25,6 +31,13 @@ import type { RegisteredProjectRow } from '@/session/newSession';
 vi.mock('@/session/newSessionPreferenceStore', () => ({
   readNewSessionPreferences: vi.fn(),
   saveNewSessionPreferences: vi.fn(async () => {}),
+}));
+vi.mock('@/session/newSessionDefaultsStore', () => ({
+  readNewSessionDefaults: vi.fn(async () => ({
+    app: { device: { kind: 'follow-last' }, workspace: { kind: 'follow-last' } },
+    widget: { device: { kind: 'follow-app' }, workspace: { kind: 'follow-app' } },
+  })),
+  saveNewSessionDefaults: vi.fn(async () => {}),
 }));
 
 // Unit: mount production hooks against pending preferences and a visible form.
@@ -40,12 +53,15 @@ interface WorkspaceState {
   openProjectBrowse(): void;
   /** 模拟页面 selectDevice 里与工作区相关的部分:标记用户动过设备、重置初始工作区决策、清空项目目录。 */
   switchDevice(deviceId: string): void;
+  /** 模拟在「新建任务默认」弹窗里保存一份新默认。 */
+  replaceDefaults(next: NewSessionDefaults): void;
 }
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 let root: Root | undefined;
 afterEach(() => { act(() => root?.unmount()); root = undefined; });
 
-function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: NewSessionWorkspaceKind; collabDraft?: OrcaWorkerFormValue; suggestion?: string; routeDraft?: string | string[]; deviceExplicit?: boolean } = {}) {
+function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: NewSessionWorkspaceKind; collabDraft?: OrcaWorkerFormValue; suggestion?: string; routeDraft?: string | string[]; deviceExplicit?: boolean; originProfile?: 'app' | 'widget'; defaults?: NewSessionDefaults } = {}) {
+  vi.mocked(readNewSessionDefaults).mockResolvedValue(options.defaults ?? DEFAULT_NEW_SESSION_DEFAULTS);
   let resolveRead!: (value: NewSessionStoredPreferences) => void;
   const pendingRead = new Promise<NewSessionStoredPreferences>((resolve) => { resolveRead = resolve; });
   const deviceOptions = [{ deviceId: 'a', name: 'A' }, { deviceId: 'b', name: 'B' }];
@@ -79,7 +95,13 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
     const [selectedDeviceId, setSelectedDeviceId] = useState(bindings.routeDeviceId);
     const [, setSelectedDeviceName] = useState(bindings.routeDeviceName);
     const [newSessionPreferences, setNewSessionPreferences] = useState<NewSessionStoredPreferences | null>(null);
+    const [newSessionDefaults, setNewSessionDefaults] = useState<NewSessionDefaults | null>(null);
     const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(false);
+    const [browseOpen, setBrowseOpenState] = useState(false);
+    const setBrowseOpenTracked = useCallback((next: SetStateAction<boolean>) => {
+      bindings.setBrowseOpen(next);
+      setBrowseOpenState(next);
+    }, []);
     const [draft, setDraft] = useState(() => createInitialNewSessionDraft({
       initialWorkingDir, visualInitialDraft: null, routeDraft: options.routeDraft,
       suggestion: options.suggestion, t: bindings.t,
@@ -106,17 +128,23 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
         attachmentsRef, prePlanPermissionModeRef, setAttachments: bindings.setAttachments,
         setPlanModeDraftOn: () => {}, setRemoteAgentChoice: () => {}, setPluginEngineChoice: () => {}, setDraft }, ...args);
     }, []);
-    const preferredDefaultDevice = useMemo(() => pickNewSessionDefaultDevice({
-      deviceOptions, preferredDeviceId: newSessionPreferences?.device?.deviceId,
-      routeDevice: bindings.routeDeviceFallback, routeDeviceExplicit: bindings.routeDeviceExplicit,
-    }), [newSessionPreferences]);
+    const preferredDefaultDevice = useMemo(() => resolveNewSessionDefaultDevice({
+      defaults: newSessionDefaults ?? DEFAULT_NEW_SESSION_DEFAULTS,
+      profile: options.originProfile ?? 'app',
+      deviceOptions,
+      rememberedDeviceId: newSessionPreferences?.device?.deviceId ?? null,
+      routeDevice: bindings.routeDeviceFallback,
+      routeDeviceExplicit: bindings.routeDeviceExplicit,
+    }).device, [newSessionDefaults, newSessionPreferences, options.originProfile]);
     const recentWorkspaces = useMemo(() => buildRecentWorkspaceOptions(
       bindings.sessions.filter(session => session.deviceLinkDeviceId === selectedDeviceId), selectedDeviceId,
     ), [selectedDeviceId]);
     const common = { ...bindings, selectedDeviceId, setSelectedDeviceId, setSelectedDeviceName,
       newSessionPreferences, setNewSessionPreferences, newSessionPreferencesLoaded, setNewSessionPreferencesLoaded,
+      newSessionDefaults, setNewSessionDefaults, originProfile: options.originProfile ?? 'app',
       workingDirPreferenceOverridesRef, workspaceKindPreferenceOverridesRef, initialWorkspaceKeyRef, appliedDefaultDeviceKeyRef,
-      userTouchedDeviceRef, userTouchedWorkspaceRef, draft, setDraft, preferredDefaultDevice };
+      userTouchedDeviceRef, userTouchedWorkspaceRef, draft, setDraft, preferredDefaultDevice,
+      setBrowseOpen: setBrowseOpenTracked };
     useNewSessionStashedDraft({ ...common, sessionId: bindings.params.editSessionId, deviceId: 'a',
       restoreCreationDraft });
     useNewSessionWorkspacePreferences(common);
@@ -124,13 +152,20 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
       ...bindings, firstMessageRef, setDraft,
     }, patch), []);
     const actions = useNewSessionWorkspaceActions({ ...common, patchDraft });
-    useNewSessionInitialWorkspace({ ...common, recentWorkspaces, registeredProjectsSettled: true,
-      selectWorkingDir: actions.selectWorkingDir });
+    useNewSessionInitialWorkspace({
+      ...common,
+      browseOpen,
+      recentWorkspaces,
+      originProfile: options.originProfile ?? 'app',
+      patchDraft,
+      registeredProjectsSettled: true,
+    });
     current = { draft, selectedDeviceId, newSessionPreferencesLoaded, firstMessageSelection, ...actions,
       switchDevice: deviceId => {
         userTouchedDeviceRef.current = true;
         if (deviceId === selectedDeviceId) return;
         initialWorkspaceKeyRef.current = null;
+        setBrowseOpenTracked(false);
         setSelectedDeviceId(deviceId);
         setDraft(value => ({
           ...value,
@@ -143,6 +178,7 @@ function mountWorkspace(options: { initialWorkingDir?: string; restoredKind?: Ne
           }),
         }));
       },
+      replaceDefaults: next => { act(() => setNewSessionDefaults(next)); },
     };
     useEffect(() => {
       commits.push({ device: current.selectedDeviceId, kind: current.draft.workspaceKind,
@@ -355,12 +391,91 @@ describe('new session workspace page effects', () => {
     expect(page.current.selectedDeviceId).toBe('a');
     expect(page.current.draft).toMatchObject({ workspaceKind: 'dialogue', workingDir: '' });
   });
+
+  // 「新建任务默认」：应用内 / 桌面小组件两份档案、保存后立即生效、手动选择不被覆盖。
+  it('opens on the in-app default computer and project even when the remembered choice differs', async () => {
+    const page = mountWorkspace({
+      defaults: {
+        app: {
+          device: { kind: 'device', deviceId: 'b', name: 'B' },
+          workspace: { kind: 'project', deviceId: 'b', workingDir: '/default/b' },
+        },
+        widget: { device: { kind: 'follow-app' }, workspace: { kind: 'follow-app' } },
+      },
+    });
+    await page.resolvePreferences('project', 'a', { a: '/old/a' });
+    expect(page.current.selectedDeviceId).toBe('b');
+    expect(page.current.draft).toMatchObject({ workspaceKind: 'project', workingDir: '/default/b' });
+  });
+
+  it('uses the widget profile only for a widget origin and ignores the in-app default', async () => {
+    const page = mountWorkspace({
+      originProfile: 'widget',
+      defaults: {
+        app: {
+          device: { kind: 'device', deviceId: 'a', name: 'A' },
+          workspace: { kind: 'project', deviceId: 'a', workingDir: '/app/a' },
+        },
+        widget: {
+          device: { kind: 'device', deviceId: 'b', name: 'B' },
+          workspace: { kind: 'dialogue' },
+        },
+      },
+    });
+    await page.resolvePreferences('project', 'a', { a: '/old/a' });
+    expect(page.current.selectedDeviceId).toBe('b');
+    expect(page.current.draft).toMatchObject({ workspaceKind: 'dialogue', workingDir: '' });
+  });
+
+  it('applies a saved default to the current untouched task, but never after a manual choice', async () => {
+    const page = mountWorkspace();
+    await page.resolvePreferences('project', 'a', { a: '/old/a' });
+    expect(page.current.draft.workingDir).toBe('/old/a');
+
+    page.current.replaceDefaults({
+      app: { device: { kind: 'follow-last' }, workspace: { kind: 'dialogue' } },
+      widget: { device: { kind: 'follow-app' }, workspace: { kind: 'follow-app' } },
+    });
+    expect(page.current.draft).toMatchObject({ workspaceKind: 'dialogue', workingDir: '' });
+
+    act(() => page.current.selectRecentProject('/manual'));
+    page.current.replaceDefaults({
+      app: {
+        device: { kind: 'follow-last' },
+        workspace: { kind: 'project', deviceId: 'a', workingDir: '/default/new' },
+      },
+      widget: { device: { kind: 'follow-app' }, workspace: { kind: 'follow-app' } },
+    });
+    expect(page.current.draft).toMatchObject({ workspaceKind: 'project', workingDir: '/manual' });
+  });
+
+  it('does not push a new default workspace after the user manually switched computers', async () => {
+    const page = mountWorkspace();
+    await page.resolvePreferences('project', 'a', { a: '/old/a' });
+    act(() => page.current.switchDevice('b'));
+    expect(page.current.draft.workingDir).toBe('/projects/b');
+
+    page.current.replaceDefaults({
+      app: { device: { kind: 'follow-last' }, workspace: { kind: 'dialogue' } },
+      widget: { device: { kind: 'follow-app' }, workspace: { kind: 'follow-app' } },
+    });
+    expect(page.current.draft).toMatchObject({ workspaceKind: 'project', workingDir: '/projects/b' });
+  });
 });
 
 // #13362, unit: 归档任务会把它移出手机本地会话,项目下的任务全部归档后,只从会话
 // 推导的新建页项目清单就没有这个项目了。被控端登记的项目目录(local-db:recent-workdirs:list)
 // 与任务归档无关,新建页靠它补齐项目候选。
 describe('new task page reads the host project catalog', () => {
+  // 这几个用例只验证「定初始工作区」与登记行读取的先后,不关心默认档案与草稿落盘。
+  const initialWorkspaceInputBase = {
+    browseOpen: false,
+    originProfile: 'app' as const,
+    patchDraft: () => {},
+    userTouchedWorkspaceRef: { current: false },
+    newSessionDefaults: null,
+    workingDirPreferenceOverridesRef: { current: {} as Record<string, string> },
+  };
   async function mountRegisteredProjects(
     invoke: (deviceId: string, channel: string, args?: unknown[]) => Promise<unknown>,
     initial: { availability?: boolean | null; deviceId?: string } = {},
@@ -647,6 +762,7 @@ describe('new task page reads the host project catalog', () => {
         sessions: [], deviceId: 'a', registered: catalog.rows,
       });
       useNewSessionInitialWorkspace({
+        ...initialWorkspaceInputBase,
         selectedDeviceId: 'a',
         draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project' },
         newSessionPreferencesLoaded: true,
@@ -694,6 +810,7 @@ describe('new task page reads the host project catalog', () => {
           sessions: [], deviceId: 'a', registered: catalog.rows,
         });
         useNewSessionInitialWorkspace({
+          ...initialWorkspaceInputBase,
           selectedDeviceId: 'a',
           draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project' },
           newSessionPreferencesLoaded: true,
@@ -764,6 +881,7 @@ describe('new task page reads the host project catalog', () => {
       function Harness() {
         const catalog = useRegisteredProjects('a', invoke, true, 0);
         useNewSessionInitialWorkspace({
+          ...initialWorkspaceInputBase,
           selectedDeviceId: 'a',
           draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: 'project' },
           newSessionPreferencesLoaded: true,
@@ -832,6 +950,7 @@ describe('new task page reads the host project catalog', () => {
       function Harness() {
         const catalog = useRegisteredProjects('a', invoke, true, 0);
         useNewSessionInitialWorkspace({
+          ...initialWorkspaceInputBase,
           selectedDeviceId: 'a',
           draft: { ...DEFAULT_NEW_SESSION_DRAFT, workspaceKind: kind },
           newSessionPreferencesLoaded: true,

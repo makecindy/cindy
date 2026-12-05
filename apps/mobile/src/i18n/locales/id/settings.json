@@ -614,6 +614,9 @@
     "openSettings": "Buka Pengaturan",
     "wrongCode": "Ini bukan kode masuk Cindy"
   },
+  "entryWidget": {
+    "cindyTask": "Tugas Cindy"
+  },
   "voice": {
     "sectionTitle": "Suara",
     "label": "Percakapan dan pengenalan suara",

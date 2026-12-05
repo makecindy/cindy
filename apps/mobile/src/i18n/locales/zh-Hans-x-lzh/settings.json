@@ -614,6 +614,9 @@
     "openSettings": "启系统设置",
     "wrongCode": "此非 Cindy 登门之码"
   },
+  "entryWidget": {
+    "cindyTask": "Cindy 差事"
+  },
   "voice": {
     "sectionTitle": "声语",
     "label": "语音对谈与辨识",
