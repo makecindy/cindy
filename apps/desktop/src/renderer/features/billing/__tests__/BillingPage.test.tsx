@@ -4183,6 +4183,24 @@ describe('BillingPage order history', () => {
     expect(screen.queryByRole('button', { name: 'billing.orders.refund.action' })).toBeNull();
   });
 
+  it('hides new tax invoice requests while a refund request is active, but keeps existing invoice status visible', async () => {
+    const history = install([order()]);
+    const fixture = (await history()).records[0]!;
+    history.mockResolvedValueOnce({
+      records: [
+        { ...fixture, recordId: 'CREDIT_TOPUP:ord_no_inv', sourceId: 'ord_no_inv', taxInvoice: null, refundRequest: refundRequest('SUBMITTED') },
+        { ...fixture, recordId: 'CREDIT_TOPUP:ord_with_inv', sourceId: 'ord_with_inv', taxInvoice: { ...requestedInvoice('ord_with_inv'), status: 'VOID_REQUESTED' }, refundRequest: refundRequest('WAITING_INVOICE_VOID') },
+      ],
+      nextCursor: null,
+      taxInvoiceSupported: true,
+    });
+
+    render(<BillingPage />);
+    expect(await screen.findByText('billing.orders.refundRequest.status.WAITING_INVOICE_VOID')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'billing.orders.invoice.action' })).toBeNull();
+    expect(screen.getByRole('button', { name: 'billing.orders.invoice.selfService.statuses.VOID_REQUESTED' })).toBeTruthy();
+  });
+
   // 用户要求帮助入口位于内容末尾且能打开反馈邮件；原用例只覆盖纯文本。
   // 最小输入：无订单/一笔成功订单；unit/jsdom 验证真实页面，不启动邮件应用。
   it.each([false, true])('opens feedback email from the page footer (has orders: %s)', async (hasOrders) => {

@@ -23438,11 +23438,11 @@
         "reasonPlaceholder": "For example: bought by mistake, charged twice, not what I expected",
         "submit": "Submit Request",
         "submitted": "Refund request submitted",
-        "submitFailed": "Couldn't submit. Please try again later.",
+        "submitFailed": "Couldn't submit. Try again later.",
         "notAvailable": "This order can't be refunded right now",
         "cancelAction": "Withdraw Request",
         "canceled": "Refund request withdrawn",
-        "cancelFailed": "Couldn't withdraw. Please try again later.",
+        "cancelFailed": "Couldn't withdraw. Try again later.",
         "status": {
           "SUBMITTED": "Refund under review",
           "WAITING_INVOICE_VOID": "Awaiting invoice void",

@@ -23460,7 +23460,7 @@
           "REFUNDING": "Die Rückerstattung wurde veranlasst und wird vom Zahlungsanbieter bearbeitet.",
           "REFUNDED": "Das Geld wurde an deine ursprüngliche Zahlungsmethode zurückgezahlt.",
           "REJECTED": "Diese Anfrage wurde nicht genehmigt. Bei Fragen kannst du erneut anfragen und mehr Details angeben.",
-          "ESCALATED": "Ein Teammitglied sieht sich das genauer an. Das Ergebnis schicken wir dir per E-Mail.",
+          "ESCALATED": "Unser Support sieht sich das genauer an. Das Ergebnis schicken wir dir per E-Mail.",
           "CANCELED": "Du hast diese Anfrage zurückgezogen."
         }
       },
