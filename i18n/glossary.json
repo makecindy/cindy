@@ -153,6 +153,14 @@
           {
             "text": "ativa",
             "when": "阴性名词（如 tarefa）在句中使用 ativa / ativas；阳性仍用 ativo。"
+          },
+          {
+            "text": "Ativos",
+            "when": "阳性复数"
+          },
+          {
+            "text": "Ativas",
+            "when": "阴性复数"
           }
         ],
         "id": [
