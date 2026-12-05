@@ -1444,6 +1444,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
       }
     },
     readPendingTarget: (sessionId: string) => projectPendingModelGroupTarget(pendingSwitches.get(sessionId)),
+    getPendingSwitchIntent: (sessionId: string) => pendingSwitches.get(sessionId),
     markPendingModelGroupPick: (sessionId: string, pickedKey: string) => pendingSwitches.markModelGroupPick(sessionId, pickedKey),
     broadcastBindingProjection(sessionId: string): void {
       void broadcastSessionRuntimeProjection(sessionId).catch(() => undefined);

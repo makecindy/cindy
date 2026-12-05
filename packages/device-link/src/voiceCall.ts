@@ -67,6 +67,11 @@ export const REMOTE_CINDY_REALTIME_MODEL_ID = 'cindy/realtime';
 export const REMOTE_CINDY_REALTIME_PRO_MODEL_ID = 'cindy/realtime-pro';
 
 export type RemoteVoiceCallMode = 'realtime' | 'speech';
+export type RemoteVoiceCallRealtimeTier = 'standard' | 'pro';
+export type RemoteVoiceCallTierVoicePreference = {
+  voice?: string;
+  speed?: number;
+};
 
 export type RemoteVoiceCallProtocol =
   | 'openai-realtime'
@@ -105,7 +110,11 @@ export type RemoteVoiceCallModelOption = {
   protocol?: RemoteVoiceCallProtocol;
   protocolLocked: boolean;
   pickerVisible?: boolean;
+  /** Append-only server-recommended tier (`standard` / `pro`) for Cindy AI Gateway models. */
+  recommendedTier?: RemoteVoiceCallRealtimeTier;
   systemVoices: RemoteVoiceCallVoiceOption[];
+  /** On guide-aware hosts, null means the model uses the server's default settings. */
+  realtimeVoice?: { defaultVoiceId: string; speed?: { min: number; max: number; default: number } } | null;
   /** Append-only optional live per-minute estimate computed by the Desktop host. */
   estimatedPerMinute?: RemoteVoiceCallPerMinuteEstimate;
 };
@@ -164,6 +173,12 @@ export type RemoteVoiceCallSettingsResult = {
   speechModels?: RemoteVoiceCallSpeechModelOption[];
   globalMode?: RemoteVoiceCallMode;
   globalModeCustomized?: boolean;
+  /** Append-only v3 fields for server-switchable 2-tier realtime defaults + custom mode. */
+  globalRealtimeTier?: RemoteVoiceCallRealtimeTier;
+  globalRealtimeTierCustomized?: boolean;
+  globalRealtimeTierVoicePreferences?: Partial<
+    Record<RemoteVoiceCallRealtimeTier, RemoteVoiceCallTierVoicePreference>
+  >;
   globalRealtimeSelection?: RemoteVoiceCallSelection | null;
   globalSpeechSelection?: RemoteVoiceCallSpeechSelection | null;
   resolvedSpeechDefault?: RemoteVoiceCallSpeechSelection | null;
@@ -220,6 +235,8 @@ export type RemoteVoiceCallRequest =
       op: 'set-settings';
       scope: 'global';
       mode?: RemoteVoiceCallMode | null;
+      realtimeTier?: RemoteVoiceCallRealtimeTier | null;
+      realtimeTierVoice?: RemoteVoiceCallTierVoicePreference | null;
       realtimeSelection?: RemoteVoiceCallSelection | null;
       speechSelection?: RemoteVoiceCallSpeechSelection | null;
       sentencePlayback?: boolean | null;
@@ -365,7 +382,38 @@ const VALID_SPEECH_PROTOCOLS = new Set<string>([
   'dashscope-tts',
 ]);
 const VALID_VOICE_MODES = new Set<string>(['realtime', 'speech']);
+const VALID_REALTIME_TIERS = new Set<string>(['standard', 'pro']);
 const VALID_VOICE_AGENTS = new Set<string>(['claude-code', 'codex', 'pi']);
+
+function parseRemoteTierVoicePreference(raw: unknown): RemoteVoiceCallTierVoicePreference | null {
+  if (!isPlainRecord(raw)) return null;
+  for (const key of Object.keys(raw)) {
+    if (key !== 'voice' && key !== 'speed') return null;
+  }
+  let voice: string | undefined;
+  if (raw.voice !== undefined) {
+    const parsed = parseRemoteVoiceId(raw.voice);
+    if (!parsed) return null;
+    voice = parsed;
+  }
+  let speed: number | undefined;
+  if (raw.speed !== undefined) {
+    if (
+      typeof raw.speed !== 'number' ||
+      !Number.isFinite(raw.speed) ||
+      raw.speed < 0.01 ||
+      raw.speed > 10
+    ) {
+      return null;
+    }
+    speed = raw.speed;
+  }
+  if (voice === undefined && speed === undefined) return null;
+  return {
+    ...(voice !== undefined ? { voice } : {}),
+    ...(speed !== undefined ? { speed } : {}),
+  };
+}
 
 function parseRemoteVoiceId(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 128) return null;
@@ -484,11 +532,11 @@ function parseRemoteVoiceCallSelection(raw: unknown): RemoteVoiceCallSelection |
   if (raw.mode !== 'realtime') return null;
   const providerId = boundedNonEmptyString(raw.providerId, 256);
   const modelId = boundedNonEmptyString(raw.modelId, 256);
-  const voice = boundedNonEmptyString(raw.voice, 256);
+  const voice = providerId === 'xd' && raw.voice === '' ? '' : boundedNonEmptyString(raw.voice, 256);
   const protocol = typeof raw.protocol === 'string' && VALID_VOICE_PROTOCOLS.has(raw.protocol)
     ? (raw.protocol as RemoteVoiceCallProtocol)
     : null;
-  if (!providerId || !modelId || !voice || !protocol) return null;
+  if (!providerId || !modelId || voice === null || !protocol) return null;
   if (/[\r\n\0]/.test(voice)) return null;
   const rawSpeed = raw.speed;
   let speed: number | undefined;
@@ -497,12 +545,12 @@ function parseRemoteVoiceCallSelection(raw: unknown): RemoteVoiceCallSelection |
       protocol !== 'openai-realtime' ||
       typeof rawSpeed !== 'number' ||
       !Number.isFinite(rawSpeed) ||
-      rawSpeed < 0.25 ||
-      rawSpeed > 1.5
+      rawSpeed < (providerId === 'xd' ? 0.01 : 0.25) ||
+      rawSpeed > (providerId === 'xd' ? 10 : 1.5)
     ) {
       return null;
     }
-    speed = Math.round(rawSpeed * 100) / 100;
+    speed = providerId === 'xd' ? rawSpeed : Math.round(rawSpeed * 100) / 100;
   }
   if (providerId === 'xd') {
     if (raw.agent !== undefined || protocol !== 'openai-realtime') return null;
@@ -596,6 +644,29 @@ export function parseRemoteVoiceCallRequest(raw: unknown): RemoteVoiceCallReques
             result.mode = raw.mode as RemoteVoiceCallMode;
           } else {
             return null;
+          }
+          hasField = true;
+        }
+        if ('realtimeTier' in raw && raw.realtimeTier !== undefined) {
+          if (raw.realtimeTier === null) {
+            result.realtimeTier = null;
+          } else if (
+            typeof raw.realtimeTier === 'string' &&
+            VALID_REALTIME_TIERS.has(raw.realtimeTier)
+          ) {
+            result.realtimeTier = raw.realtimeTier as RemoteVoiceCallRealtimeTier;
+          } else {
+            return null;
+          }
+          hasField = true;
+        }
+        if ('realtimeTierVoice' in raw && raw.realtimeTierVoice !== undefined) {
+          if (raw.realtimeTierVoice === null) {
+            result.realtimeTierVoice = null;
+          } else {
+            const parsed = parseRemoteTierVoicePreference(raw.realtimeTierVoice);
+            if (!parsed) return null;
+            result.realtimeTierVoice = parsed;
           }
           hasField = true;
         }

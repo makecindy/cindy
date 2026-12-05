@@ -3698,7 +3698,19 @@
         },
         "realtimeModel": {
           "label": "실시간 음성 모델",
-          "hint": "양방향 실시간 음성 통화에 사용됩니다."
+          "hint": "양방향 실시간 음성 통화에 사용됩니다.",
+          "tiers": {
+            "standard": "기본값(표준)",
+            "pro": "고품질(Pro)",
+            "custom": "사용자 지정",
+            "customHint": "Cindy AI 또는 직접 설정한 호환 실시간 음성 모델 선택"
+          },
+          "tierOptionWithPrice": "{{model}} · 약 {{price}} / 분",
+          "tierActiveHint": "현재 {{model}} 사용 중",
+          "tierActiveHintWithPrice": "현재 {{model}} 사용 중 · 약 {{price}} / 분(사용량 기준 과금)",
+          "customModelLabel": "사용자 지정 모델",
+          "customModelHint": "호환되는 Cindy AI 실시간 음성 모델 또는 직접 구성한 제공자 모델을 선택할 수 있습니다.",
+          "byokGroup": "직접 API 키(BYOK)"
         },
         "speechModel": {
           "label": "음성 합성 모델",
@@ -9298,6 +9310,10 @@
           "label": "내장 터미널에서 Ctrl 단축키 우선 사용",
           "description": "터미널 포커스 시 Shell, Vim, Tmux의 Ctrl+B/C/E/K/N/F/R 키를 유지하고 Ctrl+`만 빠져나오는 키로 유지합니다."
         },
+        "vimMode": {
+          "label": "Vim 모드",
+          "description": "입력 중이 아니거나 Normal 모드에서 f 키를 눌러 클릭 가능한 요소의 빠른 탐색 힌트를 표시합니다. 채팅 입력창에서 Esc를 누르면 Normal 모드로 전환되어 w/b/e/$/^/d/y/c 등의 편집 키를 사용할 수 있습니다."
+        },
         "voiceInput": {
           "label": "음성 입력 단축키",
           "description": "음성 입력 설정에서 눌러서 말하기 및 받아쓰기 단축키를 구성합니다"
@@ -11068,6 +11084,7 @@
         "identity": "디렉터리 확인 필요",
         "conflict": "해결되지 않은 병합 충돌이 있습니다",
         "submodule": "초기화된 Git 서브모듈이 포함되어 있습니다",
+        "missing": "Git 정보가 사라졌습니다",
         "failed": "정리를 완료하지 못함",
         "pending": "대기 중"
       },
@@ -14727,6 +14744,7 @@
         "add": "실시간 음성 모델 추가",
         "off": "음성 합성 사용",
         "proTitle": "실시간 음성 Pro",
+        "estimatedPerMinute": "약 {{price}}/분",
         "standardCostHint": "표준 등급은 응답이 빠르고 비용이 낮으며, 보통 분당 약 {{price}} 수준입니다(실제 토큰 사용량에 따라 과금되며 발화 밀도와 통화 시간에 따라 달라집니다).",
         "proCostHint": "Pro 등급은 음성 이해와 지시 이행 성능이 더 뛰어나며, 보통 분당 약 {{price}} 수준입니다(표준 등급보다 높은 단가로 실제 토큰 사용량에 따라 과금되며 발화 밀도와 통화 시간에 따라 달라집니다).",
         "standardOptionHint": "약 {{price}}/분 · 표준 등급, 빠른 응답·사용량 과금",
@@ -14832,6 +14850,7 @@
         "quota": "할당량 또는 잔액이 부족합니다. 제공자 계정을 확인하거나 다른 모델로 전환하세요.",
         "send": "메시지가 접수되지 않았습니다. 텍스트는 유지됩니다.",
         "speech": "답변을 읽지 못했습니다. 텍스트 답변은 대화에 남아 있습니다.",
+        "guideOutdated": "모델의 음성 설정이 변경되었습니다. 음성 설정을 열고 다시 시도하세요.",
         "speechTimeout": "음성 응답 시간이 초과되었습니다"
       },
       "voiceIdHint": "이 제공자 계정에서 사용할 수 있는 음성 ID를 입력하세요.",
@@ -15949,6 +15968,7 @@
           "companionDmNew": "이곳은 동반자와 같은 장기 세션을 함께 쓰므로 기록과 메모리가 유지됩니다. 컨텍스트를 정리하려면 Cindy에서 동반자를 다시 시작하세요.",
           "newConversation": "새 대화를 시작했습니다.",
           "unknownCommand": "알 수 없는 명령입니다. /help를 보내 사용 가능한 명령을 확인하세요.",
+          "queueExpired": "[{{receivedAt}}] 이 WeChat 메시지는 30분 동안 대기했지만 처리되지 않았습니다. 첨부 파일과 함께 다시 보내 주세요.",
           "overloaded": "현재 WeChat 작업이 많습니다. 잠시 후 다시 시도하세요."
         },
         "preDispatch": {
@@ -17272,6 +17292,9 @@
       "directDoneToast": "worktree {{count}}개 정리, 약 {{size}} 확보",
       "directNothingRemoved": "선택한 worktree는 현재 자동 정리할 수 없습니다",
       "directFailed": "worktree 정리에 실패했습니다"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -19187,6 +19210,7 @@
       "createSessionFailed": "세션 생성에 실패했습니다. 다시 시도하세요",
       "piRemoteUnsupported": "Pi는 로컬에서만 실행되어 SSH 원격 호스트를 사용할 수 없습니다. 이 호스트를 사용하려면 Claude 또는 Codex로 전환하세요.",
       "localWorktreeCleanupPending": "이전 로컬 worktree 세션 정리가 아직 완료되지 않았습니다. 정리가 끝난 후 다시 시도하세요.",
+      "worktreeTemporaryLocation": "이 저장소는 시스템 임시 폴더에 있습니다. 오래된 파일이 주기적으로 정리되므로 이 worktree의 변경 사항이 사라질 수 있습니다. 장기 작업은 다른 폴더에서 진행하세요.",
       "remoteWorktreeCleanupPending": "이전 원격 worktree가 아직 정리 대기 중입니다. 기기를 다시 연결한 후 재시도하세요.",
       "remoteWorktreeCleanupOpenSettings": "worktree 정리",
       "remoteWorktreeCleanup": {
@@ -19838,6 +19862,7 @@
           "worktreeRecycleSingleTitle": "Worktree “{{name}}” 정리가 일시 중지됨",
           "worktreeRecycleConflictDesc": "해결되지 않은 Git 병합 충돌로 인해 자동 정리가 중지되었습니다. 충돌을 해결하거나 디렉터리를 유지하세요.",
           "worktreeRecycleSubmoduleDesc": "초기화된 Git 서브모듈로 인해 자동 정리가 중지되었습니다. 직접 정리하거나 디렉터리를 유지하세요.",
+          "worktreeRecycleMissingDesc": "디렉터리의 Git 정보가 사라졌습니다. 시스템이 정리했거나 이동되었을 수 있습니다. 자동 정리를 중지했습니다. 더 이상 필요하지 않으면 직접 삭제하거나 디렉터리를 유지하세요.",
           "worktreeRecycleIdentityDesc": "자동 정리를 계속하기 전에 디렉터리 확인이 필요합니다.",
           "worktreeRecycleStorageDesc": "디스크 공간 또는 권한 문제로 자동 정리가 중단되었습니다.",
           "worktreeRecycleIntegrityDesc": "백업 검증에 실패하여 디렉터리를 그대로 유지했습니다.",
@@ -26351,5 +26376,37 @@
     "allow": "원격 터미널 허용",
     "allowHint": "같은 계정의 기기에서 현재 시스템 사용자 권한으로 이 컴퓨터의 대화형 셸을 열도록 허용합니다. 공유 작업 게스트에게는 절대 허용되지 않으며, 끄면 활성 원격 터미널이 즉시 종료됩니다.",
     "saveError": "원격 터미널 설정을 업데이트할 수 없습니다. 다시 시도해 주세요."
+  },
+  "vimium": {
+    "hintsOverlayAria": "빠른 탐색 힌트",
+    "help": {
+      "title": "Vim 모드 단축키",
+      "footerHint": "? 또는 Esc로 닫습니다. Normal 모드에서도 Enter로 메시지를 보낼 수 있습니다.",
+      "groups": {
+        "navigation": "탐색 및 스크롤",
+        "motions": "입력창 모드 및 이동",
+        "editing": "입력창 편집"
+      },
+      "items": {
+        "hints": "클릭 가능한 탐색 힌트 표시 (Esc로 취소)",
+        "scrollMain": "메인 화면 아래 / 위 스크롤",
+        "scrollHalfPage": "메인 화면 반 페이지 아래 / 위 스크롤",
+        "scrollSidebar": "왼쪽 사이드바 아래 / 위 스크롤",
+        "toggleHelp": "단축키 안내 표시 / 숨기기",
+        "enterNormal": "Normal 모드 진입 (한 번 더 누르면 실행 중인 작업 중지)",
+        "enterInsert": "Insert 모드 진입",
+        "moveCharLine": "왼쪽 / 아래 / 위 / 오른쪽 이동",
+        "moveWord": "다음 단어 / 이전 단어 / 단어 끝 (W/B/E는 공백 기준)",
+        "moveLineEdge": "줄 시작 / 첫 비공백 문자 / 줄 끝",
+        "moveDocEdge": "문서 처음 / 끝으로 이동",
+        "delete": "범위 삭제 / 줄 삭제 / 줄 끝까지 삭제",
+        "yank": "범위 복사 / 줄 복사",
+        "change": "범위 변경 / 줄 변경 / 줄 끝까지 변경 후 Insert",
+        "deleteChar": "커서 문자 / 앞 문자 삭제 / 문자 교체",
+        "paste": "커서 뒤 / 앞에 붙여넣기",
+        "undoRedo": "실행 취소 / 다시 실행",
+        "countPrefix": "숫자 접두사로 N회 반복"
+      }
+    }
   }
 }
