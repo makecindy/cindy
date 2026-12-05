@@ -13,7 +13,7 @@ receipt 每次校验重新读取；不增加 AsyncResource、async hook、ALS �
 | Desktop 启动与服务登记 | 登记只保存 provider 引用；不构建 MCP runtime、不探测 enablement、不关闭异步 runtime。普通终端输出不进入新增 ring。 | 首次查询才生成目录；目录在 provider 更换时失效。 | `hostServiceCatalog.test.ts` 的 `does not construct or probe unused providers and caches metadata until replacement`；`ptyManager.test.ts` 的 `does not retain or measure UI output when no managed reader was requested`。 | 已修复两处未使用路径回退。存在静态模块求值和少量对象分配，未测完整 Desktop 冷启动时间。 |
 | Node Host 启动 | provider 工厂未被目录登记调用；装配后的新增活跃资源为 0，无 PTY 启动。 | 实际调用才生成 MCP server；终端按需 spawn。 | 隔离生产装配 5.28 ms；`resourcesBefore/After/AfterClose` 均 `[]`，见原始 JSON；`HostTerminalService` 构造函数仅建立 manager / sink / map。 | 无新增定时器、连接或子进程的代码路径与隔离资源证据；不代表完整 Host 启动耗时。 |
 | Node browser / computer 插件入口 | 复用上游为 Agent 创建的 provider，仅登记对象引用。未声明组在第一个 await 和工厂之前同步拒绝；没有调用时不进入 gateway。 | browser 沿用原后端与门禁；Node 插件 computer 在 runtime、确认和驱动之前明确不支持，能力发现同样标记不可用。Agent provider 与 Desktop 路径不变。 | `hostToolSlot.test.ts` 的未声明拒绝、Desktop 快照保留/stop/crash/update；Node `host-tools.test.mjs` 的 `Node plugins cannot create computer snapshots or execute, while Desktop plugins retain the provider`，断言两次拒绝且 runtime/确认/执行均为0，同时 Agent/Desktop 可执行。 | Node 不保留不可用的插件 computer runtime，不新增跨进程授权证明、缓存或 timer；平台工厂仍只由上游装配。完整启动/CPU 未重测。 |
-| 每次 `host.call` | 没有调用时不执行 gateway；未声明的新服务组在工厂之前拒绝，未批准调用不创建输出目录。 | provider 查找是内存数组查找；computer runtime 按插件与安装 revision 缓存。批准事实每次校验实时读盘，不做同步段或跨调用缓存。 | `hostToolSlot.test.ts` 的 `rejects undeclared %s before constructing its runtime`、`creates a private output directory only for an approved Desktop service execution`；下文 50 次调用基准。 | 已移除新增的提前 `mkdirSync`。保留重复读取开销，沿用公共授权链，不增加去重机制。 |
+| 每次 `host.call` | 没有调用时不执行 gateway；未声明的新服务组在工厂之前拒绝，未批准调用不创建输出目录。 | provider 查找是内存数组查找；computer runtime 按插件与安装 revision 缓存。PR #9825 基线时批准事实每次校验实时读盘，不做同步段或跨调用缓存（后续已被 `docs/host-capabilities-plan.md` Phase 2 ③ 与 PR #15601 取代：仍禁止跨调用/mtime 缓存且跨 `await`/返回/投递边界现读盘，但接入单实例轻量目标读并允许同一同步段内复用已读事实）。 | `hostToolSlot.test.ts` 的 `rejects undeclared %s before constructing its runtime`、`creates a private output directory only for an approved Desktop service execution`；下文 50 次调用基准。 | 已移除新增的提前 `mkdirSync`。PR #9825 当时保留重复读取开销；该旧结论已被 `docs/host-capabilities-plan.md` Phase 2 ③ 与 PR #15601 取代（改为轻量目标读 + 同同步段去重，跨 `await` 与返回/投递边界仍现读盘）。 |
 | 文件监听 | `GhostFsSlot` 仅建立空 map；没有 `watch` 请求不订阅 watcher。 | 每插件最多 32 个 watcher、每 watcher 256 条事件；同一目录 / 调用复用；插件显式批量拉取，无新增逐事件 renderer IPC 或轮询。 | `fsSlot.ts:505,529`；`fsSlot.test.ts` 的 `workdir:监听通过游标续读，拒绝他插件，交卷立即释放宿主 watcher`、`workdir:监听缓冲缺口明确要求重读，且取消建订阅不会留下 watcher`。 | 有数量、缓冲与生命周期上限。复用现有 watcher-host 原生批事件通道。 |
 | 大目录列举 | 无请求时不枚举目录。 | 列举回复最多 2000 条；共享 core 在 `readdir` 完成后检查，超限返回 `DIRECTORY_TOO_LARGE`。 | `fsSlot.ts:543`，`packages/file-browser-core/src/scanner.ts:308`。该 `listDir` 在基线已存在，文件浏览界面也使用。 | **未分页**；完整枚举的时间 / 临时内存不受 2000 限制。本 PR 保留主干行为，不新增分页语义。 |
 | 大文件读写 | 无请求时无文件 IO。 | 单次读写最多 16 MiB。授权目录读内部按 1 MiB 分块，再合成完整回复；写为有上限的单次原子写。handoff / media 存储读取按 64 KiB。 | `fsSlot.ts:550–560`、`shared/ghost.ts` 的 `GHOST_FS_READ_MAX_BYTES / GHOST_FS_WRITE_MAX_BYTES`；`storageProviders.ts:65`。 | 文件 IO 分块不等于插件 API 支持流式读写；完整回复仍可能占用 16 MiB 加编码开销，已明确记为边界。 |
@@ -38,8 +38,8 @@ receipt 每次校验重新读取；不增加 AsyncResource、async hook、ALS �
 - `88a710b480`：新增 SSE 确认 writer 在发送积压或背压未排空时按无法送达拒绝。
 
 以上短 SHA 是首次验证时的本地检查点标识，重放后以对应测试和当前代码为准。
-原四个同步段去重检查点已撤回。停用、换 owner、换安装、目录 inode 变化和确认后的迟到结果
-继续由每次重新读取的检查拒绝。
+PR #9825 当时撤回了原四个同步段去重检查点；停用、换 owner、换安装、目录 inode 变化和确认后的迟到结果
+由实时读盘校验拒绝（注：后续 `docs/host-capabilities-plan.md` Phase 2 ③ 与 PR #15601 在保持不跨调用/mtime 缓存及跨 `await`/写入/返回/投递边界现读盘 fail-closed 的前提下，引入了单实例轻量目标读与同同步段复用，取代此处旧结论；现行合同见 `docs/dev-rules/plugin-security-and-authoring.md` §`agent.hostTools`）。
 
 ## 托管作业预算的来源与结果
 
@@ -80,8 +80,10 @@ Node 22.22.3 / macOS；每条路径预热 5 次、计数 50 次，读取临时�
 | `storage_request call` | 34 | 5.61 ms | 11.67 ms | 3.01 ms |
 
 这是在 `209212431e` 上拆分网络与凭证后的工作区结果，**不是延迟门禁**：测量期间
-有其它类型检查并行，耗时受机器调度影响。数量在 50 次样本中一致。公共授权层与本线均
-保留每次重新读取，不计划再加同步段去重或 mtime 缓存。
+有其它类型检查并行，耗时受机器调度影响。数量在 50 次样本中一致。PR #9825 当时在公共授权层与本线均
+保留每次重新读取、未加入同步段去重或 mtime 缓存；其中「不计划再加同步段去重」的旧结论已被
+`docs/host-capabilities-plan.md` Phase 2 ③ 与 PR #15601 取代（现行合同仍禁止跨调用缓存与 mtime 缓存，
+跨 `await`、写入／变更执行点、返回及延迟投递边界继续现读盘 fail-closed，但接入单实例轻量目标读并允许同一同步段内复用刚读取并验明的批准事实；上表 `27–34` 次/调用为 PR #9825 的历史隔离基线）。
 
 隔离装配耗时 5.28 ms；装配前后及 close 后 `process.getActiveResourcesInfo()` 均为空。
 2 秒空闲控制样本 CPU 17.18 ms / 0.86% 单核，装配后 48.21 ms / 2.41%；heap 增量分别

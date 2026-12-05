@@ -207,7 +207,7 @@ export const InlinePlanCard = memo(function InlinePlanCard({
             <ChevronRight size={14} className="shrink-0 text-[var(--msg-tool-card-chevron)]" />
           )}
           <ListTodo size={16} className="shrink-0 text-[var(--msg-tool-card-text)]" />
-          <span className="shrink-0 font-mono text-13 font-medium leading-none text-[var(--msg-tool-card-text)]">
+          <span className="shrink-0 text-13 font-medium leading-none tabular-nums text-[var(--msg-tool-card-text)]">
             {completed}/{total}
           </span>
           <span className="shrink-0 text-13 leading-none text-[var(--msg-tool-card-chevron)]">

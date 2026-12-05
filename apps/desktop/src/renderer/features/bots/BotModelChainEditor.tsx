@@ -421,6 +421,7 @@ export function BotModelChainEditor({
                     provider.openAiAccount?.identity?.trim() ||
                       provider.subscriptionAccount?.identity?.trim(),
                     t,
+                    provider.customName,
                   )}
                 </p>
               ) : null;

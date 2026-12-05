@@ -1626,24 +1626,25 @@
       "sentence": "{{text}}。",
       "joiner": "，"
     },
-    "verdict": {
-      "none": "餘量都用完了",
-      "unread": "還沒讀到餘量",
-      "empty": "還沒有帶餘量的帳號",
-      "low": "{{n}} 個帳號快見底",
-      "usedOne": "{{name}} 用完了",
-      "usedMany": "{{n}} 個帳號用完了",
-      "fineOne": "{{name}} 餘量充足",
-      "fineBoth": "兩個帳號餘量都充足",
-      "fineAll": "{{n}} 個帳號餘量都充足",
-      "count": "{{n}} 個帳號"
+    "routing": {
+      "scopeMerged": "供應商",
+      "scopeRoutes": "智慧路由",
+      "left": "{{name}} 還剩 {{n}}%。",
+      "unread": "{{name}} 還沒讀到餘量。",
+      "expiring_other": "{{count}} 份配額快過期，還沒用完",
+      "expiringShort": "快過期",
+      "expiringBadge_other": "{{count}} 份快過期",
+      "accounts_other": "{{count}} 個帳號",
+      "sources_other": "{{count}} 個來源",
+      "models_other": "{{count}} 個模型",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "讀不到",
+      "a11y": "{{name}}，剩餘 {{n}}%，{{detail}}"
     },
-    "pool": {
-      "lowAll": "都快見底",
-      "low": "{{n}} 個快見底",
-      "usedAll": "都用完了",
+    "alert": {
+      "none": "餘量都用完了",
       "used": "{{n}} 個已用完",
-      "nextReset": "最早重置"
+      "usedOne": "{{name}} 用完了"
     },
     "cell": {
       "payg": "按量",
@@ -1847,8 +1848,23 @@
       "moreTasks_other": "另外 {{n}} 個任務",
       "running": "執行中",
       "openApp": "開啟 Cindy",
-      "remoteControlTitle": "遠端控制中",
-      "remoteControlBody": "其他裝置正在存取這台電腦上的 Cindy",
+      "devicesTitle": "裝置",
+      "devicesOnline": "線上",
+      "devicesOffline": "離線",
+      "devicesOtherOnline_one": "另有 {{n}} 台裝置在線上",
+      "devicesOtherOnline_other": "另有 {{n}} 台裝置在線上",
+      "devicesNoneOnline": "沒有其他裝置在線上",
+      "devicesControlledHelp": "{{names}} 正在遠端控制這台電腦",
+      "deviceThisComputer": "這台電腦",
+      "deviceComputer": "電腦",
+      "devicePhone": "手機",
+      "deviceTablet": "平板",
+      "deviceControlling": "正在控制這台電腦",
+      "deviceControlledBy": "{{names}} 正在遠端控制",
+      "deviceOnline": "線上",
+      "deviceBusy": "忙碌",
+      "deviceSeen": "最後上線：{{time}}",
+      "devicesRemoteSettings": "遠端控制設定",
       "gateTitle": "登入後查看餘量",
       "gateBody": "在 Cindy 裡登入，或選擇跳過登入，這裡就會顯示訂閱餘量和今天的用量。",
       "settings": "管理",
@@ -1875,7 +1891,8 @@
       "range7": "7 天",
       "range30": "30 天",
       "range90": "90 天",
-      "listModels_other": "近 {{n}} 天模型",
+      "lensModels": "模型",
+      "lensEngines": "引擎",
       "listTasks": "本機今天的任務",
       "today": "今天",
       "manageTitle": "管理",
@@ -1900,6 +1917,8 @@
       "reorderHint": "拖動，或用操作選單調整順序",
       "moveUp": "上移",
       "moveDown": "下移",
+      "routingScope": "餘量範圍",
+      "routingOpenLayer": "查看 {{name}} 的組成",
       "needsInput_other": "{{n}} 個任務等你確認",
       "unreadCount_other": "{{n}} 個未讀",
       "moreRunning": "+{{n}} 個執行中",
@@ -5890,6 +5909,7 @@
       },
       "health": {
         "configTitle": "輔助模型皆無法使用",
+        "loopReviewUnavailable": "工具重複呼叫時，任務可能未經模型複核便繼續。循環保護的最終上限仍然有效。",
         "configDescription": "任務自動命名、置頂任務摘要、Help 與插件任務（如字幕翻譯）等功能會受影響。請修正下列問題，或自訂其他可用的模型。",
         "runtimeTitle": "輔助模型最近多次請求失敗",
         "runtimeDescription": "可能是網路或服務暫時異常，恢復後此提示會自動消失。若持續出現，可以自訂其他可用的模型。",
@@ -14756,6 +14776,7 @@
         "busy": "語音正被其他通話、朗讀、試聽或聽寫占用，請結束後重試。",
         "connection": "語音連線中斷，未傳送的文字已保留。",
         "microphone": "麥克風已停止，請檢查權限和裝置連線後繼續。",
+        "quota": "配額或餘額不足，請檢查供應商帳戶或切換其他模型。",
         "send": "這則訊息未被接收，文字已保留。",
         "speech": "回覆朗讀失敗，文字回覆仍保留在對話中。",
         "speechTimeout": "語音回應逾時"
@@ -17418,6 +17439,27 @@
         "search_other": "搜尋 {{count}} 次",
         "list_one": "列出目錄 {{count}} 次",
         "list_other": "列出目錄 {{count}} 次"
+      },
+      "rhythm": {
+        "label": "工作節奏",
+        "phase": "第 {{index}} 段，共 {{total}} 段",
+        "running": "進行中",
+        "steps_one": "共 {{count}} 步",
+        "steps_other": "共 {{count}} 步",
+        "kind": {
+          "thinking": "思考",
+          "looking": "查看",
+          "acting": "執行",
+          "editing": "修改",
+          "failed": "出錯"
+        },
+        "edited": "改了 {{files}}",
+        "editedMore_one": "改了 {{files}} 等 {{count}} 個檔案",
+        "editedMore_other": "改了 {{files}} 等 {{count}} 個檔案",
+        "failedStep": "出錯：{{step}}",
+        "openPhase": "點擊跳到這一段",
+        "openFailure": "點擊查看出錯的那一步",
+        "openFirstFailure": "查看第一處出錯"
       }
     },
     "agentTask": {
@@ -17872,6 +17914,8 @@
       "fetchFailed": "從遠端取得檔案失敗",
       "notFound": "遠端檔案不存在",
       "outsideWorkdir": "該檔案在任務工作目錄之外，遠端任務暫不支援存取；可將交付副本放入任務目錄後再開啟",
+      "forbidden": "基於安全策略限制，無法存取該遠端路徑",
+      "dirOutsideWorkdir": "該目錄在任務工作目錄之外，無法在側邊欄檔案瀏覽器中定位；可右鍵選擇「下載到本機」",
       "staleCopy": "遠端連線不可用，已顯示本機歷史副本（可能不是最新版本）",
       "staleBadge": "歷史副本",
       "downloadToLocal": "下載到本機",
@@ -19535,7 +19579,8 @@
         "compactResumeFirst": "請先傳送一則訊息恢復任務，再壓縮上下文。",
         "compactNothing": "暫無可壓縮內容",
         "sessionBranches": "任務分支",
-        "copySessionLink": "複製任務連結"
+        "copySessionLink": "複製任務連結",
+        "mutedByProject": "跟隨專案"
       },
       "sessionBranches": {
         "title": "任務分支",
@@ -19718,7 +19763,40 @@
             "viewAutomations": "檢視自動化",
             "connectGithub": "連線 GitHub",
             "openGithubPlugin": "開啟 GitHub 插件",
-            "openWorktreeCleanup": "前往處理"
+            "openWorktreeCleanup": "前往處理",
+            "resolveWithAi": "讓 AI 處理"
+          },
+          "automationSubscriptionLimitedUntilDesc": "訂閱用量已達上限，預計 {{resetAt}} 重設。",
+          "automationSubscriptionLimitedDesc": "訂閱用量已達上限，可切換模型來源或等待重設。",
+          "automationSubscriptionAuthDesc": "關聯的訂閱帳號需要重新登入或暫不可用。",
+          "automationPrCheckAuthDesc": "GitHub 登入已失效，啟動前檢查受阻。",
+          "automationModelUnavailableDesc": "所選模型或路由目前不可用。",
+          "automationSessionRebuildDesc": "這項自動化需要先重建任務才能執行，選擇「立即執行」即可重試。",
+          "automationPluginEngineDesc": "這項自動化執行在插件引擎上，暫不支援排程執行，請改用其他模型後重試。",
+          "automationAuthExpiredDesc": "操作授權已失效，需要重新確認。",
+          "automationMultiSubscriptionLimitedUntilDesc": "涉及：{{names}}。最早預計 {{resetAt}} 重設。",
+          "automationMultiMixedDesc": "{{reasons}}。涉及：{{names}}。",
+          "reasonSeparator": "、",
+          "automationMultiSubscriptionLimitedTitle_other": "{{count}} 項自動化因訂閱用量達上限受阻",
+          "automationMultiSubscriptionAuthTitle_other": "{{count}} 項自動化需要重新登入訂閱帳號",
+          "automationMultiMissingPluginTitle_other": "{{count}} 項自動化缺少所需插件",
+          "automationMultiPrCheckAuthTitle_other": "{{count}} 項自動化因 GitHub 登入失效受阻",
+          "automationMultiPrecheckTitle_other": "{{count}} 項自動化啟動前檢查未通過",
+          "automationMultiModelUnavailableTitle_other": "{{count}} 項自動化所選模型暫不可用",
+          "automationMultiSessionRebuildTitle_other": "{{count}} 項自動化需要重建任務",
+          "automationMultiPluginEngineTitle_other": "{{count}} 項自動化無法在插件引擎上執行",
+          "automationMultiAuthExpiredTitle_other": "{{count}} 項自動化操作授權已失效",
+          "automationReasonSegment": {
+            "subscriptionLimited_other": "訂閱用量達上限 {{count}} 項",
+            "subscriptionAuth_other": "訂閱帳號異常 {{count}} 項",
+            "missingPlugin_other": "缺少插件 {{count}} 項",
+            "prCheckAuth_other": "GitHub 驗證失效 {{count}} 項",
+            "precheck_other": "前置檢查未通過 {{count}} 項",
+            "modelUnavailable_other": "模型不可用 {{count}} 項",
+            "sessionRebuild_other": "{{count}} 項任務重建",
+            "pluginEngine_other": "{{count}} 項插件引擎限制",
+            "authExpired_other": "授權已失效 {{count}} 項",
+            "execution_other": "執行失敗 {{count}} 項"
           }
         }
       },
@@ -21192,6 +21270,10 @@
       "usage": "正等待額度恢復",
       "permission": "正等待權限狀態可用",
       "other": "已順延執行"
+    },
+    "aiResolve": {
+      "singlePrompt": "請幫我排查下面這條執行受阻的自動化，查明完整原因與目前可用的解決選項：\n\n自動化：{{name}}\n{{details}}\n\n請先用可用的自動化、訂閱用量、模型供應商和日誌工具核查現狀以及目前有餘量的替代方案；先給出清晰結論和建議，再用簡短選項讓我一步確認後再修改自動化設定、切換模型來源或重新執行。",
+      "multiPrompt_other": "請幫我排查下面這 {{count}} 項執行受阻的自動化，彙整共同原因與各自狀態，並查明目前可用的解決選項：\n\n{{details}}\n\n請先用可用的自動化、訂閱用量、模型供應商和日誌工具核查現狀以及目前有餘量的替代方案；先給出清晰結論和建議，再用簡短選項讓我一步確認後再修改自動化設定、切換模型來源或重新執行。"
     }
   },
   "issueTracker": {
@@ -25912,7 +25994,13 @@
     "sourceShort_local": "本機資料夾",
     "sourceHint_local": "填寫名稱自動建立，也可以選擇現有資料夾。",
     "chooseExistingFolder": "選擇現有資料夾",
-    "changeMainDirectory": "更改"
+    "changeMainDirectory": "更改",
+    "muteNotifications": "訊息免打擾",
+    "muteNotificationsHint": "此專案下的任務預設靜默：正常完成不發通知、不亮未讀綠點，也不進入收件匣「待處理」；出錯或需要你確認時仍會照常提醒。",
+    "mutedToast": "已開啟專案訊息免打擾",
+    "unmutedToast": "已關閉專案訊息免打擾",
+    "muteFailed": "無法更新專案免打擾狀態，請重試。",
+    "alreadyMutedByProject": "所屬專案已開啟訊息免打擾，請在專案設定中關閉。"
   },
   "taskManagement": {
     "scope": "僅套用於目前帳號在這台電腦上的任務。",
@@ -25986,19 +26074,30 @@
   "shortcuts": {
     "palette": {
       "title": "命令面板",
-      "placeholder": "搜尋任務，或輸入 > 執行命令…",
+      "placeholder": "搜尋任務和專案，或輸入 > 執行命令…",
+      "projectTasksPlaceholder": "在 {{project}} 中搜尋任務…",
       "commandsPlaceholder": "輸入命令名稱…",
       "empty": "沒有相符的任務或命令",
+      "emptyProjects": "沒有相符的專案",
+      "emptyProjectTasks": "這個專案裡沒有相符的任務",
       "completeTask": "完成目前任務",
       "archiveTask": "封存目前任務",
       "openShortcutSettings": "自訂快速鍵",
       "openAutomations": "前往自動化",
       "openSkills": "前往技能",
-      "commandPrefixHint": "輸入 > 篩選命令",
+      "projectTaskCount_one": "{{count}} 個任務",
+      "projectTaskCount_other": "{{count}} 個任務",
+      "exitProject": "離開專案 {{project}}",
+      "openProject": "查看 {{project}} 的任務",
+      "prefixHint": "輸入 > 篩選命令，@ 篩選專案",
       "footerNavigate": "選擇",
       "footerRun": "執行",
+      "footerLocateProject": "定位到專案",
+      "footerOpenProject": "查看任務",
+      "footerBack": "返回",
       "footerClose": "關閉",
       "sections": {
+        "projects": "專案",
         "tasks": "任務",
         "commands": "命令"
       }

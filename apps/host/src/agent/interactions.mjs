@@ -86,6 +86,7 @@ export function createInteractionBroker(deps) {
               : request;
           const entry = { binding, request, boundaryRequest, persistId, resolve };
           pending.set(request.requestId, entry);
+          deps.onPendingInteraction?.(sessionId);
           if (shared) bindSharedPermission(entry, shared);
           deps.hub.publish({ type: 'interaction_request', sessionId,
             request: { ...boundaryRequest, ...(persistId ? { persistId } : {}) } });

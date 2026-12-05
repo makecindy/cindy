@@ -24,6 +24,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { jsonObjectArg } from './json-object-arg.js';
 
+import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { SshToolRegistry } from './ssh/registry.js';
 import { errorPayload } from './ssh/_shared.js';
 import {
@@ -34,7 +35,7 @@ import {
   registerSshListHostsTool,
   registerSshReloadConfigTool,
 } from './ssh/index.js';
-import type { SshMcpDeps } from './types.js';
+import type { LiziMcpSessionContext, SshMcpDeps } from './types.js';
 import type { HostToolMcpServer, HostToolRuntime } from './host-tool-runtime.js';
 
 const D_LIST_TOOLS =
@@ -141,8 +142,8 @@ function registerCallToolEntry(
 
 // ── Factory ────────────────────────────────────────────────────────────────
 
-function createSshRegistry(deps: SshMcpDeps): SshToolRegistry {
-  const registry = new SshToolRegistry();
+function createSshRegistry(deps: SshMcpDeps, feedback?: InvalidArgsFeedback): SshToolRegistry {
+  const registry = new SshToolRegistry(feedback);
 
   // 注册顺序 = list_tools 里的位次。读优先 → 写在后。
   registerSshListHostsTool(registry, deps);
@@ -170,8 +171,11 @@ function buildSshHostTools(
   };
 }
 
-export function createSshHostTools(deps: SshMcpDeps): HostToolRuntime {
-  return buildSshHostTools(createSshRegistry(deps), async () => {});
+export function createSshHostTools(
+  deps: SshMcpDeps,
+  getContext: () => LiziMcpSessionContext | undefined,
+): HostToolRuntime {
+  return buildSshHostTools(createSshRegistry(deps, new InvalidArgsFeedback(getContext)), async () => {});
 }
 
 export function createSshMcpServer(deps: SshMcpDeps): HostToolMcpServer {

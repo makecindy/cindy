@@ -962,7 +962,7 @@ export function MainLayout() {
         | { type: 'gift-card'; code: string }
         | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
         | { type: 'plugin-engine-settings'; engineKey: string }
-        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal' },
+        | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal' },
     ) => {
       if (payload.type === 'chat-message') {
         const search = new URLSearchParams({ messageId: payload.messageId });
@@ -1867,6 +1867,18 @@ export function MainLayout() {
     return true;
   });
 
+  // 命令面板选中项目回车：和项目深度链接一样回到任务视图再定位，另外把收起 / 窄窗模式的
+  // 侧边栏展开，用户才看得到定位结果。
+  const handleRevealProject = useStableCallback((projectKey: string): boolean => {
+    const path = currentPathRef.current;
+    const inExpandedView = path.startsWith('/cc-agent') && !path.startsWith('/cc-agent/files/');
+    // 设置页由 ensureExpandedSidebar 自己导航回任务视图，这里不重复导航。
+    if (!inExpandedView && !isSettingsRoute) navigate('/cc-agent');
+    ensureExpandedSidebar();
+    requestProjectFocus(projectKey);
+    return true;
+  });
+
   const handleToggleInboxMode = useStableCallback((): boolean => {
     ensureExpandedSidebar();
     switchTaskListMode(taskListMode === 'inbox' ? 'tasks' : 'inbox');
@@ -2034,12 +2046,15 @@ export function MainLayout() {
             return handleOpenSidebarSearch();
           }
           return false;
+        case 'reveal-project':
+          return handleRevealProject(command.projectKey);
         default:
           return false;
       }
     });
   }, [
     handleOpenSidebarSearch,
+    handleRevealProject,
     handleToggleFileBrowser,
     handleToggleInboxMode,
     isRailMode,

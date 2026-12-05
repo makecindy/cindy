@@ -469,6 +469,31 @@ describe('auto-archive when leaving the phone task page', () => {
     await act(async () => root.unmount());
   });
 
+  it('matches a re-linked stale shard row by canonicalDeviceId without redundant getSession RPCs', async () => {
+    patches.length = 0;
+    const relinked = { ...session, deviceLinkDeviceId: 'old-mac', canonicalDeviceId: 'mac' };
+    h.sessions = [relinked];
+    const root = createRoot(document.createElement('div'));
+    await act(async () => root.render(createElement(Page, { id: 's' })));
+    taskAutoArchive.setArmed('s', 'card', true);
+    await act(async () => root.unmount());
+    await settle();
+    expect(patches.map(({ patch }) => patch)).toEqual([{ status: 'archived' }]);
+    expect(invoke).not.toHaveBeenCalledWith('mac', 'local-db:sessions:get', ['s']);
+
+    // Already archived on the stale shard: must stop before any archive write.
+    patches.length = 0;
+    invoke.mockClear();
+    h.sessions = [{ ...relinked, status: 'archived' }];
+    const root2 = createRoot(document.createElement('div'));
+    await act(async () => root2.render(createElement(Page, { id: 's' })));
+    taskAutoArchive.setArmed('s', 'card', true);
+    await act(async () => root2.unmount());
+    await settle();
+    expect(patches).toEqual([]);
+    expect(invoke).not.toHaveBeenCalledWith('mac', 'local-db:sessions:get', ['s']);
+  });
+
   it.each([
     ['the host no longer allows it (another PR reopened, IM took over)', () => { h.hostAuto = false; }],
     ['the card cannot be read again', () => { h.hostAuto = 'error'; }],

@@ -240,6 +240,28 @@ describe('orcaTeamStore', () => {
     });
   });
 
+  // 跨重启保留团队显式权限：写库后重新读取仍是同一档，清除后回到 null。
+  it('persists and clears an explicit team Worker permission across rereads', async () => {
+    const store = await import('../orcaTeamStore.js');
+    const client = createTestDbClient();
+    setCurrentDbClient(client, 'test-user');
+    const now = Date.now();
+    await client.exec(
+      'INSERT INTO sessions (id, title, agent_kind, orca_role, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)',
+      ['lead-team-perm', 'Lead', 'codex', 'lead', now, now],
+    );
+
+    const team = await store.createActiveTeam({ leadSessionId: 'lead-team-perm', workerPermissionMode: 'auto' });
+    expect(team.workerPermissionMode).toBe('auto');
+    expect((await store.getActiveTeamByLead('lead-team-perm'))?.workerPermissionMode).toBe('auto');
+
+    await store.setTeamWorkerPermissionMode(team.id, 'bypassPermissions');
+    expect((await store.getActiveTeamByLead('lead-team-perm'))?.workerPermissionMode).toBe('bypassPermissions');
+
+    await store.setTeamWorkerPermissionMode(team.id, null);
+    expect((await store.getActiveTeamByLead('lead-team-perm'))?.workerPermissionMode).toBeNull();
+  });
+
   it('persists remote pending reports, bridged cursors and stop confirmation across rereads', async () => {
     const store = await import('../orcaTeamStore.js');
     const client = createTestDbClient();
@@ -754,6 +776,7 @@ describe('orcaTeamStore', () => {
         id TEXT PRIMARY KEY,
         lead_session_id TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'active',
+        worker_permission_mode TEXT,
         completed_at INTEGER,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL

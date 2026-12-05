@@ -460,9 +460,8 @@ export function summarizeToolRowPresentation<
   const descriptor = sourceDescriptor.kind === 'command' && options.intentOverride
     ? { ...sourceDescriptor, intent: options.intentOverride }
     : sourceDescriptor;
-  // 读文件 / 搜索 / 网页类工具的结果正文是「内容」而非执行状态,全文错误关键词匹配
-  // 必然误报(文件里出现 error / 失败 字样 ≠ 工具失败);但真实失败也常以纯文本落盘
-  // (持久化链路无 is_error 标志),所以对这类工具改用锚定判定而非整段关闭检测。
+  // 持久化链路没有 is_error 列,失败只能从结果文本认:两类工具都只认明确信号
+  // (见 isToolErrorLike),内容类工具再排除正文里的 `Exit code N` 行。
   const hasError = isContentOutputDescriptor(descriptor)
     ? isContentToolFailureLike(tool)
     : isToolErrorLike(tool);
@@ -707,16 +706,25 @@ export function countMessageRenderItemDiffs<
   return items.reduce((sum, item) => sum + countItemDiffs(item), 0);
 }
 
+/**
+ * 执行类工具(命令 / 改文件 / 子任务等)的失败判定。
+ *
+ * 引擎上报失败时,落盘的结果会被包上 `<tool_use_error>`(见 desktop
+ * `messagePersistBroadcaster`),这是主信号;此外认结构化错误记录、首行失败句式,
+ * 以及没有标记的旧历史 / 导入历史里行首的 `Exit code N` 和整段只有 `failed` 的摘要。
+ *
+ * 不在输出全文里找 error / failed / 失败 之类的词:成功的构建、测试和日志输出里到处是
+ * 这些词。2026-12 对约 4 万条真实工具结果的统计里,关键词规则把约两成成功的命令标成
+ * 失败,同时漏掉约三分之一引擎确认失败的命令。
+ */
 export function isToolErrorLike(
   tool: Pick<MessageRenderNormalizedMessage, 'body' | 'secondaryBody'>,
-  keywordHeuristic = true,
 ): boolean {
   const secondary = tool.secondaryBody?.trim();
-  if (secondary && isErrorRecord(secondary)) return true;
-  if (!keywordHeuristic) return false;
-  const text = [tool.body, secondary].filter(Boolean).join('\n');
-  return /\b(error|failed|failure|exception|traceback|stderr|non-zero|denied|timed out|timeout)\b|exit code [1-9]|错误|失败|异常|拒绝|超时/i
-    .test(text);
+  if (!secondary) return false;
+  return hasExplicitFailureSignal(secondary)
+    || /^exit code:? ?[1-9]/im.test(secondary)
+    || /^failed$/i.test(secondary);
 }
 
 /** Same failure decision as a tool row, for a Host that only holds the descriptor and result text. */
@@ -725,7 +733,7 @@ export function isToolResultFailureLike(descriptor: ToolUseDescriptor, result: s
   return isContentOutputDescriptor(descriptor) ? isContentToolFailureLike(tool) : isToolErrorLike(tool);
 }
 
-/** 结果正文是「内容」的工具(读文件 / 搜索 / 网页):对其输出跑全文错误关键词匹配没有意义。 */
+/** 结果正文是「内容」的工具(读文件 / 搜索 / 网页):正文里出现 `Exit code 1` 这类行也只是内容。 */
 function isContentOutputDescriptor(descriptor: ToolUseDescriptor): boolean {
   if (descriptor.kind === 'file') return descriptor.action === 'read';
   return descriptor.kind === 'search' || descriptor.kind === 'web'
@@ -740,11 +748,14 @@ function isContentOutputDescriptor(descriptor: ToolUseDescriptor): boolean {
 export function isContentToolFailureLike(
   tool: Pick<MessageRenderNormalizedMessage, 'body' | 'secondaryBody'>,
 ): boolean {
-  if (isToolErrorLike(tool, false)) return true;
   const secondary = tool.secondaryBody?.trim();
-  if (!secondary) return false;
-  if (secondary.includes('<tool_use_error>')) return true;
-  const firstLine = secondary.split('\n', 1)[0].trim();
+  return !!secondary && hasExplicitFailureSignal(secondary);
+}
+
+function hasExplicitFailureSignal(result: string): boolean {
+  if (isErrorRecord(result)) return true;
+  if (result.includes('<tool_use_error>')) return true;
+  const firstLine = result.split('\n', 1)[0].trim();
   // 字符类是全角冒号 U+FF1A + 半角冒号 U+003A 并列;别把全角的归一化成半角,
   // 会变成重复字符类(CodeQL 已拦过一次)。
   return /^(error\b|mcp error(?:\s+-?\d+)?[：:]|request failed\b|failed to \S|enoent\b|eacces\b|permission denied\b|错误[：:]|(读取|搜索|请求|抓取)失败|无法(读取|访问|打开|获取))/i

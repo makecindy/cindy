@@ -185,13 +185,15 @@ PR #101 之后，Orca 的 main 侧业务由独立 service 承接，`register.ts`
 
 `cindy_orca` 直接注册到顶层，而不是藏在 `list_tools/call_tool` 后面；模型在“开协同 / 派 worker”时需要稳定发现 `start_team/create_worker`。实现见 `packages/lizi-mcps/src/orca/server.ts` 的 `createOrcaMcpServer`、`DirectToolSink`、`OrcaMcpDeps`。
 
-Worker 权限是 **Worker 创建偏好**，与 Agent、模型、effort、Fast 的“下次创建默认值”同类，不是 Lead 权限的继承项，也不是 Team 数据库字段：
+Worker 权限默认优先遵循**完全访问 Lead**：当 Lead 本身处于完全访问（`bypassPermissions`）时，未显式指定权限的新建 Worker（包括 UI 弹窗与 MCP `start_team` / `create_worker` / `create_workers`）默认就是 `bypassPermissions`，不受历史保存的全局或角色 `auto` 偏好降级，也不会因此覆写非完全访问任务使用的全局 `auto` 偏好；用户或 Lead 仍可本次显式改选 `auto`。非完全访问 Lead 继续沿用 **Worker 创建偏好**（与 Agent、模型、effort、Fast 的“下次创建默认值”同类，只有团队显式指定的权限单独记录在团队行上）：
 
 - 真源是 renderer `workerCreationPrefs` localStorage；main 只保存内存镜像，应用启动和偏好变化时由 renderer 同步。
-- 没有保存过权限偏好时，产品默认是 `bypassPermissions`（Full access）；这只是可选择的初始值，不是固定模式。UI 每次创建 Worker 都可改选 `auto` 或 `bypassPermissions`，提交后成为下一次默认值；已经保存过的选择继续优先，不随产品默认值变化而改写。
-- MCP `start_team` 可显式指定 `worker_permission_mode`；省略时沿用当前偏好。显式从 `auto` 升级到 `bypassPermissions` 时，Main 必须在写入偏好或创建 Team 前等待宿主持有的用户确认，不能只依赖 MCP 审批、tool 描述或 prompt；取消／超时不得产生副作用。确认通过后才更新 main 镜像，并通知 renderer 回写同一份 localStorage。已由用户保存为 `bypassPermissions` 时，后续沿用不重复确认。
-- `create_worker` / `create_workers` 省略权限参数，统一读取当前偏好；不继承 Lead 的 `sessions.permission_mode`，也不修改已经创建的 Worker。
+- 没有保存过权限偏好时，产品默认是 `bypassPermissions`（Full access）；这只是可选择的初始值，不是固定模式。UI 每次创建 Worker 都可改选 `auto` 或 `bypassPermissions`，提交后成为下一次默认值；在非完全访问 Lead 中，已经保存过的选择继续优先，不随产品默认值变化而改写。
+- MCP `start_team` 可显式指定 `worker_permission_mode`；省略时若 Lead 已是完全访问则默认 `bypassPermissions`，否则沿用当前偏好。非完全访问 Lead 显式从 `auto` 升级到 `bypassPermissions` 时，Main 必须在写入偏好或创建 Team 前等待宿主持有的用户确认，不能只依赖 MCP 审批、tool 描述或 prompt；取消／超时不得产生副作用。确认通过后才更新 main 镜像，并通知 renderer 回写同一份 localStorage。已由用户保存为 `bypassPermissions` 时，后续沿用不重复确认；Lead 本身已是完全访问时，传 `bypassPermissions` 仅作用于当前 Team、不弹出重复确认也不改写全局 `auto` 偏好。
+- `create_worker` / `create_workers` 省略权限参数：若当前 Team 由 `start_team` 显式指定过模式则沿用该模式，否则完全访问 Lead 默认 `bypassPermissions`、其余 Lead 读取当前偏好；不修改已经创建的 Worker。显式选择写在团队记录的可空权限字段里（老团队为 null、不回填），重启或换进程后仍然生效，不会因为内存缓存丢失而静默升回完全访问。插件托管任务仍受宿主 `override` 约束保持 `auto`。
 - device-link 新控制端只有在被控端 capabilities 明确声明支持 Worker 权限选择时才允许开启协同；已有旧版远程 Team 继续兼容旧创建行为，不宣称或回写该端不支持的偏好。
+- 桌面远控和移动端只在被控端的 `maker:worker-permission-preference` 回包声明 `followsLeadPermissionDefault: true` 时展示继承的完全访问，提交时省略权限参数，由被控端解析。旧端不声明时保持原有权限偏好和角色记忆，不用显式「完全访问」模拟继承，避免覆盖被控端的全局偏好。复用既有读取和创建请求，不增 IPC 次数、轮询或中转字段。
+- 创建弹窗按「跟随默认」提交时会带上 `followsWorkerPermissionDefault`，创建端按 Lead 权限与已保存偏好解析，不再用团队级显式权限替换；这样弹窗里看到的权限就是实际创建的权限。用户或 Lead 在弹窗里显式选择时照旧按选择创建。
 
 工具注册是全局可见 + handler 拒绝：
 
@@ -544,7 +546,8 @@ runtime 已在线的 session 之后才成为 Lead（例如从协同面板开启�
 
 1d. **下一轮自动派发队首连续消息（状态：不变量）**<br>
    coordinator 在自动 drain 或用户恢复队列时选择队首连续的一段；不等待新消息，不改变顺序，不额外调用插话。
-   仅同一来源任务（senderSessionId + senderBotId）／同一 Orca 发件任务（系统兜底 Worker 回报按目标 Lead 分组）且派发设置
+   仅同一来源任务（senderSessionId + senderBotId）、同一 Orca Lead 发给同一 Worker 的消息、
+   同一目标 Lead 收到的 Worker 主动回报（可来自不同 Worker）或同一目标 Lead 的系统兜底回报，且派发设置
    （model / effort / permissionMode / workingDir / createOpts 含 planMode / vendorOptions、来源设备等）一致才合批；
    真人输入仍逐条派发；scheduler、插件与群消息等独立回发、带主人授权的委派、非 session 来源的授权守卫、合成触发、恢复、重试、优先中断、来源不明的条目单独派发。
    普通 send_to_session 的每条 taskAction guard 在内容筛查之前和落库前独立校验；已撤销的条目独立结清，其他条目继续派发，
@@ -563,6 +566,9 @@ runtime 已在线的 session 之后才成为 Lead（例如从协同面板开启�
    派发后零产出失败时，克隆重试按原顺序把整批一次交给引擎，人工重试的每个克隆各自取代旧行，有产出时只续跑；
    额度等待快照附带已落库的后续成员，重启后仍整批重放，队列快照不保存重放关联，重启后剩余副本逐条派发。
    自动重试在派发前被丢弃时，后续克隆随队首一起丢弃；控制重试的授权逐条绑定到每个克隆，撤销后整批都不再发送。新批次不写合并后的队列行或合并身份。
+   主动回报与系统兜底回报不混批。主动回报的模型正文以 `[N worker reports, in the order they were sent]` 开头，
+   沿用正文之间的分隔符，逐条保留自己的 Worker 身份前缀与历史来源；
+   混合发送方的主动回报之后仍有排队消息时，Queue note 逐条列出来源名称，不以队首发送方代称「same sender」。
    系统兜底回报的模型正文仍以 `[Auto-bridged batch: N worker reports]` 开头，按顺序保留每条
    `[From Orca Worker ...(worker_id)]` 身份前缀、`[Auto-bridged: ...]` 状态及正文，历史和访客只使用各行原有可见内容。
    旧版本合批仍兼容：`origin.autoBridgeBatchCount`、`mergedDeliveryClientIds`、durable `members` 原样恢复与结算，
