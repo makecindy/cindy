@@ -59,6 +59,7 @@ export interface TunnelHttpResponse {
 
 export interface TunnelHandlers {
   trackStartupMcp?: boolean;
+  allowWebSockets?: boolean;
   http(request: TunnelHttpRequest, signal: AbortSignal): Promise<TunnelHttpResponse>;
   wsOpen(connId: string, path: string): void;
   wsMessage(connId: string, data: string): void;
@@ -270,7 +271,7 @@ export async function createRunTunnel(handlers: TunnelHandlers): Promise<RunTunn
   const wss = new WebSocketServer({ noServer: true, maxPayload: MAX_WS_FRAME_BYTES });
   server.on('upgrade', (req, socket, head) => {
     const wsPath = authorizedPath(req.url, req.headers.authorization, token);
-    if (closed || wsPath === null || connections.size >= MAX_WS_CONNECTIONS) {
+    if (closed || handlers.allowWebSockets === false || wsPath === null || connections.size >= MAX_WS_CONNECTIONS) {
       socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
       socket.destroy();
       return;

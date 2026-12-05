@@ -93,6 +93,7 @@ import {
 import { setVoiceTaskDispatch, setVoiceSessionController, setVoiceCallMemoryReader, setVoiceCallUserMemoryReader, setVoiceCallUserNameReader } from '../voice-conversation/taskBridge.js';
 import {
   createVoiceSessionController,
+  summarizeInteractionRequestForVoice,
   VOICE_OPEN_TASK_SQL,
   VOICE_VISIBLE_SESSIONS_SQL,
   type VoiceVisibleSessionRow,
@@ -840,6 +841,7 @@ import {
   sessions,
   schedules,
 } from '../localDb/schema.js';
+import { groupBotModelRoute } from '../../shared/groupBotSettings.js';
 import { selectBotFallbackRoute, normalizeBotModelChain, type BotModelRoute } from '../../shared/botModelChain.js';
 import { createBotModelRouteApplier, createBotModelRouteReconciler } from './botModelRouteReconciler.js';
 import { BotRouteWaitingForIdleError } from './modelSelectionBusyError.js';
@@ -936,9 +938,19 @@ import { refineGroupTopic } from './groupTaskNaming.js';
 import { markGroupCindyTask } from './groupCollaborationSkill.js';
 import { listPrRefs } from '../git-context/prRefsStore.js';
 import { gitExec } from '../worktree/gitExec.js';
-import { BOT_GROUP_CLIENT_ID_PREFIX, botGroupLiveTaskStateOfPhase, isBotGroupInTaskClientId } from '../../shared/botGroupChat.js';
+import { BOT_GROUP_CLIENT_ID_PREFIX, botGroupLiveTaskStateOfPhase, isBotGroupInTaskClientId, parseBotGroupIdFromRouteKey } from '../../shared/botGroupChat.js';
 import { syncBotLanePermission, syncBotLinkedLanePermissions } from './botPermissionSync.js';
 import { ensureBotGroupLaneSession } from '../localDb/ipc/bots.js';
+import {
+  firstLocalLinkedProjectDir,
+  groupBotGroupIdSchema,
+  groupBotKeySchema,
+  groupBotSettingsPatchSchema,
+  readAllGroupBotSettings,
+  readGroupBotSettingsEntry,
+  resumeGroupBotGuests,
+  saveGroupBotSettingsPatch,
+} from './groupBotSettingsStore.js';
 import { restartBotRuntime } from './botRuntimeRestart.js';
 import { registerBotLifecycleHandlers } from './botLifecycleService.js';
 import { persistPermissionModeWithoutRuntime } from './sessionPermissionPersistence.js';
@@ -1063,6 +1075,7 @@ import {
   forgetSilentContinuationProjection,
   hasAssistantProgressAfterMessage,
   getRecoveryContextSnapshot,
+  listInterruptedPendingRows,
   markSessionTurnEnded,
   markSessionTurnEndedAfterBarrier,
 } from '../localDb/sessionActiveTurn.js';
@@ -1544,10 +1557,12 @@ import {
 import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME, type SavedNetworkRecoveryWait } from './networkRecoveryStore.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { listInterruptedResumeCandidateRows } from '../localDb/interruptedResumeCandidates.js';
+import { readHostAutoContinueInterruption } from '../localDb/sessionInterruptionBoot.js';
 import {
   StartupInterruptedAutoResumeRunner,
   type StartupInterruptedAutoResumeSummary,
 } from './startupInterruptedAutoResume.js';
+import { StartupAutoContinuePending } from './startupAutoContinuePending.js';
 import { type MakerSessionCreateOpts, createSessionStderrOptions, isSessionRunningError } from './sessionRequest.js';
 import { createScheduledSessionBootstrap, type ScheduledSessionBootstrap } from './scheduledSessionBootstrap.js';
 import {
@@ -2857,11 +2872,33 @@ export function hasSavedOrActiveUsageLimitWait(sessionId: string): boolean {
 // networkRecoveryAutoResume（24h 上限），不再用阻塞弹窗卡住无人值守流程。
 let activeStartupAutoResumeRunner: StartupInterruptedAutoResumeRunner | null = null;
 let orcaInterAgentDispatcherHolder: OrcaInterAgentDispatcher | null = null;
+/** Continues an interrupted Worker through its Lead's dispatch lifecycle; installed with the team service. */
+let startupOrcaWorkerContinuationHolder:
+  | ((sessionId: string, assertCurrent: () => Promise<void>, enqueue: (item: AgentInputQueuedMessage) => boolean) => Promise<boolean>)
+  | null = null;
 let startupAutoResumeState: {
   scope: string;
   promise: Promise<StartupInterruptedAutoResumeSummary>;
 } | null = null;
 let startupAutoResumeReadyScope: string | null = null;
+
+/** Presents the startup batch as "waiting to continue" instead of red; installed by bootstrap. */
+export const startupAutoContinuePending = new StartupAutoContinuePending({
+  currentScope: activeOwnerScopeKey,
+  isEnabled: () =>
+    readInterruptedTurnAutoResumeSettings().enabled &&
+    !(!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1'),
+  readBootInterruption: async (sessionId) => (await listInterruptedPendingRows({ sessionId }))[0]?.startedAt ?? null,
+  broadcastPatch: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
+  setTimer: (fn, delayMs) => {
+    const timer = setTimeout(fn, delayMs);
+    timer.unref?.();
+    return timer;
+  },
+  clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  log: (message, fields) => log.info(message, fields),
+});
+
 let startupAutoResumeReadyDeferred: {
   promise: Promise<StartupInterruptedAutoResumeSummary>;
   resolve: (summary: StartupInterruptedAutoResumeSummary) => void;
@@ -2923,6 +2960,22 @@ function buildStartupContinueQueuedItem(
   };
 }
 
+/**
+ * A Worker continues only through its Lead's dispatch path, which rehydrates it with the stored
+ * permission mode and Orca options, marks it running and keeps the report to the Lead. Workers of
+ * an ended team, run on another computer, or with restored inputs (which that path would queue the
+ * continuation behind) are left to their Lead.
+ */
+async function isStartupContinuableOrcaWorker(sessionId: string): Promise<boolean> {
+  if (!startupOrcaWorkerContinuationHolder || agentInputCoordinatorHolder?.hasPendingQueuedWork(sessionId) !== false) {
+    return false;
+  }
+  const link = await getWorkerLink({ workerSessionId: sessionId });
+  if (!link) return false;
+  const worker = (await listWorkersByLead(link.leadSessionId)).find((candidate) => candidate.sessionId === sessionId);
+  return !!worker && !worker.executionDevice && !worker.session.agentDeviceId;
+}
+
 async function isStartupInterruptedCandidateEligible(sessionId: string): Promise<boolean> {
   const coordinator = agentInputCoordinatorHolder;
   if (!coordinator) return false;
@@ -2939,9 +2992,10 @@ async function isStartupInterruptedCandidateEligible(sessionId: string): Promise
   ) {
     return false;
   }
-  if (row.orcaRole === 'worker' || !!parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
+  if (parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
   if (isSessionSharedTaskActive(sessionId)) return false;
   if (await goalOwnsUsageLimitProbe?.(sessionId).catch(() => false)) return false;
+  if (row.orcaRole === 'worker' && !(await isStartupContinuableOrcaWorker(sessionId))) return false;
   if (row.source === 'bot') {
     const companion = await readCompanionFailoverSnapshot(sessionId);
     if (!isActiveCompanionFailoverSession(companion)) return false;
@@ -2954,7 +3008,9 @@ async function parkInterruptedSessionForNetworkRecovery(sessionId: string): Prom
   if (!coordinator || networkRecoverySuspended) return false;
   const scope = activeOwnerScopeKey();
   const row = await getSessionRowSnapshot(sessionId);
-  if (!row || row.status !== 'active' || !row.workingDir || !row.activeTurnStartedAt || scope !== activeOwnerScopeKey()) {
+  // The network wait replays a plain continuation, not the Lead's Worker dispatch.
+  if (!row || row.status !== 'active' || !row.workingDir || !row.activeTurnStartedAt || row.orcaRole === 'worker'
+    || scope !== activeOwnerScopeKey()) {
     return false;
   }
   await coordinator.ensureQueueRestored(sessionId);
@@ -3045,12 +3101,36 @@ async function resumeStartupInterruptedSessionNow(sessionId: string): Promise<bo
   if (!row || row.status !== 'active' || !row.workingDir || scope !== activeOwnerScopeKey()) {
     return false;
   }
-  const queued = buildStartupContinueQueuedItem(row);
   const generation = coordinator.getGeneration(sessionId);
-  const isCurrent = () => coordinator === agentInputCoordinatorHolder && scope === activeOwnerScopeKey()
-    && coordinator.getGeneration(sessionId) === generation && coordinator.canResumeStartupInterruptedTurn(sessionId);
+  const isOwnerCurrent = () => coordinator === agentInputCoordinatorHolder && scope === activeOwnerScopeKey()
+    && coordinator.getGeneration(sessionId) === generation;
+  const isCurrent = () => isOwnerCurrent() && coordinator.canResumeStartupInterruptedTurn(sessionId);
+  const noteDispatchStarting = () => {
+    const startedAt = readHostAutoContinueInterruption(row.source, {
+      ...row,
+      clearedAt: row.clearedAt == null ? null : new Date(row.clearedAt).toISOString(),
+      hiddenAt: row.hiddenAt == null ? null : new Date(row.hiddenAt).toISOString(),
+    });
+    if (startedAt !== null) startupAutoContinuePending.noteDispatchStarting(sessionId, startedAt);
+  };
+  if (row.orcaRole === 'worker') {
+    const continueWorker = startupOrcaWorkerContinuationHolder;
+    if (!continueWorker || !isCurrent()) return false;
+    return continueWorker(sessionId, async () => {
+      if (!isOwnerCurrent() || isAppSessionBoundaryPending() || coordinator.getLastUserActionAt(sessionId) !== null) {
+        throw new Error('Startup continuation was superseded');
+      }
+    }, (item) => {
+      if (isAppSessionBoundaryPending() || !isCurrent() || !coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) return false;
+      noteDispatchStarting();
+      return true;
+    });
+  }
+  const queued = buildStartupContinueQueuedItem(row);
   const enqueue = (item: AgentInputQueuedMessage) => {
-    if (!isCurrent() || !coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) {
+    if (!isCurrent()) throw new Error('Startup continuation was superseded');
+    noteDispatchStarting();
+    if (!coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) {
       throw new Error('Startup continuation was superseded');
     }
   };
@@ -3069,6 +3149,7 @@ async function resumeStartupInterruptedSessionNow(sessionId: string): Promise<bo
 export function cancelStartupInterruptedAutoResume(): void {
   activeStartupAutoResumeRunner?.cancel();
   activeStartupAutoResumeRunner = null;
+  startupAutoContinuePending.cancel();
   startupAutoResumeState = null;
   startupAutoResumeReadyDeferred?.resolve({ mode: 'none', count: 0 });
   startupAutoResumeReadyDeferred = null;
@@ -3088,6 +3169,7 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     return summary;
   };
   if (!agentInputCoordinatorHolder || (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1')) {
+    startupAutoContinuePending.decide(scope, []);
     const fallback = Promise.resolve<StartupInterruptedAutoResumeSummary>({ mode: 'none', count: 0 }).then(settleDeferred);
     startupAutoResumeState = { scope, promise: fallback };
     return fallback;
@@ -3109,9 +3191,12 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     isAutoResumeStopped: hasStartupAutoResumeStopped,
     probeConnectivity: probeHostOutboundConnectivity,
     isStillEligible: async (sessionId) =>
-      scope === activeOwnerScopeKey() && isStartupInterruptedCandidateEligible(sessionId),
+      scope === activeOwnerScopeKey() && (await isStartupInterruptedCandidateEligible(sessionId)) && scope === activeOwnerScopeKey(),
     resumeSessionNow: resumeStartupInterruptedSessionNow,
     parkForNetworkRecovery: parkInterruptedSessionForNetworkRecovery,
+    onBatchScheduled: (sessionIds) => startupAutoContinuePending.decide(scope, sessionIds),
+    onDispatchSettled: (sessionId, continued) =>
+      continued ? startupAutoContinuePending.noteDispatched(sessionId) : startupAutoContinuePending.release(sessionId),
     setTimer: (fn, delayMs) => {
       const timer = setTimeout(fn, delayMs);
       timer.unref?.();
@@ -3126,6 +3211,11 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     .catch((error): StartupInterruptedAutoResumeSummary => {
       log.warn('startup interrupted auto-resume failed', { error: String(error) });
       return { mode: 'none', count: 0 };
+    })
+    .then((summary) => {
+      // Offline, none or failed: nothing is being continued now, so every interruption shows red.
+      startupAutoContinuePending.decide(scope, []);
+      return summary;
     })
     .then(settleDeferred);
   startupAutoResumeState = { scope, promise };
@@ -3160,6 +3250,48 @@ export async function getStartupInterruptedAutoResumeSummary(): Promise<StartupI
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+const STARTUP_AUTO_RESUME_DISPATCH_SETTLE_TIMEOUT_MS = 45_000;
+
+/**
+ * Interrupted tasks the batch resume dialog must not offer, because startup auto-resume or a
+ * durable network wait already continues them. Everything else (Orca Workers, remote Leads,
+ * tasks auto-resume skipped, gave up on or failed to dispatch) stays in the dialog. Waits for
+ * the startup scan and its staggered dispatches; on timeout, still-pending tasks stay excluded
+ * so the dialog can never continue a task twice. Empty when the kill switch is off.
+ */
+export async function listStartupAutoResumeCoveredSessionIds(
+  sessionIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+  const covered = new Set<string>();
+  if (sessionIds.length === 0) return covered;
+  const scope = activeOwnerScopeKey();
+  const summary = await getStartupInterruptedAutoResumeSummary();
+  // The account changed mid-wait: this answer belongs to a stale owner, offer nothing from it.
+  if (scope !== activeOwnerScopeKey()) return new Set(sessionIds);
+  if (summary.mode === 'disabled') return covered;
+  const runner = startupAutoResumeState?.scope === scope ? activeStartupAutoResumeRunner : null;
+  if (runner) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        runner.whenDispatchesSettled(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, STARTUP_AUTO_RESUME_DISPATCH_SETTLE_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+  for (const sessionId of sessionIds) {
+    if (runner?.isCovering(sessionId) || hasSavedOrActiveNetworkRecoveryWait(sessionId)) {
+      covered.add(sessionId);
+    }
+  }
+  return covered;
 }
 
 const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
@@ -14804,6 +14936,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // Idle direct sends never carry internal coordination (that is force-queued).
       const turnIntent = hostWakeRouteFor(session.id, anchorClientId) ?? channelTurnSourceFor(source?.origin, false);
       try {
+        const interruptedAckAt = Math.max(0, Date.now() - 1);
         const sendResult = await session.send(outgoingMessage, {
           ...opts,
           onTurnReserved: channelTurnReservation(session, turnIntent, opts.onTurnReserved),
@@ -14852,7 +14985,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           agentHandoffPending.consume(session.id);
         }
         if (dispatched) {
-          void touchSessionActivityInDb(session.id);
+          await noteDirectInputDispatched(session.id, interruptedAckAt);
         }
         return sendResult;
       } catch (err) {
@@ -14880,6 +15013,20 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       lane?.inputClientId,
     ];
   };
+
+  /**
+   * Main-side direct sends (Orca idle live dispatch, send_to_session and its lazy
+   * resume) bypass makerSendTransaction. Like ordinary input, a dispatched turn
+   * replaces the previous interruption: acknowledge it with the pre-vendor
+   * timestamp so a failure of the new turn still surfaces.
+   */
+  async function noteDirectInputDispatched(sessionId: string, interruptedAckAt: number): Promise<void> {
+    // Both writes log and swallow their own failures.
+    await Promise.all([
+      touchSessionActivityInDb(sessionId),
+      ackSessionTurnEndedDurable(sessionId, interruptedAckAt),
+    ]);
+  }
 
   /**
    * 来源标签用的发送方身份快照：任务标题、所属伙伴（有则标签显示伙伴名），以及发出本条消息时
@@ -17398,6 +17545,56 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const chat = botGroupChatServiceHolder?.chatServer;
     return chat ? chat.manage(input) : { ok: false, errorCode: 'HOST_NOT_READY' };
   });
+  const resolveGroupBotSettingsView = async (
+    groupId: string,
+    botId: string,
+    entry = readGroupBotSettingsEntry(groupId, botId),
+  ) => {
+    let effectiveProjectDir: string | null = null;
+    if (entry.settings.projectMode === 'project' && entry.settings.projectDir) {
+      effectiveProjectDir = entry.settings.projectDir;
+    } else if (entry.settings.projectMode === 'follow') {
+      const detail = await botGroupChatServiceHolder?.getGroup(groupId).catch(() => null);
+      effectiveProjectDir = (detail && detail.ok ? detail.group.projectDir : null)
+        ?? await firstLocalLinkedProjectDir(botId).catch(() => null);
+    }
+    const listed = await listVisibleRegisteredProjectPaths().catch(() => ({ ok: false as const, paths: [] as string[] }));
+    const rawPaths = listed.ok ? listed.paths : [];
+    const availableProjects = rawPaths.map((dir) => ({
+      path: dir,
+      name: path.basename(dir) || dir,
+    }));
+    return { ...entry, effectiveProjectDir, availableProjects };
+  };
+  ipcMain.handle(MAKER_INVOKE.GROUP_BOT_SETTINGS_LIST, async (event, groupIdRaw: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const groupId = groupBotGroupIdSchema.parse(groupIdRaw);
+    return readAllGroupBotSettings(groupId);
+  });
+  ipcMain.handle(MAKER_INVOKE.GROUP_BOT_SETTINGS_GET, async (event, input: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const { groupId, botId } = groupBotKeySchema.parse(input);
+    return resolveGroupBotSettingsView(groupId, botId);
+  });
+  ipcMain.handle(MAKER_INVOKE.GROUP_BOT_SETTINGS_SET, async (event, input: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const parsed = groupBotKeySchema.extend({ patch: groupBotSettingsPatchSchema }).parse(input);
+    if (parsed.patch.projectMode === 'project' && parsed.patch.projectDir) {
+      const checked = await validateGroupProjectDir(parsed.patch.projectDir);
+      if (!checked.ok) throwIpcError('INVALID_PARAMS', '所选项目目录不可用');
+      parsed.patch.projectDir = checked.dir;
+    }
+    const entry = saveGroupBotSettingsPatch(parsed.groupId, parsed.botId, parsed.patch);
+    // The next dispatch reads the new lane settings and refreshes the runtime
+    // epoch before sending. Saving alone must not interrupt a running turn.
+    return resolveGroupBotSettingsView(parsed.groupId, parsed.botId, entry);
+  });
+  ipcMain.handle(MAKER_INVOKE.GROUP_BOT_SETTINGS_RESUME_GUESTS, async (event, input: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const { groupId, botId } = groupBotKeySchema.parse(input);
+    const entry = resumeGroupBotGuests(groupId, botId);
+    return resolveGroupBotSettingsView(groupId, botId, entry);
+  });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_OWNEDBOTS, async (event, input) => {
     assertTrustedAppRendererEvent(event);
     const chat = botGroupChatServiceHolder?.chatServer;
@@ -19556,7 +19753,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         inputCoordinator.rememberDirectLeadReport(runtime, generation, item, signal),
     },
     prepareRestoredReportAcceptance: prepareRestoredOrcaReportAcceptance,
-    onDirectInputDispatched: sessionId => touchSessionActivityInDb(sessionId),
+    onDirectInputDispatched: noteDirectInputDispatched,
     readAutoReviewHistory: sessionId => readAutoReviewHistory(sessionId),
     createId,
     getSessionMeta: (sessionId) => maker.getSessionMeta(sessionId).catch(() => null),
@@ -20033,6 +20230,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       workerId,
       delivery,
       imagePaths,
+      hostContinuation,
       dispatchMeta,
       onAccepted,
       onAcceptedRollback,
@@ -20046,6 +20244,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         workerId,
         ...(delivery ? { delivery } : {}),
         ...(imagePaths ? { imagePaths } : {}),
+        ...(hostContinuation ? { hostContinuation } : {}),
         meta: dispatchMeta,
         onAccepted,
         onAcceptedRollback,
@@ -20141,6 +20340,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     log,
   }));
   orcaTeamServiceForEvents = orcaTeamService;
+  startupOrcaWorkerContinuationHolder = async (sessionId, assertCurrent, enqueue) => {
+    const result = await orcaTeamService.dispatchWorkerTask({
+      targetSessionId: sessionId,
+      message: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      hostContinuation: enqueue,
+      dispatchMeta: { source: 'maker-ipc/startup-auto-continue', context: 'worker interrupted by app exit' },
+    }, assertCurrent);
+    return result.dispatched || result.queued === true;
+  };
   orcaWorkerReportQueueForBridge = createOrcaWorkerReportQueue({
     getSessionQueueSnapshot: orcaQueueHostDeps.getSessionQueueSnapshot,
     ensureQueueRestored: orcaQueueHostDeps.ensureWorkerQueueRestored,
@@ -20850,6 +21058,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       && !hasPendingAgentInteractionForSession(sessionId);
   };
 
+  const groupModelOverrideForLane = (row: { role: string; routeKey: string | null; botId: string }) => {
+    const groupId = row.role === 'group' && !row.routeKey?.includes(':mask:')
+      ? parseBotGroupIdFromRouteKey(row.routeKey) : null;
+    return groupId ? readGroupBotSettingsEntry(groupId, row.botId).settings.modelRoute : null;
+  };
   const reconcileBotModelRoute = createBotModelRouteReconciler({
     ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
     applied: createBotRouteAppliedStore(() => ownerScopedUserDataPath(), {
@@ -20874,6 +21087,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     read: async (sessionId, purpose) => {
       const [row] = await getDbClient().drizzle.select({
         capabilitiesJson: botProfileVersions.capabilitiesJson,
+        botId: botSessionLinks.botId,
+        role: botSessionLinks.role,
+        routeKey: botSessionLinks.routeKey,
         agentKind: sessions.agentKind,
         agentDeviceId: sessions.agentDeviceId,
         model: sessions.model,
@@ -20901,8 +21117,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           eq(sessions.status, 'active'),
         )).limit(1);
       if (!row) return null;
-      // An old routine lane follows its teammate's model like the other lanes.
-      const selection = await readEffectiveBotModelSelection(JSON.parse(row.capabilitiesJson));
+      const groupRoute = groupModelOverrideForLane(row);
+      const selection = groupRoute
+        ? { chain: [groupBotModelRoute(groupRoute)], followsCindyDefault: false }
+        : await readEffectiveBotModelSelection(JSON.parse(row.capabilitiesJson));
       const control = getSessionRuntimeControlSnapshot(sessionId);
       const intent = agentSwitchPending.get(sessionId);
       const live = maker.getSession(sessionId);
@@ -21055,6 +21273,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       .drizzle.select({
         capabilitiesJson: botProfileVersions.capabilitiesJson,
         remoteHostId: sessions.remoteHostId,
+        botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey,
       })
       .from(botSessionLinks)
       .innerJoin(
@@ -21074,6 +21293,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       )
       .limit(1);
     if (!row) return { isBot: false, candidate: null };
+    const groupRoute = groupModelOverrideForLane(row);
+    if (groupRoute && !groupRoute.modelGroup) return { isBot: true, candidate: null, routeLocked: true };
     let config: Record<string, unknown> = {};
     try {
       const parsed = JSON.parse(row.capabilitiesJson) as unknown;
@@ -21085,7 +21306,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     }
     // A model group continues through its other sources before the next saved route.
     await refreshAutoModelGroupRoutes();
-    const chain = expandBotModelGroups(await readEffectiveBotModelChain(config), readModelGroupsConfigForSelected(), Date.now());
+    const configured = groupRoute ? [groupBotModelRoute(groupRoute)] : await readEffectiveBotModelChain(config);
+    const chain = expandBotModelGroups(configured, readModelGroupsConfigForSelected(), Date.now());
     const currentHarness = current.agentKind === 'claude-code' ? 'claude' : current.agentKind;
     const control = getSessionRuntimeControlSnapshot(controlSessionId);
     const [controlSession] = controlSessionId === sessionId ? [{ remoteHostId: row.remoteHostId }]
@@ -21124,7 +21346,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   async function readBotProfileModelGroupSelection(sessionId: string): Promise<ModelGroupSelection | null> {
     const [row] = await getDbClient()
-      .drizzle.select({ capabilitiesJson: botProfileVersions.capabilitiesJson })
+      .drizzle.select({
+        capabilitiesJson: botProfileVersions.capabilitiesJson,
+        botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey,
+      })
       .from(botSessionLinks)
       .innerJoin(
         botProfileVersions,
@@ -21142,6 +21367,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       )
       .limit(1);
     if (!row) return null;
+    const override = groupModelOverrideForLane(row);
+    if (override) return override.modelGroup ? { type: 'route', id: override.modelGroup } : null;
     try {
       const parsed = JSON.parse(row.capabilitiesJson) as unknown;
       if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
@@ -22027,6 +22254,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
 
   setVoiceSessionController(createVoiceSessionController({
+    subscribeActivity: (listener) => getAgentIslandService()?.subscribeSessionActivity(listener),
     getSessionActivity: readCanonicalSessionActivity,
     getLiveSession: (sessionId) => maker.getSession(sessionId),
     ensureQueueRestored: (sessionId) => inputCoordinator.ensureQueueRestored(sessionId),
@@ -22103,6 +22331,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return row ?? null;
     },
     openSessionWindow: (sessionId) => openMainWindowSession(sessionId, { focus: true }),
+    getPendingInteractionSummary: (sessionId) => {
+      for (const entry of getPendingInteractionsForSession(sessionId)) {
+        const summary = summarizeInteractionRequestForVoice(
+          entry.request as Parameters<typeof summarizeInteractionRequestForVoice>[0],
+        );
+        if (summary) return summary;
+      }
+      return null;
+    },
   }));
 
   // ─── 把 internal 业务函数发布到 module-level holder ────────────────────

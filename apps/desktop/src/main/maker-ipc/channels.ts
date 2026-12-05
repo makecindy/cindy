@@ -696,6 +696,7 @@ export const MAKER_INVOKE = {
   /** script 任务能力选择器的运行时可用性探测(意识装入/唤醒态);只做提示,不过滤清单。 */
   SCHEDULE_SCRIPT_CAPABILITY_STATUS: 'maker:schedule:script-capability-status',
   SCHEDULE_WEBHOOK_STATUS: 'maker:schedule:webhook-status',
+  SCHEDULE_FEISHU_DELIVERY: 'maker:schedule:feishu-delivery',
   /** 这台电脑现在能不能接收 Webhook：决定是否显示开关。 */
   SCHEDULE_WEBHOOK_RECEIVER: 'maker:schedule:webhook-receiver',
   SCHEDULE_WEBHOOK_SET_SECRET: 'maker:schedule:webhook-set-secret',
@@ -836,6 +837,10 @@ export const MAKER_INVOKE = {
   BOT_DIRECT_MESSAGE_THREAD_GET: 'maker:bot-direct-message-thread:get',
   /** 伙伴群聊：列表、详情、创建、修改、成员、删除、发言、继续讨论与停止。 */
   CHAT_SERVER_MANAGE: 'maker:chat-server:manage',
+  GROUP_BOT_SETTINGS_GET: 'maker:group-bot-settings:get',
+  GROUP_BOT_SETTINGS_LIST: 'maker:group-bot-settings:list',
+  GROUP_BOT_SETTINGS_SET: 'maker:group-bot-settings:set',
+  GROUP_BOT_SETTINGS_RESUME_GUESTS: 'maker:group-bot-settings:resume-guests',
   CHAT_SERVER_MASK: 'maker:chat-server:mask',
   CHAT_SERVER_MENTIONS: 'maker:chat-server:mentions',
   CHAT_SERVER_OWNEDBOTS: 'maker:chat-server:ownedBots',

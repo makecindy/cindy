@@ -153,7 +153,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     shouldPrependMobileClientPromptNote: () => false, noteChannelTurnSource: () => noop, channelTurnSourceFor: noop,
     channelTurnReservation, hostWakeRouteFor, stampHostWakeInput,
     beginTurnChangeSetAtDispatch: none, clearPendingTurnChangeSets: noop, gitSnapshotCoordinator: null,
-    deferredProductTurnFailureGate: { clearSession: noop }, touchSessionActivityInDb: none,
+    deferredProductTurnFailureGate: { clearSession: noop }, touchSessionActivityInDb: none, ackSessionTurnEndedDurable: none,
     tagDirectSessionModelGroupInput: none, tagDirectSessionBotFallbackInput: none,
     ...ports,
   };

@@ -425,7 +425,17 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     private readonly getDb: () => SchedulerDrizzleDb,
     private readonly broadcastSessionPatched: typeof BroadcastSessionPatched,
     readonly withReplanRequestLimit?: ScheduleStorage['withReplanRequestLimit'],
+    /**
+     * Request-scoped admission (Host IPC). Called at every persist point so a
+     * profileHold / account switch / client disconnect that lands after an
+     * earlier await still stops the SQLite write. Desktop passes nothing.
+     */
+    private readonly assertWrite?: () => void,
   ) {}
+
+  protected admitWrite(): void {
+    this.assertWrite?.();
+  }
 
   private sidebarIndexGeneration = 0;
   private sidebarIndexCache: {
@@ -516,6 +526,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   async insert(s: Schedule): Promise<Schedule> {
     const db = this.getDb();
     const row = scheduleCreateToRow(s);
+    this.admitWrite();
     await db.insert(schedules).values(row);
     // 返回 round-tripped 版本（确保 timezone/booleans/默认值都按 DB 实际形态回流）
     const inserted = await this.get(s.id);
@@ -579,6 +590,9 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       const [current] = await db.select().from(schedules).where(where).limit(1);
       return current ? scheduleToCamel(current) : null;
     }
+    // Admit as close to the write as possible: the empty-patch branch above only
+    // reads, and a hold that landed during it must not block that read.
+    this.admitWrite();
     const [updated] = await db.update(schedules).set(setObj).where(where).returning();
     if (!updated) return null;
     this.bumpSidebarIndexCache();
@@ -603,6 +617,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   async delete(id: string): Promise<void> {
     const db = this.getDb();
     // schedule_runs.schedule_id ON DELETE CASCADE，相关 run 由 SQLite 自动清
+    this.admitWrite();
     await db.delete(schedules).where(eq(schedules.id, id));
     this.bumpSidebarIndexCache();
   }
@@ -621,6 +636,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     // 返回 [],changes 永远是 undefined;只有 .run() 终结符透传 worker 返回的
     // { changes, lastInsertRowid }。真 better-sqlite3 drizzle 下 .run() 同样返回
     // RunResult,两种环境形状一致。本文件其余读 changes 处同此约束。
+    this.admitWrite();
     const result = await db
       .update(schedules)
       .set({ nextFireAt: null, scheduleRevision: sql`${schedules.scheduleRevision} + 1` })
@@ -649,6 +665,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async insertRun(run: ScheduleRun): Promise<ScheduleRun> {
     const db = this.getDb();
+    this.admitWrite();
     await db.insert(scheduleRuns).values(scheduleRunCreateToRow(run));
     const [row] = await db.select().from(scheduleRuns).where(eq(scheduleRuns.id, run.id)).limit(1);
     if (!row) {
@@ -665,6 +682,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
       const [row] = await db.select().from(scheduleRuns).where(eq(scheduleRuns.id, id)).limit(1);
       return row ? scheduleRunToCamel(row) : null;
     }
+    this.admitWrite();
     await db.update(scheduleRuns).set(setObj).where(eq(scheduleRuns.id, id));
     const [row] = await db.select().from(scheduleRuns).where(eq(scheduleRuns.id, id)).limit(1);
     // 联动:run 终态落 finishedAt 时,把绑定 session 的 updatedAt 一并推到该时刻。
@@ -676,6 +694,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     // 避免限流／网络抖动把任务顶到列表前面。
     const skipSessionTouch = patch.status === 'failed' && patch.readAt !== undefined;
     if (patch.finishedAt !== undefined && row?.sessionId && !skipSessionTouch) {
+      // The UPDATE above may have awaited; admit again right before the linked write.
+      this.admitWrite();
       await db
         .update(sessions)
         // 用 MAX 防止倒退：若另一路径（用户发送/clear）在 run 结束前已推进了
@@ -696,6 +716,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
    * Ordinary user input, completed/cleared turns and another running owner
    * invalidate the claim. Later runs in other tasks do not rewrite this run. */
   async claimInterruptedRun(sessionId: string, heartbeatAt: number): Promise<ScheduleRun | null> {
+    this.admitWrite();
     const [row] = await this.getDb().update(scheduleRuns).set({
       status: 'running', heartbeatAt, finishedAt: null, errorMsg: null, readAt: null,
     }).where(sql`${scheduleRuns.id} = (
@@ -1453,6 +1474,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     );
     const [row] = await db.select().from(scheduleRuns).where(condition).limit(1);
     if (!row) return null;
+    // The SELECT above may have taken a while; admit again right before the delete.
+    this.admitWrite();
     await db.delete(scheduleRuns).where(condition);
     this.bumpSidebarIndexCache();
     return scheduleRunToCamel(row);
@@ -1461,6 +1484,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   async deleteOrphanRuns(): Promise<number> {
     const db = this.getDb();
     // 显式 .run() 才能经 drizzleProxy 拿到 changes(见 claimDueFire 注释)
+    this.admitWrite();
     const result = await db
       .delete(scheduleRuns)
       .where(sql`${scheduleRuns.scheduleId} NOT IN (SELECT ${schedules.id} FROM ${schedules})`)
@@ -1582,6 +1606,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     // interrupted。极端竞态下 UPDATE 实际命中可能少于 SELECT,返回的 scheduleIds
     // 至多让调用方多广播一次无害刷新。errorMsg 固定 'app restarted',UI 错误摘要
     // 框直接展示中断原因。
+    this.admitWrite();
     await db
       .update(scheduleRuns)
       .set({
@@ -1605,6 +1630,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
 
   async touchRunHeartbeats(runIds: readonly string[], heartbeatAt: number): Promise<void> {
     if (runIds.length === 0) return;
+    this.admitWrite();
     const db = this.getDb();
     // 只动仍是 'running' 的行:run 刚被引擎收口(success/failed/...)的竞态下,
     // 心跳续期不该往终态行上补写。
@@ -1660,6 +1686,8 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
     ) {
       return null;
     }
+    // The status SELECT above may have awaited; admit again right before the write.
+    this.admitWrite();
     await db.update(scheduleRuns).set({ readAt: Date.now() }).where(eq(scheduleRuns.id, runId));
     this.bumpSidebarIndexCache();
     return row.scheduleId;
@@ -1680,6 +1708,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
    * 返回实际被更新的行数,调用方据此决定是否广播事件。
    */
   async markAllUnreadRuns(): Promise<number> {
+    this.admitWrite();
     const db = this.getDb();
     // 显式 .run() 才能经 drizzleProxy 拿到 changes(见 claimDueFire 注释)
     const result = await db
@@ -1694,6 +1723,7 @@ export class DrizzleScheduleStorage implements ScheduleStorage {
   }
 
   async markAllRunsRead(scheduleId: string): Promise<number> {
+    this.admitWrite();
     const db = this.getDb();
     // 显式 .run() 才能经 drizzleProxy 拿到 changes(见 claimDueFire 注释)
     const result = await db

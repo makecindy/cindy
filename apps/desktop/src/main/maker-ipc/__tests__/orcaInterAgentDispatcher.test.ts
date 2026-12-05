@@ -18,6 +18,7 @@ import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../../model-groups/applyTurnRouting.js';
 import * as sessionBindings from '../../model-groups/sessionBindings.js';
 import { createOrcaWorkerReportQueue } from '../orcaWorkerReportQueue.js';
+import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
 import { QUEUED_TURN_BATCH, queuedSendClientIds, QUEUE_BATCH_MAX_CHARS as AUTO_BRIDGE_BATCH_MAX_CHARS, QUEUE_BATCH_MAX_ITEMS as AUTO_BRIDGE_BATCH_MAX_ITEMS } from '../queuedTurnBatch.js';
 
 const mocks = vi.hoisted(() => ({
@@ -830,6 +831,7 @@ describe('Orca lead/worker dispatcher', () => {
   it('runs direct accepted side effects after DB persistence and before vendor turn release', async () => {
     const h = createHarness();
     const commit = vi.fn();
+    let acceptedAt = 0;
 
     const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
       targetSessionId: 'target-session',
@@ -839,6 +841,7 @@ describe('Orca lead/worker dispatcher', () => {
       workerId: 'worker-1',
       meta: { source: 'orca', context: 'direct-test' },
       onAccepted: async () => {
+        acceptedAt = Date.now();
         h.order.push('accepted');
       },
       onAcceptedCommit: commit,
@@ -853,7 +856,12 @@ describe('Orca lead/worker dispatcher', () => {
       targetLastUserSendAt: '2026-06-12T01:02:03.000Z',
     });
     expect(h.order).toEqual(['send-called', 'db', 'change-set', 'accepted', 'vendor-released']);
-    expect(h.deps.onDirectInputDispatched).toHaveBeenCalledExactlyOnceWith('target-session');
+    // Idle live dispatch bypasses the ordinary send transaction, so the host acknowledges the
+    // replaced interruption here (2026-12-05: a restarted Worker kept its alert while running).
+    // The timestamp precedes the new turn, whose own interruption must still surface.
+    expect(h.deps.onDirectInputDispatched).toHaveBeenCalledExactlyOnceWith('target-session', expect.any(Number));
+    const [[, interruptedAckAt]] = vi.mocked(h.deps.onDirectInputDispatched!).mock.calls;
+    expect(interruptedAckAt).toBeLessThan(acceptedAt);
     expect(commit).toHaveBeenCalledTimes(1);
     expect(h.deps.beginDirectTurnChangeSet).toHaveBeenCalledWith('target-session', 'client-1');
     expect(h.deps.abortDirectTurnChangeSet).not.toHaveBeenCalled();
@@ -875,6 +883,49 @@ describe('Orca lead/worker dispatcher', () => {
       },
       expect.objectContaining({ throwOnStartFailure: true, [AUTO_REVIEW_DELEGATED_CONTINUATION]: true }),
     );
+  });
+
+  // Without the flag the Worker's chat shows the English instruction as a Lead message.
+  it.each(['live', 'cold', 'superseded'] as const)('admits a %s Worker continuation only through the startup queue, with its plan mode', async (route) => {
+    const startupItems: AgentInputQueuedMessage[] = [];
+    const buildCreateOptsForQueuedSession = vi.fn(async (_sessionId, _meta, inheritTargetPlanMode) => ({
+      agentKind: 'codex' as const, model: 'gpt-5.4', workingDir: 'C:\repo',
+      planMode: inheritTargetPlanMode === true,
+    }));
+    const h = createHarness({
+      buildCreateOptsForQueuedSession,
+      ...(route === 'cold' ? { getLiveSession: () => null } : {}),
+    });
+
+    const result = h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      source: 'lead',
+      senderLabel: 'Lead',
+      workerId: 'worker-1',
+      hostContinuation: (item) => {
+        if (route === 'superseded') return false;
+        startupItems.push(item);
+        return true;
+      },
+      meta: { source: 'maker-ipc/startup-auto-continue', context: 'host-continuation' },
+    });
+
+    if (route === 'superseded') {
+      await expect(result).rejects.toThrow('superseded');
+      expect(startupItems).toEqual([]);
+    } else {
+      await expect(result).resolves.toMatchObject({ ok: true, mode: 'queued' });
+      expect(firstQueuedItem(startupItems)).toMatchObject({
+        text: CONTINUE_AFTER_APP_EXIT_PROMPT,
+        persistedContent: CONTINUE_AFTER_APP_EXIT_PROMPT,
+        chatMessage: { content: CONTINUE_AFTER_APP_EXIT_PROMPT },
+        createOpts: { planMode: true },
+      });
+    }
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+    expect(h.deps.sendToSessionInternal).not.toHaveBeenCalled();
+    expect(h.deps.enqueueQueuedMessage).not.toHaveBeenCalled();
   });
 
   it('attaches validated images as blocks on live send and files on queued entries', async () => {

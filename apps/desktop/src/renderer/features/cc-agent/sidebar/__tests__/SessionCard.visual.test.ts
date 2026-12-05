@@ -1407,6 +1407,55 @@ describe('SessionCard visual cases', () => {
       ),
     ).toBe(true);
   });
+  // 2026-12-05 用户要求：重启后自动继续中的任务不显示红色出错，失败或放弃才变红
+  // (docs/product-rules/network-outage-auto-recovery.md)。生产入口为侧栏文字行与列表行；
+  // 现有用例只覆盖排队档。最小失败输入：带 autoContinuePending 的未结束 turn —— 修复前
+  // 显示空闲时间或红点。unit，续跑确认（lastTurnEndedAt 推进）后自愈，host 推回中断时变红。
+  it.each(['list', 'text'] as const)('shows a %s row being continued after restart as waiting, never red', async (variant) => {
+    const i18n = createInstance();
+    await i18n.init({
+      lng: 'zh-CN',
+      fallbackLng: false,
+      defaultNS: 'common',
+      resources: { 'zh-CN': { common: zhCN } },
+    });
+    mocks.translate = (key, options) => i18n.t(key, options);
+    const waiting: Session = {
+      ...sessionCardVisualCases[0].session,
+      id: `auto-continue-${variant}`,
+      status: 'active',
+      activeTurnStartedAt: 1000,
+      lastTurnEndedAt: 500,
+      interruptedTurnStartedAt: null,
+      autoContinuePending: true,
+    };
+    const renderRow = (session: Session) => {
+      const props = {
+        session, isActive: false, isRunning: false, hasAttentionNotification: false,
+        onClick: vi.fn(), onRename: vi.fn(), onAction: vi.fn(), onTogglePin: vi.fn(),
+      };
+      return render(variant === 'list'
+        ? createElement(SessionCard, { ...props, variant: 'list', projectOptions: [] })
+        : createElement(SessionItem, props));
+    };
+    const statusOf = (container: HTMLElement) =>
+      container.querySelector('[data-sidebar-right-status]')?.getAttribute('data-sidebar-right-status') ?? null;
+
+    const view = renderRow(waiting);
+    const indicator = view.container.querySelector('[data-sidebar-right-status="auto-continue"]');
+    expect(indicator?.getAttribute('aria-label')).toBe('等待自动继续');
+    view.unmount();
+
+    // The provider accepted the continuation: a lingering flag must not keep the row waiting.
+    const accepted = renderRow({ ...waiting, lastTurnEndedAt: 2000 });
+    expect(statusOf(accepted.container)).toBeNull();
+    accepted.unmount();
+
+    // The automatic continuation gave up: the host pushes the interruption back and it is red.
+    const released = renderRow({ ...waiting, autoContinuePending: false, interruptedTurnStartedAt: 1000 });
+    expect(statusOf(released.container)).toBe('error');
+  });
+
   it.each(['card', 'list'] as const)('keeps %s status scoped to the task origin', (variant) => {
     const base = sessionCardVisualCases[0];
     const session = { ...base.session, id: 'origin-regression', deviceLinkDeviceId: undefined };

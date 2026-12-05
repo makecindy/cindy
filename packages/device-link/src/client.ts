@@ -1685,10 +1685,15 @@ export class DeviceLinkClient {
       stream.unackedNonPush = false;
     }
     this.delayedAckTimers.clear();
-    this.messageReuse.clear();
-    this.historyViewDelta.clear();
-    if (retainResultCache) this.invokeResultCache.fence();
-    else this.invokeResultCache.clear();
+    if (retainResultCache) {
+      this.messageReuse.fence();
+      this.historyViewDelta.fence();
+      this.invokeResultCache.fence();
+    } else {
+      this.messageReuse.clear();
+      this.historyViewDelta.clear();
+      this.invokeResultCache.clear();
+    }
     this.invokeDeltaBases.clear();
     this.inboundInvokeTransfer.clear();
     this.inboundInvokeChannels.clear();

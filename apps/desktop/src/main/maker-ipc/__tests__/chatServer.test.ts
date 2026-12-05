@@ -63,8 +63,18 @@ vi.mock('node:fs/promises', async (importOriginal) => {
   }) as typeof actual.lstat;
   return { ...actual, mkdir: vi.fn(async () => undefined), default: { ...actual, lstat }, lstat };
 });
-vi.mock('node:fs', async original => ({ constants: (await original<typeof import('node:fs')>()).constants,
-  existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}' }));
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return {
+    ...actual,
+    default: {
+      ...actual,
+      readFileSync: () => { throw Object.assign(new Error('No owner-local settings in fixture'), { code: 'ENOENT' }); },
+      existsSync: () => false,
+    },
+    existsSync: fixture.exists, readFileSync: () => fixture.config || '{"baseUrl":"https://example.com","token":"test"}',
+  };
+});
 vi.mock('../botGroupChatService.js', () => ({ readPersistedReplyText: vi.fn() }));
 const replyScope = vi.hoisted(() => ({ snapshot: null as unknown }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => replyScope.snapshot, getDbClient: () => ({ drizzle: {
@@ -2895,7 +2905,7 @@ describe('Chat Server result delivery and refresh', () => {
         expect(dispatched()[1]!.attachments).toBeUndefined();
       });
 
-      it('keeps available main-group attachments when a recent message has a failed download', async () => {
+      it('keeps available main-group attachments without posting a group notice when only a background message has a failed download', async () => {
         history.push(message(1, peerId, '', { content: [file(1)] }),
           message(2, peerId, '', { content: [file(2)] }),
           message(3, peerId, '', { threadRootId: message(1, peerId, '').id, content: [file(3)] }));
@@ -2903,6 +2913,15 @@ describe('Chat Server result delivery and refresh', () => {
         await ask(4, 'Please check');
         expect(fixture.download.mock.calls).toEqual([2, 1].map(n => [roomId, file(n).mediaId]));
         expect(dispatched()[0]!.attachments).toEqual([downloaded(1)]);
+        expect(notices()).toHaveLength(0);
+        expect(dispatched()[0]!.message).not.toContain(t('bots.groupChat.notice.capability.ATTACHMENTS_DOWNLOAD_FAILED').replaceAll('{{name}}', 'Cindy'));
+      });
+
+      it('posts ATTACHMENTS_DOWNLOAD_FAILED when the current request attachment itself fails to download', async () => {
+        fixture.download.mockRejectedValueOnce(Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), { status: 404 }));
+        history.push(message(4, selfId, '', { content: [{ type: 'text', text: '@Cindy check this' }, file(4)] }));
+        queue.push(request(4));
+        await vi.advanceTimersByTimeAsync(12_000);
         expect(notices()[0]?.[2].content[0].data).toEqual({ code: 'ATTACHMENTS_DOWNLOAD_FAILED' });
         expect(dispatched()[0]!.message).toContain(t('bots.groupChat.notice.capability.ATTACHMENTS_DOWNLOAD_FAILED').replaceAll('{{name}}', 'Cindy'));
         expect(notices()).toHaveLength(1);

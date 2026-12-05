@@ -93,6 +93,11 @@ const ALLOWLIST: Array<{ file: string; snippet: string; reason: string }> = [
     reason: '额度管管壁:对齐小组件的 1pt 细线(强调态 1.25pt),图形几何,非阶梯图标描边',
   },
   {
+    file: 'src/widgets/UsageQuotaColumns.tsx',
+    snippet: 'strokeWidth={1}',
+    reason: '额度管「恢复到多少」的斜纹与虚线水位:对齐小组件的 1pt 细线,图形几何,非阶梯图标描边',
+  },
+  {
     file: 'src/widgets/UsageWidgetGuide.tsx',
     snippet: 'strokeWidth={3.5}',
     reason: '小组件指引图例的余量环:环带宽度即描边宽度,图形几何,非阶梯图标描边',
