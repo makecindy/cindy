@@ -890,26 +890,30 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   // resume 路径传 joinOnly:若 main 侧安装在 IPC 到达前恰好完成,只读状态
   // 刷新,绝不误起一次新安装(用户没点按钮不该有安装发生)。
   const joinDriverUpdate = useCallback(
-    async (joinOnly: boolean) => {
+    async (intent: 'manual' | 'resume-manual' | 'resume-background') => {
       try {
         let nextStatus: ComputerDriverStatus | null = null;
         let updateSucceeded = false;
         try {
           const result = await window.electronAPI.maker.computer.updateDriver(
-            joinOnly ? { joinOnly: true } : undefined,
+            intent === 'manual' ? undefined : { joinOnly: true },
           );
-          if (result.observationOnly) {
-            if (computerUseSectionMountedRef.current) {
-              setComputerStatus(result.status);
-              setDriverUpdate(null);
+          const statusOnly = result.updateSource === 'status-only';
+          const background = result.updateSource === 'background' || (statusOnly && intent === 'resume-background');
+          if (background) {
+            if (!computerUseSectionMountedRef.current) return;
+            setComputerStatus(result.status);
+            if (!statusOnly && result.ok) setDriverUpdate(null);
+            if (!result.ok && intent === 'manual') {
+              toast.error(t('settings.computerUse.directControl.update.toast.failed'));
             }
             return;
           }
           nextStatus = result.status;
-          updateSucceeded = true;
+          updateSucceeded = !statusOnly && result.ok;
         } catch (err) {
           log.warn('computer driver update failed', err);
-          if (!computerUseSectionMountedRef.current) return;
+          if (!computerUseSectionMountedRef.current || intent === 'resume-background') return;
           toast.error(t('settings.computerUse.directControl.update.toast.failed'));
           // A nonzero installer exit does not mean the old binary is still on disk.
           try {
@@ -987,11 +991,11 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   // One join per install: the opening check and a progress broadcast can both
   // report the same running update, and each join reprobes permissions.
   const driverUpdateJoinActiveRef = useRef(false);
-  const joinRunningDriverUpdate = useCallback(() => {
+  const joinRunningDriverUpdate = useCallback((background: boolean) => {
     if (driverUpdateJoinActiveRef.current) return;
     driverUpdateJoinActiveRef.current = true;
     setDriverUpdatePending(true);
-    void joinDriverUpdate(true).finally(() => {
+    void joinDriverUpdate(background ? 'resume-background' : 'resume-manual').finally(() => {
       driverUpdateJoinActiveRef.current = false;
     });
   }, [joinDriverUpdate]);
@@ -1008,7 +1012,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
         if (result.updating) {
           // 上次面板关闭前发起的更新还在 main 侧跑:恢复「更新中」态并以
           // join-only 语义重挂结果(安装恰好已完成时只读状态,不起新安装)。
-          joinRunningDriverUpdate();
+          joinRunningDriverUpdate(result.updatingInBackground === true);
         }
       })
       .catch((err) => {
@@ -1029,7 +1033,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     if (!computerStatus?.installed || driverUpdatePending) return;
     return window.electronAPI.maker.computer.onUpdateProgress((progress) => {
       if (progress.phase !== 'done') {
-        joinRunningDriverUpdate();
+        joinRunningDriverUpdate(progress.background === true);
       } else if (!driverUpdateJoinActiveRef.current) {
         // Finished before this page saw it start: drop the stale offer quietly.
         void refreshDriverUpdateCheck();
@@ -1041,7 +1045,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     if (driverUpdatePending || driverCheckPending || driverUpdateJoinActiveRef.current) return;
     driverUpdateJoinActiveRef.current = true;
     setDriverUpdatePending(true);
-    void joinDriverUpdate(false).finally(() => {
+    void joinDriverUpdate('manual').finally(() => {
       driverUpdateJoinActiveRef.current = false;
     });
   }, [driverUpdatePending, driverCheckPending, joinDriverUpdate]);

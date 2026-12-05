@@ -124,7 +124,7 @@ export interface ComputerDriverInstallResult {
   stdout: string;
   stderr: string;
   status: ComputerDriverStatus;
-  observationOnly?: true;
+  updateSource?: 'background' | 'status-only';
 }
 
 /**
@@ -138,6 +138,7 @@ export interface ComputerDriverUpdateCheck {
   latestVersion: string | null;
   updateAvailable: boolean;
   updating: boolean;
+  updatingInBackground?: true;
   /** Optional on the wire for older desktop peers. */
   checkStatus?: 'success' | 'error';
   checkedAt?: number;
@@ -237,6 +238,7 @@ export interface ComputerDriverUpdateProgress {
   phase: 'downloading' | 'installing' | 'done';
   downloadedBytes: number | null;
   totalBytes: number | null;
+  background?: true;
   /** Standard progress (speed, time left) for the shared DownloadMeter. */
   download?: DownloadProgress;
 }
@@ -3740,15 +3742,20 @@ async function checkComputerDriverUpdate(
     const refreshDue =
       Date.now() - driverUpdateCheckLastFetchAt >= UPDATE_CHECK_REFRESH_MIN_INTERVAL_MS;
     if (updating || (!options?.force && !refreshDue && !driverUpdateCheckInFlight)) {
-      return withAutoUpdateRecord({ ...cachedDriverUpdateCheck, updating });
+      return withDriverUpdateState(cachedDriverUpdateCheck);
     }
   }
   const result = await startDriverUpdateCheck(fetchImpl);
-  return withAutoUpdateRecord({ ...result, updating: driverUpdateInstallInFlight !== null });
+  return withDriverUpdateState(result);
 }
 
-function withAutoUpdateRecord(check: ComputerDriverUpdateCheck): ComputerDriverUpdateCheck {
-  return lastAutoUpdate ? { ...check, autoUpdated: lastAutoUpdate } : check;
+function withDriverUpdateState(check: Omit<ComputerDriverUpdateCheck, 'updating'>): ComputerDriverUpdateCheck {
+  return {
+    ...check,
+    updating: driverUpdateInstallInFlight !== null,
+    ...(driverUpdateInstallInFlight?.background ? { updatingInBackground: true } : {}),
+    ...(lastAutoUpdate ? { autoUpdated: lastAutoUpdate } : {}),
+  };
 }
 
 /** 点击更新时再次核对目标;失效时排除它并回退到下一个可安装版本。 */
@@ -3879,21 +3886,24 @@ async function updateComputerDriver(
   if (activeInstall) {
     if (!activeInstall.background) return activeInstall.promise;
     try {
-      return { ...await activeInstall.promise, observationOnly: true };
+      return { ...await activeInstall.promise, updateSource: 'background' };
     } catch {
-      return readDriverUpdateObservation(false);
+      return readDriverUpdateObservation('background', false);
     }
   }
-  if (opts?.joinOnly) return readDriverUpdateObservation(true);
+  if (opts?.joinOnly) return readDriverUpdateObservation('status-only', true);
   return startDriverUpdateInstall(
     () => revalidateComputerDriverUpdateTarget(opts?.fetchImpl ?? outboundFetch),
     onProgress,
   );
 }
 
-async function readDriverUpdateObservation(ok: boolean): Promise<ComputerDriverInstallResult> {
+async function readDriverUpdateObservation(
+  updateSource: NonNullable<ComputerDriverInstallResult['updateSource']>,
+  ok: boolean,
+): Promise<ComputerDriverInstallResult> {
   const status = await getComputerDriverStatus({ passivePermissionProbeOnly: true });
-  return { ok, stdout: '', stderr: '', status, observationOnly: true };
+  return { ok, stdout: '', stderr: '', status, updateSource };
 }
 
 function isComputerDriverBackgroundUpdateInstalling(): boolean {
@@ -3910,10 +3920,11 @@ function startDriverUpdateInstall(
   onProgress?: (progress: ComputerDriverUpdateProgress) => void,
   afterInstall?: (result: ComputerDriverInstallResult) => Promise<ComputerDriverInstallResult>,
 ): Promise<ComputerDriverInstallResult> {
+  const background = afterInstall !== undefined;
   let stopSampler: () => void = () => {};
   const report = onProgress ? withStandardDriverProgress((progress) => {
     try {
-      onProgress(progress);
+      onProgress(background ? { ...progress, background: true } : progress);
     } catch (error) {
       logger.debug('could not deliver cua-driver update progress', { error: String(error) });
     }
@@ -3948,8 +3959,8 @@ function startDriverUpdateInstall(
     stopSampler();
     report?.({ phase: 'done', downloadedBytes: null, totalBytes: null });
   });
-  driverUpdateInstallInFlight = { promise: pending, background: afterInstall !== undefined };
-  if (afterInstall) report?.({ phase: 'downloading', downloadedBytes: null, totalBytes: null });
+  driverUpdateInstallInFlight = { promise: pending, background };
+  if (background) report?.({ phase: 'downloading', downloadedBytes: null, totalBytes: null });
   return pending;
 }
 

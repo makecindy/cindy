@@ -5951,7 +5951,7 @@ describe('background computer driver update', () => {
     const install = await startHeldInstall(onProgress);
     const joined = updateComputerDriver(undefined, { joinOnly: true });
     await install.finish();
-    await expect(joined).resolves.toMatchObject({ ok: true, observationOnly: true, status: { installed: true } });
+    await expect(joined).resolves.toMatchObject({ ok: true, updateSource: 'background', status: { installed: true } });
     expect(onProgress.mock.calls.map(([progress]) => progress.phase)).toEqual(['downloading', 'done']);
   });
 
@@ -6356,6 +6356,7 @@ describe('review follow-ups: published-version discovery and Windows idle timeou
 
     const result = await updateComputerDriver(undefined, { joinOnly: true });
     expect(result.ok).toBe(true);
+    expect(result.updateSource).toBe('status-only');
     expect(result.status.installed).toBe(true);
     // 没有任何 bash/powershell 安装脚本被启动
     const installerRuns = spawnMock.mock.calls.filter((call) =>

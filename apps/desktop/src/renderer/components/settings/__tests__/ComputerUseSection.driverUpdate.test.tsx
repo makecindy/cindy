@@ -371,7 +371,7 @@ describe('ComputerUseSection driver update completion', () => {
     const result = installed(true);
     computer.updateDriver.mockResolvedValue({
       ...result,
-      observationOnly: true,
+      updateSource: 'background',
       status: { ...result.status, permissionState: { ...result.status.permissionState!, status: 'missing' } },
     });
     const current = { ...offer, latestVersion: oldVersion, updateAvailable: false };
@@ -394,6 +394,55 @@ describe('ComputerUseSection driver update completion', () => {
     expect(setEnabled).not.toHaveBeenCalled();
     expect(toast.success).not.toHaveBeenCalled();
     expect(toast.warning).not.toHaveBeenCalled();
+  });
+
+  it.each(['manual', 'background'])('only reports a background failure when the user attempted an update (%s)', async (intent) => {
+    const { computer, setEnabled } = installApi(true);
+    const result = {
+      ...installed(true), ok: false, updateSource: 'background', status: driverStatus(oldVersion, true),
+    };
+    computer.updateDriver.mockResolvedValue(result);
+    computer.checkUpdate.mockReset().mockResolvedValue(offer);
+    render(<ComputerUseSection />);
+    const update = await screen.findByRole('button', { name: `${updateKey}.action` });
+    if (intent === 'manual') {
+      fireEvent.click(update);
+    } else {
+      const progress = computer.onUpdateProgress.mock.calls.at(-1)?.[0];
+      act(() => progress?.({ phase: 'downloading', background: true }));
+    }
+    await waitFor(() => expect(computer.checkUpdate).toHaveBeenCalledTimes(2));
+    expect(await screen.findByRole('button', { name: `${updateKey}.action` })).toBeTruthy();
+    expect(vi.mocked(toast.error).mock.calls).toEqual(intent === 'manual' ? [[`${updateKey}.toast.failed`]] : []);
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(computer.status).not.toHaveBeenCalledWith({ forcePermissionProbe: true, freshPermissionProbe: true });
+    expect(setEnabled).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])('recovers permissions after a late join only for a manual install (background=%s)', async (background) => {
+    const { computer, setEnabled } = installApi(true);
+    const result = installed(true);
+    const missing = {
+      ...result.status,
+      permissionState: { ...result.status.permissionState!, status: 'missing' as const, accessibility: 'missing' as const },
+    };
+    computer.checkUpdate.mockReset()
+      .mockResolvedValueOnce({ ...offer, updating: true, ...(background ? { updatingInBackground: true } : {}) })
+      .mockResolvedValue(upToDate);
+    computer.updateDriver.mockResolvedValue({ ...result, updateSource: 'status-only' });
+    computer.status.mockResolvedValueOnce(driverStatus(oldVersion, true)).mockResolvedValue(missing);
+    render(<ComputerUseSection />);
+    await screen.findByText(`${updateKey}.upToDate`);
+    expect(computer.updateDriver).toHaveBeenCalledExactlyOnceWith({ joinOnly: true });
+    const fresh = { forcePermissionProbe: true, freshPermissionProbe: true };
+    if (background) {
+      expect(computer.status).not.toHaveBeenCalledWith(fresh);
+      expect(setEnabled).not.toHaveBeenCalled();
+    } else {
+      expect(computer.status).toHaveBeenCalledWith(fresh);
+      expect(setEnabled).toHaveBeenCalledExactlyOnceWith('computer', false);
+    }
+    expect(toast.success).not.toHaveBeenCalled();
   });
 
   // Opening Settings mid-install: the opening check and the first broadcast both
