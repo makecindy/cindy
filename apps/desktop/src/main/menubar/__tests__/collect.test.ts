@@ -905,6 +905,51 @@ describe('collectMenubarInputs', () => {
     };
   }
 
+  // Unit, production peer collector and menu projection. A two-engine connection previously
+  // queried only Claude Code and silently dropped Pi's exhaustion from smart routing.
+  it.each(['kimi', 'opencode-go'] as const)('projects both %s engine quotas for routing and retains only one menu card', async plan => {
+    const kimi = plan === 'kimi';
+    const offered = provider({
+      id: 'peer-plan', remoteInvocationEnabled: true, auth: { method: 'apiKey' },
+      agents: ['claude-code', 'pi'], models: { 'claude-code': [], pi: [] },
+      [kimi ? 'kimiCodingUsageAgents' : 'opencodeGoUsageAgents']: ['claude-code', 'pi'],
+    } as never);
+    const reset = NOW + 60000;
+    let piFailure: 'TIMEOUT' | 'PERMISSION_DENIED' | undefined;
+    const invoke = vi.fn<RemoteSubscriptionDeps['invoke']>(async (_device, _channel, args) => {
+      const pi = (args[0] as { agent: string }).agent === 'pi';
+      if (pi && piFailure) return { ok: false, error: { code: piFailure, message: 'fixture' } };
+      const usedPercent = pi ? 100 : 42;
+      return { ok: true, result: { status: 'ready', stale: false, snapshot: kimi ? {
+        kind: 'kimi-coding-quota', fetchedAt: NOW, windows: [{ id: 'limit_7d', usedPercent, resetsAt: reset }],
+      } : {
+        kind: 'opencode-go-quota', fetchedAt: NOW, windows: [{ id: 'weekly', usedPercent, limited: pi, resetsAt: reset }],
+      } } };
+    });
+    const collect = (sources: MenubarSubscriptionInput[]) => collectMenubarInputs(deps({
+      listProviders: async () => [], readRemoteSubscriptions: async () => sources,
+    }));
+    const peer = remoteDeps(invoke, [offered], 'unrelated');
+    const first = retainRemoteSubscriptions(new Map(), await readRemoteSubscriptions(peer), NOW);
+    expect(invoke.mock.calls.map(([, channel, args]) => [channel, args[0]])).toEqual(
+      ['claude-code', 'pi'].map(agent => [kimi ? 'maker:usage:kimi-coding' : 'maker:usage:opencode-go', { providerId: offered.id, agent }]),
+    );
+    const collected = await collect(first.sources);
+    expect(collected.sources).toMatchObject([{ id: 'remote:peer:peer-plan' }]);
+    expect(collected.routing?.subscriptions).toMatchObject([
+      { providerId: offered.id, device: { id: 'peer' }, routingAgent: 'claude-code', windows: [{ usedPercent: 42 }] },
+      { providerId: offered.id, device: { id: 'peer' }, routingAgent: 'pi', windows: [{ usedPercent: 100 }] },
+    ]);
+
+    piFailure = 'TIMEOUT';
+    const retained = retainRemoteSubscriptions(first.seen, await readRemoteSubscriptions(peer), NOW + 1000);
+    expect(retained.sources).toContainEqual(expect.objectContaining({ routingAgent: 'pi', lastSeenAtMs: NOW }));
+    expect((await collect(retained.sources)).routing?.subscriptions).toMatchObject([{ routingAgent: 'claude-code' }]);
+    piFailure = 'PERMISSION_DENIED';
+    const denied = retainRemoteSubscriptions(retained.seen, await readRemoteSubscriptions(peer), NOW + 2000);
+    expect(denied.sources).toMatchObject([{ routingAgent: 'claude-code' }]);
+  });
+
   // Tier 2: a redacted catalog offers GLM via its host hint only. Old and
   // disabled connections must not trigger a quota query or inherit a local account.
   it('reads GLM windows only for an offered same-account connection', async () => {

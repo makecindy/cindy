@@ -459,10 +459,16 @@ export function distinctRemoteSubscriptions(
   const ordered = [...remote]
     .filter((source) => source.windows.length > 0 || (source.balances?.length ?? 0) > 0)
     .sort((a, b) => (b.updatedAtMs ?? 0) - (a.updatedAtMs ?? 0));
+  const displayedConnections = new Set<string>();
   for (const source of ordered) {
+    // Keep the menu bar's connection-level card while routing uses every engine's reading.
+    const id = source.routingAgent && source.device ? ['remote', source.device.id, source.providerId].join(':') : source.id;
+    if (displayedConnections.has(id)) continue;
+    displayedConnections.add(id);
     if (kept.some((other) => sameSubscriptionAccount(source, other))) continue;
-    kept.push(source);
-    added.push(source);
+    const card = id === source.id ? source : { ...source, id };
+    kept.push(card);
+    added.push(card);
   }
   return added;
 }
