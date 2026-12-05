@@ -3873,6 +3873,42 @@ it('carries Sub2API capacity, images, efforts and Fast from discovery into nativ
     thinkingLevelMap: { high: 'high', max: 'max' } });
 });
 
+// #14575:火山 BYOK 发现的 seedance 模型无输出上限元数据,Pi 兜底 65536 超过服务端
+// 自述上限 12288 → 每次请求 400。发现行按家族补服务端声明的上限;显式目录值永远优先。
+it('#14575: discovered seedance models get the server-declared output cap', () => {
+  const config = { id: 'volc-byok', name: 'Volcano', runtimes: { pi: {
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', wireProtocol: 'openai-chat' as const,
+    models: mergeDiscoveredRuntimeModels([], parseModelsListResponse({ data: [
+      { id: 'doubao-seedance-2-5-flash-261115' },
+      { id: 'doubao-seed-2-1-pro-260628' },
+    ] })!),
+  } } };
+  const provider = buildUserProvider(config);
+  const result = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined,
+    { ...BUNDLED_CATALOG, providers: [provider] });
+  const models = result.providers[0]?.models ?? [];
+  expect(models.find(m => m.id === 'doubao-seedance-2-5-flash-261115')?.maxTokens).toBe(12_288);
+  // 非 seedance 模型不受影响,仍走既有兜底。
+  expect(models.find(m => m.id === 'doubao-seed-2-1-pro-260628')?.maxTokens).toBeUndefined();
+});
+
+it('#14575: explicit catalog output limit wins over the seedance family cap', () => {
+  const config = { id: 'volc-byok', name: 'Volcano', runtimes: { pi: {
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/v3', wireProtocol: 'openai-chat' as const,
+    models: mergeDiscoveredRuntimeModels([], parseModelsListResponse({ data: [
+      { id: 'doubao-seedance-2-5-flash-261115' },
+    ] })!),
+  } } };
+  const provider = buildUserProvider(config);
+  const piRows = provider.models.pi!;
+  const piRow = piRows.find(m => m.id === 'doubao-seedance-2-5-flash-261115')!;
+  const explicit = { ...provider, models: { ...provider.models, pi: piRows.map(m =>
+    m.id === piRow.id ? { ...m, maxOutput: 8192 } : m) } };
+  const result = buildPiNativeProvidersFromConfigs([config], () => 'fixture-key', undefined, undefined,
+    { ...BUNDLED_CATALOG, providers: [explicit] });
+  expect(result.providers[0]?.models[0]?.maxTokens).toBe(8192);
+});
+
 
 it('materializes a future GPT generation with inherited parameters in native Pi', () => {
   const config = { id: 'future-sub2api', name: 'Sub2API', runtimes: { pi: {

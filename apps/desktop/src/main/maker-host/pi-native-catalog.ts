@@ -1,6 +1,6 @@
 /** Pure Pi catalog projection shared by the desktop and headless launchers.
  * Keep protocol, endpoint, model limits and per-provider credential isolation together. */
-import { providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi } from '@cindy/model-providers';
+import { providerPresetModelRecord, providerModelAdapterId, providerBaseUrlForApi, discoveredVideoModelMaxOutput } from '@cindy/model-providers';
 import type { PiNativeApi, PiNativeModelSpec, PiNativeProviderSpec, PiNativeProvidersResult } from '@cindy/maker-core';
 import { PI_REASONING_EFFORTS, resolvePiModelRoute, runtimeCustomProviderId } from '@cindy/model-providers';
 import { providerCatalogForPi, providerModelRecord, providerModelGenerationRecord } from '@cindy/model-providers';
@@ -523,6 +523,9 @@ export function buildPiNativeProvidersFromConfigs(
           (!bundledModel?.compat?.thinkingFormat || bundledModel.compat.thinkingFormat === 'openai') &&
           /^https:\/\/opencode\.ai\/(zen|inference)\/go\/v1\/?$/.test(modelBaseUrl ?? rt.baseUrl)
           ? resolved?.reasoningOffEffort : undefined;
+        // 显式目录/本地 Pi 目录优先;都缺失时按视频模型家族补服务端声明的上限
+        // (#14575),避免 Pi 兜底 65536 超过 seedance 的 12288 导致每次请求 400。
+        const maxOutput = resolved?.maxOutput ?? bundledModel?.maxTokens ?? discoveredVideoModelMaxOutput(m.id);
         const spec = {
           id: m.id,
           ...(m.selectedInterface ? { wireId: m.selectedInterface.wireModelId } : {}),
@@ -535,8 +538,7 @@ export function buildPiNativeProvidersFromConfigs(
           name: m.name ?? bundledModel?.name,
           // 下发文件明确写出的上下文优先；本地 Pi 目录只补缺失值。
           contextWindow: m.contextWindow ?? bundledModel?.contextWindow,
-          ...(resolved?.maxOutput !== undefined || bundledModel?.maxTokens !== undefined
-            ? { maxTokens: resolved?.maxOutput ?? bundledModel?.maxTokens } : {}),
+          ...(maxOutput !== undefined ? { maxTokens: maxOutput } : {}),
           ...(m.supportsImageInput !== undefined
             ? { input: (m.supportsImageInput ? ['text', 'image'] : ['text']) as Array<'text' | 'image'> }
             : bundledModel?.input ? { input: [...bundledModel.input] } : {}),
