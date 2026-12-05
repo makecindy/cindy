@@ -364,4 +364,17 @@ describe('Telegram delivery journal purge at the owner boundary', () => {
       fs.rmSync(directory, { recursive: true, force: true });
     }
   });
+
+  it('lets rm retry transient Windows locks instead of failing on the first EBUSY / EPERM', async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-telegram-delivery-purge-retry-'));
+    const rm = vi.spyOn(fs.promises, 'rm');
+    try {
+      await expect(purgeTelegramDeliveryJournals(directory, true)).resolves.toBe(true);
+      expect(rm).toHaveBeenCalledWith(directory, expect.objectContaining({ recursive: true, force: true, maxRetries: expect.any(Number) }));
+      expect((rm.mock.calls[0]![1] as fs.RmOptions).maxRetries).toBeGreaterThan(0);
+    } finally {
+      rm.mockRestore();
+      fs.rmSync(directory, { recursive: true, force: true });
+    }
+  });
 });

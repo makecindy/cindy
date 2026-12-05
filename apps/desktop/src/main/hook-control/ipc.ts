@@ -1693,7 +1693,7 @@ export async function stopHookControlAccount(): Promise<void> {
 }
 
 /** Stop and discard all state tied to the current data owner; IPC stays registered. */
-export function resetHookControlOwnerBoundary(options?: { clearPersisted?: boolean }): void {
+export function resetHookControlOwnerBoundary(options?: { clearPersisted?: boolean }): Promise<void> {
   void closeCloudAuthorizationWindows();
   cloudAuthorizationWindows = null;
   mirrorWorkspacePrefs.invalidateOwnerBoundary();
@@ -1703,16 +1703,22 @@ export function resetHookControlOwnerBoundary(options?: { clearPersisted?: boole
   // text and entities). The bridge is unregistered first and journal writes are synchronous, so
   // nothing recreates the directory afterwards; a late in-flight result write fails on the
   // missing directory instead. Ordinary logout / quit keep the journals for idempotent replay.
+  // The returned promise settles after the purge so the account-deletion boundary awaits it
+  // instead of finishing (or quitting) while the removal is still pending.
   const deliveryDirectory = telegramDeliveryDirectory;
   telegramDeliveryDirectory = null;
-  void purgeTelegramDeliveryJournals(deliveryDirectory, options?.clearPersisted).catch((error: unknown) => {
-    log.warn(`telegram delivery journal purge failed: ${String(error)}`);
-  });
+  const journalPurge = purgeTelegramDeliveryJournals(deliveryDirectory, options?.clearPersisted).then(
+    () => undefined,
+    (error: unknown) => {
+      log.warn(`telegram delivery journal purge failed: ${String(error)}`);
+    },
+  );
   registerGroupImageReader(null);
   resetGroupContextCursorsSafely(options);
   manager?.dispose();
   manager = null;
   store = null;
+  return journalPurge;
 }
 export function disposeHookControl(): void {
   disposeAuthListener?.();
@@ -1722,5 +1728,5 @@ export function disposeHookControl(): void {
   observedAuthRealm = null;
   // App quit is not an account unbind: preserve the durable cursor and only
   // discard the in-memory cache so the next process resumes incrementally.
-  resetHookControlOwnerBoundary({ clearPersisted: false });
+  void resetHookControlOwnerBoundary({ clearPersisted: false });
 }

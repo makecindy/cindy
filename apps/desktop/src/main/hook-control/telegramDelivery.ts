@@ -249,7 +249,8 @@ export async function purgeTelegramDeliveryJournals(
   clearPersisted: boolean | undefined,
 ): Promise<boolean> {
   if (clearPersisted !== true || !directory) return false;
-  await fs.promises.rm(directory, { recursive: true, force: true });
+  // Windows can briefly lock a journal (antivirus / indexer); rm's own retries cover EBUSY/EPERM.
+  await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
   return true;
 }
 export function getTelegramDeliveryBridge(): TelegramDeliveryBridge | null { return bridge; }
