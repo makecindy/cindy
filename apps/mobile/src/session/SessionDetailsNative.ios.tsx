@@ -20,6 +20,7 @@ import {
   frame,
   labelStyle,
   lineLimit,
+  onGeometryChange,
   padding,
   presentationDetents,
   presentationDragIndicator,
@@ -49,6 +50,7 @@ export function SessionDetailsNative({
   contentPaddingTop = spacing.lg,
 }: SessionDetailsNativeProps) {
   const { colors, mode } = useTheme();
+  const [scrollViewport, setScrollViewport] = useState<number>();
   const [detent, setDetent] = useState<"medium" | "large">("medium");
   const { bottom: bottomInset } = useSafeAreaInsets();
   const presentation = useNativeSheetPresentation({
@@ -91,9 +93,17 @@ export function SessionDetailsNative({
             <SessionDetailsNativeHeading title={title} backLabel={backLabel} onBack={onBack} />
             {/* Extend the viewport through the sheet's bottom safe area. Keep the
                 inset inside scroll content, not as an empty strip below its clip. */}
-            <Group modifiers={[padding({ bottom: footer ? 0 : -bottomInset })]}>
+            <Group modifiers={[
+              padding({ bottom: footer ? 0 : -bottomInset }),
+              onGeometryChange(({ height }) => {
+                // Native medium sheets can lay out their content at the large detent's
+                // height and clip it at the window edge. Give the list the visible viewport.
+                const viewport = Math.round(height);
+                if (viewport > 0) setScrollViewport(viewport);
+              }),
+            ]}>
               <RNHostView>
-                <View style={{ flex: 1 }}>
+                <View style={{ flex: 1, maxHeight: renderScrollContent ? scrollViewport : undefined }}>
                   {pinnedTop}
                   {renderScrollContent ? renderScrollContent({
                     style: { flex: 1 },

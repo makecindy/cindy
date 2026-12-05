@@ -39,7 +39,8 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
   const height = Math.max(64, 2 * lineHeight.bodySmall * fontScale + spacing.lg + spacing.sm);
   const rows: readonly Row[] = model.hasOlder ? [EARLIER, ...model.questions] : model.questions;
   const ref = useRef<FlatList<Row>>(null);
-  const positioned = useRef(false);
+  const positionedHeight = useRef<number | undefined>(undefined);
+  const hasInteracted = useRef(false);
   return <FlatList
     {...scrollProps}
     ref={ref}
@@ -47,9 +48,13 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
     keyExtractor={row => 'earlier' in row ? 'earlier' : row.clientId}
     getItemLayout={(_, index) => ({ length: height, offset: height * index, index })}
     maintainVisibleContentPosition={{ minIndexForVisible: model.hasOlder ? 1 : 0 }}
-    onLayout={() => {
-      if (positioned.current) return;
-      positioned.current = true;
+    onScrollBeginDrag={() => { hasInteracted.current = true; }}
+    onLayout={event => {
+      const viewportHeight = event.nativeEvent.layout.height;
+      // SwiftUI may initially measure the RN host at the expanded detent.
+      // Re-center on the actual viewport size until the reader takes over.
+      if (hasInteracted.current || viewportHeight <= 0 || positionedHeight.current === viewportHeight) return;
+      positionedHeight.current = viewportHeight;
       const index = rows.findIndex(row => !('earlier' in row) && row.clientId === currentId);
       if (index >= 0) ref.current?.scrollToIndex({ index, viewPosition: 0.5, animated: false });
     }}
@@ -57,7 +62,7 @@ export function MyQuestionsList({ model, currentId, scrollProps }: {
       if ('earlier' in item) return (
         <Pressable style={[styles.earlier, { height }]} accessibilityRole="button"
           disabled={model.loadingEarlier} accessibilityState={{ disabled: model.loadingEarlier, busy: model.loadingEarlier }}
-          onPress={model.onLoadEarlier}>
+          onPress={() => { hasInteracted.current = true; model.onLoadEarlier(); }}>
           <Text style={styles.actionText}>{t(model.loadingEarlier ? 'session.myQuestions.loading' : 'session.myQuestions.loadEarlier')}</Text>
         </Pressable>
       );
