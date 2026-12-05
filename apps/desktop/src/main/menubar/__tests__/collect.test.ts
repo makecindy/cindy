@@ -523,7 +523,7 @@ describe('collectMenubarInputs', () => {
       ],
     });
     const view = await panel({ ...collectDeps, readZhipu });
-    expect(readZhipu.mock.calls).toEqual([['glm']]);
+    expect(readZhipu.mock.calls).toEqual([['glm', 'pi']]);
     expect(view.sources.map(source => [source.id, source.value ?? source.valueLabel])).toEqual([['glm', value]]);
     const detail = view.details.glm;
     expect(detail.bigValue).toBe(value);
@@ -600,6 +600,39 @@ describe('collectMenubarInputs', () => {
     for (const provider of providers) {
       expect(after.details[provider.id]).toEqual(before.details[provider.id]);
     }
+  });
+
+  // Unit regression: the routing snapshot used to classify a Command Code API-key connection as PAYG.
+  it('collects separate engine quotas from the same connection, including mixed plan families', async () => {
+    const command = provider({ id: 'custom-command', auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: {
+        'claude-code': { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://api.kimi.com/coding/v1', authStrategy: 'api-key-header' },
+        pi: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+      } });
+    const readPlanUsage = vi.fn(async (_providerId: string, agent: string): Promise<ProviderAccountUsageResult> => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'command-code-quota', planId: null, fetchedAt: NOW, windows: [
+          { id: 'fiveHour', usedPercent: 100, resetsAt: NOW },
+          { id: 'weekly', usedPercent: agent === 'pi' ? 23 : 100, resetsAt: NOW + 60000 },
+          { id: 'monthly', usedPercent: 52, resetsAt: null },
+        ],
+      },
+    }));
+    const result = await collectMenubarInputs(deps({ listProviders: async () => [command], readPlanUsage }));
+    expect(readPlanUsage.mock.calls).toEqual([[command.id, 'claude-code'], [command.id, 'pi']]);
+    expect(result.routing?.subscriptions).toContainEqual(expect.objectContaining({
+      providerId: command.id, family: 'kimi', routingAgent: 'codex',
+    }));
+    expect(result.routing?.subscriptions).toContainEqual(expect.objectContaining({
+      routingAgent: 'claude-code', windows: expect.arrayContaining([expect.objectContaining({ kind: 'week', usedPercent: 100 })]),
+    }));
+    expect(result.routing?.subscriptions).toContainEqual(expect.objectContaining({
+      providerId: command.id, kind: 'subscription', routingAgent: 'pi', windows: [
+        expect.objectContaining({ kind: 'week', usedPercent: 23, resetsAtMs: NOW + 60000 }),
+        expect.objectContaining({ kind: 'period', usedPercent: 52, resetsAtMs: null }),
+      ],
+    }));
   });
 
   // #13056: the widget and desktop panel share the projected personal account.
@@ -982,10 +1015,55 @@ describe('collectMenubarInputs', () => {
     };
   }
 
+  // Unit, production peer collector and menu projection. A two-engine connection previously
+  // queried only Claude Code and silently dropped Pi's exhaustion from smart routing.
+  it.each(['kimi', 'opencode-go'] as const)('projects both %s engine quotas for routing and retains only one menu card', async plan => {
+    const kimi = plan === 'kimi';
+    const offered = provider({
+      id: 'peer-plan', remoteInvocationEnabled: true, auth: { method: 'apiKey' },
+      agents: ['claude-code', 'pi'], models: { 'claude-code': [], pi: [] },
+      [kimi ? 'kimiCodingUsageAgents' : 'opencodeGoUsageAgents']: ['claude-code', 'pi'],
+    } as never);
+    const reset = NOW + 60000;
+    let piFailure: 'TIMEOUT' | 'PERMISSION_DENIED' | undefined;
+    const invoke = vi.fn<RemoteSubscriptionDeps['invoke']>(async (_device, _channel, args) => {
+      const pi = (args[0] as { agent: string }).agent === 'pi';
+      if (pi && piFailure) return { ok: false, error: { code: piFailure, message: 'fixture' } };
+      const usedPercent = pi ? 100 : 42;
+      return { ok: true, result: { status: 'ready', stale: false, snapshot: kimi ? {
+        kind: 'kimi-coding-quota', fetchedAt: NOW, windows: [{ id: 'limit_7d', usedPercent, resetsAt: reset }],
+      } : {
+        kind: 'opencode-go-quota', fetchedAt: NOW, windows: [{ id: 'weekly', usedPercent, limited: pi, resetsAt: reset }],
+      } } };
+    });
+    const collect = (sources: MenubarSubscriptionInput[]) => collectMenubarInputs(deps({
+      listProviders: async () => [], readRemoteSubscriptions: async () => sources,
+    }));
+    const peer = remoteDeps(invoke, [offered], 'unrelated');
+    const first = retainRemoteSubscriptions(new Map(), await readRemoteSubscriptions(peer), NOW);
+    expect(invoke.mock.calls.map(([, channel, args]) => [channel, args[0]])).toEqual(
+      ['claude-code', 'pi'].map(agent => [kimi ? 'maker:usage:kimi-coding' : 'maker:usage:opencode-go', { providerId: offered.id, agent }]),
+    );
+    const collected = await collect(first.sources);
+    expect(collected.sources).toMatchObject([{ id: 'remote:peer:peer-plan' }]);
+    expect(collected.routing?.subscriptions).toMatchObject([
+      { providerId: offered.id, device: { id: 'peer' }, routingAgent: 'claude-code', windows: [{ usedPercent: 42 }] },
+      { providerId: offered.id, device: { id: 'peer' }, routingAgent: 'pi', windows: [{ usedPercent: 100 }] },
+    ]);
+
+    piFailure = 'TIMEOUT';
+    const retained = retainRemoteSubscriptions(first.seen, await readRemoteSubscriptions(peer), NOW + 1000);
+    expect(retained.sources).toContainEqual(expect.objectContaining({ routingAgent: 'pi', lastSeenAtMs: NOW }));
+    expect((await collect(retained.sources)).routing?.subscriptions).toMatchObject([{ routingAgent: 'claude-code' }]);
+    piFailure = 'PERMISSION_DENIED';
+    const denied = retainRemoteSubscriptions(retained.seen, await readRemoteSubscriptions(peer), NOW + 2000);
+    expect(denied.sources).toMatchObject([{ routingAgent: 'claude-code' }]);
+  });
+
   // Tier 2: a redacted catalog offers GLM via its host hint only. Old and
   // disabled connections must not trigger a quota query or inherit a local account.
   it('reads GLM windows only for an offered same-account connection', async () => {
-    const glm = { agents: ['pi'], models: { pi: [] }, remoteInvocationEnabled: true, zhipuCodingPlanUsage: true };
+    const glm = { agents: ['pi'], models: { pi: [] }, auth: { method: 'apiKey' }, remoteInvocationEnabled: true, zhipuCodingPlanUsage: true, zhipuCodingPlanUsageAgents: ['pi'] };
     const read = vi.fn<RemoteSubscriptionDeps['invoke']>(async () => ({ ok: true, result: { status: 'ready', stale: false, snapshot: {
       kind: 'zhipu-coding-plan-quota', level: 'pro', fetchedAt: NOW, noPlan: false,
       fiveHour: { usedPercent: 42, resetsAt: null }, weekly: { usedPercent: 33, resetsAt: NOW + 1000 },
@@ -997,7 +1075,7 @@ describe('collectMenubarInputs', () => {
     ], 'unrelated');
     const result = await readRemoteSubscriptions(deps);
     expect(read.mock.calls).toEqual([['peer', 'maker:usage:zhipu-coding-plan', [{ providerId: 'offered' }]]]);
-    expect(result.sources).toMatchObject([{ id: 'remote:peer:offered', family: 'zhipu', plan: 'PRO',
+    expect(result.sources).toMatchObject([{ id: 'remote:peer:offered', family: 'zhipu', plan: 'PRO', routingAgent: 'pi',
       windows: [{ kind: 'session', usedPercent: 42 }, { kind: 'week', usedPercent: 33 }],
     }]);
     read.mockResolvedValue({ ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' } });
