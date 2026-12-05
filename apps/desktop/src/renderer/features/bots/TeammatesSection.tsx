@@ -162,7 +162,7 @@ export function TeammatesSection() {
   const navigate = useNavigate();
   const { pathname } = useLocation();
   const { dataOwnerId } = useAuth();
-  const { organization, update: updateOrganization } = useTeammateOrganization(dataOwnerId);
+  const { organization, update: updateOrganization, resolveBuddyKey } = useTeammateOrganization(dataOwnerId);
   const [folderDialog, setFolderDialog] = useState<{
     request: TeammateFolderDialogRequest;
     owner: ReturnType<typeof getDataOwnerGeneration>;
@@ -953,16 +953,21 @@ export function TeammatesSection() {
     </div>
   );
 
+  const folderRequest = folderDialog?.request;
+  const resolvedFolderRequest = folderRequest?.kind === 'move-buddy'
+    ? { ...folderRequest, key: resolveBuddyKey(folderRequest.key) }
+    : folderRequest;
+
   return (
     <div ref={sidebarRef} className="flex w-full flex-col gap-0.5" data-sidebar-section="teammates">
-      {folderDialog && isDataOwnerGenerationCurrent(folderDialog.owner) && (
-        <TeammateFolderDialog request={folderDialog.request} organization={organization}
+      {folderDialog && resolvedFolderRequest && isDataOwnerGenerationCurrent(folderDialog.owner) && (
+        <TeammateFolderDialog request={resolvedFolderRequest} organization={organization}
           close={() => setFolderDialog(null)}
           submit={action => updateOrganization(action, folderDialog.owner)}
           restoreFocus={() => {
             if (!isDataOwnerGenerationCurrent(folderDialog.owner)) return;
             if (folderDialog.origin?.isConnected && !folderDialog.origin.closest('[inert]')) folderDialog.origin.focus();
-            else focusOrganization(folderDialog.request.kind === 'move-buddy' ? folderDialog.request.key : undefined);
+            else focusOrganization(resolvedFolderRequest.kind === 'move-buddy' ? resolvedFolderRequest.key : undefined);
           }} />
       )}
       {menuLocalBot && renderBotContextMenu(menuLocalBot, !deviceId && menuLocalBot.id === botId)}

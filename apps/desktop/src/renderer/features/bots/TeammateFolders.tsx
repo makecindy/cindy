@@ -28,7 +28,8 @@ export function TeammateFolderDialog({ request, organization, submit, close, res
   const moving = request.kind === 'move-folder' || request.kind === 'move-buddy';
   const parentId = request.kind === 'move-folder' ? request.folder.parentId
     : request.kind === 'move-buddy' ? membership[request.key] ?? null : null;
-  const [destination, setDestination] = useState(parentId ?? 'root');
+  const [chosenDestination, setChosenDestination] = useState<string>();
+  const destination = chosenDestination ?? parentId ?? 'root';
   const [error, setError] = useState(false);
   const initial = useRef<HTMLElement | null>(null);
   const inputId = useId();
@@ -88,7 +89,7 @@ export function TeammateFolderDialog({ request, organization, submit, close, res
               <div className="mt-4 flex min-w-0 flex-col gap-1">
                 <label htmlFor={inputId} className="text-13 font-medium">{t('bots.folders.destination')}</label>
                 <Select id={inputId} label={t('bots.folders.destination')} width="full" truncateOptions
-                  value={destination} onValueChange={value => { setDestination(value); setError(false); }}
+                  value={destination} onValueChange={value => { setChosenDestination(value); setError(false); }}
                   options={[{ value: 'root', label: rootLabel }, ...folders.map(folder => ({
                     value: folder.id,
                     label: path(folder.id),

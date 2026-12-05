@@ -76,5 +76,5 @@ export function useTeammateOrganization(ownerId: string | null) {
   const update = useCallback((action: TeammateOrganizationAction, expectedOwner = owner) => {
     return expectedOwner.dataOwnerId === ownerId && updateTeammateOrganization(expectedOwner, action, aliases);
   }, [owner, ownerId, aliases]);
-  return { organization, update };
+  return { organization, update, resolveBuddyKey: (key: string) => aliases.get(key) ?? key };
 }

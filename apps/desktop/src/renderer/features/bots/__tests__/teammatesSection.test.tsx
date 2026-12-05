@@ -256,6 +256,51 @@ describe('one Cindy entry across devices', () => {
     expect(screen.getByText('bots.folders.membersPinned')).toBeTruthy();
   });
 
+  // PR #14913: the production dialog remains open while the cloud key replaces
+  // the local key, then the user chooses Ungrouped. A same-ID device keeps its folder.
+  it.each([false, true])('moves an open buddy dialog after verified migration or discards it on account switch (%s)', async switchAccount => {
+    const storageKey = (owner: string) => 'sidebar.teammateOrganization.v1.owner.' + owner;
+    const localKey = '[null,"writer"]';
+    const peerKey = '["peer","writer"]';
+    const cloudKey = '["cloud","actor-writer",null]';
+    const saved = {
+      folders: [{ id: 'work', name: 'Work', parentId: null, collapsed: false }],
+      membership: { [localKey]: 'work', [peerKey]: 'work' }, pins: [], legacyUnpinned: [],
+    };
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer' })];
+    localStorage.setItem(storageKey('fixture-owner'), JSON.stringify(saved));
+    const view = await renderSidebar();
+    fireEvent.contextMenu(screen.getByText('Writer').closest('button')!);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.folders.moveBuddy' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('Writer · Work');
+
+    mocks.cloud = { ...mocks.cloud, enabled: true, selfDeviceId: 'desk', actors: [
+      { id: 'actor-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'desk' },
+    ] };
+    view.rerender(<TeammatesSection />);
+    const readMembership = (owner: string) => JSON.parse(localStorage.getItem(storageKey(owner))!).membership;
+    expect(readMembership('fixture-owner')).toEqual({ [cloudKey]: 'work', [peerKey]: 'work' });
+    if (switchAccount) {
+      mocks.dataOwnerId = 'other-owner';
+      setDataOwnerGeneration('other-owner');
+      view.rerender(<TeammatesSection />);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(localStorage.getItem(storageKey('other-owner'))).toBeNull();
+      expect(readMembership('fixture-owner')).toEqual({ [cloudKey]: 'work', [peerKey]: 'work' });
+      return;
+    }
+
+    expect.soft(dialog.textContent).toContain('Writer · Work');
+    const destination = screen.getByRole('combobox', { name: 'bots.folders.destination' });
+    expect(destination.textContent).toContain('Work');
+    fireEvent.keyDown(destination, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: 'bots.folders.ungrouped' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.folders.save' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(readMembership('fixture-owner')).toEqual({ [peerKey]: 'work' });
+  });
+
   it('keeps the original local row and only offers switching while another Cindy exists', async () => {
     mocks.profiles = [bot({ id: 'cindy-default', name: 'Cindy', lastMessagePreview: 'Local preview' })];
     const view = await renderSidebar();
