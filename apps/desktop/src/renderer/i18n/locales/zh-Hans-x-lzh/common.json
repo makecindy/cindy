@@ -5476,6 +5476,31 @@
         "description": "此机所存之 Bot ID、Secret 与 owner 之系，将尽清除。",
         "confirm": "解系",
         "cancel": "罢"
+      },
+      "qr": {
+        "description": "以企微扫码一举创设机枢，允诺后自存凭证并通连。",
+        "scanned": "已扫码，请于企微端允诺创建…",
+        "connecting": "正接通企微机枢…",
+        "openLink": "于浏览器启码页",
+        "cancel": "罢止",
+        "begin": "扫码创建并接通",
+        "retry": "重制二维码",
+        "qrAlt": "企微机枢创建二维码",
+        "expiresIn": "二维码尚余 {{seconds}} 秒",
+        "switchToManual": "已有现成机枢？手录 Bot ID 与 Secret",
+        "switchToQr": "改以企微扫码一键创建",
+        "openConsole": "启企微管理台 ↗"
+      },
+      "saved": {
+        "errorHeading": "企微机枢接通未成",
+        "conflictNote": "凭证已存，然此 Bot ID 方为他机所占。",
+        "errorNote": "机枢之约尚在，特一时未通，可径行重连。",
+        "reconnect": "重连"
+      },
+      "lifecycleAnnouncement": {
+        "label": "上下线之告",
+        "cellLabel": "讯之告",
+        "hint": "上下线时，向 Bot 遣告讯"
       }
     },
     "telegramBot": {
@@ -15122,7 +15147,15 @@
           "attachmentsOmitted_other": "⚠️ 尚有 {{count}} 件附件未遣（企业微信每次至多遣 {{max}} 件）。",
           "filesRejected_other": "⚠️ 有 {{count}} 卷附件未遣（不在当前工作目录内，或无从核验）。",
           "imagesUnresolved_other": "⚠️ 有 {{count}} 幅图未遣（图已不存，或不可读）。",
-          "attachmentsFailed_other": "⚠️ 有 {{count}} 件附件遣送未成，请稍后再试。"
+          "attachmentsFailed_other": "⚠️ 有 {{count}} 件附件遣送未成，请稍后再试。",
+          "cardPrevPage": "前页",
+          "cardNextPage": "次页",
+          "cardPageDesc": "第 {{current}}/{{total}} 页",
+          "thinking": "思索中…",
+          "lifecycleOnline": "🟢 Cindy 企微机枢已上线，传言即可叙谈。",
+          "lifecycleOffline": "⚪ Cindy 企微机枢已下线。",
+          "welcomeBound": "安好！Cindy 企微机枢已备妥，直传讯息即可启谈，发 /help 可览诸令。",
+          "welcomeUnbound": "安好！传一言即可定本机之主并启用 Cindy，发 /help 可览诸令。"
         }
       },
       "telegram": {
@@ -15429,12 +15462,16 @@
       "wecom": {
         "slash": {
           "new": "🌱 新差事已启，前文已清。",
-          "help": "🤖 可用之令：\n\n/new         新开差事\n/stop        止今之差事\n/exctr       罢接管\n/help        览说明\n\n差事方行时，遣 `!stop` 可止之，并清待发之讯。",
-          "unknownCommand": "未识之令 `{{cmd}}`。可用之令：/new、/stop、/exctr、/help",
+          "help": "🤖 可用之令：\n\n/new         新开差事\n/project     移至某案之目录行事（于 bot 此端运行，不接掌桌面端）\n/model       换一模型登场\n/permission  调权柄之式（auto / bypass / ask 等）\n/session     列桌面端近日差事，择其一即接掌续谈\n/ctr         远程接掌桌面端之某案（接掌中再遣，可径换差事）\n/exctr       罢接管\n/settings    览今之案、Agent、模型、思之深浅、权柄\n/stop        止今之差事\n/help        览说明\n\n差事方行时，遣 `!stop` 可止之，并清待发之讯。",
+          "unknownCommand": "未识之令 `{{cmd}}`。可用之令：/new、/project、/model、/permission、/session、/ctr、/exctr、/settings、/stop、/help",
           "detachedBySlash": "🚪 接管已罢，后讯归企业微信言谈。",
           "detachedByRevoke": "⚠️ 桌面端已收回接管，后讯归企业微信言谈。",
           "notAttached": "今无接管之差事。",
-          "companionManagedCommand": "🧭 此连线已付同伴，模型、权柄与工作目录皆从同伴之设。请于 Cindy 同伴之设中改之。"
+          "companionManagedCommand": "🧭 此连线已付同伴，模型、权柄与工作目录皆从同伴之设。请于 Cindy 同伴之设中改之。",
+          "settings": "⚙️ 今之所设\n\n案：{{workspace}}\nAgent：{{agent}}\n模型：{{model}}\n思之深浅：{{effort}}\n权柄：{{permission}}\n\n欲改则遣 /project、/model、/permission～",
+          "settingsCompanion": "⚙️ 今之所设（同伴）\n\n案：{{workspace}}\nAgent：{{agent}}\n模型：{{model}}\n思之深浅：{{effort}}\n权柄：{{permission}}\n\n模型、权柄与工作目录皆从同伴之设，请于 Cindy 之同伴规制中修之。",
+          "companionDmNew": "🧭 此乃同伴之主言谈，一以贯之，不另开差事。欲易话头，径言即可；需别办之事，同伴自开幕后差事。",
+          "companionLaneNew": "🌱 已为此群另启言谈，前文收之，从头来过~"
         },
         "agent": {
           "completedNoText": "✅ 差事已毕（此轮无文字）",
@@ -15476,7 +15513,13 @@
           },
           "ask": {
             "noOptionsHint": "_请径以文字覆之。_",
-            "resolved": "✅ 已择：{{option}}"
+            "resolved": "✅ 已择：{{option}}",
+            "multi": {
+              "title": "❓ 数事待君确认",
+              "multiSelectHint": "（可多择）",
+              "submitLabel": "呈答",
+              "selectedMark": "✅ "
+            }
           },
           "plan": {
             "title": "📋 行事之计",
@@ -15524,7 +15567,25 @@
             "sessionBusyOldCardPlaceholder": "⏳ 此差事方行，请稍后再试。",
             "sessionBusyPrompt": "⏳ **{{sessionTitle}}** 方行，请待此轮毕。",
             "takeoverLoadingPrompt": "⏳ 方接管 **{{sessionTitle}}**…",
-            "newSessionWelcomePrompt": "✨ 已于 **{{workspaceName}}** 新开差事，可遣首令。"
+            "newSessionWelcomePrompt": "✨ 已于 **{{workspaceName}}** 新开差事，可遣首令。",
+            "recentSessions": {
+              "title": "🕑 近日差事",
+              "hint": "点其一即接掌续谈（诸案依时序列）· 欲依案择之用 /ctr · 🚪 退出以罢",
+              "emptyBody": "_桌面端尚无活跃之差事~ 请先于桌面端开其一再来_"
+            }
+          },
+          "project": {
+            "title": "📂 移案之目录",
+            "hint": "**当前**：{{name}}\n择一案，其后之讯即于彼目录行事（上下文重开，模型与权柄之设仍存）",
+            "emptyBody": "_桌面端尚无活跃之案工作区~ 请先于桌面端启一案再来_",
+            "btnDialogue": "💬 归言谈",
+            "btnCancel": "🚪 罢",
+            "resolvedPick": "📂 已移至 **{{name}}** —— 新上下文已备，径遣令即行。欲归寻常言谈，遣 /project 择「归言谈」",
+            "resolvedDialogue": "💬 已归言谈目录，上下文重始~",
+            "resolvedCancel": "🚪 未移，一仍其旧",
+            "switchFailed": "❌ 未能移：{{reason}}（目录或已迁移或删除）",
+            "attachedUnsupported": "🎮 君方以 /ctr 接掌桌面端之差事——接掌之际，讯径入彼差事，无须 /project。欲移案，先以 `/exctr` 罢接掌",
+            "dialogueName": "言谈（托管目录）"
           }
         },
         "interaction": {
