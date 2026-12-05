@@ -5537,6 +5537,31 @@
         "description": "The saved Bot ID, Secret, and owner binding will be removed from this computer.",
         "confirm": "Unbind",
         "cancel": "Cancel"
+      },
+      "qr": {
+        "description": "Scan with WeCom to create an intelligent bot in one click. Once confirmed, credentials are saved and connected automatically.",
+        "scanned": "Scanned. Confirm creation in WeCom…",
+        "connecting": "Connecting your WeCom bot…",
+        "openLink": "Open QR page in browser",
+        "cancel": "Cancel",
+        "begin": "Scan QR to create & connect",
+        "retry": "Generate new QR code",
+        "qrAlt": "WeCom bot setup QR code",
+        "expiresIn": "QR code expires in {{seconds}} seconds",
+        "switchToManual": "Already have a bot? Enter Bot ID and Secret manually",
+        "switchToQr": "Use WeCom QR code instead",
+        "openConsole": "Open WeCom Admin Console ↗"
+      },
+      "saved": {
+        "errorHeading": "WeCom bot connection failed",
+        "conflictNote": "Bot credentials are saved, but this Bot ID is currently in use on another device.",
+        "errorNote": "The bot binding is preserved, but it could not connect. Reconnect without unbinding.",
+        "reconnect": "Reconnect"
+      },
+      "lifecycleAnnouncement": {
+        "label": "Online/offline announcement",
+        "cellLabel": "Message notification",
+        "hint": "Send a notification message to the Bot on connect/disconnect"
       }
     },
     "telegramBot": {
@@ -8195,7 +8220,7 @@
           "discord": "Create a bot in the Discord Developer Portal, then enter its token.",
           "feishu": "Create an app on the Feishu or Lark open platform, then enter its App ID and App Secret.",
           "wechat": "Scan a QR code to connect your personal WeChat.",
-          "wecom": "Create a smart bot in the WeCom admin console, then enter its Bot ID and Secret.",
+          "wecom": "Scan a QR code with WeCom to create a smart bot, or enter its Bot ID and Secret manually.",
           "dingtalk": "Create a bot app on the DingTalk Open Platform, then enter its Client ID and Client Secret."
         },
         "officialHint": "No app setup required — connects directly to your Cindy account.",
@@ -15197,7 +15222,15 @@
           "imagesUnresolved_other": "⚠️ {{count}} images weren't sent (they no longer exist or couldn't be read).",
           "imagesUnresolved_one": "⚠️ {{count}} image wasn't sent (it no longer exists or couldn't be read).",
           "attachmentsFailed_other": "⚠️ {{count}} attachments failed to send. Try again later.",
-          "attachmentsFailed_one": "⚠️ {{count}} attachment failed to send. Try again later."
+          "attachmentsFailed_one": "⚠️ {{count}} attachment failed to send. Try again later.",
+          "cardPrevPage": "Previous",
+          "cardNextPage": "Next",
+          "cardPageDesc": "Page {{current}}/{{total}}",
+          "thinking": "Thinking…",
+          "lifecycleOnline": "🟢 Cindy WeCom bot is online. Send a message to get started.",
+          "lifecycleOffline": "⚪ Cindy WeCom bot is offline.",
+          "welcomeBound": "Hello! Your Cindy WeCom bot is ready. Send a message to start, or /help to see all commands.",
+          "welcomeUnbound": "Hello! Send a message to bind yourself as this computer’s owner and start using Cindy, or send /help for all commands."
         }
       },
       "telegram": {
@@ -15505,12 +15538,16 @@
       "wecom": {
         "slash": {
           "new": "🌱 New task started. The previous context has been cleared.",
-          "help": "🤖 Available commands:\n\n/new         Start a new task\n/stop        Stop the current task\n/exctr       End the current takeover\n/help        Show help\n\nWhile a task is running, send `!stop` to stop it and clear queued messages.",
-          "unknownCommand": "Unknown command `{{cmd}}`. Available commands: /new, /stop, /exctr, /help",
+          "help": "🤖 Available commands:\n\n/new         Start a new task (clears current context)\n/project     Switch working project directory\n/model       Switch model\n/permission  Switch permission mode\n/session     Recent desktop tasks (quick takeover)\n/ctr         Take over a desktop task by project\n/exctr       Exit current takeover\n/settings    View current project, model, and permission settings\n/stop        Stop the running task\n/help        Show this help\n\nSend `!stop` while a task is running to abort it immediately and clear queued messages.",
+          "unknownCommand": "Unknown command `{{cmd}}`. Available: /new, /project, /model, /permission, /session, /ctr, /exctr, /settings, /stop, /help",
           "detachedBySlash": "🚪 Takeover ended. New messages go back to this WeCom chat.",
           "detachedByRevoke": "⚠️ The takeover was revoked in Cindy Desktop. New messages go back to this WeCom chat.",
           "notAttached": "You're not controlling any task right now.",
-          "companionManagedCommand": "🧭 This connection is handed over to a buddy, so the model, permissions, and working directory follow the buddy settings. Change them in the buddy settings in Cindy."
+          "companionManagedCommand": "🧭 This connection is handed over to a buddy, so the model, permissions, and working directory follow the buddy settings. Change them in the buddy settings in Cindy.",
+          "settings": "⚙️ Current settings\n\nProject: {{workspace}}\nAgent: {{agent}}\nModel: {{model}}\nEffort: {{effort}}\nPermissions: {{permission}}\n\nTo change them, send /project, /model, or /permission.",
+          "settingsCompanion": "⚙️ Current settings (buddy)\n\nProject: {{workspace}}\nAgent: {{agent}}\nModel: {{model}}\nEffort: {{effort}}\nPermissions: {{permission}}\n\nModel, permissions, and working directory follow the buddy's settings. Change them in the buddy settings in Cindy.",
+          "companionDmNew": "🧭 This is your buddy's main conversation. It keeps going and won't start a new session. Just say so if you want to change the subject; for separate work, your buddy will start a background session on its own.",
+          "companionLaneNew": "🌱 Started a new conversation for this group and set the previous context aside. Let's start fresh!"
         },
         "agent": {
           "completedNoText": "✅ Task complete (no text output this turn)",
@@ -15553,7 +15590,13 @@
           },
           "ask": {
             "noOptionsHint": "_Reply with text._",
-            "resolved": "✅ Selected: {{option}}"
+            "resolved": "✅ Selected: {{option}}",
+            "multi": {
+              "title": "❓ A few things to confirm",
+              "multiSelectHint": " (select all that apply)",
+              "submitLabel": "Submit answers",
+              "selectedMark": "✅ "
+            }
           },
           "plan": {
             "title": "📋 Plan",
@@ -15601,7 +15644,25 @@
             "sessionBusyOldCardPlaceholder": "⏳ That task is still running. Try again later.",
             "sessionBusyPrompt": "⏳ **{{sessionTitle}}** is running. Wait for the current turn to finish.",
             "takeoverLoadingPrompt": "⏳ Taking over **{{sessionTitle}}**…",
-            "newSessionWelcomePrompt": "✨ New task created in **{{workspaceName}}**. Send your first instruction."
+            "newSessionWelcomePrompt": "✨ New task created in **{{workspaceName}}**. Send your first instruction.",
+            "recentSessions": {
+              "title": "🕑 Recent sessions",
+              "hint": "Tap one to take over and keep chatting (sorted by time across projects) · Use /ctr to pick by project · 🚪 Exit to cancel",
+              "emptyBody": "_No active sessions on desktop yet. Start one in desktop first, then come back._"
+            }
+          },
+          "project": {
+            "title": "📂 Switch project folder",
+            "hint": "**Current**: {{name}}\nPick a project and the next messages will work in that folder (context restarts; model and permission settings are kept)",
+            "emptyBody": "_No active project workspaces on desktop yet. Open a project in desktop first, then come back._",
+            "btnDialogue": "💬 Back to chat",
+            "btnCancel": "🚪 Never mind",
+            "resolvedPick": "📂 Switched to **{{name}}** — fresh context is ready, send an instruction to get started. To go back to a regular chat, send /project and pick “Back to chat”",
+            "resolvedDialogue": "💬 Back in the chat folder — context starts fresh.",
+            "resolvedCancel": "🚪 No switch — keeping things as they are",
+            "switchFailed": "❌ Couldn't switch: {{reason}} (the folder may have been moved or deleted)",
+            "attachedUnsupported": "🎮 You're taking over a desktop session via /ctr — during a takeover, messages go straight into that session, so /project isn't needed. To switch projects, send `/exctr` to end the takeover first",
+            "dialogueName": "Chat (managed folder)"
           }
         },
         "interaction": {
@@ -19812,6 +19873,7 @@
           }
         },
         "snoozeFailed": "Could not save the snooze time. Check the connection and update the computer hosting this task.",
+        "completeFailed": "Could not save “Done”. Check the connection and try again.",
         "hours": "In {{count}} hours",
         "hours_one": "In {{count}} hour",
         "hours_other": "In {{count}} hours",
@@ -20316,7 +20378,20 @@
         "fetchingRemote": "Downloading {{percent}}% ({{received}} / {{total}} · {{speed}})",
         "readErrorOffline": "Disconnected from the remote device and this file has no local cache yet. Try again after reconnecting",
         "readErrorRemoteFsUnavailable": "The remote environment is not initialized yet — send a message in this session first",
-        "fetchingRemoteUpload": "Preparing on remote (uploading {{percent}}%, {{received}} / {{total}} · {{speed}})"
+        "fetchingRemoteUpload": "Preparing on remote (uploading {{percent}}%, {{received}} / {{total}} · {{speed}})",
+        "spreadsheet": {
+          "viewModeAria": "Spreadsheet view mode",
+          "tableView": "Table",
+          "sourceView": "Source",
+          "loading": "Loading spreadsheet preview…",
+          "emptySheet": "This sheet is empty",
+          "emptyFile": "This file is empty",
+          "sheetListAria": "Worksheets",
+          "dimensions": "{{rows}} rows · {{cols}} cols",
+          "truncatedNotice": "Showing first {{shownRows}} rows and {{shownCols}} columns of {{totalRows}} rows and {{totalCols}} columns",
+          "truncatedRowsNotice": "Showing first {{shownRows}} of {{totalRows}} rows",
+          "truncatedColsNotice": "Showing first {{shownCols}} of {{totalCols}} columns"
+        }
       },
       "sessionTabs": {
         "newSession": "New session",
@@ -21901,6 +21976,8 @@
       "catalogEmpty": "No skills in this category",
       "local": "Local Skills",
       "localEmpty": "No local skills yet",
+      "scanIncomplete": "Some skills could not be loaded. Available skills are shown below.",
+      "scanFailed": "Could not load local skills.",
       "installed": "Installed",
       "globalScope": "Global",
       "sourceSkillhub": "SkillHub",

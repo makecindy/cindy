@@ -5476,6 +5476,31 @@
         "description": "保存済みの Bot ID、Secret、owner の紐付けをこのコンピューターから削除します。",
         "confirm": "連携解除",
         "cancel": "キャンセル"
+      },
+      "qr": {
+        "description": "WeCom で QR コードをスキャンしてスマートボットを作成します。承認すると認証情報が自動保存され接続されます。",
+        "scanned": "スキャンしました。WeCom アプリで作成を承認してください…",
+        "connecting": "WeCom ボットに接続中…",
+        "openLink": "ブラウザで QR ページを開く",
+        "cancel": "キャンセル",
+        "begin": "QR スキャンで作成して接続",
+        "retry": "QR コードを再生成",
+        "qrAlt": "WeCom ボット作成用 QR コード",
+        "expiresIn": "QR コードの有効期限まで残り {{seconds}} 秒",
+        "switchToManual": "ボットをお持ちですか？Bot ID と Secret を手動入力",
+        "switchToQr": "WeCom の QR スキャンに切り替え",
+        "openConsole": "WeCom 管理コンソールを開く ↗"
+      },
+      "saved": {
+        "errorHeading": "WeCom ボットの接続に失敗しました",
+        "conflictNote": "認証情報は保存されていますが、この Bot ID は別の端末で使用中です。",
+        "errorNote": "ボットの連携は保持されています。解除せずに再接続できます。",
+        "reconnect": "再接続"
+      },
+      "lifecycleAnnouncement": {
+        "label": "オンライン/オフライン通知",
+        "cellLabel": "メッセージ通知",
+        "hint": "接続・切断時に Bot へ通知メッセージを送信"
       }
     },
     "telegramBot": {
@@ -15122,7 +15147,15 @@
           "attachmentsOmitted_other": "⚠️ ほかに {{count}} 件の添付ファイルを送信していません（WeCom で一度に送信できるのは最大 {{max}} 件です）。",
           "filesRejected_other": "⚠️ {{count}} 件のファイル添付を送信していません（現在の作業ディレクトリ外にあるか、検証できませんでした）。",
           "imagesUnresolved_other": "⚠️ {{count}} 枚の画像を送信していません（画像が存在しないか、読み込めませんでした）。",
-          "attachmentsFailed_other": "⚠️ {{count}} 件の添付ファイルを送信できませんでした。しばらくしてからもう一度お試しください。"
+          "attachmentsFailed_other": "⚠️ {{count}} 件の添付ファイルを送信できませんでした。しばらくしてからもう一度お試しください。",
+          "cardPrevPage": "前へ",
+          "cardNextPage": "次へ",
+          "cardPageDesc": "{{current}}/{{total}} ページ",
+          "thinking": "考え中…",
+          "lifecycleOnline": "🟢 Cindy WeCom ボットがオンラインになりました。メッセージを送って始めましょう。",
+          "lifecycleOffline": "⚪ Cindy WeCom ボットがオフラインになりました。",
+          "welcomeBound": "こんにちは！Cindy WeCom ボットの準備ができました。メッセージを送るか、/help で全コマンドを確認できます。",
+          "welcomeUnbound": "こんにちは！メッセージを送るとこのコンピューターのオーナーとして紐付けられます。/help で全コマンドを確認できます。"
         }
       },
       "telegram": {
@@ -15429,12 +15462,16 @@
       "wecom": {
         "slash": {
           "new": "🌱 新しいタスクを開始しました。これまでのコンテキストはクリアされました。",
-          "help": "🤖 使用できるコマンド:\n\n/new         新しいタスクを開始\n/stop        現在のタスクを中止\n/exctr       リモート操作を終了\n/help        ヘルプを表示\n\nタスクの実行中に `!stop` を送ると、現在のタスクを中止して待機中のメッセージを消去します。",
-          "unknownCommand": "コマンド `{{cmd}}` は認識できません。使用できるコマンド: /new、/stop、/exctr、/help",
+          "help": "🤖 使用できるコマンド:\n\n/new         新しいタスクを開始\n/project     プロジェクトフォルダを切り替えて作業（bot 側で実行し、デスクトップは引き継ぎません）\n/model       モデルを切り替え\n/permission  権限モードを変更（auto / bypass / ask など）\n/session     最近のデスクトップのセッションを一覧表示。タップするとそのまま引き継いで続けられます\n/ctr         デスクトップのプロジェクトをリモートで引き継ぎ（引き継ぎ中にもう一度送るとセッションを切り替え）\n/exctr       リモート操作を終了\n/settings    現在のプロジェクト・Agent・モデル・推論強度・権限を確認\n/stop        現在のタスクを中止\n/help        ヘルプを表示\n\nタスクの実行中に `!stop` を送ると、現在のタスクを中止して待機中のメッセージを消去します。",
+          "unknownCommand": "コマンド `{{cmd}}` は認識できません。使用できるコマンド: /new、/project、/model、/permission、/session、/ctr、/exctr、/settings、/stop、/help",
           "detachedBySlash": "🚪 リモート操作を終了しました。以降のメッセージは WeCom の会話に戻ります。",
           "detachedByRevoke": "⚠️ Cindy Desktop 側でリモート操作が解除されました。以降のメッセージは WeCom の会話に戻ります。",
           "notAttached": "現在リモート操作中のタスクはありません。",
-          "companionManagedCommand": "🧭 この接続は仲間に任されているため、モデル・権限・作業ディレクトリは仲間の設定に従います。Cindy の仲間設定で変更してください。"
+          "companionManagedCommand": "🧭 この接続は仲間に任されているため、モデル・権限・作業ディレクトリは仲間の設定に従います。Cindy の仲間設定で変更してください。",
+          "settings": "⚙️ 現在の設定\n\nプロジェクト: {{workspace}}\nAgent: {{agent}}\nモデル: {{model}}\n推論強度: {{effort}}\n権限: {{permission}}\n\n変更するには /project、/model、/permission を送ってください。",
+          "settingsCompanion": "⚙️ 現在の設定（仲間）\n\nプロジェクト: {{workspace}}\nAgent: {{agent}}\nモデル: {{model}}\n推論強度: {{effort}}\n権限: {{permission}}\n\nモデル・権限・作業ディレクトリは仲間の設定に従います。Cindy の仲間の設定で変更してください。",
+          "companionDmNew": "🧭 ここは仲間のメイン会話で、ずっと続いていきます。新しいセッションは作りません。話題を変えたいときはそのまま伝えてください。別に進めるべき作業は、仲間が自分でバックグラウンドのセッションを開きます。",
+          "companionLaneNew": "🌱 このグループで新しい会話を始めました。これまでのコンテキストはしまっておきました。最初からどうぞ〜"
         },
         "agent": {
           "completedNoText": "✅ タスクが完了しました（このターンのテキスト出力はありません）",
@@ -15476,7 +15513,13 @@
           },
           "ask": {
             "noOptionsHint": "_テキストで直接返信してください。_",
-            "resolved": "✅ 選択しました: {{option}}"
+            "resolved": "✅ 選択しました: {{option}}",
+            "multi": {
+              "title": "❓ いくつか確認させてください",
+              "multiSelectHint": "（複数選択可）",
+              "submitLabel": "回答を送信",
+              "selectedMark": "✅ "
+            }
           },
           "plan": {
             "title": "📋 実行計画",
@@ -15524,7 +15567,25 @@
             "sessionBusyOldCardPlaceholder": "⏳ このタスクはまだ実行中です。しばらくしてからもう一度お試しください。",
             "sessionBusyPrompt": "⏳ **{{sessionTitle}}** は実行中です。現在のターンが終わるまでお待ちください。",
             "takeoverLoadingPrompt": "⏳ **{{sessionTitle}}** のリモート操作を開始しています…",
-            "newSessionWelcomePrompt": "✨ **{{workspaceName}}** に新しいタスクを作成しました。最初の指示を送ってください。"
+            "newSessionWelcomePrompt": "✨ **{{workspaceName}}** に新しいタスクを作成しました。最初の指示を送ってください。",
+            "recentSessions": {
+              "title": "🕑 最近のセッション",
+              "hint": "タップするとそのまま引き継いで続けられます（プロジェクトをまたいで新しい順）· プロジェクトから選ぶなら /ctr · 🚪 終了 でキャンセル",
+              "emptyBody": "_デスクトップにアクティブなセッションがまだありません。先にデスクトップで始めてください_"
+            }
+          },
+          "project": {
+            "title": "📂 プロジェクトフォルダを切り替え",
+            "hint": "**現在**: {{name}}\nプロジェクトを選ぶと、以降のメッセージはそのフォルダで作業します（文脈はリセットされ、モデルと権限の設定は維持されます）",
+            "emptyBody": "_デスクトップにアクティブなプロジェクトワークスペースがまだありません。先にデスクトップでプロジェクトを開いてください_",
+            "btnDialogue": "💬 チャットに戻る",
+            "btnCancel": "🚪 やめる",
+            "resolvedPick": "📂 **{{name}}** に切り替えました。新しい文脈の準備ができたので、指示を送ればすぐに始めます。通常のチャットに戻るには /project を送って「チャットに戻る」を選んでください",
+            "resolvedDialogue": "💬 チャット用のフォルダに戻りました。文脈は新しく始まります。",
+            "resolvedCancel": "🚪 切り替えず、そのままにしました",
+            "switchFailed": "❌ 切り替えられませんでした: {{reason}}（フォルダが移動または削除された可能性があります）",
+            "attachedUnsupported": "🎮 /ctr でデスクトップのセッションを引き継ぎ中です。引き継ぎ中のメッセージはそのセッションに直接届くので、/project は不要です。プロジェクトを切り替えるには、先に `/exctr` で引き継ぎを終了してください",
+            "dialogueName": "チャット（管理フォルダ）"
           }
         },
         "interaction": {
@@ -19711,6 +19772,7 @@
           }
         },
         "snoozeFailed": "後で処理する時刻を保存できませんでした。接続を確認し、タスクがあるコンピューターを更新してください。",
+        "completeFailed": "「完了」を保存できませんでした。接続を確認してもう一度お試しください。",
         "hours": "{{count}} 時間後",
         "hours_one": "{{count}} 時間後",
         "hours_other": "{{count}} 時間後",
@@ -20190,7 +20252,20 @@
         "fetchingRemote": "ダウンロード中 {{percent}}%（{{received}} / {{total}} · {{speed}}）",
         "readErrorOffline": "リモートデバイスとの接続が切断されており、このファイルはまだローカルにキャッシュされていません。再接続後にお試しください",
         "readErrorRemoteFsUnavailable": "リモート環境が未初期化です。先にこのセッションでメッセージを送信してください",
-        "fetchingRemoteUpload": "リモートで準備中（アップロード {{percent}}%、{{received}} / {{total}} · {{speed}}）"
+        "fetchingRemoteUpload": "リモートで準備中（アップロード {{percent}}%、{{received}} / {{total}} · {{speed}}）",
+        "spreadsheet": {
+          "viewModeAria": "表の表示モード",
+          "tableView": "表",
+          "sourceView": "原文",
+          "loading": "スプレッドシートのプレビューを読み込み中…",
+          "emptySheet": "このシートは空です",
+          "emptyFile": "このファイルは空です",
+          "sheetListAria": "ワークシート一覧",
+          "dimensions": "{{rows}} 行 · {{cols}} 列",
+          "truncatedNotice": "先頭 {{shownRows}} 行・{{shownCols}} 列のみ表示しています（全 {{totalRows}} 行・{{totalCols}} 列）",
+          "truncatedRowsNotice": "先頭 {{shownRows}} 行のみ表示しています（全 {{totalRows}} 行）",
+          "truncatedColsNotice": "先頭 {{shownCols}} 列のみ表示しています（全 {{totalCols}} 列）"
+        }
       },
       "sessionTabs": {
         "newSession": "新規セッション",
@@ -21773,6 +21848,8 @@
       "catalogEmpty": "このカテゴリにはスキルがありません",
       "local": "ローカルスキル",
       "localEmpty": "ローカルスキルはまだありません",
+      "scanIncomplete": "一部のスキルを読み込めませんでした。読み込めたスキルは引き続き使用できます。",
+      "scanFailed": "ローカルスキルを読み込めませんでした。",
       "installed": "インストール済み",
       "globalScope": "グローバル",
       "sourceSkillhub": "SkillHub",
