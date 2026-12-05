@@ -453,36 +453,41 @@ describe('collectMenubarInputs', () => {
     expect(divided.sources.map(source => source.name).sort()).toEqual(['Gemini', 'bra']);
   });
 
-  // Issue #14759: a taken-out provider's declared name is "Plugin · login", and the settings
-  // rename is a different email. Real entry: collectMenubarInputs -> buildMenubarView and the
-  // widget snapshot. Privacy must hide both emails. Tier: unit.
-  it('masks an email set as a taken-out plugin provider name', async () => {
+  // Issue #14759 & review #14695: a taken-out provider's declared name is "Plugin · login", and
+  // the settings rename is a different email. Real entry: collectMenubarInputs -> buildMenubarView
+  // and the widget snapshot. Privacy must hide both emails while keeping internal " · " segments
+  // in the plugin's own brand name. Tier: unit.
+  it.each([
+    { pluginName: 'Antigravity' },
+    { pluginName: 'Acme · Pro' },
+  ])('masks an email set as a taken-out plugin provider name ($pluginName)', async ({ pluginName }) => {
     const login = 'ada@example.test';
     const chosen = 'work@example.test';
     const base = {
       key: 'agy:agy', providerId: 'acp-plugin:agy:agy', ghostId: 'agy', harnessId: 'agy',
-      name: 'Antigravity', reportsUsage: true as const, availability: { state: 'available' as const },
+      name: pluginName, reportsUsage: true as const, availability: { state: 'available' as const },
       models: [], permissionModes: [], defaultPermissionMode: 'ask' as const,
       accounts: { methods: [{ id: 'oauth', label: 'Login', kind: 'browser' as const }] },
     };
     const work = {
       ...base, key: base.key + '~work', providerId: base.providerId + '~work', accountProviderOf: base.key,
-      name: chosen, declaredName: `Antigravity · ${login}`,
+      name: chosen, declaredName: `${pluginName} · ${login}`,
     };
     const raw = (key: string) => rawMainString(key, 'en');
+    const collected = await collectMenubarInputs(deps({
+      listProviders: async () => [],
+      listPluginEngines: async () => [base, work],
+      readPluginEnginePool: async id => ({
+        providerId: id, configured: true, strategy: 'rotate' as const,
+        accounts: id === work.providerId ? [{
+          id: 'work', identity: login, plan: 'Pro', paused: false, running: 0,
+          status: 'ready' as const, limit: 1, weight: 1, directory: '',
+          usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 70, resetsAt: NOW + 86_400_000 }] } },
+        }] : [],
+      }),
+    }));
     const view = buildMenubarView({
-      ...await collectMenubarInputs(deps({
-        listProviders: async () => [],
-        listPluginEngines: async () => [base, work],
-        readPluginEnginePool: async id => ({
-          providerId: id, configured: true, strategy: 'rotate' as const,
-          accounts: id === work.providerId ? [{
-            id: 'work', identity: login, plan: 'Pro', paused: false, running: 0,
-            status: 'ready' as const, limit: 1, weight: 1, directory: '',
-            usage: { plugin: { updatedAt: NOW, windows: [{ label: 'Weekly', remainingPercent: 70, resetsAt: NOW + 86_400_000 }] } },
-          }] : [],
-        }),
-      })),
+      ...collected,
       nowMs: NOW, locale: 'en', moneySymbol: '$',
       settings: { ...DEFAULT_MENUBAR_SETTINGS, privacy: true },
       harnessLogos: MENUBAR_HARNESS_LOGOS,
@@ -490,7 +495,9 @@ describe('collectMenubarInputs', () => {
       t: createMenubarTranslate('en', raw),
     });
     const shown = JSON.stringify({ view, widget: buildUsageWidgetSnapshot(view, NOW, raw) });
+    expect(collected.sources.map(source => source.kind === 'subscription' ? source.brand : null)).toEqual([pluginName]);
     expect(view.sources.map(source => source.name)).toEqual(['w•••k@example.test']);
+    expect(view.sources[0]?.accessibilityLabel).toContain(pluginName);
     expect(view.details[view.sources[0]!.id]?.actionLabel).toBe('Start a task with w•••k@example.test');
     expect(shown).not.toContain(login);
     expect(shown).not.toContain(chosen);

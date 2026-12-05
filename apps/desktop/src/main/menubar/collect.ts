@@ -31,7 +31,7 @@ import { sessionProviderSource } from '../../shared/sessionProviderSource.js';
 import { isPluginEngineKind, pluginEngineKeyFromProviderId, pluginEngineProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { providerUsageReaderSource, routingPlanReaders } from '../../shared/providerQuotaSource.js';
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountUsage, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
-import { isGeneratedSubscriptionProviderName } from '../../shared/subscriptionProviderName.js';
+import { isGeneratedSubscriptionProviderName, pluginEngineContainerName } from '../../shared/subscriptionProviderName.js';
 import { pluginQuotaWindowKind, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
 import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 import { formatModelShort, usageModelIdentity } from '../../shared/usageModelLabel.js';
@@ -1400,13 +1400,18 @@ export function zhipuSource(provider: ProviderView, result: ProviderAccountUsage
   };
 }
 
-/** The plugin's own name, without the login a taken-out provider appends after " · ". */
-function pluginBrand(declared: string | undefined, fallback: string): string {
+/** The plugin's own name, stripping only a trailing generated account suffix after " · ". */
+function pluginBrand(
+  declared: string | undefined,
+  fallback: string,
+  identities: readonly (string | undefined | null)[] = [],
+): string {
   const raw = declared?.trim() ?? '';
-  const head = raw.split(' · ')[0]?.trim() ?? '';
-  if (head && !head.includes('@')) return head;
-  if (raw && !raw.includes('@')) return raw;
-  return fallback.includes('@') ? head : fallback;
+  if (raw) {
+    const base = pluginEngineContainerName({ name: raw }, identities);
+    if (base && !base.includes('@')) return base;
+  }
+  return fallback.includes('@') ? '' : fallback;
 }
 
 function signedInPluginAccounts(pool: SubscriptionPoolView): number {
@@ -1467,6 +1472,7 @@ export function pluginEnginePoolSources(
   // A name the user gave this engine replaces the email prefix, same as a renamed subscription
   // provider. Several accounts stay distinguishable, so only a single account inherits it.
   const customEngineName = engine.declaredName ? engine.name.trim() : '';
+  const poolIdentities = pool.accounts.map(account => typeof account.identity === 'string' ? account.identity : null);
   return pool.accounts.flatMap(account => {
     if (account.paused || (account.status !== 'ready' && account.status !== 'limited')) return [];
     const usage = parseGhostHarnessUsage(account.usage?.plugin);
@@ -1475,9 +1481,12 @@ export function pluginEnginePoolSources(
     if (!source.windows.length && !source.balances?.length) return [];
     const accountLabel = typeof account.label === 'string' ? account.label.trim() : '';
     const label = accountLabel || (active.length === 1 ? customEngineName : '');
-    // Brand is read unmasked. A taken-out provider's declared name is "Plugin · login", so a
-    // chosen name that contains an email must not copy that string into the brand.
-    const brand = customEngineName.includes('@') ? pluginBrand(engine.declaredName, source.brand) : source.brand;
+    const identities = typeof account.identity === 'string' ? [account.identity, ...poolIdentities] : poolIdentities;
+    // Brand is read unmasked. A taken-out provider's declared name is "Plugin · login", so strip
+    // only the trailing account suffix while keeping any " · " inside the plugin's own name.
+    const brand = customEngineName.includes('@')
+      ? pluginBrand(engine.declaredName, source.brand, identities)
+      : source.brand;
     const focusModels = readLocalModels?.(account.id);
     return [{
       ...source,
