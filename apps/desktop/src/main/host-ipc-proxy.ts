@@ -99,6 +99,16 @@ const GROUP_SCHEDULE_CHANNELS = new Set([
 
 const HOST_STOPPING = 'host_stopping';
 
+function neverOpened(error: unknown): boolean {
+  const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
+  return code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN'
+    || code === 'EHOSTUNREACH' || code === 'ENETUNREACH' || code === 'UND_ERR_CONNECT_TIMEOUT';
+}
+
+function resultUnknown() {
+  return createIpcError('RESULT_UNKNOWN', 'The Host may have completed this request. Refresh to check its result.');
+}
+
 export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   const doFetch = deps.fetch ?? fetch;
   const pinned = deps.instanceId ?? null;
@@ -119,6 +129,9 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
     const controller = new AbortController();
     const document = options.document;
     document?.signal.throwIfAborted();
+    let payload: string | undefined;
+    try { payload = JSON.stringify(body ?? null); }
+    catch { throw createIpcError('INVALID_PARAMS', 'Host request could not be encoded'); }
     const signal = document ? AbortSignal.any([controller.signal, document.signal]) : controller.signal;
     const timer = setTimeout(() => controller.abort(), options.timeoutMs);
     if (options.acceptedWork) waitingForAcceptedWork.add(controller);
@@ -134,7 +147,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           ...(document ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id } : {}),
           ...(options.contract ? { [HOST_IPC_CONTRACT_HEADER]: options.contract } : {}),
         },
-        body: JSON.stringify(body ?? null),
+        body: payload,
       });
       const text = await response.text();
       let parsed: unknown = null;

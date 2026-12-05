@@ -149,6 +149,29 @@ async function startHalfOpenHost(entry: HostIpcEntry = ENTRY, fingerprint = FING
 const rejection = (code: string): Reply => ({ status: 409, body: { ok: false, error: { code, message: code } } });
 
 describe('host IPC proxy', () => {
+  it('waits past the default deadline for a sent SkillHub install and never replays its unknown result', async () => {
+    vi.useFakeTimers();
+    try {
+      const { host, proxy } = fakeHost();
+      const entry = findHostIpcEntry('skillhub:install')!;
+      host.offered.set(entry.channel, hostIpcFingerprint(entry));
+      const sent = Promise.withResolvers<AbortSignal>();
+      host.replies.push(({ signal }) => {
+        sent.resolve(signal);
+        return new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+      });
+      const outcome = expect(proxy().invoke(entry, [{ name: 'fixture' }])).rejects.toMatchObject({ code: 'RESULT_UNKNOWN' });
+      const signal = await sent.promise;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(240_000);
+      await outcome;
+      expect(host.ipc).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('forwards with the instance, contract and owner stamp, and restores typed Host errors', async () => {
     const { host, proxy } = fakeHost();
     const unpinned = proxy(null);

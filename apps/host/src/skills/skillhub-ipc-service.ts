@@ -1,3 +1,8 @@
+import os from 'node:os';
+import { createSkillhubInstall } from './skillhub-install.js';
+import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
+import { installIdentity } from '../../../desktop/src/main/skillhub/installStage.js';
+import { resolveImportInstallPath } from '../../../desktop/src/main/skillhub/importLocalSkill.pure.js';
 import { createSkillhubUninstall } from './skillhub-uninstall.js';
 import { assertNativeSkillTrashTarget } from '../../../desktop/src/main/skillhub/nativeTrash.js';
 import fs from 'node:fs';
@@ -33,6 +38,10 @@ import type { NativeTrashRequest } from '../../../desktop/src/main/skillhub/nati
 export type NativeUninstallInput = NativeTrashRequest;
 
 interface SkillhubPorts {
+  installDownload?: Parameters<typeof createSkillhubInstall>[0]['download'];
+  installProgress?: Parameters<typeof createSkillhubInstall>[0]['progress'];
+  registerInstallRecovery?(recover: ReturnType<typeof createSkillhubInstall>['recover'], drain: () => Promise<void>): void;
+  canUseInstallCloud?(): boolean;
   readCloudUserId?(): string | null;
   registerUninstallRecovery?(recovery: ReturnType<typeof createSkillhubUninstall>['recover']): void;
   onUninstallRecoveryError?(error: unknown): void;
@@ -61,7 +70,7 @@ export function createSkillhubMarketFetcher(
 ): (ctx: HostIpcHandlerContext) => SkillhubMarketFetcher {
   return ctx => (route, options) => request(route, {
     ...options,
-    signal: ctx.signal,
+    signal: options?.signal ? AbortSignal.any([ctx.signal, options.signal]) : ctx.signal,
     // These reads can run while another process owns the profile. A 401 must
     // not turn a browse request into a credential or session mutation.
     skipAutoRefresh: true,
@@ -180,12 +189,94 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     usageFlight?.demand.controller.abort();
   });
 
-  function assertCurrent(ctx: HostIpcHandlerContext) {
-    if (!ctx.owner.dataOwnerId || !isOwnerCurrent(ctx.owner) || isOwnerBoundaryPending()) {
+  function assertOwner(owner: HostIpcHandlerContext['owner']) {
+    if (!owner.dataOwnerId || !isOwnerCurrent(owner) || isOwnerBoundaryPending()) {
       throwIpcError('OWNER_CHANGED', 'Skill request belongs to an inactive account');
     }
+  }
+
+  function assertCurrent(ctx: HostIpcHandlerContext) {
+    assertOwner(ctx.owner);
     ctx.signal.throwIfAborted();
   }
+
+  const installation = createSkillhubInstall({
+    checkOwner: assertOwner, assertWritable: ports.assertWritable, profileHoldGeneration: ports.profileHoldGeneration,
+    readCloudUserId: () => ports.readCloudUserId?.() ?? null,
+    canUseCloud: () => ports.canUseInstallCloud?.() ?? getAppCapabilities().canUseSkillHubCloud,
+    download: ports.installDownload, progress: ports.installProgress,
+    onInstalled: (owner, target) => refreshProject(owner, path.dirname(path.dirname(path.dirname(target)))),
+    onError: error => ports.onUninstallRecoveryError?.(error),
+    checkSource(ctx, source) {
+      assertCurrent(ctx);
+      if (!path.isAbsolute(source) || ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source)
+        || isPluginManagedSkillPath(source, ports.getManagedSkillRoots())) {
+        throwIpcError('PERMISSION_DENIED', 'Skill package is outside the current account');
+      }
+    },
+    async destination(ctx, name, requested, current) {
+      const resolved = resolveImportInstallPath(name, requested, os.homedir());
+      if ('errorCode' in resolved) throwIpcError('INVALID_PARAMS', resolved.message);
+      const source = resolved.finalDir;
+      const sourceRoot = path.dirname(path.dirname(path.dirname(source)));
+      const project = projectRootKey(sourceRoot);
+      const home = projectRootKey(os.homedir());
+      const projectKey = project === home ? null : project;
+      if (!project || (projectKey && !getProjectRootsSync().some(root => projectRootKey(root) === projectKey))) {
+        throwIpcError('PERMISSION_DENIED', 'Skill installation project is unavailable');
+      }
+      const root = fs.realpathSync.native(sourceRoot);
+      const target = path.join(root, path.relative(sourceRoot, source));
+      const rootIdentity = installIdentity(root, true);
+      if (!rootIdentity) throwIpcError('PERMISSION_DENIED', 'Skill installation root is unavailable');
+      const parent = path.dirname(target);
+      let parentIdentity = installIdentity(parent, true);
+      const discovery = path.dirname(parent);
+      let discoveryIdentity = installIdentity(discovery, true);
+      const original = installIdentity(target, true);
+      const checkRoot = () => {
+        current.check();
+        if (projectKey) assertProject(getProjectRootsSync(), projectKey);
+        if (ownerPathPolicy(ctx.owner.dataOwnerId).foreign(source)
+          || fs.realpathSync.native(sourceRoot) !== root
+          || isPluginManagedSkillPath(target, ports.getManagedSkillRoots())
+          || installIdentity(root, true) !== rootIdentity || installIdentity(discovery, true) !== discoveryIdentity
+          || installIdentity(parent, true) !== parentIdentity) {
+          throwIpcError('PERMISSION_DENIED', 'Skill installation root changed or is managed');
+        }
+      };
+      checkRoot();
+      const previous = original ? await requireSkill(ctx, target) : undefined;
+      if (previous && (!previous.record.target || previous.record.target.linkOnly
+        || previous.record.skill.builtIn || previous.record.skill.managedByPlugin || previous.record.pluginSnapshot)) {
+        throwIpcError('PERMISSION_DENIED', 'Manage this Skill in its original installation');
+      }
+      const check = () => {
+        checkRoot();
+        if (previous) assertLatest(ctx, previous.revision);
+      };
+      check();
+      return { target, guard: {
+        ...current, original, check,
+        beforeSwitch() { if (previous) assertPhysical(ctx, previous.record); },
+        ensureParent() {
+          check();
+          if (!discoveryIdentity) {
+            fs.mkdirSync(discovery, { mode: 0o700 });
+            discoveryIdentity = installIdentity(discovery, true);
+          }
+          if (!parentIdentity) {
+            check();
+            fs.mkdirSync(parent, { mode: 0o700 });
+            parentIdentity = installIdentity(parent, true);
+          }
+          check();
+        },
+      } };
+    },
+  });
+  ports.registerInstallRecovery?.(installation.recover, installation.drain);
+  onAppSessionInvalidated(installation.clearGrants);
 
   function documentId(ctx: HostIpcHandlerContext): string {
     if (!ctx.callerDocument) throwIpcError('PERMISSION_DENIED', 'A trusted window document is required');
@@ -895,5 +986,5 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
       throwIpcError('PERMISSION_DENIED', 'Skill cannot be confirmed in this window');
     }
   });
-  return { assertCurrent, scan, readGrant, requireSkill, requireSameSkill, reconcileRegistry, renameSkill, setEnabled, syncMarket, usage, writeFile, uninstall, retryUninstall };
+  return { assertCurrent, scan, readGrant, requireSkill, requireSameSkill, reconcileRegistry, renameSkill, setEnabled, syncMarket, usage, writeFile, uninstall, retryUninstall, installation };
 }

@@ -468,6 +468,13 @@ export function createHostServer(input) {
           }
         }
 
+        const unsubscribeNativeProgress = versioned && url.searchParams.get('nativeSkillProgress') === '1'
+          && isTrustedNativeClient() ? deps.events.subscribeNativeProgress?.(event => {
+            if (response.writableEnded || response.destroyed || response.writableLength > HOST_PROMPT_BUFFER_BYTES
+              || !isTrustedNativeClient()) return;
+            response.write('data: ' + JSON.stringify({ ...event, type: 'host_skill_progress' }) + '\n\n');
+            response.flush?.();
+          }) : undefined;
         const unsubscribe = deps.events.subscribe((event) => {
           if (response.writableEnded) return;
           if (!isWebAuthorized(request, deps)) { response.end(); return; }
@@ -496,6 +503,7 @@ export function createHostServer(input) {
           revoke();
           clearInterval(keepAlive);
           unsubscribe();
+          unsubscribeNativeProgress?.();
         });
         return;
       }

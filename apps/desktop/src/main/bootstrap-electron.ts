@@ -1,4 +1,5 @@
 import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skillhub/nativeTrash.js';
+import { runNativeSkillPicker } from './skillhub/nativeLocalPick.js';
 import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Policy.js';
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
@@ -1733,6 +1734,7 @@ function installHostClientMode(): boolean {
     activeOwner: projectWindowOwnerStamp(),
     boundaryPending: isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
   });
+  const skillInstallWindows = new Map<string, { window: Electron.WebContents; signal: AbortSignal; pending: number }>();
   const routed = registerHostIpcProxies({
     ipcMain,
     trackWebContents(track) {
@@ -1742,10 +1744,40 @@ function installHostClientMode(): boolean {
     },
     proxy: ipcProxy,
     async invoke(event, entry, args, document) {
-      if (entry.channel !== 'skillhub:uninstall' && entry.channel !== 'skillhub:retry-uninstall-cleanup'
-        && entry.channel !== 'skillhub:set-enabled') return ipcProxy.invoke(entry, args, document);
+      const skillChannel = entry.channel === 'skillhub:uninstall' || entry.channel === 'skillhub:retry-uninstall-cleanup'
+        || entry.channel === 'skillhub:set-enabled' || entry.channel === 'skillhub:pick-local'
+        || entry.channel === 'skillhub:install';
+      if (!skillChannel) return ipcProxy.invoke(entry, args, document);
       const owner = projectWindowOwnerStamp();
       const notifySkillChange = () => forwardSkillhubRefresh(SKILLHUB_LOCAL_STATE_CHANGED, owner);
+      if (entry.channel === 'skillhub:pick-local') {
+        const parent = BrowserWindow.fromWebContents(event.sender);
+        return runNativeSkillPicker({
+          check() {
+            document.signal.throwIfAborted();
+            const current = projectWindowOwnerStamp();
+            if (current.dataOwnerId !== owner.dataOwnerId || current.ownerGeneration !== owner.ownerGeneration) {
+              throwIpcError('OWNER_CHANGED', 'Skill picker account changed');
+            }
+            if (!parent || parent.isDestroyed() || isAppSessionBoundaryPending()) {
+              throwIpcError('PRECONDITION_FAILED', 'Skill picker expired');
+            }
+          },
+          pick: () => dialog.showOpenDialog(parent!, {
+            properties: ['openFile'], filters: [{ name: 'Skill package', extensions: ['zip', 'md'] }],
+          }),
+          inspect: filePath => ipcProxy.invoke(entry, [{ filePath }], document),
+        });
+      }
+      if (entry.channel === 'skillhub:install') {
+        const pending = skillInstallWindows.get(document.id) ?? { window: event.sender, signal: document.signal, pending: 0 };
+        pending.pending++;
+        skillInstallWindows.set(document.id, pending);
+        try { return await ipcProxy.invoke(entry, args, document); }
+        finally {
+          if (--pending.pending === 0) skillInstallWindows.delete(document.id);
+        }
+      }
       const uninstall = async (raw: unknown) => {
         const uninstallEntry = findHostIpcEntry('skillhub:uninstall');
         if (!uninstallEntry) throw new Error('Skill uninstall contract is unavailable');
@@ -1969,6 +2001,18 @@ function installHostClientMode(): boolean {
           if (!isTrustedAppRendererWindow(win)) continue;
           if (decision.stamp === undefined) win.webContents.send(channel, payload);
           else win.webContents.send(channel, payload, decision.stamp);
+        }
+        return;
+      }
+      if (channel === 'skillhub:install-progress') {
+        const { document, progress } = payload as { document: string; progress: unknown };
+        const sender = skillInstallWindows.get(document);
+        const current = projectWindowOwnerStamp();
+        const stamp = ownerStamp as Partial<typeof current> | undefined;
+        if (sender && !sender.signal.aborted && !sender.window.isDestroyed() && !isAppSessionBoundaryPending()
+          && current.dataOwnerId && stamp?.dataOwnerId === current.dataOwnerId
+          && stamp.ownerGeneration === current.ownerGeneration) {
+          try { sender.window.send(channel, progress); } catch { /* The document closed. */ }
         }
         return;
       }
