@@ -11212,6 +11212,7 @@
         "identity": "Identité du répertoire à vérifier",
         "conflict": "Conflits de fusion non résolus",
         "submodule": "Contient des sous-modules Git initialisés",
+        "missing": "Données Git introuvables",
         "failed": "Le nettoyage n'a pas pu aboutir",
         "pending": "En file d'attente"
       },
@@ -19464,6 +19465,7 @@
       "createSessionFailed": "Échec de la création de la session, veuillez réessayer",
       "piRemoteUnsupported": "Pi s'exécute uniquement en local et ne peut pas utiliser d'hôtes distants SSH. Passez à Claude ou Codex pour utiliser cet hôte.",
       "localWorktreeCleanupPending": "La session worktree locale précédente est toujours en attente de nettoyage. Réessayez une fois le nettoyage terminé.",
+      "worktreeTemporaryLocation": "Ce dépôt se trouve dans un dossier temporaire que le système vide régulièrement : les modifications de ce worktree peuvent être perdues. Placez le travail de longue durée dans un autre dossier.",
       "remoteWorktreeCleanupPending": "Le worktree distant précédent est toujours en attente de nettoyage. Reconnectez l'appareil et réessayez.",
       "remoteWorktreeCleanupOpenSettings": "Nettoyage des worktrees",
       "remoteWorktreeCleanup": {
@@ -20136,6 +20138,7 @@
           "worktreeRecycleSingleTitle": "Nettoyage du worktree « {{name}} » en pause",
           "worktreeRecycleConflictDesc": "Des conflits de fusion Git non résolus ont arrêté le nettoyage automatique. Résolvez-les ou conservez le répertoire.",
           "worktreeRecycleSubmoduleDesc": "Des sous-modules Git initialisés ont arrêté le nettoyage automatique. Supprimez-les ou conservez le répertoire.",
+          "worktreeRecycleMissingDesc": "Les données Git du répertoire sont introuvables ; le système les a peut-être effacées ou le répertoire a été déplacé. Le nettoyage automatique est arrêté. Supprimez-le vous-même s’il n’est plus utile, ou conservez le répertoire.",
           "worktreeRecycleIdentityDesc": "L’identité du répertoire doit être vérifiée avant de poursuivre le nettoyage automatique.",
           "worktreeRecycleStorageDesc": "L’espace disque ou les autorisations ont bloqué le nettoyage automatique.",
           "worktreeRecycleIntegrityDesc": "La vérification de la sauvegarde a échoué ; le répertoire a été conservé intact.",

@@ -196,6 +196,44 @@ describe('shared worktree recycling', () => {
     expect(state.registry.has(meta.sessionId)).toBe(false);
     expect(git).toHaveBeenCalledWith(['worktree', 'prune'], meta.baseRepo);
   });
+  // A temporary-folder purge (macOS tmp_cleaner) deletes every old file, .git included, and keeps
+  // the folders; such requests paused on the missing Git link (ENOENT) with a generic "retry"
+  // banner that could never succeed. Unit: real folders, mocked Git.
+  const emptyWorktreeContents = async (): Promise<void> => {
+    await requestWorktreeRecycle(meta.sessionId);
+    for (const entry of await fs.readdir(meta.path)) await fs.rm(path.join(meta.path, entry), { recursive: true });
+    await fs.mkdir(path.join(meta.path, 'src', 'nested'), { recursive: true });
+    await fs.mkdir(path.join(meta.path, 'docs'));
+  };
+  it('finishes a worktree emptied down to bare folders by removing only those folders', async () => {
+    await emptyWorktreeContents();
+    expect(await recycle()).toBe(true);
+    await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(physicalRm).not.toHaveBeenCalled();
+    expect((await readRecycleRecord(meta.path))?.phase).toBe('removed');
+    expect(state.registry.has(meta.sessionId)).toBe(false);
+  });
+  it.each([
+    ['a file', (folder: string) => fs.writeFile(path.join(folder, 'notes.txt'), 'still here')],
+    // A link to a folder must never be walked or treated as an empty folder.
+    ['a link to a folder', async (folder: string) => {
+      const outside = path.join(state.root, 'outside');
+      await fs.mkdir(outside);
+      await fs.symlink(outside, path.join(folder, 'link'), 'junction');
+    }],
+  ])('keeps a worktree without Git data that still holds %s and names the missing Git data', async (_label, add) => {
+    await emptyWorktreeContents();
+    await add(path.join(meta.path, 'src', 'nested'));
+    const before = await fs.readdir(path.join(meta.path, 'src', 'nested'));
+    for (let attempt = 0; attempt < 3; attempt++) expect(await recycle()).toBe(false);
+    const record = await readRecycleRecord(meta.path);
+    expect(record?.retryPolicy?.state).toBe('paused');
+    expect(record?.reason).toBe('git-metadata-missing');
+    expect(await fs.readdir(path.join(meta.path, 'src', 'nested'))).toEqual(before);
+    expect((await fs.stat(path.join(meta.path, 'docs'))).isDirectory()).toBe(true);
+    expect(state.registry.has(meta.sessionId)).toBe(true);
+  });
   it('deletes only old recovery archives that no record references, and none when a record is unreadable', async () => {
     await requestWorktreeRecycle(meta.sessionId);
     const record = (await readRecycleRecord(meta.path))!;

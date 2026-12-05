@@ -13,6 +13,7 @@ import {
   unmergedDiscardHeadAndIndexMatches, worktreeContentMatches, worktreeStagedContentMatches,
   WorktreeUnmergedIndexError,
 } from './contentSnapshot';
+import { listEmptiedTreeDirectories, removeEmptiedTreeDirectories } from './emptiedWorktree';
 import { gitExec } from './gitExec';
 import { runWithLowPriorityGit } from './gitPriority';
 import { buildMultiboxGitEnv, buildMultiboxRemoveArgs, probeMultiboxVersion, shouldUseMultibox } from './multibox';
@@ -363,6 +364,19 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       }
       record.directoryIdentity = identity;
       await assertManagedResourcePath(meta, store.getAllPaths());
+      // Temporary-folder purges delete old files, .git included, and leave the folders behind.
+      // With no file left there is nothing to recover and the Git link can never be proven
+      // again, so finish like an already-gone directory instead of pausing for the user.
+      if (!(await hasGitLink(meta.path))) {
+        const emptied = await listEmptiedTreeDirectories(meta.path);
+        if (emptied && await directoryIdentity(meta.path) === identity && await removeEmptiedTreeDirectories(emptied)) {
+          await gitExec(['worktree', 'prune'], meta.baseRepo).catch(() => undefined);
+          await finishRemoval(record, record.phase === 'removing');
+          await options.onRemoved?.();
+          await unregisterResource(meta);
+          return true;
+        }
+      }
       // Once deletion may have started, the directory can be partial (Windows stops at the first
       // locked file, with or without .git). Never snapshot it again: that would replace the
       // snapshot verified before deletion with a tree missing the files already deleted.
@@ -472,9 +486,23 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       await unregisterResource(meta);
       return true;
     } catch (error) {
-      return defer(recycleFailureReason(error));
+      return defer(await classifyRecycleFailure(meta, record, error));
     }
   }));
+}
+
+/**
+ * Names a lost `.git` link or Git directory so the pause says what happened; retrying cannot
+ * prove the directory's identity again. A removal in progress may have deleted `.git` itself.
+ */
+async function classifyRecycleFailure(meta: WorktreeMeta, record: WorktreeRecycleRecord, error: unknown): Promise<string> {
+  const reason = recycleFailureReason(error);
+  if (record.phase === 'removing' || (reason !== 'ENOENT' && reason !== 'recycle-failed')) return reason;
+  try {
+    return await gitMetadataUsable(meta.path) ? reason : 'git-metadata-missing';
+  } catch {
+    return reason;
+  }
 }
 
 async function isSnapshotClean(

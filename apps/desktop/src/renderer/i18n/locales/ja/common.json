@@ -11048,6 +11048,7 @@
         "identity": "ディレクトリの確認が必要",
         "conflict": "未解決のマージ競合があります",
         "submodule": "初期化済みの Git サブモジュールが含まれています",
+        "missing": "Git 情報が失われています",
         "failed": "クリーンアップ未完了",
         "pending": "待機中"
       },
@@ -19158,6 +19159,7 @@
       "createSessionFailed": "セッションの作成に失敗しました。再試行してください",
       "piRemoteUnsupported": "Pi はローカルでのみ動作し、SSH リモートホストは利用できません。このホストを使うには Claude または Codex に切り替えてください。",
       "localWorktreeCleanupPending": "前回のローカル worktree セッションのクリーンアップが完了していません。完了後に再試行してください。",
+      "worktreeTemporaryLocation": "このリポジトリはシステムの一時フォルダにあります。古いファイルは定期的に削除されるため、この worktree の変更が失われる可能性があります。長期の作業は別のフォルダで行ってください。",
       "remoteWorktreeCleanupPending": "前回のリモート worktree はまだクリーンアップ待ちです。デバイスを再接続してから再試行してください。",
       "remoteWorktreeCleanupOpenSettings": "worktree のクリーンアップ",
       "remoteWorktreeCleanup": {
@@ -19809,6 +19811,7 @@
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」のクリーンアップが一時停止しています",
           "worktreeRecycleConflictDesc": "未解決の Git マージ競合のため自動クリーンアップを停止しました。競合を解決するかディレクトリを保持してください。",
           "worktreeRecycleSubmoduleDesc": "初期化済みの Git サブモジュールがあるため自動クリーンアップを停止しました。手動で削除するかディレクトリを保持してください。",
+          "worktreeRecycleMissingDesc": "ディレクトリの Git 情報が失われています。システムによって削除されたか、移動された可能性があります。自動クリーンアップを停止しました。不要であれば手動で削除するか、ディレクトリを保持してください。",
           "worktreeRecycleIdentityDesc": "自動クリーンアップを続行する前にディレクトリの確認が必要です。",
           "worktreeRecycleStorageDesc": "ディスク容量または権限の問題により自動クリーンアップが停止しました。",
           "worktreeRecycleIntegrityDesc": "バックアップの検証に失敗したため、ディレクトリをそのまま保持しました。",
