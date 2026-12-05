@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { renameSyncWithRetry } from '../utils/atomicWriteFile.js';
 import { readBoundedFileNoFollowSync } from '../utils/readBoundedFile.js';
 import { createHmac, randomBytes } from 'node:crypto';
 
@@ -480,7 +481,7 @@ export function createOverrideSettingsFile<T>(options: {
       return;
     }
     const file = options.filePath();
-    const tmp = `${file}.tmp`;
+    const tmp = `${file}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`;
     const serialized = JSON.stringify(overrides, null, 2);
     if (
       options.maxBytes !== undefined &&
@@ -489,8 +490,21 @@ export function createOverrideSettingsFile<T>(options: {
       throw new Error(`file exceeds ${options.maxBytes} byte limit`);
     }
     fs.mkdirSync(pathDirname(file), { recursive: true });
-    fs.writeFileSync(tmp, serialized, 'utf-8');
-    fs.renameSync(tmp, file);
+    const fd = fs.openSync(tmp, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
+      | (fs.constants.O_NOFOLLOW ?? 0), 0o600);
+    let replaced = false;
+    try {
+      try {
+        fs.writeFileSync(fd, serialized, 'utf-8');
+        fs.fsyncSync(fd);
+      } finally { fs.closeSync(fd); }
+      renameSyncWithRetry(tmp, file, true);
+      replaced = true;
+    } finally {
+      if (!replaced) {
+        try { fs.rmSync(tmp, { force: true }); } catch { /* Preserve the original write error. */ }
+      }
+    }
     cachedFileIdentity = statFileIdentity();
     cachedResolvedPath = file;
     cachedScopeKey = options.scopeKey?.();
