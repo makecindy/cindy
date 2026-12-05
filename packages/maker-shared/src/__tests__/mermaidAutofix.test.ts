@@ -33,6 +33,8 @@ describe('repairMermaidSource', () => {
   it.each([
     ['subgraph S [输入 → 输出]', 'subgraph S ["输入 → 输出"]'],
     ['subgraph S[输入 → 输出]', 'subgraph S ["输入 → 输出"]'],
+    ['subgraph S  [输入 → 输出]', 'subgraph S  ["输入 → 输出"]'],
+    ['subgraph S\t[输入 → 输出]', 'subgraph S\t["输入 → 输出"]'],
     ['subgraph 输入 → 输出', 'subgraph "输入 → 输出"'],
   ])('subgraph 标题中的 unicode 箭头加引号保留，修复其中的连线 (%s)', (header, repaired) => {
     expect(repairMermaidSource(`flowchart TD\n${header}\nA → B\nend`)).toBe(

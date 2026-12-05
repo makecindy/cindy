@@ -166,7 +166,7 @@ function makeNodeLabelQuoter(re: RegExp, open: string, close: string) {
     });
 }
 
-const SUBGRAPH_BRACKET_TITLE_RE = /^(\s*subgraph\s+[A-Za-z0-9_-]+ \[)([^[\]"]+)(\]\s*)$/;
+const SUBGRAPH_BRACKET_TITLE_RE = /^(\s*subgraph\s+[A-Za-z0-9_-]+[ \t]+\[)([^[\]"]+)(\]\s*)$/;
 const SUBGRAPH_BARE_TITLE_RE = /^(\s*subgraph\s+)([^\s"[\];][^"[\];]*?)(\s*)$/;
 
 /**
