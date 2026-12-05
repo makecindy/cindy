@@ -5,6 +5,7 @@ import { useCodexContextWindow } from '@/hooks/useCodexContextWindow';
 import { getModelsForVendor } from '@/lib/modelDefinitions';
 import { resolveDisplayContextWindow } from '@/lib/contextWindow';
 import { ContextWindowBudgetChip } from './ContextWindowBudgetChip';
+import { ContextBreakdownSection } from './ContextBreakdownSection';
 import appI18n from 'i18next';
 
 /** Format a token count with K/M suffix: 200000 → "200K", 1000000 → "1M". */
@@ -45,6 +46,7 @@ export function ContextCapacityRing({
   reportedOnly = false,
   verifiedContextWindow,
   deviceId,
+  remoteHostId,
   onCompact,
   providers,
   disabled,
@@ -63,6 +65,8 @@ export function ContextCapacityRing({
   verifiedContextWindow?: number | null;
   /** device-link 远程会话所属被控端 id;按被控端能力查 contextWindow(本机会话 undefined,行为不变)。 */
   deviceId?: string;
+  /** SSH 远程会话所属 hostId(本机会话 undefined / null)。 */
+  remoteHostId?: string | null;
   /** 提供时在圆环浮层里显示手动压缩操作，沿用已有确认流程。 */
   onCompact?: () => void;
   providers?: ComponentProps<typeof ContextWindowBudgetChip>['providers'];
@@ -236,6 +240,16 @@ export function ContextCapacityRing({
           </details>
         </div>
       )}
+      {sessionId && !reportedOnly && !deviceId && !remoteHostId && (
+        <ContextBreakdownSection
+          sessionId={sessionId}
+          deviceId={deviceId}
+          remoteHostId={remoteHostId}
+          contextTokens={usedTokens}
+          contextWindow={contextWindow}
+          inspectTrigger={contextInspection}
+        />
+      )}
     </div>
   );
 
@@ -251,7 +265,7 @@ export function ContextCapacityRing({
         deviceId={deviceId}
         disabled={disabled}
         details={details}
-        onInspect={vendorKey === 'codex' ? () => setContextInspection((n) => n + 1) : undefined}
+        onInspect={() => setContextInspection((n) => n + 1)}
         onCompact={onCompact}
       >
         {ringContent}
