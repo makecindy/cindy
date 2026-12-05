@@ -32,7 +32,7 @@ export function renameSyncWithRetry(from: string, to: string, retryWindowsPermis
 
 /** The caller owns the returned staging path, which was exclusively created beside the destination. */
 export function stageExclusiveFileSync(file: string, content: string, mode: number, suffix = '.tmp'): string {
-  const temporary = file + '.' + crypto.randomUUID() + suffix;
+  const temporary = path.join(path.dirname(file), '.cindy-' + crypto.randomUUID() + suffix);
   const fd = fs.openSync(temporary, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_EXCL
     | (fs.constants.O_NOFOLLOW ?? 0), mode);
   try {

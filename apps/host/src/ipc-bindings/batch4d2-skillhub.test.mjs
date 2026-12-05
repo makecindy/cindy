@@ -49,7 +49,8 @@ test('production SkillHub edits obey the original project, owner and hold grants
   const project = path.join(root, 'project');
   const absolutePath = path.join(project, '.claude', 'skills', 'fixture');
   const mdPath = path.join(absolutePath, 'SKILL.md');
-  const note = path.join(absolutePath, 'note.txt');
+  const noteName = 'n'.repeat(215) + '.txt';
+  const note = path.join(absolutePath, noteName);
   const original = '---\nname: fixture\ndescription: fixture\n---\nOriginal';
   const updated = original.replace('Original', 'Updated');
   fs.mkdirSync(profile);
@@ -216,7 +217,7 @@ test('production SkillHub edits obey the original project, owner and hold grants
   let stage;
   const trackStage = t.mock.method(fs, 'openSync', (file, ...args) => {
     const fd = open(file, ...args);
-    if (typeof file === 'string' && file.startsWith(mdPath + '.') && file.endsWith('.xdt-tmp')) stage = fd;
+    if (typeof file === 'string' && path.dirname(file) === absolutePath && file.endsWith('.xdt-tmp')) stage = fd;
     return fd;
   });
   const nativeRename = fs.renameSync;
@@ -238,7 +239,7 @@ test('production SkillHub edits obey the original project, owner and hold grants
   }
   assert.equal(switches, 0, 'A revoked project must never enter the directory switch');
   assert.equal(fs.readFileSync(mdPath, 'utf8'), updated);
-  assert.deepEqual(fs.readdirSync(absolutePath).sort(), ['SKILL.md', 'SKILL.md.xdt-tmp', 'note.txt']);
+  assert.deepEqual(fs.readdirSync(absolutePath).sort(), ['SKILL.md', 'SKILL.md.xdt-tmp', noteName]);
   const renamed = await rename();
   assert.deepEqual(renamed, { success: true, newAbsolutePath: path.join(path.dirname(absolutePath), 'new-fixture') });
   assert.match(fs.readFileSync(path.join(renamed.newAbsolutePath, 'SKILL.md'), 'utf8'), /name: new-fixture[\s\S]+Updated/);
