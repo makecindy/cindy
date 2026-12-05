@@ -109,6 +109,12 @@ export type UtilityTextRequestOptions = {
   signal?: AbortSignal;
   /** Provider-native system/instructions text, kept separate from reference data. */
   systemPrompt?: string;
+  /** Low-trust reference data (e.g. session transcript excerpt), kept out of provider system/instructions. */
+  referenceContext?: string;
+  /** Mark stable referenceContext prefix for upstream ephemeral prompt caching when supported. */
+  cacheReferenceContext?: boolean;
+  /** Stable cache key (e.g. per-session) passed to Responses `prompt_cache_key` when supported. */
+  promptCacheKey?: string;
   onText?: (text: string) => void;
   /** Additional output-shape instruction (mainly for Responses-compatible routes). */
   responseInstructions?: string;
@@ -1203,6 +1209,9 @@ async function requestExplicitProviderText(
       disableReasoning: opts.disableReasoning,
       signal: opts.signal,
       systemPrompt: opts.systemPrompt,
+      referenceContext: opts.referenceContext,
+      cacheReferenceContext: opts.cacheReferenceContext,
+      promptCacheKey: opts.promptCacheKey,
       onText: opts.onText,
       responseInstructions: opts.responseInstructions,
       validateResponse: opts.validateResponse,
@@ -1326,6 +1335,9 @@ async function requestExplicitProviderText(
         disableReasoning: requestOpts?.disableReasoning,
         signal: requestOpts?.signal,
         systemPrompt: requestOpts?.systemPrompt,
+        referenceContext: requestOpts?.referenceContext,
+        cacheReferenceContext: requestOpts?.cacheReferenceContext,
+        promptCacheKey: requestOpts?.promptCacheKey,
         onText: requestOpts?.onText,
         responseInstructions: requestOpts?.responseInstructions,
         beforeDispatch: async () => {
@@ -1401,6 +1413,9 @@ async function requestBuiltinProviderText(
     disableReasoning?: boolean;
     signal?: AbortSignal;
     systemPrompt?: string;
+    referenceContext?: string;
+    cacheReferenceContext?: boolean;
+    promptCacheKey?: string;
     onText?: (text: string) => void;
     responseInstructions?: string;
     validateResponse?: (text: string) => boolean;
@@ -1497,6 +1512,9 @@ async function requestBuiltinProviderText(
         timeoutMs: requestOpts?.timeoutMs ?? input.timeoutMs,
         signal: requestOpts?.signal ?? input.signal,
         systemPrompt: requestOpts?.systemPrompt,
+        referenceContext: requestOpts?.referenceContext,
+        cacheReferenceContext: requestOpts?.cacheReferenceContext,
+        promptCacheKey: requestOpts?.promptCacheKey,
         onText: requestOpts?.onText,
         responseInstructions: requestOpts?.responseInstructions,
         beforeDispatch: requestOpts?.beforeDispatch
@@ -1602,6 +1620,9 @@ async function requestBuiltinProviderText(
             supportsMaxOutputTokens: false,
             signal,
             systemPrompt: requestOpts?.systemPrompt,
+            referenceContext: requestOpts?.referenceContext,
+            cacheReferenceContext: requestOpts?.cacheReferenceContext,
+            promptCacheKey: requestOpts?.promptCacheKey,
             onText: requestOpts?.onText,
             responseInstructions: requestOpts?.responseInstructions,
             beforeDispatch: requestOpts?.beforeDispatch
@@ -1665,6 +1686,9 @@ async function requestBuiltinProviderText(
         timeoutMs: requestOpts?.timeoutMs ?? input.timeoutMs,
         signal: requestOpts?.signal ?? input.signal,
         systemPrompt: requestOpts?.systemPrompt,
+        referenceContext: requestOpts?.referenceContext,
+        cacheReferenceContext: requestOpts?.cacheReferenceContext,
+        promptCacheKey: requestOpts?.promptCacheKey,
         onText: requestOpts?.onText,
         responseInstructions: requestOpts?.responseInstructions,
         beforeDispatch: requestOpts?.beforeDispatch
@@ -1785,7 +1809,7 @@ async function resolveCodexCandidate(
       model: profile.model,
       transport: profile.transport,
       profile,
-      execute: (prompt, opts) => maker.oneShot(agentKind, prompt, {
+      execute: (prompt, opts) => maker.oneShot(agentKind, opts?.referenceContext ? `${opts.referenceContext}\n\n${prompt}` : prompt, {
         source: opts?.source,
         sessionId: opts?.sessionId,
         providerId: utilityProfileRouteProviderId(profile),
@@ -1836,6 +1860,9 @@ function resolveLiteLlmCandidate(profile: UtilityModelProfile): UtilityTextCandi
         disableReasoning: opts?.disableReasoning,
         signal: opts?.signal,
         systemPrompt: opts?.systemPrompt,
+        referenceContext: opts?.referenceContext,
+        cacheReferenceContext: opts?.cacheReferenceContext,
+        promptCacheKey: opts?.promptCacheKey,
         onText: opts?.onText,
         responseInstructions: opts?.responseInstructions,
         beforeDispatch: opts?.beforeDispatch
@@ -1862,6 +1889,9 @@ async function requestLiteLlmText(input: {
   disableReasoning?: boolean;
   signal?: AbortSignal;
   systemPrompt?: string;
+  referenceContext?: string;
+  cacheReferenceContext?: boolean;
+  promptCacheKey?: string;
   onText?: (text: string) => void;
   responseInstructions?: string;
   /** Async final dispatch fence, including owner/settings checks. */
@@ -1879,6 +1909,9 @@ async function requestLiteLlmText(input: {
     const instructions = [input.systemPrompt, input.responseInstructions]
       .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
       .join('\n');
+    const referenceContext = typeof input.referenceContext === 'string' && input.referenceContext.trim().length > 0
+      ? input.referenceContext
+      : undefined;
     let maxTokens = input.maxTokens;
     const send = async () => {
       if (input.beforeDispatch && !(await input.beforeDispatch())) {
@@ -1909,6 +1942,12 @@ async function requestLiteLlmText(input: {
                   content: instructions,
                 }]
               : []),
+            ...(referenceContext
+              ? [{
+                  role: 'user',
+                  content: referenceContext,
+                }]
+              : []),
             { role: 'user', content: input.prompt },
           ],
         }),
@@ -1918,14 +1957,14 @@ async function requestLiteLlmText(input: {
     if (!response.ok) {
       // This path always carries the Cindy AI key to the Cindy gateway.
       if (response.status === 401) reportCindyGatewayKeyRejected(input.apiKey);
-      const metadata = await observeRejectedResponse(response, 'chat-completions', input.model, [input.apiKey], [input.prompt, instructions]);
+      const metadata = await observeRejectedResponse(response, 'chat-completions', input.model, [input.apiKey], [input.prompt, instructions, referenceContext ?? '']);
       throw new UtilityTextExecutionError(metadata);
     }
     const readBody = async (reply: typeof response) => {
       const parsed = await reply.json() as ChatCompletionBody;
       const failed = parsed && 'error' in parsed && parsed.error != null;
       const failure = failed ? checkProviderEnvelope(JSON.stringify({ error: parsed.error, message: parsed.message, code: parsed.code }),
-        reply.status, [input.apiKey], [input.prompt, instructions]) : undefined;
+        reply.status, [input.apiKey], [input.prompt, instructions, referenceContext ?? '']) : undefined;
       await recordUsage(parseAuxiliaryTokens(parsed, 'chat-completions'), 'chat-completions', input.model,
         typeof parsed?.model === 'string' ? parsed.model : undefined, failed);
       if (failure) throw failure;
@@ -2077,6 +2116,9 @@ async function requestProviderHttpText(input: {
   signal?: AbortSignal;
   /** Provider-native system text, never concatenated with untrusted reference data. */
   systemPrompt?: string;
+  referenceContext?: string;
+  cacheReferenceContext?: boolean;
+  promptCacheKey?: string;
   onText?: (text: string) => void;
   /** Additional output-shape instructions. */
   responseInstructions?: string;
@@ -2103,6 +2145,9 @@ async function requestProviderHttpText(input: {
     const instructions = [input.systemPrompt, input.responseInstructions]
       .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
       .join('\n');
+    const referenceContext = typeof input.referenceContext === 'string' && input.referenceContext.trim().length > 0
+      ? input.referenceContext
+      : undefined;
     const targetFor = (step: UtilityRequestStep): ProviderWireTarget => {
       const target = input.targets[step.wire];
       if (!target) throw new UtilityTextExecutionError({ reason: 'request_failed' });
@@ -2118,9 +2163,9 @@ async function requestProviderHttpText(input: {
         .flatMap(([, value]) => [value, value.replace(/^[A-Za-z][A-Za-z0-9._-]*\s+/, '')]);
     };
     const rejected = (response: Awaited<ReturnType<typeof undiciFetch>>, step: UtilityRequestStep) =>
-      observeRejectedResponse(response, step.wire, targetFor(step).model, secretsFor(step), [input.prompt, instructions]);
+      observeRejectedResponse(response, step.wire, targetFor(step).model, secretsFor(step), [input.prompt, instructions, referenceContext ?? '']);
     const read = (response: Awaited<ReturnType<typeof undiciFetch>>, step: UtilityRequestStep) =>
-      observedStream(response, step.wire, targetFor(step).model, raw => checkProviderEnvelope(raw, response.status, secretsFor(step), [input.prompt, instructions]), input.onText);
+      observedStream(response, step.wire, targetFor(step).model, raw => checkProviderEnvelope(raw, response.status, secretsFor(step), [input.prompt, instructions, referenceContext ?? '']), input.onText);
     const buildBody = (step: UtilityRequestStep, raisedBudget?: number): Record<string, unknown> => {
       const { model, defaultMaxTokens } = targetFor(step);
       const minimal = step.minimalBody === true;
@@ -2128,6 +2173,14 @@ async function requestProviderHttpText(input: {
       const effort = rung.kind === 'effort' ? rung.effort : undefined;
       const maxTokens = raisedBudget ?? (minimal ? undefined : input.maxTokens);
       if (step.wire === 'anthropic-messages') {
+        const userContent = referenceContext
+          ? [
+              input.cacheReferenceContext && !minimal
+                ? { type: 'text', text: referenceContext, cache_control: { type: 'ephemeral' } }
+                : { type: 'text', text: referenceContext },
+              { type: 'text', text: input.prompt },
+            ]
+          : input.prompt;
         return {
           model,
           // Anthropic API 协议必填 max_tokens。缺省由调用方以模型目录声明的
@@ -2138,7 +2191,7 @@ async function requestProviderHttpText(input: {
           ...(rung.kind === 'off' ? { thinking: { type: 'disabled' } } : {}),
           ...(effort ? { output_config: { effort } } : {}),
           ...(input.onText ? { stream: true } : {}),
-          messages: [{ role: 'user', content: input.prompt }],
+          messages: [{ role: 'user', content: userContent }],
         };
       }
       const chatOffViaCompat = step.wire === 'chat-completions'
@@ -2148,8 +2201,14 @@ async function requestProviderHttpText(input: {
       const body: Record<string, unknown> = step.wire === 'responses'
         ? {
           model,
-          input: [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: input.prompt }] }],
+          input: [
+            ...(referenceContext
+              ? [{ type: 'message', role: 'user', content: [{ type: 'input_text', text: referenceContext }] }]
+              : []),
+            { type: 'message', role: 'user', content: [{ type: 'input_text', text: input.prompt }] },
+          ],
           ...(instructions ? { instructions } : {}),
+          ...(!minimal && input.promptCacheKey ? { prompt_cache_key: input.promptCacheKey } : {}),
           ...(!minimal ? { store: false, stream: true } : {}),
           ...(maxTokens !== undefined && input.supportsMaxOutputTokens !== false
             ? { max_output_tokens: Math.max(maxTokens, RESPONSES_MIN_OUTPUT_TOKENS) }
@@ -2173,6 +2232,7 @@ async function requestProviderHttpText(input: {
           ...(input.onText ? { stream: true, ...(!minimal ? { stream_options: { include_usage: true } } : {}) } : {}),
           messages: [
             ...(instructions ? [{ role: 'system', content: instructions }] : []),
+            ...(referenceContext ? [{ role: 'user', content: referenceContext }] : []),
             { role: 'user', content: input.prompt },
           ],
         };
@@ -2597,6 +2657,9 @@ async function requestCustomProviderText(input: {
   disableReasoning?: boolean;
   signal?: AbortSignal;
   systemPrompt?: string;
+  referenceContext?: string;
+  cacheReferenceContext?: boolean;
+  promptCacheKey?: string;
   onText?: (text: string) => void;
   responseInstructions?: string;
   beforeDispatch?: () => Promise<boolean>;
@@ -2684,6 +2747,9 @@ async function requestCustomProviderText(input: {
     isOllama: input.isOllama,
     signal: input.signal,
     systemPrompt: input.systemPrompt,
+    referenceContext: input.referenceContext,
+    cacheReferenceContext: input.cacheReferenceContext,
+    promptCacheKey: input.promptCacheKey,
     onText: input.onText,
     responseInstructions: input.responseInstructions,
     beforeDispatch: input.beforeDispatch,

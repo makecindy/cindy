@@ -281,3 +281,47 @@ export function resolveOneshotCatalogModel(
   }
   return null;
 }
+
+/**
+ * 将活跃本机会话的 (providerId, agentKind, model) 校验并解析为可执行的 oneshot 路由。
+ * 所有非 Pi 与 Pi 会话统一经过供应商启用、结构可路由(isRoutableForOneshot)、直连校验
+ * 与凭证探测(hasCredential)：例如内置 Claude 订阅(anthropic)仅供 CLI 使用，这里返回
+ * null，交由调用方回落至插件选定模型或系统辅助模型链，避免强钉不可执行路由而报错。
+ */
+export function resolveOneshotSessionRoute(
+  catalog: Catalog,
+  overrides: ModelDisableOverrides | undefined,
+  session: { providerId?: string | null; agentKind?: string | null; model?: string | null },
+  providerOrder?: readonly string[],
+  hasCredential?: OneshotCredentialProbe,
+): { providerId: string; agentKind: AgentKind; model: string } | null {
+  const wanted = session.model?.trim() ?? '';
+  if (!wanted || session.agentKind === 'acp') return null;
+
+  const explicitProviderId = session.providerId?.trim() || undefined;
+  const candidateProviders = explicitProviderId
+    ? catalog.providers.filter((p) => p.id === explicitProviderId)
+    : orderedProviders(catalog, providerOrder);
+
+  let targetAgents: readonly AgentKind[];
+  if (!session.agentKind || session.agentKind === 'pi') {
+    targetAgents = ONESHOT_ROUTE_AGENTS;
+  } else {
+    const normalized = session.agentKind === 'cc' ? 'claude-code' : session.agentKind;
+    if (normalized !== 'codex' && normalized !== 'claude-code' && normalized !== 'pi') return null;
+    targetAgents = [normalized];
+  }
+
+  for (const provider of candidateProviders) {
+    if (isProviderDisabled(overrides, provider.id)) continue;
+    for (const agentKind of targetAgents) {
+      if (!isRoutableForOneshot(provider, agentKind)) continue;
+      if (hasCredential && !hasCredential(provider, agentKind)) continue;
+      const hit = (provider.models[agentKind] ?? []).find(
+        (m) => m.id === wanted && isChatModel(m, provider) && !isModelDisabled(overrides, provider.id, m.id),
+      );
+      if (hit) return { providerId: provider.id, agentKind, model: hit.id };
+    }
+  }
+  return null;
+}
