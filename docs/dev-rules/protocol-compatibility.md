@@ -14,6 +14,6 @@
 
 ## 本机企业模型转发
 
-在既有宿主选型 `acp-plugin:<实例>:<引擎>@<供应商>` 上，v3 `harnesses[].enterpriseModelRelay?: { protocol: 'anthropic-messages' }` 独立声明企业 BYOK 能力。仅当前组织市场来源或当前组织 Forge 作者自测，且 receipt `approvedEnterpriseModelRelay` 记录本引擎时可用；旧 receipt 缺字段不授权、不迁移，普通引擎和宿主代理不变。声明格式由 plugin-protocol 校验；存量快照只忽略不合规的企业转发字段而保留普通引擎。
+在既有宿主选型 `acp-plugin:<实例>:<引擎>@<供应商>` 上，v3 `harnesses[].enterpriseModelRelay?: { protocol: 'anthropic-messages' }` 独立声明企业 BYOK 能力。仅当前组织市场来源或当前组织 Forge 作者自测，且 receipt `approvedEnterpriseModelRelay` 记录本引擎时可用；旧 receipt 缺字段不授权、不迁移，普通引擎和宿主代理不变。`enterpriseModelRelay` 对象只允许 `protocol`，旧宿主会拒装在对象内新增字段的包；扩展只在同一个引擎声明中追加可选的同级字段。声明格式由 plugin-protocol 校验；存量快照只忽略不合规的企业转发字段而保留普通引擎。
 
-Desktop 本机以固定 argv `--cindy-enterprise-model-relay-url` 和两个仅包装进程可用的环境变量 `CINDY_ENTERPRISE_MODEL_RELAY_TOKEN` / `CINDY_ENTERPRISE_MODEL_RELAY_METADATA` 交付。只允许该进程选中的一对企业供应商和对话模型，真凭证只在 Main 的 HTTPS 出站使用，不跟随重定向。只开放 `POST /v1/messages`；本地鉴权失败不出网。没有 ACP、Device Link 或中转协议变更；旧 Host 不发这些参数。本机任务允许同账号远程操作和共享任务访客发消息，仍以执行电脑当前账号复核授权与归属用量；第一版不支持 Node Host、在其它电脑执行或通过供应商分享借用。作者契约见随包手册「本机引擎使用企业模型」。
+Desktop 本机以固定 argv `--cindy-enterprise-model-relay-url` 和两个仅包装进程可用的环境变量 `CINDY_ENTERPRISE_MODEL_RELAY_TOKEN` / `CINDY_ENTERPRISE_MODEL_RELAY_METADATA` 交付。只允许该进程选中的一对企业供应商和对话模型，真凭证只在 Main 的 HTTPS 出站使用，不跟随重定向。只开放 `POST /v1/messages`；本地鉴权失败不出网。没有 ACP、Device Link 或中转协议变更；旧 Host 不发这些参数。本机任务允许同账号远程操作和共享任务访客发消息，仍以执行电脑当前账号复核授权与归属用量；第一版不支持 Node Host、在其它电脑执行或通过供应商分享借用。现有 argv、环境变量名称及元数据字段含义不变；元数据扩展只追加可选字段。Bearer 是当前会话包装进程有时限、可重复使用的凭证，不是每次请求用一次。`models.enterprisePluginRelay` 只说明这个宿主支持同一套进程契约，不表示某条远程路由可用。作者契约见随包手册「本机引擎使用企业模型」。
