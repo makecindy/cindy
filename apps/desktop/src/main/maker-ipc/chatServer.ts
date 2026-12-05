@@ -82,6 +82,7 @@ import { readAllRoomMessages } from '../companion-cloud/room.js';
 import type { ChatMaskState, ChatMaskSettings, ChatMaskMention } from '../../shared/botGroupChat.js';
 import { groupRepositoryKey, groupRepositoryLabel, parseGroupRepository, readGroupRepository, type GroupRepository } from '../../shared/botGroupChat.js';
 import { createChatExecutionCore, type Execution, type ServerPlan } from './chatExecutionCore.js';
+import { isPermanentMediaDownloadFailure } from './chatServerMediaCore.js';
 import { desktopChatExecutionPorts } from './chatExecution.desktop.js';
 import { createChatServerAgentTools } from './chatServerAgentTools.js';
 import { discussionSource } from './chatExecutionPlans.js';
@@ -1988,7 +1989,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (typeof status === 'number' && status >= 400 && status < 500 && status !== 408 && status !== 429) return 30_000;
     return ATTACHMENT_RETRY_BACKOFF_MS[Math.min(Math.max(0, failures - 1), ATTACHMENT_RETRY_BACKOFF_MS.length - 1)]!;
   };
-  const downloads = new Map<string, { value?: BotGroupAttachment; retryAt: number; generation: number; failures: number; cleanupRetries: number; imageCacheCleared?: boolean }>();
+  const downloads = new Map<string, { value?: BotGroupAttachment; retryAt: number; generation: number; failures: number; cleanupRetries: number; imageCacheCleared?: boolean; permanent?: boolean }>();
   // A page's attachments settle close together; coalesce them into one incremental
   // `attachments` push instead of re-reading the whole room and sidebar list per file.
   const attachmentRefreshes = new Map<string, ReturnType<typeof setTimeout>>();
@@ -2073,7 +2074,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
     if (forceRetry && cached && !cached.value && (cached.retryAt !== Infinity || attachmentCleanupRetries.has(key))) {
       cached = undefined;
     }
-    if (!cached || (!cached.value && Date.now() >= cached.retryAt)) {
+    if (!cached || (!cached.value && !cached.permanent && Date.now() >= cached.retryAt)) {
       const pendingRetry = attachmentCleanupRetries.get(key);
       if (pendingRetry) {
         clearTimeout(pendingRetry);
@@ -2083,7 +2084,7 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
       cached = { retryAt: Infinity, generation: media.cacheGeneration, failures: priorFailures, cleanupRetries: priorCleanupRetries };
       downloads.set(key, cached);
       const entry = cached;
-      void media.download(roomId, mediaId).then(value => {
+      void media.download(roomId, mediaId, forceRetry ? { forceRetry: true } : undefined).then(value => {
         if (!current() || downloads.get(key) !== entry) return;
         if (value.category === 'image' && entry.generation !== media.cacheGeneration) {
           if (entry.cleanupRetries < MAX_ATTACHMENT_CLEANUP_RETRIES) {
@@ -2109,7 +2110,13 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
           return;
         }
         entry.failures += 1;
-        entry.retryAt = Date.now() + attachmentRetryDelayMs(error, entry.failures);
+        if (isPermanentMediaDownloadFailure(error)) {
+          entry.permanent = true;
+          entry.retryAt = 0;
+        } else {
+          entry.permanent = false;
+          entry.retryAt = Date.now() + attachmentRetryDelayMs(error, entry.failures);
+        }
         attachmentsChanged(roomId, attachmentPlaceholder(mediaId, fallbackName, 'unavailable'));
       });
     }

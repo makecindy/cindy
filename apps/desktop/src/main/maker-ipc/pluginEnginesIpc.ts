@@ -219,6 +219,7 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
     // (older phones and computers included) already keeps out of new tasks.
     availability: settings.suspended ? { state: 'unavailable', reason: 'suspended' } : harness.availability,
     ...(harness.reportsUsage ? { reportsUsage: true } : {}),
+    ...(key === harness.key && harness.hostToolsOnly === true ? { hostToolsOnly: true as const } : {}),
     models: off ? listed.filter((model) => !off.has(model.id)) : listed,
     ...enginePermissionModes(harness),
     remoteUse: remoteUseAccess?.read(harness) ?? {

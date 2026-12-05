@@ -255,6 +255,8 @@ export interface OpenAcpSessionOptions {
   cwd: string;
   clientInfo: AcpClientInfo;
   mcpServers?: readonly AcpMcpServer[];
+  /** A remote application's sole MCP server and its host-assigned history directory. */
+  hostToolsOnly?: { mcpName: string; storageDirectory: string };
   /**
    * Names in `mcpServers` the task cannot run without (for a task whose files are on another
    * computer, the server that replaces the agent's own file and command tools). An agent that
@@ -489,6 +491,8 @@ class AcpRouter {
   private replayCutoff = 0;
   private announced = new Set<string>();
 
+  constructor(private readonly hostToolsOnly: boolean) {}
+
   notification(method: string, params: AcpRecord): void {
     if (this.target) {
       this.target.handleNotification(method, params);
@@ -501,6 +505,8 @@ class AcpRouter {
       if (childId && this.announced.size < 1024) this.announced.add(childId);
     }
     if (STATE_UPDATES.has(update.sessionUpdate) || update.sessionUpdate === 'subagent_update'
+      || (this.hostToolsOnly && this.buffered.length < 2048
+        && (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update'))
       || (this.buffered.length < 2048 && typeof params.sessionId === 'string' && this.announced.has(params.sessionId))) this.buffered.push(params);
   }
 
@@ -587,7 +593,7 @@ export function canonicalAcpCwd(cwd: string): string {
 }
 
 export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSession> {
-  const router = new AcpRouter();
+  const router = new AcpRouter(!!opts.hostToolsOnly);
   const connection = new AcpConnection(opts.transport, {
     ...(opts.logger ? { logger: opts.logger } : {}),
     ...(opts.requestTimeoutMs !== undefined ? { requestTimeoutMs: opts.requestTimeoutMs } : {}),
@@ -602,8 +608,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       clientCapabilities: {
         fs: { readTextFile: false, writeTextFile: false },
         terminal: false,
-        subagents: {},
-        elicitation: { form: {} },
+        ...(!opts.hostToolsOnly ? { subagents: {}, elicitation: { form: {} } } : {}),
       },
       clientInfo: { name: opts.clientInfo.name, version: opts.clientInfo.version, ...(opts.clientInfo.title ? { title: opts.clientInfo.title } : {}) },
     }));
@@ -628,11 +633,18 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     }
     const missing = (opts.requiredMcpServers ?? []).filter((name) => !accepted.some((server) => server.name === name));
     if (missing.length > 0) throw new AcpRequiredMcpUnavailableError(missing);
+    const application = opts.hostToolsOnly;
+    if (application && (accepted.length !== 1 || accepted[0]?.name !== application.mcpName)) {
+      throw new AcpRequiredMcpUnavailableError([application.mcpName]);
+    }
     const additionalDirs = !opts.reviewMode && init.agentCapabilities.sessionCapabilities.additionalDirectories
       ? userExtraDirsForHandshake(opts.extraDirs, opts.libraryRoot)
       : [];
     const additionalDirsField = additionalDirs.length > 0 ? { additionalDirectories: additionalDirs } : {};
     const sessionParams: AcpRecord = { cwd: canonicalAcpCwd(opts.cwd), mcpServers: accepted, ...additionalDirsField };
+    if (application) {
+      sessionParams._meta = { cindy: { hostToolsOnly: true, storageDirectory: application.storageDirectory } };
+    }
     if (init.agentCapabilities.sessionCapabilities.systemPrompt && opts.personalSystemPrompt) {
       sessionParams.systemPrompt = { mode: 'append', content: [{ type: 'text', text: opts.personalSystemPrompt }] };
     }
@@ -678,6 +690,9 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       outcome = 'new';
     }
 
+    if (application && asRecord(asRecord(result._meta).cindy).hostToolsOnly !== true) {
+      throw new Error('[ACP_HOST_TOOLS_ONLY_UNCONFIRMED] The plugin engine did not confirm application tools only.');
+    }
     const acceptedMcpServers = accepted.map((server) => server.name);
     const session = new AcpSession({
       connection,
@@ -906,6 +921,7 @@ export class AcpSession {
   private readonly connection: AcpConnection;
   private readonly cwd: string;
   private readonly reviewMode: boolean;
+  private readonly hostToolsOnly: boolean;
   private readonly reviewReadGrants: readonly ReviewReadGrant[];
   private extraDirs: string[];
   private readonly boundAdditionalDirs: string[];
@@ -1035,6 +1051,7 @@ export class AcpSession {
     this.imagePromptByteLimit = init.options.imagePromptByteLimit;
     this.cwd = init.options.cwd;
     this.reviewMode = init.options.reviewMode === true;
+    this.hostToolsOnly = !!init.options.hostToolsOnly;
     this.reviewReadGrants = this.reviewMode ? [...(init.options.reviewReadGrants ?? [])] : [];
     this.extraDirs = this.reviewMode ? [] : [...new Set((init.options.extraDirs ?? []).map((dir) => dir.trim()).filter(Boolean))];
     this.boundAdditionalDirs = this.reviewMode || !init.init.agentCapabilities.sessionCapabilities.additionalDirectories
@@ -1942,6 +1959,19 @@ export class AcpSession {
   handleNotification(method: string, params: AcpRecord, replay = false): void {
     if (method !== 'session/update' || typeof params.sessionId !== 'string') return;
     const update = asRecord(params.update);
+    if (this.hostToolsOnly) {
+      if (this.closing || this.ended) return;
+      if (update.sessionUpdate === 'subagent_update') {
+        if (!replay) this.stopForHostToolsOnlyViolation();
+        return;
+      }
+      if (update.sessionUpdate === 'tool_call' || update.sessionUpdate === 'tool_call_update') {
+        if (!replay && (params.sessionId !== this.id || !this.isApplicationToolCall(update, update.sessionUpdate === 'tool_call_update'))) {
+          this.stopForHostToolsOnlyViolation();
+        }
+        if (replay || this.closing || params.sessionId !== this.id) return;
+      }
+    }
     if (replay && update.sessionUpdate === 'subagent_update') {
       this.subagents.announce(this.id, params.sessionId, update, true);
       return;
@@ -2049,14 +2079,32 @@ export class AcpSession {
   /** @internal Called by the connection router. */
   async handleRequest(method: string, params: AcpRecord, signal: AbortSignal): Promise<unknown> {
     if (method === 'session/request_permission' && (params.sessionId === this.id || this.subagents.get(params.sessionId))) {
+      if (this.hostToolsOnly && (this.closing || !this.isApplicationToolCall(params.toolCall, true))) {
+        return { outcome: selected(firstOfKind(normalizePermissionOptions(params.options), ['reject_once'])) };
+      }
       return { outcome: await this.decidePermission(params, signal) };
     }
-    if (method === ACP_ELICITATION_CREATE_METHOD
+    if (!this.hostToolsOnly && method === ACP_ELICITATION_CREATE_METHOD
       && (params.sessionId === undefined || params.sessionId === this.id || this.subagents.get(params.sessionId))) {
       return this.handleElicitation(params, signal);
     }
     // fs/* and terminal/* are not advertised in phase 1.
     throw methodNotFound(method);
+  }
+
+  private isApplicationToolCall(value: unknown, allowKnownId: boolean): boolean {
+    const fields = normalizeToolCallFields(value);
+    if (!fields) return false;
+    const name = fields.name ?? (allowKnownId && !('name' in asRecord(value))
+      ? this.translator.getToolCall(fields.toolCallId)?.name : undefined);
+    return !!name?.startsWith('mcp:') && resolveAcpMcpApprovalTarget({ name }, this.acceptedMcpServers) !== null;
+  }
+
+  private stopForHostToolsOnlyViolation(): void {
+    const error = '[ACP_HOST_TOOLS_ONLY_VIOLATION] The plugin engine reported a tool outside the application MCP server.';
+    this.retireEndpoint();
+    if (this.turn) this.finishTurn(this.turn.token, { error, reason: 'acp-host-tools-only-violation' });
+    else this.emitDiagnosticNotice(error);
   }
 
   private discardPendingPrompts(): void {

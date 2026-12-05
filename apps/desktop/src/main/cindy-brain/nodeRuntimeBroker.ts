@@ -52,6 +52,7 @@ import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope
 import {
   GHOST_HARNESS_ACCOUNT_DIR_ARG,
   GHOST_HARNESS_GUEST_WORKSPACE_ARG,
+  GHOST_HARNESS_HOST_TOOLS_ONLY_ARG,
   GHOST_HARNESS_HOST_MODEL_ID_ENV,
   GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV,
   GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV,
@@ -1615,6 +1616,7 @@ export class GhostNodeRuntimeBroker {
     options?: {
       remoteWorkspace?: boolean;
       guestWorkspace?: boolean;
+      hostToolsOnly?: boolean;
       accountDir?: string;
       hostModelProxy?: { url: string; token: string; protocol: GhostHarnessModelProtocol; modelId: string };
     },
@@ -1697,6 +1699,7 @@ export class GhostNodeRuntimeBroker {
             ? [GHOST_HARNESS_REMOTE_WORKSPACE_ARG]
             : []),
         ...(options?.accountDir ? [GHOST_HARNESS_ACCOUNT_DIR_ARG, options.accountDir] : []),
+        ...(options?.hostToolsOnly ? [GHOST_HARNESS_HOST_TOOLS_ONLY_ARG] : []),
       ];
       const isLocalWorkspace = !options?.remoteWorkspace && !options?.guestWorkspace;
       const pendingProxy = isLocalWorkspace
