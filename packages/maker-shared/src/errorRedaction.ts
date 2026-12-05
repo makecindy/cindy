@@ -816,13 +816,29 @@ export function localizeUnavailableModelGroup(
   }
 }
 
-function subscriptionRetryTime(fallback: string, locale?: string): string | undefined {
-  const reset = Number(/(?:^|\n)resetAtMs=(\d{1,16})(?:\n|$)/.exec(fallback)?.[1]);
-  if (!Number.isSafeInteger(reset) || reset <= Date.now() || reset > 8.64e15) return undefined;
-  // Classical editions use the corresponding script for Intl formatting.
+/** Extract a validated future Unix-ms reset timestamp from a subscription limit diagnostic. */
+export function parseSubscriptionResetAtMs(text?: string, now = Date.now()): number | undefined {
+  if (!text) return undefined;
+  const reset = Number(/(?:^|\n)resetAtMs=(\d{1,16})(?:\n|$)/.exec(text)?.[1]);
+  if (!Number.isSafeInteger(reset) || reset <= now || reset > 8.64e15) return undefined;
+  return reset;
+}
+
+/** Format a subscription reset timestamp using the user's locale (classical editions fall back to script). */
+export function formatSubscriptionResetTime(resetAtMs: number, locale?: string): string {
   return new Intl.DateTimeFormat(locale?.replace(/-x-lzh$/, ''), {
     dateStyle: 'medium', timeStyle: 'short',
-  }).format(new Date(reset));
+  }).format(new Date(resetAtMs));
+}
+
+function subscriptionRetryTime(fallback: string, locale?: string): string | undefined {
+  const reset = parseSubscriptionResetAtMs(fallback);
+  if (reset === undefined) return undefined;
+  return formatSubscriptionResetTime(reset, locale);
+}
+
+export function isAmbiguousLegacySubscriptionError(message: string): boolean {
+  return /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?The task subscription account requires login or quota reset$/.test(message);
 }
 
 /** Presentation only: startup failures must not be mistaken for a new retry policy.
@@ -862,7 +878,7 @@ export function localizeSubscriptionAccountError(
   }
   if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED):\s*)?No subscription account is available$/.test(message))
     return translate('chat.subscriptionAccountError.poolUnavailable');
-  if (/(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?The task subscription account requires login or quota reset$/.test(message))
+  if (isAmbiguousLegacySubscriptionError(message))
     return translate('chat.subscriptionAccountError.legacy');
   if (isAcpSignInRequiredStartupError(message)) return translate('chat.subscriptionAccountError.loginRequired');
   return null;

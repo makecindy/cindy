@@ -11,6 +11,7 @@ import {
   deviceSessionEmptyState,
   getImSidebarSessionChannel,
   getRemoteSessionPreviewCollapse,
+  isAutomationHiddenSidebarSession,
   isImSidebarSession,
   remoteSessionControlsSummary,
   remoteSessionFilterLabel,
@@ -1406,5 +1407,25 @@ describe('isImSidebarSession / getImSidebarSessionChannel', () => {
   ] as const)('classifies %s', (_label, input, expectedChannel) => {
     expect(getImSidebarSessionChannel(input)).toBe(expectedChannel);
     expect(isImSidebarSession(input)).toBe(expectedChannel !== null);
+  });
+});
+
+// Unit: unified hideAutomations classifier aligns with "Sent by automation task" turns and older-host active follow-ups
+// while keeping canonical companion chats and human-replied tasks visible.
+describe('isAutomationHiddenSidebarSession', () => {
+  it('hides automation-generated, automation-sent, and older-host active follow-up tasks without hiding human or canonical chats', () => {
+    const activeRun = { hasActiveFollowUp: true, latestRunAt: 1_700_000_000_000 };
+    const unrunFollowUp = { hasActiveFollowUp: true, latestRunAt: 0 };
+    const pausedRun = { hasActiveFollowUp: false, latestRunAt: 1_700_000_000_000 };
+
+    expect(isAutomationHiddenSidebarSession({ source: 'scheduler', title: 'Daily' })).toBe(true);
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#15717', lastUserTurnFromAutomation: true })).toBe(true);
+    // New host explicitly reports human latest turn -> stays visible even if an active schedule is still attached.
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#15717', lastUserTurnFromAutomation: false }, activeRun)).toBe(false);
+    // Older host omits lastUserTurnFromAutomation -> falls back to active follow-up that has actually fired.
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: '#1961' }, activeRun)).toBe(true);
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: 'Group chat' }, unrunFollowUp)).toBe(false);
+    expect(isAutomationHiddenSidebarSession({ source: 'desktop', title: 'Paused human chat' }, pausedRun)).toBe(false);
+    expect(isAutomationHiddenSidebarSession({ source: 'bot', title: 'Cindy', companion: { role: 'canonical' } }, activeRun)).toBe(false);
   });
 });

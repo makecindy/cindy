@@ -16,7 +16,6 @@ import {
   type SubscriptionCapacityEstimate,
 } from '@cindy/maker-shared/subscription-capacity';
 import { parsePluginQuotaWindowLabel } from '@cindy/maker-shared/plugin-engine-quota';
-import type { MoneyCurrency } from '../../shared/regionalMoney';
 import type { UsageCardAccount, UsageCardWindow } from '../components/status/usageCardModel';
 
 export function useSubscriptionCapacity(options: {
@@ -56,7 +55,6 @@ export function useSubscriptionCapacity(options: {
 export function formatCapacityHoverNote(
   estimate: SubscriptionCapacityEstimate,
   liveRemainingPercent: number,
-  currency: MoneyCurrency,
   locale: string | undefined,
   t: TFunction,
 ): string | undefined {
@@ -64,8 +62,8 @@ export function formatCapacityHoverNote(
     return undefined;
   }
   const clampedRemaining = Math.min(100, Math.max(0, liveRemainingPercent));
-  const full = formatCapacityMoney(estimate.fullUsd, currency, locale);
-  const remaining = formatCapacityMoney(estimate.fullUsd * (clampedRemaining / 100), currency, locale);
+  const full = formatCapacityMoney(estimate.fullUsd, locale);
+  const remaining = formatCapacityMoney(estimate.fullUsd * (clampedRemaining / 100), locale);
   const tokens =
     estimate.fullTokens !== null && estimate.fullTokens > 0
       ? formatCapacityTokens(estimate.fullTokens)
@@ -150,7 +148,6 @@ function resolveWindowGroupPoolKey(
 export function attachCapacityNotesToCard(
   account: UsageCardAccount,
   estimates: readonly SubscriptionCapacityEstimate[],
-  currency: MoneyCurrency,
   locale: string | undefined,
   t: TFunction,
 ): UsageCardAccount {
@@ -198,7 +195,7 @@ export function attachCapacityNotesToCard(
     if (!Number.isFinite(win.window.utilization)) return win;
     matchedPools.add(estimate.poolKey);
     const liveRemaining = 100 - win.window.utilization;
-    const note = formatCapacityHoverNote(estimate, liveRemaining, currency, locale, t);
+    const note = formatCapacityHoverNote(estimate, liveRemaining, locale, t);
     if (!note) return win;
     changed = true;
     return { ...win, capacityNote: note };

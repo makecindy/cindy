@@ -329,9 +329,18 @@ export async function resolveModelGroup(
 }
 
 /** 只看此刻会选谁：不推进「轮流」，也没有选路凭据(伙伴等保存设置时用，实际选路在主进程)。 */
-export async function previewModelGroup(selection: ModelGroupSelection): Promise<ModelGroupResolveResult | null> {
+export async function previewModelGroup(
+  selection: ModelGroupSelection,
+  context?: ModelGroupResolveRequest['context'],
+  location?: ModelGroupResolveRequest['location'],
+): Promise<ModelGroupResolveResult | null> {
   try {
-    return await window.electronAPI.modelGroups.resolve({ selection, dryRun: true });
+    return await window.electronAPI.modelGroups.resolve({
+      selection,
+      ...(context ? { context } : {}),
+      ...(location ? { location } : {}),
+      dryRun: true,
+    });
   } catch (err) {
     log.warn('model group preview failed', err);
     return null;
@@ -472,10 +481,13 @@ export function useModelGroupCandidateNames(
       const shareId = providerShareIdOfAgentDeviceId(candidate.agentDeviceId);
       const sharedLabel = shareId ? receivedShares.find((share) => share.shareId === shareId)?.providerLabel : undefined;
       const modelEntry = (exactEngine ?? anyEngine)?.models.find((item) => item.id === candidate.model);
-      const sourceName = exactEngine?.name
-        ?? (fallback?.sourceName && fallback.sourceName !== candidate.providerId
-          ? fallback.sourceName
-          : anyEngine?.name ?? sharedLabel ?? fallback?.sourceName ?? t('newChat.pluginEngines.genericName'));
+      const hasAccountSourceName = !!candidate.accountId && !!fallback?.sourceName && fallback.sourceName !== candidate.providerId;
+      const sourceName = hasAccountSourceName
+        ? fallback!.sourceName!
+        : exactEngine?.name
+          ?? (fallback?.sourceName && fallback.sourceName !== candidate.providerId
+            ? fallback.sourceName
+            : anyEngine?.name ?? sharedLabel ?? fallback?.sourceName ?? t('newChat.pluginEngines.genericName'));
       const modelName = candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL
         ? t('newChat.pluginEngines.defaultModel')
         : modelEntry?.displayName ?? (fallback?.modelName && fallback.modelName !== candidate.model ? fallback.modelName : candidate.model);

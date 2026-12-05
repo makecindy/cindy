@@ -6,6 +6,39 @@ export type AuthRegion = z.infer<typeof authRegionSchema>;
 export const socialProviderSchema = z.enum(["apple", "google", "wechat"]);
 export type SocialProvider = z.infer<typeof socialProviderSchema>;
 
+export const orgSplashFitModeSchema = z.enum(["cover", "contain"]);
+export type OrgSplashFitMode = z.infer<typeof orgSplashFitModeSchema>;
+
+export const orgSplashStatusBarStyleSchema = z.enum(["dark", "light"]);
+export type OrgSplashStatusBarStyle = z.infer<typeof orgSplashStatusBarStyleSchema>;
+
+export const orgSplashPlatformSlotSchema = z.object({
+  lightUrl: z.string().nullable().default(null),
+  darkUrl: z.string().nullable().default(null),
+  bgLight: z.string().nullable().default(null),
+  bgDark: z.string().nullable().default(null),
+});
+export type OrgSplashPlatformSlot = z.infer<typeof orgSplashPlatformSlotSchema>;
+
+export const orgSplashMobileSlotSchema = orgSplashPlatformSlotSchema.extend({
+  statusBarLight: orgSplashStatusBarStyleSchema.nullable().default(null),
+  statusBarDark: orgSplashStatusBarStyleSchema.nullable().default(null),
+});
+export type OrgSplashMobileSlot = z.infer<typeof orgSplashMobileSlotSchema>;
+
+/**
+ * 企业 3 端启动图配置(auth-server GET /api/me 与 token membership 下发)。
+ * 使用 .catch(null) 防止未来服务端扩展新字段值导致整份认证响应被拒绝。
+ */
+export const orgSplashConfigSchema = z.object({
+  version: z.number().int().nonnegative(),
+  fitMode: orgSplashFitModeSchema.catch("cover"),
+  desktop: orgSplashPlatformSlotSchema,
+  mobile: orgSplashMobileSlotSchema,
+  tablet: orgSplashPlatformSlotSchema,
+});
+export type OrgSplashConfig = z.infer<typeof orgSplashConfigSchema>;
+
 export const membershipSchema = z.object({
   tapdbChargeAlias: z.string().optional(),
   tapdbUsageAlias: z.string().optional(),
@@ -27,6 +60,9 @@ export const membershipSchema = z.object({
   // 企业 logo(auth console 组织设置上传);personal 或未设置 = null。
   // optional 兼容尚未升级的旧 auth-server 响应(缺字段不整份拒绝)。
   orgLogoUrl: z.string().nullable().optional(),
+  // 企业 3 端启动图配置(auth console 组织设置上传);
+  // undefined = 旧版服务端未返回(不改动本地缓存);null = 未启用/未配置(客户端应清除本地缓存)。
+  orgSplash: orgSplashConfigSchema.nullable().catch(null).optional(),
 });
 export type AuthMembership = z.infer<typeof membershipSchema>;
 

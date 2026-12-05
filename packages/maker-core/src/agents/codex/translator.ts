@@ -2204,7 +2204,8 @@ function handleMcpToolCall(
 
   // completed
   ctx.rt.emittedToolUse.delete(item.id);
-  const isError = !!item.error;
+  // MCP application failures retain result.content; only transport failures carry item.error.
+  const isError = item.status === 'failed' || !!item.error;
   let fullText = '';
   if (item.error?.message) {
     fullText = item.error.message;

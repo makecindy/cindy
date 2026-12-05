@@ -54,8 +54,10 @@ import { setModelEnginePrefsOwner } from '@/state/modelEnginePrefs';
 import { setModelFavoritesOwner } from '@/state/modelFavorites';
 import { setRecentModelsOwner } from '@/state/recentModels';
 import { setProviderModelMemoryOwner } from '@/state/providerModelMemory';
+import { setModelDisplayNameCacheOwner } from '@/state/modelDisplayNameCache';
 import { setAgentDeviceModelMemoryOwner } from '@/state/agentDeviceModelMemory';
 import { setFavoriteAnchorMemoryOwner } from '@/state/favoriteAnchorMemory';
+import { setWorkdirModelMemoryOwner } from '@/state/workdirModelMemory';
 import { setNewMakerDraftOwner } from '@/state/newMakerDraft';
 import { setModelVisibilityOwner } from '@/state/modelVisibilityPrefs';
 import { setComposerDraftOwner } from '@/lib/composerDraftStore';
@@ -370,6 +372,8 @@ export function AuthProvider({
       setDataOwnerGenerationState(state.ownerGeneration);
       setNewMakerDraftOwner(state.dataOwnerId);
       setProviderModelMemoryOwner(state.dataOwnerId);
+      // trigger 展示名缓存同分区;换账号/登出时上一账号的名字随即清掉。
+      setModelDisplayNameCacheOwner(state.dataOwnerId);
       setAgentDeviceModelMemoryOwner(state.dataOwnerId);
       // 模型选择器的持久记忆与 newMakerDraft 同待遇:同一处、同一个 dataOwnerId、
       // 登出时同样传 null(state.dataOwnerId 在 signed-out 快照里就是 null,分区键退回
@@ -380,6 +384,8 @@ export function AuthProvider({
       setRecentModelsOwner(state.dataOwnerId);
       // 收藏**锚点**记忆(面板上哪一行打勾)与收藏本体同分区:漏接同样是多账号串号。
       setFavoriteAnchorMemoryOwner(state.dataOwnerId);
+      // 按本机工作目录记忆的模型配置与 newMakerDraft 同分区:多账号不串目录偏好。
+      setWorkdirModelMemoryOwner(state.dataOwnerId);
       setComposerDraftOwner(state.dataOwnerId);
       setBotReadStateOwner(state.dataOwnerId);
       setPendingHandoffOwner(state.dataOwnerId);

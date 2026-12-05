@@ -45,7 +45,10 @@ export function pluginDeclaresCapability(manifest: InstalledGhost['manifest'], c
     ? manifest.agent?.[capability] === true : manifest.agent?.tasks === true;
 }
 
-export function hasPluginHostToolGroupApproval(ghost: InstalledGhost | null | undefined, group: GhostHostToolGroup): boolean {
+export function hasPluginHostToolGroupApproval(
+  ghost: Pick<InstalledGhost, 'enabled' | 'approval' | 'manifest'> | null | undefined,
+  group: GhostHostToolGroup,
+): boolean {
   return ghost?.enabled === true && ghost.approval.state === 'approved' &&
     declaredGhostHostToolGroups(ghost.manifest).includes(group);
 }

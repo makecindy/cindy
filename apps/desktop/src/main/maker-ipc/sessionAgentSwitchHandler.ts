@@ -2500,8 +2500,9 @@ export function applyPendingAgentSwitchIfIdle(
         targetAgentKind: intent.targetAgentKind,
         err: err instanceof Error ? err.message : String(err),
       });
-      // Preserve the original fail-continue policy for ordinary same-device
-      // cross-engine picks. The final dispatch snapshot explains every fallback.
+      // A companion task's explicit choice must not dispatch its queued input
+      // through the old engine when the chosen target fails. Keep ordinary
+      // same-device tasks' existing fail-continue policy.
       if (
         opts?.signal?.aborted ||
         err instanceof UserRouteSelectionMarkerError ||
@@ -2509,7 +2510,8 @@ export function applyPendingAgentSwitchIfIdle(
         intent.runtimeSource === 'agent' ||
         intent.targetAgentDeviceId !== undefined ||
         intent.localAutomationSwitch ||
-        intent.targetAgentKind === 'acp'
+        intent.targetAgentKind === 'acp' ||
+        (isUserPendingAgentSwitchIntent(intent) && (await deps.getSessionRow(sessionId))?.source === 'bot')
       ) {
         throw err;
       }

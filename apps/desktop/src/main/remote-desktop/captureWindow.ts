@@ -306,7 +306,7 @@ export class DesktopCaptureWindow {
     });
   }
 
-  dispose(finishDataTraffic?: (contents: Electron.WebContents, destroy: () => void) => void): void {
+  dispose(beforeDestroy?: (contents: Electron.WebContents, destroy: () => void) => void): void {
     const win = this.window;
     this.window = null; // Detach before destruction callbacks; never stop a replacement owner.
     const pending = this.takePendingReady();
@@ -319,7 +319,7 @@ export class DesktopCaptureWindow {
         // Window may already be tearing down natively during forceQuit.
       }
     };
-    if (finishDataTraffic && !pending && (this.mode === 'files' || this.mode === 'direct')) {
+    if (beforeDestroy && !pending && this.mode !== 'recording') {
       let contents: Electron.WebContents | null = null;
       try {
         contents = win.isDestroyed() ? null : win.webContents;
@@ -327,7 +327,7 @@ export class DesktopCaptureWindow {
         contents = null;
       }
       if (contents && !contents.isDestroyed()) {
-        finishDataTraffic(contents, destroy);
+        beforeDestroy(contents, destroy);
         return;
       }
     }
