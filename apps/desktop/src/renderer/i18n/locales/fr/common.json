@@ -9454,6 +9454,10 @@
           "label": "Donner la priorité aux raccourcis Ctrl dans le terminal intégré",
           "description": "Préserve les touches Shell, Vim et Tmux (Ctrl+B, C, E, K, N, F, R) dans le terminal tout en gardant Ctrl+` pour en sortir."
         },
+        "vimMode": {
+          "label": "Mode Vim",
+          "description": "Appuyez sur f hors saisie (ou en mode Normal) pour afficher les repères de navigation cliquables ; appuyez sur Échap dans la zone de saisie pour passer en mode Normal (w, b, e, $, ^, d, y, c)."
+        },
         "voiceInput": {
           "label": "Raccourci de saisie vocale",
           "description": "Configurer les raccourcis de dictée dans les paramètres de saisie vocale"
@@ -17513,6 +17517,9 @@
       "directDoneToast": "{{count}} worktree(s) nettoyé(s), ~{{size}} libérés",
       "directNothingRemoved": "Les worktrees sélectionnés ne peuvent pas être nettoyés en toute sécurité",
       "directFailed": "Échec du nettoyage des worktrees"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -26832,5 +26839,37 @@
     "allow": "Autoriser le terminal à distance",
     "allowHint": "Autorisez vos appareils connectés au même compte à ouvrir un shell interactif sur cet ordinateur avec vos permissions utilisateur locales. Jamais accessible aux invités de tâches partagées. La désactivation ferme immédiatement les terminaux distants actifs.",
     "saveError": "Impossible de mettre à jour le réglage du terminal à distance. Réessayez."
+  },
+  "vimium": {
+    "hintsOverlayAria": "Repères de navigation rapide",
+    "help": {
+      "title": "Raccourcis du mode Vim",
+      "footerHint": "Appuyez sur ? ou Échap pour fermer. Entrée envoie toujours le message en mode Normal.",
+      "groups": {
+        "navigation": "Navigation et défilement",
+        "motions": "Mode de saisie et déplacements",
+        "editing": "Édition dans la zone de saisie"
+      },
+      "items": {
+        "hints": "Afficher les repères cliquables (Échap pour annuler)",
+        "scrollMain": "Faire défiler la vue principale vers le bas / haut",
+        "scrollHalfPage": "Défiler d’une demi-page vers le bas / haut",
+        "scrollSidebar": "Faire défiler la barre latérale gauche vers le bas / haut",
+        "toggleHelp": "Afficher ou masquer cette aide",
+        "enterNormal": "Passer en mode Normal (appuyer à nouveau arrête la tâche)",
+        "enterInsert": "Passer en mode Insert",
+        "moveCharLine": "Déplacer gauche / bas / haut / droite",
+        "moveWord": "Mot suivant / précédent / fin de mot (W/B/E par espaces)",
+        "moveLineEdge": "Début de ligne / premier caractère / fin de ligne",
+        "moveDocEdge": "Début / fin du document",
+        "delete": "Supprimer plage / ligne / jusqu’en fin de ligne",
+        "yank": "Copier plage / ligne",
+        "change": "Modifier plage / ligne / jusqu’en fin de ligne",
+        "deleteChar": "Supprimer sous / avant le curseur / remplacer caractère",
+        "paste": "Coller après / avant le curseur",
+        "undoRedo": "Annuler / rétablir",
+        "countPrefix": "Répéter l’action N fois"
+      }
+    }
   }
 }

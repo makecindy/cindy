@@ -9298,6 +9298,10 @@
           "label": "内蔵ターミナルで Ctrl ショートカットを優先する",
           "description": "ターミナルにフォーカス中、Shell・Vim・Tmux の Ctrl+B/C/E/K/N/F/R などを優先し、Ctrl+` のみ抜けるキーとして維持します。"
         },
+        "vimMode": {
+          "label": "Vim モード",
+          "description": "入力外または Normal モードで f を押すとクリック可能な要素のナビゲーションヒントを表示します。チャット入力欄で Esc を押すと Normal モードに入り、w/b/e/$/^/d/y/c などの操作が使えます。"
+        },
         "voiceInput": {
           "label": "音声入力ショートカット",
           "description": "音声入力設定でプッシュトゥトークや音声入力のキーを設定します"
@@ -17267,6 +17271,9 @@
       "directDoneToast": "worktree を {{count}} 件整理し、約 {{size}} を解放しました",
       "directNothingRemoved": "選択した worktree は現在自動整理できません",
       "directFailed": "worktree の整理に失敗しました"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -26369,5 +26376,37 @@
     "allow": "リモートターミナルを許可",
     "allowHint": "同じアカウントのデバイスから、現在のシステムユーザー権限でこのコンピューターの対話型シェルを開くことを許可します。共有タスクのゲストには公開されません。オフにすると実行中のリモートターミナルをすべて終了します。",
     "saveError": "リモートターミナル設定を更新できませんでした。もう一度お試しください。"
+  },
+  "vimium": {
+    "hintsOverlayAria": "クイックナビゲーションヒント",
+    "help": {
+      "title": "Vim モードショートカット",
+      "footerHint": "? または Esc で閉じます。Normal モードでも Enter で送信できます。",
+      "groups": {
+        "navigation": "ナビゲーションとスクロール",
+        "motions": "入力欄のモードと移動",
+        "editing": "入力欄の編集"
+      },
+      "items": {
+        "hints": "クリック可能な要素のヒントを表示（Esc でキャンセル）",
+        "scrollMain": "メイン表示を上下にスクロール",
+        "scrollHalfPage": "メイン表示を半画面ずつ上下にスクロール",
+        "scrollSidebar": "左サイドバーを上下にスクロール",
+        "toggleHelp": "このショートカット一覧を表示 / 非表示",
+        "enterNormal": "Normal モードへ移行（再押しで実行中タスクを停止）",
+        "enterInsert": "Insert モードへ移行",
+        "moveCharLine": "左 / 下 / 上 / 右へ移動",
+        "moveWord": "次の単語 / 前の単語 / 単語末（W/B/E は空白区切り）",
+        "moveLineEdge": "行頭 / 最初の非空白文字 / 行末",
+        "moveDocEdge": "先頭 / 末尾へ移動",
+        "delete": "範囲削除 / 行削除 / 行末まで削除",
+        "yank": "範囲コピー / 行コピー",
+        "change": "範囲変更 / 行変更 / 行末まで変更して Insert へ",
+        "deleteChar": "カーソル文字 / 直前文字を削除 / 1文字置換",
+        "paste": "カーソル後 / 前に貼り付け",
+        "undoRedo": "元に戻す / やり直す",
+        "countPrefix": "回数指定で繰り返し実行"
+      }
+    }
   }
 }
