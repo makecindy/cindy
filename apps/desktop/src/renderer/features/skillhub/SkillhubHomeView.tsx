@@ -351,7 +351,7 @@ export function SkillhubHomeContent({
                 {deviceControl && <CatalogTargetControls computer={deviceControl} />}
               </div>
               {notice}
-              {catalogTab === 'local' && (error || scanErrors.length > 0) && (
+              {!target && catalogTab === 'local' && (error || scanErrors.length > 0) && (
                 <ErrorNotice
                   role="alert"
                   message={t(error ? 'skillhub.home.scanFailed' : 'skillhub.home.scanIncomplete')}

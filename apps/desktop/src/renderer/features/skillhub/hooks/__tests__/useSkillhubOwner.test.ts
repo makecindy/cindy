@@ -115,7 +115,7 @@ describe('SkillHub data-owner bootstrap', () => {
   });
 
   // #15444, unit: the real refresh/store must retain skills alongside source diagnostics,
-  // replace the diagnostics on recovery, and reject an old owner's late response.
+  // and replace the diagnostics on recovery.
   it('publishes partial results and clears their diagnostics after a healthy refresh', async () => {
     reset();
     const skill = { id: 'global', name: 'global' } as SkillhubSkill;
