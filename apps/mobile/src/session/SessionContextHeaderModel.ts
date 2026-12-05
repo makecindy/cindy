@@ -8,7 +8,7 @@
 
 import { formatCompactTokens } from '@cindy/maker-shared/usage-format';
 import { sessionTaskProjectIconDirectory } from '@cindy/maker-shared/worktree-paths';
-import { projectDirectoryName, resolveProjectAliasForSessions, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
+import { projectAliasComparisonKey, projectDirectoryName, type ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
 import { projectDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { formatRemoteMoney, resolveSessionTotalMoney } from './remoteMoney';
 import { sessionHarnessKey } from './homeDisplaySettings';
@@ -46,11 +46,14 @@ export function buildSessionContextHeaderModel(input: {
   const deviceId = session.canonicalDeviceId ?? session.deviceLinkDeviceId ?? null;
   const rawDeviceName = input.deviceName?.trim() || session.deviceLinkDeviceName?.trim() || null;
   const projectDir = sessionTaskProjectIconDirectory(session);
-  const projectAlias = projectDir ? resolveProjectAliasForSessions([{
-    deviceLinkDeviceId: session.deviceLinkDeviceId ?? deviceId,
-    remoteHostId: session.remoteHostId,
-    workingDir: projectDir,
-  }], projectAliases) : null;
+  const snapshot = deviceId ? projectAliases?.get(deviceId) : undefined;
+  const projectKey = projectDir && snapshot ? projectAliasComparisonKey(
+    session.remoteHostId ? `remote:${encodeURIComponent(session.remoteHostId)}:${projectDir}` : `local:${projectDir}`,
+    snapshot.platform,
+  ) : null;
+  const projectAlias = projectKey && snapshot ? snapshot.aliases.find(
+    (row) => projectAliasComparisonKey(row.projectKey, snapshot.platform) === projectKey,
+  )?.alias : null;
   const projectName = projectDir
     ? (projectAlias?.trim() || projectDirectoryName(projectDir) || null)
     : null;

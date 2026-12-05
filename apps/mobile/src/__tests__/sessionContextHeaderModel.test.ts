@@ -75,6 +75,25 @@ describe('buildSessionContextHeaderModel', () => {
     expect(model.costText).toBeTruthy();
   });
 
+  it.each([
+    { canonicalDeviceId: undefined, hasCurrentAlias: true, deviceId: 'dev-1', projectName: '旧设备项目' },
+    { canonicalDeviceId: 'dev-2', hasCurrentAlias: true, deviceId: 'dev-2', projectName: '当前设备项目' },
+    { canonicalDeviceId: 'dev-2', hasCurrentAlias: false, deviceId: 'dev-2', projectName: 'cindy' },
+  ])('uses the displayed device alias snapshot for $deviceId (current alias: $hasCurrentAlias)', ({
+    canonicalDeviceId, hasCurrentAlias, deviceId, projectName,
+  }) => {
+    const projectKey = 'local:/Users/dash/Code/cindy';
+    expect(buildSessionContextHeaderModel({
+      session: makeSession({ canonicalDeviceId }),
+      unnamedTitle: '未命名任务',
+      harnessLabels,
+      projectAliases: new Map([
+        ['dev-1', { platform: 'darwin', aliases: [{ projectKey, alias: '旧设备项目' }] }],
+        ['dev-2', { platform: 'darwin', aliases: hasCurrentAlias ? [{ projectKey, alias: '当前设备项目' }] : [] }],
+      ]),
+    })).toMatchObject({ deviceId, projectName });
+  });
+
   it('marks dialogue tasks without workingDir, falls back to unnamed title, and omits zero usage', () => {
     const model = buildSessionContextHeaderModel({
       session: makeSession({
