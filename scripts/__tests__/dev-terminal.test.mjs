@@ -91,6 +91,20 @@ test("buildDarwinDetachedPnpmCommand builds safe guarded shell command for Ghost
   assert.ok(command.endsWith("; exit $exitCode"));
 });
 
+test("detached dev:host keeps explicit profile selectors and clears stale ones", () => {
+  const options = {
+    rootDir: "/tmp/cindy",
+    env: { CINDY_HOST_DATA_DIR: "/tmp/host test", CINDY_HOST_REGION: "cn", CINDY_HOST_TOKEN: "not-forwarded" },
+    existsSync: () => false,
+  };
+  const command = buildDarwinDetachedPnpmCommand({ ...options, scriptName: "dev:host" });
+  assert.match(command, /unset CINDY_HOST_APP_DATA_DIR CINDY_HOST_OWNER APPDATA;/);
+  assert.match(command, /CINDY_HOST_DATA_DIR='\/tmp\/host test' CINDY_HOST_REGION='cn' 'pnpm'/);
+  assert.doesNotMatch(command, /not-forwarded/);
+  const other = buildDarwinDetachedPnpmCommand({ ...options, scriptName: "dev:desktop" });
+  assert.doesNotMatch(other, /CINDY_HOST_(DATA_DIR|REGION)/);
+});
+
 // Unit: maybeDetachDevCommandInDarwinTerminal detaches opt-in manual dev commands into Ghostty once,
 // keeps headless callers (such as mobile:sim:up) inline when only ambient CINDY_DEV_TERMINAL_DETACH=1
 // is set, strips --detach-terminal (and orphaned leading `--`), respects CINDY_DEV_TERMINAL_SPAWNED=1,

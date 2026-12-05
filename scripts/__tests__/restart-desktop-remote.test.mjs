@@ -2433,6 +2433,7 @@ test("macOS Ghostty launch opens named tab, falls back in auto mode, and fails c
 
     // 2. Auto fallback: Ghostty AppleScript failure before tab creation falls back to Terminal.app.
     const fallbackSpawns = [];
+    const fallbackRuns = [];
     const fallbackWarnings = [];
     const fb = launchDarwinDevTerminal("echo fallback", {
       mode: "remote",
@@ -2440,7 +2441,12 @@ test("macOS Ghostty launch opens named tab, falls back in auto mode, and fails c
       env: {},
       dir,
       existsSync: installed,
-      runCommand: () => ({ status: 1, stdout: "", stderr: "Not authorized to send Apple events to Ghostty" }),
+      runCommand: (cmd, args) => {
+        fallbackRuns.push({ cmd, args });
+        return fallbackRuns.length === 1
+          ? { status: 1, stdout: "", stderr: "Not authorized to send Apple events to Ghostty" }
+          : { status: 0, stdout: "123 /dev/ttys004\n", stderr: "" };
+      },
       spawnCommand: (cmd, args) => {
         fallbackSpawns.push({ cmd, args });
         return fakeChild();
@@ -2450,7 +2456,10 @@ test("macOS Ghostty launch opens named tab, falls back in auto mode, and fails c
     assert.equal(fb.backend, "terminal");
     assert.equal(fb.fallback, true);
     assert.equal(fallbackSpawns.length, 1);
-    assert.equal(fallbackSpawns[0].args.at(-1), darwinTerminalSourceCommand(fb.scriptPath));
+    assert.equal(fallbackRuns.length, 2);
+    assert.equal(fallbackRuns[1].args.at(-1), darwinTerminalSourceCommand(fb.scriptPath));
+    assert.deepEqual(fallbackSpawns[0].args.slice(-2), ["123", "/dev/ttys004"]);
+    assert.ok(appleScriptLines(fallbackSpawns[0].args).includes("if (tty of targetTab) is targetTty then"));
     assert.match(fallbackWarnings.join("\n"), /falling back to Terminal\.app/);
     assert.ok(fs.existsSync(fb.scriptPath));
 
@@ -2472,6 +2481,30 @@ test("macOS Ghostty launch opens named tab, falls back in auto mode, and fails c
       /Failed to open Ghostty tab/,
     );
     assert.deepEqual(new Set(fs.readdirSync(dir)), beforeScripts, "failed explicit launch must clean up temp script");
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("Terminal.app launch reports AppleScript failure and never starts a watcher", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-terminal-denied-"));
+  try {
+    for (const backend of ["terminal", "auto"]) {
+      let attempts = 0;
+      assert.throws(() => launchDarwinDevTerminal("echo no", {
+        dir,
+        env: { CINDY_DEV_TERMINAL: backend },
+        existsSync: () => true,
+        runCommand: () => {
+          attempts += 1;
+          return { status: 1, stderr: "Not authorized to send Apple events" };
+        },
+        spawnCommand: () => assert.fail("no watcher without a confirmed tab"),
+        logger: { log: () => assert.fail("the launch must not report success"), warn: () => {} },
+      }), /Failed to open Terminal\.app \(Not authorized to send Apple events\)/);
+      assert.equal(attempts, backend === "terminal" ? 1 : 2);
+      assert.deepEqual(fs.readdirSync(dir), []);
+    }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

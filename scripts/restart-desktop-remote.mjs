@@ -116,14 +116,29 @@ const launchDarwinTerminalScript = Object.freeze([
   'set devCommand to item 1 of argv',
   'tell application "Terminal"',
   'set targetTab to do script devCommand',
-  'set targetWindow to front window',
+  'set targetTty to tty of targetTab',
+  'set targetWindowId to id of front window',
+  'try',
   'activate',
+  'end try',
   'end tell',
+  'return (targetWindowId as text) & " " & targetTty',
+  'end run',
+]);
+const watchDarwinTerminalTabScript = Object.freeze([
+  'on run argv',
+  'set targetWindowId to (item 1 of argv) as integer',
+  'set targetTty to item 2 of argv',
   'repeat',
   'delay 1',
+  'if application "Terminal" is not running then return',
+  'set foundTab to false',
   'tell application "Terminal"',
+  'set targetWindow to window id targetWindowId',
   'if not (exists targetWindow) then return',
-  'if not (exists targetTab) then return',
+  'repeat with targetTab in tabs of targetWindow',
+  'if (tty of targetTab) is targetTty then',
+  'set foundTab to true',
   'if busy of targetTab is false then',
   'try',
   'if (count of tabs of targetWindow) is 1 then',
@@ -134,7 +149,10 @@ const launchDarwinTerminalScript = Object.freeze([
   'end try',
   'return',
   'end if',
+  'end if',
+  'end repeat',
   'end tell',
+  'if not foundTab then return',
   'end repeat',
   'end run',
 ]);
@@ -941,7 +959,7 @@ export function readDesktopDevLogTail(logPath, maxLines = 40) {
 }
 
 export const DARWIN_TERMINAL_BACKEND_ENV = 'CINDY_DEV_TERMINAL';
-const GHOSTTY_LAUNCH_TIMEOUT_MS = 10_000;
+const DARWIN_TERMINAL_APPLESCRIPT_TIMEOUT_MS = 10_000;
 
 export function defaultDarwinGhosttyAppPaths(homeDir = os.homedir()) {
   return [
@@ -1083,7 +1101,7 @@ export function closeDarwinTerminalTtys(ttys, {
     let closed = false;
     if (runningBackends.has('ghostty')) {
       const result = runCommand('osascript', osascriptCloseDarwinGhosttyTtyArgs(ttyPath), {
-        timeout: GHOSTTY_LAUNCH_TIMEOUT_MS,
+        timeout: DARWIN_TERMINAL_APPLESCRIPT_TIMEOUT_MS,
       });
       if (!result.error && result.status === 0 && String(result.stdout ?? '').trim() === 'closed') {
         closed = true;
@@ -1610,19 +1628,22 @@ export function launchDarwinDevTerminal(command, {
   };
 
   const launchTerminalApp = () => {
-    const child = spawnCommand('osascript', osascriptLaunchDarwinTerminalArgs(sourceCommand), {
+    const result = runCommand('osascript', osascriptLaunchDarwinTerminalArgs(sourceCommand), {
+      timeout: DARWIN_TERMINAL_APPLESCRIPT_TIMEOUT_MS,
+    });
+    const tab = /^(\d+) (\/dev\/tty[a-z0-9]+)$/.exec(String(result.stdout ?? '').trim());
+    if (result.error || result.status !== 0 || !tab) {
+      removeScript();
+      const detail = String(result.stderr ?? '').trim() || result.error?.message || 'no Terminal.app tab returned';
+      throw new Error(`Failed to open Terminal.app (${detail})`);
+    }
+    const watchArgs = watchDarwinTerminalTabScript.flatMap((line) => ['-e', line]).concat(tab.slice(1));
+    const child = spawnCommand('osascript', watchArgs, {
       detached: true,
       stdio: 'ignore',
     });
-    child.on('error', removeScript);
-    child.on('exit', (code) => {
-      if (code !== 0) removeScript();
-    });
+    child.on('error', (error) => logger.warn(`==> Failed to watch Terminal.app tab: ${error.message}`));
     child.unref();
-    if (child.pid === undefined) {
-      removeScript();
-      throw new Error('Failed to open Terminal.app');
-    }
     logger.log(`==> Opened ${label} in a new Terminal window.`);
   };
 
@@ -1634,7 +1655,7 @@ export function launchDarwinDevTerminal(command, {
     const result = runCommand(
       'osascript',
       osascriptLaunchDarwinGhosttyArgs(scriptPath, tabTitle),
-      { timeout: GHOSTTY_LAUNCH_TIMEOUT_MS },
+      { timeout: DARWIN_TERMINAL_APPLESCRIPT_TIMEOUT_MS },
     );
     // AppleScript 只在标签页创建成功后返回 created；创建之后再失败不能回退，否则会重复开一个终端。
     const tabCreated = String(result.stdout ?? '').trim() === 'created';

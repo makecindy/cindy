@@ -27,6 +27,9 @@ import { resolvePnpmInvocation, usablePnpmExecPath } from './shared/pnpm-invocat
 
 const defaultRootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SAFE_EXPO_PUBLIC_ENV_KEY_RE = /^EXPO_PUBLIC_[A-Z0-9_]+$/;
+const HOST_PROFILE_ENV_KEYS = [
+  'CINDY_HOST_DATA_DIR', 'CINDY_HOST_APP_DATA_DIR', 'CINDY_HOST_REGION', 'CINDY_HOST_OWNER', 'APPDATA',
+];
 
 export function extractDetachTerminalArg(argv = []) {
   let detachTerminal = false;
@@ -143,8 +146,13 @@ export function buildDarwinDetachedPnpmCommand({
     .map((part) => shellSingleQuote(String(part)))
     .join(' ');
   const posixRoot = normalizePosixRoot(rootDir);
+  const hostKeys = scriptName === 'dev:host' ? HOST_PROFILE_ENV_KEYS : [];
+  const staleHostKeys = hostKeys.filter((key) => typeof env[key] !== 'string');
+  const hostUnset = staleHostKeys.length ? `unset ${staleHostKeys.join(' ')}; ` : '';
+  const hostPrefix = hostKeys.filter((key) => typeof env[key] === 'string')
+    .map((key) => `${key}=${shellSingleQuote(env[key])} `).join('');
   const exitGuard = 'exitCode=$?; if [ "$exitCode" -ne 0 ] && [ "$exitCode" -ne 130 ] && [ "$exitCode" -ne 143 ]; then printf \'\\n[dev:terminal] exited with code %s. Press Enter to close...\\n\' "$exitCode"; read -r _ </dev/tty || true; fi; exit $exitCode';
-  return `${darwinEnvPrefix(env)}${darwinDetachedTerminalGuardPrefix()}${darwinStaleDevEnvUnset(env)}${darwinStaleCliProxyBridgeUnset()}cd ${shellSingleQuote(posixRoot)} && ${devEnvPrefix(env, 'darwin')}${extraMobileEnvPrefix(env)}${quotedInvocation}; ${exitGuard}`;
+  return `${darwinEnvPrefix(env)}${darwinDetachedTerminalGuardPrefix()}${darwinStaleDevEnvUnset(env)}${darwinStaleCliProxyBridgeUnset()}${hostUnset}cd ${shellSingleQuote(posixRoot)} && ${devEnvPrefix(env, 'darwin')}${hostPrefix}${extraMobileEnvPrefix(env)}${quotedInvocation}; ${exitGuard}`;
 }
 
 /**
