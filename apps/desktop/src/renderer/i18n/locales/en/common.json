@@ -5976,6 +5976,7 @@
       },
       "emptySlot": "Not selected",
       "customHint": "Models are tried in your chosen order and also back up Auto-review when its built-in models are unavailable. Selected providers receive review context: messages and references, the agent's public text (reference only), task and action details (including blocked actions), identity and permissions, file paths, and operating system.",
+      "claudeSubscriptionHint": "Claude subscriptions work in the built-in Claude Code engine. To use a Claude model here, choose a compatible provider configured with an API key. API usage is billed separately from your subscription.",
       "signInHint": "Sign in to Cindy to use the automatic recommendations. While signed out, choose a configured model from another provider under Custom.",
       "chooseAgent": "Choose an Agent",
       "backToAgents": "Back to Agent selection",
