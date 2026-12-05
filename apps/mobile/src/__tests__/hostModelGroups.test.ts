@@ -27,6 +27,7 @@ import {
   applyHostModelGroupResult,
   stageHostSessionModelGroup,
   applyHostModelGroupRoute,
+  buildDraftModelGroupQuickEffort,
   buildHostModelGroupRouteNote,
   formatHostModelGroupSwitchOfferModel,
   cachedHostModelGroups,
@@ -324,6 +325,8 @@ describe('host model group strategies', () => {
       ['n', undefined, 'low'],
       ['o', 'order', undefined],
     ]);
+    const t = ((key: string) => key) as Parameters<typeof hostModelGroupHint>[1];
+    expect(hostModelGroupHint(groups![1]!, t)).toContain('models.options.effortLevels.low');
   });
 
   // 2026-12-04 回归（含旧主机混合配置）：
@@ -336,7 +339,7 @@ describe('host model group strategies', () => {
           id: 'mixed',
           name: 'Expert',
           strategy: 'expiring',
-          effort: 'medium',
+          effort: 'high',
           candidates: [
             { agentKind: 'cc', providerId: 'anthropic', model: 'opus', effort: 'max', merged: { id: 'auto:anthropic', model: 'opus' } },
             { agentKind: 'codex', providerId: 'openai', model: 'gpt' },
@@ -366,7 +369,7 @@ describe('host model group strategies', () => {
     expect(groups?.[0]).toMatchObject({
       id: 'mixed',
       mixedEffort: true,
-      routeEffort: 'medium',
+      routeEffort: 'high',
       candidateEfforts: [
         { agentKind: 'cc', providerId: 'anthropic', model: 'opus', effort: 'max', mergedId: 'auto:anthropic', mergedModel: 'opus' },
       ],
@@ -383,8 +386,24 @@ describe('host model group strategies', () => {
       routeEffort: 'medium',
     });
     expect(groups?.[2]?.mixedEffort).toBeUndefined();
-    expect(hostModelGroupHint(groups![0]!, ((key: string) => key) as never)).toContain('models.modelGroups.picker.customEffort');
-    expect(hostModelGroupHint(groups![2]!, ((key: string) => key) as never)).toContain('models.options.effortLevels.xhigh');
+    // 新建任务显示路由默认，即使来源各自不同或全部覆写成另一个档。旧主机无路由默认时沿用迁移规则。
+    const t = ((key: string) => key) as Parameters<typeof hostModelGroupHint>[1];
+    const setEffort = vi.fn();
+    for (const [index, expected] of ['high', 'medium', 'medium'].entries()) {
+      const group = groups![index]!;
+      const draft = buildDraftModelGroupQuickEffort(group, null, t, setEffort);
+      expect(draft.effort).toBe(expected);
+      expect(draft.recommendedEffort).toBe(expected);
+      expect(draft.effortLabel).toBe(`models.options.effortLevels.${expected}`);
+      expect(hostModelGroupHint(group, t)).toContain(draft.effortLabel);
+    }
+    expect(setEffort).not.toHaveBeenCalled();
+    const override = buildDraftModelGroupQuickEffort(groups![0]!, 'max', t, setEffort);
+    expect(override.effortLabel).toBe('models.options.effortLevels.max');
+    override.onChange('low');
+    expect(setEffort).toHaveBeenLastCalledWith('low');
+    override.customOption!.onSelect();
+    expect(setEffort).toHaveBeenLastCalledWith(undefined);
   });
 
   it('explains the new strategies in the route note', () => {

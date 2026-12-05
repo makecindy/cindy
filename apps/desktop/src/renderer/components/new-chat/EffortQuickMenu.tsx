@@ -114,12 +114,12 @@ export function EffortQuickMenu({
     <div data-effort-quick-menu className={cn('flex max-w-full flex-col', className ?? 'w-[244px]')}>
       {showSlider && (
         <div>
-          <div className="flex items-center justify-between gap-3 text-12 leading-[1.333]">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-12 leading-[1.333]">
             <span className="text-[var(--text-tertiary)]">{t('newChat.modelSelector.effortLabel')}</span>
             {labelEffort ? (
               <span
                 data-effort-quick-value={labelEffort}
-                className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--text-primary)]"
+                className="ml-auto flex min-w-0 max-w-full items-center gap-1.5 font-medium text-[var(--text-primary)]"
               >
                 <span
                   aria-hidden
@@ -136,7 +136,7 @@ export function EffortQuickMenu({
             ) : unselectedLabel ? (
               <span
                 data-effort-quick-value="custom"
-                className="flex min-w-0 items-center gap-1.5 font-medium text-[var(--text-secondary)]"
+                className="ml-auto flex min-w-0 max-w-full items-center gap-1.5 font-medium text-[var(--text-secondary)]"
               >
                 <span
                   aria-hidden
