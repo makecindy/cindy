@@ -4,21 +4,23 @@
  * - Probes online controllable same-account computers via `WOL_WAKE_CHANNEL` (`op: 'probe'`)
  *   using background invoke with 15s cooldown and a 4-way concurrency cap.
  * - A computer that answered the channel as unknown (older Cindy) is not probed again while its
- *   link identity and app version stay the same (`isWolPeerVerdictCurrent`, shared with Desktop/Host).
+ *   link identity and app version stay the same, for at most `WOL_PEER_VERDICT_TTL_MS`, and until it goes
+ *   offline or leaves the list (`isWolPeerVerdictCurrent`, shared with Desktop/Host).
  * - Never receives or stores raw MAC addresses; only tracks which online LAN proxy computer(s)
  *   can wake each offline computer on the same account.
  * - Clears all state immediately when the signed-in account changes.
  */
 import {
+  createWolPeerVerdict,
   extractWolErrorCode,
   isWolPeerVerdictCurrent,
-  normalizeWolPeerAppVersion,
   parseWolProbeReply,
   parseWolWakeReply,
   WOL_WAKE_CHANNEL,
   type DeviceView,
   type WolErrorCode,
   type WolPeerLinkIdentity,
+  type WolPeerVerdict,
 } from '@cindy/device-link';
 import type { DeviceListItem } from '@cindy/maker-shared/device-list';
 import {
@@ -68,7 +70,9 @@ interface Snapshot {
 const proxyEntries = new Map<string, MobileWolProxyEntry>();
 const probedAt = new Map<string, number>();
 const inflight = new Map<string, Promise<MobileWolProxyEntry>>();
-const updateRequiredVerdicts = new Map<string, { link: WolPeerLinkIdentity; appVersion?: string }>();
+const updateRequiredVerdicts = new Map<string, WolPeerVerdict>();
+// Probes whose rejection may still become a verdict; revoked when the computer goes offline or leaves the list.
+const pendingVerdictProbes = new Map<string, { revoked: boolean }>();
 const wakePhases = new Map<string, 'waking' | 'waiting'>();
 const waitTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let snapshot: Snapshot = { proxyEntries: new Map(), wakePhases: new Map() };
@@ -95,6 +99,8 @@ function clearAllState(): void {
   probedAt.clear();
   inflight.clear();
   updateRequiredVerdicts.clear();
+  for (const probe of pendingVerdictProbes.values()) probe.revoked = true;
+  pendingVerdictProbes.clear();
   wakePhases.clear();
   for (const timer of waitTimers.values()) clearTimeout(timer);
   waitTimers.clear();
@@ -121,8 +127,15 @@ export const mobileWolStore = {
 };
 
 export function syncMobileWolOnlineDevices(onlineDeviceIds: readonly string[]): void {
-  if (wakePhases.size === 0) return;
   const onlineSet = new Set(onlineDeviceIds);
+  // Offline or gone: an older Cindy may come back upgraded, so its update-required verdict does not carry over.
+  for (const deviceId of updateRequiredVerdicts.keys()) {
+    if (!onlineSet.has(deviceId)) updateRequiredVerdicts.delete(deviceId);
+  }
+  for (const [deviceId, probe] of pendingVerdictProbes) {
+    if (!onlineSet.has(deviceId)) probe.revoked = true;
+  }
+  if (wakePhases.size === 0) return;
   let changed = false;
   for (const [deviceId, phase] of wakePhases) {
     if (phase === 'waiting' && onlineSet.has(deviceId)) {
@@ -144,8 +157,8 @@ export async function probeMobileWolProxy(
   const verdict = updateRequiredVerdicts.get(proxyDeviceId);
   if (existing?.kind === 'update-required' && verdict && options.readPeer) {
     const peer = options.readPeer(proxyDeviceId);
-    // Same link and version: the older Cindy would reject again, even on an explicit refresh.
-    if (isWolPeerVerdictCurrent(verdict, peer.link, peer.appVersion)) return existing;
+    // Same link and version, within the time limit: the older Cindy would reject again, even on an explicit refresh.
+    if (isWolPeerVerdictCurrent(verdict, peer.link, peer.appVersion, now())) return existing;
     updateRequiredVerdicts.delete(proxyDeviceId);
   }
   const last = probedAt.get(proxyDeviceId) ?? 0;
@@ -157,8 +170,10 @@ export async function probeMobileWolProxy(
   if (running) return running;
 
   const owner: MobileAuthOwnerGeneration = getMobileAuthOwner();
-  // The version the request was sent against; the link is read after the reply (a probe may open it).
-  const versionAtRequest = normalizeWolPeerAppVersion(options.readPeer?.(proxyDeviceId).appVersion);
+  // The link and version the probe goes out on; a rejection is remembered only if the link is the same afterwards.
+  const atRequest = options.readPeer?.(proxyDeviceId);
+  const pending = { revoked: false };
+  pendingVerdictProbes.set(proxyDeviceId, pending);
   const req = (async (): Promise<MobileWolProxyEntry> => {
     try {
       const raw = await invoke<unknown>(proxyDeviceId, WOL_WAKE_CHANNEL, [{ op: 'probe' }], {
@@ -188,14 +203,16 @@ export async function probeMobileWolProxy(
       }
       const fetchedAt = now();
       if (extractWolErrorCode(error) === 'WOL_PROXY_UPDATE_REQUIRED') {
-        const link = options.readPeer?.(proxyDeviceId).link;
         updateRequiredVerdicts.delete(proxyDeviceId);
-        if (link) {
+        const verdict = atRequest && options.readPeer && !pending.revoked
+          ? createWolPeerVerdict(atRequest.link, options.readPeer(proxyDeviceId).link, atRequest.appVersion, fetchedAt)
+          : null;
+        if (verdict) {
           if (updateRequiredVerdicts.size >= MAX_UPDATE_REQUIRED_VERDICTS) {
             const oldest = updateRequiredVerdicts.keys().next().value;
             if (oldest !== undefined) updateRequiredVerdicts.delete(oldest);
           }
-          updateRequiredVerdicts.set(proxyDeviceId, versionAtRequest ? { link, appVersion: versionAtRequest } : { link });
+          updateRequiredVerdicts.set(proxyDeviceId, verdict);
         }
         const next: MobileWolProxyEntry = { kind: 'update-required', fetchedAt };
         probedAt.set(proxyDeviceId, fetchedAt);
@@ -221,6 +238,9 @@ export async function probeMobileWolProxy(
   void req.finally(() => {
     if (inflight.get(proxyDeviceId) === req) {
       inflight.delete(proxyDeviceId);
+    }
+    if (pendingVerdictProbes.get(proxyDeviceId) === pending) {
+      pendingVerdictProbes.delete(proxyDeviceId);
     }
   });
   return req;

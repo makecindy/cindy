@@ -625,24 +625,38 @@ export function extractWolErrorCode(error: unknown): WolErrorCode | null {
 }
 
 /**
- * The link currently carrying one peer: the connection object, the counter that numbers the peer's accepted links
- * (an Agent-Net session layer and Device Link count separately, so the same number on another counter is another
- * link), the epoch of the connection under that counter, and the link generation. Any reconnect, link re-accept in
- * either direction, carrier switch or move between session and Device Link produces a different identity.
+ * How long a remembered "this peer lacks the WOL channel" verdict may stand. Like a DNS negative answer
+ * (RFC 2308), it carries a bounded lifetime: a peer restarted and upgraded without a new link and without a new
+ * directory version is asked again within this time. 15 minutes keeps an older peer's rejection log to at most
+ * four lines an hour per controller (it was one a minute) while an upgrade is noticed well within a coffee break.
+ */
+export const WOL_PEER_VERDICT_TTL_MS = 15 * 60_000;
+
+/**
+ * The link currently carrying one peer: the carrier object, the Device Link connection under it with that
+ * connection's epoch, and the peer's accepted-link generations on Device Link and on an Agent-Net session layer
+ * (each layer numbers its own links; both are kept so a move between layers, or a relink on either side while the
+ * other side stays, is a different identity). Any reconnect or link accept in either direction changes it.
  */
 export interface WolPeerLinkIdentity {
   readonly carrier: object;
-  readonly counter: object;
+  readonly connection: object;
   readonly connectionEpoch: number;
   readonly linkGeneration: number;
+  readonly sessionGeneration: number;
 }
 
 export interface WolPeerLinkSource {
   connectionFor(deviceId: string): {
     getConnectionEpoch(): number;
     getPeerLinkGeneration(deviceId: string): number;
-    /** Present on a routing layer whose link generation comes from more than one counter. */
-    getPeerLinkGenerationSource?(deviceId: string): { readonly counter: object; readonly connectionEpoch: number };
+    /** Present on a routing layer that carries a peer over Agent-Net sessions as well as Device Link. */
+    getPeerLinkCounters?(deviceId: string): {
+      readonly connection: object;
+      readonly connectionEpoch: number;
+      readonly deviceLinkGeneration: number;
+      readonly sessionGeneration: number;
+    };
   };
 }
 
@@ -652,34 +666,72 @@ export function readWolPeerLinkIdentity(
 ): WolPeerLinkIdentity | null {
   const carrier = source?.connectionFor(deviceId);
   if (!carrier) return null;
-  const generationSource = carrier.getPeerLinkGenerationSource?.(deviceId);
+  const counters = carrier.getPeerLinkCounters?.(deviceId);
+  if (counters) {
+    return {
+      carrier,
+      connection: counters.connection,
+      connectionEpoch: counters.connectionEpoch,
+      linkGeneration: counters.deviceLinkGeneration,
+      sessionGeneration: counters.sessionGeneration,
+    };
+  }
   return {
     carrier,
-    counter: generationSource?.counter ?? carrier,
-    connectionEpoch: generationSource?.connectionEpoch ?? carrier.getConnectionEpoch(),
+    connection: carrier,
+    connectionEpoch: carrier.getConnectionEpoch(),
     linkGeneration: carrier.getPeerLinkGeneration(deviceId),
+    sessionGeneration: 0,
   };
 }
 
+/** Same link, or both unknown (no link reader, e.g. a delegated daemon). */
+export function isSameWolPeerLink(a: WolPeerLinkIdentity | null, b: WolPeerLinkIdentity | null): boolean {
+  if (!a || !b) return a === b;
+  return a.carrier === b.carrier
+    && a.connection === b.connection
+    && a.connectionEpoch === b.connectionEpoch
+    && a.linkGeneration === b.linkGeneration
+    && a.sessionGeneration === b.sessionGeneration;
+}
+
+export interface WolPeerVerdict {
+  /** The link the request went out on; null when no link identity was available (time and version still bound it). */
+  readonly link: WolPeerLinkIdentity | null;
+  /** The directory app version the request was sent against, when known. */
+  readonly appVersion?: string;
+  readonly recordedAt: number;
+}
+
 /**
- * A remembered "this peer lacks the WOL channel" verdict is only valid for the link it was observed on and the
- * peer app version seen then. A caller that knows no version keeps the verdict; a known version must match the one
- * recorded (a verdict recorded without a version is re-checked once a version is known).
+ * A verdict for a legacy rejection, or null when the link changed while the request was in flight: the reply may
+ * belong to the old link, so nothing is remembered and the next call asks again.
+ */
+export function createWolPeerVerdict(
+  linkAtRequest: WolPeerLinkIdentity | null,
+  linkAtReply: WolPeerLinkIdentity | null,
+  appVersionAtRequest: string | null | undefined,
+  now: number,
+): WolPeerVerdict | null {
+  if (!isSameWolPeerLink(linkAtRequest, linkAtReply)) return null;
+  const appVersion = normalizeWolPeerAppVersion(appVersionAtRequest);
+  return appVersion ? { link: linkAtRequest, appVersion, recordedAt: now } : { link: linkAtRequest, recordedAt: now };
+}
+
+/**
+ * A remembered verdict holds only within `WOL_PEER_VERDICT_TTL_MS`, on the same link, and for the peer app version
+ * seen then. A caller that knows no version keeps the verdict; a known version must match the one recorded (a
+ * verdict recorded without a version is re-checked once a version is known).
  */
 export function isWolPeerVerdictCurrent(
-  verdict: { link: WolPeerLinkIdentity; appVersion?: string },
+  verdict: WolPeerVerdict,
   current: WolPeerLinkIdentity | null,
-  appVersion?: string | null,
+  appVersion: string | null | undefined,
+  now: number,
 ): boolean {
-  if (
-    !current
-    || current.carrier !== verdict.link.carrier
-    || current.counter !== verdict.link.counter
-    || current.connectionEpoch !== verdict.link.connectionEpoch
-    || current.linkGeneration !== verdict.link.linkGeneration
-  ) {
-    return false;
-  }
+  const age = now - verdict.recordedAt;
+  if (!(age >= 0 && age < WOL_PEER_VERDICT_TTL_MS)) return false;
+  if (!isSameWolPeerLink(verdict.link, current)) return false;
   const observed = normalizeWolPeerAppVersion(appVersion);
   return !observed || observed === verdict.appVersion;
 }

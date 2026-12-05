@@ -11,7 +11,7 @@
  * - Tier: unit (in-process store with mocked invoke, <100ms).
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DeviceLinkError, readWolPeerLinkIdentity, WOL_WAKE_CHANNEL, type DeviceView } from '@cindy/device-link';
+import { DeviceLinkError, readWolPeerLinkIdentity, WOL_PEER_VERDICT_TTL_MS, WOL_WAKE_CHANNEL, type DeviceView } from '@cindy/device-link';
 import { toDeviceListItems } from '@/device-link/devices';
 import { probeDeviceListLive } from '@/device-link/deviceListLiveProbe';
 import type { MachineStatusInvoker } from '@/device-link/machineStatusStore';
@@ -217,5 +217,68 @@ describe('Mobile wolStore', () => {
       vi.advanceTimersByTime(16_000);
     }
     expect(calls['other-legacy']).toEqual(['probe', 'probe', 'probe']);
+  });
+  // #15747 终审：结论有时间上限（对端重启升级但链路和版本都没变时靠它）；设备离线或移出列表即作废；
+  // 探测在途时链路换了、或设备离线了，迟到的拒绝不记。都经设备列表的入口（probeDeviceListLive 与 syncMobileWolOnlineDevices）。
+  it('bounds the update-required verdict by time, by going offline and by changes while the probe is in flight', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(1_700_000_000_000);
+    let probes = 0;
+    let duringProbe: (() => Promise<void> | void) | null = null;
+    const connection = { generation: 1, getConnectionEpoch: () => 4, getPeerLinkGeneration: () => connection.generation };
+    const invoke = vi.fn(async () => {
+      probes += 1;
+      const during = duringProbe;
+      duringProbe = null;
+      await during?.();
+      throw new DeviceLinkError('CHANNEL_NOT_ALLOWED', `channel '${WOL_WAKE_CHANNEL}' not allowed remotely`);
+    }) as unknown as MachineStatusInvoker;
+    const readWolPeer: MobileWolPeerReader = (deviceId) => ({
+      link: readWolPeerLinkIdentity({ connectionFor: () => connection }, deviceId),
+      appVersion: '0.1.157',
+    });
+    const round = async (advanceMs = 60_000) => {
+      await probeDeviceListLive(invoke, [], [], { force: true, wolProxyTargets: ['legacy-mac'], readWolPeer });
+      vi.advanceTimersByTime(advanceMs);
+    };
+    const offlineAndBack = () => {
+      syncMobileWolOnlineDevices([]);
+      syncMobileWolOnlineDevices(['legacy-mac']);
+    };
+
+    // Time limit: the rounds in the first 15 minutes ask once, the round at minute 15 asks again.
+    for (let i = 0; i < 15; i += 1) await round();
+    expect(probes).toBe(1);
+    await round();
+    expect(WOL_PEER_VERDICT_TTL_MS).toBe(15 * 60_000);
+    expect(probes).toBe(2);
+
+    // Offline (possibly restarting) and back: asked again once.
+    offlineAndBack();
+    await round();
+    await round();
+    expect(probes).toBe(3);
+
+    // A new link accepted while the rejection is in flight: nothing remembered, the next round asks and remembers.
+    offlineAndBack();
+    duringProbe = () => { connection.generation += 1; };
+    await round();
+    await round();
+    await round();
+    expect(probes).toBe(5);
+
+    // Gone offline while the probe is in flight: the late rejection is not written back.
+    offlineAndBack();
+    let release: () => void = () => {};
+    duringProbe = () => new Promise<void>((resolve) => { release = resolve; });
+    const held = probeDeviceListLive(invoke, [], [], { force: true, wolProxyTargets: ['legacy-mac'], readWolPeer });
+    await vi.advanceTimersByTimeAsync(0);
+    syncMobileWolOnlineDevices([]);
+    release();
+    await held;
+    syncMobileWolOnlineDevices(['legacy-mac']);
+    await round();
+    await round();
+    expect(probes).toBe(7);
   });
 });

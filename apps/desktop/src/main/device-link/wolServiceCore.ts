@@ -13,10 +13,10 @@ import os from 'node:os';
 import {
   buildWolMagicPacket,
   collectWolInterfacesFromNetworkMap,
+  createWolPeerVerdict,
   extractWolErrorCode,
   isWolPeerVerdictCurrent,
   matchWolInterfacesBySubnet,
-  normalizeWolPeerAppVersion,
   parseWolProbeReply,
   parseWolProfileReply,
   parseWolRequest,
@@ -31,6 +31,7 @@ import {
   type WolPort,
   type WolPowerAction,
   type WolPeerLinkIdentity,
+  type WolPeerVerdict,
   type WolPowerReply,
   type WolProbeReply,
   type WolProfileReply,
@@ -172,8 +173,9 @@ export interface WolServicePorts {
   invokePeerWol: (deviceId: string, request: WolRequest) => Promise<unknown>;
   /**
    * The link currently carrying `deviceId` (see `readWolPeerLinkIdentity`), or null when unknown. A peer that rejected
-   * the WOL channel is skipped only while this identity is unchanged, so reconnects, re-login and link re-accepts in
-   * either direction re-probe it once without any reset callbacks.
+   * the WOL channel is skipped only while this identity is unchanged and for at most `WOL_PEER_VERDICT_TTL_MS`, so
+   * reconnects, re-login and link re-accepts in either direction re-probe it once without any reset callbacks. With
+   * null (e.g. a delegated daemon) the time limit and the directory version still bound the skip.
    */
   readPeerLinkIdentity: (deviceId: string) => WolPeerLinkIdentity | null;
   readNetworkInterfaces?: () => Readonly<Record<string, readonly NetworkInterfaceEntryLike[] | undefined>>;
@@ -458,8 +460,11 @@ export function createWolService(ports: WolServicePorts) {
   }
 
   const peerSyncedAtByScope = new Map<string, number>();
-  // Peers that answered the WOL channel as unknown (older Cindy), bound to the link and app version seen then.
-  const unsupportedPeers = new Map<string, { link: WolPeerLinkIdentity; appVersion?: string }>();
+  // Peers that answered the WOL channel as unknown (older Cindy), bound to the link, app version and time seen then.
+  const unsupportedPeers = new Map<string, WolPeerVerdict>();
+  // Requests whose rejection may still become a verdict; revoked when the peer is forgotten, leaves the directory or
+  // goes offline before the reply arrives, so a late rejection is not written back.
+  const pendingVerdictRequests = new Map<string, Set<{ revoked: boolean }>>();
   const deviceGeneration = new Map<string, number>();
   const deviceScopeGeneration = new Map<string, number>();
   const anyScopePruneGeneration = new Map<string, number>();
@@ -488,13 +493,27 @@ export function createWolService(ports: WolServicePorts) {
     }
   }
 
-  /** True while `peerId` is remembered as lacking the WOL channel on its current link (checked at read time). */
+  /** True while `peerId` is remembered as lacking the WOL channel (checked at read time: link, version, age). */
   function isPeerWolUnsupported(peerId: string, appVersion?: string | null): boolean {
     const verdict = unsupportedPeers.get(peerId);
     if (!verdict) return false;
-    if (isWolPeerVerdictCurrent(verdict, ports.readPeerLinkIdentity(peerId), appVersion)) return true;
+    if (isWolPeerVerdictCurrent(verdict, ports.readPeerLinkIdentity(peerId), appVersion, now())) return true;
     unsupportedPeers.delete(peerId);
     return false;
+  }
+
+  /** Forget the verdict for `peerId` and keep any rejection still in flight from becoming one. */
+  function revokePeerVerdict(peerId: string): void {
+    unsupportedPeers.delete(peerId);
+    for (const request of pendingVerdictRequests.get(peerId) ?? []) request.revoked = true;
+  }
+
+  function revokeAllPeerVerdicts(): void {
+    unsupportedPeers.clear();
+    for (const requests of pendingVerdictRequests.values()) {
+      for (const request of requests) request.revoked = true;
+    }
+    pendingVerdictRequests.clear();
   }
 
   async function invokePeerWolTracked(
@@ -504,6 +523,14 @@ export function createWolService(ports: WolServicePorts) {
   ): Promise<unknown> {
     const accountScope = observeAccountScope();
     const capturedAccountGen = accountGeneration;
+    const linkAtRequest = ports.readPeerLinkIdentity(peerId);
+    const pending = { revoked: false };
+    let requests = pendingVerdictRequests.get(peerId);
+    if (!requests) {
+      requests = new Set();
+      pendingVerdictRequests.set(peerId, requests);
+    }
+    requests.add(pending);
     try {
       const raw = await ports.invokePeerWol(peerId, request);
       unsupportedPeers.delete(peerId);
@@ -511,24 +538,28 @@ export function createWolService(ports: WolServicePorts) {
     } catch (error) {
       if (
         extractWolErrorCode(error) === 'WOL_PROXY_UPDATE_REQUIRED'
+        && !pending.revoked
         && !disposed
         && accountScope
         && observeAccountScope() === accountScope
         && accountGeneration === capturedAccountGen
       ) {
-        // Bound to the link that carried this answer; any later link change invalidates it on read.
-        const link = ports.readPeerLinkIdentity(peerId);
-        if (link) {
-          unsupportedPeers.delete(peerId);
+        // Remembered only when the link is the same before and after the request (else the reply may be the old link's).
+        const verdict = createWolPeerVerdict(linkAtRequest, ports.readPeerLinkIdentity(peerId), appVersion, now());
+        unsupportedPeers.delete(peerId);
+        if (verdict) {
           if (unsupportedPeers.size >= MAX_UNSUPPORTED_PEER_VERDICTS) {
             const oldest = unsupportedPeers.keys().next().value;
             if (oldest !== undefined) unsupportedPeers.delete(oldest);
           }
-          const version = normalizeWolPeerAppVersion(appVersion);
-          unsupportedPeers.set(peerId, version ? { link, appVersion: version } : { link });
+          unsupportedPeers.set(peerId, verdict);
         }
       }
       throw error;
+    } finally {
+      const current = pendingVerdictRequests.get(peerId);
+      current?.delete(pending);
+      if (current?.size === 0) pendingVerdictRequests.delete(peerId);
     }
   }
 
@@ -603,7 +634,7 @@ export function createWolService(ports: WolServicePorts) {
       accountGeneration += 1;
       directoryEpoch += 1;
       peerSyncedAtByScope.clear();
-      unsupportedPeers.clear();
+      revokeAllPeerVerdicts();
       deviceGeneration.clear();
       deviceScopeGeneration.clear();
       anyScopePruneGeneration.clear();
@@ -679,7 +710,12 @@ export function createWolService(ports: WolServicePorts) {
     for (const removedId of pruned.removedIds) {
       lastAcceptedProfileSeqByPeer.delete(removedId);
       lastAcceptedRegistrationByPeer.delete(removedId);
-      unsupportedPeers.delete(removedId);
+    }
+    // A verdict needs no stored profile (a peer can reject its very first profile request): drop it whenever the
+    // directory no longer lists the peer online. Coming back online, possibly after an upgrade, asks again.
+    const onlineIds = new Set(devices.filter((d) => d.online).map((d) => d.deviceId));
+    for (const peerId of [...unsupportedPeers.keys(), ...pendingVerdictRequests.keys()]) {
+      if (!onlineIds.has(peerId)) revokePeerVerdict(peerId);
     }
     // Directory absence ONLY invalidates syncs, cooldowns, and wakes bound to THIS `directoryScope`.
     // Global `deviceGeneration` is reserved for explicit cross-scope revocations (`forgetDevice`,
@@ -1672,7 +1708,7 @@ export function createWolService(ports: WolServicePorts) {
   function forgetDevice(deviceId: string): void {
     const normalized = deviceId.trim();
     if (!normalized) return;
-    unsupportedPeers.delete(normalized);
+    revokePeerVerdict(normalized);
     const accountScope = observeAccountScope();
     if (accountScope) {
       invalidateTargetProfile(accountScope, normalized);
@@ -1697,6 +1733,8 @@ export function createWolService(ports: WolServicePorts) {
     if (disposed) return { invalidated: false };
     const id = presence.deviceId.trim();
     if (!id) return { invalidated: false };
+    // A peer going offline may come back upgraded: ask it again next time instead of trusting an older rejection.
+    if (presence.online === false) revokePeerVerdict(id);
     if (presence.online === true && presence.remoteControlEnabled === false) {
       forgetDevice(id);
       return { invalidated: true };
@@ -1708,7 +1746,7 @@ export function createWolService(ports: WolServicePorts) {
     accountGeneration += 1;
     directoryEpoch += 1;
     peerSyncedAtByScope.clear();
-    unsupportedPeers.clear();
+    revokeAllPeerVerdicts();
     deviceGeneration.clear();
     deviceScopeGeneration.clear();
     anyScopePruneGeneration.clear();
