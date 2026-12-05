@@ -981,6 +981,71 @@ export function projectPoolPercentAt(
   return Math.max(pool.usableNowPercent, nextUsableRounded);
 }
 
+/**
+ * Whether a card or settings summary should surface the "Next recovery" block.
+ * Shown on demand only — when the pool is 5h-throttled, running low (≤30%), or has a recovery
+ * wave arriving within the 5-hour horizon — so healthy pools with distant resets stay uncluttered.
+ */
+export function shouldShowRecoveryPreview(
+  pool: Pick<WeightedQuotaPoolResult, 'shortThrottled' | 'usableNowPercent' | 'recovery'> | null | undefined,
+  nowMs: number,
+): boolean {
+  if (!pool || pool.recovery.waves.length === 0) return false;
+  if (pool.shortThrottled) return true;
+  if (pool.usableNowPercent !== null && pool.usableNowPercent <= 30) return true;
+  return isImminentRecoveryWindow(pool.recovery.nextWave?.atMs, nowMs);
+}
+
+/**
+ * Returns the upper recovery waterline percentage (0..100) for a single member bar or segment,
+ * honoring the 5-hour recovery preview horizon:
+ * - Imminent main-cycle reset (≤ 5h): recovers to 100%.
+ * - Active 5h throttle (with short reset ≤ 5h or unspecified): unlocks to `cycleRemainingPercent`.
+ * - Otherwise null (distant resets stay clean without a dashed waterline).
+ */
+export function memberRecoveryTargetPercent(
+  member: Pick<WeightedQuotaMemberResult, 'usableNowPercent' | 'cycleRemainingPercent' | 'mainWindow' | 'shortWindow'> | null | undefined,
+  nowMs: number,
+): number | null {
+  if (!member) return null;
+  const current = clampPercent(member.usableNowPercent);
+  if (
+    current < 99 &&
+    member.mainWindow &&
+    isImminentRecoveryWindow(member.mainWindow.resetsAtMs, nowMs)
+  ) {
+    return 100;
+  }
+  const cycle = clampPercent(member.cycleRemainingPercent);
+  const shortImminent =
+    !member.shortWindow?.resetsAtMs || isImminentRecoveryWindow(member.shortWindow.resetsAtMs, nowMs);
+  if (shortImminent && cycle > current + 1) {
+    return cycle;
+  }
+  return null;
+}
+
+/**
+ * Returns the upper recovery waterline percentage (0..100) for a pool-level bar, honoring the
+ * 5-hour recovery preview horizon (matching Mac Menubar `TubeView` and `projectPoolPercentAt`).
+ */
+export function poolRecoveryTargetPercent(
+  pool: Pick<WeightedQuotaPoolResult, 'usableNowPercent' | 'cycleRemainingPercent' | 'shortThrottled' | 'members' | 'recovery'> | null | undefined,
+  nowMs: number,
+): number | null {
+  if (!pool || pool.usableNowPercent === null) return null;
+  const current = clampPercent(pool.usableNowPercent);
+  const nextWaveAt = pool.recovery.nextWave?.atMs ?? null;
+  if (nextWaveAt !== null && isImminentRecoveryWindow(nextWaveAt, nowMs)) {
+    const projected = projectPoolPercentAt(pool, nextWaveAt, nowMs);
+    if (projected !== null && projected > current + 1) return projected;
+  }
+  if (pool.shortThrottled && pool.cycleRemainingPercent !== null && pool.cycleRemainingPercent > current + 1) {
+    return clampPercent(pool.cycleRemainingPercent);
+  }
+  return null;
+}
+
 export interface PoolExpiringSummary {
   /** Total expiring quota as a % of full pool capacity (`Σ share_i * remaining_i`), 0..100. */
   poolPercent: number;

@@ -12,14 +12,14 @@ import {
 } from '@cindy/maker-shared/subscription-capacity';
 import {
   computeWeightedQuotaPool,
-  isImminentRecoveryWindow,
-  projectPoolPercentAt,
+  memberRecoveryTargetPercent,
+  shouldShowRecoveryPreview,
   type WeightedQuotaPoolResult,
 } from '@cindy/maker-shared/quota-pool-math';
 import { remainingQuotaLevel } from '@/lib/quotaHeadline';
 import { cn } from '@/lib/utils';
 import { Tip } from '@/components/ui/tooltip';
-import { QUOTA_TEXT_COLOR_CLASSES, QuotaBar } from '../status/QuotaBar';
+import { QUOTA_FILL_COLOR_CLASSES, QUOTA_TEXT_COLOR_CLASSES } from '../status/QuotaBar';
 import { QuotaRecoveryBlock } from '../status/MixedBalanceCard';
 import { DEFAULT_USAGE_CURRENCY } from '../../../shared/regionalMoney';
 import type { SubscriptionAccountView } from '../../../shared/subscriptionAccounts';
@@ -236,22 +236,7 @@ export function PoolQuotaSummaryBanner({
             remaining: formatCapacityTokens(pool.totalRemainingTokens),
           })
         : null;
-  const hasRecovery =
-    pool.recovery.waves.length > 0
-    || (pool.recovery.cadence.staggeredWavesPerCycle >= 2 && pool.recovery.cadence.averageWaveIntervalMs !== null)
-    || (pool.recovery.cadence.shortIntervalMinutes !== null && pool.recovery.cadence.shortTypicalTokens !== null);
-  const nextWaveTarget =
-    !hasLockedCycle
-    && pool.recovery.nextWave
-    && isImminentRecoveryWindow(pool.recovery.nextWave.atMs, nowMs)
-      ? projectPoolPercentAt(pool, pool.recovery.nextWave.atMs, nowMs)
-      : null;
-  const barRecoveryTarget = hasLockedCycle
-    ? pool.cycleRemainingPercent
-    : nextWaveTarget !== null && nextWaveTarget > left + 1
-      ? nextWaveTarget
-      : null;
-  const showEstimatedNote = pool.hasWeightedCapacity && pool.calibrationCoverage !== 'full';
+  const hasRecovery = shouldShowRecoveryPreview(pool, nowMs);
 
   return (
     <div
@@ -276,23 +261,68 @@ export function PoolQuotaSummaryBanner({
           </span>
         )}
       </div>
-      <div className="mt-1.5">
-        <QuotaBar
-          usedPercent={100 - left}
-          showRemaining
-          cycleRemainingPercent={barRecoveryTarget}
-          ariaLabel={t('quotaCard.remainingPercent', { percent: left })}
-          className="h-[5px]"
-        />
+      <div
+        role="progressbar"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={left}
+        aria-label={t('quotaCard.remainingPercent', { percent: left })}
+        data-testid="settings-pool-segmented-bar"
+        className="mt-2 flex h-[7px] w-full gap-1.5"
+      >
+        {pool.members.map((member) => {
+          const memberLeft = Math.round(Math.max(0, Math.min(100, member.usableNowPercent)));
+          const memberLevel = remainingQuotaLevel(memberLeft);
+          const memberRecovery = memberRecoveryTargetPercent(member, nowMs);
+          const showMemberRecovery = memberRecovery !== null && memberRecovery > memberLeft + 0.5;
+          const tipParts = [
+            member.name,
+            t('modelGroups.balance.memberShare', { percent: member.sharePercent }),
+            t('quotaCard.remainingPercent', { percent: memberLeft }),
+            member.lockedByShortPercent > 0
+              ? t('modelGroups.balance.cycleRemaining', { percent: member.cycleRemainingPercent })
+              : null,
+          ].filter(Boolean);
+          return (
+            <Tip key={member.id} text={tipParts.join(' · ')}>
+              <div
+                data-pool-segment-id={member.id}
+                data-pool-segment-share={member.sharePercent}
+                data-pool-segment-remaining={memberLeft}
+                className="relative h-full min-w-[10px] overflow-hidden rounded-full bg-[var(--quota-bar-track)]"
+                style={{ flexGrow: Math.max(member.share, 0.04), flexBasis: 0 }}
+              >
+                {showMemberRecovery && (
+                  <div
+                    data-quota-cycle-layer={Math.round(memberRecovery)}
+                    aria-hidden="true"
+                    className={cn(
+                      'absolute inset-y-0 left-0 rounded-full bg-[var(--quota-bar-fill)] opacity-35',
+                      memberRecovery < 98.5 && 'border-r border-dashed border-[var(--text-secondary)]',
+                    )}
+                    style={{
+                      width: `${memberRecovery}%`,
+                      backgroundImage:
+                        'repeating-linear-gradient(-45deg, transparent, transparent 3px, currentColor 3px, currentColor 4px)',
+                    }}
+                  />
+                )}
+                <div
+                  className={cn(
+                    'relative h-full rounded-full transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:transition-none',
+                    memberLeft > 0 && 'min-w-[4px]',
+                    QUOTA_FILL_COLOR_CLASSES[memberLevel],
+                  )}
+                  style={{ width: `${memberLeft}%` }}
+                />
+              </div>
+            </Tip>
+          );
+        })}
       </div>
       {hasRecovery && (
         <div className="mt-2 border-t border-[var(--border-default)]/70 pt-1.5">
           <QuotaRecoveryBlock recovery={pool.recovery} nowMs={nowMs} t={t} plain maxWaves={2} />
-        </div>
-      )}
-      {showEstimatedNote && (
-        <div className="mt-1 text-11 text-[var(--text-tertiary)]">
-          {t('modelGroups.balance.weightingEstimatedNote')}
         </div>
       )}
     </div>

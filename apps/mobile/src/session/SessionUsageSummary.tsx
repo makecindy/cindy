@@ -27,7 +27,13 @@ import {
 import { formatModelShortLabel } from "./messageActions";
 import { UsageCostDetails } from './UsageCostDetails';
 import { EXPIRING_ROWS, sortExpiring } from '@cindy/maker-shared/mixed-balance';
-import { summarizePoolExpiring } from '@cindy/maker-shared/quota-pool-math';
+import {
+  memberRecoveryTargetPercent,
+  poolRecoveryTargetPercent,
+  projectPoolPercentAt,
+  shouldShowRecoveryPreview,
+  summarizePoolExpiring,
+} from '@cindy/maker-shared/quota-pool-math';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
 import type { MobileMixedBalance } from './mobileMixedBalance';
@@ -153,8 +159,11 @@ export function SessionUsageSummary({
             remaining: formatCapacityTokens(mixedPool.totalRemainingTokens),
           })
         : null;
+  const nowMs = Date.now();
   const recovery = mixedPool?.recovery ?? null;
-  const recoveryWaves = recovery?.waves.slice(0, 2) ?? [];
+  const showRecoveryBlock = shouldShowRecoveryPreview(mixedPool, nowMs);
+  const recoveryWaves = showRecoveryBlock ? (recovery?.waves.slice(0, 2) ?? []) : [];
+  const detailRecoveryTarget = poolRecoveryTargetPercent(mixedPool, nowMs) ?? (hasLockedCycle ? mixedCycleLeft : null);
   const expiring = mixed ? sortExpiring(mixed.expiring) : [];
   const expiringSummary = summarizePoolExpiring(expiring, mixedPool);
   const expiringPie = expiringSummary?.poolPercent ?? null;
@@ -168,47 +177,8 @@ export function SessionUsageSummary({
         : t("models.unified.mixed.expiringTotal", { percent: expiringSummary.poolPercent })
       : null;
   const expiringMore = expiring.length - Math.min(expiring.length, EXPIRING_ROWS);
-  const nowMs = Date.now();
-  const recoveryCadenceParts: string[] = [];
-  if (recovery) {
-    if (recovery.cadence.staggeredWavesPerCycle >= 2 && recovery.cadence.averageWaveIntervalMs !== null) {
-      const interval = formatQuotaResetCountdown(
-        Math.round((nowMs + recovery.cadence.averageWaveIntervalMs) / 1000),
-        nowMs,
-        t,
-      );
-      if (interval) {
-        recoveryCadenceParts.push(
-          t("models.unified.mixed.recoveryCadenceStaggered", {
-            count: recovery.cadence.staggeredWavesPerCycle,
-            interval,
-          }),
-        );
-      }
-    }
-    const hasUnlockWave = recovery.waves.some((wave) => wave.kind === "unlock");
-    if (
-      recovery.cadence.shortIntervalMinutes !== null
-      && recovery.cadence.shortIntervalMinutes > 0
-      && (recovery.cadence.shortTypicalTokens !== null || hasUnlockWave)
-    ) {
-      const hours = Math.max(1, Math.round(recovery.cadence.shortIntervalMinutes / 60));
-      recoveryCadenceParts.push(
-        recovery.cadence.shortTypicalTokens !== null
-          ? t("models.unified.mixed.recoveryCadenceShortTokens", {
-              hours,
-              tokens: formatCapacityTokens(recovery.cadence.shortTypicalTokens),
-            })
-          : t("models.unified.mixed.recoveryCadenceShort", { hours }),
-      );
-    }
-  }
   const poolMemberByKey = new Map((mixedPool?.members ?? []).map((member) => [member.id, member]));
   const poolMemberByName = new Map((mixedPool?.members ?? []).map((member) => [member.name, member]));
-  const showEstimatedWeightNote =
-    mixedPool !== null
-    && mixedPool.hasWeightedCapacity
-    && mixedPool.calibrationCoverage !== "full";
   const outerNextWave = recovery?.nextWave ?? null;
   const outerRecoveryText =
     !detail
@@ -219,12 +189,11 @@ export function SessionUsageSummary({
       ? (() => {
           const duration = formatQuotaResetCountdown(Math.round(outerNextWave.atMs / 1000), nowMs, t);
           if (!duration) return null;
-          return t(
-            outerNextWave.kind === "unlock"
-              ? "models.unified.mixed.recoveryUnlockShort"
-              : "models.unified.mixed.recoveryRefillShort",
-            { duration, percent: outerNextWave.deltaPercent },
-          );
+          const target =
+            mixedPool
+              ? (projectPoolPercentAt(mixedPool, outerNextWave.atMs, nowMs) ?? outerNextWave.projectedPercent)
+              : outerNextWave.projectedPercent;
+          return `${duration} → ${target}%`;
         })()
       : null;
   const mixedRow = mixed && mixedLeft !== null ? (
@@ -259,7 +228,7 @@ export function SessionUsageSummary({
       {detail && hasLockedCycle ? (
         <ModelQuotaBar
           remaining={mixedLeft}
-          cycleRemaining={mixedCycleLeft}
+          cycleRemaining={detailRecoveryTarget}
           label={mixed.name}
           style={styles.detailBar}
           testID="session.usage.mixed.bar"
@@ -304,13 +273,14 @@ export function SessionUsageSummary({
               </View>
             </View>
           ))}
-          <Text style={styles.note}>
-            {[expiringMore > 0 ? t("models.unified.mixed.expiringMore", { count: expiringMore }) : null, t("models.unified.mixed.expiringHint")]
-              .filter(Boolean).join(" · ")}
-          </Text>
+          {expiringMore > 0 ? (
+            <Text style={styles.note}>
+              {t("models.unified.mixed.expiringMore", { count: expiringMore })}
+            </Text>
+          ) : null}
         </View>
       ) : null}
-      {mixedRow && detail && (recoveryWaves.length > 0 || recoveryCadenceParts.length > 0) ? (
+      {mixedRow && detail && recoveryWaves.length > 0 ? (
         <View style={styles.quotaRow} testID="session.usage.mixed.recovery">
           <Text style={styles.label}>{t("models.unified.mixed.recoveryTitle")}</Text>
           {recoveryWaves.map((wave, index) => {
@@ -333,9 +303,6 @@ export function SessionUsageSummary({
               </View>
             );
           })}
-          {recoveryCadenceParts.length > 0 ? (
-            <Text style={styles.note}>{recoveryCadenceParts.join(" · ")}</Text>
-          ) : null}
         </View>
       ) : null}
       {mixedRow && detail && rows.length > 0 ? <Text style={styles.label}>{t("models.unified.mixed.current")}</Text> : null}
@@ -360,15 +327,12 @@ export function SessionUsageSummary({
               mixedPool?.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
                 ? ` · ${t("models.unified.mixed.memberShare", { percent: poolMember.sharePercent })}`
                 : "";
-            const memberCycle =
-              poolMember?.cycleRemainingPercent != null && poolMember.cycleRemainingPercent > member.left! + 1
-                ? poolMember.cycleRemainingPercent
-                : null;
+            const memberCycle = poolMember ? memberRecoveryTargetPercent(poolMember, nowMs) : null;
             return (
               <View key={member.key} style={styles.row}>
                 <Text style={styles.label} numberOfLines={1}>{member.name}{shareText}</Text>
                 <View style={styles.inline}>
-                  {memberCycle !== null ? (
+                  {memberCycle !== null && memberCycle > member.left! + 1 ? (
                     <ModelQuotaBar
                       remaining={member.left!}
                       cycleRemaining={memberCycle}
@@ -383,7 +347,6 @@ export function SessionUsageSummary({
             );
           })}
           {memberNotes.length > 0 ? <Text style={styles.note}>{memberNotes.join(" · ")}</Text> : null}
-          {showEstimatedWeightNote ? <Text style={styles.note}>{t("models.unified.mixed.weightingEstimatedNote")}</Text> : null}
         </View>
       ) : null}
       {!mixedRow && rows.length === 0 && source !== "api" ? (

@@ -20,7 +20,7 @@ import { ModelPickerAccountBoundary, useModelPickerAccount } from './ModelPicker
 import { ModelPoolQuotaDetails, useModelPoolQuota, type ModelPoolQuota } from './ModelPoolQuota';
 import { MixedBalanceDetails, mixedBalanceDescription, useMixedBalanceLookup } from './MixedBalance';
 import { QUOTA_PIE_SIZE, QuotaLeftPie } from '@/components/status/MixedBalanceCard';
-import { summarizePoolExpiring } from '@cindy/maker-shared/quota-pool-math';
+import { poolRecoveryTargetPercent, summarizePoolExpiring } from '@cindy/maker-shared/quota-pool-math';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
 import { useModelSourceNow } from './ModelSourceDetails';
 import { formatPluginUsageCardWindowTitle, pluginEngineUsageBalances } from '../status/pluginEngineUsageAccount';
@@ -574,25 +574,30 @@ function RailButtonView({
 }) {
   const { t } = useTranslation();
   const mark = useSelectedSourceIconScheme(selectedUpload);
+  const nowMs = pool?.now ?? Date.now();
   const quota = mixed?.left != null ? { usedPercent: 100 - mixed.left, resetsAt: null } : ownQuota;
   const remaining = quota ? Math.round(100 - quota.usedPercent) : null;
   const cycleRemaining =
     mixed?.left != null
-      ? (mixed.pool?.shortThrottled && mixed.pool.cycleRemainingPercent != null ? mixed.pool.cycleRemainingPercent : null)
-      : pool?.shortThrottled && pool.cycleRemaining != null
-        ? pool.cycleRemaining
+      ? poolRecoveryTargetPercent(mixed.pool, nowMs)
+      : pool?.weightedPool
+        ? poolRecoveryTargetPercent(pool.weightedPool, nowMs)
         : ownQuota?.shortThrottled && ownQuota.cycleRemaining != null
           ? ownQuota.cycleRemaining
           : null;
   const showDualLayer = cycleRemaining !== null && remaining !== null && cycleRemaining > remaining + 1;
+  const isShortThrottled =
+    mixed?.left != null
+      ? mixed.pool?.shortThrottled === true
+      : pool?.shortThrottled === true || ownQuota?.shortThrottled === true;
   const quotaLabel = pool?.hasAccountDetails
     ? pool.label
     : remaining === null
       ? null
-      : showDualLayer
+      : showDualLayer && isShortThrottled
         ? `${t('quotaCard.remainingPercent', { percent: remaining })} · ${t('modelGroups.balance.cycleRemaining', { percent: cycleRemaining })}`
         : `${t(ownQuota?.planAllowance && mixed?.left == null ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
-  const reset = formatQuotaResetCountdown(quota?.resetsAt, Date.now(), t);
+  const reset = formatQuotaResetCountdown(quota?.resetsAt, nowMs, t);
   // 供应商组：组名不带某一台的账号，账号跟在「当前在 {电脑} 上运行」后面。
   const displayLabel = groupNote ? label : providerAccountLabel(label, accountIdentity, t, customProviderName);
   const note = groupNote ? providerAccountLabel(groupNote, accountIdentity, t) : null;
@@ -706,7 +711,10 @@ function RailButtonView({
             />
             {showDualLayer && (
               <span
-                className="pointer-events-none absolute inset-y-0 left-0 z-0 block h-full rounded-full bg-current opacity-35"
+                className={cn(
+                  'pointer-events-none absolute inset-y-0 left-0 z-0 block h-full rounded-full bg-current opacity-45',
+                  cycleRemaining < 98.5 && 'border-r border-dashed border-current',
+                )}
                 style={{ width: `${cycleRemaining}%` }}
               />
             )}

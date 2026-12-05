@@ -6,6 +6,7 @@ import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity'
 import {
   computeWeightedQuotaPool,
   extractAccountQuotaState,
+  shouldShowRecoveryPreview,
   summarizePoolExpiring,
   type WeightedQuotaPoolResult,
 } from '@cindy/maker-shared/quota-pool-math';
@@ -166,7 +167,7 @@ export function ModelPoolQuotaDetails({ pool, accountInTitle = false }: { pool: 
         </div>
         {tokensText && <div className="text-11 opacity-75 tabular-nums">{tokensText}</div>}
       </div>
-      {wp?.recovery && (
+      {wp?.recovery && shouldShowRecoveryPreview(wp, pool.now) && (
         <QuotaRecoveryBlock recovery={wp.recovery} nowMs={pool.now} t={t} plain maxWaves={2} />
       )}
       {pool.members.map((member, index) => (
@@ -198,9 +199,6 @@ export function ModelPoolQuotaDetails({ pool, accountInTitle = false }: { pool: 
           )}
         </div>
       ))}
-      {pool.isPool && wp?.hasWeightedCapacity && wp.calibrationCoverage !== 'full' && (
-        <div className="text-11 opacity-70">{t('modelGroups.balance.weightingEstimatedNote')}</div>
-      )}
       {pool.isPool && <div className="text-11">{t('subscriptionAccounts.quotaAverageHint')}</div>}
       {!!pool.resetSoonCount && (
         <div className="text-11">{t('subscriptionAccounts.quotaResetHint')}</div>

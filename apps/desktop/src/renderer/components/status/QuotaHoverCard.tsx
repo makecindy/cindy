@@ -23,7 +23,12 @@ import {
 import { QuotaCardDivider as CardDivider, QuotaExpiringBlock, QuotaRecoveryBlock } from './MixedBalanceCard';
 import { QuotaBar, quotaSeverity, type QuotaSeverity } from './QuotaBar';
 import { quotaLevelFromSeverity, strongerQuotaLevel } from '@cindy/maker-shared/quota-level';
-import type { WeightedQuotaPoolResult } from '@cindy/maker-shared/quota-pool-math';
+import {
+  memberRecoveryTargetPercent,
+  poolRecoveryTargetPercent,
+  shouldShowRecoveryPreview,
+  type WeightedQuotaPoolResult,
+} from '@cindy/maker-shared/quota-pool-math';
 import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
 
 export interface QuotaHoverCardTurnUsage {
@@ -554,22 +559,8 @@ export function QuotaHoverCard({
     && pool.cycleRemainingPercent != null
     && pool.cycleRemainingPercent > pool.usableNowPercent + 1,
   );
-  const poolHasRecovery = Boolean(
-    showOwnPoolMeta
-    && pool?.recovery
-    && (
-      pool.recovery.waves.length > 0
-      || (pool.recovery.cadence.staggeredWavesPerCycle >= 2 && pool.recovery.cadence.averageWaveIntervalMs !== null)
-      || (pool.recovery.cadence.shortIntervalMinutes !== null && pool.recovery.cadence.shortTypicalTokens !== null)
-    ),
-  );
-  const poolShowEstimatedWeightNote = Boolean(
-    showOwnPoolMeta
-    && isMultiMemberPool
-    && pool
-    && pool.hasWeightedCapacity
-    && pool.calibrationCoverage !== 'full',
-  );
+  const poolHasRecovery = Boolean(showOwnPoolMeta && shouldShowRecoveryPreview(pool, nowMs));
+  const poolRecoveryTarget = poolHasLockedCycle ? (poolRecoveryTargetPercent(pool, nowMs) ?? pool?.cycleRemainingPercent ?? null) : null;
   const poolMemberById = pool
     ? new Map(pool.members.map((member) => [member.id, member]))
     : null;
@@ -581,8 +572,8 @@ export function QuotaHoverCard({
     const resolvedCycleRemaining =
       displayWindow.cycleRemainingPercent !== undefined
         ? displayWindow.cycleRemainingPercent
-        : isMultiMemberPool && matchedMember?.cycleRemainingPercent != null && matchedMember.cycleRemainingPercent > (100 - displayWindow.window.utilization) + 1
-          ? matchedMember.cycleRemainingPercent
+        : isMultiMemberPool && matchedMember
+          ? memberRecoveryTargetPercent(matchedMember, nowMs)
           : null;
     const resolvedSharePercent =
       displayWindow.sharePercent !== undefined
@@ -670,7 +661,7 @@ export function QuotaHoverCard({
                 <QuotaBar
                   usedPercent={100 - pool.usableNowPercent}
                   showRemaining
-                  cycleRemainingPercent={pool.cycleRemainingPercent}
+                  cycleRemainingPercent={poolRecoveryTarget}
                   ariaLabel={title ?? t('quotaCard.windowsRegionLabel')}
                   className="h-[5px]"
                 />
@@ -738,16 +729,8 @@ export function QuotaHoverCard({
         {poolHasRecovery && pool ? (
           <>
             <CardDivider />
-            <QuotaRecoveryBlock recovery={pool.recovery} nowMs={nowMs} t={t} />
+            <QuotaRecoveryBlock recovery={pool.recovery} nowMs={nowMs} t={t} maxWaves={2} />
           </>
-        ) : null}
-        {poolShowEstimatedWeightNote ? (
-          <div
-            data-testid="quota-weighting-note"
-            className="px-4 pb-1 pt-0.5 text-11 text-[var(--text-tertiary)]"
-          >
-            {t('modelGroups.balance.weightingEstimatedNote')}
-          </div>
         ) : null}
         {details.length ? (
           <>

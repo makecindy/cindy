@@ -1053,10 +1053,11 @@ describe('buildMenubarView routing tree', () => {
     expect(view.sources.map((cell) => cell.id)).toEqual(['anthropic', 'anthropic:account:sub2', 'solo']);
   });
 
-  // Rule: same document, "Quota alert" (owner decision 2026-12-05: partial depleted/low tubes are
+  // Rule: same document, "Quota alert" (owner decisions 2026-12-05: partial depleted/low tubes are
   // never called out in a pill because the tube's own 0% and color already show it; only total
-  // exhaustion of a layer raises "Everything is used up"). Tier: unit.
-  it('judges the quota alert on the tubes of each layer', () => {
+  // exhaustion of a top-level scope raises "Everything is used up", while drilled-in layers omit
+  // the pill because their breadcrumb already carries `< Providers > Name 0%`). Tier: unit.
+  it('judges the quota alert on top-level scopes and omits redundant pills on drilled-in layers', () => {
     const routing = routed([...anthropicPool, codex('solo', 40)], [anthropicRoute]).routing!;
     expect(routing.scopes[0]!.quotaAlert).toBeUndefined();
     expect(routing.nodes['m:auto:anthropic'].quotaAlert).toBeUndefined();
@@ -1069,7 +1070,11 @@ describe('buildMenubarView routing tree', () => {
 
     const emptyPool = routed([pooled('anthropic', 'anthropic', 100), pooled('anthropic:account:sub2', 'anthropic', 100), codex('solo', 40)], [anthropicRoute]).routing!;
     expect(emptyPool.scopes[0]!.quotaAlert).toBeUndefined();
-    expect(emptyPool.nodes['m:auto:anthropic'].quotaAlert).toEqual({ level: 'error', badge: 'Everything is used up', detail: 'anthropic resets in 3 days.' });
+    expect(emptyPool.nodes['m:auto:anthropic'].quotaAlert).toBeUndefined();
+
+    const allEmpty = routed([pooled('anthropic', 'anthropic', 100), pooled('anthropic:account:sub2', 'anthropic', 100), codex('solo', 100)], [anthropicRoute]).routing!;
+    expect(allEmpty.scopes[0]!.quotaAlert).toEqual({ level: 'error', badge: 'Everything is used up', detail: 'Anthropic resets in 3 days.' });
+    expect(allEmpty.nodes['m:auto:anthropic'].quotaAlert).toBeUndefined();
   });
 
   // PR #15360 review (Codex, the group cell in routing.ts). Rule: same document, "Quota alert" (low

@@ -54,7 +54,11 @@ export function ModelQuotaBar({
     >
       {showCycleLayer ? (
         <View
-          style={[styles.cycleFill, { width: `${cycle}%`, backgroundColor: colors.textSecondary }]}
+          style={[
+            styles.cycleFill,
+            { width: `${cycle}%`, backgroundColor: colors.textSecondary },
+            cycle < 98.5 && { borderRightWidth: 1, borderRightColor: colors.textPrimary },
+          ]}
         />
       ) : null}
       <View
@@ -90,7 +94,7 @@ const styles = StyleSheet.create({
   cycleFill: {
     bottom: 0,
     left: 0,
-    opacity: 0.28,
+    opacity: 0.38,
     position: "absolute",
     top: 0,
   },

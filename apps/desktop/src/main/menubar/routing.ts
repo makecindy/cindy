@@ -533,7 +533,9 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         headlineExpiringBadge: expiringBadge(uniqueExpiring.length),
         expiringItems,
       } : {}),
-      ...optionalAlert(alertFor(children)),
+      // Drilled-in layers already display `< Providers > Name 0%` in the breadcrumb alongside the
+      // child tubes, so repeating the red `Everything is used up` pill crowds and truncates the
+      // breadcrumb on narrow panels (owner approval, 2026-12-05). Top-level scopes & flat view keep it.
       childIds: children.map((child) => child.node.id),
     };
     return keep({

@@ -114,9 +114,10 @@ instead of passing to the next one (PR #15360 review).
   - Inside a drilled-in layer, Row 2's tabs give way to a clickable breadcrumb carrying the opened layer's aggregate
     percentage right beside its title (`‹ 供应商 › Anthropic 50%`), above a thin branch rail connecting down to the tubes.
 - **Quota alert.** The 2026-12-02 verdict line folded into a pill on Row 2, left of the expiring pill (owner decision,
-  2026-12-04: what needs the user sits in one place at the top right, and there is no all-clear). Main judges it on the tubes
-  on screen: `MenubarView.quotaAlert` for the flat row, each scope's `quotaAlert` for its top tubes and each node's for its
-  children once opened. Only total depletion raises the pill:
+  2026-12-04: what needs the user sits in one place at the top right, and there is no all-clear). Main judges it on the top-level tubes
+  on screen: `MenubarView.quotaAlert` for the flat row and each scope's `quotaAlert` for its top tubes. Drilled-in layers omit
+  the pill because their breadcrumb already carries the opened layer's `0%` alongside its tubes, avoiding redundant chrome and
+  preventing provider-name truncation (`‹ 供应商 › Kimi 0%`, owner approval 2026-12-05). Only total depletion raises the pill:
   - **Everything is used up** (red, `余量都用完了`): nothing on screen has quota left; the tooltip names the earliest reset that
     brings quota back here, or says to wait for subscriptions to reset.
   - **Subscriptions are used up** (red, `订阅都用完了`): only the Cindy balance or period quota is left; the tooltip says it

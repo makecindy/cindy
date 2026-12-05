@@ -4,6 +4,8 @@ import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import {
   computeWeightedQuotaPool,
   extractAccountQuotaState,
+  poolRecoveryTargetPercent,
+  projectPoolPercentAt,
   summarizePoolExpiring,
 } from '@cindy/maker-shared/quota-pool-math';
 import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
@@ -2295,11 +2297,13 @@ export function UnifiedModelPickerSheet(
     const expiringTitle = expiringBaseTitle && expiringTotalSuffix
       ? `${expiringBaseTitle} · ${expiringTotalSuffix}`
       : expiringBaseTitle;
-    const cycleRemaining =
-      balance.pool?.shortThrottled && balance.pool.cycleRemainingPercent != null && balance.pool.cycleRemainingPercent > balance.left + 1
-        ? balance.pool.cycleRemainingPercent
-        : undefined;
     const pool = balance.pool ?? null;
+    const poolRecoveryTarget = poolRecoveryTargetPercent(pool, now);
+    const cycleRemaining =
+      poolRecoveryTarget !== null && poolRecoveryTarget > balance.left + 1
+        ? poolRecoveryTarget
+        : undefined;
+    const shortThrottled = pool?.shortThrottled === true;
     const tokensText =
       pool?.totalUsableTokens != null && pool.totalFullTokens != null
         ? t("models.unified.mixed.tokensRemaining", {
@@ -2315,24 +2319,22 @@ export function UnifiedModelPickerSheet(
     const poolMemberByName = new Map((pool?.members ?? []).map((member) => [member.name, member]));
     const nextWave = pool?.recovery.nextWave ?? null;
     const recoveryHint =
-      nextWave !== null && nextWave.deltaPercent >= 5 && (pool?.shortThrottled || balance.left <= 30)
+      nextWave !== null && nextWave.deltaPercent >= 5 && (shortThrottled || balance.left <= 30)
         ? (() => {
             const duration = formatQuotaResetCountdown(Math.round(nextWave.atMs / 1000), now, t);
             if (!duration) return null;
-            return t(
-              nextWave.kind === "unlock"
-                ? "models.unified.mixed.recoveryUnlockShort"
-                : "models.unified.mixed.recoveryRefillShort",
-              { duration, percent: nextWave.deltaPercent },
-            );
+            const target =
+              pool
+                ? (projectPoolPercentAt(pool, nextWave.atMs, now) ?? nextWave.projectedPercent)
+                : nextWave.projectedPercent;
+            return `${duration} → ${target}%`;
           })()
         : null;
-    const showEstimatedNote = Boolean(
-      pool && pool.hasWeightedCapacity && pool.calibrationCoverage !== "full" && pool.measuredMemberCount >= 2,
-    );
     const headerSummaryParts = [
       summary,
-      cycleRemaining !== undefined ? t("models.unified.mixed.cycleRemaining", { percent: cycleRemaining }) : null,
+      shortThrottled && pool?.cycleRemainingPercent != null && pool.cycleRemainingPercent > balance.left + 1
+        ? t("models.unified.mixed.cycleRemaining", { percent: pool.cycleRemainingPercent })
+        : null,
       tokensText,
       recoveryHint,
       soon !== null ? t("models.unified.mixed.expiringShort") : null,
@@ -2370,10 +2372,8 @@ export function UnifiedModelPickerSheet(
             `${item.remaining}%`,
             t("models.unified.quotaResetIn", { duration: formatQuotaResetCountdown(item.resetsAt, now, t) ?? t("models.unified.quotaResetSoon") }),
           ].join(" · ")),
-          [more > 0 ? t("models.unified.mixed.expiringMore", { count: more }) : null, t("models.unified.mixed.expiringHint")]
-            .filter(Boolean).join(" · "),
+          ...(more > 0 ? [t("models.unified.mixed.expiringMore", { count: more })] : []),
         ] : []),
-        ...(showEstimatedNote ? [t("models.unified.mixed.weightingEstimatedNote")] : []),
         ...(notes.length ? [notes.join(" · ")] : []),
       ].join("\n"),
     };
@@ -2413,9 +2413,10 @@ export function UnifiedModelPickerSheet(
     });
     const overview = subscriptionQuotaOverview(overviewInputs, now);
     const average = overview.average === null ? null : (weightedPool.usableNowPercent ?? overview.average);
+    const poolRecoveryTarget = poolRecoveryTargetPercent(weightedPool, now);
     const cycleRemaining =
-      weightedPool.shortThrottled && weightedPool.cycleRemainingPercent != null && average != null && weightedPool.cycleRemainingPercent > average + 1
-        ? weightedPool.cycleRemainingPercent
+      poolRecoveryTarget !== null && average != null && poolRecoveryTarget > average + 1
+        ? poolRecoveryTarget
         : undefined;
     const summary = average === null ? t('models.unified.quotaUpdating')
       : t('models.unified.quotaAverage', { percent: average });
@@ -2476,7 +2477,9 @@ export function UnifiedModelPickerSheet(
           : null;
     const headerSummary = [
       summary,
-      cycleRemaining !== undefined ? t("models.unified.mixed.cycleRemaining", { percent: cycleRemaining }) : null,
+      weightedPool.shortThrottled && weightedPool.cycleRemainingPercent != null && average != null && weightedPool.cycleRemainingPercent > average + 1
+        ? t("models.unified.mixed.cycleRemaining", { percent: weightedPool.cycleRemainingPercent })
+        : null,
       tokensText,
     ].filter(Boolean).join(' · ');
     return {
@@ -2494,9 +2497,6 @@ export function UnifiedModelPickerSheet(
       label: [
         headerSummary,
         ...members.map(member => member.label),
-        weightedPool.hasWeightedCapacity && weightedPool.calibrationCoverage !== 'full' && weightedPool.measuredMemberCount >= 2
-          ? t('models.unified.mixed.weightingEstimatedNote')
-          : null,
         t('models.unified.quotaAverageHint'),
         overview.resetSoonCount ? t('models.unified.quotaResetHint') : null,
       ].filter(Boolean).join('\n'),

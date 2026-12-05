@@ -4045,16 +4045,19 @@ struct RouteBreadcrumb: View {
           .font(.system(size: 12.5, weight: .semibold))
           .foregroundStyle(Palette.ink)
           .lineLimit(1)
+          .fixedSize(horizontal: false, vertical: true)
+          .layoutPriority(1)
         if let value {
           Text(value)
             .font(NumFont.font(14, .semibold))
             .foregroundStyle(Palette.ink2)
             .lineLimit(1)
             .fixedSize()
+            .layoutPriority(2)
         }
       }
-      .layoutPriority(1)
       .padding(.horizontal, 3)
+      .layoutPriority(1)
       .accessibilityElement(children: .combine)
       .accessibilityAddTraits(.isHeader)
     } else {

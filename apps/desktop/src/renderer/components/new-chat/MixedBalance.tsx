@@ -9,7 +9,7 @@ import { createContext, useContext, useEffect, useMemo, useRef, useState, type R
 import { useTranslation } from 'react-i18next';
 
 import { QUOTA_PIE_SIZE, QuotaExpiringBlock, QuotaLeftPie, QuotaRecoveryBlock } from '@/components/status/MixedBalanceCard';
-import { summarizePoolExpiring } from '@cindy/maker-shared/quota-pool-math';
+import { shouldShowRecoveryPreview, summarizePoolExpiring } from '@cindy/maker-shared/quota-pool-math';
 import { formatCapacityTokens } from '@cindy/maker-shared/subscription-capacity';
 import { Tip } from '@/components/ui/tooltip';
 import {
@@ -122,7 +122,7 @@ export function MixedBalanceDetails({ balance, title }: { balance: RouteBalance;
         )}
       </div>
       <QuotaExpiringBlock items={balance.resetSoon} nowMs={nowMs} t={t} plain pool={pool} />
-      {pool?.recovery && (
+      {pool?.recovery && shouldShowRecoveryPreview(pool, nowMs) && (
         <QuotaRecoveryBlock recovery={pool.recovery} nowMs={nowMs} t={t} plain maxWaves={2} />
       )}
       {rows.length > 0 && (
@@ -165,9 +165,6 @@ export function MixedBalanceDetails({ balance, title }: { balance: RouteBalance;
         </div>
       )}
       {(card?.details?.length ?? 0) > 0 && <div className="text-11 opacity-70">{card!.details!.join(' · ')}</div>}
-      {pool && pool.hasWeightedCapacity && pool.calibrationCoverage !== 'full' && pool.measuredMemberCount >= 2 && (
-        <div className="text-11 opacity-65">{t('modelGroups.balance.weightingEstimatedNote')}</div>
-      )}
     </div>
   );
 }

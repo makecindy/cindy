@@ -91,7 +91,7 @@ export function QuotaBar({
           data-quota-cycle-layer={Math.round(clampedCycle)}
           aria-hidden="true"
           className={cn(
-            'absolute inset-y-0 left-0 rounded-full bg-[var(--quota-bar-fill)] opacity-25 transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:transition-none',
+            'absolute inset-y-0 left-0 rounded-full bg-[var(--quota-bar-fill)] opacity-35 transition-[width] duration-[var(--motion-base)] ease-[var(--motion-ease-move)] motion-reduce:transition-none',
             clampedCycle < 98.5 && 'border-r border-dashed border-[var(--text-secondary)]',
           )}
           style={{

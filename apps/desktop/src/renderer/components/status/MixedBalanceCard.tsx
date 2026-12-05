@@ -14,8 +14,13 @@ import React from 'react';
 import type { TFunction } from 'i18next';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
 import { remainingQuotaLevel } from '@/lib/quotaHeadline';
+import { formatQuotaRemainingDuration } from '@/lib/compactQuotaCountdown';
 import { EXPIRING_ROWS, expiringLeft, sortExpiring } from '@cindy/maker-shared/mixed-balance';
 import {
+  memberRecoveryTargetPercent,
+  poolRecoveryTargetPercent,
+  projectPoolPercentAt,
+  shouldShowRecoveryPreview,
   summarizePoolExpiring,
   type QuotaRecoveryForecast,
   type WeightedQuotaPoolResult,
@@ -57,11 +62,7 @@ export function QuotaLeftPie({ percent, size = QUOTA_PIE_SIZE.inline, className 
   );
 }
 
-function formatCadenceInterval(ms: number, nowMs: number, t: TFunction): string | null {
-  return formatQuotaResetDuration(Math.round((nowMs + ms) / 1000), nowMs, t);
-}
-
-/** 指示器上的那一段：「剩余 68%」(数字按余额着色)；受 5h 限流或余量较低时附一句恢复预报；有快过期未用完配额时跟一个小饼图和「快过期」。 */
+/** 指示器上的那一段：「剩余 68%」(数字按余额着色)；受 5h 限流或余量较低时附简洁恢复目标「2小时 → 79%」；有快过期未用完配额时跟一个小饼图和「快过期」。 */
 export function mixedBalanceSegments(balance: RouteBalance, t: TFunction, nowMs = Date.now()): React.ReactNode[] {
   const left = balance.left ?? 0;
   const level = remainingQuotaLevel(left);
@@ -74,22 +75,21 @@ export function mixedBalanceSegments(balance: RouteBalance, t: TFunction, nowMs 
     && nextWave.deltaPercent >= 5
     && (shortThrottled || left <= 30);
   const recoveryDuration = showRecoveryHint
-    ? formatQuotaResetDuration(Math.round(nextWave.atMs / 1000), nowMs, t)
+    ? formatQuotaRemainingDuration(nextWave.atMs - nowMs, t, { compact: true })
     : null;
+  const recoveryTarget =
+    showRecoveryHint && balance.pool
+      ? (projectPoolPercentAt(balance.pool, nextWave.atMs, nowMs) ?? nextWave.projectedPercent)
+      : nextWave?.projectedPercent ?? null;
   return [
     <span key="mixed" data-testid="task-usage-mixed" data-mixed-remaining={left}>
       {before}
       {level !== 'normal' ? <span className={QUOTA_TEXT_COLOR_CLASSES[level]}>{left}</span> : left}
       {after}
     </span>,
-    ...(showRecoveryHint && recoveryDuration ? [
+    ...(showRecoveryHint && recoveryDuration && recoveryTarget !== null ? [
       <span key="mixed-recovery" data-testid="task-usage-recovery" className="text-[var(--text-secondary)]">
-        {t(
-          nextWave.kind === 'unlock'
-            ? 'modelGroups.balance.recoveryUnlockShort'
-            : 'modelGroups.balance.recoveryRefillShort',
-          { duration: recoveryDuration, percent: nextWave.deltaPercent },
-        )}
+        {`${recoveryDuration} → ${recoveryTarget}%`}
       </span>,
     ] : []),
     ...(soon !== null ? [
@@ -129,14 +129,8 @@ export function MixedBalanceHeader({ balance, t, nowMs = Date.now() }: { balance
           })
         : null;
   const recovery = pool?.recovery ?? null;
-  const hasRecovery = Boolean(
-    recovery
-    && (
-      recovery.waves.length > 0
-      || (recovery.cadence.staggeredWavesPerCycle >= 2 && recovery.cadence.averageWaveIntervalMs !== null)
-      || (recovery.cadence.shortIntervalMinutes !== null && recovery.cadence.shortTypicalTokens !== null)
-    ),
-  );
+  const hasRecovery = shouldShowRecoveryPreview(pool, nowMs);
+  const headerRecoveryTarget = poolRecoveryTargetPercent(pool, nowMs) ?? (hasLockedCycle ? cycleLeft : null);
   return (
     <>
       <div data-testid="mixed-balance-header" className="px-4 pb-2 pt-3">
@@ -159,7 +153,7 @@ export function MixedBalanceHeader({ balance, t, nowMs = Date.now() }: { balance
             <QuotaBar
               usedPercent={100 - left}
               showRemaining
-              cycleRemainingPercent={cycleLeft}
+              cycleRemainingPercent={headerRecoveryTarget}
               ariaLabel={balance.name}
               className="h-[5px]"
             />
@@ -175,15 +169,15 @@ export function MixedBalanceHeader({ balance, t, nowMs = Date.now() }: { balance
       {hasRecovery && recovery && (
         <>
           <QuotaCardDivider />
-          <QuotaRecoveryBlock recovery={recovery} nowMs={nowMs} t={t} />
+          <QuotaRecoveryBlock recovery={recovery} nowMs={nowMs} t={t} maxWaves={2} />
         </>
       )}
     </>
   );
 }
 
-/** 下一阶段恢复预报：展示最近 2–3 波预计恢复/解锁的配额与约略 tokens，以及一句话恢复节奏。 */
-export function QuotaRecoveryBlock({ recovery, nowMs, t, plain = false, maxWaves = 3 }: {
+/** 下一阶段恢复预报：按需展示最近 1–2 波预计恢复/解锁的配额与约略 tokens。 */
+export function QuotaRecoveryBlock({ recovery, nowMs, t, plain = false, maxWaves = 2 }: {
   recovery: QuotaRecoveryForecast;
   nowMs: number;
   t: TFunction;
@@ -191,88 +185,52 @@ export function QuotaRecoveryBlock({ recovery, nowMs, t, plain = false, maxWaves
   maxWaves?: number;
 }) {
   const waves = recovery.waves.slice(0, maxWaves);
-  const { cadence } = recovery;
-  const cadenceParts: string[] = [];
-  if (cadence.staggeredWavesPerCycle >= 2 && cadence.averageWaveIntervalMs !== null) {
-    const interval = formatCadenceInterval(cadence.averageWaveIntervalMs, nowMs, t);
-    if (interval) {
-      cadenceParts.push(
-        t('modelGroups.balance.recoveryCadenceStaggered', {
-          count: cadence.staggeredWavesPerCycle,
-          interval,
-        }),
-      );
-    }
-  }
-  const hasUnlockWave = recovery.waves.some((wave) => wave.kind === 'unlock');
-  if (
-    cadence.shortIntervalMinutes !== null
-    && cadence.shortIntervalMinutes > 0
-    && (cadence.shortTypicalTokens !== null || hasUnlockWave)
-  ) {
-    const hours = Math.max(1, Math.round(cadence.shortIntervalMinutes / 60));
-    cadenceParts.push(
-      cadence.shortTypicalTokens !== null
-        ? t('modelGroups.balance.recoveryCadenceShortTokens', {
-            hours,
-            tokens: formatCapacityTokens(cadence.shortTypicalTokens),
-          })
-        : t('modelGroups.balance.recoveryCadenceShort', { hours }),
-    );
-  }
-  if (waves.length === 0 && cadenceParts.length === 0) return null;
+  if (waves.length === 0) return null;
   return (
     <section data-testid="quota-recovery" className={cn(!plain && 'px-4 py-2')}>
       <div className={cn('font-medium', plain ? 'text-12' : 'text-12 text-[var(--text-secondary)]')}>
         {t('modelGroups.balance.recoveryTitle')}
       </div>
-      {waves.length > 0 && (
-        <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-x-2.5 gap-y-0.5 pt-1 tabular-nums">
-          {waves.map((wave, index) => {
-            const duration = formatQuotaResetDuration(Math.round(wave.atMs / 1000), nowMs, t) ?? t('quotaCard.resetPending');
-            const kindText = t(
-              wave.kind === 'unlock'
-                ? 'modelGroups.balance.recoveryKindUnlock'
-                : 'modelGroups.balance.recoveryKindRefill',
-            );
-            const tokensText =
-              wave.deltaTokens !== null
-                ? t('modelGroups.balance.recoveryWaveTokens', { tokens: formatCapacityTokens(wave.deltaTokens) })
-                : null;
-            return (
-              <React.Fragment key={`${wave.atMs}-${wave.kind}-${index}`}>
-                <span className={cn('whitespace-nowrap', plain ? 'opacity-75' : 'text-[var(--text-secondary)]')}>
-                  {duration}
-                </span>
-                <span className={cn('min-w-0 truncate', plain ? 'text-11 opacity-75' : 'text-11 text-[var(--text-secondary)]')}>
-                  {tokensText ? `${tokensText} · ${kindText}` : kindText}
-                </span>
-                <span className="text-right font-medium text-[var(--text-primary)]">
-                  +{wave.deltaPercent}%
-                </span>
-              </React.Fragment>
-            );
-          })}
-        </div>
-      )}
-      {cadenceParts.length > 0 && (
-        <div className={cn('pt-1', plain ? 'text-11 opacity-70' : 'text-11 text-[var(--text-secondary)]')}>
-          {cadenceParts.join(' · ')}
-        </div>
-      )}
+      <div className="grid grid-cols-[auto_minmax(0,1fr)_auto] items-baseline gap-x-2.5 gap-y-0.5 pt-1 tabular-nums">
+        {waves.map((wave, index) => {
+          const duration = formatQuotaResetDuration(Math.round(wave.atMs / 1000), nowMs, t) ?? t('quotaCard.resetPending');
+          const kindText = t(
+            wave.kind === 'unlock'
+              ? 'modelGroups.balance.recoveryKindUnlock'
+              : 'modelGroups.balance.recoveryKindRefill',
+          );
+          const tokensText =
+            wave.deltaTokens !== null
+              ? t('modelGroups.balance.recoveryWaveTokens', { tokens: formatCapacityTokens(wave.deltaTokens) })
+              : null;
+          return (
+            <React.Fragment key={`${wave.atMs}-${wave.kind}-${index}`}>
+              <span className={cn('whitespace-nowrap', plain ? 'opacity-75' : 'text-[var(--text-secondary)]')}>
+                {duration}
+              </span>
+              <span className={cn('min-w-0 truncate', plain ? 'text-11 opacity-75' : 'text-11 text-[var(--text-secondary)]')}>
+                {tokensText ? `${tokensText} · ${kindText}` : kindText}
+              </span>
+              <span className="text-right font-medium text-[var(--text-primary)]">
+                +{wave.deltaPercent}%
+              </span>
+            </React.Fragment>
+          );
+        })}
+      </div>
     </section>
   );
 }
 
 /** 卡片里跟在「正在用」的账号后面的几块(各自上面有一条分隔线)：全部来源各剩多少。没有内容的不出现。 */
-export function mixedBalanceSections(balance: RouteBalance, t: TFunction): React.ReactNode[] {
+export function mixedBalanceSections(balance: RouteBalance, t: TFunction, nowMs = Date.now()): React.ReactNode[] {
   const card = balance.usageCard;
   return (card?.windows.length ?? 0) > 0 || (card?.details?.length ?? 0) > 0
-    ? [<MixedBalanceMembers key="members" balance={balance} t={t} />] : [];
+    ? [<MixedBalanceMembers key="members" balance={balance} t={t} nowMs={nowMs} />] : [];
 }
 
-/** 全部来源各剩多少：一行一个，名字（按容量加权时附占比）、细条（5h 限流时双层显示）、百分比；没在用或读不到的写在最后一行小字里。 */
-export function MixedBalanceMembers({ balance, t, className }: { balance: RouteBalance; t: TFunction; className?: string }) {
+/** 全部来源各剩多少：一行一个，名字（按容量加权时附占比）、细条（5h 限流或 5 小时内恢复时双层虚线水位）、百分比；没在用或读不到的写在最后一行小字里。 */
+export function MixedBalanceMembers({ balance, t, nowMs = Date.now(), className }: { balance: RouteBalance; t: TFunction; nowMs?: number; className?: string }) {
   const rows = balance.usageCard?.windows ?? [];
   const notes = balance.usageCard?.details ?? [];
   if (rows.length === 0 && notes.length === 0) return null;
@@ -283,10 +241,6 @@ export function MixedBalanceMembers({ balance, t, className }: { balance: RouteB
   const memberByName = new Map(
     (pool?.members ?? []).map((member) => [member.name, member]),
   );
-  const showEstimatedWeightNote =
-    pool !== null
-    && pool.hasWeightedCapacity
-    && pool.calibrationCoverage !== 'full';
   return (
     <section data-testid="mixed-balance-members" className={cn('px-4 py-2', className)}>
       <div className="pb-1 text-12 text-[var(--text-secondary)]">{t('modelGroups.balance.sources')}</div>
@@ -299,8 +253,8 @@ export function MixedBalanceMembers({ balance, t, className }: { balance: RouteB
             pool?.hasWeightedCapacity && poolMember && poolMember.sharePercent > 0
               ? poolMember.sharePercent
               : null;
-          const memberCycle = poolMember?.cycleRemainingPercent ?? null;
-          const showMemberCycle = memberCycle !== null && memberCycle > left + 1;
+          const memberRecovery = poolMember ? memberRecoveryTargetPercent(poolMember, nowMs) : null;
+          const showMemberRecovery = memberRecovery !== null && memberRecovery > left + 0.5;
           return (
             <React.Fragment key={row.key}>
               <span className="flex min-w-0 items-baseline gap-1.5" title={row.title}>
@@ -311,11 +265,19 @@ export function MixedBalanceMembers({ balance, t, className }: { balance: RouteB
                   </span>
                 )}
               </span>
-              <span aria-hidden className="relative h-1 overflow-hidden rounded-full bg-[var(--quota-bar-track)]">
-                {showMemberCycle && (
+              <span aria-hidden className="relative h-1.5 overflow-hidden rounded-full bg-[var(--quota-bar-track)]">
+                {showMemberRecovery && (
                   <span
-                    className="absolute inset-y-0 left-0 rounded-full bg-[var(--quota-bar-fill)] opacity-25"
-                    style={{ width: `${memberCycle}%` }}
+                    data-quota-cycle-layer={Math.round(memberRecovery)}
+                    className={cn(
+                      'absolute inset-y-0 left-0 rounded-full bg-[var(--quota-bar-fill)] opacity-35',
+                      memberRecovery < 98.5 && 'border-r border-dashed border-[var(--text-secondary)]',
+                    )}
+                    style={{
+                      width: `${memberRecovery}%`,
+                      backgroundImage:
+                        'repeating-linear-gradient(-45deg, transparent, transparent 3px, currentColor 3px, currentColor 4px)',
+                    }}
                   />
                 )}
                 <span className={cn('relative block h-full rounded-full', QUOTA_FILL_COLOR_CLASSES[level])} style={{ width: `${left}%` }} />
@@ -326,18 +288,13 @@ export function MixedBalanceMembers({ balance, t, className }: { balance: RouteB
         })}
       </div>
       {notes.length > 0 && <div className="pt-1 text-12 text-[var(--text-secondary)]">{notes.join(' · ')}</div>}
-      {showEstimatedWeightNote && (
-        <div className="pt-1 text-11 text-[var(--text-tertiary)]">
-          {t('modelGroups.balance.weightingEstimatedNote')}
-        </div>
-      )}
     </section>
   );
 }
 
 /**
- * 快过期还没用完的额度：一句话说有几份，下面列最急的几个(谁、饼图和还剩多少、多久后重置)，其余折成一句；末尾一行说明为什么要管
- * (重置后不保留)。`plain`：放在模型选择器的悬停提示里时不带卡片的内边距。
+ * 快过期还没用完的额度：一句话说有几份，下面列最急的几个(谁、饼图和还剩多少、多久后重置)，超出时折成「另有 N 份」。
+ * `plain`：放在模型选择器的悬停提示里时不带卡片的内边距。
  */
 export function QuotaExpiringBlock({ items, nowMs, t, plain = false, pool = null }: {
   items: readonly UsageCardExpiring[];
@@ -390,10 +347,11 @@ export function QuotaExpiringBlock({ items, nowMs, t, plain = false, pool = null
           </React.Fragment>
         ))}
       </div>
-      <div className={cn('pt-1', plain ? 'text-11 opacity-70' : 'text-12 text-[var(--text-secondary)]')}>
-        {more > 0 ? `${t('modelGroups.balance.expiringMore', { count: more })} · ` : ''}
-        {t('modelGroups.balance.expiringHint')}
-      </div>
+      {more > 0 && (
+        <div className={cn('pt-1', plain ? 'text-11 opacity-70' : 'text-12 text-[var(--text-secondary)]')}>
+          {t('modelGroups.balance.expiringMore', { count: more })}
+        </div>
+      )}
     </section>
   );
 }

@@ -23,7 +23,15 @@ import {
   type SubscriptionCapacityEstimate,
   type SubscriptionCapacityPoolRecord,
 } from '../subscriptionCapacity';
-import { computeWeightedQuotaPool, extractAccountQuotaState, projectPoolPercentAt, summarizePoolExpiring } from '../quotaPoolMath';
+import {
+  computeWeightedQuotaPool,
+  extractAccountQuotaState,
+  memberRecoveryTargetPercent,
+  poolRecoveryTargetPercent,
+  projectPoolPercentAt,
+  shouldShowRecoveryPreview,
+  summarizePoolExpiring,
+} from '../quotaPoolMath';
 import { willLeaveQuotaUnused } from '../quotaLevel';
 
 const NOW = Date.UTC(2026, 11, 5, 9, 30, 0);
@@ -545,5 +553,98 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     );
     expect(expiringPartial.usableNowPercent).toBe(77);
     expect(projectPoolPercentAt(expiringPartial, NOW + 5 * HOUR, NOW)).toBe(82);
+  });
+
+  it('shows recovery previews and bar waterlines only on demand or within the 5h horizon', () => {
+    const healthyDistant = computeWeightedQuotaPool(
+      [
+        {
+          id: 'max20',
+          name: 'Max 20×',
+          family: 'claude',
+          plan: 'Max 20×',
+          windows: [{ remainingPercent: 80, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080, kind: 'week' }],
+        },
+        {
+          id: 'max5',
+          name: 'Max 5×',
+          family: 'claude',
+          plan: 'Max 5×',
+          windows: [{ remainingPercent: 70, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080, kind: 'week' }],
+        },
+      ],
+      NOW,
+    );
+    expect(shouldShowRecoveryPreview(healthyDistant, NOW)).toBe(false);
+    expect(poolRecoveryTargetPercent(healthyDistant, NOW)).toBeNull();
+    expect(memberRecoveryTargetPercent(healthyDistant.members[0], NOW)).toBeNull();
+
+    const lowDistant = computeWeightedQuotaPool(
+      [
+        {
+          id: 'max20',
+          name: 'Max 20×',
+          family: 'claude',
+          plan: 'Max 20×',
+          windows: [{ remainingPercent: 8, resetsAtMs: NOW + 3 * DAY, windowMinutes: 10_080, kind: 'week' }],
+        },
+        {
+          id: 'max5',
+          name: 'Max 5×',
+          family: 'claude',
+          plan: 'Max 5×',
+          windows: [{ remainingPercent: 76, resetsAtMs: NOW + 5 * DAY, windowMinutes: 10_080, kind: 'week' }],
+        },
+      ],
+      NOW,
+    );
+    // Usable is 22% (<= 30%): card surfaces recovery, while bars stay clean because resets are > 5h away.
+    expect(lowDistant.usableNowPercent).toBe(22);
+    expect(shouldShowRecoveryPreview(lowDistant, NOW)).toBe(true);
+    expect(poolRecoveryTargetPercent(lowDistant, NOW)).toBeNull();
+
+    const imminentRefill = computeWeightedQuotaPool(
+      [
+        {
+          id: 'a',
+          name: 'A',
+          family: 'openai',
+          plan: 'Pro',
+          windows: [{ remainingPercent: 40, resetsAtMs: NOW + 3 * HOUR, windowMinutes: 10_080, kind: 'week' }],
+        },
+        {
+          id: 'b',
+          name: 'B',
+          family: 'openai',
+          plan: 'Pro',
+          windows: [{ remainingPercent: 70, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080, kind: 'week' }],
+        },
+      ],
+      NOW,
+    );
+    // Healthy (55%), yet A resets in 3h (<= 5h): both card recovery and bar waterline surface.
+    expect(shouldShowRecoveryPreview(imminentRefill, NOW)).toBe(true);
+    expect(poolRecoveryTargetPercent(imminentRefill, NOW)).toBe(85);
+    expect(memberRecoveryTargetPercent(imminentRefill.members[0], NOW)).toBe(100);
+    expect(memberRecoveryTargetPercent(imminentRefill.members[1], NOW)).toBeNull();
+
+    const shortBlocked = computeWeightedQuotaPool(
+      [
+        {
+          id: 'a',
+          name: 'A',
+          family: 'claude',
+          plan: 'Max 20×',
+          windows: [
+            { remainingPercent: 0, resetsAtMs: NOW + 2 * HOUR, windowMinutes: 300, kind: 'session' },
+            { remainingPercent: 80, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080, kind: 'week' },
+          ],
+        },
+      ],
+      NOW,
+    );
+    expect(shouldShowRecoveryPreview(shortBlocked, NOW)).toBe(true);
+    expect(poolRecoveryTargetPercent(shortBlocked, NOW)).toBe(80);
+    expect(memberRecoveryTargetPercent(shortBlocked.members[0], NOW)).toBe(80);
   });
 });

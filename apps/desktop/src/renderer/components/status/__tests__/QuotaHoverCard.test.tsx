@@ -1133,6 +1133,49 @@ it('renders dual-layer pool summary, member shares, pool-total expiring %, and r
   );
   expect(screen.getByTestId('quota-pool-summary')).toBeTruthy();
   expect(screen.getByTestId('quota-recovery')).toBeTruthy();
-  expect(screen.getByTestId('quota-weighting-note')).toBeTruthy();
+  expect(screen.queryByTestId('quota-weighting-note')).toBeNull();
   expect(screen.getByTestId('quota-expiring').textContent).toContain('modelGroups.balance.expiringTotal');
+  expect(screen.getByTestId('quota-expiring').textContent).not.toContain('modelGroups.balance.expiringHint');
+});
+
+it('hides the recovery block for a healthy pool whose resets are more than 5 hours away', () => {
+  const healthyPool = computeWeightedQuotaPool(
+    [
+      {
+        id: 'max',
+        name: 'Claude Max',
+        family: 'anthropic',
+        plan: 'Max 20x',
+        windows: [
+          { label: 'weekly', remainingPercent: 80, windowMinutes: 10_080, resetsAtMs: NOW_MS + 4 * 86_400_000 },
+        ],
+      },
+      {
+        id: 'pro',
+        name: 'Claude Pro',
+        family: 'anthropic',
+        plan: 'Pro',
+        windows: [
+          { label: 'weekly', remainingPercent: 70, windowMinutes: 10_080, resetsAtMs: NOW_MS + 5 * 86_400_000 },
+        ],
+      },
+    ],
+    NOW_MS,
+  );
+  render(
+    <UsageCard
+      account={{
+        title: 'Anthropic Route',
+        identity: '剩余 79%',
+        windows: [
+          { key: 'max', title: 'Claude Max', showRemaining: true, window: { utilization: 20 } },
+          { key: 'pro', title: 'Claude Pro', showRemaining: true, window: { utilization: 30 } },
+        ],
+      }}
+      pool={healthyPool}
+      nowMs={NOW_MS}
+    />,
+  );
+  expect(screen.queryByTestId('quota-recovery')).toBeNull();
+  expect(screen.queryByTestId('quota-weighting-note')).toBeNull();
 });
