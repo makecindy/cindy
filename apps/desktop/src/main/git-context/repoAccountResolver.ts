@@ -89,8 +89,11 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
       chosen.delete(k);
       return null;
     }
+    const gen = generation;
     const token = await deps.readTokenForLogin(hit.login).catch(() => null);
     if (token) return { ok: true, token };
+    // 登录态在读 token 期间变过:这次结果属于上一轮,不能删掉新选择。
+    if (gen !== generation) return null;
     // 那个账号登出了:忘掉它,回到活跃账号。
     chosen.delete(k);
     return null;
@@ -155,7 +158,10 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
     async recover(pr: PrIdentity, failedToken?: string): Promise<RepoAccountRecovery> {
       const k = key(pr);
       const gen = generation;
-      const inflight = pending.get(k);
+      // Coalesce only identical probes: the same repository with a different rejected
+      // credential must not reuse a verdict about another one (审查 P2).
+      const pendingKey = `${k}\u0000${failedToken ?? ''}`;
+      const inflight = pending.get(pendingKey);
       if (inflight) return inflight;
       // 同一仓库的多条 PR 共用一次探测。
       const p = (async () => {
@@ -180,9 +186,9 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
       })()
         .catch(() => UNKNOWN_RECOVERY)
         .finally(() => {
-          if (pending.get(k) === p) pending.delete(k);
+          if (pending.get(pendingKey) === p) pending.delete(pendingKey);
         });
-      pending.set(k, p);
+      pending.set(pendingKey, p);
       return p;
     },
     reset() {

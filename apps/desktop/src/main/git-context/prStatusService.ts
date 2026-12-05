@@ -655,7 +655,12 @@ export class PrStatusService {
             if (!byRepo.has(key)) byRepo.set(key, q);
           }
           await Promise.all([...byRepo].map(async ([key, q]) => {
-            reads.set(key, await this.deps.readToken(q));
+            // A thrown credential read fails only its own repository, never the batch.
+            try {
+              reads.set(key, await this.deps.readToken(q));
+            } catch {
+              reads.set(key, { ok: false, reason: 'gh-exec-failed' });
+            }
           }));
         } catch {
           resolveAll(

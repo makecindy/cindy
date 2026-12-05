@@ -2665,6 +2665,34 @@ describe('PR follow watch', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：`getStatuses` 的批量分支；一个仓库的凭证读取抛错时
+  //   只影响它自己的条目，另一个仓库照常读到。
+  // - Bug／规则依据：#12767 审查 P2：凭证解析并发后，单个 rejection 不能把整批变成 no-token。
+  // - 现有覆盖缺口：既有用例只覆盖「返回 ok:false」的凭证失败，没有 throw。
+  // - 最小失败输入：两个仓库各一条 PR，其中一个 `readToken` 抛错。
+  // - tier：unit（纯内存替身）。
+  it('keeps other repositories when one credential read throws', async () => {
+    const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) =>
+      qs.map((q) => ({ ok: true as const, remote: remote({ head_sha: `h-${q.prNumber}` }) })),
+    );
+    const svc = new PrStatusService({
+      readToken: async (q) => {
+        if (q.repo === 'throws') throw new Error('gh blew up');
+        return { ok: true, token: 'ghp_ok' };
+      },
+      fetchPr: vi.fn(),
+      fetchPrBatch: batchSpy,
+    });
+    const results = await svc.getStatuses([
+      { owner: 'makecindy', repo: 'readable', prNumber: 1 },
+      { owner: 'makecindy', repo: 'throws', prNumber: 2 },
+    ] as never);
+    expect(results.map((r) => r.ok)).toEqual([true, false]);
+    expect(results[1]).toMatchObject({ reason: 'no-token' });
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：PrFollowWatch.observe / notify / notifySessionIdle；验证目标会话忙时零 runNow 空转、
   //   连续 deferred 指数退避（60s→120s→240s）、会话空闲事件立即唤醒、以及已合并且已处理/超宽限期 PR 停止循环唤醒。
   // - Bug／规则依据：线上 xdt#550 / #14116 / #14119 忙态顺延每 60s 反复触发 preRunHook 烧干 GraphQL 配额。
