@@ -60,6 +60,16 @@ test('findPersistentUdfViolations rejects UDFs in persistent DDL (triggers/views
       udf: 'cjk_seg',
     },
     {
+      file: '0172_view_join.sql',
+      text: 'CREATE VIEW v AS SELECT m.id FROM messages m JOIN fts f ON cjk_seg(m.body) = f.body;',
+      udf: 'cjk_seg',
+    },
+    {
+      file: '0172_trigger_join.sql',
+      text: 'CREATE TRIGGER t AFTER INSERT ON messages BEGIN INSERT INTO cjk_seg (id) SELECT m.id FROM messages m JOIN fts f ON "cindy_compact_tool_result"(m.body) = f.body; END;',
+      udf: 'cindy_compact_tool_result',
+    },
+    {
       file: '0172_multi_stmt_trigger_with_case_and_create_temp_text.sql',
       text: `CREATE TRIGGER "CREATE TEMP" AFTER INSERT ON messages
         BEGIN
@@ -121,6 +131,14 @@ test('findPersistentUdfViolations allows TEMP DDL, one-shot DML backfills, CTAS,
     {
       file: '0172_table_named_after_udf.sql',
       text: `CREATE TABLE cjk_seg (id INTEGER PRIMARY KEY);`,
+    },
+    {
+      file: '0172_object_names.sql',
+      text: 'CREATE VIEW IF NOT EXISTS main."cjk_seg" (id) AS SELECT id FROM messages; CREATE UNIQUE INDEX IF NOT EXISTS main.idx ON "cindy_compact_tool_result" (id); CREATE TABLE refs (id REFERENCES cjk_seg (id));',
+    },
+    {
+      file: '0172_insert_target_name.sql',
+      text: 'CREATE TRIGGER t AFTER INSERT ON messages BEGIN INSERT OR IGNORE INTO cjk_seg (id) VALUES (new.id); END;',
     },
   ];
 

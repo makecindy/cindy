@@ -11,18 +11,6 @@ import { createRequire } from 'node:module';
 
 const CONNECTION_LEVEL_UDFS = ['cjk_seg', 'cindy_compact_tool_result'];
 const CONNECTION_LEVEL_UDF_SET = new Set(CONNECTION_LEVEL_UDFS.map((name) => name.toLowerCase()));
-const NON_CALL_PREV_KEYWORDS = new Set([
-  'TABLE',
-  'VIEW',
-  'TRIGGER',
-  'INDEX',
-  'EXISTS',
-  'INTO',
-  'ON',
-  'FROM',
-  'JOIN',
-  'UPDATE',
-]);
 
 const requireDesktop = createRequire(new URL('../../package.json', import.meta.url));
 let cachedTs;
@@ -240,6 +228,31 @@ function skipIfNotExists(stmtTokens, index) {
   return index;
 }
 
+function isSqlPunctuation(token, text) {
+  return token?.type === 'punct' && token.text === text;
+}
+
+function isSqlObjectName(tokens, index) {
+  const start = isSqlPunctuation(tokens[index - 1], '.') ? index - 2 : index;
+  const preceding = unquotedKeyword(tokens[start - 1]);
+  if (preceding === 'INTO' || preceding === 'REFERENCES') return true;
+  if (unquotedKeyword(tokens[0]) !== 'CREATE') return false;
+
+  const kind = unquotedKeyword(tokens[1]);
+  if (kind === 'TABLE' || kind === 'VIEW') return start === skipIfNotExists(tokens, 2);
+  if (kind === 'VIRTUAL' && unquotedKeyword(tokens[2]) === 'TABLE') {
+    const name = skipIfNotExists(tokens, 3);
+    const afterName = name + (isSqlPunctuation(tokens[name + 1], '.') ? 3 : 1);
+    return index === afterName + 1 && unquotedKeyword(tokens[afterName]) === 'USING';
+  }
+
+  const indexKind = kind === 'UNIQUE' ? 2 : 1;
+  if (unquotedKeyword(tokens[indexKind]) !== 'INDEX') return false;
+  const name = skipIfNotExists(tokens, indexKind + 1);
+  const on = name + (isSqlPunctuation(tokens[name + 1], '.') ? 3 : 1);
+  return index === on + 1 && unquotedKeyword(tokens[on]) === 'ON';
+}
+
 function isTempQualifiedName(stmtTokens, index) {
   const tok = stmtTokens[index];
   const dot = stmtTokens[index + 1];
@@ -329,13 +342,9 @@ export function findPersistentUdfViolations(sqlFilesWithText) {
       for (let i = 0; i < stmtTokens.length - 1; i += 1) {
         const tok = stmtTokens[i];
         const next = stmtTokens[i + 1];
-        if (tok.type !== 'ident' || next.type !== 'punct' || next.text !== '(') continue;
+        if (tok.type !== 'ident' || !isSqlPunctuation(next, '(')) continue;
         const lower = tok.name.toLowerCase();
-        if (!CONNECTION_LEVEL_UDF_SET.has(lower)) continue;
-        const prev = i > 0 ? stmtTokens[i - 1] : null;
-        if (prev?.type === 'punct' && prev.text === '.') continue;
-        const prevKw = unquotedKeyword(prev);
-        if (prevKw && NON_CALL_PREV_KEYWORDS.has(prevKw)) continue;
+        if (!CONNECTION_LEVEL_UDF_SET.has(lower) || isSqlObjectName(stmtTokens, i)) continue;
         violations.push({
           file: `drizzle/${file}`,
           udf: lower,
