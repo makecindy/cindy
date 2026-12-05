@@ -119,7 +119,7 @@ import {
 } from '@cindy/maker-shared/image-annotation';
 import { AnnotationStrokesSvg, type AnnotationDraftPathRefs } from './AnnotationStrokesSvg';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
-import { getDraft, saveDraft } from '@/lib/composerDraftStore';
+import { flushDraft, getDraft, saveDraft } from '@/lib/composerDraftStore';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -2371,6 +2371,7 @@ function ImageLightboxContent({
       ) {
         attached = { ...attached, baseAnnotated: true };
       }
+      flushDraft(chatSessionId);
       const existing = getDraft(chatSessionId);
       saveDraft(
         chatSessionId,

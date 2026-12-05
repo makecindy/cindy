@@ -46,6 +46,7 @@ import {
 } from '@/components/chat/ImageGalleryContext';
 import { ImageLightbox, imageSourceSnapshotFields } from '@/components/chat/ImageLightbox';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
+import { getDraft, plainTextToTiptapDoc, registerDraftFlush, saveDraft } from '@/lib/composerDraftStore';
 
 const SRC = 'cindy-media://blobs/source.png';
 const NEXT_SRC = 'cindy-media://blobs/next.png';
@@ -2848,6 +2849,83 @@ it('closes after a busy send when close supersedes a host retarget', async () =>
     expect(lightboxImage().getAttribute('src')).toBe(HTTP_A);
     expect(cacheMediaForSession).toHaveBeenCalledTimes(1);
   } finally {
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  }
+});
+
+// 测试价值
+// - 生产入口与可观察结果：图片发送完成写入附件前先 flush 输入框实时草稿，
+//   不把 120ms 防抖前的旧文本重新广播回编辑器。
+// - Bug／规则依据：#11952 round 70 review PRRT_kwDOTgdRUs7ALTV8。
+// - 现有覆盖缺口：发送回归只覆盖附件与关闭意图，未覆盖背景输入框的实时文本。
+// - 最小失败输入：旧草稿 + 注册 live text flusher -> 挂起并释放图片缓存；修复前旧文本胜出。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+it('flushes live composer text before publishing a cached image', async () => {
+  const SESSION = 'flush-image-send';
+  const HTTP_SRC = 'https://example.test/flush-composer.png';
+  const baseDraft = {
+    text: plainTextToTiptapDoc('old text'),
+    attachments: [],
+    quotes: [],
+    browserComments: [],
+  };
+  saveDraft(SESSION, baseDraft);
+  const unregister = registerDraftFlush(SESSION, () => {
+    saveDraft(SESSION, { ...baseDraft, text: plainTextToTiptapDoc('live text') });
+  });
+  let resolveCache: ((meta: {
+    name: string;
+    ext: string;
+    size: number;
+    mimeType: string;
+    url: string;
+  }) => void) | undefined;
+  const cacheMediaForSession = vi.fn(
+    () =>
+      new Promise<{
+        name: string;
+        ext: string;
+        size: number;
+        mimeType: string;
+        url: string;
+      }>((resolve) => {
+        resolveCache = resolve;
+      }),
+  );
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: { cacheMediaForSession },
+  });
+  try {
+    render(
+      <ConfirmDialogProvider>
+        <ChatSessionFileProvider
+          value={{ sessionId: SESSION, workingDir: '/repo', origin: { kind: 'local' } }}
+        >
+          <ImageLightbox src={HTTP_SRC} filename="flush-composer.png" onClose={vi.fn()} />
+        </ChatSessionFileProvider>
+      </ConfirmDialogProvider>,
+    );
+    loadImage(lightboxImage());
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.media.sendToChat') }));
+    });
+    await waitFor(() => expect(cacheMediaForSession).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      resolveCache?.({
+        name: 'flush-composer.png',
+        ext: '.png',
+        size: 1,
+        mimeType: 'image/png',
+        url: HTTP_SRC,
+      });
+    });
+    await waitFor(() =>
+      expect(getDraft(SESSION)?.text).toEqual(plainTextToTiptapDoc('live text')),
+    );
+    expect(getDraft(SESSION)?.attachments).toHaveLength(1);
+  } finally {
+    unregister();
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   }
 });

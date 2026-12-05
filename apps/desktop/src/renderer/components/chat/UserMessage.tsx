@@ -897,6 +897,7 @@ export function UserMessage({
   const { t } = useTranslation();
   // One stable host identity for both bubble and sibling attachment layouts.
   const userMessageHostId = useId();
+  const orcaBodyHostId = useId();
   // Capability gate: 没传 agentKind (调用方未升级) → 默认两者都允许 (兼容旧路径)
   // 传了 agentKind → 按 capabilities.fork/rewind.supported 决定 icon 显示
   // renderer 'cc' ↔ maker 'claude-code' 别名映射 (DB / Session 用 'cc', maker IPC 用 'claude-code')
@@ -1283,6 +1284,15 @@ export function UserMessage({
     [userMessageHostId],
   );
 
+  // Collapsing an expanded Orca body would unmount its Markdown image previews.
+  const setOrcaExpandedWithPreviewGuard = useCallback(
+    (next: boolean | ((current: boolean) => boolean)) => {
+      if (focusAnnotationPreviewForHost(orcaBodyHostId)) return;
+      setOrcaExpanded(next);
+    },
+    [orcaBodyHostId],
+  );
+
   // 点编辑不中断运行中的 turn(2026-11 产品决策):interrupt 终止性、无恢复
   // 原语,点编辑就停会让「误点 / 改主意取消」白白丢掉这轮工作。中断推迟到
   // 编辑框点「发送」:EditBox 经 onRequestStop 中断并等 sessionRunning 翻 false
@@ -1563,7 +1573,7 @@ export function UserMessage({
                   'hover:bg-[var(--cmd-palette-item-hover)] transition-colors',
                 )}
                 aria-expanded={orcaExpanded}
-                onClick={() => setOrcaExpanded((value) => !value)}
+                onClick={() => setOrcaExpandedWithPreviewGuard((value) => !value)}
               >
                 <OrcaMessageHeading source={orcaCommunication.orcaSource} origin={automationOrigin} />
                 {orcaExpanded ? (
@@ -1578,12 +1588,14 @@ export function UserMessage({
                     data-selection-quote-body=""
                     className="chat-content-text min-w-0 text-13 text-foreground [&_.msg-markdown>*:first-child]:mt-0 [&_.msg-markdown>*:last-child]:mb-0"
                   >
-                    <MarkdownRenderer
-                      content={displayContent}
-                      workingDir={workingDir}
-                      currentSessionId={sessionId}
-                      allowPrivilegedLinks={allowPrivilegedLinks}
-                    />
+                    <PreviewHostScope.Provider value={orcaBodyHostId}>
+                      <MarkdownRenderer
+                        content={displayContent}
+                        workingDir={workingDir}
+                        currentSessionId={sessionId}
+                        allowPrivilegedLinks={allowPrivilegedLinks}
+                      />
+                    </PreviewHostScope.Provider>
                   </div>
                 </div>
               )}

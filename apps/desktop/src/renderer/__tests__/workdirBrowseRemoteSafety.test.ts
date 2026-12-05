@@ -434,6 +434,27 @@ describe('workdir browse remote safety', () => {
     );
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：Orca 卡片正文拥有独立预览宿主，折叠前先守住未保存图片标注；
+  //   侧栏切到已保留分屏任务不再被会话级守卫误挡。
+  // - Bug／规则依据：#11952 round 70 review PRRT_kwDOTgdRUs7ALTV- / PRRT_kwDOTgdRUs7ALTWB。
+  // - 现有覆盖缺口：会话级守卫只验证发布 host，未覆盖 Orca Markdown body 与已保留 pane 例外。
+  // - 最小失败输入：Orca body 未保存预览 -> 折叠；或 A/B 分屏中点 B；修复前前者丢标注、后者被挡。
+  // - tier：guard；复用本文件已读取的源码，不新增 sourceReads。
+  it('guards only teardown that removes an annotation host', () => {
+    expect(userMessageSource).toContain('const orcaBodyHostId = useId();');
+    expect(userMessageSource).toContain(
+      'onClick={() => setOrcaExpandedWithPreviewGuard((value) => !value)}',
+    );
+    expect(userMessageSource).toContain(
+      '<PreviewHostScope.Provider value={orcaBodyHostId}>',
+    );
+    expect(sidebarUpperSource).toContain('retainedInSplitPane');
+    expect(sidebarUpperSource).toContain(
+      'getSplitPanes(splitGroupStore.getSnapshot().root).some(',
+    );
+  });
+
   it('keeps empty workdir from reading local files', () => {
     expect(fileContentSource).toContain('if (!workdir || !relPath)');
   });

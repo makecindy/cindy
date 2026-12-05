@@ -206,7 +206,8 @@ import {
   useLocalHostProjectOrder,
   useRemoteHostProjectOrders,
 } from './hooks/useRemoteHostProjectOrders';
-import { isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { getSessionRouteOwnerId, isOrcaWorkerSession, orcaWorkerSessionRoute, resolveSessionRoute } from '@/lib/orcaSessionIdentity';
+import { getSplitPanes, splitGroupStore } from './splitGroupStore';
 import {
   buildProjectKeyComparisonSet,
   findProjectRepresentativeKey,
@@ -763,7 +764,14 @@ export function CCAgentSidebarUpper() {
   }, [scheduleSessionIndex, remoteScheduleIndex]);
   const navigate = useNavigate();
   const guardedNavigate = useStableCallback((...args: unknown[]) => {
-    if (focusAnnotationPreviewForHost(activeSessionId ?? null)) return;
+    const route = args[0];
+    const targetSessionId = typeof route === 'string' ? getSessionRouteOwnerId(route) : null;
+    const retainedInSplitPane = targetSessionId
+      ? getSplitPanes(splitGroupStore.getSnapshot().root).some(
+          (pane) => pane.sessionId === targetSessionId,
+        )
+      : false;
+    if (!retainedInSplitPane && focusAnnotationPreviewForHost(activeSessionId ?? null)) return;
     (navigate as unknown as (...args: unknown[]) => void)(...args);
   }) as ReturnType<typeof useNavigate>;
 
