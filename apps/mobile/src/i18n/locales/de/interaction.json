@@ -1,4 +1,29 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "Von „",
+    "metaSuffix": "“ · Bereinigt",
+    "recordingInfo": "Nur Verbindungs-/Audiodaten, kein Chat. Bis {{mb}} MB, {{days}} Tage.",
+    "recordingStatus": "Aufzeichnung · {{size}}",
+    "reproduceHint": "Problem reproduzieren, dann hier „Reproduziert, hochladen“ tippen",
+    "estimateSize": "Ca. {{size}} KB",
+    "recent": "Letzte 30 Min.",
+    "all": "Alle ({{days}} Tage)",
+    "reproducedUpload": "Reproduziert, hochladen",
+    "autoClose": "Aufzeichnung nach 24 Stunden automatisch beenden",
+    "noUpload": "Nicht hochladen",
+    "noThanks": "Nicht jetzt",
+    "enable": "Aufzeichnung starten",
+    "upload": "Hochladen",
+    "working": "Wird vorbereitet…",
+    "uploading": "Wird hochgeladen…",
+    "sending": "Wird an die Aufgabe gesendet…",
+    "failed": "Nicht abgeschlossen. Bitte erneut versuchen.",
+    "retry": "Erneut versuchen",
+    "messageRecent": "Mobilgeräte-Diagnoseprotokolle (letzte 30 Minuten)",
+    "messageAll": "Mobilgeräte-Diagnoseprotokolle (alle Einträge)",
+    "messageSinceEnabled": "Mobilgeräte-Diagnoseprotokolle (seit Aufzeichnungsbeginn)",
+    "fileName": "Mobilgeräte-Diagnoseprotokolle {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "Installieren",
     "installSourceUnverified": "Dieser Computer hat das Repository dieses benutzerdefinierten Marktplatzes nicht angegeben. Installieren vom Handy ist daher nicht möglich. Du kannst zuerst Cindy auf diesem Computer und dann den Marktplatz aktualisieren und den Agent es erneut versuchen lassen; hier kannst du nur ablehnen. Zum Installieren bestätige am Computer.",
@@ -171,6 +196,10 @@
     "fallback": {
       "title": "Remote-Anfrage erfordert deine Aufmerksamkeit",
       "label": "Anfrage"
+    },
+    "phone_diagnostics": {
+      "title": "Mobilgeräte-Diagnoseprotokolle",
+      "label": "Diagnose"
     },
     "input_handoff": {
       "title": "Eingabeübergabe erforderlich",

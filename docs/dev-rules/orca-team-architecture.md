@@ -546,7 +546,8 @@ runtime 已在线的 session 之后才成为 Lead（例如从协同面板开启�
 
 1d. **下一轮自动派发队首连续消息（状态：不变量）**<br>
    coordinator 在自动 drain 或用户恢复队列时选择队首连续的一段；不等待新消息，不改变顺序，不额外调用插话。
-   仅同一来源任务（senderSessionId + senderBotId）／同一 Orca 发件任务（系统兜底 Worker 回报按目标 Lead 分组）且派发设置
+   仅同一来源任务（senderSessionId + senderBotId）、同一 Orca Lead 发给同一 Worker 的消息、
+   同一目标 Lead 收到的 Worker 主动回报（可来自不同 Worker）或同一目标 Lead 的系统兜底回报，且派发设置
    （model / effort / permissionMode / workingDir / createOpts 含 planMode / vendorOptions、来源设备等）一致才合批；
    真人输入仍逐条派发；scheduler、插件与群消息等独立回发、带主人授权的委派、非 session 来源的授权守卫、合成触发、恢复、重试、优先中断、来源不明的条目单独派发。
    普通 send_to_session 的每条 taskAction guard 在内容筛查之前和落库前独立校验；已撤销的条目独立结清，其他条目继续派发，
@@ -565,6 +566,9 @@ runtime 已在线的 session 之后才成为 Lead（例如从协同面板开启�
    派发后零产出失败时，克隆重试按原顺序把整批一次交给引擎，人工重试的每个克隆各自取代旧行，有产出时只续跑；
    额度等待快照附带已落库的后续成员，重启后仍整批重放，队列快照不保存重放关联，重启后剩余副本逐条派发。
    自动重试在派发前被丢弃时，后续克隆随队首一起丢弃；控制重试的授权逐条绑定到每个克隆，撤销后整批都不再发送。新批次不写合并后的队列行或合并身份。
+   主动回报与系统兜底回报不混批。主动回报的模型正文以 `[N worker reports, in the order they were sent]` 开头，
+   沿用正文之间的分隔符，逐条保留自己的 Worker 身份前缀与历史来源；
+   混合发送方的主动回报之后仍有排队消息时，Queue note 逐条列出来源名称，不以队首发送方代称「same sender」。
    系统兜底回报的模型正文仍以 `[Auto-bridged batch: N worker reports]` 开头，按顺序保留每条
    `[From Orca Worker ...(worker_id)]` 身份前缀、`[Auto-bridged: ...]` 状态及正文，历史和访客只使用各行原有可见内容。
    旧版本合批仍兼容：`origin.autoBridgeBatchCount`、`mergedDeliveryClientIds`、durable `members` 原样恢复与结算，

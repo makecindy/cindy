@@ -6,6 +6,7 @@ import type { BotProfile } from '../botStore';
 import {
   botEntryTarget,
   botOpenRoute,
+  companionShortcutRoute,
   BotCanonicalSessionCreateTimeoutError,
   createBotCanonicalSessionWithRetry,
   isRetryableBotCanonicalSessionCreateError,
@@ -42,6 +43,20 @@ describe('botOpenRoute', () => {
   const main = (status: 'active' | 'archived' | 'deleted') => ({ id: 'main', kind: 'chat', role: 'canonical', status, title: '', updatedAt: 1 });
   const bot = (extra: Partial<BotProfile> = {}) =>
     ({ id: 'bot-1', name: 'B', status: 'active', canonicalSessionId: 'main', sessions: [main('active')], ...extra }) as BotProfile;
+  // #15768, unit. A task-slot index or display-name lookup picks the wrong
+  // conversation after reordering or renaming two independently bound Buddies.
+  it('uses the bound profile’s existing main chat after a rename and reorder', () => {
+    const first = bot({ id: 'alpha', name: 'Before' });
+    const second = bot({ id: 'beta', name: 'After',
+      sessions: [{ ...first.sessions[0]!, id: 'main-b' }] });
+    const roster = [second, { ...first, name: 'After', sessions: [
+      { ...first.sessions[0]!, id: 'newer-task', role: 'history' }, ...first.sessions,
+    ] } satisfies BotProfile];
+    expect(companionShortcutRoute(roster, 'alpha')?.to).toBe('/bots/alpha/session/main');
+    expect(companionShortcutRoute(roster, 'beta')?.to).toBe('/bots/beta/session/main-b');
+    expect(companionShortcutRoute(roster, 'deleted')).toBeNull();
+    expect(companionShortcutRoute([bot({ sessions: [] })], 'bot-1')).toBeNull();
+  });
   it('opens a healthy main chat directly, marked as a direct entry', () => {
     expect(botOpenRoute(bot())).toEqual({ to: '/bots/bot-1/session/main', state: { botDirectEntry: true } });
   });

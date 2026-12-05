@@ -30,7 +30,6 @@ import {
   type QuotaLevel,
 } from '@cindy/maker-shared/quota-level';
 import {
-  capacityAmountInCurrency,
   capacityGroupPoolKey,
   formatCapacityMoney,
   formatCapacityTokens,
@@ -56,8 +55,12 @@ import {
   type MenubarStrings,
   type MenubarTask,
   type MenubarUsage,
+  type MenubarUsageBreakdown,
+  type MenubarUsageLens,
   type MenubarUsageScope,
   type MenubarUsageScopeData,
+  type MenubarUsageSlice,
+  type MenubarUsageWindow,
   type MenubarView,
 } from '../../shared/menubarQuota.js';
 
@@ -272,6 +275,16 @@ export interface MenubarUsageScopeInput {
   devices: MenubarUsageDeviceInput[];
   /** Daily value split by model for the iPhone widgets; not sent to the menu bar helper. */
   modelSeries?: MenubarModelSeries;
+  /** The usage chart's tabs; slices without a name are named by the builder. */
+  breakdowns?: Record<MenubarUsageLens, Record<MenubarUsageWindow, MenubarUsageBreakdownInput>>;
+}
+
+/** A built-in harness, `acp`, `auxiliary` or `other` slice leaves `name` to the builder's locale. */
+export type MenubarUsageSliceInput = Omit<MenubarUsageSlice, 'name'> & { name?: string };
+
+export interface MenubarUsageBreakdownInput {
+  slices: MenubarUsageSliceInput[];
+  tokens: number[][];
 }
 
 /** The models with the most tokens in the last 30 days; each day lists theirs, then everything else. */
@@ -1842,10 +1855,6 @@ class Builder {
     return this.t(`harness.${harness}`);
   }
 
-  private displayCurrency(): 'USD' | 'CNY' {
-    return this.input.usage.scopes.local.currency ?? (this.input.moneySymbol === '¥' ? 'CNY' : 'USD');
-  }
-
   private ungroupedCapacityFacts(source: MenubarSubscriptionInput): MenubarFact[] {
     if (source.device || source.shared || !source.capacity?.length) return [];
     if (source.capacity.length >= 2) {
@@ -1875,12 +1884,11 @@ class Builder {
   private capacityFact(estimate: SubscriptionCapacityEstimate, poolPrefix?: string): MenubarFact {
     const baseLabel = this.t(this.capacityFactLabelKey(estimate.windowMinutes));
     const label = poolPrefix?.trim() ? `${poolPrefix.trim()} · ${baseLabel}` : baseLabel;
-    const currency = this.displayCurrency();
     if (estimate.status === 'ready' && estimate.fullUsd !== null) {
-      const fullText = formatCapacityMoney(estimate.fullUsd, currency, this.input.locale);
+      const fullText = formatCapacityMoney(estimate.fullUsd, this.input.locale);
       const remainingText =
         estimate.remainingUsd !== null
-          ? formatCapacityMoney(estimate.remainingUsd, currency, this.input.locale)
+          ? formatCapacityMoney(estimate.remainingUsd, this.input.locale)
           : null;
       const tokensText =
         estimate.fullTokens !== null ? formatCapacityTokens(estimate.fullTokens) : null;
@@ -1918,7 +1926,6 @@ class Builder {
   }
 
   private planCapacities(): MenubarPlanCapacity[] {
-    const currency = this.displayCurrency();
     const localSubs = this.visible.filter(
       (source): source is MenubarSubscriptionInput =>
         source.kind === 'subscription' && !source.device && !source.shared && !!source.capacity?.length,
@@ -1948,14 +1955,14 @@ class Builder {
         const remainingPct = est.remainingPercent ?? this.remaining(source) ?? 0;
         const remainingFraction = clamp(remainingPct / 100, 0, 1);
         if (est.status === 'ready' && est.fullUsd !== null) {
-          const fullValue = capacityAmountInCurrency(est.fullUsd, currency);
+          // 满额估算按海外官方美元参考价算，固定以美元展示。
+          const fullValue = Math.max(0, est.fullUsd);
           const remainingValue =
             est.remainingUsd !== null
-              ? capacityAmountInCurrency(est.remainingUsd, currency)
+              ? Math.max(0, est.remainingUsd)
               : fullValue * remainingFraction;
           const remainingText = formatCapacityMoney(
             est.remainingUsd ?? est.fullUsd * remainingFraction,
-            currency,
             this.input.locale,
           );
           const tokensText = est.fullTokens !== null ? formatCapacityTokens(est.fullTokens) : null;
@@ -1981,7 +1988,7 @@ class Builder {
               ready: true,
               fullValue,
               remainingValue,
-              valueLabel: formatCapacityMoney(est.fullUsd, currency, this.input.locale),
+              valueLabel: formatCapacityMoney(est.fullUsd, this.input.locale),
               meta,
               remainingFraction,
             },
@@ -2039,6 +2046,7 @@ class Builder {
       }
       scopes[scope] = {
         daily: data.daily, models: data.models, note: '', ...this.usageDevicesNote(scope, data.devices),
+        ...(data.breakdowns ? { breakdowns: this.usageBreakdowns(data.breakdowns) } : {}),
         monthSummary: summary,
         monthLine: summary.join(' · '),
       };
@@ -2049,6 +2057,23 @@ class Builder {
       scopes,
       ...(plans.length > 0 ? { plans } : {}),
     };
+  }
+
+  private usageBreakdowns(input: NonNullable<MenubarUsageScopeInput['breakdowns']>): NonNullable<MenubarUsageScopeData['breakdowns']> {
+    const name = (id: string): string => {
+      if (id === 'other') return this.t('ui.other');
+      if (id === 'auxiliary') return this.input.uiStrings['harness.auxiliary'] || this.t('ui.other');
+      if (id === 'claude-code' || id === 'codex' || id === 'pi') return this.harnessName(id);
+      // A plugin engine whose name neither its usage nor this computer knows.
+      return this.harnessName('acp');
+    };
+    const map = (windows: Record<MenubarUsageWindow, MenubarUsageBreakdownInput>) => Object.fromEntries(
+      Object.entries(windows).map(([window, breakdown]) => [window, {
+        slices: breakdown.slices.map((slice) => ({ ...slice, name: slice.name || name(slice.id) })),
+        tokens: breakdown.tokens,
+      }]),
+    ) as Record<MenubarUsageWindow, MenubarUsageBreakdown>;
+    return { models: map(input.models), engines: map(input.engines) };
   }
 
   /**

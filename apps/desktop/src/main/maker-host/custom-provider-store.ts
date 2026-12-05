@@ -1058,11 +1058,13 @@ export async function updateCustomProvider(
   id: string,
   config: CustomProviderConfig,
   now: number = Date.now(),
+  options?: { assertWritable?: () => void },
 ): Promise<CustomProviderConfig | null> {
   const db = getDbClient().drizzle;
   for (let attempt = 0; attempt < 3; attempt++) {
     const existing = await db.select().from(customProviders).where(eq(customProviders.id, id)).get();
     if (!existing) return null;
+    options?.assertWritable?.();
     const previous = rowToConfig(existing);
     const c = invalidateEditedProviderMetadata(previous, normalizeConfig({ ...config, id }));
     const nativeAccount = previous.auth?.native === 'codex' || c.auth?.native === 'codex';

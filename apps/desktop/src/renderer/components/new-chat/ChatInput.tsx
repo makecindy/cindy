@@ -680,6 +680,8 @@ interface ChatInputProps {
   /** Initial model from session data. When provided, overrides activeModel. */
   initialModel?: string;
   draftModelPending?: boolean;
+  /** Incrementing nonce to play a one-shot border highlight on the model selector pill (e.g. per-workdir auto-switch). */
+  modelChangeCue?: number;
   /** Initial effort from session data. null explicitly means the model has no effort selector. */
   initialEffort?: Effort | null;
   /** 持久化基线档（session.runtimeBaseline.effort）。投影把 effort 折成 null→''（如远程
@@ -893,6 +895,7 @@ interface ChatInputProps {
    * 「回复」 on a companion message puts its quote above this composer, ready to type the reply.
    */
   focusRequest?: unknown;
+  shortcutFocusKey?: string;
   /**
    * Whether this composer should consume hardware send / voice / text commands.
    * Split panes keep every ChatInput mounted; only the focused owner may act.
@@ -1275,6 +1278,7 @@ export function ChatInput({
   modelMemoryOverride,
   initialModel,
   draftModelPending,
+  modelChangeCue = 0,
   initialEffort,
   baselineEffort,
   initialProviderId,
@@ -1327,6 +1331,7 @@ export function ChatInput({
   disableAutofocus = false,
   focusOnStorageKeyChange = false,
   focusRequest,
+  shortcutFocusKey,
   ownsHardwareComposerActions = true,
   extraDirs,
   writableDirs,
@@ -1463,7 +1468,7 @@ export function ChatInput({
   const onComposerTypingRef = useRef(onComposerTyping);
   onComposerTypingRef.current = onComposerTyping;
   // session 切换时 ChatInput/Editor 会复用；推荐资格必须等目标草稿完成水合后再判断。
-  const [, setComposerHydrationGeneration] = useState(0);
+  const [composerHydrationGeneration, setComposerHydrationGeneration] = useState(0);
   // 完整输入框空判断:不仅检查 ProseMirror 文档是否为空,还检查附件、浏览器评论和语音稿。
   // 避免在用户放好了附件/评论/语音稿但正文为空时,仍发起付费的 predictNextPrompt 调用。
   const voiceDraftTextRef = useRef('');
@@ -4604,6 +4609,17 @@ export function ChatInput({
     }
   }, [editor, storageKey]);
 
+  // A shortcut can arrive before the session gate, editor or draft is ready.
+  // Focus only this hydrated editor. Native typing then uses its normal draft path.
+  const consumedShortcutFocus = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!shortcutFocusKey || consumedShortcutFocus.current === shortcutFocusKey ||
+        !editor || editor.isDestroyed || composerTypingLocked || !editor.isEditable ||
+        !hasHydratedRef.current || editorStorageKeyRef.current !== storageKey) return;
+    consumedShortcutFocus.current = shortcutFocusKey;
+    editor.view.focus();
+  }, [shortcutFocusKey, editor, composerTypingLocked, storageKey, composerHydrationGeneration]);
+
   // A focus request from the owner (see the `focusRequest` prop). The caret goes back to where
   // it was; an editor that already has focus (mid IME composition included) is left alone.
   const focusRequestRef = useRef(focusRequest);
@@ -4987,8 +5003,14 @@ export function ChatInput({
   // Slash 指令与 $意识一致:doc 保持可逐字编辑的普通文本,完整命中当前 roster
   // 时才由 decoration 显示确认胶囊。异步 roster 刷新不进入 keystroke 热路径。
   useEffect(() => {
-    setSlashCommandRoster(editor, composerSlashCommands);
-  }, [editor, composerSlashCommands]);
+    const roster = buddy
+      ? composerSlashCommands.map((command) => {
+          const buddyLabel = buddySkillLabel(command, buddy);
+          return buddyLabel ? { ...command, buddyLabel } : command;
+        })
+      : composerSlashCommands;
+    setSlashCommandRoster(editor, roster);
+  }, [editor, composerSlashCommands, buddy]);
   // 意识指令源($ 触发):复用窗口级已装意识快照,避免输入触发符时同步扫盘。
   // 目录级禁用同判:被禁用的意识不进 $ 菜单(与胶囊 / 发送期展开同源)。
   const isGhostSigil = trigger.kind === 'slash' && trigger.sigil === '$';
@@ -10441,6 +10463,7 @@ export function ChatInput({
                   {!sessionModelLoading && <ModelSelector
                     purpose="chat"
                     draftModelPending={draftModelPending}
+                    changeCue={modelChangeCue}
                     openRequest={modelPickerRequest}
                     toggleRequest={shortcutModelPickerToggleRequest}
                     shortcut={

@@ -55,6 +55,7 @@ import {
  */
 
 import { randomUUID } from 'node:crypto';
+import { withScheduledModelDispatch } from '../remote-agent/controller/scheduledModelDispatch.js';
 
 import {
   isTerminalAgentErrorEvent,
@@ -1336,7 +1337,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       : undefined;
     try {
       throwIfFireAborted(ctx.signal, 'runner entry');
-      return await this.fireInner(schedule, ctx, holder, enqueuePrompt, savedDefinition);
+      return await withScheduledModelDispatch({ signal: ctx.signal, assertCurrent: ctx.assertFireContext },
+        () => this.fireInner(schedule, ctx, holder, enqueuePrompt, savedDefinition));
     } finally {
       holder.feishuDelivery?.release();
       this.rejectedBillingProviders.delete(ctx.runId);
