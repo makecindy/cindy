@@ -8,6 +8,10 @@ import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
 import { getRemoteSessionPreviewCollapse, toRemoteSessionListItem } from '@cindy/maker-shared/session-list';
+import {
+  configureReorderDragPan,
+  REORDER_DRAG_HOLD_MS,
+} from '@/session/dragOrHoldOptions';
 import { buildHomeProjectChildOffsets, resolveHomeProjectChildAnchor, resolveHomeProjectChildWindow, shouldWindowHomeProjectChildren } from '@/session/homeProjectChildWindow';
 
 // Exercise the production child renderer without importing the entire native
@@ -21,42 +25,112 @@ const compiled = ts.transpileModule(declaration.getText(source), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX },
 }).outputText;
 
-// Unit regression for #7083: the native drag callback must transfer only its
-// small payload, not the project's task/history tree. Existing window tests
-// count mounted rows but never exercise Babel's actual worklet closure.
-it('keeps task data out of the project drag worklet while preserving drag actions', () => {
-  const projectRow = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node)
-    && node.name?.text === 'ProjectRow')!;
-  let gesture!: ts.VariableDeclaration;
+type RecordedPanConfig = {
+  activateAfterLongPress?: number;
+  activeOffsetX?: number | [number, number];
+  activeOffsetY?: number | [number, number];
+  failOffsetX?: number | [number, number];
+  failOffsetY?: number | [number, number];
+  minDistance?: number;
+};
+
+// Mirrors RNGH RNPanHandler.m (iOS) pre-long-press evaluation order:
+// shouldFailUnderCustomCriteria (dist² > 100) runs before shouldActivateUnderCustomCriteria,
+// where activeOffsetY and minDistSq = max(100, minDistance²) are OR-ed without checking
+// whether the activateAfterLongPress timer has fired.
+function evaluatePanMoveBeforeLongPress(
+  config: RecordedPanConfig,
+  dx: number,
+  dy: number,
+): 'fail' | 'activate' | 'possible' {
+  const distSq = dx * dx + dy * dy;
+  if (config.activateAfterLongPress !== undefined && distSq > 100) return 'fail';
+  if (Array.isArray(config.failOffsetX) && (dx < config.failOffsetX[0] || dx > config.failOffsetX[1])) return 'fail';
+  if (Array.isArray(config.failOffsetY) && (dy < config.failOffsetY[0] || dy > config.failOffsetY[1])) return 'fail';
+  if (Array.isArray(config.activeOffsetX) && (dx < config.activeOffsetX[0] || dx > config.activeOffsetX[1])) return 'activate';
+  if (Array.isArray(config.activeOffsetY) && (dy < config.activeOffsetY[0] || dy > config.activeOffsetY[1])) return 'activate';
+  const minDistSq = config.activateAfterLongPress !== undefined
+    ? Math.max(100, config.minDistance !== undefined ? config.minDistance * config.minDistance : 0)
+    : config.minDistance !== undefined ? config.minDistance * config.minDistance : Number.NaN;
+  if (!Number.isNaN(minDistSq) && distSq >= minDistSq) return 'activate';
+  return 'possible';
+}
+
+function createRecordedPan() {
+  const callbacks: Record<string, ((event?: unknown) => void) & { __closure?: object }> = {};
+  const config: RecordedPanConfig = {};
+  const pan: Record<string, (...args: any[]) => unknown> = {};
+  for (const method of [
+    'activateAfterLongPress', 'activeOffsetX', 'activeOffsetY',
+    'failOffsetX', 'failOffsetY', 'minDistance',
+    'onStart', 'onUpdate', 'onFinalize',
+  ]) {
+    pan[method] = (value: any) => {
+      if (method.startsWith('on')) callbacks[method] = value;
+      else (config as Record<string, unknown>)[method] = value;
+      return pan;
+    };
+  }
+  return { callbacks, config, pan };
+}
+
+function extractGestureInitializer(functionName: string, variableName: string): string {
+  const fn = source.statements.find((node): node is ts.FunctionDeclaration => ts.isFunctionDeclaration(node)
+    && node.name?.text === functionName)!;
+  let gesture: ts.VariableDeclaration | undefined;
   function visit(node: ts.Node) {
-    if (ts.isVariableDeclaration(node) && node.name.getText(source) === 'dragGesture') gesture = node;
+    if (ts.isVariableDeclaration(node) && node.name.getText(source) === variableName) gesture = node;
     ts.forEachChild(node, visit);
   }
-  visit(projectRow);
+  visit(fn);
+  if (!gesture?.initializer) throw new Error(`Missing ${variableName} in ${functionName}`);
+  return gesture.initializer.getText(source);
+}
+
+// Unit regression for #7083 and direct-drag reorder bug:
+// - The native drag worklet must transfer only its small payload, not the project's task tree.
+// - Both project and pinned-task drag gestures must require the full long press and never
+//   activate immediately on direct vertical drags (including the 8–10pt RNGH boundary).
+it('keeps task data out of the project drag worklet and requires long press before project/pinned drag activates', () => {
   const require = createRequire(import.meta.url);
   const { transformSync } = require('@babel/core');
-  const code = transformSync(`function build(project, onDragStart, onDragMove, onDragEnd) {
+  const projectCode = transformSync(`function build(project, onDragStart, onDragMove, onDragEnd) {
     const kind = 'project', displayTitle = project.title;
-    return ${gesture.initializer!.getText(source)};
+    return ${extractGestureInitializer('ProjectRow', 'dragGesture')};
   }`, {
     filename: __filename, babelrc: false, configFile: false,
     plugins: [require.resolve('react-native-worklets/plugin')],
   }).code;
-  const callbacks: Record<string, ((event?: unknown) => void) & { __closure?: object }> = {};
-  const pan: Record<string, (...args: any[]) => unknown> = {};
-  for (const method of ['activateAfterLongPress', 'activeOffsetY', 'failOffsetX', 'onStart', 'onUpdate', 'onFinalize']) {
-    pan[method] = (value: any) => {
-      if (method.startsWith('on')) callbacks[method] = value;
-      return pan;
-    };
-  }
-  const build = new Function('Gesture', 'useMemo', 'runOnJS', `${code}; return build;`)(
-    { Pan: () => pan }, (factory: () => unknown) => factory(), (callback: unknown) => callback,
+  const projectPan = createRecordedPan();
+  const buildProject = new Function(
+    'Gesture', 'useMemo', 'runOnJS', 'REORDER_DRAG_HOLD_MS', 'configureReorderDragPan',
+    `${projectCode}; return build;`,
+  )(
+    { Pan: () => projectPan.pan }, (factory: () => unknown) => factory(), (callback: unknown) => callback,
+    REORDER_DRAG_HOLD_MS, configureReorderDragPan,
   );
   const start = vi.fn(), move = vi.fn(), finish = vi.fn();
   const project = { key: 'project', title: 'Project', sessionCount: 1,
     get sessions(): never { throw new Error('task data crossed into a gesture worklet'); } };
-  build(project, start, move, finish);
+  buildProject(project, start, move, finish);
+
+  const pinnedCode = transformSync(`function build(pinnedSessionId, handlePinnedDragStart, onPinnedDragStart, onPinnedDragMove, onPinnedDragEnd) {
+    return ${extractGestureInitializer('HomeListRowInner', 'pinnedDragGesture')};
+  }`, {
+    filename: __filename, babelrc: false, configFile: false,
+    plugins: [require.resolve('react-native-worklets/plugin')],
+  }).code;
+  const pinnedPan = createRecordedPan();
+  const buildPinned = new Function(
+    'Gesture', 'useMemo', 'runOnJS', 'REORDER_DRAG_HOLD_MS', 'configureReorderDragPan',
+    `${pinnedCode}; return build;`,
+  )(
+    { Pan: () => pinnedPan.pan }, (factory: () => unknown) => factory(), (callback: unknown) => callback,
+    REORDER_DRAG_HOLD_MS, configureReorderDragPan,
+  );
+  const pinnedStart = vi.fn(), pinnedMove = vi.fn(), pinnedFinish = vi.fn();
+  buildPinned('session-1', pinnedStart, vi.fn(), pinnedMove, pinnedFinish);
+
   // Serializable conversion enumerates captured objects, including their
   // nested fields. A single sentinel task collection catches the old transfer.
   const visited = new Set<object>();
@@ -65,13 +139,39 @@ it('keeps task data out of the project drag worklet while preserving drag action
     visited.add(value);
     Object.values(value).forEach(inspect);
   }
-  expect(() => Object.values(callbacks).forEach(callback => inspect(callback.__closure))).not.toThrow();
-  callbacks.onStart({ absoluteY: 140 });
-  callbacks.onUpdate({ absoluteY: 160 });
-  callbacks.onFinalize();
+  expect(projectPan.callbacks.onStart.__closure).toBeDefined();
+  expect(pinnedPan.callbacks.onStart.__closure).toBeDefined();
+  expect(() => Object.values(projectPan.callbacks).forEach(callback => inspect(callback.__closure))).not.toThrow();
+
+  for (const [label, config] of [['project', projectPan.config], ['pinned', pinnedPan.config]] as const) {
+    // Direct vertical drag / list scroll without long-pressing must never activate drag.
+    expect(evaluatePanMoveBeforeLongPress(config, 0, 8.5), `${label} dy=8.5`).toBe('possible');
+    expect(evaluatePanMoveBeforeLongPress(config, 0, -9), `${label} dy=-9`).toBe('possible');
+    expect(evaluatePanMoveBeforeLongPress(config, 0, 10), `${label} dy=10`).toBe('possible');
+    expect(evaluatePanMoveBeforeLongPress(config, 0, 15), `${label} dy=15`).toBe('fail');
+    // Direct horizontal swipe must fail out to Swipeable rather than activating drag.
+    expect(evaluatePanMoveBeforeLongPress(config, 12, 0), `${label} dx=12`).toBe('fail');
+    expect(evaluatePanMoveBeforeLongPress(config, -12, 0), `${label} dx=-12`).toBe('fail');
+    expect(config.activateAfterLongPress, label).toBe(REORDER_DRAG_HOLD_MS);
+    expect(config.activeOffsetY, label).toBeUndefined();
+    expect(config.activeOffsetX, label).toBeUndefined();
+    expect(config.failOffsetX, label).toBeUndefined();
+    expect(config.failOffsetY, label).toBeUndefined();
+  }
+
+  projectPan.callbacks.onStart({ absoluteY: 140 });
+  projectPan.callbacks.onUpdate({ absoluteY: 160 });
+  projectPan.callbacks.onFinalize();
   expect(start).toHaveBeenCalledWith({ absoluteY: 140, count: 1, key: 'project', title: 'Project' });
   expect(move).toHaveBeenCalledWith(160);
   expect(finish).toHaveBeenCalledOnce();
+
+  pinnedPan.callbacks.onStart({ absoluteY: 220 });
+  pinnedPan.callbacks.onUpdate({ absoluteY: 260 });
+  pinnedPan.callbacks.onFinalize();
+  expect(pinnedStart).toHaveBeenCalledWith(220);
+  expect(pinnedMove).toHaveBeenCalledWith(260);
+  expect(pinnedFinish).toHaveBeenCalledOnce();
 });
 
 function renderChildren(count: number, anchor: number, old = false) {

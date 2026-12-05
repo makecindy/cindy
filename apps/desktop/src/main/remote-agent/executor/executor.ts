@@ -65,6 +65,10 @@ export interface RemoteExecutorOptions {
   gate: ExecutorGate;
   rgPath: string;
   compactToolCatalog?: boolean;
+  /** 允许 `Read` 直接返回短视频 MCP 嵌入资源（仅对支持原生视频的远程引擎开启）。 */
+  allowVideoRead?: boolean;
+  /** 仅用于测试覆盖 `Read` 的视频体积上限。 */
+  videoMaxBytes?: number;
   capture?: ExecutorCaptureHooks;
   /** 后台命令输出文件所在目录。 */
   tempDir?: string;
@@ -246,7 +250,7 @@ export class RemoteExecutor {
    * 分享凭证卡；Git 命令核实后可免凭证确认，普通上限仍要批准时先用普通卡。上限本就放行、没有确认
    * 通道、任务已结束或用户没有允许时返回 false。
    */
-  async confirm(action: ExecutorAction, signal?: AbortSignal): Promise<boolean> {
+  async confirm(action: ExecutorAction, signal?: AbortSignal, onPrompt?: () => void): Promise<boolean> {
     const confirm = this.opts.confirm;
     if (this.closed || signal?.aborted || !confirm) return false;
     const credential = this.gate.needsCredentialConsent(action);
@@ -280,10 +284,10 @@ export class RemoteExecutor {
       onAbort = () => { settle(); resolve(false); };
       confirmationSignal.addEventListener('abort', onAbort, { once: true });
     });
-    const ask = (credential: boolean) => Promise.race([
-      confirm(action, confirmationSignal, credential).catch(() => false),
-      aborted,
-    ]);
+    const ask = (credential: boolean) => {
+      onPrompt?.();
+      return Promise.race([confirm(action, confirmationSignal, credential).catch(() => false), aborted]);
+    };
     const isApproved = (answer: ExecutorConfirmation) => isCurrent() && (answer === true || answer === 'session');
     try {
       if (previous) await Promise.race([previous, aborted]);
@@ -524,7 +528,10 @@ export class RemoteExecutor {
             offset: optionalNumber(args, 'offset'),
             limit: optionalNumber(args, 'limit'),
             pages: optionalString(args, 'pages'),
-          }, this.readState, this.workspace.toAgentPath(this.workspace.workingDir), this.opts.extractPdfText, this.workspace.toAgentPath(target)));
+          }, this.readState, this.workspace.toAgentPath(this.workspace.workingDir), this.opts.extractPdfText, this.workspace.toAgentPath(target), {
+            allowVideo: this.opts.allowVideoRead === true,
+            ...(this.opts.videoMaxBytes !== undefined ? { videoMaxBytes: this.opts.videoMaxBytes } : {}),
+          }));
         }
         case 'Write': {
           const target = this.resolvePath(str(args, 'file_path'), this.shell.getCwd());
@@ -636,7 +643,7 @@ const ANTIGRAVITY_HELP = {
   Bash: 'Run a workspace command. Timeout in ms (fg max 600000; bg work 60m, max 2h; services never time out).',
   BashOutput: 'Read new background output; filter is a regex.',
   KillShell: 'Stop a background command.',
-  Read: 'Read an absolute file path. Offset and limit count lines; pages selects PDF pages.',
+  Read: 'Read absolute paths: text, images, PDFs, short videos. Lines or PDF pages.',
   Write: 'Write complete file contents. Read first if it exists.',
   Edit: 'Read first. Replace unique exact text; omit Read line numbers.',
   NotebookEdit: 'Read notebook for cell IDs. Insert needs cell_type.',

@@ -49,6 +49,27 @@
       "checkCase": false
     },
     {
+      "id": "account-pool-alias",
+      "status": "proposed",
+      "en": "Account pool alias",
+      "translations": {
+        "zh-CN": "账号池别名",
+        "zh-TW": "帳號池別名",
+        "ja": "アカウントプールの別名",
+        "ko": "계정 풀 별칭",
+        "fr": "Alias du pool de comptes",
+        "es": "Alias del pool de cuentas",
+        "de": "Alias des Kontopools",
+        "pt-PT": "Alias do pool de contas",
+        "pt-BR": "Alias do pool de contas",
+        "zh-Hant-x-lzh": "帳號池別名",
+        "zh-Hans-x-lzh": "账号池别名",
+        "id": "Alias kumpulan akun"
+      },
+      "note": "伙伴选择器等界面在已并入订阅账号池的历史连接名称后显示此标识，用于辨别同名独立连接。pool 指供应商内参与分配的订阅账号池，与可组合多个来源的供应商组（provider group）有别。",
+      "checkCase": false
+    },
+    {
       "id": "active",
       "status": "decided",
       "en": "Active",
@@ -110,12 +131,28 @@
           {
             "text": "ativo",
             "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Ativa",
+            "when": "阴性名词（如 tarefa）作标题或状态标签时使用 Ativa / Ativas。"
+          },
+          {
+            "text": "ativa",
+            "when": "阴性名词（如 tarefa）在句中使用 ativa / ativas；阳性仍用 ativo。"
           }
         ],
         "pt-BR": [
           {
             "text": "ativo",
             "when": "句中使用小写首字母；标题仍可使用大写首字母。"
+          },
+          {
+            "text": "Ativa",
+            "when": "阴性名词（如 tarefa）作标题或状态标签时使用 Ativa / Ativas。"
+          },
+          {
+            "text": "ativa",
+            "when": "阴性名词（如 tarefa）在句中使用 ativa / ativas；阳性仍用 ativo。"
           }
         ],
         "id": [
@@ -4320,6 +4357,7 @@
         "desktop:settings.computerUse.browser.toggleHint",
         "desktop:settings.computerUse.codexRefreshDeferred",
         "desktop:settings.computerUse.directControl.permissions.linuxHint",
+        "desktop:settings.voiceInput.shortcut.linuxUnsupported",
         "desktop:settings.computerUse.directControl.toggleHint",
         "desktop:settings.lspMode.toast.disabled",
         "desktop:settings.memory.agent.toast.takesEffectSuffix",

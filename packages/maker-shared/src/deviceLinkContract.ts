@@ -524,11 +524,14 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'maker:session:enable-orca',
   'maker:session:disable-orca',
   'maker:worker:create',
+  'maker:worker:dispatch-ui-assignment',
   // 只读 Lead 所在电脑视角下的运行设备；旧端拒绝时保留本机 Worker 创建。
   'maker:orca:execution-devices',
   'maker:worker:switch-focus',
+  'maker:worker:idle',
   'maker:worker:acknowledge-done',
   'maker:worker:archive',
+  'maker:worker:update',
   'maker:collaboration-settings:get',
   // 创建 Worker 的角色清单与每个角色记的内容：只存在任务所在的电脑上，手机不留副本。
   // 旧端拒绝时只列内置角色，不能增删也不记忆。

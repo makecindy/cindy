@@ -1,6 +1,6 @@
 import { recordCompanyPiRoots } from '../usage/companyPiReceipts.js';
 import { takeCompanyTurn } from '../usage/companyTokenFacts.js';
-import { piModelBilling, captureTurnUsageContext, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
+import { piModelBilling, captureTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
 import { isOpenAiSubscriptionProviderId } from './turnUsagePorts.js';
 import { isClaudeSubscriptionProviderId, isXaiSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 import type { AgentEvent, Session } from '@cindy/maker-core';
@@ -34,10 +34,11 @@ import {
   XAI_MODEL_PREFIX,
   isSubscriptionDirectRoute,
 } from '../../shared/subscriptionModels.js';
-import { sumMoneyByCurrency, type RegionalMoney } from '../../shared/regionalMoney.js';
+import { sumMoneyByCurrency, type MoneyCurrency, type RegionalMoney } from '../../shared/regionalMoney.js';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import {
   recordProviderAccountActivity,
+  recordSubscriptionCapacityTurn,
   triggerClaudeSubscriptionUsageRefresh,
   triggerCodexAccountUsageRefresh,
   triggerXaiSubscriptionUsageRefresh,
@@ -55,7 +56,7 @@ export interface RecordSessionPiTurnUsageDeps {
   readonly turnUsageContextBySession: Map<string, TurnUsageContext>;
   readonly turnModelPromiseBySession: Map<string, Promise<string>>;
   readonly readSessionModelForUsage: (sessionId: string) => Promise<string>;
-  readonly unpricedSubscriptionValueMarker: () => RegionalMoney;
+  readonly unpricedSubscriptionValueMarker: (currency?: MoneyCurrency) => RegionalMoney;
 }
 
 export function recordSessionPiTurnUsage(
@@ -217,10 +218,11 @@ export function recordSessionPiTurnUsage(
             : undefined;
         const billing = turnBillingSource(turnContext, billingRoute);
         if (billing.billingSource === 'subscription' && !billing.providerId && effectiveProvider) billing.providerId = effectiveProvider;
-        const attributionFor = (model: string) => session.remoteHostId || session.agentDeviceId ? undefined
+        const attributionFor = (model: string) => session.agentDeviceId ? undefined
           : {
-            ...tokenAttribution(piModelBilling(turnContext, model).billing, turnContext),
-            ...(!piSegmentsReliable || !groupedSegments.get(model)?.segments.every(s => s.model)
+            ...(session.remoteHostId ? sshTokenAttribution : tokenAttribution(piModelBilling(turnContext, model).billing, turnContext)),
+            ...(!piSegmentsReliable || !groupedSegments.get(model)?.segments.every(segment =>
+              segment.model && (!session.remoteHostId || segment.modelConfirmed !== false))
               ? { modelUnconfirmed: true } : {}),
           };
         const perModelTokens = piSegmentsReliable
@@ -264,10 +266,12 @@ export function recordSessionPiTurnUsage(
             const pricingSegments = piSegmentsReliable
               ? group.segments.filter(segment => !segment.id?.startsWith('pi-unattributed:')) : [];
             let money: RegionalMoney | null = null;
+            let subscriptionQuoteCurrency: MoneyCurrency | undefined;
             if (billingRoute === 'subscription') {
               const quote = (effectiveProvider
                 ? getCodexProviderSubscriptionValuePrice(effectiveProvider, model, pricing, undefined, undefined, 'pi')
                 : undefined) ?? getSubscriptionValuePriceFor('pi', model, pricing);
+              subscriptionQuoteCurrency = quote?.currency;
               money = computePriceQuoteTurnMoney(
                 group.tokens,
                 quote ?? undefined,
@@ -313,12 +317,29 @@ export function recordSessionPiTurnUsage(
               perModelCost.push({ model, money });
               (money.kind === 'actual-cost' ? actualMonies : estimatedMonies).push(money);
             }
+            if (
+              !session.remoteHostId &&
+              !session.agentDeviceId &&
+              (billingRoute === 'subscription' || (billingRoute === 'provider-api' && effectiveProvider && effectiveProvider !== 'xd'))
+            ) {
+              const directBridge = !isCustomProviderRoute && isSubscriptionDirectRoute(model);
+              recordSubscriptionCapacityTurn({
+                sessionId: session.id,
+                agentKind: 'pi',
+                providerId: directBridge ? null : effectiveProvider,
+                model,
+                billingRoute: billingRoute === 'subscription' ? 'subscription' : 'provider-api',
+                money,
+                tokens: group.tokens,
+                atMs: recordedAt,
+              });
+            }
             const modelUsageKey = isSubscriptionValue ? piSubscriptionUsageModelKey(model) : model;
             const modelRowMoney =
               money?.kind === 'actual-cost'
                 ? money
                 : isSubscriptionValue
-                  ? (money ?? deps.unpricedSubscriptionValueMarker())
+                  ? (money ?? deps.unpricedSubscriptionValueMarker(subscriptionQuoteCurrency))
                   : null;
             recordedModels.add(model);
             if (!identified) modelWrites.push(

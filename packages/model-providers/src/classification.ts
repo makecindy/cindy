@@ -298,8 +298,8 @@ export function categorize(rawId: string): ModelCategory {
   // 命名空间兜底同理(2026-07 review 第 21 轮);gemini-omni 是子串匹配,已天然
   // 兼容命名空间,不需要额外处理。
   if (
-    /^gpt-realtime|^gpt-4o-realtime/.test(id) ||
-    /^gpt-realtime|^gpt-4o-realtime/.test(stripNamespace(id)) ||
+    /^gpt-realtime|^gpt-4o-realtime|^gemini-[a-z0-9.-]*(?:-live(?:$|-)|-native-audio(?:$|-))/.test(id) ||
+    /^gpt-realtime|^gpt-4o-realtime|^gemini-[a-z0-9.-]*(?:-live(?:$|-)|-native-audio(?:$|-))/.test(stripNamespace(id)) ||
     /gemini-omni/.test(id)
   )
     return 'realtime';

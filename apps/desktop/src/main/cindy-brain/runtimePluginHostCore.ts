@@ -15,7 +15,7 @@ import { throwIpcError } from '../utils/ipcValidate.js';
 import { isGhostCardModelRouteAvailable } from './ghostModelPicker.js';
 import type { GhostOwnerScope } from './ghostOwnerScope.js';
 import { createRuntimeContextProviders } from './runtimeContext.js';
-import { createRuntimePluginControl } from './runtimeControl.js';
+import { createRuntimePluginControl, type RuntimePluginDispatchTarget } from './runtimeControl.js';
 import { createStaticPromptProvider } from './staticPrompt.js';
 import { GhostSubscriptionGateway, isGhostEligibleSessionRow, isGhostSessionSwitchEligibleRow,
   isPrPublishFallbackEligibleRow,
@@ -97,6 +97,7 @@ export interface RuntimePluginHostPorts extends DeliveryPorts {
   modelRouteSources(): Parameters<typeof isGhostCardModelRouteAvailable>[1];
   /** Optional best-effort Node worker pre-warm for latency-sensitive runtime hooks. */
   warmNodeWorker?(ghost: InstalledGhost): Promise<void>;
+  onRuntimeControlApplied?(pluginId: string, sessionId: string): void;
 }
 
 /** 花名册广播时刷新默认生效快照:只在装卸/启停/换版的通知点做一次全量,派发不扫描。 */
@@ -278,6 +279,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
           return () => isGhostOwnerStampCurrent(owner) && !isAppSessionBoundaryPending();
         },
         screen: (point, data, target, timeoutMs) => screenGhostControlPoint(point, data, target, timeoutMs),
+        onApplied: ports.onRuntimeControlApplied,
         warmSession: warmSessionPlugins,
       });
       ghostRuntimeControl = {
@@ -313,7 +315,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   function screenGhostControlPoint(
     point: 'will-start-turn' | 'will-model-request' | 'will-compose-context' | 'will-search-memory' | 'will-tool-call' | 'did-tool-result',
     data: GhostControlPointData,
-    target: { pluginId: string; onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction },
+    target: RuntimePluginDispatchTarget,
     timeoutMs?: number,
   ): Promise<GhostRuntimeControlPointResult>;
   function screenGhostControlPoint(
@@ -324,7 +326,7 @@ export function createRuntimePluginHost(ports: RuntimePluginHostPorts) {
   async function screenGhostControlPoint(
     point: GhostControlPointId,
     data: GhostControlPointData,
-    target: { pluginId: string; onFailure: GhostControlPointFailureAction | GhostOptimizingFailureAction },
+    target: RuntimePluginDispatchTarget,
     timeoutMs?: number,
   ): Promise<GhostRuntimeControlPointResult> {
     const ownerStamp = getGhostOwnerPushStamp();

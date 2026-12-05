@@ -17,13 +17,14 @@ const tempDir = (prefix: string) => {
 afterAll(() => {
   for (const created of tempDirs) rmSync(created, { recursive: true, force: true });
 });
-import { authorizePluginHostToolCall, createHostToolRuntime, disposePluginHostTools, getPluginHostToolCaller, setHostToolProviders } from '../../mcp-integrations/hostToolCaller.js';
+import { authorizePluginHostToolCall, clearHostToolProviders, createHostToolRuntime, disposePluginHostTools, getPluginHostToolCaller, setHostToolProviders } from '../../mcp-integrations/hostToolCaller.js';
 import { createTaskToolCallAuthorizer } from '../../maker-ipc/taskToolCallAuthorizer.js';
 import { captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, hasTaskActionAuthorization, bindTaskActionInput, taskActionInputGuard } from '../../maker-ipc/taskActionAuthorization.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
 import { createGhostProductionCallbacks } from './ghostProductionCallbacksFixture.js';
 import { createGhostPageBridge } from '../../../shared/ghostPageBridge.js';
 import type { HostToolCaller, HostToolRuntime, SchedulerMcpDeps, SshHostSnapshotLike } from '@cindy/mcps';
+import { createLiziMcpProviders } from '../../../../../../packages/lizi-mcps/src/providers.js';
 import { createSchedulerMcpServer } from '../../../../../../packages/lizi-mcps/src/cindy_schedulerMcpServer.js';
 import { createXdtHelperMcpServer } from '../../../../../../packages/lizi-mcps/src/lizi_xdtHelperMcpServer.js';
 import { createBrowserMcpServer } from '../../../../../../packages/lizi-mcps/src/browser/server.js';
@@ -1052,6 +1053,38 @@ describe('retained tool result readback', () => {
     expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'original', false))).toBe('PERMISSION_DENIED');
   });
 
+  // Unit boundary: a token delivered under a companion grant becomes unreadable
+  // when it is revoked. Task-only readback tests cannot catch that fallback.
+  it('checks the companion grant on each retained model-request page', async () => {
+    const f = fixture();
+    f.ghost.manifest.subscribe = { hooks: ['will-model-request'] };
+    const store = createToolResultRetention();
+    let granted = true;
+    store.put(TOKEN, {
+      sessionId: 'companion-chat', toolUseId: '', file: keepFile('marker'), chars: 6,
+      point: 'will-model-request',
+    });
+    const page = (token: string, offset: number) =>
+      lifecycleCall(f, store, { token, offset, limit: 3 }, 'original', false);
+    const alias = store.bindCompanionReader(TOKEN, {
+      grant: 'first', pluginId: 'dashboard', isCurrent: async () => granted,
+    })!;
+    expect(alias).not.toBe(TOKEN);
+    expect(code(await page(TOKEN, 0))).toBe('PERMISSION_DENIED');
+    expect(body(await page(alias, 0))).toEqual({ ok: true, text: 'mar', nextOffset: 3, chars: 6 });
+    granted = false;
+    expect(code(await page(alias, 3))).toBe('PERMISSION_DENIED');
+
+    const nextAlias = store.bindCompanionReader(TOKEN, {
+      grant: 'second', pluginId: 'dashboard', isCurrent: async () => true,
+    })!;
+    expect(nextAlias).not.toBe(alias);
+    expect(body(await page(alias, 3))).toMatchObject({ text: '', nextOffset: null });
+    expect(body(await page(nextAlias, 3))).toMatchObject({ text: 'ker', nextOffset: null });
+    // Legacy task selection can still read the underlying original.
+    expect(body(await lifecycleCall(f, store))).toMatchObject({ text: 'marker' });
+  });
+
   it('serves retained model-request payloads to selected will-model-request plugins and isolates owners', async () => {
     const f = fixture();
     const store = createToolResultRetention();
@@ -1119,5 +1152,44 @@ describe('retained tool result readback', () => {
     f.ghost.manifest.subscribe = { hooks: ['did-tool-result'] };
     expect(code(await lifecycleCall(f, store, { token: '../../etc' }))).toBe('INVALID_PARAMS');
     expect(code(await lifecycleCall(f, store, { token: TOKEN }, 'everything'))).toBe('UNKNOWN_TOOL');
+  });
+
+  // Test value:
+  // - Entry & observable result: setHostToolProviders / clearHostToolProviders / createHostToolRuntime;
+  //   switching account owners replaces cached provider hostTools immediately so old owner callers are
+  //   rejected and new owner calls never observe stale owner deps.
+  // - Bug/rule basis: per-provider hostTools cache invalidation across account switches.
+  // - Coverage gap: existing tests checked cindy_computer disposal, not cached cindy_helper provider swap.
+  // - Minimal failing input & tier: two owners with distinct xdtHelper storage deps swapped via
+  //   setHostToolProviders then cleared via clearHostToolProviders; unit tier.
+  it('invalidates cached cindy_helper provider hostTools on account switch and clearHostToolProviders', async () => {
+    const makeProviders = (label: string) => createLiziMcpProviders({
+      xdtHelper: {
+        storage: {
+          call: async () => ({ ok: true, value: label }),
+        },
+      },
+    });
+    const owner1 = { dataOwnerId: 'owner-1', ownerGeneration: 1 };
+    const owner2 = { dataOwnerId: 'owner-2', ownerGeneration: 2 };
+    const caller1 = { kind: 'plugin' as const, pluginId: 'p1', ...owner1 };
+    const caller2 = { kind: 'plugin' as const, pluginId: 'p1', ...owner2 };
+    onTestFinished(() => clearHostToolProviders());
+
+    setHostToolProviders(makeProviders('from-owner-1'), owner1);
+    const rt1 = createHostToolRuntime('cindy_helper', caller1);
+    expect(rt1).not.toBeNull();
+    expect(payload(await rt1!.call('storage_request', { op: 'providers' }))).toMatchObject({ ok: true, value: 'from-owner-1' });
+    await rt1!.close();
+
+    setHostToolProviders(makeProviders('from-owner-2'), owner2);
+    expect(createHostToolRuntime('cindy_helper', caller1)).toBeNull();
+    const rt2 = createHostToolRuntime('cindy_helper', caller2);
+    expect(rt2).not.toBeNull();
+    expect(payload(await rt2!.call('storage_request', { op: 'providers' }))).toMatchObject({ ok: true, value: 'from-owner-2' });
+    await rt2!.close();
+
+    clearHostToolProviders();
+    expect(createHostToolRuntime('cindy_helper', caller2)).toBeNull();
   });
 });

@@ -1,6 +1,27 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 
 import { PluginMarketApi, PluginMarketEndpointUnsupportedError } from '../api';
+
+const reviewFixture = JSON.parse(readFileSync(new URL('../../../../../../packages/plugin-protocol/src/__tests__/fixtures/plugin-review-contract-v1.json', import.meta.url), 'utf8'));
+
+describe('Plugin review HTTP contract', () => {
+  it('uses explicit identity, parses overwrite responses and never falls back on 404', async () => {
+    const fetcher = vi.fn().mockResolvedValueOnce(reviewFixture.unrated).mockResolvedValueOnce(reviewFixture.created)
+      .mockResolvedValueOnce(reviewFixture.replaced).mockResolvedValueOnce(undefined);
+    const context = { token: 'test-token', assertCurrent: vi.fn() };
+    const api = new PluginMarketApi(fetcher);
+    expect((await api.myReview(PLUGIN_A, context)).review).toBeNull();
+    expect((await api.putMyReview(PLUGIN_A, { anonymous: true, stars: 5, text: '', installedVersion: '1.0.0' }, context)).summary.count).toBe(5);
+    expect((await api.putMyReview(PLUGIN_A, { anonymous: false, stars: 4, text: 'Useful', installedVersion: '1.1.0' }, context)).summary.count).toBe(5);
+    await api.deleteMyReview(PLUGIN_A, context);
+    expect(fetcher.mock.calls.map(call => call[1].method)).toEqual(['GET', 'PUT', 'PUT', 'DELETE']);
+    for (const [, options] of fetcher.mock.calls) expect(options).toMatchObject({ token: 'test-token', skipAutoRefresh: true, skipSessionInvalidation: true });
+    fetcher.mockRejectedValueOnce({ statusCode: 404 });
+    await expect(api.myReview(PLUGIN_A, context)).rejects.toEqual({ statusCode: 404 });
+    expect(fetcher).toHaveBeenCalledTimes(5);
+  });
+});
 
 const logger = vi.hoisted(() => ({
   warn: vi.fn(),
@@ -35,6 +56,9 @@ it('reports only the bounded event contract with explicit auth and rechecks befo
 const buckets = [{ eventId: 'event-1', releaseId: 'release-1', bucketStart: '2026-10-12T00:10:00.000Z', count: 42 }];
 const acceptedBucket = { eventId: 'event-1', count: 42 };
 const bucketAck = { format: 'usage-buckets-v1', accepted: [acceptedBucket], duplicate: [], rejected: [] };
+const usageFixture = JSON.parse(readFileSync(
+  new URL('../../../../../../docs/fixtures/plugin-usage-v2.json', import.meta.url), 'utf8',
+));
 
 it('sends exact bucket v1 wire with per-hop guards and no implicit sends', async () => {
   const assertCurrent = vi.fn();
@@ -53,6 +77,39 @@ it('sends exact bucket v1 wire with per-hop guards and no implicit sends', async
   expect(result).toEqual({ accepted: [acceptedBucket], duplicate: [], rejected: [] });
   expect(fetcher.mock.calls[0][0]).toBe('/api/plugins/plugin%2Fid/usage-buckets');
   expect(assertCurrent).toHaveBeenCalledTimes(3);
+});
+
+it('sends only the six approved v2 bucket fields even when a caller holds task context', async () => {
+  const { request, accepted } = usageFixture.bucketV2;
+  const fetcher = vi.fn(async (_path, options) => {
+    expect(options.bodyFactory()).toEqual(request);
+    return accepted;
+  });
+  const privateFields = usageFixture.bucketV2.invalidPrivacyFields.request.buckets[0];
+  const api = new PluginMarketApi(fetcher);
+  await api.reportUsageBuckets('plugin', request.buckets.map((row: { eventId: string }) =>
+    ({ taskId: privateFields.taskId, url: privateFields.url, filename: 'local.txt', args: {}, ...row })),
+  { token: 'test-token', serverRoot: 'https://market.example', assertCurrent: () => {} }, request.format);
+  expect(fetcher).toHaveBeenCalledTimes(1);
+});
+
+it('probes once per owner, hides an unauthorized author read and leaves old servers on legacy usage', async () => {
+  const { supported, oldServer } = usageFixture.handshake;
+  const { authorized, notAnAuthor } = usageFixture.authorUsage;
+  const rejection = (statusCode: number) => Object.assign(new Error('unavailable'), { statusCode });
+  const fetcher = vi.fn().mockResolvedValueOnce(supported.body)
+    .mockResolvedValueOnce(authorized.body)
+    .mockRejectedValueOnce(rejection(notAnAuthor.status))
+    .mockRejectedValueOnce(rejection(oldServer.status));
+  const api = new PluginMarketApi(fetcher);
+  const context = { token: 'test-token', serverRoot: 'https://market.example', ownerScope: 'author', assertCurrent: () => {} };
+  await expect(api.authorUsage(PLUGIN_A, context)).resolves.toEqual(authorized.body);
+  await expect(api.authorUsage(PLUGIN_B, context)).resolves.toBeNull();
+  await expect(api.authorUsage(PLUGIN_A, { ...context, ownerScope: 'different-account' })).resolves.toBeNull();
+  expect(fetcher.mock.calls.map(([path]) => path)).toEqual([
+    '/api/plugins/usage/capabilities', `/api/plugins/${PLUGIN_A}/author-usage`,
+    `/api/plugins/${PLUGIN_B}/author-usage`, '/api/plugins/usage/capabilities',
+  ]);
 });
 
 it.each([
@@ -165,6 +222,17 @@ describe('PluginMarketApi 旧服务端兼容', () => {
       .toEqual(['/api/plugins/defaults?limit=100&usage=none']);
   });
 
+  // Unit: a rollback during paging must signal a restart before using the local offset format.
+  it.each([404, 405])('restarts filtered paging after HTTP %i confirms a legacy endpoint', async status => {
+    const fetcher = legacyServer([summary(PLUGIN_A, 'alpha')], () => { throw httpError(status); });
+    const api = new PluginMarketApi(fetcher);
+    const options = { scope: 'public', filter: 'official-model-engines' } as const;
+    await expect(api.catalog({ ...options, cursor: 'server-cursor' })).rejects.toMatchObject({ code: 'PLUGIN_LIST_CHANGED' });
+    await expect(api.catalog({ ...options, cursor: 'server-cursor' })).rejects.toMatchObject({ code: 'PLUGIN_LIST_CHANGED' });
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    await expect(api.catalog(options)).resolves.toMatchObject({ plugins: [{ id: PLUGIN_A }], nextCursor: null });
+  });
+
   it('falls back when only resolve is missing (404) and probes again after the memo expires', async () => {
     let now = 0;
     const fetcher = legacyServer([summary(PLUGIN_A, 'alpha')]);
@@ -242,6 +310,26 @@ describe('PluginMarketApi', () => {
     expect(result.nextCursor).toBe('next-page');
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(fetcher.mock.calls[0]![0]).toContain('/api/plugins/catalog?');
+  });
+
+  // Unit: the optional filter acknowledgement is the compatibility boundary. An ignored query must remain distinguishable.
+  it.each([undefined, 'official-model-engines'] as const)('preserves filter acknowledgement %s', async filterApplied => {
+    const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), publisherKind: 'official' }],
+      nextCursor: null, counts: null, ...(filterApplied ? { filterApplied } : {}) });
+    const result = await new PluginMarketApi(fetcher).catalog({ scope: 'public', filter: 'official-model-engines' });
+    expect(result.filterApplied).toBe(filterApplied);
+    expect(result.plugins).toHaveLength(1);
+    expect(fetcher.mock.calls[0]![0]).toContain('filter=official-model-engines');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  // Response capabilities must match the originating request, including ordinary market sorts.
+  it.each([undefined, 'updated'])('rejects a filter acknowledgement for an unfiltered %s request', async sort => {
+    const fetcher = pagedFetcher({ plugins: [{ ...summary(PLUGIN_A, 'alpha'), publisherKind: 'official' }],
+      nextCursor: null, counts: null, filterApplied: 'official-model-engines' });
+    await expect(new PluginMarketApi(fetcher).catalog({ scope: 'public', ...(sort ? { sort } : {}) }))
+      .rejects.toThrow(/filter/i);
+    expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
   // Unit: the HTTP catalog adapter must preserve the new optional wire value

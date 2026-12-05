@@ -1181,6 +1181,15 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
               </PluginPageGate>
             ))
           }
+          // 云主机同样经 Device Link 读写它自己的定时任务（任务标题栏 / 侧栏的自动化图标直达此页）。
+          schedules={(active) => (
+            <RemoteSchedulesSection
+              deviceId={selected}
+              name={name}
+              online={!!device?.online}
+              active={active}
+            />
+          )}
           client={client}
           online={online}
           connecting={connecting}
@@ -1188,7 +1197,9 @@ function AuthorizedCloudSettingsView({ plugins: Plugins }: { plugins?: CloudPlug
           focusMaintenance={params.get('section') === 'maintenance'}
           version={instance?.version ?? undefined}
           upgrading={upgrading}
-          initialTab={cloudTabFromLink(visibility, linkedTab)}
+          initialTab={
+            linkedTab === 'schedules' ? 'schedules' : cloudTabFromLink(visibility, linkedTab)
+          }
           visibility={visibility}
           // To this cloud Cindy's own card, not just the list (with several, the one in question).
           onOpenDeviceCard={

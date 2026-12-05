@@ -19,7 +19,6 @@ import type {
 } from '../../shared/remoteDesktopViewer.js';
 import {
   DEFAULT_VIEWER_PREFERENCES,
-  sameViewerScope,
   parseRememberedViewerResolution,
   parseRemoteViewerChannelOutcome,
   type RemoteViewerChannelOutcome,
@@ -85,9 +84,9 @@ export class RemoteViewerConnection {
   ) {}
   bind(target: RemoteViewerTarget): void {
     const owner = this.deps.owner();
-    const sameScope = this.owner === owner && sameViewerScope(this.target, target);
+    const samePeer = this.owner === owner && this.target?.deviceId === target.deviceId;
     this.deactivate();
-    if (!sameScope) this.lifecycle = null;
+    if (!samePeer) this.lifecycle = null;
     this.owner = owner;
     this.target = target;
     this.attempted = false;
@@ -96,6 +95,12 @@ export class RemoteViewerConnection {
       ...DEFAULT_VIEWER_PREFERENCES,
     };
     this.safetyState.invalidate(true);
+  }
+  isCurrentOwner(): boolean {
+    return this.owner === this.deps.owner();
+  }
+  updateTargetName(name: string): void {
+    if (this.target) this.target = { ...this.target, name };
   }
   snapshot(): RemoteViewerState {
     return {
@@ -591,12 +596,14 @@ export class RemoteViewerConnection {
       },
     );
   }
-  close(generation: number, forceLock = false): void {
+  close(generation: number): void {
     this.check(generation);
+    // Every end, including this computer locking or sleeping, protects the remote one
+    // only as 「退出后保护电脑」 says; the host covers rather than locks where it can.
     const lockScreen =
       !this.target?.handoff &&
       !this.target?.screen &&
-      (forceLock || this.preferencesValue.lockOnExit) &&
+      this.preferencesValue.lockOnExit &&
       this.caps?.lockOnExit === true;
     // A start reply may arrive after close. Its own cleanup must retain the
     // explicit exit policy even if this window has already opened a new target.

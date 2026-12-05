@@ -1,3 +1,4 @@
+import { isBotGroupInTaskClientId } from '../../shared/botGroupChat';
 import { recordGithubStarPromptSend, recordGithubStarPromptCompletion } from './githubStarPrompt';
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
 import { pendingGhostCardFormDelivery } from '@cindy/maker-shared/ghost-card-form';
@@ -15,7 +16,7 @@ import {
   normalizeAskQuestionResponder, normalizeAskSkippedKeys, remoteInteractionHandling,
   type AskQuestionResponder,
 } from '@cindy/maker-shared/interaction';
-import { isComposerTypingRecently } from './composerTypingActivity';
+import { clearComposerTypingActivity, isComposerTypingRecently } from './composerTypingActivity';
 import { findErrorTailMessage } from './errorTailMessage';
 import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
 import { remotePluginSetupErrorCode, type PluginSetupCommandError } from './pluginSetupCommandError';
@@ -117,6 +118,10 @@ import type { ToolLoopErrorDetails } from '@cindy/maker-core';
 import type { AgentMeta, MessageRole, Message, MessageAutomationOrigin } from '@/lib/ccAgent.types';
 import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
 import { cancelPendingGhostCardTaskAutoArchive } from '@/cindy-brain/ghostCardTaskArchive';
+import {
+  clearSilentTurnArchivePending,
+  markSilentTurnArchivePending,
+} from '@/lib/silencedSessionDoneStore';
 import {
   readMessageSourceDevice,
   readMessageDispatchRoute,
@@ -463,7 +468,9 @@ function liveErrorBannerText(message: string, reason: string | undefined): strin
       ? i18n.t('logic.errors.turnFailed')
       : reason === 'codex-auto-review-unavailable'
         ? i18n.t('logic.errors.codexAutoReviewUnavailable')
-        : remoteErrorMessageForBanner(message);
+        : reason === 'malformed-tool-markup'
+          ? i18n.t('logic.errors.malformedToolMarkup')
+          : remoteErrorMessageForBanner(message);
 }
 // 专门给"出现在用户面前的红色 ErrorBanner"打日志,scope 以 `maker/` 开头
 // 是为了让它落在统一 agent 流(agent-*.ndjson,跟 agent runtime 抛出的底层错误同一份,
@@ -656,6 +663,7 @@ export interface ChatMessage {
   hiddenThinkingAfter?: boolean;
   /** user 消息投递方式:普通新 turn 或运行中 steer。 */
   delivery?: 'turn' | 'steer';
+  queuedBatchHeadClientId?: string;
   /** Hook 来源元数据(IM 平台 + 用户干净原文 + thread 上下文),UserMessage 据此渲染 Cindy 任务卡片。 */
   hookSource?: ImMessageSource;
   /** /goal 目标设定/更新标记:该 user 消息是目标文案,renderer 在气泡上方渲「目标 / 目标已更新」徽标。 */
@@ -2858,6 +2866,7 @@ export interface SessionChatState {
    * 只在 error 仍在时有值;老被控端缺省 = null。
    */
   usageLimitWait: { resumeAt: number } | null;
+  networkRecoveryWait: { expiresAt: number; reason?: 'network' | 'remote-device' } | null;
   /**
    * Main coordinator 中已经离开 pendingQueue、但仍占有 dispatch/turn 边界的
    * Continue clientId。用于让中断横幅在「离队 → running/session patch」窗口
@@ -3074,6 +3083,10 @@ export interface SessionChatState {
   lastStopWasIm?: boolean;
   /** The last turn ran in a hidden Bot group lane; the group chat owns its alerts. */
   lastStopWasGroupLane?: boolean;
+  /** The last turn completed under unified turn silence (no alerts, no unread dot, no inbox bump). */
+  lastStopWasSilentCompletion?: boolean;
+  incompleteGroupInput?: string;
+  lastGroupTaskReply?: { clientId: string; content: string; answerId: string };
   /**
    * 后台 subagent「唤醒桥接」标记(claude-code 专用)。
    *
@@ -3174,6 +3187,7 @@ export type SessionChatLightState = Pick<
   | 'disposedErrorPersistId'
   | 'credentialSwitchWait'
   | 'usageLimitWait'
+  | 'networkRecoveryWait'
   | 'continuationInFlightClientId'
   | 'continuationTurnClientId'
   | 'continuationInFlightProjectionCapability'
@@ -3255,6 +3269,7 @@ function createInitialState(): SessionChatState {
     disposedErrorPersistId: null,
     credentialSwitchWait: null,
     usageLimitWait: null,
+    networkRecoveryWait: null,
     continuationInFlightClientId: null,
     continuationTurnClientId: null,
     continuationInFlightProjectionCapability: 'unknown',
@@ -3302,6 +3317,7 @@ function createInitialState(): SessionChatState {
     lastStopWasSideTask: false,
     lastStopWasPrivateReply: false,
     lastStopWasGroupLane: false,
+    lastStopWasSilentCompletion: false,
     pendingTaskWake: 0,
     pendingTaskWakeDuringTurn: 0,
     pendingTaskWakeStarted: false,
@@ -3345,6 +3361,7 @@ export const EMPTY_SESSION_STATE: SessionChatState = Object.freeze({
   disposedErrorPersistId: null,
   credentialSwitchWait: null,
   usageLimitWait: null,
+  networkRecoveryWait: null,
   continuationInFlightClientId: null,
   continuationTurnClientId: null,
   continuationInFlightProjectionCapability: 'unknown',
@@ -3534,7 +3551,44 @@ const HIGH_FREQUENCY_NOTIFY_INTERVAL_MS = 32;
 const TYPING_PRIORITY_NOTIFY_INTERVAL_MS = 250;
 const HIGH_FREQUENCY_NOTIFY_MAX_SESSIONS_PER_TICK = 8;
 const pendingDeferredStateNotifications = new Set<string>();
+const pendingDeferredGlobalSessions = new Set<string>();
 let deferredStateNotificationTimer: ReturnType<typeof setTimeout> | null = null;
+
+function didGlobalStatusFieldsChange(prev: SessionChatState, next: SessionChatState): boolean {
+  return (
+    prev.agentStatus !== next.agentStatus ||
+    prev.isStreaming !== next.isStreaming ||
+    prev.error !== next.error ||
+    prev.recoverableError !== next.recoverableError ||
+    prev.lastStopWasSideTask !== next.lastStopWasSideTask ||
+    prev.turnStoppedByUser !== next.turnStoppedByUser ||
+    prev.pendingAskUser !== next.pendingAskUser ||
+    prev.protectedAskUser !== next.protectedAskUser ||
+    prev.parkedProtectedAsks !== next.parkedProtectedAsks ||
+    prev.pendingPermission !== next.pendingPermission ||
+    prev.pendingPlanReview !== next.pendingPlanReview ||
+    prev.pendingPluginSetup !== next.pendingPluginSetup ||
+    prev.pendingPluginSetupQueue !== next.pendingPluginSetupQueue ||
+    prev.pendingInputHandoff !== next.pendingInputHandoff ||
+    prev.pendingIssueConfirm !== next.pendingIssueConfirm ||
+    prev.pendingRenameSessionsConfirm !== next.pendingRenameSessionsConfirm ||
+    prev.pendingGhostGrantConfirm !== next.pendingGhostGrantConfirm ||
+    prev.pendingGhostGrantConfirmQueue !== next.pendingGhostGrantConfirmQueue ||
+    prev.pendingRemoteDesktopConfirmation !== next.pendingRemoteDesktopConfirmation ||
+    prev.pendingRemoteDesktopConfirmationQueue !== next.pendingRemoteDesktopConfirmationQueue ||
+    prev.pendingAppPermissions !== next.pendingAppPermissions ||
+    prev.pendingQueue !== next.pendingQueue ||
+    prev.steeringQueueClientIds !== next.steeringQueueClientIds ||
+    prev.queuePaused !== next.queuePaused ||
+    prev.queueInteractionLocks !== next.queueInteractionLocks ||
+    prev.queueAbortPending !== next.queueAbortPending ||
+    prev.credentialSwitchWait !== next.credentialSwitchWait ||
+    prev._authRetryInFlight !== next._authRetryInFlight ||
+    prev.pendingTaskWake !== next.pendingTaskWake ||
+    prev.taskUpdates !== next.taskUpdates ||
+    prev.remoteHostId !== next.remoteHostId
+  );
+}
 
 function hasDeferredStateWork(): boolean {
   return pendingDeferredStateNotifications.size > 0;
@@ -3568,18 +3622,23 @@ function flushDeferredStateNotifications(): void {
     0,
     HIGH_FREQUENCY_NOTIFY_MAX_SESSIONS_PER_TICK,
   );
-  let stateChanged = false;
+  let shouldNotifyGlobal = false;
   for (const sessionId of sessionIds) {
     if (pendingDeferredStateNotifications.delete(sessionId)) {
+      if (pendingDeferredGlobalSessions.delete(sessionId)) {
+        shouldNotifyGlobal = true;
+      }
       // 把同一 session 已攒批的 text / thinking delta 先合入 state，避免同拍
       // textDeltaFlushTimer 再触发第二次订阅通知。
       flushPendingTextDelta(sessionId, true);
       pendingDeferredStateNotifications.delete(sessionId);
-      stateChanged = true;
+      if (pendingDeferredGlobalSessions.delete(sessionId)) {
+        shouldNotifyGlobal = true;
+      }
       emitStateNotifications(sessionId);
     }
   }
-  if (stateChanged) {
+  if (shouldNotifyGlobal) {
     globalListeners.forEach((cb) => {
       cb();
     });
@@ -3587,14 +3646,18 @@ function flushDeferredStateNotifications(): void {
   if (hasDeferredStateWork()) scheduleDeferredStateNotifications();
 }
 
-function queueDeferredStateNotification(sessionId: string): void {
+function queueDeferredStateNotification(sessionId: string, globalStatusChanged = true): void {
   pendingDeferredStateNotifications.add(sessionId);
+  if (globalStatusChanged) pendingDeferredGlobalSessions.add(sessionId);
   scheduleDeferredStateNotifications();
 }
 
 function discardDeferredStateWork(sessionId: string): void {
   pendingDeferredStateNotifications.delete(sessionId);
-  if (!hasDeferredStateWork()) clearDeferredStateNotificationTimer();
+  pendingDeferredGlobalSessions.delete(sessionId);
+  if (!hasDeferredStateWork()) {
+    clearDeferredStateNotificationTimer();
+  }
 }
 
 /**
@@ -5140,11 +5203,18 @@ function _capUnopenedSessionMessages(sessionId: string, state: SessionChatState)
   // 作废 in-flight 的翻页 / 跳转补齐。
   bumpMessagesEpoch(sessionId);
   const retained = kept.reverse();
+  const inputIndex = state.messages.findLastIndex(row => row.role === 'user');
+  const inputId = state.messages[inputIndex]?.clientId;
+  const groupInput = isBotGroupInTaskClientId(inputId);
+  const retainedRows = groupInput ? new Set(retained) : undefined;
+  const omittedOutput = retainedRows && state.messages.slice(inputIndex + 1).some(row =>
+    row.role !== 'thinking' && !retainedRows.has(row));
   setState(
     sessionId,
     (s) => (s === state ? {
       ...s,
       messages: retained,
+      incompleteGroupInput: omittedOutput ? inputId : s.incompleteGroupInput,
       hasMoreMessages: true,
       oldestMessageId: null,
       isLoadingMore: false,
@@ -5415,20 +5485,30 @@ function setState(
     syncAskUserDraftAttachmentUrls();
   }
   // running-status 快照缓存失效(getRunningSnapshot 纯 getter 契约:只有
-  // mutation 才允许让下一次读重算)。必须在 notify 之前置位。
-  markStatusSnapshotDirty();
+  // 全局状态相关字段 mutation 才允许让下一次读重算)。纯文本/思考增量不会改
+  // 变任何全局运行/待处理状态，跳过置脏与 globalListeners 广播，避免每帧唤醒
+  // 侧栏上百个 subscribeAll 订阅者。必须在 notify 之前置位。
+  const globalStatusChanged = !existing || didGlobalStatusFieldsChange(prev, next);
+  if (globalStatusChanged) {
+    markStatusSnapshotDirty();
+  }
   if (opts.deferNotification) {
-    queueDeferredStateNotification(sessionId);
+    queueDeferredStateNotification(sessionId, globalStatusChanged);
     return;
   }
   // 控制事件优先：当前通知已经包含此前同步写入的所有高频状态，撤掉迟到批次。
   pendingDeferredStateNotifications.delete(sessionId);
-  if (!hasDeferredStateWork()) clearDeferredStateNotificationTimer();
+  const hadDeferredGlobalForSession = pendingDeferredGlobalSessions.delete(sessionId);
+  if (!hasDeferredStateWork()) {
+    clearDeferredStateNotificationTimer();
+  }
   emitStateNotifications(sessionId);
-  // F-SB-7: notify global listeners so Sidebar can track all sessions
-  globalListeners.forEach((cb) => {
-    cb();
-  });
+  // F-SB-7: notify global listeners only when global/sidebar-visible status changed.
+  if (globalStatusChanged || hadDeferredGlobalForSession) {
+    globalListeners.forEach((cb) => {
+      cb();
+    });
+  }
 }
 
 /**
@@ -5765,7 +5845,7 @@ function applyInputProjection(
       s.messages.filter((message) => !message.isPendingPersist).map((message) => message.clientId),
     );
     const authoritativeQueue = projectedQueue.filter(
-      (item) => !persistedMessageIds.has(item.clientId),
+      (item) => item.pendingBatchDispatch || !persistedMessageIds.has(item.clientId),
     );
     // 旧 projection 先到时保留仍在 enqueue RPC 在途中的本地 sending 行；
     // 一旦权威队列出现同 clientId，就由权威条目接管并移除本地标记。
@@ -5985,6 +6065,18 @@ function applyInputProjection(
           ? s.usageLimitWait?.resumeAt === projection.usageLimitWait.resumeAt
             ? s.usageLimitWait
             : { resumeAt: projection.usageLimitWait.resumeAt }
+          : null,
+      networkRecoveryWait:
+        projection.error && projection.networkRecoveryWait
+          ? s.networkRecoveryWait?.expiresAt === projection.networkRecoveryWait.expiresAt &&
+            s.networkRecoveryWait?.reason === projection.networkRecoveryWait.reason
+            ? s.networkRecoveryWait
+            : {
+                expiresAt: projection.networkRecoveryWait.expiresAt,
+                ...(projection.networkRecoveryWait.reason
+                  ? { reason: projection.networkRecoveryWait.reason }
+                  : {}),
+              }
           : null,
       continuationInFlightClientId: projection.continuationInFlightClientId ?? null,
       continuationTurnClientId: projectedContinuationTurnClientId,
@@ -7453,6 +7545,21 @@ export function handleStreamEvent(
             ).messages
           : cleanedMessages;
 
+      // Only a whole, plain-text task result is covered by reading its group copy.
+      const accepted = incomingMeta?.replyToClientId;
+      const answer = doneMessages.at(-1);
+      let groupReply: SessionChatState['lastGroupTaskReply'];
+      if (!terminalCancelled && accepted !== state.incompleteGroupInput && typeof accepted === 'string' && isBotGroupInTaskClientId(accepted)
+        && answer?.role === 'assistant' && answer.replyToClientId === accepted && answer.content
+        && !answer.images?.length && !answer.files?.length && !answer.botStartedTasks?.length
+        && !answer.botTaskResults?.length && !answer.botLearning?.length) {
+        const input = doneMessages.findLastIndex(row => row.role === 'user');
+        if (doneMessages[input]?.clientId === accepted
+          && doneMessages.slice(input + 1, -1).every(row => row.role === 'thinking')) {
+          groupReply = { clientId: accepted, content: answer.content, answerId: answer.clientId };
+        }
+      }
+
       // F1-a Option C: tool-result-image 孤儿 flush(turn 末残留 pendingFullText)已收口
       // main(messagePersistBroadcaster.flushOrphanToolResults),落库后经 onCreated append
       // 到 renderer。renderer done 不再自建 orphan、不再持有 toolUseId/pendingFullText 任何
@@ -7461,6 +7568,7 @@ export function handleStreamEvent(
       return {
         ...finalized,
         messages: [...doneMessages],
+        lastGroupTaskReply: groupReply,
         streamingText: '',
         isStreaming: false,
         recoverableError: null,
@@ -7491,6 +7599,7 @@ export function handleStreamEvent(
         // The next running transition resets this marker for a new App turn.
         lastStopWasIm: event.turnOrigin ? event.turnOrigin.surface === 'im' : state.lastStopWasIm,
         lastStopWasGroupLane: (incomingMeta ?? state.lastAgentMeta)?.botGroupLane === true,
+        lastStopWasSilentCompletion: (incomingMeta ?? state.lastAgentMeta)?.silentCompletion === true,
         // agent-meta: turn 结束清空，下一 turn 重新累积。
         lastAgentMeta: null,
         queueAbortPending: false,
@@ -8495,9 +8604,11 @@ function handleStatusUpdate(
     ...state,
     // 真实 turn 的起/止都把 side-task 标记复位(它只描述「最近一次 stop」)。
     lastStopWasSideTask: false,
+    lastGroupTaskReply: update.isRunning ? undefined : state.lastGroupTaskReply,
     lastStopWasPrivateReply: update.isRunning ? false : state.lastStopWasPrivateReply,
     lastStopWasIm: update.isRunning ? false : state.lastStopWasIm,
     lastStopWasGroupLane: update.isRunning ? false : state.lastStopWasGroupLane,
+    lastStopWasSilentCompletion: update.isRunning ? false : state.lastStopWasSilentCompletion,
     // 唤醒桥接:仅在 wake turn 真正启动(isRunning:true)时消费一个计数,或 wake turn
     // 失败时消费——后者表现为 Done + !isRunning 且主 turn 已经结束
     // (state.agentStatus.isRunning 已为 false),此时 isTurnStart 永远不会
@@ -8578,7 +8689,7 @@ let globalListenersInitialized = false;
  */
 const ipcUnsubscribers: Array<() => void> = [];
 
-const TEXT_DELTA_BATCH_INTERVAL_MS = 32;
+const TEXT_DELTA_BATCH_INTERVAL_MS = 16;
 // 多个后台 session 同时流式补文本时，单 tick 限流避免同步 store 提交挤占前台交互。
 const TEXT_DELTA_MAX_SESSIONS_PER_FLUSH_TICK = 8;
 
@@ -9735,7 +9846,13 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         && event.turnOrigin.surface !== 'im' && state
         && !state.turnStoppedByUser && !state.lastStopWasSideTask
         && !state.lastStopWasPrivateReply && !state.lastStopWasGroupLane
+        && !state.lastStopWasSilentCompletion
         && !hasGithubStarBlockingWork();
+      if (isProductTurnDoneEvent(event) && event.agentMeta?.quietArchivePending === true) {
+        markSilentTurnArchivePending(sessionId);
+      } else if (event.type === 'error' && isTerminalErrorData(event.data)) {
+        clearSilentTurnArchivePending(sessionId);
+      }
       // Main stamps the accepted input before releasing the turn/draining the queue.
       // Never infer ownership from the last bubble: it may be a newer queued/steered input.
       const completedClientId = successful && typeof event.agentMeta?.replyToClientId === 'string'
@@ -10366,7 +10483,9 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
         const nextMessages = userAwaitsHistoryView
           ? reserveEchoedLocalUser(sessionId, s, merged, mapped.clientId)
           : merged;
-        const pendingQueue = s.pendingQueue.filter((item) => item.clientId !== mapped.clientId);
+        const pendingQueue = s.pendingQueue.filter(
+          (item) => item.pendingBatchDispatch || item.clientId !== mapped.clientId,
+        );
         if (nextMessages === s.messages && pendingQueue.length === s.pendingQueue.length) return s;
         return {
           ...s,
@@ -11262,9 +11381,15 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     (raw: unknown, ownerStamp?: unknown) => {
       if (!isCurrentLocalLiveIngress(ownerStamp)) return;
       if (isSidebarWindow() || isSecondaryWindow()) return;
-      const p = raw as { instanceId?: unknown; sessionId?: unknown; focus?: unknown } | null;
+      const p = raw as {
+        instanceId?: unknown; sessionId?: unknown; focus?: unknown;
+        usageActivation?: import('../../shared/pluginUsage').PluginViewUsageActivation;
+      } | null;
       if (!p || typeof p.instanceId !== 'string' || typeof p.sessionId !== 'string') return;
-      void openPluginTaskTab(p.sessionId, p.instanceId, { userInitiated: p.focus === true }).catch(() => {
+      void openPluginTaskTab(p.sessionId, p.instanceId, {
+        userInitiated: p.focus === true,
+        ...(p.usageActivation ? { usageActivation: p.usageActivation } : {}),
+      }).catch(() => {
         /* 标签落地失败(任务桶异常等)不致命,静默 */
       });
     },
@@ -11531,6 +11656,7 @@ function selectLightState(state: SessionChatState): SessionChatLightState {
     disposedErrorPersistId: state.disposedErrorPersistId,
     credentialSwitchWait: state.credentialSwitchWait,
     usageLimitWait: state.usageLimitWait,
+    networkRecoveryWait: state.networkRecoveryWait,
     continuationInFlightClientId: state.continuationInFlightClientId,
     continuationTurnClientId: state.continuationTurnClientId,
     continuationInFlightProjectionCapability: state.continuationInFlightProjectionCapability,
@@ -11593,6 +11719,7 @@ function lightStateEquals(a: SessionChatLightState, b: SessionChatLightState): b
     a.disposedErrorPersistId === b.disposedErrorPersistId &&
     a.credentialSwitchWait === b.credentialSwitchWait &&
     a.usageLimitWait === b.usageLimitWait &&
+    a.networkRecoveryWait === b.networkRecoveryWait &&
     a.continuationInFlightClientId === b.continuationInFlightClientId &&
     a.continuationTurnClientId === b.continuationTurnClientId &&
     a.continuationInFlightProjectionCapability === b.continuationInFlightProjectionCapability &&
@@ -17313,6 +17440,8 @@ function sendMessage(
   // Allow send if there is text OR files
   if ((!text.trim() && (!files || files.length === 0)) || !workingDir)
     return Promise.resolve(false);
+  // 提交瞬间解除 typing-first 限速，让首字流式增量立刻按 16ms/8ms 全速下发。
+  clearComposerTypingActivity();
   // 用户在这个会话里发了消息：它是「用户亲手碰过」的会话，别按后台会话压行（MEM-OPT-3）。
   _locallyEngagedSessions.add(sessionId);
   if (isRemoteDeletedSessionSendBlocked(sessionId)) return Promise.resolve(false);
@@ -20990,7 +21119,16 @@ export const makerChatStore = {
   wasLastStopSideTask,
   wasLastStopQuietCompletion: (sessionId: string): boolean => {
     const state = sessions.get(sessionId);
-    return state?.lastStopWasPrivateReply === true || state?.lastStopWasIm === true;
+    return state?.lastStopWasPrivateReply === true
+      || state?.lastStopWasIm === true
+      || state?.lastStopWasSilentCompletion === true;
+  },
+  getLastGroupTaskReply: (sessionId: string) => {
+    const state = sessions.get(sessionId);
+    const source = state?.lastGroupTaskReply;
+    const latest = state?.messages.at(-1);
+    return source && latest?.clientId === source.answerId && latest.content === source.content
+      && !latest.files?.length && !latest.images?.length ? source : undefined;
   },
   wasLastStopGroupLane: (sessionId: string): boolean =>
     sessions.get(sessionId)?.lastStopWasGroupLane === true,
@@ -22323,6 +22461,7 @@ export function mapServerMessages(serverMsgs: Message[]): ChatMessage[] {
         ...(sourceDevice && { sourceDevice }),
         ...(sourcePlugin && { sourcePlugin }),
         ...(delivery === 'turn' || delivery === 'steer' ? { delivery } : {}),
+        ...(typeof m.agentMeta?.queuedBatchHeadClientId === 'string' ? { queuedBatchHeadClientId: m.agentMeta.queuedBatchHeadClientId } : {}),
         ...(goalObjective ? { goalBadge: goalObjective } : {}),
         ...(hookSource ? { hookSource } : {}),
         // 子代理内部的 user 行(SDK parent_tool_use_id):投影给计划归属判定,

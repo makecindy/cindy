@@ -113,6 +113,7 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     let visible = false;
     const rollback = vi.fn();
     const deps = {
+      assertNotClientModeLocalAuthWrite: () => {},
       isPassiveSharedUserDataInstance: () => false,
       withGhostSkillProjectionOwnerCommit: async (hooks: {
         prepareCommit(): Promise<void>; commit(): Promise<unknown>;
@@ -328,6 +329,7 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     const projections: Array<{ mode: string; pending: boolean }> = [];
     const deps = {
       LOCAL_DATA_OWNER_ID: 'local-v1',
+      assertNotClientModeLocalAuthWrite: () => {},
       getActiveAppSession: () => ({ mode, dataOwnerId: null }),
       isPassiveSharedUserDataInstance: () => false,
       withGhostSkillProjectionOwnerCommit: async (hooks: {
@@ -509,14 +511,14 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     const noop = () => {};
     new Function(
       'setAppSessionCommitBoundaryHook', 'notifyPluginIdleOwnerChanged', 'cancelLocalAgentConfirmations',
-      'cancelClaudeCliLogin', 'clearAllSessionAttention', 'remoteDesktopViewerWindows',
+      'cancelClaudeCliLogin', 'clearAllSessionAttention', 'remoteDesktopViewerWindows', 'deviceTerminalWindows',
       'cloudLoginWindowLifecycle', 'sidebarTabWindowsController', 'clearSecondaryWindowPrewarmTimer',
       'destroySecondaryWindowSpare', 'clearOwnerScopedSessionRuntimeSelection', 'getMakerIfReady', 'resetMaker',
       commitHookCode,
     )(
       (hook: () => void) => { commitBoundaryHook = hook; },
       noop, noop, noop, noop,
-      { reset: noop }, { reset: noop }, { destroyAllWindows: noop },
+      { reset: noop }, { reset: noop }, { reset: noop }, { destroyAllWindows: noop },
       noop, noop, noop, () => maker, resetMaker,
     );
 
