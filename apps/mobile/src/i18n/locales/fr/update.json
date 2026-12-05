@@ -4,9 +4,12 @@
   "openInstallFailedTitle": "Impossible d'ouvrir le lien d'installation",
   "openInstallFailedBody": "Copiez manuellement l'adresse d'installation et ouvrez-la dans Safari.",
   "bundleAvailableBody": "Une nouvelle version est disponible. Téléchargez et installez le paquet complet de l'application pour mettre à jour.",
+  "testFlightAvailableBody": "Une nouvelle version TestFlight ({{version}}) est disponible. Ouvrez TestFlight pour mettre à jour.",
   "releaseNotes": "\nNouveautés :\n{{notes}}",
   "forcedTitle": "Mise à jour requise",
   "goUpdate": "Mettre à jour",
+  "openTestFlight": "Ouvrir TestFlight",
+  "openAppStore": "Ouvrir l’App Store",
   "newVersionTitle": "Nouvelle version disponible",
   "later": "Plus tard",
   "upToDateTitle": "Vous êtes à jour",
@@ -36,5 +39,17 @@
     "cancel": "Annuler la mise à jour",
     "browser": "Télécharger plutôt dans le navigateur",
     "browserFailed": "Impossible d'ouvrir le lien de téléchargement. Réessayez plus tard."
+  },
+  "notice": {
+    "updatedTitle": "Mis à jour vers la nouvelle version",
+    "changelogTitle": "Notes de version",
+    "gotIt": "Compris",
+    "expand": "Afficher",
+    "collapse": "Masquer",
+    "loading": "Chargement des notes de version…",
+    "empty": "Aucune note de version pour le moment",
+    "loadFailedTitle": "Impossible de charger les notes de version",
+    "loadFailedBody": "Vérifiez votre connexion puis réessayez.",
+    "retry": "Réessayer"
   }
 }

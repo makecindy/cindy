@@ -5,12 +5,13 @@
  * 读位置与远程目录有时限，读不到就算这个来源不可用；路线里没有这种来源时不读。
  */
 import { randomUUID } from 'node:crypto';
-import { isByokProviderId, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
+import { classifyVisionCapability, isByokProviderId, type AgentKind, type CatalogModel, type ProviderView } from '@cindy/model-providers';
 
 import { claudeModelFamily, scopedWindowBelongsToFamily } from '@cindy/maker-shared/subscription-usage';
 import { modelImageInputDefault } from '../../shared/modelImageInputOverride.js';
 import { getModelPriceQuote } from '../../shared/modelPriceQuote.js';
-import { USD_TO_CNY_FIXED_RATE, type ModelPricingCatalog } from '../../shared/regionalMoney.js';
+import { type ModelPricingCatalog } from '../../shared/regionalMoney.js';
+import { usdToCnyRate } from '../../shared/usdCnyRate.js';
 import {
   expandMergedSources,
   modelGroupCandidateKey,
@@ -32,7 +33,11 @@ import {
   pluginEngineKeyFromProviderId,
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
-import { defaultModelGroupSourceTier } from '../../shared/providerQuotaSource.js';
+import {
+  formatPluginEngineAccountLabel,
+  formatProviderAccountLabel,
+} from '../../shared/subscriptionProviderName.js';
+import { isPayAsYouGoRoute, routingPlanReaders, type RoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
 import { GHOST_REMOTE_AGENT_MODELS } from '../cindy-brain/ghostAgentModels.js';
 import { isGhostCardModelRouteAvailable, isPluginModelPickerRouteAvailable } from '../cindy-brain/ghostModelPicker.js';
 import { applyRouteWeightStep, type RouteWeightStep } from '../provider-group/scheduler.js';
@@ -59,6 +64,8 @@ export interface LocalPluginEngineProbeResult {
 }
 
 export interface ModelGroupQuotaWindow extends ModelGroupTraceQuota {
+  plan?: RoutingQuotaPlan;
+  agent?: AgentKind;
   scopedTo?: string | null;
   models?: readonly string[];
 }
@@ -230,18 +237,18 @@ function listedPrice(view: ProviderView | undefined, agent: AgentKind, model: Ca
   if (!quote || quote.source === 'subscription-reference') return null;
   const effective = (view.id === 'xd' || isByokProviderId(view.id)) && validPrice(model.cost?.output) ? model.cost.output : quote.outputPerMtok;
   if (!validPrice(effective)) return null;
-  return quote.currency === 'CNY' ? effective / USD_TO_CNY_FIXED_RATE : effective;
+  return quote.currency === 'CNY' ? effective / usdToCnyRate() : effective;
 }
 
 /**
- * 别的电脑上或分享来的来源的标价：只看那个位置目录里这个模型自带的价格(人民币按固定汇率折算)，不借本机同 ID 连接的
- * 参考价或自定价；订阅、没有价格时按没有标价。
+ * 别的电脑上或分享来的来源的标价：只看那个位置目录里这个模型自带的价格，不借本机同 ID 连接的
+ * 参考价或自定价；订阅、没有价格时按没有标价。人民币按 usdToCnyRate() 折成美元。
  */
 function remoteListedPrice(view: ProviderView | undefined, model: CatalogModel | undefined): number | null {
   if (!view || !model || view.access?.kind === 'subscription') return null;
   const output = model.cost?.output;
   if (!validPrice(output)) return null;
-  return model.currency === 'CNY' ? output / USD_TO_CNY_FIXED_RATE : output;
+  return model.currency === 'CNY' ? output / usdToCnyRate() : output;
 }
 
 /**
@@ -265,6 +272,24 @@ function weightSignature(route: ModelGroupRoute): string {
 
 function usesStrategy(route: ModelGroupRoute, strategy: ModelGroupRoute['strategy']): boolean {
   return route.strategy === strategy || route.candidates.some((candidate) => !candidate.off && candidate.via?.strategy === strategy);
+}
+
+/**
+ * ACP 插件引擎模型的视觉能力判定：
+ * 1. 运行中会话实报的 promptCapabilities.image（reportedModelDetails）优先；
+ * 2. 未实报时（冷启动、空跑、远端/分享引擎、多账号未上报）与内置模型同口径按模型 ID 推断；
+ * 3. 既未实报又不在已知视觉/纯文本名单内时返回 undefined（未知），避免把未知模型误判成「明确不支持图片」
+ *    而在带图轮次误触发强切（显式图片例外下 pick 仍会优先选已知 acceptsImage === true 的来源）。
+ */
+function acpCandidateAcceptsImage(
+  detail: { imageInput?: boolean } | undefined,
+  modelId: string,
+): boolean | undefined {
+  if (typeof detail?.imageInput === 'boolean') return detail.imageInput;
+  const capability = classifyVisionCapability(modelId);
+  if (capability === 'vision') return true;
+  if (capability === 'no-vision') return false;
+  return undefined;
 }
 
 export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
@@ -477,8 +502,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           ? deps.localAccount(candidate.providerId, candidate.accountId, candidate.model, 'acp')
           : null;
         const baseSourceName = engine?.name ?? candidate.providerId;
-        const sourceName = accountFact?.label && accountFact.label !== baseSourceName
-          ? `${baseSourceName} · ${accountFact.label}`
+        const sourceName = accountFact?.label
+          ? formatPluginEngineAccountLabel(engine ?? { name: baseSourceName, providerId: candidate.providerId }, accountFact.label)
           : baseSourceName;
         const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId))
           ?.filter((window) => window.models !== undefined
@@ -501,12 +526,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         const baseEligible = !candidate.off && remoteAllowed && !sshHostId && locationAllowed && engineAvailable && modelAllowed;
         const supportedEfforts = (modelEntry?.efforts ?? []).filter(isPluginEngineEffort);
         const detail = engine?.reportedModelDetails?.find((item) => item.modelId === candidate.model);
-        const acceptsImage = detail?.imageInput === true;
-        const defaultTier = defaultModelGroupSourceTier({
-          agentKind: 'acp',
-          providerId: candidate.providerId,
-          agentDeviceId,
-        });
+        const acceptsImage = acpCandidateAcceptsImage(detail, candidate.model);
         const buildFact = (probeAvailable: boolean): ModelGroupCandidateFacts => {
           const poolFact = baseEligible && !candidate.accountId && deps.poolQuota
             ? deps.poolQuota({ agentDeviceId, providerId: candidate.providerId, model: candidate.model, modelName, agentKind: 'acp' }, now, quota)
@@ -517,8 +537,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             ? deps.localAccount(candidate.providerId, candidate.accountId, candidate.model, 'acp')
             : accountFact;
           const effectiveAccountFact = refreshedAccountFact ?? accountFact;
-          const finalSourceName = effectiveAccountFact?.label && effectiveAccountFact.label !== baseSourceName
-            ? `${baseSourceName} · ${effectiveAccountFact.label}`
+          const finalSourceName = effectiveAccountFact?.label
+            ? formatPluginEngineAccountLabel(engine ?? { name: baseSourceName, providerId: candidate.providerId }, effectiveAccountFact.label)
             : sourceName;
           const sourceRunning = candidate.accountId
             ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? effectiveAccountFact?.running ?? 0 : 0)
@@ -533,10 +553,9 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
             sourceName: finalSourceName,
             windows: poolFact ? poolFact.windows : (windows && windows.length > 0 ? windows : null),
             ...(poolFact?.inner ? { inner: poolFact.inner } : {}),
-            defaultTier,
             ...(needsPrice ? { price: null } : {}),
             ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
-            acceptsImage,
+            ...(acceptsImage !== undefined ? { acceptsImage } : {}),
           };
         };
         if (!baseEligible) return buildFact(false);
@@ -573,7 +592,8 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         : null;
       const windows = quota.get(modelGroupQuotaKey(agentDeviceId, candidate.providerId, candidate.accountId))
         // 只对某个模型生效的窗口，只在候选就是那个模型时参与。
-        ?.filter((window) => !window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName))
+        ?.filter((window) => (!window.plan || (window.agent === agent && view && routingPlanReaders[window.plan](view, agent)))
+          && (!window.scopedTo || scopedWindowApplies(window.scopedTo, candidate.model, modelName)))
         .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
       const exact = { agentKind: candidate.agentKind, providerId: candidate.providerId, model: candidate.model, effort: '', fastMode: false as const };
       // 拆平后的单账号候选与供应商路由（route.parent）不再套第二层内层自动选路。
@@ -608,17 +628,16 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
           : installed.get(agent) === true && isPluginModelPickerRouteAvailable(exact, views, agents));
       const available = remoteAllowed && !mergedAlias && baseAvailable && (!candidate.accountId || !deps.localAccount || accountFact?.available === true);
       const baseSourceName = view?.name ?? candidate.providerId;
-      const sourceName = accountFact?.label && accountFact.label !== baseSourceName
-        ? `${baseSourceName} · ${accountFact.label}`
+      const sourceName = accountFact?.label
+        ? formatProviderAccountLabel(view ?? { id: candidate.providerId, name: baseSourceName }, accountFact.label)
         : baseSourceName;
-      const defaultTier = defaultModelGroupSourceTier({
-        agentKind: candidate.agentKind,
+      const payAsYouGo = isPayAsYouGoRoute({
+        agent,
         providerId: candidate.providerId,
         agentDeviceId,
         provider: view,
         accountPayAsYouGo: accountFact?.payAsYouGo ?? poolFact?.payAsYouGo,
       });
-      const payAsYouGo = defaultTier === 'fallback';
       const sourceRunning = candidate.accountId
         ? (!sshHostId && (route.strategy === 'expiring' || candidate.via?.strategy === 'expiring') ? accountFact?.running ?? 0 : 0)
         : running;
@@ -644,7 +663,6 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
         windows: effectiveWindows,
         ...(effectiveInner ? { inner: effectiveInner } : {}),
         ...(payAsYouGo ? { payAsYouGo: true } : {}),
-        defaultTier,
         ...(sourceRunning > 0 ? { running: sourceRunning } : {}),
         ...(needsPrice
           ? { price: agentDeviceId ? remoteListedPrice(view, model) : listedPrice(view, agent, model, pricing) }

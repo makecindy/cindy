@@ -27,7 +27,7 @@
  *   No max-height / no internal scroll. Content grows naturally.
  */
 
-import { useCallback, useMemo } from 'react';
+import { memo, useCallback, useMemo } from 'react';
 import { Bot, ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getCollapsibleCollabWaitKey } from '@cindy/maker-shared';
@@ -64,7 +64,7 @@ export interface AgentActionsBlockProps {
   isSessionStreaming?: boolean;
 }
 
-export function AgentActionsBlock({
+export const AgentActionsBlock = memo(function AgentActionsBlock({
   pluginUi,
   renderItemKey,
   toolCalls,
@@ -201,4 +201,4 @@ export function AgentActionsBlock({
       </div>
     </div>
   );
-}
+});

@@ -122,6 +122,7 @@ import { createLogger } from '../../logger';
 import { DESKTOP_VISIBLE_SESSION_SOURCES } from '../../../shared/sessionSource.js';
 import { assertSessionContextWindowBudgetPatch } from '../sessionContextWindowBudgetPatch.js';
 import { isSessionSettingsOnlyPatch } from '../sessionSettingsOnlyPatch.js';
+import { inboxHandledWhere, validateInboxHandledPatch } from '../inboxHandled.js';
 import {
   pruneSessionContextWindowBudget,
   readSessionContextWindowBudget,
@@ -154,7 +155,9 @@ import { formatIslandToolDetail } from '../../agent-island/toolDetail';
 import { createLocalizedToolRowWording } from '../../agent-island/toolWording';
 import { dismissErrorMessage, rebroadcastAgentSwitchBoundary } from './messages';
 import { SESSION_READ_BATCH_LIMIT } from '../../../shared/sessionRead';
-import { isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
+import { parseSessionStatusIds, SESSION_STATUS_PROJECTION, type PluginSessionStatus } from '../../../shared/pluginObserve.js';
+import { isScopedPeer } from '@cindy/device-link';
+import { getDeviceLinkInvokeContext, isDeviceLinkInvoke } from '../../device-link/invoke-context.js';
 import {
   assertTrustedAppRendererEvent,
   isTrustedAppRendererWindow,
@@ -183,7 +186,7 @@ import { isCompanionShadowed } from '../../companion-cloud/homes.js';
 export { setSessionRuntimeCleanup } from '../sessionRuntimeCleanup.js';
 
 const log = createLogger('sessions');
-const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
+const REMOTE_EDITABLE_META = new Set(['status', 'title', 'pinnedAt', 'snoozedUntil', 'inboxHandled', 'discardWorktreeChanges', 'deleteTarget', 'archiveSideChatParentId']);
 let finishSideChatArchive: ((sessionId: string, assertCurrent: () => Promise<void>) => Promise<void>) | undefined;
 
 export function setSideChatArchiveCleanup(cleanup: typeof finishSideChatArchive): void {
@@ -252,6 +255,7 @@ export interface SessionRecycleScope {
 export interface RegisterSessionIpcOpts {
   isBusyForArchive?: (sessionId: string) => boolean;
   isBusyForProjectArchive?: (sessionId: string) => boolean;
+  readSessionStatuses?: (ids: string[]) => Promise<PluginSessionStatus[]>;
   localPluginWorktrees?: UserSessionCreatePorts['localPluginWorktrees'];
   /** Use the same live catalog as runtime usage, without writing during reads. */
   resolveContextWindow?: (session: ContextWindowSession) => number | null;
@@ -429,6 +433,7 @@ async function writeSessionPatch(
   setObj: ReturnType<typeof sessionPatchToRow>,
   status: unknown,
   beforeWrite?: () => void,
+  inboxHandled?: string | null,
 ): Promise<void> {
   if (Object.keys(setObj).length === 0) return;
   if (status === 'active') await noteSessionsRestoring([sessionId], db);
@@ -445,11 +450,14 @@ async function writeSessionPatch(
     .update(sessions)
     .set(effectiveSetObj)
     .where(
-      deletedIsTerminal
+      inboxHandled !== undefined ? inboxHandledWhere(sessionId, inboxHandled) : deletedIsTerminal
         ? and(eq(sessions.id, sessionId), ne(sessions.status, 'deleted'))
         : eq(sessions.id, sessionId),
     )
     .run();
+  if (inboxHandled !== undefined && result.changes === 0) {
+    throwIpcError('PRECONDITION_FAILED', 'Inbox activity changed before completion');
+  }
   if (!deletedIsTerminal || result.changes > 0) return;
 
   const [existing] = await db
@@ -631,7 +639,7 @@ export function broadcastSessionPatched(
       // Teammate roster refresh never blocks the task patch itself.
     }
   }
-  if (('snoozedUntil' in patch || 'snoozedAt' in patch || 'userSendAt' in patch || 'lastTurnEndedAt' in patch) && !isProvisionalSession(sessionId)) {
+  if (('snoozedUntil' in patch || 'snoozedAt' in patch || 'userSendAt' in patch || 'lastTurnEndedAt' in patch || 'inboxHandledAt' in patch) && !isProvisionalSession(sessionId)) {
     notifyAgentIslandInboxFactsChanged(sessionId);
   }
   let windows: ReturnType<typeof BrowserWindow.getAllWindows> = [];
@@ -688,7 +696,8 @@ function broadcastRecentWorkdirsChanged(path: string, ownerScope: OwnerScope): v
  */
 export function broadcastWorktreeChanged(sessionId: string): void {
   for (const w of BrowserWindow.getAllWindows()) {
-    if (!w.isDestroyed()) w.webContents.send('worktree:changed', { sessionId });
+    if (!isTrustedAppRendererWindow(w)) continue;
+    w.webContents.send('worktree:changed', { sessionId });
   }
 }
 
@@ -1069,6 +1078,17 @@ let _onUserTitleWritten: UserTitleListener | null = null;
  * 智能标题会把他刚保存的名字覆盖掉(PR #510 review P1)。`sessions` 表没有「谁写的」
  * 这一列,所以由改名出口显式说一声,自动起名据此收手。
  */
+type StartupAutoResumeSummaryReader = () => Promise<{
+  mode: 'resumed' | 'waiting-network' | 'disabled' | 'none';
+  count: number;
+}>;
+let startupAutoResumeSummaryReader: StartupAutoResumeSummaryReader | null = null;
+
+/** Inject the main-process startup interrupted-task auto-resume summary reader without circular imports. */
+export function setStartupAutoResumeSummaryReader(reader: StartupAutoResumeSummaryReader | null): void {
+  startupAutoResumeSummaryReader = reader;
+}
+
 export function setOnUserSessionTitleWritten(fn: UserTitleListener | null): void {
   _onUserTitleWritten = fn;
 }
@@ -1462,6 +1482,15 @@ export function registerSessionIpc(
     }));
   });
 
+  // 启动期无人值守中断任务自动恢复结果（在线已自动错峰继续 / 离线已挂网络恢复等待 / 总开关关闭）。
+  ipcMain.handle('local-db:sessions:startup-auto-resume-summary', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    if (!startupAutoResumeSummaryReader) {
+      return { mode: 'none' as const, count: 0 };
+    }
+    return startupAutoResumeSummaryReader();
+  });
+
   // 「尾部停在未 dismissed 错误行」的 active 会话 id —— 红点派生的周期性重算源。
   // 与中断腿不同,这条判定与 turn 是否在跑无关(turn 一跑起来就会插入新的 user 行,
   // error 行不再是尾行,自然不命中),因此可以在每个收敛触发点安全重跑。
@@ -1567,6 +1596,15 @@ export function registerSessionIpc(
   // Omitted rows mean missing or remotely hidden; the tunnel filters visibility.
   ipcMain.handle('local-db:sessions:get-many', async (event, value: unknown) => {
     if (!isDeviceLinkInvoke()) assertTrustedAppRendererEvent(event);
+    // A tagged first argument makes older hosts reject this read before loading any message preview.
+    if (value && typeof value === 'object' && 'projection' in value && value.projection === SESSION_STATUS_PROJECTION) {
+      const peer = getDeviceLinkInvokeContext();
+      if (peer?.sharedTask || isScopedPeer(peer?.controllerDeviceId)) throwIpcError('PERMISSION_DENIED', 'An account-owned link is required');
+      const ids = parseSessionStatusIds('ids' in value ? value.ids : undefined);
+      if (!ids) throwIpcError('INVALID_PARAMS', 'Invalid session status ids');
+      if (!opts.readSessionStatuses) throwIpcError('UNSUPPORTED_CAPABILITY', 'Sidebar status is unavailable');
+      return { sessions: await opts.readSessionStatuses(ids) };
+    }
     if (!Array.isArray(value) || value.length > SESSION_READ_BATCH_LIMIT) {
       throwIpcError(
         'INVALID_PARAMS',
@@ -1932,6 +1970,7 @@ export async function updateSessionInDb(
 ): Promise<ReturnType<typeof sessionToCamel>> {
   moveGuard?.assertCurrent();
   validateSnoozeTime(p.snoozedUntil);
+  validateInboxHandledPatch(p);
   const discardWorktreeChanges = validateDiscardWorktreeChanges(discardRequested, p.status);
   const deleteTarget = validateDeleteTarget(deleteRequested, p.status);
   if (discardWorktreeChanges && p.workingDir !== undefined) {
@@ -2054,6 +2093,7 @@ export async function updateSessionInDb(
               moveGuard?.assertCurrent();
               if (!isOwnerScopeCurrent(ownerScope)) throwIpcError('PRECONDITION_FAILED', 'Session owner changed');
             },
+            p.inboxHandled as string | null | undefined,
           );
         }
         cleanupSessionRuntimeForTerminalStatus(sid, p.status);
@@ -2084,14 +2124,18 @@ export async function updateSessionInDb(
       // sidebar-card-mode(codex review):summary 是基于 clear 前内容生成的,clear 后
       // 已过时;置顶卡片优先用 summary 而非 preview,不清就会继续显示旧任务摘要。
       // 与 clearedAt 同一句 UPDATE 置空，避免崩溃后非 NULL 缓存绕过 clear 边界。
-      if (isOwnerScopeCurrent(ownerScope)) {
-        broadcastSessionPatched(sid, { summary: null, preview: null }, ownerScope);
-      }
       void recomputePrRefsForSession(sid).catch(() => undefined);
     }
     const row = await selectSessionWithCount(db, sid);
     moveGuard?.assertCurrent();
     if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
+    if (p.clearedAt !== undefined && isOwnerScopeCurrent(ownerScope)) {
+      broadcastSessionPatched(sid, {
+        summary: null,
+        preview: null,
+        lastUserTurnFromAutomation: Boolean(row.lastUserTurnFromAutomation),
+      }, ownerScope);
+    }
     // 取消置顶后摘要不再有展示面,立刻清掉,避免列表/再次置顶前继续吃旧句。
     if (p.pinnedAt !== undefined && row.pinnedAt == null) {
       await db.update(sessions).set({ summary: null }).where(eq(sessions.id, sid));
@@ -2150,11 +2194,13 @@ export async function updateSessionInDb(
             : null;
       }
     }
+    // The request flag is not a session field; mirrors receive the host-stamped time instead.
+    const { inboxHandled, ...fieldPatch } = p;
     const broadcastPatch =
-      p.pinnedAt === undefined && p.status === undefined && setObj.projectDir === undefined
-        ? p
+      fieldPatch.pinnedAt === undefined && fieldPatch.status === undefined && setObj.projectDir === undefined
+        ? fieldPatch
         : {
-            ...p,
+            ...fieldPatch,
             // Include mapper-derived changes so every mounted mirror drops the
             // old explicit membership after a move, just as SQLite does.
             ...(setObj.projectDir !== undefined ? { projectDir: updated.projectDir } : {}),
@@ -2173,12 +2219,14 @@ export async function updateSessionInDb(
       statusChanged ||
       p.pinnedAt !== undefined ||
       p.notificationsMuted !== undefined ||
-      p.snoozedUntil !== undefined
+      p.snoozedUntil !== undefined ||
+      inboxHandled !== undefined
     ) {
       if (isOwnerScopeCurrent(ownerScope)) {
         broadcastSessionPatched(sid, { ...broadcastPatch,
           ...(p.clearedAt !== undefined ? { runtimeLastRouteChange: null } : {}),
           ...(p.snoozedUntil !== undefined || p.status !== undefined ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {}),
+          ...(inboxHandled !== undefined ? { inboxHandledAt: updated.inboxHandledAt } : {}),
         }, ownerScope);
       }
     }
@@ -2334,6 +2382,7 @@ export async function patchSessionMetaInDb(
     title?: string;
     pinnedAt?: string | null;
     snoozedUntil?: string | null;
+    inboxHandled?: string | null;
   },
   options: { routeLockHeld?: boolean; signal?: AbortSignal; beforeWrite?: () => void; isBusyForArchive?: (sessionId: string) => boolean; idleArchiveCutoff?: number; archivedAt?: number | null; unusedOnly?: boolean; projectGuard?: ProjectArchiveGuard; preserveFiles?: boolean; linkedArchive?: { parentId: string; finish: () => Promise<void> } } = {},
 ): Promise<ReturnType<typeof sessionToCamel>> {
@@ -2342,6 +2391,7 @@ export async function patchSessionMetaInDb(
   const discardWorktreeChanges = validateDiscardWorktreeChanges(discardRequested, patch.status);
   const deleteTarget = validateDeleteTarget(deleteRequested, patch.status);
   validateSnoozeTime(patch.snoozedUntil);
+  validateInboxHandledPatch(rawPatch);
   for (const k of Object.keys(rawPatch)) {
     if (!REMOTE_EDITABLE_META.has(k)) {
       throwIpcError('INVALID_PARAMS', `field not allowed in patch-meta: ${k}`);
@@ -2474,7 +2524,7 @@ export async function patchSessionMetaInDb(
         // All asynchronous preparation has finished. Once this write is issued,
         // cancellation does not roll back a committed lifecycle transition.
         if (options.signal?.aborted) throwIpcError('PRECONDITION_FAILED', 'Session send aborted');
-        await writeSessionPatch(db, sessionId, setObj, patch.status, assertPatchCurrent);
+        await writeSessionPatch(db, sessionId, setObj, patch.status, assertPatchCurrent, patch.inboxHandled);
       }
       const row = await selectSessionWithCount(db, sessionId);
       if (!row) throwIpcError('NOT_FOUND', 'Session 不存在');
@@ -2519,12 +2569,15 @@ export async function patchSessionMetaInDb(
     const snoozePatch = patch.snoozedUntil !== undefined || patch.status !== undefined
       ? { snoozedUntil: updated.snoozedUntil, snoozedAt: updated.snoozedAt } : {};
     const archivePatch = patch.status !== undefined ? { archivedAt: updated.archivedAt } : {};
+    // The request flag is not a session field; mirrors receive the host-stamped time instead.
+    const { inboxHandled, ...fieldPatch } = patch;
+    const handledPatch = inboxHandled !== undefined ? { inboxHandledAt: updated.inboxHandledAt } : {};
     const broadcastPatch =
-      patch.pinnedAt === undefined ? patch : {
-        ...patch, pinnedAt: updated.pinnedAt, ...(updated.pinnedAt == null && { summary: null }),
+      fieldPatch.pinnedAt === undefined ? fieldPatch : {
+        ...fieldPatch, pinnedAt: updated.pinnedAt, ...(updated.pinnedAt == null && { summary: null }),
       };
     if (isOwnerScopeCurrent(ownerScope)) {
-      broadcastSessionPatched(sessionId, { ...broadcastPatch, ...snoozePatch, ...archivePatch, ...(options.linkedArchive && { orcaRole: null }) }, ownerScope);
+      broadcastSessionPatched(sessionId, { ...broadcastPatch, ...snoozePatch, ...archivePatch, ...handledPatch, ...(options.linkedArchive && { orcaRole: null }) }, ownerScope);
     }
     if (patch.pinnedAt !== undefined && updated.pinnedAt != null) {
       void import('../../sessionTaskSummary.js').then((m) =>
@@ -3413,6 +3466,88 @@ export async function setSessionSourceInDb(
     invalidateSessionGetFlight(sessionId);
   }
 }
+
+/**
+ * Persist external IM channel provenance on sessions.im_channel for tasks whose
+ * sessions.source remains 'desktop' (e.g. official Slack hook) so DB slimming
+ * does not drop their IM classification when messages are purged.
+ */
+export async function setSessionImChannelInDb(
+  sessionId: string,
+  imChannel: string,
+): Promise<void> {
+  const normalized = imChannel.trim();
+  if (!normalized) return;
+  invalidateSessionGetFlight(sessionId);
+  try {
+    const db = getDbClient().drizzle;
+    await db.update(sessions).set({ imChannel: normalized }).where(eq(sessions.id, sessionId));
+  } catch (err) {
+    log.warn(
+      `[localDb] setSessionImChannelInDb failed for ${sessionId}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
+}
+
+/**
+ * Stamp sessions.im_channel for an IM-relayed plugin task on its first IM turn
+ * (or upgrade a generic 'im' marker to the concrete relay platform). Returns
+ * true when the row changed and publishes the new channel to task lists.
+ */
+export async function persistPluginSessionImChannelInDb(
+  sessionId: string,
+  imChannel: string,
+): Promise<boolean> {
+  const normalized = imChannel.trim();
+  if (!normalized) return false;
+  invalidateSessionGetFlight(sessionId);
+  const ownerScope = captureOwnerScope();
+  try {
+    const db = getDbClient().drizzle;
+    const updated = await db
+      .update(sessions)
+      .set({ imChannel: normalized })
+      .where(
+        and(
+          eq(sessions.id, sessionId),
+          eq(sessions.source, 'plugin'),
+          sql`(sessions.im_channel IS NULL OR trim(sessions.im_channel) = '' OR trim(sessions.im_channel) = 'im')`,
+          sql`COALESCE(trim(sessions.im_channel), '') <> ${normalized}`,
+          sql`NOT EXISTS (
+            SELECT 1 FROM messages m
+            WHERE m.session_id = sessions.id
+              AND m.role = 'user'
+              AND (
+                CASE
+                  WHEN json_valid(m.agent_meta)
+                    AND json_type(m.agent_meta, '$.sourcePlugin.relay.platform') = 'text'
+                    AND trim(json_extract(m.agent_meta, '$.sourcePlugin.relay.platform')) <> ''
+                    THEN 1
+                  ELSE 0
+                END
+              ) = 0
+          )`,
+        ),
+      )
+      .returning({ id: sessions.id });
+    if (updated.length === 0) return false;
+    broadcastSessionPatched(sessionId, { imChannel: normalized }, ownerScope);
+    return true;
+  } catch (err) {
+    log.warn(
+      `[localDb] persistPluginSessionImChannelInDb failed for ${sessionId}:`,
+      err instanceof Error ? err.message : String(err),
+    );
+    return false;
+  } finally {
+    invalidateSessionGetFlight(sessionId);
+  }
+}
+
+/** Done is the only inbox handling event; the host stamps its own clock, so callers send just `true`. */
 
 /** Only scheduled wake times are subject to the one-year limit. */
 function validateSnoozeTime(value: unknown): void {

@@ -8,6 +8,7 @@
 
 export const VERSION = '0.0.0';
 
+export { ensureZodDefaultLocale } from './shared/zodLocale.js';
 export * from './types.js';
 export * from './host-tool-runtime.js';
 export type { HostToolCaller } from './tool-call-authority.js';
@@ -37,7 +38,7 @@ export * from './lizi_xdtHelperMcpServer.js';
 export * from './lizi_xdtHelperToolRegistry.js';
 export * from './xdt-helper/index.js';
 
-export { createCindyDocsMcpServer } from './cindy_docsMcpServer.js';
+export { createCindyDocsMcpServer, createCindyDocsHostTools } from './cindy_docsMcpServer.js';
 export * from './cindy_docsToolRegistry.js';
 export * from './cindy-docs/index.js';
 

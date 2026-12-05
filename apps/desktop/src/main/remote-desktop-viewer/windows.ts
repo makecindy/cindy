@@ -59,6 +59,13 @@ import { transferDesktopClipboardContent } from '../remote-desktop/clipboard.js'
 
 const log = createLogger('remote-viewer');
 
+/**
+ * Closed bound viewer windows stay warm briefly so immediate re-opens reuse the
+ * same window, then get disposed so old devices do not accumulate hidden
+ * Chromium renderer processes alongside the single unbound prewarmed spare.
+ */
+export const DEFAULT_INACTIVE_BOUND_VIEWER_IDLE_MS = 5 * 60_000;
+
 async function requestRemote<T>(device: string, request: unknown, check: () => void): Promise<T> {
   check();
   if (!getAppCapabilities().canUseDeviceLink || isAppSessionBoundaryPending())
@@ -117,9 +124,10 @@ type Entry = {
   connection: RemoteViewerConnection;
   /** The remote keyboard surface owns shortcuts, including Cmd/Ctrl+W. */
   inputCaptured: boolean;
+  idleDisposeTimer: ReturnType<typeof setTimeout> | null;
 };
 
-/** Reuses the existing auxiliary-window lifecycle. One window per target plus
+/** Reuses the existing auxiliary-window lifecycle. One window per remote computer plus
  * one unbound prewarmed shell; no capture, link or input during prewarming.
  */
 export class RemoteDesktopViewerWindows {
@@ -137,11 +145,14 @@ export class RemoteDesktopViewerWindows {
   constructor(
     private readonly isOpenSender: (sender: WebContents) => boolean,
     private readonly isRelayHost: (sender: WebContents) => boolean = isOpenSender,
+    private readonly inactiveBoundIdleMs = DEFAULT_INACTIVE_BOUND_VIEWER_IDLE_MS,
+    private readonly enableSpareReplenish = true,
   ) {}
   prewarm(): void {
     // Remote desktop needs a Cindy account, so local and signed-out profiles
     // never keep a spare shell. A persisted cloud intent still prewarms while
     // auth is verifying at startup; a later sign-in opens the first viewer cold.
+    if (isAppSessionBoundaryPending()) return;
     if (!getAppCapabilities().canUseDeviceLink && getPersistedAppSessionMode() !== 'cloud') return;
     if (![...this.entries].some((e) => e.connection.target === null))
       this.create().controller.prewarm();
@@ -153,34 +164,52 @@ export class RemoteDesktopViewerWindows {
       isAppSessionBoundaryPending()
     )
       throwIpcError('PERMISSION_DENIED', 'Remote desktop unavailable');
+    const deviceId = typeof target?.deviceId === 'string' ? target.deviceId.trim() : '';
     if (
       !target ||
-      typeof target.deviceId !== 'string' ||
-      !target.deviceId.trim() ||
+      !deviceId ||
       target.deviceId.length > 256 ||
-      target.deviceId === getSelfDeviceId() ||
+      deviceId === getSelfDeviceId() ||
       typeof target.name !== 'string' ||
       target.name.length > 256 ||
       (target.handoff !== undefined &&
         (typeof target.handoff !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(target.handoff)))
     )
       throwIpcError('INVALID_PARAMS', 'Invalid remote desktop target');
-    // A 代输入 window view is its own window, separate from a whole-desktop viewer.
-    let entry = [...this.entries].find(
-      (e) =>
-        e.connection.target?.deviceId === target.deviceId &&
-        e.connection.target.handoff === target.handoff,
-    );
+    // One viewer window per controlled computer. Clicking remote desktop again jumps to
+    // the existing window instead of opening a duplicate (including 代输入 views).
+    let entry = [...this.entries].find((e) => e.connection.target?.deviceId === deviceId);
     if (!entry) entry = [...this.entries].find((e) => !e.connection.target) ?? this.create();
-    if (!entry.connection.active)
-      entry.connection.bind({
-        deviceId: target.deviceId,
-        name: target.name,
-        ...(target.handoff ? { handoff: target.handoff } : {}),
-      });
+    this.clearIdleDisposeTimer(entry);
+    const normalized: RemoteViewerTarget = {
+      deviceId,
+      name: target.name,
+      ...(target.handoff ? { handoff: target.handoff } : {}),
+    };
+    const current = entry.connection.target;
+    const isLive = entry.connection.active && entry.connection.isCurrentOwner();
+    const keepActiveWholeDesktop = isLive && current?.deviceId === deviceId && !current.handoff;
+    const sameActiveScope =
+      isLive && current?.deviceId === deviceId && current.handoff === normalized.handoff;
+    if (!keepActiveWholeDesktop && !sameActiveScope) {
+      this.setInputCaptured(entry, false);
+      entry.connection.bind(normalized);
+    } else if (current && normalized.name.trim() && current.name !== normalized.name) {
+      entry.connection.updateTargetName(normalized.name);
+    }
     entry.controller.open(sender);
-    // The spare shell is created off the next click path, never connects to a peer.
-    this.prewarm();
+    // Only replenish a spare shell when enabled; Desktop low-memory mode keeps zero idle viewers.
+    if (this.enableSpareReplenish) this.prewarm();
+  }
+  /** Read-only snapshot of the primary active whole-desktop viewer target (for post-upgrade resume). */
+  getPrimaryActiveTarget(): { deviceId: string; deviceName?: string } | null {
+    for (const entry of this.entries) {
+      const target = entry.connection.target;
+      if (target && !target.handoff && entry.connection.active) {
+        return { deviceId: target.deviceId, deviceName: target.name };
+      }
+    }
+    return null;
   }
   setLocale(locale: SupportedLocale): void {
     this.locale = locale;
@@ -189,12 +218,44 @@ export class RemoteDesktopViewerWindows {
   reset(): void {
     this.pluginViews?.endAll();
     this.embedded.endAll();
-    for (const e of this.entries) {
+    const entries = [...this.entries];
+    this.entries.clear();
+    for (const e of entries) {
+      this.clearIdleDisposeTimer(e);
       e.connection.deactivate();
       e.controller.dispose();
+      this.clearIdleDisposeTimer(e);
     }
-    this.entries.clear();
     disposeIdleViewerCredentials();
+  }
+  private clearIdleDisposeTimer(entry: Entry): void {
+    if (!entry.idleDisposeTimer) return;
+    clearTimeout(entry.idleDisposeTimer);
+    entry.idleDisposeTimer = null;
+  }
+  private scheduleIdleDispose(entry: Entry): void {
+    this.clearIdleDisposeTimer(entry);
+    if (!this.entries.has(entry) || this.inactiveBoundIdleMs <= 0 || entry.connection.target === null) {
+      return;
+    }
+    entry.idleDisposeTimer = setTimeout(() => {
+      entry.idleDisposeTimer = null;
+      if (!this.entries.has(entry) || entry.connection.active || entry.connection.target === null) {
+        return;
+      }
+      if (entry.window && !entry.window.isDestroyed() && entry.window.isVisible()) {
+        // macOS fullscreen close leaves fullscreen asynchronously before hiding;
+        // reschedule instead of permanently abandoning idle disposal.
+        this.scheduleIdleDispose(entry);
+        return;
+      }
+      this.entries.delete(entry);
+      entry.connection.deactivate();
+      entry.controller.dispose();
+      this.clearIdleDisposeTimer(entry);
+      this.prewarm();
+    }, this.inactiveBoundIdleMs);
+    entry.idleDisposeTimer.unref?.();
   }
   private setInputCaptured(entry: Entry, captured: boolean): void {
     entry.inputCaptured = captured;
@@ -259,7 +320,13 @@ export class RemoteDesktopViewerWindows {
       request: requestRemote,
       credentials,
     });
-    const entry: Entry = { window: null, connection, controller: null!, inputCaptured: false };
+    const entry: Entry = {
+      window: null,
+      connection,
+      controller: null!,
+      inputCaptured: false,
+      idleDisposeTimer: null,
+    };
     entry.controller = new ResourceUsageWindowController({
       isOpenSender: this.isOpenSender,
       // Independent top-level windows do not follow main-window minimize/hide.
@@ -275,7 +342,12 @@ export class RemoteDesktopViewerWindows {
         [connection.target?.name, t('remoteDesktop.title')].filter(Boolean).join(' · '),
       onActivityChanged: (win, active) => {
         connection.setActive(active);
-        if (!active) this.setInputCaptured(entry, false);
+        if (active) {
+          this.clearIdleDisposeTimer(entry);
+        } else {
+          this.setInputCaptured(entry, false);
+          this.scheduleIdleDispose(entry);
+        }
       },
       createWindow: () => {
         const win = createResourceUsageWindow(undefined, {
@@ -307,6 +379,7 @@ export class RemoteDesktopViewerWindows {
         // Local navigation/reloads/crashes immediately retire authority, including in-flight starts.
         // A retired renderer can no longer report focus loss, so its shortcut capture ends too.
         const retire = () => {
+          this.clearIdleDisposeTimer(entry);
           this.setInputCaptured(entry, false);
           connection.deactivate();
         };
@@ -349,7 +422,8 @@ export class RemoteDesktopViewerWindows {
     for (const entry of this.entries) {
       if (!entry.connection.active) continue;
       try {
-        entry.connection.close(entry.connection.generation, true);
+        // Disconnect now; the remote computer is protected as the viewer's exit setting says.
+        entry.connection.close(entry.connection.generation);
       } catch {
         // An account change can retire the owner between the power event and
         // its handler. Revoke locally without acting as the previous owner.
@@ -401,9 +475,9 @@ export class RemoteDesktopViewerWindows {
       assertTrustedAppRendererEvent(event);
       return this.embedded.request(event.sender, embedId, generation, request, attempt);
     });
-    ipcMain.handle(LIVE_SCREEN_EMBED.ICE, (event, embedId, generation, attempt) => {
+    ipcMain.handle(LIVE_SCREEN_EMBED.ICE, (event, embedId, generation, attempt, direct) => {
       assertTrustedAppRendererEvent(event);
-      return this.embedded.ice(event.sender, embedId, generation, attempt);
+      return this.embedded.ice(event.sender, embedId, generation, attempt, direct);
     });
     ipcMain.handle(LIVE_SCREEN_EMBED.CHANNEL_REPLY, (event, embedId, generation, id, outcome) => {
       assertTrustedAppRendererEvent(event);
@@ -494,14 +568,17 @@ export class RemoteDesktopViewerWindows {
         );
       }
     });
-    ipcMain.handle(REMOTE_VIEWER.ICE, async (event, generation, attempt) => {
+    ipcMain.handle(REMOTE_VIEWER.ICE, async (event, generation, attempt, direct) => {
       const entry = this.entry(event);
+      if (direct !== undefined && typeof direct !== 'boolean')
+        throwIpcError('INVALID_PARAMS', 'Invalid direct flag');
       let peerDeviceId: string;
       try {
         peerDeviceId = entry.connection.beginMedia(generation, attempt);
       } catch {
         throwIpcError('PRECONDITION_FAILED', 'DESKTOP_VIDEO_STOPPED');
       }
+      if (direct === true) return { kind: 'stun' as const };
       const result = await loadDesktopVideoIceConfig(peerDeviceId);
       try {
         entry.connection.checkMedia(generation, attempt);

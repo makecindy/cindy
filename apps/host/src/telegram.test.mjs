@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { on, once } from 'node:events';
 import fs from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
@@ -10,16 +11,19 @@ import test from 'node:test';
 import { eq } from 'drizzle-orm';
 import { WebSocketServer } from 'ws';
 import {
-  HOOK_FEATURE_FEISHU_MULTI_APP, HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
+  HOOK_FEATURE_FEISHU_CARDS, HOOK_FEATURE_FEISHU_MULTI_APP, HOOK_FEATURE_FEISHU_STORE_MULTI_BIND,
   HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_DISCORD, HOOK_FEATURE_PROVIDER_FEISHU,
   HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_SESSION_PICKER, makePing, makeProviderBindSelection, makeProviderBindState, makeProviderBindUpdate,
-  makeProviderPrefsState, makeQueryRequest, makeTaskDispatch, makeWelcome, parseHookMessage, serializeHookMessage,
+  makeFeishuCardResult, makeFeishuCardSubmission, makeToolResponse, makeProviderPrefsState, makeQueryRequest, makeTaskDispatch, makeWelcome, parseHookMessage, serializeHookMessage,
 } from '../../../packages/slack-hook-protocol/src/index.ts';
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.ts';
+import { getActiveDataOwnerPushStamp } from '../../desktop/src/main/appSessionState.ts';
 import { ownerScopedPath } from '../../desktop/src/main/dataOwnerPath.ts';
 import { configureHostOwner } from './agent/claude-auth.mjs';
 import { createInputQueue } from './agent/input-queue.mjs';
+import { createHostToolService } from './agent/host-tools.ts';
+import { createHostConfirmations } from './host-confirmations.ts';
 import { createInteractionBroker } from './agent/interactions.mjs';
 import { createFakeMaker } from './test-support/input-queue-maker.mjs';
 import { createCredentialStore } from './credentials/store.mjs';
@@ -44,6 +48,10 @@ import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { getSharedProjectPref } from '../../desktop/src/main/hook-control/sharedProjectPrefs.ts';
 import { recordGroupMessage } from '../../desktop/src/main/hook-control/groupWindow.ts';
 import { imAttachmentsRoot, removeImSessionAttachmentDirs } from '../../desktop/src/main/im/shared/inboundFileStaging.ts';
+
+const require = createRequire(new URL('../../desktop/package.json', import.meta.url));
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { InMemoryTransport } = require('@modelcontextprotocol/sdk/inMemory.js');
 
 async function listen(server) {
   server.listen(0, '127.0.0.1');
@@ -231,13 +239,20 @@ test('local Telegram management validates, receives, resumes and removes the enc
           HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
           ...(feishuMode === 'unsupported' ? [] : [HOOK_FEATURE_PROVIDER_FEISHU]),
           ...(['multi', 'store'].includes(feishuMode) ? [HOOK_FEATURE_FEISHU_STORE_MULTI_BIND] : []),
-          ...(feishuMode === 'multi' ? [HOOK_FEATURE_FEISHU_MULTI_APP] : []),
+          ...(feishuMode === 'multi' ? [HOOK_FEATURE_FEISHU_MULTI_APP, HOOK_FEATURE_FEISHU_CARDS, 'im-outbound-v1'] : []),
         ] }));
         if (!deferFeishuSnapshot && feishuMode !== 'unsupported') sendFeishuSnapshot();
         if (flapFeishuConnections > 0) {
           flapFeishuConnections--;
           socket.close(1011);
         }
+      }
+      if (frame.type === 'tool.request' && frame.payload.tool === 'im.send_message') {
+        sendFeishu(makeToolResponse({ replyTo: frame.payload.requestId, ok: true, result: { deliveryState: 'sent' } }));
+      }
+      if (frame.type === 'feishu.card.request') {
+        const { requestId, operationId, cardId, revision } = frame.payload;
+        sendFeishu(makeFeishuCardResult({ requestId, operationId, cardId, revision, ok: true }));
       }
       if (frame.type === 'provider.bind.start') {
         assert.equal(frame.payload.provider, 'feishu');
@@ -362,6 +377,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
   const delivered = [];
   let conflict = false;
   let sendFailure = null;
+  let takeModelTurn;
   let runtimeCurrent = true;
   let updateId = 0;
   const feishuDelivered = [];
@@ -397,6 +413,7 @@ test('local Telegram management validates, receives, resumes and removes the enc
       getOwnerOpenId: () => configured() ? 'ou_feishu_owner' : null,
       onMessage(callback) { feishuMessage = callback; return () => { if (feishuMessage === callback) feishuMessage = null; }; },
       onCardAction() { return () => {}; },
+      onTaskCardAction() { return () => {}; },
       onStatusChange() { return () => {}; },
       async getChatName() { return null; },
       async fetchChatHistoryPage() {
@@ -542,6 +559,10 @@ test('local Telegram management validates, receives, resumes and removes the enc
     };
     maker.onSent(id => {
       const session = maker.getSession(id);
+      if (takeModelTurn) {
+        takeModelTurn({ session, maker });
+        return;
+      }
       if (id.startsWith('discord_')) discordInputs.push(session.sent.at(-1));
       const answer = `Fixture reply for ${JSON.stringify(session.sent.at(-1))}`;
       setImmediate(() => {
@@ -1406,6 +1427,82 @@ test('local Telegram management validates, receives, resumes and removes the enc
     });
     assert.equal((await exchange(query(crossed, 'crossed-query'), 'query.response', 'queryId', 'crossed-query')).ok, false);
     assert.equal((await exchange(query(storeBinding, 'own-query'), 'query.response', 'queryId', 'own-query')).ok, true);
+    // Integration (#14439): the provider-selection unit test has only a boolean connection.
+    // One official dispatch without a personal bot must expose interactive_card and send it over this hook.
+    await t.test('an official-only Feishu Host sends interactive_card through the active hook', async t => {
+      assert.equal((await telegram.feishuControl({ action: 'list' })).appId, null);
+      let stage = 'starting the card turn';
+      t.after(() => { if (!t.passed) t.diagnostic('Last Feishu step: ' + stage); });
+      const started = Promise.withResolvers();
+      takeModelTurn = started.resolve;
+      t.after(() => { takeModelTurn = undefined; });
+      const requestId = 'official-card-turn';
+      sendFeishu(dispatch(orgBinding, requestId));
+      const { session, maker } = await started.promise;
+      t.after(() => session.emit({ type: 'done', data: {} }));
+      const current = () => getCurrentDbClientSnapshot() === dbScope;
+      const confirmations = createHostConfirmations({ current });
+      const tools = createHostToolService({ profileDir: profile, ownerId, current, confirmations,
+        owner: getActiveDataOwnerPushStamp, getGhost: () => null, t: key => key, getSession: maker.getSession,
+        hasFeishuConnection: telegram.hasFeishuConnection,
+      });
+      t.after(() => { tools.close(); confirmations.close(); });
+      const context = { sessionId: session.id, sessionInstanceId: session.instanceId, agentKind: session.agentKind,
+        workingDir: session.workDir, vendorOptions: session.options.vendorOptions };
+      const provider = tools.providers.find(p => p.name === 'cindy_feishu_bot');
+      assert.equal(provider?.isEnabled(context), true);
+      const { instance } = provider.toClaudeSdkConfig(context);
+      const mcp = new Client({ name: 'hook-fixture', version: '1' });
+      const [clientWire, serverWire] = InMemoryTransport.createLinkedPair();
+      t.after(async () => { await mcp.close(); await instance.close(); });
+      await Promise.all([mcp.connect(clientWire), instance.connect(serverWire)]);
+      stage = 'creating the card';
+      const result = await mcp.callTool({ name: 'interactive_card', arguments: {
+        op: 'create', operationId: 'create-card', card: { forms: [{ name: 'details', fields: [{ name: 'name', label: 'Name', type: 'input', required: true }] }],
+          actions: [{ name: 'save', form: 'details', mode: 'once', label: 'Save' }] },
+      } });
+      const frame = feishuFrames.find(f => f.type === 'feishu.card.request' && f.payload.requestId === requestId);
+      assert.ok(frame, JSON.stringify(result.content));
+      assert.deepEqual(JSON.parse(result.content[0].text), { ok: true, data: { cardId: frame.payload.cardId, revision: 1 } });
+      // F3: a successful turn has no pending reopen. Submit through the actual WS receiver,
+      // queue behind another turn, and check the final on the wire, including duplicate delivery.
+      stage = 'finishing the card turn';
+      const ended = nextFeishuFrame('turn.end', p => p.requestId === requestId);
+      session.emit({ type: 'done', data: {} });
+      await ended;
+      // turn.end can arrive before the Host finishes its local history writes.
+      await until(() => !queue.isTurnRunning(session.id), readTestLog);
+      stage = 'starting the busy turn';
+      const busy = Promise.withResolvers();
+      takeModelTurn = busy.resolve;
+      sendFeishu(dispatch(orgBinding, 'busy-before-submit'));
+      const { session: busySession } = await busy.promise;
+      assert.equal(busySession.id, session.id);
+      const submit = makeFeishuCardSubmission({ requestId, cardId: frame.payload.cardId, revision: 1,
+        submissionId: 'submit-once', action: 'save', fields: { name: 'sample' }, scopeId: orgBinding.scopeId,
+        bindingId: orgBinding.bindingId, actorOpenId: orgBinding.principalId });
+      const received = nextFeishuFrame('feishu.card.receipt', p => p.submissionId === 'submit-once');
+      stage = 'accepting the submission while the task is busy';
+      sendFeishu(submit);
+      // A pong only orders socket reads. The receipt proves the input is already queued.
+      assert.equal((await received).payload.status, 'accepted');
+      const outbound = () => feishuFrames.filter(f => f.type === 'tool.request' && f.payload.tool === 'im.send_message');
+      assert.equal(outbound().length, 0);
+      stage = 'dispatching the queued answer';
+      let answerSession;
+      takeModelTurn = turn => { answerSession = turn.session; };
+      busySession.emit({ type: 'text', data: { text: 'unrelated busy answer', isFinal: true } });
+      busySession.emit({ type: 'done', data: {} });
+      assert.equal((await exchange(submit, 'feishu.card.receipt', 'submissionId', 'submit-once')).status, 'accepted');
+      await until(() => !!answerSession, readTestLog);
+      assert.equal(answerSession.id, session.id);
+      answerSession.emit({ type: 'text', data: { text: 'submitted answer', isFinal: true } });
+      answerSession.emit({ type: 'done', data: {} });
+      stage = 'sending the final reply';
+      await until(() => outbound().length > 0, readTestLog);
+      assert.deepEqual(outbound().map(f => [f.payload.args.bindingId, f.payload.args.chatId, f.payload.args.text]),
+        [[orgBinding.bindingId, orgBinding.principalId, 'submitted answer']]);
+    });
     const orgTask = await sendTurn(orgBinding, 'feishu-org-first');
     const storeTask = await sendTurn(storeBinding, 'lark-store-first');
     assert.notEqual(orgTask, storeTask);

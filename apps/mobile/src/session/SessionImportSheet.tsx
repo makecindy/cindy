@@ -16,7 +16,7 @@ import { PROVIDER_LOGO_PATHS } from '@cindy/model-providers/branding';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton } from '@/components/MobilePrimitives';
 import { MobileAgentMark } from '@/components/MobileAgentMark';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { invokeRemoteResourceAction, SESSION_IMPORT_REMOTE_COLLECTION, SESSION_IMPORT_REMOTE_PRIMITIVES } from '@/device-link/remoteResources';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { CompanionSheet } from './CompanionSheet';
@@ -59,7 +59,7 @@ export function SessionImportSheet({ visible, onClose, onClosed, deviceId, devic
   const tr = (key: string, vars?: Record<string, unknown>) => t(`devices.sessionImport.${key}`, vars);
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const [scan, setScan] = useState<ScanData>();
   const [job, setJob] = useState<JobData>();
   const [error, setError] = useState(false);

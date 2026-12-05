@@ -7,6 +7,7 @@
  */
 
 import type { Logger } from '../../interfaces/logger.js';
+import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import type { AcpLineTransport, AcpTransportClosed } from './line-transport.js';
 import { asRecord, JSONRPC_INTERNAL_ERROR, JSONRPC_METHOD_NOT_FOUND, type AcpRecord } from './protocol.js';
 
@@ -37,7 +38,9 @@ export class AcpConnectionClosedError extends Error {
   constructor(readonly info: AcpTransportClosed) {
     super(info.reason === 'closed-by-client'
       ? 'ACP connection closed'
-      : `ACP agent ended (${info.reason}${info.detail ? `: ${info.detail}` : ''})`);
+      : info.reason === 'peer-exited' && info.hostStopReason === 'plugin-update'
+        ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE
+        : `ACP agent ended (${info.reason}${info.detail ? `: ${info.detail}` : ''})`);
     this.name = 'AcpConnectionClosedError';
   }
 }

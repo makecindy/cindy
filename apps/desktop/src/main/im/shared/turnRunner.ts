@@ -62,8 +62,12 @@ import { hasSessionPermissionUpdates } from '@cindy/maker-core';
  * 放在这一层(desktop main)而不是 @cindy/im: 传输层没有 locale、也不该持有产品措辞。
  * 与个人 bot 其它控制文案同口径, 跟随界面语言, 发送时现取。
  */
-function groupApprovalOwnerDmNote(): string {
-  return imText('imBot.text.shared.turn.groupApprovalOwnerDm');
+function groupApprovalOwnerDmOptions(sourceMessageId?: string) {
+  return {
+    deliverToOwnerDm: true,
+    ownerDmNote: imText('imBot.text.shared.turn.groupApprovalOwnerDm'),
+    ...(sourceMessageId !== undefined ? { ownerDmSourceMessageId: sourceMessageId } : {}),
+  };
 }
 
 import { eq } from 'drizzle-orm';
@@ -138,7 +142,7 @@ import { beginTelegramReplyMediaScope, beginChannelToolScope, readChannelToolSco
 import { prependHandoffToUserMessage, prependNoteToWireUserMessage } from '../../maker-ipc/agentHandoff';
 import { buildPlanReconcileNote, summarizeOpenPlan } from '../../maker-ipc/planReconcile';
 import { peekGoalInactiveNote } from '../../goal-host/inactiveNote';
-import { isSilencedSchedulerTurn } from '../../scheduler-host/silent-output';
+import { isSilencedTurnEvent } from '../../maker-ipc/turnNotificationState';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
 import { telegramQuestionOrigin } from '../../maker-ipc/telegramQuestionReply.js';
 import { isRelayedChannelTurnSource, type ChannelTurnSource } from '../../maker-ipc/channelTurnSignal';
@@ -257,6 +261,7 @@ interface TurnState {
   questionRespondentId?: string;
   /** Direct Stop cancels this exact turn, independently of session disposal. */
   stopRequested?: boolean;
+  permissionWait?: AbortController;
   userId: string;
   /** thread = session 模型的会话维度键(slack thread root ts);feishu undefined。 */
   scopeKey?: string;
@@ -281,6 +286,12 @@ interface TurnState {
    */
   streamingStartFailed: boolean;
   streamingOutputInvalidated: boolean;
+  /**
+   * issue #1558: 渠道发出的逻辑 turn 归属令牌(ChannelIM.beginOutboundTurn)。派发时
+   * 领取, 终态 / 取消 / 清理时释放; 同 turn 的流式分段与交互后续流共享回挂目标。
+   * null = 渠道不支持 turn 级归属, 或本 turn 尚未派发 / 已释放。
+   */
+  outboundTurnToken: string | null;
   /**
    * 呈现大脑(正文累积 / 过程区合成), 与官方 bot 共用 im/shared/turnPresenter。
    * buffer-replace 策略: 保留个人 IM 渠道现有行为 —— isFinal 用该条全文整体替换
@@ -821,7 +832,7 @@ export interface ImTurnRunnerDeps {
    */
   acquirePendingAgentSwitch?: (
     sessionId: string,
-    opts?: { channelOwned?: boolean; hasImages?: boolean },
+    opts?: { channelOwned?: boolean; hasImages?: boolean; skipPrepareUnhealthySession?: boolean },
   ) => Promise<() => void>;
   /** 渠道默认跟随: 发送前授权检查按真实会跑的路由判断; 未接线的任务接线前先对齐。 */
   channelDefaultRoute?: Pick<ImChannelDefaultRouteSync, 'previewSwitchTarget' | 'syncBeforeWiring'>;
@@ -852,7 +863,7 @@ export interface ImTurnRunnerDeps {
   prepareUnhealthySession?: (
     sessionId: string,
     retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
-  ) => Promise<void>;
+  ) => Promise<boolean | void>;
   /**
    * 设置页那份个人机器人(由 Cindy 自己回复时)的群成员轮次(「群成员也能提问」, guestGate.ts):
    * 每个任务最多排队 `queueLimit` 条群成员的提问, 再多的不回答; 不进主人 `/ctr` 接管的桌面任务;
@@ -1544,6 +1555,7 @@ export function createTurnRunner(
       streamingHandle: null,
       streamingHandlePromise: null,
       streamingStartFailed: false,
+      outboundTurnToken: null,
       streamingOutputInvalidated: false,
       presenter: createTurnPresenter({ mode: 'buffer-replace', channel }),
       mediaAbsPaths: [],
@@ -2052,6 +2064,8 @@ export function createTurnRunner(
     }
     item.turn.overloadRetryItem = item;
     state.queue.push(item.turn);
+    // issue #1558: 逻辑 turn 从这里开始拥有回挂目标 —— 早于首段流式, 晚于排队提示。
+    beginOutboundTurnFor(item.turn);
     log.info(
       `enqueued turn for session=${rowId.slice(-8)} queueDepth=${state.queue.length} pendingSends=${state.sendQueue.length}`,
     );
@@ -2060,6 +2074,8 @@ export function createTurnRunner(
     let failureSource = 'session.prepare';
 
     let releaseAgentSwitchLock = (): void => {};
+    const permissionWait = new AbortController();
+    item.turn.permissionWait = permissionWait;
     try {
       if (item.turn.notificationReply) {
         await item.turn.revalidateNotificationReply?.();
@@ -2078,7 +2094,7 @@ export function createTurnRunner(
         if (deps.acquirePendingAgentSwitch) {
           expectedSessionCloses.set(rowId, { expectedSession: state.makerSession });
           try {
-            blocked = await deps.companion.prepareSend(rowId);
+            blocked = await deps.companion.prepareSend(rowId, permissionWait.signal);
           } finally {
             expectedSessionCloses.delete(rowId);
           }
@@ -2088,7 +2104,7 @@ export function createTurnRunner(
             );
           }
         } else {
-          blocked = await deps.companion.prepareSend(rowId);
+          blocked = await deps.companion.prepareSend(rowId, permissionWait.signal);
         }
         if (blocked) {
           const text = ui.agent.companionUnavailable?.(blocked) ?? ui.agent.runtimeError(blocked);
@@ -2614,6 +2630,7 @@ export function createTurnRunner(
       if (isImAccountScopeClosedError(err)) {
         const index = state.queue.indexOf(item.turn);
         if (index >= 0) state.queue.splice(index, 1);
+        endOutboundTurnFor(item.turn);
         throw err;
       }
       // Disposal already settled this turn as aborted. A late preparation result
@@ -2650,6 +2667,10 @@ export function createTurnRunner(
         releaseTurnInteractionRoute(item.turn, 'session_running_race');
         const i = state.queue.indexOf(item.turn);
         if (i >= 0) state.queue.splice(i, 1);
+        // 回队重试沿用同一 turn 令牌(beginOutboundTurnFor 对已持令牌的 turn 是 no-op):
+        // 这轮的回挂目标已在首次派发时领取, end 后再 begin 会让渠道二次领取——FIFO 已空
+        // 时清掉槽位, 重试后的答案就不再挂回原提问(review P1)。令牌由该 turn 的终态、
+        // 或回队条目被清理(clearPendingSends)时释放。
         if (state.detachDrainPromise) {
           await completeTurnCallbackAfterAck(item.turn);
           if (
@@ -2772,6 +2793,7 @@ export function createTurnRunner(
       });
       return { kind: 'rejected', reason: normalized.reason };
     } finally {
+      if (item.turn.permissionWait === permissionWait) item.turn.permissionWait = undefined;
       releaseAgentSwitchLock();
     }
   }
@@ -3046,6 +3068,9 @@ export function createTurnRunner(
     try {
       await im.sendMarkdownText(userId, ui.agent.queuedNotice(position), {
         threadTs: item.turn.scopeKey,
+        // issue #1558: 排队提示属于排队那条消息, 直接挂回它; 不得领取 / 改向当前
+        // 正在输出的 turn 的回挂目标。
+        ...(item.turn.userMessageId ? { replyToMessageId: item.turn.userMessageId } : {}),
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -3432,14 +3457,7 @@ export function createTurnRunner(
         // 留在原 lane(它们在群里可见是合理的), 命令卡与会话选择卡更不能转 —— 那会让
         // 回调落到私聊锁上。
         ...(req.kind === 'permission'
-          ? {
-              deliverToOwnerDm: true,
-              ownerDmNote: groupApprovalOwnerDmNote(),
-              // 迁移路径同样按业务 turn 取来源消息(可能没有进行中的 turn)。
-              ...(migratedSourceMessageId !== undefined
-                ? { ownerDmSourceMessageId: migratedSourceMessageId }
-                : {}),
-            }
+          ? groupApprovalOwnerDmOptions(migratedSourceMessageId)
           : {}),
       });
       messageId = result.messageId;
@@ -3831,10 +3849,13 @@ export function createTurnRunner(
             (
               (isChannelOverloadError(event.data) &&
                 (isChannelOverloadRetryable(event.data) ||
+                  Boolean(deps.canSwitchAccount) ||
                   Boolean(deps.canUseModelGroupOverloadFallback) ||
                   Boolean(deps.canUseBotRuntimeFallback))) ||
               (isChannelFallbackCandidateError(event.data) &&
-                (Boolean(deps.canUseModelGroupOverloadFallback) || Boolean(deps.canUseBotRuntimeFallback)))
+                (Boolean(deps.canSwitchAccount) ||
+                  Boolean(deps.canUseModelGroupOverloadFallback) ||
+                  Boolean(deps.canUseBotRuntimeFallback)))
             )
           ) {
             void tryScheduleOverloadRetry(state, userId, turn, event.data);
@@ -4127,7 +4148,7 @@ export function createTurnRunner(
           ? ui.agent.scheduledTaskHeader(origin.scheduleName ?? null)
           : null,
         origin,
-        held: isSilencedSchedulerTurn(origin),
+        held: isSilencedTurnEvent(state.makerSession.id, event),
         activity: createTurnActivity(Date.now()),
         activityTicker: null,
         buffer: '',
@@ -4195,7 +4216,7 @@ export function createTurnRunner(
           });
           return;
         }
-        return void finalizeTranspond(state, null);
+        return void finalizeTranspond(state, null, event);
       case 'error':
         // 只在**终止型** error 上收口。可重试 error(willRetry / isTerminal=false)turn
         // 仍在继续(与 session.ts origin 清除、scheduler-host runner 的口径一致),此时
@@ -4222,14 +4243,14 @@ export function createTurnRunner(
     }
   }
 
-  async function finalizeTranspond(state: SessionState, errMsg: string | null): Promise<void> {
+  async function finalizeTranspond(state: SessionState, errMsg: string | null, completion?: AgentEvent): Promise<void> {
     const t = state.scheduledTranspond;
     if (!t) return;
     state.scheduledTranspond = null; // 防重入(下一条 stray 不会再命中)
-    // 静默须在终态事件同步读(run 此时仍在跑)。失败照发；已开卡的不留半截卡。
     // A teammate's channel lane exists to talk in this chat: a scheduled run there always posts its
     // result (owner 2026-11-22); silence only quiets desktop notifications.
-    const silenced = !errMsg && state.botLane !== 'channel' && isSilencedSchedulerTurn(t.origin);
+    const silenced = !errMsg && state.botLane !== 'channel' &&
+      isSilencedTurnEvent(state.makerSession.id, completion ?? { turnOrigin: t.origin });
     state.pendingTranspondFinals += 1;
     clearSilentStopSettleWait(t);
     clearTranspondTicker(t);
@@ -4416,7 +4437,42 @@ export function createTurnRunner(
     });
   }
 
+  /**
+   * issue #1558: 回挂目标的归属单位是逻辑 turn, 不是流式段。派发时向渠道领取 turn
+   * 令牌; 之后本 turn 的每段流式(含交互卡后的续流)都带着它, 渠道据此复用同一
+   * 目标, 期间别的消息的排队提示不得接管。不支持的渠道返回 undefined → 旧行为。
+   */
+  function beginOutboundTurnFor(turn: TurnState): void {
+    if (turn.outboundTurnToken !== null || !richIm?.beginOutboundTurn) return;
+    try {
+      turn.outboundTurnToken = richIm.beginOutboundTurn(turn.userId);
+    } catch (err) {
+      log.warn(
+        `beginOutboundTurn failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
+  /**
+   * 五个生命周期节点里凡是 turn 不再产出的地方都必须到这里: done / error 终态、
+   * 派发前取消或竞态回队、session 清理。漏一个 = 该 lane 的槽位被一个不存在的
+   * turn 永久锁住(排队提示再也挂不回、独立流式永远无引用)。幂等。
+   */
+  function endOutboundTurnFor(turn: TurnState): void {
+    const token = turn.outboundTurnToken;
+    if (token === null) return;
+    turn.outboundTurnToken = null;
+    try {
+      richIm?.endOutboundTurn?.(token);
+    } catch (err) {
+      log.warn(
+        `endOutboundTurn failed (non-fatal): ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+
   function completeTurnCallback(turn: TurnState): void {
+    endOutboundTurnFor(turn);
     releaseTurnInteractionRoute(turn, 'turn_terminal');
     releaseAttachedImTurnHeadless(turn);
     // terminal done/error 的普通收口路径。撤 ack 是不等待的尽力清理，
@@ -4440,6 +4496,7 @@ export function createTurnRunner(
   }
 
   async function completeTurnCallbackAfterAck(turn: TurnState): Promise<void> {
+    endOutboundTurnFor(turn);
     releaseTurnInteractionRoute(turn, 'turn_not_dispatched');
     releaseAttachedImTurnHeadless(turn);
     await waitForAckCleanupBounded(cancelAckReaction(turn));
@@ -4696,6 +4753,8 @@ export function createTurnRunner(
               ? patchedCardHandle(turn.outputCardMessageId)
               : await output.im.startStreamingText(turn.userId, undefined, {
                   threadTs: turn.scopeKey,
+                  // issue #1558: 交互卡后的续流与首段属于同一逻辑 turn, 共享回挂目标。
+                  ...(turn.outboundTurnToken !== null ? { turn: turn.outboundTurnToken } : {}),
                 });
         turn.streamingHandle = handle;
         return handle;
@@ -4886,6 +4945,7 @@ export function createTurnRunner(
       void executeOverloadRetryAsync(state, userId, turn, errData, generation, {
         mode: 'retry-same-source',
         maxAttempts: decision.maxAttempts,
+        requireAccountSwitch: decision.requireAccountSwitch,
       });
     }, delayMs);
     turn.overloadRetryTimer.unref?.();
@@ -4904,6 +4964,7 @@ export function createTurnRunner(
       providerGroupExhausted?: boolean;
       cause?: ModelGroupSwitchCause;
       allowBotFallback?: boolean;
+      requireAccountSwitch?: boolean;
     },
   ): Promise<void> {
     const rowId = state.makerSession.id;
@@ -4971,6 +5032,19 @@ export function createTurnRunner(
           ensureActivityTicker(turn);
           void ensureStreamingHandle(turn).then((h) => h?.replace(composeStreamingView(turn)));
         }
+        if (deps.acquirePendingAgentSwitch) {
+          const suppression = { expectedSession: state.makerSession };
+          expectedSessionCloses.set(rowId, suppression);
+          try {
+            releaseAgentSwitchLock = await deps.acquirePendingAgentSwitch(rowId, {
+              channelOwned: false,
+            });
+          } finally {
+            expectedSessionCloses.delete(rowId);
+          }
+          if (!isStillCurrent()) return;
+        }
+        await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
       } else {
         const retryOption =
           !useContinuationPrompt && item.prePersistedUserMessage?.clientId
@@ -4981,26 +5055,40 @@ export function createTurnRunner(
                 },
               }
             : undefined;
-        if (deps.prepareUnhealthySession) {
-          await deps.prepareUnhealthySession(rowId, retryOption);
-          if (!isStillCurrent()) return;
-        }
-      }
-      const refreshOptions = plan.mode === 'switch-model-group' ? { forceRefresh: true } : undefined;
-      if (deps.acquirePendingAgentSwitch) {
-        const suppression = { expectedSession: state.makerSession };
+        let preparedUnhealthy = false;
+        const suppression = { expectedSession: state.makerSession, anyForSession: true };
         expectedSessionCloses.set(rowId, suppression);
         try {
-          releaseAgentSwitchLock = await deps.acquirePendingAgentSwitch(rowId, {
-            channelOwned: false,
-          });
+          if (deps.acquirePendingAgentSwitch) {
+            releaseAgentSwitchLock = await deps.acquirePendingAgentSwitch(rowId, {
+              channelOwned: false,
+              ...(deps.prepareUnhealthySession ? { skipPrepareUnhealthySession: true } : {}),
+            });
+            if (!isStillCurrent()) return;
+          }
+          if (deps.prepareUnhealthySession) {
+            preparedUnhealthy = (await deps.prepareUnhealthySession(rowId, retryOption)) === true;
+            if (!isStillCurrent()) return;
+          }
         } finally {
           expectedSessionCloses.delete(rowId);
         }
-        if (!isStillCurrent()) return;
-        await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, refreshOptions);
-      } else {
-        await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, refreshOptions);
+        if (plan.requireAccountSwitch && !preparedUnhealthy) {
+          log.warn(
+            `[${channel}/turn] account-switch retry aborted: replacement account no longer available (session=...${rowId.slice(-8)})`,
+          );
+          turn.overloadRetryPending = false;
+          releaseAgentSwitchLock();
+          releaseAgentSwitchLock = (): void => {};
+          await handleTurnErrorAsync(state, userId, errData);
+          return;
+        }
+        await refreshSessionAfterPendingAgentSwitch(
+          state,
+          rowId,
+          userId,
+          preparedUnhealthy ? { forceRefresh: true } : undefined,
+        );
       }
       if (!isStillCurrent()) return;
       const retryPendingHandoff = await agentHandoffPending.peek(
@@ -5628,6 +5716,7 @@ export function createTurnRunner(
         return { kind, behavior: 'deny', reason: denyReason ?? 'no_card' };
       }
 
+      const ownerDmSourceMessageId = sessionStates.get(localSessionId)?.queue[0]?.userMessageId ?? undefined;
       if (req.kind === 'permission' && sharedPermission) {
         const permissionSpec = spec;
         const permissionUi = adapter.ui.cards.permission;
@@ -5640,7 +5729,7 @@ export function createTurnRunner(
             await finalizeActiveStream(localSessionId);
             const sent = await output.im.sendInteractiveCard(userId, permissionSpec, {
               threadTs: scopeKey,
-              deliverToOwnerDm: true,
+              ...groupApprovalOwnerDmOptions(ownerDmSourceMessageId),
             });
             if (!sharedPermission.decision && userId.startsWith('g/') && permissionUi.dmRoutedNotice) {
               const notice = permissionUi.dmRoutedNotice;
@@ -5665,10 +5754,6 @@ export function createTurnRunner(
       // (eventually resolved) interaction card — not into the pre-existing card
       // that sits above it. Without this, the user sees the conclusion stream
       // into a card chronologically older than the "✅ 已选择" patch.
-      // 深链身份必须在 finalizeActiveStream **之后**照样可用: 它取自本 turn 的
-      // userMessageId(业务事实), 与流式 handle 生命周期无关 —— 传输层猜不出这个。
-      const ownerDmSourceMessageId =
-        sessionStates.get(localSessionId)?.queue[0]?.userMessageId ?? undefined;
       await finalizeActiveStream(localSessionId);
 
       let messageId: string;
@@ -5677,11 +5762,7 @@ export function createTurnRunner(
           threadTs: scopeKey,
           // 同上: 只有 permission 卡转宿主私聊
           ...(req.kind === 'permission'
-            ? {
-                deliverToOwnerDm: true,
-                ownerDmNote: groupApprovalOwnerDmNote(),
-                ...(ownerDmSourceMessageId !== undefined ? { ownerDmSourceMessageId } : {}),
-              }
+            ? groupApprovalOwnerDmOptions(ownerDmSourceMessageId)
             : {}),
         });
         messageId = result.messageId;
@@ -5788,6 +5869,8 @@ export function createTurnRunner(
     const dropped = state.sendQueue.splice(0, state.sendQueue.length);
     log.warn(`dropping ${dropped.length} queued message(s) on cleanup/detach`);
     for (const item of dropped) {
+      // 回队条目可能已在首次派发时领取了 turn 令牌(SESSION_RUNNING 竞态沿用), 丢弃时释放。
+      endOutboundTurnFor(item.turn);
       releaseAttachedImTurnHeadless(item.turn);
       void cancelAckReaction(item.turn);
     }
@@ -6020,6 +6103,7 @@ export function createTurnRunner(
       if (!active || !matches(active)) return { stopped: removed.length > 0, droppedQueued: removed.length };
       active.stopRequested = true;
       active.terminalKind = 'aborted';
+      active.permissionWait?.abort();
       const waitingOverloadRetry = active.overloadRetryPending || active.overloadRetryTimer !== null;
       clearOverloadRetryTimer(active);
       // 与桌面 Stop 同一套清理(撤续跑 / 取消恢复 / 暂停 Goal / 停输入队列并中止当前一轮)。
@@ -6039,6 +6123,7 @@ export function createTurnRunner(
     if (activeTurn) {
       activeTurn.stopRequested = true;
       activeTurn.terminalKind = 'aborted';
+      activeTurn.permissionWait?.abort();
       waitingOverloadRetry = activeTurn.overloadRetryPending || activeTurn.overloadRetryTimer !== null;
       clearOverloadRetryTimer(activeTurn);
     }
@@ -6102,8 +6187,10 @@ export function createTurnRunner(
       }
     }
     for (const turn of state.queue) {
+      endOutboundTurnFor(turn);
       releaseTurnInteractionRoute(turn, 'session_cleanup');
       turn.terminalKind = 'aborted';
+      turn.permissionWait?.abort();
       turn.terminalErrorCode ??= 'session_cleanup';
       settleTurnTerminal(turn);
     }

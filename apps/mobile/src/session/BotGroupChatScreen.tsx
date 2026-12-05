@@ -166,6 +166,7 @@ import type { ResolveRemoteMediaFn } from './remoteMedia';
 import { useBotGroupChat } from './useBotGroupChat';
 import { useBotGroupRemoteMedia } from './useBotGroupRemoteMedia';
 import { botGroupRoute } from './botGroupNavigation';
+import { incomingShareGroupDestination } from './incomingShare';
 import { BotGroupThreadEntry, BotGroupThreadFollow, BotGroupThreadShare, BotGroupThreadPosted } from './BotGroupThreadViews';
 import { toggleReaction, useOptimisticReactions } from '@/chat/optimisticReactions';
 import { BotGroupEmojiPickerSheet, BotGroupReactionBar, type BotGroupReactor } from './BotGroupReactions';
@@ -265,7 +266,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
   const resolveMedia = useBotGroupRemoteMedia(deviceId);
   const focused = useIsFocused();
   const composerRef = useRef<BotGroupComposerHandle>(null);
-  const mentionBot = useCallback((botId: string) => composerRef.current?.mentionBot(botId), []);
+  const mentionMember = useCallback((botId: string) => composerRef.current?.mentionMember(botId), []);
   // Direct stops are cancelled on blur; the computer bridge keeps its request in flight.
   const stopFocused = !!deviceId || focused;
   const stopOwner = useMemo(() => ({ accountGeneration, deviceId, groupId, threadRootId }), [accountGeneration, deviceId, groupId, threadRootId, stopFocused]);
@@ -1102,7 +1103,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
 
   const showOffline = useDelayedConnectionNotice(!!group && !chat.online);
   const offlineNote = showOffline
-    ? <Text accessibilityRole="alert" style={styles.offline} testID="botGroup.offlineNote">{t(chat.canQueue ? 'message.queue.waitingForNetwork' : offlineKey)}</Text> : null;
+    ? <Text accessibilityRole="alert" style={styles.offline} testID="botGroup.offlineNote">{t(offlineKey)}</Text> : null;
   const waitingForEntryPosition = mainGroupTimeline && !messageId && !visit.entrySettled && (restoringLocalRead
     || (serverGroup && chat.online && waitingForRead && cachedReadSequence === undefined));
   const isReading = start !== null;
@@ -1288,7 +1289,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
     const groupExecutionAvailable = group.supportsGroupExecution !== false;
     const composerEditable = groupExecutionAvailable && (chat.online || !!chat.canQueue) && !group.archived && !group.dissolvedAt
       && (!threadRootId || group.messages.some(message => message.id === threadRootId && !message.deleted));
-    const onMentionBot = composerEditable && focused && foreground && !direct && !imageSelectionActive ? mentionBot : undefined;
+    const onMentionMember = composerEditable && focused && foreground && !direct && !imageSelectionActive ? mentionMember : undefined;
     const readingTimelineScroll: GroupTimelineScrollConfig = {
       entryMessageId: visit.entryMessageId, openAtEnd: false, entryTopInset: floatingHeader ? headerHeight : 0,
       listRef: readingScrollRef, renderScrollComponent: renderGroupScroll, onMessageUnmount: messageUnmount,
@@ -1365,7 +1366,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       online: chat.online,
       identityFor,
       onRetrySource: chat.reload,
-      onMentionBot,
+      onMentionMember,
       onOpenTopic: !deviceId && chat.server ? openTopic : undefined,
       onRevealShare: revealShare,
       onShare: chat.shareToMain ? shareToMain : undefined,
@@ -1405,7 +1406,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       <ProcessDisclosureViewport.Provider value={processViewport.inspect}>
       <ChatMediaTintColor.Provider value={colors.textPrimary}>
         <SessionQuickSendProvider value={groupExecutionAvailable && !imageSelectionActive && !group.archived && !group.dissolvedAt && (chat.online || chat.canQueue) ? sendRichAnswer : null}>
-        <BotGroupWorkArea enabled={groupExecutionAvailable && !imageSelectionActive} onMentionBot={onMentionBot} onStop={stop} stopping={stopping} group={group} deviceId={deviceId} online={chat.online} identityFor={identityFor}
+        <BotGroupWorkArea enabled={groupExecutionAvailable && !imageSelectionActive} onMentionMember={onMentionMember} onStop={stop} stopping={stopping} group={group} deviceId={deviceId} online={chat.online} identityFor={identityFor}
           onError={message => { if (message) Alert.alert(message); }}>
         {workRows => <View style={styles.flex}>
           {showLatestPane && latestGroup ? (
@@ -1535,6 +1536,7 @@ function BotGroupChatContent({ deviceId, deviceName, groupId, messageId, notific
       {groupExecutionAvailable ? <View style={selectedImages ? styles.hiddenComposer : undefined} testID="botGroup.composerContainer">
         <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} key={`${viewportOwner}:composer`} topic={!!threadRootId} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable}
         quoteMessageId={replyTo?.messageId}
+        incomingShareDestination={threadRootId ? undefined : incomingShareGroupDestination(deviceId, groupId)}
         placeholder={threadRootId ? t('groupChat.thread.placeholder') : undefined}
         stopPending={stopping || group.round.status === 'running' && group.round.speakers.length > 0 && group.round.speakers.every(speaker => speaker.stopping || speaker.executionStatus === 'stopping')}
         canStop={group.round.canStop !== false && (!group.serverBacked || group.supportsOwnedStop === true && (chat.server ? group.round.canStop === true
@@ -1750,7 +1752,7 @@ function BotGroupVirtualList({ data, extraData, renderItem, keyExtractor, bottom
 export const BotGroupTimeline = memo(function BotGroupTimeline({
   group, workRows = [], deviceId, online, identityFor, resolveMedia, resolveServerMedia, loadOlder, loadingOlder, continuing, planPending, onContinue, onPlanAction, onEditStep,
   onMessageLayout, onLocateMessage, highlightId, onReply, onOpenThread, threadRootId, pending = EMPTY_PENDING, onPendingAction, onOpenDiagram, onChooseComputer, active = true,
-  onOpenTopic, onRevealShare, onShare, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionBot,
+  onOpenTopic, onRevealShare, onShare, onReact, onLoadReactors, sharedReplies, readBefore, unreadBoundary, earlierRead = false, olderError, onRetrySource, onShareImage, selectedImages, imageShareBusy, onMentionMember,
 }: {
   group: BotGroupRemoteChatData;
   workRows?: BotGroupWorkRow[];
@@ -1773,7 +1775,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
   onLocateMessage?: (id: string) => void;
   highlightId?: string;
   onReply?: (message: BotGroupMessageView) => void;
-  onMentionBot?: (botId: string) => void;
+  onMentionMember?: (botId: string) => void;
   onOpenThread?: (message: BotGroupMessageView) => void;
   onChooseComputer?: () => void;
   onOpenDiagram?: (source: string, message: BotGroupMessageView) => void;
@@ -2040,7 +2042,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
           shareThreadHeader={shareThreadHeaderNode}
           onLongPressMessage={canActionMessage ? openMessageMenu : undefined}
           topic={!!threadRootId} isRoot={isRoot} active={active} interactive={!selectedImages && (!longRoot || expandedRoot)} onOpenDiagram={onOpenDiagram ? source => onOpenDiagram(source, message) : undefined} onRetrySource={onRetrySource} message={displayMessage} continued={continued} inlineDate={inlineDate} repeatsOwnMinute={repeatsOwnMinute} timelineDay={timelineDay} dateLabels={dateLabels} member={message.authorBotId ? memberById.get(message.authorBotId) : undefined}
-          onMentionBot={onMentionBot}
+          onMentionMember={onMentionMember} assistantEnabled={group.assistantEnabled}
           quoteDisplay={message.quote ? resolveBotGroupQuote(message.quote, quotableMessages) : undefined}
           onLocateQuote={message.quote && onLocateMessage ? () => onLocateMessage(message.quote!.messageId) : undefined}
           members={group.members} deviceId={deviceId} online={online} identityFor={identityFor} mentionLabels={mentionLabels}
@@ -2157,14 +2159,15 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
 
 function BotGroupTimelineItem({
   groupId, historyRevision, message, footer, shareThreadHeader, onLongPressMessage, topic = false, isRoot = false, onRetrySource, continued = false, inlineDate = false, repeatsOwnMinute, timelineDay, dateLabels, quoteDisplay, onLocateQuote, member, members, deviceId, online, identityFor, mentionLabels, mentionContext, resolveMedia, resolveServerMedia, canContinue, continuing, onContinue,
-  plan, planMessages, runningSince, planActionable, planReassignable, planPending, onPlanAction, onEditStep, onPlanAutoContinue, onOpenDiagram, onChooseComputer, onMentionBot, interactive = true, active = true,
+  plan, planMessages, runningSince, planActionable, planReassignable, planPending, onPlanAction, onEditStep, onPlanAutoContinue, onOpenDiagram, onChooseComputer, onMentionMember, assistantEnabled, interactive = true, active = true,
   joinedNames, joinedExpanded = false, onToggleJoinedExpanded,
 }: {
   onChooseComputer?: () => void;
+  assistantEnabled?: boolean;
   groupId: string;
   historyRevision?: string;
   onOpenDiagram?: (source: string) => void;
-  onMentionBot?: (botId: string) => void;
+  onMentionMember?: (botId: string) => void;
   interactive?: boolean;
   active?: boolean;
   message: BotGroupMessageView;
@@ -2351,12 +2354,15 @@ function BotGroupTimelineItem({
   const author = isPlanCard
     ? identityFor(plan?.organizerBotId ?? '', authorDisplayName)
     : identityFor(message.authorBotId ?? '', authorDisplayName);
+  const authorAvatar = <BotGroupAuthorAvatar style={styles.avatarSlot} deviceId={deviceId} identity={author} online={online}
+    member={isPlanCard ? organizer : member} assistantEnabled={assistantEnabled}
+    onMention={!message.deleted && (isPlanCard || message.authorKind === 'bot' || isOtherHuman) ? onMentionMember : undefined}>
+    {message.maskAttribution ? <GroupMaskAvatar {...message.maskAttribution} deviceId={deviceId} /> : null}
+  </BotGroupAuthorAvatar>;
   if (isPlanCard || message.maskAttribution) continued = false;
   if (isPlanCard) {
     return <View style={[styles.botRow, continued && styles.botRowContinued]} testID="botGroup.message.plan">
-      <View style={styles.avatarSlot}>
-        {message.maskAttribution ? <GroupMaskAvatar {...message.maskAttribution} deviceId={deviceId} /> : <BotGroupAvatar deviceId={deviceId} identity={author} size={BOT_GROUP_MESSAGE_AVATAR_SIZE} online={online} />}
-      </View>
+      {authorAvatar}
       <View style={styles.botColumn}>
         <View style={[styles.authorRow, topic && styles.topicAuthorRow]}>
           <Text numberOfLines={1} style={styles.authorName}>{authorDisplayName || author.name}</Text>
@@ -2371,49 +2377,48 @@ function BotGroupTimelineItem({
     </View>;
   }
   return <View style={[styles.botBlock, continued && styles.botRowContinued]} testID="botGroup.message.bot">
-    <BotGroupPressableMessage
-      variant="row"
-      disabled={!onLongPressMessage}
-      onLongPress={onLongPressMessage}
-      style={styles.botRow}
-      testID={`botGroup.message.press.${message.id}`}
-    >
-      {continued ? <View style={styles.avatarSpacer} /> : message.maskAttribution
-        ? <View style={styles.avatarSlot}><GroupMaskAvatar {...message.maskAttribution} deviceId={deviceId} /></View>
-        : <BotGroupAuthorAvatar style={styles.avatarSlot} deviceId={deviceId} identity={author} online={online}
-          member={member} onMention={message.kind === 'message' && message.authorKind === 'bot' && !message.deleted ? onMentionBot : undefined} />}
+    <View style={styles.botRow}>
+      {continued ? <View style={styles.avatarSpacer} /> : authorAvatar}
       <View style={styles.botColumn}>
-        {continued ? null : <View style={[styles.authorRow, topic && styles.topicAuthorRow]}>
-          <Text numberOfLines={1} style={styles.authorName}>{authorDisplayName || author.name}</Text>
-          {isOtherHuman && member?.external === true ? <BotGroupExternalBadge /> : null}
-          {isOtherHuman && member?.department ? <View style={styles.departmentPill} testID="botGroup.author.department">
-            <Text numberOfLines={1} style={styles.departmentText}>{member.department}</Text>
-          </View> : null}
-          {headerTime ? <Text numberOfLines={1} style={styles.messageTime}>{headerTime}</Text> : null}
-          {isRoot ? <Text style={styles.threadCaption}>{t('groupChat.thread.root')}</Text> : null}
-        </View>}
-        {message.process && message.process.groupId === groupId ? <BotGroupProcess process={message.process} owned={member?.isOwned === true}
-          deviceId={member?.homeDeviceId || deviceId || ''} /> : null}
-        {quoteDisplay ? <BotGroupQuote surface="card" display={quoteDisplay} onPress={interactive ? onLocateQuote : undefined} /> : null}
-        {shareThreadHeader ? <View style={styles.shareThreadHeader}>{shareThreadHeader}</View> : null}
-        <View style={styles.botMessageContent}>
-          {renderAttachments('left')}
-          {message.threadShare && !authoredShare ? <BotGroupThreadShare groupId={groupId} historyRevision={historyRevision} selectable={false} messageId={message.id} messageKey={`group:${deviceId}:${groupId}:${message.threadShare.messageId}`} active={richContentActive} interactive={interactive} onOpenDiagram={onOpenDiagram} onRetry={onRetrySource} share={message.threadShare} mentionContext={contentMentionContext} resolveMedia={resolveMedia} resolveServerMedia={resolveServerMedia} />
-            : content.trim() ? <BotGroupMarkdownText readOnly={!!message.threadShare} selectable={false} messageId={message.id} messageKey={`group:${deviceId}:${groupId}:${message.id}`} richContent active={richContentActive} interactive={interactive} onOpenDiagram={onOpenDiagram} content={content} authorKind={message.authorKind} mentionContext={contentMentionContext} /> : null}
-        </View>
-        {/* A task this teammate started from the group; mine is live, another owner's is a snapshot.
-            An author no longer in the group is unknown: its task may run on another computer, so it
-            stays a snapshot rather than a lookup on this one (same rule as the desktop timeline).
-            The live card reads the owned companion's home computer when it is known (the group may
-            be opened through another computer, or straight from the Chat Server with none); else
-            the computer the group was opened through. */}
-        {message.task ? <BotGroupTaskCard task={message.task} owned={member !== undefined && member.isOwned !== false}
-          deviceId={member?.homeDeviceId || deviceId || ''} /> : null}
-        {message.liveTask ? <BotGroupLiveTaskCard task={message.liveTask} /> : null}
-        <BotGroupHandoffFiles files={message.files} />
-        {shareFooter}
+        <BotGroupPressableMessage
+          variant="row"
+          disabled={!onLongPressMessage}
+          onLongPress={onLongPressMessage}
+          style={styles.botBlock}
+          testID={`botGroup.message.press.${message.id}`}
+        >
+          {continued ? null : <View style={[styles.authorRow, topic && styles.topicAuthorRow]}>
+            <Text numberOfLines={1} style={styles.authorName}>{authorDisplayName || author.name}</Text>
+            {isOtherHuman && member?.external === true ? <BotGroupExternalBadge /> : null}
+            {isOtherHuman && member?.department ? <View style={styles.departmentPill} testID="botGroup.author.department">
+              <Text numberOfLines={1} style={styles.departmentText}>{member.department}</Text>
+            </View> : null}
+            {headerTime ? <Text numberOfLines={1} style={styles.messageTime}>{headerTime}</Text> : null}
+            {isRoot ? <Text style={styles.threadCaption}>{t('groupChat.thread.root')}</Text> : null}
+          </View>}
+          {message.process && message.process.groupId === groupId ? <BotGroupProcess process={message.process} owned={member?.isOwned === true}
+            deviceId={member?.homeDeviceId || deviceId || ''} /> : null}
+          {quoteDisplay ? <BotGroupQuote surface="card" display={quoteDisplay} onPress={interactive ? onLocateQuote : undefined} /> : null}
+          {shareThreadHeader ? <View style={styles.shareThreadHeader}>{shareThreadHeader}</View> : null}
+          <View style={styles.botMessageContent}>
+            {renderAttachments('left')}
+            {message.threadShare && !authoredShare ? <BotGroupThreadShare groupId={groupId} historyRevision={historyRevision} selectable={false} messageId={message.id} messageKey={`group:${deviceId}:${groupId}:${message.threadShare.messageId}`} active={richContentActive} interactive={interactive} onOpenDiagram={onOpenDiagram} onRetry={onRetrySource} share={message.threadShare} mentionContext={contentMentionContext} resolveMedia={resolveMedia} resolveServerMedia={resolveServerMedia} />
+              : content.trim() ? <BotGroupMarkdownText readOnly={!!message.threadShare} selectable={false} messageId={message.id} messageKey={`group:${deviceId}:${groupId}:${message.id}`} richContent active={richContentActive} interactive={interactive} onOpenDiagram={onOpenDiagram} content={content} authorKind={message.authorKind} mentionContext={contentMentionContext} /> : null}
+          </View>
+          {/* A task this teammate started from the group; mine is live, another owner's is a snapshot.
+              An author no longer in the group is unknown: its task may run on another computer, so it
+              stays a snapshot rather than a lookup on this one (same rule as the desktop timeline).
+              The live card reads the owned companion's home computer when it is known (the group may
+              be opened through another computer, or straight from the Chat Server with none); else
+              the computer the group was opened through. */}
+          {message.task ? <BotGroupTaskCard task={message.task} owned={member !== undefined && member.isOwned !== false}
+            deviceId={member?.homeDeviceId || deviceId || ''} /> : null}
+          {message.liveTask ? <BotGroupLiveTaskCard task={message.liveTask} /> : null}
+          <BotGroupHandoffFiles files={message.files} />
+          {shareFooter}
+        </BotGroupPressableMessage>
       </View>
-    </BotGroupPressableMessage>
+    </View>
     {footer}
   </View>;
 }

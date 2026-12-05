@@ -32,7 +32,12 @@ export default {
     'src/renderer/features/provider-share/useProviderShareAgentDevices': { partial: 'export const useProviderShareAgentDevices = () => window.overviewFixture.shareName;' },
   },
   cases: {
+    'exhausted-openai': { about: 'OpenAI subscription with an exhausted generic quota window', data: { sourceStatus: true, exhausted: true, codex: true }, viewport: { width: 1024, height: 1080 } },
+    exhausted: { about: 'Combined subscription route with a spent weekly window and a ready account', data: { sourceStatus: true, exhausted: true }, viewport: { width: 1024, height: 1080 } },
+    'custom-billing': { about: 'A billing reason leaves all three weighted route model fields at their usual width', data: { sourceStatus: true, customBilling: true }, viewport: { width: 1024, height: 1080 } },
+    billing: { about: 'Connected API key on billing hold for both Codex and Pi, alongside a disabled share', data: { sourceStatus: true }, viewport: { width: 1024, height: 1080 } },
     default: { about: 'One route by model and two that combine whole providers' },
+    'command-quota': { about: 'Readable and unavailable subscription balances beside a metered API key', data: { commandQuota: true }, viewport: { width: 1180, height: 760 } },
     'quota-history': { about: '#14738: current local OpenAI balance with only a historical remote reading', data: { quotaHistory: true } },
     harness: { about: 'A model route picks a Harness through the Session model selector, then reopens the saved choice', data: { harness: true } },
     empty: { about: 'No task has used a route yet: the row under the map still opens, onto one plain sentence', data: { empty: true } },
@@ -42,6 +47,155 @@ export default {
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
+    if (ui.data.exhausted) {
+      const spent = page.locator('[data-model-group-node^="account:"]').filter({ hasText: 'week@example.com' });
+      await spent.waitFor();
+      assert.match(await spent.getAttribute('aria-label'), /\d{2}:\d{2}/);
+      assert.equal(await spent.locator(':scope > span').last().evaluate(el => getComputedStyle(el).opacity), '0.6');
+      await ui.capture('subscription-map');
+      await page.locator(ui.data.codex ? '[data-model-group-node="route:auto:openai"]' : '[data-model-group-node="route:auto:demo-claude"]').click();
+      const row = page.locator('[data-source-route-member="0"]');
+      await row.getByText(/\d{2}:\d{2}/).waitFor();
+      assert.equal(await row.locator(':scope > span').first().evaluate(el => getComputedStyle(el).opacity), '0.6');
+      assert.equal(await row.getByRole('switch').getAttribute('aria-checked'), 'true');
+      await ui.capture('subscription-detail');
+      return;
+    }
+    if (ui.data.customBilling) {
+      await page.locator('[data-model-group-node="route:custom-billing"]').click();
+      const detail = page.getByTestId('model-group-route-detail');
+      const row = detail.locator('[data-model-group-candidate="0"]');
+      const widths = await detail.locator('[data-model-group-candidate] [data-model-field]').evaluateAll(fields =>
+        fields.map(field => field.getBoundingClientRect().width));
+      if (ui.role === 'before') {
+        console.info('Baseline custom route', JSON.stringify({ widths, rowHeight: (await row.boundingBox()).height }));
+        await ui.capture('availability-detail');
+        return;
+      }
+      const reason = row.getByText(await ui.t('modelGroups.settings.billingRecovery'), { exact: true });
+      await reason.waitFor();
+      const layout = await reason.evaluate(el => {
+        const hint = el.parentElement.parentElement;
+        const row = el.closest('[data-model-group-candidate]');
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return {
+          hint: hint.textContent,
+          reasonLines: range.getClientRects().length,
+          hintHeight: hint.getBoundingClientRect().height,
+          lineHeight: parseFloat(getComputedStyle(hint).lineHeight),
+          overflow: hint.scrollWidth - hint.clientWidth,
+          rowHeight: row.getBoundingClientRect().height,
+          readyHeight: document.querySelector('[data-model-group-candidate="1"]').getBoundingClientRect().height,
+        };
+      });
+      console.info('Custom route source layout', JSON.stringify({ widths, ...layout }));
+      assert.equal(layout.hint, `Demo API Key · Codex · ${await ui.t('modelGroups.settings.billingRecovery')}`);
+      assert.ok(layout.overflow <= 1, 'the source hint must fit horizontally');
+      if (ui.viewport.width === 1024 && ui.locale === 'zh-CN') {
+        assert.ok(layout.hintHeight <= layout.lineHeight + 1, 'a typical reason fits on the existing hint line');
+        assert.equal(layout.rowHeight, layout.readyHeight);
+      }
+      if (ui.viewport.width === 1024 && ui.locale === 'en') assert.ok(layout.reasonLines > 1, 'the full English reason wraps');
+      await ui.capture('availability-detail');
+      assert.equal(widths.length, 3);
+      assert.ok(widths.every(width => width >= 200 && width === widths[0]), 'a source reason must not squeeze its model field');
+      return;
+    }
+    if (ui.case === 'billing') {
+      const key = page.locator('[data-model-group-node^="source:"]').filter({ hasText: 'Demo API Key' });
+      const billing = await ui.t('modelGroups.settings.billingRecovery');
+      const off = await ui.t('modelGroups.why.off');
+      await page.getByRole('button', { name: new RegExp(billing) }).first().waitFor();
+      const keyLabel = await key.getAttribute('aria-label');
+      assert.equal(await key.locator(':scope > span').last().evaluate(el => getComputedStyle(el).opacity), '0.6');
+      const root = page.locator('[data-model-group-node="route:auto:openai"]');
+      const reads = () => page.evaluate(() => window.overviewFixture.calls.resolved.length);
+      assert.equal(await reads(), 1);
+      assert.doesNotMatch(await page.locator('main').innerText(), /NaN%/);
+      const members = page.locator('[data-model-group-node^="source:provider"]');
+      const lines = await members.evaluateAll(nodes => nodes.map(node => {
+        const rect = node.getBoundingClientRect();
+        const paths = node.closest('[data-testid="model-groups-map"]').querySelectorAll('svg > path[d^="M"]');
+        const incoming = Array.from(paths).find(path => {
+          const end = path.getPointAtLength(path.getTotalLength()).matrixTransform(path.getScreenCTM());
+          return Math.abs(end.x - rect.left) < 2 && Math.abs(end.y - rect.top - rect.height / 2) < 2;
+        });
+        return { label: node.getAttribute('aria-label'), dash: incoming?.getAttribute('stroke-dasharray'),
+          opacity: getComputedStyle(node.lastElementChild).opacity };
+      }));
+      assert.equal(lines.length, 4);
+      for (const line of lines) {
+        const inactive = line.label.endsWith(billing) || line.label.endsWith(off);
+        assert.equal(line.dash, inactive ? '3 3' : null, line.label);
+        assert.equal(line.opacity, inactive ? '0.6' : '1', line.label);
+      }
+      assert.equal(lines.filter(line => line.label.endsWith(off)).length, 1);
+      assert.ok(keyLabel.endsWith(billing));
+      await ui.capture('availability-map');
+      await root.click();
+      const row = page.locator('[data-source-route-provider="demo-key"]');
+      assert.equal(await row.getByRole('switch').getAttribute('aria-checked'), 'true');
+      assert.equal(await row.getByRole('switch').isEnabled(), true);
+      assert.equal(await row.locator(':scope > span').first().evaluate(el => getComputedStyle(el).opacity), '0.6');
+      const closed = page.locator('[data-source-route-member="3"]');
+      assert.equal(await closed.getByRole('switch').getAttribute('aria-checked'), 'false');
+      assert.equal(await closed.getByText(off, { exact: true }).count(), 0);
+      assert.equal(await closed.locator(':scope > span').nth(1).evaluate(el => getComputedStyle(el).opacity), '0.6');
+      assert.equal(await row.getByRole('textbox').isEditable(), true);
+      const reasonText = await row.getByText(billing, { exact: true }).evaluate(el => {
+        const style = getComputedStyle(el);
+        const layers = [];
+        let opacity = 1;
+        for (let current = el; current; current = current.parentElement) {
+          const ancestor = getComputedStyle(current);
+          layers.unshift(ancestor.backgroundColor);
+          opacity *= Number(ancestor.opacity);
+        }
+        // Let Chromium composite the theme's translucent ink and card fills in sRGB.
+        const canvas = document.createElement('canvas');
+        canvas.width = canvas.height = 1;
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        const paint = color => { ctx.fillStyle = color; ctx.fillRect(0, 0, 1, 1); };
+        const rgb = () => Array.from(ctx.getImageData(0, 0, 1, 1).data).slice(0, 3);
+        paint('white');
+        layers.forEach(paint);
+        const background = rgb();
+        ctx.globalAlpha = opacity;
+        paint(style.color);
+        return { color: style.color, fontSize: style.fontSize, opacity, background, ink: rgb() };
+      });
+      const luminance = rgb => rgb.map(v => v / 255).map(v => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4)
+        .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+      const [low, high] = [reasonText.ink, reasonText.background].map(luminance).sort((a, b) => a - b);
+      const contrast = (high + 0.05) / (low + 0.05);
+      console.info('Route reason contrast', JSON.stringify({ ...reasonText, contrast }));
+      assert.equal(reasonText.opacity, 1);
+      assert.ok(contrast >= 4.5, '12px reasons must be readable on the settings card');
+      await ui.capture('availability-detail');
+      await page.getByTestId('model-groups-source-route').getByRole('button').first().click();
+      await root.waitFor();
+      assert.equal(await reads(), 1);
+      return;
+    }
+    if (ui.data.commandQuota) {
+      const sources = page.locator('[data-model-group-node^="source:"]');
+      const ready = sources.filter({ hasText: 'Command Code' }).filter({ hasText: '48%' });
+      await ready.waitFor();
+      const pending = sources.filter({ hasText: 'Command Code 2' });
+      const tip = page.locator('[data-side] [data-testid="quota-hover-card"]:visible');
+      const payg = await ui.t('modelGroups.overview.balance.paygNote');
+      await sources.filter({ hasText: 'Kimi Coding' }).filter({ hasText: '70%' }).waitFor();
+      for (const source of [pending, sources.filter({ hasText: 'Bailian Token Plan' })]) {
+        await source.hover();
+        await tip.filter({ hasText: await ui.t('modelGroups.overview.balance.unreadable') }).first().waitFor();
+      }
+      await sources.filter({ hasText: 'API' }).hover();
+      await tip.filter({ hasText: payg }).first().waitFor();
+      await ready.hover();
+      await ui.capture('command-code-quota');
+      return;
+    }
     if (ui.case === 'quota-history') {
       await page.waitForFunction(() => document.querySelector('[data-model-group-node="route:quota"] [data-model-group-node-left]')?.textContent === '80%');
       assert.equal(await page.locator('[data-model-group-node^="source:"]').count(), 2);
@@ -113,13 +267,12 @@ export default {
       await ui.capture('route-detail-narrow-wrap');
       await page.setViewportSize({ width: 1100, height: 980 });
       const mergedTier = page.locator('[data-model-group-candidate-merged] [data-model-group-candidate-tier]').first().getByRole('combobox');
-      const followSource = await ui.t('modelGroups.settings.tierFollowSource');
-      await mergedTier.getByText(followSource, { exact: true }).waitFor();
+      const primary = await ui.t('modelGroups.settings.tierOptions.primary');
+      await mergedTier.getByText(primary, { exact: true }).waitFor();
       await mergedTier.click();
       const options = page.getByRole('listbox').getByRole('option');
       assert.deepEqual(await options.allTextContents(), [
-        followSource,
-        await ui.t('modelGroups.settings.tierOptions.primary'),
+        primary,
         await ui.t('modelGroups.settings.tierOptions.secondary'),
         await ui.t('modelGroups.settings.tierOptions.fallback'),
       ]);

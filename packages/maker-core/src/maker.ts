@@ -857,13 +857,13 @@ export class Maker {
       try {
         await this.lifecycleHooks.onBeforeStart({
           agentKind: opts.agentKind,
-          workingDir: opts.workingDir,
+          workingDir: startOpts.workingDir,
           ...(opts.remoteHostId ? { remoteHostId: opts.remoteHostId } : {}),
         });
       } catch (err) {
         this.logger.warn('lifecycleHooks.onBeforeStart threw; continuing session startup', {
           sessionId: id,
-          workingDir: opts.workingDir,
+          workingDir: startOpts.workingDir,
           error: String(err),
         });
       }
@@ -1252,6 +1252,8 @@ export class Maker {
       sessionInstanceId,
       agentKind: meta.agentKind,
       workDir: startOpts.workingDir,
+      projectDir: meta.projectDir,
+      workspaceKind: meta.workspaceKind,
       handle,
       hostStartupPreferences: opts.hostStartupPreferences,
       beforeTurn: this.lifecycleHooks.beforeTurn,
@@ -2028,7 +2030,10 @@ export class Maker {
    *              optional runtime 不注册 agent，并在这里明确返回 false。
    * authReady / identity: 走 deps.auth.getState()。
    */
-  async getAgentStatus(agentKind: AgentKind): Promise<{
+  async getAgentStatus(
+    agentKind: AgentKind,
+    options?: { binaryOnly?: boolean },
+  ): Promise<{
     binaryReady: boolean;
     binaryPath: string | null;
     authReady: boolean;
@@ -2047,6 +2052,16 @@ export class Maker {
       binaryPath = agent.getBinaryPath() || null;
     } catch {
       binaryPath = null;
+    }
+    // Callers that only gate on binary availability (send readiness, plugin route
+    // checks) can skip agent.getAuthState(), avoiding synchronous CLI spawns /
+    // auth-file reconciliation on every send.
+    if (options?.binaryOnly) {
+      return {
+        binaryReady: binaryPath !== null,
+        binaryPath,
+        authReady: false,
+      };
     }
     const auth = await agent.getAuthState();
     return {

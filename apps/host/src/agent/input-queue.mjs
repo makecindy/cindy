@@ -34,6 +34,8 @@ import { normalizeAgentInputClearBoundaryMs } from '../../../desktop/src/shared/
 import { WORKTREE_PROVISIONING_LOCK_ID } from '../../../desktop/src/shared/worktreeProvisioning.ts';
 import { queuedInputBelongsTo, stopOwnedSessionInput } from '../../../desktop/src/main/maker-ipc/sessionExecutionOwnership.ts';
 import { toGroupTaskFile } from '../../../desktop/src/main/maker-ipc/groupTaskFiles.ts';
+import { createTurnNotificationRegistry, setTurnSilenceProbe } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
+import { isProjectKeyMutedSync } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
 
 const settlementLog = createLogger('host-turn-settlement');
 const attachmentLog = createLogger('host-attachments');
@@ -122,8 +124,14 @@ function composeInput(item, stored, handoff, remoteAssignment) {
   if (handoff) {
     // Only the in-process handoff adapter supplies this argument.
     result.autoReviewUserText = handoff.autoReviewUserText;
+    if (handoff.feishuCardReply) result.feishuCardReply = handoff.feishuCardReply;
+    if (handoff.feishuGuestScope) result.feishuGuestScope = handoff.feishuGuestScope;
     result.origin = handoff.origin;
     result.sourcePlugin = handoff.sourcePlugin;
+    if (handoff.silent === true) result.silent = true;
+    if (handoff.quietArchiveOnSilentComplete) {
+      result.quietArchiveOnSilentComplete = handoff.quietArchiveOnSilentComplete;
+    }
     result.createOpts = {
       ...storedSessionOptions(stored),
       planMode: handoff.inheritTargetPlanMode === true && Boolean(stored.planModeEnabled),
@@ -293,6 +301,33 @@ export function createInputQueue(deps) {
       coordinator.setExecutionPaused(id, false);
       deps.interactions?.resume?.(id);
     }
+    /**
+     * A queue write pauses dispatch so a send cannot overtake the durable write. The guard
+     * registers its own holder instead of toggling control_session(pause)'s lock (#14970,
+     * #15052): a pause the user asks for while the write is pending stays owned by them, and
+     * a write that finishes cannot resume the task they paused.
+     *
+     * Returns the guard token to hand back to `releaseWritePause`; it is never undefined so
+     * callers can keep using it as "the guard was taken".
+     */
+    function pauseForWrite(id) {
+      coordinator.setInputWritePause(id, true);
+      return true;
+    }
+    /**
+     * Gives the guard's holder back, always — a failed write keeps its own pause through
+     * `persistenceFailed`, so this must not leave the holder behind or the queue would
+     * never dispatch again after the owner resumes.
+     */
+    function releaseWritePause(id, guard, { resume = true } = {}) {
+      if (!guard) return;
+      coordinator.setInputWritePause(id, false);
+      // The write used to lift the shared lock, and that also resumed deferred interaction
+      // cards. Keep that when the guard was the last holder; a pause the owner still holds
+      // must not deliver them.
+      if (!resume || profileHold || coordinator.isExecutionPaused(id)) return;
+      deps.interactions?.resume?.(id);
+    }
     function stateFor(id) {
       if (!states.has(id)) states.set(id, { commands: Promise.resolve(), writing: Promise.resolve(),
         admission: 0, removalHolds: 0, closed: false, deleted: false, snapshot: [], persistenceError: null });
@@ -321,17 +356,22 @@ export function createInputQueue(deps) {
       coordinator.setExecutionPaused(id, true);
       publish(coordinator.getProjection(id));
     }
-    function persist(id, snapshot, orcaReportsStopped = false) {
+    function persist(id, snapshot, orcaReportsStopped = false, queuePausedByUser = false) {
       const state = stateFor(id);
       // A held runtime being replaced must not publish its old queue over the
       // desktop's snapshot. Writes already in flight still have to settle.
       if (state.deleted || (closing && profileHold && !ownerStopping)) return state.writing;
       state.snapshot = snapshot;
       state.orcaReportsStopped = orcaReportsStopped;
+      state.queuePausedByUser = queuePausedByUser;
       const writing = state.writing.catch(() => {}).then(() => {
         if (state.deleted) return;
         assertCurrent();
-        return deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped);
+        return queuePausedByUser
+          ? deps.persistQueueSnapshot?.(id, snapshot, orcaReportsStopped, true)
+          : orcaReportsStopped
+            ? deps.persistQueueSnapshot?.(id, snapshot, true)
+            : deps.persistQueueSnapshot?.(id, snapshot);
       });
       state.writing = writing;
       void writing.catch(error => persistenceFailed(id, error));
@@ -421,7 +461,12 @@ export function createInputQueue(deps) {
         });
       });
     }
+    const turnNotificationRegistry = createTurnNotificationRegistry({
+      isProjectKeyMuted: isProjectKeyMutedSync,
+    });
+    setTurnSilenceProbe(sessionId => turnNotificationRegistry.isSilenced(sessionId));
     const executor = createTurnExecutor({ ...deps, storedSessionOptions,
+      turnNotificationRegistry,
       // The owner this runtime's turns started under (assertCurrent): usage is written to that account only.
       runtimeOwner: () => owner ?? null,
       getAutoResume: () => autoResume,
@@ -535,6 +580,7 @@ export function createInputQueue(deps) {
       },
       workerInputs,
       remoteStartupRecovery,
+      turnNotificationRegistry,
     }));
     // The desktop's idle-runtime release (idle-release.ts), one set of watchers per owner runtime.
     const idleRelease = deps.readClaudeIdleMinutes ? createHostIdleRelease({
@@ -578,7 +624,7 @@ export function createInputQueue(deps) {
         acceptedCallbacks.register(req.clientId, () => req.onAccepted({
           permissionMode: createOpts.permissionMode, planMode: createOpts.planMode,
         }), req.onAcceptedRollback);
-        coordinator.setExecutionPaused(id, true);
+        const pausedBeforeWrite = pauseForWrite(id);
         try {
           coordinator.enqueue(id, item);
           await flushed(id);
@@ -586,7 +632,7 @@ export function createInputQueue(deps) {
           acceptedCallbacks.discard(req.clientId);
           throw error;
         } finally {
-          if (!stateFor(id).persistenceError) unpause(id);
+          releaseWritePause(id, pausedBeforeWrite);
         }
       },
     });
@@ -635,7 +681,7 @@ export function createInputQueue(deps) {
         // Editing, removing or moving a queued input writes the queue the desktop may be using.
         refuseWhileHeld();
         if (boundary) assertControlBoundary(id, boundary);
-        coordinator.setExecutionPaused(id, true);
+        const pausedBeforeWrite = pauseForWrite(id);
         try {
           const result = await fn();
           await flushed(id);
@@ -643,12 +689,13 @@ export function createInputQueue(deps) {
         } finally {
           // Release only the pause this mutation took. A persistence failure keeps its own
           // pause: resuming there would send a queue the disk does not have.
-          if (!state.persistenceError) unpause(id);
+          releaseWritePause(id, pausedBeforeWrite);
         }
       });
     }
     async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority) {
       assertAuthority?.();
+      if (lifecycle !== 'service-shutdown') turnNotificationRegistry.onUserAction(id);
       if (lifecycle !== 'service-shutdown' && isKnownOrcaWorkerSession(id)) markManualInterrupt(id, 'input_stop');
       const state = stateFor(id);
       state.admission += 1;
@@ -740,6 +787,7 @@ export function createInputQueue(deps) {
         getLastUserActionAt: id => states.get(id)?.lastUserActionAt ?? null,
       }),
       isTurnRunning: executor.isRunning,
+      isTurnSettling: executor.isSettling,
       drainHistories: () => executor.drainHistories(),
       isTurnRecovering: executor.isRecovering,
       /** Closes a task's idle runtime with the executor letting go of it first (turn-executor.mjs). */
@@ -909,6 +957,20 @@ export function createInputQueue(deps) {
         assertCurrent();
         return known?.has(clientId) ? 'recorded' : 'unknown';
       }),
+      async enqueueFeishuCard(id, item, check, feishuGuestScope, feishuCardReply) {
+        const target = await api.enqueue(id, item, {
+          feishuCard: true, feishuGuestScope, feishuCardReply,
+          autoReviewUserText: { kind: 'delegated-continuation' }, inheritTargetPlanMode: true,
+          validateTarget: async () => {
+            const stored = await deps.readSession(id, { forHandoff: true, forFeishuCard: true });
+            check();
+            return stored ? { ok: true } : { ok: false, errorCode: 'CARD_TARGET_GONE' };
+          },
+          taskActionDeliveryGuard: async () => { check(); },
+          requireDurable: true,
+        });
+        if (!target?.ok) throw new Error('CARD_TARGET_GONE');
+      },
       async enqueueCompanion(id, item, assertHome) {
         if (getDeviceLinkInvokeContext()?.sharedTask)
           throwIpcError('PERMISSION_DENIED', 'Companion input requires a same-account device');
@@ -969,12 +1031,13 @@ export function createInputQueue(deps) {
           groupRuns.set(id, runs);
           const removeAccepted = acceptedCallbacks.registerOwned(clientId, input.onAccepted);
           let accepted = false;
+          let pausedBeforeWrite;
           try {
             assertLive();
             await input.onQueued?.(clientId);
             assertLive();
             // Keep the inner durable admission locked until file ownership also reaches disk.
-            coordinator.setExecutionPaused(id, true);
+            pausedBeforeWrite = pauseForWrite(id);
             await coordinator.enqueueDurably(id, prepared.item, () => { assertLive(); return true; }, () => {
               if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, clientId, prepared.ownerId);
             });
@@ -982,16 +1045,22 @@ export function createInputQueue(deps) {
             accepted = true;
             return { ok: true, targetSessionId: id, wakeKind: 'queued' };
           } finally {
-            if (!accepted) {
-              removeAccepted();
-              if (runs.get(clientId) === run) forgetGroupInput(id, clientId);
-              if (coordinator.hasPendingQueueItem(id, clientId)) {
-                coordinator.remove(id, clientId);
-                await flushed(id);
+            try {
+              if (!accepted) {
+                removeAccepted();
+                if (runs.get(clientId) === run) forgetGroupInput(id, clientId);
+                if (coordinator.hasPendingQueueItem(id, clientId)) {
+                  coordinator.remove(id, clientId);
+                  await flushed(id);
+                }
+                if (prepared.ownerId) await attachmentOwnership.discardSpecific(id, clientId, prepared.ownerId);
               }
-              if (prepared.ownerId) await attachmentOwnership.discardSpecific(id, clientId, prepared.ownerId);
+            } finally {
+              // Release even when the cleanup flush rejects: a leaked holder keeps
+              // `execution-pause` after the owner resume clears only its own flag.
+              if (pausedBeforeWrite !== undefined)
+                releaseWritePause(id, pausedBeforeWrite, { resume: !state.persistenceError });
             }
-            if (!state.persistenceError) unpause(id);
           }
         }));
       },
@@ -1069,6 +1138,15 @@ export function createInputQueue(deps) {
         const generation = ordinaryInput || handoff ? coordinator.getGeneration(id) : undefined;
         const expectedClearBoundary = readExpectedClearBoundary(userInputOptions);
         let wakeAfterRouteLock = false;
+        // The write guard this input holds; `releaseWriteGuard` gives it back exactly once
+        // (the guard owns its pause, so a failed write no longer keeps the holder, #14970/#15052).
+        let pausedBeforeWrite = false;
+        let writeGuardReleased = false;
+        const releaseWriteGuard = () => {
+          if (writeGuardReleased) return;
+          writeGuardReleased = true;
+          releaseWritePause(id, pausedBeforeWrite);
+        };
         const assertAdmitted = state => {
           assertCurrent();
           refuseWhileHeld();
@@ -1094,7 +1172,7 @@ export function createInputQueue(deps) {
           return api.projection(id);
         };
         const enqueue = async (state, routeSignal) => {
-          const readOptions = handoff ? { forHandoff: true } : ordinaryInput ? { forUserInput: true } : undefined;
+          const readOptions = handoff ? { forHandoff: true, ...(handoff.feishuCard && { forFeishuCard: true }) } : ordinaryInput ? { forUserInput: true } : undefined;
           const candidate = claimsRemoteAssignment || assertCompanionInput ? await deps.readSession(id, readOptions) : undefined;
           const check = () => assertAdmitted(state);
           const checkCompanion = stored => {
@@ -1196,7 +1274,7 @@ export function createInputQueue(deps) {
             if (deps.isWorktreeProvisioningBlocked?.(id)) {
               coordinator.setInteractionLock(id, WORKTREE_PROVISIONING_LOCK_ID, true, { preserveOnStop: true });
             }
-            coordinator.setExecutionPaused(id, true);
+            pausedBeforeWrite = pauseForWrite(id);
             // The coordinator may mutate the queue before reporting a failure.
             handoff?.onQueueAcceptanceStarted?.();
             writeStarted = true;
@@ -1207,14 +1285,12 @@ export function createInputQueue(deps) {
             accepted = true;
             if (prepared.ownerId) attachmentOwnership.activateCurrentOwner(id, item.clientId, prepared.ownerId);
             await flushed(id);
-            if ((remoteAssignment || handoff?.companion || assertCompanionInput) && state.persistenceError) throw state.persistenceError;
+            if ((remoteAssignment || handoff?.companion || handoff?.requireDurable || assertCompanionInput) && state.persistenceError) throw state.persistenceError;
             await attachmentOwnership.markDurable(id, item.clientId, prepared.ownerId ?? undefined);
             commitAutoTitle?.();
-            if (!state.persistenceError) {
-              if (routeSignal) wakeAfterRouteLock = true;
-              else if (remoteAssignment) runOutsideDeviceLinkInvokeContext(() => unpause(id));
-              else unpause(id);
-            }
+            if (routeSignal) wakeAfterRouteLock = true;
+            else if (remoteAssignment) runOutsideDeviceLinkInvokeContext(releaseWriteGuard);
+            else releaseWriteGuard();
             const projection = await finishEnqueue();
             remoteAssignment?.assertAccess();
             return projection;
@@ -1228,44 +1304,50 @@ export function createInputQueue(deps) {
             if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, item.clientId, prepared.ownerId);
           }
         };
-        if (!handoff) {
-          const result = await command(id, state => enqueue(state), { restoreQueue: !claimsRemoteAssignment });
-          if (result !== NEEDS_ARCHIVE_RESTORE_LOCK) return result;
-        }
-        // Handoff, runtime starts, and direct sends take command -> route lock.
-        // Deletion takes the route lock first; its Stop cancels lock admission
-        // before draining the commands. A write that already holds the lock
-        // must finish its own admission checks and release it normally.
-        const result = await command(id, async state => {
-          assertAdmitted(state);
-          const signal = inputRouteSignal(id, generation);
-          let acquired = false;
-          try {
-            return await withSessionRouteLock(id, async () => {
-              acquired = true;
-              if (!handoff) return enqueue(state, signal);
-              const target = await handoff.validateTarget();
-              if (!target.ok) return target;
-              assertAdmitted(state);
-              // A refused target must not load or reconcile its durable queue.
-              await coordinator.ensureQueueRestored(id);
-              assertAdmitted(state);
-              const queued = await enqueue(state, signal);
-              return queued?.ok === false ? queued : target;
-            }, signal);
-          } catch (error) {
-            if (!acquired && signal.aborted) assertAdmitted(state);
-            throw error;
+        // The guard is given back outside the route lock: releasing it schedules a drain, and
+        // a drain must take that lock as an independent operation. A persistence failure must
+        // not strand the guard either — the queue's own failure pause keeps the lock instead.
+        try {
+          if (!handoff) {
+            const result = await command(id, state => enqueue(state), { restoreQueue: !claimsRemoteAssignment });
+            if (result !== NEEDS_ARCHIVE_RESTORE_LOCK) return result;
           }
-        }, { restoreQueue: !handoff });
-        const state = states.get(id);
-        // A drain scheduled inside the route lock inherits its async context.
-        // Start it after release so its send takes the lock as an independent operation.
-        if (!wakeAfterRouteLock || !state || !isCurrent() || closing || state.closed
-            || state.persistenceError || state.admission !== admission
-            || !coordinator.isGenerationCurrent(id, generation)) return result;
-        unpause(id);
-        return handoff ? result : api.projection(id);
+          // Handoff, runtime starts, and direct sends take command -> route lock.
+          // Deletion takes the route lock first; its Stop cancels lock admission
+          // before draining the commands. A write that already holds the lock
+          // must finish its own admission checks and release it normally.
+          const result = await command(id, async state => {
+            assertAdmitted(state);
+            const signal = inputRouteSignal(id, generation);
+            let acquired = false;
+            try {
+              return await withSessionRouteLock(id, async () => {
+                acquired = true;
+                if (!handoff) return enqueue(state, signal);
+                const target = await handoff.validateTarget();
+                if (!target.ok) return target;
+                assertAdmitted(state);
+                // A refused target must not load or reconcile its durable queue.
+                await coordinator.ensureQueueRestored(id);
+                assertAdmitted(state);
+                const queued = await enqueue(state, signal);
+                return queued?.ok === false ? queued : target;
+              }, signal);
+            } catch (error) {
+              if (!acquired && signal.aborted) assertAdmitted(state);
+              throw error;
+            }
+          }, { restoreQueue: !handoff });
+          const state = states.get(id);
+          // A drain scheduled inside the route lock inherits its async context.
+          // Start it after release so its send takes the lock as an independent operation.
+          if (!wakeAfterRouteLock || !state || !isCurrent() || closing || state.closed
+              || state.persistenceError || state.admission !== admission
+              || !coordinator.isGenerationCurrent(id, generation)) return result;
+          return handoff ? result : api.projection(id);
+        } finally {
+          releaseWriteGuard();
+        }
       },
       /**
        * Capture the input epoch before any asynchronous preparation. The stamp is
@@ -1406,15 +1488,20 @@ export function createInputQueue(deps) {
               || (!before.pendingQueue.some(item => item.clientId === clientId) && coordinator.hasKnownClientId(id, clientId))) {
             return { ...before, inputDeliveryCancelled: false };
           }
-          coordinator.setExecutionPaused(id, true);
-          // Claim the client ID even when its enqueue has not arrived yet, just as on Desktop.
-          const cancellation = saveCancelledInputDelivery(id, clientId);
-          removeInput();
-          const cancelled = await cancellation;
-          await flushed(id);
-          if (!state.persistenceError) unpause(id);
-          caller?.assertInputDeliveryAccess?.();
-          return { ...api.projection(id), inputDeliveryCancelled: cancelled };
+          const pausedForCancellation = pauseForWrite(id);
+          try {
+            // Claim the client ID even when its enqueue has not arrived yet, just as on Desktop.
+            const cancellation = saveCancelledInputDelivery(id, clientId);
+            removeInput();
+            const cancelled = await cancellation;
+            await flushed(id);
+            caller?.assertInputDeliveryAccess?.();
+            return { ...api.projection(id), inputDeliveryCancelled: cancelled };
+          } finally {
+            // A rejected tombstone write or flush must hand the holder back too, or the
+            // session's dispatch stays paused after the owner resume clears its own flag.
+            releaseWritePause(id, pausedForCancellation, { resume: !stateFor(id).persistenceError });
+          }
         }, { restoreQueue: false });
       },
       async updateText(id, clientId, text, opts) {
@@ -1438,8 +1525,8 @@ export function createInputQueue(deps) {
             persistedContent: item.persistedContent ?? item.text ?? old.persistedContent }, await deps.readSession(id));
           const prepared = await prepareAttachments(id, composed, admission);
           let accepted = false;
+          const pausedBeforeWrite = pauseForWrite(id);
           try {
-            coordinator.setExecutionPaused(id, true);
             const result = coordinator.updateContentWithResult(id, clientId, prepared.item);
             accepted = result.updated;
             if (accepted) {
@@ -1451,9 +1538,10 @@ export function createInputQueue(deps) {
             }
             await flushed(id);
             await attachmentOwnership.markDurable(id, clientId);
-            if (!state.persistenceError) unpause(id);
             return api.projection(id);
           } finally {
+            if (pausedBeforeWrite !== undefined)
+              releaseWritePause(id, pausedBeforeWrite, { resume: !stateFor(id).persistenceError });
             if (!accepted && prepared.ownerId) await attachmentOwnership.discardSpecific(id, clientId, prepared.ownerId);
           }
         });
@@ -1562,6 +1650,7 @@ export function createInputQueue(deps) {
        * part of the turn that overflowed): the hold is not released before they end.
        */
       hasRunningTurns: () => [...states.keys()].some(id => executor.isRunning(id) || executor.isRecovering(id)),
+      listRunningTurnSessionIds: () => [...states.keys()].filter(id => executor.isRunning(id) || executor.isRecovering(id)),
       /** One scan of every idle-release watcher, for tests. */
       scanIdleRelease: async () => { await idleRelease?.scanNow(); },
       /**
@@ -1571,16 +1660,20 @@ export function createInputQueue(deps) {
        */
       beginStop() {
         closing = true;
+        turnNotificationRegistry.clearAll();
         coordinator.disposeRemoteStartupRecoveries();
         routeStartup.abort(createIpcError('PRECONDITION_FAILED', 'Host account changed; runtime selection was not changed'));
       },
       settleAndWake, retryTurnSettlement,
       canSettleTurnControls: () => !ownerStopping && !closing && profileHold === null,
       restoreOrcaReportQueue: id => command(id, () => {}),
+      ensureQueueRestored: id => command(id, () => {}),
+      resumeRestoredQueueForStartup: id => !ownerStopping && !closing && profileHold === null && coordinator.resumeRestoredQueueForStartup(id),
       async dispose(canRetryPersistence) {
         // Report the initial drain failure before retrying history on a later clear scan.
         const retry = closing ? canRetryPersistence : undefined;
         closing = true;
+        turnNotificationRegistry.clearAll();
         coordinator.disposeRemoteStartupRecoveries();
         // No runtime is released while this owner's runtime drains and stops.
         idleRelease?.stop();
@@ -1612,6 +1705,40 @@ export function createInputQueue(deps) {
         }));
         const errors = settled.filter(result => result.status === 'rejected').map(result => result.reason);
         if (errors.length) throw new AggregateError(errors, 'Failed to drain task persistence');
+      },
+      flushQueueSnapshots: id => flushed(id).catch(() => undefined),
+      setCurrentTurnNotification(sessionId, mode) {
+        const scheduler = deps.getScheduler?.();
+        const inflightRunId = scheduler?.resolveInflightRunForSession?.(sessionId);
+        let liveRunning = false;
+        try {
+          liveRunning = deps.getMaker?.()?.getSession(sessionId)?.isTurnRunning?.() === true;
+        } catch {
+          liveRunning = false;
+        }
+        const hasActiveTurn =
+          Boolean(inflightRunId) ||
+          executor.isRunning(sessionId) ||
+          liveRunning ||
+          Boolean(coordinator.getActiveInputClientId(sessionId));
+        if (!hasActiveTurn) {
+          return {
+            ok: false,
+            errorCode: 'NOT_FOUND',
+            message: 'No active turn is running in the current session.',
+          };
+        }
+        if (scheduler && inflightRunId) {
+          if (mode === 'silent') scheduler.silenceRun(inflightRunId);
+          else scheduler.notifyRun(inflightRunId, { overrideProjectMute: true });
+        }
+        turnNotificationRegistry.setMode(sessionId, mode);
+        return { ok: true, sessionId, mode };
+      },
+      wakePresetSilentTurnForInteraction(sessionId) {
+        if (turnNotificationRegistry.noteUserInteraction(sessionId)) {
+          void deps.touchUserSend?.(sessionId)?.catch(() => undefined);
+        }
       },
     };
     api.sendAppMessage = createAppMessageSender({

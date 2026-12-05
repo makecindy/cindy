@@ -435,6 +435,43 @@ export function createAgentNetNode(ports: AgentNetNodePorts) {
       const mode = value?.transportAttestation?.enabled;
       return typeof mode === 'boolean' ? mode : value?.capabilities?.includes('agent-net-node-v2') === true;
     },
+    /** Export the enrolled revocable device certificate (no account token) when Agent-Net is active. */
+    async exportEnrolledIdentity(renew = true): Promise<{
+      relayUrl: string;
+      certificate: DeviceCertificate;
+      rootPublicKey: string;
+      signingPrivateKey: string;
+      transportPrivateKey: string;
+    } | null> {
+      if (!active() || !ports.current()) return null;
+      const base = ports.base(), subject = ports.subject();
+      if (!base || !subject) return null;
+      const deviceId = ports.deviceId();
+      const isCurrent = () => active() && base === ports.base() && subject === ports.subject() && deviceId === ports.deviceId();
+      const stored = await read(slotFor(base, subject)).catch(() => null);
+      const enrolled = stored?.agentNet;
+      if (!enrolled || !isCurrent()) return null;
+      if (renew && enrolled.certificate.expiresAt - Date.now() <= RENEWAL_MARGIN_MS) {
+        const renewed = await ensureClient();
+        if (!isCurrent() || renewed.base !== base.replace(/\/+$/, '') || renewed.certificate.subject !== subject ||
+            renewed.certificate.deviceId !== deviceId || renewed.certificate.expiresAt <= Date.now()) return null;
+        return {
+          relayUrl: base,
+          certificate: renewed.certificate,
+          rootPublicKey: renewed.rootPublicKey,
+          signingPrivateKey: String(renewed.identity.signingPrivateKey.export({ type: 'pkcs8', format: 'pem' })),
+          transportPrivateKey: String(renewed.identity.transportPrivateKey.export({ type: 'pkcs8', format: 'pem' })),
+        };
+      }
+      if (enrolled.certificate.expiresAt <= Date.now()) return null;
+      return {
+        relayUrl: base,
+        certificate: enrolled.certificate,
+        rootPublicKey: enrolled.rootPublicKey,
+        signingPrivateKey: enrolled.signingPrivateKey,
+        transportPrivateKey: enrolled.transportPrivateKey,
+      };
+    },
     /** Closes the node; the stored identity stays for the statement (it is this device's own record). */
     close() { socket?.close(); socket = null; client = null; connectedAt.clear(); membership?.reset(); },
   };

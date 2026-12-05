@@ -127,3 +127,61 @@ export async function evaluateRelaunchBusyActivity(
 
   return { busy: reasons.length > 0, reasons };
 }
+
+export interface RelaunchActivityStatus {
+  busy: boolean;
+  activeTaskCount?: number;
+  hasNonResumableBackgroundWork?: boolean;
+}
+
+/**
+ * Shared activity status probe for update dialogs and peer app-update checks:
+ * reports how many agent turns are running alongside whether non-resumable
+ * background work (Bash, generation, scheduler, subagents) is active.
+ */
+export async function evaluateRelaunchActivityStatus(
+  sources: RelaunchBusyActivitySources,
+  listInTurnSessionIds?: () => readonly string[],
+): Promise<RelaunchActivityStatus> {
+  const result = await evaluateRelaunchBusyActivity(sources);
+  if (!result.busy) {
+    return { busy: false, activeTaskCount: 0, hasNonResumableBackgroundWork: false };
+  }
+  let activeTaskCount: number | undefined;
+  if (!result.reasons.includes('session-in-turn-probe-failed') && listInTurnSessionIds) {
+    try {
+      const unique = new Set<string>();
+      for (const id of listInTurnSessionIds()) {
+        if (typeof id === 'string' && id.length > 0) unique.add(id);
+      }
+      activeTaskCount = unique.size;
+    } catch {
+      activeTaskCount = undefined;
+    }
+  }
+  let hasNonResumableBackgroundWork = result.reasons.some((reason) => reason !== 'session-in-turn');
+  if (!hasNonResumableBackgroundWork) {
+    try {
+      hasNonResumableBackgroundWork = await sources.anySchedulerRunRunning();
+    } catch {
+      hasNonResumableBackgroundWork = true;
+    }
+  }
+  // If the only in-turn session finished between evaluateRelaunchBusyActivity and listing
+  // active session ids, re-check once so we neither report idle falsely nor claim background work.
+  if (activeTaskCount === 0 && !hasNonResumableBackgroundWork) {
+    const recheck = await evaluateRelaunchBusyActivity(sources);
+    if (!recheck.busy) {
+      return { busy: false, activeTaskCount: 0, hasNonResumableBackgroundWork: false };
+    }
+    return {
+      busy: true,
+      hasNonResumableBackgroundWork: recheck.reasons.some((reason) => reason !== 'session-in-turn'),
+    };
+  }
+  return {
+    busy: true,
+    ...(activeTaskCount !== undefined ? { activeTaskCount } : {}),
+    hasNonResumableBackgroundWork,
+  };
+}

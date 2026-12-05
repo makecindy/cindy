@@ -257,7 +257,9 @@ vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({
 }) }));
 vi.mock('@/utils/backGuard', () => ({ goBackGuarded: h.leave }));
 vi.mock('@/utils/useTaskListBack', () => ({ useTaskListBack: () => h.leave }));
-vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: ({ children }: any) => children }));
+vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: ({ children, open, actions, onAction, onOpenChange }: any) =>
+  el('div', null, children, open && actions.map((action: { id: string; title: string }) => el('button',
+    { key: action.id, 'data-testid': `anchor.action.${action.id}`, onClick: () => { onOpenChange(false); onAction(action.id); } }, action.title))) }));
 vi.mock('@/device-link/remoteResourceCache', () => ({ markRemoteResourceRead: h.markRead, peekRemoteResourceReadAt: () => undefined, readRemoteResourceReadAt: h.localReadAt }));
 vi.mock('@/device-link/remoteResourceAvailability', () => ({ readRemoteCollectionCache: () => [] }));
 vi.mock('@/platform/chrome', async () => ({ showConfirm: h.confirm, ...(await import('@/platform/chrome/NativeSwitch')) }));
@@ -1943,7 +1945,6 @@ describe('group composer', () => {
     }));
     await type('A draft');
     await act(async () => h.row.onSelectionChange({ nativeEvent: { selection: { start: 0, end: 7 } } }));
-    await click('botGroup.avatarMention.mimi');
     expect(h.row.value).toBe('A draft');
 
     // iOS with hardware/IME typing active keeps focus without blurring (which would commit and overwrite the draft).
@@ -1968,7 +1969,32 @@ describe('group composer', () => {
     }));
   });
 
-  it.each(['ios', 'android'])('adds bot mentions from the %s screen-reader actions while a touch tap leaves the draft unchanged', async platform => {
+  // Unit: the topic's human author shares a name with a buddy. A tap must wait for an action.
+  it('opens avatar actions without changing the topic draft, then mentions the chosen human by ID', async () => {
+    h.chat.server = true;
+    const members = group().members;
+    const person = { ...members[0], botId: 'person', actorKind: 'human' as const, isSelf: false };
+    const root = message('root', 1, { authorBotId: 'person', authorName: person.name, authorKind: 'user', isSelf: false });
+    await render(group({ openPlan: null, members: [...members, person], messages: [root] }), 'ready', root.id, '');
+    await type('Draft');
+    const trigger = byId('botGroup.avatarMention.person');
+    await click('botGroup.avatarMention.person');
+    expect(h.row.value).toBe('Draft');
+    await click('anchor.action.copy');
+    expect((await import('expo-clipboard')).setStringAsync).toHaveBeenCalledWith(person.name);
+    // Closing the menu keeps the original focus target available for the next tap.
+    expect(byId('botGroup.avatarMention.person')).toBe(trigger);
+    expect(h.row.value).toBe('Draft');
+    await click('botGroup.avatarMention.person');
+    await click('anchor.action.mention');
+    expect(h.row.value).toBe(`Draft @${person.name} `);
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: `Draft @${person.name}`, mentions: { all: false, botIds: ['person'] },
+    }));
+  });
+
+  it.each(['ios', 'android'])('opens the menu on %s screen-reader activation and mentions directly with the long-press action', async platform => {
     h.platform.OS = platform;
     const data = group();
     await render(group({
@@ -1984,41 +2010,34 @@ describe('group composer', () => {
     const messageAvatar = 'botGroup.avatarMention.mimi';
     const runningAvatar = 'botGroup.avatarMention.abu';
     expect(byId('botGroup.row.m2')?.textContent).toContain('Human reply');
-    expect(byId('botGroup.avatarMention.person')).toBeNull();
+    await act(async () => holdAvatar('person'));
+    expect(h.row.value).toBe('@Person ');
+    await click('botGroup.composer.send');
+    expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
+      text: '@Person', mentions: { all: false, botIds: ['person'] },
+    }));
+    h.chat.act.mockClear();
     await type('A draft');
-    await click(messageAvatar);
-    await click(runningAvatar);
-    expect(h.row.value).toBe('A draft');
-
     for (const id of [messageAvatar, runningAvatar]) {
-      const node = h.accessibility.get(id);
+      const control = h.accessibility.get(id);
       await act(async () => {
-        if (platform === 'ios') node?.tap?.();
-        else if (node?.actions?.some(action => action.name === 'activate')) node.action?.({ nativeEvent: { actionName: 'activate' } });
+        if (platform === 'ios') control?.tap?.();
+        else control?.action?.({ nativeEvent: { actionName: 'activate' } });
       });
-      const expected = id === messageAvatar ? 'A draft @Ann ' : 'A draft @Ann @Ann ';
-      expect(h.row.value).toBe(expected);
+      expect(byId('anchor.action.mention')).not.toBeNull();
+      await click('anchor.action.copy');
+      expect(h.row.value).toBe('A draft');
       expect(byId(id)?.getAttribute('role')).toBe('button');
-      expect(byId(id)?.getAttribute('aria-description')).toBe('groupChat.mention.avatarHint');
-      expect(node?.actions).toContainEqual({ name: 'longpress', label: 'groupChat.mention.label' });
+      expect(control?.actions).toContainEqual({ name: 'longpress', label: 'groupChat.mention.memberAction(name=Ann)' });
     }
-
     await act(async () => h.accessibility.get(messageAvatar)?.action?.({ nativeEvent: { actionName: 'longpress' } }));
-    expect(h.row.value).toBe('A draft @Ann @Ann @Ann ');
-
-    // Real iOS VoiceOver double-tap on a button Pressable synthesizes a press event instead of onAccessibilityTap;
-    // enable onPress only while a screen reader is active, then turn it back off when the screen reader stops.
-    await act(async () => { h.screenReader = true; h.screenReaderListeners.forEach(listener => listener(true)); });
-    await click(messageAvatar);
-    await click(runningAvatar);
-    expect(h.row.value).toBe('A draft @Ann @Ann @Ann @Ann @Ann ');
-    await act(async () => { h.screenReader = false; h.screenReaderListeners.forEach(listener => listener(false)); });
-    await click(messageAvatar);
-    expect(h.row.value).toBe('A draft @Ann @Ann @Ann @Ann @Ann ');
+    await act(async () => h.accessibility.get(runningAvatar)?.action?.({ nativeEvent: { actionName: 'longpress' } }));
+    expect(byId('anchor.action.mention')).toBeNull();
+    expect(h.row.value).toBe('A draft @Ann @Ann ');
     expect(h.chat.act).not.toHaveBeenCalled();
     await click('botGroup.composer.send');
     expect(h.chat.act).toHaveBeenLastCalledWith('send', expect.objectContaining({
-      text: 'A draft @Ann @Ann @Ann @Ann @Ann', mentions: { all: false, botIds: ['mimi', 'abu'] },
+      text: 'A draft @Ann @Ann', mentions: { all: false, botIds: ['mimi', 'abu'] },
     }));
   });
 
@@ -3332,6 +3351,30 @@ describe('direct server group presentation', () => {
     await click('botGroup.settingsButton');
     expect(byId('botGroup.settings.delete')?.disabled).toBe(true);
     expect(byId('botGroup.settings.replyMode.mentioned')?.disabled).toBe(true);
+  });
+  // Regression: server-backed groups keep canQueue=true even while merely viewing, so the top
+  // offline banner previously reused message.queue.waitingForNetwork ("Sends when you're back
+  // online") with no pending send. Unit via real BotGroupChatScreen; existing offline test only
+  // checked non-null banner presence for a computer-bridged group.
+  it('shows server connection copy in the top offline banner while keeping queue copy on pending rows', async () => {
+    vi.useFakeTimers();
+    const pendingRow = {
+      accountId: 'acc',
+      createdAt: 1,
+      item: { clientId: 'c1', text: 'queued hi', createdAt: 1 },
+      state: 'queued' as const,
+      chat: { roomId: 'g1', after: 2, input: { text: 'queued hi', mentions: [] } },
+    };
+    h.chat = { pending: [], ...h.chat, server: true, online: false, canQueue: true };
+    await render();
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(byId('botGroup.offlineNote')?.textContent).toBe('groupChat.server.offline');
+    expect(h.row.editable).toBe(true);
+    h.chat = { ...h.chat, pending: [pendingRow] };
+    await render();
+    expect(byId('botGroup.offlineNote')?.textContent).toBe('groupChat.server.offline');
+    expect(byId('botGroup.pending.c1')?.textContent).toContain('message.queue.waitingForNetwork');
+    vi.useRealTimers();
   });
   // PR #7145 r4371434691: a pushed task leaves the group mounted. Unit,
   // real page + native layout/focus/AppState events; old tests only scrolled rows.

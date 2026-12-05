@@ -35,9 +35,10 @@
  *   || 有未完成的工具调用 && now - 该调用的 waitSince <= PLUGIN_ENGINE_OPEN_WORK_CAP_MS
  * (其中每个调用的 waitSince 独立锚定在其进入回合外等待的时刻,不受其他无关后台事件顺延,
  * 超时即逐出,不被后续新回合顺延或复活。)
- * 回合外事件本身就是确定信号,不需要 proxy 那段收尾宽限。插件引擎的这部分另外通知
- * Agent Island(setPluginEngineBackgroundWorkListener),其他设备与手机的任务列表也显示运行中;
- * 内置引擎不经过这条通知。
+ * 回合外事件本身就是确定信号,不需要 proxy 那段收尾宽限。插件引擎的回合外工作与工作类后台命令
+ * (本机 Claude Code 的 `local_bash` work 与 `cindy_exec` 执行器命令)共同经
+ * `setPluginEngineBackgroundWorkListener` 通知 Agent Island / Node Host 活动追踪器,
+ * 让本机岛面、其他设备与手机的任务列表都显示运行中;长驻服务与仅靠 proxy 推算的采样流量不经过这条通知。
  *
  * 常驻服务不算工作(2026-11-26,#13004):Agent 用 `IsDaemon: true`(或 `pnpm dev` 这类
  * 长驻开发命令)起本地服务时,服务活着就一直不会报 completed。这类调用与 Claude Code 的
@@ -139,9 +140,7 @@ interface SessionActivityState {
   engineOpenTools: Map<string, EngineOpenToolEntry>;
   /** 插件引擎本身（未完成工具 / turnScope:'background'）是否在回合外工作。 */
   engineActive: boolean;
-  /** 本机执行器(cindy_exec)工作类后台命令在回合外运行中(含 5s 续跑空窗)。 */
-  executorCommandWorkActive: boolean;
-  /** 已通知 Agent Island 的聚合状态(engineActive || executorCommandWorkActive)。 */
+  /** 已通知 Agent Island / Host 活动追踪器的聚合状态(engineActive || commandWorkActive)。 */
   islandBackgroundWorkActive: boolean;
   /** 最近一次快照:该会话是否有仍在运行、会自己结束的后台命令(不含长驻服务)。 */
   commandWork: boolean;
@@ -190,7 +189,6 @@ function ensureState(sessionId: string): SessionActivityState {
       engineActivityAt: 0,
       engineOpenTools: new Map(),
       engineActive: false,
-      executorCommandWorkActive: false,
       islandBackgroundWorkActive: false,
       commandWork: false,
       executorCommandWork: new Set(),
@@ -323,7 +321,7 @@ function syncIslandBackgroundWork(
   st: SessionActivityState,
   turnStarting: boolean,
 ): void {
-  const next = st.engineActive || st.executorCommandWorkActive;
+  const next = st.engineActive || st.commandWorkActive;
   if (st.islandBackgroundWorkActive === next) return;
   st.islandBackgroundWorkActive = next;
   try {
@@ -540,13 +538,9 @@ function setCommandWorkActive(
     clearTimeout(st.commandWorkOffTimer);
     st.commandWorkOffTimer = null;
   }
-  const nextExecutorWork = next && st.executorCommandWork.size > 0;
-  if (st.executorCommandWorkActive !== nextExecutorWork) {
-    st.executorCommandWorkActive = nextExecutorWork;
-    syncIslandBackgroundWork(sessionId, st, turnStarting);
-  }
   if (st.commandWorkActive === next) return;
   st.commandWorkActive = next;
+  syncIslandBackgroundWork(sessionId, st, turnStarting);
   try {
     commandWorkBroadcaster?.({ sessionId, active: next });
   } catch (err) {

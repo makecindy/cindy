@@ -5,6 +5,8 @@
     "refresh": "更新驗證碼"
   },
   "runtimePlugins": {
+    "companionPayloadTitle": "主對話法器",
+    "companionPayloadDescription": "使用本機支援的模型連線時，允許所選法器讀取並改寫此夥伴主對話的模型請求正文。",
     "save": "存之",
     "promptUnsupported": "此 Pi 所在之處不支援系統提示詞片段。",
     "nativeHooksUnsupported": "工具掛鉤惟本機 Claude Code、Pi 可用。",
@@ -44,6 +46,28 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "套額"
+    },
+    "bailian": {
+      "dashboard": "啟百煉用量頁",
+      "title": "百煉帳戶餘量",
+      "connect": "連百煉",
+      "disconnect": "斷百煉之連",
+      "cliMissing": "請先裝百煉官方命令列（bl），乃可連。",
+      "note": "示所登入百煉之餘量，不驗模型密鑰之所歸。閉應用則須再授權。",
+      "error": {
+        "no-credentials": "請先連百煉帳戶，乃可觀其餘量。",
+        "auth": "百煉官方命令列授權未成，請再連帳戶。",
+        "rate-limited": "百煉限餘量之詢頻，請稍後再試。",
+        "network": "Cindy 不得連百煉餘量之服務，請察網絡。",
+        "server": "百煉暫不能回餘量，請稍後再試。",
+        "invalid-response": "百煉命令列所回餘量，Cindy 不得讀。",
+        "throttled": "百煉餘量方詢，請稍後再試。",
+        "unknown": "Cindy 不得讀百煉帳戶餘量，請再試。",
+        "updating": "百煉之連已變，請刷新以讀餘量。"
+      }
+    },
     "kimi": {
       "refresh": "重察限額",
       "usage": "察 Kimi Code 耗用",
@@ -961,6 +985,11 @@
       "deleted": "已刪 {{provider}} 之機組"
     }
   },
+  "schedulerNodeMissing": {
+    "generate": "請裝 Node.js，將其執行檔所在目錄加入啟動 Cindy 所用之 PATH，再啟 Cindy，重製執行前檢查。",
+    "title": "下列自動化須用 Node.js",
+    "repair": "Cindy 於 PATH 中未尋得 node。若未安裝，先裝 Node.js。於終端機執行 node -p process.execPath 以取絕對路徑。逐項編輯，僅以引號括此路徑替換 xdt-node，餘參數照舊。測試執行前檢查後儲存。"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "適寬",
@@ -970,6 +999,7 @@
     "hint": "點擊擇視窗或元素，拖曳框選 · 滾輪易範圍 · 空白鍵擇全窗 · C 錄顏色 · Esc 終",
     "hintWithLast": "點擊擇視窗或元素，拖曳框選 · 滾輪易範圍 · 空白鍵擇全窗 · R 前次區域 · C 錄顏色 · Esc 終",
     "copy": "錄之",
+    "composerEntry": "截圖…",
     "cancel": "終截圖",
     "captureFailed": "不能擷取螢幕",
     "permission": {
@@ -1008,6 +1038,7 @@
     },
     "ai": {
       "ask": "問 {{appName}}",
+      "attach": "附於書牘框",
       "translate": "譯之",
       "explain": "釋之",
       "extract": "擷文字"
@@ -1130,6 +1161,19 @@
   "appBadge": {
     "attentionCount": "待察之差事：{{count}}"
   },
+  "deviceTerminal": {
+    "title": "終端",
+    "openFailed": "終端未能開啟",
+    "ended": "SSH 連線已終",
+    "disconnected": "連線已斷（退出碼 {{code}}）",
+    "reconnect": "重連",
+    "retry": "再試",
+    "errors": {
+      "SSH_NOT_READY": "此裝置之 SSH 尚未就緒",
+      "SSH_NOT_FOUND": "本機未見 ssh 指令",
+      "SPAWN_FAILED": "終端未能啟動"
+    }
+  },
   "remoteDesktop": {
     "windowsTitle": "鎖屏操控",
     "windowsready": "已為此番執行之 Cindy 啟用。重啟 Cindy 後，須再由管理員授權。",
@@ -1219,6 +1263,7 @@
     "packetLoss": "失包 {{value}}",
     "shortcut": {
       "open": "啟遠端桌面",
+      "label": "桌面",
       "checking": "方察遠端桌面…",
       "opening": "方啟遠端桌面…",
       "unavailable": "不能連遠端桌面：{{reason}}",
@@ -1240,6 +1285,12 @@
       "settings": "操持",
       "sound": "聲",
       "showConnectionInfo": "於畫面顯連線之訊",
+      "connectionRoute": "擇路",
+      "routeAuto": "自動",
+      "routeDirect": "直連",
+      "routeRelay": "中繼",
+      "connectionRouteHint": "自動依網路情形擇路；跨境直連滯澀時可改走中繼。",
+      "connectionRouteRelayUnavailable": "今網路未設中繼，已自退為直連。",
       "fullscreen": "滿屏",
       "exitFullscreen": "出滿屏",
       "fps": "幀率",
@@ -1581,6 +1632,26 @@
       "sentence": "{{text}}。",
       "joiner": "，"
     },
+    "routing": {
+      "scopeMerged": "供方",
+      "scopeRoutes": "智慧路由",
+      "left": "{{name}} 尚餘 {{n}}%。",
+      "unread": "{{name}} 餘量未讀。",
+      "expiring_other": "{{count}} 份配額將屆期而未盡",
+      "expiringShort": "將屆期",
+      "expiringBadge_other": "{{count}} 份將屆期",
+      "accounts_other": "{{count}} 個名籍",
+      "sources_other": "{{count}} 源",
+      "models_other": "{{count}} 模型",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "未讀",
+      "a11y": "{{name}}，餘 {{n}}%，{{detail}}"
+    },
+    "alert": {
+      "none": "餘量盡矣",
+      "used": "{{n}} 已盡",
+      "usedOne": "{{name}} 已盡"
+    },
     "cell": {
       "payg": "計量",
       "plan": "訂閱",
@@ -1702,7 +1773,19 @@
       "deviceSub": "君之他機",
       "full": "滿額",
       "notStarted": "尚未啟計",
-      "fromDevice": "出自 {{name}}"
+      "fromDevice": "出自 {{name}}",
+      "weeklyCapacity": "週滿額約估",
+      "monthlyCapacity": "月滿額約估",
+      "windowCapacity": "期滿額約估",
+      "capacitySub": "餘 {{remaining}} · 約 {{tokens}} token",
+      "capacityTokensOnly": "約 {{tokens}} token",
+      "capacityLeftOnly": "餘 {{remaining}}",
+      "capacityLocalOnly": "本機參估",
+      "capacityDetail": "依公開 API 參價與本機 {{samples}} 次限額之變（累 {{delta}}%）推算，他機耗用不計入校準。",
+      "capacityDetailCache": "依公開 API 參價與本機 {{samples}} 次限額之變（累 {{delta}}%，快取命中約 {{cache}}%）推算，他機耗用不計入校準。",
+      "capacityWarmingProgress": "已採 {{current}}% / {{target}}%",
+      "capacityWarmingEmpty": "尚待續用以校準",
+      "capacityWarmingDetail": "本機累觀 {{target}}% 限額耗用後，即自動呈其約估，唯於本地推算。"
     },
     "action": {
       "newTask": "以 {{name}} 新開差事",
@@ -1720,12 +1803,11 @@
     "harness": {
       "claude-code": "Claude Code",
       "codex": "Codex",
-      "pi": "Pi"
+      "pi": "Pi",
+      "acp": "法器引擎"
     },
     "usage": {
       "recordedSpend": "所記支出 {{amount}}",
-      "subscriptionEstimate": "訂閱估值 {{amount}}",
-      "estimateNote": "訂閱等值＝依 API 參考價折算訂閱所耗之量，非帳單也。",
       "deviceSelf": "此 {{name}}（即時）",
       "deviceSynced": "{{name}}（同步至 {{date}}）",
       "deviceNotSynced": "{{name}}（尚未同步）",
@@ -1772,8 +1854,23 @@
       "moreTasks_other": "另有 {{n}} 件差事",
       "running": "方行",
       "openApp": "啟 Cindy",
-      "remoteControlTitle": "遠端操控中",
-      "remoteControlBody": "他處裝置正存取此機之 Cindy",
+      "devicesTitle": "裝置",
+      "devicesOnline": "在線",
+      "devicesOffline": "離線",
+      "devicesOtherOnline_one": "另有 {{n}} 器在線",
+      "devicesOtherOnline_other": "另有 {{n}} 器在線",
+      "devicesNoneOnline": "別無裝置在線",
+      "devicesControlledHelp": "{{names}} 正遠端操控此機",
+      "deviceThisComputer": "此機",
+      "deviceComputer": "機",
+      "devicePhone": "手機",
+      "deviceTablet": "平板",
+      "deviceControlling": "正操控此機",
+      "deviceControlledBy": "{{names}} 正遠端操控",
+      "deviceOnline": "在線",
+      "deviceBusy": "忙",
+      "deviceSeen": "{{time}}在線",
+      "devicesManage": "理裝置",
       "gateTitle": "登門後觀餘量",
       "gateBody": "於 Cindy 中登門，或擇「略登門」，此處即顯訂閱餘量與今日耗用。",
       "settings": "掌理",
@@ -1785,20 +1882,23 @@
       "back": "歸",
       "usageTitle": "耗用",
       "wideCaptionMoney_other": "近 {{n}} 日 · 訂閱等值估算",
+      "wideCaptionTokens_other": "近 {{n}} 日 · Token 之耗",
       "scopeLocal": "此機",
       "scopeAll": "諸機",
       "noUsage": "無耗用",
       "harness": {
         "claude-code": "Claude Code",
         "codex": "Codex",
-        "pi": "Pi"
+        "pi": "Pi",
+        "acp": "法器引擎"
       },
       "dailyAverage": "日均",
       "paid": "實付",
       "range7": "7 日",
       "range30": "30 日",
       "range90": "90 日",
-      "listModels_other": "近 {{n}} 日模型",
+      "lensModels": "模型",
+      "lensEngines": "引擎",
       "listTasks": "本機今日差事",
       "today": "今日",
       "manageTitle": "掌理",
@@ -1822,7 +1922,19 @@
       "showSource": "於選單中顯 {{name}}",
       "reorderHint": "拖之，或以操作選單調其次序",
       "moveUp": "上移",
-      "moveDown": "下移"
+      "moveDown": "下移",
+      "routingScope": "餘量之域",
+      "routingOpenLayer": "觀 {{name}} 之所成",
+      "needsInput_other": "{{n}} 件差事待君定奪",
+      "unreadCount_other": "{{n}} 件未閱",
+      "moreRunning": "+{{n}} 件方行",
+      "runningCount_other": "{{n}} 件方行",
+      "listPlans": "方案體量",
+      "plansNote": "依公開 API 參價與本機所觀限額之變於本地推算，實得 token 數隨模型與快取比例而異。"
+    },
+    "plans": {
+      "meta": "餘 {{remaining}} · 約 {{tokens}} token · {{percent}}%",
+      "metaNoTokens": "餘 {{remaining}} · {{percent}}%"
     }
   },
   "settings": {
@@ -1857,7 +1969,7 @@
       "usage": "耗用史",
       "personalization": "個性",
       "apiKeys": "工具金鑰",
-      "voiceInput": "聲入",
+      "voiceInput": "聲語",
       "shortcuts": "快捷鍵",
       "agentIsland": "動態島",
       "import": "差事匯入",
@@ -1900,7 +2012,7 @@
       "linkOpen": "啟連結",
       "streamFade": "應答之態",
       "compatMode": "小訣",
-      "voiceInput": "聲入",
+      "voiceInput": "聲語",
       "import": "差事匯入",
       "providers": "模型供方",
       "remote": "遠方之機",
@@ -2377,6 +2489,7 @@
         "visibilityHint": "0% 隱桌布，100% 盡顯桌布。",
         "desktopVisibilityLabel": "桌面透明度",
         "desktopVisibilityHint": "透見 Cindy 後之桌面與視窗，文字控件仍清晰。",
+        "desktopVisibilityHintWindows": "透見 Cindy 後之桌面與視窗，文字控件仍清晰。啟之而桌面未現，須重啟應用方生效。",
         "desktopBlurLabel": "桌面模糊",
         "desktopBlurHint": "模糊窗後桌面；0 則關閉，值愈大則愈朦朧。系統若不可調，仍用預設之效。",
         "desktopBlurSwitchHint": "以 Windows 系統之效模糊窗後桌面；須 Windows 11 22H2 或更新之版。關之，須重啟應用方生效。",
@@ -3138,8 +3251,8 @@
       "hideKey": "隱金鑰"
     },
     "voiceInput": {
-      "title": "語音輸入",
-      "description": "設識別語言、麥克風、快捷鍵、語音潤色，及語音輸入時靜音。",
+      "title": "聲語",
+      "description": "設全域語音對談、共參辨識（麥克風、語言、聲紋、詞典）及語音聽寫所好。",
       "saveFailed": "語音輸入之設未能存：{{message}}",
       "sections": {
         "serviceSource": "服務之源",
@@ -3148,7 +3261,11 @@
         "preferences": "所好",
         "usageData": "耗用",
         "speakerFilter": "聲紋濾別",
-        "offlineAsr": "離線辨識"
+        "offlineAsr": "離線辨識",
+        "conversation": "語音對談",
+        "shared": "共參辨識與音訊",
+        "dictionary": "私家語音詞典",
+        "dictation": "語音聽寫"
       },
       "serviceSource": {
         "label": "語音服務",
@@ -3156,17 +3273,21 @@
         "localHint": "未登門時不用 Cindy 名籍服務；請連支援即時 ASR 之服務，並設獨立語音憑證。",
         "ariaLabel": "擇語音服務來源",
         "options": {
-          "cindy": "Cindy 官方服務",
-          "byok": "自定語音服務"
+          "cindy": "Cindy 預設",
+          "byok": "自定"
         },
         "optionDescriptions": {
           "cindy": "用 Cindy 名籍之登門狀態，無須設任何金鑰",
-          "byok": "用具 ASR 之能之服務及其獨立語音憑證"
+          "byok": "自擇 Cindy AI 模型或自備即時 ASR 服務",
+          "cindyWithModel": "今用 {{model}} · 無須配鑰"
         },
         "asr": {
           "label": "辨聲模型",
           "hint": "語音轉文字所用之 ASR 模型。",
-          "ariaLabel": "擇語音識別模型"
+          "ariaLabel": "擇語音識別模型",
+          "byokGroup": "自備服務（BYOK）",
+          "cindyModel": "{{model}} · Cindy AI 閘道",
+          "cindyModelWithPrice": "{{model}} · 約 {{price}} / 分"
         },
         "connectionTest": {
           "action": "試連線",
@@ -3241,7 +3362,8 @@
           "codexRealtimeUnsupported": "Codex 登門不可用於即時語音識別，請擇受支援之 ASR 服務。"
         },
         "manageProviders": "往模型供方",
-        "reset": "復預設"
+        "reset": "復預設",
+        "activeDefaultHint": "今用 {{model}} · Cindy 自為擇優更替預設聽寫模型，無須配鑰。"
       },
       "historyToggle": {
         "show": "展近期歷史",
@@ -3303,7 +3425,7 @@
       },
       "interactionSound": {
         "label": "互動示音",
-        "hint": "語音輸入始末時，奏短提示音。",
+        "hint": "語音輸入始末，及通話啟始、斷絕與復通時，奏短提示音。",
         "ariaLabel": "啟閉互動示音"
       },
       "fastActivation": {
@@ -3332,7 +3454,7 @@
         },
         "dictionary": {
           "label": "自定詞典",
-          "hint": "錄常用人名、產品名、術語或易誤識之詞，潤色時優先參酌。",
+          "hint": "錄常用人名、產品名、術語或易誤識之詞，語音對談與聽寫潤飾皆優先參酌。",
           "ariaLabel": "自定詞典",
           "autoLearning": {
             "label": "自學",
@@ -3565,6 +3687,41 @@
             "unavailable": "暫不能得辨識模型，稍後再試。"
           }
         }
+      },
+      "conversation": {
+        "caption": "通用於諸般常事之語音模式與訊息朗讀；夥伴常隨此處，亦得別定對談之法或音色。",
+        "mode": {
+          "label": "常例對談之法",
+          "hint": "即時語音雙工低延直通；語音合成則承本事之模型配 TTS 朗讀。",
+          "realtime": "即時語音",
+          "speech": "語音合成"
+        },
+        "realtimeModel": {
+          "label": "即時語音模型",
+          "hint": "供雙工即時語音對談之用。"
+        },
+        "speechModel": {
+          "label": "語音合成模型",
+          "hint": "供語音合成對談與訊息朗讀之用。"
+        },
+        "voice": {
+          "label": "常例音色",
+          "hint": "選單之中即可試聽其聲。"
+        },
+        "sentencePlayback": {
+          "label": "語音合成逐句朗讀"
+        },
+        "openingGreeting": {
+          "label": "開場問候",
+          "hint": "入場示音既畢，由 AI 致簡短開場問候，示已就緒可言。"
+        },
+        "byok": {
+          "label": "理模型供應商（BYOK）"
+        },
+        "secondarySpeechTitle": "備用：語音合成與訊息朗讀",
+        "secondarySpeechHint": "供訊息朗讀及別擇語音合成之夥伴用。",
+        "secondaryRealtimeTitle": "備用：即時語音模型與音色",
+        "secondaryRealtimeHint": "供別擇即時語音之夥伴用。"
       }
     },
     "sessionImport": {
@@ -3751,6 +3908,40 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_other": "{{count}} 件方行",
+          "awaiting_other": "{{count}} 件待君",
+          "error_other": "{{count}} 件有誤",
+          "idle_other": "{{count}} 件差事在用",
+          "awaitingAtLeast": "{{amount}}+ 件待君",
+          "errorAtLeast": "{{amount}}+ 件有誤",
+          "idleAtLeast": "{{amount}}+ 件差事在用"
+        },
+        "status": {
+          "running": "方行",
+          "awaiting": "待君處置",
+          "error": "有誤",
+          "idle": "閒置"
+        },
+        "close": "闔",
+        "title": "方用 {{provider}} 之差事",
+        "total_other": "凡 {{count}} 件",
+        "menu": "在用之差事",
+        "activeGroup_other": "方動 <qty>{{count}}</qty>",
+        "idleGroup_other": "閒置 <qty>{{count}}</qty>",
+        "tip_other": "凡 {{count}} 件差事用此供方。點閱之",
+        "tipRunning_other": "凡 {{count}} 件差事用此供方，{{running}} 件方行。點閱之",
+        "allShown_other": "已悉示 {{count}} 件",
+        "smartRouting": "智慧路由",
+        "hint": "欲少用此供方，啟差事而易模型。標「智慧路由」者由路由分配，調其路由更有效。",
+        "totalAtLeast": "凡 {{amount}}+ 件",
+        "activeGroupAtLeast": "方動 <qty>{{amount}}+</qty>",
+        "idleGroupAtLeast": "閒置 <qty>{{amount}}+</qty>",
+        "tipAtLeast": "凡 {{amount}}+ 件差事用此供方。點閱之",
+        "tipRunningAtLeast": "凡 {{amount}}+ 件差事用此供方，{{running}} 件方行。點閱之",
+        "recentShown_other": "已示近動 {{count}} 件"
+      },
       "llamacpp": {
         "ownedElsewhere": "模型服務方行於他一 Cindy 執行個體中。請於彼處取下模型或改上下文，或先止該執行個體之服務。",
         "primaryPick": "首薦 · 先試此",
@@ -4419,6 +4610,7 @@
           "engines": "引擎所支",
           "enginesHint": "相容模式由 Cindy 於此機轉換請求，預設為闔，可依需啟之。",
           "engineUnsupported": "不可",
+          "searchModelUnavailable": "此模型須以 Chat Completions 攜 web_search_options。Cindy 對話引擎今未能傳此參數。",
           "engineNotConfigured": "尚未設",
           "engineNoFast": "無 Fast",
           "vision": {
@@ -4664,7 +4856,22 @@
         },
         "retryPlugin": "再試",
         "officialModelPlugins": "官方模型法器",
-        "moreLocal": "更多此機服務"
+        "moreLocal": "更多此機服務",
+        "googleGeminiSubscription": {
+          "subtitle": "藉官方 Antigravity 法器以通 Google Gemini 訂閱，無須 API key。",
+          "preparing": "方備 Antigravity 法器…",
+          "enabling": "方啟 Antigravity 法器…",
+          "installing": "方裝 Antigravity 法器…",
+          "awaitingConsent": "請於確認視窗准許安裝 Antigravity 法器。",
+          "cancelledNote": "既裝 Antigravity 法器，即得通 Google Gemini 訂閱。",
+          "installAction": "安裝 Antigravity 法器",
+          "detecting": "方察 Google Gemini 運行之境…",
+          "connectedHeading": "已通之 Google 名籍",
+          "signInWithGoogle": "以 Google 名籍登入",
+          "addAnotherAccount": "登入他個 Google 名籍",
+          "signingInHint": "請於所啟瀏覽器視窗竟 Google 登入。",
+          "cliSetupHint": "於下安裝本機 Antigravity CLI 後，將自進 Google 登入。"
+        }
       },
       "local": {
         "title": "Ollama",
@@ -5280,6 +5487,31 @@
         "description": "此機所存之 Bot ID、Secret 與 owner 之繫，將盡清除。",
         "confirm": "解繫",
         "cancel": "罷"
+      },
+      "qr": {
+        "description": "以企微掃碼一舉創設機樞，允諾後自存憑證並通連。",
+        "scanned": "已掃碼，請於企微端允諾創建…",
+        "connecting": "正接通企微機樞…",
+        "openLink": "於瀏覽器啟碼頁",
+        "cancel": "罷止",
+        "begin": "掃碼創建並接通",
+        "retry": "重製二維碼",
+        "qrAlt": "企微機樞創建二維碼",
+        "expiresIn": "二維碼尚餘 {{seconds}} 秒",
+        "switchToManual": "已有現成機樞？手錄 Bot ID 與 Secret",
+        "switchToQr": "改以企微掃碼一鍵創建",
+        "openConsole": "啟企微管理台 ↗"
+      },
+      "saved": {
+        "errorHeading": "企微機樞接通未成",
+        "conflictNote": "憑證已存，然此 Bot ID 方為他機所占。",
+        "errorNote": "機樞之約尚在，特一時未通，可徑行重連。",
+        "reconnect": "重連"
+      },
+      "lifecycleAnnouncement": {
+        "label": "上下線之告",
+        "cellLabel": "訊之告",
+        "hint": "上下線時，向 Bot 遣告訊"
       }
     },
     "telegramBot": {
@@ -5713,6 +5945,7 @@
       },
       "health": {
         "configTitle": "輔佐模型皆不可用",
+        "loopReviewUnavailable": "屢調器具，差事或未經模型複核而續行。循環之限仍在。",
         "configDescription": "差事自動命名、置頂差事摘要、Help 與法器差事（如字幕翻譯）皆受其累。請治下列諸弊，或於自擬中擇他可用之模型。",
         "runtimeTitle": "輔佐模型近屢請而敗",
         "runtimeDescription": "或網路、或服務暫有不諧，復常則此示自去。若久而不去，可於自擬中擇他可用之模型。",
@@ -5776,10 +6009,16 @@
     "composer": {
       "title": "書訊",
       "sendShortcut": {
-        "label": "以 {{shortcut}} 遣之",
+        "label": "遣訊捷鍵",
         "hint": "Enter 則遣，Shift+Enter 則換行。",
-        "ariaLabel": "以 {{shortcut}} 遣訊",
-        "hintModifierEnter": "{{shortcut}} 則遣，Enter 則換行。"
+        "hintSmart": "單行 Enter 則遣；多行 {{shortcut}} 則遣，Enter 則換行。",
+        "ariaLabel": "遣訊捷鍵",
+        "hintModifierEnter": "{{shortcut}} 則遣，Enter 則換行。",
+        "options": {
+          "enter": "Enter",
+          "smart": "靈變",
+          "modifierEnter": "{{shortcut}}"
+        }
       },
       "followUp": {
         "label": "行中遣訊之法",
@@ -6367,6 +6606,11 @@
           "action": "新之",
           "updating": "方更新…",
           "installing": "取下已畢，方安裝…",
+          "autoUpdated": "已自行更新至 v{{version}}",
+          "permissionNotice": {
+            "title": "代操此機須重新授權",
+            "body": "cua-driver 已自行更新至 v{{version}}，macOS 須重新授權，方可續操此機。點此往規制。"
+          },
           "toast": {
             "success": "cua-driver 已至最新，本姑娘辦事，君放心。",
             "failed": "cua-driver 更新未成，請稍後再試"
@@ -7716,7 +7960,8 @@
         "deleteFailed": "刪除未成",
         "disconnected": "諸遠端連線已斷",
         "disconnectFailed": "斷開遠端連線未成",
-        "remoteSessionEnded": "遠端裝置已結此遠端差事"
+        "remoteSessionEnded": "遠端裝置已結此遠端差事",
+        "remotePowerControlToggleFailed": "更易遙眠重啟之設未成"
       },
       "control": "控",
       "standbyHint": "此機另一 Cindy 例項方用遠端連線。闔之後，此例項將自行接管。",
@@ -7754,7 +7999,9 @@
         "updateAria": "察理「{{name}}」之更新",
         "offlineReason": "此器已離線",
         "controlOffReason": "未許遙控此器",
-        "notReadyReason": "今狀不可用"
+        "notReadyReason": "今狀不可用",
+        "menuAria": "「{{name}}」之餘者",
+        "deleteOnlineReason": "此器離線方可刪"
       },
       "updateDialog": {
         "title": "更新 · {{name}}",
@@ -7793,6 +8040,31 @@
         "activityTasksAndBackground_one": "此機方有 {{count}} 項事務在行，兼有幕後指令、生成或定時之務。對話事務可於更新後復續，幕後指令與在途生成則徑止。",
         "activityTasksAndBackground_other": "此機方有 {{count}} 項事務在行，兼有幕後指令、生成或定時之務。對話事務可於更新後復續，幕後指令與在途生成則徑止。",
         "activityBackgroundOnly": "此機無在行對話事務，然有幕後指令、生成或定時之務方行，重啟將徑止之。"
+      },
+      "remotePowerControl": "允許遠端休眠與重新啟動",
+      "remotePowerControlHint": "預設關閉，以防意外斷電或中斷執行中的任務。開啟後，同帳號下的其他裝置經二次確認可請求本機休眠或重新啟動；遠端喚醒（WOL）無需開啟此開關。",
+      "wol": {
+        "wakeButton": "遠端喚醒",
+        "wakeAria": "透過區域網路遠端喚醒 {{name}}",
+        "waking": "喚醒中…",
+        "waitingOnline": "候其上線…",
+        "sent": "已向「{{name}}」發喚醒封包，候其上線…",
+        "alreadyOnline": "「{{name}}」已上線。",
+        "proxyUpdateRequired": "請先升級同一區域網路內上線電腦的 Cindy，再使用區域網路遠端喚醒。",
+        "rateLimited": "操作過於頻繁，請稍後再試。",
+        "noLanProxy": "目前同一區域網路內沒有可用的上線 Cindy 電腦可喚醒此裝置。",
+        "failed": "未能喚醒「{{name}}」。",
+        "sleepButton": "遠端休眠",
+        "sleepAria": "讓 {{name}} 進入休眠",
+        "sleepConfirmTitle": "讓「{{name}}」進入休眠？",
+        "sleepConfirmDescription": "「{{name}}」將立即進入休眠並暫停遠端連線，執行中的任務可能會被中斷。",
+        "sleepConfirmAction": "確認休眠",
+        "sleepSent": "已向「{{name}}」傳送休眠指令。",
+        "sleepDisabled": "「{{name}}」未開啟允許遠端休眠與重新啟動。",
+        "sleepFailed": "未能讓「{{name}}」進入休眠。",
+        "trustedProxy": "代喚之機",
+        "trustedProxyAria": "許 {{name}} 存本機網口之籍以代發喚醒",
+        "trustedProxyFailed": "更易代喚授權未成。"
       }
     },
     "imBot": {
@@ -9010,6 +9282,10 @@
         "shortcut": "預設之鍵與「{{name}}」相衝而避讓，點右可另定",
         "voice": "預設之鍵與聲入捷徑相衝而避讓，點右可另定"
       },
+      "openCompanion": {
+        "label": "啟同伴之談",
+        "description": "啟此同伴主談，置游標於書訊處。"
+      },
       "quickSwitchRange": {
         "label": "速赴第 1–9 可見差事",
         "description": "長按修飾鍵顯側欄序號，展之可逐項自定或除",
@@ -9021,6 +9297,10 @@
         "terminalPreferCtrl": {
           "label": "內置終端優先受 Ctrl 捷徑",
           "description": "焦點在終端時，留 Shell、Vim、Tmux 之 Ctrl+B/C/E/K/N/F/R 等鍵，獨留 Ctrl+` 以出。"
+        },
+        "vimMode": {
+          "label": "Vim 之法",
+          "description": "非書寫時或輸入框常態下，按 f 顯可點擊處之捷徑標；於談話輸入框按 Esc 入常態，行 w/b/e/$/^/d/y/c 諸法。"
         },
         "voiceInput": {
           "label": "聲入捷徑",
@@ -10006,6 +10286,7 @@
         "deleteDone": "作品資料已移入回收站",
         "deleteFailed": "刪之未成",
         "pickFailed": "所擇之處不可用",
+        "noFileIdentity": "此磁碟不供檔案身分之識，作品庫於此不能穩妥讀寫；請擇本機硬碟上之目錄（NTFS / APFS）",
         "installLocationLabel": "作品庫存放之處",
         "installLocationDefault": "常例(Cindy 所管之處)",
         "installLocationPickedPrefix": "已擇：",
@@ -10197,11 +10478,67 @@
         "projectLoading": "方讀案之開關…",
         "projectReadFailed": "案之開關讀取未成，請再試。"
       },
+      "reviews": {
+        "tab": "評",
+        "edit": "改評",
+        "noText": "暫無文評",
+        "moderationPending": "待審 · 惟己可見",
+        "moderationRejected": "審而未准 · 惟己可見",
+        "noPublicReviews": "尚無公開評語",
+        "title": "星評",
+        "view": "閱評",
+        "mine": "吾評",
+        "all": "眾評",
+        "reviewPlugin": "評 {{name}}",
+        "rating": "星數",
+        "stars_one": "{{count}} 星",
+        "stars_other": "{{count}} 星",
+        "textOptional": "評語（可略）",
+        "submit": "呈評",
+        "update": "更評",
+        "cancel": "取消",
+        "action": "評",
+        "distribution": "評分分布",
+        "open": "評法器",
+        "collapse": "收評",
+        "choosePlugin": "擇所評法器",
+        "loading": "正讀評…",
+        "loadFailed": "未能讀取或存評。",
+        "notInstalled": "裝此法器即可評。",
+        "more": "再載",
+        "count": "{{count}} 人評",
+        "score": "{{value}} · {{count}} 人評",
+        "anonymousToggle": "匿名",
+        "anonymousAuthor": "匿名使用者",
+        "noReviews": "尚無評價",
+        "publicName": "將署 {{name}} 公之",
+        "signIn": "登入即可評此法器。"
+      },
       "usage": {
         "downloadExplanation": "累計下載請求次數：每成功取得安裝包下載位址，計一次，含更新、重新安裝及重取位址之重試；非成功安裝之數。",
         "downloadsValue": "取下 {{value}}",
         "usesValue": "用 {{value}}",
-        "usesExplanation": "今共享範圍內各版本累計之工具呼叫次數。"
+        "usesExplanation": "今共享範圍內各版本累計之工具呼叫次數。",
+        "author": {
+          "title": "活躍裝置",
+          "average": "近 7 日均數",
+          "caption": "以 UTC 計日。一裝置可見於數項，總數每日僅計每裝置一次。",
+          "kind": "分項",
+          "below_minimum": "少於 5",
+          "suppressed": "已隱",
+          "unavailable": "尚無資料",
+          "kinds": {
+            "total": "總數",
+            "tool": "工具呼叫",
+            "execution": "執行",
+            "main-view": "法器頁",
+            "panel": "側欄面板",
+            "task-view": "任務頁",
+            "card-action": "卡片操作",
+            "control-point": "控制點",
+            "engine-turn": "引擎回合"
+          }
+        }
       },
       "contribution": {
         "unreadReview": "有新處置之果",
@@ -10931,6 +11268,60 @@
         "openAria": "觀並設本器之詳（遙觀桌面、SSH 及通途）",
         "controlOff": "未啟遙御"
       }
+    },
+    "iconEditor": {
+      "title": "修器徽",
+      "edit": "改徽",
+      "sectionLabel": "徽記",
+      "default": "復舊制",
+      "defaultPlatformHint": "舊制（隨本機系統）",
+      "defaultCloudHint": "舊制（官署雲機）",
+      "ownImage": "自備圖樣",
+      "imageError": "此圖不辨，請易 PNG、JPG 或 WebP。",
+      "cancel": "罷",
+      "save": "存",
+      "presets": {
+        "cindy": "Cindy 雲機",
+        "laptop": "行囊機",
+        "desktop": "案頭機",
+        "pc-case": "主機",
+        "server": "樞機",
+        "cloud": "雲端",
+        "smartphone": "掌機",
+        "tablet": "手版",
+        "terminal": "端機",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "私宅",
+        "building": "官署",
+        "briefcase": "公幹",
+        "globe": "遠域",
+        "sparkles": "主器",
+        "rocket": "構築頒行",
+        "wrench": "修治調校",
+        "shield": "守禦專用",
+        "bot": "智械主機",
+        "gamepad": "試機",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "樹莓派",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "袖珍機",
+        "handheld": "掌中器"
+      },
+      "defaultDetectedHint": "常制 · 辨為 {{label}}"
     }
   },
   "accountDeletion": {
@@ -11395,6 +11786,7 @@
     "modelWeeklyLabel": "{{model}} 週限",
     "usedPercent": "已耗 {{percent}}%",
     "remainingPercent": "餘 {{percent}}%",
+    "exhausted": "已盡",
     "resetIn": "{{duration}}後復初",
     "resetPending": "候重置資料更新",
     "resetAt": "{{at}} 復初",
@@ -11417,7 +11809,9 @@
     "paceTrendFast": "依今均速，偏快（約略之勢）",
     "paceTrendNormal": "依今均速，如常（約略之勢）",
     "paceTrendSlow": "依今均速，偏慢（約略之勢）",
-    "includedLabel": "內含 {{name}}"
+    "includedLabel": "內含 {{name}}",
+    "capacityLine": "尚餘 {{remaining}} / 滿額 {{full}}（約 {{tokens}} token）",
+    "capacityLineNoTokens": "尚餘 {{remaining}} / 滿額 {{full}}"
   },
   "usageDetails": {
     "durationSeconds": "{{value}}秒",
@@ -11624,7 +12018,6 @@
     "historyForwardUnavailable": "無後一差事",
     "minimize": "斂之",
     "maximize": "展盡",
-
     "restore": "復原",
     "close": "闔",
     "menuItems": {
@@ -13127,7 +13520,10 @@
         "label": "點名同伴",
         "allBots": "諸同伴",
         "groupBuddyTag": "群中同伴",
-        "allBotsHint": "僅同伴"
+        "allBotsHint": "僅同伴",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "啟私談",
+        "copyName": "錄其名"
       },
       "composer": {
         "label": "群議之訊",
@@ -13863,6 +14259,8 @@
       "title": "立同伴",
       "generate": "造同伴",
       "modelRequired": "請於上方擇可用模型，乃續。",
+      "remoteDefaultModelRequired": "請於「{{device}}」先擇同伴可用之預設模型，再試。",
+      "remoteCreateUnconfirmed": "「{{device}}」建伴與否未明。可重試，以啟原同伴。",
       "modelFollowsDefault": "從同伴預設模型。",
       "modelForThisBot": "此擇僅用於此同伴。",
       "duplicateName": "已有同名同伴，易一易辨之名可也。",
@@ -14328,11 +14726,15 @@
         "add": "增即時聲模型",
         "off": "用語音合成",
         "proTitle": "即時語音·上階",
-        "proCostHint": "上階之選，聽辨解意尤精，資費高於常階，悉按實耗自計。",
+        "standardCostHint": "常階應答迅捷而費省，通常約每分鐘 {{price}}（按實際 token 用量計費，隨對話疏密與時長浮動）。",
+        "proCostHint": "上階（Pro）聽辨解意尤精，通常約每分鐘 {{price}}（按實際 token 用量計費，單價高於常階，隨對話疏密與時長浮動）。",
+        "standardOptionHint": "通常約每分鐘 {{price}} · 常階，應答迅捷、按實耗計費",
+        "proOptionHint": "通常約每分鐘 {{price}} · 上階，聽辨解意尤精、按實耗計費",
         "byokHint": "亦許自備 OpenAI、阿里雲百煉、智譜 GLM 及諸相容驛站之密鑰。",
         "manageByok": "自備密鑰"
       },
       "openConversation": "啟言談",
+      "dragFloatingBar": "曳以移位，再擊復原",
       "inCallWith": "正與 {{name}} 通話",
       "showDetails": "展通話錄",
       "hideDetails": "收通話錄",
@@ -14352,6 +14754,9 @@
       },
       "settingsTitle": "聲",
       "openSettings": "語音規制",
+      "expand": "展",
+      "collapse": "收",
+      "tapForMoreHint": "點此覽通語錄並調設定",
       "startConversation": "始語音言談",
       "settingsHint": "以合成語音通話，則通話與誦讀消息同用下列模型及音色。",
       "previewNeedsChat": "與同伴始言談後方可試聽。",
@@ -14423,6 +14828,7 @@
         "busy": "語音正為他處通話、朗讀、試聽或聽寫所占，請畢之再試。",
         "connection": "語音連線中斷，未遣之文已留。",
         "microphone": "麥克風已止，請查權柄與裝置連線後再續。",
+        "quota": "限額或餘資不足，請察供方帳戶或易他模型。",
         "send": "此訊未獲接收，文已留。",
         "speech": "回覆朗讀未成，文字回覆仍留言談中。",
         "speechTimeout": "聲應逾時"
@@ -14448,6 +14854,20 @@
       "callHistoryTitle": "聲通",
       "you": "君",
       "companion": "同伴",
+      "companionOverride": {
+        "globalSummaryTitle": "今全域語音之設",
+        "globalUnconfigured": "未設可用語音模型",
+        "openGlobalSettings": "修全域語音之設",
+        "modeLabel": "對談之法",
+        "modeHint": "常隨全域；若欲此夥伴獨用即時語音或語音合成，可於此別定。",
+        "followGlobalMode": "隨全域（{{mode}}）",
+        "voiceLabel": "夥伴音色",
+        "followGlobalVoice": "隨全域（{{voice}}）",
+        "voiceFallbackNotice": "前所存自訂音色與今全域模型不合，已復歸全域音色，君可另擇之。",
+        "modeModelUnavailable": "此對談之法未設可用模型，請先赴全域語音設之。",
+        "resetToGlobal": "復歸隨全域",
+        "footerHint": "此處唯存此夥伴之對談法與音色別定；模型、語速與逐句朗讀皆統於「設定 → 聲語」。"
+      },
       "callInProgress": "方通話",
       "callSendFailed": "遣送未成，原話已留。",
       "handoff": {
@@ -14460,7 +14880,15 @@
       "taskFromCall": "通話所生之事",
       "viewTaskProgress": "覽進度",
       "liveDraft": "方辨識",
-      "questionDraft": "待確認"
+      "questionDraft": "待確認",
+      "refreshModels": "重新整理語音模型",
+      "protocols": {
+        "openai": "OpenAI 語音合成",
+        "elevenlabs": "ElevenLabs",
+        "minimax": "MiniMax",
+        "qwen-tts": "Qwen3-TTS",
+        "dashscope-tts": "DashScope 語音合成"
+      }
     },
     "dmThread": {
       "newReply": "有新答",
@@ -14746,7 +15174,15 @@
           "attachmentsOmitted_other": "⚠️ 尚有 {{count}} 件附件未遣（企業微信每次至多遣 {{max}} 件）。",
           "filesRejected_other": "⚠️ 有 {{count}} 卷附件未遣（不在當前工作目錄內，或無從核驗）。",
           "imagesUnresolved_other": "⚠️ 有 {{count}} 幅圖未遣（圖已不存，或不可讀）。",
-          "attachmentsFailed_other": "⚠️ 有 {{count}} 件附件遣送未成，請稍後再試。"
+          "attachmentsFailed_other": "⚠️ 有 {{count}} 件附件遣送未成，請稍後再試。",
+          "cardPrevPage": "前頁",
+          "cardNextPage": "次頁",
+          "cardPageDesc": "第 {{current}}/{{total}} 頁",
+          "thinking": "思索中…",
+          "lifecycleOnline": "🟢 Cindy 企微機樞已上線，傳言即可敘談。",
+          "lifecycleOffline": "⚪ Cindy 企微機樞已下線。",
+          "welcomeBound": "安好！Cindy 企微機樞已備妥，直傳訊息即可啟談，發 /help 可覽諸令。",
+          "welcomeUnbound": "安好！傳一言即可定本機之主並啟用 Cindy，發 /help 可覽諸令。"
         }
       },
       "telegram": {
@@ -15053,12 +15489,16 @@
       "wecom": {
         "slash": {
           "new": "🌱 新差事已啟，前文已清。",
-          "help": "🤖 可用之令：\n\n/new         新開差事\n/stop        止今之差事\n/exctr       罷接管\n/help        覽說明\n\n差事方行時，遣 `!stop` 可止之，並清待發之訊。",
-          "unknownCommand": "未識之令 `{{cmd}}`。可用之令：/new、/stop、/exctr、/help",
+          "help": "🤖 可用之令：\n\n/new         新開差事\n/project     移至某案之目錄行事（於 bot 此端運行，不接掌桌面端）\n/model       換一模型登場\n/permission  調權柄之式（auto / bypass / ask 等）\n/session     列桌面端近日差事，擇其一即接掌續談\n/ctr         遠端接掌桌面端之某案（接掌中再遣，可徑換差事）\n/exctr       罷接管\n/settings    覽今之案、Agent、模型、思之深淺、權柄\n/stop        止今之差事\n/help        覽說明\n\n差事方行時，遣 `!stop` 可止之，並清待發之訊。",
+          "unknownCommand": "未識之令 `{{cmd}}`。可用之令：/new、/project、/model、/permission、/session、/ctr、/exctr、/settings、/stop、/help",
           "detachedBySlash": "🚪 接管已罷，後訊歸企業微信言談。",
           "detachedByRevoke": "⚠️ 桌面端已收回接管，後訊歸企業微信言談。",
           "notAttached": "今無接管之差事。",
-          "companionManagedCommand": "🧭 此連線已付同伴，模型、權柄與工作目錄皆從同伴之設。請於 Cindy 同伴之設中改之。"
+          "companionManagedCommand": "🧭 此連線已付同伴，模型、權柄與工作目錄皆從同伴之設。請於 Cindy 同伴之設中改之。",
+          "settings": "⚙️ 今之所設\n\n案：{{workspace}}\nAgent：{{agent}}\n模型：{{model}}\n思之深淺：{{effort}}\n權柄：{{permission}}\n\n欲改則遣 /project、/model、/permission～",
+          "settingsCompanion": "⚙️ 今之所設（同伴）\n\n案：{{workspace}}\nAgent：{{agent}}\n模型：{{model}}\n思之深淺：{{effort}}\n權柄：{{permission}}\n\n模型、權柄與工作目錄皆從同伴之設，請於 Cindy 之同伴規制中修之。",
+          "companionDmNew": "🧭 此乃同伴之主言談，一以貫之，不另開差事。欲易話頭，徑言即可；需別辦之事，同伴自開幕後差事。",
+          "companionLaneNew": "🌱 已為此群另啟言談，前文收之，從頭來過~"
         },
         "agent": {
           "completedNoText": "✅ 差事已畢（此輪無文字）",
@@ -15100,7 +15540,13 @@
           },
           "ask": {
             "noOptionsHint": "_請徑以文字覆之。_",
-            "resolved": "✅ 已擇：{{option}}"
+            "resolved": "✅ 已擇：{{option}}",
+            "multi": {
+              "title": "❓ 數事待君確認",
+              "multiSelectHint": "（可多擇）",
+              "submitLabel": "呈答",
+              "selectedMark": "✅ "
+            }
           },
           "plan": {
             "title": "📋 行事之計",
@@ -15148,7 +15594,25 @@
             "sessionBusyOldCardPlaceholder": "⏳ 此差事方行，請稍後再試。",
             "sessionBusyPrompt": "⏳ **{{sessionTitle}}** 方行，請待此輪畢。",
             "takeoverLoadingPrompt": "⏳ 方接管 **{{sessionTitle}}**…",
-            "newSessionWelcomePrompt": "✨ 已於 **{{workspaceName}}** 新開差事，可遣首令。"
+            "newSessionWelcomePrompt": "✨ 已於 **{{workspaceName}}** 新開差事，可遣首令。",
+            "recentSessions": {
+              "title": "🕑 近日差事",
+              "hint": "點其一即接掌續談（諸案依時序列）· 欲依案擇之用 /ctr · 🚪 退出以罷",
+              "emptyBody": "_桌面端尚無活躍之差事~ 請先於桌面端開其一再來_"
+            }
+          },
+          "project": {
+            "title": "📂 移案之目錄",
+            "hint": "**當前**：{{name}}\n擇一案，其後之訊即於彼目錄行事（上下文重開，模型與權柄之設仍存）",
+            "emptyBody": "_桌面端尚無活躍之案工作區~ 請先於桌面端啟一案再來_",
+            "btnDialogue": "💬 歸言談",
+            "btnCancel": "🚪 罷",
+            "resolvedPick": "📂 已移至 **{{name}}** —— 新上下文已備，徑遣令即行。欲歸尋常言談，遣 /project 擇「歸言談」",
+            "resolvedDialogue": "💬 已歸言談目錄，上下文重始~",
+            "resolvedCancel": "🚪 未移，一仍其舊",
+            "switchFailed": "❌ 未能移：{{reason}}（目錄或已遷移或刪除）",
+            "attachedUnsupported": "🎮 君方以 /ctr 接掌桌面端之差事——接掌之際，訊徑入彼差事，無須 /project。欲移案，先以 `/exctr` 罷接掌",
+            "dialogueName": "言談（託管目錄）"
           }
         },
         "interaction": {
@@ -15815,6 +16279,7 @@
       "addRemoteProject": "增遠端之案"
     },
     "modelSelector": {
+      "accountPoolAlias": "帳號池別名",
       "displayPricing": {
         "components": {
           "text": "文",
@@ -15908,7 +16373,7 @@
         "free": "限時無償",
         "discount": "省 {{percent}}%",
         "perMillion": "模型標準之價",
-        "fixedFx": "按定匯 1 USD = 6.7 CNY 約計",
+        "fixedFx": "按參考匯率約計",
         "subscriptionEstimate": "價值估算，非實際帳單",
         "discountedVsStandard": "折扣之中，較標準價省 {{percent}}%"
       },
@@ -16806,6 +17271,9 @@
       "directDoneToast": "已清理 {{count}} 個 worktree，釋放約 {{size}}",
       "directNothingRemoved": "所選 worktree 目前不可自動清理",
       "directFailed": "清理 worktree 失敗"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -16975,6 +17443,7 @@
     "jumpToBottom": "至底",
     "prevMessageJump": "至上一問：{{preview}}",
     "askUserQuestion": {
+      "recommended": "所薦",
       "unanswered": "未答",
       "withdrawn": "無須再答",
       "withdrawnDraft": "此問無須再答。\n{{reason}}\n草稿尚存，可另作補充傳送。",
@@ -17053,6 +17522,27 @@
         "search_other": "尋索 {{count}} 次",
         "list_one": "列目錄 {{count}} 次",
         "list_other": "列目錄 {{count}} 次"
+      },
+      "rhythm": {
+        "label": "勞作節律",
+        "phase": "第 {{index}} 段，凡 {{total}} 段",
+        "running": "方行",
+        "steps_one": "凡 {{count}} 步",
+        "steps_other": "凡 {{count}} 步",
+        "kind": {
+          "thinking": "思",
+          "looking": "閱",
+          "acting": "行",
+          "editing": "改",
+          "failed": "謬"
+        },
+        "edited": "改 {{files}}",
+        "editedMore_one": "改 {{files}} 等 {{count}} 卷",
+        "editedMore_other": "改 {{files}} 等 {{count}} 卷",
+        "failedStep": "謬：{{step}}",
+        "openPhase": "點之即至此段",
+        "openFailure": "點之以觀謬誤之步",
+        "openFirstFailure": "觀首謬之步"
       }
     },
     "agentTask": {
@@ -17109,11 +17599,15 @@
       "label_other": "新訊 {{count}} 條"
     },
     "messageNavRail": {
+      "onlyMine": "但觀吾問",
+      "showAll": "盡顯諸問",
       "you": "君",
       "aria": "問目導覽",
       "jumpAria": "至第 {{index}} 問：{{preview}}",
       "attachmentOnly_one": "附卷 {{count}} 件",
       "attachmentOnly_other": "附卷 {{count}} 件",
+      "hiddenEarlierOwn_one": "其前尚有汝 {{count}} 問",
+      "hiddenEarlierOwn_other": "其前尚有汝 {{count}} 問",
       "hiddenEarlier_one": "其前尚有 {{count}} 問",
       "hiddenEarlier_other": "其前尚有 {{count}} 問"
     },
@@ -17183,6 +17677,7 @@
       "failed": "圖生成未成，請再試"
     },
     "errorBanner": {
+      "companionModelRequired": "請為此言談擇可用模型，或於主力電腦「規制 → 模型供方 → 智能路由 → 同伴之模型」設定後，重試原訊息。",
       "codexHelperUnavailable": "此差事已啟用 cindy_helper，然今不可用；差事結果或無法回傳。",
       "codexHelperUnverified": "未能核實此差事之 cindy_helper 是否可用；差事結果或無法回傳。",
       "requestFormatError": "應用程式所發請求格式有謬，此答未能竟。",
@@ -17191,6 +17686,7 @@
       "piRetryHistoryUnavailable": "此信未發。Pi 讀舊錄以發信時失誤。可再試，或另啟任務。",
       "upstreamStatusError": "模型供方返異（HTTP {{status}}），此覆未竟。",
       "messageNotSent": "此信未發。",
+      "acpPluginUpdateInterrupted": "引擎法器因更新而止，本輪中斷。重啟後，可於原任務續行。",
       "replyFailed": "答未竟",
       "queuedSendRecovery": "前訊未遣。點「再試」可依原樣遣發。若遣新訊，則取代前訊。",
       "retryTitle": "再遣末一訊",
@@ -17200,6 +17696,9 @@
       "usageLimitAutoContinueTitle": "耗用上限重置之時，若君尚未處置，此差事將自續",
       "usageLimitAutoContinueCancel": "罷",
       "usageLimitAutoContinueCancelTitle": "罷其自續；謬誤與再試仍留",
+      "networkRecoveryAutoContinue": "待網路復通後自續",
+      "networkRecoveryRemoteDeviceAutoContinue": "待裝置重連後自續",
+      "networkRecoveryAutoContinueTitle": "網路復通之時，若君尚未處置，此差事將自續",
       "usageLimitReached": "模型名籍，耗用已達上限",
       "usageLimitReachedWithReset": "模型名籍，耗用已達上限，預計於 {{resetAt}} 恢復。",
       "usageLimitReachedNoReset": "模型名籍，耗用已達上限。請俟上限重置，或易他模型，再試。",
@@ -17323,6 +17822,10 @@
       "later": "暫不續",
       "continueFailed_one": "有 {{count}} 件差事未能續，可開差事再試。",
       "continueFailed_other": "有 {{count}} 件差事未能續，可開差事再試。"
+    },
+    "interruptedAutoResume": {
+      "resumedToast": "已自續前番中斷之差事 {{count}} 件",
+      "waitingNetworkToast": "查得前番中斷之差事 {{count}} 件，將於網路復通後自續"
     },
     "unreadFailedScheduleBanner": {
       "modelCatalogUnconfirmed": "模型清單暫未能核實。已保留所選模型，可刷新清單後重試。",
@@ -17494,6 +17997,8 @@
       "fetchFailed": "自遠端取卷未成",
       "notFound": "遠端無此卷",
       "outsideWorkdir": "此卷在差事工作目錄之外，遠端差事暫不能存取；可把交付副本置差事目錄而後開之",
+      "forbidden": "限於安防之規，此遠端路徑不可存取",
+      "dirOutsideWorkdir": "此目錄在差事工作目錄之外，不可於側欄檔案瀏覽器中定位；可右擊擇「取下至此機」",
       "staleCopy": "遠端連線不可用，已示此機舊存副本(或非最新)",
       "staleBadge": "舊存副本",
       "downloadToLocal": "取下至此機",
@@ -17745,7 +18250,7 @@
         }
       },
       "compact": {
-        "savedTokens": "省 {{tokens}} tokens",
+        "tokensBeforeAfter": "{{before}} → {{after}} tokens",
         "manual": "手壓縮",
         "auto": "自壓縮",
         "aria": "言談已壓縮"
@@ -17755,6 +18260,7 @@
         "labelFailed": "重連未成",
         "labelNeutral": "重連",
         "labelUsageReset": "耗用已復，已自續",
+        "labelNetworkRecovered": "網路已復，已自續",
         "detail": {
           "reason": "中斷之由",
           "attempt": "此番再試 {{attempt}}/{{total}}",
@@ -17920,10 +18426,23 @@
       "botSentNamed": "同伴「{{name}}」所遣",
       "groupThreadSent": "「{{name}}」於群聊「{{group}}」之話題所遣",
       "groupRequestSent": "自群「{{group}}」· {{name}}",
+      "groupViewChat": "觀群議",
       "orcaFromLead": "Lead 之訊",
       "orcaFromWorker": "Worker 之訊",
       "orcaFromWorkerBatch": "系統所報 Worker 結果凡 {{count}}",
       "orcaFromWorkerNamed": "Worker「{{role}}」之訊",
+      "agentSender": {
+        "lead": "Lead",
+        "worker": "Worker",
+        "workers": "Worker 所報凡 {{count}}",
+        "task": "他差事",
+        "autoDone": "Worker 事畢，自動回報",
+        "autoFailed": "Worker 中輟 · 自動回報",
+        "openWorker": "於協同欄觀之",
+        "openTask": "啟此差事",
+        "expand": "展全文",
+        "collapse": "收之"
+      },
       "hookChannelFrom": "自 {{channel}} 來",
       "deviceSentMobileNamed": "自手機「{{name}}」所遣",
       "deviceSentMobile": "自手機所遣",
@@ -17953,6 +18472,7 @@
       "editStopTimeout": "候差事停止逾時，請稍後再試",
       "editQueueNotEmpty": "差事有排隊之訊，請先遣出或移除，再修",
       "editNotLast": "差事中已有更新之訊，此條非末條，不能修而重遣",
+      "editQueuedBatchFollower": "此訊與前諸訊同輪發出，請退此輪而重發。",
       "editPendingPersist": "此訊尚未遣出，暫不能修而重遣",
       "editFailed": "修而重遣未成，請再試",
       "editCancel": "罷",
@@ -18008,9 +18528,11 @@
         "summaryEmpty": "此訊以後未察案卷改動，續之則除後續言談錄。",
         "summaryEmptyWithNote": "後續之訊將棄。",
         "runningNotice": "差事猶方行。確認後先止差事，再依最新之狀回退。",
+        "batchRunningNotice": "差事方行，請先止之，再回退此組消息。",
         "runningQueueNotice": "排隊之訊留而暫停，不自遣。",
         "summaryPrefix": "凡 {{count}} 卷，",
         "linesSuffix": "行",
+        "queuedBatchMessages": "同輪以下諸訊將一併撤回：",
         "errorHint": "提示：可 fork 一新差事續修。",
         "cancel": "罷",
         "confirm": "確認回退",
@@ -18721,7 +19243,7 @@
         "tasksLoadFailed": "暫讀 {{device}} 上之差事不得，方自動再試…",
         "tasksPartiallyFailed": "暫讀 {{device}} 上之差事不得，方自動再試；先示已載者",
         "devicesLoading": "方讀遠端裝置…",
-        "remoteSettings": "遠端連線規制",
+        "manageDevices": "理裝置",
         "multiSelect": "兼選",
         "deselect": "去勾",
         "menuTrigger": "差事範圍",
@@ -18790,12 +19312,14 @@
         "flat": "平列",
         "device": "機",
         "dialogue": "言談",
-        "automation": "自運"
+        "automation": "自運",
+        "im": "即時通訊"
       },
       "filterGroupByHint": {
         "device": "最外之層",
         "dialogue": "無案之差事",
-        "automation": "自運所行之差事"
+        "automation": "自運所行之差事",
+        "im": "即時通訊所來之差事"
       },
       "filterGroupByDeviceManualTip": "手動排序時，暫不能依裝置分組",
       "deviceGroup": {
@@ -18855,7 +19379,8 @@
       "hideOptions": {
         "automations": "自動之務",
         "taskCreated": "他差事所立之務",
-        "teammates": "同伴之務"
+        "teammates": "同伴之務",
+        "im": "即時通訊之務"
       },
       "filterCreatorsNone": "皆不示",
       "filterSelectedCreators": "已擇 {{count}} 位",
@@ -18871,8 +19396,11 @@
       "taskInfoSummarySeparator": "、",
       "taskInfo": {
         "harness": "Harness 圖標",
-        "project": "案徽與名",
+        "project": "案徽",
+        "projectName": "案名",
+        "automation": "自運徽",
         "teammate": "同伴像",
+        "remote": "遠機徽",
         "time": "時",
         "pr": "PR 之狀",
         "worktree": "worktree",
@@ -19142,7 +19670,8 @@
         "compactResumeFirst": "請先遣一訊以續此差事，再壓縮上下文。",
         "compactNothing": "無可壓縮者",
         "sessionBranches": "差事分支",
-        "copySessionLink": "錄差事連結"
+        "copySessionLink": "錄差事連結",
+        "mutedByProject": "隨業"
       },
       "sessionBranches": {
         "title": "差事分支",
@@ -19175,6 +19704,10 @@
         "rename": "案易名",
         "pin": "置頂此案",
         "unpin": "解置頂此案",
+        "hideProject": "隱專案",
+        "hideProjectTitle": "自專案錄隱「{{name}}」乎？",
+        "hideProjectDescription": "{{path}} 中文件及歷次任務皆存。於「搜尋」可閱舊任務，已歸檔者亦可查。",
+        "hideProjectFailed": "專案未能隱。",
         "removeFromSidebar": "自 Cindy 移除此案…",
         "removeFromSidebarConfirmTitle": "自 Cindy 移除「{{name}}」乎？",
         "removeFromSidebarConfirmDescription": "未歸檔之差事凡 {{count}}，仍可於「對話」續辦。",
@@ -19211,7 +19744,8 @@
         "project": "案",
         "dialogue": "言談",
         "automation": "自運",
-        "device": "機"
+        "device": "機",
+        "im": "即時通訊"
       },
       "taskStatusHeading": "差事狀態",
       "taskStatus": {
@@ -19252,7 +19786,7 @@
             "body": "當親為者皆已理畢，出戶行行，沐日之光。"
           },
           "moon": {
-            "title": "可安寢矣",
+            "title": "且享片時清靜",
             "body": "暫無待君之務，新果既至，復見於此。"
           },
           "sprout": {
@@ -19269,6 +19803,7 @@
           }
         },
         "snoozeFailed": "無法儲存稍後處理時間，請檢查連線並確認任務所在電腦已更新。",
+        "completeFailed": "無法儲存「完成」，請檢查連線後重試。",
         "hours": "{{count}} 小時後",
         "hours_one": "{{count}} 小時後",
         "hours_other": "{{count}} 小時後",
@@ -19320,7 +19855,40 @@
             "viewAutomations": "覽自動差事",
             "connectGithub": "連線 GitHub",
             "openGithubPlugin": "啟 GitHub 法器",
-            "openWorktreeCleanup": "前往處治"
+            "openWorktreeCleanup": "前往處治",
+            "resolveWithAi": "交 AI 處治"
+          },
+          "automationSubscriptionLimitedUntilDesc": "訂閱用量已罄，約於 {{resetAt}} 復原。",
+          "automationSubscriptionLimitedDesc": "訂閱用量已罄，可易模型之源，或候其復原。",
+          "automationSubscriptionAuthDesc": "所繫訂閱帳號須重登，或今不可用。",
+          "automationPrCheckAuthDesc": "GitHub 憑信已失，前檢受阻。",
+          "automationModelUnavailableDesc": "所擇模型或路徑今不可用。",
+          "automationSessionRebuildDesc": "此自動差事須先重建，方可運行，擇「立即運行」以重試。",
+          "automationPluginEngineDesc": "此自動差事行於法器引擎，暫不支持定時運行，請易以他模型而重試。",
+          "automationAuthExpiredDesc": "行差授權已失，須重核準。",
+          "automationMultiSubscriptionLimitedUntilDesc": "涉：{{names}}。最早約於 {{resetAt}} 復原。",
+          "automationMultiMixedDesc": "{{reasons}}。涉：{{names}}。",
+          "reasonSeparator": "、",
+          "automationMultiSubscriptionLimitedTitle_other": "{{count}} 樁自動差事因訂閱用量已罄受阻",
+          "automationMultiSubscriptionAuthTitle_other": "{{count}} 樁自動差事須重登訂閱帳號",
+          "automationMultiMissingPluginTitle_other": "{{count}} 樁自動差事缺所賴法器",
+          "automationMultiPrCheckAuthTitle_other": "{{count}} 樁自動差事因 GitHub 憑信失效受阻",
+          "automationMultiPrecheckTitle_other": "{{count}} 樁自動差事前檢未過",
+          "automationMultiModelUnavailableTitle_other": "{{count}} 樁自動差事所擇模型不可用",
+          "automationMultiSessionRebuildTitle_other": "{{count}} 樁自動差事須重建",
+          "automationMultiPluginEngineTitle_other": "{{count}} 樁自動差事不可行於法器引擎",
+          "automationMultiAuthExpiredTitle_other": "{{count}} 樁自動差事授權已失",
+          "automationReasonSegment": {
+            "subscriptionLimited_other": "訂閱用量已罄 {{count}} 樁",
+            "subscriptionAuth_other": "訂閱帳號有礙 {{count}} 樁",
+            "missingPlugin_other": "缺法器 {{count}} 樁",
+            "prCheckAuth_other": "GitHub 憑信失效 {{count}} 樁",
+            "precheck_other": "前檢未過 {{count}} 樁",
+            "modelUnavailable_other": "模型不可用 {{count}} 樁",
+            "sessionRebuild_other": "差事重建 {{count}} 樁",
+            "pluginEngine_other": "法器引擎受限 {{count}} 樁",
+            "authExpired_other": "授權已失 {{count}} 樁",
+            "execution_other": "行而未成 {{count}} 樁"
           }
         }
       },
@@ -19715,7 +20283,20 @@
         "fetchingRemote": "方取下 {{percent}}%（{{received}} / {{total}} · {{speed}}）",
         "readErrorOffline": "與遠端裝置之連線已斷，此卷尚無此機快取。復連後再試",
         "readErrorRemoteFsUnavailable": "遠端環境尚未初始化，請先於差事中遣一訊",
-        "fetchingRemoteUpload": "遠端方備（上呈中轉 {{percent}}%，{{received}} / {{total}} · {{speed}}）"
+        "fetchingRemoteUpload": "遠端方備（上呈中轉 {{percent}}%，{{received}} / {{total}} · {{speed}}）",
+        "spreadsheet": {
+          "viewModeAria": "表覽之式",
+          "tableView": "表格",
+          "sourceView": "原文",
+          "loading": "方載表格預覽…",
+          "emptySheet": "此表為空",
+          "emptyFile": "此卷為空",
+          "sheetListAria": "工作表錄",
+          "dimensions": "{{rows}} 列 · {{cols}} 欄",
+          "truncatedNotice": "僅呈前 {{shownRows}} 列、前 {{shownCols}} 欄（凡 {{totalRows}} 列、{{totalCols}} 欄）",
+          "truncatedRowsNotice": "僅呈前 {{shownRows}} 列（凡 {{totalRows}} 列）",
+          "truncatedColsNotice": "僅呈前 {{shownCols}} 欄（凡 {{totalCols}} 欄）"
+        }
       },
       "sessionTabs": {
         "newSession": "新開差事",
@@ -20794,6 +21375,10 @@
       "usage": "正候額度復原",
       "permission": "正候權限狀態可用",
       "other": "已順延執行"
+    },
+    "aiResolve": {
+      "singlePrompt": "請為我查察下述受阻之自動差事，明其緣由與今可用之解法：\n\n自動差事：{{name}}\n{{details}}\n\n請先以自動差事、訂閱用量、供方與日誌諸具核查實況及尚有餘裕之替選；先陳明斷語與建議，列簡目待我一覆確認後，再易設定、換模型之源或重行。",
+      "multiPrompt_other": "請為我查察下述 {{count}} 樁受阻之自動差事，綜其共因與各況，並明今可用之解法：\n\n{{details}}\n\n請先以自動差事、訂閱用量、供方與日誌諸具核查實況及尚有餘裕之替選；先陳明斷語與建議，列簡目待我一覆確認後，再易設定、換模型之源或重行。"
     }
   },
   "issueTracker": {
@@ -21294,6 +21879,8 @@
       "catalogEmpty": "此類技藝，暫付闕如",
       "local": "本地技藝",
       "localEmpty": "本地尚無技藝傍身",
+      "scanIncomplete": "部分技藝未能載入，已載入者仍可用",
+      "scanFailed": "本地技藝未能載入",
       "installed": "已裝",
       "globalScope": "全域",
       "sourceSkillhub": "SkillHub",
@@ -22041,7 +22628,7 @@
       "upstreamResponseIdleTimeout": "模型久無所應，此輪已自斷，以免空待無期。已成之工具呼叫皆存，逕遣下一訊即可續之。",
       "codexHistoryOversized": "圖之歷史過鉅，未能自復。請遣「繼續」，Cindy 當接續今之差事。",
       "codexHistoryOversizedRemote": "此段歷史中有過鉅之圖，遠端壓縮遣之不出。請於行 Codex 之機開此差事再遣，Cindy 將自略其圖而續之。",
-      "codexCompactionNotConverging": "Codex 屢壓上下文，而所佔不減，此輪已止，免陷循環。佔其地者乃固定說明與工具定義，壓縮不能去。請新開一差事續之。",
+      "codexCompactionNotConverging": "Codex 屢壓上下文，而所報占用未顯減，此輪已自動止，免陷循環。其因未明。",
       "codexCompactionNotConvergingModelSwitch": "Codex 屢壓上下文，而所佔不減，此輪已止。此差事中途易過模型，Codex 仍依易前之上下文上限而斷。請易回原模型，或新開一差事再續。",
       "turnNoEventTimeout": "此輪久無進展（模型、工具與後臺處理程序俱寂），已自斷以免空待無期。逕遣下一訊即可續之。",
       "toolUseLoopDetected": "模型重複呼叫工具過多，Cindy 已止此輪，以免陷無盡迴圈。遣新訊即可續之。",
@@ -22334,7 +22921,8 @@
       "complete": "已畢",
       "budgetLimited": "已至限",
       "usageLimited": "耗用受限",
-      "capacityLimited": "模型繁忙"
+      "capacityLimited": "模型繁忙",
+      "networkWaiting": "候網路復通"
     },
     "turns": "{{used}} 輪",
     "turnsWithMax": "{{used}} / {{max}} 輪",
@@ -22361,6 +22949,7 @@
     "capacityRetryAt": "{{time}} 再試",
     "usageResumeNotice": "耗用已復，續推目標",
     "capacityRetryNotice": "模型服務繁忙，方再試目標",
+    "networkResumeNotice": "網路已復，續推目標",
     "complete": {
       "record": "目標已達 · {{turns}} 輪 · 歷時 {{duration}}"
     },
@@ -22743,6 +23332,64 @@
           "contact": "聯絡人",
           "phone": "聯絡電話",
           "email": "信箱"
+        },
+        "selfService": {
+          "subtitle": "具填發票諸項，呈遞後自入開票之序。",
+          "orderSummaryLabel": "單據大略",
+          "titleTypeLabel": "抬頭之別",
+          "personalTab": "個人抬頭",
+          "companyTab": "企業抬頭",
+          "titlePlaceholder": "填姓名或「個人」",
+          "deliveryEmail": "收票郵址",
+          "emailPlaceholder": "name@example.com",
+          "contactOptional": "聯絡人（可略）",
+          "contactPlaceholder": "聯絡人姓名",
+          "phoneOptional": "電話（可略）",
+          "phonePlaceholder": "電話號碼",
+          "holdHint": "付款滿七日，自呈司庫開具，成則發至上列郵址。",
+          "companyMailHint": "請以鈐蓋公章之報銷說明並單據寄至",
+          "submitAction": "呈遞開票",
+          "submitting": "呈遞中…",
+          "detailTitle": "開票進度",
+          "statusLabel": "狀態",
+          "invoiceNumber": "發票編號",
+          "copyNumber": "謄錄編號",
+          "issuedAt": "開票之日",
+          "cancelAction": "撤回所請",
+          "canceling": "撤回中…",
+          "statuses": {
+            "REQUESTED": "待開票",
+            "SENT": "開票中",
+            "ISSUED": "已開票",
+            "VOID_REQUESTED": "紅沖中",
+            "VOIDED": "已作廢",
+            "REJECTED": "已駁回",
+            "CANCELED": "已撤回"
+          },
+          "statusHints": {
+            "REQUESTED": "付款滿七日自呈司庫，未呈之前皆可撤回更易。",
+            "SENT": "已呈司庫開具，成則徑發至收票郵址。",
+            "ISSUED": "發票既成，已發至收票郵址。",
+            "VOID_REQUESTED": "方候司庫紅沖作廢。",
+            "VOIDED": "此票已作廢。",
+            "REJECTED": "此請未准，可復呈之。",
+            "CANCELED": "此請已撤，可復呈之。"
+          },
+          "toasts": {
+            "submitted": "開票之請已呈遞",
+            "canceled": "開票之請已撤回",
+            "numberCopied": "發票編號已謄錄",
+            "numberCopyFailed": "謄錄編號未成，請重試"
+          },
+          "errors": {
+            "titleRequired": "請填發票抬頭",
+            "emailInvalid": "請填有效之收票郵址",
+            "invalidParams": "請核抬頭與郵址後再試",
+            "notAvailable": "此單現不可開票，請重新整理後再試",
+            "submitFailed": "呈遞未成，請少頃再試",
+            "cancelNotAllowed": "此請已入司庫之序，今不可撤回",
+            "cancelFailed": "撤回未成，請重新整理後再試"
+          }
         }
       },
       "states": {
@@ -24032,6 +24679,12 @@
     "presetReference": "備考"
   },
   "pluginDeviceAuthorization": {
+    "slackTitle": "准傳文件至 Slack",
+    "slackAccess": "准於 {{team}} 傳文件。",
+    "slackDm": "所選私信",
+    "slackChannel": "所選頻道",
+    "slackSendThread": "既允，將於 {{team}} 之{{target}}原帖下附 {{file}} 作答。",
+    "slackSend": "既允，將傳 {{file}} 至 {{team}} 之 {{target}}。",
     "title": "授法器登門",
     "description": "於此裝置啟 {{host}}，為行此差事之法器授權。憑證存於發起授權之裝置。"
   },
@@ -24990,6 +25643,7 @@
     "failed": "無法讀取或更新帳號。請檢查 CLI 登入和網路連線後重試。",
     "unreachable": "暫時連不上帳號服務，無法確認登入狀態。請檢查網路後重試。",
     "openDirectory": "啟帳號目錄",
+    "claudeSettingsDirectoryHint": "用戶鉤子，讀取此目錄之 settings.json。各帳號目錄間，Cindy 不自動同步鉤子，~/.claude 亦然。",
     "openDirectoryFailed": "帳號目錄未能啟，或已移或已刪。",
     "loginAgain": "重登",
     "login": "登入",
@@ -25001,7 +25655,19 @@
     "quotaUpdating": "餘量待新",
     "quotaResetSoon": "將重置",
     "quotaAverageHint": "週限額 · 諸帳號等權均值",
-    "quotaResetHint": "依今耗速，重置時或尚有餘：距重置 24 小時內示黃，6 小時內示紅。"
+    "quotaResetHint": "依今耗速，重置時或尚有餘：距重置 24 小時內示黃，6 小時內示紅。",
+    "capacity": {
+      "weeklyLabel": "週滿額參估",
+      "monthlyLabel": "月滿額參估",
+      "readyFull": "{{full}}（尚餘 {{remaining}} · 約 {{tokens}} token）",
+      "readyTokens": "{{full}}（約 {{tokens}} token）",
+      "readyRemaining": "{{full}}（尚餘 {{remaining}}）",
+      "warmingProgress": "採錄中（{{current}}% / {{target}}%）",
+      "warmingEmpty": "採錄中，續用乃估",
+      "provenance": "據本機 {{samples}} 次限額之變（累 {{delta}}%）依公開 API 參價推算；實得 token 數隨模型與快取命中而浮動。",
+      "provenanceCache": "據本機 {{samples}} 次限額之變（累 {{delta}}%，快取命中約 {{cache}}%）依公開 API 參價推算；實得 token 數隨模型與快取命中而浮動。",
+      "warmingDetail": "本機累觀 {{target}}% 限額耗用後，即自動呈其參估。"
+    }
   },
   "sessionNotify": {
     "finished": "此差事此輪已畢，終答如下：",
@@ -25104,8 +25770,11 @@
       "detached": "已解智慧路由常管，仍用今之模型",
       "autoTab": "自動",
       "routeDefault": "路定",
-      "taskEffortHint": "獨施此務，路「{{name}}」常設不易",
-      "draftEffortHint": "獨施此新務，路「{{name}}」常設不易"
+      "taskEffortHint": "僅此務",
+      "draftEffortHint": "僅此務",
+      "routeSettings": "路由之設",
+      "customEffort": "自定",
+      "restoreCustomEffort": "復歸自定"
     },
     "why": {
       "expiringQuota": "限額尚餘 {{left}}%，{{reset}} 重設，故先用之",
@@ -25139,8 +25808,8 @@
       "autoBalance": "他源限額偏緊或正繁忙，故先以此分擔",
       "autoBalanceQuota": "權衡餘量與負載，先擇此源（尚餘 {{left}}%）",
       "lessBusy": "他源方有事務在行，先用此閒源",
-      "paygFallback": "訂閱與共享皆暫不可用，暫以按量之源兜底",
-      "paygReserve": "按量計費之源，待他源皆不可用再啟",
+      "paygFallback": "主力與備用皆不可用，乃以按量之源兜底",
+      "paygReserve": "按量之源兜底，俟主力與備用皆不可用而啟",
       "standbyQuotaNeutral": "限額尚餘 {{left}}%，{{reset}} 重設，今次未輪及",
       "secondaryFallback": "主力之源暫不可用或方緊，改用備用之源",
       "secondaryReserve": "備用之級，主力尚可用時姑留之",
@@ -25159,6 +25828,9 @@
       "back": "歸智慧路由",
       "name": "名",
       "nameHint": "擇模型時顯此名。",
+      "note": "用途之註",
+      "noteHint": "明記此路所宜，智械擇模型時以為憑。",
+      "notePlaceholder": "如：繁難構架、疑難排障，或日常輕務",
       "routeType": "路徑之類",
       "routeTypeModel": "自定之路",
       "routeTypeProvider": "合併之供應商",
@@ -25170,10 +25842,13 @@
       "moreStrategies": "他法",
       "retiredStrategies": "今已不設",
       "effort": "思之深淺",
-      "effortUnset": "不指定",
-      "effortHint": "所擇模型不支此檔時，依其常例而行。",
+      "effortHint": "未別設之源皆從此檔；所擇模型不支此檔時，自動就近配檔而行。",
       "weight": "權",
       "weightAria": "「{{name}}」之權",
+      "invalidKey": "密鑰已失效",
+      "temporarilyUnavailable": "暫不可用",
+      "billingRecovery": "餘資不足，驗連通乃復",
+      "quotaResetTime": "額盡，{{time}} 復",
       "weightHint": "按比例分時，數愈大得新差事愈多，一至一千。",
       "sources": "可用之源",
       "sourcesEmpty": "可納不同模型 · 實用何者皆書於差事之中 · 於下增已連線之模型",
@@ -25234,8 +25909,7 @@
       "tier": "先後層級",
       "tierAria": "「{{name}}」之先後層級",
       "tierHint": "循「主力 → 備用 → 兜底」之序擇用，同級之中依限額與負載自理。",
-      "tierDefault": "常例",
-      "tierFollowSource": "從其源",
+      "sourceTierHint": "諸源初皆為主力，可各定為備用或兜底。",
       "tierOptions": {
         "primary": "主力",
         "secondary": "備用",
@@ -25432,7 +26106,13 @@
     "sourceShort_local": "本機資料夾",
     "sourceHint_local": "填寫名稱自動建立，也可以選擇現有資料夾。",
     "chooseExistingFolder": "選擇現有資料夾",
-    "changeMainDirectory": "更改"
+    "changeMainDirectory": "更改",
+    "muteNotifications": "訊免擾",
+    "muteNotificationsHint": "此業下諸差事悉默：常成不報、不點綠標、不入待理；遇錯或待君裁奪則仍告之。",
+    "mutedToast": "已啟此業訊免擾",
+    "unmutedToast": "已閉此業訊免擾",
+    "muteFailed": "改此業免擾未成，請重試。",
+    "alreadyMutedByProject": "所屬之業已啟免擾，請於業設中閉之。"
   },
   "taskManagement": {
     "scope": "僅用於本機當前名籍之差事。",
@@ -25506,19 +26186,30 @@
   "shortcuts": {
     "palette": {
       "title": "令盤",
-      "placeholder": "尋差事，或鍵 > 行諸令…",
+      "placeholder": "尋差事與案，或鍵 > 行諸令…",
+      "projectTasksPlaceholder": "於 {{project}} 中尋差事…",
       "commandsPlaceholder": "鍵令名…",
       "empty": "無相合之差事或令",
+      "emptyProjects": "無相合之案",
+      "emptyProjectTasks": "此案無相合之差事",
       "completeTask": "畢當前差事",
       "archiveTask": "歸檔當前差事",
       "openShortcutSettings": "自定捷徑",
       "openAutomations": "往自動差事",
       "openSkills": "往技藝",
-      "commandPrefixHint": "鍵 > 獨列諸令",
+      "projectTaskCount_one": "{{count}} 件差事",
+      "projectTaskCount_other": "{{count}} 件差事",
+      "exitProject": "離案 {{project}}",
+      "openProject": "閱 {{project}} 之差事",
+      "prefixHint": "鍵 > 獨列諸令，鍵 @ 獨列諸案",
       "footerNavigate": "擇",
       "footerRun": "行",
+      "footerLocateProject": "定位其案",
+      "footerOpenProject": "閱差事",
+      "footerBack": "返",
       "footerClose": "闔",
       "sections": {
+        "projects": "諸案",
         "tasks": "差事",
         "commands": "諸令"
       }
@@ -25645,6 +26336,43 @@
         "verifyDetail": "驗啟動之鑰，重頒憑證，原差事與文檔無恙。",
         "restoreTitle": "復遠端桌面、IM 機器人與定時差事",
         "restoreDetail": "上線即自復諸務。"
+      }
+    }
+  },
+  "remoteTerminal": {
+    "allow": "許遠端終端",
+    "allowHint": "許已登門之同名籍裝置，以今系統戶權於此機啟互動終端。決不授於共享差事之客；閉之即斷諸活躍遠端終端。",
+    "saveError": "未能更遠端終端之設，請重試。"
+  },
+  "vimium": {
+    "hintsOverlayAria": "捷徑導引標",
+    "help": {
+      "title": "Vim 捷徑一覽",
+      "footerHint": "按 ? 或 Esc 闔之；常態下按 Enter 仍可發訊。",
+      "groups": {
+        "navigation": "捷徑導引與捲頁",
+        "motions": "輸入框態勢與遊移",
+        "editing": "輸入框刪改"
+      },
+      "items": {
+        "hints": "顯可點擊處之捷徑標（Esc 止之）",
+        "scrollMain": "上下捲動主幅",
+        "scrollHalfPage": "半幅上下捲動主幅",
+        "scrollSidebar": "上下捲動左欄",
+        "toggleHelp": "啟闔此捷徑覽表",
+        "enterNormal": "入常態（復按則止所行任務）",
+        "enterInsert": "入書寫態",
+        "moveCharLine": "左右上下遊移",
+        "moveWord": "進退詞首與詞末（W/B/E 以空白分）",
+        "moveLineEdge": "行首 / 首實字 / 行末",
+        "moveDocEdge": "赴文首 / 文末",
+        "delete": "刪所指 / 刪整行 / 刪至行末",
+        "yank": "錄所指 / 錄整行",
+        "change": "改所指 / 改整行 / 改至行末並書寫",
+        "deleteChar": "刪當字 / 前字 / 易字",
+        "paste": "貼於其後 / 其前",
+        "undoRedo": "復原 / 重行",
+        "countPrefix": "冠數以重行多次"
       }
     }
   }

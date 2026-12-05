@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { BUNDLED_CATALOG } from '@cindy/model-providers';
 import { providerReferencePriceQuote, subscriptionDirectPriceQuote } from '../../../shared/modelPriceQuote';
@@ -566,7 +567,7 @@ describe('resolveTurnCost', () => {
 
   it('keeps a USD Gateway quote unconverted on a CN build (XD enterprise settles in USD)', () => {
     // 存在恒以 USD 结算的账号,即便客户端是 CN 构建也不能按
-    // USD_TO_CNY_FIXED_RATE 折成人民币:账号配额那条路径(gatewayMoney)保留 USD 原值,
+    // 汇率折成人民币:账号配额那条路径(gatewayMoney)保留 USD 原值,
     // turn 若被换算就会在同一行出现 $ / ¥ 混排,且金额差一个汇率倍数、无法与账单核对。
     const result = resolveTurnCost({
       rawModel: 'gpt-5.5',
@@ -1631,5 +1632,161 @@ describe('PR #11464 Codex P2 regressions', () => {
         collisionResult.perModel,
       )?.model,
     ).toBe('claude-sonnet-4-6');
+  });
+});
+
+/*
+ * 测试价值（properties from fix history）
+ * - 生产入口与可观察结果：computeGatewayTurnCost / computeGatewaySegmentedTurnCost /
+ *   computePriceQuoteTurnMoney / normalizeTurnUsageSegments —— 每轮用量的记账金额。
+ * - Bug 依据：1a3c99cf91b（1h TTL 缓存写入按独立单价计价，且只拆分 cacheCreate 内部份额）；
+ *   7c48fd129a2（请求边界未知的累计用量遇到分档报价不得猜档）；57ea397951d（按请求 segment
+ *   计价：无分档报价时分段与合计一致，空段被丢弃、坏值归零）；ab06696ebdb（企业 BYOK 折扣同样
+ *   作用于 provider-reference 估算）。
+ * - 现有覆盖缺口：上方用例各取一组固定 token 数；没有覆盖任意 token 组合下的可加性、单调性、
+ *   1h/5m 拆分差价与折扣比例。
+ * - 最小失败输入：见各 fc.assert 注释（回退到修复前版本时 fast-check 收缩得到）。
+ * - tier：unit（纯计算）。实测耗时：单文件约 1.9s 墙钟（含 vitest 启动，本机）。
+ */
+describe('properties from fix history', () => {
+  const tokenArb = fc.nat(2_000_000);
+  const tokensArb = fc.record({
+    inputTokens: tokenArb,
+    outputTokens: tokenArb,
+    cacheReadTokens: tokenArb,
+    cacheCreateTokens: tokenArb,
+  }).chain((tokens) => fc.nat(tokens.cacheCreateTokens).map((oneHour) => ({ ...tokens, cacheCreate1hTokens: oneHour })));
+  // Prices on a cent grid keep any real pricing difference far above floating-point noise.
+  const priceArb = fc.integer({ min: 0, max: 10_000 }).map((cents) => cents / 100);
+  const flatQuoteArb = fc.record({
+    inputPerMtok: priceArb,
+    outputPerMtok: priceArb,
+    cacheReadPerMtok: priceArb,
+    cacheCreatePerMtok: priceArb,
+    cacheCreate1hPerMtok: fc.option(priceArb, { nil: undefined }),
+  }).map((prices): ModelPriceQuote => ({
+    providerId: 'byok-acme',
+    modelId: 'm',
+    currency: 'USD',
+    source: 'gateway',
+    approximate: false,
+    ...prices,
+  }));
+  const close = (actual: number | null, expected: number) => {
+    expect(actual).not.toBeNull();
+    expect(Math.abs((actual as number) - expected)).toBeLessThanOrEqual(1e-11 * Math.max(1, Math.abs(expected)));
+  };
+
+  it('1h cache writes cost exactly their own price difference over 5m writes (1a3c99cf91b)', () => {
+    // 回退到 1a3c99cf91b^ 的最小反例：cacheCreate=1、cacheCreate1h=1、1h 单价高于 5m 单价时金额不变。
+    fc.assert(
+      fc.property(tokensArb, flatQuoteArb, (tokens, quote) => {
+        const allFiveMinute = computeGatewayTurnCost({ ...tokens, cacheCreate1hTokens: 0 }, quote);
+        const split = computeGatewayTurnCost(tokens, quote);
+        const oneHourPrice = quote.cacheCreate1hPerMtok ?? (quote.cacheCreatePerMtok as number);
+        close(split, (allFiveMinute as number)
+          + tokens.cacheCreate1hTokens * (oneHourPrice - (quote.cacheCreatePerMtok as number)) / 1_000_000);
+        // 1h 份额不能超过 cacheCreate 本身：多报的 1h token 不得凭空多计费。
+        close(computeGatewayTurnCost({ ...tokens, cacheCreate1hTokens: tokens.cacheCreateTokens + 1_000 }, quote),
+          computeGatewayTurnCost({ ...tokens, cacheCreate1hTokens: tokens.cacheCreateTokens }, quote) as number);
+      }),
+      { seed: 0x6a01, numRuns: 200 },
+    );
+  });
+
+  it('band-free quotes are additive, monotone and segment-invariant (57ea397951d)', () => {
+    fc.assert(
+      fc.property(fc.array(tokensArb, { minLength: 1, maxLength: 4 }), flatQuoteArb, (segments, quote) => {
+        const perSegment = segments.map((segment) => computeGatewayTurnCost(segment, quote) as number);
+        for (const amount of perSegment) expect(amount).toBeGreaterThanOrEqual(0);
+        const summed = segments.reduce((sum, segment) => ({
+          inputTokens: sum.inputTokens + segment.inputTokens,
+          outputTokens: sum.outputTokens + segment.outputTokens,
+          cacheReadTokens: sum.cacheReadTokens + segment.cacheReadTokens,
+          cacheCreateTokens: sum.cacheCreateTokens + segment.cacheCreateTokens,
+          cacheCreate1hTokens: sum.cacheCreate1hTokens + segment.cacheCreate1hTokens,
+        }));
+        const total = perSegment.reduce((sum, amount) => sum + amount, 0);
+        close(computeGatewayTurnCost(summed, quote), total);
+        close(computeGatewaySegmentedTurnCost(segments, quote), total);
+        // 合计永远不少于任何单段：多记一段用量不会让金额下降。
+        for (const amount of perSegment) expect(total + 1e-12).toBeGreaterThanOrEqual(amount);
+      }),
+      { seed: 0x6a02, numRuns: 200 },
+    );
+  });
+
+  it('cumulative usage with unknown request boundaries never guesses a price band (7c48fd129a2)', () => {
+    // 回退到 7c48fd129a2^ 的最小反例：任意带 inputTokenPriceBands 的报价对边界未知的累计用量仍返回金额。
+    fc.assert(
+      fc.property(
+        tokensArb,
+        flatQuoteArb,
+        fc.integer({ min: 1, max: 400_000 }),
+        priceArb,
+        (tokens, quote, threshold, bandPrice) => {
+          const banded: ModelPriceQuote = {
+            ...quote,
+            inputTokenPriceBands: [{ minInputTokens: threshold, inputPerMtok: bandPrice, outputPerMtok: bandPrice }],
+          };
+          expect(computeGatewayTurnCost({ ...tokens, requestBoundaryUnknown: true }, banded)).toBeNull();
+          close(computeGatewayTurnCost({ ...tokens, requestBoundaryUnknown: true }, quote),
+            computeGatewayTurnCost(tokens, quote) as number);
+        },
+      ),
+      { seed: 0x6a03, numRuns: 150 },
+    );
+  });
+
+  it('gateway and BYOK reference discounts scale the bill by exactly (1 - discount) (ab06696ebdb)', () => {
+    // 回退到 ab06696ebdb^ 的最小反例：provider-reference + providerId 'byok-a0' + costDiscount 0.5 仍按原价估算。
+    fc.assert(
+      fc.property(
+        tokensArb,
+        flatQuoteArb,
+        fc.constantFrom('gateway', 'provider-reference', 'subscription-reference', 'user-override'),
+        fc.oneof(fc.stringMatching(/^byok-[a-z0-9]{1,6}$/), fc.constantFrom('openai', 'deepseek', 'xd')),
+        fc.integer({ min: 1, max: 100 }).map((percent) => percent / 100),
+        (tokens, quote, source, providerId, costDiscount) => {
+          const listPrice = computePriceQuoteTurnMoney(tokens, { ...quote, source, providerId });
+          const discounted = computePriceQuoteTurnMoney(tokens, { ...quote, source, providerId, costDiscount });
+          expect(listPrice).not.toBeNull();
+          const applies = source === 'gateway' || (source === 'provider-reference' && providerId.startsWith('byok-'));
+          close(discounted?.amount ?? null, (listPrice as RegionalMoney).amount * (applies ? 1 - costDiscount : 1));
+          expect(discounted?.amount).toBeGreaterThanOrEqual(0);
+        },
+      ),
+      { seed: 0x6a04, numRuns: 200 },
+    );
+  });
+
+  it('normalizing usage segments is idempotent and only keeps finite non-negative buckets (57ea397951d, 1a3c99cf91b)', () => {
+    const rawNumber = fc.oneof(fc.nat(1_000_000), fc.double(), fc.constantFrom(-1, Number.NaN, Infinity), fc.string({ maxLength: 3 }));
+    fc.assert(
+      fc.property(
+        fc.array(fc.oneof(
+          fc.record({
+            inputTokens: rawNumber,
+            outputTokens: rawNumber,
+            cacheReadTokens: rawNumber,
+            cacheCreateTokens: rawNumber,
+            cacheCreate1hTokens: rawNumber,
+            costUsd: rawNumber,
+          }, { requiredKeys: [] }),
+          fc.constantFrom(null, 'segment', [1]),
+        ), { maxLength: 6 }),
+        (raw) => {
+          const segments = normalizeTurnUsageSegments(raw);
+          expect(normalizeTurnUsageSegments(segments)).toEqual(segments);
+          for (const segment of segments) {
+            const buckets = [segment.inputTokens, segment.outputTokens, segment.cacheReadTokens, segment.cacheCreateTokens];
+            for (const value of buckets) expect(Number.isFinite(value) && value >= 0).toBe(true);
+            expect(buckets.some((value) => value > 0) || (segment.costUsd ?? 0) > 0).toBe(true);
+            expect(segment.cacheCreate1hTokens ?? 0).toBeLessThanOrEqual(segment.cacheCreateTokens);
+          }
+        },
+      ),
+      { seed: 0x6a05, numRuns: 200 },
+    );
   });
 });

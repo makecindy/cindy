@@ -5,6 +5,7 @@ import type {
   VoiceCallStatusUpdate,
 } from '@/../shared/voiceConversation';
 import type { VoiceQuestionBridge } from '@/components/new-chat/voiceQuestionSelection';
+import type { FloatingVoicePopoverSide } from './floatingVoiceGeometry';
 
 /** Where one window can show the call of a task it currently has on screen. */
 export type VoiceCallSlot = {
@@ -25,16 +26,27 @@ export type VoiceCallSummary = {
 
 const CLOSED: VoiceCallSummary = { open: false, botName: null, sessionId: null, callId: null };
 
+/** Shared presentation signals from the out-of-flow floating slot to its portalled toolbar. */
+export type FloatingVoiceSurfaceState = {
+  popoverSide: FloatingVoicePopoverSide;
+  dragStartSeq: number;
+};
+
 let status: VoiceCallStatus | null = null;
 let summary = CLOSED;
 let removeRemote: (() => void) | null = null;
 let localCommands: ((command: VoiceCallCommand) => boolean) | null = null;
 let floatingSlot: HTMLElement | null = null;
+let floatingSurfaceState: FloatingVoiceSurfaceState = {
+  popoverSide: 'bottom',
+  dragStartSeq: 0,
+};
 const slots = new Map<string, VoiceCallSlot>();
 /** Tasks whose page left while holding the call paused; only the page can say it cleared. */
 const latchedBlocked = new Set<string>();
 const statusListeners = new Set<() => void>();
 const slotListeners = new Set<() => void>();
+const floatingSurfaceListeners = new Set<() => void>();
 
 function notify(listeners: Set<() => void>): void {
   for (const listener of listeners) listener();
@@ -155,6 +167,29 @@ export function registerVoiceCallSlot(sessionId: string, slot: VoiceCallSlot): (
     if (slot.blocked) latchedBlocked.add(sessionId);
     notify(slotListeners);
   };
+}
+
+function subscribeFloatingSurface(listener: () => void): () => void {
+  floatingSurfaceListeners.add(listener);
+  return () => floatingSurfaceListeners.delete(listener);
+}
+
+export function useFloatingVoiceSurfaceState(): FloatingVoiceSurfaceState {
+  return useSyncExternalStore(subscribeFloatingSurface, () => floatingSurfaceState);
+}
+
+export function setFloatingVoicePopoverSide(popoverSide: FloatingVoicePopoverSide): void {
+  if (floatingSurfaceState.popoverSide === popoverSide) return;
+  floatingSurfaceState = { ...floatingSurfaceState, popoverSide };
+  notify(floatingSurfaceListeners);
+}
+
+export function notifyFloatingVoiceDragStart(): void {
+  floatingSurfaceState = {
+    ...floatingSurfaceState,
+    dragStartSeq: floatingSurfaceState.dragStartSeq + 1,
+  };
+  notify(floatingSurfaceListeners);
 }
 
 /** Publishes a mounted element after commit, so portals never target a detached node. */

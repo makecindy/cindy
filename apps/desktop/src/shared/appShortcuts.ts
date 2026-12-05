@@ -117,7 +117,22 @@ export const APP_SHORTCUT_IDS = [
   'switch-session-9',
 ] as const;
 
-export type AppShortcutId = (typeof APP_SHORTCUT_IDS)[number];
+const COMPANION_SHORTCUT_PREFIX = 'open-companion:' as const;
+export type CompanionShortcutId = `${typeof COMPANION_SHORTCUT_PREFIX}${string}`;
+type BuiltInShortcutId = (typeof APP_SHORTCUT_IDS)[number];
+export type AppShortcutId = BuiltInShortcutId | CompanionShortcutId;
+
+export function companionShortcutId(botId: string): CompanionShortcutId {
+  return `${COMPANION_SHORTCUT_PREFIX}${botId}`;
+}
+
+export function isCompanionShortcutId(id: unknown): id is CompanionShortcutId {
+  return typeof id === 'string' && id.startsWith(COMPANION_SHORTCUT_PREFIX) && id.length > COMPANION_SHORTCUT_PREFIX.length;
+}
+
+export function companionIdFromShortcut(id: CompanionShortcutId): string {
+  return id.slice(COMPANION_SHORTCUT_PREFIX.length);
+}
 
 /**
  * 侧边栏对话切换槽位: mod+1..9 跳转到侧边栏第 N 个可见对话(含置顶区, 按渲染
@@ -137,8 +152,8 @@ export const SWITCH_SESSION_SHORTCUT_IDS = [
   'switch-session-9',
 ] as const satisfies readonly AppShortcutId[];
 
-export interface AppShortcutDefinition {
-  id: AppShortcutId;
+export interface AppShortcutDefinition<Id extends AppShortcutId = AppShortcutId> {
+  id: Id;
   scope: AppShortcutScope;
   /** 设置页与速查表分组。 */
   group: AppShortcutGroup;
@@ -198,7 +213,7 @@ function modCombo(code: string, platform: string, extra: ComboModifiers = {}): A
 
 // 数组顺序即各分组内的默认展示顺序。所有新增带默认组合的条目一律设
 // yieldsToUserBindings: true, 确保老用户已有改绑（含框选截图与语音输入）始终胜出。
-export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
+export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<BuiltInShortcutId>> = [
   // ── 全局与导航 (navigation) ─────────────────────────────────────────────
   {
     id: 'command-palette',
@@ -735,7 +750,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
   // 对话切换 9 槽位 (见 SWITCH_SESSION_SHORTCUT_IDS 注释)。保持 hiddenInSettings
   // 避免设置搜索刷屏，在设置页「全局与导航」组内以可展开子组供用户逐槽改绑。
   ...SWITCH_SESSION_SHORTCUT_IDS.map(
-    (id, index): AppShortcutDefinition => ({
+    (id, index): AppShortcutDefinition<BuiltInShortcutId> => ({
       id,
       scope: 'app',
       group: 'navigation',
@@ -753,12 +768,28 @@ const DEFINITION_MAP: ReadonlyMap<AppShortcutId, AppShortcutDefinition> = new Ma
   APP_SHORTCUT_DEFINITIONS.map((def) => [def.id, def]),
 );
 
+function lookupShortcut(id: AppShortcutId): AppShortcutDefinition | undefined {
+  if (!isCompanionShortcutId(id)) return DEFINITION_MAP.get(id);
+  return {
+    id, scope: 'app', group: 'navigation', rebindable: true, platforms: ['win32'],
+    labelKey: 'settings.shortcuts.openCompanion.label',
+    descriptionKey: 'settings.shortcuts.openCompanion.description',
+    getDefaultCombos: () => [],
+  };
+}
+
+export function shortcutDefinitionsWithOverrides(overrides: AppShortcutOverrides): readonly AppShortcutDefinition[] {
+  const companionIds = Object.keys(overrides).filter(isCompanionShortcutId);
+  if (!companionIds.length) return APP_SHORTCUT_DEFINITIONS;
+  return [...APP_SHORTCUT_DEFINITIONS, ...companionIds.map(getAppShortcutDefinition)];
+}
+
 export function isAppShortcutId(value: unknown): value is AppShortcutId {
-  return typeof value === 'string' && DEFINITION_MAP.has(value as AppShortcutId);
+  return isCompanionShortcutId(value) || (typeof value === 'string' && DEFINITION_MAP.has(value as AppShortcutId));
 }
 
 export function getAppShortcutDefinition(id: AppShortcutId): AppShortcutDefinition {
-  const def = DEFINITION_MAP.get(id);
+  const def = lookupShortcut(id);
   if (!def) throw new Error(`unknown app shortcut id: ${id}`);
   return def;
 }
@@ -768,7 +799,7 @@ export function isAppShortcutAvailableOnPlatform(
   platform: string,
   linuxX11 = false,
 ): boolean {
-  const def = DEFINITION_MAP.get(id);
+  const def = lookupShortcut(id);
   if (!def) return false;
   if (platform === 'linux' && def.linuxX11Only && !linuxX11) return false;
   if (!def.platforms) return true;
@@ -831,7 +862,7 @@ export function normalizeAppShortcutOverrides(raw: unknown, platform: string): A
   const result: AppShortcutOverrides = {};
   for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
     if (!isAppShortcutId(key)) continue;
-    const def = DEFINITION_MAP.get(key);
+    const def = lookupShortcut(key);
     if (!def || !def.rebindable) continue;
     // Keep X11 overrides when the same profile is opened on Wayland.
     if (!isAppShortcutAvailableOnPlatform(key, platform, true)) continue;
@@ -881,14 +912,15 @@ export function getEffectiveAppShortcuts(
   yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
   linuxX11 = false,
 ): Map<AppShortcutId, AppShortcutCombo[]> {
+  const definitions = shortcutDefinitionsWithOverrides(overrides);
   const overrideEntries: Array<{ id: AppShortcutId; scope: AppShortcutScope; combo: AppShortcutCombo }> = [];
-  for (const def of APP_SHORTCUT_DEFINITIONS) {
+  for (const def of definitions) {
     if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11)) continue;
     const override = overrides[def.id];
     if (override) overrideEntries.push({ id: def.id, scope: def.scope, combo: override });
   }
   const result = new Map<AppShortcutId, AppShortcutCombo[]>();
-  for (const def of APP_SHORTCUT_DEFINITIONS) {
+  for (const def of definitions) {
     if (!isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11)) continue;
     const override = overrides[def.id];
     if (override === null) {
@@ -1264,10 +1296,10 @@ export function findAppShortcutConflict(
   platform: string,
   linuxX11 = false,
 ): AppShortcutId | null {
-  const selfDef = DEFINITION_MAP.get(id);
+  const selfDef = lookupShortcut(id);
   if (!selfDef) return null;
   const effective = getEffectiveAppShortcuts(overrides, platform, [], linuxX11);
-  for (const def of APP_SHORTCUT_DEFINITIONS) {
+  for (const def of shortcutDefinitionsWithOverrides(overrides)) {
     if (def.id === id) continue;
     if (!appShortcutScopesOverlap(selfDef.scope, def.scope)) continue;
     // 未被 override 的让位槽位默认不构成占用: 用户显式改绑获胜 ——
@@ -1296,10 +1328,10 @@ export function findInteractiveAppShortcutConflict(
   yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
   linuxX11 = false,
 ): AppShortcutId | null {
-  const selfDef = DEFINITION_MAP.get(id);
+  const selfDef = lookupShortcut(id);
   if (!selfDef) return null;
   const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos, linuxX11);
-  for (const def of APP_SHORTCUT_DEFINITIONS) {
+  for (const def of shortcutDefinitionsWithOverrides(overrides)) {
     if (def.id === id) continue;
     if (!appShortcutScopesOverlap(selfDef.scope, def.scope)) continue;
     const combos = effective.get(def.id);
@@ -1324,7 +1356,7 @@ export function findYieldedAppShortcutReason(
   yieldToCombos: ReadonlyArray<AppShortcutCombo> = [],
   linuxX11 = false,
 ): YieldedAppShortcutReason | null {
-  const def = DEFINITION_MAP.get(id);
+  const def = lookupShortcut(id);
   if (!def || !defaultYieldsToUserBindings(def, platform) || overrides[id] !== undefined) return null;
   if (!isAppShortcutAvailableOnPlatform(id, platform, linuxX11)) return null;
   const defaults = def.getDefaultCombos(platform);
@@ -1332,7 +1364,7 @@ export function findYieldedAppShortcutReason(
   const effective = getEffectiveAppShortcuts(overrides, platform, yieldToCombos, linuxX11).get(id) ?? [];
   if (effective.length > 0) return null;
   for (const c of defaults) {
-    for (const other of APP_SHORTCUT_DEFINITIONS) {
+    for (const other of shortcutDefinitionsWithOverrides(overrides)) {
       if (other.id === id) continue;
       if (!isAppShortcutAvailableOnPlatform(other.id, platform, linuxX11)) continue;
       const otherOverride = overrides[other.id];
