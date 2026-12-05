@@ -93,6 +93,23 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:provider:presentation:set': '862ca7cebc98e276',
   'maker:provider:remote-access:set': '70a3381cfa421adc',
   'maker:provider:run-location:set': '52420ad15034556f',
+  'maker:schedule:create': '9bf501c03524f210',
+  'maker:schedule:delete': '24b20d52f7849809',
+  'maker:schedule:delete-run': 'cb3562fcf3d63489',
+  'maker:schedule:get': '3d0eb3f60b0459ff',
+  'maker:schedule:get-inflight-count': '1da2f1576b62440f',
+  'maker:schedule:get-runtime-state': '89a69e4e87330873',
+  'maker:schedule:get-unread-count': 'f32165eee50f3ad2',
+  'maker:schedule:list': 'df31691899fcddf3',
+  'maker:schedule:list-runs': '07e8e689432b99f5',
+  'maker:schedule:list-sidebar-index-runs': '12cb0a130ed97c20',
+  'maker:schedule:mark-all-runs-read': '5343e92a4e960c7d',
+  'maker:schedule:mark-run-read': 'cb55d676cf3946d6',
+  'maker:schedule:mark-schedule-runs-read': 'b48272f13521e99a',
+  'maker:schedule:pause': 'fb4e7be8a951f77e',
+  'maker:schedule:resume': '94f3761b05fc1c8f',
+  'maker:schedule:run-now': '8dfa62bb5f4f5add',
+  'maker:schedule:update': '01b9504739654441',
   'maker:session-background-activity': '271ba90bc46486f6',
   'maker:session-background-activity:list': '7f25b8d92705de17',
   'maker:session-background-tasks:list': '57eb48ca440d1aa0',
@@ -166,6 +183,17 @@ describe('host IPC registry', () => {
     expect(Object.keys(actual).sort()).toEqual(Object.keys(LOCKED_FINGERPRINTS).sort());
     // Local audience only on the generic route; read and write entries both have defined replay rules.
     expect(HOST_IPC_ENTRIES.every((entry) => (entry.access === 'read' || entry.access === 'write') && entry.audience.join() === 'local')).toBe(true);
+  });
+
+  it('bounds the run-now wait below the transport limit and marks its answer as post-accept', () => {
+    const runNow = findHostIpcEntry('maker:schedule:run-now')!;
+    // Desktop waits for the run's terminal state, but the wait stays finite and
+    // below Node fetch's five-minute response-header limit (reviewer-2 round 9 P1).
+    expect(runNow.timeoutMs).toBe(270_000);
+    expect(runNow.timeoutMs!).toBeLessThan(300_000);
+    expect(runNow.awaitsAcceptedWork).toBe(true);
+    // Waiting policy is not part of the wire contract.
+    expect(hostIpcFingerprint(runNow)).toBe(LOCKED_FINGERPRINTS['maker:schedule:run-now']);
   });
 
   it('keeps every registration point sorted and every channel registered once', () => {
@@ -338,6 +366,27 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(unionSchema, 'ultrafast')).toBeNull();
     expect(checkHostIpcValue(unionSchema, false)).toBe('value did not match any allowed shape');
     expect(checkHostIpcValue(unionSchema, 'other')).toBe('value did not match any allowed shape');
+
+    const opaque = { type: 'json' as const };
+    expect(checkHostIpcValue(opaque, { nested: { any: ['json', 1, null, true] } })).toBeNull();
+    expect(checkHostIpcValue(opaque, null)).toBeNull();
+    // A shared, non-cyclic reference is JSON; only ancestors count as a cycle.
+    const shared = { value: 1 };
+    expect(checkHostIpcValue(opaque, { first: shared, second: shared })).toBeNull();
+    const cyclic: Record<string, unknown> = {};
+    cyclic.self = cyclic;
+    for (const invalid of [undefined, Number.NaN, Number.POSITIVE_INFINITY, () => 1, Symbol('s'), 10n,
+      new Date(), new Map(), cyclic]) {
+      expect(checkHostIpcValue(opaque, invalid)).toBe('value must be JSON data');
+    }
+    // Depth is bounded so an adversarial nesting cannot exhaust the stack.
+    const nest = (levels: number) => {
+      let value: unknown = 'leaf';
+      for (let i = 0; i < levels; i += 1) value = { value };
+      return value;
+    };
+    expect(checkHostIpcValue(opaque, nest(120))).toBeNull();
+    expect(checkHostIpcValue(opaque, nest(130))).toBe('value must be JSON data');
 
     const syncEntry = findHostIpcEntry('maker:model-visibility:sync')!;
     expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': true }])).toBeNull();
