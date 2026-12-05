@@ -44,6 +44,7 @@ import { LegacyMigrationDialog } from '@/components/auth/LegacyMigrationDialog';
 import { Tooltip } from '@/components/ui/tooltip';
 import { ConfirmDialogProvider } from '@/components/ui/confirm-dialog-provider';
 import { FindInPageBar } from '@/components/find-in-page/FindInPageBar';
+import { VimiumHintOverlay } from '@/components/shortcuts/VimiumHintOverlay';
 import { ProjectAutomationNotifyBridge } from '@/features/scheduler/components/ProjectAutomationNotifyBridge';
 import { GhostConfirmDialogHost } from '@/cindy-brain/GhostConfirmDialogHost';
 import { GhostFormDialogHost } from '@/cindy-brain/GhostFormDialogHost';
@@ -538,6 +539,7 @@ export function App() {
                             {!isSecondaryWindow() && !isSidebarWindow() && <StartupLogSupport />}
                           </LoginHandoffHost>
                           <FindInPageBar />
+                          <VimiumHintOverlay />
                           <ToastContainer />
                           {/* 首登轻量数据迁移弹窗:只挂主窗(副窗/侧栏窗不重复弹) */}
                           {!isSecondaryWindow() && !isSidebarWindow() && <LegacyMigrationDialog />}

@@ -29,11 +29,15 @@
  */
 
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
+import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
 import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
 import { MAKER_CONTEXT_WINDOW_IPC } from './hostIpcEntries/makerContextWindow.js';
 import { MAKER_CORE_SETTINGS_IPC } from './hostIpcEntries/makerCoreSettings.js';
+import { MAKER_MCP_IPC } from './hostIpcEntries/makerMcp.js';
 import { MAKER_MODEL_FAVORITES_IPC } from './hostIpcEntries/makerModelFavorites.js';
 import { MAKER_MODEL_SETTINGS_IPC } from './hostIpcEntries/makerModelSettings.js';
+import { MAKER_PI_PACKAGES_IPC } from './hostIpcEntries/makerPiPackages.js';
+import { MAKER_PLUGINS_IPC } from './hostIpcEntries/makerPlugins.js';
 import { MAKER_RUNTIME_ROUTES_IPC } from './hostIpcEntries/makerRuntimeRoutes.js';
 import { MAKER_SESSION_BACKGROUND_ACTIVITY_IPC } from './hostIpcEntries/makerSessionBackgroundActivity.js';
 import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
@@ -156,11 +160,15 @@ export interface HostIpcManifest {
 /** One file per family in `hostIpcEntries/`; keys sorted (registry test). */
 export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
+  'maker-browser': MAKER_BROWSER_IPC,
   'maker-compaction': MAKER_COMPACTION_IPC,
   'maker-context-window': MAKER_CONTEXT_WINDOW_IPC,
   'maker-core-settings': MAKER_CORE_SETTINGS_IPC,
+  'maker-mcp': MAKER_MCP_IPC,
   'maker-model-favorites': MAKER_MODEL_FAVORITES_IPC,
   'maker-model-settings': MAKER_MODEL_SETTINGS_IPC,
+  'maker-pi-packages': MAKER_PI_PACKAGES_IPC,
+  'maker-plugins': MAKER_PLUGINS_IPC,
   'maker-runtime-routes': MAKER_RUNTIME_ROUTES_IPC,
   'maker-session-background-activity': MAKER_SESSION_BACKGROUND_ACTIVITY_IPC,
   'maker-session-background-tasks': MAKER_SESSION_BACKGROUND_TASKS_IPC,

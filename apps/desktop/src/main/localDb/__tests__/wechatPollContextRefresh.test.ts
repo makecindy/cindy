@@ -76,7 +76,12 @@ it('refreshes the reply context of a task that finishes between candidate read a
 
   expect(finished).toBe(true);
   await expect(store.listDueOutbox('epoch', now)).resolves.toEqual([
-    expect.objectContaining({ id: 'running-out', contextToken: 'fresh-context' }),
+    expect.objectContaining({ id: 'running-out', taskId: 'running' }),
   ]);
+  // The outbox loop resolves the reply context at send time.
+  await expect(store.getOutboxTarget('epoch', 'running')).resolves.toEqual({
+    peerId: 'owner',
+    contextToken: 'fresh-context',
+  });
   sql.close();
 });

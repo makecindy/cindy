@@ -1539,6 +1539,11 @@ describe('WechatIM host boundary', () => {
         queryOne: vi.fn(async (sql: string) => {
           if (sql.includes('FROM wechat_sync_state')) return null;
           if (sql.includes('COUNT(*) AS count')) return { count: 0 };
+          if (sql.includes('context_nonce AS nonce')) {
+            // The outbox loop resolves the latest reply context at send time.
+            const encrypted = encryptWechatContextToken('ctx-empty', dataKey, activeBindingEpoch, 'task-empty');
+            return { peerId: 'peer-empty', nonce: encrypted.nonce, ciphertext: encrypted.ciphertext, tag: encrypted.tag };
+          }
           if (sql.includes('context_nonce')) {
             const encrypted = context();
             return { taskId: 'task-empty', sessionId: 'wechat-session-empty', contextNonce: encrypted.nonce,
@@ -1644,6 +1649,11 @@ describe('WechatIM host boundary', () => {
         queryOne: vi.fn(async (sql: string) => {
           if (sql.includes('FROM wechat_sync_state')) return null;
           if (sql.includes('COUNT(*) AS count')) return { count: 0 };
+          if (sql.includes('context_nonce AS nonce')) {
+            // The outbox loop resolves the latest reply context at send time.
+            const encrypted = encryptWechatContextToken('ctx-upload', dataKey, activeBindingEpoch, 'task-upload');
+            return { peerId: 'peer-upload', nonce: encrypted.nonce, ciphertext: encrypted.ciphertext, tag: encrypted.tag };
+          }
           if (sql.includes('FROM wechat_inbox')) return { peerId: 'peer-upload' };
           return null;
         }) as DbClient['queryOne'],
@@ -1704,7 +1714,9 @@ describe('WechatIM host boundary', () => {
 
       const im = new WechatIM(deps({ host: testHost, getDbClient: () => db, createTransport }));
       await im.authorize();
-      await vi.waitFor(() => expect(im.getState().phase).toBe('connected'));
+      // The due item can fail before startup publishes connected; an invalidated
+      // binding must then never report connected, so wait for the live transport.
+      await vi.waitFor(() => expect(createTransport).toHaveBeenCalledTimes(2));
       await vi.waitFor(() => expect(failures).toHaveLength(1), { timeout: 2_000 });
       await vi.waitFor(() =>
         expect(im.getState()).toMatchObject({
@@ -1773,6 +1785,11 @@ describe('WechatIM host boundary', () => {
         queryOne: vi.fn(async (sql: string) => {
           if (sql.includes('FROM wechat_sync_state')) return null;
           if (sql.includes('COUNT(*) AS count')) return { count: 0 };
+          if (sql.includes('context_nonce AS nonce')) {
+            // The outbox loop resolves the latest reply context at send time.
+            const encrypted = encryptWechatContextToken('ctx-mixed', dataKey, activeBindingEpoch, 'task-mixed');
+            return { peerId: 'peer-mixed', nonce: encrypted.nonce, ciphertext: encrypted.ciphertext, tag: encrypted.tag };
+          }
           if (sql.includes('FROM wechat_inbox')) return { peerId: 'peer-mixed' };
           return null;
         }) as DbClient['queryOne'],
@@ -1834,7 +1851,9 @@ describe('WechatIM host boundary', () => {
 
       const im = new WechatIM(deps({ host: testHost, getDbClient: () => db, createTransport }));
       await im.authorize();
-      await vi.waitFor(() => expect(im.getState().phase).toBe('connected'));
+      // The due item can fail before startup publishes connected; an invalidated
+      // binding must then never report connected, so wait for the live transport.
+      await vi.waitFor(() => expect(createTransport).toHaveBeenCalledTimes(2));
       await vi.waitFor(() => expect(failures).toHaveLength(3), { timeout: 2_000 });
       await vi.waitFor(() =>
         expect(im.getState()).toMatchObject({
@@ -2138,6 +2157,7 @@ describe('WechatIM host boundary', () => {
       } as never,
       config: {} as never,
       resetSessionToDefaults: vi.fn(async () => undefined),
+      publishExpiry: vi.fn(),
     });
 
     await im.authorize();
@@ -2376,6 +2396,7 @@ describe('WechatIM host boundary', () => {
           } as never,
           config: {} as never,
           resetSessionToDefaults: vi.fn(async () => undefined),
+          publishExpiry: vi.fn(),
         });
 
         await im.authorize();
@@ -2559,6 +2580,7 @@ describe('WechatIM host boundary', () => {
       } as never,
       config: {} as never,
       resetSessionToDefaults: vi.fn(async () => undefined),
+      publishExpiry: vi.fn(),
     });
 
     await im.authorize();
@@ -2720,6 +2742,7 @@ describe('WechatIM host boundary', () => {
       } as never,
       config: {} as never,
       resetSessionToDefaults: vi.fn(async () => undefined),
+      publishExpiry: vi.fn(),
     });
 
     await im.authorize();
@@ -2878,6 +2901,7 @@ describe('WechatIM host boundary', () => {
       } as never,
       config: {} as never,
       resetSessionToDefaults: vi.fn(async () => undefined),
+      publishExpiry: vi.fn(),
     });
 
     await im.authorize();

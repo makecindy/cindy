@@ -334,7 +334,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import {
   toSessionDispatchOutcome, verifyPiResponsesCompletion, PI_CACHE_RECOVERY_EXPECTATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
@@ -391,7 +391,6 @@ import {
 import { createId } from '@paralleldrive/cuid2';
 import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import {
-  ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX,
   normalizeAndStampAskUserDecision,
 } from '@cindy/maker-shared/interaction';
 import { permissionModeOrAsk, resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
@@ -578,6 +577,7 @@ import {
   getComputerDriverStatus,
   grantComputerDriverPermissions,
   installComputerDriver,
+  isComputerDriverBackgroundUpdateInstalling,
   listComputerWindowsForAtMention,
   pauseComputerDriverPermissionProbe,
   updateComputerDriver,
@@ -1482,7 +1482,12 @@ import {
 } from '../local-agent/visibleSessions.js';
 import { resolveLocalAgentClaudeSessionId } from '../local-agent/runtime.js';
 import { ingestChatImageFromPath } from '../cindy-media/chatAttachments.js';
-import { INPUT_HANDOFF_ENDED_PREFIX, UI_ACTION_TRIGGER_PREFIX, CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import {
+  CONTINUE_AFTER_APP_EXIT_PROMPT,
+  INPUT_HANDOFF_ENDED_PREFIX,
+  INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
+  UI_ACTION_TRIGGER_PREFIX,
+} from '@cindy/maker-shared/synthetic-trigger';
 import {
   createContextOverflowRollover,
   canContinueContextRecovery,
@@ -1907,7 +1912,7 @@ import {
   publishUiTurnDispatching,
   publishUiTurnUndispatched,
 } from './uiContinuationSignal.js';
-import { hasTelegramQuestionRoute, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
+import { createAsyncQuestionInputDispatcher } from './asyncQuestionInput.js';
 import {
   captureHostWakeRoute,
   channelTurnReservation,
@@ -14203,7 +14208,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       agentHandoffPending.set(sessionId, handoff, expectedGeneration),
     readPendingHandoffGeneration: (sessionId) => agentHandoffPending.readGeneration(sessionId),
     onCommitted: (
-      { sessionId, deletedClientIds, subagentRunIds, updatedAt, preview },
+      { sessionId, deletedClientIds, subagentRunIds, updatedAt, preview, lastUserTurnFromAutomation },
       requestedClientId,
     ) => {
       broadcastMessageDeleted({
@@ -14221,6 +14226,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sdkSessionId: null,
         updatedAt: new Date(updatedAt).toISOString(),
         preview,
+        ...(lastUserTurnFromAutomation !== undefined ? { lastUserTurnFromAutomation } : {}),
       });
     },
     withCloseSuppressed: withRehydrateCloseSuppressed,
@@ -16505,7 +16511,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // The route captured when the handoff started returns the result to the chat that asked for it.
   inputHandoffContinuation = async (sessionId, requestId, message, route) => {
     await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
-    const clientId = `input-handoff-result:${requestId}`;
+    const clientId = `${INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX}${requestId}`;
     const result = await runHostWake(route, sessionId, clientId, () => dispatchBotSessionMessage({
       targetSessionId: sessionId,
       message,
@@ -20800,7 +20806,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const reconcileBotModelRoute = createBotModelRouteReconciler({
     ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
-    applied: createBotRouteAppliedStore(() => ownerScopedUserDataPath()),
+    applied: createBotRouteAppliedStore(() => ownerScopedUserDataPath(), {
+      ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
+    }),
     onSelectionAccepted: (sessionId, expectedBaseline) => updateScheduledPreference(sessionId, null, expectedBaseline),
     withSessionLock: withSendToSessionLock,
     pickModelGroup: async (groupId, _saved, options) => {
@@ -25310,67 +25318,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,
   });
   setRemoteInputPeerReadyListener(deviceId => inputCoordinator.onRemoteAccountDeviceReady(deviceId));
-  asyncQuestionInputDispatcher = async (session, text, signal, requestId, displayText, origin, attachments) => {
-    const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
-    const pausedBeforeAnswer = inputCoordinator.getProjection(session.id).queuePaused;
-    const inputGeneration = inputCoordinator.getGeneration(session.id);
-    // Stop aborts this boundary without bumping the generation, so capture it before any await.
-    const inputSignal = inputCoordinator.getInputAbortSignal(session.id, inputGeneration);
-    await inputCoordinator.ensureQueueRestored(session.id);
-    const assertCurrent = () => {
-      if (signal.aborted || inputSignal.aborted || maker.getSession(session.id) !== session || inputCoordinator.getGeneration(session.id) !== inputGeneration) throw new Error('Question session changed');
-      if (inputCoordinator.isExecutionPaused(session.id)) throw new Error('Question session is paused');
-      if (sharedTask && (!sharedTask.isCurrent() || !sharedTask.authorize('input.send'))) throw new Error('[PERMISSION_DENIED] SharedTask task access denied');
-    };
-    const meta = await maker.getSessionMeta(session.id);
-    assertCurrent();
-    if (!meta) throw new Error('Question session is no longer available');
-    const hash = createHash('sha256').update(text);
-    if (attachments?.length) {
-      hash.update('\0');
-      hash.update(JSON.stringify(attachments.map((file) => [
-        file.url ?? '',
-        file.path,
-        file.name,
-        file.size,
-        file.mimeType,
-        file.annotated === true,
-        file.base64 ? file.base64.length : 0,
-      ])));
-    }
-    const digest = hash.digest('hex');
-    // The question card already shows this answer: history keeps the readable copy for
-    // search, previews and older clients, and this identity keeps it out of the conversation.
-    let item = await buildSessionControlInputItem({ targetSessionId: session.id, message: text,
-      persistedContent: displayText, clientId: `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}${requestId}:${digest}`, meta, inheritTargetPlanMode: true,
-      ...(attachments?.length ? { files: attachments } : {}) });
-    item = stampSharedTaskInput(item, sharedTask, item.createOpts);
-    item = stampTrustedDeviceLinkQueuedOrigin(
-      stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), isDeviceLinkInvoke()),
-      isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(),
-    );
-    assertCurrent();
-    const channelAnswer = !sharedTask && hasTelegramQuestionRoute(origin);
-    if (channelAnswer) stampTelegramQuestionAnswer(item, origin);
-    if (!pausedBeforeAnswer && (!channelAnswer || session.getCurrentTurnOrigin() === origin)) {
-      const outcome = await inputCoordinator.steerControlInput(session.id, { item }, {
-        session, turnGeneration: session.getTurnGeneration(), beforeMutation: async () => assertCurrent(),
-      });
-      // An uncertain ACK is already held in the coordinator's paused queue. Never resume or replay it.
-      if (outcome === 'steered' || outcome === 'queued') {
-        noteAsyncQuestionReplyClientId(requestId, item.clientId);
-        return;
-      }
-      if (outcome === 'rejected') throw new Error('Question answer was not accepted');
-    }
-    assertCurrent();
-    inputCoordinator.enqueue(session.id, item);
-    noteAsyncQuestionReplyClientId(requestId, item.clientId);
-    // An answer submitted after Stop explicitly resumes; a newer Stop still wins the race.
-    // An ACK-uncertain steer keeps its protective pause: only an explicit user decision may re-dispatch it.
-    if (pausedBeforeAnswer && inputCoordinator.getProjection(session.id).queuePaused &&
-      !inputCoordinator.isPausedForUncertainDelivery(session.id)) inputCoordinator.resume(session.id);
-  };
+  asyncQuestionInputDispatcher = createAsyncQuestionInputDispatcher({
+    maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId,
+    stampOrigin(item, sharedTask) {
+      item = stampSharedTaskInput(item, sharedTask, item.createOpts);
+      item = stampTrustedDeviceLinkQueuedOrigin(
+        stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), isDeviceLinkInvoke()),
+        isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(),
+      );
+      return item;
+    },
+  });
 
   explicitStopImpl = async (sessionId, options) => {
     await inputCoordinator.ensureQueueRestored(sessionId);
@@ -28447,6 +28405,9 @@ export function registerComputerUseIpc(): void {
     const options = parseComputerPermissionGrantRequest(payload);
     if (!options) {
       throwIpcError('INVALID_PARAMS', 'Invalid Computer Use permission request');
+    }
+    if (isComputerDriverBackgroundUpdateInstalling()) {
+      throwIpcError('PRECONDITION_FAILED', 'The computer-control driver is updating. Try again after the update finishes.');
     }
     let releaseMaintenance: (() => void) | null = null;
     let guideMode: ReturnType<typeof getComputerPermissionGuideMode> | null = null;

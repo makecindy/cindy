@@ -3311,17 +3311,21 @@
         "localHint": "Ohne Anmeldung sind die Cindy-Kontodienste nicht verfügbar. Verbinde einen Echtzeit-ASR-Dienst mit separaten Zugangsdaten für die Spracheingabe.",
         "ariaLabel": "Quelle des Sprachdienstes",
         "options": {
-          "cindy": "Offizieller Cindy-Dienst",
-          "byok": "Benutzerdefinierter Sprachdienst"
+          "cindy": "Cindy-Standard",
+          "byok": "Benutzerdefiniert"
         },
         "optionDescriptions": {
           "cindy": "Verwendet deine Cindy-Anmeldung, keine Schlüssel einzurichten",
-          "byok": "Verwendet einen ASR-fähigen Dienst mit eigenen Sprachdienst-Zugangsdaten"
+          "byok": "Cindy-AI-Modell oder eigenen Echtzeit-ASR-Dienst wählen",
+          "cindyWithModel": "Aktuell {{model}} · Keine Schlüssel erforderlich"
         },
         "asr": {
           "label": "Erkennungsmodell",
           "hint": "ASR-Modell zur Umwandlung von Sprache in Text.",
-          "ariaLabel": "Spracherkennungsmodell"
+          "ariaLabel": "Spracherkennungsmodell",
+          "byokGroup": "Eigene Dienste (BYOK)",
+          "cindyModel": "{{model}} · Cindy AI Gateway",
+          "cindyModelWithPrice": "{{model}} · Ca. {{price}} / Min."
         },
         "connectionTest": {
           "action": "Verbindung testen",
@@ -3396,7 +3400,8 @@
           "codexRealtimeUnsupported": "Die Codex-Anmeldung kann nicht für die Echtzeit-Spracherkennung verwendet werden. Wähle einen unterstützten ASR-Dienst."
         },
         "manageProviders": "Modellanbieter öffnen",
-        "reset": "Auf Standard zurücksetzen"
+        "reset": "Auf Standard zurücksetzen",
+        "activeDefaultHint": "Aktuell verwendet: {{model}} · Cindy aktualisiert das Standard-Erkennungsmodell automatisch, ohne Schlüsselkonfiguration."
       },
       "historyToggle": {
         "show": "Letzten Verlauf anzeigen",
@@ -3731,7 +3736,19 @@
         },
         "realtimeModel": {
           "label": "Echtzeit-Sprachmodell",
-          "hint": "Für Vollduplex-Echtzeitgespräche."
+          "hint": "Für Vollduplex-Echtzeitgespräche.",
+          "tiers": {
+            "standard": "Standard (Empfohlen)",
+            "pro": "Hohe Qualität (Pro)",
+            "custom": "Benutzerdefiniert",
+            "customHint": "Kompatibles Cindy-AI- oder eigenes BYOK-Echtzeitmodell wählen"
+          },
+          "tierOptionWithPrice": "{{model}} · ca. {{price}} / Min.",
+          "tierActiveHint": "Aktuell aktiv: {{model}}",
+          "tierActiveHintWithPrice": "Aktuell aktiv: {{model}} · ca. {{price}} / Min., nutzungsabhängig",
+          "customModelLabel": "Benutzerdefiniertes Modell",
+          "customModelHint": "Wähle ein kompatibles Cindy-AI-Echtzeitmodell oder einen eigenen Anbieter.",
+          "byokGroup": "Eigener API-Schlüssel (BYOK)"
         },
         "speechModel": {
           "label": "Sprachsynthese-Modell",
@@ -6663,6 +6680,11 @@
           "action": "Aktualisieren",
           "updating": "Wird aktualisiert…",
           "installing": "Download abgeschlossen, Installation läuft…",
+          "autoUpdated": "Automatisch auf v{{version}} aktualisiert",
+          "permissionNotice": {
+            "title": "Computerautomatisierung braucht erneut Berechtigungen",
+            "body": "cua-driver wurde automatisch auf v{{version}} aktualisiert. Damit die Computerautomatisierung weiterläuft, musst du die Berechtigungen in macOS erneut erteilen. Klicke, um die Einstellungen zu öffnen."
+          },
           "toast": {
             "success": "cua-driver auf die neueste Version aktualisiert",
             "failed": "cua-driver konnte nicht aktualisiert werden. Bitte versuche es später erneut."
@@ -9334,6 +9356,10 @@
         "shortcut": "Standardtaste wich deiner bestehenden Belegung „{{name}}“. Zum Zuweisen klicken.",
         "voice": "Standardtaste wich deinem Spracheingabe-Kürzel. Zum Zuweisen klicken."
       },
+      "openCompanion": {
+        "label": "Chat mit dem Freund öffnen",
+        "description": "Öffnet den Hauptchat dieses Freundes und setzt den Cursor ins Nachrichtenfeld."
+      },
       "quickSwitchRange": {
         "label": "Schnellwechsel zu sichtbaren Aufgaben 1–9",
         "description": "Mod-Taste halten für Nummern in der Seitenleiste; aufklappen zum Anpassen",
@@ -9345,6 +9371,10 @@
         "terminalPreferCtrl": {
           "label": "Ctrl-Kürzel im integrierten Terminal bevorzugen",
           "description": "Behält Shell-, Vim- und Tmux-Tasten (Ctrl+B, C, E, K, N, F, R) im Terminal; nur Ctrl+` bleibt zum Verlassen aktiv."
+        },
+        "vimMode": {
+          "label": "Vim-Modus",
+          "description": "Drücke außerhalb von Eingabefeldern (oder im Normal-Modus) f, um Navigationshinweise für klickbare Elemente anzuzeigen; drücke im Chat-Eingabefeld Esc für den Normal-Modus (w, b, e, $, ^, d, y, c)."
         },
         "voiceInput": {
           "label": "Spracheingabe-Tastenkürzel",
@@ -14778,6 +14808,7 @@
         "add": "Echtzeit-Audiomodelle hinzufügen",
         "off": "Sprachsynthese verwenden",
         "proTitle": "Echtzeit-Sprache Pro",
+        "estimatedPerMinute": "Ca. {{price}}/Min.",
         "standardCostHint": "Die Standard-Stufe reagiert schnell und ist günstiger, typischerweise ca. {{price}}/Min. (Abrechnung nach tatsächlichem Token-Verbrauch; variiert je nach Gesprächsdichte und Dauer).",
         "proCostHint": "Die Pro-Stufe bietet besseres Sprachverständnis und präzisere Befolgung, typischerweise ca. {{price}}/Min. (höherer Tarif als Standard, Abrechnung nach tatsächlichem Token-Verbrauch; variiert je nach Gesprächsdichte und Dauer).",
         "standardOptionHint": "Ca. {{price}}/Min. · Standard-Stufe, schnelle Antwort, nutzungsbasiert",
@@ -14883,6 +14914,7 @@
         "quota": "Kontingent oder Guthaben aufgebraucht. Prüfe dein Anbieterkonto oder wechsle zu einem anderen Modell.",
         "send": "Diese Nachricht wurde nicht angenommen. Dein Text bleibt unten erhalten.",
         "speech": "Die Antwort konnte nicht vorgelesen werden. Die Textantwort bleibt im Gespräch.",
+        "guideOutdated": "Die Spracheinstellungen des Modells wurden geändert. Öffne die Spracheinstellungen und versuche es erneut.",
         "speechTimeout": "Zeitüberschreitung bei der Sprachantwort"
       },
       "voiceIdHint": "Gib eine Stimmen-ID ein, die für dieses Anbieterkonto verfügbar ist.",
@@ -16008,6 +16040,7 @@
           "companionDmNew": "Hier teilst du dir eine langlebige Sitzung mit dem Freund, Verlauf und Gedächtnis bleiben also erhalten. Um den Kontext aufzuräumen, starte den Freund in Cindy neu.",
           "newConversation": "Neue Unterhaltung gestartet.",
           "unknownCommand": "Unbekannter Befehl. Sende /help, um die verfügbaren Befehle zu sehen.",
+          "queueExpired": "[{{receivedAt}}] Diese WeChat-Nachricht wurde nach 30 Minuten in der Warteschlange noch nicht verarbeitet. Bitte sende sie mit ihren Anhängen erneut.",
           "overloaded": "Gerade sind viele WeChat-Aufgaben offen. Versuch es später noch einmal."
         },
         "preDispatch": {
@@ -17340,6 +17373,9 @@
       "directDoneToast": "{{count}} Worktree(s) bereinigt, ~{{size}} freigegeben",
       "directNothingRemoved": "Ausgewählte Worktrees konnten nicht sicher bereinigt werden",
       "directFailed": "Worktrees konnten nicht bereinigt werden"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -25769,6 +25805,7 @@
     "failed": "Das Konto konnte nicht gelesen oder aktualisiert werden. Prüfe die CLI-Anmeldung und die Netzwerkverbindung und versuche es erneut.",
     "unreachable": "Der Kontodienst ist nicht erreichbar, daher lässt sich die Anmeldung nicht bestätigen. Prüfe die Netzwerkverbindung und versuche es erneut.",
     "openDirectory": "Kontoordner öffnen",
+    "claudeSettingsDirectoryHint": "Benutzer-Hooks werden aus settings.json in diesem Verzeichnis gelesen. Cindy synchronisiert Hooks nicht automatisch zwischen Kontoverzeichnissen, einschließlich ~/.claude.",
     "openDirectoryFailed": "Der Kontoordner konnte nicht geöffnet werden. Er wurde möglicherweise verschoben oder gelöscht.",
     "loginAgain": "Erneut anmelden",
     "login": "Anmelden",
@@ -26471,5 +26508,37 @@
     "allow": "Remote-Terminal erlauben",
     "allowHint": "Erlaube deinen Geräten mit demselben Konto, auf diesem Computer eine interaktive Shell mit deinen lokalen Benutzerrechten zu öffnen. Für Gäste geteilter Aufgaben niemals verfügbar. Das Deaktivieren beendet aktive Remote-Terminals sofort.",
     "saveError": "Die Einstellung für das Remote-Terminal konnte nicht aktualisiert werden. Versuche es erneut."
+  },
+  "vimium": {
+    "hintsOverlayAria": "Schnellnavigationshinweise",
+    "help": {
+      "title": "Vim-Modus-Tastenkürzel",
+      "footerHint": "Zum Schließen ? oder Esc drücken. Enter sendet auch im Normal-Modus.",
+      "groups": {
+        "navigation": "Navigation & Scrollen",
+        "motions": "Eingabemodus & Bewegungen",
+        "editing": "Eingabebearbeitung"
+      },
+      "items": {
+        "hints": "Klickbare Navigationshinweise anzeigen (Esc zum Abbrechen)",
+        "scrollMain": "Hauptansicht nach unten / oben scrollen",
+        "scrollHalfPage": "Hauptansicht halbseitig nach unten / oben scrollen",
+        "scrollSidebar": "Linke Seitenleiste nach unten / oben scrollen",
+        "toggleHelp": "Diese Übersicht ein- oder ausblenden",
+        "enterNormal": "In den Normal-Modus wechseln (erneut drücken stoppt laufende Aufgabe)",
+        "enterInsert": "In den Insert-Modus wechseln",
+        "moveCharLine": "Links / unten / oben / rechts bewegen",
+        "moveWord": "Nächstes Wort / vorheriges Wort / Wortende (W/B/E für WORD)",
+        "moveLineEdge": "Zeilenanfang / erstes Zeichen / Zeilenende",
+        "moveDocEdge": "Dokumentanfang / Dokumentende",
+        "delete": "Bereich löschen / Zeile löschen / bis Zeilenende löschen",
+        "yank": "Bereich kopieren / Zeile kopieren",
+        "change": "Bereich ändern / Zeile ändern / bis Zeilenende ändern",
+        "deleteChar": "Zeichen unter / vor Cursor löschen / Zeichen ersetzen",
+        "paste": "Nach / vor Cursor einfügen",
+        "undoRedo": "Rückgängig / Wiederholen",
+        "countPrefix": "Aktion N-mal wiederholen"
+      }
+    }
   }
 }

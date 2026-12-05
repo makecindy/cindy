@@ -3311,17 +3311,21 @@
         "localHint": "Cindy account services are unavailable while not signed in; connect a realtime ASR service with separate voice credentials.",
         "ariaLabel": "Voice service source",
         "options": {
-          "cindy": "Cindy official service",
-          "byok": "Custom voice service"
+          "cindy": "Cindy Default",
+          "byok": "Custom"
         },
         "optionDescriptions": {
           "cindy": "Uses your Cindy sign-in, no keys to configure",
-          "byok": "Uses an ASR-capable service and its own voice credentials"
+          "byok": "Choose a Cindy AI model or your own realtime ASR service",
+          "cindyWithModel": "Currently using {{model}} · No keys to configure"
         },
         "asr": {
           "label": "Recognition model",
           "hint": "ASR model used for speech-to-text.",
-          "ariaLabel": "Speech recognition model"
+          "ariaLabel": "Speech recognition model",
+          "byokGroup": "Custom services (BYOK)",
+          "cindyModel": "{{model}} · Cindy AI Gateway",
+          "cindyModelWithPrice": "{{model}} · About {{price}} / min"
         },
         "connectionTest": {
           "action": "Test connection",
@@ -3396,7 +3400,8 @@
           "codexRealtimeUnsupported": "Codex sign-in cannot be used for realtime speech recognition. Choose a supported ASR service."
         },
         "manageProviders": "Open model providers",
-        "reset": "Reset to default"
+        "reset": "Reset to default",
+        "activeDefaultHint": "Currently using {{model}} · Cindy manages and updates the default recognition model automatically, with no keys to configure."
       },
       "historyToggle": {
         "show": "Show recent history",
@@ -3731,7 +3736,19 @@
         },
         "realtimeModel": {
           "label": "Realtime voice model",
-          "hint": "Used for full-duplex realtime voice calls."
+          "hint": "Used for full-duplex realtime voice calls.",
+          "tiers": {
+            "standard": "Default (Standard)",
+            "pro": "High quality (Pro)",
+            "custom": "Custom",
+            "customHint": "Pick any compatible Cindy AI or BYOK realtime voice model"
+          },
+          "tierOptionWithPrice": "{{model}} · About {{price}} / min",
+          "tierActiveHint": "Currently using {{model}}",
+          "tierActiveHintWithPrice": "Currently using {{model}} · About {{price}} / min, billed by usage",
+          "customModelLabel": "Custom model",
+          "customModelHint": "Choose from compatible Cindy AI realtime models or your own configured providers.",
+          "byokGroup": "Bring Your Own Key (BYOK)"
         },
         "speechModel": {
           "label": "Speech synthesis model",
@@ -6662,6 +6679,11 @@
           "action": "Update",
           "updating": "Updating…",
           "installing": "Download complete, installing…",
+          "autoUpdated": "Updated automatically to v{{version}}",
+          "permissionNotice": {
+            "title": "Computer automation needs permission again",
+            "body": "cua-driver was updated automatically to v{{version}}. macOS requires its permissions to be granted again before computer automation can continue. Click to open Settings."
+          },
           "toast": {
             "success": "cua-driver updated to the latest version",
             "failed": "Failed to update cua-driver. Try again later."
@@ -9333,6 +9355,10 @@
         "shortcut": "Default key yielded to your existing “{{name}}” binding. Click to assign a new key.",
         "voice": "Default key yielded to your voice input shortcut. Click to assign a new key."
       },
+      "openCompanion": {
+        "label": "Open Buddy chat",
+        "description": "Open this Buddy’s main conversation and focus the message box."
+      },
       "quickSwitchRange": {
         "label": "Quick switch to visible tasks 1–9",
         "description": "Hold Mod to show sidebar slot badges; expand to customize or clear individual slots",
@@ -9344,6 +9370,10 @@
         "terminalPreferCtrl": {
           "label": "Let built-in terminal receive Ctrl shortcuts first",
           "description": "Keep Shell, Vim, and Tmux keys (Ctrl+B, C, E, K, N, F, R) inside the terminal while reserving Ctrl+` to leave."
+        },
+        "vimMode": {
+          "label": "Vim mode",
+          "description": "Press f outside text editing (or in Normal mode) to show click navigation hints; press Esc in the message composer to enter Normal mode (w, b, e, $, ^, d, y, c)."
         },
         "voiceInput": {
           "label": "Voice input shortcut",
@@ -14777,6 +14807,7 @@
         "add": "Add realtime audio models",
         "off": "Use text to speech",
         "proTitle": "Realtime Voice Pro",
+        "estimatedPerMinute": "About {{price}} / min",
         "standardCostHint": "Standard tier offers fast responses at lower cost, typically ~{{price}}/min (billed by actual token usage; varies with speech density and call length).",
         "proCostHint": "Pro tier offers stronger spoken understanding and instruction following, typically ~{{price}}/min (billed by actual token usage at a higher rate than Standard; varies with speech density and call length).",
         "standardOptionHint": "~{{price}}/min · Standard tier, fast response, billed by usage",
@@ -14882,6 +14913,7 @@
         "quota": "Quota or balance exhausted. Check your provider account or switch to another model.",
         "send": "This message was not accepted. Your text is kept below.",
         "speech": "Could not read the reply aloud. The text reply remains in the conversation.",
+        "guideOutdated": "The model’s voice settings changed. Open Voice settings and try again.",
         "speechTimeout": "Speech response timed out"
       },
       "voiceIdHint": "Enter a voice ID available to this provider account.",
@@ -16007,6 +16039,7 @@
           "companionDmNew": "Here you share one long-running session with the buddy, so history and memory are kept. To clean up the context, restart the buddy in Cindy.",
           "newConversation": "Started a new conversation.",
           "unknownCommand": "Unknown command. Send /help to see available commands.",
+          "queueExpired": "[{{receivedAt}}] This WeChat message waited 30 minutes without being processed. Send it again, including any attachments.",
           "overloaded": "WeChat is handling a lot of tasks right now. Try again later."
         },
         "preDispatch": {
@@ -17338,6 +17371,9 @@
       "directDoneToast": "Cleaned {{count}} worktree(s), freed ~{{size}}",
       "directNothingRemoved": "Selected worktrees could not be cleaned safely",
       "directFailed": "Could not clean worktrees"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -25767,6 +25803,7 @@
     "failed": "Could not read or update this account. Check the CLI login and connection, then try again.",
     "unreachable": "Couldn't reach the account service, so the sign-in status can't be confirmed. Check your network and try again.",
     "openDirectory": "Open account folder",
+    "claudeSettingsDirectoryHint": "User hooks are read from settings.json in this directory. Cindy does not sync hooks between account directories, including ~/.claude.",
     "openDirectoryFailed": "Couldn’t open the account folder. It may have been moved or deleted.",
     "loginAgain": "Sign in again",
     "login": "Sign in",
@@ -26469,5 +26506,37 @@
     "allow": "Allow remote terminal",
     "allowHint": "Allow your signed-in devices to open an interactive shell on this computer with your local user permissions. Never available to shared-task guests. Turning this off ends active remote terminals.",
     "saveError": "Could not update the remote terminal setting. Try again."
+  },
+  "vimium": {
+    "hintsOverlayAria": "Quick navigation hints",
+    "help": {
+      "title": "Vim Mode Shortcuts",
+      "footerHint": "Press ? or Esc to close. Enter still sends messages in Normal mode.",
+      "groups": {
+        "navigation": "Navigation & Scrolling",
+        "motions": "Composer Mode & Motions",
+        "editing": "Composer Editing"
+      },
+      "items": {
+        "hints": "Show clickable navigation hints (Esc to cancel)",
+        "scrollMain": "Scroll main view down / up",
+        "scrollHalfPage": "Half-page scroll main view down / up",
+        "scrollSidebar": "Scroll left sidebar down / up",
+        "toggleHelp": "Show or hide this shortcut sheet",
+        "enterNormal": "Enter Normal mode (press again to stop running task)",
+        "enterInsert": "Enter Insert mode",
+        "moveCharLine": "Move left / down / up / right",
+        "moveWord": "Next word / previous word / word end (W/B/E for WORD)",
+        "moveLineEdge": "Line start / first non-blank / line end",
+        "moveDocEdge": "Start / end of document",
+        "delete": "Delete with motion / line / to line end",
+        "yank": "Yank (copy) with motion / line",
+        "change": "Change with motion / line / to line end",
+        "deleteChar": "Delete under / before cursor / substitute char",
+        "paste": "Paste after / before cursor",
+        "undoRedo": "Undo / redo",
+        "countPrefix": "Repeat action N times"
+      }
+    }
   }
 }
