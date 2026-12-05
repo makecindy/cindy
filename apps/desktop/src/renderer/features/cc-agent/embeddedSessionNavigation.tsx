@@ -1,4 +1,9 @@
-import { createContext, useContext, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, type ReactNode } from 'react';
+import { useLocation, useNavigate, type NavigateFunction } from 'react-router-dom';
+
+import { focusAnnotationPreviewForHost } from '@/components/chat/messageStreamAnnotationGuard';
+import { getSessionRouteOwnerId } from '@/lib/orcaSessionIdentity';
+import { getSplitPanes, splitGroupStore } from './splitGroupStore';
 
 /** 会话视图的路由所有权；sidebar-embedded 只展示内容，不拥有窗口路由。 */
 export type SessionNavigationMode = 'route-owner' | 'sidebar-embedded' | 'split-pane';
@@ -66,6 +71,31 @@ export function useSidebarTargetSessionId(contentSessionId?: string): string | u
   const sidebarTargetSessionId = useContext(SidebarTargetSessionIdContext);
   if (!contentSessionId) return undefined;
   return sidebarTargetSessionId ?? contentSessionId;
+}
+
+/**
+ * Chat-body session links can unmount the current MessageStream just like a
+ * left-sidebar click. Use this wrapper for route-owner and split-pane links so
+ * an unsaved image preview keeps focus instead of losing its annotation host.
+ */
+export function useGuardedSessionNavigate(): NavigateFunction {
+  const navigate = useNavigate();
+  const location = useLocation();
+  return useCallback(
+    ((...args: Parameters<NavigateFunction>) => {
+      const route = args[0];
+      const currentSessionId = getSessionRouteOwnerId(location.pathname);
+      const targetSessionId = typeof route === 'string' ? getSessionRouteOwnerId(route) : null;
+      const retainedInSplitPane = targetSessionId
+        ? getSplitPanes(splitGroupStore.getSnapshot().root).some(
+            (pane) => pane.sessionId === targetSessionId,
+          )
+        : false;
+      if (!retainedInSplitPane && focusAnnotationPreviewForHost(currentSessionId)) return;
+      return (navigate as (...args: Parameters<NavigateFunction>) => ReturnType<NavigateFunction>)(...args);
+    }) as NavigateFunction,
+    [location.pathname, navigate],
+  );
 }
 
 /**

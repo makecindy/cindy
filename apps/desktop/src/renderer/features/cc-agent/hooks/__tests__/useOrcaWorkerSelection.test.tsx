@@ -19,6 +19,7 @@ const mocks = vi.hoisted(() => ({
   switchFocus: vi.fn(async () => undefined),
   idleWorker: vi.fn(async () => ({ ok: true as const, workerId: 'worker-b' })),
   toastError: vi.fn(),
+  focusAnnotationPreviewForHost: vi.fn((..._args: unknown[]) => false),
 }));
 
 vi.mock('../useWorkers', () => ({
@@ -49,6 +50,11 @@ vi.mock('@/lib/toast', () => ({
   toast: {
     error: mocks.toastError,
   },
+}));
+
+vi.mock('@/components/chat/messageStreamAnnotationGuard', () => ({
+  focusAnnotationPreviewForHost: (...args: unknown[]) =>
+    mocks.focusAnnotationPreviewForHost(...args),
 }));
 
 import { useOrcaWorkerSelection as useOrcaWorkerSelectionImpl } from '../useOrcaWorkerSelection';
@@ -106,6 +112,8 @@ describe('useOrcaWorkerSelection', () => {
     mocks.idleWorker.mockClear();
     mocks.idleWorker.mockResolvedValue({ ok: true, workerId: 'worker-b' });
     mocks.toastError.mockClear();
+    mocks.focusAnnotationPreviewForHost.mockReset();
+    mocks.focusAnnotationPreviewForHost.mockReturnValue(false);
     __resetWorkerAttentionStoreForTest();
     mocks.createWorker.mockReset().mockResolvedValue(undefined);
   });
@@ -128,6 +136,29 @@ describe('useOrcaWorkerSelection', () => {
     });
     expect(hasWorkerAttention('worker-b')).toBe(false);
     expect(mocks.refresh).toHaveBeenCalled();
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：切换 Worker 前先检查当前 Worker 的预览宿主；存在未保存标注时
+  //   不调用 switchFocus/refresh，避免 OrcaWorkerPanel 以新 workerSessionId 重建消息子树。
+  // - Bug／规则依据：#11952 round 72 review PRRT_kwDOTgdRUs7AMixU。
+  // - 现有覆盖缺口：旧用例只覆盖 done worker 确认与可见性，未覆盖同页签替换的标注守卫。
+  // - 最小失败输入：当前 worker session-a 有未保存预览 -> handleSwitchFocus('worker-b')。
+  // - tier：unit；复用现有 jsdom hook 测试，单独运行低于 5s。
+  it('keeps the current worker selected while its unsaved preview is open', async () => {
+    mocks.focusAnnotationPreviewForHost.mockReturnValue(true);
+    const { result } = renderHook(
+      () => useOrcaWorkerSelection({ leadSessionId: 'lead-1' }),
+      { wrapper },
+    );
+    expect(result.current.workerSessionId).toBe('session-a');
+
+    act(() => result.current.handleSwitchFocus('worker-b'));
+
+    expect(mocks.focusAnnotationPreviewForHost).toHaveBeenCalledWith('session-a');
+    expect(mocks.switchFocus).not.toHaveBeenCalled();
+    expect(mocks.refresh).not.toHaveBeenCalled();
+    expect(result.current.workerSessionId).toBe('session-a');
   });
 
   it('does not acknowledge or clear a done worker selected while its conversation is not visible', async () => {

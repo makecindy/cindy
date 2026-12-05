@@ -102,6 +102,36 @@ const annotationGuardSource = readFileSync(
   'utf8',
 );
 
+const embeddedNavigationSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'embeddedSessionNavigation.tsx'),
+  'utf8',
+);
+
+const sessionLinkSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'SessionLinkChip.tsx'),
+  'utf8',
+);
+
+const handoffCardSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'SessionHandoffCard.tsx'),
+  'utf8',
+);
+
+const automationBadgeSource = readFileSync(
+  resolve(__dirname, '..', 'components', 'chat', 'AutomationOriginBadge.tsx'),
+  'utf8',
+);
+
+const sessionViewSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'CCAgentSessionView.tsx'),
+  'utf8',
+);
+
+const workerSelectionSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'hooks', 'useOrcaWorkerSelection.ts'),
+  'utf8',
+);
+
 let sessionSeq = 0;
 function session(partial: Partial<Session>): Session {
   sessionSeq += 1;
@@ -450,6 +480,30 @@ describe('workdir browse remote safety', () => {
     );
     expect(annotationGuardSource).toContain(
       'matchesUnsavedPreviewHosts(candidate, ids)',
+    );
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：正文任务链接、交接卡、自动化来源和 /jump-session 共用 guarded
+  //   navigate；Orca Worker 切换前检查当前 worker session 的未保存预览宿主。
+  // - Bug／规则依据：#11952 round 72 review PRRT_kwDOTgdRUs7AMixP、PRRT_kwDOTgdRUs7AMixU。
+  // - 现有覆盖缺口：上一轮只覆盖左侧栏 guardedNavigate 与右侧栏 session/tab ancestry，未覆盖
+  //   正文链接和同页签 Worker 替换。
+  // - 最小失败输入：当前会话有未保存预览 -> 点正文任务链接 / 切换 Worker；修复前直接卸载宿主。
+  // - tier：guard；新增跨文件源码读取，断言同一守卫接线。
+  it('routes background session navigation through one annotation guard', () => {
+    expect(embeddedNavigationSource).toContain(
+      'export function useGuardedSessionNavigate(): NavigateFunction',
+    );
+    expect(embeddedNavigationSource).toContain(
+      'focusAnnotationPreviewForHost(currentSessionId)',
+    );
+    expect(sessionLinkSource).toContain('useGuardedSessionNavigate()');
+    expect(handoffCardSource).toContain('useGuardedSessionNavigate()');
+    expect(automationBadgeSource).toContain('useGuardedSessionNavigate()');
+    expect(sessionViewSource).toContain('navigate: guardedNavigate,');
+    expect(workerSelectionSource).toContain(
+      'focusAnnotationPreviewForHost(workerSessionId)',
     );
   });
 

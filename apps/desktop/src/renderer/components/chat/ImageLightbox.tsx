@@ -1240,7 +1240,11 @@ function ImageLightboxContent({
     : null;
 
   /** Single writer for viewer strokes and the owning attachment draft. */
-  const syncAnnotationDraft = useCallback((next: AnnotationStroke[], programmatic = false) => {
+  const syncAnnotationDraft = useCallback((
+    next: AnnotationStroke[],
+    programmatic = false,
+    preserveRedoStack = false,
+  ) => {
     // A save/send has frozen its snapshot. Keep user-invoked edits unchanged
     // until the operation settles; programmatic page/source resets must still
     // install the newly displayed item's baseline.
@@ -1290,7 +1294,9 @@ function ImageLightboxContent({
       ];
       reconciled = [...parentBase, ...added];
       baselineStrokesRef.current = savedBaseline;
-      setRedoStack([]);
+      // External strokes rebase the shared draft, but a local undo/redo has just
+      // written the redo entry for this action and must keep it usable.
+      if (!preserveRedoStack) setRedoStack([]);
     }
     strokesRef.current = reconciled;
     setStrokes(reconciled);
@@ -1309,7 +1315,7 @@ function ImageLightboxContent({
     const current = strokesRef.current;
     if (current.length === 0) return;
     setRedoStack([...redoStackRef.current, current[current.length - 1]]);
-    syncAnnotationDraftRef.current(current.slice(0, -1));
+    syncAnnotationDraftRef.current(current.slice(0, -1), false, true);
   }, [annotationEditorLocked, setRedoStack]);
 
   const redoStroke = useCallback(() => {
@@ -1317,7 +1323,7 @@ function ImageLightboxContent({
     const redo = redoStackRef.current;
     if (redo.length === 0) return;
     setRedoStack(redo.slice(0, -1));
-    syncAnnotationDraftRef.current([...strokesRef.current, redo[redo.length - 1]]);
+    syncAnnotationDraftRef.current([...strokesRef.current, redo[redo.length - 1]], false, true);
   }, [annotationEditorLocked, setRedoStack]);
 
   /**
