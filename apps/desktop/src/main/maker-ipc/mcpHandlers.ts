@@ -28,6 +28,13 @@ export interface McpHandlerDeps {
     agentKind: CustomMcpListContext['agentKind']; agentDeviceId?: string | null; remoteHostId?: string;
   } | null>;
   refreshProviders(): Promise<void>;
+  /**
+   * 删除提交后立刻登记墓碑（生产 = noteCustomMcpRemoval）。
+   * 删除与同名重建各自触发刷新时，前一次刷新可能被顶掉而看不到「消失」，代次就不会 +1，
+   * 旧会话会把重建当成端点编辑继续调用已删除的地址。
+   */
+  noteRemovedCustomMcp?(id: string): void;
+  /** CRUD 成功后广播变更（生产 = 向所有窗口 send MCP_CHANGED）。 */
   broadcastChanged(): void;
   invalidateCodex?(): Promise<void>;
   getReservedMcpIds?(): string[];
@@ -171,6 +178,7 @@ export function registerMcpHandlers(registry: IpcHandlerRegistry, deps: McpHandl
       throwIpcError('INVALID_PARAMS', 'mcpId required');
     }
     await deleteCustomMcpServer(mcpId);
+    deps.noteRemovedCustomMcp?.(mcpId);
     await afterChange();
     return { ok: true };
   });

@@ -1720,6 +1720,7 @@ import { listMcpDuplicates, saveMcpDuplicateChoice } from '../maker-host/mcp-dup
 import {
   getBuiltinMcpServerNames,
   refreshCustomMcpProviders,
+  noteCustomMcpRemoval,
 } from '../mcp-integrations/custom-mcp-registry.desktop.js';
 import {
   getDesktopProviderService,
@@ -10172,6 +10173,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return meta ? { agentKind: route.agentKind, agentDeviceId: route.agentDeviceId, remoteHostId: meta.remoteHostId } : null;
     },
     refreshProviders: () => refreshCustomMcpProviders(),
+    noteRemovedCustomMcp: (id) => noteCustomMcpRemoval(id),
     broadcastChanged: () => broadcastToAllWindows(MAKER_PUSH.MCP_CHANGED, {}),
     getReservedMcpIds: () => getBuiltinMcpServerNames(),
     invalidateCodex: refreshMcpHarnesses,
