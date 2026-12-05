@@ -1555,6 +1555,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           deviceId: device.deviceId,
           online: device.online === true,
           platform: device.platform ?? null,
+          appVersion: device.appVersion ?? null,
           remoteControlEnabled: device.remoteControlEnabled === true,
           remoteControlExplicitlyDisabled: rowAuthoritative && device.online === true && device.remoteControlEnabled === false,
           controlEnabled: !disabled.has(device.deviceId),
@@ -1983,12 +1984,16 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }) ?? null;
   }
   const unbind = dispatch.wireInboundDispatch(client);
+  dispatch.setOrdinaryPeerLinkAcceptedListener((deviceId) => {
+    if (!isScopedPeer(deviceId)) hostWolService.handlePeerLinkReset(deviceId);
+  });
   const offlineControllers = new Map<string, { connection: PeerLinks; connectionEpoch: number; linkGeneration: number }>();
   function noteControllerOffline(deviceId: string, change?: DeviceLinkPeerRouteStateChanged) {
     const connection = client.connectionFor(deviceId);
     const connectionEpoch = connection.getConnectionEpoch();
     const linkGeneration = connection.getPeerLinkGeneration(deviceId);
     if (change && (change.connectionEpoch !== connectionEpoch || change.linkGeneration !== linkGeneration)) return;
+    if (!isScopedPeer(deviceId)) hostWolService.handlePeerLinkReset(deviceId);
     // An owner boundary forbids recording an outbox gate for the next owner,
     // but does not defer cleanup of the controller that just went offline.
     if (current()) offlineControllers.set(deviceId, { connection, connectionEpoch, linkGeneration });
@@ -2015,12 +2020,16 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const offPeerRoute = client.onPeerRouteStateChanged(change => {
     if (change.state === 'offline') noteControllerOffline(change.deviceId, change);
   });
+  const offPeerTransportReset = client.onPeerTransportReset(({ deviceId }) => {
+    if (!isScopedPeer(deviceId)) hostWolService.handlePeerLinkReset(deviceId);
+  });
   const offStatus = client.onStatusChange(status => {
     if (status !== 'online') {
       // Like the Desktop: while Agent-Net is on, controllers carried by another connection (phones and older Desktops on the
       // Device Link relay, cross-account peers on their own) are outside the main connection's fault; 2026-11-17 review: an
       // Agent-Net drop logged every phone out of this Host. Off, every controller as before.
       const keepController = agentNet?.active() ? (id: string) => client.connectionFor(id) !== client : undefined;
+      hostWolService.handlePeerLinkReset(keepController ? (id) => !keepController(id) : undefined);
       // SSH announcements still target desktop peers carried by another live connection.
       for (const id of onlinePeers.keys()) {
         if (!keepController?.(id)) {
@@ -2535,8 +2544,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       hostWolService.dispose();
       dispatch.setPeerAppUpdateRemoteHandler(null);
       dispatch.setCloudPrivateInvokeHandler(null);
-      clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
+      clearInterval(poll); offSettings(); offEvents(); offPresence(); offPeerRoute(); offPeerTransportReset(); offIssue(); offCompatibilityIssue?.(); offStatus(); unbind();
       offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
+      dispatch.setOrdinaryPeerLinkAcceptedListener(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();
       dispatch.dropAllControllers(client, 'shutdown', activeRemoteControllers); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();
       await Promise.allSettled([releaseApps(), remoteAgentHost?.dispose()]);

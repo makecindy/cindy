@@ -49,7 +49,11 @@
 - 旧代理端无此 channel，按既有 allowlist 返回 `CHANNEL_NOT_ALLOWED`（消息含 `not allowed remotely`）或
   `UNSUPPORTED_CAPABILITY`。Desktop、Mobile 与 Agent 工具仅对通道未登记/能力不支持映射为
   `WOL_PROXY_UPDATE_REQUIRED`，不将传输策略或权限拒绝（如 `Encrypted transport required`、`Untrusted transport mode`、
-  `Transport disabled by current host policy`）误判为代理端版本过旧。
+  `Transport disabled by current host policy`）误判为代理端版本过旧。Desktop 与 Node Host 共用的 `wolServiceCore`
+  （`syncOnlinePeers` / `getControllerStatusSnapshot` / `wakeTargetFromController` / `requestRemotePowerFromController`）
+  以及 Mobile `wolStore` 按对端链路代次与观测到的 `appVersion` 对 `WOL_PROXY_UPDATE_REQUIRED` 做有界内存负缓存，
+  避免每轮目录刷新或状态探测反复向旧端发送被拒请求，同时保持 `outdatedProxyDeviceIds` 与 `proxyUpdateRequired`
+  语义不变；对端离线、链路重置、版本变化、本机断连或切账号时清除该负缓存并重新探测一次（不清除已落盘的 MAC/子网档案）。
 - 复用既有 `invoke` / `invoke-result` 帧，不新增 relay 帧 `kind`、顶层字段或能力协商变更。官方中转与已部署
   自建中转（`packages/device-link-relay`）均按既有通用转发透传，无需升级中转程序或修改服务端。
 - 回归覆盖：`packages/device-link/src/__tests__/wol.test.ts`、`apps/desktop/src/main/device-link/__tests__/wolService.test.ts`、

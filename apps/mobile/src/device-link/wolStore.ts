@@ -46,7 +46,18 @@ export type MobileWolWakeResult =
 
 export const MOBILE_WOL_PROBE_COOLDOWN_MS = 15_000;
 const MAX_CONCURRENT_WOL_PROBES = 4;
+const MAX_TRACKED_CAPABILITY_PEERS = 256;
 const WAKE_WAITING_TIMEOUT_MS = 60_000;
+
+interface PeerCapabilityScope {
+  version?: string;
+  connectionEpoch?: number;
+}
+
+interface PeerKnownVersion {
+  version: string;
+  fromPresence: boolean;
+}
 
 interface Snapshot {
   proxyEntries: ReadonlyMap<string, MobileWolProxyEntry>;
@@ -56,10 +67,64 @@ interface Snapshot {
 const proxyEntries = new Map<string, MobileWolProxyEntry>();
 const probedAt = new Map<string, number>();
 const inflight = new Map<string, Promise<MobileWolProxyEntry>>();
+// Object identity scopes negative `update-required` results to a peer's current link epoch
+// and observed appVersion so late in-flight rejections cannot poison a reset/upgraded peer.
+const peerCapabilityScopes = new Map<string, PeerCapabilityScope>();
+const knownPeerVersions = new Map<string, PeerKnownVersion>();
+const knownPeerEpochs = new Map<string, number>();
 const wakePhases = new Map<string, 'waking' | 'waiting'>();
 const waitTimers = new Map<string, ReturnType<typeof setTimeout>>();
 let snapshot: Snapshot = { proxyEntries: new Map(), wakePhases: new Map() };
 const listeners = new Set<() => void>();
+
+function normalizePeerVersion(raw: string | null | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : undefined;
+}
+
+function setBoundedEntry<V>(
+  map: Map<string, V>,
+  key: string,
+  value: V,
+  onEvict?: (evictedKey: string) => void,
+): void {
+  if (map.has(key)) {
+    map.delete(key);
+  } else if (map.size >= MAX_TRACKED_CAPABILITY_PEERS) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) {
+      map.delete(oldest);
+      onEvict?.(oldest);
+    }
+  }
+  map.set(key, value);
+}
+
+function getOrCreatePeerCapabilityScope(deviceId: string): PeerCapabilityScope {
+  const existing = peerCapabilityScopes.get(deviceId);
+  if (existing) {
+    peerCapabilityScopes.delete(deviceId);
+    peerCapabilityScopes.set(deviceId, existing);
+    return existing;
+  }
+  const created: PeerCapabilityScope = {
+    version: knownPeerVersions.get(deviceId)?.version,
+    connectionEpoch: knownPeerEpochs.get(deviceId),
+  };
+  let evictedNegativeEntry = false;
+  setBoundedEntry(peerCapabilityScopes, deviceId, created, (evictedId) => {
+    knownPeerVersions.delete(evictedId);
+    knownPeerEpochs.delete(evictedId);
+    if (proxyEntries.get(evictedId)?.kind === 'update-required') {
+      proxyEntries.delete(evictedId);
+      probedAt.delete(evictedId);
+      evictedNegativeEntry = true;
+    }
+  });
+  if (evictedNegativeEntry) publish();
+  return created;
+}
 
 function publish(): void {
   snapshot = {
@@ -81,6 +146,9 @@ function clearAllState(): void {
   proxyEntries.clear();
   probedAt.clear();
   inflight.clear();
+  peerCapabilityScopes.clear();
+  knownPeerVersions.clear();
+  knownPeerEpochs.clear();
   wakePhases.clear();
   for (const timer of waitTimers.values()) clearTimeout(timer);
   waitTimers.clear();
@@ -106,6 +174,132 @@ export const mobileWolStore = {
   },
 };
 
+function clearPeerCapabilityEntry(
+  normalized: string,
+  options: { keepKnownVersion?: boolean; keepKnownEpoch?: boolean } = {},
+): boolean {
+  peerCapabilityScopes.delete(normalized);
+  if (!options.keepKnownVersion) {
+    knownPeerVersions.delete(normalized);
+  }
+  if (!options.keepKnownEpoch) {
+    knownPeerEpochs.delete(normalized);
+  }
+  inflight.delete(normalized);
+  if (proxyEntries.get(normalized)?.kind === 'update-required') {
+    proxyEntries.delete(normalized);
+    probedAt.delete(normalized);
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Invalidates cached `update-required` state for a peer (or peers matching a predicate / all peers
+ * when omitted) and detaches any pre-reset in-flight probes so a late rejection from the previous
+ * link generation cannot poison the next generation.
+ */
+export function invalidateMobileWolPeerCapability(
+  target?: string | ((deviceId: string) => boolean),
+  options: { keepKnownVersion?: boolean; keepKnownEpoch?: boolean } = {},
+): void {
+  if (target === undefined) {
+    peerCapabilityScopes.clear();
+    knownPeerVersions.clear();
+    knownPeerEpochs.clear();
+    inflight.clear();
+    let changed = false;
+    for (const [id, entry] of [...proxyEntries.entries()]) {
+      if (entry.kind === 'update-required') {
+        proxyEntries.delete(id);
+        probedAt.delete(id);
+        changed = true;
+      }
+    }
+    if (changed) publish();
+    return;
+  }
+  if (typeof target === 'function') {
+    const tracked = new Set<string>([
+      ...peerCapabilityScopes.keys(),
+      ...knownPeerVersions.keys(),
+      ...knownPeerEpochs.keys(),
+      ...inflight.keys(),
+    ]);
+    for (const [id, entry] of proxyEntries.entries()) {
+      if (entry.kind === 'update-required') tracked.add(id);
+    }
+    let changed = false;
+    for (const id of tracked) {
+      if (target(id) && clearPeerCapabilityEntry(id, options)) {
+        changed = true;
+      }
+    }
+    if (changed) publish();
+    return;
+  }
+  const normalized = target.trim();
+  if (!normalized) return;
+  if (clearPeerCapabilityEntry(normalized, options)) {
+    publish();
+  }
+}
+
+export function noteMobileWolPeerVersion(
+  deviceId: string,
+  rawVersion: string | null | undefined,
+  options: { fromPresence?: boolean } = {},
+): void {
+  const normalized = deviceId.trim();
+  const version = normalizePeerVersion(rawVersion);
+  if (!normalized || !version) return;
+  const prevKnown = knownPeerVersions.get(normalized);
+  // Live WS presence takes precedence over cached roster rows within the same link epoch
+  // so lagging REST directory snapshots cannot roll back appVersion and flap the cache.
+  if (!options.fromPresence && prevKnown?.fromPresence) {
+    return;
+  }
+  setBoundedEntry(knownPeerVersions, normalized, {
+    version,
+    fromPresence: options.fromPresence === true || prevKnown?.fromPresence === true,
+  });
+  const scope = peerCapabilityScopes.get(normalized);
+  if (
+    (scope && scope.version !== version)
+    || (!scope && proxyEntries.get(normalized)?.kind === 'update-required')
+  ) {
+    invalidateMobileWolPeerCapability(normalized, { keepKnownVersion: true, keepKnownEpoch: true });
+  }
+}
+
+function observePeerConnectionEpoch(deviceId: string, connectionEpoch: number | undefined): void {
+  const normalized = deviceId.trim();
+  if (!normalized || connectionEpoch === undefined) return;
+  const prevEpoch = knownPeerEpochs.get(normalized);
+  setBoundedEntry(knownPeerEpochs, normalized, connectionEpoch);
+  const scope = peerCapabilityScopes.get(normalized);
+  if (
+    (prevEpoch !== undefined && prevEpoch !== connectionEpoch)
+    || (scope && scope.connectionEpoch !== undefined && scope.connectionEpoch !== connectionEpoch)
+  ) {
+    invalidateMobileWolPeerCapability(normalized, { keepKnownEpoch: true });
+  }
+}
+
+export function syncMobileWolPeers(
+  peers: readonly { deviceId: string; online: boolean; appVersion?: string | null; connectionEpoch?: number }[],
+  fallbackConnectionEpoch?: number,
+): void {
+  for (const peer of peers) {
+    observePeerConnectionEpoch(peer.deviceId, peer.connectionEpoch ?? fallbackConnectionEpoch);
+    if (!peer.online) {
+      invalidateMobileWolPeerCapability(peer.deviceId, { keepKnownEpoch: true });
+    } else {
+      noteMobileWolPeerVersion(peer.deviceId, peer.appVersion, { fromPresence: false });
+    }
+  }
+}
+
 export function syncMobileWolOnlineDevices(onlineDeviceIds: readonly string[]): void {
   if (wakePhases.size === 0) return;
   const onlineSet = new Set(onlineDeviceIds);
@@ -123,26 +317,37 @@ export function syncMobileWolOnlineDevices(onlineDeviceIds: readonly string[]): 
 export async function probeMobileWolProxy(
   invoke: MachineStatusInvoker,
   proxyDeviceId: string,
-  options: { force?: boolean; now?: () => number } = {},
+  options: { force?: boolean; now?: () => number; observedVersion?: string | null; connectionEpoch?: number } = {},
 ): Promise<MobileWolProxyEntry> {
   const now = options.now ?? Date.now;
+  observePeerConnectionEpoch(proxyDeviceId, options.connectionEpoch);
+  if (options.observedVersion !== undefined) {
+    noteMobileWolPeerVersion(proxyDeviceId, options.observedVersion, { fromPresence: false });
+  }
   const existing = proxyEntries.get(proxyDeviceId);
   const last = probedAt.get(proxyDeviceId) ?? 0;
-  if (!options.force && existing && now() - last < MOBILE_WOL_PROBE_COOLDOWN_MS) {
-    return existing;
+  if (!options.force && existing) {
+    if (existing.kind === 'update-required') {
+      if (peerCapabilityScopes.has(proxyDeviceId)) {
+        return existing;
+      }
+    } else if (now() - last < MOBILE_WOL_PROBE_COOLDOWN_MS) {
+      return existing;
+    }
   }
 
   const running = inflight.get(proxyDeviceId);
   if (running) return running;
 
   const owner: MobileAuthOwnerGeneration = getMobileAuthOwner();
+  const capScope = getOrCreatePeerCapabilityScope(proxyDeviceId);
   const req = (async (): Promise<MobileWolProxyEntry> => {
     try {
       const raw = await invoke<unknown>(proxyDeviceId, WOL_WAKE_CHANNEL, [{ op: 'probe' }], {
         background: true,
         noResultCache: true,
       });
-      if (!isMobileAuthOwnerCurrent(owner)) {
+      if (!isMobileAuthOwnerCurrent(owner) || peerCapabilityScopes.get(proxyDeviceId) !== capScope) {
         return { kind: 'unavailable', fetchedAt: now() };
       }
       const parsed = parseWolProbeReply(raw);
@@ -159,7 +364,7 @@ export async function probeMobileWolProxy(
       publish();
       return next;
     } catch (error) {
-      if (!isMobileAuthOwnerCurrent(owner)) {
+      if (!isMobileAuthOwnerCurrent(owner) || peerCapabilityScopes.get(proxyDeviceId) !== capScope) {
         return { kind: 'unavailable', fetchedAt: now() };
       }
       const fetchedAt = now();
@@ -280,6 +485,11 @@ export async function wakeMobileOfflineDevice(
     if (!isMobileAuthOwnerCurrent(owner)) {
       return { ok: false, errorCode: 'WOL_UNAVAILABLE' };
     }
+    if (proxyEntries.get(proxyId)?.kind === 'update-required' && peerCapabilityScopes.has(proxyId)) {
+      lastErrorCode = 'WOL_PROXY_UPDATE_REQUIRED';
+      continue;
+    }
+    const capScope = getOrCreatePeerCapabilityScope(proxyId);
     try {
       const raw = await invoke<unknown>(
         proxyId,
@@ -321,6 +531,15 @@ export async function wakeMobileOfflineDevice(
         return { ok: false, errorCode: 'WOL_UNAVAILABLE' };
       }
       lastErrorCode = extractWolErrorCode(error) ?? 'WOL_UNAVAILABLE';
+      if (
+        lastErrorCode === 'WOL_PROXY_UPDATE_REQUIRED'
+        && peerCapabilityScopes.get(proxyId) === capScope
+      ) {
+        const fetchedAt = Date.now();
+        probedAt.set(proxyId, fetchedAt);
+        proxyEntries.set(proxyId, { kind: 'update-required', fetchedAt });
+        publish();
+      }
       if (lastErrorCode === 'WOL_RATE_LIMITED') {
         break;
       }

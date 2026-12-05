@@ -2,6 +2,7 @@ import Constants from 'expo-constants';
 import { DeviceLinkActionsContext, type DeviceLinkActionsValue } from './deviceLinkActions';
 import { DirectLinkTransport } from './DirectLinkTransport';
 import { tryMobilePeerInvoke, resetMobilePeer } from './peerFileRegistry';
+import { invalidateMobileWolPeerCapability, noteMobileWolPeerVersion } from './wolStore';
 import { isHistoryViewUnavailable, type HistoryWorkPatch } from '@cindy/maker-shared/message-window';
 import { findRemoteHistoryView } from '@/session/remoteHistoryView';
 import {
@@ -1836,6 +1837,9 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       syncSharedTaskAvailable();
       if (next !== 'online') {
         invalidateConnectionPeers(routed);
+        invalidateMobileWolPeerCapability(
+          (id) => !isScopedPeer(id) && routed.connectionFor(id) === routed && !routed.hasOfflineDirectPath(id),
+        );
         return;
       }
       // A new authenticated connection already supersedes any retained old path.
@@ -1905,6 +1909,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       // Agent-Net 会话断了又回来（sessionLinks 的 reopenLink）也走这里：链路断在上一条会话上，按同样的方式恢复这个 peer。
       resetRemoteProjectOrderPushFence(deviceId);
       suspendRemoteProjectAliases(deviceId);
+      if (!isScopedPeer(deviceId)) invalidateMobileWolPeerCapability(deviceId);
       const shouldRecover = requestForcedPeerRecovery(client, deviceId);
       invalidatePeerLinkState(
         deviceId,
@@ -1973,7 +1978,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       }
       if (presence.available) {
         presenceUnavailableVerdictsRef.current.delete(snap.deviceId);
+        if (!isScopedPeer(snap.deviceId)) {
+          noteMobileWolPeerVersion(snap.deviceId, effectiveSnap.appVersion, { fromPresence: source === 'ws' });
+        }
       } else {
+        if (!isScopedPeer(snap.deviceId)) {
+          invalidateMobileWolPeerCapability(snap.deviceId);
+        }
         // Relay presence 是权威 availability verdict,普通目标应答不能推翻。
         suspendRemoteProjectAliases(snap.deviceId);
         markPluginResultCardCacheStaleForDevice(snap.deviceId);
@@ -2095,6 +2106,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     const offFrame = client.onFrame((env) => routeFrameMeasured(env, {
       currentDataOwnerId: currentDataOwnerIdRef.current,
       onAccessRevoked: (deviceId) => {
+        if (!isScopedPeer(deviceId)) invalidateMobileWolPeerCapability(deviceId);
         clearOnePresenceWipeTimer(presenceWipeTimersRef.current, deviceId);
         peerReconnectWaits.notify(deviceId);
         if (isSharedTaskPeer(deviceId)) {
@@ -2111,6 +2123,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       },
       onLinkClosed: (deviceId, reason) => {
         resetMobilePeer(deviceId);
+        if (!isScopedPeer(deviceId)) invalidateMobileWolPeerCapability(deviceId);
         if (isSharedTaskPeer(deviceId)) bumpAvailabilityVersion();
         if (reason === 'transport-timeout') catalogRefresh.suspend(deviceId);
         else catalogRefresh.cancel(deviceId);

@@ -162,6 +162,17 @@ describe('LAN proxy WOL protocol helpers', () => {
         message: `channel '${WOL_WAKE_CHANNEL}' not allowed remotely`,
       }),
     ).toBe('WOL_PROXY_UPDATE_REQUIRED');
+    expect(
+      extractWolErrorCode({
+        code: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+        message: `channel '${WOL_WAKE_CHANNEL}' not allowed remotely`,
+      }),
+    ).toBe('WOL_PROXY_UPDATE_REQUIRED');
+    expect(
+      extractWolErrorCode(
+        new Error(`[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${WOL_WAKE_CHANNEL}' not allowed remotely`),
+      ),
+    ).toBe('WOL_PROXY_UPDATE_REQUIRED');
     expect(extractWolErrorCode(new Error('[UNSUPPORTED_CAPABILITY] legacy host'))).toBe(
       'WOL_PROXY_UPDATE_REQUIRED',
     );
@@ -170,11 +181,15 @@ describe('LAN proxy WOL protocol helpers', () => {
       'Encrypted transport required',
       'Untrusted transport mode',
       'Transport disabled by current host policy',
+      `channel '${WOL_WAKE_CHANNEL}' not allowed`,
       `channel '${WOL_WAKE_CHANNEL}' not allowed for shared providers`,
       'An account-owned link is required',
     ]) {
       expect(
         extractWolErrorCode({ code: 'CHANNEL_NOT_ALLOWED', message: policyMessage }),
+      ).toBe('WOL_UNAVAILABLE');
+      expect(
+        extractWolErrorCode({ code: 'DEVICE_LINK_CHANNEL_NOT_ALLOWED', message: policyMessage }),
       ).toBe('WOL_UNAVAILABLE');
     }
   });

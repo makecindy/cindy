@@ -728,18 +728,20 @@ export function readWolDirectorySnapshotForListResult(
     authoritative,
     ...(listed.accountDirectory === true ? { directoryScope: WOL_OFFICIAL_DIRECTORY_SCOPE } : {}),
     pruneAuthoritative: authoritative,
-    devices: listed.devices.map((device) => mapDeviceViewToWolAccountDevice(device, false)),
+    devices: listed.devices.map((device) => mapDeviceViewToWolAccountDevice(device, false, listed.stale === true)),
   };
 }
 
 function mapDeviceViewToWolAccountDevice(
   projectedDevice: DeviceLinkDeviceView,
   explicitlyDisabledOnline: boolean,
+  omitStaleDirectoryVersion = false,
 ): WolAccountDevice {
   return {
     deviceId: projectedDevice.deviceId,
     online: projectedDevice.online,
     platform: projectedDevice.platform,
+    ...(omitStaleDirectoryVersion ? {} : { appVersion: projectedDevice.appVersion ?? null }),
     remoteControlEnabled: projectedDevice.remoteControlEnabled,
     remoteControlExplicitlyDisabled: explicitlyDisabledOnline,
     controlEnabled: projectedDevice.controlEnabled,
@@ -1018,7 +1020,7 @@ export function handleListDevices(
           } else {
             projectedDevice = stale ? { ...device, online: false } : device;
           }
-          wolDevices.push(mapDeviceViewToWolAccountDevice(projectedDevice, explicitlyDisabledOnline));
+          wolDevices.push(mapDeviceViewToWolAccountDevice(projectedDevice, explicitlyDisabledOnline, presenceFresh || stale));
           return projectedDevice;
         }),
         ...(stale ? { stale: true as const } : {}),

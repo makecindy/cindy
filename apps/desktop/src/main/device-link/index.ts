@@ -580,6 +580,8 @@ async function runControllerDisplayNamesFromDirectory(
             deviceId,
             online,
             platform: device.platform ?? null,
+            // Do not overwrite fresher live-presence appVersion with an older REST directory row.
+            ...(presenceFresh ? {} : { appVersion: device.appVersion ?? null }),
             remoteControlEnabled,
             remoteControlExplicitlyDisabled: resolveWolExplicitlyDisabledOnline({
               authoritative: true,
@@ -735,8 +737,14 @@ let sharedHostSourceEpoch = 0;
  */
 const transportTimeoutReopen = createTransportTimeoutReopenLoop({
   // Local Main→Renderer projection only; the relay and neighboring peers remain online.
-  onReset: (deviceId) => broadcast(DEVICE_LINK_PUSH.PEER_LINK_RESET, { deviceId }),
-  onReopened: (deviceId) => broadcast(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId }),
+  onReset: (deviceId) => {
+    if (!isScopedPeer(deviceId)) desktopWolService.handlePeerLinkReset(deviceId);
+    broadcast(DEVICE_LINK_PUSH.PEER_LINK_RESET, { deviceId });
+  },
+  onReopened: (deviceId) => {
+    if (!isScopedPeer(deviceId)) desktopWolService.handlePeerLinkReset(deviceId);
+    broadcast(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId });
+  },
   reopen: async (deviceId) => {
     await openRemoteLink(deviceId);
     // link 重建成功后定向补一次订阅重放:transport-timeout 场景被控端保留了
@@ -1558,6 +1566,7 @@ export function setDeviceLinkDelegatedToDaemon(delegated: boolean): void {
   } else {
     attachDaemonInboundBridge(null);
     daemonOutboundLinks.clear();
+    desktopWolService.handlePeerLinkReset();
     settleDaemonEdgeOnlineWaiters(false, 'Device Link delegation ended');
     daemonEdgeState = null;
     if (client && arbiter && authManager.getAuthState().isAuthenticated) {
@@ -1573,10 +1582,12 @@ export function updateRemoteDaemonEdgeState(edge: RemoteDaemonEdgeState | null):
   if (edge === null) {
     attachDaemonInboundBridge(null);
     daemonOutboundLinks.clear();
+    desktopWolService.handlePeerLinkReset();
     settleDaemonEdgeOnlineWaiters(false, 'Remote daemon upstream detached');
   } else if (wasConnected && !edge.connected) {
     noteDaemonEdgeOffline();
     daemonOutboundLinks.clear();
+    desktopWolService.handlePeerLinkReset();
     presenceOnlineByDevice.clear();
     presenceAvailableByDevice.clear();
     presenceRemoteDesktopByDevice.clear();
@@ -2131,6 +2142,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       presenceOnlineByDevice.set(change.deviceId, false);
       presenceAvailableByDevice.set(change.deviceId, false);
       invalidatePluginOauth(change.deviceId);
+      if (!isScopedPeer(change.deviceId)) desktopWolService.handlePeerLinkReset(change.deviceId);
       handleControllerOffline(change.deviceId, change);
       remoteControlConsent.peerGone(change.deviceId);
       broadcast(DEVICE_LINK_PUSH.PEER_LINK_RESET, { deviceId: change.deviceId, offline: true });
@@ -2147,6 +2159,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
   });
   client.onPeerTransportReset(({ deviceId }) => {
     invalidatePluginOauth(deviceId);
+    if (!isScopedPeer(deviceId)) desktopWolService.handlePeerLinkReset(deviceId);
     if (hasOutboundControlIntent(deviceId)) {
       transportTimeoutReopen.trigger(deviceId);
       return;
@@ -2164,6 +2177,9 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
       remoteControlConsent.reset();
       stopFilePeers();
       invalidatePluginOauth();
+      desktopWolService.handlePeerLinkReset(
+        (id) => client?.connectionFor(id) === client && !hasOfflineDirectPath(id),
+      );
       // The shared relay connection is a larger fault domain than one peer:
       // Retain only bounded, authenticated data paths. Other projections keep
       // remembered topics so reconnect recovery can replay them explicitly.
@@ -2382,6 +2398,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
 
   // 被控端:接线入站隧道(link-open / invoke / link-close → 本机 handler dispatch)
   setOrdinaryPeerLinkAcceptedListener((deviceId) => {
+    if (!isScopedPeer(deviceId)) desktopWolService.handlePeerLinkReset(deviceId);
     broadcast(DEVICE_LINK_PUSH.PEER_LINK_REOPENED, { deviceId });
     // 同账号互控共用双向链路；对端先开链也可能恢复本端传输，但不会触发出站 accept。
     replayActiveSubscriptions(`inbound-link-accepted:${shortDeviceRef(deviceId)}`, deviceId);
@@ -2431,6 +2448,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     // 标记「已撤销」(presence 不变 —— 被控端仍在线且全局允许被控,故必须靠这条信号)。
     if (env.kind === 'link-close') {
       const reason = (env.payload as LinkClosePayload | undefined)?.reason;
+      if (!isScopedPeer(env.src)) desktopWolService.handlePeerLinkReset(env.src);
       // reason → 重开循环动作统一路由:transport-timeout(可恢复瞬时重置,
       // 可靠层保留 stream/pending,被控端保留订阅与在途回包,link-accept 后
       // 双向同 seq 续传)触发有界退避重建;其它一切 reason(user/toggle-off/
@@ -3846,6 +3864,7 @@ export function closeRemoteLink(deviceId: string): void {
   invalidateProviderMetadataContinuity(deviceId);
   stopFilePeers(deviceId);
   invalidatePluginOauth(deviceId);
+  if (!isScopedPeer(deviceId)) desktopWolService.handlePeerLinkReset(deviceId);
   // 取消义务清单(不变量 6):用户显式断开必须终止该设备**全部** per-device
   // 恢复机制,漏一个就是「刚关又被自动建回」。当前全量:
   //   1. transportTimeoutReopen 重开循环;
