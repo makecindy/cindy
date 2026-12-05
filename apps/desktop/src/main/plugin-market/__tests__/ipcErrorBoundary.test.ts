@@ -40,7 +40,13 @@ describe('Plugin Market IPC error boundary', () => {
     expect(body).toContain("throwIpcError(error.code, 'Plugin market operation failed');");
     expect(body).toContain("throwIpcError('INTERNAL', 'Plugin market operation failed');");
     // Keep the review and author statistics handlers behind the same sanitized boundary.
-    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(24);
+    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(26);
+    for (const action of ['task-recommendations', 'mute-task-recommendation']) {
+      const start = registerSource.indexOf(`ipcMain.handle('plugin-market:${action}'`);
+      const handler = registerSource.slice(start, registerSource.indexOf('\n  });', start));
+      expect(handler).toContain('assertTrustedAppRendererEvent(event);');
+      expect(handler).toContain('return invokePluginMarket(');
+    }
 
     // Author statistics must pass the trusted-window check before the read.
     const authorStart = registerSource.indexOf("ipcMain.handle('plugin-market:author-usage'");

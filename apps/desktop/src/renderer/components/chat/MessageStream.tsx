@@ -408,6 +408,9 @@ import {
 } from './ImageGalleryContext';
 import { replyGalleryImages, type ReplyGalleryOptions, type ReplyImageCache } from './replyGalleryImages';
 import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCard';
+import {
+  TaskPluginRecommendationContext, TaskPluginRecommendationSlot, useTaskPluginRecommendations,
+} from './TaskPluginRecommendationCard';
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
 import { toRemoteMediaOrigin } from '@/lib/sessionFileOrigin';
@@ -3555,6 +3558,11 @@ export function MessageStream({
   // ChatSessionFileProvider 下发给整棵消息树;galleryDeviceId 也从这里同源取
   // (见 sessionImageSrcs 处注释)。
   const sessionFileValue = useChatSessionFileValue(sessionId, workingDir, remoteHostId, ownerDeviceId);
+  const recommendationDevice = ownerDeviceId && !isSharedTaskPeer(ownerDeviceId) ? ownerDeviceId : undefined;
+  const pluginRecommendationContext = useTaskPluginRecommendations(
+    readOnly || remoteHostId || (ownerDeviceId && !recommendationDevice) ? undefined : sessionId,
+    recommendationDevice,
+  );
 
   /** 分享选择模式:只驱动整列缩进(低频)。逐条的选中态由每个复选框自己订阅。 */
   const shareSelectionActive = useShareSelectionActive(sessionId);
@@ -7279,6 +7287,7 @@ export function MessageStream({
         不属于任何一行工具 —— 工具行被重建时浮层必须留着。 */}
       <FilePreviewLightboxProvider key={sessionId}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
+      <TaskPluginRecommendationContext.Provider value={pluginRecommendationContext}>
         <>
           <div className="relative h-full w-full">
             {/* chat-text-quote:选中消息文字 → 浮出"添加到对话"按钮(portal 到 body)。
@@ -7773,6 +7782,7 @@ export function MessageStream({
               )}
           </div>
         </>
+      </TaskPluginRecommendationContext.Provider>
       </GhostFulfillmentContext.Provider>
       </FilePreviewLightboxProvider>
     </ChatSessionFileProvider>
@@ -7975,6 +7985,7 @@ const MessageItem = memo(function MessageItem({
             simplifiedBotConversation={simplifiedBotConversation}
             replyQuote={message.replyQuote}
           />
+          <TaskPluginRecommendationSlot messageClientId={message.clientId} />
           {message.usageLimitAutoResumeInfo && (
             <SystemCard
               cardType="auto-resume"

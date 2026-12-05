@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 
 const ts = createRequire(import.meta.url)('typescript');
 const src = new URL('../src/', import.meta.url);
-const revision = 'v3.0.0';
+const revision = 'v3.1.0';
 const output = new URL(`../author/${revision}/`, import.meta.url);
 const publicUrl = `https://raw.githubusercontent.com/makecindy/cindy/main/packages/plugin-protocol/author/${revision}/`;
 const program = ts.createProgram(['manifest.ts', 'recommendations.ts'].map(file => fileURLToPath(new URL(file, src))), {
@@ -185,6 +185,11 @@ Object.assign(schema.properties, {
 });
 Object.assign(schema.properties.tools, { minItems: 1, maxItems: number('internal/toolsLimit.ts', 'GHOST_TOOLS_MAX') });
 Object.assign(schema.properties.subscribe, { minProperties: 1 });
+Object.assign(schema.properties.linkHosts, {
+  minItems: 1,
+  maxItems: number('manifest.ts', 'GHOST_LINK_HOSTS_MAX'),
+});
+Object.assign(schema.properties.linkHosts.items, { pattern: '\\S' });
 const eventNames = { minItems: 1, uniqueItems: true, items: { type: 'string', pattern: regexp('manifest.ts', 'GHOST_SLOT_NAME_RE') } };
 Object.assign(schema.definitions.GhostSubscribeNeeds.properties.topics, eventNames);
 Object.assign(schema.definitions.GhostSubscribeNeeds.properties.hooks, eventNames);
