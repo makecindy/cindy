@@ -9298,6 +9298,10 @@
           "label": "内置终端优先接收 Ctrl 快捷键",
           "description": "焦点在内置终端内时，保留 Shell、Vim、Tmux 的 Ctrl+B/C/E/K/N/F/R 等按键，仅保留 Ctrl+` 跳出。"
         },
+        "vimMode": {
+          "label": "Vim 模式",
+          "description": "在非输入状态或输入框 Normal 模式下按 f 显示可点击元素的快速导航标签；在消息输入框按 Esc 进入 Normal 模式，支持 w/b/e/$/^/d/y/c 等操作。"
+        },
         "voiceInput": {
           "label": "语音输入快捷键",
           "description": "在语音输入设置中配置按住说话与语音转文字快捷键"
@@ -17267,6 +17271,9 @@
       "directDoneToast": "已清理 {{count}} 个 worktree，释放约 {{size}}",
       "directNothingRemoved": "所选 worktree 当前不可自动清理",
       "directFailed": "清理 worktree 失败"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -26331,6 +26338,38 @@
     "allow": "允许远程终端",
     "allowHint": "允许已登录的同账号设备以当前系统用户权限在此电脑打开交互式终端。绝不对共享任务访客开放；关闭后将立即断开所有活跃远程终端。",
     "saveError": "无法更新远程终端设置，请重试。"
+  },
+  "vimium": {
+    "hintsOverlayAria": "快速导航标签",
+    "help": {
+      "title": "Vim 模式快捷键",
+      "footerHint": "按 ? 或 Esc 关闭；Normal 模式下按 Enter 仍可发送消息。",
+      "groups": {
+        "navigation": "快速导航与滚动",
+        "motions": "输入框模式与移动",
+        "editing": "输入框编辑操作"
+      },
+      "items": {
+        "hints": "显示可点击元素导航标签（Esc 取消）",
+        "scrollMain": "向下 / 向上滚动主展示区",
+        "scrollHalfPage": "半屏向下 / 向上滚动主展示区",
+        "scrollSidebar": "向下 / 向上滚动左侧导航栏",
+        "toggleHelp": "显示或关闭当前快捷键速查",
+        "enterNormal": "进入 Normal 模式（再按一次停止运行中任务）",
+        "enterInsert": "进入 Insert 编辑模式",
+        "moveCharLine": "向左 / 下 / 上 / 右移动",
+        "moveWord": "下一词首 / 上一词首 / 词尾（W/B/E 按空白分词）",
+        "moveLineEdge": "行首 / 首个非空字符 / 行尾",
+        "moveDocEdge": "跳至文档开头 / 末尾",
+        "delete": "按范围删除 / 删除整行 / 删至行尾",
+        "yank": "按范围复制 / 复制整行",
+        "change": "修改范围 / 整行 / 至行尾并进入 Insert",
+        "deleteChar": "删除光标处 / 前一字符 / 替换字符",
+        "paste": "在光标后 / 前粘贴",
+        "undoRedo": "撤销 / 重做",
+        "countPrefix": "数字前缀重复执行次数"
+      }
+    }
   },
   "aiVirtualDisplay": {
     "title": "AI 独立虚拟屏",

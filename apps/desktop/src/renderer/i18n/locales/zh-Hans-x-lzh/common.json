@@ -9298,6 +9298,10 @@
           "label": "内置终端优先受 Ctrl 捷径",
           "description": "焦点在终端时，留 Shell、Vim、Tmux 之 Ctrl+B/C/E/K/N/F/R 等键，独留 Ctrl+` 以出。"
         },
+        "vimMode": {
+          "label": "Vim 之法",
+          "description": "非书写时或输入框常态下，按 f 显可点击处之捷径标；于谈话输入框按 Esc 入常态，行 w/b/e/$/^/d/y/c 诸法。"
+        },
         "voiceInput": {
           "label": "声入捷径",
           "description": "于声入规制中定按言与转字捷径"
@@ -17267,6 +17271,9 @@
       "directDoneToast": "已清理 {{count}} 个 worktree，释放约 {{size}}",
       "directNothingRemoved": "所选 worktree 当前不可自动清理",
       "directFailed": "清理 worktree 失败"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -26336,6 +26343,38 @@
     "allow": "许远程终端",
     "allowHint": "许已登门之同名籍设备，以今系统户权于此机启交互终端。决不授于共享差事之客；闭之即断诸活跃远程终端。",
     "saveError": "未能更远程终端之设，请重试。"
+  },
+  "vimium": {
+    "hintsOverlayAria": "捷径导引标",
+    "help": {
+      "title": "Vim 捷径一览",
+      "footerHint": "按 ? 或 Esc 阖之；常态下按 Enter 仍可发讯。",
+      "groups": {
+        "navigation": "捷径导引与卷页",
+        "motions": "输入框态势与游移",
+        "editing": "输入框删改"
+      },
+      "items": {
+        "hints": "显可点击处之捷径标（Esc 止之）",
+        "scrollMain": "上下卷动主幅",
+        "scrollHalfPage": "半幅上下卷动主幅",
+        "scrollSidebar": "上下卷动左栏",
+        "toggleHelp": "启阖此捷径览表",
+        "enterNormal": "入常态（复按则止所行任务）",
+        "enterInsert": "入书写态",
+        "moveCharLine": "左右上下游移",
+        "moveWord": "进退词首与词末（W/B/E 以空白分）",
+        "moveLineEdge": "行首 / 首实字 / 行末",
+        "moveDocEdge": "赴文首 / 文末",
+        "delete": "删所指 / 删整行 / 删至行末",
+        "yank": "录所指 / 录整行",
+        "change": "改所指 / 改整行 / 改至行末并书写",
+        "deleteChar": "删当字 / 前字 / 易字",
+        "paste": "贴于其后 / 其前",
+        "undoRedo": "复原 / 重行",
+        "countPrefix": "冠数以重行多次"
+      }
+    }
   },
   "aiVirtualDisplay": {
     "title": "AI 独立虚屏",

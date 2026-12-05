@@ -9454,6 +9454,10 @@
           "label": "Priorizar atalhos Ctrl no terminal integrado",
           "description": "Mantém teclas do Shell, Vim e Tmux (Ctrl+B, C, E, K, N, F, R) no terminal e reserva Ctrl+` para sair."
         },
+        "vimMode": {
+          "label": "Modo Vim",
+          "description": "Prima f fora de campos de texto (ou no modo Normal) para mostrar marcadores de navegação rápida; prima Esc na caixa de conversação para entrar no modo Normal (w, b, e, $, ^, d, y, c)."
+        },
         "voiceInput": {
           "label": "Atalho de entrada de voz",
           "description": "Configure os atalhos de voz nas definições de Entrada de voz"
@@ -17513,6 +17517,9 @@
       "directDoneToast": "Limpos {{count}} Worktree(s), libertados ~{{size}}",
       "directNothingRemoved": "Os Worktrees selecionados não podem ser limpos em segurança",
       "directFailed": "Não foi possível limpar os Worktrees"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -26799,6 +26806,38 @@
     "allow": "Permitir terminal remoto",
     "allowHint": "Permitir que os seus dispositivos com a mesma conta abram uma shell interativa neste computador com as suas permissões de utilizador locais. Nunca disponível para convidados de tarefas partilhadas. Desativar esta opção termina de imediato os terminais remotos ativos.",
     "saveError": "Não foi possível atualizar a definição de terminal remoto. Tente novamente."
+  },
+  "vimium": {
+    "hintsOverlayAria": "Marcadores de navegação rápida",
+    "help": {
+      "title": "Atalhos do Modo Vim",
+      "footerHint": "Prima ? ou Esc para fechar. Enter continua a enviar mensagens no modo Normal.",
+      "groups": {
+        "navigation": "Navegação e deslocação",
+        "motions": "Modo de entrada e movimentos",
+        "editing": "Edição na caixa de texto"
+      },
+      "items": {
+        "hints": "Mostrar marcadores clicáveis de navegação (Esc para cancelar)",
+        "scrollMain": "Deslocar vista principal para baixo / cima",
+        "scrollHalfPage": "Deslocar meia página para baixo / cima",
+        "scrollSidebar": "Deslocar barra lateral esquerda para baixo / cima",
+        "toggleHelp": "Mostrar ou ocultar este guia de atalhos",
+        "enterNormal": "Entrar no modo Normal (prima novamente para parar a tarefa)",
+        "enterInsert": "Entrar no modo Insert",
+        "moveCharLine": "Mover esquerda / baixo / cima / direita",
+        "moveWord": "Palavra seguinte / anterior / fim de palavra (W/B/E por espaço)",
+        "moveLineEdge": "Início da linha / primeiro carácter / fim da linha",
+        "moveDocEdge": "Início / fim do documento",
+        "delete": "Eliminar intervalo / linha / até ao fim da linha",
+        "yank": "Copiar intervalo / linha",
+        "change": "Alterar intervalo / linha / até ao fim da linha",
+        "deleteChar": "Eliminar sob / antes do cursor / substituir carácter",
+        "paste": "Colar depois / antes do cursor",
+        "undoRedo": "Desfazer / refazer",
+        "countPrefix": "Repetir ação N vezes"
+      }
+    }
   },
   "aiVirtualDisplay": {
     "title": "Ecrã virtual AI",
