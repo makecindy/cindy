@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "Kuota paket"
+      "allowance": "Kuota paket",
+      "resetsAt": "Reset pada {{at}}",
+      "expiresAt": "Berakhir pada {{at}}",
+      "expiresIn": "Kedaluwarsa dalam {{time}}"
     },
     "bailian": {
       "dashboard": "Buka dasbor kuota Bailian",
@@ -1704,6 +1707,7 @@
       "lastsDays": "Sekitar {{n}} hari",
       "lastsDaysShort": "{{n}} hari",
       "resetsIn": "Direset dalam {{duration}}",
+      "expiresAt": "Kedaluwarsa {{date}}",
       "credits": "credits"
     },
     "a11y": {
@@ -21432,6 +21436,7 @@
       "runDeleted": "Catatan proses dihapus",
       "restarted": "Dimulai ulang",
       "runFailed": "Gagal berjalan: {{error}}",
+      "runOutcomeUnknown": "Hasil eksekusi tidak diketahui — periksa riwayat eksekusi.",
       "actionFailed": "Tindakan gagal: {{error}}",
       "renameFailed": "Gagal mengganti nama: {{error}}",
       "deleteFailed": "Gagal menghapus: {{error}}",

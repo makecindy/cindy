@@ -33,6 +33,7 @@ import {
 import { QUOTA_TEXT_COLOR_CLASSES, quotaSeverity } from '../status/QuotaBar';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { providerAccountLabel } from '@/lib/providerDisplayName';
+import { isBailianPersonalProviderView } from '@/lib/providerAccountUsageView';
 import { ModelPickerAccountProvider, useModelPickerAccount } from './ModelPickerAccount';
 
 type SourceUsage = ProviderUsageSnapshots & {
@@ -57,7 +58,7 @@ function SourceUsageProvider({
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
-  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan } = useProviderUsageSnapshots(
+  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal } = useProviderUsageSnapshots(
     provider,
     scope,
     { web: true },
@@ -65,9 +66,9 @@ function SourceUsageProvider({
   const value = useMemo(() => {
     if (!source) return parent;
     const next = new Map(parent);
-    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan });
+    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
@@ -127,9 +128,10 @@ export function ModelSourceUsageProvider({
         const source = providerWeeklyQuotaSource(provider);
         const stepFun = isStepFunPlanProvider(provider);
         const mimo = isMimoTokenPlanUsageProviderView(provider);
-        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo)
+        const bailian = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isBailianPersonalProviderView(provider);
+        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo && !bailian)
           return content;
-        if ((!source && !stepFun && !mimo) || provider.subscriptionAccount?.reconnectRequired) return content;
+        if ((!source && !stepFun && !mimo && !bailian) || provider.subscriptionAccount?.reconnectRequired) return content;
         return (
           <SourceUsageProvider
             key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`}
@@ -164,6 +166,7 @@ interface QuotaWindow {
   labelKey?: string;
   usedPercent: number;
   resetsAt?: number | null;
+  expiresAt?: number;
   windowMinutes?: number | null;
 }
 
@@ -194,6 +197,7 @@ function modelSourceQuota(
         labelKey: 'providerAccountUsage.stepFunPlan.allowance',
         usedPercent: window.usedPercent,
         resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
+        ...(window.resetsAt === null ? { expiresAt: window.expiresAt / 1000 } : {}),
       })),
     };
   if (usage.source === 'mimo-token-plan') {
@@ -205,6 +209,19 @@ function modelSourceQuota(
             labelKey: 'providerAccountUsage.mimo.period',
             usedPercent: current.usedPercent,
             resetsAt: current.resetsAt === null ? null : current.resetsAt / 1000,
+          }]
+        : [],
+    };
+  }
+  if (usage.source === 'bailian-personal') {
+    const snapshot = usage.bailianPersonal;
+    return {
+      plan: null,
+      windows: snapshot && (snapshot.resetsAt === null || snapshot.resetsAt > nowMs)
+        ? [{
+            labelKey: 'quotaCard.monthlyLabel',
+            usedPercent: snapshot.usedPercent,
+            resetsAt: snapshot.resetsAt === null ? null : snapshot.resetsAt / 1000,
           }]
         : [],
     };
@@ -351,7 +368,9 @@ export function ModelSourceDetails({
   const parts = windows
     .filter((window) => Number.isFinite(window.usedPercent))
     .map((window) => {
+      const expiryCountdown = formatCompactTimeUntilReset(window.expiresAt, nowMs, t);
       const countdown =
+        (expiryCountdown ? t('providerAccountUsage.stepFunPlan.expiresIn', { time: expiryCountdown }) : null) ??
         formatCompactTimeUntilReset(window.resetsAt, nowMs, t, window.windowMinutes) ??
         (window.labelKey ? t(window.labelKey) : null);
       // Do not present the previous period's percentage as a fresh quota.

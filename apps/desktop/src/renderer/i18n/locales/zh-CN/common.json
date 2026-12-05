@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "套餐额度"
+      "allowance": "套餐额度",
+      "resetsAt": "恢复时间 {{at}}",
+      "expiresAt": "到期时间 {{at}}",
+      "expiresIn": "{{time}} 后过期"
     },
     "bailian": {
       "dashboard": "打开百炼用量页",
@@ -1680,6 +1683,7 @@
       "lastsDays": "约{{n}}天",
       "lastsDaysShort": "{{n}}天",
       "resetsIn": "{{duration}}后重置",
+      "expiresAt": "{{date}}到期",
       "credits": "credits"
     },
     "a11y": {
@@ -21336,6 +21340,7 @@
       "runDeleted": "运行记录已删除",
       "restarted": "已重启",
       "runFailed": "运行失败：{{error}}",
+      "runOutcomeUnknown": "运行结果未知，请以运行记录为准",
       "actionFailed": "操作失败：{{error}}",
       "renameFailed": "重命名失败：{{error}}",
       "deleteFailed": "删除失败：{{error}}",

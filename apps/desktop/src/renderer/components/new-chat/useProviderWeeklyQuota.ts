@@ -1,5 +1,6 @@
 import { currentStepFunPlanBuckets, isStepFunPlanProvider, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
 import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView, type MimoTokenPlanUsageSnapshot } from '../../../shared/mimoTokenPlanUsage';
+import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPersonalUsage';
 import { PROVIDER_ACCOUNT_USAGE_AGENTS } from '../../../shared/providerAccountUsage';
 import { isBailianPersonalProviderView } from '@/lib/providerAccountUsageView';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
@@ -38,6 +39,7 @@ import {
 export interface ProviderWeeklyQuota {
   usedPercent: number;
   planAllowance?: boolean;
+  monthly?: boolean;
   resetsAt?: number | null;
   /** Upper-layer cycle remaining percent when throttled by a tighter short window. */
   cycleRemaining?: number | null;
@@ -200,11 +202,12 @@ export function pickerAccountWeeklyQuota(providerId: string, account: ModelPicke
 }
 
 export interface ProviderUsageSnapshots {
-  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'mimo-token-plan' | null;
+  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'mimo-token-plan' | 'bailian-personal' | null;
   kimi?: KimiCodingUsageSnapshot | null;
   opencodeGo?: OpenCodeGoUsageSnapshot | null;
   stepFunPlan?: StepFunPlanUsageSnapshot | null;
   mimoTokenPlan?: MimoTokenPlanUsageSnapshot | null;
+  bailianPersonal?: BailianPersonalUsageSnapshot | null;
   codex: CodexQuotaView | null;
   claude: ClaudeSubscriptionUsageSnapshot | null;
   xai: XaiSubscriptionUsageSnapshot | null;
@@ -217,7 +220,7 @@ export interface ProviderUsageSnapshots {
 export function useProviderUsageSnapshots(
   provider: ProviderView,
   scope: ProviderUsageScope,
-  { web = false }: { web?: boolean } = {},
+  { web = false, allowBailianPersonal = true }: { web?: boolean; allowBailianPersonal?: boolean } = {},
 ): ProviderUsageSnapshots {
 
   // Per-provider readers do not resolve accounts of providers Cindy created; those come from
@@ -235,7 +238,8 @@ export function useProviderUsageSnapshots(
     ? 'stepfun-plan'
     : ownsPlanQuota && isMimoTokenPlanUsageProviderView(provider)
       ? 'mimo-token-plan'
-      : providerWeeklyQuotaSource(provider);
+      : providerWeeklyQuotaSource(provider) ??
+        (ownsPlanQuota && allowBailianPersonal && isBailianPersonalProviderView(provider) ? 'bailian-personal' : null);
   const pickerAccount = useModelPickerAccount(provider.id, scope.deviceId);
   const { snapshot: localCodex } = useCodexRateLimits(local && reader === 'codex' && !pickerAccount, provider.id);
   const localWeb = useAccountUsage(
@@ -251,7 +255,7 @@ export function useProviderUsageSnapshots(
     ? PROVIDER_ACCOUNT_USAGE_AGENTS.find((agent) => isMimoTokenPlanUsageProviderView(provider, agent))
     : undefined;
   const accountUsage = useProviderAccountUsage(
-    source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' ? provider : undefined,
+    source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' || source === 'bailian-personal' ? provider : undefined,
     mimoAgent,
     remoteDeviceId,
   );
@@ -287,6 +291,8 @@ export function useProviderUsageSnapshots(
       && accountUsage.result.snapshot.kind === 'stepfun-plan-quota' ? accountUsage.result.snapshot : null,
     mimoTokenPlan: source === 'mimo-token-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'mimo-token-plan-quota' ? accountUsage.result.snapshot : null,
+    bailianPersonal: source === 'bailian-personal' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
+      && accountUsage.result.snapshot.kind === 'bailian-personal-quota' ? accountUsage.result.snapshot : null,
     opencodeGo: source === 'opencode-go' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'opencode-go-quota' ? accountUsage.result.snapshot : null,
     codex,
@@ -303,7 +309,7 @@ export function useProviderWeeklyQuota(
 }
 
 /** Reuse one account reader for the rail's bar and short-window warning. */
-export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
+export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, bailianPersonal }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
   const [nowMs, setNowMs] = useState(Date.now);
   // Local display clock only; fetching and cached-first updates remain in the
   // existing hooks. Hide expired windows even when the panel is left open.
@@ -337,6 +343,10 @@ export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, 
           planAllowance: true,
         }
       : null;
+  }
+  if (source === 'bailian-personal' && bailianPersonal) {
+    const quota = weeklyQuota(bailianPersonal.usedPercent, bailianPersonal.resetsAt === null ? null : bailianPersonal.resetsAt / 1000, nowMs);
+    return quota ? { ...quota, monthly: true } : null;
   }
   if (source === 'opencode-go') {
     const weeklyWindow = opencodeGo?.windows.find(w => w.id === 'weekly');

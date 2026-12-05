@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "Quota do plano"
+      "allowance": "Quota do plano",
+      "resetsAt": "Repõe em {{at}}",
+      "expiresAt": "Expira em {{at}}",
+      "expiresIn": "Expira dentro de {{time}}"
     },
     "bailian": {
       "dashboard": "Abrir o painel de utilização do Bailian",
@@ -1736,6 +1739,7 @@
       "lastsDays": "~{{n}}d restantes",
       "lastsDaysShort": "{{n}}d",
       "resetsIn": "Reposição dentro de {{duration}}",
+      "expiresAt": "Expira em {{date}}",
       "credits": "créditos"
     },
     "a11y": {
@@ -21706,6 +21710,7 @@
       "runDeleted": "Execução eliminada",
       "restarted": "Reiniciado",
       "runFailed": "Falha ao executar: {{error}}",
+      "runOutcomeUnknown": "O resultado da execução é desconhecido — consulte o histórico.",
       "actionFailed": "A ação falhou: {{error}}",
       "renameFailed": "Falha ao mudar o nome: {{error}}",
       "deleteFailed": "Falha ao eliminar: {{error}}",
