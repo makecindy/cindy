@@ -67,6 +67,8 @@ const removeBody = (name: string, title: string) => text(
     de: `${name} wird „${title}“ nicht mehr berücksichtigen.`,
     'pt-PT': `${name} deixará de consultar «${title}».`,
     'pt-BR': `${name} não consultará mais “${title}”.`,
+    id: `${name} tidak akan lagi merujuk ke “${title}”.`,
+    it: `${name} non farà più riferimento a «${title}».`,
     'zh-Hant-x-lzh': `${name}此後不復參考「${title}」。`,
     'zh-Hans-x-lzh': `${name}此后不复参考「${title}」。`,
   },

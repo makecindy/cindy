@@ -46,6 +46,81 @@ const NATIVE = {
   it: { nsis: 'it', android: 'it', apple: 'it' },
 };
 
+/** 按顶层逗号切参数（跳过字符串与括号嵌套）。 */
+function splitTopLevelArgs(src) {
+  const out = [];
+  let depth = 0;
+  let cur = '';
+  let quote = null;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quote) {
+      cur += ch;
+      if (ch === quote && src[i - 1] !== '\\') quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === '`') {
+      quote = ch;
+      cur += ch;
+      continue;
+    }
+    if ('([{'.includes(ch)) depth += 1;
+    if (')]}'.includes(ch)) depth -= 1;
+    if (ch === ',' && depth === 0) {
+      out.push(cur);
+      cur = '';
+      continue;
+    }
+    cur += ch;
+  }
+  if (cur.trim()) out.push(cur);
+  return out;
+}
+
+/**
+ * `text(en, cn, tw, ja, ko, {额外的…})` 形式的调用：前五个语种走位置参数，
+ * 其余语种必须出现在第六个参数的字面量里。helper 自身的 translations 块不是语种表，
+ * 只看每个调用点。
+ */
+function positionalCallCoverage(path, all) {
+  if (!has(path)) return [{ surface: path, missing: all, note: '文件不存在' }];
+  const src = read(path);
+  const required = all.filter((l) => !['en', 'zh-CN', 'zh-TW', 'ja', 'ko'].includes(l));
+  const gaps = [];
+  for (const m of src.matchAll(/(?<![.\w])text\(/g)) {
+    const start = m.index + m[0].length - 1;
+    let depth = 0;
+    let i = start;
+    let quote = null;
+    for (; i < src.length; i += 1) {
+      const c = src[i];
+      if (quote) {
+        if (c === quote && src[i - 1] !== '\\') quote = null;
+        continue;
+      }
+      if (c === '"' || c === "'" || c === '`') {
+        quote = c;
+        continue;
+      }
+      if ('([{'.includes(c)) depth += 1;
+      else if (')]}'.includes(c)) {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    const args = splitTopLevelArgs(src.slice(start + 1, i));
+    const six = (args[5] ?? '').trim();
+    const line = src.slice(0, start).split('\n').length;
+    if (!six.startsWith('{')) {
+      gaps.push({ surface: path, missing: required, note: `第 ${line} 行的 text() 第六参数不是字面量表，无法校验` });
+      continue;
+    }
+    const missing = required.filter((l) => !new RegExp(`["']?${esc(l)}["']?\\s*:`).test(six));
+    if (missing.length) gaps.push({ surface: path, missing, note: `第 ${line} 行的 text() 缺翻译` });
+  }
+  return gaps;
+}
+
 /** `translations: {…}` 块里应有的语种；用 text(fallback, cn, tw, ja, ko, extra) 的文件靠位置参数给前四个。 */
 function catalogCoverage(path, all, positional = new Set(['en'])) {
   if (!has(path)) return [{ surface: path, missing: all, note: '文件不存在' }];
@@ -170,13 +245,13 @@ function main() {
   ];
   for (const file of catalogTables) gaps.push(...catalogCoverage(file, all, new Set(['en'])));
 
-  // text(fallback, cn, tw, ja, ko, {额外的…})：前四个语种走位置参数
+  // text(fallback, cn, tw, ja, ko, {额外的…})：前五个语种走位置参数，其余看每次调用的第六参数
   const positionalTables = [
+    'apps/desktop/src/main/localDb/ipc/botRemoteMemory.ts',
+    'apps/desktop/src/main/localDb/ipc/botRemoteSettingsResource.ts',
     'apps/desktop/src/main/localDb/ipc/botRemoteEditors.ts',
   ];
-  for (const file of positionalTables) {
-    gaps.push(...catalogCoverage(file, all, new Set(['en', 'zh-CN', 'zh-TW', 'ja', 'ko'])));
-  }
+  for (const file of positionalTables) gaps.push(...positionalCallCoverage(file, all));
 
   // 5. 分支式清单
   gaps.push(...branchCoverage('apps/desktop/src/main/selection-context-menu.ts', all));

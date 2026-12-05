@@ -9,7 +9,8 @@ export default {
   notCovered: 'Live IM services, credentials and unrelated model/Telegram behavior settings',
   stubs: {
     'src/renderer/components/settings/ImDefaultSettingsSection':
-      'export const ImDefaultSettingsSection = () => null;',
+      // ImBotDefaultsField 是 ImChannelProjectRows 用的行包装, 替身要一起给。
+      'export const ImDefaultSettingsSection = () => null;\nexport const ImBotDefaultsField = ({ label, children }) => (<div>{label}{children}</div>);',
     'src/renderer/components/settings/TelegramBehaviorSettings':
       'export const TelegramBehaviorSettings = () => null; export const TelegramGroupActivationSettings = () => null; export const TelegramPersonaSettings = () => null;',
     'src/renderer/components/settings/TelegramRemoteDevices':
