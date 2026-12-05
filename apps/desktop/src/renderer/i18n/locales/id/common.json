@@ -107,6 +107,24 @@
       "invalid-response": "Penyedia mengembalikan data saldo yang tidak dikenali. Coba lagi nanti.",
       "throttled": "Saldo baru saja disegarkan. Coba lagi beberapa saat lagi.",
       "unknown": "Cindy tidak dapat memuat saldo Penyedia. Coba lagi nanti."
+    },
+    "mimo": {
+      "usage": "Lihat penggunaan MiMo Token Plan",
+      "period": "Siklus saat ini",
+      "creditsLine": "Tersisa {{remaining}} / {{total}} kredit",
+      "resetsAt": "Reset pada {{at}}",
+      "expiresAt": "Berakhir pada {{at}}",
+      "error": {
+        "no-credentials": "Tidak ada kunci API MiMo Token Plan untuk penyedia ini. Edit penyedia lalu tambahkan kuncinya.",
+        "auth": "MiMo Token Plan menolak kunci API ini. Periksa kunci Token Plan pribadi (tp-) dan endpoint wilayah, lalu coba lagi.",
+        "rate-limited": "MiMo Token Plan membatasi frekuensi permintaan kuota. Coba lagi nanti.",
+        "network": "Cindy tidak dapat terhubung ke MiMo Token Plan. Periksa jaringan lalu coba lagi.",
+        "server": "MiMo Token Plan belum dapat mengembalikan kuota. Coba lagi nanti.",
+        "invalid-response": "MiMo Token Plan mengembalikan data kuota yang tidak dikenali. Coba lagi nanti.",
+        "throttled": "Kuota baru saja disegarkan. Coba lagi beberapa saat lagi.",
+        "unknown": "Cindy tidak dapat memuat kuota MiMo Token Plan. Coba lagi nanti.",
+        "updating": "Koneksi berubah. Segarkan untuk mengambil kuota."
+      }
     }
   },
   "localAgent": {
@@ -1634,7 +1652,8 @@
       "kimiMonthCode": "Coding bulanan",
       "session": "{{hours}} jam",
       "week": "Minggu ini",
-      "scoped": "{{model}} minggu ini"
+      "scoped": "{{model}} minggu ini",
+      "planCycle": "Siklus saat ini"
     },
     "headline": {
       "recommend": "{{name}} paling banyak tersisa.",
@@ -2495,6 +2514,24 @@
         "aria": "Ganti gaya daftar sesi"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Daftar latar belakang",
+          "import": "Tambah berkas lokal",
+          "add": "Tambah latar bawaan",
+          "current": "Latar saat ini",
+          "remove": "Hapus",
+          "next": "Latar berikutnya",
+          "stop": "Hentikan pemutaran",
+          "order": "Urutan pemutaran",
+          "sequence": "Berurutan",
+          "random": "Acak",
+          "trigger": "Ganti latar",
+          "manual": "Manual",
+          "interval": "Berkala",
+          "startup": "Saat aplikasi dimulai",
+          "minutes": "Jeda (menit)",
+          "error": "Daftar latar belakang gagal diperbarui."
+        },
         "title": "Wallpaper",
         "description": "Pilih scene Cindy, gambar, atau video untuk seluruh aplikasi, terlepas dari tema.",
         "reset": "Pulihkan default",
@@ -11131,6 +11168,7 @@
         "identity": "Identitas direktori perlu diperiksa",
         "conflict": "Konflik merge yang belum selesai",
         "submodule": "Berisi submodul Git yang sudah diinisialisasi",
+        "missing": "Data Git hilang",
         "failed": "Pembersihan tidak selesai",
         "pending": "Dalam antrean"
       },
@@ -16024,6 +16062,7 @@
           "companionDmNew": "Di sini kamu berbagi satu tugas jangka panjang dengan Rekan, jadi riwayat dan memori tetap tersimpan. Untuk merapikan konteks, mulai ulang Rekan di Cindy.",
           "newConversation": "Obrolan baru sudah dimulai.",
           "unknownCommand": "Perintah tidak dikenal. Kirim /help untuk melihat perintah yang tersedia.",
+          "queueExpired": "[{{receivedAt}}] Pesan WeChat ini sudah mengantre 30 menit dan belum diproses. Kirim ulang pesan beserta lampirannya.",
           "overloaded": "Tugas WeChat sedang banyak, coba lagi nanti."
         },
         "preDispatch": {
@@ -17482,6 +17521,15 @@
     "verificationFailed": "Cindy belum bisa memastikan login ChatGPT sudah pulih. Periksa lagi."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "Sedang mencoba lagi secara otomatis",
+      "retryCurrentSource": "Mencoba lagi dengan sumber saat ini",
+      "sourceSwitched": "Beralih ke sumber lain",
+      "tryAnotherSource": "Mencoba sumber lain…",
+      "retryRecord": "Percobaan ulang otomatis",
+      "retrySucceeded": "Percobaan ulang otomatis berhasil",
+      "retryFailed": "Percobaan ulang otomatis gagal"
+    },
     "pluginModelRoute": {
       "routed": "Dipilih untuk tugas ini",
       "kept": {
@@ -17875,6 +17923,8 @@
       "attachmentAccessDeniedRecovery": "Simpan berkas ke “Unduhan” atau folder lain yang bisa diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran sebelum mengirim lagi.",
       "providerSafetyRefusalWithProvider": "Kebijakan keamanan {{provider}} memblokir balasan ini. Sesuaikan permintaanmu lalu coba kirim lagi.",
       "overloadRetryingWithProvider": "{{provider}} sedang sibuk sementara. Mencoba lagi otomatis ({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} sedang sibuk sementara. Mencoba lagi otomatis…",
+      "overloadRetryingNoCount": "Layanan model sedang sibuk. Mencoba ulang otomatis…",
       "overloadBusyWithProvider": "{{provider}} sedang sibuk sementara dan tidak ada kapasitas. Klik Coba lagi atau beralih ke model lain.",
       "overloadBusyNoRetryWithProvider": "{{provider}} sedang sibuk sementara dan tidak ada kapasitas. Coba lagi nanti atau beralih ke model lain.",
       "streamInterruptedWithProvider": "Aliran balasan dari {{provider}} terputus di tengah respons. Klik Coba lagi untuk mencoba.",
@@ -19289,6 +19339,7 @@
       "createSessionFailed": "Gagal membuat sesi. Coba lagi.",
       "piRemoteUnsupported": "Pi hanya berjalan lokal dan tidak bisa memakai host SSH jarak jauh. Beralih ke Claude atau Codex untuk memakai host ini.",
       "localWorktreeCleanupPending": "Sesi worktree lokal sebelumnya masih menunggu pembersihan. Coba lagi setelah pembersihan selesai.",
+      "worktreeTemporaryLocation": "Repositori ini ada di folder sementara sistem yang dibersihkan secara berkala, jadi perubahan di worktree ini bisa hilang. Simpan pekerjaan jangka panjang di folder lain.",
       "remoteWorktreeCleanupPending": "Worktree jarak jauh sebelumnya masih menunggu pembersihan. Sambungkan lagi perangkat lalu coba lagi.",
       "remoteWorktreeCleanupOpenSettings": "Pembersihan worktree",
       "remoteWorktreeCleanup": {
@@ -19530,7 +19581,8 @@
         "running": "Berjalan",
         "needsAttention": "Menunggu tindakanmu",
         "done": "Selesai — klik untuk melihat",
-        "error": "Gagal — klik untuk melihat"
+        "error": "Gagal — klik untuk melihat",
+        "autoContinuePending": "Menunggu dilanjutkan otomatis"
       },
       "scheduleBinding": {
         "label": "Terikat ke otomasi",
@@ -19945,6 +19997,7 @@
           "worktreeRecycleSingleTitle": "Pembersihan worktree “{{name}}” dijeda",
           "worktreeRecycleConflictDesc": "Konflik merge Git yang belum selesai menghentikan pembersihan otomatis. Selesaikan atau simpan direktorinya.",
           "worktreeRecycleSubmoduleDesc": "Submodul Git yang sudah diinisialisasi menghentikan pembersihan otomatis. Hapus atau simpan direktorinya.",
+          "worktreeRecycleMissingDesc": "Data Git di direktori ini hilang, mungkin dibersihkan sistem atau dipindahkan. Pembersihan otomatis dihentikan. Hapus sendiri jika tidak diperlukan lagi, atau simpan direktorinya.",
           "worktreeRecycleIdentityDesc": "Identitas direktori perlu ditinjau sebelum pembersihan otomatis bisa lanjut.",
           "worktreeRecycleStorageDesc": "Ruang disk atau izin menghalangi pembersihan otomatis.",
           "worktreeRecycleIntegrityDesc": "Verifikasi cadangan gagal; direktori disimpan utuh.",
@@ -20501,6 +20554,35 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "feishuConfirm": "Konfirmasi pengiriman hasil berikutnya ke {{name}}",
+    "feishuUnavailable": "Hasil tetap di komputer ini. Periksa koneksi Feishu dan percakapan yang ditautkan.",
+    "feishuConfirmChanged": "Rencana atau tautannya berubah. Buka kembali detail untuk mengonfirmasi.",
+    "feishuDelivery": {
+      "SILENT": "Mode senyap. Tidak ada yang dikirim.",
+      "boundConversation": "Percakapan Feishu yang terhubung ke {{name}}",
+      "owner": "Percakapan pribadi dengan pemilik bot",
+      "sent": "{{kind}} terkirim ke Feishu.",
+      "failed": "{{kind}} tidak terkirim ke Feishu. {{reason}}",
+      "unknown": "Pengiriman {{kind}} belum pasti. Periksa percakapan asal.",
+      "text": "Teks",
+      "card": "Kartu",
+      "CONFIRM": "Belum diizinkan atau rencana atau tautan telah berubah. Konfirmasikan di detail rencana.",
+      "UNSUPPORTED": "Server ini belum mendukung pembuatan kartu terjadwal.",
+      "INVALID_ARGS": "Parameter kartu tidak valid.",
+      "BINDING_MISMATCH": "Tautan berubah. Konfirmasikan kembali.",
+      "BOUND_SCOPE_UNAVAILABLE": "Percakapan asal tidak tersedia.",
+      "NOT_CHAT_MEMBER": "Pemilik telah keluar dari grup atau bot tidak dapat memeriksa anggotanya.",
+      "RATE_LIMITED": "Pengiriman terlalu sering.",
+      "IDEMPOTENCY_CONFLICT": "Isi berubah saat pengiriman dicoba kembali.",
+      "CARD_UNAVAILABLE": "Server tidak dapat mengirim kartu.",
+      "CARD_PERMISSION_MISSING_STORE_APP": "Aplikasi toko tidak memiliki izin menulis kartu.",
+      "CARD_PERMISSION_MISSING_ORG_APP": "Aplikasi organisasi tidak memiliki izin menulis kartu.",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "Bot pribadi tidak memiliki izin menulis kartu.",
+      "api": "Feishu menolak permintaan ({{code}}).",
+      "FAILED": "Feishu menolak pengiriman.",
+      "CONNECTION": "Koneksi bot asal tidak tersedia.",
+      "topic": "Topik"
+    },
     "aiResolve": {
       "singlePrompt": "Selidiki otomasi yang terhambat ini, cari akar masalahnya, dan identifikasi cara mengatasinya:\n\nOtomasi: {{name}}\n{{details}}\n\nGunakan alat otomasi, pemakaian langganan, penyedia model, dan log yang tersedia untuk memeriksa kondisi saat ini dan alternatif yang bisa digunakan. Jelaskan penyebab dan rekomendasimu dengan jelas agar saya bisa mengonfirmasi dalam satu langkah sebelum kamu mengubah pengaturan otomasi, mengganti rute model, atau menjalankannya kembali.",
       "multiPrompt_other": "Selidiki {{count}} otomasi yang terhambat ini, rangkum penyebab yang sama dan penyebab masing-masing, lalu identifikasi cara mengatasinya:\n\n{{details}}\n\nGunakan alat otomasi, pemakaian langganan, penyedia model, dan log yang tersedia untuk memeriksa kondisi saat ini dan alternatif yang bisa digunakan. Jelaskan penyebab dan rekomendasimu dengan jelas agar saya bisa mengonfirmasi dalam satu langkah sebelum kamu mengubah pengaturan otomasi, mengganti rute model, atau menjalankannya kembali."

@@ -1582,6 +1582,7 @@ export function UserMessage({
                 </div>
                 <BotTaskLetterOpen
                   senderSessionId={automationOrigin?.kind === 'session' ? automationOrigin.senderSessionId : undefined}
+                  senderMessageClientId={automationOrigin?.kind === 'session' ? automationOrigin.senderMessageClientId : undefined}
                   hostSessionId={sessionId}
                 />
               </div>

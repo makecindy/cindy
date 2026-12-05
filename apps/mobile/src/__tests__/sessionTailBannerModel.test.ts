@@ -244,14 +244,13 @@ describe('resolveSessionTailBanner — error-tail', () => {
         credentialSwitchWait: { blockedBySessionIds: ['other'] },
       },
     }))).toBeNull();
-    expect(resolveSessionTailBanner(baseInput({
-      messages,
-      projection: {
-        error: null,
-        credentialSwitchWait: null,
-        autoResumePending: { reason: 'codex_reconnect_stalled' },
-      },
-    }))).toBeNull();
+    for (const autoResumePending of [{ reason: 'codex_reconnect_stalled' }, { recoveryAction: 'switch-source' }]) {
+      expect(resolveSessionTailBanner(baseInput({
+        messages,
+        projection: { error: null, credentialSwitchWait: null, autoResumePending },
+      }))).toBeNull();
+    }
+    expect(resolveSessionTailBanner(baseInput({ messages }))?.kind).toBe('error-tail');
     expect(isSessionTailContinuationSuppressed({
       projection: {
         error: null,

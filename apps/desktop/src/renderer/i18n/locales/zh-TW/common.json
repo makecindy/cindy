@@ -107,6 +107,24 @@
       "invalid-response": "供應商回傳了無法辨識的餘額資料，請稍後重試。",
       "throttled": "剛剛重新整理過餘額，請稍後重試。",
       "unknown": "Cindy 無法載入供應商餘額，請稍後重試。"
+    },
+    "mimo": {
+      "usage": "查看 MiMo Token Plan 用量",
+      "period": "目前週期",
+      "creditsLine": "剩餘 {{remaining}} / {{total}} credits",
+      "resetsAt": "恢復時間 {{at}}",
+      "expiresAt": "到期時間 {{at}}",
+      "error": {
+        "no-credentials": "這個供應商沒有可用的 MiMo Token Plan API 金鑰，請編輯供應商並補齊金鑰。",
+        "auth": "MiMo Token Plan 拒絕了這個 API 金鑰，請確認使用個人版 Token Plan 專屬金鑰（tp-）與對應區域端點後重試。",
+        "rate-limited": "MiMo Token Plan 限制了配額查詢頻率，請稍後重試。",
+        "network": "Cindy 無法連接 MiMo Token Plan，請檢查網路後重試。",
+        "server": "MiMo Token Plan 暫時無法回傳配額，請稍後重試。",
+        "invalid-response": "MiMo Token Plan 回傳了無法辨識的配額資料，請稍後重試。",
+        "throttled": "剛剛重新整理過配額，請稍後重試。",
+        "unknown": "Cindy 無法載入 MiMo Token Plan 配額，請稍後重試。",
+        "updating": "連線已變更，請重新整理以取得配額。"
+      }
     }
   },
   "localAgent": {
@@ -1615,7 +1633,8 @@
       "kimiMonthCode": "每月程式開發配額",
       "session": "{{hours}} 小時",
       "week": "本週",
-      "scoped": "{{model}} 本週"
+      "scoped": "{{model}} 本週",
+      "planCycle": "目前週期"
     },
     "headline": {
       "recommend": "{{name}} 餘量最足。",
@@ -2460,6 +2479,24 @@
         "aria": "切換任務列表顯示方式"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "桌布輪播清單",
+          "import": "加入本機檔案",
+          "add": "加入內建桌布",
+          "current": "目前桌布",
+          "remove": "移除",
+          "next": "下一張",
+          "stop": "停止輪播",
+          "order": "播放順序",
+          "sequence": "依序",
+          "random": "隨機",
+          "trigger": "切換時機",
+          "manual": "手動切換",
+          "interval": "定時切換",
+          "startup": "啟動時切換",
+          "minutes": "間隔（分鐘）",
+          "error": "無法更新桌布輪播清單。"
+        },
         "title": "桌布",
         "description": "為整個應用程式選擇 Cindy 場景、自己的圖片或影片，主題保持獨立。",
         "reset": "恢復預設",
@@ -11084,6 +11121,7 @@
         "identity": "目錄身分需要檢查",
         "conflict": "存在未解決的合併衝突",
         "submodule": "包含已初始化的 Git 子模組",
+        "missing": "Git 資訊已遺失",
         "failed": "回收未能完成",
         "pending": "已排入佇列"
       },
@@ -15962,6 +16000,7 @@
           "companionDmNew": "這裡與夥伴共用同一個長期任務，記錄和記憶會保留。需要整理上下文時，請在 Cindy 中重新啟動夥伴。",
           "newConversation": "已開始一段新對話。",
           "unknownCommand": "未知指令。傳送 /help 查看可用指令。",
+          "queueExpired": "[{{receivedAt}}] 這則微信訊息排隊 30 分鐘後仍未處理。請重新傳送訊息和附件。",
           "overloaded": "目前微信任務較多，請稍後再試。"
         },
         "preDispatch": {
@@ -17410,6 +17449,15 @@
     "verificationFailed": "暫時無法確認 ChatGPT 登入是否已恢復，請重新檢測。"
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "正在自動重試",
+      "retryCurrentSource": "正在重試目前的來源",
+      "sourceSwitched": "已切換至其他來源",
+      "tryAnotherSource": "正在嘗試其他來源…",
+      "retryRecord": "自動重試",
+      "retrySucceeded": "自動重試成功",
+      "retryFailed": "自動重試未成功"
+    },
     "pluginModelRoute": {
       "routed": "為這個任務選了",
       "kept": {
@@ -17797,6 +17845,8 @@
       "attachmentAccessDeniedRecovery": "請將檔案另存到「下載」或其他可存取的資料夾，移除原附件，再用附件按鈕加入副本後傳送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全政策攔截了本次回覆。如需繼續，請調整請求內容後再傳送",
       "overloadRetryingWithProvider": "{{provider}} 暫時繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} 暫時繁忙，正在自動重試…",
+      "overloadRetryingNoCount": "模型服務繁忙，正在自動重試…",
       "overloadBusyWithProvider": "{{provider}} 暫時繁忙，目前沒有可用容量。可點擊「重試」，或換一個模型。",
       "overloadBusyNoRetryWithProvider": "{{provider}} 暫時繁忙，目前沒有可用容量。可稍後重試，或換一個模型。",
       "streamInterruptedWithProvider": "{{provider}} 回傳回覆時中途斷線，可點擊「重試」。",
@@ -19203,6 +19253,7 @@
       "createSessionFailed": "建立任務失敗，請重試",
       "piRemoteUnsupported": "Pi 僅在本地執行，無法使用 SSH 遠端主機。請切換到 Claude 或 Codex 來使用該主機。",
       "localWorktreeCleanupPending": "上一次本地 worktree 任務仍待回收，請等待清理完成後再試。",
+      "worktreeTemporaryLocation": "儲存庫位於系統暫存資料夾，系統會定期清理其中的舊檔案，worktree 裡的改動可能遺失。長期工作建議放到其他資料夾",
       "remoteWorktreeCleanupPending": "上一次遠端 worktree 仍待回收，請重新連線裝置後再試。",
       "remoteWorktreeCleanupOpenSettings": "前往回收設定",
       "remoteWorktreeCleanup": {
@@ -19444,7 +19495,8 @@
         "running": "執行中",
         "needsAttention": "等待你處理",
         "done": "已完成 — 點選檢視",
-        "error": "任務出錯 — 點選檢視"
+        "error": "任務出錯 — 點選檢視",
+        "autoContinuePending": "等待自動繼續"
       },
       "scheduleBinding": {
         "label": "已繫結自動化",
@@ -19854,6 +19906,7 @@
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收暫停",
           "worktreeRecycleConflictDesc": "存在未解決的 Git 合併衝突，已暫停自動回收。請解決衝突或選擇保留目錄。",
           "worktreeRecycleSubmoduleDesc": "包含已初始化的 Git 子模組，已暫停自動回收。請手動清理或選擇保留目錄。",
+          "worktreeRecycleMissingDesc": "目錄裡的 Git 資訊已遺失，可能被系統清理或被移動過，已暫停自動回收。不再需要時請手動刪除，或選擇保留目錄。",
           "worktreeRecycleIdentityDesc": "目錄身分需要確認，已暫停自動回收。",
           "worktreeRecycleStorageDesc": "磁碟空間或權限不足，已暫停自動回收。",
           "worktreeRecycleIntegrityDesc": "備份驗證失敗，已保留原目錄等待處理。",
@@ -20409,6 +20462,35 @@
     "ultra": "極致"
   },
   "scheduler": {
+    "feishuConfirm": "確認將此計畫的後續結果傳送至「{{name}}」",
+    "feishuUnavailable": "結果保留在這台電腦。請檢查原來的飛書連線及連結的對話。",
+    "feishuConfirmChanged": "計畫或連結的對話已變更，請重新開啟詳情確認。",
+    "feishuDelivery": {
+      "SILENT": "靜默執行，未傳送",
+      "boundConversation": "「{{name}}」連結的飛書對話",
+      "owner": "與機器人主人的私聊",
+      "sent": "{{kind}}已送達飛書。",
+      "failed": "{{kind}}未送達飛書。{{reason}}",
+      "unknown": "{{kind}}的送達狀態不明，請查看原對話。",
+      "text": "文字",
+      "card": "卡片",
+      "CONFIRM": "尚未授權，或計畫或連結的對話已變更。請在計畫詳情確認。",
+      "UNSUPPORTED": "目前的伺服器尚不支援排程建立卡片。",
+      "INVALID_ARGS": "卡片參數不正確。",
+      "BINDING_MISMATCH": "連結的飛書對話已變更，請重新確認。",
+      "BOUND_SCOPE_UNAVAILABLE": "原飛書對話無法使用。",
+      "NOT_CHAT_MEMBER": "主人已離開群組，或機器人無權查看成員。",
+      "RATE_LIMITED": "傳送過於頻繁。",
+      "IDEMPOTENCY_CONFLICT": "重試同一次傳送時內容已變更。",
+      "CARD_UNAVAILABLE": "伺服器無法傳送這張卡片。",
+      "CARD_PERMISSION_MISSING_STORE_APP": "商店應用缺少卡片寫入權限。",
+      "CARD_PERMISSION_MISSING_ORG_APP": "企業自建應用缺少卡片寫入權限。",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "個人機器人缺少卡片寫入權限。",
+      "api": "飛書拒絕請求（{{code}}）。",
+      "FAILED": "飛書未接受此次傳送。",
+      "CONNECTION": "原機器人無法連線。",
+      "topic": "話題"
+    },
     "remotePiNotFoundHint": "本輪任務在所選遠端電腦上執行時，Pi 回報了此錯誤。請在該電腦上查看 Pi 記錄並檢查模型連線。",
     "billingWait": "正在等待點數或訂閱恢復。恢復後，使用此連線成功傳送一則訊息，即可繼續執行排程任務。",
     "prTrigger": {

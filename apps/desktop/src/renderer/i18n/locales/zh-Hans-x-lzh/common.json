@@ -107,6 +107,24 @@
       "invalid-response": "供方回报之余资数据不可辨，请稍后再试。",
       "throttled": "余资方才已重察，请稍后再试。",
       "unknown": "Cindy 不能载供方余资，请稍后再试。"
+    },
+    "mimo": {
+      "usage": "察 MiMo Token Plan 耗用",
+      "period": "当期",
+      "creditsLine": "余筹 {{remaining}} / {{total}}",
+      "resetsAt": "复期 {{at}}",
+      "expiresAt": "届期 {{at}}",
+      "error": {
+        "no-credentials": "此供方无可用之 MiMo Token Plan API 密钥，请修供方以补齐。",
+        "auth": "MiMo Token Plan 拒此 API 密钥，请核对个人版 Token Plan 专属密钥（tp-）及对应区域端点而后再试。",
+        "rate-limited": "MiMo Token Plan 限查找限额之频，请稍后再试。",
+        "network": "Cindy 不能连 MiMo Token Plan，请察网络而后再试。",
+        "server": "MiMo Token Plan 暂不能回报限额，请稍后再试。",
+        "invalid-response": "MiMo Token Plan 回报之限额数据不可辨，请稍后再试。",
+        "throttled": "限额方才已重察，请稍后再试。",
+        "unknown": "Cindy 不能载 MiMo Token Plan 限额，请稍后再试。",
+        "updating": "连接已易，请重察以取限额。"
+      }
     }
   },
   "localAgent": {
@@ -1615,7 +1633,8 @@
       "kimiMonthCode": "月编程限额",
       "session": "{{hours}} 时",
       "week": "是周",
-      "scoped": "{{model}} 是周"
+      "scoped": "{{model}} 是周",
+      "planCycle": "当期"
     },
     "headline": {
       "recommend": "{{name}} 仓廪最实，可倚之。",
@@ -2460,6 +2479,24 @@
         "aria": "易差事列表之显式"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "壁纸轮显",
+          "import": "添本机图影",
+          "add": "添内置壁纸",
+          "current": "今所示",
+          "remove": "移除",
+          "next": "下一幅",
+          "stop": "止轮显",
+          "order": "次序",
+          "sequence": "依次",
+          "random": "随机",
+          "trigger": "更替之时",
+          "manual": "手更",
+          "interval": "定时",
+          "startup": "启时",
+          "minutes": "间隔（分）",
+          "error": "壁纸之列未能更新。"
+        },
         "title": "壁纸",
         "description": "为全应用择 Cindy 之景、自家之图或影，与主题各自独立。",
         "reset": "复预设",
@@ -11084,6 +11121,7 @@
         "identity": "目录身分需查",
         "conflict": "尚有未解之合并冲突",
         "submodule": "含已启用之 Git 子模块",
+        "missing": "Git 信息已失",
         "failed": "回收未能毕",
         "pending": "已入队列"
       },
@@ -15962,6 +16000,7 @@
           "companionDmNew": "此处与同伴共一长久差事，记录与记忆皆存。欲理上下文，请于 Cindy 重启同伴。",
           "newConversation": "已开新言谈。",
           "unknownCommand": "未识之令。发 /help 以观可用之令。",
+          "queueExpired": "[{{receivedAt}}] 此微信消息候三十分钟，犹未办理。请重发消息及附件。",
           "overloaded": "今微信差事甚繁，请稍后再试。"
         },
         "preDispatch": {
@@ -17410,6 +17449,15 @@
     "verificationFailed": "暂未能确知 ChatGPT 登录已复否，请再察。"
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "正自重试",
+      "retryCurrentSource": "正重试此来源",
+      "sourceSwitched": "已易其源",
+      "tryAnotherSource": "正试他源…",
+      "retryRecord": "自动重试",
+      "retrySucceeded": "自试已成",
+      "retryFailed": "自试未成"
+    },
     "teammateProcess": {
       "empty": "此番无可示之处理记录",
       "unavailable": "未能读取处理记录",
@@ -17789,6 +17837,8 @@
       "attachmentAccessDeniedRecovery": "请将卷另存至「下载」或他可访问之卷匣，移除原附件，再以附件钮加入副本后遣之。",
       "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。欲续，请修所请再发",
       "overloadRetryingWithProvider": "{{provider}} 暂繁，方自重试（{{attempt}}/{{maxAttempts}}）…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} 暂繁，方自重试…",
+      "overloadRetryingNoCount": "模型服务繁忙，方自动再试…",
       "overloadBusyWithProvider": "{{provider}} 暂繁，无余力可承。可点「重试」，或更他型。",
       "overloadBusyNoRetryWithProvider": "{{provider}} 暂繁，无余力可承。可少顷再试，或更他型。",
       "streamInterruptedWithProvider": "{{provider}} 传覆中断，可点「重试」。",
@@ -19203,6 +19253,7 @@
       "createSessionFailed": "开差事未成，请再试",
       "piRemoteUnsupported": "Pi 仅于此机行之，不能用 SSH 远程主机。请切至 Claude 或 Codex 以用此主机。",
       "localWorktreeCleanupPending": "前番此机 worktree 差事犹待回收，请待清理毕后再试。",
+      "worktreeTemporaryLocation": "此仓库居系统临时文件夹，旧文件时遭清除，worktree 中之改动或将遗失。长久之工，宜移置他处文件夹",
       "remoteWorktreeCleanupPending": "前番远程 worktree 犹待回收，请重连设备后再试。",
       "remoteWorktreeCleanupOpenSettings": "往收拾之处",
       "remoteWorktreeCleanup": {
@@ -19444,7 +19495,8 @@
         "running": "方行",
         "needsAttention": "候君处置",
         "done": "已毕 — 点而览之",
-        "error": "差事有谬 — 点而览之"
+        "error": "差事有谬 — 点而览之",
+        "autoContinuePending": "候自续"
       },
       "scheduleBinding": {
         "label": "已系自运",
@@ -19854,6 +19906,7 @@
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收已停",
           "worktreeRecycleConflictDesc": "尚有未解之 Git 合并冲突，自动回收已停。请解冲突或留存目录。",
           "worktreeRecycleSubmoduleDesc": "含已启用之 Git 子模块，自动回收已停。请手动清理或留存目录。",
+          "worktreeRecycleMissingDesc": "目录之 Git 信息已失，或遭系统清理，或经移动，自动回收已停。若不复需，请手动删除，或留存目录。",
           "worktreeRecycleIdentityDesc": "目录身分需查，自动回收已停。",
           "worktreeRecycleStorageDesc": "磁盘余量或权限不足，自动回收已停。",
           "worktreeRecycleIntegrityDesc": "备份校验未过，原目录已留存待查。",
@@ -20409,6 +20462,35 @@
     "ultra": "穷极"
   },
   "scheduler": {
+    "feishuConfirm": "确认后，遣此计之果至「{{name}}」",
+    "feishuUnavailable": "其果存于本机。请察飞书连线及所系对话。",
+    "feishuConfirmChanged": "计划或所系对话已变，请重启详情确认。",
+    "feishuDelivery": {
+      "SILENT": "静默，未发",
+      "boundConversation": "{{name}}所系飞书之谈",
+      "owner": "与机器人主人私语",
+      "sent": "{{kind}}已达飞书。",
+      "failed": "{{kind}}未达飞书。{{reason}}",
+      "unknown": "{{kind}}达否未明，请察原对话。",
+      "text": "文字",
+      "card": "卡片",
+      "CONFIRM": "尚未许可，或计划、绑定有变。请于详情确认。",
+      "UNSUPPORTED": "此服务尚不能依时建卡。",
+      "INVALID_ARGS": "卡片参数有误。",
+      "BINDING_MISMATCH": "绑定已变，请再确认。",
+      "BOUND_SCOPE_UNAVAILABLE": "原对话已不可用。",
+      "NOT_CHAT_MEMBER": "主人已离群，或机器人无权察群员。",
+      "RATE_LIMITED": "发送过频。",
+      "IDEMPOTENCY_CONFLICT": "重发时内容有变。",
+      "CARD_UNAVAILABLE": "服务未能发此卡。",
+      "CARD_PERMISSION_MISSING_STORE_APP": "商店应用无权写卡。",
+      "CARD_PERMISSION_MISSING_ORG_APP": "企业自建应用无权写卡。",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "个人机器人无权写卡。",
+      "api": "飞书拒此请求（{{code}}）。",
+      "FAILED": "飞书未纳此次发送。",
+      "CONNECTION": "原机器人连线不可用。",
+      "topic": "话题"
+    },
     "remotePiNotFoundHint": "所选远端之机，Pi 于此轮报错。请阅彼机 Pi 日志，并查模型连接。",
     "billingWait": "待筹或订阅恢复。恢复后，以此连接发讯成功，定时任务即复行。",
     "prTrigger": {

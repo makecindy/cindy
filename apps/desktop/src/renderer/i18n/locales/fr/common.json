@@ -107,6 +107,24 @@
       "invalid-response": "Le fournisseur a renvoyé des données de solde illisibles. Réessayez plus tard.",
       "throttled": "Le solde vient d'être actualisé. Réessayez un peu plus tard.",
       "unknown": "Cindy ne parvient pas à charger le solde du fournisseur. Réessayez plus tard."
+    },
+    "mimo": {
+      "usage": "Voir la consommation MiMo Token Plan",
+      "period": "Cycle en cours",
+      "creditsLine": "{{remaining}} / {{total}} crédits restants",
+      "resetsAt": "Réinitialisation le {{at}}",
+      "expiresAt": "Expire le {{at}}",
+      "error": {
+        "no-credentials": "Aucune clé API MiMo Token Plan n'est disponible pour ce fournisseur. Modifiez le fournisseur pour ajouter la clé.",
+        "auth": "MiMo Token Plan a refusé cette clé API. Vérifiez votre clé personnelle Token Plan (tp-) et le point de terminaison régional, puis réessayez.",
+        "rate-limited": "MiMo Token Plan limite les demandes de quota. Réessayez plus tard.",
+        "network": "Cindy ne parvient pas à joindre MiMo Token Plan. Vérifiez le réseau et réessayez.",
+        "server": "MiMo Token Plan ne peut pas renvoyer le quota pour le moment. Réessayez plus tard.",
+        "invalid-response": "MiMo Token Plan a renvoyé des données de quota illisibles. Réessayez plus tard.",
+        "throttled": "Le quota vient d'être actualisé. Réessayez un peu plus tard.",
+        "unknown": "Cindy ne parvient pas à charger le quota MiMo Token Plan. Réessayez plus tard.",
+        "updating": "La connexion a changé. Actualisez pour récupérer son quota."
+      }
     }
   },
   "localAgent": {
@@ -1661,7 +1679,8 @@
       "kimiMonthCode": "Codage mensuel",
       "session": "{{hours}} heures",
       "week": "Hebdomadaire",
-      "scoped": "{{model}} hebdomadaire"
+      "scoped": "{{model}} hebdomadaire",
+      "planCycle": "Cycle en cours"
     },
     "headline": {
       "recommend": "C'est {{name}} qui a le plus de marge.",
@@ -2545,6 +2564,24 @@
         "aria": "Changer le style de la liste des sessions"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Liste de fonds d’écran",
+          "import": "Ajouter des fichiers locaux",
+          "add": "Ajouter un fond intégré",
+          "current": "Fond actuel",
+          "remove": "Retirer",
+          "next": "Fond suivant",
+          "stop": "Arrêter la lecture",
+          "order": "Ordre de lecture",
+          "sequence": "Dans l’ordre",
+          "random": "Aléatoire",
+          "trigger": "Changer de fond",
+          "manual": "Manuellement",
+          "interval": "À intervalles réguliers",
+          "startup": "Au démarrage",
+          "minutes": "Intervalle (minutes)",
+          "error": "Impossible de mettre à jour la liste."
+        },
         "title": "Fond d'écran",
         "description": "Choisissez une scène Cindy, une image ou une vidéo pour toute l'application, indépendamment du thème.",
         "reset": "Réinitialiser",
@@ -11248,6 +11285,7 @@
         "identity": "Identité du répertoire à vérifier",
         "conflict": "Conflits de fusion non résolus",
         "submodule": "Contient des sous-modules Git initialisés",
+        "missing": "Données Git introuvables",
         "failed": "Le nettoyage n'a pas pu aboutir",
         "pending": "En file d'attente"
       },
@@ -16189,6 +16227,7 @@
           "companionDmNew": "Ici, vous partagez une même session de longue durée avec l’ami : l'historique et la mémoire sont conservés. Pour faire le ménage dans le contexte, redémarrez l’ami dans Cindy.",
           "newConversation": "Nouvelle conversation démarrée.",
           "unknownCommand": "Commande inconnue. Envoyez /help pour voir les commandes disponibles.",
+          "queueExpired": "[{{receivedAt}}] Ce message WeChat a attendu 30 minutes sans être traité. Veuillez le renvoyer avec ses pièces jointes.",
           "overloaded": "Trop de tâches WeChat en cours. Réessayez plus tard."
         },
         "preDispatch": {
@@ -17660,6 +17699,15 @@
     "verificationFailed": "Cindy n'a pas pu confirmer le rétablissement de la connexion ChatGPT. Vérifiez à nouveau."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "Nouvelle tentative en cours",
+      "retryCurrentSource": "Nouvelle tentative avec la source actuelle",
+      "sourceSwitched": "Passage à une autre source effectué",
+      "tryAnotherSource": "Essai avec une autre source…",
+      "retryRecord": "Nouvelle tentative automatique",
+      "retrySucceeded": "Nouvelle tentative automatique réussie",
+      "retryFailed": "Échec de la nouvelle tentative automatique"
+    },
     "pluginModelRoute": {
       "routed": "a choisi pour cette tâche",
       "kept": {
@@ -18030,6 +18078,8 @@
       "attachmentAccessDeniedRecovery": "Enregistrez une copie dans Téléchargements ou dans un autre dossier accessible, retirez la pièce jointe d'origine et ajoutez la copie à l'aide du bouton de pièce jointe avant de renvoyer.",
       "providerSafetyRefusalWithProvider": "La politique de sécurité de {{provider}} a bloqué cette réponse. Modifiez votre demande puis réessayez.",
       "overloadRetryingWithProvider": "{{provider}} est temporairement saturé. Nouvelle tentative automatique ({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} est temporairement saturé. Nouvelle tentative automatique…",
+      "overloadRetryingNoCount": "Le service du modèle est occupé. Nouvelle tentative automatique en cours…",
       "overloadBusyWithProvider": "{{provider}} est temporairement saturé et sans capacité disponible. Cliquez sur « Réessayer » ou changez de modèle.",
       "overloadBusyNoRetryWithProvider": "{{provider}} est temporairement saturé et sans capacité disponible. Réessayez plus tard ou changez de modèle.",
       "streamInterruptedWithProvider": "Le flux de réponse de {{provider}} a été interrompu en cours de route. Cliquez sur « Réessayer ».",
@@ -19509,6 +19559,7 @@
       "createSessionFailed": "Échec de la création de la session, veuillez réessayer",
       "piRemoteUnsupported": "Pi s'exécute uniquement en local et ne peut pas utiliser d'hôtes distants SSH. Passez à Claude ou Codex pour utiliser cet hôte.",
       "localWorktreeCleanupPending": "La session worktree locale précédente est toujours en attente de nettoyage. Réessayez une fois le nettoyage terminé.",
+      "worktreeTemporaryLocation": "Ce dépôt se trouve dans un dossier temporaire que le système vide régulièrement : les modifications de ce worktree peuvent être perdues. Placez le travail de longue durée dans un autre dossier.",
       "remoteWorktreeCleanupPending": "Le worktree distant précédent est toujours en attente de nettoyage. Reconnectez l'appareil et réessayez.",
       "remoteWorktreeCleanupOpenSettings": "Nettoyage des worktrees",
       "remoteWorktreeCleanup": {
@@ -19751,7 +19802,8 @@
         "running": "En cours d'exécution",
         "needsAttention": "En attente de votre saisie",
         "done": "Terminée : cliquez pour voir",
-        "error": "Échec : cliquez pour voir"
+        "error": "Échec : cliquez pour voir",
+        "autoContinuePending": "En attente de reprise automatique"
       },
       "scheduleBinding": {
         "label": "Liée à une automatisation",
@@ -20181,6 +20233,7 @@
           "worktreeRecycleSingleTitle": "Nettoyage du worktree « {{name}} » en pause",
           "worktreeRecycleConflictDesc": "Des conflits de fusion Git non résolus ont arrêté le nettoyage automatique. Résolvez-les ou conservez le répertoire.",
           "worktreeRecycleSubmoduleDesc": "Des sous-modules Git initialisés ont arrêté le nettoyage automatique. Supprimez-les ou conservez le répertoire.",
+          "worktreeRecycleMissingDesc": "Les données Git du répertoire sont introuvables ; le système les a peut-être effacées ou le répertoire a été déplacé. Le nettoyage automatique est arrêté. Supprimez-le vous-même s’il n’est plus utile, ou conservez le répertoire.",
           "worktreeRecycleIdentityDesc": "L’identité du répertoire doit être vérifiée avant de poursuivre le nettoyage automatique.",
           "worktreeRecycleStorageDesc": "L’espace disque ou les autorisations ont bloqué le nettoyage automatique.",
           "worktreeRecycleIntegrityDesc": "La vérification de la sauvegarde a échoué ; le répertoire a été conservé intact.",
@@ -20779,6 +20832,35 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "feishuConfirm": "Confirmer l’envoi des prochains résultats à {{name}}",
+    "feishuUnavailable": "Les résultats restent sur cet ordinateur. Vérifiez la connexion Feishu et la conversation associée.",
+    "feishuConfirmChanged": "Le plan ou son association a changé. Rouvrez les détails.",
+    "feishuDelivery": {
+      "SILENT": "Exécution silencieuse. Aucun envoi.",
+      "boundConversation": "Conversation Feishu liée à {{name}}",
+      "owner": "Conversation privée avec le propriétaire du bot",
+      "sent": "Livraison à Feishu effectuée : {{kind}}.",
+      "failed": "Échec de la livraison à Feishu : {{kind}}. {{reason}}",
+      "unknown": "Livraison incertaine : {{kind}}. Vérifiez la conversation d’origine.",
+      "text": "Texte",
+      "card": "Carte",
+      "CONFIRM": "Autorisation manquante ou plan ou association modifiés. Confirmez dans les détails du plan.",
+      "UNSUPPORTED": "Ce serveur ne permet pas encore de créer des cartes planifiées.",
+      "INVALID_ARGS": "Les paramètres de la carte sont incorrects.",
+      "BINDING_MISMATCH": "L’association a changé. Confirmez de nouveau.",
+      "BOUND_SCOPE_UNAVAILABLE": "La conversation d’origine est indisponible.",
+      "NOT_CHAT_MEMBER": "Le propriétaire a quitté le groupe ou le bot ne peut pas consulter ses membres.",
+      "RATE_LIMITED": "Envois trop fréquents.",
+      "IDEMPOTENCY_CONFLICT": "Le contenu a changé lors du nouvel essai.",
+      "CARD_UNAVAILABLE": "Le serveur n’a pas pu envoyer la carte.",
+      "CARD_PERMISSION_MISSING_STORE_APP": "L’application de la boutique ne peut pas écrire de cartes.",
+      "CARD_PERMISSION_MISSING_ORG_APP": "L’application de l’entreprise ne peut pas écrire de cartes.",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "Le bot personnel ne peut pas écrire de cartes.",
+      "api": "Feishu a rejeté la demande ({{code}}).",
+      "FAILED": "Feishu a refusé l’envoi.",
+      "CONNECTION": "La connexion au bot d’origine est indisponible.",
+      "topic": "Sujet"
+    },
     "remotePiNotFoundHint": "La session Pi sur l’ordinateur distant sélectionné a signalé cette erreur pendant le tour. Vérifiez les journaux Pi et la connexion au modèle sur cet ordinateur.",
     "billingWait": "En attente du rétablissement du crédit ou de l’abonnement. Une fois l’accès rétabli, envoyez un message via cette connexion pour reprendre les tâches planifiées.",
     "prTrigger": {

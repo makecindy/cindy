@@ -19,6 +19,7 @@ import {
   pluginEngineSource,
   type MenubarCollectDeps,
   modelDisplayNames,
+  mimoTokenPlanSource,
   opencodeGoSource,
   stepFunPlanSource,
   subscriptionPoolSources,
@@ -436,6 +437,70 @@ describe('collectMenubarInputs', () => {
     }));
     expect(view.sources[0]).toMatchObject({ id: 'glm', value: '80', resetsAtMs: null });
     expect(view.details.glm.facts.map(fact => fact.label)).not.toContain('Weekly resets');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：mimoTokenPlanSource + collectMenubarInputs → buildMenubarView / buildUsageWidgetSnapshot
+  //   输出 MiMo Token Plan 当前周期余量与恢复时间，丢弃过期与 stale 快照，且不归入按量付费。
+  // - 需求依据：小米 MiMo Token Plan 菜单栏、托盘与桌面小组件接入。
+  // - 现有覆盖缺口：此前 menubar/collect 与 widget snapshot 无 mimo-token-plan 家族覆盖。
+  // - 最小失败输入与 tier：有效快照、过期快照与 stale 快照；unit。
+  it('projects active MiMo Token Plan cycle to menubar/widget and drops expired or stale readings', async () => {
+    const resetsAt = NOW + 10 * 86_400_000;
+    const mimoProvider = provider({
+      id: 'xiaomi-mimo-token-plan-cn',
+      name: '小米 MiMo Token Plan',
+      source: 'user',
+      auth: { method: 'apiKey' },
+      access: { kind: 'api' },
+      routing: { codex: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' } },
+    });
+    const snapshot = {
+      kind: 'mimo-token-plan-quota' as const,
+      planCode: 'pro',
+      periodStartAt: NOW - 20 * 86_400_000,
+      resetsAt,
+      totalCredits: 10_000_000,
+      usedCredits: 1_500_000,
+      remainingCredits: 8_500_000,
+      usedPercent: 15,
+      autoRenew: true,
+      fetchedAt: NOW,
+    };
+    const collected = await collectMenubarInputs(deps({
+      listProviders: async () => [mimoProvider],
+      readPlanUsage: async () => ({ status: 'ready', stale: false, agent: 'codex', snapshot }),
+    }));
+    expect(collected.sources).toHaveLength(1);
+    expect(collected.sources[0]).toMatchObject({
+      kind: 'subscription',
+      family: 'mimo-token-plan',
+      plan: 'PRO',
+      windows: [{ kind: 'period', label: 'plan_cycle', usedPercent: 15, resetsAtMs: resetsAt }],
+    });
+    const raw = (key: string) => rawMainString(key, 'en');
+    const view = buildMenubarView({
+      ...collected,
+      nowMs: NOW,
+      locale: 'en',
+      moneySymbol: '$',
+      settings: DEFAULT_MENUBAR_SETTINGS,
+      harnessLogos: MENUBAR_HARNESS_LOGOS,
+      uiStrings: buildMenubarUiStrings(mainStringKeysUnder('menubar.ui'), raw, 'en'),
+      t: createMenubarTranslate('en', raw),
+    });
+    expect(view.details['xiaomi-mimo-token-plan-cn']?.bigCaption).toContain('Current cycle');
+    expect(view.details['xiaomi-mimo-token-plan-cn']?.facts[0]?.label).toContain('Current cycle');
+    expect(buildUsageWidgetSnapshot(view, NOW, raw)?.sources).toEqual([
+      expect.objectContaining({ id: 'xiaomi-mimo-token-plan-cn', value: '85', resetsAtMs: resetsAt }),
+    ]);
+
+    expect(mimoTokenPlanSource(mimoProvider, { status: 'ready', stale: true, snapshot }, NOW).windows).toEqual([]);
+    expect(mimoTokenPlanSource(mimoProvider, {
+      status: 'ready',
+      stale: false,
+      snapshot: { ...snapshot, resetsAt: NOW },
+    }, NOW).windows).toEqual([]);
   });
 
   // Tier 2: the same cached peer result is reused across a window reset.

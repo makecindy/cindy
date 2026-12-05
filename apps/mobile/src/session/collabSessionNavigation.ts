@@ -13,6 +13,8 @@
  * 因此这里的口径是:目标已在栈里 → `dismissTo`(POP_TO,真回退,只截断、不改顺序);
  * 不在栈里 → `push`。两者都不动已有 route 的相对顺序,Android 上也不再进入 Screen 替换。
  */
+import { parseSourceSessionTarget } from "@cindy/maker-shared/message-source";
+import type { OrcaTeamWorker } from "@cindy/maker-shared/orca-team";
 import { recentTaskKey } from "@/session/recentTasks";
 
 export const SESSION_ROUTE_NAME = "sessions/[sessionId]";
@@ -21,6 +23,18 @@ export interface CollabSessionTarget {
   deviceId: string;
   deviceName: string;
   sessionId: string;
+}
+
+export function resolveOrcaSourceSessionTarget(
+  originSessionId: string,
+  leadDeviceId: string,
+  workers: readonly Pick<OrcaTeamWorker, "sessionId" | "executionDevice">[],
+): ReturnType<typeof parseSourceSessionTarget> {
+  const target = parseSourceSessionTarget(originSessionId);
+  if (!target || (target.deviceId && target.deviceId !== leadDeviceId)) return target;
+
+  const execution = workers.find((worker) => worker.sessionId === target.sessionId)?.executionDevice;
+  return execution ? { deviceId: execution.deviceId, sessionId: execution.remoteSessionId } : target;
 }
 
 /** 导航状态里我们关心的那部分(route 形状按未知处理,不绑 react-navigation 类型)。 */

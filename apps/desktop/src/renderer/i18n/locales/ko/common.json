@@ -107,6 +107,24 @@
       "invalid-response": "제공자가 인식할 수 없는 잔액 데이터를 반환했습니다. 나중에 다시 시도하세요.",
       "throttled": "잔액을 방금 새로고침했습니다. 잠시 후 다시 시도하세요.",
       "unknown": "제공자 잔액을 불러올 수 없습니다. 나중에 다시 시도하세요."
+    },
+    "mimo": {
+      "usage": "MiMo Token Plan 사용량 보기",
+      "period": "현재 주기",
+      "creditsLine": "남은 credits {{remaining}} / {{total}}",
+      "resetsAt": "초기화 시각 {{at}}",
+      "expiresAt": "만료 시각 {{at}}",
+      "error": {
+        "no-credentials": "이 제공자에 사용 가능한 MiMo Token Plan API 키가 없습니다. 제공자를 편집해 키를 추가하세요.",
+        "auth": "MiMo Token Plan이 이 API 키를 거부했습니다. 개인용 Token Plan 전용 키(tp-)와 지역 엔드포인트를 확인한 후 다시 시도하세요.",
+        "rate-limited": "MiMo Token Plan이 할당량 조회를 제한하고 있습니다. 나중에 다시 시도하세요.",
+        "network": "MiMo Token Plan에 연결할 수 없습니다. 네트워크를 확인한 후 다시 시도하세요.",
+        "server": "MiMo Token Plan 할당량을 가져올 수 없습니다. 나중에 다시 시도하세요.",
+        "invalid-response": "MiMo Token Plan 할당량 데이터를 읽을 수 없습니다. 나중에 다시 시도하세요.",
+        "throttled": "할당량을 방금 새로고침했습니다. 잠시 후 다시 시도하세요.",
+        "unknown": "MiMo Token Plan 할당량을 불러올 수 없습니다. 나중에 다시 시도하세요.",
+        "updating": "연결이 변경되었습니다. 새로고침하여 할당량을 가져오세요."
+      }
     }
   },
   "localAgent": {
@@ -1615,7 +1633,8 @@
       "kimiMonthCode": "월간 코딩",
       "session": "{{hours}}시간",
       "week": "이번 주",
-      "scoped": "{{model}} 이번 주"
+      "scoped": "{{model}} 이번 주",
+      "planCycle": "현재 주기"
     },
     "headline": {
       "recommend": "{{name}}에 가장 많이 남았어요.",
@@ -2460,6 +2479,24 @@
         "aria": "세션 목록 표시 방식 전환"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "배경화면 목록",
+          "import": "로컬 파일 추가",
+          "add": "기본 배경화면 추가",
+          "current": "현재 배경화면",
+          "remove": "삭제",
+          "next": "다음 배경화면",
+          "stop": "재생 중지",
+          "order": "재생 순서",
+          "sequence": "순차",
+          "random": "무작위",
+          "trigger": "전환 시점",
+          "manual": "수동",
+          "interval": "일정 간격",
+          "startup": "시작할 때",
+          "minutes": "간격(분)",
+          "error": "배경화면 목록을 업데이트할 수 없습니다."
+        },
         "title": "배경화면",
         "description": "앱 전체에 Cindy 배경이나 내 이미지 또는 동영상을 적용하세요. 테마는 별도로 선택할 수 있습니다.",
         "reset": "기본값으로 복원",
@@ -11084,6 +11121,7 @@
         "identity": "디렉터리 확인 필요",
         "conflict": "해결되지 않은 병합 충돌이 있습니다",
         "submodule": "초기화된 Git 서브모듈이 포함되어 있습니다",
+        "missing": "Git 정보가 사라졌습니다",
         "failed": "정리를 완료하지 못함",
         "pending": "대기 중"
       },
@@ -15962,6 +16000,7 @@
           "companionDmNew": "이곳은 동반자와 같은 장기 세션을 함께 쓰므로 기록과 메모리가 유지됩니다. 컨텍스트를 정리하려면 Cindy에서 동반자를 다시 시작하세요.",
           "newConversation": "새 대화를 시작했습니다.",
           "unknownCommand": "알 수 없는 명령입니다. /help를 보내 사용 가능한 명령을 확인하세요.",
+          "queueExpired": "[{{receivedAt}}] 이 WeChat 메시지는 30분 동안 대기했지만 처리되지 않았습니다. 첨부 파일과 함께 다시 보내 주세요.",
           "overloaded": "현재 WeChat 작업이 많습니다. 잠시 후 다시 시도하세요."
         },
         "preDispatch": {
@@ -17410,6 +17449,15 @@
     "verificationFailed": "ChatGPT 로그인이 복구되었는지 확인할 수 없습니다. 다시 확인해 주세요."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "자동으로 재시도 중",
+      "retryCurrentSource": "현재 소스로 다시 시도 중",
+      "sourceSwitched": "다른 소스로 전환했어요",
+      "tryAnotherSource": "다른 소스로 시도 중…",
+      "retryRecord": "자동 재시도",
+      "retrySucceeded": "자동 재시도 성공",
+      "retryFailed": "자동 재시도 실패"
+    },
     "pluginModelRoute": {
       "routed": "이(가) 이 작업에 선택한 모델:",
       "kept": {
@@ -17798,6 +17846,8 @@
       "attachmentAccessDeniedRecovery": "다운로드 등 접근 가능한 폴더에 사본을 저장하고, 원본 첨부 파일을 제거한 뒤 첨부 버튼으로 사본을 추가하여 다시 전송하세요.",
       "providerSafetyRefusalWithProvider": "{{provider}}의 안전 정책으로 이번 응답이 차단되었습니다. 요청 내용을 조정한 뒤 다시 보내세요.",
       "overloadRetryingWithProvider": "{{provider}}가 일시적으로 혼잡합니다. 자동 재시도 중({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}}가 일시적으로 혼잡합니다. 자동 재시도 중…",
+      "overloadRetryingNoCount": "모델 서비스가 혼잡합니다. 자동으로 다시 시도하는 중입니다…",
       "overloadBusyWithProvider": "{{provider}}가 일시적으로 혼잡해 가용 용량이 없습니다. 「다시 시도」를 누르거나 다른 모델로 전환하세요.",
       "overloadBusyNoRetryWithProvider": "{{provider}}가 일시적으로 혼잡해 가용 용량이 없습니다. 잠시 후 다시 시도하거나 다른 모델로 전환하세요.",
       "streamInterruptedWithProvider": "{{provider}}의 응답 스트림이 도중에 중단되었습니다. 「다시 시도」를 누르세요.",
@@ -19203,6 +19253,7 @@
       "createSessionFailed": "세션 생성에 실패했습니다. 다시 시도하세요",
       "piRemoteUnsupported": "Pi는 로컬에서만 실행되어 SSH 원격 호스트를 사용할 수 없습니다. 이 호스트를 사용하려면 Claude 또는 Codex로 전환하세요.",
       "localWorktreeCleanupPending": "이전 로컬 worktree 세션 정리가 아직 완료되지 않았습니다. 정리가 끝난 후 다시 시도하세요.",
+      "worktreeTemporaryLocation": "이 저장소는 시스템 임시 폴더에 있습니다. 오래된 파일이 주기적으로 정리되므로 이 worktree의 변경 사항이 사라질 수 있습니다. 장기 작업은 다른 폴더에서 진행하세요.",
       "remoteWorktreeCleanupPending": "이전 원격 worktree가 아직 정리 대기 중입니다. 기기를 다시 연결한 후 재시도하세요.",
       "remoteWorktreeCleanupOpenSettings": "worktree 정리",
       "remoteWorktreeCleanup": {
@@ -19444,7 +19495,8 @@
         "running": "실행 중",
         "needsAttention": "입력 대기 중",
         "done": "완료 — 클릭하여 확인",
-        "error": "오류 — 클릭하여 확인"
+        "error": "오류 — 클릭하여 확인",
+        "autoContinuePending": "자동으로 계속하기를 기다리는 중"
       },
       "scheduleBinding": {
         "label": "자동화에 연결됨",
@@ -19854,6 +19906,7 @@
           "worktreeRecycleSingleTitle": "Worktree “{{name}}” 정리가 일시 중지됨",
           "worktreeRecycleConflictDesc": "해결되지 않은 Git 병합 충돌로 인해 자동 정리가 중지되었습니다. 충돌을 해결하거나 디렉터리를 유지하세요.",
           "worktreeRecycleSubmoduleDesc": "초기화된 Git 서브모듈로 인해 자동 정리가 중지되었습니다. 직접 정리하거나 디렉터리를 유지하세요.",
+          "worktreeRecycleMissingDesc": "디렉터리의 Git 정보가 사라졌습니다. 시스템이 정리했거나 이동되었을 수 있습니다. 자동 정리를 중지했습니다. 더 이상 필요하지 않으면 직접 삭제하거나 디렉터리를 유지하세요.",
           "worktreeRecycleIdentityDesc": "자동 정리를 계속하기 전에 디렉터리 확인이 필요합니다.",
           "worktreeRecycleStorageDesc": "디스크 공간 또는 권한 문제로 자동 정리가 중단되었습니다.",
           "worktreeRecycleIntegrityDesc": "백업 검증에 실패하여 디렉터리를 그대로 유지했습니다.",
@@ -20409,6 +20462,35 @@
     "ultra": "극한"
   },
   "scheduler": {
+    "feishuConfirm": "이후 결과를 {{name}}에 보내도록 확인",
+    "feishuUnavailable": "결과는 이 컴퓨터에 보관됩니다. 기존 Feishu 연결과 대화 연결을 확인하세요.",
+    "feishuConfirmChanged": "계획이나 연결이 변경되었습니다. 세부 정보를 다시 열어 확인하세요.",
+    "feishuDelivery": {
+      "SILENT": "무음 실행으로 전송하지 않았습니다.",
+      "boundConversation": "{{name}}에 연결된 Feishu 대화",
+      "owner": "봇 소유자와의 개인 대화",
+      "sent": "{{kind}} 전송 완료 (Feishu).",
+      "failed": "{{kind}} 전송 실패 (Feishu). {{reason}}",
+      "unknown": "{{kind}} 도착 여부를 알 수 없습니다. 원래 대화를 확인하세요.",
+      "text": "텍스트",
+      "card": "카드",
+      "CONFIRM": "권한이 없거나 계획 또는 연결이 바뀌었습니다. 계획 세부 정보에서 확인하세요.",
+      "UNSUPPORTED": "이 서버는 예약된 카드 생성을 아직 지원하지 않습니다.",
+      "INVALID_ARGS": "카드 매개변수가 올바르지 않습니다.",
+      "BINDING_MISMATCH": "연결이 변경되었습니다. 다시 확인하세요.",
+      "BOUND_SCOPE_UNAVAILABLE": "원래 대화를 사용할 수 없습니다.",
+      "NOT_CHAT_MEMBER": "소유자가 그룹을 떠났거나 봇에 멤버 조회 권한이 없습니다.",
+      "RATE_LIMITED": "너무 자주 보내고 있습니다.",
+      "IDEMPOTENCY_CONFLICT": "재시도 중 내용이 변경되었습니다.",
+      "CARD_UNAVAILABLE": "서버가 카드를 보낼 수 없습니다.",
+      "CARD_PERMISSION_MISSING_STORE_APP": "스토어 앱에 카드 쓰기 권한이 없습니다.",
+      "CARD_PERMISSION_MISSING_ORG_APP": "조직 앱에 카드 쓰기 권한이 없습니다.",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "개인 봇에 카드 쓰기 권한이 없습니다.",
+      "api": "Feishu가 요청을 거부했습니다({{code}}).",
+      "FAILED": "Feishu가 전송을 거부했습니다.",
+      "CONNECTION": "기존 봇에 연결할 수 없습니다.",
+      "topic": "주제"
+    },
     "remotePiNotFoundHint": "선택한 원격 컴퓨터의 Pi 세션이 이번 실행 중에 이 오류를 보고했습니다. 해당 컴퓨터에서 Pi 로그와 모델 연결을 확인하세요.",
     "billingWait": "크레딧 또는 구독 복구를 기다리는 중입니다. 복구 후 이 연결로 메시지를 보내면 예약 작업이 재개됩니다.",
     "prTrigger": {

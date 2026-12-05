@@ -31,7 +31,7 @@ import {
 } from '../subscription-accounts/runtime.js';
 import { withRemoteAccountReads } from '../subscription-accounts/remotePreflight.js';
 import { prepareSubscriptionAccountForSend } from '../subscription-accounts/prepareSend.js';
-import { accountProviderId, readMergedProviderAccount, resolveSubscriptionPoolProvider as resolveSubscriptionPoolProviderRef } from '../subscription-accounts/placement.js';
+import { accountProviderId, orderableProviderIds, readMergedProviderAccount, resolveSubscriptionPoolProvider as resolveSubscriptionPoolProviderRef } from '../subscription-accounts/placement.js';
 import { legacyCodexAccountCanRun } from '../subscription-accounts/legacyAccountAccess.js';
 import { createSchedulerQueueBridge, prepareQueuedPromptSnapshot, schedulerFailureDetail, type SchedulerQueueBridge, type SchedulerQueuedPromptObserver, type SchedulerQueuedPromptRequest, type SchedulerEnqueueResult } from './schedulerQueueBridge.js';
 import {
@@ -334,7 +334,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { promises as fsp } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 
 import {
   toSessionDispatchOutcome, verifyPiResponsesCompletion, PI_CACHE_RECOVERY_EXPECTATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
@@ -391,7 +391,6 @@ import {
 import { createId } from '@paralleldrive/cuid2';
 import { normalizeOrcaWorkerLabel } from '@cindy/maker-shared/orca-team';
 import {
-  ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX,
   normalizeAndStampAskUserDecision,
 } from '@cindy/maker-shared/interaction';
 import { permissionModeOrAsk, resolvePermissionModeForOptions } from '@cindy/maker-shared/permission-mode';
@@ -1064,6 +1063,7 @@ import {
   forgetSilentContinuationProjection,
   hasAssistantProgressAfterMessage,
   getRecoveryContextSnapshot,
+  listInterruptedPendingRows,
   markSessionTurnEnded,
   markSessionTurnEndedAfterBarrier,
 } from '../localDb/sessionActiveTurn.js';
@@ -1269,6 +1269,7 @@ import { registerPrecreatedWorktreeDiscardHandler } from './precreatedWorktreeDi
 import { registerNewMakerWorktreePreferenceHandler } from './newMakerWorktreePreferenceHandler.js';
 import { registerNewMakerWorktreeBranchPreferenceHandler } from './newMakerWorktreeBranchPreferenceHandler.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
+import { isInSystemTemporaryDirectory } from '../worktree/temporaryLocation.js';
 import {
   resolveExplicitSourceRef,
   resolveFreshSourceBranch,
@@ -1470,7 +1471,8 @@ import {
   prependHandoffToUserMessage,
   type HandoffWireMessage,
 } from './agentHandoff.js';
-import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceName, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
+import { captureMessageDispatchRoute, messageSourceSenderFromMeta, readMessageSourcePluginRelay, sanitizeSourceMessageClientId, sanitizeSourceName, type MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
+import { readSessionSenderMessageAnchor, setSessionSenderAnchorCandidateReader } from './senderMessageAnchor.js';
 import { canRecoverDirectSessionOrigin, isIndependentSchedulerOrigin } from './queuedInputOrigin.js';
 import { deliverRemotePluginTaskReturn } from './remotePluginTaskReturn.js';
 import type { SessionHandoffSendParams, SessionHandoffSendResult } from './sessionHandoffCore.js';
@@ -1543,10 +1545,12 @@ import {
 import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME, type SavedNetworkRecoveryWait } from './networkRecoveryStore.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { listInterruptedResumeCandidateRows } from '../localDb/interruptedResumeCandidates.js';
+import { readHostAutoContinueInterruption } from '../localDb/sessionInterruptionBoot.js';
 import {
   StartupInterruptedAutoResumeRunner,
   type StartupInterruptedAutoResumeSummary,
 } from './startupInterruptedAutoResume.js';
+import { StartupAutoContinuePending } from './startupAutoContinuePending.js';
 import { type MakerSessionCreateOpts, createSessionStderrOptions, isSessionRunningError } from './sessionRequest.js';
 import { createScheduledSessionBootstrap, type ScheduledSessionBootstrap } from './scheduledSessionBootstrap.js';
 import {
@@ -1913,7 +1917,7 @@ import {
   publishUiTurnDispatching,
   publishUiTurnUndispatched,
 } from './uiContinuationSignal.js';
-import { hasTelegramQuestionRoute, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
+import { createAsyncQuestionInputDispatcher } from './asyncQuestionInput.js';
 import {
   captureHostWakeRoute,
   channelTurnReservation,
@@ -2856,11 +2860,33 @@ export function hasSavedOrActiveUsageLimitWait(sessionId: string): boolean {
 // networkRecoveryAutoResume（24h 上限），不再用阻塞弹窗卡住无人值守流程。
 let activeStartupAutoResumeRunner: StartupInterruptedAutoResumeRunner | null = null;
 let orcaInterAgentDispatcherHolder: OrcaInterAgentDispatcher | null = null;
+/** Continues an interrupted Worker through its Lead's dispatch lifecycle; installed with the team service. */
+let startupOrcaWorkerContinuationHolder:
+  | ((sessionId: string, assertCurrent: () => Promise<void>, enqueue: (item: AgentInputQueuedMessage) => boolean) => Promise<boolean>)
+  | null = null;
 let startupAutoResumeState: {
   scope: string;
   promise: Promise<StartupInterruptedAutoResumeSummary>;
 } | null = null;
 let startupAutoResumeReadyScope: string | null = null;
+
+/** Presents the startup batch as "waiting to continue" instead of red; installed by bootstrap. */
+export const startupAutoContinuePending = new StartupAutoContinuePending({
+  currentScope: activeOwnerScopeKey,
+  isEnabled: () =>
+    readInterruptedTurnAutoResumeSettings().enabled &&
+    !(!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1'),
+  readBootInterruption: async (sessionId) => (await listInterruptedPendingRows({ sessionId }))[0]?.startedAt ?? null,
+  broadcastPatch: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
+  setTimer: (fn, delayMs) => {
+    const timer = setTimeout(fn, delayMs);
+    timer.unref?.();
+    return timer;
+  },
+  clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  log: (message, fields) => log.info(message, fields),
+});
+
 let startupAutoResumeReadyDeferred: {
   promise: Promise<StartupInterruptedAutoResumeSummary>;
   resolve: (summary: StartupInterruptedAutoResumeSummary) => void;
@@ -2922,6 +2948,22 @@ function buildStartupContinueQueuedItem(
   };
 }
 
+/**
+ * A Worker continues only through its Lead's dispatch path, which rehydrates it with the stored
+ * permission mode and Orca options, marks it running and keeps the report to the Lead. Workers of
+ * an ended team, run on another computer, or with restored inputs (which that path would queue the
+ * continuation behind) are left to their Lead.
+ */
+async function isStartupContinuableOrcaWorker(sessionId: string): Promise<boolean> {
+  if (!startupOrcaWorkerContinuationHolder || agentInputCoordinatorHolder?.hasPendingQueuedWork(sessionId) !== false) {
+    return false;
+  }
+  const link = await getWorkerLink({ workerSessionId: sessionId });
+  if (!link) return false;
+  const worker = (await listWorkersByLead(link.leadSessionId)).find((candidate) => candidate.sessionId === sessionId);
+  return !!worker && !worker.executionDevice && !worker.session.agentDeviceId;
+}
+
 async function isStartupInterruptedCandidateEligible(sessionId: string): Promise<boolean> {
   const coordinator = agentInputCoordinatorHolder;
   if (!coordinator) return false;
@@ -2938,9 +2980,10 @@ async function isStartupInterruptedCandidateEligible(sessionId: string): Promise
   ) {
     return false;
   }
-  if (row.orcaRole === 'worker' || !!parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
+  if (parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
   if (isSessionSharedTaskActive(sessionId)) return false;
   if (await goalOwnsUsageLimitProbe?.(sessionId).catch(() => false)) return false;
+  if (row.orcaRole === 'worker' && !(await isStartupContinuableOrcaWorker(sessionId))) return false;
   if (row.source === 'bot') {
     const companion = await readCompanionFailoverSnapshot(sessionId);
     if (!isActiveCompanionFailoverSession(companion)) return false;
@@ -2953,7 +2996,9 @@ async function parkInterruptedSessionForNetworkRecovery(sessionId: string): Prom
   if (!coordinator || networkRecoverySuspended) return false;
   const scope = activeOwnerScopeKey();
   const row = await getSessionRowSnapshot(sessionId);
-  if (!row || row.status !== 'active' || !row.workingDir || !row.activeTurnStartedAt || scope !== activeOwnerScopeKey()) {
+  // The network wait replays a plain continuation, not the Lead's Worker dispatch.
+  if (!row || row.status !== 'active' || !row.workingDir || !row.activeTurnStartedAt || row.orcaRole === 'worker'
+    || scope !== activeOwnerScopeKey()) {
     return false;
   }
   await coordinator.ensureQueueRestored(sessionId);
@@ -3044,12 +3089,36 @@ async function resumeStartupInterruptedSessionNow(sessionId: string): Promise<bo
   if (!row || row.status !== 'active' || !row.workingDir || scope !== activeOwnerScopeKey()) {
     return false;
   }
-  const queued = buildStartupContinueQueuedItem(row);
   const generation = coordinator.getGeneration(sessionId);
-  const isCurrent = () => coordinator === agentInputCoordinatorHolder && scope === activeOwnerScopeKey()
-    && coordinator.getGeneration(sessionId) === generation && coordinator.canResumeStartupInterruptedTurn(sessionId);
+  const isOwnerCurrent = () => coordinator === agentInputCoordinatorHolder && scope === activeOwnerScopeKey()
+    && coordinator.getGeneration(sessionId) === generation;
+  const isCurrent = () => isOwnerCurrent() && coordinator.canResumeStartupInterruptedTurn(sessionId);
+  const noteDispatchStarting = () => {
+    const startedAt = readHostAutoContinueInterruption(row.source, {
+      ...row,
+      clearedAt: row.clearedAt == null ? null : new Date(row.clearedAt).toISOString(),
+      hiddenAt: row.hiddenAt == null ? null : new Date(row.hiddenAt).toISOString(),
+    });
+    if (startedAt !== null) startupAutoContinuePending.noteDispatchStarting(sessionId, startedAt);
+  };
+  if (row.orcaRole === 'worker') {
+    const continueWorker = startupOrcaWorkerContinuationHolder;
+    if (!continueWorker || !isCurrent()) return false;
+    return continueWorker(sessionId, async () => {
+      if (!isOwnerCurrent() || isAppSessionBoundaryPending() || coordinator.getLastUserActionAt(sessionId) !== null) {
+        throw new Error('Startup continuation was superseded');
+      }
+    }, (item) => {
+      if (isAppSessionBoundaryPending() || !isCurrent() || !coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) return false;
+      noteDispatchStarting();
+      return true;
+    });
+  }
+  const queued = buildStartupContinueQueuedItem(row);
   const enqueue = (item: AgentInputQueuedMessage) => {
-    if (!isCurrent() || !coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) {
+    if (!isCurrent()) throw new Error('Startup continuation was superseded');
+    noteDispatchStarting();
+    if (!coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) {
       throw new Error('Startup continuation was superseded');
     }
   };
@@ -3068,6 +3137,7 @@ async function resumeStartupInterruptedSessionNow(sessionId: string): Promise<bo
 export function cancelStartupInterruptedAutoResume(): void {
   activeStartupAutoResumeRunner?.cancel();
   activeStartupAutoResumeRunner = null;
+  startupAutoContinuePending.cancel();
   startupAutoResumeState = null;
   startupAutoResumeReadyDeferred?.resolve({ mode: 'none', count: 0 });
   startupAutoResumeReadyDeferred = null;
@@ -3087,6 +3157,7 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     return summary;
   };
   if (!agentInputCoordinatorHolder || (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1')) {
+    startupAutoContinuePending.decide(scope, []);
     const fallback = Promise.resolve<StartupInterruptedAutoResumeSummary>({ mode: 'none', count: 0 }).then(settleDeferred);
     startupAutoResumeState = { scope, promise: fallback };
     return fallback;
@@ -3108,9 +3179,12 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     isAutoResumeStopped: hasStartupAutoResumeStopped,
     probeConnectivity: probeHostOutboundConnectivity,
     isStillEligible: async (sessionId) =>
-      scope === activeOwnerScopeKey() && isStartupInterruptedCandidateEligible(sessionId),
+      scope === activeOwnerScopeKey() && (await isStartupInterruptedCandidateEligible(sessionId)) && scope === activeOwnerScopeKey(),
     resumeSessionNow: resumeStartupInterruptedSessionNow,
     parkForNetworkRecovery: parkInterruptedSessionForNetworkRecovery,
+    onBatchScheduled: (sessionIds) => startupAutoContinuePending.decide(scope, sessionIds),
+    onDispatchSettled: (sessionId, continued) =>
+      continued ? startupAutoContinuePending.noteDispatched(sessionId) : startupAutoContinuePending.release(sessionId),
     setTimer: (fn, delayMs) => {
       const timer = setTimeout(fn, delayMs);
       timer.unref?.();
@@ -3125,6 +3199,11 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     .catch((error): StartupInterruptedAutoResumeSummary => {
       log.warn('startup interrupted auto-resume failed', { error: String(error) });
       return { mode: 'none', count: 0 };
+    })
+    .then((summary) => {
+      // Offline, none or failed: nothing is being continued now, so every interruption shows red.
+      startupAutoContinuePending.decide(scope, []);
+      return summary;
     })
     .then(settleDeferred);
   startupAutoResumeState = { scope, promise };
@@ -3159,6 +3238,48 @@ export async function getStartupInterruptedAutoResumeSummary(): Promise<StartupI
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+const STARTUP_AUTO_RESUME_DISPATCH_SETTLE_TIMEOUT_MS = 45_000;
+
+/**
+ * Interrupted tasks the batch resume dialog must not offer, because startup auto-resume or a
+ * durable network wait already continues them. Everything else (Orca Workers, remote Leads,
+ * tasks auto-resume skipped, gave up on or failed to dispatch) stays in the dialog. Waits for
+ * the startup scan and its staggered dispatches; on timeout, still-pending tasks stay excluded
+ * so the dialog can never continue a task twice. Empty when the kill switch is off.
+ */
+export async function listStartupAutoResumeCoveredSessionIds(
+  sessionIds: readonly string[],
+): Promise<ReadonlySet<string>> {
+  const covered = new Set<string>();
+  if (sessionIds.length === 0) return covered;
+  const scope = activeOwnerScopeKey();
+  const summary = await getStartupInterruptedAutoResumeSummary();
+  // The account changed mid-wait: this answer belongs to a stale owner, offer nothing from it.
+  if (scope !== activeOwnerScopeKey()) return new Set(sessionIds);
+  if (summary.mode === 'disabled') return covered;
+  const runner = startupAutoResumeState?.scope === scope ? activeStartupAutoResumeRunner : null;
+  if (runner) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      await Promise.race([
+        runner.whenDispatchesSettled(),
+        new Promise<void>((resolve) => {
+          timer = setTimeout(resolve, STARTUP_AUTO_RESUME_DISPATCH_SETTLE_TIMEOUT_MS);
+          timer.unref?.();
+        }),
+      ]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+  for (const sessionId of sessionIds) {
+    if (runner?.isCovering(sessionId) || hasSavedOrActiveNetworkRecoveryWait(sessionId)) {
+      covered.add(sessionId);
+    }
+  }
+  return covered;
 }
 
 const networkRecoveryAutoResume = new NetworkRecoveryAutoResume({
@@ -4070,6 +4191,8 @@ type SendToSessionInternalResult =
       worktreeBaseRef?: string;
       /** 基线没能从远端刷新时的原因:取自本机已有的副本,可能落后远端。 */
       worktreeBaseStaleReason?: string;
+      /** create + useWorktree:仓库位于会被系统自行清空的临时目录(本机创建时回报)。 */
+      worktreeTemporaryLocation?: true;
       /** create:新任务的模型由哪台电脑提供；null = 本机。SSH 任务没有这个概念,省略。 */
       providerDeviceId?: string | null;
       /** create:供应电脑继承自来源任务,而不是调用方点名的。 */
@@ -9507,7 +9630,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     beginRouteMutation: (providerId) => beginProviderRouteMutation(providerId),
     broadcastChanged: () => { invalidateKimiAccountUsage(); broadcastToAllWindows(MAKER_PUSH.PROVIDER_CHANGED, {}); },
     kickProviderGroupReshare: (reason) => providerGroupReshare.kick(reason),
-    listProviderIds: () => getDesktopSelectableCatalog().providers.map((provider) => provider.id),
+    listProviderIds: () => orderableProviderIds(getDesktopSelectableCatalog().providers),
     setProviderOrder: (providerIds) => setProviderOrder(providerIds),
     getProviderOrder: () => readProviderOrder(),
     stageClearProviderOrder: stageProviderOrderClear,
@@ -13604,12 +13727,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .where(eq(sessions.id, reviewerSessionId));
     },
     broadcastReviewerCreated: broadcastSessionCreated,
-    persistReviewerPrompt: async ({ reviewerSessionId, sourceSessionId, runId, prompt, sourceAgentKind }) => {
+    persistReviewerPrompt: async ({ reviewerSessionId, sourceSessionId, sourceCardClientId, runId, prompt, sourceAgentKind }) => {
       // The existing "sent by task" label links the Reviewer back to its source.
       // Reviewer tasks are not in the task list, so this is their durable way back.
       const origin = sessionQueueOriginForDispatcher({
         dispatcherSessionId: sourceSessionId,
-        ...(await readSenderIdentity(sourceSessionId)),
+        ...(await readSenderIdentity(sourceSessionId, sourceCardClientId)),
         message: prompt,
       });
       await createDbMessage(reviewerSessionId, {
@@ -14801,6 +14924,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       // Idle direct sends never carry internal coordination (that is force-queued).
       const turnIntent = hostWakeRouteFor(session.id, anchorClientId) ?? channelTurnSourceFor(source?.origin, false);
       try {
+        const interruptedAckAt = Math.max(0, Date.now() - 1);
         const sendResult = await session.send(outgoingMessage, {
           ...opts,
           onTurnReserved: channelTurnReservation(session, turnIntent, opts.onTurnReserved),
@@ -14849,7 +14973,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           agentHandoffPending.consume(session.id);
         }
         if (dispatched) {
-          void touchSessionActivityInDb(session.id);
+          await noteDirectInputDispatched(session.id, interruptedAckAt);
         }
         return sendResult;
       } catch (err) {
@@ -14868,30 +14992,66 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       : withCindyMakeProjectUse(app.getPath('userData'), session.workDir, dispatch);
   }
 
+  const liveSenderAnchorCandidates = (sessionId: string): ReadonlyArray<string | null | undefined> => {
+    const liveSession = maker.getSession(sessionId);
+    const lane = readChannelToolScope({ sessionId, sessionInstanceId: liveSession?.instanceId });
+    return [
+      agentInputCoordinatorHolder?.getActiveInputClientId(sessionId),
+      agentInputCoordinatorHolder?.getAcceptedInputProvenance(sessionId)?.retrySourceClientId,
+      lane?.inputClientId,
+    ];
+  };
+
   /**
-   * 来源标签用的发送方身份快照：任务标题，以及该任务所属伙伴（有则标签显示伙伴名）。
-   * 读失败只降级为无标题 / 按普通任务显示，不影响投递。
+   * Main-side direct sends (Orca idle live dispatch, send_to_session and its lazy
+   * resume) bypass makerSendTransaction. Like ordinary input, a dispatched turn
+   * replaces the previous interruption: acknowledge it with the pre-vendor
+   * timestamp so a failure of the new turn still surfaces.
+   */
+  async function noteDirectInputDispatched(sessionId: string, interruptedAckAt: number): Promise<void> {
+    // Both writes log and swallow their own failures.
+    await Promise.all([
+      touchSessionActivityInDb(sessionId),
+      ackSessionTurnEndedDurable(sessionId, interruptedAckAt),
+    ]);
+  }
+
+  /**
+   * 来源标签用的发送方身份快照：任务标题、所属伙伴（有则标签显示伙伴名），以及发出本条消息时
+   * 来源任务里对应对话的锚点 clientId。读失败只降级为无标题 / 无锚点，不影响投递。
    */
   async function readSenderIdentity(
     sessionId: string | undefined,
-  ): Promise<{ dispatcherSessionTitle?: string | null; dispatcherBot?: { id: string; name: string } | null }> {
+    explicitMessageClientId?: string,
+  ): Promise<{
+    dispatcherSessionTitle?: string | null;
+    dispatcherBot?: { id: string; name: string } | null;
+    dispatcherMessageClientId?: string;
+  }> {
     if (!sessionId) return {};
     try {
-      const [row] = await getDbClient()
-        .drizzle.select({
+      const db = getDbClient().drizzle;
+      const [[row], dispatcherMessageClientId] = await Promise.all([
+        db.select({
           title: sessions.title,
           botId: botSessionLinks.botId,
           botName: botProfiles.displayName,
         })
-        .from(sessions)
-        .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
-        .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
-        .where(eq(sessions.id, sessionId))
-        .limit(1);
+          .from(sessions)
+          .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
+          .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
+          .where(eq(sessions.id, sessionId))
+          .limit(1),
+        readSessionSenderMessageAnchor(db, sessionId, {
+          explicitClientId: explicitMessageClientId,
+          candidateClientIds: liveSenderAnchorCandidates(sessionId),
+        }),
+      ]);
       if (!row) return {};
       return {
         dispatcherSessionTitle: row.title,
         dispatcherBot: row.botId ? { id: row.botId, name: row.botName || row.botId } : null,
+        ...(dispatcherMessageClientId ? { dispatcherMessageClientId } : {}),
       };
     } catch {
       return {};
@@ -15209,6 +15369,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               title: row?.title ?? originInfo?.senderSessionTitle,
               botId: originInfo?.senderBotId,
               botName: originInfo?.senderBotName,
+              messageClientId: originInfo?.senderMessageClientId,
             }) ?? undefined;
           }
           const sourceAgentDeviceId = meta.agentDeviceId && !meta.remoteHostId ? meta.agentDeviceId : null;
@@ -15486,6 +15647,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                   targetLastUserSendAt: null,
                   queuedMessageId: clientId,
                   worktreePath: null,
+                  ...(await isInSystemTemporaryDirectory(asyncWorktreePreflight.baseRepo) ? { worktreeTemporaryLocation: true as const } : {}),
                   providerDeviceId: openedRow.agentDeviceId ?? null,
                   ...(openedRow.agentDeviceId && requestedAgentDeviceId === undefined ? { providerDeviceInherited: true as const } : {}),
                   projectDir: inherited.projectDir ?? null,
@@ -15547,6 +15709,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 worktreePath: provOutcome.meta.path,
                 worktreeBaseRef: provOutcome.meta.sourceBranch,
                 ...(provOutcome.staleBaseReason ? { worktreeBaseStaleReason: provOutcome.staleBaseReason } : {}),
+                ...(await isInSystemTemporaryDirectory(provOutcome.meta.baseRepo) ? { worktreeTemporaryLocation: true as const } : {}),
                 providerDeviceId: openedRow.agentDeviceId ?? null,
                   ...(openedRow.agentDeviceId && requestedAgentDeviceId === undefined ? { providerDeviceInherited: true as const } : {}),
                   projectDir: inherited.projectDir ?? null,
@@ -15774,6 +15937,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...(handoffWorktree ? {
             worktreeBaseRef: handoffWorktree.meta.sourceBranch,
             ...(handoffWorktree.staleBaseReason ? { worktreeBaseStaleReason: handoffWorktree.staleBaseReason } : {}),
+            ...(await isInSystemTemporaryDirectory(handoffWorktree.meta.baseRepo) ? { worktreeTemporaryLocation: true as const } : {}),
           } : {}),
           // 回报模型实际由哪台电脑提供:省略 provider_device_id 时它继承自来源任务,
           // 调用方不看回执就分不清新任务用的是本机供应商还是另一台电脑的账号。
@@ -19527,7 +19691,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         inputCoordinator.rememberDirectLeadReport(runtime, generation, item, signal),
     },
     prepareRestoredReportAcceptance: prepareRestoredOrcaReportAcceptance,
-    onDirectInputDispatched: sessionId => touchSessionActivityInDb(sessionId),
+    onDirectInputDispatched: noteDirectInputDispatched,
     readAutoReviewHistory: sessionId => readAutoReviewHistory(sessionId),
     createId,
     getSessionMeta: (sessionId) => maker.getSessionMeta(sessionId).catch(() => null),
@@ -19635,6 +19799,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     resolveWorkerSessionLink: async (workerId) => {
       const link = await getWorkerLink({ workerId });
       return link ? { leadSessionId: link.leadSessionId, workerSessionId: link.workerSessionId } : null;
+    },
+    resolveSenderMessageClientId: async (senderSessionId, candidateOrRemoteClientId) => {
+      if (await orcaRemoteWorkersForHost?.isRemoteWorker(senderSessionId).catch(() => false)) {
+        return sanitizeSourceMessageClientId(candidateOrRemoteClientId);
+      }
+      return readSessionSenderMessageAnchor(tryGetDbClient()?.drizzle, senderSessionId, {
+        candidateClientIds: candidateOrRemoteClientId
+          ? [candidateOrRemoteClientId, ...liveSenderAnchorCandidates(senderSessionId)]
+          : liveSenderAnchorCandidates(senderSessionId),
+      });
     },
     isSessionRunningError,
     log,
@@ -19810,6 +19984,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         .limit(1);
       return row?.title ?? '';
     },
+    resolveSenderMessageClientId: (sessionId) =>
+      readSessionSenderMessageAnchor(tryGetDbClient()?.drizzle, sessionId, {
+        candidateClientIds: liveSenderAnchorCandidates(sessionId),
+      }),
     log,
   });
   orcaRemoteWorkersForHost = orcaRemoteWorkers;
@@ -19990,6 +20168,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       workerId,
       delivery,
       imagePaths,
+      hostContinuation,
       dispatchMeta,
       onAccepted,
       onAcceptedRollback,
@@ -20003,6 +20182,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         workerId,
         ...(delivery ? { delivery } : {}),
         ...(imagePaths ? { imagePaths } : {}),
+        ...(hostContinuation ? { hostContinuation } : {}),
         meta: dispatchMeta,
         onAccepted,
         onAcceptedRollback,
@@ -20074,13 +20254,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       };
     },
     getWorkerQueuePaused: (sessionId) => inputCoordinator.isQueuePaused(sessionId),
+    getActiveInputClientId: (sessionId) => inputCoordinator.getActiveInputClientId(sessionId),
     ...orcaQueueHostDeps,
     steerStoredQueuedMessage: steerStoredControlMessage,
     moveQueuedMessage: moveStoredControlMessage,
-    sendAutoBridgeToLead: async (leadSessionId, message, workerId, _report, reportClientId) => {
+    sendAutoBridgeToLead: async (leadSessionId, message, workerId, _report, reportClientId, sourceMessageClientId) => {
       const result = await dispatchInterAgentMessage({
         targetSessionId: leadSessionId,
         ...(reportClientId ? { reportClientId } : {}),
+        ...(sourceMessageClientId ? { senderMessageClientId: sourceMessageClientId } : {}),
         rawContent: message,
         source: 'worker',
         senderLabel: 'Worker',
@@ -20096,6 +20278,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     log,
   }));
   orcaTeamServiceForEvents = orcaTeamService;
+  startupOrcaWorkerContinuationHolder = async (sessionId, assertCurrent, enqueue) => {
+    const result = await orcaTeamService.dispatchWorkerTask({
+      targetSessionId: sessionId,
+      message: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      hostContinuation: enqueue,
+      dispatchMeta: { source: 'maker-ipc/startup-auto-continue', context: 'worker interrupted by app exit' },
+    }, assertCurrent);
+    return result.dispatched || result.queued === true;
+  };
   orcaWorkerReportQueueForBridge = createOrcaWorkerReportQueue({
     getSessionQueueSnapshot: orcaQueueHostDeps.getSessionQueueSnapshot,
     ensureQueueRestored: orcaQueueHostDeps.ensureWorkerQueueRestored,
@@ -20807,7 +20998,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const reconcileBotModelRoute = createBotModelRouteReconciler({
     ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
-    applied: createBotRouteAppliedStore(() => ownerScopedUserDataPath()),
+    applied: createBotRouteAppliedStore(() => ownerScopedUserDataPath(), {
+      ownerEpoch: captureSessionRuntimeControlOwnerEpoch,
+    }),
     onSelectionAccepted: (sessionId, expectedBaseline) => updateScheduledPreference(sessionId, null, expectedBaseline),
     withSessionLock: withSendToSessionLock,
     pickModelGroup: async (groupId, _saved, options) => {
@@ -21807,6 +22000,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 origin: {
                   kind: 'session',
                   senderSessionId: remoteSender.senderSessionId,
+                  ...(remoteSender.senderMessageClientId ? { senderMessageClientId: remoteSender.senderMessageClientId } : {}),
                   displayText: message,
                   ...(remoteSender.senderSessionTitle ? { senderSessionTitle: remoteSender.senderSessionTitle } : {}),
                 },
@@ -25312,72 +25506,23 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   });
   agentInputCoordinatorHolder?.disposeRemoteStartupRecoveries();
   agentInputCoordinatorHolder = inputCoordinator;
+  setSessionSenderAnchorCandidateReader(liveSenderAnchorCandidates);
   setBotInvitationRuntimeReady({
     discardLegacyQueuedWelcome: async (sessionId) =>
       (await discardQueuedInvitationWelcomes(inputCoordinator, sessionId)) !== null,
   });
   setRemoteInputPeerReadyListener(deviceId => inputCoordinator.onRemoteAccountDeviceReady(deviceId));
-  asyncQuestionInputDispatcher = async (session, text, signal, requestId, displayText, origin, attachments) => {
-    const sharedTask = getDeviceLinkInvokeContext()?.sharedTask;
-    const pausedBeforeAnswer = inputCoordinator.getProjection(session.id).queuePaused;
-    const inputGeneration = inputCoordinator.getGeneration(session.id);
-    // Stop aborts this boundary without bumping the generation, so capture it before any await.
-    const inputSignal = inputCoordinator.getInputAbortSignal(session.id, inputGeneration);
-    await inputCoordinator.ensureQueueRestored(session.id);
-    const assertCurrent = () => {
-      if (signal.aborted || inputSignal.aborted || maker.getSession(session.id) !== session || inputCoordinator.getGeneration(session.id) !== inputGeneration) throw new Error('Question session changed');
-      if (inputCoordinator.isExecutionPaused(session.id)) throw new Error('Question session is paused');
-      if (sharedTask && (!sharedTask.isCurrent() || !sharedTask.authorize('input.send'))) throw new Error('[PERMISSION_DENIED] SharedTask task access denied');
-    };
-    const meta = await maker.getSessionMeta(session.id);
-    assertCurrent();
-    if (!meta) throw new Error('Question session is no longer available');
-    const hash = createHash('sha256').update(text);
-    if (attachments?.length) {
-      hash.update('\0');
-      hash.update(JSON.stringify(attachments.map((file) => [
-        file.url ?? '',
-        file.path,
-        file.name,
-        file.size,
-        file.mimeType,
-        file.annotated === true,
-        file.base64 ? file.base64.length : 0,
-      ])));
-    }
-    const digest = hash.digest('hex');
-    // The question card already shows this answer: history keeps the readable copy for
-    // search, previews and older clients, and this identity keeps it out of the conversation.
-    let item = await buildSessionControlInputItem({ targetSessionId: session.id, message: text,
-      persistedContent: displayText, clientId: `${ASYNC_QUESTION_ANSWERED_CLIENT_ID_PREFIX}${requestId}:${digest}`, meta, inheritTargetPlanMode: true,
-      ...(attachments?.length ? { files: attachments } : {}) });
-    item = stampSharedTaskInput(item, sharedTask, item.createOpts);
-    item = stampTrustedDeviceLinkQueuedOrigin(
-      stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), isDeviceLinkInvoke()),
-      isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(),
-    );
-    assertCurrent();
-    const channelAnswer = !sharedTask && hasTelegramQuestionRoute(origin);
-    if (channelAnswer) stampTelegramQuestionAnswer(item, origin);
-    if (!pausedBeforeAnswer && (!channelAnswer || session.getCurrentTurnOrigin() === origin)) {
-      const outcome = await inputCoordinator.steerControlInput(session.id, { item }, {
-        session, turnGeneration: session.getTurnGeneration(), beforeMutation: async () => assertCurrent(),
-      });
-      // An uncertain ACK is already held in the coordinator's paused queue. Never resume or replay it.
-      if (outcome === 'steered' || outcome === 'queued') {
-        noteAsyncQuestionReplyClientId(requestId, item.clientId);
-        return;
-      }
-      if (outcome === 'rejected') throw new Error('Question answer was not accepted');
-    }
-    assertCurrent();
-    inputCoordinator.enqueue(session.id, item);
-    noteAsyncQuestionReplyClientId(requestId, item.clientId);
-    // An answer submitted after Stop explicitly resumes; a newer Stop still wins the race.
-    // An ACK-uncertain steer keeps its protective pause: only an explicit user decision may re-dispatch it.
-    if (pausedBeforeAnswer && inputCoordinator.getProjection(session.id).queuePaused &&
-      !inputCoordinator.isPausedForUncertainDelivery(session.id)) inputCoordinator.resume(session.id);
-  };
+  asyncQuestionInputDispatcher = createAsyncQuestionInputDispatcher({
+    maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId,
+    stampOrigin(item, sharedTask) {
+      item = stampSharedTaskInput(item, sharedTask, item.createOpts);
+      item = stampTrustedDeviceLinkQueuedOrigin(
+        stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), isDeviceLinkInvoke()),
+        isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(),
+      );
+      return item;
+    },
+  });
 
   explicitStopImpl = async (sessionId, options) => {
     await inputCoordinator.ensureQueueRestored(sessionId);
@@ -25677,6 +25822,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const origin = { ...normalized.origin };
       delete origin.autoBridge;
       delete origin.autoBridgeBatchCount;
+      const sanitizedAnchor = sanitizeSourceMessageClientId(origin.senderMessageClientId);
+      if (sanitizedAnchor) origin.senderMessageClientId = sanitizedAnchor;
+      else delete origin.senderMessageClientId;
       normalized.origin = origin;
     }
     delete normalized.sharedTaskAuthor;
@@ -26214,6 +26362,33 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         // 「继续任务」durable ack 延后到共享发送事务的 vendor dispatch 成功后：
         // 排队可取消时旧中断提示必须能恢复；accepted 但仍可能 cancelled-before-dispatch
         // 时也不能提前 ack。续跑项本身由 coordinator 插到队首（普通输入仍 FIFO）。
+        // 远端 Orca Lead 派活经 Device Link 到达执行机：wire origin 已被上方清空，这里按
+        // 已认证的 orcaRemoteLead 行重建可信 Lead 来源与对话段锚点（与 Node Host 同口径）。
+        const authenticatedRemoteLead = (() => {
+          if (!deviceLinkInvoke || pluginLink?.sharedTask || parsed.origin?.kind !== 'orca') return null;
+          const lead = parseOrcaRemoteLead(inputSessionRow?.orcaRemoteLead);
+          return lead && lead.releasedAt === undefined && lead.leadDeviceId === pluginLink?.controllerDeviceId
+            ? lead
+            : null;
+        })();
+        const queuedForCoordinator: AgentInputQueuedMessage = authenticatedRemoteLead
+          ? {
+              ...queued,
+              sourceDevice: undefined,
+              origin: {
+                kind: 'orca',
+                senderSessionId: `${authenticatedRemoteLead.leadDeviceId}::${authenticatedRemoteLead.leadSessionId}`,
+                senderLabel: 'Lead',
+                ...(parsed.origin?.kind === 'orca' && parsed.origin.senderMessageClientId
+                  ? { senderMessageClientId: parsed.origin.senderMessageClientId }
+                  : {}),
+                displayText:
+                  parsed.origin?.kind === 'orca' && typeof parsed.origin.displayText === 'string'
+                    ? parsed.origin.displayText
+                    : queued.text,
+              },
+            }
+          : queued;
         let duplicate = false;
         const enqueueInput = (input: AgentInputQueuedMessage) => {
           assertCurrentInputGeneration();
@@ -26296,12 +26471,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             // built-in placeholder as local plugin input; dispatch reads the
             // actual engine and its route from the Worker session.
             return enqueueInput({
-              ...queued,
-              createOpts: { ...queued.createOpts, agentKind: 'claude-code' },
+              ...queuedForCoordinator,
+              createOpts: { ...queuedForCoordinator.createOpts, agentKind: 'claude-code' },
             });
           });
         } else {
-          projection ??= enqueueInput(queued);
+          projection ??= enqueueInput(queuedForCoordinator);
         }
         if (duplicate) {
           if (attachmentOwnerId) {

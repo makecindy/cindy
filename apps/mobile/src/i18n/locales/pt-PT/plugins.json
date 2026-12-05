@@ -397,6 +397,13 @@
     "failed": "Não foi possível ativar as páginas interativas. Verifique a ligação e a versão do plugin e tente novamente."
   },
   "openLinkHost": "Abrir {{host}}",
+  "structuredStatusRunning": "Em execução",
+  "structuredStatusQueued": "Em fila",
+  "structuredStatusSuccess": "Concluído",
+  "structuredStatusFailure": "Falhou",
+  "structuredStatusWaiting": "A aguardar",
+  "structuredStatusCancelled": "Cancelado",
+  "structuredStatusSkipped": "Ignorado",
   "prStatus": {
     "checksFailed": "Falhas",
     "checksPending": "Pendentes",

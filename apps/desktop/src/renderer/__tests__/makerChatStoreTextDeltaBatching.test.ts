@@ -3513,7 +3513,11 @@ describe('makerChatStore text delta batching', () => {
 
     const snap = makerChatStore.getSnapshot(SESSION_ID);
     expect(snap.error).toBeNull();
-    expect(snap.recoverableError).toBe('transient retry');
+    expect(snap.recoverableError).toBeNull();
+    expect(snap.messages).toContainEqual(expect.objectContaining({
+      systemCardType: 'auto-resume-pending',
+      systemCardData: expect.objectContaining({ recoveryAction: 'retry' }),
+    }));
     expect(snap.agentStatus.isRunning).toBe(true);
     expect(snap.pendingQueue).toHaveLength(1);
     expect(snap.messages.some((m) => m.role === 'user' && m.content === 'next')).toBe(false);

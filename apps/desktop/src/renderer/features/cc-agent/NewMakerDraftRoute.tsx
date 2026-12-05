@@ -8072,6 +8072,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   restoreFirstMessageDraft();
                   return;
                 }
+                if (resp.temporaryLocation) toast.warning(t('ccAgent.draft.worktreeTemporaryLocation'));
 
                 // Main 会在创建时再做一次分支/路径冲突避让，因此回包里的
                 // meta.branch 才是权威名字。立即替换预估值，避免 UI 继续显示未实际创建的分支。
@@ -9537,7 +9538,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             name: goalWorktreeName,
             initialBranchName: goalWorktreeBranchName,
             sourceBranch: selectedWorktree.sourceBranch.trim() || 'HEAD',
-            createWorktree: (request) => window.electronAPI.worktreeCreate(request),
+            createWorktree: async (request) => {
+              const resp = await window.electronAPI.worktreeCreate(request);
+              if (resp.ok && resp.temporaryLocation) toast.warning(t('ccAgent.draft.worktreeTemporaryLocation'));
+              return resp;
+            },
             updateWorkingDir: (managedDir) =>
               sessionService
                 .update(newSession.id, { workingDir: managedDir })
