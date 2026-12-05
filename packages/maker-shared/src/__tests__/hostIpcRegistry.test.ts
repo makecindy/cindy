@@ -118,6 +118,8 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:usage:subscription-capacity': '238f88262720be64',
   'maker:usage:today': 'e23a90332558ed8c',
   'maker:usage:xai-subscription': '1a15a9912fc4159c',
+  'plugin-market:author-usage': '3f86b60f29787b93',
+  'plugin-market:git-preflight': 'c4c81c4f8dc6106e',
   'skillhub:compare-published': '3cfe0733cb3dc4f3',
   'skillhub:get-folder-hash': '249470689289b225',
   'skillhub:get-my-depts': 'a323bdd45ebc0efe',
@@ -202,6 +204,28 @@ describe('host IPC registry', () => {
     // An extra field is a shape change the fingerprint does not know about.
     expect(checkHostIpcValue(entry.result, [{ id: 'child-1', title: 'x' }])).toBe('value[0].title is not part of the contract');
     expect(checkHostIpcValue(entry.result, [{}])).toBe('value[0].id must be a string');
+  });
+
+  it('requires the author usage fields and keeps hidden counts distinct from exact counts', () => {
+    const { result } = findHostIpcEntry('plugin-market:author-usage')!;
+    const exact = { state: 'exact', value: '10' };
+    const hidden = { state: 'below_minimum' };
+    const kinds = ['tool', 'execution', 'main-view', 'panel', 'task-view', 'card-action', 'control-point', 'engine-turn'];
+    const dailyAverage = {
+      total: { state: 'suppressed' },
+      byKind: Object.fromEntries(kinds.map(kind => [kind, { state: 'unavailable' }])),
+    };
+    const day = { date: '2026-01-01', total: hidden, byKind: Object.fromEntries(kinds.map(kind => [kind, exact])) };
+    const usage = { schemaVersion: 1, timeZone: 'UTC', asOf: '2026-01-02T00:00:00.000Z', days: [day], dailyAverage };
+
+    expect(checkHostIpcValue(result, null)).toBeNull();
+    expect(checkHostIpcValue(result, usage)).toBeNull();
+    expect(checkHostIpcValue(result, { ...usage, days: undefined })).toBe('value.days must be an array');
+    expect(checkHostIpcValue(result, { ...usage, days: [{ ...day, byKind: {} }] })).toMatch(/value\.days\[0\]\.byKind\.tool/);
+    expect(checkHostIpcValue(result, { ...usage, days: [{ ...day, total: { ...hidden, value: '2' } }] }))
+      .toMatch(/value\.days\[0\]\.total/);
+    expect(checkHostIpcValue(result, { ...usage, dailyAverage: { ...dailyAverage, total: hidden } }))
+      .toMatch(/value\.dailyAverage\.total/);
   });
 
   it('accepts absent optional fields and refuses values outside a closed set', () => {
