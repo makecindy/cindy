@@ -767,6 +767,7 @@ import {
   setAwayCaptureExcludedWindows,
   startLinuxAwayCover,
 } from './remote-desktop';
+import { registerAiVirtualDisplayIpc } from './ai-virtual-display';
 import { registerLocalNetworkIpc } from './local-network/index.js';
 import { isAwayCoverUp, registerAwayGuardIpc, startAwayGuard } from './remote-desktop/awayGuardService';
 import { DisplayDemand } from './remote-desktop/displayDemand';
@@ -12223,6 +12224,7 @@ app.on('ready', async () => {
     },
     getLiveScreenHost,
   );
+  registerAiVirtualDisplayIpc();
   void startupPurgeDrain
     .then(({ purged, pending }) => {
       if (purged > 0 || pending > 0) {

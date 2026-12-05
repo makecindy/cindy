@@ -55,6 +55,7 @@ import { callGithubHelper } from '../git-context/githubToolRouting';
 import { GITHUB_READ_CHANNEL } from '../../shared/githubReadInvoke.js';
 import { getDeviceId } from '../authManager.js';
 import { readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
+import { aiVirtualDisplay } from '../ai-virtual-display/index.js';
 import { buildHistorySessionDeepLink } from '../deepLink.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
 import { t } from '../i18n.desktop.js';
@@ -214,7 +215,10 @@ import { createRemoteSessionControl } from './sessionControlRemote.js';
 import { createRemoteHostDiagnostics } from './hostDiagnosticsRemote.js';
 import { runSubscriptionUsageRequest } from './subscriptionUsageRemote.js';
 import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from './sessionStatusRemote.js';
-import { DeviceLinkError } from '@cindy/device-link';
+import {
+  DeviceLinkError,
+} from '@cindy/device-link';
+import { createAiVirtualDisplayToolCallbacks } from './aiVirtualDisplayCallbacks.js';
 import { asWechatIlinkError } from '@cindy/wechat-ilink';
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { isCindyLearnSkillEnabled } from '../skillhub/activationPreferences.js';
@@ -1983,6 +1987,19 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return { ok: true as const, machines };
         },
       } } : {}),
+      // AI 独立虚拟屏（macOS CoreGraphics 扩展屏 / Linux Hyprland 无头输出或 Xvfb）。
+      // 共享任务访客严禁调用；本机排队操作与远程调用在执行边界重验账号与任务授权，旧宿主 CHANNEL_NOT_ALLOWED 优雅降级。
+      aiVirtualDisplay: createAiVirtualDisplayToolCallbacks({
+        localService: aiVirtualDisplay,
+        getLocalDeviceId: deps.getLocalDeviceId,
+        isSessionSharedTaskActive,
+        isAppSessionBoundaryPending,
+        activeOwnerScopeKey,
+        assertTaskActionCurrent,
+        captureTaskActionSyncGuard,
+        invokeRemote: deps.invokeRemote,
+        captureRemoteControlTargetAccess: deps.captureRemoteControlTargetAccess,
+      }),
       // 伙伴的主力电脑:与界面同一条路径(本机交出 / 请主力电脑交出 / 在这台电脑继续)。
       teammateHome: {
         get: async ({ teammateId }) => {

@@ -423,11 +423,19 @@ function recoveryDesktop(relay: RecoveryRelay, id: string) {
   const noOp = () => {};
   const context = createContext({
     client, ports: {}, subscriptions: registry, isProviderSharePeer, isSharedTaskPeer,
-    cancelLinkAcceptRetry: noOp, readDeviceLinkSettings: () => ({ remoteControlEnabled: true }),
+    cancelLinkAcceptRetry: noOp, readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
     isControllerRevoked: () => false, resolveControllerName: (_peer: string, name: string) => name,
     // This recovery-only harness fixes permissions to allowed; bind the new
-    // admission observer so the actual handleLinkOpen can reach its replay callback.
+    // admission observers so the actual handleLinkOpen can reach its replay callback.
     noteControllerAccessAllowed: noOp,
+    syncRemoteControlAccessGeneration: noOp,
+    effectiveControllerRevocationVersion: () => 0,
+    isExistingLinkStaleForSettings: () => false,
+    isRetainedStateStaleForSettings: () => false,
+    hasUnversionedRetainedStateNeedingPurge: () => false,
+    purgeUnversionedRetainedState: noOp,
+    retireStaleControllerAuthorization: noOp,
+    recordControllerRetainedStateVersion: noOp,
     MAX_CONTROLLER_CAPABILITIES: 32, MAX_CONTROLLER_CAPABILITY_LEN: 80,
     topicSubscriptionControllers: new Set(), acceptedLinkControllers: new Map(),
     DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, DEVICE_LINK_CAPABILITY_GITHUB_READ_V1,

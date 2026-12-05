@@ -37,6 +37,7 @@ import { useDeviceLinkSettings, type DeviceLinkSettings } from '@/hooks/useDevic
 import { MyDevicesPanel } from './MyDevicesPanel';
 import { RelayServicePanel, useSelfHostedRelayState } from './RelayServicePanel';
 import { RemoteDesktopSetting } from './RemoteDesktopSetting';
+import { AiVirtualDisplaySetting } from './AiVirtualDisplaySetting';
 import { RemoteTerminalSetting } from './RemoteTerminalSetting';
 import { SshAccessSetting } from './SshAccessSetting';
 import { useSshDeviceHosts } from './SshDeviceHostRow';
@@ -269,6 +270,7 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
                               selfSettings={
                                 <div className="flex flex-col gap-2">
                                   <RemoteDesktopSetting />
+                                  <AiVirtualDisplaySetting />
                                   <RemoteTerminalSetting />
                                   <SshAccessSetting
                                     selfName={selfDevice ? selfDeviceName(selfDevice) : undefined}

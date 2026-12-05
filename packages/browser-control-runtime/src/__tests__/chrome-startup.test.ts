@@ -1,15 +1,29 @@
-import { spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { launchOpenClawChrome } from '../_generated/extension/src/browser/chrome.js';
+import {
+  MANAGED_CHROME_OWNER_FILE,
+  launchOpenClawChrome,
+  managedCommandHasExactArg,
+  parseLinuxProcCmdline,
+  pidIsManagedChromeForProfile,
+  resolveOpenClawUserDataDir,
+} from '../_generated/extension/src/browser/chrome.js';
+import { setBrowserLaunchDisplayEnvProvider } from '../shim/chrome-launch-env.js';
 import { CHROME_STDERR_HINT_MAX_CHARS } from '../_generated/extension/src/browser/cdp-timeouts.js';
-import { readChromeVersion, type ChromeVersion } from '../_generated/extension/src/browser/chrome.diagnostics.js';
+import {
+  diagnoseChromeCdp,
+  readChromeVersion,
+  type ChromeVersion,
+} from '../_generated/extension/src/browser/chrome.diagnostics.js';
 import { resolveBrowserConfig, resolveProfile } from '../_generated/extension/src/browser/config.js';
 import { ensureOutputDirectory } from '../_generated/extension/src/browser/output-directories.js';
+import { ensurePortAvailable } from '../_generated/extension/src/infra/ports.js';
 
 vi.mock('node:child_process', async (original) => ({
   ...await original<typeof import('node:child_process')>(),
@@ -26,6 +40,9 @@ vi.mock('node:fs', async (original) => {
       mkdirSync: vi.fn(),
       rmSync: vi.fn(),
       statSync: vi.fn(),
+      readFileSync: vi.fn((...args: Parameters<typeof actual.readFileSync>) => actual.readFileSync(...args)),
+      writeFileSync: vi.fn((...args: Parameters<typeof actual.writeFileSync>) => actual.writeFileSync(...args)),
+      readdirSync: vi.fn((...args: Parameters<typeof actual.readdirSync>) => actual.readdirSync(...args)),
       readlinkSync: vi.fn(() => { throw new Error('no singleton lock'); }),
     },
   };
@@ -40,6 +57,7 @@ vi.mock('../_generated/extension/src/browser/chrome.profile-decoration.js', () =
 vi.mock('../_generated/extension/src/browser/chrome.diagnostics.js', async (original) => ({
   ...await original<typeof import('../_generated/extension/src/browser/chrome.diagnostics.js')>(),
   readChromeVersion: vi.fn(),
+  diagnoseChromeCdp: vi.fn(),
 }));
 
 // Issue #10962: launchOpenClawChrome must reject locally, not emit an unhandled
@@ -403,6 +421,389 @@ describe('managed Chrome startup failures', () => {
     expect(spawn).toHaveBeenCalledTimes(1);
   });
 
+  it('passes Linux Xvfb DISPLAY and XAUTHORITY only to the spawned Chrome child without mutating process.env', async () => {
+    useLinux();
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('XAUTHORITY', '/tmp/main-session-xauth');
+    setBrowserLaunchDisplayEnvProvider(() => ({
+      DISPLAY: ':99',
+      XAUTHORITY: '/tmp/cindy-xvfb-99/Xauthority',
+    }));
+    try {
+      plans = ['ready'];
+      let unrelatedSpawnEnv: NodeJS.ProcessEnv | undefined;
+      const launching = launch(undefined, undefined, false);
+      // Simulate an unrelated child process spawned concurrently during Chrome launch.
+      unrelatedSpawnEnv = { ...process.env };
+      const running = await launching;
+      expect(running.exe.path).toBe(linuxChrome);
+
+      const chromeSpawnOptions = vi.mocked(spawn).mock.calls[0]?.[2] as {
+        env?: NodeJS.ProcessEnv;
+      };
+      expect(chromeSpawnOptions?.env?.DISPLAY).toBe(':99');
+      expect(chromeSpawnOptions?.env?.XAUTHORITY).toBe('/tmp/cindy-xvfb-99/Xauthority');
+
+      // Main process.env and concurrent unrelated spawns must never inherit the Xvfb override.
+      expect(unrelatedSpawnEnv.DISPLAY).toBe(':0');
+      expect(unrelatedSpawnEnv.XAUTHORITY).toBe('/tmp/main-session-xauth');
+      expect(process.env.DISPLAY).toBe(':0');
+      expect(process.env.XAUTHORITY).toBe('/tmp/main-session-xauth');
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
+  it.each([
+    { label: 'explicit headed', headless: false as boolean | undefined },
+    { label: 'auto mode', headless: undefined as boolean | undefined },
+  ])(
+    'sees active Xvfb in startup pre-check and reported headless state when parent host has no DISPLAY/WAYLAND_DISPLAY ($label)',
+    async ({ headless }) => {
+      useLinux();
+      vi.stubEnv('DISPLAY', '');
+      vi.stubEnv('WAYLAND_DISPLAY', '');
+      vi.stubEnv('XAUTHORITY', '');
+      setBrowserLaunchDisplayEnvProvider(() => ({
+        DISPLAY: ':99',
+        XAUTHORITY: '/tmp/cindy-xvfb-99/Xauthority',
+      }));
+      try {
+        plans = ['ready'];
+        const resolved = resolveBrowserConfig({
+          ...(headless !== undefined ? { headless } : {}),
+          defaultProfile: 'Cindy',
+          profiles: { Cindy: { cdpPort: 18800, color: '#00D9C5' } },
+        });
+        const profile = resolveProfile(resolved, 'Cindy');
+        if (!profile) throw new Error('test profile missing');
+
+        const launching = launchOpenClawChrome(resolved, profile);
+        // Concurrent unrelated spawn must still observe the parent host's absent display vars.
+        const unrelatedSpawnEnv = { ...process.env };
+        const running = await launching;
+
+        expect(running.headless).toBe(false);
+        const [spawnCmd, spawnArgs, spawnOpts] = vi.mocked(spawn).mock.calls[0] as [
+          string,
+          string[],
+          { env?: NodeJS.ProcessEnv },
+        ];
+        expect(spawnCmd).toBeTruthy();
+        // OOM wrapper passes Chrome args after `exec "$@"`; inspect the full argv.
+        expect(spawnArgs).toContain('--no-startup-window');
+        expect(spawnArgs).not.toContain('--headless=new');
+        expect(spawnOpts.env?.DISPLAY).toBe(':99');
+        expect(spawnOpts.env?.XAUTHORITY).toBe('/tmp/cindy-xvfb-99/Xauthority');
+
+        expect(unrelatedSpawnEnv.DISPLAY).toBe('');
+        expect(unrelatedSpawnEnv.XAUTHORITY).toBe('');
+        expect(process.env.DISPLAY).toBe('');
+        expect(process.env.XAUTHORITY).toBe('');
+      } finally {
+        setBrowserLaunchDisplayEnvProvider(null);
+      }
+    },
+  );
+
+  it('aborts Chrome launch without spawning when the Linux virtual display exits during async preparation', async () => {
+    useLinux();
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('XAUTHORITY', path.join(os.tmpdir(), 'main-session-xauth'));
+    let calls = 0;
+    setBrowserLaunchDisplayEnvProvider(() => {
+      calls += 1;
+      // Preflight sees active virtual display; by spawnOnce the virtual display has exited.
+      if (calls === 1) {
+        return {
+          DISPLAY: ':99',
+          XAUTHORITY: path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority'),
+        };
+      }
+      return null;
+    });
+    try {
+      plans = ['ready'];
+      await expect(launch(undefined, undefined, false)).rejects.toThrow(
+        /AI virtual display exited before Chrome started/i,
+      );
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
+  it('aborts Chrome launch when live virtual display endpoint verification fails right before spawn', async () => {
+    useLinux();
+    vi.stubEnv('DISPLAY', ':0');
+    let verifyCalls = 0;
+    setBrowserLaunchDisplayEnvProvider(() => ({
+      DISPLAY: ':99',
+      XAUTHORITY: path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority'),
+      verify: async () => {
+        verifyCalls += 1;
+        return false;
+      },
+    }));
+    try {
+      plans = ['ready'];
+      await expect(launch(undefined, undefined, false)).rejects.toThrow(
+        /AI virtual display endpoint is no longer valid/i,
+      );
+      expect(verifyCalls).toBe(1);
+      expect(spawn).not.toHaveBeenCalled();
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
+  it('uses the refreshed live DISPLAY and XAUTHORITY when the virtual display changes before spawn', async () => {
+    useLinux();
+    vi.stubEnv('DISPLAY', '');
+    vi.stubEnv('WAYLAND_DISPLAY', '');
+    vi.stubEnv('XAUTHORITY', '');
+    const staleAuth = path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority');
+    const freshAuth = path.join(os.tmpdir(), 'cindy-xvfb-100', 'Xauthority');
+    let providerCalls = 0;
+    setBrowserLaunchDisplayEnvProvider(() => {
+      providerCalls += 1;
+      if (providerCalls === 1) {
+        return { DISPLAY: ':99', XAUTHORITY: staleAuth, verify: async () => true };
+      }
+      return { DISPLAY: ':100', XAUTHORITY: freshAuth, verify: async () => true };
+    });
+    try {
+      plans = ['ready'];
+      const running = await launch(undefined, undefined, false);
+      expect(running.headless).toBe(false);
+      const chromeSpawnOptions = vi.mocked(spawn).mock.calls[0]?.[2] as {
+        env?: NodeJS.ProcessEnv;
+      };
+      expect(chromeSpawnOptions?.env?.DISPLAY).toBe(':100');
+      expect(chromeSpawnOptions?.env?.XAUTHORITY).toBe(freshAuth);
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
+  it('re-verifies the virtual display before retrying after async ENOENT executable rediscovery and does not spawn a second process when Xvfb exits', async () => {
+    useLinux();
+    vi.stubEnv('OPENCLAW_CHILD_OOM_SCORE_ADJ', '0');
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('XAUTHORITY', path.join(os.tmpdir(), 'main-session-xauth'));
+    const xvfbAuth = path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority');
+    setBrowserLaunchDisplayEnvProvider(() => {
+      // Virtual display is active during preflight and attempt 1, then exits before attempt 2.
+      if (vi.mocked(spawn).mock.calls.length === 0) {
+        return {
+          DISPLAY: ':99',
+          XAUTHORITY: xvfbAuth,
+          verify: async () => vi.mocked(spawn).mock.calls.length === 0,
+        };
+      }
+      return null;
+    });
+    try {
+      plans = ['ENOENT', 'ready'];
+      await expect(launch(undefined, undefined, false)).rejects.toThrow(
+        /AI virtual display exited before Chrome started/i,
+      );
+      expect(spawn).toHaveBeenCalledTimes(1);
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
+  it('latches virtual display requirement when Xvfb appears after preflight and refuses to fall back to physical DISPLAY on ENOENT retry', async () => {
+    useLinux();
+    vi.stubEnv('OPENCLAW_CHILD_OOM_SCORE_ADJ', '0');
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('XAUTHORITY', path.join(os.tmpdir(), 'main-session-xauth'));
+    const xvfbAuth = path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority');
+    let providerCalls = 0;
+    setBrowserLaunchDisplayEnvProvider(() => {
+      providerCalls += 1;
+      // Call 1 (preflight): Xvfb not active yet -> returns null.
+      if (providerCalls === 1) return null;
+      // Attempt 1 (before first spawn): Xvfb is now active -> returns :99.
+      if (vi.mocked(spawn).mock.calls.length === 0) {
+        return {
+          DISPLAY: ':99',
+          XAUTHORITY: xvfbAuth,
+          verify: async () => vi.mocked(spawn).mock.calls.length === 0,
+        };
+      }
+      // After attempt 1 ENOENT: Xvfb has exited -> returns null; retry must NOT fall back to :0.
+      return null;
+    });
+    try {
+      plans = ['ENOENT', 'ready'];
+      await expect(launch(undefined, undefined, false)).rejects.toThrow(
+        /AI virtual display exited before Chrome started/i,
+      );
+      expect(spawn).toHaveBeenCalledTimes(1);
+      const firstSpawnEnv = (vi.mocked(spawn).mock.calls[0]?.[2] as { env?: NodeJS.ProcessEnv })?.env;
+      expect(firstSpawnEnv?.DISPLAY).toBe(':99');
+      expect(firstSpawnEnv?.XAUTHORITY).toBe(xvfbAuth);
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
+  it('uses explicit launchOptions.env consistently for headless calculation, args, and spawn without leaking virtual display env', async () => {
+    useLinux();
+    vi.stubEnv('DISPLAY', ':0');
+    const verifySpy = vi.fn(async () => true);
+    setBrowserLaunchDisplayEnvProvider(() => ({
+      DISPLAY: ':99',
+      XAUTHORITY: path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority'),
+      verify: verifySpy,
+    }));
+    try {
+      plans = ['ready'];
+      const resolved = resolveBrowserConfig({
+        defaultProfile: 'Cindy',
+        profiles: { Cindy: { cdpPort: 18800, color: '#00D9C5' } },
+      });
+      const profile = resolveProfile(resolved, 'Cindy');
+      if (!profile) throw new Error('test profile missing');
+      const customAuth = path.join(os.tmpdir(), 'custom-caller-xauth');
+      const running = await launchOpenClawChrome(resolved, profile, {
+        env: { DISPLAY: ':42', XAUTHORITY: customAuth },
+      });
+      expect(running.headless).toBe(false);
+      expect(verifySpy).not.toHaveBeenCalled();
+      const chromeSpawnOptions = vi.mocked(spawn).mock.calls[0]?.[2] as {
+        env?: NodeJS.ProcessEnv;
+      };
+      expect(chromeSpawnOptions?.env?.DISPLAY).toBe(':42');
+      expect(chromeSpawnOptions?.env?.XAUTHORITY).toBe(customAuth);
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
+  it('pins headed Linux Chrome to Ozone X11 and strips host Wayland env/overriding flags when targeting managed Xvfb', async () => {
+    useLinux();
+    vi.stubEnv('OPENCLAW_CHILD_OOM_SCORE_ADJ', '0');
+    vi.stubEnv('DISPLAY', ':0');
+    vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+    vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+    vi.stubEnv('WAYLAND_SOCKET', '7');
+    vi.stubEnv('OZONE_PLATFORM', 'wayland');
+    vi.stubEnv('ELECTRON_OZONE_PLATFORM_HINT', 'auto');
+    const xvfbAuth = path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority');
+    setBrowserLaunchDisplayEnvProvider(() => ({
+      DISPLAY: ':99',
+      XAUTHORITY: xvfbAuth,
+      verify: async () => true,
+    }));
+    try {
+      plans = ['ready'];
+      const resolved = resolveBrowserConfig({
+        headless: false,
+        extraArgs: [
+          '--ozone-platform=wayland',
+          '--ozone-platform-hint',
+          'auto',
+          '--display=:0',
+          '--disable-gpu-vsync',
+        ],
+        defaultProfile: 'Cindy',
+        profiles: { Cindy: { cdpPort: 18800, color: '#00D9C5' } },
+      });
+      const profile = resolveProfile(resolved, 'Cindy');
+      if (!profile) throw new Error('test profile missing');
+
+      const running = await launchOpenClawChrome(resolved, profile);
+      expect(running.headless).toBe(false);
+
+      const [, spawnArgs, spawnOpts] = vi.mocked(spawn).mock.calls[0] as [
+        string,
+        string[],
+        { env?: NodeJS.ProcessEnv },
+      ];
+      // Child env pinned to Xvfb X11 without Wayland leaks.
+      expect(spawnOpts.env?.DISPLAY).toBe(':99');
+      expect(spawnOpts.env?.XAUTHORITY).toBe(xvfbAuth);
+      expect(spawnOpts.env?.XDG_SESSION_TYPE).toBe('x11');
+      expect(spawnOpts.env?.WAYLAND_DISPLAY).toBeUndefined();
+      expect(spawnOpts.env?.WAYLAND_SOCKET).toBeUndefined();
+      expect(spawnOpts.env?.OZONE_PLATFORM).toBeUndefined();
+      expect(spawnOpts.env?.ELECTRON_OZONE_PLATFORM_HINT).toBeUndefined();
+
+      // Host process.env remains completely untouched.
+      expect(process.env.WAYLAND_DISPLAY).toBe('wayland-0');
+      expect(process.env.XDG_SESSION_TYPE).toBe('wayland');
+
+      // Overriding Ozone/display flags removed; Xvfb X11 flags pinned; unrelated extraArgs kept.
+      expect(spawnArgs).not.toContain('--ozone-platform=wayland');
+      expect(spawnArgs).not.toContain('--ozone-platform-hint');
+      expect(spawnArgs).not.toContain('auto');
+      expect(spawnArgs).not.toContain('--display=:0');
+      expect(spawnArgs).toContain('--disable-gpu-vsync');
+      expect(spawnArgs).toContain('--ozone-platform=x11');
+      expect(spawnArgs).toContain('--ozone-platform-hint=x11');
+      expect(spawnArgs).toContain('--display=:99');
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
+  it('preserves Wayland env and extraArgs when no managed virtual display is active or when launchOptions.env is explicit', async () => {
+    useLinux();
+    vi.stubEnv('OPENCLAW_CHILD_OOM_SCORE_ADJ', '0');
+    vi.stubEnv('DISPLAY', '');
+    vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+    vi.stubEnv('WAYLAND_DISPLAY', 'wayland-0');
+    setBrowserLaunchDisplayEnvProvider(null);
+
+    plans = ['ready', 'ready'];
+    const resolved = resolveBrowserConfig({
+      headless: false,
+      extraArgs: ['--ozone-platform=wayland'],
+      defaultProfile: 'Cindy',
+      profiles: { Cindy: { cdpPort: 18800, color: '#00D9C5' } },
+    });
+    const profile = resolveProfile(resolved, 'Cindy');
+    if (!profile) throw new Error('test profile missing');
+
+    // 1. No managed virtual display -> host Wayland env and --ozone-platform=wayland preserved.
+    await launchOpenClawChrome(resolved, profile);
+    const [, firstArgs, firstOpts] = vi.mocked(spawn).mock.calls[0] as [
+      string,
+      string[],
+      { env?: NodeJS.ProcessEnv },
+    ];
+    expect(firstOpts.env?.WAYLAND_DISPLAY).toBe('wayland-0');
+    expect(firstOpts.env?.XDG_SESSION_TYPE).toBe('wayland');
+    expect(firstArgs).toContain('--ozone-platform=wayland');
+    expect(firstArgs).not.toContain('--ozone-platform=x11');
+
+    // 2. Explicit launchOptions.env even while managed Xvfb exists -> caller Wayland env preserved.
+    setBrowserLaunchDisplayEnvProvider(() => ({
+      DISPLAY: ':99',
+      XAUTHORITY: path.join(os.tmpdir(), 'cindy-xvfb-99', 'Xauthority'),
+    }));
+    try {
+      await launchOpenClawChrome(resolved, profile, {
+        env: { WAYLAND_DISPLAY: 'wayland-1', XDG_SESSION_TYPE: 'wayland' },
+      });
+      const [, secondArgs, secondOpts] = vi.mocked(spawn).mock.calls[1] as [
+        string,
+        string[],
+        { env?: NodeJS.ProcessEnv },
+      ];
+      expect(secondOpts.env?.WAYLAND_DISPLAY).toBe('wayland-1');
+      expect(secondOpts.env?.XDG_SESSION_TYPE).toBe('wayland');
+      expect(secondOpts.env?.DISPLAY).toBeUndefined();
+      expect(secondArgs).toContain('--ozone-platform=wayland');
+      expect(secondArgs).not.toContain('--ozone-platform=x11');
+    } finally {
+      setBrowserLaunchDisplayEnvProvider(null);
+    }
+  });
+
   it.each(['global', 'profile'] as const)('keeps explicit Linux %s preference after wrapped disappearance', async (scope) => {
     useLinux();
     plans = [{ exitCode: 127, removeExecutable: true, stderr: 'exec: Chrome: not found' }];
@@ -442,5 +843,364 @@ describe('managed Chrome startup failures', () => {
     expect(running.pid).toBe(proc.pid);
     proc.kill('SIGTERM');
     expect(proc.eventNames()).toEqual([]);
+  });
+});
+
+describe('Linux /proc/<pid>/cmdline exact managed Chrome matching', () => {
+  it('matches both NUL-delimited argv and Chrome 157 space-collapsed single-string /proc/<pid>/cmdline', () => {
+    const userDataDir = '/tmp/cindy-xvfb/browser/Cindy/user-data';
+
+    // 1. Standard NUL-delimited Linux /proc/<pid>/cmdline
+    const nulCmdline = Buffer.from(
+      [
+        '/opt/google/chrome/chrome',
+        '--remote-debugging-port=18800',
+        `--user-data-dir=${userDataDir}`,
+        '--no-first-run',
+        '--no-startup-window',
+        '',
+      ].join('\0'),
+      'utf8',
+    );
+    const parsedNul = parseLinuxProcCmdline(nulCmdline);
+    expect(parsedNul?.argv).not.toBeNull();
+    expect(managedCommandHasExactArg(parsedNul!, '--remote-debugging-port=18800')).toBe(true);
+    expect(managedCommandHasExactArg(parsedNul!, `--user-data-dir=${userDataDir}`)).toBe(true);
+
+    // 2. Real Linux Chrome 157 SetProcessTitleFromCommandLine single space-joined string
+    const chrome157Collapsed = Buffer.from(
+      `/opt/google/chrome/chrome --remote-debugging-port=18800 --user-data-dir=${userDataDir} --no-first-run --no-startup-window\0`,
+      'utf8',
+    );
+    const parsedCollapsed = parseLinuxProcCmdline(chrome157Collapsed);
+    expect(parsedCollapsed).not.toBeNull();
+    expect(parsedCollapsed!.argv).toBeNull();
+    expect(managedCommandHasExactArg(parsedCollapsed!, '--remote-debugging-port=18800')).toBe(true);
+    expect(managedCommandHasExactArg(parsedCollapsed!, `--user-data-dir=${userDataDir}`)).toBe(true);
+
+    // 3. Also works if caller passes raw 1-element collapsed argv directly
+    const rawCollapsed = {
+      argv: [
+        `/opt/google/chrome/chrome --remote-debugging-port=18800 --user-data-dir=${userDataDir} --no-startup-window`,
+      ],
+      text: `/opt/google/chrome/chrome --remote-debugging-port=18800 --user-data-dir=${userDataDir} --no-startup-window`,
+    };
+    expect(managedCommandHasExactArg(rawCollapsed, `--user-data-dir=${userDataDir}`)).toBe(true);
+    expect(managedCommandHasExactArg(rawCollapsed, '--remote-debugging-port=18800')).toBe(true);
+
+    // 4. Space-containing userDataDir in collapsed cmdline
+    const spacedDir = '/home/user/My Cindy Profile/user-data';
+    const spacedCollapsed = parseLinuxProcCmdline(
+      `/opt/google/chrome/chrome --remote-debugging-port=18801 --user-data-dir=${spacedDir} --no-first-run\0`,
+    )!;
+    expect(managedCommandHasExactArg(spacedCollapsed, `--user-data-dir=${spacedDir}`)).toBe(true);
+    expect(managedCommandHasExactArg(spacedCollapsed, '--remote-debugging-port=18801')).toBe(true);
+  });
+
+  it('rejects prefix collisions and unrelated paths in collapsed Linux cmdlines', () => {
+    const userDataDir = '/tmp/cindy-xvfb/user-data';
+
+    const backupProfile = parseLinuxProcCmdline(
+      `/opt/google/chrome/chrome --remote-debugging-port=18800 --user-data-dir=${userDataDir}-backup --no-startup-window\0`,
+    )!;
+    expect(managedCommandHasExactArg(backupProfile, `--user-data-dir=${userDataDir}`)).toBe(false);
+
+    const childProfile = parseLinuxProcCmdline(
+      `/opt/google/chrome/chrome --remote-debugging-port=18800 --user-data-dir=${userDataDir}/nested --no-startup-window\0`,
+    )!;
+    expect(managedCommandHasExactArg(childProfile, `--user-data-dir=${userDataDir}`)).toBe(false);
+
+    const spaceSuffixProfile = parseLinuxProcCmdline(
+      `/opt/google/chrome/chrome --remote-debugging-port=18800 --user-data-dir=${userDataDir} 2 --no-startup-window\0`,
+    )!;
+    expect(managedCommandHasExactArg(spaceSuffixProfile, `--user-data-dir=${userDataDir}`)).toBe(
+      false,
+    );
+
+    const dashSuffixProfile = parseLinuxProcCmdline(
+      `/opt/google/chrome/chrome --remote-debugging-port=18800 --user-data-dir=${userDataDir} - copy --no-startup-window\0`,
+    )!;
+    expect(managedCommandHasExactArg(dashSuffixProfile, `--user-data-dir=${userDataDir}`)).toBe(
+      false,
+    );
+
+    // Valid multi-token NUL-delimited argv containing space + "--flag" must preserve its argv boundaries.
+    const nulWithFlagLikeDir = parseLinuxProcCmdline(
+      [
+        '/opt/google/chrome/chrome',
+        '--remote-debugging-port=18800',
+        `--user-data-dir=${userDataDir} --v2`,
+        '--no-startup-window',
+        '',
+      ].join('\0'),
+    )!;
+    expect(nulWithFlagLikeDir.argv).not.toBeNull();
+    expect(managedCommandHasExactArg(nulWithFlagLikeDir, `--user-data-dir=${userDataDir}`)).toBe(
+      false,
+    );
+
+    const wrongPort = parseLinuxProcCmdline(
+      `/opt/google/chrome/chrome --remote-debugging-port=188001 --user-data-dir=${userDataDir} --no-startup-window\0`,
+    )!;
+    expect(managedCommandHasExactArg(wrongPort, '--remote-debugging-port=18800')).toBe(false);
+  });
+
+  it('does not signal a sibling-profile Chrome during unresponsive recovery on collapsed or NUL-delimited Linux cmdlines', async () => {
+    useLinux();
+    const expectedDir = resolveOpenClawUserDataDir('Cindy');
+    const ownerFilePath = path.join(expectedDir, MANAGED_CHROME_OWNER_FILE);
+    const siblingPid = 4242;
+    const portHex = (18800).toString(16).toUpperCase().padStart(4, '0');
+    const procStat = `${siblingPid} (chrome) S 1 1 1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 987654 0 0\n`;
+    const newChildStat = `1001 (chrome) S 1 1 1 0 -1 4194304 0 0 0 0 0 0 0 0 20 0 1 0 1000001 0 0\n`;
+    const tcpTable = `sl local_address rem_address st tx_queue rx_queue tr tm->when retrnsmt uid timeout inode\n0: 0100007F:${portHex} 00000000:0000 0A 00000000:00000000 00:00000000 00000000 1000 0 99999 1 0\n`;
+
+    const siblingCases: Array<{ label: string; raw: Buffer; ownerJson?: string }> = [
+      {
+        label: 'collapsed prefix-backup sibling',
+        raw: Buffer.from(
+          `${linuxChrome} --remote-debugging-port=18800 --user-data-dir=${expectedDir}-backup --no-startup-window\0`,
+          'utf8',
+        ),
+      },
+      {
+        label: 'collapsed space-suffix sibling',
+        raw: Buffer.from(
+          `${linuxChrome} --remote-debugging-port=18800 --user-data-dir=${expectedDir} 2 --no-startup-window\0`,
+          'utf8',
+        ),
+      },
+      {
+        label: 'collapsed dash-suffix sibling',
+        raw: Buffer.from(
+          `${linuxChrome} --remote-debugging-port=18800 --user-data-dir=${expectedDir} - copy --no-startup-window\0`,
+          'utf8',
+        ),
+      },
+      {
+        label: 'collapsed ambiguous flag-like sibling directory with no owner record',
+        raw: Buffer.from(
+          `${linuxChrome} --remote-debugging-port=18800 --user-data-dir=${expectedDir} --v2 --no-startup-window\0`,
+          'utf8',
+        ),
+      },
+      {
+        label: 'collapsed ambiguous flag-like sibling directory with stale recycled-PID owner record (different startTime)',
+        raw: Buffer.from(
+          `${linuxChrome} --remote-debugging-port=18800 --user-data-dir=${expectedDir} --v2 --no-startup-window\0`,
+          'utf8',
+        ),
+        ownerJson: JSON.stringify({
+          pid: siblingPid,
+          startTime: '111111',
+          cdpPort: 18800,
+          userDataDir: expectedDir,
+          hostname: os.hostname(),
+        }),
+      },
+      {
+        label: 'NUL-delimited argv with space + flag-like suffix',
+        raw: Buffer.from(
+          [
+            linuxChrome,
+            '--remote-debugging-port=18800',
+            `--user-data-dir=${expectedDir} --v2`,
+            '--no-startup-window',
+            '',
+          ].join('\0'),
+          'utf8',
+        ),
+      },
+    ];
+
+    const sentSignals: Array<{ pid: number; signal: string | number | undefined }> = [];
+    const writtenOwnerFiles: Array<{ file: string; body: string }> = [];
+    const killMock = vi.fn((pid: number, signal?: string | number) => {
+      if (pid === siblingPid && signal === 0) return true;
+      sentSignals.push({ pid, signal });
+      return true;
+    });
+    vi.stubGlobal('process', { ...process, platform: 'linux', kill: killMock });
+    vi.mocked(diagnoseChromeCdp).mockResolvedValue({
+      ok: false,
+      code: 'websocket_health_command_timeout',
+      cdpUrl: 'http://127.0.0.1:18800',
+      httpReachable: true,
+      wsReachable: false,
+      detail: 'timeout',
+    } as never);
+    vi.mocked(ensurePortAvailable).mockRejectedValue(
+      Object.assign(new Error('Port 18800 already in use'), { code: 'EADDRINUSE' }),
+    );
+    vi.mocked(fs.readlinkSync).mockImplementation((target) => {
+      const p = String(target);
+      if (p.endsWith('SingletonLock')) return `${os.hostname()}-${siblingPid}`;
+      if (p === `/proc/${siblingPid}/fd/3`) return 'socket:[99999]';
+      throw new Error(`unexpected readlink ${p}`);
+    });
+    vi.mocked(fs.readdirSync).mockImplementation(((target: fs.PathLike) => {
+      if (String(target) === `/proc/${siblingPid}/fd`) return ['3'];
+      return [];
+    }) as typeof fs.readdirSync);
+    vi.mocked(fs.writeFileSync).mockImplementation(((target: fs.PathOrFileDescriptor, data: string | NodeJS.ArrayBufferView) => {
+      writtenOwnerFiles.push({ file: String(target), body: String(data) });
+    }) as typeof fs.writeFileSync);
+
+    try {
+      for (const { raw, ownerJson } of siblingCases) {
+        vi.mocked(fs.readFileSync).mockImplementation(((target: fs.PathOrFileDescriptor) => {
+          const p = String(target);
+          if (p === '/proc/net/tcp') return tcpTable;
+          if (p === '/proc/net/tcp6') return '';
+          if (p === `/proc/${siblingPid}/stat`) return procStat;
+          if (p === `/proc/${siblingPid}/cmdline`) return raw;
+          if (p === ownerFilePath && ownerJson !== undefined) return ownerJson;
+          throw Object.assign(new Error(`ENOENT ${p}`), { code: 'ENOENT' });
+        }) as typeof fs.readFileSync);
+
+        // Both routing identity check and official unresponsive recovery must fail closed.
+        expect(
+          pidIsManagedChromeForProfile({ pid: siblingPid, cdpPort: 18800, userDataDir: expectedDir }),
+        ).toBe(false);
+        await expect(launch()).rejects.toMatchObject({ code: 'EADDRINUSE' });
+      }
+      expect(sentSignals).toEqual([]);
+
+      // Control: a genuine Chrome 157 process with collapsed cmdline AND matching launch-time
+      // owner record (pid + kernel startTime + cdpPort + userDataDir + hostname) passes both
+      // routing verification and official unresponsive recovery, and records the new owner on relaunch.
+      let alive = true;
+      killMock.mockImplementation((pid: number, signal?: string | number) => {
+        if (pid === siblingPid && signal === 0) {
+          if (!alive) throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' });
+          return true;
+        }
+        sentSignals.push({ pid, signal });
+        if (pid === siblingPid && signal === 'SIGTERM') alive = false;
+        return true;
+      });
+      const validOwnerJson = JSON.stringify({
+        pid: siblingPid,
+        startTime: '987654',
+        cdpPort: 18800,
+        userDataDir: expectedDir,
+        hostname: os.hostname(),
+      });
+      vi.mocked(fs.readFileSync).mockImplementation(((target: fs.PathOrFileDescriptor) => {
+        const p = String(target);
+        if (p === '/proc/net/tcp') return tcpTable;
+        if (p === '/proc/net/tcp6') return '';
+        if (p === `/proc/${siblingPid}/stat`) return procStat;
+        if (p === '/proc/1001/stat') return newChildStat;
+        if (p === `/proc/${siblingPid}/cmdline`) {
+          return Buffer.from(
+            `${linuxChrome} --remote-debugging-port=18800 --user-data-dir=${expectedDir} --no-startup-window\0`,
+            'utf8',
+          );
+        }
+        if (p === ownerFilePath) return validOwnerJson;
+        throw Object.assign(new Error(`ENOENT ${p}`), { code: 'ENOENT' });
+      }) as typeof fs.readFileSync);
+      vi.mocked(ensurePortAvailable)
+        .mockRejectedValueOnce(
+          Object.assign(new Error('Port 18800 already in use'), { code: 'EADDRINUSE' }),
+        )
+        .mockResolvedValue(undefined);
+
+      expect(
+        pidIsManagedChromeForProfile({ pid: siblingPid, cdpPort: 18800, userDataDir: expectedDir }),
+      ).toBe(true);
+      const recovered = await launch();
+      expect(sentSignals).toEqual([{ pid: siblingPid, signal: 'SIGTERM' }]);
+      expect(recovered.pid).toBe(1001);
+      expect(writtenOwnerFiles).toContainEqual({
+        file: ownerFilePath,
+        body: JSON.stringify({
+          pid: 1001,
+          startTime: '1000001',
+          cdpPort: 18800,
+          userDataDir: expectedDir,
+          hostname: os.hostname(),
+        }),
+      });
+    } finally {
+      vi.mocked(ensurePortAvailable).mockReset().mockResolvedValue(undefined);
+      vi.mocked(diagnoseChromeCdp).mockReset();
+      vi.mocked(fs.readFileSync).mockReset();
+      vi.mocked(fs.writeFileSync).mockReset();
+      vi.mocked(fs.readdirSync).mockReset();
+    }
+  });
+
+  it('requires independent launch-time owner proof on Darwin flat ps command lines', () => {
+    const expectedDir = '/Users/test/Library/Application Support/Cindy/browser/Cindy/user-data';
+    const ownerFilePath = path.join(expectedDir, MANAGED_CHROME_OWNER_FILE);
+    const candidatePid = 7777;
+    const liveStartTime = 'Fri Dec  4 12:00:00 2026';
+
+    vi.stubGlobal('process', {
+      ...process,
+      platform: 'darwin',
+      kill: vi.fn((pid: number, signal?: string | number) => pid === candidatePid && signal === 0),
+    });
+    vi.mocked(execFileSync).mockImplementation(((file: string, args?: readonly string[]) => {
+      if (file === 'ps' && args?.includes('command=')) {
+        // Ambiguous Darwin flat ps string where sibling directory contains " --v2".
+        return `/Applications/Google Chrome.app/Contents/MacOS/Google Chrome --remote-debugging-port=18800 --user-data-dir=${expectedDir} --v2 --silent-launch\n`;
+      }
+      if (file === 'ps' && args?.includes('lstart=')) {
+        return `${liveStartTime}\n`;
+      }
+      throw new Error(`unexpected execFileSync ${file}`);
+    }) as typeof execFileSync);
+
+    try {
+      // 1. Missing owner record -> fails closed (cannot prove ownership from flat ps string).
+      vi.mocked(fs.readFileSync).mockImplementation(((target: fs.PathOrFileDescriptor) => {
+        throw Object.assign(new Error(`ENOENT ${String(target)}`), { code: 'ENOENT' });
+      }) as typeof fs.readFileSync);
+      expect(
+        pidIsManagedChromeForProfile({ pid: candidatePid, cdpPort: 18800, userDataDir: expectedDir }),
+      ).toBe(false);
+
+      // 2. Stale recycled-PID owner record (different lstart) -> fails closed.
+      vi.mocked(fs.readFileSync).mockImplementation(((target: fs.PathOrFileDescriptor) => {
+        if (String(target) === ownerFilePath) {
+          return JSON.stringify({
+            pid: candidatePid,
+            startTime: 'Thu Dec  3 09:00:00 2026',
+            cdpPort: 18800,
+            userDataDir: expectedDir,
+            hostname: os.hostname(),
+          });
+        }
+        throw Object.assign(new Error(`ENOENT ${String(target)}`), { code: 'ENOENT' });
+      }) as typeof fs.readFileSync);
+      expect(
+        pidIsManagedChromeForProfile({ pid: candidatePid, cdpPort: 18800, userDataDir: expectedDir }),
+      ).toBe(false);
+
+      // 3. Matching launch-time owner record -> verified true.
+      vi.mocked(fs.readFileSync).mockImplementation(((target: fs.PathOrFileDescriptor) => {
+        if (String(target) === ownerFilePath) {
+          return JSON.stringify({
+            pid: candidatePid,
+            startTime: liveStartTime,
+            cdpPort: 18800,
+            userDataDir: expectedDir,
+            hostname: os.hostname(),
+          });
+        }
+        throw Object.assign(new Error(`ENOENT ${String(target)}`), { code: 'ENOENT' });
+      }) as typeof fs.readFileSync);
+      expect(
+        pidIsManagedChromeForProfile({ pid: candidatePid, cdpPort: 18800, userDataDir: expectedDir }),
+      ).toBe(true);
+    } finally {
+      vi.mocked(execFileSync).mockReset().mockImplementation(() => {
+        throw new Error('no registered default browser');
+      });
+      vi.mocked(fs.readFileSync).mockReset();
+    }
   });
 });

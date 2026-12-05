@@ -10,6 +10,7 @@ import { requestTaskMigration } from '../task-migration/service';
 import { delegatedProviderShareGuestAccess, delegatedProviderShareLeases, invalidateProviderShareDelegation, locallyProvenProviderShareDelegation } from './providerShareDelegatedAccess.js';
 import { app } from 'electron';
 import { remoteDesktop, requestRemoteDesktop } from '../remote-desktop';
+import { requestAiVirtualDisplay } from '../ai-virtual-display';
 import { remoteCredentialHost } from '../remote-desktop/credentialHost';
 import { readDeviceLinkSettings } from './settings-store.desktop';
 import { noteControllerAccessAllowed, noteControllerAccessDenied, syncRemoteControlAccessGeneration } from './remoteControlAccess.js';
@@ -106,6 +107,9 @@ export const {
   pushSessionActivityToController,
   pushToTopicSubscribers,
   dropAllControllers,
+  dropControllersBeforeRevocation,
+  getTrackedControllerIds,
+  isControllerLinkBeforeRevocation,
   deactivateController,
   deactivateAllControllers,
   handleControllerOffline,
@@ -149,6 +153,7 @@ export const {
     signalingLost: (...args) => remoteDesktop.signalingLost(...args),
   },
   requestRemoteDesktop: (...args) => requestRemoteDesktop(...args),
+  requestAiVirtualDisplay: (...args) => requestAiVirtualDisplay(...args),
   remoteCredentialHost: {
     close: (...args) => remoteCredentialHost.close(...args),
     closeAll: (...args) => remoteCredentialHost.closeAll(...args),
