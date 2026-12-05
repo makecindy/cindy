@@ -1102,18 +1102,23 @@ function ImageLightboxContent({
   const leaveRequestedDuringOperationRef = useRef(false);
   type BusyLeaveIntent = 'navigation' | 'close';
   const busyLeaveIntentRef = useRef<BusyLeaveIntent | null>(null);
-  const pendingCloseRef = useRef<(() => void) | null>(null);
   const busyLeaveSettledRef = useRef(false);
+  // The leave guard is assigned after requestClose is declared; busy-leave
+  // settlement must re-enter that guard instead of storing a raw close callback.
+  const requestCloseRef = useRef<(leave?: () => void) => Promise<PreviewLeaveOutcome>>(
+    () => Promise.resolve('cancelled'),
+  );
   const activeCollectionRef = useRef<{ onLeaveSettled?(): void } | null>(null);
   const settleBusyLeave = useCallback(() => {
     const intent = busyLeaveIntentRef.current;
-    const pendingClose = pendingCloseRef.current;
     busyLeaveIntentRef.current = null;
-    pendingCloseRef.current = null;
     leaveRequestedDuringOperationRef.current = false;
     if (intent === 'close') {
       busyLeaveSettledRef.current = true;
-      pendingClose?.();
+      // Success has a clean baseline; failure/resettle still has unsaved
+      // strokes. Re-run the single leave guard in both cases.
+      void requestCloseRef.current();
+      busyLeaveSettledRef.current = true;
       return;
     }
     if (intent === 'navigation') {
@@ -1394,7 +1399,6 @@ function ImageLightboxContent({
     if (confirmPendingRef.current || annotationEditorLocked()) {
       const closeIntent = leave === handleClose;
       busyLeaveIntentRef.current = closeIntent ? 'close' : 'navigation';
-      pendingCloseRef.current = closeIntent ? leave : null;
       leaveRequestedDuringOperationRef.current = true;
       return 'busy';
     }
@@ -1457,7 +1461,6 @@ function ImageLightboxContent({
       }, 0);
     }
   };
-  const requestCloseRef = useRef(requestClose);
   requestCloseRef.current = requestClose;
   useEffect(() => {
     const scope = activeCollection?.scopeRef;

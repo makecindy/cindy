@@ -481,6 +481,48 @@ describe('SplitGroup', () => {
     );
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：侧栏直接 navigate 到另一任务时，SplitGroup 会替换实际 owner pane；
+  //   该 pane 若有 viewer-local 未保存标注，必须保留 pane 并把焦点交给浮窗编辑器。
+  // - Bug／规则依据：#11952 round 67 review PRRT_kwDOTgdRUs7AKgp2。
+  // - 现有覆盖缺口：上一轮只保护带 pendingPaneNavigationRef 的 pane 内子路由动作。
+  // - 最小失败输入：两个 pane + owner pane 祖先 host 未保存浮窗 -> activeSessionId 改为 session-c；
+  //   修复前 replaceSession 仍执行。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('guards sidebar route replacement without an in-pane navigation intent', () => {
+    act(() => {
+      splitGroupStore.addSession('session-b', 'session-a', 'right');
+    });
+    const ownerPane = getSplitPanes(splitGroupStore.getSnapshot().root).find(
+      (pane) => pane.sessionId === 'session-a',
+    );
+    if (!ownerPane) throw new Error('session-a owner pane missing');
+    const marker = document.createElement('div');
+    marker.dataset.testid = 'unsaved-pane-preview';
+    marker.dataset.previewAnnotationUnsaved = 'true';
+    marker.dataset.previewAncestorHosts = JSON.stringify([ownerPane.key]);
+    marker.tabIndex = -1;
+    document.body.appendChild(marker);
+    try {
+      const view = renderSplitGroup('session-a');
+      act(() => {
+        view.rerender(
+          <MemoryRouter>
+            <SplitGroup activeSessionId="session-c">
+              <div data-testid="route-outlet" />
+            </SplitGroup>
+          </MemoryRouter>,
+        );
+      });
+      expect(
+        getSplitPanes(splitGroupStore.getSnapshot().root).map((pane) => pane.sessionId),
+      ).toEqual(['session-a', 'session-b']);
+      expect(document.activeElement).toBe(marker);
+    } finally {
+      marker.remove();
+    }
+  });
+
   it('从非首个 owner 进入新建页再创建任务时保留原 owner pane', () => {
     act(() => {
       splitGroupStore.addSession('session-b', 'session-a', 'right');

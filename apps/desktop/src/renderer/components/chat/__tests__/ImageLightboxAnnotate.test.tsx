@@ -2621,6 +2621,64 @@ it('replays an ordinary close requested while a send is busy', async () => {
 });
 
 // 测试价值
+// - 生产入口与可观察结果：HTTP 图带未保存笔迹直接发送，缓存期间点 Close，发送失败后
+//   必须重新经过未保存标注守卫，而不是直接调用裸 handleClose 卸载编辑器。
+// - Bug／规则依据：#11952 round 67 review PRRT_kwDOTgdRUs7AKgp0。
+// - 现有覆盖缺口：busy close 回归只覆盖发送成功，没有覆盖 finally 在失败路径重放关闭。
+// - 最小失败输入：画一笔 -> 挂起并拒绝 cacheMediaForSession -> 点 Close；修复前 onClose 直接触发。
+// - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+it('keeps unsaved annotation after a failed send with a pending close', async () => {
+  const HTTP_SRC = 'https://example.test/send-fail.png';
+  let rejectCache: ((error: Error) => void) | undefined;
+  const cacheMediaForSession = vi.fn(
+    () =>
+      new Promise<{
+        name: string;
+        ext: string;
+        size: number;
+        mimeType: string;
+        url: string;
+      }>((_resolve, reject) => {
+        rejectCache = reject;
+      }),
+  );
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: { cacheMediaForSession },
+  });
+  const onClose = vi.fn();
+  try {
+    render(
+      <ConfirmDialogProvider>
+        <ChatSessionFileProvider
+          value={{ sessionId: 'task', workingDir: '/repo', origin: { kind: 'local' } }}
+        >
+          <ImageLightbox src={HTTP_SRC} filename="send-fail.png" onClose={onClose} />
+        </ChatSessionFileProvider>
+      </ConfirmDialogProvider>,
+    );
+    loadImage(lightboxImage());
+    openAnnotate();
+    drawStroke({ x: 10, y: 10 }, { x: 50, y: 50 });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.media.sendToChat') }));
+    });
+    await waitFor(() => expect(cacheMediaForSession).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('chat.lightbox.close') }));
+    });
+    await act(async () => {
+      rejectCache?.(new Error('cache failed'));
+    });
+    await waitFor(() => expect(screen.getByRole('alertdialog')).toBeTruthy());
+    expect(onClose).not.toHaveBeenCalled();
+    expect(committedPaths('stroke')).toHaveLength(1);
+  } finally {
+    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+  }
+});
+
+// 测试价值
 // - 生产入口与可观察结果：直接内容分支的父草稿被另一编辑器清空后，本编辑器继续落笔只发布
 //   新笔迹，不把冻结的旧基线重新写回父草稿。
 // - Bug／规则依据：#11952 round 62 review PRRT_kwDOTgdRUs7AH9kw。

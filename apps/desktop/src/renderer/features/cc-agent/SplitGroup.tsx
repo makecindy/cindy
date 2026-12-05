@@ -457,10 +457,12 @@ function SplitGroupActive({
         ? previousActiveSessionIdRef.current
         : panes[0]?.sessionId);
     if (replaceTarget) {
-      // A child route action is also pane teardown: keep that pane's unsaved
-      // preview alive instead of replacing its session subtree.
-      if (pendingSource && guardPaneTeardown([pendingSource])) {
-        pendingPaneNavigationRef.current = pendingPaneNavigation;
+      // Sidebar navigation can replace this pane without an in-pane child
+      // intent; always guard the actual pane that will be unmounted.
+      if (guardPaneTeardown([replaceTarget])) {
+        if (pendingNavigationMatchesRoute && pendingNavigationSourceExists) {
+          pendingPaneNavigationRef.current = pendingPaneNavigation;
+        }
         return;
       }
       splitGroupStore.replaceSession(replaceTarget, activeSessionId);
