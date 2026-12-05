@@ -533,6 +533,7 @@ import {
   createHostRelaunchActivityClientDelegate,
   registerHostDelegatedIpc,
   registerHostDelegatedSync,
+  forwardScheduleEvent,
   resolveHostDelegation,
   startHostEventBridge,
   type HostDelegationConfig,
@@ -1935,6 +1936,19 @@ function installHostClientMode(): boolean {
       }
     },
     onInputProjection: (payload) => sendToAllWindows('maker:input:projection', payload),
+    onScheduleEvent: (event, ownerStamp) => {
+      // Compare against the Host's authoritative stamp (projectWindowOwnerStamp in
+      // client mode reads the delegated auth state), not this process's local
+      // generation: authManager bumps its own generation when the Host state
+      // arrives, so the two only agree by luck. A switch in progress drops first.
+      forwardScheduleEvent({
+        event,
+        ownerStamp,
+        boundaryPending: isAppSessionBoundaryPending(),
+        currentOwner: projectWindowOwnerStamp(),
+        send: payload => sendToAllWindows(MAKER_PUSH.SCHEDULE_EVENT, payload),
+      });
+    },
     onInteractionRequest: (payload) => sendToAllWindows('maker:interaction-request', payload),
     onInteractionDismissed: (payload) => sendToAllWindows('maker:interaction-dismissed', payload),
     onAuthChanged: (payload) => {

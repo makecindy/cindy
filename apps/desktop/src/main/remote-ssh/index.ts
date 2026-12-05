@@ -388,11 +388,11 @@ export async function getRemoteSshPoolHydrated(): Promise<ConnectionPool> {
 }
 
 /** 这台主机的密钥是否已经被信任过。只读，不连接，也不会把新密钥记为可信。 */
-export async function isRemoteHostKeyKnown(hostname: string, port: number): Promise<boolean> {
+export async function isRemoteHostKeyKnown(hostname: string, port: number, hostKeyAlias?: string): Promise<boolean> {
   // From disk, as the connection will read it: a record removed since the last read must not count.
   const store = getSharedHostKeyStore();
   store.reload();
-  return (await store.get(hostKeyId(hostname, port))) !== null;
+  return (await store.get(hostKeyId(hostname, port, hostKeyAlias))) !== null;
 }
 
 /**
@@ -411,7 +411,8 @@ export async function ensureRemoteHostReady(id: string, options?: ConnectOpts): 
   if (!host) {
     throwIpcError('SSH_HOST_NOT_FOUND', `unknown ssh host: ${id} — add it under Settings → Remote first`);
   }
-  if (host.getStatus() === 'ready') return;
+  // Delegate even when already 'ready' so RemoteHost can confirm its verified
+  // host-key identity still matches the current trust store on disk.
   try {
     if (options) await pool.connect(id, options);
     else await pool.connect(id);
@@ -1620,8 +1621,17 @@ export async function upsertPinnedDeviceHost(
       source: 'ssh-config',
       managedByCindy: true,
     };
+    const store = getSharedHostKeyStore();
+    store.reload();
+    let previousFingerprint: string | null = null;
+    try {
+      previousFingerprint = await store.get(spec.hostKeyAlias);
+    } catch {
+      previousFingerprint = null;
+    }
+    const fingerprintChanged = previousFingerprint !== spec.hostKeyFingerprint;
     // Pinned before the alias is published or moved, so no connection ever meets an unpinned key.
-    await getSharedHostKeyStore().pin(spec.hostKeyAlias, spec.hostKeyFingerprint);
+    await store.pin(spec.hostKeyAlias, spec.hostKeyFingerprint);
     pinnedDeviceHostKeys.set(spec.hostKeyAlias, true);
     let outcome: PinnedDeviceHostOutcome;
     if (!existing) {
@@ -1649,6 +1659,14 @@ export async function upsertPinnedDeviceHost(
       }
       outcome = 'updated';
     } else {
+      if (fingerprintChanged) {
+        try {
+          // The pinned host key rotated at the same address: invalidate any live connection so next use re-verifies.
+          await invalidateHostRuntimeState(cfg.id);
+        } catch (error) {
+          log.warn('device SSH host fingerprint changed but runtime invalidation failed', { error: String(error) });
+        }
+      }
       outcome = 'unchanged';
     }
     const currentName = readSshHostPrefs()[cfg.id]?.displayName;

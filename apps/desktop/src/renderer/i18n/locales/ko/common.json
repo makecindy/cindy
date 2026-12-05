@@ -21336,6 +21336,7 @@
       "runDeleted": "실행 기록 삭제됨",
       "restarted": "재시작됨",
       "runFailed": "실행 실패: {{error}}",
+      "runOutcomeUnknown": "실행 결과를 알 수 없습니다. 실행 기록을 확인하세요.",
       "actionFailed": "작업 실패: {{error}}",
       "renameFailed": "이름 변경 실패: {{error}}",
       "deleteFailed": "삭제 실패: {{error}}",

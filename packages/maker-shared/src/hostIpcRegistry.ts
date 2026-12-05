@@ -40,6 +40,7 @@ import { MAKER_MODEL_SETTINGS_IPC } from './hostIpcEntries/makerModelSettings.js
 import { MAKER_PI_PACKAGES_IPC } from './hostIpcEntries/makerPiPackages.js';
 import { MAKER_PLUGINS_IPC } from './hostIpcEntries/makerPlugins.js';
 import { MAKER_RUNTIME_ROUTES_IPC } from './hostIpcEntries/makerRuntimeRoutes.js';
+import { MAKER_SCHEDULE_IPC } from './hostIpcEntries/makerSchedule.js';
 import { MAKER_SESSION_BACKGROUND_ACTIVITY_IPC } from './hostIpcEntries/makerSessionBackgroundActivity.js';
 import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
 import { MAKER_SIDE_CHAT_IPC } from './hostIpcEntries/makerSideChat.js';
@@ -87,7 +88,7 @@ export type HostIpcSchema = (
   | { readonly type: 'number'; readonly integer?: boolean }
   | { readonly type: 'boolean'; readonly literal?: boolean }
   | { readonly type: 'void' }
-  /** Open JSON from upstream responses or Skill frontmatter. */
+  /** Open JSON: upstream responses, Skill frontmatter, nested scheduler config and snapshots. */
   | { readonly type: 'json' }
   | {
     readonly type: 'array';
@@ -113,9 +114,16 @@ export type HostIpcSchema = (
     readonly type: 'oneOf';
     readonly variants: readonly HostIpcSchema[];
   }
+
 ) & {
   /** Object property or trailing positional param: may be absent (JSON drops `undefined`; proxy trims trailing `undefined`). */
   readonly optional?: boolean;
+  /**
+   * Opt-in for patch inputs whose explicit own undefined means "clear this
+   * field": the desktop proxy encodes those keys as null so JSON does not drop
+   * them. Create inputs and unrelated channels keep their own semantics.
+   */
+  readonly encodeUndefinedAsNull?: true;
   /** When true, `null` is accepted in addition to the declared type. */
   readonly nullable?: boolean;
 };
@@ -131,8 +139,18 @@ export interface HostIpcEntry {
   readonly params: readonly HostIpcSchema[];
   /** Exact result shape; behaviour tests check real handler output against it. */
   readonly result: HostIpcSchema;
-  /** Proxy timeout. Embedded IPC has none, so the default is generous. */
+  /**
+   * Proxy timeout. Embedded IPC has none, so the default is generous; a channel
+   * whose handler keeps working after it accepts the request declares a longer,
+   * finite bound here.
+   */
   readonly timeoutMs?: number;
+  /**
+   * The handler starts work before it answers (run-now waits for the run). A
+   * missing reply after sending then means the work may have started, so the
+   * proxy answers RESULT_UNKNOWN instead of a transport failure.
+   */
+  readonly awaitsAcceptedWork?: true;
 }
 
 export const HOST_IPC_PROTOCOL = 1;
@@ -176,6 +194,8 @@ export interface HostIpcManifest {
 }
 
 /** One file per family in `hostIpcEntries/`; keys sorted (registry test). */
+export { MAKER_SCHEDULE_PATCH_CLEAR_KEYS } from './hostIpcEntries/makerSchedule.js';
+
 export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {
   'bot-im-settings': BOT_IM_SETTINGS_IPC,
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
@@ -189,6 +209,7 @@ export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>
   'maker-pi-packages': MAKER_PI_PACKAGES_IPC,
   'maker-plugins': MAKER_PLUGINS_IPC,
   'maker-runtime-routes': MAKER_RUNTIME_ROUTES_IPC,
+  'maker-schedule': MAKER_SCHEDULE_IPC,
   'maker-session-background-activity': MAKER_SESSION_BACKGROUND_ACTIVITY_IPC,
   'maker-session-background-tasks': MAKER_SESSION_BACKGROUND_TASKS_IPC,
   'maker-side-chat': MAKER_SIDE_CHAT_IPC,
@@ -260,6 +281,7 @@ function isJsonValue(value: unknown, depth = 0): boolean {
  * position names object keys but never values; the Host logs it as is, so a
  * schema with user data as object keys needs a keyless position first.
  */
+
 export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'value'): string | null {
   if (schema.nullable && value === null) return null;
   switch (schema.type) {
