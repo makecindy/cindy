@@ -242,6 +242,16 @@ async function fixture(
         headers: { ...(custom ? { Authorization: 'Bearer fixture-token' } : {}), 'x-test-revision': 'changed' },
       }));
     },
+    // 真正换地址：端点编辑的唯一判别输入。fixture 的 mock upstream 仍监听旧地址，
+    // 所以只有「已开着的会话继续用它捕获的连接」才能成功——revoke 或改连新地址都会失败。
+    changeEndpoint: () => {
+      registerAppServer(config.id, () => ({
+        ...config,
+        url: `${config.url}/edited-endpoint`,
+        // Custom MCP keeps its saved Authorization across an endpoint edit.
+        headers: { ...(custom ? { Authorization: 'Bearer fixture-token' } : {}), 'x-test-revision': 'changed' },
+      }));
+    },
     recreateConfig: (generation = 2) => {
       clearAppServerConfigs();
       registerAppServer(config.id, () => ({ ...config, generation }));
@@ -676,7 +686,7 @@ describe('ordinary MCP compatibility through the App facade', () => {
   // 旧会话 tools/call 修前抛 MCP_APP_SERVER_CHANGED。删掉配置仍然吊销。
   it('keeps a running custom MCP session on its captured endpoint after the endpoint is edited', async () => {
     const f = await fixture('http', false, undefined, 'custom-mcp');
-    f.changeConfig();
+    f.changeEndpoint();
     await expect(f.client.callTool({ name: 'plain', arguments: {} })).resolves.toMatchObject({
       content: [{ type: 'text', text: 'plain result' }],
     });
