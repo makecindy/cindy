@@ -15962,6 +15962,7 @@
           "companionDmNew": "此處與同伴共一長久差事，記錄與記憶皆存。欲理上下文，請於 Cindy 重啟同伴。",
           "newConversation": "已開新言談。",
           "unknownCommand": "未識之令。發 /help 以觀可用之令。",
+          "queueExpired": "[{{receivedAt}}] 此微信消息候三十分鐘，猶未辦理。請重發消息及附件。",
           "overloaded": "今微信差事甚繁，請稍後再試。"
         },
         "preDispatch": {
