@@ -1,0 +1,256 @@
+/**
+ * 把 Token 计量接到 `will-model-request` 接缝上。
+ *
+ * 计量对「插件处理前」与「处理后」两个请求体各跑一次特征，相减即折叠节省量。
+ * 两类调用方看到的体不同，这里统一还原成真实发送文本的特征计数：
+ * - Claude Code / Codex：宿主自己外置，原文在主进程内存里，`outRequest` 已还原。
+ * - Pi：bridge 已把超长字符串换成 `__cindy_retained__` 占位符，原文由宿主
+ *   retention 托管。若不还原，一次折叠几万字符的载荷只会被算成约 35 个字符。
+ *
+ * 占位符按「特征计数」缓存而不是按原文缓存：原文只读一次、算完就丢，
+ * 重复请求不再碰盘，堆上也不会长期持有几 MB 的历史文本。
+ *
+ * 读盘与计数都在正式走查前的预热阶段完成（warmRetainedCounts，分片让步）：
+ * 正式走查只查缓存，主循环里既没有磁盘读，也没有整段保留文本的同步计数
+ * （Codex 第 18 轮：两者会被占位符数量放大成请求路径阻塞）。
+ */
+import type { ToolResultRetention } from '../../cindy-brain/toolResultRetention.js';
+import { tokenMeter, type TokenMeterRouteKey } from './index.js';
+import {
+  countTextAsync,
+  emptyFeatureCounts,
+  featureCountsOfRequestBodyAsync,
+  type FeatureCounts,
+} from './features.js';
+
+const RETAINED_PREFIX = '__cindy_retained__:';
+const RETAINED_TOKEN_PATTERN = /^[0-9a-f]{16}$/;
+// 计数每条约 10 个数字，不需要按字符封顶；只防异常堆积。
+const CACHE_ENTRIES = 1024;
+
+/**
+ * 占位符特征计数缓存。
+ *
+ * 同一回合里每个请求都带着完整历史，同一批 token 会被反复计数；按条数封顶，
+ * 逐出最旧的一条。计数只与内容有关，token 是逐点随机的，跨会话碰撞可忽略。
+ */
+const retainedCountsCache = new Map<string, FeatureCounts>();
+
+/** 测试用：清空占位符计数缓存。 */
+export function resetRetainedCountsCache(): void {
+  retainedCountsCache.clear();
+}
+
+/** 按条数封顶，逐出最旧的计数（原文从不进缓存）。 */
+function evictRetainedCache(): void {
+  while (retainedCountsCache.size > CACHE_ENTRIES) {
+    const oldest = retainedCountsCache.keys().next();
+    if (oldest.done) break;
+    retainedCountsCache.delete(oldest.value);
+  }
+}
+
+function retainedCountsOf(token: string): { counts?: FeatureCounts; unfilled: boolean } {
+  // 只查缓存：正式走查绝不做同步磁盘读或整段计数——预热（warmRetainedCounts）
+  // 已把本请求可见的占位符全部算好；未命中按还原不全处理，样本 fail-closed 丢弃。
+  const cached = retainedCountsCache.get(token);
+  return cached ? { counts: cached, unfilled: false } : { unfilled: true };
+}
+
+/** 单个占位符的预热：读原文一次，分片计数、片间让步；文本到此用完，只留计数。 */
+async function warmRetainedCount(
+  token: string,
+  retention: ToolResultRetention,
+  ownerId: string | undefined,
+): Promise<void> {
+  if (retainedCountsCache.has(token)) return;
+  const meta = retention.meta(token);
+  if (!meta) return; // 读不到的保持未预热 → 正式走查按 unfilled 丢弃样本
+  // 读盘走异步接口（可用时）：retention 文件可达数百 MB，同步读会在主循环上冻结。
+  const text = retention.readFullAsync
+    ? await retention.readFullAsync(token, ownerId ?? meta.ownerId)
+    : retention.readFull(token, ownerId ?? meta.ownerId);
+  if (text === undefined) return;
+  const counts = emptyFeatureCounts();
+  await countTextAsync(counts, text, undefined, async () => {
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  });
+  retainedCountsCache.set(token, counts);
+  evictRetainedCache();
+}
+
+/**
+ * 正式走查前的预热：对请求体做一次只识别、不计数、无 I/O 的走查收集占位符，
+ * 再逐个读原文并分片让步计数。之后 featureCountsOfRequestBodyAsync 的 resolver
+ * 只查缓存，主循环里不再有磁盘读，也不会被整段保留文本的同步计数阻塞。
+ */
+export async function warmRetainedCounts(
+  body: Record<string, unknown>,
+  retention: ToolResultRetention,
+  ownerId: string | undefined,
+): Promise<void> {
+  const tokens = new Set<string>();
+  const collect = (value: unknown): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) collect(item);
+      return;
+    }
+    if (value !== null && typeof value === 'object') {
+      for (const item of Object.values(value)) collect(item);
+      return;
+    }
+    if (typeof value === 'string' && isRetainedPlaceholder(value)) {
+      tokens.add(value.slice(RETAINED_PREFIX.length));
+    }
+  };
+  collect(body);
+  for (const token of tokens) {
+    await warmRetainedCount(token, retention, ownerId);
+  }
+}
+
+// 占位符是整串值，不是嵌在更长文本里的片段；识别规则与
+// maker-core 的 tool-lifecycle（rehydrateModelRequestPayload）一致。
+function isRetainedPlaceholder(value: string): boolean {
+  return (
+    value.length === RETAINED_PREFIX.length + 16 &&
+    value.startsWith(RETAINED_PREFIX) &&
+    RETAINED_TOKEN_PATTERN.test(value.slice(RETAINED_PREFIX.length))
+  );
+}
+
+function retainedCountsOfValue(value: string): FeatureCounts | null | undefined {
+  if (isRetainedPlaceholder(value)) {
+    const resolved = retainedCountsOf(value.slice(RETAINED_PREFIX.length));
+    // 还原不全返回 null（区分于普通字符串的 undefined）：该样本稍后按 unfilled 丢弃，
+    // 35 字符的错计不会外流。
+    return resolved.counts ?? null;
+  }
+  return undefined;
+}
+
+/**
+ * 带占位符还原的特征统计。导出仅供测试：验证 unfilled 只数「识别出的占位符但还原失败」，
+ * 普通字符串不算失败。
+ *
+ * 已声明的精度边界（Greptile 确认）：占位符一侧由还原器加回原文特征，
+ * 未外置的一侧仍按 JSON.stringify 后的转义字符计数——两侧是否抵消取决于
+ * 请求结构，「同一还原器」本身不保证对称；折叠误差估计已把这个不对称
+ * 计入已发布的误差带，不在此处补偿。
+ */
+export async function measureRetained(
+  body: Record<string, unknown>,
+  retention: ToolResultRetention,
+  ownerId: string | undefined,
+): Promise<{ counts: FeatureCounts; unfilled: number }> {
+  await warmRetainedCounts(body, retention, ownerId);
+  let unfilled = 0;
+  const counts = await featureCountsOfRequestBodyAsync(body, (value) => {
+    const resolved = retainedCountsOfValue(value);
+    if (resolved === null) unfilled += 1;
+    return resolved;
+  });
+  return { counts, unfilled };
+}
+
+/**
+ * 校准路由键按“实际发出的模型”算。
+ *
+ * 插件可以改写 `request.model`，而用量的分词器族跟着发送侧走：改写后的模型
+ * 与原路由不是同一族，校准必须另立一池。orig 与 sent 是同一次请求的两侧，
+ * 整条记录归到发送侧的键，相减才在同一池内。
+ */
+export function meterRouteFor(
+  route: TokenMeterRouteKey,
+  sentBody: Record<string, unknown> | undefined,
+): TokenMeterRouteKey {
+  const sentModel = sentBody?.model;
+  if (typeof sentModel !== 'string' || !sentModel || sentModel === route.model) return route;
+  return { ...route, model: sentModel };
+}
+
+export interface TokenMeterRecordInput {
+  sessionId: string;
+  route: TokenMeterRouteKey;
+  /** 插件处理前的请求体（Pi 下含占位符）。 */
+  origBody: Record<string, unknown> | undefined;
+  /** 插件处理后的请求体；`undefined` 表示整轮未改写。 */
+  sentBody: Record<string, unknown> | undefined;
+  /** Pi 的 `preRetained` 是否非空：决定是否需要用宿主 retention 还原占位符。 */
+  restorePlaceholders: boolean;
+  retention: ToolResultRetention;
+  /** 惰性取 ownerId：旁路回调里才读环境，请求关键路径不做可能抛错的调用。 */
+  readOwnerId: () => string | undefined;
+  /** 请求体带有 `previous_response_id`：上游只发送增量，Token 合计不是全量。 */
+  bodyOnly: boolean;
+}
+
+/**
+ * 异步登记一次请求的计量。
+ *
+ * 放在 `setImmediate` 里，让请求先发出去：典型请求约 5 ms / 25 万字符，
+ * 4 MiB 上限约 65 ms，不应占发送路径。体在该 tick 内不会被调用方改写。
+ */
+export function scheduleTokenMeterRecord(input: TokenMeterRecordInput): void {
+  // request-too-large 等路径下请求体不可见（input.request 缺失）；
+  // 零特征样本会教坏路由系数，宁可不计。
+  const origBody = input.origBody;
+  if (!origBody) return;
+  // 回合代次在派发时捕获：扫描若跨过回合边界才完成，提交时按此丢弃。
+  const epoch = tokenMeter().epochOf(input.sessionId);
+  // 先同步占住派发序槽位：让步式扫描可能在回合边界之后才完成，
+  // 迟到样本会被代次丢弃，但它的用量行已经随回合配对——不占槽会把
+  // 数量错配变成整轮弃样，占槽则让迟到扫描与整回合一起干净地弃样。
+  const slot = tokenMeter().reserveRequest(input.sessionId, input.route, epoch);
+  if (slot === null) return;
+  setImmediate(() => {
+    void (async () => {
+      try {
+        const ownerId = input.readOwnerId();
+        const measure = (
+          body: Record<string, unknown>,
+        ): Promise<{
+          counts: FeatureCounts;
+          unfilled: number;
+        }> => {
+          if (!input.restorePlaceholders)
+            return featureCountsOfRequestBodyAsync(body).then((counts) => ({
+              counts,
+              unfilled: 0,
+            }));
+          return measureRetained(body, input.retention, ownerId);
+        };
+        const orig = await measure(origBody);
+        const sent = input.sentBody === undefined ? orig : await measure(input.sentBody);
+        // 占位符还原不全说明我们看不到真实发送文本；这样的样本会系统性低估，宁可不记。
+        if (orig.unfilled > 0 || sent.unfilled > 0) return;
+        // 扫描期间回合已结束（结算换代）：这些特征属于上一回合，丢弃；
+        // 槽位已随那个回合清场，recordRequest 找不到槽也会拒绝。
+        if (tokenMeter().epochOf(input.sessionId) !== epoch) return;
+        tokenMeter().recordRequest(
+          input.sessionId,
+          input.route,
+          {
+            origCounts: orig.counts,
+            sentCounts: input.sentBody === undefined ? undefined : sent.counts,
+            unchanged: input.sentBody === undefined,
+            bodyOnly: input.bodyOnly,
+          },
+          epoch,
+          slot,
+        );
+      } catch {
+        // 计量是旁路：任何失败都不影响请求本身。
+      }
+    })();
+  });
+}
+
+/** 请求体是否只带增量（Codex Responses 续接）。 */
+export function isIncrementalBody(body: Record<string, unknown> | undefined): boolean {
+  if (!body) return false;
+  const id = body.previous_response_id;
+  return typeof id === 'string' && id.length > 0;
+}
+
+export { RETAINED_PREFIX };

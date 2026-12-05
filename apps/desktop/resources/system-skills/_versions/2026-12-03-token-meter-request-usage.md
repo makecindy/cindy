@@ -1,0 +1,1 @@
+Documented the optional did-turn-end usage.requests[] entries (per-request token estimation from the host token meter): saved = orig − sent, errorPct=null means the route has not passed the residual gate, and scope 'full'/'body-only' describes which part of the request body the estimate covers.

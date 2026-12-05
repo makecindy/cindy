@@ -20,6 +20,7 @@ import {
 } from '../../shared/pluginRuntime.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { RuntimePluginControlError, type createRuntimePluginControl, type CompanionPayloadTarget } from '../cindy-brain/runtimeControl.js';
+import { isIncrementalBody, meterRouteFor, scheduleTokenMeterRecord } from './tokenMeter/attach.js';
 import {
   defaultRetentionRoot,
   getToolResultRetention,
@@ -97,6 +98,33 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
   async function runPayload(input: ModelRequestPayloadRunInput): Promise<ModelRequestPayloadRunResult> {
     const targets = deps.readSettings(input.sessionId)?.['will-model-request'];
     if (!targets?.length && !input.companionPayloadTargets?.length) return { kind: 'unchanged' };
+
+    // 只在这个会话确实挂了 will-model-request 插件时才计量：没有折叠就没有旁路开销。
+    const meterRoute = {
+      agentKind: input.route.agentKind,
+      providerId: input.route.providerId,
+      model: input.route.model,
+    };
+    const noteMeter = (sentRequest?: Record<string, unknown>): void => {
+      // request-too-large 等路径拿不到原始体：插件回退后原生钩子直发原体，
+      // 这里若记零特征样本会拿真实用量去训练零字符请求，漏计优于污染路由。
+      if (!input.request) return;
+      // companion-only 派发没有主请求折叠，同样不计量。
+      if (!targets?.length) return;
+      scheduleTokenMeterRecord({
+        sessionId: input.sessionId,
+        route: meterRouteFor(meterRoute, sentRequest),
+        origBody: input.request,
+        sentBody: sentRequest,
+        restorePlaceholders: Boolean(input.preRetained?.length),
+        retention,
+        readOwnerId,
+        // 增量口径按发送侧体判定：插件改写 previous_response_id 会翻转
+        // full/body-only，用变换前的体标注会让用量配错估计口径。
+        bodyOnly: isIncrementalBody(sentRequest ?? input.request),
+      });
+    };
+
     const skipOptimization = targets?.some((target) => target.onFailure === 'skip-optimization');
 
     let pluginRequest = input.request;
@@ -284,23 +312,43 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       { companionPayloadTargets, onCompanionRewrite: input.onCompanionRewrite },
     );
 
-    if (!pending) return { kind: 'unchanged' };
+    if (!pending) {
+      // 预算不足没发起插件调用：请求原样发出，仍计入“折叠前”基线。
+      noteMeter();
+      return { kind: 'unchanged' };
+    }
 
     let finalData: GhostRuntimePointData;
     try {
       finalData = await pending;
     } catch (error) {
       if (error instanceof RuntimePluginControlError) {
-        if (error.failure && error.reason === 'selection-changed') return { kind: 'unchanged' };
-        if (error.action === 'skip-optimization') return { kind: 'degraded' };
-        if (error.action === 'skip') return { kind: 'skip', reason: error.reason || 'Plugin skipped model request', failure: error.failure, pluginId: error.pluginId };
+        if (error.failure && error.reason === 'selection-changed') {
+          // 退回原样但仍会发出请求：漏记会让配对数量与真实用量对不上。
+          noteMeter();
+          return { kind: 'unchanged' };
+        }
+        if (error.action === 'skip-optimization') {
+          noteMeter();
+          return { kind: 'degraded' };
+        }
+        if (error.action === 'skip') {
+          // 调用方会就地中止，不发这次请求：记特征会让配对数量与真实用量对不上。
+          return { kind: 'skip', reason: error.reason || 'Plugin skipped model request', failure: error.failure, pluginId: error.pluginId };
+        }
         if (error.action === 'block') return { kind: 'block', reason: error.reason || 'Plugin blocked model request', failure: error.failure, pluginId: error.pluginId };
       }
-      if (skipOptimization) return { kind: 'degraded' };
+      if (skipOptimization) {
+        noteMeter();
+        return { kind: 'degraded' };
+      }
       throw error;
     }
 
-    if (finalData === initialData || !finalData.request) return { kind: 'unchanged' };
+    if (finalData === initialData || !finalData.request) {
+      noteMeter();
+      return { kind: 'unchanged' };
+    }
 
     // For in-process callers (Claude Code / Codex proxies), restore surviving placeholders
     // strictly from THIS request's own `localKeptTexts` map before forwarding upstream.
@@ -309,6 +357,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       ? (rehydrateModelRequestPayload(finalData.request, (token) => localKeptTexts!.get(token)) as Record<string, unknown>)
       : finalData.request;
 
+    noteMeter(outRequest);
     return { kind: 'transformed', request: outRequest };
   }
 

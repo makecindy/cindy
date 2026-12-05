@@ -1549,7 +1549,10 @@ function mergeTurnUsage(
     usage: GhostEventTurnEndData['usage'],
   ): GhostEventTurnEndData['usage'] => {
     if (!usage) return undefined;
-    const entries = Object.entries(usage).filter(([, value]) => value > 0);
+    // `usage.requests` 是逐请求计量数组，不参与数值合并；只有正数聚合项保留。
+    const entries = Object.entries(usage).filter(
+      ([, value]) => typeof value === 'number' && value > 0,
+    );
     return entries.length > 0
       ? (Object.fromEntries(entries) as NonNullable<GhostEventTurnEndData['usage']>)
       : undefined;
