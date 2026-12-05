@@ -167,6 +167,7 @@ vi.mock('../../../device-link/broadcast-tap.js', () => ({
   tapWindowBroadcast: h.tapWindowBroadcast,
 }));
 vi.mock('../../../sessionTaskSummary.js', () => ({
+  backfillPinnedSessionSummaries: vi.fn(),
   maybeGenerateSessionTaskSummary: h.summarizeSession,
   setPinnedSectionCardMode: h.setPinnedSectionCardMode,
 }));
@@ -373,7 +374,7 @@ function createDb(): void {
       rewind_at INTEGER
     );
     CREATE TABLE orca_teams (id TEXT PRIMARY KEY, lead_session_id TEXT, status TEXT);
-    CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT);
+    CREATE TABLE orca_workers (id TEXT PRIMARY KEY, team_id TEXT, session_id TEXT);
     CREATE TABLE recent_workdirs (
       path TEXT PRIMARY KEY NOT NULL,
       last_used_at INTEGER NOT NULL
@@ -438,6 +439,22 @@ it('rejects an interrupted-alert read from a retired owner and allows a fresh re
 
   h.ownerCurrent = true;
   await expect(handler({})).resolves.toEqual(['cc-local']);
+});
+
+it('discards stale ordinary session reads with their existing list and detail results', async () => {
+  h.captureOwnerScope = true;
+  const list = h.handlers.get('local-db:sessions:list')!;
+  const getMany = h.handlers.get('local-db:sessions:get-many')!;
+  const get = h.handlers.get('local-db:sessions:get')!;
+  const staleList = list({}, 20, 'active');
+  const staleBatch = getMany({}, ['cc-local']);
+  const staleDetail = get({}, 'cc-local');
+  h.ownerCurrent = false;
+  await Promise.all([
+    expect(staleList).resolves.toEqual([]),
+    expect(staleBatch).resolves.toEqual([]),
+    expect(staleDetail).rejects.toThrow('[NOT_FOUND]'),
+  ]);
 });
 
 beforeEach(() => {
@@ -611,7 +628,7 @@ it.each(['local', 'device-link'])('stops an ordinarily archived follow-up on exp
     UPDATE sessions SET source = 'side-chat', parent_session_id = 'cc-local',
       side_chat_promoted = 1, orca_role = 'lead' WHERE id = 'codex-local';
     INSERT INTO orca_teams VALUES ('team', 'codex-local', 'active');
-    INSERT INTO orca_workers VALUES ('worker', 'team');
+    INSERT INTO orca_workers (id, team_id) VALUES ('worker', 'team');
   `);
   Object.assign(h.client!, { tx: async (name: string, args: unknown) => runDbTransaction(h.sqlite!, { name, args }) });
   const status = () => h.sqlite!.prepare("SELECT status FROM orca_teams WHERE id = 'team'").pluck().get();
@@ -673,7 +690,7 @@ it('makes a follow-up independently visible only when its worker exists', async 
   const read = () => h.handlers.get('local-db:sessions:get')!({}, 'codex-local');
   await promoteSideChatLeadInDb('codex-local', 'team', 'worker');
   expect(await read()).toMatchObject({ source: 'side-chat', sdkSessionId: 'native-fork' });
-  h.sqlite!.exec("INSERT INTO orca_workers VALUES ('worker', 'team')");
+  h.sqlite!.exec("INSERT INTO orca_workers (id, team_id) VALUES ('worker', 'team')");
   await promoteSideChatLeadInDb('codex-local', 'team', 'worker');
   expect(await read()).toMatchObject({
     id: 'codex-local', source: 'desktop', sideChatPromoted: true, parentSessionId: 'cc-local',
