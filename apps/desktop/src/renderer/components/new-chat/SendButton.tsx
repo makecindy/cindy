@@ -36,19 +36,53 @@ export function CreateAgentSendIcon() {
 }
 
 /**
- * Covers the settle choreography in globals.css (`.composer-send[data-settling]`): the stop
- * square leaves, the plane glides back after --motion-instant, the button dims after
- * --motion-enter, and the working glow keeps turning while it fades out.
+ * Covers the launch and settle choreography in globals.css (`.composer-send[data-launch-phase]`
+ * and `.composer-send[data-settling]`): all JS timers scale with the live `--motion-base` CSS
+ * token so `settings.motion` (0..2x) never truncates animations mid-flight.
  */
-const SETTLE_MS = 700;
+const DEFAULT_MOTION_BASE_MS = 200;
+const SETTLE_MULTIPLIER = 3.5;
+/** Matches `calc(var(--motion-base) * 1.9)` in globals.css plus a small settle buffer. */
+const LAUNCH_REEL_MULTIPLIER = 1.9;
+const LAUNCH_REEL_BUFFER_MS = 20;
+
+function readMotionBaseMs(element?: HTMLElement | null): number {
+  if (typeof window === 'undefined' || typeof window.getComputedStyle !== 'function') {
+    return DEFAULT_MOTION_BASE_MS;
+  }
+  const target = element ?? document.documentElement;
+  const raw = window.getComputedStyle(target).getPropertyValue('--motion-base').trim();
+  if (!raw) return DEFAULT_MOTION_BASE_MS;
+  const match = /^(\d+(?:\.\d+)?)(ms|s)$/.exec(raw);
+  if (!match) return DEFAULT_MOTION_BASE_MS;
+  const value = Number(match[1]);
+  return match[2] === 's' ? value * 1000 : value;
+}
+
+function isMotionReduced(element?: HTMLElement | null): boolean {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return true;
+  }
+  if (
+    typeof document !== 'undefined' &&
+    document.documentElement.dataset.cindyReducedMotion === 'true'
+  ) {
+    return true;
+  }
+  return readMotionBaseMs(element) <= 0;
+}
 
 /**
  * Send / Stop button — 30×30 circle (DESIGN.md §14.4「Desktop composer send / stop」).
  *
- * Send: filled paper plane on the neutral-inverse fill; nothing to send keeps 40% opacity.
- * Stop (streaming): the plane flies out, a 10×10 square lands, and the registered working
- * glow (`.composer-send-beam`) turns around the edge. When work ends the button settles back.
- * Motion lives in globals.css so durations stay on the motion tokens.
+ * Hover draws the plane slightly back along its tail axis to telegraph spring-loaded readiness;
+ * pressing draws it deeper; once a send actually begins streaming (`isStreaming: false → true`),
+ * the plane launches cleanly out the right rim with a faint horizontal slipstream while the
+ * Stop square glides smoothly into center from the left.
  */
 export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(function SendButton(
   {
@@ -64,6 +98,12 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   ref,
 ) {
   const { t } = useTranslation();
+  const buttonRef = useRef<HTMLButtonElement | null>(null);
+  const setButtonRef = (node: HTMLButtonElement | null) => {
+    buttonRef.current = node;
+    if (typeof ref === 'function') ref(node);
+    else if (ref) ref.current = node;
+  };
   const isVoice = action === 'voice' && !isStreaming;
   const currentAction = isStreaming ? 'stop' : action;
   const pressedAction = useRef<typeof currentAction | null>(null);
@@ -71,17 +111,43 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   // Keep the last glyph while its layer fades out, so it does not flip mid-transition.
   const lastAlternateGlyph = useRef<'steer' | 'queue'>('steer');
   if (alternateGlyph) lastAlternateGlyph.current = alternateGlyph;
-  // Derived during render so data-settling lands in the same commit that clears
-  // streaming: the glow's animation must not detach for a frame and jump.
+  const canLaunch = currentAction === 'send' && !showAlternate;
+  // Derived during render so data-settling / data-launch-phase land in the same commit
+  // as isStreaming transitions (no 1-frame glow jump or stale launch after fast turns).
   const [prevStreaming, setPrevStreaming] = useState(isStreaming);
+  const [prevCanLaunch, setPrevCanLaunch] = useState(canLaunch);
   const [settling, setSettling] = useState(false);
+  const [launching, setLaunching] = useState(false);
   if (prevStreaming !== isStreaming) {
     setPrevStreaming(isStreaming);
-    setSettling(prevStreaming && !isStreaming);
+    if (prevStreaming && !isStreaming) {
+      setSettling(true);
+      if (launching) setLaunching(false);
+    } else {
+      setSettling(false);
+      if (prevCanLaunch && !isMotionReduced(buttonRef.current)) {
+        setLaunching(true);
+      }
+    }
+  }
+  if (prevCanLaunch !== canLaunch) {
+    setPrevCanLaunch(canLaunch);
   }
   useEffect(() => {
+    if (!launching) return undefined;
+    const motionBaseMs = readMotionBaseMs(buttonRef.current);
+    const reelMs =
+      motionBaseMs <= 0
+        ? 0
+        : Math.ceil(motionBaseMs * LAUNCH_REEL_MULTIPLIER) + LAUNCH_REEL_BUFFER_MS;
+    const timer = window.setTimeout(() => setLaunching(false), reelMs);
+    return () => window.clearTimeout(timer);
+  }, [launching]);
+  useEffect(() => {
     if (!settling) return undefined;
-    const timer = window.setTimeout(() => setSettling(false), SETTLE_MS);
+    const motionBaseMs = readMotionBaseMs(buttonRef.current);
+    const settleMs = motionBaseMs <= 0 ? 0 : Math.ceil(motionBaseMs * SETTLE_MULTIPLIER);
+    const timer = window.setTimeout(() => setSettling(false), settleMs);
     return () => window.clearTimeout(timer);
   }, [settling]);
   const iconTransition =
@@ -89,11 +155,12 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
   const hiddenIcon = 'scale-[0.55] opacity-0';
   return (
     <button
-      ref={ref}
+      ref={setButtonRef}
       type="button"
       disabled={disabled}
       data-send-action={currentAction}
       data-companion={companionVoice ? 'true' : undefined}
+      data-launch-phase={launching ? 'depart' : undefined}
       data-settling={settling ? 'true' : undefined}
       data-release={highlighted && !disabled && !isStreaming ? 'true' : undefined}
       data-send-alternate={showAlternate ? 'true' : undefined}
@@ -166,50 +233,62 @@ export const SendButton = forwardRef<HTMLButtonElement, SendButtonProps>(functio
           />
         </>
       ) : (
-        // Press retracts only this fill by 1px; icon and hit region stay (§4 Button feedback).
+        // Constant-diameter circular fill; press deforms only the plane glyph.
         <span aria-hidden className="composer-send-face" />
       )}
       <span aria-hidden className="composer-send-beam" data-active={isStreaming ? 'true' : undefined}>
         <span className="composer-send-beam-rotor" />
       </span>
       <span aria-hidden className="composer-send-ring" />
-      <span className="relative grid h-4 w-4 place-items-center" aria-hidden>
-        {companionVoice && (
+      <span
+        aria-hidden
+        className="pointer-events-none absolute inset-0 flex items-center justify-center overflow-hidden rounded-full text-[var(--send-btn-icon)]"
+      >
+        <span className="composer-send-wake composer-send-wake--a" />
+        <span className="composer-send-wake composer-send-wake--b" />
+        <span className="relative grid h-4 w-4 place-items-center">
+          {companionVoice && (
+            <span
+              className={cn(
+                'col-start-1 row-start-1 flex items-center justify-center text-[var(--composer-pill-icon)]',
+                iconTransition,
+                isVoice ? 'scale-100 opacity-100' : hiddenIcon,
+              )}
+            >
+              <AudioLines size={15} />
+            </span>
+          )}
           <span
-            className={cn(
-              'col-start-1 row-start-1 flex items-center justify-center text-[var(--composer-pill-icon)]',
-              iconTransition,
-              isVoice ? 'scale-100 opacity-100' : hiddenIcon,
-            )}
+            data-send-icon="plane"
+            className="col-start-1 row-start-1 flex items-center justify-center text-[var(--send-btn-icon)]"
           >
-            <AudioLines size={15} />
+            {action === 'save' ? (
+              <Check className="h-4 w-4" strokeWidth={2.4} />
+            ) : (
+              <CreateAgentSendIcon />
+            )}
           </span>
-        )}
-        <span
-          data-send-icon="plane"
-          className="col-start-1 row-start-1 flex items-center justify-center text-[var(--send-btn-icon)]"
-        >
-          {action === 'save' ? (
-            <Check className="h-4 w-4" strokeWidth={2.4} />
-          ) : (
-            <CreateAgentSendIcon />
-          )}
+          <span
+            data-send-icon="alternate"
+            className="col-start-1 row-start-1 flex items-center justify-center text-[var(--send-btn-icon)]"
+          >
+            {lastAlternateGlyph.current === 'queue' ? (
+              <Clock className="h-4 w-4" strokeWidth={2.4} />
+            ) : (
+              <ArrowUp className="h-4 w-4" strokeWidth={2.4} />
+            )}
+          </span>
+          <span
+            data-send-icon="stop"
+            onAnimationEnd={(event) => {
+              if (launching && event.animationName === 'composer-send-stop-reel-in') {
+                setLaunching(false);
+              }
+            }}
+            // design: intrinsic-geometry — the stop glyph's softened corner, not a control frame
+            className="col-start-1 row-start-1 block h-[10px] w-[10px] rounded-[1.5px] bg-[var(--send-btn-icon)]"
+          />
         </span>
-        <span
-          data-send-icon="alternate"
-          className="col-start-1 row-start-1 flex items-center justify-center text-[var(--send-btn-icon)]"
-        >
-          {lastAlternateGlyph.current === 'queue' ? (
-            <Clock className="h-4 w-4" strokeWidth={2.4} />
-          ) : (
-            <ArrowUp className="h-4 w-4" strokeWidth={2.4} />
-          )}
-        </span>
-        <span
-          // design: intrinsic-geometry — the stop glyph's softened corner, not a control frame
-          data-send-icon="stop"
-          className="col-start-1 row-start-1 block h-[10px] w-[10px] rounded-[1.5px] bg-[var(--send-btn-icon)]"
-        />
       </span>
     </button>
   );
