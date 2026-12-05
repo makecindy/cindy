@@ -1037,7 +1037,7 @@ function nameUsageEngines(entries: UsageChartEntry[]): void {
 
 /** `acp-plugin:<key>~<suffix>` (accounts taken out of the engine) and `acp-plugin:<key>@<host>` run `acp-plugin:<key>`. */
 function baseEngineProviderId(providerId: string): string {
-  const key = pluginEngineKeyFromProviderId(providerId);
+  const key = pluginEngineKeyFromProviderId(providerId.replace(/^(acp-plugin:[^@]+)~[a-z0-9]{8}(?=@)/, '$1'));
   if (!key) return providerId;
   const suffix = key.indexOf('~', key.lastIndexOf(':'));
   return pluginEngineProviderId(suffix > 0 ? key.slice(0, suffix) : key);
@@ -1059,8 +1059,12 @@ export function usageEngineResolver(
   const byKey = new Map(engines.map((engine) => [engine.key, engine]));
   const base = (engine: (typeof engines)[number]) => (engine.accountProviderOf && byKey.get(engine.accountProviderOf)) || engine;
   const byProvider = new Map(engines.map((engine) => [engine.providerId, base(engine)]));
+  const byName = new Map<string, Set<(typeof engines)[number]>>();
   const byModel = new Map<string, Set<(typeof engines)[number]>>();
   for (const engine of engines) {
+    const named = byName.get(engine.name) ?? new Set();
+    named.add(base(engine));
+    byName.set(engine.name, named);
     for (const model of [...engine.models, ...(engine.disabledModels ?? [])]) {
       for (const key of new Set([usageModelIdentity(model.id), usageModelIdentity(resolveModel(model.id).model)])) {
         const offering = byModel.get(key) ?? new Set();
@@ -1076,12 +1080,20 @@ export function usageEngineResolver(
       if (installed) return { id: installed.providerId, name: installed.name };
       return { id, ...(row.engineName ? { name: row.engineName } : {}) };
     }
+    if (row.engineName) {
+      const named = byName.get(row.engineName);
+      if (named?.size === 1) {
+        const [engine] = named;
+        return { id: engine.providerId, name: engine.name };
+      }
+      return named ? { id: GENERIC_PLUGIN_ENGINE } : { id: `name:${row.engineName}`, name: row.engineName };
+    }
     const offering = byModel.get(usageModelIdentity(row.model));
     if (offering?.size === 1) {
       const [engine] = offering;
       return { id: engine.providerId, name: engine.name };
     }
-    return row.engineName ? { id: `name:${row.engineName}`, name: row.engineName } : { id: GENERIC_PLUGIN_ENGINE };
+    return { id: GENERIC_PLUGIN_ENGINE };
   };
 }
 

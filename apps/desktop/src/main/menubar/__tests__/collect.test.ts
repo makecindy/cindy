@@ -310,6 +310,10 @@ describe('collectMenubarInputs', () => {
       acp(128, 'old-model', 'acp-plugin:old:z', 'Old Engine'),
       acp(256, 'old-model', 'acp-plugin:old:z'),
       acp(512, 'lost-model', 'acp-plugin:lost:y'),
+      acp(1024, 'shared-model', undefined, 'Antigravity'),
+      acp(2048, 'gpt-x', 'acp-plugin:agy:agy~aaaaaaaa@openai'),
+      acp(4096, 'gpt-x', 'acp-plugin:agy:agy~bbbbbbbb@openai'),
+      acp(8192, 'zeta-old', undefined, 'DSH'),
     ];
     const result = await panel(deps({ listPluginEngines: () => [agy, dsh, account], readUsage: async () => input }));
     const engines = result.usage.scopes.all.breakdowns!.engines['30'];
@@ -317,7 +321,7 @@ describe('collectMenubarInputs', () => {
     const plugin = String(rawMainString('menubar.harness.acp', 'en'));
     // Plugin engines rank by tokens, one slice each.
     expect(engines.slices.slice(3).map((slice, i) => [slice.name, today[i + 3]])).toEqual([
-      [plugin, 514], ['Old Engine', 384], ['Gone', 64], ['Antigravity', 61],
+      ['DSH', 8192], ['Antigravity', 7229], [plugin, 514], ['Old Engine', 384], ['Gone', 64],
     ]);
   });
 

@@ -1,9 +1,9 @@
 import { mountPage } from '../../ui-page/harness';
 import i18n from '../../../src/renderer/i18n';
 import { QuotaTray } from '../../../src/renderer/quota-tray-panel';
-import { buildMenubarView, type MenubarSourceInput } from '../../../src/main/menubar/snapshot';
+import { buildMenubarView, type MenubarSourceInput, type MenubarUsageScopeInput, type MenubarUsageSliceInput } from '../../../src/main/menubar/snapshot';
 import { familyLogo, MENUBAR_CINDY_LOGO, MENUBAR_HARNESS_LOGOS } from '../../../src/main/menubar/logos';
-import { DEFAULT_MENUBAR_SETTINGS, type MenubarColor, type MenubarView } from '../../../src/shared/menubarQuota';
+import { DEFAULT_MENUBAR_SETTINGS, type MenubarView } from '../../../src/shared/menubarQuota';
 import { QUOTA_PANEL_DESIGN } from '../../../src/shared/quotaPanelDesign';
 
 // UI regression: eight unread tasks used to force nested scrollbars and hide the headline.
@@ -31,30 +31,40 @@ mountPage({
       { name: 'GPT-6.2 Sol', harness: 'codex' as const, money: 80, tokens: 22_200_000 },
       { name: 'Gemini 4 Neon', harness: 'acp' as const, money: 0, tokens: 11_700_000 },
     ];
-    const scope = { daily, models: { '7': models, '30': models, '90': models }, devices: [{ name: 'Preview', isSelf: true, syncedAtMs: null }] };
+    const scope: MenubarUsageScopeInput = { daily, models: { '7': models, '30': models, '90': models }, devices: [{ name: 'Preview', isSelf: true, syncedAtMs: null }] };
     // usage-lens: the chart's model and engine tabs as collect.ts sends them (owner request,
     // 2026-12-05: models first, each plugin engine by name). Unnamed slices are named by the builder.
     if (ctx.case === 'usage-lens') {
-      const windows = (slices: { id: string; name?: string; color: MenubarColor }[], share: (slice: number, day: number) => number) =>
-        Object.fromEntries((['7', '30', '90'] as const).map(window => [window, {
-          slices, tokens: days.slice(-Number(window)).map((_, day) => slices.map((_, slice) => share(slice, day))),
-        }])) as Record<'7' | '30' | '90', { slices: typeof slices; tokens: number[][] }>;
-      const modelSlices = [
+      const modelSlices: MenubarUsageSliceInput[] = [
         { id: 'model:opus', name: 'Opus 5.5', color: 'model1' }, { id: 'model:sol', name: 'GPT-6.2 Sol', color: 'model2' },
         { id: 'model:neon', name: 'Gemini 4 Neon', color: 'model3' }, { id: 'model:fable', name: 'Fable 5.2', color: 'model4' },
         { id: 'model:astra', name: 'GPT-6.2 Astra', color: 'model5' }, { id: 'other', color: 'ink2' },
         { id: 'auxiliary', color: 'ink3' },
-      ] as const;
-      const engineSlices = [
+      ];
+      const engineSlices: MenubarUsageSliceInput[] = [
         { id: 'codex', color: 'codex' }, { id: 'claude-code', color: 'claude' }, { id: 'pi', color: 'pi' },
         { id: 'engine:acp-plugin:agy', name: 'Antigravity', color: 'acp' }, { id: 'engine:acp-plugin:dsh', name: 'DSH', color: 'model5' },
         { id: 'auxiliary', color: 'ink3' },
-      ] as const;
-      const weights = [[16, 11, 6, 5, 4, 1, 0.1], [21, 22, 1, 6, 2, 0.1]];
-      Object.assign(scope, { breakdowns: {
-        models: windows([...modelSlices], (slice, day) => weights[0][slice] * (2 + Math.sin(day / 3 + slice)) * 300_000),
-        engines: windows([...engineSlices], (slice, day) => weights[1][slice] * (2 + Math.sin(day / 3 + slice)) * 300_000),
-      } });
+      ];
+      const activity = [[0, 1, 4], [0, 3, 1], [1, 0, 4], [2, 3, 3], [3, 2, 2], [4, 0, 2], [5, 4, 1], [6, 5, 1]] as const;
+      const modelTokens = days.map(() => modelSlices.map(() => 0));
+      const engineTokens = days.map((_, index) => {
+        const totals = engineSlices.map(() => 0);
+        for (const [model, engine, weight] of activity) {
+          const amount = weight * (1 + index % 3) * 1_000_000;
+          modelTokens[index][model] += amount;
+          totals[engine] += amount;
+        }
+        return totals;
+      });
+      const windows = (slices: MenubarUsageSliceInput[], tokens: number[][]) => ({
+        '7': { slices, tokens: tokens.slice(-7) }, '30': { slices, tokens: tokens.slice(-30) }, '90': { slices, tokens },
+      });
+      scope.daily = daily.map((day, index) => {
+        const [codex, claude, pi, antigravity, dsh, auxiliary] = engineTokens[index];
+        return { ...day, tokens: [claude, codex, pi, auxiliary, antigravity + dsh] };
+      });
+      scope.breakdowns = { models: windows(modelSlices, modelTokens), engines: windows(engineSlices, engineTokens) };
     }
     let settings = { ...DEFAULT_MENUBAR_SETTINGS };
     let listener: ((view: MenubarView | null) => void) | undefined;

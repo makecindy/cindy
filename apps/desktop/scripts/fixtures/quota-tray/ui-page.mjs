@@ -255,6 +255,8 @@ async function checkUsageLens(page, ui) {
   // Every model row is in the chart's legend; none repeats in a list below it.
   await usage.locator('.list-title').filter({ hasText: await ui.t('menubar.ui.listTasks') }).waitFor();
   if (await usage.locator('.setting').count() !== await split.locator('.setting').count()) throw new Error('Model list still under the chart');
+  const headline = usage.locator('.usage-total');
+  const rangeTotal = await headline.innerText();
   await ui.capture('usage-models');
   await enginesTab.click();
   for (const name of ['Codex', 'Claude Code', 'Antigravity', 'DSH']) {
@@ -263,7 +265,25 @@ async function checkUsageLens(page, ui) {
   if (await split.locator('.setting').filter({ hasText: await ui.t('menubar.harness.acp') }).count()) {
     throw new Error('Engine tab fell back to the generic plugin engine');
   }
+  if (await headline.innerText() !== rangeTotal) throw new Error('Engine tab changed the range total');
   await ui.capture('usage-engines');
+
+  const today = async () => {
+    const chart = await usage.locator('.chart').boundingBox();
+    await page.mouse.move(chart.x + chart.width - 1, chart.y + chart.height / 2);
+    const total = Number((await headline.innerText()).trim().split(/\s+/)[0].replace(/M$/, ''));
+    const parts = (await split.locator('.setting b').allTextContents()).map(value => Number(value.replace(/M$/, '')));
+    if (total !== parts.reduce((sum, value) => sum + value, 0)) throw new Error('Today’s legend does not add up to the headline');
+    return total;
+  };
+  const engineToday = await today();
+  if (engineToday !== 54) throw new Error('Today’s total does not match the fixture');
+  await modelsTab.click();
+  if (await today() !== engineToday) throw new Error('Switching usage tabs changed today’s total');
+  await usage.getByRole('button', { name: await ui.t('menubar.ui.range7'), exact: true }).click();
+  if (await today() !== engineToday) throw new Error('Switching the range changed today’s total');
+  await usage.getByRole('button', { name: await ui.t('menubar.ui.range30'), exact: true }).click();
+  await enginesTab.click();
 }
 
 async function checkCapacityPlans(page, ui) {
