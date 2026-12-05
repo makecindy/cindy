@@ -18,8 +18,10 @@ export const launchFeishuLocalNodeWithUtilityProcess: FeishuLocalNodeLauncher = 
   env,
   cwd,
 ) => {
+  // 只以调用方给的 env 为底(nodePort.baseEnv 已剔掉 LARKSUITE_CLI_* 等宿主终端覆盖);
+  // 绝不能从 process.env 继承,否则被上方过滤掉的键会被原样带回来。
   const childEnv: Record<string, string> = {};
-  for (const [key, value] of Object.entries(pluginNodeEnvironment(SERVICE_NAME, process.env, true))) {
+  for (const [key, value] of Object.entries(pluginNodeEnvironment(SERVICE_NAME, env, false))) {
     if (typeof value === 'string') childEnv[key] = value;
   }
   for (const [key, value] of Object.entries(env)) {
