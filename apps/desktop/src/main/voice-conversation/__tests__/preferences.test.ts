@@ -689,6 +689,31 @@ it('replaces a stale cross-vendor tier voice when only the new speed is saved', 
       .realtimeSelection,
   ).toMatchObject({ modelId: 'gpt-realtime-2.1', voice: 'marin', speed: 0.8 });
 
+  // Changing only the voice also drops the old vendor's speed.
+  const voiceOnly = normalizeVoiceInputSettings({
+    ...settings,
+    ...reconcileRealtimeTierVoicePreference(settings, 'pro', { voice: 'cedar' }, [openai]),
+  });
+  expect(voiceOnly.realtimeTierVoicePreferences).toEqual({ pro: { voice: 'cedar', speed: 1.1 } });
+  expect(
+    resolveEffectiveVoiceCallConfig({ settings: voiceOnly, realtimeModels: [openai], speechModels: [] })
+      .realtimeSelection,
+  ).toMatchObject({ modelId: 'gpt-realtime-2.1', voice: 'cedar', speed: 1.1 });
+
+  // An explicit voice and speed from this save both win.
+  const both = normalizeVoiceInputSettings({
+    ...settings,
+    ...reconcileRealtimeTierVoicePreference(settings, 'pro', { voice: 'cedar', speed: 1.3 }, [openai]),
+  });
+  expect(both.realtimeTierVoicePreferences).toEqual({ pro: { voice: 'cedar', speed: 1.3 } });
+
+  // Re-selecting the tier without a voice edit resets voice and speed to the guide.
+  const tierOnly = normalizeVoiceInputSettings({
+    ...settings,
+    ...reconcileRealtimeTierVoicePreference(settings, 'pro', undefined, [openai]),
+  });
+  expect(tierOnly.realtimeTierVoicePreferences).toEqual({ pro: { voice: 'marin', speed: 1.1 } });
+
   // A still-supported saved voice is preserved when only the speed changes.
   const kept = normalizeVoiceInputSettings({
     ...settings,

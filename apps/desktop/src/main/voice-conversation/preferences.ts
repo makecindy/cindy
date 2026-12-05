@@ -165,11 +165,11 @@ export function updateGlobalRealtimeTierPreference(
 }
 
 /**
- * Apply a recommended-tier preference update and drop a persisted voice that
- * the tier's current model no longer supports. After a cross-vendor switch the
- * UI shows the new model's default voice; without this reconciliation a later
- * speed-only save would keep the stale voice and every resolution would reset
- * the user's speed back to the model default.
+ * Apply a recommended-tier preference update against the tier's current model
+ * guide. A saved voice the guide no longer supports belongs to a previous
+ * vendor, and its saved speed belongs to that model too. Rebuild such a stored
+ * preference from the guide's defaults before merging this save, so a speed or
+ * voice change applies cleanly; fields supplied by this save always win.
  */
 export function reconcileRealtimeTierVoicePreference(
   settings: VoiceInputSettings,
@@ -177,20 +177,31 @@ export function reconcileRealtimeTierVoicePreference(
   voicePref: RealtimeVoiceTierVoicePreference | null | undefined,
   models: readonly RealtimeVoiceModel[],
 ): Partial<VoiceInputSettings> {
-  const patch = updateGlobalRealtimeTierPreference(settings, tier, voicePref);
-  if (tier === null) return patch;
-  const preferences = patch.realtimeTierVoicePreferences;
-  const preference = preferences?.[tier];
-  if (!preference?.voice) return patch;
+  if (tier === null || voicePref === null) {
+    return updateGlobalRealtimeTierPreference(settings, tier, voicePref);
+  }
   const guide = resolveDefaultRealtimeModel(models, tier)?.realtimeVoice;
-  if (!guide || guide.voices.some((option) => option.id === preference.voice)) return patch;
-  return {
-    ...patch,
+  const stored = resolvedRealtimeTierVoicePreferences(settings)[tier];
+  if (
+    !guide ||
+    !stored?.voice ||
+    guide.voices.some((option) => option.id === stored.voice)
+  ) {
+    return updateGlobalRealtimeTierPreference(settings, tier, voicePref);
+  }
+  const speed = voicePref?.speed ?? guide.speed?.default;
+  const settledPreference = normalizeRealtimeVoiceTierVoicePreference({
+    voice: guide.defaultVoiceId,
+    ...(speed !== undefined ? { speed } : {}),
+  });
+  const sanitizedSettings: VoiceInputSettings = {
+    ...settings,
     realtimeTierVoicePreferences: {
-      ...preferences,
-      [tier]: { ...preference, voice: guide.defaultVoiceId },
+      ...resolvedRealtimeTierVoicePreferences(settings),
+      ...(settledPreference ? { [tier]: settledPreference } : {}),
     },
   };
+  return updateGlobalRealtimeTierPreference(sanitizedSettings, tier, voicePref);
 }
 
 export function updateGlobalRealtimePreference(
