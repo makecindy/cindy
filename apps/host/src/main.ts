@@ -219,6 +219,7 @@ import { createHostAgentAuth } from './agent/auth-service.js';
 import { createLogger, getCurrentMainLogPath, getLogDir, getLogStreamHealth, initLogger, setCcDebugTailingEnabled } from '../../desktop/src/main/logger.js';
 import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop/src/main/diagnostics/hostDiagnosticsCore.js';
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
+import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
 import { createHostIpcRoute } from './ipc-route.mjs';
 import { createSkillhubMarketFetcher } from './skills/skillhub-ipc-service.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
@@ -2692,6 +2693,8 @@ const ipcRoute = createHostIpcRoute({
       verifySkillSnapshot: expected => plugins?.verifySkillSnapshot(expected) ?? Promise.resolve(false),
       assertWritable: assertHostIpcWritable,
       profileHoldGeneration: inputQueue.profileHoldGeneration,
+      onLocalStateChanged: ownerStamp => eventHub.publish({ type: 'plugin_push',
+        channel: SKILLHUB_LOCAL_STATE_CHANGED, payload: {}, ownerStamp }),
       onUsageRefreshed: ownerStamp => eventHub.publish({ type: 'plugin_push',
         channel: 'skillhub:usage-analytics-refreshed', payload: {}, ownerStamp }),
       fetch: createSkillhubMarketFetcher(serverApi, () =>
