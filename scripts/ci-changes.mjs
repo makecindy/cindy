@@ -99,7 +99,6 @@ export const CROSS_APP_DESKTOP_RENDERER_TO_HOST_PATTERNS = Object.freeze([
 	"apps/desktop/src/renderer/features/cc-agent/lib/modelWindowConfirmation.ts",
 	"apps/desktop/src/renderer/state/workerCreationPrefs.ts",
 	"apps/desktop/src/renderer/vendor/tapdb/**",
-	"apps/desktop/src/renderer/i18n/crossLocaleStrings.generated.json",
 	"apps/desktop/src/renderer/i18n/locales/**",
 	"apps/desktop/src/renderer/i18n/crossLocaleStrings.generated.json",
 	"apps/desktop/src/renderer/assets/login/wordmark.png",
