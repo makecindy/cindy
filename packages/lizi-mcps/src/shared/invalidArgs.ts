@@ -17,13 +17,13 @@ export class InvalidArgsFeedback {
     args: unknown,
     issues: z.ZodError['issues'],
     schema: z.ZodType,
-    firstHint = '请按 schema 修正参数后重试',
+    projection?: { fields: string[]; hint: string },
   ) {
     const context = this.getContext ? this.getContext() : getLiziMcpSessionContext();
     const omitted = args === undefined;
     // Retain only bounded digests. Issues (including unknown property names) can contain user text.
     const key = createHash('sha256').update(JSON.stringify([
-      context?.sessionId, context?.sessionInstanceId, context?.hostCaller, name, omitted, issues,
+      context?.sessionId, context?.sessionInstanceId, context?.hostCaller, name, omitted, issues, projection?.fields,
     ])).digest('hex');
     // An unresolved shared request must see the same first response as a fresh session.
     const scoped = !!(context?.sessionId || context?.sessionInstanceId || context?.hostCaller)
@@ -43,7 +43,7 @@ export class InvalidArgsFeedback {
       }
     }
 
-    let hint = repeated ? '相同参数错误已说明，请根据之前的 schema 更改调用。' : firstHint;
+    let hint = repeated ? '相同参数错误已说明，请根据之前的 schema 更改调用。' : projection?.hint ?? '请按 schema 修正参数后重试';
     if (omitted) {
       const fields = issues.flatMap(issue => typeof issue.path[0] === 'string' ? [issue.path[0]] : []);
       const example = Object.fromEntries(fields.map(field => [field, '<按 schema 填写实际值>']));

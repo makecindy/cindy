@@ -170,7 +170,9 @@ export class BrowserToolRegistry {
       }
       const schema = whole ? objSchema
         : z.object(Object.fromEntries([...named].map((key) => [key, def.inputShape[key]!])));
-      const hint = whole ? undefined : '请按 schema 修正参数后重试(只列出有问题的字段;args 传 {} 可取完整 schema)';
+      const projection = whole ? undefined : {
+        fields: [...named], hint: '请按 schema 修正参数后重试(只列出有问题的字段;args 传 {} 可取完整 schema)',
+      };
       return {
         content: [
           {
@@ -179,7 +181,7 @@ export class BrowserToolRegistry {
               ok: false,
               errorCode: 'INVALID_ARGS',
               data: {
-                ...this.invalidArgs.describe(name, rawArgs, issues, schema, hint),
+                ...this.invalidArgs.describe(name, rawArgs, issues, schema, projection),
                 ...(!whole && unknownKeys ? { validKeys: Object.keys(def.inputShape) } : {}),
               },
             }),
