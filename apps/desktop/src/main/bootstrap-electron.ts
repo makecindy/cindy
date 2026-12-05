@@ -1095,6 +1095,7 @@ import {
   withSendToSessionLock,
   pendingRequestForAlert,
 } from './maker-ipc/register.js';
+import { acceptBotReadStateHostPush } from './maker-ipc/botReadStateHostPush.js';
 import { buildPermissionAlert, buildQuestionAlert } from './device-link/mobileNotify.js';
 import { getPermissionAlertQuestion } from './sessionNotificationCopy.js';
 import { moveSessionProjectFromHost } from './mcp-integrations/moveSession.js';
@@ -1470,7 +1471,8 @@ import {
   diagnoseScheduleHookPluginForActiveOwner,
   getActiveOwnerPluginSkillProjection,
   getLiveScreenHost,
-  getGhostLastActivityAt,
+  getGhostLastAutonomousActivityAt,
+  getGhostLastUpgradeActivityAt,
   pluginLiveScreenViews,
   openFileWithPluginFileOpener,
   peekLivePluginHarnessPids,
@@ -1490,13 +1492,15 @@ import { getGhostSetupInteractionBridge } from './cindy-brain/ghostSetupInteract
 import {
   configurePluginIdleUpgradeGate,
   disposePluginIdleUpgradeGate,
-  notifyPluginIdleGlobalBusyActivity,
+  notifyPluginEngineIdle,
   notifyPluginIdleOwnerChanged,
+  notifyPluginIdleScreenLocked,
   notifyPluginIdleSystemResume,
   registerPluginMarketIpc,
   syncDefaultMarketPlugins,
   refreshForegroundMarketPlugins,
 } from './plugin-market/registerIpc.js';
+import { onPluginEngineTurnIdle } from './cindy-brain/pluginHarnesses.js';
 import {
   PluginMarketBackgroundSyncScheduler,
   PLUGIN_MARKET_PERIODIC_SYNC_MS,
@@ -1801,6 +1805,20 @@ function installHostClientMode(): boolean {
       }
     },
     onPluginPush: (channel, payload, ownerStamp) => {
+      if (channel === 'local-db:bots:read-state:changed') {
+        const decision = acceptBotReadStateHostPush({
+          incoming: ownerStamp,
+          hostOwner: projectWindowOwnerStamp(),
+          boundaryPending: isAppSessionBoundaryPending(),
+        });
+        if (!decision.forward) return;
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!isTrustedAppRendererWindow(win)) continue;
+          if (decision.stamp === undefined) win.webContents.send(channel, payload);
+          else win.webContents.send(channel, payload, decision.stamp);
+        }
+        return;
+      }
       if (channel === 'skillhub:usage-analytics-refreshed') {
         const current = projectWindowOwnerStamp();
         const stamp = ownerStamp as Partial<typeof current> | undefined;
@@ -3559,33 +3577,23 @@ setRemotePluginManagementServices({
 registerGhostIpc();
 registerPluginMarketIpc({ hostAttached: hostClientMode });
 configurePluginIdleUpgradeGate({
-  readSyncGlobalBusy: () => {
-    if (
-      isAppSessionBoundaryPending() ||
-      authManager.isAuthFlowBusy() ||
-      getUpdateRelaunchControllers().length > 0 ||
-      hasInFlightRemoteInvokes()
-    ) {
-      return true;
-    }
-    const sources = readRelaunchActivitySources();
-    return (
-      sources.anySessionInTurn() ||
-      sources.listClaudeBackgroundSessions().length > 0 ||
-      sources.anyGhostSessionBusy() ||
-      sources.anyBackgroundBashRunning() ||
-      sources.anyCindySlotJobRunning() ||
-      sources.anyPiSubagentRunning()
-    );
-  },
-  readAsyncGlobalBusy: async () =>
-    (await evaluateRelaunchBusyActivity(readRelaunchActivitySources())).busy,
-  readPluginLastActivityAt: getGhostLastActivityAt,
+  // Single-plugin updates only restart that plugin, never the whole Cindy app.
+  // Only app-level account/auth transitions block all plugins; per-plugin busy
+  // probes and interaction cooldowns guard active work on the target plugin itself.
+  readSyncGlobalBusy: () =>
+    isAppSessionBoundaryPending() || authManager.isAuthFlowBusy(),
+  readAsyncGlobalBusy: async () => false,
+  readPluginLastActivityAt: getGhostLastUpgradeActivityAt,
+  readPluginLastAutonomousActivityAt: getGhostLastAutonomousActivityAt,
   readSystemIdle: (thresholdSeconds) => ({
     idleState: powerMonitor.getSystemIdleState(thresholdSeconds),
     idleTimeSeconds: powerMonitor.getSystemIdleTime(),
   }),
 });
+const unsubscribePluginEngineIdle = onPluginEngineTurnIdle((ghostId) => {
+  notifyPluginEngineIdle(ghostId);
+});
+onQuit('plugin-engine-idle-listener', unsubscribePluginEngineIdle, 'sync');
 registerPluginPublisherIpc();
 registerPluginAuthorIpc();
 registerPluginContributionsIpc();
@@ -6541,9 +6549,10 @@ const registerIpcHandlers = () => {
       // 写新设置之前按旧默认给老任务补跟随记录(见 prepareImDefaultSettingsChange)。
       // 回填失败必须挡住本次保存: 记录补不上就提交新默认的话, 还停在旧默认上的
       // 老任务之后只能按新默认匹配, 永久失去跟随资格(PR #5155 review P2)。
+      let prepared: Awaited<ReturnType<typeof prepareImDefaultSettingsChange>> = null;
       if (routeDefaultChanged) {
         try {
-          await prepareImDefaultSettingsChange(channel);
+          prepared = await prepareImDefaultSettingsChange(channel);
         } catch (err) {
           throwIpcError(
             'INTERNAL',
@@ -6559,6 +6568,15 @@ const registerIpcHandlers = () => {
           `渠道默认未保存：账号切换中，请重试（${err instanceof Error ? err.message : String(err)}）`,
         );
       }
+      // 回填跨了多个 await: 提交前复核回填写过的账号与数据库仍未被替换。
+      try {
+        prepared?.assertStillCurrent();
+      } catch (err) {
+        throwIpcError(
+          'INTERNAL',
+          `渠道默认未保存：账号或数据库已切换，请重试（${err instanceof Error ? err.message : String(err)}）`,
+        );
+      }
       writeImDefaultSettingsPatch(parsedPatch, channel);
       return imDefaultSettingsWire(channel);
     },
@@ -6572,9 +6590,10 @@ const registerIpcHandlers = () => {
     // 同 SET: 仅路由默认实际变化时才要求阻塞式回填(PR #5155 review P2)。
     const routeDefaultChanged =
       readImDefaultSettingsFingerprint(channel) !== fingerprintImDefaultSettings(IM_DEFAULT_SETTINGS);
+    let prepared: Awaited<ReturnType<typeof prepareImDefaultSettingsChange>> = null;
     if (routeDefaultChanged) {
       try {
-        await prepareImDefaultSettingsChange(channel);
+        prepared = await prepareImDefaultSettingsChange(channel);
       } catch (err) {
         throwIpcError(
           'INTERNAL',
@@ -6588,6 +6607,14 @@ const registerIpcHandlers = () => {
       throwIpcError(
         'INTERNAL',
         `渠道默认未重置：账号切换中，请重试（${err instanceof Error ? err.message : String(err)}）`,
+      );
+    }
+    try {
+      prepared?.assertStillCurrent();
+    } catch (err) {
+      throwIpcError(
+        'INTERNAL',
+        `渠道默认未重置：账号或数据库已切换，请重试（${err instanceof Error ? err.message : String(err)}）`,
       );
     }
     if (channel) {
@@ -8282,7 +8309,6 @@ const registerIpcHandlers = () => {
         onAnySessionTurnKeepaliveChange: (isRunning) => {
           setMainWindowBackgroundThrottlingForActiveTurn(isRunning);
           notifyUpdateAutoRelaunchBusyStateChanged();
-          notifyPluginIdleGlobalBusyActivity();
         },
         refreshXdGatewayModels,
         waitForAccountProviderModelsReady: waitForCurrentAccountProviderModelsReady,
@@ -12139,7 +12165,6 @@ app.on('ready', async () => {
       updateRelaunchRemoteBusy = transition.nextBusy;
       if (transition.shouldNotify) {
         notifyUpdateAutoRelaunchBusyStateChanged();
-        notifyPluginIdleGlobalBusyActivity();
       }
     },
   });
@@ -12328,12 +12353,14 @@ app.on('ready', async () => {
   });
   onQuit('network-recovery-connectivity-signals', stopConnectivitySignals, 'sync');
   powerMonitor.on('unlock-screen', handleProviderModelScreenUnlock);
+  powerMonitor.on('lock-screen', notifyPluginIdleScreenLocked);
   powerMonitor.on('lock-screen', authCredentialRecovery.onScreenLock);
   powerMonitor.on('unlock-screen', authCredentialRecovery.onScreenUnlock);
   onQuit(
     'auth-credential-recovery',
     () => {
       authCredentialRecovery.dispose();
+      powerMonitor.removeListener('lock-screen', notifyPluginIdleScreenLocked);
       powerMonitor.removeListener('lock-screen', authCredentialRecovery.onScreenLock);
       powerMonitor.removeListener('unlock-screen', authCredentialRecovery.onScreenUnlock);
     },

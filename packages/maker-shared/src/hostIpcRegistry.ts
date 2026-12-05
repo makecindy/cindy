@@ -28,6 +28,7 @@
  * automatically replayed by the desktop proxy after a lost connection.
  */
 
+import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
 import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
 import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
@@ -87,7 +88,17 @@ export type HostIpcSchema = (
   | { readonly type: 'void' }
   /** Open JSON from upstream responses or Skill frontmatter. */
   | { readonly type: 'json' }
-  | { readonly type: 'array'; readonly items: HostIpcSchema; readonly maxItems?: number }
+  | {
+    readonly type: 'array';
+    readonly items: HostIpcSchema;
+    readonly maxItems?: number;
+    /**
+     * Validate only this many leading items (0 = the handler filters the whole list itself).
+     * A bounded list handler that keeps the first N entries must not reject a report because of
+     * an entry it would drop; the desktop handler applies the same rule.
+     */
+    readonly checkedItems?: number;
+  }
   | { readonly type: 'object'; readonly properties: Readonly<Record<string, HostIpcSchema>> }
   | {
     /** Plain object with user-data keys; validation reports keyless `${at}[*]` so keys are never logged. */
@@ -165,6 +176,7 @@ export interface HostIpcManifest {
 
 /** One file per family in `hostIpcEntries/`; keys sorted (registry test). */
 export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {
+  'bot-im-settings': BOT_IM_SETTINGS_IPC,
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
   'maker-browser': MAKER_BROWSER_IPC,
   'maker-compaction': MAKER_COMPACTION_IPC,
@@ -271,7 +283,8 @@ export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'v
     case 'array': {
       if (!Array.isArray(value)) return `${at} must be an array`;
       if (schema.maxItems !== undefined && value.length > schema.maxItems) return `${at} has too many items`;
-      for (let index = 0; index < value.length; index += 1) {
+      const checked = schema.checkedItems === undefined ? value.length : Math.min(value.length, schema.checkedItems);
+      for (let index = 0; index < checked; index += 1) {
         const problem = checkHostIpcValue(schema.items, value[index], `${at}[${index}]`);
         if (problem) return problem;
       }

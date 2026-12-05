@@ -734,6 +734,30 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     expect(pushes.at(-1)).toMatchObject({ change: 'attachments', attachments: [ready] });
   });
 
+  it('stops auto-retrying permanent attachment failures after 30s while keeping manual retryAttachment working', async () => {
+    const mediaId = '60000000-0000-4000-8000-00000000039a';
+    fixture.page = [{ ...message, content: [{ type: 'media', mediaId, caption: 'gone.png' }] }];
+    fixture.download.mockRejectedValue(Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), { status: 404 }));
+    await timed(() => service.getGroup(rooms[0]));
+    await vi.advanceTimersByTimeAsync(300);
+    expect(fixture.download).toHaveBeenCalledTimes(1);
+
+    // Even after 60s and another room open, a permanent 404 is not auto-retried and stays unavailable (not loading).
+    await vi.advanceTimersByTimeAsync(60_000);
+    const reopened = await timed(() => service.getGroup(rooms[0]));
+    expect(reopened.value.ok && reopened.value.group.messages[0].attachments[0]).toMatchObject({ id: mediaId, state: 'unavailable' });
+    expect(fixture.download).toHaveBeenCalledTimes(1);
+
+    // Explicit manual retryAttachment still re-probes once with forceRetry.
+    const retried = await timed(() => service.chatServer!.manage({
+      groupId: rooms[0],
+      action: { type: 'retryAttachment', mediaId, name: 'gone.png' },
+    }));
+    expect(retried.value.ok).toBe(true);
+    expect(fixture.download).toHaveBeenCalledTimes(2);
+    expect(fixture.download).toHaveBeenLastCalledWith(rooms[0], mediaId, { forceRetry: true });
+  });
+
   // Unit: opening an unread sidebar room needs its authorized body even after network loss.
   // The existing round-trip tests only measure completed online detail reads.
   it('opens the message already shown in the sidebar without another request', async () => {

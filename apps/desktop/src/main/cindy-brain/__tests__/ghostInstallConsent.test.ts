@@ -585,6 +585,31 @@ describe('obtainGhostInstallConsent', () => {
         expect(() => verifyGhostPackageApproval(staleDecision, current, next, reviewedDigest)).not.toThrow();
         expect(() => assertGhostEngineInterruptionConsent(staleDecision, current)).toThrow('未经确认的运行中任务');
       }
+
+      // Deferring after active tasks finishes produces a confirmed decision bound to the package
+      // without interruption clearance, so lock-time commit fails closed if any turn is still running.
+      const deferPrompt = Object.assign(
+        vi.fn<GhostInstallConsentPrompt>(async () => true),
+        { requestOutcome: vi.fn(async () => 'defer' as const) },
+      );
+      const deferredDecision = await obtainGhostInstallConsent(
+        { mode: 'prompt', prompt: deferPrompt, initiator: 'user', origin: 'market', allowDeferAfterEngineTurns: true },
+        current,
+        next,
+        reviewedDigest,
+      );
+      expect(deferPrompt.requestOutcome).toHaveBeenCalledWith(
+        expect.objectContaining({
+          runningEngineTurnCount: 1,
+          allowDeferAfterEngineTurns: true,
+        }),
+      );
+      expect(deferredDecision).toMatchObject({ mode: 'confirmed', forced: true, deferAfterEngineTurns: true });
+      expect('confirmedEngineTurnCount' in deferredDecision ? deferredDecision.confirmedEngineTurnCount : undefined).toBeUndefined();
+      expect(() => assertGhostEngineInterruptionConsent(deferredDecision, current)).toThrow('未经确认的运行中任务');
+      runningA = false;
+      expect(() => assertGhostEngineInterruptionConsent(deferredDecision, current)).not.toThrow();
+      expect(() => verifyGhostPackageApproval(deferredDecision, current, next, reviewedDigest)).not.toThrow();
     } finally {
       stopA();
       stopB();

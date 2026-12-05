@@ -191,6 +191,14 @@ export function notifyPluginIdleSystemResume(): void {
   service().notifyIdleSystemResume();
 }
 
+export function notifyPluginIdleScreenLocked(): void {
+  service().notifyIdleScreenLocked();
+}
+
+export function notifyPluginEngineIdle(runtimeId: string): void {
+  service().notifyPluginEngineIdle(runtimeId);
+}
+
 export function notifyPluginIdleOwnerChanged(): void {
   service().notifyIdleOwnerChanged();
 }
