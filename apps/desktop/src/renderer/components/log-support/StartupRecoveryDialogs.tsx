@@ -14,7 +14,12 @@ import type { CrashDiagnosisSummary } from '../../../shared/crashDiagnosis';
 const log = createLogger('crash-diagnosis');
 const _notifiedStartupAutoResumeOwners = new Set<string | null>();
 
-/** Startup notices: unattended interrupted tasks auto-resume with a lightweight toast (falling back to the modal only if auto-resume is disabled), then crash diagnosis. */
+/**
+ * Startup notices: unattended interrupted tasks auto-resume with a lightweight toast; the batch
+ * resume dialog still offers every interrupted task auto-resume does not continue (Orca Workers,
+ * remote Leads, skipped or failed ones — main filters the candidates), or all of them when
+ * auto-resume is disabled. Crash diagnosis comes last.
+ */
 export function StartupRecoveryDialogs({ suspended = false }: { suspended?: boolean }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -27,6 +32,8 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
     typeof window.electronAPI.consumeStartupResumeInterruptedTasks === 'function' ? null : false
   ));
   const [autoResumeDisabled, setAutoResumeDisabled] = useState(false);
+  /** Main's startup auto-resume pass has answered; the dialog then offers what it left behind. */
+  const [autoResumeSettled, setAutoResumeSettled] = useState(false);
   const [pendingAutoResumeToast, setPendingAutoResumeToast] = useState<{
     mode: 'resumed' | 'waiting-network';
     count: number;
@@ -71,6 +78,7 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
       return;
     }
     setAutoResumeDisabled(false);
+    setAutoResumeSettled(false);
     setPendingAutoResumeToast(null);
     setResumePending(true);
     void reader()
@@ -81,7 +89,8 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
           return;
         }
         setAutoResumeDisabled(false);
-        setResumePending(false);
+        // The leftover dialog now owns resumePending and releases it once settled.
+        setAutoResumeSettled(true);
         if (
           summary.count > 0 &&
           (summary.mode === 'resumed' || summary.mode === 'waiting-network') &&
@@ -93,7 +102,7 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
       .catch(() => {
         if (!active) return;
         setAutoResumeDisabled(false);
-        setResumePending(false);
+        setAutoResumeSettled(true);
       });
     return () => {
       active = false;
@@ -156,8 +165,11 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
       loading={loading}
       onConfirm={() => { void diagnose(); }}
     />
-    {autoResumeDisabled && (
+    {autoResumeDisabled ? (
       <InterruptedTasksResumeDialog suspended={hidden} autoContinue={autoContinueInterrupted} onPendingChange={setResumePending} />
+    ) : autoResumeSettled && (
+      // Leftovers include Orca Workers, which must never be continued without a person choosing.
+      <InterruptedTasksResumeDialog suspended={hidden} autoContinue={false} onPendingChange={setResumePending} />
     )}
   </>;
 }

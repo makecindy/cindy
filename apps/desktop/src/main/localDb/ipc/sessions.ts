@@ -1089,6 +1089,18 @@ export function setStartupAutoResumeSummaryReader(reader: StartupAutoResumeSumma
   startupAutoResumeSummaryReader = reader;
 }
 
+type StartupAutoResumeCoveredReader = (sessionIds: readonly string[]) => Promise<ReadonlySet<string>>;
+let startupAutoResumeCoveredReader: StartupAutoResumeCoveredReader | null = null;
+
+/**
+ * Inject the main-process lookup of interrupted tasks that startup auto-resume already continues.
+ * The batch resume dialog offers every other interrupted task (Orca Workers, remote Leads, tasks
+ * auto-resume skipped or failed), so the regression from #15316 does not leave them unattended.
+ */
+export function setStartupAutoResumeCoveredReader(reader: StartupAutoResumeCoveredReader | null): void {
+  startupAutoResumeCoveredReader = reader;
+}
+
 export function setOnUserSessionTitleWritten(fn: UserTitleListener | null): void {
   _onUserTitleWritten = fn;
 }
@@ -1471,8 +1483,11 @@ export function registerSessionIpc(
         botSessionInputBlockReason({ source: 'bot', role, profileStatus }) === null
         && !isShadowedCompanionSession({ role, botId }, isCompanionShadowed),
     );
+    const covered = rows.length > 0 && startupAutoResumeCoveredReader
+      ? await startupAutoResumeCoveredReader(rows.map((row) => row.sessionId))
+      : null;
     const wording = createLocalizedToolRowWording();
-    return rows.map(({ sessionId, interruptedAt, lastToolUse }) => ({
+    return rows.filter((row) => !covered?.has(row.sessionId)).map(({ sessionId, interruptedAt, lastToolUse }) => ({
       sessionId,
       interruptedAt,
       activity: lastToolUse
