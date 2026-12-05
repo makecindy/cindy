@@ -135,6 +135,7 @@ export function OrcaWorkerDirectoryPicker({
               if (path.trim()) void picker.load(path.trim());
             }}
             style={{
+              width: "100%",
               color: colors.textPrimary,
               backgroundColor: colors.surfaceChip,
               fontSize: typeScale.body,
@@ -145,6 +146,16 @@ export function OrcaWorkerDirectoryPicker({
             }}
           />
         ) : undefined
+      }
+      directoryInputValue={directoryOnly ? path : undefined}
+      directoryInputPlaceholder={directoryOnly ? t("settings.projectInfo.directoryPath") : undefined}
+      onDirectoryInputChange={directoryOnly ? setPath : undefined}
+      onDirectoryInputSubmit={
+        directoryOnly
+          ? () => {
+              if (path.trim()) void picker.load(path.trim());
+            }
+          : undefined
       }
       page={picker.page}
       busy={false}

@@ -4,6 +4,11 @@ import { NATIVE_SUBSCRIPTION_ACCOUNT } from '@cindy/maker-core';
 import { taskResultClientIdForInput } from '../../shared/botCollaboration.js';
 import { readChannelToolScope } from '../im/shared/channelToolScope.js';
 import { isQuietScheduledOutput, revealScheduledOutput } from '../scheduler-host/silent-output.js';
+import {
+  stampTurnCompletionPolicy,
+  type TurnNotificationRegistry,
+} from './turnNotificationState.js';
+import { sessionHostProjectKey } from '../projectNotificationMuteStore.js';
 import { captureTurnUsageContext, type TurnUsageContext } from './turnUsageContext.js';
 import { contextSnapshotForStatus, isContextCompactionSnapshot } from './sessionContextSnapshot.js';
 import type { BotCompactRuntimeRefreshCoordinator } from './botCompactRuntimeRefresh.js';
@@ -19,8 +24,14 @@ import { createLogger } from '../logger.js';
 import { t } from '../i18n.desktop.js';
 import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordinator.js';
 import { markSessionTurnStarted } from '../localDb/sessionActiveTurn.js';
+import { isSuccessfulAssistantReplyDoneData } from '../cindy-brain/assistantReplyHook.js';
+import {
+  clearLocalCapacityTurnInFlight,
+  markLocalCapacityTurnInFlight,
+} from '../usage/subscriptionCapacityQuota.js';
 import {
   backgroundTurnPredatesSessionClear,
+  isSuccessfulCodexDoneEventData,
   noteAgentMeta,
   noteTurnStarted,
   onStandaloneTextEvent,
@@ -54,6 +65,7 @@ import {
   InterruptedTurnAutoResumeGuard,
 } from './interruptedTurnAutoResume.js';
 import type { UsageLimitAutoResume } from './usageLimitAutoResume.js';
+import type { NetworkRecoveryAutoResume } from './networkRecoveryAutoResume.js';
 import { isBotGroupClientId } from '../../shared/botGroupChat.js';
 import {
   claudeOpusPlanTerminalErrorData,
@@ -74,6 +86,8 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
   > & Partial<Pick<InterruptedTurnAutoResumeGuard, 'hasObservedProgress'>>;
   /** 限额自动继续：有实质产出时重算连续自动继续次数。 */
   readonly usageLimitAutoResume?: Pick<UsageLimitAutoResume, 'noteProgress'>;
+  /** 断网恢复自动继续：有实质产出时清空连续在线重试计数，并确认连通已恢复。 */
+  readonly networkRecoveryAutoResume?: Pick<NetworkRecoveryAutoResume, 'noteProgress'>;
   readonly redactEventForRenderer: (event: AgentEvent) => AgentEvent;
   /** Starts live delivery; resolves with the tool events it published (never rejects). */
   readonly deliverCodexGeneratedImage: (sessionId: string, event: AgentEvent) => Promise<readonly AgentEvent[]>;
@@ -123,6 +137,11 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
    * 下一轮要整体重发一次;缺省(未注入)不去重,行为同旧版。
    */
   readonly wireNoteMemory?: { reset(sessionId: string): void };
+  /** Unified per-turn notification policy registry (stamps `silentCompletion` / `quietArchivePending` on terminal `done`). */
+  readonly turnNotificationRegistry?: Pick<
+    TurnNotificationRegistry,
+    'isSilenced' | 'hasQuietArchivePending' | 'bindTurnGeneration'
+  > & Partial<Pick<TurnNotificationRegistry, 'bindProjectKey' | 'getActiveRecord'>> | null;
 }
 
 export function prepareSessionEvent(
@@ -214,8 +233,39 @@ export function prepareSessionEvent(
       ...attributedEvent, agentMeta: { ...attributedEvent.agentMeta, replyToClientId: inputClientId },
     };
   }
+  if (
+    event.type === 'status' &&
+    event.turnScope !== 'background' &&
+    (event.data as { isRunning?: unknown } | null)?.isRunning === true &&
+    !(event.source === 'codex' && (event.data as { manualCompact?: boolean } | null)?.manualCompact === true)
+  ) {
+    deps.turnNotificationRegistry?.bindProjectKey?.(
+      session.id,
+      sessionHostProjectKey({
+        workingDir: session.workDir,
+        projectDir: session.projectDir,
+        workspaceKind: session.workspaceKind,
+        remoteHostId: session.remoteHostId,
+      }),
+    );
+    if (typeof event.sessionTurnGeneration === 'number') {
+      deps.turnNotificationRegistry?.bindTurnGeneration(session.id, event.sessionTurnGeneration);
+    }
+  }
   const opusPlanErrorData = claudeOpusPlanTerminalErrorData(deps, session, event);
   if (opusPlanErrorData) attributedEvent = { ...attributedEvent, data: opusPlanErrorData };
+  const isFinalNonErrorDoneForSilence =
+    event.type === 'done' &&
+    event.turnScope !== 'background' &&
+    !isTurnContinuationBoundaryEvent(event) &&
+    !isTerminalTurnErrorEvent(event) &&
+    !deps.pendingFailedTurnAssistantPersistId.has(session.id) &&
+    isSuccessfulAssistantReplyDoneData(event.data) &&
+    (event.source !== 'codex' || isSuccessfulCodexDoneEventData(event.data)) &&
+    (event.data as { silentStop?: boolean } | null)?.silentStop !== true;
+  if (isFinalNonErrorDoneForSilence) {
+    attributedEvent = stampTurnCompletionPolicy(deps.turnNotificationRegistry, session.id, attributedEvent, event);
+  }
   const broadcastEvent = deps.redactEventForRenderer(attributedEvent);
   if (event.type === 'done' && broadcastEvent.data && typeof broadcastEvent.data === 'object'
     && NATIVE_HISTORY_CHECKPOINT in broadcastEvent.data) {
@@ -330,14 +380,28 @@ export function prepareSessionEvent(
       ) {
         deps.turnModelPromiseBySession.set(session.id, deps.readSessionModelForUsage(session.id));
       }
+      if (session.agentKind === 'acp' && !wasInTurn && !session.remoteHostId && !session.agentDeviceId
+        && admitUsage?.() !== false) {
+        beginCompanyTurn(session, getSessionProvider(session.id), 'acp', event.sessionTurnGeneration ?? session.getTurnGeneration());
+      }
       if ((event.source === 'pi' || event.source === 'codex' || event.source === 'claude-code')
         && admitUsage?.() !== false && (!wasInTurn || !deps.turnUsageContextBySession.has(session.id))) {
         const context = captureTurnUsageContext(session.id, undefined, event.source, session.model);
         if (!session.remoteHostId && !session.agentDeviceId) beginCompanyTurn(context, context.providerId, event.source);
         deps.turnUsageContextBySession.set(session.id, context);
       }
+      // Quota readings taken while this turn runs must not book its own consumption as external use.
+      if (!wasInTurn && !session.remoteHostId && !session.agentDeviceId && admitUsage?.() !== false) {
+        markLocalCapacityTurnInFlight(
+          session.id,
+          getSessionProvider(session.id),
+          session.model,
+          session.agentKind,
+        );
+      }
     } else if (endsForegroundTurnByStatus(data, isContinuationBoundary, event)) {
       shouldMarkTurnStatusIdleAfterBroadcast = true;
+      clearLocalCapacityTurnInFlight(session.id);
     }
     const contextSnapshot = contextSnapshotForStatus(isCompactionSnapshot, data);
     if (contextSnapshot) pendingContextSnapshot = contextSnapshot;
@@ -410,12 +474,15 @@ export function prepareSessionEvent(
         );
       }, SILENT_STOP_DECISION_DELAY_MS);
     }
+    // The turn is about to be recorded; until then a quota rise may be its own consumption.
+    if (!isContinuationBoundary && !isSilentStopDone) clearLocalCapacityTurnInFlight(session.id);
   }
   // 提前声明在终止型 error 块与 done/terminal 边界块两处均需使用的持久化条件标志。
   let isPlannedUpgradeClose = false;
   let isRemoteAuthRetry = false;
   let isGatewayProxyTokenRecovery = false;
   if (isTerminalTurnErrorEvent(event)) {
+    clearLocalCapacityTurnInFlight(session.id);
     finalizeTurnChangeSet(session.id, null, 'partial');
     settleAutoResumeAttemptOnTerminalError(deps, session, event);
     // 终止型 error 可能没有后续 status/done（SDK/event loop crash 等），需要在

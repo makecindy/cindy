@@ -3,6 +3,7 @@ import type { DeviceListItem } from '@cindy/maker-shared/device-list';
 import type { DeviceConnectionReadings } from './deviceManagementConnection';
 import type { MachineStatusEntry } from './machineStatusStore';
 import type { PeerUpdateConfirmTarget, PeerUpdateEntry } from './peerAppUpdateStore';
+import type { MobileWolTargetInfo } from './wolStore';
 
 export interface DeviceManagementListProps {
   rows: DeviceListItem<DeviceView>[];
@@ -24,4 +25,8 @@ export interface DeviceManagementListProps {
    * 列表行在这段等待里直接显示「更新中」,避免界面看起来没有响应。
    */
   peerUpdateSubmittingDeviceId?: string | null;
+  /** 各离线电脑的同局域网 WOL 远程唤醒可用性与状态(可选)。 */
+  wolTargets?: ReadonlyMap<string, MobileWolTargetInfo>;
+  /** 点击离线电脑行的「远程唤醒」入口时触发。 */
+  onRequestWolWake?(device: DeviceView, proxyDeviceIds: readonly string[]): void;
 }

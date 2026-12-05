@@ -21,6 +21,7 @@ import {
   type RemoteDesktopIceReply,
   type RemoteDesktopLeaseScreen,
   type RemoteLiveScreen,
+  type DesktopIceRouteOverride,
   desktopPermissionReady,
   isLiveScreenOnlyInput,
 } from '@cindy/device-link';
@@ -42,6 +43,7 @@ export type DesktopStopReason =
   | 'user-stop'
   | 'remote-stop'
   | 'privacy-exit'
+  | 'privacy-failed'
   | 'takeover'
   | 'resume-replaced'
   | 'shutdown'
@@ -50,11 +52,15 @@ export type DesktopStopReason =
   | 'display-failed'
   | 'input-failed'
   | 'screen-ended';
-/** Ends caused by losing contact, after which a privacy-screen cover still allows resume. */
+/**
+ * Ends nobody here asked for (lost contact, or the session's input guard failing), after
+ * which a privacy-screen cover still allows resume.
+ */
 const RESUMABLE_AFTER_COVER: ReadonlySet<DesktopStopReason> = new Set([
   'heartbeat-expired',
   'peer-offline',
   'signaling-lost',
+  'privacy-failed',
 ]);
 
 /** The one window a 代输入 live view shows; resolved by the host, never by a viewer. */
@@ -140,6 +146,7 @@ const HANDOFF_WINDOW_OPS = new Set([
 export interface DesktopOfferIceContext {
   peerDeviceId: string;
   region?: string;
+  route?: DesktopIceRouteOverride;
 }
 
 export interface DesktopControllerDeps {
@@ -205,8 +212,10 @@ export interface DesktopControllerDeps {
    */
   resumeVideo?(display: RemoteDesktopDisplay): Promise<boolean>;
   /**
-   * Cover an unattended desktop; the host falls back to a lock if unavailable.
-   * Resolves 'covered' only when the privacy screen, not a lock, now protects it.
+   * Cover an unattended desktop with the persistent privacy screen, whatever this
+   * computer's own privacy-screen setting; the host falls back to a lock only when no
+   * cover can stand. Resolves 'covered' only when the privacy screen, not a lock, now
+   * protects it.
    */
   protectOnExit?(isCurrent: () => boolean, signal: AbortSignal): Promise<'covered' | void>;
   lockScreen?(isCurrent: () => boolean, signal: AbortSignal): Promise<void>;
@@ -219,8 +228,9 @@ export interface DesktopControllerDeps {
    * This computer's own away rule for idle viewers (docs/product-rules/privacy-screen.md
    * 「远程连接中没人操作」). When present the host ignores the viewer's idleTimeoutMinutes:
    * remote input counts as someone using the computer; once nobody has for `awayAfterMs`,
-   * the lease ends with a real lock, unless `keepWhileWorking` (the privacy screen is on and
-   * an Agent is working), which keeps the lease while the work lasts.
+   * the lease ends like any protected exit (the persistent privacy screen, not a forced
+   * lock), unless `keepWhileWorking` (the privacy screen is on and an Agent is working),
+   * which keeps the lease while the work lasts.
    */
   hostIdle?(): { awayAfterMs: number; keepWhileWorking: boolean } | null;
   /**
@@ -396,6 +406,9 @@ export class RemoteDesktopController {
   get displayId(): string | null {
     return this.active?.display.id ?? null;
   }
+  get leaseId(): string | null {
+    return this.active?.lease ?? null;
+  }
   /** Expected mirror events must not end the lease while its new geometry is prepared. */
   get changingDisplay(): boolean {
     return this.displayChanging;
@@ -554,15 +567,16 @@ export class RemoteDesktopController {
         /* Diagnostics must never prevent revocation or cleanup. */
       }
     }
-    // Local privacy exit and process shutdown need the actual OS lock. All other
-    // protected ends may leave a persistent cover so background work can continue.
+    // Only someone at this computer ending privacy, and Cindy quitting (its cover cannot
+    // outlive it), need the actual OS lock. Every other protected end, including idle
+    // expiry, leaves the persistent privacy screen so nothing is shown or forcibly
+    // locked; the system's own sleep and lock settings still apply behind it
+    // (docs/product-rules/privacy-screen.md).
     const protect =
-      reason === 'privacy-exit' || (reason === 'idle-timeout' && active?.hostIdle)
+      reason === 'privacy-exit'
         ? this.lockOrCover()
         : reason === 'shutdown'
-          ? // Nobody used this computer for its away time: Cindy locks it itself rather than
-            // waiting for the system, which may never sleep or may delay the password.
-            this.deps.lockScreen
+          ? this.deps.lockScreen
           : this.deps.protectOnExit ?? this.deps.lockScreen;
     if (active && lockScreen && protect) {
       // A protected connection that ends on loss of contact must not recover
@@ -665,8 +679,11 @@ export class RemoteDesktopController {
     };
   }
   private exitLockEnabled(): boolean {
+    // An explicit viewer choice wins over idle-policy fallback. Idle expiry
+    // independently calls stop(..., true), so opting out only affects exit.
+    if (this.active?.lockOnExit !== undefined) return this.active.lockOnExit;
     return (
-      (this.active?.lockOnExit ?? this.active?.privacyLockOnExit) === true ||
+      this.active?.privacyLockOnExit === true ||
       Boolean(this.active?.idleTimeoutMinutes || this.active?.hostIdle)
     );
   }
@@ -944,6 +961,17 @@ export class RemoteDesktopController {
     } finally {
       if (this.active === active) this.stop(active.peer, undefined, 'user-stop');
     }
+  }
+  /**
+   * The session privacy screen can no longer guard this computer's physical input and
+   * could not restart its guard. Nobody here asked to leave, so this is not a privacy
+   * exit: the lease ends like a lost connection, protected the way the viewer chose
+   * (the persistent privacy screen where available), and may resume over that cover.
+   */
+  privacyFailed(): Promise<void> {
+    const active = this.active;
+    if (!active) return Promise.resolve();
+    return this.stop(active.peer, undefined, 'privacy-failed');
   }
   private require(peer: string, lease: string) {
     this.tick();
@@ -1753,7 +1781,11 @@ export class RemoteDesktopController {
           request.settings,
           request.cursorOverlay,
           request.attemptId,
-          { peerDeviceId: active.peer, region: request.iceRegion },
+          {
+            peerDeviceId: active.peer,
+            region: request.iceRegion,
+            ...(request.iceRoute === undefined ? {} : { route: request.iceRoute }),
+          },
         );
         this.require(peer, request.lease);
         return { sdp };

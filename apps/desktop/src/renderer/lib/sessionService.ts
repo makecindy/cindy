@@ -225,6 +225,8 @@ export async function update(
     providerId?: string | null;
     notificationsMuted?: boolean;
     snoozedUntil?: string | null;
+    /** Activity acknowledged by Inbox Done; the host stamps `inboxHandledAt` only on a match. */
+    inboxHandled?: string | null;
   },
 ): Promise<Session> {
   invalidateLocalSessionReadFlight(id);
@@ -251,6 +253,7 @@ export async function patchMeta(
     pinnedAt?: string | null;
     notificationsMuted?: boolean;
     snoozedUntil?: string | null;
+    inboxHandled?: string | null;
   },
   target?: SessionStatusWriteTarget,
 ): Promise<Session> {
@@ -420,7 +423,7 @@ export async function rewindPreview(
 export async function rewindCommit(
   sessionId: string,
   clientId: string,
-  opts?: { requireLatestUser?: boolean; stopIfRunning?: boolean; allowFileRestore?: boolean },
+  opts?: { requireLatestUser?: boolean; stopIfRunning?: boolean; allowFileRestore?: boolean; confirmedBatchClientIds?: readonly string[] },
 ): Promise<Session> {
   return wrap(
     makerApiFor(sessionId).rewindCommit(sessionId, clientId, opts) as Promise<Session>,

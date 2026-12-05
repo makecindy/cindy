@@ -83,6 +83,7 @@ function setup(overrides = {}) {
     mapMembershipToAuthUser, decodeAccessTokenOrgSlug, resolveRuntimeDeviceId, resolveSessionDevice, canRegisterHostDevice, AUTH_SESSION_KEY,
     waitForRetainedDbClient,
     resolveHostDataDir: () => 'isolated-test-profile',
+    syncHostRemoteDaemonEdgeConfig: async () => {},
     configureHostOwner: ({ ownerId }) => { steps.push(`owner:${ownerId}`); },
     // Row 25 (25a): the Host reads the Skill projection boundary for the owner it just configured.
     observeSkillProjectionBoundary: (ownerId) => { steps.push(`boundary:${ownerId}`); return 'stable'; },
@@ -434,6 +435,7 @@ function renewalHarness(t, server) {
   const deps = {
     mapMembershipToAuthUser, decodeAccessTokenOrgSlug, resolveRuntimeDeviceId, resolveSessionDevice, canRegisterHostDevice, AUTH_SESSION_KEY,
     waitForRetainedDbClient,
+    syncHostRemoteDaemonEdgeConfig: async () => {},
     resolveHostDataDir: () => 'isolated-test-profile', resolveHostRegion: () => 'global', hostPackageRegion: () => 'global',
     readAuthEndpoints: () => ({ authApiBaseUrl: 'https://example.invalid' }), assertHostSessionRegion, hostAuthFetch: () => assert.fail('no network'),
     createCredentialStore: async () => store, createRequire: () => () => ({ machineIdSync: () => 'test-device' }),

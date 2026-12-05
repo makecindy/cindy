@@ -84,8 +84,8 @@ const ALLOWLIST: Array<{ file: string; snippet: string; reason: string }> = [
   },
   {
     file: 'src/session/MobileProviderMark.tsx',
-    snippet: 'strokeWidth={0.6}',
-    reason: '智能路由实心四角星的 24 单位 viewBox 几何，与桌面 RouteSourceMark 同值',
+    snippet: 'strokeWidth={0.6 * ROUTED_BADGE_UNIT}',
+    reason: '智能路由角标空心四角星的线宽：按角标边长换算进 24 单位 viewBox 的图形几何，与桌面 RouteSourceMark 同值',
   },
   {
     file: 'src/widgets/UsageQuotaColumns.tsx',

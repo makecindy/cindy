@@ -246,7 +246,7 @@ describe('sidebarWindowPreload 椤跺眰濂戠害', () => {
       'listDir', 'listAllFiles', 'readFile', 'writeFile', 'createFile', 'createFolder',
       'deleteEntry', 'renameEntry', 'stat', 'startWatch', 'stopWatch', 'onEvent',
       'fetchRemote', 'readCached', 'cachePut', 'onTransferProgress', 'chatFetch', 'chatDownload',
-      'chatCancel', 'chatStat',
+      'chatCancel', 'chatStat', 'chatResolveHome',
     ]));
     expect(terminalKeys).toEqual(expect.arrayContaining([
       'create', 'write', 'resize', 'dispose', 'restart', 'onData', 'onExit',
@@ -368,9 +368,23 @@ describe('sidebar nested namespace contract', () => {
   it('maker capability contract', () => {
     expect(makerKeys).toEqual(expect.arrayContaining([
       'getTurnChangeSets', 'getWorkflowProgress', 'listSessionBackgroundTasks', 'stopAgentTask',
-      'getPendingInteractions',
+      'getPendingInteractions', 'listBotGroups', 'getBotGroup', 'stopBotGroupRound',
+      'onBotGroupChanged', 'chatServer', 'send', 'input',
     ]));
+    expect(localDbKeys).toEqual(expect.arrayContaining(['bots']));
     expect(makerKeys).not.toContain('iosSimulator');
+    // Least-privilege & owner-stamp contracts for detached topic windows:
+    // chatServer.manage must allowlist only retryAttachment, and live maker pushes must preserve ownerStamp.
+    expect(source).toContain("action?.type !== 'retryAttachment'");
+    for (const channel of [
+      'maker:event',
+      'maker:status-changed',
+      'maker:input:projection',
+      'maker:interaction-request',
+      'maker:interaction-dismissed',
+    ]) {
+      expect(source).toContain(`onPayloadWithMetadata('${channel}', cb)`);
+    }
   });
 });
 

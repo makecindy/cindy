@@ -61,8 +61,18 @@ export function resetTimeLevel(leftMs: number, unusedAtReset: boolean): QuotaLev
 }
 
 /**
- * Whether a window will still have quota left at its reset at the current pace: what was used
- * over the elapsed part, extended to the reset, stays under 100%.
+ * Quota is only "expiring unused" when at least this many percentage points would still be left at
+ * the reset at the current pace. Less than that is as good as used up: a nearly empty account is
+ * not worth a reminder to hurry (owner decisions 2026-12-01 and 2026-12-04, when an 8% tube kept
+ * showing a red countdown and an expiring pill on the menu bar).
+ */
+export const QUOTA_EXPIRING_MIN_UNUSED_PERCENT = 10;
+
+/**
+ * Whether a window will still have a worthwhile amount left at its reset at the current pace: what
+ * was used over the elapsed part, extended to the reset, leaves at least
+ * `QUOTA_EXPIRING_MIN_UNUSED_PERCENT` points. Every "expiring" signal reads this one rule: the
+ * reset-time color, the menu bar pill, the phone widgets and the model picker.
  */
 export function willLeaveQuotaUnused(window: {
   usedPercent: number;
@@ -71,8 +81,8 @@ export function willLeaveQuotaUnused(window: {
 }): boolean {
   const { usedPercent, windowMs, leftMs } = window;
   if (!(windowMs > QUOTA_RESET_MIN_WINDOW_MS) || !(leftMs > 0) || leftMs >= windowMs) return false;
-  if (usedPercent >= 100) return false;
-  if (usedPercent <= 0) return true;
-  const elapsedMs = windowMs - leftMs;
-  return usedPercent + (usedPercent / elapsedMs) * leftMs < 100;
+  if (!Number.isFinite(usedPercent) || usedPercent >= 100) return false;
+  const used = Math.max(0, usedPercent);
+  const projectedUsed = used * (windowMs / (windowMs - leftMs));
+  return 100 - projectedUsed >= QUOTA_EXPIRING_MIN_UNUSED_PERCENT;
 }

@@ -61,7 +61,9 @@
     "all": "Semua orang",
     "allHint": "Hanya manusia",
     "label": "Sebut Rekan",
-    "avatarHint": "Menyebut buddy ini di akhir draf.",
+    "memberAction": "@ {{name}}",
+    "copyName": "Salin nama",
+    "avatarHint": "Membuka menu anggota. Tekan dan tahan untuk menyebut anggota ini.",
     "allBots": "Semua Rekan",
     "groupBuddyTag": "Rekan grup",
     "allBotsHint": "Hanya Rekan"

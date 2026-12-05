@@ -222,6 +222,30 @@ describe("project management MCP", () => {
             value: null,
           }),
         ).toMatchObject({ ok: true, saved: true });
+        const muteRequest = {
+          device: "other-computer",
+          project_key: "local:/repo",
+          field: "notificationsMuted",
+        };
+        for (const muted of [true, false]) {
+          expect(await call("update_project_info", { ...muteRequest, value: muted })).toMatchObject({
+            ok: true,
+            saved: true,
+          });
+          expect(updateInfo).toHaveBeenLastCalledWith({
+            callerSessionId: "caller",
+            device: "other-computer",
+            projectKey: "local:/repo",
+            field: "notificationsMuted",
+            value: muted,
+          });
+        }
+        expect(await call("update_project_info", { ...muteRequest, value: "true" })).toMatchObject({
+          errorCode: "INVALID_ARGS",
+        });
+        expect(await call("update_project_info", { ...muteRequest, field: "icon", value: false })).toMatchObject({
+          errorCode: "INVALID_ARGS",
+        });
         remoteHostId = "ssh";
         expect(
           (
@@ -255,7 +279,7 @@ describe("project management MCP", () => {
         expect(list).toHaveBeenCalledTimes(3);
         expect(rename).toHaveBeenCalledTimes(2);
         expect(remove).toHaveBeenCalledTimes(2);
-        expect(updateInfo).toHaveBeenCalledTimes(2);
+        expect(updateInfo).toHaveBeenCalledTimes(4);
       } finally {
         await client.close();
         await server.close();

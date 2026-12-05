@@ -810,3 +810,36 @@ it('keeps the private chat settings entry on that companion', async () => {
   expect(closed.pathname).toBe('/bots/bot');
   expect(closed.searchParams.get('settings')).toBeNull();
 });
+
+// Unit: members tab allows left-click on avatar/name and right-click on any active non-self
+// member to @-mention them while keeping the trailing ⋯ management button scoped to managers.
+it('supports left-click and right-click @-mention in the Members tab without adding management buttons for non-managers', async () => {
+  const onMention = vi.fn();
+  const data: BotGroupSummary = {
+    ...group(),
+    assistantEnabled: true,
+    members: [
+      { actorId: 'me', botId: 'me', actorKind: 'human', isSelf: true, name: 'My name', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'lin', botId: 'lin', actorKind: 'human', isSelf: false, name: 'Lin', role: 'member', status: 'active', avatar: '', avatarColor: '' },
+      { actorId: 'paused-bot', botId: 'paused-bot', actorKind: 'bot', isOwned: false, name: 'Sleepy', role: 'member', status: 'paused', avatar: '', avatarColor: '' },
+    ],
+  };
+  render(<MemoryRouter><ChatGroupSettings group={data} onMentionMember={onMention} /></MemoryRouter>);
+  fireEvent.click(screen.getByRole('tab', { name: /bots\.groupChat\.settings\.members/ }));
+  const membersSection = within(screen.getByTestId('chat-group-members'));
+  // Non-manager still sees no trailing ⋯ button for Lin, keeping the member management contract.
+  expect(membersSection.queryByTestId('chat-group-member-menu')).toBeNull();
+  // Left-click Lin's name button invokes onMention directly.
+  const mentionButtons = membersSection.getAllByRole('button', { name: 'bots.groupChat.mention.memberAction:Lin' });
+  expect(mentionButtons).toHaveLength(2); // avatar + name
+  fireEvent.click(mentionButtons[1]!);
+  expect(onMention).toHaveBeenCalledWith(expect.objectContaining({ botId: 'lin' }));
+  // Self and paused members are not left-click mentionable.
+  expect(membersSection.queryByRole('button', { name: 'bots.groupChat.mention.memberAction:My name' })).toBeNull();
+  expect(membersSection.queryByRole('button', { name: 'bots.groupChat.mention.memberAction:Sleepy' })).toBeNull();
+  // Right-clicking Lin's row opens a context menu with @ Lin.
+  fireEvent.contextMenu(screen.getByText('Lin'), { clientX: 100, clientY: 120 });
+  const mentionItem = await screen.findByRole('menuitem', { name: 'bots.groupChat.mention.memberAction:Lin' });
+  fireEvent.click(mentionItem);
+  expect(onMention).toHaveBeenCalledTimes(2);
+});
