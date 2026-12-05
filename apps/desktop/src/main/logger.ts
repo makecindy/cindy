@@ -204,6 +204,11 @@ const mainPendingQueue: PendingMainWrite[] = [];
 const MAX_BACKOFF_FATAL_QUEUE = 32;
 let mainPumpTimer: ReturnType<typeof setImmediate> | null = null;
 const mainInFlights: InFlightMainWrite[] = [];
+/**
+ * 跨天退役流异步报错（或旧日期退避期跨天）时保留的有界 FATAL 行：
+ * 不进入新一天流、不阻塞新一天泵，仅在 `flushMainLogSync()` 时按各自原始 `dateKey` 同步落盘。
+ */
+const mainFailedRetiredFatals: PendingMainWrite[] = [];
 /** 进入不可逆退出/致命崩溃阶段后置为 true：后续所有 main 日志直接同步落盘，不再进异步缓冲。 */
 let mainSyncMode = false;
 
@@ -836,6 +841,15 @@ function retainFatalMainEntriesOnFailure(
   mainPendingQueue.push(...retained);
 }
 
+function retainFailedRetiredFatals(failedFlights: readonly InFlightMainWrite[]): void {
+  for (const flight of failedFlights) {
+    for (const line of flight.fatalLines) {
+      if (mainFailedRetiredFatals.length >= MAX_BACKOFF_FATAL_QUEUE) return;
+      mainFailedRetiredFatals.push({ dateKey: flight.dateKey, line, isFatal: true });
+    }
+  }
+}
+
 function scheduleMainPump(): void {
   const stream = mainSlot.stream;
   const blockedByPendingOpen = stream?.pending === true;
@@ -871,12 +885,15 @@ function flushQueuedLinesForOldStream(oldStream: fs.WriteStream, oldDateKey: str
   mainPendingQueue.splice(0, count);
   if (!canPumpMainStream(oldStream)) {
     // 旧流已提前销毁/结束时，避免跨天静默丢弃旧日期待写行，直接 fail-safe 同步追加到旧日期文件。
-    appendMainLinesSync(oldDateKey, payload, hasSentinel);
+    if (!appendMainLinesSync(oldDateKey, payload, hasSentinel) && fatalLines.length > 0) {
+      retainFailedRetiredFatals([{ stream: oldStream, dateKey: oldDateKey, payload, hasSentinel, fatalLines }]);
+    }
     return;
   }
   // 将跨天收尾批次纳入 mainInFlights 跟踪：
   // 1) 不阻塞新一天的活跃流（hasInFlightForStream 按 stream 隔离）；
-  // 2) 若跨天后立刻发生致命崩溃，flushMainLogSync() 仍能接管并同步落盘旧日期未完成批次。
+  // 2) 若跨天后立刻发生致命崩溃，flushMainLogSync() 仍能接管并同步落盘旧日期未完成批次；
+  // 3) 若退役旧流随后异步报错，保留其 FATAL 行供紧随其后的 flushMainLogSync() 补写。
   const flight: InFlightMainWrite = {
     stream: oldStream,
     dateKey: oldDateKey,
@@ -886,20 +903,29 @@ function flushQueuedLinesForOldStream(oldStream: fs.WriteStream, oldDateKey: str
   };
   mainInFlights.push(flight);
   try {
-    oldStream.write(payload, () => {
-      removeMainInFlight(flight);
+    oldStream.write(payload, (err?: Error | null) => {
+      const wasTracked = removeMainInFlight(flight);
+      if (err && wasTracked && !mainSyncMode) {
+        const remaining = removeMainInFlightsForStream(oldStream);
+        retainFailedRetiredFatals([flight, ...remaining]);
+      }
     });
   } catch {
     removeMainInFlight(flight);
-    appendMainLinesSync(oldDateKey, payload, hasSentinel);
+    if (!appendMainLinesSync(oldDateKey, payload, hasSentinel) && fatalLines.length > 0) {
+      retainFailedRetiredFatals([flight]);
+    }
   }
 }
 
 function dropStaleMainQueueEntries(keepDateKey: string): void {
   let writeIdx = 0;
   for (let i = 0; i < mainPendingQueue.length; i++) {
-    if (mainPendingQueue[i].dateKey === keepDateKey) {
-      mainPendingQueue[writeIdx++] = mainPendingQueue[i];
+    const entry = mainPendingQueue[i];
+    if (entry.dateKey === keepDateKey) {
+      mainPendingQueue[writeIdx++] = entry;
+    } else if (entry.isFatal && mainFailedRetiredFatals.length < MAX_BACKOFF_FATAL_QUEUE) {
+      mainFailedRetiredFatals.push(entry);
     }
   }
   mainPendingQueue.length = writeIdx;
@@ -955,9 +981,14 @@ function pumpMainQueue(): void {
     stream.write(payload, (err?: Error | null) => {
       const wasTracked = removeMainInFlight(flight);
       if (err) {
-        if (wasTracked && !mainSyncMode && mainSlot.stream === stream) {
+        if (wasTracked && !mainSyncMode) {
           const remaining = removeMainInFlightsForStream(stream);
-          retainFatalMainEntriesOnFailure(flight.dateKey, [flight, ...remaining]);
+          const failed = [flight, ...remaining];
+          if (mainSlot.stream === stream) {
+            retainFatalMainEntriesOnFailure(flight.dateKey, failed);
+          } else {
+            retainFailedRetiredFatals(failed);
+          }
         }
         return;
       }
@@ -995,8 +1026,8 @@ function pumpMainQueue(): void {
  * 使用 `fs.appendFileSync`：内部以追加模式打开、循环写完所有字节并在 finally 中自动关闭 fd，
  * 零句柄泄漏，兼容 Windows 与 POSIX，且不触碰 `mainSlot.stream` 的 fd。
  */
-function appendMainLinesSync(dateKey: string, payload: string, hasSentinel: boolean): void {
-  if (!mainSlot.dir || !dateKey || !payload) return;
+function appendMainLinesSync(dateKey: string, payload: string, hasSentinel: boolean): boolean {
+  if (!mainSlot.dir || !dateKey || !payload) return true;
   const filePath = dailyLogPath(mainSlot, dateKey);
   let toWrite = payload;
   let wroteSentinel = hasSentinel;
@@ -1020,12 +1051,14 @@ function appendMainLinesSync(dateKey: string, payload: string, hasSentinel: bool
       mainSlot.sentinelWritten = true;
     }
     markSlotHealthy(mainSlot);
+    return true;
   } catch (err) {
     // 坏盘 / 只读 / 权限失败 / ENOSPC 时绝不抛二次异常，记录失败原因后静默降级。
     reportSlotFailure(mainSlot, 'write', err);
     if (!mainSyncMode && mainSlot.stream === null) {
       scheduleSlotRetry(mainSlot);
     }
+    return false;
   }
 }
 
@@ -1056,12 +1089,17 @@ export function flushMainLogSync(options?: FlushMainLogSyncOptions): void {
   cancelMainPump();
 
   if (!mainSlot.dir) {
+    mainFailedRetiredFatals.length = 0;
     mainPendingQueue.length = 0;
     mainInFlights.length = 0;
     return;
   }
 
   const toFlush: PendingMainWrite[] = [];
+
+  if (mainFailedRetiredFatals.length > 0) {
+    toFlush.push(...mainFailedRetiredFatals.splice(0));
+  }
 
   // 严格以写操作自身回调状态为准（不通过文件内容后缀推测完成态）：
   // 凡仍在 mainInFlights 中尚未回调确认的批次，一律中止对应旧流并排在 mainPendingQueue
@@ -1231,6 +1269,8 @@ function ensureDailySlot(slot: DailySlot, now: Date): void {
         const failedFlights = removeMainInFlightsForStream(stream);
         if (slot.stream === stream) {
           retainFatalMainEntriesOnFailure(slot.dateKey, failedFlights);
+        } else if (!mainSyncMode && failedFlights.length > 0) {
+          retainFailedRetiredFatals(failedFlights);
         }
       }
       if (slot.stream === stream) {

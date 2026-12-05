@@ -767,4 +767,77 @@ describe('logger mainSlot synchronous flush on fatal/shutdown hot path', () => {
       vi.useRealTimers();
     }
   });
+
+  // 回归依据（Codex Review P1）：跨午夜切流后 mainSlot.stream 已指向新一天流，若退役旧流的
+  // 跨天收尾批次随后异步报错（如 ENOSPC），其 FATAL 行必须保留并在随后的 flushMainLogSync()
+  // 中补写回旧日期文件，且不得污染新一天日志文件。
+  it('retains fatal rollover writes when a retired old-day stream errors after midnight rollover', async () => {
+    // reset-modules: fresh logger instance driven by fake wall clock across midnight rollover.
+    vi.resetModules();
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date(2026, 11, 5, 23, 59, 59, 0));
+      const failRetiredWrite: Array<(err: Error) => void> = [];
+      let mainOpenCount = 0;
+      let day1WriteCount = 0;
+
+      vi.spyOn(fs, 'createWriteStream').mockImplementation((file) => {
+        const filePath = String(file);
+        const isMain = filePath.endsWith('.log');
+        const openIdx = isMain ? ++mainOpenCount : 0;
+        const stream = new Writable({
+          write(chunk, _encoding, done) {
+            if (isMain && openIdx === 1) {
+              day1WriteCount++;
+              if (day1WriteCount === 1) {
+                fs.appendFileSync(filePath, chunk);
+                done();
+                return;
+              }
+              failRetiredWrite.push((err) => done(err));
+              return;
+            }
+            if (isMain) fs.appendFileSync(filePath, chunk);
+            done();
+          },
+        });
+        process.nextTick(() => stream.emit('open'));
+        return stream as fs.WriteStream;
+      });
+
+      const logger = await import('../logger.js');
+      logger.initLogger({ isDev: false, level: 'info', logDir, version: '0.1.159-test' });
+      await vi.advanceTimersByTimeAsync(0);
+
+      const log = logger.createLogger('process');
+      log.info('day1-retired-nonfatal-dropped');
+      log.fatal('day1-retired-fatal-must-survive');
+
+      // 同一事件循环跨午夜并写入 Day 2，使 Day 1 流退役且收尾批次在途。
+      vi.setSystemTime(new Date(2026, 11, 6, 0, 0, 1, 0));
+      log.info('day2-active-line-1');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(failRetiredWrite).toHaveLength(1);
+
+      // 退役后的 Day 1 流异步报错，此时 mainSlot.stream 已指向 Day 2。
+      failRetiredWrite.shift()!(Object.assign(new Error('ENOSPC: retired stream error'), { code: 'ENOSPC' }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      // Day 2 正常写入不受影响，随后发生崩溃同步刷盘。
+      log.info('day2-active-line-2');
+      await vi.advanceTimersByTimeAsync(0);
+      logger.flushMainLogSync({ enterSyncMode: true });
+
+      const day1Content = fs.readFileSync(path.join(logDir, 'main-2026-12-05.log'), 'utf8');
+      const day2Content = fs.readFileSync(path.join(logDir, 'main-2026-12-06.log'), 'utf8');
+      expect(day1Content.split('day1-retired-fatal-must-survive').length - 1).toBe(1);
+      expect(day1Content).not.toContain('day1-retired-nonfatal-dropped');
+      expect(day2Content.split('day2-active-line-1').length - 1).toBe(1);
+      expect(day2Content.split('day2-active-line-2').length - 1).toBe(1);
+      expect(day2Content).not.toContain('day1-retired-fatal-must-survive');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
