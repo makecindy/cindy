@@ -1485,10 +1485,10 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           // Runtime liveness is independent from the persisted worker status. After a restart a
           // running/error worker can be dormant too, and must rehydrate through the Worker-specific
           // path so its stored permission mode and Orca vendor options are preserved.
-          // A staged route choice is the exception: waking the old route first can fail on it
-          // (e.g. its subscription is at its usage limit) before the choice lands. Delivery
-          // applies the choice, then starts the Worker on the new route with the same identity.
-          if (!wasLiveBeforeDispatch && !deps.hasPendingAgentSwitch?.(target.sessionId)) {
+          // A startup continuation lets the queue own the cold start, so admission happens
+          // before any runtime state changes. A staged route choice also defers the cold start
+          // until delivery so it never wakes the old route.
+          if (!params.hostContinuation && !wasLiveBeforeDispatch && !deps.hasPendingAgentSwitch?.(target.sessionId)) {
             await deps.resumeWorkerSession(target, link);
           }
           await params.assertCurrent?.();
