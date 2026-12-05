@@ -21,11 +21,12 @@ import {
 
 /** Execute the production auto-resume hooks (interruptedTurnAutoResumeHooks.ts) without starting Electron or touching accounts. */
 function harness(bot = true, settlePausedResumeIntoHistory?: true) {
-  const item = { clientId: 'input', createOpts: {} };
+  const item = { clientId: 'input', createOpts: { agentKind: 'codex' } };
   let current = true;
   let scheduled: (() => Promise<void>) | undefined;
   const resume = vi.fn(async () => 'resumed');
   const fallback = vi.fn(async () => ({ session: null, outcome: 'switched' }));
+  const captureCompanionQuotaSwitch = vi.fn<() => Promise<(() => Promise<void>) | null>>().mockResolvedValue(null);
   const finalize = vi.fn();
   const guard = vi.fn(() => ({ action: 'resume', attempt: 1, maxAttempts: 5,
     episodeAttempt: 1, maxEpisodeAttempts: 10, sessionTotal: 1, attemptToken: 1, delayMs: 1000 }));
@@ -38,7 +39,7 @@ function harness(bot = true, settlePausedResumeIntoHistory?: true) {
     providerGroupService: { mayHandleTurnError: groupMayHandle },
     inputCoordinator: { isExecutionPaused: vi.fn(() => false), isAutoResumeAttemptCurrent: vi.fn(() => true), autoRetryLastError: resume },
     interruptedTurnAutoResumeGuard: { onInterruptedTurn: guard, noteResumeSendFailed: vi.fn() },
-    maybeApplySessionRuntimeFallback: fallback,
+    captureCompanionQuotaSwitch, maybeApplySessionRuntimeFallback: fallback,
     autoResumeBookkeeping: {
       beginAttempt: vi.fn(), finalizeSuppressedError: finalize,
       schedule: (_id: string, _token: number, _delay: number, run: (attempt: { isCurrent(): boolean }) => Promise<void>) => {
@@ -66,7 +67,7 @@ function harness(bot = true, settlePausedResumeIntoHistory?: true) {
   };
   const runtime = { callbacks };
   if (bot) botFallbackInputs.add(item.createOpts);
-  return { item, ...runtime.callbacks, resume, fallback, finalize, guard, groupMayHandle, liveSession, rebuildLeases,
+  return { item, captureCompanionQuotaSwitch, ...runtime.callbacks, resume, fallback, finalize, guard, groupMayHandle, liveSession, rebuildLeases,
     paused: deps.inputCoordinator.isExecutionPaused, startupCurrent: deps.inputCoordinator.isAutoResumeAttemptCurrent,
     releaseGuard: deps.interruptedTurnAutoResumeGuard.noteResumeSendFailed,
     beginSchedulerAutoResume: deps.beginSchedulerAutoResume,
@@ -74,6 +75,24 @@ function harness(bot = true, settlePausedResumeIntoHistory?: true) {
 }
 
 describe('Bot candidate recovery', () => {
+  // #14531, unit: a terminal Codex quota error can keep a companion's route when
+  // its authorized pool admits a sibling. Route-only fallback missed that case.
+  it.each(['available', 'unavailable', 'cancelled'] as const)('checks the same pool before route fallback (%s)', async state => {
+    const h = harness();
+    const beforeDispatch = vi.fn(async () => {});
+    h.captureCompanionQuotaSwitch.mockImplementation(async () => {
+      if (state === 'cancelled') h.cancel();
+      return state === 'unavailable' ? null : beforeDispatch;
+    });
+    h.fallback.mockResolvedValue({ session: null, outcome: 'exhausted' });
+    h.onResumableTurnError('s', { usageLimit: true, codexErrorInfo: 'usageLimitExceeded' }, h.item);
+    await h.run();
+    expect(h.captureCompanionQuotaSwitch).toHaveBeenCalledOnce();
+    expect(h.resume.mock.calls).toEqual(state === 'available' ? [['s', 1, undefined, beforeDispatch]] : []);
+    expect(h.fallback).toHaveBeenCalledTimes(state === 'unavailable' ? 1 : 0);
+    expect(h.finalize).toHaveBeenCalledTimes(state === 'unavailable' ? 1 : 0);
+  });
+
   // Unit regression for 8bcdaae10b: the existing recovery cases never paused execution
   // between scheduling and dispatch. Exercise both sides of asynchronous route selection.
   it('runs an unpaused retry after route selection without surfacing the held error', async () => {

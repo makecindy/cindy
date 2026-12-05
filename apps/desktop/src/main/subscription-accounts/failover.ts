@@ -176,6 +176,17 @@ export async function canSwitchSubscriptionAccount(
   return (await readSubscriptionAccountSwitch(sessionId, readSession, invokeRemote)) !== null;
 }
 
+/** Capture the failed binding before probing so the send can require a different member of that pool. */
+export async function captureCompanionQuotaSwitch(
+  sessionId: string,
+  live: { agentKind?: string; agentDeviceId?: string | null; remoteHostId?: string | null } | null | undefined,
+  readSession: AccountFailoverDeps['readSession'],
+): Promise<(() => Promise<void>) | null> {
+  if (live?.agentKind !== 'codex' || live.agentDeviceId || live.remoteHostId) return null;
+  const guard = await captureLocalAccountSwitchGuard(sessionId, readSession);
+  return guard && await canSwitchSubscriptionAccount(sessionId, readSession) ? guard : null;
+}
+
 /** Immediate Worker recovery may queue a send while the selected sibling loses
  * admission. Recheck the actual durable binding after normal send preparation,
  * so that an accepted continuation cannot fall back to the failed member. */
