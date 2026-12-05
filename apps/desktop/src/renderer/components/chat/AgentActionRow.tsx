@@ -883,9 +883,13 @@ export function AgentActionRow({
         : namespace === undefined && !isValidGhostId(gid)
           ? findInstalledGhostByInstanceId(installedGhosts, gid)
           : undefined;
+    const tool = typeof inp.tool === 'string' ? inp.tool : '';
+    const args = inp.args;
+    const dispatchedTool = tool === 'call_tool' && args && typeof args === 'object'
+      && 'name' in args && typeof args.name === 'string' ? args.name.trim() : '';
     return {
       name: hit?.manifest.name ?? (gid || 'ghost'),
-      tool: typeof inp.tool === 'string' ? inp.tool : '',
+      tool: dispatchedTool || tool,
     };
   }, [toolName, inp, installedGhosts]);
 
