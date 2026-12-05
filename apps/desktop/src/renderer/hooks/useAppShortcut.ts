@@ -13,6 +13,7 @@ import {
 import { isAppInteractionLocked } from '../lib/appInteractionLock';
 import { getTerminalPreferCtrlShortcuts } from '../lib/terminalShortcutPriority';
 import { subscribeForwardedAppShortcut } from '../lib/desktopShortcutCommands';
+import { shouldYieldAppShortcutToVim } from '../lib/vimiumHints';
 
 export interface UseAppShortcutOptions {
   /** false 时不挂监听 (如 BrowserTabBody 仅 active tab 响应)。默认 true。 */
@@ -96,6 +97,9 @@ export function useAppShortcut(
         return;
       }
       if (yieldToCodeMirror && isTargetInCodeMirror(event.target)) {
+        return;
+      }
+      if (shouldYieldAppShortcutToVim(event)) {
         return;
       }
       if (isAppInteractionLocked()) {

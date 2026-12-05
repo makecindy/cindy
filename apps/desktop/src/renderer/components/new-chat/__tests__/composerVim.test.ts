@@ -28,6 +28,7 @@ import {
   handleComposerVimKeyDown,
   setComposerVimEnabled,
 } from '../composerVim';
+import { clearComposerVimPending } from '@/lib/vimModePreference';
 
 const TestMentionAtom = Node.create({
   name: 'testMention',
@@ -35,7 +36,10 @@ const TestMentionAtom = Node.create({
   inline: true,
   atom: true,
   addAttributes() {
-    return { label: { default: '@file' } };
+    return {
+      label: { default: '@file' },
+      path: { default: '/src/file.ts' },
+    };
   },
   parseHTML() {
     return [{ tag: 'span[data-test-mention]' }];
@@ -348,5 +352,147 @@ describe('ComposerVimExtension & handleComposerVimKeyDown', () => {
     sendWithScroll('k');
     expect(onScroll).not.toHaveBeenCalled();
     expect(docPlainText(editor)).toBe('');
+  });
+
+  it('preserves inline atom chip nodes and attributes across x/dd and p', () => {
+    const editor = track(
+      createTestEditor(
+        {
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                { type: 'text', text: 'see ' },
+                { type: 'testMention', attrs: { label: '@app.ts', path: '/src/app.ts' } },
+                { type: 'text', text: ' end' },
+              ],
+            },
+          ],
+        },
+        true,
+      ),
+    );
+    setCursor(editor, 1);
+    pressKey(editor, 'Escape');
+
+    // Move onto chip, delete with x, then paste with P right back into place
+    pressKey(editor, 'w');
+    pressKey(editor, 'x');
+    expect(getComposerVimYankBuffer().text).toBe('@app.ts');
+    expect(docPlainText(editor)).toBe('see  end');
+
+    pressKey(editor, 'P');
+    const mentionsAfterCharPaste: Array<Record<string, unknown>> = [];
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === 'testMention') mentionsAfterCharPaste.push(node.attrs);
+    });
+    expect(mentionsAfterCharPaste).toEqual([{ label: '@app.ts', path: '/src/app.ts' }]);
+
+    // Linewise yy + p duplicates the chip node with full attrs intact
+    pressKey(editor, 'y');
+    pressKey(editor, 'y');
+    pressKey(editor, 'p');
+    const mentionsAfterLinePaste: Array<Record<string, unknown>> = [];
+    editor.state.doc.descendants((node) => {
+      if (node.type.name === 'testMention') mentionsAfterLinePaste.push(node.attrs);
+    });
+    expect(mentionsAfterLinePaste).toEqual([
+      { label: '@app.ts', path: '/src/app.ts' },
+      { label: '@app.ts', path: '/src/app.ts' },
+    ]);
+  });
+
+  it('multiplies operator and motion counts (2d3w / 2d3d) and allows counted dw across lines', () => {
+    const editor = track(createTestEditor('<p>w1 w2 w3 w4 w5 w6 w7 w8</p>', true));
+    setCursor(editor, 1);
+    pressKey(editor, 'Escape');
+
+    // 2d3w must delete 2 * 3 = 6 words, not 23
+    for (const k of ['2', 'd', '3', 'w']) pressKey(editor, k);
+    expect(docPlainText(editor)).toBe('w7 w8');
+
+    // 2d3d must delete 2 * 3 = 6 lines, leaving line 7
+    const linesEditor = track(
+      createTestEditor(
+        {
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                { type: 'text', text: 'L1' },
+                { type: 'hardBreak' },
+                { type: 'text', text: 'L2' },
+                { type: 'hardBreak' },
+                { type: 'text', text: 'L3' },
+                { type: 'hardBreak' },
+                { type: 'text', text: 'L4' },
+                { type: 'hardBreak' },
+                { type: 'text', text: 'L5' },
+                { type: 'hardBreak' },
+                { type: 'text', text: 'L6' },
+                { type: 'hardBreak' },
+                { type: 'text', text: 'L7' },
+              ],
+            },
+          ],
+        },
+        true,
+      ),
+    );
+    setCursor(linesEditor, 1);
+    pressKey(linesEditor, 'Escape');
+    for (const k of ['2', 'd', '3', 'd']) pressKey(linesEditor, k);
+    expect(docPlainText(linesEditor)).toBe('L7');
+
+    // Single dw stays within current line; counted 2dw crosses hardBreak
+    const crossEditor = track(
+      createTestEditor(
+        {
+          type: 'doc',
+          content: [
+            {
+              type: 'paragraph',
+              content: [
+                { type: 'text', text: 'one' },
+                { type: 'hardBreak' },
+                { type: 'text', text: 'two three' },
+              ],
+            },
+          ],
+        },
+        true,
+      ),
+    );
+    setCursor(crossEditor, 1);
+    pressKey(crossEditor, 'Escape');
+    pressKey(crossEditor, 'd');
+    pressKey(crossEditor, 'w');
+    expect(docPlainText(crossEditor)).toBe('\ntwo three');
+
+    pressKey(crossEditor, 'u');
+    expect(docPlainText(crossEditor)).toBe('one\ntwo three');
+    pressKey(crossEditor, '2');
+    pressKey(crossEditor, 'd');
+    pressKey(crossEditor, 'w');
+    expect(docPlainText(crossEditor)).toBe('three');
+  });
+
+  it('clears pending operator when global Vim action invokes clearComposerVimPending', () => {
+    const editor = track(createTestEditor('<p>alpha beta</p>', true));
+    setCursor(editor, 1);
+    pressKey(editor, 'Escape');
+
+    pressKey(editor, 'd');
+    expect(getComposerVimSnapshot(editor.state).pendingKeys).toBe('d');
+
+    clearComposerVimPending();
+    expect(getComposerVimSnapshot(editor.state).pendingKeys).toBe('');
+
+    // Subsequent w must only move cursor, not delete 'alpha '
+    pressKey(editor, 'w');
+    expect(docPlainText(editor)).toBe('alpha beta');
+    expect(editor.state.selection.head).toBe(7);
   });
 });

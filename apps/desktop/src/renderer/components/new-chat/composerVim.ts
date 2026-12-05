@@ -15,7 +15,10 @@ import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { Plugin, PluginKey, TextSelection, type EditorState } from '@tiptap/pm/state';
 import { Decoration, DecorationSet, type EditorView } from '@tiptap/pm/view';
 
-import { VIM_MODE_DOM_ATTR } from '@/lib/vimModePreference';
+import {
+  VIM_MODE_DOM_ATTR,
+  registerComposerVimPendingClearer,
+} from '@/lib/vimModePreference';
 
 export type ComposerVimMode = 'insert' | 'normal';
 export type ComposerVimOperator = 'd' | 'y' | 'c';
@@ -31,7 +34,10 @@ interface ComposerVimPluginState {
   mode: ComposerVimMode;
   pendingOperator: ComposerVimOperator | null;
   pendingPrefix: 'g' | null;
-  countDigits: string;
+  /** 操作符之前的次数前缀（如 `2d3w` 中的 `2`，或纯运动 `2w` 中的 `2`）。 */
+  operatorCountDigits: string;
+  /** 操作符之后的次数前缀（如 `2d3w` 中的 `3`），执行时与前置次数相乘。 */
+  motionCountDigits: string;
 }
 
 interface ComposerVimMeta {
@@ -42,31 +48,40 @@ interface ComposerVimMeta {
 
 interface YankBuffer {
   text: string;
+  nodes: ProseMirrorNode[];
   linewise: boolean;
 }
+
+const CLEARED_PENDING: Pick<
+  ComposerVimPluginState,
+  'pendingOperator' | 'pendingPrefix' | 'operatorCountDigits' | 'motionCountDigits'
+> = {
+  pendingOperator: null,
+  pendingPrefix: null,
+  operatorCountDigits: '',
+  motionCountDigits: '',
+};
 
 const DEFAULT_PLUGIN_STATE: ComposerVimPluginState = {
   enabled: false,
   mode: 'insert',
-  pendingOperator: null,
-  pendingPrefix: null,
-  countDigits: '',
+  ...CLEARED_PENDING,
 };
 
 export const composerVimPluginKey = new PluginKey<ComposerVimPluginState>('composerVim');
 
-let sharedYankBuffer: YankBuffer = { text: '', linewise: false };
+let sharedYankBuffer: YankBuffer = { text: '', nodes: [], linewise: false };
 
 export function _resetComposerVimYankBufferForTests(): void {
-  sharedYankBuffer = { text: '', linewise: false };
+  sharedYankBuffer = { text: '', nodes: [], linewise: false };
 }
 
-export function getComposerVimYankBuffer(): YankBuffer {
-  return { ...sharedYankBuffer };
+export function getComposerVimYankBuffer(): { text: string; linewise: boolean } {
+  return { text: sharedYankBuffer.text, linewise: sharedYankBuffer.linewise };
 }
 
-function writeYankBuffer(text: string, linewise: boolean): void {
-  sharedYankBuffer = { text, linewise };
+function writeYankBuffer(text: string, nodes: ProseMirrorNode[], linewise: boolean): void {
+  sharedYankBuffer = { text, nodes, linewise };
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText && text.length > 0) {
       void navigator.clipboard.writeText(text).catch(() => {});
@@ -76,8 +91,28 @@ function writeYankBuffer(text: string, linewise: boolean): void {
   }
 }
 
+function hasPendingVimInput(state: ComposerVimPluginState): boolean {
+  return Boolean(
+    state.pendingOperator ||
+      state.pendingPrefix ||
+      state.operatorCountDigits ||
+      state.motionCountDigits,
+  );
+}
+
 function formatPendingKeys(state: ComposerVimPluginState): string {
-  return `${state.countDigits}${state.pendingOperator ?? ''}${state.pendingPrefix ?? ''}`;
+  return `${state.operatorCountDigits}${state.pendingOperator ?? ''}${state.motionCountDigits}${state.pendingPrefix ?? ''}`;
+}
+
+function parseCountDigits(digits: string): number {
+  const parsed = Number.parseInt(digits, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+}
+
+function resolveEffectiveCount(state: ComposerVimPluginState): number {
+  const opCount = parseCountDigits(state.operatorCountDigits);
+  const motionCount = parseCountDigits(state.motionCountDigits);
+  return Math.min(999, opCount * motionCount);
 }
 
 export function getComposerVimSnapshot(state: EditorState): ComposerVimSnapshot {
@@ -100,7 +135,7 @@ export function setComposerVimEnabled(view: EditorView | null | undefined, enabl
 export function resetComposerVimToInsert(view: EditorView | null | undefined): void {
   if (!view || view.isDestroyed) return;
   const current = composerVimPluginKey.getState(view.state);
-  if (!current || (current.mode === 'insert' && !current.pendingOperator && !current.pendingPrefix && !current.countDigits)) {
+  if (!current || (current.mode === 'insert' && !hasPendingVimInput(current))) {
     return;
   }
   const meta: ComposerVimMeta = { type: 'reset-insert' };
@@ -544,8 +579,8 @@ function resolveMotion(
         };
       }
       const targetRef = flat[idx];
-      // For `dw` / `yw`, don't cross into the next line's indentation if current line has remaining text
-      if (operator && targetRef.lineIndex > lineIndex && anchorFrom < line.end) {
+      // 单次 `dw` / `yw` 在行尾词上不拉起下一行；带次数（如 `2dw`）允许跨行删到目标词。
+      if (operator && count === 1 && targetRef.lineIndex > lineIndex && anchorFrom < line.end) {
         return {
           cursorPos: targetRef.unit.from,
           rangeFrom: anchorFrom,
@@ -600,9 +635,51 @@ function resolveMotion(
 // ── Linewise & text editing helpers ──────────────────────────────────────────
 
 function extractTextForRange(doc: ProseMirrorNode, from: number, to: number): string {
-  return doc.textBetween(from, to, '\n', (node) =>
-    node.type.name === 'hardBreak' ? '\n' : node.textContent || '',
-  );
+  return doc.textBetween(from, to, '\n', (node) => {
+    if (node.type.name === 'hardBreak') return '\n';
+    if (node.textContent) return node.textContent;
+    const attrs = node.attrs as Record<string, unknown> | undefined;
+    if (typeof attrs?.text === 'string' && attrs.text) return attrs.text;
+    if (typeof attrs?.label === 'string' && attrs.label) return attrs.label;
+    return '';
+  });
+}
+
+function extractInlineNodesForRange(
+  doc: ProseMirrorNode,
+  from: number,
+  to: number,
+): ProseMirrorNode[] {
+  if (to <= from) return [];
+  const slice = doc.slice(from, to);
+  const nodes: ProseMirrorNode[] = [];
+  const hardBreakType = doc.type.schema.nodes.hardBreak;
+  let blockCount = 0;
+
+  const collectFragment = (fragment: ProseMirrorNode['content']): void => {
+    fragment.forEach((child) => {
+      if (child.isInline) {
+        nodes.push(child);
+        return;
+      }
+      if (child.isTextblock) {
+        if (blockCount > 0 && hardBreakType) {
+          nodes.push(hardBreakType.create());
+        }
+        blockCount += 1;
+        child.content.forEach((inlineChild) => {
+          nodes.push(inlineChild);
+        });
+        return;
+      }
+      if (child.content.size > 0) {
+        collectFragment(child.content);
+      }
+    });
+  };
+
+  collectFragment(slice.content);
+  return nodes;
 }
 
 function buildTextFragmentNodes(state: EditorState, text: string): ProseMirrorNode[] {
@@ -634,12 +711,13 @@ function applyLinewiseOperator(
   const lastLine = lines[lastIdx];
 
   const yanked = extractTextForRange(state.doc, firstLine.start, lastLine.end);
-  writeYankBuffer(yanked, true);
+  const yankedNodes = extractInlineNodesForRange(state.doc, firstLine.start, lastLine.end);
+  writeYankBuffer(yanked, yankedNodes, true);
 
   if (operator === 'y') {
     const nextMeta: ComposerVimMeta = {
       type: 'set-state',
-      next: { pendingOperator: null, pendingPrefix: null, countDigits: '' },
+      next: CLEARED_PENDING,
     };
     view.dispatch(state.tr.setMeta(composerVimPluginKey, nextMeta));
     return true;
@@ -651,7 +729,7 @@ function applyLinewiseOperator(
     tr.setSelection(TextSelection.create(tr.doc, firstLine.start));
     tr.setMeta(composerVimPluginKey, {
       type: 'set-state',
-      next: { mode: 'insert', pendingOperator: null, pendingPrefix: null, countDigits: '' },
+      next: { mode: 'insert', ...CLEARED_PENDING },
     } satisfies ComposerVimMeta);
     view.dispatch(tr.scrollIntoView());
     return true;
@@ -670,7 +748,7 @@ function applyLinewiseOperator(
     tr.setSelection(TextSelection.create(tr.doc, Math.min(1, tr.doc.content.size)));
     tr.setMeta(composerVimPluginKey, {
       type: 'set-state',
-      next: { pendingOperator: null, pendingPrefix: null, countDigits: '' },
+      next: CLEARED_PENDING,
     } satisfies ComposerVimMeta);
     view.dispatch(tr.scrollIntoView());
     return true;
@@ -700,7 +778,7 @@ function applyLinewiseOperator(
   tr.setSelection(TextSelection.create(tr.doc, nextPos));
   tr.setMeta(composerVimPluginKey, {
     type: 'set-state',
-    next: { pendingOperator: null, pendingPrefix: null, countDigits: '' },
+    next: CLEARED_PENDING,
   } satisfies ComposerVimMeta);
   view.dispatch(tr.scrollIntoView());
   return true;
@@ -718,14 +796,15 @@ function applyRangeOperator(
 
   if (safeTo > safeFrom) {
     const yanked = extractTextForRange(state.doc, safeFrom, safeTo);
-    writeYankBuffer(yanked, false);
+    const yankedNodes = extractInlineNodesForRange(state.doc, safeFrom, safeTo);
+    writeYankBuffer(yanked, yankedNodes, false);
   }
 
   if (operator === 'y') {
     view.dispatch(
       state.tr.setMeta(composerVimPluginKey, {
         type: 'set-state',
-        next: { pendingOperator: null, pendingPrefix: null, countDigits: '' },
+        next: CLEARED_PENDING,
       } satisfies ComposerVimMeta),
     );
     return true;
@@ -737,7 +816,7 @@ function applyRangeOperator(
   tr.setSelection(TextSelection.create(tr.doc, clampedPos));
   tr.setMeta(composerVimPluginKey, {
     type: 'set-state',
-    next: { mode: nextMode, pendingOperator: null, pendingPrefix: null, countDigits: '' },
+    next: { mode: nextMode, ...CLEARED_PENDING },
   } satisfies ComposerVimMeta);
   view.dispatch(tr.scrollIntoView());
   return true;
@@ -802,9 +881,7 @@ export function handleComposerVimKeyDown(
           type: 'set-state',
           next: {
             mode: 'normal',
-            pendingOperator: null,
-            pendingPrefix: null,
-            countDigits: '',
+            ...CLEARED_PENDING,
           },
         } satisfies ComposerVimMeta);
       view.dispatch(tr.scrollIntoView());
@@ -821,11 +898,11 @@ export function handleComposerVimKeyDown(
   // 2) Otherwise return false so ChatInput's existing Escape behavior runs
   //    (cancel queue edit / stop running agent task on the 2nd Escape).
   if (event.key === 'Escape') {
-    if (pluginState.pendingOperator || pluginState.pendingPrefix || pluginState.countDigits) {
+    if (hasPendingVimInput(pluginState)) {
       view.dispatch(
         view.state.tr.setMeta(composerVimPluginKey, {
           type: 'set-state',
-          next: { pendingOperator: null, pendingPrefix: null, countDigits: '' },
+          next: CLEARED_PENDING,
         } satisfies ComposerVimMeta),
       );
       event.preventDefault();
@@ -857,15 +934,15 @@ export function handleComposerVimKeyDown(
   if (['Shift', 'Meta', 'Control', 'Alt', 'CapsLock'].includes(event.key)) return false;
 
   const key = event.key;
-  const count = Math.max(1, Number.parseInt(pluginState.countDigits || '1', 10) || 1);
+  const count = resolveEffectiveCount(pluginState);
   const { pendingOperator, pendingPrefix } = pluginState;
 
   const clearPending = () => {
-    if (!pendingOperator && !pendingPrefix && !pluginState.countDigits) return;
+    if (!hasPendingVimInput(pluginState)) return;
     view.dispatch(
       view.state.tr.setMeta(composerVimPluginKey, {
         type: 'set-state',
-        next: { pendingOperator: null, pendingPrefix: null, countDigits: '' },
+        next: CLEARED_PENDING,
       } satisfies ComposerVimMeta),
     );
   };
@@ -881,14 +958,20 @@ export function handleComposerVimKeyDown(
     return false;
   }
 
-  // Numeric count prefix (`1-9`, or `0` after digits already started)
-  if (/^[1-9]$/.test(key) || (key === '0' && pluginState.countDigits.length > 0)) {
+  // Numeric count prefix (`1-9`, or `0` after digits already started).
+  // 操作符前后的次数分开累计（如 `2d3w` → 2 * 3 = 6），不直接拼成 `23`。
+  const activeDigits = pendingOperator
+    ? pluginState.motionCountDigits
+    : pluginState.operatorCountDigits;
+  if (/^[1-9]$/.test(key) || (key === '0' && activeDigits.length > 0)) {
     if (!pendingPrefix) {
-      const nextDigits = (pluginState.countDigits + key).slice(0, 3);
+      const nextDigits = (activeDigits + key).slice(0, 3);
       view.dispatch(
         view.state.tr.setMeta(composerVimPluginKey, {
           type: 'set-state',
-          next: { countDigits: nextDigits },
+          next: pendingOperator
+            ? { motionCountDigits: nextDigits }
+            : { operatorCountDigits: nextDigits },
         } satisfies ComposerVimMeta),
       );
       event.preventDefault();
@@ -1047,11 +1130,11 @@ export function handleComposerVimKeyDown(
       if (!line) return true;
       const hardBreak = view.state.schema.nodes.hardBreak?.create();
       if (!hardBreak) return true;
-      const tr = view.state.tr.insert(line.end, hardBreak);
+      const tr = closeHistory(view.state.tr).insert(line.end, hardBreak);
       tr.setSelection(TextSelection.create(tr.doc, line.end + hardBreak.nodeSize));
       tr.setMeta(composerVimPluginKey, {
         type: 'set-state',
-        next: { mode: 'insert', pendingOperator: null, pendingPrefix: null, countDigits: '' },
+        next: { mode: 'insert', ...CLEARED_PENDING },
       } satisfies ComposerVimMeta);
       view.dispatch(tr.scrollIntoView());
       return true;
@@ -1061,11 +1144,11 @@ export function handleComposerVimKeyDown(
       if (!line) return true;
       const hardBreak = view.state.schema.nodes.hardBreak?.create();
       if (!hardBreak) return true;
-      const tr = view.state.tr.insert(line.start, hardBreak);
+      const tr = closeHistory(view.state.tr).insert(line.start, hardBreak);
       tr.setSelection(TextSelection.create(tr.doc, line.start));
       tr.setMeta(composerVimPluginKey, {
         type: 'set-state',
-        next: { mode: 'insert', pendingOperator: null, pendingPrefix: null, countDigits: '' },
+        next: { mode: 'insert', ...CLEARED_PENDING },
       } satisfies ComposerVimMeta);
       view.dispatch(tr.scrollIntoView());
       return true;
@@ -1155,7 +1238,7 @@ function moveCursorNormal(view: EditorView, pos: number): void {
     .setSelection(TextSelection.create(view.state.doc, pos))
     .setMeta(composerVimPluginKey, {
       type: 'set-state',
-      next: { pendingOperator: null, pendingPrefix: null, countDigits: '' },
+      next: CLEARED_PENDING,
     } satisfies ComposerVimMeta);
   view.dispatch(tr.scrollIntoView());
 }
@@ -1165,7 +1248,7 @@ function enterInsertMode(view: EditorView, pos: number): void {
     .setSelection(TextSelection.create(view.state.doc, pos))
     .setMeta(composerVimPluginKey, {
       type: 'set-state',
-      next: { mode: 'insert', pendingOperator: null, pendingPrefix: null, countDigits: '' },
+      next: { mode: 'insert', ...CLEARED_PENDING },
     } satisfies ComposerVimMeta);
   view.dispatch(tr.scrollIntoView());
 }
@@ -1180,19 +1263,21 @@ function normalizeCursorInPlace(view: EditorView): void {
 }
 
 function pasteFromYankBuffer(view: EditorView, where: 'before' | 'after'): void {
-  const { text, linewise } = sharedYankBuffer;
-  if (text.length === 0 && !linewise) return;
-
+  const { text, nodes, linewise } = sharedYankBuffer;
   const { state } = view;
+  const preservedNodes =
+    nodes.length > 0 && nodes.every((node) => node.type.schema === state.schema) ? nodes : null;
+  if (!preservedNodes && text.length === 0 && !linewise) return;
+
   const lines = extractLogicalLines(state.doc);
   if (lines.length === 0) return;
   const { lineIndex, unitIndex: rawUnitIdx } = locateCursor(lines, state.selection.head);
   const line = lines[lineIndex];
   const unitIdx = clampNormalUnitIndex(line, rawUnitIdx);
+  const contentNodes = preservedNodes ?? buildTextFragmentNodes(state, text);
 
   if (linewise) {
     const hardBreak = state.schema.nodes.hardBreak?.create();
-    const contentNodes = buildTextFragmentNodes(state, text);
     const insertPos = where === 'after' ? line.end : line.start;
     const nodesToInsert =
       where === 'after'
@@ -1209,13 +1294,12 @@ function pasteFromYankBuffer(view: EditorView, where: 'before' | 'after'): void 
     tr.setSelection(TextSelection.create(tr.doc, clamped));
     tr.setMeta(composerVimPluginKey, {
       type: 'set-state',
-      next: { pendingOperator: null, pendingPrefix: null, countDigits: '' },
+      next: CLEARED_PENDING,
     } satisfies ComposerVimMeta);
     view.dispatch(tr.scrollIntoView());
     return;
   }
 
-  const contentNodes = buildTextFragmentNodes(state, text);
   if (contentNodes.length === 0) return;
   const insertPos =
     where === 'after'
@@ -1231,7 +1315,7 @@ function pasteFromYankBuffer(view: EditorView, where: 'before' | 'after'): void 
   tr.setSelection(TextSelection.create(tr.doc, landingPos));
   tr.setMeta(composerVimPluginKey, {
     type: 'set-state',
-    next: { pendingOperator: null, pendingPrefix: null, countDigits: '' },
+    next: CLEARED_PENDING,
   } satisfies ComposerVimMeta);
   view.dispatch(tr.scrollIntoView());
 }
@@ -1320,9 +1404,7 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
               return {
                 ...prev,
                 mode: 'insert',
-                pendingOperator: null,
-                pendingPrefix: null,
-                countDigits: '',
+                ...CLEARED_PENDING,
               };
             }
             if (meta.type === 'set-state' && meta.next) {
@@ -1347,6 +1429,17 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
         },
         view(editorView) {
           let lastSnapshot = getComposerVimSnapshot(editorView.state);
+          const unregisterPendingClearer = registerComposerVimPendingClearer(() => {
+            if (editorView.isDestroyed) return;
+            const current = composerVimPluginKey.getState(editorView.state);
+            if (!current?.enabled || !hasPendingVimInput(current)) return;
+            editorView.dispatch(
+              editorView.state.tr.setMeta(composerVimPluginKey, {
+                type: 'set-state',
+                next: CLEARED_PENDING,
+              } satisfies ComposerVimMeta),
+            );
+          });
           return {
             update(view) {
               const pluginState = composerVimPluginKey.getState(view.state);
@@ -1360,6 +1453,9 @@ export const ComposerVimExtension = Extension.create<ComposerVimExtensionOptions
                 lastSnapshot = next;
                 onStateChange?.(next);
               }
+            },
+            destroy() {
+              unregisterPendingClearer();
             },
           };
         },

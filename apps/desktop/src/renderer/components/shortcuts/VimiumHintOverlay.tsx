@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { isAppInteractionLocked } from '@/lib/appInteractionLock';
 import {
   VIM_HINTS_ACTIVE_DATASET_KEY,
+  clearComposerVimPending,
   useVimModeEnabled,
 } from '@/lib/vimModePreference';
 import {
@@ -144,6 +145,7 @@ export function VimiumHintOverlay() {
         !event.altKey &&
         event.key === '?'
       ) {
+        clearComposerVimPending();
         event.preventDefault();
         event.stopImmediatePropagation();
         setHelpOpen((prev) => !prev);
@@ -158,6 +160,7 @@ export function VimiumHintOverlay() {
         !event.shiftKey &&
         (lowerKey === 'd' || lowerKey === 'u')
       ) {
+        clearComposerVimPending();
         event.preventDefault();
         event.stopImmediatePropagation();
         scrollMainPane(lowerKey === 'd' ? 'down' : 'up', 'halfPage');
@@ -172,6 +175,7 @@ export function VimiumHintOverlay() {
         !event.shiftKey &&
         (event.code === 'KeyJ' || event.code === 'KeyK' || lowerKey === 'j' || lowerKey === 'k')
       ) {
+        clearComposerVimPending();
         event.preventDefault();
         event.stopImmediatePropagation();
         const isDown = event.code === 'KeyJ' || lowerKey === 'j';
@@ -209,6 +213,7 @@ export function VimiumHintOverlay() {
       const targets = collectClickableHintTargets(document, window, DEFAULT_VIMIUM_HINT_ALPHABET);
       if (targets.length === 0) return;
 
+      clearComposerVimPending();
       event.preventDefault();
       event.stopImmediatePropagation();
       hintsRef.current = targets;

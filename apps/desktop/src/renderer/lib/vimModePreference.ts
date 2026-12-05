@@ -71,3 +71,20 @@ export function isVimHintsActive(): boolean {
     document.body?.dataset?.[VIM_HINTS_ACTIVE_DATASET_KEY] === '1'
   );
 }
+
+/**
+ * 编辑器挂起 Vim 命令（如 `d`/`y`/`c`/计数）的清理回调注册表。
+ * 全局捕获层接管 `f` / `?` / 滚动时调用，避免退出提示层后残留挂起操作符误删文本。
+ */
+const pendingClearers = new Set<() => void>();
+
+export function registerComposerVimPendingClearer(clearer: () => void): () => void {
+  pendingClearers.add(clearer);
+  return () => {
+    pendingClearers.delete(clearer);
+  };
+}
+
+export function clearComposerVimPending(): void {
+  pendingClearers.forEach((clearer) => clearer());
+}

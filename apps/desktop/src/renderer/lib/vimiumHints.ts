@@ -4,7 +4,11 @@
  * 与 UI 浮层解耦，便于单测直接验证目标发现、弹窗作用域收敛、终端/代码编辑器让位与标签生成。
  */
 import { isEditableKeyboardTarget } from '@/lib/editableKeyboardTarget';
-import { VIM_MODE_DOM_ATTR } from '@/lib/vimModePreference';
+import {
+  VIM_MODE_DOM_ATTR,
+  getVimModeEnabled,
+  isVimHintsActive,
+} from '@/lib/vimModePreference';
 
 export const DEFAULT_VIMIUM_HINT_ALPHABET = 'sadfjklewcmpgh';
 
@@ -458,4 +462,34 @@ export function scrollLeftSidebar(
   const container = findLeftSidebarScrollContainer(doc, win);
   if (!container) return false;
   return applyVerticalScroll(container, direction === 'down' ? VIM_STEP_SCROLL_PX : -VIM_STEP_SCROLL_PX);
+}
+
+/**
+ * 判断应用级快捷键（`useAppShortcut`）是否应让位给 Vim 模式：
+ * - Vim 关闭时直接返回 false，对原有快捷键零影响；
+ * - 即使在主界面挂载后再从设置开启 Vim 模式（此时既有 `useAppShortcut` 捕获监听注册早于
+ *   `VimiumHintOverlay`），也能确定性避免 `Ctrl+U`（切待关注任务）等与应用快捷键同时触发。
+ */
+export function shouldYieldAppShortcutToVim(event: KeyboardEvent): boolean {
+  if (!getVimModeEnabled()) return false;
+  if (isVimHintsActive()) return true;
+  if (!canTriggerVimiumHintsFromTarget(event.target)) return false;
+
+  const lowerKey = event.key.toLowerCase();
+  // Normal 模式下 Vim 接管 Ctrl+d / Ctrl+u（半屏滚动）与输入框内 Ctrl+r（重做）
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+    if (lowerKey === 'd' || lowerKey === 'u') return true;
+    if (lowerKey === 'r' && isTargetInComposerNormalMode(event.target)) return true;
+  }
+  // Normal 模式下 Vim 接管 Alt+j / Alt+k（左侧导航栏滚动）
+  if (
+    event.altKey &&
+    !event.ctrlKey &&
+    !event.metaKey &&
+    !event.shiftKey &&
+    (event.code === 'KeyJ' || event.code === 'KeyK' || lowerKey === 'j' || lowerKey === 'k')
+  ) {
+    return true;
+  }
+  return false;
 }

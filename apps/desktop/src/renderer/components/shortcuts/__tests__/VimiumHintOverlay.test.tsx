@@ -21,11 +21,13 @@ vi.mock('react-i18next', () => ({
 
 import { VimiumHintOverlay } from '../VimiumHintOverlay';
 import { VimShortcutsDialog } from '../VimShortcutsDialog';
+import { useAppShortcut } from '@/hooks/useAppShortcut';
 import {
   VIM_HINTS_ACTIVE_DATASET_KEY,
   VIM_MODE_DOM_ATTR,
   VIM_MODE_STORAGE_KEY,
   getVimModeEnabled,
+  registerComposerVimPendingClearer,
   setVimModeEnabled,
 } from '@/lib/vimModePreference';
 import { VIM_STEP_SCROLL_PX, generateHintLabels } from '@/lib/vimiumHints';
@@ -362,4 +364,89 @@ describe('vimModePreference & VimiumHintOverlay', () => {
       expect(keycaps).toContain('G');
     },
   );
+
+  it('yields pre-existing useAppShortcut Ctrl+U to Vim scrolling once Vim mode is toggled on', () => {
+    const onAttention = vi.fn();
+    function AttentionListener() {
+      useAppShortcut('session-next-attention', onAttention);
+      return null;
+    }
+
+    const { getByTestId } = render(
+      <>
+        <AttentionListener />
+        <main>
+          <div data-testid="main-scroll" style={{ overflowY: 'auto' }}>
+            content
+          </div>
+        </main>
+        <VimiumHintOverlay />
+      </>,
+    );
+
+    const mainEl = getByTestId('main-scroll');
+    mockRect(mainEl, 240, 0, 800, 400);
+    Object.defineProperty(mainEl, 'clientWidth', { value: 800, configurable: true });
+    Object.defineProperty(mainEl, 'clientHeight', { value: 400, configurable: true });
+    Object.defineProperty(mainEl, 'scrollHeight', { value: 2000, configurable: true });
+    mainEl.scrollTop = 500;
+
+    // Vim mode OFF: Ctrl+U fires the app shortcut as usual and does not scroll
+    fireEvent.keyDown(document.body, { key: 'u', code: 'KeyU', ctrlKey: true });
+    expect(onAttention).toHaveBeenCalledTimes(1);
+    expect(mainEl.scrollTop).toBe(500);
+    onAttention.mockClear();
+
+    // Toggle Vim mode ON after AttentionListener was already mounted
+    act(() => {
+      setVimModeEnabled(true);
+    });
+
+    // Ctrl+U now scrolls main pane up and must NOT trigger session-next-attention
+    fireEvent.keyDown(document.body, { key: 'u', code: 'KeyU', ctrlKey: true });
+    expect(onAttention).not.toHaveBeenCalled();
+    expect(mainEl.scrollTop).toBe(300);
+  });
+
+  it('clears pending composer Vim operator before handling global f, Ctrl+d, and ?', () => {
+    setVimModeEnabled(true);
+    const clearSpy = vi.fn();
+    const unregister = registerComposerVimPendingClearer(clearSpy);
+    try {
+      const { getByTestId } = render(
+        <>
+          <button data-testid="btn">Click</button>
+          <main>
+            <div data-testid="main-scroll" className="overflow-y-auto">
+              content
+            </div>
+          </main>
+          <div
+            data-testid="composer-normal"
+            contentEditable
+            suppressContentEditableWarning
+            {...{ [VIM_MODE_DOM_ATTR]: 'normal' }}
+          />
+          <VimiumHintOverlay />
+        </>,
+      );
+      mockRect(getByTestId('btn'), 10, 10);
+      const mainEl = getByTestId('main-scroll');
+      Object.defineProperty(mainEl, 'clientHeight', { value: 400, configurable: true });
+      Object.defineProperty(mainEl, 'scrollHeight', { value: 2000, configurable: true });
+      const composer = getByTestId('composer-normal');
+
+      fireEvent.keyDown(composer, { key: 'f' });
+      expect(clearSpy).toHaveBeenCalledTimes(1);
+      fireEvent.keyDown(document.body, { key: 'Escape' });
+
+      fireEvent.keyDown(composer, { key: 'd', ctrlKey: true });
+      expect(clearSpy).toHaveBeenCalledTimes(2);
+
+      fireEvent.keyDown(composer, { key: '?', shiftKey: true });
+      expect(clearSpy).toHaveBeenCalledTimes(3);
+    } finally {
+      unregister();
+    }
+  });
 });

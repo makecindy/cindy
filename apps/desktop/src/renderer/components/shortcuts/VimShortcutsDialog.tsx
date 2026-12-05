@@ -126,6 +126,7 @@ function VimShortcutsDialogContent({
           data-testid="vim-shortcuts-dialog"
           style={WINDOW_NO_DRAG_STYLE}
           className="modal-panel fixed inset-4 z-modal m-auto flex h-fit max-h-[82vh] max-w-[760px] flex-col overflow-hidden focus:outline-none"
+          onPointerDownOutside={(event) => event.preventDefault()}
           onEscapeKeyDown={(event) => {
             if (event.isComposing) {
               event.preventDefault();
