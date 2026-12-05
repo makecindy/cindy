@@ -94,6 +94,16 @@ describe('Chat Server invitation contract', () => {
     expect(fixture.handle).toHaveBeenCalledWith('/public-addresses/join', 'POST', { address: 'cindy', operationId: clientId }, expect.anything());
     expect(await service.chatServer!.revokeInvite({ groupId, link: 'https://relay.example.test/g/cindy', clientId })).toMatchObject({ ok: false, errorCode: 'INVALID_INPUT' });
   });
+  it('previews and joins a native public address without a share endpoint', async () => {
+    fixture.inviteBase = '';
+    fixture.handle.mockImplementation(route => {
+      if (route === '/public-addresses/preview') return { body: { groupId, name: 'Group', joined: false } };
+      if (route === '/public-addresses/join') return { body: { groupId } };
+      return { body: [] };
+    });
+    expect((await service.chatServer!.previewInvite({ link: 'cindy://public-group/cindy' })).ok).toBe(true);
+    expect(await service.chatServer!.acceptInvite({ link: 'cindy://public-group/cindy', clientId })).toEqual({ ok: true, groupId });
+  });
   it('refuses a public address from the other official region without previewing it', async () => {
     fixture.region = 'cn';
     const foreign = 'https://share.cindy.app/g/cindy';

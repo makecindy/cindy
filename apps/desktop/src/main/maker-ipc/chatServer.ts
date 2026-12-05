@@ -23,7 +23,7 @@ import { t } from '../i18n.desktop.js';
 import { readFile as readMedia } from '../cindy-media/blobStore.desktop.js';
 import { getAccessToken, refresh } from '../authManager.js';
 import { retryAfterDeadline } from '@cindy/auth-client';
-import { foreignChatInvitationRegion, foreignGroupPublicAddressRegion, parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
+import { foreignChatInvitationRegion, groupPublicAddressHostRegion, parseChatInvitationShareId, parseChatInvitationToken, parseGroupPublicAddress } from '@cindy/device-link';
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { existsSync, readFileSync, promises as fsp } from 'node:fs';
 import { MIRROR_ATTACHMENT_MAX_BYTES } from '../companion-cloud/mirror.js';
@@ -2753,10 +2753,16 @@ function createChatServer(local: BotGroupChatService, deps: BotGroupChatServiceD
   // Refuse it before resolving, so this edition cannot silently join across regions.
   // Public addresses carry no token but use the same official share hosts and rule.
   const foreignInvite = (link: string) => {
-    if (!parseChatInvitationShareId(link) && !parseGroupPublicAddress(link)) return;
-    const base = chatInviteShareBase();
-    if (foreignChatInvitationRegion(link, base, CURRENT_CINDY_REGION)
-      || foreignGroupPublicAddressRegion(link, base, CURRENT_CINDY_REGION)) throw new Error('INVITATION_REGION_MISMATCH');
+    // A public address has no token and needs only the Chat Server; inspect its
+    // official host before requiring the optional share endpoint, and leave
+    // native/custom-host addresses alone.
+    const address = parseGroupPublicAddress(link);
+    if (address) {
+      const region = groupPublicAddressHostRegion(link);
+      if (region && region !== CURRENT_CINDY_REGION) throw new Error('INVITATION_REGION_MISMATCH');
+    }
+    if (parseChatInvitationShareId(link)
+      && foreignChatInvitationRegion(link, chatInviteShareBase(), CURRENT_CINDY_REGION)) throw new Error('INVITATION_REGION_MISMATCH');
   };
 
   // Null is the server's non-expiring contract; omitted/invalid dates are never

@@ -259,10 +259,12 @@ it('does not reject its own install-region link when the signed-in realm differs
 });
 it('guides a cross-region public group link without previewing it', async () => {
   h.buildRegion = 'cn';
-  props.link = undefined; await render();
-  await act(async () => model.setInput('https://share.cindy.app/g/cindy-feedback'));
+  props.link = undefined; props.onTargetChange = vi.fn(); await render();
+  const link = 'https://share.cindy.app/g/cindy-feedback';
+  await act(async () => model.setInput(link));
   await act(async () => model.read());
   expect(model.error).toBe('region'); expect(model.preview).toBeUndefined();
+  expect(props.onTargetChange).toHaveBeenCalledWith(link);
   expect(h.preview).not.toHaveBeenCalled(); expect(h.accept).not.toHaveBeenCalled();
 });
 it('keeps an official public group URL as the manual target for clipboard dedup', async () => {
