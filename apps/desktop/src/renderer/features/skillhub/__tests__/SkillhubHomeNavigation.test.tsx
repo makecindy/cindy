@@ -10,7 +10,9 @@ const mocks = vi.hoisted(() => ({
   user: null as { membershipKind: 'org' } | null,
   dataOwnerId: 'owner-a',
   t: (key: string) => key,
+  refresh: vi.fn(),
   store: {
+    loading: false,
     skills: [] as SkillhubSkill[],
     sources: [] as SkillhubSourceReport[],
     error: null as string | null,
@@ -33,7 +35,7 @@ vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: mocks.t }) }));
 vi.mock('@/contexts/AuthContext', () => ({
   useAuth: () => ({ user: mocks.user, dataOwnerId: mocks.dataOwnerId, mode: 'cloud' }),
 }));
-vi.mock('../hooks/useSkillhub', () => ({ useSkillhub: () => mocks.store, refresh: vi.fn() }));
+vi.mock('../hooks/useSkillhub', () => ({ useSkillhub: () => mocks.store, refresh: mocks.refresh }));
 vi.mock('../hooks/useMarketList', () => ({
   MARKET_PAGE_SIZE: 24,
   useMarketList: () => mocks.market,
@@ -144,6 +146,8 @@ beforeEach(() => {
   mocks.dataOwnerId = 'owner-a';
   mocks.store.sources = [];
   mocks.store.error = null;
+  mocks.store.loading = false;
+  mocks.refresh.mockReset();
   mocks.store.skills = ['calendar-tools', 'design-tools'].map((name) => ({
     id: name, urlKey: `skill/global/${name}`, name, engine: 'claude-code',
     kind: 'skill', scope: 'global', linkedEngines: [],
@@ -154,6 +158,29 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Skill home navigation', () => {
+  // #15444 review, unit: real catalog/ErrorNotice must recover via its existing refresh port.
+  // Existing diagnostics coverage only expands details; it cannot detect a missing retry action.
+  // Minimal inputs: overall scan error, or one failed source with usable skills.
+  it.each(['overall', 'partial'] as const)('offers recovery from a %s scan failure', (failure) => {
+    if (failure === 'overall') mocks.store.error = 'temporary scan preparation failure';
+    else mocks.store.sources = [{ kind: 'skill', scope: 'project', projectRoot: '/denied', path: '/denied',
+      status: { state: 'error', message: 'projectRoot is not owned' } }];
+    const view = renderCatalog('/skillhub/local?tab=local');
+    const retry = screen.getByRole('button', { name: 'skillhub.unifiedDetail.retry' });
+    mocks.refresh.mockImplementation(() => { mocks.store.loading = true; return Promise.resolve([]); });
+    fireEvent.click(retry);
+    expect(mocks.refresh).toHaveBeenCalledTimes(1);
+    view.rerender(<CatalogHarness entry="/skillhub/local?tab=local" />);
+    expect((screen.getByRole('button', { name: 'skillhub.unifiedDetail.retry' }) as HTMLButtonElement).disabled).toBe(true);
+    // Model the completed scan snapshot at the store boundary; UI must remove the stale error.
+    mocks.store.loading = false;
+    mocks.store.error = null;
+    mocks.store.sources = [];
+    view.rerender(<CatalogHarness entry="/skillhub/local?tab=local" />);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByText('calendar-tools')).toBeTruthy();
+  });
+
   // #15444, unit: render the real local catalog with a root error and usable skills.
   // Navigation fixtures previously had no source errors, hiding the missing diagnostic.
   it('shows partial scan diagnostics without removing available skill cards', () => {

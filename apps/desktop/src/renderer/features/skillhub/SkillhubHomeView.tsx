@@ -131,7 +131,7 @@ export function SkillhubHomeContent({
   const target = useSkillhubTarget();
   const navigate = useNavigate();
   const [initialSearch] = useSearchParams();
-  const { skills, sources, error, projects, bootstrapped, syncResults } = useSkillhub();
+  const { skills, sources, error, loading, projects, bootstrapped, syncResults } = useSkillhub();
   const scanErrors = (sources ?? []).flatMap((source) => source.status.state === 'error'
     ? [`${source.projectRoot || source.path}\n${source.status.message}`.trim()] : []);
   const { catalogTab, query, setCatalogTab, setQuery } = useSkillhubHomeNavigation(navigationLocation);
@@ -356,6 +356,11 @@ export function SkillhubHomeContent({
                   role="alert"
                   message={t(error ? 'skillhub.home.scanFailed' : 'skillhub.home.scanIncomplete')}
                   details={error || scanErrors.join('\n\n')}
+                  actions={(
+                    <Button size="sm" variant="secondary" disabled={loading} onClick={() => void refreshSkillhub()}>
+                      {t('skillhub.unifiedDetail.retry')}
+                    </Button>
+                  )}
                 />
               )}
             </header>
