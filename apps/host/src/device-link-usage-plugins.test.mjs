@@ -1057,6 +1057,26 @@ test('round-3 regressions: legacy quota & subscriptionSessionId routing and pool
   });
   assert.equal(pooledLimits.ok, true, JSON.stringify(pooledLimits));
   assert.ok(pooledLimits.result.resetOffer?.idempotencyKey);
+  const pooledStorageKey = accountUsageStorageKey('openai', secondaryId);
+  const pooledRow = () => opened.db.prepare(
+    'SELECT snapshot, updated_at FROM account_usage_snapshots WHERE agent_kind = ?',
+  ).get(pooledStorageKey);
+  const rowAfterLiveRead = pooledRow();
+  const readsAfterLiveRead = codexRateLimitReads.length;
+  held = 'HOST_PROFILE_IN_USE_BY_DESKTOP: Desktop holds this profile';
+  try {
+    const heldLimits = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS,
+      args: [`openai-account:${secondaryId}`],
+    });
+    assert.equal(heldLimits.ok, true, JSON.stringify(heldLimits));
+    assert.equal(heldLimits.result.rateLimits.primary?.usedPercent, 42);
+    assert.equal(heldLimits.result.resetOffer, null);
+    assert.equal(codexRateLimitReads.length, readsAfterLiveRead);
+    assert.deepEqual(pooledRow(), rowAfterLiveRead);
+  } finally {
+    held = null;
+  }
   pushes.length = 0;
   const pooledReset = await controller.invoke('host', {
     channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET,
@@ -1211,6 +1231,10 @@ test('issue #14821 profileHold regressions: held Claude account switch never lea
   pushes.length = 0;
   let interceptedSelect = false;
   const expectedStorageKey = accountUsageStorageKey('openai', midWriteAcctId);
+  const pooledRow = () => opened.db.prepare(
+    'SELECT snapshot, updated_at FROM account_usage_snapshots WHERE agent_kind = ?',
+  ).get(expectedStorageKey);
+  const rowBefore = pooledRow();
   onBeforeAccountUsageQueryOneReturn = (_sql, params) => {
     if (Array.isArray(params) && params[0] === expectedStorageKey) {
       interceptedSelect = true;
@@ -1218,18 +1242,22 @@ test('issue #14821 profileHold regressions: held Claude account switch never lea
     }
   };
   try {
+    const liveResult = await controller.invoke('host', {
+      channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMITS,
+      args: [`openai-account:${midWriteAcctId}`],
+    });
+    assert.equal(liveResult.ok, true, JSON.stringify(liveResult));
+    assert.equal(interceptedSelect, true, 'must intercept live read cache persistence');
+    assert.deepEqual(pooledRow(), rowBefore, 'a hold during live read persistence forbids the write');
+    held = null;
+    interceptedSelect = false;
     const resetRes = await controller.invoke('host', {
       channel: MAKER_INVOKE.USAGE_CODEX_RATE_LIMIT_RESET,
       args: [limitsBefore.result.resetOffer.idempotencyKey, `openai-account:${midWriteAcctId}`],
     });
     assert.equal(resetRes.ok, true, JSON.stringify(resetRes));
     assert.equal(interceptedSelect, true, 'must intercept SELECT inside writeStoredAccountUsage');
-    const rowAfter = await readStoredAccountUsage('openai', midWriteAcctId);
-    assert.equal(
-      rowAfter?.appServerBuckets?.codex?.primary?.usedPercent,
-      14,
-      'snapshot row must remain unchanged when profileHold starts between SELECT and write',
-    );
+    assert.deepEqual(pooledRow(), rowBefore, 'a hold during post-reset persistence forbids the write');
     assert.equal(
       pushes.some(p => p.channel === SUBSCRIPTION_ACCOUNTS_CHANGED && p.payload?.resetAccountId === midWriteAcctId),
       false,

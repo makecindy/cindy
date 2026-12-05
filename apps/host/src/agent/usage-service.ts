@@ -406,16 +406,43 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
     return service;
   };
 
-  const accountKeyFor = async (providerId?: string): Promise<string> => {
+  const accountIdentityFor = async (providerId?: string): Promise<CodexRateLimitAccountIdentity> => {
     const codexPorts = usagePorts?.codexRateLimits;
-    if (!codexPorts) return '';
+    if (!codexPorts) return { email: null, accountId: null };
     const scope = activeOwnerScopeKey();
     const id = normalizeCodexProvider(providerId);
     const identity = await codexPorts.readAccountIdentity(id);
     if (!current() || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
       throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
     }
-    return codexResetAccountKey(identity.email, identity.accountId);
+    return identity;
+  };
+
+  const accountKeyFor = async (providerId?: string): Promise<string> => {
+    const { email, accountId } = await accountIdentityFor(providerId);
+    return codexResetAccountKey(email, accountId);
+  };
+
+  const persistPooledCodexRateLimits = async (
+    providerId: string,
+    rateLimits: unknown,
+    identity: CodexRateLimitAccountIdentity,
+    scope: string,
+  ): Promise<string | null> => {
+    const stillCurrent = () =>
+      current() && scope === activeOwnerScopeKey() && !isAppSessionBoundaryPending() && !isProfileHeld();
+    if (!stillCurrent() || !identity.email || !identity.accountId) return null;
+    const accountFingerprint = codexAccountDisplayKey(identity.email, identity.accountId);
+    if (!accountFingerprint) return null;
+    const pooled = resolveHostPooledCodexResetAccount(providerId);
+    if (!pooled) return null;
+    const now = Date.now();
+    const projected = providerGroupCodexUsageFromReads(null, rateLimits, now);
+    if (!projected) return null;
+    await writeStoredAccountUsage('openai', pooled.accountId, {
+      ...projected, accountFingerprint, updatedAt: now,
+    }, stillCurrent);
+    return stillCurrent() ? pooled.accountId : null;
   };
 
   const readCodexRateLimitsImpl = async (providerId?: string): Promise<MobileCodexRateLimitsResult> => {
@@ -436,17 +463,35 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
         : null;
       const cached = pooled
         ? await readStoredAccountUsage('openai', pooled.accountId).catch(() => null)
+        : null;
+      const accountFingerprint = identity.email && identity.accountId
+        ? codexAccountDisplayKey(identity.email, identity.accountId)
+        : undefined;
+      const snapshot = pooled
+        ? (cached?.accountFingerprint && cached.accountFingerprint !== accountFingerprint ? null : cached)
         : await readCodexAccountUsageSnapshot(normalizedId);
       if (!current() || scope !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) {
         throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
       }
-      return buildReadOnlyHeldCodexRateLimits(providerId ?? 'openai', identity, cached);
+      return buildReadOnlyHeldCodexRateLimits(providerId ?? 'openai', identity, snapshot);
     }
     const accountKey = await accountKeyFor(providerId);
     const service = getResetService(providerId);
     const result = await service.read(false);
     if (!current() || scope !== activeOwnerScopeKey()) throwIpcError('PRECONDITION_FAILED', 'Account scope changed');
-    if (accountKey !== await accountKeyFor(providerId)) throwIpcError('PRECONDITION_FAILED', 'ChatGPT account changed');
+    const identity = await accountIdentityFor(providerId);
+    if (accountKey !== codexResetAccountKey(identity.email, identity.accountId)) {
+      throwIpcError('PRECONDITION_FAILED', 'ChatGPT account changed');
+    }
+    if (normalizedId?.startsWith(CODEX_POOL_RESET_PREFIX)) {
+      try {
+        await persistPooledCodexRateLimits(normalizedId, result, identity, scope);
+      } catch (error) {
+        log.warn('pooled Codex rate limit snapshot persist failed', {
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
     return {
       ...result,
       providerId: providerId ?? 'openai',
@@ -596,39 +641,13 @@ export function createHostUsageService(args: HostUsageServiceArgs): HostUsageSer
           && !isProfileHeld()
         ) {
           try {
-            const pooled = resolveHostPooledCodexResetAccount(id);
             const codexPorts = usagePorts?.codexRateLimits;
-            if (pooled && codexPorts) {
-              const [refreshed, identityAfter] = await Promise.all([
-                codexPorts.readRateLimits(id),
-                codexPorts.readAccountIdentity(id),
-              ]);
-              const stillCurrent = () =>
-                current() && scope === activeOwnerScopeKey() && !isAppSessionBoundaryPending() && !isProfileHeld();
-              if (stillCurrent()) {
-                const now = Date.now();
-                const projected = providerGroupCodexUsageFromReads(null, refreshed, now);
-                const accountFingerprint = identityAfter.email && identityAfter.accountId
-                  ? codexAccountDisplayKey(identityAfter.email, identityAfter.accountId)
-                  : undefined;
-                if (projected) {
-                  await writeStoredAccountUsage(
-                    'openai',
-                    pooled.accountId,
-                    {
-                      ...projected,
-                      ...(accountFingerprint ? { accountFingerprint } : {}),
-                      updatedAt: now,
-                    },
-                    stillCurrent,
-                  );
-                }
-                if (stillCurrent()) {
-                  emitScoped(SUBSCRIPTION_ACCOUNTS_CHANGED, {
-                    providerId: 'openai',
-                    resetAccountId: pooled.accountId,
-                  });
-                }
+            if (codexPorts) {
+              const refreshed = await codexPorts.readRateLimits(id);
+              const identity = await accountIdentityFor(id);
+              if (accountKey === codexResetAccountKey(identity.email, identity.accountId)) {
+                const resetAccountId = await persistPooledCodexRateLimits(id, refreshed, identity, scope);
+                if (resetAccountId) emitScoped(SUBSCRIPTION_ACCOUNTS_CHANGED, { providerId: 'openai', resetAccountId });
               }
             }
           } catch (refreshError) {

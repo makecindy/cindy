@@ -83,7 +83,7 @@ const defaultDeps: UsageHistoryDeps = {
 
 const desktopReader = createCachedUsageHistoryReader({
   historyDeps: defaultDeps,
-  getUserId: getCurrentDbClientUserId,
+  getUserId: () => getCurrentDbClientUserId(),
   getUsageTaskMeta,
   getPeerUsageSync,
   diskCachePath: () => path.join(app.getPath('userData'), 'cache', DISK_CACHE_FILE),
