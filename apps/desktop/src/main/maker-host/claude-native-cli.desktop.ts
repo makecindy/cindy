@@ -8,6 +8,7 @@ import { defaultPtySpawn } from '../terminal/ptyFactory.js';
 export { parseClaudeCliLoginStatus };
 export { onClaudeCliLoginStatusChange, peekClaudeCliLoginStatus, type ClaudeCliLoginStatus } from './claude-native-cli-status.js';
 export type { ClaudeCliPlanUsage, ClaudeCliLoginResult, ClaudeCliLongLivedTokenResult } from './claude-native-cli.js';
+export { buildWindowsVisibleConsoleSpawn, CLAUDE_LOGIN_ARG_ENV_PREFIX, CLAUDE_LOGIN_CLI_ENV } from './claude-native-cli.js';
 export const { claudeCliNetworkEnv, refreshClaudeCliLoginStatus, readClaudeCliLoginStatus, readClaudeCliPlanUsage, parseClaudeCliPlanUsageLine, beginClaudeCliLogin, cancelClaudeCliLogin, runClaudeCliLogin, runClaudeCliLongLivedToken, removeClaudeCliLongLivedToken, resetClaudeNativeCliForTest } = createClaudeNativeCli({
   binaryPath: () => getReadyBinaryPath('claude-code') ?? null,
   resolveOutboundProxy: resolveDesktopOutboundProxy,
