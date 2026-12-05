@@ -1134,6 +1134,9 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
           // 旧运行时带着旧 schema（里面没有 report）时仍走自由文本，不能让它发不出回报；
           // 但要留一行痕迹：「没人填」和「没有发生」从这里分得开。
           if (!reportState) log.warn('send_to_lead without report.state', { workerId: worker_id });
+          // 回执里显式带上「这次没带状态」，让 Lead 与面板能把「未带状态」和
+          // 「已完成」分开；只写日志的话调用方看不到遗漏发生在哪一轮。
+          const reportMissing = reportState ? {} : { report_missing: true };
           if (reportState === 'progress') {
             return text({
               error: 'progress is telemetry, not a conclusion: report it with the report_progress tool',
@@ -1203,6 +1206,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
                 ? { delivered: false, queuedMessageId: result.clientId, ...(report ? { report } : {}) }
                 : { delivered: true, ...(report ? { report } : {}) };
               return text({ ok: true,
+                ...reportMissing,
                 ...(result.mode === 'queued' ? { queued: true } : {}),
                 ...(result.mode === 'steered' ? { steered: true } : {}),
                 ...(silent === true ? { silent: true } : {}),
@@ -1285,6 +1289,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
                 : { delivered: true, ...(report ? { report } : {}) };
               return text({
                 ok: true,
+                ...reportMissing,
                 ...(dispatchError.steered ? { steered: true } : {}),
                 ...(dispatchError.queued ? { queued: true } : {}),
                 ...(dispatchError.queued && dispatchError.steerFallbackReason
@@ -1318,6 +1323,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
             reportReceipt = { delivered: true, ...(report ? { report } : {}) };
             return text({
               ok: true,
+              ...reportMissing,
               worker_id: link.workerId,
               lead_session_id: link.leadSessionId,
             });

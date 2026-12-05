@@ -729,6 +729,8 @@ describe('orca_worker_bridge MCP helpers', () => {
     }));
 
     expect(json).toMatchObject({ ok: true });
+    // 带了状态就不该再打「未带状态」的标记，否则标记本身失去区分力。
+    expect(json).not.toHaveProperty('report_missing');
     expect(h.finishReport).toHaveBeenCalledExactlyOnceWith(
       true,
       { delivered: true, report },
@@ -781,7 +783,8 @@ describe('orca_worker_bridge MCP helpers', () => {
     const json = parseToolJson(
       await h.provider.invokeTool(ctx as never, 'send_to_lead', args),
     );
-    expect(json).toMatchObject({ ok: true });
+    // 放行不等于悄悄放行：回执必须让 Lead 看出这一轮没带结论状态。
+    expect(json).toMatchObject({ ok: true, report_missing: true });
     expect(h.finishReport).toHaveBeenCalledWith(true, { delivered: true });
   });
 
@@ -1042,6 +1045,7 @@ describe('orca_worker_bridge MCP helpers', () => {
       worker_id: 'worker-1', message: 'Verdict unchanged',
     }))).toEqual({
       ok: true,
+      report_missing: true,
       queued: true,
       queued_message_id: 'report-client',
       queue_position: 2,
@@ -1122,6 +1126,7 @@ describe('orca_worker_bridge MCP helpers', () => {
       worker_id: 'worker-1', message: 'urgent correction', delivery: 'steer',
     }))).toEqual({
       ok: true,
+      report_missing: true,
       queued: true,
       steer_fallback_reason: 'STEER_UNSUPPORTED',
       worker_id: 'worker-1',
