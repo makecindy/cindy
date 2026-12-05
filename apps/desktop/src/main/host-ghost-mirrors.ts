@@ -44,10 +44,17 @@ export interface HostGhostMirrorRegistration {
   readonly channel: HostGhostMirrorChannel;
 }
 
+const HOST_GHOST_PREFS_WRITERS: Partial<Record<HostGhostMirrorChannel, string>> = {
+  'ghosts:workdir-prefs': 'ghosts:workdir-prefs:set',
+  'ghosts:errand-prefs': 'ghosts:errand-prefs:set',
+};
+
 export function selectHostGhostMirrors(hostWriteChannels: readonly string[]): HostGhostMirrorRegistration[] {
-  const hostWritesErrandPrefs = hostWriteChannels.includes('ghosts:errand-prefs:set');
   return HOST_GHOST_MIRROR_CHANNELS
-    .filter((channel) => channel !== 'ghosts:errand-prefs' || hostWritesErrandPrefs)
+    .filter((channel) => {
+      const writer = HOST_GHOST_PREFS_WRITERS[channel];
+      return writer === undefined || hostWriteChannels.includes(writer);
+    })
     .map((channel) => ({ channel }));
 }
 

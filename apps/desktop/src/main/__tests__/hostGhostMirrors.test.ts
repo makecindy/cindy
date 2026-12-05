@@ -461,28 +461,58 @@ describe('host ghost sync mirrors', () => {
     });
   });
 
-  it('keeps the task preference read on the desktop while its writer is local', async () => {
+  it.each([
+    { workdirHost: false, errandHost: false },
+    { workdirHost: false, errandHost: true },
+    { workdirHost: true, errandHost: false },
+    { workdirHost: true, errandHost: true },
+  ])('keeps preference reads with their writer (workdir Host=$workdirHost, task Host=$errandHost)', async ({ workdirHost, errandHost }) => {
     const ipc = createFakeIpc();
-    const localConfig = { model: 'saved-on-desktop' };
-    ipc.ipcMain.on('ghosts:errand-prefs', (event) => { event.returnValue = { config: localConfig }; });
+    let localDisabled: string[] = [];
+    let localModel = 'initial-desktop-value';
+    ipc.ipcMain.on('ghosts:workdir-prefs', (event) => {
+      event.returnValue = { disabled: localDisabled, workdirKey: '/project' };
+    });
+    ipc.ipcMain.on('ghosts:errand-prefs', (event) => {
+      event.returnValue = { config: { model: localModel } };
+    });
     const onErrandPrefsChanged = vi.fn();
     const mirrors = registerHostGhostMirrors({
       client: { request: async () => ({
         ownerStamp: ownerA,
+        workdirPrefs: { disabledByWorkdir: { '/project': ['old-host-value'] } },
         errandPrefs: { byGhostId: { demo: { model: 'old-host-value' } } },
       }) },
       readOwner: () => ownerA,
       isTrusted: () => true,
-      mirrors: selectHostGhostMirrors([]),
+      mirrors: selectHostGhostMirrors([
+        ...(workdirHost ? ['ghosts:workdir-prefs:set'] : []),
+        ...(errandHost ? ['ghosts:errand-prefs:set'] : []),
+      ]),
       onErrandPrefsChanged,
       ipcMain: ipc.ipcMain,
     });
 
     await mirrors.ready;
-    mirrors.applyPush('ghosts:errand-prefs-changed', { ghostId: 'demo', config: {} }, ownerA);
-    expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toEqual({ config: localConfig });
-    expect(onErrandPrefsChanged).not.toHaveBeenCalled();
-    expect(selectHostGhostMirrors(['ghosts:errand-prefs:set'])).toEqual(ALL_MIRRORS);
+    expect(ipc.sendSync('ghosts:workdir-prefs', true, '/project')).toEqual({
+      disabled: workdirHost ? ['old-host-value'] : [], workdirKey: '/project',
+    });
+    expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toMatchObject({
+      config: { model: errandHost ? 'old-host-value' : 'initial-desktop-value' },
+    });
+
+    if (!workdirHost) localDisabled = ['saved-on-desktop'];
+    if (!errandHost) localModel = 'saved-on-desktop';
+    await mirrors.refresh();
+    mirrors.applyPush('ghosts:workdir-prefs-changed', { workdirKey: '/project', disabled: ['saved-on-host'] }, ownerA);
+    mirrors.applyPush('ghosts:errand-prefs-changed', { ghostId: 'demo', config: { model: 'saved-on-host' } }, ownerA);
+    expect(ipc.sendSync('ghosts:workdir-prefs', true, '/project')).toEqual({
+      disabled: [workdirHost ? 'saved-on-host' : 'saved-on-desktop'], workdirKey: '/project',
+    });
+    expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toMatchObject({
+      config: { model: errandHost ? 'saved-on-host' : 'saved-on-desktop' },
+    });
+    expect(onErrandPrefsChanged.mock.calls).toEqual(errandHost ? [[null, ownerA], ['demo', ownerA]] : []);
   });
 
   it('broadcasts hydrated unread and recent usage with the current owner after a cold renderer read', async () => {
