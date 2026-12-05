@@ -410,12 +410,44 @@ export class MemoryStorage {
     return records;
   }
 
-  /** 读单条; 不存在抛 not-found; 损坏抛 invalid-frontmatter */
-  async read(filename: string): Promise<MemoryRecord> {
+  /** 读单条; 不存在抛 not-found; 损坏抛 invalid-frontmatter。allowSeparatorFallback 开启时允许无歧义 _/- 分隔符容错。 */
+  async read(filename: string, opts?: { allowSeparatorFallback?: boolean }): Promise<MemoryRecord> {
     this.assertSafeFilename(filename);
     const rec = await this.readRecord(filename);
-    if (!rec) throw new MemoryError('not-found', `memory not found: ${filename}`);
-    return rec;
+    if (rec) return rec;
+    if (opts?.allowSeparatorFallback) {
+      const fallback = await this.resolveSeparatorTolerantFilename(filename);
+      if (fallback) {
+        const matched = await this.readRecord(fallback);
+        if (matched) return matched;
+      }
+    }
+    throw new MemoryError('not-found', `memory not found: ${filename}`);
+  }
+
+  /**
+   * 仅在精确文件名未命中且开启容错时扫描当前目录: 将 slug 中的连续 `_`/`-` 折叠为 `-`
+   * 做大小写无关匹配; 只有同 type 下唯一命中 (matches.length === 1) 时返回真实文件名,
+   * 多于一个候选不猜测。
+   */
+  private async resolveSeparatorTolerantFilename(filename: string): Promise<string | null> {
+    const parsed = parseFilename(filename);
+    if (!parsed) return null;
+    const normalizeSep = (slug: string) => slug.toLowerCase().replace(/[-_]+/g, '-');
+    const targetKey = normalizeSep(parsed.slug);
+    let entries: string[];
+    try {
+      entries = await fs.readdir(this.dir);
+    } catch {
+      return null;
+    }
+    const matches = entries.filter((entry) => {
+      const entryParsed = parseFilename(entry);
+      return entryParsed !== null
+        && entryParsed.type === parsed.type
+        && normalizeSep(entryParsed.slug) === targetKey;
+    });
+    return matches.length === 1 ? matches[0] : null;
   }
 
   /**

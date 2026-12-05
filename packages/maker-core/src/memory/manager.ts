@@ -30,6 +30,7 @@ import {
   isUserMemoryScopeKey,
   MEMORY_INDEX_HEADING,
   parseBotMemoryScopeKey,
+  renderMemoryIndex,
   SSH_SCOPE_KEY_PREFIX,
   USER_MEMORY_SCOPE_KEY,
 } from './storage.js';
@@ -253,6 +254,20 @@ function mergeLegacyShardsSync(sourceDir: string, targetDir: string): number {
     if (!settled) throw new Error(`no free filename to preserve legacy memory shard ${entry.name}`);
   }
   return merged;
+}
+
+/** 检查旧作用域目录下是否存在至少一条可迁移分片 (排除索引/元数据/符号链接)。 */
+function hasLegacyShardsSync(dir: string): boolean {
+  try {
+    for (const entry of fsSync.readdirSync(dir, { withFileTypes: true })) {
+      if (!entry.isFile() || !parseFilename(entry.name)) continue;
+      if (fsSync.lstatSync(path.join(dir, entry.name)).isSymbolicLink()) continue;
+      return true;
+    }
+  } catch {
+    /* unreadable or vanished */
+  }
+  return false;
 }
 
 /** 一个还没被并入别处的旧作用域目录记录的路径; 已并入、读不出或不是路径时返回 null。 */
@@ -631,11 +646,24 @@ export class MakerMemoryManager {
    */
   async getStore(
     absWorkdir: string,
-    opts?: { skipDisabledCheck?: boolean },
-  ): Promise<MakerMemoryStore> {
+    opts?: { skipDisabledCheck?: boolean; createIfMissing?: true },
+  ): Promise<MakerMemoryStore>;
+  async getStore(
+    absWorkdir: string,
+    opts: { skipDisabledCheck?: boolean; createIfMissing: false },
+  ): Promise<MakerMemoryStore | null>;
+  async getStore(
+    absWorkdir: string,
+    opts?: { skipDisabledCheck?: boolean; createIfMissing?: boolean },
+  ): Promise<MakerMemoryStore | null>;
+  async getStore(
+    absWorkdir: string,
+    opts?: { skipDisabledCheck?: boolean; createIfMissing?: boolean },
+  ): Promise<MakerMemoryStore | null> {
     if (!absWorkdir || absWorkdir.length === 0) {
       throw new Error('MakerMemoryManager.getStore: absWorkdir required');
     }
+    const createIfMissing = opts?.createIfMissing !== false;
     // owner 作用域守卫: 缺 owner 直接拒绝 (不建临时库), scope 变化则换根。
     this.ensureOwnerScope();
     // 打开 store 路径的 disabled 检查 (review #2388 Codex 5th P1): 调用方
@@ -708,16 +736,48 @@ export class MakerMemoryManager {
     if (!independentScope && this.poolGeneration !== generationAtEntry) {
       throw new MemoryError('not-ready', 'memory reset completed; retry against current state');
     }
+
+    const storageDirExists = fs.existsSync(storageDir);
+    const needsCustomMigration =
+      storageDir !== legacyStorageDir
+      && fs.existsSync(legacyStorageDir)
+      && !fs.existsSync(path.join(storageDir, STORAGE_MIGRATION_RECEIPT));
+
+    // 旧记忆并入探测: 只读扫描待迁移来源, 尚未建目录。
+    let legacyMergePlan: { sources: string[]; onceKey: string; mergedInto: string } | null = null;
+    if (!independentScope && !absWorkdir.startsWith(SSH_SCOPE_KEY_PREFIX)) {
+      legacyMergePlan = userScope
+        ? await this.findProjectlessLegacySources(rootAtEntry)
+        : await this.findLegacySubScopeSources(absWorkdir, rootAtEntry, storageDir);
+      // 探测里有 git / fs await: 与上方同一组屏障复核后才落盘或返回。
+      this.assertScopeUnchanged(scopeAtEntry);
+      if (this.resetInFlight > 0) {
+        throw new MemoryError('not-ready', 'memory reset started; retry shortly');
+      }
+      if (this.poolGeneration !== generationAtEntry) {
+        throw new MemoryError('not-ready', 'memory reset completed; retry against current state');
+      }
+    }
+
+    // 懒创建 (createIfMissing=false): 只读路径 (启动拼索引 / list / read / search / delete /
+    // review) 面对从未写过记忆的作用域直接返回 null, 不建空目录、不建 fts.db / meta.json。
+    if (!createIfMissing && !storageDirExists && !needsCustomMigration) {
+      const hasLegacyShards = legacyMergePlan !== null
+        && legacyMergePlan.sources.some((dir) => hasLegacyShardsSync(dir));
+      if (!hasLegacyShards) {
+        if (legacyMergePlan && legacyMergePlan.sources.length === 0) {
+          this.mergedSubScopes.add(legacyMergePlan.onceKey);
+        }
+        return null;
+      }
+    }
+
     /*
      * Custom stores (currently Bot Home memory) migrate only durable shard
      * files and retain the old directory for rollback. Derived indexes/SQLite
      * state are rebuilt by store.init(), and existing Home files always win.
      */
-    if (
-      storageDir !== legacyStorageDir
-      && fs.existsSync(legacyStorageDir)
-      && !fs.existsSync(path.join(storageDir, STORAGE_MIGRATION_RECEIPT))
-    ) {
+    if (needsCustomMigration) {
       try {
         fs.mkdirSync(storageDir, { recursive: true });
         this.assertScopeUnchanged(scopeAtEntry);
@@ -738,19 +798,10 @@ export class MakerMemoryManager {
     fs.mkdirSync(storageDir, { recursive: true });
     removeLinkedDatabaseFilesSync(dbPath);
 
-    // 旧记忆并入: 仓库子目录名下的并入仓库根, 一次性对话目录名下的并入账号级
-    // (伙伴 / SSH 没有这类旧数据)。
-    if (!independentScope && !absWorkdir.startsWith(SSH_SCOPE_KEY_PREFIX)) {
-      if (userScope) await this.mergeProjectlessIntoUser(rootAtEntry, storageDir, scopeAtEntry);
-      else await this.mergeLegacySubScopes(absWorkdir, rootAtEntry, storageDir, scopeAtEntry);
-      // 并入里有 git 探测的 await: 与上方同一组屏障复核后才打开 SQLite。
-      this.assertScopeUnchanged(scopeAtEntry);
-      if (this.resetInFlight > 0) {
-        throw new MemoryError('not-ready', 'memory reset started; retry shortly');
-      }
-      if (this.poolGeneration !== generationAtEntry) {
-        throw new MemoryError('not-ready', 'memory reset completed; retry against current state');
-      }
+    // 旧记忆并入落盘: 仓库子目录名下的并入仓库根, 一次性对话目录名下的并入账号级。
+    if (legacyMergePlan) {
+      this.mergeScopeDirsSync(legacyMergePlan.sources, storageDir, legacyMergePlan.mergedInto);
+      this.mergedSubScopes.add(legacyMergePlan.onceKey);
     }
 
     const db = this.deps.sqliteFactory(dbPath);
@@ -899,16 +950,23 @@ export class MakerMemoryManager {
     // 项目记忆放在项目文件夹里的 (伙伴的项目): 那一份由模型按需用文件工具读, 索引不进提示词
     // (cindy-bots-runtime.md「项目文件优先」); 提示词里只有账号级那一份。
     const projectInFolder = scopes.project !== null && this.getProjectMemoryDirectory(scopes.project) !== undefined;
-    if (!scopes.user) return projectInFolder ? '' : (await this.getStore(scopeKey)).getIndex();
+    if (!scopes.user) {
+      if (projectInFolder) return '';
+      const store = await this.getStore(scopeKey, { createIfMissing: false });
+      return store ? store.getIndex() : renderMemoryIndex([]);
+    }
     // 两份索引分两次打开 store, 每次打开都只按「当时」的账号校验自己; 中间账号若切换,
     // 会拼出旧账号的账号级记忆加新账号的项目记忆。入口先绑定账号, 返回前复核。
     this.ensureOwnerScope();
     const scopeAtEntry = this.deps.ownerScopeKey?.() ?? null;
     // withholdUser: 对话里别人也能说话的任务 (群聊等) 不把账号级索引写进提示词 —— 索引里是
     // 每条记忆的标题和摘要, 写进去就等于交给了对话里的每个人。记忆本身仍可用工具读写。
+    const userStore = options.withholdUser === true
+      ? null
+      : await this.getStore(scopes.user, { createIfMissing: false });
     const user = options.withholdUser === true
       ? WITHHELD_USER_INDEX
-      : (await (await this.getStore(scopes.user)).getIndex()).replace(
+      : (userStore ? await userStore.getIndex() : renderMemoryIndex([])).replace(
           MEMORY_INDEX_HEADING,
           USER_INDEX_HEADING,
         );
@@ -916,7 +974,8 @@ export class MakerMemoryManager {
       this.assertScopeUnchanged(scopeAtEntry);
       return user;
     }
-    const project = (await (await this.getStore(scopes.project)).getIndex()).replace(
+    const projectStore = await this.getStore(scopes.project, { createIfMissing: false });
+    const project = (projectStore ? await projectStore.getIndex() : renderMemoryIndex([])).replace(
       MEMORY_INDEX_HEADING,
       PROJECT_INDEX_HEADING,
     );
@@ -947,8 +1006,15 @@ export class MakerMemoryManager {
     };
     const userDir = path.join(root, USER_MEMORY_SUBDIR);
     if (this.deps.isProjectlessScope && this.resetInFlight === 0) {
-      await fsSync.promises.mkdir(userDir, { recursive: true });
-      await this.mergeProjectlessIntoUser(root, userDir, scopeAtEntry);
+      const plan = await this.findProjectlessLegacySources(root);
+      if (plan) {
+        this.assertScopeUnchanged(scopeAtEntry);
+        if (plan.sources.some((dir) => hasLegacyShardsSync(dir))) {
+          await fsSync.promises.mkdir(userDir, { recursive: true });
+          this.mergeScopeDirsSync(plan.sources, userDir, plan.mergedInto);
+        }
+        this.mergedSubScopes.add(plan.onceKey);
+      }
     }
     const scopes: Array<{ scopeKey: string; kind: 'user' | 'project'; count: number }> = [
       { scopeKey: USER_MEMORY_SCOPE_KEY, kind: 'user', count: await countCurated(userDir) },
@@ -982,23 +1048,21 @@ export class MakerMemoryManager {
   }
 
   /**
-   * 把仓库子目录名下的旧记忆并入仓库根。
+   * 扫描应并入仓库根的旧子目录记忆 (只读, 不建目标目录)。
    *
    * 项目记忆原先按 cwd 隔离, 同一仓库的子目录各有一个目录; 现在归到仓库根
    * (scope-resolver.ts), 不并入的话用户升级后那些记忆再也不会被读到。只并入
    * **今天解析到本仓库**的目录: 嵌套的独立仓库不动; 已经不存在的目录按它最近一层
    * 还在的上级目录判断。
-   * 来源目录只留回执, 文件保留备查; 同名但内容不同的分片换名并入, 不覆盖。
    * 每个作用域每个进程只扫一次。
    */
-  private async mergeLegacySubScopes(
+  private async findLegacySubScopeSources(
     scopeKey: string,
     ownerRoot: string,
     storageDir: string,
-    scopeAtEntry: string | null,
-  ): Promise<void> {
+  ): Promise<{ sources: string[]; onceKey: string; mergedInto: string } | null> {
     const onceKey = `${ownerRoot}\n${scopeKey}`;
-    if (this.mergedSubScopes.has(onceKey)) return;
+    if (this.mergedSubScopes.has(onceKey)) return null;
     const memoryRoot = path.join(ownerRoot, MEMORY_SUBDIR);
     const fold = (p: string) => (process.platform === 'win32' ? p.toLowerCase() : p);
     const prefix = fold(scopeKey.endsWith(path.sep) ? scopeKey : scopeKey + path.sep);
@@ -1006,7 +1070,7 @@ export class MakerMemoryManager {
     try {
       entries = await fsSync.promises.readdir(memoryRoot);
     } catch {
-      return;
+      return null;
     }
     // 主工作树根恒有 `.git` (目录, 或 separate-git-dir / worktree 的指针文件)。
     const isRepositoryRoot = fsSync.existsSync(path.join(scopeKey, '.git'));
@@ -1029,33 +1093,24 @@ export class MakerMemoryManager {
       const resolved = await resolveMemoryScopeKey(probe).catch(() => probe);
       if (fold(resolved) === fold(scopeKey)) sources.push(dir);
     }
-    // 探测的 await 之后、落盘之前复核; 之后的拷贝与回执全是同步调用, 不再让出事件循环。
-    this.assertScopeUnchanged(scopeAtEntry);
-    this.mergeScopeDirsSync(sources, storageDir, scopeKey);
-    this.mergedSubScopes.add(onceKey);
+    return { sources, onceKey, mergedInto: scopeKey };
   }
 
   /**
-   * 把不属于任何项目的目录 (一次性对话) 名下的旧记忆并入账号级。
-   *
-   * 这类任务现在只读写账号级记忆 (memoryScopesFor), 旧版本记在对话目录名下的内容
-   * 不并入就再也读不到。规则同 mergeLegacySubScopes: 来源保留并留回执, 同名不同内容
-   * 换名并入, 每个进程只扫一次。
+   * 扫描应并入账号级记忆的旧一次性对话目录 (只读, 不建目标目录)。
    */
-  private async mergeProjectlessIntoUser(
+  private async findProjectlessLegacySources(
     ownerRoot: string,
-    storageDir: string,
-    scopeAtEntry: string | null,
-  ): Promise<void> {
+  ): Promise<{ sources: string[]; onceKey: string; mergedInto: string } | null> {
     const isProjectless = this.deps.isProjectlessScope;
     const onceKey = `${ownerRoot}\n${USER_MEMORY_SCOPE_KEY}`;
-    if (!isProjectless || this.mergedSubScopes.has(onceKey)) return;
+    if (!isProjectless || this.mergedSubScopes.has(onceKey)) return null;
     const memoryRoot = path.join(ownerRoot, MEMORY_SUBDIR);
     let entries: string[];
     try {
       entries = await fsSync.promises.readdir(memoryRoot);
     } catch {
-      return;
+      return null;
     }
     const sources: string[] = [];
     for (const entry of entries) {
@@ -1063,9 +1118,7 @@ export class MakerMemoryManager {
       const absPath = await readUnmergedScopePath(dir);
       if (absPath !== null && isProjectless(absPath)) sources.push(dir);
     }
-    this.assertScopeUnchanged(scopeAtEntry);
-    this.mergeScopeDirsSync(sources, storageDir, USER_MEMORY_SCOPE_KEY);
-    this.mergedSubScopes.add(onceKey);
+    return { sources, onceKey, mergedInto: USER_MEMORY_SCOPE_KEY };
   }
 
   /** 逐个来源并入并留回执; 全是同步调用, 调用方在此之前已复核账号边界。 */
@@ -1096,7 +1149,8 @@ export class MakerMemoryManager {
 
   /** 清空某 workdir 全部 memory (UI 调) — 清理路径, 绕过 disabled 检查 */
   async resetWorkdir(absWorkdir: string): Promise<{ removedCount: number }> {
-    const store = await this.getStore(absWorkdir, { skipDisabledCheck: true });
+    const store = await this.getStore(absWorkdir, { skipDisabledCheck: true, createIfMissing: false });
+    if (!store) return { removedCount: 0 };
     return store.resetAll();
   }
 
@@ -1286,7 +1340,9 @@ export class MakerMemoryManager {
     const records: Array<MemoryRecord & { scope: 'user' | 'project' }> = [];
     for (const [scope, key] of [['user', scopes.user], ['project', scopes.project]] as const) {
       if (!key) continue;
-      for (const record of await (await this.getStore(key)).list()) records.push({ ...record, scope });
+      const store = await this.getStore(key, { createIfMissing: false });
+      if (!store) continue;
+      for (const record of await store.list()) records.push({ ...record, scope });
     }
     if (records.length === 0) {
       return { suggestions: 'No memories in this workdir yet.' };

@@ -27,6 +27,6 @@ export function registerMemoryScopesTool(registry: MemoryToolRegistry, deps: Mem
           project: scope.kind === 'project' ? scope.scopeKey : null,
           count: scope.count,
           current: scope.kind === 'project' && scope.scopeKey === ctx.scopes.project,
-        })), { accountWide: true }),
+        })), { accountWide: true, createIfMissing: false }),
   });
 }

@@ -166,10 +166,10 @@ export class MakerMemoryStore {
     return records;
   }
 
-  async read(filename: string): Promise<MemoryRecord> {
+  async read(filename: string, opts?: { allowSeparatorFallback?: boolean }): Promise<MemoryRecord> {
     this.assertScopeOk();
     await this.init();
-    const rec = await this.storage.read(filename);
+    const rec = await this.storage.read(filename, opts);
     this.assertScopeOk();
     return rec;
   }
