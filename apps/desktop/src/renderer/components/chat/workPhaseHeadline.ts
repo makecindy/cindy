@@ -6,6 +6,7 @@ import remarkParse from 'remark-parse';
 import { unified } from 'unified';
 
 const parser = unified()
+  .data('micromarkExtensions', [{ disable: { null: ['htmlFlow', 'htmlText'] } }])
   .use(remarkParse)
   .use(remarkGfm, { singleTilde: false })
   .use(remarkCjkFriendly)

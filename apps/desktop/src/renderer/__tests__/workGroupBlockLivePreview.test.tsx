@@ -300,9 +300,9 @@ describe('running work fold (P4-2)', () => {
     vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     const onJump = vi.fn();
     render(samplingTimeline([message('u1', 'user', 'Fix the build'),
-      segment('t1', 'git status', 'clean'), message('h1', 'thinking', '***Inspecting*** `**kwargs`'),
+      segment('t1', 'git status', 'clean'), message('h1', 'thinking', '***Inspecting*** `**kwargs` and Array<T>'),
       segment('t2', 'pnpm build', 'Error: exit code 2'),
-      message('p1', 'assistant', 'The **build *fails***; checking the config.'), segment('t3', 'pnpm test', 'ok'),
+      message('p1', 'assistant', '<Button> **build *fails***; checking the config.'), segment('t3', 'pnpm test', 'ok'),
       message('final', 'assistant', 'Fixed the config.', { turnCompleted: true })], false, onJump));
     const fold = screen.getByTestId('work-summary-t1');
     const [first, second] = [...fold.querySelectorAll<HTMLButtonElement>('.work-rhythm-cluster')];
@@ -331,11 +331,12 @@ describe('running work fold (P4-2)', () => {
     fireEvent.keyDown(document.body, { key: 'Tab' });
     fireEvent.focus(second);
     const card = document.querySelector('[data-work-rhythm-card]')!;
-    expect(card.textContent).toContain('The build fails; checking the config.');
+    expect(card.textContent).toContain('<Button> build fails; checking the config.');
+    expect(second.getAttribute('aria-label')).toContain('<Button> build fails; checking the config.');
     expect(card.textContent).toContain('chat.workGroup.rhythm.openPhase');
     fireEvent.blur(second);
     fireEvent.focus(first);
-    expect(document.querySelector('[data-work-rhythm-card]')?.textContent).toContain('Inspecting **kwargs');
+    expect(document.querySelector('[data-work-rhythm-card]')?.textContent).toContain('Inspecting **kwargs and Array<T>');
   });
 
   it('opens a merged success cluster at its first step even when the fold is already open', () => {

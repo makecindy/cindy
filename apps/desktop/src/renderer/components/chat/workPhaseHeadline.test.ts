@@ -20,6 +20,9 @@ it.each([
   ['\\*literal\\* and **unfinished', '*literal* and **unfinished'],
   ['~~~sh\n```\nignored\n~~~\n\n***\nFirst line\n**Second**', 'First line'],
   ['First line  \n**Second**', 'First line'],
+  ['**检查** Array<string> 与 Map<Key, Array<Value>>', '检查 Array<string> 与 Map<Key, Array<Value>>'],
+  ['<Button>\n**Second**', '<Button>'],
+  ['Update <https://example.com/docs>', 'Update https://example.com/docs'],
   ['```sh\nonly code\n```', ''],
   ['\n\n', ''],
 ])('titles a phase with the first line of its narration as plain text: %#', (markdown, headline) => {
