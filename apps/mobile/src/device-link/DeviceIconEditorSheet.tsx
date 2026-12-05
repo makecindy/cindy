@@ -26,7 +26,8 @@ import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
 import { fontWeight, iconSize, iconStroke, motionDuration, motionEasing, radius, spacing, textStyles } from '@/theme/tokens';
 import { MobileDeviceIcon } from './MobileDeviceIcon';
 import {
-  getMobileDeviceCustomIcon,
+  currentMobileDeviceIconAccountKey,
+  hydrateMobileDeviceIcons,
   isOfficialCloudDevice,
   setMobileDeviceCustomIcon,
 } from './mobileDeviceIconStore';
@@ -94,6 +95,7 @@ export function DeviceIconEditorSheet({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [initial, setInitial] = useState<DeviceCustomIcon | null>(null);
+  const [loadedTarget, setLoadedTarget] = useState<string | null>(null);
   const [icon, setIcon] = useState<DeviceCustomIcon | null>(null);
   const [uploadedImage, setUploadedImage] = useState<DeviceCustomIcon | null>(null);
   const [busy, setBusy] = useState(false);
@@ -101,6 +103,9 @@ export function DeviceIconEditorSheet({
   const [columns, setColumns] = useState(GRID_DEFAULT_COLUMNS);
   const motion = useReduceMotionEnabled() === false;
   const mounted = useRef(true);
+  const accountKey = currentMobileDeviceIconAccountKey();
+  const deviceId = target?.deviceId;
+  const targetKey = JSON.stringify([accountKey, deviceId]);
 
   useEffect(() => {
     mounted.current = true;
@@ -110,13 +115,22 @@ export function DeviceIconEditorSheet({
   }, []);
 
   useEffect(() => {
-    if (!visible || !target) return;
-    const saved = getMobileDeviceCustomIcon(target.deviceId);
-    setInitial(saved);
-    setIcon(saved);
-    setUploadedImage(isDeviceCustomImage(saved) ? saved : null);
-    setError('');
-  }, [visible, target?.deviceId]);
+    if (!visible || !deviceId) return;
+    let active = true;
+    void hydrateMobileDeviceIcons(accountKey).then((icons) => {
+      if (!active) return;
+      const saved = icons[deviceId] ?? null;
+      setInitial(saved);
+      setIcon(saved);
+      setUploadedImage(isDeviceCustomImage(saved) ? saved : null);
+      setError('');
+      setLoadedTarget(targetKey);
+    });
+    return () => {
+      active = false;
+      setLoadedTarget(null);
+    };
+  }, [accountKey, deviceId, targetKey, visible]);
 
   if (!target) return null;
 
@@ -131,7 +145,8 @@ export function DeviceIconEditorSheet({
     app: target.app,
   });
 
-  const changed = icon !== initial;
+  const ready = loadedTarget === targetKey;
+  const changed = ready && icon !== initial;
   const currentSelectionLabel =
     icon === null
       ? isCloudHost
@@ -214,7 +229,7 @@ export function DeviceIconEditorSheet({
     if (busy || !changed) return;
     setBusy(true);
     try {
-      await setMobileDeviceCustomIcon(target.deviceId, icon);
+      await setMobileDeviceCustomIcon(target.deviceId, icon, accountKey);
       if (mounted.current) onClose();
     } finally {
       if (mounted.current) setBusy(false);
@@ -241,7 +256,7 @@ export function DeviceIconEditorSheet({
         disabled: busy || !changed,
       }}
     >
-      <View style={styles.container}>
+      {ready && <View style={styles.container}>
         <View style={styles.hero}>
           <View style={styles.heroTile}>
             <Reanimated.View
@@ -365,7 +380,7 @@ export function DeviceIconEditorSheet({
             {error}
           </Text>
         ) : null}
-      </View>
+      </View>}
     </FormSheet>
   );
 }

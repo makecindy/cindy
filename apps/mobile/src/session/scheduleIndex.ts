@@ -386,7 +386,10 @@ export function isSessionBoundToScheduleInIndexCache(
   deviceId: string,
   sessionId: string,
 ): boolean {
-  return scheduleBoundSessionsByDevice.get(deviceId)?.sessionIds.has(sessionId) === true;
+  const known = scheduleBoundSessionsByDevice.get(deviceId);
+  return known !== undefined
+    && known.invalidationVersion === getScheduleIndexInvalidationVersion(deviceId)
+    && known.sessionIds.has(sessionId);
 }
 
 export function loadDeviceSessionScheduleIndex(

@@ -7,6 +7,7 @@ import { remoteScheduleEventStore } from '@/scheduler/remoteScheduleEvents';
 import {
   clearSessionScheduleIndexCache,
   invalidateScheduleIndexForDevice,
+  isSessionBoundToScheduleInIndexCache,
   loadSharedSessionScheduleIndex,
   sessionMayHaveScheduleRuns,
 } from '@/session/scheduleIndex';
@@ -50,10 +51,12 @@ describe('task page schedule index gate', () => {
     expect(sessionMayHaveScheduleRuns('mac', 'ordinary', 'desktop')).toBe(false);
     // A run that lands in a task the index did not know about makes that task load.
     remoteScheduleEventStore.apply('mac', { type: 'session-bound', scheduleId: 'nightly', runId: 'r3', sessionId: 'ordinary' });
+    expect(isSessionBoundToScheduleInIndexCache('mac', 'ordinary')).toBe(true);
     expect(sessionMayHaveScheduleRuns('mac', 'ordinary', 'desktop')).toBe(true);
     expect(sessionMayHaveScheduleRuns('mac', 'other', 'desktop')).toBe(false);
     // Automation definitions changed (could rebind a task): unknown until the next index.
     remoteScheduleEventStore.apply('mac', { type: 'changed', scheduleId: 'heartbeat' });
+    expect(isSessionBoundToScheduleInIndexCache('mac', 'ordinary')).toBe(false);
     expect(sessionMayHaveScheduleRuns('mac', 'other', 'desktop')).toBe(true);
     remoteScheduleEventStore.clearDevice('mac');
   });

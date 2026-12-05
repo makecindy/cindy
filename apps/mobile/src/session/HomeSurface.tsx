@@ -456,13 +456,18 @@ const HOME_VIEW_ALL_INSET = 48;
 const CONNECTION_ICON_BUTTON_SIZE = 28;
 const AnimatedPressable = Animated.createAnimatedComponent(Pressable);
 
-function estimateHomeSessionRowHeight(item: RemoteSessionListItem, textMode = false): number {
+function showsHomeSessionScheduleIcon(item: RemoteSessionListItem, showAutomation: boolean): boolean {
+  return showAutomation && (!!item.scheduleInfo || item.session.source === 'scheduler');
+}
+
+function estimateHomeSessionRowHeight(item: RemoteSessionListItem, textMode: boolean, showAutomation: boolean): number {
   // 文字形态整行单行(预览与次级标记并到标题行),与 HomeSessionRow 同口径。
   if (textMode) return HOME_SESSION_SINGLE_LINE_ROW_HEIGHT;
   const running = remoteSessionStore.isSessionRunning(item.session.id)
     || item.scheduleInfo?.running === true
     || item.liveActivity?.phase === 'running';
   const hasPreview = item.automationGroup != null
+    || showsHomeSessionScheduleIcon(item, showAutomation)
     || !!buildRemoteSessionCardPreview(item, { running })?.trim();
   return hasPreview ? HOME_SESSION_ROW_HEIGHT : HOME_SESSION_SINGLE_LINE_ROW_HEIGHT;
 }
@@ -471,8 +476,9 @@ function estimateHomeProjectChildHeight(
   item: RemoteSessionListItem,
   expandedAutomationGroups: ReadonlySet<string>,
   textMode: boolean,
+  showAutomation: boolean,
 ): number {
-  const rowHeight = estimateHomeSessionRowHeight(item, textMode);
+  const rowHeight = estimateHomeSessionRowHeight(item, textMode, showAutomation);
   const group = item.automationGroup;
   if (!group || !expandedAutomationGroups.has(group.key)) return rowHeight;
   const { visibleItems, hiddenCount } = getRemoteSessionPreviewCollapse(group.items, {
@@ -480,7 +486,7 @@ function estimateHomeProjectChildHeight(
     isSessionRunning: (sessionId) => remoteSessionStore.isSessionRunning(sessionId),
   });
   const childrenHeight = visibleItems.reduce(
-    (height, child) => height + estimateHomeSessionRowHeight(child, textMode),
+    (height, child) => height + estimateHomeSessionRowHeight(child, textMode, showAutomation),
     0,
   );
   return rowHeight
@@ -5835,15 +5841,17 @@ function ProjectRow({
           : null,
   ].filter(Boolean).join(', ');
   const projectHeaderHeight = useSharedValue(HOME_PROJECT_HEADER_HEIGHT);
-  const textMode = useHomeRowDisplay().viewMode === 'text';
+  const { viewMode, taskInfoFields } = useHomeRowDisplay();
+  const textMode = viewMode === 'text';
+  const showAutomation = taskInfoFields.includes('automation');
   const projectRef = useAnimatedRef<ViewInstance>();
   const prepareDisclosure = useDisclosurePrepare();
   const [windowAnchor, setWindowAnchor] = useState(0);
   const projectLayoutRevision = useSharedValue(0);
   const estimatedChildHeights = useMemo(() => {
     const expandedKeys = new Set(expandedAutomationGroups);
-    return visibleSessions.map((item) => estimateHomeProjectChildHeight(item, expandedKeys, textMode));
-  }, [expandedAutomationGroups, homeStatusVersion, textMode, visibleSessions]);
+    return visibleSessions.map((item) => estimateHomeProjectChildHeight(item, expandedKeys, textMode, showAutomation));
+  }, [expandedAutomationGroups, homeStatusVersion, showAutomation, textMode, visibleSessions]);
   const estimatedChildOffsets = useMemo(
     () => buildHomeProjectChildOffsets(estimatedChildHeights),
     [estimatedChildHeights],
@@ -6567,8 +6575,7 @@ function HomeSessionRowInner({
   const showDraftIndicator = readBooleanField(item.session, 'hasDraft')
     || readBooleanField(item.session, 'hasPausedQueue')
     || readBooleanField(item.session, 'composerDraft');
-  const showSchedule = !!item.scheduleInfo || item.session.source === 'scheduler';
-  const showScheduleIcon = showSchedule && rowIdentity.showAutomation;
+  const showScheduleIcon = showsHomeSessionScheduleIcon(item, rowIdentity.showAutomation);
   // 对齐桌面多绑定语义:只有同一会话的所有 schedule 都 paused / expired，
   // 才在 Timer 固定槽位叠 Pause 角标；任一 active 绑定仍保留普通 Timer。
   const scheduleStopped = item.scheduleInfo?.allSchedulesStopped === true;
@@ -7009,8 +7016,10 @@ function AutomationGroupChildren({
   // A project can retain many expanded automation groups. Preload nearby runs
   // after layout instead of multiplying every project slot by a child window.
   const [windowAnchor, setWindowAnchor] = useState(-1);
-  const textMode = useHomeRowDisplay().viewMode === 'text';
-  const childOffsets = buildHomeProjectChildOffsets(visibleItems.map((child) => estimateHomeSessionRowHeight(child, textMode)));
+  const { viewMode, taskInfoFields } = useHomeRowDisplay();
+  const textMode = viewMode === 'text';
+  const showAutomation = taskInfoFields.includes('automation');
+  const childOffsets = buildHomeProjectChildOffsets(visibleItems.map((child) => estimateHomeSessionRowHeight(child, textMode, showAutomation)));
   const windowingEnabled = shouldWindowHomeProjectChildren({
     collapsed: false, itemCount: visibleItems.length,
     scrollTrackingAvailable: viewport !== null, threshold: PROJECT_CHILD_WINDOW_THRESHOLD,

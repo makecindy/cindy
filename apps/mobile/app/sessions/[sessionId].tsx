@@ -12061,7 +12061,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               } : undefined}
               automation={!isDeviceAccessRevoked && !isSharedTaskAccessRevoked && !sessionManagedByHost && !!deviceId && (
                 currentSession?.source === 'scheduler'
-                || (scheduleFailure?.source === scheduleNoticeSource && !!scheduleFailure.run)
                 || isSessionBoundToScheduleInIndexCache(deviceId, sessionId)
               ) ? {
                 label: t('devices.list.menu.groupAutomation'),
