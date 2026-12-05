@@ -60,26 +60,29 @@ function decodeText(value: string): string {
   });
 }
 
-/** Sanitized card HTML to plain text: block ends become line breaks. */
-function cardText(html: string, inlineLinks: boolean): string {
+function projectCardText(html: string, tagText: (tag: string) => string): string {
   // Repeat until nothing changes, so pieces left behind by one pass cannot join into a new tag.
   let stripped = html;
   let previous: string;
   do {
     previous = stripped;
-    stripped = stripped.replace(/<[^>]+>/g, (tag) => {
-      // Keep destinations and image descriptions readable without an executable link. When the
-      // plugin may open links, the phone gets the link as its own control, so the text keeps only
-      // the link's words instead of a raw address in front of them.
-      const link = / data-ghost-link="([^"]*)"/.exec(tag)?.[1];
-      const alt = /^<img\b/i.test(tag) ? / alt="([^"]*)"/.exec(tag)?.[1] : undefined;
-      if (link) return inlineLinks && isGhostCardLinkAllowed(decodeText(link)) ? '' : ` ${link} `;
-      if (alt) return ` ${alt} `;
-      return /^(?:<br\b|<hr\b|<\/(?:p|div|h[1-4]|li|tr|section|header|footer|blockquote|pre)\b)/i.test(tag) ? '\n' : /^<\/(?:td|th)\b/i.test(tag) ? '\t' : '';
-    });
+    stripped = stripped.replace(/<[^>]+>/g, tagText);
   } while (stripped !== previous);
-  return decodeText(stripped)
-    .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  return decodeText(stripped);
+}
+
+/** Sanitized card HTML to plain text: block ends become line breaks. */
+function cardText(html: string, inlineLinks: boolean): string {
+  return projectCardText(html, (tag) => {
+    // Keep destinations and image descriptions readable without an executable link. When the
+    // plugin may open links, the phone gets the link as its own control, so the text keeps only
+    // the link's words instead of a raw address in front of them.
+    const link = / data-ghost-link="([^"]*)"/.exec(tag)?.[1];
+    const alt = /^<img\b/i.test(tag) ? / alt="([^"]*)"/.exec(tag)?.[1] : undefined;
+    if (link) return inlineLinks && isGhostCardLinkAllowed(decodeText(link)) ? '' : ` ${link} `;
+    if (alt) return ` ${alt} `;
+    return /^(?:<br\b|<hr\b|<\/(?:p|div|h[1-4]|li|tr|section|header|footer|blockquote|pre)\b)/i.test(tag) ? '\n' : /^<\/(?:td|th)\b/i.test(tag) ? '\t' : '';
+  }).replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 
 function stripStyleAndScript(html: string): string {
@@ -610,7 +613,7 @@ export function projectGhostCardActions(
     const inner = after.slice(0, after.indexOf(`</${match[1]}>`) < 0 ? 256 : after.indexOf(`</${match[1]}>`));
     const presentation = structured && rich ? readControlPresentation(inner) : undefined;
     const visibleText = presentation && (presentation.icon || !action) ? cardText(presentation.body, true) : undefined;
-    const label = read('aria-label') ?? (presentation?.icon ? visibleText ?? '' : decodeText(inner.replace(/<[^>]+>/g, '')).trim()).slice(0, 512);
+    const label = read('aria-label') ?? (presentation?.icon ? visibleText ?? '' : projectCardText(inner, () => '').trim()).slice(0, 512);
     const disclosureState = read('data-ghost-disclosure');
     const disclosure = disclosureState === 'open' || disclosureState === 'closed' ? disclosureState : undefined;
     const hints: Partial<RemotePluginCardAction> = structured && rich ? {
