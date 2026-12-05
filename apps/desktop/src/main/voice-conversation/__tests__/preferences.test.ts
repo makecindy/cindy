@@ -4,6 +4,7 @@ import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
 import {
   companionVoicePreference,
   globalVoicePreference,
+  reconcileRealtimeTierVoicePreference,
   resolveEffectiveVoiceCallConfig,
   updateCompanionVoiceOverride,
   updateCompanionVoicePreference,
@@ -637,6 +638,63 @@ it('persists server-switchable realtime tiers without snapshotting modelId and d
       speechModels: [],
     }).realtimeSelection,
   ).toMatchObject({ modelId: 'gpt-realtime-2.2', voice: 'cedar', speed: 1.4 });
+});
+
+it('replaces a stale cross-vendor tier voice when only the new speed is saved', () => {
+  const makeGuide = (
+    voices: string[],
+    defaultVoiceId: string,
+  ): NonNullable<RealtimeVoiceModel['realtimeVoice']> => ({
+    voices: voices.map((id) => ({ id, name: id })),
+    defaultVoiceId,
+    speed: { min: 0.25, max: 1.5, default: 1.1 },
+    tools: { supported: true },
+    inputTranscription: { supported: false },
+  });
+  const makeModel = (
+    id: string,
+    realtimeVoice: NonNullable<RealtimeVoiceModel['realtimeVoice']>,
+  ): RealtimeVoiceModel => ({
+    id,
+    name: id,
+    providerId: 'xd',
+    providerName: 'Cindy AI',
+    protocol: 'openai-realtime',
+    protocolLocked: true,
+    recommendedTier: 'pro',
+    realtimeVoice,
+  });
+  const qwen = makeModel('qwen-audio-3.1-realtime-plus', makeGuide(['Cherry', 'longanqian'], 'longanqian'));
+  const openai = makeModel('gpt-realtime-2.1', makeGuide(['marin', 'cedar'], 'marin'));
+
+  let settings = normalizeVoiceInputSettings({});
+  settings = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimeTierPreference(settings, 'pro', { voice: 'Cherry', speed: 1.4 }),
+  });
+  // The server moved Pro to OpenAI: the view already shows marin and default speed.
+  expect(
+    resolveEffectiveVoiceCallConfig({ settings, realtimeModels: [openai], speechModels: [] })
+      .realtimeSelection,
+  ).toMatchObject({ modelId: 'gpt-realtime-2.1', voice: 'marin', speed: 1.1 });
+
+  // A speed-only save rewrites the unsupported voice, so the new speed applies.
+  const reconciled = normalizeVoiceInputSettings({
+    ...settings,
+    ...reconcileRealtimeTierVoicePreference(settings, 'pro', { speed: 0.8 }, [openai]),
+  });
+  expect(reconciled.realtimeTierVoicePreferences).toEqual({ pro: { voice: 'marin', speed: 0.8 } });
+  expect(
+    resolveEffectiveVoiceCallConfig({ settings: reconciled, realtimeModels: [openai], speechModels: [] })
+      .realtimeSelection,
+  ).toMatchObject({ modelId: 'gpt-realtime-2.1', voice: 'marin', speed: 0.8 });
+
+  // A still-supported saved voice is preserved when only the speed changes.
+  const kept = normalizeVoiceInputSettings({
+    ...settings,
+    ...reconcileRealtimeTierVoicePreference(settings, 'pro', { speed: 0.8 }, [qwen]),
+  });
+  expect(kept.realtimeTierVoicePreferences).toEqual({ pro: { voice: 'Cherry', speed: 0.8 } });
 });
 
 it('keeps a migrated legacy alias voice and speed when a tier preference is first saved', () => {

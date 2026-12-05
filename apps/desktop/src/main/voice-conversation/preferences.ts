@@ -164,6 +164,35 @@ export function updateGlobalRealtimeTierPreference(
   };
 }
 
+/**
+ * Apply a recommended-tier preference update and drop a persisted voice that
+ * the tier's current model no longer supports. After a cross-vendor switch the
+ * UI shows the new model's default voice; without this reconciliation a later
+ * speed-only save would keep the stale voice and every resolution would reset
+ * the user's speed back to the model default.
+ */
+export function reconcileRealtimeTierVoicePreference(
+  settings: VoiceInputSettings,
+  tier: RealtimeVoiceTier | null,
+  voicePref: RealtimeVoiceTierVoicePreference | null | undefined,
+  models: readonly RealtimeVoiceModel[],
+): Partial<VoiceInputSettings> {
+  const patch = updateGlobalRealtimeTierPreference(settings, tier, voicePref);
+  if (tier === null) return patch;
+  const preferences = patch.realtimeTierVoicePreferences;
+  const preference = preferences?.[tier];
+  if (!preference?.voice) return patch;
+  const guide = resolveDefaultRealtimeModel(models, tier)?.realtimeVoice;
+  if (!guide || guide.voices.some((option) => option.id === preference.voice)) return patch;
+  return {
+    ...patch,
+    realtimeTierVoicePreferences: {
+      ...preferences,
+      [tier]: { ...preference, voice: guide.defaultVoiceId },
+    },
+  };
+}
+
 export function updateGlobalRealtimePreference(
   settings: VoiceInputSettings,
   selection: RealtimeVoiceSelection | null,

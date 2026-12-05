@@ -65,6 +65,7 @@ import {
   resolveEffectiveVoiceCallConfig,
   updateCompanionVoiceOverride,
   updateCompanionVoicePreference,
+  reconcileRealtimeTierVoicePreference,
   updateGlobalOpeningGreeting,
   updateGlobalRealtimePreference,
   updateGlobalRealtimeTierPreference,
@@ -329,7 +330,12 @@ export function registerVoiceConversationIpc(deps: {
             : (globalVoicePreference(next).realtimeTier ?? 'standard');
         Object.assign(
           mergedPatch,
-          updateGlobalRealtimeTierPreference(next, tier, patch.realtimeTierVoice),
+          reconcileRealtimeTierVoicePreference(
+            next,
+            tier,
+            patch.realtimeTierVoice,
+            realtimeModels(catalogDeps()),
+          ),
         );
       }
       if ('realtimeSelection' in patch && patch.realtimeSelection !== undefined) {
@@ -560,8 +566,16 @@ export function registerVoiceConversationIpc(deps: {
         }
       }
     }
+    const settings = deps.getSettings();
     return globalVoicePreference(
-      deps.updateSettings(updateGlobalRealtimeTierPreference(deps.getSettings(), tier, voicePref)),
+      deps.updateSettings(
+        reconcileRealtimeTierVoicePreference(
+          settings,
+          tier,
+          voicePref,
+          realtimeModels(catalogDeps()),
+        ),
+      ),
     );
   });
   handle('set-global-realtime', (_event, value) => {
