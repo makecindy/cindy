@@ -13471,7 +13471,10 @@
         "label": "点名同伴",
         "allBots": "诸同伴",
         "groupBuddyTag": "群中同伴",
-        "allBotsHint": "仅同伴"
+        "allBotsHint": "仅同伴",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "启私谈",
+        "copyName": "录其名"
       },
       "composer": {
         "label": "群议之讯",

@@ -1643,5 +1643,69 @@ describe('chat interaction controls', () => {
       expect(two.mentions).toEqual({ all: false, botIds: second });
       expect(two.clientId === one.clientId).toBe(reused);
     });
+
+    // Feature: clicking a message author's avatar/name in a topic directly mentions them in the
+    // topic composer without hover popovers; right-clicking opens the member action menu.
+    it('mentions on avatar/name click and opens the member context menu on right-click in a topic', async () => {
+      const roster = [
+        { botId: 'me', actorId: 'me', name: 'Me', actorKind: 'human' as const, isSelf: true, status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'peer-1', actorId: 'peer-1', name: 'Human', actorKind: 'human' as const, isSelf: false, role: 'admin' as const, department: 'Design', status: 'active' as const, avatar: '', avatarColor: '' },
+        { botId: 'bot-1', actorId: 'bot-1', name: 'Bo', actorKind: 'bot' as const, isOwned: true, status: 'active' as const, avatar: '', avatarColor: '' },
+      ];
+      const rootMsg = { ...message, authorBotId: 'peer-1', authorName: 'Human' };
+      const replyMsg = { ...message, id: 'reply-bot', sequence: 2, authorKind: 'bot' as const, isSelf: false, authorBotId: 'bot-1', authorName: 'Bo', content: 'Checking now', reactions: [] };
+      mocks.thread.mockResolvedValue({ ok: true, root: rootMsg, replies: [replyMsg], hasMore: false });
+      const openBotChat = vi.fn();
+      render(
+        <ChatThreadPanel
+          group={{ ...group, members: roster } as unknown as BotGroupDetail}
+          rootId="root"
+          onOpenBotChat={openBotChat}
+          canOpenBotChat={member => member?.botId === 'bot-1'}
+          onClose={vi.fn()}
+        />,
+      );
+      await screen.findByText('Checking now');
+      const input = screen.getByRole('textbox', { name: k('replyPlaceholder') }) as HTMLTextAreaElement;
+
+      // Left-click root author avatar inserts @Human without creating a hover card.
+      const avatars = screen.getAllByTestId('bot-group-author-avatar-mention');
+      fireEvent.pointerMove(avatars[0]!);
+      expect(document.querySelector('[data-bot-group-mention-card]')).toBeNull();
+      fireEvent.click(avatars[0]!);
+      expect(input.value).toBe('@Human ');
+
+      // Immediate repeat click on the same author name does not duplicate @Human.
+      const names = screen.getAllByTestId('bot-group-author-name-mention');
+      fireEvent.click(names[0]!);
+      expect(input.value).toBe('@Human ');
+
+      // Left-click the bot's name appends @Bo after @Human.
+      fireEvent.click(names[1]!);
+      expect(input.value).toBe('@Human @Bo ');
+
+      // Right-click opens the member context menu with @, Open direct chat, and Copy name.
+      fireEvent.contextMenu(names[1]!, { clientX: 120, clientY: 160 });
+      const menu = await screen.findByTestId('bot-group-member-context-menu');
+      expect(within(menu).getByRole('menuitem', { name: 'bots.groupChat.mention.memberAction' })).toBeTruthy();
+      expect(within(menu).getByRole('menuitem', { name: 'bots.groupChat.mention.copyName' })).toBeTruthy();
+      fireEvent.click(within(menu).getByRole('menuitem', { name: 'bots.groupChat.mention.openDirectChat' }));
+      expect(openBotChat).toHaveBeenCalledWith(expect.objectContaining({ botId: 'bot-1' }));
+    });
+
+    it('disables left-click mention in an archived topic while keeping right-click copy name', async () => {
+      const roster = [
+        { botId: 'peer-1', actorId: 'peer-1', name: 'Human', actorKind: 'human' as const, isSelf: false, status: 'active' as const, avatar: '', avatarColor: '' },
+      ];
+      mocks.thread.mockResolvedValue({ ok: true, root: { ...message, authorBotId: 'peer-1', authorName: 'Human' }, replies: [], hasMore: false });
+      render(<ChatThreadPanel group={{ ...group, archived: true, members: roster } as unknown as BotGroupDetail} rootId="root" onClose={vi.fn()} />);
+      await screen.findByText('Root message');
+      expect(screen.queryByTestId('bot-group-author-avatar-mention')).toBeNull();
+      expect(screen.queryByTestId('bot-group-author-name-mention')).toBeNull();
+      fireEvent.contextMenu(screen.getByText('Human'), { clientX: 80, clientY: 90 });
+      const menu = await screen.findByTestId('bot-group-member-context-menu');
+      expect(within(menu).queryByRole('menuitem', { name: 'bots.groupChat.mention.memberAction' })).toBeNull();
+      expect(within(menu).getByRole('menuitem', { name: 'bots.groupChat.mention.copyName' })).toBeTruthy();
+    });
   });
 });

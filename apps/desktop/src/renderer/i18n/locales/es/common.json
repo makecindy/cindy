@@ -13662,7 +13662,10 @@
         "label": "Menciona a un amigo",
         "allBots": "Todos los amigos",
         "groupBuddyTag": "Amigo del grupo",
-        "allBotsHint": "Solo amigos"
+        "allBotsHint": "Solo amigos",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "Abrir chat directo",
+        "copyName": "Copiar nombre"
       },
       "composer": {
         "label": "Mensaje de chat grupal",

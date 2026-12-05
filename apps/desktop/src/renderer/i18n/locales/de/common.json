@@ -13540,7 +13540,10 @@
         "label": "Freund erwähnen",
         "allBots": "Alle Freunde",
         "groupBuddyTag": "Gruppenfreund",
-        "allBotsHint": "Nur Freunde"
+        "allBotsHint": "Nur Freunde",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "Direktchat öffnen",
+        "copyName": "Namen kopieren"
       },
       "composer": {
         "label": "Gruppenchat-Nachricht",

@@ -13471,7 +13471,10 @@
         "label": "仲間をメンション",
         "allBots": "すべての仲間",
         "groupBuddyTag": "グループの仲間",
-        "allBotsHint": "仲間のみ"
+        "allBotsHint": "仲間のみ",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "ダイレクトチャットを開く",
+        "copyName": "名前をコピー"
       },
       "composer": {
         "label": "グループチャットのメッセージ",

@@ -13471,7 +13471,10 @@
         "label": "點名夥伴",
         "allBots": "所有夥伴",
         "groupBuddyTag": "群夥伴",
-        "allBotsHint": "僅夥伴"
+        "allBotsHint": "僅夥伴",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "開啟私聊",
+        "copyName": "複製名稱"
       },
       "composer": {
         "label": "群聊訊息",
