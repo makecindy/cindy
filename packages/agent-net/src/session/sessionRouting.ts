@@ -111,7 +111,25 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     target.closeLink?.(dst, 'transport-timeout');
   };
   target.onPeerSendProgress?.((peer) => tryRetireSupersededTarget(peer));
-  const invoke: Routed['invoke'] = (dst, payload, timeoutMs, options) => {
+  const invoke: Routed['invoke'] = async (dst, payload, timeoutMs, options) => {
+    if (options?.cancelBeforeWrite) {
+      options.cancelBeforeWrite.throwIfAborted();
+      // Agent-Net admission cannot cancel this signal. Never wait for a
+      // session, transfer the request to it, or bypass an already-owned route.
+      const ready = () => !outboundBySession(dst) && target.isLinkReady(dst) && !target.needsLinkRecovery(dst);
+      if (!ready()) throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires a ready Device Link route');
+      const generation = target.getPeerLinkGeneration(dst);
+      return target.invoke(dst, payload, timeoutMs, {
+        ...options,
+        canRerouteBeforeWrite: undefined,
+        beforeDispatch: () => {
+          options.beforeDispatch?.();
+          if (!ready() || target.getPeerLinkGeneration(dst) !== generation) {
+            throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry route changed before admission');
+          }
+        },
+      });
+    }
     // 远程终端始终经 Device Link 传输，不进入 Agent-Net 会话。
     // 当普通控制链路已走 Agent-Net 且就绪、而旧 Device Link 曾显式关闭时，允许复用底层加密
     // Device Link 传输而不触发 LINK_NOT_OPEN；未建立任何控制链路时保持 fail-closed（status 探测除外）。

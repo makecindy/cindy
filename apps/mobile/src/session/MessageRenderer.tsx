@@ -155,7 +155,7 @@ import {
 import { HighlightedCodeText } from './HighlightedCodeText';
 import { buildComposerTouchLayout } from '@/session/composerTouchLayout';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
-import { WorkRhythmBar, WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
+import { WorkOverviewLine, WorkRhythmBar, WorkStepText, WorkTimelineHeading, WorkTimelineTrack, workStepLayout, workStepStatusKey } from './WorkTimeline';
 import { CompactActivityIndicator, ToolActivityRow, toolActivityStyles } from './ToolActivityRow';
 import {
   joinChatQuoteTextSegments,
@@ -181,6 +181,8 @@ import { ModelMismatchNotice } from '@/session/ModelMismatchNotice';
 import { NoticeExplainButton } from '@/session/NoticeExplainSheet';
 import { resolveMobileErrorExplain } from '@/session/chatErrorExplain';
 import { messageCostParts } from '@cindy/maker-shared/usage-cost-details';
+import { streamingSpeechText } from '@cindy/maker-shared/speech-text';
+import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 import { buildMobileMessageMenu, type MobileMessageMenuActionId } from '@/session/messageActionMenu';
 import { isShareableMessage } from '@/session/shareSelectionStore';
 import {
@@ -424,6 +426,7 @@ import {
 import type { ContinuationInFlightProjectionCapability } from '@/session/types';
 import {
   mobileWorkActivityKey,
+  mobileWorkFoldCounts,
   mobileWorkFoldRhythm,
   projectMobileWorkActivities,
   projectLiveMobileWorkActivities,
@@ -4265,14 +4268,21 @@ function MessageBubble({
   const longMessageCollapsed = shouldCollapseLongMessage && !longMessageExpanded;
   // label 走 i18n.t,所以语言必须进依赖:否则用户在任务页挂载期间切语言,菜单会一直
   // 停在切换前的语言,直到 capability 变化或组件重挂。
+  const readAloud = useContext(ReplyReadAloudContext);
+  const readAvailable = Boolean(readAloud);
+  const readableText = useMemo(() => readAvailable && item.message.kind === 'assistant' && item.message.turnCompleted
+    ? streamingSpeechText(copyText, true) : '', [readAvailable, item.message.kind, item.message.turnCompleted, copyText]);
+  const readAction = readAloud && clientId && item.message.kind === 'assistant' && item.message.turnCompleted && !isStreamingAssistant
+    && !item.message.systemCardType && !actions.intermediateProcess && readableText
+    ? (readAloud.messageId === clientId ? 'stopReadAloud' : 'readAloud') : undefined;
   const messageMenu = useMemo(() => buildMobileMessageMenu({
-    canSideChat,
+    readAction, canSideChat,
     canAddToChat,
     canCopyLink,
     canDelete,
     canEditInMenu: editInMenu && !editing,
     canRewind,
-  }), [canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
+  }), [readAction, canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
   const actionBar = useMemo(() => buildMessageActionBarPresentation({
     align: isUser ? 'user' : 'agent',
     canCopy,
@@ -4380,13 +4390,18 @@ function MessageBubble({
   ]);
   const selectMenuAction = useCallback((id: MobileMessageMenuActionId) => {
     if (!clientId) return;
+    if (id === 'read-aloud') return readAloud?.start(clientId);
+    if (id === 'stop-read-aloud') {
+      if (readAloud?.messageId === clientId) return readAloud.stop();
+      return;
+    }
     if (id === 'rewind') return selectControlAction('rewind');
     if (id === 'edit') return selectControlAction('edit');
     if (id === 'delete') return selectControlAction('delete');
     if (id === 'add-to-chat') return actions.onAddMessageToComposer?.(clientId);
     if (id === 'side-chat') return actions.onSideChatMessage?.(copyText);
     actions.onCopyMessageLink?.(clientId);
-  }, [actions, clientId, copyText, selectControlAction]);
+  }, [actions, clientId, copyText, readAloud, selectControlAction]);
   const openMessageActionMenu = useCallback(() => {
     playHaptic('selection');
     if (usesSystemActionMenu()) {
@@ -5728,6 +5743,18 @@ function WorkGroupCard({
   // its current narration and group (`openTail`) below the closed header.
   const summary = item.key.startsWith('work-summary-');
   const rhythm = useMemo(() => (summary ? mobileWorkFoldRhythm(item.children) : ''), [summary, item.children]);
+  // Opened, the fold starts with the step counts that name the ticks; a lone step has no bar.
+  const overview = useMemo(() => {
+    if (!summary || !expanded) return null;
+    const counts = mobileWorkFoldCounts(item.children);
+    const steps = counts.slice(0, 4).reduce((sum, count) => sum + count, 0);
+    return steps < 2 ? null : {
+      counts,
+      total: t('chat.workGroup.rhythm.steps', { count: steps }),
+      labels: (['thinking', 'looking', 'acting', 'editing', 'failed'] as const)
+        .map((kind) => t(`chat.workGroup.rhythm.kind.${kind}`)),
+    };
+  }, [summary, expanded, item.children, t]);
   const tailCount = summary ? Math.max(0, Math.min(item.openTail ?? 0, item.children.length)) : 0;
   // A Host older than the three-line preview sends up to five lines; show the rows a current Host would.
   const hostLines = isStreaming ? item.deferred?.lines : undefined;
@@ -5847,7 +5874,7 @@ function WorkGroupCard({
         title={title}
         heading={<WorkTimelineHeading key={item.key} running={isStreaming} title={title}
           elapsed={isStreaming && startedAtIso ? <WorkGroupElapsed sinceIso={startedAtIso} /> : undefined} />}
-        afterChevron={rhythm ? <WorkRhythmBar rhythm={rhythm} running={isStreaming} /> : undefined}
+        afterChevron={rhythm ? <WorkRhythmBar rhythm={rhythm} /> : undefined}
         layout={layout}
         testID="message.workGroupToggle"
         variant={header.variant}
@@ -5858,6 +5885,7 @@ function WorkGroupCard({
             !timeline.size && styles.rail,
             !timeline.size && { borderLeftWidth: 1, paddingLeft: layout.railPaddingLeft },
           ]}>
+            {overview && !holdLines && <WorkOverviewLine {...overview} />}
             {holdLines && lineRows}
             {item.deferred?.loading && (
               <CompactActivityIndicator color={colors.textTertiary} size={header.iconSize} />
@@ -10869,8 +10897,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   workGroupStack: { gap: 0 },
   workGroupElapsed: {
     color: colors.textTertiary,
-    fontFamily: monoFont,
     fontSize: typeScale.caption,
+    fontVariant: ['tabular-nums'],
     lineHeight: lineHeight.caption,
   },
   workThinkingRow: {
@@ -11029,8 +11057,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   payloadDiffStats: {
     color: colors.textSecondary,
-    fontFamily: monoFont,
     fontSize: typeScale.footnote,
+    fontVariant: ['tabular-nums'],
     lineHeight: lineHeight.bodySmall,
   },
   payloadDiffFilePreviewBlock: {

@@ -32,11 +32,13 @@ import type {
   SearchEvent,
 } from '@cindy/file-browser-core';
 
+import type { AbsFileStat } from './absFile.js';
+
 /** 协议兼容版本:client 与 daemon 严格相等才可用。改动任何请求/响应形状时 +1。 */
-export const FILE_SERVICE_SCHEMA_VERSION = 5;
+export const FILE_SERVICE_SCHEMA_VERSION = 6;
 
 /** 实现版本;含共享扫描器在内的行为变化需 bump,使已安装的远端自动更新。 */
-export const FILE_SERVICE_BUNDLE_VERSION = '0.2.10';
+export const FILE_SERVICE_BUNDLE_VERSION = '0.2.13';
 
 /* ============================== 帧 ============================== */
 
@@ -101,6 +103,8 @@ export const FS_RPC_ERROR_CODES = [
   'SCHEMA_MISMATCH',
   /** 参数缺失/形状不对。 */
   'BAD_REQUEST',
+  /** 路径命中敏感目录黑名单或越出 baseDir 约束。 */
+  'FORBIDDEN',
   /** 远端没有可用 ripgrep(搜索 / 文件名索引的预期降级分支,renderer 按码映射友好文案)。 */
   'RG_UNAVAILABLE',
   /** 未知 method(通常也是版本偏斜的症状)。 */
@@ -185,6 +189,33 @@ export interface FsRpcMethods {
   stat: {
     params: { workdir: string; relPath: string };
     result: FileStat;
+  };
+  /**
+   * 聊天流只读 stat（允许 workdir 之外，受敏感目录黑名单与可选 baseDir 约束；
+   * 支持 `~/` 主目录展开）。不开放列目录或写操作。
+   */
+  statAbs: {
+    params: { absPath: string; baseDir?: string; directoryArchive?: boolean };
+    result: AbsFileStat;
+  };
+  /**
+   * 聊天流只读大文件分片读（允许 workdir 之外，受敏感目录黑名单、可选 baseDir 与
+   * maxBytes 约束，使用 O_NOFOLLOW 打开普通文件）。
+   */
+  readFileChunkAbs: {
+    params: {
+      absPath: string;
+      offset: number;
+      length: number;
+      baseDir?: string;
+      maxBytes?: number;
+    };
+    result: {
+      dataBase64: string;
+      eof: boolean;
+      size: number;
+      mtimeMs: number;
+    };
   };
   writeFile: {
     params: { workdir: string; relPath: string; content: string; expectedResolvedPath?: string };

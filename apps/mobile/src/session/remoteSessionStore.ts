@@ -136,6 +136,9 @@ export const sessionPendingWrites = createPendingWriteTracker();
 // List-only previews reuse the existing counted tracker. Raw rows remain available
 // to details and metadata reconciliation until archive is actually confirmed.
 let sessionListRemovalPreviews = createPendingWriteTracker();
+const EMPTY_INBOX_COMPLETE_PREVIEWS: ReadonlySet<string> = new Set();
+let inboxCompletePreviewCounts = new Map<string, number>();
+let inboxCompletePreviewIdsSnapshot: ReadonlySet<string> = EMPTY_INBOX_COMPLETE_PREVIEWS;
 
 /**
  * 会话元数据写序守卫与出网队列(app 级单例):首页滑动操作与会话详情页菜单是同一组
@@ -1859,6 +1862,7 @@ const SESSION_METADATA_FIELDS = new Set([
   'modelGroupBinding',
   'snoozedUntil',
   'snoozedAt',
+  'inboxHandledAt',
   'imAttached',
   'tags',
   'hasDraft',
@@ -4239,6 +4243,52 @@ export const remoteSessionStore = {
     return () => { release(); refresh(); };
   },
 
+  /**
+   * Optimistically hide a task only from the Inbox pending section while Done settles
+   * (e.g. pinned / active-automation / Orca lead rows that do not archive immediately).
+   * Pinned and other sections keep the task intact; releasing on failure restores it cleanly.
+   */
+  beginInboxCompletePreview(sessionId: string): () => void {
+    const counts = inboxCompletePreviewCounts;
+    counts.set(sessionId, (counts.get(sessionId) ?? 0) + 1);
+    inboxCompletePreviewIdsSnapshot = new Set(counts.keys());
+    bumpHomeStatusVersion();
+    emit();
+    let released = false;
+    return () => {
+      if (released || counts !== inboxCompletePreviewCounts) return;
+      released = true;
+      const remaining = (counts.get(sessionId) ?? 0) - 1;
+      if (remaining > 0) counts.set(sessionId, remaining);
+      else counts.delete(sessionId);
+      inboxCompletePreviewIdsSnapshot = counts.size > 0
+        ? new Set(counts.keys())
+        : EMPTY_INBOX_COMPLETE_PREVIEWS;
+      bumpHomeStatusVersion();
+      emit();
+    };
+  },
+
+  getInboxCompletePreviewIds(): ReadonlySet<string> {
+    return inboxCompletePreviewIdsSnapshot;
+  },
+
+  /** Clear local completed/error attention once explicit mark-read succeeds without racing newer events. */
+  clearSessionAttentionIfUnchanged(
+    sessionId: string,
+    expected: RemoteSessionLiveActivity | null | undefined,
+  ): boolean {
+    if (!expected || expected.phase === 'running' || expected.phase === 'needs-interaction') {
+      return false;
+    }
+    if (sessionLiveActivity.get(sessionId) !== expected) {
+      return false;
+    }
+    const changed = deleteSessionLiveActivity(sessionId);
+    if (changed) emit();
+    return changed;
+  },
+
   applySessionPatch(deviceId: string, sessionId: string, patch: Partial<RemoteSession>): void {
     // Local optimistic removals must fence a late startup cache just like remote pushes,
     // even when the removed row has not reached this shard yet.
@@ -5007,7 +5057,7 @@ export const remoteSessionStore = {
     // Only a reconnect snapshot that actually restores a visible pending card may
     // finalize streaming. A snapshot containing only an already-dismissed stale
     // request must not close the current assistant row.
-    const streamingChanged = options.finalizeStreaming === true && next.length > 0
+    const streamingChanged = options.finalizeStreaming === true && next.some(item => item.request.kind !== 'phone_diagnostics')
       ? flushAndFinalizeRemoteStreamingMessages(sessionId)
       : false;
     // 权威性先落:哪怕内容一字未变(典型是重连后的 [] → []),消费方也必须知道
@@ -5245,8 +5295,9 @@ export const remoteSessionStore = {
     // push 重放 / reseed 在乐观提交窗口内不得复活这张卡(见 inFlightInteractionResolves);
     // 本端已对某 revision 做过决定时,更旧的快照也不得把它带回来(见 interactionRevisionFloors)。
     if (isInteractionResolveSuppressed(sessionId, item)) return;
-    const streamingChanged = flushAndFinalizeRemoteStreamingMessages(sessionId);
-    const reconnectCleared = clearSessionReconnectAttempt(sessionId);
+    const nonBlockingDiagnostics = item.request.kind === 'phone_diagnostics';
+    const streamingChanged = !nonBlockingDiagnostics && flushAndFinalizeRemoteStreamingMessages(sessionId);
+    const reconnectCleared = !nonBlockingDiagnostics && clearSessionReconnectAttempt(sessionId);
     const existing = pendingInteractions.get(sessionId) ?? [];
     // 早发晚到的旧 push 不得把手上更新的那份换回旧版本。
     const requestId = item.request.requestId;
@@ -6302,6 +6353,8 @@ export const remoteSessionStore = {
     sessionListRefreshSeen.clear();
     pendingTitlePreview.clear();
     sessionListRemovalPreviews = createPendingWriteTracker();
+    inboxCompletePreviewCounts = new Map();
+    inboxCompletePreviewIdsSnapshot = EMPTY_INBOX_COMPLETE_PREVIEWS;
     mergedSessions = [];
     visibleSessions = [];
     mergedSessionById.clear();

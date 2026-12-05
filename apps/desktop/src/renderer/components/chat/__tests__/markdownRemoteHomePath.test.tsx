@@ -36,6 +36,7 @@ const href = '~/Documents/report.html';
 const resolved = '/Users/remote/Documents/report.html'; // Remote POSIX wire path, not host OS.
 const invoke = vi.fn();
 const chatStat = vi.fn();
+const chatResolveHome = vi.fn();
 const localResolve = vi.fn();
 const events = new Map<string, Set<(value: any) => void>>();
 const eventNames = ['onPresenceChanged', 'onStatusChanged', 'onPeerLinkReopened', 'onResponsivenessChanged'];
@@ -58,6 +59,7 @@ beforeEach(() => {
   localResolve.mockReset().mockResolvedValue({});
   invoke.mockReset().mockResolvedValue({ status: 'unique', candidates: [resolved], kind: 'file' });
   chatStat.mockReset().mockImplementation(async ({ absPath }) => ({ verdict: absPath === resolved ? 'file' : 'nonfile' }));
+  chatResolveHome.mockReset().mockResolvedValue({ status: 'unique', candidates: ['/home/ssh/Documents/report.html'], kind: 'file' });
   Object.defineProperty(window, 'electronAPI', { configurable: true, value: {
     deviceLink: { invoke, ...Object.fromEntries(eventNames.map(name => [name, (listener: (value: any) => void) => {
       const listeners = events.get(name) ?? new Set();
@@ -65,7 +67,7 @@ beforeEach(() => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     }])) },
-    fileBrowser: { chatStat }, resolvePath: localResolve, resolvePathBatch: localResolve,
+    fileBrowser: { chatStat, chatResolveHome }, resolvePath: localResolve, resolvePathBatch: localResolve,
   } });
 });
 afterEach(() => {
@@ -309,7 +311,7 @@ describe('remote home references', () => {
     const view = render(reply('`' + directoryHref + '`'));
     await act(async () => {});
     await act(async () => fireEvent.click(view.container.querySelector('code[role="button"]')!));
-    expect(toast.error).toHaveBeenCalledWith(i18n.t('chat.remoteFile.outsideWorkdir'));
+    expect(toast.error).toHaveBeenCalledWith(i18n.t('chat.remoteFile.dirOutsideWorkdir'));
     expect(openHtmlFileByPreference).not.toHaveBeenCalled();
     expect(openDirInSidebarFileBrowser).not.toHaveBeenCalled();
     expect(localResolve).not.toHaveBeenCalled();
@@ -386,5 +388,25 @@ describe('remote home references', () => {
     expect(localResolve).toHaveBeenCalledWith({ hrefs: [href], workingDir: '/local/project' });
     expect(invoke).not.toHaveBeenCalled();
     expect(chatStat).not.toHaveBeenCalled();
+  });
+
+  it('resolves ~/ references on SSH hosts through fileBrowser.chatResolveHome without touching local or deviceLink', async () => {
+    const sshResolved = '/home/ssh/Documents/report.html';
+    chatStat.mockResolvedValue({ verdict: 'file' });
+    const sshOrigin = { kind: 'ssh', remoteHostId: 'ssh-host-1' } as const;
+    const view = render(reply('`' + href + '` and [Open SSH](' + href + ')', '', '/srv/work', sshOrigin));
+    await act(async () => {});
+    expect(view.container.querySelector('code[role="button"]')).not.toBeNull();
+    expect(chatResolveHome).toHaveBeenCalledWith({ origin: sshOrigin, href });
+    expect(chatStat).toHaveBeenCalledWith({ origin: sshOrigin, workdir: '/srv/work', absPath: sshResolved });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(localResolve).not.toHaveBeenCalled();
+    await act(async () => fireEvent.click(view.getByRole('link', { name: 'Open SSH' })));
+    expect(openHtmlFileByPreference).toHaveBeenCalledWith(
+      'session',
+      sshResolved,
+      expect.any(Function),
+      expect.objectContaining({ origin: sshOrigin }),
+    );
   });
 });

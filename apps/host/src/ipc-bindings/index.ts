@@ -33,6 +33,21 @@ import {
   type MakerCoreSettingsDeps,
 } from './maker-core-settings.js';
 import {
+  MAKER_MODEL_FAVORITES_RESULT_FIELDS,
+  makerModelFavoritesIpcBindings,
+  type MakerModelFavoritesDeps,
+} from './maker-model-favorites.js';
+import {
+  MAKER_MODEL_SETTINGS_RESULT_FIELDS,
+  makerModelSettingsIpcBindings,
+  type MakerModelSettingsDeps,
+} from './maker-model-settings.js';
+import {
+  MAKER_RUNTIME_ROUTES_RESULT_FIELDS,
+  makerRuntimeRoutesIpcBindings,
+  type MakerRuntimeRoutesDeps,
+} from './maker-runtime-routes.js';
+import {
   MAKER_SESSION_BACKGROUND_ACTIVITY_RESULT_FIELDS,
   makerSessionBackgroundActivityIpcBindings,
 } from './maker-session-background-activity.js';
@@ -42,6 +57,11 @@ import {
   type MakerSessionBackgroundTasksDeps,
 } from './maker-session-background-tasks.js';
 import { MAKER_SIDE_CHAT_RESULT_FIELDS, makerSideChatIpcBindings } from './maker-side-chat.js';
+import {
+  MAKER_USAGE_RESULT_FIELDS,
+  makerUsageIpcBindings,
+  type MakerUsageDeps,
+} from './maker-usage.js';
 
 export type { HostIpcHandlerContext };
 export type HostIpcBinding = (args: readonly unknown[], ctx: HostIpcHandlerContext) => unknown;
@@ -67,9 +87,13 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_COMPACTION_RESULT_FIELDS,
   ...MAKER_CONTEXT_WINDOW_RESULT_FIELDS,
   ...MAKER_CORE_SETTINGS_RESULT_FIELDS,
+  ...MAKER_MODEL_FAVORITES_RESULT_FIELDS,
+  ...MAKER_MODEL_SETTINGS_RESULT_FIELDS,
+  ...MAKER_RUNTIME_ROUTES_RESULT_FIELDS,
   ...MAKER_SESSION_BACKGROUND_ACTIVITY_RESULT_FIELDS,
   ...MAKER_SESSION_BACKGROUND_TASKS_RESULT_FIELDS,
   ...MAKER_SIDE_CHAT_RESULT_FIELDS,
+  ...MAKER_USAGE_RESULT_FIELDS,
 };
 
 export type HostIpcBindingsDeps =
@@ -77,7 +101,11 @@ export type HostIpcBindingsDeps =
   & MakerCompactionDeps
   & MakerContextWindowDeps
   & MakerCoreSettingsDeps
-  & MakerSessionBackgroundTasksDeps;
+  & MakerModelFavoritesDeps
+  & MakerModelSettingsDeps
+  & MakerRuntimeRoutesDeps
+  & MakerSessionBackgroundTasksDeps
+  & MakerUsageDeps;
 
 /** Bindings per registry family, keyed by family name (sorted to match HOST_IPC_FAMILIES). */
 export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<string, Record<string, HostIpcBinding>> {
@@ -86,9 +114,13 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-compaction': makerCompactionIpcBindings(deps),
     'maker-context-window': makerContextWindowIpcBindings(deps),
     'maker-core-settings': makerCoreSettingsIpcBindings(deps),
+    'maker-model-favorites': makerModelFavoritesIpcBindings(deps),
+    'maker-model-settings': makerModelSettingsIpcBindings(deps),
+    'maker-runtime-routes': makerRuntimeRoutesIpcBindings(deps),
     'maker-session-background-activity': makerSessionBackgroundActivityIpcBindings(),
     'maker-session-background-tasks': makerSessionBackgroundTasksIpcBindings(deps),
     'maker-side-chat': makerSideChatIpcBindings(),
+    'maker-usage': makerUsageIpcBindings(deps),
   };
 }
 

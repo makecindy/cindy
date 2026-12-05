@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "2bf58a09-7498-4912-901a-6f90a9baf565",
+  "id": "23693b92-789c-4564-a74d-4d2306aa2cf2",
   "prevId": "0f5d5f01-6bfc-4a86-9397-603938ca9a8d",
   "tables": {
     "account_usage_snapshots": {
@@ -2109,13 +2109,6 @@
           "notNull": true,
           "autoincrement": false,
           "default": "'{}'"
-        },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
         },
         "sort_order": {
           "name": "sort_order",
@@ -6289,6 +6282,13 @@
         },
         "archived_at": {
           "name": "archived_at",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false,
+          "autoincrement": false
+        },
+        "inbox_handled_at": {
+          "name": "inbox_handled_at",
           "type": "integer",
           "primaryKey": false,
           "notNull": false,

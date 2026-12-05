@@ -1881,8 +1881,23 @@
       "moreTasks_other": "{{n}} tugas lainnya",
       "running": "Berjalan",
       "openApp": "Buka Cindy",
-      "remoteControlTitle": "Kontrol jarak jauh aktif",
-      "remoteControlBody": "Perangkat lain sedang mengakses Cindy di komputer ini.",
+      "devicesTitle": "Perangkat",
+      "devicesOnline": "Online",
+      "devicesOffline": "Offline",
+      "devicesOtherOnline_one": "{{n}} perangkat lain online",
+      "devicesOtherOnline_other": "{{n}} perangkat lain online",
+      "devicesNoneOnline": "Tidak ada perangkat lain yang online",
+      "devicesControlledHelp": "Komputer ini dikendalikan oleh {{names}}",
+      "deviceThisComputer": "Komputer ini",
+      "deviceComputer": "Komputer",
+      "devicePhone": "Ponsel",
+      "deviceTablet": "Tablet",
+      "deviceControlling": "Mengendalikan komputer ini",
+      "deviceControlledBy": "Dikendalikan oleh {{names}}",
+      "deviceOnline": "Online",
+      "deviceBusy": "Sibuk",
+      "deviceSeen": "Terakhir online {{time}}",
+      "devicesRemoteSettings": "Pengaturan kontrol jarak jauh",
       "gateTitle": "Masuk untuk melihat sisa",
       "gateBody": "Masuk ke Cindy, atau pilih “Lewati masuk”, dan panel ini menampilkan sisa langganan serta penggunaan hari ini.",
       "settings": "Kelola",
@@ -1911,8 +1926,8 @@
       "range7": "7 hari",
       "range30": "30 hari",
       "range90": "90 hari",
-      "listModels_one": "Model · {{n}} hari",
-      "listModels_other": "Model · {{n}} hari",
+      "lensModels": "Model",
+      "lensEngines": "Mesin",
       "listTasks": "Tugas hari ini",
       "today": "Hari ini",
       "manageTitle": "Kelola",
@@ -1938,7 +1953,6 @@
       "moveUp": "Naikkan",
       "moveDown": "Turunkan",
       "routingScope": "Tampilan kuota",
-      "routingManage": "Kelola grup model",
       "routingOpenLayer": "Lihat isi {{name}}",
       "needsInput_other": "{{n}} tugas menunggu konfirmasimu",
       "unreadCount_other": "{{n}} belum dibaca",
@@ -5509,6 +5523,31 @@
         "description": "Bot ID, Secret, dan penautan pemilik yang tersimpan di komputer ini akan dihapus.",
         "confirm": "Lepas ikatan",
         "cancel": "Batal"
+      },
+      "qr": {
+        "description": "Pindai dengan WeCom untuk membuat bot pintar dalam satu klik. Setelah dikonfirmasi, kredensial disimpan dan terhubung otomatis.",
+        "scanned": "Terpindai. Konfirmasi pembuatan di WeCom…",
+        "connecting": "Menghubungkan bot WeCom…",
+        "openLink": "Buka halaman QR di browser",
+        "cancel": "Batal",
+        "begin": "Pindai QR untuk buat & hubungkan",
+        "retry": "Buat kode QR baru",
+        "qrAlt": "Kode QR penyiapan bot WeCom",
+        "expiresIn": "Kode QR kedaluwarsa dalam {{seconds}} detik",
+        "switchToManual": "Sudah punya bot? Masukkan Bot ID dan Secret secara manual",
+        "switchToQr": "Gunakan kode QR WeCom saja",
+        "openConsole": "Buka Konsol Admin WeCom ↗"
+      },
+      "saved": {
+        "errorHeading": "Koneksi bot WeCom gagal",
+        "conflictNote": "Kredensial bot tersimpan, tetapi Bot ID ini sedang digunakan di perangkat lain.",
+        "errorNote": "Tautan bot tetap tersimpan, tetapi gagal terhubung. Hubungkan ulang tanpa melepas tautan.",
+        "reconnect": "Hubungkan ulang"
+      },
+      "lifecycleAnnouncement": {
+        "label": "Pemberitahuan online/offline",
+        "cellLabel": "Notifikasi pesan",
+        "hint": "Kirim pesan notifikasi ke Bot ketika terhubung/terputus"
       }
     },
     "telegramBot": {
@@ -5942,6 +5981,7 @@
       },
       "health": {
         "configTitle": "Semua model pendukung tidak tersedia",
+        "loopReviewUnavailable": "Pemanggilan alat yang berulang dapat berlanjut tanpa peninjauan model. Batas akhir perulangan tetap berlaku.",
         "configDescription": "Penamaan otomatis tugas, ringkasan tugas tersemat, Help, dan tugas plugin (misalnya terjemahan subtitle) akan terdampak. Perbaiki masalah berikut, atau tentukan model lain yang tersedia.",
         "runtimeTitle": "Model pendukung gagal beberapa kali belakangan ini",
         "runtimeDescription": "Mungkin jaringan atau layanan sedang bermasalah; pesan ini hilang sendiri setelah pulih. Jika terus muncul, tentukan model lain yang tersedia.",
@@ -15171,7 +15211,15 @@
           "imagesUnresolved_other": "⚠️ {{count}} gambar tidak terkirim (gambarnya sudah tidak ada atau tidak bisa dibaca).",
           "imagesUnresolved_one": "⚠️ {{count}} gambar tidak dikirim (sudah tidak ada atau tidak dapat dibaca).",
           "attachmentsFailed_other": "⚠️ {{count}} lampiran gagal terkirim. Coba lagi nanti.",
-          "attachmentsFailed_one": "⚠️ {{count}} lampiran gagal dikirim. Coba lagi nanti."
+          "attachmentsFailed_one": "⚠️ {{count}} lampiran gagal dikirim. Coba lagi nanti.",
+          "cardPrevPage": "Sebelumnya",
+          "cardNextPage": "Berikutnya",
+          "cardPageDesc": "Halaman {{current}}/{{total}}",
+          "thinking": "Sedang berpikir…",
+          "lifecycleOnline": "🟢 Bot WeCom Cindy sudah online. Kirim pesan untuk mulai.",
+          "lifecycleOffline": "⚪ Bot WeCom Cindy sedang offline.",
+          "welcomeBound": "Halo! Bot WeCom Cindy sudah siap. Kirim pesan untuk mulai atau /help untuk melihat semua perintah.",
+          "welcomeUnbound": "Halo! Kirim satu pesan untuk menautkan diri Anda sebagai pemilik komputer ini dan mulai menggunakan Cindy, atau kirim /help untuk semua perintah."
         }
       },
       "telegram": {
@@ -15479,12 +15527,16 @@
       "wecom": {
         "slash": {
           "new": "🌱 Tugas baru sudah dimulai. Konteks sebelumnya sudah dikosongkan.",
-          "help": "🤖 Perintah yang tersedia:\n\n/new         Mulai tugas baru\n/stop        Hentikan tugas saat ini\n/exctr       Akhiri pengambilalihan yang ada\n/help        Lihat bantuan\n\nSaat tugas berjalan, kirim `!stop` untuk menghentikannya dan mengosongkan pesan yang mengantre.",
-          "unknownCommand": "Perintah `{{cmd}}` tidak dikenali. Perintah yang tersedia: /new, /stop, /exctr, /help",
+          "help": "🤖 Perintah yang tersedia:\n\n/new         Mulai tugas baru\n/project     Kerjakan di direktori proyek (jalan di bot, tanpa mengambil alih desktop)\n/model       Ganti model\n/permission  Atur mode izin (auto / bypass / ask, dll.)\n/session     Tampilkan tugas desktop terbaru; pilih satu untuk diambil alih dan dilanjutkan\n/ctr         Ambil alih proyek di desktop dari jauh (kirim lagi saat mengambil alih untuk langsung ganti tugas)\n/exctr       Akhiri pengambilalihan yang ada\n/settings    Lihat proyek, Agent, model, tingkat penalaran, dan izin saat ini\n/stop        Hentikan tugas saat ini\n/help        Lihat bantuan\n\nSaat tugas berjalan, kirim `!stop` untuk menghentikannya dan mengosongkan pesan yang mengantre.",
+          "unknownCommand": "Perintah `{{cmd}}` tidak dikenali. Perintah yang tersedia: /new, /project, /model, /permission, /session, /ctr, /exctr, /settings, /stop, /help",
           "detachedBySlash": "🚪 Pengambilalihan sudah diakhiri. Pesan berikutnya kembali ke obrolan WeCom ini.",
           "detachedByRevoke": "⚠️ Pengambilalihan ditarik kembali di Cindy Desktop. Pesan berikutnya kembali ke obrolan WeCom ini.",
           "notAttached": "Saat ini tidak ada tugas yang sedang diambil alih.",
-          "companionManagedCommand": "🧭 Koneksi ini sudah diserahkan ke Rekan, jadi model, izin, dan direktori kerja mengikuti pengaturan Rekan. Ubah di pengaturan Rekan di Cindy."
+          "companionManagedCommand": "🧭 Koneksi ini sudah diserahkan ke Rekan, jadi model, izin, dan direktori kerja mengikuti pengaturan Rekan. Ubah di pengaturan Rekan di Cindy.",
+          "settings": "⚙️ Pengaturan saat ini\n\nProyek: {{workspace}}\nAgent: {{agent}}\nModel: {{model}}\nTingkat penalaran: {{effort}}\nIzin: {{permission}}\n\nUntuk mengubahnya, kirim /project, /model, atau /permission~",
+          "settingsCompanion": "⚙️ Pengaturan saat ini (Rekan)\n\nProyek: {{workspace}}\nAgent: {{agent}}\nModel: {{model}}\nTingkat penalaran: {{effort}}\nIzin: {{permission}}\n\nModel, izin, dan direktori kerja mengikuti pengaturan Rekan. Ubah di pengaturan Rekan di Cindy.",
+          "companionDmNew": "🧭 Ini obrolan utama Rekan-mu, yang terus berlanjut dan tidak membuka sesi baru. Kalau mau ganti topik, katakan saja; untuk pekerjaan terpisah, Rekan akan membuka tugas latar belakang sendiri.",
+          "companionLaneNew": "🌱 Obrolan baru sudah dimulai untuk grup ini. Konteks sebelumnya sudah disimpan, ayo mulai dari awal~"
         },
         "agent": {
           "completedNoText": "✅ Tugas selesai (tidak ada output teks pada giliran ini)",
@@ -15527,7 +15579,13 @@
           },
           "ask": {
             "noOptionsHint": "_Balas dengan teks saja._",
-            "resolved": "✅ Dipilih: {{option}}"
+            "resolved": "✅ Dipilih: {{option}}",
+            "multi": {
+              "title": "❓ Ada beberapa hal yang perlu dikonfirmasi",
+              "multiSelectHint": " (bisa pilih lebih dari satu)",
+              "submitLabel": "Kirim jawaban",
+              "selectedMark": "✅ "
+            }
           },
           "plan": {
             "title": "📋 Rencana",
@@ -15575,7 +15633,25 @@
             "sessionBusyOldCardPlaceholder": "⏳ Tugas itu masih berjalan. Coba lagi nanti.",
             "sessionBusyPrompt": "⏳ **{{sessionTitle}}** sedang berjalan. Tunggu sampai giliran ini selesai.",
             "takeoverLoadingPrompt": "⏳ Mengambil alih **{{sessionTitle}}**…",
-            "newSessionWelcomePrompt": "✨ Tugas baru dibuat di **{{workspaceName}}**. Kirim instruksi pertama."
+            "newSessionWelcomePrompt": "✨ Tugas baru dibuat di **{{workspaceName}}**. Kirim instruksi pertama.",
+            "recentSessions": {
+              "title": "🕑 Sesi terkini",
+              "hint": "Klik satu untuk diambil alih dan dilanjutkan (urut waktu lintas proyek) · pakai /ctr untuk memilih per proyek · 🚪 Keluar membatalkan",
+              "emptyBody": "_Belum ada sesi aktif di desktop~ Mulai dulu satu di desktop, lalu kembali ke sini_"
+            }
+          },
+          "project": {
+            "title": "📂 Ganti direktori proyek",
+            "hint": "**Saat ini**: {{name}}\nPilih proyek, dan pesan berikutnya akan dikerjakan di direktori itu (konteks dibuka ulang; pengaturan model dan izin dipertahankan)",
+            "emptyBody": "_Belum ada workspace proyek yang aktif di desktop~ Buka dulu satu proyek di desktop, lalu kembali ke sini_",
+            "btnDialogue": "💬 Kembali ke obrolan",
+            "btnCancel": "🚪 Batal saja",
+            "resolvedPick": "📂 Sudah beralih ke **{{name}}** — konteks baru sudah siap, kirim instruksi untuk mulai. Untuk kembali ke obrolan biasa, kirim /project lalu pilih “Kembali ke obrolan”",
+            "resolvedDialogue": "💬 Sudah kembali ke direktori obrolan, konteks dimulai ulang~",
+            "resolvedCancel": "🚪 Tidak berganti, keadaan sekarang dipertahankan",
+            "switchFailed": "❌ Gagal berganti: {{reason}} (direktorinya mungkin sudah dipindahkan atau dihapus)",
+            "attachedUnsupported": "🎮 Kamu sedang mengambil alih sesi desktop lewat /ctr — selama mengambil alih, pesan langsung masuk ke sesi itu, jadi /project tidak perlu. Untuk berganti proyek, kirim `/exctr` untuk keluar dari pengambilalihan dulu",
+            "dialogueName": "Obrolan (direktori terkelola)"
           }
         },
         "interaction": {
@@ -17502,6 +17578,27 @@
         "search_other": "Mencari {{count}} kali",
         "list_one": "Membuat daftar direktori {{count}} kali",
         "list_other": "Membuat daftar direktori {{count}} kali"
+      },
+      "rhythm": {
+        "label": "Ritme kerja",
+        "phase": "Fase {{index}} dari {{total}}",
+        "running": "Sedang berlangsung",
+        "steps_one": "{{count}} langkah",
+        "steps_other": "{{count}} langkah",
+        "kind": {
+          "thinking": "Berpikir",
+          "looking": "Melihat",
+          "acting": "Menjalankan",
+          "editing": "Mengedit",
+          "failed": "Gagal"
+        },
+        "edited": "Mengubah {{files}}",
+        "editedMore_one": "Mengubah {{files}} dan lainnya ({{count}} file)",
+        "editedMore_other": "Mengubah {{files}} dan lainnya ({{count}} file)",
+        "failedStep": "Gagal: {{step}}",
+        "openPhase": "Klik untuk membuka fase ini",
+        "openFailure": "Klik untuk melihat langkah yang gagal",
+        "openFirstFailure": "Lihat langkah pertama yang gagal"
       }
     },
     "agentTask": {
@@ -17959,6 +18056,8 @@
       "fetchFailed": "Gagal mengambil berkas dari jarak jauh",
       "notFound": "Berkas tidak ditemukan di sisi jarak jauh",
       "outsideWorkdir": "Berkas ini berada di luar direktori kerja sesi dan belum dapat diakses di sesi jarak jauh",
+      "forbidden": "Akses ke jalur jarak jauh ini diblokir demi keamanan",
+      "dirOutsideWorkdir": "Direktori ini berada di luar direktori kerja sesi dan tidak dapat dibuka di peramban berkas bilah samping; klik kanan untuk mengunduhnya",
       "staleCopy": "Koneksi jarak jauh tidak tersedia, menampilkan salinan cache lokal (mungkin bukan versi terbaru)",
       "staleBadge": "Salinan cache",
       "downloadToLocal": "Unduh ke komputer ini",
@@ -19763,6 +19862,7 @@
           }
         },
         "snoozeFailed": "Gagal menyimpan waktu tunda. Periksa koneksi dan pastikan komputer pemilik tugas sudah diperbarui.",
+        "completeFailed": "Gagal menyimpan “Selesai”. Periksa koneksi lalu coba lagi.",
         "hours": "{{count}} jam lagi",
         "hours_one": "{{count}} jam lagi",
         "hours_other": "{{count}} jam lagi",
@@ -19820,7 +19920,40 @@
             "viewAutomations": "Lihat otomasi",
             "connectGithub": "Hubungkan GitHub",
             "openGithubPlugin": "Buka plugin GitHub",
-            "openWorktreeCleanup": "Kelola pembersihan"
+            "openWorktreeCleanup": "Kelola pembersihan",
+            "resolveWithAi": "Atasi dengan AI"
+          },
+          "automationSubscriptionLimitedUntilDesc": "Batas pemakaian langganan tercapai. Perkiraan waktu kuota direset: {{resetAt}}.",
+          "automationSubscriptionLimitedDesc": "Batas pemakaian langganan tercapai. Ganti sumber model atau tunggu kuota direset.",
+          "automationSubscriptionAuthDesc": "Akun langganan yang terhubung perlu masuk kembali atau tidak tersedia.",
+          "automationPrCheckAuthDesc": "Sesi masuk GitHub kedaluwarsa sehingga pemeriksaan sebelum berjalan terhambat.",
+          "automationModelUnavailableDesc": "Model atau rute yang dipilih saat ini tidak tersedia.",
+          "automationSessionRebuildDesc": "Sesi harus dibangun ulang sebelum otomatisasi ini dapat berjalan. Pilih “Jalankan sekarang” untuk mencoba lagi.",
+          "automationPluginEngineDesc": "Otomatisasi ini berjalan di mesin plugin, yang tidak mendukung jadwal otomatis. Ganti ke model lain lalu coba lagi.",
+          "automationAuthExpiredDesc": "Otorisasi tindakan kedaluwarsa dan perlu dikonfirmasi kembali.",
+          "automationMultiSubscriptionLimitedUntilDesc": "Terdampak: {{names}}. Kuota paling awal direset pada {{resetAt}}.",
+          "automationMultiMixedDesc": "{{reasons}}. Terdampak: {{names}}.",
+          "reasonSeparator": ", ",
+          "automationMultiSubscriptionLimitedTitle_other": "{{count}} otomasi mencapai batas pemakaian langganan",
+          "automationMultiSubscriptionAuthTitle_other": "{{count}} otomasi perlu masuk kembali ke akun langganan",
+          "automationMultiMissingPluginTitle_other": "{{count}} otomasi tidak memiliki plugin yang diperlukan",
+          "automationMultiPrCheckAuthTitle_other": "{{count}} otomasi gagal dalam pemeriksaan autentikasi GitHub",
+          "automationMultiPrecheckTitle_other": "{{count}} otomasi terhambat oleh pemeriksaan sebelum berjalan",
+          "automationMultiModelUnavailableTitle_other": "Rute model tidak tersedia untuk {{count}} otomasi",
+          "automationMultiSessionRebuildTitle_other": "{{count}} otomatisasi perlu membangun ulang sesinya",
+          "automationMultiPluginEngineTitle_other": "{{count}} otomatisasi tidak dapat berjalan di mesin plugin",
+          "automationMultiAuthExpiredTitle_other": "{{count}} otomasi perlu otorisasi ulang",
+          "automationReasonSegment": {
+            "subscriptionLimited_other": "{{count}} mencapai batas pemakaian",
+            "subscriptionAuth_other": "{{count}} perlu masuk kembali",
+            "missingPlugin_other": "{{count}} tidak memiliki plugin yang diperlukan",
+            "prCheckAuth_other": "{{count}} gagal autentikasi GitHub",
+            "precheck_other": "{{count}} terhambat pemeriksaan awal",
+            "modelUnavailable_other": "{{count}} dengan rute model yang tidak tersedia",
+            "sessionRebuild_other": "{{count}} bangun ulang sesi",
+            "pluginEngine_other": "{{count}} batasan mesin plugin",
+            "authExpired_other": "{{count}} dengan otorisasi kedaluwarsa",
+            "execution_other": "{{count}} gagal berjalan"
           }
         }
       },
@@ -20215,7 +20348,20 @@
         "fetchingRemote": "Mengunduh {{percent}}% ({{received}} / {{total}} · {{speed}})",
         "readErrorOffline": "Koneksi ke perangkat jarak jauh terputus dan berkas ini belum punya cache lokal. Coba lagi setelah koneksi pulih",
         "readErrorRemoteFsUnavailable": "Lingkungan jarak jauh belum disiapkan — kirim dulu satu pesan di sesi ini",
-        "fetchingRemoteUpload": "Menyiapkan di sisi jarak jauh (mengunggah ke relay {{percent}}%, {{received}} / {{total}} · {{speed}})"
+        "fetchingRemoteUpload": "Menyiapkan di sisi jarak jauh (mengunggah ke relay {{percent}}%, {{received}} / {{total}} · {{speed}})",
+        "spreadsheet": {
+          "viewModeAria": "Mode tampilan tabel",
+          "tableView": "Tabel",
+          "sourceView": "Sumber",
+          "loading": "Memuat pratinjau lembar kerja…",
+          "emptySheet": "Lembar kerja ini kosong",
+          "emptyFile": "File ini kosong",
+          "sheetListAria": "Lembar kerja",
+          "dimensions": "{{rows}} baris · {{cols}} kolom",
+          "truncatedNotice": "Menampilkan {{shownRows}} baris pertama dan {{shownCols}} kolom pertama dari {{totalRows}} baris dan {{totalCols}} kolom",
+          "truncatedRowsNotice": "Menampilkan {{shownRows}} pertama dari {{totalRows}} baris",
+          "truncatedColsNotice": "Menampilkan {{shownCols}} pertama dari {{totalCols}} kolom"
+        }
       },
       "sessionTabs": {
         "newSession": "Sesi baru",
@@ -20314,6 +20460,10 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "aiResolve": {
+      "singlePrompt": "Selidiki otomasi yang terhambat ini, cari akar masalahnya, dan identifikasi cara mengatasinya:\n\nOtomasi: {{name}}\n{{details}}\n\nGunakan alat otomasi, pemakaian langganan, penyedia model, dan log yang tersedia untuk memeriksa kondisi saat ini dan alternatif yang bisa digunakan. Jelaskan penyebab dan rekomendasimu dengan jelas agar saya bisa mengonfirmasi dalam satu langkah sebelum kamu mengubah pengaturan otomasi, mengganti rute model, atau menjalankannya kembali.",
+      "multiPrompt_other": "Selidiki {{count}} otomasi yang terhambat ini, rangkum penyebab yang sama dan penyebab masing-masing, lalu identifikasi cara mengatasinya:\n\n{{details}}\n\nGunakan alat otomasi, pemakaian langganan, penyedia model, dan log yang tersedia untuk memeriksa kondisi saat ini dan alternatif yang bisa digunakan. Jelaskan penyebab dan rekomendasimu dengan jelas agar saya bisa mengonfirmasi dalam satu langkah sebelum kamu mengubah pengaturan otomasi, mengganti rute model, atau menjalankannya kembali."
+    },
     "remotePiNotFoundHint": "Sesi Pi di komputer jarak jauh yang dipilih melaporkan galat ini selama giliran. Periksa log Pi dan koneksi model di komputer itu.",
     "billingWait": "Menunggu kredit atau pemulihan langganan. Setelah akses pulih, kirim pesan memakai koneksi ini untuk melanjutkan jalan terjadwal.",
     "prTrigger": {
@@ -21795,6 +21945,8 @@
       "catalogEmpty": "Belum ada Skill di kategori ini",
       "local": "Skill lokal",
       "localEmpty": "Belum ada Skill lokal",
+      "scanIncomplete": "Sebagian Skill tidak dapat dimuat. Skill yang tersedia ditampilkan di bawah.",
+      "scanFailed": "Skill lokal tidak dapat dimuat.",
       "installed": "Terpasang",
       "globalScope": "Global",
       "sourceSkillhub": "SkillHub",
@@ -26120,19 +26272,30 @@
   "shortcuts": {
     "palette": {
       "title": "Palet perintah",
-      "placeholder": "Cari Tugas atau ketik > untuk perintah…",
+      "placeholder": "Cari Tugas dan proyek atau ketik > untuk perintah…",
+      "projectTasksPlaceholder": "Cari Tugas di {{project}}…",
       "commandsPlaceholder": "Ketik perintah untuk dijalankan…",
       "empty": "Tidak ada Tugas atau perintah yang cocok",
+      "emptyProjects": "Tidak ada proyek yang cocok",
+      "emptyProjectTasks": "Tidak ada Tugas yang cocok di proyek ini",
       "completeTask": "Selesaikan Tugas saat ini",
       "archiveTask": "Arsipkan Tugas saat ini",
       "openShortcutSettings": "Sesuaikan pintasan keyboard",
       "openAutomations": "Buka Otomasi",
       "openSkills": "Buka Skill",
-      "commandPrefixHint": "Ketik > untuk perintah",
+      "projectTaskCount_one": "{{count}} Tugas",
+      "projectTaskCount_other": "{{count}} Tugas",
+      "exitProject": "Keluar dari proyek {{project}}",
+      "openProject": "Lihat Tugas di {{project}}",
+      "prefixHint": "Ketik > untuk perintah, @ untuk proyek",
       "footerNavigate": "Navigasi",
       "footerRun": "Jalankan",
+      "footerLocateProject": "Temukan proyek",
+      "footerOpenProject": "Lihat Tugas",
+      "footerBack": "Kembali",
       "footerClose": "Tutup",
       "sections": {
+        "projects": "Proyek",
         "tasks": "Tugas",
         "commands": "Perintah"
       }
