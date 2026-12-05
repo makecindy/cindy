@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describeToolUse } from '../toolUseDescriptor.js';
 import { formatToolRowText } from '../messagePresentation.js';
 import { parseMessageToolUse } from '../messageNormalize.js';
 import { HistoryViewController } from '../historyViewController.js';
@@ -85,6 +86,22 @@ describe('projectHistoryWorkLines', () => {
       expect(phase.counts[2]).toBe(same ? 1 : 2);
       expect(phase.firstFailure?.stepId).toBe(same ? undefined : first.clientId);
     }
+  });
+
+  it('keeps native file_change diffs and the full edited file list with ACP hints', () => {
+    const changes = ['a.ts', 'b.ts'].map(path => ({ path, kind: { type: 'update' }, diff: '+' + path }));
+    for (const locations of [[], [{ path: 'a.ts' }]]) {
+      const use = row('tool_use', { toolName: 'file_change', toolUseId: 'patch', input: { changes },
+        acpKind: 'edit', acpLocations: locations });
+      const parsed = parseMessageToolUse(use);
+      expect(describeToolUse(parsed.toolName, parsed.input, parsed)).toMatchObject({
+        kind: 'fileChange', changes: changes.map(({ path, diff }) => ({ path, diff })),
+      });
+      const summary = summarizeWorkPhase(projectHistoryWorkLines([use, result(use, 'ok')], false));
+      expect(summary.editedFiles.map(file => file.path)).toEqual(['a.ts', 'b.ts']);
+    }
+    expect(describeToolUse('file_change', {}, { acp: { kind: 'edit', path: 'only.ts' } }))
+      .toMatchObject({ kind: 'file', filePath: 'only.ts' });
   });
 
   it('uses the shared latest-three projection: Codex split actions and repeated reads', () => {

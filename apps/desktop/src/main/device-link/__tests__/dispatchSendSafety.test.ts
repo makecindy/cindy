@@ -31,6 +31,8 @@ import {
   CONTROLLER_CAPABILITY_TOOL_RESULT_LIVE_LIMIT_V1,
   CONTROLLER_CAPABILITY_TOOL_USE_EVENT_INPUT_OPTIONAL_V1,
 } from '@cindy/device-link';
+import { describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
+import { readAcpToolPresentation } from '@cindy/maker-shared/message-normalize';
 import { versionMessageBody } from '../sessionMessageReuse';
 import { createIpcError } from '../../../shared/ipc-errors';
 import { encodeHistoryViewDelta } from '../historyViewDelta';
@@ -790,6 +792,28 @@ describe('[14] sendInvokeResultSafe — 结果超限兜底', () => {
     expect(sendInvokeResult.mock.calls[1][2].result[0]).toMatchObject({
       content: { acpKind: 'read', acpLocations: locations, input: { path: '/repo/wrong.js' } },
       agentMeta: { remoteContentTruncated: true },
+    });
+  });
+
+  it.each([512, 4096])('keeps ACP argument targets exact or absent at the %i-byte budget', budget => {
+    const sendInvokeResult = vi.fn().mockImplementationOnce(() => { throw tooLarge(); });
+    const rows = ['file_path', 'path', 'AbsolutePath', 'TargetFile'].flatMap(key =>
+      [0, 1].map(excess => {
+        const path = ' 界' + 'x'.repeat(budget - 5 + excess) + ' ';
+        return { role: 'tool_use', content: { toolName: 'File', acpKind: 'read',
+          input: { [key]: path, padding: 'x'.repeat(160 * 1024) } } };
+      }));
+    const filler = budget === 512 ? Array.from({ length: 22 }, () => ({
+      role: 'assistant', content: 'x'.repeat(120 * 1024),
+    })) : [];
+    __testing.sendInvokeResultSafe(mkClient({ sendInvokeResult }) as never, 'ctrl', 'req',
+      { ok: true, result: [...rows, ...filler] }, 'local-db:messages:list');
+    const projected = sendInvokeResult.mock.calls[1][2].result;
+    rows.forEach((row, i) => {
+      const path = Object.values(row.content.input)[0];
+      const content = projected[i].content;
+      expect(describeToolUse(content.toolName, content.input, { acp: readAcpToolPresentation(content) }))
+        .toMatchObject({ kind: 'file', filePath: i % 2 === 0 ? path : '' });
     });
   });
 

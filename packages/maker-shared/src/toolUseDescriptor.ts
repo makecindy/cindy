@@ -458,6 +458,17 @@ export interface DescribeToolUseOptions {
   includeCommandIntent?: boolean;
 }
 
+export const ACP_PATH_ARGUMENTS: readonly string[] = ['file_path', 'path', 'AbsolutePath', 'TargetFile'];
+
+export function acpArgumentPath(input: unknown): string | undefined {
+  const record = readRecord(input);
+  for (const key of ACP_PATH_ARGUMENTS) {
+    const value = record?.[key];
+    if (typeof value === 'string' && value.trim()) return value;
+  }
+  return undefined;
+}
+
 /**
  * 解析一次工具调用为结构化描述符。
  *
@@ -520,14 +531,17 @@ export function describeToolUse(
   }
 
   const acp = options?.acp;
+  if (toolName === 'file_change') {
+    const descriptor = fileChangeDescriptor(toolName, inp);
+    if (!acp || descriptor.kind === 'fileChange') return descriptor;
+  }
   if (acp) {
     const preview = readNonEmptyString(inp?.acpCommandPreview)
       ?? (acp.legacyCommandPreview ? readNonEmptyString(inp?.command) : undefined);
     if (preview && (acp.kind === 'execute' || toolName === 'Bash' || toolName === 'bash' || toolName === 'exec')) {
       return { kind: 'command', toolName, command: preview, ...withCwd(inp) };
     }
-    const path = acp.path ?? readNonEmptyString(inp?.file_path) ?? readNonEmptyString(inp?.path)
-      ?? readNonEmptyString(inp?.AbsolutePath) ?? readNonEmptyString(inp?.TargetFile);
+    const path = acp.path ?? acpArgumentPath(inp);
     if (acp.kind === 'read' || acp.kind === 'edit') {
       return { kind: 'file', toolName, action: acp.kind, filePath: path ?? '', fileName: path ? basenameRemotePath(path) || path : '' };
     }
@@ -574,8 +588,6 @@ export function describeToolUse(
         : undefined;
       return { kind: 'command', toolName, command, ...withCwd(inp), ...(intent ? { intent } : {}) };
     }
-    case 'file_change':
-      return fileChangeDescriptor(toolName, inp);
     case 'Read':
     case 'read':
     // pi ls 目标是目录,读取语义与 read 同档;path 可缺省(默认当前目录),

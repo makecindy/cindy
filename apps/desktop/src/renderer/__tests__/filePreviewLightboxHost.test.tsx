@@ -277,8 +277,8 @@ it('keeps the file preview open after the tool row that opened it is gone', asyn
   expect(screen.getByText('v1')).toBeTruthy();
 });
 
-it('keeps the file diff preview open after the tool row that opened it is gone', async () => {
-  const view = render(<Harness message={fileChangeMessage} />);
+it.each([undefined, { kind: 'edit', path: FILE_PATH }])('keeps the file diff preview open after the tool row is gone (ACP %j)', async acp => {
+  const view = render(<Harness message={{ ...fileChangeMessage, acp }} />);
   fireEvent.click(screen.getByRole('button'));
   await waitFor(() =>
     expect(document.querySelector('[data-tool-payload-lightbox-overlay]')).toBeTruthy(),
