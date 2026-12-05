@@ -1087,9 +1087,11 @@ it.each(['missing', 'refresh', 'reject again'] as const)('uses the gateway guide
     expect(updates[0]?.session.audio.output).not.toHaveProperty('speed');
     expect(loadGuide.mock.calls).toEqual([[false]]);
   } else {
+    // The saved voice is absent from the guide, so both the voice and the speed
+    // come from the guide defaults instead of clamping the old speed.
     expect(updates.map(event => event.session.audio.output)).toEqual([
-      expect.objectContaining({ voice: 'old', speed: 2 }),
-      expect.objectContaining({ voice: 'new', speed: 1.25 }),
+      expect.objectContaining({ voice: 'old', speed: 1 }),
+      expect.objectContaining({ voice: 'new', speed: 1 }),
     ]);
     expect(updates[1]?.event_id).not.toBe(updates[0]?.event_id);
     expect(updates[0]?.session.tools).toEqual([]);

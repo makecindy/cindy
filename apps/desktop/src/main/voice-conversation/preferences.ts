@@ -43,17 +43,20 @@ import {
   referenceSpeechVoices,
 } from '../../shared/speechVoices.js';
 
-export function globalVoicePreference(
+/**
+ * Tier voice/speed preferences as the UI sees them, including the one-time
+ * migration of a pre-tier cindy/realtime selection. Saving must start from
+ * this view, otherwise the first update drops the not-yet-persisted values.
+ */
+function resolvedRealtimeTierVoicePreferences(
   settings: VoiceInputSettings,
-): GlobalVoiceConversationPreference {
-  const modeOverride = normalizeVoiceCallMode(settings.voiceCallMode);
-  const mode = modeOverride ?? DEFAULT_VOICE_CALL_MODE;
-  const rawSelection = normalizeRealtimeVoiceSelection(settings.defaultRealtimeSelection) ?? null;
-  const explicitTier = normalizeRealtimeVoiceTier(settings.defaultRealtimeTier);
-  const legacyAliasTier = !explicitTier ? legacyCindyRealtimeAliasTier(rawSelection) : undefined;
+): RealtimeVoiceTierVoicePreferences {
   const tierVoicePreferences: RealtimeVoiceTierVoicePreferences = {
     ...normalizeRealtimeTierVoicePreferences(settings.realtimeTierVoicePreferences),
   };
+  const rawSelection = normalizeRealtimeVoiceSelection(settings.defaultRealtimeSelection) ?? null;
+  const explicitTier = normalizeRealtimeVoiceTier(settings.defaultRealtimeTier);
+  const legacyAliasTier = !explicitTier ? legacyCindyRealtimeAliasTier(rawSelection) : undefined;
   if (legacyAliasTier && rawSelection && !tierVoicePreferences[legacyAliasTier]) {
     const migratedPref = normalizeRealtimeVoiceTierVoicePreference({
       ...(rawSelection.voice ? { voice: rawSelection.voice } : {}),
@@ -63,6 +66,18 @@ export function globalVoicePreference(
       tierVoicePreferences[legacyAliasTier] = migratedPref;
     }
   }
+  return tierVoicePreferences;
+}
+
+export function globalVoicePreference(
+  settings: VoiceInputSettings,
+): GlobalVoiceConversationPreference {
+  const modeOverride = normalizeVoiceCallMode(settings.voiceCallMode);
+  const mode = modeOverride ?? DEFAULT_VOICE_CALL_MODE;
+  const rawSelection = normalizeRealtimeVoiceSelection(settings.defaultRealtimeSelection) ?? null;
+  const explicitTier = normalizeRealtimeVoiceTier(settings.defaultRealtimeTier);
+  const legacyAliasTier = !explicitTier ? legacyCindyRealtimeAliasTier(rawSelection) : undefined;
+  const tierVoicePreferences = resolvedRealtimeTierVoicePreferences(settings);
   const realtimeSelection = legacyAliasTier ? null : rawSelection;
   const realtimeTier: RealtimeVoiceTier =
     explicitTier ?? legacyAliasTier ?? DEFAULT_REALTIME_VOICE_TIER;
@@ -120,7 +135,7 @@ export function updateGlobalRealtimeTierPreference(
   const preservePreviousCustom =
     current && !legacyCindyRealtimeAliasTier(current) ? current : undefined;
   const nextPrefs: RealtimeVoiceTierVoicePreferences = {
-    ...normalizeRealtimeTierVoicePreferences(settings.realtimeTierVoicePreferences),
+    ...resolvedRealtimeTierVoicePreferences(settings),
   };
   if (tier === null) {
     return {

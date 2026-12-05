@@ -113,9 +113,18 @@ export function guidedRealtimeOutput(
 ): { voice?: string; speed?: number } {
   if (!guide) return {};
   const range = guide.speed;
+  const voiceSupported = guide.voices.some((option) => option.id === voice);
   return {
-    voice: guide.voices.some(option => option.id === voice) ? voice : guide.defaultVoiceId,
-    ...(range ? { speed: Math.max(range.min, Math.min(range.max, speed ?? range.default)) } : {}),
+    voice: voiceSupported ? voice : guide.defaultVoiceId,
+    // An unsupported voice means the tier now points at a different vendor's
+    // model, so the saved speed belongs to the old model and must not follow.
+    ...(range
+      ? {
+          speed: voiceSupported
+            ? Math.max(range.min, Math.min(range.max, speed ?? range.default))
+            : range.default,
+        }
+      : {}),
   };
 }
 

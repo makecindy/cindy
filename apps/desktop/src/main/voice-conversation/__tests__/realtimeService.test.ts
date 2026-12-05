@@ -179,10 +179,12 @@ it.each(['accepted', 'rejected'] as const)('uses the refreshed guide on a new co
   expect(sockets).toHaveLength(3);
   expect(sockets[0]).toBe(sockets[1]);
   expect(sockets[2]).not.toBe(sockets[1]);
+  // A guide that no longer lists the saved voice means the model changed, so the
+  // refreshed connection takes the new guide's default voice and default speed.
   expect(f.received.filter(e => e.type === 'session.update').map(e => e.session.audio.output)).toEqual([
     expect.objectContaining({ voice: 'old', speed: 2 }),
-    expect.objectContaining({ voice: 'new', speed: 1.25 }),
-    expect.objectContaining({ voice: 'new', speed: 1.25 }),
+    expect.objectContaining({ voice: 'new', speed: 1 }),
+    expect.objectContaining({ voice: 'new', speed: 1 }),
   ]);
   expect(readGuide.mock.calls.map(([, force]) => force)).toEqual([false, true, false]);
   expect(f.deps.emit.mock.calls.filter(([, event]) => event.event.type === 'error')).toHaveLength(outcome === 'rejected' ? 1 : 0);

@@ -594,4 +594,67 @@ it('persists server-switchable realtime tiers without snapshotting modelId and d
       speechModels: [],
     }).realtimeSelection,
   ).toMatchObject({ modelId: 'qwen-audio-3.1-realtime-plus', voice: 'Cherry' });
+
+  // Cross-vendor switch also drops the old model's speed instead of clamping it onto the new voice.
+  settings = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimeTierPreference(settings, 'pro', { voice: 'Cherry', speed: 1.4 }),
+  });
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings,
+      realtimeModels: [qwenFlash, gptPro],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: 'gpt-realtime-2.1', voice: 'marin', speed: 1.1 });
+
+  // Same-vendor upgrade that still supports the chosen voice keeps the user's speed.
+  const gptNext: RealtimeVoiceModel = { ...gptPro, id: 'gpt-realtime-2.2', name: 'GPT Realtime 2.2' };
+  settings = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimeTierPreference(settings, 'pro', { voice: 'cedar', speed: 1.4 }),
+  });
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings,
+      realtimeModels: [qwenFlash, gptNext],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: 'gpt-realtime-2.2', voice: 'cedar', speed: 1.4 });
+});
+
+it('keeps a migrated legacy alias voice and speed when a tier preference is first saved', () => {
+  const legacySettings = normalizeVoiceInputSettings({
+    defaultRealtimeSelection: {
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime',
+      voice: 'cedar',
+      speed: 1.4,
+    },
+  });
+  expect(globalVoicePreference(legacySettings)).toMatchObject({
+    realtimeTier: 'standard',
+    realtimeTierVoicePreferences: { standard: { voice: 'cedar', speed: 1.4 } },
+  });
+
+  // Changing only the voice keeps the migrated speed and clears the legacy selection.
+  const voiceOnly = normalizeVoiceInputSettings({
+    ...legacySettings,
+    ...updateGlobalRealtimeTierPreference(legacySettings, 'standard', { voice: 'marin' }),
+  });
+  expect(voiceOnly.defaultRealtimeSelection).toBeUndefined();
+  expect(voiceOnly.realtimeTierVoicePreferences).toEqual({
+    standard: { voice: 'marin', speed: 1.4 },
+  });
+
+  // Changing only the speed keeps the migrated voice.
+  const speedOnly = normalizeVoiceInputSettings({
+    ...legacySettings,
+    ...updateGlobalRealtimeTierPreference(legacySettings, 'standard', { speed: 1.2 }),
+  });
+  expect(speedOnly.realtimeTierVoicePreferences).toEqual({
+    standard: { voice: 'cedar', speed: 1.2 },
+  });
 });
