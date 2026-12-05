@@ -27,7 +27,7 @@ describe('PI Subagent reclaim before an update relaunch', () => {
   it('reclaims with the escalation scope on a bounded budget', () => {
     const reclaim = source.slice(
       source.indexOf('async function reclaimSubagentRunnersOnce('),
-      source.indexOf('async function reclaimSubagentRunnersForRelaunch()'),
+      source.indexOf('async function reclaimSubagentRunnersForRelaunch('),
     );
     expect(reclaim).toContain('killUnresponsiveRunners: true');
     expect(reclaim).toContain('hostPid: process.pid');
@@ -44,17 +44,17 @@ describe('PI Subagent reclaim before an update relaunch', () => {
     // another durable runner between the last scan and process.exit — that one
     // would survive the update holding credentials nobody is left to revoke.
     const loop = source.slice(
-      source.indexOf('async function reclaimSubagentRunnersForRelaunch()'),
+      source.indexOf('async function reclaimSubagentRunnersForRelaunch('),
       source.indexOf('async function executeRelaunch('),
     );
     expect(loop).toContain('SUBAGENT_RECLAIM_MAX_ROUNDS');
     // A pass that succeeds is not the verdict; the re-scan after it is.
-    expect(loop).toMatch(/if \(!await reclaimSubagentRunnersOnce\(agentHome\)\) return false;/);
+    expect(loop).toMatch(/if \(!await reclaimSubagentRunnersOnce\(agentHome\)\) return 'unconfirmed';/);
     expect(loop).toContain('hasActivePiSubagentRunsSync(agentHome, { hostPid: process.pid })');
-    expect(loop).toMatch(/if \(!stillActive\) return true;/);
+    expect(loop).toMatch(/if \(!stillActive\) return 'reclaimed';/);
     // Out of rounds or out of time is a refusal, never a silent pass.
     const tail = loop.slice(loop.lastIndexOf('if (Date.now() >= deadline) break;'));
-    expect(tail).toContain('return false;');
+    expect(tail).toContain("return 'unconfirmed';");
     expect(source).toContain('const SUBAGENT_RECLAIM_TOTAL_MS = 6_000;');
   });
 
@@ -62,7 +62,7 @@ describe('PI Subagent reclaim before an update relaunch', () => {
     // Re-scanning can only narrow the window; the spawn it must prevent happens
     // inside the Pi process. The fence is what actually closes it.
     const loop = source.slice(
-      source.indexOf('async function reclaimSubagentRunnersForRelaunch()'),
+      source.indexOf('async function reclaimSubagentRunnersForRelaunch('),
       source.indexOf('async function executeRelaunch('),
     );
     const fence = loop.indexOf('acquirePiSubagentLaunchFence(agentHome)');
@@ -70,7 +70,13 @@ describe('PI Subagent reclaim before an update relaunch', () => {
     expect(fence).toBeGreaterThan(-1);
     expect(firstSweep).toBeGreaterThan(fence);
     // A fence we could not raise is a refusal, not a silent pass.
-    expect(loop).toContain('if (!releaseSubagentLaunchFence) return false;');
+    expect(loop).toContain("if (!releaseSubagentLaunchFence) return 'unconfirmed';");
+    // Unattended auto-relaunch re-checks active runners after raising the fence
+    // and defers before sending any stop signal.
+    const deferCheck = loop.indexOf('hasActivePiSubagentRunsSync(agentHome, { hostPid: process.pid })', fence);
+    expect(deferCheck).toBeGreaterThan(fence);
+    expect(deferCheck).toBeLessThan(firstSweep);
+    expect(loop.slice(fence, firstSweep)).toContain("return 'deferred';");
     // Every non-exit path takes it down again, or this host could never launch
     // a Subagent afterwards.
     const wrapper = source.slice(
@@ -114,7 +120,7 @@ describe('PI Subagent reclaim before an update relaunch', () => {
     // after that point does not keep this process alive.
     expect(macScript).toContain('exitKillAfterSeconds');
     const relaunch = source.slice(source.indexOf('async function executeRelaunch('));
-    const gate = relaunch.indexOf('if (!await reclaimSubagentRunnersForRelaunch())');
+    const gate = relaunch.indexOf('const subagentGate = await reclaimSubagentRunnersForRelaunch(');
     const attempts = relaunch.indexOf('incrementApplyAttempts();');
     const windows = relaunch.indexOf('executeUpdateWindows(readyFilePath, theme);');
     const mac = relaunch.indexOf('executeUpdateMacOS(readyFilePath);');
@@ -126,7 +132,7 @@ describe('PI Subagent reclaim before an update relaunch', () => {
 
   it('cancels the relaunch instead of exiting when the reclaim is unconfirmed', () => {
     const relaunch = source.slice(source.indexOf('async function executeRelaunch('));
-    const gate = relaunch.indexOf('if (!await reclaimSubagentRunnersForRelaunch())');
+    const gate = relaunch.indexOf('const subagentGate = await reclaimSubagentRunnersForRelaunch(');
     const branch = relaunch.slice(gate, relaunch.indexOf('incrementApplyAttempts();', gate));
     // Propagated to the renderer as a failed update, so the user can retry.
     expect(branch).toContain("handleApplyFailure('subagent_reclaim_unconfirmed')");
@@ -146,7 +152,7 @@ describe('PI Subagent reclaim before an update relaunch', () => {
     expect(wrapper).toContain("handleApplyFailure('relaunch_failed')");
     // The gate and everything after it live in the guarded body.
     const guarded = source.slice(source.indexOf('async function executeRelaunchUnguarded('));
-    expect(guarded.indexOf('reclaimSubagentRunnersForRelaunch()')).toBeGreaterThan(-1);
+    expect(guarded.indexOf('reclaimSubagentRunnersForRelaunch(')).toBeGreaterThan(-1);
     expect(guarded.indexOf('fs.statSync(readyFilePath).size')).toBeGreaterThan(-1);
   });
 

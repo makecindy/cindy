@@ -5,6 +5,8 @@ import {
   type RealtimeProtocol,
 } from '../../shared/realtimeVoice.js';
 
+import type { RealtimeConnection } from './realtimeModels.js';
+
 const PROMPT_ECHO_PUNCTUATION = /[\s,，、.。;；:：!！?？"'`()（）[\]【】\-_/]+/g;
 
 /**
@@ -80,6 +82,19 @@ export function realtimeHeaders(
     headers.authorization = `Bearer ${key}`;
   }
   return headers;
+}
+
+/** Use a single call language tag, only on Cindy AI Gateway connections. */
+export function withRealtimeGatewayLocale(binding: RealtimeConnection, locale?: string): RealtimeConnection {
+  const tag = locale?.trim().replaceAll('_', '-');
+  if (
+    binding.protocol !== 'openai-realtime' ||
+    binding.diagnostics?.credentialSource !== 'gateway' ||
+    !tag || !/^[a-z]{1,8}(?:-[a-z0-9]{1,8})*$/i.test(tag)
+  ) {
+    return binding;
+  }
+  return { ...binding, headers: { ...binding.headers, 'Accept-Language': tag } };
 }
 
 /**
@@ -298,6 +313,8 @@ type SessionOptions = {
   model: string;
   voice: string;
   speed?: number;
+  speedRange?: { min: number; max: number };
+  toolsSupported?: boolean;
   thinkingLevel?: GeminiLiveThinkingLevel;
 } & (
   | {
@@ -328,18 +345,18 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
       const transcriptionModel = call ? options.transcriptionModel?.trim() : undefined;
       const prompt = call ? options.transcriptionPrompt?.trim() : undefined;
       const language = call ? normalizeTranscriptionLanguage(options.transcriptionLanguage) : undefined;
-      const range = realtimeSpeedRange(protocol);
+      const range = options.speedRange ?? realtimeSpeedRange(protocol);
       const speed =
         range &&
         typeof options.speed === 'number' &&
         Number.isFinite(options.speed) &&
         options.speed >= range.min &&
         options.speed <= range.max
-          ? Math.round(options.speed * 100) / 100
+          ? options.speedRange ? options.speed : Math.round(options.speed * 100) / 100
           : undefined;
       session = {
         type: 'realtime', ...instructions, output_modalities: ['audio'],
-        ...(call && { tools: fullCallTools.map((tool) => ({ type: 'function', ...tool })) }),
+        ...(call && { tools: options.toolsSupported === false ? [] : fullCallTools.map((tool) => ({ type: 'function', ...tool })) }),
         audio: {
           input: call ? {
             format: { type: 'audio/pcm', rate: 24000 },
@@ -357,7 +374,7 @@ function sessionUpdate(protocol: RealtimeProtocol, options: SessionOptions) {
           } : { turn_detection: null },
           output: {
             format: { type: 'audio/pcm', rate: 24000 },
-            voice,
+            ...(voice ? { voice } : {}),
             ...(speed !== undefined ? { speed } : {}),
           },
         },

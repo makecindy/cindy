@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "Vorlesen",
+    "stopReadAloud": "Vorlesen stoppen",
+    "readAloudFailed": "Diese Antwort konnte nicht vorgelesen werden",
     "title": "Sprachanruf",
     "saved": "Anruftranskript gespeichert",
     "you": "Du",
@@ -120,7 +123,8 @@
       "modeSpeech": "Sprachsynthese",
       "modeSpeechShort": "Nutzt das Chatmodell mit TTS",
       "restoreFollowGlobal": "Global folgen wiederherstellen",
-      "companionOverrideFootnote": "Hier werden nur Modus und Stimme gespeichert. Modelle, Tempo und satzweise Wiedergabe liegen in den globalen Spracheinstellungen."
+      "companionOverrideFootnote": "Hier werden nur Modus und Stimme gespeichert. Modelle, Tempo und satzweise Wiedergabe liegen in den globalen Spracheinstellungen.",
+      "estimatedPerMinute": "Ca. {{price}} / Min., nutzungsabhängig"
     }
   },
   "piSubagentControl": {
@@ -312,6 +316,7 @@
     "mediaDeviceLinkHint": "Vor dem Öffnen fordert dein Smartphone das Remote-Gerät auf, diese Medien hochzuladen.",
     "controlDelete": "Nachricht löschen",
     "controlEdit": "Bearbeiten",
+    "editQueuedBatchFollower": "Diese Nachricht wurde zusammen mit früheren Nachrichten im selben Durchlauf gesendet. Gehe zu dessen Anfang zurück und sende sie erneut.",
     "controlRewind": "Zurück hierher",
     "controlFork": "Neue Sitzung ab hier starten",
     "markdownDocAriaLabel": "Nachrichtentext",
@@ -326,6 +331,9 @@
     "groupSentNamed": "Aus der Gruppe „{{name}}“ gesendet",
     "groupSent": "Aus einer Gruppe gesendet",
     "sourceGroupId": "Gruppen-ID: {{id}}",
+    "groupRequestSent": "Aus der Gruppe „{{group}}“ · {{name}}",
+    "groupThreadSent": "Von „{{name}}“ in einem Thread von „{{group}}“ gesendet",
+    "groupViewChat": "Gruppenchat anzeigen",
     "selectText": "Text auswählen",
     "you": "Du",
     "recentActivity": "Letzte Aktivität"

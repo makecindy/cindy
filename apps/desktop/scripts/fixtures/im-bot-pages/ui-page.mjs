@@ -62,6 +62,21 @@ export default {
     'picker-none': { about: '一个伙伴都没有: 下拉里仍有「交给伙伴」组与「新建伙伴…」, 不是只剩一项', data: { telegramCompanion: null, open: 'telegram', picker: 'open', buddies: BUDDIES.none } },
     'picker-handed': { about: '交给 Cindy 后: 触发器带头像「交给 Cindy」, 说明换成伙伴说明, 下面一行「Cindy 的记忆和设置」', data: { telegramCompanion: 'bot-many-0', open: 'telegram', buddies: BUDDIES.many } },
     'picker-narrow': { about: '320px 宽: 下拉换到标题下一行, 列表与触发器等宽', data: { telegramCompanion: null, open: 'telegram', picker: 'open', buddies: BUDDIES.many }, viewport: { width: 320, height: 1000 } },
+    'wecom-qr': { about: 'WeCom QR one-click bot creation & binding flow', data: { open: 'wecom', wecomAction: 'qr' }, viewport: { width: 800, height: 950 } },
+    'wecom-manual': { about: 'WeCom manual Bot ID & Secret fallback form with console link', data: { open: 'wecom', wecomAction: 'manual' }, viewport: { width: 800, height: 950 } },
+    'wecom-connected': {
+      about: 'WeCom configured personal bot layout with notifications, group webhook, and reconnect card',
+      data: {
+        open: 'wecom',
+        wecomState: {
+          status: { kind: 'connected', appId: 'aib_1234567890abcd' },
+          botId: 'aib_1234567890abcd',
+          ownerUserId: 'zhangsan',
+          lifecycleAnnouncement: true,
+        },
+      },
+      viewport: { width: 800, height: 1400 },
+    },
   },
   async ready(page) {
     await page.locator('[data-im-bot-app]').first().waitFor();
@@ -74,6 +89,21 @@ export default {
     await page.locator(`[data-im-bot-app="${ui.data.open}"]`).click();
     const rootTitle = await ui.t('settings.sections.imBot');
     await page.getByRole('button', { name: await ui.t('settings.imBot.nav.backTo', { page: rootTitle }) }).first().waitFor();
+    if (ui.data.wecomAction) {
+      // Unconfigured WeCom shows the "用你自己的机器人" entry first; click it to enter setup.
+      await page.getByText(await ui.t('settings.imBot.ways.personalSetupTitle'), { exact: true }).click();
+      const qrBegin = page.getByRole('button', { name: await ui.t('settings.wecomBot.qr.begin') });
+      await qrBegin.waitFor();
+      if (ui.data.wecomAction === 'qr') {
+        await qrBegin.click();
+        await page.getByAltText(await ui.t('settings.wecomBot.qr.qrAlt')).waitFor();
+        await page.getByRole('button', { name: await ui.t('settings.wecomBot.qr.openLink') }).waitFor();
+      } else if (ui.data.wecomAction === 'manual') {
+        await page.getByRole('button', { name: await ui.t('settings.wecomBot.qr.switchToManual') }).click();
+        await page.getByLabel(await ui.t('settings.wecomBot.botIdLabel')).waitFor();
+      }
+      return;
+    }
     // 平台页是机器人列表, 末尾「添加机器人」; 点自己的机器人进它的设置页。
     await page.locator('[data-im-bot-row="add"]').waitFor();
     if (ui.data.listOnly) return;

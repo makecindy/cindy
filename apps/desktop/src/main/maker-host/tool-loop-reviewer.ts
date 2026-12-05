@@ -4,7 +4,7 @@
  * maker-core 的 ToolLoopGuard 只看工具 trace,分不清"等外部进度的轮询"和"原地空转"。
  * 疑似命中后,maker-core 通过注入的 ToolLoopReviewer 把最近的调用摘要交给共享辅助
  * 模型链结合用户目标与行动说明判断。这里只负责脱敏、组 prompt、发请求、解析一个词的结论;
- * 复核不可用或证据不足时放行，不能把辅助模型故障当作死循环。
+ * 复核不可用时传回原因，由守卫根据被拒回执选择本地策略。
  */
 
 import type {
@@ -191,7 +191,11 @@ export function createToolLoopReviewer(deps: ToolLoopReviewerDeps): ToolLoopRevi
       responseInstructions: RESPONSE_INSTRUCTIONS,
       validateResponse: (text) => parseToolLoopReviewDecision(text) !== null,
     });
-    if (!result.ok) return 'continue';
-    return parseToolLoopReviewDecision(result.text) ?? 'continue';
+    if (!result.ok) {
+      if (result.reason === 'no_candidate' || result.reason === 'timeout') return result.reason;
+      if (result.reason === 'empty_response' || result.attempts.some(attempt => attempt.outputRejected)) return 'unparseable';
+      return 'request_failed';
+    }
+    return parseToolLoopReviewDecision(result.text) ?? 'unparseable';
   };
 }

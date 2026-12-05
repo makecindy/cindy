@@ -32,7 +32,12 @@ export function useSparkleAccent(style: RunningIndicatorStyle): CSSProperties | 
   }, [style, color, isDark]);
 }
 
-/** 像素猫运行中的文字:末尾省略号拆成三个依次小跳的点(.status-dots-hop);其它情况原样显示。 */
+/**
+ * 像素猫运行中的文字:末尾省略号拆成三个依次小跳的点(.status-dots-hop);
+ * 光球运行中的文字:叠加 compositor-only 扫光层(.status-text-sweep-sheen),
+ * 用 transform + mask-image 替代非合成层 background-position 动画,消除 60Hz 主线程重绘;
+ * 其它情况原样显示。
+ */
 export function RunningText({
   style,
   state,
@@ -42,6 +47,14 @@ export function RunningText({
   state: RunningTextState | null;
   text: string;
 }): ReactNode {
+  if (style === 'orb' && state === 'active') {
+    return (
+      <>
+        {text}
+        <span className="status-text-sweep-sheen" data-label={text} aria-hidden />
+      </>
+    );
+  }
   const ellipsis = style === 'cat' && state === 'active' ? /(?:\.{3}|…)$/.exec(text) : null;
   if (!ellipsis) return text;
   return (

@@ -82,8 +82,10 @@ export async function ensureDirectoryLink(
   linkPath: string,
   targetPath: string,
 ): Promise<ManagedLinkResult> {
-  const existingReal = await realPathOrNull(linkPath);
-  const targetReal = await realPathOrNull(targetPath);
+  const [existingReal, targetReal] = await Promise.all([
+    realPathOrNull(linkPath),
+    realPathOrNull(targetPath),
+  ]);
   if (existingReal && targetReal && existingReal === targetReal) {
     return { status: 'kept', changed: false };
   }

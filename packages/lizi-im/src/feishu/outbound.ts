@@ -26,7 +26,7 @@ import path from 'node:path';
 import * as Lark from '@larksuiteoapi/node-sdk';
 
 import { getLog, getScope, scopeSlot } from './moduleScope.js';
-import { createFeishuTenantRest, createRedactedFeishuRestHttp } from './restHttp.js';
+import { createFeishuTenantRest, createRedactedFeishuRestHttp, missingCardWritePermission } from './restHttp.js';
 import { buildInteractiveCardV1, buildMarkdownCardV2 } from './cards.js';
 import { decodeLaneUserId } from './codec.js';
 import * as ownerGuard from './ownerGuard.js';
@@ -2135,12 +2135,14 @@ export class FeishuApiError extends Error {
   readonly code: number | undefined;
   readonly httpStatus: number | undefined;
   readonly apiMsg: string;
-  constructor(args: { code?: number; httpStatus?: number; msg: string }) {
+  readonly missingCardWritePermission: boolean;
+  constructor(args: { code?: number; httpStatus?: number; msg: string; missingCardWritePermission?: boolean }) {
     super(`feishu api ${args.httpStatus ?? ''} code=${args.code ?? '?'} ${args.msg}`.replace(/\s+/g, ' ').trim());
     this.name = 'FeishuApiError';
     this.code = args.code;
     this.httpStatus = args.httpStatus;
     this.apiMsg = args.msg;
+    this.missingCardWritePermission = args.missingCardWritePermission === true;
   }
 }
 
@@ -2150,6 +2152,7 @@ function toFeishuApiError(err: unknown): FeishuApiError {
   if (r && (typeof r.status === 'number' || r.data)) {
     return new FeishuApiError({
       code: typeof r.data?.code === 'number' ? r.data.code : undefined,
+      missingCardWritePermission: missingCardWritePermission(r.data),
       httpStatus: typeof r.status === 'number' ? r.status : undefined,
       msg: r.data?.msg ?? (err instanceof Error ? err.message : String(err)),
     });
@@ -2160,7 +2163,8 @@ function toFeishuApiError(err: unknown): FeishuApiError {
 /** 2xx 带非零业务码 → 抛 FeishuApiError; 否则原样返回响应体。 */
 function unwrapApiResponse<T extends { code?: number; msg?: string }>(res: T): T {
   if (typeof res?.code === 'number' && res.code !== 0) {
-    throw new FeishuApiError({ code: res.code, httpStatus: 200, msg: res.msg ?? 'rejected' });
+    throw new FeishuApiError({ code: res.code, httpStatus: 200, msg: res.msg ?? 'rejected',
+      missingCardWritePermission: missingCardWritePermission(res) });
   }
   return res;
 }

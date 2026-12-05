@@ -17,8 +17,12 @@ import { createRemoteSessionOpener } from '../../../desktop/src/main/maker-ipc/r
 import type { SessionHandoffHostDiagnosticsDeps, SessionHandoffSendParams, SessionHandoffSendResult } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.js';
 import type { createHostSessionControl } from './session-control.js';
 import { resolveSessionExecutionSelection } from '../../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
+import { buildAiModelGroupDiscovery } from '../../../desktop/src/main/model-groups/aiDiscovery.js';
+import type { ModelGroupSessionStart } from '../../../desktop/src/main/model-groups/sessionStart.js';
+import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
+import { readModelGroupsConfig } from '../../../desktop/src/main/model-groups/store.js';
 import { buildLocalProviderRoutingContext, deviceAvailableModelCatalog } from '../../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
-import { pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
+import { listPluginEngineViews, pluginEngineDescriptors } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import { withSessionPermissionChange } from '../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
 import { getForSession, listAll, revParseCommit } from '../../../desktop/src/main/worktree/WorktreeManager.js';
@@ -39,6 +43,7 @@ export function createHostSessionHandoff(ports: {
   input: ReturnType<typeof createInputQueue>;
   worktree: HostWorktreeLifecycle;
   provisioning?: HandoffProvisioningService;
+  modelGroupStart?: Pick<ModelGroupSessionStart, 'prepare' | 'attach'>;
   readProviders(): Promise<ProviderView[]>;
   agents(): readonly AgentKind[];
   hasCindyAiApiKey(): boolean;
@@ -225,6 +230,7 @@ export function createHostSessionHandoff(ports: {
       .from(sessions).where(eq(sessions.id, id)).limit(1))[0]),
     resolveProject: resolveSessionProject,
     validateDirectory: validateHandoffWorkingDir,
+    ...(ports.modelGroupStart ? { modelGroupStart: ports.modelGroupStart, localOnlyModelGroup: true } : {}),
     resolveExecution: async input => {
       if (input.agentKind === 'acp' || input.providerId !== undefined)
         throw Object.assign(new Error('Plugin engines are not supported on this Host'), { code: 'UNSUPPORTED_CAPABILITY' });
@@ -303,6 +309,7 @@ export function createHostSessionHandoff(ports: {
   return {
     send, sendFirstGroupTaskInput, create, listProjects,
     ...(ports.sessionControl ? { sessionControl: ports.sessionControl } : {}),
+    ...(ports.modelGroupStart ? { supportsModelGroupCreate: true as const } : {}),
     ...(ports.hostDiagnostics ? { hostDiagnostics: ports.hostDiagnostics } : {}),
     ...(ports.provisioning ? { supportsAsyncWorktreeCreate: true as const } : {}),
     async readModels(request: OrcaRemoteWorkerModelsRequest) {
@@ -313,12 +320,24 @@ export function createHostSessionHandoff(ports: {
       const views = await ports.readProviders();
       assertOwner();
       const available = ports.agents();
+      const pluginEngineViews = listPluginEngineViews();
+      const allPluginEngines = pluginEngineDescriptors(pluginEngineViews);
+      await getModelGroupStartBridge()?.refresh?.().catch(() => undefined);
+      const routeDiscovery = buildAiModelGroupDiscovery(readModelGroupsConfig(), {
+        providers: views,
+        pluginEngines: pluginEngineViews,
+      });
+      const routesPayload = {
+        ...(routeDiscovery.customRoutes.length > 0 ? { customRoutes: routeDiscovery.customRoutes } : {}),
+        ...(routeDiscovery.mergedProviderRoutes.length > 0 ? { mergedProviderRoutes: routeDiscovery.mergedProviderRoutes } : {}),
+      };
       if (request.agent === 'acp') {
-        return { agentDeviceId: null, pluginEngines: pluginEngineDescriptors() };
+        return { agentDeviceId: null, pluginEngines: allPluginEngines, ...routesPayload };
       }
-      const pluginEngines = !request.agent ? pluginEngineDescriptors() : [];
+      const pluginEngines = !request.agent ? allPluginEngines : [];
       return { agentDeviceId: null, ...deviceAvailableModelCatalog(views, available, request.agent),
-        ...(pluginEngines.length ? { pluginEngines } : {}) };
+        ...(pluginEngines.length ? { pluginEngines } : {}),
+        ...routesPayload };
     },
   };
 }

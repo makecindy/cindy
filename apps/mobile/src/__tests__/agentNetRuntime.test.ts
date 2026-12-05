@@ -67,7 +67,7 @@ import type { PortableSocketOptions } from '@cindy/agent-net/portable';
 import * as Network from 'expo-network';
 import { clearMobileAgentNetIdentityRefusal, openMobileAgentNetSocket, isMobileAgentNetActive, mobileAgentNetIdentityRefused,
   mobileAgentNetShouldUseLegacyPeer, mobileAgentNetShouldProbeLegacyPeer,
-  notifyMobileAgentNetNetworkChanged, stopMobileAgentNetRuntime } from '@/device-link/agentNetRuntime';
+  mobileAgentNetPeerConnectedAt, notifyMobileAgentNetNetworkChanged, stopMobileAgentNetRuntime } from '@/device-link/agentNetRuntime';
 import { uploadMobileAttachment, uploadMobileAttachmentFromFile } from '@/session/mobileAttachmentUpload';
 import { canUploadEncryptedMobileMedia, prepareMobileAgentNetMedia } from '@/device-link/agentNetMediaRegistry';
 import { setMobileDebugSink } from '@/debug/mobileDebugLog';
@@ -197,7 +197,12 @@ it('uses a cached peer during foreground refresh and keeps a replacement open in
     const replacement = Object.assign(new EventEmitter(), { close(this: EventEmitter) { this.emit('close', 1000); },
       restrictPeers() {}, certificateFor: (id: string) => id === 'replacement-peer' ? {} : undefined });
     fake.open.mockImplementationOnce(() => new Promise(resolve => { finishOpen = () => resolve(replacement); }));
+    const oldPathChanged = fake.open.mock.lastCall![0].onPathChanged;
+    oldPathChanged('cached', 'relay');
+    expect(mobileAgentNetPeerConnectedAt('cached')).toBeTypeOf('number');
     const opening = openMobileAgentNetSocket(options);
+    oldPathChanged('cached', 'direct');
+    expect(mobileAgentNetPeerConnectedAt('cached')).toBeNull();
     let available: boolean | undefined;
     const waiting = prepareMobileAgentNetMedia({ deviceId: 'replacement-peer' }).then(() => { available = canUploadEncryptedMobileMedia('replacement-peer'); });
     socket.close();

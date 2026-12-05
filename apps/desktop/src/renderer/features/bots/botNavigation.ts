@@ -28,6 +28,14 @@ export function botOpenRoute(bot: BotProfile): { to: string; state?: typeof BOT_
   return { to: `${botRoute}/session/${encodeURIComponent(main.id)}`, state: BOT_DIRECT_ENTRY_STATE };
 }
 
+/** Keyboard bindings name the profile, so list order, title and task order are immaterial. */
+export function companionShortcutRoute(bots: readonly BotProfile[], botId: string) {
+  const bot = bots.find(profile => profile.id === botId);
+  if (!bot) return null;
+  const route = botOpenRoute(bot);
+  return route.state ? { to: route.to, state: { ...route.state, companionShortcut: true } } : null;
+}
+
 /** Navigation is by stable profile ID, never by the display name or portrait. */
 export function botEntryTarget(bots: readonly BotProfile[], lastBotId?: string): BotProfile | null {
   const available = bots.filter(bot => bot.status !== 'archived' && bot.status !== 'deleting');

@@ -2,6 +2,7 @@ import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import { localizeOutputLimit } from './outputLimitI18n';
 import { type OutputLimitDetails } from '@cindy/maker-shared';
 import { isMemberBudgetPaused } from '../../../shared/providerShareBudget';
+import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { remoteAgentLimitErrorKey } from '../../../shared/remoteAgentLimits';
 import { sharedTaskRecoveryFor } from '../../../shared/sharedTaskRecovery';
@@ -506,7 +507,9 @@ export function ErrorBanner({
           : undefined;
   const ipcRefusal = extractIpcError(new Error(error));
   const windowRefused = ipcRefusal?.code === 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN';
-  const reselectModel = windowRefused ? onReselectFailedModel : undefined;
+  const companionModelRequired = ipcRefusal?.code === 'PRECONDITION_FAILED'
+    && ipcRefusal.message.replace(/^\[PRECONDITION_FAILED\]\s*/, '').trim() === '请先选择已开启的伙伴模型';
+  const reselectModel = windowRefused || companionModelRequired ? onReselectFailedModel : undefined;
   const preconditionMessage = ipcRefusal?.code === 'PRECONDITION_FAILED' ? ipcRefusal.message : undefined;
   const remoteErrorCode = parseAgentErrorCode(error)?.code;
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
@@ -521,11 +524,19 @@ export function ErrorBanner({
     // Group selection may fail before the new route is saved. A reset card for the
     // previous local account cannot restore the account chosen by that group.
     && remoteErrorCode !== 'REMOTE_AGENT_GROUP_USAGE_LIMIT';
+  // Reset credits belong to the failing source (`authProviderId`) and only exist on built-in
+  // or legacy native Codex accounts — never on created subscription pool providers or `sroute:*`.
+  const codexResetProviderId = authProviderId ?? 'openai';
+  const canReadCodexResetCredits =
+    !isSourceRouteProviderId(authProviderId) &&
+    (authProviderId === null ||
+      authProviderId === 'openai' ||
+      (selectedOpenAiAccount?.auth?.native === 'codex' && !selectedOpenAiAccount.subscriptionPool));
   const { snapshot: resetSnapshot, refresh: refreshResets } = useCodexRateLimits(
-    isCodexUsageLimitError && isCodexOpenAiSource && !isAnyRemoteSession && !agentDeviceId,
-    normalizedProviderId ?? 'openai',
+    isCodexUsageLimitError && isCodexOpenAiSource && canReadCodexResetCredits && !isAnyRemoteSession && !agentDeviceId,
+    codexResetProviderId,
   );
-  const manualReset = useCodexRateLimitReset(resetSnapshot, refreshResets, normalizedProviderId ?? 'openai');
+  const manualReset = useCodexRateLimitReset(resetSnapshot, refreshResets, codexResetProviderId);
   const usageLimitResetDate =
     usageLimitRecovery?.resetAtMs && Number.isFinite(usageLimitRecovery.resetAtMs)
       ? new Date(usageLimitRecovery.resetAtMs)
@@ -669,7 +680,9 @@ export function ErrorBanner({
   const piCloudContextRecovery = agentKind === 'pi'
     ? /(?:^|: Error: )(?:\[IPC_ERROR\]\s*)?(?:LAZY_CREATE_FAILED:\s*)?\[PI_STARTUP_CLOUD_CONTEXT_FILE\] ([^\r\n]+)\npi rpc timeout after \d+ms: [^\r\n]+$/.exec(error)?.[1]
     : undefined;
-  if (windowRefused) {
+  if (companionModelRequired) {
+    displayError = t('chat.errorBanner.companionModelRequired');
+  } else if (windowRefused) {
     displayError = t('ipcError.MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
     hasSpecialGuidance = false;
   } else if (piCloudContextRecovery) {

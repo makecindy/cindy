@@ -1,3 +1,4 @@
+import { QUEUED_TURN_BATCH } from '../../maker-ipc/queuedTurnBatch.js';
 import * as availability from '../../device-link/providerShareAvailability.js';
 import { runSessionCreationAttempt, captureSessionCreationCancellation } from '../../localDb/sessionRuntimeCleanup';
 /**
@@ -2995,6 +2996,7 @@ describe('a plugin engine of another computer', () => {
   it.each([
     ['never connects cindy_exec during startup', 'none', false],
     ['connects cindy_exec while another Cindy MCP times out (agy drops the whole batch)', 'other-fails', false],
+    ['connects cindy_exec while another MCP rejects initialize', 'other-auth', true],
     ['connects cindy_exec while it gives up waiting for another MCP (agy drops the whole batch)', 'other-abandoned', false],
     ['probes server/discover first and connects a Cindy MCP that answers as an event stream', 'other-sse', true],
     ['connects cindy_exec while another MCP is broken and answers its handshake with a server error', 'other-500', true],
@@ -3016,7 +3018,10 @@ describe('a plugin engine of another computer', () => {
         start: async (input) => {
           starts += 1;
           const { url, token } = input.tunnel;
-          if (mode === 'other-fails') {
+          if (mode === 'other-auth') {
+            await connectStartupTools(input.tunnel);
+            expect(await post(url, token, 'private-test-service', 1, 'initialize')).toBe(401);
+          } else if (mode === 'other-fails') {
             await connectStartupTools(input.tunnel);
             expect(await post(url, token, 'cindy', 1, 'server/discover')).toBe(504);
           } else if (mode === 'other-abandoned') {
@@ -3063,8 +3068,9 @@ describe('a plugin engine of another computer', () => {
     });
     const deps: StartRemoteAgentDeps = {
       ...makeDeps(host),
-      prepareMcp: async () => ({ servers: new Map([['cindy', { url: 'http://cindy-mcp.test/mcp', headers: {} }]]), dispose() {} }),
+      prepareMcp: async () => ({ servers: new Map([[mode === 'other-auth' ? 'private-test-service' : 'cindy', { url: 'http://cindy-mcp.test/mcp', headers: {} }]]), dispose() {} }),
       fetchMcp: async (_url, init) => {
+        if (mode === 'other-auth') return new Response('private-test-body', { status: 401 });
         if (mode === 'other-fails') return new Response('upstream timed out', { status: 504 });
         if (mode === 'other-500') return new Response('MCP server failed to start', { status: 500 });
         if (mode === 'other-abandoned') {
@@ -3095,7 +3101,10 @@ describe('a plugin engine of another computer', () => {
         sessionId: `plugin-mcp-${mode}`, workingDir: project, model: 'default', providerId: ENGINE, permissionMode: 'default',
       }, deps);
       if (!accepted) {
-        await expect(starting).rejects.toThrow(/REMOTE_EXEC_MCP_UNREADY/);
+        await expect(starting).rejects.toThrow(mode === 'none'
+          ? /REMOTE_EXEC_MCP_UNREADY.*executor \(cindy_exec\) did not finish connecting/
+          : /REMOTE_EXEC_MCP_UNREADY.*executor connected, but another MCP server/);
+        await expect(starting).rejects.not.toThrow(/private-test|cindy-mcp\.test/);
         expect(starts).toBe(2);
         expect(closedHandles).toBe(2);
         return;
@@ -4864,8 +4873,10 @@ describe('shared startup lease budget', () => {
     const accepted = vi.fn();
     const coordinator = new AgentInputCoordinator({
       sendToAgent: async (_id, message, _create, options) => {
-        options.persistUserMessage?.onPersisting?.();
-        await options.persistUserMessage?.onPersisted?.();
+        for (const row of [options.persistUserMessage, ...(options[QUEUED_TURN_BATCH] ?? [])]) {
+          row?.onPersisting?.();
+          await row?.onPersisted?.();
+        }
         const content = typeof message === 'string' ? message : message.content;
         if (typeof content !== 'string') throw new Error('Expected text fixture input');
         await session.send(content, options);
@@ -4906,16 +4917,13 @@ describe('shared startup lease budget', () => {
         coordinator.resume(session.id);
         await flush();
       }
-      await vi.waitFor(() => expect(accepted.mock.calls.map(([, item]) => item.clientId)).toEqual(['reply-1']));
-      const resumedRun = [...f.runs.values()].at(-1)!;
-      f.emit(resumedRun, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
-      await flush();
       await vi.waitFor(() => expect(accepted.mock.calls.map(([, item]) => item)).toMatchObject(inputs));
+      const resumedRun = [...f.runs.values()].at(-1)!;
       f.emit(resumedRun, { t: 'event', event: { type: 'done', source: 'codex', data: {} } });
       await vi.advanceTimersByTimeAsync(1000);
       expect(coordinator.getProjection(session.id).pendingQueue).toEqual([]);
       expect(accepted).toHaveBeenCalledTimes(2);
-      expect(f.calls.filter(call => call.method === 'send')).toHaveLength(3);
+      expect(f.calls.filter(call => call.method === 'send')).toHaveLength(2);
       expect(f.calls.filter(call => call.op === 'open')).toHaveLength(2);
     } finally {
       coordinator.onSessionClosed(session.id);
@@ -4948,6 +4956,22 @@ describe('shared startup lease budget', () => {
         await flush();
       }
     } finally { await handle.close(); }
+  });
+
+  // Unit (#15437): an older host only sends the generic marker. The real ACP starter
+  // must retry once and leave the failed service unknown even if the peer appends private text.
+  it('keeps an old host startup MCP failure unattributed after one retry', async () => {
+    const f = fixture();
+    Object.assign(f.state, {
+      pluginEngine: true, startFailureName: 'Error',
+      startFailure: '[REMOTE_AGENT_UNAVAILABLE] [REMOTE_EXEC_MCP_UNREADY] private-test-body',
+    });
+    const starting = f.start({ agentKind: 'acp', deviceId: 'executor-m', options: {
+      sessionId: 'legacy-mcp', workingDir: project, providerId: 'acp-plugin:fixture:engine', model: 'm',
+    } });
+    await expect(starting).rejects.toThrow(/could not confirm which startup tool failed/);
+    await expect(starting).rejects.not.toThrow(/private-test-body/);
+    expect(f.calls.filter(call => call.op === 'open')).toHaveLength(2);
   });
 
   // Integration: the real same-account proxy replays the cached briefing alongside

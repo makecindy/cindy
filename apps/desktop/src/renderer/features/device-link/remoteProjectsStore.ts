@@ -96,7 +96,8 @@ function recomputeScheduleIndex(): void {
   const nextFailedRows = new Set<string>();
   for (const shard of shards.values()) {
     for (const [id, info] of shard.scheduleIndex ?? []) {
-      next.set(id, info);
+      const hasActiveFollowUp = shard.scheduleBindings?.get(id)?.some(binding => binding.status === 'active');
+      next.set(id, hasActiveFollowUp ? { ...info, hasActiveFollowUp } : info);
       const row = sessionRowKey({ id, deviceLinkDeviceId: shard.deviceId });
       if (info.hasUnreadRun) nextUnreadRows.add(row);
       if (info.hasUnreadFailedRun) nextFailedRows.add(row);
@@ -887,6 +888,7 @@ const actions = {
     const next = buildBindingMap(bindings);
     if (JSON.stringify([...(shard.scheduleBindings ?? [])]) === JSON.stringify([...next])) return;
     shard.scheduleBindings = next;
+    recomputeScheduleIndex();
     subs.forEach((fn) => fn());
   },
   getSessionScheduleBindings(deviceId: string, sessionId: string): readonly ScheduleBinding[] {
@@ -1131,6 +1133,10 @@ const actions = {
       actions.setDeviceSessions(deviceId, deviceName, rawSessions, status, false);
       return;
     }
+    // 合并保留窗口外的行，所以「缺席即删除」的判定仍成立：沿用该状态桶原有的完整度，
+    // 不在这里降级。周期对账会先 merge 再落完整快照；若这里一律记成不完整，
+    // 每轮都会完整→不完整→完整翻转一次，白白通知订阅者并触发本机缓存回写。
+    const complete = existing.completeStatuses.has(status);
     const incomingIds = new Set(rawSessions.map((session) => session.id));
     actions.setDeviceSessions(
       deviceId,
@@ -1145,7 +1151,7 @@ const actions = {
         ),
       ],
       status,
-      false,
+      complete,
     );
   },
 
@@ -1950,11 +1956,15 @@ export function useRemoteSessionScheduleInfo(
   );
 }
 
+export function getRemoteScheduleIndex(): ReadonlyMap<string, AutomationScheduleSessionInfo> {
+  return mergedScheduleIndex;
+}
+
 export function useRemoteScheduleIndex(): ReadonlyMap<string, AutomationScheduleSessionInfo> {
   return useSyncExternalStore(
     subscribe,
-    () => mergedScheduleIndex,
-    () => mergedScheduleIndex,
+    getRemoteScheduleIndex,
+    getRemoteScheduleIndex,
   );
 }
 

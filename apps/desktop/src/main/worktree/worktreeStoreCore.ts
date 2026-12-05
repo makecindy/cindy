@@ -167,10 +167,14 @@ export async function set(
   }
 }
 
-/** Delete metadata while preserving the historical DB path. */
-export async function del(sessionId: string): Promise<void> {
+/** Delete metadata while preserving the historical DB path and any newer binding. */
+export async function del(sessionId: string, expected?: Pick<WorktreeMeta, 'path' | 'generation'>): Promise<void> {
   if (!sessionId) return;
-  await mutateRegistry((map) => { delete map[sessionId]; });
+  await mutateRegistry((map) => {
+    const current = map[sessionId];
+    if (expected && (!current || current.path !== expected.path || current.generation !== expected.generation)) return;
+    delete map[sessionId];
+  });
 }
 
 /** Atomically replace a pooled registration under the registry lock. */
