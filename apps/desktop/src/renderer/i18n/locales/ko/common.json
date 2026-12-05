@@ -19406,7 +19406,8 @@
         "running": "실행 중",
         "needsAttention": "입력 대기 중",
         "done": "완료 — 클릭하여 확인",
-        "error": "오류 — 클릭하여 확인"
+        "error": "오류 — 클릭하여 확인",
+        "autoContinuePending": "자동으로 계속하기를 기다리는 중"
       },
       "scheduleBinding": {
         "label": "자동화에 연결됨",

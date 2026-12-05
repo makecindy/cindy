@@ -1063,6 +1063,7 @@ import {
   forgetSilentContinuationProjection,
   hasAssistantProgressAfterMessage,
   getRecoveryContextSnapshot,
+  listInterruptedPendingRows,
   markSessionTurnEnded,
   markSessionTurnEndedAfterBarrier,
 } from '../localDb/sessionActiveTurn.js';
@@ -1541,6 +1542,7 @@ import {
   StartupInterruptedAutoResumeRunner,
   type StartupInterruptedAutoResumeSummary,
 } from './startupInterruptedAutoResume.js';
+import { StartupAutoContinuePending } from './startupAutoContinuePending.js';
 import { type MakerSessionCreateOpts, createSessionStderrOptions, isSessionRunningError } from './sessionRequest.js';
 import { createScheduledSessionBootstrap, type ScheduledSessionBootstrap } from './scheduledSessionBootstrap.js';
 import {
@@ -2855,6 +2857,25 @@ let startupAutoResumeState: {
   promise: Promise<StartupInterruptedAutoResumeSummary>;
 } | null = null;
 let startupAutoResumeReadyScope: string | null = null;
+
+/** Presents the startup batch as "waiting to continue" instead of red; installed by bootstrap. */
+export const startupAutoContinuePending = new StartupAutoContinuePending({
+  currentScope: activeOwnerScopeKey,
+  isEnabled: () =>
+    readInterruptedTurnAutoResumeSettings().enabled &&
+    !(!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1'),
+  listBootInterruptions: async () =>
+    (await listInterruptedPendingRows()).map(({ sessionId, startedAt }) => ({ sessionId, startedAt })),
+  broadcastPatch: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
+  setTimer: (fn, delayMs) => {
+    const timer = setTimeout(fn, delayMs);
+    timer.unref?.();
+    return timer;
+  },
+  clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  log: (message, fields) => log.info(message, fields),
+});
+
 let startupAutoResumeReadyDeferred: {
   promise: Promise<StartupInterruptedAutoResumeSummary>;
   resolve: (summary: StartupInterruptedAutoResumeSummary) => void;
@@ -3062,6 +3083,7 @@ async function resumeStartupInterruptedSessionNow(sessionId: string): Promise<bo
 export function cancelStartupInterruptedAutoResume(): void {
   activeStartupAutoResumeRunner?.cancel();
   activeStartupAutoResumeRunner = null;
+  startupAutoContinuePending.cancel();
   startupAutoResumeState = null;
   startupAutoResumeReadyDeferred?.resolve({ mode: 'none', count: 0 });
   startupAutoResumeReadyDeferred = null;
@@ -3081,6 +3103,7 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     return summary;
   };
   if (!agentInputCoordinatorHolder || (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1')) {
+    startupAutoContinuePending.decide(scope, []);
     const fallback = Promise.resolve<StartupInterruptedAutoResumeSummary>({ mode: 'none', count: 0 }).then(settleDeferred);
     startupAutoResumeState = { scope, promise: fallback };
     return fallback;
@@ -3105,6 +3128,9 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
       scope === activeOwnerScopeKey() && isStartupInterruptedCandidateEligible(sessionId),
     resumeSessionNow: resumeStartupInterruptedSessionNow,
     parkForNetworkRecovery: parkInterruptedSessionForNetworkRecovery,
+    onBatchScheduled: (sessionIds) => startupAutoContinuePending.decide(scope, sessionIds),
+    onDispatchSettled: (sessionId, continued) =>
+      continued ? startupAutoContinuePending.noteDispatched(sessionId) : startupAutoContinuePending.release(sessionId),
     setTimer: (fn, delayMs) => {
       const timer = setTimeout(fn, delayMs);
       timer.unref?.();
@@ -3119,6 +3145,11 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     .catch((error): StartupInterruptedAutoResumeSummary => {
       log.warn('startup interrupted auto-resume failed', { error: String(error) });
       return { mode: 'none', count: 0 };
+    })
+    .then((summary) => {
+      // Offline, none or failed: nothing is being continued now, so every interruption shows red.
+      startupAutoContinuePending.decide(scope, []);
+      return summary;
     })
     .then(settleDeferred);
   startupAutoResumeState = { scope, promise };

@@ -23,6 +23,7 @@ import { pagePermissionSessionChanged } from '../../mcp-apps/pagePermissions.js'
 import { scheduleNativeHistoryBackupCleanup } from '../../remote-agent/controller/nativeHistoryBackup.js';
 import { removeSessionModelInterface } from '../../maker-host/session-model-interface.js';
 import { getSilentContinuationTiming, isEndedWriteSuppressed } from '../sessionActiveTurn.js';
+import { isHostAutoContinuePending, noteHostAutoContinueTurnEnded } from '../sessionInterruptionBoot.js';
 import { writeSessionListActivity } from '../sessionActivityWrite.js';
 import { ensureOpenedProjectGit, openSession } from '../sessionOpening.js';
 import {
@@ -586,10 +587,14 @@ export function broadcastSessionPatched(
   if (ownerScope !== undefined && !isOwnerScopeCurrent(ownerScope)) return;
   // Session.updatedAt 对外契约始终是 ISO-8601 字符串；若有内部调用误传 Unix ms 数字，
   // 在广播入口统一转成 ISO，避免 renderer / device-link 侧把数字合进 Session.updatedAt。
-  const patch =
+  const normalizedPatch =
     typeof rawPatch.updatedAt === 'number' && Number.isFinite(rawPatch.updatedAt)
       ? { ...rawPatch, updatedAt: new Date(rawPatch.updatedAt).toISOString() }
       : rawPatch;
+  // A durable turn end resolves the interruption, ending any "waiting to continue" presentation.
+  const patch = 'lastTurnEndedAt' in normalizedPatch && noteHostAutoContinueTurnEnded(sessionId)
+    ? { ...normalizedPatch, autoContinuePending: false }
+    : normalizedPatch;
   if (patch.status === 'deleted' || 'sdkSessionId' in patch || 'clearedAt' in patch || 'agentDeviceId' in patch) {
     scheduleNativeHistoryBackupCleanup(sessionId, patch.status === 'deleted');
   }
@@ -1458,7 +1463,9 @@ export function registerSessionIpc(
   // ⚠️ 只在**启动首拉**时消费:该判定对正在跑的 turn 天然成立,只有启动时刻才能
   // 断定飞行中的 turn 来自上一个进程。周期性重跑会把运行中的会话误判为中断。
   ipcMain.handle('local-db:sessions:interrupted-pending', async () => {
-    return listInterruptedPendingSessionIds();
+    // Interruptions being continued automatically after restart are shown as waiting, not red;
+    // the registry pushes `interruptedTurnStartedAt` back if that continuation fails.
+    return (await listInterruptedPendingSessionIds()).filter((id) => !isHostAutoContinuePending(id));
   });
 
   // 启动「继续上次中断的任务」弹窗:同一批中断会话,附中断时间与中断那一轮最后一次

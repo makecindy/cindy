@@ -19406,7 +19406,8 @@
         "running": "运行中",
         "needsAttention": "等待你处理",
         "done": "已完成，点击查看",
-        "error": "任务出错，点击查看"
+        "error": "任务出错，点击查看",
+        "autoContinuePending": "等待自动继续"
       },
       "scheduleBinding": {
         "label": "已绑定自动化",

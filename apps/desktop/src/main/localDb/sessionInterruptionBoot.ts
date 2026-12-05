@@ -4,12 +4,58 @@ import { DESKTOP_VISIBLE_SESSION_SOURCES, type SessionSource } from '../../share
 /** One host boot boundary for the pending-alert query and session serialization. */
 let bootAtMs = Date.now();
 
+/**
+ * Desktop main's startup auto-continue registry. While a pre-boot interruption is being
+ * continued automatically it is presented as "waiting to continue" instead of an error.
+ * Node Host and host client mode register none, so their presentation is unchanged.
+ */
+export interface HostAutoContinuePendingRegistry {
+  isPending(sessionId: string): boolean;
+  /** `lastTurnEndedAt` advanced; true when the outgoing patch must also clear the flag. */
+  noteTurnEnded(sessionId: string): boolean;
+}
+
+let autoContinueRegistry: HostAutoContinuePendingRegistry | null = null;
+
+export function setHostAutoContinuePendingRegistry(registry: HostAutoContinuePendingRegistry | null): void {
+  autoContinueRegistry = registry;
+}
+
+export function isHostAutoContinuePending(sessionId: string): boolean {
+  return autoContinueRegistry?.isPending(sessionId) === true;
+}
+
+export function noteHostAutoContinueTurnEnded(sessionId: string): boolean {
+  return autoContinueRegistry?.noteTurnEnded(sessionId) === true;
+}
+
 export function getSessionInterruptionBootAt(): number {
   return bootAtMs;
 }
 
-/** Only the record owner can identify a still-pending interruption from a prior process. */
-export function getHostInterruptedTurnStartedAt(source: SessionSource | null, session: SessionInterruptionState): number | null {
+/**
+ * Only the record owner can identify a still-pending interruption from a prior process.
+ * With `sessionId`, an interruption being continued automatically reports none (shown as waiting).
+ */
+export function getHostInterruptedTurnStartedAt(
+  source: SessionSource | null,
+  session: SessionInterruptionState,
+  sessionId?: string,
+): number | null {
+  const started = readBootInterruption(source, session);
+  return started !== null && sessionId !== undefined && isHostAutoContinuePending(sessionId) ? null : started;
+}
+
+/** True when this session's pre-boot interruption is being continued automatically. */
+export function getHostAutoContinuePending(
+  source: SessionSource | null,
+  session: SessionInterruptionState,
+  sessionId: string,
+): boolean {
+  return readBootInterruption(source, session) !== null && isHostAutoContinuePending(sessionId);
+}
+
+function readBootInterruption(source: SessionSource | null, session: SessionInterruptionState): number | null {
   const started = session.activeTurnStartedAt;
   if (started == null || started >= bootAtMs || !source || !DESKTOP_VISIBLE_SESSION_SOURCES.includes(source)) return null;
   return hasPendingSessionInterruption({ ...session, interruptedTurnStartedAt: started }) ? started : null;

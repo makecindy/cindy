@@ -19713,7 +19713,8 @@
         "running": "En cours d'exécution",
         "needsAttention": "En attente de votre saisie",
         "done": "Terminée : cliquez pour voir",
-        "error": "Échec : cliquez pour voir"
+        "error": "Échec : cliquez pour voir",
+        "autoContinuePending": "En attente de reprise automatique"
       },
       "scheduleBinding": {
         "label": "Liée à une automatisation",

@@ -78,7 +78,7 @@ export function createCanonicalSessionRightStatusBatchReader(
       activeTurnStartedAt: row.startedAt,
       lastTurnEndedAt: row.endedAt,
       clearedAt: row.clearedAt == null ? null : new Date(row.clearedAt).toISOString(),
-    });
+    }, id);
     let error = interrupted !== null || row.scheduleUnread === 'error' || provisioning === 'failed';
     if (!error && row.status === 'active') {
       // The native sidebar keeps an unresolved error visible even when the session has live activity.

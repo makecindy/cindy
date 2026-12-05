@@ -1,7 +1,8 @@
 # 断网与重启后的无人值守自动恢复
 
 > **读取时机**：修改断网重试、离线等待、本地代理不可达恢复、目标模式断网处理，或重启后中断任务自动继续之前
-> **适用路径**：`apps/desktop/src/main/maker-ipc/**/{networkRecovery*,startupInterruptedAutoResume,interruptedTurnAutoResume*}*`、
+> **适用路径**：`apps/desktop/src/main/maker-ipc/**/{networkRecovery*,startupInterruptedAutoResume,startupAutoContinuePending,interruptedTurnAutoResume*}*`、
+> `apps/desktop/src/main/localDb/sessionInterruptionBoot*`、
 > `apps/desktop/src/main/goal-host/**/{controller,usageLimit,index}*`、
 > `apps/desktop/src/renderer/components/log-support/StartupRecoveryDialogs*`、
 > `apps/desktop/src/renderer/components/chat/ErrorBanner*`、
@@ -18,7 +19,12 @@
   - **目标模式**：断网／代理不可达或派发前网络异常不再把活跃目标直接打成 `blocked`，而是复用 `usageLimited` 持久化态（`lastReason: 'network unavailable'`、不消耗 `turnsUsed`），并把首次失败时刻与在线重试次数落到 `session_goals`（`network_first_failed_at` / `network_online_attempts`，0172 迁移），在重启与连通恢复后自动继续，并写入「网络已恢复，继续推进目标」提示。
 - **启动期无人值守自动继续**：
   - 应用重启或崩溃恢复后，主进程在加载持久化等待、调度器与目标模式后，默认自动恢复上次运行中被中断的任务（`activeTurnStartedAt > lastTurnEndedAt`）：
-    - 若当前已连通：按 1.5s 步长（最大 30s 窗口）错峰自动继续，并在界面显示轻量提示（如「已自动继续 N 个上次中断的任务」），不再用阻塞弹窗卡住无人值守流程。
+    - 若当前已连通：按 1.5s 步长（最大 30s 窗口）错峰自动继续，不再用阻塞弹窗卡住无人值守流程。顶部只弹一次 5 秒的轻量提示（如「已自动继续 N 个上次中断的任务」），不做常驻进度条；每个任务的进度看左侧任务栏。
+    - **恢复中的任务不显示红色出错**（2026-12-05 用户要求）：在线错峰批次里的任务在左侧任务栏显示静止的虚线圈「等待自动继续」，派发后由模型受理即转为运行中的转圈；只有自动继续失败、被其他续跑取代，或派发后 2 分钟仍未被受理，才恢复红色出错与红点。
+      - 启动后主进程最迟 60 秒内决定哪些任务进入批次；决定前当前账号的启动中断都先按「等待自动继续」展示，避免启动瞬间闪红。不在批次里的中断在决定时立即恢复红色。
+      - 只改展示，不提前写入中断确认（`lastTurnEndedAt` 仍在模型受理后才写），崩溃后仍能再次识别中断。
+      - 手机与远程控制端拿到的会话数据同样不带这条中断证据，所以也不显示红色；它们暂不显示「等待自动继续」的虚线圈。
+      - 边界：启动时仍断网而挂入断网恢复等待的任务、运行中的断网等待与用量上限等待，保持原来的红色出错加横幅提示。Node Host 与 host client 模式不登记，展示保持原样。
     - 若启动时仍断网：自动挂入持久化断网恢复等待，并轻量提示「发现 N 个上次中断的任务，将在网络恢复后自动继续」。
   - 正常退出前也会将尚在短退避或供应商组重连窗口内的可恢复任务快照落盘到 `network-recovery-waits.json`，重启后自动接续。
   - 若用户显式关闭 `interruptedTurnAutoResume` 总开关，则跳过启动自动继续并回退保留原有弹窗与单会话横幅。

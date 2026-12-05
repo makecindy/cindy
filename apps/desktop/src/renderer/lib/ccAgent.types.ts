@@ -509,6 +509,12 @@ export interface Session {
   activeTurnStartedAt?: number | null;
   /** Host-confirmed pre-boot interruption generation; absent on older hosts. */
   interruptedTurnStartedAt?: number | null;
+  /**
+   * The host is continuing this pre-boot interruption automatically after restart: show
+   * "waiting to continue" instead of an error (`interruptedTurnStartedAt` is withheld meanwhile).
+   * Only meaningful while the turn is still unended; absent on older hosts.
+   */
+  autoContinuePending?: boolean;
   lastTurnEndedAt?: number | null;
   /**
    * worktree-parallel-sessions: 本 session 绑定的 git worktree 绝对路径（null = 无 worktree）。
