@@ -53,7 +53,7 @@
 | [cindy-updater 高风险模块（红线）](cindy-updater.md) | `apps/desktop/cindy-updater/**`<br>`apps/desktop/src/main/downloader/**`<br>`apps/desktop/src/main/update*.ts` |
 | [凭证与本地存储安全（红线）](credentials-and-local-storage.md) | `apps/desktop/src/main/secrets/**`<br>`apps/desktop/src/main/**/*{C,c}redential*.ts`<br>`apps/desktop/src/main/{devKeychain,safeStorage,authManager}.ts`<br>`apps/mobile/src/auth/secureStorage.ts` |
 | [Desktop 数据库与 Migration 安全](database-and-migrations.md) | `apps/desktop/src/main/localDb/**`<br>`apps/desktop/drizzle/**`<br>`apps/desktop/drizzle.config.ts` |
-| [Desktop 开发与验证](desktop-development.md) | `scripts/restart-desktop-remote.mjs`<br>`scripts/desktop-dev-runner.mjs`<br>`apps/desktop/scripts/ui-page/**` |
+| [Desktop 开发与验证](desktop-development.md) | `scripts/restart-desktop-remote.mjs`<br>`scripts/desktop-dev-runner.mjs`<br>`scripts/dev-terminal.mjs`<br>`apps/desktop/scripts/ui-page/**` |
 | [开发工作流与文档治理](development-workflow.md) | `AGENTS.md`<br>`{apps,packages}/**/AGENTS.md`<br>`REVIEW.md`<br>`docs/dev-rules/**`<br>`scripts/rule-index.mjs` |
 | [Electron 进程边界与 Renderer 安全](electron-security-and-process-boundaries.md) | `apps/desktop/src/preload/**`<br>`apps/desktop/src/main/security/**`<br>`apps/desktop/src/main/webview-security.ts`<br>`apps/desktop/src/main/bootstrap-electron.ts`<br>`apps/desktop/src/main/secondary-windows.ts`<br>`apps/desktop/src/main/*-window/**`<br>`apps/desktop/src/main/**/window.ts`<br>`apps/desktop/src/main/**/*Ipc.ts`<br>`apps/desktop/src/main/maker-ipc/{register,channels}.ts` |
 | [开发环境与依赖准备](environment-setup.md) | `pnpm-workspace.yaml`<br>`.npmrc`<br>`.nvmrc`<br>`scripts/ensure-deps.mjs` |

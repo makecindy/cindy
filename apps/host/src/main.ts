@@ -2513,7 +2513,14 @@ const hostScheduler = createHostScheduler({
   },
   onSessionCreated: sessionDraftPorts.emitSessionCreated,
   broadcastSessionPatched: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
-  publish: event => eventHub.publish({ type: 'schedule_event', event }),
+  publish: event => {
+    // Stamped for the desktop client-mode bridge: a window that already moved to
+    // another account drops the event instead of showing the previous owner's runs.
+    if (isAppSessionBoundaryPending()) return;
+    const stamp = getActiveDataOwnerPushStamp();
+    if (!stamp.dataOwnerId) return;
+    eventHub.publish({ type: 'schedule_event', event, ownerStamp: stamp });
+  },
   logger: createLogger('scheduler-host'),
   createMessage: insertSessionMessage,
   rewindPersistedUserMessageAfterClear: messageRecovery.rewindPersistedUserMessageAfterClear,
@@ -2863,6 +2870,9 @@ const ipcRoute = createHostIpcRoute({
       },
     }),
     getPiPackages: () => agentGraph?.piPackages ?? null,
+    getScheduleOperations: access => access === 'write'
+      ? hostScheduler.localWriteOperations
+      : hostScheduler.localOperations,
     isBotToolsetAvailable: input => isBotToolsetProviderAvailable(currentMcpProviders, input),
     invalidatePiEnvironment: () => mcpRuntime?.invalidatePiEnvironment(),
     refreshCodexMcpEnvironment: reason =>
