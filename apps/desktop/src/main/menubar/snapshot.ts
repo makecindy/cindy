@@ -396,6 +396,10 @@ interface SubscriptionState {
   tightest: WindowState | null;
 }
 
+function isShortWindowBlocked({ limit, cycleLimit }: Pick<SubscriptionState, 'limit' | 'cycleLimit'>): boolean {
+  return limit?.remaining === 0 && (cycleLimit?.remaining ?? 0) > 0 && isShortQuotaWindow(limit.window);
+}
+
 function windowState(window: MenubarWindowInput, nowMs: number): WindowState {
   const span = Math.max(1, window.windowMinutes) * 60_000;
   const leftMs = window.resetsAtMs === null ? span : Math.max(0, window.resetsAtMs - nowMs);
@@ -984,6 +988,8 @@ class Builder {
     if (soon && !big?.sources.includes(soon.source)) parts.push(this.t('headline.soon', { name: this.who(soon.source) }));
     const sentence = (items: string[]): string | null =>
       items.length ? this.t('headline.sentence', { text: items.join(this.t('headline.joiner')) }) : null;
+    const shortWindowBlocked = this.actionableSubscriptions().some((source) =>
+      source.lastSeenAtMs == null && isShortWindowBlocked(this.state(source)));
     if (!recommended) {
       const state = this.unusable();
       if (state === 'empty') {
@@ -995,6 +1001,9 @@ class Builder {
           ? { primary: this.t('headline.unread'), secondary: null, alert: false }
           : { primary: this.t('headline.empty'), secondary: this.t('headline.emptyHint'), alert: false };
       }
+      if (shortWindowBlocked) {
+        return { primary: sentence(parts.slice(0, 1)) ?? this.t('headline.waitReset'), secondary: null, alert: false };
+      }
       return {
         primary: this.t('headline.none'),
         secondary: sentence(parts.length ? [parts[0]!] : [this.t('headline.waitReset')]),
@@ -1003,6 +1012,7 @@ class Builder {
     }
     if (recommended.kind === 'balance') {
       const primary = this.t(recommended.quota ? 'headline.quota' : 'headline.balance');
+      if (shortWindowBlocked) return { primary, secondary: sentence(parts), alert: false };
       const hasUsedSubscriptions = this.visibleSubscriptions().some((source) => this.usableRemaining(source) !== null);
       return {
         primary,
@@ -1169,6 +1179,7 @@ class Builder {
     cell: MenubarSourceCell;
     remaining: number | null;
     backed: boolean;
+    shortWindowBlocked?: boolean;
     poolMember?: QuotaPoolMemberInput;
     cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'>; cycleFill?: number };
   } {
@@ -1183,6 +1194,7 @@ class Builder {
       cell,
       remaining: source.lastSeenAtMs ? null : narrowed === undefined ? this.remaining(source) : narrowed.limit?.remaining ?? null,
       backed: this.keptWorking(cell, source),
+      shortWindowBlocked: isShortWindowBlocked(state),
       ...(poolMember ? { poolMember } : {}),
       ...(cycleExpiring && remaining !== null ? { cycleExpiring: {
         ...cycleExpiring, cycleFill: this.recoveryFillAt(state.counted, remaining, cycleExpiring.resetsAtMs),
@@ -1285,7 +1297,7 @@ class Builder {
       cell.fill !== null && !cell.stale && !(source?.kind === 'subscription' && source.family === 'bailian-personal'));
     if (live.length === 0) return undefined;
     // Used up with nothing keeping it working: credits, or the account's own balance.
-    const empty = ({ cell }: MenubarAlertTube) => cell.low === true && cell.fill === 0;
+    const empty = ({ cell, shortWindowBlocked }: MenubarAlertTube) => cell.low === true && cell.fill === 0 && !shortWindowBlocked;
     const sentence = (items: readonly string[]) => this.t('headline.sentence', { text: items.join(this.t('headline.joiner')) });
     const resetsAt = ({ cell }: MenubarAlertTube) =>
       typeof cell.resetsAtMs === 'number' && cell.resetsAtMs > this.input.nowMs ? cell.resetsAtMs : null;
@@ -2551,7 +2563,12 @@ class Builder {
     const byId = new Map(this.visible.map((source) => [source.id, source]));
     const quotaAlert = this.input.gate ? undefined : this.quotaAlert(sources.map((cell) => {
       const source = byId.get(cell.id);
-      return { cell, title: source ? this.expiringMeta(source).title : cell.name, ...(source ? { source } : {}) };
+      return {
+        cell,
+        title: source ? this.expiringMeta(source).title : cell.name,
+        ...(source ? { source } : {}),
+        shortWindowBlocked: source?.kind === 'subscription' && isShortWindowBlocked(this.state(source)),
+      };
     }));
     return {
       locale: this.input.locale,

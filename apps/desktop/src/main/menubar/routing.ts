@@ -184,6 +184,7 @@ export interface MenubarRoutingHost {
     cell: MenubarSourceCell;
     remaining: number | null;
     backed: boolean;
+    shortWindowBlocked?: boolean;
     poolMember?: QuotaPoolMemberInput;
     cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'>; cycleFill?: number };
   };
@@ -211,6 +212,7 @@ export interface MenubarAlertTube {
   cell: MenubarSourceCell;
   /** Name the alert sentence uses ("Codex · own", "Anthropic"). */
   title: string;
+  shortWindowBlocked?: boolean;
   /** The account behind a leaf; a merged provider or a route has none. */
   source?: MenubarSourceInput;
 }
@@ -236,6 +238,7 @@ interface Built {
   value: number | null;
   /** Credits or an account's own balance keep it running once its quota is used up; any tube below it counts. */
   backed: boolean;
+  shortWindowBlocked?: boolean;
   /** Unique measured subscription source ids behind this node (for volume width and `×N`). */
   accountIds: ReadonlySet<string>;
   /** Unified capacity-weighted pool members behind this node (live measured subscriptions). */
@@ -331,12 +334,17 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
 
   const expiringLine = (count: number): string => t('headline.sentence', { text: t('routing.expiring', { count, n: count }) });
   const alertFor = (built: readonly Built[]): MenubarQuotaAlert | undefined =>
-    host.quotaAlert?.(built.map((item) => ({ cell: item.node.cell, title: item.node.title, ...(item.source ? { source: item.source } : {}) })));
+    host.quotaAlert?.(built.map((item) => ({
+      cell: item.node.cell,
+      title: item.node.title,
+      ...(item.shortWindowBlocked ? { shortWindowBlocked: true } : {}),
+      ...(item.source ? { source: item.source } : {}),
+    })));
   const expiringBadge = (count: number): string => t('routing.expiringBadge', { count, n: count });
 
   /** A single account, optionally read for particular models. */
   const leaf = (id: string, source: MenubarSourceInput, models?: readonly MenubarRouteModelRef[]): Built => {
-    const { cell: baseCell, remaining: value, backed, poolMember, cycleExpiring } = host.read(source, models);
+    const { cell: baseCell, remaining: value, backed, shortWindowBlocked, poolMember, cycleExpiring } = host.read(source, models);
     const liveReset = !baseCell.stale && typeof baseCell.resetsAtMs === 'number' && baseCell.resetsAtMs > host.nowMs
       ? baseCell.resetsAtMs
       : null;
@@ -399,7 +407,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const accountIds = new Set<string>(value !== null && source.kind === 'subscription' ? [source.id] : []);
     const poolMembers = poolMember ? [poolMember] : [];
     const ownPoolMembers = poolMember && !isShared ? [poolMember] : [];
-    return keep({ node, value, backed, accountIds, poolMembers, ownPoolMembers, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER, source });
+    return keep({ node, value, backed, ...(shortWindowBlocked ? { shortWindowBlocked: true } : {}), accountIds, poolMembers, ownPoolMembers, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER, source });
   };
 
   /** A member the panel has no source for: listed so the route's make-up stays complete. */
@@ -544,6 +552,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       node,
       value,
       backed,
+      ...(shortThrottled ? { shortWindowBlocked: true } : {}),
       accountIds,
       poolMembers: groupPoolMembers,
       ownPoolMembers,

@@ -1665,6 +1665,15 @@ describe('buildMenubarView routing tree', () => {
       whenLevel: 'normal',
     });
     expect(allMerged.cell.unusedAtReset).toBeUndefined();
+    expect(allRouting.scopes[0]!.quotaAlert).toBeUndefined();
+    const withWallet = routed([...allBlocked, cindyBalance()], [anthropicRoute]);
+    expect(withWallet.routing!.scopes[0]!.quotaAlert).toBeUndefined();
+    expect(withWallet.quotaAlert).toBeUndefined();
+    expect(withWallet.headlineSecondary).not.toContain('Subscriptions are used up');
+    const flat = buildMenubarView(input(allBlocked));
+    expect(flat.quotaAlert).toBeUndefined();
+    expect(flat.headlinePrimary).not.toContain('Everything is used up');
+    expect(flat.headlineAlert).toBe(false);
   });
 
   it('shows projected recovery level on cycleFill for weekly resets within 5 hours and omits it beyond 5 hours', () => {
@@ -1699,6 +1708,7 @@ describe('buildMenubarView routing tree', () => {
       }),
     ];
     const imminentRouting = routed(imminentWeekly, [anthropicRoute]).routing!;
+    expect(imminentRouting.scopes[0]!.quotaAlert?.badge).toBe('Everything is used up');
     // Within 5h (3h): Max 5× (20% share) refills -> pool previews recovery from 0% to 20%.
     expect(imminentRouting.nodes['m:auto:anthropic'].cell).toMatchObject({
       value: '0',
