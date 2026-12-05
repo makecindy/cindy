@@ -107,6 +107,40 @@
       "invalid-response": "Penyedia mengembalikan data saldo yang tidak dikenali. Coba lagi nanti.",
       "throttled": "Saldo baru saja disegarkan. Coba lagi beberapa saat lagi.",
       "unknown": "Cindy tidak dapat memuat saldo Penyedia. Coba lagi nanti."
+    },
+    "githubCopilot": {
+      "usage": "Lihat penggunaan GitHub Copilot",
+      "window": {
+        "ai_credits": "Kredit AI",
+        "premium_interactions": "Permintaan Premium",
+        "chat": "Chat",
+        "completions": "Pelengkapan kode"
+      },
+      "scope": {
+        "individualBudget": "Cakupan kuota: Anggaran individu"
+      },
+      "remainingCount": "{{label}}: tersisa {{remaining}} / {{total}}",
+      "overageCount": "Permintaan yang melebihi kuota: {{count}}",
+      "overageCredits": "Kredit AI yang melebihi kuota: {{count}}",
+      "pooledSummary": "{{label}}: Kuota bersama organisasi (sisa kuota individu tidak tersedia)",
+      "pooledCreditsUsed": "Kuota bersama organisasi: {{count}} Kredit AI terpakai (sisa kuota individu tidak tersedia)",
+      "pooledLimitReached": "Batas kuota bersama organisasi tercapai. Hubungi administrator atau lihat penggunaan GitHub Copilot.",
+      "personalQuotaUnavailable": "GitHub Copilot tidak melaporkan sisa kuota individu. Lihat halaman penggunaan untuk detailnya.",
+      "chipPooled": "{{plan}} · Kuota organisasi",
+      "chipPooledNoPlan": "Kuota organisasi",
+      "chipPooledLimitReached": "Batas kuota organisasi tercapai",
+      "includedItem": "{{label}}: Termasuk",
+      "error": {
+        "no-credentials": "Tidak ada kredensial GitHub Copilot. Sambungkan Penyedia ini dulu.",
+        "auth": "GitHub Copilot menolak kredensial. Periksa koneksi lalu coba lagi.",
+        "rate-limited": "GitHub Copilot membatasi permintaan kuota. Coba lagi nanti.",
+        "network": "Cindy tidak dapat terhubung ke GitHub Copilot. Periksa jaringan lalu coba lagi.",
+        "server": "GitHub Copilot belum dapat menampilkan kuota. Coba lagi nanti.",
+        "invalid-response": "GitHub Copilot mengembalikan data kuota yang tidak dapat dibaca. Coba lagi nanti.",
+        "throttled": "Kuota baru saja disegarkan. Coba lagi beberapa saat lagi.",
+        "unknown": "Cindy tidak dapat memuat kuota GitHub Copilot. Coba lagi nanti.",
+        "updating": "Koneksi berubah. Segarkan untuk mengambil kuota."
+      }
     }
   },
   "localAgent": {
