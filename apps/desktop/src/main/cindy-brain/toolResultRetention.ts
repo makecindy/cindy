@@ -1,4 +1,5 @@
 import { closeSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative } from 'node:path';
@@ -73,6 +74,8 @@ export interface ToolResultRetention {
   companionReader(alias: string): CompanionReader | undefined;
   read(token: string, offset?: number, limit?: number, ownerId?: string): RetainedToolResultPage;
   readFull(token: string, ownerId?: string): string | undefined;
+  /** Same as readFull but awaits the file read so large retained files never block the main loop. */
+  readFullAsync?(token: string, ownerId?: string): Promise<string | undefined>;
   /** Remove entries for `(sessionId, point)` whose tokens are absent from `keepTokens` and unlink their files. */
   pruneSessionPoint(
     sessionId: string,
@@ -281,6 +284,15 @@ export function createToolResultRetention(
       if (!entry || !ownerMatches(entry, ownerId)) return undefined;
       try {
         return readFileSync(entry.file).toString('utf16le');
+      } catch {
+        return undefined;
+      }
+    },
+    async readFullAsync(token, ownerId) {
+      const entry = entries.get(token);
+      if (!entry || !ownerMatches(entry, ownerId)) return undefined;
+      try {
+        return (await readFile(entry.file)).toString('utf16le');
       } catch {
         return undefined;
       }

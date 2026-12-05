@@ -66,7 +66,10 @@ async function warmRetainedCount(
   if (retainedCountsCache.has(token)) return;
   const meta = retention.meta(token);
   if (!meta) return; // 读不到的保持未预热 → 正式走查按 unfilled 丢弃样本
-  const text = retention.readFull(token, ownerId ?? meta.ownerId);
+  // 读盘走异步接口（可用时）：retention 文件可达数百 MB，同步读会在主循环上冻结。
+  const text = retention.readFullAsync
+    ? await retention.readFullAsync(token, ownerId ?? meta.ownerId)
+    : retention.readFull(token, ownerId ?? meta.ownerId);
   if (text === undefined) return;
   const counts = emptyFeatureCounts();
   await countTextAsync(counts, text, undefined, async () => {

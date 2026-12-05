@@ -119,7 +119,9 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
         restorePlaceholders: Boolean(input.preRetained?.length),
         retention,
         readOwnerId,
-        bodyOnly: isIncrementalBody(input.request),
+        // 增量口径按发送侧体判定：插件改写 previous_response_id 会翻转
+        // full/body-only，用变换前的体标注会让用量配错估计口径。
+        bodyOnly: isIncrementalBody(sentRequest ?? input.request),
       });
     };
 

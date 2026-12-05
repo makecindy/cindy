@@ -197,6 +197,32 @@ describe('token meter features', () => {
     expect(second.counts).toEqual(first.counts);
   });
 
+  it('prefers the async retention read when the store provides one', async () => {
+    // Codex 第 20 轮：retention 文件可达数百 MB，同步 readFull 会在主循环上冻结；
+    // 预热必须走 readFullAsync。判别：store 两个读法都提供，同步读投毒并计数，
+    // 预热仍拿到正确文本且同步读从未被调用。
+    const text = (t: string): string => ` retained 汉字正文 ${t} plus ascii tail `;
+    let syncReads = 0;
+    const retention = {
+      meta: (t: string) => ({ token: t, ownerId: 'owner-1', sessionId: 'session-1' }) as never,
+      readFull: (t: string) => {
+        syncReads += 1;
+        return ` poison ${t} `;
+      },
+      readFullAsync: async (t: string) => text(t),
+    } as unknown as ToolResultRetention;
+    const body = {
+      messages: [{ role: 'tool', content: '__cindy_retained__:eeee111122223333' }],
+    };
+    const result = await measureRetained(body as Record<string, unknown>, retention, undefined);
+    expect(result.unfilled).toBe(0);
+    const expected = featureCountsOfRequestBody(
+      rehydrateModelRequestPayload(body, text) as Record<string, unknown>,
+    );
+    expect(result.counts).toEqual(expected);
+    expect(syncReads).toBe(0);
+  });
+
   it('yields the event loop while warming multi-megabyte retained texts', async () => {
     // 预热读到的保留文本按 512k 分片计数、片间让步。宏任务计数器判别真让步：
     // 两个 1.5M 文本 → ≥6 次片间让步加走查自身让步 ≥8；退化成同步整串计数
