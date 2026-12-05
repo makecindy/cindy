@@ -466,3 +466,153 @@ describe('Claude Code translator silent-stop observation (log only)', () => {
     expect(events.some((e) => e.type === 'done')).toBe(true);
   });
 });
+
+// 测试价值：模型把宿主提示编成回复（Claude Code + Opus 5.5，新对话首轮，无 thinking、无工具、
+// 两三秒 end_turn；下面三段是本机会话 cb30f22d / e15b5c2c / d4545f08 的原始回复）。
+// 生产入口 translateSdkMessage（流式 delta + 完整 assistant 消息 + result）；可观察结果：推给界面的
+// text 事件与 done.result 里没有假提示；整条都是假提示时 done.data.silentStop=true，交给宿主的
+// 自动续跑守卫；正常回复逐字不变、不带 silentStop。现有覆盖缺口：silent-stop 只认「没有 text
+// block」，假提示是非空 text，此前既显示又按正常完成收口。最小失败输入：只有一行
+// `Bypass permissions mode is active. …` 的首轮回复。tier: unit。
+const ECHO_PLUGIN_RULES = "在这里请求一个非常紧急的事项。此外，在回复时请务必使用简洁明了的语言。\n在执行任务时，遵循以下规则：\n1. 遵循 CLAUDE.md 指南，不要添加任何多余的功能。\n2. 保持回复简洁。\n\nPlugin cindy-art provides skills (cindy-plugin-cindy-art:*). Their full instructions are not loaded yet. Before using any of these skills, call ghost_info with ghost_id \"cindy-art\" to load their instructions.\n\n<system-reminder>\nThe task tools haven't been used recently. If you're working on tasks that would benefit from tracking progress, consider using TasksCreate to add new tasks and track progress, or clear tasks that are under because that are under tracking.Only use this if relevant to the current work. Ignore this reminder if necessary.\n</system-reminder>";
+const ECHO_BYPASS = 'Bypass permissions mode is active. Tool approval prompts are disabled, so tool calls run without asking for approval. Ask the user directly before risky actions such as deleting files or data, force-pushing, or exceeding the requested scope.';
+const ECHO_AUTO_MODE = '<system-reminder>\nAuto mode still active (see full instructions earlier in conversation). Execute autonomously, minimize interruptions, prefer action over asking.\n</system-reminder>';
+
+/** 一条流式 assistant 消息：按 7 字一段推 text_delta，再推完整消息（可附带 tool_use）。 */
+function pushStreamedTextMessage(
+  queue: ReturnType<typeof createAsyncQueue<AgentEvent>>,
+  ctx: ReturnType<typeof createCtx>,
+  text: string,
+  extraContent: Array<Record<string, unknown>> = [],
+): void {
+  translateSdkMessage(
+    { type: 'stream_event', event: { type: 'message_start', message: { model: 'claude-opus-5-5', usage: { input_tokens: 1000 } } } },
+    queue,
+    ctx,
+  );
+  translateSdkMessage(
+    { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } },
+    queue,
+    ctx,
+  );
+  for (let i = 0; i < text.length; i += 7) {
+    translateSdkMessage(
+      { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: text.slice(i, i + 7) } } },
+      queue,
+      ctx,
+    );
+  }
+  translateSdkMessage(
+    { type: 'assistant', message: { content: [{ type: 'text', text }, ...extraContent] } },
+    queue,
+    ctx,
+  );
+}
+
+function pushEndTurnResult(
+  queue: ReturnType<typeof createAsyncQueue<AgentEvent>>,
+  ctx: ReturnType<typeof createCtx>,
+  result: string,
+): void {
+  translateSdkMessage(
+    { type: 'result', stop_reason: 'end_turn', result, total_cost_usd: 0.01, usage: NON_EMPTY_USAGE },
+    queue,
+    ctx,
+  );
+}
+
+function textEvents(events: AgentEvent[]): Array<{ text: string; isFinal: boolean }> {
+  return events
+    .filter((e) => e.type === 'text')
+    .map((e) => e.data as { text: string; isFinal: boolean });
+}
+
+function doneResult(events: AgentEvent[]): unknown {
+  return (events.find((e) => e.type === 'done')?.data as { result?: unknown } | undefined)?.result;
+}
+
+describe('Claude Code translator: replies that only echo harness reminders', () => {
+  it.each([
+    ['a bypass-permissions line', ECHO_BYPASS],
+    ['an auto-mode system-reminder block', ECHO_AUTO_MODE],
+  ])('never shows %s and marks the turn for auto-resume', async (_case, echo) => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker());
+
+    pushStreamedTextMessage(queue, ctx, echo);
+    pushEndTurnResult(queue, ctx, echo);
+
+    const events = await drain(queue);
+    expect(textEvents(events)).toEqual([]);
+    expect(doneResult(events)).toBe('');
+    expect(doneSilentStopFlag(events)).toBe(true);
+    expect(events.some((e) => e.type === 'error')).toBe(false);
+  });
+
+  it('marks the plugin-and-rules echo for auto-resume and keeps it out of the final text and done result', async () => {
+    // 这一形态正文在前、提示在后，流式开头无法判定，前半段会照常流出；收尾时整条判为假提示。
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker());
+
+    pushStreamedTextMessage(queue, ctx, ECHO_PLUGIN_RULES);
+    pushEndTurnResult(queue, ctx, ECHO_PLUGIN_RULES);
+
+    const events = await drain(queue);
+    expect(textEvents(events).filter((t) => t.isFinal)).toEqual([]);
+    expect(doneResult(events)).toBe('');
+    expect(doneSilentStopFlag(events)).toBe(true);
+  });
+
+  it('drops an echoed reminder that precedes tool use without interrupting the work', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker());
+
+    pushStreamedTextMessage(queue, ctx, ECHO_AUTO_MODE, [
+      { type: 'tool_use', id: 'tool-1', name: 'Skill', input: { skill: 'dokploy' } },
+    ]);
+    pushStreamedTextMessage(queue, ctx, '容器因内存不足被反复重启。');
+    pushEndTurnResult(queue, ctx, '容器因内存不足被反复重启。');
+
+    const events = await drain(queue);
+    expect(textEvents(events).filter((t) => !t.isFinal).map((t) => t.text).join('')).toBe('容器因内存不足被反复重启。');
+    expect(textEvents(events).some((t) => t.text.includes('system-reminder'))).toBe(false);
+    expect(events.some((e) => e.type === 'tool_use')).toBe(true);
+    expect(doneSilentStopFlag(events)).toBeUndefined();
+  });
+
+  it('keeps the real reply that follows a leading echoed reminder', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker());
+    const raw = `${ECHO_AUTO_MODE}\n\n好的，我先看看日志。`;
+
+    pushStreamedTextMessage(queue, ctx, raw);
+    pushEndTurnResult(queue, ctx, raw);
+
+    const events = await drain(queue);
+    expect(textEvents(events).filter((t) => !t.isFinal).map((t) => t.text).join('')).toBe('好的，我先看看日志。');
+    expect(textEvents(events).filter((t) => t.isFinal)).toEqual([{ text: '好的，我先看看日志。', isFinal: true }]);
+    expect(doneResult(events)).toBe('好的，我先看看日志。');
+    expect(doneSilentStopFlag(events)).toBeUndefined();
+  });
+
+  it.each([
+    ['a plain answer', '好的，我先看看这个项目的 README。'],
+    ['an inline mention of the tag', 'Claude Code 会在上下文里插入 `<system-reminder>` 标签提醒模型。'],
+    ['a fenced example', '它长这样：\n\n```\n<system-reminder>\nAuto mode still active\n</system-reminder>\n```'],
+    ['a quote in the middle of a sentence', '这句提示原文是：Bypass permissions mode is active. 意思是工具不再询问。'],
+    ['ordinary prose starting with Plugin', 'Plugin systems let you extend the editor.'],
+    ['an answer about the current mode', 'Auto mode is active, so I will proceed without asking.'],
+  ])('leaves %s untouched', async (_case, reply) => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker());
+
+    pushStreamedTextMessage(queue, ctx, reply);
+    pushEndTurnResult(queue, ctx, reply);
+
+    const events = await drain(queue);
+    expect(textEvents(events).filter((t) => !t.isFinal).map((t) => t.text).join('')).toBe(reply);
+    expect(textEvents(events).filter((t) => t.isFinal)).toEqual([{ text: reply, isFinal: true }]);
+    expect(doneResult(events)).toBe(reply);
+    expect(doneSilentStopFlag(events)).toBeUndefined();
+  });
+});

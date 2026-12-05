@@ -511,7 +511,7 @@ describe('Claude Code assistant text streaming contract', () => {
       }),
     ]);
     expect(ctx.turn.uiEmittedText).toBe('');
-    expect(ctx.rt.streamStopTokenByKey.get('toolu-a:0')).toEqual({
+    expect(ctx.rt.streamStopTokenByKey.get('toolu-a:0')).toMatchObject({
       pending: '<|eo',
       emitted: false,
     });
@@ -563,7 +563,7 @@ describe('Claude Code assistant text streaming contract', () => {
       }),
     ]);
     expect(ctx.turn.uiEmittedText).toBe('');
-    expect(ctx.rt.streamStopTokenByKey.get('toolu-a:0')).toEqual({
+    expect(ctx.rt.streamStopTokenByKey.get('toolu-a:0')).toMatchObject({
       pending: '<|eos|>',
       emitted: false,
     });
@@ -604,7 +604,7 @@ describe('Claude Code assistant text streaming contract', () => {
       { text: '先看一眼。', isFinal: true },
     ]);
     expect(ctx.turn.uiEmittedText).toBe('先看一眼。');
-    expect(ctx.rt.streamStopTokenByKey.get('__main__:0')).toEqual({
+    expect(ctx.rt.streamStopTokenByKey.get('__main__:0')).toMatchObject({
       pending: '<|eos|>',
       emitted: false,
     });
@@ -652,7 +652,7 @@ describe('Claude Code assistant text streaming contract', () => {
     expect(textEvents.map((event) => event.data)).toEqual([
       { text: '先看一眼。', isFinal: false },
     ]);
-    expect(ctx.rt.streamStopTokenByKey.get('__main__:1')).toEqual({
+    expect(ctx.rt.streamStopTokenByKey.get('__main__:1')).toMatchObject({
       pending: '<|eos|>',
       emitted: false,
     });
