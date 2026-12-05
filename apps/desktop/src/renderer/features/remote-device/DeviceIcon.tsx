@@ -28,12 +28,16 @@ import {
 } from 'lucide-react';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 
+import {
+  DEVICE_ROLE_GLYPH_SCALE,
+  DEVICE_ROLE_GLYPH_STROKE_WIDTH,
+} from '../../../shared/deviceIconGlyphs';
 import { CindyMark } from '@/components/icons/CindyMark';
 import { PlatformGlyph } from '@/features/remote-connection-v2/PlatformGlyph';
 import { cn } from '@/lib/utils';
 
 import { isDeviceHardwareGlyphId, renderDeviceHardwareGlyph } from './deviceHardwareGlyphs';
-import { resolveAutoDevicePreset } from './deviceIconResolver';
+import { resolveAutoDevicePreset } from '../../../shared/deviceIconResolver';
 import {
   isDeviceCustomImage,
   isDevicePresetIcon,
@@ -50,7 +54,7 @@ type LucideGlyph = ComponentType<{
   'aria-hidden'?: boolean;
 }>;
 
-/** 场景 / 角色类预设不是硬件形态，沿用 Lucide 线性图标。 */
+/** 场景 / 角色类预设不是硬件形态，沿用 Lucide 线性图标（菜单栏面板的副本见 DEVICE_ROLE_GLYPHS）。 */
 const ROLE_PRESET_GLYPHS: Partial<Record<DevicePresetIcon, LucideGlyph>> = {
   home: Home,
   building: Building2,
@@ -91,8 +95,8 @@ export function renderDevicePresetGlyph(
   if (Icon) {
     return (
       <Icon
-        size={Math.max(12, Math.round(size * 0.92))}
-        strokeWidth={1.8}
+        size={Math.max(12, Math.round(size * DEVICE_ROLE_GLYPH_SCALE))}
+        strokeWidth={DEVICE_ROLE_GLYPH_STROKE_WIDTH}
         className={className}
         aria-hidden
       />

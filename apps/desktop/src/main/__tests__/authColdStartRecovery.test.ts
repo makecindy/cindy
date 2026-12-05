@@ -323,6 +323,8 @@ function setup(random = 0) {
     readActiveVaultRefreshCandidate: vi.fn((): { accountKey: string; realm: string; refreshToken: string } | null => null),
     clearConfirmedDeadRefreshTokens: clear,
     resetActiveAuthRealmToBuild: vi.fn(),
+    app: { getPath: () => 'test-user-data' },
+    clearActiveDesktopOrgSplash: vi.fn(),
     isPassiveSharedUserDataInstance: vi.fn(() => false),
     canRestoreAuthSessionForMembership: () => true,
     getActiveAppSession: () => ({ mode: 'signed-out', dataOwnerId: null }),
@@ -340,6 +342,7 @@ function setup(random = 0) {
     migrateLocalProviderBindingsAfterCloudCommit: vi.fn(async () => {}),
     scheduleCanaryFlagSync: vi.fn(),
     scheduleXdOrgBetaDefault: vi.fn(),
+    scheduleDesktopOrgSplashSync: vi.fn(),
     notifyAccessTokenRefreshed: vi.fn(),
     mergeMembershipWithExisting: (membership: unknown) => membership,
     getProviderSecretStore: () => ({ reconcileOwner: vi.fn(), invalidateCaches: vi.fn() }),
@@ -1704,7 +1707,9 @@ describe('active Passport recovery after an uncertain Resource rotation', () => 
       h.saved.session.refreshToken = 'test-newer-resource';
       h.request.mockResolvedValue(h.ok);
     } else {
+      h.deps.clearActiveDesktopOrgSplash.mockClear();
       h.clearRuntimeAuth();
+      expect(h.deps.clearActiveDesktopOrgSplash).toHaveBeenCalledExactlyOnceWith('test-user-data');
       h.request.mockResolvedValue({ ok: false, status: 0, data: null });
     }
     await vi.advanceTimersByTimeAsync(122_500);

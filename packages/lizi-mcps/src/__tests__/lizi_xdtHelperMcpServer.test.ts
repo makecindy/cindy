@@ -720,6 +720,27 @@ describe("cindy_helper MCP server", () => {
     } finally { await client.close(); await server.close(); }
   });
 
+  // Unit: direct discovery advertises precisely the user-facing purpose, never
+  // a model-selected phone ID. Existing input-handoff coverage uses another tool.
+  it('requests phone diagnostics through the current task callback without waiting for the phone', async () => {
+    const phoneDiagnostics = vi.fn(() => ({ ok: true as const, message: 'Request sent.' }));
+    const server = createXdtHelperMcpServer({ phoneDiagnostics }, {
+      agentKind: 'codex', workingDir: '/repo', sessionId: 'current-task',
+    });
+    const client = new Client({ name: 'phone-diagnostics-test', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const definition = (await client.listTools()).tools.find(tool => tool.name === 'request_phone_diagnostic_logs')!;
+      expect(definition.inputSchema.required).toEqual(['purpose']);
+      expect(Object.keys(definition.inputSchema.properties ?? {})).toEqual(['purpose']);
+      expect(definition.description).toContain('reproduce the issue');
+      const result = parsePayload(await client.callTool({ name: definition.name, arguments: { purpose: 'Diagnose audio' } }));
+      expect(result).toMatchObject({ ok: true, message: 'Request sent.' });
+      expect(phoneDiagnostics).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'current-task' }), 'Diagnose audio');
+    } finally { await client.close(); await server.close(); }
+  });
+
   // The agent never found input handoff behind list_tools(auth) (2026-10-30).
   // Unit: a fresh client sees it in tools/list, with the window/title arguments,
   // before its first call. Removing ask_owner must preserve screenshot QR input,

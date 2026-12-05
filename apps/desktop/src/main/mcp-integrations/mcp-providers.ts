@@ -149,6 +149,7 @@ import {
   resolveSessionRuntimeRoute,
   confirmTaskAction,
   requestMcpSetupForSession,
+  requestPhoneDiagnosticLogs,
 } from '../maker-ipc/register.js';
 import { createBotProfile } from '../localDb/ipc/bots.js';
 import { readTeammateDirectory } from '../localDb/teammateDirectory.js';
@@ -557,14 +558,24 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     const dbClient = tryGetDbClient();
     const plugin = !sessionId ? getPluginHostToolCaller() : undefined;
     if (!dbClient || (!sessionId && !plugin)) throw new Error('Account data caller unavailable');
-    const assertAccess = async () => {
-      plugin?.assertCurrent();
-      if (isAppSessionBoundaryPending() || dbClient !== tryGetDbClient()) throw new Error('Account changed');
-      if (sessionId && await resolveHelperSurface(dbClient, sessionId) === 'restricted')
-        throw new Error('Account data is unavailable for this task');
+    const assertDbCurrent = () => {
       if (isAppSessionBoundaryPending() || dbClient !== tryGetDbClient()) throw new Error('Account changed');
     };
-    await assertAccess();
+    const assertAccess = async () => {
+      plugin?.assertCurrent();
+      assertDbCurrent();
+      if (sessionId) {
+        if (await resolveHelperSurface(dbClient, sessionId) === 'restricted')
+          throw new Error('Account data is unavailable for this task');
+        assertDbCurrent();
+      }
+    };
+    // For plugin calls (`!sessionId`), `getPluginHostToolCaller()` above already
+    // ran a fresh `plugin.assertCurrent()` synchronously; avoiding an `await`
+    // before `operation()` prevents any microtask yield between that check and
+    // entering the account-data operation.
+    if (sessionId) await assertAccess();
+    else assertDbCurrent();
     const result = await operation(assertAccess);
     await assertAccess();
     return result;
@@ -1138,6 +1149,11 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       appUpdate: createAgentAppUpdateCallbacks((sessionId, sessionInstanceId) =>
         deps.isCurrentLocalSessionInstance?.(sessionId, sessionInstanceId) === true),
       logger: createLogger('mcp/cindy_helper'),
+      phoneDiagnostics: (context, purpose) => {
+        if (!context.sessionId || !deps.isCurrentLocalSessionInstance?.(context.sessionId, context.sessionInstanceId))
+          return { ok: false, errorCode: 'PHONE_UNAVAILABLE', message: 'No current local task. Ask the owner to export logs from Settings → Developer → Debug logs.' };
+        return requestPhoneDiagnosticLogs(context.sessionId, purpose);
+      },
       // 代输入: Host-owned card; values never return through this tool.
       inputHandoff: {
         start: async (context, request) => {

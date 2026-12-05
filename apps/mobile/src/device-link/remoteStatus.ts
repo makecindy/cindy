@@ -4,6 +4,7 @@ import {
   isDeviceUnresponsiveRemoteError,
   isTransientRemoteError,
   remoteCreateEngineFailureReason,
+  TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE,
 } from '@cindy/maker-shared/device-link-contract';
 import type { DeviceLinkConnectionIssue, DeviceLinkConnectionIssueKind, DeviceLinkStatus } from '@cindy/device-link';
 import type { LocalNetworkStatus } from '@/device-link/localNetworkStatus';
@@ -263,6 +264,7 @@ function localizedStableRemoteError(error: string, deviceName?: string): string 
   if (error.includes('PRECONDITION_FAILED')) {
     if (error.includes('ACCOUNT_CHANGED')) return i18n.t('deviceLink.remoteError.accountChanged');
     if (error.includes('OFFER_EXPIRED')) return i18n.t('deviceLink.remoteError.offerExpired');
+    if (error.includes(TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE)) return i18n.t('deviceLink.remoteError.taskBusyArchiveBlocked');
     return i18n.t('deviceLink.remoteError.preconditionFailed');
   }
   if (isExpoAndroidDnsFailure(error) || isTransientRemoteError(error)) {

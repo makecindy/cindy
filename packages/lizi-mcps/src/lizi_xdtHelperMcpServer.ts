@@ -65,6 +65,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { registerGrokLoginTools, type GrokLoginCallbacks } from './xdt-helper/grok_login.js';
+import { registerPhoneDiagnosticsTool, type PhoneDiagnosticsCallback } from './xdt-helper/phone_diagnostics.js';
 import { INPUT_HANDOFF_TOOL_NAME, registerInputHandoffTool, type InputHandoffCallbacks } from './xdt-helper/input_handoff.js';
 import { jsonObjectArg } from './json-object-arg.js';
 import {
@@ -225,6 +226,7 @@ export const HELPER_CATEGORY_DESCRIPTIONS: Record<(typeof CATEGORY_ENUM)[number]
     'Grok 设备码登录、状态查询与取消（支持远程任务）。',
   ].join(''),
   control: [
+    'request_phone_diagnostic_logs：向正在查看本任务、发来当前消息的同账号手机请求脱敏诊断日志，由手机用户确认。',
     'list_projects(device)、create_project、get_project_info、update_project_info 支持本机及同账号跨电脑：按名称分配目录、导入 GitHub/GitLab 仓库、读写名称/图标/多个项目目录/消息免打扰（目标 v9 起）；创建与目录授权走任务权限流程。',
     '管理任务与项目：当前任务的原生共享邀请/状态（create_shared_task_invitation / get_shared_task_state）在任务宿主执行，支持手机或同账号另一台电脑控制当前任务，不接受其他任务目标；',
     '置顶/取消置顶（pin_sessions / unpin_sessions）、归档/取消归档、稍后处理与取回（snooze_sessions：指定时间、无限期或立即取回）、删除（delete_session）、按消息分叉（fork_session）与检查点回退（rewind_session）支持本机与跨电脑（deviceId::sessionId），删除和回退逐次确认；',
@@ -536,6 +538,7 @@ export interface XdtHelperMcpDeps {
   grokLogin?: GrokLoginCallbacks;
   /** 代输入: hand an on-screen step to the owner; values stay on the host. */
   inputHandoff?: InputHandoffCallbacks;
+  phoneDiagnostics?: PhoneDiagnosticsCallback;
   /**
    * Host-owned runtime classification. `bot-main` is a local Bot's main task: it sees
    * the ordinary task surface plus Bot tools, and every call is judged by `authorizeCall`.
@@ -677,6 +680,9 @@ export interface XdtHelperMcpSessionCtx {
   hostCaller?: import('./types.js').LiziMcpSessionContext['hostCaller'];
 }
 
+/** Tools that ask the owner on this computer; hidden from remote-host discovery. */
+const OWNER_INTERACTION_TOOL_NAMES: ReadonlySet<string> = new Set([INPUT_HANDOFF_TOOL_NAME, 'request_phone_diagnostic_logs']);
+
 function createXdtHelperCore(
   deps: XdtHelperMcpDeps,
   sessionCtx: XdtHelperMcpSessionCtx,
@@ -714,11 +720,10 @@ function createXdtHelperCore(
   // Owner interactions act on this computer, even when the rest of the auth
   // category is available remotely. Apply this only to discovery; keep the
   // existing generic call path and its admission/error handling intact.
-  const ownerInteractionNames = new Set([INPUT_HANDOFF_TOOL_NAME]);
   const discoverySurface = async (): Promise<HelperSurfaceAllow> => {
     const allowed = await allowedSurface();
     return resolveLiziMcpSessionContext(sessionCtx).remoteHostId
-      ? { ...allowed, excludedTools: ownerInteractionNames }
+      ? { ...allowed, excludedTools: OWNER_INTERACTION_TOOL_NAMES }
       : allowed;
   };
 
@@ -755,6 +760,7 @@ function createXdtHelperCore(
   }
   if (deps.grokLogin)
     registerGrokLoginTools(registry, () => resolveLiziMcpSessionContext(sessionCtx), deps.grokLogin);
+  if (deps.phoneDiagnostics) registerPhoneDiagnosticsTool(registry, () => resolveLiziMcpSessionContext(sessionCtx), deps.phoneDiagnostics);
   if (deps.inputHandoff)
     registerInputHandoffTool(registry, () => resolveLiziMcpSessionContext(sessionCtx), deps.inputHandoff);
   registerGetCurrentSessionIdTool(registry, {
@@ -1055,26 +1061,32 @@ export function createXdtHelperMcpServer(
     ...(pi ? { execution: { taskSupport: 'forbidden' as const } } : {}),
   });
 
-  // Input handoff is independently discoverable; it never replaces question tools.
-  const handoffDefinition = registry.get(INPUT_HANDOFF_TOOL_NAME);
-  const handoffAvailable = async () => !!handoffDefinition
-    && toolAllowed(await discoverySurface(), handoffDefinition);
-  if (handoffDefinition) {
-    server.registerTool(handoffDefinition.name, {
-      description: handoffDefinition.description,
-      inputSchema: z.strictObject(handoffDefinition.inputShape),
+  // Owner interaction tools are independently discoverable; they never replace question tools.
+  const ownerInteractionDefinitions = [...OWNER_INTERACTION_TOOL_NAMES]
+    .map(name => registry.get(name)).filter(definition => definition !== undefined);
+  const ownerInteractionAvailable = async (definition: typeof ownerInteractionDefinitions[number]) =>
+    toolAllowed(await discoverySurface(), definition);
+  for (const definition of ownerInteractionDefinitions) {
+    server.registerTool(definition.name, {
+      description: definition.description,
+      inputSchema: z.strictObject(definition.inputShape),
     }, async (args) => {
-      if (!await handoffAvailable())
-        return errorPayload('CAPABILITY_NOT_AVAILABLE', 'Input handoff is not available in this task.');
+      if (!await ownerInteractionAvailable(definition))
+        return errorPayload('CAPABILITY_NOT_AVAILABLE', definition.name === INPUT_HANDOFF_TOOL_NAME
+          ? 'Input handoff is not available in this task.' : 'Phone diagnostic requests are not available in this task.');
       return withToolCallAuthority(deps.authorizeCall, {
         sessionId: resolveLiziMcpSessionContext(sessionCtx).sessionId,
-        server: 'cindy_helper', tool: handoffDefinition.name, args,
-      }, () => registry.call(handoffDefinition.name, args));
+        server: 'cindy_helper', tool: definition.name, args,
+      }, () => registry.call(definition.name, args));
     });
   }
-  const handoffListing = async (): Promise<Tool[]> => await handoffAvailable()
-    ? [directListing(handoffDefinition!.name, handoffDefinition!.description, handoffDefinition!.inputShape)]
-    : [];
+  const ownerInteractionListing = async (): Promise<Tool[]> => {
+    const tools: Tool[] = [];
+    for (const definition of ownerInteractionDefinitions)
+      if (await ownerInteractionAvailable(definition))
+        tools.push(directListing(definition.name, definition.description, definition.inputShape));
+    return tools;
+  };
 
   // A dedicated identity preserves root-only provenance; no generic call_tool alias.
   const questions = new XdtHelperToolRegistry();
@@ -1191,7 +1203,7 @@ export function createXdtHelperMcpServer(
       return { tools: [
         ...entries,
         ...(await asyncQuestionListing()),
-        ...(await handoffListing()),
+        ...(await ownerInteractionListing()),
         ...(await machineListing()),
         ...(allowed.categories?.has('bots')
           ? withCindyGatedBotToolDescriptions(botTools, cindyAvailableForSession(sessionCtx)) : []),
@@ -1203,7 +1215,7 @@ export function createXdtHelperMcpServer(
     server.server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: [
       directListing('list_tools', D_LIST_TOOLS, LIST_TOOLS_INPUT, true),
       directListing('call_tool', D_CALL_TOOL, CALL_TOOL_INPUT, true),
-      ...(await handoffListing()),
+      ...(await ownerInteractionListing()),
       ...(await asyncQuestionListing()),
       ...(await machineListing()),
     ] }));

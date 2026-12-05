@@ -90,6 +90,59 @@ describe('ordinary Session model selection', () => {
   it('does not borrow credentials from an unrelated model/provider route', async () => {
     await expect(setup().resolve({ agentKind: 'cc', model: panel.model, providerId: 'glm' })).rejects.toThrow('不再为');
   });
+
+  // 依据：新建 Codex/本机任务热路径不得被 `claude auth status` 或订阅池刷新阻塞；
+  // 覆盖缺口：此前 createSessionExecutionResolver 总是无条件调用含 waitForDiscovery 的 readProviderRouting。
+  // 最小失败输入：显式 providerId 命中快照却仍触发慢路径、快照未命中未回退、缺省 providerId 绕过完整目录、或换号错误被吞。tier: unit。
+  it('admits an explicit provider from the fast snapshot without calling the full routing reader', async () => {
+    const readProviderRouting = vi.fn(async () => routing);
+    const readFastProviderRouting = vi.fn(async () => routing);
+    const { resolve } = setup({ readProviderRouting, readFastProviderRouting });
+    expect(await resolve({ agentKind: 'codex', model: caller.model, providerId: 'openai', effort: 'high' })).toEqual(caller);
+    expect(readFastProviderRouting).toHaveBeenCalledTimes(1);
+    expect(readProviderRouting).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the full routing reader when the fast snapshot cannot admit the selection yet', async () => {
+    const emptySnapshot = {
+      availability: { codex: [], pi: [], 'claude-code': [] },
+      resolveDefaultProviderIdForModel: () => null,
+    };
+    const readProviderRouting = vi.fn(async () => routing);
+    const readFastProviderRouting = vi.fn(async () => emptySnapshot);
+    const { resolve } = setup({ readProviderRouting, readFastProviderRouting });
+    expect(await resolve({ agentKind: 'codex', model: caller.model, providerId: 'openai', effort: 'high' })).toEqual(caller);
+    expect(readFastProviderRouting).toHaveBeenCalledTimes(1);
+    expect(readProviderRouting).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips the fast snapshot when providerId is omitted so first-claim provider priority is preserved', async () => {
+    const readProviderRouting = vi.fn(async () => routing);
+    const readFastProviderRouting = vi.fn(async () => routing);
+    const { resolve } = setup({ readProviderRouting, readFastProviderRouting });
+    expect(await resolve({ agentKind: 'cc', model: 'glm-5.3' }, null))
+      .toMatchObject({ agentKind: 'claude-code', model: 'glm-5.3', providerId: 'glm' });
+    expect(readFastProviderRouting).not.toHaveBeenCalled();
+    expect(readProviderRouting).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates owner-change errors from captureOwner during fast snapshot admission instead of falling back', async () => {
+    let checks = 0;
+    const readProviderRouting = vi.fn(async () => routing);
+    const readFastProviderRouting = vi.fn(async () => routing);
+    const { resolve } = setup({
+      captureOwner: () => () => {
+        checks += 1;
+        if (checks >= 2) throw new Error('账号已变化，请重新发起任务');
+      },
+      readProviderRouting,
+      readFastProviderRouting,
+    });
+    await expect(resolve({ agentKind: 'codex', model: caller.model, providerId: 'openai', effort: 'high' }))
+      .rejects.toThrow('账号已变化');
+    expect(readFastProviderRouting).toHaveBeenCalledTimes(1);
+    expect(readProviderRouting).not.toHaveBeenCalled();
+  });
   it('rejects disconnected saved routes and unavailable Agents', async () => {
     const disconnected = setup({ readProviderRouting: async () => ({ ...routing, availability: { ...routing.availability, codex: [] } }) });
     await expect(disconnected.resolve({}, 'caller')).rejects.toThrow('没有已连接');
