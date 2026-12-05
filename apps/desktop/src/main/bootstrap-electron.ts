@@ -3592,7 +3592,7 @@ setRemotePluginManagementServices({
   },
 });
 registerGhostIpc();
-registerPluginMarketIpc();
+registerPluginMarketIpc({ hostAttached: hostClientMode });
 configurePluginIdleUpgradeGate({
   // Single-plugin updates only restart that plugin, never the whole Cindy app.
   // Only app-level account/auth transitions block all plugins; per-plugin busy

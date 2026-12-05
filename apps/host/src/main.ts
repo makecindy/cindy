@@ -267,6 +267,8 @@ import { createHostPluginRuntime } from './plugins/runtime.js';
 import { createHostChromiumProbe, resolveHostChromiumExecutable, type HostChromiumReadiness } from './plugins/chromium-readiness.js';
 import { createHostPluginEngines } from './plugins/plugin-engines.js';
 import { createHostPluginGateway } from './plugins/gateway.js';
+import { createHostPluginMarketFetcher, createHostPluginMarketReads } from './plugins/plugin-market-reads.js';
+import { PluginMarketApi } from '../../desktop/src/main/plugin-market/api.js';
 import { getPluginHarnessRegistry } from '../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { pluginEngineModelsOf, pluginEngineSettingsOf } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { isPluginEngineKind } from '../../desktop/src/shared/pluginEngines.js';
@@ -2672,6 +2674,31 @@ function writeProfileAppearance(patch: unknown) {
 }
 
 const ipcLog = createLogger('host-ipc');
+/** `pluginApiBaseUrl` of the current endpoint manifest; empty when the manifest has none. */
+const pluginMarketBaseUrl = () => {
+  try {
+    const realm = account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion();
+    return readAuthEndpoints(realm).pluginApiBaseUrl ?? '';
+  } catch { return ''; }
+};
+/** The desktop's market client over the Host's authenticated fetch; same shaping, parsers and redacted log label. */
+const pluginMarketApi = new PluginMarketApi(
+  createHostPluginMarketFetcher(serverApi, pluginMarketBaseUrl),
+  () => layout.version,
+  pluginMarketBaseUrl,
+);
+const pluginMarketReads = createHostPluginMarketReads({
+  api: pluginMarketApi,
+  endpoint: pluginMarketBaseUrl,
+  token: () => currentSessionToken,
+  owner: () => {
+    const stamp = getActiveDataOwnerPushStamp();
+    return { mode: account.authenticated ? 'cloud' : 'local', dataOwnerId: stamp.dataOwnerId, generation: stamp.ownerGeneration };
+  },
+  assertCurrent: () => {
+    if (isAppSessionBoundaryPending()) throwIpcError('PRECONDITION_FAILED', 'The active account is changing');
+  },
+});
 const readImProjectionProviders = () => readImProviders({
   listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
   warn: (message, meta) => ipcLog.warn(message, meta),
@@ -2699,6 +2726,14 @@ const ipcRoute = createHostIpcRoute({
         channel: 'skillhub:usage-analytics-refreshed', payload: {}, ownerStamp }),
       fetch: createSkillhubMarketFetcher(serverApi, () =>
         readAuthEndpoints(account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion()).cindySkillHubApiBaseUrl),
+    },
+    pluginMarket: {
+      reads: pluginMarketReads,
+      owner: () => {
+        const stamp = getActiveDataOwnerPushStamp();
+        return { dataOwnerId: stamp.dataOwnerId, ownerGeneration: stamp.ownerGeneration };
+      },
+      isBoundaryPending: isAppSessionBoundaryPending,
     },
     getLiveSession: id => agentGraph?.maker.getSession(id),
     getContextLiveSession: id => agentGraph?.maker.getSession(id),
