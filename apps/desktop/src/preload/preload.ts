@@ -820,6 +820,7 @@ const fanOutTelegramBotStatusChange = createIpcFanOut('telegramBot:status-change
 const fanOutDingTalkBotStatusChange = createIpcFanOut('dingtalkBot:status-change');
 const fanOutDingTalkBotOwnerChange = createIpcFanOut('dingtalkBot:owner-change');
 const fanOutWecomBotStatusChange = createIpcFanOut('wecomBot:status-changed');
+const fanOutWecomBotRegistrationStatus = createIpcFanOut('wecomBot:registration-status');
 // Personal WeChat: main owns auth/polling and broadcasts a credential-free state snapshot.
 const fanOutWechatBotStateChange = createIpcFanOut('wechatBot:state-changed');
 const fanOutWechatChannelSettingsChange = createIpcFanOut('wechatBot:channel-settings-changed');
@@ -3218,6 +3219,28 @@ contextBridge.exposeInMainWorld('electronAPI', {
       return () =>
         ipcRenderer.removeListener('botImConnection:feishu-registration-status', wrapped);
     },
+    wecomRegistrationBegin: (payload: {
+      botId: string;
+    }): Promise<import('../shared/botImConnection').BotImWecomRegistrationBeginResult> =>
+      ipcRenderer.invoke('botImConnection:wecom-registration-begin', payload),
+    wecomRegistrationCancel: (runId?: number): Promise<{ ok: true }> =>
+      ipcRenderer.invoke(
+        'botImConnection:wecom-registration-cancel',
+        runId === undefined ? undefined : { runId },
+      ),
+    onWecomRegistrationStatus: (
+      listener: (
+        payload: import('../shared/botImConnection').BotImWecomRegistrationStatus,
+      ) => void,
+    ): (() => void) => {
+      const wrapped = (
+        _event: unknown,
+        payload: import('../shared/botImConnection').BotImWecomRegistrationStatus,
+      ) => listener(payload);
+      ipcRenderer.on('botImConnection:wecom-registration-status', wrapped);
+      return () =>
+        ipcRenderer.removeListener('botImConnection:wecom-registration-status', wrapped);
+    },
     onChanged: (
       listener: (payload: import('../shared/botImConnection').BotImConnectionListPayload) => void,
     ): (() => void) => {
@@ -3285,6 +3308,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { kind: 'error'; reason: string };
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }> => ipcRenderer.invoke('wecomBot:get-status'),
     setConfig: (payload: {
       botId: string;
@@ -3304,6 +3328,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { kind: 'error'; reason: string };
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }> => ipcRenderer.invoke('wecomBot:set-config', payload),
     reconnect: (): Promise<{
       status:
@@ -3314,6 +3339,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { kind: 'error'; reason: string };
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }> => ipcRenderer.invoke('wecomBot:reconnect'),
     disconnect: (): Promise<{
       status:
@@ -3324,7 +3350,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { kind: 'error'; reason: string };
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }> => ipcRenderer.invoke('wecomBot:disconnect'),
+    setLifecycleAnnouncement: (enabled: boolean): Promise<{ ok: true; lifecycleAnnouncement: boolean }> =>
+      ipcRenderer.invoke('wecomBot:set-lifecycle-announcement', { enabled }),
+    registrationBegin: (): Promise<{
+      ok: boolean;
+      scode?: string;
+      verificationUrl?: string;
+      qrPageUrl?: string;
+      expiresIn?: number;
+      runId?: number;
+      error?: string;
+    }> => ipcRenderer.invoke('wecomBot:registration-begin'),
+    registrationCancel: (runId?: number): Promise<{ ok: true }> =>
+      ipcRenderer.invoke('wecomBot:registration-cancel', runId === undefined ? undefined : { runId }),
+    onRegistrationStatus: fanOutWecomBotRegistrationStatus,
     onStatusChange: fanOutWecomBotStatusChange,
   },
 
@@ -3863,12 +3904,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /**
      * 聊天流文件取回:远端绝对路径 → 本地缓存副本(fetch-到缓存-再操作)。
      * 进度沿用 onTransferProgress,按 requestId 关联请求。失败按 code 分流:
-     * OUTSIDE_WORKDIR(SSH workdir 外,明确占位)/ NOT_FOUND / FETCH_FAILED。
+     * FORBIDDEN / OUTSIDE_WORKDIR / NOT_FOUND / FETCH_FAILED。
      */
     previewHtml: (params: {
       origin:
         | { kind: 'local' }
-        | { kind: 'device'; deviceId: string }
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
         | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
@@ -3876,7 +3917,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     }): Promise<{ ok: true; url: string }> => ipcRenderer.invoke('maker:html-preview:open', params),
     cancelHtmlPreview: (requestId: string): Promise<{ ok: true }> => ipcRenderer.invoke('maker:html-preview:cancel', requestId),
     chatFetch: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
       requestId?: string;
@@ -3884,7 +3927,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       | { ok: true; cachePath: string; stale: boolean; size: number }
       | {
           ok: false;
-          code: 'BAD_ARGS' | 'OUTSIDE_WORKDIR' | 'NOT_FOUND' | 'FETCH_FAILED';
+          code: 'BAD_ARGS' | 'OUTSIDE_WORKDIR' | 'FORBIDDEN' | 'NOT_FOUND' | 'FETCH_FAILED';
           message?: string;
         }
     > => ipcRenderer.invoke('maker:chat-file:fetch', params),
@@ -3893,7 +3936,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
      * 进度沿用 onTransferProgress,按 requestId 关联请求。
      */
     chatDownload: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
       /** 进度推送回带此 id,用于区分同一路径上的并行请求。 */
@@ -3905,6 +3950,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
           code:
             | 'BAD_ARGS'
             | 'OUTSIDE_WORKDIR'
+            | 'FORBIDDEN'
             | 'NOT_FOUND'
             | 'FETCH_FAILED'
             | 'REMOTE_UNSUPPORTED'
@@ -3921,12 +3967,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ),
     /** 聊天流文件 chip 点亮预检:远端精确 stat。file=点亮;nonfile=保持纯文本;unknown=乐观点亮。 */
     chatStat: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
       modifiedWindow?: { startMs: number; endMs: number | null };
-    }): Promise<{ verdict: 'file' | 'directory' | 'nonfile' | 'unknown' }> =>
+    }): Promise<{ verdict: 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown' }> =>
       ipcRenderer.invoke('maker:chat-file:stat', params),
+    /** SSH 会话的 `~` / `~/...` 展开与存在性判定(经远端 statAbs)。 */
+    chatResolveHome: (params: {
+      origin: { kind: 'ssh'; remoteHostId: string };
+      href: string;
+    }): Promise<{ status: 'unique' | 'none'; candidates: string[]; kind?: 'file' | 'directory' }> =>
+      ipcRenderer.invoke('maker:chat-file:resolve-home', params),
   },
 
   // ── Project-wide text search (rg-backed, NDJSON stream) ──
@@ -5399,6 +5453,22 @@ contextBridge.exposeInMainWorld('electronAPI', {
     filePath: string;
     maxSize?: number;
   }): Promise<{ bytes: Uint8Array; size: number }> => ipcRenderer.invoke('read-file-bytes', params),
+
+  readSpreadsheetPreview: (params: {
+    filePath: string;
+    sheetIndex?: number;
+    maxRows?: number;
+    maxColumns?: number;
+  }): Promise<{
+    sheetNames: string[];
+    sheetIndex: number;
+    sheetName: string;
+    rows: string[][];
+    totalRows: number;
+    totalColumns: number;
+    truncatedRows: boolean;
+    truncatedColumns: boolean;
+  }> => ipcRenderer.invoke('read-spreadsheet-preview', params),
 
   // File header peek IPC (F-FI-8 fallback inference)
   peekFileHeader: (params: {

@@ -640,6 +640,22 @@ interface FeishuBotRegistrationStatusPayload {
   error?: string;
 }
 
+interface WecomBotRegistrationBeginResult {
+  ok: boolean;
+  scode?: string;
+  verificationUrl?: string;
+  qrPageUrl?: string;
+  expiresIn?: number;
+  runId?: number;
+  error?: string;
+}
+
+interface WecomBotRegistrationStatusPayload {
+  status: 'pending' | 'scanned' | 'success' | 'expired' | 'cancelled' | 'error';
+  runId?: number;
+  error?: string;
+}
+
 /** Auth state pushed from main → renderer via 'auth:state-change'. */
 interface AuthStateChangePayload {
   user: AuthUser | null;
@@ -2806,6 +2822,15 @@ interface ElectronAPI {
         payload: import('../shared/botImConnection').BotImFeishuRegistrationStatus,
       ) => void,
     ) => () => void;
+    wecomRegistrationBegin?: (payload: {
+      botId: string;
+    }) => Promise<import('../shared/botImConnection').BotImWecomRegistrationBeginResult>;
+    wecomRegistrationCancel?: (runId?: number) => Promise<{ ok: true }>;
+    onWecomRegistrationStatus?: (
+      listener: (
+        payload: import('../shared/botImConnection').BotImWecomRegistrationStatus,
+      ) => void,
+    ) => () => void;
     onChanged: (
       listener: (payload: import('../shared/botImConnection').BotImConnectionListPayload) => void,
     ) => () => void;
@@ -2843,28 +2868,41 @@ interface ElectronAPI {
       status: WecomBotTransportStatus;
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }>;
     setConfig: (payload: { botId: string; secret: string }) => Promise<{
       status: WecomBotTransportStatus;
       saveErrorStatus?: WecomBotTransportStatus;
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }>;
     reconnect: () => Promise<{
       status: WecomBotTransportStatus;
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }>;
     disconnect: () => Promise<{
       status: WecomBotTransportStatus;
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }>;
+    setLifecycleAnnouncement?: (
+      enabled: boolean,
+    ) => Promise<{ ok: true; lifecycleAnnouncement: boolean }>;
+    registrationBegin?: () => Promise<WecomBotRegistrationBeginResult>;
+    registrationCancel?: (runId?: number) => Promise<{ ok: true }>;
+    onRegistrationStatus?: (
+      callback: (payload: WecomBotRegistrationStatusPayload) => void,
+    ) => () => void;
     onStatusChange: (
       callback: (update: {
         status: WecomBotTransportStatus;
         botId: string | null;
         ownerUserId: string | null;
+        lifecycleAnnouncement?: boolean;
       }) => void,
     ) => () => void;
   };
@@ -3239,7 +3277,7 @@ interface ElectronAPI {
     previewHtml: (params: {
       origin:
         | { kind: 'local' }
-        | { kind: 'device'; deviceId: string }
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
         | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
@@ -3247,7 +3285,9 @@ interface ElectronAPI {
     }) => Promise<{ ok: true; url: string }>;
     cancelHtmlPreview: (requestId: string) => Promise<{ ok: true }>;
     chatFetch: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
       requestId?: string;
@@ -3255,13 +3295,15 @@ interface ElectronAPI {
       | { ok: true; cachePath: string; stale: boolean; size: number }
       | {
           ok: false;
-          code: 'BAD_ARGS' | 'OUTSIDE_WORKDIR' | 'NOT_FOUND' | 'FETCH_FAILED';
+          code: 'BAD_ARGS' | 'OUTSIDE_WORKDIR' | 'FORBIDDEN' | 'NOT_FOUND' | 'FETCH_FAILED';
           message?: string;
         }
     >;
     /** 远程文件 / 文件夹下载到系统「下载」文件夹,返回最终路径(进度经 onTransferProgress)。 */
     chatDownload: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
       /** 进度推送回带此 id,用于区分同一路径上的并行请求。 */
@@ -3273,6 +3315,7 @@ interface ElectronAPI {
           code:
             | 'BAD_ARGS'
             | 'OUTSIDE_WORKDIR'
+            | 'FORBIDDEN'
             | 'NOT_FOUND'
             | 'FETCH_FAILED'
             | 'REMOTE_UNSUPPORTED'
@@ -3292,10 +3335,18 @@ interface ElectronAPI {
     >;
     /** 聊天流文件 chip 点亮预检:远端精确 stat。file=点亮;nonfile=保持纯文本;unknown=乐观点亮。 */
     chatStat: (params: {
-      origin: { kind: 'device'; deviceId: string } | { kind: 'ssh'; remoteHostId: string };
+      origin:
+        | { kind: 'device'; deviceId: string; ssh?: { sessionId: string; remoteHostId: string } }
+        | { kind: 'ssh'; remoteHostId: string };
       workdir: string;
       absPath: string;
-    }) => Promise<{ verdict: 'file' | 'directory' | 'nonfile' | 'unknown' }>;
+      modifiedWindow?: { startMs: number; endMs: number | null };
+    }) => Promise<{ verdict: 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown' }>;
+    /** SSH 会话的 `~` / `~/...` 展开与存在性判定(经远端 statAbs)。 */
+    chatResolveHome?: (params: {
+      origin: { kind: 'ssh'; remoteHostId: string };
+      href: string;
+    }) => Promise<{ status: 'unique' | 'none'; candidates: string[]; kind?: 'file' | 'directory' }>;
   };
   // Project-wide text search (rg-backed). 单 active 策略:start 时若已有 active
   // search 会自动被 cancel。所有结果通过 onEvent 流式回推。
@@ -3874,6 +3925,23 @@ interface ElectronAPI {
     filePath: string;
     maxSize?: number;
   }) => Promise<{ bytes: Uint8Array; size: number }>;
+
+  /** Read-only `.xlsx` worksheet preview parsed in main worker with ZIP/size bounds. */
+  readSpreadsheetPreview: (params: {
+    filePath: string;
+    sheetIndex?: number;
+    maxRows?: number;
+    maxColumns?: number;
+  }) => Promise<{
+    sheetNames: string[];
+    sheetIndex: number;
+    sheetName: string;
+    rows: string[][];
+    totalRows: number;
+    totalColumns: number;
+    truncatedRows: boolean;
+    truncatedColumns: boolean;
+  }>;
 
   // ── File header peek IPC (F-FI-8 fallback inference) ──
   /**
@@ -5622,6 +5690,8 @@ interface ElectronAPI {
           /** 任务级「消息免打扰」：不发系统通知 / 灵动岛 / 手机推送 / IM 消息。 */
           notificationsMuted?: boolean;
     snoozedUntil?: string | null;
+          /** 收件箱「完成」一个保持打开的任务：被控端写入处理时间 inboxHandledAt。 */
+          inboxHandled?: string | null;
           status?: import('@/lib/ccAgent.types').SessionStatus;
           orcaRole?: import('@/lib/ccAgent.types').OrcaRole | null;
           /** 附加只读引用目录覆盖列表 (绝对路径)。 */

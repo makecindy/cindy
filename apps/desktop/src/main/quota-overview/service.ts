@@ -24,6 +24,7 @@ import type {
 } from '@cindy/maker-shared/device-link-contract';
 
 import type { ModelAccessCreditUsage } from '../../shared/modelAccess.js';
+import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
 import type {
   MenubarGate,
   MenubarSettings,
@@ -139,6 +140,11 @@ const REMOTE_FRESH_WHILE_OPEN_MS = 60_000;
 const REMOTE_FRESH_WHILE_CLOSED_MS = 10 * 60_000;
 /** After a failed read (a computer still connecting, a timeout) try again sooner. */
 const REMOTE_RETRY_MS = 60_000;
+/**
+ * The panel's devices page stops showing a directory this old: two closed-panel reads in a row have
+ * failed (this computer offline, say), and its Online and Busy states can no longer be vouched for.
+ */
+const DEVICE_DIRECTORY_MAX_AGE_MS = 2 * REMOTE_FRESH_WHILE_CLOSED_MS;
 const RESETS_FRESH_WHILE_OPEN_MS = 3 * 60_000;
 const RESETS_FRESH_WHILE_CLOSED_MS = 30 * 60_000;
 /** A build this recent answers a remote request without waiting for another. */
@@ -161,6 +167,11 @@ export interface QuotaOverviewBuild {
   builtAtMs: number;
   /** Data owner the build was read for; a build never outlives an account switch. */
   ownerId: string | null;
+  /**
+   * The account's device directory from the last remote-account read, for the panel's devices page;
+   * null until one has been read for this owner. The panel never reads the directory on its own.
+   */
+  devices?: readonly DeviceLinkDeviceView[] | null;
 }
 
 type BuildListener = (build: QuotaOverviewBuild) => void;
@@ -214,6 +225,9 @@ export class QuotaOverviewService {
   private remote: (TimedCache<{ sources: MenubarSubscriptionInput[]; pools: QuotaRoutingPoolSummary[] }> & { incomplete: boolean }) | null = null;
   /** Last reading of every remote account, so an offline computer keeps showing it. */
   private remoteSeen: TimedCache<Map<string, RemoteSeen>> | null = null;
+  /** Device directory that read went through, kept for the panel's devices page. */
+  /** Shown until `expiresAtMs`: the directory's own display budget, capped at the local maximum age. */
+  private deviceDirectory: (TimedCache<readonly DeviceLinkDeviceView[]> & { expiresAtMs: number }) | null = null;
   private readonly remoteInFlight = new OwnedInFlight<{ sources: MenubarSubscriptionInput[]; pools: QuotaRoutingPoolSummary[] }>();
   private readonly resets = new Map<string, TimedCache<MenubarResetCredits | null>>();
   private readonly pluginUsage = new Map<string, TimedCache<GhostHarnessUsage | null>>();
@@ -481,6 +495,7 @@ export class QuotaOverviewService {
           this.usageCache.clear();
           this.remote = null;
           this.remoteSeen = null;
+          this.deviceDirectory = null;
           this.resetReadsNext = null;
           this.resets.clear();
           this.pluginUsage.clear();
@@ -547,6 +562,7 @@ export class QuotaOverviewService {
     this.remoteMaxAgeOverrideMs = null;
     this.usageCache.clear();
     this.remote = null;
+    this.deviceDirectory = null;
     this.resets.clear();
     this.pluginUsage.clear();
     this.pluginUsageInFlight.clear();
@@ -767,6 +783,8 @@ export class QuotaOverviewService {
       stale,
       builtAtMs: Date.now(),
       ownerId: getActiveAppSession().dataOwnerId,
+      devices: !gate && this.deviceDirectory?.ownerId === getActiveAppSession().dataOwnerId
+        && Date.now() < this.deviceDirectory.expiresAtMs ? this.deviceDirectory.value : null,
     };
     this.lastBuild = build;
     for (const listener of [...this.listeners]) {
@@ -841,6 +859,7 @@ export class QuotaOverviewService {
     if (!getAppCapabilities().canUseDeviceLink) {
       this.remote = null;
       this.remoteSeen = null;
+      this.deviceDirectory = null;
       return { sources: [], pools: [] };
     }
     const ownerId = getActiveAppSession().dataOwnerId;
@@ -853,9 +872,19 @@ export class QuotaOverviewService {
     const value = await this.remoteInFlight.run(ownerId, async () => {
       const read = await readRemoteSubscriptions({
         nowMs,
-        listDevices: () => {
+        listDevices: async () => {
           requireAppCapability('canUseDeviceLink', 'Device Link requires a Cindy account.');
-          return handleListDevices(deviceDirectoryDeps());
+          const directory = await handleListDevices(deviceDirectoryDeps());
+          if (getActiveAppSession().dataOwnerId === ownerId) {
+            // A cached or retained directory carries what is left of its source window (0 once it has
+            // ended); re-reading it must not restart the clock. The remainder is taken as the read
+            // completes, so it counts from now: anchoring it at the request start would charge a slow
+            // read's round trip twice. Old endpoints send no budget.
+            const readAtMs = Date.now();
+            const budgetMs = Math.min(directory.displayBudget?.remainingMs ?? DEVICE_DIRECTORY_MAX_AGE_MS, DEVICE_DIRECTORY_MAX_AGE_MS);
+            this.deviceDirectory = { ownerId, value: directory.devices, readAtMs, expiresAtMs: readAtMs + budgetMs };
+          }
+          return directory;
         },
         invoke: (deviceId, channel, args) => remoteBackgroundInvoke(deviceId, channel, args),
         onError: (scope, error) => log.info('quota remote source failed', { scope, error: errorMessage(error) }),

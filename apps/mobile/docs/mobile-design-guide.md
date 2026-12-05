@@ -196,6 +196,10 @@ PR 卡片的「已合并」状态文字（`PluginCardActions.statusMergedText`�
 
 `Platform.select({ ios: 'Menlo', android: 'monospace', default: 'monospace' })`。**禁止**写死 `'Courier'`。
 
+**只给本身是代码的内容**:代码块与行内代码、命令与工具输出、文件路径、网址与主机、各类 ID / 哈希 / 分支名、验证码与配对码、快捷键、原始日志行。
+
+**数字读数不用 `monoFont`**:时间与日期、用时与计时、计数与进度、百分比、大小、金额、版本号、改动行数(`+12 −3`)都是界面文字,沿用所在角色的字号、字重与字色;数值会原位跳动或需要纵向对齐时加 `fontVariant: ['tabular-nums']`,数字宽度就不会抖。与桌面同一条规则,见 `docs/design-rules/DESIGN.md` §3「Numbers and time」。
+
 ### 旧值 → 新 token 映射(迁移时套用)
 
 - 字号:`10→micro` ·`14→bodySmall(15)` ·`19→title(20)` ·`22/23/28→headline`;成句的说明文字不要落在 12,用 `footnote`。
@@ -424,7 +428,7 @@ iOS 新增与改造界面遵循 [iOS 原生界面规范](../../../docs/design-ru
 - [ ] 颜色全走 `useThemedStyles(makeStyles)` + `useTheme().colors`,无裸 hex/rgba。
 - [ ] `makeStyles` 在**模块级**定义。
 - [ ] 字号 / 行高 / 字重 / 圆角 / 图标尺寸全走 token,无裸数字(必要微调写注释)。
-- [ ] 等宽用 `monoFont`。
+- [ ] 等宽用 `monoFont`,且只给代码类内容;时间、计数等数字读数用界面字体,需要对齐时加 `fontVariant: ['tabular-nums']`。
 - [ ] 无未登记的阴影（首页主菜单抽屉例外见 §1）、无阶梯外圆角、**UI chrome 字重 ≤ 600**(已登记豁免域除外:原生 Markdown strong `src/session/MessageRenderer.tsx`、登录品牌画布 `app/(auth)/login.tsx` / `src/components/LoginSkinControls.tsx` / `src/auth/loginSkinLayout.ts` —— 这两处保留 `bold '700'`,验收时不要按 ≤ 600 降档)。
 - [ ] 复用了 `MobilePrimitives`,没有重复造按钮/卡片/空态。
 - [ ] 在模拟器 light + dark(Cmd+Shift+A)都目检过。

@@ -720,6 +720,12 @@ import {
 
 import { isIpcError } from '../shared/ipc-errors';
 import { readFileBytesForPreview } from './fileReadBytes.js';
+import { readSpreadsheetPreview } from './spreadsheetPreview.js';
+import {
+  READ_SPREADSHEET_PREVIEW_CHANNEL,
+  type ReadSpreadsheetPreviewParams,
+  type SpreadsheetPreviewData,
+} from '../shared/spreadsheetPreview.js';
 import { copyPngToClipboard } from './pngClipboard.js';
 import { COPY_PNG_TO_CLIPBOARD_CHANNEL } from '../shared/pngClipboard.js';
 import { copyTextToClipboard } from './textClipboard.js';
@@ -1759,16 +1765,31 @@ function installHostClientMode(): boolean {
         dismissAllPluginConfirmations();
       }
     },
-    onPluginPush: (channel, payload) => {
+    onPluginPush: (channel, payload, ownerStamp) => {
       // Pushes the windows take as they come from the local main process; the recent projects push is the
       // one updateSessionInDb sends after a move (sessions.ts broadcastRecentWorkdirsChanged).
       if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify',
         'ghosts:user-message-blocked', 'ghosts:user-message-rewritten', 'ghosts:hook-fused',
         'local-db:recent-workdirs:changed', 'database-size-warning:changed',
         MAKER_PUSH.PROVIDER_CHANGED, MAKER_PUSH.SESSION_BACKGROUND_ACTIVITY_CHANGED,
-        MAKER_PUSH.SESSION_BACKGROUND_WORK_CHANGED, AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL].includes(channel)) {
-        for (const win of BrowserWindow.getAllWindows())
-          if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, payload);
+        MAKER_PUSH.SESSION_BACKGROUND_WORK_CHANGED, MAKER_PUSH.CLAUDE_SESSION_ROUTE_CHANGED,
+        MAKER_PUSH.CODEX_RUNTIME_ROUTE_CHANGED, AGENT_ISLAND_SESSION_SNAPSHOTS_CHANNEL,
+        'subscription-accounts:changed',
+        'usage:model-pricing-changed', 'usage:reference-model-pricing-changed',
+        'usage:today-spend-changed', 'usage:today-tokens-changed',
+        'usage:claude-account-changed', 'usage:codex-account-changed',
+        'usage:codex-provider-account-changed', 'usage:codex-account-auth-ready',
+        'usage:codex-account-auth-started', 'usage:subscription-provider-account-changed',
+        'usage:claude-subscription-changed', 'usage:xai-subscription-changed',
+        'usage:xai-rate-limit-changed', 'usage:xai-provider-rate-limit-changed',
+        'usage:session-spend-changed', 'usage:session-tokens-changed',
+        'usage:message-turn-cost',
+        'usage:message-model-mismatch'].includes(channel)) {
+        for (const win of BrowserWindow.getAllWindows()) {
+          if (!isTrustedAppRendererWindow(win)) continue;
+          if (ownerStamp !== undefined) win.webContents.send(channel, payload, ownerStamp);
+          else win.webContents.send(channel, payload);
+        }
         return;
       }
       const requestId = (payload as { requestId?: unknown } | null)?.requestId;
@@ -9123,6 +9144,31 @@ const registerIpcHandlers = () => {
         isPathAllowed: (p) => isPathAllowedAgainst(p, getSensitiveMediaBlocklist()),
         realpath: (p) => fs.promises.realpath(p),
         // bigint stats: dev/ino identity must not be rounded (see FileIdentityStat).
+        stat: (p) => fs.promises.stat(p, { bigint: true }),
+        open: async (p) => {
+          const handle = await fs.promises.open(p, fs.constants.O_RDONLY | noFollow);
+          return {
+            stat: () => handle.stat({ bigint: true }),
+            read: (buffer, offset, length, position) =>
+              handle.read(buffer, offset, length, position),
+            close: () => handle.close(),
+          };
+        },
+      });
+    },
+  );
+
+  ipcMain.handle(
+    READ_SPREADSHEET_PREVIEW_CHANNEL,
+    async (
+      event: Electron.IpcMainInvokeEvent,
+      params: ReadSpreadsheetPreviewParams,
+    ): Promise<SpreadsheetPreviewData> => {
+      assertTrustedAppRendererEvent(event);
+      const noFollow = typeof fs.constants.O_NOFOLLOW === 'number' ? fs.constants.O_NOFOLLOW : 0;
+      return readSpreadsheetPreview(params, {
+        isPathAllowed: (p) => isPathAllowedAgainst(p, getSensitiveMediaBlocklist()),
+        realpath: (p) => fs.promises.realpath(p),
         stat: (p) => fs.promises.stat(p, { bigint: true }),
         open: async (p) => {
           const handle = await fs.promises.open(p, fs.constants.O_RDONLY | noFollow);
