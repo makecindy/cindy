@@ -1764,8 +1764,11 @@ describe('buildMenubarView All models tab', () => {
     const same = buildMenubarView({ ...input([codex('alpha', 80), codex('beta', 20)], { settings: { routingScope: 'all' } }), routes: [daily] });
     expect(same.routing!.scopes.map((scope) => scope.id)).toEqual(['accounts', 'routes']);
     expect(same.routing!.allModels).toBeUndefined();
-    // A saved All models choice falls back to the first scope while the tab is not offered.
+    // A saved All models choice falls back to the first scope while the tab is not offered, and is
+    // kept (owner request, 2026-12-06): once the views differ again the panel opens on All models.
     expect(same.routing!.defaultScope).toBe('accounts');
+    expect(same.settings.routingScope).toBe('all');
+    expect(tabbed([codex('alpha', 80), codex('beta', 20)], same.settings).routing!.defaultScope).toBe('all');
     expect(same.quotaVerdict).toBeUndefined();
     expect(same.sourceGroups).toBeUndefined();
     // Without routing the flat view is the only view, as before.
