@@ -753,8 +753,9 @@ export interface ImTurnRunner {
   disposeAllSessions(): Promise<void>;
   detachIdleCompanionGroup(botContextId: string, chatId: string): void;
   disposeOneSession(sessionId: string): Promise<void>;
-  /** Get the live Maker Session for a given DB session id, or null. */
+  /** 当前转发器回传该任务定时结果的对话标识。 */
   scheduledOutputTarget?(sessionId: string): string | undefined;
+  /** Get the live Maker Session for a given DB session id, or null. */
   getMakerSessionById(sessionId: string): MakerSession | null;
   /**
    * 连接已交给的伙伴 id(本渠道支持交给伙伴且有归属记录时); 否则 null。
