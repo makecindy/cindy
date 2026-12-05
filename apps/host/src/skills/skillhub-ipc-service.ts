@@ -136,7 +136,7 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
   type Scan = { owner: HostIpcHandlerContext['owner']; grants?: SkillScanGrants };
   const scans = new Map<string, Scan>();
   type UsageDemand = { canWrite: () => boolean; waiters: Set<AbortSignal>; controller: AbortController; background: boolean };
-  type UsageFlight = { demand: UsageDemand; promise: Promise<void> };
+  type UsageFlight = { demand: UsageDemand; promise: Promise<void>; drain?: Promise<void> };
   // Host has one live profile. Keep the write drain across DB client epochs.
   let usageFlight: UsageFlight | undefined;
   onAppSessionInvalidated(() => {
@@ -329,20 +329,39 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
   // A stopped flight cannot start writing again as conditions change.
   function canContinue(demand: UsageDemand): boolean {
     if (!demand.controller.signal.aborted && (!demand.canWrite()
-      || (!demand.background && ![...demand.waiters].some(waiter => !waiter.aborted)))) {
+      || (!demand.background && !hasDiagnosisDemand(demand)))) {
       demand.controller.abort();
     }
     return !demand.controller.signal.aborted;
   }
 
-  function startUsageFlight(client: CurrentDbClientSnapshot['client'], canWrite: () => boolean, signal?: AbortSignal) {
+  function hasDiagnosisDemand(demand: UsageDemand): boolean {
+    return [...demand.waiters].some(waiter => !waiter.aborted);
+  }
+
+  function acquireUsageFlight(client: CurrentDbClientSnapshot['client'], canWrite: () => boolean, signal?: AbortSignal) {
+    const active = usageFlight;
+    if (active && canContinue(active.demand)) {
+      if (signal) active.demand.waiters.add(signal);
+      return active;
+    }
+
     const demand: UsageDemand = { canWrite, waiters: new Set(signal ? [signal] : []),
       controller: new AbortController(), background: !signal };
-    const start = signal ? refreshLocalSkillUsageAnalytics : requestLocalSkillUsageAnalyticsRefresh;
-    const promise = start(client, { ...ports.usageDiscovery, signal: demand.controller.signal,
-      canWrite: () => canContinue(demand) });
+    const start = (): Promise<void> | undefined => {
+      if (!canContinue(demand)) return;
+      const refresh = hasDiagnosisDemand(demand) ? refreshLocalSkillUsageAnalytics : requestLocalSkillUsageAnalyticsRefresh;
+      return refresh(client, { ...ports.usageDiscovery, signal: demand.controller.signal,
+        canWrite: () => canContinue(demand) }) ?? undefined;
+    };
+    const drain = active?.drain ?? active?.promise;
+    const startAfterDrain = () => {
+      flight.drain = undefined;
+      return start();
+    };
+    const promise = drain ? drain.then(startAfterDrain, startAfterDrain) : start();
     if (!promise) return undefined;
-    const flight: UsageFlight = { demand, promise: promise.finally(() => {
+    const flight: UsageFlight = { demand, drain, promise: promise.finally(() => {
       if (usageFlight === flight) usageFlight = undefined;
     }) };
     usageFlight = flight;
@@ -350,10 +369,8 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
   }
 
   function scheduleUsageRefresh(client: CurrentDbClientSnapshot['client'], canWrite: () => boolean, notify: () => void) {
-    const active = usageFlight;
-    if (active && !canContinue(active.demand)) return false;
-    if (active?.demand.background) return true;
-    const flight = active ?? startUsageFlight(client, canWrite);
+    if (usageFlight?.demand.background && canContinue(usageFlight.demand)) return true;
+    const flight = acquireUsageFlight(client, canWrite);
     if (!flight) return false;
     flight.demand.background = true;
     void flight.promise.then(notify, notify);
@@ -362,31 +379,17 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
 
   async function refreshUsage(client: CurrentDbClientSnapshot['client'], canWrite: () => boolean, signal: AbortSignal) {
     signal.throwIfAborted();
-    let joined: UsageDemand | undefined;
+    const flight = acquireUsageFlight(client, canWrite, signal);
+    if (!flight) return;
     let abort: ReturnType<typeof addAbortListener> | undefined;
     const cancelled = new Promise<never>((_resolve, reject) => {
       abort = addAbortListener(signal, () => reject(signal.reason));
     });
     try {
-      while (!signal.aborted && canWrite()) {
-        const active = usageFlight;
-        if (active && !canContinue(active.demand)) {
-          await Promise.race([active.promise.catch(() => {}), cancelled]);
-          continue;
-        }
-        const flight = active ?? startUsageFlight(client, canWrite, signal);
-        if (!flight) return;
-        joined = flight.demand;
-        joined.waiters.add(signal);
-        await Promise.race([flight.promise, cancelled]);
-        return;
-      }
-      signal.throwIfAborted();
+      await Promise.race([flight.promise, cancelled]);
     } finally {
-      if (joined) {
-        joined.waiters.delete(signal);
-        canContinue(joined);
-      }
+      flight.demand.waiters.delete(signal);
+      canContinue(flight.demand);
       abort?.[Symbol.dispose]();
     }
   }

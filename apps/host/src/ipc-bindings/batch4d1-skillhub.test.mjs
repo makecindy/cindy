@@ -580,12 +580,26 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     assert.equal((await interruptedWrite).body.error?.code, 'ABORTED');
     client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
     setCurrentDbClient(client, owner.dataOwnerId);
+    usageRefreshed = Promise.withResolvers();
+    const beforeRefreshEvents = usageRefreshEvents;
+    const replacement = gatedReads(1);
+    checkSummary(await run(summary), 'cached summary does not await the old write or drop its refresh', 0, true);
+    checkSummary(await run(summary), 'second summary joins the replacement', 0, true);
     const nextQueries = context.mock.method(client, 'queryOne');
     const fresh = run(diagnosis);
     await new Promise(setImmediate);
     assert.equal(nextQueries.mock.callCount(), 0, 'fresh client waits for an entered SQLite write');
+    assert.equal(replacement.reads(), 0);
+    assert.equal(usageRefreshEvents, beforeRefreshEvents, 'do not notify on the old drain');
     finishWrite.resolve();
+    const [reading] = replacement.stages;
+    await reading.entered.promise;
+    assert.equal(usageRefreshEvents, beforeRefreshEvents, 'do not notify until the replacement settles');
+    reading.resume.resolve();
     checkDiagnosis(await fresh, 'fresh client after write drain');
+    assert.deepEqual(await usageRefreshed.promise, owner);
+    assert.equal(usageRefreshEvents, beforeRefreshEvents + 1);
+    assert.equal(replacement.reads(), 1, 'summary and diagnosis share one replacement');
   } finally { finishWrite.resolve(); gatedWriter.mock.restore(); }
 
   // Revoke read grants during diagnosis refresh and during both aggregations.
