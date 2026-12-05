@@ -1045,6 +1045,60 @@ it('defers taskResult injection until user speech and its reply finish so the re
   ]);
 });
 
+// Unit: drive the production WS listener without timing or network. This covers
+// the special error ahead of generic invalid_request handling, on the same socket.
+it.each(['missing', 'refresh', 'reject again'] as const)('uses the gateway guide or server defaults: %s', async scenario => {
+  const guide = (voice: string, max: number) => ({
+    voices: [{ id: voice, name: voice }], defaultVoiceId: voice,
+    speed: { min: 0.5, max, default: 1 }, tools: { supported: false },
+    inputTranscription: { supported: false },
+  });
+  const socket = Object.assign(new EventEmitter(), {
+    readyState: WebSocket.OPEN, bufferedAmount: 0, terminate: vi.fn(),
+    send: vi.fn((data: string) => {
+      const event = JSON.parse(data);
+      if (event.type !== 'session.update') return;
+      const count = updates.push(event);
+      if (scenario !== 'missing' && (count === 1 || scenario === 'reject again')) {
+        queueMicrotask(() => socket.emit('message', Buffer.from(JSON.stringify({
+          type: 'error', error: { type: 'invalid_request_error', code: 'realtime_guide_outdated',
+            event_id: event.event_id, param: 'session.audio.output.speed' },
+        }))));
+      } else {
+        queueMicrotask(() => socket.emit('message', Buffer.from(JSON.stringify({ type: 'session.updated' }))));
+      }
+    }),
+  });
+  const updates: Array<{ event_id?: string; session: { audio: { output: object }; tools?: unknown[] } }> = [];
+  const loadGuide = vi.fn(async (force: boolean) =>
+    scenario === 'missing' ? undefined : force ? guide('new', 1.25) : guide('old', 2));
+  const session = new RealtimeVoiceSession({
+    selection: { mode: 'realtime', providerId: 'xd', modelId: 'cindy/example-voice', voice: 'different', speed: 2, protocol: 'openai-realtime' },
+    connection: () => ({ protocol: 'openai-realtime', url: 'ws://127.0.0.1/v1/realtime', headers: {} }),
+    connect: async () => socket as unknown as WebSocket,
+    assertCurrent: () => {}, reference: 'Buddy', loadGuide,
+    emit: vi.fn(), beginTurn: vi.fn(), turn: vi.fn(), handoff: vi.fn(), interrupted: vi.fn(),
+  });
+  cleanups.push(async () => session.stop());
+  if (scenario === 'reject again') await expect(session.start()).rejects.toThrow('realtime_guide_outdated');
+  else await session.start();
+  if (scenario === 'missing') {
+    expect(updates[0]?.session.audio.output).not.toHaveProperty('voice');
+    expect(updates[0]?.session.audio.output).not.toHaveProperty('speed');
+    expect(loadGuide.mock.calls).toEqual([[false]]);
+  } else {
+    // The saved voice is absent from the guide, so both the voice and the speed
+    // come from the guide defaults instead of clamping the old speed.
+    expect(updates.map(event => event.session.audio.output)).toEqual([
+      expect.objectContaining({ voice: 'old', speed: 1 }),
+      expect.objectContaining({ voice: 'new', speed: 1 }),
+    ]);
+    expect(updates[1]?.event_id).not.toBe(updates[0]?.event_id);
+    expect(updates[0]?.session.tools).toEqual([]);
+    expect(loadGuide.mock.calls).toEqual([[false], [true]]);
+  }
+});
+
 // Regression (P1-6 + P2-7): OpenAI Realtime sends native audio.output.speed
 // (default 1.1 or user-configured), retries once without speed if a proxy
 // rejects speed on session.update, and logs privacy-safe connect timings + serverModel.
@@ -2673,4 +2727,133 @@ it('classifies ws handshake timeout, TLS cert errors, canonical billing codes, a
     quotaExceeded: true,
     recoverable: false,
   });
+});
+
+it('keys opening greeting audio cache by serverModel and appliedVoice and invalidates on guide refresh', async () => {
+  clearOpeningGreetingAudioCache();
+  let serverModel = 'qwen-audio-3.1-realtime-flash';
+  let serverVoice = 'longanqian_v3.1';
+  let forceOutdatedOnce = false;
+  const responseCreates: object[] = [];
+
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(server, 'listening');
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') throw new Error('listener');
+  cleanups.push(async () => {
+    for (const s of server.clients) s.terminate();
+    await new Promise<void>((r) => server.close(() => r()));
+  });
+
+  server.on('connection', (ws) => {
+    ws.on('message', (raw) => {
+      const msg = JSON.parse(raw.toString());
+      if (msg.type === 'session.update') {
+        if (forceOutdatedOnce) {
+          forceOutdatedOnce = false;
+          ws.send(
+            JSON.stringify({
+              type: 'error',
+              error: { code: 'realtime_guide_outdated', event_id: msg.event_id },
+            }),
+          );
+          return;
+        }
+        ws.send(
+          JSON.stringify({
+            type: 'session.updated',
+            session: {
+              model: serverModel,
+              audio: { output: { voice: serverVoice } },
+            },
+          }),
+        );
+      } else if (msg.type === 'response.create') {
+        responseCreates.push(msg);
+        const respId = `resp-${responseCreates.length}`;
+        const itemId = `item-${responseCreates.length}`;
+        ws.send(JSON.stringify({ type: 'response.created', response: { id: respId } }));
+        ws.send(
+          JSON.stringify({
+            type: 'response.output_audio.delta',
+            response_id: respId,
+            item_id: itemId,
+            delta: Buffer.alloc(4800, 1).toString('base64'),
+          }),
+        );
+        ws.send(
+          JSON.stringify({
+            type: 'response.done',
+            response: { id: respId, status: 'completed' },
+          }),
+        );
+      }
+    });
+  });
+
+  const openAndGreet = async (loadGuide?: (force: boolean) => Promise<any>) => {
+    const emitted: any[] = [];
+    const session = new RealtimeVoiceSession({
+      selection: {
+        mode: 'realtime',
+        protocol: 'openai-realtime',
+        providerId: 'xd',
+        modelId: CINDY_REALTIME_MODEL_ID,
+        voice: '',
+      },
+      connection: () => ({
+        protocol: 'openai-realtime',
+        url: `ws://127.0.0.1:${addr.port}/v1/realtime?model=cindy/realtime`,
+        headers: {},
+      }),
+      ...(loadGuide ? { loadGuide } : {}),
+      assertCurrent: () => {},
+      reference: 'Cindy',
+      emit: (e) => emitted.push(e),
+      beginTurn: vi.fn(),
+      turn: vi.fn(() => true),
+      handoff: vi.fn(async () => true),
+      interrupted: vi.fn(),
+    });
+    await session.start();
+    const played = session.speakOpeningGreeting('你好，我在。');
+    expect(played).toBe(true);
+    await vi.waitFor(() => expect(emitted.some((e) => e.type === 'realtime-audio')).toBe(true));
+    // Drain the completed output to guarantee response.done has committed captured PCM.
+    const audioEvent = emitted.find((e) => e.type === 'realtime-audio');
+    while (true) {
+      const chunk = await session.read(audioEvent.itemId);
+      if (chunk.done) break;
+    }
+    session.stop();
+  };
+
+  // First call caches greeting for (qwen-audio-3.1-realtime-flash, longanqian_v3.1).
+  await openAndGreet();
+  expect(responseCreates).toHaveLength(1);
+
+  // Same serverModel & appliedVoice hits local cache (0 extra response.create).
+  await openAndGreet();
+  expect(responseCreates).toHaveLength(1);
+
+  // Different serverModel (silent backend upgrade) misses cache and re-synthesizes.
+  serverModel = 'qwen-audio-3.2-realtime-flash';
+  await openAndGreet();
+  expect(responseCreates).toHaveLength(2);
+
+  // Different appliedVoice misses cache and re-synthesizes.
+  serverVoice = 'Cherry';
+  await openAndGreet();
+  expect(responseCreates).toHaveLength(3);
+
+  // Guide refresh on realtime_guide_outdated clears cache even if serverModel & voice stay identical.
+  forceOutdatedOnce = true;
+  const guide = {
+    voices: [{ id: 'Cherry', name: 'Cherry' }],
+    defaultVoiceId: 'Cherry',
+    tools: { supported: true },
+    inputTranscription: { supported: false },
+  };
+  await openAndGreet(async () => guide);
+  expect(responseCreates).toHaveLength(4);
 });

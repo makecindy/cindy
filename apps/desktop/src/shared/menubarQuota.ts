@@ -421,6 +421,7 @@ export interface MenubarRouteNode {
   childIds: string[];
   /** Leaf: the account detail to open (a key of `MenubarView.details`). */
   detailId?: string;
+  detailGroupId?: string;
 }
 
 export interface MenubarRoutingScope {

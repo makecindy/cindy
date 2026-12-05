@@ -3742,7 +3742,19 @@
         },
         "realtimeModel": {
           "label": "Echtzeit-Sprachmodell",
-          "hint": "Für Vollduplex-Echtzeitgespräche."
+          "hint": "Für Vollduplex-Echtzeitgespräche.",
+          "tiers": {
+            "standard": "Standard (Empfohlen)",
+            "pro": "Hohe Qualität (Pro)",
+            "custom": "Benutzerdefiniert",
+            "customHint": "Kompatibles Cindy-AI- oder eigenes BYOK-Echtzeitmodell wählen"
+          },
+          "tierOptionWithPrice": "{{model}} · ca. {{price}} / Min.",
+          "tierActiveHint": "Aktuell aktiv: {{model}}",
+          "tierActiveHintWithPrice": "Aktuell aktiv: {{model}} · ca. {{price}} / Min., nutzungsabhängig",
+          "customModelLabel": "Benutzerdefiniertes Modell",
+          "customModelHint": "Wähle ein kompatibles Cindy-AI-Echtzeitmodell oder einen eigenen Anbieter.",
+          "byokGroup": "Eigener API-Schlüssel (BYOK)"
         },
         "speechModel": {
           "label": "Sprachsynthese-Modell",
@@ -9366,6 +9378,10 @@
           "label": "Ctrl-Kürzel im integrierten Terminal bevorzugen",
           "description": "Behält Shell-, Vim- und Tmux-Tasten (Ctrl+B, C, E, K, N, F, R) im Terminal; nur Ctrl+` bleibt zum Verlassen aktiv."
         },
+        "vimMode": {
+          "label": "Vim-Modus",
+          "description": "Drücke außerhalb von Eingabefeldern (oder im Normal-Modus) f, um Navigationshinweise für klickbare Elemente anzuzeigen; drücke im Chat-Eingabefeld Esc für den Normal-Modus (w, b, e, $, ^, d, y, c)."
+        },
         "voiceInput": {
           "label": "Spracheingabe-Tastenkürzel",
           "description": "Tastenkürzel für Spracheingabe in den Spracheingabe-Einstellungen anpassen"
@@ -11137,6 +11153,7 @@
         "identity": "Verzeichnisidentität muss geprüft werden",
         "conflict": "Ungelöste Merge-Konflikte",
         "submodule": "Enthält initialisierte Git-Submodule",
+        "missing": "Git-Daten fehlen",
         "failed": "Bereinigung konnte nicht abgeschlossen werden",
         "pending": "In der Warteschlange"
       },
@@ -14798,6 +14815,7 @@
         "add": "Echtzeit-Audiomodelle hinzufügen",
         "off": "Sprachsynthese verwenden",
         "proTitle": "Echtzeit-Sprache Pro",
+        "estimatedPerMinute": "Ca. {{price}}/Min.",
         "standardCostHint": "Die Standard-Stufe reagiert schnell und ist günstiger, typischerweise ca. {{price}}/Min. (Abrechnung nach tatsächlichem Token-Verbrauch; variiert je nach Gesprächsdichte und Dauer).",
         "proCostHint": "Die Pro-Stufe bietet besseres Sprachverständnis und präzisere Befolgung, typischerweise ca. {{price}}/Min. (höherer Tarif als Standard, Abrechnung nach tatsächlichem Token-Verbrauch; variiert je nach Gesprächsdichte und Dauer).",
         "standardOptionHint": "Ca. {{price}}/Min. · Standard-Stufe, schnelle Antwort, nutzungsbasiert",
@@ -14903,6 +14921,7 @@
         "quota": "Kontingent oder Guthaben aufgebraucht. Prüfe dein Anbieterkonto oder wechsle zu einem anderen Modell.",
         "send": "Diese Nachricht wurde nicht angenommen. Dein Text bleibt unten erhalten.",
         "speech": "Die Antwort konnte nicht vorgelesen werden. Die Textantwort bleibt im Gespräch.",
+        "guideOutdated": "Die Spracheinstellungen des Modells wurden geändert. Öffne die Spracheinstellungen und versuche es erneut.",
         "speechTimeout": "Zeitüberschreitung bei der Sprachantwort"
       },
       "voiceIdHint": "Gib eine Stimmen-ID ein, die für dieses Anbieterkonto verfügbar ist.",
@@ -16028,6 +16047,7 @@
           "companionDmNew": "Hier teilst du dir eine langlebige Sitzung mit dem Freund, Verlauf und Gedächtnis bleiben also erhalten. Um den Kontext aufzuräumen, starte den Freund in Cindy neu.",
           "newConversation": "Neue Unterhaltung gestartet.",
           "unknownCommand": "Unbekannter Befehl. Sende /help, um die verfügbaren Befehle zu sehen.",
+          "queueExpired": "[{{receivedAt}}] Diese WeChat-Nachricht wurde nach 30 Minuten in der Warteschlange noch nicht verarbeitet. Bitte sende sie mit ihren Anhängen erneut.",
           "overloaded": "Gerade sind viele WeChat-Aufgaben offen. Versuch es später noch einmal."
         },
         "preDispatch": {
@@ -17360,6 +17380,9 @@
       "directDoneToast": "{{count}} Worktree(s) bereinigt, ~{{size}} freigegeben",
       "directNothingRemoved": "Ausgewählte Worktrees konnten nicht sicher bereinigt werden",
       "directFailed": "Worktrees konnten nicht bereinigt werden"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -19291,6 +19314,7 @@
       "createSessionFailed": "Sitzung konnte nicht erstellt werden. Versuche es erneut",
       "piRemoteUnsupported": "Pi läuft nur lokal und kann keine SSH-Remotehosts nutzen. Wechsle zu Claude oder Codex, um diesen Host zu nutzen.",
       "localWorktreeCleanupPending": "Die vorherige lokale Worktree-Sitzung wartet noch auf die Bereinigung. Versuche es erneut, sobald die Bereinigung abgeschlossen ist.",
+      "worktreeTemporaryLocation": "Dieses Repository liegt in einem temporären Systemordner, der regelmäßig bereinigt wird. Änderungen in diesem Worktree können verloren gehen. Lege längerfristige Arbeit in einem anderen Ordner ab.",
       "remoteWorktreeCleanupPending": "Der vorherige Remote-Worktree wartet noch auf die Bereinigung. Verbinde das Gerät erneut und versuche es noch einmal.",
       "remoteWorktreeCleanupOpenSettings": "Worktree-Bereinigung",
       "remoteWorktreeCleanup": {
@@ -19947,6 +19971,7 @@
           "worktreeRecycleSingleTitle": "Bereinigung für Worktree „{{name}}“ pausiert",
           "worktreeRecycleConflictDesc": "Ungelöste Git-Merge-Konflikte haben die automatische Bereinigung gestoppt. Löse sie oder behalte das Verzeichnis.",
           "worktreeRecycleSubmoduleDesc": "Initialisierte Git-Submodule haben die automatische Bereinigung gestoppt. Entferne sie oder behalte das Verzeichnis.",
+          "worktreeRecycleMissingDesc": "Die Git-Daten des Verzeichnisses fehlen, vermutlich vom System gelöscht oder verschoben. Die automatische Bereinigung wurde gestoppt. Lösche es selbst, wenn du es nicht mehr brauchst, oder behalte das Verzeichnis.",
           "worktreeRecycleIdentityDesc": "Die Verzeichnisidentität muss geprüft werden, bevor die automatische Bereinigung fortgesetzt werden kann.",
           "worktreeRecycleStorageDesc": "Speicherplatz oder Berechtigungen haben die automatische Bereinigung blockiert.",
           "worktreeRecycleIntegrityDesc": "Die Sicherungsprüfung ist fehlgeschlagen; das Verzeichnis wurde unverändert behalten.",
@@ -26501,5 +26526,37 @@
     "allow": "Remote-Terminal erlauben",
     "allowHint": "Erlaube deinen Geräten mit demselben Konto, auf diesem Computer eine interaktive Shell mit deinen lokalen Benutzerrechten zu öffnen. Für Gäste geteilter Aufgaben niemals verfügbar. Das Deaktivieren beendet aktive Remote-Terminals sofort.",
     "saveError": "Die Einstellung für das Remote-Terminal konnte nicht aktualisiert werden. Versuche es erneut."
+  },
+  "vimium": {
+    "hintsOverlayAria": "Schnellnavigationshinweise",
+    "help": {
+      "title": "Vim-Modus-Tastenkürzel",
+      "footerHint": "Zum Schließen ? oder Esc drücken. Enter sendet auch im Normal-Modus.",
+      "groups": {
+        "navigation": "Navigation & Scrollen",
+        "motions": "Eingabemodus & Bewegungen",
+        "editing": "Eingabebearbeitung"
+      },
+      "items": {
+        "hints": "Klickbare Navigationshinweise anzeigen (Esc zum Abbrechen)",
+        "scrollMain": "Hauptansicht nach unten / oben scrollen",
+        "scrollHalfPage": "Hauptansicht halbseitig nach unten / oben scrollen",
+        "scrollSidebar": "Linke Seitenleiste nach unten / oben scrollen",
+        "toggleHelp": "Diese Übersicht ein- oder ausblenden",
+        "enterNormal": "In den Normal-Modus wechseln (erneut drücken stoppt laufende Aufgabe)",
+        "enterInsert": "In den Insert-Modus wechseln",
+        "moveCharLine": "Links / unten / oben / rechts bewegen",
+        "moveWord": "Nächstes Wort / vorheriges Wort / Wortende (W/B/E für WORD)",
+        "moveLineEdge": "Zeilenanfang / erstes Zeichen / Zeilenende",
+        "moveDocEdge": "Dokumentanfang / Dokumentende",
+        "delete": "Bereich löschen / Zeile löschen / bis Zeilenende löschen",
+        "yank": "Bereich kopieren / Zeile kopieren",
+        "change": "Bereich ändern / Zeile ändern / bis Zeilenende ändern",
+        "deleteChar": "Zeichen unter / vor Cursor löschen / Zeichen ersetzen",
+        "paste": "Nach / vor Cursor einfügen",
+        "undoRedo": "Rückgängig / Wiederholen",
+        "countPrefix": "Aktion N-mal wiederholen"
+      }
+    }
   }
 }

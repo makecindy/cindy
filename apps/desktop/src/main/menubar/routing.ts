@@ -15,6 +15,7 @@
  * capacity (`summarizePoolExpiring`).
  */
 
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { averageRemainingPercent, earliestExpiringPerAccount } from '@cindy/maker-shared/mixed-balance';
 import { quotaLevelFromRemaining } from '@cindy/maker-shared/quota-level';
 import {
@@ -24,6 +25,7 @@ import {
   summarizePoolExpiring,
   type QuotaPoolMemberInput,
 } from '@cindy/maker-shared/quota-pool-math';
+import { modelBrand } from '@cindy/model-providers/model-brand';
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
@@ -38,7 +40,6 @@ import {
   type MenubarSourceCell,
 } from '../../shared/menubarQuota.js';
 import {
-  modelGroupSourceKey,
   type ModelGroupsConfig,
   type ModelGroupSource,
 } from '../../shared/modelGroups.js';
@@ -123,18 +124,20 @@ export function menubarRouteInputs(config: ModelGroupsConfig, catalog: MenubarRo
     mergedNames.set(route.id, route.name);
     if (route.hidden) continue;
     const children = expanded.filter((child) => child.parent?.id === route.id);
+    // Antigravity also serves Claude and GPT. Its own merged provider displays Gemini quota.
+    const geminiProvider = route.id === 'auto:antigravity';
     const members = route.sources.filter((source) => !source.off).map((source) => {
-      if (!source.sameModelsOnly) return member(source);
-      // An engine that lends only its same-named models: its balance here is those models' pool.
-      const key = modelGroupSourceKey({ providerId: source.providerId, ...(source.agentDeviceId ? { agentDeviceId: source.agentDeviceId } : {}) });
-      const lent = new Map<string, MenubarRouteModelRef>();
+      if (!source.sameModelsOnly && !geminiProvider) return member(source);
+      const models = new Map<string, MenubarRouteModelRef>();
       for (const child of children) {
         for (const candidate of child.candidates) {
-          if (candidate.off || modelGroupSourceKey({ providerId: candidate.providerId, ...(candidate.agentDeviceId ? { agentDeviceId: candidate.agentDeviceId } : {}) }) !== key) continue;
-          lent.set(candidate.model, modelRef(candidate.model));
+          if (candidate.off || candidate.providerId !== source.providerId || candidate.agentDeviceId !== source.agentDeviceId) continue;
+          if (source.accountId && candidate.accountId !== source.accountId) continue;
+          if (geminiProvider && modelBrand({ id: candidate.model })?.key !== 'google') continue;
+          models.set(candidate.model, modelRef(candidate.model));
         }
       }
-      return member(source, { models: [...lent.values()], partial: true });
+      return member(source, { models: [...models.values()], ...(source.sameModelsOnly ? { partial: true } : {}) });
     });
     if (members.length > 0) routes.push({ kind: 'merged', id: route.id, name: route.name, members });
   }
@@ -308,7 +311,13 @@ function matches(source: MenubarSourceInput, member: MenubarRouteMemberInput): b
 }
 
 export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: MenubarRoutingHost): MenubarRouting | undefined {
-  if (routes.length === 0 || host.visible.length === 0) return undefined;
+  const standaloneGeminiModels = new Map(host.visible.flatMap((source) => {
+    if (source.kind !== 'subscription' || source.family !== 'plugin' || !isAntigravityProviderId(source.providerId, source.brand)) return [];
+    const ids = [...new Set(source.windows.flatMap((window) => window.models ?? []))];
+    const models = ids.filter((id) => modelBrand({ id })?.key === 'google').map((id) => ({ id, name: formatModelShort(id) }));
+    return [[source.id, models.length ? models : [{ id: 'gemini', name: 'Gemini' }]] as const];
+  }));
+  if (host.visible.length === 0 || (routes.length === 0 && standaloneGeminiModels.size === 0)) return undefined;
   const { t, displayName } = host;
   const nodes: Record<string, MenubarRouteNode> = {};
   const builtById = new Map<string, Built>();
@@ -345,7 +354,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       emphasized: false,
       ...(cellShowsExpiring ? { expiringPercent: Math.round(value) } : {}),
     };
-    const meta = expiringInfo ? host.expiringMeta?.(source, models) : undefined;
+    const meta = expiringInfo || models?.length ? host.expiringMeta?.(source, models) : undefined;
     const expiringKey = accountKeyOf(source);
     const expiring: ExpiringLeaf[] = expiringInfo
       ? [{
@@ -385,6 +394,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       headlineAlert: false,
       childIds: [],
       detailId: source.id,
+      ...(models?.length && meta?.detailGroupId ? { detailGroupId: meta.detailGroupId } : {}),
     };
     const accountIds = new Set<string>(value !== null && source.kind === 'subscription' ? [source.id] : []);
     const poolMembers = poolMember ? [poolMember] : [];
@@ -588,6 +598,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   };
 
   const covered = new Set<string>();
+  const lending = new Set<string>();
   const mergedBuilt: Built[] = [];
   const routeBuilt: Built[] = [];
   for (const route of routes) {
@@ -613,8 +624,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
         continue;
       }
       for (const item of route.members) {
-        if (item.partial) continue;
-        for (const source of host.visible) if (matches(source, item)) covered.add(source.id);
+        const accounts = item.partial ? lending : covered;
+        for (const source of host.visible) if (matches(source, item)) accounts.add(source.id);
       }
       connections.sort((a, b) => a.order - b.order);
       // A single connection with several accounts: the route's next layer is those accounts.
@@ -656,8 +667,10 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   const pools = new Map<string, MenubarSourceInput[]>();
   const loose: Built[] = [];
   const standaloneLeaves: { built: Built; providerLabel: string }[] = [];
+  const standaloneModels = (source: MenubarSourceInput) =>
+    lending.has(source.id) ? undefined : standaloneGeminiModels.get(source.id);
   const pushLooseLeaf = (source: MenubarSourceInput): void => {
-    const built = leaf(`a:${source.id}`, source);
+    const built = leaf(`a:${source.id}`, source, standaloneModels(source));
     loose.push(built);
     const providerLabel = host.providerName?.(source)?.trim();
     if (providerLabel) standaloneLeaves.push({ built, providerLabel });
@@ -680,7 +693,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const name = first.kind === 'subscription'
       ? [displayName(first.providerName?.trim() || first.brand), first.device?.name].filter(Boolean).join(' · ')
       : '';
-    loose.push(group(id, name, first.logoSvg, members.map((source) => leaf(`${id}/a:${source.id}`, source)), 'routing.accounts'));
+    loose.push(group(id, name, first.logoSvg, members.map((source) => leaf(`${id}/a:${source.id}`, source, standaloneModels(source))), 'routing.accounts'));
   }
 
   // On the top row of Providers, a standalone single-account subscription reads by its provider
@@ -759,13 +772,13 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     const top = [...mergedBuilt, ...loose].sort((a, b) => a.order - b.order);
     scopes.push(scope('merged', t('routing.scopeMerged'), top));
   }
-  if (routeBuilt.length > 0) {
+  if (routeBuilt.length > 0 || standaloneGeminiModels.size > 0) {
     if (scopes.length === 0) {
       // No merged provider: every standalone provider still sits in the Providers tab beside Smart routing.
       const top = [...loose].sort((a, b) => a.order - b.order);
       scopes.push(scope('accounts', t('routing.scopeMerged'), top));
     }
-    scopes.push(scope('routes', t('routing.scopeRoutes'), routeBuilt));
+    if (routeBuilt.length > 0) scopes.push(scope('routes', t('routing.scopeRoutes'), routeBuilt));
   }
   if (scopes.length === 0) return undefined;
 

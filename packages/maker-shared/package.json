@@ -37,6 +37,7 @@
     "./confetti-palette": "./src/confettiPalette.ts",
     "./conversation-search": "./src/conversationSearch.ts",
     "./device-list": "./src/deviceList.ts",
+    "./device-icons": "./src/deviceIcons.ts",
     "./device-link-contract": "./src/deviceLinkContract.ts",
     "./device-responsiveness": "./src/deviceResponsiveness.ts",
     "./context-overflow-error": "./src/contextOverflowError.ts",
