@@ -60,6 +60,7 @@ export function projectAcpLocations(path: AcpToolPresentation['path'], fits: (pa
 }
 
 export interface MessageNormalizeToolUse {
+  mcpToolName?: string;
   acp?: AcpToolPresentation;
   toolUseId?: string;
   toolName: string;
@@ -141,7 +142,9 @@ export function parseMessageToolUse(message: MessageNormalizeSourceMessageLike):
     }
   }
   const acp = readAcpToolPresentation(content);
+  const mcpToolName = readNonEmptyString(content?.mcpToolName);
   return {
+    ...(mcpToolName ? { mcpToolName } : {}),
     ...(acp ? { acp } : {}),
     toolUseId: toolUseId ?? undefined,
     toolName,
