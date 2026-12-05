@@ -3102,20 +3102,47 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
     return service;
   }
 
+  function createDeferred() {
+    let resolve!: () => void;
+    const promise = new Promise<void>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  function createExitSignal() {
+    const exited = createDeferred();
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
+      exited.resolve();
+      return undefined;
+    }) as never);
+    return { exitSpy, exited: exited.promise };
+  }
+
+  function readPatchInfo(patchInfoPath: string): { applyAttempts?: number } {
+    return JSON.parse(fs.readFileSync(patchInfoPath, 'utf8')) as { applyAttempts?: number };
+  }
+
   it('defers without stopping runners when a Pi subagent starts before the launch fence closes, then applies once idle', async () => {
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const { exitSpy, exited } = createExitSignal();
     const service = await stagePatchForRelaunch({ autoRelaunchOnIdle: false });
     try {
       expect(await service.checkForUpdate(updateManifest('0.0.65'))).toBe('ready');
       const updatesDir = path.join(TEST_USER_DATA, 'updates');
       const stagedFile = path.join(updatesDir, path.basename(updateManifest('0.0.65').app.hotfix.file));
       const patchInfoPath = path.join(updatesDir, 'patch-info.json');
+      const resumeMarkerPath = path.join(TEST_USER_DATA, 'resume-interrupted-tasks-on-startup.json');
+      const patchInfoBefore = readPatchInfo(patchInfoPath);
+      expect(patchInfoBefore.applyAttempts ?? 0).toBe(0);
+      expect(fs.existsSync(resumeMarkerPath)).toBe(false);
+
       const agentHome = path.join(TEST_USER_DATA, 'pi-agent-home');
       const fencePath = actualPiSubagentRuns!.piSubagentLaunchFencePath(agentHome, process.pid);
 
       let fenceExistedDuringRecheck = false;
-      let fenceReleased = false;
       let injectRace = true;
+      const firstFenceReleased = createDeferred();
+      let releaseCount = 0;
 
       acquirePiSubagentLaunchFenceSpy.mockImplementation(async (home: string) => {
         if (injectRace) {
@@ -3126,7 +3153,10 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
         const release = await actualPiSubagentRuns!.acquirePiSubagentLaunchFence(home);
         return async () => {
           await release();
-          fenceReleased = true;
+          releaseCount += 1;
+          if (releaseCount === 1) {
+            firstFenceReleased.resolve();
+          }
         };
       });
       hasActivePiSubagentRunsSyncSpy.mockImplementation((home, scope) => {
@@ -3139,9 +3169,8 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
       readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: true });
       service.setUpdateAutoRelaunchBusyProbe(() => false);
 
-      await vi.waitFor(() => {
-        expect(fenceReleased).toBe(true);
-      });
+      await firstFenceReleased.promise;
+      await Promise.resolve();
 
       // Fence was raised before re-checking active runners, then released without stopping any runner.
       expect(acquirePiSubagentLaunchFenceSpy).toHaveBeenCalledTimes(1);
@@ -3150,14 +3179,16 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
       expect(stopAllPiSubagentRunsForExitSpy).not.toHaveBeenCalled();
       expect(fs.existsSync(fencePath)).toBe(false);
 
-      // Update did not spawn or fail: staged patch and ready state remain intact.
+      // Update did not spawn or fail: staged patch, applyAttempts, resume marker, and ready state remain intact.
       expect(spawnProcess).not.toHaveBeenCalled();
       expect(exitSpy).not.toHaveBeenCalled();
       expect(service.getUpdateStatus()).toBe('ready');
       expect(fs.existsSync(stagedFile)).toBe(true);
       expect(fs.existsSync(patchInfoPath)).toBe(true);
-      expect(fs.existsSync(path.join(updatesDir, 'apply-attempts.json'))).toBe(false);
-      expect(fs.existsSync(path.join(TEST_USER_DATA, 'startup-interrupted-resume.flag'))).toBe(false);
+      const patchInfoAfterDefer = readPatchInfo(patchInfoPath);
+      expect(patchInfoAfterDefer.applyAttempts).toBe(patchInfoBefore.applyAttempts);
+      expect(patchInfoAfterDefer.applyAttempts ?? 0).toBe(0);
+      expect(fs.existsSync(resumeMarkerPath)).toBe(false);
 
       // Once the subagent finishes and the 60s busy quiet period elapses, the background poller retries and succeeds.
       writePiSubagentStatus('completed');
@@ -3165,46 +3196,61 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
       expect(spawnProcess).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(60_000);
-      await vi.waitFor(() => {
-        expect(spawnProcess).toHaveBeenCalledTimes(1);
-      });
+      await exited;
+      expect(spawnProcess).toHaveBeenCalledTimes(1);
       expect(exitSpy).toHaveBeenCalledWith(0);
+      expect(readPatchInfo(patchInfoPath).applyAttempts).toBe(1);
+      expect(fs.existsSync(resumeMarkerPath)).toBe(true);
     } finally {
       exitSpy.mockRestore();
       service.stopUpdateService();
     }
   });
 
-  it('fails closed and defers unattended relaunch when post-fence Pi activity re-check throws', async () => {
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+  it('fails closed and defers unattended relaunch when post-fence Pi activity re-check throws, then applies once idle', async () => {
+    const { exitSpy, exited } = createExitSignal();
     const service = await stagePatchForRelaunch({ autoRelaunchOnIdle: false });
     try {
       expect(await service.checkForUpdate(updateManifest('0.0.65'))).toBe('ready');
       const updatesDir = path.join(TEST_USER_DATA, 'updates');
       const stagedFile = path.join(updatesDir, path.basename(updateManifest('0.0.65').app.hotfix.file));
       const patchInfoPath = path.join(updatesDir, 'patch-info.json');
+      const resumeMarkerPath = path.join(TEST_USER_DATA, 'resume-interrupted-tasks-on-startup.json');
+      const patchInfoBefore = readPatchInfo(patchInfoPath);
+      expect(patchInfoBefore.applyAttempts ?? 0).toBe(0);
+      expect(fs.existsSync(resumeMarkerPath)).toBe(false);
+
       const agentHome = path.join(TEST_USER_DATA, 'pi-agent-home');
       const fencePath = actualPiSubagentRuns!.piSubagentLaunchFencePath(agentHome, process.pid);
 
-      let fenceReleased = false;
+      let fenceExistedDuringRecheck = false;
+      const firstFenceReleased = createDeferred();
+      let releaseCount = 0;
       acquirePiSubagentLaunchFenceSpy.mockImplementation(async (home: string) => {
         const release = await actualPiSubagentRuns!.acquirePiSubagentLaunchFence(home);
         return async () => {
           await release();
-          fenceReleased = true;
+          releaseCount += 1;
+          if (releaseCount === 1) {
+            firstFenceReleased.resolve();
+          }
         };
       });
       hasActivePiSubagentRunsSyncSpy.mockImplementationOnce(() => {
+        if (fs.existsSync(fencePath)) {
+          fenceExistedDuringRecheck = true;
+        }
         throw new Error('EACCES: simulated unreadable pi-agent-home');
       });
 
       readAutoUpdateSettings.mockReturnValue({ autoRelaunchOnIdle: true });
       service.setUpdateAutoRelaunchBusyProbe(() => false);
 
-      await vi.waitFor(() => {
-        expect(fenceReleased).toBe(true);
-      });
+      await firstFenceReleased.promise;
+      await Promise.resolve();
 
+      expect(acquirePiSubagentLaunchFenceSpy).toHaveBeenCalledTimes(1);
+      expect(fenceExistedDuringRecheck).toBe(true);
       expect(stopAllPiSubagentRunsForExitSpy).not.toHaveBeenCalled();
       expect(fs.existsSync(fencePath)).toBe(false);
       expect(spawnProcess).not.toHaveBeenCalled();
@@ -3212,6 +3258,21 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
       expect(service.getUpdateStatus()).toBe('ready');
       expect(fs.existsSync(stagedFile)).toBe(true);
       expect(fs.existsSync(patchInfoPath)).toBe(true);
+      const patchInfoAfterDefer = readPatchInfo(patchInfoPath);
+      expect(patchInfoAfterDefer.applyAttempts).toBe(patchInfoBefore.applyAttempts);
+      expect(patchInfoAfterDefer.applyAttempts ?? 0).toBe(0);
+      expect(fs.existsSync(resumeMarkerPath)).toBe(false);
+
+      // Once the transient re-check error clears and the 60s busy quiet period elapses, the poller retries and succeeds.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(spawnProcess).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await exited;
+      expect(spawnProcess).toHaveBeenCalledTimes(1);
+      expect(exitSpy).toHaveBeenCalledWith(0);
+      expect(readPatchInfo(patchInfoPath).applyAttempts).toBe(1);
+      expect(fs.existsSync(resumeMarkerPath)).toBe(true);
     } finally {
       exitSpy.mockRestore();
       service.stopUpdateService();
@@ -3219,7 +3280,7 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
   });
 
   it('keeps manual update-relaunch behavior unchanged by reclaiming active Pi subagents', async () => {
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const { exitSpy, exited } = createExitSignal();
     const service = await stagePatchForRelaunch({ autoRelaunchOnIdle: false });
     try {
       expect(await service.checkForUpdate(updateManifest('0.0.65'))).toBe('ready');
@@ -3231,9 +3292,8 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
 
       ipcListeners.get('update-relaunch')?.({}, 'dark');
 
-      await vi.waitFor(() => {
-        expect(spawnProcess).toHaveBeenCalledTimes(1);
-      });
+      await exited;
+      expect(spawnProcess).toHaveBeenCalledTimes(1);
       expect(stopAllPiSubagentRunsForExitSpy).toHaveBeenCalledTimes(1);
       expect(exitSpy).toHaveBeenCalledWith(0);
     } finally {
@@ -3243,7 +3303,7 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
   });
 
   it('keeps startup splash update-relaunch-auto behavior unchanged by reclaiming active Pi subagents', async () => {
-    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const { exitSpy, exited } = createExitSignal();
     const service = await stagePatchForRelaunch({ autoRelaunchOnIdle: false });
     try {
       expect(await service.checkForUpdate(updateManifest('0.0.65'))).toBe('ready');
@@ -3257,9 +3317,8 @@ describe('unattended auto-relaunch Pi subagent launch-fence deferral', () => {
       expect(autoHandler).toBeTypeOf('function');
       await expect(autoHandler?.({}, 'dark')).resolves.toMatchObject({ accepted: true });
 
-      await vi.waitFor(() => {
-        expect(spawnProcess).toHaveBeenCalledTimes(1);
-      });
+      await exited;
+      expect(spawnProcess).toHaveBeenCalledTimes(1);
       expect(stopAllPiSubagentRunsForExitSpy).toHaveBeenCalledTimes(1);
       expect(exitSpy).toHaveBeenCalledWith(0);
     } finally {
