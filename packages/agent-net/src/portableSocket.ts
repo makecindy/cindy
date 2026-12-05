@@ -546,9 +546,12 @@ export class AgentNetSocket extends SocketEvents implements WsLike {
     };
   }
   setPeerPathPreference(deviceId: string, preference: PathPreference): void {
+    // The effective route may already prefer Direct because of the other peer.
+    // A new local selection can retry; replaying it on adoption cannot.
+    const retryWebRtc = preference === 'direct' && this.peerPathPreferences.get(deviceId) !== 'direct';
     if (preference === 'auto') this.peerPathPreferences.delete(deviceId);
     else this.peerPathPreferences.set(deviceId, preference);
-    this.peers.get(deviceId)?.channel.setPathPreference?.(preference);
+    this.peers.get(deviceId)?.channel.setPathPreference?.(preference, retryWebRtc);
   }
   async dial(deviceId: string): Promise<void> {
     if (this.closed || this.peers.has(deviceId)) return;

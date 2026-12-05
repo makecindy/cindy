@@ -451,10 +451,10 @@ export class AgentNetWebRtcOverlay {
     }
   }
 
-  /** Re-attempts WebRTC immediately when user/peer explicitly switches preference to direct. */
-  setDirectPreferred(deviceId: string, preferred: boolean, port?: AgentNetRtcPeerPort): void {
+  /** A new local Direct selection can retry even if the effective preference stayed Direct. */
+  setDirectPreferred(deviceId: string, preferred: boolean, port?: AgentNetRtcPeerPort, retryNow = false): void {
     const peer = this.peers.get(deviceId);
-    if (!peer || (port && peer.port !== port) || peer.directPreferred === preferred) return;
+    if (!peer || (port && peer.port !== port) || (peer.directPreferred === preferred && !retryNow)) return;
     peer.directPreferred = preferred;
     if (!preferred) return;
     this.failureBackoffs.delete(deviceId);

@@ -71,8 +71,8 @@ export interface PeerChannel {
   path?(): 'direct' | 'relay' | null;
   /** Live RTT and preference. A passive read leaves standby probing and route observations to the transport. */
   pathMetrics?(mode?: 'passive'): PeerPathMetrics;
-  /** Change the local path preference (`auto` / `direct` / `relay`) and sync it with the peer on the control stream. */
-  setPathPreference?(preference: PathPreference): void;
+  /** Sync the local preference; retry WebRTC once when explicitly switching to Direct. */
+  setPathPreference?(preference: PathPreference, retryWebRtc?: boolean): void;
   /** The peer's authenticated direct UDP address while `path()` is `'direct'`, so a fast foreground resume can dial it first. */
   directAddress?(): { address: string; port: number } | null;
   /** Fires when `path()` or `directAddress()` changes after the channel was adopted (for instance after hole punching). */

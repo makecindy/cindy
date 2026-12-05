@@ -1947,7 +1947,7 @@ class NativeChannel implements PeerChannel {
     return base;
   }
   /** Prefer the direct or the relay path, or choose by round trip (`auto`); the peer is told and follows. */
-  setPathPreference(preference: PathPreference): void {
+  setPathPreference(preference: PathPreference, retryWebRtc = false): void {
     this.router?.setPathPreference(preference);
     if (!this.events.closed && this.webrtcDeviceId && this.webrtcPort && this.router) {
       this.owner.webrtcOverlay?.setRelayPreferred(
@@ -1959,6 +1959,7 @@ class NativeChannel implements PeerChannel {
         this.webrtcDeviceId,
         this.router.effectivePreferDirect(),
         this.webrtcPort,
+        retryWebRtc,
       );
     }
   }
