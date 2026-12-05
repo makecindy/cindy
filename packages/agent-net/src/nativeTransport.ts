@@ -247,6 +247,7 @@ export class NativeTransport implements Transport {
   private pendingBytes = 0;
   private readonly features: Set<string>;
   private localAddresses: string[];
+  private lastNonemptyLocalAddresses: readonly string[];
   private mapped: Address[] = [];
   private stunObservations: Address[] | null = null;
   private portMapped: PortMappingEntry | null = null;
@@ -315,6 +316,7 @@ export class NativeTransport implements Transport {
     this.relayUdpName = options.relayUdpServer;
     this.stunServers = (options.stunServers ?? []).slice(0, MAX_STUN_SERVERS);
     this.localAddresses = addresses;
+    this.lastNonemptyLocalAddresses = addresses;
     if (enhanced && identity.udpPort && !options.publicCandidatesOnly && options.createPortMap) {
       this.portMapper = options.createPortMap((mapping) => {
         if (this.closed) return;
@@ -687,11 +689,15 @@ export class NativeTransport implements Transport {
     this.refreshingAddresses = true;
     void this.readAddresses().then(addresses => {
       if (this.closed) return;
-      // A Wi-Fi → Wi-Fi change may first arrive as a foreground hint. A new nonempty
-      // address set is evidence of a route change; an empty read or reordered list is not.
-      if (!resetWebRtcBackoff && addresses.length > 0 && this.localAddresses.length > 0
-        && (addresses.length !== this.localAddresses.length || addresses.some(address => !this.localAddresses.includes(address)))) {
-        this.webrtcOverlay?.networkChanged();
+      // Keep the comparison point through a brief loss of addresses, without
+      // continuing to advertise candidates from the old interface.
+      if (addresses.length > 0) {
+        const previous = this.lastNonemptyLocalAddresses;
+        this.lastNonemptyLocalAddresses = addresses;
+        if (!resetWebRtcBackoff && previous.length > 0
+          && (addresses.length !== previous.length || addresses.some(address => !previous.includes(address)))) {
+          this.webrtcOverlay?.networkChanged();
+        }
       }
       this.localAddresses = addresses;
       this.updateCandidates();

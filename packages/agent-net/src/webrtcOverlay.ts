@@ -337,7 +337,11 @@ interface PeerRtcState {
 export class AgentNetWebRtcOverlay {
   private readonly peers = new Map<string, PeerRtcState>();
   // A replacement control stream carries the same device's pending cooldown.
-  private readonly failureBackoffs = new Map<string, { failures: number; retryAt: number }>();
+  private readonly failureBackoffs = new Map<string, {
+    negotiationFailures: number;
+    runtimeFailures: number;
+    retryAt: number;
+  }>();
   private readonly rttHysteresisMs: number;
   private readonly negotiationTimeoutMs: number;
   private readonly pingIntervalMs: number;
@@ -1099,15 +1103,20 @@ export class AgentNetWebRtcOverlay {
       !peer.port.isRelayPreferred?.() &&
       !peer.port.isDirectUdp?.()
     ) {
-      const failures = (this.failureBackoffs.get(peer.deviceId)?.failures ?? 0) + 1;
+      // Capacity failures and intentional suspension say nothing about the peer's path.
+      const runtimeUnavailable = reason === 'runtime-capacity' || reason === 'suspended';
+      const previous = this.failureBackoffs.get(peer.deviceId);
+      const negotiationFailures = (previous?.negotiationFailures ?? 0) + (runtimeUnavailable ? 0 : 1);
+      const runtimeFailures = runtimeUnavailable ? (previous?.runtimeFailures ?? 0) + 1 : 0;
+      const failures = runtimeUnavailable ? runtimeFailures : negotiationFailures;
       const initialMax = Math.min(this.retryMaxMs, INITIAL_RETRY_MAX_MS);
       const initialDelay = Math.min(initialMax, this.retryBaseMs * 2 ** Math.min(failures - 1, INITIAL_RETRY_COUNT - 1));
-      const extended = failures > INITIAL_RETRY_COUNT && reason !== 'runtime-capacity';
+      const extended = !runtimeUnavailable && failures > INITIAL_RETRY_COUNT;
       const delay = extended
         ? Math.floor(Math.min(this.retryMaxMs, initialDelay * 2 ** Math.min(failures - INITIAL_RETRY_COUNT, 20))
           * (0.9 + Math.random() * 0.1))
         : initialDelay;
-      this.failureBackoffs.set(peer.deviceId, { failures, retryAt: this.now() + delay });
+      this.failureBackoffs.set(peer.deviceId, { negotiationFailures, runtimeFailures, retryAt: this.now() + delay });
       const cause = /^[a-z-]{1,40}$/.test(reason) ? reason : 'runtime-closed';
       this.options.onLog?.('info', `agent-net webrtc retry scheduled peer=${peer.deviceId.slice(0, 8)} reason=${cause} failures=${failures} delayMs=${delay}`);
       this.scheduleRetry(peer, delay);

@@ -35,9 +35,10 @@ it('does not offer TURN on an older relay-UDP engine before late relay discovery
   } finally { await transport.close(); }
 });
 
-/** A foreground/relay recovery hint still refreshes native UDP. It can wake the
- * WebRTC overlay only when the address reread proves a change (e.g. Wi-Fi A → B).
- * Minimum reproduction: two identical address sets followed by a changed one.
+/** Regression (PR #15732): a foreground/relay hint refreshes native UDP candidates
+ * and wakes WebRTC only when it finds a changed address set. Comparing two
+ * nonempty reads misses a switch when an empty read comes between them.
+ * Minimum reproduction: Wi-Fi A → no addresses → Wi-Fi B.
  * Tier: unit, native command boundary faked, no wall-clock waits.
  */
 it('keeps WebRTC backoff on native recovery hints until the local addresses change', async () => {
@@ -62,16 +63,23 @@ it('keeps WebRTC backoff on native recovery hints until the local addresses chan
     webrtcRuntime: { create() { throw new Error('no peer connected'); } },
   }, async () => addresses);
   const wakeWebRtc = vi.spyOn(transport.webrtcOverlay!, 'networkChanged');
-  try {
-    addresses = ['2001:db8::2', '192.168.1.2'];
+  const refresh = async (next: string[]) => {
+    addresses = next;
     transport.networkChanged({ resetWebRtcBackoff: false });
     await vi.advanceTimersByTimeAsync(0);
+  };
+  try {
+    await refresh(['2001:db8::2', '192.168.1.2']);
     expect(commands).toContain('migrate');
     expect(wakeWebRtc).not.toHaveBeenCalled();
 
-    addresses = ['192.168.2.2', '2001:db8::2'];
-    transport.networkChanged({ resetWebRtcBackoff: false });
-    await vi.advanceTimersByTimeAsync(0);
+    await refresh([]);
+    expect(transport.candidates()).toEqual([]);
+    await refresh(['192.168.1.2', '2001:db8::2']);
+    expect(wakeWebRtc).not.toHaveBeenCalled();
+
+    await refresh([]);
+    await refresh(['192.168.2.2', '2001:db8::2']);
     expect(wakeWebRtc).toHaveBeenCalledOnce();
     expect(transport.candidates()).toContainEqual({ address: '192.168.2.2', port: 42000 });
   } finally {

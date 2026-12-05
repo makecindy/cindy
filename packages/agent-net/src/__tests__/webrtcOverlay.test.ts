@@ -132,12 +132,13 @@ function createLinkedRtcRuntimes(options: { oneWayDelayMs?: number; loadIceServe
   };
 }
 
-function createRejectedOfferFixture() {
+function createRejectedOfferFixture(beforeCreate?: (events: AgentNetRtcSessionEvents) => void) {
   const overlay = new AgentNetWebRtcOverlay({
     role: 'initiator',
     now: () => Date.now(),
     runtime: {
-      create() {
+      create(_id, events) {
+        beforeCreate?.(events);
         return {
           async offer() { return 'v=0'; },
           async accept() { throw new Error('unexpected answer'); },
@@ -201,6 +202,44 @@ it('spaces sustained WebRTC failures out while keeping the initial retry delays'
   } finally {
     overlay.close();
     random.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+/** Regression (PR #15732): the overlay's offer timing must reflect failed
+ * negotiations. The peer-rejection test above never suspends the runtime.
+ * Minimum reproduction: suspend the first attempt, let create() reject while
+ * in the background, then reject the first offer sent from the foreground.
+ * Tier: unit, fake timers and an injected RTC runtime.
+ */
+it('keeps the first negotiation retry short after the runtime was unavailable', async () => {
+  vi.useFakeTimers();
+  let runtimeAvailable = true;
+  let firstAttempt = true;
+  const { overlay, attach, offers } = createRejectedOfferFixture(events => {
+    if (!runtimeAvailable) throw new Error('RTC_UNAVAILABLE');
+    if (firstAttempt) {
+      firstAttempt = false;
+      queueMicrotask(() => {
+        runtimeAvailable = false;
+        events.closed('suspended');
+      });
+    }
+  });
+  try {
+    attach('phone');
+    await vi.advanceTimersByTimeAsync(135_000);
+    expect(offers('phone')).toHaveLength(0);
+
+    runtimeAvailable = true;
+    await vi.advanceTimersToNextTimerAsync();
+    expect(offers('phone')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(offers('phone')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(offers('phone')).toHaveLength(2);
+  } finally {
+    overlay.close();
     vi.useRealTimers();
   }
 });
