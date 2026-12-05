@@ -117,7 +117,6 @@ export function WallpaperPickerCard({
   const pickerIds: readonly PickerTileId[] = followAppOption
     ? [FOLLOW_APP_TILE_ID, ...baseIds]
     : baseIds;
-  const entryId = focusedTileId ?? pickerIds.find((id) => id === activeTileId) ?? pickerIds[0];
 
   // The shared slider restores its starting value during cancellation. Clear
   // that temporary preview after its handler, returning to the latest saved value.
@@ -152,6 +151,7 @@ export function WallpaperPickerCard({
   const appCustomVideo = isCustomWallpaperVideo(followAppOption?.appCustomWallpaperUrl);
   const downloading = !isFollowingApp && isCdnWallpaper(wallpaperId) && downloadPending;
   const retryable = !isFollowingApp && isCdnWallpaper(wallpaperId) && downloadFailed && !downloadPending;
+  const entryId = focusedTileId ?? (retryable ? wallpaperId : activeTileId) ?? pickerIds[0];
   const progressRatio = Number.isFinite(downloadProgress)
     ? Math.min(1, Math.max(0, downloadProgress))
     : 0;
@@ -202,6 +202,7 @@ export function WallpaperPickerCard({
           }}
         >
           {pickerIds.map((id, index) => {
+            const currentAsset = !isFollowingApp && wallpaperId === id;
             const selected = activeTileId === id;
             const isFollowTile = id === FOLLOW_APP_TILE_ID;
             const label = isFollowTile
@@ -220,7 +221,7 @@ export function WallpaperPickerCard({
               <Tip
                 key={id}
                 text={
-                  !isFollowTile && selected && retryable
+                  currentAsset && retryable
                     ? `${label} · ${t('settings.appearance.wallpaper.downloadFailed')} · ${t('settings.appearance.wallpaper.retryDownload')}`
                     : label
                 }
@@ -235,9 +236,9 @@ export function WallpaperPickerCard({
                   role="radio"
                   aria-checked={selected}
                   aria-label={label}
-                  aria-busy={!isFollowTile && selected && downloading ? true : undefined}
+                  aria-busy={currentAsset && downloading ? true : undefined}
                   aria-describedby={
-                    !isFollowTile && selected && (downloading || retryable) ? feedbackId : undefined
+                    currentAsset && (downloading || retryable) ? feedbackId : undefined
                   }
                   disabled={busy}
                   tabIndex={!busy && id === entryId ? 0 : -1}
@@ -276,7 +277,8 @@ export function WallpaperPickerCard({
                     if (target === FOLLOW_APP_TILE_ID) {
                       if (!isFollowingApp) followAppOption?.onSelect();
                     } else if (
-                      (target !== activeTileId) &&
+                      target !== activeTileId &&
+                      !(target === wallpaperId && retryable) &&
                       (target !== 'custom' || pickerUrl)
                     ) {
                       setWallpaper(target);
@@ -284,7 +286,7 @@ export function WallpaperPickerCard({
                   }}
                   onClick={() => {
                     if (isFollowTile) followAppOption?.onSelect();
-                    else if (selected && retryable) retryDownload();
+                    else if (currentAsset && retryable) retryDownload();
                     else if (id === 'custom' && !pickerUrl) void chooseWallpaper();
                     else setWallpaper(id);
                   }}
@@ -307,7 +309,7 @@ export function WallpaperPickerCard({
                       backgroundSize: 'cover',
                     }}
                   >
-                    {!isFollowTile && selected && downloading && (
+                    {currentAsset && downloading && (
                       <span
                         aria-hidden="true"
                         data-wallpaper-progress="true"
@@ -321,7 +323,7 @@ export function WallpaperPickerCard({
                         />
                       </span>
                     )}
-                    {!isFollowTile && selected && retryable && (
+                    {currentAsset && retryable && (
                       <span
                         aria-hidden="true"
                         className="pointer-events-none absolute inset-0 flex items-center justify-center"

@@ -43,10 +43,13 @@ export function WallpaperPlaylistCard() {
   const change = async (action: PlaylistAction) => {
     setBusy(true);
     setError(false);
+    const request = revision.current;
     try {
       const value = await bridge.wallpaperPlaylist(action);
-      revision.current++;
-      setState(value);
+      if (request === revision.current) {
+        revision.current++;
+        setState(value);
+      }
     } catch {
       setError(true);
     } finally {

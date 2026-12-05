@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { EMPTY_PLAYLIST, type WallpaperPlaylist } from '@/../shared/wallpaperPlaylist';
+import { EMPTY_PLAYLIST, type PlaylistAction, type WallpaperPlaylist } from '@/../shared/wallpaperPlaylist';
 import { appearanceSettings } from '../AppearanceSection.settings-search';
 import { WallpaperPlaylistCard } from '../WallpaperPlaylistCard';
 
@@ -56,4 +56,26 @@ it.each(['empty', 'manual', 'interval'] as const)('provides search destinations 
     expect(document.getElementById(visible ? setting.targetId : setting.fallbackTargetId)).toBeTruthy();
     expect(Boolean(document.querySelector('[data-setting-id="' + setting.id + '"]'))).toBe(visible);
   }
+});
+
+// An import publishes before recycling finishes. Another window may stop playback in between.
+it('keeps the stopped snapshot when an older import reply arrives after its refresh', async () => {
+  const playing = { ...EMPTY_PLAYLIST, entries: [{ key: 'dune-dawn', name: '' }], current: 'dune-dawn' };
+  let saved: WallpaperPlaylist = playing;
+  let notify!: () => void;
+  let finish!: (value: WallpaperPlaylist) => void;
+  vi.stubGlobal('electronAPI', { appearanceSettings: {
+    wallpaperPlaylist: (action: PlaylistAction) => action.type === 'import'
+      ? new Promise<WallpaperPlaylist>(resolve => { finish = resolve; }) : Promise.resolve(saved),
+    onWallpaperPlaylistChanged: (listener: () => void) => { notify = listener; return () => {}; },
+  } });
+  render(<WallpaperPlaylistCard />);
+  const stop = () => screen.queryByRole('button', { name: 'settings.appearance.wallpaper.playlist.stop' });
+  await waitFor(() => expect(stop()).toBeTruthy());
+  fireEvent.click(screen.getByRole('button', { name: 'settings.appearance.wallpaper.playlist.import' }));
+  saved = { ...playing, current: null };
+  await act(async () => notify());
+  expect(stop()).toBeNull();
+  await act(async () => finish(playing));
+  expect(stop()).toBeNull();
 });
