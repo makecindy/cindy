@@ -817,6 +817,45 @@ function keepInlineLinkLabels(line: string): string {
   return parts.join('');
 }
 
+function stripHeadlineFormatting(text: string): string {
+  return keepInlineLinkLabels(text)
+    .replace(/(?<![\w*])\*\*(?![\s.*])([^*]*[^\s*])\*\*(?![\w*]|\.\w)/g, '$1')
+    .replace(/(?<!\w)__(?![\s._])([^_]*[^\s_])__(?!\w|\.\w)/g, '$1')
+    .replace(/(?<!~)~~(?![\s~])([^~]*[^\s~])~~(?!~)/g, '$1')
+    .replace(/(?<![\w*])\*(?![\s.*])([^*]*[^\s*])\*(?![\w*]|\.\w)/g, '$1');
+}
+
+function plainHeadlineText(line: string): string {
+  const parts = line.split(/(`+)/);
+  if (parts.length === 1) return stripHeadlineFormatting(line);
+  const nearestFence = new Map<number, number>();
+  const closeAt = new Map<number, number>();
+  for (let index = parts.length - 2; index > 0; index -= 2) {
+    const width = parts[index].length;
+    const closer = nearestFence.get(width);
+    if (closer !== undefined) closeAt.set(index, closer);
+    nearestFence.set(width, index);
+  }
+
+  const codeSpans: string[] = [];
+  const protectedParts: string[] = [];
+  let proseStart = 0;
+  for (let index = 1; index < parts.length; index += 2) {
+    const closer = closeAt.get(index);
+    if (closer === undefined) continue;
+    protectedParts.push(parts.slice(proseStart, index).join('').replaceAll('\uFFFC', '\uFFFC\uFFFC'));
+    protectedParts.push('\uFFFC' + codeSpans.length + '\uFFFC');
+    codeSpans.push(parts.slice(index + 1, closer).join('').trim());
+    proseStart = closer + 1;
+    index = closer;
+  }
+  protectedParts.push(parts.slice(proseStart).join('').replaceAll('\uFFFC', '\uFFFC\uFFFC'));
+  return stripHeadlineFormatting(protectedParts.join('')).replace(
+    /\uFFFC(?:\uFFFC|(\d+)\uFFFC)/g,
+    (_, index: string | undefined) => index === undefined ? '\uFFFC' : codeSpans[Number(index)],
+  );
+}
+
 /**
  * A phase's narration as one plain line for the rhythm card's title: its first line of prose with
  * Markdown marks removed. Code fences and rules are skipped; an empty result means no title.
@@ -836,9 +875,7 @@ export function narrationHeadline(markdown: string, maxColumns = 84): string {
     line = candidate;
     break;
   }
-  const plain = keepInlineLinkLabels(line.replace(/^(#{1,6}|>|[-*+]|\d+[.)])\s+/, ''))
-    .replace(/\*\*|__|~~|`/g, '')
-    .replace(/\*(\S[^*]*)\*/g, '$1')
+  const plain = plainHeadlineText(line.replace(/^(#{1,6}|>|[-*+]|\d+[.)])\s+/, ''))
     .replace(/\s+/g, ' ')
     .trim();
   return clipToColumns(plain, maxColumns);
