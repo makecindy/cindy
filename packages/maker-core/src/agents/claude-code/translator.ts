@@ -1699,7 +1699,8 @@ function assistantBlockHasSubstance(block: Record<string, unknown>): boolean {
 
 /** 推给界面的完整正文：去掉内部引用 / 泄漏停止符，再去掉模型编出来的宿主提示。 */
 function visibleClaudeText(text: string): string {
-  return stripHarnessReminderEcho(stripInternalWebCitations(text));
+  // 去掉假提示后可能只剩一个停止符（`<|eos|>` 前面原本有提示文字时会被保留），再清一遍。
+  return stripInternalWebCitations(stripHarnessReminderEcho(stripInternalWebCitations(text)));
 }
 
 /** Both envelope and streaming text use the root-only result fallback ledger. */
@@ -1937,7 +1938,7 @@ function handleAssistant(
         }
       }
       const citationFreeText = stripInternalWebCitations(block.text);
-      const visibleText = stripHarnessReminderEcho(citationFreeText);
+      const visibleText = stripInternalWebCitations(stripHarnessReminderEcho(citationFreeText));
       if (!parentToolUseId) ctx.turn.text += visibleText;
       if (visibleText.length > 0) {
         recordRootEmittedText(ctx, visibleText, parentToolUseId);
@@ -2816,6 +2817,22 @@ function handleResult(
       fallbackTail.length === 0
     ));
   if (isSilentStopTurn && isHarnessEchoTurn) {
+    // 没收到完整 assistant 消息就收尾时，流式放出的假提示还没被 handleAssistant 撤回
+    // （主流的扣留缓冲还在且放出过文字）：同样补一份空的权威全文。
+    const rootPrefix = `${CLAUDE_MAIN_USAGE_PARENT}:`;
+    let orphanStreamed = false;
+    for (const [key, hold] of ctx.rt.streamStopTokenByKey) {
+      if ((key === CLAUDE_MAIN_USAGE_PARENT || key.startsWith(rootPrefix)) && hold.emitted) orphanStreamed = true;
+    }
+    if (orphanStreamed) {
+      queue.push({
+        type: 'text',
+        data: { text: '', isFinal: true, isFullText: true },
+        source: 'claude-code',
+        // 个人 IM 的分段引擎只把带 agentMeta 的 claude 终稿当整块替换；这一条不落库，不会成为锚点。
+        agentMeta: currentModel ? { model: currentModel } : {},
+      });
+    }
     ctx.log.warn('SDK ◀ turn reply only echoed harness reminders; treating it as a silent stop', {
       model: currentModel,
       stopReason: msg.stop_reason ?? null,

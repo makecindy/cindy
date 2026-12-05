@@ -2969,6 +2969,33 @@ describe('OrcaTeamService', () => {
     expect(leadMessages).toEqual(['[Auto-bridged: worker 已完成，系统自动回传结果]\n\n部分输出']);
   });
 
+  // PR #15759：Claude Code 收尾才认出整条是假提示时补发空的权威全文。缺口：Orca 丢弃空串，
+  // 自动回传退回到流式时攒下的假提示。最小失败输入：流式文字后跟空的 isFinal + isFullText。tier: unit。
+  it('does not bridge streamed text that an empty authoritative final retracted', async () => {
+    const leadMessages: string[] = [];
+    const { service } = createDeps({
+      sendAutoBridgeToLead: vi.fn(async (_leadSessionId, message) => {
+        leadMessages.push(message);
+        return { accepted: true };
+      }),
+    });
+
+    await service.sendToWorker({
+      callerLeadSessionId: 'lead-1',
+      targetSessionId: 'worker-session-1',
+      message: '分析 issue',
+    });
+    service.captureWorkerText('worker-session-1', '在这里请求一个非常紧急的事项。', { isFinal: false });
+    service.captureWorkerText('worker-session-1', '', { isFinal: true, isFullText: true });
+    await service.handleWorkerTerminalTurn({
+      sessionId: 'worker-session-1',
+      status: 'done',
+      finalText: '',
+    });
+
+    expect(leadMessages).toEqual(['[Auto-bridged: worker 已完成，系统自动回传结果]\n\n(no output captured)']);
+  });
+
   it('bridges the terminal diagnostic when an errored worker produced no output', async () => {
     const leadMessages: string[] = [];
     const { service } = createDeps({

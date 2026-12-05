@@ -671,7 +671,7 @@ export interface OrcaTeamService {
   releaseOwnQueueHold(params: {
     callerLeadSessionId: string;
   }): Promise<{ ok: true; released: true } | WorkerQueuedMessageFailure>;
-  captureWorkerText(sessionId: string, text: string, opts?: { isFinal?: boolean }): void;
+  captureWorkerText(sessionId: string, text: string, opts?: { isFinal?: boolean; isFullText?: boolean }): void;
   clearAutoBridgeState(sessionId: string): void;
   /**
    * The receipt says how an accepted report was taken: delivered to the Lead now (direct send or
@@ -2450,7 +2450,12 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     releaseOwnQueueHold,
     captureWorkerText(sessionId, text, opts) {
       const state = autoBridge.get(sessionId);
-      if (!state?.pending || text.length === 0) return;
+      if (!state?.pending) return;
+      if (text.length === 0) {
+        // 空的权威全文：已流出的文字被撤回（例如模型编出来的后台提示），不能再当结果回传。
+        if (opts?.isFinal === true && opts.isFullText === true) state.capturedText = '';
+        return;
+      }
       state.capturedText =
         opts?.isFinal === true
           ? text.slice(-MAX_CAPTURED_TEXT)

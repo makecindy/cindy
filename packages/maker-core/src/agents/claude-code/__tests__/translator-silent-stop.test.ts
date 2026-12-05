@@ -572,6 +572,32 @@ describe('Claude Code translator: replies that only echo harness reminders', () 
     expect(doneSilentStopFlag(events)).toBe(true);
   });
 
+  it('retracts the streamed echo when the turn ends with only a result and no assistant envelope', async () => {
+    // 只有流式 delta、没有完整 assistant 消息就到 result 的收尾路径（result 兜底分支）。
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker());
+    translateSdkMessage(
+      { type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } },
+      queue,
+      ctx,
+    );
+    for (let i = 0; i < ECHO_PLUGIN_RULES.length; i += 7) {
+      translateSdkMessage(
+        { type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: ECHO_PLUGIN_RULES.slice(i, i + 7) } } },
+        queue,
+        ctx,
+      );
+    }
+    pushEndTurnResult(queue, ctx, ECHO_PLUGIN_RULES);
+
+    const events = await drain(queue);
+    const finals = events.filter((e) => e.type === 'text' && (e.data as { isFinal?: boolean }).isFinal === true);
+    expect(finals.map((e) => e.data)).toEqual([{ text: '', isFinal: true, isFullText: true }]);
+    expect(finals[0]?.agentMeta).toBeTruthy();
+    expect(events.indexOf(finals[0]!)).toBeLessThan(events.findIndex((e) => e.type === 'done'));
+    expect(doneSilentStopFlag(events)).toBe(true);
+  });
+
   it('drops an echoed reminder that precedes tool use without interrupting the work', async () => {
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(new UsageTracker());
@@ -602,6 +628,21 @@ describe('Claude Code translator: replies that only echo harness reminders', () 
     expect(textEvents(events).filter((t) => t.isFinal)).toEqual([{ text: '好的，我先看看日志。', isFinal: true }]);
     expect(doneResult(events)).toBe('好的，我先看看日志。');
     expect(doneSilentStopFlag(events)).toBeUndefined();
+  });
+
+  it('does not surface a leaked stop token that only followed an echoed reminder', async () => {
+    // 流式时提示块和停止符都被扣下；收尾时停止符前面原本有提示文字会被当作正文保留，去掉提示后要再清一次。
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker());
+    const raw = `${ECHO_BYPASS}\n<|eos|>`;
+
+    pushStreamedTextMessage(queue, ctx, raw);
+    pushEndTurnResult(queue, ctx, raw);
+
+    const events = await drain(queue);
+    expect(textEvents(events)).toEqual([]);
+    expect(doneResult(events)).toBe('');
+    expect(doneSilentStopFlag(events)).toBe(true);
   });
 
   it('replaces an over-long leading reminder that already streamed with the authoritative clean reply', async () => {
