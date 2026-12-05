@@ -1,23 +1,34 @@
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
+import type { RemoteSession } from "@/session/types";
 
 export interface AgentActivitySink {
   setState(json: string | null): void;
   markStale(): void;
 }
 
-type AgentActivityWrite<Identity> = { json: string; identity: Identity };
+export type AgentActivityRetention = {
+  scopeKey: string;
+  row: Pick<RemoteSession, "id" | "deviceLinkDeviceId">;
+  workerQuestion: boolean;
+};
+type AgentActivityWrite = { json: string; identity: AgentActivityRetention };
+
+function sameSelection(a: AgentActivityRetention, b: AgentActivityRetention): boolean {
+  return a.scopeKey === b.scopeKey &&
+    a.row.id === b.row.id && a.row.deviceLinkDeviceId === b.row.deviceLinkDeviceId;
+}
 
 /** Coalesce store bursts without postponing the latest state indefinitely. Undefined
  * means the connection cannot attest to the snapshot; null means no tasks remain.
- * The next read sees only the identity of the last state sent to native.
+ * The next read sees the last sent selection with its latest matching evidence.
  * `isExpired` reports whether the activity on screen is past its stale date. */
-export function createAgentActivitySync<Identity>(
-  read: (lastSent: Identity | undefined) => AgentActivityWrite<Identity> | null | undefined,
+export function createAgentActivitySync(
+  read: (lastSent: AgentActivityRetention | undefined) => AgentActivityWrite | null | undefined,
   sink: AgentActivitySink,
   canSync: () => boolean = () => true,
   isExpired?: () => Promise<boolean>,
 ) {
-  let last: AgentActivityWrite<Identity> | null | undefined;
+  let last: AgentActivityWrite | null | undefined;
   let lastWrite = -Infinity;
   let stale = false;
   let disposed = false;
@@ -27,7 +38,7 @@ export function createAgentActivitySync<Identity>(
   let lastCheck = -Infinity;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
-  const write = (next: AgentActivityWrite<Identity> | null) => {
+  const write = (next: AgentActivityWrite | null) => {
     sink.setState(next?.json ?? null);
     last = next;
     lastWrite = Date.now();
@@ -92,8 +103,11 @@ export function createAgentActivitySync<Identity>(
     const elapsed = Date.now() - lastWrite;
     // Refresh the native stale deadline while a healthy foreground connection
     // still confirms the same task. No network request is involved.
-    const unchanged = next === null ? last === null : next.json === last?.json;
-    if (!force && !stale && unchanged && (next === null || elapsed < 60_000)) return;
+    const samePresentation = !!next && !!last && next.json === last.json && sameSelection(next.identity, last.identity);
+    // Same selection and display, but its offline evidence can get more precise.
+    // Do not renew the native deadline or adopt an unsent replacement.
+    if (samePresentation) last = next;
+    if (!force && !stale && (next === null ? last === null : samePresentation && elapsed < 60_000)) return;
     if (!force && (next !== null || last === null) && elapsed < 1_000) {
       timer ??= setTimeout(() => { timer = undefined; sync(); }, 1_000 - elapsed);
       return;

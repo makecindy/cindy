@@ -15,7 +15,11 @@ import {
   projectAgentActivity,
   resolveMobileLiveActivityFilterScope,
 } from '@/widgets/agentActivity';
-import { createAgentActivitySync } from '@/widgets/agentActivitySync';
+import { createAgentActivitySync, type AgentActivityRetention } from '@/widgets/agentActivitySync';
+
+function activityWrite(json: string, id = json, workerQuestion = false) {
+  return { json, identity: { scopeKey: 'scope', row: { id, deviceLinkDeviceId: 'desktop' }, workerQuestion } };
+}
 
 function session(id: string, patch: Partial<RemoteSession> = {}): RemoteSession {
   return {
@@ -58,7 +62,7 @@ describe('mobile Home live activity', () => {
       let value: string | null | undefined = 'running';
       const visible: Array<string | null> = [];
       let expired = false;
-      const controller = createAgentActivitySync(() => typeof value === 'string' ? { json: value, identity: value } : value, {
+      const controller = createAgentActivitySync(() => typeof value === 'string' ? activityWrite(value) : value, {
         setState: json => { visible.push(json); expired = false; },
         markStale: () => { expired = true; },
       });
@@ -86,7 +90,7 @@ describe('mobile Home live activity', () => {
     try {
       let value = 'running';
       const visible: Array<string | null> = [];
-      const controller = createAgentActivitySync(() => ({ json: value, identity: value }), {
+      const controller = createAgentActivitySync(() => activityWrite(value), {
         setState: json => visible.push(json), markStale: () => {},
       });
       controller.sync();
@@ -102,6 +106,28 @@ describe('mobile Home live activity', () => {
       vi.advanceTimersByTime(1_000);
       expect(visible).toEqual(['running', 'completed']);
     } finally { vi.useRealTimers(); }
+  });
+
+  it('refreshes same-row evidence without sending it or adopting another row with the same payload', () => {
+    vi.useFakeTimers();
+    const setState = vi.fn();
+    let next = activityWrite('waiting', 'first');
+    const read = vi.fn((_lastSent: AgentActivityRetention | undefined) => next);
+    const controller = createAgentActivitySync(read, { setState, markStale: vi.fn() });
+    try {
+      controller.sync();
+      const enriched = activityWrite('waiting', 'first', true);
+      next = enriched;
+      controller.sync();
+      next = activityWrite('waiting', 'second');
+      controller.sync();
+      expect(read).toHaveBeenLastCalledWith(enriched.identity);
+      expect(setState).toHaveBeenCalledExactlyOnceWith('waiting');
+      vi.advanceTimersByTime(1_000);
+      controller.sync();
+      expect(read).toHaveBeenLastCalledWith(next.identity);
+      expect(setState.mock.calls).toEqual([['waiting'], ['waiting']]);
+    } finally { controller.dispose(); vi.useRealTimers(); }
   });
 
   // Unit: real store -> ActivityKit projection. The previous test incorrectly
@@ -425,7 +451,7 @@ it('bounds expiry reads while offline and ignores a result from an earlier disco
   let finish!: (expired: boolean) => void;
   const expiry = vi.fn(async () => false).mockImplementationOnce(() => new Promise(done => { finish = done; }));
   const setState = vi.fn();
-  const read = vi.fn((_lastSent: string | undefined) => typeof value === 'string' ? { json: value, identity: value } : value);
+  const read = vi.fn((_lastSent: AgentActivityRetention | undefined) => typeof value === 'string' ? activityWrite(value) : value);
   const controller = createAgentActivitySync(read, { setState, markStale: vi.fn() }, () => true, expiry);
   try {
     controller.sync();

@@ -750,7 +750,7 @@ it('does not retain stale activity for an offline computer excluded by selectedD
 // Unit, #15784 r4810054336/r4810093373: bridge retention needs a real Home
 // preference change during both full-phone and per-computer disconnection.
 // A cached visible Orca question should survive, but cannot retain an old scope.
-it.each(['phone', 'computer'] as const)(
+it.each(['phone', 'computer', 'legacy worker metadata before'] as const)(
   'retains a visible worker on %s disconnect but clears it when switching scope', async disconnected => {
     const worker: RemoteSession = {
       id: 'worker', userId: '', title: 'Worker question',
@@ -761,11 +761,14 @@ it.each(['phone', 'computer'] as const)(
       // Older hosts may only publish a live question, which the store clears on disconnect.
       orcaHasPendingQuestion: disconnected === 'phone' ? true : undefined,
     };
-    remoteSessionStore.setDeviceSessions('a', 'Mac A', [worker]);
+    const metadataArrivesLate = disconnected === 'legacy worker metadata before';
+    remoteSessionStore.setDeviceSessions('a', 'Mac A', [
+      metadataArrivesLate ? { ...worker, orcaRole: undefined, orcaLeadSessionId: undefined } : worker,
+    ]);
     remoteSessionStore.setDeviceSessions('b', 'Mac B', [
       { ...worker, id: 'other-worker', title: 'Another question', orcaHasPendingQuestion: true },
     ]);
-    if (disconnected === 'computer') {
+    if (disconnected !== 'phone') {
       remoteSessionStore.applyRemotePush('a', SESSION_ACTIVITY_CHANNEL, {
         sessionId: worker.id, phase: 'needs-interaction', interactionKind: 'ask_user_question', attention: true,
       });
@@ -775,6 +778,10 @@ it.each(['phone', 'computer'] as const)(
     expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state.title).toBe('Worker question');
     mock.native.setState.mockClear();
 
+    if (metadataArrivesLate) {
+      await act(() => remoteSessionStore.setDeviceSessions('a', 'Mac A', [worker]));
+      expect(mock.native.setState).not.toHaveBeenCalled();
+    }
     mock.link.getConnectionState.mockImplementation(() => ({ status: 'offline' }));
     if (disconnected === 'phone') mock.link.status = 'offline';
     mock.link.presenceVersion++;

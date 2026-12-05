@@ -333,11 +333,7 @@ export function AgentActivityBridge() {
         controller.sync(true);
       }, Math.min(2_147_483_647, Math.max(50, earliest - nowMs + 50)));
     };
-    const controller = createAgentActivitySync<{
-      scopeKey: string;
-      row: Pick<RemoteSession, "id" | "deviceLinkDeviceId">;
-      workerQuestion: boolean;
-    }>((lastSent) => {
+    const controller = createAgentActivitySync((lastSent) => {
       // DeviceLinkProvider clears this store and its subscription ACKs on account
       // changes. Desktop rows carry userId: '' because their database is scoped
       // to the account already; that compatibility field is not an owner ID.
