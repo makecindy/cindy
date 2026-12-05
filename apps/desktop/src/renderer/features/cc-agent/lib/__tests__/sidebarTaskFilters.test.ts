@@ -13,10 +13,12 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
+import { taskCreatorProjectKey, taskCreatorSessionKey } from '@/features/bots/botFollowScopes';
 import { getRemoteScheduleIndex, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { projectScheduleSidebarIndex } from '@/features/scheduler/lib/projectScheduleSidebarIndex';
 import {
   DIALOGUE_FILTER_KEY,
+  type FilterCreators,
   getSidebarFilterChangeSnapshot,
   loadGroupIm,
   loadHideIm,
@@ -40,6 +42,7 @@ import {
   isSessionHiddenBySidebarRules,
   type SidebarVisibilityContext,
 } from '../sidebarTaskFilters';
+import { persistentProjectsForSidebar } from '../projectGrouping';
 
 function makeSession(overrides: Partial<Session> & { id: string }): Session {
   return {
@@ -471,4 +474,70 @@ describe('isSessionHiddenBySidebarRules', () => {
     }
   });
 
+});
+
+/**
+ * 测试价值（伙伴筛选）
+ * - 生产入口与可观察结果：CCAgentSidebarUpper 在分组前用 filterSidebarTasks 过滤任务列表和收件箱，
+ *   用 persistentProjectsForSidebar 决定持久项目；agent island 与隐藏计数用 collectSidebarHiddenSessionIds。
+ * - Bug：「筛选 → 伙伴」选某一个伙伴后，普通任务和普通项目从侧栏消失，只剩该伙伴的内容。
+ *   规则：伙伴筛选只管伙伴的项目和任务，普通项目和普通任务不受它影响（与「都不显示」的现有行为一致）。
+ * - 现有覆盖缺口：只测了「都不显示」，没有测选具体伙伴。
+ * - 最小失败输入：一个普通任务 + 两个伙伴各自项目里的任务 + 一个伙伴开在普通项目里的任务，选其中一个伙伴。
+ * - tier：unit（纯内存）。
+ */
+describe('teammate filter only narrows teammate content', () => {
+  const owners = '/Users/me/owners/o1/bots';
+  const PATROL = `${owners}/patrol/workspace`;
+  const NOTE = `${owners}/note/workspace`;
+  const sessions = [
+    makeSession({ id: 'user-app', workingDir: '/work/app', projectDir: '/work/app' }),
+    makeSession({ id: 'cindy-in-app', workingDir: '/work/app', projectDir: '/work/app' }),
+    makeSession({ id: 'patrol-task', workingDir: PATROL, projectDir: PATROL }),
+    makeSession({ id: 'note-task', workingDir: NOTE, projectDir: NOTE }),
+  ];
+  const index = new Map<string, ReadonlySet<string>>([
+    [taskCreatorProjectKey('patrol'), new Set(['patrol'])],
+    [taskCreatorProjectKey('note'), new Set(['note'])],
+    [taskCreatorSessionKey('cindy-in-app'), new Set(['cindy'])],
+  ]);
+  const visible = (creators: FilterCreators) =>
+    filterSidebarTasks(sessions, { hideAutomations: false, creators, lastActivity: 'all' }, index)
+      .map((session) => session.id);
+
+  it.each([
+    ['all', 'all', ['user-app', 'cindy-in-app', 'patrol-task', 'note-task']],
+    ['none', 'none', ['user-app']],
+    ['one teammate', ['patrol'], ['user-app', 'patrol-task']],
+    ['a teammate that opened a task in an ordinary project', ['cindy'], ['user-app', 'cindy-in-app']],
+  ] as const)('%s keeps ordinary tasks and only the chosen teammates\' tasks', (_, creators, expected) => {
+    expect(visible(typeof creators === 'string' ? creators : [...creators])).toEqual(expected);
+  });
+
+  it('hides the same tasks in the sidebar visibility projection', () => {
+    const hidden = collectSidebarHiddenSessionIds(sessions, {
+      rules: {
+        mode: 'tasks', hideAutomations: false, hideTaskCreated: false,
+        creators: ['patrol'], projects: 'all', vendor: 'all', lastActivity: 'all',
+      },
+      hiddenProjectKeys: new Set(),
+      pinnedProjectKeys: new Set(),
+      taskCreatorIndex: index,
+      localPlatform: 'darwin',
+    });
+    expect([...hidden].sort()).toEqual(['cindy-in-app', 'note-task']);
+  });
+
+  it('keeps ordinary registered projects and drops teammate folders when a teammate is chosen', () => {
+    const projects = [
+      { workingDir: '/work/empty', lastUsedAt: '2026-11-01T00:00:00.000Z', knownAgentKinds: [] },
+      { workingDir: PATROL, lastUsedAt: '2026-11-01T00:00:00.000Z', knownAgentKinds: [] },
+    ];
+    const dirs = (creators: 'all' | 'none' | readonly string[]) =>
+      persistentProjectsForSidebar(projects, creators, null).map((project) => project.workingDir);
+    expect(dirs('all')).toEqual(['/work/empty', PATROL]);
+    expect(dirs(['patrol'])).toEqual(['/work/empty']);
+    expect(dirs('none')).toEqual(['/work/empty']);
+    expect(persistentProjectsForSidebar(projects, ['patrol'], 1)).toEqual([]);
+  });
 });
