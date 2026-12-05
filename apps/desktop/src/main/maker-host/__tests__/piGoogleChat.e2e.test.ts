@@ -26,7 +26,8 @@ const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {
 // receipt. Chat/native-Google tests cannot expose malformed Responses events.
 // Minimum failure: only function_call_arguments.done.arguments is omitted;
 // valid arguments must still execute exactly once and reach the next request.
-it.skipIf(!existsSync(binary)).each(['valid', 'missing', 'null', 'number'] as const)(
+// Other non-string types share this failure result and stay in the unit matrix.
+it.skipIf(!existsSync(binary)).each(['valid', 'missing'] as const)(
   'diagnoses native Responses function arguments: %s', async mode => {
     const root = mkdtempSync(path.join(tmpdir(), 'cindy-responses-arguments-'));
     const file = path.join(root, 'sample.txt');
@@ -52,7 +53,7 @@ it.skipIf(!existsSync(binary)).each(['valid', 'missing', 'null', 'number'] as co
           { type: 'response.output_item.added', output_index: 0, item: { ...call, arguments: '' } },
           { type: 'response.function_call_arguments.delta', output_index: 0, item_id: call.id, delta: call.arguments },
           { type: 'response.function_call_arguments.done', output_index: 0, item_id: call.id,
-            ...(mode === 'missing' ? {} : { arguments: mode === 'valid' ? call.arguments : mode === 'null' ? null : 1 }) },
+            ...(mode === 'missing' ? {} : { arguments: call.arguments }) },
           { type: 'response.output_item.done', output_index: 0, item: call },
         ] : [
           { type: 'response.output_item.added', output_index: 0, item: { ...message, content: [] } },
