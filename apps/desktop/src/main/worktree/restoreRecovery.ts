@@ -108,19 +108,19 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
     );
     const parsed = parseMultiboxAddResult(stdout);
     logMultiboxAddResult(worktreePath, stdout, parsed);
-    const multiboxWarnings = parsed && parsed.warnings.length > 0 ? parsed.warnings : undefined;
+    const multiboxWarnings = parsed?.warnings.length ? parsed.warnings : undefined;
     if (parsed && Object.keys(parsed.environment).length > 0) {
       record.meta = {
         ...record.meta,
         multibox: true,
         multiboxEnv: parsed.environment,
-        ...(multiboxWarnings ? { multiboxWarnings } : {}),
+        multiboxWarnings,
       };
     } else {
       record.meta = {
         ...record.meta,
         multibox: true,
-        ...(multiboxWarnings ? { multiboxWarnings } : {}),
+        multiboxWarnings,
       };
     }
     await writeRecycleRecord(record);

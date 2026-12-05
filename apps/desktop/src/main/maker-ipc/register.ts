@@ -8910,7 +8910,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     isQueueBusy: async (baseRepo) =>
       isWorktreeCreationQueueBusy(baseRepo, await shouldUseMultibox(baseRepo, { purpose: 'create' })),
     onWorktreeBound: (sessionId, meta) => {
-      broadcastSessionPatched(sessionId, { workingDir: meta.path, worktreePath: meta.path });
+      broadcastSessionPatched(sessionId, {
+        workingDir: meta.path,
+        worktreePath: meta.path,
+        ...(meta.multiboxWarnings?.length ? { worktreeMultiboxWarnings: meta.multiboxWarnings } : {}),
+      });
     },
     onChanged: broadcastWorktreeProvisioningChanged,
   });
