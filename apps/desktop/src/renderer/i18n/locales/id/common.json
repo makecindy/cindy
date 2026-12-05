@@ -2514,6 +2514,24 @@
         "aria": "Ganti gaya daftar sesi"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Daftar latar belakang",
+          "import": "Tambah berkas lokal",
+          "add": "Tambah latar bawaan",
+          "current": "Latar saat ini",
+          "remove": "Hapus",
+          "next": "Latar berikutnya",
+          "stop": "Hentikan pemutaran",
+          "order": "Urutan pemutaran",
+          "sequence": "Berurutan",
+          "random": "Acak",
+          "trigger": "Ganti latar",
+          "manual": "Manual",
+          "interval": "Berkala",
+          "startup": "Saat aplikasi dimulai",
+          "minutes": "Jeda (menit)",
+          "error": "Daftar latar belakang gagal diperbarui."
+        },
         "title": "Wallpaper",
         "description": "Pilih scene Cindy, gambar, atau video untuk seluruh aplikasi, terlepas dari tema.",
         "reset": "Pulihkan default",
@@ -11150,6 +11168,7 @@
         "identity": "Identitas direktori perlu diperiksa",
         "conflict": "Konflik merge yang belum selesai",
         "submodule": "Berisi submodul Git yang sudah diinisialisasi",
+        "missing": "Data Git hilang",
         "failed": "Pembersihan tidak selesai",
         "pending": "Dalam antrean"
       },
@@ -19309,6 +19328,7 @@
       "createSessionFailed": "Gagal membuat sesi. Coba lagi.",
       "piRemoteUnsupported": "Pi hanya berjalan lokal dan tidak bisa memakai host SSH jarak jauh. Beralih ke Claude atau Codex untuk memakai host ini.",
       "localWorktreeCleanupPending": "Sesi worktree lokal sebelumnya masih menunggu pembersihan. Coba lagi setelah pembersihan selesai.",
+      "worktreeTemporaryLocation": "Repositori ini ada di folder sementara sistem yang dibersihkan secara berkala, jadi perubahan di worktree ini bisa hilang. Simpan pekerjaan jangka panjang di folder lain.",
       "remoteWorktreeCleanupPending": "Worktree jarak jauh sebelumnya masih menunggu pembersihan. Sambungkan lagi perangkat lalu coba lagi.",
       "remoteWorktreeCleanupOpenSettings": "Pembersihan worktree",
       "remoteWorktreeCleanup": {
@@ -19550,7 +19570,8 @@
         "running": "Berjalan",
         "needsAttention": "Menunggu tindakanmu",
         "done": "Selesai — klik untuk melihat",
-        "error": "Gagal — klik untuk melihat"
+        "error": "Gagal — klik untuk melihat",
+        "autoContinuePending": "Menunggu dilanjutkan otomatis"
       },
       "scheduleBinding": {
         "label": "Terikat ke otomasi",
@@ -19965,6 +19986,7 @@
           "worktreeRecycleSingleTitle": "Pembersihan worktree “{{name}}” dijeda",
           "worktreeRecycleConflictDesc": "Konflik merge Git yang belum selesai menghentikan pembersihan otomatis. Selesaikan atau simpan direktorinya.",
           "worktreeRecycleSubmoduleDesc": "Submodul Git yang sudah diinisialisasi menghentikan pembersihan otomatis. Hapus atau simpan direktorinya.",
+          "worktreeRecycleMissingDesc": "Data Git di direktori ini hilang, mungkin dibersihkan sistem atau dipindahkan. Pembersihan otomatis dihentikan. Hapus sendiri jika tidak diperlukan lagi, atau simpan direktorinya.",
           "worktreeRecycleIdentityDesc": "Identitas direktori perlu ditinjau sebelum pembersihan otomatis bisa lanjut.",
           "worktreeRecycleStorageDesc": "Ruang disk atau izin menghalangi pembersihan otomatis.",
           "worktreeRecycleIntegrityDesc": "Verifikasi cadangan gagal; direktori disimpan utuh.",

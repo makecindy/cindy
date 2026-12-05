@@ -2,6 +2,7 @@ import { hasStepFunPlanRoute } from './stepFunPlanUsage';
 import { isCommandCodeProviderView } from './commandCodeUsage';
 import { isKimiCodingProviderView } from './kimiCodingUsage';
 import { hasMimoTokenPlanRoute } from './mimoTokenPlanUsage';
+import { isSourceRouteProviderId } from './modelGroups';
 import { isOpenCodeGoProviderView } from './opencodeGoUsage';
 import { isZhipuCodingPlanRoute } from './providerAccountUsage';
 import { isProviderShareAgentDeviceId } from './providerShare';
@@ -21,6 +22,9 @@ import {
 export function providerWeeklyQuotaSource(
   provider: ProviderView,
 ): 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | null {
+  // Synthetic source-route picker entries (`sroute:*`) represent a route across members and
+  // never own a real per-provider account or quota endpoint.
+  if (isSourceRouteProviderId(provider.id)) return null;
   if (provider.connected && !provider.suspended && !provider.removed && isKimiCodingProviderView(provider)) return 'kimi';
   if (provider.connected && !provider.suspended && !provider.removed && isOpenCodeGoProviderView(provider)) return 'opencode-go';
   if (

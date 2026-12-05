@@ -2479,6 +2479,24 @@
         "aria": "세션 목록 표시 방식 전환"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "배경화면 목록",
+          "import": "로컬 파일 추가",
+          "add": "기본 배경화면 추가",
+          "current": "현재 배경화면",
+          "remove": "삭제",
+          "next": "다음 배경화면",
+          "stop": "재생 중지",
+          "order": "재생 순서",
+          "sequence": "순차",
+          "random": "무작위",
+          "trigger": "전환 시점",
+          "manual": "수동",
+          "interval": "일정 간격",
+          "startup": "시작할 때",
+          "minutes": "간격(분)",
+          "error": "배경화면 목록을 업데이트할 수 없습니다."
+        },
         "title": "배경화면",
         "description": "앱 전체에 Cindy 배경이나 내 이미지 또는 동영상을 적용하세요. 테마는 별도로 선택할 수 있습니다.",
         "reset": "기본값으로 복원",
@@ -11103,6 +11121,7 @@
         "identity": "디렉터리 확인 필요",
         "conflict": "해결되지 않은 병합 충돌이 있습니다",
         "submodule": "초기화된 Git 서브모듈이 포함되어 있습니다",
+        "missing": "Git 정보가 사라졌습니다",
         "failed": "정리를 완료하지 못함",
         "pending": "대기 중"
       },
@@ -19223,6 +19242,7 @@
       "createSessionFailed": "세션 생성에 실패했습니다. 다시 시도하세요",
       "piRemoteUnsupported": "Pi는 로컬에서만 실행되어 SSH 원격 호스트를 사용할 수 없습니다. 이 호스트를 사용하려면 Claude 또는 Codex로 전환하세요.",
       "localWorktreeCleanupPending": "이전 로컬 worktree 세션 정리가 아직 완료되지 않았습니다. 정리가 끝난 후 다시 시도하세요.",
+      "worktreeTemporaryLocation": "이 저장소는 시스템 임시 폴더에 있습니다. 오래된 파일이 주기적으로 정리되므로 이 worktree의 변경 사항이 사라질 수 있습니다. 장기 작업은 다른 폴더에서 진행하세요.",
       "remoteWorktreeCleanupPending": "이전 원격 worktree가 아직 정리 대기 중입니다. 기기를 다시 연결한 후 재시도하세요.",
       "remoteWorktreeCleanupOpenSettings": "worktree 정리",
       "remoteWorktreeCleanup": {
@@ -19464,7 +19484,8 @@
         "running": "실행 중",
         "needsAttention": "입력 대기 중",
         "done": "완료 — 클릭하여 확인",
-        "error": "오류 — 클릭하여 확인"
+        "error": "오류 — 클릭하여 확인",
+        "autoContinuePending": "자동으로 계속하기를 기다리는 중"
       },
       "scheduleBinding": {
         "label": "자동화에 연결됨",
@@ -19874,6 +19895,7 @@
           "worktreeRecycleSingleTitle": "Worktree “{{name}}” 정리가 일시 중지됨",
           "worktreeRecycleConflictDesc": "해결되지 않은 Git 병합 충돌로 인해 자동 정리가 중지되었습니다. 충돌을 해결하거나 디렉터리를 유지하세요.",
           "worktreeRecycleSubmoduleDesc": "초기화된 Git 서브모듈로 인해 자동 정리가 중지되었습니다. 직접 정리하거나 디렉터리를 유지하세요.",
+          "worktreeRecycleMissingDesc": "디렉터리의 Git 정보가 사라졌습니다. 시스템이 정리했거나 이동되었을 수 있습니다. 자동 정리를 중지했습니다. 더 이상 필요하지 않으면 직접 삭제하거나 디렉터리를 유지하세요.",
           "worktreeRecycleIdentityDesc": "자동 정리를 계속하기 전에 디렉터리 확인이 필요합니다.",
           "worktreeRecycleStorageDesc": "디스크 공간 또는 권한 문제로 자동 정리가 중단되었습니다.",
           "worktreeRecycleIntegrityDesc": "백업 검증에 실패하여 디렉터리를 그대로 유지했습니다.",

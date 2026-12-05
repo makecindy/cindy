@@ -8,7 +8,7 @@ import type { createRemoteSessionOpener } from './remoteSessionCreation.js';
 import { matchesForwardedRequest, readForwardedRequestSource, type AgentRequestReceipt } from '../../shared/forwardedRequest.js';
 import { DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
-import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
+import { sanitizeSourceMessageClientId, sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import { buildSessionCreatedBy } from '../../shared/sessionOrigin.js';
 import type { AgentInputQueuedMessage, QuietTurnArchiveInput } from '../../shared/agentInputQueue.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
@@ -225,6 +225,7 @@ function parseHandoffSender(raw: unknown, hasRequestSource: boolean) {
     senderPluginId,
     senderSessionId,
     senderSessionTitle: sanitizeSourceName(sender.title),
+    senderMessageClientId: plugin ? undefined : sanitizeSourceMessageClientId(sender.messageClientId),
     senderPluginName: plugin ? sanitizeSourceName(sender.name) : undefined,
     actor: plugin ? { pluginId: senderPluginId! } : { sessionId: senderSessionId! },
   };
@@ -292,7 +293,7 @@ export function createSessionHandoffHandler(deps: {
       throwIpcError('INVALID_PARAMS', 'silent must be a boolean');
     }
     const silent = request.silent === true;
-    const { plugin, senderPluginId, senderSessionId, senderSessionTitle, senderPluginName, actor } =
+    const { plugin, senderPluginId, senderSessionId, senderSessionTitle, senderMessageClientId, senderPluginName, actor } =
       parseHandoffSender(request.sender, request.requestSource !== undefined);
     if (typeof request.taskActionReceipt !== 'string' || !deps.validate) {
       return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization is required; update the sending computer.' };
@@ -336,6 +337,7 @@ export function createSessionHandoffHandler(deps: {
             title: senderSessionTitle,
             deviceId: controllerDeviceId,
             deviceName: controllerDeviceName,
+            messageClientId: senderMessageClientId,
           })
         : null;
       const createOptions = {
@@ -365,6 +367,7 @@ export function createSessionHandoffHandler(deps: {
         ...(senderPluginName ? { name: senderPluginName } : {}) } } : { origin: {
         kind: 'session',
         senderSessionId: `${controllerDeviceId}::${senderSessionId}`,
+        ...(senderMessageClientId ? { senderMessageClientId } : {}),
         displayText: message,
         ...(senderSessionTitle ? { senderSessionTitle } : {}),
       } as NonNullable<AgentInputQueuedMessage['origin']> }),
@@ -657,6 +660,7 @@ async function handleRemoteSessionControlAction(
           kind: 'session',
           senderSessionId: `${controllerDeviceId}::${parsed.senderSessionId}`,
           ...(parsed.senderSessionTitle ? { senderSessionTitle: parsed.senderSessionTitle } : {}),
+          ...(parsed.senderMessageClientId ? { senderMessageClientId: parsed.senderMessageClientId } : {}),
           autoReviewUserText: { kind: 'agent-request', request: requestSource ?? { userText: null } },
         };
     try {

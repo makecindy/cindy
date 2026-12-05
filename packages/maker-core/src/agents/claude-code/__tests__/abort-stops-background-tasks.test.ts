@@ -620,7 +620,9 @@ describe('ClaudeCodeAgent abort stops background wake tasks', () => {
       await waitFor(() => seen.some((event) => event.turnContinuationId !== undefined), 'awaiting background');
       await session.steer('reload the save without restarting');
       await waitFor(() => submitted.length === 2, 'steer accepted once');
-      expect(submitted[1]).toMatchObject({ message: { content: 'reload the save without restarting' } });
+      expect(submitted[1]).toMatchObject({ message: {
+        content: expect.stringMatching(/^reload the save without restarting\n\n---\n\(Steer note: This message arrived during the current turn\.[\s\S]*Do not silently omit either\.\)$/),
+      } });
       expect(handle.listBackgroundTasks?.().map((task) => task.taskId)).toEqual(['worker']);
       expect(fakeQuery.interrupt).not.toHaveBeenCalled();
       expect(fakeQuery.stopTask).not.toHaveBeenCalled();

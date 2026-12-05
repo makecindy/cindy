@@ -2564,6 +2564,24 @@
         "aria": "Cambiar estilo de lista de sesiones"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Lista de fondos",
+          "import": "Añadir archivos locales",
+          "add": "Añadir un fondo integrado",
+          "current": "Fondo actual",
+          "remove": "Quitar",
+          "next": "Siguiente fondo",
+          "stop": "Detener la lista",
+          "order": "Orden de reproducción",
+          "sequence": "En orden",
+          "random": "Aleatorio",
+          "trigger": "Cambiar de fondo",
+          "manual": "Manualmente",
+          "interval": "A intervalos",
+          "startup": "Al iniciar",
+          "minutes": "Intervalo (minutos)",
+          "error": "No se pudo actualizar la lista de fondos."
+        },
         "title": "Fondo de pantalla",
         "description": "Elige una escena de Cindy, una imagen o un vídeo para toda la aplicación, independientemente del tema.",
         "reset": "Restablecer",
@@ -11267,6 +11285,7 @@
         "identity": "Es necesario revisar la identidad del directorio",
         "conflict": "Conflictos de fusión sin resolver",
         "submodule": "Contiene submódulos de Git inicializados",
+        "missing": "Faltan los datos de Git",
         "failed": "No se pudo completar la limpieza",
         "pending": "En cola"
       },
@@ -19529,6 +19548,7 @@
       "createSessionFailed": "No se pudo crear la sesión. Vuelve a intentarlo",
       "piRemoteUnsupported": "Pi solo se ejecuta localmente y no puede usar hosts remotos SSH. Cambia a Claude o Codex para usar este host.",
       "localWorktreeCleanupPending": "La sesión anterior del worktree local sigue pendiente de limpieza. Inténtalo de nuevo cuando termine la limpieza.",
+      "worktreeTemporaryLocation": "Este repositorio está en una carpeta temporal del sistema, que se limpia periódicamente, así que los cambios de este worktree podrían perderse. Guarda el trabajo a largo plazo en otra carpeta.",
       "remoteWorktreeCleanupPending": "El worktree remoto anterior sigue pendiente de limpieza. Vuelve a conectar el dispositivo e inténtalo de nuevo.",
       "remoteWorktreeCleanupOpenSettings": "Limpieza de worktrees",
       "remoteWorktreeCleanup": {
@@ -19771,7 +19791,8 @@
         "running": "En ejecución",
         "needsAttention": "Esperando tu respuesta",
         "done": "Completada: haz clic para ver",
-        "error": "Fallida: haz clic para ver"
+        "error": "Fallida: haz clic para ver",
+        "autoContinuePending": "Esperando para continuar automáticamente"
       },
       "scheduleBinding": {
         "label": "Vinculada a una automatización",
@@ -20201,6 +20222,7 @@
           "worktreeRecycleSingleTitle": "Limpieza del worktree «{{name}}» en pausa",
           "worktreeRecycleConflictDesc": "Los conflictos de fusión de Git sin resolver detuvieron la limpieza automática. Resuélvelos o conserva el directorio.",
           "worktreeRecycleSubmoduleDesc": "Los submódulos de Git inicializados detuvieron la limpieza automática. Elimínalos o conserva el directorio.",
+          "worktreeRecycleMissingDesc": "Faltan los datos de Git del directorio; puede que el sistema los haya borrado o que se haya movido. Se detuvo la limpieza automática. Si ya no lo necesitas, elimínalo manualmente o conserva el directorio.",
           "worktreeRecycleIdentityDesc": "Es necesario revisar la identidad del directorio antes de continuar con la limpieza automática.",
           "worktreeRecycleStorageDesc": "El espacio en disco o los permisos bloquearon la limpieza automática.",
           "worktreeRecycleIntegrityDesc": "La verificación de la copia de seguridad falló; el directorio se conservó intacto.",

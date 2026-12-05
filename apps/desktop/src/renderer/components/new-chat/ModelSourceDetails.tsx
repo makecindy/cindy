@@ -18,6 +18,7 @@ import {
 } from '@/lib/subscriptionPlanLabel';
 import { matchScopedWindowForModel } from '../../../shared/claudeSubscriptionUsage';
 import { isXaiWeeklyUsageCurrent } from '../../../shared/xaiSubscriptionUsage';
+import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import { isProviderShareAgentDeviceId } from '../../../shared/providerShare';
 import { CHATGPT_MODEL_PREFIX } from '../../../shared/subscriptionModels';
 import { RESET_PENDING_MAX_MS } from '../status/quotaResetRollup';
@@ -96,6 +97,7 @@ export function ModelSourceUsageProvider({
   const accountProviders = (enabled ? providers : [])
     .filter(
       (provider) =>
+        !isSourceRouteProviderId(provider.id) &&
         // Built-in subscriptions and providers Cindy created for subscription accounts
         // (2026-11-13): each shows the quota of its own accounts.
         (provider.id === 'anthropic' || provider.id === 'openai' || !!provider.subscriptionPool || !!provider.subscriptionAccountPool) &&
@@ -115,6 +117,7 @@ export function ModelSourceUsageProvider({
   // never this desktop's accounts, even for matching IDs.
   const content = enabled
     ? providers.reduce<ReactNode>((content, row) => {
+        if (isSourceRouteProviderId(row.id)) return content;
         // 供应商组：任务正经组在某台运行时读那台的账号，还没分到电脑时不显示某一台的配额。
         const group = groupUsageOf?.(row.id);
         if (group && (group.kind !== 'running' || !group.usage)) return content;

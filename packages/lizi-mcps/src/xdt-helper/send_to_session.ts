@@ -2,6 +2,7 @@ import { BRAND_NAME } from "@cindy/maker-shared/branding";
 import { z } from "zod";
 
 import type { XdtHelperToolRegistry } from "../lizi_xdtHelperToolRegistry.js";
+import { TEMPORARY_LOCATION_WARNING } from "./create_task_worktree.js";
 import { LOCAL_AGENT_DEVICE, toHostAgentDeviceId } from "./create_worker.js";
 import type {
   ControlResult,
@@ -70,6 +71,8 @@ export type SendToSessionCallback = (params: {
       worktreeBaseRef?: string;
       /** 基线没能从远端刷新的原因:取自任务所在电脑上已有的副本,可能落后远端。 */
       worktreeBaseStaleReason?: string;
+      /** create + useWorktree:仓库位于会被系统自行清空的临时目录。旧版本与远程创建不回报。 */
+      worktreeTemporaryLocation?: true;
       /** create:模型由哪台电脑提供;null = 任务所在电脑自己。省略 = 未知(旧版本目标电脑)或不适用(SSH)。 */
       providerDeviceId?: string | null;
       /** create:供应电脑继承自来源任务,不是调用方点名的。 */
@@ -310,24 +313,39 @@ export function providerLocationReceipt(input: {
 }
 
 /**
- * 新建任务回执里的 worktree 基线:实际切出的引用，以及没能从远端刷新时的提示。
- * 文案与 create_task_worktree 的 base_fetched / warning 同义。
+ * 新建任务回执里的 worktree 基线:实际切出的引用，没能从远端刷新时的提示，以及仓库位于系统
+ * 临时目录(会被系统自行清空)时的提示。文案与 create_task_worktree 的 base_fetched / warning 同义。
  */
 export function worktreeBaseReceipt(input: {
   baseRef: string | undefined;
   staleReason: string | undefined;
   requested: boolean;
-}): { worktree_base_ref?: string; worktree_base_fetched?: false; worktree_warning?: string } {
-  if (!input.baseRef) return {};
-  if (!input.staleReason) return { worktree_base_ref: input.baseRef };
-  return {
-    worktree_base_ref: input.baseRef,
-    worktree_base_fetched: false,
-    worktree_warning:
-      `Could not refresh ${input.requested ? 'base_ref' : 'the remote default branch'} from its remote (${input.staleReason}). ` +
-      `The worktree starts from ${input.baseRef} as it exists on the task's computer and may be behind the remote. ` +
-      'Tell the user, and have the new task fetch and merge the remote branch once the network is available.',
-  };
+  temporaryLocation?: boolean;
+}): {
+  worktree_base_ref?: string;
+  worktree_base_fetched?: false;
+  worktree_temporary_location?: true;
+  worktree_warning?: string;
+} {
+  const warnings: string[] = [];
+  const receipt: ReturnType<typeof worktreeBaseReceipt> = {};
+  if (input.baseRef) {
+    receipt.worktree_base_ref = input.baseRef;
+    if (input.staleReason) {
+      receipt.worktree_base_fetched = false;
+      warnings.push(
+        `Could not refresh ${input.requested ? 'base_ref' : 'the remote default branch'} from its remote (${input.staleReason}). ` +
+        `The worktree starts from ${input.baseRef} as it exists on the task's computer and may be behind the remote. ` +
+        'Tell the user, and have the new task fetch and merge the remote branch once the network is available.',
+      );
+    }
+  }
+  if (input.temporaryLocation) {
+    receipt.worktree_temporary_location = true;
+    warnings.push(TEMPORARY_LOCATION_WARNING);
+  }
+  if (warnings.length > 0) receipt.worktree_warning = warnings.join(' ');
+  return receipt;
 }
 
 /**
@@ -605,19 +623,20 @@ export function registerSendToSessionTool(
         target_last_user_send_at: result.targetLastUserSendAt,
         ...(result.queuedMessageId ? { queued_message_id: result.queuedMessageId } : {}),
         worktree_path: result.worktreePath ?? null,
+        ...(isCreated
+          ? worktreeBaseReceipt({
+              baseRef: result.worktreeBaseRef,
+              staleReason: result.worktreeBaseStaleReason,
+              requested: base_ref !== undefined,
+              temporaryLocation: result.worktreeTemporaryLocation === true,
+            })
+          : {}),
         ...(result.wakeKind === "created"
-          ? {
-              ...worktreeBaseReceipt({
-                baseRef: result.worktreeBaseRef,
-                staleReason: result.worktreeBaseStaleReason,
-                requested: base_ref !== undefined,
-              }),
-              ...providerLocationReceipt({
-                providerDeviceId: result.providerDeviceId,
-                inherited: result.providerDeviceInherited === true,
-                remoteDestination: !!result.targetDeviceId,
-              }),
-            }
+          ? providerLocationReceipt({
+              providerDeviceId: result.providerDeviceId,
+              inherited: result.providerDeviceInherited === true,
+              remoteDestination: !!result.targetDeviceId,
+            })
           : {}),
         ...(result.projectDir !== undefined ? { project_path: result.projectDir } : {}),
         ...(isCreated

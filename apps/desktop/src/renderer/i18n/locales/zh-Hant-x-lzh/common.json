@@ -2479,6 +2479,24 @@
         "aria": "易差事列表之顯式"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "壁紙輪顯",
+          "import": "添本機圖影",
+          "add": "添內置壁紙",
+          "current": "今所示",
+          "remove": "移除",
+          "next": "下一幅",
+          "stop": "止輪顯",
+          "order": "次序",
+          "sequence": "依次",
+          "random": "隨機",
+          "trigger": "更替之時",
+          "manual": "手更",
+          "interval": "定時",
+          "startup": "啟時",
+          "minutes": "間隔（分）",
+          "error": "壁紙之列未能更新。"
+        },
         "title": "桌布",
         "description": "為全應用擇 Cindy 之景、自家之圖或影，與主題各自獨立。",
         "reset": "復預設",
@@ -11103,6 +11121,7 @@
         "identity": "目錄身分需查",
         "conflict": "尚有未解之合併衝突",
         "submodule": "含已啟用之 Git 子模組",
+        "missing": "Git 資訊已失",
         "failed": "回收未能畢",
         "pending": "已入佇列"
       },
@@ -19223,6 +19242,7 @@
       "createSessionFailed": "開差事未成，請再試",
       "piRemoteUnsupported": "Pi 僅於此機行之，不能用 SSH 遠端主機。請切至 Claude 或 Codex 以用此主機。",
       "localWorktreeCleanupPending": "前番此機 worktree 差事猶待回收，請待清理畢後再試。",
+      "worktreeTemporaryLocation": "此儲存庫居系統暫存資料夾，舊檔時遭清除，worktree 中之改動或將遺失。長久之工，宜移置他處資料夾",
       "remoteWorktreeCleanupPending": "前番遠端 worktree 猶待回收，請重連裝置後再試。",
       "remoteWorktreeCleanupOpenSettings": "往收拾之處",
       "remoteWorktreeCleanup": {
@@ -19464,7 +19484,8 @@
         "running": "方行",
         "needsAttention": "候君處置",
         "done": "已畢 — 點而覽之",
-        "error": "差事有謬 — 點而覽之"
+        "error": "差事有謬 — 點而覽之",
+        "autoContinuePending": "候自續"
       },
       "scheduleBinding": {
         "label": "已繫自運",
@@ -19874,6 +19895,7 @@
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收已停",
           "worktreeRecycleConflictDesc": "尚有未解之 Git 合併衝突，自動回收已停。請解衝突或留存目錄。",
           "worktreeRecycleSubmoduleDesc": "含已啟用之 Git 子模組，自動回收已停。請手動清理或留存目錄。",
+          "worktreeRecycleMissingDesc": "目錄之 Git 資訊已失，或遭系統清理，或經移動，自動回收已停。若不復需，請手動刪除，或留存目錄。",
           "worktreeRecycleIdentityDesc": "目錄身分需查，自動回收已停。",
           "worktreeRecycleStorageDesc": "磁碟餘量或權限不足，自動回收已停。",
           "worktreeRecycleIntegrityDesc": "備份校驗未過，原目錄已留存待查。",

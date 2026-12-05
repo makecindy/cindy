@@ -331,6 +331,9 @@
     "groupSentNamed": "遣自群議「{{name}}」",
     "groupSent": "遣自群議",
     "sourceGroupId": "群議 ID：{{id}}",
+    "groupRequestSent": "自群「{{group}}」· {{name}}",
+    "groupThreadSent": "「{{name}}」於群聊「{{group}}」之話題所遣",
+    "groupViewChat": "觀群議",
     "selectText": "選文字",
     "you": "君",
     "recentActivity": "近事"

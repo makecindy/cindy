@@ -2479,6 +2479,24 @@
         "aria": "セッションリストの表示を切り替える"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "壁紙リスト",
+          "import": "ローカルファイルを追加",
+          "add": "内蔵壁紙を追加",
+          "current": "現在の壁紙",
+          "remove": "削除",
+          "next": "次の壁紙",
+          "stop": "再生を停止",
+          "order": "再生順",
+          "sequence": "順番",
+          "random": "ランダム",
+          "trigger": "切り替え",
+          "manual": "手動",
+          "interval": "一定間隔",
+          "startup": "起動時",
+          "minutes": "間隔（分）",
+          "error": "壁紙リストを更新できませんでした。"
+        },
         "title": "壁紙",
         "description": "アプリ全体に Cindy の壁紙や自分の画像・動画を設定できます。テーマは独立して選べます。",
         "reset": "デフォルトに戻す",
@@ -11103,6 +11121,7 @@
         "identity": "ディレクトリの確認が必要",
         "conflict": "未解決のマージ競合があります",
         "submodule": "初期化済みの Git サブモジュールが含まれています",
+        "missing": "Git 情報が失われています",
         "failed": "クリーンアップ未完了",
         "pending": "待機中"
       },
@@ -19223,6 +19242,7 @@
       "createSessionFailed": "セッションの作成に失敗しました。再試行してください",
       "piRemoteUnsupported": "Pi はローカルでのみ動作し、SSH リモートホストは利用できません。このホストを使うには Claude または Codex に切り替えてください。",
       "localWorktreeCleanupPending": "前回のローカル worktree セッションのクリーンアップが完了していません。完了後に再試行してください。",
+      "worktreeTemporaryLocation": "このリポジトリはシステムの一時フォルダにあります。古いファイルは定期的に削除されるため、この worktree の変更が失われる可能性があります。長期の作業は別のフォルダで行ってください。",
       "remoteWorktreeCleanupPending": "前回のリモート worktree はまだクリーンアップ待ちです。デバイスを再接続してから再試行してください。",
       "remoteWorktreeCleanupOpenSettings": "worktree のクリーンアップ",
       "remoteWorktreeCleanup": {
@@ -19464,7 +19484,8 @@
         "running": "実行中",
         "needsAttention": "操作待ち",
         "done": "完了 — クリックして確認",
-        "error": "エラー — クリックして確認"
+        "error": "エラー — クリックして確認",
+        "autoContinuePending": "自動で続行するのを待っています"
       },
       "scheduleBinding": {
         "label": "自動化タスクと連携中",
@@ -19874,6 +19895,7 @@
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」のクリーンアップが一時停止しています",
           "worktreeRecycleConflictDesc": "未解決の Git マージ競合のため自動クリーンアップを停止しました。競合を解決するかディレクトリを保持してください。",
           "worktreeRecycleSubmoduleDesc": "初期化済みの Git サブモジュールがあるため自動クリーンアップを停止しました。手動で削除するかディレクトリを保持してください。",
+          "worktreeRecycleMissingDesc": "ディレクトリの Git 情報が失われています。システムによって削除されたか、移動された可能性があります。自動クリーンアップを停止しました。不要であれば手動で削除するか、ディレクトリを保持してください。",
           "worktreeRecycleIdentityDesc": "自動クリーンアップを続行する前にディレクトリの確認が必要です。",
           "worktreeRecycleStorageDesc": "ディスク容量または権限の問題により自動クリーンアップが停止しました。",
           "worktreeRecycleIntegrityDesc": "バックアップの検証に失敗したため、ディレクトリをそのまま保持しました。",

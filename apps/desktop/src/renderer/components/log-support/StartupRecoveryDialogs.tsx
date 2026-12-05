@@ -14,6 +14,12 @@ import type { CrashDiagnosisSummary } from '../../../shared/crashDiagnosis';
 const log = createLogger('crash-diagnosis');
 const _notifiedStartupAutoResumeOwners = new Set<string | null>();
 
+/**
+ * The startup notice only explains why tasks start by themselves; each task's own sidebar row shows
+ * "waiting to continue" → running. Long enough to read, unlike the 1.2s info default.
+ */
+export const STARTUP_AUTO_RESUME_NOTICE_MS = 5_000;
+
 /** Startup notices: unattended interrupted tasks auto-resume with a lightweight toast (falling back to the modal only if auto-resume is disabled), then crash diagnosis. */
 export function StartupRecoveryDialogs({ suspended = false }: { suspended?: boolean }) {
   const { t } = useTranslation();
@@ -113,7 +119,7 @@ export function StartupRecoveryDialogs({ suspended = false }: { suspended?: bool
         : t('chat.interruptedAutoResume.resumedToast', {
             count: pendingAutoResumeToast.count,
           });
-    toast.info(msg);
+    toast.info(msg, { duration: STARTUP_AUTO_RESUME_NOTICE_MS });
     setPendingAutoResumeToast(null);
   }, [dataOwnerId, hidden, pendingAutoResumeToast, t]);
 
