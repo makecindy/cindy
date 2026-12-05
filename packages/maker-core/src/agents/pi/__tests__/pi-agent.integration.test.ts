@@ -541,6 +541,138 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
+  // pi#12150, integration: the rejection rebuild must hold on the real Pi event
+  // chain, not only in the in-process hook simulation. A registered codemode
+  // tool receives one call missing its required `code`; Pi rejects it locally
+  // and the very next wire request must carry neither the bad call nor its
+  // rejection result — the fixture gateway 400s exactly while they are still
+  // on the wire, so a 400 here is the pi#12150 lockout itself. A later
+  // legitimate call reusing the same id must survive the rebuild, the native
+  // session file must keep the original pair untouched (outbound-only fix),
+  // and the first request after reopening the session (fresh bridge process,
+  // empty in-memory set) must be clean too.
+  it('rebuilds a validator-rejected codemode call on retry and after resume (pi#12150)', { timeout: 120_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-reject-12150-'));
+    const pkg = path.join(root, 'package');
+    mkdirSync(pkg);
+    writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({
+      name: 'synthetic-codemode', version: '1.0.0', pi: { extensions: ['./index.ts'] },
+    }));
+    writeFileSync(path.join(pkg, 'index.ts'), `export default function(pi) {
+      pi.registerTool({name:'codemode',label:'Synthetic codemode',description:'SYNTHETIC_CODEMODE_12150',
+        parameters:{type:'object',properties:{code:{type:'string'}},required:['code']},
+        async execute(){return {content:[{type:'text',text:'CODEMODE_OK_12150'}]};}});
+    }`);
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.resolvePiNativePackagePaths = async () => [pkg];
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+
+    const badId = 'toolu_reject12150';
+    const REJECTION_MARK = 'Validation failed for tool "codemode"';
+    // Bad-on-wire = the rejection evidence text, or a tool_use block reusing
+    // the rejected id WITHOUT its required argument. The legitimate same-id
+    // call (with `code`) must never trip this.
+    const badCallOnWire = (request: any): boolean => {
+      if (JSON.stringify(request).includes(REJECTION_MARK)) return true;
+      for (const message of request.messages ?? []) {
+        for (const block of Array.isArray(message.content) ? message.content : []) {
+          if (block?.type === 'tool_use' && block.id === badId
+            && !(block.input && typeof block.input.code === 'string')) return true;
+        }
+      }
+      return false;
+    };
+    validateRequest = request => (badCallOnWire(request) ? 'fixture: rejected codemode call still on the wire (pi#12150 lockout)' : undefined);
+
+    let handle: AgentSessionHandle | undefined;
+    const offset = seenRequests.length;
+    try {
+      const options = { sessionId: 'reject-rebuild-12150', workingDir: root, model: 'pi-test-model', permissionMode: 'bypassPermissions' as const };
+      const agent = new PiAgent(deps);
+      handle = await agent.startSession(options);
+
+      // Turn 1, same process: reject → rebuild → legitimate reuse of the same id.
+      scriptedResponses.push(
+        anthropicToolUseBody('codemode', {}, { toolCallId: badId }),
+        anthropicToolUseBody('codemode', { code: 'return 1' }, { toolCallId: badId }),
+        anthropicStreamBody('REJECT_REBUILD_12150_TURN_DONE'),
+      );
+      const turn: AgentEvent[] = [];
+      const done = (async () => { for await (const event of handle.events()) {
+        turn.push(event);
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Run codemode once.' });
+      await done;
+      expect(turn.filter(event => event.type === 'error')).toEqual([]);
+      expect(JSON.stringify(turn)).toContain('REJECT_REBUILD_12150_TURN_DONE');
+
+      const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(3);
+      // Assertion 1 (same process): the retry request carries neither the bad
+      // call nor its rejection result; the follow-up keeps the legitimate
+      // same-id pair (call with code + success result) and never re-adds the
+      // rejection evidence.
+      expect(JSON.stringify(requests[1])).not.toContain(REJECTION_MARK);
+      expect(JSON.stringify(requests[1])).not.toContain(badId);
+      expect(JSON.stringify(requests[2])).toContain('CODEMODE_OK_12150');
+      expect(JSON.stringify(requests[2])).not.toContain(REJECTION_MARK);
+      expect(requests[2].messages).toContainEqual(expect.objectContaining({
+        role: 'assistant',
+        content: expect.arrayContaining([expect.objectContaining({
+          type: 'tool_use', id: badId, input: { code: 'return 1' },
+        })]),
+      }));
+
+      // Outbound-only fix: the native session file keeps the original bad
+      // pair verbatim next to the legitimate reuse.
+      const nativeId = handle.id;
+      const original = readFileSync(nativeId, 'utf8');
+      const nativeMessages = original.trim().split('\n').map(line => JSON.parse(line))
+        .filter(entry => entry.type === 'message').map(entry => entry.message);
+      expect(nativeMessages).toContainEqual(expect.objectContaining({
+        role: 'toolResult', toolCallId: badId, isError: true,
+        content: expect.arrayContaining([expect.objectContaining({
+          type: 'text', text: expect.stringContaining(REJECTION_MARK),
+        })]),
+      }));
+      expect(original).toContain('CODEMODE_OK_12150');
+
+      // Assertion 2 (fresh bridge process): first request after reopening the
+      // same session must be clean too — the rejection evidence is replayed
+      // from the persisted branch, not from in-memory state.
+      await handle.close();
+      handle = await agent.startSession({ ...options, resumeSessionId: nativeId });
+      const offsetResumed = seenRequests.length;
+      scriptedResponses.push(anthropicStreamBody('REJECT_REBUILD_12150_RESUME_DONE'));
+      const resumedTurn: AgentEvent[] = [];
+      const resumedDone = (async () => { for await (const event of handle.events()) {
+        resumedTurn.push(event);
+        if (event.type === 'done') return;
+      } })();
+      await handle.send({ type: 'user', content: 'Confirm you can still answer.' });
+      await resumedDone;
+      expect(resumedTurn.filter(event => event.type === 'error')).toEqual([]);
+      const resumedRequests = seenRequests.slice(offsetResumed).map(request => JSON.parse(request.body));
+      expect(resumedRequests).toHaveLength(1);
+      expect(JSON.stringify(resumedRequests[0])).not.toContain(REJECTION_MARK);
+      expect(resumedRequests[0].messages).toContainEqual(expect.objectContaining({
+        role: 'assistant',
+        content: expect.arrayContaining([expect.objectContaining({
+          type: 'tool_use', id: badId, input: { code: 'return 1' },
+        })]),
+      }));
+      // Original history still untouched after the resumed turn.
+      expect(readFileSync(nativeId, 'utf8').startsWith(original)).toBe(true);
+    } finally {
+      await handle?.close();
+      validateRequest = undefined;
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // #9043: unlike the RPC fake, this exercises generated models.json through
   // native Google serialization. The loopback always returns synthetic success;
   // it proves wire compatibility, not real Gemini/Windows App acceptance.
