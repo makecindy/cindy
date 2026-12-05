@@ -2,6 +2,8 @@
 
 辅助模型自定义链可以保存同账号另一台电脑的精确来源。目录、设备栏、可见性与缓存复用 `maker:provider:list` / `ModelSelector`；执行端用原有 `buildTextOneshotPinOptions(..., 'auxiliary')` 生成可执行路线身份。显示目录在隧道中已剥离路由字段，不能据它重新推导 HTTP 能力或把执行端凭据传给控制端。
 
+只有快问快答的插件在显式选型时仍使用本机模型。插件跟随辅助模型链时，短文本按链中保存的精确来源执行。插件正式任务使用既有的远程任务路由保留设备身份。
+
 `maker:utility-text:v1` 是新增的同账号 invoke 通道，版本为 1，支持 `caps`、`run`、`cancel`。不加入共享任务或供应商分享的访客白名单；供应商组和 SSH 不在本次能力范围内。继续要求远控开启、调用电脑未被撤权、模型使用未被关闭、供应商对自己的电脑开放。`caps` 返回执行端本次实例的 `hostEpoch` 和获准的精确 `(providerId, agentKind, model)`，不返回地址或凭据；`run` 带该代次、操作 ID、精确路线、文本及可序列化选项。执行端仍在实际派发前检查目录、停用、凭据与授权；展示快照不是许可。
 
 执行只复用 `requestExplicitUtilityText`，不递归调用执行电脑的默认辅助链，不启动 Agent 或工具循环。业务输出与 `validateResponse` 由发起端接纳后交原调用方保存。systemPrompt 与参考文本保持分开，不传回调函数；v1 一次返回完整文本，不提供流式 token 事件。请求、响应和选项的类型、字节及数值限制由 `packages/device-link/src/remoteUtilityText.ts` 的 parser 定义。

@@ -287,8 +287,12 @@ function runnerDeps(evaluateManualConsent?: () => Promise<GateVerdict>) {
     resolveTarget: currentTarget,
     collect: (request: { reason: LogUploadReason; anchors: number[] }) =>
       collectLogsFromDisk(request),
-    send: (target: LogUploadTarget, meta: LogUploadMeta, records: Parameters<typeof sendLogs>[3]) =>
-      sendLogs({ fetchImpl: outboundFetch }, target, meta, records),
+    send: (
+      target: LogUploadTarget,
+      meta: LogUploadMeta,
+      records: Parameters<typeof sendLogs>[3],
+      options?: Parameters<typeof sendLogs>[4],
+    ) => sendLogs({ fetchImpl: outboundFetch }, target, meta, records, options),
     buildMeta,
     generateUploadCode: () => generateUploadCode((size) => crypto.randomBytes(size), CURRENT_CINDY_REGION),
     markers: ensureMarkerStore(),

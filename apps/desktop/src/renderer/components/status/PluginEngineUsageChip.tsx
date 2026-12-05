@@ -13,7 +13,6 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
-import { DEFAULT_USAGE_CURRENCY } from '../../../shared/regionalMoney';
 import { handOffTabFromCard } from '@/lib/focusTraversal';
 import {
   registerStatusBarCard,
@@ -463,7 +462,7 @@ export function PluginEngineUsageChip({
     ...(mixed ? { identity: title } : {}),
   });
   const account = !deviceId && !hosted && !mixed
-    ? attachCapacityNotesToCard(baseAccount, capacityEstimates, DEFAULT_USAGE_CURRENCY, i18n.language, t)
+    ? attachCapacityNotesToCard(baseAccount, capacityEstimates, i18n.language, t)
     : baseAccount;
 
   const buttonClass = cn(

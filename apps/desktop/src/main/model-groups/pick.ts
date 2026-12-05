@@ -12,6 +12,7 @@ import type {
   ModelGroupTraceWhy,
 } from '../../shared/modelGroups.js';
 import {
+  DEFAULT_MODEL_GROUP_TIER,
   modelGroupCandidateKey,
   modelGroupCandidateRowKey,
   modelGroupWeight,
@@ -73,10 +74,8 @@ export interface ModelGroupCandidateFacts {
   contextWindow?: number | null;
   /** 供应商类型(如 anthropic / openai / google)，用于估算提示缓存 TTL。 */
   providerType?: string | null;
-  /** 本机按量付费来源（个人 API Key / 按量网关，非分享）：Auto 模式下默认归入兜底档，主力池健康时不误烧。 */
+  /** 按量付费来源，用于说明用户设为兜底的来源如何计费。 */
   payAsYouGo?: boolean;
-  /** 来源的默认优先级档位（primary / secondary / fallback）；未传时按 payAsYouGo 推断（true → fallback，否则 primary）。 */
-  defaultTier?: ModelGroupTier;
   /** 该来源当前正在运行的本机任务数（内存实时读，0 表示空闲）。 */
   running?: number;
   /** Route effort supported by this exact provider, model and harness. */
@@ -326,7 +325,7 @@ function pickTightPool<T extends AutoRowInput>(
 
 /**
  * 「自动（expiring）」选路核心（纯函数，无 IO）：
- * 1. 按三档优先级依次落点（用户可在路由里逐个来源调整，未调整时订阅与插件引擎默认主力、企业 BYOK 与分享默认备用、个人按量 API Key 默认兜底）：
+ * 1. 按三档优先级依次落点（所有来源行默认主力，用户可逐行调整）：
  *    主力未 5h 快满 → 备用未 5h 快满 → 主力 5h 快满 → 备用 5h 快满 → 兜底未 5h 快满 → 兜底 5h 快满。
  * 2. 同一档位内按 `pickWithinTier`：快过期富余（>= 2.0× 含工作日/周末活跃修正）优先抢跑，其余按「余量健康度 + 近 14 天本机用量习惯 - 并发负载」综合排序并软轮转。
  */
@@ -413,16 +412,17 @@ export function pickModelGroupCandidate(
     const outerUsesHeadroom = route.strategy === 'headroom';
     const innerUsesHeadroom = candidate.via?.strategy === 'headroom';
     // 引用合并的供应商的那一行展开出来的成员(via)：同一行里按合并的供应商自己的选法挑，「余量最多」时要它自己的余量。
-    const headroom = outerUsesHeadroom || innerUsesHeadroom ? modelGroupHeadroom(fact?.windows ?? null, now) : null;
+    const usesHeadroom = outerUsesHeadroom || innerUsesHeadroom;
+    // A percentage is still displayable when the provider supplies no reset date for pace scoring.
+    const headroom = usesHeadroom || !state?.quota ? modelGroupHeadroom(fact?.windows ?? null, now) : null;
     const remaining = fact?.inner ? fact.inner.headroom : headroom?.left ?? null;
     const quota = headroom?.window ?? state?.quota ?? null;
     const running = typeof fact?.running === 'number' && Number.isFinite(fact.running) && fact.running > 0
       ? Math.floor(fact.running)
       : 0;
     const payAsYouGo = fact?.payAsYouGo === true && quota === null && !fact?.inner;
-    const defaultTier: ModelGroupTier = fact?.defaultTier ?? (payAsYouGo ? 'fallback' : 'primary');
-    const innerTier: ModelGroupTier = candidate.tier ?? defaultTier;
-    const outerTier: ModelGroupTier = candidate.via?.tier ?? innerTier;
+    const innerTier = candidate.tier ?? DEFAULT_MODEL_GROUP_TIER;
+    const outerTier = (candidate.via ?? candidate).tier ?? DEFAULT_MODEL_GROUP_TIER;
     return {
       candidate, index, key: modelGroupCandidateKey(candidate),
       noVision: anyVision && fact?.acceptsImage !== true,

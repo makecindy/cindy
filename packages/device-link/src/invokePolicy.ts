@@ -15,6 +15,7 @@ import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import {
   DL_VOICE_CALL_CHANNEL,
   REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS,
+  REMOTE_REPLY_SEGMENT_TIMEOUT_MS,
   REMOTE_VOICE_CALL_START_TIMEOUT_MS,
 } from './voiceCall.js';
 import {
@@ -311,6 +312,7 @@ export function resolveRemoteInvokeTimeoutMs(
   if (platform === 'desktop') return INVOKE_TIMEOUT_OVERRIDES_MS[channel];
   if (channel === DL_VOICE_CALL_CHANNEL && request && typeof request === 'object' && 'op' in request) {
     const op = (request as { op?: unknown }).op;
+    if (op === 'read-segment') return REMOTE_REPLY_SEGMENT_TIMEOUT_MS;
     if (op === 'start') return REMOTE_VOICE_CALL_START_TIMEOUT_MS;
     if (op === 'audio' || op === 'ping') return REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS;
     return undefined;

@@ -56,6 +56,7 @@ import {
   type ProviderShareGroupState,
   type RemoteAgentTeardownReason,
   PROVIDER_SHARE_GUEST_RUNNING_FIELD,
+  CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   isListMessagePush,
   mapMessageBodies,
@@ -3323,6 +3324,22 @@ function forwardProviderGroupChange(
 }
 
 function forwardPush(channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
+  // This card is for one phone only, not every subscriber. No offline queue or
+  // recovery scheduling: pending-interaction snapshots already restore it.
+  if ((channel === MAKER_PUSH.INTERACTION_REQUEST || channel === MAKER_PUSH.INTERACTION_DISMISSED)
+      && payload && typeof payload === 'object' && 'phoneDiagnosticTarget' in payload) {
+    const { phoneDiagnosticTarget: dst, ...outgoing } = payload as {
+      phoneDiagnosticTarget: unknown; sessionId?: string; request?: { kind?: string };
+    };
+    if (typeof dst === 'string' && isCatalogPeerAllowed(dst, readDeviceLinkSettings())
+        && (channel === MAKER_PUSH.INTERACTION_DISMISSED || outgoing.request?.kind === 'phone_diagnostics')
+        && activeClient && subscriptions.controllerHasTopic(dst, `session:${outgoing.sessionId}`)
+        && subscriptions.controllerSupports(dst, CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1)
+        && captureInboundController(dst)() && canUsePeerDataPath(activeClient, dst)) {
+      try { activeClient.sendPush(dst, channel, outgoing, ownerStamp); } catch { /* snapshot recovery only */ }
+    }
+    return;
+  }
   remoteExecutionTracker.observeBroadcast(channel, payload);
   if (
     channel === PROVIDER_GROUP_CHANGED_CHANNEL

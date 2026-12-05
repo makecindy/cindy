@@ -8,12 +8,16 @@ import { randomBytes } from 'node:crypto';
 import { createFileReadQueue } from '@cindy/device-link';
 import { HTML_SNAPSHOT_CSP, withSnapshotHtmlCsp } from '@cindy/maker-shared/file-preview';
 import type { DirEntry } from '@cindy/file-browser-core';
-import { toWorkdirRel } from '../../shared/workdirPath.js';
 
 export interface HtmlPreviewArgs {
   origin:
     | { kind: 'local' }
-    | { kind: 'device'; deviceId: string }
+    | {
+        kind: 'device';
+        deviceId: string;
+        /** 二跳(Desktop A → Desktop B → SSH):被控端上的 SSH 会话上下文。 */
+        ssh?: { sessionId: string; remoteHostId: string };
+      }
     | { kind: 'ssh'; remoteHostId: string };
   workdir: string;
   absPath: string;
@@ -116,7 +120,9 @@ export function previewLocation(args: HtmlPreviewArgs): { root: string; entry: s
     throw new Error('BAD_ARGS');
   if (args.origin.kind === 'device' && !args.origin.deviceId) throw new Error('BAD_ARGS');
   if (args.origin.kind === 'ssh' && !args.origin.remoteHostId) throw new Error('BAD_ARGS');
-  const p = /^[A-Za-z]:[\\/]|^\\\\/.test(args.absPath) ? path.win32 : path.posix;
+  const isWinPath = /^[A-Za-z]:[\\/]|^\\\\/.test(args.absPath);
+  if (args.origin.kind === 'ssh' && isWinPath) throw new Error('BAD_ARGS');
+  const p = isWinPath ? path.win32 : path.posix;
   if (
     !p.isAbsolute(args.absPath) ||
     !/\.(html?|xhtml)$/i.test(args.absPath) ||
@@ -124,9 +130,8 @@ export function previewLocation(args: HtmlPreviewArgs): { root: string; entry: s
   ) {
     throw new Error('BAD_ARGS');
   }
-  if (args.origin.kind === 'ssh' && !toWorkdirRel(args.workdir, args.absPath))
-    throw new Error('OUTSIDE_WORKDIR');
-  return { root: p.dirname(args.absPath), entry: p.basename(args.absPath) };
+  const normalized = p.resolve(args.absPath);
+  return { root: p.dirname(normalized), entry: p.basename(normalized) };
 }
 
 /** Fetch only requested resources. A failed resource never invalidates another page. */

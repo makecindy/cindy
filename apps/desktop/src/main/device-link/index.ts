@@ -273,6 +273,7 @@ import {
   noteProviderShareAccessFailure,
   notifyReceivedShareCatalogChanged,
   PROVIDER_SHARE_UNAVAILABLE_MESSAGE,
+  resolveRemoteAgentTarget,
   resolveRemoteAgentTargetWhenReady,
 } from './providerShareGuest.js';
 import {
@@ -307,7 +308,7 @@ import {
   onLinkedProviderShareSocketState, setLinkedShareControlTransport, waitLinkedProviderShareSocket, wakeLinkedProviderShares,
 } from './agentNetLinkedShares.js';
 import { createLinkedShareUpgradeController, type LinkedShareUpgradeController } from './linkedShareUpgrade.js';
-import { isAgentNetActive, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes,
+import { isAgentNetActive, agentNetTransportCapabilities, agentNetAllowsLegacy, agentNetRequiresEncryption, createAgentNetOrLegacySocket, noteAgentNetIdentityRefused, noteOfficialAgentNetRemoved, rejoinOfficialAgentNet, agentNetSelectionKey, agentNetShouldUseLegacyPeer, agentNetShouldProbeLegacyPeer, agentNetPeerSnapshot, agentNetPeerRoutes,
   agentNetTransportAttestation, verifyAgentNetTransportAttestation, agentNetPrefersPrimary, useAgentNetSessions, agentNetSession,
   agentNetPeerRoute, agentNetRelayStalled, agentNetPeerConnectedAt, connectAgentNetSessionPeer, agentNetPeerState, agentNetNotifyCoverage, agentNetListedPhones, agentNetNetworkChanged, agentNetRelayConnected, onAgentNetRelayChange, onAgentNetPathChange, agentNetRelayRoute, setAgentNetDuplicateIdentityCooldown, setAgentNetPendingScopedSocket } from './agentNetRuntime.js';
 import { AgentNetSessionLinks, agentNetSessionLane, outboundOnSession, routeSessionPeers, type PeerLinks } from '@cindy/agent-net';
@@ -1747,7 +1748,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
     ...connectionOptions,
     transportAllowed: agentNetAllowsLegacy,
     directRuntime: desktopDirectRuntime,
-    transportCapabilities: () => isAgentNetActive() ? ['agent-net-node-v2'] : [],
+    transportCapabilities: agentNetTransportCapabilities,
     transportAttestation: agentNetTransportAttestation,
     verifyTransportAttestation: verifyAgentNetTransportAttestation,
     isPeerBusy: hasRemoteInvokeWorkForPeer,
@@ -3940,7 +3941,7 @@ export async function remoteInvoke(
   deviceId: string,
   channel: string,
   args: unknown[],
-  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true },
+  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main'; liveProviderMetadata?: true },
 ): Promise<InvokeResultPayload> {
   if (options?.liveProviderMetadata) return remoteInvokeLive(deviceId, channel, args, { ...options, noResultCache: true });
   const closeEpoch = getRemoteLinkCloseEpoch(deviceId);
@@ -3954,7 +3955,7 @@ export async function remoteInvoke(
 
 async function remoteInvokeLive(
   deviceId: string, channel: string, args: unknown[],
-  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' },
+  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' },
 ): Promise<InvokeResultPayload> {
   options?.preSend?.();
   assertNotStandby();
@@ -3974,6 +3975,17 @@ async function remoteInvokeLive(
     assertLinkNotClosedSinceStart();
     options?.preSend?.();
   };
+  if (options?.cancelBeforeWrite) {
+    options.cancelBeforeWrite.throwIfAborted();
+    // A one-off retry may use an existing link only. Do not join startup,
+    // restore a closed link, or cross the daemon's local cancellation boundary.
+    const readyClient = client;
+    if (isDelegatedToLiveDaemon() || !readyClient?.isLinkReady(deviceId) || readyClient.needsLinkRecovery(deviceId)) {
+      throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready link');
+    }
+    return readyClient.invoke(deviceId, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
+      { ...options, diagnosticSource: options.diagnosticSource ?? 'main', preSend });
+  }
   // Cleanup is best effort over the existing link. A late file/terminal close must never
   // reopen the remote session just to dispose its now-unwanted allocation.
   if (
@@ -4095,7 +4107,7 @@ function notifyRemotePushChannel(deviceId: string, channel: string, payload?: un
 }
 
 type BackgroundInvokeOptions = {
-  preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; noResultCache?: boolean; liveProviderMetadata?: true; ownFreshness?: true;
+  preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; noResultCache?: boolean; liveProviderMetadata?: true; ownFreshness?: true;
 };
 
 export async function remoteBackgroundInvoke(
@@ -4117,7 +4129,9 @@ export async function remoteBackgroundInvoke(
   const retained = shareId ? findReceivedShareForExecution(shareId) : null;
   const deviceId = retained?.status === 'active'
     ? providerShareHostPeer(retained.shareId, retained.hostDeviceId)
-    : await resolveRemoteAgentTargetWhenReady(agentDeviceId);
+    : options?.cancelBeforeWrite
+      ? resolveRemoteAgentTarget(agentDeviceId)
+      : await resolveRemoteAgentTargetWhenReady(agentDeviceId);
   assertCurrent();
   options?.preSend?.();
   const shared = deviceId !== agentDeviceId || parseProviderSharePeer(deviceId)?.role === 'host';
@@ -4238,6 +4252,7 @@ async function backgroundInvokeDevice(deviceId: string, channel: string, args: u
 
 async function backgroundInvokeDeviceLive(deviceId: string, channel: string, args: unknown[], options?: BackgroundInvokeOptions): Promise<InvokeResultPayload> {
   options?.preSend?.();
+  if (options?.cancelBeforeWrite) return remoteInvokeLive(deviceId, channel, args, options);
   const needsOpen = isDelegatedToLiveDaemon()
     ? !daemonOutboundLinks.has(deviceId)
     : (!client?.isLinkReady(deviceId) || canUpgradeLinkedShareBackgroundLink(deviceId));

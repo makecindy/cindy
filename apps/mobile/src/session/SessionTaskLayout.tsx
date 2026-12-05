@@ -122,10 +122,11 @@ export function SessionTaskLayout({ children }: {
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
   ): SessionRemovalAdvanceHandle | null => {
-    if (!persistentRef.current) return null;
+    if (!persistentRef.current && !options?.returnToParent) return null;
     const isCurrent = () => focusedRef.current && isSameSessionRemovalTarget(currentSessionIdentityRef.current, target);
     if (!isCurrent()) return null;
-    const before = sessionRemovalBridgeRef.current.readSnapshot?.({ includeArchived: options?.includeArchived });
+    const before = options?.returnToParent ? undefined
+      : sessionRemovalBridgeRef.current.readSnapshot?.({ includeArchived: options?.includeArchived });
     const targetKey = sessionRemovalIdentityKey(target);
     const token = {};
     let activeTokens = pendingLocalRemovalsRef.current.get(targetKey);
@@ -152,6 +153,10 @@ export function SessionTaskLayout({ children }: {
         settled = true;
         releasePendingRemoval();
         if (!isCurrent()) return false;
+        if (options?.returnToParent) {
+          options.returnToParent();
+          return true;
+        }
         const live = persistentRef.current ? sessionRemovalBridgeRef.current.readSnapshot?.({
           includeArchived: options?.includeArchived,
           excludedTarget: target,

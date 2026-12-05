@@ -1,5 +1,6 @@
 import { modelInterfacesError } from './modelInterfaceContract.js';
 import { parseModelDisplayPricing } from './modelDisplayPricing.js';
+import { parseModelAccessExchangeRate } from './modelAccessExchangeRate.js';
 import {
   validModelMetadata,
   expandedRegistryEntries,
@@ -819,7 +820,7 @@ export function parseListModelsResponse(
   if (value.schemaVersion === MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION) {
     const unknownField = unknownFieldError(
       value,
-      ["schemaVersion", "accountTier", "models"],
+      ["schemaVersion", "accountTier", "models", "exchangeRate"],
       "response",
     );
     if (unknownField) return fail(unknownField);
@@ -872,10 +873,13 @@ export function parseListModelsResponse(
         ...(canSwitch ? { silentSwitch: true } : {}),
       });
     }
+    // Reference data negotiated by `exchange_rate`; a bad value only drops the rate.
+    const exchangeRate = parseModelAccessExchangeRate(value.exchangeRate);
     return ok({
       schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
       accountTier: value.accountTier,
       models,
+      ...(exchangeRate ? { exchangeRate } : {}),
     } as ListModelsResponse);
   }
   const unknownField = unknownFieldError(

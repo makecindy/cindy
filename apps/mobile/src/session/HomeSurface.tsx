@@ -368,6 +368,7 @@ import { useStableValue } from '@/utils/useStableValue';
 import { useMinuteNow } from '@/utils/useMinuteNow';
 import { automationGroupPreview } from '@/session/automationGroupPreview';
 import {
+  clearConfirmedScheduleRunReads,
   getScheduleIndexInvalidationVersion,
   invalidateOfflineScheduleIndexFailureFor,
   invalidateRunningSessionScheduleEntries,
@@ -928,6 +929,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           : (session.canonicalDeviceId ?? session.deviceLinkDeviceId),
         source: session.source,
       }, options) ?? null,
+    onMarkedRead: (sessionId, runIds) => {
+      setScheduleIndex((prev) => clearConfirmedScheduleRunReads(prev, sessionId, runIds));
+    },
   });
   // 实测 header 高度(onLayout),用于下拉菜单定位;字体放大等导致 header 超过 HOME_HEADER_MIN_HEIGHT 时不再错位。
   const [headerHeight, setHeaderHeight] = useState<number | null>(null);
@@ -1280,7 +1284,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         );
         return fetched && typeof fetched.id === 'string' ? fetched : null;
       },
-      isRunning: (sessionId) => remoteSessionStore.getSessionRunStatus(sessionId).isRunning,
+      isRunning: (sessionId) =>
+        remoteSessionStore.getSessionRunStatus(sessionId).isRunning
+        || remoteSessionStore.getSessionLiveActivity(sessionId)?.phase === 'running',
       checkActiveBoundAutomation: async (_targetDeviceId, session) => {
         const result = await loadActiveScheduleTargets();
         if (!result.ok) return result.transient ? 'transient' : 'unknown';
@@ -1334,6 +1340,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         });
       },
       notifyRejected: (intent, reason: OfflineInboxReplayRejectReason) => {
+        if (reason === 'complete-failed') {
+          Alert.alert(t('devices.list.alert.actionFailed'));
+          return;
+        }
         const title = intent.sessionTitle || t('session.menu.unnamedTitle');
         const key =
           reason === 'dirty-worktree'
@@ -3075,11 +3085,20 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     });
     return () => subscription.remove();
   }, []);
+  const inboxCompletePreviewIds = remoteSessionStore.getInboxCompletePreviewIds();
   const inboxSectionsRaw = useMemo(
     () => (taskListMode === 'inbox'
-      ? buildInboxHomeSections(filteredHome, EMPTY_INBOX_COLLAPSED, priorityContext, inboxNow, orcaLeadFollowingKeys, projectAliases)
+      ? buildInboxHomeSections(
+          filteredHome,
+          EMPTY_INBOX_COLLAPSED,
+          priorityContext,
+          inboxNow,
+          orcaLeadFollowingKeys,
+          projectAliases,
+          inboxCompletePreviewIds,
+        )
       : null),
-    [taskListMode, filteredHome, priorityContext, inboxNow, orcaLeadFollowingKeys, projectAliases],
+    [taskListMode, filteredHome, priorityContext, inboxNow, orcaLeadFollowingKeys, projectAliases, inboxCompletePreviewIds],
   );
   const inboxPendingCount = inboxSectionsRaw?.find(section => section.key === 'inbox-inbox')?.data.length ?? 0;
   const sortedHomeSections = useMemo(

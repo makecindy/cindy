@@ -60,7 +60,19 @@
     "loadFailed": "未能讀取追問。請檢查電腦連線；舊版電腦端需要更新後才能使用。",
     "createFailed": "未能建立追問，主任務保持不變。",
     "unsupported": "這台電腦暫不支援追問，請更新電腦端。",
-    "waitForReply": "請等主任務完成第一則回覆後再建立追問。"
+    "waitForReply": "請等主任務完成第一則回覆後再建立追問。",
+    "close": "關閉側邊追問",
+    "closeShort": "關閉追問",
+    "closeItem": "關閉{{item}}",
+    "closeConfirmTitle": "關閉側邊追問？",
+    "closeConfirmBody": "關閉後將移除這則追問記錄，主任務不受影響。",
+    "closePendingBody": "這則追問尚未建立完成，關閉後將捨棄草稿，主任務不受影響。",
+    "closeConfirmAction": "關閉追問",
+    "closePromotedTitle": "關閉並封存這則追問？",
+    "closePromotedBody": "任務清單中的這則追問也會封存。",
+    "closePromotedRunningBody": "任務清單中的這則追問也會封存，協作 Worker 將停止。",
+    "closePromotedAction": "關閉並封存",
+    "closeFailed": "關閉側邊追問失敗，請稍後重試。"
   },
   "leaveWhileUploading": {
     "title": "放棄傳送？",
