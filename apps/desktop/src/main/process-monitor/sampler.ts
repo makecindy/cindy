@@ -80,6 +80,7 @@ const AGENT_KIND_TO_USAGE_KIND: Record<MonitoredAgentKind, ProcessUsageKind> = {
   codex: 'agent-codex',
   pi: 'agent-pi',
   acp: 'agent-acp',
+  script: 'agent-script',
 };
 
 export interface ProcessMonitorSampler {
@@ -214,7 +215,11 @@ export function createProcessMonitorSampler(
       const registration = deps.resolveAgentProcessRegistration?.(row.pid) ?? null;
       const kind: MonitoredAgentKind | null =
         deps.classify(row.cmdLineLower) ??
-        (registration?.kind === 'acp' && isAcpHarnessCmd(row.cmdLineLower) ? 'acp' : null);
+        (registration?.kind === 'script'
+          ? 'script'
+          : registration?.kind === 'acp' && isAcpHarnessCmd(row.cmdLineLower)
+            ? 'acp'
+            : null);
       if (!kind) continue;
       const registrationMatchesKind = registration?.kind === kind;
       const registeredRole = registrationMatchesKind ? registration.role : null;
@@ -229,8 +234,12 @@ export function createProcessMonitorSampler(
         memoryKb += member.memoryKb;
         if (!isOsHelperProcess(member)) processCount += 1;
       }
+      // 常驻脚本与 task-host 一样由本进程实际 spawn 并登记，允许从面板终止；
+      // 其余角色仍不提供终止授权。
       const terminable =
-        row.startIdentity != null && registrationMatchesKind && registeredRole === 'task-host';
+        row.startIdentity != null &&
+        registrationMatchesKind &&
+        (registeredRole === 'task-host' || (kind === 'script' && registeredRole === 'control-plane-service'));
       const liveSessionId =
         registrationMatchesKind ? registration?.sessionId ?? null : null;
       // 标题解析在后台进行（不阻塞采样帧）：首帧可能还没有，下一帧生效；
@@ -240,7 +249,7 @@ export function createProcessMonitorSampler(
       entries.push({
         pid: row.pid,
         kind: AGENT_KIND_TO_USAGE_KIND[kind],
-        label: kind === 'acp' && registrationMatchesKind ? registration?.label ?? null : null,
+        label: (kind === 'acp' || kind === 'script') && registrationMatchesKind ? registration?.label ?? null : null,
         cpuPercent,
         memoryKb,
         processCount,

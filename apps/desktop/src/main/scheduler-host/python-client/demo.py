@@ -4,6 +4,10 @@
 拷走 protocol.py / maker_client.py / demo.py 后修改 demo 即可接入。运行方式见
 同目录 README.md。
 
+本脚本是**一次性模式**模板（触发 → 跑完 → `emit_complete` → 退出）。自动化
+持续运行（常驻事件循环）请改用 `demo_resident.py`；旧拷贝的 protocol.py /
+maker_client.py 没有 `run_events`，不能用于持续运行，需从本目录取新版。
+
 演示三件事:
   1. 读取 host 下发的任务上下文(scheduleId / runId / workingDir 等)
   2. 按任务授予的能力调 host RPC(未授权时优雅降级,不让整轮失败)

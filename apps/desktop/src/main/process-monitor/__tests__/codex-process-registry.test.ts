@@ -46,6 +46,13 @@ describe('codex process registry', () => {
     expect(resolveAgentProcessRegistration(202)).toBeNull();
   });
 
+  it('resident 脚本执行体以 script 类型和自动化名登记，撤销后从面板数据消失', () => {
+    const dispose = registerAgentProcess(205, 'script', 'control-plane-service', null, undefined, '夜间巡检');
+    expect(resolveAgentProcessRegistration(205)).toMatchObject({ kind: 'script', label: '夜间巡检' });
+    dispose();
+    expect(resolveAgentProcessRegistration(205)).toBeNull();
+  });
+
   it('登记的宿主 sessionId 随登记可查;未传时为 null,换 spawn 时随新值替换', () => {
     registerAgentProcess(203, 'pi', 'task-host');
     expect(resolveAgentProcessRegistration(203)?.sessionId).toBeNull();
