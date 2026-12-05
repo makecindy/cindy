@@ -6894,7 +6894,7 @@ function CCAgentSessionContent({
     ? dismissedErrorTailMsg.clientId
     : null;
   const reselectFailedModel = !readOnly && !remoteWritesBlocked && session?.source !== 'review'
-    && storedAgentSwitchIntent?.preparation === 'failed' ? sharedTaskRecovery.openModelPicker : undefined;
+    ? sharedTaskRecovery.openModelPicker : undefined;
   const queueNotices = <>
             {/* Error display.
               - agentKind 传到 ErrorBanner 让 codex 401 / Missing bearer 不仅在远端

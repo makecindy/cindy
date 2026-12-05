@@ -1285,6 +1285,12 @@
       "settings": "조작",
       "sound": "소리",
       "showConnectionInfo": "화면에 연결 정보 표시",
+      "connectionRoute": "경로 선택",
+      "routeAuto": "자동",
+      "routeDirect": "직접",
+      "routeRelay": "중계",
+      "connectionRouteHint": "자동은 네트워크 상태에 따라 경로를 선택합니다. 지역 간 직접 연결이 느릴 때 중계로 전환하세요.",
+      "connectionRouteRelayUnavailable": "이 네트워크에 중계가 구성되어 있지 않아 직접 연결로 전환했습니다.",
       "fullscreen": "전체 화면",
       "exitFullscreen": "전체 화면 종료",
       "fps": "프레임 속도",
@@ -1864,7 +1870,7 @@
       "deviceOnline": "온라인",
       "deviceBusy": "사용 중",
       "deviceSeen": "마지막 접속: {{time}}",
-      "devicesRemoteSettings": "원격 제어 설정",
+      "devicesManage": "기기 관리",
       "gateTitle": "로그인하면 남은 양을 볼 수 있어요",
       "gateBody": "Cindy에 로그인하거나 로그인 건너뛰기를 선택하면 여기에 구독 남은 양과 오늘 사용량이 표시돼요.",
       "settings": "관리",
@@ -13496,7 +13502,10 @@
         "label": "동반자 멘션",
         "allBots": "모든 동반자",
         "groupBuddyTag": "그룹 동반자",
-        "allBotsHint": "동반자만"
+        "allBotsHint": "동반자만",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "1:1 채팅 열기",
+        "copyName": "이름 복사"
       },
       "composer": {
         "label": "그룹 채팅 메시지",
@@ -16347,7 +16356,7 @@
         "free": "기간 한정 무료",
         "discount": "{{percent}}% 절약",
         "perMillion": "모델 표준 가격",
-        "fixedFx": "고정 환율 1 USD = 6.7 CNY 기준 추정",
+        "fixedFx": "참고 환율 기준 추정",
         "subscriptionEstimate": "가치 추정치이며 실제 청구 금액이 아닙니다",
         "discountedVsStandard": "할인 중 · 표준가 대비 {{percent}}% 절약"
       },
@@ -17656,6 +17665,7 @@
       "failed": "이미지를 생성하지 못했습니다. 다시 시도해 주세요"
     },
     "errorBanner": {
+      "companionModelRequired": "이 채팅에 사용 가능한 모델을 선택하거나, 주 컴퓨터의 설정 → 모델 제공자 → 스마트 라우팅에서 동반자의 모델을 설정한 뒤 원래 메시지를 다시 시도하세요.",
       "codexHelperUnavailable": "이 작업에서 cindy_helper가 활성화되어 있지만 사용할 수 없습니다. 작업 결과를 보고하지 못할 수 있습니다.",
       "codexHelperUnverified": "이 작업에서 cindy_helper를 사용할 수 있는지 확인하지 못했습니다. 작업 결과를 보고하지 못할 수 있습니다.",
       "requestFormatError": "앱이 보낸 요청 형식에 문제가 있어 답변을 완료하지 못했습니다.",
@@ -22597,7 +22607,7 @@
       "upstreamResponseIdleTimeout": "모델이 오랫동안 응답하지 않아 무한 대기를 막기 위해 이번 턴을 자동으로 중단했습니다. 완료된 도구 호출은 유지되며, 다음 메시지를 보내 계속할 수 있습니다.",
       "codexHistoryOversized": "이미지 기록이 너무 커서 자동으로 이어가지 못했습니다. “계속”을 보내면 Cindy가 현재 작업을 이어갑니다.",
       "codexHistoryOversizedRemote": "이 작업의 기록에 너무 큰 이미지가 있어 원격 압축을 끝낼 수 없습니다. Codex를 실행 중인 기기에서 이 작업을 연 뒤 다시 보내세요. Cindy가 해당 이미지를 생략하고 계속합니다.",
-      "codexCompactionNotConverging": "Codex가 컨텍스트를 반복해서 압축해도 크기가 줄지 않아, 무한 반복을 막기 위해 이번 턴을 멈췄습니다. 줄어들지 않는 부분은 고정 설명과 도구 정의입니다. 새 세션을 시작해서 계속하세요.",
+      "codexCompactionNotConverging": "Codex가 컨텍스트를 반복해서 압축해도 보고된 크기가 충분히 줄지 않아, 반복을 막기 위해 이번 턴이 자동으로 중단되었습니다. 원인은 아직 확인되지 않았습니다.",
       "codexCompactionNotConvergingModelSwitch": "Codex가 컨텍스트를 반복해서 압축해도 크기가 줄지 않아 이번 턴을 멈췄습니다. 이 작업은 중간에 모델을 바꿨고, Codex는 바꾸기 전의 한도로 판단하고 있습니다. 원래 모델로 되돌리거나 새 세션을 시작해서 계속하세요.",
       "turnNoEventTimeout": "이번 턴에서 오랫동안 아무런 진행이 없어(모델·도구·백그라운드 프로세스 모두 무응답) 무한 대기를 막기 위해 자동으로 중단했습니다. 다음 메시지를 보내 계속할 수 있습니다.",
       "toolUseLoopDetected": "모델이 도구 호출을 너무 많이 반복하여 무한 루프를 방지하기 위해 이번 턴을 중지했습니다. 새 메시지를 보내 계속할 수 있습니다.",

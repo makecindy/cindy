@@ -1913,6 +1913,25 @@ describe('computer mcp integration', () => {
     expect(mcpCallToolMock.mock.calls.filter(([request]) => request.name === 'type_text')).toHaveLength(1);
   });
 
+  // Bench 2026-12-05: Finder's AXOpen on a folder navigated but the driver (0.45) reported
+  // tool_invocation_failed "returned -25205", so the agent saw a failure and its observe was
+  // skipped. Adapter entry, unit tier: errors AppKit returns from an action it performed are
+  // uncertain; errors that mean the request never reached the app stay plain failures.
+  it.each([
+    ['AXOpen', -25205, true],
+    ['AXPress', -25200, true],
+    ['AXPress', -25206, true],
+    ['AXPress', -25204, false],
+    ['AXPress', -25202, false],
+  ])('classifies %s returning %i as outcome unknown: %s', async (action, code, unknown) => {
+    mcpCallToolMock.mockResolvedValue({
+      isError: true,
+      content: [{ type: 'text', text: `AX action failed: AXUIElementPerformAction(${action}) returned ${code}` }],
+    });
+    await expect(callComputerDriverTool('click', { pid: 1, window_id: 2, element_index: 3 }, { sessionId: `ax-error-${code}` }))
+      .rejects.toMatchObject({ outcomeUnknown: unknown });
+  });
+
   it('stops long input on malformed successful output and never sends the next chunk', async () => {
     mcpListToolsMock.mockResolvedValue({
       tools: [

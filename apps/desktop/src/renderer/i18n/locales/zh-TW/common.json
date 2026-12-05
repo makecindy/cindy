@@ -1285,6 +1285,12 @@
       "settings": "操作",
       "sound": "聲音",
       "showConnectionInfo": "在畫面上顯示連線資訊",
+      "connectionRoute": "路線選擇",
+      "routeAuto": "自動",
+      "routeDirect": "直連",
+      "routeRelay": "中繼",
+      "connectionRouteHint": "自動依網路狀況選路；跨境直連卡頓時可切換至中繼。",
+      "connectionRouteRelayUnavailable": "目前網路未設定中繼，已自動退回直連。",
       "fullscreen": "全螢幕",
       "exitFullscreen": "結束全螢幕",
       "fps": "影格率",
@@ -1864,7 +1870,7 @@
       "deviceOnline": "線上",
       "deviceBusy": "忙碌",
       "deviceSeen": "最後上線：{{time}}",
-      "devicesRemoteSettings": "遠端控制設定",
+      "devicesManage": "裝置管理",
       "gateTitle": "登入後查看餘量",
       "gateBody": "在 Cindy 裡登入，或選擇跳過登入，這裡就會顯示訂閱餘量和今天的用量。",
       "settings": "管理",
@@ -13496,7 +13502,10 @@
         "label": "點名夥伴",
         "allBots": "所有夥伴",
         "groupBuddyTag": "群夥伴",
-        "allBotsHint": "僅夥伴"
+        "allBotsHint": "僅夥伴",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "開啟私聊",
+        "copyName": "複製名稱"
       },
       "composer": {
         "label": "群聊訊息",
@@ -16346,7 +16355,7 @@
         "free": "限時免費",
         "discount": "立省 {{percent}}%",
         "perMillion": "模型標準價格",
-        "fixedFx": "按固定匯率 1 USD = 6.7 CNY 約算",
+        "fixedFx": "按參考匯率約算",
         "subscriptionEstimate": "價值估算，不代表實際帳單",
         "discountedVsStandard": "折扣中，較標準價省 {{percent}}%"
       },
@@ -17655,6 +17664,7 @@
       "failed": "圖片生成失敗，請重試"
     },
     "errorBanner": {
+      "companionModelRequired": "為此對話選擇可用模型，或到主力電腦的「設定 → 模型供應商 → 智慧路由 → 夥伴的模型」設定後重試原訊息。",
       "codexHelperUnavailable": "此任務已啟用 cindy_helper，但目前無法使用，任務結果可能無法回傳。",
       "codexHelperUnverified": "未能確認此任務的 cindy_helper 是否可用，任務結果可能無法回傳。",
       "requestFormatError": "應用程式送出的請求格式有誤，本次回覆未能完成。",
@@ -22597,7 +22607,7 @@
       "upstreamResponseIdleTimeout": "模型長時間沒有任何響應，本輪已自動中斷以免無限等待。已完成的工具呼叫都保留，可以直接發下一條訊息繼續。",
       "codexHistoryOversized": "圖片歷史太大，沒能自動恢復。請傳送「繼續」，Cindy 會接著完成目前任務。",
       "codexHistoryOversizedRemote": "這段歷史裡有過大的圖片，遠端壓縮送不出去。請在執行 Codex 的那台電腦上打開任務後再傳送，Cindy 會自動略去這些圖片並繼續。",
-      "codexCompactionNotConverging": "Codex 反覆壓縮上下文，但占用沒有降下來，這一輪已停止，避免一直循環。占空間的是固定說明和工具定義，壓縮去不掉。請新開一個任務繼續。",
+      "codexCompactionNotConverging": "Codex 反覆壓縮上下文，但回報的占用未能明顯降低，這一輪已自動停止，避免一直循環。原因尚未確定。",
       "codexCompactionNotConvergingModelSwitch": "Codex 反覆壓縮上下文，但占用沒有降下來，這一輪已停止。這個任務中途切換過模型，Codex 仍按切換前的上下文上限判斷。請切回原模型，或新開一個任務後再繼續。",
       "turnNoEventTimeout": "本輪長時間沒有任何進展（模型、工具與背景處理程序都沒有動靜），已自動中斷以免無限等待。可以直接發下一條訊息繼續。",
       "toolUseLoopDetected": "模型重複呼叫工具次數過多，Cindy 已停止這一輪以避免無限迴圈。可以傳送新訊息繼續。",

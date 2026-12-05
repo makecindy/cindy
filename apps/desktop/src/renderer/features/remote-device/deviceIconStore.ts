@@ -11,14 +11,10 @@
 import { useSyncExternalStore } from 'react';
 import { isCloudDeviceId } from '@cindy/device-link';
 import {
-  DEVICE_PRESET_ICON_IDS,
-  isDeviceCustomImage,
-  isDevicePresetIcon,
+  DEVICE_CUSTOM_ICON_MAX_DEVICES,
   isValidDeviceCustomIcon,
   type DeviceCustomIcon,
-  type DeviceCustomImage,
-  type DevicePresetIcon,
-} from '@cindy/maker-shared/device-icons';
+} from '../../../shared/deviceIconPresets';
 import {
   getDataOwnerGeneration,
   subscribeDataOwnerGeneration,
@@ -26,7 +22,7 @@ import {
 
 const ICON_STORAGE_PREFIX = 'cindy.remoteDevices.icons.v1:';
 const CLOUD_IDS_STORAGE_PREFIX = 'cindy.remoteDevices.cloudIds.v1:';
-const MAX_STORED_DEVICES = 200;
+const MAX_STORED_DEVICES = DEVICE_CUSTOM_ICON_MAX_DEVICES;
 
 export {
   DEVICE_PRESET_ICON_IDS,
@@ -36,7 +32,7 @@ export {
   type DeviceCustomIcon,
   type DeviceCustomImage,
   type DevicePresetIcon,
-};
+} from '../../../shared/deviceIconPresets';
 
 export function currentDeviceIconAccountKey(): string {
   return getDataOwnerGeneration().dataOwnerId?.trim() || 'local';
@@ -259,7 +255,35 @@ export function useIsOfficialCloudDevice(deviceId: string | null | undefined): b
   );
 }
 
+export interface DeviceIconPreferences {
+  accountKey: string;
+  icons: IconMap;
+  cloudIds: readonly string[];
+}
+
+let lastPreferences: DeviceIconPreferences | null = null;
+
+function getPreferences(): DeviceIconPreferences {
+  const accountKey = currentDeviceIconAccountKey();
+  const icons = getIconMapForAccount(accountKey);
+  const cloudIds = getCloudIdsForAccount(accountKey);
+  if (
+    lastPreferences?.accountKey !== accountKey ||
+    lastPreferences.icons !== icons ||
+    lastPreferences.cloudIds !== cloudIds
+  ) {
+    lastPreferences = { accountKey, icons, cloudIds };
+  }
+  return lastPreferences;
+}
+
+/** 当前账号的全部图标偏好（自定义图标 + 已知官方云主机），供同步给菜单栏面板。 */
+export function useDeviceIconPreferences(): DeviceIconPreferences {
+  return useSyncExternalStore(subscribe, getPreferences, getPreferences);
+}
+
 export function __resetDeviceIconStoreForTests(): void {
+  lastPreferences = null;
   iconCache.clear();
   cloudIdCache.clear();
   listeners.clear();

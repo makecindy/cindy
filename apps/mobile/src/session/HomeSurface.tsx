@@ -1292,7 +1292,9 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         );
         return fetched && typeof fetched.id === 'string' ? fetched : null;
       },
-      isRunning: (sessionId) => remoteSessionStore.getSessionRunStatus(sessionId).isRunning,
+      isRunning: (sessionId) =>
+        remoteSessionStore.getSessionRunStatus(sessionId).isRunning
+        || remoteSessionStore.getSessionLiveActivity(sessionId)?.phase === 'running',
       checkActiveBoundAutomation: async (_targetDeviceId, session) => {
         const result = await loadActiveScheduleTargets();
         if (!result.ok) return result.transient ? 'transient' : 'unknown';

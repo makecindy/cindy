@@ -55,6 +55,9 @@ export type DevicePresetIcon = (typeof DEVICE_PRESET_ICON_IDS)[number];
 export type DeviceCustomImage = `data:image/png;base64,${string}`;
 export type DeviceCustomIcon = DevicePresetIcon | DeviceCustomImage;
 
+export const DEVICE_CUSTOM_ICON_MAX_DEVICES = 200;
+export const DEVICE_CUSTOM_IMAGE_MAX_LENGTH = 16_384;
+
 const PRESET_SET: ReadonlySet<string> = new Set(DEVICE_PRESET_ICON_IDS);
 
 export function isDevicePresetIcon(value: unknown): value is DevicePresetIcon {
@@ -65,7 +68,7 @@ export function isDevicePresetIcon(value: unknown): value is DevicePresetIcon {
 export function isDeviceCustomImage(value: unknown): value is DeviceCustomImage {
   return (
     typeof value === 'string' &&
-    value.length <= 16_384 &&
+    value.length <= DEVICE_CUSTOM_IMAGE_MAX_LENGTH &&
     (value.length - 22) % 4 === 0 &&
     /^data:image\/png;base64,iVBORw0KGgoAAAANSUhEUgAAADAAAAAw[A-Za-z0-9+/]+={0,2}$/.test(value)
   );
