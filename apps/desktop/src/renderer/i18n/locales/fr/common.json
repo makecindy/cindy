@@ -3358,17 +3358,21 @@
         "localHint": "Les services de compte Cindy sont indisponibles hors connexion ; connectez un service ASR en temps réel avec des identifiants vocaux distincts.",
         "ariaLabel": "Source du service vocal",
         "options": {
-          "cindy": "Service officiel Cindy",
-          "byok": "Service vocal personnalisé"
+          "cindy": "Cindy par défaut",
+          "byok": "Personnalisé"
         },
         "optionDescriptions": {
           "cindy": "Utilise votre connexion Cindy, aucune clé à configurer",
-          "byok": "Utilise un service compatible ASR et ses propres identifiants vocaux"
+          "byok": "Choisir un modèle Cindy AI ou votre propre service ASR temps réel",
+          "cindyWithModel": "Actuellement {{model}} · Aucune clé à configurer"
         },
         "asr": {
           "label": "Modèle de reconnaissance",
           "hint": "Modèle ASR utilisé pour la transcription vocale.",
-          "ariaLabel": "Modèle de reconnaissance vocale"
+          "ariaLabel": "Modèle de reconnaissance vocale",
+          "byokGroup": "Services personnalisés (BYOK)",
+          "cindyModel": "{{model}} · Passerelle Cindy AI",
+          "cindyModelWithPrice": "{{model}} · Environ {{price}} / min"
         },
         "connectionTest": {
           "action": "Tester la connexion",
@@ -3443,7 +3447,8 @@
           "codexRealtimeUnsupported": "La connexion Codex ne peut pas être utilisée pour la reconnaissance vocale en temps réel. Choisissez un service ASR pris en charge."
         },
         "manageProviders": "Ouvrir les fournisseurs de modèles",
-        "reset": "Réinitialiser"
+        "reset": "Réinitialiser",
+        "activeDefaultHint": "Modèle actuel : {{model}} · Cindy gère et met à jour automatiquement le modèle par défaut, sans clé à configurer."
       },
       "historyToggle": {
         "show": "Afficher l'historique récent",
@@ -6741,6 +6746,11 @@
           "action": "Mettre à jour",
           "updating": "Mise à jour…",
           "installing": "Téléchargement terminé, installation…",
+          "autoUpdated": "Mis à jour automatiquement vers v{{version}}",
+          "permissionNotice": {
+            "title": "L'automatisation de l'ordinateur doit être autorisée à nouveau",
+            "body": "cua-driver a été mis à jour automatiquement vers v{{version}}. macOS demande d'accorder à nouveau les autorisations pour poursuivre l'automatisation de l'ordinateur. Cliquez pour ouvrir les Paramètres."
+          },
           "toast": {
             "success": "cua-driver mis à jour vers la dernière version",
             "failed": "Échec de la mise à jour de cua-driver. Réessayez plus tard."
@@ -9427,6 +9437,10 @@
       "yielded": {
         "shortcut": "Le raccourci par défaut a cédé devant « {{name}} ». Cliquez pour en définir un autre.",
         "voice": "Le raccourci par défaut a cédé devant la saisie vocale. Cliquez pour en définir un autre."
+      },
+      "openCompanion": {
+        "label": "Ouvrir la conversation de l’ami",
+        "description": "Ouvrir sa conversation principale et placer le curseur dans le champ de saisie."
       },
       "quickSwitchRange": {
         "label": "Accès rapide aux tâches visibles 1–9",
@@ -26071,6 +26085,7 @@
     "failed": "Impossible de lire ou de mettre à jour le compte. Vérifiez la connexion CLI et le réseau, puis réessayez.",
     "unreachable": "Impossible de joindre le service du compte : l’état de la connexion ne peut pas être confirmé. Vérifiez le réseau, puis réessayez.",
     "openDirectory": "Ouvrir le dossier du compte",
+    "claudeSettingsDirectoryHint": "Les hooks utilisateur sont lus depuis settings.json dans ce dossier. Cindy ne synchronise pas automatiquement les hooks entre les dossiers des comptes, y compris ~/.claude.",
     "openDirectoryFailed": "Impossible d’ouvrir le dossier du compte. Il a peut-être été déplacé ou supprimé.",
     "loginAgain": "Se reconnecter",
     "login": "Se connecter",
@@ -26238,8 +26253,8 @@
       "autoBalance": "Prend le relais pendant que les autres sources sont tendues ou occupées",
       "autoBalanceQuota": "Équilibrée selon la marge de quota et la charge ({{left}} % de quota restant)",
       "lessBusy": "Les autres sources exécutent des tâches, celle-ci est libre et passe en premier",
-      "paygFallback": "Abonnements et sources partagées indisponibles : bascule sur le paiement à l’usage",
-      "paygReserve": "Réserve en paiement à l’usage, utilisée seulement si les autres sources sont indisponibles",
+      "paygFallback": "Les sources principales et de secours sont indisponibles. Une source de repli facturée à l’usage prend le relais.",
+      "paygReserve": "Source de repli facturée à l’usage, utilisée lorsque les sources de priorité supérieure sont indisponibles",
       "standbyQuotaNeutral": "Il lui reste {{left}} % de quota, réinitialisé le {{reset}} ; non retenue cette fois",
       "secondaryFallback": "Sources principales indisponibles ou tendues : bascule sur une source de secours",
       "secondaryReserve": "Niveau de secours ; mis en réserve tant que les sources principales sont disponibles",
@@ -26339,8 +26354,7 @@
       "tier": "Priorité",
       "tierAria": "Priorité pour « {{name}} »",
       "tierHint": "Utilise Principal, puis Secours, puis Repli. Au sein d’un niveau, choisit selon le quota et la charge.",
-      "tierDefault": "Par défaut",
-      "tierFollowSource": "Suivre la source",
+      "sourceTierHint": "Chaque source est au niveau Principal par défaut. Vous pouvez la placer au niveau Secours ou Repli.",
       "tierOptions": {
         "primary": "Principal",
         "secondary": "Secours",

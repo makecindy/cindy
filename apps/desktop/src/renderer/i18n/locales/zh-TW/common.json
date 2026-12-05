@@ -3273,17 +3273,21 @@
         "localHint": "未登入狀態不使用 Cindy 帳號服務；請連線支援即時 ASR 的服務並配置獨立語音憑證。",
         "ariaLabel": "語音服務來源選擇",
         "options": {
-          "cindy": "Cindy 官方服務",
-          "byok": "自訂語音服務"
+          "cindy": "Cindy 預設",
+          "byok": "自訂"
         },
         "optionDescriptions": {
           "cindy": "使用 Cindy 帳號登入態，無需配置任何金鑰",
-          "byok": "使用具備 ASR 能力的服務及其獨立語音憑證"
+          "byok": "自選 Cindy AI 模型或自配即時 ASR 服務",
+          "cindyWithModel": "目前使用 {{model}} · 無需設定金鑰"
         },
         "asr": {
           "label": "識別模型",
           "hint": "語音轉文字使用的 ASR 模型。",
-          "ariaLabel": "語音識別模型選擇"
+          "ariaLabel": "語音識別模型選擇",
+          "byokGroup": "自配服務（BYOK）",
+          "cindyModel": "{{model}} · Cindy AI 閘道",
+          "cindyModelWithPrice": "{{model}} · 約 {{price}} / 分鐘"
         },
         "connectionTest": {
           "action": "測試連線",
@@ -3358,7 +3362,8 @@
           "codexRealtimeUnsupported": "Codex 登入不能用於即時語音識別，請選擇受支援的 ASR 服務。"
         },
         "manageProviders": "前往模型供應商",
-        "reset": "恢復預設"
+        "reset": "恢復預設",
+        "activeDefaultHint": "目前使用 {{model}} · Cindy 會自動為你更新推薦辨識模型，無需設定金鑰。"
       },
       "historyToggle": {
         "show": "展開近期歷史",
@@ -6601,6 +6606,11 @@
           "action": "更新",
           "updating": "更新中…",
           "installing": "下載完成，正在安裝…",
+          "autoUpdated": "已自動更新至 v{{version}}",
+          "permissionNotice": {
+            "title": "自動操作電腦需要重新授權",
+            "body": "cua-driver 已自動更新至 v{{version}}，macOS 要求重新授權後才能繼續操作電腦。點此開啟設定。"
+          },
           "toast": {
             "success": "cua-driver 已更新到最新版本",
             "failed": "cua-driver 更新失敗，請稍後重試"
@@ -9271,6 +9281,10 @@
       "yielded": {
         "shortcut": "預設按鍵與「{{name}}」的快速鍵衝突，已停用。點選右側可重新設定。",
         "voice": "預設鍵位因與語音輸入快速鍵衝突已自動讓位，點擊右側可重新設定"
+      },
+      "openCompanion": {
+        "label": "開啟夥伴對話",
+        "description": "開啟這位夥伴的主對話，並將焦點移到訊息輸入框。"
       },
       "quickSwitchRange": {
         "label": "快速切換至第 1–9 個可見任務",
@@ -25622,6 +25636,7 @@
     "failed": "無法讀取或更新帳號。請檢查 CLI 登入和網路連線後重試。",
     "unreachable": "暫時連不上帳號服務，無法確認登入狀態。請檢查網路後重試。",
     "openDirectory": "開啟帳號目錄",
+    "claudeSettingsDirectoryHint": "使用者鉤子從此目錄的 settings.json 讀取。Cindy 不會在帳號目錄之間自動同步鉤子，包括 ~/.claude。",
     "openDirectoryFailed": "無法開啟帳號目錄，它可能已被移動或刪除。",
     "loginAgain": "重新登入",
     "login": "登入",
@@ -25785,8 +25800,8 @@
       "autoBalance": "其他來源配額偏緊或已有任務，優先用它分擔",
       "autoBalanceQuota": "綜合餘量與負載優先選它（還剩 {{left}}% 配額）",
       "lessBusy": "其他來源正在執行任務，先用空閒的它",
-      "paygFallback": "訂閱與共享暫不可用，改用按量付費來源兜底",
-      "paygReserve": "按量付費來源，其餘來源不可用時再兜底",
+      "paygFallback": "主力和備用都無法使用，改用按量付費的兜底來源",
+      "paygReserve": "按量付費的兜底來源，主力和備用都無法使用時啟用",
       "standbyQuotaNeutral": "還剩 {{left}}% 配額，{{reset}} 重設，這次沒輪到",
       "secondaryFallback": "主力來源暫不可用或較緊，改用備用來源",
       "secondaryReserve": "備用層級，主力來源可用時暫不使用",
@@ -25886,8 +25901,7 @@
       "tier": "優先順序",
       "tierAria": "「{{name}}」的優先順序",
       "tierHint": "依「主力 → 備用 → 兜底」順序選用，同層級內依配額與負載自動分配。",
-      "tierDefault": "預設",
-      "tierFollowSource": "跟隨來源",
+      "sourceTierHint": "每個來源預設都是主力，可以個別設為備用或兜底。",
       "tierOptions": {
         "primary": "主力",
         "secondary": "備用",

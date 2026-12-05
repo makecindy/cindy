@@ -17,6 +17,15 @@ export const UI_ACTION_TRIGGER_PREFIX = '[UI_ACTION_TRIGGER]';
  * 或手机的消息流与队列 UI 里显示为「系统指令」气泡，避免用户误解。
  */
 export const REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX = 'remote-exec-bg:';
+export const INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX = 'input-handoff-result:';
+export const BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX = 'bot-authorization-resume:';
+
+/** These persisted messages report host status and continue the previous input. */
+export const HOST_CONTINUATION_CLIENT_ID_PREFIXES = [
+  REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX,
+  INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
+  BOT_AUTHORIZATION_RESUME_CLIENT_ID_PREFIX,
+] as const;
 
 export function isRemoteExecBackgroundWakeupClientId(clientId: unknown): boolean {
   return typeof clientId === 'string' && clientId.startsWith(REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX);
