@@ -260,7 +260,17 @@ export function useZhipuQuotaByRuntime(provider: ProviderView | undefined) {
   const claude = readyZhipuQuota(useProviderAccountUsage(eligible('claude-code'), 'claude-code').result);
   const codex = readyZhipuQuota(useProviderAccountUsage(eligible('codex'), 'codex').result);
   const pi = readyZhipuQuota(useProviderAccountUsage(eligible('pi'), 'pi').result);
-  return useMemo(() => provider ? { 'claude-code': claude, codex, pi } : undefined, [provider, claude, codex, pi]);
+  return useMemo(() => {
+    if (!provider) return undefined;
+    const byAgent: ProviderUsageSnapshots['zhipuByAgent'] = {};
+    // A null value still identifies a GLM route. It must not borrow another plan
+    // while loading or when its credentials are unavailable.
+    const snapshots = { 'claude-code': claude, codex, pi };
+    for (const agent of PROVIDER_ACCOUNT_USAGE_AGENTS) {
+      if (isZhipuCodingPlanRoute(provider.routing[agent])) byAgent[agent] = snapshots[agent];
+    }
+    return byAgent;
+  }, [provider, claude, codex, pi]);
 }
 
 export function useProviderUsageSnapshots(

@@ -140,6 +140,53 @@ afterEach(() => {
 });
 
 describe('model source second line', () => {
+  it.each([true, false])('keeps the GLM row independent of Step Plan (GLM ready: %s)', async glmReady => {
+    const mixed: ProviderView = {
+      ...provider('mixed-step-glm'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: {
+        pi: { upstream: 'https://api.stepfun.com/step_plan', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://api.z.ai/api/coding/paas/v4', authStrategy: 'api-key-header' },
+      },
+    };
+    const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent?: string }) => agent === 'codex'
+      ? glmReady ? {
+          status: 'ready', stale: false, snapshot: {
+            kind: 'zhipu-coding-plan-quota', level: 'pro', noPlan: false, fetchedAt: now,
+            fiveHour: { usedPercent: 25, resetsAt: null }, weekly: null,
+          },
+        } : { status: 'unavailable', error: 'no-credentials' }
+      : {
+          status: 'ready', stale: false, snapshot: {
+            kind: 'stepfun-plan-quota', fetchedAt: now,
+            buckets: [{ total: '100', remaining: '61', usedPercent: 39, resetsAt: null, expiresAt: now + 2000 }],
+          },
+        });
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[mixed]} scope={local}>
+          <ModelSourceDetails providerId={mixed.id} label="GLM model" modelId="glm-5" agent="codex" />
+          <ModelSourceDetails providerId={mixed.id} label="Step model" modelId="step-5" agent="pi" />
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(fetchProviderAccountUsage.mock.calls.map(([request]) => request.agent)).toEqual([undefined, 'codex']);
+      const [glm, step] = view.container.querySelectorAll('[data-model-source-details]');
+      expect(glm.textContent).not.toContain('61%');
+      if (glmReady) {
+        expect(glm.textContent).toContain('PRO');
+        expect(glm.textContent).toContain('75%');
+      } else {
+        expect(glm.textContent).toBe('GLM model');
+      }
+      expect(step.textContent).toContain('61%');
+      expect(step.textContent).not.toContain('PRO');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([false, true])('shows each GLM runtime only its own quota (Codex has key: %s)', async codexHasKey => {
     const glm: ProviderView = {
       ...provider('mixed-glm'), auth: { method: 'apiKey' }, access: { kind: 'api' },

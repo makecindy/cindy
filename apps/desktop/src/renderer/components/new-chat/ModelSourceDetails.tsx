@@ -52,12 +52,14 @@ function SourceUsageProvider({
   usageKey,
   provider,
   scope,
+  readZhipu,
   children,
 }: {
   /** 目录里这一行的供应商 id;供应商组读实际运行那台的账号时与 provider.id 不同。 */
   usageKey: string;
   provider: ProviderView;
   scope: ProviderUsageScope;
+  readZhipu: boolean;
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
@@ -66,7 +68,7 @@ function SourceUsageProvider({
     scope,
     { web: true, zhipuPerRuntime: true },
   );
-  const zhipuByAgent = useZhipuQuotaByRuntime(source === 'zhipu-coding-plan' ? provider : undefined);
+  const zhipuByAgent = useZhipuQuotaByRuntime(readZhipu ? provider : undefined);
   const value = useMemo(() => {
     if (!source) return parent;
     const next = new Map(parent);
@@ -143,6 +145,7 @@ export function ModelSourceUsageProvider({
             usageKey={row.id}
             provider={provider}
             scope={{ deviceId: readerDeviceId }}
+            readZhipu={zhipu}
           >
             {content}
           </SourceUsageProvider>
@@ -367,11 +370,12 @@ export function ModelSourceDetails({
     return { percent, title: [name, memberPlan, detail || '—'].filter(Boolean).join(' · ') };
   });
   const sourceUsage = usages.get(providerId);
-  const usage = sourceUsage?.source === 'zhipu-coding-plan'
-    ? { ...sourceUsage, zhipuCodingPlan: agent
-        ? sourceUsage.zhipuByAgent?.[agent]
-        : Object.values(sourceUsage.zhipuByAgent ?? {}).find(snapshot => snapshot != null) }
-    : sourceUsage;
+  const zhipuByAgent = sourceUsage?.zhipuByAgent;
+  const usage = sourceUsage && agent && zhipuByAgent && Object.hasOwn(zhipuByAgent, agent)
+    ? { ...sourceUsage, source: 'zhipu-coding-plan' as const, zhipuCodingPlan: zhipuByAgent[agent] }
+    : sourceUsage?.source === 'zhipu-coding-plan' && !agent
+      ? { ...sourceUsage, zhipuCodingPlan: Object.values(zhipuByAgent ?? {}).find(snapshot => snapshot != null) }
+      : sourceUsage;
   const quota = modelSourceQuota(usage, modelId, nowMs);
   const { windows } = quota;
   const plan = pickerAccount
