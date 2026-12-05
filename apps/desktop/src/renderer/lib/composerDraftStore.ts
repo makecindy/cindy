@@ -58,7 +58,7 @@ import { cleanupStagedChatAttachmentFiles } from './chatAttachmentStageCleanup';
 import {
   COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS,
   isPersistableComposerDraftSessionId,
-  parsePersistedComposerDraftChange,
+  readPersistedComposerDraftChange,
   readPersistedComposerDrafts,
   removePersistedComposerDraft,
   writePersistedComposerDraft,
@@ -355,17 +355,19 @@ function applyOtherWindowDraftChange(event: StorageEvent): void {
   if (!event.key || !activeDataOwnerId) return;
   const prefix = ownerPrefix();
   if (!hydratedOwnerPrefixes.has(prefix)) return;
-  const change = parsePersistedComposerDraftChange(event.key, event.newValue, prefix);
+  const change = readPersistedComposerDraftChange(event.key, event.newValue, prefix);
   if (!change) return;
   const key = `${prefix}${change.sessionId}`;
-  // Unsaved typing here is newer than the other window's write and lands soon.
-  if (persistTimers.has(key)) return;
-  const incoming = change.text && tiptapDocHasContent(change.text) ? change.text : null;
-  const serialized = incoming ? JSON.stringify(incoming) : null;
-  if (serialized) persistedTextSnapshots.set(key, serialized);
-  else persistedTextSnapshots.delete(key);
+  flushDraft(change.sessionId);
   const existing = drafts.get(key);
-  const current = existing?.text && tiptapDocHasContent(existing.text) ? JSON.stringify(existing.text) : null;
+  const current = existing?.text && tiptapDocHasContent(existing.text) ? JSON.stringify(existing.text) : undefined;
+  const hasLocalEdit = persistTimers.has(key) && current !== persistedTextSnapshots.get(key);
+  const incoming = change.text && tiptapDocHasContent(change.text) ? change.text : null;
+  const serialized = incoming ? JSON.stringify(incoming) : undefined;
+  if (serialized !== undefined) persistedTextSnapshots.set(key, serialized);
+  else persistedTextSnapshots.delete(key);
+  if (hasLocalEdit && current !== serialized) return;
+  cancelPersistDraft(key);
   if (current === serialized) return;
   // Text only: attachments and other in-memory parts stay with this window.
   drafts.set(key, { ...(existing ?? { attachments: [] }), text: incoming });
@@ -380,16 +382,21 @@ function persistDraftText(key: string): void {
     if (persistedTextSnapshots.get(key) === serialized) return;
     if (writePersistedComposerDraft(key, text)) persistedTextSnapshots.set(key, serialized);
     else persistedTextSnapshots.delete(key);
-  } else {
+  } else if (persistedTextSnapshots.has(key)) {
     removePersistedComposerDraft(key);
     persistedTextSnapshots.delete(key);
   }
 }
 
+function cancelPersistDraft(key: string): void {
+  const pending = persistTimers.get(key);
+  if (pending !== undefined) clearTimeout(pending);
+  persistTimers.delete(key);
+}
+
 function schedulePersistDraft(sessionId: string, key: string): void {
   if (!isPersistableDraftKey(sessionId, key)) return;
-  const pending = persistTimers.get(key);
-  if (pending) clearTimeout(pending);
+  cancelPersistDraft(key);
   persistTimers.set(
     key,
     setTimeout(() => {
@@ -409,9 +416,7 @@ function schedulePersistDraft(sessionId: string, key: string): void {
 
 function dropPersistedDraft(sessionId: string, key: string): void {
   if (!isPersistableDraftKey(sessionId, key)) return;
-  const pending = persistTimers.get(key);
-  if (pending) clearTimeout(pending);
-  persistTimers.delete(key);
+  cancelPersistDraft(key);
   removePersistedComposerDraft(key);
   persistedTextSnapshots.delete(key);
 }
@@ -428,9 +433,8 @@ export function flushComposerDraftPersistence(): void {
       log.warn('draft flush threw:', err);
     }
   }
-  for (const [key, timer] of [...persistTimers]) {
-    clearTimeout(timer);
-    persistTimers.delete(key);
+  for (const key of [...persistTimers.keys()]) {
+    cancelPersistDraft(key);
     persistDraftText(key);
   }
 }

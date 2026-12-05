@@ -104,10 +104,10 @@ export function writePersistedComposerDraft(
 
 /**
  * 解析另一个窗口写入 localStorage 后收到的 `storage` 事件。只认当前账号命名空间下
- * 任务输入框的键;返回 `text: null` 表示对方已删除(发送成功、清空、删除任务)。
+ * 任务输入框的键及尚未被覆盖的写入;返回 `text: null` 表示对方已删除(发送成功、清空、删除任务)。
  * 损坏的新值同样按删除处理,与读回时淘汰损坏条目的口径一致。
  */
-export function parsePersistedComposerDraftChange(
+export function readPersistedComposerDraftChange(
   storageKey: string,
   newValue: string | null,
   ownerPrefix: string,
@@ -116,6 +116,11 @@ export function parsePersistedComposerDraftChange(
   if (!storageKey.startsWith(prefix)) return null;
   const sessionId = storageKey.slice(prefix.length);
   if (!isPersistableComposerDraftSessionId(sessionId)) return null;
+  try {
+    if (storage()?.getItem(storageKey) !== newValue) return null;
+  } catch {
+    return null;
+  }
   return { sessionId, text: newValue ? parseStored(newValue)?.text ?? null : null };
 }
 
