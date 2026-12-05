@@ -1,6 +1,6 @@
 import { useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowDown, ArrowUp, ArrowUpRight, Info } from 'lucide-react';
-import type { MenubarView, MenubarUsageScopeData } from '../shared/menubarQuota';
+import { ArrowDown, ArrowUp, ArrowUpRight, ChevronRight, Info, Laptop, Monitor, Smartphone, Tablet } from 'lucide-react';
+import type { MenubarDevice, MenubarView, MenubarUsageScopeData } from '../shared/menubarQuota';
 import { CINDY_MARK_PATH, CINDY_MARK_TRANSFORM } from '@cindy/model-providers/branding';
 
 export function text(view: MenubarView, key: string, values: Record<string, string | number> = {}): string {
@@ -270,5 +270,51 @@ export function Usage({ view, onOpenDetail }: { view: MenubarView; onOpenDetail?
       <span>{model.name}{model.harness === 'acp' ? <small> {model.engineName ?? view.strings['harness.acp'] ?? 'ACP'}</small> : null}</span><b>{model.tokens > 0 ? tokens(model.tokens) : (model.money > 0 ? money(view, model.money) : '—')}</b>
     </div>)}
     {note && <p className="secondary">{note}</p>}
+  </div>;
+}
+
+const deviceIcons = { computer: Monitor, laptop: Laptop, phone: Smartphone, tablet: Tablet } as const;
+
+/** The devices page, as the Swift panel's `DevicesPage` lays it out: online, then offline folded away. */
+export function Devices({ view, now, onOpenSettings }: { view: MenubarView; now: number; onOpenSettings: () => void }) {
+  const s = view.strings;
+  const [offlineShown, setOfflineShown] = useState(false);
+  const devices = view.devices ?? [];
+  const online = devices.filter(device => device.online);
+  const offline = devices.filter(device => !device.online);
+  const controllers = devices.filter(device => device.controlling).map(device => device.name);
+  const status = (device: MenubarDevice): { text: string; controlled: boolean } | null => {
+    if (device.isSelf) {
+      if (controllers.length) return { text: text(view, 'deviceControlledBy', { names: controllers.join(' · ') }), controlled: true };
+      return device.system ? { text: device.system, controlled: false } : null;
+    }
+    if (device.controlling) return { text: s.deviceControlling, controlled: true };
+    const state = device.online ? s[device.busy ? 'deviceBusy' : 'deviceOnline']
+      : device.lastSeenAtMs ? text(view, 'deviceSeen', { time: relative(view, device.lastSeenAtMs, now) }) : s.devicesOffline;
+    return { text: [device.system, state].filter(Boolean).join(' · '), controlled: false };
+  };
+  const row = (device: MenubarDevice) => {
+    const Icon = deviceIcons[device.kind];
+    const line = status(device);
+    return <div className="device-row" key={device.id} data-online={device.online}>
+      <span className="device-icon" aria-hidden="true"><Icon size={16}/></span>
+      <span className="device-text">
+        <span className="device-name"><strong title={device.name}>{device.name}</strong>
+          {/* Hide personal information already names this computer "This computer". */}
+          {device.isSelf && device.name !== s.deviceThisComputer && <small className="device-tag">{s.deviceThisComputer}</small>}</span>
+        {line && <small data-controlled={line.controlled}>{line.text}</small>}
+      </span>
+    </div>;
+  };
+  return <div className="devices">
+    <div className="section-caption"><small>{s.devicesOnline}</small><small>{online.length}</small></div>
+    {online.map(row)}
+    {offline.length > 0 && <>
+      <button type="button" className="section-caption devices-toggle" aria-expanded={offlineShown} onClick={() => setOfflineShown(!offlineShown)}>
+        <small>{s.devicesOffline}</small><small>{offline.length}<ChevronRight size={12} aria-hidden="true"/></small>
+      </button>
+      {offlineShown && offline.map(row)}
+    </>}
+    <button type="button" className="tile devices-settings" onClick={onOpenSettings}>{s.devicesRemoteSettings}<ArrowUpRight size={14} aria-hidden="true"/></button>
   </div>;
 }

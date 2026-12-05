@@ -1,4 +1,5 @@
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
+import { withScheduledModelDispatch } from '../remote-agent/controller/scheduledModelDispatch.js';
 import { pluginEngineHarnessName } from '@cindy/maker-shared/branding';
 import { getQuotaOverviewService } from '../quota-overview/service.js';
 import { createBailianPersonalUsageAdapter } from '../maker-host/bailian-personal-usage.desktop.js';
@@ -1903,7 +1904,15 @@ import {
   publishUiTurnUndispatched,
 } from './uiContinuationSignal.js';
 import { hasTelegramQuestionRoute, stampTelegramQuestionAnswer } from './telegramQuestionReply.js';
-import { channelTurnSourceFor, noteChannelTurnSource } from './channelTurnSignal.js';
+import {
+  captureHostWakeRoute,
+  channelTurnReservation,
+  channelTurnSourceFor,
+  hostWakeRouteFor,
+  runHostWake,
+  stampHostWakeInput,
+  type HostWakeRoute,
+} from './channelTurnSignal.js';
 import { readSilentStopAutoResumeSettings } from '../maker-host/silent-stop-auto-resume-store.js';
 import {
   type OrcaSuppressedTerminal,
@@ -5061,7 +5070,7 @@ function notifyInputHandoffOwner(sessionId: string, snapshot: InputHandoffSnapsh
   })();
 }
 let inputHandoffContinuation:
-  | ((sessionId: string, requestId: string, message: string) => Promise<void>)
+  | ((sessionId: string, requestId: string, message: string, route: HostWakeRoute | undefined) => Promise<void>)
   | null = null;
 initInputHandoffService({
   broadcast: (channel, payload) => {
@@ -5101,9 +5110,10 @@ initInputHandoffService({
   onClosed: (sessionId, requestId) => {
     forgetInputHandoffNotice(sessionId, requestId);
   },
-  continueAgent: async (sessionId, requestId, message) => {
+  captureWakeRoute: captureHostWakeRoute,
+  continueAgent: async (sessionId, requestId, message, route) => {
     if (!inputHandoffContinuation) throw new Error('INPUT_HANDOFF_CONTINUATION_UNAVAILABLE');
-    await inputHandoffContinuation(sessionId, requestId, message);
+    await inputHandoffContinuation(sessionId, requestId, message, route);
   },
   logger: log,
 });
@@ -6715,7 +6725,7 @@ export async function acquirePendingAgentSwitchForDirectSend(
 ): Promise<(() => void) | ScheduledModelSelectionLease> {
   if (selection && !pendingAgentSwitchApplyHolder) throw new Error('Scheduled model selection is not initialized');
   const scheduled = options?.scheduled ?? Boolean(selection || scheduledModelOverride);
-  const lease = await pendingAgentSwitchApplyHolder?.(
+  const acquire = () => pendingAgentSwitchApplyHolder?.(
     sessionId,
     signal,
     selection,
@@ -6726,6 +6736,7 @@ export async function acquirePendingAgentSwitchForDirectSend(
     options?.skipPrepareUnhealthySession,
     options?.assertModelCurrent,
   );
+  const lease = await (scheduled ? withScheduledModelDispatch({ signal }, acquire) : acquire());
   if (!selection) return lease?.release ?? (() => {});
   if (!lease?.selection) {
     lease?.release();
@@ -14723,6 +14734,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         log.warn('direct session quota recovery metadata unavailable', { sessionId: session.id });
         return undefined;
       });
+      // A retried host wake keeps its route, like a queued one (coordinator retry boundary).
+      if (recoveryItem) stampHostWakeInput(session.id, recoveryItem);
       let revokeRecovery: (() => void) | undefined;
       const pendingHandoff = await agentHandoffPending.peek(session.id);
       const withHandoff: UserMessage = pendingHandoff
@@ -14746,10 +14759,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         ? (prependNoteToWireUserMessage(withHandoff as HandoffWireMessage, sourceNote) as UserMessage)
         : withHandoff;
       // Idle direct sends never carry internal coordination (that is force-queued).
-      const releaseTurnSource = noteChannelTurnSource(session.id, channelTurnSourceFor(source?.origin, false));
+      const turnIntent = hostWakeRouteFor(session.id, anchorClientId) ?? channelTurnSourceFor(source?.origin, false);
       try {
         const sendResult = await session.send(outgoingMessage, {
           ...opts,
+          onTurnReserved: channelTurnReservation(session, turnIntent, opts.onTurnReserved),
           onAccepted: async (signal) => {
             await opts.onAccepted?.(signal);
             await beginTurnChangeSetAtDispatch(session, anchorClientId);
@@ -14806,8 +14820,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           gitSnapshotCoordinator?.onTurnAbort(session.id);
         }
         throw err;
-      } finally {
-        releaseTurnSource();
       }
     };
     return session.remoteHostId
@@ -16455,14 +16467,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   // 代输入 ended: hidden metadata-only continuation, mirroring the bot
   // authorization resume. A deterministic client id keeps delivery idempotent.
-  inputHandoffContinuation = async (sessionId, requestId, message) => {
+  // The route captured when the handoff started returns the result to the chat that asked for it.
+  inputHandoffContinuation = async (sessionId, requestId, message, route) => {
     await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
-    const result = await dispatchBotSessionMessage({
+    const clientId = `input-handoff-result:${requestId}`;
+    const result = await runHostWake(route, sessionId, clientId, () => dispatchBotSessionMessage({
       targetSessionId: sessionId,
       message,
       persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
-      clientId: `input-handoff-result:${requestId}`,
-    });
+      clientId,
+    }));
     if (!result.ok) throw new Error(`Input handoff continuation not accepted: ${result.errorCode}`);
   };
 
@@ -16481,7 +16495,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         // 宿主后台续跑不继承任何外部 AsyncLocalStorage 任务动作上下文，避免误校验其它会话的已过期授权。
         runTaskActionRequest(async () => {
           await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
-          const result = await sendToSessionInternal({
+          // Like a harness background-task wake-up: answered where the last turn was answered.
+          const result = await runHostWake(captureHostWakeRoute(sessionId), sessionId, clientId, () => sendToSessionInternal({
             targetSessionId: sessionId,
             message,
             persistedContent: `${UI_ACTION_TRIGGER_PREFIX}${message}`,
@@ -16490,7 +16505,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             inheritTargetPlanMode: true,
             resumeWithStoredPermissionMode: true,
             assertDispatchCurrent,
-          }, 'bot');
+          }, 'bot'));
           return result.ok
             ? { ok: true, ...(result.queuedMessageId ? { queuedMessageId: result.queuedMessageId } : {}) }
             : { ok: false };
