@@ -54,10 +54,18 @@ let lastPresentServerIds = new Set<string>();
  * 后者会顶掉前者的 revision，删除那次在比对前就返回了，重建看起来像端点编辑。
  * 所以删库成功后由 CRUD 入口调用这里落墓碑。
  */
-function noteCustomMcpRemoval(id: string): void {
+function noteCustomMcpRemoval(id: string, callEpoch?: number): void {
+  // 删除回调可能在切账号之后才落地：那一脚属于上一个 owner，不能把墓碑留给新 owner
+  // 的同名 id（否则新账号刚建好的卡片会被当成「删后重建」吊销）。
+  if (callEpoch !== undefined && callEpoch !== registryEpoch) return;
   if (removedServerIds.has(id)) return;
   removedServerIds.add(id);
   serverGenerations.set(id, (serverGenerations.get(id) ?? 1) + 1);
+}
+
+/** 供 CRUD 入口在删除开始时取一次，回调落地时用来判断期间是否切过账号。 */
+function customMcpRegistryEpoch(): number {
+  return registryEpoch;
 }
 
 /**
@@ -80,6 +88,10 @@ function resetCustomMcpRegistry(): void {
   pendingRefresh = null;
   registeredArrays.length = 0;
   lastPresentServerIds = new Set();
+  // 代次与墓碑是「同一个 owner 内」的进程内状态：切账号后新 owner 的同名 id 从 1 开始，
+  // 不能继承上一个账号 +1 过的结果。
+  serverGenerations.clear();
+  removedServerIds.clear();
   resetAppServers();
 }
 
@@ -232,5 +244,5 @@ async function refreshProviders(revision: number, epoch: number): Promise<void> 
   });
 }
 
-return { registerCustomMcpArrays, resetCustomMcpRegistry, getBuiltinMcpServerNames, listRegistrableCustomMcpServers, refreshCustomMcpProviders, ensureCustomMcpProvidersReady, noteCustomMcpRemoval, __resetCustomMcpRegistryForTest };
+return { registerCustomMcpArrays, resetCustomMcpRegistry, getBuiltinMcpServerNames, listRegistrableCustomMcpServers, refreshCustomMcpProviders, ensureCustomMcpProvidersReady, noteCustomMcpRemoval, customMcpRegistryEpoch, __resetCustomMcpRegistryForTest };
 }
