@@ -2400,7 +2400,7 @@ export function ChatInput({
   // Only the unchanged session selection may delegate source readiness to the host. A new user
   // selection must pass the normal source checks, including optimistic switches.
   const unchangedHostSelection = !!sessionId &&
-    !composerSelection.pending && !agentSwitchIntent && !pluginEngineSwitchIntent && !pendingRemoteSwitch &&
+    !composerSelection.pending && !agentSwitchIntent && !pendingRemoteSwitch &&
     activeModel === composerSelection.current.model && currentModelAgentKind === composerSelection.current.agentKind &&
     (activeProviderId ?? null) === (composerSelection.current.providerId ?? null);
 
@@ -2411,7 +2411,8 @@ export function ChatInput({
     (activeProviderId ?? null) === (composerSelection.display.providerId ?? null);
 
   const canAttemptBaselineRecovery = unchangedHostSelection && !!runtimeEffective && allowBaselineRecovery;
-  const canRecoverManagedSource = ((unchangedHostSelection && allowManagedSourceSwitch) || pendingManagedRouteSwitch) &&
+  const canRecoverManagedSource = !pluginEngineSwitchIntent &&
+    ((unchangedHostSelection && allowManagedSourceSwitch) || pendingManagedRouteSwitch) &&
     !sshCodexSourceUnsupported && (selectedSourceDisconnected || noConnectedSource);
 
   // 当前**生效来源 id**(= ModelSelector 高亮的 activeSourceId 同口径):显式选中且仍可连、
@@ -6286,6 +6287,7 @@ export function ChatInput({
         // device-link 模型清单未结算或真实读取失败时禁止发送。模型选择器会同步显示
         // loading / error；这里兜住快捷键、语音等间接派发入口，避免旧快照继续路由。
         const pendingPluginSend = usesPendingPluginEngine(deliveryMode);
+        const baselineRecovery = !pendingPluginSend && canAttemptBaselineRecovery;
         if (!pendingPluginSend && remoteModelListBlocked) {
           if (remoteModelListStatus === 'error' || (sshCodexHostId && sshCodexProviders.status === 'error')) {
             toast.error(t('newChat.modelSelector.remoteLoadFailed'));
@@ -6300,7 +6302,7 @@ export function ChatInput({
         // 弹窗给出明确原因 + 去设置入口,而不是让请求出去撞一个原始错误码。
         // Send 按钮已被 selectedSourceDisconnected 禁用,此 guard 兜底覆盖间接派发路径。
         const managedSourceRecovery = canRecoverManagedSource && deliveryMode !== 'steer';
-        if (!pendingPluginSend && selectedSourceDisconnected && !canAttemptBaselineRecovery && !managedSourceRecovery) {
+        if (!pendingPluginSend && selectedSourceDisconnected && !baselineRecovery && !managedSourceRecovery) {
           const goConnect = await confirmDialog({
             title: t('newChat.sourceDisconnected.title'),
             description: t('newChat.sourceDisconnected.description'),
@@ -6312,7 +6314,7 @@ export function ChatInput({
           return;
         }
 
-        if (sshCodexSourceUnsupported && enforceConnectedSourceGate && !canAttemptBaselineRecovery) {
+        if (sshCodexSourceUnsupported && enforceConnectedSourceGate && !baselineRecovery) {
           toast.error(t('settings.remote.startSession.unsupportedCodexSource'));
           return;
         }
@@ -6327,7 +6329,7 @@ export function ChatInput({
         // 处理,不误伤。用 chatEligibleSourcesForModel 而非裸 sourcesForModel:
         // 非聊天来源不该被当成"可以发"放行(issue #882 第 3 点,2026-07 review)。
         if (
-          enforceConnectedSourceGate && !canAttemptBaselineRecovery &&
+          enforceConnectedSourceGate && !baselineRecovery &&
           currentModelAgentKind && !sendRoutesOwnModel && !pendingPluginSend && !managedSourceRecovery &&
           // 旧被控端明确不支持 provider:list 时，控制端没有可检查的来源镜像；
           // 与模型列表一致交给 capabilities + 被控端发送链路做兼容回退。
@@ -6808,7 +6810,7 @@ export function ChatInput({
               deliveryMode,
               providerId: sendProviderId,
               ...(managedSourceRecovery ? { managedSourceRecovery: true } : {}),
-              ...(canAttemptBaselineRecovery ? { baselineRecovery: true } : {}),
+              ...(baselineRecovery ? { baselineRecovery: true } : {}),
               ...(builtInSkillIntent
                 ? {
                     builtInSkillIntent: {
@@ -10742,7 +10744,7 @@ export function ChatInput({
                     draftModelWarning={draftModelUnavailable ? draftModelStatus : null}
                     // Only the untouched saved selection follows the host's silent switch; a new
                     // pick goes through the ordinary source checks.
-                    silentSwitchTarget={canAttemptBaselineRecovery ? silentSwitchTarget : undefined}
+                    silentSwitchTarget={canAttemptBaselineRecovery && !pluginEngineSwitchIntent ? silentSwitchTarget : undefined}
                     preserveDraftModel={preserveDraftModel}
                     // 与上面 providers 同一份任务视图：账号被拆出后原来源在这个任务里按账号所在的供应商显示。
                     {...(taskSourceProvider ? { taskSourceProvider } : {})}

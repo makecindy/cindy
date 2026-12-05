@@ -1991,15 +1991,18 @@ it('blocks a disconnected target source when switching from a plugin to a built-
 // Unit/jsdom: the real composer must apply each delivery mode's source rules
 // when the running turn's provider has disappeared and a plugin switch is pending.
 // Without a pending switch both keyboard actions would use the same source gate.
-it('queues the plugin switch while still checking the current source for running-turn steer', async () => {
-  const sessionId = 'plugin-switch-running-turn';
+it.each([false, true])('keeps the running-turn source rules during a plugin switch (baseline recovery: %s)', async (allowBaselineRecovery) => {
+  const sessionId = 'plugin-switch-running-turn-' + allowBaselineRecovery;
   const onSend = vi.fn().mockResolvedValue(true);
+  const route = { agentKind: 'codex' as const, model: 'gpt-6', providerId: 'removed', effort: null, fastMode: false };
   const sessionProps = {
     ...props,
     sessionId,
     deviceLinkDeviceId: null,
-    initialModel: 'gpt-6',
-    initialProviderId: 'removed',
+    initialModel: route.model,
+    initialProviderId: route.providerId,
+    runtimeEffective: route,
+    allowBaselineRecovery,
     isStreaming: true,
     onQueueSteer: vi.fn(),
     onSend,
@@ -2019,14 +2022,23 @@ it('queues the plugin switch while still checking the current source for running
     await act(async () => {
       fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter', metaKey: true });
     });
-    expect(h.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'newChat.sourceDisconnected.title' }));
-    expect(onSend).not.toHaveBeenCalled();
+    if (allowBaselineRecovery) {
+      expect(onSend).toHaveBeenCalledTimes(1);
+      expect(onSend.mock.calls[0]?.[6]).toMatchObject({ deliveryMode: 'steer', baselineRecovery: true, providerId: route.providerId });
+      expect(h.confirm).not.toHaveBeenCalled();
+      onSend.mockClear();
+      await act(async () => { h.editor!.commands.setContent('<p>Continue on Gemini</p>'); });
+    } else {
+      expect(h.confirm).toHaveBeenCalledWith(expect.objectContaining({ title: 'newChat.sourceDisconnected.title' }));
+      expect(onSend).not.toHaveBeenCalled();
+    }
 
     await act(async () => {
       fireEvent.keyDown(h.editor!.view.dom, { key: 'Enter', code: 'Enter' });
     });
     expect(onSend).toHaveBeenCalledTimes(1);
     expect(onSend.mock.calls[0]?.[6]).toMatchObject({ deliveryMode: 'queue' });
+    expect(onSend.mock.calls[0]?.[6]).not.toHaveProperty('baselineRecovery');
   } finally {
     makerChatStore.clearAgentSwitchIntent(sessionId);
   }
