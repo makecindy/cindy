@@ -162,6 +162,7 @@ import {
   PreviewHostScope,
   WorkGroupPreviewScope,
   normalizedLiveCollectionItem,
+  readOnlyCollectionItem,
   type AttachmentCollectionItem,
 } from './AttachmentCollectionContext';
 import {
@@ -680,7 +681,9 @@ export function ImageLightbox(props: ImageLightboxProps) {
     if (!openingCollection) return null;
     return openingCollection.map((item): AttachmentCollectionItem => {
       const live = liveCollection?.find((next) => next.id === item.id);
-      return live ? normalizedLiveCollectionItem({ ...item, image: live.image }) : item;
+      return live
+        ? normalizedLiveCollectionItem({ ...item, image: live.image })
+        : readOnlyCollectionItem(item);
     });
   }, [openingCollection, liveCollection]);
   const activeLeaveGuardRef = items && !browsesSession ? collectionLeaveGuardRef : contentLeaveGuardRef;

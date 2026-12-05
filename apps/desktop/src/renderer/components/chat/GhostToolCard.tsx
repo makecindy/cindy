@@ -364,6 +364,7 @@ function GhostCardCanvas({
     }
   }, [html, mail]);
   const [lightbox, setLightbox] = useState<ReturnType<typeof imageSourceSnapshotFields> | null>(null);
+  const imageRequestIdRef = useRef(0);
   // data-ghost-model 声明的 3D 预览:点击开应用内 3D 查看器(GLB 已在媒体
   // 总仓,blob 来源直读,预览图作 poster)。
   const [modelView, setModelView] = useState<{ url: string; poster: string } | null>(null);
@@ -712,6 +713,7 @@ function GhostCardCanvas({
         setLightbox(
           imageSourceSnapshotFields({
             src: img.src,
+            requestId: ++imageRequestIdRef.current,
             sessionId,
             galleryId: index < 0 ? undefined : ghostCardGalleryId(callIdRef.current, index),
             enableGallery: true,

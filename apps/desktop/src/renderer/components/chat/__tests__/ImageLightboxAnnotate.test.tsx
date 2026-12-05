@@ -1081,6 +1081,51 @@ describe('ImageLightbox annotate mode', () => {
     expect(onSave).not.toHaveBeenCalled();
   });
 
+
+  // 测试价值
+  // - 生产入口与可观察结果：ImageLightbox 集合项 B 从实时附件托盘移除后，
+  //   B 的旧标注 writer 被撤销；继续标注/保存不会静默关闭或调用过期回调。
+  // - Bug／规则依据：#11952 round 54 review PRRT_kwDOTgdRUs7ADjYY。
+  // - 现有覆盖缺口：上一轮只验证删除无关附件仍保留集合，没有删除当前显示的 B。
+  // - 最小失败输入：A/B 图片集合打开 A -> 翻到 B -> 从托盘移除 B；修复前 B 仍可保存。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 10s。
+  it('revokes the annotation writer when the displayed collection item is removed', async () => {
+    const onSaveA = vi.fn();
+    const onSaveB = vi.fn();
+    const onClose = vi.fn();
+    const editA = { initialStrokes: [], onSave: onSaveA, onDraftChange: vi.fn() };
+    const editB = { initialStrokes: [], onSave: onSaveB, onDraftChange: vi.fn() };
+    function Host() {
+      const [items, setItems] = useState<AttachmentCollectionItem[]>([
+        { id: 'a', name: 'a.png', source: SRC, kind: 'image', media: true, image: { annotationEdit: editA } },
+        { id: 'b', name: 'b.png', source: NEXT_SRC, kind: 'image', media: true, image: { annotationEdit: editB } },
+      ]);
+      return (
+        <ConfirmDialogProvider>
+          <button
+            type="button"
+            onClick={() => setItems((current) => current.filter((item) => item.id !== 'b'))}
+          >
+            remove b
+          </button>
+          <AttachmentCollectionContext.Provider value={items}>
+            <ImageLightbox src={SRC} initialItemId="a" onClose={onClose} />
+          </AttachmentCollectionContext.Provider>
+        </ConfirmDialogProvider>
+      );
+    }
+    render(<Host />);
+    loadImage(lightboxImage());
+    fireEvent.click(screen.getByRole('button', { name: label('attachmentPreview.next') }));
+    await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(NEXT_SRC));
+    loadImage(lightboxImage());
+    openAnnotate();
+    fireEvent.click(screen.getByRole('button', { name: 'remove b' }));
+    expect(screen.queryByRole('button', { name: label('chat.media.annotateSave') })).toBeNull();
+    expect(onSaveB).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   // 测试价值
   // - 生产入口与可观察结果：宿主换源被接受且集合追加新图后，浮窗重新选择包含新源的
   //   集合快照；计数与上一项导航都在新集合内，而不是显示新源却沿用旧的 1/2。

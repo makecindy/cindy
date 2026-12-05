@@ -42,6 +42,24 @@ export function normalizedLiveCollectionItem(
   };
 }
 
+/** A frozen collection item whose live attachment owner disappeared is read-only. */
+export function readOnlyCollectionItem(
+  item: AttachmentCollectionItem,
+): AttachmentCollectionItem {
+  if (!item.image) return item;
+  const frozenStrokes =
+    item.image.initialStrokes ?? item.image.annotationEdit?.initialStrokes ?? [];
+  return {
+    ...item,
+    image: {
+      ...item.image,
+      initialStrokes: frozenStrokes,
+      annotationEdit: undefined,
+      annotationDisabled: true,
+    },
+  };
+}
+
 export type PreviewLeaveOutcome = 'applied' | 'cancelled' | 'busy';
 export type PreviewLeaveGuard = (leave: () => void) => Promise<PreviewLeaveOutcome>;
 
