@@ -275,9 +275,9 @@ import {
 } from '@/lib/usageLimitRecovery';
 import { hasProviderErrorDetails } from '@/utils/streamInterruptError';
 import { parseReconnectAttemptMessage } from '@/utils/networkError';
-import { isOverloadErrorMessage, matchesOverloadRetryError } from '@/utils/overloadError';
-import { parseTerminalRateLimitRetryProgress } from '@/utils/rateLimitRetry';
-import { readModelRecoveryAction, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
+import { isOverloadErrorMessage, matchesOverloadRetryError, parseOverloadRetryProgress } from '@/utils/overloadError';
+import { parseTerminalRateLimitRetryProgress, TERMINAL_RATE_LIMIT_RETRY_REASON } from '@/utils/rateLimitRetry';
+import { modelRetryCounts, readModelRecoveryAction, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 
 import {
   isAnnotationBurnInError,
@@ -6844,11 +6844,15 @@ function isRetiredVisionNotice(event: { type: string; source?: unknown; data?: u
     (event.data as { isTerminal?: unknown } | null)?.isTerminal === false;
 }
 
+function isBackgroundErrorNotice(event: { type: string; turnScope?: string; data?: unknown }): boolean {
+  return event.type === 'error' && event.turnScope === 'background' && !isTerminalErrorData(event.data);
+}
+
 export function handleStreamEvent(
   inputState: SessionChatState,
   event: CCAgentStreamEvent,
 ): SessionChatState {
-  if (isRetiredVisionNotice(event)) return inputState;
+  if (isRetiredVisionNotice(event) || isBackgroundErrorNotice(event)) return inputState;
   const errorData = event.type === 'error' ? event.data as Record<string, unknown> | null : null;
   const retryMessage = typeof errorData?.message === 'string' ? errorData.message : '';
   const retryReason = typeof errorData?.reason === 'string' ? errorData.reason : undefined;
@@ -6860,9 +6864,11 @@ export function handleStreamEvent(
     && !actionableReconnect ? legacyReconnect : null;
   // Capacity and bounded rate-limit retries have their own localized provider status banner.
   const status = typeof errorData?.errorStatus === 'number' ? errorData.errorStatus : undefined;
-  const dedicatedRetry = nativeRetry && (isOverloadErrorMessage(retryMessage, status, retryReason)
-    || parseTerminalRateLimitRetryProgress(retryMessage, retryReason));
-  const genericRetry = nativeRetry && !dedicatedRetry && !actionableReconnect;
+  const counts = modelRetryCounts(nativeRetry?.attempt, nativeRetry?.maxAttempts);
+  const legacyRateLimit = parseTerminalRateLimitRetryProgress(retryMessage, retryReason);
+  const rateLimitRetry = nativeRetry && (legacyRateLimit || (retryReason === TERMINAL_RATE_LIMIT_RETRY_REASON && counts));
+  const overloadRetry = nativeRetry && isOverloadErrorMessage(retryMessage, status, retryReason);
+  const genericRetry = nativeRetry && !overloadRetry && !rateLimitRetry && !actionableReconnect;
   const nativeRetryCard = reconnectAttempt ?? (genericRetry ? { recoveryAction: 'retry', ...nativeRetry } : null);
   const hasCodexReconnectRecoveryOutput = isCodexReconnectRecoveryOutput(event);
   const hasCodexReconnectVisibleProgress =
@@ -7679,6 +7685,9 @@ export function handleStreamEvent(
             },
           };
         }
+        // Keep the specialized banners and their existing error identity matching.
+        const marker = rateLimitRetry && !legacyRateLimit ? 'rate-limit-retry'
+          : overloadRetry && !parseOverloadRetryProgress(errMsg) ? 'auto-retry' : null;
         return {
           ...state,
           error: null,
@@ -7691,7 +7700,7 @@ export function handleStreamEvent(
           reconnectHandoff: undefined,
           toolLoop: null,
           outputLimit: null,
-          recoverableError: errMsg,
+          recoverableError: marker && counts ? `${errMsg} (${marker} ${counts.attempt}/${counts.maxAttempts})` : errMsg,
           errorRetryText: null,
           errorPersistId: null,
           isStreaming: true,
@@ -9494,7 +9503,7 @@ function initGlobalListeners(options: GlobalListenerOptions = {}): void {
     const payload = raw as MakerEventPayload;
     if (!payload?.sessionId || !payload.event) return;
     const { sessionId, event } = payload;
-    if (isRetiredVisionNotice(event)) return;
+    if (isRetiredVisionNotice(event) || isBackgroundErrorNotice(event)) return;
     const persistId = payload.persistId;
     const resolvedContent = payload.resolvedContent;
 

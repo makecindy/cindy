@@ -92,8 +92,8 @@ export function parseOverloadRetryProgress(
 export function matchesOverloadRetryError(message: string, reason: string | null | undefined, original: unknown): boolean {
   if (typeof original !== 'string' || !original.trim() || !isOverloadErrorMessage(message, undefined, reason)) return false;
   const raw = original.trim();
-  if (message.replace(OVERLOAD_RETRY_PROGRESS_RE, '').trim() === raw) return true;
-  return message.replace(/ \(HTTP [1-5]\d{2}\)$/, '').trim() === raw;
+  const withoutRetry = message.replace(OVERLOAD_RETRY_PROGRESS_RE, '').trim();
+  return withoutRetry === raw || withoutRetry.replace(/ \(HTTP [1-5]\d{2}\)$/, '').trim() === raw;
 }
 
 /**

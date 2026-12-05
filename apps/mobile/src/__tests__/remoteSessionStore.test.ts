@@ -3700,6 +3700,13 @@ describe('remoteSessionStore', () => {
     const pending = remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt;
     expect(pending).toEqual({ kind: 'retry' });
     expect(remoteRetryLabelKey(pending!)).toBe('chat.routeRecovery.retrying');
+    const sendBackgroundRetry = () => remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+      sessionId: 's1', event: { type: 'error', turnScope: 'background', data: {
+        ...retry, retryAttempt: 1, maxRetries: 99,
+      } },
+    });
+    sendBackgroundRetry();
+    expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({ kind: 'retry' });
     send('error', { ...retry, retryAttempt: 2, maxRetries: 3 });
     expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({ kind: 'retry', attempt: 2, maxAttempts: 3 });
     send('error', { message: 'Final failure', isTerminal: true });
@@ -3710,6 +3717,9 @@ describe('remoteSessionStore', () => {
     expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({ kind: 'retry' });
     pushMakerText('s1', 'recovered', 'answer', false);
     expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toBeNull();
+    remoteSessionStore.clear();
+    sendBackgroundRetry();
+    expect(remoteSessionStore.getSessionRunStatus('s1')).toMatchObject({ isRunning: false, reconnectAttempt: null });
   });
 
   it('projects the overload auto-retry marker as an overload attempt', () => {
@@ -3720,6 +3730,16 @@ describe('remoteSessionStore', () => {
       event: { type: 'error', data: { reason: 'upstream-overload', message: 'Selected model is at capacity.', willRetry: true } },
     });
     expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({ kind: 'overload' });
+
+    // #15777. A new host can send the retry count separately from the message.
+    for (const [reason, kind] of [['upstream-overload', 'overload'], ['terminal-rate-limit-retry', 'rate-limit']]) {
+      remoteSessionStore.applyRemotePush('dev-1', 'maker:event', {
+        sessionId: 's1', event: { type: 'error', data: {
+          reason, message: 'Provider request failed', willRetry: true, retryAttempt: 1, maxRetries: 3,
+        } },
+      });
+      expect(remoteSessionStore.getSessionRunStatus('s1').reconnectAttempt).toEqual({ kind, attempt: 1, maxAttempts: 3 });
+    }
 
     // 上游过载退避与传输层重连共用同一个 attempt 字段, 但必须能分辨: 不认
     // `(auto-retry N/M)` 的话, 整个退避窗口(最长约 30s)手机端只显示笼统的「思考中」

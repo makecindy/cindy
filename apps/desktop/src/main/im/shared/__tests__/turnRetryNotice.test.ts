@@ -67,6 +67,10 @@ describe('turnRetryNotice', () => {
     expect(turnRetryNotice({ ...retry, isTerminal: true })).toBeNull();
     expect(turnRetryNotice({ ...retry, willRetry: false })).toBeNull();
     const capacity = { ...retry, message: 'Selected model is at capacity.' };
+    expect(turnRetryNotice({ ...capacity, retryAttempt: 2, maxRetries: 4 }))
+      .toBe('模型服务繁忙，正在自动重试（2/4）…');
+    expect(turnRetryNotice({ ...retry, reason: 'terminal-rate-limit-retry', retryAttempt: 2, maxRetries: 4 }))
+      .toBe('请求受到限流，正在自动重试（2/4）…');
     expect(turnRetryNotice({ ...capacity, retryProgressOnly: true })).toBe(turnRetryNotice(capacity));
     expect(countsAsInTurnOverloadRetry({ ...capacity, retryProgressOnly: true })).toBe(false);
     expect(countsAsInTurnOverloadRetry(capacity)).toBe(true);

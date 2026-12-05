@@ -5846,6 +5846,7 @@ export const remoteSessionStore = {
     fromList = false,
   ): void {
     const type = readString(event, 'type');
+    if (type === 'error' && event.turnScope === 'background' && !isTerminalMakerErrorEvent(event)) return;
     // Text has its own transport replacement/retention rules; only fence the
     // runtime signals here, so reconnecting transports keep their existing data path.
     if ((type === 'status' || type === 'done' || type === 'error')
@@ -5968,8 +5969,9 @@ export const remoteSessionStore = {
       // A late retry from a settled turn cannot reopen it. A new turn has its own running boundary.
       if (!current.isRunning && (current.runtimeTurnRunning === false || current.hasTerminalError)) return;
       const retry = readModelRequestRetry(data);
+      const counts = modelRetryCounts(retry?.attempt, retry?.maxAttempts);
       const reconnectAttempt = data?.willRetry === true
-        ? parseReconnectAttemptMessage(readString(data, 'message') ?? '', readString(data, 'reason'))
+        ? parseReconnectAttemptMessage(readString(data, 'message') ?? '', readString(data, 'reason'), counts)
           ?? (retry ? { kind: 'retry' as const, ...retry } : null)
         : null;
       const changed = writeSessionRunStatus(sessionId, {
@@ -6811,11 +6813,12 @@ const TERMINAL_RATE_LIMIT_RETRY_REASON = 'terminal-rate-limit-retry';
 function parseReconnectAttemptMessage(
   message: string,
   reason?: string | null,
+  counts?: { attempt: number; maxAttempts: number } | null,
 ): RemoteSessionReconnectAttempt | null {
   if (reason === TERMINAL_RATE_LIMIT_RETRY_REASON) {
     const rateLimit = parseAttemptPair(
       /\(rate-limit-retry\s+(\d+)\s*\/\s*(\d+)\)\s*$/i.exec(message),
-    );
+    ) ?? counts;
     return rateLimit ? { ...rateLimit, kind: 'rate-limit' } : null;
   }
   const reconnect = parseAttemptPair(
@@ -6826,7 +6829,7 @@ function parseReconnectAttemptMessage(
   if (reconnect) return reconnect;
   const overload = parseAttemptPair(/\(auto-retry\s+(\d+)\s*\/\s*(\d+)\)\s*$/i.exec(message));
   if (overload) return { ...overload, kind: 'overload' };
-  if (isMobileOverloadError(message, reason)) return { kind: 'overload' };
+  if (isMobileOverloadError(message, reason)) return { kind: 'overload', ...counts };
   return null;
 }
 

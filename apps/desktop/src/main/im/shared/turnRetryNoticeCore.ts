@@ -1,4 +1,4 @@
-import { formatModelRecoveryAction, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
+import { formatModelRecoveryAction, modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 /**
  * main/im/shared/turnRetryNoticeCore.ts
@@ -38,6 +38,7 @@ import {
   parseOverloadRetryProgress,
   parseTerminalRateLimitRetryProgress,
   parseToolLoopErrorDetails,
+  TERMINAL_RATE_LIMIT_RETRY_REASON,
 } from '@cindy/maker-core';
 
 import { isQuotaExhaustedErrorMessage } from '../../../shared/providerErrors.js';
@@ -144,7 +145,9 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
     const reason = typeof record.reason === 'string' ? record.reason : undefined;
     const autoReviewNotice = autoReviewUnavailableNotice(message, options?.channel);
     if (autoReviewNotice) return autoReviewNotice;
-    const rateLimitProgress = parseTerminalRateLimitRetryProgress(message, reason);
+    const retry = readModelRequestRetry(data);
+    const rateLimitProgress = parseTerminalRateLimitRetryProgress(message, reason)
+      ?? (reason === TERMINAL_RATE_LIMIT_RETRY_REASON ? modelRetryCounts(retry?.attempt, retry?.maxAttempts) : null);
     if (rateLimitProgress) {
       return imText('imBot.text.shared.retry.rateLimitRetrying', {
         attempt: rateLimitProgress.attempt,
@@ -153,7 +156,6 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
     }
     const overload = overloadRetryNotice(data);
     if (overload) return overload;
-    const retry = readModelRequestRetry(data);
     return retry ? formatModelRecoveryAction({ recoveryAction: 'retry', ...retry }, true, imText) : null;
   }
 
@@ -176,7 +178,8 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
     // 空 payload 守卫也要算上 tag, 否则「无 message + 只有结构化 tag」会被提前挡掉。
     if (message.length === 0 && errorStatus === undefined && codexErrorInfo === undefined) return null;
     if (parseOverloadError(message, errorStatus, codexErrorInfo) === null) return null;
-    const progress = parseOverloadRetryProgress(message);
+    const retry = readModelRequestRetry(data);
+    const progress = parseOverloadRetryProgress(message) ?? modelRetryCounts(retry?.attempt, retry?.maxAttempts);
     // 次数缺省(上游没带 attempt/max_retries)时不编造分母, 只说明正在重试。
     return progress
       ? imText('imBot.text.shared.retry.overloadRetrying', {
