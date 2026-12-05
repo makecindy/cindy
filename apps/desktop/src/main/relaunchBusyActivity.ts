@@ -224,27 +224,30 @@ export async function evaluateUnattendedRelaunchBusyActivity(
   const blockerFirstPass = probeUnattendedBlocker();
   if (blockerFirstPass.length > 0) return { busy: true, reasons: blockerFirstPass };
 
-  const baseResult = await evaluateRelaunchBusyActivity(
-    sources.anyPiSubagentRunningAsync
-      ? { ...sources, anyPiSubagentRunning: () => false }
-      : sources,
-  );
-  if (baseResult.busy) return baseResult;
+  const useAsyncPi = Boolean(sources.anyPiSubagentRunningAsync);
+  const syncFirstPass = readSyncRelaunchActivitySources(sources, { skipPiSubagent: useAsyncPi });
+  if (syncFirstPass.length > 0) return { busy: true, reasons: syncFirstPass };
 
-  const reasons: string[] = [];
+  // 先做异步 Pi 扫盘，再查 SQLite scheduler，最后复采同步源：
+  // 若 Pi 扫盘期间启动了 script / pre-run hook 定时任务（不创建 session），后续 scheduler
+  // 查询能立即抓到；若异步查询期间启动了新的内存或远程活动，末尾同步复采也能抓到。
   if (sources.anyPiSubagentRunningAsync) {
     try {
-      if (await sources.anyPiSubagentRunningAsync()) reasons.push('pi-subagent');
+      if (await sources.anyPiSubagentRunningAsync()) return { busy: true, reasons: ['pi-subagent'] };
     } catch {
-      reasons.push('pi-subagent-probe-failed');
+      return { busy: true, reasons: ['pi-subagent-probe-failed'] };
     }
-    if (reasons.length > 0) return { busy: true, reasons };
   }
 
-  // 异步 SQLite / Pi 盘扫描期间可能有新的远程控制端或本地内存活动启动，复采同步源关掉窗口。
-  reasons.push(...probeUnattendedBlocker());
-  if (sources.anyPiSubagentRunningAsync) {
-    reasons.push(...readSyncRelaunchActivitySources(sources, { skipPiSubagent: true }));
+  try {
+    if (await sources.anySchedulerRunRunning()) return { busy: true, reasons: ['scheduler-run-running'] };
+  } catch {
+    return { busy: true, reasons: ['scheduler-run-probe-failed'] };
   }
-  return { busy: reasons.length > 0, reasons };
+
+  const finalSyncReasons = [
+    ...probeUnattendedBlocker(),
+    ...readSyncRelaunchActivitySources(sources, { skipPiSubagent: useAsyncPi }),
+  ];
+  return { busy: finalSyncReasons.length > 0, reasons: finalSyncReasons };
 }

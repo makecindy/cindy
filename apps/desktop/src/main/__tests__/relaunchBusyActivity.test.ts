@@ -232,4 +232,36 @@ describe('evaluateUnattendedRelaunchBusyActivity', () => {
     expect(r.busy).toBe(true);
     expect(r.reasons).toEqual(['background-bash']);
   });
+
+  it('异步 Pi 扫描期间新起的 scheduler 任务（无 session 的 script/pre-run hook）会被后续检查抓到', async () => {
+    let schedulerRunning = false;
+    let schedulerCalls = 0;
+    const r = await evaluateUnattendedRelaunchBusyActivity({
+      ...unattendedIdle,
+      anyPiSubagentRunningAsync: async () => {
+        schedulerRunning = true;
+        return false;
+      },
+      anySchedulerRunRunning: async () => {
+        schedulerCalls += 1;
+        return schedulerRunning;
+      },
+    });
+    expect(schedulerCalls).toBe(1);
+    expect(r).toEqual({ busy: true, reasons: ['scheduler-run-running'] });
+  });
+
+  it('异步 Pi 已命中时短路不再查 scheduler（省一次 SQLite 往返）', async () => {
+    let schedulerCalls = 0;
+    const r = await evaluateUnattendedRelaunchBusyActivity({
+      ...unattendedIdle,
+      anyPiSubagentRunningAsync: async () => true,
+      anySchedulerRunRunning: async () => {
+        schedulerCalls += 1;
+        return false;
+      },
+    });
+    expect(schedulerCalls).toBe(0);
+    expect(r).toEqual({ busy: true, reasons: ['pi-subagent'] });
+  });
 });

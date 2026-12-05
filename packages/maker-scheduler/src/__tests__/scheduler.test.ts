@@ -9869,11 +9869,11 @@ describe('interval phase preservation and pr-status watch concurrency guard', ()
       expectNextFireAt: Date.UTC(2026, 11, 3, 9, 0, 0),
     },
     {
-      name: 'mismatched persisted nextFireAt is recomputed instead of preserved',
+      name: 'mismatched persisted nextFireAt inside grace window is recomputed instead of preserved',
       cronExpr: '0 9 * * *',
       recurring: true,
       elapsedAfterFireMs: 10_000,
-      nextFireOffsetMs: -30 * 60_000,
+      nextFireOffsetMs: -60_000,
       expectFires: 0,
       expectStatus: 'active' as const,
       expectNextFireAt: Date.UTC(2026, 11, 3, 9, 0, 0),
