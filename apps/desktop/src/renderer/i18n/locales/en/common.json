@@ -1695,7 +1695,7 @@
       "none": "Everything is used up",
       "unread": "Quota not read yet",
       "empty": "Nothing with a quota yet",
-      "low": "{{n}} accounts are running low",
+      "low": "{{n}} accounts are low on quota",
       "usedOne": "{{name}} is used up",
       "usedMany": "{{n}} accounts are used up",
       "fineOne": "{{name}} has room",
@@ -1704,8 +1704,8 @@
       "count": "{{n}} accounts"
     },
     "pool": {
-      "lowAll": "All running low",
-      "low": "{{n}} running low",
+      "lowAll": "All low on quota",
+      "low": "{{n}} low on quota",
       "usedAll": "All used up",
       "used": "{{n}} used up",
       "nextReset": "first reset"

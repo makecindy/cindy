@@ -4642,6 +4642,7 @@ struct QuotaList: View {
 struct QuotaBar: View {
   let fill: Double?
   let level: String
+  var cycleFill: Double? = nil
   var reserve = false
   /// Used up with nothing keeping it working: there is no liquid left to carry red, so the wall does.
   var drained = false
@@ -4654,6 +4655,7 @@ struct QuotaBar: View {
 
   var body: some View {
     let fraction = CGFloat(max(0, min(1, fill ?? 0)))
+    let cycleFraction = CGFloat(max(0, min(1, cycleFill ?? 0)))
     ZStack(alignment: .leading) {
       if !PanelGlass.on {
         Capsule()
@@ -4669,13 +4671,33 @@ struct QuotaBar: View {
       GeometryReader { geo in
         let height = max(0, geo.size.height - Self.inset * 2)
         let well = max(0, geo.size.width - Self.inset * 2)
-        let width = fraction > 0 ? max(height, fraction * well) : 0
-        Capsule()
-          .fill(Palette.level(level) ?? Palette.liquid)
-          .frame(width: width, height: height)
-          .scaleEffect(x: shown ? 1 : 0.001, y: 1, anchor: .leading)
+        let width = fraction > 0 ? min(well, max(height, fraction * well)) : 0
+        let cycleWidth = min(well, max(width + 3, cycleFraction * well))
+        ZStack(alignment: .leading) {
+          if fill != nil, !reserve, cycleFraction > fraction + 0.01, cycleWidth > width {
+            ZStack(alignment: .trailing) {
+              Rectangle().fill(Palette.fill3.opacity(0.42))
+              HatchPattern(step: 6)
+                .stroke(Palette.ink4.opacity(0.85), lineWidth: 0.9)
+              if cycleFraction < 0.985 {
+                RecoveryWaterline()
+                  .stroke(Palette.ink3.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [3, 2.5]))
+                  .frame(width: height, height: 1)
+                  .rotationEffect(.degrees(90))
+                  .frame(width: 1, height: height)
+              }
+            }
+            .frame(width: cycleWidth, height: height)
+            .clipShape(Capsule())
+          }
+          Capsule()
+            .fill(Palette.level(level) ?? Palette.liquid)
+            .frame(width: width, height: height)
+            .scaleEffect(x: shown ? 1 : 0.001, y: 1, anchor: .leading)
+        }
           .offset(x: Self.inset, y: Self.inset)
           .animation(Motion.liquid, value: width)
+          .animation(Motion.liquid, value: cycleWidth)
       }
       Capsule()
         .strokeBorder(drained ? Palette.error : Palette.ink4, lineWidth: drained ? 1 : 0.5)
@@ -4725,7 +4747,7 @@ struct AccountRow: View {
           .lineLimit(1)
           .truncationMode(.tail)
           .frame(maxWidth: .infinity, alignment: .leading)
-        QuotaBar(fill: cell.fill, level: cell.level, reserve: cell.reserve, drained: cell.drained, index: index, fillToken: fillToken)
+        QuotaBar(fill: cell.fill, level: cell.level, cycleFill: cell.cycleFill, reserve: cell.reserve, drained: cell.drained, index: index, fillToken: fillToken)
           .frame(width: QuotaMetrics.bar)
         valueLabel.frame(width: QuotaMetrics.value, alignment: .trailing)
         NumFont.adaptive(cell.when, size: 12, weight: .medium, textSize: 10.5, textWeight: .regular)
@@ -4829,7 +4851,7 @@ struct PoolRow: View {
               fillToken: fillToken)
           } else if !open {
             ForEach(Array(members.enumerated()), id: \.element.id) { offset, cell in
-              QuotaBar(fill: cell.fill, level: cell.level, reserve: cell.reserve, drained: cell.drained, index: index + offset, fillToken: fillToken)
+              QuotaBar(fill: cell.fill, level: cell.level, cycleFill: cell.cycleFill, reserve: cell.reserve, drained: cell.drained, index: index + offset, fillToken: fillToken)
             }
           }
         }

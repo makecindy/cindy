@@ -1202,8 +1202,8 @@ class Builder {
   } {
     if (source.kind !== 'subscription') return { cell: this.withLow(this.cell(source, false, roomy), source), remaining: null, backed: false };
     const narrowed = models === undefined ? undefined : this.narrowedState(source, models);
-    const cell = this.withLow(this.cell(source, false, roomy, narrowed), source);
     const state = narrowed ?? this.state(source);
+    const cell = this.withLow(this.cell(source, false, roomy, narrowed), source, state);
     const poolMember = this.poolMemberOf(source, models, state);
     const remaining = state.limit?.remaining ?? null;
     const cycleExpiring = remaining !== null && remaining > 0 ? this.cycleExpiringOf(source, state.cycleLimit) : undefined;
@@ -1349,9 +1349,10 @@ class Builder {
     return cell.fill !== null && !cell.stale && (cell.reserve || this.balanceBacked(source));
   }
 
-  /** Marks a cell `low`: colored, read from a reachable computer, and not kept working by credits or a balance. */
-  private withLow(cell: MenubarSourceCell, source: MenubarSourceInput): MenubarSourceCell {
-    if (cell.fill !== null && cell.level !== 'normal' && !cell.stale && !this.keptWorking(cell, source)) cell.low = true;
+  /** Marks a colored, reachable cell as low unless backed or temporarily throttled. */
+  private withLow(cell: MenubarSourceCell, source: MenubarSourceInput, state?: Pick<SubscriptionState, 'limit' | 'cycleLimit'>): MenubarSourceCell {
+    if (cell.fill !== null && cell.level !== 'normal' && !cell.stale && !this.keptWorking(cell, source)
+      && !(state && isShortWindowBlocked(state))) cell.low = true;
     return cell;
   }
 
@@ -1372,7 +1373,13 @@ class Builder {
     // "used up" nor "running low".
     const onCredits = reachable.some((cell) => cell.reserve) || this.visible.some((source) => this.balanceBacked(source));
     const recommended = this.recommended();
-    if (!recommended && !onCredits) {
+    const reserveIds = new Set(reachable.filter((cell) => cell.reserve).map((cell) => cell.id));
+    const throttled = this.actionableSubscriptions().flatMap((source) => {
+      if (source.lastSeenAtMs != null || reserveIds.has(source.id) || this.balanceBacked(source)) return [];
+      const state = this.state(source);
+      return isShortWindowBlocked(state) ? [{ source, resetsAtMs: state.limit?.window.resetsAtMs ?? null }] : [];
+    });
+    if (!recommended && !onCredits && throttled.length === 0) {
       const state = this.unusable();
       if (state === 'unread') return { text: this.t('verdict.unread'), level: 'normal', detail: null, count: null };
       // Only display-only accounts (Bailian's console quota): name them as the headline does, rather
@@ -1383,7 +1390,7 @@ class Builder {
       return { text: this.t('verdict.none'), level: 'error', detail: this.headline(true).secondary, count };
     }
     const subscriptionsMeasured = this.actionableSubscriptions().some((source) => this.usableRemaining(source) !== null);
-    if (recommended?.kind === 'balance' && subscriptionsMeasured && !onCredits) {
+    if (recommended?.kind === 'balance' && subscriptionsMeasured && !onCredits && throttled.length === 0) {
       return {
         text: this.t('headline.subscriptionsUsed'),
         level: 'error',
@@ -1407,6 +1414,18 @@ class Builder {
         detail: null,
         count,
       };
+    }
+    if (throttled.length > 0) {
+      const next = throttled
+        .filter((entry): entry is { source: MenubarSubscriptionInput; resetsAtMs: number } =>
+          entry.resetsAtMs !== null && entry.resetsAtMs > this.input.nowMs)
+        .sort((left, right) => left.resetsAtMs - right.resetsAtMs)[0];
+      const recovery = next
+        ? this.t('headline.restore', { name: this.who(next.source), duration: this.duration(next.resetsAtMs - this.input.nowMs) })
+        : this.t('headline.waitReset');
+      return recommended?.kind === 'balance'
+        ? { text: this.t(recommended.quota ? 'headline.quota' : 'headline.balance'), level: 'normal', detail: recovery, count }
+        : { text: recovery, level: 'normal', detail: null, count };
     }
     const n = reachable.length;
     const text = n === 1
@@ -1477,7 +1496,8 @@ class Builder {
   private cells(): MenubarSourceCell[] {
     const recommended = this.recommended();
     const roomy = this.visible.length <= ROOMY_CELL_LIMIT;
-    return this.visible.map((source) => this.withLow(this.cell(source, source === recommended, roomy), source));
+    return this.visible.map((source) => this.withLow(this.cell(source, source === recommended, roomy), source,
+      source.kind === 'subscription' ? this.state(source) : undefined));
   }
 
   /** A quota counts down to its reset like a subscription; a wallet says how long it lasts. */
@@ -2787,7 +2807,11 @@ export function allModelsDiffer(routing: MenubarRouting, sources: readonly Menub
     seen.add(node.detailId);
     const cell = flat.get(node.detailId);
     if (!cell) return true;
-    if (cell.value !== node.cell.value || cell.valueUnit !== node.cell.valueUnit || cell.valueLabel !== node.cell.valueLabel) return true;
+    const routed = node.cell;
+    if (cell.value !== routed.value || cell.valueUnit !== routed.valueUnit || cell.valueLabel !== routed.valueLabel
+      || cell.fill !== routed.fill || cell.level !== routed.level || cell.reserve !== routed.reserve
+      || (cell.cycleFill ?? null) !== (routed.cycleFill ?? null) || (cell.resetsAtMs ?? null) !== (routed.resetsAtMs ?? null)
+      || cell.when !== routed.when || cell.whenLevel !== routed.whenLevel) return true;
   }
   return false;
 }

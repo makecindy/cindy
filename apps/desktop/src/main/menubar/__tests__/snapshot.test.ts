@@ -1654,7 +1654,8 @@ describe('buildMenubarView routing tree', () => {
         ],
       }),
     ];
-    const allRouting = routed(allBlocked, [anthropicRoute]).routing!;
+    const allView = routed(allBlocked, [anthropicRoute]);
+    const allRouting = allView.routing!;
     const allMerged = allRouting.nodes['m:auto:anthropic'];
     expect(allMerged.cell).toMatchObject({
       value: '0',
@@ -1666,10 +1667,13 @@ describe('buildMenubarView routing tree', () => {
     });
     expect(allMerged.cell.unusedAtReset).toBeUndefined();
     expect(allRouting.scopes[0]!.quotaAlert).toBeUndefined();
+    expect(allView.quotaVerdict).toEqual({ text: 'anthropic resets in 1 hour', level: 'normal', detail: null, count: '2 accounts' });
+    expect(allView.sources.map(({ fill, cycleFill, low }) => [fill, cycleFill, low])).toEqual([[0, 0.8, undefined], [0, 0.6, undefined]]);
     const withWallet = routed([...allBlocked, cindyBalance()], [anthropicRoute]);
     expect(withWallet.routing!.scopes[0]!.quotaAlert).toBeUndefined();
     expect(withWallet.quotaAlert).toBeUndefined();
     expect(withWallet.headlineSecondary).not.toContain('Subscriptions are used up');
+    expect(withWallet.quotaVerdict).toEqual({ text: 'Your Cindy balance still works.', level: 'normal', detail: 'anthropic resets in 1 hour', count: '3 accounts' });
     const flat = buildMenubarView(input(allBlocked));
     expect(flat.quotaAlert).toBeUndefined();
     expect(flat.headlinePrimary).not.toContain('Everything is used up');
@@ -1780,13 +1784,30 @@ describe('buildMenubarView All models tab', () => {
     expect(pool.routing!.allModels).toEqual({ label: 'All models' });
   });
 
+  it.each([0, 30])('compares actual Antigravity resets when percentage and countdown labels match (%s minutes apart)', (resetMinutes) => {
+    const providerId = 'acp-plugin:antigravity:agy';
+    const geminiReset = NOW + 3 * DAY;
+    const claudeReset = geminiReset + resetMinutes * 60_000;
+    const engine = codex(providerId, 0, {
+      providerId, family: 'plugin', brand: 'Antigravity', focusModels: [{ id: 'claude-opus-4-6' }],
+      windows: [
+        { kind: 'week', label: 'Gemini Models', models: ['gemini-4-neon'], usedPercent: 77, resetsAtMs: geminiReset, windowMinutes: 10_080 },
+        { kind: 'week', label: 'Claude and GPT models', models: ['claude-opus-4-6'], usedPercent: 77, resetsAtMs: claudeReset, windowMinutes: 10_080 },
+      ],
+    });
+    const view = buildMenubarView(input([engine]));
+    expect(view.sources[0]).toMatchObject({ value: '23', when: '3d', resetsAtMs: claudeReset });
+    expect(view.routing!.nodes['a:' + providerId].cell).toMatchObject({ value: '23', when: '3d', resetsAtMs: geminiReset });
+    expect(view.routing!.allModels).toEqual(resetMinutes ? { label: 'All models' } : undefined);
+  });
+
   // Rule: same document, verdict line (2026-12-02 design): low and used-up accounts are named or
   // counted; credits, an account's own balance and an unreachable computer's reading never read as
   // used up; with only the Cindy balance left the subscriptions are; the reset named when nothing is
   // left is one usable from here. Minimal failing inputs below (PR #14974 cases with two or more
   // accounts, since one account is never folded and never offers the tab).
   it.each([
-    { name: 'several low', sources: () => [codex('alpha', 95), codex('beta', 80), codex('gamma', 20)], verdict: { text: '2 accounts are running low', level: 'error', detail: null, count: '3 accounts' } },
+    { name: 'several low', sources: () => [codex('alpha', 95), codex('beta', 80), codex('gamma', 20)], verdict: { text: '2 accounts are low on quota', level: 'error', detail: null, count: '3 accounts' } },
     { name: 'one used up', sources: () => [codex('alpha', 100), codex('beta', 20)], verdict: { text: 'alpha resets in 3 days', level: 'error', detail: null, count: '2 accounts' } },
     { name: 'one used up, reset unknown', sources: () => [codex('alpha', 100, { windows: [{ kind: 'week', usedPercent: 100, resetsAtMs: null, windowMinutes: 10_080 }] }), codex('beta', 20)], verdict: { text: 'alpha is used up', level: 'error', detail: null, count: '2 accounts' } },
     { name: 'several used up', sources: () => [codex('alpha', 100), codex('beta', 100), codex('gamma', 20)], verdict: { text: '2 accounts are used up', level: 'error', detail: null, count: '3 accounts' } },
@@ -1814,14 +1835,14 @@ describe('buildMenubarView All models tab', () => {
 
     const seven = tabbed([cindyBalance(), codex('a', 10), codex('b', 75), codex('c', 80), codex('d', 95, soon), claude('e', 10), claude('f', 85)]);
     expect(seven.sourceGroups).toEqual([expect.objectContaining({
-      id: 'pool:codex:Codex', name: 'Codex', summary: { text: '3 running low · first reset', when: '45m', level: 'error' },
+      id: 'pool:codex:Codex', name: 'Codex', summary: { text: '3 low on quota · first reset', when: '45m', level: 'error' },
       fill: expect.closeTo(0.35, 5), level: 'normal',
     })]);
     expect(seven.sources.map((cell) => [cell.id, cell.groupId ?? null, cell.low ?? false])).toEqual([
       ['cindy', null, false], ['a', 'pool:codex:Codex', false], ['b', 'pool:codex:Codex', true], ['c', 'pool:codex:Codex', true],
       ['d', 'pool:codex:Codex', true], ['e', null, false], ['f', null, true],
     ]);
-    expect(seven.quotaVerdict).toMatchObject({ text: '4 accounts are running low', count: '7 accounts' });
+    expect(seven.quotaVerdict).toMatchObject({ text: '4 accounts are low on quota', count: '7 accounts' });
     // Fifteen accounts at exactly 10% left average a hair above 10 in floating point; the pool still reads red.
     expect(tabbed(Array.from({ length: 15 }, (_, i) => codex(`p${i}`, 90))).sourceGroups?.[0]).toMatchObject({ level: 'error' });
 
