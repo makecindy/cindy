@@ -123,3 +123,15 @@ it('distinguishes timed-out git commands from generic git failures', async () =>
     run({}, { baseRepo: path.resolve('checkout-fixture'), action: 'status' }),
   ).rejects.toThrow('[INTERNAL] checkout:git');
 });
+
+// Regression #15515: status reaches the same host worktree probe.
+it('explains an unsupported worktree option in checkout status', async () => {
+  mocks.status.mockRejectedValueOnce(new GitExecError({
+    args: ['worktree', 'list', '--porcelain', '-z'],
+    exitCode: 129,
+    stdout: '',
+    stderr: "error: unknown switch `z'\n   or: git worktree lock [<options>] <path>",
+  }));
+  await expect(handler()({}, { baseRepo: path.resolve('checkout-fixture'), action: 'status' }))
+    .rejects.toThrow('[INTERNAL] checkout:unsupportedGit');
+});

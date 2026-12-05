@@ -10,6 +10,13 @@ import { extractIpcError } from '@/utils/ipcError';
 import { toast } from '@/lib/toast';
 
 /** One state source for the capsule action and the selected branch's status row. */
+function branchSyncErrorKey(message: string) {
+  const reason = message.slice(BRANCH_SYNC_ERROR_PREFIX.length);
+  return reason === 'unsupportedGit'
+    ? 'newChat.checkout.errors.unsupportedGit'
+    : `newChat.branchSync.errors.${reason}`;
+}
+
 export function useBranchSync(
   baseRepo: string | undefined,
   branch: string,
@@ -166,7 +173,7 @@ export function useBranchSync(
       toast.error(
         t('newChat.branchSync.failed', {
           reason: message.startsWith(BRANCH_SYNC_ERROR_PREFIX)
-            ? t(`newChat.branchSync.errors.${message.slice(BRANCH_SYNC_ERROR_PREFIX.length)}`)
+            ? t(branchSyncErrorKey(message))
             : message,
         }),
       );
@@ -183,7 +190,7 @@ export function useBranchSync(
   const behind = status?.behind ?? 0;
   const diverging = ahead > 0 && behind > 0;
   const errorText = state.error?.startsWith(BRANCH_SYNC_ERROR_PREFIX)
-    ? t(`newChat.branchSync.errors.${state.error.slice(BRANCH_SYNC_ERROR_PREFIX.length)}`)
+    ? t(branchSyncErrorKey(state.error))
     : state.error;
   let hint = t('newChat.branchSync.action', vars);
   if (status?.remoteOnly) hint = t('newChat.branchSync.remoteAction', vars);
