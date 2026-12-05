@@ -20,7 +20,7 @@ import path from 'node:path';
 import process from 'node:process';
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
-const LOCALES = ['zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR'];
+const LOCALES = ['zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'id'];
 const SOURCE = 'zh-CN';
 const REFERENCE = 'en';
 const DESKTOP = path.join(repoRoot, 'apps/desktop/src/renderer/i18n/locales');
@@ -49,7 +49,17 @@ function loadCatalog() {
     catalog.get(namespace).set(locale, flatten(readJson(file)));
   };
   for (const locale of [SOURCE, REFERENCE, ...LOCALES]) {
-    add('desktop', locale, path.join(DESKTOP, locale, 'common.json'));
+    // 桌面运行时会把 cloud.json 合进 common.json（cloudStrings.ts，common 优先），
+    // 这里按同一规则合并，云端设置文案才进入统计。
+    const desktopCommon = path.join(DESKTOP, locale, 'common.json');
+    const desktopCloud = path.join(DESKTOP, locale, 'cloud.json');
+    add('desktop', locale, desktopCommon);
+    if (existsSync(desktopCloud)) {
+      const merged = { ...readJson(desktopCommon) };
+      for (const [k, v] of Object.entries(readJson(desktopCloud))) if (!(k in merged)) merged[k] = v;
+      if (!catalog.has('desktop')) catalog.set('desktop', new Map());
+      catalog.get('desktop').set(locale, flatten(merged));
+    }
     for (const ns of MOBILE_NS) add('mobile/' + ns, locale, path.join(MOBILE, locale, ns + '.json'));
   }
   return catalog;
