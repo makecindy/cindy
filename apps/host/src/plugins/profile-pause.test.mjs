@@ -1102,6 +1102,63 @@ test('uninstall library-orphan skips empty vaults and defers existing vault mark
   assert.equal((await readLibraryOverviewCold(libRoot, f.id)).orphaned, true);
 });
 
+test('lease reacquired during orphan marking preserves pending cleanup and committed recovery pushes', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  await f.runtime.reconcile();
+  const db = { drizzle: {
+    select: () => ({ from: () => ({ innerJoin: () => ({ where: () => ({ orderBy: () => ({ limit: async () => [] }) }) }) }) }),
+    update: () => ({ set: () => ({ where: () => undefined }) }),
+  } };
+  setCurrentDbClient(db, LOCAL_DATA_OWNER_ID);
+  t.after(() => clearCurrentDbClient(db));
+  const libRoot = f.root('libraries', f.id);
+  const metaPath = path.join(libRoot, '.cindy-library', 'meta.json');
+  await new LibraryVault({ rootDir: () => libRoot, ghostId: f.id }).open();
+  markGhostRecentlyUsed(f.id);
+  markGhostUnread(f.id, 'summary', 1);
+  const runMutation = f.manager.runExclusiveMutation.bind(f.manager);
+  t.mock.method(f.manager, 'runExclusiveMutation', async (...args) => {
+    const result = await runMutation(...args);
+    f.hold();
+    return result;
+  });
+  await f.runtime.uninstall(f.id, ghostInstallApprovalToken(f.installed.approval), () => {});
+  f.pushes.length = 0;
+  const open = fs.open;
+  let leaseReacquired = false;
+  t.mock.method(fs, 'open', async (...args) => {
+    const handle = await open(...args);
+    if (!leaseReacquired && String(args[0]) === metaPath) {
+      leaseReacquired = true;
+      f.desktopEntered();
+    }
+    return handle;
+  });
+  const markOrphan = LibraryVault.prototype.markExistingOrphaned;
+  let pauseDuringUnwind;
+  t.mock.method(LibraryVault.prototype, 'markExistingOrphaned', async function (...args) {
+    try { return await markOrphan.apply(this, args); }
+    catch (error) {
+      pauseDuringUnwind = f.runtime.pluginPauseFailure();
+      f.desktopExited();
+      throw error;
+    }
+  });
+  assert.equal(await f.runtime.resumeAfterDesktop(), false);
+  assert.equal(leaseReacquired, true);
+  assert.deepEqual(pauseDuringUnwind, held);
+  assert.equal((await readLibraryOverviewCold(libRoot, f.id)).orphaned, false);
+  assert.equal(loadGhostRecentIds().includes(f.id), false);
+  assert.equal(readGhostUnread(f.id), null);
+  const cleanupPushes = () => f.pushes.map(push => push.channel).filter(channel =>
+    ['ghosts:recent-usage-changed', 'ghosts:recommendations-changed', 'ghosts:badge'].includes(channel));
+  assert.deepEqual(cleanupPushes(), []);
+  assert.equal(await f.runtime.resumeAfterDesktop(), true);
+  assert.equal((await readLibraryOverviewCold(libRoot, f.id)).orphaned, true);
+  assert.deepEqual(cleanupPushes(), ['ghosts:recent-usage-changed', 'ghosts:recommendations-changed', 'ghosts:badge']);
+});
+
 // Integration (P1-5): if the same plugin is reinstalled while deferred uninstall cleanup
 // is mid-flight during resume, remaining derived-view steps must abort without wiping
 // the freshly reinstalled plugin's recent usage, recommendations, unread or library.

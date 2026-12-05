@@ -185,10 +185,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const profileLeaseHeld = () => options.isProfileHeld?.() === true;
   const profileLeaseHoldReason = 'HOST_PROFILE_IN_USE_BY_DESKTOP: profile is held';
   const canWritePluginProjection = () => current() && !pausedReason() && !profileLeaseHeld();
-  function observeProfileLeaseHold(): boolean {
-    if (!profileLeaseHeld()) return false;
+  function pauseAfterObservedLeaseHold(): void {
     if (current() && !desktopPause) pauseForDesktop(profileLeaseHoldReason);
-    return true;
   }
   const profileHoldMessage = () => {
     const held = pausedReason();
@@ -887,14 +885,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         await installationChanges.catch(() => {});
         // Keep restoring active while flushing deferred post-uninstall cleanup so
         // concurrent management or reinstall work cannot interleave before it settles.
-        const recoveryCleanupPushes: Array<{ id: string; channel: string; payload: unknown }> = [];
-        activeRecoveryCleanupPushes = recoveryCleanupPushes;
         try {
           await flushDeferredUninstallCleanup(pause);
         } catch (error) {
           log.warn('plugin deferred post-uninstall cleanup failed', { error: String(error) });
-        } finally {
-          activeRecoveryCleanupPushes = null;
         }
         const ghosts = await options.manager.listAsync();
         if (resumedSignal.aborted) return false;
@@ -905,7 +899,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         // Residents can use their approved services as soon as their entry runs.
         // Finish recovery before starting them, just as on an ordinary startup.
         restoring = null;
-        for (const push of recoveryCleanupPushes) {
+        for (const push of recoveryCleanupPushes.splice(0)) {
           if (!isInstanceInstalled(push.id)) publish(push.channel, push.payload);
         }
         sweepRevokedUnread(ghosts);
@@ -985,7 +979,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           },
           start: key => { suspended.delete(key); runtime.resetFuse(key); },
           didChange: async (_targetId, nextEnabled) => {
-            if (targetStoragePart && !observeProfileLeaseHold() && canWritePluginProjection()) {
+            if (profileLeaseHeld()) pauseAfterObservedLeaseHold();
+            if (targetStoragePart && canWritePluginProjection()) {
               if (!nextEnabled) {
                 badge.forget(targetStoragePart);
                 publish('ghosts:badge', { ghostId: targetStoragePart, unread: false });
@@ -1049,42 +1044,49 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     steps: readonly PostUninstallStep[];
   }
   const deferredUninstallCleanup = new Map<string, DeferredUninstallEntry>();
-  let activeRecoveryCleanupPushes: Array<{ id: string; channel: string; payload: unknown }> | null = null;
+  const recoveryCleanupPushes: Array<{ id: string; channel: string; payload: unknown }> = [];
   const isInstanceInstalled = (id: string) =>
     options.manager.findInstalledInstance?.(id) != null ||
     options.manager.list().some(ghost => installedGhostStoragePart(ghost) === id);
   const publishUninstallStep = (id: string, channel: string, payload: unknown) => {
-    if (activeRecoveryCleanupPushes) {
-      activeRecoveryCleanupPushes.push({ id, channel, payload });
+    if (restoring) {
+      recoveryCleanupPushes.push({ id, channel, payload });
       return;
     }
     publish(channel, payload);
   };
-  function makeUninstallStepGuard(
-    id: string,
-    generation: number,
-    opts?: { entry?: DeferredUninstallEntry; recoveryPause?: Pause },
-  ): () => void {
-    return () => {
-      if (!current() || getActiveAppSession().generation !== generation) {
+  async function settleUninstallCleanup(id: string, entry: DeferredUninstallEntry, recoveryPause?: Pause): Promise<number> {
+    let leaseInterrupted = false;
+    const assertStepCurrent = () => {
+      if (!current() || getActiveAppSession().generation !== entry.generation) {
         throw new PostUninstallSupersededError('PLUGIN_OWNER_CHANGED');
       }
-      if (opts?.entry && deferredUninstallCleanup.get(id) !== opts.entry) {
+      if (deferredUninstallCleanup.get(id) !== entry) {
         throw new PostUninstallSupersededError('PLUGIN_UNINSTALL_SUPERSEDED');
       }
-      if (observeProfileLeaseHold()) throw holdError(pausedReason() ?? profileLeaseHoldReason);
-      if (opts?.recoveryPause) {
+      if (isInstanceInstalled(id)) {
+        throw new PostUninstallSupersededError('PLUGIN_REINSTALLED');
+      }
+      leaseInterrupted ||= profileLeaseHeld();
+      if (leaseInterrupted) throw holdError(pausedReason() ?? profileLeaseHoldReason);
+      if (recoveryPause) {
         if (desktopPause) throw holdError(desktopPause.reason);
-        if (opts.recoveryPause !== restoring) {
+        if (recoveryPause !== restoring) {
           throw holdError(restoring?.reason ?? profileLeaseHoldReason);
         }
       } else {
         assertPluginAvailable();
       }
-      if (isInstanceInstalled(id)) {
-        throw new PostUninstallSupersededError('PLUGIN_REINSTALLED');
-      }
     };
+    const outcome = await runPostUninstallSteps(entry.steps, { assertCurrent: assertStepCurrent, log });
+    if (deferredUninstallCleanup.get(id) !== entry) return 0;
+    if (outcome.superseded || !outcome.pending.length) {
+      deferredUninstallCleanup.delete(id);
+      return 0;
+    }
+    deferredUninstallCleanup.set(id, { ...entry, steps: outcome.pending });
+    if (leaseInterrupted) pauseAfterObservedLeaseHold();
+    return outcome.pending.length;
   }
   function uninstallCleanupSteps(
     id: string, name: string, finishMarketUninstall: (() => unknown) | null | undefined,
@@ -1120,14 +1122,11 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     id: string, ghostId: string, name: string, generation: number,
     finishMarketUninstall: (() => unknown) | null | undefined,
   ): Promise<void> {
-    deferredUninstallCleanup.delete(id);
-    const assertStepValid = makeUninstallStepGuard(id, generation);
-    const outcome = await runPostUninstallSteps(
-      uninstallCleanupSteps(id, name, finishMarketUninstall), { assertCurrent: assertStepValid, log },
-    );
-    if (!outcome.superseded && outcome.pending.length) {
-      deferredUninstallCleanup.set(id, { ghostId, generation, steps: outcome.pending });
-      log.warn('plugin post-uninstall cleanup deferred until resume', { id, pending: outcome.pending.length });
+    const entry = { ghostId, generation, steps: uninstallCleanupSteps(id, name, finishMarketUninstall) };
+    deferredUninstallCleanup.set(id, entry);
+    const pending = await settleUninstallCleanup(id, entry);
+    if (pending) {
+      log.warn('plugin post-uninstall cleanup deferred until resume', { id, pending });
       // 若此刻已无 hold/恢复窗口，这条待办等不到下一次 resume：立即独立排队再消费一次，
       // 让晚到的登记在本轮安装链之后清净。仍有 hold 时交给 resume 负责，避免重复调度。
       if (canWritePluginProjection()) {
@@ -1135,8 +1134,6 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           log.warn('plugin deferred post-uninstall cleanup failed', { error: String(error) });
         });
       }
-    } else {
-      deferredUninstallCleanup.delete(id);
     }
   }
   /** Replay only for the original account, serialized with install changes, while the instance stays gone. */
@@ -1144,27 +1141,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     for (const [id, entry] of [...deferredUninstallCleanup]) {
       await scheduleInstallationChange(() => withGhostInstallLock(entry.ghostId, async () => {
         if (deferredUninstallCleanup.get(id) !== entry) return;
-        if (!current() || getActiveAppSession().generation !== entry.generation) {
-          // Another account never inherits this cleanup.
-          deferredUninstallCleanup.delete(id);
-          return;
-        }
-        if (isInstanceInstalled(id)) {
-          // Reinstalled: the fresh installation keeps its own state.
-          deferredUninstallCleanup.delete(id);
-          return;
-        }
-        const assertStepValid = makeUninstallStepGuard(id, entry.generation, { entry, recoveryPause });
-        const outcome = await runPostUninstallSteps(entry.steps, {
-          assertCurrent: assertStepValid,
-          log,
-        });
-        if (deferredUninstallCleanup.get(id) !== entry) return;
-        if (outcome.superseded || outcome.pending.length === 0) {
-          deferredUninstallCleanup.delete(id);
-        } else {
-          deferredUninstallCleanup.set(id, { ...entry, steps: outcome.pending });
-        }
+        await settleUninstallCleanup(id, entry, recoveryPause);
       }));
     }
   }
