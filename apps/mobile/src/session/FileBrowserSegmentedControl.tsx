@@ -19,6 +19,7 @@ export interface FileBrowserSegmentOption<T extends string> {
  */
 export function FileBrowserSegmentedControl<T extends string>({
   accessibilityLabel,
+  fullTouchTargets = false,
   onChange,
   options,
   style,
@@ -26,6 +27,7 @@ export function FileBrowserSegmentedControl<T extends string>({
   value,
 }: {
   accessibilityLabel: string;
+  fullTouchTargets?: boolean;
   onChange(next: T): void;
   options: readonly FileBrowserSegmentOption<T>[];
   style?: StyleProp<ViewStyle>;
@@ -36,7 +38,7 @@ export function FileBrowserSegmentedControl<T extends string>({
   const { mode } = useTheme();
   const selectedIndex = options.findIndex((option) => option.value === value);
 
-  if (Platform.OS === 'ios') {
+  if (Platform.OS === 'ios' && !fullTouchTargets) {
     return (
       <View accessibilityLabel={accessibilityLabel} style={style} testID={testID}>
         <SegmentedControl

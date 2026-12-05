@@ -5,6 +5,9 @@ import { describe, expect, it, vi } from 'vitest';
 
 const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, accountGeneration: 1, scrollToEnd: vi.fn(), scrollToIndex: vi.fn() }));
 const cardHarness = vi.hoisted(() => ({ read: vi.fn(() => ({})) }));
+const lightboxHarness = vi.hoisted(() => ({
+  props: null as Pick<import('@/session/ImageLightbox').ImageLightboxProps, 'imageComparison' | 'initialUrl'> | null,
+}));
 
 // Keep site-video's native surface out of this Node message-rendering test.
 // Window geometry is a native boundary; preview placement has its own production-hook suite.
@@ -88,7 +91,12 @@ vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }
 vi.mock('@/session/expandedBlockMemory', () => ({ useFoldableExpandedState: vi.fn(() => [viewportHarness.expanded, vi.fn()]) }));
 vi.mock('@/platform/chrome', () => ({ NativePullDownMenu: () => null, showActionMenu: vi.fn(), usesNativePullDownMenu: () => false, usesSystemActionMenu: () => false }));
 vi.mock('@/session/MobileComposerInputRow', () => ({ MobileComposerInputRow: () => null, MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0, MOBILE_COMPOSER_CONTROL_SIZE: 44 }));
-vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
+vi.mock('@/session/ImageLightbox', () => ({
+  ImageLightbox: (props: NonNullable<typeof lightboxHarness.props>) => {
+    lightboxHarness.props = props;
+    return null;
+  },
+}));
 vi.mock('@/session/McpAppCard', () => ({ McpAppCard: () => null }));
 vi.mock('@/session/mermaidWebView', () => ({ MermaidDiagram: () => null }));
 vi.mock('@/session/mathWebView', () => ({ MathFormulaWebView: () => null }));
@@ -113,6 +121,32 @@ import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
 import { companionConversationItems, companionProcessItems } from '@/session/companionConversationPresentation';
 import type { RemoteMessage } from '@/session/types';
 const msg = (id: string, role: RemoteMessage['role'], content: unknown, extra: Partial<RemoteMessage> = {}): RemoteMessage => ({ id, clientId: id, sessionId: 's', role, content, toolUseId: null, agentMeta: null, createdAt: '2026-01-01T00:00:00Z', ...extra });
+
+it('supplies the clicked preview with the current task images and does not carry the comparison into another task', async () => {
+  const { createRoot } = await import('react-dom/client');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const row = (id: string, sessionId: string) => msg(id, 'user', { text: '',
+    images: [{ url: `https://example.invalid/${id}.png`, name: `${id}.png` }],
+  }, { sessionId });
+  const items = buildMobileMessageRenderItems([row('opening', 's'), row('other', 's'), row('foreign', 'different')]);
+  const render = (sessionId: string) => act(() => root.render(<MessageRenderer
+    items={items} sessionId={sessionId} remoteDeviceId="test-host" allowImageComparison />));
+  try {
+    render('s');
+    const thumb = host.querySelector('[data-testid="message.mediaPreviewButton"]') as HTMLElement;
+    expect(thumb).not.toBeNull();
+    act(() => thumb.click());
+    expect(lightboxHarness.props?.initialUrl).toBe('https://example.invalid/opening.png');
+    expect(lightboxHarness.props?.imageComparison?.candidates().map(image => image.title)).toEqual(['other.png', 'opening.png']);
+    render('different');
+    expect(lightboxHarness.props?.imageComparison).toBeUndefined();
+  } finally {
+    act(() => root.unmount());
+    lightboxHarness.props = null;
+  }
+});
 
 // #14908, unit: run the production normalizer/model/renderer with a root-only
 // history anchor. Previous content tests already knew each card ID and missed

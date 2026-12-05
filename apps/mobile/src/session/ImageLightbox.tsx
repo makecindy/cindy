@@ -54,7 +54,9 @@ import Animated, {
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import type { MobileMessageGalleryImage } from '@/session/messageGallery';
+import { canCompareMessageImageSource, messageImageComparisonAlternatives,
+  type MessageImageComparisonCandidate, type MobileMessageGalleryImage } from '@/session/messageGallery';
+import { MessageImageComparison } from './MessageImageComparison';
 import { RemoteMediaPlayerWebView } from '@/session/mediaPlayerWebView';
 import type { MobileMediaPlayerStatus } from '@/session/mediaPlayerWebViewHtml';
 import { NativeVideoPlayer } from '@/session/NativeVideoPlayer';
@@ -190,12 +192,20 @@ export interface ImageLightboxAnnotationConfig {
   prewarm?: () => () => void;
 }
 
+export interface ImageLightboxComparison {
+  scope: string;
+  candidates(): readonly MessageImageComparisonCandidate[];
+  resolveCandidate?: ResolveRemoteMediaFn;
+  originReference?: string;
+}
+
 export interface ImageLightboxProps {
   images: readonly MobileMessageGalleryImage[];
   initialUrl: string;
   /** Same-content attachment slots can share a URL; prefer the clicked attachment's identity. */
   initialImageKey?: string;
   onClose(): void;
+  imageComparison?: ImageLightboxComparison;
   /** The caller owns authorization for an opaque attachment identity. */
   resolveOpaqueSource?: boolean;
   onResolveRemoteMedia?: ResolveRemoteMediaFn;
@@ -238,6 +248,7 @@ export const ImageLightbox = memo(function ImageLightbox({
   initialUrl,
   initialImageKey,
   onClose,
+  imageComparison,
   onResolveRemoteMedia,
   resolveOpaqueSource = false,
   onReleaseRemoteMedia,
@@ -333,6 +344,19 @@ export const ImageLightbox = memo(function ImageLightbox({
   const submittingRef = useRef(false);
   const sharingRef = useRef(false);
   const [sharing, setSharing] = useState(false);
+  const [comparison, setComparison] = useState<{
+    scope: string;
+    origin: MobileMessageGalleryImage;
+    loadedOrigin?: MobileResolvedRemoteMedia;
+    candidates: readonly MessageImageComparisonCandidate[];
+  } | null>(null);
+  const comparisonScope = imageComparison?.scope;
+  const comparisonOriginKey = images[activeIndex]?.key;
+  const comparisonOriginUrl = images[activeIndex]?.url;
+  const activeComparison = comparison && comparison.scope === comparisonScope && comparison.origin.key === comparisonOriginKey
+    && comparison.origin.url === comparisonOriginUrl ? comparison : null;
+  const closeComparison = useCallback(() => setComparison(null), []);
+  useEffect(() => setComparison(null), [comparisonScope, comparisonOriginKey, comparisonOriginUrl]);
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   useEffect(() => {
@@ -705,6 +729,26 @@ export const ImageLightbox = memo(function ImageLightbox({
   // 原图还在取件或解码:底栏整条换成载入提示,不摆一排点不动的按钮。失败(含取件
   // 结果不可预览)不算载入,仍是置灰按钮 + 页内重试;相册句柄等不靠取件的图不进这里。
   const activeMedia = activeImage?.payload.media;
+  const comparisonAction = !isAnnotating && imageComparison && activeImage
+    && (canCompareMessageImageSource(activeImage.payload.media, !!onResolveRemoteMedia)
+      || (activeImage.payload.media.kind === 'image' && resolveOpaqueSource && !!onResolveRemoteMedia && imageComparison.originReference))
+    ? {
+      key: 'compare',
+      label: t('message.lightbox.compareAnother'),
+      onPress: () => {
+        const ready = activeResolveState?.status === 'ready' ? activeResolveState.media : undefined;
+        setComparison({
+          scope: imageComparison.scope,
+          origin: activeImage,
+          loadedOrigin: ready?.previewable && (isResolvedRemoteMediaFresh(ready) || (resolveOpaqueSource && !ready.expiresAt))
+            ? ready : undefined,
+          candidates: messageImageComparisonAlternatives(
+            activeImage, imageComparison.candidates(),
+            !!(imageComparison.resolveCandidate ?? onResolveRemoteMedia), imageComparison.originReference,
+          ),
+        });
+      },
+    } : null;
   const activeLoading = !!activeMedia && !activeIsVideo && !activeActionsReady
     && !!onResolveRemoteMedia && !activeMedia.previewable &&
     (resolveOpaqueSource || isDesktopLocalMediaUrl(activeMedia.url))
@@ -824,6 +868,10 @@ export const ImageLightbox = memo(function ImageLightbox({
   // 直接整体关闭 lightbox,未保存笔迹丢失)。标注中改为退出标注模式(有改动
   // 先确认;autoAnnotate 放弃即关闭),提交中忽略返回键,非标注态才走原始关闭。
   const requestCloseImpl = () => {
+    if (activeComparison) {
+      closeComparison();
+      return;
+    }
     if (submittingRef.current || discardConfirmOpenRef.current) return;
     const baseline =
       (activeImage
@@ -905,6 +953,9 @@ export const ImageLightbox = memo(function ImageLightbox({
         style={styles.root}
         testID="message.imageLightbox"
       >
+        <View style={styles.root} accessibilityElementsHidden={!!activeComparison}
+          importantForAccessibility={activeComparison ? 'no-hide-descendants' : 'auto'}
+          pointerEvents={activeComparison ? 'none' : 'auto'}>
         <Animated.View pointerEvents="none" style={[styles.backdrop, backdropStyle]} />
         <FlatList
           style={{ height, flexGrow: 0 }}
@@ -1006,6 +1057,7 @@ export const ImageLightbox = memo(function ImageLightbox({
             closeDisabled={annotationSubmitting}
             closeTestID="message.imageLightboxCloseButton"
             actions={[
+              ...(comparisonAction ? [comparisonAction] : []),
               ...(!activeIsVideo
                 ? [
                     {
@@ -1168,6 +1220,11 @@ export const ImageLightbox = memo(function ImageLightbox({
             )}
         </PreviewFooter>
         ) : null}
+        </View>
+        {activeComparison ? <MessageImageComparison origin={activeComparison.origin}
+          loadedOrigin={activeComparison.loadedOrigin} candidates={activeComparison.candidates}
+          resolveOrigin={onResolveRemoteMedia} resolveCandidate={imageComparison?.resolveCandidate ?? onResolveRemoteMedia}
+          onClose={closeComparison} /> : null}
       </GestureHandlerRootView>
     </Modal>
   );

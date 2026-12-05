@@ -17,7 +17,7 @@ import { VideoSitePreview } from './VideoSitePreview';
 import { InlineVideoPlayer } from './InlineVideoPlayer';
 import { youtubeVideo } from '@cindy/maker-shared/rich-answer';
 import { richVisualStyle, splitRichAnswer, richAnswerText, richMediaSource, richMarkdown, richString, type RichNode } from '@cindy/maker-shared/rich-answer';
-import { RichAnswer } from './RichAnswer';
+import { RichAnswer, snapshotRichAnswerValues } from './RichAnswer';
 import { readFailedImageDelivery, readToolProcessMedia, readToolProcessText } from '@cindy/maker-shared/tool-process-media';
 import { formatCollabToolResultText } from '@cindy/maker-shared/tool-use-descriptor';
 import { PluginCardActions } from '@/plugins/PluginCardActions';
@@ -65,6 +65,7 @@ import { isScopedPeer } from '@cindy/device-link';
 import { subagentActivityLabelKey, type SubagentDetailTarget } from '@/device-link/piSubagentControl';
 import { downloadRemoteMediaShareTemp } from './remoteMediaDiskCacheExpo';
 import { usePluginResultCard } from './usePluginResultCard';
+import { buildPluginResourceCacheKey, peekPluginResourceCache } from './pluginResultCardCache';
 import { MessageListRevealContext, MessageListKeepKeyboardContext } from './messageListReveal';
 import { extractPayloadToolResultMedia, managedToolMediaKind } from '@cindy/maker-shared/payload-summary';
 import { attachmentPreviewKind, previewSourceName } from '@cindy/maker-shared/attachment-preview';
@@ -237,6 +238,7 @@ import {
   summarizeMessagePayloadBody,
   summarizeMessagePayloadPreview,
   summarizeMessagePayload,
+  toRemoteAttachmentUrl,
   type FormattedDiffPayloadLine,
   type MessagePayload,
   type MessagePayloadPreview,
@@ -251,6 +253,7 @@ import {
   resolveUserMessageCollapse,
 } from '@/session/userMessageCollapse';
 import {
+  collectMessageImageComparisonCandidates,
   collectMobileMessageGalleryImages,
   galleryImageIndexForPayload,
   isLightboxMediaKind,
@@ -475,7 +478,7 @@ import {
   mobileMessageHistoryOnlyExpandedFirstWorkGroup,
   mobileMessageHistoryRowKeyByIdentity,
 } from '@/session/messageHistoryAnchorIdentity';
-import { ImageLightbox, type ImageLightboxAnnotationConfig } from '@/session/ImageLightbox';
+import { ImageLightbox, type ImageLightboxAnnotationConfig, type ImageLightboxComparison } from '@/session/ImageLightbox';
 import {
   MermaidDiagramWebView,
   writeMermaidExportPngTemp,
@@ -828,6 +831,7 @@ export function MessageRenderer({
   onReleaseRemoteMedia,
   onResolveRemoteMedia,
   onFollowUpAskUser,
+  allowImageComparison = false,
   askUserFollowUpIndex,
   askUserContextMessages,
   onJumpToMessage,
@@ -861,6 +865,7 @@ export function MessageRenderer({
   sessionId?: string;
   parentIsPi?: boolean;
   companion?: boolean;
+  allowImageComparison?: boolean;
   /** Companion private chats only; ordinary tasks keep their existing message actions. */
   companionQuote?: CompanionQuoteOptions;
   companionThreads?: CompanionThreads;
@@ -929,7 +934,7 @@ export function MessageRenderer({
   const { t } = useTranslation();
   const styles = useThemedStyles(makeStyles);
   const historyActive = useMessageHistoryActive();
-  const { accountGeneration } = useAuth();
+  const { accountGeneration, user } = useAuth();
   const bookmarkDeviceId = scrollResetKey ? remoteDeviceId : undefined;
   const historyViewportKey = useMemo(() => JSON.stringify([accountGeneration, bookmarkDeviceId, scrollResetKey]),
     [accountGeneration, bookmarkDeviceId, scrollResetKey]);
@@ -1243,6 +1248,12 @@ export function MessageRenderer({
   >([]);
   const [attachmentIndex, setAttachmentIndex] = useState(0);
   const [payload, setPayload] = useState<MessagePayload | null>(null);
+  const [payloadComparisonScope, setPayloadComparisonScope] = useState<string>();
+  const comparisonScope = allowImageComparison && sessionId
+    ? JSON.stringify([accountGeneration, remoteDeviceId, sessionId, chatFilePathContext?.workdir, chatFilePathContext?.remoteHostId])
+    : undefined;
+  const comparisonScopeRef = useRef(comparisonScope);
+  comparisonScopeRef.current = comparisonScope;
   const [subagentDetailTarget, setSubagentDetailTarget] = useState<SubagentDetailTarget | null>(null);
   const [subagentDetailVisible, setSubagentDetailVisible] = useState(false);
   const openSubagent = useCallback((provider: SubagentDetailTarget['provider'], runIdOrAlias: string) => {
@@ -1260,6 +1271,7 @@ export function MessageRenderer({
   const openPayload = useCallback((next: MessagePayload) => {
     setPayloadSourceGroupKey(null);
     setAttachmentPayloads([]);
+    setPayloadComparisonScope(comparisonScopeRef.current);
     setPayload(next);
   }, []);
   const openPayloadFromItem = useCallback((next: MessagePayload, sourceGroupKey: string) => {
@@ -1293,6 +1305,7 @@ export function MessageRenderer({
           : [],
       );
       setAttachmentIndex(Math.max(0, at));
+      setPayloadComparisonScope(comparisonScopeRef.current);
       setPayload(next);
   }, [chatFilePathContext]);
   useEffect(() => {
@@ -1870,6 +1883,34 @@ export function MessageRenderer({
   // 本地缩略兜底映射版本:collect 内部对 cindy-oss-attach:// 附件读全局 store 做 overlay,
   // hydrate / 新注册后 gallery 需要重建,否则点开气泡本地图时 initialUrl 对不上图集条目。
   const sentThumbsVersion = useSentAttachmentThumbsVersion();
+  const richComparisonUserId = user?.id;
+  const comparisonWorkdir = chatFilePathContext?.workdir;
+  const comparisonRemoteHostId = chatFilePathContext?.remoteHostId;
+  const comparisonDeviceId = chatFilePathContext?.deviceId;
+  const comparisonCandidates = useCallback(() => sessionId
+    ? collectMessageImageComparisonCandidates(listDataRef.current, {
+      sessionId,
+      workdir: comparisonWorkdir,
+      remoteHostId: comparisonRemoteHostId,
+      getSentImagePreview,
+      readRichValues: (message) => snapshotRichAnswerValues(message.body, {
+        userId: richComparisonUserId,
+        origin: comparisonDeviceId ? { deviceId: comparisonDeviceId, sessionId } : null,
+        messageKey: message.source.clientId ?? message.key,
+      }),
+      readCardImages: (callId) => {
+        const binding = buildPluginResourceCacheKey(accountGeneration, remoteDeviceId, sessionId, callId, 'plugin-results', 'card', false);
+        const card = peekPluginResourceCache(binding);
+        if (!card || card.superseded || card.stale) return [];
+        return card.blocks.flatMap((block) => {
+          const url = (block.data as { url?: unknown } | undefined)?.url;
+          return typeof url === 'string' && managedToolMediaKind(url) === 'image' ? [{ id: block.id, url }] : [];
+        });
+      },
+    }) : [], [sessionId, comparisonWorkdir, comparisonRemoteHostId, getSentImagePreview, comparisonDeviceId, richComparisonUserId, accountGeneration, remoteDeviceId]);
+  const imageComparison = useMemo<ImageLightboxComparison | undefined>(() => comparisonScope && payloadComparisonScope === comparisonScope
+    ? { scope: comparisonScope, candidates: comparisonCandidates }
+    : undefined, [comparisonScope, payloadComparisonScope, comparisonCandidates]);
   // 图片与视频都进全屏查看器,两者在同一图集里横滑互翻;音频等仍走通用查看器。
   const imageLightboxOpen = historyActive && payload?.kind === 'media' && isLightboxMediaKind(payload.media.kind);
   const galleryImages = useMemo(
@@ -3552,11 +3593,13 @@ export function MessageRenderer({
           onClose={closePayload}
           onReleaseRemoteMedia={onReleaseRemoteMedia}
           onResolveRemoteMedia={onResolveRemoteMedia}
+          imageComparison={imageComparison}
           onShareImage={onShareImage}
         />
       ) : (
         <MessagePayloadModal
           imageAnnotation={imageAnnotation}
+          imageComparison={historyActive ? imageComparison : undefined}
           onClose={closePayload}
           onReadTextFilePreview={onReadTextFilePreview}
           onReleaseRemoteMedia={onReleaseRemoteMedia}
@@ -8733,6 +8776,7 @@ function ToolResultPreview({
 export function MessagePayloadModal({
   payload,
   imageAnnotation,
+  imageComparison,
   onClose,
   onReadTextFilePreview,
   onReleaseRemoteMedia,
@@ -8742,6 +8786,7 @@ export function MessagePayloadModal({
   payload: MessagePayload | null;
   /** 图表导出图的标注配置(来自聊天 lightbox 的同一份 chatAnnotation)。 */
   imageAnnotation?: ImageLightboxAnnotationConfig;
+  imageComparison?: ImageLightboxComparison;
   onClose(): void;
   onReadTextFilePreview?: (filePath: string, options?: { signal?: AbortSignal }) => Promise<RemoteTextFilePreviewResult>;
   onReleaseRemoteMedia?: (sourceUrl: string, media: MobileResolvedRemoteMedia) => void;
@@ -8894,6 +8939,9 @@ export function MessagePayloadModal({
       <RemoteAttachmentPreview
         key={payload.kind === "file" ? payload.sourcePath : payload.media.url}
         name={payload.title}
+        imageComparison={imageComparison && payload.kind === 'file' && payload.sourcePath
+          ? { ...imageComparison, originReference: toRemoteAttachmentUrl(payload.sourcePath), resolveCandidate: onResolveRemoteMedia }
+          : undefined}
         mediaKind={audio ? 'audio' : undefined}
         onClose={onClose}
         onAudioPhaseChange={payload.onAudioPhaseChange}
