@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CINDY_MARK_EARRING_COLOR } from '@cindy/model-providers/branding';
 import { __testing as ownerTesting, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { DeviceIcon, renderDevicePresetGlyph } from '../DeviceIcon';
 import { DeviceIconEditorDialog } from '../DeviceIconEditorDialog';
-import { resolveAutoDevicePreset } from '../deviceIconResolver';
+import { MenubarDeviceIconSync } from '../MenubarDeviceIconSync';
+import { resolveAutoDevicePreset } from '../../../../shared/deviceIconResolver';
 import {
   DEVICE_PRESET_ICON_IDS,
   __resetDeviceIconStoreForTests,
@@ -226,5 +227,33 @@ describe('DeviceIcon & DeviceIconEditorDialog', () => {
     expect(
       resolveAutoDevicePreset({ platform: 'linux', app: 'cindy-host', name: 'worker-01' }),
     ).toBe('server');
+  });
+
+  // Owner report 2026-12-05: the menu bar's devices page ignored icons chosen here. The main
+  // window pushes the active account's choices to main (menubar/deviceIcons.ts resolves them);
+  // a missed push leaves the panel on automatic icons. Unit, jsdom: renders the production sync.
+  it('主窗口把当前账号的图标选择推给菜单栏面板，推送失败或改动后都会再推', async () => {
+    setDataOwnerGeneration('account-a', 4);
+    recordKnownCloudDeviceIds(['managed-cloud-1']);
+    setDeviceCustomIcon('mac-1', 'rocket');
+    const push = vi.fn().mockRejectedValueOnce(new Error('main not ready')).mockResolvedValue(undefined);
+    (window as unknown as { electronAPI: object }).electronAPI = { menubarSetDeviceIconPrefs: push };
+    render(<MenubarDeviceIconSync />);
+    await waitFor(() => expect(push).toHaveBeenCalledTimes(1));
+    expect(push).toHaveBeenLastCalledWith({
+      dataOwnerId: 'account-a',
+      ownerGeneration: 4,
+      icons: { 'mac-1': 'rocket' },
+      cloudIds: ['managed-cloud-1'],
+    });
+
+    act(() => setDeviceCustomIcon('mac-2', 'home'));
+    await waitFor(() => expect(push).toHaveBeenCalledTimes(2));
+    expect(push.mock.lastCall?.[0]).toMatchObject({ icons: { 'mac-1': 'rocket', 'mac-2': 'home' } });
+
+    // Another account's choices are pushed under its own stamp, never mixed with the previous one.
+    act(() => setDataOwnerGeneration('account-b', 5));
+    await waitFor(() => expect(push).toHaveBeenCalledTimes(3));
+    expect(push).toHaveBeenLastCalledWith({ dataOwnerId: 'account-b', ownerGeneration: 5, icons: {}, cloudIds: [] });
   });
 });

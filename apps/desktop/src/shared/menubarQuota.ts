@@ -250,8 +250,14 @@ export interface MenubarDevice {
   id: string;
   /** Display name; under Hide personal information, a generic one ("Computer", "Phone"). */
   name: string;
-  /** Picks the symbol. */
+  /** Picks the generic symbol drawn when the device has no `icon`. */
   kind: 'computer' | 'laptop' | 'phone' | 'tablet';
+  /**
+   * Key into `MenubarView.deviceIcons`: the icon Cindy shows for this device everywhere else (the
+   * user's own choice, the Cindy mark for official cloud hosts, the recognised model or distribution,
+   * else the system's mark). Absent when none is known; the panel draws the kind's symbol.
+   */
+  icon?: string;
   /** Operating system family shown beside the state ("macOS", "Windows"); empty when unknown. */
   system: string;
   online: boolean;
@@ -451,6 +457,12 @@ export interface MenubarView {
    * controlling it, the other online ones and the offline ones. Absent or empty hides the chip.
    */
   devices?: MenubarDevice[];
+  /**
+   * The devices' icons by `MenubarDevice.icon`, each sent once however many devices share it: a
+   * monochrome SVG document drawn as a template, `cindy:mark` for the built-in Cindy mark, or the
+   * user's 48×48 PNG as a data URL, drawn as is.
+   */
+  deviceIcons?: Record<string, string>;
   updatedAtMs: number | null;
   headlinePrimary: string;
   headlineSecondary: string | null;
