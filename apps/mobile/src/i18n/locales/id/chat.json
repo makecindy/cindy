@@ -205,7 +205,18 @@
   "workGroup": {
     "working": "Sedang bekerja…",
     "worked": "Bekerja selama {{duration}}",
-    "workDetails": "Detail pekerjaan"
+    "workDetails": "Detail pekerjaan",
+    "rhythm": {
+      "steps_one": "{{count}} langkah",
+      "steps_other": "{{count}} langkah",
+      "kind": {
+        "thinking": "Berpikir",
+        "looking": "Melihat",
+        "acting": "Menjalankan",
+        "editing": "Mengedit",
+        "failed": "Gagal"
+      }
+    }
   },
   "geminiRateLimit": {
     "retried": "Dicoba ulang otomatis setelah batas laju Gemini",

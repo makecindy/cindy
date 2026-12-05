@@ -27,7 +27,7 @@ const compiled = transpileModule(source.slice(enqueueStart, enqueueEnd + '\n  );
 }).outputText;
 
 // Run the production terminal-error wiring, not a copy of its scheduler branch.
-const quotaHandlerStart = source.indexOf('    onUsageLimitedTurnError: (sessionId, signals, item, candidateToken) => {');
+const quotaHandlerStart = source.indexOf('    onUsageLimitedTurnError: (sessionId, signals, item, candidateToken');
 const quotaHandlerEnd = source.indexOf('    onResumableTurnErrorDiscarded:', quotaHandlerStart);
 if (quotaHandlerStart < 0 || quotaHandlerEnd < quotaHandlerStart) throw new Error('Quota terminal handler not found');
 const compiledQuotaHandler = transpileModule(`return ({${source.slice(quotaHandlerStart, quotaHandlerEnd)}}).onUsageLimitedTurnError;`, {
@@ -46,7 +46,13 @@ export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unkn
   const fallback = new Function(...Object.keys(fallbackPorts), compiledGroupFallback)(...Object.values(fallbackPorts)) as UsageLimitAutoResume['onTurnError'];
   // These fixtures exercise the ordinary scheduler/group quota route, not the
   // account-pool-specific replay fence. Leave the host port replaceable.
-  const ports = { mixedProviderCanRetryTurn: () => true, workerInputs: new WeakSet<object>(), ...bindings, waitForUsageLimitAfterGroup: fallback };
+  const ports = {
+    mixedProviderCanRetryTurn: () => true,
+    workerInputs: new WeakSet<object>(),
+    modelGroupInputs: new WeakMap<object, string>(),
+    ...bindings,
+    waitForUsageLimitAfterGroup: fallback,
+  };
   const handler = new Function(...Object.keys(ports), compiledQuotaHandler)(...Object.values(ports)) as
     NonNullable<ConstructorParameters<typeof AgentInputCoordinator>[0]['onUsageLimitedTurnError']>;
   return Object.assign(handler, { fallback });
@@ -140,6 +146,7 @@ export function createInputStopHarness(harness: { coordinator: AgentInputCoordin
       take: options.cancelQuotaWait ?? (async () => true),
     },
     throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
+    turnNotificationRegistry: { clearSession: noop, onUserAction: noop },
     log: { warn: noop },
   };
   new Function(...Object.keys(bindings), compiledStop)(...Object.values(bindings));

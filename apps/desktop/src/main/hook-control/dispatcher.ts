@@ -1,3 +1,4 @@
+import type { CardCaller } from '../im/feishu/taskCards.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { SESSION_CLOSED_MID_TURN_MESSAGE } from '@cindy/maker-core';
@@ -91,7 +92,7 @@ import {
   type StreamingProcessRecord,
   type TelegramMessageLifecycle,
 } from '@cindy/im';
-import type { SendOrigin } from '@cindy/maker-core';
+import type { AgentEvent, SendOrigin } from '@cindy/maker-core';
 import type { ChannelTurnSource } from '../maker-ipc/channelTurnSignal.js';
 import type { AutoReviewQuotedMessage } from '@cindy/maker-shared/auto-review-intent';
 
@@ -200,10 +201,9 @@ export interface HookContinuationWatchRequest {
    * 挂在表上, 排在后面的桌面消息一 dispatch 就会被误判成顶替
    * (review: "附件收集期间误判顶替")。发帧的闭包不受影响, 迟到的 onEnd 照样如实收口。
    *
-   * 轮次真正收口时附这一轮的来源(此刻 scheduler run 仍在跑, 可同步读静默态);
-   * 停止观察等其它路径不带。
+   * 轮次真正收口时附来源；正常完成另带原终态事件，供渠道读取已确定的静默决定。
    */
-  onSettling?: (origin?: SendOrigin) => void;
+  onSettling?: (origin?: SendOrigin, completion?: AgentEvent) => void;
   /** 收口(仅 onClaim 之后)。 */
   onEnd: (outcome: HookRunOutcome) => void;
   /** 一个事件都没等到就放弃(onClaim 未发生)。 */
@@ -211,6 +211,8 @@ export interface HookContinuationWatchRequest {
 }
 
 export interface HookRunRequest {
+  sendQuestionReply?: (text: string, key: string) => Promise<void>;
+  feishuCardCaller?: CardCaller;
   /** Host-resolved companion channel lane; never accepted from the wire. */
   companionBotId?: string;
   /** Only the execution host can prove that this input created the title it may replace. */
@@ -522,6 +524,8 @@ export interface HookDispatcher {
     connectionId: string,
     payload: TaskDispatchPayload,
     send: (m: HookMessage) => boolean,
+    feishuCardCaller?: CardCaller,
+    sendQuestionReply?: HookRunRequest['sendQuestionReply'],
   ): void;
   /**
    * 连接握手完成(welcome)后调用: 更新发送函数并补发离线期间积压的 turn.end。
@@ -3153,6 +3157,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     connectionId: string,
     payload: TaskDispatchPayload,
     send: (m: HookMessage) => boolean,
+    feishuCardCaller?: CardCaller,
+    sendQuestionReply?: HookRunRequest['sendQuestionReply'],
   ): void {
     if (!accountActive) return;
     const admittedGeneration = accountGeneration;
@@ -3380,6 +3386,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
             }),
             ...(source ? { source } : {}),
             ...(payload.source?.userText !== undefined ? { userText: payload.source.userText } : {}),
+            ...(feishuCardCaller ? { feishuCardCaller } : {}),
+            ...(sendQuestionReply ? { sendQuestionReply } : {}),
             ...(autoReviewReplyTarget ? { autoReviewReplyTarget } : {}),
             ...(groupHistoryAccess ? { groupHistoryAccess } : {}),
           },

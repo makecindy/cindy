@@ -10,6 +10,7 @@ import { Profiler } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { RunningIndicator } from '../RunningIndicator';
+import { RunningText, runningTextClass } from '../RunningStatusText';
 
 function getReactAnimationIterationProp(el: Element | null): unknown {
   if (!el) return undefined;
@@ -160,5 +161,28 @@ describe('RunningIndicator sparkle animationiteration lifecycle', () => {
     const wrapper = container.firstElementChild as HTMLElement;
     expect(wrapper.style.contain).toBe('layout style');
     expect(wrapper.style.contain).not.toContain('paint');
+  });
+
+  // 回归测试：光球运行态文字使用 compositor-only 扫光覆层（.status-text-sweep-sheen），
+  // 保持纯文本可访问性且不退回非合成层 background-position 高频 Paint。
+  it('renders an aria-hidden compositor sheen overlay for active orb running text', () => {
+    expect(runningTextClass('orb', 'active')).toBe('status-text-sweep');
+    expect(runningTextClass('orb', 'done')).toBe('text-[var(--text-primary)]');
+
+    const { container, rerender } = render(
+      <RunningText style="orb" state="active" text="Thinking..." />,
+    );
+    expect(container.textContent).toBe('Thinking...');
+    const sheen = container.querySelector<HTMLElement>('.status-text-sweep-sheen');
+    expect(sheen).not.toBeNull();
+    expect(sheen!.getAttribute('aria-hidden')).toBe('true');
+    expect(sheen!.getAttribute('data-label')).toBe('Thinking...');
+
+    rerender(<RunningText style="orb" state="done" text="Done" />);
+    expect(container.querySelector('.status-text-sweep-sheen')).toBeNull();
+
+    // 离屏预览传入 state={null} 时不渲染扫光层，确保离屏零动画。
+    rerender(<RunningText style="orb" state={null} text="Thinking..." />);
+    expect(container.querySelector('.status-text-sweep-sheen')).toBeNull();
   });
 });

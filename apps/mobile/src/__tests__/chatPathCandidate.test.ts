@@ -8,6 +8,7 @@ import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { MarkdownLinkActivationContext } from '@/session/chatFilePathContext';
+import { remotePathVerdictKey } from '@/session/remotePathVerdict';
 
 const rendererTree = ts.createSourceFile('renderer.tsx', readFileSync(join(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
 const pathFunctions = new Set(['useChatPathInteraction', 'ChatPathChipSpan', 'LinkPathChipSpan', 'clickableInlineStyle', 'underlineDecoration']);
@@ -25,7 +26,7 @@ const pathBindings = {
   resolveChatAbsPath, toWorkdirRel, canOpenChatPathChip, classifyChatPathLinkTarget, chatPathLabelReadsAsFileReference, isUncPathOutsideWorkdir,
   StyleSheet: { flatten: flattenStyle },
   peekRemotePathVerdictForRender: () => 'unknown', peekRemotePathVerdict: () => undefined,
-  remotePathVerdictKey: (device: string, workdir: string, path: string) => [device, workdir, path].join('|'),
+  remotePathVerdictKey,
   subscribeRemotePathVerdictChange: (listener: (key: string) => void) => { verdictListeners.add(listener); return () => verdictListeners.delete(listener); },
   verifyRemotePathCached: verifyPath,
 };
@@ -71,7 +72,9 @@ describe('production path spans', () => {
     const container = document.createElement('div');
     const root = createRoot(container);
     const open = vi.fn();
-    const context = { deviceId: 'd1', workdir: '/repo', statPath: vi.fn(), onOpenPath: open };
+    const context = { deviceId: 'd1', sessionId: 'session-a', remoteHostId: 'ssh-a', workdir: '/repo', statPath: vi.fn(), onOpenPath: open };
+    const mine = remotePathVerdictKey(context, context.workdir, '/repo/src/a.ts');
+    const other = remotePathVerdictKey({ ...context, remoteHostId: 'ssh-b' }, context.workdir, '/repo/src/a.ts');
     const SpanText = ({ children, style, onPress }: any) => React.createElement('span', { onClick: onPress, 'data-style': JSON.stringify(flattenStyle(style)) }, children);
     const render = (bare: boolean, display: string, streaming = false) => React.createElement(pathContext.Provider, { value: context },
       React.createElement(productionPath.LinkPathChipSpan, { url: 'src/a.ts', display, bare, styles: pathStyles, SpanText, baseStyle: {}, streaming }));
@@ -81,9 +84,9 @@ describe('production path spans', () => {
       expect(container.firstElementChild?.getAttribute('data-style')).not.toContain('monospace');
       await act(async () => container.querySelector('span')!.click());
       expect(open).toHaveBeenCalledWith({ kind: 'file', absPath: '/repo/src/a.ts', relPath: 'src/a.ts' });
-      await act(async () => { for (const listener of verdictListeners) listener('other-key'); });
+      await act(async () => { for (const listener of verdictListeners) listener(other); });
       expect(verifyPath).toHaveBeenCalledTimes(1);
-      await act(async () => { for (const listener of verdictListeners) listener('d1|/repo|/repo/src/a.ts'); });
+      await act(async () => { for (const listener of verdictListeners) listener(mine); });
       expect(verifyPath).toHaveBeenCalledTimes(2);
       await act(async () => root.render(render(false, 'a.ts')));
       expect(container.firstElementChild?.getAttribute('data-style')).toContain('monospace');
@@ -91,7 +94,7 @@ describe('production path spans', () => {
       expect(container.firstElementChild?.getAttribute('data-style')).not.toContain('monospace');
       await act(async () => root.render(render(true, 'src/a.ts', true)));
       const calls = verifyPath.mock.calls.length;
-      await act(async () => { for (const listener of verdictListeners) listener('d1|/repo|/repo/src/a.ts'); });
+      await act(async () => { for (const listener of verdictListeners) listener(mine); });
       expect(verifyPath).toHaveBeenCalledTimes(calls);
     } finally { await act(async () => root.unmount()); }
     expect(verdictListeners.size).toBe(0);

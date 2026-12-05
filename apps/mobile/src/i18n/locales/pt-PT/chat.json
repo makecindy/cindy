@@ -182,7 +182,19 @@
   "workGroup": {
     "working": "A processar…",
     "worked": "Trabalhou durante {{duration}}",
-    "workDetails": "Detalhes do trabalho"
+    "workDetails": "Detalhes do trabalho",
+    "rhythm": {
+      "steps_one": "{{count}} passo",
+      "steps_many": "{{count}} passos",
+      "steps_other": "{{count}} passos",
+      "kind": {
+        "thinking": "Reflexão",
+        "looking": "Consulta",
+        "acting": "Execução",
+        "editing": "Edição",
+        "failed": "Falhas"
+      }
+    }
   },
   "teammateProcess": {
     "retry": "Tentar novamente",

@@ -42,6 +42,7 @@ import {
   CONTROLLER_CAPABILITY_UNSENT_INPUTS_V1,
   CONTROLLER_CAPABILITY_SESSION_LIST_MESSAGES_V1,
   CONTROLLER_CAPABILITY_PROVIDER_LOGO_KINDS_V2,
+  CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   providerPickerListArgs,
@@ -54,6 +55,8 @@ import {
   DL_UNSUBSCRIBE_CHANNEL,
   DL_VOICE_CALL_CHANNEL,
   DL_VOICE_CALL_EVENT_CHANNEL,
+  DL_REMOTE_TERMINAL_CHANNEL,
+  DL_REMOTE_TERMINAL_EVENT_CHANNEL,
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   FILE_BROWSER_EVENT_CHANNEL,
   FILE_PEER_CHANNEL,
@@ -63,6 +66,7 @@ import {
   REMOTE_RESOURCE_CHANGED_CHANNEL,
   parseRemoteResourceChangedPayload,
   parseRemoteVoiceCallPushPayload,
+  parseRemoteTerminalPushPayload,
   type DeviceLinkConnectionIssue,
   type DeviceLinkStatus,
   type DeviceView,
@@ -73,6 +77,7 @@ import {
   type PushPayload,
   type RemoteResourceChangedPayload,
   type RemoteVoiceCallPushPayload,
+  type RemoteTerminalPushPayload,
   type Topic,
   decodeModelSpeedPayload,
   MetadataContinuityReader,
@@ -408,6 +413,7 @@ const CONTROLLER_CAPABILITIES = [
   CONTROLLER_CAPABILITY_PLUGIN_ENGINE_SWITCH_INTENT_V1,
 ];
 const SAME_ACCOUNT_CONTROLLER_CAPABILITIES = [
+  CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1,
   ...CONTROLLER_CAPABILITIES, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1, CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1,
 ];
 const controllerCapabilitiesFor = (deviceId: string) =>
@@ -486,6 +492,31 @@ export function subscribeRemoteVoiceCallHostDisconnected(
   remoteVoiceCallHostDisconnectedListeners.add(listener);
   return () => {
     remoteVoiceCallHostDisconnectedListeners.delete(listener);
+  };
+}
+
+const remoteTerminalEventListeners = new Set<(
+  deviceId: string,
+  payload: RemoteTerminalPushPayload,
+) => void>();
+
+export function subscribeRemoteTerminalEvent(
+  listener: (deviceId: string, payload: RemoteTerminalPushPayload) => void,
+): () => void {
+  remoteTerminalEventListeners.add(listener);
+  return () => {
+    remoteTerminalEventListeners.delete(listener);
+  };
+}
+
+const remoteTerminalHostDisconnectedListeners = new Set<(deviceId: string) => void>();
+
+export function subscribeRemoteTerminalHostDisconnected(
+  listener: (deviceId: string) => void,
+): () => void {
+  remoteTerminalHostDisconnectedListeners.add(listener);
+  return () => {
+    remoteTerminalHostDisconnectedListeners.delete(listener);
   };
 }
 
@@ -2076,6 +2107,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         forcedPeerRecoveryIntentRef.current.cancel(deviceId);
         peerRecoverySchedulerRef.current?.cancel(deviceId);
         for (const listener of remoteVoiceCallHostDisconnectedListeners) listener(deviceId);
+        for (const listener of remoteTerminalHostDisconnectedListeners) listener(deviceId);
       },
       onLinkClosed: (deviceId, reason) => {
         resetMobilePeer(deviceId);
@@ -2098,6 +2130,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
         );
         if (reason !== 'transport-timeout') {
           for (const listener of remoteVoiceCallHostDisconnectedListeners) listener(deviceId);
+          for (const listener of remoteTerminalHostDisconnectedListeners) listener(deviceId);
         }
         // transport-timeout = 被控端对本机的可靠重试耗尽后的 peer 级瞬时重置
         // (relay 保持在线,不会有 presence 变化来触发恢复)。立即 rehydrate
@@ -2634,7 +2667,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
           // a late teardown must not reopen the link just to dispose its allocation.
           const isBestEffortTeardown =
             (requestChannel === FILE_PEER_CHANNEL && (requestArgs[0] as { action?: unknown } | null)?.action === 'close')
-            || (requestChannel === DL_VOICE_CALL_CHANNEL && (requestArgs[0] as { op?: unknown } | null)?.op === 'end');
+            || (requestChannel === DL_VOICE_CALL_CHANNEL && (requestArgs[0] as { op?: unknown } | null)?.op === 'end')
+            || (requestChannel === DL_REMOTE_TERMINAL_CHANNEL && (requestArgs[0] as { op?: unknown } | null)?.op === 'close');
           if (isBestEffortTeardown) {
             if (client.needsLinkRecovery(deviceId)) {
               throw new DeviceLinkError('LINK_NOT_OPEN', 'cleanup requires an existing link');
@@ -2910,6 +2944,17 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
       const payload = parseRemoteVoiceCallPushPayload(push.payload);
       if (payload) {
         for (const listener of remoteVoiceCallEventListeners) listener(env.src, payload);
+      }
+    }
+    return;
+  }
+  if (push.channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL) {
+    // Interactive terminal output stays strictly off diagnostic push logs and is restricted
+    // to same-account peers (never shared-task / scoped peers).
+    if (!isScopedPeer(env.src)) {
+      const payload = parseRemoteTerminalPushPayload(push.payload);
+      if (payload) {
+        for (const listener of remoteTerminalEventListeners) listener(env.src, payload);
       }
     }
     return;

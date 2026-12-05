@@ -1,11 +1,13 @@
+import type { ReadTaskArchiveStatus } from '@cindy/maker-shared/ghost-card-task-archive';
 import { useEffect, useRef } from 'react';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { useTranslation } from 'react-i18next';
 
 import {
   enableGhostCardTaskAutoArchive,
   noteGhostCardTaskUserMessage,
   onGhostCardTaskArchiveRequest,
-  takeGhostCardTaskSeen,
+  checkGhostTaskAfterLeave,
 } from '@/cindy-brain/ghostCardTaskArchive';
 import { useTaskPrArchiveEligibility } from '@/contexts/PrRefsContext';
 import { getDraftPresence } from '@/lib/composerDraftStore';
@@ -23,7 +25,7 @@ import { useSessionLifecycleActions } from './useSessionLifecycleActions';
  * 插件卡片上的归档任务按钮(见 cindy-brain/ghostCardTaskArchive)在任务页这一侧的处理。
  *
  * - 点按钮:用 archive(与标题栏、快捷键同一套归档流程,带确认)归档这个任务。
- * - 合并后自动归档(只对本机任务):离开任务时,如果已合并的卡片在用户眼前显示过、本次没被取消,而且这个任务
+ * - 合并后自动归档(只对本机任务):离开任务时,如果用户打开过任务、本次没被取消,而且这个任务
  *   没有在运行、没被接管、确认没绑着定时任务(没读到也算不确认)、输入框里没有草稿、worktree
  *   确认干净,就静默归档,并给一个可撤销的提示。任一条件不满足都不归档,也不弹确认:任务留在列表里。工作区有改动时提示保留原因。
  * - 这里还把任务里最后一条用户发的消息报告给 ghostCardTaskArchive:待生效之后用户发了消息,
@@ -76,7 +78,7 @@ export function useGhostCardTaskArchive({
   const latest = useRef(new Map<string, LeaveSnapshot>());
   if (session) {
     latest.current.delete(session.id);
-    latest.current.set(session.id, { session, remoteWritesBlocked, runSessionAction, unarchiveSession, t, checkEligibility });
+    latest.current.set(session.id, { session, remoteWritesBlocked, runSessionAction, unarchiveSession, t });
     // 视图可能连续换很多任务:只留最近几个。
     for (const key of latest.current.keys()) {
       if (latest.current.size <= LEAVE_SNAPSHOTS_KEPT) break;
@@ -86,27 +88,33 @@ export function useGhostCardTaskArchive({
   const canAutoArchive = canAutoArchiveOnLeave(session, { autoArchive, remoteWritesBlocked });
   useEffect(() => {
     if (!sessionId || !canAutoArchive) return;
+    const owner = getDataOwnerGeneration();
     const disable = enableGhostCardTaskAutoArchive(sessionId);
     return () => {
-      // 先取「看过」再注销:注销之后自动归档就不再待生效。
-      const seen = takeGhostCardTaskSeen(sessionId);
-      disable();
-      if (!seen) return;
+      const continuedWithoutCard = disable();
       const snapshot = latest.current.get(sessionId);
-      if (snapshot) void autoArchiveLeftTask(snapshot);
+      if (snapshot) checkGhostTaskAfterLeave(
+        sessionId,
+        {
+          read: () => window.electronAPI.ghosts.taskArchiveStatus(sessionId),
+          continuedWithoutCard,
+          isOwnerCurrent: () => isDataOwnerGenerationCurrent(owner),
+        },
+        (current, readStatus) => autoArchiveLeftTask(snapshot, readStatus, current),
+      );
     };
   }, [sessionId, canAutoArchive]);
 
   // 历史加载完成后才报告:还没读到的消息不能当成新消息。
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || !canAutoArchive) return;
     const report = () => {
       const state = makerChatStore.getSnapshot(sessionId);
       if (state.historyLoaded) noteGhostCardTaskUserMessage(sessionId, lastUserAuthoredMessage(state.messages));
     };
     report();
     return makerChatStore.subscribe(sessionId, report);
-  }, [sessionId]);
+  }, [sessionId, canAutoArchive]);
 }
 
 /**
@@ -122,7 +130,6 @@ function lastUserAuthoredMessage(messages: readonly ChatMessage[]): string | nul
 }
 
 interface LeaveSnapshot {
-  checkEligibility: () => boolean;
   session: Session;
   remoteWritesBlocked: boolean;
   runSessionAction: ReturnType<typeof useSessionLifecycleActions>['runSessionAction'];
@@ -133,14 +140,20 @@ interface LeaveSnapshot {
 const LEAVE_SNAPSHOTS_KEPT = 4;
 
 async function autoArchiveLeftTask(
-  { session, remoteWritesBlocked, runSessionAction, unarchiveSession, t, checkEligibility }: LeaveSnapshot,
-): Promise<void> {
+  { session, remoteWritesBlocked, runSessionAction, unarchiveSession, t }: LeaveSnapshot,
+  readStatus: ReadTaskArchiveStatus,
+  visitCurrent: () => boolean,
+): Promise<'waiting' | void> {
   const sessionId = session.id;
   // 与登记待生效同一个判断(注册时已经过了一次,这里按离开前最后一次渲染的信息再核一次)。
   if (!canAutoArchiveOnLeave(session, { autoArchive: true, remoteWritesBlocked })) return;
-  if (!checkEligibility()) return;
+  if (!visitCurrent()) return;
+  const status = await readStatus();
+  if (!visitCurrent() || isSessionRemovalRouteCurrent(sessionId) || status === 'disabled') return;
+  if (status === 'waiting') return 'waiting';
   // 先自己查运行状态:归档流程查到运行中会弹提示,自动归档应该什么都不说。
-  if (makerChatStore.getRunningSnapshot().get(sessionId)?.isRunning) return;
+  if (makerChatStore.getRunningSnapshot().get(sessionId)?.isRunning) return 'waiting';
+  let retryArchive = false;
   const archived = await runSessionAction(sessionId, 'archive', {
     activeSessionId: null,
     prepareArchive: async (isCurrent) => {
@@ -151,10 +164,17 @@ async function autoArchiveLeftTask(
       if (attached) return false;
       // 没读到绑定列表不等于没有绑定:静默归档没有确认框兜底,没读到就保留任务。
       const bound = await loadConfirmedActiveBoundScheduleNames([{ id: sessionId, orcaRole: session.orcaRole }]);
-      if (!bound || (bound.get(sessionId)?.length ?? 0) > 0) return false;
+      if (!bound) return false;
+      retryArchive = (bound.get(sessionId)?.length ?? 0) > 0;
+      if (retryArchive) return false;
       const preflight = await resolveWorktreeRemovalPreflight(sessionId);
+      const latest = await window.electronAPI.localDb.sessions.get(sessionId);
+      if (latest?.status !== 'active') return false;
       // 检查期间用户又回到这个任务:不在眼前收走它。输入框里还有没发的草稿时也留着(草稿说明用户还没收尾,不静默把它收出列表;归档本身会保留草稿)。
-      if (!checkEligibility() || !isCurrent() || isSessionRemovalRouteCurrent(sessionId)) return false;
+      const confirmed = await readStatus();
+      if (!visitCurrent() || !isCurrent() || isSessionRemovalRouteCurrent(sessionId)) return false;
+      retryArchive = confirmed === 'waiting';
+      if (confirmed !== 'ready') return false;
       if (isDirtyWorktree(preflight)) {
         toast.info(t('chat.ghostCall.taskAutoArchiveBlockedDirty', { title: session.title }), { duration: 8000 });
         return false;
@@ -162,7 +182,7 @@ async function autoArchiveLeftTask(
       return preflight === 'clean' && !getDraftPresence(sessionId);
     },
   });
-  if (archived !== true) return;
+  if (archived !== true) return retryArchive ? 'waiting' : undefined;
   toast.success(t('chat.ghostCall.taskAutoArchived', { title: session.title }), {
     duration: 8000,
     action: { label: t('chat.ghostCall.taskAutoArchivedUndo'), onClick: () => { void unarchiveSession(sessionId); } },

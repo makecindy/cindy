@@ -8,6 +8,7 @@ import type {
   RemoteDesktopIceCandidate,
   RemoteDesktopIceReply,
   DesktopIceServer,
+  DesktopIceTransportPolicy,
 } from '@cindy/device-link';
 // Initial capture plus three lease-scoped audio retries; also bounds Main's grant.
 export const DESKTOP_AUDIO_RETRY_MS = [3_000, 10_000, 30_000] as const;
@@ -34,6 +35,7 @@ export const DESKTOP_LOCAL = {
 } as const;
 export interface DesktopHostCommand {
   iceServers?: DesktopIceServer[];
+  iceTransportPolicy?: DesktopIceTransportPolicy;
   id: string;
   op:
     | 'offer'
@@ -74,6 +76,7 @@ export interface DesktopLocalState {
   enabled: boolean;
   permissionGuide?: boolean;
   windowsSupport?: WindowsDesktopSupport;
+  daemonSession?: 'viewing' | 'controlling';
 }
 export type DesktopHostReply =
   | string

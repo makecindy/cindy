@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { WebContents } from 'electron';
-import { PtyManager, type CreateOptions, type PtyEventSink, type PtyOwner, type PtySnapshot } from './ptyManager.js';
+import { PtyManager, type CreateOptions, type DataPayload, type ExitPayload, type PtyEventSink, type PtyOwner, type PtySnapshot } from './ptyManager.js';
 import type { PtySpawnFn } from './ptyFactory.js';
 
 /** Host attestation, never an object supplied by a plugin or model. */
@@ -50,22 +50,34 @@ class TerminalJobLimitError extends Error {
 const isWindow = (owner: PtyOwner): owner is WebContents => 'send' in owner && typeof owner.send === 'function';
 const dimensions = (value: number | undefined) => value === undefined || (Number.isSafeInteger(value) && value >= 1 && value <= 1000);
 
+export interface OwnerTerminalSink {
+  emitData(payload: DataPayload): void;
+  emitExit(payload: ExitPayload): void;
+}
+
 /** One PTY registry and output implementation for UI tabs and managed commands/jobs. */
 export class HostTerminalService {
   readonly manager: PtyManager<PtyOwner>;
   private readonly scopes = new Map<string, ScopeEntry>();
+  private readonly ownerSinks = new WeakMap<PtyOwner, OwnerTerminalSink>();
   private uiSink?: PtyEventSink;
   private fallback?: (owner: WebContents) => WebContents | null;
 
   constructor(deps: { spawn?: PtySpawnFn } = {}) {
     this.manager = new PtyManager<PtyOwner>({ spawn: deps.spawn,
       sink: {
-        emitData: (owner, payload) => { if (isWindow(owner)) this.uiSink?.emitData(owner, payload); },
+        emitData: (owner, payload) => {
+          if (isWindow(owner)) this.uiSink?.emitData(owner, payload);
+          else this.ownerSinks.get(owner)?.emitData(payload);
+        },
         emitExit: (owner, payload) => {
           if (isWindow(owner)) this.uiSink?.emitExit(owner, payload);
-          else if (owner instanceof ProcessOwner) {
-            owner.settled.push(payload.id);
-            while (owner.settled.length > MAX_SETTLED_JOBS_PER_OWNER) this.manager.dispose(owner.settled.shift()!);
+          else {
+            this.ownerSinks.get(owner)?.emitExit(payload);
+            if (owner instanceof ProcessOwner) {
+              owner.settled.push(payload.id);
+              while (owner.settled.length > MAX_SETTLED_JOBS_PER_OWNER) this.manager.dispose(owner.settled.shift()!);
+            }
           }
         },
       },
@@ -75,6 +87,14 @@ export class HostTerminalService {
 
   bindUi(sink: PtyEventSink, fallback?: (owner: WebContents) => WebContents | null): void {
     this.uiSink = sink; this.fallback = fallback;
+  }
+
+  attachOwnerSink(owner: PtyOwner, sink: OwnerTerminalSink): void {
+    this.ownerSinks.set(owner, sink);
+  }
+
+  detachOwnerSink(owner: PtyOwner): void {
+    this.ownerSinks.delete(owner);
   }
 
   private disposeEntry(key: string, entry: ScopeEntry): void {

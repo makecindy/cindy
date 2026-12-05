@@ -36,8 +36,35 @@ Cindy **只启动你包里声明过的 JS 入口**,不执行你提供的命令;�
 | `protocol` | 目前只有 `acp` 生效;其它值保留但不生效,也不出现在安装确认里 |
 | `entry` | `node.entries` 里的一项 |
 | `locales` | 可选,按语言给 `name` / `description`;找不到时用同语言其它地区,再回到默认文案 |
+| `hostModelRouting` | 可选,声明该 Harness 支持接入 Cindy 宿主侧模型路由与账号池(`{ protocols: ("openai-responses" \| "openai-chat" \| "anthropic-messages")[], providers?: string[] }`) |
 
 最多 4 项。旧版 Cindy 把整个字段当未知字段保留,不拒装也不生效。
+
+### 宿主模型路由（账号无关 Harness）
+
+外部 CLI 本身支持自定义推理端点、希望复用 Cindy 自己的模型供应商与账号池（如 xAI／SuperGrok 订阅账号池、用户自定义的 BYOM 供应商），而**不需要插件自己做一套独立登录**时，在 `harnesses[]` 条目里声明 `hostModelRouting`：
+
+```json
+{
+  "id": "grok",
+  "name": "Grok Harness",
+  "protocol": "acp",
+  "entry": "grok-acp.js",
+  "hostModelRouting": {
+    "protocols": ["openai-responses"]
+  }
+}
+```
+
+- `protocols`（必填，非空数组）：该 Harness 能说哪些上游模型协议，取值为 `openai-responses`、`openai-chat`、`anthropic-messages`。
+- `providers`（可选）：只允许配对特定宿主供应商前缀（例如 `["xai"]`）；省略时按协议自动匹配 Cindy 宿主代理支持的供应商（xAI 订阅账号池及用户自定义供应商）。
+- **UI 呈现**：不单独上报 `models` 的纯宿主路由 Harness 不会在模型选择器左栏多占一个重复标签，而是直接出现在匹配模型行的「执行引擎（Harness）」选择器里。
+- **单会话环回代理与注入环境变量**：当任务选择 `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>` 时，Cindy 在主进程按会话启动一个仅监听 `127.0.0.1:0`、带一次性随机 Bearer token 的模型代理，并把 4 个环境变量注入入口进程：
+  - `CINDY_HOST_MODEL_PROXY_URL`：代理 base URL（带 `/v1` 前缀，如 `http://127.0.0.1:54321/v1`）
+  - `CINDY_HOST_MODEL_PROXY_TOKEN`：本次会话专用的一次性 Bearer token
+  - `CINDY_HOST_MODEL_PROTOCOL`：协商好的协议（如 `openai-responses`）
+  - `CINDY_HOST_MODEL_ID`：上游 wire 模型 ID
+- **安全边界**：真实 OAuth token 与 API Key 永不离开 Cindy 主进程；代理严格把请求体 `model` 钉死到本会话授权的单个模型，并仅放行对应协议的推理路径；会话结束、取消、切换模型或切换 Cindy 账号时立即吊销 token 并关闭代理。入口只需把外部 CLI 指向 `CINDY_HOST_MODEL_PROXY_URL` 并使用 `CINDY_HOST_MODEL_PROXY_TOKEN` 作为 API Key 即可。
 
 ### 安装确认
 

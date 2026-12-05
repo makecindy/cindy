@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import fc from 'fast-check';
 import {
   SCHEDULE_WEBHOOK_LIMITS as LIMITS,
   ScheduleWebhookQueue,
@@ -695,6 +696,178 @@ describe('ScheduleWebhookQueue', () => {
     expect(h.fire).toHaveBeenCalledTimes(2);
     expect(h.fire.mock.calls[1]![1].events.map((e) => e.deliveryId)).toEqual(['plugin:xd/xd-feishu:m2']);
     h.queue.stop();
+  });
+  // Invariant: after resetDispatched (resume, maxRuns edit) the budget counts only runs handed
+  // off after the reset. Minimal counterexample found by the model test below: a run is in flight,
+  // the user resumes / edits maxRuns, then that run defers. The deferral restored the counter
+  // snapshotted before the run (1), so the next successful run tripped maxRuns one run early.
+  it.each(['deferred', 'deferred-after-handoff'] as const)('keeps a reset budget when the run in flight is %s', async (outcome) => {
+    const h = setup();
+    await h.queue.start();
+    await h.queue.accept('s1', event('a'));
+    await vi.advanceTimersByTimeAsync(LIMITS.debounceMs);
+    expect(h.queue.snapshot('s1').dispatched).toBe(1);
+    let defer!: () => void;
+    h.fire.mockImplementationOnce(async (_id, _batch, onRunCreated) => {
+      await new Promise<void>((resolve) => { defer = resolve; });
+      if (outcome === 'deferred-after-handoff') await onRunCreated();
+      return { deferred: true };
+    });
+    await h.queue.accept('s1', event('b'));
+    await vi.advanceTimersByTimeAsync(LIMITS.minGapMs);
+    expect(h.fire).toHaveBeenCalledTimes(2);
+    await h.queue.resetDispatched('s1');
+    defer();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(h.queue.snapshot('s1').dispatched).toBe(0);
+    await vi.advanceTimersByTimeAsync(LIMITS.retryMs);
+    expect(h.fire).toHaveBeenCalledTimes(3);
+    expect(h.fire.mock.calls[2]![1].events.map((e) => e.deliveryId)).toEqual(['b']);
+    expect(h.queue.snapshot('s1').dispatched).toBe(1);
+    h.queue.stop();
+  });
+});
+
+// 测试价值（模型化性质测试）
+// - 生产入口与可观察结果：ScheduleWebhookQueue 公开方法 + 受控 fire；断言 dispatched 计数、
+//   maxRuns 熔断、事件守恒与「已开始的批次不重放」。
+// - 规则依据：docs/product-rules/schedule-webhook-trigger.md 的门铃、maxRuns 与重启语义；
+//   resetDispatched 的注释「resume 或 maxRuns 预算更新时清零」。
+// - 现有覆盖缺口：上面的用例各覆盖一种时序；没有覆盖 run 进行中 reset 与延期重试的交错。
+// - 最小失败输入：见上方「keeps a reset budget when the run in flight is deferred」。
+// - tier：unit，假时钟与内存存储；默认 80 次随机序列约 1 秒。
+describe('ScheduleWebhookQueue model', () => {
+  beforeEach(() => vi.useFakeTimers({ now: 1_000_000 }));
+  afterEach(() => vi.useRealTimers());
+
+  type FireOutcome = 'ok' | 'deferred' | 'deferred-after-handoff' | 'throws';
+  type Op =
+    | { kind: 'accept'; duplicateOf?: number }
+    | { kind: 'tick'; ms: number }
+    | { kind: 'finish'; outcome: FireOutcome }
+    | { kind: 'reset' }
+    | { kind: 'maxRuns'; maxRuns: number | undefined }
+    | { kind: 'pause' }
+    | { kind: 'resume' };
+  const opArb: fc.Arbitrary<Op> = fc.oneof(
+    { weight: 3, arbitrary: fc.record({ kind: fc.constant('accept' as const), duplicateOf: fc.option(fc.nat(9), { nil: undefined, freq: 4 }) }) },
+    { weight: 3, arbitrary: fc.record({ kind: fc.constant('tick' as const), ms: fc.constantFrom(LIMITS.debounceMs, LIMITS.retryMs, LIMITS.minGapMs) }) },
+    { weight: 4, arbitrary: fc.record({ kind: fc.constant('finish' as const), outcome: fc.constantFrom<FireOutcome>('ok', 'ok', 'ok', 'deferred', 'deferred-after-handoff', 'throws') }) },
+    { weight: 1, arbitrary: fc.constant({ kind: 'reset' as const }) },
+    { weight: 1, arbitrary: fc.record({ kind: fc.constant('maxRuns' as const), maxRuns: fc.constantFrom(undefined, 1, 2, 3) }) },
+    { weight: 1, arbitrary: fc.constant({ kind: 'pause' as const }) },
+    { weight: 1, arbitrary: fc.constant({ kind: 'resume' as const }) },
+  );
+
+  /**
+   * Drives the real queue with a fire() the test settles explicitly, so resets, pauses and
+   * new events interleave with an in-flight run. After every step:
+   *  1. dispatched == effective (handed-off, not deferred) runs since the last reset;
+   *  2. effective runs since the last reset never exceed maxRuns (circuit breaker);
+   *  3. at most one fire() in flight; no delivery id runs effectively twice;
+   *  4. conservation: received == delivered + discarded + still queued (pending, omitted,
+   *     preparing) — an accepted event is never silently lost.
+   */
+  async function runModel(ops: Op[]): Promise<void> {
+    const h = setup();
+    let maxRuns: number | undefined;
+    let status: 'active' | 'paused' = 'active';
+    const schedule = () => ({ id: 's1', status, webhookTrigger: { endpointId: 'e1', ...(maxRuns !== undefined ? { maxRuns } : {}) } } as Schedule);
+    h.setSchedule(schedule());
+    const inflight: Array<{ batch: { events: ScheduleWebhookEvent[]; omitted: number }; onRunCreated: () => Promise<void>; settle: (outcome: FireOutcome) => Promise<void> }> = [];
+    h.fire.mockImplementation((_id, batch, onRunCreated) => new Promise((resolve, reject) => {
+      inflight.push({
+        batch,
+        onRunCreated,
+        settle: async (outcome) => {
+          if (outcome === 'deferred') return resolve({ deferred: true });
+          if (outcome === 'throws') return reject(new Error('preparation failed'));
+          try {
+            await onRunCreated();
+          } catch (error) {
+            return reject(error);
+          }
+          if (outcome === 'ok') {
+            effective += 1;
+            for (const e of batch.events) {
+              expect(delivered.has(e.deliveryId), `delivery ${e.deliveryId} ran twice`).toBe(false);
+              delivered.add(e.deliveryId);
+            }
+            deliveredCount += batch.events.length + batch.omitted;
+            expect(status, 'a run was handed off while paused').toBe('active');
+            resolve({});
+          } else {
+            resolve({ deferred: true });
+          }
+        },
+      });
+      expect(inflight.length, 'two runs in flight').toBe(1);
+    }));
+    let effective = 0;
+    let deliveredCount = 0;
+    let immediatelyIgnored = 0;
+    const delivered = new Set<string>();
+    const ids: string[] = [];
+    await h.queue.start();
+    for (const op of ops) {
+      switch (op.kind) {
+        case 'accept': {
+          const id = op.duplicateOf !== undefined && ids.length ? ids[op.duplicateOf % ids.length]! : `d${ids.length}`;
+          if (!ids.includes(id)) ids.push(id);
+          const result = await h.queue.accept('s1', event(id));
+          if (result === 'ignored') immediatelyIgnored += 1;
+          break;
+        }
+        case 'tick':
+          await vi.advanceTimersByTimeAsync(op.ms);
+          break;
+        case 'finish': {
+          const run = inflight.shift();
+          if (run) await run.settle(op.outcome);
+          break;
+        }
+        case 'reset':
+          await h.queue.resetDispatched('s1');
+          effective = 0;
+          break;
+        case 'maxRuns':
+          // Production pairs every maxRuns edit with resetDispatched.
+          maxRuns = op.maxRuns;
+          h.setSchedule(schedule());
+          await h.queue.resetDispatched('s1');
+          effective = 0;
+          break;
+        case 'pause':
+          status = 'paused';
+          h.setSchedule(schedule());
+          await h.queue.discardQueued('s1');
+          break;
+        case 'resume':
+          status = 'active';
+          h.setSchedule(schedule());
+          await h.queue.resetDispatched('s1');
+          effective = 0;
+          break;
+      }
+      await vi.advanceTimersByTimeAsync(0);
+      const snap = h.queue.snapshot('s1');
+      expect(snap.dispatched, 'dispatched counter').toBe(effective);
+      if (maxRuns !== undefined) expect(effective, 'maxRuns exceeded').toBeLessThanOrEqual(maxRuns);
+      const endpoint = h.saved().endpoints.s1;
+      if (endpoint) {
+        const queued = endpoint.pending.length + endpoint.omitted
+          + (endpoint.preparing ? endpoint.preparing.events.length + endpoint.preparing.omitted : 0);
+        expect(endpoint.received, 'event conservation').toBe(deliveredCount + (endpoint.ignored - immediatelyIgnored) + queued);
+      }
+    }
+    h.queue.stop();
+  }
+
+  it('keeps counters, the maxRuns breaker and accepted events consistent under arbitrary interleavings', async () => {
+    await fc.assert(
+      fc.asyncProperty(fc.array(opArb, { maxLength: 60, size: 'max' }), runModel),
+      { seed: Number(process.env.INVARIANT_SEED ?? 0x4c30), numRuns: Number(process.env.INVARIANT_RUNS ?? 80) },
+    );
   });
 });
 

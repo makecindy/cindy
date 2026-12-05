@@ -27,6 +27,7 @@ import {
   applyHostModelGroupResult,
   stageHostSessionModelGroup,
   applyHostModelGroupRoute,
+  buildDraftModelGroupQuickEffort,
   buildHostModelGroupRouteNote,
   formatHostModelGroupSwitchOfferModel,
   cachedHostModelGroups,
@@ -324,6 +325,8 @@ describe('host model group strategies', () => {
       ['n', undefined, 'low'],
       ['o', 'order', undefined],
     ]);
+    const t = ((key: string) => key) as Parameters<typeof hostModelGroupHint>[1];
+    expect(hostModelGroupHint(groups![1]!, t)).toContain('models.options.effortLevels.low');
   });
 
   // 2026-12-04 回归（含旧主机混合配置）：
@@ -336,7 +339,7 @@ describe('host model group strategies', () => {
           id: 'mixed',
           name: 'Expert',
           strategy: 'expiring',
-          effort: 'medium',
+          effort: 'high',
           candidates: [
             { agentKind: 'cc', providerId: 'anthropic', model: 'opus', effort: 'max', merged: { id: 'auto:anthropic', model: 'opus' } },
             { agentKind: 'codex', providerId: 'openai', model: 'gpt' },
@@ -366,7 +369,7 @@ describe('host model group strategies', () => {
     expect(groups?.[0]).toMatchObject({
       id: 'mixed',
       mixedEffort: true,
-      routeEffort: 'medium',
+      routeEffort: 'high',
       candidateEfforts: [
         { agentKind: 'cc', providerId: 'anthropic', model: 'opus', effort: 'max', mergedId: 'auto:anthropic', mergedModel: 'opus' },
       ],
@@ -383,8 +386,28 @@ describe('host model group strategies', () => {
       routeEffort: 'medium',
     });
     expect(groups?.[2]?.mixedEffort).toBeUndefined();
-    expect(hostModelGroupHint(groups![0]!, ((key: string) => key) as never)).toContain('models.modelGroups.picker.customEffort');
-    expect(hostModelGroupHint(groups![2]!, ((key: string) => key) as never)).toContain('models.options.effortLevels.xhigh');
+    // 新建任务显示路由默认，即使来源各自不同或全部覆写成另一个档。旧主机无路由默认时沿用迁移规则。
+    const t = ((key: string) => key) as Parameters<typeof hostModelGroupHint>[1];
+    const setEffort = vi.fn();
+    for (const [index, expected] of ['high', 'medium', 'medium'].entries()) {
+      const group = groups![index]!;
+      const draft = buildDraftModelGroupQuickEffort(group, null, t, setEffort);
+      expect(draft.effort).toBe('');
+      expect(draft.recommendedEffort).toBe(expected);
+      expect(draft.effortLabel).toBe(`models.options.effortLevels.${expected}`);
+      expect(hostModelGroupHint(group, t)).toContain(draft.effortLabel);
+    }
+    expect(setEffort).not.toHaveBeenCalled();
+    const draft = buildDraftModelGroupQuickEffort(groups![0]!, null, t, setEffort);
+    expect(draft.customOption?.label).toBe('models.modelGroups.picker.followRoute');
+    draft.onChange('high');
+    expect(setEffort).toHaveBeenLastCalledWith('high');
+    const override = buildDraftModelGroupQuickEffort(groups![0]!, 'max', t, setEffort);
+    expect(override.effortLabel).toBe('models.options.effortLevels.max');
+    override.onChange('low');
+    expect(setEffort).toHaveBeenLastCalledWith('low');
+    override.customOption!.onSelect();
+    expect(setEffort).toHaveBeenLastCalledWith(undefined);
   });
 
   it('explains the new strategies in the route note', () => {
@@ -909,6 +932,27 @@ describe('host model group strategies', () => {
       modelId: 'claude-opus',
       agentDeviceId: null,
     });
+
+    // Synthetic sroute: entries must strip member subscriptionPool alongside subscriptionAccountPool.
+    const createdSub = {
+      id: 'openai-sub-a1b2c3d4', name: 'OpenAI · two', source: 'builtin', agents: ['codex'], connected: true,
+      auth: { method: 'oauth' }, subscriptionPool: 'openai', subscriptionAccountPool: 'openai', routing: {},
+      models: { codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const subPayload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: [{ providerId: createdSub.id }] }],
+      expandedRoutes: [{
+        id: 'auto:openai:gpt-6', name: 'GPT-6', strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [{ agentKind: 'codex', providerId: createdSub.id, model: 'gpt-6' }],
+      }],
+    });
+    const mergedSub = withMobileSourceRouteProviders([createdSub], subPayload);
+    const virtualSub = mergedSub.providers.find((item) => item.id === 'sroute:auto:openai');
+    expect(virtualSub).toBeDefined();
+    expect(virtualSub?.subscriptionPool).toBeUndefined();
+    expect(virtualSub?.subscriptionAccountPool).toBeUndefined();
   });
 });
 
@@ -957,6 +1001,20 @@ it.each([
   } else {
     expect(bind).toHaveBeenCalledWith(expect.objectContaining({ selection: { type: 'route', id: 'r' }, deferSelection: {} }));
   }
+});
+
+// 2026-12-02 回归：手机端透传自定义路由 note（去控制字符、上限 300 字），并在副标题中展示单行说明。
+it('sanitizes custom route note on mobile and includes flattened note in hostModelGroupHint', () => {
+  const groups = parseCompanionModelGroups({
+    routes: [
+      { id: 'expert', name: '专家', note: '  复杂架构\x00设计\n疑难排障  ', strategy: 'expiring', candidates: [{ id: '1' }, { id: '2' }] },
+      { id: 'long', name: '长备注', note: 'x'.repeat(400), strategy: 'order', candidates: [] },
+    ],
+  }) ?? [];
+  expect(groups[0]?.note).toBe('复杂架构设计\n疑难排障');
+  expect(groups[1]?.note?.length).toBe(300);
+  const hint = hostModelGroupHint(groups[0]!, ((key: string) => key) as unknown as Parameters<typeof hostModelGroupHint>[1]);
+  expect(hint).toContain('复杂架构设计 疑难排障');
 });
 
 // 2026-12-03 回归：

@@ -1,4 +1,29 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "De “",
+    "metaSuffix": "” · Depurados",
+    "recordingInfo": "Só dados de ligação/áudio, sem chats. Até {{mb}} MB, {{days}} dias.",
+    "recordingStatus": "A registar · {{size}}",
+    "reproduceHint": "Reproduza o problema e volte para tocar em “Reproduzido, enviar”",
+    "estimateSize": "Cerca de {{size}} KB",
+    "recent": "Últimos 30 min",
+    "all": "Tudo ({{days}} dias)",
+    "reproducedUpload": "Reproduzido, enviar",
+    "autoClose": "Parar o registo automaticamente após 24 horas",
+    "noUpload": "Não enviar",
+    "noThanks": "Agora não",
+    "enable": "Ativar registo",
+    "upload": "Enviar",
+    "working": "A preparar…",
+    "uploading": "A enviar…",
+    "sending": "A enviar para a tarefa…",
+    "failed": "Não foi possível concluir. Tente novamente.",
+    "retry": "Tentar novamente",
+    "messageRecent": "Registos de diagnóstico do telemóvel (últimos 30 minutos)",
+    "messageAll": "Registos de diagnóstico do telemóvel (todos os registos)",
+    "messageSinceEnabled": "Registos de diagnóstico do telemóvel (desde o início do registo)",
+    "fileName": "Registos de diagnóstico do telemóvel {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "Instalar",
     "installSourceUnverified": "Este computador não indicou o repositório deste mercado personalizado, por isso não é possível instalar a partir do telemóvel. Pode atualizar a Cindy nesse computador, atualizar este mercado e pedir ao Agent para tentar novamente; aqui só pode recusar. Para instalar, confirme no computador.",
@@ -172,6 +197,10 @@
       "title": "O pedido remoto requer atenção",
       "label": "Pedido"
     },
+    "phone_diagnostics": {
+      "title": "Registos de diagnóstico do telemóvel",
+      "label": "Diagnóstico"
+    },
     "input_handoff": {
       "title": "Introdução manual necessária",
       "label": "Introdução manual"
@@ -181,6 +210,7 @@
     "readError": "Não foi possível ler a pré-visualização da reversão. Sincronize e tente novamente.",
     "noFilesNote": "Não foram detetadas alterações nos ficheiros do projeto após esta mensagem. Continuar irá remover a conversa posterior.",
     "conversationOnlyNote": "Não é possível restaurar os ficheiros do projeto porque não existe um ponto de restauro Git disponível. Continuar irá remover a conversa após esta mensagem; os ficheiros não voltarão ao estado anterior.",
+    "queuedBatchMessages": "Estas mensagens do mesmo turno serão retiradas em conjunto:",
     "gitSafetyDisabledNote": "Os pontos de restauro de segurança Git estão desativados, pelo que não é possível restaurar os ficheiros do projeto. Ative-os nas Definições do seu computador; continuar irá remover a conversa após esta mensagem.",
     "moreFiles": "Mais {{count}} ficheiros",
     "stats": "{{count}} ficheiros · +{{insertions}} / -{{deletions}} linhas",
