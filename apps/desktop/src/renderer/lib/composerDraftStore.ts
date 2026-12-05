@@ -14,7 +14,9 @@
  *   Mobile): `composerDraftPersistence` mirrors it to localStorage per account
  *   and reads it back when the data owner is set. Attachments, browser comments,
  *   group-chat state and routing intents stay in memory only; scoped composers
- *   (keys containing `:`) are not persisted at all.
+ *   (keys containing `:`) are not persisted at all. Windows share that storage,
+ *   so each window mirrors the others' text writes (`storage` events) and never
+ *   rewrites disk with text it did not change.
  *
  * Lifecycle:
  * - `saveDraft` is called by `useAttachments` (when sessionId changes, before
@@ -56,6 +58,7 @@ import { cleanupStagedChatAttachmentFiles } from './chatAttachmentStageCleanup';
 import {
   COMPOSER_DRAFT_PERSIST_DEBOUNCE_MS,
   isPersistableComposerDraftSessionId,
+  parsePersistedComposerDraftChange,
   readPersistedComposerDrafts,
   removePersistedComposerDraft,
   writePersistedComposerDraft,
@@ -285,7 +288,16 @@ const SIGNED_OUT_OWNER_PREFIX = `owner:${encodeURIComponent('signed-out')}:`;
 /** Owner namespaces already read back in this renderer (once per owner). */
 const hydratedOwnerPrefixes = new Set<string>();
 const persistTimers = new Map<string, ReturnType<typeof setTimeout>>();
+/**
+ * Serialized text this renderer knows is on disk per key (read back, written
+ * here, or written by another window). A save whose text equals it is not a
+ * local edit, so it must not rewrite disk: with a task open in a second
+ * window, the first window's unmount / switch snapshot of an older text would
+ * otherwise replace the newer one.
+ */
+const persistedTextSnapshots = new Map<string, string>();
 let flushOnPageHideRegistered = false;
+let crossWindowSyncRegistered = false;
 
 function isPersistableDraftKey(sessionId: string, key: string): boolean {
   return !key.startsWith(SIGNED_OUT_OWNER_PREFIX) && isPersistableComposerDraftSessionId(sessionId);
@@ -300,27 +312,78 @@ function hydratePersistedDrafts(): void {
   const prefix = ownerPrefix();
   if (hydratedOwnerPrefixes.has(prefix)) return;
   hydratedOwnerPrefixes.add(prefix);
+  registerCrossWindowSync();
   for (const { sessionId, text } of readPersistedComposerDrafts(prefix)) {
     const key = `${prefix}${sessionId}`;
     if (drafts.has(key)) continue;
     drafts.set(key, { text, attachments: [] });
-    const set = listeners.get(key);
-    if (set)
-      for (const fn of set) {
-        try {
-          fn();
-        } catch (err) {
-          log.warn('listener threw:', err);
-        }
-      }
+    persistedTextSnapshots.set(key, JSON.stringify(text));
+    notifyDraftListeners(key);
     recomputeDraftPresence(sessionId, key);
   }
 }
 
+function notifyDraftListeners(key: string): void {
+  const set = listeners.get(key);
+  if (!set) return;
+  for (const fn of set) {
+    try {
+      fn();
+    } catch (err) {
+      log.warn('listener threw:', err);
+    }
+  }
+}
+
+/**
+ * Every window (main + tasks opened in their own window) shares one
+ * localStorage but keeps its own in-memory Map. Mirror another window's text
+ * writes into this Map so a stale copy here can neither show nor re-persist
+ * older text (or text the other window already sent).
+ */
+function registerCrossWindowSync(): void {
+  if (crossWindowSyncRegistered) return;
+  crossWindowSyncRegistered = true;
+  try {
+    globalThis.addEventListener?.('storage', applyOtherWindowDraftChange);
+  } catch {
+    // No window (tests / workers): nothing else can write.
+  }
+}
+
+function applyOtherWindowDraftChange(event: StorageEvent): void {
+  if (!event.key || !activeDataOwnerId) return;
+  const prefix = ownerPrefix();
+  if (!hydratedOwnerPrefixes.has(prefix)) return;
+  const change = parsePersistedComposerDraftChange(event.key, event.newValue, prefix);
+  if (!change) return;
+  const key = `${prefix}${change.sessionId}`;
+  // Unsaved typing here is newer than the other window's write and lands soon.
+  if (persistTimers.has(key)) return;
+  const incoming = change.text && tiptapDocHasContent(change.text) ? change.text : null;
+  const serialized = incoming ? JSON.stringify(incoming) : null;
+  if (serialized) persistedTextSnapshots.set(key, serialized);
+  else persistedTextSnapshots.delete(key);
+  const existing = drafts.get(key);
+  const current = existing?.text && tiptapDocHasContent(existing.text) ? JSON.stringify(existing.text) : null;
+  if (current === serialized) return;
+  // Text only: attachments and other in-memory parts stay with this window.
+  drafts.set(key, { ...(existing ?? { attachments: [] }), text: incoming });
+  notifyDraftListeners(key);
+  recomputeDraftPresence(change.sessionId, key);
+}
+
 function persistDraftText(key: string): void {
   const text = drafts.get(key)?.text;
-  if (text && tiptapDocHasContent(text)) writePersistedComposerDraft(key, text);
-  else removePersistedComposerDraft(key);
+  if (text && tiptapDocHasContent(text)) {
+    const serialized = JSON.stringify(text);
+    if (persistedTextSnapshots.get(key) === serialized) return;
+    if (writePersistedComposerDraft(key, text)) persistedTextSnapshots.set(key, serialized);
+    else persistedTextSnapshots.delete(key);
+  } else {
+    removePersistedComposerDraft(key);
+    persistedTextSnapshots.delete(key);
+  }
 }
 
 function schedulePersistDraft(sessionId: string, key: string): void {
@@ -350,6 +413,7 @@ function dropPersistedDraft(sessionId: string, key: string): void {
   if (pending) clearTimeout(pending);
   persistTimers.delete(key);
   removePersistedComposerDraft(key);
+  persistedTextSnapshots.delete(key);
 }
 
 /**

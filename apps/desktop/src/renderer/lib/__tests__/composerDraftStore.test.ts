@@ -1202,6 +1202,76 @@ describe('restart persistence (text only)', () => {
     }
   });
 
+  // 测试价值:同一任务在两个窗口(主窗口 + 拖出的任务窗口)里,localStorage 共享而
+  // 内存草稿表各自一份。最小失败输入:旧窗口读回 "old" 后,另一个窗口已写入 "new"
+  // (或已发送删除),旧窗口切走任务时的卸载快照不得把 "old" 写回磁盘,并应跟随
+  // 另一个窗口的写入/删除更新自己的草稿。
+  it('keeps another window\'s newer text instead of re-persisting a stale copy', async () => {
+    vi.useFakeTimers();
+    const storage = new MemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    try {
+      const diskKey = 'cindy.composerDraft.v1:owner:persist-erin:shared-task';
+      const stored = (text: string) => JSON.stringify({ v: 1, text: plainTextToTiptapDoc(text), updatedAt: Date.now() });
+      storage.setItem(diskKey, stored('old'));
+      const staleWindow = await restart();
+      staleWindow.setComposerDraftOwner('persist-erin');
+      expect(staleWindow.getDraft('shared-task')?.text).toEqual(plainTextToTiptapDoc('old'));
+
+      // The other window saved newer text; this window never edited, it only
+      // snapshots its editor on unmount / task switch.
+      storage.setItem(diskKey, stored('new'));
+      staleWindow.saveDraft('shared-task', draft({ text: plainTextToTiptapDoc('old') }), { silent: true });
+      vi.advanceTimersByTime(400);
+      staleWindow.flushComposerDraftPersistence();
+      expect(JSON.parse(storage.getItem(diskKey)!).text).toEqual(plainTextToTiptapDoc('new'));
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('mirrors another window\'s text writes and sends into this window', async () => {
+    vi.useFakeTimers();
+    const storage = new MemoryStorage();
+    const storageHandlers: Array<(event: StorageEvent) => void> = [];
+    vi.stubGlobal('localStorage', storage);
+    vi.stubGlobal('addEventListener', (type: string, handler: (event: StorageEvent) => void) => {
+      if (type === 'storage') storageHandlers.push(handler);
+    });
+    try {
+      const diskKey = 'cindy.composerDraft.v1:owner:persist-finn:shared-task';
+      const otherWindowWrites = (newValue: string | null) => {
+        if (newValue === null) storage.removeItem(diskKey);
+        else storage.setItem(diskKey, newValue);
+        for (const handler of storageHandlers) handler({ key: diskKey, newValue } as StorageEvent);
+      };
+      storage.setItem(diskKey, JSON.stringify({ v: 1, text: plainTextToTiptapDoc('old'), updatedAt: Date.now() }));
+      const thisWindow = await restart();
+      thisWindow.setComposerDraftOwner('persist-finn');
+      const onExternalWrite = vi.fn();
+      const unsubscribe = thisWindow.subscribeDraft('shared-task', onExternalWrite);
+
+      otherWindowWrites(JSON.stringify({ v: 1, text: plainTextToTiptapDoc('new'), updatedAt: Date.now() }));
+      expect(thisWindow.getDraft('shared-task')?.text).toEqual(plainTextToTiptapDoc('new'));
+      expect(onExternalWrite).toHaveBeenCalledTimes(1);
+
+      // The other window sent the message: this window must not resurrect it.
+      otherWindowWrites(null);
+      expect(thisWindow.getDraftPresence('shared-task')).toBe(false);
+      expect(onExternalWrite).toHaveBeenCalledTimes(2);
+      thisWindow.saveDraft('shared-task', draft({ text: thisWindow.getDraft('shared-task')?.text ?? null }), { silent: true });
+      thisWindow.flushComposerDraftPersistence();
+      expect(storage.getItem(diskKey)).toBeNull();
+      unsubscribe();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      setComposerDraftOwner(null);
+    }
+  });
+
   it('drops entries untouched for longer than the retention window', async () => {
     const storage = new MemoryStorage();
     vi.stubGlobal('localStorage', storage);

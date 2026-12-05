@@ -75,29 +75,48 @@ function parseStored(raw: string): StoredComposerDraft | null {
   }
 }
 
-/** 写入一条正文;超限或写失败时删除旧值,避免重启后读回过时内容。 */
+/** 写入一条正文;超限或写失败时删除旧值,避免重启后读回过时内容。返回是否已写入。 */
 export function writePersistedComposerDraft(
   ownerScopedKey: string,
   text: JSONContent,
   now = Date.now(),
-): void {
+): boolean {
   const store = storage();
-  if (!store) return;
+  if (!store) return false;
   const key = storageKeyFor(ownerScopedKey);
   try {
     const value = JSON.stringify({ v: 1, text, updatedAt: now } satisfies StoredComposerDraft);
     if (value.length * 2 > COMPOSER_DRAFT_MAX_BYTES) {
       store.removeItem(key);
-      return;
+      return false;
     }
     store.setItem(key, value);
+    return true;
   } catch {
     try {
       store.removeItem(key);
     } catch {
       // 存储不可用:放弃这一条。
     }
+    return false;
   }
+}
+
+/**
+ * 解析另一个窗口写入 localStorage 后收到的 `storage` 事件。只认当前账号命名空间下
+ * 任务输入框的键;返回 `text: null` 表示对方已删除(发送成功、清空、删除任务)。
+ * 损坏的新值同样按删除处理,与读回时淘汰损坏条目的口径一致。
+ */
+export function parsePersistedComposerDraftChange(
+  storageKey: string,
+  newValue: string | null,
+  ownerPrefix: string,
+): { sessionId: string; text: JSONContent | null } | null {
+  const prefix = storageKeyFor(ownerPrefix);
+  if (!storageKey.startsWith(prefix)) return null;
+  const sessionId = storageKey.slice(prefix.length);
+  if (!isPersistableComposerDraftSessionId(sessionId)) return null;
+  return { sessionId, text: newValue ? parseStored(newValue)?.text ?? null : null };
 }
 
 export function removePersistedComposerDraft(ownerScopedKey: string): void {
