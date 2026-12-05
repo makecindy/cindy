@@ -17430,6 +17430,15 @@
     "verificationFailed": "ChatGPT 로그인이 복구되었는지 확인할 수 없습니다. 다시 확인해 주세요."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "자동으로 재시도 중",
+      "retryCurrentSource": "현재 소스로 다시 시도 중",
+      "sourceSwitched": "다른 소스로 전환했어요",
+      "tryAnotherSource": "다른 소스로 시도 중…",
+      "retryRecord": "자동 재시도",
+      "retrySucceeded": "자동 재시도 성공",
+      "retryFailed": "자동 재시도 실패"
+    },
     "pluginModelRoute": {
       "routed": "이(가) 이 작업에 선택한 모델:",
       "kept": {
@@ -17818,6 +17827,8 @@
       "attachmentAccessDeniedRecovery": "다운로드 등 접근 가능한 폴더에 사본을 저장하고, 원본 첨부 파일을 제거한 뒤 첨부 버튼으로 사본을 추가하여 다시 전송하세요.",
       "providerSafetyRefusalWithProvider": "{{provider}}의 안전 정책으로 이번 응답이 차단되었습니다. 요청 내용을 조정한 뒤 다시 보내세요.",
       "overloadRetryingWithProvider": "{{provider}}가 일시적으로 혼잡합니다. 자동 재시도 중({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}}가 일시적으로 혼잡합니다. 자동 재시도 중…",
+      "overloadRetryingNoCount": "모델 서비스가 혼잡합니다. 자동으로 다시 시도하는 중입니다…",
       "overloadBusyWithProvider": "{{provider}}가 일시적으로 혼잡해 가용 용량이 없습니다. 「다시 시도」를 누르거나 다른 모델로 전환하세요.",
       "overloadBusyNoRetryWithProvider": "{{provider}}가 일시적으로 혼잡해 가용 용량이 없습니다. 잠시 후 다시 시도하거나 다른 모델로 전환하세요.",
       "streamInterruptedWithProvider": "{{provider}}의 응답 스트림이 도중에 중단되었습니다. 「다시 시도」를 누르세요.",

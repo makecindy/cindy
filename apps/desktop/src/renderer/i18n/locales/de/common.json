@@ -17519,6 +17519,15 @@
     "verificationFailed": "Cindy konnte nicht bestätigen, ob die ChatGPT-Anmeldung wiederhergestellt ist. Prüfe es erneut."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "Automatischer Wiederholungsversuch",
+      "retryCurrentSource": "Erneuter Versuch mit der aktuellen Quelle",
+      "sourceSwitched": "Quelle gewechselt",
+      "tryAnotherSource": "Eine andere Quelle wird versucht…",
+      "retryRecord": "Automatischer Neuversuch",
+      "retrySucceeded": "Automatischer Wiederholungsversuch erfolgreich",
+      "retryFailed": "Automatischer Wiederholungsversuch fehlgeschlagen"
+    },
     "pluginModelRoute": {
       "routed": "hat für diese Aufgabe gewählt:",
       "kept": {
@@ -17875,6 +17884,8 @@
       "attachmentAccessDeniedRecovery": "Speichere eine Kopie unter Downloads oder in einem anderen zugänglichen Ordner, entferne den ursprünglichen Anhang und füge die Kopie über die Anhang-Schaltfläche hinzu, bevor du erneut sendest.",
       "providerSafetyRefusalWithProvider": "Die Sicherheitsrichtlinie von {{provider}} hat diese Antwort blockiert. Passe deine Anfrage an und sende sie erneut.",
       "overloadRetryingWithProvider": "{{provider}} ist vorübergehend ausgelastet. Automatischer Neuversuch ({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} ist vorübergehend ausgelastet. Automatischer Neuversuch…",
+      "overloadRetryingNoCount": "Der Modelldienst ist ausgelastet. Automatischer neuer Versuch…",
       "overloadBusyWithProvider": "{{provider}} ist vorübergehend ausgelastet und hat keine freie Kapazität. Klicke auf „Erneut versuchen“ oder wechsle das Modell.",
       "overloadBusyNoRetryWithProvider": "{{provider}} ist vorübergehend ausgelastet und hat keine freie Kapazität. Versuche es später erneut oder wechsle das Modell.",
       "streamInterruptedWithProvider": "Die Antwortübertragung von {{provider}} wurde unterbrochen. Klicke auf „Erneut versuchen“.",

@@ -17680,6 +17680,15 @@
     "verificationFailed": "O Cindy não conseguiu confirmar se o login do ChatGPT foi restaurado. Verifique novamente."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "Tentando novamente",
+      "retryCurrentSource": "Tentando novamente com a origem atual",
+      "sourceSwitched": "Outra fonte selecionada",
+      "tryAnotherSource": "Tentando outra origem…",
+      "retryRecord": "Nova tentativa automática",
+      "retrySucceeded": "Nova tentativa automática bem-sucedida",
+      "retryFailed": "Falha na nova tentativa automática"
+    },
     "pluginModelRoute": {
       "routed": "escolheu para esta tarefa",
       "kept": {
@@ -18050,6 +18059,8 @@
       "attachmentAccessDeniedRecovery": "Salve uma cópia em Downloads ou em outra pasta acessível, remova o anexo original e adicione a cópia usando o botão de anexo antes de enviar novamente.",
       "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajuste sua solicitação e tente enviar novamente.",
       "overloadRetryingWithProvider": "{{provider}} está temporariamente sobrecarregado. Tentando novamente ({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} está temporariamente sobrecarregado. Tentando novamente…",
+      "overloadRetryingNoCount": "O serviço do modelo está ocupado. Tentando novamente de forma automática…",
       "overloadBusyWithProvider": "{{provider}} está temporariamente sobrecarregado e sem capacidade disponível. Clique em «Tentar novamente» ou troque de modelo.",
       "overloadBusyNoRetryWithProvider": "{{provider}} está temporariamente sobrecarregado e sem capacidade disponível. Tente mais tarde ou troque de modelo.",
       "streamInterruptedWithProvider": "A resposta de {{provider}} foi interrompida no meio da transmissão. Clique em «Tentar novamente».",

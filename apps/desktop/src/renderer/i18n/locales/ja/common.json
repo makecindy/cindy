@@ -17430,6 +17430,15 @@
     "verificationFailed": "ChatGPT ログインが復旧したか確認できませんでした。再確認してください。"
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "自動で再試行中",
+      "retryCurrentSource": "現在のソースで再試行中",
+      "sourceSwitched": "別のソースに切り替えました",
+      "tryAnotherSource": "別のソースを試しています…",
+      "retryRecord": "自動再試行",
+      "retrySucceeded": "自動再試行に成功しました",
+      "retryFailed": "自動再試行に失敗しました"
+    },
     "pluginModelRoute": {
       "routed": "がこのタスクに選んだモデル：",
       "kept": {
@@ -17818,6 +17827,8 @@
       "attachmentAccessDeniedRecovery": "「ダウンロード」などアクセス可能なフォルダーにコピーを保存し、元の添付ファイルを削除してから、添付ボタンでコピーを追加し、再送信してください。",
       "providerSafetyRefusalWithProvider": "{{provider}} の安全ポリシーによりこの返信がブロックされました。リクエスト内容を調整して再送信してください。",
       "overloadRetryingWithProvider": "{{provider}} が一時的に混雑しています。自動再試行中（{{attempt}}/{{maxAttempts}}）…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} が一時的に混雑しています。自動再試行中…",
+      "overloadRetryingNoCount": "モデルサービスが混雑しています。自動で再試行しています…",
       "overloadBusyWithProvider": "{{provider}} が一時的に混雑しており、空き容量がありません。「再試行」を押すか、別のモデルに切り替えてください。",
       "overloadBusyNoRetryWithProvider": "{{provider}} が一時的に混雑しており、空き容量がありません。しばらくしてから再試行するか、別のモデルに切り替えてください。",
       "streamInterruptedWithProvider": "{{provider}} からの応答ストリームが途中で中断されました。「再試行」を押してください。",

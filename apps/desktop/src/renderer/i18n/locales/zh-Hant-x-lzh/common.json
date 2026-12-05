@@ -17430,6 +17430,15 @@
     "verificationFailed": "暫未能確知 ChatGPT 登入已復否，請再察。"
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "正自重試",
+      "retryCurrentSource": "正重試此來源",
+      "sourceSwitched": "已易其源",
+      "tryAnotherSource": "正試他源…",
+      "retryRecord": "自動重試",
+      "retrySucceeded": "自試已成",
+      "retryFailed": "自試未成"
+    },
     "teammateProcess": {
       "empty": "此番無可示之處理記錄",
       "unavailable": "未能讀取處理記錄",
@@ -17809,6 +17818,8 @@
       "attachmentAccessDeniedRecovery": "請將卷另存至「下載」或他可存取之卷匣，移除原附件，再以附件鈕加入副本後遣之。",
       "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。欲續，請修所請再發",
       "overloadRetryingWithProvider": "{{provider}} 暫繁，方自重試（{{attempt}}/{{maxAttempts}}）…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} 暫繁，方自重試…",
+      "overloadRetryingNoCount": "模型服務繁忙，方自動再試…",
       "overloadBusyWithProvider": "{{provider}} 暫繁，無餘力可承。可點「重試」，或更他型。",
       "overloadBusyNoRetryWithProvider": "{{provider}} 暫繁，無餘力可承。可少頃再試，或更他型。",
       "streamInterruptedWithProvider": "{{provider}} 傳覆中斷，可點「重試」。",

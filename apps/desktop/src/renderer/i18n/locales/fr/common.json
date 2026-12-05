@@ -17680,6 +17680,15 @@
     "verificationFailed": "Cindy n'a pas pu confirmer le rétablissement de la connexion ChatGPT. Vérifiez à nouveau."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "Nouvelle tentative en cours",
+      "retryCurrentSource": "Nouvelle tentative avec la source actuelle",
+      "sourceSwitched": "Passage à une autre source effectué",
+      "tryAnotherSource": "Essai avec une autre source…",
+      "retryRecord": "Nouvelle tentative automatique",
+      "retrySucceeded": "Nouvelle tentative automatique réussie",
+      "retryFailed": "Échec de la nouvelle tentative automatique"
+    },
     "pluginModelRoute": {
       "routed": "a choisi pour cette tâche",
       "kept": {
@@ -18050,6 +18059,8 @@
       "attachmentAccessDeniedRecovery": "Enregistrez une copie dans Téléchargements ou dans un autre dossier accessible, retirez la pièce jointe d'origine et ajoutez la copie à l'aide du bouton de pièce jointe avant de renvoyer.",
       "providerSafetyRefusalWithProvider": "La politique de sécurité de {{provider}} a bloqué cette réponse. Modifiez votre demande puis réessayez.",
       "overloadRetryingWithProvider": "{{provider}} est temporairement saturé. Nouvelle tentative automatique ({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} est temporairement saturé. Nouvelle tentative automatique…",
+      "overloadRetryingNoCount": "Le service du modèle est occupé. Nouvelle tentative automatique en cours…",
       "overloadBusyWithProvider": "{{provider}} est temporairement saturé et sans capacité disponible. Cliquez sur « Réessayer » ou changez de modèle.",
       "overloadBusyNoRetryWithProvider": "{{provider}} est temporairement saturé et sans capacité disponible. Réessayez plus tard ou changez de modèle.",
       "streamInterruptedWithProvider": "Le flux de réponse de {{provider}} a été interrompu en cours de route. Cliquez sur « Réessayer ».",

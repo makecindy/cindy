@@ -17430,6 +17430,15 @@
     "verificationFailed": "暫時無法確認 ChatGPT 登入是否已恢復，請重新檢測。"
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "正在自動重試",
+      "retryCurrentSource": "正在重試目前的來源",
+      "sourceSwitched": "已切換至其他來源",
+      "tryAnotherSource": "正在嘗試其他來源…",
+      "retryRecord": "自動重試",
+      "retrySucceeded": "自動重試成功",
+      "retryFailed": "自動重試未成功"
+    },
     "pluginModelRoute": {
       "routed": "為這個任務選了",
       "kept": {
@@ -17817,6 +17826,8 @@
       "attachmentAccessDeniedRecovery": "請將檔案另存到「下載」或其他可存取的資料夾，移除原附件，再用附件按鈕加入副本後傳送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全政策攔截了本次回覆。如需繼續，請調整請求內容後再傳送",
       "overloadRetryingWithProvider": "{{provider}} 暫時繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} 暫時繁忙，正在自動重試…",
+      "overloadRetryingNoCount": "模型服務繁忙，正在自動重試…",
       "overloadBusyWithProvider": "{{provider}} 暫時繁忙，目前沒有可用容量。可點擊「重試」，或換一個模型。",
       "overloadBusyNoRetryWithProvider": "{{provider}} 暫時繁忙，目前沒有可用容量。可稍後重試，或換一個模型。",
       "streamInterruptedWithProvider": "{{provider}} 回傳回覆時中途斷線，可點擊「重試」。",

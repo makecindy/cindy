@@ -419,6 +419,7 @@ import type {
 } from '@/session/mediaPlayerWebViewHtml';
 import { formatAgentSwitchLocationLabel, formatMobileSystemCard, handoffCoverageKey } from '@/session/systemCard';
 import { MobileBoundaryNotice } from '@/session/MobileBoundaryNotice';
+import { formatModelRecoveryAction, formatModelSourceSwitch } from '@cindy/maker-shared/agent-input-projection';
 import {
   getMobileAutoResumePresentation,
   isMobileAutoResumeRowInFlight,
@@ -6684,8 +6685,10 @@ function MobileAutoResumeActionRow({
   const [expanded, setExpanded] = useRecyclingState(false);
   const presentation = getMobileAutoResumePresentation(data, inFlight);
   const { canExpand, hasProgress, info, state } = presentation;
+  const routeRecovery = formatModelRecoveryAction(info, state === 'live', t);
   const reconnectStalled = data?.reason === 'codex_reconnect_stalled' && !info.groupSwitchPending;
-  const summary = reconnectStalled ? t('session.tail.codexReconnectStalled') : presentation.summary;
+  const summary = state === 'live' && routeRecovery && !info.agentSwitch ? undefined
+    : reconnectStalled ? t('session.tail.codexReconnectStalled') : presentation.summary;
 
   if (state === 'separator') {
     const label = t('message.systemCard.autoResume.separator');
@@ -6704,10 +6707,7 @@ function MobileAutoResumeActionRow({
   const label = info.groupSwitchPending
     ? t('message.systemCard.autoResume.groupSwitchPending')
     : info.agentSwitch
-    ? t(`message.systemCard.autoResume.agentSwitch.${info.agentSwitch.cause}`, {
-        from: info.agentSwitch.from,
-        to: info.agentSwitch.to,
-      })
+    ? formatModelSourceSwitch(info.agentSwitch, t, 'message.systemCard.autoResume.agentSwitch')
     : info.agentReconnect
     ? info.agentReconnect.computer
       ? t('message.systemCard.autoResume.agentReconnect.named', { computer: info.agentReconnect.computer })
@@ -6720,6 +6720,8 @@ function MobileAutoResumeActionRow({
     ? t('message.systemCard.autoResume.usageReset')
     : info.networkRecovery
     ? t('message.systemCard.autoResume.networkRecovered')
+    : routeRecovery !== null
+    ? routeRecovery
     : state === 'live'
     ? hasProgress
       ? t(reconnectStalled ? 'message.systemCard.autoResume.continuingWithProgress' : 'message.systemCard.autoResume.pendingWithProgress', {
@@ -6762,7 +6764,7 @@ function MobileAutoResumeActionRow({
             <RefreshCw color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
           )}
         </View>
-        <Text style={styles.autoResumeTitle} numberOfLines={1}>{label}</Text>
+        <Text style={styles.autoResumeTitle} numberOfLines={routeRecovery ? 2 : 1}>{label}</Text>
         {summary ? (
           <Text style={styles.autoResumeSummary} numberOfLines={1}>{summary}</Text>
         ) : (

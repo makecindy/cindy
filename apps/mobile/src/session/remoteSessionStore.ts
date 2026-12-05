@@ -1,4 +1,6 @@
+import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { isTeammateTask } from './teammateTaskSource';
+import { isMobileOverloadError } from './chatErrorExplain';
 import type { MobileLinkedTaskStatus } from './companionStartedTasks';
 import { applyMobileSessionRebalancePreferencePatch } from './sessionRebalanceCache';
 import { receiveTokenSpeedSnapshot, type TokenSpeedSnapshot } from '@cindy/maker-shared/usage-format';
@@ -193,18 +195,12 @@ export interface RemoteSessionRunStatus {
   tokenSpeed?: TokenSpeedSnapshot;
 }
 
-export interface RemoteSessionReconnectAttempt {
-  attempt: number;
-  maxAttempts: number;
-  /**
-   * 重试原因。`'overload'` = 上游模型没有可用容量；`'rate-limit'` = Codex daemon
-   * 已耗尽内部 retry budget 后的受限外层重投；缺省 / `'reconnect'` = 传输层重连。
-   *
-   * 刻意复用同一个字段而不是新加一个: 这个 attempt 有 6 处清理点(turn 边界 / 快照 /
-   * 收口 / 活动流), 拆成两个字段就得在每处各清一次, 漏一处就会残留一个假状态。
-   */
-  kind?: 'reconnect' | 'overload' | 'rate-limit';
-}
+export type RemoteSessionReconnectAttempt = {
+  attempt?: number;
+  maxAttempts?: number;
+  /** Legacy counted transport retries have no kind. */
+  kind?: 'reconnect' | 'overload' | 'rate-limit' | 'retry';
+};
 
 interface SessionMessageSyncMarker {
   messageCount: number | null;
@@ -5864,14 +5860,19 @@ export const remoteSessionStore = {
     fromList = false,
   ): void {
     const type = readString(event, 'type');
+    if (type === 'error' && event.turnScope === 'background' && !isTerminalMakerErrorEvent(event)) return;
     // Text has its own transport replacement/retention rules; only fence the
     // runtime signals here, so reconnecting transports keep their existing data path.
     if ((type === 'status' || type === 'done' || type === 'error')
       && !acceptSessionStateSource(sessionId, deviceId, sessionRuntimeSources)) return;
     markSessionMakerActivity(sessionId);
-    const reconnectCleared = type !== null && type !== 'error' && type !== 'done'
-      ? clearSessionReconnectAttempt(sessionId)
-      : false;
+    // Account updates, child tasks and background status heartbeats can arrive during backoff.
+    const hasRetryRecoveryOutput = readSessionRunStatus(sessionId).reconnectAttempt && event.turnScope !== 'background' && (
+      ((type === 'text' || type === 'thinking') && !!readString(event.data, 'text')?.trim())
+      || (type === 'tool_use' && !readString(event.data, 'toolName')?.startsWith('collab:'))
+      || type === 'compact_boundary'
+    );
+    const reconnectCleared = !!hasRetryRecoveryOutput && clearSessionReconnectAttempt(sessionId);
     const fullMessageWriteAllowed = fromList || messageWriteAllowed(sessionId);
     if (type === 'text') {
       if (!fullMessageWriteAllowed) {
@@ -5978,13 +5979,15 @@ export const remoteSessionStore = {
     const textFlushed = fullMessageWriteAllowed ? flushPendingTextDelta(sessionId) : false;
     if (type === 'error') {
       const data = isRecord(event.data) ? event.data : null;
-      const reconnectAttempt = data?.willRetry === true
-        ? parseReconnectAttemptMessage(
-            readString(data, 'message') ?? '',
-            readString(data, 'reason'),
-          )
-        : null;
       const current = readSessionRunStatus(sessionId);
+      // A late retry from a settled turn cannot reopen it. A new turn has its own running boundary.
+      if (!current.isRunning && (current.runtimeTurnRunning === false || current.hasTerminalError)) return;
+      const retry = readModelRequestRetry(data);
+      const counts = modelRetryCounts(retry?.attempt, retry?.maxAttempts);
+      const reconnectAttempt = data?.willRetry === true
+        ? parseReconnectAttemptMessage(readString(data, 'message') ?? '', readString(data, 'reason'), counts)
+          ?? (retry ? { kind: 'retry' as const, ...retry } : null)
+        : null;
       const changed = writeSessionRunStatus(sessionId, {
         ...current,
         isRunning: true,
@@ -6801,18 +6804,7 @@ function markSessionTurnBoundary(sessionId: string): void {
 function parseAttemptPair(
   match: RegExpExecArray | null,
 ): { attempt: number; maxAttempts: number } | null {
-  if (!match) return null;
-  const attempt = Number(match[1]);
-  const maxAttempts = Number(match[2]);
-  if (
-    !Number.isSafeInteger(attempt)
-    || !Number.isSafeInteger(maxAttempts)
-    || attempt < 1
-    || maxAttempts < attempt
-  ) {
-    return null;
-  }
-  return { attempt, maxAttempts };
+  return match ? modelRetryCounts(Number(match[1]), Number(match[2])) : null;
 }
 
 /**
@@ -6835,11 +6827,12 @@ const TERMINAL_RATE_LIMIT_RETRY_REASON = 'terminal-rate-limit-retry';
 function parseReconnectAttemptMessage(
   message: string,
   reason?: string | null,
+  counts?: { attempt: number; maxAttempts: number } | null,
 ): RemoteSessionReconnectAttempt | null {
   if (reason === TERMINAL_RATE_LIMIT_RETRY_REASON) {
     const rateLimit = parseAttemptPair(
       /\(rate-limit-retry\s+(\d+)\s*\/\s*(\d+)\)\s*$/i.exec(message),
-    );
+    ) ?? counts;
     return rateLimit ? { ...rateLimit, kind: 'rate-limit' } : null;
   }
   const reconnect = parseAttemptPair(
@@ -6850,6 +6843,7 @@ function parseReconnectAttemptMessage(
   if (reconnect) return reconnect;
   const overload = parseAttemptPair(/\(auto-retry\s+(\d+)\s*\/\s*(\d+)\)\s*$/i.exec(message));
   if (overload) return { ...overload, kind: 'overload' };
+  if (isMobileOverloadError(message, reason)) return { kind: 'overload', ...counts };
   return null;
 }
 
