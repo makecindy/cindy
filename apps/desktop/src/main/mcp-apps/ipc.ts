@@ -1,4 +1,5 @@
 import { McpAppViewSlots } from '@cindy/maker-shared/mcp-app-controller';
+import { localPluginEnvironment } from './pluginWindowContext.desktop.js';
 import { createMcpAppsService } from './service.js';
 import { extractIpcError } from '../../shared/ipcError.js';
 import { pagePermissionGrants, onPagePermissionSessionChanged } from './pagePermissions.js';
@@ -118,6 +119,7 @@ export function registerMcpAppsIpc(
         saving = false;
       }
     },
+    localPluginEnvironment,
     composerDrag: supportsComposerDrag(process.platform, process.versions.electron),
     composerCaller: (caller) => {
       const match = /^renderer:(\d+)$/.exec(caller);

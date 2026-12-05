@@ -158,6 +158,7 @@ const requests = [
 
 async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p>', options: {
   uninitialized?: boolean;
+  localPluginEnvironment?: McpAppsHostDeps['localPluginEnvironment'];
   pendingTool?: boolean;
   sendMessage?: McpAppsHostDeps['sendMessage'];
   attachments?: boolean;
@@ -251,6 +252,7 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     } : {}),
     composerDrag: options.composerDrag ? () => true : undefined,
     composerCaller: options.composerCaller,
+    localPluginEnvironment: options.localPluginEnvironment,
     hasComposerAttachment: options.hasComposerAttachment,
     ...(options.sendComposerAttachment ? { sendComposerAttachment: options.sendComposerAttachment } : {}),
     connection: () => connection,
@@ -308,6 +310,50 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
 }
 
 describe('MCP App upstream result authorization', () => {
+  it.each([
+    ['local plugin', 'renderer:1', true, true],
+    ['custom MCP', 'renderer:1', false, false],
+    ['remote plugin', 'device:peer', true, false],
+  ] as const)('exposes owning window facts only when supported: %s', async (_case, caller, plugin, supported) => {
+    let focused = false;
+    const listeners = new Set<() => void>();
+    const environment = vi.fn(() => ({
+      read: () => ({ region: 'global' as const, window: { visible: true, focused } }),
+      subscribe(changed: () => void) { listeners.add(changed); return () => { listeners.delete(changed); }; },
+    }));
+    const f = await fixture(caller, plugin, '<p>Window state</p>', {
+      uninitialized: true, localPluginEnvironment: environment,
+    });
+    focused = true;
+    for (const changed of listeners) changed();
+    const spoof = { cindy: { region: 'cn', window: { visible: false, focused: false } } };
+    f.host.context(caller, 'task', f.viewId, spoof);
+    await f.dispatch({ jsonrpc: '2.0', id: 1, method: 'ui/initialize',
+      params: { protocolVersion: '2026-01-26', appInfo: { name: 'Probe', version: '1' }, appCapabilities: {} } });
+    const events = await f.poll(0);
+    const reply = events.find(e => e.message && 'id' in e.message && e.message.id === 1)?.message;
+    if (!reply || !('result' in reply)) throw new Error('Missing initialize result');
+    const initial = reply.result.hostContext as { cindy?: unknown };
+    if (!supported) {
+      expect(initial.cindy).toBeUndefined();
+      expect(environment).not.toHaveBeenCalled();
+      return;
+    }
+    expect(initial.cindy).toEqual({ region: 'global', window: { visible: true, focused: true } });
+    await f.dispatch({ jsonrpc: '2.0', method: 'ui/notifications/initialized' });
+    for (const next of [false, true]) {
+      f.outgoing.length = 0;
+      focused = next;
+      for (const changed of listeners) changed();
+      await vi.waitFor(() => expect(f.outgoing).toContainEqual(expect.objectContaining({
+        method: 'ui/notifications/host-context-changed',
+        params: expect.objectContaining({ cindy: { region: 'global', window: { visible: true, focused: next } } }),
+      })));
+    }
+    await f.host.releaseCaller(caller);
+    expect(listeners.size).toBe(0);
+  });
+
   it('advertises composer attachments only to a local App View', async () => {
     const sendComposerAttachment = vi.fn(async () => {});
     const local = await fixture('renderer:1', true, '<p>Composer</p>', {

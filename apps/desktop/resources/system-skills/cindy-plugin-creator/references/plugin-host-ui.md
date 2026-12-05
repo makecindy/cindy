@@ -332,6 +332,21 @@ MCP App 页面可调用 `cindy.ui.settings({operation:"get"|"update"|"reset",pat
 
 页面在 `connect()` 前注册 `onhostcontextchanged`，通过 `app.getHostContext()` 读取 `cindy`：
 
+本机执行电脑上的插件对话卡片和具名页面都可以读取以下可选字段，无需声明能力。
+
+- `cindy.region` 是宿主的公开发行地区，值为 `cn` 或 `global`。内部 `dev` 构建对插件返回 `cn`。界面语言可以和发行地区不同。
+- `cindy.window` 包含两个布尔值。`visible` 表示承载页面的窗口已显示且未最小化；`focused` 表示该窗口当前获得焦点。切换到其他应用时窗口可以仍然可见。页面初始化时会取得当时的窗口状态；初始化完成后，用 `onhostcontextchanged` 接收后续变化。窗口隐藏后宿主可能直接释放页面，保存进度时不要依赖最后一次隐藏通知。
+
+远程电脑、手机和自定义 MCP 页面均不提供这两个字段，旧宿主也可能没有。用 `cindy?.region` 和 `cindy?.window` 分别判断；缺失时保留默认界面。这些字段只供读取，不授予控制窗口的能力。使用随手册提供的 TypeScript 声明时，可按以下方式读取。
+
+```ts
+import type { PluginHostContext } from '@cindy/ext-apps';
+const context = app.getHostContext() as PluginHostContext | undefined;
+const focused = context?.cindy?.window?.focused;
+```
+
+具名页面还可以读取与其入口和已声明能力有关的字段。
+
 - `source:{instanceId,viewId,sessionId}`：Host 绑定的来源，全局页面的 sessionId 为 null。
 - `input`：开页输入，不需要 context 权限。
 - `capabilities`：已安装版本声明且宿主支持的能力，用于探测支持情况。

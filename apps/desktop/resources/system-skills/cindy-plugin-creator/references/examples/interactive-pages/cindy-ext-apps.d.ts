@@ -1,5 +1,13 @@
 /** Cindy built-in modules. Include this file in the author project's TS inputs; no npm package. */
 declare module '@cindy/ext-apps' {
+  export interface PluginHostContext {
+    readonly cindy?: {
+      readonly region?: 'cn' | 'global';
+      readonly window?: { readonly visible: boolean; readonly focused: boolean };
+      readonly [field: string]: unknown;
+    };
+    readonly [field: string]: unknown;
+  }
   export interface ConnectedApp {
     getHostCapabilities(): object & { experimental?: Record<string, unknown> } | undefined;
     getHostContext(): object | undefined;
