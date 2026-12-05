@@ -225,7 +225,7 @@ it.each(['text', 'platform-time', 'platform-time-fallback', 'notice-unknown', 'm
 
 // #15765, DB tier: a live accepted turn blocks the task pump. The delivery
 // pump must settle its queued image even if no more inbound polls complete.
-it('delivers a queued image expiry through its own context before the accepted turn ends', async () => {
+it.each(['poll before sweep', 'refresh during send'] as const)('delivers a queued image expiry before the accepted turn ends: %s', async order => {
   vi.useFakeTimers();
   const { sql, db } = await openWechatTestDb();
   const { WechatTaskStore } = await import('../../im/wechat/taskStore');
@@ -245,8 +245,16 @@ it('delivers a queued image expiry through its own context before the accepted t
   await store.commitPollBatch({ bindingEpoch, now, expectedCursor: '', nextCursor: '1',
     messages: [payload('first', 1), payload('image', 2)] });
   const transport = blockingLiveTransport();
+  let receiveFreshPoll!: () => void;
+  if (order === 'poll before sweep') {
+    vi.mocked(transport.poll).mockImplementationOnce(() => new Promise(resolve => {
+      receiveFreshPoll = () => resolve({ cursor: '2', messages: [{
+        senderId: 'owner', messageId: 'image', text: 'replayed inbound', contextToken: 'new-context', media: [],
+      }] });
+    }));
+  }
   const send = vi.fn<WechatTransport['sendMessage']>(async input => {
-    if (input.contextToken === 'image-context') {
+    if (order === 'refresh during send' && input.contextToken === 'image-context') {
       await store.refreshPendingOutboxContext({ bindingEpoch, peerId: 'owner', contextToken: 'new-context', now });
       expect(sql.prepare("SELECT status FROM wechat_outbox WHERE task_id='image'").pluck().get()).toBe('sending');
       throw new WechatIlinkError('NETWORK_ERROR', 'synthetic stale context', true);
@@ -266,23 +274,28 @@ it('delivers a queued image expiry through its own context before the accepted t
     await args.beforeProviderStart();
     return { kind: 'accepted', terminal };
   });
-  im.attachTurnRuntime({ publishExpiry, runner: { dispatchAgentTurn, stopActiveTurn: vi.fn() } } as never);
+  im.attachTurnRuntime({ publishExpiry, repo: { prepareNewSession: vi.fn(), findActiveSession: () => ({ id: 'old-session' }) }, runner: { dispatchAgentTurn, stopActiveTurn: vi.fn() } } as never);
   try {
     await im.init();
     await vi.waitFor(() => expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id='first'").pluck().get()).toBe('accepted_running'));
     await vi.advanceTimersByTimeAsync(1_000);
     expect(send).not.toHaveBeenCalled();
     now += 30 * 60_000;
+    if (order === 'poll before sweep') {
+      receiveFreshPoll();
+      // The duplicate poll carries a fresh token but cannot create another model task.
+      await vi.waitFor(() => expect(transport.poll).toHaveBeenCalledTimes(2));
+    }
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(send).toHaveBeenCalledTimes(2);
     const receipt = send.mock.calls[0]![0];
     expect(publishExpiry).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({
       id: receipt.clientId, sessionId: 'old-session', text: receipt.text, createdAt: now,
     })]);
     await vi.advanceTimersByTimeAsync(1_000);
-    expect(send.mock.calls.map(([input]) => [input.contextToken, input.clientId])).toEqual([
-      ['image-context', receipt.clientId], ['new-context', receipt.clientId],
-    ]);
+    const contexts = order === 'poll before sweep' ? ['new-context'] : ['image-context', 'new-context'];
+    expect(send.mock.calls.map(([input]) => [input.contextToken, input.clientId])).toEqual(
+      contexts.map(context => [context, receipt.clientId]),
+    );
     expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id='image'").pluck().get()).toBe('expired');
     expect(sql.prepare('SELECT task_id, status FROM wechat_outbox').all()).toEqual([{ task_id: 'image', status: 'delivered' }]);
     expect(send.mock.calls[0]![0].text).toContain(
@@ -290,8 +303,8 @@ it('delivers a queued image expiry through its own context before the accepted t
     );
     await im.commitFinal({ userId: 'owner', terminal: 'error', text: 'First turn failed' });
     finish();
-    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(3));
-    expect(send.mock.calls[2]![0]).toMatchObject({ contextToken: 'first-context', text: 'First turn failed' });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(contexts.length + 1));
+    expect(send.mock.calls.at(-1)![0]).toMatchObject({ contextToken: 'first-context', text: 'First turn failed' });
     expect(dispatchAgentTurn).toHaveBeenCalledOnce();
   } finally {
     finish();

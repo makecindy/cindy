@@ -40,6 +40,8 @@ export interface WechatInboundTaskInput {
 }
 
 export interface WechatCommitBatchInput {
+  /** Set for a nonempty poll, including batches containing only interaction replies. */
+  expiryNotice?: string;
   bindingEpoch: string;
   expectedCursor: string;
   nextCursor: string;
@@ -226,6 +228,7 @@ export class WechatTaskStore {
       bindingEpoch: input.bindingEpoch,
       expectedCursor: input.expectedCursor,
       nextCursor: input.nextCursor,
+      expiryNotice: input.expiryNotice,
       now: input.now,
       messages: input.messages.map((message) => ({
         id: message.id,

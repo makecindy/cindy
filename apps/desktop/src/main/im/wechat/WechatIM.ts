@@ -1010,12 +1010,14 @@ export class WechatIM extends BaseIM implements RichChannelIM {
             bindingEpoch: binding.bindingEpoch,
             expectedCursor: cursor,
             nextCursor: result.cursor,
+            expiryNotice: result.messages.length ? imText('imBot.text.wechat.reply.queueExpired') : undefined,
             now,
             messages: inputs,
             mediaBlobs,
             mediaRefs,
             fileAttachments,
           });
+          if (committed.committed) this.#publishExpiryHistory(committed.history, generation);
           await removeUncommittedWechatFiles(
             allFileAttachments,
             acceptedPollTaskIds(committed),

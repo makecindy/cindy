@@ -1098,6 +1098,8 @@ export interface WechatPollFileAttachmentInput {
 }
 
 export interface WechatCommitPollBatchArgs {
+  /** Set for a nonempty poll, including batches containing only interaction replies. */
+  expiryNotice?: string;
   bindingEpoch: string;
   expectedCursor: string;
   nextCursor: string;
@@ -1115,6 +1117,7 @@ export type WechatCommitPollBatchResult =
       insertedTaskIds: string[];
       duplicateTaskIds: string[];
       rejectedTaskIds: string[];
+      history?: WechatExpiryHistoryRow[];
     }
   | {
       committed: false;

@@ -137,6 +137,11 @@ export function wechatCommitPollBatch(
       };
     }
 
+    // A poll can win the race with the delivery loop when the client wakes.
+    // Create due receipts before queue admission and before refreshing their contexts.
+    const history = payload.expiryNotice === undefined
+      ? []
+      : expirePendingTasks(db, bindingEpoch, now, payload.expiryNotice).history;
     let queuedTasks = Number(
       db
         .prepare(
@@ -240,6 +245,7 @@ export function wechatCommitPollBatch(
       insertedTaskIds,
       duplicateTaskIds,
       rejectedTaskIds,
+      ...(history.length ? { history } : {}),
     };
   });
   return transaction();
