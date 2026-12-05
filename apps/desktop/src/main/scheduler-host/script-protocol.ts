@@ -144,7 +144,14 @@ export type ScriptFrame = CompleteFrame | CallFrame | ReadyFrame | EventResultFr
 
 export type ScriptFrameParseResult =
   | { ok: true; frame: ScriptFrame; protocol: ScriptProtocolName }
-  | { ok: false; error: Error };
+  | { ok: false; error: Error; fatal: boolean };
+
+/**
+ * Stateless frame parse. Fatal failures are wire-contract violations
+ * (malformed JSON, bad protocol, unknown type): hosts should stop reading.
+ * Non-fatal failures (see {@link ScriptFrameSession}) are droppable without
+ * killing the process.
+ */
 
 /**
  * Parse one JSONL line from a script's stdout. Pure validation: process control
@@ -161,7 +168,7 @@ export function parseScriptFrame(
   mode: ScriptFrameMode = 'one-shot',
 ): ScriptFrameParseResult {
   if (line.length > SCRIPT_FRAME_CAP) {
-    return { ok: false, error: new Error('script protocol frame too large') };
+    return { ok: false, error: new Error('script protocol frame too large'), fatal: true };
   }
   let parsed: unknown;
   try {
@@ -172,6 +179,7 @@ export function parseScriptFrame(
       error: new Error(
         'script stdout must contain JSONL protocol frames only; each line must be valid JSON for a cindy-script/1 frame, and logs belong on stderr',
       ),
+      fatal: true,
     };
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
@@ -180,6 +188,7 @@ export function parseScriptFrame(
       error: new Error(
         'script stdout must contain JSONL protocol frames only; each line must be a complete cindy-script/1 JSON object, and logs belong on stderr',
       ),
+      fatal: true,
     };
   }
   const record = parsed as Record<string, unknown>;
@@ -189,12 +198,14 @@ export function parseScriptFrame(
       error: new Error(
         `script stdout frame has an unsupported protocol; expected "${SCRIPT_PROTOCOL}" or "${SCRIPT_PROTOCOL_LEGACY}"`,
       ),
+      fatal: true,
     };
   }
   if (peerProtocol !== null && record.protocol !== peerProtocol) {
     return {
       ok: false,
       error: new Error('script changed protocol versions within one run'),
+    fatal: true,
     };
   }
   let frame: ScriptFrame;
@@ -205,19 +216,19 @@ export function parseScriptFrame(
   } else if (mode === 'resident' && record.type === 'ready') {
     const invalid = validateReadyFrame(record);
     if (invalid) {
-      return { ok: false, error: new Error(invalid) };
+      return { ok: false, error: new Error(invalid), fatal: true };
     }
     frame = record as unknown as ReadyFrame;
   } else if (mode === 'resident' && record.type === 'event_result') {
     const invalid = validateEventResultFrame(record);
     if (invalid) {
-      return { ok: false, error: new Error(invalid) };
+      return { ok: false, error: new Error(invalid), fatal: true };
     }
     frame = record as unknown as EventResultFrame;
   } else if (mode === 'resident' && record.type === 'heartbeat') {
     const invalid = validateHeartbeatFrame(record);
     if (invalid) {
-      return { ok: false, error: new Error(invalid) };
+      return { ok: false, error: new Error(invalid), fatal: true };
     }
     frame = record as unknown as HeartbeatFrame;
   } else {
@@ -226,6 +237,7 @@ export function parseScriptFrame(
       error: new Error(
         'script stdout frame has an invalid or missing type; expected "call" or "complete"',
       ),
+      fatal: true,
     };
   }
   return { ok: true, frame, protocol: record.protocol };
@@ -291,4 +303,62 @@ export function serializeScriptFrame(
   protocol: ScriptProtocolName,
 ): string {
   return `${JSON.stringify({ protocol, ...frame })}\n`;
+}
+
+// --- session layer (resident sequencing rules) ----------------------------
+
+export interface ScriptFrameSession {
+  readonly mode: ScriptFrameMode;
+  /**
+   * Register an event sequence number the host is about to (or just did)
+   * dispatch to the script. Only sequences registered here accept a matching
+   * `event_result`; anything else is a droppable, non-fatal mismatch.
+   */
+  expectEvent(seq: number): void;
+  /** Session-aware parse: enforces resident sequencing rules on top of {@link parseScriptFrame}. */
+  parse(line: string, peerProtocol: ScriptProtocolName | null): ScriptFrameParseResult;
+}
+
+export function createScriptFrameSession(options: { mode: ScriptFrameMode }): ScriptFrameSession {
+  const mode = options.mode;
+  let readySeen = false;
+  const expectedEventSeqs = new Set<number>();
+  return {
+    mode,
+    expectEvent(seq: number): void {
+      expectedEventSeqs.add(seq);
+    },
+    parse(line: string, peerProtocol: ScriptProtocolName | null): ScriptFrameParseResult {
+      const result = parseScriptFrame(line, peerProtocol, mode);
+      if (!result.ok) {
+        return result;
+      }
+      if (mode !== 'resident') {
+        return result;
+      }
+      if (result.frame.type === 'ready') {
+        readySeen = true;
+        return result;
+      }
+      if (result.frame.type === 'complete' && !readySeen) {
+        return {
+          ok: false,
+          fatal: true,
+          error: new Error(
+            'resident script must declare itself with a "ready" frame before completing',
+          ),
+        };
+      }
+      if (result.frame.type === 'event_result' && !expectedEventSeqs.delete(result.frame.seq)) {
+        return {
+          ok: false,
+          fatal: false,
+          error: new Error(
+            `dropping "event_result" frame with seq ${result.frame.seq}: no matching in-flight event`,
+          ),
+        };
+      }
+      return result;
+    },
+  };
 }

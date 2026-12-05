@@ -8,6 +8,7 @@ import {
   SCRIPT_PROTOCOL_LEGACY,
   parseScriptFrame,
   serializeScriptFrame,
+  createScriptFrameSession,
   type EventResultFrame,
   type HeartbeatFrame,
   type ReadyFrame,
@@ -296,5 +297,73 @@ describe('script wire codec (host → script serialization)', () => {
       expect(line.endsWith('\n')).toBe(true);
       expect(line.split('\n')).toHaveLength(2);
     }
+  });
+});
+
+describe('script frame session (resident sequencing rules)', () => {
+  it('rejects a complete frame before ready with a fatal, reason-carrying failure', () => {
+    const session = createScriptFrameSession({ mode: 'resident' });
+    session.expectEvent(1);
+    const complete = serializeScriptFrame(
+      { protocol: SCRIPT_PROTOCOL, type: 'complete', summary: 'done' } as unknown as Record<string, unknown>,
+      SCRIPT_PROTOCOL,
+    ).trim();
+    const result = session.parse(complete, SCRIPT_PROTOCOL);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.fatal).toBe(true);
+      expect(result.error.message).toBe(
+        'resident script must declare itself with a "ready" frame before completing',
+      );
+    }
+    const ready = serializeScriptFrame(
+      { protocol: SCRIPT_PROTOCOL, type: 'ready', lifecycle: 'resident' } as unknown as Record<string, unknown>,
+      SCRIPT_PROTOCOL,
+    ).trim();
+    expect(session.parse(ready, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
+    expect(session.parse(complete, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
+  });
+
+  it('drops event_result frames whose seq has no in-flight event, without fatality', () => {
+    const session = createScriptFrameSession({ mode: 'resident' });
+    session.expectEvent(1);
+    const reply = (seq: number) =>
+      serializeScriptFrame(
+        { protocol: SCRIPT_PROTOCOL, type: 'event_result', seq, ok: true } as unknown as Record<string, unknown>,
+        SCRIPT_PROTOCOL,
+      ).trim();
+    expect(session.parse(reply(1), SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
+    const stale = session.parse(reply(1), SCRIPT_PROTOCOL);
+    expect(stale.ok).toBe(false);
+    if (!stale.ok) {
+      expect(stale.fatal).toBe(false);
+      expect(stale.error.message).toBe(
+        'dropping "event_result" frame with seq 1: no matching in-flight event',
+      );
+    }
+    const unknown = session.parse(reply(2), SCRIPT_PROTOCOL);
+    expect(unknown.ok).toBe(false);
+    if (!unknown.ok) {
+      expect(unknown.fatal).toBe(false);
+    }
+  });
+
+  it('keeps one-shot mode free of resident sequencing rules', () => {
+    const session = createScriptFrameSession({ mode: 'one-shot' });
+    const complete = serializeScriptFrame(
+      { protocol: SCRIPT_PROTOCOL, type: 'complete', summary: 'done' } as unknown as Record<string, unknown>,
+      SCRIPT_PROTOCOL,
+    ).trim();
+    expect(session.parse(complete, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
+  });
+
+  it('drops event_result frames in resident mode when the script sends malformed seq replies without killing the reader', () => {
+    const session = createScriptFrameSession({ mode: 'resident' });
+    session.expectEvent(7);
+    const late = serializeScriptFrame(
+      { protocol: SCRIPT_PROTOCOL, type: 'event_result', seq: 7, ok: false, error: { code: 'x', message: 'y' } } as unknown as Record<string, unknown>,
+      SCRIPT_PROTOCOL,
+    ).trim();
+    expect(session.parse(late, SCRIPT_PROTOCOL)).toMatchObject({ ok: true });
   });
 });
