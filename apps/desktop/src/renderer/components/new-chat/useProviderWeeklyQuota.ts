@@ -244,10 +244,10 @@ export function useProviderUsageSnapshots(
       ? 'mimo-token-plan'
       : providerWeeklyQuotaSource(provider) ??
         (ownsPlanQuota && allowBailianPersonal && isBailianPersonalProviderView(provider) ? 'bailian-personal' : null);
-  const commandCodeAgent = readCommandCode && !existingSource && ownsPlanQuota
-    ? PROVIDER_ACCOUNT_USAGE_AGENTS.find(agent => isCommandCodeProviderView(provider, agent))
-    : undefined;
-  const source = existingSource ?? (commandCodeAgent ? 'command-code' : null);
+  const commandCodeAgents = readCommandCode && !existingSource && ownsPlanQuota
+    ? PROVIDER_ACCOUNT_USAGE_AGENTS.filter(agent => isCommandCodeProviderView(provider, agent))
+    : [];
+  const source = existingSource ?? (commandCodeAgents.length ? 'command-code' : null);
   const pickerAccount = useModelPickerAccount(provider.id, scope.deviceId);
   const { snapshot: localCodex } = useCodexRateLimits(local && reader === 'codex' && !pickerAccount, provider.id);
   const localWeb = useAccountUsage(
@@ -262,14 +262,23 @@ export function useProviderUsageSnapshots(
   const mimoAgent = source === 'mimo-token-plan' && isBailianPersonalProviderView(provider)
     ? PROVIDER_ACCOUNT_USAGE_AGENTS.find((agent) => isMimoTokenPlanUsageProviderView(provider, agent))
     : undefined;
+  // Unpinned reads already skip missing keys. Only pin when the provider also
+  // has an unrelated route, which must not be selected for the Command Code rail.
+  const pinCommandCode = source === 'command-code' && PROVIDER_ACCOUNT_USAGE_AGENTS.some(agent => {
+    const route = provider.routing[agent];
+    return route && !route.disabled && !commandCodeAgents.includes(agent);
+  });
   const accountUsage = useProviderAccountUsage(
     source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' || source === 'bailian-personal' || source === 'command-code' ? provider : undefined,
-    mimoAgent ?? (commandCodeAgent && PROVIDER_ACCOUNT_USAGE_AGENTS.some(agent => {
-      const route = provider.routing[agent];
-      return route && !route.disabled && !isCommandCodeProviderView(provider, agent);
-    }) ? commandCodeAgent : undefined),
+    mimoAgent ?? (pinCommandCode ? commandCodeAgents[0] : undefined),
     remoteDeviceId,
   );
+  // The mixed-route case leaves room for at most two Command Code runtimes.
+  // Only a missing key permits fallback, not an authenticated account failure.
+  const fallbackAgent = pinCommandCode && accountUsage.result?.status === 'unavailable'
+    && accountUsage.result.error === 'no-credentials' ? commandCodeAgents[1] : undefined;
+  const fallbackUsage = useProviderAccountUsage(fallbackAgent ? provider : undefined, fallbackAgent);
+  const commandCodeResult = fallbackAgent ? fallbackUsage.result : accountUsage.result;
   const localClaude = useClaudeSubscriptionUsage(local && reader === 'claude' && !pickerAccount, provider.id);
   const localXai = useXaiSubscriptionUsage(local && source === 'xai', provider.id);
   const remoteCodex = useRemoteCodexAccountUsage(
@@ -304,8 +313,8 @@ export function useProviderUsageSnapshots(
       && accountUsage.result.snapshot.kind === 'mimo-token-plan-quota' ? accountUsage.result.snapshot : null,
     bailianPersonal: source === 'bailian-personal' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'bailian-personal-quota' ? accountUsage.result.snapshot : null,
-    commandCode: source === 'command-code' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
-      && accountUsage.result.snapshot.kind === 'command-code-quota' ? accountUsage.result.snapshot : null,
+    commandCode: source === 'command-code' && commandCodeResult?.status === 'ready' && !commandCodeResult.stale
+      && commandCodeResult.snapshot.kind === 'command-code-quota' ? commandCodeResult.snapshot : null,
     opencodeGo: source === 'opencode-go' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'opencode-go-quota' ? accountUsage.result.snapshot : null,
     codex,

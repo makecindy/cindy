@@ -247,6 +247,44 @@ describe('model source second line', () => {
     }
   });
 
+  it.each(['no-credentials', 'auth'] as const)(
+    'falls through mixed Command Code rail routes only when the first runtime reports %s',
+    async (error) => {
+      const connection: ProviderView = {
+        ...provider('mixed-rail'), auth: { method: 'apiKey' }, agents: ['claude-code', 'codex', 'pi'],
+        routing: {
+          'claude-code': { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+          codex: { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+          pi: { upstream: 'https://api.deepseek.com', authStrategy: 'api-key-header' },
+        },
+        access: { kind: 'api' },
+      };
+      const fetchProviderAccountUsage = vi.fn(async ({ agent }: { agent: string }) => agent === 'codex' ? {
+        status: 'ready', stale: false, agent,
+        snapshot: {
+          kind: 'command-code-quota', fetchedAt: now, planId: null, monthlyCredits: 75, monthlyCreditsGranted: 100,
+          windows: [{ id: 'weekly', usedPercent: 25, resetsAt: null }],
+        },
+      } : { status: 'unavailable', error });
+      vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+      function RailQuota() {
+        const quota = useProviderWeeklyQuota(connection, local);
+        return <output>{quota ? 100 - quota.usedPercent : 'unknown'}</output>;
+      }
+      try {
+        render(<RailQuota />);
+        await act(async () => {});
+        expect(screen.getByRole('status').textContent).toBe(error === 'no-credentials' ? '75' : 'unknown');
+        expect(fetchProviderAccountUsage.mock.calls.map(([input]) => input.agent)).toEqual(
+          error === 'no-credentials' ? ['claude-code', 'codex'] : ['claude-code'],
+        );
+      } finally {
+        cleanup();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   it('labels Step Plan allowance expiry without a reset and hides the expired quota', async () => {
     const stepPlan: ProviderView = {
       ...provider('stepfun-plan'), auth: { method: 'apiKey' }, agents: ['pi'],
