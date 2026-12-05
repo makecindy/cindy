@@ -46,8 +46,9 @@ describe('profile-wide wallpaper preference', () => {
     const active = { entries: [{ key: 'dune-dawn', name: '' }], current: 'dune-dawn', trigger: 'interval' as const };
     await wallpaperPlaylist.writePatchAtomic(active);
     await writeAppearanceSettingsPatch({ wallpaperVisibility: 0.64, wallpaperBlur: 7 });
-    expect(readAppearanceSettings().wallpaperId).toBe('dune-dawn');
+    expect(readAppearanceSettings()).toMatchObject({ wallpaperId: 'dune-dawn', singleWallpaperUrlDuringPlaylist: '' });
     await customWallpaperStore.writePatchAtomic({ url: urlA });
+    expect(readAppearanceSettings().singleWallpaperUrlDuringPlaylist).toBe(urlA);
     const selected = await updateAppearanceSettingsAtomic(() => ({ wallpaperId: 'custom' }));
     expect(selected).toMatchObject({ wallpaperId: 'custom', customWallpaperUrl: urlA });
     expect(wallpaperPlaylist.readStrict()).toMatchObject({ entries: active.entries, current: null, trigger: 'manual' });

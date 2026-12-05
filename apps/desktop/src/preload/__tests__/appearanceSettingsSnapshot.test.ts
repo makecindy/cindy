@@ -35,7 +35,6 @@ interface AppearanceBridge {
 
 describe.each(['main', 'sidebar'] as const)('%s preload appearance snapshot', (kind) => {
   beforeEach(() => {
-    vi.resetModules();
     mocks.listeners.clear();
     mocks.expose.mockClear();
     mocks.invoke.mockReset();

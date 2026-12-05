@@ -256,14 +256,14 @@ describe('appearance settings IPC authorization', () => {
     },
   );
   // #15799: deleting the displayed playlist video must preserve the single wallpaper.
-  it('removes only the current playlist item through the wallpaper picker IPC', async () => {
+  it('removes the single custom file without moving the active playlist through the picker IPC', async () => {
     mocks.playlistCurrent = 'cindy-media://client-wallpaper/' + 'a'.repeat(64) + '.mp4';
     try {
       const handler = mocks.ipcHandle.mock.calls.find(([name]) => name === 'appearance-settings:remove-wallpaper')?.[1];
       await handler({ sender: {} });
-      expect(mocks.changePlaylist).toHaveBeenCalledWith({ type: 'remove', key: mocks.playlistCurrent });
+      expect(mocks.changePlaylist).not.toHaveBeenCalled();
       expect(mocks.writeAppearanceSettingsPatch).not.toHaveBeenCalled();
-      expect(mocks.removeWallpaper).not.toHaveBeenCalled();
+      expect(mocks.removeWallpaper).toHaveBeenCalledOnce();
     } finally { mocks.playlistCurrent = null; }
   });
   it.each(['appearance-settings:import-wallpaper', 'appearance-settings:remove-wallpaper'])(

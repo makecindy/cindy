@@ -103,7 +103,9 @@ export function WallpaperPickerCard({
   } = controller;
 
   const isFollowingApp = Boolean(followAppOption?.selected);
-  const activeTileId: PickerTileId = isFollowingApp ? FOLLOW_APP_TILE_ID : wallpaperId;
+  const playlistActive = controller.singleWallpaperUrlDuringPlaylist !== undefined;
+  const pickerUrl = controller.singleWallpaperUrlDuringPlaylist ?? customWallpaperUrl;
+  const activeTileId = isFollowingApp ? FOLLOW_APP_TILE_ID : playlistActive ? null : wallpaperId;
 
   // A retired wallpaper stays visible (and selected) only while it is in use.
   const retiredInUse = !isFollowingApp
@@ -211,8 +213,8 @@ export function WallpaperPickerCard({
                 !appCustomVideo
                 ? `url("${followAppOption!.appCustomWallpaperUrl}")`
                 : getBuiltinWallpaperPreview(followAppOption!.appWallpaperId)
-              : id === 'custom' && customWallpaperUrl && !customVideo
-                ? `url("${customWallpaperUrl}")`
+              : id === 'custom' && pickerUrl && !isCustomWallpaperVideo(pickerUrl)
+                ? `url("${pickerUrl}")`
                 : getBuiltinWallpaperPreview(id);
             return (
               <Tip
@@ -274,8 +276,8 @@ export function WallpaperPickerCard({
                     if (target === FOLLOW_APP_TILE_ID) {
                       if (!isFollowingApp) followAppOption?.onSelect();
                     } else if (
-                      (isFollowingApp || target !== wallpaperId) &&
-                      (target !== 'custom' || customWallpaperUrl)
+                      (target !== activeTileId) &&
+                      (target !== 'custom' || pickerUrl)
                     ) {
                       setWallpaper(target);
                     }
@@ -283,7 +285,7 @@ export function WallpaperPickerCard({
                   onClick={() => {
                     if (isFollowTile) followAppOption?.onSelect();
                     else if (selected && retryable) retryDownload();
-                    else if (id === 'custom' && !customWallpaperUrl) void chooseWallpaper();
+                    else if (id === 'custom' && !pickerUrl) void chooseWallpaper();
                     else setWallpaper(id);
                   }}
                   className={cn(
@@ -339,12 +341,12 @@ export function WallpaperPickerCard({
                         {followAppOption!.label}
                       </span>
                     ) : null}
-                    {id === 'custom' && customVideo ? (
+                    {id === 'custom' && isCustomWallpaperVideo(pickerUrl) ? (
                       <span className="absolute inset-0 flex items-center justify-center text-[var(--settings-section-sublabel)]">
                         <Film size={22} aria-hidden="true" />
                       </span>
                     ) : null}
-                    {id === 'custom' && !customWallpaperUrl ? (
+                    {id === 'custom' && !pickerUrl ? (
                       <span className="absolute inset-0 flex items-center justify-center text-[var(--settings-section-sublabel)]">
                         <ImagePlus size={22} aria-hidden="true" />
                       </span>
@@ -406,10 +408,10 @@ export function WallpaperPickerCard({
           >
             <ImagePlus size={14} aria-hidden="true" />
             {t(
-              `settings.appearance.wallpaper.${busy ? 'customBusy' : customWallpaperUrl ? 'customReplace' : 'customChoose'}`,
+              `settings.appearance.wallpaper.${busy ? 'customBusy' : pickerUrl ? 'customReplace' : 'customChoose'}`,
             )}
           </Button>
-          {customWallpaperUrl && (
+          {pickerUrl && (
             <Button
               data-setting-id={appearanceSettings.wallpaperCustomChoose.id}
               variant="secondary"
@@ -609,7 +611,7 @@ export function WallpaperSection() {
           onClick={resetWallpaper}
           disabled={
             busy ||
-            (customizedKeys
+            (controller.singleWallpaperUrlDuringPlaylist === undefined && (customizedKeys
               ? !customizedKeys.some(
                   (key) => key.startsWith('wallpaper') || key === 'desktopVisibility',
                 )
@@ -617,7 +619,7 @@ export function WallpaperSection() {
                 wallpaperOverlay === DEFAULT_APPEARANCE_SETTINGS.wallpaperOverlay &&
                 wallpaperVisibility == null &&
                 wallpaperBlur == null &&
-                wallpaperMotion === DEFAULT_APPEARANCE_SETTINGS.wallpaperMotion)
+                wallpaperMotion === DEFAULT_APPEARANCE_SETTINGS.wallpaperMotion))
           }
         >
           <RotateCcw size={14} aria-hidden />

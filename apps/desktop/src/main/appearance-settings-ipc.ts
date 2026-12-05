@@ -54,7 +54,7 @@ import {
   removeCompanionCustomWallpaper,
   removeCustomWallpaper,
 } from './custom-wallpaper.js';
-import { isPlaylistBuiltin, type PlaylistAction } from '../shared/wallpaperPlaylist.js';
+import type { PlaylistAction } from '../shared/wallpaperPlaylist.js';
 import { wallpaperPlaylist } from './wallpaper-playlist-store.js';
 import { createLogger } from './logger.js';
 import { parseThemeSelection } from '../shared/appearanceDefinition.js';
@@ -176,13 +176,9 @@ export function registerAppearanceSettingsIpc(): void {
   ipcMain.handle('appearance-settings:remove-wallpaper', async (event) => {
     assertTrustedAppRendererEvent(event);
     try {
-      const { current } = wallpaperPlaylist.read();
-      if (current && !isPlaylistBuiltin(current)) await changeWallpaperPlaylist({ type: 'remove', key: current });
-      else {
-        const clearSelection = readAppearanceSettings().wallpaperId === 'custom';
-        await removeCustomWallpaper();
-        if (clearSelection) await writeAppearanceSettingsPatch({ wallpaperId: 'none' });
-      }
+      const clearSelection = !wallpaperPlaylist.read().current && readAppearanceSettings().wallpaperId === 'custom';
+      await removeCustomWallpaper();
+      if (clearSelection) await writeAppearanceSettingsPatch({ wallpaperId: 'none' });
       const settings = readAppearanceSettings();
       broadcast(settings);
       return settings;
@@ -369,8 +365,8 @@ function appearanceForWindow(
   win: BrowserWindow | null,
 ): AppearanceSettings {
   if (isAppContentWindow(win)) return settings;
-  const { customWallpaperUrl: _privateUrl, customWallpaperFallbackUrl: _fallback, ...publicSettings } = settings;
-  void _privateUrl; void _fallback;
+  const { customWallpaperUrl: _privateUrl, customWallpaperFallbackUrl: _fallback, singleWallpaperUrlDuringPlaylist: _single, ...publicSettings } = settings;
+  void _privateUrl; void _fallback; void _single;
   return {
     ...publicSettings,
     wallpaperId: settings.wallpaperId === 'custom' ? 'none' : settings.wallpaperId,

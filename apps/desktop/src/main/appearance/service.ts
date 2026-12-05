@@ -65,7 +65,7 @@ export class AppearanceService {
     const state = this.compose(this.raw());
     const selection = this.deps.playlistSelection?.();
     if (selection) {
-      state.value = { ...state.value, ...selection };
+      state.value = { ...state.value, singleWallpaperUrlDuringPlaylist: this.deps.wallpaper().url, ...selection };
       delete state.value.customWallpaperFallbackUrl;
     }
     return state;
