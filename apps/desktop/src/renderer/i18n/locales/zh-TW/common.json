@@ -21697,6 +21697,8 @@
       "catalogEmpty": "目前分類暫無技能",
       "local": "本地技能",
       "localEmpty": "還沒有本地技能",
+      "scanIncomplete": "部分技能未能載入，已載入的技能仍可使用",
+      "scanFailed": "未能載入本機技能",
       "installed": "已安裝",
       "globalScope": "全域",
       "sourceSkillhub": "SkillHub",

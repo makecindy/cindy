@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   t: (key: string) => key,
   store: {
     skills: [] as SkillhubSkill[],
+    sources: [] as SkillhubSourceReport[],
+    error: null as string | null,
     projects: [],
     bootstrapped: true,
     learnSkillEnabled: false,
@@ -140,6 +142,8 @@ function selectLocalAndSearch() {
 beforeEach(() => {
   mocks.user = null;
   mocks.dataOwnerId = 'owner-a';
+  mocks.store.sources = [];
+  mocks.store.error = null;
   mocks.store.skills = ['calendar-tools', 'design-tools'].map((name) => ({
     id: name, urlKey: `skill/global/${name}`, name, engine: 'claude-code',
     kind: 'skill', scope: 'global', linkedEngines: [],
@@ -150,6 +154,19 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('Skill home navigation', () => {
+  // #15444, unit: render the real local catalog with a root error and usable skills.
+  // Navigation fixtures previously had no source errors, hiding the missing diagnostic.
+  it('shows partial scan diagnostics without removing available skill cards', () => {
+    mocks.store.sources = [{ kind: 'skill', scope: 'project', projectRoot: '/denied', path: '/denied',
+      status: { state: 'error', message: 'projectRoot is not owned' } }];
+    renderCatalog('/skillhub/local?tab=local');
+    expect(screen.getByRole('alert').textContent).toContain('skillhub.home.scanIncomplete');
+    expect(screen.getByText('calendar-tools')).toBeTruthy();
+    expect(screen.queryByText('projectRoot is not owned')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'chat.errorBanner.networkShowRaw' }));
+    expect(screen.getByText(/projectRoot is not owned/).textContent).toContain('/denied');
+  });
+
   it('still opens a fresh catalog on Public', () => {
     renderCatalog();
     expectTab('public');

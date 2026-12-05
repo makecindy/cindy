@@ -21791,6 +21791,8 @@
       "catalogEmpty": "Belum ada Skill di kategori ini",
       "local": "Skill lokal",
       "localEmpty": "Belum ada Skill lokal",
+      "scanIncomplete": "Sebagian keahlian tidak dapat dimuat. Keahlian yang tersedia ditampilkan di bawah.",
+      "scanFailed": "Keahlian lokal tidak dapat dimuat.",
       "installed": "Terpasang",
       "globalScope": "Global",
       "sourceSkillhub": "SkillHub",
