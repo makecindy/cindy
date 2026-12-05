@@ -133,6 +133,7 @@ export function WecomBotQrConfig({
         <div className="flex justify-center pt-1">
           <button
             type="button"
+            data-settings-search-action="Switch WeCom onboarding to manual credential entry"
             onClick={onSwitchToManual}
             className="cursor-pointer bg-transparent p-0 text-12 font-medium text-[var(--settings-source-link)] underline decoration-[var(--settings-source-link)] decoration-1 underline-offset-2"
           >
