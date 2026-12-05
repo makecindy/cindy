@@ -2461,8 +2461,9 @@ test("macOS Ghostty launch opens named tab, falls back in auto mode, and fails c
     assert.equal(fallbackRuns[1].args.at(-1), darwinTerminalLaunchCommand(fb.scriptPath));
     assert.equal(fallbackSpawns[0].args.at(-1), "/dev/ttys004");
     const watcherLines = appleScriptLines(fallbackSpawns[0].args);
-    assert.ok(watcherLines.includes("repeat with targetWindow in (get windows)"));
-    assert.ok(watcherLines.includes("if (tty of targetTab) is targetTty then"));
+    const cleanupHandler = appleScriptLines(osascriptCloseDarwinTerminalTtyArgs("/dev/ttys004"));
+    assert.deepEqual(watcherLines.slice(0, cleanupHandler.indexOf("on run argv")),
+      cleanupHandler.slice(0, cleanupHandler.indexOf("on run argv")));
     assert.match(fallbackWarnings.join("\n"), /falling back to Terminal\.app/);
     assert.ok(fs.existsSync(fb.scriptPath));
 
