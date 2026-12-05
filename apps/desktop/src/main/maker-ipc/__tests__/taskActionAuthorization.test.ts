@@ -13,6 +13,7 @@ import { getDesktopMcpToolApprovalPolicy } from '../../maker-host/mcp-tool-appro
 import { withToolCallAuthority } from '../../../../../../packages/lizi-mcps/src/tool-call-authority.js';
 import { createOrcaMcpServer } from '../../../../../../packages/lizi-mcps/src/orca/server.js';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import type { SupportedLocale } from '../../../shared/locale.js';
 import {
   assertTaskActionCurrent,
   admitTaskAction,
@@ -268,7 +269,7 @@ const releases: Array<() => void> = [];
 afterEach(() => {
   releases.splice(0).forEach((release) => release());
 });
-function desktopFixture(kind: 'private' | 'group' | 'automatic' = 'group', getUiLocale?: () => string) {
+function desktopFixture(kind: 'private' | 'group' | 'automatic' = 'group', getUiLocale?: () => SupportedLocale) {
   const caller = {
     source: 'bot',
     role: kind === 'group' ? 'group' : 'canonical',
@@ -766,7 +767,14 @@ describe('Desktop owner input task actions', () => {
 
   // #15707, unit: a failed host check before dispatch must report the outcome and
   // recovery through the MCP payload. Checking the decision code alone misses the old owner hint.
-  it.each([[undefined, /not sent.*new turn/is], ['zh-CN', /未发送.*新回合/s]] as const)(
+  it.each([
+    [undefined, /not sent.*new turn/is],
+    ['ja', /not sent.*new turn/is],
+    ['zh-CN', /未发送.*新回合/s],
+    ['zh-TW', /未送出.*新回合/s],
+    ['zh-Hans-x-lzh', /未发送.*新回合/s],
+    ['zh-Hant-x-lzh', /未送出.*新回合/s],
+  ] as const)(
     'explains an unadmitted send_to_worker using the host locale %s', async (locale, hint) => {
       const h = desktopFixture('private', locale && (() => locale));
       const { server, handlers, sendToWorker } = orcaServer(h);

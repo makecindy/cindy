@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
 import type { ToolCallAuthorizer } from '@cindy/mcps';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import { DEFAULT_LOCALE, modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 
 type Call = Parameters<ToolCallAuthorizer>[0];
 type Decision = Awaited<ReturnType<ToolCallAuthorizer>>;
@@ -85,7 +86,7 @@ export const ORCA_TASK_ACTION_TOOLS: ReadonlySet<string> = new Set([
 
 export interface TaskActionScope {
   /** Display preference supplied by the host, independent of authorization. */
-  getUiLocale?(): string;
+  getUiLocale?(): SupportedLocale;
   /** Host identity/active-input generation, captured before the confirmation. */
   key: string;
   ownerInput: boolean;
@@ -222,12 +223,15 @@ export async function admitTaskAction(
     if (error instanceof TaskActionAuthorizationError && error.reason)
       return { ok: false, errorCode: error.code, message: error.reason };
     if (call.server === 'cindy_orca' && call.tool === 'send_to_worker') {
+      const locale = modernLocaleOf(scope.getUiLocale?.() ?? DEFAULT_LOCALE);
+      const hints: Partial<Record<SupportedLocale, string>> = {
+        'zh-CN': '这条消息未发送。请在新回合根据当时的任务要求和权限判断是否仍应发送。',
+        'zh-TW': '這則訊息未送出。請在新回合根據當時的任務要求和權限，判斷是否仍應送出。',
+      };
       return {
         ok: false,
         errorCode: 'TASK_ACTION_AUTHORIZATION_EXPIRED',
-        message: scope.getUiLocale?.() === 'zh-CN'
-          ? '这条消息未发送。请在新回合根据当时的任务要求和权限判断是否仍应发送。'
-          : 'This message was not sent. In a new turn, use the current task instructions and permissions to decide whether to send it.',
+        message: hints[locale] ?? 'This message was not sent. In a new turn, use the current task instructions and permissions to decide whether to send it.',
       };
     }
     return denied('TASK_ACTION_AUTHORIZATION_EXPIRED');
