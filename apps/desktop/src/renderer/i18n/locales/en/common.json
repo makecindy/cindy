@@ -15998,6 +15998,7 @@
           "companionDmNew": "Here you share one long-running session with the buddy, so history and memory are kept. To clean up the context, restart the buddy in Cindy.",
           "newConversation": "Started a new conversation.",
           "unknownCommand": "Unknown command. Send /help to see available commands.",
+          "queueExpired": "[{{receivedAt}}] This WeChat message waited 30 minutes without being processed. Please send it again, including any attachments.",
           "overloaded": "WeChat is handling a lot of tasks right now. Try again later."
         },
         "preDispatch": {

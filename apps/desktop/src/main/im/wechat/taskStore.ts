@@ -261,6 +261,7 @@ export class WechatTaskStore {
   }
 
   async leaseNextTask(args: {
+    expiryNotice: string;
     bindingEpoch: string;
     now: number;
     leaseMs?: number;
@@ -268,6 +269,7 @@ export class WechatTaskStore {
     const leased = await this.#db.tx('wechatLeaseNextTask', {
       bindingEpoch: args.bindingEpoch,
       now: args.now,
+      expiryNotice: args.expiryNotice,
       leaseUntil: args.now + (args.leaseMs ?? DEFAULT_LEASE_MS),
     });
     if (!leased) return null;
@@ -468,6 +470,7 @@ export class WechatTaskStore {
   }
 
   stopAll(args: {
+    expiryNotice: string;
     bindingEpoch: string;
     now: number;
     errorCode: string;

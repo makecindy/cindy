@@ -79,6 +79,7 @@ export type DbTxName =
   | 'im.rotateSession'
   | 'wechatActivateBindingEpoch'
   | 'wechatCommitPollBatch'
+  | 'wechatExpirePendingTasks'
   | 'wechatLeaseNextTask'
   | 'wechatReleaseDispatch'
   | 'wechatMarkAccepted'
@@ -1123,6 +1124,7 @@ export type WechatCommitPollBatchResult =
     };
 
 export interface WechatLeaseNextTaskArgs {
+  expiryNotice: string;
   bindingEpoch: string;
   now: number;
   leaseUntil: number;
@@ -1234,6 +1236,7 @@ export interface WechatRecordOutboxFailureResult {
 }
 
 export interface WechatStopAllArgs {
+  expiryNotice: string;
   bindingEpoch: string;
   now: number;
   errorCode: string;
@@ -1422,6 +1425,7 @@ export type DbTxArgsByName = {
   'im.rotateSession': ImRotateSessionArgs;
   wechatActivateBindingEpoch: WechatActivateBindingEpochArgs;
   wechatCommitPollBatch: WechatCommitPollBatchArgs;
+  wechatExpirePendingTasks: Omit<WechatLeaseNextTaskArgs, 'leaseUntil'>;
   wechatLeaseNextTask: WechatLeaseNextTaskArgs;
   wechatReleaseDispatch: WechatReleaseDispatchArgs;
   wechatMarkAccepted: WechatMarkAcceptedArgs;
@@ -1527,6 +1531,7 @@ export type DbTxResultByName = {
   'im.rotateSession': ImRotateSessionResult;
   wechatActivateBindingEpoch: WechatActivateBindingEpochResult;
   wechatCommitPollBatch: WechatCommitPollBatchResult;
+  wechatExpirePendingTasks: number | null;
   wechatLeaseNextTask: WechatLeasedTask | null;
   wechatReleaseDispatch: boolean;
   wechatMarkAccepted: boolean;

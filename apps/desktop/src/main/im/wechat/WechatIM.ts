@@ -184,6 +184,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     generation: number;
   } | null = null;
   #authorizationAbort: AbortController | null = null;
+  #nextExpiryCheckAt = 0;
   #pollBarrier: Promise<void> = Promise.resolve();
   #compatibilityDisabled = false;
   #compatibilityRevision = 0;
@@ -233,6 +234,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           // Deletion must also settle a disabled/offline connection's durable inbox.
           if (binding) {
             await db.tx('wechatStopAll', {
+              expiryNotice: imText('imBot.text.wechat.reply.queueExpired'),
               bindingEpoch: binding.bindingEpoch, now: this.#now(),
               errorCode: 'COMPANION_DELETED', cancelPending: true,
             });
@@ -335,6 +337,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     if (!this.#store) {
       this.#store = new WechatTaskStore(this.#deps.getDbClient(), key);
       await this.#store.stopAll({
+        expiryNotice: imText('imBot.text.wechat.reply.queueExpired'),
         bindingEpoch: active.bindingEpoch,
         now: this.#now(),
         errorCode: 'PROCESS_RESTARTED',
@@ -908,6 +911,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     ) {
       return;
     }
+    this.#nextExpiryCheckAt = 0;
     const drain = Promise.allSettled([
       this.#pollLoop(binding, transport, abort.signal, generation),
       this.#taskPump(binding, abort.signal, generation),
@@ -1011,6 +1015,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
             acceptedPollTaskIds(committed),
           );
           if (committed.committed) {
+            if (committed.insertedTaskIds.length > 0) this.#nextExpiryCheckAt = 0;
             for (const message of result.messages) {
               await this.#requireStore().refreshPendingOutboxContext({
                 bindingEpoch: binding.bindingEpoch,
@@ -1121,6 +1126,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       await this.#pollBarrier;
       if (signal.aborted) break;
       const task = await this.#requireStore().leaseNextTask({
+        expiryNotice: imText('imBot.text.wechat.reply.queueExpired'),
         bindingEpoch: binding.bindingEpoch,
         now: this.#now(),
       });
@@ -1608,6 +1614,19 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     generation: number,
   ): Promise<void> {
     while (!signal.aborted && this.#isGenerationCurrent(generation)) {
+      // The task pump waits for the accepted turn's terminal event. Its lease
+      // sweep cannot settle queued messages while that turn is still running.
+      const now = this.#now();
+      if (this.#activeTasks.size > 0 && now >= this.#nextExpiryCheckAt) {
+        this.#nextExpiryCheckAt = Infinity;
+        const next = await this.#deps.getDbClient().tx('wechatExpirePendingTasks', {
+          bindingEpoch: binding.bindingEpoch,
+          now,
+          expiryNotice: imText('imBot.text.wechat.reply.queueExpired'),
+        });
+        // A poll that inserted another message during the scan invalidated the deadline.
+        this.#nextExpiryCheckAt = Math.min(this.#nextExpiryCheckAt, next ?? Infinity);
+      }
       await this.#flushOutbox(transport, binding.bindingEpoch, signal);
       await delay(1_000, signal);
     }

@@ -15921,6 +15921,7 @@
           "companionDmNew": "这里与伙伴共用同一条长期任务，记录和记忆会保留。需要整理上下文时，请在 Cindy 中重启伙伴。",
           "newConversation": "已开始一段新对话。",
           "unknownCommand": "未知命令。发送 /help 查看可用命令。",
+          "queueExpired": "[{{receivedAt}}] 这条微信消息排队 30 分钟后仍未处理。请重新发送消息和附件。",
           "overloaded": "当前微信任务较多，请稍后再试。"
         },
         "preDispatch": {
