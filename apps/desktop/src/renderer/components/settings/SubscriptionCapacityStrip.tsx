@@ -186,6 +186,7 @@ export function computeSettingsAccountsPool(
   const computed = computeWeightedQuotaPool(
     active.map((account, index) => ({
       id: account.id,
+      dedupeKey: account.accountKey,
       name: account.label || account.identity || `#${index + 1}`,
       family,
       plan: capacityPlanLabel(family, account),

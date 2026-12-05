@@ -22,6 +22,7 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 import { SubscriptionAccountsSection, SubscriptionPoolViewCache } from '../SubscriptionAccountsSection';
 import { ExistingSubscriptionLogins } from '../ExistingSubscriptionLogins';
 import { MergeProviderButton } from '../SubscriptionPlacement';
+import { computeSettingsAccountsPool } from '../SubscriptionCapacityStrip';
 
 /* 测试价值：多账号设置页曾给每个账号另画一条周用量条，又在底部重复原用量卡，且漏掉
  * 5 小时与分模型周窗口。经真实组件验证：默认账号行放原用量卡，其他账号用同一张卡显示
@@ -57,6 +58,27 @@ const view: SubscriptionPoolView = {
     },
   ],
 };
+
+it('counts each verified plugin login once in the settings quota pool', () => {
+  const now = Date.UTC(2026, 11, 5);
+  const available = {
+    ...view.accounts[0]!, id: 'available', label: 'Same label', accountKey: 'verified-a',
+    usage: { plugin: { updatedAt: now, windows: [{ label: 'weekly', windowMinutes: 10_080, remainingPercent: 100 }] } },
+  };
+  const duplicate = { ...available, id: 'same-login-other-directory' };
+  const exhausted = {
+    ...available, id: 'exhausted', accountKey: 'verified-b',
+    usage: { plugin: { updatedAt: now, windows: [{ label: 'weekly', windowMinutes: 10_080, remainingPercent: 0 }] } },
+  };
+  const family = 'acp-plugin:agy:antigravity';
+  for (const rows of [[available, duplicate, exhausted], [exhausted, duplicate, available]]) {
+    const result = computeSettingsAccountsPool(rows, family, now);
+    expect(result).toMatchObject({ measuredMemberCount: 2, usableNowPercent: 50 });
+  }
+  expect(computeSettingsAccountsPool([available, duplicate], family, now)).toBeNull();
+  const unverified = { ...duplicate, accountKey: undefined };
+  expect(computeSettingsAccountsPool([available, unverified, exhausted], family, now)).toMatchObject({ measuredMemberCount: 3 });
+});
 
 beforeEach(() => {
   confirmPlacement.mockClear();
