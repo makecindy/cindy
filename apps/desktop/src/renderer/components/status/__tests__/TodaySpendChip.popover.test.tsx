@@ -400,6 +400,35 @@ it('marks a retained Bailian quota snapshot as stale in the task usage card', as
 });
 
 // 测试价值
+// - 生产入口与可观察结果：TodaySpendChip → QuotaHoverCard；OpenCode Go 快照过期时卡片只剩过期提示，与主干一致。
+// - Bug／规则依据：本 PR 把过期提示从「替换」改成「追加」时作用到了所有供应商，非 Copilot 卡片多出旧的限额提示。
+// - 现有覆盖缺口：任务用量卡的 stale 用例只断言出现过期提示，没有断言卡片上其余提示是被替换还是被保留。
+// - 最小失败输入与 tier：带受限窗口的 OpenCode Go 过期快照；unit。
+// - 实测耗时：约 50 ms。
+it('shows only the stale notice for a retained OpenCode Go snapshot in the task usage card', async () => {
+  mocks.providers = [{
+    id: 'opencode-go', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' } },
+  } as ProviderView];
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready',
+    stale: true,
+    snapshot: {
+      kind: 'opencode-go-quota',
+      fetchedAt: Date.now(),
+      windows: [{ id: 'weekly', usedPercent: 100, limited: true, resetsAt: null }],
+    },
+  });
+
+  render(<TodaySpendChip vendorKey="codex" providerId="opencode-go" sessionId="session-1" />);
+  await act(async () => {});
+  const { card } = openCardFromHover();
+
+  expect(within(card).getAllByTestId('quota-status').map((node) => node.textContent))
+    .toEqual(['providerAccountUsage.kimi.stale']);
+});
+
+// 测试价值
 // - 生产入口与可观察结果：TodaySpendChip → QuotaHoverCard; no credentials prompts connecting the Bailian account.
 // - Bug 依据：PR #14976 当前 review #4775002929。
 // - 现有覆盖缺口：chip 的未连接态沿用通用 API Key 错误文案。

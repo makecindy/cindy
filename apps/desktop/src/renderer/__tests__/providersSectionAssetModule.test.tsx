@@ -423,6 +423,67 @@ it('marks a retained Bailian quota snapshot as stale in provider settings', asyn
 });
 
 // 测试价值
+// - 生产入口与可观察结果：ProviderAccountUsageModule → QuotaHoverCard；快照过期时 OpenCode Go 只剩过期提示（与主干一致），
+//   Copilot 额外保留组织共享池耗尽提示。
+// - Bug／规则依据：本 PR 把过期提示从「替换」改成「追加」时作用到了所有供应商，连带改变了 OpenCode Go、Kimi、Bailian 等卡片。
+// - 现有覆盖缺口：已有 stale 用例只断言出现过期提示，没有断言卡片上其余提示是被替换还是被保留。
+// - 最小失败输入与 tier：带受限窗口的 OpenCode Go 过期快照、共享池已耗尽的 Copilot 过期快照；unit。
+// - 实测耗时：约 60 ms。
+it('keeps earlier notices beside the stale notice only for GitHub Copilot', async () => {
+  const fetchProviderAccountUsage = vi.fn();
+  Object.assign(window.electronAPI.maker, { fetchProviderAccountUsage });
+  const noticeTexts = async () => (await screen.findAllByTestId('quota-status')).map((node) => node.textContent);
+
+  fetchProviderAccountUsage.mockResolvedValueOnce({
+    status: 'ready',
+    stale: true,
+    snapshot: {
+      kind: 'opencode-go-quota',
+      fetchedAt: Date.now(),
+      windows: [{ id: 'weekly', usedPercent: 100, limited: true, resetsAt: null }],
+    },
+  });
+  const openCodeGo = render(<ProviderAccountUsageModule provider={{
+    id: 'opencode-go', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: { upstream: 'https://opencode.ai/zen/go/v1', authStrategy: 'api-key-header' } },
+  } as ProviderView} />);
+  expect(await noticeTexts()).toEqual(['providerAccountUsage.kimi.stale']);
+  openCodeGo.unmount();
+
+  fetchProviderAccountUsage.mockResolvedValueOnce({
+    status: 'ready',
+    stale: true,
+    agent: 'pi',
+    snapshot: {
+      kind: 'github-copilot-quota',
+      planLabel: 'Enterprise',
+      planScope: 'organization',
+      tokenBasedBilling: true,
+      resetsAt: null,
+      fetchedAt: Date.now(),
+      windows: [],
+      pooledQuota: { unit: 'ai-credits', creditsUsed: 206141, depleted: true, resetsAt: null },
+      included: [],
+    },
+  });
+  render(<ProviderAccountUsageModule provider={{
+    id: 'github-copilot', connected: true,
+    auth: { method: 'oauth', oauth: {
+      flow: 'device-code',
+      deviceAuthorizationUrl: 'https://github.com/login/device/code',
+      tokenUrl: 'https://github.com/login/oauth/access_token',
+      clientId: 'Iv1.b507a08c87ecfe98',
+      scopes: 'read:user',
+    } },
+    routing: { pi: { upstream: 'https://api.business.githubcopilot.com', authStrategy: 'oauth-token' } },
+  } as ProviderView} />);
+  expect(await noticeTexts()).toEqual([
+    'providerAccountUsage.githubCopilot.pooledLimitReached',
+    'providerAccountUsage.kimi.stale',
+  ]);
+});
+
+// 测试价值
 // - 生产入口与可观察结果：ProviderAccountUsageModule → QuotaHoverCard; no credentials explains the missing Bailian account connection.
 // - Bug 依据：PR #14976 当前 review #4775002929。
 // - 现有覆盖缺口：Bailian 的未连接态沿用通用 API Key 错误文案。

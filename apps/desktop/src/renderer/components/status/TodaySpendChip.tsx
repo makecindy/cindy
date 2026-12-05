@@ -2015,7 +2015,11 @@ export function TodaySpendChip({
                   t,
                 )
               : buildClaudeUsageCard(claudeSubscriptionUsage, t);
-      if ((usesBailianPersonalForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesGithubCopilotForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) account.notices = [...(account.notices ?? []), { text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+      if ((usesBailianPersonalForm || usesKimiCodingForm || usesOpenCodeGoForm || usesStepFunPlanForm || usesGithubCopilotForm) && providerAccountUsage.result?.status === 'ready' && providerAccountUsage.result.stale) {
+        // Copilot 保留组织共享池耗尽等提示；其它供应商沿用主干：过期时只显示过期提示。
+        const staleNotice = { text: t('providerAccountUsage.kimi.stale'), tone: 'warn' as const };
+        account.notices = usesGithubCopilotForm ? [...(account.notices ?? []), staleNotice] : [staleNotice];
+      }
       if (usesProviderAccountUsageForm && providerAccountUsage.result?.status === 'unavailable') {
         account.emptyText = t(`providerAccountUsage.${usesBailianPersonalForm ? 'bailian.' : usesKimiCodingForm ? 'kimi.' : usesGithubCopilotForm ? 'githubCopilot.' : ''}error.${providerAccountUsage.result.error}`);
       }

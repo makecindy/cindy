@@ -266,7 +266,8 @@ export function invalidateKimiAccountUsage(): void {
   kimiMutationEpoch += 1;
   kimiIdentities.clear();
   for (const key of cache.keys()) {
-    if (key.includes(':kimi-coding-quota-v1:') || key.includes(':github-copilot-quota-v1:')) {
+    // Kimi 用冒号拼接的会话键；Copilot 与 GLM / Step Plan 一样用 JSON 数组的账户键。
+    if (key.includes(':kimi-coding-quota-v1:') || key.includes('"github-copilot-quota-v1"')) {
       cache.delete(key);
     }
   }

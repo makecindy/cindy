@@ -1526,4 +1526,31 @@ describe('GitHub Copilot OAuth account quota', () => {
     });
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：readProviderAccountUsage + invalidateKimiAccountUsage（供应商变更广播调用的同一入口）；
+  //   反复变更后再读 DeepSeek，仍命中已缓存余额，不重复请求上游。
+  // - Bug／规则依据：合并主干后 Copilot 账户缓存键与 GLM / Step Plan 一样改为 JSON 数组，原 ':github-copilot-quota-v1:'
+  //   子串匹配失效；每次变更都遗留一条旧 revision 的 Copilot 快照，挤占 256 条缓存上限。
+  // - 现有覆盖缺口：首个 Copilot 用例在失效后把令牌置空，只断言 no-credentials，没有检查旧 Copilot 条目是否被清掉。
+  // - 最小失败输入：先缓存一份 DeepSeek 余额，再做 256 轮「供应商变更 + 读取 Copilot」。
+  // - tier：unit（内存 fetch fake 与注入时钟，无真实等待）。
+  // - 实测耗时：约 25 ms。
+  it('drops superseded Copilot snapshots on provider changes so other cached quotas stay cached', async () => {
+    const deepSeek = mkProvider();
+    setAccountUsageProviderReader((id) => (id === 'github-copilot' ? current : id === 'deepseek' ? deepSeek : undefined));
+    setAccountUsageKeyReader((id) => (id === 'deepseek' ? 'synthetic-deepseek-key' : null));
+    fetcher.mockImplementation(async (input) =>
+      jsonRes(String(input).startsWith('https://api.deepseek.com/') ? DEEPSEEK_BALANCE : businessBody));
+    const deepSeekReads = () =>
+      fetcher.mock.calls.filter(([input]) => String(input).startsWith('https://api.deepseek.com/')).length;
+
+    expect(await readProviderAccountUsage({ providerId: 'deepseek' })).toMatchObject({ status: 'ready' });
+    for (let change = 0; change < 256; change += 1) {
+      invalidateKimiAccountUsage();
+      await readProviderAccountUsage({ providerId: 'github-copilot', agent: 'pi' });
+    }
+    expect(await readProviderAccountUsage({ providerId: 'deepseek' })).toMatchObject({ status: 'ready', stale: false });
+    expect(deepSeekReads()).toBe(1);
+  });
 });

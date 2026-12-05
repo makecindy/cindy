@@ -101,7 +101,9 @@ export function ProviderAccountUsageModule({
   }
 
   if ((bailian || kimi || opencodeGo || commandCode || stepFun || githubCopilot) && usage.result?.status === 'ready' && usage.result.stale) {
-    account.notices = [...(account.notices ?? []), { text: t('providerAccountUsage.kimi.stale'), tone: 'warn' }];
+    // Copilot 保留组织共享池耗尽等提示；其它供应商沿用主干：过期时只显示过期提示。
+    const staleNotice = { text: t('providerAccountUsage.kimi.stale'), tone: 'warn' as const };
+    account.notices = githubCopilot ? [...(account.notices ?? []), staleNotice] : [staleNotice];
   }
 
   return (
