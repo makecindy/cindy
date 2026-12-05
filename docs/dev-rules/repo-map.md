@@ -10,7 +10,7 @@
 
 ## 按用户行为定位
 
-模块约束从 [Desktop](../../apps/desktop/AGENTS.md)、[Mobile](../../apps/mobile/AGENTS.md)、
+模块约束从 [Desktop](../../apps/desktop/AGENTS.md)、[Mobile](../../apps/mobile/AGENTS.md)、[HarmonyOS](../../apps/harmony/AGENTS.md)、
 [maker-core](../../packages/maker-core/AGENTS.md) 进入；下表记录现有入口，不另建任务生命周期框架。
 `register.ts` 仍负责部分宿主接线，按表中的函数／IPC 名定位即可，不必从头阅读。
 
@@ -56,6 +56,7 @@
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `apps/desktop`                                               | Cindy 桌面客户端（Electron + Vite），源码分 `main/`（主进程：业务逻辑、maker-host／maker-ipc、localDb、device-link、mcp-integrations、cindy-brain 等）、`renderer/`（纯渲染 UI：features、panels、themes、i18n 等）、`preload/`（最小桥接层）、`shared/`（主／渲染共享类型与常量）；SQLite migration 在 `apps/desktop/drizzle/` |
 | `apps/mobile`                                                | Cindy 手机客户端（Expo / React Native）：同账号登录、发现并远程控制桌面设备、镜像会话                                                                                                                                                                                                                                           |
+| [`apps/harmony`](../../apps/harmony/AGENTS.md) | 原生鸿蒙手机控制端。Stage 的 `EntryAbility` 处理登录、分享与通知入口，`ets/pages` 提供 ArkUI 页面，`ets/services/workspace.js` 管理账号、Device Link 和任务订阅。跨端回归从 `apps/harmony/tools` 进入。 |
 | `apps/claude-code-bin`、`apps/codex-bin`、`apps/ripgrep-bin`、`apps/pi-bin` | 随桌面端分发的预编译 CLI 二进制（按平台分目录）。不是构建包、不进 git 历史；版本由 `tools/<kind>/latest.json` pin，`pnpm install` postinstall 按需下载 |
 | `apps/android-platform-tools-bin`                            | Android platform-tools（adb 等）二进制，当前仅 win32-x64，用于连接安卓设备                                                                                                                                                                                                                                                      |
 

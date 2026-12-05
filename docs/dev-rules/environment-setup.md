@@ -134,6 +134,10 @@ test -t 0 && test -t 1 &&
 [`MacMenubarNativeHost.ts`](../../apps/desktop/src/main/menubar/MacMenubarNativeHost.ts)，
 隔离与启动参数见 [`desktop-development.md`](desktop-development.md)。
 
+## 原生鸿蒙手机
+
+在同一 worktree 完成根目录锁定依赖安装，再安装 `apps/harmony/tools` 的 npm 锁定依赖。DevEco Studio 提供 HarmonyOS SDK、Hvigor 和 hdc。模拟器使用对应 SDK 的系统镜像，构建、安装与验收命令见[鸿蒙开发与验收](harmony-development.md)。
+
 ## Mobile 原生编译：Rust 版本
 
 编译手机端原生部分需要 **Rust 1.88 或更高版本**。`packages/agent-net-core` 使用了

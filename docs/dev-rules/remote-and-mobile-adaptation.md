@@ -5,7 +5,8 @@
 > **适用路径**：`packages/{device-link,remote-file-service,maker-remote-ssh}/**`、
 > `apps/desktop/src/main/device-link/**`、`apps/mobile/src/device-link/**`、
 > `apps/desktop/src/main/{remote-agent,remote-ssh}/**`、`apps/desktop/src/main/remote-desktop*/**`、
-> `apps/mobile/src/remote-desktop/**`、`apps/desktop/src/preload/preload.ts`
+> `apps/harmony/entry/src/main/ets/services/{workspace,platform,cache,homeDevices}.js`、
+> `apps/harmony/tools/build-protocol.mjs`、`apps/mobile/src/remote-desktop/**`、`apps/desktop/src/preload/preload.ts`
 
 ## Agent-Net 对端瞬断：丢在断掉连接上的 link-open 重发，手机等对端重拨（2026-12-03）
 
@@ -502,7 +503,7 @@ Cindy 的产品形态不止本地桌面单机。同一个功能可能运行在�
   `packages/maker-remote-ssh`、`packages/remote-file-service` 与 cc-manager 驱动。
 - **设备互联远程控制**：手机或另一台桌面通过 `packages/device-link` 隧道驱动被控桌面端，
   IPC channel 走白名单准入。
-- **手机版**：`apps/mobile` 独立客户端，作为纯控制端复用 device-link。
+- **手机版**：iOS／Android（`apps/mobile`）及原生鸿蒙（`apps/harmony`）在手机上控制已授权电脑。鸿蒙已验证的通道与撤权边界见[鸿蒙开发与验收](harmony-development.md)。
 
 ## 事实来源
 
@@ -510,7 +511,7 @@ Cindy 的产品形态不止本地桌面单机。同一个功能可能运行在�
 |---|---|
 | SSH 远程工作区 | `packages/maker-remote-ssh`、`packages/remote-file-service`、cc-manager |
 | 设备互联／手机准入白名单 | `packages/device-link/src/allowlist.ts` |
-| 手机版客户端 | `apps/mobile` |
+| 手机版客户端 | `apps/mobile`、`apps/harmony` |
 
 ## 设计阶段先回答三个问题
 

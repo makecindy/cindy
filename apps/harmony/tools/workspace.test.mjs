@@ -1,0 +1,4485 @@
+// M1a integration regression. Mobile's transport tests do not exercise the Harmony
+// page controller. A missing enqueue reply followed by reconnect must yield one
+// durable input, and a fresh app instance must re-read that same Host history.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as pause } from 'node:timers/promises';
+import { build } from 'esbuild';
+import './build-protocol.mjs';
+
+const bundled = await build({
+  stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage} from './taskModel'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay } from './homeList';",
+    resolveDir: fileURLToPath(new URL('../entry/src/main/ets/services', import.meta.url)) },
+  platform: 'node', format: 'esm', bundle: true, write: false,
+  plugins: [{
+    name: 'native-test-ports',
+    setup(b) {
+      b.onResolve({ filter: /^(@ohos.security.cryptoFramework|@ohos.url|@ohos.systemDateTime|@ohos.util|\.\/cache|\.\/platform)$/ }, args => ({ path: args.path, namespace: 'port' }));
+      b.onLoad({ filter: /.*/, namespace: 'port' }, args => ({
+        contents: args.path === './cache' ? `const entries=new Map(); export async function openCache() { return {
+          read:async k=>entries.get(JSON.stringify(k)), write:async(k,v)=>entries.set(JSON.stringify(k),v),
+          forget:async(a,h)=>{for(const k of entries.keys()){const [owner,host]=JSON.parse(k);if(a===owner&&(!h||h===host)) entries.delete(k)}}}; }` :
+          args.path === '@ohos.url' ? 'export default {URL, URLParams:URLSearchParams}' :
+          args.path === '@ohos.security.cryptoFramework' ? `import {randomBytes, createHash} from 'node:crypto'; export default {createRandom:()=>({generateRandomSync:n=>({data:randomBytes(n)})}),createMd:()=>{const md=createHash('sha256');return {updateSync:b=>md.update(b.data),digestSync:()=>({data:md.digest()})}}}` :
+          args.path === '@ohos.systemDateTime'
+          ? 'export default { getUptime:()=>performance.now(), TimeType:{ACTIVE:1} }'
+          : args.path === '@ohos.util'
+          ? 'export default {generateRandomUUID:()=>crypto.randomUUID(),TextEncoder:class { encodeInto(s){return Buffer.from(s)} },Base64Helper:class {encodeToStringSync(b){return b.toString("base64")} decodeSync(s){return Buffer.from(s,"base64url")}}, TextDecoder:{create:()=>({decodeWithStream:b=>b.toString()})}}'
+          : 'export const {accountUrl,directoryUrl,relayUrl,request,patchSelfName,downloadAvatarBytes,deviceIdentity,homeDisplayPreferences,readSession,saveSession,createSocket}=globalThis.harmonyPorts'
+      }));
+    }
+  }]
+});
+// Tier 2: a call, its late receipt and an interleaved thought used to render as
+// three generic message cards. Exercise the actual history projection and disclosure.
+// Tier 2. The task history used to discard saved answers and show their delivery as another user bubble.
+// Exercise both a live request and its later persisted replacement through the page the user sees.
+test('task question history shows each answer once and waits for the pending request list', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, taskPage } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#question-history');
+  let view;
+  const app = new Workspace(value => { view = value; });
+  const task = 'example-task';
+  const questions = [{ id: 'first', question: 'Which checks passed?', multiSelect: true }, { id: 'second', question: 'Any notes?' }];
+  const request = { kind: 'ask_user_question', requestId: 'ask-1', questions };
+  const record = (id, content) => ({ id, sessionId: task, role: 'ask_user', content });
+  const setHistory = (...rows) => app.show({ messages: taskPage(rows.reverse(), task) });
+  const pending = record('card', { ...request, status: 'pending' });
+  app.resetTask();
+  app.show({ task, linked: true });
+  setHistory(pending);
+  assert.equal(view.messages.length, 0);
+  app.invoke = async () => [{ request }];
+  await app.refreshCards(app.version);
+  assert.equal(view.cards.length, 1);
+  assert.equal(view.messages.length, 0);
+  app.invoke = async () => [];
+  await app.refreshCards(app.version);
+  assert.equal(view.messages[0].questionHistory.items[0].status, 'unanswered');
+  setHistory(record('card', JSON.stringify({ ...request, status: 'answered', answers: { first: '["Layout","History"]' }, skippedKeys: ['second'] })),
+    { id: 'delivery', sessionId: task, role: 'user', clientId: 'question-reply:answered:ask-1:hash', content: { text: 'Duplicate delivery' } });
+  assert.deepEqual(view.messages.map(row => row.id), ['card']);
+  assert.deepEqual(view.messages[0].questionHistory.items.map(item => [item.status, item.answers]), [['answered', ['Layout', 'History']], ['skipped', []]]);
+  setHistory(record('old', { question: 'Legacy?', reply: 'Yes', status: 'answered' }),
+    record('partial', { questions, status: 'answered', answers: { first: 'Layout' }, answeredBy: { kind: 'shared_member', displayName: 'Sample' } }),
+    record('withdrawn', { questions, status: 'cancelled', withdrawalReason: 'Covered elsewhere' }));
+  assert.deepEqual(view.messages[0].questionHistory.items[0].answers, ['Yes']);
+  assert.equal(view.messages[1].questionHistory.kind, 'partial');
+  assert.equal(view.messages[1].questionHistory.responder.displayName, 'Sample');
+  assert.equal(view.messages[2].questionHistory.items[0].status, 'withdrawn');
+  assert.equal(view.messages[2].questionHistory.reason, 'Covered elsewhere');
+
+  request.questions = [{ id: 'note', question: 'Optional note?' },
+    { id: 'region', question: 'Choose a region', answerConstraints: { required: true, choices: ['West'] }, options: [{ label: 'West' }] }];
+  app.ready = true;
+  let entries = [{ request }], decision;
+  app.invoke = async (channel, args) => {
+    if (channel === 'maker:get-pending-interactions') return entries;
+    assert.equal(channel, 'maker:resolve-interaction');
+    decision = args[1];
+    entries = [];
+    return { accepted: true };
+  };
+  await app.refreshCards(app.version);
+  app.editAnswer(request.requestId, 'note', null, false);
+  app.editAnswer(request.requestId, 'region', null, false);
+  assert.equal(view.cards[0].questions[1].skipped, false);
+  await assert.rejects(app.decide(request.requestId, 'answer'), /检查回答/);
+  app.editAnswer(request.requestId, 'region', 'West', true);
+  await app.decide(request.requestId, 'answer');
+  assert.deepEqual({ ...decision.answers }, { note: '', region: 'West' });
+  assert.deepEqual(decision.skippedKeys, ['note']);
+  entries = [{ request: { ...request, delivery: 'async' } }];
+  await app.refreshCards(app.version);
+  await app.decide(request.requestId, 'close');
+  assert.deepEqual(decision, { kind: 'ask_user_question', answers: {} });
+});
+
+// Tier 2. The history card and outbox must agree on the source and the canonical send id.
+// One partial question and a lost enqueue reply used to leave the phone unable to finish the answer.
+test('jump from a historical question and supplement only unanswered items through the task outbox', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, taskPage } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#late-question');
+  let view;
+  const app = new Workspace(state => { view = state; });
+  const task = 'question-task', req = 'request:42';
+  const row = (id, role, content) => ({ id, role, sessionId: task, clientId: 'client-' + id, content });
+  const history = [
+    row('original', 'assistant', '![original](original.png)'),
+    row('boundary', 'user', 'Next turn'),
+    row('other', 'assistant', '![other](other.png)'),
+    row('question', 'ask_user', {
+      requestId: req, status: 'answered', answers: { first: 'Done' }, skippedKeys: ['skip'],
+      questions: [{ id: 'first', question: 'Started?' }, { id: 'skip', question: 'Notes?' }, { id: 'remaining',
+        question: 'Which mode in original.png?', options: [{ label: 'Light' }], answerConstraints: { required: true, choices: ['Light'] } }]
+    })
+  ];
+  app.resetTask();
+  app.ready = true;
+  app.session = { id: 'owner' };
+  app.cache = { write: async () => {} };
+  app.deliverySupported = true;
+  app.show({ task, device: 'host', linked: true, draft: 'keep this draft' });
+  const publish = () => app.show({ messages: taskPage([...history].reverse(), task) });
+  const receipt = () => view.messages.find(r => r.id === 'question').questionHistory;
+  publish();
+  assert.deepEqual(receipt().source, { clientId: 'client-original', kind: 'image' });
+  assert.equal(app.revealQuestionMessage(receipt().source.clientId), 'original');
+  assert.equal(receipt().canFollowUp, true);
+  const input = [{ key: 'first', value: 'changed' }, { key: 'skip', value: 'also changed' }, { key: 'remaining', value: 'Light' }];
+  let fail = true, projections = 0;
+  const attempts = [], steers = [];
+  app.invoke = async (channel, args) => {
+    assert.equal(args[0], task);
+    if (channel === 'local-db:sessions:get') return { id: task, workingDir: '/fixture', agentKind: 'codex', planMode: true };
+    if (channel === 'maker:input:steer') { steers.push(args[1].clientId); return false; }
+    if (channel === 'maker:input:get-projection') {
+      projections++;
+      return { inputDeliveryVersion: 1, pendingQueue: [], deliveryReceipts: [{ clientId: attempts[0].clientId, state: 'unknown' }] };
+    }
+    assert.equal(channel, 'maker:input:enqueue');
+    attempts.push(args[1]);
+    if (fail) throw new Error('lost reply');
+    history.push({ ...row('supplement', 'user', JSON.parse(args[1].persistedContent)), clientId: args[1].clientId });
+    return { pendingQueue: [] };
+  };
+  await assert.rejects(app.sendQuestionFollowUp(task, 'question', [{ key: 'remaining', value: 'Other' }]));
+  assert.equal(attempts.length, 0);
+  app.show({ running: true });
+  await assert.rejects(app.sendQuestionFollowUp(task, 'question', input), /lost reply/);
+  fail = false;
+  await app.sendQuestionFollowUp(task, 'question', input);
+  assert.equal(projections, 1);
+  const display = '> Which mode in original.png?\n\nLight';
+  const expected = 'question-reply:followup:' + req + ':' + createHash('sha256').update(display).digest('hex');
+  assert.deepEqual(attempts.map(item => item.clientId), [expected, expected]);
+  assert.deepEqual(steers, [expected, expected]);
+  assert.equal(attempts[1].chatMessage.content, display);
+  assert.equal(JSON.parse(attempts[1].persistedContent).text, display);
+  assert.ok(attempts[1].text.startsWith(display) && attempts[1].text.includes('<cindy_question_context>'));
+  assert.equal(attempts[1].createOpts.planMode, false);
+  assert.equal(view.draft, 'keep this draft');
+  publish();
+  assert.deepEqual(receipt().items.map(item => item.status), ['answered', 'skipped', 'unanswered']);
+  assert.deepEqual(receipt().followUp, { status: 'sent', clientId: expected });
+  assert.equal(app.revealQuestionMessage(receipt().followUp.clientId), 'supplement');
+  await app.sendQuestionFollowUp(task, 'question', input);
+  assert.equal(attempts.length, 2);
+  await assert.rejects(app.sendQuestionFollowUp('other-task', 'question', input));
+
+  const request = { requestId: 'context-only', kind: 'ask_user_question', delivery: 'async', questions: [{ question: 'Ready?' }] };
+  history.push(row('turn', 'user', 'New question'), row('origin', 'assistant', 'Starting here'),
+    row('anchor', 'ask_user', { ...request, status: 'pending' }));
+  publish();
+  app.push('maker:interaction-request', { request, persistId: 'anchor' });
+  assert.equal(view.cards[0].persistId, 'anchor');
+  assert.equal(view.cards[0].source, undefined);
+  app.push('maker:event', { persistId: 'after', event: { type: 'text', data: { text: 'Continuing while the question is open', isFullText: true } } });
+  assert.deepEqual(view.cards[0].source, { clientId: 'client-origin', kind: 'context' });
+  assert.equal(app.revealQuestionMessage(view.cards[0].source.clientId), 'origin');
+  history.splice(history.findIndex(r => r.id === 'origin'), 1);
+  publish();
+  assert.deepEqual(view.cards[0].source, { clientId: 'client-anchor', kind: 'context' });
+  assert.equal(app.revealQuestionMessage(view.cards[0].source.clientId), 'anchor');
+  assert.equal(view.messages.find(r => r.id === 'anchor').questionHistory.origin, true);
+
+  history.push(row('image-turn', 'user', 'See the generated image'),
+    { ...row('tool', 'tool_use', { toolName: 'image', input: {} }), toolUseId: 'call' },
+    { ...row('result', 'tool_result', { xdt_media_produced: ['xdt-image://sample/tool.png'] }), toolUseId: 'call' },
+    row('image-question', 'ask_user', { status: 'answered', question: 'Which one in tool.png?', reply: 'Left' }));
+  app.show({ running: false });
+  publish();
+  const imageTarget = view.messages.find(r => r.id === 'image-question').questionHistory.source;
+  assert.deepEqual(imageTarget, { clientId: 'client-tool', kind: 'image' });
+  assert.ok(!view.messages.some(r => r.clientId === 'client-tool'));
+  assert.ok(app.revealQuestionMessage(imageTarget.clientId));
+  assert.equal(view.messages.find(r => r.clientId === 'client-tool').workStep, true);
+});
+
+test('expanded task work pairs receipts and keeps individual disclosures through live updates', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, taskPage } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#expanded-work');
+  let view;
+  const ws = new Workspace(value => { view = value; });
+  const records = [];
+  const add = (id, role, content, toolUseId) => records.push({ id, clientId: 'c-' + id, role, content, toolUseId,
+    sessionId: 'task', createdAt: new Date(1000 * (records.length + 1)).toISOString() });
+  const publish = running => ws.show({ device: 'host', task: 'task', running,
+    messages: taskPage([...records].reverse(), 'task') });
+  add('ask', 'user', 'Check the sample');
+  add('read', 'tool_use', { toolName: 'Read', input: { file_path: 'sample.txt' } }, 'read-id');
+  add('note', 'thinking', { text: '**Reviewing** the sample.\nA second line.' });
+  add('done', 'tool_result', 'The file mentions an error in a historical example.', 'read-id');
+  add('cmd', 'tool_use', { toolName: 'Bash', input: { command: 'sample-check --brief' } }, 'cmd-id');
+  publish(true);
+  const work = () => view.messages.find(row => row.role === 'work');
+  ws.toggleWork(work().id);
+  const steps = () => view.messages.filter(row => row.workStep);
+  assert.deepEqual(steps().map(row => row.id), ['read','note','cmd']);
+  assert.deepEqual([steps()[0].status,steps()[2].status], ['done','running']);
+  assert.match(steps()[0].title, /sample.txt/);
+  assert.equal(view.messages.some(row => row.id === 'done'), false);
+  ws.toggleWork('cmd');
+  records.find(row => row.id === 'cmd').id = 'stored-cmd'; // Host replaces the live id, retaining the client id.
+  add('error', 'tool_result', 'Error: sample is missing', 'cmd-id');
+  publish(true);
+  assert.equal(steps()[2].status, 'error');
+  assert.equal(steps()[2].expanded, true);
+  assert.match(steps()[2].workOutput, /sample is missing/);
+  assert.match(steps()[2].detail, /sample-check/);
+  assert.deepEqual(ws.searchTask('sample is missing'), ['stored-cmd']);
+  ws.toggleWork(work().id);
+  assert.equal(steps().length, 0);
+  add('final', 'assistant', 'Finished.');
+  publish(false);
+  ws.toggleWork(work().id);
+  assert.deepEqual(steps().map(row => row.id), ['read','note','stored-cmd']);
+  assert.ok(view.messages.some(row => row.id === 'final' && row.actions));
+});
+
+// Integration: login can replace visible roster rows while two avatar reads are in flight.
+// Skipping two retired views must leave both download slots available for the visible row.
+test('roster changes during login do not stall the companion avatar queue', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#portrait-queue');
+  const app = new Workspace(() => {}, true);
+  const rows = Array.from({ length: 5 }, (_, i) => ({ key: String(i), cloudImage: 'https://fixture.invalid/photo-' + i }));
+  app.session = { id: 'owner' };
+  app.state.companions = rows;
+  app.companions = new Companions(app);
+  const reads = [];
+  app.cache = { read: async key => { reads.push(key[2]); return 'cached-photo'; } };
+  let oldRowsVisible = true;
+  const photos = rows.map((row, i) => app.companionAvatar(row, () => (i !== 2 && i !== 3) || oldRowsVisible));
+  oldRowsVisible = false;
+  const settled = await Promise.race([Promise.all(photos), new Promise(resolve => setImmediate(() => resolve('queue stalled')))]);
+  assert.deepEqual(settled, ['cached-photo', 'cached-photo', '', '', 'cached-photo']);
+  assert.deepEqual(reads, [rows[0].cloudImage, rows[1].cloudImage, rows[4].cloudImage]);
+});
+
+async function until(predicate) {
+  for (let i = 0; i < 300; i++) {
+    if (predicate()) return;
+    // real-wait: the relay reconnect and subscription fixtures publish from the controller's real timers.
+    await pause(25);
+  }
+  assert.fail('Expected application state was not reached');
+}
+
+test('restore login and delivery on relaunch, then open the bound host or cloud companion conversation', async t => {
+  const jwt = 'test.' + Buffer.from(JSON.stringify({exp: Date.now()/1000 + 3600})).toString('base64url') + '.test';
+  const login = { status: 'ok', accessToken: jwt, refreshToken: 'fixture', membership: { id: 'account', displayName: 'Fixture', email: 'fixture@example.invalid', avatarUrl: 'https://fixture.invalid/avatar' } };
+  const host = { id: 'task', workingDir: '/fixture', title: 'Fixture task', agentKind: 'codex', model: 'fixture' };
+  const rows = [{ id: 'first', sessionId: 'task', content: {text: 'existing'} }];
+  const secrets = new Map();
+  let homeSnapshotRace = false;
+  const actor = '10000000-0000-4000-8000-000000000001', room = '08fd0aa5-94d7-4d86-ae90-7d77291d786c';
+  const groupId = '30000000-0000-4000-8000-000000000003';
+  const hiddenId = '40000000-0000-4000-8000-000000000004';
+  const self = '50000000-0000-4000-8000-000000000005';
+  const groupRoom = { id: groupId, name: 'Writer', kind: 'group', state: 'joined', created_at: '2026-01-01T00:00:00Z', head: '53' };
+  const groupPost = { seq: '51', content: [{type:'text',text:'Latest group post'}], createdAt: '2026-02-01T00:00:00Z' };
+  const topicReply = { seq: '53', threadRootId: 'topic', content: [{type:'text',text:'Reply inside a topic'}], createdAt: '2026-02-02T00:00:00Z' };
+  let groupMessages = [topicReply, { seq: '52', deleted: true }, groupPost];
+  let mainPageUnavailable = false;
+  let mainPageReads = 0;
+  let readerName = 'Reader';
+  let joined = true, snapshotUnavailable = false;
+  const unrelatedRooms = Array.from({length: 100}, (_, i) => ({ id: '60000000-0000-4000-8000-' + String(i).padStart(12, '0'), kind: 'direct', state: 'joined' }));
+  const ref = { collectionId: 'teammates', kind: 'bot', id: 'writer' };
+  let quotedInput, localGroupInput;
+  let canonical = 'buddy-session', cloudReads = 0, delayedCloud;
+  const blobAvatar = 'cindy-media://blobs/' + 'b'.repeat(64) + '.png';
+  const publicPhoto = 'https://fixture.invalid/avatar.png';
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRZkAAAAASUVORK5CYII=', 'base64');
+  let avatarFetches = 0, publicFetches = 0, publicPhotoReady = false, photoTimeout = false;
+  const buddyResource = () => ({ ref, display: { title: 'Writer', preview: 'Hosted recent message', timestamp: Date.parse('2026-01-20T00:00:00Z'), avatar: { kind: 'media', value: blobAvatar, fallbackText: 'W' } }, links: [{ rel: 'conversation',
+    target: { kind: 'session', sessionId: canonical } }] });
+  let phoneName = 'Cindy HarmonyOS';
+  let socket, authorizeUrl, exchanges = 0, count = 0, subscriptions = 0, refreshes = 0;
+  globalThis.harmonyPorts = {
+    homeDisplayPreferences: () => ({ getSync: (_key, fallback) => fallback }),
+    downloadAvatarBytes: async address => {
+      if ([publicPhoto + '?group', publicPhoto + '?sixth'].includes(address)) return png;
+      assert.equal(address, publicPhoto); publicFetches++;
+      if (photoTimeout) throw Object.assign(new Error('connection timed out'), { code: 2300028 });
+      return publicPhotoReady ? png : Buffer.from('<html>not an image</html>');
+    },
+    accountUrl: 'https://fixture.invalid', directoryUrl: '/devices', relayUrl: 'wss://fixture.invalid',
+    deviceIdentity: async () => 'phone', saveSession: async (s,k='session') => { secrets.set(k,s); }, readSession: async (k='session') => secrets.get(k),
+    async patchSelfName(id, value, token) {
+      assert.equal(id, 'phone'); assert.equal(token, jwt);
+      phoneName = value ?? 'Cindy HarmonyOS'; return {deviceId:id, name:phoneName};
+    },
+    async request(url, body, token) {
+      if (url.endsWith('/v1/me')) return { actor: { id: self, kind: 'human' }, capabilities: { companionHome: true, conversationListStateVersion: 1 } };
+      if (url.endsWith('/v1/conversation-list-state?limit=100')) return [{ conversationId: hiddenId, hidden: true, revision: 1 }];
+      if (url.endsWith('/v1/conversations?limit=100')) return unrelatedRooms;
+      if (url.endsWith('/v1/conversations?limit=100&after=' + unrelatedRooms.at(-1).id)) return [
+        ...(joined ? [groupRoom] : []), { ...groupRoom, id: hiddenId }, { id: room, kind: 'direct', state: 'joined', head: '1' }];
+      if (url.endsWith('/' + groupId + '/snapshot') && snapshotUnavailable) throw Object.assign(new Error('Offline'), { httpStatus: 503 });
+      if (url.endsWith('/' + groupId + '/snapshot')) return { room: { ...groupRoom, topic: 'Topic', description: 'About the group' }, members: [
+        { id: actor, kind: 'bot', name: 'Mimi', state: 'joined', groupAvatar: publicPhoto + '?group', avatar: '🐱' },
+        { id: self, kind: 'human', name: 'Me', state: 'joined', role: 'owner', avatar: '🌱' },
+        ...unrelatedRooms.slice(0, 4).map(({ id }, i) => ({ id, kind: 'human', name: i === 0 ? readerName : 'Reader', state: 'joined', avatar: i === 3 ? publicPhoto + '?sixth' : null })),
+        { id: hiddenId, kind: 'human', name: 'Former member', state: 'left' }], messages: groupMessages };
+      if (url.endsWith('/' + groupId + '/messages?limit=20')) {
+        mainPageReads++;
+        if (mainPageUnavailable) throw new Error('transient group history read failure');
+        return [groupPost];
+      }
+      if (url.includes('/' + groupId + '/messages?')) {
+        assert.equal(body, undefined);
+        if (url.endsWith('&before=2')) return [{ id: 'm1', seq: '1', authorId: actor, author: { name: 'Mimi' }, content: [{ type: 'text', text: 'first' }] }];
+        return Array.from({length: 100}, (_, i) => ({ id: 'm' + (101-i), seq: String(101-i), authorId: i === 0 ? self : actor,
+          author: { name: i === 0 ? 'Me' : 'Global bot name' }, content: [{ type: 'text', text: 'turn ' + i }] }));
+      }
+      if (url.endsWith('/' + room + '/messages?limit=1')) return [{ seq:'1', content:[{type:'text', text:'Cloud transcript'}] }];
+      if (url.endsWith('/v1/actors')) return [
+        { id: actor, externalId: 'cloud', kind: 'bot', homeDeviceId: 'offline', name: 'Writer', avatar: publicPhoto },
+        { id: room, externalId: 'writer', kind: 'bot', homeDeviceId: 'host', name: 'Writer' },
+        { id: room, externalId: 'deleted', kind: 'bot', disabled: true, homeDeviceId: 'offline', name: 'Gone' },
+      ];
+      if (url.endsWith('/v1/conversations')) {
+        if (body.participants[0] === room) {
+          assert.equal(body.operationId, 'companion-room:' + room);
+          return { id: roomUuid(713) };
+        }
+        assert.deepEqual(body.participants, [actor]);
+        assert.equal(body.operationId, 'companion-room:' + actor);
+        return { id: room };
+      }
+      if (url.endsWith('/v1/conversations/' + roomUuid(713) + '/messages?limit=100')) return [];
+      if (url.endsWith('/v1/conversations/' + room + '/messages?limit=100')) {
+        cloudReads++;
+        if (delayedCloud) await delayedCloud;
+        return [{ id: 'first-cloud', authorId: actor, seq: '1', content: [{ type: 'text', text: 'Cloud transcript' }] }];
+      }
+      if (url.endsWith('/sso/discovery')) return { region:'cn', orgName:'Fixture',
+        connections:[{connectionId:'fixture',connectionName:'Test SAML'}] };
+      if (url.endsWith('/token')) {
+        exchanges++;
+        assert.equal(body.code, 'one-use');
+        assert.equal(createHash('sha256').update(body.codeVerifier).digest('base64url'), authorizeUrl.searchParams.get('code_challenge'));
+        return login;
+      }
+      if (url.endsWith('/providers')) return { region: 'cn', phone: true };
+      if (url.endsWith('/request-code')) { assert.equal(body.locale, 'zh-CN'); return { status: 'sent' }; }
+      if (url.endsWith('/verify-code')) return login;
+      if (url.endsWith('/refresh')) { assert.equal(body.refreshToken, 'fixture'); refreshes++; return login; }
+      assert.equal(url, '/devices'); assert.equal(token, jwt);
+      return { devices: [{deviceId:'phone',isSelf:true,name:phoneName}, {deviceId:'host',name:'Desktop',online:true,remoteControlEnabled:true}] };
+    },
+    createSocket(url, headers) {
+      assert.equal(headers.authorization, 'Bearer ' + jwt);
+      const events = new Map();
+      function emit(kind, ...args) { for (const cb of events.get(kind) || []) cb(...args); }
+      function received(frame) { emit('message', JSON.stringify({v:1, ...frame})); }
+      socket = {
+        on(kind, fn) { events.set(kind, [...events.get(kind) || [],fn]); },
+        close() { emit('close', 1006); },
+        push(channel,payload) { received({kind:'push',src:'host',payload:{channel,payload}}); },
+        send(raw) {
+          const frame = JSON.parse(raw);
+          queueMicrotask(() => {
+            const reply = (kind,payload) => received({kind,id:frame.id,src:'host',dst:'phone',payload});
+            if (frame.kind === 'hello') return reply('hello-ack',{serverProtocolVersion:1,deviceId:'phone',userId:'account'});
+            if (frame.kind === 'link-open') return reply('link-accept',{appVersion:'fixture',allowlistHash:'fixture'});
+            if (frame.kind !== 'invoke') return;
+            const {channel,args} = frame.payload;
+            let result;
+            switch (channel) {
+              case 'device-link:media:fetch':
+                if (args[0].url === blobAvatar) {
+                  avatarFetches++;
+                  assert.deepEqual(args, [{ url: blobAvatar, thumbnail: true, prepareOnly: false }]);
+                } else {
+                  assert.equal(frame.dst, 'host');
+                  assert.equal(args[0].url, 'cindy-media://blobs/' + 'e'.repeat(64) + '.png');
+                  assert.equal(args[0].prepareOnly, !args[0].thumbnail);
+                }
+                result = { size: png.length, mimeType: 'image/png', inlineBase64: png.toString('base64') }; break;
+              case 'maker:remote-resources:manifest':
+                result = {collections: [{ id: 'bot-groups', resourceKind: 'bot-group' }]}; break;
+              case 'maker:remote-resources:list':
+                if (args[0].collectionId === 'bot-groups') {
+                  result = { items: [groupId, hiddenId, 'legacy'].map(id => ({ ref: { collectionId: 'bot-groups', kind: 'bot-group', id },
+                    display: { title: 'Writer', subtitle: 'Local member', preview: 'Local recent message', timestamp: 4 }, links: [{ rel: 'member', target: {kind:'resource', ref}, label:'Writer' }] })) }; break;
+                }
+                assert.equal(args[0].collectionId, 'teammates');
+                result = { items: [buddyResource()] }; break;
+              case 'maker:remote-resources:invoke':
+                assert.equal(args[0].actionId, 'send');
+                assert.equal(args[0].resourceRef.id, 'legacy');
+                localGroupInput = args[0].input;
+                break;
+              case 'maker:remote-resources:get':
+                if (args[0].ref.kind === 'bot-group') {
+                  assert.equal(args[0].ref.id, 'legacy');
+                  result = { ref: args[0].ref, blocks: [{ primitive: 'bot-group-chat', data: { id: 'legacy', name: 'Writer',
+                    topic: 'Local topic', members: [{ botId: 'writer', name: 'Writer' }, { botId: 'other', name: 'Other', avatar: '🌿' }], messages: [{ id: 'local', sequence: 1, kind: 'message', authorKind: 'bot', authorName: 'Bot',
+                      content: 'local history', createdAt: 23 }, { id: 'local-photo-row', sequence: 2, kind: 'message',
+                      authorKind: 'bot', authorName: 'Bot', content: '', createdAt: 24, attachments: [
+                        {id:'photo',name:'image.png',category:'image',mimeType:'image/png',url:'cindy-media://blobs/' + 'e'.repeat(64) + '.png'}
+                      ] }] } }] }; break;
+                }
+                assert.deepEqual(args[0].ref, ref);
+                result = buddyResource(); break;
+              case 'maker:schedule:list': result = []; break;
+              case 'maker:schedule:list-sidebar-index-runs': result = {runs:[]}; break;
+              case 'maker:list-active':
+                result = {format:'active-sessions-v2',sessions:[]};
+                if (homeSnapshotRace) {
+                  homeSnapshotRace = false;
+                  socket.push('local-db:sessions:activity', {sessionId:'task',phase:'needs-interaction',attention:true});
+                }
+                break;
+              case 'maker:get-pending-interactions': result = []; break;
+              case 'maker:goal:get-status': result = null; break;
+              case 'maker:input:get-projection': result = {inputDeliveryVersion:1, deliveryReceipts:(args[1]?.deliveryClientIds || []).map(id => ({
+                clientId: id, state: rows.some(r => r.id === id) ? 'accepted' : 'unknown'
+              }))}; break;
+              case 'local-db:sessions:list': result = [host]; break;
+              case 'sidebar-settings:get-project-aliases': result = { platform: 'darwin', aliases: [] }; break;
+              case 'local-db:sessions:get': result = args[0] === 'task' ? host : { ...host, id: args[0], source: 'bot', status: 'active' }; break;
+              case 'local-db:messages:list': result = rows.slice().reverse(); break;
+              case 'device-link:unsubscribe': break;
+              case 'device-link:subscribe': subscriptions++; break;
+              case 'maker:input:enqueue':
+                if (args[0] === 'buddy-session') { quotedInput = JSON.parse(args[1].persistedContent); break; }
+                count++;
+                assert.equal(args[0],host.id);
+                rows.push({id:args[1].clientId,sessionId:'task',content:args[1].persistedContent});
+                socket.close(); // accepted by host, response lost
+                return;
+              default: assert.fail('Unexpected invoke ' + channel);
+            }
+            reply('invoke-result',{ok:true,result:result ?? null});
+          });
+        }
+      };
+      setTimeout(() => emit('open'),0);
+      return socket;
+    }
+  };
+  const { Workspace, receiveWant, matchingCompanions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+  let state;
+  let app = new Workspace(s => { state = s; });
+  t.after(() => { app.client?.stop(); delete globalThis.harmonyPorts; });
+  await app.init({});
+  app.setLocale('zh-Hans');
+  await app.code('fixture');
+  await assert.rejects(app.login('fixture', '12345'), /六位/);
+  await app.login('fixture','123456');
+  await until(() => state?.relay === 'online' && state?.devices.length);
+  assert.equal(state.selfName, 'Cindy HarmonyOS');
+  await app.renameSelf('  Test Harmony  '); assert.equal(state.selfName, 'Test Harmony');
+  await app.devices(); assert.equal(state.selfName, 'Test Harmony');
+  await assert.rejects(app.renameSelf('  '));
+  await app.renameSelf(null); assert.equal(state.selfName, 'Cindy HarmonyOS');
+  await app.openDevice('host');
+  await app.openTask('task');
+  assert.equal(state.messages[0].title,'existing');
+  rows.push(
+    {id:'own-message',sessionId:'task',role:'user',content:'own'},
+    {id:'guest-message',sessionId:'task',role:'user',content:'guest',agentMeta:{sharedTaskAuthor:{accountId:'guest',displayName:'Guest'}}},
+  );
+  await app.history(app.version);
+  assert.equal(state.messages.find(m => m.id === 'own-message').ownBubble, true);
+  assert.equal(state.messages.find(m => m.id === 'guest-message').ownBubble, false);
+  rows.splice(-2);
+  await app.history(app.version);
+  // The legacy history page also supersedes a live prefix by clientId.
+  socket.push('maker:event',{sessionId:'task',persistId:'older-block',event:{type:'text',data:{text:'Read',isFinal:false}}});
+  rows.push({id:'stored-block', clientId:'older-block', sessionId:'task', role:'assistant', content:'Reading files'});
+  await app.history(app.version);
+  socket.push('maker:event',{sessionId:'task',persistId:'older-block',event:{type:'text',data:{text:'Read',isFinal:false,isFullText:true}}});
+  assert.deepEqual(state.messages.filter(m => m.title.startsWith('Read')).map(m => m.title), ['Reading files']);
+  assert.equal(state.live, '');
+  rows.pop();
+  await app.history(app.version);
+  socket.push('maker:event',{sessionId:'task',event:{type:'text',data:{text:'partial'}}});
+  assert.equal(state.live,'partial');
+  await assert.rejects(app.send('one input'));
+  rows.push({id:'reply',sessionId:'task',content:{text:'finished while offline'}});
+  await until(() => state.messages.length === 3);
+  assert.deepEqual(state.messages.map(m => m.title),['existing','one input','finished while offline']);
+  assert.equal(subscriptions,2);
+  assert.equal(count,1);
+  app.client.stop();
+  // A newer activity push must survive a delayed list snapshot, and a later read
+  // acknowledgement must clear the terminal dot without another list request.
+  host.pinnedAt = '2026-01-02T00:00:00Z';
+  homeSnapshotRace = true;
+  app = new Workspace(s => { state = s; }, true);
+  await app.init({});
+  await until(() => state?.linked && state.tasks.length);
+  assert.equal(state.tasks[0].pinnedAt, host.pinnedAt);
+  assert.equal(state.tasks[0].project, '/fixture');
+  assert.equal(state.tasks[0].rightStatus, 'awaiting');
+  for (const [phase, attention, expected] of [
+    ['running',false,'running'], ['error',true,'error'], ['completed',true,'done'], ['completed',false,'time'],
+  ]) {
+    socket.push('local-db:sessions:activity', {sessionId:'task',phase,attention});
+    assert.equal(state.tasks[0].rightStatus, expected);
+  }
+  await app.openTask('task');
+  assert.equal(refreshes,1);
+  assert.equal(state.accountEmail, login.membership.email);
+  assert.equal(state.accountAvatar, login.membership.avatarUrl);
+  assert.equal(secrets.get('session').email, undefined);
+  assert.equal(state.messages.at(-1).title,'finished while offline');
+  assert.equal(count,1);
+
+  // Tier 1: a bot's canonical session can be outside the bounded task list.
+  // Same-name hosted/cloud rows must open their own history; a rebind fences sends.
+  await app.back();
+  // Production companion entry, integration tier: duplicate names/host copies, hidden membership, page older and late responses.
+  // The old roster only returned bots; two extra mixed rows must be independently readable.
+  await app.refreshCompanions();
+  assert.equal(state.companions.length, 4);
+  const group = state.companions[0];
+  assert.deepEqual(state.companions.map(row => row.id), [groupId, 'writer', 'legacy', 'cloud']);
+  assert.deepEqual(matchingCompanions(state.companions, 'Local member', 'host').map(row => row.id), ['legacy']);
+  assert.deepEqual(matchingCompanions(state.companions, 'ｍＩＭＩ', 'host').map(row => row.id), [groupId]);
+  assert.equal(matchingCompanions(state.companions, 'writer', '').length, 4);
+  assert.equal(state.companions.filter(row => row.id === groupId).length, 1);
+  assert.ok(!state.companions.some(row => row.id === hiddenId));
+  const localGroup = state.companions.find(row => row.id === 'legacy');
+  // Integration: the home row used to discard both the portrait members and the last message.
+  assert.equal(group.preview, 'Latest group post');
+  assert.equal(group.updated, Date.parse(groupPost.createdAt));
+  assert.equal(mainPageReads, 0);
+  // A topic-only snapshot must keep the public post and its timestamp without fetching a page on each update.
+  groupMessages = [topicReply];
+  groupRoom.head = '54';
+  mainPageUnavailable = true;
+  readerName = 'Renamed reader';
+  await app.refreshCompanions();
+  const partialGroup = state.companions.find(row => row.id === groupId);
+  assert.equal(partialGroup.faces[2].title, readerName);
+  assert.deepEqual(partialGroup.faces[0], group.faces[0]);
+  assert.equal(partialGroup.preview, group.preview);
+  assert.equal(mainPageReads, 1);
+  mainPageUnavailable = false;
+  readerName = 'Reader';
+  for (const head of ['54', '55']) {
+    groupRoom.head = head;
+    await app.refreshCompanions();
+    const refreshed = state.companions.find(row => row.id === groupId);
+    assert.deepEqual([refreshed.preview, refreshed.updated], [group.preview, group.updated]);
+    assert.equal(mainPageReads, 2);
+  }
+  groupRoom.head = '56';
+  groupMessages = [{ ...groupPost, seq: '56', content: [{type:'text',text:'New main post'}] }];
+  await app.refreshCompanions();
+  assert.equal(state.companions.find(row => row.id === groupId).preview, 'New main post');
+  assert.equal(mainPageReads, 2);
+  assert.deepEqual(group.faces.slice(0, 2).map(face => face.cloudImage || face.avatar), [publicPhoto + '?group', '🌱']);
+  assert.equal(await app.companionAvatar(group.faces[0], () => true), 'data:image/png;base64,' + png.toString('base64'));
+  assert.equal(localGroup.faces[0].avatarImage, blobAvatar);
+  assert.equal(localGroup.preview, 'Local recent message');
+  assert.equal(state.companions.find(row => row.actor === actor).preview, 'Cloud transcript');
+  assert.equal(state.companions.find(row => row.id === 'writer').preview, 'Hosted recent message');
+  await app.openCompanion(localGroup.key);
+  assert.equal(state.cloudMessages[0].title, 'local history');
+  assert.equal(state.cloudMessages[0].createdAt, new Date(23).toISOString());
+  // A device-backed group has its own computer and no selected task. Its image must resolve through that peer.
+  assert.equal(state.cloudMessages[1].title, '');
+  assert.equal(await app.roomThumbnail('local-photo-row', 'photo', () => true), 'data:image/png;base64,' + png.toString('base64'));
+  assert.equal((await app.roomFile('local-photo-row','photo')).url, 'data:image/png;base64,' + png.toString('base64'));
+  assert.equal(state.cloudProfile.topic, 'Local topic');
+  assert.deepEqual(state.cloudProfile.members.map(member => member.title), ['Writer', 'Other']);
+  assert.equal(state.cloudProfile.members[0].avatarImage, blobAvatar);
+  assert.equal(state.cloudProfile.members[1].avatar, '🌿');
+  await app.sendRoom('local reply', ['writer'], [], '');
+  assert.equal(localGroupInput.text, 'local reply');
+  assert.deepEqual(localGroupInput.mentions.botIds, ['writer']);
+  assert.ok(localGroupInput.clientId);
+  await assert.rejects(app.sendRoom('', [], [{ id: 'unsupported', name: 'image' }], ''), /附件/);
+  app.closeCloudCompanion();
+  await app.openCompanion(group.key);
+  // The composite portrait shows five people. The profile must include every joined identity,
+  // even when display names repeat, and allow its visible sixth member's photo.
+  assert.equal(group.faces.length, 5);
+  assert.equal(state.cloudProfile.topic, 'Topic');
+  assert.equal(state.cloudProfile.description, 'About the group');
+  assert.deepEqual(state.cloudProfile.members.map(m => m.title), ['Mimi', 'Me', 'Reader', 'Reader', 'Reader', 'Reader']);
+  assert.equal(new Set(state.cloudProfile.members.map(m => m.key)).size, 6);
+  assert.equal(state.cloudProfile.members[1].role, 'owner');
+  const sixth = state.cloudProfile.members[5];
+  assert.equal(await app.companionAvatar(sixth, () => true), 'data:image/png;base64,' + png.toString('base64'));
+  assert.equal(state.cloudMessages.length, 100);
+  assert.equal(state.cloudMessages.at(-1).role, 'user');
+  assert.equal(state.cloudMessages[0].author, 'Mimi');
+  await app.cloudHistory(true);
+  assert.equal(state.cloudMessages[0].title, 'first');
+  assert.equal(state.cloudOlder, false);
+  groupRoom.revision = 2;
+  snapshotUnavailable = true;
+  await app.refreshCompanions();
+  assert.equal(state.cloudCompanion.key, group.key);
+  assert.equal(state.cloudProfile, undefined);
+  assert.equal(await app.companionAvatar(sixth, () => true), '');
+  snapshotUnavailable = false;
+  await app.retryGroupProfile();
+  assert.equal(state.cloudProfile.members.length, 6);
+  joined = false;
+  await app.refreshCompanions();
+  assert.equal(state.cloudCompanion, undefined);
+  assert.deepEqual(state.cloudMessages, []);
+  assert.ok(!state.companions.some(row => row.id === groupId));
+  assert.equal(state.cloudProfile, undefined);
+  assert.equal(await app.companionAvatar(sixth, () => true), '');
+  assert.equal(await app.companionAvatar(group.faces[0], () => true), '');
+  const hosted = state.companions.find(row => row.host === 'host' && !row.group);
+  const cloud = state.companions.find(row => row.actor === actor);
+  assert.equal(hosted.title, cloud.title);
+  // A hosted custom portrait and an offline buddy's public photo must both
+  // reach the native image view. A bad CDN response must not pollute its cache.
+  const visible = () => true, image = 'data:image/png;base64,' + png.toString('base64');
+  assert.equal(await app.companionAvatar(hosted, () => false), '');
+  assert.deepEqual(await Promise.all([app.companionAvatar(hosted, visible), app.companionAvatar(hosted, visible)]), [image, image]);
+  assert.equal(await app.companionAvatar(hosted, visible), image);
+  assert.equal(avatarFetches, 1);
+  assert.equal(await app.companionAvatar(cloud, visible), '');
+  // A visible portrait must recover from a transient first fetch without scrolling.
+  // Concurrent views share each read, and a hidden consumer must not receive it.
+  await t.test('recover visible portraits after login', async sub => {
+    sub.mock.timers.enable({ apis: ['setTimeout'] });
+    photoTimeout = true;
+    let onScreen = true;
+    const left = app.companionAvatar(cloud, () => onScreen);
+    const stayed = app.companionAvatar(cloud, visible);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(publicFetches, 2);
+    onScreen = false;
+    photoTimeout = false;
+    publicPhotoReady = true;
+    sub.mock.timers.tick(5000);
+    assert.deepEqual(await Promise.all([left, stayed]), ['', image]);
+  });
+  assert.equal(await app.companionAvatar(cloud, visible), image);
+  assert.equal(publicFetches, 3);
+  assert.ok(!state.tasks.some(row => row.id === canonical));
+  // The host stores call transcripts in metadata with an empty assistant body.
+  // Exercise the actual companion entry (integration), including an empty call.
+  const call = { version: 1, callId: 'call', startedAt: 1000, endedAt: 62000, turns: [], handoffs: [] };
+  const callRow = { id: 'empty-call', sessionId: canonical, role: 'assistant', content: '', agentMeta: { voiceCall: call } };
+  rows.push(callRow, { ...callRow, id: 'spoken-call', agentMeta: { voiceCall: { ...call,
+    turns: [{ id: 'u', role: 'user', text: 'fixture question', complete: true, createdAt: 1001 },
+      { id: 'a', role: 'assistant', text: 'fixture reply', complete: true, createdAt: 1002 }],
+    handoffs: [{ id: 'task', inputId: 'u', state: 'accepted', text: 'fixture question' }] } } });
+  // An empty assistant marker after the call must not displace the voice preview on the homepage.
+  rows.push({ id: 'blank-after-call', sessionId: canonical, role: 'assistant', content: '' });
+  await app.loadCompanionCall(hosted.key);
+  assert.equal(state.companions.find(row => row.key === hosted.key).recentCall, true);
+  await app.openCompanion(hosted.key);
+  assert.deepEqual(state.messages.map(row => row.id), ['spoken-call']);
+  assert.deepEqual(state.messages[0].voiceCall.lines.map(line => [line.role, line.text, line.status]), [
+    ['user', 'fixture question', 'accepted'], ['assistant', 'fixture reply', undefined],
+  ]);
+  assert.equal(state.task, canonical);
+  assert.deepEqual(state.taskCompanion, { ...hosted, recentCall: true });
+  rows.push({ id: 'quote-source', clientId: 'stable-client-id', sessionId: canonical, role: 'user',
+    content: { text: 'existing question' }, createdAt: '2026-01-02T00:00:00Z' });
+  await app.history(app.version);
+  app.quoteCompanion('quote-source');
+  assert.equal(state.companionQuote.clientId, 'stable-client-id');
+  await app.send('reply');
+  assert.deepEqual(quotedInput.replyQuote, { role: 'user', clientId: 'stable-client-id', excerpt: 'existing question' });
+  assert.equal(state.companionQuote, undefined);
+  canonical = 'moved';
+  await assert.rejects(app.send('should not dispatch'), /伙伴会话已变更/);
+  assert.equal(count, 1);
+  await app.back();
+  await app.openCompanion(cloud.key);
+  assert.equal(state.taskCompanion, undefined);
+  assert.deepEqual(state.cloudCompanion, cloud);
+  assert.equal(state.cloudMessages[0].title, 'Cloud transcript');
+  assert.equal(state.task, '');
+  let resumeCloud;
+  delayedCloud = new Promise(resolve => { resumeCloud = resolve; });
+  const refreshCloud = app.cloudHistory(false);
+  await until(() => cloudReads === 2);
+  app.closeCloudCompanion();
+  resumeCloud();
+  await refreshCloud;
+  assert.deepEqual(state.cloudMessages, []);
+  assert.equal(state.cloudCompanion, undefined);
+  // On cold launch the cloud roster can reach the phone before the online computer's list.
+  const hostBots = app.home.peers.get(hosted.host).bots;
+  const onlineRows = hostBots.rows;
+  hostBots.rows = [];
+  await app.openCompanion(hosted.key);
+  assert.equal(state.cloudCompanion.key, hosted.key);
+  app.closeCloudCompanion();
+  hostBots.rows = onlineRows;
+  app.companions.publish();
+  assert.equal(state.task, '');
+  hostBots.rows = [];
+  await app.openCompanion(hosted.key);
+  hostBots.rows = onlineRows;
+  app.companions.publish();
+  await until(() => state.task === canonical && state.taskCompanion?.key === hosted.key);
+  assert.equal(state.cloudCompanion, undefined);
+  await app.logout();
+  assert.deepEqual(state.companions, []);
+  assert.equal(secrets.get('session'),null);
+  assert.equal(state.accountEmail, '');
+  assert.equal(state.accountAvatar, '');
+
+  // Cold-start callback: same native launch event and a newly created page owner.
+  app = new Workspace(s => { state = s; });
+  await app.init({ startAbility: async want => { authorizeUrl = new URL(want.uri); } });
+  app.setLocale('en-US');
+  await app.discover('fixture');
+  assert.equal(authorizeUrl.searchParams.get('ui_locale'), 'en');
+  const stateKey = authorizeUrl.searchParams.get('client_state');
+  assert.equal(authorizeUrl.searchParams.get('redirect_uri'), 'cindycn://auth');
+  assert.equal(authorizeUrl.searchParams.get('code_challenge_method'), 'S256');
+  app = new Workspace(s => { state = s; });
+  await app.init({});
+  assert.equal(state.ssoWaiting, true);
+  receiveWant('cindycn://auth?code=one-use&state=old');
+  await app.callbackQueue;
+  assert.equal(exchanges, 0);
+  const callback = 'cindycn://auth?code=one-use&state=' + stateKey;
+  receiveWant(callback);
+  receiveWant(callback);
+  await app.callbackQueue;
+  assert.equal(state.account, 'Fixture');
+  assert.equal(exchanges, 1);
+  await app.logout();
+});
+
+// Integration: only the native home opens this preference store. Two accounts with
+// the same display name must independently retain disclosure and avatar visibility on relaunch.
+// Tier 2, task-page controller and shared Host transport. Android's pure history
+// tests cannot catch Harmony eagerly reading long ranges or offering a paid
+// recommendation just because the reader reopened a completed task.
+test('open a long task, expand its Host range on demand and accept a recommendation into the draft', async t => {
+  t.mock.timers.enable({ apis:['setTimeout'] });
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#logical-task');
+  const requests = [], start = Date.now() - 150_000;
+  const message = (id, role, content, ms) => ({ id, clientId: 'c-' + id, sessionId: 'task', role, content, createdAt: new Date(ms).toISOString() });
+  const one = message('call', 'tool_use', { toolName:'Read', input:{ file_path:'sample.txt' } }, start);
+  const two = message('result', 'tool_result', 'ok', start + 100_000);
+  const done = { ...message('answer', 'assistant', 'Done', start + 103_000), agentMeta: { turnCompleted:true } };
+  const summary = { key:'work:call', firstMessageId:one.id, lastMessageId:two.id, revision:'r1',
+    startedAtMs:start, endedAtMs:start + 103_000, isStreaming:false, messageCount:2, toolCount:1 };
+  let view, delayedBody, holdBody = false, nextPrompt = 'Check the result';
+  let tail = [done], detailRows = [one,two];
+  const app = new Workspace(value => { view = value; });
+  const cache = new Map();
+  app.cache = { read:async k => cache.get(JSON.stringify(k)), write:async (k,v) => cache.set(JSON.stringify(k),v) };
+  app.session = { id:'owner' };
+  app.peerHistory = true;
+  app.show({ account:'Owner', device:'host', linked:true, relay:'online', tasks:[{id:'task'}], promptEnabled:true });
+  app.client = { async invoke(host, { channel, args }, _timeout, options) {
+    options.beforeDispatch();
+    requests.push({ channel, args });
+    let result;
+    switch (channel) {
+      case 'local-db:sessions:get': result = { id:'task', agentKind:'codex', workspaceKind:'dialogue', lastTurnEndedAt:100,
+        providerId:'openai', model:'fixture-model', permissionMode:'bypassPermissions', effort:'medium', fastMode:true }; break;
+      case 'device-link:subscribe': case 'local-db:messages:view-intent': break;
+      case 'local-db:messages:view':
+        result = { version:1, items:[{type:'work', key:'w', summary}, {type:'messages', key:'a', messages:tail}],
+          nextCursor:'opaque-earlier', hasMore:true }; break;
+      case 'local-db:messages:work-details':
+        if (holdBody) await new Promise(resolve => { delayedBody = resolve; });
+        result = {version:1, messages:detailRows, nextCursor:null, hasMore:false}; break;
+      case 'maker:provider:list': return {ok:false, error:{code:'CHANNEL_NOT_ALLOWED'}};
+      case 'maker:get-capabilities': result = {availableModels:[{id:'fixture-model', displayName:'Fixture Model', supportsFastMode:true}]}; break;
+      case 'maker:get-pending-interactions': case 'maker:list-active': result = []; break;
+      case 'maker:input:get-projection': result = {inputDeliveryVersion:1, pendingQueue:[]}; break;
+      case 'maker:predict-prompt': result = {prompt:nextPrompt}; break;
+      default: assert.fail('Unexpected channel ' + channel);
+    }
+    return {ok:true, result};
+  } };
+  t.after(() => { app.resetTask(); app.cancelDraftTimer(); });
+  const reads = ch => requests.filter(r => r.channel === ch);
+  await app.openTask('task');
+  // Tier 2. On this Host the session has an explicit provider, but capability
+  // options only carry displayName and a model id, without the provider id.
+  await Promise.all([app.loadComposerModel(), app.loadComposerModel()]);
+  assert.equal(reads('maker:provider:list').length, 1);
+  assert.equal(view.modelInfo.title, 'Fixture Model');
+  assert.equal(view.modelInfo.brand.kind, 'openai');
+  assert.deepEqual([view.effort, view.fastMode, view.permission], ['medium',true,'bypassPermissions']);
+  app.push('local-db:sessions:patched', {patch:{effort:'high',fastMode:false}});
+  assert.deepEqual([view.effort, view.fastMode, view.modelInfo.title], ['high',false,'Fixture Model']);
+  const work = view.messages.find(row => row.role === 'work');
+  assert.equal(view.hasOlder, true);
+  assert.equal(work.title, '1m 43s');
+  assert.equal(reads('local-db:messages:view').length, 1);
+  assert.equal(reads('local-db:messages:work-details').length, 0);
+  assert.equal(view.messages.some(m => m.id === 'call'), false);
+  app.toggleWork(work.id);
+  await new Promise(resolve => setImmediate(resolve));
+  const historyStep = view.messages.find(m => m.id === one.id);
+  assert.equal(historyStep.workOutput, 'ok');
+  assert.equal(view.messages.some(m => m.id === two.id), false);
+  assert.equal(reads('local-db:messages:work-details').length, 1);
+  app.toggleWork(work.id);
+  assert.equal(view.messages.some(m => m.id === one.id), false);
+  t.mock.timers.tick(500);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.prompt, nextPrompt);
+  assert.equal(reads('maker:predict-prompt')[0].args[0].cacheOnly, true);
+  assert.equal(app.acceptPrompt(), true);
+  assert.equal(view.draft, nextPrompt);
+  assert.equal(view.prompt, '');
+  assert.equal(reads('maker:input:enqueue').length, 0);
+  app.editDraft('');
+  assert.equal(view.prompt, '');
+  app.setForeground(false);
+  assert.equal(typeof app.foreground, 'function');
+  app.setForeground(true);
+  app.push('maker:event', {event:{type:'status',data:{isRunning:true,tokenUsage:1350}}});
+  assert.equal(view.metrics.tokens, 1350);
+  app.push('maker:event', {event:{type:'status',data:{isRunning:false}}});
+  nextPrompt = 'Another step';
+  app.push('local-db:sessions:patched', {patch:{lastTurnEndedAt:200}});
+  t.mock.timers.tick(500);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.prompt, nextPrompt);
+  assert.deepEqual(reads('maker:predict-prompt').map(r=>r.args[0].cacheOnly), [true,false]);
+  app.dismissPrompt();
+  app.show({}); assert.equal(view.prompt, '');
+  holdBody = true;
+  summary.revision = 'r2';
+  await app.history(app.version, false, true);
+  app.toggleWork(work.id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(typeof delayedBody, 'function');
+  app.toggleWork(work.id);
+  delayedBody(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.messages.some(m => m.id === two.id), false);
+
+  // Tier 2. The session view can deliver a stored commentary before its shorter
+  // text replay. Both reach the same screen via independent production channels.
+  const commentary = message('comment', 'assistant', 'Checking both devices', Date.now());
+  const textEvent = (id, text, flags = {}) => app.push('maker:event', { sessionId:'task', persistId:id,
+    event:{type:'text', data:{text, isFinal:false, ...flags}} });
+  const copies = () => view.messages.filter(row => row.role === 'assistant' && row.title.startsWith('Checking'));
+  textEvent(commentary.clientId, 'Check');
+  textEvent(commentary.clientId, 'Checking', { isFullText:true, isFinal:undefined });
+  assert.deepEqual(copies().map(row => row.title), ['Checking']);
+  tail = [done, {...commentary, id:'history-live:' + commentary.clientId, content:'Checking both'}];
+  await app.history(app.version, false, true);
+  assert.deepEqual(copies().map(row => row.title), ['Checking both']);
+  textEvent(commentary.clientId, ' devices');
+  assert.deepEqual(copies().map(row => row.title), ['Checking both devices']);
+  tail = [done, {...commentary, id:'history-live:' + commentary.clientId, content:'Checking'}, commentary];
+  await app.history(app.version, false, true);
+  textEvent(commentary.clientId, 'Checking', {isFullText:true});
+  textEvent(commentary.clientId, ' both');
+  assert.equal(view.live, '');
+  assert.deepEqual(copies().map(row => row.title), [commentary.content]);
+  app.push('maker:session-sync', { sessionId:'task', persistId:'c-second', event:{type:'text',
+    data:{text:'Checking', isFinal:false, isFullText:true}} });
+  textEvent('c-second', 'Checking both devices', {isFinal:true, isFullText:true});
+  tail = [...tail, {...commentary, id:'second', clientId:'c-second'}];
+  await app.history(app.version, false, true);
+  assert.deepEqual(copies().map(row => row.id), ['comment', 'second']);
+  app.push('maker:event', {event:{type:'done'}});
+  textEvent('c-second', 'Checking', {isFullText:true});
+  assert.equal(view.running, false);
+  // A legacy sender can start a new block with the very same prefix.
+  textEvent(undefined, 'Checking');
+  assert.equal(copies().length, 3);
+  tail = [...tail, {...commentary, id:'third', clientId:'c-third', content:'Checking after reconnect'}];
+  await app.history(app.version, false, true);
+  assert.deepEqual(copies().map(row => row.id), ['comment','second','third']);
+  holdBody = false;
+  const inside = {...message('inside', 'assistant', 'Inside a work range', start + 10), agentMeta:{assistantPhase:'commentary'}};
+  detailRows = [one,inside,two];
+  textEvent(inside.clientId, 'Inside');
+  summary.revision = 'r3';
+  await app.history(app.version, false, true);
+  app.toggleWork(work.id);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(view.messages.filter(row => row.title.startsWith('Inside')).map(row => row.id), ['inside']);
+  app.toggleWork(work.id);
+  textEvent(inside.clientId, 'Inside', {isFullText:true});
+  assert.equal(view.messages.some(row => row.title.startsWith('Inside')), false);
+});
+
+// Tier 2. A released desktop lease may still have an input behind a slow device-link
+// dispatch. Exercise the viewer returned by the task toolbar, including its send guard.
+test('a task desktop drops queued input after release and retires its original lease on navigation', async () => {
+  globalThis.harmonyPorts = {};
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#desktop-input');
+  const app = new Workspace(() => {});
+  app.session = {id:'owner'};
+  app.show({device:'host', task:'task', linked:true, taskTools:true});
+  const delivered = [], ops = [];
+  let dispatch, granted = false;
+  app.client = { async invoke(host, {args:[op]}, _timeout, {beforeDispatch}) {
+    assert.equal(host, 'host');
+    if (op.op === 'input' && !dispatch) await new Promise(resolve => { dispatch = resolve; });
+    beforeDispatch();
+    ops.push(op.op);
+    let result;
+    switch (op.op) {
+      case 'capabilities': result = {version:1,enabled:true,canControl:true,autoControl:false,clipboardText:true,displays:[{id:'display',name:'Main'},{id:'display2',name:'External'}]}; break;
+      case 'start':
+        assert.equal(op.control, undefined);
+        result = {lease:'lease', display:{id:op.displayId || 'display',width:800,height:600}, controlling:false};
+        break;
+      case 'offer': assert.equal(op.sdp,'fixture-offer'); result={sdp:'fixture-answer'}; break;
+      case 'clipboard': result=op.action==='copy'?{text:'fixture clipboard'}:{}; break;
+      case 'control': granted = op.enabled; result = {controlling:granted}; break;
+      case 'heartbeat': result = {controlling:granted}; break;
+      case 'input': delivered.push(op); break;
+      case 'stop': assert.equal(op.lease,'lease'); break;
+      default: assert.fail('Unexpected viewer op ' + op.op);
+    }
+    return {ok:true,result};
+  } };
+  try {
+    const viewer = app.taskDesktop();
+    const tap = [{kind:'button',button:0,down:true,x:.5,y:.5},{kind:'button',button:0,down:false,x:.5,y:.5}];
+    const connection = await viewer.connect();
+    assert.deepEqual(connection.displays.map(d=>d.id),['display','display2']);
+    assert.equal(connection.displayId,'display');
+    assert.equal(connection.controlling,false);
+    await assert.rejects(viewer.input(tap), /VIEW_ONLY/);
+    assert.equal(await viewer.control(true), true);
+    assert.equal(await viewer.offer('fixture-offer'),'fixture-answer');
+    assert.equal(await viewer.clipboard('copy'),'fixture clipboard');
+    await viewer.clipboard('paste','a fixture');
+    const first = viewer.input(tap);
+    const second = viewer.input(tap);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(await viewer.control(false), false);
+    dispatch();
+    await Promise.all([assert.rejects(first,/VIEW_ONLY/), assert.rejects(second,/VIEW_ONLY/)]);
+    assert.equal(delivered.length, 0);
+    await assert.rejects(viewer.clipboard('paste','stale'), /VIEW_ONLY/);
+    await viewer.control(true);
+    await viewer.input(tap);
+    assert.equal(delivered.length, 1);
+    granted = false;
+    assert.equal(await viewer.heartbeat(), false);
+    await assert.rejects(viewer.input(tap), /VIEW_ONLY/);
+    app.version++;
+    app.show({task:'other'});
+    await viewer.stop();
+    assert.equal(ops.at(-1), 'stop');
+    const nextViewer = app.taskDesktop();
+    const switched = await nextViewer.connect('display2');
+    assert.equal(switched.displayId,'display2');
+    assert.equal(switched.controlling,false);
+    await assert.rejects(nextViewer.clipboard('copy'), /VIEW_ONLY/);
+    await nextViewer.stop();
+
+    // The device information page has no selected task. Opening it must use the
+    // named computer and queued controls must stop when the page or access is lost.
+    app.show({relay:'online',device:'other-computer',task:'',linked:false,taskTools:false,devices:[{id:'host',title:'Computer'}]});
+    let shown=true, ready=false, opens=0;
+    app.client.isLinkReady=id=>id==='host'&&ready;
+    app.client.openLink=async id=>{assert.equal(id,'host');opens++;ready=true;};
+    assert.throws(()=>app.deviceDesktop('unavailable',()=>true));
+    const managed=app.deviceDesktop('host',()=>shown);
+    assert.equal((await managed.connect()).controlling,false);
+    assert.equal(opens,1);
+    await managed.control(true);
+    app.directoryRead=new Set(['host']);
+    await assert.rejects(managed.input(tap),/VIEW_ONLY/);
+    assert.throws(()=>app.deviceDesktop('host',()=>true));
+    app.directoryRead.clear();shown=false;
+    await assert.rejects(managed.frame(),/VIDEO_STOPPED/);
+    await managed.stop();assert.equal(ops.at(-1),'stop');
+
+    // A newly opened link may finish after the owner has switched accounts.
+    let finishOpen;
+    ready=false;
+    app.client.openLink=()=>new Promise(resolve=>{finishOpen=resolve;});
+    const pending=app.deviceDesktop('host',()=>true).connect();
+    const requestsBeforeSwitch=ops.length;
+    app.authEpoch++;finishOpen();
+    await assert.rejects(pending,/VIDEO_STOPPED/);
+    assert.equal(ops.length,requestsBeforeSwitch);
+  } finally { delete globalThis.harmonyPorts; }
+});
+
+// Tier 2. A file-format or picker test cannot catch a late native preview handed
+// back to a different task, or queued content searches scanning an abandoned folder.
+test('the task file browser reuses its name index, supersedes queued scans and disposes a retired preview', async () => {
+  globalThis.harmonyPorts = {};
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#task-files');
+  const app = new Workspace(() => {});
+  app.session = {id:'owner'};
+  app.show({device:'host', task:'task', linked:true, taskTools:true, taskDirectory:'/project'});
+  let indexes = 0, finishSearch, finishPreview, disposed = 0;
+  const scans = [];
+  app.client = { async invoke(_host, {channel,args:[op]}, _timeout, {beforeDispatch}) {
+    beforeDispatch();
+    let result;
+    if (channel === 'file-browser:remote-op') {
+      assert.equal(op.workdir, '/project');
+      switch (op.op) {
+        case 'listAllFiles': indexes++; result = {files:['docs/guide.md', 'public/logo.png']}; break;
+        case 'searchCollect':
+          scans.push(op.query);
+          if (scans.length === 1) await new Promise(resolve => { finishSearch = resolve; });
+          result = {matches:[{relPath:'docs/guide.md',lineNumber:8,lineText:'matched'}]}; break;
+        case 'caps': result = {fileRead:true}; break;
+        case 'fileUrl': result = {ok:true,url:'xdt-file://open?fixture'}; break;
+        default: assert.fail(op.op);
+      }
+    } else {
+      assert.deepEqual(op,{url:'xdt-file://open?fixture'});
+      result = {inlineBase64:'YWJj',size:3};
+    }
+    return {ok:true,result};
+  } };
+  app.native = {stageFilePreview:async () => {
+    await new Promise(resolve => { finishPreview = resolve; });
+    return {url:'file://fixture', dispose:async () => { disposed++; }};
+  }};
+  try {
+    app.editDraft('existing');
+    app.addFilePathToDraft('project notes/design.md');
+    const draft=app.state.draft;
+    assert.match(draft, /existing\s+@"project notes\/design.md"/);
+    for (const invalid of ['../private','/outside','C:\\private','project notes/design.md']) app.addFilePathToDraft(invalid);
+    assert.equal(app.state.draft,draft);
+    clearTimeout(app.draftTimer);
+    const finder = app.taskFileSearch();
+    const [guide, logo] = await Promise.all([finder.search('guide',false),finder.search('logo',false)]);
+    assert.deepEqual([guide[0].relPath,logo[0].relPath], ['docs/guide.md','public/logo.png']);
+    assert.equal(indexes,1);
+    const previous = finder.search('first',true), old = finder.search('intermediate',true), newest = finder.search('final',true);
+    finishSearch();
+    assert.deepEqual(await old, []);
+    assert.equal((await newest)[0].line, 8);
+    await previous;
+    assert.deepEqual(scans, ['first','final']);
+    const preview = app.taskMedia('public/logo.png','image',() => true);
+    await new Promise(resolve => setImmediate(resolve));
+    app.version++;
+    app.show({task:'next'});
+    finishPreview();
+    await assert.rejects(preview);
+    assert.equal(disposed,1);
+  } finally { delete globalThis.harmonyPorts; }
+});
+
+test('restore companion display choices independently per account on the task home', async t => {
+  const saved = new Map();
+  let owner = 'first';
+  globalThis.harmonyPorts = {
+    deviceIdentity: async () => 'phone',
+    readSession: async () => ({ id: owner, name: 'Identical name' }),
+    homeDisplayPreferences: () => ({
+      getSync: (key, fallback) => saved.get(key) ?? fallback,
+      putSync: (key, value) => saved.set(key, value),
+      flush: async () => {},
+    }),
+  };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#companion-display');
+  let app;
+  const restart = async () => {
+    app?.client.stop();
+    app = new Workspace(() => {}, true);
+    await app.init({});
+    return [app.state.companionsCollapsed, app.state.showCollapsedCompanionAvatars];
+  };
+  t.after(() => { app?.client.stop(); delete globalThis.harmonyPorts; });
+  assert.deepEqual(await restart(), [false, true]);
+  app.setCompanionDisplay('companionsCollapsed', true);
+  assert.deepEqual(await restart(), [true, true]);
+  app.setCompanionDisplay('showCollapsedCompanionAvatars', false);
+  assert.deepEqual(await restart(), [true, false]);
+  const options = { ...app.state.homeDisplay, days: 7, engines: ['codex'], fields: ['time', 'tokens'] };
+  app.changeHomeDisplay(options);
+  owner = 'second';
+  assert.deepEqual(await restart(), [false, true]);
+  assert.equal(app.state.homeDisplay.days, 0);
+  owner = 'first';
+  assert.deepEqual(await restart(), [true, false]);
+  assert.deepEqual(app.state.homeDisplay, options);
+});
+
+// Tier 1: two computers can contain identical task IDs and project paths. Run the
+// home controller against distinct peers, including a cancelled archive preflight.
+test('group home tasks by computer and apply row actions only to their owning peer', async () => {
+  const directory = ['a', 'b'].map(deviceId => ({ deviceId, name: deviceId, remoteControlEnabled: true, online: true }));
+  directory.push({ deviceId: 'disabled', name: '', remoteControlEnabled: false, online: true });
+  globalThis.harmonyPorts = { request: async () => ({ devices: directory }) };
+  const { Workspace, groupHomeRows } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#home-groups');
+  const app = new Workspace(() => {}, true);
+  const peers = new Map(['a', 'b'].map(host => [host, [
+    { id: 'same', title: host, workingDir: '/work', status: 'active' },
+    { id: 'solo', title: 'Shared chat', workspaceKind: 'dialogue', status: 'active' },
+  ]]));
+  const saved = new Map();
+  const writes = [];
+  app.session = { id: 'owner' };
+  app.token = async () => 'fixture';
+  let releaseCache, blockList, activityError;
+  const staleCache = new Promise(resolve => { releaseCache = resolve; });
+  const lists = [];
+  app.cache = { read: async key => key[1] === 'b' && key[3] === 'tasks' ? staleCache : saved.get(JSON.stringify(key)),
+    forget: async (owner, host) => saved.delete(JSON.stringify([owner,host,'','tasks'])), write: async (key, value) => saved.set(JSON.stringify(key), value) };
+  app.client = { openLink: async () => {}, closeLink() {}, async invoke(host, { channel, args }, _, options) {
+    options.beforeDispatch();
+    const rows = peers.get(host);
+    let result;
+    if (channel === 'local-db:sessions:list') {
+      lists.push(host);
+      if (host === 'b' && blockList) await blockList;
+      result = rows.filter(r => args[1] === 'all' || r.status === args[1]).slice(0, args[0]);
+    }
+    if (channel === 'maker:list-active' && host === 'b') {
+      if (activityError) throw activityError;
+      result = [{sessionId:'same',isTurnRunning:true}];
+    }
+    if (channel === 'local-db:sessions:get') result = rows.find(row => row.id === args[0]);
+    if (channel === 'maker:schedule:list-sidebar-index-runs') result = {runs:[{
+      scheduleId:'paused', scheduleName:'Paused', scheduleStatus:'paused', runId:'r', sessionId:'solo', status:'completed', firedAt:10,
+    }]};
+    if (channel === 'maker:schedule:list') result = [{ id: 'schedule', name: 'Daily', status: 'active', targetSessionId: 'same' }];
+    if (channel === 'local-db:sessions:patch-meta') {
+      writes.push(host);
+      result = Object.assign(rows.find(row => row.id === args[0]), args[1]);
+    }
+    return { ok: true, result };
+  } };
+  app.show({ relay: 'online' });
+  await app.reconnect();
+  assert.equal(app.state.device, '');
+  assert.deepEqual(lists.sort(), ['a','b']);
+  assert.equal(app.state.homeIndex.filter(row => row.id === 'same').length, 2);
+  assert.deepEqual(app.state.homeIndex.filter(row => row.id === 'solo' && row.title === 'Shared chat').map(row => row.host).sort(), ['a','b']);
+  const rowB = () => app.state.homeIndex.find(row => row.host === 'b' && row.id === 'same');
+  assert.equal(rowB().rightStatus, 'running');
+  app.home.push('b', 'usage:session-tokens-changed', { sessionId: 'same', totalTokens: 1200 });
+  app.home.push('b', 'usage:session-spend-changed', { sessionId: 'same', totalMoney: { amount: 3, currency: 'USD', approximate: false, kind: 'actual-cost' } });
+  assert.match(rowB().tokenLabel, /1.2/i);
+  assert.match(rowB().costLabel, /3/);
+  assert.equal(app.state.homeIndex.find(row => row.host === 'a' && row.id === 'same').tokenLabel, '');
+  await until(() => rowB()?.scheduled);
+  assert.equal(rowB().scheduled, true);
+  assert.equal(app.state.homeIndex.find(row => row.host === 'b' && row.id === 'solo').scheduleStopped, true);
+  releaseCache([{ id: 'stale', title: 'old cache' }]);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(rowB().title, 'b');
+  await app.openDevice('b');
+  assert.equal(lists.length, 2);
+  const sections = (collapsed = []) => groupHomeRows(app.state.homeIndex, true, false, false, ['a', 'b'], collapsed);
+  assert.deepEqual(sections().filter(group => group.kind === 'device').map(group => group.head.host), ['a', 'b']);
+  assert.deepEqual(sections([sections()[0].key]).filter(group => group.kind === 'project').map(group => group.head.host), ['b']);
+  assert.ok(groupHomeRows(app.state.homeIndex.filter(row => row.host === 'b'), true, false, false, ['a','b']).every(group => group.kind !== 'device'));
+  assert.ok(groupHomeRows(app.state.homeIndex, true, true, false, ['a','b']).every(group => group.kind === 'task'));
+  await app.changeHomeTask('a', 'same', 'pin');
+  assert.equal(sections()[0].kind, 'pinned');
+  assert.equal(sections()[0].head.host, 'a');
+  const archive = confirm => app.changeHomeTask('a', 'same', 'archive', '', async names => {
+    assert.deepEqual(names, ['Daily']); return confirm;
+  });
+  await archive(false);
+  assert.deepEqual(writes, ['a']);
+  await archive(true);
+  await app.changeHomeTask('a', 'same', 'restore');
+  await app.changeHomeTask('a', 'same', 'rename', 'Changed');
+  const result = saved.get(JSON.stringify(['owner', 'a', '', 'tasks'])).find(row => row.id === 'same');
+  assert.deepEqual([result.title, result.status, result.pinnedAt], ['Changed', 'active', '']);
+  assert.deepEqual(peers.get('b')[0], { id: 'same', title: 'b', workingDir: '/work', status: 'active' });
+  assert.deepEqual(writes, ['a', 'a', 'a', 'a']);
+  // Tier 1: a full window of newer archives previously hid every active task,
+  // and a separate activity timeout discarded even a successful list.
+  const archived = Array.from({ length: 40 }, (_, i) => ({ id: 'old-' + i, title: 'Archived ' + i, status: 'archived' }));
+  peers.get('b').unshift(...archived);
+  activityError = Object.assign(new Error('activity timeout'), { code: 'INVOKE_TIMEOUT' });
+  peers.get('b')[40].title = 'Latest task';
+  await app.reconnect();
+  assert.equal(rowB()?.title, 'Latest task');
+  await app.setHomeStatus('archived');
+  assert.equal(app.state.homeIndex.filter(r => r.host === 'b' && r.status === 'archived').length, 40);
+  await app.setHomeStatus('all');
+  assert.equal(app.state.homeIndex.filter(r => r.host === 'b').length, 42);
+  await app.setHomeStatus('active');
+  // An older active task can move into a full list through a patch alone.
+  // Only its owning computer needs an authoritative refill.
+  const backlog = Array.from({ length: 205 }, (_, i) => ({ id: 'backlog-' + i, title: 'Older task ' + i, status: 'active' }));
+  peers.get('b').push(...backlog);
+  await app.refreshHome();
+  const oldTask = peers.get('b').pop();
+  assert.ok(!app.state.homeIndex.some(row => row.id === oldTask.id));
+  oldTask.updatedAt = '2026-01-01T00:00:00.000Z';
+  peers.get('b').unshift(oldTask);
+  const readsBeforePromotion = lists.length;
+  app.home.push('b', 'local-db:sessions:patched', { sessionId: oldTask.id, patch: { updatedAt: oldTask.updatedAt, status: 'active' } });
+  app.home.push('b', 'local-db:sessions:activity', { sessionId: oldTask.id, phase: 'running' });
+  await until(() => app.state.homeIndex.some(row => row.id === oldTask.id));
+  assert.deepEqual(lists.slice(readsBeforePromotion), ['b']);
+  app.background();
+  oldTask.title = 'Changed while away';
+  app.foreground();
+  await until(() => app.state.homeIndex.some(row => row.id === oldTask.id && row.title === oldTask.title));
+  app.setHomeScope('a');
+  assert.deepEqual(app.state.liveHosts, ['a']);
+  let releaseList;
+  blockList = new Promise(resolve => { releaseList = resolve; });
+  const reads = lists.length;
+  app.setHomeScope('');
+  await until(() => lists.length > reads);
+  await app.forgetHost('b');
+  releaseList();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.ok(app.state.homeIndex.every(row => row.host !== 'b'));
+  assert.ok(!saved.has(JSON.stringify(['owner','b','','tasks'])));
+  delete globalThis.harmonyPorts;
+});
+
+// Tier 1: Home used to keep an online computer's old rows after its link timed
+// out, and never acquired a computer that came online after the initial roster.
+// Exercise the page's actual Device Link frames and its account directory.
+test('home resumes just the affected computer and never opens a peer from presence alone', async t => {
+  const titles = { a: 'First', b: 'Second', c: 'Third' };
+  const directory = [{ deviceId: 'a', name: 'A', online: true, platform: 'darwin', remoteControlEnabled: true }];
+  const subscriptions = [];
+  const opens = [];
+  const listReads = [];
+  let socket, pendingDirectory;
+  function receive(kind, payload, src, id) {
+    socket.emit('message', JSON.stringify({ v: 1, kind, payload, src, id, dst: 'phone' }));
+  }
+  function presence(deviceId) {
+    receive('presence-changed', { deviceId, platform: 'darwin', online: true, remoteControlEnabled: true });
+  }
+  globalThis.harmonyPorts = {
+    directoryUrl: '/devices', relayUrl: 'ws://fixture.invalid',
+    request: async url => {
+      if (url !== '/devices') return [];
+      const snapshot = directory.map(row => ({ ...row }));
+      if (pendingDirectory) await new Promise(resolve => { pendingDirectory.release = resolve; });
+      return { devices: snapshot };
+    },
+    homeDisplayPreferences: () => ({ getSync: (_, fallback) => fallback }),
+    createSocket() {
+      socket = new EventEmitter();
+      socket.close = () => socket.emit('close', 1000);
+      socket.send = raw => {
+        const frame = JSON.parse(raw);
+        queueMicrotask(() => {
+          const reply = (kind, payload) => receive(kind, payload, frame.dst, frame.id);
+          if (frame.kind === 'hello') return reply('hello-ack', { serverProtocolVersion: 1, deviceId: 'phone', userId: 'owner' });
+          if (frame.kind === 'link-open') {
+            opens.push(frame.dst);
+            return reply('link-accept', { appVersion: 'fixture', allowlistHash: 'fixture' });
+          }
+          if (frame.kind !== 'invoke') return;
+          const { channel } = frame.payload;
+          if (channel === 'device-link:subscribe') subscriptions.push(frame.dst);
+          if (channel === 'local-db:sessions:list') {
+            const firstRead = !listReads.includes(frame.dst);
+            listReads.push(frame.dst);
+            if (frame.dst === 'c' && firstRead) return reply('invoke-result', { ok: false, error: { code: 'INVOKE_TIMEOUT', message: 'test timeout' } });
+          }
+          const result = channel === 'local-db:sessions:list'
+            ? [{ id: 'task', title: titles[frame.dst], status: 'active' }] : [];
+          reply('invoke-result', { ok: true, result });
+        });
+      };
+      setImmediate(() => socket.emit('open'));
+      return socket;
+    },
+  };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#peer-recovery');
+  const app = new Workspace(() => {}, true);
+  const saved = new Map();
+  app.cache = { read: async key => saved.get(JSON.stringify(key)), write: async (key, value) => saved.set(JSON.stringify(key), value), forget: async () => {} };
+  app.session = { id: 'owner' };
+  app.token = async () => 'fixture';
+  app.id = 'phone';
+  app.start();
+  t.after(() => { app.client.stop(); delete globalThis.harmonyPorts; });
+  const title = host => app.state.homeIndex?.find(row => row.host === host)?.title;
+  await until(() => title('a') === titles.a && app.state.linked);
+  directory.push({ ...directory[0], deviceId: 'b', name: 'B' });
+  presence('unlisted');
+  presence('b');
+  presence('b');
+  await until(() => title('b') === titles.b);
+  assert.deepEqual(opens, ['a', 'b']);
+  titles.b = 'Updated on B';
+  receive('link-close', { reason: 'transport-timeout' }, 'b');
+  await until(() => title('b') === titles.b);
+  titles.a = 'Updated on A';
+  receive('link-close', { reason: 'transport-timeout' }, 'a');
+  await until(() => title('a') === titles.a && app.state.linked);
+  assert.deepEqual(subscriptions, ['a', 'b', 'b', 'a']);
+  receive('link-close', { reason: 'revoked' }, 'b');
+  await until(() => !app.state.devices.some(row => row.id === 'b'));
+  presence('b');
+  receive('push', { channel: 'local-db:sessions:patched', payload: { sessionId: 'task', patch: { title: 'A is still live' } } }, 'a');
+  await until(() => title('a') === 'A is still live');
+  // The roster still lists B after its explicit denial. While the next roster
+  // is in flight, C goes online; only C can be opened from that shared read.
+  directory.push({ ...directory[0], deviceId: 'c', name: 'C', online: false });
+  pendingDirectory = {};
+  const reading = app.devices(false);
+  await until(() => pendingDirectory.release);
+  presence('c');
+  pendingDirectory.release();
+  pendingDirectory = undefined;
+  await reading;
+  await until(() => title('c') === titles.c);
+  assert.equal(title('b'), undefined);
+  assert.deepEqual(opens, ['a', 'b', 'b', 'a', 'c']);
+  assert.deepEqual(subscriptions, opens);
+  assert.deepEqual(listReads, ['a', 'b', 'b', 'a', 'c', 'c']);
+  receive('push', { channel: 'local-db:sessions:patched', payload: { sessionId: 'task', patch: { title: 'Before sleep' } } }, 'a');
+  receive('presence-changed', { deviceId: 'a', platform: 'darwin', online: false, remoteControlEnabled: true });
+  await until(() => app.state.devices.find(row => row.id === 'a')?.offline &&
+    saved.get(JSON.stringify(['owner', 'a', '', 'tasks']))?.[0]?.title === 'Before sleep');
+  assert.equal(title('a'), 'Before sleep');
+});
+
+// M2 regression through the page controller, replacing only native storage and
+// the peer transport. A lost create reply, same-timestamp history and a racing
+// dismissal previously had no Harmony coverage.
+test('recover creation, reconcile pages and decisions, isolate offline drafts and revoke access', async () => {
+  globalThis.harmonyPorts = { deviceIdentity: async () => 'phone', readSession: async () => null, saveSession: async () => {},
+    request: async () => { throw Object.assign(new Error('directory denied'), {httpStatus:403}); } };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#m2');
+  let view;
+  const app = new Workspace(state => { view = state; }, true);
+  await app.init({});
+  app.session = { id: 'account-one', name: '测试' };
+  app.show({ account: '测试', relay: 'online', devices: [{ id: 'pc', title: '电脑' }] });
+  const sessions = new Map();
+  let history = [], cards = [], created = 0, enqueue = 0, stopped = 0, resumed = 0, resolved = 0;
+  let loseCreation = true, loseSend = false, refuse = false, lostDecision = false;
+  let holdHistory, releaseHistory, legacyHost = false;
+  let catalog = [];
+  const requests = [];
+  const receipt = new Map();
+  const ask = {request: {kind:'ask_user_question',requestId:'q',questions:[
+    {id:'q1',question:'选哪些？',multiSelect:true,options:[{label:'甲'},{label:'乙'}]},
+    {id:'q2',question:'说明',answerConstraints:{required:true,minLength:2}}
+  ]}};
+  const permission = {request:{kind:'permission',requestId:'p',toolName:'Read',input:{file_path:'fixture.txt'}}};
+  app.client = { openLink: async () => {}, closeLink() {}, stop() {},
+    async invoke(host, {channel,args}, _, options) {
+      options.beforeDispatch();
+      requests.push({channel,args,host});
+      const id = args[0];
+      let result;
+      switch (channel) {
+        case 'local-db:sessions:list': result = [...sessions.values()].slice(0,id); break;
+        case 'local-db:sessions:get-many': result = id.map(k => sessions.get(k)).filter(Boolean); break;
+        case 'maker:fork':
+          result = { ...sessions.get(id), id: 'fixture-fork', parentSessionId: id, forkedAtMessageId: args[1] };
+          sessions.set(result.id, result);
+          break;
+        case 'maker:get-new-maker-defaults': result = {selectedAgentKind:'pi',model:id === 'pi' ? 'host-model':'other', permissionMode:'ask'}; break;
+        case 'maker:list-available-agents': result = ['pi','codex']; break;
+        case 'maker:provider:list':
+          if (legacyHost) return {ok:false,error:{code:'CHANNEL_NOT_ALLOWED'}};
+          result = {providers:catalog}; break;
+        case 'maker:get-capabilities': result = {availableModels:[{id:'other', label:'Other'}],permissionModes:[{id:'ask',label:'Ask'},{id:'plan',label:'Plan'}]}; break;
+        case 'maker:set-model': sessions.get(id).model = args[1]; break;
+        case 'maker:create-session':
+          created++;
+          if (created === 1) { assert.equal(id.agentKind,'pi'); assert.equal(id.model,'host-model'); }
+          sessions.set(id.id, {...id,workingDir:'/fixture'});
+          if (loseCreation) { loseCreation = false; throw new Error('reply lost'); }
+          result = {sessionId:id.id}; break;
+        case 'local-db:sessions:patch-meta': Object.assign(sessions.get(id),args[1]); break;
+        case 'sidebar-settings:get-project-aliases': result = { platform: 'darwin', aliases: [] }; break;
+        case 'local-db:sessions:get': result = sessions.get(id); break;
+        case 'device-link:subscribe': case 'device-link:unsubscribe': break;
+        case 'local-db:messages:list': {
+          const before = args[1]?.before;
+          const index = before ? history.findIndex(row => row.id === before) : history.length;
+          result = history.slice(Math.max(0,index-40),index).reverse().map(row=>({...row}));
+          if (holdHistory) { holdHistory(); holdHistory = null; await new Promise(ok => {releaseHistory = ok;}); }
+          break;
+        }
+        case 'maker:get-pending-interactions': result = cards; break;
+        case 'maker:list-active': result = {sessions:[{sessionId:[...sessions.keys()][0],isTurnRunning:true}]}; break;
+        case 'maker:input:get-projection': result = {inputDeliveryVersion:1,pendingQueue:[],
+          deliveryReceipts:(args[1]?.deliveryClientIds || []).map(clientId => ({clientId,state:receipt.get(clientId) || 'unknown'}))}; break;
+        case 'maker:input:enqueue':
+          enqueue++; receipt.set(args[1].clientId,'accepted');
+          if (loseSend) { loseSend=false; throw new Error('reply lost'); } break;
+        case 'maker:input:stop': stopped++; assert.deepEqual(args[1],{keepQueue:true,pauseQueue:true}); break;
+        case 'maker:input:resume': resumed++; break;
+        case 'maker:resolve-interaction':
+          resolved++; cards = cards.filter(entry => entry.request.requestId !== id);
+          if (lostDecision) { lostDecision = false; throw new Error('reply lost'); }
+          result = {accepted: !refuse}; break;
+        default: assert.fail('Unexpected channel ' + channel);
+      }
+      return { ok: true, result };
+    } };
+  await app.openDevice('pc');
+  await assert.rejects(app.create('同一任务', '/fixture', '第一条消息'), /reply lost/);
+  await Promise.all([app.create('同一任务', '/fixture', '第一条消息'),app.create('同一任务', '/fixture', '第一条消息')]);
+  const task = app.state.task;
+  assert.ok(task); assert.equal(created,1); assert.equal(sessions.get(task).title,'同一任务');
+  assert.equal(enqueue,1);
+  assert.equal(sessions.get(task).workspaceKind,'project');
+  assert.equal(requests.filter(r => r.channel === 'maker:input:enqueue')[0].args[1].text,'第一条消息');
+  assert.equal(app.state.running,true);
+  await app.control(false); await app.control(true); assert.equal(stopped,1); assert.equal(resumed,1);
+  app.show({running:false});
+  assert.deepEqual((await app.preferences('model')).map(row => row.id), ['other']);
+  await assert.rejects(app.applyPreference('model','unlisted'), /重新选择/);
+  await app.applyPreference('model','other');
+  assert.equal(app.state.model,'other');
+  // Integration: resolve final answers across the 40-row Host page boundary, including
+  // an active tail, subagent output, two sealed answers and older hosts without a seal.
+  const message = (id, role, content, agentMeta) => ({ id, clientId: 'c-' + id, sessionId: task,
+    createdAt: '2026-02-03T04:05:06.000Z', role, content, agentMeta });
+  history = [message('initial','user','question'), message('middle','assistant','working'),
+    message('settled','assistant','first answer',{ turnCompleted:true, userTurnCostUsd:5.62, userTurnCostIsEstimate:true }),
+    message('continue','assistant','another answer',{ turnUsageDetails:{ totalTokens:1200 } }),
+    message('next','user','second request'), message('unsealed','assistant','legacy final'),
+    message('worker','assistant','nested',{parentUuid:'parent'}),
+    message('last','user','latest request'), message('stream','assistant','in progress',{ streaming:true }),
+    ...Array.from({length:33}, (_,i) => message('tool-'+i, 'tool_result','ok'))];
+  app.show({running:true});
+  await app.history(app.version, false, true);
+  assert.equal(view.hasOlder,true);
+  await app.older();
+  assert.deepEqual(view.messages.filter(m => m.actions).map(m => m.id), ['initial','settled','continue','next','unsealed','last']);
+  assert.equal(view.messages.find(m=>m.id==='settled').createdAt, '2026-02-03T04:05:06.000Z');
+  assert.deepEqual(view.messages.find(m=>m.id==='settled').usage,[{value:'$5.62',estimated:true}]);
+  assert.deepEqual(view.messages.find(m=>m.id==='continue').usage,[{value:'1.2k tokens',estimated:false}]);
+  assert.equal(view.messages[0].forkable,false);
+  assert.match(app.messageLink(task,'settled'), /message=c-settled/);
+  await assert.rejects(app.forkMessage(task,'worker'));
+  await assert.rejects(app.forkMessage(task,'initial'));
+  // Production workspace projection: a completed turn retains its answer, while opening
+  // its work exposes tools. A new running turn cannot reopen the older group. Tier: unit.
+  const previousHistory = history;
+  const timed = (id, role, content, seconds, meta) => ({ ...message(id,role,content,meta), createdAt: new Date(seconds * 1000).toISOString() });
+  history = [timed('asked','user','question',100),timed('read','tool_use',{name:'Read',input:{file_path:'demo.txt'}},104),
+    timed('received','tool_result','example',155),timed('delivered','assistant','answer',203,{turnCompleted:true}),
+    timed('another','user','next',220),
+    ...Array.from({length: 6}, (_, i) => timed('scan-' + i, 'tool_use', {name:'Read', input:{file_path:'scan-' + i + '.txt'}}, 221 + i)),
+    timed('latest','tool_use',{name:'Read',input:{file_path:'next.txt'}},229)];
+  await app.history(app.version, false, true);
+  const completed = view.messages.find(row => row.role === 'work' && !row.running);
+  assert.equal(completed.title, '1m 43s');
+  assert.equal(view.messages.some(row => row.id === 'read'), false);
+  assert.ok(view.messages.find(row => row.id === 'delivered').actions);
+  const liveLines = view.messages.find(row => row.running && row.role === 'work').workLines;
+  assert.equal(liveLines.length, 5);
+  assert.ok(liveLines[0].title.includes('scan-2.txt'));
+  assert.ok(liveLines.at(-1).title.includes('next.txt'));
+  app.toggleWork(completed.id);
+  assert.ok(view.messages.some(row => row.id === 'read'));
+  await app.history(app.version);
+  assert.ok(view.messages.find(row => row.id === completed.id).expanded);
+  app.toggleWork(completed.id);
+  assert.equal(view.messages.some(row => row.id === 'read'), false);
+  history = previousHistory;
+  await app.history(app.version, false, true);
+  if (view.hasOlder) await app.older();
+  app.editDraft('original draft');
+  await Promise.all([app.forkMessage(task,'next'), app.forkMessage(task,'next')]);
+  assert.equal(view.task,'fixture-fork');
+  assert.equal(view.draft,'second request');
+  assert.deepEqual(requests.filter(r=>r.channel==='maker:fork').map(r=>r.args),[[task,'c-next']]);
+  await app.back();
+  await app.openTask(task);
+  assert.equal(view.draft,'original draft');
+  app.editDraft('');
+  app.show({running:false});
+  // A whole page of empty calls still leads to the older visible conversation.
+  const emptyRecord = { version: 1, callId: 'empty', startedAt: 1000, turns: [], handoffs: [] };
+  history = [{ id: 'older-text', sessionId: task, role: 'user', content: 'before calls' },
+    ...Array.from({ length: 40 }, (_, i) => ({ id: 'call-' + i, sessionId: task, role: 'assistant',
+      content: '', agentMeta: { voiceCall: { ...emptyRecord, callId: 'call-' + i } } }))];
+  await app.history(app.version);
+  assert.deepEqual(view.messages, []);
+  assert.equal(view.hasOlder, true);
+  await app.older();
+  assert.deepEqual(view.messages.map(row => row.title), ['before calls']);
+  history.at(-1).agentMeta.voiceCall.turns = [{ id: 'u', role: 'user', text: 'late transcript', complete: true, createdAt: 1001 }];
+  await app.history(app.version);
+  assert.deepEqual(view.messages.map(row => row.id), ['older-text', 'call-39']);
+  assert.equal(view.messages[1].voiceCall.lines[0].text, 'late transcript');
+  history = Array.from({length:85},(_,i)=>({id:'m'+i,sessionId:task,createdAt:20,role:'user',content:'行 '+i}));
+  history[80] = {...history[80],role:'future',content:{}};
+  // The destination Host keeps blank assistant and thinking records as real pagination anchors.
+  history[45] = { ...history[45], role: 'assistant', content: '' };
+  history[46] = { ...history[46], role: 'thinking', content: { kind: 'thinking', text: '  ', durationMs: 90, isRedacted: false } };
+  history[47] = { ...history[47], role: 'assistant', content: { text: '', files: [{ name: 'result.txt' }] } };
+  history[48] = { ...history[48], role: 'assistant', content: [{ type: 'future-card' }] };
+  await app.history(app.version);
+  assert.equal(app.state.messages[0].id,'m45');
+  assert.deepEqual(view.messages.slice(0, 2).map(row => row.id), ['m47', 'm48']);
+  assert.equal(view.messages[0].media[0].name, 'result.txt');
+  assert.equal(view.messages[1].title, '暂不支持显示此消息');
+  await app.older(); await app.older();
+  assert.equal(app.state.hasOlder,false);
+  assert.deepEqual(app.state.messages.map(m=>m.id),history.map(m=>m.id));
+  assert.equal(app.state.messages[80].title,'暂不支持显示此消息');
+  history[45].content = 'late reply';
+  await app.history(app.version);
+  assert.equal(view.messages.find(row => row.id === 'm45')?.title, 'late reply');
+  assert.equal(new Set(app.state.messages.map(m=>m.id)).size,85);
+  const oldReadEntered = new Promise(ok => { holdHistory = ok; });
+  const oldRead = app.history(app.version);
+  await oldReadEntered;
+  history.at(-1).content = '新的权威结果';
+  await app.history(app.version);
+  releaseHistory(); await oldRead;
+  assert.equal(app.state.messages.at(-1).title,'新的权威结果');
+  history = history.filter(row=>row.id!=='m18');
+  history.push({id:'later',sessionId:task,role:'assistant',content:'恢复后到达'});
+  await app.history(app.version,false,true);
+  assert.deepEqual(app.state.messages.map(m=>m.id),history.map(m=>m.id));
+  app.editDraft('上次发送');
+  loseSend = true;
+  await assert.rejects(app.send('上次发送'),/reply lost/);
+  app.editDraft('继续写的新草稿');
+  await app.reconcile(app.version);
+  assert.equal(app.state.draft,'继续写的新草稿'); assert.equal(enqueue,2);
+
+  cards = [ask]; await app.refreshCards(app.version);
+  app.editAnswer('q','q1','乙',true); app.editAnswer('q','q1','甲',true);
+  await assert.rejects(app.decide('q','answer'),/检查回答/);
+  assert.equal(app.state.cards[0].complete,false);
+  app.editAnswer('q','q2','中文',false);
+  assert.equal(app.state.cards[0].complete,true);
+  await app.decide('q','answer');
+  assert.deepEqual({...requests.filter(r=>r.channel==='maker:resolve-interaction').at(-1).args[1].answers}, {q1:'["甲","乙"]',q2:'中文'});
+  for (const choice of ['allow','deny']) {
+    cards = [permission]; await app.refreshCards(app.version); await app.decide('p',choice);
+    assert.equal(requests.filter(r=>r.channel==='maker:resolve-interaction').at(-1).args[1].behavior,choice);
+  }
+  cards = [permission]; await app.refreshCards(app.version); cards = [];
+  await assert.rejects(app.decide('p','allow'),/已结束/); assert.equal(resolved,3);
+  refuse = true; cards = [permission]; await app.refreshCards(app.version);
+  await assert.rejects(app.decide('p','allow'),/已过期/); assert.deepEqual(app.state.cards,[]);
+  lostDecision = true; cards = [permission]; await app.refreshCards(app.version);
+  await assert.rejects(app.decide('p','allow'),/已结束/); assert.deepEqual(app.state.cards,[]);
+
+  // A second tap must still refer to the command currently authorized by the Host.
+  refuse = false; lostDecision = false;
+  const risk = {request:{requestId:'risk',kind:'permission',toolName:'Bash',input:{command:'git push --dry-run'}}};
+  cards = [risk]; await app.refreshCards(app.version);
+  const original = app.state.cards[0].approvalKey;
+  assert.ok(original);
+  const beforeConfirm = resolved;
+  await assert.rejects(app.decide('risk','allow'), /重新确认/);
+  risk.request.input.command = 'git push --dry-run origin';
+  await assert.rejects(app.decide('risk','allow',original), /重新确认/);
+  assert.equal(resolved,beforeConfirm);
+  await app.decide('risk','allow',app.state.cards[0].approvalKey);
+  assert.equal(resolved,beforeConfirm + 1);
+
+  await app.back();
+  loseCreation = true;
+  await assert.rejects(app.create('使用所选引擎', '', '', 'codex'), /reply lost/);
+  await app.create('使用所选引擎', '', '', 'codex');
+  assert.equal(created, 2);
+  assert.equal(sessions.get(app.state.task).agentKind, 'codex');
+  assert.equal(sessions.get(app.state.task).model, 'other');
+  // The first-message toolbar runs before a task exists. A lost create reply must
+  // preserve its file and selections, and using the share target must never enqueue.
+  await app.back();
+  app.beginNew();
+  await app.configureNew();
+  assert.equal(app.state.legacyPicker, false);
+  assert.deepEqual(await app.preferences('model'), []);
+
+  // Two sources can offer the same model ID. Artwork follows catalog metadata
+  // while selection still addresses the chosen provider/model pair.
+  const provider = (id, name, models) => ({
+    id, name, agents:['pi'], connected:true, routing:{pi:{}}, models:{pi:models}
+  });
+  catalog = [
+    { ...provider('team', 'Team', [{id:'shared',name:'Example',icon:'openai'}, {id:'plain',name:'Plain'}]), logoKind:'xd' },
+    provider('custom', '自建', [{id:'shared',name:'Example',icon:'future-brand'}])
+  ];
+  const branded = await app.preferences('model');
+  const teamModel = branded.find(row => row.provider === 'team' && row.model === 'shared');
+  assert.equal(teamModel.brand.kind, 'openai');
+  const team = branded.filter(row => row.provider === 'team');
+  assert.deepEqual(team.filter(row => row.sectionBrand).map(row => row.sectionBrand.kind), ['xd']);
+  assert.equal(team.find(row => row.model === 'plain').brand.kind, 'xd');
+  const custom = branded.find(row => row.provider === 'custom');
+  assert.equal(custom.brand.monogram, '自');
+  assert.equal(custom.brand.kind, '');
+  await app.applyPreference('model', custom.id);
+  assert.equal(app.state.provider, 'custom');
+  assert.equal(app.state.model, 'shared');
+  catalog = [];
+  legacyHost = true;
+  await app.configureNew();
+  assert.equal(app.state.legacyPicker, true);
+  await app.preferences('model'); await app.applyPreference('model','other');
+  await app.preferences('permission'); await app.applyPreference('permission','plan');
+  const firstFile = {id:'first-file',name:'notes.txt',path:'test-key',category:'text',mimeType:'text/plain'};
+  app.native = {pickFile:async () => ['file://docs/notes.txt'],uploadFile:async () => firstFile};
+  let finishFirst;
+  app.native.uploadFile = () => new Promise(resolve => { finishFirst = resolve; });
+  app.editDraft('新任务草稿');
+  const cancelledFirst = app.addFile('file');
+  await until(() => app.state.uploadPending);
+  const beforeCancel = created;
+  const cancelledCreate = app.create('', '/fixture', app.state.draft);
+  app.cancelTransfer();
+  await cancelledCreate;
+  finishFirst(firstFile);
+  assert.equal(await cancelledFirst, false);
+  assert.equal(created, beforeCancel);
+  assert.equal(app.state.draft, '新任务草稿');
+  app.editDraft('');
+  const pickingFirst = app.addFile('file');
+  await until(() => app.state.uploadPending);
+  const enqueuesBefore = enqueue;
+  const createdBefore = created;
+  loseCreation = true;
+  const firstTaps = [app.create('', '/fixture'), app.create('', '/fixture')].map(promise => assert.rejects(promise, /reply lost/));
+  assert.equal(created, createdBefore);
+  // Waiting to create freezes removal even if an accessibility action reaches the controller.
+  app.removeUpload(app.state.pendingUploads[0].id);
+  assert.equal(app.state.pendingUploads.length, 1);
+  // Back opens once; upload completion while the dialog is up cannot dispatch create.
+  let answer;
+  const leave = app.leaveNew(() => new Promise(resolve => { answer = resolve; }));
+  assert.equal(await app.leaveNew(() => assert.fail('second dialog')), false);
+  finishFirst(firstFile);
+  await pickingFirst;
+  assert.equal(created, createdBefore);
+  assert.equal(app.state.waitingToCreate, true);
+  answer(false);
+  assert.equal(await leave, false);
+  await Promise.all(firstTaps);
+  assert.equal(created, createdBefore + 1);
+  app.native.uploadFile = async () => firstFile;
+  await app.create('', '/fixture');
+  assert.equal(enqueue, enqueuesBefore + 1);
+  assert.deepEqual(requests.filter(r => r.channel === 'maker:input:enqueue').at(-1).args[1].files, [firstFile]);
+  assert.equal(sessions.get(app.state.task).permissionMode, 'plan');
+  assert.equal(sessions.get(app.state.task).model, 'other');
+  await app.rename('验收新标题');
+  assert.equal(app.state.tasks.find(row => row.id === app.state.task).title, '验收新标题');
+  await app.back();
+  app.beginNew();
+  const originalUpload = app.native.uploadFile;
+  for (const finishedBeforeDiscard of [false, true]) {
+    let finish, discard;
+    const prior = created;
+    app.native.uploadFile = () => new Promise(resolve => { finish = resolve; });
+    const picking = app.addFile('image');
+    await until(() => !!finish);
+    const sending = app.create('', '', '取消');
+    const leaving = app.leaveNew(() => new Promise(resolve => { discard = resolve; }));
+    if (finishedBeforeDiscard) { finish(firstFile); await picking; }
+    discard(true);
+    assert.equal(await leaving, true);
+    await sending;
+    if (!finishedBeforeDiscard) { finish(firstFile); await picking; }
+    assert.deepEqual(app.state.attachments, []);
+    assert.equal(created, prior);
+    assert.equal(app.state.waitingToCreate, false);
+    app.beginNew();
+  }
+  app.native.uploadFile = originalUpload;
+  await app.addFile('file');
+  app.editDraft('保留草稿');
+  const snapshot = app.snapshotNew();
+  app.cancelNew();
+  assert.deepEqual(app.state.attachments, []);
+  app.beginNew(snapshot);
+  assert.equal(app.state.draft, '保留草稿');
+  await app.create('', '', app.state.draft, '', true);
+  assert.deepEqual(app.state.attachments, [firstFile]);
+  assert.equal(app.state.draft, '保留草稿');
+  assert.equal(enqueue, enqueuesBefore + 1);
+  app.native = undefined;
+  legacyHost = false;
+  await app.back(); await app.back(); app.show({relay:'offline'});
+  await app.openDevice('pc'); await app.openTask(task);
+  assert.equal(app.state.messages.length,85); assert.equal(app.state.draft,'继续写的新草稿');
+  await assert.rejects(app.send(app.state.draft), /请先连接/);
+  const oldKey = app.key('draft');
+  await app.back(); await app.back();
+  app.session = {id:'another-account'}; await app.openDevice('pc');
+  assert.deepEqual(app.state.tasks,[]);
+  await app.back(); app.session = {id:'account-one'};
+  await app.openDevice('pc'); await app.openTask(task);
+  app.show({linked:true,relay:'online'});
+  const entered = new Promise(ok=>{holdHistory=ok;});
+  const late = app.history(app.version);
+  await entered;
+  await app.forgetHost('pc'); releaseHistory();
+  await assert.rejects(late,/变更|切换/); assert.deepEqual(app.state.messages,[]);
+  assert.equal(await app.cache.read(oldKey), undefined);
+  assert.deepEqual(app.state.devices,[]);
+  await app.cache.write(oldKey,'失权前的草稿');
+  app.access='fixture'; app.expires=Date.now()+60000;
+  await assert.rejects(app.devices(),/directory denied/);
+  assert.equal(await app.cache.read(oldKey),undefined);
+  await app.cache.write(oldKey,'退出前的草稿');
+  await app.logout();
+  assert.equal(await app.cache.read(oldKey),undefined);
+  delete globalThis.harmonyPorts;
+});
+
+// Tier 1. Harmony page entry points. A picked file may finish after navigation,
+// and an accepted attachment-only enqueue may lose its reply. Assert what the
+// next task and the Host actually receive, including a cold task restore.
+// Regression (integration): an edit must never append before the latest-user rewind is confirmed,
+// even across a lost Host reply. The mobile tests do not exercise the Harmony draft/outbox handoff.
+test('edit only the latest user turn and recover its replacement across a lost rewind reply', async t => {
+  globalThis.harmonyPorts = { deviceIdentity: async () => 'phone', readSession: async () => null };
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#edit');
+  let view;
+  const app = new Workspace(state => { view = state; });
+  await app.init({});
+  app.session = { id: 'account' };
+  const task = { id: 'edit-task', workingDir: '/fixture', agentKind: 'codex' };
+  const msg = (id, role, content) => ({ id, clientId: 'client-' + id, sessionId: task.id, role, content });
+  const attachment = { name: 'notes.txt', path: '/fixture/notes.txt', size: 12 };
+  const first = msg('first', 'user', 'one');
+  const last = msg('last', 'user', { text: '/go now', slashCommandRanges: [{start: 0, end: 3}], files: [attachment] });
+  let history = [first, msg('reply', 'assistant', 'old reply'), last, msg('final', 'assistant', 'final')];
+  let running = false, loseRewind = false, queue = [];
+  const calls = [], received = [];
+  app.client = { async invoke(_, { channel, args }, timeout, options) {
+    options.beforeDispatch();
+    calls.push(channel);
+    let result;
+    switch (channel) {
+      case 'local-db:sessions:get': result = task; break;
+      case 'device-link:subscribe': case 'device-link:unsubscribe': break;
+      case 'local-db:messages:list': result = history.slice().reverse(); break;
+      case 'maker:get-pending-interactions': result = []; break;
+      case 'maker:list-active': result = []; break;
+      case 'maker:input:get-projection': result = { inputDeliveryVersion: 1, pendingQueue: queue }; break;
+      case 'maker:rewind:preview': result = { canRewind: true, filesChanged: ['notes.txt'] }; break;
+      case 'maker:rewind:commit': {
+        assert.ok(timeout > 0);
+        assert.equal(args[0], task.id);
+        assert.equal(args[2].requireLatestUser, true);
+        if (running) return { ok: false, error: { code: 'IPC_ERROR', message: '[SESSION_RUNNING]' } };
+        const latest = history.filter(m => m.role === 'user').at(-1);
+        if (args[1] !== latest.clientId) return {ok:false, error:{code:'IPC_ERROR',message:'[REWIND_TARGET_NOT_LATEST]'}};
+        history = history.slice(0, history.indexOf(latest));
+        if (loseRewind) throw new Error('rewind reply lost');
+        assert.equal(args[2].allowFileRestore, false);
+        result = task;
+        break;
+      }
+      case 'maker:input:stop': running = false; break;
+      case 'maker:input:enqueue':
+        received.push(args[1]);
+        history.push({ ...msg('replacement', 'user', JSON.parse(args[1].persistedContent)), clientId: args[1].clientId });
+        break;
+      default: throw new Error('Unexpected call: ' + channel);
+    }
+    return { ok: true, result };
+  }};
+  t.after(() => { clearTimeout(app.timer); app.cancelDraftTimer(); delete globalThis.harmonyPorts; });
+  app.show({ linked: true, device: 'pc', tasks: [task] });
+  await app.openTask(task.id);
+  const entries = () => view.messages.filter(row => row.editPlacement).map(row => [row.id, row.editPlacement]);
+  assert.deepEqual(entries(), [['last','inline']]);
+  await assert.rejects(app.beginMessageEdit(task.id, first.id));
+  const stash = { id: 'own-file', ...attachment };
+  app.editDraft('original draft');
+  await app.setAttachments([stash]);
+  await app.beginMessageEdit(task.id, last.id);
+  await until(() => view.editFileCount === 1);
+  assert.equal(view.draft, '/go now');
+  assert.equal(view.attachments[0].path, attachment.path);
+  await app.removeFile(view.attachments[0].id);
+  app.editDraft('discard me');
+  app.cancelMessageEdit();
+  assert.deepEqual([view.draft, view.attachments], ['original draft', [stash]]);
+  assert.equal(calls.includes('maker:rewind:commit'), false);
+
+  running = true;
+  app.push('maker:event', { event: {type:'status',data:{isRunning:true}} });
+  assert.deepEqual(entries(), [['last','menu']]);
+  await app.beginMessageEdit(task.id, last.id);
+  assert.equal(calls.includes('maker:input:stop'), false);
+  app.editDraft('try /go now');
+  await Promise.all([app.send(view.draft), app.send(view.draft)]);
+  assert.equal(calls.filter(c => c === 'maker:input:stop').length, 1);
+  assert.equal(received.length, 1);
+  assert.equal(received[0].text, 'try /go now');
+  assert.deepEqual(received[0].chatMessage.slashCommandRanges, [{ start: 4, end: 7 }]);
+  assert.equal(received[0].files[0].path, attachment.path);
+  assert.deepEqual(history.map(m => m.id), ['first','reply','replacement']);
+  assert.deepEqual([view.draft, view.attachments], ['original draft', [stash]]);
+  app.show({running:false});
+  await app.history(app.version);
+  await app.beginMessageEdit(task.id, 'replacement');
+  queue = [{clientId:'another'}];
+  app.push('maker:input:projection', {pendingQueue: queue});
+  assert.equal(view.editingMessage, '');
+  assert.equal(view.draft, 'original draft');
+  queue = [];
+  app.push('maker:input:projection', {pendingQueue: queue});
+  await app.beginMessageEdit(task.id, 'replacement');
+  app.editDraft('survives disconnect');
+  loseRewind = true;
+  await assert.rejects(app.send(view.draft), /reply lost/);
+  assert.equal(view.editRecoverable, true);
+  await app.back();
+  await app.openTask(task.id);
+  assert.equal(view.editRecoverable, true);
+  await app.recoverMessageEdit();
+  assert.equal(view.draft, 'survives disconnect\n\noriginal draft');
+  assert.equal(received.length, 1);
+  assert.deepEqual(entries(), [['first','inline']]);
+  await app.beginMessageEdit(task.id, 'first');
+  history.push(msg('newer','user','newer input'));
+  await app.history(app.version);
+  assert.equal(view.editingMessage, '');
+  assert.deepEqual(entries(), [['newer','inline']]);
+  history.push(msg('structured','user',{text:'linked',sessionReferences:[{sessionId:'elsewhere'}]}));
+  await app.history(app.version);
+  assert.deepEqual(entries(), []);
+
+  // Another controller appends after the local footer was drawn but before commit.
+  history.push(msg('race','user','editable'));
+  await app.history(app.version);
+  await app.beginMessageEdit(task.id,'race');
+  app.editDraft('must not overwrite another controller');
+  history.push(msg('other-controller','user','intervening'));
+  await assert.rejects(app.send(view.draft), /REWIND_TARGET_NOT_LATEST/);
+  assert.equal(history.at(-1).id, 'other-controller');
+  assert.equal(received.length, 1);
+  await app.history(app.version);
+  assert.equal(view.editingMessage, '');
+  assert.deepEqual(entries(), [['other-controller','inline']]);
+});
+
+test('route a notification, accept a share and recover one attachment-only message', async () => {
+  const previews = [];
+  globalThis.harmonyPorts = { request: async (url, body, token) => {
+    assert.ok(url.endsWith('/api/device-link/media/presign-get'));
+    assert.equal(token, 'preview-access');
+    previews.push(body.key);
+    return { getUrl: 'https://fixture.invalid/picture', expiresAt: new Date(Date.now()+60000).toISOString() };
+  } };
+  const module = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#media');
+  const { Workspace } = module;
+  const app = new Workspace(() => {});
+  const entries = new Map();
+  app.cache = { read: async k => entries.get(JSON.stringify(k)),
+    write: async (k,v) => { entries.set(JSON.stringify(k),v); } };
+  // Desktop history omits size for managed images. Read the thumbnail and original through the task's own host.
+  const imageUrl = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
+  const mediaCalls = [];
+  app.session = {id:'owner'}; app.context = {};
+  app.devices = async () => { app.show({devices:[{id:'mac',title:'Mac'}]}); };
+  const sent = [];
+  let accepted, fail = true, drop = false, complete, delayed, release;
+  app.client = { openLink: async () => {}, closeLink() {},
+    async invoke(host, {channel, args}, _, opts) {
+      opts.beforeDispatch(); assert.equal(host, 'mac');
+      let result;
+      switch (channel) {
+        case 'local-db:sessions:list': result = [{id:'a',title:'A'}]; break;
+        case 'local-db:sessions:get': result = {id:args[0], workingDir:'/test', title:args[0], hiddenAt:args[0]==='hidden'?1:null}; break;
+        case 'local-db:messages:list':
+          result = args[0] === 'a' ? [{id:'image-message',sessionId:'a',role:'user',
+            content:{text:'',images:[{url:imageUrl,originalName:'screenshot.png',mimeType:'image/png'}]}},
+            {id:'old-files',sessionId:'a',role:'user',content:{text:'',files:[
+              {name:'note.txt',path:'/cache/cc-agent/images/a/note.txt',type:'text/plain',size:4},
+              {name:'wrong.txt',path:'/cache/cc-agent/images/other/wrong.txt'},
+              {name:'escape.txt',path:'../escape.txt'}, {name:'relative.txt',path:'docs/relative.txt'}
+            ]}}] : [];
+          break;
+        case 'device-link:media:fetch':
+          if (args[0].url === 'xdt-image://a/note.txt') {
+            assert.equal(args[0].prepareOnly, true);
+            result = {mimeType:'text/plain',size:4,inlineBase64:'bm90ZQ=='};
+            break;
+          }
+          assert.equal(args[0].url, imageUrl);
+          mediaCalls.push([args[0].thumbnail, args[0].prepareOnly]);
+          if (args[0].thumbnail) result = {mimeType:'image/webp',size:3,inlineBase64:'YWJj'};
+          else if (args[0].prepareOnly) result = {mimeType:'image/png',size:81920,transferRequired:true};
+          else result = {mimeType:'image/png',size:81920,ossKey:'fixture-original'};
+          break;
+        case 'maker:input:enqueue':
+          sent.push(args[1]);
+          if (drop) { drop = false; accepted = null; throw new Error('lost before receipt'); }
+          accepted=args[1].clientId;
+          if (fail) { fail = false; throw new Error('lost ACK'); } break;
+        case 'maker:input:get-projection':
+          result={inputDeliveryVersion:1,deliveryReceipts:accepted?[{clientId:accepted,state:'accepted'}]:(args[1]?.deliveryClientIds || []).map(clientId=>({clientId,state:'unknown'}))};break;
+        default: result=[]; break;
+      }
+      return {ok:true,result};
+    } };
+  let failFile = false;
+  app.native = {
+    uploadFile: async (_,uri,token,transfer) => {
+      if (failFile) { failFile = false; throw new Error('upload interrupted'); }
+      if (delayed) { delayed(); await new Promise(r=>{release=r;}); }
+      return {id:uri,name:'sample.png',path:'ref',size:12,sha256:'a'.repeat(64),mimeType:'image/png',category:'image'};
+    },
+    pickFile: async ()=>['image'],
+    dictation(ctx, update, cb) { complete=cb; update('录音中');return {cancel:()=>cb('',''),finish:()=>cb('验收','')}; }
+  };
+  app.show({relay:'online'}); await app.devices(); await app.openDevice('mac'); await app.openTask('a');
+  app.token = async () => 'preview-access';
+  const ref = 'cindy-oss-attach://m/' + Buffer.from(JSON.stringify({ossKey:'fixture-key'})).toString('base64url');
+  const photo = {path:ref,mimeType:'image/png',size:200};
+  assert.equal(await app.thumbnail(photo, () => false), '');
+  assert.equal(await app.thumbnail({...photo,size:4*1024*1024}, () => true), '');
+  await assert.rejects(app.previewUrl('/not-a-media-ref'), /电脑上打开/);
+  assert.equal(previews.length, 0);
+  const [first, second] = await Promise.all([app.thumbnail(photo, () => true), app.thumbnail(photo, () => true)]);
+  assert.equal(first, 'https://fixture.invalid/picture'); assert.equal(second, first);
+  assert.deepEqual(previews, ['fixture-key']);
+  const historyRow = app.state.messages.find(row => row.id === 'image-message');
+  const historyPhoto = historyRow.media[0];
+  // Mixed and duplicate attachments must open from their displayed slot, including when the URL repeats in another row.
+  const doc = {image:false,name:'notes.txt',path:'doc'};
+  const svg = {image:false,name:'plot.SVG',path:'cindy-media://blobs/' + 'b'.repeat(64) + '.svg'};
+  const mixed = {id:'mixed',media:[doc, svg, historyPhoto, historyPhoto]};
+  assert.deepEqual(module.messageAttachments(mixed).map(f => [f.slot,f.image]), [[1,true],[2,true],[3,true],[0,false]]);
+  const room = {id:'group',media:[doc,{category:'image',url:imageUrl,name:'group.png'},
+    {state:'loading',name:'loading.png'},{category:'image',name:'no-address.png'}]};
+  assert.deepEqual(module.messageAttachments(room,true).map(f => [f.slot,f.image]), [[0,false],[1,true],[2,false],[3,false]]);
+  assert.deepEqual(module.galleryItems([room],true).map(f => f.slot), [1]);
+  assert.deepEqual(module.galleryItems([mixed,historyRow]).map(f => [f.messageId,f.slot]),
+    [['mixed',1],['mixed',2],['mixed',3],['image-message',0]]);
+  const old = app.state.messages.find(row => row.id === 'old-files');
+  assert.equal(old.messageText, '');
+  const [note, other, outside, relative] = module.messageAttachments(old);
+  assert.equal(old.media[0].path, '/cache/cc-agent/images/a/note.txt');
+  assert.equal(note.path, 'xdt-image://a/note.txt');
+  assert.equal((await app.previewMedia(note.path)).uri, 'data:application/octet-stream;base64,bm90ZQ==');
+  await assert.rejects(app.previewUrl(other.path), /电脑上打开/);
+  await assert.rejects(app.previewUrl(outside.path), /电脑上打开/);
+  assert.equal(new URL(relative.path).searchParams.get('path'), '/test/docs/relative.txt');
+  assert.equal(new URL(relative.path).searchParams.get('baseDir'), '/test');
+  assert.equal(historyPhoto.size, 0);
+  assert.equal(await app.thumbnail(historyPhoto, () => false), '');
+  app.show({linked:false});
+  assert.equal(await app.thumbnail(historyPhoto, () => true), '');
+  assert.deepEqual(mediaCalls, []);
+  app.show({linked:true});
+  assert.deepEqual(await Promise.all([app.thumbnail(historyPhoto, () => true), app.thumbnail(historyPhoto, () => true)]),
+    ['data:image/webp;base64,YWJj', 'data:image/webp;base64,YWJj']);
+  assert.equal(app.localPreview(imageUrl), '');
+  assert.equal(await app.previewUrl(imageUrl), 'https://fixture.invalid/picture');
+  assert.deepEqual(mediaCalls, [[true, false], [false, true], [false, false]]);
+  assert.deepEqual(previews, ['fixture-key', 'fixture-original']);
+  app.external({target:{owner:'other',host:'mac',task:'b'}});
+  assert.equal(app.state.task,'a');
+  app.notification={owner:'owner',host:'mac',task:'hidden'};
+  await assert.rejects(app.openNotification(),/不可访问/); assert.equal(app.state.task,'a');
+  failFile = true;
+  await assert.rejects(app.addFile('image'), /interrupted/);
+  assert.equal(app.state.failedFile, 'image');
+  assert.equal(await app.retryFile(), true);
+  assert.equal(app.state.failedFile, '');
+  await app.removeFile('image');
+  const entered = new Promise(r=>{delayed=r;});
+  const late = app.addFile('image'); await entered;
+  app.notification={owner:'owner',host:'mac',task:'outside-first-page'};
+  await app.openNotification(); release(); await late; delayed=null;
+  assert.equal(app.state.task,'outside-first-page'); assert.deepEqual(app.state.attachments,[]);
+  assert.equal(app.localPreview(ref), '');
+  app.external({share:{text:'放弃的分享',uris:[]}});app.dismissShare();
+  assert.equal(app.state.draft,'');
+  app.external({share:{text:'',uris:['image']}}); await app.acceptShare();
+  await app.addFile('image'); assert.equal(app.state.attachments.length,1); assert.equal(sent.length,0);
+  app.startVoice();app.cancelVoice();assert.equal(app.state.draft,'');
+  app.startVoice();app.finishVoice();assert.equal(app.state.draft,'验收');app.editDraft('');
+  // The composer previews successive partials at the original selection. Only
+  // the accepted final result is added to the draft, before the file picker opens.
+  let partial;
+  app.native.dictation = (_, update, cb) => {
+    partial = text => update('录音中', text);
+    complete = cb;
+    update('录音中');
+    return {finish(){}, cancel(){}};
+  };
+  app.editDraft('左旧右');
+  // Mate 90 Pro regression: a failed take left its banner over the next
+  // successful transcript. Exercise the real composer with only ASR replaced.
+  app.startVoice(1, 2);
+  complete('', '没有识别到语音');
+  assert.equal(app.state.error, '没有识别到语音');
+  app.startVoice(1, 2);
+  assert.equal(app.state.error, '');
+  complete('新', '');
+  assert.equal(app.state.draft, '左新右');
+  assert.equal(app.state.error, '');
+  app.startVoice();
+  complete('', '没有识别到语音');
+  app.report(new Error('电脑已断开连接'));
+  app.startVoice();
+  complete('好', '');
+  assert.equal(app.state.error, '电脑已断开连接');
+  app.editDraft('左旧右');
+  app.startVoice(1, 2);
+  partial('第一'); partial('第二');
+  assert.equal(app.state.voicePreview, '左第二右');
+  assert.equal(app.state.draft, '左旧右');
+  app.cancelVoice(); complete('迟到','');
+  assert.equal(app.state.draft, '左旧右');
+  app.startVoice(1, 2);
+  const previousPicker = app.native.pickFile;
+  const draftsAtPick = [];
+  app.native.pickFile = async () => { draftsAtPick.push(app.state.draft); };
+  const choosing = app.addFile('file');
+  assert.deepEqual(draftsAtPick, []);
+  complete('新','');
+  assert.equal(await choosing, false);
+  assert.deepEqual(draftsAtPick, ['左新右']);
+  assert.equal(app.state.voiceCaret, 2);
+  app.native.pickFile = previousPicker;
+  app.editDraft('');
+  // A late recognition after cancelling the send gesture cannot send or replace the draft.
+  app.native.dictation = (_, update, cb) => {
+    complete = cb;
+    update('录音中');
+    return {finish(){}, cancel(){}};
+  };
+  app.startVoice();
+  const cancelled = app.finishVoiceForSend();
+  app.cancelVoice(); complete('迟到的结果','');
+  assert.equal(await cancelled,false); assert.equal(app.state.draft,'');
+  app.startVoice();
+  const finish = app.finishVoiceForSend();
+  assert.equal(await app.finishVoiceForSend(),false);
+  complete('确认发送','');
+  assert.equal(await finish,true); assert.equal(app.state.draft,'确认发送');
+  app.editDraft('');
+  await assert.rejects(app.send(''),/lost ACK/);
+  assert.equal(sent.length,1); assert.equal(sent[0].files.length,1); assert.equal(sent[0].chatMessage.images[0].originalName,'sample.png');
+  await app.back(); await app.openTask('outside-first-page');
+  assert.equal(sent.length,1); assert.deepEqual(app.state.attachments,[]);
+  await app.addFile('image'); drop=true;
+  await assert.rejects(app.send(''),/lost before receipt/);
+  await app.removeFile('image'); app.editDraft('下一条草稿');
+  await app.checkDelivery(); assert.equal(app.state.retryable,true);
+  await app.retryOriginal();
+  assert.equal(sent.length,3);
+  assert.equal(sent[2].clientId,sent[1].clientId);
+  assert.deepEqual(sent[2].files,sent[1].files);
+  assert.equal(app.state.draft,'下一条草稿');
+  app.editDraft('');
+  let uploaded, rejected;
+  app.native.uploadFile = () => new Promise((resolve, reject) => { uploaded = resolve; rejected = reject; });
+  const file = {id:'wait', name:'wait.txt', path:'wait', mimeType:'text/plain'};
+  app.native.pickFile = async () => ['file://fixture/wait.txt'];
+  async function startUpload() {
+    const promise = app.state.failedFile ? app.retryFile() : app.addFile('file');
+    await until(() => app.state.uploadPending);
+    return { promise };
+  }
+  const beforeUpload = sent.length;
+  const attachmentOnly = await startUpload();
+  const taps = [app.send(''), app.send('')];
+  app.editDraft('下一条输入');
+  assert.equal(sent.length, beforeUpload);
+  uploaded(file);
+  await Promise.all([attachmentOnly.promise, ...taps]);
+  assert.equal(sent.length, beforeUpload + 1);
+  assert.deepEqual(sent.at(-1).files, [file]);
+  assert.equal(app.state.draft, '下一条输入');
+  app.editDraft('保留文字');
+  const failed = await startUpload();
+  const queued = app.send(app.state.draft);
+  rejected(new Error('fixture upload failed'));
+  await assert.rejects(failed.promise, /fixture upload failed/);
+  await queued;
+  assert.equal(app.state.failedFile, 'wait.txt');
+  assert.equal(app.state.draft, '保留文字');
+  const cancelledUpload = await startUpload();
+  const pendingSend = app.send(app.state.draft);
+  app.cancelTransfer();
+  await pendingSend;
+  uploaded(file);
+  assert.equal(await cancelledUpload.promise, false);
+  const switched = await startUpload();
+  const oldSend = app.send(app.state.draft);
+  await app.back();
+  await app.openTask('a');
+  uploaded(file);
+  await Promise.all([oldSend, switched.promise]);
+  assert.equal(sent.length, beforeUpload + 1);
+  assert.deepEqual(app.state.attachments, []);
+  // Tier 1: a second gallery selection while the first is in flight sees reserved slots.
+  // A middle upload failure cannot send a partial message or change selection order on retry.
+  const selected = [['a.png','b.png'], ['c.png','overflow.png']];
+  const limits = [], calls = [];
+  const existing = Array.from({length:17}, (_, i) => ({id:'existing'+i,name:'existing'+i,path:'existing'+i}));
+  await app.setAttachments(existing);
+  app.native.pickFile = async (_, image, slots) => { assert.ok(image); limits.push(slots); return selected.shift(); };
+  // Hold actual adapter completions separately; the order of network replies is user-independent.
+  const flights = new Map();
+  app.native.uploadFile = (_, uri, token, active) => new Promise((resolve, reject) => {
+    calls.push(uri);
+    assert.ok(!flights.has(uri) && flights.size < 2);
+    flights.set(uri, {
+      finish() { flights.delete(uri); resolve({id:uri,name:uri,path:uri,mimeType:'image/png'}); },
+      fail() { flights.delete(uri); reject(new Error('middle upload failed')); }
+    });
+    active.abort = () => { flights.delete(uri); reject(new Error('cancelled')); };
+  });
+  const firstGallery = app.addFile('image');
+  await until(() => flights.size === 2);
+  const nextGallery = app.addFile('image');
+  await until(() => app.state.pendingUploads.length === 3);
+  assert.deepEqual(limits, [3,1]);
+  assert.deepEqual(calls, ['a.png','b.png']);
+  assert.deepEqual(app.state.pendingUploads.map(p => [p.previewUri, p.uploading]),
+    [['a.png',true], ['b.png',true], ['c.png',false]]);
+  const beforeBatch = sent.length;
+  const sendGallery = app.send('');
+  flights.get('b.png').fail();
+  await sendGallery;
+  await until(() => flights.has('c.png'));
+  assert.equal(app.state.failedFile, 'b.png');
+  await app.send('');
+  assert.equal(sent.length, beforeBatch);
+  const retry = app.retryFile(app.state.pendingUploads.find(p => p.title === 'b.png').id);
+  assert.equal(flights.size, 2);
+  flights.get('c.png').finish();
+  await until(() => calls.length === 4);
+  assert.deepEqual(calls, ['a.png','b.png','c.png','b.png']);
+  flights.get('b.png').finish();
+  await until(() => app.state.attachments.length === 19);
+  assert.deepEqual(app.state.attachments.slice(-2).map(f => f.id), ['b.png','c.png']);
+  flights.get('a.png').finish();
+  await Promise.all([firstGallery,nextGallery,retry]);
+  assert.equal(sent.length, beforeBatch);
+  assert.deepEqual(app.state.attachments.slice(-3).map(f => f.id), ['a.png','b.png','c.png']);
+  await assert.rejects(app.addFile('image'), /20/);
+  await app.send('');
+  assert.equal(sent.length, beforeBatch + 1);
+  assert.deepEqual(sent.at(-1).files.map(f => f.id), [...existing.map(f=>f.id),'a.png','b.png','c.png']);
+  // Removing one in-flight item after Send cancels only its transfer and cannot dispatch a subset.
+  app.native.pickFile = async () => ['a.png','removed.mp4'];
+  const cancellation = app.addFile('image');
+  await until(() => flights.size === 2);
+  const partialSend = app.send('');
+  assert.equal(app.state.pendingUploads[1].previewUri, '');
+  app.removeUpload(app.state.pendingUploads[1].id);
+  assert.deepEqual([...flights.keys()], ['a.png']);
+  flights.get('a.png').finish();
+  await Promise.all([partialSend,cancellation]);
+  assert.equal(sent.length, beforeBatch + 1);
+  assert.deepEqual(app.state.attachments.map(f=>f.id), ['a.png']);
+  app.startVoice();await app.back();complete('迟到的语音','');assert.equal(app.state.draft,'');
+});
+
+// Integration tier. Drive the same roster, history, composer and handoff entry points as ArkUI.
+// Stub the network and native boundaries so no message or device setting escapes the fixture.
+async function roomFixture(tag, request) {
+  globalThis.harmonyPorts = { request };
+  const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#' + tag);
+  const app = new Workspace(() => {}, true);
+  const values = new Map();
+  app.cache = { read: async key => values.get(JSON.stringify(key)), write: async (key, value) => values.set(JSON.stringify(key), value) };
+  app.session = { id: 'room-user' };
+  app.id = 'phone';
+  app.locale = 'zh-CN';
+  app.token = async () => 'test-only';
+  app.companions = new Companions(app);
+  return app;
+}
+const roomUuid = n => 'aa000000-0000-4000-8000-' + String(n).padStart(12, '0');
+function roomMessage(n, authorId, minutes, content) {
+  return { id: roomUuid(n), seq: String(n), createdAt: new Date(Date.UTC(2026, 0, 1, 0, minutes)).toISOString(),
+    authorId, author: { kind: 'bot', name: 'Writer' }, content: content || [{ type: 'text', text: 'turn ' + n }] };
+}
+
+// Integration tier. The Android range tests do not read a Harmony history page. Losing the saved
+// recipient here turned a real @ into plain text or opened the wrong member with the same name.
+test('sent group mentions keep their identity and styles across Chat Server and computer history', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { roomMessageBlocks, roomMentionIdentity, serverMessage, hostGroupHistory } = await import('data:text/javascript;base64,' +
+    Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#sent-group-mentions');
+  const members = [
+    { id: 'first', title: '小林', kind: 'human', nickname: '小林', displayName: '林一', role: 'owner' },
+    { id: 'second', title: '小林', kind: 'human', nickname: '小林', displayName: '林二', role: 'member', department: '设计' },
+    { id: 'helper', title: 'Anna', kind: 'bot', owned: true, ownerName: 'Lin' },
+  ];
+  const cloud = (text, metadata = {}, authorId = 'author') => serverMessage({ ...roomMessage(12, authorId, 0,
+    [{ type: 'text', text }]), ...metadata }, { group: true }, 'self');
+  const spans = row => roomMessageBlocks(row, members, true)?.flatMap(block => block.spans || []);
+  const selected = spans(cloud('请 **@小林**，再问 **@An**na。', { mentions: ['second', 'helper'] }));
+  assert.deepEqual(selected.filter(s => s.mention).map(s => [s.text, !!s.bold, s.memberId]),
+    [['@小林', true, 'second'], ['@An', true, 'helper'], ['na', false, 'helper']]);
+  assert.deepEqual(roomMentionIdentity(members[1], 'zh-CN'), { member: members[1], name: '小林', external: '',
+    displayName: '林二', orgDetail: '设计', caption: '成员' });
+  const own = spans(cloud('**原文** @小林。', { mentions: ['second'] }, 'self'));
+  assert.equal(own.map(s => s.text).join(''), '**原文** @小林。');
+  assert.equal(own.find(s => s.mention).memberId, 'second');
+  const broadcast = spans(cloud('@Everyone / @小林', { mentionAudience: 'humans', mentions: ['second'] }));
+  assert.deepEqual(broadcast.filter(s => s.mention).map(s => [s.text, s.memberId]), [['@Everyone', undefined], ['@小林', 'second']]);
+  const legacy = spans(cloud('@Anna / @小林'));
+  assert.deepEqual(legacy.filter(s => s.mention).map(s => s.memberId), ['helper', undefined]);
+  const excluded = spans(cloud('mail@Anna.com ' + '`@Anna`' + ' [@Anna](https://example.org) @404', { mentions: ['helper'] }));
+  assert.ok(excluded.every(s => !s.mention));
+  assert.equal(excluded.find(s => s.url).url, 'https://example.org');
+  const cells = roomMessageBlocks(cloud('| A | B |\n|---|---|\n| @小林 | `@小林` |', { mentions: ['second'] }), members, true)[0].cellSpans;
+  assert.equal(cells[1][0][0].memberId, 'second');
+  assert.equal(cells[1][1][0].memberId, undefined);
+  const hosted = await hostGroupHistory(async (_channel, [request]) => ({ ref: request.ref, blocks: [{
+    primitive: 'bot-group-chat', data: { id: 'legacy', name: 'Local group', members: [{ botId: 'helper', name: 'Anna' }],
+      messages: [{ id: 'local', sequence: 1, kind: 'message', authorKind: 'bot', content: '@Anna', createdAt: 23,
+        mentions: { all: false, botIds: ['helper'] } }] },
+  }] }), 'legacy', 'en');
+  assert.equal(roomMessageBlocks(hosted.messages[0], members, false)[0].spans[0].memberId, 'helper');
+  assert.equal(roomMessageBlocks(serverMessage(roomMessage(13, 'helper', 0), { actor: 'helper' }, 'self'), members, true), undefined);
+});
+
+// Integration tier. Drive the picker and the final composer identity resolution with the same draft.
+// An unfiltered roster and an append-only insertion used to select the wrong namesake mid-sentence.
+test('room mention picker groups eligible members, filters at the caret and keeps the selected identity', async () => {
+  const app = await roomFixture('mention-picker', () => { throw new Error('Picker must be local'); });
+  const { RoomMentionPicker } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#mention-picker');
+  const member = (id, title, kind, extra = {}) => ({ id, title, kind, avatar: title[0], ...extra });
+  const profile = { allowAll: true, allowBots: true, assistantEnabled: true, members: [
+    member('admin', '小林', 'human', { role: 'admin' }), member('visitor', '阿明', 'human'),
+    member('other', 'Cindy', 'bot'), member('mine', '小林', 'bot', { owned: true }),
+    member('owner', '张文', 'human', { role: 'owner' }), member('group', 'Cindy', 'bot', { assistant: true }),
+    member('missing', 'Unavailable', 'bot', { status: 'missing' }),
+  ] };
+  app.state.cloudProfile = profile;
+  const picker = new RoomMentionPicker(profile, 'zh-CN');
+  const options = picker.options('');
+  assert.deepEqual(options.map(row => [row.id, row.hint, row.divider]), [
+    ['@bots', '仅伙伴', false], ['group', '群伙伴', false], ['mine', '伙伴', false], ['other', '伙伴', false],
+    ['@all', '仅真人', true], ['owner', '群主', false], ['admin', '管理员', false], ['visitor', '', false],
+  ]);
+  assert.equal(picker.options(''), options);
+  assert.deepEqual(picker.options('zw').map(row => row.id), ['owner']);
+  assert.deepEqual(picker.options('xiaolin').map(row => row.id), ['mine', 'admin']);
+  assert.deepEqual(picker.options('zzqacindy847191'), []);
+  assert.equal(picker.query('mail@example.org', 6), null);
+  assert.equal(picker.query('QA @小林 tail', 7), null);
+  const draft = 'QA ＠xl tail';
+  const caret = draft.indexOf(' tail');
+  assert.deepEqual(picker.query(draft, caret), { start: 3, query: 'xl' });
+  const row = picker.options('xl').find(row => row.id === 'admin');
+  assert.equal(row.member.id, 'admin');
+  const next = picker.pick(draft, caret, row, []);
+  assert.deepEqual([next.text, next.caret], ['QA @小林 tail', 7]);
+  assert.deepEqual(app.roomMentionIds(next.text, next.tracked), ['admin']);
+  assert.throws(() => app.roomMentionIds(next.text, []), /小林/);
+  const first = picker.pick('@ tail', 1, row, []);
+  const second = picker.pick(first.text + ' @', first.text.length + 2, picker.options('xl')[0], first.tracked);
+  assert.deepEqual(app.roomMentionIds(second.text, second.tracked), ['admin', 'mine']);
+  assert.deepEqual(app.roomEditedMentions(second.text, second.text.slice(4), second.tracked, 0, 4).map(token => token.botId), ['mine']);
+  const restricted = new RoomMentionPicker({ ...profile, assistantEnabled: false, allowAll: false, allowBots: false }, 'en');
+  assert.deepEqual(restricted.options('Cindy').map(row => row.id), ['other']);
+  assert.ok(restricted.options('').every(row => row.member));
+  assert.deepEqual(app.roomMentionIds('@所有伙伴 @所有人', []), ['@all', '@bots']);
+  assert.deepEqual(app.roomMentionIds('@所有人 ', picker.pick('@', 1, options.find(row => row.id === '@all'), []).tracked), ['@all']);
+  assert.deepEqual(new RoomMentionPicker({ ...profile, members: [] }, 'en').options(''), []);
+});
+
+// Integration: the old cold-start path withheld every row behind one slow snapshot.
+// Open a directory-only row mid-refresh; a newer membership denial must beat the pending snapshot.
+test('cold home shows authorized companions before group details and honors revocation while opening one', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const self = roomUuid(10);
+  const group = { id: roomUuid(11), kind: 'group', state: 'joined', name: 'First', head: '1', revision: 1, created_at: '2026-01-01' };
+  const revoked = { ...group, id: roomUuid(12), name: 'Revoked', created_at: '2026-02-01' };
+  const hidden = { ...group, id: roomUuid(13), name: 'Hidden' };
+  const buddy = { id: roomUuid(14), kind: 'bot', externalId: 'buddy', homeDeviceId: 'host', name: 'Buddy' };
+  const directory = Promise.withResolvers(), directoryStarted = Promise.withResolvers();
+  const details = Promise.withResolvers(), snapshotStarted = Promise.withResolvers();
+  const app = await roomFixture('cold-directory', async url => {
+    const path = url.split('/v1')[1];
+    if (path === '/me') return { actor: { id: self, kind: 'human' }, capabilities: { companionHome: true, conversationListStateVersion: 1 } };
+    if (path === '/actors') return [buddy];
+    if (path.startsWith('/conversation-list-state?')) return [{ conversationId: hidden.id, hidden: true, revision: 1 }];
+    if (path === '/conversations?limit=100') { directoryStarted.resolve(); return directory.promise; }
+    const room = [group, revoked].find(row => path === '/conversations/' + row.id + '/snapshot');
+    if (room) {
+      snapshotStarted.resolve();
+      await details.promise;
+      return { room, members: [{ id: self, kind: 'human', name: 'Owner', state: 'joined', role: 'owner' }], messages: [roomMessage(1, self, 0)] };
+    }
+    if (path === '/conversations/' + revoked.id + '/messages?limit=100') throw Object.assign(new Error('Revoked'), { httpStatus: 403 });
+    if (path === '/conversations/' + group.id + '/messages?limit=100') return [];
+    assert.fail('Unexpected path ' + path);
+  });
+  const cacheKey = [app.session.id, '', '', 'group-activity'];
+  await app.cache.write(cacheKey, [
+    { id: hidden.id, head: '1', revision: 1, updated: Date.parse('2026-06-01') },
+    { id: revoked.id, head: '1', revision: 0, updated: Date.parse('2026-05-01') },
+    { id: group.id, head: '1', revision: 1, updated: Date.parse('2026-04-01') },
+  ]);
+  const refresh = app.refreshCompanions();
+  await directoryStarted.promise;
+  await new Promise(setImmediate);
+  assert.deepEqual(app.state.companions.map(row => row.id), ['buddy']);
+  directory.resolve([group, revoked, hidden, { ...group, id: roomUuid(15), state: 'left' }]);
+  await snapshotStarted.promise;
+  assert.deepEqual(app.state.companions.map(row => row.id), [group.id, revoked.id, 'buddy']);
+  const key = id => app.state.companions.find(row => row.id === id).key;
+  await app.openCompanion(key(revoked.id));
+  assert.ok(!app.state.companions.some(row => row.id === revoked.id));
+  await app.openCompanion(key(group.id));
+  assert.equal(app.state.cloudProfile, undefined);
+  await assert.rejects(app.sendRoom('too early', [], [], ''));
+  details.resolve();
+  await refresh;
+  assert.deepEqual(app.state.cloudCompanion.faces.map(face => face.id), [self]);
+  assert.equal(app.state.cloudProfile.writable, true);
+  assert.equal(app.state.companions.find(row => row.id === group.id).preview, 'turn 1');
+  assert.ok(!app.state.companions.some(row => row.id === revoked.id));
+  assert.deepEqual(await app.cache.read(cacheKey), [{ id: group.id, head: '1', revision: 1, updated: Date.parse('2026-01-01') }]);
+});
+
+// Integration: verify the opposite arrival order. A pending actor request and a slow local cache
+// must neither hold up an authorized group nor repopulate the page after account teardown.
+test('cold group appears while actors and local order are pending, and late results respect account switching', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const group = { id: roomUuid(16), kind: 'group', state: 'joined', name: 'Group', head: '1' };
+  const actors = Promise.withResolvers(), order = Promise.withResolvers(), snapshot = Promise.withResolvers(), started = Promise.withResolvers();
+  const app = await roomFixture('cold-account-switch', async url => {
+    const path = url.split('/v1')[1];
+    if (path === '/me') return { actor: { id: roomUuid(17), kind: 'human' }, capabilities: { companionHome: true } };
+    if (path === '/actors') return actors.promise;
+    if (path === '/conversations?limit=100') return [group];
+    if (path === '/conversations/' + group.id + '/snapshot') { started.resolve(); return snapshot.promise; }
+    assert.fail('Unexpected path ' + path);
+  });
+  app.cache.read = () => order.promise;
+  app.storeSession = async () => {};
+  const writes = [];
+  app.cache.write = async key => { writes.push(key); };
+  const refresh = app.refreshCompanions();
+  await started.promise;
+  assert.deepEqual(app.state.companions.map(row => row.id), [group.id]);
+  await app.clearAccount(false, true);
+  actors.resolve([{ id: roomUuid(18), kind: 'bot', externalId: 'buddy', homeDeviceId: 'host', name: 'Buddy' }]);
+  snapshot.resolve({ room: group, members: [], messages: [] });
+  order.resolve([]);
+  await refresh;
+  assert.deepEqual(app.state.companions, []);
+  assert.deepEqual(writes, []);
+});
+
+// Integration: two pages of skipped system events used to make a single home refresh
+// keep fetching. A later refresh must reach the last human-visible message, including on older servers.
+test('direct preview paging yields between home refreshes and restarts when the head changes', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const self = roomUuid(21), id = roomUuid(22), actor = roomUuid(23);
+  for (const withHead of [true, false]) {
+    let newest = 52;
+    let requests = [];
+    const app = await roomFixture('bounded-direct-' + withHead, async url => {
+      const path = url.split('/v1')[1];
+      if (path === '/me') return { actor: { id: self, kind: 'human' }, capabilities: { companionHome: true } };
+      if (path === '/actors') return [{ id: actor, kind: 'bot', externalId: 'buddy', homeDeviceId: 'host', name: 'Buddy' }];
+      if (path === '/conversations?limit=100') return [{ id, kind: 'direct', state: 'joined', head: withHead ? String(newest) : undefined }];
+      const page = new URL(url);
+      assert.equal(page.pathname, '/v1/conversations/' + id + '/messages');
+      const before = Number(page.searchParams.get('before') || newest + 1), limit = Number(page.searchParams.get('limit'));
+      requests.push(before);
+      return Array.from({ length: Math.min(before - 1, limit) }, (_, i) => {
+        const seq = before - i - 1;
+        return { ...roomMessage(seq, actor, 0), origin: seq === 1 || seq === 54 ? 'user' : 'system' };
+      });
+    });
+    app.companions.openedDirectRooms.set(actor, id);
+    await app.refreshCompanions();
+    assert.deepEqual(requests, [53, 52]);
+    assert.equal(app.state.companions[0].preview, '');
+    requests = [];
+    await app.refreshCompanions();
+    assert.deepEqual(requests, withHead ? [2] : [53, 2]);
+    assert.equal(app.state.companions[0].preview, 'turn 1');
+    newest = 53;
+    await app.refreshCompanions(); // Another full page, with a continuation outstanding.
+    newest = 54;
+    requests = [];
+    await app.refreshCompanions();
+    assert.deepEqual(requests, [55]);
+    assert.equal(app.state.companions[0].preview, 'turn 54');
+  }
+});
+
+test('group composer preserves a quoted send across a lost reply, opens its topic, and respects revocation', async () => {
+  const id = roomUuid(900), bot = roomUuid(800), self = roomUuid(801), media = roomUuid(802);
+  const member = { id: bot, kind: 'bot', state: 'joined', name: 'Editor' };
+  const meta = { v: 1, role: 'delegation-request', delegationId: 'task', fromBotId: 'a', fromBotName: 'A',
+    toBotId: null, toBotName: 'Cindy', parentSessionId: 'group', childSessionId: 'task', objective: 'Review' };
+  const main = [roomMessage(1, bot, 0), roomMessage(2, bot, 4), roomMessage(3, bot, 5, [
+    { type: 'text', text: '**Ready**' }, { type: 'card', namespace: 'cindy.task', schemaRevision: 1, fallback: 'fallback',
+      data: { state: 'completed', title: 'Review', meta } }, { type: 'media', mediaId: media, caption: 'a.png' }])];
+  main[0].replyCount = 1;
+  const thread = [{ ...roomMessage(4, self, 6), threadRootId: main[0].id, author: { kind: 'human', name: 'Me' } }];
+  const sent = [];
+  let fail = true, quotedReads = 0, mediaReads = 0, revoked = false;
+  const base = '/conversations/' + id;
+  const app = await roomFixture('group-room', async (url, body) => {
+    const path = url.split('/v1')[1];
+    if (revoked) throw Object.assign(new Error('Membership revoked'), { httpStatus: 403 });
+    if (path === base + '/messages?limit=100') return [...main].reverse();
+    if (path === base + '/messages?limit=100&threadRootId=' + main[0].id) return [...thread].reverse();
+    if (path === base + '/messages/' + main[2].id) { quotedReads++; return main[2]; }
+    if (path?.endsWith('/reactions')) {
+      const msg=main.find(m=>path.includes(m.id));
+      assert.ok(msg && body.operationId);
+      msg.reactions=body.present ? [{emoji:body.emoji,count:1,me:true}] : [];
+      return {ok:true};
+    }
+    if (path === base + '/members') return [member];
+    if (path === base + '/executions') return [{ status: 'queued' }];
+    if (path === base + '/media/' + media) { mediaReads++; return { name: 'a.png', type: 'image/png', size: 8, url: 'https://unit.invalid/' + (mediaReads < 3 ? 'a' : 'renewed') }; }
+    if (path === base + '/messages') {
+      sent.push(structuredClone(body));
+      if (fail) throw new Error('Lost response');
+      return { id: roomUuid(100) };
+    }
+    assert.fail('Unexpected group route ' + path);
+  });
+  const c = app.companions, key = JSON.stringify(['group', '', id]);
+  c.groups.self = self;
+  c.groups.rows.set(id, { id, key, host: '', title: 'Fixture', group: true, profile: { title: 'Fixture', writable: true,
+    attachments: true, members: [{ ...member, title: 'Editor' }] }, memberNames: new Map([[bot, 'Editor']]) });
+  await app.openCompanion(key);
+  const rows = app.state.cloudMessages;
+  assert.deepEqual(app.roomTopics().map(t=>t.id),[main[0].id]);
+  await c.actions.react(c.open,main[0].id,'👍',true);
+  assert.equal(app.state.cloudMessages[0].reactions[0].emoji,'👍');
+  await c.actions.react(c.open,main[0].id,'👍',false);
+  assert.equal(app.state.cloudMessages[0].reactions?.length || 0,0);
+  assert.deepEqual(rows.map(r => [!!r.stamp, r.continued]), [[true,false],[false,true],[true,false]]);
+  assert.equal(app.state.cloudProfile.running, true);
+  assert.equal(rows[2].taskCard?.title, 'Review');
+  assert.equal(rows[2].title, '**Ready**');
+  assert.equal(rows[2].author, 'Editor');
+  assert.equal(await app.roomThumbnail(rows[2].id, media, () => false), '');
+  assert.equal(await app.roomThumbnail(rows[2].id, media, () => true), 'https://unit.invalid/a');
+  assert.equal(app.state.cloudMessages[2].media[0].mimeType, 'image/png');
+  assert.equal(await app.roomThumbnail(rows[2].id, media, () => true), 'https://unit.invalid/a');
+  assert.equal(mediaReads, 1);
+  assert.equal((await app.roomFile(rows[2].id, media)).mimeType, 'image/png');
+  assert.equal(mediaReads, 2);
+  assert.equal(await app.roomThumbnail(rows[2].id, media, () => true, true), 'https://unit.invalid/renewed');
+  assert.equal(mediaReads, 3);
+  await assert.rejects(app.roomFile(rows[0].id, media));
+  const peers = app.state.cloudProfile.members;
+  peers.push({ id: roomUuid(806), title: 'Ed' }, { id: roomUuid(807), title: 'Editor' });
+  assert.throws(() => app.roomMentionIds('@Editor', []), /Editor/);
+  const picked = [{ botId: bot, label: 'Editor', start: 0 }];
+  assert.deepEqual(app.roomMentionIds('@Editor', picked), [bot]);
+  assert.deepEqual(app.roomMentionIds('@Edith', []), []);
+  // Integration: even one unrelated member used to be read on every keystroke in a large group.
+  let labelsRead = 0;
+  peers.push({ id: roomUuid(808), get title() { labelsRead++; return 'Unrelated'; } });
+  assert.deepEqual(app.roomEditedMentions('a', 'ab', []), []);
+  assert.deepEqual(app.roomEditedMentions('@Editor ', 'after @Editor ', picked).map(m => m.start), [6]);
+  assert.deepEqual(app.roomEditedMentions('@Editor ', 'plain', picked), []);
+  assert.equal(labelsRead, 0);
+  // These inputs used to return one URI, and silently discard earlier uploads on error.
+  let pickerArgs;
+  app.native={pickFile:async(...args)=>{pickerArgs=args;return ['one','one','two'];},uploadFile:async(_ctx,uri)=>{
+    if(uri==='two')throw Error('second upload failed');
+    return {id:media,name:'first.png'};
+  }};
+  const accepted=[];
+  await assert.rejects(app.pickRoomFiles('image',[],item=>accepted.push(item)),/second upload failed/);
+  assert.deepEqual(accepted.map(f=>f.name),['first.png']);assert.equal(pickerArgs[2],20);
+  app.native.pickFile=async(...args)=>{pickerArgs=args;return [];};
+  await app.pickRoomFiles('camera',accepted,()=>assert.fail('camera cancelled'));
+  assert.deepEqual(pickerArgs.slice(1),[false,19,true]);
+  await assert.rejects(app.sendRoom('@All',['@all'],[],''));assert.equal(sent.length,0);
+  const attachment = { id: media, name: 'a.png' };
+  const post = () => app.sendRoom('reply', [], [attachment], rows[2].id);
+  await Promise.all([assert.rejects(post(), /Lost response/), assert.rejects(post(), /Lost response/)]);
+  assert.equal(sent.length, 1);
+  app.closeCloudCompanion();
+  await app.openCompanion(key);
+  assert.equal(app.state.cloudPending.text, 'reply');
+  main[2].content[0].text = 'updated while offline';
+  await assert.rejects(app.sendRoom('different text', [], [], ''), /重试/);
+  fail = false;
+  await post();
+  assert.deepEqual(sent[1], sent[0]);
+  assert.equal(quotedReads, 1);
+  assert.equal(sent[1].content[0].data.messageId, main[2].id);
+  assert.deepEqual(sent[1].mentions, [bot]);
+  assert.equal(sent[1].content.at(-1).mediaId, media);
+  assert.equal(app.state.cloudPending, undefined);
+  const profile=c.groups.rows.get(id).profile;
+  Object.assign(profile,{allowAll:true,allowBots:true,audiences:true,personalMentions:true});
+  await app.sendRoom('@All @Bots',['@all','@bots',bot],[],'');
+  assert.equal(sent.at(-1).mentionAudience,'everyone');assert.deepEqual(sent.at(-1).namedMentions,[bot]);
+  main[2].deleted = true;
+  await assert.rejects(post(), /不可引用/);
+  const draft = { text: 'unfinished main', files: [], mentionIds: [], quoteId: '' };
+  app.saveRoomDraft(key, '', draft);
+  await app.openRoomThread(rows[0].id);
+  assert.equal(app.state.cloudRoot.id, rows[0].id);
+  assert.deepEqual(app.state.cloudMessages.map(r => [r.id,r.role]), [[thread[0].id,'user']]);
+  await app.sendRoom('topic reply', [bot, roomUuid(404)], [], '');
+  assert.equal(sent.at(-1).threadRootId, main[0].id);
+  assert.deepEqual(sent.at(-1).mentions, [bot]);
+  assert.ok(app.closeRoomThread());
+  await until(() => app.state.cloudPending?.text === draft.text && !app.state.cloudLoading);
+  const revised = { ...draft, text: 'caption', files: [attachment] };
+  app.saveRoomDraft(key, '', revised);
+  await app.cloudHistory(false);
+  assert.deepEqual(app.state.cloudPending, revised);
+  revoked = true;
+  await app.cloudHistory(false);
+  assert.equal(app.state.cloudCompanion, undefined);
+  await assert.rejects(app.sendRoom('not allowed', [], [], ''));
+  assert.equal(sent.length, 4);
+});
+
+test('offline companion retains older history, previews cloud media and hands off only to the confirmed online computer', async t => {
+  const actor = roomUuid(700), id = roomUuid(701), media = roomUuid(702);
+  const history = Array.from({ length: 101 }, (_, i) => roomMessage(i+1, actor, i));
+  history[99].createdAt = history[100].createdAt;
+  history[98].createdAt = new Date(Date.UTC(2027, 0, 1)).toISOString();
+  history[0].content = [{ type: 'text', text: 'public ![x](file:///private/a)' }, { type: 'media', mediaId: media, caption: 'p.png' }];
+  const patches = [];
+  let conflict = 'third', oldReads = 0;
+  const app = await roomFixture('direct-room', async (url, body, _token, method) => {
+    const path = url.split('/v1')[1];
+    if (path === '/conversations') return { id };
+    if (path.endsWith('/messages?limit=100')) return history.slice(-100).reverse();
+    if (path.includes('&before=')) {
+      oldReads++;
+      return history.filter(row => BigInt(row.seq) < BigInt(path.split('&before=')[1])).slice(-100).reverse();
+    }
+    if (path.endsWith('/media/' + media)) return { name: 'p.png', type: 'image/png', size: 5, url: 'https://unit.invalid/p' };
+    if (path === '/actors/' + actor) {
+      assert.equal(method,'PATCH'); patches.push(body);
+      if (conflict) throw Object.assign(new Error('moved'), { httpStatus: 409, code: 'HOME_DEVICE_CONFLICT', homeDeviceId: conflict });
+      return { homeDeviceId: 'target' };
+    }
+    assert.fail('Unexpected direct route ' + path);
+  });
+  const c = app.companions;
+  t.after(() => c.close());
+  c.actors = [{ id: actor, externalId: 'buddy', homeDeviceId: 'old', name: 'Writer' }];
+  await app.openCompanion(c.rows()[0].key);
+  await app.cloudHistory(true);
+  assert.equal(oldReads, 1);
+  assert.equal(app.state.cloudMessages[0].title, 'public');
+  const latest = app.state.cloudMessages.slice(-3);
+  assert.deepEqual(latest.map(r => r.seq), ['100','101','99']);
+  assert.equal(latest.some(r => r.stamp), false);
+  await app.cloudHistory(false);
+  assert.equal(app.state.cloudMessages.length, 101);
+  assert.equal(app.state.cloudOlder, false);
+  assert.equal((await app.roomFile(history[0].id, media)).name, 'p.png');
+  history.push(...Array.from({ length: 110 }, (_, i) => roomMessage(102+i, actor, 102+i)));
+  await app.cloudHistory(false);
+  assert.ok(app.state.cloudMessages.some(row => row.id === history[0].id));
+  assert.equal(app.state.cloudOlder, true);
+  await app.cloudHistory(true);
+  assert.equal(app.state.cloudMessages.length, history.length);
+  assert.equal(app.state.cloudOlder, false);
+  await assert.rejects(app.sendRoom('blocked', [], [], ''));
+  app.devices = async () => true;
+  app.state.relay = 'online';
+  app.state.devices = [{ id: 'target', platform: 'darwin' }, { id: 'phone', platform: 'ios' },
+    { id: 'h', platform: 'harmonyos' }, { id: 'old' }, { id: 'asleep', offline: true }];
+  assert.deepEqual((await app.roomTargets()).map(d=>d.id), ['target']);
+  await assert.rejects(app.moveRoom('asleep',false));
+  c.refresh = async () => {};
+  await assert.rejects(app.moveRoom('target',false), /主力电脑已更改/);
+  assert.equal(app.state.homeMove, '');
+  let readTarget = 0, opened = '';
+  const hosted = { id: 'buddy', host: 'target', key: JSON.stringify(['target','buddy']), title: 'Writer' };
+  app.home.peers.set('target', { id: 'target', loaded: true, bots: { rows: [], refresh: async () => { readTarget++; } } });
+  // Advance the wait policy against an online computer whose fresh collection is still empty.
+  const now = Date.now;
+  let firstClock = true;
+  Date.now = () => { if (firstClock) { firstClock = false; return now() - 100000; } return now(); };
+  try {
+    conflict = 'target';
+    await app.moveRoom('target',false);
+    await until(() => app.state.homeMove === 'timeout');
+  } finally { Date.now = now; }
+  const patchCount = patches.length;
+  const bots = app.home.peers.get('target').bots;
+  bots.refresh = async () => { readTarget++; bots.rows = [hosted]; };
+  c.refresh = async () => { c.actors[0].homeDeviceId = 'target'; };
+  // The normal bound-session open is covered by the integration above. Record the selected key here.
+  app.openCompanion = async key => { opened = key; c.close(); };
+  await app.moveRoom('target',true);
+  await until(() => opened !== '');
+  assert.equal(readTarget, 2);
+  assert.equal(opened, hosted.key);
+  assert.equal(patches.length, patchCount);
+  assert.ok(patches.every(p => p.homeDeviceId === 'target' && p.expectedHomeDeviceId === 'old'));
+});
+
+test('expand a completed round, search hidden details and open an anchored project link', async t => {
+  // Tier 2. One completed group has prose between two deferred tool ranges. Opening the
+  // outer disclosure must preserve both inner controls and only subscribe to the one selected.
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const {Workspace,messageSpans,messageFileTarget} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#nested');
+  let view;
+  const ws=new Workspace(v=>{view=v;});
+  const at=n=>new Date(1700000000000+n*1000).toISOString();
+  const range=(id,n,body)=>({id,role:'thinking',title:id,createdAt:at(n),thinkingMs:2018000,rangeKey:id,rangeReady:true,
+    rangeRows:[{id:id+'-log',role:'tool_result',title:body,createdAt:at(n)}]});
+  ws.show({device:'host',task:'task',messages:[
+    {id:'ask',role:'user',title:'Calculate',createdAt:at(0)},
+    range('first',1,'result-a'),
+    {id:'comment',role:'assistant',title:'I am checking',createdAt:at(2019),commentary:true},
+    range('second',2020,'result-b'),
+    {id:'answer',clientId:'answer',role:'assistant',title:'All done',turnCompleted:true,createdAt:at(4038)}
+  ]});
+  const outer=view.messages.find(r=>r.role==='work');
+  assert.ok(outer);
+  assert.deepEqual(ws.searchTask('result-b'),[outer.id]);
+  ws.toggleWork(outer.id);
+  assert.deepEqual(view.messages.filter(r=>r.depth===1).map(r=>r.id),['step:first','comment','step:second']);
+  assert.equal(view.messages.find(r=>r.id==='step:first').title,'33m 38s');
+  assert.deepEqual(view.messages.find(r=>r.id===outer.id).rangeKeys,[]);
+  ws.toggleWork('step:second');
+  assert.deepEqual(view.messages.filter(r=>r.depth===2).map(r=>r.title),['result-b']);
+  ws.toggleWork('step:second');
+  assert.deepEqual(ws.searchTask('result-b'),['step:second']);
+  assert.equal(messageFileTarget('/work/a b/main.ts:17','/work').line,17);
+  assert.equal(messageFileTarget('/private/main.ts:17','/work'),undefined);
+  assert.deepEqual(messageSpans('Check src/app.ts:5 and `src/view.ts:7`.',true).filter(x=>x.url).map(x=>x.url),['src/app.ts:5','src/view.ts:7']);
+});
+
+// Tier 2. Two existing screenshots in a sibling checkout were rendered as Retry buttons.
+// Exercise the card model and the thumbnail/original requests used by the two tap targets.
+test('answer images keep outside files explicit and scope automatic thumbnails to the task', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#answer-images');
+  const ws = new Workspace(() => {});
+  ws.session = { id: 'owner' };
+  ws.cache = { read: async () => null };
+  ws.show({ device: 'host', task: 'task', linked: true });
+  ws.historyOrigin = { workdir: '/projects/chat' };
+  const card = ws.answerCards().card('reply');
+  const sources = ['/projects/chat-other/phone.png', '/projects/chat-other/history.png', 'images/narrow.png'];
+  const content = sources.map((src, i) => JSON.stringify({
+    ...(i === 0 ? { version: 1 } : {}), seq: i + 1, op: 'create', id: 'i' + i, kind: 'image',
+    props: { src, alt: 'Screenshot ' + i, caption: 'Caption ' + i },
+  })).join('\n');
+  const calls = [];
+  ws.invoke = async (channel, [request]) => {
+    assert.equal(channel, 'device-link:media:fetch');
+    calls.push({ thumbnail: request.thumbnail, url: new URL(request.url) });
+    return { inlineBase64: 'YQ==', mimeType: 'image/png', size: 1 };
+  };
+  const [first, second, inside] = card.update(content, true, {}).roots.map(node => node.imageFile);
+  assert.deepEqual([first.previewPath, second.previewPath], [undefined, undefined]);
+  assert.deepEqual([first, second].map(file => new URL(file.path).searchParams.get('path')), sources.slice(0,2));
+  assert.equal(calls.length, 0);
+  assert.equal(await ws.thumbnail(inside, () => true), 'data:image/png;base64,YQ==');
+  assert.deepEqual(calls.map(({ thumbnail, url }) => [thumbnail, url.searchParams.get('baseDir'), url.searchParams.get('path')]),
+    [[true, '/projects/chat', '/projects/chat/images/narrow.png']]);
+  assert.equal((await ws.previewMedia(second.path)).uri, 'data:image/png;base64,YQ==');
+  assert.equal(calls[1].thumbnail, false);
+  assert.equal(calls[1].url.searchParams.get('path'), sources[1]);
+
+  ws.historyOrigin = { workdir: '/projects/chat', ssh: 'trusted' };
+  const forged = 'xdt-file://open?path=%2Fprojects%2Fchat%2Fi.png&sessionId=other&remoteHostId=other&workdir=%2F&baseDir=%2F';
+  const scoped = new URL(card.update(content.replace('images/narrow.png', forged), true, {}).roots[2].imageFile.previewPath);
+  assert.deepEqual(['sessionId','remoteHostId','workdir','baseDir'].map(k => scoped.searchParams.getAll(k)),
+    [['task'], ['trusted'], ['/projects/chat'], ['/projects/chat']]);
+});
+
+test('render bounded answer controls and send only the exact tapped text independently',async t=>{
+  // Tier 2. A computed reference and a literal plugin token in a card must stay inert
+  // during rendering, rerenders and input changes, and keep an identically worded draft.
+  globalThis.harmonyPorts={};
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace,messageBlocks}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#answer');
+  const ws=new Workspace(()=>{}), sent=[], cache=new Map();
+  ws.session={id:'owner'};ws.cache={read:async k=>cache.get(JSON.stringify(k)),write:async(k,v)=>{cache.set(JSON.stringify(k),v);}};
+  ws.show({device:'host',task:'task',linked:true,taskTools:true,draft:'$hello 4'});
+  ws.ready=true;
+  ws.invoke=async(ch,args)=>{
+    if(ch==='local-db:sessions:get')return {id:'task',workingDir:'/work',agentKind:'codex'};
+    if(ch==='maker:input:enqueue'){sent.push(args[1]);return;}
+    assert.fail('unexpected request: '+ch);
+  };
+  const ops=[
+    {version:1,seq:1,op:'create',id:'n',kind:'range',props:{min:1,max:10,default:2}},
+    {seq:2,op:'create',id:'total',kind:'stat',props:{value:{op:'mul',args:[{ref:'n'},2]}}},
+    {seq:3,op:'create',id:'go',kind:'button',props:{send:{op:'concat',args:['$hello ',{ref:'n'}]}}}
+  ].map(x=>JSON.stringify(x)).join('\n');
+  const fence=String.fromCharCode(96).repeat(3);
+  const text='Before\n'+fence+'cindy-ui\n'+ops+'\n'+fence+'\nAfter';
+  const [before,block,after]=messageBlocks(text,true);
+  assert.deepEqual([before.text,block.kind,block.complete,after.text],['Before','rich',true,'After']);
+  assert.equal(messageBlocks(text).some(b=>b.kind==='rich'),false);
+  const cards=ws.answerCards(), card=cards.card('reply:0');
+  await card.load();
+  assert.equal(card.update(block.text,block.complete,{}).roots[1].text,'4');
+  card.set('n',4);let view=card.update(block.text,false,{});
+  assert.equal(view.roots[1].text,'8');
+  assert.equal(view.items.get('total'),view.roots[1]);
+  await card.send('go');assert.equal(sent.length,0);
+  view=card.update(block.text,true,{});
+  assert.equal(view.roots[2].sendText,'$hello 4');
+  await card.send('go');await card.send('go');
+  assert.deepEqual(sent.map(m=>m.text),['$hello 4']);
+  assert.equal(ws.state.draft,'$hello 4');
+  assert.equal(cards.card('reply:0').update(block.text,true,{}).roots[2].status,'sent');
+  const card2=cards.card('rich-taps'),calls=[];
+  ws.invoke=async(ch,args)=>{assert.equal(ch,'maker:answer-plugin-call:v1');calls.push(args);return {ok:true,value:{count:1}};};
+  const operations=[
+    {id:'budget',kind:'table',props:{bind:'rows',default:[{item:'Paper'}],columns:[{key:'item',label:'Item',input:'text'}]}},
+    {id:'each',kind:'repeat',props:{items:['Alpha','Beta'],as:'name'}},
+    {id:'label',parent:'each',kind:'stat',props:{value:{ref:'name'}}},
+    {id:'open',kind:'button',props:{open:'https://example.org'}},
+    {id:'invalid',kind:'button',props:{open:'javascript:alert(1)'}},
+    {id:'picture',kind:'annotate',props:{src:'https://example.org/img.png',tools:['point']}},
+    {id:'plugin',kind:'button',props:{call:{plugin:'example',tool:'read_status',args:{},once:true}}}
+  ].map((v,i)=>JSON.stringify({...v,op:'create',...(i===0?{version:1}:{}),seq:i+1})).join('\n');
+  const render=()=>card2.update(operations,true,{}).items;
+  assert.deepEqual(render().get('each').children.map(c=>c.text),['Alpha','Beta']);
+  assert.ok(render().get('open').url);assert.equal(render().get('invalid').enabled,false);
+  assert.equal(render().get('budget').table[0][0].value,'Paper');
+  card2.editCell('budget',0,'item','Ink');assert.equal(render().get('budget').table[0][0].value,'Ink');
+  card2.resizeTable('budget');assert.equal(render().get('budget').table.length,2);
+  card2.editCell('budget',1,'item','Envelope');render();
+  card2.resizeTable('budget',0);assert.equal(render().get('budget').table[0][0].value,'Envelope');
+  card2.mark('picture','point',[[.2,.4]],'',false);
+  assert.equal(render().get('picture').marks.length,1);
+  assert.equal(calls.length,0);await card2.send('plugin');await card2.send('plugin');assert.equal(calls.length,1);
+});
+
+test('gate task sharing and rewind mutations behind the selected session and confirmed preview',async t=>{
+  // Tier 2. Reading an inactive share or a conversation-only rewind is side-effect free.
+  // Navigating between preview and confirmation must not mutate either host task.
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#task-actions');
+  const ws=new Workspace(()=>{}),calls=[];
+  ws.session={id:'account'};ws.taskRow={id:'task',status:'active',workingDir:'/work'};
+  ws.show({device:'host',task:'task',taskTools:true,linked:true,canEditHistory:true});
+  ws.show({messages:[
+    {id:'first',clientId:'first-client',role:'user',title:'First'},
+    {id:'one',clientId:'client',role:'user',title:'Before'}
+  ]});
+  ws.history=async()=>{};
+  ws.invoke=async(ch,args)=>{
+    calls.push([ch,args]);
+    if(ch==='maker:rewind:preview')return {canRewind:true,conversationOnly:true,filesChanged:['late.txt']};
+    if(ch==='maker:rewind:commit')return {};
+    if(args[0]?.action==='state')return {available:true,detail:null};
+    assert.fail(ch);
+  };
+  const actions=ws.taskActions();
+  assert.equal((await actions.sharing('state')).active,false);
+  assert.deepEqual(calls.map(c=>c[1][0].action),['state']);
+  await assert.rejects(actions.rewindTo('one'));
+  await assert.rejects(actions.previewRewind('first'));
+  assert.equal(calls.filter(([ch])=>ch==='maker:rewind:preview').length,0);
+  assert.deepEqual(await actions.previewRewind('one'),{ files:[], conversationOnly:true, insertions:0, deletions:0 });
+  ws.state.draft='existing';await actions.rewindTo('one');
+  assert.deepEqual(calls.at(-1),['maker:rewind:commit',['task','client',{allowFileRestore:false}]]);
+  assert.equal(ws.state.draft,'existing');
+  await actions.previewRewind('one');ws.version++;
+  await assert.rejects(actions.rewindTo('one'));
+  assert.equal(calls.filter(([ch])=>ch==='maker:rewind:commit').length,1);
+});
+
+test('share usage reads between a task menu and its detail page without reusing another task', async t => {
+  // Tier 2. Opening two native surfaces for one task must issue one estimate request.
+  // A second task on the same device must receive its own estimate.
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#menu-usage');
+  const ws = new Workspace(() => {});
+  ws.session = { id: 'account' };
+  ws.show({ device: 'host', task: 'first', taskTools: true, linked: true });
+  const estimates = [];
+  ws.invoke = async (channel, [id]) => {
+    if (channel === 'local-db:sessions:get') return { id, remoteHostId: 'assigned' };
+    if (channel === 'maker:get-context-usage') return { totalTokens: 12, maxTokens: 24 };
+    if (channel === 'local-db:messages:estimatedSessionValue') {
+      estimates.push(id);
+      const line = { model:'alpha', category:'conversation', money:{amount:1,currency:'USD',kind:'value-estimate'}, providerName:'Route A' };
+      return { totalValueUsd:id === 'first' ? 2 : 4, costBreakdown:[line,line,{...line,providerName:'Route B'},
+        {...line,category:'additional',money:{amount:3,currency:'CNY',kind:'actual-cost'}}] };
+    }
+    assert.fail(channel);
+  };
+  const [menu, detail] = await Promise.all([ws.taskActions().usage(), ws.taskActions().usage()]);
+  assert.equal(menu.cost, detail.cost);
+  assert.match(menu.context, /50%/);
+  assert.equal((await ws.taskActions().usage()).cost, detail.cost);
+  assert.deepEqual(estimates, ['first']);
+  assert.deepEqual(detail.breakdown.map(r=>[r.channel,r.category,r.estimated]),[
+    ['Route A','conversation',true],['Route B','conversation',true],['Route A','additional',false]]);
+  assert.notEqual(detail.breakdown[0].cost, detail.breakdown[1].cost);
+  await Promise.all([ws.taskActions().usage(true),ws.taskActions().usage(true)]);
+  assert.deepEqual(estimates, ['first','first']);
+  ws.show({ task: 'second' });
+  assert.notEqual((await ws.taskActions().usage()).cost, menu.cost);
+  assert.deepEqual(estimates, ['first','first','second']);
+
+  // The Host's opaque model ID needs the visible name to select its own plugin quota group.
+  const plugin = { id: 'plugin-task', agentKind: 'acp', providerId: 'acp-plugin:demo:engine', model: 'opaque-slot' };
+  ws.show({ task: plugin.id, agent: plugin.agentKind, provider: plugin.providerId, model: plugin.model });
+  ws.invoke = async (channel, args) => {
+    if (channel === 'local-db:sessions:get') return plugin;
+    if (channel === 'maker:get-context-usage' || channel === 'local-db:messages:estimatedSessionValue') return null;
+    assert.equal(channel, 'maker:get-plugin-engine-usage');
+    assert.deepEqual(args, ['demo:engine', { sessionId: plugin.id }]);
+    return { windows: [
+      { label: 'Claude Models · 5h', remainingPercent: 5 },
+      { label: 'Gemini Models · weekly', remainingPercent: 95 },
+      { label: 'Gemini Models · 5h', remainingPercent: 80 },
+    ] };
+  };
+  assert.deepEqual((await ws.taskActions().usage()).limits.map(row => row.value), ['5%']);
+  ws.modelOptionsAgent = plugin.agentKind;
+  ws.modelOptions = [{ model: plugin.model, provider: plugin.providerId, title: 'Gemini 4 Neon' }];
+  ws.show({ model: plugin.model });
+  assert.deepEqual((await ws.taskActions().usage()).limits.map(row => row.value), ['80%', '95%']);
+});
+
+// Tier 2. Work folds alone cannot show plan progress. Drive a live plan through
+// Workspace and reopen the same four steps through each supported Host history API.
+test('keep the four-step task plan visible during updates and on history replay', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, TaskTimeline, projectHistoryView } = await import('data:text/javascript;base64,' +
+    Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#inline-plan');
+  const labels = ['核对清单', '补齐卡片', '验证显示', '回看历史'];
+  const input = (done) => ({ plan: labels.map((step, i) => ({ step,
+    status: i < done ? 'completed' : i === done ? 'in_progress' : 'pending' })) });
+  const row = (id, role, content, second, toolUseId = null) => ({ id, clientId: id, sessionId: 'task', role,
+    content, toolUseId, createdAt: new Date(1700000000000 + second * 1000).toISOString() });
+  const plan = (done) => row('stored-plan', 'tool_use', { toolName: 'update_plan', input: input(done) }, 3, 'plan:turn');
+  let history = [row('user', 'user', '查看进度', 1), row('thinking', 'thinking', 'Reading', 2), plan(0)];
+  let lastView;
+  const open = (projected) => {
+    const ws = new Workspace(view => { lastView = view; });
+    ws.show({ task: 'task', device: 'host' });
+    ws.session = { id: 'reader' };
+    ws.cache = { write: async () => {} };
+    ws.invoke = async channel => {
+      if (channel === 'local-db:messages:list') return [...history].reverse();
+      if (channel === 'local-db:messages:view') return { version: 1, items: projectHistoryView(history, ws.state.running, true), nextCursor: null, hasMore: false };
+      if (channel === 'local-db:messages:view-intent') return;
+      assert.fail('Unexpected read: ' + channel);
+    };
+    if (projected) ws.timeline = new TaskTimeline(ws, ws.version, 'task');
+    return ws;
+  };
+  const cards = () => lastView.messages.filter(r => r.role === 'todo');
+  const push = (ws, done) => ws.push('maker:event', { sessionId: 'task', persistId: 'stored-plan', event: {
+    type: 'tool_use', source: 'codex', data: { toolName: 'update_plan', toolUseId: 'plan:turn', input: input(done) } } });
+  const ws = open(true);
+  ws.show({ running: true });
+  await ws.history(ws.version);
+  assert.equal(cards().length, 1);
+  const cardId = cards()[0].id;
+  assert.equal(cards()[0].title, '0/4 · 核对清单');
+  assert.ok(cards()[0].expanded && cards()[0].running);
+  ws.toggleWork(cardId);
+  push(ws, 1);
+  await ws.history(ws.version); // stale Host page while the newer plan is live
+  assert.equal(cards().length, 1);
+  assert.equal(cards()[0].id, cardId);
+  assert.equal(cards()[0].expanded, false);
+  assert.equal(cards()[0].title, '1/4 · 补齐卡片');
+  ws.toggleWork(cardId);
+  assert.deepEqual(cards()[0].todos.map(step => [step.content, step.status]),
+    input(1).plan.map(step => [step.step, step.status]));
+  // Reopening an interrupted round must preserve the reported statuses, even with a new round running.
+  history = [history[0], history[1], plan(1), row('receipt', 'tool_result', 'Plan updated', 4, 'plan:turn'),
+    row('answer', 'assistant', '暂停于第二步', 5), row('next', 'user', '下一轮', 6),
+    row('nested', 'tool_use', { toolName: 'TodoWrite', input: { todos: [{ content: 'child only', status: 'pending' }] } }, 7, 'child-plan')];
+  history[6].agentMeta = { parentUuid: 'toolu_child' };
+  for (const projected of [false, true]) {
+    const reopened = open(projected);
+    reopened.show({ running: true });
+    await reopened.history(reopened.version);
+    assert.equal(cards().length, 1);
+    const card = cards()[0];
+    assert.deepEqual([card.id, card.title, card.expanded, !!card.running], [cardId, '1/4 · 补齐卡片', true, false]);
+    assert.deepEqual(card.todos.map(step => step.status), ['completed', 'in_progress', 'pending', 'pending']);
+    assert.ok(lastView.messages.findIndex(r => r.id === cardId) < lastView.messages.findIndex(r => r.id === 'answer'));
+    assert.ok(!lastView.messages.some(r => r.title === 'Plan updated'));
+  }
+  // First push can beat its insert, and terminal data can follow the idle status.
+  history = [history[0]];
+  const live = open(false);
+  t.after(() => clearTimeout(live.timer));
+  await live.history(live.version);
+  push(live, 1);
+  assert.equal(cards()[0].title, '1/4 · 补齐卡片');
+  history.push(plan(0));
+  await live.history(live.version);
+  assert.deepEqual(cards().map(card => card.id), [cardId]);
+  live.push('maker:event', { event: { type: 'status', data: { isRunning: false } } });
+  live.push('maker:event', { event: { type: 'done', source: 'codex',
+    data: { raw: { id: 'turn', status: 'completed' }, plan: input(4).plan } } });
+  assert.equal(cards()[0].title, '4/4 · 回看历史');
+  assert.ok(cards()[0].todos.every(step => step.status === 'completed'));
+
+  const write = (id, done, second) => row(id, 'tool_use', { toolName: 'TodoWrite',
+    input: { todos: input(done).plan.map(({step, status}) => ({content: step, status})) } }, second, id);
+  history = [history[0], write('first-write', 0, 2), write('next-write', 1, 3),
+    row('next-turn', 'user', '按新计划执行', 4), write('new-write', 0, 5)];
+  const claude = open(true);
+  await claude.history(claude.version);
+  assert.deepEqual(cards().map(card => card.title), ['1/4 · 补齐卡片', '0/4 · 核对清单']);
+});
+
+// Tier 2. Android keeps child logs behind their own header. A real Host may supply the
+// children later than the header and interleave peers with the same tool name.
+test('open nested Agent history without exposing sibling logs or repeating the paired result', async t => {
+  globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
+  const {Workspace,taskPage,TaskTimeline} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#agent-scope');
+  let view;
+  const ws = new Workspace(v => { view = v; });
+  const rows = (items) => taskPage(items.map(([id,role,content,toolUseId,parentUuid],i) => ({
+    id, clientId:id, sessionId:'task', role, content, toolUseId, agentMeta:{parentUuid}, createdAt:new Date(100000+i*1000).toISOString()
+  })).reverse(),'task');
+  const root = rows([['ask','user','Start'],['a','tool_use',{toolName:'Agent',input:{description:'Check docs'}},'tool-a'],
+    ['sibling','tool_use',{toolName:'Agent',input:{description:'Check UI'}},'tool-b'],['r','tool_result','Verified','tool-a'],
+    ['final','assistant','All done']]);
+  const logs = rows([['step','thinking','Look up references',null,'tool-a'],['child','tool_use',{toolName:'Agent',input:{description:'Inspect index'}},'tool-c','tool-a'],
+    ['inner','assistant','Found it',null,'tool-c'],['orphan','assistant','Independent trace',null,'outside']]);
+  const marker = {id:'deferred',role:'thinking',title:'range',rangeKey:'range-a',agentRange:true,parentTool:'tool-a',rangeRows:logs.slice(0,3),rangeReady:true};
+  ws.show({device:'host',task:'task',messages:[...root.slice(0,2),marker,...root.slice(2),logs[3]]});
+  assert.ok(view.messages.some(r => r.role==='subagent' && r.title==='Check docs'));
+  assert.ok(view.messages.some(r => r.id==='orphan'));
+  assert.ok(!view.messages.some(r => r.id==='inner' || r.id==='r'));
+  ws.toggleWork('agent:a');
+  assert.deepEqual(view.messages.find(r=>r.id==='agent:a').rangeKeys,['range-a']);
+  assert.ok(view.messages.some(r => r.id==='step'));
+  assert.equal(view.messages.filter(r => r.title==='Verified').length,1);
+  assert.ok(!view.messages.some(r=>r.id==='inner'));
+  ws.toggleWork('agent:child');
+  assert.equal(view.messages.filter(r=>r.id==='inner').length,1);
+  assert.equal(view.messages.find(r=>r.id==='agent:sibling').expanded,false);
+  ws.toggleWork('agent:a');
+  assert.ok(!view.messages.some(r=>r.id==='inner' || r.id==='step' || r.id==='r'));
+
+  const legacy=rows([['old','tool_use',{toolName:'Agent',input:{description:'Old task'}}],['old-result','tool_result',{content:'Old result'}]]);
+  ws.show({messages:legacy});ws.toggleWork('agent:old');
+  assert.equal(view.messages.filter(r=>r.role==='agent-result' && r.title==='Old result').length,1);
+
+  // A current Host serves the Agent header first and exposes its child source range only on demand.
+  const hostRow = (id,role,content,key,parent) => ({id,clientId:id,sessionId:'task',role,content,toolUseId:key,
+    agentMeta:{parentUuid:parent},createdAt:'2026-01-01T00:00:00Z'});
+  const header=hostRow('parent','tool_use',{toolName:'Agent',input:{description:'Lazy children'}},'host-agent');
+  const log=hostRow('child-output','assistant','Only in child range',undefined,'host-agent');
+  const summary={key:'subagent-work-parent',parentToolUseId:'host-agent',anchorClientId:'parent',model:'child-model',
+    firstMessageId:log.id,lastMessageId:log.id,startedAtMs:1000,endedAtMs:2000,isStreaming:false,messageCount:1,toolCount:0,revision:'one'};
+  const requested=[];
+  ws.openWork.clear();ws.session={id:'account'};ws.cache={write:async()=>{}};
+  ws.invoke=async(channel,args)=>{
+    if (channel==='local-db:messages:view') return {version:1,items:[{type:'messages',key:'parent',messages:[header],deferred:summary}],nextCursor:null,hasMore:false};
+    if (channel==='local-db:messages:view-intent') return;
+    assert.equal(channel,'local-db:messages:work-details');
+    requested.push(args[1].parentToolUseId);
+    return {version:1,messages:[log],nextCursor:null,hasMore:false};
+  };
+  ws.timeline=new TaskTimeline(ws,ws.version,'task');
+  await ws.history(ws.version);
+  assert.deepEqual(requested,[]);
+  assert.equal(view.messages.find(r=>r.id==='agent:parent').detail,'child-model');
+  ws.toggleWork('agent:parent');
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.deepEqual(requested,['host-agent']);
+  assert.equal(view.messages.filter(r=>r.id===log.id).length,1);
+  ws.toggleWork('agent:parent');
+  assert.ok(!view.messages.some(r=>r.id===log.id));
+});
+
+// Tier 2. Same-account management uses the captured task, requires an explicit mutation,
+// and sends the worker's chosen model and provider without changing the lead configuration.
+test('scope goal limits, worker choices, title suggestions and PR changes to the open task',async t => {
+  globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
+  const {Workspace} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#task-menu-controls');
+  const ws = new Workspace(()=>{}), calls=[];
+  ws.session={id:'account'};ws.taskRow={id:'t',workingDir:'/project',workspaceKind:'project',status:'active'};
+  ws.show({device:'h',task:'t',linked:true,taskTools:true,agent:'codex',model:'lead-model'});
+  let goal=null, pendingTitle, rolesSupported=true;
+  const ref={id:'p',sessionId:'t',owner:'sample',repo:'project',prNumber:2};
+  ws.invoke=async(channel,args)=>{
+    calls.push([channel,args]);
+    if (channel==='maker:goal:get-status') return goal;
+    if (channel==='maker:goal:set') {goal={objective:args[0].objective,status:'active',turnsUsed:4,tokensUsed:26,...args[0].limits};return;}
+    if (channel==='maker:regenerate-title') return new Promise(resolve=>{pendingTitle=resolve;});
+    if (channel==='git-context:pr-refs:manage') return [ref,{...ref,id:'foreign',sessionId:'other'}];
+    if (channel==='maker:get-capabilities') return {supportsOrcaWorkerPermissionMode:true};
+    if (channel==='maker:plugins:get-state') return {effectiveEnabled:true};
+    if (channel==='maker:orca:execution-devices') return {devices:[]};
+    if (channel==='maker:list-available-agents') return ['pi','codex'];
+    if (channel==='maker:worker-roles:get') {
+      if (!rolesSupported) throw Object.assign(new Error(),{code:'CHANNEL_NOT_ALLOWED'});
+      return {roles:[{role:'tester',task:'Review A'}]};
+    }
+    if (channel==='maker:session:enable-orca') return {};
+    if (channel==='local-db:sessions:get') return ws.taskRow;
+    assert.fail(channel);
+  };
+  ws.readOptions=async()=>[{id:'choice',title:'Worker model',provider:'p1',model:'m1'}];
+  const actions=ws.taskActions();
+  await actions.goal('set','First');
+  assert.ok(!('limits' in calls.find(([ch])=>ch==='maker:goal:set')[1][0]));
+  goal=null;
+  const limits={maxTurns:20,budgetTokens:null,noProgressLimit:2};
+  const active=await actions.goal('set','Second',limits);
+  assert.deepEqual([active.turns,active.maxTurns,active.tokens],[4,20,26]);
+  assert.deepEqual(calls.filter(([ch])=>ch==='maker:goal:set').at(-1)[1],[{sessionId:'t',objective:'Second',limits}]);
+  rolesSupported=false;
+  assert.equal((await actions.collaboration()).custom,false);
+  await assert.rejects(actions.changeCollaboration('codex','auto',false,{role:'custom',prompt:'',model:''}));
+  rolesSupported=true;
+  await actions.workerModels('pi');
+  const form={role:'QA',prompt:' Verify this case ',model:'choice'};
+  await assert.rejects(actions.changeCollaboration('codex','auto',false,form));
+  await actions.changeCollaboration('pi','auto',false,form);
+  const options=calls.find(([ch])=>ch==='maker:session:enable-orca')[1][1];
+  assert.deepEqual([options.role,options.delegateTask,options.model,options.providerId,options.fast,ws.state.model],['QA','Verify this case','m1','p1',false,'lead-model']);
+  const links=await actions.prLinks();
+  assert.deepEqual(links.rows.map(r=>r.id),['p']);
+  await assert.rejects(actions.prLinks('remove','foreign'));
+  await assert.rejects(actions.prLinks('add','https://example.com/'));
+  for (const [action,value] of [['add','https://github.com/sample/project/pull/2'],['remove','p'],['restore','p']]) await actions.prLinks(action,value);
+  assert.deepEqual(calls.filter(([ch])=>ch==='git-context:pr-refs:manage').map(([,args])=>args[0].action),['list','add','remove','restore']);
+  ws.taskRow={...ws.taskRow,source:'review'};
+  assert.equal((await ws.taskActions().prLinks()).writable,false);
+  await assert.rejects(ws.taskActions().prLinks('add','https://github.com/sample/project/pull/3'));
+  const proposal=actions.suggestTitle();
+  pendingTitle({title:' Suggested '}); assert.equal(await proposal,'Suggested');
+  assert.ok(!calls.some(([ch])=>ch==='local-db:sessions:patch-meta'));
+  const late=actions.suggestTitle();ws.version++;pendingTitle({title:'Late'});await assert.rejects(late);
+});
+
+// Tier 2. Re-editing a full draft replaces only the selected attachment, even across a
+// failed upload. Pixels and editable source data have different wire lifetimes.
+test('replace an annotated image in a full draft and retain its original across retry',async t=>{
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace,messageMedia}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#ink-draft');
+  const ws=new Workspace(()=>{});ws.session={id:'owner'};ws.ready=true;
+  let persisted;ws.cache={write:async(_key,v)=>{persisted=structuredClone(v);}};
+  const original={id:'original',path:'object:original',name:'source.png',mimeType:'image/png',category:'image'};
+  ws.show({device:'host',task:'task',linked:true,draft:'unsent',attachments:Array.from({length:20},(_,i)=>i===7?original:{...original,id:'file-'+i})});
+  const meta={name:'source.png',path:original.path,mimeType:'image/png',strokes:[{points:[{x:0.1,y:0.2}]}]};
+  const prepared={uri:'file:///private/render.png',name:'source-annotated.png',annotation:meta,annotated:true,dispose:async()=>{}};
+  ws.native={uploadFile:async()=>{throw Error('offline');}};
+  await assert.rejects(ws.addPicture(prepared,original.id),/offline/);
+  assert.deepEqual(ws.state.attachments[7],original);
+  assert.equal(ws.state.pendingUploads.length,0);
+  ws.native.uploadFile=async()=>({...original,id:'updated',path:'object:updated'});
+  assert.equal(await ws.addPicture(prepared,original.id),true);
+  assert.equal(ws.state.attachments.length,20);
+  assert.deepEqual(persisted[7].annotation,meta);
+  assert.equal(persisted[7].id,'updated');
+  const sent = messageMedia([persisted[7]]).images[0];
+  assert.equal(sent.url,'object:updated'); assert.equal(sent.annotated,true);
+  assert.ok(!JSON.stringify(sent).includes('object:original')); assert.ok(!('annotation' in sent));
+  assert.equal(ws.state.draft,'unsent');
+  await assert.rejects(ws.addPicture(prepared,'missing'));
+});
+
+test('preserve queued attachments and the composer draft while respecting host locks and late projections',async t => {
+  // Tier 2. Queue actions used to have only a count. One locked synthetic input plus an editable
+  // PNG distinguishes real host restrictions and draft isolation from a purely local queue list.
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#queue-controls');
+  const ws=new Workspace(()=>{});ws.session={id:'account'};ws.taskRow={id:'t',workingDir:'/project'};
+  ws.show({account:'account',device:'h',task:'t',taskTools:true,linked:true,draft:'keep',agent:'codex'});
+  const file={id:'image',name:'x.png'},item={clientId:'q',text:'before',files:[file],
+    persistedContent:JSON.stringify({text:'before',images:[file]}),chatMessage:{content:'before',images:[file]}};
+  let queue=[item], locked=[], update, resolveRead;
+  const projection=()=>({pendingQueue:queue,queueEditLocks:locked});
+  ws.push('maker:input:projection',projection());
+  ws.invoke=async(ch,args)=>{
+    if (ch==='maker:input:set-edit-lock') {locked=[args[1]];ws.push('maker:input:projection',projection());return projection();}
+    if (ch==='maker:input:update-content') {update=args[2];queue=[update];return projection();}
+    if (ch==='maker:input:get-projection') return projection();
+    assert.fail(ch);
+  };
+  ws.requestHost=async(_c,_h,ch,args)=>{assert.equal(ch,'maker:input:set-edit-lock');assert.equal(args[2],false);locked=[];ws.push('maker:input:projection',projection());};
+  const actions=ws.taskActions();
+  assert.equal(await actions.editQueue('q'),'before');
+  await assert.rejects(ws.taskActions().moveQueue('q','remove'));
+  await actions.saveQueue('q','after');
+  assert.equal(ws.state.queue[0].title,'after');assert.equal(ws.state.draft,'keep');
+  assert.deepEqual(update.files,[file]);assert.deepEqual(JSON.parse(update.persistedContent).images,[file]);assert.deepEqual(locked,[]);
+  ws.invoke=()=>new Promise(resolve=>{resolveRead=resolve;});
+  const refreshing=actions.refreshQueue();
+  ws.push('maker:input:projection',{pendingQueue:[{...item,text:'[UI_ACTION_TRIGGER] hidden'}]});
+  resolveRead(projection());await refreshing;
+  assert.equal(ws.state.queue[0].synthetic,true);assert.equal(ws.state.queue[0].title,'');
+  await assert.rejects(actions.editQueue('q'));
+});
+
+test('freeze the shared task identity and the Codex offer before confirming changes',async t=>{
+  // Tier 2. Previous sharing tests cover read-only state. A re-created share with the same reader,
+  // or a provider change while the dialog is open, must not transfer the earlier authorization.
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#confirmed-scope');
+  const ws=new Workspace(()=>{});ws.session={id:'user'};ws.taskRow={id:'t',agentKind:'codex',model:'gpt-5.2'};
+  ws.show({account:'user',device:'h',task:'t',taskTools:true,linked:true,agent:'codex',model:'gpt-5.2',provider:'openai'});
+  let shared='first',members=[{memberId:'reader',displayName:'Visitor'}],resetRequests=0;
+  const writes=[];
+  ws.invoke=async(ch,args)=>{
+    if(ch==='maker:shared-task'){
+      const op=args[0];
+      if(op.action==='state')return {available:true,detail:shared?{sharedTaskId:shared,hostDeviceId:'h',sessionId:'t',status:'active',memberLabels:members}:null};
+      writes.push(op);if(op.action==='remove')members=[];else shared='';return {};
+    }
+    if(ch==='maker:usage:codex-rate-limits')return {account:{},rateLimits:{},rateLimitResetCredits:{availableCount:1,credits:[]},resetOffer:{idempotencyKey:'offer'}};
+    if(ch==='maker:usage:codex-rate-limit-reset'){assert.deepEqual(args,['offer']);if(++resetRequests===1)throw Error('timeout');return {outcome:'alreadyRedeemed'};}
+    assert.fail(ch);
+  };
+  const actions=ws.taskActions(),initial=await actions.sharing('state');assert.equal(initial.members[0].title,'Visitor');
+  shared='replacement';await assert.rejects(actions.sharing('remove','reader',initial.id));
+  const fresh=await actions.sharing('state');await actions.sharing('remove','reader',fresh.id);
+  await actions.sharing('close','',fresh.id);assert.deepEqual(writes.map(v=>[v.action,v.sharedTaskId]),[['remove','replacement'],['close','replacement']]);
+  const offer=await actions.resetOffer();ws.show({provider:'other'});await assert.rejects(actions.resetQuota(offer.key));assert.equal(resetRequests,0);
+  ws.show({provider:'openai'});await assert.rejects(actions.resetQuota(offer.key),/timeout/);
+  assert.equal(await actions.resetQuota(offer.key),'alreadyRedeemed');await assert.rejects(actions.resetQuota(offer.key));assert.equal(resetRequests,2);
+});
+
+test('scope slash, resource and plugin completion to the active task without per-character scans',async t=>{
+  // Tier 2. Menu plugin insertion did not exercise inline completion. A skill named goal
+  // and a project path with spaces exercise command precedence and the shared wire escaping.
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#inline-palette');
+  const ws=new Workspace(()=>{});ws.session={id:'user'};ws.taskRow={id:'t',workingDir:'/project'};
+  ws.show({device:'h',task:'t',taskTools:true,linked:true,agent:'codex',taskDirectory:'/project'});
+  let scans=0;
+  ws.invoke=async(ch)=>{
+    if(ch==='maker:scan-at-resources'){scans++;return {items:[{type:'file',relPath:'docs/a b.md',name:'a b.md'}]};}
+    if(ch==='maker:list-agent-commands')return {success:true,commands:[]};
+    if(ch==='maker:list-agent-skills')return {success:true,skills:[{kind:'agent-skill',name:'goal',runtimeCommandName:'custom:goal'}]};
+    if(ch==='maker:list-desktop-commands')return {success:true,commands:[{kind:'desktop',name:'goal'}]};
+    if(ch==='ghosts:composer-list')return [{manifest:{id:'art',name:'Art',command:'art'},enabled:true}];
+    assert.fail(ch);
+  };
+  const actions=ws.taskActions();
+  const files=await actions.palette('See @');assert.match(files[0].id,/^See @.*a b\.md/);
+  await actions.palette('See @a');assert.equal(scans,1);
+  assert.equal((await actions.palette('/go'))[0].id,'/custom:goal ');assert.equal(await actions.desktopCommand('/goal something'),'');
+  assert.equal(actions.pluginTrigger('try'),'try $');
+  assert.match((await actions.palette('try $ar'))[0].id,/^\$art try\s*$/);
+  ws.version++;await assert.rejects(actions.palette('/'));
+});
+
+// Tier 1. The simulator can open the creation forms, but writing to its live account would
+// create permanent buddies. Run both owning Host actions and a visible group read through Workspace.
+test('home actions use the advertised owner and acknowledge only visible group messages', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace, Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#home-create-and-read');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'owner' };
+  app.available = host => host === 'one';
+  const hub = app.companions = new Companions(app);
+  const created = [];
+  const peer = { id: 'one', opened: true, canCreateBuddy: true, canCreateGroup: true,
+    bots: { rows: [{ id: 'b', key: 'b', title: 'Buddy', host: 'one' }] }, groups: { rows: [] },
+    async call(channel, [request]) {
+      if (channel === 'maker:remote-resources:get') return { ref: request.ref,
+        blocks: [{ id: 'create', primitive: 'form', data: { actionId: 'add' } }], actions: [{ id: 'add' }] };
+      created.push(request);
+      const group = request.collectionId === 'bot-groups';
+      return { effects: [{ kind: 'navigate', target: { kind: 'resource', ref: { collectionId: request.collectionId,
+        kind: group ? 'bot-group' : 'bot', id: group ? 'g' : 'b' } } }] };
+    } };
+  peer.bots.refresh = peer.groups.refresh = async () => {};
+  hub.refresh = async () => { hub.groups.rows.set('g', { id: 'g', key: 'server-room', host: '', group: true }); };
+  app.home.peers.set(peer.id, peer);
+  await app.createHomeCompanion('one', 'bot', ' New ', [], 'portrait', 'fixed-draft-request-id');
+  assert.deepEqual(created[0].input, { name: 'New', avatarImageBase64: 'portrait', requestId: 'fixed-draft-request-id' });
+  assert.equal(created[0].actionId, 'add');
+  assert.equal(await app.createHomeCompanion('one', 'group', 'Group', ['b'], '', ''), 'server-room');
+  assert.deepEqual(created[1].input, { name: 'Group', botIds: ['b'] });
+  await assert.rejects(app.createHomeCompanion('one', 'group', 'Group', ['other-host-buddy'], '', ''));
+  await assert.rejects(app.createHomeCompanion('other', 'bot', 'New', [], 'photo', 'attempt'));
+  assert.equal(created.length, 2);
+  const group = { id: 'g', key: 'room', title: 'Room', group: true, unread: 3,
+    unreadByThread: new Map([['main', ['5','6']], ['side', ['9']]]) };
+  hub.groups.rows.set('g', group);
+  hub.open = { id: 'g', key: group.key, group: true, messages: new Map([['five',{seq:'5'}],['six',{seq:'6'}]]) };
+  hub.publish = () => {};
+  let reply;
+  const receipts = [];
+  hub.api = async (path, body) => { receipts.push([path, body.readSeq]); return new Promise(resolve => { reply = resolve; }); };
+  app.seenCompanionMessage('five', 'stale-room', '');
+  app.seenCompanionMessage('five', 'room', 'side');
+  assert.equal(hub.open.readTimer, undefined);
+  app.seenCompanionMessage('five', 'room', '');
+  app.seenCompanionMessage('six', 'room', '');
+  t.after(() => clearTimeout(hub.open?.readTimer));
+  await until(() => !!reply);
+  assert.equal(group.unread, 3);
+  reply({readSeq: '6'});
+  await until(() => group.unread === 1);
+  assert.deepEqual(receipts, [['/conversations/g/read', '6']]);
+  assert.deepEqual(group.unreadByThread.get('side'), ['9']);
+});
+
+// Tier 1. Cross-device project names can collide and a pinned task must appear only once when
+// the same filtered directory switches into inbox mode. Android's model tests don't cover this adapter.
+test('compose home filters and keep pinned tasks and teammate-owned work in their inbox sections', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#home-display');
+  const now = Date.UTC(2026, 0, 10);
+  const task = { ...homeTask({ id: 'one', title: '[Schedule] Daily', source: 'scheduler', workingDir: '/common',
+    agentKind: 'codex', updatedAt: new Date(now).toISOString(), pinnedAt: new Date(now).toISOString(),
+    tags: [{ id: 'plain', name: 'Custom', color: 'none' }] }), host: 'a' };
+  assert.deepEqual([task.title, task.scheduled, task.tags[0].id], ['Daily', true, 'plain']);
+  const options = readHomeDisplay(JSON.stringify({ projects: [JSON.stringify(['a','/common'])], days: 3, engines: ['codex'] }));
+  assert.equal(matchesHomeDisplay(task, options, now), true);
+  assert.equal(matchesHomeDisplay({ ...task, host: 'b' }, options, now), false);
+  assert.equal(matchesHomeDisplay({ ...task, agentKind: 'pi' }, options, now), false);
+  assert.equal(matchesHomeDisplay(task, options, now + 4 * 86_400_000), false);
+  const teammateTask = { ...task, pinnedAt: '', teammate: true };
+  const sections = inboxGroups([task, { ...teammateTask, id: 'running', running: true },
+    { ...teammateTask, id: 'waiting', interrupted: true }, { ...teammateTask, id: 'idle' }], now);
+  assert.deepEqual(sections.map(s => [s.key,s.total]), [['pinned',1],['inbox-inbox',1],['inbox-working',1],['inbox-snoozed',0],['inbox-archived',0]]);
+  assert.deepEqual(sections.flatMap(section => section.rows.map(row => row.id)), ['one', 'waiting', 'running']);
+});
+
+// Tier 1. Scope the on-demand settings read and cached fallback to the account and computer.
+// A response arriving after an account switch must never write the previous dictionary or show its words.
+test('read the voice dictionary from its Host and reject a late reply after switching accounts', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#dictionary');
+  const app = new Workspace(() => {}, true);
+  app.session = { id: 'account-a' };
+  app.state.devices = [{id:'computer'}];
+  let online = true, release;
+  app.available = () => online;
+  const saved = new Map();
+  app.cache = { read: async key => saved.get(JSON.stringify(key)), write: async (key, val) => saved.set(JSON.stringify(key), val) };
+  const calls = [];
+  const peer = { id: 'computer', call: async (channel,args) => {
+    calls.push([channel,args]); return { ok: true, entries: [{text:'First', frequency:1, aliases:[]}] };
+  } };
+  app.home.peers.set('computer',peer);
+  assert.deepEqual((await app.voiceDictionary()).rows.map(r => r.text), ['First']);
+  assert.deepEqual(calls,[['device-link:voice:dictionary:get',[]]]);
+  online = false;
+  assert.deepEqual((await app.voiceDictionary()).rows.map(r => r.text), ['First']);
+  online = true;
+  peer.call = () => new Promise(resolve => { release = resolve; });
+  const late = app.voiceDictionary();
+  await until(() => !!release);
+  app.session = { id: 'account-b' };
+  release({ ok:true, entries:[{text:'Late',aliases:[]}] });
+  assert.deepEqual(await late, { rows:[], available:false });
+  online = false;
+  assert.deepEqual(await app.voiceDictionary(), { rows:[], available:false });
+  assert.equal(saved.size,1);
+});
+
+// Tier 2. A guest invite must use the shared peer from admission through history and
+// sends. A generic session test would permit sending this message to the physical computer.
+test('admit an invited guest, read and send on its scoped link, then clear access on revocation', async t => {
+  t.after(()=>{ delete globalThis.harmonyPorts; });
+  const token='a'.repeat(43), log=[], messages=[];
+  let joinError;
+  const entry={sharedTaskId:'shared-1',sessionId:'guest-task',ownerAccountId:'other-account',hostDeviceId:'fixture-host',title:'Fixture',revision:1,sessionSource:null};
+  const app=await roomFixture('guest-parity',async(url,body,auth)=>{
+    assert.equal(auth,'test-only');log.push(url);
+    if(url.endsWith('/join')){
+      assert.equal(body.invitation,token);
+      if(joinError) throw joinError;
+      return {sharedTaskId:entry.sharedTaskId,memberId:'guest',status:'joined',created:true};
+    }
+    return {sharedTasks:[entry]};
+  });
+  const opened=[],closed=[],inputs=[];let denied=false;
+  // The real Desktop rejects a scoped link with "revoked" when only the relay hello advertised sharing.
+  app.client={hasServerCapability:()=>true,openLink:async (p,hello)=>{
+      assert.ok(hello.protocolVersion);assert.ok(hello.controllerName);
+      assert.ok(hello.capabilities.includes('shared-task-v2'),'guest link must advertise shared tasks');
+      opened.push(p);
+    },closeLink:p=>{closed.push(p);},
+    async invoke(peer,{channel,args},_timeout,{beforeDispatch}){
+      beforeDispatch();assert.equal(opened[0],peer);assert.notEqual(peer,entry.hostDeviceId);
+      if(denied)return {ok:false,error:{code:'IPC_ERROR',message:'[PERMISSION_DENIED] fixture'}};
+      if(channel==='local-db:sessions:get')return {ok:true,result:{id:entry.sessionId,source:null,agentKind:'codex'}};
+      if(channel==='device-link:subscribe'){
+        assert.deepEqual(args[0].topics,['session:'+entry.sessionId]);
+        assert.ok(args[0].capabilities.includes('shared-task-v2'));
+        return {ok:true,result:{}};
+      }
+      if(channel==='local-db:messages:list'){
+        if(args[1].limit>32)return {ok:false,error:{code:'PAYLOAD_TOO_LARGE'}};
+        const start=args[1].before?messages.findIndex(m=>m.id===args[1].before)+1:0;
+        return {ok:true,result:messages.slice(start,start+args[1].limit)};
+      }
+      assert.equal(channel,'maker:input:enqueue');assert.equal(args[0],entry.sessionId);
+      // Desktop validates the enqueue envelope before stamping its own trusted runtime settings.
+      assert.deepEqual(args[1].createOpts,{agentKind:'codex'});
+      inputs.push(args[1]);
+      messages.unshift({id:args[1].clientId,clientId:args[1].clientId,sessionId:entry.sessionId,content:JSON.parse(args[1].persistedContent),role:'user',createdAt:new Date().toISOString()});
+      return {ok:true,result:{}};
+    }};
+  const guest=app.guestTasks;
+  await assert.rejects(guest.join('https://foreign.invalid/shared-task/join#'+token));
+  const nativeOnly = {v:2,kind:'shared-task',invitation:'A'.repeat(43),networkId:'test',rootPublicKey:'A'.repeat(43),
+    resourceId:'project',hostDeviceId:'fixture-host',region:'cn'};
+  const nativeUrl='https://fixture.invalid/api/agent-net/shared-task/join#an2.'+Buffer.from(JSON.stringify(nativeOnly)).toString('base64url');
+  await assert.rejects(guest.join(nativeUrl), error=>error.feedbackKey==='guest_agent_net');
+  assert.equal(log.length,0);
+  // A real closed invitation returned HTTP 404 with no actionable message. A service
+  // outage must remain distinguishable from an invitation the owner needs to replace.
+  for (const [failure, expected] of [
+    [{ httpStatus: 404 }, 'guest_invite_unavailable'],
+    [{ httpStatus: 403, code: 'PERMISSION_DENIED' }, 'guest_invite_renew'],
+    [{ httpStatus: 503 }, undefined],
+  ]) {
+    joinError = Object.assign(new Error('Join request failed'), failure);
+    await assert.rejects(guest.join(token), error => expected ? error.feedbackKey === expected : error === joinError);
+  }
+  joinError = undefined;
+  assert.equal(await guest.join(token),entry.sharedTaskId);
+  assert.deepEqual(await guest.list(),[{id:entry.sharedTaskId,title:entry.title}]);
+  assert.equal((await guest.open(entry.sharedTaskId)).rows.length,0);
+  await guest.send('hello fixture');
+  assert.equal((await guest.history()).rows[0].title,'hello fixture');
+  for(let i=0;i<34;i++)messages.unshift({id:'page-'+i,sessionId:entry.sessionId,role:'assistant',content:'Message '+i,createdAt:new Date(100000+i).toISOString()});
+  const latest=await guest.history(), earlier=await guest.history(latest.before);
+  assert.equal(latest.rows.length,30);assert.equal(earlier.rows.length,5);assert.equal(earlier.before,'');
+  assert.equal(new Set([...earlier.rows,...latest.rows].map(r=>r.id)).size,35);
+  messages.unshift({id:'shared-question',sessionId:entry.sessionId,role:'ask_user',content:{
+    requestId:'shared-request',status:'expired',questions:[{id:'mode',question:'Which mode?'}]}});
+  const guestPage=await guest.history();
+  assert.equal(guestPage.rows.find(r=>r.id==='shared-question').questionHistory.canFollowUp,true);
+  const answer=[{key:'mode',value:'Light'}];
+  await assert.rejects(guest.followUp('another-share','shared-question',answer));
+  await guest.followUp(entry.sharedTaskId,'shared-question',answer);
+  assert.match(inputs.at(-1).clientId,/^question-reply:followup:shared-request:/);
+  assert.equal(JSON.parse(inputs.at(-1).persistedContent).text,'> Which mode?\n\nLight');
+  assert.ok(inputs.at(-1).text.includes('<cindy_question_context>'));
+  guest.changed(opened[0],'local-db:messages:created',{sessionId:'other'});
+  guest.changed(opened[0],'local-db:messages:created',{sessionId:entry.sessionId});
+  await until(()=>app.state.guestRevision===1);
+  denied=true;
+  await assert.rejects(guest.history());
+  assert.equal(app.state.guestLost,1);
+  assert.deepEqual(closed,opened);
+  await assert.rejects(guest.send('late'));
+  await assert.rejects(guest.followUp(entry.sharedTaskId,'shared-question',answer));
+
+  // A relay may drop the revoke frame. With the guest idle on the open page,
+  // only a current, authoritative membership read may dismiss that page.
+  denied=false;
+  const checks=[];
+  guest.api.get=id=>new Promise((resolve,reject)=>{
+    assert.equal(id,entry.sharedTaskId);
+    checks.push({resolve,reject});
+  });
+  t.after(()=>guest.close());
+  await guest.open(entry.sharedTaskId);
+  assert.equal(checks.length,1,'a foreground guest must watch its membership');
+  guest.setForeground(false);
+  const gone=Object.assign(new Error('Membership removed'),{httpStatus:404,code:'NOT_FOUND'});
+  checks[0].reject(gone);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(app.state.guestLost,1);
+  guest.setForeground(true);
+  guest.setForeground(true);
+  assert.equal(checks.length,2);
+  checks[1].reject(gone);
+  await until(()=>app.state.guestLost===2);
+  assert.equal(guest.active,undefined);
+  assert.deepEqual(closed,opened);
+  await assert.rejects(guest.send('after removal'));
+});
+
+// Tier 2. A row and its settings share a model ID across sources. Inspecting or
+// editing the inactive row must not switch a task. Selecting it must carry its
+// own parameters to the real create/set-model request, including on older hosts.
+test('select models and configure a separate row in new and existing tasks', async t => {
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const app = await roomFixture('model-row-actions', async () => assert.fail());
+  const model = { id: 'same', name: 'Same', efforts: ['low', 'high'], displayEfforts: ['low', 'high', 'ultra'],
+    defaultEffort: 'low', supportsFastMode: true };
+  const providers = ['one', 'two'].map(id => ({
+    id, name: id, connected: true, agents: ['codex'], routing: { codex: {} }, models: { codex: [model] }
+  }));
+  const writes = [];
+  let session, legacy = false, atomic = true, deny = false, fastAvailable = true, sessionReads = 0;
+  app.show({ task: '', device: 'test-host', linked: true });
+  app.invoke = async (channel, args, version) => {
+    app.guard(version);
+    switch (channel) {
+      case 'maker:get-new-maker-defaults': return { selectedAgentKind: 'codex', model: legacy ? 'same' : '',
+        providerId: legacy ? 'two' : '', permissionMode: 'ask' };
+      case 'maker:list-available-agents': return ['codex'];
+      case 'maker:provider:list':
+        if (legacy) throw Object.assign(new Error('unsupported directory'), { code: 'NOT_FOUND' });
+        return { providers };
+      case 'maker:get-capabilities': return fastAvailable === undefined ? undefined :
+        { availableModels: [model], hasFastMode: fastAvailable, supportsModelWindowSwitchGuard: atomic };
+      case 'local-db:sessions:get-many': return [];
+      case 'local-db:sessions:get': sessionReads++; return { ...session };
+      case 'maker:create-session':
+        session = { ...args[0] }; writes.push(channel); return { sessionId: session.id };
+      case 'maker:set-model':
+        writes.push([channel, args[2], args[4]]);
+        if (deny) return { contextTokensForConfirmation: 0 };
+        Object.assign(session, { model: args[1], providerId: args[2] }, args[4]);
+        return {};
+      case 'maker:set-effort': session.effort = args[1]; writes.push(channel); return {};
+      case 'maker:set-fast-mode': session.fastMode = args[1]; writes.push(channel); return {};
+      default: assert.fail(channel);
+    }
+  };
+  app.openTask = async () => {
+    app.resetTask(); app.ready = true;
+    app.show({ task: session.id, agent: 'codex', model: session.model, provider: session.providerId,
+      effort: session.effort, fastMode: session.fastMode, running: false });
+  };
+  app.beginNew();
+  const [first, second] = await app.preferences('model');
+  assert.equal(app.state.model, '');
+  assert.deepEqual(second.efforts, ['low', 'high']);
+  await assert.rejects(app.setModelParameter(second.id, { effort: 'ultra' }));
+  await app.setModelParameter(second.id, { effort: 'high' });
+  await app.setModelParameter(second.id, { fastMode: true });
+  assert.equal((await app.modelSettings(first.id)).effort, 'low');
+  assert.equal(app.state.model, '');
+  assert.deepEqual(writes, []);
+  await app.applyPreference('model', second.id);
+  assert.deepEqual([app.state.model, app.state.provider, app.state.effort, app.state.fastMode], ['same', 'two', 'high', true]);
+  await app.create('', '', '', '', true);
+  assert.deepEqual([session.model, session.providerId, session.effort, session.fastMode], ['same', 'two', 'high', true]);
+  await app.preferences('model');
+  await app.setModelParameter(first.id, { effort: 'high' });
+  assert.deepEqual(writes, ['maker:create-session']);
+  assert.equal(app.state.provider, 'two');
+  await app.setModelParameter(second.id, { effort: 'low' });
+  assert.equal(session.effort, 'low');
+  deny = true;
+  const beforeDenial = sessionReads;
+  await assert.rejects(app.applyPreference('model', first.id));
+  assert.equal(sessionReads, beforeDenial);
+  assert.equal(app.state.provider, 'two');
+  deny = false;
+  await app.applyPreference('model', first.id);
+  assert.deepEqual(writes.at(-1), ['maker:set-model', 'one', { effort: 'high', fastMode: false }]);
+  assert.equal(app.state.provider, 'one');
+  assert.equal(session.fastMode, false);
+  atomic = false;
+  await app.preferences('model');
+  await app.applyPreference('model', second.id);
+  assert.deepEqual([session.providerId, session.effort, session.fastMode], ['two', 'low', true]);
+  assert.deepEqual(writes.slice(-3), [['maker:set-model', 'two', undefined], 'maker:set-effort', 'maker:set-fast-mode']);
+  fastAvailable = false;
+  await app.preferences('model');
+  assert.equal((await app.modelSettings(first.id)).supportsFast, false);
+  await assert.rejects(app.setModelParameter(first.id, { fastMode: true }));
+  fastAvailable = undefined;
+  await app.preferences('model');
+  assert.equal((await app.modelSettings(first.id)).supportsFast, false);
+  fastAvailable = true;
+
+  app.resetTask();
+  app.show({ task: '', device: 'different-host', model: '', provider: '' });
+  app.beginNew();
+  await app.preferences('model');
+  assert.equal((await app.modelSettings(first.id)).effort, 'low');
+  legacy = true;
+  await app.configureNew();
+  const [flat] = await app.preferences('model');
+  assert.equal(app.state.legacyPicker, true);
+  await app.applyPreference('model', flat.id);
+  assert.equal(app.state.model, 'same');
+  await app.create('', '', '', '', true);
+  assert.equal(session.providerId, 'two');
+});
+
+// Tier 2. Choosing a non-default branch and losing create's acknowledgement used
+// to let the follow-up create use the original project or silently replace the tree.
+test('new task uses the selected worktree branch and only cleans an uncertain reservation after confirmation',async t=>{
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  const app=await roomFixture('new-tree-parity',async()=>assert.fail());
+  const ops=[],trees=[],sessions=[];
+  app.show({device:'fixture-host',linked:true});app.ready=true;
+  let fail=true;
+  app.invoke=async(channel,args)=>{
+    ops.push(channel);
+    if(channel==='worktree:detect-cwd')return {gitInstalled:true,isGitRepo:true,isInsideWorktree:false,supportsRecoveryKeyDiscard:true,repoRoot:'/fixture',currentBranch:'main'};
+    if(channel==='worktree:list-branches')return {branches:['main','review']};
+    if(channel==='local-db:sessions:get-many')return [];
+    if(channel==='maker:get-new-maker-defaults')return {model:'fixture-model',selectedAgentKind:'codex'};
+    if(channel==='worktree:create'){
+      const r=args[0];trees.push(r);
+      assert.equal(r.sourceBranch,'review');
+      if(fail){fail=false;throw Error('lost-worktree-ack');}
+      return {ok:true,meta:{...r,name:'test',path:'/fixture-tree',branch:'work/review',createdAt:'2026-12-01'}};
+    }
+    if(channel==='worktree:cancel-precreated'){assert.equal(args[0].recoveryKey,trees[0].recoveryKey);return {discarded:true};}
+    if(channel==='maker:create-session'){sessions.push(args[0]);return {sessionId:args[0].id};}
+    assert.fail(channel);
+  };
+  app.openTask=async id=>{app.show({task:id});};
+  assert.deepEqual((await app.worktreeChoices('/fixture',true)).branches,['main','review']);
+  const choice={baseRepo:'/fixture',sourceBranch:'review'};
+  const create=key=>app.create('', '/fixture', '', '',true,choice,key);
+  await assert.rejects(create(),/lost-worktree-ack/);
+  await assert.rejects(create(),e=>e.feedbackKey==='worktree_pending');
+  assert.equal(ops.includes('worktree:cancel-precreated'),false);
+  assert.equal(sessions.length,0);
+  const key=await app.pendingWorktreeCleanup();assert.equal(key,trees[0].recoveryKey);
+  await create(key);
+  assert.equal(sessions.length,1);
+  assert.equal(sessions[0].workingDir,'/fixture-tree');
+  assert.equal(sessions[0].id,trees[1].sessionId);
+  assert.equal(ops.filter(c=>c==='worktree:cancel-precreated').length,1);
+});
+
+// Tier 2. Exercise the actual group management controller with separate human
+// and actor IDs. A list of visible buttons cannot detect a wrong acting identity.
+test('group invitations, roles and reactions stay bound to the current group identity', async t=>{
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  const id=roomUuid(911), self=roomUuid(912), moderator=roomUuid(913), target=roomUuid(914);
+  const token='a'.repeat(43),share='b'.repeat(32),calls=[];
+  const app=await roomFixture('group-admin-parity',async(url,body,_auth,method,actor)=>{
+    calls.push({url,body,method,actor});
+    if(url.endsWith('/api/shares'))return {schemaVersion:1,kind:'chat-invite',includeAttribution:true,shareId:share,url:new URL(url).origin+'/chat-invite/'+share};
+    if(url.endsWith('/invite-links'))return {token,expiresAt:null,reusable:true};
+    if(url.endsWith('/members')||url.endsWith('/transfer'))return {ok:true};
+    assert.fail(url);
+  });
+  const c=app.companions, room=c.open={group:true,id,key:'group-fixture',host:'',messages:new Map()};
+  const profile={title:'QA',self,managerId:moderator,managerRole:'owner',revision:3,writable:true,
+    members:[{id:target,kind:'human',role:'member'}]};
+  c.groups.rows.set(id,{profile});c.refresh=async()=>{};
+  assert.ok(app.groupChoices(target).includes('transfer'));
+  await app.manageGroup('promote',target);
+  assert.equal(calls.at(-1).actor,moderator);assert.equal(calls.at(-1).body.role,'admin');
+  await app.manageGroup('transfer',target);
+  assert.ok(calls.at(-1).url.endsWith('/transfer'));
+  assert.ok((await app.groupInvitation()).endsWith('/chat-invite/'+share));
+  assert.equal(calls.at(-1).body.actorId,moderator);
+  profile.managerId=undefined;profile.allowInvites=false;
+  const count=calls.length;
+  await assert.rejects(app.manageGroup('remove',target));await assert.rejects(app.groupInvitation());
+  assert.equal(calls.length,count);
+  profile.allowInvites=true;await app.groupInvitation();
+  assert.equal(calls.at(-1).body.actorId,self);
+  c.open=undefined;
+  assert.throws(()=>c.actions.groupChoices(room));
+});
+
+// Tier 2. Online call setup must wire native audio to precisely the selected bot,
+// and a permission denial or an ended call must not capture another buffer.
+test('an online companion call honors microphone permission, mute, owner scope and hangup',async t=>{
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  const app=await roomFixture('companion-call-parity',async()=>assert.fail());
+  app.show({device:'computer',task:'session',taskCompanion:{id:'bot'},linked:true});
+  app.ready=true;
+  let perm='denied', opened=0, stopped=0;const muted=[],operations=[];
+  app.native={callPermission:async()=>perm,callAudio:async options=>{
+    opened++;assert.equal(options.sampleRate,16000);assert.ok(options.canStart());
+    return {stop:async()=>{stopped++;},setCaptureMuted:async value=>{muted.push(value);},stopPlayback:async()=>({itemId:null,playedMs:0}),playCue:async()=>{}};
+  }};
+  app.client={async invoke(peer,{args:[op]},_timeout,opts){
+    opts.beforeDispatch();assert.equal(opts.noResultCache,true);assert.equal(peer,'computer');operations.push(op);
+    return {ok:true,result:op.op==='start'?{callId:op.callId,sessionId:'session',inputGeneration:1,modelName:'fixture',voice:'fixture'}:{}};
+  }};
+  await app.beginCompanionCall();assert.equal(app.state.callError,'permission');assert.equal(operations.length,0);
+  await app.endCompanionCall();perm='granted';await app.beginCompanionCall();
+  assert.equal(app.state.callPhase,'listening');assert.equal(opened,1);
+  assert.equal(operations[0].botId,'bot');assert.equal(operations[0].sessionId,'session');
+  await app.muteCompanionCall();assert.ok(muted.includes(true));
+  await app.endCompanionCall();assert.equal(stopped,1);assert.equal(operations.at(-1).op,'end');
+  app.ready=false;await assert.rejects(app.beginCompanionCall());
+});
+
+// Tier 2. The active credential shares the native store with parked accounts.
+// Selecting an expired account must not destroy the active identity or either draft.
+test('park accounts and restore across restarts without exposing tokens or deleting another account’s drafts',async t=>{
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  const vault=new Map(), refreshes=[], invalid=new Set();
+  globalThis.harmonyPorts={
+    accountUrl:'https://account.invalid', deviceIdentity:async()=>'phone',
+    readSession:async(key='active')=>structuredClone(vault.get(key)),
+    saveSession:async(value,key='active')=>{if(value)vault.set(key,structuredClone(value));else vault.delete(key);},
+    request:async(_url,{refreshToken})=>{
+      refreshes.push(refreshToken);
+      if(invalid.has(refreshToken))throw Object.assign(Error('expired'),{httpStatus:401});
+      return {membership:{id:refreshToken[0],displayName:refreshToken[0]},refreshToken:refreshToken+'x',accessToken:'fixture'};
+    }};
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#parked-accounts');
+  const make=async()=>{const w=new Workspace(()=>{});w.start=()=>{};await w.init({config:{language:'en'}});return w;};
+  const a=await make();
+  await a.accept({membership:{id:'A',displayName:'A'},refreshToken:'Ar',accessToken:'fixture'});
+  const draft=['A','fixture-host','fixture-task','draft'];await a.cache.write(draft,'keep me');
+  await a.switchAccount();assert.equal(a.session,null);assert.equal(await a.cache.read(draft),'keep me');
+  await a.accept({membership:{id:'B',displayName:'B'},refreshToken:'Br',accessToken:'fixture'});
+  const b=await make();assert.equal(b.session.id,'B');assert.deepEqual(b.state.savedAccounts,[{id:'A',title:'A'}]);
+  await b.switchAccount('A');assert.equal(b.session.id,'A');assert.deepEqual(refreshes,['Ar']);
+  assert.deepEqual(b.state.savedAccounts,[{id:'B',title:'B'}]);assert.equal(await b.cache.read(draft),'keep me');
+  invalid.add('Br');await assert.rejects(b.switchAccount('B'),/expired/);
+  assert.equal(b.session.id,'A');assert.deepEqual(b.state.savedAccounts,[]);
+  assert.equal(vault.get('active').refresh,'Arx');
+});
+
+// Tier 2. UI-driven resource actions must respect host placement, option values,
+// confirmations and the active connection, including deleting a fixture schedule.
+test('manage devices, usage, automations and advertised resources using the confirmed owner and computer',async t=>{
+  t.after(()=>{delete globalThis.harmonyPorts;});
+  // Four offline computers, an online computer with the same name, and two registered phones.
+  // A phone must remain manageable without displacing a computer in the recent-offline preview.
+  const devices=[
+    {deviceId:'phone',name:'Phone',platform:'harmonyos',isSelf:true},
+    {deviceId:'host',name:'Computer',platform:'darwin',online:true,remoteControlEnabled:true,deviceInfo:{modelLabel:'Fixture model'}},
+    {deviceId:'old',name:'Old device',platform:'android'},
+    ...[1,4,2,3].map(day=>({deviceId:'offline-'+day,name:day===4?'Computer':'Device '+day,platform:'linux',lastSeenAt:'2025-01-0'+day+'T10:00:00Z'})),
+  ];
+  const edits=[],ops=[];
+  globalThis.harmonyPorts={directoryUrl:'https://directory.invalid/devices',
+    request:async(url,_body,_token,method)=>{
+      if(method==='DELETE'){const id=url.split('/').pop();devices.splice(devices.findIndex(x=>x.deviceId===id),1);return {deleted:true,deviceId:id};}
+      return {devices};
+    },
+    patchSelfName:async(id,name)=>{devices.find(d=>d.deviceId===id).name=name;edits.push(id);return {deviceId:id,name};}};
+  const {Workspace}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#manage-parity');
+  const app=new Workspace(()=>{});app.session={id:'owner'};app.id='phone';app.locale='en';app.token=async()=>'fixture';
+  app.show({relay:'online',devices:[{id:'host',title:'Computer'}]});app.devices=async()=>{};app.forgetHost=async id=>edits.push(id);
+  const items=(ids)=>ids.map(id=>({ref:{collectionId:'fixtures',kind:'note',id},display:{title:'Note '+id}}));
+  const action={id:'label',label:'Label',confirmation:{title:'Apply?'},fields:[{id:'choice',kind:'select',required:true,label:'Choice',options:[{value:'a',label:'A'}]}]};
+  const schedules=[{id:'automation',name:'Fixture automation',status:'active',cronExpr:'30 10 * * *',timezone:'UTC',prompt:'fixture'}];
+  let reply, loseCreateReceipt=false;
+  app.client={isLinkReady:()=>false,openLink:async(_peer,hello)=>{assert.ok(hello.protocolVersion);},async invoke(host,{channel,args},_t,{beforeDispatch}){
+    beforeDispatch();assert.equal(host,'host');ops.push([channel,args]);
+    if(channel==='maker:schedule:list')reply=schedules;
+    else if(channel==='maker:schedule:get')reply=schedules.find(item=>item.id===args[0]);
+    else if(channel==='maker:get-new-maker-defaults')reply={selectedAgentKind:'codex'};
+    else if(channel==='maker:schedule:list-runs')reply=[{id:'run',scheduleId:'automation',status:'completed'}];
+    else if(channel==='maker:schedule:create' && loseCreateReceipt){schedules.push({...args[0],id:'new',status:'active'});return {ok:false,error:{code:'INVOKE_TIMEOUT',message:'fixture'}};}
+    else if(channel.startsWith('maker:schedule:'))reply={ok:true};
+    else if(channel.endsWith(':manifest'))reply={protocolVersion:1,collections:[
+      {id:'fixtures',placement:'home-scope',resourceKind:'note',title:'Notes',actions:[action]},
+      {id:'session-only',placement:'session:private',resourceKind:'note',title:'Hidden'}]};
+    else if(channel.endsWith(':list'))reply={collectionId:'fixtures',items:items(args[0].cursor?['2']:['1']),nextCursor:args[0].cursor?undefined:'next'};
+    else if(channel.endsWith(':get'))reply={...items(['2'])[0],actions:[action],blocks:[{primitive:'markdown',fallbackMarkdown:'Details'}]};
+    else if(channel.endsWith(':invoke'))reply={effects:[{kind:'toast',message:'Saved'}]};
+    else if(channel.includes('usage'))reply={ok:true,snapshot:{version:1,sources:[],usage:{days:['Mon'],daily:[{tokens:[2,3]}]}}};
+    else assert.fail(channel);
+    return {ok:true,result:structuredClone(reply)};
+  }};
+  const directory=app.management.open('devices');
+  const catalog=await directory.list();
+  assert.equal(catalog.find(r=>r.id==='phone').detail,'harmonyos');
+  assert.deepEqual(catalog.filter(r=>r.device.section==='other').map(r=>r.id).sort(),['old','phone']);
+  assert.deepEqual(catalog.filter(r=>r.device.section==='offline').map(r=>r.id),[4,3,2,1].map(day=>'offline-'+day));
+  const computer=catalog.find(r=>r.id==='host');
+  assert.equal(computer.device.section,'online');assert.equal(computer.device.status,'Controllable');
+  assert.equal(computer.device.fields.find(f=>f.id==='model').detail,'Fixture model');
+  assert.notEqual(computer.title,catalog.find(r=>r.id==='offline-4').title);
+  assert.equal(computer.device.rawName,'Computer');
+  await assert.rejects(directory.device('remove','phone'),error=>error.feedbackKey==='action_unavailable');
+  await directory.device('rename','host','Renamed');await directory.device('remove','old');
+  assert.deepEqual(edits,['host','old']);assert.equal(devices[1].name,'Renamed');
+  const usage=app.management.open('usage','host');
+  assert.match((await usage.list())[0].detail,/5 tokens/);
+  const sched=app.management.open('schedules','host');assert.equal((await sched.list())[0].id,'automation');
+  assert.equal((await sched.schedule('automation')).zone,'UTC');
+  const fields={name:'Edited',prompt:'Fixture',cron:'0 9 * * *',zone:'UTC'};
+  await sched.writeSchedule('automation',fields);loseCreateReceipt=true;
+  await assert.rejects(sched.writeSchedule('',fields),error=>error.feedbackKey==='schedule_uncertain');
+  await sched.writeSchedule('',fields);
+  assert.equal(ops.filter(([k])=>k==='maker:schedule:create').length,1);
+  for(const op of ['pause','resume','run','delete'])await sched.scheduleAction(op,'automation');
+  assert.equal(ops.filter(([k])=>k==='maker:schedule:delete').length,1);
+  assert.equal((await sched.scheduleAction('history','automation'))[0].id,'run');
+  const resources=app.management.open('resources','host');
+  assert.deepEqual((await resources.list()).map(r=>r.id),['fixtures']);
+  const first=await resources.collection('fixtures');assert.equal(first.cursor,'next');
+  assert.equal((await resources.collection('fixtures',first.cursor)).rows[0].id,'2');
+  assert.equal(resources.collectionActions()[0].confirmation,'Apply?');
+  assert.equal((await resources.detail('2')).detail,'Details');
+  await assert.rejects(resources.act('2','label',{choice:'bad'}));
+  await resources.act('2','label',{choice:'a'});assert.equal(ops.at(-1)[1][0].resourceRef.id,'2');
+  const feedback=await resources.act('','label',{choice:'a'});assert.equal(ops.at(-1)[1][0].resourceRef,undefined);assert.equal(feedback[0].value,'Saved');
+  const count=ops.length;app.authEpoch++;await assert.rejects(resources.act('','label',{choice:'a'}));assert.equal(ops.length,count);
+});
+
+// Tier 2. Opening a project HTML file used to show its source or lose its CSS
+// and scripts. Requests must remain in the opened folder even after leaving the task.
+test('a project HTML page gets guarded local assets and drops requests after navigation',async t=>{
+  globalThis.harmonyPorts={};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace,HtmlPreview}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#html-assets');
+  const app=new Workspace(()=>{});app.session={id:'owner'};app.show({task:'task',device:'host',taskDirectory:'/project',taskTools:true,linked:true});
+  const reads=[];app.invoke=async(channel,[op])=>{
+    assert.equal(channel,'file-browser:remote-op');assert.equal(op.workdir,'/project/guide');reads.push(op.relPath);
+    return {ok:true,data:{content:op.relPath==='style.css'?'p { color: blue }':'document.title="Ready"'}};
+  };
+  const preview=new HtmlPreview(app,'guide/index.html','<link href="style.css"><script src="page.js"></script>',()=>true);
+  const entry=await preview.read(preview.url,'GET');
+  assert.match(entry.data,/Content-Security-Policy/);assert.ok(entry.data.indexOf('Content-Security-Policy')<entry.data.indexOf('src="page.js"'));
+  for(const url of ['https://other.invalid/style.css',preview.origin+'/.private/data.json',preview.origin+'/bad%2fsecret.css','file:///tmp/fixture.js']){
+    assert.equal(preview.permits(url,false),false);await assert.rejects(preview.read(url,'GET'));
+  }
+  assert.equal(preview.permits(preview.origin+'/page.js',true),false);
+  const [one,two]=await Promise.all([preview.read(preview.origin+'/style.css','GET'),preview.read(preview.origin+'/style.css','GET')]);
+  assert.equal(one.data,two.data);assert.deepEqual(reads,['style.css']);
+  assert.equal((await preview.read(preview.origin+'/page.js','GET')).mime,'text/javascript');
+  app.version++;await assert.rejects(preview.read(preview.origin+'/page.js','GET'));preview.close();
+});
+
+// Tier 2. Verify the actual service error and the locale catalogs. Previously,
+// a malformed group response always exposed a hardcoded Chinese message in English.
+test('group history failures use the selected language, including after a language change',async t=>{
+  globalThis.harmonyPorts={request:async()=>({})};t.after(()=>{delete globalThis.harmonyPorts;});
+  const {Workspace,Companions,setFeedbackResources}=await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#localized-group');
+  const {readFile}=await import('node:fs/promises');
+  const catalogs={};let active='en_US';
+  for(const lang of ['base','en_US','ja','de','fr','es','ko','zh_TW','lzh','pt_BR','pt_PT']){
+    const url=new URL('../entry/src/main/resources/'+lang+'/element/',import.meta.url);
+    const files=await Promise.all(['feedback.json','string.json'].map(async f=>{try{return JSON.parse(await readFile(new URL(f,url),'utf8')).string;}catch(e){if(e.code==='ENOENT')return [];throw e;}}));
+    const rows=files.flat();const names=new Set(rows.map(r=>r.name));assert.equal(names.size,rows.length,lang+' has duplicate keys');
+    catalogs[lang]=Object.fromEntries(rows.map(r=>[r.name,r.value]));
+    assert.ok(catalogs[lang].feedback_room_actor_invalid && catalogs[lang].feedback_room_history_invalid);
+  }
+  setFeedbackResources({getStringByNameSync:name=>catalogs[active][name]});const app=new Workspace(()=>{});const c=new Companions(app);
+  for(const lang of ['en_US','ja','de','base']) {
+    active=lang;
+    await assert.rejects(c.groups.read(async()=>[],{}),e=>e.message===catalogs[lang].feedback_room_actor_invalid);
+  }
+  assert.notEqual(catalogs.en_US.feedback_room_actor_invalid,catalogs.base.feedback_room_actor_invalid);
+});
+
+// Tier 2, in-memory peers. Management-page tests read a computer chosen by the user.
+// The drawer reads automatically: two available computers, a real badge, and a late
+// reply after switching accounts must yield one report and no previous owner's data.
+test('home drawer reads one usage snapshot, tracks real plugin badges and isolates accounts', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#home-drawer');
+  const app = new Workspace(() => {});
+  const auth = membership => app.accept({ membership, accessToken:'fixture', refreshToken:'fixture' });
+  await auth({ id:'owner', displayName:'Member', kind:'org', orgName:'Example', orgLogoUrl:'https://example.invalid/logo' });
+  assert.equal(app.state.accountOrg, 'Example');
+  assert.equal(app.state.accountOrgLogo, 'https://example.invalid/logo');
+  app.locale = 'en';
+  app.directoryReady = true;
+  const hosts = ['old', 'mac', 'other', 'revoked'].map(id => ({ id, title:id, platform:id === 'mac' ? 'darwin' : 'win32' }));
+  app.directoryRead = new Set(['revoked']);
+  const calls = [];
+  let badges = [], pending;
+  const plans = Array.from({length:5}, (_, i) => ({ id:'plan'+i, kind:'subscription', name:'Plan '+i, value:'75', unit:'%', fill:.75 }));
+  const source = { version:1, updatedAtMs:Date.now()-7_200_100, strings:{updatedHours:'{{n}} hours ago'},
+    sources:[...plans, {id:'balance',kind:'balance'}], usage:{scope:'local',days:['2000-01-01'],
+      daily:[{tokens:[600,300,100], models:[1,1,1,1,1], modelTokens:[400,310,190,95,5]}],
+      models:['one','two','three','four'].map(name=>({name}))} };
+  app.client = { isLinkReady:()=>true, invoke:async (host, {channel,args}, _timeout, {beforeDispatch})=>{
+    beforeDispatch(); calls.push([host,channel]); assert.notEqual(host,'revoked');
+    if(channel.includes('usage')) {
+      if(pending) return await pending;
+      return host === 'mac' ? {ok:true,result:{ok:true,snapshot:source}} : {ok:false,error:{code:'CHANNEL_NOT_ALLOWED',message:'fixture'}};
+    }
+    assert.equal(channel,'maker:remote-resources:list'); assert.equal(args[0].collectionId,'plugins');
+    return {ok:true,result:{collectionId:'plugins',items:[{ref:{id:'p',kind:'plugin',collectionId:'plugins'},revision:'1',
+      display:{title:'Fixture',badges:host==='other'?badges:[]}}]}};
+  }};
+  app.show({ relay:'online', devices:hosts });
+  assert.equal(app.state.avatarConnection, 'connected');
+  const drawer = app.management.drawer, open = () => true;
+  assert.deepEqual(await drawer.usage(() => false), {kind:'waiting'});
+  assert.equal(await drawer.unread(() => false), false);
+  assert.equal(calls.length,0);
+  const [a,b] = await Promise.all([drawer.usage(open),drawer.usage(open)]);
+  assert.deepEqual(a,b);
+  assert.deepEqual([a.host,a.name,a.local,a.day,a.tokens,a.stale], ['mac','mac',true,'2000-01-01','1K','2 hours ago']);
+  assert.deepEqual(a.plans.map(p=>p.id), ['plan0','plan1','plan2','plan3']);
+  assert.equal(a.extra,1); assert.deepEqual(a.bars,[{fraction:1,segments:[400,310,190,100]}]);
+  assert.deepEqual(calls.map(c=>c[0]),['mac']);
+  assert.equal(await drawer.unread(open),false);
+  const count = calls.length;
+  await drawer.unread(open); await drawer.usage(open); assert.equal(calls.length,count);
+  badges=[{accessibilityLabel:{fallback:'Unread'}}]; drawer.invalidatePlugins('other');
+  assert.equal(await drawer.unread(open),true);
+  assert.deepEqual(calls.slice(count).map(c=>c[0]),['other']);
+  badges=[];drawer.invalidatePlugins('other');assert.equal(await drawer.unread(open),false);
+  app.setNetworkUnavailable(true);
+  assert.equal(app.state.avatarConnection,'offline');
+  assert.equal((await drawer.usage(open)).host,'mac');
+  assert.equal(await drawer.unread(open),false);
+  app.setNetworkUnavailable(false);
+  app.show({devices:hosts.filter(h=>h.id!=='mac')});
+  assert.deepEqual(await drawer.usage(open),{kind:'update'});
+  app.show({devices:[]});assert.equal(app.state.avatarConnection,'waiting');
+  assert.deepEqual(await drawer.usage(open),{kind:'waiting'});
+  let release;
+  pending = new Promise(resolve=>{release=resolve;});
+  app.show({devices:hosts}); const late=drawer.usage(open);
+  await auth({id:'visitor',kind:'personal',displayName:'Visitor'}); app.authEpoch++;
+  assert.equal(app.state.accountOrg,''); assert.equal(app.state.accountOrgLogo,'');
+  app.show({devices:[]}); drawer.binding();
+  release({ok:true,result:{ok:true,snapshot:source}});
+  assert.deepEqual(await late,{kind:'waiting'});
+  assert.deepEqual(await drawer.usage(open),{kind:'waiting'});assert.equal(await drawer.unread(open),false);
+});
+
+// Tier 2: home-row snooze/delete/move/tags, task compact fallback, Pi tree navigation and extraDirs
+// must go through Workspace and TaskActions while scoping mutations to the owning host and task.
+test('home row actions, snooze, compact fallback, Pi session tree and extra dirs stay scoped', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {}, accountUrl: 'https://account.example.invalid' };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#batch1');
+  const calls = [];
+  let compactRejected = true;
+  const app = new Workspace(() => {});
+  const host = 'mac-1';
+  const taskId = 'task-pi-1';
+  const row = { id: taskId, host, title: 'Pi Work', agentKind: 'pi', project: '/repo', extraDirs: ['/lib'], status: 'active' };
+  app.session = { id: 'acct-1' };
+  app.cache = { read: async () => undefined, write: async () => {}, forget: async () => {} };
+  app.directoryReady = true;
+  app.taskRow = row;
+  app.show({
+    account: 'acct-1', relay: 'online', linked: true, device: host, task: taskId, taskTools: true,
+    agent: 'pi', taskDirectory: '/repo', extraDirs: ['/lib'],
+    devices: [{ id: host, title: 'Mac', offline: false }],
+    tasks: [row], homeIndex: [row]
+  });
+  app.client = {
+    isLinkReady: (id) => id === host,
+    invoke: async (target, { channel, args }) => {
+      calls.push([target, channel, args]);
+      if (channel === 'local-db:sessions:get') {
+        return { ok: true, result: { ...row } };
+      }
+      if (channel === 'local-db:sessions:patch-meta') {
+        const patch = args[1] || {};
+        Object.assign(row, patch);
+        return { ok: true, result: { ...row } };
+      }
+      if (channel === 'maker:compact-session') {
+        if (args[0] === 'task-cc-1' && compactRejected) {
+          compactRejected = false;
+          return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'unsupported' } };
+        }
+        return { ok: true, result: { ok: true } };
+      }
+      if (channel === 'maker:input:compact') return { ok: true, result: { ok: true } };
+      if (channel === 'maker:get-session-tree') {
+        return {
+          ok: true,
+          result: {
+            leafId: 'n2',
+            activePathIds: ['n1', 'n2'],
+            roots: [{
+              id: 'n1', role: 'user', preview: 'First prompt',
+              children: [
+                { id: 'n2', role: 'assistant', preview: 'Second reply', children: [] },
+                { id: 'n3', role: 'summary', preview: 'Alt branch', children: [] }
+              ]
+            }]
+          }
+        };
+      }
+      if (channel === 'maker:navigate-session-tree') {
+        return {
+          ok: true,
+          result: {
+            draftText: 'Restored draft',
+            tree: {
+              leafId: 'n3',
+              activePathIds: ['n1', 'n3'],
+              roots: [{
+                id: 'n1', role: 'user', preview: 'First prompt',
+                children: [
+                  { id: 'n2', role: 'assistant', preview: 'Second reply', children: [] },
+                  { id: 'n3', role: 'summary', preview: 'Alt branch', children: [] }
+                ]
+              }]
+            }
+          }
+        };
+      }
+      if (channel === 'maker:set-extra-dirs') {
+        return { ok: true, result: { ok: true, extraDirs: args[1] } };
+      }
+      if (channel === 'local-db:sessions:delete') {
+        return { ok: true, result: { ok: true } };
+      }
+      if (channel === 'local-db:sessions:list' || channel === 'local-db:messages:list' || channel === 'maker:history:page') {
+        return { ok: true, result: { items: [], messages: [], hasOlder: false } };
+      }
+      return { ok: true, result: {} };
+    }
+  };
+  app.history = async () => {};
+
+  const actions = app.taskActions();
+  assert.equal(actions.canEditExtraDirs(), false);
+  // Pi compact calls maker:compact-session directly.
+  await actions.compact('keep decisions');
+  assert.ok(calls.some(([, ch, a]) => ch === 'maker:compact-session' && a[0] === taskId));
+
+  // Pi session tree parses branches and restores draft on navigate.
+  const tree = await actions.sessionTree();
+  assert.equal(tree.leafId, 'n2');
+  assert.equal(tree.roots.length, 1);
+  assert.equal(tree.roots[0].children.length, 2);
+  const nav = await actions.navigateTree('n3');
+  assert.equal(nav.leafId, 'n3');
+  assert.equal(app.state.draft, 'Restored draft');
+
+  // Extra dirs editing and compact fallback on claude-code tasks.
+  const ccRow = { id: 'task-cc-1', host, title: 'CC Work', agentKind: 'claude-code', workingDir: '/repo', extraDirs: ['/lib'] };
+  app.taskRow = ccRow;
+  app.show({ task: ccRow.id, agent: 'claude-code', taskDirectory: '/repo', extraDirs: ['/lib'], tasks: [row, ccRow], homeIndex: [row, ccRow] });
+  const ccActions = app.taskActions();
+  assert.equal(ccActions.canEditExtraDirs(), true);
+  assert.deepEqual(ccActions.extraDirs(), ['/lib']);
+  const nextDirs = await ccActions.setExtraDirs(['/lib', ' /docs ', '/lib']);
+  assert.deepEqual(nextDirs, ['/lib', '/docs']);
+  assert.deepEqual(app.state.extraDirs, ['/lib', '/docs']);
+  await ccActions.compact();
+  assert.ok(calls.some(([, ch, a]) => ch === 'maker:input:compact' && a[0] === ccRow.id));
+
+  // Home-row snooze / unsnooze / link / delete from home screen
+  app.show({ task: '' });
+  assert.ok(app.homeTaskLink(host, taskId).includes(taskId));
+  await app.changeHomeTask(host, taskId, 'snooze', '2099-01-01T00:00:00.000Z');
+  assert.equal(app.state.homeIndex.find(r => r.id === taskId).snoozedUntil, '2099-01-01T00:00:00.000Z');
+  await app.changeHomeTask(host, taskId, 'unsnooze');
+  assert.ok(!app.state.homeIndex.find(r => r.id === taskId).snoozedUntil);
+  await app.changeHomeTask(host, taskId, 'delete');
+  assert.equal(app.state.homeIndex.some(r => r.id === taskId), false);
+});
+
+// Tier 2: shared guest task secondary page operations (detail, approvals, attachment upload/send, leave)
+// must stay scoped to the active shared peer and close cleanly on leave.
+test('shared guest task detail, approvals, attachments and leave stay scoped', async t => {
+  const apiCalls = [];
+  globalThis.harmonyPorts = {
+    saveSession: async () => {},
+    request: async (url, body, _token, method) => {
+      apiCalls.push([method || 'GET', url, body]);
+      if (url.endsWith('/api/device-link/shared-tasks/st-1') && (!method || method === 'GET')) {
+        return {
+          sharedTaskId: 'st-1', sessionId: 'sess-1', ownerAccountId: 'owner-1',
+          hostDeviceId: 'host-1', title: 'Shared Plan', revision: 1, status: 'active',
+          guests: [{ memberId: 'm-1', accountId: 'acct-guest', deviceIds: ['dev-1'], version: 1, displayName: 'Alice', joinedAt: 1000 }],
+        };
+      }
+      if (url.endsWith('/api/device-link/shared-tasks/st-1/leave')) {
+        return { memberId: 'm-1', status: 'left' };
+      }
+      return {};
+    },
+  };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#batch2');
+  const app = new Workspace(() => {});
+  const peerCalls = [];
+  app.session = { id: 'acct-guest', name: 'Guest' };
+  app.token = async () => 'tok-guest';
+  app.client = {
+    hasServerCapability: () => true,
+    isLinkReady: () => true,
+    closeLink: async () => {},
+    invoke: async (peer, { channel, args }) => {
+      peerCalls.push([peer, channel, args]);
+      if (channel === 'maker:pending-approvals:list') {
+        return { ok: true, result: [{ requestId: 'req-1', toolName: 'Bash', command: 'ls' }] };
+      }
+      if (channel === 'maker:approval:respond' || channel === 'maker:input:enqueue' || channel === 'maker:stop') {
+        return { ok: true, result: { ok: true } };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+  app.guestTasks.active = {
+    id: 'st-1', peer: 'shared-task:st-1:host-1', guest: true, client: app.client,
+    task: 'sess-1', owner: 'acct-guest', epoch: app.authEpoch, title: 'Shared Plan',
+    agentKind: 'claude-code', questions: new Map(),
+  };
+
+  const detail = await app.guestTasks.detail('st-1');
+  assert.equal(detail.guest, true);
+  assert.equal(detail.members.length, 1);
+  assert.equal(detail.members[0].name, 'Alice');
+
+  const approvals = await app.guestTasks.pendingApprovals();
+  assert.equal(approvals.length, 1);
+  assert.equal(approvals[0].id, 'req-1');
+  await app.guestTasks.resolveApproval('req-1', true);
+  assert.ok(peerCalls.some(([, ch, a]) => ch === 'maker:approval:respond' && a[1] === 'req-1' && a[2].approved === true));
+
+  const att = { id: 'att-1', name: 'spec.png', mimeType: 'image/png', size: 120 };
+  await app.guestTasks.send('Look at this', undefined, [att]);
+  const enq = peerCalls.find(([, ch]) => ch === 'maker:input:enqueue');
+  assert.equal(enq[2][1].attachments.length, 1);
+  assert.equal(enq[2][1].attachments[0].id, 'att-1');
+
+  await app.guestTasks.stop();
+  assert.ok(peerCalls.some(([, ch]) => ch === 'maker:stop'));
+
+  await app.guestTasks.leave('st-1');
+  assert.equal(app.guestTasks.active, undefined);
+  assert.ok(apiCalls.some(([m, u]) => m === 'POST' && u.endsWith('/st-1/leave')));
+});
+
+// Tier 2: Settings secondary pages (account deletion, gift cards, voice dictionary CRUD, provider shares)
+// must invoke the exact auth/device-link endpoints and sign out after confirmed account deletion.
+test('settings service handles voice dictionary CRUD, provider shares, gift cards and account deletion', async t => {
+  const httpCalls = [];
+  const peerCalls = [];
+  let loggedOut = false;
+  globalThis.harmonyPorts = {
+    accountUrl: 'https://auth.example.invalid',
+    saveSession: async () => {},
+    request: async (url, body, _token, method) => {
+      httpCalls.push([method || 'GET', url, body]);
+      if (url.endsWith('/api/gift-cards/preview')) return { title: 'Pro Credit', amountLabel: '$20', status: 'ready' };
+      if (url.endsWith('/api/gift-cards/redeem')) return { ok: true, amountLabel: '$20' };
+      if (url.endsWith('/api/auth/account/deletion')) return { available: true, verification: { maskedTarget: '138****0000' } };
+      if (url.endsWith('/api/auth/account/deletion/challenge')) return { challengeId: 'ch-1', receiptToken: 'rc-1', maskedTarget: '138****0000' };
+      if (url.endsWith('/api/auth/account/deletion/confirm')) return { status: 'deleted' };
+      return {};
+    },
+  };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#batch3');
+  const app = new Workspace(() => {});
+  app.session = { id: 'acct-3', name: 'Tester' };
+  app.token = async () => 'tok-3';
+  app.directoryReady = true;
+  app.cache = { read: async () => undefined, write: async () => {}, forget: async () => {} };
+  app.logout = async () => { loggedOut = true; };
+  app.voiceDictionary = async () => ({ available: true, rows: [{ key: 'cindy', text: 'Cindy', aliases: ['辛迪'] }] });
+  app.show({
+    account: 'acct-3', relay: 'online', linked: true,
+    devices: [{ id: 'mac-1', title: 'Mac Studio', appVersion: '1.2.3', platform: 'darwin', offline: false }],
+  });
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async (host, { channel, args }) => {
+      peerCalls.push([host, channel, args]);
+      if (channel === 'device-link:voice:dictionary:mutate') return { ok: true, result: { ok: true } };
+      if (channel === 'maker:provider:list') return { ok: true, result: [{ id: 'prov-1', name: 'OpenAI', kind: 'openai' }] };
+      if (channel === 'provider-group:remote') {
+        const cmd = args[0]?.command?.action;
+        if (cmd === 'owned') {
+          return {
+            ok: true,
+            result: {
+              result: {
+                shares: [{
+                  shareId: 'sh-1', providerId: 'prov-1', providerName: 'OpenAI', status: 'active',
+                  members: [{ memberId: 'mem-1', displayName: 'Bob', status: 'active', runningTasks: 0 }],
+                  requests: [{ requestId: 'req-1', displayName: 'Carol', pairingCode: '123456' }],
+                }],
+              },
+            },
+          };
+        }
+        if (cmd === 'create-link') return { ok: true, result: { result: { link: 'https://cindy.cn/s/abc', linkId: 'lnk-1', expiresAt: '2099-01-01T00:00:00Z' } } };
+        return { ok: true, result: { result: { ok: true } } };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  // Voice dictionary CRUD
+  const dict = await app.settings.mutateVoiceDictionary('mac-1', { action: 'add', text: 'Cindy', aliases: ['辛迪', '辛迪'] });
+  assert.equal(dict.rows[0].text, 'Cindy');
+  const dictCall = peerCalls.find(([, ch]) => ch === 'device-link:voice:dictionary:mutate');
+  assert.deepEqual(dictCall[2][0].aliases, ['辛迪']);
+
+  // Provider shares list / pick / create link / approve request / pause member
+  const shareGroups = await app.settings.listProviderShares();
+  assert.equal(shareGroups.length, 1);
+  assert.equal(shareGroups[0].shares[0].shareId, 'sh-1');
+  const providers = await app.settings.listShareableProviders('mac-1');
+  assert.equal(providers[0].id, 'prov-1');
+  const link = await app.settings.createProviderShareLink('mac-1', 'prov-1');
+  assert.equal(link.link, 'https://cindy.cn/s/abc');
+  await app.settings.decideProviderShareRequest('mac-1', 'req-1', 'approve');
+  await app.settings.updateProviderShareMember('mac-1', 'sh-1', 'mem-1', 'pause-member');
+
+  // Gift card preview & redeem
+  const preview = await app.settings.previewGiftCard('GIFT-123');
+  assert.equal(preview.amountLabel, '$20');
+  const redeemed = await app.settings.redeemGiftCard('GIFT-123');
+  assert.equal(redeemed.ok, true);
+
+  // Account deletion flow logs out on confirm
+  const avail = await app.settings.accountDeletionAvailability();
+  assert.equal(avail.available, true);
+  const chal = await app.settings.requestAccountDeletionChallenge();
+  assert.equal(chal.challengeId, 'ch-1');
+  await app.settings.confirmAccountDeletion(chal.challengeId, chal.receiptToken, '123456');
+  assert.equal(loggedOut, true);
+  assert.ok(httpCalls.some(([m, u]) => m === 'POST' && u.endsWith('/api/auth/account/deletion/confirm')));
+});
+
+// Tier 2: device peer update, machine status, session import and schedule workspace/model/run detail
+// must flow through ManagementView using the exact device-link channels.
+test('management view supports peer update, machine status, session import and schedule run details', async t => {
+  const peerCalls = [];
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#batch4');
+  const app = new Workspace(() => {});
+  app.session = { id: 'acct-4' };
+  app.directoryReady = true;
+  app.show({
+    account: 'acct-4', relay: 'online', linked: true,
+    devices: [{ id: 'mac-4', title: 'Mac Pro', offline: false }],
+  });
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async (host, { channel, args }) => {
+      peerCalls.push([host, channel, args]);
+      if (channel === 'device-link:peer-app-update:v1') {
+        if (args[0].action === 'status') {
+          return { ok: true, result: { state: 'available', currentVersion: '1.0.0', targetVersion: '1.1.0', busy: false, canManageAutoUpdate: true, autoRelaunchOnIdle: false } };
+        }
+        return { ok: true, result: { ok: true } };
+      }
+      if (channel === 'maker:machine:status') {
+        return { ok: true, result: { cpu: { busyPercent: 32.4 }, memory: { totalBytes: 17179869184, availableBytes: 8589934592 }, disk: { freeBytes: 107374182400 }, runningTasks: 2 } };
+      }
+      if (channel === 'maker:remote-resources:list' && args[0].collectionId === 'session-import') {
+        return { ok: true, result: { collectionId: 'session-import', items: [{ ref: { id: 'codex:1' }, display: { title: 'Imported Chat', subtitle: 'Codex' } }] } };
+      }
+      if (channel === 'maker:remote-resources:action' && args[0].actionId === 'import') {
+        return { ok: true, result: { effects: [{ kind: 'open-session', sessionId: 'sess-imp-1' }] } };
+      }
+      if (channel === 'maker:schedule:list') return { ok: true, result: [{ id: 'sch-1', name: 'Daily', status: 'active' }] };
+      if (channel === 'maker:get-new-maker-defaults') return { ok: true, result: { selectedAgentKind: 'codex' } };
+      if (channel === 'maker:schedule:create') return { ok: true, result: { id: 'sch-2' } };
+      if (channel === 'maker:schedule:list-runs') {
+        return { ok: true, result: [{ id: 'run-1', scheduleId: 'sch-1', status: 'succeeded', startedAt: '2026-12-04T09:00:00Z', finishedAt: '2026-12-04T09:02:00Z', sessionId: 'sess-run-1', summary: 'All green' }] };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const devView = app.management.open('devices');
+  const upd = await devView.peerUpdateStatus('mac-4', true);
+  assert.equal(upd.state, 'available');
+  assert.equal(upd.targetVersion, '1.1.0');
+  await devView.peerUpdateInstall('mac-4', '1.1.0');
+  await devView.peerUpdatePolicy('mac-4', true);
+
+  const ms = await devView.deviceMachineStatus('mac-4');
+  assert.equal(ms.cpuPercent, 32);
+  assert.equal(ms.memTotalGb, 16);
+  assert.equal(ms.runningTasks, 2);
+
+  const imports = await devView.listSessionImports('mac-4');
+  assert.equal(imports.items.length, 1);
+  const imported = await devView.importSessions('mac-4', ['codex:1']);
+  assert.equal(imported.sessionId, 'sess-imp-1');
+  devView.close();
+
+  const schView = app.management.open('schedules', 'mac-4');
+  await schView.list();
+  await schView.writeSchedule('', { name: 'Digest', prompt: 'Summarize PRs', cron: '0 9 * * 1-5', zone: 'Asia/Shanghai', workingDir: '/repo', model: 'gpt-5' });
+  const createCall = peerCalls.find(([, ch]) => ch === 'maker:schedule:create');
+  assert.equal(createCall[2][0].workingDir, '/repo');
+  assert.equal(createCall[2][0].workspaceKind, 'directory');
+  assert.equal(createCall[2][0].model, 'gpt-5');
+
+  const runs = await schView.scheduleAction('history', 'sch-1');
+  assert.equal(runs[0].run.sessionId, 'sess-run-1');
+  assert.equal(runs[0].run.summary, 'All green');
+  schView.close();
+});
+
+// Tier 2: group profile management actions (topic, description, assistant toggle, avatar, invite revoke)
+// must send the exact chat server PATCH/POST payloads with expectedRevision and actor headers.
+test('group profile management updates topic, description, assistant, avatar and revokes invites', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#batch5');
+  const app = new Workspace(() => {});
+  const apiCalls = [];
+  const room = { id: '11111111-1111-1111-1111-111111111111', host: '', group: true, lastInviteToken: 'a'.repeat(43) };
+  const profile = {
+    title: 'Design Team', topic: 'Old', description: 'Old desc', revision: 4,
+    writable: true, self: '22222222-2222-2222-2222-222222222222',
+    managerId: '22222222-2222-2222-2222-222222222222', managerRole: 'owner',
+    supportsGroupAssistant: true, assistantEnabled: true, allowInvites: true,
+    members: [{ id: '22222222-2222-2222-2222-222222222222', role: 'owner', kind: 'human' }],
+  };
+  const { Companions } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#batch5c');
+  const comps = new Companions(app);
+  comps.open = room;
+  comps.groupProfile = () => profile;
+  comps.groups.rows.set(room.id, { profile, revision: 4 });
+  comps.refresh = async () => {};
+  comps.api = async (path, body, method, actor) => {
+    apiCalls.push([method || 'POST', path, body, actor]);
+    return { ok: true, revoked: true };
+  };
+  app.companions = comps;
+
+  const choices = app.groupChoices();
+  assert.ok(choices.includes('topic'));
+  assert.ok(choices.includes('description'));
+  assert.ok(choices.includes('assistant'));
+  assert.ok(choices.includes('avatar'));
+
+  await app.manageGroup('topic', '', 'Launch Q4');
+  await app.manageGroup('description', '', 'Release checklist');
+  await app.manageGroup('assistant', '', 'false');
+  await app.manageGroup('avatar', '', 'https://img.example.invalid/a.png');
+  await app.revokeGroupInvitation();
+
+  assert.ok(apiCalls.some(([m, p, b]) => m === 'PATCH' && p.endsWith(room.id) && b.topic === 'Launch Q4' && b.expectedRevision === 4));
+  assert.ok(apiCalls.some(([m, p, b]) => m === 'PATCH' && p.endsWith(room.id) && b.description === 'Release checklist'));
+  assert.ok(apiCalls.some(([m, p, b]) => m === 'PATCH' && p.endsWith(room.id) && b.assistant === false));
+  assert.ok(apiCalls.some(([m, p, b]) => m === 'POST' && p.endsWith('/nickname') && b.avatar === 'https://img.example.invalid/a.png'));
+  assert.ok(apiCalls.some(([m, p, b]) => m === 'POST' && p.endsWith('/invite-links/revoke') && b.token === 'a'.repeat(43)));
+  assert.equal(room.lastInviteToken, undefined);
+});
+
+// Tier 2: plugin detail, README, dynamic setup actions and task-level plugin listings
+// must read from remote resources and task plugin channels without widening scope.
+test('plugin detail, readme, setup action and task plugin listing work end to end', async t => {
+  globalThis.harmonyPorts = { saveSession: async () => {} };
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#batch6');
+  const app = new Workspace(() => {});
+  const host = 'mac-6';
+  app.session = { id: 'acct-6' };
+  app.directoryReady = true;
+  app.taskRow = { id: 'task-6', host, workingDir: '/repo' };
+  app.show({
+    account: 'acct-6', relay: 'online', linked: true, device: host, task: 'task-6', taskTools: true, taskDirectory: '/repo',
+    devices: [{ id: host, title: 'Mac 6', offline: false }],
+  });
+  app.client = {
+    isLinkReady: () => true,
+    invoke: async (_host, { channel, args }) => {
+      if (channel === 'maker:remote-resources:get') {
+        return {
+          ok: true,
+          result: {
+            ref: { collectionId: 'plugins', kind: 'plugin', id: 'gh-plugin' },
+            capabilities: { readme: true },
+            blocks: [{ fallbackMarkdown: 'GitHub integration' }],
+            actions: [{ id: 'configure', label: { fallback: 'Configure' }, fields: [{ id: 'org', kind: 'text', label: { fallback: 'Org' } }] }],
+          },
+        };
+      }
+      if (channel === 'maker:remote-resources:action' && args[0].actionId === 'readme:get') {
+        return { ok: true, result: { result: { markdown: '# GitHub Plugin\nHello' } } };
+      }
+      if (channel === 'maker:remote-resources:action' && args[0].actionId === 'configure') {
+        return { ok: true, result: { effects: [{ kind: 'toast', message: 'Saved' }] } };
+      }
+      if (channel === 'maker:plugins:list') {
+        return { ok: true, result: [{ id: 'gh-plugin', name: 'GitHub', version: '2.0.0', enabled: true, tools: ['pr_list'] }] };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const view = app.management.open('plugins', host);
+  view.plugins = { detail: async () => ({}) };
+  view.snapshot = {
+    ghosts: [{
+      instanceKey: 'k1', enabled: true, builtin: false,
+      manifest: { id: 'gh-plugin', name: 'GitHub', version: '2.0.0', author: 'Cindy', description: 'PR tools', permissions: ['network'], tools: [{ name: 'pr_list' }] },
+    }],
+    market: { items: [] },
+  };
+
+  const detail = await view.pluginDetail('installed:k1');
+  assert.equal(detail.name, 'GitHub');
+  assert.equal(detail.hasReadme, true);
+  assert.deepEqual(detail.permissions, ['network']);
+  assert.deepEqual(detail.tools, ['pr_list']);
+  assert.equal(detail.actions[0].id, 'configure');
+
+  const md = await view.pluginReadme('gh-plugin');
+  assert.ok(md.includes('# GitHub Plugin'));
+
+  const eff = await view.runPluginAction('gh-plugin', 'configure', { org: 'makecindy' });
+  assert.equal(eff[0].kind, 'toast');
+  assert.equal(eff[0].value, 'Saved');
+  view.close();
+
+  const taskPlugins = await app.taskActions().taskPlugins();
+  assert.equal(taskPlugins.length, 1);
+  assert.equal(taskPlugins[0].name, 'GitHub');
+  assert.equal(taskPlugins[0].toolCount, 1);
+});
+
+// Tier: unit — covers Batch 7 CompanionDetailsService (companion profile, memory list/detail/edit,
+// companion import preview/execute, and voice call settings get/set) through Workspace.companionDetails.
+// Minimum failing input: malformed remote-resource blocks or missing op payload on device-link:voice:call.
+test('companion details handles profile, memories, import flow and voice call settings', async () => {
+  globalThis.harmonyPorts = {};
+  const { Workspace } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#companion-details');
+  const app = new Workspace(() => {});
+  const host = 'mac-companion';
+  app.session = { id: 'owner' };
+  app.state.devices = [{ id: host, title: 'Mac Studio', offline: false }];
+  app.available = (id) => id === host;
+  let savedOverride = null;
+  const actionsSent = [];
+  app.client = {
+    isLinkReady: () => true,
+    openLink: async () => {},
+    async invoke(peer, { channel, args }) {
+      assert.equal(peer, host);
+      if (channel === 'maker:remote-resources:get') {
+        const ref = args[0]?.ref;
+        if (ref?.collectionId === 'teammates' && ref.id === 'bot-1') {
+          return {
+            ok: true,
+            result: {
+              ref,
+              revision: 'rev-1',
+              display: { title: 'Ada', subtitle: 'Research partner' },
+              blocks: [
+                { id: 'persona', primitive: 'text', title: 'Persona', data: { text: 'Focused researcher' } },
+                { id: 'memories', primitive: 'list', data: { entries: [{ id: 'list', resourceId: 'bot-1:memories', title: 'Memories' }] } },
+                { id: 'artifacts', primitive: 'list', data: { entries: [{ id: 'a1', resourceId: 'a1', title: 'report.md', subtitle: 'Summary report' }] } },
+                {
+                  id: 'rename', primitive: 'form', title: 'Rename',
+                  data: {
+                    values: { name: 'Ada' },
+                    action: { id: 'bot:rename', label: 'Save', fields: [{ id: 'name', label: 'Name', kind: 'text' }] },
+                  },
+                },
+              ],
+            },
+          };
+        }
+        if (ref?.collectionId === 'teammates' && ref.id === 'bot-1:memories') {
+          return {
+            ok: true,
+            result: {
+              ref,
+              blocks: [{ id: 'recent', primitive: 'list', title: 'Recent', data: { count: 1, entries: [{ id: 'm1', resourceId: 'mem-1', title: 'Prefers concise diffs' }] } }],
+            },
+          };
+        }
+        if (ref?.collectionId === 'teammates' && ref.id === 'mem-1') {
+          return {
+            ok: true,
+            result: {
+              ref,
+              revision: 'm-rev-1',
+              display: { title: 'Prefers concise diffs', subtitle: 'Preference' },
+              blocks: [
+                { id: 'entry', primitive: 'form', data: { values: { title: 'Prefers concise diffs', body: 'Keep diffs minimal.' }, action: { id: 'memory:update', label: 'Save', fields: [{ id: 'title', label: 'Title', kind: 'text' }, { id: 'body', label: 'Body', kind: 'multiline' }] } } },
+                { id: 'remove', primitive: 'actions', data: { action: { id: 'memory:delete', label: 'Delete', destructive: true } } },
+              ],
+            },
+          };
+        }
+        if (ref?.collectionId === 'companion-import' && ref.id === 'sources') {
+          return { ok: true, result: { blocks: [{ primitive: 'companion-import', data: { sources: [{ id: 'src-1', name: 'Hermes Ada', kind: 'hermes' }] } }] } };
+        }
+        if (ref?.collectionId === 'companion-import' && ref.id === 'preview:src-1') {
+          return {
+            ok: true,
+            result: {
+              blocks: [{
+                primitive: 'companion-import',
+                data: { preview: { id: 'p-1', source: { id: 'src-1', kind: 'hermes', name: 'Hermes Ada' }, name: 'Ada Imported', entries: [{ id: 'e1', name: 'Slack Bot', category: 'bots', platform: 'slack', enabled: true }] } },
+              }],
+            },
+          };
+        }
+      }
+      if (channel === 'maker:remote-resources:action') {
+        actionsSent.push(args[0]);
+        if (args[0]?.collectionId === 'companion-import') {
+          return { ok: true, result: { blocks: [{ primitive: 'companion-import', data: { result: { status: 'completed', companionRef: { id: 'bot-imported' }, checks: [] } } }] } };
+        }
+        return { ok: true, result: { ok: true, effects: [{ type: 'toast', message: 'Updated' }] } };
+      }
+      if (channel === 'device-link:voice:call') {
+        const req = args[0];
+        if (req.op === 'set-settings') savedOverride = req.override ?? null;
+        return {
+          ok: true,
+          result: {
+            models: [{ id: 'cindy/realtime', name: 'Cindy Realtime', providerId: 'xd', providerName: 'Cindy', protocol: 'openai-realtime', systemVoices: [{ id: 'alloy', name: 'Alloy' }] }],
+            speechModels: [{ id: 'tts-1', name: 'Speech', providerId: 'xd', providerName: 'Cindy', protocol: 'openai', voices: [{ id: 'nova', name: 'Nova' }] }],
+            globalMode: 'realtime',
+            effectiveMode: savedOverride?.mode || 'realtime',
+            selection: { mode: 'realtime', providerId: 'xd', modelId: 'cindy/realtime', voice: savedOverride?.realtimeVoice || 'alloy', protocol: 'openai-realtime' },
+            companionOverride: savedOverride,
+          },
+        };
+      }
+      return { ok: true, result: {} };
+    },
+  };
+
+  const profile = await app.companionDetails.profile(host, 'bot-1');
+  assert.equal(profile.title, 'Ada');
+  assert.equal(profile.memoryListId, 'bot-1:memories');
+  assert.equal(profile.artifacts.length, 1);
+  assert.equal(profile.artifacts[0].title, 'report.md');
+
+  const act = await app.companionDetails.runProfileAction(host, 'bot-1', 'bot:rename', { name: 'Ada v2' }, 'rev-1');
+  assert.equal(act.ok, true);
+  assert.equal(act.message, 'Updated');
+
+  const mems = await app.companionDetails.memoryList(host, profile.memoryListId, 'diff');
+  assert.equal(mems.groups.length, 1);
+  assert.equal(mems.groups[0].entries[0].resourceId, 'mem-1');
+
+  const memDetail = await app.companionDetails.memoryDetail(host, 'mem-1');
+  assert.equal(memDetail.body, 'Keep diffs minimal.');
+  assert.equal(memDetail.editActionId, 'memory:update');
+  assert.equal(memDetail.deleteActionId, 'memory:delete');
+
+  const sources = await app.companionDetails.listImports(host);
+  assert.equal(sources.length, 1);
+  const preview = await app.companionDetails.previewImport(host, 'src-1');
+  assert.equal(preview.name, 'Ada Imported');
+  const receipt = await app.companionDetails.executeImport(host, 'src-1', { name: 'Ada Imported', entryIds: ['e1'], takeover: true });
+  assert.equal(receipt.status, 'completed');
+  assert.equal(receipt.botId, 'bot-imported');
+
+  const vc0 = await app.companionDetails.voiceCallSettings(host, 'bot-1');
+  assert.equal(vc0.models[0].id, 'cindy/realtime');
+  assert.equal(vc0.selectedVoice, 'alloy');
+  const vc1 = await app.companionDetails.saveVoiceCallSettings(host, 'bot-1', { override: { mode: 'realtime', realtimeVoice: 'shimmer' } });
+  assert.equal(vc1.selectedVoice, 'shimmer');
+  assert.equal(vc1.hasOverride, true);
+});

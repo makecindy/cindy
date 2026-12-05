@@ -75,8 +75,9 @@ pnpm ...
 
 ### 未执行的验证
 
-<!-- 没有执行某项验证时，说明原因；没有则写“无”。mobile 本地验证需注明
-branch/worktree、Metro 归属与 __DEV__ build label 证据。 -->
+<!-- 没有执行某项验证时，说明原因；没有则写“无”。iOS／Android 的 Expo 本地验证注明
+branch/worktree、Metro 归属与 __DEV__ build label。鸿蒙注明源码版本、HAP 包标识与构建类型、
+DevEco/SDK 版本、模拟器或签名真机，以及仍待真机核对的能力。跨端截图逐张注明实际拍摄平台和测试数据来源。 -->
 
 ## 风险
 

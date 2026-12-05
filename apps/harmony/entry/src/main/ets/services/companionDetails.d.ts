@@ -1,0 +1,195 @@
+export interface CompanionFieldOption {
+  value: string;
+  label: string;
+}
+
+export interface CompanionFormField {
+  id: string;
+  label: string;
+  kind: string;
+  required: boolean;
+  value: string;
+  checked: boolean;
+  options: CompanionFieldOption[];
+}
+
+export interface CompanionPanelAction {
+  id: string;
+  label: string;
+  destructive: boolean;
+  disabled: boolean;
+  fields: CompanionFormField[];
+}
+
+export interface CompanionListEntry {
+  id: string;
+  resourceId: string;
+  title: string;
+  subtitle: string;
+  timestamp: number;
+}
+
+export interface CompanionProfilePanel {
+  id: string;
+  primitive: string;
+  title: string;
+  text: string;
+  count: number;
+  action: CompanionPanelAction | null;
+  entries: CompanionListEntry[];
+}
+
+export interface CompanionProfileSnapshot {
+  hostId: string;
+  botId: string;
+  revision: string;
+  title: string;
+  subtitle: string;
+  memoryListId: string;
+  memoryEnabled: boolean;
+  panels: CompanionProfilePanel[];
+  artifacts: CompanionListEntry[];
+}
+
+export interface CompanionActionReceipt {
+  ok: boolean;
+  message: string;
+  deleted: boolean;
+}
+
+export interface CompanionMemoryGroup {
+  id: string;
+  title: string;
+  count: number;
+  entries: CompanionListEntry[];
+}
+
+export interface CompanionMemoryListResult {
+  groups: CompanionMemoryGroup[];
+  memoryEnabled: boolean;
+  usesFallback: boolean;
+}
+
+export interface CompanionMemoryDetail {
+  resourceId: string;
+  revision: string;
+  title: string;
+  body: string;
+  subtitle: string;
+  timestamp: number;
+  editActionId: string;
+  deleteActionId: string;
+  deleteLabel: string;
+}
+
+export interface CompanionImportSource {
+  id: string;
+  name: string;
+  kind: string;
+}
+
+export interface CompanionImportEntry {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  platform: string;
+  enabled: boolean;
+}
+
+export interface CompanionImportPreview {
+  id: string;
+  sourceId: string;
+  sourceKind: string;
+  name: string;
+  entries: CompanionImportEntry[];
+}
+
+export interface CompanionImportRequest {
+  requestId?: string;
+  name: string;
+  avatar?: string;
+  entryIds: string[];
+  takeover?: boolean;
+}
+
+export interface CompanionImportReceipt {
+  status: string;
+  botId: string;
+  companionKey: string;
+  checksCount: number;
+}
+
+export interface VoiceOptionItem {
+  id: string;
+  name: string;
+}
+
+export interface VoiceModelItem {
+  id: string;
+  name: string;
+  providerId: string;
+  providerName: string;
+  agent: string;
+  protocol: string;
+  voices: VoiceOptionItem[];
+  estimate: string;
+}
+
+export interface VoiceCallSettingsSnapshot {
+  models: VoiceModelItem[];
+  speechModels: VoiceModelItem[];
+  effectiveMode: string;
+  globalMode: string;
+  selectedModelId: string;
+  selectedProviderId: string;
+  selectedProtocol: string;
+  selectedVoice: string;
+  overrideMode: string;
+  overrideVoice: string;
+  hasOverride: boolean;
+  sentencePlayback: boolean;
+  openingGreeting: boolean;
+}
+
+export interface VoiceCallOverrideInput {
+  mode?: string;
+  realtimeVoice?: string;
+  realtimeProtocol?: string;
+  realtimeModelKey?: string;
+  speechVoice?: string;
+  speechModelKey?: string;
+  speechProtocol?: string;
+}
+
+export interface VoiceCallSelectionInput {
+  mode: string;
+  providerId: string;
+  agent?: string;
+  modelId: string;
+  voice: string;
+  protocol: string;
+}
+
+export interface VoiceCallSettingsPatch {
+  override?: VoiceCallOverrideInput | null;
+  selection?: VoiceCallSelectionInput | null;
+}
+
+export declare class CompanionDetailsService {
+  profile(hostId: string, botId: string): Promise<CompanionProfileSnapshot>;
+  runProfileAction(
+    hostId: string,
+    resourceId: string,
+    actionId: string,
+    input?: Record<string, string | boolean>,
+    expectedRevision?: string,
+  ): Promise<CompanionActionReceipt>;
+  memoryList(hostId: string, listResourceId?: string, query?: string): Promise<CompanionMemoryListResult>;
+  memoryDetail(hostId: string, entryResourceId: string): Promise<CompanionMemoryDetail>;
+  listImports(hostId: string): Promise<CompanionImportSource[]>;
+  previewImport(hostId: string, sourceId: string): Promise<CompanionImportPreview>;
+  executeImport(hostId: string, sourceId: string, options: CompanionImportRequest): Promise<CompanionImportReceipt>;
+  voiceCallSettings(hostId: string, botId: string): Promise<VoiceCallSettingsSnapshot>;
+  saveVoiceCallSettings(hostId: string, botId: string, patch: VoiceCallSettingsPatch): Promise<VoiceCallSettingsSnapshot>;
+}

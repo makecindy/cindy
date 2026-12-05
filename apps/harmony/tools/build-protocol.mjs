@@ -1,0 +1,285 @@
+// Bundle the client contracts and the mobile login geometry used by ArkUI.
+import { build } from 'esbuild';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { legalFiles } from './distribution-files.mjs';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('../../../', import.meta.url));
+// Ship just the Android directory labels used by the native pages, including status/relative time.
+const managementMessages = {};
+for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','ko','pt-BR','pt-PT']) {
+  const directory = resolve(root, 'apps/mobile/src/i18n/locales', locale);
+  const devices = JSON.parse(readFileSync(resolve(directory, 'devices.json'), 'utf8'));
+  const { status, detail, lastSeen, emptyTitle, emptyCopy } = devices.presentation.deviceList;
+  const { details, fields, currentlyOnline, availableSection, offlineSection, showAllOffline, showFewerOffline, unknown } = devices.management;
+  const shared = JSON.parse(readFileSync(resolve(directory, 'sharedTask.json'), 'utf8'));
+  const plugins = JSON.parse(readFileSync(resolve(directory, 'plugins.json'), 'utf8'));
+  const connection = JSON.parse(readFileSync(resolve(directory, 'deviceLink.json'), 'utf8')).avatarConnection;
+  const session = JSON.parse(readFileSync(resolve(directory, 'session.json'), 'utf8'));
+  const group = JSON.parse(readFileSync(resolve(directory, 'groupChat.json'), 'utf8'));
+  const automations = JSON.parse(readFileSync(resolve(directory, 'automations.json'), 'utf8'));
+  managementMessages[locale] = { status, detail, lastSeen, emptyTitle, emptyCopy, details, fields, currentlyOnline,
+    availableSection, offlineSection, showAllOffline, showFewerOffline, unknown, other: devices.usageOther,
+    unnamed: devices.cloudCompanion.unknownDevice, tasks: devices.list.menu.showDeviceTasks, current: devices.glance.current,
+    installed: plugins.installed, joinedEmpty: shared.joinedEmptyTitle, filters: automations.filters,
+    searchSchedules: automations.searchPlaceholder, searchPlugins: plugins.search, plans: devices.usagePlans, connection,
+    mentions: { ambiguous: group.errors.mentionAmbiguous, all: group.mention.all, allBots: group.mention.allBots, allHint: group.mention.allHint,
+      allBotsHint: group.mention.allBotsHint, assistant: group.mention.groupBuddyTag, buddy: group.groupSettings.teammateTag,
+      owner: group.settings.roles.owner, admin: group.settings.roles.admin, member: group.settings.roles.member, guest: group.settings.roles.guest,
+      companionOf: group.groupSettings.companionOf, paused: group.memberStatus.paused, unavailable: group.memberStatus.unavailable,
+      external: group.externalBadge },
+    unread: plugins.unread, usageWaiting: devices.usageWaiting, usageUpdateDesktop: devices.usageUpdateDesktop,
+    localScope: devices.usageOnlyDevice, allScope: devices.presentation.home.allComputers,
+    today: session.menu.usage.today, tokenUnit: session.menu.usage.tokenUnit, lastUpdated: session.menu.usage.lastUpdated };
+}
+const bundle = await build({
+  absWorkingDir: root,
+  stdin: {
+    resolveDir: root,
+    contents: `
+      export { resolveWorktreeEligibility, buildWorktreeCreateRequest, parseWorktreeCreateResult } from './apps/mobile/src/session/newSessionWorktree.ts';
+      export { normalizeRemoteOpDirEntries, buildFileBrowserGridItems, filterFileNameMatches } from './packages/maker-shared/src/fileBrowserGrid.ts';
+      export { formatGhostCommandInsertion, expandGhostCommand, parseGhostCommandWord, splitGhostDirective } from './packages/maker-shared/src/ghostCommand.ts';
+      export { readSessionMenuAccountUsage } from './apps/mobile/src/session/readSessionMenuAccountUsage.ts';
+      export { NATIVE_SUBSCRIPTION_DEFAULT_PROVIDER_IDS } from './packages/model-providers/src/types.ts';
+      export { summarizeContextUsage, summarizeAccountRateLimits } from './packages/maker-shared/src/sessionControls.ts';
+      export { patchSessionWithDeleteTarget, isTransientRemoteError } from './packages/maker-shared/src/deviceLinkContract.ts';
+      export { SHARED_TASK_HOST_CHANNEL } from './packages/device-link/src/sharedTaskApi.ts';
+      export { sharedTaskErrorKey } from './apps/mobile/src/device-link/sharedTaskCompatibility.ts';
+      export { filterCindyMakeSharedTasks, isCindyMakeSource } from './packages/maker-shared/src/cindyMakeFeature.ts';
+      export { createPluginManagementClient } from './apps/mobile/src/plugins/pluginManagementClient.ts';
+      export { marketItemMatchesPlugin } from './apps/mobile/src/plugins/pluginManagementTypes.ts';
+      export { DEVICE_LINK_USAGE_WIDGET_SNAPSHOT_CHANNEL } from './packages/maker-shared/src/deviceLinkContract.ts';
+      export { MobileVoiceCallController } from './apps/mobile/src/voice-call/MobileVoiceCallController.ts';
+      export { DL_VOICE_CALL_EVENT_CHANNEL } from './packages/device-link/src/voiceCall.ts';
+      export { SHARED_TASK_CAPABILITY } from './packages/device-link/src/sharedTask.ts';
+      export { createSharedTaskApi } from './packages/device-link/src/sharedTaskApi.ts';
+      export { startSharedTaskAccessWatch } from './packages/device-link/src/sharedTaskAccessWatch.ts';
+      export { sharedTaskHostPeer } from './packages/device-link/src/sharedTaskPeer.ts';
+      export { parseAgentNetSharingInvitation } from './packages/agent-net/src/sharingInvitation.ts';
+      export { parseSharedTaskInvitationIntent, parseSharedTaskInvitation, sharedTaskInvitationServer, sharedTaskAccountName, buildSharedTaskInvitationLink } from './packages/device-link/src/sharedTaskInvitation.ts';
+      export { readOrcaCollabPolicy } from './packages/maker-shared/src/orcaTeam.ts';
+      export { isTeammateProjectPath } from './packages/maker-shared/src/teammateProject.ts';
+      export { textComposerDocument, composerDocumentFromSerializedMessage, composerDocumentProjectedText, reconcileComposerProjectedText, serializeComposerDocument } from './apps/mobile/src/session/composerDocument.ts';
+      export { filterMobileDesktopCommands, parseMobileDesktopCommand, buildLearnStartRequest } from './apps/mobile/src/session/desktopSlashCommands.ts';
+      export { buildQueueRowPresentation, queueItemVisibleText } from './packages/maker-shared/src/queue.ts';
+      export { prepareMobileQueuedSessionReferences, prepareMobileQueuedSessionReferencesForSteer } from './apps/mobile/src/session/sessionReferences.ts';
+      export { parseGoalCommand } from './packages/maker-shared/src/goalCommand.ts';
+      export { detectComposerPluginTrigger, appendComposerPluginTrigger, filterComposerPlugins, placeComposerPlugin } from './apps/mobile/src/session/composerPlugins.ts';
+      export { composerSlashInvocationName, detectComposerTrigger, mergeSlashCommands, filterSlashCommands, filterAtResources, insertSlashCommand, insertAtResource, serializeAtResource } from './packages/maker-shared/src/composerPalette.ts';
+      export { canUseLocalCodexRateLimitControl } from './apps/mobile/src/session/sessionControls.ts';
+      export { summarizeCodexRateLimitReset } from './packages/maker-shared/src/sessionControls.ts';
+      export { parseOrcaTeamWorkers } from './packages/maker-shared/src/orcaTeam.ts';
+      export { ORCA_EXECUTION_DEVICES_CHANNEL } from './packages/device-link/src/orcaRemoteWorker.ts';
+      export { TASK_TAG_COLORS, taskTagNameKey } from './packages/maker-shared/src/taskTags.ts';
+      export { default as zhTagNames } from './apps/mobile/src/i18n/locales/zh-CN/taskTags.json';
+      export { default as enTagNames } from './apps/mobile/src/i18n/locales/en/taskTags.json';
+      export { PROJECT_EMOJIS, validProjectIcon } from './packages/maker-shared/src/projectIcons.ts';
+      export { parseProjectDirectories } from './packages/maker-shared/src/projectDirectories.ts';
+      export { parseHostProjectAliasesSnapshot, resolveProjectDirectories, projectAliasComparisonKey, PROJECT_SETTINGS_SET_CHANNEL, resolveProjectIcon, PROJECT_ALIASES_GET_CHANNEL } from './packages/maker-shared/src/projectAliasSync.ts';
+      export { PROJECT_AUTO_ICON_CHANNEL, PROJECT_ICON_IMAGE_CHANNEL, isProjectImage, isProjectImageDraft, parseAutomaticProjectIcon, parseProjectLetters } from './packages/maker-shared/src/projectIcons.ts';
+      export { projectHistoryWorkLines } from './packages/maker-shared/src/historyWorkLines.ts';
+      export { projectWorkActivities } from './packages/maker-shared/src/workActivityProjection.ts';
+      export { buildMessageToolResultPairing, parseMessageToolUse } from './packages/maker-shared/src/messageNormalize.ts';
+      export { formatPayloadToolUseSummary } from './packages/maker-shared/src/payloadSummary.ts';
+      export { describeToolUse } from './packages/maker-shared/src/toolUseDescriptor.ts';
+      export { isToolResultFailureLike } from './packages/maker-shared/src/messagePresentation.ts';
+      export { tokenizeThinkingText } from './packages/maker-shared/src/thinkingText.ts';
+      export { formatToolRowText, summarizeTodoCardPresentation } from './packages/maker-shared/src/messagePresentation.ts';
+      export { TOOL_ROW_VERB_I18N_KEY, INTENT_ROW_VERB_KEY } from './apps/mobile/src/i18n/agentActionVerbKeys.ts';
+      export { agentActionRow as englishTool } from './apps/mobile/src/i18n/locales/en/chat.json';
+      export { normalizeAnnotationPoint, shouldAppendAnnotationPoint, drawAnnotationStrokes, summarizeAnnotationRegions, ANNOTATION_STROKE_COLOR } from './packages/maker-shared/src/imageAnnotation.ts';
+      export { splitRichAnswer, RichAnswerStream, RichInteractionMemory, RichSubmissionController, richResolvedValues, richLabel, richAction, richSendText, richOptions, richRange, richChart, richLinePlot, richVector, richMediaSource, richTableColumns, richTableRows, richDisplay, richSafeUrl, richOpenTarget, richRepeat, richRepeatScope, richCallPreview, richCallOptions, RichCallController, RICH_ANSWER_CALL_CHANNEL, richMarkTools, richMarks, richMarksValue, richNextMarkId } from './packages/maker-shared/src/richAnswer.ts';
+      export { groupWorkRuns, isDeliveryProseText, isSteerUserRow, formatDuration } from './packages/maker-shared/src/messageRender.ts';
+      export { findMessageTodoInsertions, isAgentPlanToolName, isPlanUserBoundary, applyCodexPlanSnapshotOnDone } from './packages/maker-shared/src/messageRender.ts';
+      export { isContinuationMessage } from './packages/maker-shared/src/syntheticTrigger.ts';
+      export { FILE_INLINE_MAX_BYTES } from './packages/device-link/src/fileAccess.ts';
+      export { RemoteDesktopViewerSession } from './packages/device-link/src/remoteDesktopViewerSession.ts';
+      export { resolveDesktopIceServers, REMOTE_DESKTOP_ICE_CONFIG_PATH } from './packages/device-link/src/remoteDesktopIceConfig.ts';
+      export { REMOTE_DESKTOP_CHANNEL, REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS, REMOTE_DESKTOP_MAX_FRAME_BYTES } from './packages/device-link/src/remoteDesktop.ts';
+      export { USER_BUBBLE_PRESETS, bubbleHueColor, parseUserBubblePreference, resolveUserBubbleColors } from './packages/maker-shared/src/userBubbleAppearance.ts';
+      export { isOwnUserBubble } from './apps/mobile/src/session/userBubbleOwnership.ts';
+      export { sharedTaskAuthorName, sharedTaskAuthorAccountId } from './packages/maker-shared/src/sharedTask.ts';
+      export { resolveRemoteInvokeTimeoutMs } from './packages/device-link/src/invokePolicy.ts';
+      export { messageCostParts } from './packages/maker-shared/src/usageCostDetails.ts';
+      export { formatCompactTokens } from './packages/maker-shared/src/usageFormat.ts';
+      export { normalizeUsageCostRows, groupUsageCostRows } from './packages/maker-shared/src/usageCostDetails.ts';
+      export { parseOrcaWorkerRoles } from './packages/device-link/src/orcaWorkerRoles.ts';
+      export { isLocalOnlyProviderForAgent } from './packages/model-providers/src/provider-identity.ts';
+      export { isSubscriptionDirectRoute } from './packages/model-providers/src/classification.ts';
+      export { isSubagentResultError, normalizeAgentTaskTerminalStatus } from './packages/maker-shared/src/agentTask.ts';
+      export { remotePrStatuses, prStatusQuery, sessionPrUrl, parseSessionPrUrl, prNumberLabel } from './packages/maker-shared/src/sessionPrRefs.ts';
+      export { createWorkerLabel, ORCA_PREDEFINED_WORKER_ROLES, ORCA_WORKER_ROLE_MAX_LENGTH } from './packages/maker-shared/src/orcaTeam.ts';
+      export { formatRemoteMoney, resolveSessionTotalMoney, normalizeRemoteMoney } from './apps/mobile/src/session/remoteMoney.ts';
+      export { readSentPastedTextRanges, readSentSlashCommandRanges } from './apps/mobile/src/session/sentMessageAtoms.ts';
+      export { boundAgentReferenceText, readAgentInputReferences } from './packages/maker-shared/src/agentInputProjection.ts';
+      export { collectBotMessageTimeGroups, formatBotMessageGroupTime } from './packages/maker-shared/src/botTimeline.ts';
+      export { ambiguousBotGroupMentionLabels, findBotGroupMentionQuery, insertBotGroupMention, resolveBotGroupMentions, retainBotGroupTrackedMentions } from './packages/maker-shared/src/botGroupMentions.ts';
+      export { botGroupQuoteFromMessage, buildBotGroupQuoteCard, readBotGroupQuoteCard } from './packages/maker-shared/src/botGroupQuote.ts';
+      export { resolveHomeAvatarConnection } from './apps/mobile/src/session/homeAvatarConnection.ts';
+      export const managementMessages = ${JSON.stringify(managementMessages)};
+      export { isMobilePlatform, deviceDisplayName, toDeviceListItems, toDeviceListItem, platformLabel } from './packages/maker-shared/src/deviceList.ts';
+      export { buildDeviceManagementSections, DEVICE_MANAGEMENT_OFFLINE_PREVIEW_COUNT, deviceManagementStatusText } from './apps/mobile/src/session/deviceManagementSections.ts';
+      export { readChatReplyQuote } from './packages/maker-shared/src/chatReplyQuote.ts';
+      export { isSyntheticTriggerText } from './packages/maker-shared/src/syntheticTrigger.ts';
+      export { buildTaskDeepLink } from './packages/maker-shared/src/brandIdentity.ts';
+      export { isSharedTaskPeer } from './packages/device-link/src/sharedTaskPeer.ts';
+      export { hasBotGroupCollection, botGroupMemberLinks, botGroupResourceRef, botGroupChatDataFromResource, BOT_GROUP_CLIENT_PRIMITIVES } from './apps/mobile/src/session/botGroupRemote.ts';
+      export { createConversationListState } from './packages/maker-shared/src/chatConversationList.ts';
+      // Initialize the pronunciation dictionary on the first filtered search, outside app startup.
+      export function createRoomMemberSearch(members) {
+        return require('./packages/maker-shared/src/botGroupMemberSearch.ts').createBotGroupMemberSearch(members);
+      }
+      export { chatGroupMentionRoster, chatGroupOwnerName, sortBotGroupMentionCandidates, botGroupMentionOptions, isActiveBotGroupMember } from './packages/maker-shared/src/botGroupPresentation.ts';
+      export { botGroupMemberMentionLabels, botGroupMentionDisplayName, botGroupMentionMember, chatMessageMentions,
+        LEGACY_BOT_GROUP_ALL_BOTS_LABELS, splitMobileBotGroupMentionSegments } from './apps/mobile/src/session/botGroupMentions.ts';
+      export { BOT_GROUP_ASSISTANT_AVATAR } from './packages/maker-shared/src/botGroupChat.ts';
+      export { botGroupListMessage, botGroupListTaskTitle, botGroupActivityAt, chatGroupMemberName } from './packages/maker-shared/src/botGroupPresentation.ts';
+      export { botGroupMessageSummaryText, readBotGroupTaskCard, readBotGroupThreadShareCard } from './packages/maker-shared/src/botGroupChat.ts';
+      export { HomeDeviceSyncLimiter, readHomeSessionList } from './apps/mobile/src/session/homeDeviceSync.ts';
+      export { HOME_LIST_FOCUS_REUSE_MAX_MS } from './apps/mobile/src/session/homeListFreshness.ts';
+      export { PeerRecoveryScheduler } from './packages/device-link/src/peerRecoveryScheduler.ts';
+      export { INDEFINITE_SNOOZE_UNTIL } from './packages/maker-shared/src/liveTaskPriority.ts';
+      export { taskSnoozeOptions, formatTaskSnoozeTime } from './packages/maker-shared/src/taskSnoozeOptions.ts';
+      export { parseMobilePiSessionTree } from './apps/mobile/src/session/piSessionTreeModel.ts';
+      export { resolveMobileSessionRightStatus } from './apps/mobile/src/session/sessionRightStatus.ts';
+      export { mobileSessionBulkPatch } from './packages/maker-shared/src/sessionSelection.ts';
+      export { resolveTeammateStatus } from './packages/maker-shared/src/teammateStatus.ts';
+      export { taskInboxSection, taskSnoozeUntil, isTeammateOwnInboxTask, liveTaskPriorityRank } from './packages/maker-shared/src/liveTaskPriority.ts';
+      export { remoteSessionDisplayTitle, formatRemoteSessionSidebarTime, buildSessionScheduleIndex } from './packages/maker-shared/src/sessionList.ts';
+      export { normalizeScheduleList, normalizeScheduleRuns } from './packages/maker-shared/src/scheduleModel.ts';
+      export { historyAfter } from './packages/maker-shared/src/historyAfter.ts';
+      export { HistoryViewController } from './packages/maker-shared/src/historyViewController.ts';
+      export { historyViewLeaves, isHistoryViewUnavailable } from './packages/maker-shared/src/historyView.ts';
+      export { DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1 } from './packages/device-link/src/transport.ts';
+      export { exportDeviceFile } from './packages/device-link/src/fileAccess.ts';
+      export { readTokenSpeedSnapshot, receiveTokenSpeedSnapshot, emptyRateHistory, recordTokenSpeed, recordRunningTokenRate, RATE_SAMPLE_FRESH_MS } from './packages/maker-shared/src/runningTokenRateHistory.ts';
+      export { getSessionListCollapseView } from './packages/maker-shared/src/sessionListCollapse.ts';
+      export { sessionTaskProjectIconDirectory } from './packages/maker-shared/src/worktreePaths.ts';
+      export { hasPendingSessionInterruption } from './packages/maker-shared/src/sessionActivity.ts';
+      export { resolveLoginStage } from './apps/mobile/src/auth/loginSkinLayout.ts';
+      export { buildLegacyAttachmentOssRef, parseAttachmentOssRef, isSharedTaskMediaKey } from './packages/device-link/src/attachmentOssRef.ts';
+      export { DeviceLinkClient } from './packages/device-link/src/client.ts';
+      export { permissionModeOrAsk } from './packages/maker-shared/src/permissionMode.ts';
+      export { questionToolImageRefs } from './packages/maker-shared/src/payloadSummary.ts';
+      export { findAskQuestionContextTarget, buildAskUserFollowUpIndex, formatAsyncQuestionReplyDisplay, formatAsyncQuestionSupplement, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId, asyncQuestionReplyDisplayText, normalizeAskQuestions, normalizeAskSkippedKeys, classifyAskUserCard, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer, selectionFromAnswer, buildPermissionReviewPresentation } from './packages/maker-shared/src/interaction.ts';
+      export { readRemoteTextSnapshot, reconcileRemoteText, consumeRemoteSessionSync } from './packages/maker-shared/src/remoteTextStream.ts';
+      export { isTurnContinuationBoundaryEvent } from './packages/maker-shared/src/turnContinuation.ts';
+      export { providerMonogram, buildMobileModelSections, flattenProviderSections } from './apps/mobile/src/session/providerModelSections.ts';
+      export { resolveModelIconKind } from './packages/model-providers/src/sections.ts';
+      export { resolveProviderLogoKind, isProviderLogoKind, PROVIDER_LOGO_PATHS, MODEL_SPECTRUM_COLORS,
+        CINDY_MARK_TRANSFORM, CINDY_MARK_PATH, CINDY_MARK_EARRING_PATH, CINDY_MARK_EARRING_COLOR } from './packages/model-providers/src/providerBranding.ts';
+      export { OPENAI_PROVIDER_PATH, ANTHROPIC_PROVIDER_PATH, XD_SYMBOL_PATHS, XD_VIEW_BOX } from './apps/mobile/src/components/vendorIconPaths.ts';
+      export { resolveProviderSvgColorScheme } from './apps/mobile/src/session/resolveProviderSvgColorScheme.ts';
+      export { PROTOCOL_VERSION, providerPickerListArgs, isScopedPeer } from './packages/device-link/src/protocol.ts';
+      export { readVoiceCallRecord } from './apps/desktop/src/shared/voiceConversation.ts';
+      export { dbToMakerEngineKind } from './apps/desktop/src/shared/agentKindConversion.ts';
+      export { BOT_AVATAR_MAX_BYTES, isManagedBotAvatarUrl } from './apps/desktop/src/shared/botAvatarValue.ts';
+      export { sniffMediaMime } from './apps/desktop/src/main/cindy-media/sniffMediaMime.ts';
+      export { classifyChatPathLinkTarget, classifyInlineCodePathCandidate, findBareFilePathMatch, resolveChatAbsPath, toWorkdirRel } from './apps/mobile/src/session/chatPathCandidate.ts';
+      export { mobileMarkdownImageUrlForWorkdir, mobileMarkdownManagedImagePreviewUrl } from './apps/mobile/src/session/markdownImageSource.ts';
+      export { buildMessageContentLayout } from './apps/mobile/src/session/messageContentLayout.ts';
+      export { richVisualStyle } from './packages/maker-shared/src/richAnswer.ts';
+      export { getFileVisualKind } from './packages/maker-shared/src/filePresentation.ts';
+      export { isPayloadDesktopLocalMediaUrl } from './packages/maker-shared/src/payloadSummary.ts';
+      export { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot } from './apps/mobile/src/session/mobileVoiceDictionarySnapshot.ts';
+      export { DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, DEVICE_LINK_MEDIA_FETCH_CHANNEL } from './packages/maker-shared/src/deviceLinkContract.ts';
+      export { REMOTE_RESOURCE_PROTOCOL_VERSION, resolveRemoteText } from './packages/device-link/src/remoteResources.ts';
+      export { HTML_SNAPSHOT_CSP, withSnapshotHtmlCsp } from './packages/maker-shared/src/htmlPreviewCsp.ts';
+      export { HTML_SNAPSHOT_MAX_ENTRIES, HTML_SNAPSHOT_MAX_BYTES } from './apps/mobile/src/session/htmlDirectorySnapshot.ts';
+      export { publishGroupInvite } from './apps/mobile/src/chat/publishGroupInvite.ts';
+      export { authApiBaseUrl, deviceLinkApiBaseUrl, chatApiBaseUrl, shareBaseUrl } from './config/endpoint.json';
+    `,
+  },
+  // ArkTS supplies URL through a native module. The portable invitation parser also
+  // runs in the JS service layer, outside the WebView's browser globals.
+  banner: { js: "import systemDateTime from '@ohos.systemDateTime'; import harmonyUrl from '@ohos.url'; " +
+    "const harmonyNow = () => systemDateTime.getUptime(systemDateTime.TimeType.ACTIVE); " +
+    "const harmonyURL = harmonyUrl.URL; const harmonySearchParams = harmonyUrl.URLParams;" },
+  define: { 'performance.now': 'harmonyNow', URL: 'harmonyURL', URLSearchParams: 'harmonySearchParams', '__DEV__': 'false' },
+  metafile: true, bundle: true, format: 'esm', target: 'es2021',
+  nodePaths: [fileURLToPath(new URL('node_modules', import.meta.url))],
+  outfile: 'apps/harmony/entry/src/main/ets/services/protocol.generated.js',
+  plugins: [{
+    name: 'cindy-workspace',
+    setup(b) {
+      // The controller only needs the platform-neutral wire constants. The native
+      // app has its own diagnostics and audio ports, and does not ship React Native.
+      b.onResolve({filter:/^@cindy\/device-link$/}, ({importer}) =>
+        importer.endsWith('/agent-net/src/portableBytes.ts') ? {path:resolve(root,'packages/device-link/src/selfHostedRelayAuth.ts')} : undefined);
+      b.onResolve({filter:/^@cindy\/plugin-protocol$/}, ({importer})=>
+        importer.endsWith('/pluginManagementTypes.ts') ? {path:resolve(root,'packages/plugin-protocol/src/toolUi.ts')}:undefined);
+      b.onResolve({filter:/^@cindy\/auth-client$/}, ({importer})=>
+        importer.endsWith('/authOwnerGeneration.ts') ? {path:resolve(root,'packages/auth-client/src/accountMetadata.ts')}:undefined);
+      b.onResolve({filter:/^@cindy\/device-link$/}, ({importer})=>importer.endsWith('/pluginManagementClient.ts') ?
+        {path:'plugin-channels',namespace:'harmony'}:undefined);
+      b.onLoad({filter:/^plugin-channels$/,namespace:'harmony'},()=>({resolveDir:root,contents:
+        "export {isSharedTaskPeer} from './packages/device-link/src/sharedTaskPeer'; export {isProviderSharePeer} from './packages/device-link/src/providerSharePeer'; export {REMOTE_RESOURCE_INVOKE_CHANNEL,REMOTE_RESOURCE_MANIFEST_CHANNEL} from './packages/device-link/src/remoteResources';"}));
+      b.onResolve({filter:/^@cindy\/device-link$/}, ({importer})=>importer.endsWith('/MobileVoiceCallController.ts') ?
+        {path:'voice-call-link',namespace:'harmony'}:undefined);
+      b.onLoad({filter:/^voice-call-link$/,namespace:'harmony'},()=>({resolveDir:root,contents:
+        "export * from './packages/device-link/src/voiceCall'; export { remoteVoiceExitIntent } from './packages/device-link/src/voiceExitIntent';"}));
+      b.onResolve({filter:/^@cindy\/voice-input-core$/}, ({importer}) =>
+        importer.endsWith('/MobileVoiceCallController.ts') ? {path:resolve(root,'packages/voice-input-core/src/SpeakerGate.ts')} : undefined);
+      b.onResolve({filter:/^@\/debug\/mobileDebugLog$/}, ({importer})=>
+        importer.endsWith('/mobileVoiceDiagnostics.ts') ? {path:'voice-diagnostic',namespace:'harmony'}:undefined);
+      b.onLoad({filter:/^voice-diagnostic$/,namespace:'harmony'},()=>({contents:'export function mobileDebugLog() {}'}));
+      b.onResolve({filter: /^@cindy\//}, ({path}) => {
+        const [, name, ...subpath] = path.split('/');
+        const dir = resolve(root, 'packages', name);
+        const pkg = JSON.parse(readFileSync(resolve(dir, 'package.json'), 'utf8'));
+        const target = pkg.exports?.[subpath.length ? './' + subpath.join('/') : '.'] ?? pkg.main;
+        return { path: resolve(dir, typeof target === 'string' ? target : target.import ?? target.default) };
+      });
+    }
+  }]
+});
+
+// Package the same offline diagram and formula engines shipped on Android.
+const rawDir = resolve(root, 'apps/harmony/entry/src/main/resources/rawfile');
+mkdirSync(rawDir, { recursive: true });
+const source = readFileSync(resolve(root, 'apps/mobile/src/session/richContentAssets.generated.ts'), 'utf8').replace(/\r\n/g, '\n');
+const inventory = JSON.parse(readFileSync(resolve(root, 'docs/legal/vendor/harmony-asset-licenses.json'), 'utf8'));
+if (createHash('sha256').update(source).digest('hex') !== inventory.assetSha256) {
+  throw new Error('Update the Harmony asset license inventory for the changed mobile rich-content bundle');
+}
+const sbom = JSON.parse(readFileSync(resolve(root, legalFiles['mobile-harmony.spdx.json']), 'utf8'));
+const packages = new Set(sbom.packages.map(pkg => pkg.name + '@' + pkg.versionInfo));
+for (const pkg of inventory.packages) {
+  if (!packages.has(pkg.name + '@' + pkg.version)) throw new Error('Regenerate Harmony SBOM for ' + pkg.name);
+}
+for (const [input, usage] of Object.entries(Object.values(bundle.metafile.outputs)[0].inputs)) {
+  if (!usage.bytesInOutput || !input.includes('node_modules/')) continue;
+  let dir = dirname(resolve(root, input));
+  while (!existsSync(resolve(dir, 'package.json')) && dirname(dir) !== dir) dir = dirname(dir);
+  const pkg = JSON.parse(readFileSync(resolve(dir, 'package.json'), 'utf8'));
+  if (!packages.has(pkg.name + '@' + pkg.version)) throw new Error('Missing Harmony HAP notice for ' + input);
+}
+const legalDir = resolve(rawDir, 'legal');
+mkdirSync(legalDir, { recursive: true });
+for (const [name, relative] of Object.entries(legalFiles)) copyFileSync(resolve(root, relative), resolve(legalDir, name));
+const visualAssets = Object.fromEntries(source
+  .split('\n').flatMap(line => {
+    const m = /^export const (MOBILE_\w+) = (".*");$/.exec(line);
+    return m ? [[m[1], JSON.parse(m[2])]] : [];
+  }));
+const drawio = readFileSync(resolve(root,'apps/desktop/src/renderer/vendor/drawio/viewer-static.min.js'),'utf8');
+for (const kind of ['math','diagram','drawio']) {
+  const math = kind === 'math';
+  const library = kind==='drawio' ? drawio : visualAssets[math ? 'MOBILE_KATEX_JS' : 'MOBILE_MERMAID_JS'];
+  if (!library) throw new Error('Missing mobile visual assets');
+  const render = kind==='drawio'
+    ? "root.textContent='';const el=document.createElement('div');root.appendChild(el);el.setAttribute('data-mxgraph',JSON.stringify({xml:text,nav:true,resize:true,toolbar:'zoom layers pages','dark-mode':dark?'1':'0','check-visible-state':false}));GraphViewer.createViewerForElement(el);"
+    : math
+    ? "window.katex.render(text,root,{displayMode:true,throwOnError:false,trust:false,strict:'warn'});"
+    : "mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:dark?'dark':'default',flowchart:{htmlLabels:false},maxTextSize:50000}); const out=await mermaid.render('diagram'+revision,text); if(seq===revision) root.innerHTML=out.svg;";
+  const html = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' +
+    '<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; script-src \'unsafe-inline\'; style-src \'unsafe-inline\'; img-src data:; font-src data:">' +
+    '<style>html,body{margin:0;background:transparent;font:15px sans-serif}#root{overflow:auto;overflow-wrap:anywhere}svg{max-width:100%;height:auto}pre{white-space:pre-wrap}' +
+    (math ? visualAssets.MOBILE_KATEX_CSS : '') + '</style><div id="root"></div><script>' + (kind==='drawio'?'var mxLoadResources=false;var mxLoadStylesheets=false;':'') + library.replace(/<\/script/gi,'<\\/script') +
+    '</script><script>let seq=0;window.paint=async function(text,ink,dark){const revision=++seq;const root=document.getElementById("root");root.textContent=text;root.style.color=ink;try{' +
+    render + '}catch{if(seq===revision)root.textContent=text;}};</script>';
+  writeFileSync(resolve(rawDir,'answer-'+kind+'.generated.html'),html);
+}

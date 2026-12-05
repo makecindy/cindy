@@ -1,0 +1,11 @@
+{
+  "app": {
+    "bundleName": "com.xd.cindycn.next",
+    "vendor": "Cindy",
+    "versionCode": 1,
+    "versionName": "0.1.0",
+    "icon": "$media:launcher",
+    "label": "$string:app_name",
+    "configuration": "$profile:configuration"
+  }
+}

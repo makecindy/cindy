@@ -3,14 +3,12 @@
 > **状态**：权威开发规则（authoritative）
 > **读取时机**：修改插件分发来源边界、device-link 协议／relay／隧道 payload／IPC
 > allowlist，或任何改动客户端与服务端之间 wire protocol 的地方之前；Device Link 改动同时读「自建中转同步维护」
-> **适用路径**：`packages/{device-link*,*-protocol}/**`、`apps/{desktop/src/main,mobile/src}/device-link/**`
+> **适用路径**：`packages/{device-link*,*-protocol}/**`、`apps/{desktop/src/main,mobile/src}/device-link/**`、
+> `apps/harmony/tools/build-protocol.mjs`、`apps/harmony/entry/src/main/ets/services/{workspace,platform,nativeEntry}.js`
 
-客户端与服务端分别维护本仓所需的 wire Bean、validator、parser 与 builder，不共享代码仓库
-或发布节奏。真正危险的是单端改变既有 wire 语义，或在不兼容变更中缺少协同；这类问题在
-单仓 typecheck／单测里发现不了，只有真实连接时才暴露。device-link 的运行时约束另见
-[`remote-and-mobile-adaptation.md`](remote-and-mobile-adaptation.md)。
+客户端与服务端在各自的仓库维护 wire Bean、validator、parser、builder，分别发布。单仓检查无法发现单端语义改变，须验证真实连接。[Device Link 运行时约束](remote-and-mobile-adaptation.md) · [鸿蒙控制端与旧 Host](harmony-development.md)
 
-> **增量适用原则**：wire protocol 兼容对所有跨端改动生效，不因是小改而豁免。
+> **增量适用原则**：所有跨端 wire 改动均须验证兼容性。
 
 ## 本页与协议记录的分工
 

@@ -1,0 +1,286 @@
+// Tier 1. Exercise EntryAbility's production adapter with a native API substitute.
+// The simulator rejects this bundle's Push Kit identity, so it cannot exercise
+// the token rotation and authenticated unregister paths itself.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { build } from 'esbuild';
+import { fileURLToPath } from 'node:url';
+
+// Tier 1. The drawer consumes window-local avoid rectangles from WindowKit. The portrait
+// handset alone cannot exercise an inset side cutout or a navigation strip on the right.
+test('drawer content avoids the innermost edge of overlapping window obstructions at display density', async () => {
+  const source = new URL('../entry/src/main/ets/pages/homeDrawerInsets.ts', import.meta.url);
+  const bundle = await build({ entryPoints: [fileURLToPath(source)], write: false, format: 'esm' });
+  const { homeDrawerInsets } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  const rect = (left, top, width, height) => ({ left, top, width, height });
+  const empty = rect(0, 0, 0, 0);
+  const clear = { leftRect: empty, topRect: empty, rightRect: empty, bottomRect: empty };
+  const system = { ...clear, topRect: rect(0, 0, 720, 48) };
+  const cutout = { ...clear, leftRect: rect(8, 80, 54, 36), topRect: rect(160, 10, 60, 50) };
+  const navigation = { ...clear, rightRect: rect(700, 0, 20, 400), bottomRect: rect(50, 372, 220, 18) };
+  assert.deepEqual(homeDrawerInsets([system, cutout, navigation], 720, 400, 2), { left: 31, top: 30, right: 10, bottom: 14 });
+  assert.deepEqual(homeDrawerInsets([system, clear, clear], 720, 400, 2), { left: 0, top: 24, right: 0, bottom: 0 });
+});
+
+// Tier 1. The shared controller tests inject playback events directly. On a Mate 90 Pro
+// the real adapter played PCM without emitting the event that changes the label to Speaking.
+test('report companion playback when AudioKit renders PCM, and retire its progress on flush', async t => {
+  const callbacks = new Map();
+  const device = {
+    on: (event, listener) => callbacks.set(event, listener),
+    start: async () => {}, stop: async () => {}, release: async () => {}, flush: async () => {},
+  };
+  globalThis.harmonyPlaybackAudio = {
+    createAudioCapturer: async () => device, createAudioRenderer: async () => device,
+    AudioSampleFormat: {}, AudioEncodingType: {}, SourceType: {}, StreamUsage: {}, AudioDataCallbackResult: {},
+  };
+  t.after(() => { delete globalThis.harmonyPlaybackAudio; });
+  const ports = {
+    '@ohos.multimedia.audio': 'export default globalThis.harmonyPlaybackAudio',
+    '@ohos.abilityAccessCtrl': 'export default {}',
+    '@ohos.util': 'export default {Base64Helper: class {decodeSync(s) {return Buffer.from(s, "base64");}}}',
+  };
+  const bundle = await build({
+    entryPoints: [fileURLToPath(new URL('../entry/src/main/ets/services/callAudio.js', import.meta.url))],
+    bundle: true, write: false, format: 'esm',
+    plugins: [{ name: 'playback-ports', setup(builder) {
+      builder.onResolve({ filter: /^@ohos\./ }, args => ({ path: args.path, namespace: 'port' }));
+      builder.onLoad({ filter: /.*/, namespace: 'port' }, args => ({ contents: ports[args.path] }));
+    } }],
+  });
+  const { callAudio } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+  const events = [];
+  const call = await callAudio({
+    sampleRate: 16000, playbackSampleRate: 24000, canStart: () => true,
+    onPlaybackLevel: event => events.push({ type: 'playing', ...event }),
+    onPlaybackFinished: event => events.push({ type: 'finished', ...event }),
+  });
+  t.after(() => call.stop());
+  const samples = new Int16Array(240).fill(8192); // 10 ms of mono PCM16.
+  const encoded = Buffer.from(samples.buffer).toString('base64');
+  const output = new Int16Array(480);
+  const render = () => callbacks.get('writeData')(output.buffer);
+
+  render();
+  await call.enqueuePlayback('reply', encoded, 24000, true);
+  assert.deepEqual(events, []);
+  render();
+  assert.deepEqual(output.subarray(0, samples.length), samples);
+  assert.deepEqual(events.map(e => [e.type, e.itemId, e.playedMs]), [['playing', 'reply', 10]]);
+  assert.ok(events[0].level > 0 && events[0].level <= 1);
+  render();
+  assert.deepEqual(events[1], { type: 'finished', itemId: 'reply', playedMs: 10 });
+
+  events.length = 0;
+  await call.enqueuePlayback('stream', encoded, 24000, false);
+  await call.enqueuePlayback('stream', encoded, 24000, false);
+  render();
+  await call.enqueuePlayback('stream', '', 24000, true);
+  render();
+  assert.deepEqual(events.map(e => [e.type, e.playedMs]), [['playing', 10], ['finished', 20]]);
+
+  events.length = 0;
+  await call.enqueuePlayback('empty', '', 24000, true);
+  render();
+  assert.deepEqual(events, [{ type: 'finished', itemId: 'empty', playedMs: 0 }]);
+  events.length = 0;
+  await call.enqueuePlayback('interrupted', encoded, 24000, true);
+  render();
+  assert.deepEqual(await call.stopPlayback(), { itemId: 'interrupted', playedMs: 10 });
+  render();
+  assert.deepEqual(events.map(e => e.type), ['playing']);
+});
+
+test('register, rotate and unbind one device and import only granted share URIs', async () => {
+  const modules = {
+    '@hms.core.push.pushService': 'export default globalThis.nativeInputTest.push;',
+    '@ohos.notificationManager': 'export default globalThis.nativeInputTest.notification;',
+    '@hms.collaboration.systemShare': 'export default {getSharedData:async want=>({getRecords:()=>want.records})};',
+    './platform': 'export const { request, readSession, saveSession, notificationPreferences }=globalThis.nativeInputTest;',
+    './nativeMedia': 'export let cleanStaging,pickFile,uploadFile,stageFilePreview,readPreviewBytes,downloadFilePreview;',
+    './dictation': 'export let dictation;',
+    './callAudio': 'export let callAudio, callPermission;',
+    './sso': 'export function receiveWant(){}',
+    './protocol.generated': "export const deviceLinkApiBaseUrl='https://test.invalid';export let buildLegacyAttachmentOssRef; export const parseSharedTaskInvitationIntent=value=>null;export const parseAgentNetSharingInvitation=value=>null;"
+  };
+  const files = await build({entryPoints:[fileURLToPath(new URL('../entry/src/main/ets/services/nativeEntry.js',import.meta.url))],
+    bundle:true, write:false, format:'esm', plugins:[{name:'native-input-test',setup(b) {
+      b.onResolve({filter:/.*/},a=>a.path in modules?{namespace:'port',path:a.path}:null);
+      b.onLoad({filter:/.*/,namespace:'port'},a=>({contents:modules[a.path]}));
+    }}]});
+  const store=new Map(), calls=[], rotations=[], events=[];
+  let rotate, permission=false, deleted=0;
+  const preferences = new Map();
+  globalThis.nativeInputTest={
+    notificationPreferences: () => ({ getSync: (k,v) => preferences.get(k) ?? v, putSync: (k,v) => preferences.set(k,v), flush: async () => {} }),
+    notification:{isNotificationEnabled:async()=>permission,requestEnableNotification:async()=>{}},
+    push:{getToken:async()=>'one',deleteToken:async()=>{deleted++;},on:(event,obj,cb)=>{rotate=cb;}},
+    readSession:async key=>store.get(key),saveSession:async(value,key)=>store.set(key,value),
+    request:async(url,body,token,method)=>{
+      assert.ok(url.endsWith('/push-token'));assert.equal(token,'access');
+      calls.push({body,method});return method==='PUT'?{registered:true,deliveryConfigured:true}:{deleted:true};
+    }
+  };
+  try {
+    const {installInputs,launch}=await import('data:text/javascript;base64,'+Buffer.from(files.outputFiles[0].text).toString('base64'));
+    const ws={session:{id:'owner'},token:async()=>'access',refreshPush:t=>rotations.push(t)};
+    const ability={context:{abilityInfo:{bundleName:'org.test.cindy'}}};
+    launch({},ability);installInputs(ws);ws.native.listen(e=>events.push(e));
+    await assert.rejects(ws.native.enablePush(ws,'owner',true),/未开启/);assert.deepEqual(calls,[]);
+    permission=true;await ws.native.enablePush(ws,'owner',true);
+    assert.equal(calls[0].body.preview, true);
+    await ws.native.savePushPreview(ws.context, false);
+    rotate('two');assert.deepEqual(rotations,['two']);await ws.native.enablePush(ws,'owner',false,rotations[0]);
+    assert.equal(calls[1].body.preview, false);
+    assert.deepEqual(calls.map(c=>[c.method,c.body.platform,c.body.provider,c.body.token]),
+      [['PUT','harmonyos','huawei','one'],['PUT','harmonyos','huawei','two']]);
+    await ws.native.disablePush('owner','access');
+    assert.deepEqual(calls[2],{method:'DELETE',body:{token:'two'}});assert.equal(deleted,1);
+    assert.equal(await ws.native.restorePush('owner'),false);
+    launch({action:'ohos.want.action.sendData',records:[
+      {uri:'file://org.test.cindy/data/storage/el2/base/files/private'},
+      {uri:'file://docs/Download/%2E%2E/private'},{uri:'file:///data/private'},
+      {utd:'general.plain-text',content:'shared text'}, {uri:'file://org.test.sender/data/storage/el2/base/files/sample.png'}
+    ]},ability);
+    await Promise.resolve();await Promise.resolve();
+    assert.deepEqual(events[0].share,{text:'shared text',uris:['file://org.test.sender/data/storage/el2/base/files/sample.png']});
+    launch({parameters:{accountId:'owner',deepLink:'/sessions/task?deviceId=mac'}},ability);
+    assert.deepEqual(events[1].target,{owner:'owner',task:'task',host:'mac'});
+  } finally {delete globalThis.nativeInputTest;}
+});
+
+// Tier 1. A lost response to a completed raw PUT must reuse the same signed
+// object on manual retry. The private endpoint must never receive a bearer token.
+test('retry an ambiguous PUT against one private object and release staging files', async () => {
+  const routes = {
+    '@ohos.file.fs': 'export default globalThis.mediaTest.fs;',
+    '@ohos.file.fileuri': "export default {FileUri:class {name='retry.txt'}};",
+    '@ohos.multimedia.cameraPicker':'export default {};', '@ohos.multimedia.camera':'export default {};',
+    '@ohos.file.hash': "export default {hash:async()=>'a'.repeat(64)};",
+    '@ohos.util': "export default {generateRandomUUID:()=>crypto.randomUUID()};",
+    '@ohos.file.picker':'export default {};','@ohos.file.photoAccessHelper':'export default globalThis.mediaTest.photos;',
+    '@ohos.data.uniformTypeDescriptor':"export default {getUniformDataTypeByFilenameExtension:()=>1,getTypeDescriptor:()=>({mimeTypes:['text/plain']})};",
+    '@hms.collaboration.rcp':'export default globalThis.mediaTest.rcp;',
+    './protocol.generated':"export const deviceLinkApiBaseUrl='https://test.invalid';",
+    './media':'export const uploadedFile=(meta,key)=>({...meta,id:key});',
+    './platform':'export const request=globalThis.mediaTest.presign;'
+  };
+  const bundle = await build({entryPoints:[fileURLToPath(new URL('../entry/src/main/ets/services/nativeMedia.js',import.meta.url))],
+    format:'esm',bundle:true,write:false,plugins:[{name:'staged-upload',setup(b) {
+      b.onResolve({filter:/.*/},a=>a.path in routes?{namespace:'test',path:a.path}:null);
+      b.onLoad({filter:/.*/,namespace:'test'},a=>({contents:routes[a.path]}));
+    }}]});
+  let presigns=0, closed=0, attempts=0;
+  const copies=new Set();
+  const fs={open:async()=>({fd:1}),OpenMode:{READ_ONLY:0},stat:async()=>({size:4,isFile:()=>true}),
+    copyFile:async(fd,path)=>copies.add(path),close:async()=>{closed++;},accessSync:p=>copies.has(p),unlink:async p=>copies.delete(p)};
+  globalThis.mediaTest={fs,presign:async(url,body,bearer)=>{
+    presigns++;assert.equal(bearer,'secret');assert.equal(body.size,4);
+    return {key:'object',putUrl:'https://oss.invalid/signed',expiresAt:new Date(Date.now()+60000).toISOString()};
+  },rcp:{Request:class { constructor(url,method,headers,body){Object.assign(this,{url,method,headers,body});} },
+    UploadFromFile:class {},createSession:()=>({close(){},async fetch(req){
+      assert.equal(req.method,'PUT');assert.equal(req.url,'https://oss.invalid/signed');
+      assert.deepEqual(req.headers,{'Content-Type':'text/plain','x-oss-object-acl':'private'});
+      if (++attempts===1) throw new Error('lost reply');return {statusCode:200};
+    }})}};
+  // The native picker must receive the remaining capacity and return every chosen URI.
+  globalThis.mediaTest.photos = {
+    PhotoViewMIMETypes: {IMAGE_VIDEO_TYPE:'*/*'}, PhotoViewPicker: class {
+      async select(options) {
+        assert.deepEqual(options, {MIMEType:'*/*', maxSelectNumber:2});
+        return {photoUris:['second','first']};
+      }
+    }
+  };
+  try {
+    const {uploadFile,pickFile}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
+    const ctx={cacheDir:'/cache'},tickets=new Map();
+    assert.deepEqual(await pickFile(ctx,true,2), ['second','first']);
+    const pick = files=>uploadFile(ctx,'file://docs/retry.txt',async()=>'secret',{tickets},files);
+    await assert.rejects(pick([]),/lost reply/);
+    const file=await pick([]);await pick([file]);
+    assert.equal(presigns,1);assert.equal(attempts,2);assert.equal(closed,3);assert.equal(copies.size,0);
+
+    // Group uploads use the Chat media reservation and seal, with no device-link token on the PUT.
+    const id = 'aa000000-0000-4000-8000-000000000098', calls = [];
+    const transfer = { tickets: new Map() };
+    const api = async (path, body) => {
+      calls.push([path, body]);
+      return path === '/media' ? { id, uploadUrl: 'https://uploads.invalid/group' } : {};
+    };
+    globalThis.mediaTest.rcp.createSession = () => ({ close() {}, fetch: async req => {
+      assert.equal(req.url, 'https://uploads.invalid/group');
+      assert.deepEqual(req.headers, { 'Content-Type': 'text/plain' });
+      return { statusCode: 201 };
+    } });
+    const uploaded = await uploadFile(ctx, 'file://docs/retry.txt', null, transfer, [], api);
+    assert.equal(uploaded.id, id);
+    assert.deepEqual(calls.map(([path]) => path), ['/media', '/media/' + id + '/complete']);
+    assert.equal(calls[1][1].operationId, 'seal:' + id);
+    assert.equal(copies.size, 0);
+    globalThis.mediaTest.rcp.createSession = () => ({ close() {}, fetch: async () => {
+      transfer.cancelled = true;
+      return { statusCode: 201 };
+    } });
+    await assert.rejects(uploadFile(ctx, 'file://docs/retry.txt', null, transfer, [], api), /取消/);
+    assert.equal(calls.length, 3);
+    assert.equal(copies.size, 0);
+  } finally {delete globalThis.mediaTest;}
+});
+
+// Tier 1. A visible last item can be taller than the viewport. Browsing its top must
+// expose the jump button before a new message arrives, and a keyboard resize must keep the reading position.
+test('browse the last tall message, distinguish incoming messages from history, and jump back to the tail', async () => {
+  const files = await build({
+    entryPoints: [fileURLToPath(new URL('../entry/src/main/ets/pages/MessageScroll.ets', import.meta.url))],
+    bundle: true, write: false, format: 'esm', loader: { '.ets': 'ts' },
+    tsconfigRaw: { compilerOptions: { experimentalDecorators: true } },
+    banner: { js: "const Observed = type => type, ScrollSource = {DRAG:'drag',SCROLLER:'scroller'}, Edge = {Bottom:'bottom'}, ScrollAlign = {END:'end'};" }
+  });
+  const { MessageScrollPosition } = await import('data:text/javascript;base64,' + Buffer.from(files.outputFiles[0].text).toString('base64'));
+  const viewport = new MessageScrollPosition();
+  let bottom = 600;
+  const jumps = [];
+  const list = {
+    isAtEnd: () => false,
+    getItemRect: () => ({ y: bottom - 1200, height: 1200 }),
+    scrollToIndex: (...args) => jumps.push(args),
+    scrollEdge: edge => jumps.push([edge])
+  };
+  viewport.resize(list, 1, 600);
+  viewport.beforeScroll('drag');
+  bottom = 606; viewport.measure(list, 1, -6);
+  assert.equal(viewport.away, false);
+  bottom = 640; viewport.measure(list, 1, -34);
+  assert.equal(viewport.away, true);
+  viewport.observeTail({ id: 'last' }, [{ id: 'older' }, { id: 'last' }]);
+  assert.equal(viewport.unread, false);
+  viewport.observeTail({ id: 'streaming' }, [{ id: 'final' }]);
+  assert.equal(viewport.unread, true);
+  viewport.resize(list, 2, 360);
+  assert.deepEqual(jumps, []);
+  viewport.jump(list, 2);
+  assert.deepEqual(jumps, [[2, true, 'end']]);
+  assert.equal(viewport.away || viewport.unread, false);
+
+  viewport.resize(list, 2, 600, true);
+  viewport.beforeScroll('drag');
+  bottom = 640; viewport.measure(list, 2, -40, true);
+  assert.equal(viewport.away, false);
+  bottom = 670; viewport.measure(list, 2, -30, true);
+  assert.equal(viewport.away, true);
+  const seen = { id: 'last', seq: '9007199254740992' };
+  const ownMessage = { id: 'own', seq: '9007199254740993', role: 'user' };
+  const notice = { id: 'notice', seq: '9007199254740994', interactive: false };
+  viewport.observeTail(seen, [ownMessage, notice], true);
+  assert.equal(viewport.unread, false);
+  viewport.observeTail(seen, [ownMessage, notice, { id: 'incoming', seq: '9007199254740995', role: 'assistant' }], true);
+  assert.equal(viewport.unread, true);
+  bottom = 615; viewport.measure(list, 2, 55, true);
+  assert.equal(viewport.following, true);
+  bottom = 700; viewport.measure(list, 2, -85, true);
+  viewport.observeTail({ id: 'anchor' }, [{ id: 'older' }, { id: 'anchor' }], true);
+  assert.equal(viewport.unread, false);
+  viewport.observeTail({ id: 'anchor' }, [{ id: 'anchor' }, { id: 'host-reply', role: 'assistant' }], true);
+  assert.equal(viewport.unread, true);
+});

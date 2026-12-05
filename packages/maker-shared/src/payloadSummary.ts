@@ -457,6 +457,25 @@ export function parseToolResultPayload(text: string): Record<string, unknown> | 
   return outer ? projectToolResultPresentation(outer) : null;
 }
 
+// The question's source jump must use the same visible tool media on each client.
+export function questionToolImageRefs(content: unknown): string[] {
+  const raw = typeof content === 'string' ? content : JSON.stringify(content ?? '');
+  const payload = parseToolResultPayload(raw);
+  if (!payload || payload._xdt_render_image === false) return [];
+  const refs: string[] = [];
+  if (Array.isArray(payload.xdt_media_produced)) {
+    for (const url of payload.xdt_media_produced) {
+      if (typeof url === 'string' && url.trim()) refs.push(url.trim());
+    }
+  }
+  if (Array.isArray(payload.cindy_process_media)) {
+    for (const entry of payload.cindy_process_media) {
+      if (entry?.kind === 'image' && typeof entry.url === 'string' && entry.url.trim()) refs.push(entry.url.trim());
+    }
+  }
+  return refs;
+}
+
 export function managedToolMediaKind(url: unknown): 'image' | 'video' | 'audio' | null {
   if (typeof url !== 'string') return null;
   if (url.startsWith('xdt-image://')) return 'image';

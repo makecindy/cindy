@@ -1,7 +1,7 @@
 import { isSharedTaskPeer, isProviderSharePeer, REMOTE_RESOURCE_INVOKE_CHANNEL,
   REMOTE_RESOURCE_MANIFEST_CHANNEL } from '@cindy/device-link';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
-import { isRemoteResourcesUnsupported } from '@/device-link/remoteResources';
+import { isRemoteResourcesUnsupported } from '@/device-link/remoteResourcesUnsupported';
 import {
   isBoundedPluginResponse, marketItemMatchesPlugin, parsePluginManagementDetail,
   parsePluginManagementReceipt, parsePluginManagementSnapshot, parsePluginUiConsent, pluginApprovalToken,
@@ -17,6 +17,7 @@ export interface PluginManagementClientOptions {
   deviceId: string;
   /** Target/view/connection fence, in addition to the built-in account-owner fence. */
   isCurrent?: () => boolean;
+  captureOwner?: () => () => boolean;
 }
 export interface PluginManagementCapabilities { snapshot: boolean; uiConsent: boolean }
 export type PluginManagementBegin = { operationId: string; uiConsentVersion?: 1 } & (
@@ -42,9 +43,11 @@ function utf8Bytes(value: string): number {
   return bytes;
 }
 export function createPluginManagementClient(options: PluginManagementClientOptions) {
-  const owner = getMobileAuthOwner();
+  const isOwnerCurrent = options.captureOwner?.() ?? (() => {
+    const owner = getMobileAuthOwner();
+    return () => !owner.switching && isMobileAuthOwnerCurrent(owner);
+  })();
   let uiCapabilityApproval = false;
-  const isOwnerCurrent = () => !owner.switching && isMobileAuthOwnerCurrent(owner);
   const isCurrent = () => isOwnerCurrent() && (options.isCurrent?.() ?? true);
   /**
    * Whether a failed request was written is decided from evidence, three ways (dispatcher N-1; see

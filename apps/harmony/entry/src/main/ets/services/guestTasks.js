@@ -1,0 +1,414 @@
+import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
+import util from '@ohos.util';
+import {
+  createSharedTaskApi,
+  startSharedTaskAccessWatch,
+  sharedTaskHostPeer,
+  parseSharedTaskInvitation,
+  parseAgentNetSharingInvitation,
+  sharedTaskAccountName,
+  sharedTaskErrorKey,
+  SHARED_TASK_CAPABILITY,
+  deviceLinkApiBaseUrl,
+  filterCindyMakeSharedTasks,
+  isCindyMakeSource,
+  dbToMakerEngineKind,
+} from './protocol.generated';
+import { request } from './platform';
+import { feedbackError } from './interfaceFeedback';
+import { questionFollowUpInput } from './taskQuestions';
+import { hasMessageContent, taskPage } from './taskModel';
+
+const unavailable = new Set([
+  'FORBIDDEN',
+  'NOT_FOUND',
+  'UNAUTHORIZED',
+  'SHARED_TASK_CLOSED',
+  'SHARED_TASK_REVOKED',
+  'PERMISSION_DENIED',
+  'DEVICE_REVOKED',
+  'LINK_REVOKED',
+  'ACCESS_REVOKED',
+  'REMOTE_DISABLED',
+  'CHANNEL_NOT_ALLOWED',
+  'DEVICE_LINK_CHANNEL_NOT_ALLOWED',
+]);
+
+const invitationFeedback = {
+  'sharedTask.invitationUnavailable': 'guest_invite_unavailable',
+  'sharedTask.invitationRenew': 'guest_invite_renew',
+};
+
+// A guest transport is never entered into the physical directory or the home-peer pool.
+export class GuestTasks {
+  constructor(app) {
+    this.app = app;
+    this.foreground = true;
+    this.api = createSharedTaskApi({
+      captureScope: () => {
+        const owner = app.session?.id,
+          epoch = app.authEpoch,
+          client = app.client;
+        return {
+          isCurrent: () =>
+            !!owner &&
+            app.session?.id === owner &&
+            epoch === app.authEpoch &&
+            client === app.client &&
+            client?.hasServerCapability(SHARED_TASK_CAPABILITY) === true,
+        };
+      },
+      request: async (path, options) => {
+        const token = await app.token();
+        if (!options.isCurrent()) throw feedbackError('action_unavailable');
+        return request(deviceLinkApiBaseUrl + path, options.body, token, options.method);
+      },
+    });
+  }
+  async list() {
+    if (!this.app.client?.hasServerCapability(SHARED_TASK_CAPABILITY)) throw feedbackError('action_unavailable');
+    const client = this.app.client,
+      epoch = this.app.authEpoch,
+      owner = this.app.session?.id;
+    const current = () => this.app.client === client && this.app.authEpoch === epoch && this.app.session?.id === owner;
+    const listed = await this.api.list(),
+      items = [];
+    // Only old relays omit source. Bound those probes and never inspect the physical host for a guest.
+    for (let i = 0; i < listed.length && current(); i += 3) {
+      items.push(
+        ...(await filterCindyMakeSharedTasks(listed.slice(i, i + 3), {
+          isCurrent: current,
+          knownSession: () => undefined,
+          readSession: async (task) => {
+            const guest = task.ownerAccountId !== owner;
+            if (!guest && !this.app.available(task.hostDeviceId)) return null;
+            const peer = guest ? sharedTaskHostPeer(task.sharedTaskId, task.hostDeviceId) : task.hostDeviceId;
+            if (!client.isLinkReady?.(peer)) await openControllerLink(client, peer);
+            try {
+              const reply = await client.invoke(
+                peer,
+                { channel: 'local-db:sessions:get', args: [task.sessionId] },
+                undefined,
+                {
+                  beforeDispatch: () => {
+                    if (!current()) throw feedbackError('guest_closed');
+                  },
+                },
+              );
+              return current() && reply.ok ? reply.result : null;
+            } finally {
+              if (guest && this.active?.peer !== peer) await client.closeLink(peer, 'user');
+            }
+          },
+        })),
+      );
+    }
+    if (!current()) throw feedbackError('guest_closed');
+    return items.map((t) => ({ id: t.sharedTaskId, title: t.title }));
+  }
+  async join(input) {
+    const receipt = parseSharedTaskInvitation(input, deviceLinkApiBaseUrl);
+    if (!receipt.ok) {
+      if (parseAgentNetSharingInvitation(input, 'shared-task')) throw feedbackError('guest_agent_net');
+      throw feedbackError('guest_invalid');
+    }
+    try {
+      const joined = await this.api.join(receipt.invitation, sharedTaskAccountName(this.app.session?.name));
+      return joined.sharedTaskId;
+    } catch (error) {
+      // Some relays return a bare 404/410 for a retired invitation.
+      const failure = !error?.code && [404, 410].includes(error?.httpStatus) ? { code: 'NOT_FOUND' } : error;
+      const key = invitationFeedback[sharedTaskErrorKey(failure, 'join')];
+      if (!key) throw error;
+      throw Object.assign(feedbackError(key), { code: error.code, httpStatus: error.httpStatus });
+    }
+  }
+  setForeground(visible) {
+    if (visible === this.foreground) return;
+    this.foreground = visible;
+    if (visible) this.watchAccess();
+    else if (this.active) {
+      this.active.stopWatching?.();
+      this.active.stopWatching = undefined;
+    }
+  }
+  watchAccess() {
+    const active = this.active;
+    if (!this.foreground || !active?.guest || !active.opened || active.stopWatching) return;
+    active.stopWatching = startSharedTaskAccessWatch({
+      sharedTaskId: active.id,
+      sessionId: active.task,
+      read: () => this.api.get(active.id),
+      isCurrent: () => this.active === active && this.foreground && this.app.client === active.client &&
+        this.app.authEpoch === active.epoch && this.app.session?.id === active.owner,
+      isGone: error => error?.httpStatus === 404 && error.code === 'NOT_FOUND',
+      onRevoked: () => this.lost(),
+    });
+  }
+  close() {
+    const active = this.active;
+    this.active = undefined;
+    this.generation = (this.generation || 0) + 1;
+    clearTimeout(this.refreshTimer);
+    this.refreshTimer = undefined;
+    if (!active) return;
+    active.stopWatching?.();
+    if (active.guest) {
+      Promise.resolve(active.client.closeLink(active.peer, 'user')).catch(() => {});
+    } else if (
+      active.subscribed &&
+      this.app.session?.id === active.owner &&
+      this.app.client === active.client &&
+      !(this.app.state.device === active.peer && this.app.state.task === active.task)
+    ) {
+      active.client
+        .invoke(
+          active.peer,
+          { channel: 'device-link:unsubscribe', args: [{ topics: ['session:' + active.task] }] },
+          undefined,
+          {
+            beforeDispatch: () => {
+              if (
+                this.app.client !== active.client ||
+                this.app.session?.id !== active.owner ||
+                this.active?.task === active.task
+              )
+                throw feedbackError('guest_closed');
+            },
+          },
+        )
+        .catch(() => {});
+    }
+  }
+  lost() {
+    if (!this.active) return;
+    this.close();
+    this.app.show({ guestLost: (this.app.state.guestLost || 0) + 1 });
+  }
+  changed(peer, channel, payload) {
+    const active = this.active;
+    if (
+      !active ||
+      peer !== active.peer ||
+      payload?.sessionId !== active.task ||
+      !['local-db:messages:created', 'local-db:messages:updated', 'local-db:messages:deleted', 'maker:done'].includes(
+        channel,
+      )
+    )
+      return;
+    if (this.refreshTimer) return;
+    this.refreshTimer = setTimeout(() => {
+      this.refreshTimer = undefined;
+      if (this.active === active) this.app.show({ guestRevision: (this.app.state.guestRevision || 0) + 1 });
+    }, 150);
+  }
+  async open(id) {
+    this.close();
+    const generation = this.generation;
+    const listed = (await this.api.list()).find((t) => t.sharedTaskId === id && !isCindyMakeSource(t.sessionSource));
+    if (!listed || generation !== this.generation) throw feedbackError('guest_closed');
+    const guest = listed.ownerAccountId !== this.app.session.id;
+    if (!guest && !this.app.available(listed.hostDeviceId)) throw feedbackError('guest_closed');
+    const peer = guest ? sharedTaskHostPeer(id, listed.hostDeviceId) : listed.hostDeviceId;
+    const active = {
+      id,
+      peer,
+      guest,
+      client: this.app.client,
+      task: listed.sessionId,
+      owner: this.app.session.id,
+      epoch: this.app.authEpoch,
+      title: listed.title,
+      questions: new Map(),
+    };
+    this.active = active;
+    try {
+      if (!active.client.isLinkReady?.(peer)) await openControllerLink(active.client, peer);
+      const session = await this.invoke(active, 'local-db:sessions:get', [active.task]);
+      if (session?.id !== active.task || isCindyMakeSource(session.source)) throw feedbackError('guest_closed');
+      active.agentKind = dbToMakerEngineKind(session.agentKind);
+      await this.invoke(active, 'device-link:subscribe', [
+        { topics: ['session:' + active.task], controllerName: 'Cindy HarmonyOS', capabilities: CONTROLLER_CAPABILITIES },
+      ]);
+      active.subscribed = true;
+      const page = await this.history();
+      if (this.active !== active) throw feedbackError('guest_closed');
+      active.opened = true;
+      this.watchAccess();
+      return page;
+    } catch (e) {
+      if (this.active === active) this.close();
+      throw e;
+    }
+  }
+  async invoke(active, channel, args) {
+    const guard = () => {
+      if (
+        !active ||
+        this.active !== active ||
+        this.app.client !== active.client ||
+        this.app.session?.id !== active.owner
+      )
+        throw feedbackError('guest_closed');
+    };
+    guard();
+    try {
+      const reply = await active.client.invoke(active.peer, { channel, args }, undefined, { beforeDispatch: guard });
+      guard();
+      if (reply.ok) return reply.result;
+      const { code, message } = reply.error || {};
+      const nested = code === 'IPC_ERROR' && /^\[([A-Z_]+)\]/.exec(message || '');
+      throw Object.assign(feedbackError('action_unavailable'), { code: nested ? nested[1] : code });
+    } catch (error) {
+      guard();
+      if (unavailable.has(error.code)) {
+        this.lost();
+        throw Object.assign(feedbackError('guest_closed'), { code: error.code });
+      }
+      throw error;
+    }
+  }
+  async history(before) {
+    const a = this.active;
+    if (!a) throw feedbackError('guest_closed');
+    let limit = 60;
+    for (;;) {
+      let raw;
+      try {
+        raw = await this.invoke(a, 'local-db:messages:list', [a.task, { limit, ...(before ? { before } : {}) }]);
+      } catch (error) {
+        if (error.code !== 'PAYLOAD_TOO_LARGE' || limit === 1) throw error;
+        limit = Math.max(1, Math.floor(limit / 2));
+        continue;
+      }
+      if (!Array.isArray(raw) || raw.some((r) => r?.sessionId !== a.task || typeof r.id !== 'string')) {
+        throw feedbackError('guest_closed');
+      }
+      const rows = taskPage(raw, a.task, { accountId: a.owner, remoteDeviceId: a.peer })
+        .filter(row => hasMessageContent(row) && !row.questionHistory?.pending);
+      for (const row of raw) a.questions.delete(row.id);
+      for (const row of rows) if (row.questionHistory?.canFollowUp) a.questions.set(row.id, row.questionHistory);
+      return {
+        title: a.title, rows, guest: !!a.guest,
+        before: raw.length === limit ? raw.at(-1).id : '',
+      };
+    }
+  }
+  async detail(id) {
+    const target = id || this.active?.id;
+    if (!target) throw feedbackError('guest_closed');
+    const info = await this.api.get(target);
+    const owner = info.ownerAccountId === this.app.session?.id;
+    const members = (info.memberLabels || []).map((m) => ({
+      id: m.memberId,
+      name: m.displayName || m.memberId,
+      joinedAt: m.joinedAt || 0,
+    }));
+    return { id: target, title: info.title || this.active?.title || '', guest: !owner, owner, members };
+  }
+  async leave(id) {
+    const target = id || this.active?.id;
+    if (!target) throw feedbackError('guest_closed');
+    await this.api.leave(target);
+    if (this.active?.id === target) this.close();
+  }
+  async stopSharing(id) {
+    const target = id || this.active?.id;
+    if (!target) throw feedbackError('guest_closed');
+    await this.api.close(target);
+    if (this.active?.id === target) this.close();
+  }
+  async removeMember(id, memberId) {
+    const target = id || this.active?.id;
+    if (!target || !memberId) throw feedbackError('action_unavailable');
+    await this.api.remove(target, memberId);
+  }
+  async createInvite(id) {
+    const target = id || this.active?.id;
+    if (!target) throw feedbackError('action_unavailable');
+    const res = await this.api.invite(target);
+    return res.invitation;
+  }
+  async stop() {
+    const a = this.active;
+    if (!a) throw feedbackError('guest_closed');
+    await this.invoke(a, 'maker:stop', [a.task]);
+  }
+  async pendingApprovals() {
+    const a = this.active;
+    if (!a) return [];
+    try {
+      const list = await this.invoke(a, 'maker:pending-approvals:list', [a.task]);
+      if (!Array.isArray(list)) return [];
+      return list.filter((item) => item && typeof item.requestId === 'string').map((item) => ({
+        id: item.requestId,
+        title: String(item.toolName || item.title || 'Approval'),
+        detail: String(item.description || item.summary || item.command || ''),
+      }));
+    } catch {
+      return [];
+    }
+  }
+  async resolveApproval(requestId, approved) {
+    const a = this.active;
+    if (!a || !requestId) throw feedbackError('guest_closed');
+    await this.invoke(a, 'maker:approval:respond', [a.task, requestId, { approved: !!approved }]);
+  }
+  async pickAttachments(kind, existing = []) {
+    const a = this.active;
+    if (!a || !this.app.native?.pickFile || !this.app.native?.uploadFile) throw feedbackError('action_unavailable');
+    const remaining = Math.max(0, 20 - existing.length);
+    if (remaining <= 0) throw feedbackError('action_unavailable');
+    const uris = await this.app.native.pickFile(this.app.context, kind === 'image', remaining, kind === 'camera');
+    if (!Array.isArray(uris) || !uris.length) return [];
+    const uploaded = [];
+    const files = [...existing];
+    const transfer = { cancelled: false };
+    for (const uri of uris.slice(0, remaining)) {
+      if (this.active !== a) throw feedbackError('guest_closed');
+      const item = await this.app.native.uploadFile(this.app.context, uri, () => this.app.token(), transfer, files);
+      if (this.active !== a) throw feedbackError('guest_closed');
+      if (item && !files.some((f) => f.id === item.id)) {
+        files.push(item);
+        uploaded.push(item);
+      }
+    }
+    return uploaded;
+  }
+  async followUp(task, rowId, drafts) {
+    const a = this.active;
+    if (!a || a.id !== task) throw feedbackError('guest_closed');
+    const input = questionFollowUpInput(a.questions.get(rowId), drafts);
+    if (!input) throw feedbackError('action_unavailable');
+    return this.send(input.text, input);
+  }
+  async send(text, followUp, attachments = []) {
+    const a = this.active;
+    text = (text || '').trim();
+    const files = Array.isArray(attachments) ? attachments.filter(Boolean) : [];
+    if (!a?.agentKind || (!text && !files.length) || a.sending || (a.pending &&
+        (a.pending.text !== text || a.pending.followUpId !== followUp?.id))) throw feedbackError('action_unavailable');
+    a.pending ??= { text, clientId: followUp?.id || util.generateRandomUUID(true), followUpId: followUp?.id, createdAt: new Date().toISOString() };
+    const { clientId, createdAt } = a.pending;
+    a.sending = true;
+    try {
+      const payload = {
+        clientId,
+        text: followUp?.modelText || text,
+        uiLanguage: this.app.locale,
+        createOpts: { agentKind: a.agentKind },
+        persistedContent: JSON.stringify(files.length ? { text, attachments: files } : { text }),
+        chatMessage: { clientId, role: 'user', content: text, isStreaming: false, createdAt, ...(files.length ? { attachments: files } : {}) },
+        ...(files.length ? { attachments: files } : {}),
+      };
+      await this.invoke(a, 'maker:input:enqueue', [
+        a.task,
+        payload,
+        { sendAtMs: Date.now() },
+      ]);
+      a.pending = undefined;
+    } finally {
+      a.sending = false;
+    }
+  }
+}

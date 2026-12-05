@@ -1,0 +1,471 @@
+import { CONTROLLER_CAPABILITIES, openControllerLink } from './controllerLink';
+import { botGroupResourceRef, REMOTE_RESOURCE_PROTOCOL_VERSION, BOT_GROUP_CLIENT_PRIMITIVES } from './protocol.generated';
+// The homepage can read several peers. Navigation and every mutation still use
+// Workspace's selected peer and version. Each subscription owns its own rows.
+import { HomeDeviceSyncLimiter, readHomeSessionList, isTransientRemoteError, buildSessionScheduleIndex, normalizeScheduleList, normalizeScheduleRuns } from './protocol.generated';
+import { hostGroups, hostGroupHistory } from './groupChats';
+import { hostCompanions } from './companions';
+import { hasMessageContent, taskPage } from './taskModel';
+import { buildMobileVoiceDictionaryEntryViews, isFresherSameHostMobileVoiceDictionarySnapshot, DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, normalizeRemoteMoney, PROJECT_EMOJIS, parseProjectLetters, prNumberLabel, remotePrStatuses, prStatusQuery, PROJECT_ALIASES_GET_CHANNEL, parseHostProjectAliasesSnapshot, projectAliasComparisonKey, resolveProjectIcon } from './protocol.generated';
+import { ProjectSettings } from './taskActions';
+import { homeTask } from './homeList';
+
+// A task can be the schedule's explicit target or the session of a particular run.
+// The shared index resolves the latest binding and multiple active/paused schedules.
+function scheduleIndex(bindings, snapshot) {
+  const schedules = new Map(normalizeScheduleList(bindings).map(row => [row.id, row]));
+  const runs = new Map();
+  const inflight = new Map((snapshot?.inflightPolicies || []).map(row => [row.runId, row.sessionId]));
+  for (const row of snapshot?.runs || []) {
+    if (!row?.scheduleId || !row.runId) continue;
+    if (!schedules.has(row.scheduleId)) schedules.set(row.scheduleId, { id: row.scheduleId, name: row.scheduleName, status: row.scheduleStatus });
+    const sessionId = row.sessionId || (row.status === 'running' ? inflight.get(row.runId) : undefined);
+    const [run] = normalizeScheduleRuns([{ ...row, id: row.runId, sessionId }]);
+    if (!run) continue;
+    if (!runs.has(row.scheduleId)) runs.set(row.scheduleId, []);
+    runs.get(row.scheduleId).push(run);
+  }
+  const index = buildSessionScheduleIndex([...schedules.values()], runs);
+  return new Map([...index].map(([id, info]) => [id, info.allSchedulesStopped === true]));
+}
+
+const LIST_LIMIT = 200;
+const rowStatus = row => row.status === 'archived' ? 'archived' : 'active';
+
+export class HomeDevices {
+  constructor(workspace) {
+    this.app = workspace;
+    this.peers = new Map();
+    this.pool = new HomeDeviceSyncLimiter();
+    this.scope = '';
+    this.status = 'active';
+  }
+  get listStatus() {
+    if (this.app.state.shareLabel) return 'active';
+    return this.app.state.homeDisplay?.inbox ? 'all' : this.status;
+  }
+  includes(id) {
+    return !this.scope || this.scope === id || this.app.state.device === id || !!this.app.state.shareLabel;
+  }
+  drop(id, close = false) {
+    const peer = this.peers.get(id);
+    if (!peer) return;
+    this.peers.delete(id);
+    clearTimeout(peer.timer);
+    if (peer.cacheTimer) this.flushRowCache(peer);
+    clearTimeout(peer.scheduleTimer);
+    for (const list of [peer.bots, peer.groups]) clearTimeout(list?.timer);
+    if (peer.bots || peer.groups) this.app.companions?.publish();
+    if (close && peer.opened) peer.client.closeLink(id, 'user');
+  }
+  clear(close) {
+    for (const id of this.peers.keys()) this.drop(id, close);
+  }
+  sync(refresh = false, details = refresh) {
+    const app = this.app;
+    const owner = app.session?.id;
+    const request = this.syncRequest = (this.syncRequest || 0) + 1;
+    const ids = app.state.devices.filter(d => app.available(d.id) && this.includes(d.id)).map(d => d.id);
+    const removed = [...this.peers.keys()].filter(id => !ids.includes(id));
+    for (const id of removed) this.drop(id, true);
+    if (removed.length) app.show({});
+    return Promise.allSettled(ids.map(id => this.load(id, refresh, details))).then(results => {
+      if (app.home !== this || app.session?.id !== owner || this.syncRequest !== request) return;
+      const unsyncedHosts = ids.filter((id, i) => results[i].status === 'rejected' && this.peers.has(id));
+      if (unsyncedHosts.length || app.state.unsyncedHosts?.length) app.show({ unsyncedHosts });
+      results.forEach((result, i) => {
+        const id = ids[i];
+        if (result.status === 'rejected' && this.peers.has(id) && isTransientRemoteError(result.reason) &&
+            app.peerRecovery?.getSnapshot(id).phase === 'idle') app.requestPeerRecovery(id);
+      });
+    });
+  }
+  load(id, refresh = false, details = false) {
+    const app = this.app;
+    const status = this.listStatus;
+    let peer = this.peers.get(id);
+    if (!peer) {
+      peer = { id, owner: app.session.id, client: app.client, rows: new Map(), signals: new Map(), schedules: new Map(), fetched: new Set(), truncated: new Set() };
+      this.peers.set(id, peer);
+    }
+    if (peer.flight) {
+      if (peer.reading === status && !refresh) return peer.flight;
+      // A foreground return may follow a missed push while an older list is
+      // still in flight. Keep one trailing read for the final filter.
+      peer.forceNext ||= refresh;
+      peer.detailsNext ||= details;
+      peer.nextRead ??= peer.flight.catch(() => {}).then(() => {
+        const force = peer.forceNext, withDetails = peer.detailsNext;
+        peer.nextRead = null;
+        peer.forceNext = peer.detailsNext = false;
+        if (this.peers.get(id) === peer) return this.load(id, force, withDetails);
+      });
+      return peer.nextRead;
+    }
+    if (peer.loaded && peer.filter === status && !refresh) return Promise.resolve();
+    const guard = () => {
+      if (this.peers.get(id) !== peer || app.client !== peer.client || app.session?.id !== peer.owner || !app.available(id)) {
+        throw new Error('电脑连接已变更');
+      }
+    };
+    const call = (channel, args) => app.requestHost(peer.client, id, channel, args, guard);
+    const optional = async (channel, args) => {
+      try { return await call(channel, args); }
+      catch (error) {
+        guard();
+        if (!['CHANNEL_NOT_ALLOWED','NOT_FOUND'].includes(error.code)) throw error;
+      }
+    };
+    peer.reading = status;
+    peer.flight = this.pool.run(async () => {
+      guard();
+      peer.deltas = new Map();
+      if (!peer.opened) {
+        const accepted = await openControllerLink(peer.client, id);
+        // A scope change can overtake the handshake. A replacement reader owns
+        // its link, otherwise release the late handshake immediately.
+        if (this.peers.get(id) !== peer && !this.peers.has(id)) peer.client.closeLink(id, 'user');
+        guard();
+        peer.capabilities = accepted?.capabilities || [];
+        peer.opened = true;
+        app.suppressedPeers?.delete(id);
+      }
+      if (!peer.subscribed) {
+        await optional('device-link:subscribe', [{ topics: ['sessions'], controllerName: 'Cindy HarmonyOS', capabilities: CONTROLLER_CAPABILITIES }]);
+        peer.subscribed = true;
+      }
+      const windows = new Map();
+      const rows = await readHomeSessionList(status, async filter => {
+        const list = await call('local-db:sessions:list', [LIST_LIMIT, filter, { includePinned: true, fresh: true }]);
+        windows.set(filter, list.length >= LIST_LIMIT);
+        return list;
+      });
+      const first = !peer.loaded;
+      const drafts = await app.cache.draftTasks?.(peer.owner, id);
+      guard();
+      if (this.listStatus !== status) return;
+      for (const [key, row] of peer.rows) if (windows.has(rowStatus(row))) peer.rows.delete(key);
+      for (const [filter, truncated] of windows) {
+        peer.fetched.add(filter);
+        if (truncated) peer.truncated.add(filter);
+        else peer.truncated.delete(filter);
+      }
+      for (const row of rows) if (row?.id) peer.rows.set(row.id, row);
+      for (const [key, patch] of peer.deltas) this.patchRow(peer, key, patch);
+      peer.deltas = null;
+      peer.drafts = drafts || new Set();
+      peer.filter = status;
+      peer.loaded = true;
+      await this.publish(peer);
+      guard();
+      if (first || refresh) this.readActivity(peer, optional, guard);
+      if (first || details) {
+        this.readSchedules(peer, optional, guard);
+        peer.refreshProjects = () => {
+          if (peer.projectFlight) return peer.projectFlight;
+          peer.projectFlight = this.pool.run(async () => {
+            const snap = parseHostProjectAliasesSnapshot(await optional(PROJECT_ALIASES_GET_CHANNEL, []));
+            guard();
+            peer.projects = snap?.ownerStamp?.dataOwnerId === peer.owner ? snap : undefined;
+            await this.publish(peer);
+          }).catch(() => {}).finally(() => { peer.projectFlight = undefined; });
+          return peer.projectFlight;
+        };
+        peer.refreshProjects();
+        peer.call = call;
+        peer.bots ??= this.collectionReader(peer, guard, () => hostCompanions(call, id, app.locale));
+        peer.groups ??= this.collectionReader(peer, guard, () => hostGroups(call, peer, app.locale));
+        // The host text preview skips empty-body voice records. Only an on-screen
+        // buddy reads a short window of its bound session, via the shared queue.
+        peer.recentCall = async sessionId => {
+          const rows = await call('local-db:messages:list', [sessionId, { limit: 8 }]);
+          const visible = rows.filter(row => row?.sessionId === sessionId && !row.rewindAt && !row.agentMeta?.autoResume &&
+            !row.agentMeta?.botPrivateReply && !row.agentMeta?.parentUuid && !row.agentMeta?.botDirectMessage &&
+            (row.role === 'user' || row.role === 'assistant'));
+          const last = taskPage(visible, sessionId).reverse().find(hasMessageContent);
+          return !!last?.voiceCall;
+        };
+        peer.groupSend = (groupId, input) => call('maker:remote-resources:invoke', [{ client: { protocolVersion: REMOTE_RESOURCE_PROTOCOL_VERSION,
+          primitives: BOT_GROUP_CLIENT_PRIMITIVES, locale: app.locale }, collectionId: 'bot-groups', actionId: 'send', resourceRef: botGroupResourceRef(groupId), input }]);
+        peer.groupHistory = groupId => hostGroupHistory(call, groupId, app.locale);
+        peer.bots.refresh();
+        peer.groups.refresh();
+      }
+    }, id === app.state.device ? 'foreground' : 'background').catch(async error => {
+      if (this.peers.get(id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await app.forgetHost(id);
+      throw error;
+    }).finally(() => { peer.flight = null; peer.deltas = null; });
+    return peer.flight;
+  }
+  readActivity(peer, optional, guard) {
+    if (peer.activityFlight) return;
+    peer.activityFlight = this.pool.run(async () => {
+      guard();
+      peer.activity = new Map();
+      const snapshot = await optional('maker:list-active', [{ summary: true, snapshotVersion: 2 }]);
+      guard();
+      if (!snapshot) return;
+      const active = Array.isArray(snapshot) ? snapshot : snapshot.sessions || [];
+      const signals = new Map(active.map(s => [s.sessionId, { ...s, isTurnRunning: s.isTurnRunning !== false }]));
+      for (const [key, signal] of peer.activity) signals.set(key, signal);
+      if (!signals.size && !peer.signals.size) return;
+      peer.signals = signals;
+      await this.publish(peer);
+    }).catch(async error => {
+      if (this.peers.get(peer.id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.app.forgetHost(peer.id);
+    }).finally(() => { peer.activity = peer.activityFlight = null; });
+  }
+  collectionReader(peer, guard, read) {
+    const list = { rows: [], error: false, dirty: false };
+    list.refresh = () => {
+      if (list.flight) return list.flight;
+      list.flight = this.pool.run(async () => {
+        guard();
+        const rows = await read();
+        guard();
+        list.rows = rows;
+        list.error = false;
+      }).catch(async error => {
+        if (this.peers.get(peer.id) !== peer) return;
+        if (['ACCESS_REVOKED', 'REMOTE_DISABLED'].includes(error.code)) return this.app.forgetHost(peer.id);
+        const absent = ['NOT_FOUND', 'CHANNEL_NOT_ALLOWED', 'PERMISSION_DENIED', 'FORBIDDEN'].includes(error.code);
+        if (absent) list.rows = [];
+        list.error = !absent;
+      }).finally(() => {
+        list.flight = null;
+        if (this.peers.get(peer.id) !== peer) return;
+        this.app.companions?.publish();
+        if (list === peer.bots) this.app.companions?.refreshVisibleCalls(peer);
+        if (list.dirty) { list.dirty = false; list.refresh(); }
+      });
+      return list.flight;
+    };
+    return list;
+  }
+  readSchedules(peer, optional, guard) {
+    // Never make opening a task wait for optional schedule channels. Use the same
+    // device work pool and coalesce changes received while a snapshot is in flight.
+    peer.refreshSchedules = () => this.readSchedules(peer, optional, guard);
+    if (peer.scheduleFlight) { peer.scheduleDirty = true; return; }
+    peer.scheduleFlight = this.pool.run(async () => {
+      guard();
+      const bindings = await optional('maker:schedule:list', [null, { sessionBindings: true }]);
+      const snapshot = await optional('maker:schedule:list-sidebar-index-runs', []);
+      guard();
+      if (!bindings && !snapshot) return;
+      const next = scheduleIndex(bindings, snapshot);
+      if (next.size === peer.schedules.size && [...next].every(([id, stopped]) => peer.schedules.get(id) === stopped)) return;
+      peer.schedules = next;
+      await this.publish(peer);
+    }).catch(async error => {
+      if (this.peers.get(peer.id) === peer && ['ACCESS_REVOKED','REMOTE_DISABLED'].includes(error.code)) await this.app.forgetHost(peer.id);
+    }).finally(() => {
+      peer.scheduleFlight = null;
+      if (peer.scheduleDirty && this.peers.get(peer.id) === peer) {
+        peer.scheduleDirty = false;
+        peer.refreshSchedules();
+      }
+    });
+  }
+  patchRow(peer, id, patch) {
+    const row = peer.rows.get(id);
+    if (row || patch.id === id) peer.rows.set(id, { ...row, ...patch });
+  }
+  refreshSoon(peer) {
+    if (peer.timer) return;
+    peer.timer = setTimeout(async () => {
+      try {
+        await peer.flight?.catch(() => {});
+        peer.timer = null;
+        if (this.peers.get(peer.id) === peer) await this.load(peer.id, true);
+      } catch (error) { if (this.peers.get(peer.id) === peer) this.app.report(error); }
+    }, 200);
+  }
+  push(host, channel, payload) {
+    const peer = this.peers.get(host);
+    if (!peer) return;
+    const id = payload?.sessionId;
+    if (channel === 'maker:remote-resources:changed') {
+      const list = payload?.collectionId === 'teammates' ? peer.bots : payload?.collectionId === 'bot-groups' ? peer.groups : null;
+      if (list && list === peer.bots && peer.callReads) {
+        if (payload.resourceRefs?.length) {
+          for (const ref of payload.resourceRefs) peer.callReads.delete(JSON.stringify([peer.id, ref.id]));
+        } else peer.callReads.clear();
+      }
+      if (list && !list.timer) list.timer = setTimeout(() => {
+        list.timer = null;
+        if (this.peers.get(host) !== peer) return;
+        if (list.flight) list.dirty = true;
+        else list.refresh();
+      }, 250);
+    } else if (channel === 'local-db:sessions:activity' && id && ['running','needs-interaction','completed','error'].includes(payload.phase)) {
+      const signal = { activityPhase: payload.phase, activityAttention: payload.attention === true,
+        isTurnRunning: ['running', 'needs-interaction'].includes(payload.phase) };
+      const previous = peer.signals.get(id);
+      peer.signals.set(id, signal);
+      peer.activity?.set(id, signal);
+      if (peer.loaded && peer.rows.has(id)) this.publishRow(peer, id);
+      else if (signal.isTurnRunning && !previous?.isTurnRunning && this.listStatus !== 'archived') this.refreshSoon(peer);
+    } else if (id && channel === 'usage:session-tokens-changed' && Number.isFinite(payload.totalTokens) && payload.totalTokens >= 0) {
+      this.metadata(host, id, { totalTokenUsage: payload.totalTokens });
+    } else if (id && channel === 'usage:session-spend-changed') {
+      const money = normalizeRemoteMoney(payload.totalMoney);
+      const usd = Number.isFinite(payload.totalCostUsd) && payload.totalCostUsd >= 0;
+      if (money || usd) this.metadata(host, id, {
+        ...(money ? { totalMoney: money } : {}),
+        ...(money?.currency === 'USD' || usd ? { totalCostUsd: money?.currency === 'USD' ? money.amount : payload.totalCostUsd } : {}),
+        ...(typeof payload.totalCostUsdIsApproximate === 'boolean' ? { totalCostUsdIsApproximate: payload.totalCostUsdIsApproximate } : {}),
+      });
+    } else if (channel === 'local-db:sessions:patched' && id && payload.patch) {
+      const row = peer.rows.get(id);
+      const patch = payload.patch;
+      this.metadata(host, id, patch);
+      if (row) this.cacheSoon(peer);
+      // An unseen active task can move into the window. Removing a visible row
+      // from a full window can expose the next one even without a creation event.
+      const mayEnter = !row && !patch.hiddenAt && patch.status !== 'deleted' &&
+        (!patch.status || this.listStatus === 'all' || this.listStatus === patch.status) &&
+        (patch.status || patch.updatedAt || patch.pinnedAt);
+      if (mayEnter ||
+          (row && peer.truncated.has(rowStatus(row)) && (patch.hiddenAt || patch.status && patch.status !== row.status || 'pinnedAt' in patch))) {
+        this.refreshSoon(peer);
+      }
+    } else if (channel === 'maker:schedule:event' && ['changed', 'session-bound', 'resync'].includes(payload?.type) && !payload.skippedRunId) {
+      if (!peer.scheduleTimer) peer.scheduleTimer = setTimeout(() => {
+        peer.scheduleTimer = null;
+        if (this.peers.get(host) === peer) peer.refreshSchedules?.();
+      }, 200);
+    } else if (channel === 'local-db:sessions:created') {
+      this.refreshSoon(peer);
+    }
+  }
+  metadata(host, id, patch) {
+    const peer = this.peers.get(host);
+    if (!peer) return;
+    peer.deltas?.set(id, { ...peer.deltas.get(id), ...patch });
+    this.patchRow(peer, id, patch);
+    if (peer.loaded && peer.rows.has(id)) this.publishRow(peer, id);
+  }
+  async voiceDictionary() {
+    const app = this.app;
+    const owner = app.session?.id;
+    const devices = app.state.devices;
+    if (!owner) return { rows: [], available: false };
+    const snapshots = await Promise.all(devices.map(async device => {
+      const peer = this.peers.get(device.id);
+      const cacheKey = [owner, device.id, '', 'voice-dictionary'];
+      const cached = await app.cache.read(cacheKey).catch(() => undefined);
+      if (!peer?.call || !app.available(device.id) || app.session?.id !== owner) return cached;
+      if (!peer.dictionaryFlight) {
+        peer.dictionaryFlight = this.pool.run(async () => {
+          const reply = await peer.call(DEVICE_LINK_VOICE_DICTIONARY_GET_CHANNEL, []);
+          if (this.peers.get(device.id) !== peer || app.session?.id !== owner || !reply?.ok || !Array.isArray(reply.entries)) return cached;
+          const entries = reply.entries.filter(entry => typeof entry?.text === 'string' && entry.text.trim()).slice(0, 1000)
+            .map(entry => ({ text: entry.text.trim(), frequency: entry.frequency,
+              aliases: Array.isArray(entry.aliases) ? entry.aliases.filter(alias => typeof alias?.text === 'string').slice(0, 8) : [] }));
+          const fresh = { entries, stateVector: reply.stateVector, emittedAt: reply.emittedAt, fetchedAt: Date.now() };
+          if (cached && !isFresherSameHostMobileVoiceDictionarySnapshot(fresh, cached)) return cached;
+          await app.cache.write(cacheKey, fresh);
+          return fresh;
+        }).catch(() => cached).finally(() => { peer.dictionaryFlight = undefined; });
+      }
+      return peer.dictionaryFlight;
+    }));
+    if (app.session?.id !== owner) return { rows: [], available: false };
+    const current = snapshots.filter((item, i) => item && app.state.devices.some(device => device.id === devices[i].id));
+    return { rows: buildMobileVoiceDictionaryEntryViews(current), available: current.length > 0 };
+  }
+  projectEditor(host, id) {
+    const peer = this.peers.get(host);
+    const row = peer?.rows.get(id);
+    const path = row && homeTask(row).project;
+    if (!path || !peer.projects?.settingsSupported || !peer.call) throw new Error('项目设置不可用');
+    return new ProjectSettings(path, row.remoteHostId, peer.owner, peer.call, () => peer.refreshProjects());
+  }
+  item(peer, row) {
+    const item = homeTask(row, peer.signals.get(row.id));
+    const snap = peer.projects;
+    if (item.project && snap) {
+      const key = row.remoteHostId ? 'remote:' + encodeURIComponent(row.remoteHostId) + ':' + item.project : 'local:' + item.project;
+      const comparison = projectAliasComparisonKey(key, snap.platform);
+      item.projectName = snap.aliases.find(a => projectAliasComparisonKey(a.projectKey, snap.platform) === comparison)?.alias;
+      const icon = resolveProjectIcon(snap, key);
+      item.projectIcon = PROJECT_EMOJIS.includes(icon) ? icon : parseProjectLetters(icon)?.text;
+      item.projectSettings = !!snap.settingsSupported;
+    }
+    item.localDraft = peer.drafts?.has(row.id) || false;
+    item.scheduled = item.scheduled || peer.schedules.has(row.id);
+    item.followingSchedule = peer.schedules.get(row.id) === false;
+    item.scheduleStopped = peer.schedules.get(row.id) === true;
+    item.prLabel = peer.prs?.get(row.id)?.label || '';
+    return item;
+  }
+  visiblePr(host,id,on) {
+    const peer = this.peers.get(host);
+    if (!peer?.call) return;
+    peer.visiblePrs ??= new Set();
+    if (!on) { peer.visiblePrs.delete(id); return; }
+    peer.visiblePrs.add(id);
+    const revision = peer.rows.get(id)?.updatedAt;
+    if (!revision) return;
+    const cache = peer.prs ??= new Map(), old = cache.get(id);
+    if (old?.flight || (old?.revision === revision && Date.now() - old.checked < 60000)) return;
+    const entry = {revision, label:old?.label || '', checked:Date.now()};
+    cache.set(id,entry);
+    const current = () => this.peers.get(host) === peer && peer.visiblePrs.has(id) && peer.rows.has(id) &&
+      this.app.state.homeDisplay?.fields.includes('pr');
+    entry.flight = this.pool.run(async () => {
+      if (!current()) return;
+      const refs = await peer.call('git-context:pr-refs:list',[id]);
+      if (!current()) return;
+      const ref = Array.isArray(refs) && refs.filter(r => !r.removedAt && r.owner && r.repo && Number.isSafeInteger(r.prNumber) && r.prNumber>0)
+        .sort((a,b) => (b.lastSeenAt || 0)-(a.lastSeenAt || 0))[0];
+      let label = ref ? prNumberLabel(ref) : '';
+      if (ref) {
+        try {
+          const result = await remotePrStatuses([prStatusQuery(ref)],id,(ch,args) => {
+            if (!current()) throw new Error('inactive');
+            return peer.call(ch,args);
+          });
+          const status = result?.find(r=>r.ok)?.status;
+          if (status) label += ' · '+status;
+        } catch { if (old?.label?.startsWith(label+' · ')) label=old.label; }
+      }
+      if (current() && label!==entry.label) { entry.label=label; this.publishRow(peer,id); }
+    }).catch(()=>{}).finally(()=>{ entry.flight=undefined; if (!current()) entry.checked=0; });
+  }
+  publishRow(peer, id) {
+    const raw = peer.rows.get(id);
+    const previous = (this.app.state.homeIndex || []).filter(row => row.host === peer.id);
+    const index = previous.findIndex(row => row.id === id);
+    if (raw.status === 'deleted' || raw.hiddenAt) {
+      if (index >= 0) previous.splice(index, 1);
+    } else if (index >= 0) previous[index] = this.item(peer, raw);
+    else previous.push(this.item(peer, raw));
+    this.app.putHomeRows(peer.id, previous);
+  }
+  mergeCached(peer, rows) {
+    const other = rows.filter(row => !peer.fetched.has(rowStatus(row)) && !peer.rows.has(row.id));
+    const current = [...peer.rows.values()].filter(row => row.status !== 'deleted' && !row.hiddenAt).map(row => this.item(peer, row));
+    return other.concat(current);
+  }
+  cacheSoon(peer) {
+    if (!peer.cacheTimer) peer.cacheTimer = setTimeout(() => this.flushRowCache(peer), 400);
+  }
+  flushRowCache(peer) {
+    clearTimeout(peer.cacheTimer);
+    peer.cacheTimer = null;
+    // The account cache serializes operations. Queue the last edit before an
+    // offline read or a revocation purge can run.
+    const tasks = this.app.state.homeIndex.filter(row => row.host === peer.id);
+    this.app.cache.write([peer.owner, peer.id, '', 'tasks'], tasks).catch(error => {
+      if (this.peers.get(peer.id) === peer) this.app.report(error);
+    });
+  }
+  publish(peer) {
+    const cached = (this.app.state.homeIndex || []).filter(row => row.host === peer.id);
+    const tasks = this.mergeCached(peer, cached);
+    this.app.putHomeRows(peer.id, tasks);
+    return this.app.cache.write([peer.owner, peer.id, '', 'tasks'], tasks);
+  }
+}

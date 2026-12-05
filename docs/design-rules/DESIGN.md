@@ -3,7 +3,8 @@
 > **读取时机**：新增或修改任何界面、组件、布局、样式、动效或 UI 文案之前。先读下面的「阅读路由」，
 > 再按路由读相关章节与专题，不需要通读全文；设计文档索引见 `cindy-design-system.md`。
 > **适用路径**：`apps/desktop/src/renderer/**`、`apps/mobile/app/**`、`apps/mobile/src/**/*.tsx`、
-> `apps/mobile/src/theme/**`、`packages/design-tokens/**`
+> `apps/mobile/src/theme/**`、`packages/design-tokens/**`、`apps/harmony/entry/src/main/ets/pages/**/*.ets`、
+> `apps/harmony/{AppScope,entry/src/main}/resources/*/{element,media}/**`
 
 ## 阅读路由
 
@@ -15,6 +16,7 @@
 
 | 要做的事 | 优先复用 | 规则位置 |
 | --- | --- | --- |
+| 原生鸿蒙页面与系统控件 | 以 Android 核对页面层级、操作位置和内容；使用 ArkUI 导航、返回、列表滚动及系统转场 | §1、§7、[鸿蒙开发与验收](../dev-rules/harmony-development.md) |
 | 文字按钮 | `components/ui/button.tsx` 的 `Button` | §4 Buttons |
 | 只有图标的按钮 | `Button` 的正方形用法；标题栏用 `ChromeIconButton`、侧栏用 `SidebarIconButton` | §4 Buttons、§14.6 |
 | 输入框 | `components/ui/input.tsx` 的 `Input` / `Textarea`；已有设置页输入用 `SettingsTextInput` | §4 Inputs & Forms |

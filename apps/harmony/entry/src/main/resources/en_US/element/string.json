@@ -1,0 +1,3552 @@
+{
+  "string": [
+    {
+      "name": "attachment_waiting_host",
+      "value": "Waiting for the computer"
+    },
+    {
+      "name": "attachment_not_available",
+      "value": "Attachment unavailable"
+    },
+    {
+      "name": "attachment_on_computer",
+      "value": "Open this attachment on its computer."
+    },
+    {
+      "name": "attachment_image_unavailable",
+      "value": "Image unavailable. Tap to open."
+    },
+    {
+      "name": "attachment_retry",
+      "value": "Retry"
+    },
+    {
+      "name": "attachment_actual_size",
+      "value": "Actual size"
+    },
+    {
+      "name": "attachment_details",
+      "value": "File details"
+    },
+    {
+      "name": "attachment_loading_original",
+      "value": "Loading original image…"
+    },
+    {
+      "name": "attachment_save_image",
+      "value": "Save image"
+    },
+    {
+      "name": "attachment_save_original",
+      "value": "Save original"
+    },
+    {
+      "name": "app_login",
+      "value": "Sign in to Cindy"
+    },
+    {
+      "name": "org_id",
+      "value": "Organization or company domain"
+    },
+    {
+      "name": "phone",
+      "value": "Phone number"
+    },
+    {
+      "name": "sms",
+      "value": "SMS code"
+    },
+    {
+      "name": "consent",
+      "value": "Agree to the terms and privacy policy"
+    },
+    {
+      "name": "agree",
+      "value": "I agree to the"
+    },
+    {
+      "name": "terms",
+      "value": "Terms of Service"
+    },
+    {
+      "name": "and",
+      "value": "and"
+    },
+    {
+      "name": "privacy",
+      "value": "Privacy Policy"
+    },
+    {
+      "name": "sso_continue",
+      "value": "Continue with SSO"
+    },
+    {
+      "name": "sign_in",
+      "value": "Sign in"
+    },
+    {
+      "name": "get_code",
+      "value": "Get code"
+    },
+    {
+      "name": "new_code",
+      "value": "Resend code"
+    },
+    {
+      "name": "use_phone",
+      "value": "Use phone number"
+    },
+    {
+      "name": "use_sso",
+      "value": "Use enterprise SSO"
+    },
+    {
+      "name": "sso_wait",
+      "value": "Waiting for authorization"
+    },
+    {
+      "name": "sso_cancel",
+      "value": "Cancel sign-in"
+    },
+    {
+      "name": "verify",
+      "value": "Verify"
+    },
+    {
+      "name": "verify_for",
+      "value": "Verify %s"
+    },
+    {
+      "name": "code",
+      "value": "Verification code"
+    },
+    {
+      "name": "choose_account",
+      "value": "Choose an account"
+    },
+    {
+      "name": "back",
+      "value": "Back"
+    },
+    {
+      "name": "sign_out",
+      "value": "Sign out"
+    },
+    {
+      "name": "account_options",
+      "value": "Account and actions"
+    },
+    {
+      "name": "share_draft",
+      "value": "Add to this draft"
+    },
+    {
+      "name": "share_drop",
+      "value": "Discard share"
+    },
+    {
+      "name": "share_pick",
+      "value": "Choose a task for this share"
+    },
+    {
+      "name": "share_title",
+      "value": "Shared · %s"
+    },
+    {
+      "name": "host",
+      "value": "Computer"
+    },
+    {
+      "name": "hosts",
+      "value": "My computers"
+    },
+    {
+      "name": "task",
+      "value": "Task"
+    },
+    {
+      "name": "tasks",
+      "value": "Tasks"
+    },
+    {
+      "name": "offline",
+      "value": "Offline"
+    },
+    {
+      "name": "reconnect",
+      "value": "Offline · Reconnect"
+    },
+    {
+      "name": "connecting",
+      "value": "Connecting…"
+    },
+    {
+      "name": "older",
+      "value": "Earlier messages"
+    },
+    {
+      "name": "working",
+      "value": "Working"
+    },
+    {
+      "name": "retry_last",
+      "value": "Retry last message"
+    },
+    {
+      "name": "verify_delivery",
+      "value": "Check delivery"
+    },
+    {
+      "name": "remove",
+      "value": "Remove"
+    },
+    {
+      "name": "remove_file",
+      "value": "Remove %s"
+    },
+    {
+      "name": "cancel_file",
+      "value": "Cancel attachment"
+    },
+    {
+      "name": "voice_finish",
+      "value": "Finish recording"
+    },
+    {
+      "name": "voice_cancel",
+      "value": "Cancel recording"
+    },
+    {
+      "name": "image",
+      "value": "Photo"
+    },
+    {
+      "name": "file",
+      "value": "File"
+    },
+    {
+      "name": "voice",
+      "value": "Voice input"
+    },
+    {
+      "name": "add_file",
+      "value": "Add attachment"
+    },
+    {
+      "name": "message",
+      "value": "Message"
+    },
+    {
+      "name": "stop",
+      "value": "Stop"
+    },
+    {
+      "name": "resume",
+      "value": "Resume queue"
+    },
+    {
+      "name": "send",
+      "value": "Send"
+    },
+    {
+      "name": "create_new",
+      "value": "New task"
+    },
+    {
+      "name": "title_optional",
+      "value": "Task title (optional)"
+    },
+    {
+      "name": "cancel",
+      "value": "Cancel"
+    },
+    {
+      "name": "create",
+      "value": "Create task"
+    },
+    {
+      "name": "more_tasks",
+      "value": "More tasks"
+    },
+    {
+      "name": "settings_notifications",
+      "value": "System notification settings"
+    },
+    {
+      "name": "enable_notifications",
+      "value": "Enable task notifications"
+    },
+    {
+      "name": "disable_notifications",
+      "value": "Disable task notifications"
+    },
+    {
+      "name": "refresh",
+      "value": "Refresh computers"
+    },
+    {
+      "name": "answer",
+      "value": "Your answer"
+    },
+    {
+      "name": "submit_answer",
+      "value": "Submit answer"
+    },
+    {
+      "name": "deny",
+      "value": "Deny"
+    },
+    {
+      "name": "allow_once",
+      "value": "Allow once"
+    },
+    {
+      "name": "approve_plan",
+      "value": "Approve plan"
+    },
+    {
+      "name": "tool_request",
+      "value": "Tool call"
+    },
+    {
+      "name": "tool_result",
+      "value": "Tool result"
+    },
+    {
+      "name": "ask",
+      "value": "Question"
+    },
+    {
+      "name": "permission",
+      "value": "Approval"
+    },
+    {
+      "name": "task_record",
+      "value": "Task activity"
+    },
+    {
+      "name": "no_hosts",
+      "value": "No computers available"
+    },
+    {
+      "name": "no_tasks",
+      "value": "No tasks yet"
+    },
+    {
+      "name": "microphone_reason",
+      "value": "Transcribes speech into an editable task draft"
+    },
+    {
+      "name": "operation_failed",
+      "value": "Action failed. Try again."
+    },
+    {
+      "name": "choice_selected",
+      "value": "Selected"
+    },
+    {
+      "name": "choice_unselected",
+      "value": "Not selected"
+    },
+    {
+      "name": "next_step",
+      "value": "Continue"
+    },
+    {
+      "name": "sso_org",
+      "value": "Enterprise SSO"
+    },
+    {
+      "name": "org_hint",
+      "value": "Enter your organization ID or verified domain"
+    },
+    {
+      "name": "confirm_risk",
+      "value": "Confirm high-risk action"
+    },
+    {
+      "name": "collapse_plan",
+      "value": "Collapse plan"
+    },
+    {
+      "name": "expand_plan",
+      "value": "Expand plan"
+    },
+    {
+      "name": "again_in",
+      "value": "Resend in %d s"
+    },
+    {
+      "name": "agreement_title",
+      "value": "Review the terms and privacy policy"
+    },
+    {
+      "name": "agree_continue",
+      "value": "Agree and continue"
+    },
+    {
+      "name": "search_home",
+      "value": "Search tasks, projects, companions, or groups"
+    },
+    {
+      "name": "search_task",
+      "value": "Search tasks or projects"
+    },
+    {
+      "name": "select_host",
+      "value": "Select computer"
+    },
+    {
+      "name": "settings",
+      "value": "Settings"
+    },
+    {
+      "name": "task_info",
+      "value": "Task details"
+    },
+    {
+      "name": "project",
+      "value": "Project"
+    },
+    {
+      "name": "dialogue",
+      "value": "Conversation"
+    },
+    {
+      "name": "no_matches",
+      "value": "No matching tasks"
+    },
+    {
+      "name": "first_input",
+      "value": "What would you like Cindy to do?"
+    },
+    {
+      "name": "workspace_path",
+      "value": "Working directory"
+    },
+    {
+      "name": "all_tasks",
+      "value": "All tasks"
+    },
+    {
+      "name": "archived",
+      "value": "Archived"
+    },
+    {
+      "name": "ready_tasks",
+      "value": "Unarchived"
+    },
+    {
+      "name": "open_file",
+      "value": "Open file"
+    },
+    {
+      "name": "preview",
+      "value": "Preview"
+    },
+    {
+      "name": "close",
+      "value": "Close"
+    },
+    {
+      "name": "choose_target",
+      "value": "Choose destination"
+    },
+    {
+      "name": "current_host",
+      "value": "Computer"
+    },
+    {
+      "name": "notification_settings",
+      "value": "Task notifications"
+    },
+    {
+      "name": "last_input",
+      "value": "Last message"
+    },
+    {
+      "name": "unavailable_preview",
+      "value": "View this file on the host computer"
+    },
+    {
+      "name": "other_requests",
+      "value": "Next request"
+    },
+    {
+      "name": "share_new",
+      "value": "Share to a new task"
+    },
+    {
+      "name": "search",
+      "value": "Search"
+    },
+    {
+      "name": "expand_input",
+      "value": "Expand composer"
+    },
+    {
+      "name": "collapse_input",
+      "value": "Collapse composer"
+    },
+    {
+      "name": "phone_code_title",
+      "value": "Enter verification code"
+    },
+    {
+      "name": "change_number",
+      "value": "Change phone number"
+    },
+    {
+      "name": "navigation",
+      "value": "Navigation"
+    },
+    {
+      "name": "all_hosts",
+      "value": "All computers"
+    },
+    {
+      "name": "archived_filter_hint",
+      "value": "Showing archived tasks only"
+    },
+    {
+      "name": "display_options",
+      "value": "Display options"
+    },
+    {
+      "name": "engine",
+      "value": "Engine"
+    },
+    {
+      "name": "workspace_label",
+      "value": "Workspace"
+    },
+    {
+      "name": "host_default",
+      "value": "Computer default"
+    },
+    {
+      "name": "other_path",
+      "value": "Enter another directory"
+    },
+    {
+      "name": "use_path",
+      "value": "Use directory"
+    },
+    {
+      "name": "model",
+      "value": "Model"
+    },
+    {
+      "name": "computer",
+      "value": "Computer"
+    },
+    {
+      "name": "previous",
+      "value": "Previous"
+    },
+    {
+      "name": "offline_empty",
+      "value": "Computer offline. No tasks cached yet."
+    },
+    {
+      "name": "clear_search",
+      "value": "Clear search"
+    },
+    {
+      "name": "preview_image_named",
+      "value": "Preview %s"
+    },
+    {
+      "name": "retry_upload_named",
+      "value": "Retry uploading %s"
+    },
+    {
+      "name": "retry_upload",
+      "value": "Retry upload"
+    },
+    {
+      "name": "jump_to_bottom",
+      "value": "Jump to bottom"
+    },
+    {
+      "name": "new_messages",
+      "value": "New messages, jump to bottom"
+    },
+    {
+      "name": "no_choices",
+      "value": "No options available from this computer"
+    },
+    {
+      "name": "account_label",
+      "value": "Account"
+    },
+    {
+      "name": "file_count",
+      "value": "%d attachments"
+    },
+    {
+      "name": "copied",
+      "value": "Copied"
+    },
+    {
+      "name": "copy_failed",
+      "value": "Copy failed"
+    },
+    {
+      "name": "copy_code",
+      "value": "Copy code"
+    },
+    {
+      "name": "copy_table",
+      "value": "Copy table"
+    },
+    {
+      "name": "review_risk",
+      "value": "Allow this operation?"
+    },
+    {
+      "name": "risk_notice",
+      "value": "Review the command and its risk before allowing it once."
+    },
+    {
+      "name": "browse_computer",
+      "value": "Browse computer folders"
+    },
+    {
+      "name": "parent_folder",
+      "value": "Parent folder"
+    },
+    {
+      "name": "permission_mode",
+      "value": "Permission mode"
+    },
+    {
+      "name": "org_help",
+      "value": "Contact your administrator if you need your organization ID."
+    },
+    {
+      "name": "rename",
+      "value": "Rename"
+    },
+    {
+      "name": "save",
+      "value": "Save"
+    },
+    {
+      "name": "more_actions",
+      "value": "More actions"
+    },
+    {
+      "name": "logout_confirm",
+      "value": "Sign out of this account?"
+    },
+    {
+      "name": "sort_by",
+      "value": "Sort"
+    },
+    {
+      "name": "task_status",
+      "value": "Task status"
+    },
+    {
+      "name": "group_by",
+      "value": "Group"
+    },
+    {
+      "name": "filter_project",
+      "value": "Filter projects"
+    },
+    {
+      "name": "ungrouped",
+      "value": "No grouping"
+    },
+    {
+      "name": "by_created",
+      "value": "Creation time"
+    },
+    {
+      "name": "recent",
+      "value": "Recent activity"
+    },
+    {
+      "name": "all_projects",
+      "value": "All projects"
+    },
+    {
+      "name": "settings_relay_online",
+      "value": "Connected to relay"
+    },
+    {
+      "name": "settings_relay_connecting",
+      "value": "Connecting to relay"
+    },
+    {
+      "name": "settings_relay_offline",
+      "value": "Relay disconnected"
+    },
+    {
+      "name": "settings_relay",
+      "value": "Relay service"
+    },
+    {
+      "name": "settings_current_relay",
+      "value": "Current relay"
+    },
+    {
+      "name": "settings_official_relay",
+      "value": "Official relay"
+    },
+    {
+      "name": "settings_version",
+      "value": "Version"
+    },
+    {
+      "name": "settings_current_version",
+      "value": "Current version"
+    },
+    {
+      "name": "settings_notifications_group",
+      "value": "Notifications"
+    },
+    {
+      "name": "settings_appearance",
+      "value": "Appearance"
+    },
+    {
+      "name": "settings_theme",
+      "value": "Display mode"
+    },
+    {
+      "name": "settings_language",
+      "value": "Language"
+    },
+    {
+      "name": "settings_app_language",
+      "value": "App language"
+    },
+    {
+      "name": "settings_system_default",
+      "value": "System default"
+    },
+    {
+      "name": "settings_about",
+      "value": "About this phone"
+    },
+    {
+      "name": "settings_phone_model",
+      "value": "Device model"
+    },
+    {
+      "name": "settings_system",
+      "value": "Operating system"
+    },
+    {
+      "name": "settings_legal",
+      "value": "Legal"
+    },
+    {
+      "name": "settings_agreement",
+      "value": "User agreement"
+    },
+    {
+      "name": "pinned_tasks",
+      "value": "Pinned"
+    },
+    {
+      "name": "view_group",
+      "value": "View all %d tasks"
+    },
+    {
+      "name": "task_error",
+      "value": "Unread task error"
+    },
+    {
+      "name": "task_awaiting",
+      "value": "Waiting for you"
+    },
+    {
+      "name": "task_done",
+      "value": "Completed, unread"
+    },
+    {
+      "name": "show_attachments",
+      "value": "Show %d attachments"
+    },
+    {
+      "name": "voice_send",
+      "value": "Stop recording and send"
+    },
+    {
+      "name": "voice_cancel_hint",
+      "value": "Touch and hold to cancel recording"
+    },
+    {
+      "name": "voice_resume_typing",
+      "value": "Finish dictation and continue typing"
+    },
+    {
+      "name": "computer_and_project",
+      "value": "Computer, project"
+    },
+    {
+      "name": "pin_task",
+      "value": "Pin"
+    },
+    {
+      "name": "unpin_task",
+      "value": "Unpin"
+    },
+    {
+      "name": "archive_task",
+      "value": "Archive"
+    },
+    {
+      "name": "restore_task",
+      "value": "Restore task"
+    },
+    {
+      "name": "archive_schedules",
+      "value": "This task is linked to %s. The next automation run will restore it. Archive it now?"
+    },
+    {
+      "name": "row_draft",
+      "value": "Draft"
+    },
+    {
+      "name": "row_pinned",
+      "value": "Pinned"
+    },
+    {
+      "name": "row_scheduled",
+      "value": "Scheduled task"
+    },
+    {
+      "name": "row_stopped_schedule",
+      "value": "Inactive schedule"
+    },
+    {
+      "name": "row_lead",
+      "value": "Team lead"
+    },
+    {
+      "name": "row_attached",
+      "value": "Attached task"
+    },
+    {
+      "name": "row_remote",
+      "value": "Remote agent"
+    },
+    {
+      "name": "row_engine",
+      "value": "Task engine"
+    },
+    {
+      "name": "album",
+      "value": "Photo library"
+    },
+    {
+      "name": "discard_send_title",
+      "value": "Discard this send?"
+    },
+    {
+      "name": "discard_send_hint",
+      "value": "Attachments are still uploading. Leaving now will discard this message."
+    },
+    {
+      "name": "keep_waiting",
+      "value": "Keep waiting"
+    },
+    {
+      "name": "discard_send",
+      "value": "Discard send"
+    },
+    {
+      "name": "companions",
+      "value": "Buddies"
+    },
+    {
+      "name": "companions_retry",
+      "value": "Reload buddies and groups"
+    },
+    {
+      "name": "companions_all",
+      "value": "View all %d"
+    },
+    {
+      "name": "companions_less",
+      "value": "Show less"
+    },
+    {
+      "name": "show_collapsed_avatars",
+      "value": "Show avatars when collapsed"
+    },
+    {
+      "name": "companion_no_preview",
+      "value": "No message preview"
+    },
+    {
+      "name": "companion_empty",
+      "value": "No messages yet"
+    },
+    {
+      "name": "companion_history_retry",
+      "value": "Reload conversation"
+    },
+    {
+      "name": "companion_readonly",
+      "value": "Cloud conversation · Read only"
+    },
+    {
+      "name": "call_history",
+      "value": "Voice call"
+    },
+    {
+      "name": "call_you",
+      "value": "You"
+    },
+    {
+      "name": "call_companion",
+      "value": "Companion"
+    },
+    {
+      "name": "call_saved",
+      "value": "Record saved"
+    },
+    {
+      "name": "call_expand",
+      "value": "Expand call transcript"
+    },
+    {
+      "name": "call_collapse",
+      "value": "Collapse call transcript"
+    },
+    {
+      "name": "call_send_failed",
+      "value": "Could not send. Your words have been kept."
+    },
+    {
+      "name": "call_handoff_sending",
+      "value": "Handing over…"
+    },
+    {
+      "name": "call_handoff_accepted",
+      "value": "Handed to your companion"
+    },
+    {
+      "name": "call_handoff_failed",
+      "value": "Could not hand over. Your words have been kept."
+    },
+    {
+      "name": "call_handoff_completed",
+      "value": "Result received"
+    },
+    {
+      "name": "group_chat",
+      "value": "Group chat"
+    },
+    {
+      "name": "group_readonly",
+      "value": "Group history · Read only"
+    },
+    {
+      "name": "group_profile",
+      "value": "Group info"
+    },
+    {
+      "name": "group_settings",
+      "value": "Group settings"
+    },
+    {
+      "name": "group_topic",
+      "value": "Topic"
+    },
+    {
+      "name": "group_description",
+      "value": "Description"
+    },
+    {
+      "name": "group_member_count",
+      "value": "Members (%d)"
+    },
+    {
+      "name": "group_member_search",
+      "value": "Search members"
+    },
+    {
+      "name": "group_no_matches",
+      "value": "No matching members"
+    },
+    {
+      "name": "group_profile_retry",
+      "value": "Reload group info"
+    },
+    {
+      "name": "group_role_owner",
+      "value": "Owner"
+    },
+    {
+      "name": "group_role_admin",
+      "value": "Admin"
+    },
+    {
+      "name": "group_role_guest",
+      "value": "Guest"
+    },
+    {
+      "name": "message_copy",
+      "value": "Copy message"
+    },
+    {
+      "name": "message_share",
+      "value": "Share message"
+    },
+    {
+      "name": "message_fork",
+      "value": "Fork from this message"
+    },
+    {
+      "name": "message_fork_prompt",
+      "value": "Create a new task from this message? The original task will be kept."
+    },
+    {
+      "name": "message_link",
+      "value": "Copy message link"
+    },
+    {
+      "name": "message_share_error",
+      "value": "Could not open the share sheet"
+    },
+    {
+      "name": "message_now",
+      "value": "Just now"
+    },
+    {
+      "name": "message_minutes",
+      "value": "%d min ago"
+    },
+    {
+      "name": "message_hours",
+      "value": "%d h ago"
+    },
+    {
+      "name": "message_value",
+      "value": "Value %s"
+    },
+    {
+      "name": "message_add_link",
+      "value": "Add message link to draft"
+    },
+    {
+      "name": "message_edit",
+      "value": "Edit"
+    },
+    {
+      "name": "message_editing",
+      "value": "Editing message"
+    },
+    {
+      "name": "message_edit_cancel",
+      "value": "Cancel editing"
+    },
+    {
+      "name": "message_resend",
+      "value": "Send edited message"
+    },
+    {
+      "name": "message_edit_files",
+      "value": "Sending will undo changes to %d files from this turn"
+    },
+    {
+      "name": "message_edit_recover",
+      "value": "Recover edited message"
+    },
+    {
+      "name": "room_move",
+      "value": "Continue on another computer"
+    },
+    {
+      "name": "room_move_confirm",
+      "value": "Move this companion to %s?"
+    },
+    {
+      "name": "room_no_hosts",
+      "value": "No other computers available"
+    },
+    {
+      "name": "room_wait",
+      "value": "Waiting for the new computer…"
+    },
+    {
+      "name": "room_timeout",
+      "value": "The new computer is not ready yet"
+    },
+    {
+      "name": "room_retry",
+      "value": "Wait again"
+    },
+    {
+      "name": "room_offline",
+      "value": "Home computer %s is offline"
+    },
+    {
+      "name": "room_share_image",
+      "value": "Share as image"
+    },
+    {
+      "name": "room_reply",
+      "value": "Reply"
+    },
+    {
+      "name": "room_topic",
+      "value": "Topic"
+    },
+    {
+      "name": "room_topic_create",
+      "value": "Create topic"
+    },
+    {
+      "name": "room_topic_open",
+      "value": "View topic"
+    },
+    {
+      "name": "room_mention",
+      "value": "Mention member"
+    },
+    {
+      "name": "room_replies",
+      "value": "%d replies"
+    },
+    {
+      "name": "room_task_started",
+      "value": "Started"
+    },
+    {
+      "name": "room_task_waiting",
+      "value": "Waiting"
+    },
+    {
+      "name": "room_task_completed",
+      "value": "Completed"
+    },
+    {
+      "name": "room_task_failed",
+      "value": "Failed"
+    },
+    {
+      "name": "room_task_cancelled",
+      "value": "Cancelled"
+    },
+    {
+      "name": "room_task_timeout",
+      "value": "Timed out"
+    },
+    {
+      "name": "room_home_offline",
+      "value": "Main computer offline"
+    },
+    {
+      "name": "room_quote_outside",
+      "value": "The original message is outside the loaded history."
+    },
+    {
+      "name": "room_send_uncertain",
+      "value": "Delivery is unconfirmed. Tap Send to retry the original message."
+    },
+    {
+      "name": "settings_light",
+      "value": "Light"
+    },
+    {
+      "name": "settings_dark",
+      "value": "Dark"
+    },
+    {
+      "name": "settings_chinese",
+      "value": "简体中文"
+    },
+    {
+      "name": "settings_english",
+      "value": "English"
+    },
+    {
+      "name": "settings_save_failed",
+      "value": "Couldn’t save this setting. Try again."
+    },
+    {
+      "name": "settings_bubble",
+      "value": "My message bubble color"
+    },
+    {
+      "name": "settings_notification_preview",
+      "value": "Show chat previews"
+    },
+    {
+      "name": "settings_device_name",
+      "value": "Device Name"
+    },
+    {
+      "name": "device_discard_prompt",
+      "value": "Your changes to the device name haven’t been saved."
+    },
+    {
+      "name": "device_keep_editing",
+      "value": "Keep Editing"
+    },
+    {
+      "name": "device_discard",
+      "value": "Discard Changes"
+    },
+    {
+      "name": "device_reset",
+      "value": "Restore Default Name"
+    },
+    {
+      "name": "device_reset_done",
+      "value": "Restored the default name."
+    },
+    {
+      "name": "device_save",
+      "value": "Save"
+    },
+    {
+      "name": "bubble_default",
+      "value": "Default"
+    },
+    {
+      "name": "bubble_peach",
+      "value": "First Draft"
+    },
+    {
+      "name": "bubble_yellow",
+      "value": "Daybreak"
+    },
+    {
+      "name": "bubble_sage",
+      "value": "Spark"
+    },
+    {
+      "name": "bubble_blue",
+      "value": "Dreamscape"
+    },
+    {
+      "name": "bubble_lavender",
+      "value": "Night Cat"
+    },
+    {
+      "name": "bubble_red",
+      "value": "Red Collar"
+    },
+    {
+      "name": "bubble_custom",
+      "value": "Custom color"
+    },
+    {
+      "name": "bubble_hex",
+      "value": "Color value"
+    },
+    {
+      "name": "bubble_apply",
+      "value": "Apply"
+    },
+    {
+      "name": "bubble_sample_user",
+      "value": "Help me organize today’s ideas."
+    },
+    {
+      "name": "bubble_sample_assistant",
+      "value": "Sure, let’s work through your ideas together."
+    },
+    {
+      "name": "settings_font_size",
+      "value": "Font size"
+    },
+    {
+      "name": "settings_message_size",
+      "value": "Message text size"
+    },
+    {
+      "name": "size_follow_interface",
+      "value": "Match interface"
+    },
+    {
+      "name": "size_small",
+      "value": "Small"
+    },
+    {
+      "name": "size_standard",
+      "value": "Standard"
+    },
+    {
+      "name": "size_large",
+      "value": "Large"
+    },
+    {
+      "name": "size_extra_large",
+      "value": "Extra large"
+    },
+    {
+      "name": "task_worked",
+      "value": "Worked for %s"
+    },
+    {
+      "name": "task_work_details",
+      "value": "Work details"
+    },
+    {
+      "name": "task_work_close",
+      "value": "Collapse work details"
+    },
+    {
+      "name": "task_work_open",
+      "value": "Expand work details"
+    },
+    {
+      "name": "task_files",
+      "value": "Task files"
+    },
+    {
+      "name": "task_desktop",
+      "value": "Remote desktop"
+    },
+    {
+      "name": "task_folder_empty",
+      "value": "This folder is empty"
+    },
+    {
+      "name": "task_file_binary",
+      "value": "This file has no text preview"
+    },
+    {
+      "name": "task_file_partial",
+      "value": "Showing part of the file"
+    },
+    {
+      "name": "task_try_again",
+      "value": "Retry"
+    },
+    {
+      "name": "task_desktop_wait",
+      "value": "Connecting to the computer…"
+    },
+    {
+      "name": "task_desktop_disabled",
+      "value": "Remote desktop is turned off on this computer"
+    },
+    {
+      "name": "task_desktop_denied",
+      "value": "Screen recording permission is required on the computer"
+    },
+    {
+      "name": "task_desktop_busy",
+      "value": "Another device is viewing this computer"
+    },
+    {
+      "name": "task_desktop_error",
+      "value": "Could not load the computer screen"
+    },
+    {
+      "name": "task_details_loading",
+      "value": "Loading work details…"
+    },
+    {
+      "name": "task_details_retry",
+      "value": "Couldn’t load details. Reopen to retry."
+    },
+    {
+      "name": "task_prompt_dismiss",
+      "value": "Dismiss suggestion"
+    },
+    {
+      "name": "task_composer_preferences",
+      "value": "Chat"
+    },
+    {
+      "name": "task_prompt_setting",
+      "value": "Suggest next prompt"
+    },
+    {
+      "name": "task_file_search",
+      "value": "Search workspace"
+    },
+    {
+      "name": "task_files_grid",
+      "value": "Grid"
+    },
+    {
+      "name": "task_files_list",
+      "value": "List"
+    },
+    {
+      "name": "task_files_modified",
+      "value": "Date modified"
+    },
+    {
+      "name": "task_files_size",
+      "value": "Size"
+    },
+    {
+      "name": "task_file_name",
+      "value": "File name"
+    },
+    {
+      "name": "task_file_content",
+      "value": "File contents"
+    },
+    {
+      "name": "task_search_minimum",
+      "value": "Enter at least two characters"
+    },
+    {
+      "name": "task_no_matches",
+      "value": "No matching files"
+    },
+    {
+      "name": "task_control_release",
+      "value": "Stop controlling"
+    },
+    {
+      "name": "task_control_request",
+      "value": "Control computer"
+    },
+    {
+      "name": "task_view_only",
+      "value": "View only"
+    },
+    {
+      "name": "task_desktop_keyboard",
+      "value": "Keyboard"
+    },
+    {
+      "name": "task_desktop_enter",
+      "value": "Return"
+    },
+    {
+      "name": "task_desktop_text",
+      "value": "Type on computer"
+    },
+    {
+      "name": "task_type_text",
+      "value": "Type"
+    },
+    {
+      "name": "composer_continue",
+      "value": "Continue chatting…"
+    },
+    {
+      "name": "composer_thinking",
+      "value": "Thinking…"
+    },
+    {
+      "name": "composer_perm_default",
+      "value": "Default permissions"
+    },
+    {
+      "name": "composer_perm_acceptedits",
+      "value": "Allow edits"
+    },
+    {
+      "name": "composer_perm_plan",
+      "value": "Plan mode"
+    },
+    {
+      "name": "composer_perm_auto",
+      "value": "Auto approve"
+    },
+    {
+      "name": "composer_perm_bypass",
+      "value": "Full access"
+    },
+    {
+      "name": "composer_effort_minimal",
+      "value": "Minimal"
+    },
+    {
+      "name": "composer_effort_low",
+      "value": "Low"
+    },
+    {
+      "name": "composer_effort_medium",
+      "value": "Medium"
+    },
+    {
+      "name": "composer_effort_high",
+      "value": "High"
+    },
+    {
+      "name": "composer_effort_xhigh",
+      "value": "Extra High"
+    },
+    {
+      "name": "composer_effort_max",
+      "value": "Maximum"
+    },
+    {
+      "name": "composer_effort_ultra",
+      "value": "Ultra"
+    },
+    {
+      "name": "task_file_unavailable",
+      "value": "This file cannot be opened in this workspace"
+    },
+    {
+      "name": "search_session",
+      "value": "Search this session"
+    },
+    {
+      "name": "previous_match",
+      "value": "Previous match"
+    },
+    {
+      "name": "next_match",
+      "value": "Next match"
+    },
+    {
+      "name": "session_sides",
+      "value": "Side chats"
+    },
+    {
+      "name": "session_new_side",
+      "value": "New side chat"
+    },
+    {
+      "name": "session_parent",
+      "value": "Return to main task"
+    },
+    {
+      "name": "session_move",
+      "value": "Move task"
+    },
+    {
+      "name": "session_tags",
+      "value": "Tags"
+    },
+    {
+      "name": "session_share",
+      "value": "Share task"
+    },
+    {
+      "name": "session_invite",
+      "value": "Copy invitation link"
+    },
+    {
+      "name": "session_start_share",
+      "value": "Enable sharing"
+    },
+    {
+      "name": "session_share_consent",
+      "value": "Anyone with an invitation link can join this task, read messages and participate."
+    },
+    {
+      "name": "session_usage",
+      "value": "Task usage"
+    },
+    {
+      "name": "session_cost",
+      "value": "Task value"
+    },
+    {
+      "name": "session_context",
+      "value": "Context usage"
+    },
+    {
+      "name": "session_project",
+      "value": "Project settings"
+    },
+    {
+      "name": "session_project_icon",
+      "value": "Project icon"
+    },
+    {
+      "name": "session_project_name",
+      "value": "Project name"
+    },
+    {
+      "name": "session_project_dirs",
+      "value": "Project directories"
+    },
+    {
+      "name": "session_add_dir",
+      "value": "Add directory"
+    },
+    {
+      "name": "session_read",
+      "value": "Read only"
+    },
+    {
+      "name": "session_write",
+      "value": "Read and write"
+    },
+    {
+      "name": "session_default",
+      "value": "Default"
+    },
+    {
+      "name": "session_move_confirm",
+      "value": "Move this task to the selected workspace?"
+    },
+    {
+      "name": "session_link",
+      "value": "Copy task link"
+    },
+    {
+      "name": "session_side_ask",
+      "value": "Ask in a side chat"
+    },
+    {
+      "name": "session_rewind",
+      "value": "Back to here"
+    },
+    {
+      "name": "session_rewind_confirm",
+      "value": "Returning to this message removes subsequent history."
+    },
+    {
+      "name": "session_rewind_files",
+      "value": "These files will also be restored"
+    },
+    {
+      "name": "session_delete_message",
+      "value": "Delete this message"
+    },
+    {
+      "name": "session_delete_confirm",
+      "value": "Delete this message from this task?"
+    },
+    {
+      "name": "session_camera",
+      "value": "Take photo"
+    },
+    {
+      "name": "session_plan",
+      "value": "Plan mode"
+    },
+    {
+      "name": "session_goal",
+      "value": "Goal mode"
+    },
+    {
+      "name": "session_start_goal",
+      "value": "Start goal"
+    },
+    {
+      "name": "session_goal_text",
+      "value": "What would you like to accomplish?"
+    },
+    {
+      "name": "session_clear_goal",
+      "value": "Clear goal"
+    },
+    {
+      "name": "session_collab",
+      "value": "Collaboration mode"
+    },
+    {
+      "name": "session_collab_start",
+      "value": "Create collaboration team"
+    },
+    {
+      "name": "session_collab_stop",
+      "value": "End collaboration"
+    },
+    {
+      "name": "session_collab_confirm",
+      "value": "Create the first worker with the selected engine and permissions?"
+    },
+    {
+      "name": "session_collab_stop_confirm",
+      "value": "End this task’s collaboration team?"
+    },
+    {
+      "name": "session_plugins",
+      "value": "Plugins"
+    },
+    {
+      "name": "session_empty",
+      "value": "No items available"
+    },
+    {
+      "name": "session_rate",
+      "value": "Generation speed"
+    },
+    {
+      "name": "session_last_rate",
+      "value": "Latest rate"
+    },
+    {
+      "name": "session_avg_rate",
+      "value": "Turn average"
+    },
+    {
+      "name": "session_peak_rate",
+      "value": "Peak rate"
+    },
+    {
+      "name": "session_output",
+      "value": "Output tokens"
+    },
+    {
+      "name": "session_lookup",
+      "value": "View usage details"
+    },
+    {
+      "name": "session_capture",
+      "value": "Annotate image"
+    },
+    {
+      "name": "session_image_chat",
+      "value": "Send to chat"
+    },
+    {
+      "name": "session_undo",
+      "value": "Undo stroke"
+    },
+    {
+      "name": "session_review_action",
+      "value": "Confirm"
+    },
+    {
+      "name": "session_none",
+      "value": "No data available"
+    },
+    {
+      "name": "pause",
+      "value": "Pause"
+    },
+    {
+      "name": "retry",
+      "value": "Retry"
+    },
+    {
+      "name": "session_delete_task",
+      "value": "Delete task"
+    },
+    {
+      "name": "session_delete_task_confirm",
+      "value": "Delete this task and its conversation history?"
+    },
+    {
+      "name": "ink_edit",
+      "value": "Annotate"
+    },
+    {
+      "name": "ink_undo",
+      "value": "Undo"
+    },
+    {
+      "name": "ink_to_chat",
+      "value": "Send to chat"
+    },
+    {
+      "name": "answer_sent",
+      "value": "Sent"
+    },
+    {
+      "name": "answer_incomplete",
+      "value": "Some content is unavailable"
+    },
+    {
+      "name": "account_plan",
+      "value": "Account plan"
+    },
+    {
+      "name": "account_limits",
+      "value": "Account limits"
+    },
+    {
+      "name": "available_quota",
+      "value": "Remaining allowance"
+    },
+    {
+      "name": "account_balance",
+      "value": "Balance"
+    },
+    {
+      "name": "account_cycle",
+      "value": "Current cycle"
+    },
+    {
+      "name": "account_today",
+      "value": "Today"
+    },
+    {
+      "name": "account_credits",
+      "value": "Credits"
+    },
+    {
+      "name": "task_quota_remaining",
+      "value": "%s remaining"
+    },
+    {
+      "name": "rewind_summary",
+      "value": "%1$s files, %2$s insertions, %3$s deletions"
+    },
+    {
+      "name": "rewind_chat_only",
+      "value": "Only the conversation will be rewound. Files on the computer will be kept."
+    },
+    {
+      "name": "ink_discard",
+      "value": "Discard your annotation changes?"
+    },
+    {
+      "name": "ink_discard_action",
+      "value": "Discard changes"
+    },
+    {
+      "name": "ink_continue",
+      "value": "Keep editing"
+    },
+    {
+      "name": "goal_advanced",
+      "value": "Advanced settings"
+    },
+    {
+      "name": "goal_turns",
+      "value": "Turns"
+    },
+    {
+      "name": "goal_tokens",
+      "value": "Tokens"
+    },
+    {
+      "name": "goal_max_turns",
+      "value": "Maximum turns"
+    },
+    {
+      "name": "goal_budget",
+      "value": "Token budget"
+    },
+    {
+      "name": "goal_no_progress",
+      "value": "No-progress limit"
+    },
+    {
+      "name": "goal_unlimited",
+      "value": "Unlimited"
+    },
+    {
+      "name": "worker_role",
+      "value": "Worker role"
+    },
+    {
+      "name": "worker_role_custom",
+      "value": "Custom role"
+    },
+    {
+      "name": "worker_reviewer",
+      "value": "Reviewer"
+    },
+    {
+      "name": "worker_developer",
+      "value": "Developer"
+    },
+    {
+      "name": "worker_tester",
+      "value": "Tester"
+    },
+    {
+      "name": "worker_prompt",
+      "value": "Initial task"
+    },
+    {
+      "name": "pr_manage",
+      "value": "Manage PR links"
+    },
+    {
+      "name": "pr_add",
+      "value": "Add PR"
+    },
+    {
+      "name": "pr_link",
+      "value": "PR or MR URL"
+    },
+    {
+      "name": "pr_removed",
+      "value": "Removed links"
+    },
+    {
+      "name": "pr_history",
+      "value": "Historical links"
+    },
+    {
+      "name": "pr_restore",
+      "value": "Restore link"
+    },
+    {
+      "name": "pr_remove",
+      "value": "Remove link"
+    },
+    {
+      "name": "pr_up",
+      "value": "Move up"
+    },
+    {
+      "name": "usage_breakdown",
+      "value": "Cost breakdown"
+    },
+    {
+      "name": "usage_chat",
+      "value": "Conversation"
+    },
+    {
+      "name": "usage_extra",
+      "value": "Additional calls"
+    },
+    {
+      "name": "usage_estimate",
+      "value": "Estimated value"
+    },
+    {
+      "name": "usage_charged",
+      "value": "Charged"
+    },
+    {
+      "name": "usage_subscription",
+      "value": "Subscription"
+    },
+    {
+      "name": "usage_provider",
+      "value": "Provider"
+    },
+    {
+      "name": "usage_unknown",
+      "value": "Unknown source"
+    },
+    {
+      "name": "refresh_task_usage",
+      "value": "Refresh usage"
+    },
+    {
+      "name": "rename_suggest",
+      "value": "Suggest a title"
+    },
+    {
+      "name": "subagent_title",
+      "value": "Subagent"
+    },
+    {
+      "name": "subagent_result",
+      "value": "Subagent result"
+    },
+    {
+      "name": "goal_active",
+      "value": "Active"
+    },
+    {
+      "name": "goal_paused",
+      "value": "Paused"
+    },
+    {
+      "name": "goal_blocked",
+      "value": "Blocked"
+    },
+    {
+      "name": "goal_complete",
+      "value": "Complete"
+    },
+    {
+      "name": "goal_capped",
+      "value": "Budget reached"
+    },
+    {
+      "name": "goal_quota",
+      "value": "Usage limited"
+    },
+    {
+      "name": "goal_capacity",
+      "value": "Model service at capacity"
+    },
+    {
+      "name": "goal_tool_loop",
+      "value": "The goal paused after repeated tool calls"
+    },
+    {
+      "name": "worker_review_prompt",
+      "value": "Take a look at the Lead’s work and give some suggestions."
+    },
+    {
+      "name": "worker_test_prompt",
+      "value": "Test the Lead’s work so far and report what failed, with steps to reproduce."
+    },
+    {
+      "name": "subagent_typed",
+      "value": "%1$s subagent"
+    },
+    {
+      "name": "subagent_stopped",
+      "value": "Stopped"
+    },
+    {
+      "name": "share_close",
+      "value": "End sharing"
+    },
+    {
+      "name": "share_close_confirm",
+      "value": "Members will lose access to this task."
+    },
+    {
+      "name": "share_remove",
+      "value": "Remove member"
+    },
+    {
+      "name": "share_remove_confirm",
+      "value": "Remove access to this task for %s?"
+    },
+    {
+      "name": "tags_new",
+      "value": "New tag"
+    },
+    {
+      "name": "tags_manage",
+      "value": "Manage tags"
+    },
+    {
+      "name": "tags_name",
+      "value": "Tag name"
+    },
+    {
+      "name": "tags_delete_confirm",
+      "value": "Delete this tag from %d tasks?"
+    },
+    {
+      "name": "move_up",
+      "value": "Move up"
+    },
+    {
+      "name": "move_down",
+      "value": "Move down"
+    },
+    {
+      "name": "path_copy",
+      "value": "Copy folder path"
+    },
+    {
+      "name": "quota_reset",
+      "value": "Reset Codex limits"
+    },
+    {
+      "name": "quota_confirm",
+      "value": "Use one reset credit? %d available."
+    },
+    {
+      "name": "quota_reset_done",
+      "value": "Limits reset"
+    },
+    {
+      "name": "quota_reset_unused",
+      "value": "Reset availability updated"
+    },
+    {
+      "name": "tag_delete",
+      "value": "Delete tag"
+    },
+    {
+      "name": "worker_add",
+      "value": "Add Worker"
+    },
+    {
+      "name": "worker_device",
+      "value": "Execution computer"
+    },
+    {
+      "name": "worker_local",
+      "value": "Current computer"
+    },
+    {
+      "name": "worker_browse",
+      "value": "Choose remote folder"
+    },
+    {
+      "name": "worker_default_dir",
+      "value": "Default folder"
+    },
+    {
+      "name": "worker_use_dir",
+      "value": "Use this folder"
+    },
+    {
+      "name": "mode_group",
+      "value": "Mode"
+    },
+    {
+      "name": "add_group",
+      "value": "Add"
+    },
+    {
+      "name": "mode_active",
+      "value": "On"
+    },
+    {
+      "name": "select_plugin",
+      "value": "Choose plugin"
+    },
+    {
+      "name": "share_select_all",
+      "value": "Select all"
+    },
+    {
+      "name": "share_export",
+      "value": "Share image (%d)"
+    },
+    {
+      "name": "queue_title",
+      "value": "Queued messages"
+    },
+    {
+      "name": "queue_count",
+      "value": "Queued messages (%d)"
+    },
+    {
+      "name": "queue_steer",
+      "value": "Steer now"
+    },
+    {
+      "name": "queue_kept",
+      "value": "Kept in the queue"
+    },
+    {
+      "name": "queue_remove",
+      "value": "Remove queued message"
+    },
+    {
+      "name": "palette_empty",
+      "value": "No matches"
+    },
+    {
+      "name": "learn_started",
+      "value": "Learning started on the computer"
+    },
+    {
+      "name": "queue_system",
+      "value": "System instruction"
+    },
+    {
+      "name": "share_too_long",
+      "value": "This selection is too long. Share it in smaller groups."
+    },
+    {
+      "name": "goal_resume",
+      "value": "Resume goal"
+    },
+    {
+      "name": "settings_language_hint",
+      "value": "Sets the language of the interface and AI status reports. Other replies follow the task language."
+    },
+    {
+      "name": "settings_prompt_hint",
+      "value": "Suggest what to say next after a reply. Applies only to this device."
+    },
+    {
+      "name": "home_opt_inbox",
+      "value": "Inbox"
+    },
+    {
+      "name": "home_opt_inbox_inbox",
+      "value": "Pending"
+    },
+    {
+      "name": "home_opt_inbox_working",
+      "value": "Working"
+    },
+    {
+      "name": "home_opt_inbox_snoozed",
+      "value": "Snoozed"
+    },
+    {
+      "name": "home_opt_inbox_archived",
+      "value": "Archived"
+    },
+    {
+      "name": "home_opt_list",
+      "value": "List"
+    },
+    {
+      "name": "home_opt_text",
+      "value": "Text"
+    },
+    {
+      "name": "home_opt_layout",
+      "value": "Display"
+    },
+    {
+      "name": "home_opt_project_order",
+      "value": "Project sorting"
+    },
+    {
+      "name": "home_opt_activity",
+      "value": "Follow tasks"
+    },
+    {
+      "name": "home_opt_custom",
+      "value": "Manual"
+    },
+    {
+      "name": "home_opt_info",
+      "value": "Session info"
+    },
+    {
+      "name": "home_opt_harness",
+      "value": "Harness icon"
+    },
+    {
+      "name": "home_opt_time",
+      "value": "Time"
+    },
+    {
+      "name": "home_opt_project",
+      "value": "Project icon and name"
+    },
+    {
+      "name": "home_opt_buddy",
+      "value": "Buddy avatar"
+    },
+    {
+      "name": "home_opt_pr",
+      "value": "PR status"
+    },
+    {
+      "name": "home_opt_tokens",
+      "value": "Tokens"
+    },
+    {
+      "name": "home_opt_cost",
+      "value": "Cost"
+    },
+    {
+      "name": "home_opt_filters",
+      "value": "Filters"
+    },
+    {
+      "name": "home_opt_engines",
+      "value": "Harness"
+    },
+    {
+      "name": "home_opt_days",
+      "value": "Last activity"
+    },
+    {
+      "name": "home_opt_reset",
+      "value": "Reset filters"
+    },
+    {
+      "name": "home_opt_priority",
+      "value": "Priority"
+    },
+    {
+      "name": "home_opt_automation",
+      "value": "Hide automation tasks"
+    },
+    {
+      "name": "home_opt_buddies",
+      "value": "Hide buddy tasks"
+    },
+    {
+      "name": "home_opt_projects",
+      "value": "Projects"
+    },
+    {
+      "name": "home_opt_external",
+      "value": "External"
+    },
+    {
+      "name": "home_opt_add_buddy",
+      "value": "Add buddy"
+    },
+    {
+      "name": "home_opt_add_group",
+      "value": "Create group"
+    },
+    {
+      "name": "home_opt_name",
+      "value": "Name"
+    },
+    {
+      "name": "home_opt_members",
+      "value": "Members"
+    },
+    {
+      "name": "home_opt_up",
+      "value": "Move up"
+    },
+    {
+      "name": "home_opt_down",
+      "value": "Move down"
+    },
+    {
+      "name": "home_opt_tasks",
+      "value": "Task list"
+    },
+    {
+      "name": "home_opt_all",
+      "value": "All"
+    },
+    {
+      "name": "home_opt_cc",
+      "value": "Claude Code"
+    },
+    {
+      "name": "home_opt_pi",
+      "value": "Pi"
+    },
+    {
+      "name": "home_opt_codex",
+      "value": "Codex"
+    },
+    {
+      "name": "home_opt_1",
+      "value": "1 day"
+    },
+    {
+      "name": "home_opt_3",
+      "value": "3 days"
+    },
+    {
+      "name": "home_opt_7",
+      "value": "7 days"
+    },
+    {
+      "name": "home_opt_30",
+      "value": "30 days"
+    },
+    {
+      "name": "home_opt_0",
+      "value": "All"
+    },
+    {
+      "name": "home_opt_network",
+      "value": "Some computers haven’t synced. Check the connection and refresh."
+    },
+    {
+      "name": "home_opt_running",
+      "value": "Working"
+    },
+    {
+      "name": "home_opt_done",
+      "value": "Completed"
+    },
+    {
+      "name": "home_opt_unread",
+      "value": "Unread"
+    },
+    {
+      "name": "settings_dictionary",
+      "value": "Voice dictionary"
+    },
+    {
+      "name": "settings_dictionary_hint",
+      "value": "View on your phone; add or remove entries on a computer."
+    },
+    {
+      "name": "settings_dictionary_open",
+      "value": "View dictionary"
+    },
+    {
+      "name": "settings_dictionary_count",
+      "value": "%d terms"
+    },
+    {
+      "name": "settings_dictionary_aliases",
+      "value": "Often misheard as: %s"
+    },
+    {
+      "name": "settings_dictionary_separator",
+      "value": ", "
+    },
+    {
+      "name": "settings_dictionary_unavailable",
+      "value": "Sign in to the same account on a computer to sync your dictionary."
+    },
+    {
+      "name": "buddy_time_justnow",
+      "value": "Just now"
+    },
+    {
+      "name": "buddy_time_minutes",
+      "value": "%d min"
+    },
+    {
+      "name": "buddy_time_hours",
+      "value": "%d hr"
+    },
+    {
+      "name": "buddy_time_days",
+      "value": "%d d"
+    },
+    {
+      "name": "buddy_time_weeks",
+      "value": "%d wk"
+    },
+    {
+      "name": "buddy_time_months",
+      "value": "%d mo"
+    },
+    {
+      "name": "buddy_time_years",
+      "value": "%d yr"
+    },
+    {
+      "name": "room_all",
+      "value": "Everyone"
+    },
+    {
+      "name": "room_all_bots",
+      "value": "All buddies"
+    },
+    {
+      "name": "answer_mark_box",
+      "value": "Box"
+    },
+    {
+      "name": "answer_mark_brush",
+      "value": "Brush"
+    },
+    {
+      "name": "answer_mark_arrow",
+      "value": "Arrow"
+    },
+    {
+      "name": "answer_mark_point",
+      "value": "Point"
+    },
+    {
+      "name": "answer_mark_undo",
+      "value": "Undo"
+    },
+    {
+      "name": "worktree_use",
+      "value": "Use worktree"
+    },
+    {
+      "name": "worktree_branch",
+      "value": "Source branch"
+    },
+    {
+      "name": "file_source",
+      "value": "View source"
+    },
+    {
+      "name": "file_to_task",
+      "value": "Add to current task"
+    },
+    {
+      "name": "file_copy_path",
+      "value": "Copy Path"
+    },
+    {
+      "name": "group_manage",
+      "value": "Group management"
+    },
+    {
+      "name": "group_edit_name",
+      "value": "Group name"
+    },
+    {
+      "name": "group_invite_bots",
+      "value": "Add buddies"
+    },
+    {
+      "name": "group_invite_none",
+      "value": "All your buddies are already here"
+    },
+    {
+      "name": "group_transfer",
+      "value": "Transfer ownership"
+    },
+    {
+      "name": "group_remove",
+      "value": "Remove"
+    },
+    {
+      "name": "group_promote",
+      "value": "Make Admin"
+    },
+    {
+      "name": "group_demote",
+      "value": "Remove Admin Role"
+    },
+    {
+      "name": "group_topics",
+      "value": "Thread"
+    },
+    {
+      "name": "guest_title",
+      "value": "Share Task"
+    },
+    {
+      "name": "guest_join",
+      "value": "Join"
+    },
+    {
+      "name": "guest_invitation",
+      "value": "Invitation link or code"
+    },
+    {
+      "name": "guest_open",
+      "value": "Open Task"
+    },
+    {
+      "name": "buddy_call_start",
+      "value": "Start voice call"
+    },
+    {
+      "name": "buddy_call_end",
+      "value": "End call"
+    },
+    {
+      "name": "buddy_call_mute",
+      "value": "Mute"
+    },
+    {
+      "name": "buddy_call_unmute",
+      "value": "Unmute"
+    },
+    {
+      "name": "buddy_call_connecting",
+      "value": "Connecting…"
+    },
+    {
+      "name": "buddy_call_microphone",
+      "value": "Starting microphone…"
+    },
+    {
+      "name": "buddy_call_listening",
+      "value": "Listening"
+    },
+    {
+      "name": "buddy_call_thinking",
+      "value": "Thinking…"
+    },
+    {
+      "name": "buddy_call_preparing",
+      "value": "Preparing reply…"
+    },
+    {
+      "name": "buddy_call_speaking",
+      "value": "Speaking"
+    },
+    {
+      "name": "buddy_call_muted",
+      "value": "Microphone muted"
+    },
+    {
+      "name": "buddy_call_paused",
+      "value": "Call paused"
+    },
+    {
+      "name": "buddy_call_error",
+      "value": "Call disconnected"
+    },
+    {
+      "name": "buddy_call_unsupported_native",
+      "value": "Update the app to the latest build to use realtime voice calls."
+    },
+    {
+      "name": "buddy_call_unsupported_host",
+      "value": "Cindy on your computer is too old for mobile voice calls. Update it and try again."
+    },
+    {
+      "name": "buddy_call_permission",
+      "value": "Microphone permission is required. Enable it in system settings and try again."
+    },
+    {
+      "name": "buddy_call_busy",
+      "value": "Another voice call is already active. End it first to start a new one."
+    },
+    {
+      "name": "buddy_call_model_unavailable",
+      "value": "No realtime voice model is available on your computer. Check companion voice settings on Desktop."
+    },
+    {
+      "name": "buddy_call_host_offline",
+      "value": "Your computer is offline or disconnected. Reconnect and try again."
+    },
+    {
+      "name": "buddy_call_invalid_companion",
+      "value": "Voice calls are not available in this conversation."
+    },
+    {
+      "name": "buddy_call_connection",
+      "value": "Voice connection dropped. Tap Reconnect to try again."
+    },
+    {
+      "name": "desktop_copy_phone",
+      "value": "Copy to phone"
+    },
+    {
+      "name": "desktop_paste_phone",
+      "value": "Paste from phone"
+    },
+    {
+      "name": "manage_devices",
+      "value": "Device Management"
+    },
+    {
+      "name": "manage_accounts",
+      "value": "Switch account"
+    },
+    {
+      "name": "manage_usage",
+      "value": "Usage overview"
+    },
+    {
+      "name": "manage_schedules",
+      "value": "Automations"
+    },
+    {
+      "name": "manage_plugins",
+      "value": "Plugins"
+    },
+    {
+      "name": "manage_resources",
+      "value": "Resources"
+    },
+    {
+      "name": "manage_account_add",
+      "value": "Sign in to another account"
+    },
+    {
+      "name": "manage_remove",
+      "value": "Delete device"
+    },
+    {
+      "name": "manage_rename",
+      "value": "Rename"
+    },
+    {
+      "name": "manage_history",
+      "value": "Recent runs"
+    },
+    {
+      "name": "manage_pause",
+      "value": "Pause"
+    },
+    {
+      "name": "manage_resume",
+      "value": "Resume"
+    },
+    {
+      "name": "manage_run",
+      "value": "Run now"
+    },
+    {
+      "name": "manage_edit",
+      "value": "Edit"
+    },
+    {
+      "name": "manage_add",
+      "value": "New"
+    },
+    {
+      "name": "manage_cron",
+      "value": "Cron expression"
+    },
+    {
+      "name": "manage_name",
+      "value": "Name"
+    },
+    {
+      "name": "manage_prompt",
+      "value": "Instructions"
+    },
+    {
+      "name": "manage_zone",
+      "value": "Time zone"
+    },
+    {
+      "name": "manage_update",
+      "value": "Update"
+    },
+    {
+      "name": "manage_uninstall",
+      "value": "Uninstall"
+    },
+    {
+      "name": "manage_remove_explain",
+      "value": "Remove this device from your account and disconnect remote access. Its sessions and files are kept. Tap “Rejoin” on that device to bring it back."
+    },
+    {
+      "name": "manage_allow",
+      "value": "Allow and continue"
+    },
+    {
+      "name": "manage_account_switch",
+      "value": "Some sessions are still running. They will continue on your computer, but this phone will stop receiving and controlling them after you switch."
+    },
+    {
+      "name": "manage_install",
+      "value": "Install"
+    },
+    {
+      "name": "manage_disable",
+      "value": "Disable"
+    },
+    {
+      "name": "manage_enable",
+      "value": "Enable"
+    },
+    {
+      "name": "manage_empty",
+      "value": "No items"
+    },
+    {
+      "name": "answer_add_row",
+      "value": "Add row"
+    },
+    {
+      "name": "answer_remove_row",
+      "value": "Remove row"
+    },
+    {
+      "name": "manage_delete",
+      "value": "Delete"
+    },
+    {
+      "name": "group_invite_link",
+      "value": "Invitation link"
+    },
+    {
+      "name": "worktree_retry_cleanup",
+      "value": "Clean up and retry"
+    },
+    {
+      "name": "picker_select_model",
+      "value": "Select model"
+    },
+    {
+      "name": "picker_configure_model",
+      "value": "Configure %1$s"
+    },
+    {
+      "name": "picker_context_window",
+      "value": "Context window"
+    },
+    {
+      "name": "picker_source",
+      "value": "Source"
+    },
+    {
+      "name": "picker_effort",
+      "value": "Reasoning Effort"
+    },
+    {
+      "name": "picker_fast_mode",
+      "value": "Fast Mode"
+    },
+    {
+      "name": "picker_speed",
+      "value": "Speed"
+    },
+    {
+      "name": "picker_standard",
+      "value": "Standard"
+    },
+    {
+      "name": "picker_fast",
+      "value": "Fast"
+    },
+    {
+      "name": "picker_ultrafast",
+      "value": "Ultrafast"
+    },
+    {
+      "name": "question_withdrawn",
+      "value": "No longer needs an answer"
+    },
+    {
+      "name": "question_skipped",
+      "value": "Skipped"
+    },
+    {
+      "name": "question_unanswered",
+      "value": "Unanswered"
+    },
+    {
+      "name": "question_partial",
+      "value": "Partially answered (%1$s/%2$s)"
+    },
+    {
+      "name": "question_owner",
+      "value": "Answered by owner"
+    },
+    {
+      "name": "question_member",
+      "value": "Answered by another member"
+    },
+    {
+      "name": "question_member_named",
+      "value": "Answered by %1$s"
+    },
+    {
+      "name": "question_options",
+      "value": "%1$s options"
+    },
+    {
+      "name": "question_free",
+      "value": "Free text"
+    },
+    {
+      "name": "question_single",
+      "value": "Single select"
+    },
+    {
+      "name": "question_multi",
+      "value": "Multi-select"
+    },
+    {
+      "name": "question_meta",
+      "value": "%1$s · %2$s · Other answers allowed"
+    },
+    {
+      "name": "question_meta_limited",
+      "value": "%1$s · %2$s"
+    },
+    {
+      "name": "question_custom",
+      "value": "Enter another answer…"
+    },
+    {
+      "name": "question_input",
+      "value": "Enter an answer"
+    },
+    {
+      "name": "question_skip",
+      "value": "Skip"
+    },
+    {
+      "name": "question_submit",
+      "value": "Send answer"
+    },
+    {
+      "name": "question_continue",
+      "value": "Continue"
+    },
+    {
+      "name": "question_awaiting",
+      "value": "Awaiting answer"
+    },
+    {
+      "name": "question_pending",
+      "value": "Pending requests"
+    },
+    {
+      "name": "question_expand",
+      "value": "Tap to answer"
+    },
+    {
+      "name": "question_collapse",
+      "value": "Collapse"
+    },
+    {
+      "name": "question_next",
+      "value": "Next"
+    },
+    {
+      "name": "question_request_title",
+      "value": "Agent Needs an Answer"
+    },
+    {
+      "name": "question_follow",
+      "value": "Answer as follow-up"
+    },
+    {
+      "name": "question_follow_cancel",
+      "value": "Cancel"
+    },
+    {
+      "name": "question_follow_send",
+      "value": "Send follow-up"
+    },
+    {
+      "name": "question_follow_hint",
+      "value": "This question has expired. Your reply will be sent as a new message with the original question so the Agent can check whether it still applies."
+    },
+    {
+      "name": "question_source_image",
+      "value": "View related images"
+    },
+    {
+      "name": "question_source_context",
+      "value": "Jump to original question"
+    },
+    {
+      "name": "question_follow_sent",
+      "value": "Followed up below"
+    },
+    {
+      "name": "question_follow_sending",
+      "value": "Sending follow-up…"
+    },
+    {
+      "name": "question_follow_more",
+      "value": "Add follow-up"
+    },
+    {
+      "name": "snooze_task",
+      "value": "Snooze"
+    },
+    {
+      "name": "snooze_clear",
+      "value": "Unsnooze"
+    },
+    {
+      "name": "snooze_one_hour",
+      "value": "In 1 hour"
+    },
+    {
+      "name": "snooze_three_hours",
+      "value": "In 3 hours"
+    },
+    {
+      "name": "snooze_this_evening",
+      "value": "This evening"
+    },
+    {
+      "name": "snooze_tomorrow",
+      "value": "Tomorrow morning"
+    },
+    {
+      "name": "snooze_next_week",
+      "value": "Next Monday"
+    },
+    {
+      "name": "snooze_indefinite",
+      "value": "Someday"
+    },
+    {
+      "name": "snooze_custom",
+      "value": "Pick date & time"
+    },
+    {
+      "name": "snooze_invalid_time",
+      "value": "Choose a valid time within the next year"
+    },
+    {
+      "name": "session_compact",
+      "value": "Compact context"
+    },
+    {
+      "name": "session_compact_confirm",
+      "value": "Summarize conversation history to free up context window?"
+    },
+    {
+      "name": "session_compact_done",
+      "value": "Context compacted"
+    },
+    {
+      "name": "session_branches",
+      "value": "Branches"
+    },
+    {
+      "name": "branch_empty",
+      "value": "(Empty entry)"
+    },
+    {
+      "name": "session_info",
+      "value": "Task info"
+    },
+    {
+      "name": "usage_cost",
+      "value": "Cost"
+    },
+    {
+      "name": "usage_limits",
+      "value": "Rate limits"
+    },
+    {
+      "name": "usage_reset_action",
+      "value": "Reset quota (%d left)"
+    },
+    {
+      "name": "copy_path",
+      "value": "Copy path"
+    },
+    {
+      "name": "session_extra_dirs",
+      "value": "Additional directories"
+    },
+    {
+      "name": "extra_dir_exists",
+      "value": "Directory already added"
+    },
+    {
+      "name": "guest_leave",
+      "value": "Leave sharing"
+    },
+    {
+      "name": "guest_stop_sharing",
+      "value": "Stop sharing"
+    },
+    {
+      "name": "guest_leave_confirm",
+      "value": "You will no longer have access to this shared task. Leave now?"
+    },
+    {
+      "name": "guest_stop_sharing_confirm",
+      "value": "All members will lose access to this shared task. Stop sharing?"
+    },
+    {
+      "name": "session_share_remove",
+      "value": "Remove %s"
+    },
+    {
+      "name": "confirm",
+      "value": "Confirm"
+    },
+    {
+      "name": "photo",
+      "value": "Photo"
+    },
+    {
+      "name": "guest_create_invite",
+      "value": "Create & copy invite code"
+    },
+    {
+      "name": "guest_members",
+      "value": "Members (%d)"
+    },
+    {
+      "name": "guest_members_empty",
+      "value": "No other members yet"
+    },
+    {
+      "name": "reject",
+      "value": "Deny"
+    },
+    {
+      "name": "approve",
+      "value": "Allow"
+    },
+    {
+      "name": "role_user",
+      "value": "Member"
+    },
+    {
+      "name": "wallpaper_paper",
+      "value": "Paper"
+    },
+    {
+      "name": "wallpaper_mist",
+      "value": "Mist"
+    },
+    {
+      "name": "wallpaper_aurora",
+      "value": "Aurora"
+    },
+    {
+      "name": "wallpaper_dusk",
+      "value": "Dusk"
+    },
+    {
+      "name": "wallpaper_none",
+      "value": "None"
+    },
+    {
+      "name": "settings_classical_style",
+      "value": "Classical script"
+    },
+    {
+      "name": "classical_traditional",
+      "value": "Traditional"
+    },
+    {
+      "name": "classical_simplified",
+      "value": "Simplified"
+    },
+    {
+      "name": "settings_paired_desktop_version",
+      "value": "Paired desktop version"
+    },
+    {
+      "name": "settings_collaboration_group",
+      "value": "Collaboration & Sharing"
+    },
+    {
+      "name": "provider_shares_title",
+      "value": "Provider shares"
+    },
+    {
+      "name": "gift_card_title",
+      "value": "Redeem gift card"
+    },
+    {
+      "name": "settings_wallpaper",
+      "value": "Wallpaper"
+    },
+    {
+      "name": "settings_status_colors",
+      "value": "Color-blind friendly status"
+    },
+    {
+      "name": "settings_voice",
+      "value": "Voice & Dictionary"
+    },
+    {
+      "name": "settings_developer",
+      "value": "Developer"
+    },
+    {
+      "name": "settings_filing_label",
+      "value": "ICP Filing"
+    },
+    {
+      "name": "settings_filing_value",
+      "value": "Configured before CN release"
+    },
+    {
+      "name": "account_delete_title",
+      "value": "Delete account"
+    },
+    {
+      "name": "account_delete_done",
+      "value": "Account deletion confirmed"
+    },
+    {
+      "name": "account_delete_warning",
+      "value": "Deleting your account permanently removes your profile, cloud settings, and shared memberships. This cannot be undone."
+    },
+    {
+      "name": "account_delete_unavailable",
+      "value": "Account deletion is currently unavailable for this account"
+    },
+    {
+      "name": "account_delete_target",
+      "value": "Verification target: %s"
+    },
+    {
+      "name": "account_delete_send_code",
+      "value": "Send verification code"
+    },
+    {
+      "name": "account_delete_code_sent",
+      "value": "Code sent to %s"
+    },
+    {
+      "name": "account_delete_code_placeholder",
+      "value": "Enter 6-digit code"
+    },
+    {
+      "name": "account_delete_ack",
+      "value": "I understand account deletion is permanent"
+    },
+    {
+      "name": "account_delete_confirm_btn",
+      "value": "Permanently delete account"
+    },
+    {
+      "name": "gift_card_redeemed",
+      "value": "Gift card redeemed"
+    },
+    {
+      "name": "gift_card_hint",
+      "value": "Enter a Cindy gift card code to redeem personal credits."
+    },
+    {
+      "name": "gift_card_placeholder",
+      "value": "Enter gift card code"
+    },
+    {
+      "name": "gift_card_preview",
+      "value": "Check code"
+    },
+    {
+      "name": "gift_card_redeem",
+      "value": "Redeem"
+    },
+    {
+      "name": "wallpaper_motion",
+      "value": "Wallpaper motion"
+    },
+    {
+      "name": "wallpaper_motion_subtle",
+      "value": "Subtle motion"
+    },
+    {
+      "name": "wallpaper_motion_still",
+      "value": "Still"
+    },
+    {
+      "name": "voice_speaker_filter",
+      "value": "Speaker filter"
+    },
+    {
+      "name": "voice_language",
+      "value": "Recognition language"
+    },
+    {
+      "name": "voice_auto_send",
+      "value": "Auto-send dictated text"
+    },
+    {
+      "name": "voice_speaker_filter_hint",
+      "value": "Prioritizes the primary speaker voice in noisy environments to reduce unintended pickup."
+    },
+    {
+      "name": "voice_dict_term_placeholder",
+      "value": "Standard term"
+    },
+    {
+      "name": "voice_dict_aliases_placeholder",
+      "value": "Aliases (comma-separated, optional)"
+    },
+    {
+      "name": "voice_dict_add",
+      "value": "Add term"
+    },
+    {
+      "name": "provider_shares_pick",
+      "value": "Pick provider to share"
+    },
+    {
+      "name": "provider_shares_empty",
+      "value": "No online computers to manage provider shares"
+    },
+    {
+      "name": "provider_shares_needs_update",
+      "value": "Update Cindy Desktop on this computer to manage shares"
+    },
+    {
+      "name": "provider_shares_add",
+      "value": "Share another provider"
+    },
+    {
+      "name": "provider_shares_none",
+      "value": "No shareable providers on this computer"
+    },
+    {
+      "name": "provider_shares_requests",
+      "value": "Pending requests"
+    },
+    {
+      "name": "developer_cache_cleared",
+      "value": "Local cache cleared"
+    },
+    {
+      "name": "developer_local_logs",
+      "value": "Local diagnostic logs"
+    },
+    {
+      "name": "developer_clear_cache",
+      "value": "Clear local cache"
+    },
+    {
+      "name": "peer_update_title",
+      "value": "Desktop update"
+    },
+    {
+      "name": "session_import_title",
+      "value": "Import sessions"
+    },
+    {
+      "name": "schedule_cadence_presets",
+      "value": "Quick cadence"
+    },
+    {
+      "name": "schedule_preset_hourly",
+      "value": "Hourly"
+    },
+    {
+      "name": "schedule_preset_daily",
+      "value": "Daily 09:00"
+    },
+    {
+      "name": "schedule_preset_weekdays",
+      "value": "Weekdays 09:00"
+    },
+    {
+      "name": "schedule_preset_weekly",
+      "value": "Mondays 09:00"
+    },
+    {
+      "name": "schedule_workspace_placeholder",
+      "value": "Workspace directory (optional)"
+    },
+    {
+      "name": "schedule_model_placeholder",
+      "value": "Model override (optional)"
+    },
+    {
+      "name": "device_machine_status",
+      "value": "Live machine status"
+    },
+    {
+      "name": "device_memory",
+      "value": "Memory (avail / total)"
+    },
+    {
+      "name": "device_disk_free",
+      "value": "Disk free"
+    },
+    {
+      "name": "device_running_tasks",
+      "value": "Running tasks"
+    },
+    {
+      "name": "peer_update_busy_warning",
+      "value": "Tasks or background jobs are currently running on this computer. Updating now will restart Cindy and interrupt them. Continue?"
+    },
+    {
+      "name": "peer_update_confirm_body",
+      "value": "Update Cindy on this computer to %s and relaunch?"
+    },
+    {
+      "name": "peer_update_install",
+      "value": "Download & install update"
+    },
+    {
+      "name": "peer_update_started",
+      "value": "Update triggered on computer"
+    },
+    {
+      "name": "peer_update_unsupported",
+      "value": "Remote update is not supported on this computer version"
+    },
+    {
+      "name": "peer_update_target_version",
+      "value": "Available version"
+    },
+    {
+      "name": "peer_update_up_to_date",
+      "value": "Up to date"
+    },
+    {
+      "name": "peer_update_in_progress",
+      "value": "Downloading or relaunching…"
+    },
+    {
+      "name": "peer_update_auto_idle",
+      "value": "Auto-relaunch when idle"
+    },
+    {
+      "name": "session_import_done",
+      "value": "Imported %d session(s)"
+    },
+    {
+      "name": "session_import_unsupported",
+      "value": "Remote session import is not supported on this computer"
+    },
+    {
+      "name": "session_import_empty",
+      "value": "No external sessions found to import"
+    },
+    {
+      "name": "session_import_action",
+      "value": "Import selected (%d)"
+    },
+    {
+      "name": "schedule_run_detail",
+      "value": "Run details"
+    },
+    {
+      "name": "schedule_run_status",
+      "value": "Status"
+    },
+    {
+      "name": "schedule_run_started",
+      "value": "Started"
+    },
+    {
+      "name": "schedule_run_finished",
+      "value": "Finished"
+    },
+    {
+      "name": "schedule_run_open_task",
+      "value": "Open task"
+    },
+    {
+      "name": "group_invite_revoked",
+      "value": "Invite link revoked"
+    },
+    {
+      "name": "group_avatar_updated",
+      "value": "Group avatar updated"
+    },
+    {
+      "name": "group_edit_topic",
+      "value": "Edit topic"
+    },
+    {
+      "name": "group_edit_description",
+      "value": "Edit description"
+    },
+    {
+      "name": "group_assistant_toggle",
+      "value": "Cindy in group"
+    },
+    {
+      "name": "group_change_avatar",
+      "value": "Change group avatar"
+    },
+    {
+      "name": "group_reset_avatar",
+      "value": "Reset avatar"
+    },
+    {
+      "name": "group_revoke_invite",
+      "value": "Revoke invite link"
+    },
+    {
+      "name": "plugin_readme",
+      "value": "Documentation (README)"
+    },
+    {
+      "name": "plugin_settings",
+      "value": "Plugin settings & setup"
+    },
+    {
+      "name": "plugin_readme_empty",
+      "value": "No README available for this plugin"
+    },
+    {
+      "name": "plugin_permissions",
+      "value": "Permissions"
+    },
+    {
+      "name": "plugin_tools",
+      "value": "Tools (%d)"
+    },
+    {
+      "name": "task_plugins_empty",
+      "value": "No plugins active for this task"
+    },
+    {
+      "name": "task_plugins_manage",
+      "value": "Manage plugins on computer"
+    },
+    {
+      "name": "companion_profile_title",
+      "value": "Companion profile"
+    },
+    {
+      "name": "companion_memory_title",
+      "value": "Memories"
+    },
+    {
+      "name": "companion_memory_search",
+      "value": "Search memories"
+    },
+    {
+      "name": "companion_memory_empty",
+      "value": "No saved memories yet"
+    },
+    {
+      "name": "companion_memory_disabled",
+      "value": "Memory is turned off for this companion; saved memories remain readable"
+    },
+    {
+      "name": "companion_memory_edit",
+      "value": "Edit memory"
+    },
+    {
+      "name": "companion_memory_delete",
+      "value": "Delete memory"
+    },
+    {
+      "name": "companion_memory_title_label",
+      "value": "Title"
+    },
+    {
+      "name": "companion_memory_body_label",
+      "value": "Content"
+    },
+    {
+      "name": "companion_artifacts_title",
+      "value": "Artifacts & files"
+    },
+    {
+      "name": "companion_artifacts_empty",
+      "value": "No artifacts yet"
+    },
+    {
+      "name": "companion_home_switch_title",
+      "value": "Switch home computer"
+    },
+    {
+      "name": "companion_home_switch_desc",
+      "value": "Choose another online computer to host this companion"
+    },
+    {
+      "name": "companion_home_switch_empty",
+      "value": "No other online computers available"
+    },
+    {
+      "name": "companion_home_switch_done",
+      "value": "Switched to target computer"
+    },
+    {
+      "name": "companion_import_title",
+      "value": "Import companion"
+    },
+    {
+      "name": "companion_import_entry",
+      "value": "Import from local assistant"
+    },
+    {
+      "name": "companion_import_empty",
+      "value": "No importable local assistants found on this computer"
+    },
+    {
+      "name": "companion_import_takeover",
+      "value": "Take over original assistant channels"
+    },
+    {
+      "name": "companion_import_submit",
+      "value": "Start import"
+    },
+    {
+      "name": "companion_import_done",
+      "value": "Import complete"
+    },
+    {
+      "name": "companion_import_open",
+      "value": "Open companion"
+    },
+    {
+      "name": "voice_call_settings_title",
+      "value": "Voice call settings"
+    },
+    {
+      "name": "voice_call_mode_label",
+      "value": "Call mode"
+    },
+    {
+      "name": "voice_call_mode_global",
+      "value": "Follow computer default"
+    },
+    {
+      "name": "voice_call_mode_realtime",
+      "value": "Realtime voice"
+    },
+    {
+      "name": "voice_call_mode_speech",
+      "value": "Speech turn-based"
+    },
+    {
+      "name": "voice_call_model_label",
+      "value": "Voice model"
+    },
+    {
+      "name": "voice_call_voice_label",
+      "value": "Voice"
+    },
+    {
+      "name": "voice_call_custom_voice",
+      "value": "Custom voice ID"
+    },
+    {
+      "name": "voice_call_reset_override",
+      "value": "Reset to computer default"
+    },
+    {
+      "name": "voice_call_transcript_empty",
+      "value": "Live captions and call transcript will appear here"
+    },
+    {
+      "name": "voice_call_role_you",
+      "value": "You"
+    },
+    {
+      "name": "off",
+      "value": "Off"
+    }
+  ]
+}

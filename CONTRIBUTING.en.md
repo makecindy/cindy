@@ -58,15 +58,19 @@ does not duplicate them.
 See [Desktop development, launch, and verification](docs/dev-rules/desktop-development.md)
 for startup, region selection, safe restarts, and verification commands.
 
-### Mobile
+### iOS and Android
 
 See [Mobile development, simulators, and verification](docs/dev-rules/mobile-development.md)
 for simulators, native rebuilds, and verification commands.
 
+### HarmonyOS phones
+
+Open `apps/harmony` in DevEco Studio. The [native HarmonyOS development guide](docs/dev-rules/harmony-development.md) covers dependencies, emulator installation, signed-device checks and public test evidence.
+
 ### Verification
 
 Choose checks according to the risk-tiering principles in [AGENTS.md](AGENTS.md).
-Use the desktop and mobile commands defined by their respective development
+Use the client-specific commands defined by the respective development
 rules. When a change touches the database, protocol, endpoints, mobile scopes,
 or another specialized area, read the applicable rules and run their checks as
 well. Every pull request must state the commands that were run and their results;

@@ -25,7 +25,7 @@ import {
   parsePluginQuotaWindowLabel,
   selectPluginWindowsForModel,
 } from '@cindy/maker-shared/plugin-engine-quota';
-import { isPluginEngineProviderId, isPluginEngineSessionKind, PLUGIN_ENGINE_PROVIDER_PREFIX } from './pluginEngines';
+import { isPluginEngineProviderId, isPluginEngineSessionKind, PLUGIN_ENGINE_PROVIDER_PREFIX } from './pluginEngineIdentity';
 
 type Reader = Partial<Pick<MobileMakerTransport, "getPluginEngineUsage">> & Pick<
   MobileMakerTransport,
