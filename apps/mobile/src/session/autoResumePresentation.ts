@@ -1,7 +1,19 @@
+import type { RemoteSessionReconnectAttempt } from './remoteSessionStore';
 import type { ContinuationInFlightProjectionCapability } from '@/session/types';
+import { readModelRecoveryAction, type ModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
 
-/** 对齐桌面 USAGE_LIMIT_RESET_AUTO_RESUME_REASON(apps/desktop/src/shared/agentInputQueue.ts)。 */
+export function remoteRetryLabelKey({ kind }: RemoteSessionReconnectAttempt) {
+  switch (kind) {
+    case 'retry': return 'chat.routeRecovery.retrying';
+    case 'overload': return 'session.screen.modelBusyRetrying';
+    case 'rate-limit': return 'session.screen.rateLimitRetrying';
+    default: return 'session.screen.networkReconnecting';
+  }
+}
+
+/** 对齐桌面 USAGE_LIMIT_RESET_AUTO_RESUME_REASON / NETWORK_RECOVERY_AUTO_RESUME_REASON。 */
 const USAGE_LIMIT_RESET_REASON = 'usage-limit-reset';
+const NETWORK_RECOVERY_REASON = 'network-recovery';
 
 export type MobileAutoResumeAgentSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';
 
@@ -46,8 +58,11 @@ function readGroupSwitch(value: unknown): MobileAutoResumeGroupSwitch | undefine
 }
 
 export interface MobileAutoResumeInfo {
+  recoveryAction?: ModelRecoveryAction;
   /** 账号用量上限重置后自动继续(不是重连:不展示重试次数)。 */
   usageLimitReset?: boolean;
+  /** 断网/远端设备恢复后自动继续。 */
+  networkRecovery?: boolean;
   geminiInputRetry?: true;
   /** 供应商组自动换电脑后继续(与 usageLimitReset 同时出现)。 */
   agentSwitch?: MobileAutoResumeAgentSwitch;
@@ -78,16 +93,21 @@ export function readMobileAutoResumeInfo(data?: Record<string, unknown>): Mobile
   const number = (value: unknown) =>
     typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
   const usageLimitReset = data?.reason === USAGE_LIMIT_RESET_REASON;
-  const attempt = usageLimitReset ? undefined : number(data?.attempt);
-  const maxAttempts = usageLimitReset ? undefined : number(data?.maxAttempts);
-  const sessionTotal = usageLimitReset ? undefined : number(data?.sessionTotal);
+  const networkRecovery = data?.reason === NETWORK_RECOVERY_REASON;
+  const recoveryAction = readModelRecoveryAction(data?.recoveryAction);
+  const suppressAttempts = usageLimitReset || networkRecovery || recoveryAction === 'switch-source';
+  const attempt = suppressAttempts ? undefined : number(data?.attempt);
+  const maxAttempts = suppressAttempts ? undefined : number(data?.maxAttempts);
+  const sessionTotal = suppressAttempts || recoveryAction ? undefined : number(data?.sessionTotal);
   const agentSwitch = readAgentSwitch(data?.agentSwitch);
   const agentReconnect = readAgentReconnect(data?.agentReconnect);
   const groupSwitch = readGroupSwitch(data?.groupSwitch);
   const groupSwitchPending = readGroupSwitch(data?.groupSwitchPending);
   return {
+    ...(recoveryAction ? { recoveryAction } : {}),
     ...(data?.geminiInputRetry === true ? { geminiInputRetry: true as const } : {}),
     ...(usageLimitReset ? { usageLimitReset: true } : {}),
+    ...(networkRecovery ? { networkRecovery: true } : {}),
     ...(agentSwitch ? { agentSwitch } : {}),
     ...(agentReconnect ? { agentReconnect } : {}),
     ...(groupSwitch ? { groupSwitch } : {}),
@@ -129,6 +149,8 @@ export function getMobileAutoResumePresentation(
   const hasProgress = info.attempt !== undefined && info.maxAttempts !== undefined;
   const hasInterruptionContext =
     info.usageLimitReset === true ||
+    info.networkRecovery === true ||
+    info.recoveryAction !== undefined ||
     data?.live === true ||
     info.error !== undefined ||
     hasProgress ||

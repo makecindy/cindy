@@ -19,7 +19,7 @@ import {
  * （测试用 `setCurrentDbClient` 注入内存 db，见 __tests__）。
  */
 
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 
 import type {
   AgentKind,
@@ -42,6 +42,7 @@ import {
 } from '@cindy/model-providers';
 
 import { getDbClient } from '../localDb/client/current.js';
+import { drizzleForWrite } from '../localDb/client/drizzleProxy.js';
 import { customProviders } from '../localDb/schema.js';
 
 /** provider id slug 规则（与 safeStorage key 名 `provider_key_<id>_<agent>` 合法字符对齐）。 */
@@ -1014,6 +1015,33 @@ export async function listCustomProviders(): Promise<CustomProviderConfig[]> {
   return rows.map(rowToConfig);
 }
 
+/**
+ * The exact row each config was read from. A migration that must scrub plaintext headers
+ * uses it to CAS its UPDATE: a concurrent edit (the desktop renaming the provider, say) makes
+ * the write match zero rows instead of silently overwriting the newer values.
+ */
+export interface CustomProviderRowIdentity {
+  name: string;
+  runtimes: string;
+  auth: string | null;
+  updatedAt: number;
+}
+
+/** List configs together with the raw row identity for migration CAS writes. */
+export async function listCustomProvidersWithRowIdentity(): Promise<
+  Array<{ config: CustomProviderConfig; identity: CustomProviderRowIdentity }>
+> {
+  const db = getDbClient().drizzle;
+  const rows = await db
+    .select()
+    .from(customProviders)
+    .orderBy(asc(customProviders.sortOrder), asc(customProviders.createdAt));
+  return rows.map((row) => ({
+    config: rowToConfig(row),
+    identity: { name: row.name, runtimes: row.runtimes, auth: row.auth, updatedAt: row.updatedAt },
+  }));
+}
+
 /** 取单个；不存在返回 null。 */
 export async function getCustomProvider(id: string): Promise<CustomProviderConfig | null> {
   const db = getDbClient().drizzle;
@@ -1058,11 +1086,18 @@ export async function updateCustomProvider(
   id: string,
   config: CustomProviderConfig,
   now: number = Date.now(),
+  options?: { assertWritable?: () => void; expectedRow?: CustomProviderRowIdentity },
 ): Promise<CustomProviderConfig | null> {
-  const db = getDbClient().drizzle;
+  const dbClient = getDbClient();
+  const db = dbClient.drizzle;
+  // The scoped builder binds the guard as WorkerThreadTransport's dispatch-time preSend, so a
+  // proxy write that is still queued refuses before its SQL leaves the main process.
+  const writer = options?.assertWritable ? drizzleForWrite(dbClient, options.assertWritable) : db;
+  const expected = options?.expectedRow;
   for (let attempt = 0; attempt < 3; attempt++) {
     const existing = await db.select().from(customProviders).where(eq(customProviders.id, id)).get();
     if (!existing) return null;
+    options?.assertWritable?.();
     const previous = rowToConfig(existing);
     const c = invalidateEditedProviderMetadata(previous, normalizeConfig({ ...config, id }));
     const nativeAccount = previous.auth?.native === 'codex' || c.auth?.native === 'codex';
@@ -1076,7 +1111,20 @@ export async function updateCustomProvider(
           && models.get(model.id)?.supportsUltrafastMode === true,
       }));
     }
-    const result = await db
+    const expectedConditions = expected
+      ? [
+          eq(customProviders.name, expected.name),
+          eq(customProviders.runtimes, expected.runtimes),
+          expected.auth === null
+            ? isNull(customProviders.auth)
+            : eq(customProviders.auth, expected.auth),
+          eq(customProviders.updatedAt, expected.updatedAt),
+        ]
+      : [];
+    // Same turn as the dispatch: in-process clients execute right after this, and a queued
+    // proxy write rechecks through its bound preSend before the SQL is sent.
+    options?.assertWritable?.();
+    const result = await writer
       .update(customProviders)
       .set({
         name: c.name,
@@ -1085,10 +1133,17 @@ export async function updateCustomProvider(
         updatedAt: nextUpdatedAt(now, existing.updatedAt),
       })
       .where(nativeAccount
-        ? and(eq(customProviders.id, id), eq(customProviders.updatedAt, existing.updatedAt))
-        : eq(customProviders.id, id))
+        ? and(eq(customProviders.id, id), eq(customProviders.updatedAt, existing.updatedAt), ...expectedConditions)
+        : and(eq(customProviders.id, id), ...expectedConditions))
       .run();
-    if (!nativeAccount || result.changes === 1) return c;
+    if (result.changes === 1) return c;
+    if (expected) {
+      // Another writer replaced the row we read (a desktop rename during the header migration,
+      // say). Keep its values and answer with the newest row instead of overwriting it.
+      const latest = await db.select().from(customProviders).where(eq(customProviders.id, id)).get();
+      return latest ? rowToConfig(latest) : null;
+    }
+    if (!nativeAccount) return c;
     // A discovery/revocation raced this write. Merge against the latest grant.
   }
   throw new Error('Provider changed while saving settings; retry the update');

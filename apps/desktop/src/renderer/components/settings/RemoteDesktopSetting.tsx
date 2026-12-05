@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import type { WindowsDesktopSupport } from '../../../shared/remoteDesktop';
+import type { DesktopLocalState, WindowsDesktopSupport } from '../../../shared/remoteDesktop';
 import { Button } from '@/components/ui/button';
+import { SettingsRow } from '@/components/ui/settings-rows';
 import { Switch } from '@/components/ui/switch';
 import { extractIpcError } from '../../utils/ipcError';
 import { RemoteDesktopPermissions } from './RemoteDesktopPermissions';
@@ -18,6 +19,8 @@ export function RemoteDesktopSetting() {
   const [enabled, setEnabled] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
+  const [daemonSession, setDaemonSession] = useState<DesktopLocalState['daemonSession']>();
+  const [disconnectFailed, setDisconnectFailed] = useState(false);
   const revision = useRef(0);
   const changing = useRef(false);
   const refreshStatus = useRef<() => void>(undefined);
@@ -36,6 +39,8 @@ export function RemoteDesktopSetting() {
           if (current === revision.current) {
             setEnabled(state.enabled);
             setWindowsSupport(state.windowsSupport);
+            setDaemonSession(state.daemonSession);
+            if (!state.daemonSession) setDisconnectFailed(false);
           }
         })
         .catch(() => {
@@ -98,6 +103,38 @@ export function RemoteDesktopSetting() {
           }}
         />
       </div>
+      {daemonSession && (
+        <SettingsRow
+          title={t(daemonSession === 'controlling' ? 'remoteDesktop.beingControlled' : 'remoteDesktop.beingViewed')}
+          hint={disconnectFailed ? <span role="alert">{t('remoteDesktop.viewer.disconnectFailed')}</span> : undefined}
+          trailing={
+            <Button
+              variant="secondary"
+              disabled={busy}
+              data-settings-search-action="Disconnect the active remote desktop session without changing settings"
+              onClick={() => {
+                if (changing.current) return;
+                const current = ++revision.current;
+                changing.current = true;
+                setBusy(true);
+                setDisconnectFailed(false);
+                void window.electronAPI.remoteDesktop.stop()
+                  .catch(() => {
+                    if (revision.current === current) setDisconnectFailed(true);
+                  })
+                  .finally(() => {
+                    if (revision.current !== current) return;
+                    changing.current = false;
+                    setBusy(false);
+                    refreshStatus.current?.();
+                  });
+              }}
+            >
+              {t('remoteDesktop.disconnect')}
+            </Button>
+          }
+        />
+      )}
       {enabled && windowsSupport && (
         <div className="flex items-center justify-between gap-4 border-t border-[var(--border-default)] pt-3">
           <div className="flex flex-col gap-1">

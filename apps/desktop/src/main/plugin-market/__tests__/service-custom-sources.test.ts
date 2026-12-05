@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { trackPluginEngineSession } from '../../cindy-brain/pluginHarnesses.js';
 import { createGhostBackgroundRefresh } from '../../cindy-brain/ghostBackgroundRefresh.js';
 import { emptyPluginInstanceRegistry } from '../../cindy-brain/pluginInstanceRegistry.js';
 import type { InstalledGhost } from '../../../shared/ghost.js';
@@ -2644,6 +2645,81 @@ describe('PluginMarketService 自定义市场 detail/install', () => {
     });
     return { h, pluginId, sourceKey };
   }
+
+  it.each(['installed', 'failed', 'superseded'] as const)(
+    'keeps the reviewed custom archive until the delayed attempt is %s',
+    async (outcome) => {
+      const { h, pluginId } = await installedAlphaWithUpdate({});
+      const detail = await h.service.detail(pluginId);
+      const onProgress = vi.fn();
+      const prompt = Object.assign(vi.fn(async () => true), {
+        requestOutcome: vi.fn(async () => 'defer' as const),
+      });
+      let turnRunning = true;
+      const untrack = trackPluginEngineSession('alpha', { isTurnRunning: () => turnRunning });
+      const schedule = () => h.service.install(pluginId, {
+        expectedManifest: detail.manifest,
+        expectedReleaseId: detail.releaseId,
+        expectedInstalledApproval: APPROVED_INSTALL_TOKEN,
+      }, { consent: { prompt, initiator: 'user' }, onProgress });
+      try {
+        expect((await schedule()).deferred).toBe(true);
+        const reviewed = runtime.inspect.mock.lastCall?.[0] as string;
+        expect(fs.existsSync(reviewed)).toBe(true);
+        const bytes = fs.readFileSync(reviewed);
+        expect(runtime.install).not.toHaveBeenCalled();
+        onProgress.mockClear();
+
+        const install = runtime.install.getMockImplementation()!;
+        let finishStarted: (() => void) | undefined;
+        const started = new Promise<void>(resolve => { finishStarted = resolve; });
+        let unblock: (() => void) | undefined;
+        const blocked = new Promise<void>(resolve => { unblock = resolve; });
+        runtime.install.mockImplementationOnce(async (archive, options) => {
+          if (outcome === 'superseded') finishStarted?.();
+          expect(archive).toBe(reviewed);
+          expect(fs.readFileSync(archive)).toEqual(bytes);
+          if (outcome === 'failed') throw new Error('local installation rejected');
+          if (outcome === 'superseded') {
+            await blocked;
+          }
+          options.beforeRuntimeStopInLock?.();
+          return install(archive, options);
+        });
+
+        turnRunning = false;
+        const drain = h.service.drainDeferredManualUpgrades('alpha');
+        if (outcome === 'superseded') {
+          await Promise.race([started, drain]);
+          try {
+            turnRunning = true;
+            expect((await schedule()).deferred).toBe(true);
+            const replacement = runtime.inspect.mock.lastCall?.[0] as string;
+            expect(replacement).not.toBe(reviewed);
+            expect(fs.existsSync(reviewed)).toBe(true);
+          } finally {
+            turnRunning = false;
+            unblock?.();
+            await drain;
+          }
+          expect(h.ledger.installationForGhost('alpha')?.version).toBe('1.0.0');
+          expect(h.service.pendingManualUpgradeCount()).toBe(1);
+          await h.service.drainDeferredManualUpgrades('alpha');
+        } else {
+          await drain;
+          expect(runtime.inspect).toHaveBeenCalledTimes(1);
+        }
+        expect(fs.existsSync(reviewed)).toBe(false);
+        expect(h.service.pendingManualUpgradeCount()).toBe(0);
+        expect(h.ledger.installationForGhost('alpha')?.version).toBe(outcome === 'failed' ? '1.0.0' : '2.0.0');
+        const failed = onProgress.mock.calls.some(([progress]) => progress.download.phase === 'failed');
+        expect(failed).toBe(outcome === 'failed');
+      } finally {
+        untrack();
+        h.service.disposeIdleUpgradeGate();
+      }
+    },
+  );
 
   /* 测试价值（PR #12731 维护者评审 06:33 第 2 条：已知实际来源变化时，后台不能沿用旧来源的批准装入新来源）
    * - 生产入口与可观察结果：PluginMarketService.snapshot（后台自动更新）与 install（显式更新）；runtime.install

@@ -15,15 +15,16 @@ import {
 } from "@cindy/maker-shared/project-alias-sync";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, Keyboard, Pressable, StyleSheet, View } from "react-native";
-import { Archive, ArchiveRestore, ChevronDown, FolderMinus, Pencil, Check, Monitor } from "lucide-react-native";
+import { Archive, ArchiveRestore, ChevronDown, FolderMinus, Pencil, Check } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import * as Clipboard from "expo-clipboard";
 import {
+  HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED,
   PROJECT_ALIASES_GET_CHANNEL,
   isProjectImage,
   isProjectImageDraft,
   PROJECT_EMOJIS,
-  PROJECT_SYMBOLS,
+  hostProjectSymbols,
   PROJECT_ICON_COLORS,
   parseProjectSymbol,
   parseProjectLetters,
@@ -35,11 +36,14 @@ import {
   defaultProjectLetters,
   defaultProjectColor,
   resolveProjectIcon,
+  resolveProjectNotificationsMuted,
   resolveProjectSettingsNamePatch,
   projectAliasComparisonKey,
   validProjectIcon,
 } from "@cindy/maker-shared/project-alias-sync";
+import { SettingsGroup, SettingsSwitchRow } from "./SettingsGroupRows";
 import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { LinkedMobileDeviceIcon } from "@/device-link/MobileDeviceIcon";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -183,6 +187,9 @@ export function ProjectSettingsSheet({
   const [initialDirectories, setInitialDirectories] = useState<
     readonly ProjectDirectory[]
   >([]);
+  const [notificationsMuted, setNotificationsMuted] = useState(false);
+  const [initialNotificationsMuted, setInitialNotificationsMuted] =
+    useState(false);
   const [icon, setIcon] = useState<string | null>(null);
   const [initial, setInitial] = useState<{
     name: string;
@@ -207,6 +214,9 @@ export function ProjectSettingsSheet({
       const roots = resolveProjectDirectories(snapshot, projectKey) ?? [];
       setDirectories(roots);
       setInitialDirectories(roots);
+      const muted = resolveProjectNotificationsMuted(snapshot, projectKey);
+      setNotificationsMuted(muted);
+      setInitialNotificationsMuted(muted);
     }
   }, [snapshot, initial, title, projectKey]);
   const initializedCreationKey = useRef(projectKey);
@@ -229,6 +239,7 @@ export function ProjectSettingsSheet({
     const savedIcon = resolveProjectIcon(snapshot, projectKey);
     const savedDirectories =
       resolveProjectDirectories(snapshot, projectKey) ?? [];
+    const savedMuted = resolveProjectNotificationsMuted(snapshot, projectKey);
     if (directory) {
       setName((current) =>
         !current.trim() || !nameEdited.current
@@ -242,9 +253,21 @@ export function ProjectSettingsSheet({
         ? savedDirectories
         : current,
     );
+    setNotificationsMuted((current) =>
+      current === initialNotificationsMuted ? savedMuted : current,
+    );
     setInitial({ name: savedName, icon: savedIcon });
     setInitialDirectories(savedDirectories);
-  }, [create, projectKey, directory, snapshot, initial, initialDirectories]);
+    setInitialNotificationsMuted(savedMuted);
+  }, [
+    create,
+    projectKey,
+    directory,
+    snapshot,
+    initial,
+    initialDirectories,
+    initialNotificationsMuted,
+  ]);
   const [stage, setStage] = useState<"profile" | "icon">("profile");
   const [mode, setMode] = useState<"symbols" | "emoji" | "letters" | "image">(
     "symbols",
@@ -281,6 +304,9 @@ export function ProjectSettingsSheet({
       mounted.current = false;
     };
   }, []);
+  const canEditMute =
+    (snapshot?.settingsVersion ?? 0) >=
+    HOST_PROJECT_SETTINGS_VERSION_NOTIFICATIONS_MUTED;
   const available =
     !!initial && (snapshot?.settingsVersion ?? 0) >= (create ? 6 : 2);
   const dirty =
@@ -288,6 +314,7 @@ export function ProjectSettingsSheet({
     ((create && (!!directory.trim() || !!repositoryUrl.trim())) ||
       name.trim() !== initial.name ||
       icon !== initial.icon ||
+      (canEditMute && notificationsMuted !== initialNotificationsMuted) ||
       JSON.stringify(directories) !== JSON.stringify(initialDirectories));
   const disabled = busy || imageBusy || !available;
   const close = () => {
@@ -335,6 +362,7 @@ export function ProjectSettingsSheet({
     const value: {
       name?: string;
       icon?: string | null;
+      notificationsMuted?: boolean;
       directories?: readonly ProjectDirectory[];
     } = {};
     const nextName = resolveProjectSettingsNamePatch({
@@ -347,6 +375,9 @@ export function ProjectSettingsSheet({
     });
     if (nextName !== undefined) value.name = nextName;
     if (icon !== initial!.icon) value.icon = icon;
+    if (canEditMute && notificationsMuted !== initialNotificationsMuted) {
+      value.notificationsMuted = notificationsMuted;
+    }
     if (
       (create &&
         resolveProjectDirectories(snapshot, projectKey) === undefined) ||
@@ -519,7 +550,7 @@ export function ProjectSettingsSheet({
     (mode === "emoji" &&
       !!customEmoji &&
       (!validProjectIcon(customEmoji) || customEmoji.includes(":")));
-  const symbols = PROJECT_SYMBOLS.filter((item) =>
+  const symbols = hostProjectSymbols(snapshot?.settingsVersion).filter((item) =>
     `${item.name} ${item.keywords}`
       .toLowerCase()
       .includes(query.toLowerCase().trim()),
@@ -735,7 +766,12 @@ export function ProjectSettingsSheet({
               )}
               <View style={styles.location}>
                 <View style={styles.computer}>
-                  <Monitor size={iconSize.md} color={colors.textSecondary} />
+                  <LinkedMobileDeviceIcon
+                    deviceId={deviceId}
+                    name={deviceName}
+                    size={iconSize.md}
+                    color={colors.textSecondary}
+                  />
                   <Text style={[styles.note, noteColor]}>
                     {deviceName || label("thisComputer")}
                   </Text>
@@ -788,6 +824,17 @@ export function ProjectSettingsSheet({
                   }
                 />)}
               </View>
+              {canEditMute && (
+                <SettingsGroup footer={label("muteNotificationsHint")}>
+                  <SettingsSwitchRow
+                    label={label("muteNotifications")}
+                    value={notificationsMuted}
+                    onValueChange={setNotificationsMuted}
+                    disabled={disabled}
+                    switchTestID="projectSettings.muteNotificationsSwitch"
+                  />
+                </SettingsGroup>
+              )}
               {!create && directory && !projectKey.startsWith("remote:") ? (
                 <View
                   style={[styles.manageSection, { borderTopColor: colors.border }]}

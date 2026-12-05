@@ -15,7 +15,7 @@ import { createInteractionBroker } from './agent/interactions.mjs';
 import { OwnerSessionStorage } from '../../desktop/src/main/localDb/sessionStorageAdapter.ts';
 import { setCurrentDbClient, clearCurrentDbClient, getCurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.ts';
 import { createDbClientForHandle } from '../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
-import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, mediaRefs, sessionPrRefs, migrationMeta } from '../../desktop/src/main/localDb/schema.ts';
+import { sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, mediaRefs, sessionPrRefs, migrationMeta, pluginTaskRequests } from '../../desktop/src/main/localDb/schema.ts';
 
 const row = (id, extra = {}) => ({ id, title: id, agentKind: 'claude-code', model: 'm', workDir: `/w/${id}`, updatedAt: 1, ...extra });
 
@@ -165,7 +165,7 @@ test('Host input queue enforces worktree-provisioning lock, blocks direct send, 
 function sessionListDb(t) {
   const sqlite = new Database(':memory:');
   t.after(() => { if (sqlite.open) sqlite.close(); });
-  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles]) {
+  for (const table of [sessions, messages, taskTags, sessionTaskTags, orcaWorkers, orcaTeams, botSessionLinks, botProfiles, pluginTaskRequests]) {
     sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table))
       .map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
   }
@@ -252,6 +252,25 @@ test('Host message writes invalidate the shared list cache and retain clear/idem
   await assert.rejects(write('task', { ...message, clientId: 'stale' }, { expectedClearBoundaryMs: null }), /REMOTE_OPTIMISTIC_INPUT_CLEARED/);
   const current = await write('task', { ...message, clientId: 'after-clear' }, { expectedClearBoundaryMs: 100 });
   assert.equal(current.clientId, 'after-clear');
+});
+
+// Unit, real Host write and SQL: a late scheduler message cannot hide the
+// manual turn that already won the authoritative task-list projection.
+test('late scheduler input publishes the current user origin on Host', async (t) => {
+  const { sqlite, db } = sessionListDb(t);
+  sqlite.exec(`CREATE UNIQUE INDEX message_delivery ON messages(session_id,client_id);
+    INSERT INTO sessions(id,source,status,created_at,updated_at) VALUES ('task','desktop','active',0,1)`);
+  const owner = { client: createDbClientForHandle({ db: sqlite, drizzle: db }), userId: 'isolated', clientEpoch: 1 };
+  const events = [];
+  const write = createHostMessageStore({ getOwner: () => owner, publish: event => events.push(event) });
+  await write('task', { clientId: 'human', role: 'user', content: 'manual', createdAt: 3 });
+  await write('task', { clientId: 'answer', role: 'assistant', content: 'reply', createdAt: 4 });
+  await write('task', { clientId: 'old', role: 'user', content: 'scheduled', createdAt: 2,
+    agentMeta: { origin: { kind: 'scheduler', scheduleId: 'check-pr' } } });
+  assert.deepEqual(events.at(-1), {
+    type: 'session_changed', sessionId: 'task', patch: { lastUserTurnFromAutomation: false },
+  });
+  assert.equal((await readHostSessionList(db))[0].lastUserTurnFromAutomation, false);
 });
 
 // A byte/ledger failure can follow a committed message insert. Retrying that
@@ -362,6 +381,22 @@ test('session storage readback stays with the owner that accepted the write', as
   assert.equal(next.sqlite.prepare('SELECT title FROM sessions').get().title, 'new');
 });
 
+
+// #13218: delayed callbacks from a previous engine share the local task id.
+test('native session writes and clears belong to the engine which opened the task', async t => {
+  const { sqlite, db } = sessionListDb(t);
+  const providerId = 'acp-plugin:example:engine';
+  sqlite.prepare("INSERT INTO sessions (id,agent_kind,provider_id,sdk_session_id) VALUES ('task','acp',?,'native')").run(providerId);
+  const storage = new OwnerSessionStorage({ db: () => ({ drizzle: db }) });
+  const writer = { agentKind: 'acp', providerId, sdkSessionId: 'native' };
+  for (const stale of [{ ...writer, agentKind: 'claude-code' }, { ...writer, providerId: 'acp-plugin:other:engine' }]) {
+    await assert.rejects(storage.update('task', { sdkSessionId: 'wrong' }, stale));
+    assert.equal(await storage.compareAndClearSdkSessionId('task', 'native', stale), false);
+  }
+  assert.equal((await storage.update('task', { sdkSessionId: 'rotated' }, writer)).sdkSessionId, 'rotated');
+  await assert.rejects(storage.update('task', { sdkSessionId: 'late' }, writer));
+  assert.equal((await storage.get('task')).sdkSessionId, 'rotated');
+});
 
 // Unit with real in-memory SQL: Host previously left the shared recovery ports
 // disconnected. A persisted user row crossing clear must disappear once, retain

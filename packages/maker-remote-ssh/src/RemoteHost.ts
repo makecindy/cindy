@@ -89,6 +89,10 @@ function unverifiedHostError(): Error {
   return Object.assign(new Error('[SSH_HOST_UNVERIFIED]'), { code: 'SSH_HOST_UNVERIFIED' });
 }
 
+function cancelledError(): Error {
+  return new Error('SSH connection attempt cancelled');
+}
+
 export type StatusListener = (snapshot: HostSnapshot, hostKeyRejection?: Error) => void;
 
 export interface ExecOpts {
@@ -612,12 +616,23 @@ export class RemoteHost {
   private connectionEpoch = 0;
   /** The currently running connect attempt, including reconnect attempts. */
   private inFlightConnect: Promise<void> | null = null;
+  /** Shared trust re-check for concurrent connect() calls on a ready host. */
+  private inFlightReadyCheck: {
+    epoch: number;
+    promise: Promise<
+      | { kind: 'current' }
+      | { kind: 'cancelled' }
+      | { kind: 'reconnect'; attempt: Promise<void>; trust: { allowFirstTrust: boolean; trustedOnFirstUse: boolean } }
+    >;
+  } | null = null;
   // Captured per attempt, never loosened by a concurrent caller. Reconnects
   // inherit the initiating policy; explicit later connects may choose anew.
   private connectionTrust = { allowFirstTrust: true, trustedOnFirstUse: false };
   private hostKeyUnverified = false;
   /** true = user explicitly asked to disconnect; suppress auto-reconnect. */
   private userDisconnected = false;
+  /** true = host was permanently removed from its ConnectionPool and may never connect again. */
+  private disposed = false;
   /**
    * A previously ready connection exhausted its bounded automatic reconnect.
    * It stays failed (no background loop) until the next use, or one more
@@ -638,6 +653,8 @@ export class RemoteHost {
    */
   private hostKeyError: string | null = null;
   private hostKeyMismatch: HostSnapshot['hostKeyMismatch'];
+  /** Host-key store identity and fingerprint verified during the current live handshake. */
+  private verifiedHostKey: { key: string; fingerprint: string } | null = null;
   /**
    * 已登记的 remote forwarding 愿望清单 (key = localHost:localPort)。
    * 连接断开不清空 — 重连成功后 doConnect 会逐个 re-arm, 尽量绑回原端口。
@@ -729,14 +746,18 @@ export class RemoteHost {
    * Throws on definitive failure.
    */
   async connect(options: ConnectOpts = {}): Promise<void> {
-    if (this.status === 'ready') return;
+    if (this.disposed) throw cancelledError();
     // The round spans retry delays, handshakes, and intermediate failed statuses.
     if (this.reconnectRound) {
       const error = await this.reconnectRound.promise;
       if (error) throw error;
       if (this.getStatus() !== 'ready') throw new Error(this.lastError ?? 'SSH host was disconnected');
       if (options.allowFirstTrust === false && this.connectionTrust.trustedOnFirstUse) throw unverifiedHostError();
+      // This round already verified the host key during its handshake.
       return;
+    }
+    if (this.getStatus() === 'ready') {
+      return this.ensureReadyTrustCurrent(options);
     }
     if (this.status === 'connecting' || this.status === 'authenticating') {
       // Share the actual in-flight attempt instead of waiting only for a
@@ -753,7 +774,7 @@ export class RemoteHost {
       } catch (error) {
         // An explicit connection joining a strict probe must retain its own
         // normal TOFU path, without upgrading the probe's in-flight verifier.
-        if (options.allowFirstTrust !== false && !trust.allowFirstTrust && !this.userDisconnected
+        if (options.allowFirstTrust !== false && !trust.allowFirstTrust && !this.userDisconnected && !this.disposed
             && (error as { code?: string }).code === 'SSH_HOST_UNVERIFIED') {
           return this.connect(options);
         }
@@ -786,7 +807,7 @@ export class RemoteHost {
    * once per exhaustion (a new exhaustion re-arms it). Returns true if started.
    */
   retryAfterNetworkChange(): boolean {
-    if (!this.networkRecoveryArmed || this.status !== 'failed' || this.userDisconnected || this.hostKeyError) {
+    if (this.disposed || !this.networkRecoveryArmed || this.status !== 'failed' || this.userDisconnected || this.hostKeyError) {
       return false;
     }
     this.networkRecoveryArmed = false;
@@ -797,6 +818,15 @@ export class RemoteHost {
   }
 
   /**
+   * Permanently retire this host (called when removed from a ConnectionPool).
+   * Cancels any in-flight connect or trust re-check and refuses future connects.
+   */
+  async dispose(): Promise<void> {
+    this.disposed = true;
+    await this.disconnect();
+  }
+
+  /**
    * Close the connection. Idempotent. Suppresses auto-reconnect until
    * next explicit `connect()` call.
    */
@@ -804,6 +834,7 @@ export class RemoteHost {
     this.userDisconnected = true;
     this.networkRecoveryArmed = false;
     this.connectionEpoch += 1;
+    this.verifiedHostKey = null;
     this.clearReconnectTimer();
     this.finishReconnectRound(new Error('SSH host was disconnected'));
     this.markForwardsDisarmed();
@@ -1479,7 +1510,10 @@ export class RemoteHost {
     if (!isCurrentAttempt()) return false;
 
     const decision = decideHostKey(stored, presented);
-    if (decision === 'match') return true;
+    if (decision === 'match') {
+      this.verifiedHostKey = { key: storeKey, fingerprint: presented };
+      return true;
+    }
     if (decision === 'trust-new') {
       if (!trust.allowFirstTrust || strict) {
         this.hostKeyUnverified = true;
@@ -1506,6 +1540,7 @@ export class RemoteHost {
         return false;
       }
       if (!isCurrentAttempt()) return false;
+      this.verifiedHostKey = { key: storeKey, fingerprint: presented };
       trust.trustedOnFirstUse = true;
       this.log.info('ssh host key trusted on first use', {
         id: this.id,
@@ -1528,6 +1563,100 @@ export class RemoteHost {
       trusted: stored,
     });
     return false;
+  }
+
+  /**
+   * Re-check a ready connection's verified host key against the current trust
+   * store on disk. Concurrent callers share one check and (if stale) one
+   * reconnect attempt, and any disconnect/disposal during the async check
+   * cancels all waiting callers without resurrecting the connection.
+   */
+  private async ensureReadyTrustCurrent(options: ConnectOpts): Promise<void> {
+    if (!this.hostKeys || !this.verifiedHostKey) return;
+    const epochBefore = this.connectionEpoch;
+    let check = this.inFlightReadyCheck;
+    if (!check || check.epoch !== epochBefore) {
+      const promise = (async () => {
+        const current = await this.isVerifiedHostKeyCurrent();
+        if (this.disposed || this.connectionEpoch !== epochBefore || this.getStatus() !== 'ready') {
+          return { kind: 'cancelled' as const };
+        }
+        if (current) {
+          return { kind: 'current' as const };
+        }
+        this.teardownClientForReverify();
+        const attempt = this.startConnectAttempt(options.allowFirstTrust !== false);
+        void attempt.catch(() => undefined);
+        return { kind: 'reconnect' as const, attempt, trust: this.connectionTrust };
+      })();
+      check = { epoch: epochBefore, promise };
+      this.inFlightReadyCheck = check;
+      void promise.finally(() => {
+        if (this.inFlightReadyCheck?.promise === promise) {
+          this.inFlightReadyCheck = null;
+        }
+      });
+    }
+
+    const result = await check.promise;
+    if (result.kind === 'current') return;
+    if (result.kind === 'cancelled') throw cancelledError();
+    try {
+      await result.attempt;
+    } catch (error) {
+      if (options.allowFirstTrust !== false && !result.trust.allowFirstTrust && !this.userDisconnected && !this.disposed
+          && (error as { code?: string }).code === 'SSH_HOST_UNVERIFIED') {
+        return this.connect(options);
+      }
+      throw error;
+    }
+    if (options.allowFirstTrust === false && result.trust.trustedOnFirstUse) {
+      throw unverifiedHostError();
+    }
+  }
+
+  /**
+   * End a stale live client before immediately starting a re-verification
+   * handshake. Advances connectionEpoch before ending the old client so its
+   * close event is ignored as stale and never schedules an unrelated reconnect.
+   */
+  private teardownClientForReverify(): void {
+    this.connectionEpoch += 1;
+    this.clearReconnectTimer();
+    this.userDisconnected = false;
+    this.networkRecoveryArmed = false;
+    this.readySinceConnect = false;
+    this.reconnectAttempts = 0;
+    this.verifiedHostKey = null;
+    this.markForwardsDisarmed();
+    if (this.client) {
+      const staleClient = this.client;
+      this.client = null;
+      try {
+        staleClient.end();
+      } catch {
+        // swallow — `end` on a half-dead client occasionally throws
+      }
+    }
+  }
+
+  /**
+   * Confirm that a live connection's verified host-key identity and fingerprint
+   * still match the trust store on disk (e.g. a pinned HostKeyAlias fingerprint
+   * was rotated or removed while the connection stayed ready).
+   */
+  private async isVerifiedHostKeyCurrent(): Promise<boolean> {
+    const store = this.hostKeys;
+    const verified = this.verifiedHostKey;
+    if (!store || !verified) return true;
+    const expectedKey = hostKeyId(this.cfg.hostname, this.cfg.port, this.cfg.hostKeyAlias);
+    if (verified.key !== expectedKey) return false;
+    store.reload();
+    try {
+      return (await store.get(expectedKey)) === verified.fingerprint;
+    } catch {
+      return false;
+    }
   }
 
   private hostKeyFailure(details: HostKeyErrorDetails): string {
@@ -1554,8 +1683,7 @@ export class RemoteHost {
   private async doConnect(): Promise<void> {
     const trust = this.connectionTrust;
     const attemptEpoch = ++this.connectionEpoch;
-    const isCurrentAttempt = (): boolean => attemptEpoch === this.connectionEpoch;
-    const cancelledError = (): Error => new Error('SSH connection attempt cancelled');
+    const isCurrentAttempt = (): boolean => !this.disposed && attemptEpoch === this.connectionEpoch;
     const attemptConfig: HostConfig = {
       ...this.cfg,
       ...(this.cfg.sshAuthentication
@@ -1580,6 +1708,7 @@ export class RemoteHost {
     this.hostKeyError = null;
     this.hostKeyUnverified = false;
     this.hostKeyMismatch = undefined;
+    this.verifiedHostKey = null;
     this.lastAuthError = null;
 
     let auth: ResolvedAuth;
@@ -1609,8 +1738,11 @@ export class RemoteHost {
     // fully-resolved endpoint may participate in TOFU identity calculation.
     // A Cindy-managed HostKeyAlias names the pinned key instead of the address
     // (the address of one of the person's own devices may change).
-    const attemptHostKeyId = attemptConfig.hostKeyAlias
-      ?? hostKeyId(attemptConfig.hostname, attemptConfig.port);
+    const attemptHostKeyId = hostKeyId(
+      attemptConfig.hostname,
+      attemptConfig.port,
+      attemptConfig.hostKeyAlias,
+    );
     const strictHostKey = attemptConfig.strictHostKeyChecking === true;
     const client = new Client();
     this.client = client;
@@ -1798,6 +1930,7 @@ export class RemoteHost {
 
   private handlePostReadyClose(): void {
     this.client = null;
+    this.verifiedHostKey = null;
     this.markForwardsDisarmed();
     if (this.userDisconnected) {
       this.setStatus('disconnected');

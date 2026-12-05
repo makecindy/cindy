@@ -16,6 +16,10 @@ import type { LiziMcpSessionContext } from '../types.js';
 type CapturedDeps = { getRuntime(): { call(req: unknown): unknown }; recipeFiles?: () => Promise<unknown> };
 const capturedDeps: CapturedDeps[] = [];
 vi.mock('../browser/index.js', () => ({
+  createBrowserHostTools: (deps: CapturedDeps) => {
+    capturedDeps.push(deps);
+    return { __fake: 'host-tools' };
+  },
   createBrowserMcpServer: (deps: CapturedDeps) => {
     capturedDeps.push(deps);
     return { __fake: 'mcp-server' };

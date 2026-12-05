@@ -4,6 +4,7 @@ import {
   CONTINUE_AFTER_ERROR_PROMPT,
 } from '@cindy/maker-shared/synthetic-trigger';
 import { i18n } from '@/i18n';
+import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import {
   findRetryableDismissedErrorTailClientId,
   isSessionTailContinuationSuppressed,
@@ -47,6 +48,17 @@ function baseInput(patch: Partial<ResolveSessionTailBannerInput> = {}): ResolveS
 }
 
 describe('resolveSessionTailBanner — error-tail', () => {
+  // #14989 · unit: actual persisted-error tail text must expose update cause, not only rawError.
+  it.each([true, false])('localizes only the Host-confirmed update in the visible tail (%s)', (update) => {
+    const state = resolveSessionTailBanner(baseInput({ messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', {
+      reason: 'acp-agent-exited', message: update
+        ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE : 'The agent process ended unexpectedly.',
+    })] }));
+    expect(state).toMatchObject({ kind: 'error-tail', reason: 'acp-agent-exited', text: i18n.t(update
+      ? 'session.tail.acpPluginUpdateInterrupted' : 'session.tail.replyFailed'), retryable: true });
+    if (update) expect(state && 'text' in state ? state.text : null)
+      .toBe('引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。');
+  });
   it('surfaces an undismissed trailing error row with retry semantics', () => {
     const state = resolveSessionTailBanner(baseInput({
       messages: [
@@ -232,14 +244,13 @@ describe('resolveSessionTailBanner — error-tail', () => {
         credentialSwitchWait: { blockedBySessionIds: ['other'] },
       },
     }))).toBeNull();
-    expect(resolveSessionTailBanner(baseInput({
-      messages,
-      projection: {
-        error: null,
-        credentialSwitchWait: null,
-        autoResumePending: { reason: 'codex_reconnect_stalled' },
-      },
-    }))).toBeNull();
+    for (const autoResumePending of [{ reason: 'codex_reconnect_stalled' }, { recoveryAction: 'switch-source' }]) {
+      expect(resolveSessionTailBanner(baseInput({
+        messages,
+        projection: { error: null, credentialSwitchWait: null, autoResumePending },
+      }))).toBeNull();
+    }
+    expect(resolveSessionTailBanner(baseInput({ messages }))?.kind).toBe('error-tail');
     expect(isSessionTailContinuationSuppressed({
       projection: {
         error: null,

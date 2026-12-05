@@ -40,6 +40,7 @@ export const GHOST_SESSION_ACTIVITY_TTL_MS = 180_000;
 
 interface ActivityEntry {
   sessionId: string;
+  runtimeId?: string;
   timer: unknown;
   /** 该卡位自己收到过 card-update(意识把结果画在了这张衍生卡上)。 */
   updated?: boolean;
@@ -80,18 +81,25 @@ export class GhostSessionActivityTracker {
     return false;
   }
 
+  hasActivityForRuntime(runtimeId: string): boolean {
+    for (const entry of this.entries.values()) {
+      if (entry.runtimeId === runtimeId) return true;
+    }
+    return false;
+  }
+
   /**
    * 活动开始(card-action 派发成功时调;key = 衍生卡位 spawnCallId,兜底原
    * callId)。同 key 重复 begin 只续 TTL,不重复计数。
    */
-  begin(key: string, sessionId: string): void {
+  begin(key: string, sessionId: string, runtimeId?: string): void {
     const existing = this.entries.get(key);
     if (existing) {
       this.cancel(existing.timer);
       existing.timer = this.armTtl(key);
       return;
     }
-    this.entries.set(key, { sessionId, timer: this.armTtl(key) });
+    this.entries.set(key, { sessionId, runtimeId, timer: this.armTtl(key) });
     let keys = this.sessionKeys.get(sessionId);
     if (!keys) {
       keys = new Set();
@@ -110,7 +118,7 @@ export class GhostSessionActivityTracker {
    * - state 'working' → 续 TTL;没跟踪过则补开(TTL 已过期 / 重启后仍在干活);
    * - 未声明(null)→ 只给已跟踪的 key 续 TTL(不凭空点亮,避免误报)。
    */
-  noteCardUpdate(key: string, sessionId: string | null, state: 'working' | 'done' | null): void {
+  noteCardUpdate(key: string, sessionId: string | null, state: 'working' | 'done' | null, runtimeId?: string): void {
     if (state === 'done') {
       this.end(key);
       this.endClicksAnsweredInPlace(key);
@@ -124,7 +132,7 @@ export class GhostSessionActivityTracker {
       return;
     }
     if (state === 'working' && sessionId) {
-      this.begin(key, sessionId);
+      this.begin(key, sessionId, runtimeId);
       const entry = this.entries.get(key);
       if (entry) entry.updated = true;
     }

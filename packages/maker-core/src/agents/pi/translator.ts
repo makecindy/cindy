@@ -20,6 +20,7 @@ import { nativeToolMediaFields } from '@cindy/maker-shared/tool-process-media';
  */
 
 import { randomUUID } from 'node:crypto';
+import { modelRetryCounts } from '@cindy/maker-shared/agent-input-projection';
 import { formatTerminalRateLimitRetryMessage, TERMINAL_RATE_LIMIT_RETRY_REASON } from '../codex/terminal-rate-limit-retry.js';
 import { PI_NATIVE_SUBAGENT_DISPLAY_NAME } from './session-tree.js';
 import { parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
@@ -859,24 +860,6 @@ function isPiTransientAssistantFailure(message: PiAssistantMessage): boolean {
   );
 }
 
-function parsePiAutoRetryProgress(
-  event: PiRpcEvent,
-): { attempt: number; maxAttempts: number } | null {
-  const attempt = event.attempt;
-  const maxAttempts = event.maxAttempts;
-  if (
-    typeof attempt !== 'number'
-    || typeof maxAttempts !== 'number'
-    || !Number.isSafeInteger(attempt)
-    || !Number.isSafeInteger(maxAttempts)
-    || attempt < 1
-    || maxAttempts < attempt
-  ) {
-    return null;
-  }
-  return { attempt, maxAttempts };
-}
-
 function toolResultFullText(result: unknown): string {
   if (typeof result !== 'object' || result === null) return '';
   const content = (result as { content?: unknown }).content;
@@ -1483,56 +1466,32 @@ function translatePiEventInternal(
       // own tariff at message_start.
       ctx.pendingPriceVariants = [];
       if (isCurrentTurnHostAbortRequested(ctx)) return;
-      // `(auto-retry N/M)` 只给过载用：mobile / Telegram 把这个后缀当成「模型服务繁忙」。
-      // 网络类改走 `Reconnecting... N/M`，未分类 5xx / LiteLLM in-stream 仍静默。
-      const progress = parsePiAutoRetryProgress(event);
-      if (!progress) return;
-      const sdkError = typeof event.errorMessage === 'string'
-        ? redactSensitiveText(event.errorMessage)
-        : undefined;
-      const rawMessage = (sdkError && sdkError.trim())
-        || ctx.pendingAssistantError?.message
-        || '';
+      const progress = modelRetryCounts(event.attempt, event.maxAttempts);
+      const sdkError = typeof event.errorMessage === 'string' ? redactSensitiveText(event.errorMessage) : undefined;
+      const rawMessage = sdkError?.trim() || ctx.pendingAssistantError?.message || '';
       const signals = extractNonSecretErrorSignals(rawMessage);
       const errorStatus = ctx.pendingAssistantError?.errorStatus ?? signals.errorStatus;
-      const concurrencyLimited = isPiConcurrencyLimit(rawMessage);
-      if (concurrencyLimited || parseOverloadError(rawMessage, errorStatus) !== null) {
-        // Show concurrency limits immediately. Other capacity signals retain the debounce.
-        if (!concurrencyLimited && progress.attempt < 2) return;
-        queue.push({
-          type: 'error',
-          data: {
-            message: concurrencyLimited
-              ? formatTerminalRateLimitRetryMessage(rawMessage, progress.attempt, progress.maxAttempts)
-              : formatOverloadRetryMessage(rawMessage, progress.attempt, progress.maxAttempts),
-            isTerminal: false,
-            willRetry: true,
-            reason: concurrencyLimited ? TERMINAL_RATE_LIMIT_RETRY_REASON : UPSTREAM_OVERLOAD_REASON,
-            ...(sdkError ? { sdkError } : {}),
-            ...(errorStatus !== undefined ? { errorStatus } : {}),
-          },
-          source: 'pi',
-        });
-        return;
+      const concurrency = isPiConcurrencyLimit(rawMessage);
+      const overload = parseOverloadError(rawMessage, errorStatus) !== null;
+      const network = isNetworkishErrorMessage(rawMessage) || rawMessage === 'Stream ended without finish_reason';
+      let message = rawMessage || 'Retrying the model request…';
+      if (progress) {
+        if (concurrency) message = formatTerminalRateLimitRetryMessage(rawMessage, progress.attempt, progress.maxAttempts);
+        else if (overload) message = formatOverloadRetryMessage(rawMessage, progress.attempt, progress.maxAttempts);
+        else if (network) message = `Reconnecting... ${progress.attempt}/${progress.maxAttempts}`;
       }
-      // 网络 / 超时 / 半截流：复用 Desktop 已有的 Reconnecting N/M 进行态，
-      // 不要套 `(auto-retry N/M)`——那条跨端协议在手机上只表示过载。
-      // Chat Completions 的 EOF 文案只在原生重试事件内认领，保持终态和 Host 续跑判定。
-      if (isNetworkishErrorMessage(rawMessage) || sdkError?.trim() === 'Stream ended without finish_reason') {
-        queue.push({
-          type: 'error',
-          data: {
-            message: `Reconnecting... ${progress.attempt}/${progress.maxAttempts}`,
-            isTerminal: false,
-            willRetry: true,
-            ...(sdkError ? { sdkError } : {}),
-            ...(errorStatus !== undefined ? { errorStatus } : {}),
-          },
-          source: 'pi',
-        });
-        return;
-      }
-      // LiteLLM in-stream / 未分类 5xx：保持静默，避免误报「模型服务繁忙」。
+      queue.push({
+        type: 'error',
+        data: {
+          message, isTerminal: false, willRetry: true,
+          ...(overload && !concurrency && (!progress || progress.attempt === 1) ? { retryProgressOnly: true } : {}),
+          ...(concurrency ? { reason: TERMINAL_RATE_LIMIT_RETRY_REASON } : overload ? { reason: UPSTREAM_OVERLOAD_REASON } : {}),
+          ...(progress ? { retryAttempt: progress.attempt, maxRetries: progress.maxAttempts } : {}),
+          ...(sdkError ? { sdkError } : {}),
+          ...(errorStatus !== undefined ? { errorStatus } : {}),
+        },
+        source: 'pi',
+      });
       return;
     }
 

@@ -19,12 +19,21 @@ import {
   type PeerUpdateEntry,
   type StartPeerUpdateResult,
 } from './peerAppUpdateStore';
+import {
+  deriveMobileWolTargets,
+  mobileWolStore,
+  syncMobileWolOnlineDevices,
+  wakeMobileOfflineDevice,
+  type MobileWolPeerReader,
+  type MobileWolWakeResult,
+} from './wolStore';
 
 /** Single-device detail live telemetry refresh cadence while screen is focused and active. */
 const DETAIL_LIVE_STATUS_INTERVAL_MS = 15_000;
 
 const selectMachineStatuses = () => machineStatusStore.getSnapshot().entries;
 const selectPeerUpdates = () => peerAppUpdateStore.getSnapshot().entries;
+const selectWolSnapshot = () => mobileWolStore.getSnapshot();
 
 function useAppForeground(): boolean {
   const [foreground, setForeground] = useState(() => AppState.currentState !== 'background');
@@ -46,11 +55,14 @@ function useAppForeground(): boolean {
 export function useMultiDeviceLiveMonitoring(
   rows: readonly DeviceListItem<DeviceView>[],
   focused: boolean,
+  /** True once `rows` comes from a list read from the server, not the empty list a screen starts with. */
+  directoryLoaded: boolean,
 ) {
   const link = useDeviceLink();
   const foreground = useAppForeground();
   const statuses = useSyncExternalStore(machineStatusStore.subscribe, selectMachineStatuses, selectMachineStatuses);
   const updates = useSyncExternalStore(peerAppUpdateStore.subscribe, selectPeerUpdates, selectPeerUpdates);
+  const wolSnapshot = useSyncExternalStore(mobileWolStore.subscribe, selectWolSnapshot, selectWolSnapshot);
 
   const statusTargets = useMemo(
     () => rows
@@ -59,6 +71,16 @@ export function useMultiDeviceLiveMonitoring(
     [rows],
   );
   const statusTargetKey = statusTargets.join('\u0000');
+
+  const hasOfflineDesktop = useMemo(
+    () => rows.some((row) => !row.device.online && isDesktopDevicePlatform(row.device.platform)),
+    [rows],
+  );
+  const wolProxyTargets = useMemo(
+    () => (hasOfflineDesktop ? statusTargets : []),
+    [hasOfflineDesktop, statusTargets],
+  );
+  const wolProxyTargetKey = wolProxyTargets.join('\u0000');
 
   const updateTargets = useMemo(
     () => rows
@@ -74,12 +96,23 @@ export function useMultiDeviceLiveMonitoring(
   statusTargetsRef.current = statusTargets;
   const updateTargetsRef = useRef(updateTargets);
   updateTargetsRef.current = updateTargets;
+  const wolProxyTargetsRef = useRef(wolProxyTargets);
+  wolProxyTargetsRef.current = wolProxyTargets;
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
+  const getPeerLinkIdentity = link.getPeerLinkIdentity;
+  const wolPeerReader = useCallback(
+    (source: () => readonly DeviceListItem<DeviceView>[]): MobileWolPeerReader => (deviceId) => ({
+      link: getPeerLinkIdentity?.(deviceId) ?? null,
+      appVersion: source().find((row) => row.device.deviceId === deviceId)?.device.appVersion,
+    }),
+    [getPeerLinkIdentity],
+  );
 
   useEffect(() => {
-    for (const row of rows) {
-      syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
-    }
-  }, [rows]);
+    for (const row of rows) syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
+    syncMobileWolOnlineDevices(rows.map((row) => row.device), { loaded: directoryLoaded });
+  }, [rows, directoryLoaded]);
 
   const canProbeNow = focused && foreground && link.status === 'online';
   // 批量探测每领取下一台设备前读一次:页面失焦、切后台或断线后,剩余设备不再发请求。
@@ -93,11 +126,13 @@ export function useMultiDeviceLiveMonitoring(
     let active = true;
     void probeDeviceListLive(link.invoke, statusTargetsRef.current, updateTargetsRef.current, {
       shouldContinue: () => active,
+      wolProxyTargets: wolProxyTargetsRef.current,
+      readWolPeer: wolPeerReader(() => rowsRef.current),
     });
     return () => {
       active = false;
     };
-  }, [canProbeNow, link.connectionEpoch, link.invoke, statusTargetKey, updateTargetKey]);
+  }, [canProbeNow, link.connectionEpoch, link.invoke, statusTargetKey, updateTargetKey, wolProxyTargetKey, wolPeerReader]);
 
   const refreshLive = useCallback(async (overrideRows?: readonly DeviceListItem<DeviceView>[]) => {
     if (!canProbeNowRef.current) return;
@@ -111,16 +146,22 @@ export function useMultiDeviceLiveMonitoring(
           .filter((row) => canProbeMobilePeerUpdate(row.device, row.canOpen))
           .map((row) => ({ deviceId: row.device.deviceId, observedVersion: row.device.appVersion }))
       : updateTargetsRef.current;
+    const nextHasOfflineDesktop = overrideRows
+      ? overrideRows.some((row) => !row.device.online && isDesktopDevicePlatform(row.device.platform))
+      : wolProxyTargetsRef.current.length > 0;
+    const nextWolProxyTargets = nextHasOfflineDesktop ? nextStatusTargets : [];
     if (overrideRows) {
-      for (const row of overrideRows) {
-        syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
-      }
+      for (const row of overrideRows) syncMobilePeerUpdateVersion(row.device.deviceId, row.device.appVersion);
+      // Rows handed in here come from a refresh that just read the list from the server.
+      syncMobileWolOnlineDevices(overrideRows.map((row) => row.device), { loaded: true });
     }
     await probeDeviceListLive(link.invoke, nextStatusTargets, nextUpdateTargets, {
       force: true,
       shouldContinue: () => canProbeNowRef.current,
+      wolProxyTargets: nextWolProxyTargets,
+      readWolPeer: wolPeerReader(() => overrideRows ?? rowsRef.current),
     });
-  }, [link.invoke]);
+  }, [link.invoke, wolPeerReader]);
 
   const startUpdate = useCallback(
     (
@@ -133,11 +174,24 @@ export function useMultiDeviceLiveMonitoring(
     [link.invoke],
   );
 
+  const wakeOfflineDevice = useCallback(
+    (deviceId: string, proxyDeviceIds: readonly string[]): Promise<MobileWolWakeResult> =>
+      wakeMobileOfflineDevice(link.invoke, deviceId, proxyDeviceIds),
+    [link.invoke],
+  );
+
+  const wolTargets = useMemo(
+    () => deriveMobileWolTargets(rows, wolSnapshot.proxyEntries, wolSnapshot.wakePhases),
+    [rows, wolSnapshot.proxyEntries, wolSnapshot.wakePhases],
+  );
+
   return {
     statuses,
     updates,
+    wolTargets,
     refreshLive,
     startUpdate,
+    wakeOfflineDevice,
   };
 }
 

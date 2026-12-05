@@ -1,3 +1,4 @@
+import { WallpaperPlaylistCard } from './WallpaperPlaylistCard';
 import { appearanceSettings } from './AppearanceSection.settings-search';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { useTranslation } from 'react-i18next';
@@ -102,7 +103,9 @@ export function WallpaperPickerCard({
   } = controller;
 
   const isFollowingApp = Boolean(followAppOption?.selected);
-  const activeTileId: PickerTileId = isFollowingApp ? FOLLOW_APP_TILE_ID : wallpaperId;
+  const playlistActive = controller.singleWallpaperUrlDuringPlaylist !== undefined;
+  const pickerUrl = controller.singleWallpaperUrlDuringPlaylist ?? customWallpaperUrl;
+  const activeTileId = isFollowingApp ? FOLLOW_APP_TILE_ID : playlistActive ? null : wallpaperId;
 
   // A retired wallpaper stays visible (and selected) only while it is in use.
   const retiredInUse = !isFollowingApp
@@ -114,7 +117,6 @@ export function WallpaperPickerCard({
   const pickerIds: readonly PickerTileId[] = followAppOption
     ? [FOLLOW_APP_TILE_ID, ...baseIds]
     : baseIds;
-  const entryId = focusedTileId ?? pickerIds.find((id) => id === activeTileId) ?? pickerIds[0];
 
   // The shared slider restores its starting value during cancellation. Clear
   // that temporary preview after its handler, returning to the latest saved value.
@@ -149,6 +151,7 @@ export function WallpaperPickerCard({
   const appCustomVideo = isCustomWallpaperVideo(followAppOption?.appCustomWallpaperUrl);
   const downloading = !isFollowingApp && isCdnWallpaper(wallpaperId) && downloadPending;
   const retryable = !isFollowingApp && isCdnWallpaper(wallpaperId) && downloadFailed && !downloadPending;
+  const entryId = focusedTileId ?? (retryable ? wallpaperId : activeTileId) ?? pickerIds[0];
   const progressRatio = Number.isFinite(downloadProgress)
     ? Math.min(1, Math.max(0, downloadProgress))
     : 0;
@@ -199,6 +202,7 @@ export function WallpaperPickerCard({
           }}
         >
           {pickerIds.map((id, index) => {
+            const currentAsset = !isFollowingApp && wallpaperId === id;
             const selected = activeTileId === id;
             const isFollowTile = id === FOLLOW_APP_TILE_ID;
             const label = isFollowTile
@@ -210,14 +214,14 @@ export function WallpaperPickerCard({
                 !appCustomVideo
                 ? `url("${followAppOption!.appCustomWallpaperUrl}")`
                 : getBuiltinWallpaperPreview(followAppOption!.appWallpaperId)
-              : id === 'custom' && customWallpaperUrl && !customVideo
-                ? `url("${customWallpaperUrl}")`
+              : id === 'custom' && pickerUrl && !isCustomWallpaperVideo(pickerUrl)
+                ? `url("${pickerUrl}")`
                 : getBuiltinWallpaperPreview(id);
             return (
               <Tip
                 key={id}
                 text={
-                  !isFollowTile && selected && retryable
+                  currentAsset && retryable
                     ? `${label} · ${t('settings.appearance.wallpaper.downloadFailed')} · ${t('settings.appearance.wallpaper.retryDownload')}`
                     : label
                 }
@@ -232,9 +236,9 @@ export function WallpaperPickerCard({
                   role="radio"
                   aria-checked={selected}
                   aria-label={label}
-                  aria-busy={!isFollowTile && selected && downloading ? true : undefined}
+                  aria-busy={currentAsset && downloading ? true : undefined}
                   aria-describedby={
-                    !isFollowTile && selected && (downloading || retryable) ? feedbackId : undefined
+                    currentAsset && (downloading || retryable) ? feedbackId : undefined
                   }
                   disabled={busy}
                   tabIndex={!busy && id === entryId ? 0 : -1}
@@ -273,16 +277,17 @@ export function WallpaperPickerCard({
                     if (target === FOLLOW_APP_TILE_ID) {
                       if (!isFollowingApp) followAppOption?.onSelect();
                     } else if (
-                      (isFollowingApp || target !== wallpaperId) &&
-                      (target !== 'custom' || customWallpaperUrl)
+                      target !== activeTileId &&
+                      !(target === wallpaperId && retryable) &&
+                      (target !== 'custom' || pickerUrl)
                     ) {
                       setWallpaper(target);
                     }
                   }}
                   onClick={() => {
                     if (isFollowTile) followAppOption?.onSelect();
-                    else if (selected && retryable) retryDownload();
-                    else if (id === 'custom' && !customWallpaperUrl) void chooseWallpaper();
+                    else if (currentAsset && retryable) retryDownload();
+                    else if (id === 'custom' && !pickerUrl) void chooseWallpaper();
                     else setWallpaper(id);
                   }}
                   className={cn(
@@ -304,7 +309,7 @@ export function WallpaperPickerCard({
                       backgroundSize: 'cover',
                     }}
                   >
-                    {!isFollowTile && selected && downloading && (
+                    {currentAsset && downloading && (
                       <span
                         aria-hidden="true"
                         data-wallpaper-progress="true"
@@ -318,7 +323,7 @@ export function WallpaperPickerCard({
                         />
                       </span>
                     )}
-                    {!isFollowTile && selected && retryable && (
+                    {currentAsset && retryable && (
                       <span
                         aria-hidden="true"
                         className="pointer-events-none absolute inset-0 flex items-center justify-center"
@@ -338,12 +343,12 @@ export function WallpaperPickerCard({
                         {followAppOption!.label}
                       </span>
                     ) : null}
-                    {id === 'custom' && customVideo ? (
+                    {id === 'custom' && isCustomWallpaperVideo(pickerUrl) ? (
                       <span className="absolute inset-0 flex items-center justify-center text-[var(--settings-section-sublabel)]">
                         <Film size={22} aria-hidden="true" />
                       </span>
                     ) : null}
-                    {id === 'custom' && !customWallpaperUrl ? (
+                    {id === 'custom' && !pickerUrl ? (
                       <span className="absolute inset-0 flex items-center justify-center text-[var(--settings-section-sublabel)]">
                         <ImagePlus size={22} aria-hidden="true" />
                       </span>
@@ -405,10 +410,10 @@ export function WallpaperPickerCard({
           >
             <ImagePlus size={14} aria-hidden="true" />
             {t(
-              `settings.appearance.wallpaper.${busy ? 'customBusy' : customWallpaperUrl ? 'customReplace' : 'customChoose'}`,
+              `settings.appearance.wallpaper.${busy ? 'customBusy' : pickerUrl ? 'customReplace' : 'customChoose'}`,
             )}
           </Button>
-          {customWallpaperUrl && (
+          {pickerUrl && (
             <Button
               data-setting-id={appearanceSettings.wallpaperCustomChoose.id}
               variant="secondary"
@@ -487,15 +492,17 @@ export function WallpaperPickerCard({
                 )}
                 aria-describedby={visibilityHintId}
               />
-              <span className="w-10 shrink-0 text-right font-mono text-12 text-[var(--settings-section-sublabel)]">
+              <span className="w-10 shrink-0 text-right text-12 tabular-nums text-[var(--settings-section-sublabel)]">
                 {Math.round(visibility * 100)}%
               </span>
             </div>
             <p id={visibilityHintId} className={SETTINGS_HINT}>
               {t(
-                wallpaperId === 'none'
-                  ? 'settings.appearance.wallpaper.desktopVisibilityHint'
-                  : 'settings.appearance.wallpaper.visibilityHint',
+                desktopBlurSwitch
+                  ? 'settings.appearance.wallpaper.desktopVisibilityHintWindows'
+                  : wallpaperId === 'none'
+                    ? 'settings.appearance.wallpaper.desktopVisibilityHint'
+                    : 'settings.appearance.wallpaper.visibilityHint',
               )}
             </p>
             {!desktopBlurSwitch && (
@@ -530,7 +537,7 @@ export function WallpaperPickerCard({
                     )}
                     aria-describedby={blurHintId}
                   />
-                  <span className="w-10 shrink-0 text-right font-mono text-12 text-[var(--settings-section-sublabel)]">
+                  <span className="w-10 shrink-0 text-right text-12 tabular-nums text-[var(--settings-section-sublabel)]">
                     {wallpaperBlur ?? 0}
                   </span>
                 </div>
@@ -587,8 +594,7 @@ export function WallpaperSection() {
 
   const onRemoveWallpaper = useCallback(async () => {
     await window.electronAPI.appearanceSettings.removeWallpaper();
-    if (wallpaperId === 'custom') setWallpaper('none');
-  }, [setWallpaper, wallpaperId]);
+  }, []);
 
   return (
     <SettingsSection
@@ -607,7 +613,7 @@ export function WallpaperSection() {
           onClick={resetWallpaper}
           disabled={
             busy ||
-            (customizedKeys
+            (controller.singleWallpaperUrlDuringPlaylist === undefined && (customizedKeys
               ? !customizedKeys.some(
                   (key) => key.startsWith('wallpaper') || key === 'desktopVisibility',
                 )
@@ -615,7 +621,7 @@ export function WallpaperSection() {
                 wallpaperOverlay === DEFAULT_APPEARANCE_SETTINGS.wallpaperOverlay &&
                 wallpaperVisibility == null &&
                 wallpaperBlur == null &&
-                wallpaperMotion === DEFAULT_APPEARANCE_SETTINGS.wallpaperMotion)
+                wallpaperMotion === DEFAULT_APPEARANCE_SETTINGS.wallpaperMotion))
           }
         >
           <RotateCcw size={14} aria-hidden />
@@ -633,6 +639,7 @@ export function WallpaperSection() {
           onBusyChange={setBusy}
         />
       </div>
+      <WallpaperPlaylistCard />
     </SettingsSection>
   );
 }

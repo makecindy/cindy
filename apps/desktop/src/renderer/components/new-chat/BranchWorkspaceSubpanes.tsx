@@ -635,7 +635,7 @@ export function BranchSyncStatusSection({
             <span className="shrink-0 text-[var(--text-tertiary)]">
               {t('newChat.workspaceCapsule.techCommitsLabel')}
             </span>
-            <span className="font-mono text-10 text-[var(--text-primary)]">
+            <span className="text-10 tabular-nums text-[var(--text-primary)]">
               +{ahead} / -{behind}
             </span>
           </div>
@@ -644,7 +644,7 @@ export function BranchSyncStatusSection({
               <span className="shrink-0 text-[var(--text-tertiary)]">
                 {t('newChat.workspaceCapsule.techWorkingTreeLabel')}
               </span>
-              <span className="font-mono text-10 text-[var(--text-primary)]">
+              <span className="text-10 tabular-nums text-[var(--text-primary)]">
                 {t('newChat.branchSync.dirty', { count: dirtyFiles })}
               </span>
             </div>
@@ -1104,7 +1104,7 @@ export function WorkspaceCleanupPane({
                       <div className="text-10 text-[var(--text-tertiary)]">
                         {t('newChat.workspaceCleanup.reclaimableLabel')}
                       </div>
-                      <div className="font-mono text-16 font-medium text-[var(--text-primary)]">
+                      <div className="text-16 font-medium tabular-nums text-[var(--text-primary)]">
                         {formatBytes(selectedBytes)}
                       </div>
                     </div>
@@ -1174,7 +1174,7 @@ export function WorkspaceCleanupPane({
                                 <span className="truncate text-12 font-medium text-[var(--text-primary)]" title={item.name}>
                                   {item.name}
                                 </span>
-                                <span className="shrink-0 font-mono text-11 text-[var(--text-primary)]">
+                                <span className="shrink-0 text-11 tabular-nums text-[var(--text-primary)]">
                                   {item.sizeBytes !== undefined ? formatBytes(item.sizeBytes) : '—'}
                                 </span>
                               </div>
@@ -1229,7 +1229,7 @@ export function WorkspaceCleanupPane({
                                 <span className="truncate text-12 font-medium text-[var(--text-primary)]" title={item.name}>
                                   {item.name}
                                 </span>
-                                <span className="shrink-0 font-mono text-11 text-[var(--text-primary)]">
+                                <span className="shrink-0 text-11 tabular-nums text-[var(--text-primary)]">
                                   {item.sizeBytes !== undefined ? formatBytes(item.sizeBytes) : '—'}
                                 </span>
                               </div>
@@ -1287,7 +1287,7 @@ export function WorkspaceCleanupPane({
                                 <Lock size={11} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
                                 <span className="truncate text-11 text-[var(--text-primary)]">{item.name}</span>
                               </div>
-                              <span className="shrink-0 font-mono text-10 text-[var(--text-secondary)]">
+                              <span className="shrink-0 text-10 tabular-nums text-[var(--text-secondary)]">
                                 {item.sizeBytes !== undefined ? formatBytes(item.sizeBytes) : '—'}
                               </span>
                             </div>

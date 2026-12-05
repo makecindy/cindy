@@ -6,6 +6,7 @@ export { isQuotaExhaustionFailure, type QuotaFailureNoticeOptions } from './turn
 export const {
   turnRetryNotice,
   overloadRetryNotice,
+  countsAsInTurnOverloadRetry,
   overloadFailureNotice,
   quotaFailureNoticePrefix,
   openAiSubscriptionReconnectNotice,

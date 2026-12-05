@@ -20,7 +20,6 @@ import path from 'node:path';
 import { PUSH_FORWARD_ALLOWLIST } from '@cindy/device-link';
 import { createTurnExecutor } from './turn-executor.mjs';
 import { createHostUsageRecording } from './usage-recording.ts';
-import { PHASE1_UNFORWARDED_USAGE_CHANNELS, INTENTIONALLY_FORWARDED_USAGE_CHANNELS, withoutPhaseOneUsagePushes } from './usage-push-channels.ts';
 import { createHostMessageStore } from '../message-store.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
@@ -402,24 +401,31 @@ test('usage-recording: a new runtime after close starts its cumulative baseline 
   assert.equal(h.added().task.amount ?? 0, 0);
 });
 
-// Case 14: phase 1 usage pushes stay off the device-link; other pushes go as before. Every forwardable
-// `usage:` channel is classified, so a new one cannot slip through.
-test('usage-recording: the device-link tap drops the phase 1 usage channels and forwards the rest', async () => {
+// Case 14: usage pushes are forwarded through the device-link tap (phase 1 filter lifted).
+test('usage-recording: the device-link tap forwards usage channels and turn spend/cost broadcasts', async () => {
   const usageChannels = [...PUSH_FORWARD_ALLOWLIST].filter(channel => channel.startsWith('usage:'));
-  for (const channel of usageChannels) {
-    assert.ok(PHASE1_UNFORWARDED_USAGE_CHANNELS.has(channel) !== INTENTIONALLY_FORWARDED_USAGE_CHANNELS.has(channel), channel);
-  }
-  for (const channel of [...PHASE1_UNFORWARDED_USAGE_CHANNELS, ...INTENTIONALLY_FORWARDED_USAGE_CHANNELS.keys()]) {
-    assert.ok(PUSH_FORWARD_ALLOWLIST.has(channel), `${channel} is not forwardable at all`);
-  }
+  assert.ok(usageChannels.includes('usage:session-spend-changed'));
+  assert.ok(usageChannels.includes('usage:message-turn-cost'));
   const forwarded = [];
-  broadcastTap.setBroadcastTapListener(withoutPhaseOneUsagePushes((channel, payload) => { forwarded.push(channel); }));
+  broadcastTap.setBroadcastTapListener((channel, payload) => { forwarded.push({ channel, payload }); });
   try {
-    await recordSessionTurnSpend('task-1', { amount: 1, currency: 'USD', approximate: false, kind: 'actual-cost' });
-    const other = [...PUSH_FORWARD_ALLOWLIST].find(channel => !channel.startsWith('usage:'));
-    broadcastTap.tapWindowBroadcast(other, {});
-    for (const channel of PHASE1_UNFORWARDED_USAGE_CHANNELS) broadcastTap.tapWindowBroadcast(channel, {});
-    assert.deepEqual(forwarded, [other]);
+    const h = harness();
+    await h.begin();
+    h.emit({ type: 'status', source: 'claude-code', data: { isRunning: true } });
+    h.reply('push-reply');
+    h.emit(claudeDone(2));
+    await h.settled();
+    assert.ok(
+      forwarded.some(entry => entry.channel === 'usage:session-spend-changed' && entry.payload?.sessionId === h.id),
+      'Claude turn spend should be forwarded through broadcastTap',
+    );
+    assert.ok(
+      forwarded.some(entry => entry.channel === 'usage:message-turn-cost' && entry.payload?.sessionId === h.id),
+      'Claude turn cost should be forwarded through broadcastTap',
+    );
+    forwarded.length = 0;
+    for (const channel of usageChannels) broadcastTap.tapWindowBroadcast(channel, { sessionId: h.id });
+    assert.deepEqual(forwarded.map(entry => entry.channel), usageChannels);
   } finally { broadcastTap.setBroadcastTapListener(null); }
 });
 
@@ -608,4 +614,31 @@ test('usage-recording: no per-party usage file was written', () => {
   } };
   walk(root);
   assert.deepEqual(found, []);
+});
+
+// Case 13: bound quota refreshers fire on turn completion through the production turn-usage ports.
+test('usage-recording: bindQuotaRefreshers delegates turn-end quota refresh ports', async () => {
+  const {
+    triggerClaudeAccountUsageRefresh,
+    triggerClaudeSubscriptionUsageRefresh,
+    triggerXaiSubscriptionUsageRefresh,
+  } = await import('../../../desktop/src/main/maker-ipc/turnUsagePorts.ts');
+  const calls = [];
+  usage.bindQuotaRefreshers({
+    triggerClaudeAccountUsageRefresh: async (force) => { calls.push(['enterprise', force]); },
+    triggerClaudeSubscriptionUsageRefresh: (providerId, opts) => { calls.push(['claude-sub', providerId, opts]); },
+    triggerXaiSubscriptionUsageRefresh: (providerId, opts) => { calls.push(['xai-sub', providerId, opts]); },
+  });
+  try {
+    await triggerClaudeAccountUsageRefresh(true);
+    triggerClaudeSubscriptionUsageRefresh('anthropic', { source: 'turn' });
+    triggerXaiSubscriptionUsageRefresh('xai', { source: 'turn' });
+    assert.deepEqual(calls, [
+      ['enterprise', true],
+      ['claude-sub', 'anthropic', { source: 'turn' }],
+      ['xai-sub', 'xai', { source: 'turn' }],
+    ]);
+  } finally {
+    usage.bindQuotaRefreshers({});
+  }
 });

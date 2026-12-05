@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { ToolLoopGuard, classifyToolContractError, type ToolLoopGuardVerdict } from './loop-guard.js';
@@ -915,5 +916,361 @@ describe('classifyToolContractError', () => {
     expect(classifyToolContractError('Edit', '')).toBe(null);
     expect(classifyToolContractError('Edit', `${'x'.repeat(700)} String to replace not found`)).toBe(null);
     expect(classifyToolContractError('Edit', 'Error: disk full')).toBe(null);
+  });
+});
+
+/**
+ * 测试价值(properties from fix history)
+ * - 生产入口与可观察结果:ToolLoopGuard.onToolUse/onToolResult/acceptCurrentPattern 的判定序列,以及
+ *   lastResultObserved(session 据此取消进行中的循环复核)。判定为 hard 时任务会被中断,误判即用户任务被误停,
+ *   漏判即死循环烧 token。
+ * - Bug 依据(每条性质注明):04e20018ecb、d2fb5281761、a25b6881d18、1b4ef81bb48、6bba0615073、b489a55bb67、
+ *   c06695bc096、e6fca5862f8、4167ab94867、e058c2ccb52、c3197c0d290、eb64bd4475e、d76931ac2e8。
+ * - 现有覆盖缺口:上方用例各自只回放修复时的那一条时序;这里用随机时序/完成顺序/插入位置覆盖整类输入。
+ * - 最小失败输入:见各性质注释(在修复前版本上实测得到的收缩反例)。
+ * - tier:unit(纯内存,注入时钟,无真实等待)。实测耗时:整个文件单独运行约 1.4s(新增 10 条性质约 0.2s)。
+ */
+describe('ToolLoopGuard properties from fix history', () => {
+  type TraceEvent =
+    | { at: number; kind: 'start'; id: string; name: string; input: unknown }
+    | { at: number; kind: 'result'; id: string; output: string | null; isError?: boolean; batch?: string }
+    | { at: number; kind: 'accept'; grace: number };
+
+  interface ResultVerdict { id: string; verdict: ToolLoopGuardVerdict; observed: boolean }
+
+  /** 按时间顺序回放一段轨迹(同一时刻按数组顺序),返回每个结果的判定。 */
+  function replay(events: readonly TraceEvent[], options: ConstructorParameters<typeof ToolLoopGuard>[0] = {}): ResultVerdict[] {
+    let now = 0;
+    const guard = new ToolLoopGuard({ ...options, now: () => now });
+    const ordered = events.map((event, index) => ({ event, index }))
+      .sort((left, right) => left.event.at - right.event.at || left.index - right.index);
+    const verdicts: ResultVerdict[] = [];
+    for (const { event } of ordered) {
+      now = event.at;
+      if (event.kind === 'start') guard.onToolUse(event.id, event.name, event.input);
+      else if (event.kind === 'accept') guard.acceptCurrentPattern(event.grace);
+      else {
+        const verdict = guard.onToolResult(event.id, event.output, event.isError ?? false, event.batch);
+        verdicts.push({ id: event.id, verdict, observed: guard.lastResultObserved });
+      }
+    }
+    return verdicts;
+  }
+
+  const hardCount = (verdicts: readonly ResultVerdict[]) => verdicts.filter(({ verdict }) => verdict.kind === 'hard').length;
+
+  // c3197c0d290 / 4167ab94867:同一调用的重叠重复按什么顺序完成,都不改变判定——突发关系只由开始时刻决定。
+  // 修复前(c3197c0d290^)收缩反例:三组相同 snapshot(输出相同),开始间隔 [0]、[1900,2000]、[1900,0],
+  // 第二组按反序完成时 hard 次数与按开始顺序完成时不同(4167ab94867 只修了一半,在它上面同样失败)。
+  it('verdicts of overlapping identical calls do not depend on completion order', () => {
+    const group = fc.record({
+      call: fc.integer({ min: 0, max: 1 }),
+      output: fc.constantFrom('same', 'other'),
+      gaps: fc.array(fc.integer({ min: 0, max: 3_000 }), { minLength: 1, maxLength: 4 }),
+      order: fc.array(fc.nat(), { minLength: 4, maxLength: 4 }),
+      after: fc.integer({ min: 0, max: 3_000 }),
+    });
+    fc.assert(fc.property(fc.array(group, { minLength: 1, maxLength: 6 }), (groups) => {
+      const build = (permute: boolean): TraceEvent[] => {
+        const events: TraceEvent[] = [];
+        let at = 0;
+        groups.forEach((g, gi) => {
+          const ids: string[] = [];
+          g.gaps.forEach((gap, ci) => {
+            at += gap;
+            const id = `${gi}-${ci}`;
+            ids.push(id);
+            events.push({ at, kind: 'start', id, name: 'browser', input: { action: `snapshot-${g.call}` } });
+          });
+          at += 100;
+          const completion = permute
+            ? ids.map((id, i) => ({ id, key: g.order[i] ?? 0 })).sort((a, b) => a.key - b.key).map(({ id }) => id)
+            : ids;
+          for (const id of completion) events.push({ at, kind: 'result', id, output: g.output });
+          at += g.after;
+        });
+        return events;
+      };
+      const options = { burstRepeatGapMs: 2_000 };
+      expect(hardCount(replay(build(true), options))).toBe(hardCount(replay(build(false), options)));
+    }), { seed: 0x10a01, numRuns: 300 });
+  });
+
+  // c3197c0d290(突发不消耗复核放行额度)/ eb64bd4475e(突发不算参与判定,不取消复核):
+  // 在模型逐次调用之间插入同一调用的突发重复,模型调用的判定序列不变,且突发结果 lastResultObserved=false。
+  // 修复前(c3197c0d290^)收缩反例:5 次间隔 2000ms 的模型 snapshot,第 3 次前 accept(2) 且其后 100ms 有一次
+  // 突发(输出不同);突发吃掉一次放行额度,模型调用的判定序列随之改变。
+  it('burst repeats between model calls change neither model verdicts nor review grace', () => {
+    const round = fc.record({
+      gap: fc.integer({ min: 2_000, max: 4_000 }),
+      grace: fc.option(fc.integer({ min: 1, max: 4 }), { nil: undefined }),
+      bursts: fc.array(fc.record({ offset: fc.integer({ min: 100, max: 1_900 }), same: fc.boolean() }), { maxLength: 4 }),
+    });
+    fc.assert(fc.property(fc.array(round, { minLength: 2, maxLength: 8 }), (rounds) => {
+      const withBursts: TraceEvent[] = [];
+      const modelOnly: TraceEvent[] = [];
+      let at = 0;
+      let lastStart = -Infinity;
+      rounds.forEach((r, ri) => {
+        at = Math.max(at, lastStart) + r.gap;
+        if (r.grace !== undefined) {
+          const accept: TraceEvent = { at: at - 1, kind: 'accept', grace: r.grace };
+          withBursts.push(accept);
+          modelOnly.push(accept);
+        }
+        const model: TraceEvent[] = [
+          { at, kind: 'start', id: `m-${ri}`, name: 'browser', input: { action: 'snapshot' } },
+          { at: at + 50, kind: 'result', id: `m-${ri}`, output: 'same' },
+        ];
+        withBursts.push(...model);
+        modelOnly.push(...model);
+        lastStart = at;
+        r.bursts.forEach((burst, bi) => {
+          const start = lastStart + burst.offset;
+          withBursts.push(
+            { at: start, kind: 'start', id: `b-${ri}-${bi}`, name: 'browser', input: { action: 'snapshot' } },
+            { at: start + 50, kind: 'result', id: `b-${ri}-${bi}`, output: burst.same ? 'same' : `saving ${ri}-${bi}` },
+          );
+          lastStart = start;
+        });
+      });
+      const options = { burstRepeatGapMs: 2_000 };
+      const full = replay(withBursts, options);
+      const modelVerdicts = (verdicts: ResultVerdict[]) => verdicts.filter(({ id }) => id.startsWith('m-')).map(({ verdict }) => verdict);
+      expect(modelVerdicts(full)).toEqual(modelVerdicts(replay(modelOnly, options)));
+      for (const result of full) if (result.id.startsWith('b-')) expect(result.observed).toBe(false);
+    }), { seed: 0x10a02, numRuns: 300 });
+  });
+
+  // e058c2ccb52:从未出现过的 name+input+output 结果不可能是「相同结果持续太久」的最终判定;
+  // 修复前突发结果会继承早已陈旧的连续段的时长上限。修复前收缩反例:poller 每秒一次输出各异,
+  // 修复前(e058c2ccb52^)收缩反例:只有脚本每 589ms 轮询一次、前段结果相同,20s 后一次从未出现过的结果
+  // 被判 final consecutive。
+  it('a never-seen result is never a final duration-cap verdict', () => {
+    // 两个周期性角色:模型以 modelPeriod 重复 snapshot 若干次后停下;脚本以 pollPeriod 轮询
+    // (周期短于突发间隔时就是突发重复)。两者的输出都从「相同 / 另一个 / 从未出现过」里随机取。
+    const actor = fc.record({
+      period: fc.integer({ min: 300, max: 6_000 }),
+      offset: fc.integer({ min: 0, max: 3_000 }),
+      count: fc.integer({ min: 0, max: 40 }),
+      outputs: fc.array(fc.constantFrom('same', 'other', 'fresh'), { minLength: 40, maxLength: 40 }),
+    });
+    fc.assert(fc.property(actor, actor, (model, poller) => {
+      const events: TraceEvent[] = [];
+      const fresh = new Set<string>();
+      for (const [label, spec] of [['model', model], ['poll', poller]] as const) {
+        for (let i = 0; i < spec.count; i++) {
+          const id = `${label}-${i}`;
+          const at = spec.offset + spec.period * i;
+          const kind = spec.outputs[i] ?? 'same';
+          if (kind === 'fresh') fresh.add(id);
+          events.push({ at, kind: 'start', id, name: 'browser', input: { action: label === 'model' ? 'snapshot' : 'poll' } });
+          events.push({ at: at + 10, kind: 'result', id, output: kind === 'fresh' ? `fresh ${id}` : kind });
+        }
+      }
+      for (const { id, verdict } of replay(events, { burstRepeatGapMs: 2_000, finalStreakMs: 20_000 })) {
+        if (fresh.has(id)) expect(verdict.kind === 'hard' && verdict.final).toBe(false);
+      }
+    }), { seed: 0x10a03, numRuns: 300 });
+  });
+
+  // e6fca5862f8(及其取代的 22a3c88832e / 4a8dd73fe19 / e9afeecf3e5 / 9ec3934fc70 设计):脚本里有界轮询的突发
+  // 不掩盖、也不打断模型逐次重复同一调用;第 4 次相同的模型调用必报 consecutive。
+  // 修复前(e6fca5862f8^,按「距上一结果的间隔」判连发)收缩反例:[pollPeriod=200, modelPeriod=2000, phase=0]——
+  // 模型调用紧跟轮询结果发出被当成连发,永远不计数。
+  it('a model repeating one call is still caught while a script polls in bursts', () => {
+    fc.assert(fc.property(
+      fc.integer({ min: 200, max: 1_900 }),
+      fc.integer({ min: 2_000, max: 6_000 }),
+      fc.integer({ min: 0, max: 1_900 }),
+      fc.boolean(),
+      (pollPeriod, modelPeriod, phase, constantPollOutput) => {
+        const events: TraceEvent[] = [];
+        const end = phase + 1_000 + modelPeriod * 4;
+        for (let i = 0, at = 0; at <= end; i++, at += pollPeriod) {
+          events.push({ at, kind: 'start', id: `poll-${i}`, name: 'browser', input: { action: 'poll' } });
+          events.push({ at: at + 10, kind: 'result', id: `poll-${i}`, output: constantPollOutput ? 'busy' : `busy ${i}` });
+        }
+        for (let i = 0; i < 4; i++) {
+          const at = phase + 1_000 + modelPeriod * i;
+          events.push({ at, kind: 'start', id: `m-${i}`, name: 'browser', input: { action: 'snapshot' } });
+          events.push({ at: at + 30, kind: 'result', id: `m-${i}`, output: 'same' });
+        }
+        const verdicts = replay(events, { burstRepeatGapMs: 2_000 });
+        const model = verdicts.filter(({ id }) => id.startsWith('m-'));
+        expect(model.slice(0, 3).map(({ verdict }) => verdict.kind)).toEqual(['ok', 'ok', 'ok']);
+        expect(model[3]?.verdict).toMatchObject({ kind: 'hard', reason: 'consecutive', count: 4 });
+      },
+    ), { seed: 0x10a04, numRuns: 200 });
+  });
+
+  // 04e20018ecb:不按调用总数硬中断。name+input 两两不同的调用(无契约错误)无论多少次都不判循环。
+  // 修复前(04e20018ecb^)收缩反例:101 个互不相同的 Read 调用触发 turn-cap。
+  it('pairwise-distinct calls never trip the guard, however many there are', () => {
+    fc.assert(fc.property(
+      fc.integer({ min: 1, max: 160 }),
+      fc.array(fc.constantFrom('Read', 'Edit', 'exec', 'browser', 'grep'), { minLength: 1, maxLength: 8 }),
+      fc.boolean(),
+      (count, names, sameOutput) => {
+        const events: TraceEvent[] = [];
+        for (let i = 0; i < count; i++) {
+          events.push({ at: i * 500, kind: 'start', id: `c${i}`, name: names[i % names.length] ?? 'exec', input: { target: i } });
+          events.push({ at: i * 500 + 100, kind: 'result', id: `c${i}`, output: sameOutput ? 'ok' : `out-${i % 3}` });
+        }
+        expect(hardCount(replay(events))).toBe(0);
+      },
+    ), { seed: 0x10a05, numRuns: 120 });
+  });
+
+  // b489a55bb67 / c06695bc096:节奏轮询(距上一次普通调用开始或上一次结果到达 ≥30s)不计入疑似判据;
+  // 同批发出、结果依次隔 30s 以上才回来的等待轮询也是节奏轮询。修复前(c06695bc096^)收缩反例:
+  // 同一时刻发出 3 个相同调用、结果每隔 30s 到达一个(再接一批 2 个),被判 consecutive;b489a55bb67^(无节奏判据)
+  // 用单调用批次即失败:4 次相同调用各隔 30s。
+  it('paced polling never raises a suspicion within the final duration cap', () => {
+    const batch = fc.record({
+      calls: fc.array(fc.integer({ min: 0, max: 1 }), { minLength: 1, maxLength: 4 }),
+      resultGaps: fc.array(fc.integer({ min: 30_000, max: 40_000 }), { minLength: 4, maxLength: 4 }),
+      after: fc.integer({ min: 0, max: 1_000 }),
+    });
+    fc.assert(fc.property(fc.array(batch, { minLength: 1, maxLength: 10 }), (batches) => {
+      const events: TraceEvent[] = [];
+      let at = 0;
+      batches.forEach((b, bi) => {
+        const start = at;
+        b.calls.forEach((call, ci) => {
+          events.push({ at: start, kind: 'start', id: `${bi}-${ci}`, name: 'exec', input: { command: `gh run view ${call}` } });
+        });
+        b.calls.forEach((_, ci) => {
+          at += b.resultGaps[ci] ?? 30_000;
+          events.push({ at, kind: 'result', id: `${bi}-${ci}`, output: '{"status":"in_progress"}' });
+        });
+        at += b.after;
+      });
+      expect(hardCount(replay(events))).toBe(0);
+    }), { seed: 0x10a06, numRuns: 200 });
+  });
+
+  // 1b4ef81bb48 / 6bba0615073:等待/轮询类工具(wait、sleep、write_stdin、collab:wait、子 agent 状态、tail 日志)
+  // 自身不判循环,插在普通调用之间也不改变普通调用的判定(既不推进也不打断)。
+  // 修复前(6bba0615073^)收缩反例:browser x、collab:wait、browser x ×3——collab:wait 打断了普通调用的连续段;
+  // 1b4ef81bb48^ 上同样的轨迹换成 mcp:clock:sleep 即失败。
+  it('polling and wait tools never trip and are invisible to the other calls', () => {
+    const polling = fc.constantFrom(
+      { name: 'collab:wait', input: { ids: ['a'] } },
+      { name: 'TaskOutput', input: { task_id: 't' } },
+      { name: 'wait', input: { ms: 1000 } },
+      { name: 'write_stdin', input: { session_id: 1, chars: '' } },
+      { name: 'mcp:clock:sleep', input: { duration_ms: 5000 } },
+      { name: 'subagent', input: { action: 'status' } },
+      { name: 'exec', input: { command: 'tail -n 50 build.log' } },
+    );
+    const step = fc.oneof(
+      fc.record({ polling: fc.constant(true), call: polling, output: fc.constantFrom('running', 'done') }),
+      fc.record({ polling: fc.constant(false), call: fc.record({ name: fc.constant('browser'), input: fc.constantFrom(0, 0, 1) }), output: fc.constantFrom('x', 'x', 'y') }),
+    );
+    fc.assert(fc.property(fc.array(step, { minLength: 1, maxLength: 40 }), fc.array(fc.integer({ min: 0, max: 3_000 }), { minLength: 40, maxLength: 40 }), (steps, gaps) => {
+      const all: TraceEvent[] = [];
+      const ordinary: TraceEvent[] = [];
+      let at = 0;
+      steps.forEach((s, i) => {
+        // 轮询调用不推进时钟,保证两条轨迹里普通调用的时刻完全一致。
+        if (!s.polling) at += gaps[i] ?? 0;
+        const id = `${s.polling ? 'p' : 'o'}${i}`;
+        const pair: TraceEvent[] = [
+          { at, kind: 'start', id, name: s.call.name, input: s.call.input },
+          { at, kind: 'result', id, output: s.output },
+        ];
+        all.push(...pair);
+        if (!s.polling) ordinary.push(...pair);
+      });
+      const full = replay(all);
+      for (const result of full) if (result.id.startsWith('p')) expect(result.verdict.kind).toBe('ok');
+      expect(full.filter(({ id }) => id.startsWith('o')).map(({ verdict }) => verdict)).toEqual(replay(ordinary).map(({ verdict }) => verdict));
+    }), { seed: 0x10a07, numRuns: 300 });
+  });
+
+  // d76931ac2e8:结果正文缺失(null)不是「相同结果」。consecutive 判定的 count 恰等于以本结果结尾、
+  // 中间没有缺失或其它结果的完全相同结果段长度。修复前(d76931ac2e8^)收缩反例:[null, 'same']——null 结果直接
+  // 抛 TypeError(Codex 省略结果正文时整个回合失败)。
+  it('a consecutive verdict counts exactly the unbroken run of identical known results', () => {
+    const step = fc.record({ other: fc.boolean(), output: fc.constantFrom<string | null>('same', 'same', null) });
+    fc.assert(fc.property(fc.array(step, { minLength: 1, maxLength: 40 }), (steps) => {
+      const events: TraceEvent[] = [];
+      steps.forEach((s, i) => {
+        events.push({ at: i * 1_000, kind: 'start', id: `${i}`, name: s.other ? 'edit' : 'exec', input: { cmd: 'status' } });
+        events.push({ at: i * 1_000 + 10, kind: 'result', id: `${i}`, output: s.output });
+      });
+      const verdicts = replay(events);
+      verdicts.forEach(({ verdict }, i) => {
+        if (verdict.kind !== 'hard' || verdict.reason !== 'consecutive') return;
+        let run = 0;
+        for (let j = i; j >= 0; j--) {
+          const s = steps[j];
+          const current = steps[i];
+          if (!s || !current || s.output === null || s.output !== current.output || s.other !== current.other) break;
+          run += 1;
+        }
+        expect(steps[i]?.output).not.toBeNull();
+        expect(verdict.count).toBe(run);
+      });
+    }), { seed: 0x10a08, numRuns: 300 });
+  });
+
+  // d2fb5281761:1-4 种调用的任意轮转(输出可以每次都变)在 16 个结果内必被判疑似。
+  // 修复前(d2fb5281761^)收缩反例:Edit target 0/1/2 三种调用轮转 16 次、输出不变,没有任何判定。
+  it('any rotation over at most four calls is flagged within sixteen results', () => {
+    fc.assert(fc.property(
+      fc.uniqueArray(fc.record({ name: fc.constantFrom('Edit', 'exec', 'browser'), target: fc.integer({ min: 0, max: 9 }) }), {
+        minLength: 1, maxLength: 4, selector: (call) => `${call.name}:${call.target}`,
+      }),
+      fc.array(fc.constantFrom('r1', 'r2', 'r3'), { minLength: 16, maxLength: 16 }),
+      (cycle, outputs) => {
+        const events: TraceEvent[] = [];
+        for (let i = 0; i < 16; i++) {
+          const call = cycle[i % cycle.length];
+          if (!call) continue;
+          events.push({ at: i * 1_000, kind: 'start', id: `${i}`, name: call.name, input: { target: call.target } });
+          events.push({ at: i * 1_000 + 10, kind: 'result', id: `${i}`, output: `${outputs[i]}-${i % 2 === 0 ? 'even' : 'odd'}-${outputs[(i * 7) % 16]}` });
+        }
+        expect(hardCount(replay(events))).toBeGreaterThan(0);
+      },
+    ), { seed: 0x10a09, numRuns: 200 });
+  });
+
+  // a25b6881d18:同一工具同类契约错误连续 3 个模型回合(input 各不相同,同批里夹着别的成功结果、顺序任意)必止损。
+  // 修复前(a25b6881d18^)收缩反例:3 次 input 不同的 Edit「String to replace not found in file.」不触发任何判定。
+  it('three consecutive rounds of the same contract error are stopped whatever else the batch holds', () => {
+    const round = fc.record({
+      others: fc.integer({ min: 0, max: 3 }),
+      errorPosition: fc.nat(),
+      message: fc.constantFrom('String to replace not found in file.', 'old_string was not found in the file'),
+    });
+    fc.assert(fc.property(fc.array(round, { minLength: 3, maxLength: 3 }), fc.boolean(), (rounds, batched) => {
+      const events: TraceEvent[] = [];
+      let at = 0;
+      let unique = 0;
+      const errorIds: string[] = [];
+      rounds.forEach((r, ri) => {
+        const ids = Array.from({ length: r.others }, () => `ok-${unique++}`);
+        const errorId = `err-${ri}`;
+        ids.splice(r.errorPosition % (ids.length + 1), 0, errorId);
+        errorIds.push(errorId);
+        for (const id of ids) {
+          events.push({ at, kind: 'start', id, name: id === errorId ? 'Edit' : 'Read', input: { file: `f-${unique++}` } });
+        }
+        at += 100;
+        for (const id of ids) {
+          const isError = id === errorId;
+          events.push({
+            at, kind: 'result', id, output: isError ? r.message : `content ${unique++}`, isError, batch: batched ? `batch-${ri}` : undefined,
+          });
+        }
+        at += 5_000;
+      });
+      // 无批次标识的旧调用方按相邻结果计数,夹在中间的其它结果本就会打断计数,所以只回放契约错误本身。
+      const verdicts = replay(batched ? events : events.filter((event) => event.kind === 'accept' || event.id.startsWith('err-')));
+      const last = verdicts.find(({ id }) => id === errorIds[2]);
+      expect(last?.verdict).toMatchObject({ kind: 'hard', reason: 'contract' });
+    }), { seed: 0x10a0a, numRuns: 200 });
   });
 });
