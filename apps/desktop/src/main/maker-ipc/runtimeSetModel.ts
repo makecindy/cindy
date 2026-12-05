@@ -9,6 +9,11 @@ import {
   normalizeSessionProviderId,
   setSessionProvider,
 } from '../maker-host/session-provider-store.js';
+import {
+  noteExplicitSubscriptionSourceSelection,
+  readExplicitSubscriptionSourceSelection,
+  restoreExplicitSubscriptionSourceSelection,
+} from '../subscription-accounts/sourceSelection.js';
 // type-only import:编译期擦除,不会把 codex-proxy-host 的运行时依赖拖进本模块/单测。
 import type { CodexProxyAuthInjection } from '../maker-host/codex-proxy-host.desktop.js';
 import {
@@ -144,6 +149,12 @@ export interface ApplyRuntimeSetModelChangeInput {
   requiresCodexThreadRelink?: boolean | (() => Promise<boolean>);
   /** Closes over the captured Profile DB and atomically commits thread + full target route. */
   relinkCodexThread?: () => Promise<void>;
+  /**
+   * True only for a real source-selection entry (user set-model / model picker).
+   * Internal refreshes may pass the current providerId (budget reconcile, catalog
+   * context refresh) and must not record an explicit reselection (#14486).
+   */
+  explicitSubscriptionSourceSelection?: boolean;
   logger?: RuntimeSetModelLogger;
 }
 
@@ -198,6 +209,7 @@ export async function applyRuntimeSetModelChange(
   input: ApplyRuntimeSetModelChangeInput,
 ): Promise<ApplyRuntimeSetModelChangeResult> {
   const { maker, sessionId, model, providerId, effort, isSessionInTurn, logger } = input;
+  const previousExplicitSourceSelection = readExplicitSubscriptionSourceSelection(sessionId);
   const registerDeferredSwitch = input.deferBusyCredentialSwitch === false
     ? undefined : input.registerPendingCredentialSwitch;
   const restorePending = async (target: PendingCredentialSwitchTarget) => {
@@ -313,7 +325,12 @@ export async function applyRuntimeSetModelChange(
     if (input.beforeMutation) await input.beforeMutation();
     input.admit?.();
     await input.relinkCodexThread?.();
-    if (providerId !== undefined) setSessionProvider(sessionId, nextProviderId);
+    if (providerId !== undefined) {
+      setSessionProvider(sessionId, nextProviderId);
+      if (input.explicitSubscriptionSourceSelection && nextProviderId) {
+        noteExplicitSubscriptionSourceSelection(sessionId, nextProviderId);
+      }
+    }
     input.wakeSessionInputQueue?.(sessionId);
     return { status: 'applied', persistedRoute: true };
   }
@@ -448,7 +465,12 @@ export async function applyRuntimeSetModelChange(
       }
       throw error;
     }
-    if (providerId !== undefined) setSessionProvider(sessionId, nextProviderId);
+    if (providerId !== undefined) {
+      setSessionProvider(sessionId, nextProviderId);
+      if (input.explicitSubscriptionSourceSelection && nextProviderId) {
+        noteExplicitSubscriptionSourceSelection(sessionId, nextProviderId);
+      }
+    }
     // close + route 都落定后再唤醒队列:排队消息按新凭证形态 lazy-create 派发。
     input.wakeSessionInputQueue?.(sessionId);
     logger?.info('set-model: closed live session for route rebuild', {
@@ -475,6 +497,9 @@ export async function applyRuntimeSetModelChange(
   input.admit?.();
   if (providerId !== undefined) {
     setSessionProvider(sessionId, nextProviderId);
+    if (input.explicitSubscriptionSourceSelection && nextProviderId) {
+        noteExplicitSubscriptionSourceSelection(sessionId, nextProviderId);
+      }
     // 显式选源且无需切换 → 取消尚未兑现的 pending(后选覆盖先选)。
     input.clearPendingCredentialSwitch?.(sessionId);
   } else if (pendingTarget !== undefined) {
@@ -510,6 +535,9 @@ export async function applyRuntimeSetModelChange(
   } catch (err) {
     if (providerId !== undefined) {
       setSessionProvider(sessionId, currentProviderId);
+      if (input.explicitSubscriptionSourceSelection) {
+        restoreExplicitSubscriptionSourceSelection(sessionId, previousExplicitSourceSelection);
+      }
     }
     // 热切失败:仅 model-only 分支(pendingTarget)恢复 pending —— 显式选源
     // (providerId !== undefined)时旧 pending 已被本次明确选择覆盖,恢复它会静默
