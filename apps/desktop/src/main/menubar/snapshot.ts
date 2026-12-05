@@ -1664,7 +1664,11 @@ class Builder {
       .map((window) => this.t('say.windowRefresh', { window: this.windowLabel(window.window), at: this.at(window.window.resetsAtMs!) }))
       .join(this.t('headline.joiner'));
     const credits = source.credits ?? 0;
-    const say = this.subscriptionSay(source, limit, this.windowLabel(limit.window), refreshList, resets);
+    const cycle = state.cycleLimit;
+    const say = this.subscriptionSay(
+      source, limit, this.windowLabel(limit.window), refreshList, resets,
+      this.detailSpare(source, cycle, cycle ? this.windowLabel(cycle.window) : ''),
+    );
     if (say.useResetAction) {
       actionLabel = this.t('action.useReset');
       action = { kind: 'open-settings' };
@@ -1729,6 +1733,7 @@ class Builder {
         : [],
       sayPrimary: say.primary,
       saySecondary: source.shared?.note ?? say.secondary,
+      ...(say.expiringPercent !== undefined ? { expiringPercent: say.expiringPercent } : {}),
       facts,
       actionLabel,
       action,
@@ -1741,7 +1746,8 @@ class Builder {
     limitLabel: string,
     refreshList: string,
     resets: number,
-  ): { primary: string; secondary: string | null; useResetAction: boolean } {
+    spare?: { label: string; remaining: number; leftMs: number },
+  ): { primary: string; secondary: string | null; useResetAction: boolean; expiringPercent?: number } {
     const remaining = limit.remaining;
     const resetAt = limit.window.resetsAtMs !== null ? this.at(limit.window.resetsAtMs) : null;
     const credits = source.credits ?? 0;
@@ -1767,6 +1773,18 @@ class Builder {
       }
       return { primary, secondary: resetAt ? this.t('say.resetsAt', { at: resetAt }) : null, useResetAction: false };
     }
+    const secondary = refreshList ? this.t('headline.sentence', { text: refreshList }) : null;
+    // Quota that outlasts its reset is an invitation, on this page as on the pill that led here; a
+    // short window running dry on the way is no loss, so the pace warning stands aside. The one
+    // sentence already says when it refills, and the cards below list every reset time.
+    if (spare) {
+      return {
+        primary: this.t('say.useFreely', { window: spare.label, n: spare.remaining, duration: this.duration(spare.leftMs) }),
+        secondary: null,
+        useResetAction: false,
+        expiringPercent: spare.remaining,
+      };
+    }
     if (limit.etaMs !== null) {
       return {
         primary: this.t('say.emptyIn', { duration: this.duration(limit.etaMs) }),
@@ -1774,10 +1792,19 @@ class Builder {
         useResetAction: false,
       };
     }
-    const secondary = refreshList ? this.t('headline.sentence', { text: refreshList }) : null;
     if (remaining >= 99.5) return { primary: this.t('say.full'), secondary, useResetAction: false };
     if (limit.pace !== null && limit.pace < -3) return { primary: this.t('say.relaxed'), secondary, useResetAction: false };
     return { primary: this.t('say.onPace'), secondary, useResetAction: false };
+  }
+
+  /** What the detail sentence needs when the long window will reset with quota left over. */
+  private detailSpare(
+    source: MenubarSubscriptionInput,
+    cycle: WindowState | null,
+    label: string,
+  ): { label: string; remaining: number; leftMs: number } | undefined {
+    const expiring = cycle ? this.cycleExpiringOf(source, cycle) : undefined;
+    return cycle && expiring ? { label, remaining: expiring.remaining, leftMs: cycle.leftMs } : undefined;
   }
 
   private subscriptionExtraFacts(source: MenubarSubscriptionInput, resets: number): MenubarFact[] {
@@ -1858,7 +1885,13 @@ class Builder {
           at: this.at(entry.state.window.resetsAtMs!),
         }))
         .join(this.t('headline.joiner'));
-      const say = this.subscriptionSay(source, groupLimit.state, limitPeriod, refreshList, resets);
+      const groupCycle = entries.reduce((longest, entry) =>
+        entry.state.window.windowMinutes > longest.state.window.windowMinutes ? entry : longest,
+      );
+      const say = this.subscriptionSay(
+        source, groupLimit.state, limitPeriod, refreshList, resets,
+        this.detailSpare(source, groupCycle.state, this.periodLabel(groupCycle.periodRaw)),
+      );
       const facts: MenubarFact[] = [];
       for (const entry of entries) {
         const shortPeriod = this.periodLabel(entry.periodRaw);
@@ -1902,6 +1935,7 @@ class Builder {
           : [],
         sayPrimary: say.primary,
         saySecondary: source.shared?.note ?? say.secondary,
+        ...(say.expiringPercent !== undefined ? { expiringPercent: say.expiringPercent } : {}),
         facts,
       };
       return { built, remaining, useResetAction: say.useResetAction };
@@ -1928,6 +1962,7 @@ class Builder {
       legend: selected.legend,
       sayPrimary: selected.sayPrimary,
       saySecondary: selected.saySecondary,
+      ...(selected.expiringPercent !== undefined ? { expiringPercent: selected.expiringPercent } : {}),
       facts: selected.facts,
       groups,
       defaultGroupId: selected.id,

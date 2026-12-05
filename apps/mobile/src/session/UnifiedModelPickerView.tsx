@@ -1916,7 +1916,7 @@ function makeStyles(colors: ThemeColors) {
     },
     quotaResetWarn: { color: colors.quotaBarWarn },
     quotaResetCrit: { color: colors.quotaBarCrit },
-    // 到重置时用不完：「放手用」的邀请色，不随离重置的远近变色。
+    // 到重置时用不完：「尽情用」的邀请色，不随离重置的远近变色。
     quotaResetSpare: { color: colors.quotaBarSpare },
     quotaText: {
       color: colors.textTertiary,

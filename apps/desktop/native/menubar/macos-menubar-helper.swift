@@ -93,6 +93,7 @@ protocol MBDetailContent {
   var legend: [MBLegend] { get }
   var sayPrimary: String { get }
   var saySecondary: String? { get }
+  var expiringPercent: Double? { get }
   var facts: [MBFact] { get }
 }
 
@@ -110,6 +111,7 @@ struct MBDetailGroup: Decodable, Equatable, Identifiable, MBDetailContent {
   let legend: [MBLegend]
   let sayPrimary: String
   let saySecondary: String?
+  let expiringPercent: Double?
   let facts: [MBFact]
 }
 
@@ -127,6 +129,7 @@ struct MBDetail: Decodable, Equatable, MBDetailContent {
   let legend: [MBLegend]
   let sayPrimary: String
   let saySecondary: String?
+  let expiringPercent: Double?
   let facts: [MBFact]
   let groups: [MBDetailGroup]?
   let defaultGroupId: String?
@@ -358,7 +361,7 @@ struct MBView: Decodable, Equatable {
   let headlineAlert: Bool?
   /// Section label for the unified compact flat header ("Providers" / "供应商").
   let providersLabel: String?
-  /// Short breadcrumb title for the expiring focus layer ("Use freely" / "放手用").
+  /// Short breadcrumb title for the expiring focus layer ("Use freely" / "尽情用").
   let expiringLabel: String?
   let headlineExpiringPercent: Double?
   let headlineExpiringBadge: String?
@@ -2044,6 +2047,9 @@ struct TubeView: View {
   var cycleFill: Double? = nil
   let level: String
   let reserve: Bool
+  /// Set in the use-freely layer: the liquid takes the invitation color, and a low level raises no
+  /// alarm there (it refills before long, which is the whole point of the layer).
+  var tint: Color? = nil
   /// A running task is drawing on this source: the liquid surface ripples gently.
   var active = false
   /// The pointer just came onto the tube: the liquid gives a small nudge, then settles.
@@ -2114,7 +2120,7 @@ struct TubeView: View {
     let cycleFraction = max(0, min(1, cycleFill ?? 0))
     let liquid = fraction > 0 ? max(3, fraction * wellHeight) : 0
     let cycleHeight = cycleFraction > fraction + 0.01 ? min(wellHeight, max(liquid + 3, cycleFraction * wellHeight)) : 0
-    let warn = Palette.level(level)
+    let warn = tint == nil ? Palette.level(level) : nil
     ZStack {
       if fill == nil {
         RoundedRectangle(cornerRadius: Self.outerRadius, style: .circular)
@@ -2162,7 +2168,7 @@ struct TubeView: View {
         // levels, so the liquid never touches the tube wall.
         VStack(spacing: 0) {
           Spacer(minLength: 0)
-          surface(warn: warn)
+          surface(color: tint ?? warn ?? Palette.liquid)
             .frame(height: liquid)
             .scaleEffect(x: 1, y: shown ? 1 : 0.001, anchor: .bottom)
         }
@@ -2261,8 +2267,7 @@ struct TubeView: View {
   }
 
   @ViewBuilder
-  private func surface(warn: Color?) -> some View {
-    let color = warn ?? Palette.liquid
+  private func surface(color: Color) -> some View {
     // The clock only runs for a source in use; when it stops, the amplitude eases to zero and
     // the frozen phase settles into a flat, still surface.
     TimelineView(.animation(minimumInterval: 1 / 30, paused: !(active || openedAt != nil || rippleEasing || nudgedAt != nil) || reduceMotion)) { context in
@@ -3106,6 +3111,8 @@ struct CellView: View {
   var displayName: String? = nil
   /// Optional tooltip override when there is no routing context.
   var tooltipOverride: String? = nil
+  /// Liquid color override for the use-freely layer.
+  var liquidTint: Color? = nil
   /// Set for a tube of the routing tree: it arrives from another layer, and may pour out of a tube.
   var route: RouteCellContext? = nil
   let action: () -> Void
@@ -3152,6 +3159,7 @@ struct CellView: View {
             cycleFill: cell.kind == "payg" ? nil : cell.cycleFill,
             level: cell.level,
             reserve: cell.reserve,
+            tint: liquidTint,
             active: cell.active == true,
             hovered: hovering,
             index: index,
@@ -3767,7 +3775,8 @@ struct ExpiringLayerView: View {
               fillToken: store.fillToken,
               tubeHeight: store.short ? PanelDesign.metric("tubeShort", 82) : PanelDesign.metric("tubeTall", 104),
               displayName: caption,
-              tooltipOverride: tooltip
+              tooltipOverride: tooltip,
+              liquidTint: Palette.spare
             ) {
               store.openDetail(item.detailId, groupId: item.detailGroupId)
             }
@@ -3817,7 +3826,7 @@ struct ExpiringItemRow: View {
           if let value = item.cell.value {
             Text(value + (item.cell.valueUnit ?? ""))
               .font(NumFont.font(14, .semibold))
-              .foregroundStyle(Palette.level(item.cell.level) ?? Palette.ink)
+              .foregroundStyle(Palette.ink)
               .monospacedDigit()
               .lineLimit(1)
               .fixedSize()
@@ -4955,12 +4964,20 @@ struct DetailPage: View {
             .padding(.top, 10)
         }
 
-        sayText(primary: content.sayPrimary, secondary: content.saySecondary)
-          .font(.system(size: 15.5, weight: .semibold))
-          .tracking(-0.3)
-          .lineSpacing(2)
-          .fixedSize(horizontal: false, vertical: true)
-          .padding(EdgeInsets(top: 14, leading: 20, bottom: 0, trailing: 20))
+        HStack(alignment: .firstTextBaseline, spacing: 7) {
+          if let spare = content.expiringPercent {
+            // The same pie as the pill and the list that led here: this account is one to use freely.
+            QuotaLeftPieView(percent: spare, size: 12)
+              .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
+          }
+          sayText(primary: content.sayPrimary, secondary: content.saySecondary, spare: content.expiringPercent != nil)
+            .font(.system(size: 15.5, weight: .semibold))
+            .tracking(-0.3)
+            .lineSpacing(2)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(EdgeInsets(top: 14, leading: 20, bottom: 0, trailing: 20))
 
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
           ForEach(Array(content.facts.enumerated()), id: \.offset) { _, fact in
@@ -5035,8 +5052,8 @@ struct DetailPage: View {
   }
 
   /// Chinese and Japanese run sentences together; other languages need a space between them.
-  private func sayText(primary: String, secondary: String?) -> Text {
-    var text = Text(primary)
+  private func sayText(primary: String, secondary: String?, spare: Bool = false) -> Text {
+    var text = spare ? Text(primary).foregroundColor(Palette.spare) : Text(primary)
     if let secondary {
       let joined = store.locale.hasPrefix("zh") || store.locale.hasPrefix("ja")
       text = text + Text((joined ? "" : " ") + secondary).foregroundColor(Palette.ink3)

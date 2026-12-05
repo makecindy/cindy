@@ -1698,6 +1698,7 @@
       "full": "満タンです。",
       "relaxed": "ペースに余裕があります。",
       "onPace": "ペースは標準です。",
+      "useFreely": "{{window}}の枠は残り {{n}}%、あと {{duration}}で満タンに戻ります。思いきり使えます。",
       "windowRefresh": "{{window}}の枠は{{at}}に更新",
       "usedUpWithResets_other": "リセットがあと {{n}} 回使えます。使うとすぐ満タンに戻ります。"
     },

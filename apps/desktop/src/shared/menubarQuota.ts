@@ -170,6 +170,11 @@ export interface MenubarDetailGroup {
   legend: { label: string; color: MenubarColor }[];
   sayPrimary: string;
   saySecondary: string | null;
+  /**
+   * Share of the long window left when it will reset with quota unused: the sentence is then the
+   * use-freely invitation and leads with the same pie as the pill. Older helpers ignore it.
+   */
+  expiringPercent?: number;
   facts: MenubarFact[];
 }
 
@@ -188,6 +193,11 @@ export interface MenubarDetail {
   legend: { label: string; color: MenubarColor }[];
   sayPrimary: string;
   saySecondary: string | null;
+  /**
+   * Share of the long window left when it will reset with quota unused: the sentence is then the
+   * use-freely invitation and leads with the same pie as the pill. Older helpers ignore it.
+   */
+  expiringPercent?: number;
   facts: MenubarFact[];
   /** Present when windows split into 2+ model pools; top-level fields mirror the default group. */
   groups?: MenubarDetailGroup[];
@@ -345,7 +355,7 @@ export interface MenubarRouteNode {
   headlineAlert: boolean;
   /** Average remaining percent (0–100) of expiring-unused quota(s) for the headline pie mark. */
   headlineExpiringPercent?: number;
-  /** Compact inline pill label ("1 份放手用", "1 to use freely") for the top bar; absent when nothing is expiring. */
+  /** Compact inline pill label ("1 份尽情用", "1 to use freely") for the top bar; absent when nothing is expiring. */
   headlineExpiringBadge?: string;
   /** Deduplicated expiring accounts inside this node, sorted soonest-expiring first. */
   expiringItems?: MenubarExpiringItem[];
@@ -365,7 +375,7 @@ export interface MenubarRoutingScope {
   headlineAlert: boolean;
   /** Average remaining percent (0–100) of expiring-unused quota(s) for the headline pie mark. */
   headlineExpiringPercent?: number;
-  /** Compact inline pill label ("1 份放手用", "1 to use freely") for the top bar; absent when nothing is expiring. */
+  /** Compact inline pill label ("1 份尽情用", "1 to use freely") for the top bar; absent when nothing is expiring. */
   headlineExpiringBadge?: string;
   /** Deduplicated expiring accounts inside this scope, sorted soonest-expiring first. */
   expiringItems?: MenubarExpiringItem[];
@@ -412,11 +422,11 @@ export interface MenubarView {
   headlineAlert: boolean;
   /** Section heading for the compact flat header ("Providers" / "供应商"), matching the routing view. */
   providersLabel?: string;
-  /** Short breadcrumb title for the expiring focus layer ("Use freely" / "放手用"). */
+  /** Short breadcrumb title for the expiring focus layer ("Use freely" / "尽情用"). */
   expiringLabel?: string;
   /** Average remaining percent (0–100) of expiring-unused flat quotas for the inline expiring pill. */
   headlineExpiringPercent?: number;
-  /** Compact inline pill label ("1 份放手用", "1 to use freely") for flat view; absent when nothing is expiring. */
+  /** Compact inline pill label ("1 份尽情用", "1 to use freely") for flat view; absent when nothing is expiring. */
   headlineExpiringBadge?: string;
   /** Full localized expiring-quota sentence for tooltip and accessibility on the flat expiring pill. */
   headlineExpiringDetail?: string;

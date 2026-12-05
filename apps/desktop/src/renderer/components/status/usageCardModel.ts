@@ -53,7 +53,7 @@ export interface UsageCardWindow {
   breakdown?: ReadonlyArray<{ label: string; value: string }>;
 }
 
-/** 一份可以放手用的额度(快重置、照现在的速度还用不完)：是谁的、还剩多少、什么时候重置(epoch 秒)。`level` 只是离重置的远近，界面不再按它变色。 */
+/** 一份可以尽情用的额度(快重置、照现在的速度还用不完)：是谁的、还剩多少、什么时候重置(epoch 秒)。`level` 只是离重置的远近，界面不再按它变色。 */
 export interface UsageCardExpiring { key: string; name: string; remaining: number; resetsAt: number; level: 'warn' | 'crit' }
 
 export interface UsageCardAccount {
@@ -63,7 +63,7 @@ export interface UsageCardAccount {
   windows: UsageCardWindow[];
   details?: string[];
   notices?: Array<{ text: string; tone: 'warn' | 'crit' }>;
-  /** 这张卡片说的这几个成员里，可以放手用的额度(几个成员合成的卡片才有)；卡片把它们收成一块写(MixedBalanceCard.tsx)。 */
+  /** 这张卡片说的这几个成员里，可以尽情用的额度(几个成员合成的卡片才有)；卡片把它们收成一块写(MixedBalanceCard.tsx)。 */
   expiring?: UsageCardExpiring[];
   emptyText?: string;
   updatedAt?: number | null;

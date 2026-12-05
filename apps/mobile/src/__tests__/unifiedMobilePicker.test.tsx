@@ -246,7 +246,7 @@ it('uses the same account identity in source choices and rows for each computer'
 });
 it('a provider with several accounts shows one mixed balance, its members and the quota about to expire unused',async()=>{
   // 规则：docs/product-rules/model-groups.md §3.5「别处的余额也写混合的」——账号取最紧的窗口、成员取平均，不写重置时间；
-  // 只为可以放手用的额度(快重置、还用不完)提示(小饼图画那份额度还剩多少)，暂停的账号不算。
+  // 只为可以尽情用的额度(快重置、还用不完)提示(小饼图画那份额度还剩多少)，暂停的账号不算。
   const nowMs=Date.UTC(2026,11,1,12); test.now=nowMs;
   const week=(used:number,hours:number)=>({claude:{fiveHour:{utilization:10,resetsAt:nowMs/1000+3600},sevenDay:{utilization:used,resetsAt:nowMs/1000+hours*3600}}});
   test.quotas={account:{accountIdentity:null,source:'claude',raw:null,members:[]}};
@@ -257,7 +257,7 @@ it('a provider with several accounts shows one mixed balance, its members and th
   ]}};
   await mount();
   const quota=test.view.groups[0].quota;
-  // 2026-12-05：可以放手用的额度折算为池子总量百分比：2 个等权账号中 second (70%) 占总量 0.5 × 70% = 35%。
+  // 2026-12-05：可以尽情用的额度折算为池子总量百分比：2 个等权账号中 second (70%) 占总量 0.5 × 70% = 35%。
   expect(quota).toMatchObject({remaining:50,summary:'session.menu.usage.remaining',mixed:{expiringLeft:35}});
   expect(quota.reset).toBeUndefined();
   expect(test.view.groups[0].rows[0].quotaLabel).toBeNull();

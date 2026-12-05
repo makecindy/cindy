@@ -146,7 +146,7 @@ describe("task menu usage summary", () => {
   );
   it("writes one mixed balance for a routed task, and lists the account in use, expiring quota and sources in details", () => {
     // 规则：docs/product-rules/model-groups.md §3.5「别处的余额也写混合的」(手机，2026-12-01)：外面只写这条路由一共剩多少和
-    // 「放手用」(2026-12-05 取代「快过期」)，不再写任务此刻落在的那个账号；详情里才有正在用的账号、可以放手用的额度、全部来源。
+    // 「尽情用」(2026-12-05 取代「快过期」)，不再写任务此刻落在的那个账号；详情里才有正在用的账号、可以尽情用的额度、全部来源。
     const mixed = {
       name: "Anthropic",
       left: 24,
@@ -160,12 +160,12 @@ describe("task menu usage summary", () => {
     act(() => root.render(<SessionUsageSummary session={session} usage={usage} mixed={mixed} contextUsage={null} onPress={() => {}} />));
     expect(host.textContent).toContain("Anthropic");
     expect(host.textContent).toContain("剩余 24%");
-    expect(host.textContent).toContain("放手用");
+    expect(host.textContent).toContain("尽情用");
     expect(host.textContent).not.toContain("快过期");
     expect(host.textContent).not.toContain("剩余 72%");
     expect(host.textContent).not.toContain("全部来源");
     act(() => root.render(<SessionUsageSummary session={session} usage={usage} mixed={mixed} contextUsage={null} detail />));
-    expect(host.textContent).toContain("1 份配额即将回满，放手用");
+    expect(host.textContent).toContain("1 份配额即将回满，尽情用");
     expect(host.textContent).toContain("me@example.test");
     expect(host.textContent).toContain("正在用");
     expect(host.textContent).toContain("剩余 72%");

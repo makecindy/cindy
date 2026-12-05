@@ -1723,6 +1723,7 @@
       "full": "Voll.",
       "relaxed": "Bei diesem Verbrauch ist noch viel Spielraum.",
       "onPace": "Im Zeitplan.",
+      "useFreely": "Das Kontingent {{window}} hat noch {{n}} % und füllt sich in {{duration}} wieder auf. Jetzt frei nutzen.",
       "windowRefresh": "Das Zeitfenster {{window}} wird {{at}} erneuert",
       "usedUpWithResets_one": "{{n}} Zurücksetzung verfügbar; damit wird das Kontingent sofort aufgefüllt.",
       "usedUpWithResets_other": "{{n}} Zurücksetzungen verfügbar; mit einer davon wird das Kontingent sofort aufgefüllt."

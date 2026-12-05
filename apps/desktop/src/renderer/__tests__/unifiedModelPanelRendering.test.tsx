@@ -6219,7 +6219,7 @@ it('shows one account-pool overview and opens reset details without changing the
   expect(summary.textContent).not.toContain('subscriptionAccounts.quotaAverage');
   expect(view.container.querySelector('[data-weekly-remaining="57"]')).not.toBeNull();
   expect(summary.textContent).toMatch(/80%.*6h/);
-  // 2026-12-05：到重置时用不完是「放手用」的邀请，时间用青绿，不用黄红。
+  // 2026-12-05：到重置时用不完是「尽情用」的邀请，时间用青绿，不用黄红。
   expect(summary.querySelector('[data-pool-reset-time]')?.className).toContain('quota-bar-spare');
   expect(summary.getAttribute('aria-label')).toContain('后重置');
   expect(summary.textContent).not.toContain('subscriptionAccounts.quotaResetSoon');

@@ -1698,6 +1698,7 @@
       "full": "盈矣。",
       "relaxed": "步调从容。",
       "onPace": "步调如常。",
+      "useFreely": "{{window}}尚余 {{n}}%，{{duration}}后复盈，可恣用之。",
       "windowRefresh": "{{window}}之期，{{at}}更新",
       "usedUpWithResets_other": "尚有 {{n}} 次限额重置可用，用之即刻回满。"
     },

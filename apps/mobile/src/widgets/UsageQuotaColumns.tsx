@@ -69,6 +69,7 @@ function QuotaTube({ source, small, dense, stale, panel, opening }: {
         `M${i * 7 - height},${height} l${height},-${height}`).join(' ')} stroke={colors.borderTranslucent} strokeWidth={iconStroke.regular} />}
       {cycleLiquid > 0 && (
         <G clipPath={'url(#cycle' + id + ')'}>
+          {/* Recovery level: a 1pt hatch and dashed edge like the widget's (registered geometry, not icon strokes). */}
           <Rect x={inset} y={height - inset - cycleLiquid} width={innerWidth} height={cycleLiquid + 4} fill={colors.textSecondary} fillOpacity={0.1} />
           <Path d={Array.from({ length: Math.ceil((height + width) / 6) }, (_, i) =>
             `M${i * 6 - height},${height} l${height},-${height}`).join(' ')} stroke={colors.textSecondary} strokeOpacity={0.24} strokeWidth={1} />
@@ -175,7 +176,7 @@ const styles = (c: ThemeColors) => StyleSheet.create({
   identity: { alignItems: 'center', marginTop: spacing.sm, gap: spacing.xs, width: '100%' },
   compactIdentity: { marginTop: spacing.xs, gap: 0 },
   markSlot: { height: iconSize.lg, alignItems: 'center', justifyContent: 'center' },
-  // 到重置时用不完：「放手用」的邀请色(2026-12-05 用户裁决)，不随离重置的远近变黄变红。
+  // 到重置时用不完：「尽情用」的邀请色(2026-12-05 用户裁决)，不随离重置的远近变黄变红。
   quotaResetSpare: { color: c.quotaBarSpare },
   name: { ...textStyles.micro, color: c.textSecondary, textAlign: 'center', width: '100%' },
   when: { ...textStyles.micro, color: c.textSecondary, fontWeight: fontWeight.medium, textAlign: 'center', fontVariant: ['tabular-nums'], width: '100%' },

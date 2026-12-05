@@ -162,7 +162,7 @@ export interface ThemeColors {
   /** 额度红（剩余不超过 10%）#EF4444，与 Desktop --quota-bar-crit、Mac 面板、iPhone 组件同值。 */
   quotaBarCrit: string;
   /**
-   * 「放手用」青绿（2026-12-05 用户裁决）：配额到重置时用不完，是请用户放开用的邀请，不是警告。
+   * 「尽情用」青绿（2026-12-05 用户裁决）：配额到重置时用不完，是请用户放开用的邀请，不是警告。
    * 小饼图与「多久后回满」的时间各处同一种颜色，不随剩余时间变黄变红；
    * 与 Desktop --quota-bar-spare、Mac 面板 spare、组件 plenty 同值。
    */

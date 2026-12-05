@@ -1698,6 +1698,7 @@
       "full": "가득 찼어요.",
       "relaxed": "속도에 여유가 있어요.",
       "onPace": "속도가 적당해요.",
+      "useFreely": "{{window}} 할당량이 {{n}}% 남았고 {{duration}} 후 다시 채워져요. 마음껏 사용하세요.",
       "windowRefresh": "{{window}} 구간은 {{at}}에 갱신",
       "usedUpWithResets_other": "초기화를 {{n}}회 더 쓸 수 있어요. 쓰면 바로 다시 채워져요."
     },

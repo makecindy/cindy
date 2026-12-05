@@ -1723,6 +1723,7 @@
       "full": "Penuh.",
       "relaxed": "Ruang masih lega.",
       "onPace": "Laju normal.",
+      "useFreely": "Kuota {{window}} masih {{n}}% dan terisi lagi dalam {{duration}}. Pakai sepuasnya.",
       "windowRefresh": "Jendela {{window}} disegarkan {{at}}",
       "usedUpWithResets_one": "{{n}} reset tersedia; menggunakannya akan langsung mengisi ulang saldo.",
       "usedUpWithResets_other": "Masih ada {{n}} reset; sekali pakai langsung penuh."

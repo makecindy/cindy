@@ -1755,6 +1755,7 @@
       "full": "Completo.",
       "relaxed": "A este ritmo, hay margen de sobra.",
       "onPace": "A buen ritmo.",
+      "useFreely": "A la cuota {{window}} le queda un {{n}}% y se recarga en {{duration}}. Úsala con libertad.",
       "windowRefresh": "La ventana {{window}} se actualiza {{at}}",
       "usedUpWithResets_one": "Hay {{n}} restablecimiento disponible; al usarlo, se recarga de inmediato.",
       "usedUpWithResets_other": "Hay {{n}} restablecimientos disponibles; al usar uno, se recarga de inmediato.",

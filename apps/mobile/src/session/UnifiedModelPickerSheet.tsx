@@ -349,7 +349,7 @@ export interface UnifiedMobileQuota {
   members?: { remaining?: number; cycleRemaining?: number; label: string }[];
   /**
    * 混合余额(一条路由，或被控电脑上一个有几个账号的供应商；mobileMixedBalance.ts)：`remaining` 是它一共剩多少，
-   * 不写重置时间，成员与可以放手用的额度逐行写在 `label` 里。`expiringLeft`：有额度可以放手用时，外面那个小饼图画的百分比。
+   * 不写重置时间，成员与可以尽情用的额度逐行写在 `label` 里。`expiringLeft`：有额度可以尽情用时，外面那个小饼图画的百分比。
    */
   mixed?: { expiringLeft?: number; cycleRemaining?: number };
 }
@@ -2348,7 +2348,7 @@ export function UnifiedModelPickerSheet(
         ...(soon !== null ? { expiringLeft: soon } : {}),
         ...(cycleRemaining !== undefined ? { cycleRemaining } : {}),
       },
-      // 一行一件事：一共剩多少 → 逐个成员(只有一个成员时那个数就是它自己，不再写一遍) → 可以放手用的额度(最先回满的几份) → 没在用或读不到的。
+      // 一行一件事：一共剩多少 → 逐个成员(只有一个成员时那个数就是它自己，不再写一遍) → 可以尽情用的额度(最先回满的几份) → 没在用或读不到的。
       label: [
         headerSummaryParts.join(" · "),
         ...(used.length >= 2

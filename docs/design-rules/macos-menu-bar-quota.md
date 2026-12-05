@@ -104,16 +104,24 @@ instead of passing to the next one (PR #15360 review).
     Windows card's task tabs use the same frameless style). With a single scope there is no underline, only its quiet label. The scope picked in the panel is remembered
     (`MenubarSettings.routingScope`); reopening the panel returns to the top of that scope.
   - When quota will still be left at its reset in the current layer, a clickable teal “use freely” pill (`QuotaLeftPie` +
-    `headlineExpiringBadge` + subtle `›`, e.g. `1 份放手用 ›` / `1 to use freely ›`, tooltip carrying the full sentence) sits
+    `headlineExpiringBadge` + subtle `›`, e.g. `1 份尽情用 ›` / `1 to use freely ›`, tooltip carrying the full sentence) sits
     right-aligned on Row 2 (`ViewThatFits` drops it neatly below the tabs only in long locales on narrow panels). It is an
     invitation, not a warning (owner decision 2026-12-05, replacing the amber “expiring” pill of 2026-12-04): the pill, the
     pie and the countdown wear the one “use freely” teal (`spare`, `#14B8A6` / `#2DD4BF`), never yellow or red, and the
     copy speaks of quota refilling soon instead of expiring unused. Tapping the pill opens a focused
-    “Use freely” (`放手用`) layer in place with a clickable breadcrumb (`‹ 供应商 › ◔ 放手用`) and deduplicated accounts sorted
+    “Use freely” (`尽情用`) layer in place with a clickable breadcrumb (`‹ 供应商 › ◔ 尽情用`) and deduplicated accounts sorted
     soonest-reset first (owner request, 2026-12-04): 1–4 expiring items render as native glass tubes (keeping panel height
     steady), and 5+ items switch to compact urgency-sorted rows so names and model pools stay readable. Tapping any expiring
     item opens its account detail page (automatically preselecting the expiring model pool when grouped) and pressing back
     returns to the expiring layer so multiple expiring items can be checked in turn (`Esc` / `⌘[` exits the layer).
+    The invitation holds all the way down that path (owner question “点进去之后呢”, 2026-12-05): inside the layer the
+    liquid itself wears the `spare` teal with no level color or glow, and the compact rows keep their numbers in ink (a
+    short window that is low refills before long, so it raises no alarm on this page; the number and the dashed recovery
+    level still say how much is usable now). The detail page of such an account replaces its pace sentence and refresh
+    list with the one invitation (`say.useFreely`, e.g. `本周还剩 75%，5 小时后回满，尽情用。`) in teal, led by the same pie
+    (`MenubarDetail.expiringPercent`, also on each model-pool group; the Windows tray detail page draws the same). Only
+    when nothing can be used right now does the used-up sentence stay. The page's existing action (`用 Claude 开新任务`)
+    ends the path, so no extra button is added to the layer.
   - Inside a drilled-in layer, Row 2's tabs give way to a clickable breadcrumb carrying the opened layer's aggregate
     percentage right beside its title (`‹ 供应商 › Anthropic 50%`), above a thin branch rail connecting down to the tubes.
 - **Quota alert.** The 2026-12-02 verdict line folded into a pill on Row 2, left of the expiring pill (owner decision,
@@ -207,7 +215,7 @@ AppIndicator 左键直接弹出菜单，靠这个入口打开）。只有检测�
 
 ### Windows tray quota card
 
-- **Windows tray quota card — same picture as the macOS menu bar panel.** `styles/quota-tray.css` keeps the two gradients the Swift panel draws natively: the tube's glass well (`wellTop → wellBottom`, the pair `TubeView` fills with) and the card background that stands in for the macOS blur material (warm glows over one base tone). They belong to this card only; the liquid itself stays one flat tone. See the macOS panel section above.
+- **Windows tray quota card — same picture as the macOS menu bar panel.** `styles/quota-tray.css` keeps the two gradients the Swift panel draws natively: the tube's glass well (`wellTop → wellBottom`, the pair `TubeView` fills with) and the card background that stands in for the macOS blur material (warm glows over one base tone). They belong to this card only; the liquid itself stays one flat tone. The tube's recovery level (`.cycle-fill`) uses the hard-edged hatch pattern of DESIGN.md §2 “Recovery hatch”, as the Swift tube does. See the macOS panel section above.
 
 ### Menu bar quota fill motion
 

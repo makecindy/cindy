@@ -1755,6 +1755,7 @@
       "full": "Completa.",
       "relaxed": "Há bastante margem a este ritmo.",
       "onPace": "Dentro do ritmo previsto.",
+      "useFreely": "A quota de {{window}} ainda tem {{n}}% e será reposta dentro de {{duration}}. Utilize à vontade.",
       "windowRefresh": "A janela de {{window}} é renovada {{at}}",
       "usedUpWithResets_one": "Está disponível {{n}} reposição; utilizá-la repõe a quota de imediato.",
       "usedUpWithResets_other": "Estão disponíveis {{n}} reposições; utilizar uma repõe a quota de imediato.",

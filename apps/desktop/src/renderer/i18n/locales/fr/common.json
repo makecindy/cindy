@@ -1755,6 +1755,7 @@
       "full": "Complet.",
       "relaxed": "Largement suffisant à ce rythme.",
       "onPace": "Dans le rythme.",
+      "useFreely": "Le quota {{window}} a encore {{n}} % et se recharge dans {{duration}}. Profitez-en.",
       "windowRefresh": "La fenêtre {{window}} se renouvelle {{at}}",
       "usedUpWithResets_one": "{{n}} réinitialisation disponible ; l'utiliser recharge immédiatement.",
       "usedUpWithResets_other": "{{n}} réinitialisations disponibles ; en utiliser une recharge immédiatement.",

@@ -1002,7 +1002,7 @@ describe('plugin engine menubar and widget projection', () => {
 // Routing tree (owner request 2026-12-03; docs/design-rules/macos-menu-bar-quota.md「Routing tree」).
 // 测试价值
 // - 生产入口与可观察结果：buildMenubarView 的 `routing`，即面板逐层画出的管子、数字、标题与可点开的详情。
-// - 规则依据：上述设计规则——合并的供应商优先、每层数字等于下一层的平均、只有「放手用」是外层提示、
+// - 规则依据：上述设计规则——合并的供应商优先、每层数字等于下一层的平均、只有「尽情用」是外层提示、
 //   只读到一个账号时不画合并管、只借同名模型的引擎保留自己的管子。
 // - 现有覆盖缺口：此前视图没有 `routing`，相邻用例只覆盖平铺的 `sources`。
 // - 最小失败输入：见各用例的两三个来源加一条路由。
@@ -1349,6 +1349,26 @@ describe('buildMenubarView routing tree', () => {
     expect(calmView.headlineExpiringPercent).toBeUndefined();
     expect(calmView.headlineExpiringBadge).toBeUndefined();
     expect(calmView.expiringItems).toBeUndefined();
+  });
+
+  it('carries the use-freely invitation onto the account detail page', () => {
+    const week = { kind: 'week' as const, usedPercent: 20, resetsAtMs: NOW + 18 * HOUR, windowMinutes: 10_080 };
+    // A short window running low on the way is no loss: the invitation still leads.
+    const own = codex('own', 20, { windows: [{ kind: 'session', usedPercent: 85, resetsAtMs: NOW + HOUR, windowMinutes: 300 }, week] });
+    // Nothing can be used right now: the page says so instead of inviting.
+    const spent = codex('spent', 20, { windows: [{ kind: 'session', usedPercent: 100, resetsAtMs: NOW + HOUR, windowMinutes: 300 }, week] });
+    const calm = codex('calm', 40, { windows: [{ kind: 'week', usedPercent: 40, resetsAtMs: NOW + 4 * DAY, windowMinutes: 10_080 }] });
+    const view = buildMenubarView(input([own, spent, calm]));
+    expect(view.details.own).toMatchObject({
+      sayPrimary: 'Weekly quota has 80% left and refills in 18 hours. Use it freely.',
+      expiringPercent: 80,
+      action: { kind: 'new-task', providerId: 'codex-own' },
+    });
+    expect(view.details.own.saySecondary).toBeNull();
+    expect(view.details.spent.sayPrimary).toBe('5-hour usage is used up.');
+    expect(view.details.spent.expiringPercent).toBeUndefined();
+    expect(view.details.calm.expiringPercent).toBeUndefined();
+    expect(view.details.calm.sayPrimary).not.toContain('freely');
   });
 
   it('deduplicates, urgency-sorts, and attaches detail pool ids to routing expiringItems', () => {
