@@ -65,7 +65,7 @@ pnpm restart:desktop:remote -- --shared
 失败时把 `code` / `message` 交给用户。若有 `next=` 且用户没有点名必须共享，
 可以执行那条 next 命令重试。不要给启动命令接会吞退出码的管道。
 
-Agent 没有交互式人类终端时（无 TTY、或 `TERM=dumb` / 带 `ANTIGRAVITY_AGENT`、`CLAUDECODE`、`CODEX_CI`、`CODEX_THREAD_ID`、`CINDY_GHOST_ID` 等 Agent 伪终端标记，且未传 `--reuse-terminal`），dev 会在独立系统终端里运行（macOS 检测到 `/Applications/Ghostty.app` 或 `~/Applications/Ghostty.app` 时默认复用 Ghostty 现有窗口新开命名标签页、不抢焦点，可通过 `CINDY_DEV_TERMINAL=auto|ghostty|terminal` 显式切换；Ghostty 把启动脚本直接作为标签页的主命令、固定用 `/bin/zsh` 执行，不经过用户配置的交互 shell，脚本退出即关闭标签页；只有在标签页创建之前失败时才回退 `Terminal.app`，创建后再出错不会重复启动；Windows 新开 `cmd` 窗口），确保 `restart:desktop:remote` 打印 `DESKTOP_DEV_VERDICT=ready` 后自己退出、不把开发版进程挂在 Agent 任务树下。macOS 上
+Agent 没有交互式人类终端时（无 TTY、或 `TERM=dumb` / 带 `ANTIGRAVITY_AGENT`、`CLAUDECODE`、`CODEX_CI`、`CODEX_THREAD_ID`、`CINDY_GHOST_ID` 等 Agent 伪终端标记，且未传 `--reuse-terminal`），dev 会在独立系统终端里运行（macOS 检测到 `/Applications/Ghostty.app` 或 `~/Applications/Ghostty.app` 时默认复用 Ghostty 现有窗口新开命名标签页、不抢焦点，可通过 `CINDY_DEV_TERMINAL=auto|ghostty|terminal` 显式切换；Ghostty 里的启动脚本固定用 `/bin/zsh` 执行、不依赖用户配置的交互 shell，外层 shell 在脚本结束后立即退出以便标签页自动关闭（不要改用 surface 的 `command` 模式，Ghostty 会保留已退出的表面）；只有在标签页创建之前失败时才回退 `Terminal.app`，创建后再出错不会重复启动；Windows 新开 `cmd` 窗口），确保 `restart:desktop:remote` 打印 `DESKTOP_DEV_VERDICT=ready` 后自己退出、不把开发版进程挂在 Agent 任务树下。macOS 上
 该窗口的输出同时写入当前 checkout 的 `apps/desktop/logs/dev-terminal.log`（每次启动覆盖，
 只保留前 8MB，足够覆盖启动过程；之后的运行日志看按天轮转的 `main-*.log`），窗口关掉后仍可查；启动失败时命令会直接打印日志末尾，verdict 带 `log=` 指向该文件。
 排查启动失败先读这份日志，不要靠反复重启猜原因。

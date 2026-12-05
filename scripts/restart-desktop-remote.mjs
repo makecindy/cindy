@@ -144,10 +144,10 @@ const launchDarwinGhosttyScript = Object.freeze([
   'set tabTitle to item 2 of argv',
   'tell application "Ghostty"',
   'set cfg to new surface configuration',
-  // 启动脚本必须成为该表面自己的主命令：走 initial input 时脚本只跑在内层子进程，
-  // 外层交互 shell 退出前标签页不会关闭；用 command 还能完全绕开用户配置的交互 shell。
-  'set command of cfg to "/bin/zsh -li " & quoted form of scriptPath',
-  'set wait after command of cfg to false',
+  // 脚本必须由 /bin/zsh 解释，不能交给用户为 Ghostty 配置的交互 shell；同时要让外层 shell
+  // 在脚本结束后立刻退出，标签页才会关闭。不能用 surface 的 command 模式：实测设置 command
+  // 后 Ghostty 会保留已退出进程的表面，wait after command 置 false 也不生效。
+  'set initial input of cfg to "/bin/zsh -li " & quoted form of scriptPath & " ; exit" & linefeed',
   'if (count of windows) > 0 then',
   'set targetTab to new tab in front window with configuration cfg',
   'else',

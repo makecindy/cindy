@@ -2395,12 +2395,13 @@ test("macOS Ghostty launch opens named tab, falls back in auto mode, and fails c
     assert.equal(runCalls.length, 1);
     const ghosttyLines = appleScriptLines(runCalls[0].args);
     assert.ok(ghosttyLines.includes("set targetTab to new tab in front window with configuration cfg"));
-    // The launch script must be the surface's own command under an explicit /bin/zsh: running it
-    // through `initial input` keeps the user's interactive shell alive, which the script's exit
-    // cannot close, and leaves the script running under whatever shell Ghostty is configured with.
-    assert.ok(ghosttyLines.includes('set command of cfg to "/bin/zsh -li " & quoted form of scriptPath'));
-    assert.ok(ghosttyLines.includes("set wait after command of cfg to false"));
-    assert.ok(!ghosttyLines.some((line) => line.includes("initial input of cfg")));
+    // The script must run under an explicit /bin/zsh rather than the shell the user configured in
+    // Ghostty, and the outer shell must exit right after so the tab closes on its own: Ghostty's
+    // command mode keeps the exited surface open (wait after command false does not apply).
+    assert.ok(ghosttyLines.includes(
+      'set initial input of cfg to "/bin/zsh -li " & quoted form of scriptPath & " ; exit" & linefeed',
+    ));
+    assert.ok(!ghosttyLines.some((line) => line.includes("command of cfg")));
     assert.ok(!ghosttyLines.includes("activate"), "Ghostty tab launch must not steal focus");
     assert.equal(runCalls[0].args.at(-2), ok.scriptPath);
     assert.equal(runCalls[0].args.at(-1), "Cindy Dev · feature-x");
