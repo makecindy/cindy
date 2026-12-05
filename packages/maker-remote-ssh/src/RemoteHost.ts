@@ -1577,8 +1577,11 @@ export class RemoteHost {
     // fully-resolved endpoint may participate in TOFU identity calculation.
     // A Cindy-managed HostKeyAlias names the pinned key instead of the address
     // (the address of one of the person's own devices may change).
-    const attemptHostKeyId = attemptConfig.hostKeyAlias
-      ?? hostKeyId(attemptConfig.hostname, attemptConfig.port);
+    const attemptHostKeyId = hostKeyId(
+      attemptConfig.hostname,
+      attemptConfig.port,
+      attemptConfig.hostKeyAlias,
+    );
     const strictHostKey = attemptConfig.strictHostKeyChecking === true;
     const client = new Client();
     this.client = client;

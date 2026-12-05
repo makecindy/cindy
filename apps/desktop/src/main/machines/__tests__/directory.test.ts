@@ -2,7 +2,7 @@ import { EventEmitter } from 'node:events';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { ConnectionPool, FileHostKeyStore, hostKeyFingerprint } from '@cindy/maker-remote-ssh';
+import { ConnectionPool, FileHostKeyStore, hostKeyFingerprint, hostKeyId } from '@cindy/maker-remote-ssh';
 
 // #8403: isolate only transport/auth; execute the real directory, pool,
 // verifier and persisted synthetic store. No real SSH endpoint or user data.
@@ -183,6 +183,80 @@ it.each(['known', 'unknown', 'deleted', 'mismatch'] as const)(
       }
       if (mode === 'unknown') expect(readSsh).not.toHaveBeenCalled();
       else expect(readSsh).toHaveBeenCalledExactlyOnceWith('probe', { allowFirstTrust: false });
+    } finally { await pool.dispose(); await fs.rm(root, { recursive: true, force: true }); }
+  },
+);
+
+it.each(['known', 'unknown', 'address-only', 'deleted', 'mismatch'] as const)(
+  'verifies HostKeyAlias-pinned SSH hosts by alias without leaking hostKeyAlias on SshMachine: %s',
+  async mode => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hostkeyalias-directory-'));
+    const file = path.join(root, 'known-hosts.json');
+    const store = new FileHostKeyStore(file);
+    const alias = 'cindy-device-fixture01';
+    const addressKey = 'synthetic.invalid:2222';
+    const fingerprint = hostKeyFingerprint(Buffer.from('directory-synthetic-key'));
+    if (mode === 'known' || mode === 'deleted') await store.pin(alias, fingerprint);
+    if (mode === 'mismatch') await store.pin(alias, 'SHA256:old');
+    if (mode === 'address-only') await store.set(addressKey, fingerprint);
+    const pool = new ConnectionPool({ hostKeys: store, logger: { debug() {}, info() {}, warn() {}, error() {} } });
+    pool.add({
+      id: 'cindy-studio',
+      hostname: 'synthetic.invalid',
+      port: 2222,
+      user: 'fixture',
+      authMethod: 'agent',
+      source: 'ssh-config',
+      managedByCindy: true,
+      hostKeyAlias: alias,
+      strictHostKeyChecking: true,
+    });
+    const isSshKeyKnown = vi.fn(async (hostname: string, port: number, hostKeyAlias?: string) => {
+      store.reload();
+      return (await store.get(hostKeyId(hostname, port, hostKeyAlias))) !== null;
+    });
+    const readSsh = vi.fn(async (id: string, options: { allowFirstTrust: false }) => {
+      if (mode === 'deleted') await fs.rm(file);
+      try { await pool.connect(id, options); }
+      catch (error) { const { code, msg } = classifyConnectFailure(error); throwIpcError(code, msg); }
+      return 'os=Linux\narch=x86_64\ncores=4\nMemTotal: 1024 kB\nMemAvailable: 512 kB\nload=0.02\ndisk=100 40\n';
+    });
+    try {
+      const result = await listMachines({
+        ...deps([], async () => status),
+        probeTimeoutMs: 8000,
+        listSsh: async () => [{
+          kind: 'ssh',
+          id: 'cindy-studio',
+          hostname: 'synthetic.invalid',
+          port: 2222,
+          user: 'fixture',
+          connection: 'ready',
+          hostKeyAlias: alias,
+        }],
+        isSshKeyKnown,
+        readSsh,
+      });
+      const entry = result.ssh[0];
+      expect(isSshKeyKnown).toHaveBeenCalledExactlyOnceWith('synthetic.invalid', 2222, alias);
+      expect('hostKeyAlias' in entry).toBe(false);
+      expect(entry.availability).toBe(
+        mode === 'known' ? 'reachable' : mode === 'mismatch' ? 'host_key_changed' : 'unverified',
+      );
+      if (mode === 'unknown' || mode === 'address-only') {
+        expect(readSsh).not.toHaveBeenCalled();
+      } else {
+        expect(readSsh).toHaveBeenCalledExactlyOnceWith('cindy-studio', { allowFirstTrust: false });
+      }
+      if (mode === 'unknown' || mode === 'deleted') {
+        await expect(fs.stat(file)).rejects.toMatchObject({ code: 'ENOENT' });
+      } else if (mode === 'address-only') {
+        expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({ [addressKey]: fingerprint });
+      } else {
+        expect(JSON.parse(await fs.readFile(file, 'utf8'))).toEqual({
+          [alias]: mode === 'known' ? fingerprint : 'SHA256:old',
+        });
+      }
     } finally { await pool.dispose(); await fs.rm(root, { recursive: true, force: true }); }
   },
 );
