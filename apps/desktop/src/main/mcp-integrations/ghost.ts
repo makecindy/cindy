@@ -2433,11 +2433,10 @@ function getCindyGhostsMcpDeps(
         } } : ghost;
       };
       if (query !== undefined) {
-        const visible = visibleChipGhosts(workdir, installed.filter(ghost => ghost.approval.state === 'approved'), false)
-          .map(visibleManual).filter(ghostHasManual);
-        let targets = preferLatestLocalOrPublicGhosts(visible);
+        let targets = visibleChipGhosts(workdir, installed, namespace === undefined)
+          .filter(ghost => ghost.approval.state === 'approved').map(visibleManual).filter(ghostHasManual);
         if (ghostId) {
-          const found = classifyGhostVisibility(ghostId, workdir, { ...ghostVisibilityDeps, listGhosts: () => visible }, namespace);
+          const found = classifyGhostVisibility(ghostId, workdir, { ...ghostVisibilityDeps, listGhosts: () => targets }, namespace);
           if (!found.ok) return { ok: false, content: '', manual: [], errorCode: found.errorCode, message: found.message };
           targets = [found.ghost];
         }

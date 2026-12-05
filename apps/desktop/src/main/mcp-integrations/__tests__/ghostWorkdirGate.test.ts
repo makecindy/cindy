@@ -1934,6 +1934,41 @@ describe('花名册 / ghost_list 过滤', () => {
     expect((await deps.listAwakeGhosts()).map((g) => g.id)).toEqual(['other']);
   });
 
+  it('selects the default version before filtering manual search candidates', async () => {
+    const base = chipGhost('art', ['run']) as InstalledGhost;
+    const local = {
+      ...base,
+      approval: { state: 'approved' as const },
+      namespace: 'local',
+      namespaceState: 'confirmed' as const,
+      dir: path.join(tmpUserData, '_ns', 'local', 'art'),
+      manifest: {
+        ...base.manifest,
+        version: '1.0.0',
+        manual: { items: [{ dir: 'docs', name: 'guide', description: 'Guide' }] },
+      },
+    };
+    const published = {
+      ...base,
+      approval: { state: 'approved' as const },
+      namespace: null,
+      namespaceState: 'confirmed' as const,
+      dir: path.join(tmpUserData, '_ns', '_root', 'art'),
+      manifest: { ...base.manifest, version: '2.0.0', manual: undefined },
+    };
+    await fs.promises.mkdir(path.join(local.dir, 'docs'), { recursive: true });
+    await fs.promises.writeFile(path.join(local.dir, 'docs', 'MANUAL.md'), '# Quota\nDeploy quota.');
+    listMock.mockReturnValue([local, published]);
+    const deps = makeDeps();
+
+    await expect(deps.readGhostManual({ query: 'quota' })).resolves.toMatchObject({ hits: [], totalHits: 0 });
+    await expect(deps.readGhostManual({ ghostId: 'art', query: 'quota' })).resolves.toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND' });
+    await expect(deps.readGhostManual({ ghostId: 'art', namespace: 'local', query: 'quota' })).resolves.toMatchObject({
+      hits: [expect.objectContaining({ ghost_id: 'art', namespace: 'local', section: 'Quota' })],
+      totalHits: 1,
+    });
+  });
+
   it('无禁用时全量在列(基线不受影响)', async () => {
     const deps = makeDeps();
     expect((deps.getRosterItems?.() ?? []).map((r) => r.id)).toEqual(['art', 'other']);
@@ -2334,7 +2369,7 @@ describe('Manual-only Ghost discovery and read gates', () => {
     listMock.mockReturnValue([ghost]);
     const dir = path.join(ghost.dir, 'docs', 'workflow');
     await fs.promises.mkdir(dir, { recursive: true });
-    const limits = '**Limits**\n---\nTwo per day.\n';
+    const limits = '**Limits**\n---\nTwo per day.\n\n';
     const notes = '*Notes*\n===\nKeep receipts.';
     const blocks = ['- item', '* item', '+ item', '*', '>', '***', '---', '___', '* * *'];
     const preface = blocks.map(block => block + '\n---\n\n').join('');
@@ -2346,6 +2381,39 @@ describe('Manual-only Ghost discovery and read gates', () => {
     for (const [section, content] of [['**Limits**', limits], ['*Notes*', notes]] as const) {
       expect(await deps.readGhostManual({ ...request, section })).toMatchObject({ ok: true, content });
     }
+  });
+
+  it('ignores headings inside list and blockquote fenced code', async () => {
+    const ghost = manualOnlyGhost();
+    listMock.mockReturnValue([ghost]);
+    const dir = path.join(ghost.dir, 'docs', 'workflow');
+    await fs.promises.mkdir(dir, { recursive: true });
+    const tick = '```';
+    await fs.promises.writeFile(path.join(dir, 'MANUAL.md'), [
+      '## Parent',
+      '- ~~~markdown',
+      '  ## Example',
+      '  ~~~',
+      'Real clause',
+      '> ' + tick + 'md',
+      '> # Fake',
+      '> ' + tick,
+      '**Limits**',
+      '---',
+      'Limit clause.',
+    ].join('\r\n'));
+    const deps = makeDeps();
+    const request = { ghostId: 'workflow-guide', path: 'workflow-guide' };
+    const outline = await deps.readGhostManual({ ...request, toc: true });
+    expect(outline.toc).toEqual([{ section: 'Parent', line: 1, depth: 2 }, { section: '**Limits**', line: 9, depth: 2 }]);
+    await expect(deps.readGhostManual({ ...request, section: ':9' })).resolves.toMatchObject({ content: '**Limits**\r\n---\r\nLimit clause.' });
+    await expect(deps.readGhostManual({ ...request, query: 'Real clause' })).resolves.toMatchObject({
+      hits: [expect.objectContaining({ section: 'Parent', line: 5 }), expect.anything()],
+    });
+    await expect(deps.readGhostManual({ ...request, section: 'Parent' })).resolves.toMatchObject({
+      content: expect.stringContaining('Real clause'),
+      truncated: false,
+    });
   });
 
   it('requires a manual declaration even when plugin tools exist', async () => {

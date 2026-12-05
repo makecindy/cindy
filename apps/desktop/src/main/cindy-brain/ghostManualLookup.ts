@@ -1,4 +1,5 @@
 import type { CindyGhostManualHit, CindyGhostManualRequest, CindyGhostManualResult } from 'cindy-tools';
+import { Lexer } from 'marked';
 import { deliveryNamespaceFields } from '../../shared/pluginIdentity.js';
 import type { InstalledGhost } from '../../shared/ghost.js';
 import { readInstalledGhostManual, visitInstalledManualUnit } from './ghostManual.js';
@@ -9,30 +10,14 @@ export function invalidManualArgument(message: string): CindyGhostManualResult {
 
 function outline(content: string) {
   const headings: Array<{ section: string; line: number; depth: number; start: number }> = [];
-  let fence = '';
-  let line = 0;
-  let previous: { section: string; line: number; start: number } | undefined;
-  for (const match of content.matchAll(/[^\n]*(?:\n|$)/g)) {
-    line++;
-    const value = match[0].trimEnd();
-    const preceding = previous;
-    previous = undefined;
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(value);
-    if (fence) {
-      if (marker && marker[1]!.startsWith(fence) && !marker[2]!.trim()) fence = '';
-    } else if (marker) {
-      fence = marker[1]!;
-    } else {
-      const heading = /^ {0,3}(#{1,6})\s+(.+?)\s*$/.exec(value);
-      if (heading) {
-        headings.push({ section: heading[2]!.replace(/\s+#+$/, '').trim(), depth: heading[1]!.length, line, start: match.index });
-      } else if (preceding && /^ {0,3}(?:=+|-+)$/.test(value)) {
-        headings.push({ ...preceding, depth: value.trimStart().startsWith('=') ? 1 : 2 });
-      } else if (/^ {0,3}(?![*+-](?:\s|$))[^\s#>]/.test(value) &&
-          !/^([*_-])(?:[ \t]*\1){2,}$/.test(value.trimStart())) {
-        previous = { section: value.trim(), line, start: match.index };
-      }
+  const starts = [0];
+  for (const newline of content.matchAll(/\r\n|[\r\n]/g)) starts.push(newline.index + newline[0].length);
+  let line = 1;
+  for (const token of Lexer.lex(content, { gfm: true })) {
+    if (token.type === 'heading') {
+      headings.push({ section: token.text.trim(), depth: token.depth, line, start: starts[line - 1]! });
     }
+    line += token.raw.match(/\n/g)?.length ?? 0;
   }
   return headings;
 }
