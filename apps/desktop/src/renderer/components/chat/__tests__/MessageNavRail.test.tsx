@@ -126,7 +126,7 @@ describe('MessageNavRail', () => {
     expect(buttons[2].getAttribute('aria-current')).toBeNull();
   });
 
-  // Unit / chat-surfaces.md「Desktop message nav rail preview」：原用例只看刻度。
+  // Unit / DESIGN.md「Desktop 提问导航条」：原用例只看刻度。
   // 同一张导轨混入一条非本人输入时，只有本人的预览正文可使用用户气泡底框。
   it('只有本人提问使用用户气泡底框，其他来源展示聊天的署名', async () => {
     const hostId = 'remote-receiver';
@@ -174,7 +174,7 @@ describe('MessageNavRail', () => {
   });
 
   // 测试价值：组件入口的过滤结果、吸附目标与跨任务持久化均可直接观察。
-  // 依据：chat-surfaces.md「只看我的提问」；旧行为在任务切换/单一来源时误清选择。
+  // 依据：DESIGN.md「Desktop 提问导航条」；旧行为在任务切换/单一来源时误清选择。
   // 缺口：原用例只覆盖单任务切换与重置，没有验证跨任务、单一来源和模拟重启。
   // 最小失败输入：混合任务打开筛选，再切另一混合任务、单一来源任务，最后回混合任务。
   // tier：unit（真实组件与 jsdom localStorage）；单文件耗时记录随定向测试结果回报。
@@ -337,7 +337,7 @@ describe('MessageNavRail', () => {
     expect(stroke(1)?.className).toContain('bg-[var(--text-secondary)]');
   });
 
-  // Unit / chat-surfaces.md：窗口占位在过滤时仍占原来的槽位；旧测试只有短对话。
+  // Unit / DESIGN.md「Desktop 提问导航条」：窗口占位在过滤时仍占原来的槽位；旧测试只有短对话。
   // 最小区分输入是窗外有本人提问和窗外全为他人提问，当前窗口均有本人提问。
   it.each([2, 0])('过滤时较早提问占位只提示 %i 条本人提问，零条不显示提示', async (ownEarlier) => {
     const entries = Array.from({ length: 60 }, (_, i): NavRailEntry => ({
