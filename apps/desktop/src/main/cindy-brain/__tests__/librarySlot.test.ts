@@ -23,7 +23,7 @@ import {
 import { createHash } from 'node:crypto';
 import { crc32 } from 'node:zlib';
 import { LibraryBindingStore, relocateLibraryMetaOwner } from '../libraryBinding.js';
-import { LibraryVault, readLibraryUsageSnapshot, type LibraryVaultDeps } from '../libraryVault.js';
+import { LibraryVault, readLibraryOverviewCold, readLibraryUsageSnapshot, type LibraryVaultDeps } from '../libraryVault.js';
 import { initCustomLibraryTree, openExistingCustomLibrary, parseExistingStdout } from '../libraryDirFd.js';
 import { createLibraryDbCore, type SqliteDatabaseConstructor } from '../libraryDbCore.js';
 import { LibrarySqlService } from '../librarySqlService.js';
@@ -1282,17 +1282,21 @@ describe('GhostLibrarySlot', () => {
     expect(reread.content).toBe('keep-me');
   });
 
-  it('重装自愈:meta 带 orphaned 标记时,会话建立自动清除', async () => {
+  it('重装自愈:meta 带 orphaned 标记时,会话建立后有效标记清除且不改写 meta.json', async () => {
     const root = path.join(defaultRootBase, GHOST_ID);
+    const metaPath = path.join(root, '.cindy-library', 'meta.json');
     await fs.promises.mkdir(path.join(root, '.cindy-library'), { recursive: true });
-    await fs.promises.writeFile(
-      path.join(root, '.cindy-library', 'meta.json'),
-      JSON.stringify({ version: 1, ghostId: GHOST_ID, createdAt: 1, orphaned: { at: 2, name: '旧名' } }),
-    );
+    const legacyMeta = JSON.stringify({
+      version: 1, ghostId: GHOST_ID, createdAt: 1, orphaned: { at: 2, name: '旧名' },
+    });
+    await fs.promises.writeFile(metaPath, legacyMeta);
+    // 老格式 fixture 在 open 前确实显示孤立。
+    expect(await readLibraryOverviewCold(root, GHOST_ID)).toMatchObject({ orphaned: true });
     const open = await slot.handleLibraryRequest(GHOST_ID, { op: 'open' });
     if (!open.ok || open.op !== 'open') throw new Error(JSON.stringify(open));
-    const metaRaw = JSON.parse(await fs.promises.readFile(path.join(root, '.cindy-library', 'meta.json'), 'utf8'));
-    expect(metaRaw.orphaned).toBeUndefined();
+    // 重装后本代次的 cleared 状态屏蔽老字段：有效标记已清除，磁盘原件不被覆写。
+    expect(await readLibraryOverviewCold(root, GHOST_ID)).toMatchObject({ orphaned: false });
+    expect(await fs.promises.readFile(metaPath, 'utf8')).toBe(legacyMeta);
   });
 
   it('owner scope 切换:旧会话作废,写入落新根,不串旧 owner 数据', async () => {

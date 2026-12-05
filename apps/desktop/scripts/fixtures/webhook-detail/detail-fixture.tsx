@@ -16,6 +16,13 @@ const schedule: Schedule = {
   webhookTrigger: { endpointId: 'fixture-route', events: ['issues.opened'], source: ctx.case.startsWith('app-')
     ? { preset: 'github-app', repositories: ['makecindy/cindy', 'example/project'] } : { preset: 'github' } },
 };
+const feishu = ctx.case === 'feishu-delivery';
+let feishuAuthorized = false;
+if (feishu) {
+  schedule.name = '每周进度';
+  schedule.webhookTrigger = undefined;
+  schedule.targetSessionId = 'bound-task';
+}
 if (ctx.case === 'single-pr') {
   schedule.name = 'PR 合并后通知';
   schedule.webhookTrigger = undefined;
@@ -25,6 +32,8 @@ const runs: ScheduleRun[] = initial ? [] : [{
   id: 'run', scheduleId: schedule.id, status: 'success', firedAt: time, finishedAt: time + 4600,
   readAt: time + 5000, triggerSource: ctx.case === 'single-pr' ? 'pr-status' : 'webhook', resultText: '检查完成',
 }];
+if (feishu) Object.assign(runs[0], { feishuNeedsConfirmation: true, triggerSource: 'timer',
+  resultText: '文字没有发到飞书。尚未授权，请在计划详情确认。' });
 Object.assign(window, { __webhookFixtureRuns: runs });
 
 function AppSource() {
@@ -74,6 +83,11 @@ mountPage({
         hasSecret: !initial, lastReceivedAt: initial ? undefined : time, ignored: 0,
         problem: released ? 'released' : unsupported ? 'unsupported' : undefined,
       }),
+      feishuDelivery: async (_id: string, token?: string) => {
+        if (!feishu) return null;
+        if (token === 'confirm') feishuAuthorized = true;
+        return { state: feishuAuthorized ? 'authorized' : 'confirm', name: '测试项目群', token: 'confirm' };
+      },
       webhookAccount: async () => ({ used: released ? 1 : 2, limit: 10, endpoints: [] }),
       setWebhookSecret: forbid('setWebhookSecret'),
       rotateWebhookUrl: forbid('rotateWebhookUrl'),

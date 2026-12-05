@@ -96,6 +96,8 @@ import {
   type ErrorDiagnosisSource,
 } from '@/lib/errorDiagnosisPrompt';
 import {
+  formatModelRecoveryAction,
+  formatModelSourceSwitch,
   isCodexResumeNotReadyProjectionError,
   type AgentInputReference,
 } from '@cindy/maker-shared/agent-input-projection';
@@ -3039,9 +3041,16 @@ function CCAgentSessionContent({
     }),
     [messages, agentStatus.isRunning, isStreaming, continuationTurnClientId, continuationInFlightProjectionCapability],
   );
+  const routeRecoveryStatus = activeReconnect?.recoveryAction
+    ? activeReconnect.agentSwitch
+      ? formatModelSourceSwitch(activeReconnect.agentSwitch, t)
+      : formatModelRecoveryAction(activeReconnect, true, t)
+    : null;
   const reconnectStatus = activeReconnect
     ? activeReconnect.groupSwitchPending
       ? t('chat.systemCard.autoResumePending.groupSwitch')
+      : routeRecoveryStatus !== null
+      ? routeRecoveryStatus
       : activeReconnect.attempt !== undefined && activeReconnect.maxAttempts !== undefined
       ? t(
           activeReconnect.providerRestarting
@@ -6885,8 +6894,9 @@ function CCAgentSessionContent({
       }}
     /> : null;
   };
+  const recoveryPending = syntheticContinuationPending || !!activeReconnect?.recoveryAction;
   const showErrorTailBanner = !readOnly && !!errorTailMsg && !errorTailBannerHidden
-    && !syntheticContinuationPending && !error && !credentialSwitchWait
+    && !recoveryPending && !error && !credentialSwitchWait
     && !isStreaming && !agentStatus.isRunning && !!sessionId;
   const showLiveErrorBanner = !readOnly && !!error && !hasInlineOverloadRetry({
     error, errorReason, isRecoverable: errorIsRecoverable, messages, continuationTurnClientId,
@@ -6898,7 +6908,7 @@ function CCAgentSessionContent({
   const retryErrorClientId = !readOnly && !!sessionId && !!dismissedErrorTailMsg
     && dismissedErrorTailMsg.errorReason !== APP_EXIT_INTERRUPTED_REASON
     && errorTailBannerHiddenFor !== dismissedErrorTailMsg.clientId
-    && !syntheticContinuationPending && !error && !credentialSwitchWait
+    && !recoveryPending && !error && !credentialSwitchWait
     && !isStreaming && !agentStatus.isRunning
     ? dismissedErrorTailMsg.clientId
     : null;
@@ -6983,7 +6993,7 @@ function CCAgentSessionContent({
             {!readOnly &&
               !errorTailMsg &&
               interruptedFromSession &&
-              !syntheticContinuationPending &&
+              !recoveryPending &&
               !error &&
               !credentialSwitchWait &&
               !isStreaming &&
@@ -7006,7 +7016,7 @@ function CCAgentSessionContent({
               activeTurnStartedAt: session?.id === sessionId ? session?.activeTurnStartedAt : undefined,
               lastTurnEndedAt: session?.id === sessionId ? session?.lastTurnEndedAt : undefined,
               readOnly, tailError: !!errorTailMsg, interrupted: !!interruptedFromSession,
-              continuationPending: !!syntheticContinuationPending, error: !!error,
+              continuationPending: recoveryPending, error: !!error,
               credentialWait: !!credentialSwitchWait, streaming: isStreaming, running: agentStatus.isRunning,
             }) && (
                 <UnreadFailedScheduleBanner

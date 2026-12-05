@@ -833,7 +833,8 @@ describe('Agent Island display state', () => {
       type: 'error',
       source: 'codex',
       data: {
-        message: 'Reconnecting... 2/5',
+        message: 'Reconnecting... 2/5 (401 Missing bearer)',
+        errorStatus: 401,
         isTerminal: false,
         willRetry: true,
       },
@@ -846,15 +847,21 @@ describe('Agent Island display state', () => {
     applyAgentIslandEvent(state, { sessionId: 's1' }, {
       type: 'error',
       source: 'codex',
+      data: { message: '401 Missing bearer', errorStatus: 401, willRetry: true, retryAttempt: 3, maxRetries: 5 },
+    }, start + 260);
+    expect(state.sessions.get('s1')?.reconnectStatus).toBeNull();
+
+    applyAgentIslandEvent(state, { sessionId: 's1' }, {
+      type: 'error',
+      source: 'codex',
       data: {
         message: 'Waiting before another automatic retry',
         isTerminal: false,
         willRetry: true,
       },
     }, start + 275);
-    expect(state.sessions.get('s1')?.reconnectStatus).toBeNull();
     expect(buildAgentIslandDisplayState(state, start + 275).sessions[0]?.compactDetail)
-      .not.toContain('2/5');
+      .toBe('Retrying automatically');
 
     applyAgentIslandEvent(state, { sessionId: 's1' }, textDeltaEvent('继续处理'), start + 300);
     expect(state.sessions.get('s1')?.reconnectStatus).toBeNull();
@@ -879,6 +886,43 @@ describe('Agent Island display state', () => {
       'user:run tests',
       'assistant:我会先继续处理并完成。',
     ]);
+  });
+
+  // Unit, #15777: Island progress uses retry fields even without a legacy suffix.
+  // A background retry or status update cannot replace a foreground retry.
+  it('shows structured retry progress only for the foreground turn', () => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 's1', title: 'Task', agentKind: 'claude-code' };
+    const retry = {
+      type: 'error' as const,
+      data: { message: 'Upstream temporarily unavailable', willRetry: true, retryAttempt: 2, maxRetries: 3 },
+    };
+    expect(applyAgentIslandEvent(state, meta, { ...retry, turnScope: 'background' }, 1_000)).toBe(false);
+    expect(state.sessions.size).toBe(0);
+    applyAgentIslandUserPrompt(state, meta, 'Run tests', 1_010);
+    applyAgentIslandEvent(state, meta, retry, 1_020);
+    expect(buildAgentIslandDisplayState(state, 1_020).sessions[0]?.compactDetail)
+      .toBe('Retrying automatically · 2/3');
+    applyAgentIslandEvent(state, meta, { ...retry, turnScope: 'background' }, 1_021);
+    applyAgentIslandEvent(state, meta, { type: 'status', turnScope: 'background', data: { isRunning: true } }, 1_021);
+    applyAgentIslandEvent(state, meta, { type: 'status', data: { isRunning: true } }, 1_022);
+    expect(buildAgentIslandDisplayState(state, 1_022).sessions[0]?.detail)
+      .toBe('Retrying automatically · 2/3');
+    applyAgentIslandEvent(state, meta, {
+      ...retry, data: { ...retry.data, reason: 'upstream-overload', errorStatus: 529 },
+    }, 1_023);
+    expect(buildAgentIslandDisplayState(state, 1_023).sessions[0]?.detail)
+      .toBe('Model busy — retrying (2/3)…');
+    applyAgentIslandEvent(state, meta, {
+      ...retry, data: { ...retry.data, reason: 'terminal-rate-limit-retry', errorStatus: 429 },
+    }, 1_024);
+    expect(buildAgentIslandDisplayState(state, 1_024).sessions[0]?.detail)
+      .toBe('Rate limited — retrying (2/3)…');
+    applyAgentIslandEvent(state, meta, { type: 'thinking', data: { text: 'Resumed reasoning' } }, 1_025);
+    expect(state.sessions.get('s1')?.reconnectStatus).toBeNull();
+    applyAgentIslandEvent(state, meta, { type: 'error', data: { message: 'Failed', isTerminal: true } }, 1_026);
+    expect(applyAgentIslandEvent(state, meta, retry, 1_027)).toBe(false);
+    expect(state.sessions.get('s1')).toMatchObject({ phase: 'error', reconnectStatus: null });
   });
 
   it('keeps whitespace-only assistant deltas pending for the next visible delta', () => {

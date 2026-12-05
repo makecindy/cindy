@@ -223,7 +223,7 @@ const account = (id: string, identity: string, usage: unknown, extra: Record<str
 /**
  * 一个供应商的账号池(`maker:subscription-accounts` 的 `read`)；不认识的供应商返回「没有账号池」。
  * 两个 Claude 账号的 5 小时窗口都快用完(这条路由靠插件引擎那一份撑着)；ChatGPT 一个账号 5 小时用完了，另一个的周限
- * 23 小时后重置、还剩 64%(快过期)，第三个暂停着。
+ * 23 小时后重置、还剩 64%(可以尽情用)，第三个暂停着。
  */
 export function visualPickerAccountPool(providerId: string, now = Date.now()): unknown {
   const pool = (kind: 'anthropic' | 'openai', accounts: unknown[]) =>

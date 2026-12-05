@@ -11,6 +11,7 @@ export type DeviceLinkActionsValue = Pick<
   | 'holdBackgroundConnection'
   | 'getDeviceConnections'
   | 'getConnectionEpoch'
+  | 'getPeerLinkIdentity'
   | 'getSubscriptionIdentity'
   | 'getPresenceAvailability'
   | 'getDevicePresenceEpoch'

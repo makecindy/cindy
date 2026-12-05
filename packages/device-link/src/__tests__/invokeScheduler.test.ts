@@ -22,7 +22,7 @@ afterEach(() => vi.useRealTimers());
 // when the target's foreground admission slots remain full.
 it('removes only the cancelled guarded retry while waiting for admission', async () => {
   const scheduler = new InvokeScheduler();
-  const gate = Promise.withResolvers<void>();
+  const gate = deferred();
   const active = Array.from({ length: 12 }, () => scheduler.run('peer', 'foreground', 30_000, () => gate.promise));
   const cancelled = new AbortController();
   const retry = vi.fn(async () => 'stale');

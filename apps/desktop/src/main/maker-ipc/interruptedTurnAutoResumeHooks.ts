@@ -426,7 +426,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               // replacement turn to release the guard. Retain the attempt budget.
               if (reportPreparation || startupAdmission) interruptedTurnAutoResumeGuard.noteResumeSendFailed(sessionId, decision.attemptToken);
               // model-groups.md §4.6: say which source the group moved to and why, on the continuation's activity line.
-              const sourceSwitch = groupSwitch && fallback.outcome === 'switched' ? fallback.sourceSwitch : undefined;
+              const sourceSwitch = fallback.outcome === 'switched' ? fallback.sourceSwitch : undefined;
               // Antigravity transient 404 requires a fresh ACP process + sdkSessionId resume.
               // Normally Session's 250ms terminal-error drain already closed the broken run; if
               // that exact failing runtime is still alive when this retry fires, close it now
@@ -448,7 +448,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 ((fallbackSwitched && fallback.cleanReplayOriginal === true) || forceReplayOriginal);
               const resumeExtra = sourceSwitch || shouldForceReplayOriginal
                 ? {
-                    ...(sourceSwitch ? { agentSwitch: { ...sourceSwitch, cause: modelGroupSwitchCause(signals, groupScope) } } : {}),
+                    ...(sourceSwitch ? { agentSwitch: { ...sourceSwitch, cause: modelGroupSwitchCause(signals, groupScope ?? modelGroupFailureScope(signals)) } } : {}),
                     ...(shouldForceReplayOriginal ? { forceReplayOriginal: true } : {}),
                   }
                 : undefined;
@@ -544,13 +544,21 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
           })
           .catch(() => undefined);
       }
-      // 回传展示信息:coordinator 存进 autoResumePending → projection → 活动行
-      // (「重新连接中 attempt/maxAttempts」+ 展开详情里的原因与会话累计)。
+      // Preparation retries resume a local queue checkpoint without consulting the route.
+      // A safety refusal gets one clean retry on the same source before a group or Bot candidate switch.
+      const switching = groupSwitch || (botSafetyFallback && requireRouteChange) || (requireRouteChange && !sameRouteRetryable);
+      const sameSourceRetries = groupScope === 'safety-refusal' || botSafetyFallback
+        ? MODEL_GROUP_SAFETY_REFUSAL_SAME_SOURCE_RETRIES : MODEL_GROUP_SAME_SOURCE_RETRIES;
+      const recoveryAction = reportPreparation || localPreparation || ordinaryReconnect ? undefined
+        : switching ? 'switch-source'
+        : groupScope !== null || botSafetyFallback ? 'retry-source' : 'retry';
       return {
         ...(signals.message !== undefined ? { error: signals.message } : {}),
         ...(resumeReason !== undefined ? { reason: resumeReason } : {}),
+        ...(recoveryAction ? { recoveryAction } : {}),
         attempt: ordinaryReconnect ? 1 : decision.attempt,
-        maxAttempts: ordinaryReconnect ? 1 : decision.maxAttempts,
+        maxAttempts: ordinaryReconnect ? 1 : recoveryAction === 'retry-source'
+          ? Math.min(decision.maxAttempts, sameSourceRetries) : decision.maxAttempts,
         sessionTotal: decision.sessionTotal,
       };
     },

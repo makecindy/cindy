@@ -12,7 +12,6 @@ import { isRemoteSessionDeletionUnknown } from '@cindy/device-link';
 import { ProjectPickerIcon } from '@/session/ProjectPickerIcon';
 import { sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { playHaptic } from '@/platform/haptics';
-import { parseSourceSessionTarget } from '@cindy/maker-shared/message-source';
 import { TaskArchiveUndoSlot } from '@/session/TaskArchiveUndoNotice';
 import { MobileVoiceCallBar } from '@/voice-call/MobileVoiceCallBar';
 import {
@@ -116,7 +115,6 @@ import {
   MessagesSquare,
   Mic,
   Pencil,
-  Pin,
   Plus,
   RefreshCw,
   Search,
@@ -124,6 +122,7 @@ import {
   Square,
   Target,
   Terminal,
+  Timer,
   UsersRound,
   Zap,
   X,
@@ -505,7 +504,8 @@ import {
   type ComposerSlashRuntimeAlias,
   type ComposerVoiceDraftUpdate,
 } from '@/session/composerDocument';
-import { boundAgentReferenceText } from '@cindy/maker-shared/agent-input-projection';
+import { remoteRetryLabelKey } from '@/session/autoResumePresentation';
+import { boundAgentReferenceText, formatModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
 import {
   appendQuote,
   clearQuotes,
@@ -791,7 +791,7 @@ import {
   shouldShowCachedHistoryNotice,
 } from '@/session/sessionEmptyState';
 import { deferScheduleIndexHydration } from '@/session/scheduleIndexDefer';
-import { sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
+import { isSessionBoundToScheduleInIndexCache, sessionMayHaveScheduleRuns } from '@/session/scheduleIndex';
 import { confirmArchiveWithSchedules, loadActiveBoundScheduleNames } from '@/session/archiveScheduleConfirm';
 import { useTaskAutoArchive } from '@/session/useTaskAutoArchive';
 import { taskAutoArchive } from '@/plugins/taskAutoArchive';
@@ -811,6 +811,7 @@ import {
 } from '@/session/sessionDrawerNavigation';
 import {
   navigateToCollabSession,
+  resolveOrcaSourceSessionTarget,
   type CollabSessionStateLike,
 } from '@/session/collabSessionNavigation';
 import type { RemoteSessionListItem } from '@/session/sessionList';
@@ -1419,6 +1420,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   ), [historyView.view]);
   const handoff = useMemo(() => historyHandoff.reconcile(historyView.snapshot, rawMessages),
     [historyHandoff, rawMessages, historyView.snapshot]);
+  const rawFallbackLoggedKeyRef = useRef('');
+  useEffect(() => {
+    if (!deviceId || !sessionId) return;
+    const taskKey = `${deviceId}:${sessionId}`;
+    if (
+      !historyView.cacheRestoring
+      && !historyView.snapshot.ready
+      && !isHistoryViewUnavailable(historyView.snapshot.error)
+      && rawMessages.length > 0
+      && rawFallbackLoggedKeyRef.current !== taskKey
+    ) {
+      rawFallbackLoggedKeyRef.current = taskKey;
+      const newestCreatedAtMs = Date.parse(rawMessages[rawMessages.length - 1]?.createdAt ?? '');
+      mobileDebugLog('info', 'recovery', 'history raw fallback shown', {
+        hostRef: deviceId.slice(0, 8),
+        sessionRef: sessionId.slice(0, 8),
+        rawCount: rawMessages.length,
+        newestAgeMs: Number.isFinite(newestCreatedAtMs) ? Math.max(0, Date.now() - newestCreatedAtMs) : null,
+      });
+    }
+  }, [deviceId, sessionId, historyView.cacheRestoring, historyView.snapshot.ready, historyView.snapshot.error, rawMessages]);
   const messages = handoff.messages;
   const messageStructureToken = remoteSessionStore.getSessionMessageStructureToken(sessionId);
   const filteredMessageIndexes = useMemo(() => new Set(sideChatBoundary === undefined ? [] : messages.keys()), [messages, sideChatBoundary]);
@@ -5114,6 +5136,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const pending = inputProjection.autoResumePending;
     if (!pending) return null;
     if (readRecord(pending.groupSwitchPending)) return { label: t('message.systemCard.autoResume.groupSwitchPending') };
+    const routeRecovery = formatModelRecoveryAction(pending, true, t);
+    if (routeRecovery) return { label: routeRecovery, recoveryAction: true };
     const attempt = typeof pending.attempt === 'number' ? pending.attempt : 0;
     const maxAttempts = typeof pending.maxAttempts === 'number' ? pending.maxAttempts : 0;
     return attempt > 0 && maxAttempts > 0
@@ -7035,7 +7059,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     openCompanionSettings('capabilities');
   }, [routeCompanionSettings, sessionId, openCompanionSettings]);
   const companionWorkingLabel = useCompanionWorkingLabel({ sessionId, deviceId, botId: companionDisplay?.ref.id ?? '',
-    active: companionChat && showComposerActivity, messages, reconnectAttempt: remoteSessionRunStatus.reconnectAttempt });
+    active: companionChat && (showComposerActivity || !!pendingRecoveryStatus), messages,
+    reconnectAttempt: remoteSessionRunStatus.reconnectAttempt, recoveryLabel: pendingRecoveryStatus?.label });
   const companionAvatarData = companionDisplay?.display.avatar;
   const companionName = companionDisplay ? resolveRemoteText(companionDisplay.display.title, i18nInstance.language) : '';
   const companionOnline = !remoteUnavailableReason;
@@ -8166,7 +8191,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           // 启动失败(LEARN_BUSY / CHANNEL_NOT_ALLOWED 等):恢复草稿供用户重试。
           restoreDraftAfterFailure();
         }
-        remoteSessionStore.appendLocalSystemCard(sessionId, 'learn', cardData);
+        remoteSessionStore.appendLocalSystemCard(sessionId, 'learn', cardData, undefined, deviceId);
         if (!independent) voiceDictionaryLearningTrackerRef.current?.flush();
         // 成功时草稿已在乐观第一拍清空;失败时上方已恢复——两路都跟到底部。
         requestMessageListFollowLatest();
@@ -8201,7 +8226,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             session: sessionAtSend,
           });
         }
-        remoteSessionStore.appendLocalSystemCard(sessionId, localSystemCommand, data);
+        remoteSessionStore.appendLocalSystemCard(sessionId, localSystemCommand, data, undefined, deviceId);
         if (!independent) voiceDictionaryLearningTrackerRef.current?.flush();
         // 草稿已在乐观第一拍清空,这里只需跟到底部。
         requestMessageListFollowLatest();
@@ -11947,18 +11972,53 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   ]);
 
   // 跨电脑来源按宿主记录的设备打开；无前缀的历史来源仍属于当前任务所在设备。
-  const openOriginSession = useCallback((originSessionId: string) => {
-    const target = parseSourceSessionTarget(originSessionId);
+  const openOriginSession = useCallback((originSessionId: string, focusClientId?: string) => {
+    if (isSharedTaskPeer(deviceId)) return;
+    const target = resolveOrcaSourceSessionTarget(originSessionId, deviceId, collab.team.workers);
     const targetDeviceId = target?.deviceId ?? deviceId;
     if (!target || !targetDeviceId) return;
-    if (target.sessionId === sessionId && targetDeviceId === deviceId) return;
+    if (target.sessionId === sessionId && targetDeviceId === deviceId) {
+      if (focusClientId) {
+        router.setParams({
+          focusClientId,
+          focusRequestKey: String(Date.now()),
+        });
+      }
+      return;
+    }
     const targetDevice = remoteSessionStore.getDeviceIdentity().find((item) => item.deviceId === targetDeviceId);
     pushSessionDrillDown(router, {
       sessionId: target.sessionId,
       deviceId: targetDeviceId,
       deviceName: targetDevice?.name ?? (targetDeviceId === deviceId ? deviceName : targetDeviceId),
+      ...(focusClientId
+        ? {
+            focusClientId,
+            focusRequestKey: String(Date.now()),
+          }
+        : {}),
     });
-  }, [deviceId, deviceName, router, sessionId]);
+  }, [collab.team.workers, deviceId, deviceName, router, sessionId]);
+
+  // 群聊来源标签点击:进入对应群聊并定位到发言或话题（对齐桌面 botGroupSourcePath）。
+  const openSourceGroup = useCallback((group: { groupId: string; messageId?: string; threadRootId?: string }) => {
+    if (isSharedTaskPeer(deviceId)) return;
+    const id = group.groupId.trim();
+    if (!id || id === '.' || id === '..' || id.includes('/') || id.includes('\\')) return;
+    const uuidRe = /^[0-9a-f-]{36}$/i;
+    const messageId = group.messageId?.trim();
+    const validMessageId = messageId && uuidRe.test(messageId) ? messageId : undefined;
+    const threadRootId = group.threadRootId?.trim();
+    const validThreadRootId = validMessageId && threadRootId && uuidRe.test(threadRootId) ? threadRootId : undefined;
+    router.push({
+      pathname: '/companions/groups/[groupId]',
+      params: {
+        groupId: id,
+        ...(validMessageId ? { messageId: validMessageId } : {}),
+        ...(validThreadRootId ? { threadRootId: validThreadRootId } : {}),
+      },
+    });
+  }, [deviceId, router]);
 
   // 「从手机 / 电脑「X」发送」设备标签点击:打开设备详情。设备清单已加载且不含该设备时
   // 直接提示已移除;清单还没拉到时照常进入详情页,由详情页给出「未找到」。
@@ -12271,6 +12331,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               liveScreen={taskLiveScreens[0] ? {
                 label: taskLiveScreens[0].name,
                 onPress: () => openTaskLiveScreen(taskLiveScreens[0]),
+              } : undefined}
+              automation={!isDeviceAccessRevoked && !isSharedTaskAccessRevoked && !sessionManagedByHost && !!deviceId && (
+                currentSession?.source === 'scheduler'
+                || isSessionBoundToScheduleInIndexCache(deviceId, sessionId)
+              ) ? {
+                label: t('devices.list.menu.groupAutomation'),
+                onPress: () => {
+                  guardedPush({
+                    pathname: '/automations/[deviceId]',
+                    params: { deviceId },
+                  });
+                },
               } : undefined}
               onToggleSearch={() => {
                 if (searchOpen) closeSearch();
@@ -13099,7 +13171,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
                     onLoadToolInput={loadToolInput}
                     onRetryImageDelivery={isSharedTaskPeer(deviceId) ? undefined : retryImageDelivery}
                     onOpenForkOrigin={forkOrigin ? openForkOrigin : undefined}
-                    onOpenOriginSession={openOriginSession}
+                    onOpenOriginSession={isSharedTaskPeer(deviceId) ? undefined : openOriginSession}
+                    onOpenSourceGroup={isSharedTaskPeer(deviceId) ? undefined : openSourceGroup}
                     // 设备来源标签只标别的设备发来的消息:本机发出的不标。
                     viewerDeviceId={auth.deviceId}
                     onOpenSourceDevice={openSourceDevice}
@@ -14022,6 +14095,7 @@ function SessionHeaderBar({
   onOpenUsage,
   onOpenRemoteDesktop,
   liveScreen,
+  automation,
   onTitleDoubleTap,
   onToggleSearch,
   pendingCount,
@@ -14061,6 +14135,8 @@ function SessionHeaderBar({
    * 文件移到「更多 → 打开」。远程桌面始终在最左。
    */
   liveScreen?: { label: string; onPress(): void };
+  /** 绑定自动化或由自动化创建时展示可点击入口，跳转该设备的自动化页面。 */
+  automation?: { label: string; onPress(): void };
   /** 双击标题直接打开重命名;不可重命名时不传。 */
   onTitleDoubleTap?: () => void;
   onToggleSearch(): void;
@@ -14178,7 +14254,7 @@ function SessionHeaderBar({
   if (horizontalSystemHeader) {
     const files = overview?.actions.find((action) => action.id === 'files');
     return <>{projectSettings}<SessionStackHeader projectIcon={projectIcon} titleMaxWidth={nativeTitleMaxWidth}
-      title={title} pinned={!messageOnly && !!currentSession?.pinnedAt}
+      title={title} automation={automation}
       tags={isDeviceAccessRevoked ? undefined : currentSession?.tags} onTagsPress={onOpenSettings}
       onTitleDoubleTap={titleDoubleTap} syncing={syncing} syncingImmediately={syncingImmediately} notice={notice}
       available={!!currentSession} detailsOnly={workerHeader}
@@ -14227,10 +14303,10 @@ function SessionHeaderBar({
       {nativeHeader ? <SessionHeaderNativeTitle
         title={sharedTaskEnded ? t('sharedTask.ended') : title}
         projectIcon={projectIcon}
+          automation={automation}
           tags={isDeviceAccessRevoked ? undefined : currentSession?.tags}
           onTagsPress={onOpenSettings}
           onTitleDoubleTap={titleDoubleTap}
-        pinned={!messageOnly && !!currentSession?.pinnedAt}
         syncing={syncing}
         syncingImmediately={syncingImmediately}
         notice={notice}
@@ -14238,13 +14314,6 @@ function SessionHeaderBar({
       // 双击标题改名;不参与读屏焦点,读屏用户从「任务详情」进入重命名。
       <View style={styles.sessionHeaderTextBlock}>
         <View style={styles.sessionHeaderTitleRow}>
-          {!messageOnly && currentSession?.pinnedAt ? (
-            <Pin
-              color={colors.textTertiary}
-              size={iconSize.sm}
-              strokeWidth={iconStroke.regular}
-            />
-          ) : null}
           {projectIcon}
           <Pressable accessible={false} disabled={!titleDoubleTap} onPress={handleTitlePress}
             style={{ flexShrink: 1, minWidth: 0, minHeight: 44, justifyContent: 'center' }} testID="session.titleArea">
@@ -14252,6 +14321,21 @@ function SessionHeaderBar({
             {sharedTaskEnded ? t('sharedTask.ended') : title}
           </Text>
           </Pressable>
+          {automation ? (
+            <Pressable
+              accessibilityLabel={automation.label}
+              accessibilityRole="button"
+              hitSlop={8}
+              onPress={automation.onPress}
+              testID="session.headerAutomation"
+            >
+              <Timer
+                color={colors.textTertiary}
+                size={iconSize.sm}
+                strokeWidth={iconStroke.regular}
+              />
+            </Pressable>
+          ) : null}
           <TaskTagDots
               tags={isDeviceAccessRevoked ? undefined : currentSession?.tags}
               maxVisible={7}
@@ -15825,8 +15909,7 @@ function ComposerActivityStatus({
   sessionKey: string;
   reconnectAttempt: RemoteSessionRunStatus['reconnectAttempt'];
   /** 自愈 / 供应商组换电脑进行中：只显示这一行状态(与消息流里的进行中行同一个说法)。 */
-  pendingRecovery?: { label: string; attempt?: number; maxAttempts?: number;
-  } | null;
+  pendingRecovery?: { label: string; attempt?: number; maxAttempts?: number; recoveryAction?: boolean } | null;
   /** A durable input was accepted but no execution signal has arrived yet. */
   preparationLabel?: string | null;
   sideTaskRunning: boolean;
@@ -15884,7 +15967,7 @@ function ComposerActivityStatus({
     streaming,
   });
 
-  if (pendingRecovery && !reconnectAttempt) {
+  if (pendingRecovery && (pendingRecovery.recoveryAction || !reconnectAttempt)) {
     // 自愈 / 换电脑进行中：只显示这一行状态，不带耗时与速率(这一轮还没有结局)。
     return (
       <View
@@ -15892,7 +15975,7 @@ function ComposerActivityStatus({
         style={pillStyles.composerActivityStatus}
         testID="session.composerActivityStatus"
       >
-        <ComposerActivityPill label={pendingRecovery.label}>
+        <ComposerActivityPill label={pendingRecovery.label} live={pendingRecovery.recoveryAction}>
           {pendingRecovery.attempt !== undefined && pendingRecovery.maxAttempts !== undefined ? (
             <Text style={[pillStyles.composerActivityStatusText, pillStyles.composerActivityProgressText]}>
               {pendingRecovery.attempt}/{pendingRecovery.maxAttempts}
@@ -15953,16 +16036,8 @@ function ComposerActivityStatus({
       ) : null}
     </View>
   );
-  // 三类进度共用这一个 attempt 字段, 但说法必须分开: 模型容量、请求限流与传输层重连
-  // 的用户含义不同，混用会把用户引向错误的排查方向。
   const activityText = reconnectAttempt
-    ? t(
-        reconnectAttempt.kind === 'overload'
-          ? 'session.screen.modelBusyRetrying'
-          : reconnectAttempt.kind === 'rate-limit'
-            ? 'session.screen.rateLimitRetrying'
-            : 'session.screen.networkReconnecting',
-      )
+    ? t(remoteRetryLabelKey(reconnectAttempt))
     : preparationLabel
       ? preparationLabel
     : // 发送等待超过阈值时,同一行先说明卡在哪一步;创建完成后回到「思考中」。
@@ -15976,8 +16051,8 @@ function ComposerActivityStatus({
       style={pillStyles.composerActivityStatus}
       testID="session.composerActivityStatus"
     >
-      <ComposerActivityPill label={activityText} live={Boolean(slowSendPhase) && !reconnectAttempt && !preparationLabel}>
-        {reconnectAttempt ? (
+      <ComposerActivityPill label={activityText} live={Boolean(reconnectAttempt) || (Boolean(slowSendPhase) && !preparationLabel)}>
+        {reconnectAttempt?.attempt !== undefined ? (
           <Text style={[pillStyles.composerActivityStatusText, pillStyles.composerActivityProgressText]}>
             {reconnectAttempt.attempt}/{reconnectAttempt.maxAttempts}
           </Text>

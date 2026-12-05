@@ -91,7 +91,8 @@ describe('pi translator', () => {
     expect(events.filter(e => e.type === 'done')).toHaveLength(outcome === 'success' ? 0 : 1);
     translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
     expect(events.filter(e => e.type === 'done')).toHaveLength(1);
-    expect(events.filter(e => e.type === 'error')).toHaveLength(outcome === 'exhausted' ? 1 : 0);
+    expect(events.filter(e => e.type === 'error' && (e.data as { isTerminal?: boolean }).isTerminal)).toHaveLength(outcome === 'exhausted' ? 1 : 0);
+    expect(events.filter(e => e.type === 'error' && (e.data as { willRetry?: boolean }).willRetry)).toHaveLength(1);
     const done = events.find(e => e.type === 'done')!;
     expect(done.data).toMatchObject({ status: outcome === 'success' ? 'completed' : outcome === 'stop' ? 'cancelled' : 'failed' });
     expect(done.data).toMatchObject({ usage: { inputTokens: 120, outputTokens: 4, cacheReadTokens: 6, cacheCreationTokens: 2 } });
@@ -842,8 +843,9 @@ describe('pi translator', () => {
     translatePiEvent(ev({ type: 'auto_retry_end', success: true }), queue, ctx);
     translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
 
-    // 第一次自动重试保持静默：一次抖动就恢复时不该闪红色错误条。
-    expect(events.filter((event) => event.type === 'error')).toHaveLength(0);
+    expect(events.filter(e => e.type === 'error').map(e => e.data)).toEqual([
+      expect.objectContaining({ isTerminal: false, willRetry: true, retryAttempt: 1 }),
+    ]);
     expect((events.find((event) => event.type === 'done')?.data as { result?: string }).result)
       .toBe('Recovered answer');
   });
@@ -934,7 +936,7 @@ describe('pi translator', () => {
     ]);
   });
 
-  it('keeps LiteLLM in-stream auto-retries silent instead of reusing the overload marker', () => {
+  it('reports LiteLLM in-stream auto-retries without an overload marker', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
 
@@ -949,7 +951,9 @@ describe('pi translator', () => {
       ctx,
     );
 
-    expect(events.filter((event) => event.type === 'error')).toHaveLength(0);
+    const retry = events.filter(event => event.type === 'error').map(event => event.data);
+    expect(retry).toEqual([expect.objectContaining({ isTerminal: false, willRetry: true, retryAttempt: 2, maxRetries: 3 })]);
+    expect(retry[0]).not.toHaveProperty('reason');
   });
 
   it.each(['OpenAI Responses stream ended before a terminal response event', 'Request was aborted'])(
@@ -1296,7 +1300,7 @@ describe('pi translator', () => {
     },
   );
 
-  it('keeps unclassified Pi auto-retries silent instead of reusing the overload marker', () => {
+  it('reports unclassified Pi auto-retries without an overload marker', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
 
@@ -1311,7 +1315,9 @@ describe('pi translator', () => {
       ctx,
     );
 
-    expect(events.filter((event) => event.type === 'error')).toHaveLength(0);
+    const retry = events.filter(event => event.type === 'error').map(event => event.data);
+    expect(retry).toEqual([expect.objectContaining({ isTerminal: false, willRetry: true, retryAttempt: 2, maxRetries: 3 })]);
+    expect(retry[0]).not.toHaveProperty('reason');
   });
 
   it.each([

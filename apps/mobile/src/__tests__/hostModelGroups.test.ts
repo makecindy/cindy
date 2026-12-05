@@ -959,6 +959,27 @@ describe('host model group strategies', () => {
       modelId: 'claude-opus',
       agentDeviceId: null,
     });
+
+    // Synthetic sroute: entries must strip member subscriptionPool alongside subscriptionAccountPool.
+    const createdSub = {
+      id: 'openai-sub-a1b2c3d4', name: 'OpenAI · two', source: 'builtin', agents: ['codex'], connected: true,
+      auth: { method: 'oauth' }, subscriptionPool: 'openai', subscriptionAccountPool: 'openai', routing: {},
+      models: { codex: [{ id: 'gpt-6', name: 'GPT-6', efforts: [] }] },
+    } as unknown as import('@cindy/model-providers').ProviderView;
+    const subPayload = parseHostModelGroupsPayload({
+      routes: [],
+      sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: [{ providerId: createdSub.id }] }],
+      expandedRoutes: [{
+        id: 'auto:openai:gpt-6', name: 'GPT-6', strategy: 'expiring',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [{ agentKind: 'codex', providerId: createdSub.id, model: 'gpt-6' }],
+      }],
+    });
+    const mergedSub = withMobileSourceRouteProviders([createdSub], subPayload);
+    const virtualSub = mergedSub.providers.find((item) => item.id === 'sroute:auto:openai');
+    expect(virtualSub).toBeDefined();
+    expect(virtualSub?.subscriptionPool).toBeUndefined();
+    expect(virtualSub?.subscriptionAccountPool).toBeUndefined();
   });
 });
 

@@ -21,6 +21,7 @@ import { kimiSource, zhipuSource } from './collect.js';
 import { parseGhostHarnessUsage } from '@cindy/plugin-protocol';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ClaudeSubscriptionUsageSnapshot, XaiSubscriptionUsageSnapshot } from '@cindy/maker-shared/subscription-usage';
+import { sanitizeSubscriptionCapacityEstimates } from '@cindy/maker-shared/subscription-capacity';
 import { parseOpenCodeGoAccountUsageResult } from '../../shared/providerAccountUsage.js';
 
 import type { DeviceLinkDeviceView } from '../../shared/deviceLinkIpc.js';
@@ -156,13 +157,21 @@ function parsePool(pool: unknown, providerId: string, nowMs: number): Subscripti
   return {
     ...typed,
     accounts: typed.accounts.map((account) => {
-      const coolingScopes = sanitizeCoolingScopes((account as unknown as Record<string, unknown>).coolingScopes, nowMs);
-      if (coolingScopes) return { ...account, coolingScopes };
-      if ('coolingScopes' in account) {
-        const { coolingScopes: _drop, ...rest } = account;
-        return rest;
+      const rawAccount = account as unknown as Record<string, unknown>;
+      const coolingScopes = sanitizeCoolingScopes(rawAccount.coolingScopes, nowMs);
+      const capacity = sanitizeSubscriptionCapacityEstimates(rawAccount.capacity);
+      const next: typeof account = { ...account };
+      if (coolingScopes) {
+        next.coolingScopes = coolingScopes;
+      } else if ('coolingScopes' in next) {
+        delete next.coolingScopes;
       }
-      return account;
+      if (capacity) {
+        next.capacity = capacity;
+      } else if ('capacity' in next) {
+        delete next.capacity;
+      }
+      return next;
     }),
   };
 }

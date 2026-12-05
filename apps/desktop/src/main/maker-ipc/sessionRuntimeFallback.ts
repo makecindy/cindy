@@ -223,13 +223,19 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
       let groupStep = usingGroup ? group : null;
       const switchedResult = (
         session: RuntimeSession | null,
+        selected: FallbackRouteProfile,
         cleanReplayOriginal?: boolean,
-      ): RuntimeFallbackResult<RuntimeSession> => ({
-        session,
-        outcome: 'switched',
-        ...(usingGroup && groupLabels ? { sourceSwitch: groupLabels } : {}),
-        ...(cleanReplayOriginal !== undefined ? { cleanReplayOriginal } : {}),
-      });
+      ): RuntimeFallbackResult<RuntimeSession> => {
+        const from = profiles.effective.model || profiles.effective.agentKind;
+        const to = selected.model || selected.agentKind;
+        const sourceSwitch = groupLabels ?? { from, to };
+        return {
+          session,
+          outcome: 'switched',
+          sourceSwitch,
+          ...(cleanReplayOriginal !== undefined ? { cleanReplayOriginal } : {}),
+        };
+      };
       if (!botFallback.isBot && !group) {
         if (profiles.effective.agentKind === 'acp') return { session: null, outcome: requireRouteChange ? 'exhausted' : 'unchanged' };
         if (await readSessionAgentDeviceId(sessionId)) return { session: null, outcome: requireRouteChange ? 'exhausted' : 'unchanged' };
@@ -483,7 +489,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
             toProviderId: selected.providerId,
             toModel: selected.model,
           });
-          return switchedResult(runtimeSession, switchedCleanReplayOriginal);
+          return switchedResult(runtimeSession, selected, switchedCleanReplayOriginal);
         }
         let result: Awaited<ReturnType<typeof applySessionRuntimeSelection>>;
         try {
@@ -540,7 +546,7 @@ export function createSessionRuntimeFallback<RuntimeSession extends { agentKind:
           toModel: selected.model,
           applied: !result.superseded,
         });
-        return result.superseded ? { session: runtimeSession, outcome: 'superseded' } : switchedResult(runtimeSession);
+        return result.superseded ? { session: runtimeSession, outcome: 'superseded' } : switchedResult(runtimeSession, selected);
       }
       return { session: runtimeSession, outcome: 'exhausted' };
     } catch (error) {

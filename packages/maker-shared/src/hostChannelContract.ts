@@ -3,6 +3,10 @@
  * Used by both desktop host delegation (IPC main) and web client (browser shim).
  */
 
+// SkillHub is native-only. Its generic IPC manifest is separate from the HTTP/Web map below.
+export { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
+export const SKILLHUB_LOCAL_STATE_CHANGED = 'skillhub:local-state-changed';
+
 export interface HostChannelDef {
   /** IPC channel name used by desktop main / preload (e.g. 'local-db:sessions:list') */
   readonly desktopChannel: string;
