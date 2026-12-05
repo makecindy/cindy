@@ -4150,6 +4150,7 @@ export function runGhostAssistantReplyHook(
   void runAssistantReplyHook(
     {
       isCurrent,
+      ownerScope: activeOwnerScopeKey,
       hasHook: hasEnabledGhostAssistantHook,
       isEligible: async (sid) =>
         isCurrent() && (await isGhostEligibleSession(sid)).outcome === 'eligible',
