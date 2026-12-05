@@ -1675,11 +1675,11 @@
       "scopeRoutes": "Smartes Routing",
       "left": "{{name}} hat noch {{n}} %.",
       "unread": "{{name}} wurde noch nicht gelesen.",
-      "expiring_one": "{{count}} Kontingent wird bald ungenutzt zurückgesetzt",
-      "expiring_other": "{{count}} Kontingente werden bald ungenutzt zurückgesetzt",
-      "expiringShort": "Läuft ab",
-      "expiringBadge_one": "{{count}} läuft ab",
-      "expiringBadge_other": "{{count}} laufen ab",
+      "expiring_one": "{{count}} Kontingent füllt sich bald wieder auf – jetzt frei nutzen",
+      "expiring_other": "{{count}} Kontingente füllen sich bald wieder auf – jetzt frei nutzen",
+      "expiringShort": "Frei nutzbar",
+      "expiringBadge_one": "{{count}} frei nutzbar",
+      "expiringBadge_other": "{{count}} frei nutzbar",
       "accounts_one": "{{count}} Konto",
       "accounts_other": "{{count}} Konten",
       "sources_one": "{{count}} Quelle",
@@ -1748,6 +1748,7 @@
       "full": "Voll.",
       "relaxed": "Bei diesem Verbrauch ist noch viel Spielraum.",
       "onPace": "Im Zeitplan.",
+      "useFreely": "Das Kontingent {{window}} hat noch {{n}} % und füllt sich in {{duration}} wieder auf. Jetzt frei nutzen.",
       "windowRefresh": "Das Zeitfenster {{window}} wird {{at}} erneuert",
       "usedUpWithResets_one": "{{n}} Zurücksetzung verfügbar; damit wird das Kontingent sofort aufgefüllt.",
       "usedUpWithResets_other": "{{n}} Zurücksetzungen verfügbar; mit einer davon wird das Kontingent sofort aufgefüllt."
@@ -1831,7 +1832,12 @@
       "capacityDetailCache": "Lokal geschätzt aus {{samples}} Kontingent-Änderungen ({{delta}}% gesamt, {{cache}}% Cache-Treffer) anhand öffentlicher API-Referenzpreise. Nutzung auf anderen Geräten wird ausgeblendet.",
       "capacityWarmingProgress": "{{current}}% / {{target}}% erfasst",
       "capacityWarmingEmpty": "Kalibriert bei lokaler Nutzung",
-      "capacityWarmingDetail": "Schätzungen erscheinen nach {{target}}% kumulierter lokaler Kontingent-Nutzung in diesem Fenster."
+      "capacityWarmingDetail": "Schätzungen erscheinen nach {{target}}% kumulierter lokaler Kontingent-Nutzung in diesem Fenster.",
+      "nextRecovery": "Nächste Erholung",
+      "nextRecoveryUnlock": "+{{percent}}% entsperrt",
+      "nextRecoveryRefill": "+{{percent}}% erneuert",
+      "nextRecoverySub": "in {{duration}} · ca. {{tokens}} Tokens",
+      "nextRecoverySubPlain": "in {{duration}}"
     },
     "action": {
       "newTask": "Eine Aufgabe mit {{name}} starten",
@@ -9687,7 +9693,9 @@
         "exported": ".cindy-Datei für „{{name}}“ exportiert",
         "exportFailed": "„{{name}}“ konnte nicht exportiert werden — versuche es erneut",
         "projectDisabled": "„{{name}}“ für dieses Projekt deaktiviert",
-        "projectEnabled": "„{{name}}“ folgt in diesem Projekt jetzt der globalen Einstellung"
+        "projectEnabled": "„{{name}}“ folgt in diesem Projekt jetzt der globalen Einstellung",
+        "updateScheduled": "Aktualisierung von „{{name}}“ nach Abschluss aktiver Aufgaben geplant",
+        "scheduledUpdateFailed": "„{{name}}“ konnte nicht wie geplant aktualisiert werden. Versuche es erneut."
       },
       "panelError": {
         "crashed": "Dieses Plugin ist abgestürzt",
@@ -9806,7 +9814,11 @@
         "sourceChangedIsolated": "Dieses Update stammt aus einer anderen Quelle als die installierte Version. Bestehende Konten und Daten werden separat archiviert; verbinde deine Konten nach dem Update erneut.",
         "marketSourceChanged": "Dieses Update wechselt zur Version aus dem Plugin-Marktplatz. Bestehende Konten und Daten werden separat archiviert. Verbinde deine Konten nach dem Update erneut.",
         "runningEngineTasksWarning": "Aktive Aufgaben mit dieser Plugin-Engine: {{count}}. Beim Aktualisieren wird die Engine neu gestartet und diese Aufgaben werden unterbrochen.",
-        "confirmUpdateRunningEngine": "Unterbrechen und aktualisieren"
+        "confirmUpdateRunningEngine": "Unterbrechen und aktualisieren",
+        "runningEngineTasksWarningDeferrable": "Aktive Aufgaben mit dieser Plugin-Engine: {{count}}. Sofortiges Aktualisieren unterbricht diese Aufgaben; alternativ kann automatisch nach deren Abschluss aktualisiert werden.",
+        "deferUpdateAfterTasks": "Nach Aufgaben aktualisieren",
+        "updateScheduled": "Geplant",
+        "updateScheduledAria": "„{{name}}“ wird nach Abschluss aktiver Aufgaben auf v{{version}} aktualisiert"
       },
       "trust": {
         "official": "Offizielles Cindy-Plugin",
@@ -25898,8 +25910,8 @@
     "quotaAverage": "Ø verbleibend {{percent}} %",
     "quotaUpdating": "Kontingent wird aktualisiert",
     "quotaResetSoon": "Bald zurückgesetzt",
-    "quotaAverageHint": "Wochenkontingent · Konten gleich gewichtet",
-    "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen voraussichtlich Kontingent übrig: gelb innerhalb von 24 Stunden, rot innerhalb von 6 Stunden.",
+    "quotaAverageHint": "Wochenkontingent · Nach Tarifgröße gewichtet",
+    "quotaResetHint": "Beim aktuellen Verbrauch bleibt beim Zurücksetzen Kontingent übrig – jetzt frei nutzen.",
     "capacity": {
       "weeklyLabel": "Gesch. Wochenumfang",
       "monthlyLabel": "Gesch. Monatsumfang",
@@ -26256,12 +26268,21 @@
     "balance": {
       "current": "In Verwendung",
       "sources": "Alle Quellen",
-      "expiringShort": "Läuft ab",
-      "expiringTitle_one": "{{count}} Kontingent wird bald ungenutzt zurückgesetzt",
-      "expiringTitle_other": "{{count}} Kontingente werden bald ungenutzt zurückgesetzt",
+      "expiringShort": "Frei nutzbar",
+      "expiringTitle_one": "{{count}} Kontingent füllt sich bald wieder auf – jetzt frei nutzen",
+      "expiringTitle_other": "{{count}} Kontingente füllen sich bald wieder auf – jetzt frei nutzen",
       "expiringMore_one": "{{count}} weitere",
       "expiringMore_other": "{{count}} weitere",
-      "expiringHint": "Ungenutztes verfällt beim Zurücksetzen. Jetzt nutzen."
+      "cycleRemaining": "Zyklus {{percent}}%",
+      "tokensRemaining": "ca. {{remaining}} / {{total}} Tokens",
+      "tokensRemainingPartial": "ca. {{remaining}} Tokens kalibriert",
+      "recoveryTitle": "Nächste Erholung",
+      "recoveryKindUnlock": "entsperrt",
+      "recoveryKindRefill": "zurückgesetzt",
+      "recoveryWaveTokens": "ca. {{tokens}} Tokens",
+      "memberShare": "{{percent}}% Anteil",
+      "expiringTotal": "{{percent}}% insgesamt",
+      "expiringTotalTokens": "{{percent}}% insgesamt · ca. {{tokens}} Tokens"
     }
   },
   "projectSettings": {

@@ -45,12 +45,16 @@ export interface UsageCardWindow {
   capacityWindow?: { poolKey: string; windowMinutes: number } | null;
   /** Ready-only local API-equivalent capacity line rendered under the calibrated window in popovers. */
   capacityNote?: string;
+  /** Optional upper-layer cycle remaining percent when the row is currently throttled by a tighter 5h window. */
+  cycleRemainingPercent?: number | null;
+  /** Optional capacity share percentage (0–100) when displayed inside a weighted multi-account pool card. */
+  sharePercent?: number | null;
   detail?: string;
   /** Composition of this window, not independently enforceable quota windows. */
   breakdown?: ReadonlyArray<{ label: string; value: string }>;
 }
 
-/** 一份快过期、照现在的速度还用不完的额度：是谁的、还剩多少、什么时候重置(epoch 秒)、有多急。 */
+/** 一份可以尽情用的额度(快重置、照现在的速度还用不完)：是谁的、还剩多少、什么时候重置(epoch 秒)。`level` 只是离重置的远近，界面不再按它变色。 */
 export interface UsageCardExpiring { key: string; name: string; remaining: number; resetsAt: number; level: 'warn' | 'crit' }
 
 export interface UsageCardAccount {
@@ -60,7 +64,7 @@ export interface UsageCardAccount {
   windows: UsageCardWindow[];
   details?: string[];
   notices?: Array<{ text: string; tone: 'warn' | 'crit' }>;
-  /** 这张卡片说的这几个成员里，快过期还没用完的额度(几个成员合成的卡片才有)；卡片把它们收成一块写(MixedBalanceCard.tsx)。 */
+  /** 这张卡片说的这几个成员里，可以尽情用的额度(几个成员合成的卡片才有)；卡片把它们收成一块写(MixedBalanceCard.tsx)。 */
   expiring?: UsageCardExpiring[];
   emptyText?: string;
   updatedAt?: number | null;

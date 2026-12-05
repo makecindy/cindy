@@ -16,6 +16,11 @@ import {
   buildSubscriptionAccountUsageCard,
 } from '@/components/status/usageCardModel';
 import {
+  computeSettingsAccountsPool,
+  PoolQuotaSummaryBanner,
+  SubscriptionCapacityStrip,
+} from '@/components/settings/SubscriptionCapacityStrip';
+import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
 } from '@/contexts/dataOwnerGeneration';
@@ -155,21 +160,35 @@ export function useGroupMemberAccounts(
 /** Every listed account displays its own quota; unavailable snapshots remain unknown. */
 export function GroupMemberAccountList({
   accounts,
+  providerId,
   hideAccountNames = false,
 }: {
   accounts: GroupMemberAccount[];
+  /** Names the plan-size table the accounts' shares are read from. */
+  providerId: string;
   hideAccountNames?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n?.resolvedLanguage ?? i18n?.language;
+  const nowMs = Date.now();
+  const groupPool = computeSettingsAccountsPool(
+    accounts.map((item) => item.account),
+    providerId,
+    nowMs,
+  );
+  const shareById = new Map(
+    (groupPool?.members ?? []).map((member) => [member.id, member.sharePercent]),
+  );
   return (
     // 同一张网格：各账号的进度条起止对齐，不随各自文字宽度变化。
+    <div className="space-y-2">
+    <PoolQuotaSummaryBanner pool={groupPool} nowMs={nowMs} className="mx-4 mt-1" />
     <QuotaWindowSubgridContext.Provider value={true}>
       <div className={cn('grid gap-x-4', QUOTA_WINDOW_COLUMNS)}>
         {accounts.map(({ account, number }) => {
           const name =
             account.identity || t('providerGroup.member.accountFallback', { index: number });
-          const usage = buildSubscriptionAccountUsageCard(account.usage, t, Date.now(), locale);
+          const usage = buildSubscriptionAccountUsageCard(account.usage, t, nowMs, locale);
           // 正常的账号不写状态，只有不能分配或读不到时才说明。
           const status = account.paused
             ? t('providerGroup.member.status.paused')
@@ -200,6 +219,11 @@ export function GroupMemberAccountList({
                       {name}
                     </span>
                   )}
+                  {groupPool?.hasWeightedCapacity && (shareById.get(account.id) ?? 0) > 0 && (
+                    <span className="shrink-0 text-11 tabular-nums text-[var(--text-tertiary)]">
+                      {t('modelGroups.balance.memberShare', { percent: shareById.get(account.id)! })}
+                    </span>
+                  )}
                   {status && (
                     <span
                       title={status}
@@ -210,11 +234,18 @@ export function GroupMemberAccountList({
                   )}
                 </div>
               )}
-              {usage && <QuotaHoverCard variant="embedded" hideIdentity account={usage} />}
+              {usage && (
+                <QuotaHoverCard variant="embedded" hideIdentity account={usage} nowMs={nowMs}>
+                  {!account.apiKey && account.capacity?.length ? (
+                    <SubscriptionCapacityStrip estimates={account.capacity} locale={locale} />
+                  ) : null}
+                </QuotaHoverCard>
+              )}
             </div>
           );
         })}
       </div>
     </QuotaWindowSubgridContext.Provider>
+    </div>
   );
 }

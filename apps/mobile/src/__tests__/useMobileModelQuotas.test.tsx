@@ -201,15 +201,16 @@ it("does not mistake an old host's missing task binding for permission to use an
 
 // User report: allocation ambiguity/busy capacity must not erase known quota.
 it('keeps separate pool quotas, excludes paused accounts, and expires each window', async () => {
-  const account = (identity: string, used: number, paused = false) => ({ identity,
+  const account = (identity: string, used: number, paused = false, accountKey?: string) => ({ identity, accountKey,
     status: 'ready', paused, running: identity === 'busy' ? 4 : 0, limit: 4,
     usage: { codex: { buckets: { codex: { secondary: { ...window(15), usedPercent: used } } } } },
   });
   h.invoke.mockResolvedValue({ providerId: 'openai', configured: true,
-    accounts: [account('busy',66),account('ready',20),account('paused',1,true)] });
+    accounts: [account('busy',66,false,'verified-a'),account('ready',20,false,'verified-a'),account('paused',1,true)] });
   await mount();
   expect(view.quotas.openai.remaining).toBeUndefined();
   expect(view.quotas.openai.members?.map(member => [member.accountIdentity, member.remaining])).toEqual([['busy',34],['ready',80]]);
+  expect(view.quotas.openai.members?.map(member => member.accountKey)).toEqual(['verified-a','verified-a']);
   await advance(16000);
   expect(view.quotas.openai.members?.map(member => member.remaining)).toEqual([undefined, undefined]);
 });
@@ -638,13 +639,16 @@ it.each(['task menu', 'picker'] as const)('updates mixed balance windows in an o
   }
   const isTask = surface === 'task menu';
   await act(async () => root.render(createElement(isTask ? Task : Picker)));
-  expect(balance!).toMatchObject({ left: isTask ? 30 : 55, expiring: [{ resetsAt: 2 }] });
+  // 2026-12-05 多号池规则：b (60%) 与分享 (80%) 仍可运行，不因单号 a 的 5h=0% 拉低整池；
+  // Task 2 个本机号按周限 (80%, 60%) → 70%；Picker 3 个号 (80%, 60%, 80%) → 73%。
+  expect(balance!).toMatchObject({ left: isTask ? 70 : 73, expiring: [{ resetsAt: 2 }] });
   expect(vi.getTimerCount()).toBe(1);
   expect(h.invoke.mock.calls.map(([, channel]) => channel)).toEqual([isTask ? 'maker:subscription-accounts' : 'model-groups:resolve']);
   await advance(1_000);
-  expect(balance!).toMatchObject({ left: isTask ? 70 : 75, expiring: [{ resetsAt: 2 }] });
+  // 1s 后账号 a 的 5h 过期，周限余量保持稳定 (70% / 73%)。
+  expect(balance!).toMatchObject({ left: isTask ? 70 : 73, expiring: [{ resetsAt: 2 }] });
   await advance(1_000);
-  expect(balance!).toMatchObject({ left: isTask ? 70 : 75, expiring: [{ resetsAt: 10 }] });
+  expect(balance!).toMatchObject({ left: isTask ? 70 : 73, expiring: [{ resetsAt: 10 }] });
   await advance(1_000);
   expect(balance!.left).toBe(70);
   await advance(7_000);

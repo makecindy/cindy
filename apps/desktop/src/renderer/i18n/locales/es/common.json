@@ -1702,13 +1702,13 @@
       "scopeRoutes": "Enrutamiento inteligente",
       "left": "A {{name}} le queda un {{n}}%.",
       "unread": "Aún no hay datos de {{name}}.",
-      "expiring_one": "{{count}} cuota a punto de reiniciarse sin usar",
-      "expiring_many": "{{count}} cuotas a punto de reiniciarse sin usar",
-      "expiring_other": "{{count}} cuotas a punto de reiniciarse sin usar",
-      "expiringShort": "Por vencer",
-      "expiringBadge_one": "{{count}} por vencer",
-      "expiringBadge_many": "{{count}} por vencer",
-      "expiringBadge_other": "{{count}} por vencer",
+      "expiring_one": "{{count}} cuota se recarga pronto: úsala con libertad",
+      "expiring_many": "{{count}} cuotas se recargan pronto: úsalas con libertad",
+      "expiring_other": "{{count}} cuotas se recargan pronto: úsalas con libertad",
+      "expiringShort": "Uso libre",
+      "expiringBadge_one": "{{count}} de uso libre",
+      "expiringBadge_many": "{{count}} de uso libre",
+      "expiringBadge_other": "{{count}} de uso libre",
       "accounts_one": "{{count}} cuenta",
       "accounts_many": "{{count}} cuentas",
       "accounts_other": "{{count}} cuentas",
@@ -1780,6 +1780,7 @@
       "full": "Completo.",
       "relaxed": "A este ritmo, hay margen de sobra.",
       "onPace": "A buen ritmo.",
+      "useFreely": "A la cuota {{window}} le queda un {{n}}% y se recarga en {{duration}}. Úsala con libertad.",
       "windowRefresh": "La ventana {{window}} se actualiza {{at}}",
       "usedUpWithResets_one": "Hay {{n}} restablecimiento disponible; al usarlo, se recarga de inmediato.",
       "usedUpWithResets_other": "Hay {{n}} restablecimientos disponibles; al usar uno, se recarga de inmediato.",
@@ -1866,7 +1867,12 @@
       "capacityDetailCache": "Estimado localmente con {{samples}} variaciones de cuota ({{delta}}% en total, {{cache}}% lectura caché) según precios API públicos. El uso en otros dispositivos se excluye de la calibración.",
       "capacityWarmingProgress": "{{current}}% / {{target}}% muestreado",
       "capacityWarmingEmpty": "Calibrando con uso local",
-      "capacityWarmingDetail": "Las estimaciones aparecen tras observar {{target}}% de uso local de cuota en esta ventana."
+      "capacityWarmingDetail": "Las estimaciones aparecen tras observar {{target}}% de uso local de cuota en esta ventana.",
+      "nextRecovery": "Próxima recuperación",
+      "nextRecoveryUnlock": "+{{percent}}% desbloquea",
+      "nextRecoveryRefill": "+{{percent}}% reinicia",
+      "nextRecoverySub": "en {{duration}} · ~{{tokens}} tokens",
+      "nextRecoverySubPlain": "en {{duration}}"
     },
     "action": {
       "newTask": "Iniciar una tarea con {{name}}",
@@ -9786,7 +9792,9 @@
         "exported": "Se exportó el archivo .cindy de “{{name}}”",
         "exportFailed": "No se pudo exportar “{{name}}”; inténtalo de nuevo",
         "projectDisabled": "Se deshabilitó “{{name}}” para este proyecto",
-        "projectEnabled": "“{{name}}” ahora sigue la configuración global en este proyecto"
+        "projectEnabled": "“{{name}}” ahora sigue la configuración global en este proyecto",
+        "updateScheduled": "Se programó la actualización de “{{name}}” para cuando terminen las tareas activas",
+        "scheduledUpdateFailed": "No se pudo actualizar “{{name}}” según lo programado. Intenta actualizarlo de nuevo."
       },
       "panelError": {
         "crashed": "Este complemento falló",
@@ -9905,7 +9913,11 @@
         "sourceChangedIsolated": "Esta actualización procede de un origen distinto al de la versión instalada. Las cuentas y los datos existentes se archivan por separado; vuelve a conectar tus cuentas después de actualizar.",
         "marketSourceChanged": "Esta actualización cambia a la versión del mercado de complementos. Las cuentas y los datos existentes se archivan por separado. Vuelve a conectar tus cuentas después de actualizar.",
         "runningEngineTasksWarning": "Tareas activas usando el motor de este complemento: {{count}}. Al actualizar se reiniciará el motor y se interrumpirán esas tareas.",
-        "confirmUpdateRunningEngine": "Interrumpir y actualizar"
+        "confirmUpdateRunningEngine": "Interrumpir y actualizar",
+        "runningEngineTasksWarningDeferrable": "Tareas activas usando el motor de este complemento: {{count}}. Actualizar ahora las interrumpirá; también puedes actualizar automáticamente cuando terminen.",
+        "deferUpdateAfterTasks": "Actualizar al terminar",
+        "updateScheduled": "Programada",
+        "updateScheduledAria": "“{{name}}” se actualizará a v{{version}} cuando terminen las tareas activas"
       },
       "trust": {
         "official": "Complemento oficial de Cindy",
@@ -26200,8 +26212,8 @@
     "quotaAverage": "Promedio restante: {{percent}}%",
     "quotaUpdating": "Cuota pendiente de actualizar",
     "quotaResetSoon": "Se restablece pronto",
-    "quotaAverageHint": "Cuota semanal · Mismo peso por cuenta",
-    "quotaResetHint": "Al ritmo actual, puede quedar cuota al restablecerse: amarillo si faltan hasta 24 horas y rojo si faltan hasta 6 horas.",
+    "quotaAverageHint": "Cuota semanal · Ponderada por tamaño del plan",
+    "quotaResetHint": "Al ritmo actual, quedará cuota al restablecerse: úsala con libertad.",
     "capacity": {
       "weeklyLabel": "Capacidad semanal est.",
       "monthlyLabel": "Capacidad mensual est.",
@@ -26566,14 +26578,23 @@
     "balance": {
       "current": "En uso",
       "sources": "Todas las fuentes",
-      "expiringShort": "Por vencer",
-      "expiringTitle_one": "{{count}} cuota a punto de reiniciarse sin usar",
-      "expiringTitle_many": "{{count}} cuotas a punto de reiniciarse sin usar",
-      "expiringTitle_other": "{{count}} cuotas a punto de reiniciarse sin usar",
+      "expiringShort": "Uso libre",
+      "expiringTitle_one": "{{count}} cuota se recarga pronto: úsala con libertad",
+      "expiringTitle_many": "{{count}} cuotas se recargan pronto: úsalas con libertad",
+      "expiringTitle_other": "{{count}} cuotas se recargan pronto: úsalas con libertad",
       "expiringMore_one": "{{count}} más",
       "expiringMore_many": "{{count}} más",
       "expiringMore_other": "{{count}} más",
-      "expiringHint": "Lo que no se use se pierde al reiniciarse. Úsalo ahora."
+      "cycleRemaining": "Ciclo {{percent}}%",
+      "tokensRemaining": "~{{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "~{{remaining}} tokens calibrados",
+      "recoveryTitle": "Próxima recuperación",
+      "recoveryKindUnlock": "desbloquea",
+      "recoveryKindRefill": "reinicia",
+      "recoveryWaveTokens": "~{{tokens}} tokens",
+      "memberShare": "{{percent}}% del total",
+      "expiringTotal": "{{percent}}% del total",
+      "expiringTotalTokens": "{{percent}}% del total · ~{{tokens}} tokens"
     }
   },
   "projectSettings": {
