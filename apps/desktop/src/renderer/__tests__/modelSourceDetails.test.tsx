@@ -138,6 +138,39 @@ afterEach(() => {
 });
 
 describe('model source second line', () => {
+  it('renders Step Plan remaining quota when the local account snapshot arrives', async () => {
+    const stepPlan: ProviderView = {
+      ...provider('stepfun-plan'), auth: { method: 'apiKey' }, agents: ['pi'],
+      routing: { pi: { upstream: 'https://api.stepfun.com/step_plan', authStrategy: 'api-key-header' } },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'stepfun-plan-quota', fetchedAt: now,
+        buckets: [{ total: '100', remaining: '61', usedPercent: 39, resetsAt: null, expiresAt: now + 2000 }],
+      },
+    }));
+    vi.stubGlobal('electronAPI', {
+      maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} },
+    });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[stepPlan]} scope={local}>
+          {details(stepPlan.id, 'step-5')}
+        </ModelSourceUsageProvider>,
+      );
+      expect(view.container.textContent).not.toContain('61%');
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).toContain('61%');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(view.container.textContent).not.toContain('61%');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   // #9711 (unit): the production menu reader used the paused native Pro account
   // even when the only assignable pool account was Max. Existing tests only
   // exercised the default-account usage API, not a configured pool or its changes.
@@ -145,7 +178,7 @@ describe('model source second line', () => {
     const usage = (used: number) => ({ sevenDay: { utilization: used, resetsAt: now / 1000 + 86400 } });
     reads.claudeSnapshot = { ...usage(93), subscriptionType: 'pro' };
     let pool: SubscriptionPoolView = {
-      providerId: 'anthropic', configured: true, strategy: 'round',
+      providerId: 'anthropic', configured: true, strategy: 'rotate',
       accounts: [
         { id: 'default', identity: 'a@example.test', plan: 'pro', paused: true, status: 'ready', running: 0, limit: 4, weight: 1, directory: '', usage: { claude: usage(93) } },
         { id: 'b', identity: 'b@example.test', plan: 'max', paused: false, status: 'ready', running: 0, limit: 4, weight: 1, directory: '', usage: { claude: usage(0) } },
@@ -186,7 +219,7 @@ describe('model source second line', () => {
   it.each(['subscriptionPool', 'subscriptionAccountPool'] as const)('shows the own account of a provider marked by %s', async (marker) => {
     const created = { ...provider('openai-sub-fixture', 'codex'), [marker]: 'openai' as const };
     const command = vi.fn(async () => ({
-      providerId: 'openai-sub-fixture', kind: 'openai', configured: true, strategy: 'least',
+      providerId: 'openai-sub-fixture', kind: 'openai', configured: true, strategy: 'expiring',
       accounts: [{ id: 'cindy-x', identity: 'two@example.test', plan: 'pro', paused: false, status: 'ready',
         running: 0, limit: 4, weight: 1, directory: '' }],
     } satisfies SubscriptionPoolView));
@@ -242,7 +275,7 @@ describe('model source second line', () => {
       </ModelSourceUsageProvider>,
     );
     await act(async () => { changed({ providerId: 'anthropic' }); });
-    await act(async () => { finish({ providerId: 'anthropic', configured: false, strategy: 'round', accounts: [] }); });
+    await act(async () => { finish({ providerId: 'anthropic', configured: false, strategy: 'rotate', accounts: [] }); });
     expect(view.container.textContent).toBe('Claude');
     expect(command).toHaveBeenCalledTimes(2);
   });
@@ -308,7 +341,7 @@ describe('model source second line', () => {
   // changing user.id. Existing pool-change tests never exercised that boundary.
   it('reloads a draft account after a same-owner repair without a focus or pool event', async () => {
     const pool = (identity: string): SubscriptionPoolView => ({
-      providerId: 'anthropic', configured: true, strategy: 'round', accounts: [{
+      providerId: 'anthropic', configured: true, strategy: 'rotate', accounts: [{
         id: 'b', identity, plan: 'max', paused: false, status: 'ready',
         running: 0, limit: 4, weight: 1, directory: '',
         usage: { claude: { sevenDay: { utilization: 0 } } },
@@ -383,19 +416,26 @@ describe('model source second line', () => {
       expect(line.querySelector('span')?.className).toContain('truncate');
     }
   });
-  it.each([70, 71, 89, 90, 98])('warns only on the percentage at %s percent used', (used) => {
+  it.each([70, 71, 89, 90, 98, 99.6, 100])('warns only on the percentage at %s percent used and keeps exhausted 0% neutral gray', (used) => {
     reads.accounts['account-a'] = snapshot(used);
     render(
       <ModelSourceUsageProvider providers={[provider('account-a')]} scope={local}>
         {details()}
       </ModelSourceUsageProvider>,
     );
-    const percentage = screen.getByText(`${100 - used}%`);
+    const remaining = Math.round(100 - used);
+    const percentage = screen.getByText(`${remaining}%`);
     expect(percentage.className).toBe(
-      used >= 90 ? 'text-[var(--quota-bar-crit)]' : used >= 70 ? 'text-[var(--quota-bar-warn)]' : '',
+      remaining <= 0
+        ? 'text-[var(--text-tertiary)]'
+        : used >= 90
+          ? 'text-[var(--quota-bar-crit)]'
+          : used >= 70
+            ? 'text-[var(--quota-bar-warn)]'
+            : '',
     );
     expect(percentage.parentElement?.className).toBe('');
-    expect(percentage.parentElement?.textContent).toBe(`2小时 ${100 - used}%`);
+    expect(percentage.parentElement?.textContent).toBe(`2小时 ${remaining}%`);
   });
   it('shows only the source when the directory may not show account usage', () => {
     render(
@@ -727,7 +767,7 @@ describe('model source for an existing task on a subscription account pool', () 
     const member = (id: string, used: number) => ({ id, identity: `${id}@example.test`, plan: 'max', paused: false,
       status: 'ready', running: 0, limit: 4, weight: 1, directory: '',
       usage: { claude: { sevenDay: { utilization: used, resetsAt: now / 1000 + 86400 } } } });
-    const pool = { providerId: 'anthropic', configured: true, strategy: 'round', accounts: [member('b', 20), member('c', 60)] };
+    const pool = { providerId: 'anthropic', configured: true, strategy: 'rotate', accounts: [member('b', 20), member('c', 60)] };
     const { view } = mount(null, async () => ({ providerId: 'anthropic', state: 'unassigned' }), true, pool);
     await act(async () => {});
     expect(view.container.textContent).toBe('Claude');

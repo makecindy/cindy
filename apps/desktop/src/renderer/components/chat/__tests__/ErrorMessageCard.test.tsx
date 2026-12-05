@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createElement } from 'react';
+import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({
@@ -19,10 +20,25 @@ const STREAM_RAW =
 afterEach(cleanup);
 
 describe('ErrorMessageCard', () => {
+  // #14989 · unit: persisted update interruptions must name the cause before expanding details.
+  // Same exit reason with ordinary exit text must keep the existing unclassified summary.
+  it.each([
+    { update: true, reason: 'acp-agent-exited', prefix: '' },
+    { update: false, reason: 'acp-agent-exited', prefix: '' },
+    { update: true, reason: 'LAZY_CREATE_FAILED', prefix: '' },
+    { update: true, reason: 'REHYDRATE_FAILED', prefix: 'REHYDRATE_FAILED: ' },
+  ])('shows only confirmed update cause in the main history summary ($prefix$reason)', ({ update, reason, prefix }) => {
+    render(<ErrorMessageCard reason={reason} message={prefix + (update
+      ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE : 'The agent process ended unexpectedly.')} />);
+    expect(screen.getByText(update
+      ? 'chat.errorBanner.acpPluginUpdateInterrupted' : 'chat.errorBanner.replyFailed')).toBeTruthy();
+    expect(screen.queryByText(update
+      ? 'chat.errorBanner.replyFailed' : 'chat.errorBanner.acpPluginUpdateInterrupted')).toBeNull();
+  });
   // #10385, unit: recover a persisted no-model error via real settings navigation, only for the execution host.
   it.each([
     ['settings.tabs.providers', '/settings?tab=providers'],
-    ['settings.sections.auxiliaryModels', '/settings?tab=personalization&section=personalization.auxiliaryModels'],
+    ['settings.sections.auxiliaryModels', '/settings?tab=model-groups&section=personalization.auxiliaryModels'],
   ])('opens %s from missing-model history', (label, destination) => {
     function Location() { const location = useLocation(); return <output>{location.pathname + location.search}</output>; }
     render(<MemoryRouter><ErrorMessageCard message="[AUTO_REVIEW_NO_AVAILABLE_MODEL] safe fallback" canConfigureAutoReview /><Location /></MemoryRouter>);
@@ -96,6 +112,34 @@ describe('ErrorMessageCard', () => {
     expect(screen.getByText(STREAM_RAW)).toBeTruthy();
   });
 
+  // Unit: after the user closes the banner, the dismissed tail failure keeps its retry entry
+  // (user report 2026-11-29: an overloaded provider left a history card with no way to retry).
+  // Before the fix the card ignored onRetry and always showed the NoRetry copy.
+  it.each([
+    ['overload', 'The plugin engine service is temporarily busy.', 'acp-overloaded', 'chat.errorBanner.overloadBusy'],
+    ['stream interrupt', STREAM_RAW, UPSTREAM_STREAM_INTERRUPTED_REASON, 'chat.errorBanner.streamInterrupted'],
+    ['network', 'fetch failed: ECONNRESET', undefined, 'chat.errorBanner.networkUnreachable'],
+    ['certificate', 'Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)', 'pi-gateway-drop', 'providerError.CERT_ERROR'],
+    ['upstream 5xx', '550 status code (no body)', undefined, 'chat.errorBanner.upstreamStatusError'],
+  ])('offers retry on a dismissed %s tail failure', async (_kind, message, reason, copy) => {
+    let finish!: () => void;
+    const onRetry = vi.fn(() => new Promise<void>((resolve) => { finish = resolve; }));
+    render(createElement(ErrorMessageCard, { message, reason, onRetry }));
+    expect(screen.getByText(copy)).toBeTruthy();
+    const button = screen.getByRole('button', { name: /chat\.errorBanner\.retry$/ });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(onRetry).toHaveBeenCalledOnce();
+    await act(async () => finish());
+  });
+
+  it('does not add retry to failures whose recovery is not a retry', () => {
+    const onRetry = vi.fn(async () => undefined);
+    render(createElement(ErrorMessageCard, { message: 'OpenAI API error (400): invalid_prompt', onRetry }));
+    expect(screen.getByText('chat.errorBanner.replyFailed')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /chat\.errorBanner\.retry$/ })).toBeNull();
+  });
+
   it('localizes tool-loop terminal errors without exposing the internal category', () => {
     render(
       createElement(ErrorMessageCard, {
@@ -141,6 +185,48 @@ describe('ErrorMessageCard', () => {
     expect(screen.getByText(raw)).toBeTruthy();
   });
 
+  // Persisted plugin-engine account errors must stay localized instead of falling back to replyFailed.
+  it.each([
+    [
+      'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m2s.',
+      'acp-usage-limit',
+      'chat.errorBanner.usageLimitReached',
+    ],
+    [
+      'Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h13m2s.',
+      undefined,
+      'chat.errorBanner.usageLimitReached',
+    ],
+    [
+      'The plugin engine service is temporarily busy.',
+      'acp-overloaded',
+      'chat.errorBanner.overloadBusyNoRetry',
+    ],
+    [
+      'Please sign in again.',
+      'acp-auth-required',
+      'chat.subscriptionAccountError.loginRequired',
+    ],
+    // Antigravity's Google account check is not a sign-in: "sign in again" sent users the wrong way.
+    [
+      'Google account verification is required.',
+      'acp-auth-required',
+      'chat.subscriptionAccountError.verificationRequired',
+    ],
+    // Google #3501: the account lacks a license; a bare "sign in again" hid the admin / account choice.
+    [
+      'The Google account has no valid license for this product.',
+      'acp-auth-required',
+      'chat.subscriptionAccountError.licenseRequired',
+    ],
+  ])('localizes persisted plugin-engine error (%s, reason=%s)', (raw, reason, expectedKey) => {
+    render(createElement(ErrorMessageCard, { message: raw, reason }));
+    expect(screen.getByText(expectedKey)).toBeTruthy();
+    expect(screen.queryByText('chat.errorBanner.replyFailed')).toBeNull();
+    fireEvent.click(screen.getByText('chat.errorBanner.networkShowRaw'));
+    expect(screen.getByText(raw)).toBeTruthy();
+  });
+
   it('localizes LiteLLM envelopes and still offers the original', () => {
     const raw =
       'OpenAI API error (400): {"message":"litellm.BadRequestError: XaiException - too long"}';
@@ -177,5 +263,19 @@ describe('output-limit guidance', () => {
     render(createElement(ErrorMessageCard, { message: 'limit', reason: 'output-limit', outputLimit: { outputTokens: 131072, reasoningTokens } }));
     const expected = reasoningTokens === 131064 ? 'logic.errors.outputLimitReasoning' : 'logic.errors.outputLimit';
     expect(screen.getByText(`logic.errors.outputLimitUsage ${expected}`)).toBeTruthy();
+  });
+});
+
+// Unit: the reason mapping is also what keeps a bridge closure from being
+// re-attributed to another cause. The upstream-status heuristic only applies
+// when no reason copy exists, so removing the mapping flips this case to the
+// upstream-status copy. Smallest failing input: a persisted row that carries
+// the bridge reason together with a message the status heuristic recognises.
+describe('bridge closure reason is not re-attributed', () => {
+  it('keeps the reason copy instead of the upstream-status copy', () => {
+    const raw = 'Claude Code stream ended during bridge turn. Turn ended — please resend. 550 status code (no body)';
+    render(createElement(ErrorMessageCard, { message: raw, reason: 'bridge_stream_closed' }));
+    expect(screen.getByText('chat.errorBanner.replyFailed')).toBeTruthy();
+    expect(screen.queryByText(/chat\.errorBanner\.upstreamStatusError/)).toBeNull();
   });
 });

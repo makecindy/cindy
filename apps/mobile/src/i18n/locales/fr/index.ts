@@ -1,3 +1,4 @@
+import automations from './automations.json';
 import mcpApps from './mcpApps.json';
 import plugins from './plugins.json';
 import taskTags from './taskTags.json';
@@ -10,6 +11,7 @@ import taskTags from './taskTags.json';
 
 import apiErrors from './apiErrors.json';
 import remoteDesktop from './remoteDesktop.json';
+import remoteTerminal from './remoteTerminal.json';
 import chat from './chat.json';
 import composer from './composer.json';
 import deviceLink from './deviceLink.json';
@@ -31,10 +33,12 @@ import startup from './startup.json';
 import update from './update.json';
 
 export default {
+  automations,
   mcpApps,
   plugins,
   taskTags,
   remoteDesktop,
+  remoteTerminal,
   apiErrors,
   chat,
   composer,

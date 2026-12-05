@@ -27,12 +27,13 @@ export interface RemoteSessionHandoffRequest {
   sender: { sessionId: string; title?: string } | { kind: 'plugin'; pluginId: string; name?: string };
   requestSource?: ForwardedRequestSource;
   taskActionReceipt?: string;
+  silent?: boolean;
 }
 
 export type RemoteSessionHandoffResult =
   | ({
       ok: true;
-      agentKind: 'claude-code' | 'codex' | 'pi';
+      agentKind: 'claude-code' | 'codex' | 'pi' | 'acp';
       wakeKind: 'resumed' | 'already-active' | 'queued' | 'created';
       targetTitle: string | null;
       targetLastUserSendAt: string | null;
@@ -71,7 +72,7 @@ const TARGET_REJECTIONS = new Set<string>([
   'BUDGET_MODEL_REQUIRES_API_MODE',
   'PROVIDER_ROUTE_UNAVAILABLE',
 ]);
-const AGENT_KINDS = new Set(['claude-code', 'codex', 'pi']);
+const AGENT_KINDS = new Set(['claude-code', 'codex', 'pi', 'acp']);
 const WAKE_KINDS = new Set(['resumed', 'already-active', 'queued']);
 
 function encodedIpcCode(message: string): string | null {
@@ -147,6 +148,7 @@ export function createRemoteSessionHandoff(deps: {
       /** 在账号记录之后读取，使来源查询也落在同一道 owner 检查之内。 */
       sender(): Promise<RemoteSessionHandoffRequest['sender']>;
       create?(): Promise<RemoteSessionCreation>;
+      silent?: boolean;
     },
   ): Promise<RemoteSessionHandoffResult> => {
     const notSent = (): RemoteSessionHandoffResult => ({
@@ -194,12 +196,24 @@ export function createRemoteSessionHandoff(deps: {
       if (!support.ok) return capabilityProbeFailure(support.error.code, support.error.message);
       const capability = support.result as {
         taskActionVersion?: unknown; plainRequestBody?: unknown; ordinaryCreateVersion?: unknown;
+        ordinaryCreatePluginEngine?: unknown; ordinaryCreateModelGroup?: unknown;
         ordinaryCreateAutoTitle?: unknown; pluginCaller?: unknown;
+        ordinaryCreateBaseRef?: unknown; silentDelivery?: unknown;
       } | null;
       if (capability?.taskActionVersion !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'The other computer must support task-action authorization before a message can be sent.' };
       if (creation && capability.ordinaryCreateVersion !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support ordinary task creation. No task was created.' };
+      if (creation && (creation.agentKind === 'acp' || creation.providerId !== undefined) && capability.ordinaryCreatePluginEngine !== 1)
+        return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support plugin-engine task creation. No task was created.' };
+      if (creation?.modelGroup !== undefined && capability.ordinaryCreateModelGroup !== 1)
+        return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support custom routes / model_group for new tasks. No task was created.' };
+      // An older destination would reject the unknown key or, worse, cut the worktree from its
+      // default branch. Refuse before anything is created.
+      if (creation?.baseRef !== undefined && capability.ordinaryCreateBaseRef !== 1)
+        return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support base_ref for new task worktrees. No task was created.' };
+      if (request.silent === true && capability.silentDelivery !== 1)
+        return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'Update the destination computer to support silent delivery (silent=true). No message was sent.' };
       if ('pluginId' in sender && capability.pluginCaller !== 1)
         return { ok: false, errorCode: 'REMOTE_UNSUPPORTED', message: 'The other computer does not support Plugin callers; no message was sent.' };
       assertCurrent();
@@ -223,6 +237,7 @@ export function createRemoteSessionHandoff(deps: {
           ? { requestSource: source } : {}),
         sender,
         taskActionReceipt,
+        ...(request.silent === true ? { silent: true } : {}),
       };
       mutationStarted = true;
       response = await deps.invoke(target.deviceId, DL_SESSION_HANDOFF_CHANNEL, [wire], {
@@ -288,13 +303,22 @@ export function createRemoteSessionHandoff(deps: {
         workspaceKind: result.workspaceKind === 'project' ? 'project' as const : 'dialogue' as const,
         workingDir: typeof result.workingDir === 'string' ? result.workingDir : '',
         worktreePath: typeof result.worktreePath === 'string' ? result.worktreePath : null,
+        ...(typeof result.worktreeBaseRef === 'string' && result.worktreeBaseRef
+          ? { worktreeBaseRef: result.worktreeBaseRef.slice(0, 1024) } : {}),
+        ...(typeof result.worktreeBaseStaleReason === 'string' && result.worktreeBaseStaleReason
+          ? { worktreeBaseStaleReason: result.worktreeBaseStaleReason.slice(0, 200) } : {}),
+        // Older destinations do not report the provider location: leave it unknown, never assume local.
+        ...(result.agentDeviceId === null || (typeof result.agentDeviceId === 'string' && result.agentDeviceId)
+          ? { agentDeviceId: typeof result.agentDeviceId === 'string' ? result.agentDeviceId.slice(0, 128) : null } : {}),
+        ...(result.worktreeStatus === 'provisioning' ? { worktreeStatus: 'provisioning' as const } : {}),
         model: typeof result.model === 'string' ? result.model : undefined,
+        ...(typeof result.modelGroup === 'string' && result.modelGroup ? { modelGroup: result.modelGroup.slice(0, 64) } : {}),
         providerId: typeof result.providerId === 'string' ? result.providerId : null,
         effort: remoteSessionCreationSchema.shape.effort.safeParse(result.effort).data ?? null,
         fastMode: remoteSessionCreationSchema.shape.fast.safeParse(result.fastMode).data ?? false,
       } : {}),
       ok: true,
-      agentKind: result.agentKind as 'claude-code' | 'codex' | 'pi',
+      agentKind: result.agentKind as 'claude-code' | 'codex' | 'pi' | 'acp',
       wakeKind: result.wakeKind as 'resumed' | 'already-active' | 'queued' | 'created',
       targetTitle: typeof result.targetTitle === 'string' ? result.targetTitle : null,
       targetLastUserSendAt:

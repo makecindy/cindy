@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { projectHistoryView } from '../historyViewProjection.js';
+import fc from 'fast-check';
+import { hasVisibleHistoryResult, projectHistoryView } from '../historyViewProjection.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../syntheticTrigger.js';
-import { historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, readHistoryWorkDetails, type HistoryMessageSource } from '../historyView.js';
+import { historyCacheReceiptFollows, historyViewLeaves, historyWorkSummaries, isHistoryViewUnavailable, nextHistoryCacheReceipt, readHistoryWorkDetails, type HistoryMessageSource } from '../historyView.js';
 
 function row(id: number, role: string, content: unknown): HistoryMessageSource {
   return { id: String(id), clientId: `c${id}`, role, content,
@@ -9,6 +10,30 @@ function row(id: number, role: string, content: unknown): HistoryMessageSource {
 }
 
 describe('history reading projection', () => {
+  // Cold history kept work counts but no plugin targets. Exercise the real lazy
+  // projection, not a copied DTO: two completed calls, one root and one org;
+  // child-agent calls remain excluded. Existing artifact tests do not cover it.
+  it('retains minimal completed plugin calls on leaf summaries without tool bodies', () => {
+    const call = (id: number, namespace: string | null): HistoryMessageSource => row(id, 'tool_use', {
+      toolName: 'mcp:cindy:ghost_call', toolUseId: `call-${id}`,
+      input: { ghost_id: 'helper', namespace, tool: 'ping', args: { private: 'do not send' } },
+    });
+    const rows = [row(0, 'user', 'Work'), row(1, 'thinking', 'plan'), call(2, null),
+      { ...row(3, 'tool_result', ''), toolUseId: 'call-2' }, row(4, 'assistant', 'Still working'),
+      { ...call(5, 'acme'), agentMeta: { replyToClientId: 'c0' } },
+      { ...row(6, 'tool_result', ''), toolUseId: 'call-5' },
+      { ...call(7, null), agentMeta: { parentUuid: 'child-agent' } },
+      { ...row(8, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }];
+    const projected = projectHistoryView(rows, false, true);
+    const calls = historyWorkSummaries(projected).flatMap(summary => summary.pluginCalls ?? []);
+    expect(calls).toEqual([
+      { clientId: 'c2', toolName: 'mcp:cindy:ghost_call', toolUseId: 'call-2', ghostId: 'helper', namespace: null, settled: true },
+      { clientId: 'c5', replyToClientId: 'c0', toolName: 'mcp:cindy:ghost_call', toolUseId: 'call-5', ghostId: 'helper', namespace: 'acme', settled: true },
+    ]);
+    const outer = projected.find(item => item.type === 'work' && item.children);
+    expect(outer?.type === 'work' && 'pluginCalls' in outer.summary).toBe(false);
+    expect(JSON.stringify(calls)).not.toContain('do not send');
+  });
   it.each(['pending', 'card', 'media', 'app'] as const)('keeps a plugin %s available outside deferred work', (kind) => {
     const call = row(1, 'tool_use', { toolName: 'mcp__cindy__ghost_call', toolUseId: 'plugin', input: {} });
     if (kind === 'app') call.agentMeta = { mcpApp: true };
@@ -44,8 +69,10 @@ describe('history reading projection', () => {
     const visibleIds = (items: ReturnType<typeof projectHistoryView>) => items
       .flatMap((item) => item.type === 'messages' ? item.messages : []).map((message) => message.id);
     expect(visibleIds(projectHistoryView(rows, false, true))).toContain('2');
-    const rewritten = rows.map((r) => r.id === '2' ? { ...r, content: body('xdt_card_ix') } : r);
-    expect(visibleIds(projectHistoryView(rewritten, false, true))).not.toContain('2');
+    // Reusing a row object across calls must still recheck its current body:
+    // per-projection reuse must not become an object-identity cache across reads.
+    rows[2].content = body('xdt_card_ix');
+    expect(visibleIds(projectHistoryView(rows, false, true))).not.toContain('2');
   });
   // Unit regression: two 16-character bodies that collide under a single 32-bit
   // FNV-1a (`<tool_use_error>` vs `xdt-file:///Al乇坋`) shared the same stamp here,
@@ -64,6 +91,15 @@ describe('history reading projection', () => {
       // Only the media URI is a delivered result; the tool error stays an activity.
       expect({ index, visible }).toEqual({ index, visible: index === 1 });
     }
+  });
+  // Unit regression: deferred history must return the call itself even when a later reply seals the turn.
+  it('keeps a saved voice call on the timeline beside completed work', () => {
+    const call = { ...row(2, 'assistant', ''), agentMeta: { voiceCall: { version: 1, callId: 'call',
+      startedAt: 1000, endedAt: 2000, turns: [{ id: 'a', role: 'assistant', text: 'Hello', createdAt: 1500, complete: true }], handoffs: [] } } };
+    const rows = [row(0, 'user', 'Start'), row(1, 'thinking', 'checking'), call,
+      { ...row(3, 'assistant', 'Done'), agentMeta: { turnCompleted: true } }];
+    const visible = projectHistoryView(rows, false, true).flatMap(item => item.type === 'messages' ? item.messages : []);
+    expect(visible).toContainEqual(call);
   });
   // Tier: behavior. A teammate's reply lists the tasks it started from these receipts; folded into
   // deferred work they never reached the chat (2026-11-10).
@@ -220,6 +256,32 @@ describe('history reading projection', () => {
     expect(historyViewLeaves(projected).flatMap((item) => item.type === 'messages' ? item.messages.map((message) => message.id) : []))
       .toEqual(['0', '1', '3', '4']);
   });
+
+  // Value: fast-path prechecks in hasVisibleHistoryResult and per-row revision hashing in
+  // projectHistoryView must preserve every visible payload kind (including JSON unicode/slash
+  // escapes and send_to_session receipts) while keeping work revisions sensitive to row edits/order.
+  // Gap: exercises unicode-escaped card keys, escaped xdt-file slashes, ordinary JSON folding, and
+  // order-sensitive group revisions after projection optimizations.
+  // Minimal input: escaped JSON tool results + reordered/edited tool rows; tier: unit.
+  it('preserves escaped visible results and content/order-sensitive work revisions', () => {
+    expect(hasVisibleHistoryResult('{"\\u0078dt_card_id":"card-1"}')).toBe(true);
+    expect(hasVisibleHistoryResult('{"url":"xdt-file:\\/\\/\\/work\\/out.pdf"}')).toBe(true);
+    expect(hasVisibleHistoryResult(JSON.stringify({ ok: true, target_session_id: 's1', wake_kind: 'created' }))).toBe(true);
+    expect(hasVisibleHistoryResult(JSON.stringify({ ok: true, rows: [1, 2, 3] }))).toBe(false);
+    expect(hasVisibleHistoryResult('')).toBe(false);
+
+    const a = row(1, 'tool_use', { toolName: 'Bash', toolUseId: 't1', input: { command: 'echo 1' } });
+    const b = row(2, 'tool_use', { toolName: 'Bash', toolUseId: 't2', input: { command: 'echo 2' } });
+    const base = historyWorkSummaries(projectHistoryView([row(0, 'user', 'go'), a, b], false, true))[0]!.revision;
+    const edited = historyWorkSummaries(projectHistoryView([
+      row(0, 'user', 'go'),
+      a,
+      { ...b, content: { toolName: 'Bash', toolUseId: 't2', input: { command: 'echo 3' } } },
+    ], false, true))[0]!.revision;
+    const reordered = historyWorkSummaries(projectHistoryView([row(0, 'user', 'go'), b, a], false, true))[0]!.revision;
+    expect(edited).not.toBe(base);
+    expect(reordered).not.toBe(base);
+  });
 });
 
 describe('automatic process detail reading', () => {
@@ -257,6 +319,7 @@ describe('automatic process detail reading', () => {
 
 import { HistoryViewController, type HistoryViewSnapshot } from '../historyViewController.js';
 import { renderHistoryView } from '../historyViewRender.js';
+import { resolveHistoryReadingTail } from '../historyReadingTail.js';
 
 it('does not bind subagent detail fetching to a desktop summary-only enclosing group', async () => {
   const source = [row(0, 'user', 'Question'), row(1, 'tool_use', { toolName: 'Agent', toolUseId: 'toolu_a', input: {} }),
@@ -363,6 +426,50 @@ describe('shared history view lifecycle', () => {
     expect(view.getSnapshot().items).toEqual(overlap ? [...prefix, ...completed] : replacement);
     expect(view.getSnapshot().nextCursor).toBe(overlap ? 'older' : null);
     expect(view.getSnapshot().hasMore).toBe(overlap);
+  });
+
+  // Unit, #13820: after loading one older page, a latest-page read used to
+  // serialize the retained row twice even though it already had the same
+  // reference. A new body of the same length still needs to reach the view.
+  it('reuses retained history without reading its body on a latest-page refresh', async () => {
+    let retainedBodyReads = 0;
+    let latestBody = 'before';
+    const retained = row(0, 'user', 'Earlier');
+    Object.defineProperty(retained, 'content', {
+      enumerable: true,
+      get: () => { retainedBodyReads++; return 'Earlier'; },
+    });
+    const page = vi.fn(async (before?: string): Promise<HistoryViewPage<HistoryMessageSource>> => ({
+      version: 1,
+      items: before
+        ? [{ type: 'messages', key: 'earlier', messages: [retained] }]
+        : projectHistoryView([row(1, 'user', latestBody)], false),
+      hasMore: !before,
+      nextCursor: before ? null : 'latest',
+    }));
+    const view = new HistoryViewController({
+      refreshOnResume: false,
+      page,
+      details: async () => ({ version: 1, messages: [], hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+    });
+    await view.refresh();
+    await view.refresh(true);
+    const loaded = view.getSnapshot();
+    view.setActive(false);
+    view.setActive(true);
+    expect(page).toHaveBeenCalledTimes(2);
+    await view.refresh(false, true);
+    expect(view.getSnapshot().items).toBe(loaded.items);
+
+    latestBody = 'edited';
+    await view.refresh();
+    const edited = view.getSnapshot();
+    expect(edited.items[0]).toBe(loaded.items[0]);
+    expect(edited.items[1]).toMatchObject({ type: 'messages', messages: [{ content: 'edited' }] });
+    expect(edited).toMatchObject({ stale: false, hasMore: false, nextCursor: null });
+    expect(retainedBodyReads).toBe(0);
+    view.setActive(false);
   });
 
   it.each(['success', 'failure', 'blur', 'unavailable'])('reads again after an ACK over an in-flight %s without changing expansion', async (outcome) => {
@@ -926,9 +1033,12 @@ describe('shared history view lifecycle', () => {
     // Local cards may be older than remote history; timestamps cannot locate them.
     const help = { ...row(1, 'assistant', 'help'), localCard: true };
     const cost = { ...row(2, 'assistant', 'cost'), localCard: true };
+    const isEphemeral = (message: Message) => message.localCard === true;
+    const tail = vi.fn<(message: Message) => void>();
     const render = (liveMessages: Message[]) => renderHistoryView<Message, unknown>({
       view, snapshot: view.getSnapshot(), liveMessages, streaming: false,
-      isLocalMessage: (message) => message.localCard === true,
+      isLocalMessage: isEphemeral, onOrderedOverlayTail: tail,
+      isLocalUser: message => message.content === 'local follow-up',
       build: (rows) => [...rows], structure: ungroupedStructure,
     });
     expect(render([source[0], help, cost, source[1], row(20, 'assistant', 'stale history')]))
@@ -938,6 +1048,18 @@ describe('shared history view lifecycle', () => {
     expect(render([source[0], { ...help, content: 'stale local copy' }, cost, source[2]]))
       .toEqual([source[0], help, cost, source[2]]);
     expect(render(source)).toEqual(source);
+    expect(tail).not.toHaveBeenCalled();
+
+    // A local user before a known row cannot replace it. The same user after
+    // the last known row counts even when an ephemeral card follows it.
+    const pending = row(12, 'user', 'local follow-up');
+    expect(render([source[0], pending, source[2], cost]).at(-1)).toBe(cost);
+    expect(tail).not.toHaveBeenCalled();
+    const raw = [source[0], cost, pending, help];
+    expect(render([source[2], pending, cost]).at(-1)).toBe(cost);
+    expect(tail).toHaveBeenCalledExactlyOnceWith(pending);
+    expect(resolveHistoryReadingTail(undefined, raw, undefined, isEphemeral))
+      .toMatchObject({ clientId: pending.clientId, precedingClientId: source[0].clientId });
     view.setActive(false);
   });
 
@@ -1098,6 +1220,54 @@ describe('locating folded history preserves display expansion', () => {
   // Unit regression for #12529. Existing preview tests keep a mounted owner.
   // A cached running preview must remain usable after its last owner releases
   // it (a card replaced the work group), until a changed revision needs a read.
+  // 2026-11-26 personal build: a running task page crashed with React #185 in
+  // WorkGroupBlock's layout effect -> setVisible -> retainExpanded. Whatever display
+  // change makes a surface unmount when its own range is retained, the controller
+  // must reach a fixed point instead of oscillating until React aborts the page.
+  // The driver mirrors React: effects run after a commit, a publish schedules another.
+  it('stops a surface that unmounts whenever its own range is retained', async () => {
+    let messages = [row(1, 'thinking', 'first'), row(2, 'tool_use', { toolName: 'Bash', toolUseId: 'a', input: {} })];
+    const loops: unknown[] = [];
+    const view = new HistoryViewController<HistoryMessageSource>({
+      page: async () => ({ version: 1, items: projectHistoryView(messages, true), hasMore: false, nextCursor: null }),
+      details: async () => ({ version: 1, messages, hasMore: false, nextCursor: null }),
+      expanded: async () => undefined,
+      expansionLoop: (event) => loops.push(event),
+    });
+    try {
+      await view.refresh();
+      const key = historyWorkSummaries(view.getSnapshot().items)[0]?.preview?.key;
+      if (!key) throw new Error('Expected a running preview');
+      let release: (() => void) | null = null;
+      let dirty = false;
+      view.subscribe(() => { dirty = true; });
+      const commit = () => {
+        const mounted = !view.getSnapshot().expanded.has(key);
+        if (!mounted && release) { const unmount = release; release = null; unmount(); }
+        if (mounted && !release) release = view.retainExpanded([key]);
+      };
+      let commits = 0;
+      do {
+        dirty = false;
+        commit();
+        if (++commits > 50) throw new Error('Maximum update depth exceeded');
+      } while (dirty);
+
+      expect(commits).toBeLessThan(10);
+      expect(view.getSnapshot().expanded.has(key)).toBe(true);
+      expect(loops).toEqual([expect.objectContaining({
+        key, retainedWith: [key], range: expect.objectContaining({ preview: true, isStreaming: true }),
+      })]);
+
+      // Once the run finishes its preview leaves the page and the kept range is released.
+      messages = [...messages, row(3, 'assistant', 'done')];
+      await view.refresh();
+      expect(view.getSnapshot().expanded.has(key)).toBe(false);
+    } finally {
+      view.setActive(false);
+    }
+  });
+
   it('keeps a completed running preview after release until its revision changes', async () => {
     let messages = [row(1, 'thinking', 'first activity')];
     const view = new HistoryViewController<HistoryMessageSource>({
@@ -1296,4 +1466,97 @@ it('updates a detached controller in place on prefetch while preserving unchange
   expect(view.getSnapshot()).toMatchObject({ ready: true, stale: true, loading: false, error: null });
   expect(view.getSnapshot().items).toHaveLength(2);
   expect(view.getSnapshot().items[0]).toBe(initialFirstItem);
+});
+
+/*
+ * 测试价值（properties from fix history）
+ * - 生产入口与可观察结果：`projectHistoryView(rows, streaming, lazyDetails)`（Host 历史投影，决定哪些工具
+ *   结果作为卡片／媒体留在外层、哪些折进「已工作」）与 `historyCacheReceiptFollows`（缓存覆盖顺序）。
+ * - Bug 依据：857bb68e125（行事实缓存按 outline stamp 取 key，等长改写中段后沿用旧的可见性，新卡片被
+ *   折回工作组）、999794f71eb（恢复的旧缓存页可被另一个旧运行的推送覆盖）。
+ * - 现有覆盖缺口：上方用例各固定一对改写正文；这里随机生成同 id、同 stamp 的多轮改写，要求有缓存的
+ *   投影与「全新 id、冷缓存」的投影结构一致。b4df02ada5b 的 32 位 FNV 碰撞随机搜索找不到，仍由上方
+ *   固定的碰撞对用例覆盖。
+ * - 最小失败输入（回退 857bb68e125）：同一 tool_result 先是 `{"xdt_card_ix":…}`、再等长改写为
+ *   `{"xdt_card_id":…}`，第二次投影仍把它折进工作组。
+ * - tier：unit（纯函数）；实测耗时：整文件约 1.5 s。
+ */
+describe('history projection properties from fix history', () => {
+  const pad = 'p'.repeat(120);
+  // Equal-length bodies that differ only in the middle, plus short ordinary results.
+  const bodies = [
+    JSON.stringify({ xdt_card_id: 'card', pad }),
+    JSON.stringify({ xdt_card_ix: 'card', pad }),
+    JSON.stringify({ ok: true, target_session_id: 's', wake_kind: 'w', pad }),
+    JSON.stringify({ ok: true, target_session_iX: 's', wake_kind: 'w', pad }),
+    'cindy-media://blobs/image.png',
+    'cindy-media://blobs/image.txt',
+    '<tool_use_error>',
+    'ready',
+  ];
+  const tools = [
+    { toolName: 'Bash', input: { command: 'ls' } },
+    { toolName: 'mcp__cindy__ghost_call', input: {} },
+    { toolName: 'Read', input: { file_path: '/tmp/a.txt' } },
+  ];
+  type Spec = { tool: number; body: number };
+  const structure = (items: ReturnType<typeof projectHistoryView>, rename: (id: string) => string) =>
+    historyViewLeaves(items).map((item) => item.type === 'messages'
+      ? { messages: item.messages.map((message) => rename(message.id)),
+        deferred: item.deferred ? [rename(item.deferred.firstMessageId), rename(item.deferred.lastMessageId), item.deferred.messageCount] : null }
+      : { work: [rename(item.summary.firstMessageId), rename(item.summary.lastMessageId), item.summary.messageCount] });
+  let generation = 0;
+
+  it('a cached projection after any same-stamp rewrite equals a cold projection of the same rows', () => {
+    fc.assert(fc.property(
+      fc.array(fc.record({ tool: fc.nat({ max: tools.length - 1 }), body: fc.nat({ max: bodies.length - 1 }) }), { minLength: 1, maxLength: 4 }),
+      fc.array(fc.array(fc.nat({ max: bodies.length - 1 }), { minLength: 4, maxLength: 4 }), { minLength: 1, maxLength: 3 }),
+      fc.boolean(), fc.boolean(),
+      (specs: Spec[], rewrites, streaming, lazy) => {
+        const run = ++generation;
+        const build = (bodyOf: (index: number) => string, idPrefix: string): HistoryMessageSource[] => [
+          { ...row(0, 'user', 'Work'), id: `${idPrefix}u` },
+          ...specs.flatMap((spec, index) => {
+            const toolUseId = `t${index}`;
+            const call = { ...row(index * 2 + 1, 'tool_use', { ...tools[spec.tool], toolUseId }),
+              id: `${idPrefix}call${index}`, historyContentStamp: `stamp-call-${index}` };
+            const result = { ...row(index * 2 + 2, 'tool_result', bodyOf(index)), id: `${idPrefix}res${index}`,
+              toolUseId, historyContentStamp: `stamp-res-${index}` };
+            return [call, result];
+          }),
+          { ...row(specs.length * 2 + 1, 'assistant', 'Done'), id: `${idPrefix}a` },
+        ];
+        const cachedPrefix = `g${run}-`;
+        const versions = [specs.map((spec) => spec.body), ...rewrites.map((rewrite) => specs.map((_, index) => rewrite[index]))];
+        for (const [step, version] of versions.entries()) {
+          const cached = projectHistoryView(build((index) => bodies[version[index]], cachedPrefix), streaming, lazy);
+          const coldPrefix = `g${run}-cold${step}-`;
+          const cold = projectHistoryView(build((index) => bodies[version[index]], coldPrefix), streaming, lazy);
+          expect(structure(cached, (id) => id.slice(cachedPrefix.length)))
+            .toEqual(structure(cold, (id) => id.slice(coldPrefix.length)));
+        }
+      },
+    ), { seed: 0x6a02, numRuns: 250 });
+  });
+
+  it('only a newer same-run receipt, or a current-run push over a restored page, supersedes a read', () => {
+    const current = nextHistoryCacheReceipt().run;
+    const receiptArb = fc.oneof(
+      fc.record({ run: fc.constantFrom(current, 'old-run-a', 'old-run-b'), order: fc.integer({ min: 1, max: 6 }) }),
+      fc.constantFrom(null, undefined, { run: current, order: 0 }, { run: 7, order: 1 }, { run: current, order: 1.5 }),
+    );
+    fc.assert(fc.property(receiptArb, receiptArb, fc.boolean(), (receipt, read, restored) => {
+      const follows = historyCacheReceiptFollows(receipt, read, restored);
+      const valid = (value: unknown): value is { run: string; order: number } => !!value
+        && typeof (value as { run: unknown }).run === 'string' && Number.isSafeInteger((value as { order: unknown }).order)
+        && (value as { order: number }).order > 0;
+      let expected: boolean;
+      if (!valid(receipt)) expected = false;
+      else if (!valid(read)) expected = true;
+      else if (receipt.run === read.run) expected = receipt.order > read.order;
+      // Another (previous) run's receipt never supersedes; a fresh read is never superseded across runs.
+      else expected = restored && receipt.run === current;
+      expect(follows).toBe(expected);
+    }), { seed: 0x6a03, numRuns: 400 });
+  });
 });

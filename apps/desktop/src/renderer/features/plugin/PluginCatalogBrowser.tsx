@@ -8,7 +8,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import { DEFAULT_PLUGIN_MARKET_SORT, type PluginMarketCounts, type PluginMarketItem, type PluginMarketMetric, type PluginMarketPage, type PluginMarketQuery } from '../../../shared/pluginMarket';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { marketItemMatchesInstalledGhost, publicPublisherFilter, simulatorMigrationCounterpart, type PluginCatalogFilter } from './lib/pluginMarketPresentation';
-import { CatalogSectionHeader } from './PluginManagementLayout';
+import { CatalogSectionHeader, CatalogSourceTabs } from './PluginManagementLayout';
 import { PluginVirtualGrid } from './PluginVirtualGrid';
 import { pluginMarketOrganizationAccessErrorKey } from './lib/pluginMarketErrorKey';
 import { emptyPluginBrowserCache, mergePluginItems, pluginBrowserKey, pluginCatalogPageLimit, pluginPageSize, samePluginValue,
@@ -192,6 +192,7 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
   const anchor = useRef<PluginCatalogAnchor | null>(null);
   const restartCursors = useRef(false);
   const visiblePages = useRef({ first: 0, last: 0 });
+  const prefetchedRange = useRef({ cache, offset: 0 });
   useLayoutEffect(() => {
     if (scrollRef.current && anchor.current) restorePluginCatalogAnchor(scrollRef.current, anchor.current);
     anchor.current = null;
@@ -724,9 +725,11 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
       const timer = setTimeout(() => { if (cacheRef.current === cache) void read(nextPage); }, 0);
       return () => clearTimeout(timer);
     }
+    // Start one viewport before the loaded boundary. The existing reader still
+    // coalesces repeated intersections and reads only the next cursor page.
     const observer = new IntersectionObserver(entries => {
       if (entries.some(entry => entry.isIntersecting)) { void read(cache.last + 1); rerender(); }
-    }, { root: scrollRef.current, rootMargin: '80px' });
+    }, { root: scrollRef.current, rootMargin: `${scrollRef.current.clientHeight}px 0px` });
     observer.observe(sentinel.current);
     return () => observer.disconnect();
   }, [visible, scope, query, publicTotal, hasPublisherCounts, pageLimit, cache, cacheRef, cache.hasNext, cache.last, cache.error, restartingSort, cache.metadata?.unavailableReason, scrollRef, read]);
@@ -778,30 +781,16 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
     ? { ...selectedMetric, icon: 'download' }
     : selectedMetric;
   const filterMenuClass = 'w-max min-w-[var(--radix-select-trigger-width)] max-w-[var(--radix-select-content-available-width)] [&_[role=option]]:justify-between';
-  const filterMetaClass = 'text-right text-12 font-normal tabular-nums text-[var(--text-tertiary)]';
-  const sourceCount = filterCount(filter);
-  const sourceLabel = t('settings.ghosts.page.filtersAria');
+  // Every source stays in view as a flat text choice. Browsing, they stand in for the section
+  // title; search keeps the title and puts them beside the sort.
+  const searching = Boolean(query.trim());
+  const sourceTabs = (
+    <CatalogSourceTabs label={t('settings.ghosts.page.filtersAria')} value={filter} compact={searching}
+      options={filters.map(value => ({ value, label: filterLabel(value), count: filterCount(value) }))}
+      onValueChange={onScope} />
+  );
   const filtersView = <>
-    <Select
-      label={sourceCount === undefined ? sourceLabel : `${sourceLabel} · ${filterLabel(filter)} ${sourceCount}`}
-      size="compact"
-      className="plugin-catalog-borderless-control"
-      value={filter}
-      triggerAdornment={sourceCount === undefined ? undefined : (
-        <span className="-ml-0.5 font-normal tabular-nums text-[var(--text-tertiary)]">{sourceCount}</span>
-      )}
-      contentClassName={filterMenuClass}
-      options={filters.map(value => {
-        const count = filterCount(value);
-        return {
-          value,
-          label: filterLabel(value),
-          title: count?.toString(),
-          endAdornment: count === undefined ? undefined : <span className={filterMetaClass}>{count}</span>,
-        };
-      })}
-      onValueChange={value => onScope(value as PluginCatalogFilter)}
-    />
+    {searching ? sourceTabs : null}
     {activeSort && sortOptions ? (
       <Select
         label={t('settings.ghosts.page.marketSort.label')}
@@ -821,8 +810,9 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
   </>;
   const catalogView = <section hidden={!visible} className="mt-6 min-w-0">
     <CatalogSectionHeader region="market"
-      title={t(query.trim() ? 'settings.ghosts.page.marketSection' : 'settings.ghosts.page.allPlugins')}
-      controls={!query.trim() && filterHost?.current ? visible ? createPortal(filtersView, filterHost.current) : null : filtersView} />
+      title={t(searching ? 'settings.ghosts.page.marketSection' : 'settings.ghosts.page.allPlugins')}
+      titleControl={searching ? undefined : sourceTabs}
+      controls={!searching && filterHost?.current ? visible ? createPortal(filtersView, filterHost.current) : null : filtersView} />
     {cache.metadata?.unavailableReason ? <p className="mb-4 text-13 text-[var(--text-secondary)]">{t('settings.ghosts.market.unavailable')}</p> : null}
     {cache.metadata?.organizationAccessError ? <p className="mb-4 text-13 text-[var(--text-secondary)]">{t(pluginMarketOrganizationAccessErrorKey(cache.metadata.organizationAccessError)!)}</p> : null}
     {cache.metadata?.unavailableCustomSourceNames.length ? <p className="mb-4 text-13 text-[var(--text-secondary)]">
@@ -841,6 +831,16 @@ export function PluginCatalogBrowser({ cacheRef, ownerKey, revision, catalogKey 
         visiblePages.current = { first: pageAt(first), last: pageAt(last) };
         for (let page = pageAt(first); page <= pageAt(last); page++) {
           if (!cache.pages.has(page) && cache.error !== page) void read(page);
+        }
+        // Estimated heights can displace the footer. Prefetch one rendered
+        // range ahead, once per downward scroll position: a page arrival also
+        // invokes onRange and must not start a chain of further reads.
+        if (prefetchedRange.current.cache !== cache) prefetchedRange.current = { cache, offset: 0 };
+        const offset = scrollRef.current?.scrollTop ?? 0;
+        if (first > 0 && offset > prefetchedRange.current.offset && cache.hasNext && cache.error === null && !restartingSort &&
+            last + (last - first + 1) >= itemCount) {
+          prefetchedRange.current.offset = offset;
+          void read(cache.last + 1);
         }
       }} renderItem={index => {
         const page = pageAt(index);

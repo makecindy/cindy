@@ -268,7 +268,7 @@ describe('claimLegacyOwnerNamespace', () => {
     expect(hasExclusiveSharedLegacyUserDataAccess(root, (pid) => pid === 4242)).toBe(true);
   });
 
-  it('does not delete a registry record after proving that its PID was reused', async () => {
+  it('deletes a registry record after proving that its PID was reused', async () => {
     const root = await tempRoot();
     const startedAtMs = 1_000_000;
     const recordPath = path.join(root, '.dev-instances', '4242.json');
@@ -288,7 +288,31 @@ describe('claimLegacyOwnerNamespace', () => {
       }),
     );
 
+    // provenance 完整（identity 读到了、启动更晚、不是 Cindy 运行时）即证死：残留记录
+    // 留着只会被每一轮扫描重复 readFile、存活探测和 ps 查证，就地删掉。
+    await expect(fs.access(recordPath)).rejects.toMatchObject({ code: 'ENOENT' });
     expect(hasExclusiveSharedLegacyUserDataAccess(root, (pid) => pid === 4242)).toBe(true);
+  });
+
+  it('keeps a registry record when the provenance is incomplete', async () => {
+    // identity 读不到 = 判断不了它是不是活实例：fail closed，记录原地保留。
+    const root = await tempRoot();
+    const recordPath = path.join(root, '.dev-instances', '4242.json');
+    await writeDevInstanceRecord(root, 4242, root, {
+      instanceId: 'stale-instance',
+      startedAtMs: 1_000_000,
+    });
+
+    await __testing.warmStaleProcessProvenance(
+      root,
+      realFsDeps(root, {
+        isPidAlive: (pid) => pid === 4242,
+        readProcessIdentity: () => {
+          throw new Error('process inspection denied');
+        },
+      }),
+    );
+
     await expect(fs.access(recordPath)).resolves.toBeUndefined();
   });
 
@@ -312,6 +336,7 @@ describe('claimLegacyOwnerNamespace', () => {
   it('keeps deferring when a reused pid now belongs to another Cindy process', async () => {
     const root = await tempRoot();
     const startedAtMs = 1_000_000;
+    const recordPath = path.join(root, '.dev-instances', '4242.json');
     await fs.writeFile(path.join(root, 'slack-hook.json'), 'legacy-hook');
     await writeDevInstanceRecord(root, 4242, root, { startedAtMs });
 
@@ -330,6 +355,8 @@ describe('claimLegacyOwnerNamespace', () => {
       status: 'deferred',
       deferredReason: 'concurrent-live-instances',
     });
+    // 复用这个 PID 的还是 Cindy 自己：证明不了它已死，登记记录不能删。
+    await expect(fs.access(recordPath)).resolves.toBeUndefined();
     await expect(fs.readFile(path.join(root, 'slack-hook.json'), 'utf-8')).resolves.toBe('legacy-hook');
   });
 
@@ -3293,6 +3320,173 @@ describe('hasExclusiveSharedLegacyUserDataAccess', () => {
 
     expect(hasExclusiveSharedLegacyUserDataAccess(root, (pid) => pid === 4242)).toBe(false);
     await expect(fs.readFile(recordPath, 'utf-8')).resolves.toBe(replacementRaw);
+  });
+
+  it('never caches racy-window scans, caches aged steady-state checks, invalidates on expiry or clock rollback, and fails closed immediately on new peers', async () => {
+    const root = await tempRoot();
+    const ownerId = 'cloud-a';
+    const claimMarkerPath = path.join(root, __testing.CLAIM_MARKER);
+    const devInstancesDir = path.join(root, '.dev-instances');
+    await fs.writeFile(
+      claimMarkerPath,
+      JSON.stringify({ version: 1, ownerKey: dataOwnerStorageKey(ownerId), complete: true }),
+    );
+    await writeDevInstanceRecord(root, process.pid, root);
+    await writeDevInstanceRecord(root, 999_991, root);
+    await writeDevInstanceRecord(root, 999_992, root);
+
+    // Backdate `.dev-instances` mtime so a subsequent peer write is guaranteed to move mtime
+    // even within a single ~15.6ms Windows NTFS clock tick (zero real sleeps needed).
+    const past = new Date(Date.now() - 5_000);
+    await fs.utimes(devInstancesDir, past, past);
+
+    const dirStat = fsSync.statSync(devInstancesDir, { bigint: true });
+    const markerStat = fsSync.statSync(claimMarkerPath, { bigint: true });
+    const latestStampMs = Math.max(
+      Number(dirStat.mtimeNs / 1_000_000n),
+      Number(dirStat.ctimeNs / 1_000_000n),
+      Number(markerStat.mtimeNs / 1_000_000n),
+      Number(markerStat.ctimeNs / 1_000_000n),
+    );
+
+    const readdirSpy = vi.spyOn(fsSync, 'readdirSync');
+    const readFileSpy = vi.spyOn(fsSync, 'readFileSync');
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // 1. Scan explicitly pinned INSIDE the 50ms racy-mtime window MUST NOT populate the cache
+      // (otherwise a peer created in the same Windows ~15.6ms NTFS tick could be missed for 2s).
+      vi.setSystemTime(latestStampMs + 10);
+      expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(true);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+      expect(readFileSpy.mock.calls.map(([p]) => String(p))).toEqual([claimMarkerPath]);
+
+      // 2. First call AFTER advancing past the 50ms racy-mtime window must re-scan (proving step 1
+      // did NOT cache), skips reading self/dead PID files, and populates the stat-validated cache.
+      vi.setSystemTime(latestStampMs + 200);
+      readdirSpy.mockClear();
+      readFileSpy.mockClear();
+      expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(true);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+      expect(readFileSpy.mock.calls.map(([p]) => String(p))).toEqual([claimMarkerPath]);
+
+      // 3. Subsequent calls on unchanged aged state hit the stat-validated cache (0 readdirSync, 0 readFileSync).
+      readdirSpy.mockClear();
+      readFileSpy.mockClear();
+      expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(true);
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(true);
+      expect(readdirSpy).not.toHaveBeenCalled();
+      expect(readFileSpy).not.toHaveBeenCalled();
+
+      // 4. Passing the 2s TTL re-scans `.dev-instances` while keeping the valid CLAIM_MARKER cache.
+      vi.setSystemTime(latestStampMs + 2_250);
+      expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(true);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+      expect(readFileSpy).not.toHaveBeenCalled();
+
+      // 5. Negative system clock jump (NTP rollback) must immediately invalidate the TTL cache.
+      vi.setSystemTime(latestStampMs + 1_000);
+      readdirSpy.mockClear();
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(true);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+
+      // 6. A newly started live peer writing `<pid>.json` must fail closed immediately (0ms stale window).
+      expect(process.ppid).toBeGreaterThan(0);
+      expect(process.ppid).not.toBe(process.pid);
+      const livePeerPid = process.ppid;
+      const peerPath = path.join(devInstancesDir, `${livePeerPid}.json`);
+      await writeDevInstanceRecord(root, livePeerPid, root);
+      expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(false);
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
+      await fs.rm(peerPath, { force: true });
+      expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(true);
+
+      // 7. A newly created SingletonLock for a live peer must also invalidate immediately.
+      await writeSingletonLock(root, livePeerPid);
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
+      await fs.rm(path.join(root, 'SingletonLock'), { recursive: true, force: true });
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(true);
+
+      // 8. Removing CLAIM_MARKER invalidates the marker cache immediately.
+      await fs.rm(claimMarkerPath, { force: true });
+      expect(hasLegacyOwnerNamespaceClaim(ownerId, root)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('binds cached blocking results to the candidate registry record and invalidates on in-place overwrite', async () => {
+    const root = await tempRoot();
+    const devInstancesDir = path.join(root, '.dev-instances');
+    expect(process.ppid).toBeGreaterThan(0);
+    expect(process.ppid).not.toBe(process.pid);
+    const livePeerPid = process.ppid;
+    const peerPath = path.join(devInstancesDir, `${livePeerPid}.json`);
+    await writeDevInstanceRecord(root, livePeerPid, root);
+
+    const past = new Date(Date.now() - 5_000);
+    await fs.utimes(peerPath, past, past);
+    await fs.utimes(devInstancesDir, past, past);
+
+    const dirStat = fsSync.statSync(devInstancesDir, { bigint: true });
+    const peerStat = fsSync.lstatSync(peerPath, { bigint: true });
+    const latestStampMs = Math.max(
+      Number(dirStat.mtimeNs / 1_000_000n),
+      Number(dirStat.ctimeNs / 1_000_000n),
+      Number(peerStat.mtimeNs / 1_000_000n),
+      Number(peerStat.ctimeNs / 1_000_000n),
+    );
+
+    const readdirSpy = vi.spyOn(fsSync, 'readdirSync');
+    const readFileSpy = vi.spyOn(fsSync, 'readFileSync');
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      // 1. Aged blocking record populates the blocking cache.
+      vi.setSystemTime(latestStampMs + 200);
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+
+      // 2. Subsequent check on the unchanged blocking record hits the cache.
+      readdirSpy.mockClear();
+      readFileSpy.mockClear();
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
+      expect(readdirSpy).not.toHaveBeenCalled();
+      expect(readFileSpy).not.toHaveBeenCalled();
+
+      // 3. In-place overwrite of `<pid>.json` (directory unchanged, PID still live)
+      //    must invalidate the blocking cache immediately within the 2s TTL.
+      const foreignDir = path.join(root, 'other-profile');
+      await fs.writeFile(
+        peerPath,
+        JSON.stringify({ schemaVersion: 1, pid: livePeerPid, userDataDir: foreignDir, passive: false }),
+        'utf-8',
+      );
+      const updated = new Date(latestStampMs + 250);
+      await fs.utimes(peerPath, updated, updated);
+
+      vi.setSystemTime(latestStampMs + 350);
+      readdirSpy.mockClear();
+      readFileSpy.mockClear();
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(true);
+      expect(readdirSpy).toHaveBeenCalledTimes(1);
+      expect(readFileSpy).toHaveBeenCalledWith(peerPath, 'utf-8');
+
+      // 4. Symmetric check: overwriting that skipped live record back to this userDataDir
+      //    in place must immediately fail closed within the 2s TTL.
+      await fs.writeFile(
+        peerPath,
+        JSON.stringify({ schemaVersion: 1, pid: livePeerPid, userDataDir: root, passive: false }),
+        'utf-8',
+      );
+      const restored = new Date(latestStampMs + 360);
+      await fs.utimes(peerPath, restored, restored);
+
+      vi.setSystemTime(latestStampMs + 450);
+      expect(hasExclusiveSharedLegacyUserDataAccess(root)).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

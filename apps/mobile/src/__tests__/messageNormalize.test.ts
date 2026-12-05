@@ -968,6 +968,64 @@ describe('normalizeRemoteMessages', () => {
     });
   });
 
+  // Regression: 1-of-4 partial ask_user rows and empty {} rows must classify unanswered items
+  // distinctly from explicit skips, keep collaborator attribution, and preserve option preview.
+  // Entry: normalizeRemoteMessages; tier: unit.
+  it('classifies partial and empty ask_user history accurately with collaborator attribution and option preview', () => {
+    const items = normalizeRemoteMessages([
+      message({
+        id: 'partial-4',
+        role: 'ask_user',
+        content: {
+          requestId: 'ask-4',
+          status: 'answered',
+          answeredBy: { kind: 'shared_member', displayName: 'Fico' },
+          questions: [
+            {
+              id: 'q1',
+              question: 'Cover?',
+              options: [
+                {
+                  label: 'A',
+                  preview: '  box  ',
+                },
+              ],
+            },
+            { id: 'q2', question: 'Font?' },
+            { id: 'q3', question: 'Color?' },
+            { id: 'q4', question: 'Size?' },
+          ],
+          answers: { q1: 'A' },
+        },
+      }),
+      message({
+        id: 'empty-close',
+        role: 'ask_user',
+        content: {
+          requestId: 'ask-empty',
+          status: 'answered',
+          questions: [{ question: 'Still needed?' }],
+          answers: {},
+        },
+      }),
+    ]);
+
+    expect(items).toHaveLength(2);
+    expect(items[0].askUserCard?.classification.kind).toBe('partial');
+    expect(items[0].askUserCard?.classification.answeredCount).toBe(1);
+    expect(items[0].askUserCard?.classification.unansweredCount).toBe(3);
+    expect(items[0].askUserCard?.classification.canFollowUp).toBe(true);
+    expect(items[0].askUserCard?.classification.answeredBy).toEqual({
+      kind: 'shared_member',
+      displayName: 'Fico',
+    });
+    expect(items[0].askUserCard?.classification.items[0]?.question.options?.[0]).toMatchObject({
+      preview: '  box  ',
+    });
+    expect(items[1].askUserCard?.classification.kind).toBe('unanswered');
+    expect(items[1].askUserCard?.classification.canFollowUp).toBe(true);
+  });
+
   it('restores persisted thinking and plan review messages', () => {
     const items = normalizeRemoteMessages([
       message({
@@ -1391,6 +1449,24 @@ describe('normalizeRemoteMessages', () => {
       ['teammate-sent', { senderSessionId: 'bot-task', senderSessionTitle: 'Weekly feedback', senderBotName: 'Cindy' }, undefined],
       ['shared-guest', {}, undefined],
       ['legacy-orca', undefined, undefined],
+    ]);
+  });
+
+  // Unit, message-source.md「协同任务里 Agent 发来的消息」: only the host's orca stamp turns a row into
+  // an agent message (reply-side sender row); a hand-typed envelope keeps the old card.
+  it('marks only host-stamped Orca rows with their sender', () => {
+    const envelope = JSON.stringify({ orcaSource: 'worker', content: '[Auto-bridged: worker 异常终止]\n\nQuota' });
+    const items = normalizeRemoteMessages([
+      message({ id: 'typed', role: 'user', content: envelope }),
+      message({ id: 'auto', role: 'user', content: envelope,
+        agentMeta: { origin: { kind: 'orca', senderLabel: 'qa', senderSessionId: 'dev-b::w-1', autoBridge: true } } }),
+      message({ id: 'batch', role: 'user', content: envelope,
+        agentMeta: { origin: { kind: 'orca', senderLabel: 'qa', senderSessionId: 'w-1', autoBridge: true, autoBridgeBatchCount: 2 } } }),
+    ]);
+    expect(items.map((item) => [item.source.id, Boolean(item.orcaCard), item.agentSender, item.align])).toEqual([
+      ['typed', true, undefined, 'agent'],
+      ['auto', true, { kind: 'worker', role: 'qa', sessionId: 'w-1', deviceId: 'dev-b', auto: true }, 'agent'],
+      ['batch', true, { kind: 'workers', count: 2 }, 'agent'],
     ]);
   });
 
@@ -1822,4 +1898,43 @@ it.each(['AskUserQuestion', 'ExitPlanMode'])('retains %s only for process-only t
   expect(normalizeRemoteMessages(rows, { includeInteractionTools: true })).toMatchObject([
     { kind: 'tool', label: toolName, secondaryBody: 'Confirmed interaction', toolSettled: true },
   ]);
+});
+
+it('extracts assistant modelMismatch including optional trimmed providerName', () => {
+  const items = normalizeRemoteMessages([
+    message({
+      id: 'mm-named',
+      role: 'assistant',
+      content: 'reply',
+      agentMeta: {
+        modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: ' Anthropic ' },
+      },
+    }),
+    message({
+      id: 'mm-generic',
+      role: 'assistant',
+      content: 'reply',
+      agentMeta: {
+        modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: '   ' },
+      },
+    }),
+    message({
+      id: 'mm-user-ignored',
+      role: 'user',
+      content: 'prompt',
+      agentMeta: {
+        modelMismatch: { selected: 'claude-fable-5-2', actual: 'claude-opus-4-8', providerName: 'Anthropic' },
+      },
+    }),
+  ]);
+  expect(items[0].modelMismatch).toEqual({
+    selected: 'claude-fable-5-2',
+    actual: 'claude-opus-4-8',
+    providerName: 'Anthropic',
+  });
+  expect(items[1].modelMismatch).toEqual({
+    selected: 'claude-fable-5-2',
+    actual: 'claude-opus-4-8',
+  });
+  expect(items[2].modelMismatch).toBeUndefined();
 });

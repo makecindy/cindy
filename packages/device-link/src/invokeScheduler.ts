@@ -87,7 +87,9 @@ export class InvokeScheduler {
     waitMs: number,
     run: () => Promise<T>,
     diagnostic?: InvokeDiagnostic,
+    cancelWhileQueued?: AbortSignal,
   ): Promise<T> {
+    if (cancelWhileQueued?.aborted) return Promise.reject(cancelWhileQueued.reason);
     // Older callers pass the background flag; keep that contract.
     const resolved: InvokePriority = typeof priority === "boolean"
       ? (priority ? "background" : "foreground")
@@ -124,12 +126,12 @@ export class InvokeScheduler {
         diagnostic,
         queuedAt: this.now(),
         cancel: (error) => {
-          clearTimeout(timer);
+          cleanup();
           // The transport may mark its error inFlight later; queued calls were never sent.
           reject(new DeviceLinkError(error.code, error.message));
         },
         start: () => {
-          clearTimeout(timer);
+          cleanup();
           // A suspended app may resume before its expired timers run. Never send stale work.
           if (Date.now() - queuedAt >= waitMs) {
             this.report(peerId, 'expired', diagnostic, Math.round(this.now() - job.queuedAt));
@@ -173,9 +175,28 @@ export class InvokeScheduler {
         );
         this.drain(deviceId, state);
       }, waitMs);
+      const cleanup = () => {
+        clearTimeout(timer);
+        cancelWhileQueued?.removeEventListener('abort', abort);
+      };
+      const abort = () => {
+        const index = state.jobs.indexOf(job);
+        if (index < 0) return;
+        state.jobs.splice(index, 1);
+        cleanup();
+        reject(cancelWhileQueued?.reason);
+        this.drain(deviceId, state);
+      };
       state.jobs.push(job);
-      this.drain(deviceId, state);
+      cancelWhileQueued?.addEventListener('abort', abort, { once: true });
+      if (cancelWhileQueued?.aborted) abort();
+      else this.drain(deviceId, state);
     });
+  }
+
+  hasQueued(peerId: string): boolean {
+    const state = this.peers.get(capacityKey(peerId));
+    return !!state && state.jobs.some((job) => job.peerId === peerId);
   }
 
   /** Keep active slots until their promises settle, including across reconnects. */

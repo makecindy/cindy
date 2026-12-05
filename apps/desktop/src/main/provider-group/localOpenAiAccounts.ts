@@ -151,9 +151,16 @@ function readHealth(): Health {
   return store.read();
 }
 
-function readHold(scope: CredentialScope): Hold | undefined {
-  const holds = matchingHolds(scope, readHealth());
+function effectiveHold(holds: [string, Hold][]): Hold | undefined {
   return holds.find(([, hold]) => hold.code === 'QUOTA_EXCEEDED')?.[1] ?? holds[0]?.[1];
+}
+
+function readHold(scope: CredentialScope): Hold | undefined {
+  return effectiveHold(matchingHolds(scope, readHealth()));
+}
+
+function visibleHoldCode(hold: Hold | undefined): string | undefined {
+  return hold?.code === 'QUOTA_EXCEEDED' ? hold.billingCode : hold?.code;
 }
 
 function holdResult(hold: Hold): OpenAiGroupProbeResult {
@@ -213,7 +220,7 @@ function holdVersions(scope: CredentialScope, health: Health): string {
 }
 
 async function setHold(scope: CredentialScope, hold: Hold | undefined, testedHolds?: string): Promise<boolean> {
-  let changed = false;
+  let shouldNotify = false;
   let applied = false;
   let credential: string | undefined;
   if (hold && scope.fingerprint && safeStorage.isEncryptionAvailable()) {
@@ -232,16 +239,16 @@ async function setHold(scope: CredentialScope, hold: Hold | undefined, testedHol
       const priorBilling = hold.code === 'AUTH_INVALID' && matching.find(([, saved]) => saved.code === 'QUOTA_EXCEEDED')?.[1];
       const next = { ...(priorBilling || hold), version: randomUUID(), ...(credential ? { credential } : {}) };
       for (const key of scope.keys) blocked[key] = next;
-      changed = true;
     } else {
-      for (const [key] of matching) {
-        delete blocked[key];
-        changed = true;
-      }
+      if (matching.length === 0) return {};
+      for (const [key] of matching) delete blocked[key];
     }
-    return changed ? { blocked } : {};
+    const next = { blocked };
+    shouldNotify = visibleHoldCode(effectiveHold(matching)) !==
+      visibleHoldCode(effectiveHold(matchingHolds(scope, next)));
+    return next;
   });
-  if (changed && scope.isCurrent()) notifyAccountChanged(scope.id);
+  if (shouldNotify && scope.isCurrent()) notifyAccountChanged(scope.id);
   return applied && scope.isCurrent();
 }
 

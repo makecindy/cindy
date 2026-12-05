@@ -13,8 +13,8 @@ export interface SocketUplink {
   presence(enabled: boolean, capabilities: readonly string[], metadata?: import('@cindy/agent-net-protocol').DeviceMetadata): void;
   onDatagram(receive: (deviceId: string, data: Uint8Array) => void): void;
   on(event: 'directory', listener: () => void): unknown;
-  /** `reason`: this side ended the connection itself, for a frame it refused (an error code); absent when the relay or the network did. */
-  once(event: 'close', listener: (code: number, reason?: string) => void): unknown;
+  /** `serverReason` is the relay's WebSocket close reason; `localReason` is this side's refusal code, when it ended the connection itself. */
+  once(event: 'close', listener: (code: number, serverReason?: string, localReason?: string) => void): unknown;
   close(): void;
 }
 export interface SocketClient {
@@ -24,9 +24,10 @@ export interface SocketClient {
   readonly identity: { deviceId: string; signingKey: string; transportKey: string };
   readonly delegation?: Delegation;
   connect(): Promise<SocketUplink>;
-  directory?(): Promise<DeviceView[]>;
+  directory?(signal?: AbortSignal): Promise<DeviceView[]>;
+  directorySnapshot?(signal?: AbortSignal): Promise<{ devices: DeviceView[]; delegations?: Delegation[] }>;
 }
-export interface SocketDiscovery { start(): void; close(): void; }
+export interface SocketDiscovery { start(): void; updatePort?(port: number): void; close(): void; }
 /**
  * The host's own rule for which members of this account's directory to accept (`AgentNetSocket.restrictPeers`): only
  * `allowed` ones (null: every member), never `refused` ones.
@@ -60,12 +61,15 @@ export interface PortableSocketOptions {
   peerRule?: PeerRule;
   onDirectory?(directory: DeviceView[]): void;
   onRelayReplaced?(): void;
-  /** The relay connection ended; `reason` as in SocketUplink's 'close'. The socket reconnects it by itself. */
-  onRelayClosed?(code: number, reason?: string): void;
+  /** The relay connection ended; `serverReason` came from the relay and `localReason` came from this client.
+   * Node workers optionally provide the exact connection's credential snapshot for diagnostics, never authorization. */
+  onRelayClosed?(code: number, serverReason?: string, localReason?: string, grant?: Pick<Delegation, 'id' | 'expiresAt'>): void;
   onDelegationRequests?(requests: DelegationRequest[]): void;
   onDelegations?(delegations: Delegation[]): void;
   onPathChanged?(deviceId: string, path: 'direct' | 'relay' | null): void;
   onDirectAddress?(deviceId: string, address: { address: string; port: number }): void;
+  /** Fired after the transport rebinds its UDP socket to a fresh port. */
+  onUdpRebound?(reason: import('./types.js').UdpRebindReason): void;
   /** Called before closing with 4410 when the Agent-Net relay refuses this identity; true closes with retryable 1006 for Device Link fallback. */
   onIdentityRefused?(reason: string): boolean;
   bindings: {

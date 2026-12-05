@@ -9,9 +9,11 @@
  * those stay with Desktop and are listed as TODOs in docs/host/.
  */
 
+import { installDeletedTaskVectorCleanup } from './deletedTaskVectors.js';
 import fs from 'node:fs';
 import { ownerScopedPath } from '../dataOwnerPath.js';
 import { recoverWorkspaceMovesAtStartup } from '../workspace-migration/service.js';
+import { repairImportedSessionTitlesAtStartup } from '../session-import/titleRepair.js';
 
 import { drizzle, type BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 import type Database from 'better-sqlite3';
@@ -26,6 +28,7 @@ import {
 } from './migrationRunner';
 import { ownerDatabasePath, prepareModelDefaultsProfile } from './modelDefaultsProfile';
 import { ensureCjkFtsTempTriggersInstalled } from './registerCjkSeg';
+import { installHistorySessionWriteCounters } from './historySessionWrites.js';
 import { acquireSchemaStartupLease, type SchemaMigrationLease } from './schemaMigrationLease';
 import { runSchemaStartupPolicy } from './schemaStartupPolicy';
 import { configureSqliteVecExtPath, loadSqliteVec } from './sqliteVecLoader';
@@ -101,7 +104,7 @@ export async function openOwnerDatabase(
     db = createBetterSqliteDatabase(dbPath);
     applyPragmas(db);
     ensureCjkFtsTempTriggersInstalled(db);
-    loadSqliteVec(db);
+    const vec = loadSqliteVec(db);
 
     await runSchemaStartupPolicy({
       sharedPassive: false,
@@ -116,9 +119,12 @@ export async function openOwnerDatabase(
       cleanupSchemaDdl: () => undefined,
     });
 
+    if (vec.loaded) installDeletedTaskVectorCleanup(db);
     ensureCjkFtsTempTriggersInstalled(db);
+    installHistorySessionWriteCounters(db);
     writerLease?.release();
     writerLease = null;
+    repairImportedSessionTitlesAtStartup(db);
 
     return {
       db,

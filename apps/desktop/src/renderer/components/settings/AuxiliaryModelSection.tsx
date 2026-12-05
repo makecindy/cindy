@@ -19,6 +19,7 @@ import { providerDisplayName } from '@/lib/providerDisplayName';
 import { Spinner } from '@/components/ui/spinner';
 import { CircleCheck } from 'lucide-react';
 import { cn } from '@/lib/utils';
+import { MODEL_FIELD_MIN_WIDTH_CLASS } from '@/components/new-chat/modelFieldWidth';
 import { isModelEnabled, useModelVisibilityVersion } from '@/state/modelVisibilityPrefs';
 import {
   AUTO_AUXILIARY_MODEL_CHAIN,
@@ -198,6 +199,13 @@ export function AuxiliaryModelSectionView({
       savingRef.current = false;
     }
   };
+  // 智能路由的几项：合并整个供应商的写成「Anthropic · 路由（2 个来源）」，与选模型面板同一写法；自己排的归在「智能路由」下。
+  const pickerOptions = useMemo(() => options.map((option) => (option.route
+    ? { ...option, group: option.route.kind === 'merged'
+      ? t('modelGroups.picker.mergedLabel', { name: option.route.name, count: option.route.members })
+      : t('modelGroups.title'),
+    ...(option.route.name ? {} : { modelName: t('settings.auxiliaryModels.missingRoute') }) }
+    : option)), [options, t]);
   const models = Array.isArray(savedModels) ? savedModels : [];
   const customized = models.length > 0;
   const showCustom = customized || drafting;
@@ -271,7 +279,7 @@ export function AuxiliaryModelSectionView({
   const failed = saveState === 'failed' || saveState === 'restoreFailed';
   const failedSlot = failedTest && SLOT_I18N[activeModels.indexOf(failedTest.model)];
   const failedModel = failedTest && localizedModelName(
-    options.find(option => option.id === failedTest.model)?.modelName ?? failedTest.model, t,
+    pickerOptions.find(option => option.id === failedTest.model)?.modelName ?? failedTest.model, t,
   );
   const providerMessage = failedTest?.upstreamMessage;
   const foldDetails = providerMessage && (providerMessage.length > 200 || providerMessage.split('\n').length > 3);
@@ -382,7 +390,7 @@ export function AuxiliaryModelSectionView({
               const selectedByOtherSlot = new Set(
                 activeModels.filter((entry, slotIndex) => slotIndex !== index && entry),
               );
-              const slotOptions = options.filter(
+              const slotOptions = pickerOptions.filter(
                 (option) => option.id === pin || !selectedByOtherSlot.has(option.id),
               );
               return (
@@ -390,8 +398,10 @@ export function AuxiliaryModelSectionView({
                   key={slotKey}
                   title={t(definition.titleKey)}
                   hint={t(`settings.auxiliaryModels.${slotKey}.description`)}
+                  // 选择框最窄 200px，和说明挤不下时换到说明下面(MODEL_FIELD_MIN_WIDTH_CLASS)。
+                  wrap
                   trailing={
-                    <div className="w-[min(55%,320px)] min-w-0">
+                    <div className={cn('w-[min(55%,320px)]', MODEL_FIELD_MIN_WIDTH_CLASS)}>
                       {/* One-shot pins already carry the exact provider + agent route. The
                           provider-first picker exposes every routable supplier without
                           surfacing Harness or a thinking-depth control. */}

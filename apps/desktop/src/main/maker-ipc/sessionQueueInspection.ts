@@ -5,6 +5,11 @@
 
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 
+// V1 inputs lost their delivery owner in V2. Delegation completion receipts are still valid.
+export function isUnrestorableLegacyBotQueueClientId(clientId: string): boolean {
+  return clientId.startsWith('bot-dm:') || /^bot-delegation-(?:start|resume|unpause|interject):/.test(clientId);
+}
+
 export interface SessionQueueInspectionEntry {
   queuedMessageId: string;
   position: number;
@@ -13,6 +18,8 @@ export interface SessionQueueInspectionEntry {
   enqueuedAtMs: number | null;
   content: string;
   consuming: boolean;
+  /** 队列停点:这一条及其之后的条目都不会自动派发(用户手动挂起)。 */
+  held: boolean;
 }
 
 export interface SessionQueueCountDeps {
@@ -73,6 +80,7 @@ export function projectSessionQueueForInspection(
           ? (item.origin.displayText ?? item.text)
           : item.text,
       consuming,
+      held: item.held === true,
     });
   };
 

@@ -1,3 +1,4 @@
+import { captureScheduledBillingRecovery } from '../scheduler-host/billingHolds.js';
 import { addProviderSecretsClearedListener } from '../secrets/providerSecretStore.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { subscriptionAccountKind } from '../maker-host/subscription-account-auth.js';
@@ -12,6 +13,10 @@ import {
 } from './xaiSubscriptionUsage.js';
 import type { ClaudeSubscriptionUsageSnapshot } from '../../shared/claudeSubscriptionUsage.js';
 import type { XaiSubscriptionUsageSnapshot } from '../../shared/xaiSubscriptionUsage.js';
+import {
+  clearXaiAccountCapacity,
+  observeXaiCapacityQuota,
+} from './subscriptionCapacityQuota.js';
 
 type Snapshot = ClaudeSubscriptionUsageSnapshot | XaiSubscriptionUsageSnapshot;
 let broadcast: (providerId: string, snapshot: Snapshot | null) => void = () => {};
@@ -35,6 +40,11 @@ function createReader(providerId: string) {
   const record = async (value: Snapshot | null) => {
     if (!current()) return;
     snapshot = value;
+    if (value && 'creditUsagePercent' in value) {
+      observeXaiCapacityQuota(providerId, value, value.updatedAt ?? Date.now());
+    } else if (value === null) {
+      clearXaiAccountCapacity(providerId);
+    }
     broadcast(providerId, value);
   };
   const common = {
@@ -44,6 +54,7 @@ function createReader(providerId: string) {
     onRefreshError: () => {},
   };
   return createXaiSubscriptionUsageReader({
+    captureBillingRecovery: () => captureScheduledBillingRecovery(providerId),
     ...common,
     readCredentials: async () => {
       if (!current() || !hasGrokOAuthLogin(providerId)) return null;
@@ -79,8 +90,16 @@ export function readSubscriptionAccountUsage(providerId: string) {
     throw new Error('Provider credentials are being updated');
   return reader(providerId)?.read() ?? Promise.resolve(null);
 }
-export function triggerSubscriptionAccountUsage(providerId: string): void {
-  if (!isProviderRouteMutationInProgress(providerId)) reader(providerId)?.triggerRefresh();
+export function triggerSubscriptionAccountUsage(
+  providerId: string,
+  options?: { source?: 'turn' | 'poll' | 'manual' },
+): void {
+  if (!isProviderRouteMutationInProgress(providerId)) {
+    const source = options?.source ?? 'turn';
+    reader(providerId)?.triggerRefresh(
+      source === 'manual' ? { manual: true } : { activity: source === 'turn' },
+    );
+  }
 }
 export async function syncSubscriptionAccountUsage(providerId: string): Promise<void> {
   if (subscriptionAccountKind(providerId) === 'xai') clearInstantUsage(providerId);

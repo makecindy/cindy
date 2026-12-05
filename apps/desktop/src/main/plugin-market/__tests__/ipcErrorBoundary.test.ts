@@ -39,9 +39,17 @@ describe('Plugin Market IPC error boundary', () => {
     expect(body).toContain('isPluginMarketPassthroughErrorCode(error.code)');
     expect(body).toContain("throwIpcError(error.code, 'Plugin market operation failed');");
     expect(body).toContain("throwIpcError('INTERNAL', 'Plugin market operation failed');");
-    // The three new catalog/query/recommendation entry points must use the same
-    // sanitized boundary as the existing fourteen market operations.
-    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(18);
+    // Keep the review and author statistics handlers behind the same sanitized boundary.
+    expect(registerSource.match(/return invokePluginMarket\(/g)?.length).toBe(24);
+
+    // Author statistics must pass the trusted-window check before the read.
+    const authorStart = registerSource.indexOf("ipcMain.handle('plugin-market:author-usage'");
+    const authorEnd = registerSource.indexOf('\n  });', authorStart);
+    const authorBody = registerSource.slice(authorStart, authorEnd);
+    const trustedCheck = authorBody.indexOf('assertTrustedAppRendererEvent(event);');
+    const read = authorBody.indexOf("return invokePluginMarket(() => service().authorUsage(requireString(pluginId, 'pluginId')));");
+    expect(trustedCheck).toBeGreaterThanOrEqual(0);
+    expect(read).toBeGreaterThan(trustedCheck);
   });
 
   it('validates local icon keys with the same reserved-prefix contract as the service', () => {
@@ -109,6 +117,10 @@ describe('Plugin Market IPC error boundary', () => {
     const syncEnd = registerSource.indexOf('\n}\n\n/**\n * Preserve stable IPC errors', syncStart);
     const syncBody = registerSource.slice(syncStart, syncEnd);
     expect(syncBody).toContain('const snapshot = await snapshotAndSignalRemovalNotice({');
+    expect(syncBody).toContain('void service().refreshCustomGitSourcesForBackground({');
+    expect(syncBody.indexOf('await snapshotAndSignalRemovalNotice({')).toBeLessThan(
+      syncBody.indexOf('void service().refreshCustomGitSourcesForBackground({'),
+    );
     expect(syncBody).toContain('onDefaultReconciliationOutcome: (outcome) => {');
     expect(syncBody).toContain("reconciliationOutcome ?? 'completed'");
     expect(syncBody).toContain('defaultMarketPluginSyncOutcome(');
@@ -138,9 +150,11 @@ describe('Plugin Market IPC error boundary', () => {
     expect(serviceSource).toContain("const outcome = completed ? 'completed' : 'failed';");
     expect(serviceSource).toContain('options.onDefaultReconciliationOutcome?.(outcome);');
     expect(serviceSource).toContain(
-      'await this.applyDefaultInstalls(plugins, currentOrganization, owner, ledger, refresh)',
+      'await this.applyDefaultInstalls(plugins, currentOrganization, owner, ledger, refresh, upgradeTrigger)',
     );
-    expect(serviceSource).toContain('await this.applyAutomaticUpgrades(plugins, customDiscovery.entries, owner, ledger, refresh)');
+    expect(serviceSource).toContain(
+      'await this.applyAutomaticUpgrades(plugins, customDiscovery.entries, owner, ledger, refresh, upgradeTrigger)',
+    );
     expect(serviceSource).toContain('if (error instanceof SilentUpgradeBusyError) {');
 
     // Capability boundary: catalog readers cannot initiate install/update/removal maintenance.
@@ -165,13 +179,13 @@ describe('Plugin Market IPC error boundary', () => {
       "if (dataOwnerId === null) return needsRetry ? 'failed' : 'completed';",
     );
     expect(ownerTaskBody.indexOf('dataOwnerId === null')).toBeLessThan(
-      ownerTaskBody.indexOf("syncDefaultMarketPlugins('owner-ready')"),
+      ownerTaskBody.indexOf("syncDefaultMarketPlugins('owner-ready'"),
     );
     expect(ownerTaskBody).not.toContain("builtinOutcome === 'failed') return builtinOutcome");
     expect(ownerTaskBody).toContain("outcome === 'retry-pending' ? 'failed' : outcome");
     expect(ownerTaskBody).toContain("builtinOutcome === 'failed'");
     expect(ownerTaskBody).toContain('const marketOutcome = await marketPostCommitStep.run(');
-    expect(ownerTaskBody).toContain("return syncDefaultMarketPlugins('owner-ready');");
+    expect(ownerTaskBody).toContain("return syncDefaultMarketPlugins('owner-ready'");
     expect(ownerTaskBody).toContain("marketOutcome === 'failed'");
     expect(ownerTaskBody).toContain("marketOutcome === 'deferred'");
     expect(ownerTaskBody).toContain('await reconcileGhostOauthAccountsForActiveOwner()');
@@ -197,7 +211,7 @@ describe('Plugin Market IPC error boundary', () => {
     expect(ownerSyncBody).toContain('if (scope === pluginMarketSyncInFlightScope) return;');
     expect(ownerSyncBody).toContain('void marketPostCommitStep.run(scope,');
     expect(ownerSyncBody).toContain('pluginMarketSyncInFlightScope = null;');
-    expect(bootstrapSource).toContain('PLUGIN_MARKET_PERIODIC_SYNC_MS = 30 * 60 * 1000');
+    expect(bootstrapSource).toContain('pluginMarketSyncScheduler.startPeriodic();');
     expect(bootstrapSource).toContain("syncPluginMarketForActiveOwner(30_000, 'resume');");
   });
 });

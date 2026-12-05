@@ -5,6 +5,7 @@ import { stat } from 'node:fs/promises';
 import { and, desc, eq, isNotNull, isNull, ne, or, sql } from 'drizzle-orm';
 
 import type { DbClient } from '../client/DbClient.js';
+import { drizzleForWrite } from '../client/drizzleProxy.js';
 import { getDbClient } from '../client/current';
 import { recentWorkdirs, sessions } from '../schema';
 import { createLogger } from '../../logger';
@@ -59,11 +60,11 @@ function isCaseInsensitiveWindowsPath(path: string, localPlatform: NodeJS.Platfo
 // A task may update recency only for an existing catalog entry. UPDATE also
 // prevents a concurrent project removal from being undone by a pending touch.
 export async function touchRecentWorkdir(raw: string | null | undefined, at = Date.now(),
-  platform: NodeJS.Platform = process.platform, client: DbClient = getDbClient()): Promise<boolean> {
+  platform: NodeJS.Platform = process.platform, client: DbClient = getDbClient(), preSend?: () => void): Promise<boolean> {
   const dir = normalizeRecentWorkdirPath(raw, platform);
   if (!dir) return false;
   try {
-    const rows = await client.drizzle.update(recentWorkdirs)
+    const rows = await drizzleForWrite(client, preSend).update(recentWorkdirs)
       .set({ lastUsedAt: sql`MAX(${recentWorkdirs.lastUsedAt}, ${at})` })
       .where(isCaseInsensitiveWindowsPath(dir, platform)
         ? sql`lower(${recentWorkdirs.path}) = lower(${dir})` : eq(recentWorkdirs.path, dir))
@@ -87,6 +88,7 @@ export async function upsertRecentWorkdir(
   atMs: number = Date.now(),
   localPlatform: NodeJS.Platform = process.platform,
   client?: DbClient,
+  preSend?: () => void,
 ): Promise<boolean> {
   const normalized = normalizeRecentWorkdirPath(path, localPlatform);
   if (!normalized) return false;
@@ -95,15 +97,17 @@ export async function upsertRecentWorkdir(
     if (isCaseInsensitiveWindowsPath(normalized, localPlatform)) {
       // Windows drive / UNC 的合并与遗留变体清理必须同成同败；命名 tx 在 worker
       // 与 in-proc 共用一条事务实现，MAX 也避免旧调用回退较新的 lastUsedAt。
-      await targetClient.tx('recentWorkdirs.mergeWindowsIdentity', {
+      const input = {
         path: normalized,
         lastUsedAt: atMs,
-      });
+      };
+      if (preSend) await targetClient.tx('recentWorkdirs.mergeWindowsIdentity', input, undefined, preSend);
+      else await targetClient.tx('recentWorkdirs.mergeWindowsIdentity', input);
       emitProjectCatalogChanged();
       return true;
     }
 
-    const db = targetClient.drizzle;
+    const db = drizzleForWrite(targetClient, preSend);
     await db
       .insert(recentWorkdirs)
       .values({ path: normalized, lastUsedAt: atMs })
@@ -217,17 +221,19 @@ export async function hasRecentWorkdir(
 export async function removeRecentWorkdir(
   rawPath: string,
   localPlatform: NodeJS.Platform = process.platform,
+  preSend?: () => void,
 ): Promise<{ deleted: boolean; normalizedPath: string }> {
   const normalized = normalizeRecentWorkdirPath(rawPath, localPlatform);
   if (!normalized) return { deleted: false, normalizedPath: rawPath };
   const client = getDbClient();
   if (isCaseInsensitiveWindowsPath(normalized, localPlatform)) {
-    const result = await client.tx('recentWorkdirs.removeWindowsIdentity', {
-      path: normalized,
-    });
+    const input = { path: normalized };
+    const result = preSend
+      ? await client.tx('recentWorkdirs.removeWindowsIdentity', input, undefined, preSend)
+      : await client.tx('recentWorkdirs.removeWindowsIdentity', input);
     return { deleted: result.changes > 0, normalizedPath: normalized };
   }
-  const db = client.drizzle;
+  const db = drizzleForWrite(client, preSend);
   // 必须显式 .run():worker 代理的 DbClient 对隐式 await 的 DML 走 executeAll,
   // 会丢弃 RunResult(见 drizzleProxy.test.ts),导致真删了也报 deleted:false。
   const result = (await db

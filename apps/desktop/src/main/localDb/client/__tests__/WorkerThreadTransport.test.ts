@@ -14,7 +14,7 @@ import { runAsBackgroundDbRpc } from '../rpcAdmission.js';
 import { WorkerThreadTransport } from '../WorkerThreadTransport.js';
 
 describe('WorkerThreadTransport', () => {
-  it('supports worktree reference reads in the inline worker fallback', async () => {
+  it.each(['file', 'inline'])('reads worktree references alongside empty placeholders through the %s worker', async (worker) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'xdt-db-worker-refs-'));
     const drizzleDir = path.join(dir, 'drizzle');
     const dbPath = path.join(dir, 'xdt-inline.db');
@@ -29,16 +29,32 @@ describe('WorkerThreadTransport', () => {
       db.prepare('INSERT INTO sessions (id, status, working_dir, worktree_path, source, remote_host_id) VALUES (?, ?, ?, ?, ?, NULL)')
         .run('session-one', 'archived', 'C:/repo/.cindy-worktrees/one', 'C:/repo/.cindy-worktrees/one', 'desktop');
       db.close();
+      const placeholder = path.join(dir, 'cindy-empty.db');
+      fs.writeFileSync(placeholder, '');
+      const legacy = new Database(path.join(dir, 'xdt-old.db'));
+      try {
+        legacy.exec("CREATE TABLE sessions (id TEXT, status TEXT, working_dir TEXT); INSERT INTO sessions VALUES ('old', 'active', '/old')");
+      } finally { legacy.close(); }
       transport = new WorkerThreadTransport({
-        useInlineWorker: true,
+        ...(worker === 'inline' ? { useInlineWorker: true } : { workerScriptPath: await buildDbWorkerBundle(path.join(dir, 'build')) }),
         dbPath,
         drizzleDir,
         betterSqliteModulePath: require.resolve('better-sqlite3'),
       });
-      await expect(transport.send('worktreeReferences')).resolves.toEqual([{
+      const rows = await transport.send('worktreeReferences');
+      expect(rows).toHaveLength(2);
+      expect(rows).toEqual(expect.arrayContaining([{
         id: 'session-one', status: 'archived', source: 'desktop',
         workingDir: 'C:/repo/.cindy-worktrees/one', worktreePath: 'C:/repo/.cindy-worktrees/one', currentDatabase: true,
-      }]);
+      }, {
+        id: 'old', status: null, source: null, workingDir: '/old', worktreePath: null, currentDatabase: false,
+      }]));
+      expect(fs.statSync(placeholder).size).toBe(0);
+      fs.writeFileSync(placeholder + '-wal', '');
+      await expect(transport.send('worktreeReferences')).rejects.toThrow('cannot verify empty task database');
+      fs.unlinkSync(placeholder + '-wal');
+      fs.writeFileSync(placeholder, 'unrecognized database contents');
+      await expect(transport.send('worktreeReferences')).rejects.toThrow(/not a database/i);
     } finally {
       if (transport) await transport.close();
       fs.rmSync(dir, { recursive: true, force: true });
@@ -112,6 +128,29 @@ describe('WorkerThreadTransport', () => {
 
       await expect(active).resolves.toEqual({ slept: 30 });
       await expect(queued).resolves.toEqual({ byteLength: 4 });
+    } finally {
+      await transport.close();
+    }
+  });
+
+  // Standard: a label write could still commit if its plugin was stopped while
+  // the worker was busy. One in-flight read and one queued write exercise the
+  // real admission queue and check the resulting database contents.
+  it('rejects a revoked queued write before posting it to the worker', async () => {
+    const transport = new WorkerThreadTransport({ useInlineWorker: true, maxInFlightRpcs: 1 });
+    try {
+      await transport.send('exec', { sql: 'CREATE TABLE labels (name TEXT NOT NULL)' });
+      const active = transport.send('query', { sql: 'SELECT 1' });
+      let enabled = true;
+      const revoked = new Error('Plugin disabled');
+      const result = transport.send('exec', { sql: "INSERT INTO labels VALUES ('Queued')" }, undefined, () => {
+        if (!enabled) throw revoked;
+      }).then(() => null, error => error);
+      enabled = false;
+      await active;
+      const error = await result;
+      const rows = await transport.send('query', { sql: 'SELECT name FROM labels' });
+      expect({ error, rows }).toEqual({ error: revoked, rows: [] });
     } finally {
       await transport.close();
     }
@@ -230,7 +269,7 @@ describe('WorkerThreadTransport', () => {
           context_window_runtime INTEGER,
           fast_mode INTEGER NOT NULL,
           cleared_at INTEGER,
-          pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER,
+          pinned_at INTEGER, snoozed_until INTEGER, snoozed_at INTEGER, archived_at INTEGER,
           user_send_at INTEGER,
           agent_kind TEXT NOT NULL,
           workspace_kind TEXT NOT NULL,

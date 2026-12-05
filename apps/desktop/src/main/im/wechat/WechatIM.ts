@@ -49,7 +49,7 @@ import {
   renderTextPermissionModeResult,
   resolvePermissionMode,
 } from '../shared/permissionModeControl';
-import { imText } from '../shared/imText';
+import { imText } from '../shared/imText.desktop';
 import { getResolvedMainLocale } from '../../i18n.desktop';
 import { modernLocaleOf } from '../../../shared/locale';
 import { localizedReplyWords, matchesReplyWord, type ReplyWords } from '../shared/replyWords';
@@ -1250,6 +1250,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         // must not relax permissions on the channel-owned fallback session.
         inheritCompanionOwnerPermissions: true,
         turnPermissionPolicy: createWechatTurnPermissionPolicy(task.id, {
+          isOwner: requesterIsOwner,
           onInteractionStateChange: (state) => {
             void this.#requireStore().setWaitingDesktop(
               task.bindingEpoch,
@@ -1275,7 +1276,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         await this.#requireStore().releaseDispatch(task.bindingEpoch, task.id);
         await delay(IDLE_PUMP_DELAY_MS);
       } else {
-        await this.#commitPreDispatchFailure(task, dispatch.reason);
+        // 伙伴不可用时 runner 已拼好「伙伴现在接不了消息：原因」, 优先发它而不是通用的「请稍后重试」。
+        await this.#commitPreDispatchFailure(task, dispatch.reason, dispatch.notice);
       }
       return;
     }
@@ -1385,6 +1387,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
 
     let stopped = false;
     let busy = false;
+    const maxProcessingNotices = 4;
+    let processingNoticeAttempts = 0;
     let nextHeartbeatAt = this.#now() + 60_000;
     const timer = setInterval(() => {
       if (stopped || busy || this.#compatibilityDisabled || epoch.abort.signal.aborted) return;
@@ -1392,7 +1396,12 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       void (async () => {
         try {
           await epoch.transport.setTyping(task.peerId, ticket, true, epoch.abort.signal);
-          if (this.#now() >= nextHeartbeatAt) {
+          if (
+            !stopped && !this.#compatibilityDisabled && !epoch.abort.signal.aborted &&
+            processingNoticeAttempts < maxProcessingNotices && this.#now() >= nextHeartbeatAt
+          ) {
+            processingNoticeAttempts += 1;
+            nextHeartbeatAt = this.#now() + 120_000;
             await epoch.transport.sendMessage(
               {
                 peerId: task.peerId,
@@ -1402,7 +1411,6 @@ export class WechatIM extends BaseIM implements RichChannelIM {
               },
               epoch.abort.signal,
             );
-            nextHeartbeatAt = this.#now() + 120_000;
           }
         } catch {
           // Presence is best effort and must never fail the task.
@@ -1461,6 +1469,11 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           const result = await runtime.runner.rotateCompanionLane?.(botContextId, task.peerId);
           if (result === 'owner-dm') {
             await this.#commitSimpleReply(task, imText('imBot.text.wechat.reply.companionDmNew'));
+            return;
+          }
+          // 伙伴解析不出: 不新建微信自己的任务(另一个身份), 回「伙伴暂时不可用」。
+          if (typeof result === 'object') {
+            await this.#commitSimpleReply(task, result.unavailable);
             return;
           }
         }
@@ -1574,9 +1587,9 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     }
   }
 
-  async #commitPreDispatchFailure(task: WechatTask, reason: string): Promise<void> {
+  async #commitPreDispatchFailure(task: WechatTask, reason: string, notice?: string): Promise<void> {
     const companion = this.#turnRuntime?.runner.companionBotIdFor?.(this.#epoch?.credentials.ilinkBotId ?? '');
-    const text = wechatPreDispatchFailureText(reason, Boolean(companion));
+    const text = notice ?? wechatPreDispatchFailureText(reason, Boolean(companion));
     const chunks = chunkWechatText(text);
     await this.#requireStore().commitPreDispatchFailure({
       bindingEpoch: task.bindingEpoch,
@@ -1973,7 +1986,7 @@ function parseTaskPayload(raw: string): WechatTaskPayload {
 
 function prepareWechatTaskTurn(payload: WechatTaskPayload) {
   const replyPrefix = payload.replyContext
-    ? buildImReplyContextBlock({ author: '引用消息', text: payload.replyContext })
+    ? buildImReplyContextBlock({ author: '引用消息', text: payload.replyContext }, payload.text)
     : '';
   return {
     text: payload.text,

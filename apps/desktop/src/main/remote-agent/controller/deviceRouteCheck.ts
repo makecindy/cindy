@@ -11,6 +11,8 @@
 import type { AgentKind } from '@cindy/maker-core';
 import { findCatalogModel, type ProviderView } from '@cindy/model-providers';
 
+import { readProviderGroupSummary } from '../../../shared/providerGroup.js';
+
 /** 那台电脑的目录里能否按这个 (Agent, 来源, 模型) 运行；providerId 为 null = 任一授权来源。 */
 export function deviceOffersModel(
   views: readonly ProviderView[],
@@ -18,11 +20,25 @@ export function deviceOffersModel(
   providerId: string | null,
   modelId: string,
 ): boolean {
-  return views.some(
-    (view) =>
-      (providerId === null || view.id === providerId) &&
-      findCatalogModel(view, modelId, agent) !== undefined,
-  );
+  return classifyDeviceRoute(views, agent, providerId, modelId) === null;
+}
+
+function classifyDeviceRoute(
+  views: readonly ProviderView[], agent: AgentKind, providerId: string | null, modelId: string,
+): 'not-offered' | 'provider-disconnected' | null {
+  let disconnected = false;
+  for (const view of views) {
+    if (view.removed || (providerId !== null && view.id !== providerId)) continue;
+    // A group selects its execution member at dispatch. Its owner's login is local to that member.
+    const canSelect = view.connected || !!readProviderGroupSummary((view as { group?: unknown }).group, view.id);
+    const model = findCatalogModel(view, modelId, agent, { exact: !canSelect });
+    if (!model) continue;
+    if (canSelect) return null;
+    if (!view.suspended && !view.routing?.[agent]?.disabled && !model.disabled && model.status !== 'retired') {
+      disconnected = true;
+    }
+  }
+  return disconnected ? 'provider-disconnected' : 'not-offered';
 }
 
 /** 分享来的供应商不可用时保留具体原因(已暂停 / 已不可用 / 暂时不可用)，不归为「连不上」。 */
@@ -32,7 +48,7 @@ export type ProviderShareRouteRejection =
   | 'REMOTE_AGENT_SHARE_UNAVAILABLE'
   | 'REMOTE_AGENT_SHARE_LEGACY_DISABLED';
 
-export type DeviceRouteRejection = 'unreachable' | 'not-offered' | ProviderShareRouteRejection;
+export type DeviceRouteRejection = 'unreachable' | 'provider-disconnected' | 'not-offered' | ProviderShareRouteRejection;
 
 const SHARE_REJECTION = /^\[(REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|UNAVAILABLE|LEGACY_DISABLED))\]/;
 
@@ -54,5 +70,5 @@ export async function checkDeviceRoute(
     const share = SHARE_REJECTION.exec(error instanceof Error ? error.message : '')?.[1];
     return share ? share as ProviderShareRouteRejection : 'unreachable';
   }
-  return deviceOffersModel(views, agent, providerId, modelId) ? null : 'not-offered';
+  return classifyDeviceRoute(views, agent, providerId, modelId);
 }

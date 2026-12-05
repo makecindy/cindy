@@ -176,6 +176,12 @@ export interface RemoteAgentPushFrame {
 export const REMOTE_AGENT_MAX_PUSH_CHARS = 3 * 1024 * 1024;
 export const REMOTE_AGENT_MAX_DIRECT_STATUS_BATCH = 64;
 
+/** A controller-side user prompt for an outstanding exec-server fs/walk. */
+export interface RemoteAgentWalkApproval {
+  connId: string;
+  requestId: number | string;
+}
+
 export type RemoteAgentRequest =
   | { op: 'caps' }
   | { op: 'company-reporting-challenge'; runId: string }
@@ -187,9 +193,9 @@ export type RemoteAgentRequest =
   /** A shared guest asks the group owner to choose a same-account executor for a short-lived direct route. */
   | { op: 'allocate'; agentKind: RemoteAgentKind; model: string; sessionId: string;
       /** Renewal and model changes must stay on the executor holding this task. */
-      preferredExecutorDeviceId?: string; prepareStandby?: true }
+      preferredExecutorDeviceId?: string; prepareStandby?: true; linkedShareExecutor?: true }
   /** Prepare one spare executor without starting or assigning a real task. */
-  | { op: 'standby-prepare'; agentKind: RemoteAgentKind; model: string; sessionId: string; excludeExecutorDeviceId?: string }
+  | { op: 'standby-prepare'; agentKind: RemoteAgentKind; model: string; sessionId: string; excludeExecutorDeviceId?: string; linkedShareExecutor?: true }
   /** Content-free running state for the group's load balancer; expires if reports stop. */
   | { op: 'direct-status'; sessionId: string; running: boolean; generation?: string }
   | { op: 'direct-status-batch'; statuses: Array<{ sessionId: string; running: boolean; generation: string }> }
@@ -205,6 +211,7 @@ export type RemoteAgentRequest =
   /** Authenticated same-account group owner installs or removes a guest grant on the executor. */
   | { op: 'delegate'; action: 'grant' | 'revoke' | 'disarm-standby'; shareId: string; memberId: string; guestDeviceId: string;
       providerId: string; model: string; sessionId: string; generation?: string; cleanupEpoch?: number;
+      linkedShareAgentNet?: true;
       standby?: { agentKind: RemoteAgentKind; limit: number | null; only?: true };
       fastPolicy?: Pick<RemoteAgentFastPolicy, 'group' | 'revision' | 'allowFast'> }
   /** Authenticated group owner updates only its own task speed constraints, never model grants. */
@@ -230,7 +237,7 @@ export type RemoteAgentRequest =
    * hold：控制端这边还有这个任务的工作在进行、被控端看不到(如 Codex 经执行环境在控制端起的后台进程)，
    * 被控端按有活动处理，不按闲置收回。旧被控端忽略。
    */
-  | { op: 'poll'; runs: Array<{ runId: string; cursor: number; hold?: true }>; waitMs?: number; maxBytes?: number }
+  | { op: 'poll'; runs: Array<{ runId: string; cursor: number; hold?: true; walkApproval?: RemoteAgentWalkApproval }>; waitMs?: number; maxBytes?: number }
   | { op: 'reply'; runId: string; requestId: string; payload: RemoteAgentPayload }
   /** hold: local work has started; protect it with the startup reply before the next poll batch. */
   | { op: 'push'; runId: string; seq: number; frames: RemoteAgentPushFrame[]; hold?: true }
@@ -335,6 +342,7 @@ export interface RemoteAgentForkResult {
 }
 
 export interface RemoteAgentCaps {
+  runtimeSelectionReceipt?: true;
   companyTokenReporting?: true;
   /** Preserves external-application tools and runtime storage across every relay. */
   localApplication?: boolean;
@@ -343,6 +351,8 @@ export interface RemoteAgentCaps {
   /** Executor accepts bounded same-account group-owner delegation for a shared guest. */
   directGuestExecution?: boolean;
   directGuestStandby?: true;
+  /** Executor verifies Agent-Net executor grants for migrated V1 shares without pinning V2 routes. */
+  linkedShareExecutor?: true;
   /** Same-account M supports an explicit bounded group routing context. */
   groupContinuity?: true;
   subscriptionFastPolicy?: true;
@@ -582,12 +592,13 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
       if (typeof v.model !== 'string' || !v.model || v.model.length > 512 || v.model.includes('\0')) invalid();
       if (typeof v.sessionId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(v.sessionId)) invalid();
       const task = { agentKind: oneOf(v.agentKind, REMOTE_AGENT_KINDS), model: v.model, sessionId: v.sessionId };
+      const linkedShareExecutor = v.linkedShareExecutor === true ? { linkedShareExecutor: true as const } : {};
       if (v.op === 'standby-prepare') {
         if (!ID.test(v.sessionId)) invalid();
-        return { op: 'standby-prepare', ...task,
+        return { op: 'standby-prepare', ...task, ...linkedShareExecutor,
           ...(v.excludeExecutorDeviceId === undefined ? {} : { excludeExecutorDeviceId: deviceId(v.excludeExecutorDeviceId) }) };
       }
-      return { op: 'allocate', ...task,
+      return { op: 'allocate', ...task, ...linkedShareExecutor,
         ...(v.preferredExecutorDeviceId === undefined ? {} : { preferredExecutorDeviceId: deviceId(v.preferredExecutorDeviceId) }),
         ...(v.prepareStandby === true ? { prepareStandby: true as const } : {}) };
     }
@@ -673,10 +684,12 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
         standby = { agentKind: oneOf(permit.agentKind, REMOTE_AGENT_KINDS), limit: permit.limit as number | null,
           ...(permit.only === true ? { only: true as const } : {}) };
       }
+      if (v.linkedShareAgentNet !== undefined && (v.action !== 'grant' || v.linkedShareAgentNet !== true)) invalid();
       return { op: 'delegate', action: oneOf(v.action, ['grant', 'revoke', 'disarm-standby'] as const), shareId, memberId, guestDeviceId,
         providerId: v.providerId, model: v.model, sessionId: v.sessionId,
         ...(typeof v.generation === 'string' ? { generation: v.generation } : {}),
         ...(v.cleanupEpoch !== undefined ? { cleanupEpoch: v.cleanupEpoch as number } : {}),
+        ...(v.linkedShareAgentNet === true ? { linkedShareAgentNet: true as const } : {}),
         ...(fastPolicy ? { fastPolicy } : {}), ...(standby ? { standby } : {}) };
     }
     case 'fast-policy': {
@@ -803,7 +816,16 @@ export function parseRemoteAgentRequest(value: unknown): RemoteAgentRequest {
       if (!Array.isArray(v.runs) || v.runs.length === 0 || v.runs.length > REMOTE_AGENT_MAX_POLL_RUNS) invalid();
       const runs = v.runs.map((item) => {
         const entry = record(item);
+        let walkApproval: RemoteAgentWalkApproval | undefined;
+        if (entry.walkApproval !== undefined) {
+          const { connId, requestId } = record(entry.walkApproval);
+          if (typeof connId !== 'string' || !CONN_ID.test(connId)
+            || !(typeof requestId === 'number' && Number.isSafeInteger(requestId)
+              || typeof requestId === 'string' && requestId.length <= 128)) invalid();
+          walkApproval = { connId, requestId };
+        }
         return {
+          ...(walkApproval ? { walkApproval } : {}),
           runId: id(entry.runId),
           cursor: count(entry.cursor, Number.MAX_SAFE_INTEGER),
           ...(entry.hold === true ? { hold: true as const } : {}),
@@ -954,6 +976,7 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
       })
     : [];
   const caps = {
+    ...(v.runtimeSelectionReceipt === true ? { runtimeSelectionReceipt: true as const } : {}),
     ...(v.companyTokenReporting === true ? { companyTokenReporting: true as const } : {}),
     version: count(v.version, 1_000),
     agents,
@@ -974,6 +997,7 @@ export function parseRemoteAgentCaps(value: unknown): RemoteAgentCaps {
     ...(v.guestRelay === true ? { guestRelay: true } : {}),
     ...(v.directGuestExecution === true ? { directGuestExecution: true } : {}),
     ...(v.directGuestStandby === true ? { directGuestStandby: true as const } : {}),
+    ...(v.linkedShareExecutor === true ? { linkedShareExecutor: true as const } : {}),
     ...(v.groupContinuity === true ? { groupContinuity: true as const } : {}),
     ...(v.relayModelAccess === true ? { relayModelAccess: true } : {}),
     ...(v.reshareConsent === true ? { reshareConsent: true } : {}),

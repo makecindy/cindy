@@ -31,7 +31,8 @@ export function registerScheduleSetPreRunHookTool(
   deps: SchedulerMcpDeps,
 ): void {
   const hookScript = deps.hookScript;
-  if (!hookScript) return;
+  const install = hookScript?.install?.bind(hookScript);
+  if (!hookScript || !install) return;
   registry.register({
     name: 'schedule_set_pre_run_hook',
     category: 'scheduler',
@@ -121,7 +122,7 @@ export function registerScheduleSetPreRunHookTool(
           }
         }
 
-        const installed = await hookScript.install({
+        const installed = await install({
           script,
           description,
           scheduleName,

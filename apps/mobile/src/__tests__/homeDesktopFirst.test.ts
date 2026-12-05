@@ -526,7 +526,12 @@ describe('mobile home desktop-first surface', () => {
     expect(readSource('src/session/HomeSessionInfoMeta.tsx')).toContain('useMinuteNow();');
     expect(homeSource).toContain('<RadioTower');
     expect(homeSource).toContain('<UsersRound');
-    expect(homeSource).not.toContain('<Puzzle');
+    // The Puzzle fallback belongs only to plugin pages, outside the Agent identity branch.
+    const pluginPageMark = homeSource.match(/^function PluginSessionMark[\s\S]*?^\}/m)?.[0];
+    expect(pluginPageMark).toContain('<Puzzle');
+    expect(homeSource).toContain("const page = item.session.source === 'plugin-page';");
+    expect(homeSource).toContain('{page ? <PluginSessionMark item={item} color={glyphColor} /> : identityIcon');
+    expect(homeSource.replace(pluginPageMark ?? '', '')).not.toContain('<Puzzle');
     expect(homeSource).toContain('width: 24');
     expect(homeSource).toContain('width: iconSize.md');
     expect(homeSource).toContain('size={isClaudeCodeAgentKind(item.session.agentKind) ? 19 : iconSize.lg}');
@@ -1142,6 +1147,26 @@ describe('Home list sync wiring', () => {
     expect(reset).toContain('homeListFreshnessRef.current.clear();');
     expect(reset).toContain('homeFullReloadOnFocusRef.current = null;');
     expect(reset).toContain('homeScheduleIndexDirtyRef.current.clear();');
+  });
+
+  it('prevents an unfocused pre-warmed drawer Home from polluting global device identity or probing revoked hosts', () => {
+    const publishBlock = source.slice(
+      source.indexOf('// 把当前权威设备列表注入 remoteSessionStore'),
+      source.indexOf('// Auto-heal revoked access:'),
+    );
+    expect(publishBlock).toContain('homeDeviceRosterPublisher.canPublish(');
+    expect(publishBlock).toContain('if (policy.publishIdentity)');
+    expect(publishBlock).toContain('if (policy.publishDirectory)');
+    const presenceStart = publishBlock.indexOf('if (!deviceIdentityCacheReady || !lastPresenceSnapshot) return;');
+    expect(presenceStart).toBeGreaterThan(-1);
+    const presenceEffect = publishBlock.slice(presenceStart);
+    expect(presenceEffect.indexOf("if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;"))
+      .toBeLessThan(presenceEffect.indexOf('patchDeviceViewsWithPresence('));
+    const revokedEffect = source.slice(
+      source.indexOf('// Auto-heal revoked access:'),
+      source.indexOf('// Close the revoked tip automatically'),
+    );
+    expect(revokedEffect).toContain("if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;");
   });
 });
 

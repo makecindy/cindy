@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createLogger } from '../../logger.js';
+import { createSecureWebPreferences } from '../../security/secureWebPreferences.js';
 import {
   GHOST_SCHEME,
   type GhostAppContextResult,
@@ -332,6 +333,16 @@ export function setGhostHarnessesHandler(handler: GhostSecretsProtocolHandler): 
   ghostHarnessesHandler = handler;
 }
 
+let ghostEngineSettingsHandler: GhostSecretsProtocolHandler | null = null;
+
+/**
+ * /harnesses/open-settings：页面请宿主打开本插件引擎的供应商设置页(index.ts 注入)。只挂在本机
+ * cindy-ghost:// 页面上；手机与远程设置页走的转发入口不认这条路径，那里没有本机设置窗口可开。
+ */
+export function setGhostEngineSettingsHandler(handler: GhostSecretsProtocolHandler): void {
+  ghostEngineSettingsHandler = handler;
+}
+
 export function setGhostSecretsHandler(handler: GhostSecretsProtocolHandler): void {
   ghostSecretsHandler = handler;
 }
@@ -454,12 +465,16 @@ function loopbackEmbedRequestAllowed(details: LoopbackEmbedRequestDetails, selfP
   const target = ghostLoopbackOrigin(details.url);
   if (!target) return false;
   if (details.resourceType === 'mainFrame') return false;
-  if (details.resourceType === 'subFrame') {
-    const parent = details.frame?.parent?.url ?? details.referrer ?? '';
-    return parent.startsWith(selfPrefix) || ghostLoopbackOrigin(parent) === target;
+  const isSubFrame = details.resourceType === 'subFrame';
+  let frameUrl: string | undefined;
+  try {
+    frameUrl = isSubFrame ? details.frame?.parent?.url : details.frame?.url;
+  } catch {
+    // Electron can dispose the frame before its native getters are read.
+    return false;
   }
-  const from = details.frame?.url ?? details.referrer;
-  return ghostLoopbackOrigin(from) === target;
+  const source = frameUrl ?? details.referrer ?? '';
+  return (isSubFrame && source.startsWith(selfPrefix)) || ghostLoopbackOrigin(source) === target;
 }
 
 function createGhostProtocolTargetGuard(
@@ -546,6 +561,7 @@ function registerGhostProtocol(
     get ghostMediaModelsProvider() { return ghostMediaModelsProvider; },
     get ghostModelsHandler() { return ghostModelsHandler; },
     get ghostHarnessesHandler() { return ghostHarnessesHandler; },
+    get ghostEngineSettingsHandler() { return ghostEngineSettingsHandler; },
     get ghostSecretsHandler() { return ghostSecretsHandler; },
     get ghostOauthHandler() { return ghostOauthHandler; },
     get ghostConnectionsHandler() { return ghostConnectionsHandler; },
@@ -713,18 +729,13 @@ class ElectronSandboxHandle implements SandboxHandle {
       // 逻辑页是恒隐藏的离屏工作台;可见面板由独立 webview 嵌入布局。
       width: 480,
       height: 320,
-      webPreferences: {
-        sandbox: true,
-        contextIsolation: true,
-        nodeIntegration: false,
+      webPreferences: createSecureWebPreferences({
         partition,
-        // 管子桥(脑机接口)只接在电子脑逻辑页上;面板 webview 零桥
-        // (docs/dev-rules/plugin-security-and-authoring.md 的结构保证)。preload 在 sandbox
-        // + contextIsolation 下只能经 contextBridge 暴露极小白名单面。
+        // 管子桥(脑机接口)只接在电子脑逻辑页上;面板 webview 零桥。
+        // preload 在 sandbox + contextIsolation 下只能经 contextBridge 暴露极小白名单面。
         preload: GHOST_PRELOAD_PATH,
-        webSecurity: true,
         devTools: !ghostSandboxDevToolsDisabled,
-      },
+      }),
     });
     this.logicWebContentsId = this.win.webContents.id;
     ghostWebContentsIds.add(this.logicWebContentsId);

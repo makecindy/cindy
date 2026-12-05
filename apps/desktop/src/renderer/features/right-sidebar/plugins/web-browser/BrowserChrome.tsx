@@ -54,6 +54,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tip } from '@/components/ui/tooltip';
+import { useAppShortcutDisplay } from '@/hooks/useAppShortcut';
 import { cn } from '@/lib/utils';
 
 import { parseOmnibox } from './lib/parseOmnibox';
@@ -245,6 +246,11 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
     // 其它 file/data/custom scheme 不应显示一个点击必失败的可用菜单项。
     const hasValidLink = Boolean(url) && url !== 'about:blank';
 
+    const backShortcut = useAppShortcutDisplay('browser-back');
+    const forwardShortcut = useAppShortcutDisplay('browser-forward');
+    const reloadShortcut = useAppShortcutDisplay('browser-reload');
+    const focusUrlShortcut = useAppShortcutDisplay('browser-focus-url');
+
     return (
       <div className="flex h-10 shrink-0 items-center gap-1 border-b border-[var(--border-default)] bg-content-area px-2">
         {/* 左:导航按钮 */}
@@ -254,6 +260,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
           disabled={!canGoBack}
           onClick={onGoBack}
           tooltip={t('rightSidebar.browser.goBack')}
+          tooltipShortcut={backShortcut}
           disabledTooltip={t('rightSidebar.browser.goBackUnavailable')}
         />
         <ChromeIconButton
@@ -262,6 +269,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
           disabled={!canGoForward}
           onClick={onGoForward}
           tooltip={t('rightSidebar.browser.goForward')}
+          tooltipShortcut={forwardShortcut}
           disabledTooltip={t('rightSidebar.browser.goForwardUnavailable')}
         />
         <ChromeIconButton
@@ -271,6 +279,7 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
           spinning={isLoading}
           onClick={isLoading ? onStop : onReload}
           tooltip={isLoading ? t('rightSidebar.browser.stop') : t('rightSidebar.browser.reload')}
+          tooltipShortcut={isLoading ? undefined : reloadShortcut}
         />
 
         {/* 中:URL pill */}
@@ -303,16 +312,22 @@ export const BrowserChrome = forwardRef<BrowserChromeHandle, BrowserChromeProps>
               )}
             />
           ) : (
-            <button
-              type="button"
-              onClick={beginEdit}
-              // 整个 pill 中部区域都可点 → 进编辑态。truncate 让长 URL 单行省略。
-              className="min-w-0 flex-1 truncate text-left text-12 leading-none text-[var(--text-primary)]"
-              title={url}
-              data-native-title="truncated-text"
+            <Tip
+              text={hasValidLink ? url : t('settings.shortcuts.items.browser-focus-url.label')}
+              shortcut={focusUrlShortcut}
+              mono={hasValidLink}
+              side="bottom"
+              disabled={!visible}
             >
-              {displayValue}
-            </button>
+              <button
+                type="button"
+                onClick={beginEdit}
+                // 整个 pill 中部区域都可点 → 进编辑态。truncate 让长 URL 单行省略。
+                className="min-w-0 flex-1 truncate text-left text-12 leading-none text-[var(--text-primary)]"
+              >
+                {displayValue}
+              </button>
+            </Tip>
           )}
         </div>
         {/* 右侧工具区交互约定:
@@ -424,6 +439,7 @@ function ChromeIconButton({
   spinning = false,
   onClick,
   tooltip,
+  tooltipShortcut,
   disabledTooltip,
 }: {
   visible: boolean;
@@ -443,10 +459,12 @@ function ChromeIconButton({
   spinning?: boolean;
   onClick: () => void;
   tooltip: string;
+  tooltipShortcut?: string;
   /** 禁用态必须解释不可用原因，不能只重复可用态动作名。 */
   disabledTooltip?: string;
 }) {
   const accessibleLabel = disabled ? (disabledTooltip ?? tooltip) : tooltip;
+  const effectiveShortcut = disabled ? undefined : tooltipShortcut;
   const button = (
     <button
       type="button"
@@ -491,7 +509,7 @@ function ChromeIconButton({
   // Disabling Tip unmounts its Radix root, clearing open portals and pending
   // hover timers even if this host returns before the delay expires.
   return (
-    <Tip text={accessibleLabel} side="bottom" disabled={!visible}>
+    <Tip text={accessibleLabel} shortcut={effectiveShortcut} side="bottom" disabled={!visible}>
       {disabled ? (
         <span
           role="button"

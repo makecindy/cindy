@@ -82,9 +82,9 @@ describe('mapServerMessages — persisted terminal error rows', () => {
     );
   });
 
-  it('maps Codex reconnect stalls to the existing upstream timeout copy', () => {
+  it('maps Codex reconnect stalls to the reconnect timeout copy', () => {
     expect(ERROR_REASON_I18N_KEYS.codex_reconnect_stalled).toBe(
-      'logic.errors.upstreamResponseIdleTimeout',
+      'logic.errors.codexReconnectStalled',
     );
   });
 
@@ -97,8 +97,13 @@ describe('mapServerMessages — persisted terminal error rows', () => {
     );
   });
 
-  it('maps an event-loop crash to the generic terminal failure copy', () => {
-    expect(ERROR_REASON_I18N_KEYS.session_event_loop_crashed).toBe('logic.errors.turnFailed');
+  it('maps an event-loop crash to the unfinished-turn copy, not the model-failure copy', () => {
+    expect(ERROR_REASON_I18N_KEYS.session_event_loop_crashed).toBe('logic.errors.sessionInterrupted');
+    expect(ERROR_REASON_I18N_KEYS.session_event_loop_crashed).not.toBe('logic.errors.turnFailed');
+  });
+
+  it('maps a session closed mid-turn to its own copy', () => {
+    expect(ERROR_REASON_I18N_KEYS.session_closed_mid_turn).toBe('logic.errors.sessionClosedMidTurn');
   });
 
   it('restores a Pi output limit for localized history rendering', () => {
@@ -123,6 +128,18 @@ describe('mapServerMessages — persisted terminal error rows', () => {
       role: 'error',
       errorReason: UPSTREAM_OVERLOAD_REASON,
     });
+  });
+
+  // 桥接关闭的英文终态在历史恢复后仍需显示本地化文案；最小输入为携带 reason 的错误行，tier: unit。
+  it.each(['bridge_stream_closed'])('maps the %s terminal reason to existing localized copy', (reason) => {
+    const mapped = makerChatStore.__mapServerMessagesForTest([
+      errorRow(reason, { message: 'raw English failure', reason }),
+    ]);
+    expect(mapped[0]).toMatchObject({ role: 'error', errorReason: reason });
+    expect(ERROR_REASON_I18N_KEYS[mapped[0]!.errorReason!]).toBe('chat.errorBanner.replyFailed');
+    expect(errorReasonI18nKey(mapped[0]!.errorReason, 'raw English failure')).toBe(
+      'chat.errorBanner.replyFailed',
+    );
   });
 
   it('restores message text and errorReason from structured content', () => {

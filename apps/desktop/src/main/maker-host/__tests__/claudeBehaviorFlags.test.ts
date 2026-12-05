@@ -59,6 +59,22 @@ describe('claudeBehaviorFlagsForSpawn', () => {
     }
   });
 
+  // #11024 / #9871:CLI 只对内置白名单模型开放 Task* 计划工具,网关模型与
+  // claude-opus-5、*-latest 都不在名单里。宿主必须对每种 spawn 形态显式 opt-in,
+  // 否则计划面板对多数模型静默失效。
+  it('enables the CLI plan tools for every spawn shape', () => {
+    const cases = [
+      { credentialMode: 'gateway-key', providerId: 'xd' },
+      { credentialMode: 'oauth-bearer', providerId: 'anthropic' },
+      { credentialMode: 'provider-oauth', providerId: 'openrouter-custom' },
+      { credentialMode: undefined, providerId: undefined },
+    ] as const;
+    for (const { credentialMode, providerId } of cases) {
+      const flags = claudeBehaviorFlagsForSpawn({ credentialMode, providerId, oauthConnected: () => false });
+      expect(flags.CLAUDE_CODE_ENABLE_TODO_TOOLS).toBe('1');
+    }
+  });
+
   it('disables attribution when no Claude.ai subscription is connected', () => {
     // 未连订阅 = 不存在订阅直连路径,保留网关 body 缓存优化。
     const flags = claudeBehaviorFlagsForSpawn({ oauthConnected: () => false });
@@ -121,23 +137,26 @@ describe('claudeBehaviorFlagsForSpawn', () => {
     expect(claudeBehaviorFlagsForSpawn(base).ENABLE_TOOL_SEARCH).toBe('false');
   });
 
-  it('reads the user override from host env first, then ~/.claude/settings.json env; ignores junk', () => {
+  it('reads the user override asynchronously from host env first, then ~/.claude/settings.json env; ignores junk', async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-toolsearch-'));
+    const syncRead = vi.spyOn(fs, 'readFileSync');
     try {
-      expect(readUserToolSearchOverride({}, home)).toBeUndefined();
+      await expect(readUserToolSearchOverride({}, home)).resolves.toBeUndefined();
       fs.mkdirSync(path.join(home, '.claude'));
       const write = (body: string) => fs.writeFileSync(path.join(home, '.claude', 'settings.json'), body);
       write(JSON.stringify({ env: { ENABLE_TOOL_SEARCH: ' TRUE ' } }));
-      expect(readUserToolSearchOverride({}, home)).toBe('true');
-      expect(readUserToolSearchOverride({ ENABLE_TOOL_SEARCH: 'auto:10' }, home)).toBe('auto:10');
+      expect(await readUserToolSearchOverride({}, home)).toBe('true');
+      expect(await readUserToolSearchOverride({ ENABLE_TOOL_SEARCH: 'auto:10' }, home)).toBe('auto:10');
       write(JSON.stringify({ env: { ENABLE_TOOL_SEARCH: 'banana' } }));
-      expect(readUserToolSearchOverride({}, home)).toBeUndefined();
+      expect(await readUserToolSearchOverride({}, home)).toBeUndefined();
       // CLI 照常应用带 BOM / 注释 / 尾逗号的设置,这里也必须读到(否则显式 override 仍被覆盖)。
       write(`\uFEFF{\n  // keep tool search on\n  "env": { /* note */ "ENABLE_TOOL_SEARCH": "true", },\n}`);
-      expect(readUserToolSearchOverride({}, home)).toBe('true');
+      expect(await readUserToolSearchOverride({}, home)).toBe('true');
       write('{ not json');
-      expect(readUserToolSearchOverride({}, home)).toBeUndefined();
+      expect(await readUserToolSearchOverride({}, home)).toBeUndefined();
+      expect(syncRead.mock.calls.some(([file]) => file === path.join(home, '.claude', 'settings.json'))).toBe(false);
     } finally {
+      syncRead.mockRestore();
       fs.rmSync(home, { recursive: true, force: true });
     }
   });

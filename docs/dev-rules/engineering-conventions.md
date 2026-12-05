@@ -1,18 +1,9 @@
-# 通用工程规范（Desktop / 客户端）
+# 通用工程规范（不可约简判断）
 
-> **状态**：权威开发规则（authoritative）
-> **读取时机**：新增或修改 Desktop 日志、IPC 错误处理、main 侧业务逻辑与测试、
-> 客户端本地或远程数据读取／扫描、变化通知后的刷新、界面频繁触发的持久化写入、缓存与
-> 轮询性能、跨平台（macOS／Windows）相关行为、任何 UI 文案的 i18n 落地，新增／修改动画与界面加载时序等渲染性能
-> 相关行为，或新增一处每个功能都要来登记的列表、台账、注册表、版本号之前（§9）；
-> 新增或改写任一测试之前（§3.2「新增测试的价值门槛」与「性能预算」）；新增或修改任何 UI
-> 文案里的产品术语之前（先查 `i18n/GLOSSARY.md`，规则见 §5、§5.1）
+> **读取时机**：新增测试、设计 IPC 风格、优化读取/缓存/轮询性能或落地 i18n 术语之前
 > **适用路径**：按主题
 
-本文收拢一组适用于整个客户端的通用工程约束。IPC 的安全与授权边界另见
-[`electron-security-and-process-boundaries.md`](electron-security-and-process-boundaries.md)，
-UI 文案的语气与措辞另见 [`DESIGN.md`](../design-rules/DESIGN.md) 的 Voice & Content 一节，验证命令
-见 [`desktop-development.md`](desktop-development.md)。
+（裸 `console.log`、`as IpcErrorCode`、手写 `[CODE]` 正则、SVG 动画、生产/单测 `nonBigintInode`、单测 `resetModules`/`realWaits`/`sourceReads`、`sendSync`、i18n key/术语门禁均已由 CI 机械阻断。）
 
 > **增量适用原则**：本规则约束新增和正在修改的代码，不要求为统一形式专项重构存量。
 > 编辑既有代码时顺手对齐碰到的违规即可，不主动批量 grep 改造。
@@ -619,3 +610,8 @@ PR 门禁必须在 Windows 上用多个并行分片（当前为 8 个）完整�
 验证按 [`desktop-development.md`](desktop-development.md) 的分层选择：改 TypeScript 至少跑相关
 类型检查与定向测试；改 i18n 跑 `pnpm check:i18n` 与 `pnpm check:i18n-glossary`；跨模块或
 高风险改动再扩大验证范围。
+
+- **IPC 风格取舍**：默认 `throwIpcError(validCode, msg)` + Renderer `extractIpcError`；仅当查询型 handler 失败后界面仍需结构化 fallback data 才能渲染时使用 `{ success: false, error, ...default }`。
+- **测试价值与确定性**：经生产入口测可观察结果（不测源码字面量、不重复 happy path）；默认 `unit` 5 秒预算内用进程内 DI + `vi.useFakeTimers()` / 显式 Promise gate（禁止真假时钟混用、固定端口或裸短睡眠）；线上弱网/竞态故障优先沉淀为毫秒级假时钟确定性回归单测；跨平台宿主路径用 `path.join`/`path.resolve`，逻辑协议路径写明 `/` 契约。
+- **数据读取与缓存判断**：单次用户动作复用同一份快照；读/轮询路径禁止写事务；不可见/卸载后停轮询（同时监听主进程窗口隐藏广播，不只看 `visibilityState`）；缓存按 `owner/revision/query/targetDevice` 隔离且有界；收到变化通知先过滤并合并突发刷新；跨页面/tooltip 复用的声明（如快捷键）优先单源注册表驱动。
+- **术语与防冲突**：禁止用 `sed`/正则按术语表批量替换（同形异义须结合英文源与语境）；中文变体按书写体系命名（简体中文/繁体中文，不按地区）；新增多 PR 登记表采用「一文件一项」或按键排序，避免共享追加点。

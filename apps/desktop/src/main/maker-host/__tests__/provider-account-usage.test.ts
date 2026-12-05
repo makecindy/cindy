@@ -12,6 +12,7 @@ import {
   parseDeepSeekAccountUsage,
   parseZhipuCodingPlanQuota,
   readProviderAccountUsage,
+  recordProviderAccountActivity,
   resetProviderAccountUsageForTest,
   resolveProviderAccountUsage,
   setAccountUsageFetch,
@@ -316,6 +317,48 @@ describe('readProviderAccountUsage', () => {
     vi.restoreAllMocks();
   });
 
+  it('reads Step Plan against only the official plan route, shares aliases, and clears rejected credentials', async () => {
+    const route = (upstream: string) => ({ upstream, authStrategy: 'api-key-header' as const });
+    setAccountUsageProviderReader((id) => mkProvider({ id, routing: {
+      ...(id === 'alias' ? { pi: route('https://api.stepfun.com/step_plan/v1') }
+        : { 'claude-code': route(id === 'payg' ? 'https://api.stepfun.com/v1'
+          : id === 'proxy' ? 'https://proxy.example/step_plan' : id === 'plan' ? 'https://api.deepseek.com' : 'https://api.stepfun.com/step_plan'),
+          ...(id === 'plan' ? { pi: route('https://api.stepfun.com/step_plan') } : {}) }),
+    } }));
+    let key = 'fake-step-plan-key';
+    setAccountUsageKeyReader(() => key);
+    const response = { schema_version: 1, scope: 'personal_account', quota: { state: 'known', credit_buckets: [
+      { type: 'subscription', total: '1600000000', remaining: '983000000', used_percent: 38.5625, expires_at_ms: nowMs + 3600_000, resets_at_ms: null },
+    ] } };
+    const fetch = vi.fn<typeof globalThis.fetch>()
+      .mockImplementationOnce(async () => jsonRes(response))
+      .mockImplementationOnce(async () => jsonRes({}, 401))
+      .mockImplementationOnce(async () => jsonRes({}, 429, { 'Retry-After': '60' }));
+    setAccountUsageFetch(fetch);
+    for (const providerId of ['payg', 'proxy']) {
+      expect(await readProviderAccountUsage({ providerId })).toEqual({ status: 'unsupported' });
+    }
+    expect(await readProviderAccountUsage({ providerId: 'plan' }, undefined, false)).toEqual({ status: 'unsupported' });
+    const [plan, alias] = await Promise.all([
+      readProviderAccountUsage({ providerId: 'plan' }),
+      readProviderAccountUsage({ providerId: 'alias', agent: 'pi' }),
+    ]);
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('https://api.stepfun.com/step_plan/v1/usage', expect.objectContaining({
+      headers: { Authorization: 'Bearer fake-step-plan-key', Accept: 'application/json' }, redirect: 'error',
+    }));
+    expect(plan).toMatchObject({ status: 'ready', agent: 'pi', snapshot: {
+      kind: 'stepfun-plan-quota', buckets: [{ total: '1600000000', remaining: '983000000', resetsAt: null, usedPercent: 38.5625 }],
+    } });
+    expect(alias).toMatchObject({ status: 'ready', agent: 'pi' });
+    nowMs += 20_000;
+    expect(await readProviderAccountUsage({ providerId: 'plan', forceRefresh: true })).toMatchObject({ status: 'unavailable', error: 'auth' });
+    expect(await readProviderAccountUsage({ providerId: 'alias' })).toMatchObject({ status: 'unavailable', error: 'auth' });
+    key = 'fake-other-step-plan-key';
+    expect(await readProviderAccountUsage({ providerId: 'alias' })).toMatchObject({ status: 'unavailable', error: 'rate-limited' });
+    expect(await readProviderAccountUsage({ providerId: 'plan' })).toMatchObject({ status: 'unavailable' });
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it('shares one official GLM request between the panel and settings for a mixed connection', async () => {
     setAccountUsageProviderReader(() => mkProvider({
       routing: {
@@ -330,6 +373,7 @@ describe('readProviderAccountUsage', () => {
     setAccountUsageFetch(fetch);
     const panel = readZhipuCodingPlanAccountUsage({ providerId: 'mixed' });
     const settings = readProviderAccountUsage({ providerId: 'mixed', agent: 'pi' });
+    await Promise.resolve(); // Both quota views now share the pending account read.
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith('https://api.z.ai/api/monitor/usage/quota/limit', expect.objectContaining({
       headers: expect.objectContaining({ Authorization: 'fake-pi-key' }),
@@ -380,6 +424,7 @@ describe('readProviderAccountUsage', () => {
     setAccountUsageFetch(fetch);
     const original = readZhipuCodingPlanAccountUsage({ providerId: 'original' });
     const alias = readZhipuCodingPlanAccountUsage({ providerId: 'alias' });
+    await Promise.resolve(); // Keep the original request in flight before changing its key.
     firstKey = 'fake-replacement-glm-key';
     reply(jsonRes({ data: { limits: [{ type: 'CREDIT_LIMIT', unit: 6, percentage: 35 }] } }));
     await expect(original).resolves.toEqual({ status: 'unavailable', error: 'updating' });
@@ -647,7 +692,7 @@ describe('readProviderAccountUsage', () => {
     setAccountUsageFetch(fetchMock as unknown as typeof fetch);
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(calls).toBe(1);
-    nowMs += 6 * 60_000; // TTL 过期，触发第二次拉取 → 429 + Retry-After。
+    nowMs += 31 * 60_000; // 空闲 TTL 过期，触发第二次拉取 → 429 + Retry-After。
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(calls).toBe(2);
     // 429 失败后重置时间未到：不再发请求，回 stale 快照。
@@ -656,15 +701,31 @@ describe('readProviderAccountUsage', () => {
     expect(third).toMatchObject({ status: 'ready', stale: true, error: 'rate-limited' });
   });
 
-  it('serves the cached snapshot inside the TTL and refetches after expiry', async () => {
+  it('serves the cached snapshot for 30m while idle and shortens to 2m after turn activity', async () => {
     const fetchMock = vi.fn(async () => jsonRes(DEEPSEEK_BALANCE));
     setAccountUsageFetch(fetchMock as unknown as typeof fetch);
     await readProviderAccountUsage({ providerId: 'deepseek' });
     await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    // Idle reads stay cached past 2m until 30m.
     nowMs += 6 * 60_000;
     await readProviderAccountUsage({ providerId: 'deepseek' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    nowMs += 24 * 60_000;
+    await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(fetchMock).toHaveBeenCalledTimes(2);
+    // Real turn activity switches to the 2m active cadence.
+    recordProviderAccountActivity('deepseek');
+    nowMs += 60_000;
+    await readProviderAccountUsage({ providerId: 'deepseek' });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    nowMs += 60_000;
+    await readProviderAccountUsage({ providerId: 'deepseek' });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    // Without further turns, returns to the 30m idle cadence.
+    nowMs += 6 * 60_000;
+    await readProviderAccountUsage({ providerId: 'deepseek' });
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
   it('maps upstream failures to error codes and keeps stale snapshots', async () => {
@@ -677,7 +738,7 @@ describe('readProviderAccountUsage', () => {
     setAccountUsageFetch(fetchMock as unknown as typeof fetch);
     const first = await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(first.status).toBe('ready');
-    nowMs += 6 * 60_000;
+    nowMs += 31 * 60_000;
     const second = await readProviderAccountUsage({ providerId: 'deepseek' });
     expect(second).toMatchObject({ status: 'ready', stale: true, error: 'auth' });
     expect((second as { snapshot: { balances: unknown[] } }).snapshot.balances).toHaveLength(1);
@@ -799,6 +860,26 @@ describe('Kimi Code subscription quota', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  // Unit: two engines sharing a token must share the official request but report their own agent.
+  it('coalesces OAuth quota by token and fetches again after logout even if the token is reused', async () => {
+    current.routing.codex = current.routing.pi;
+    current.auth = { method: 'oauth', oauth: { tokenUrl: 'https://auth.kimi.com/api/oauth/token' } } as Provider['auth'];
+    setAccountUsageOAuthReader(() => 'fixture-oauth-token', async () => {});
+    fetcher.mockImplementation(async () => jsonRes(payload));
+    const both = () => Promise.all([read(), readKimiCodingAccountUsage({ providerId: current.id, agent: 'pi' })]);
+    expect(await both()).toMatchObject([
+      { status: 'ready', agent: 'codex' }, { status: 'ready', agent: 'pi' },
+    ]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    recordProviderAccountActivity(current.id);
+    nowMs += 300_001;
+    await both();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    invalidateKimiAccountUsage();
+    expect(await read()).toMatchObject({ status: 'ready' });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
   it('refreshes OAuth through the host before reading its token, without using an API key', async () => {
     current.auth = { method: 'oauth', oauth: { tokenUrl: 'https://auth.kimi.com/api/oauth/token' } } as Provider['auth'];
     let refreshed = false;
@@ -816,7 +897,7 @@ describe('Kimi Code subscription quota', () => {
   it('keeps missing, zero-use and fully-used windows distinct, without inventing totals or dates', async () => {
     fetcher.mockResolvedValueOnce(jsonRes({ usages: { limit_5h: null, limit_7d: { used_ratio: 0 }, limit_month_code: { used_ratio: 1.2, reset_time: 'bad' } } }));
     expect(await read()).toMatchObject({ snapshot: { windows: [{ id: 'limit_7d', usedPercent: 0, resetsAt: null }, { id: 'limit_month_code', usedPercent: 100, resetsAt: null }] } });
-    nowMs += 300_001;
+    nowMs += 30 * 60_000 + 1;
     fetcher.mockResolvedValueOnce(jsonRes({ usages: {} }));
     expect(await read()).toMatchObject({ snapshot: { windows: [] } });
   });
@@ -828,7 +909,7 @@ describe('Kimi Code subscription quota', () => {
 
   it.each([401, 403])('revokes a cached quota on HTTP %s', async status => {
     await read();
-    nowMs += 300_001;
+    nowMs += 30 * 60_000 + 1;
     fetcher.mockResolvedValueOnce(jsonRes({}, status));
     expect(await read()).toMatchObject({ status: 'unavailable', error: 'auth' });
     expect(await read()).toMatchObject({ status: 'unavailable', error: 'auth' });
@@ -837,7 +918,7 @@ describe('Kimi Code subscription quota', () => {
 
   it.each([500, 503])('marks last known data stale on HTTP %s, instead of zero remaining', async status => {
     await read();
-    nowMs += 300_001;
+    nowMs += 30 * 60_000 + 1;
     fetcher.mockResolvedValueOnce(jsonRes({}, status));
     expect(await read()).toMatchObject({ status: 'ready', stale: true, error: 'server', snapshot: { windows: [{ usedPercent: 23 }] } });
   });
@@ -856,6 +937,7 @@ describe('Kimi Code subscription quota', () => {
     let release!: (response: Response) => void;
     fetcher.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
     const pending = read();
+    await Promise.resolve(); // Let the quota read start before revoking its identity.
     if (change === 'logout') invalidateKimiAccountUsage();
     if (change === 'owner') owner++;
     if (change === 'key') key = 'synthetic-second-key';
@@ -936,6 +1018,7 @@ describe('OpenCode Go subscription quota', () => {
     fetcher.mockResolvedValueOnce(jsonRes({ usage: { rolling: { ...rolling, status: 'rate-limited', percent: 100 } } }));
     const panel = read(true);
     const goal = afterRejection();
+    await Promise.resolve(); // Keep the panel request in flight during the later refresh.
     finishPanel(jsonRes({ usage: { rolling } }));
     await panel;
     const result = await goal;
@@ -961,6 +1044,7 @@ describe('OpenCode Go subscription quota', () => {
     fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { finishPanel = resolve; }));
     const panel = read(true);
     const goal = afterRejection();
+    await Promise.resolve(); // Rotate credentials while the panel request is in flight.
     setAccountUsageKeyReader(() => 'synthetic-replacement-key');
     finishPanel(jsonRes(OPENCODE_GO_USAGE));
     for (const result of await Promise.all([panel, goal])) {
@@ -993,6 +1077,25 @@ describe('OpenCode Go subscription quota', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  // Unit: the caller's engine is independent of the shared credential and refresh window.
+  it('shares cold and active-refresh reads only across engines with the same key', async () => {
+    current.routing.pi = current.routing.codex;
+    current.routing['claude-code'] = current.routing.codex;
+    setAccountUsageKeyReader((_id, agent) => agent === 'pi' ? 'separate-fixture-key' : 'synthetic-opencode-key');
+    fetcher.mockImplementation(async () => jsonRes(OPENCODE_GO_USAGE));
+    const readAll = () => Promise.all((['claude-code', 'codex', 'pi'] as const).map(agent =>
+      readOpenCodeGoAccountUsage({ providerId: current.id, agent }),
+    ));
+    expect(await readAll()).toMatchObject([
+      { status: 'ready', agent: 'claude-code' }, { status: 'ready', agent: 'codex' }, { status: 'ready', agent: 'pi' },
+    ]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    recordProviderAccountActivity(current.id);
+    nowMs += 300_001;
+    await readAll();
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+
   it('does not send a Go key to a proxy copied into the same route shape', async () => {
     current.routing.codex!.upstream = 'https://proxy.example/zen/go/v1';
     expect(await read()).toEqual({ status: 'unsupported' });
@@ -1004,5 +1107,185 @@ describe('OpenCode Go subscription quota', () => {
     nowMs += 300_001;
     fetcher.mockResolvedValueOnce(jsonRes({}, 401));
     expect(await read(true)).toMatchObject({ status: 'unavailable', error: 'auth' });
+  });
+});
+
+// Unit tier: Command Code official billing quota integration through readProviderAccountUsage (#14027).
+describe('Command Code subscription quota', () => {
+  let current: Provider;
+  const fetcher = vi.fn<typeof fetch>();
+  const CREDITS_BODY = {
+    credits: {
+      monthlyCredits: 680,
+      monthlyCreditsGranted: 1000,
+      purchasedCredits: 500,
+    },
+    windowLimits: {
+      fiveHour: { used: 32, cap: 100, resetAt: '2026-11-30T10:00:00Z' },
+      weekly: { used: 50, cap: 200, resetAt: '2026-12-06T00:00:00Z' },
+    },
+  };
+  const SUBSCRIPTION_BODY = {
+    success: true,
+    data: {
+      planId: 'goat',
+      status: 'active',
+      currentPeriodEnd: '2026-12-30T00:00:00Z',
+    },
+  };
+
+  beforeEach(() => {
+    resetProviderAccountUsageForTest();
+    nowMs = 1_000_000;
+    current = mkProvider({
+      id: 'command-code',
+      name: 'Command Code',
+      source: 'user',
+      routing: {
+        'claude-code': { upstream: 'https://api.commandcode.ai/provider', authStrategy: 'api-key-header' },
+        codex: { upstream: 'https://api.commandcode.ai/provider/v1', authStrategy: 'api-key-header' },
+      },
+    } as Partial<Provider>);
+    setAccountUsageProviderReader(() => current);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'fixture', generation: 1 }));
+    setAccountUsageKeyReader(() => 'synthetic-command-code-key');
+    setAccountUsageNow(() => nowMs);
+    fetcher.mockReset().mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === 'https://api.commandcode.ai/alpha/billing/credits') return jsonRes(CREDITS_BODY);
+      if (url === 'https://api.commandcode.ai/alpha/billing/subscriptions') return jsonRes(SUBSCRIPTION_BODY);
+      throw new Error(`unexpected url: ${url}`);
+    });
+    setAccountUsageFetch(fetcher);
+  });
+
+  afterEach(resetProviderAccountUsageForTest);
+
+  it('fetches credits and subscriptions with Bearer API key and caches the result', async () => {
+    const result = await readProviderAccountUsage({ providerId: 'command-code' });
+    expect(result).toMatchObject({
+      status: 'ready',
+      stale: false,
+      agent: 'claude-code',
+      snapshot: {
+        kind: 'command-code-quota',
+        planId: 'goat',
+        windows: [
+          { id: 'fiveHour', usedPercent: 32, resetsAt: Date.parse('2026-11-30T10:00:00Z') },
+          { id: 'weekly', usedPercent: 25, resetsAt: Date.parse('2026-12-06T00:00:00Z') },
+          { id: 'monthly', usedPercent: 32, resetsAt: Date.parse('2026-12-30T00:00:00Z') },
+        ],
+      },
+    });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(fetcher).toHaveBeenCalledWith(
+      'https://api.commandcode.ai/alpha/billing/credits',
+      expect.objectContaining({
+        redirect: 'error',
+        headers: expect.objectContaining({
+          Authorization: 'Bearer synthetic-command-code-key',
+          Accept: 'application/json',
+        }),
+      }),
+    );
+    await readProviderAccountUsage({ providerId: 'command-code' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+
+  // Unit: the production reader must coalesce aliases without mixing different keys or response agents.
+  it('shares Command Code requests across aliases with the same key and isolates different keys', async () => {
+    setAccountUsageKeyReader((providerId, agent) =>
+      providerId === 'command-code' && agent === 'codex' ? 'other-fixture-key' : 'same-fixture-key',
+    );
+    const requests = [
+      { providerId: 'command-code', agent: 'claude-code' },
+      { providerId: 'command-alias', agent: 'codex' },
+      { providerId: 'command-code', agent: 'codex' },
+    ] as const;
+    expect(await Promise.all(requests.map(request => readProviderAccountUsage(request)))).toMatchObject([
+      { status: 'ready', agent: 'claude-code' }, { status: 'ready', agent: 'codex' }, { status: 'ready', agent: 'codex' },
+    ]);
+    const authHeaders = fetcher.mock.calls.map(([, init]) => new Headers(init?.headers).get('Authorization'));
+    expect(authHeaders.filter(header => header === 'Bearer same-fixture-key')).toHaveLength(2);
+    expect(authHeaders.filter(header => header === 'Bearer other-fixture-key')).toHaveLength(2);
+    await readProviderAccountUsage(requests[1]);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+
+    recordProviderAccountActivity('command-alias');
+    nowMs += 300_001;
+    await Promise.all(requests.slice(0, 2).map(request => readProviderAccountUsage(request)));
+    expect(fetcher).toHaveBeenCalledTimes(6);
+  });
+
+  it('still returns credits windows when the optional subscriptions endpoint fails', async () => {
+    fetcher.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === 'https://api.commandcode.ai/alpha/billing/credits') return jsonRes(CREDITS_BODY);
+      return jsonRes({ error: 'temporary' }, 500);
+    });
+    const result = await readProviderAccountUsage({ providerId: 'command-code' });
+    expect(result).toMatchObject({
+      status: 'ready',
+      snapshot: {
+        kind: 'command-code-quota',
+        planId: null,
+        windows: [
+          { id: 'fiveHour', usedPercent: 32 },
+          { id: 'weekly', usedPercent: 25 },
+          { id: 'monthly', usedPercent: 32, resetsAt: null },
+        ],
+      },
+    });
+  });
+
+  it('honors subscriptions 429 Retry-After without blocking credits refreshes', async () => {
+    let subCalls = 0;
+    let creditsCalls = 0;
+    fetcher.mockImplementation(async (input) => {
+      const url = String(input);
+      if (url === 'https://api.commandcode.ai/alpha/billing/credits') {
+        creditsCalls += 1;
+        return jsonRes(CREDITS_BODY);
+      }
+      if (url === 'https://api.commandcode.ai/alpha/billing/subscriptions') {
+        subCalls += 1;
+        if (subCalls === 1) return jsonRes({}, 429, { 'retry-after': '120' });
+        return jsonRes(SUBSCRIPTION_BODY);
+      }
+      throw new Error(`unexpected url: ${url}`);
+    });
+
+    const first = await readProviderAccountUsage({ providerId: 'command-code' });
+    expect(first).toMatchObject({ status: 'ready', snapshot: { kind: 'command-code-quota', planId: null } });
+    expect(creditsCalls).toBe(1);
+    expect(subCalls).toBe(1);
+
+    // 16s later: past manual refresh cooldown, still inside subscriptions 120s Retry-After.
+    nowMs += 16_000;
+    const second = await readProviderAccountUsage({ providerId: 'command-code', forceRefresh: true });
+    expect(second).toMatchObject({ status: 'ready', snapshot: { kind: 'command-code-quota', planId: null } });
+    expect(creditsCalls).toBe(2);
+    expect(subCalls).toBe(1);
+
+    // Past 120s Retry-After: resumes querying subscriptions.
+    nowMs += 105_000;
+    const third = await readProviderAccountUsage({ providerId: 'command-code', forceRefresh: true });
+    expect(third).toMatchObject({ status: 'ready', snapshot: { kind: 'command-code-quota', planId: 'goat' } });
+    expect(creditsCalls).toBe(3);
+    expect(subCalls).toBe(2);
+  });
+
+  it('revokes cached quota when credits returns 401 and ignores proxy routes', async () => {
+    await readProviderAccountUsage({ providerId: 'command-code' });
+    nowMs += 300_001;
+    fetcher.mockImplementation(async () => jsonRes({}, 401));
+    expect(await readProviderAccountUsage({ providerId: 'command-code', forceRefresh: true })).toMatchObject({
+      status: 'unavailable',
+      error: 'auth',
+    });
+
+    current.routing['claude-code']!.upstream = 'https://proxy.example/provider';
+    current.routing.codex!.upstream = 'https://proxy.example/provider/v1';
+    expect(await readProviderAccountUsage({ providerId: 'command-code' })).toEqual({ status: 'unsupported' });
   });
 });

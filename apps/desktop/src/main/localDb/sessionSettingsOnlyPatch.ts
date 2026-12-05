@@ -23,6 +23,8 @@ export function isSessionSettingsOnlyPatch(p: Record<string, unknown>): boolean 
     'pinnedAt',
     'notificationsMuted',
     'snoozedUntil',
+    'inboxHandled',
+    'projectDir',
     'workingDir',
     'workspaceKind',
     'title',

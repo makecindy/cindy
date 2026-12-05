@@ -110,6 +110,31 @@ describe('runtime-configs', () => {
     expect(route('xd', 'gateway-key')).toBe('chatgpt/gpt-5.5');
   });
 
+  // 2026-11-26 用户裁决(Subagent 也能选智能路由) / unit：失效后果是存下的 route:<id> 原样当成模型名注入，Claude Code
+  // 用不存在的模型开子代理；或者用了路由里另一个供应商的模型(子代理跑在主任务的来源上，用不了)。
+  // 最小输入：一条两个成员(Cindy AI 上的 a、Anthropic 上的 b)的路由，主任务分别在 xd 与 anthropic 上。
+  it('Subagent 选了智能路由时用路由里与主任务同一个供应商的成员', async () => {
+    vi.doMock('../memory-settings-store.js', () => ({ readMemorySettings: () => memorySettings }));
+    vi.doMock('../subagent-model-settings-store.js', () => ({
+      readSubagentModelSettings: () => ({ claudeCode: 'route:cheap' }),
+    }));
+    vi.doMock('../model-disable-store.js', () => ({ readModelDisableOverrides: () => ({}) }));
+    vi.doMock('../../utility-model/auxiliaryRouteRefs.js', () => ({
+      localRouteCandidatesInPickOrder: (id: string) => (id === 'cheap' ? [
+        { agentKind: 'cc', providerId: 'xd', model: 'deepseek/deepseek-v4-flash' },
+        { agentKind: 'codex', providerId: 'openai', model: 'gpt-6-luna' },
+        { agentKind: 'cc', providerId: 'anthropic', model: 'claude-haiku-5-5' },
+      ] : []),
+    }));
+    const { buildDesktopClaudeRuntimeConfig } = await import('../runtime-configs.js');
+    const route = buildDesktopClaudeRuntimeConfig(() => 'http://127.0.0.1:1234').subagentModelForRoute!;
+
+    expect(route('xd', 'gateway-key')).toBe('deepseek/deepseek-v4-flash');
+    expect(route(null, 'oauth-bearer')).toBe('claude-haiku-5-5');
+    // 主任务所在的供应商不在路由里：不注入，用 Claude Code 自己的默认。
+    expect(route('byok-7', 'gateway-key')).toBeUndefined();
+  });
+
   it('places generic Cindy-side Skill precedence in Claude and Codex only', async () => {
     vi.doMock('../memory-settings-store.js', () => ({
       readMemorySettings: () => memorySettings,
@@ -167,7 +192,8 @@ it('never treats a retired independent Claude account as a connected subscriptio
   configure('/tmp/xdt-maker-test-user-data');
   const readBuiltin = vi.fn(() => true);
   vi.doMock('../active-catalog.js', () => ({ getActiveCatalog: () => ({ providers: [
-    { id: 'claude-work', auth: { method: 'oauth', native: 'claude' } },
+    { id: 'claude-work', auth: { method: 'oauth', native: 'claude' }, routing: {} },
+    { id: 'custom-messages', auth: { method: 'none' }, routing: { 'claude-code': { supportsDeferredTools: true } } },
   ] }) }));
   vi.doMock('../claude-native-auth.js', () => ({ hasClaudeNativeLogin: readBuiltin }));
   // 不读开发机真实的 ~/.claude/settings.json(用户显式 ENABLE_TOOL_SEARCH 会改写断言)。
@@ -175,7 +201,7 @@ it('never treats a retired independent Claude account as a connected subscriptio
   vi.doMock('../claude-user-tool-search.js', () => ({ readUserToolSearchOverride: readOverride }));
   try {
     const { buildDesktopClaudeRuntimeConfig } = await import('../runtime-configs.js');
-    const flags = buildDesktopClaudeRuntimeConfig(() => 'http://localhost').behaviorFlags;
+    const { behaviorFlags: flags, resolveClaudeToolSearch } = buildDesktopClaudeRuntimeConfig(() => 'http://localhost');
     if (typeof flags !== 'function') throw new Error('expected spawn flags');
     expect(flags({ credentialMode: 'provider-oauth', sessionProviderId: 'claude-work' } as never))
       .toMatchObject({ CLAUDE_CODE_ATTRIBUTION_HEADER: '0', ENABLE_TOOL_SEARCH: 'true' });
@@ -184,13 +210,17 @@ it('never treats a retired independent Claude account as a connected subscriptio
     expect(flags({ credentialMode: 'oauth-bearer', sessionProviderId: 'anthropic' } as never))
       .toMatchObject({ CLAUDE_CODE_ATTRIBUTION_HEADER: '1', ENABLE_TOOL_SEARCH: 'true' });
     expect(readBuiltin).toHaveBeenCalledTimes(1);
+    const messages = { credentialMode: 'provider-oauth', sessionProviderId: 'custom-messages' } as const;
+    expect(flags(messages)).toMatchObject({ ENABLE_TOOL_SEARCH: 'true', CLAUDE_CODE_ATTRIBUTION_HEADER: '0' });
+    readOverride.mockReturnValueOnce('false');
+    expect(await resolveClaudeToolSearch!(messages)).toBe('false');
     // issue #7524:用户显式的 ENABLE_TOOL_SEARCH 经 runtime-configs 接线压过来源默认值,
     // 且只对本机 spawn 生效;远端 spawn 不读本机配置。
     readOverride.mockReturnValue('true');
     const custom = { credentialMode: 'provider-oauth', sessionProviderId: 'openrouter-custom' };
-    expect(flags({ ...custom, spawnMode: 'local' } as never)).toMatchObject({ ENABLE_TOOL_SEARCH: 'true' });
+    expect(await resolveClaudeToolSearch!({ ...custom, spawnMode: 'local' } as never)).toBe('true');
     readOverride.mockClear();
-    expect(flags({ ...custom, spawnMode: 'remote' } as never)).toMatchObject({ ENABLE_TOOL_SEARCH: 'false' });
+    expect(await resolveClaudeToolSearch!({ ...custom, spawnMode: 'remote' } as never)).toBe('false');
     expect(readOverride).not.toHaveBeenCalled();
   } finally {
     vi.doUnmock('../active-catalog.js');

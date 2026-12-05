@@ -10,8 +10,32 @@ export const VERSION = '0.0.0';
 export { setTransportTextResolver } from './transportText.js';
 export type { TransportTextResolver, TransportTextVars } from './transportText.js';
 export { UnsupportedInboundMediaError } from './inboundKind.js';
-export { buildInboundMessageFacts } from './inboundFacts.js';
+export {
+  GROUP_HISTORY_NOTE,
+  SHARED_BOT_GROUP_IDENTITY_NOTE,
+  QUOTE_AS_REQUEST_NOTE,
+  buildInboundMessageFacts,
+  quotedMessageNote,
+} from './inboundFacts.js';
 export type { InboundMessageFacts } from './inboundFacts.js';
+export {
+  sanitizeSharedBotOwnerName,
+  formatSharedBotPlainSignature,
+  formatSharedBotMarkdownSignature,
+  formatSharedBotHtmlSignature,
+  hasTrailingSharedBotSignature,
+  extractOwnerFromTrailingSignature,
+  stripTrailingSharedBotSignature,
+  closeUnclosedCodeFence,
+  appendTelegramGroupMarkdownSignature,
+  appendTelegramGroupPlainSignature,
+  appendTelegramGroupHtmlSignature,
+  isBareCindyBotAuthor,
+  parseCindyBotAuthor,
+  normalizeSharedBotStoredAuthor,
+  formatSharedBotGroupAuthor,
+} from './sharedBotAttribution.js';
+export type { ParsedCindyBotAuthor } from './sharedBotAttribution.js';
 
 export { BaseIM } from './BaseIM.js';
 export { createIM } from './createIM.js';
@@ -22,6 +46,7 @@ export type {
   RichChannelIM,
   ImFinalOutput,
   ImOutputDriver,
+  OutboundTurnToken,
 } from './channelIM.js';
 
 export type { Logger } from './logger.js';
@@ -49,6 +74,15 @@ export { startFeishuTurnCarrier } from './feishu/streamingText.js';
 export type { FeishuStreamingDeps, FeishuTurnCarrier } from './feishu/streamingText.js';
 export type { FeishuIMOptions } from './feishu/index.js';
 export {
+  requestAppRegistration as requestFeishuAppRegistration,
+  pollAppRegistration as pollFeishuAppRegistration,
+} from './feishu/appRegistration.js';
+export type {
+  AppRegistrationBeginResult as FeishuAppRegistrationBegin,
+  AppRegistrationPollResult as FeishuAppRegistrationPoll,
+  AppRegistrationSuccessResult as FeishuAppRegistrationSuccess,
+} from './feishu/appRegistration.js';
+export {
   decodeLaneUserId as decodeFeishuLaneUserId,
   encodeLaneUserId as encodeFeishuLaneUserId,
 } from './feishu/codec.js';
@@ -60,6 +94,7 @@ export type {
 export { FeishuApiError } from './feishu/outbound.js';
 export type { FeishuApiMethod, FeishuChatMembersPage } from './feishu/outbound.js';
 export type { AttachmentRef as FeishuAttachmentRef } from './feishu/incomingContent.js';
+export { FEISHU_MERGE_FORWARD_PLACEHOLDER } from './feishu/incomingContent.js';
 export type { DownloadResult as FeishuDownloadResult } from './feishu/attachmentDownloader.js';
 
 export { DiscordIM, createDiscordIM } from './discord/index.js';
@@ -102,8 +137,14 @@ export type {
   TelegramOutboundMediaKind,
 } from './telegram/index.js';
 export { TELEGRAM_OUTBOUND_MEDIA } from './telegram/index.js';
-export { TelegramApiError } from './telegram/api.js';
-export type { TelegramApiClient, TgChatMemberUpdated, TgMessage } from './telegram/api.js';
+export { createTelegramApiClient, TelegramApiError } from './telegram/api.js';
+export type {
+  TelegramApiClient,
+  TgChatMemberUpdated,
+  TgExternalReplyInfo,
+  TgMessage,
+  TgMessageOrigin,
+} from './telegram/api.js';
 export { TELEGRAM_DEFAULT_BEHAVIOR } from './telegram/index.js';
 export type { TelegramBehaviorConfig } from './telegram/index.js';
 export { TELEGRAM_PERSONAL_CAPABILITIES } from './telegram/presentationCapabilities.js';
@@ -141,6 +182,26 @@ export type {
 } from './telegram/messageLifecycle.js';
 export { WecomIM, createWecomIM } from './wecom/index.js';
 export type { WecomConfigState, WecomIMOptions } from './wecom/index.js';
+export {
+  requestWecomAppRegistration,
+  pollWecomAppRegistration,
+  buildWecomQrPageUrl,
+  defaultWecomHttpGetJson,
+  wecomPlatformCode,
+} from './wecom/appRegistration.js';
+export type {
+  WecomAppRegistrationBeginResult,
+  WecomAppRegistrationPollResult,
+  WecomAppRegistrationSuccessResult,
+  WecomHttpGetJson,
+} from './wecom/appRegistration.js';
+export {
+  buildWecomTemplateCard,
+  parseWecomButtonKey,
+  stripMarkdownForWecomCard,
+  WECOM_CARD_MAX_BUTTONS,
+  WECOM_CARD_PAGE_SIZE,
+} from './wecom/cards.js';
 export {
   decodeWecomLane,
   encodeWecomGroupLane,

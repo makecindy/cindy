@@ -114,6 +114,7 @@ export async function writeModelImageInputOverride(
   targets: readonly ModelPriceOverrideTarget[],
   value: boolean | null,
   refresh: () => Promise<void>,
+  options?: { assertWritable?: () => void },
 ): Promise<void> {
   const file = ownerScopedUserDataPath('model-catalog-overrides.json');
   const generation = ownerGeneration();
@@ -121,6 +122,7 @@ export async function writeModelImageInputOverride(
   let previous: ModelCatalogOverrides['patches'] = {};
   let written: ModelCatalogOverrides['patches'] = {};
   await store.updateAtomic((current) => {
+    options?.assertWritable?.();
     previous = current.value.patches;
     const patches = structuredClone(previous);
     for (const target of targets) {
@@ -158,16 +160,25 @@ export async function writeModelImageInputOverride(
   try {
     await refresh();
   } catch (error) {
-    // Roll back in the original account even if the active owner changed while refreshing.
-    await createStore(() => file).updateAtomic((current) => {
-      const patches = { ...current.value.patches };
-      for (const key of keys) {
-        if (JSON.stringify(patches[key]) !== JSON.stringify(written[key])) continue;
-        if (previous[key]) patches[key] = previous[key];
-        else delete patches[key];
-      }
-      return { patches };
-    });
+    // Roll back in the original account even if the active owner changed while refreshing,
+    // unless a profile hold forbids writing to the shared profile.
+    try {
+      await createStore(() => file).updateAtomic((current) => {
+        options?.assertWritable?.();
+        const patches = { ...current.value.patches };
+        for (const key of keys) {
+          if (JSON.stringify(patches[key]) !== JSON.stringify(written[key])) continue;
+          if (previous[key]) patches[key] = previous[key];
+          else delete patches[key];
+        }
+        return { patches };
+      });
+    } catch (rollbackError) {
+      log.warn('model image input rollback failed', {
+        error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
+      });
+      throw error;
+    }
     if (ownerGeneration() === generation) {
       try {
         await refresh();

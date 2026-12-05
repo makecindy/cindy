@@ -1,7 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState } from "react-native";
 import type { GhostHarnessUsage } from "@cindy/plugin-protocol";
 import type { ProviderView } from "@cindy/model-providers/registry";
+import {
+  effectivePluginWindowMinutes,
+  pickPluginEngineWeeklyQuota,
+} from "@cindy/maker-shared/plugin-engine-quota";
 import { isCodexBucketStale } from "@cindy/maker-shared/codex-usage-buckets";
 import type { MobileCodexRateLimitsResult } from "@cindy/maker-shared/device-link-contract";
 import {
@@ -9,17 +13,26 @@ import {
   subscriptionQuotaAccounts,
   subscriptionQuotaOverview,
 } from "@cindy/maker-shared/subscription-selection";
+import { isSharedTaskPeer } from "@cindy/device-link";
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from "@/auth/authOwnerGeneration";
 import { isProviderShareAgentDeviceId } from "./providerShareAgentDevice";
 import {
+  hasCachedPluginEngineCatalogue,
   isPluginEngineSelectable,
+  loadPluginEngines,
+  normalizePluginEngines,
+  pluginEngineChoiceKey,
+  pluginEngineReportsUsage,
   pluginUsageReader,
+  usePluginEngineCacheVersion,
   type MobilePluginEngine,
 } from "./pluginEngines";
 import {
   useDeviceLink,
   subscribeRemoteSubscriptionAccountsChanged,
 } from "@/device-link/DeviceLinkContext";
+import type { BalanceAccountUsage } from "@cindy/maker-shared/mixed-balance";
+import type { BalancePool } from "./mobileMixedBalance";
 import {
   mobileQuotaSource,
   mobileWeeklyQuota,
@@ -32,6 +45,8 @@ type QuotaValue = {
   raw: unknown;
   accountIdentity?: string | null;
   members?: QuotaValue[];
+  /** The whole account pool of this provider as read (paused accounts included): mixed balances average over it. */
+  pool?: BalancePool;
 };
 type QuotaValues = Record<string, QuotaValue>;
 type PickerPool = {
@@ -47,9 +62,35 @@ type PickerPool = {
     limit: number;
     identity?: string;
     plan?: string;
+    /** Host-verified login digest; the same login listed twice counts once. Older hosts omit it. */
+    accountKey?: string;
     usage?: { claude?: unknown; codex?: { buckets: Record<string, unknown> } };
   }[];
 };
+
+/**
+ * What mixed balances need of one provider's accounts (mobileMixedBalance.ts): a pool read keeps every
+ * account; a single-account read (no pool on that computer) counts as a pool of one.
+ */
+function balancePoolOfValue(value: QuotaValue | undefined, now: number): BalancePool | undefined {
+  if (!value) return undefined;
+  if (value.pool) return value.pool;
+  if (value.raw === null || value.raw === undefined) return undefined;
+  const identity = value.accountIdentity?.trim() || undefined;
+  if (value.source === "claude")
+    return { accounts: [{ identity, usage: { claude: value.raw as NonNullable<BalanceAccountUsage["claude"]> } }] };
+  if (value.source === "codex") {
+    const data = value.raw as MobileCodexRateLimitsResult;
+    if (!data.rateLimits) return undefined;
+    const buckets = (data.rateLimitsByLimitId ?? {
+      [data.rateLimits.limitId ?? "codex"]: data.rateLimits,
+    }) as NonNullable<BalanceAccountUsage["codex"]>["buckets"];
+    return { accounts: [{ identity, usage: { codex: { buckets } } }] };
+  }
+  // xAI reports one weekly figure and no per-window usage.
+  const weekly = mobileWeeklyQuota(value.source, value.raw, now);
+  return weekly ? { accounts: [{ identity, left: weekly.remaining }] } : undefined;
+}
 
 /** Compare time-dependent presentation per account/bucket, never per model row. */
 function quotaTimeKey(values: QuotaValues, now: number): string {
@@ -87,22 +128,35 @@ function quotaTimeKey(values: QuotaValues, now: number): string {
   );
 }
 
-/** Compare time-dependent presentation for plugin engine windows (expiry and countdown). */
+/** Compare time-dependent presentation for plugin engine windows (expiry, countdown, and reset-soon). */
 function pluginQuotaTimeKey(
   values: Readonly<Record<string, GhostHarnessUsage>>,
   now: number,
 ): string {
   return JSON.stringify(
-    Object.entries(values).map(([providerId, usage]) => [
-      providerId,
-      (usage.windows ?? [])
-        .filter((row) => !row.resetsAt || row.resetsAt > now)
-        .map((row) => [
-          row.label,
-          Math.round(row.remainingPercent),
-          row.resetsAt ? quotaCountdown(row.resetsAt / 1000, now) : null,
-        ]),
-    ]),
+    Object.entries(values).map(([providerId, usage]) => {
+      const overview = pickPluginEngineWeeklyQuota(usage, now);
+      const primary = overview.primary;
+      const primaryResetsAt = primary?.resetsAt ? primary.resetsAt / 1000 : null;
+      return [
+        providerId,
+        primary
+          ? subscriptionQuotaOverview(
+              [{ remaining: Math.round(primary.remainingPercent), resetsAt: primaryResetsAt }],
+              now,
+            ).reset
+          : null,
+        (usage.windows ?? [])
+          .filter((row) => !row.resetsAt || row.resetsAt > now)
+          .map((row) => [
+            row.label,
+            Math.round(row.remainingPercent),
+            row.resetsAt
+              ? quotaCountdown(row.resetsAt / 1000, now, undefined, effectivePluginWindowMinutes(row))
+              : null,
+          ]),
+      ];
+    }),
   );
 }
 
@@ -305,15 +359,28 @@ export function useMobileModelQuotas(
                   };
                 };
                 const members = subscriptionQuotaAccounts(pool);
-                values[key] =
-                  account && (pool.boundAccountId || members.length <= 1)
+                const balancePool: BalancePool = {
+                  accounts: pool.accounts.map((member) => ({
+                    ...(typeof member.id === "string" ? { id: member.id } : {}),
+                    paused: member.paused === true,
+                    status: member.status,
+                    running: member.running,
+                    ...(member.identity?.trim() ? { identity: member.identity.trim() } : {}),
+                    ...(typeof member.accountKey === "string" && member.accountKey ? { accountKey: member.accountKey } : {}),
+                    ...(member.usage ? { usage: member.usage as BalanceAccountUsage } : {}),
+                  })),
+                };
+                values[key] = {
+                  ...(account && (pool.boundAccountId || members.length <= 1)
                     ? accountValue(account)
                     : {
                         source,
                         raw: null,
                         accountIdentity: null,
                         members: members.map(accountValue),
-                      };
+                      }),
+                  pool: balancePool,
+                };
                 return;
               }
             }
@@ -417,12 +484,19 @@ export function useMobileModelQuotas(
       },
     ]),
   );
+  const stored = state?.binding === binding ? state.values : undefined;
+  /** Accounts of one provider for mixed balances; null device means the task's own computer. */
+  const balancePoolOf = useCallback((targetDeviceId: string | null, providerId: string) =>
+    balancePoolOfValue(stored?.[quotaKey(targetDeviceId ?? deviceId, providerId)], now), [stored, deviceId, now]);
   return {
     quotas,
     pluginEngineQuotas,
     now,
     quotaOf: (targetDeviceId: string, providerId: string) =>
       quotas[quotaKey(targetDeviceId, providerId)],
+    /** The first read of this set of accounts has returned (or there is nothing to read). */
+    poolsReady: sources === "[]" || stored !== undefined,
+    balancePoolOf,
   };
 }
 
@@ -438,11 +512,56 @@ function useMobilePluginEngineQuotas(
   engines: readonly MobilePluginEngine[] | undefined,
 ): Readonly<Record<string, GhostHarnessUsage>> {
   const { invoke, status, connectionEpoch } = useDeviceLink();
+  usePluginEngineCacheVersion();
   const deviceId = (JSON.parse(scope) as [string, string])[1];
-  const reporting = (engines ?? []).filter(
-    (engine) => engine.reportsUsage === true && isPluginEngineSelectable(engine),
+  // `maker:model-catalog:read` strips `reportsUsage` from remote engines so account usage is
+  // always read directly from the owning computer. Read each same-account computer's direct
+  // catalogue once (reusing the shared plugin-engine cache) to learn which engines report usage;
+  // shares never expose account usage.
+  const unknownRemoteDevices = JSON.stringify(
+    [
+      ...new Set(
+        (engines ?? []).flatMap((engine) =>
+          engine.deviceId
+          && engine.reportsUsage !== true
+          && isPluginEngineSelectable(engine)
+          && !isProviderShareAgentDeviceId(engine.deviceId)
+          && !isSharedTaskPeer(engine.deviceId)
+          && !hasCachedPluginEngineCatalogue(engine.deviceId)
+            ? [engine.deviceId]
+            : [],
+        ),
+      ),
+    ],
   );
-  const targets = JSON.stringify(reporting.map((engine) => [engine.providerId, engine.key]));
+  useEffect(() => {
+    if (!visible || status !== "online" || unknownRemoteDevices === "[]") return;
+    const owner = getMobileAuthOwner();
+    if (!owner.accountId) return;
+    const remoteDeviceIds = JSON.parse(unknownRemoteDevices) as string[];
+    for (const targetDeviceId of remoteDeviceIds) {
+      void loadPluginEngines(targetDeviceId, {
+        listPluginEngines: async () =>
+          normalizePluginEngines(await invoke<unknown>(targetDeviceId, "maker:list-plugin-engines", [])),
+        refreshPluginEngines: async () => undefined,
+      });
+    }
+  }, [visible, status, connectionEpoch, unknownRemoteDevices, invoke]);
+
+  const reporting = (engines ?? []).filter(
+    (engine) =>
+      pluginEngineReportsUsage(engine)
+      && isPluginEngineSelectable(engine)
+      && !isProviderShareAgentDeviceId(engine.deviceId || deviceId)
+      && !isSharedTaskPeer(engine.deviceId || deviceId),
+  );
+  const targets = JSON.stringify(
+    reporting.map((engine) => [
+      pluginEngineChoiceKey(engine),
+      engine.deviceId || deviceId,
+      engine.key,
+    ]),
+  );
   const binding = JSON.stringify([scope, visible, status, connectionEpoch, targets]);
   const [state, setState] = useState<{
     binding: string;
@@ -450,32 +569,32 @@ function useMobilePluginEngineQuotas(
   }>();
 
   useEffect(() => {
-    if (!visible || status !== "online" || targets === "[]" || isProviderShareAgentDeviceId(deviceId)) return;
+    if (!visible || status !== "online" || targets === "[]") return;
     const owner = getMobileAuthOwner();
     if (!owner.accountId) return;
     let active = true;
-    const items = JSON.parse(targets) as [string, string][];
+    const items = JSON.parse(targets) as [string, string, string][];
     void Promise.all(
-      items.map(async ([providerId, key]) => {
-        const usage = await pluginUsageReader.read(owner, deviceId, key, () =>
+      items.map(async ([choiceKey, targetDeviceId, key]) => {
+        const usage = await pluginUsageReader.read(owner, targetDeviceId, key, () =>
           isMobileAuthOwnerCurrent(owner)
-            ? invoke<unknown>(deviceId, "maker:get-plugin-engine-usage", [key])
+            ? invoke<unknown>(targetDeviceId, "maker:get-plugin-engine-usage", [key])
             : undefined,
         ).result;
-        return [providerId, usage] as const;
+        return [choiceKey, usage] as const;
       }),
     ).then((entries) => {
       if (!active || !isMobileAuthOwnerCurrent(owner)) return;
       const values: Record<string, GhostHarnessUsage> = {};
-      for (const [providerId, usage] of entries) {
-        if (usage) values[providerId] = usage;
+      for (const [choiceKey, usage] of entries) {
+        if (usage) values[choiceKey] = usage;
       }
       setState({ binding, values });
     });
     return () => {
       active = false;
     };
-  }, [binding, deviceId, invoke]);
+  }, [binding, invoke]);
 
   return state?.binding === binding ? state.values : EMPTY_PLUGIN_QUOTAS;
 }

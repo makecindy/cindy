@@ -1,4 +1,5 @@
 import { subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { getColdStartValue, putColdStartValue } from './mobileColdStartCache';
 import type { NewSessionAgentKind, NewSessionRuntime } from './newSession';
 
 export interface NewSessionHostDefaults {
@@ -9,17 +10,21 @@ export interface NewSessionHostDefaults {
 // Display/default-selection snapshots only. Provider availability and submission
 // still use the live catalog. Refresh on each visit without hiding cached values.
 const cache = new Map<string, NewSessionHostDefaults>();
-subscribeMobileAuthOwner(() => cache.clear());
+export const clearNewSessionHostDefaults = () => cache.clear();
+subscribeMobileAuthOwner(clearNewSessionHostDefaults);
 
 export function getNewSessionHostDefaults(deviceId: string): NewSessionHostDefaults | null {
-  return cache.get(deviceId) ?? null;
+  const cached = cache.get(deviceId);
+  if (cached) return cached;
+  const byAgent = getColdStartValue('defaults', deviceId);
+  return byAgent ? { deviceId, byAgent } : null;
 }
 
 export function cacheNewSessionHostDefaults(
   next: NewSessionHostDefaults,
   expected: NewSessionHostDefaults | null,
 ): NewSessionHostDefaults {
-  const current = getNewSessionHostDefaults(next.deviceId);
+  const current = cache.get(next.deviceId);
   // Only the engines changed during this read outrank its response. A manual
   // Codex choice must not discard fresh Pi/Claude defaults from the same read.
   const byAgent = { ...next.byAgent };
@@ -31,14 +36,15 @@ export function cacheNewSessionHostDefaults(
     }
   }
   const merged = { ...next, byAgent };
+  putColdStartValue('defaults', next.deviceId, byAgent);
   cache.set(next.deviceId, merged);
   return merged;
 }
 
 export function rememberNewSessionHostRuntime(deviceId: string, runtime: NewSessionRuntime): void {
-  const current = cache.get(deviceId);
-  cache.set(deviceId, {
+  const current = getNewSessionHostDefaults(deviceId);
+  cacheNewSessionHostDefaults({
     deviceId,
     byAgent: { ...current?.byAgent, [runtime.agentKind]: runtime },
-  });
+  }, current);
 }
