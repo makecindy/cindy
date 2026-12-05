@@ -1,0 +1,32 @@
+---
+title: "Start tasks from a chat app"
+description: "Connect a channel in IM bot settings and test a first message."
+sidebar:
+  order: 1
+sources:
+  - "apps/desktop/src/renderer/components/settings/ImBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/HookConnectionsSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
+  - "apps/desktop/src/main/im/wechat/taskStore.ts"
+  - "apps/desktop/src/main/localDb/worker/opHandlers/wechatTx.ts"
+verified: 2026-12-05
+verifiedRevision: c3658501cd87f2d716bfb002fc5ff67e91b3dc65
+---
+
+Open the desktop IM bot settings and select your platform. Available connection methods depend on the account, edition and service configuration.
+
+| Platform | Get connected |
+| --- | --- |
+| Slack | Open the workspace connection and confirm the workspace and account in the browser. |
+| WeChat | Use the QR flow shown on the WeChat card and confirm on the phone. |
+| Feishu / Lark | Select the service and use the QR setup when offered, or enter your own app's App ID and App Secret. |
+| DingTalk / WeCom | For a personal bot, follow the platform setup guide and enter the credentials in the settings form. |
+| Telegram / Discord | Create a bot, enter its Bot Token in the form and specify the user allowed to start tasks when prompted. |
+
+Save the connection, then send the bot a direct message such as “Reply: connected.” Once it replies, invite it into the intended group and use the group's configured activation method.
+
+## What if a queued WeChat message expires?
+
+WeChat messages for the same task wait while the previous message is being processed. If a message has not started processing within 30 minutes of receipt, Cindy sends you a WeChat notice and records the expiry in the original desktop task. Resend the message with its attachments. Cindy releases attachments staged for the expired message.

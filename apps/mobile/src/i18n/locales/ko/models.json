@@ -113,20 +113,29 @@
     "quotaUpdating": "잔여량 업데이트 대기",
     "quotaResetSoon": "곧 초기화",
     "quotaResetIn": "{{duration}} 후 초기화",
-    "quotaAverageHint": "주간 할당량 · 계정별 동일 가중 평균",
-    "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남을 수 있습니다. 24시간 이내는 노란색, 6시간 이내는 빨간색입니다.",
+    "quotaAverageHint": "주간 할당량 · 플랜 용량 기준 가중 평균",
+    "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남습니다. 마음껏 사용하세요.",
     "mixed": {
       "current": "사용 중",
       "sources": "전체 소스",
-      "expiringShort": "곧 만료",
-      "expiringTitle_one": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
-      "expiringTitle_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
+      "expiringShort": "마음껏 사용",
+      "expiringTitle_one": "할당량 {{count}}개가 곧 다시 채워집니다. 마음껏 사용하세요",
+      "expiringTitle_other": "할당량 {{count}}개가 곧 다시 채워집니다. 마음껏 사용하세요",
       "expiringMore_one": "{{count}}개 더",
       "expiringMore_other": "{{count}}개 더",
-      "expiringHint": "초기화되면 남지 않습니다. 지금 더 사용하세요.",
       "memberNote": "{{name}}: {{note}}",
       "off": "사용 안 함",
-      "unreadable": "잔여량을 읽을 수 없습니다"
+      "unreadable": "잔여량을 읽을 수 없습니다",
+      "cycleRemaining": "주기 남은 비율 {{percent}}%",
+      "tokensRemaining": "약 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "보정됨 약 {{remaining}} tokens",
+      "recoveryTitle": "다음 회복 예정",
+      "recoveryKindUnlock": "해제",
+      "recoveryKindRefill": "초기화",
+      "recoveryWaveTokens": "약 {{tokens}} tokens",
+      "memberShare": "비중 {{percent}}%",
+      "expiringTotal": "전체의 {{percent}}%",
+      "expiringTotalTokens": "전체의 {{percent}}% · 약 {{tokens}} tokens"
     },
     "brandTabs": "제조사별 필터"
   },
@@ -174,7 +183,9 @@
       "autoBalance": "다른 소스의 여유가 부족하거나 사용 중이어서 분산 선택",
       "autoBalanceQuota": "여유 할당량과 부하를 고려해 우선 선택({{left}}% 남음)",
       "lessBusy": "다른 소스가 작업 실행 중이어서 여유 있는 이 소스를 먼저 사용",
-      "paygFallback": "구독 및 공유 소스를 사용할 수 없어 종량제 소스로 대체"
+      "paygFallback": "주력 및 예비 소스를 사용할 수 없어 종량제 폴백 소스를 사용",
+      "secondaryFallback": "주력 소스를 사용할 수 없거나 여유가 부족해 예비 소스를 사용",
+      "tierFallback": "주력 및 예비 소스를 사용할 수 없어 폴백 소스를 사용"
     },
     "picker": {
       "switched": "'{{name}}'에서 이 작업을 {{model}}(으)로 바꿨습니다",
@@ -186,8 +197,10 @@
       "detached": "스마트 라우팅 관리를 해제했습니다. 현재 모델을 유지합니다.",
       "autoTab": "자동",
       "routeDefault": "경로 기본",
-      "taskEffortHint": "이 작업에만 적용되며 경로 “{{name}}” 기본값은 유지됩니다",
-      "draftEffortHint": "이 새 작업에만 적용되며 경로 “{{name}}” 기본값은 유지됩니다"
+      "followRoute": "경로 따르기",
+      "taskEffortHint": "이 작업만",
+      "draftEffortHint": "이 작업만",
+      "customEffort": "사용자 지정"
     },
     "anotherDevice": "다른 컴퓨터",
     "sourceRouteTitle_one": "{{name}} · 스마트 라우트({{count}}개 소스)",

@@ -1,7 +1,9 @@
-import Store from 'electron-store';
 import { validateGhostRecommendations, type GhostRecommendation } from '@cindy/plugin-protocol';
 import { ownerScopedUserDataPath } from '../appSessionState.js';
 import { isArchiveInstanceKey, isGhostInstanceId } from '../../shared/pluginIdentity.js';
+import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
+import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
+import { assertGhostPrefsWritable } from './ghostPreferenceRelocation.js';
 
 interface Entry {
   id: string;
@@ -13,24 +15,11 @@ interface Entry {
 interface Shape {
   entries: Entry[];
 }
-let instance: Store<Shape> | undefined;
-let directory: string | undefined;
-function store(): Store<Shape> {
-  const current = ownerScopedUserDataPath();
-  if (!instance || directory !== current) {
-    instance = new Store<Shape>({
-      name: 'ghost-recommendations',
-      cwd: current,
-      defaults: { entries: [] },
-      clearInvalidConfig: true,
-    });
-    directory = current;
-  }
-  return instance;
-}
 
-export function readGhostRecommendationEntries(): Entry[] {
-  const raw: unknown = store().get('entries');
+const DEFAULTS: Shape = { entries: [] };
+const log = desktopMakerLogger.child('ghost-recommendations');
+
+function normalizeEntries(raw: unknown): Entry[] {
   if (!Array.isArray(raw)) return [];
   return raw.flatMap((entry): Entry[] => {
     if (!entry || typeof entry.id !== 'string' ||
@@ -52,11 +41,35 @@ export function readGhostRecommendationEntries(): Entry[] {
   });
 }
 
+const store = createOverrideSettingsFile<Shape>({
+  filePath: () => ownerScopedUserDataPath('ghost-recommendations.json'),
+  defaults: DEFAULTS,
+  normalize: (raw) => ({
+    entries: normalizeEntries((raw as { entries?: unknown } | null)?.entries),
+  }),
+  log,
+  label: 'ghost-recommendations',
+  preserveUnreadableFile: true,
+  // Recommendation prompts are user-visible content; keep only load metadata.
+  logLoadedValue: false,
+  logReadErrorDetails: false,
+});
+
+export function readGhostRecommendationEntries(): Entry[] {
+  store.invalidateIfChanged();
+  return normalizeEntries(store.read().entries);
+}
+
 function update(id: string, patch: Partial<Entry>): void {
   if (!isGhostInstanceId(id) && !isArchiveInstanceKey(id)) throw new Error('Invalid plugin identity');
+  assertGhostPrefsWritable('ghost-recommendations.json');
   const entries = readGhostRecommendationEntries();
   const previous = entries.find((e) => e.id === id);
-  store().set('entries', [...entries.filter((e) => e.id !== id), { ...previous, ...patch, id }]);
+  const merged: Entry = { ...previous, ...patch, id };
+  if (merged.installedAt === undefined) delete merged.installedAt;
+  if (merged.addedAt === undefined) delete merged.addedAt;
+  if (merged.items === undefined) delete merged.items;
+  store.writePatch({ entries: [...entries.filter((e) => e.id !== id), merged] }, { preserveDefaults: true });
 }
 
 /** Caller derives identity from the live sandbox binding, never from author payload. */
@@ -92,10 +105,10 @@ export function consumeGhostRecommendationPriority(id: string): void {
 }
 
 export function forgetGhostRecommendations(id: string): void {
-  store().set(
-    'entries',
-    readGhostRecommendationEntries().filter((e) => e.id !== id),
-  );
+  assertGhostPrefsWritable('ghost-recommendations.json');
+  store.writePatch({
+    entries: readGhostRecommendationEntries().filter((e) => e.id !== id),
+  }, { preserveDefaults: true });
 }
 
 function isStoredPluginIdentity(id: string): boolean {
@@ -108,13 +121,13 @@ export function relocateGhostRecommendations(fromId: string, toId: string): void
   if (!isStoredPluginIdentity(fromId) || !isStoredPluginIdentity(toId)) {
     throw new Error('Invalid plugin identity');
   }
+  assertGhostPrefsWritable('ghost-recommendations.json');
   const entries = readGhostRecommendationEntries();
   if (!entries.some((entry) => entry.id === fromId)) return;
   if (entries.some((entry) => entry.id === toId)) {
     throw new Error('recommendation destination already exists');
   }
-  store().set(
-    'entries',
-    entries.map((entry) => (entry.id === fromId ? { ...entry, id: toId } : entry)),
-  );
+  store.writePatch({
+    entries: entries.map((entry) => (entry.id === fromId ? { ...entry, id: toId } : entry)),
+  }, { preserveDefaults: true });
 }

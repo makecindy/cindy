@@ -74,17 +74,8 @@ import { createSessionContextBudget } from '../../desktop/src/main/maker-host/se
 import { getActiveCatalog, setActiveCatalog } from '../../desktop/src/main/maker-host/active-catalog.ts';
 import { writeMemorySetting } from '../../desktop/src/main/maker-host/memory-settings-store.ts';
 import { createForkOrchestration } from '../../desktop/src/main/maker-orchestration/forkCore.ts';
+import { getDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
 import { MAKER_INVOKE } from '../../desktop/src/main/maker-ipc/channels.ts';
-
-const waitFor = async (predicate, label, timeoutMs = 4000) => {
-  const start = Date.now();
-  while (!predicate()) {
-    if (Date.now() - start > timeoutMs) {
-      throw new Error(`Timed out waiting for ${label}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-};
 
 async function createObservabilityFixture(t) {
   const sharedProfile = process.env.XDT_OFFICIAL_SHARED_PROFILE;
@@ -349,6 +340,7 @@ async function createObservabilityFixture(t) {
   let onFinishSideChatArchive = null;
   let onRestoreClaudeForContextUsage = null;
   let onCreateSession = null;
+  let onProfileHoldCheck = null;
   let ccTurnRunning = false;
   let held = null;
 
@@ -535,7 +527,20 @@ async function createObservabilityFixture(t) {
 
   const relay = await startClassicDeviceLinkRelay({ devices: ['host', 'desktop'] });
   t.after(() => relay.close());
-  const createWebSocket = (address, headers) => new WebSocket(address, { headers });
+  const hostOnlineWaiters = [];
+  const createWebSocket = (address, headers) => {
+    const ws = new WebSocket(address, { headers });
+    if (headers?.authorization === 'Bearer synthetic-host') {
+      ws.on('message', () => {
+        queueMicrotask(() => {
+          if (host.state().status === 'online') {
+            while (hostOnlineWaiters.length) hostOnlineWaiters.shift()();
+          }
+        });
+      });
+    }
+    return ws;
+  };
 
   const host = createHostDeviceLink({
     profileDir: profile,
@@ -558,7 +563,10 @@ async function createObservabilityFixture(t) {
     setExtraDirs: async () => [],
     isSessionClaimed: async () => false,
     disableShareAvailability: async () => {},
-    profileHold: () => held,
+    profileHold: () => {
+      onProfileHoldCheck?.();
+      return held;
+    },
     createWebSocket,
     makerObservability: {
       getLiveSession: (id) => maker.getSession(id),
@@ -593,9 +601,33 @@ async function createObservabilityFixture(t) {
   });
 
   const pushes = [];
+  const pushWaiters = new Set();
+  const waitForPush = (predicate) => {
+    if (predicate()) return Promise.resolve();
+    return new Promise((resolve) => {
+      const notify = () => {
+        if (!predicate()) return;
+        pushWaiters.delete(notify);
+        resolve();
+      };
+      pushWaiters.add(notify);
+    });
+  };
+  const waitForHub = (predicate) => {
+    if (predicate()) return Promise.resolve();
+    return new Promise((resolve) => {
+      const off = hub.subscribe(() => {
+        if (predicate()) {
+          off();
+          resolve();
+        }
+      });
+    });
+  };
   desktop.onFrame((frame) => {
     if (frame.kind === 'push' && frame.payload && typeof frame.payload === 'object') {
       pushes.push(frame.payload);
+      for (const notify of [...pushWaiters]) notify();
     }
   });
 
@@ -604,10 +636,21 @@ async function createObservabilityFixture(t) {
     await host.stop();
   });
 
+  const hostOnline = new Promise((resolve) => {
+    hostOnlineWaiters.push(resolve);
+  });
   await host.setEnabled(true);
-  await waitFor(() => host.state().status === 'online', 'host online');
+  if (host.state().status !== 'online') await hostOnline;
+  const desktopOnline = new Promise((resolve) => {
+    const off = desktop.onStatusChange((status) => {
+      if (status === 'online') {
+        off();
+        resolve();
+      }
+    });
+  });
   desktop.start();
-  await waitFor(() => desktop.getStatus() === 'online', 'desktop online');
+  if (desktop.getStatus() !== 'online') await desktopOnline;
   await desktop.openLink('host', {
     controllerName: 'desktop',
     protocolVersion: PROTOCOL_VERSION,
@@ -625,6 +668,8 @@ async function createObservabilityFixture(t) {
     inputQueue,
     invoke,
     pushes,
+    waitForPush,
+    waitForHub,
     compactCalls,
     sentTurns,
     archiveCleanups,
@@ -641,6 +686,9 @@ async function createObservabilityFixture(t) {
     },
     setCreateSessionHook(hook) {
       onCreateSession = hook;
+    },
+    setProfileHoldCheckHook(hook) {
+      onProfileHoldCheck = hook;
     },
     setHeld(reason) {
       held = reason;
@@ -805,9 +853,8 @@ test('compaction, budget, side-chat create, and linked side-chat archive handle 
   assert.equal(createdSideChat.result.id, childId);
   assert.equal(createdSideChat.result.source, 'side-chat');
   assert.equal(createdSideChat.result.parentSessionId, 'sess-cc');
-  await waitFor(
+  await f.waitForPush(
     () => f.pushes.some((p) => p.channel === 'local-db:sessions:created' && p.payload?.id === childId),
-    'side-chat created push',
   );
 
   const badChildId = await f.invoke(MAKER_INVOKE.SIDE_CHAT, [
@@ -844,7 +891,7 @@ test('compaction, budget, side-chat create, and linked side-chat archive handle 
     .limit(1);
   assert.equal(archivedRow.status, 'archived');
   assert.equal(archivedRow.sideChatClosePending, false);
-  await waitFor(
+  await f.waitForPush(
     () =>
       f.pushes.some(
         (p) =>
@@ -852,7 +899,6 @@ test('compaction, budget, side-chat create, and linked side-chat archive handle 
           p.payload?.sessionId === 'side-promoted' &&
           p.payload?.patch?.status === 'archived',
       ),
-    'linked side-chat archived push',
   );
 
   // Idempotent second call returns the archived session without running cleanup again.
@@ -1045,9 +1091,18 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
   const pendingColdUsage = f.invoke(MAKER_INVOKE.GET_CONTEXT_USAGE, ['sess-cc-cold', { agentKind: 'claude-code' }]);
   await coldRestoreReady;
 
+  let budgetInvokeEntered;
+  const budgetInvokeReady = new Promise((resolve) => { budgetInvokeEntered = resolve; });
+  f.setProfileHoldCheckHook(() => {
+    if (getDeviceLinkInvokeContext()?.channel === MAKER_INVOKE.SET_CONTEXT_WINDOW_BUDGET) {
+      budgetInvokeEntered();
+    }
+  });
   const pendingBudgetInvoke = f.invoke(MAKER_INVOKE.SET_CONTEXT_WINDOW_BUDGET, ['sess-cc', 333_333]);
-  // Give the invoke time to reach the Host and wait on the route lock, then revoke the controller.
-  await new Promise((resolve) => setTimeout(resolve, 40));
+  // Wait deterministically until the invoke reaches the Host handler and queues behind the route lock.
+  await budgetInvokeReady;
+  await Promise.resolve();
+  f.setProfileHoldCheckHook(null);
   await f.host.revoke('desktop');
   releaseLock();
   releaseColdRestore();
@@ -1064,9 +1119,9 @@ test('review fixes: review budget lock, revoked queued /compact, revoked lock-wa
   // Now let the busy turn end so the coordinator drains the queued /compact; revocation must block dispatch.
   f.setCcTurnRunning(false);
   f.inputQueue.orcaCoordinator().setInteractionLock('sess-cc', 'active-turn', false);
-  await waitFor(
-    () => !f.inputQueue.hasPendingQueuedWork('sess-cc'),
-    'queued compact drained and rejected',
+  await f.waitForHub(
+    () => !f.inputQueue.hasPendingQueuedWork('sess-cc')
+      && Boolean(f.inputQueue.orcaCoordinator().getProjection('sess-cc')?.error),
   );
   const afterDrainProjection = f.inputQueue.orcaCoordinator().getProjection('sess-cc');
   assert.match(afterDrainProjection.error ?? '', /AUTHORIZATION_EXPIRED|PERMISSION_DENIED/);
@@ -1132,6 +1187,8 @@ test('round-3 fixes: mid-startup cold restore cleanup, endTeam persistRole:false
   });
 
   let phase2Count = 0;
+  let firstArchiveInPhase2;
+  const firstArchiveReachedPhase2 = new Promise((resolve) => { firstArchiveInPhase2 = resolve; });
   let bothInPhase2;
   const phase2Barrier = new Promise((resolve) => { bothInPhase2 = resolve; });
   let roleRightAfterEndTeam = null;
@@ -1141,6 +1198,7 @@ test('round-3 fixes: mid-startup cold restore cleanup, endTeam persistRole:false
       await endTeamWithDeferredRole(sessionId, assertCurrent, true, false);
       const [midRow] = await f.database.drizzle.select().from(sessions).where(eq(sessions.id, sessionId)).limit(1);
       roleRightAfterEndTeam = midRow.orcaRole;
+      firstArchiveInPhase2();
       await phase2Barrier;
     } else {
       bothInPhase2();
@@ -1152,7 +1210,7 @@ test('round-3 fixes: mid-startup cold restore cleanup, endTeam persistRole:false
     'side-promoted',
     { status: 'archived', archiveSideChatParentId: 'sess-cc' },
   ]);
-  await waitFor(() => phase2Count === 1, 'first archive reached phase 2');
+  await firstArchiveReachedPhase2;
   const archiveReq2 = f.invoke('local-db:sessions:patch-meta', [
     'side-promoted',
     { status: 'archived', archiveSideChatParentId: 'sess-cc' },
@@ -1168,11 +1226,10 @@ test('round-3 fixes: mid-startup cold restore cleanup, endTeam persistRole:false
   assert.equal(finalSideChat.status, 'archived');
   assert.equal(finalSideChat.sideChatClosePending, false);
   assert.equal(finalSideChat.orcaRole, null);
-  await waitFor(
+  await f.waitForPush(
     () => f.pushes
       .slice(pushesBeforeOverlap)
       .some((p) => p.channel === 'local-db:sessions:patched' && p.payload?.sessionId === 'side-promoted'),
-    'overlapping archive finalization broadcast',
   );
   const archiveBroadcasts = f.pushes
     .slice(pushesBeforeOverlap)
@@ -1193,9 +1250,9 @@ test('round-3 fixes: mid-startup cold restore cleanup, endTeam persistRole:false
   await f.database.drizzle.update(sessions).set({ agentKind: 'pi' }).where(eq(sessions.id, 'sess-cc'));
   f.setCcTurnRunning(false);
   f.inputQueue.orcaCoordinator().setInteractionLock('sess-cc', 'engine-switch-test', false);
-  await waitFor(
-    () => !f.inputQueue.hasPendingQueuedWork('sess-cc'),
-    'queued compact rejected after engine switch',
+  await f.waitForHub(
+    () => !f.inputQueue.hasPendingQueuedWork('sess-cc')
+      && Boolean(f.inputQueue.orcaCoordinator().getProjection('sess-cc')?.error),
   );
   const switchedProjection = f.inputQueue.orcaCoordinator().getProjection('sess-cc');
   assert.match(switchedProjection.error ?? '', /compact only supports claude-code sessions/);

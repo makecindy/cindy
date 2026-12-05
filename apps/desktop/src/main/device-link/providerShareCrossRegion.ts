@@ -17,6 +17,7 @@ import path from 'node:path';
 
 import { app } from 'electron';
 
+import { createPeerRestartClientObserver } from './peerRestartNotice.js';
 import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   PROVIDER_METADATA_TRUST_MS,
@@ -70,9 +71,15 @@ const ONLINE_WAIT_MS = 8_000;
 const MARKER_FILE = 'provider-share-regions.json';
 const GROUP_RECOVERY_INTERVAL_MS = 30_000;
 
+export interface CrossRegionPeerRestartEvent {
+  type: 'restarting' | 'recovered' | 'terminally-closed';
+  peer: string;
+}
+
 export interface CrossRegionEvents {
   changed(): void;
   catalogChanged?(agentDeviceId: string): void;
+  peerRestart?(event: CrossRegionPeerRestartEvent): void;
 }
 
 interface RegionState {
@@ -363,13 +370,14 @@ async function peerRequest(
   pathname: string,
   body: unknown,
   credential?: string,
+  preSend?: () => void,
 ): Promise<Record<string, unknown>> {
   let observedRetryAt: number | undefined;
   try {
     const value = await serverApiFetch<unknown>(`${API_PREFIX}${pathname}`, {
       method: 'POST',
       body,
-      baseUrl: base,
+      baseUrl: preSend ? () => { preSend(); return base; } : base,
       // 不带本区域 Access Token，也不因对方区域的 401 刷新或登出本区域账号。
       token: null,
       skipAutoRefresh: true,
@@ -556,8 +564,17 @@ function createClient(rt: Runtime, state: RegionState): DeviceLinkClient {
     },
     timing: { pingIntervalMs: 15_000 },
   });
+  const restartObserver = createPeerRestartClientObserver(
+    (event) => rt.events.peerRestart?.(event),
+    () => current(rt) && state.client === client,
+  );
+  client.onPeerStreamAccepted?.((peer) => {
+    restartObserver.onPeerStreamAccepted(peer);
+  });
   client.onFrame?.(frame => {
-    if (!current(rt) || state.client !== client || frame.kind !== 'push' || !frame.src) return;
+    if (!current(rt) || state.client !== client || !frame.src) return;
+    if (restartObserver.onFrame(frame)) return;
+    if (frame.kind !== 'push') return;
     noteHostOnline(rt, state, client, frame.src, true);
     const peer = parseProviderSharePeer(frame.src);
     const payload = frame.payload as { channel?: unknown };
@@ -948,7 +965,7 @@ function crossRegionClientStopped(client: DeviceLinkClient | null): boolean {
 }
 
 export async function crossRegionInvoke(peerKey: string, channel: string, args: unknown[], timeoutMs?: number,
-  options?: { preSend?: () => void; beforeDispatch?: () => void; liveProviderMetadata?: true; ownFreshness?: true }): Promise<InvokeResultPayload> {
+  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; liveProviderMetadata?: true; ownFreshness?: true }): Promise<InvokeResultPayload> {
   const rt = runtime;
   const peer = parseProviderSharePeer(peerKey);
   const state = peer ? stateForShare(peer.shareId) : null;
@@ -962,7 +979,7 @@ export async function crossRegionInvoke(peerKey: string, channel: string, args: 
     }
   };
   const preSend = () => { assertActive(); options?.preSend?.(); };
-  const sendOptions = { preSend, beforeDispatch: options?.beforeDispatch };
+  const sendOptions = { ...options, preSend };
   if (options?.liveProviderMetadata) return crossRegionInvokeLive(peerKey, channel, args, timeoutMs, sendOptions);
   return invokeProviderMetadataContinuity(peerKey, channel, args,
     () => crossRegionInvokeLive(peerKey, channel, args, timeoutMs, sendOptions),
@@ -971,7 +988,7 @@ export async function crossRegionInvoke(peerKey: string, channel: string, args: 
 }
 
 async function crossRegionInvokeLive(peerKey: string, channel: string, args: unknown[], timeoutMs?: number,
-  options?: { preSend?: () => void; beforeDispatch?: () => void }): Promise<InvokeResultPayload> {
+  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }): Promise<InvokeResultPayload> {
   const rt = runtime;
   const peer = parseProviderSharePeer(peerKey);
   const state = peer ? stateForShare(peer.shareId) : null;
@@ -983,6 +1000,14 @@ async function crossRegionInvokeLive(peerKey: string, channel: string, args: unk
   const preSend = () => options?.preSend?.();
   try {
     preSend();
+    if (options?.cancelBeforeWrite) {
+      options.cancelBeforeWrite.throwIfAborted();
+      if (!client.isLinkReady(peerKey) || client.needsLinkRecovery(peerKey)) {
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready share link');
+      }
+      return client.invoke(peerKey, { channel, args }, timeoutMs,
+        { ...options, preSend });
+    }
     if (!client.hasOfflineDirectPath(peerKey)) await client.waitUntilOnline(ONLINE_WAIT_MS);
     preSend();
     const open = async () => {
@@ -992,17 +1017,17 @@ async function crossRegionInvokeLive(peerKey: string, channel: string, args: unk
         protocolVersion: 1,
         appVersion: app.getVersion(),
         capabilities: [PROVIDER_SHARE_RELAY_CAPABILITY, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1],
-      });
+      }, undefined, { preSend });
       preSend();
     };
     if (!client.isLinkReady(peerKey)) await open();
     let response: InvokeResultPayload;
     try {
-      response = await client.invoke(peerKey, { channel, args }, timeoutMs, { preSend, beforeDispatch: options?.beforeDispatch });
+      response = await client.invoke(peerKey, { channel, args }, timeoutMs, { ...options, preSend });
     } catch (error) {
       if (!(error instanceof DeviceLinkError) || error.code !== 'LINK_NOT_OPEN') throw error;
       await open();
-      response = await client.invoke(peerKey, { channel, args }, timeoutMs, { preSend, beforeDispatch: options?.beforeDispatch });
+      response = await client.invoke(peerKey, { channel, args }, timeoutMs, { ...options, preSend });
     }
     if (response.ok) noteOnline(true);
     else if (response.error.code === 'DEVICE_OFFLINE') noteOnline(false);
@@ -1056,12 +1081,19 @@ export const __testing = {
 };
 
 /** Same peer credential as the existing cross-region share, never the home region's access token. */
-export async function crossRegionAvailabilityRequest(shareId: string, action: string, body: unknown): Promise<unknown> {
+export async function crossRegionAvailabilityRequest(
+  shareId: string,
+  action: string,
+  body: unknown,
+  preSend?: () => void,
+): Promise<unknown> {
+  preSend?.();
   const rt = runtime;
   const state = stateForShare(shareId);
   if (!rt || !current(rt) || !state?.credential || state.expiresAt <= Date.now()) throw new Error('Provider share session unavailable');
   const credential = state.credential;
-  const value = await peerRequest(state.apiBase, `/availability/${encodeURIComponent(shareId)}/${action}`, body, credential);
+  const value = await peerRequest(state.apiBase, `/availability/${encodeURIComponent(shareId)}/${action}`, body, credential, preSend);
+  preSend?.();
   if (!current(rt) || stateForShare(shareId) !== state || state.credential !== credential) throw new Error('Provider share session changed');
   return value;
 }

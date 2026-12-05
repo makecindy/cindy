@@ -387,4 +387,22 @@ describe('RunHistoryCard 费用展示', () => {
 
     expect(screen.getByText('chat.unreadFailedScheduleBanner.modelOverloaded')).toBeTruthy();
   });
+
+  it('将订阅额度受限失败直接展示为本地化限流文案，点击「让 AI 处理」预填到新建对话草稿', () => {
+    vi.mocked(prefillErrorDiagnosisDraft).mockClear();
+    const futureReset = Date.now() + 86_400_000;
+    renderRun({
+      id: 'run-sub-limited',
+      scheduleId: 'schedule-1',
+      firedAt: 1,
+      finishedAt: 11,
+      status: 'failed',
+      errorMsg: `[SUBSCRIPTION_ACCOUNT_LIMITED] waiting for reset\nresetAtMs=${futureReset}`,
+    });
+
+    expect(screen.getByText('chat.subscriptionAccountError.limitedUntil')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'ccAgent.sidebar.inbox.health.actions.resolveWithAi' }));
+    expect(prefillErrorDiagnosisDraft).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(prefillErrorDiagnosisDraft).mock.calls[0][0]).toContain('scheduler.aiResolve.singlePrompt');
+  });
 });

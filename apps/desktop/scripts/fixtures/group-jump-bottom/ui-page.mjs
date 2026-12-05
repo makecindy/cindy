@@ -13,6 +13,10 @@ export default {
   },
   notCovered: 'PDF/Drawio previews and real network; actual group layout and native input use synthetic host data. Short-main read checks supply a focused-host signal to the hidden Electron window.',
   cases: {
+    'unread-backlog': { about: 'Open at message 201 of 1200, continue reading, then skip directly to the latest',
+      data: { ...group.cases['long-thread'].data, sidebar: false, messages: 1200, entryReadSequence: '200', unreadBacklog: true } },
+    'unread-entry': { about: 'Open a multi-screen group directly at its first unread message',
+      data: { ...group.cases['long-thread'].data, sidebar: false, messages: 64, entryReadSequence: '16' } },
     'short-main-follow': { about: 'Upward input in a fitting main chat preserves follow when content grows',
       data: { ...group.cases['process-history'].data, processDisclosure: true, shortUpGrowth: true } },
     'short-topic-follow': { about: 'Upward input in a fitting topic preserves follow when content grows',
@@ -49,6 +53,33 @@ export default {
     const bubbles = page.locator('[data-group-bottom-bubbles]');
     const hint = page.locator('[data-thread-hint]');
     const banner = page.locator('[data-controlled-banner-chip]');
+    if (ui.data.unreadBacklog) {
+      const divider = page.getByTestId('bot-group-new-messages');
+      await divider.waitFor();
+      const top = await divider.evaluate(el => el.getBoundingClientRect().top - el.closest('[data-testid="bot-group-timeline"]').getBoundingClientRect().top);
+      assert.ok(Math.abs(top) < 2);
+      await page.locator('[data-bot-group-message-id="m200"]').waitFor();
+      assert.equal(await page.locator('[data-bot-group-message-id="m1199"]').count(), 0);
+      await timeline.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await page.locator('[data-bot-group-message-id="m299"]').waitFor({ state: 'attached' });
+      await page.getByRole('button', { name: await ui.t('chat.jumpToBottom'), exact: true }).click();
+      await page.locator('[data-bot-group-message-id="m1199"]').waitFor();
+      assert.ok(await timeline.evaluate(el => Math.abs(el.scrollHeight - el.scrollTop - el.clientHeight) < 2));
+      await ui.capture('unread-backlog-returned');
+      return;
+    }
+    if (ui.data.entryReadSequence) {
+      const divider = page.getByTestId('bot-group-new-messages');
+      const position = await divider.evaluate(el => {
+        const scroller = el.closest('[data-testid="bot-group-timeline"]');
+        return { top: el.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
+          at: scroller.scrollTop, remaining: scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight };
+      });
+      assert.ok(position.at > 0 && position.remaining > 800, 'unread position should be between pages of older and newer messages');
+      assert.ok(Math.abs(position.top) <= 2, 'NEW should be at the top of the first viewport');
+      await ui.capture('unread-entry');
+      return;
+    }
     if (ui.data.shortGrowth) {
       await page.evaluate(async () => {
         const { group } = await window.electronAPI.maker.getBotGroup('fixture-group');

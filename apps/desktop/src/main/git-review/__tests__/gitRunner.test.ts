@@ -84,13 +84,51 @@ describe('git-review gitRunner', () => {
         stdin: { end: vi.fn() }, kill: vi.fn(), pid: 4242 });
       vi.mocked(spawn).mockReturnValueOnce(child as never);
       const pulled = runGit(['pull'], { cwd: '/tmp/repo', timeoutMs: 1000, killProcessGroup: true });
-      const settled = expect(pulled).rejects.toMatchObject({ message: 'git pull timed out after 1000ms' });
+      const settled = expect(pulled).rejects.toMatchObject({ timeoutMs: 1000, message: 'git pull timed out after 1000ms' });
       await vi.advanceTimersByTimeAsync(1000);
       await settled;
       expect(vi.mocked(spawn).mock.calls.at(-1)![2]).toMatchObject(process.platform === 'win32' ? {} : { detached: true });
       if (process.platform !== 'win32') expect(kill).toHaveBeenCalledWith(-4242, 'SIGTERM');
     } finally {
       kill.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  // #15173, unit: the pull timeout case cannot detect clone progress or a
+  // constantly refreshed absolute deadline. Drive Git's CR-delimited stderr.
+  it.each(['complete', 'idle', 'absolute'] as const)('observes clone progress until %s', async (outcome) => {
+    vi.useFakeTimers();
+    try {
+      const child = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(),
+        stdin: { end: vi.fn() }, kill: vi.fn() });
+      vi.mocked(spawn).mockReturnValueOnce(child as never);
+      const minute = 60_000;
+      const result = runGit(['clone', '--progress'], { timeoutMs: 60 * minute, cloneIdleTimeoutMs: 5 * minute });
+      const expected = outcome === 'complete'
+        ? expect(result).resolves.toMatchObject({ exitCode: 0, stderr: '' })
+        : expect(result).rejects.toMatchObject({ cloneStalled: outcome === 'idle', timeoutMs: (outcome === 'idle' ? 5 : 60) * minute });
+      await vi.advanceTimersByTimeAsync(4 * minute);
+      const report = (line: string) => child.stderr.emit('data', Buffer.from(line));
+      report('Receiving objects: 1% (1/100), ');
+      report('1.00 MiB | 1 MiB/s\r');
+      await vi.advanceTimersByTimeAsync(4 * minute);
+      if (outcome === 'idle') {
+        report('Receiving objects: 1% (1/100), 1.00 MiB | 2 MiB/s\r');
+        await vi.advanceTimersByTimeAsync(minute);
+      } else {
+        report('Receiving objects: 1% (1/100), 2.00 MiB | 2 MiB/s\r');
+        await vi.advanceTimersByTimeAsync(4 * minute);
+        for (let step = 1; step <= (outcome === 'complete' ? 1 : 12); step++) {
+          report(`Updating files: ${step}% (${step}/100)\r`);
+          await vi.advanceTimersByTimeAsync(4 * minute);
+        }
+        if (outcome === 'complete') child.emit('close', 0);
+      }
+      await expected;
+      expect(child.kill).toHaveBeenCalledTimes(outcome === 'complete' ? 0 : 1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
       vi.useRealTimers();
     }
   });

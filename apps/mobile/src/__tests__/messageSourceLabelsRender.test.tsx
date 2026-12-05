@@ -337,7 +337,11 @@ vi.mock("@/session/MobileComposerInputRow", () => ({
   MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0,
   MOBILE_COMPOSER_CONTROL_SIZE: 44,
 }));
-vi.mock("@/session/ImageLightbox", () => ({ ImageLightbox: () => null }));
+vi.mock("@/session/ImageLightbox", () => ({
+  ImageLightbox: ({ initialUrl }: { initialUrl: string }) => (
+    <div data-testid="imageLightbox" data-url={initialUrl} />
+  ),
+}));
 vi.mock("@/session/McpAppCard", () => ({ McpAppCard: () => null }));
 vi.mock("@/session/mermaidWebView", () => ({ MermaidDiagram: () => null }));
 vi.mock("@/session/mathWebView", () => ({ MathFormulaWebView: () => null }));
@@ -394,7 +398,8 @@ import { buildMediaPayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
 import { buildMobileMessageRenderItems } from "@/session/messageRenderModel";
-import { companionProcessItems } from "@/session/companionConversationPresentation";
+import { attachCompanionStartedTasks, companionProcessItems } from "@/session/companionConversationPresentation";
+import { SessionOriginBanner } from "@/session/CompanionTaskLinks";
 import { remoteSessionStore } from "@/session/remoteSessionStore";
 import { providerShareHostPeer, sharedTaskGuestPeer } from '@cindy/device-link';
 import type { RemoteMessage } from "@/session/types";
@@ -852,6 +857,41 @@ describe("sender source labels", () => {
     // 作者名不再在气泡内:作者标签出现在该条气泡之前。
     const guestBubbleAt = html.indexOf("message.userBubble", authorAt);
     expect(html.indexOf("访客甲")).toBeLessThan(guestBubbleAt);
+  });
+
+  it('only opens public media from a host-stamped Worker report', () => {
+    const publicUrl = 'https://fixture.invalid/result.png';
+    const videoUrl = 'cindy-media://blobs/' + 'a'.repeat(64) + '.mp4';
+    const content = {
+      orcaSource: 'worker',
+      content: [
+        '![Managed image](xdt-file://open?path=%2Fworkspace%2Fresult.png)',
+        '[Managed video](' + videoUrl + ')',
+        '![Public image](' + publicUrl + ')',
+      ].join('\n\n'),
+    };
+    const resolve = vi.fn();
+    const { host, unmount } = mount([
+      msg('worker-report', content, { origin: { kind: 'orca', senderSessionId: 'worker-device::task' } }),
+    ], { onResolveRemoteMedia: resolve });
+    const viewer = () => host.querySelector('[data-testid="imageLightbox"]');
+    try {
+      const report = host.querySelector('[data-testid="message.agentMessage.worker"]')!;
+      const imageChip = report.querySelector<HTMLElement>('[data-testid="message.markdownInlineImageChip"]')!;
+      const videoLabel = Array.from(report.querySelectorAll<HTMLElement>('[data-native-text]'))
+        .find(element => element.textContent === 'Managed video' && element.children.length === 0)!;
+      expect(imageChip.textContent).toContain('Managed image');
+      act(() => imageChip.click());
+      expect(viewer()).toBeNull();
+      act(() => videoLabel.click());
+      expect(viewer()).toBeNull();
+      expect(resolve).not.toHaveBeenCalled();
+      const preview = report.querySelector<HTMLElement>('[data-testid="message.markdownInlineImage"]')!;
+      act(() => preview.click());
+      expect(viewer()?.getAttribute('data-url')).toBe(publicUrl);
+    } finally {
+      unmount();
+    }
   });
 });
 
@@ -1802,5 +1842,171 @@ it('renders companion started tasks in the reply footer and standalone card with
     mounted.unmount();
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', []);
     remoteSessionStore.setDeviceIdentity([]);
+  }
+});
+
+// Unit regression (ordinary task send_to_session footer + task header SessionOriginBanner):
+// - Production entry: MessageRenderer (companion=false) & SessionOriginBanner.
+// - Observable: ordinary task replies render clickable send_to_session links even when body prose
+//   omits cindy://session/...; shared-task guests never see private host links; SessionOriginBanner
+//   jumps straight to createdBySession.sessionId and hides for shared-task guests.
+it('renders clickable send_to_session footer in ordinary tasks and SessionOriginBanner for createdBySession (suppressed for shared guests)', () => {
+  const onOpenOriginSession = vi.fn();
+  const rawRows: RemoteMessage[] = [
+    msg('u1', '回传结果', null),
+    { ...msg('t1', { toolName: 'mcp__cindy_helper__call_tool', toolUseId: 's1', input: { name: 'send_to_session' } }, null), role: 'tool_use' },
+    { ...msg('r1', JSON.stringify({ ok: true, target_session_id: 'origin-task', target_title: '原任务', wake_kind: 'queued' }), null), role: 'tool_result', toolUseId: 's1' },
+    { ...msg('a1', '完成，结果已发送至原任务，目前已入队。', { turnCompleted: true }), role: 'assistant' },
+  ];
+  const items = attachCompanionStartedTasks(buildMobileMessageRenderItems(rawRows, { isSessionStreaming: false }));
+  const mounted = mount([], {
+    items,
+    companion: false,
+    remoteDeviceId: 'dev-1',
+    onOpenOriginSession,
+  });
+  const sharedPeer = sharedTaskGuestPeer('shared-task', 'guest', 'owner-device');
+  try {
+    const footerRow = mounted.host.querySelector<HTMLElement>('[data-testid="companion.startedTaskRow"]');
+    expect(footerRow?.textContent).toContain('原任务');
+    act(() => footerRow!.click());
+    expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('origin-task');
+
+    mounted.rerender({ remoteDeviceId: sharedPeer });
+    expect(mounted.host.querySelector('[data-testid="companion.startedTasksFooter"]')).toBeNull();
+  } finally {
+    mounted.unmount();
+  }
+
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const onOpenOrigin = vi.fn();
+  try {
+    act(() => root.render(createElement(SessionOriginBanner, {
+      origin: { sessionId: 'dev-a::origin-42', title: '重写 #14497' },
+      hostDeviceId: 'dev-1',
+      onOpenSession: onOpenOrigin,
+    })));
+    const banner = host.querySelector<HTMLElement>('[data-testid="session.originBanner"]');
+    expect(banner?.textContent).toContain('重写 #14497');
+    act(() => banner!.click());
+    expect(onOpenOrigin).toHaveBeenCalledExactlyOnceWith('dev-a::origin-42');
+
+    act(() => root.render(createElement(SessionOriginBanner, {
+      origin: { sessionId: 'origin-42', title: '重写 #14497' },
+      hostDeviceId: sharedPeer,
+      onOpenSession: onOpenOrigin,
+    })));
+    expect(host.querySelector('[data-testid="session.originBanner"]')).toBeNull();
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+// Unit regression (message-source.md「来源对话段定位」2026-12-05):
+// - Production entry: MessageRenderer (SessionOriginLabel + CompanionTaskLetterOpen) & SessionOriginBanner.
+// - Observable: anchored session sources forward senderMessageClientId / messageClientId as focusClientId
+//   to onOpenOriginSession so Mobile jumps directly to that conversation segment.
+it('forwards conversation anchor focusClientId from SessionOriginLabel, CompanionTaskLetterOpen, and SessionOriginBanner', () => {
+  const onOpenOriginSession = vi.fn();
+  const anchoredMsg = msg('m-1', '请看这段对话', {
+    origin: {
+      kind: 'session',
+      senderSessionId: 'dev-A::origin-task',
+      senderMessageClientId: 'origin-turn-19',
+      senderSessionTitle: '来源任务',
+    },
+  });
+  const mounted = mount([anchoredMsg], { onOpenOriginSession });
+  try {
+    const label = mounted.host.querySelector<HTMLElement>('[data-testid="message.sessionOrigin"]');
+    expect(label).not.toBeNull();
+    act(() => label!.click());
+    expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('dev-A::origin-task', 'origin-turn-19');
+  } finally {
+    mounted.unmount();
+  }
+
+  onOpenOriginSession.mockClear();
+  const companionMounted = mount([anchoredMsg], { companion: true, onOpenOriginSession });
+  try {
+    const pill = companionMounted.host.querySelector<HTMLElement>('[data-testid="companion.taskLetterPill"]');
+    expect(pill).not.toBeNull();
+    act(() => pill!.click());
+    const openBtn = companionMounted.host.querySelector<HTMLElement>('[data-testid="companion.taskLetterOpen"]');
+    expect(openBtn).not.toBeNull();
+    act(() => openBtn!.click());
+    expect(onOpenOriginSession).toHaveBeenCalledExactlyOnceWith('dev-A::origin-task', 'origin-turn-19');
+  } finally {
+    companionMounted.unmount();
+  }
+
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const onOpenBanner = vi.fn();
+  try {
+    act(() => root.render(createElement(SessionOriginBanner, {
+      origin: { sessionId: 'dev-A::origin-task', title: '来源任务', messageClientId: 'origin-turn-20' },
+      hostDeviceId: 'dev-1',
+      onOpenSession: onOpenBanner,
+    })));
+    const banner = host.querySelector<HTMLElement>('[data-testid="session.originBanner"]');
+    expect(banner).not.toBeNull();
+    act(() => banner!.click());
+    expect(onOpenBanner).toHaveBeenCalledExactlyOnceWith('dev-A::origin-task', 'origin-turn-20');
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+// Unit regression (message-source.md「界面」&「来源对话段定位」2026-12-05):
+// Mobile group source labels (sourceGroup / groupRequest / groupThread) open the originating group
+// and forward messageId / threadRootId to jump straight to that message or topic thread.
+it('forwards groupId, messageId, and threadRootId from Mobile sourceGroup, groupRequest, and groupThread labels', () => {
+  const onOpenSourceGroup = vi.fn();
+  const messageId = '11111111-1111-4111-8111-111111111111';
+  const threadRootId = '22222222-2222-4222-8222-222222222222';
+  const mounted = mount([
+    {
+      ...msg('g-reply', '私聊结论', {
+        sourceGroup: { groupId: 'g-1', name: '设计群', messageId, threadRootId },
+      }),
+      role: 'assistant',
+    },
+    msg('g-req', '请帮我看下', {
+      origin: {
+        kind: 'session',
+        senderSessionId: '',
+        groupRequest: { groupId: 'g-1', groupName: '设计群', speakerId: 'm-1', speakerName: 'Dash', messageId },
+      },
+    }),
+    msg('g-thread', '话题里补充一句', {
+      origin: {
+        kind: 'session',
+        senderSessionId: '',
+        groupThread: { groupId: 'g-2', groupName: '发布群', speakerId: 'm-2', speakerName: 'Ann', messageId, threadRootId },
+      },
+    }),
+  ], { onOpenSourceGroup });
+  try {
+    const groupReplyLabel = mounted.host.querySelector<HTMLElement>('[data-testid="message.groupSource"]');
+    expect(groupReplyLabel?.textContent).toContain('从群聊「设计群」发送');
+    act(() => groupReplyLabel!.click());
+    expect(onOpenSourceGroup).toHaveBeenNthCalledWith(1, { groupId: 'g-1', messageId, threadRootId });
+
+    const sessionOrigins = [...mounted.host.querySelectorAll<HTMLElement>('[data-testid="message.sessionOrigin"]')];
+    expect(sessionOrigins).toHaveLength(2);
+    expect(sessionOrigins[0]!.textContent).toContain('来自群「设计群」· Dash');
+    expect(sessionOrigins[1]!.textContent).toContain('由「Ann」在群聊「发布群」的话题里发送');
+    act(() => sessionOrigins[0]!.click());
+    act(() => sessionOrigins[1]!.click());
+    expect(onOpenSourceGroup).toHaveBeenNthCalledWith(2, { groupId: 'g-1', messageId });
+    expect(onOpenSourceGroup).toHaveBeenNthCalledWith(3, { groupId: 'g-2', messageId, threadRootId });
+  } finally {
+    mounted.unmount();
   }
 });

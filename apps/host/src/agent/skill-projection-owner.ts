@@ -19,8 +19,11 @@ import path from 'node:path';
 import {
   configureProjectionBoundaryOwnerCommit,
   isGhostSkillProjectionBoundaryStableForOwner,
+  readGhostSkillProjectionBoundaryState,
+  withScopedOwnerCommitCapability,
   withSharedSkillRootsLock,
   withStableOwnerBoundaryMutation,
+  type ScopedOwnerCommitFn,
 } from '../../../desktop/src/main/authBoundaryQuarantine.ts';
 import { ghostSkillPluginRoot, removeGhostSkillLinksForRoots } from '../../../desktop/src/main/cindy-brain/skillSlot.ts';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
@@ -34,6 +37,65 @@ export function refuseSkillProjectionOwnerCommit(): void {
 /** `cindy-host login`: the one party that publishes the owner of a Host's own profile. */
 export function allowSkillProjectionOwnerCommit(): void {
   configureProjectionBoundaryOwnerCommit(() => true);
+}
+
+let hostScopedOwnerCommitInFlight = false;
+
+/**
+ * Lexically scoped owner-commit entry for Host serve's authorized boundaries
+ * (account switch, in-Host login completion, rollback, and startup session
+ * reconciliation — docs/host/client-mode-account-switch.md §3.1).
+ *
+ * Keeps the global serve refusal gate untouched so no concurrent caller outside
+ * this scope can publish an owner, rejects overlapping Host-scoped commits, and
+ * revokes the capability immediately on return or throw.
+ */
+export async function withHostOwnerCommit<T>(
+  task: (commitOwner: ScopedOwnerCommitFn) => Promise<T>,
+): Promise<T> {
+  if (hostScopedOwnerCommitInFlight) {
+    throw new Error('Another Host owner commit is already in progress');
+  }
+  hostScopedOwnerCommitInFlight = true;
+  try {
+    return await withScopedOwnerCommitCapability(task);
+  } finally {
+    hostScopedOwnerCommitInFlight = false;
+  }
+}
+
+/**
+ * Reconcile the durable Skill projection boundary to `ownerId` using a lexically
+ * scoped capability (used at startup when the committed session is already on
+ * `ownerId` but the boundary stayed on a prior owner or pending, and during
+ * Tier 2(b) switch rollback). No-op when the boundary is already stable for
+ * `ownerId`.
+ */
+export async function reconcileHostSkillProjectionOwner(input: {
+  userDataDir: string;
+  ownerId: string;
+  previousOwnerId?: string | null;
+}): Promise<{ reconciled: boolean }> {
+  if (isGhostSkillProjectionBoundaryStableForOwner(input.ownerId)) {
+    return { reconciled: false };
+  }
+  const current = readGhostSkillProjectionBoundaryState();
+  const previousOwnerId = input.previousOwnerId !== undefined
+    ? input.previousOwnerId
+    : current?.phase === 'stable'
+      ? current.ownerId
+      : current?.previousOwnerId ?? null;
+  await withHostOwnerCommit(async (commitOwner) => {
+    await commitOwner({
+      previousOwnerId,
+      nextOwnerId: input.ownerId,
+      prepareTransition: async () => {
+        await revokeOwnerSkillProjections(input.userDataDir, previousOwnerId);
+      },
+      commit: () => undefined,
+    });
+  });
+  return { reconciled: true };
 }
 
 /**
@@ -117,6 +179,8 @@ export async function commitLoginSessionAndOwner(input: {
   sessionKey: string;
   previousOwnerId: string | null;
   withVaultLock<T>(task: () => Promise<T>): Promise<T>;
+  /** Optional vault write executed inside the same vault lock before owner commit (e.g., saved account + passport). */
+  writeVault?: () => (() => void) | void;
   commitOwner(options: {
     previousOwnerId: string | null;
     nextOwnerId: string;
@@ -126,8 +190,11 @@ export async function commitLoginSessionAndOwner(input: {
 }): Promise<void> {
   await input.withVaultLock(async () => {
     const previousRecord = input.store.read(input.sessionKey);
-    input.store.write(input.sessionKey, input.record);
+    const restoreVault = input.writeVault?.();
+    let sessionWritten = false;
     try {
+      input.store.write(input.sessionKey, input.record);
+      sessionWritten = true;
       await input.commitOwner({
         previousOwnerId: input.previousOwnerId,
         nextOwnerId: input.nextOwnerId,
@@ -137,8 +204,15 @@ export async function commitLoginSessionAndOwner(input: {
         commit: () => undefined,
       });
     } catch (error) {
-      if (previousRecord === null) input.store.remove(input.sessionKey);
-      else input.store.write(input.sessionKey, previousRecord);
+      if (sessionWritten) {
+        try {
+          if (previousRecord === null) input.store.remove(input.sessionKey);
+          else input.store.write(input.sessionKey, previousRecord);
+        } catch {
+          /* surface the primary commit error */
+        }
+      }
+      try { restoreVault?.(); } catch { /* surface the primary commit error */ }
       throw error;
     }
   });

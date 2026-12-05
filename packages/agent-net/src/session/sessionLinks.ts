@@ -14,9 +14,9 @@ import {
   InvokeResultCache, InvokeScheduler, PROTOCOL_VERSION, RemoteListingReadCoalescer, RetiredInvokeTracker, SessionMessageReuse, acceptedPushDeflateDictionaries,
   bypassInvokeScheduling, decodeModelSpeedPayload, decodePushTransfer, decodeSessionTagCatalog, encodeInvokeResultTransfer,
   encodeModelSpeedPayload, encodePushTransfer, isEncodedPushPayload, isHistoryViewDeltaMiss, pushDeflateCapabilities,
-  isFilePeerStreamRead, isFilePeerStreamTransfer, isPeerResetRetryableInvoke, isPeerResetRetryableReadChannel, isRemoteAgentUploadChunk, isScopedPeer, isUnlinkedPushChannel, DL_VOICE_CALL_CHANNEL, REMOTE_DESKTOP_CHANNEL, requestSessionTagCatalog, resolveInvokePriority,
+  isFilePeerStreamRead, isFilePeerStreamTransfer, isPeerResetRetryableInvoke, isPeerResetRetryableReadChannel, isRemoteAgentUploadChunk, isScopedPeer, isUnlinkedPushChannel, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_VOICE_CALL_CHANNEL, REMOTE_DESKTOP_CHANNEL, requestSessionTagCatalog, resolveInvokePriority,
   type ListingUnderlyingControls, type DeviceLinkErrorCode, type DeviceLinkPeerLinkSnapshot, type DeviceLinkPeerRouteStateChanged, type DeviceLinkTransferCodec,
-  type Envelope, type InvokePayload, type InvokeResultPayload, type LinkAcceptPayload, type LinkCloseReason, type PresenceSnapshot,
+  type Envelope, type InvokePayload, type InvokeResultPayload, type LinkAcceptPayload, type LinkCloseReason, type OutboundSendGuard, type PresenceSnapshot,
   type PushPayload, diagnosticChannel, invokeIntendedHoldMs, shortDeviceRef,
 } from '@cindy/device-link';
 import { SessionError, newSessionRequestId, type SessionHandle, type SessionHandlers, type SessionRequest, type SessionResult } from './peer.js';
@@ -337,8 +337,14 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
    * 不接这一步时，重开的 link-open 在会话出现之前作为 Device Link 的帧排进连接，这条链路之后一直不换路（2026-11-17 真机：Host 重启时
    * 先连上中转，0.7 秒后才上 Agent-Net，控制端恰好在这段时间里重试建链）。关了 Agent-Net 的对端回答「没开」，不会走到这里。
    */
-  async openAttested(dst: string, payload: unknown, timeoutMs: number | undefined,
-    primary: () => Promise<LinkAcceptPayload>): Promise<LinkAcceptPayload> {
+  async openAttested(
+    dst: string,
+    payload: unknown,
+    timeoutMs: number | undefined,
+    primary: () => Promise<LinkAcceptPayload>,
+    options?: { preSend?: () => void },
+  ): Promise<LinkAcceptPayload> {
+    options?.preSend?.();
     if (this.stopped) return primary();
     if (isScopedPeer(dst)) {
       const waitMs = this.options.path?.(dst) === 'relay' ? RELAY_SESSION_GRACE_MAX_MS : ATTESTED_SESSION_WAIT_MS;
@@ -350,17 +356,23 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         if (remaining <= 0) break;
         if (this.options.connect && this.options.connectedAt?.(dst) == null) {
           await this.prepareSession(dst, Math.min(CONNECT_WAIT_MS, remaining), remaining);
+          options?.preSend?.();
           if (this.available(dst) || this.stopped) break;
           if (this.options.connectedAt?.(dst) != null && this.sessionPendingMs(dst) === 0) break;
           const afterConnect = deadline - performance.now();
-          if (afterConnect > 0) await this.awaitSession(dst, Math.min(150, afterConnect));
+          if (afterConnect > 0) {
+            await this.awaitSession(dst, Math.min(150, afterConnect));
+            options?.preSend?.();
+          }
         } else {
           await this.awaitSession(dst, Math.min(100, remaining));
+          options?.preSend?.();
         }
       }
+      options?.preSend?.();
       if (!this.available(dst)) return primary();
       this.options.log.debug(`agent-net session took the attested re-open peer=${shortDeviceRef(dst)}`);
-      return this.openLink(dst, payload, timeoutMs);
+      return this.openLink(dst, payload, timeoutMs, options);
     }
     const waitMs = this.options.path?.(dst) === 'relay' ? RELAY_SESSION_GRACE_MAX_MS : ATTESTED_SESSION_WAIT_MS;
     const deadline = performance.now() + waitMs;
@@ -368,10 +380,12 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       // 连上了、过了宽限期仍没有会话：是没有会话层的 Agent-Net 旧版，不再等。
       if (this.options.connectedAt?.(dst) != null && this.sessionPendingMs(dst) === 0) break;
       await this.awaitSession(dst, Math.min(100, deadline - performance.now()));
+      options?.preSend?.();
     }
+    options?.preSend?.();
     if (!this.available(dst)) return primary();
     this.options.log.debug(`agent-net session took the attested re-open peer=${shortDeviceRef(dst)}`);
-    return this.openLink(dst, payload, timeoutMs);
+    return this.openLink(dst, payload, timeoutMs, options);
   }
 
   /**
@@ -468,7 +482,13 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   // ─── 控制端 ────────────────────────────────────────────────────────────────
 
-  async openLink(dst: string, payload: unknown, timeoutMs?: number): Promise<LinkAcceptPayload> {
+  async openLink(
+    dst: string,
+    payload: unknown,
+    timeoutMs?: number,
+    options?: { preSend?: () => void },
+  ): Promise<LinkAcceptPayload> {
+    options?.preSend?.();
     // 和 Device Link 一样：对方的 presence 说关了远程控制，马上报 REMOTE_DISABLED，不发出去等超时（2026-11-17 审查）。
     if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
     this.requireSession(dst);
@@ -478,6 +498,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     const timeout = timeoutMs ?? this.requestTimeout();
     const deadline = performance.now() + timeout;
     for (;;) {
+      options?.preSend?.();
       const remaining = Math.round(deadline - performance.now());
       if (remaining <= 0) throw new DeviceLinkError('INVOKE_TIMEOUT', 'no answer to session open');
       const session = this.requireSession(dst);
@@ -486,13 +507,15 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
         // 同会话同 offer 的并发建链统一复用在途握手，避免仅因超时参数不同就撕掉正在进行的握手、放大代次翻滚。
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
-          return await Promise.race([
+          const accepted = await Promise.race([
             current.result,
             new Promise<never>((_resolve, reject) => {
               timer = setTimeout(() => reject(new DeviceLinkError('INVOKE_TIMEOUT', 'no answer to session open')), remaining);
               (timer as { unref?: () => void }).unref?.();
             }),
           ]);
+          options?.preSend?.();
+          return accepted;
         } catch (error) {
           if (error instanceof DeviceLinkError && error.code === 'INVOKE_TIMEOUT'
             && peer.opening !== current && performance.now() < deadline && this.live(dst) === session) {
@@ -501,6 +524,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           throw error;
         } finally { clearTimeout(timer); }
       }
+      options?.preSend?.();
       peer.refuseOpen?.(new DeviceLinkError('LINK_NOT_OPEN', 'control handshake superseded'));
       const result = this.openOnSession(dst, peer, session, offer, remaining);
       void result.catch(() => undefined);
@@ -730,7 +754,16 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     return false;
   }
 
-  sendInvokeResult(dst: string, requestId: string, payload: InvokeResultPayload): void {
+  sendInvokeResult(
+    dst: string,
+    requestId: string,
+    payload: InvokeResultPayload,
+    sendGuard?: OutboundSendGuard,
+  ): void {
+    if (sendGuard && !sendGuard.isAuthorized()) {
+      if (!sendGuard.revokedPayload) return;
+      payload = sendGuard.revokedPayload;
+    }
     const session = this.requireSession(dst);
     const transfer = this.options.transferCodec ? this.inboundTransfer.get(dst, requestId) : undefined;
     if (transfer) payload = encodeInvokeResultTransfer(transfer, payload, this.options.transferCodec!, { src: dst, bases: this.deltaBases });
@@ -743,7 +776,15 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     if (peer) peer.sentAt = performance.now();
   }
 
-  sendPush(dst: string, channel: string, payload: unknown, ownerStamp?: PushOwnerStamp): void {
+  sendPush(
+    dst: string,
+    channel: string,
+    payload: unknown,
+    ownerStamp?: PushOwnerStamp,
+    sendGuard?: OutboundSendGuard,
+  ): void {
+    if (channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL) return;
+    if (sendGuard && !sendGuard.isAuthorized()) return;
     const session = this.live(dst);
     if (!session) return;
     let push: PushPayload = { channel, payload: encodeModelSpeedPayload(channel, payload), ...(ownerStamp ? { ownerStamp } : {}) };
@@ -803,11 +844,17 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     this.listingReadCoalescer.clear(stoppedError);
     this.retiredReadInvokes.clear();
     this.scheduler.clear(stoppedError);
-    if (options?.retainResultCache) this.invokeResultCache.fence(); else this.invokeResultCache.clear();
+    if (options?.retainResultCache) {
+      this.invokeResultCache.fence();
+      this.messageReuse.fence();
+      this.historyViewDelta.fence();
+    } else {
+      this.invokeResultCache.clear();
+      this.messageReuse.clear();
+      this.historyViewDelta.clear();
+    }
     this.inboundTransfer.clear();
     this.deltaBases.clear();
-    this.messageReuse.clear();
-    this.historyViewDelta.clear();
     for (const peer of this.peers.values()) this.clearReplaceGrace(peer);
     this.peers.clear();
     this.sessionCapablePeers.clear();
@@ -827,6 +874,24 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   }
 
   private receiveRequest(src: string, request: SessionRequest): void | Promise<void> {
+    // 远程终端仅允许经 Device Link 传输（由 DeviceLinkClient 统一执行出站队列写线前撤权门禁），
+    // 不进入 Agent-Net 会话的底层字节流缓冲。
+    if (request.channel === DL_REMOTE_TERMINAL_CHANNEL) {
+      const session = this.live(src);
+      try {
+        session?.respond(request.id, {
+          ok: true,
+          result: {
+            ok: false,
+            error: {
+              code: 'CHANNEL_NOT_ALLOWED',
+              message: 'remote terminal requires Device Link transport',
+            },
+          },
+        });
+      } catch { /* session already gone */ }
+      return;
+    }
     const peer = this.peer(src);
     peer.requests.add(request.id);
     if (peer.requests.size > MAX_TRACKED_REQUESTS) peer.requests.delete(peer.requests.values().next().value!);
@@ -840,6 +905,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
   }
 
   private receivePush(src: string, channel: string, raw: unknown): void | Promise<void> {
+    if (channel === DL_REMOTE_TERMINAL_EVENT_CHANNEL) return;
     // 和 Device Link 一样：推送只在本机开着的控制链路上收，少数不需要链路的同账号请求与同步除外（isUnlinkedPushChannel）。
     // 2026-11-17 排查：会话上原来什么推送都收，同账号的一台电脑没建链也能往这台的业务里推任意通道。
     let push: PushPayload = isRecord(raw) && typeof raw.channel === 'string' ? raw as unknown as PushPayload : { channel, payload: raw };

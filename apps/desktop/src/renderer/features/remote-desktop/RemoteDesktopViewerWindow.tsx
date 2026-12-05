@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from 'react';
 import { useTranslation } from 'react-i18next';
+import { formatVideoReceiveQuality } from '@cindy/maker-shared/remote-desktop-quality';
 import {
   SlidersHorizontal,
   Clipboard,
@@ -18,9 +19,11 @@ import {
   createLucideIcon,
 } from 'lucide-react';
 import {
+  REMOTE_DESKTOP_CONNECTION_ROUTES,
   REMOTE_DESKTOP_VIDEO_QUALITIES,
   REMOTE_DESKTOP_IDLE_MINUTES,
   REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
+  type RemoteDesktopConnectionRoute,
   type RemoteDesktopDisplayMode,
   type RemoteDesktopVideoQuality,
 } from '@cindy/device-link';
@@ -61,6 +64,15 @@ const TOOLBAR_HIDE_MARGIN = 16;
 // titlebar (32pt on macOS 26+) over the page, so the revealed toolbar sits below
 // both. On notched displays fullscreen content already starts below the menu bar.
 const MAC_FULLSCREEN_TITLEBAR = 32;
+const CONNECTION_INFO_STORAGE_KEY = 'remoteDesktop.viewer.showConnectionInfo';
+
+function readShowConnectionInfo(): boolean {
+  try {
+    return window.localStorage.getItem(CONNECTION_INFO_STORAGE_KEY) === 'true';
+  } catch {
+    return false;
+  }
+}
 
 /** CSS px that the revealed macOS menu bar and titlebar cover at the window top. */
 function macFullscreenSystemInset(): number {
@@ -76,6 +88,12 @@ const QUALITY_LABELS = {
   saver: 'remoteDesktop.viewer.saver',
   hd: 'remoteDesktop.viewer.hd',
 } as const satisfies Record<RemoteDesktopVideoQuality, string>;
+
+const ROUTE_LABELS = {
+  auto: 'remoteDesktop.viewer.routeAuto',
+  direct: 'remoteDesktop.viewer.routeDirect',
+  relay: 'remoteDesktop.viewer.routeRelay',
+} as const satisfies Record<RemoteDesktopConnectionRoute, string>;
 
 const ASPECT_LABELS = {
   original: 'remoteDesktop.viewer.aspectOriginal',
@@ -100,6 +118,7 @@ export function RemoteDesktopViewerWindow() {
     toolbar = useRef<HTMLElement>(null),
     controller = useRef<DesktopViewerController | null>(null);
   const [state, setState] = useState<ViewerSnapshot | null>(null);
+  const [showConnectionInfo, setShowConnectionInfo] = useState(readShowConnectionInfo);
   const [settings, setSettings] = useState<'display' | 'clipboard' | 'security' | null>(null),
     [selectOpen, setSelectOpen] = useState(false),
     [notice, setNotice] = useState<string | null>(null),
@@ -124,6 +143,25 @@ export function RemoteDesktopViewerWindow() {
   // Only the latest clipboard click reports; queued earlier transfers stay silent.
   const clipboardAttempt = useRef(0);
   activePanel.current = settings;
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === CONNECTION_INFO_STORAGE_KEY || event.key === null) {
+        setShowConnectionInfo(readShowConnectionInfo());
+      }
+    };
+    window.addEventListener('storage', sync);
+    setShowConnectionInfo(readShowConnectionInfo());
+    return () => window.removeEventListener('storage', sync);
+  }, []);
+  const changeShowConnectionInfo = (enabled: boolean) => {
+    setShowConnectionInfo(enabled);
+    try {
+      if (enabled) window.localStorage.setItem(CONNECTION_INFO_STORAGE_KEY, 'true');
+      else window.localStorage.removeItem(CONNECTION_INFO_STORAGE_KEY);
+    } catch {
+      // An explicit change still applies in this window if storage is unavailable.
+    }
+  };
   const requestClose = useCallback(() => {
     controller.current?.releaseInput();
     setSettings(null);
@@ -164,15 +202,15 @@ export function RemoteDesktopViewerWindow() {
       setState(snapshot);
     });
     const off = api.onActive((value) => {
-      if (value.generation !== generation.current || !value.active) setCloseGeneration(null);
-      generation.current = value.generation;
-      if (!value.active) {
+      if (value.generation !== generation.current || !value.active) {
+        setCloseGeneration(null);
         setSettings(null);
         setSelectOpen(false);
         setNotice(null);
         setModes([]);
-        (document.activeElement as HTMLElement | null)?.blur();
+        if (!value.active) (document.activeElement as HTMLElement | null)?.blur();
       }
+      generation.current = value.generation;
     });
     const locale = api.onLocale((value) => {
       // useTranslation's i18n wrapper changes with the locale. Keep the
@@ -321,6 +359,11 @@ export function RemoteDesktopViewerWindow() {
     });
   };
   const action = 'remote-viewer-action';
+  const measured = state?.videoQuality && formatVideoReceiveQuality(state.videoQuality, i18n.resolvedLanguage);
+  const quality = measured && [
+    measured.fps !== null ? `${measured.fps} FPS` : null,
+    measured.loss !== null ? t('remoteDesktop.packetLoss', { value: measured.loss }) : null,
+  ].filter(Boolean).join(' · ');
   const network = state?.ready && (
     <span className="remote-viewer-network">
       {t(
@@ -344,6 +387,7 @@ export function RemoteDesktopViewerWindow() {
       {state.latency !== null && (
         <span className="remote-viewer-latency"> · {Math.round(state.latency)} ms</span>
       )}
+      {quality && <span className="remote-viewer-quality"> · {quality}</span>}
     </span>
   );
   // How the host protects itself on exit decides the wording (docs/product-rules/privacy-screen.md).
@@ -722,7 +766,41 @@ export function RemoteDesktopViewerWindow() {
               )}
               {preference('hostMute')}
             </div>
-            {network && <div className="remote-viewer-panel-section">{network}</div>}
+            <div className="remote-viewer-panel-section">
+              <FormField
+                label={t('remoteDesktop.viewer.connectionRoute')}
+                hint={t(
+                  state?.preferences.connectionRoute === 'relay' &&
+                    state.turnAvailable === false
+                    ? 'remoteDesktop.viewer.connectionRouteRelayUnavailable'
+                    : 'remoteDesktop.viewer.connectionRouteHint',
+                )}
+                className="remote-viewer-field"
+              >
+                {() => (
+                  <SegmentedControl
+                    fullWidth
+                    aria-label={t('remoteDesktop.viewer.connectionRoute')}
+                    disabled={!state?.ready || state.closing}
+                    value={state?.preferences.connectionRoute ?? 'auto'}
+                    options={REMOTE_DESKTOP_CONNECTION_ROUTES.map((value) => ({
+                      value,
+                      label: t(ROUTE_LABELS[value]),
+                    }))}
+                    onValueChange={(route) => controller.current?.connectionRoute(route)}
+                  />
+                )}
+              </FormField>
+              <label className="remote-viewer-toggle-row" htmlFor="viewer-show-connection-info">
+                <span>{t('remoteDesktop.viewer.showConnectionInfo')}</span>
+                <Switch
+                  id="viewer-show-connection-info"
+                  checked={showConnectionInfo}
+                  onCheckedChange={changeShowConnectionInfo}
+                />
+              </label>
+              {network}
+            </div>
           </ViewerPanel>
           <ViewerPanel
             label={t('remoteDesktop.viewer.clipboardPanel')}
@@ -820,14 +898,16 @@ export function RemoteDesktopViewerWindow() {
                     <div className="flex flex-col gap-2">
                       <label className="remote-viewer-toggle-row" htmlFor="viewer-autoUnlock">
                         <span>{t('remoteDesktop.autoUnlock')}</span>
-                        <Switch
-                          id="viewer-autoUnlock"
-                          checked={state.credential?.autoUnlock === true}
-                          disabled={!state.ready || state.closing || state.credentialBusy}
-                          onCheckedChange={(enabled) =>
-                            void controller.current?.credential(enabled ? 'enable' : 'disable')
-                          }
-                        />
+                        {state.credential && (
+                          <Switch
+                            id="viewer-autoUnlock"
+                            checked={state.credential.autoUnlock}
+                            disabled={!state.ready || state.closing || state.credentialBusy}
+                            onCheckedChange={(enabled) =>
+                              void controller.current?.credential(enabled ? 'enable' : 'disable')
+                            }
+                          />
+                        )}
                       </label>
                       <p>{t('remoteDesktop.autoUnlockHint')}</p>
                       {state.credential?.autoUnlock && (
@@ -837,6 +917,8 @@ export function RemoteDesktopViewerWindow() {
                             id="viewer-biometric"
                             checked={state.credential.biometricVerification}
                             disabled={
+                              !state.ready ||
+                              state.closing ||
                               state.credentialBusy ||
                               (!state.credential.biometricAvailable &&
                                 !state.credential.biometricVerification)
@@ -848,7 +930,7 @@ export function RemoteDesktopViewerWindow() {
                         </label>
                       )}
                       <p>{t('remoteDesktop.autoUnlockStorageHint')}</p>
-                      {state.credentialBusy && (
+                      {!state.credential && state.credentialBusy && (
                         <p role="status">{t('remoteDesktop.loadingSettings')}</p>
                       )}
                       {state.credentialNotice && (
@@ -948,7 +1030,9 @@ export function RemoteDesktopViewerWindow() {
               )}
             </div>
           )}
-        {isFullscreen && network && <div className="remote-viewer-network-overlay">{network}</div>}
+        {showConnectionInfo && network && (
+          <div className="remote-viewer-network-overlay">{network}</div>
+        )}
         {/* Announce the privacy screen to assistive tech without covering the remote picture. */}
         <span className="sr-only" role="status">
           {state?.safety.privacyActive ? t('remoteDesktop.privacyActive') : ''}

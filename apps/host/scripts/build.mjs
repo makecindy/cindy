@@ -253,6 +253,16 @@ try {
   await build({ ...common, entryPoints: ['apps/host/src/main.ts'], outfile: path.join(bin, 'host.mjs'), format: 'esm',
     banner: { js: 'import { createRequire as hostCreateRequire } from "node:module"; const require = hostCreateRequire(import.meta.url);' },
   });
+  const hostLocalesOut = path.join(bin, 'i18n-locales');
+  await fs.mkdir(hostLocalesOut, { recursive: true });
+  const desktopLocalesRoot = path.join(desktop, 'src', 'renderer', 'i18n', 'locales');
+  for (const entry of await fs.readdir(desktopLocalesRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory() || entry.name === 'en') continue;
+    const commonPath = path.join(desktopLocalesRoot, entry.name, 'common.json');
+    if (syncFs.existsSync(commonPath)) {
+      await fs.copyFile(commonPath, path.join(hostLocalesOut, `${entry.name}.json`));
+    }
+  }
   for (const [entry, name] of [
     ['apps/host/src/plugins/node-worker.ts', 'node-worker.cjs'],
     ['apps/desktop/src/main/cindy-brain/libraryDbWorker.ts', 'library-worker.mjs'],

@@ -14,6 +14,7 @@ const lifecycle = vi.hoisted(() => ({ listen: vi.fn() }));
 vi.mock("./mobileDebugFiles", () => ({
   appendMobileDebugFile: files.append,
   clearMobileDebugFiles: files.clear,
+  clearInterruptedDiagnosticUploads: vi.fn(),
   copyMobileDebugFiles: files.copy,
   pruneMobileDebugFiles: files.prune,
 }));
@@ -56,6 +57,65 @@ beforeEach(() => {
   files.available.mockReset().mockResolvedValue(true);
 });
 describe("local journal persistence", () => {
+  // Unit: card-originated recording is bounded by the user's durable consent;
+  // existing settings tests do not cover a time-limited preference after restart.
+  it("restores an unexpired card deadline and stops at the deadline", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    storage.getItem.mockResolvedValue(JSON.stringify({
+      enabled: true, cardOpenedAt: now - 1000, cardRequestId: "card",
+      autoCloseAt: now + 2000, events: [],
+    }));
+    const log = await import("./localDiagnostics");
+    const stop = log.startLocalDiagnostics();
+    try {
+      await log.hydrateDiagnostics();
+      expect(log.diagnosticsEnabled()).toBe(true);
+      expect(log.diagnosticCardOpenedAt("card")).toBe(now - 1000);
+      expect(log.diagnosticCardOpenedAt("other")).toBeUndefined();
+      // The card and settings screen subscribe to this state, not to the timer.
+      const states: Array<{ enabled: boolean; openedAt: number | undefined }> = [];
+      const unsubscribe = log.subscribeDiagnosticsRecording(() => states.push({
+        enabled: log.diagnosticsEnabled(), openedAt: log.diagnosticCardOpenedAt("card"),
+      }));
+      await vi.advanceTimersByTimeAsync(2000);
+      await log.flushDiagnostics();
+      expect(log.diagnosticsEnabled()).toBe(false);
+      expect(JSON.parse(storage.setItem.mock.calls.at(-1)![1])).toMatchObject({ enabled: false });
+      expect(log.diagnosticCardOpenedAt("card")).toBeUndefined();
+      expect(states).toEqual([{ enabled: false, openedAt: undefined }]);
+      unsubscribe();
+    } finally { stop(); }
+  });
+  it("does not record when a persisted deadline expired while the app was stopped", async () => {
+    storage.getItem.mockResolvedValue(JSON.stringify({
+      enabled: true, cardOpenedAt: Date.now() - 86400_000, cardRequestId: "card",
+      autoCloseAt: Date.now() - 1, events: [],
+    }));
+    const log = await import("./localDiagnostics");
+    await log.hydrateDiagnostics();
+    expect(log.diagnosticsEnabled()).toBe(false);
+    expect(log.diagnosticCardOpenedAt("card")).toBeUndefined();
+  });
+  it("manual settings remove the card deadline and recording-range origin", async () => {
+    vi.useFakeTimers();
+    const log = await import("./localDiagnostics");
+    const stop = log.startLocalDiagnostics();
+    try {
+      await log.hydrateDiagnostics();
+      await log.setDiagnosticsEnabled(false);
+      await log.setDiagnosticsEnabled(true, { autoClose: true, requestId: "card" });
+      const saved = JSON.parse(storage.setItem.mock.calls.at(-1)![1]);
+      expect(saved.autoCloseAt - saved.cardOpenedAt).toBe(86400_000);
+      await log.setDiagnosticsEnabled(true);
+      const manual = JSON.parse(storage.setItem.mock.calls.at(-1)![1]);
+      expect(manual.autoCloseAt).toBeUndefined();
+      expect(log.diagnosticCardOpenedAt("card")).toBeUndefined();
+      vi.setSystemTime(saved.autoCloseAt + 1);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(log.diagnosticsEnabled()).toBe(true);
+    } finally { stop(); }
+  });
   // Unit: unchanged 2-second render snapshots dominated the field log. Keep
   // heartbeat, changed counters and stall/lifecycle evidence through the sink.
   it('deduplicates render snapshots while retaining changes, periodic samples and stalls', async () => {

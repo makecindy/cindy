@@ -159,7 +159,7 @@ function harness(options: {
     isLeaseCurrent: vi.fn(() => true),
     rearmContinue: vi.fn((): number | null => 99),
     cancelContinue: vi.fn(),
-    switchAgentLocation: vi.fn(async (_id: string, route: { agentDeviceId: string | null; providerId: string | null }) => {
+    switchAgentLocation: vi.fn<ProviderGroupServiceDeps['switchAgentLocation']>(async (_id, route) => {
       row.agentDeviceId = route.agentDeviceId;
       row.providerId = route.providerId;
     }),
@@ -805,6 +805,59 @@ describe('onTurnError (automatic switch)', () => {
     expect(none.deps.fallback).toHaveBeenCalledWith('s1', { sdkError: 'rate_limit' }, 42);
     expect(none.bindings.get('s1')?.memberKey).toBe('local');
     expect(none.deps.continueSession).not.toHaveBeenCalled();
+  });
+
+  it('checks the subscription pool before model fallback in a single-member group', () => {
+    const h = harness({ members: [LOCAL] });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    const service = createProviderGroupService({ ...h.deps, readAccountSwitch: vi.fn(async () => null) });
+    expect(service.mayHandleTurnError('s1', { sdkError: 'rate_limit' })).toBe(true);
+  });
+
+  it('keeps the local binding when its implicit provider becomes explicit', async () => {
+    const h = harness();
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    expect(await h.service.resolveSwitchTarget('s1', {
+      agentKind: 'pi', model: MODEL, providerId: 'anthropic', agentDeviceId: null,
+      current: { agentDeviceId: null, providerId: null },
+    })).toBeNull();
+  });
+
+  it('offers configured model recovery after exhausting same-model accounts', async () => {
+    const h = harness({ members: [LOCAL, MINI] });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    h.deps.switchAgentLocation.mockRejectedValue(new Error('[REMOTE_AGENT_MODEL_UNAVAILABLE]'));
+    // PR #11873 review: the transfer must find the group's reserved recovery budget returned, and the
+    // same recovery must not be committed as a finished group recovery afterwards.
+    const order: string[] = [];
+    const releaseExternalAutomaticRecovery = vi.fn(() => { order.push('release'); });
+    const commitExternalAutomaticRecovery = vi.fn();
+    const service = createProviderGroupService({ ...h.deps, releaseExternalAutomaticRecovery, commitExternalAutomaticRecovery });
+    const accountsExhausted = vi.fn(() => { order.push('transfer'); return true; });
+    await service.onTurnError('s1', { sdkError: 'rate_limit' }, 1, { accountsExhausted });
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+    expect(accountsExhausted).toHaveBeenCalledWith(1);
+    expect(order).toEqual(['release', 'transfer']);
+    expect(commitExternalAutomaticRecovery).not.toHaveBeenCalled();
+    expect(h.deps.fallback).not.toHaveBeenCalled();
+  });
+
+  // PR #11873 review, unit: a failed group move can commit the target route before its start fails.
+  // Smart Routing's binding still names the original route, so model recovery could not own the turn;
+  // keep the existing quota-reset fallback instead of a transfer that would stop the task.
+  it('keeps the quota fallback when a failed move already changed the route', async () => {
+    const h = harness({ members: [LOCAL, MINI] });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: 'local', at: 1 });
+    h.deps.switchAgentLocation.mockImplementation(async (_id, route) => {
+      h.row.agentDeviceId = route.agentDeviceId;
+      throw new Error('[REMOTE_AGENT_MODEL_UNAVAILABLE]');
+    });
+    h.deps.readSessionRow.mockImplementation(async () => ({ ...h.row }));
+    const accountsExhausted = vi.fn(() => true);
+    await h.service.onTurnError('s1', { sdkError: 'rate_limit' }, 1, { accountsExhausted });
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+    expect(accountsExhausted).not.toHaveBeenCalled();
+    expect(h.deps.fallback).toHaveBeenCalledTimes(1);
   });
 
   // Unit, PR #12569: both declined and exhausted/rearmed turn recovery must use
@@ -1537,6 +1590,44 @@ describe('beforeSend', () => {
     await h.service.beforeSend('s1');
     expect(h.bindings.get('s1')?.memberKey).toBe(MINI.key);
     expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+  });
+
+  // Unit, 2026-12-04 incident (provider-groups.md §5/§9): pausing or removing a non-local member
+  // must immediately move existing bound tasks to another member before send, or block sending
+  // when no replacement exists or autoSwitch is off.
+  it.each(['paused', 'removed'] as const)('moves or blocks an existing task before send when its non-local member is %s', async (state) => {
+    const members = state === 'paused' ? [LOCAL, { ...MINI, paused: true }] : [LOCAL];
+    const h = harness({
+      members,
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+    });
+    h.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    await h.service.beforeSend('s1');
+    expect(h.bindings.get('s1')?.memberKey).toBe(LOCAL.key);
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(1);
+
+    // No usable replacement (local offline): must reject instead of falling through to the paused/removed member.
+    const blocked = harness({
+      members,
+      offline: ['local'],
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+    });
+    blocked.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    await expect(blocked.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+    expect(blocked.deps.switchAgentLocation).not.toHaveBeenCalled();
+    // Binding is preserved so a subsequent retry stays blocked until a replacement is available.
+    expect(blocked.bindings.get('s1')?.memberKey).toBe(MINI.key);
+    await expect(blocked.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+
+    // autoSwitch disabled: also blocks rather than silently sending to the paused/removed member.
+    const manual = harness({
+      members,
+      autoSwitch: false,
+      row: { agentDeviceId: 'mini', providerId: MINI.providerId, sdkSessionId: 'native' },
+    });
+    manual.bindings.set('s1', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    await expect(manual.service.beforeSend('s1')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+    expect(manual.deps.switchAgentLocation).not.toHaveBeenCalled();
   });
 
   it('keeps the binding when the move fails for a reason that is not about the target, so the send reports it', async () => {
@@ -2272,7 +2363,8 @@ describe('moving a task into a group on this computer from the model list (2026-
 describe('supplier process restart', () => {
   const signals = { reason: 'remote_agent_restarted' };
   // Unit regression: onTurnError used to hand back after restart probes even
-  // when an authorized group target remained. Existing restart cases had no binding.
+  // when an authorized group target remained, and used to give up after a single
+  // 'unavailable' probe while the restarted host was still warming up its providers.
   it.each(['offline', 'unavailable'] as const)('relocates a bound task after its restarted executor remains %s', async outcome => {
     const h = harness({ members: [MINI, STUDIO], row: { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId } });
     h.bindings.set('task', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
@@ -2281,7 +2373,53 @@ describe('supplier process restart', () => {
     expect(h.row.agentDeviceId).toBe(STUDIO.agentDeviceId);
     expect(h.deps.continueSession).toHaveBeenCalledOnce();
     expect(h.deps.fallback).not.toHaveBeenCalled();
-    expect(h.probe).toHaveBeenCalledTimes(outcome === 'offline' ? PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS + 1 : 1);
+    expect(h.probe).toHaveBeenCalledTimes(PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS + 1);
+  });
+
+  // Unit regression (remote host restart warmup): after an app upgrade restart the
+  // remote device is online before its plugin/provider catalog finishes loading, so
+  // initial probes return 'unavailable'. Minimal input: 2x 'unavailable' then 'ok'; tier: unit.
+  it('retries transient unavailable probes after a supplier restart and resumes on the original computer', async () => {
+    const h = harness({ row: { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId } });
+    const reconnecting = vi.fn();
+    h.probe
+      .mockResolvedValueOnce('unavailable')
+      .mockResolvedValueOnce('unavailable')
+      .mockResolvedValueOnce('ok');
+    await h.service.onTurnError('task', signals, 1, { reconnecting });
+    expect(h.probe).toHaveBeenCalledTimes(3);
+    expect(reconnecting).toHaveBeenCalledTimes(2);
+    expect(h.deps.continueSession).toHaveBeenCalledExactlyOnceWith('task', 99, expect.objectContaining({
+      attempt: 1, maxAttempts: 1, agentReconnect: { computer: '' },
+    }));
+    expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
+    expect(h.deps.fallback).not.toHaveBeenCalled();
+  });
+
+  // Unit regression (smart-routing fallback after restart exhaustion): when a restarted
+  // remote host never recovers and no computer-group relocation applies, hand off to
+  // hooks.notHandled so smart routing (model groups) can fall back instead of stranding the turn.
+  it.each(['unbound', 'bound', 'failed relocation'] as const)('hands off after restart and group exhaustion (%s)', async mode => {
+    const h = harness({ members: mode === 'failed relocation' ? [MINI, STUDIO] : [MINI],
+      row: { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId } });
+    if (mode !== 'unbound') h.bindings.set('task', { providerId: 'anthropic', memberKey: MINI.key, at: 1 });
+    h.probe.mockResolvedValue('unavailable');
+    if (mode === 'failed relocation') {
+      h.deps.switchAgentLocation.mockImplementationOnce(async (_id, _route, options) => {
+        options?.onRelocationMutationStart?.();
+        h.deps.leaseRecovery.mockReturnValue(null);
+        throw new Error('[REMOTE_AGENT_UNAVAILABLE] the agent did not start on that computer');
+      });
+    }
+    const notHandled = vi.fn(() => true);
+    const beforeFallback = vi.fn();
+    await h.service.onTurnError('task', signals, 1, { notHandled, beforeFallback });
+    expect(h.probe).toHaveBeenCalledTimes(PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS + 1);
+    expect(notHandled).toHaveBeenCalledExactlyOnceWith(mode === 'failed relocation' ? 99 : 1);
+    expect(h.deps.switchAgentLocation).toHaveBeenCalledTimes(mode === 'failed relocation' ? 1 : 0);
+    if (mode !== 'unbound') expect(h.bindings.get('task')?.memberKey).toBe(MINI.key);
+    expect(beforeFallback).not.toHaveBeenCalled();
+    expect(h.deps.fallback).not.toHaveBeenCalled();
   });
   it('continues on the original computer without a group binding or relocation', async () => {
     const h = harness({ row: { agentDeviceId: MINI.agentDeviceId, providerId: MINI.providerId } });
@@ -2465,5 +2603,135 @@ describe('local multi-account pool overload failover', () => {
     expect(h.deps.switchAgentLocation).not.toHaveBeenCalled();
     expect(h.deps.continueSession).toHaveBeenCalledOnce();
     expect(h.router.coolingUntil('anthropic', 'local', MODEL)).toBeNull();
+  });
+});
+
+describe('unbound remote & plugin-engine provider restart silent wait', () => {
+  // Unit: non-grouped remote tasks (shared providers, plugin engines `acp`, standalone remote devices)
+  // must skip extra RPCs when healthy, and silently wait with `providerRestarting: true` progress and
+  // instant recovery wakeup when a restart notice is active.
+  it('skips probing unbound healthy remote sessions, and waits with providerRestarting progress when restarting', async () => {
+    const h = harness();
+    let restarting = false;
+    let wakeCb: (() => void) | null = null;
+    const progress = vi.fn();
+    let resolveSleep!: () => void;
+    const service = createProviderGroupService({
+      ...h.deps,
+      readSessionRow: async () => null,
+      readRemoteSessionRow: async () => ({
+        agentKind: 'acp',
+        model: MODEL,
+        providerId: 'acp-plugin:cindy-antigravity:agy',
+        agentDeviceId: 'share:s1',
+        remoteHostId: null,
+        sdkSessionId: null,
+      }),
+      isPeerRestarting: () => restarting,
+      isPeerLocallyOffline: () => false,
+      onPeerRecovered: (_id, wake) => {
+        wakeCb = wake;
+        return () => { if (wakeCb === wake) wakeCb = null; };
+      },
+      sleep: () => new Promise<void>((r) => { resolveSleep = r; }),
+    });
+
+    // Healthy fast path: zero probes.
+    await service.beforeSend('s-acp', { progress });
+    expect(h.probe).not.toHaveBeenCalled();
+    expect(progress).not.toHaveBeenCalled();
+
+    // Restart noticed: probes with agentKind='acp', reports providerRestarting progress, and wakes immediately on recovery.
+    restarting = true;
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    const pending = service.beforeSend('s-acp', { progress });
+    await vi.waitFor(() => expect(wakeCb).toBeTypeOf('function'));
+    expect(progress).toHaveBeenCalledWith({ attempt: 1, maxAttempts: 6, providerRestarting: true });
+    expect(h.probe).toHaveBeenCalledWith('share:s1', 'acp-plugin:cindy-antigravity:agy', { agentKind: 'acp' });
+
+    wakeCb!();
+    await pending;
+    expect(h.probe).toHaveBeenCalledTimes(2);
+    resolveSleep?.();
+  });
+
+  // Unit: in-turn `remote_agent_restarted` also works for plugin engines (`acp`) without a built-in providerId,
+  // even when built-in `readSessionRow` returns null (production `readProviderGroupSessionRow` excludes `acp`).
+  it('recovers in-turn remote_agent_restarted for plugin engine (acp) sessions even when providerId is null', async () => {
+    const h = harness();
+    const service = createProviderGroupService({
+      ...h.deps,
+      readSessionRow: async () => null,
+      readRemoteSessionRow: async () => ({
+        agentKind: 'acp',
+        model: MODEL,
+        providerId: null,
+        agentDeviceId: 'share:acp-1',
+        remoteHostId: null,
+        sdkSessionId: null,
+      }),
+    });
+    const reconnecting = vi.fn();
+    h.probe.mockResolvedValueOnce('ok');
+    await service.onTurnError('s-acp-turn', { reason: 'remote_agent_restarted' }, 1, { reconnecting });
+    expect(h.probe).toHaveBeenCalledWith('share:acp-1', '', { agentKind: 'acp' });
+    expect(reconnecting).toHaveBeenCalledWith(1, PROVIDER_GROUP_RECONNECT_MAX_ATTEMPTS, { providerRestarting: true });
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+  });
+
+  // Regression (R6-B #1): an unbound same-account remote built-in Codex task with `providerId: null`
+  // (resolved via the remote device's default source for its agentKind + model) must wait on
+  // `beforeSend` and auto-recover on mid-turn `remote_agent_restarted` after receiving shutdown,
+  // instead of returning `gone` before the first probe or bailing out at `:1450`.
+  it('waits on beforeSend and auto-recovers mid-turn for unbound same-account remote Codex tasks with providerId=null', async () => {
+    const h = harness();
+    let restarting = true;
+    let wakeCb: (() => void) | null = null;
+    const progress = vi.fn();
+    let resolveSleep!: () => void;
+    const codexRow = {
+      agentKind: 'codex' as const,
+      model: 'gpt-5.4',
+      providerId: null,
+      agentDeviceId: 'dev-remote-codex',
+      remoteHostId: null,
+      sdkSessionId: 'sdk-codex-1',
+    };
+    const service = createProviderGroupService({
+      ...h.deps,
+      readSessionRow: async () => codexRow,
+      readRemoteSessionRow: async () => codexRow,
+      isPeerRestarting: () => restarting,
+      isPeerLocallyOffline: () => false,
+      onPeerRecovered: (_id, wake) => {
+        wakeCb = wake;
+        return () => { if (wakeCb === wake) wakeCb = null; };
+      },
+      sleep: () => new Promise<void>((r) => { resolveSleep = r; }),
+    });
+
+    // 1) beforeSend: waits while remote Codex computer is restarting, then wakes and proceeds.
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    const pendingSend = service.beforeSend('s-codex-default', { progress });
+    await vi.waitFor(() => expect(wakeCb).toBeTypeOf('function'));
+    expect(progress).toHaveBeenCalledWith({ attempt: 1, maxAttempts: 6, providerRestarting: true });
+    expect(h.probe).toHaveBeenCalledWith('dev-remote-codex', '', { agentKind: 'codex', model: 'gpt-5.4' });
+    wakeCb!();
+    await pendingSend;
+    expect(h.probe).toHaveBeenCalledTimes(2);
+    resolveSleep?.();
+
+    // 2) mid-turn `remote_agent_restarted`: probes default source on the same device and continues.
+    h.probe.mockClear();
+    h.probe.mockResolvedValueOnce('offline').mockResolvedValueOnce('ok');
+    const reconnecting = vi.fn();
+    const pendingTurn = service.onTurnError('s-codex-default-turn', { reason: 'remote_agent_restarted' }, 2, { reconnecting });
+    await vi.waitFor(() => expect(wakeCb).toBeTypeOf('function'));
+    expect(h.probe).toHaveBeenCalledWith('dev-remote-codex', '', { agentKind: 'codex', model: 'gpt-5.4' });
+    expect(reconnecting).toHaveBeenCalledWith(1, 6, { providerRestarting: true });
+    wakeCb!();
+    await pendingTurn;
+    expect(h.deps.continueSession).toHaveBeenCalledOnce();
+    restarting = false;
   });
 });

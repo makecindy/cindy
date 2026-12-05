@@ -24,7 +24,7 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
     // 与 main 一致，完整历史从首次挂载起就在列表中；不可退回只挂末尾几条的业务尾窗，
     // 否则短尾窗未撑满首屏时 Android 无法拖动历史。
     expect(listSource).toContain('data={listData}');
-    expect(listSource).toContain('key={scrollResetKey}');
+    expect(listSource).toContain('key={historyViewportKey}');
     expect(source).not.toContain('listData.slice(');
     expect(source).not.toContain('initialEntryBootstrapActive');
     expect(source).not.toContain('initialScrollOffset={');
@@ -220,7 +220,8 @@ it('uses LegendList virtualization with platform-scoped history anchoring', () =
 it('hands the bounded initial reveal to the native animation driver', () => {
   const source = readFileSync(resolve(process.cwd(), 'src/session/MessageRenderer.tsx'), 'utf8');
   const start = source.indexOf('// 首次落底：完整历史已经在列表里');
-  const end = source.indexOf('// 会话切换(scrollResetKey)', start);
+  const end = source.indexOf('// The initial or retained list may already be positioned on cached rows.', start);
+  expect(end).toBeGreaterThan(start);
   const reveal = source.slice(start, end);
   expect(reveal).toContain('Animated.timing(initialRevealProgress, {');
   expect(reveal).toContain('useNativeDriver: true');

@@ -17,12 +17,13 @@ const windowLog = createLogger('desktop-capture:window');
 /** These data hosts must stay hidden. Keep native events separate from JS calls:
  * an Electron event callback's stack cannot identify the original native caller. */
 function traceCaptureWindow(win: BrowserWindow, mode: string): void {
+  const id = win.id;
   let remaining = 32;
   const record = (action: string, origin: 'lifecycle' | 'js-call' | 'native-event') => {
     if (remaining < 0) return;
     try {
       if (remaining-- === 0) {
-        windowLog.info('capture window diagnostic limit reached', { id: win.id, mode });
+        windowLog.info('capture window diagnostic limit reached', { id, mode });
         return;
       }
       // Keep only function names and source basenames/positions, never raw paths,
@@ -38,7 +39,7 @@ function traceCaptureWindow(win: BrowserWindow, mode: string): void {
         visible: win.isVisible(), focused: win.isFocused(), minimized: win.isMinimized(),
         bounds: win.getBounds(), contentBounds: win.getContentBounds(),
       };
-      const details = { id: win.id, mode, action, origin, ...state, ...(stack ? { stack } : {}) };
+      const details = { id, mode, action, origin, ...state, ...(stack ? { stack } : {}) };
       if (origin === 'lifecycle') windowLog.info('capture window created', details);
       else windowLog.warn('capture window visibility activity', details);
     } catch {
@@ -86,7 +87,14 @@ export class DesktopCaptureWindow {
   ) {}
 
   get contents() {
-    return this.window?.webContents ?? null;
+    const win = this.window;
+    if (!win || win.isDestroyed()) return null;
+    try {
+      const contents = win.webContents;
+      return contents && !contents.isDestroyed() ? contents : null;
+    } catch {
+      return null;
+    }
   }
 
   assertSender(event: IpcMainInvokeEvent): void {
@@ -272,6 +280,7 @@ export class DesktopCaptureWindow {
     });
     win.webContents.on('render-process-gone', () => failed('renderer-gone'));
     win.webContents.on('destroyed', () => failed('destroyed'));
+    win.once('closed', () => failed('destroyed'));
     if (fileTransfer) {
       win.webContents.once('did-finish-load', () => {
         if (this.window !== win) return;
@@ -297,15 +306,31 @@ export class DesktopCaptureWindow {
     });
   }
 
-  dispose(finishDataTraffic?: (contents: Electron.WebContents, destroy: () => void) => void): void {
+  dispose(beforeDestroy?: (contents: Electron.WebContents, destroy: () => void) => void): void {
     const win = this.window;
     this.window = null; // Detach before destruction callbacks; never stop a replacement owner.
     const pending = this.takePendingReady();
     pending?.reject(new Error('DESKTOP_VIDEO_STOPPED'));
     if (!win || win.isDestroyed()) return;
-    const destroy = () => { if (!win.isDestroyed()) win.destroy(); };
-    if (finishDataTraffic && !pending && (this.mode === 'files' || this.mode === 'direct')) {
-      finishDataTraffic(win.webContents, destroy);
-    } else destroy();
+    const destroy = () => {
+      try {
+        if (!win.isDestroyed()) win.destroy();
+      } catch {
+        // Window may already be tearing down natively during forceQuit.
+      }
+    };
+    if (beforeDestroy && !pending && this.mode !== 'recording') {
+      let contents: Electron.WebContents | null = null;
+      try {
+        contents = win.isDestroyed() ? null : win.webContents;
+      } catch {
+        contents = null;
+      }
+      if (contents && !contents.isDestroyed()) {
+        beforeDestroy(contents, destroy);
+        return;
+      }
+    }
+    destroy();
   }
 }

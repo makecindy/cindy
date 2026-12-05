@@ -1,3 +1,5 @@
+import { createHookQuestionPublisher } from '../questionPublisher';
+import { createCardReplySender } from '../taskCards';
 import { installDesktopInteractionHandler } from '../../maker-ipc/interactionRouter';
 /**
  * session-runner.test.ts
@@ -28,7 +30,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import * as taskImages from '../../cindy-media/taskImageDelivery';
-import { rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
+import { materializeTaskImageMarkdown, rewriteTaskImageReferences } from '../../cindy-media/taskImageMarkdown';
 import type { AgentEvent, Effort, InteractionRequest, PermissionMode, PermissionModeState } from '@cindy/maker-core';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 import { IM_DEFAULT_SETTINGS } from '../../../shared/imDefaultSettings';
@@ -99,6 +101,9 @@ const h = vi.hoisted(() => {
     }),
     setSessionSourceInDb: vi.fn(async (id: string, source: string) => {
       calls.push(`sourceDb:${id}:${source}`);
+    }),
+    setSessionImChannelInDb: vi.fn(async (id: string, imChannel: string) => {
+      calls.push(`imChannelDb:${id}:${imChannel}`);
     }),
     setSessionProvider: vi.fn(),
     hydrateSessionProvider: vi.fn(),
@@ -175,6 +180,7 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@cindy/maker-core')>();
   return {
     Session: actual.Session,
+    withAsyncQuestionChannelReply: actual.withAsyncQuestionChannelReply,
     hasSessionPermissionUpdates: actual.hasSessionPermissionUpdates,
     isAutoReviewUnavailableNotice: actual.isAutoReviewUnavailableNotice,
     isAutoReviewNoAvailableModelNotice: actual.isAutoReviewNoAvailableModelNotice,
@@ -191,6 +197,7 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
     parseOverloadError: actual.parseOverloadError,
     parseOverloadRetryProgress: actual.parseOverloadRetryProgress,
     parseTerminalRateLimitRetryProgress: actual.parseTerminalRateLimitRetryProgress,
+    TERMINAL_RATE_LIMIT_RETRY_REASON: actual.TERMINAL_RATE_LIMIT_RETRY_REASON,
     parseToolLoopErrorDetails: actual.parseToolLoopErrorDetails,
     UPSTREAM_OVERLOAD_REASON: actual.UPSTREAM_OVERLOAD_REASON,
     UPSTREAM_STREAM_INTERRUPTED_REASON: actual.UPSTREAM_STREAM_INTERRUPTED_REASON,
@@ -249,6 +256,7 @@ vi.mock('../../localDb/sessionDispatchSnapshot.js', () => ({
 vi.mock('../../localDb/ipc/sessions.js', () => ({
   setSessionProviderIdInDb: h.setSessionProviderIdInDb,
   setSessionSourceInDb: h.setSessionSourceInDb,
+  setSessionImChannelInDb: h.setSessionImChannelInDb,
   setWorktreePathInDb: vi.fn(async () => undefined),
   touchUserSendInDb: h.touchUserSendInDb,
 }));
@@ -763,9 +771,10 @@ describe('hook task model selection on next send', () => {
   // a paused profile must never reach the provider (unit, production runner).
   it('preserves X companion model options and blocks unavailable companions', async () => {
     const runner = createMakerHookSessionRunner({ log });
-    const req = baseReq({ isNew: false, companionBotId: 'bot-one', source: { im: 'x' } });
+    const req = baseReq({ isNew: false, companionBotId: 'bot-one', source: { im: 'x' }, cancelSignal: new AbortController().signal });
     expect((await runner.run(req)).status).toBe('ok');
-    expect(h.prepareBot).toHaveBeenCalledWith(req.sessionId);
+    expect(req.cancelSignal).toBeInstanceOf(AbortSignal);
+    expect(h.prepareBot).toHaveBeenCalledWith(req.sessionId, req.cancelSignal);
     expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
       model: 'meta-model', effort: 'high', fastMode: true,
       vendorOptions: expect.objectContaining({ source: 'x' }),
@@ -1653,6 +1662,57 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
       rawChannelText: 'hello',
     });
     expect(h.setSessionSourceInDb).toHaveBeenCalledWith('sess-new', dbSource);
+    expect(h.setSessionImChannelInDb).not.toHaveBeenCalled();
+  });
+
+  // Unit tier: createMakerHookSessionRunner().run() persists sessions.im_channel='slack' for
+  // new official Slack sessions (whose sessions.source remains 'desktop') so DB slimming cannot
+  // drop their IM classification, while desktop takeovers (isNew: false) must not be stamped.
+  it('官方 Slack 新会话落库 im_channel，但不覆盖已有桌面任务的接管会话', async () => {
+    const runner = createMakerHookSessionRunner({ log });
+    const created = await runner.run(
+      baseReq({
+        source: { im: 'slack', channelName: 'Eng', userText: 'hello' },
+        origin: {
+          connectionId: 'slack:account:slack',
+          connectionName: 'Cindy Slack',
+          externalKey: 'slack:T1:C1:1700000000.000100',
+        },
+      }),
+    );
+    expect(created.status).toBe('ok');
+    expect(h.setSessionSourceInDb).not.toHaveBeenCalled();
+    expect(h.setSessionImChannelInDb).toHaveBeenCalledWith('sess-new', 'slack');
+
+    h.setSessionImChannelInDb.mockClear();
+    const createOnly = await runner.run(
+      baseReq({
+        createOnly: true,
+        source: { im: 'slack', channelName: 'Eng', userText: '' },
+        origin: {
+          connectionId: 'slack:account:slack',
+          connectionName: 'Cindy Slack',
+          externalKey: 'slack:T1:C1:1700000000.000200',
+        },
+      }),
+    );
+    expect(createOnly.status).toBe('ok');
+    expect(h.setSessionImChannelInDb).toHaveBeenCalledWith('sess-new', 'slack');
+
+    h.setSessionImChannelInDb.mockClear();
+    const takeover = await runner.run(
+      baseReq({
+        isNew: false,
+        source: { im: 'slack', channelName: 'Eng', userText: 'continue' },
+        origin: {
+          connectionId: 'slack:account:slack',
+          connectionName: 'Cindy Slack',
+          externalKey: 'slack:T1:C1:1700000000.000300',
+        },
+      }),
+    );
+    expect(takeover.status).toBe('ok');
+    expect(h.setSessionImChannelInDb).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -3400,6 +3460,227 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
     }
   });
 
+  // 依据：真实事故任务 a27a0f86（Slack Hook 在 Antigravity 多账号池单号撞 Third-party quota reached，
+  // 未绑智能路由时原逻辑忽略 canSwitchTaskAccount 直接收口报错）。
+  // 覆盖缺口：验证非过载账号限额在同池存在健康兄弟账号时经 prepareUnhealthy 换号并以续跑指令完成任务。
+  // 最小失败输入与 tier：unit，acp-request-failed + Third-party quota reached + canSwitchTaskAccount=true。
+  it('switches to a sibling pool account on non-overload ACP third-party quota limit without Smart Routing', async () => {
+    const pluginProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    vi.useFakeTimers();
+    try {
+      h.readImDefaultSettings.mockReturnValue({
+        ...IM_DEFAULT_SETTINGS,
+        agentKind: 'acp',
+        agents: {
+          ...IM_DEFAULT_SETTINGS.agents,
+          acp: { providerId: pluginProvider, model: 'claude-opus-5-5', effort: 'high', agentDeviceId: null },
+        },
+      });
+      const sentMessages: unknown[] = [];
+      const makeAttemptAcpSession = (id: string) => {
+        const s = { ...makeManualSession(id), agentKind: 'acp' as const };
+        const origSend = s.send;
+        s.send = vi.fn(async (msg: unknown, opts?: Parameters<typeof origSend>[1]) => {
+          sentMessages.push(msg);
+          return origSend(msg as never, opts ?? {});
+        }) as typeof s.send;
+        return s;
+      };
+      fakeMaker.createSession
+        .mockResolvedValueOnce(makeAttemptAcpSession('sess-acp-quota'))
+        .mockResolvedValueOnce(makeAttemptAcpSession('sess-acp-quota'));
+      h.canSwitchTaskAccount.mockResolvedValueOnce(true);
+      h.prepareUnhealthy
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(true);
+      const sessionsMod = await import('../../localDb/sessionDispatchSnapshot.js');
+      vi.mocked(sessionsMod.getSessionRowSnapshotStrict).mockResolvedValueOnce({
+        id: 'sess-acp-quota',
+        status: 'active',
+        agentKind: 'acp',
+        model: 'claude-opus-5-5',
+        effort: 'high',
+        providerId: pluginProvider,
+        sdkSessionId: null,
+      } as never);
+
+      const runner = createMakerHookSessionRunner({ log });
+      const runPromise = runner.run(baseReq({
+        sessionId: 'sess-acp-quota',
+        prompt: '来修一下这个',
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+
+      const cb1 = h.eventCbs.get('sess-acp-quota')!;
+      cb1({ type: 'text', data: { text: '先排查一半', isFinal: true } });
+      cb1({
+        type: 'error',
+        data: {
+          message: 'ACP session/prompt failed (-32603): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h7m52s.',
+          reason: 'acp-request-failed',
+          isTerminal: true,
+        },
+      });
+      await vi.advanceTimersByTimeAsync(1_600);
+
+      expect(h.acquirePendingAgentSwitchForDirectSend).toHaveBeenCalledWith(
+        'sess-acp-quota',
+        undefined,
+        undefined,
+        undefined,
+        { skipPrepareUnhealthySession: true },
+      );
+      expect(h.prepareUnhealthy).toHaveBeenCalledTimes(2);
+      expect(fakeMaker.createSession).toHaveBeenCalledTimes(2);
+      expect(sentMessages).toHaveLength(2);
+      expect(String((sentMessages[1] as { content: unknown }).content)).toContain('[UI_ACTION_TRIGGER]');
+      expect(String((sentMessages[1] as { content: unknown }).content)).not.toContain('来修一下这个');
+
+      const cb2 = h.eventCbs.get('sess-acp-quota')!;
+      cb2({ type: 'text', data: { text: '切号后修复完成。', isFinal: true } });
+      cb2({ type: 'done', data: null });
+      const outcome = await runPromise;
+
+      expect(outcome.status).toBe('ok');
+      expect(outcome.finalText).toContain('切号后修复完成。');
+    } finally {
+      h.canSwitchTaskAccount.mockReset().mockResolvedValue(false);
+      vi.useRealTimers();
+    }
+  });
+
+  // 依据：P1-1 / P1-3 审查回归：非过载换号重试须跳过 direct-send 锁内无 retryOption 的重复 prepare，
+  // 在锁内仅调一次 prepareUnhealthySessionForSend(id, retryOption) 清掉旧 resumeSessionId 并携带去重 handoff；
+  // 若退避期间兄弟账号已不可用（prepareUnhealthy 返回 false），须直接终态报错，不再在已耗尽账号上重发。
+  // 最小失败输入与 tier：unit，isNew=false 续跑任务 + Third-party quota reached + prepareUnhealthy true/false。
+  it('clears stale resumeSessionId with deduped retryHandoff and aborts if account switch returns false', async () => {
+    const pluginProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const quotaError = {
+      message: 'ACP session/prompt failed (-32603): Third-party quota reached. Resets in 4h7m52s.',
+      reason: 'acp-request-failed',
+      isTerminal: true,
+    };
+    vi.useFakeTimers();
+    try {
+      const sentMessages: unknown[] = [];
+      const makeAttemptAcpSession = (id: string) => {
+        const s = { ...makeManualSession(id), agentKind: 'acp' as const };
+        const origSend = s.send;
+        s.send = vi.fn(async (msg: unknown, opts?: Parameters<typeof origSend>[1]) => {
+          sentMessages.push(msg);
+          return origSend(msg as never, opts ?? {});
+        }) as typeof s.send;
+        return s;
+      };
+      const sessionsMod = await import('../../localDb/sessionDispatchSnapshot.js');
+      // Case 1: resumed task (sdkSessionId='native-acc-1') switches to sibling account with deduped retryHandoff.
+      fakeMaker.getSessionMeta.mockResolvedValueOnce({
+        workDir: '/tmp/repo',
+        model: 'claude-opus-5-5',
+        effort: 'high',
+        fastMode: false,
+        sdkSessionId: 'native-acc-1',
+        agentKind: 'acp' as never,
+        providerId: pluginProvider,
+        permissionMode: 'default',
+        agentDeviceId: null,
+      } as never);
+      vi.mocked(sessionsMod.getSessionRowSnapshotStrict).mockResolvedValueOnce({
+        id: 'sess-acp-resumed',
+        status: 'active',
+        agentKind: 'acp',
+        model: 'claude-opus-5-5',
+        effort: 'high',
+        providerId: pluginProvider,
+        sdkSessionId: null,
+      } as never);
+      const createdOpts: Array<{ id?: string; resumeSessionId?: string }> = [];
+      fakeMaker.createSession
+        .mockImplementationOnce(async (opts: { id?: string; resumeSessionId?: string }) => {
+          createdOpts.push({ ...opts });
+          return makeAttemptAcpSession('sess-acp-resumed');
+        })
+        .mockImplementationOnce(async (opts: { id?: string; resumeSessionId?: string }) => {
+          createdOpts.push({ ...opts });
+          return makeAttemptAcpSession('sess-acp-resumed');
+        });
+      h.canSwitchTaskAccount.mockResolvedValueOnce(true);
+      h.prepareUnhealthy
+        .mockResolvedValueOnce(false)
+        .mockImplementationOnce(async (_id, retry) => {
+          retry?.onHandoff('FULL-WITH-DUP-PROMPT', 'STRIPPED-RETRY-HANDOFF');
+          return true;
+        });
+
+      const runner = createMakerHookSessionRunner({ log });
+      const run1 = runner.run(baseReq({
+        sessionId: 'sess-acp-resumed',
+        isNew: false,
+        prompt: '排查这个线上报错',
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      h.eventCbs.get('sess-acp-resumed')!({ type: 'error', data: quotaError });
+      await vi.advanceTimersByTimeAsync(1_600);
+
+      expect(h.acquirePendingAgentSwitchForDirectSend).toHaveBeenCalledWith(
+        'sess-acp-resumed',
+        undefined,
+        undefined,
+        undefined,
+        { skipPrepareUnhealthySession: true },
+      );
+      expect(createdOpts[0]?.resumeSessionId).toBe('native-acc-1');
+      expect(createdOpts[1]?.resumeSessionId).toBeUndefined();
+      expect(sentMessages).toHaveLength(2);
+      const secondWire = String((sentMessages[1] as { content: unknown }).content);
+      expect(secondWire).toContain('STRIPPED-RETRY-HANDOFF');
+      expect(secondWire).not.toContain('FULL-WITH-DUP-PROMPT');
+      expect(secondWire).toContain('排查这个线上报错');
+      h.eventCbs.get('sess-acp-resumed')!({ type: 'text', data: { text: '已切号恢复', isFinal: true } });
+      h.eventCbs.get('sess-acp-resumed')!({ type: 'done', data: null });
+      expect((await run1).status).toBe('ok');
+
+      // Case 2: sibling account disappears before retry prepareUnhealthy -> must NOT re-send on exhausted account.
+      sentMessages.length = 0;
+      fakeMaker.getSessionMeta.mockResolvedValueOnce({
+        workDir: '/tmp/repo',
+        model: 'claude-opus-5-5',
+        effort: 'high',
+        fastMode: false,
+        sdkSessionId: null,
+        agentKind: 'acp' as never,
+        providerId: pluginProvider,
+        permissionMode: 'default',
+        agentDeviceId: null,
+      } as never);
+      fakeMaker.createSession.mockResolvedValueOnce(makeAttemptAcpSession('sess-acp-gone'));
+      h.canSwitchTaskAccount.mockResolvedValueOnce(true);
+      h.prepareUnhealthy
+        .mockResolvedValueOnce(false)
+        .mockResolvedValueOnce(false);
+      const releaseSpy = vi.fn();
+      h.acquirePendingAgentSwitchForDirectSend.mockResolvedValueOnce(releaseSpy);
+
+      const run2 = runner.run(baseReq({
+        sessionId: 'sess-acp-gone',
+        isNew: false,
+        prompt: '不要重复发给耗尽账号',
+      }));
+      await vi.advanceTimersByTimeAsync(0);
+      h.eventCbs.get('sess-acp-gone')!({ type: 'error', data: quotaError });
+      await vi.advanceTimersByTimeAsync(1_600);
+      const outcome2 = await run2;
+
+      expect(outcome2.status).toBe('error');
+      expect(sentMessages).toHaveLength(1);
+      expect(releaseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      h.canSwitchTaskAccount.mockReset().mockResolvedValue(false);
+      h.acquirePendingAgentSwitchForDirectSend.mockReset().mockResolvedValue(() => {});
+      vi.useRealTimers();
+    }
+  });
+
   it('零产出命中 upstream-overload 且可换号时切号重发原问题且不重复落可见用户消息', async () => {
     setMainLocale('zh-CN');
     vi.useFakeTimers();
@@ -3546,7 +3827,11 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
   // single-account BYOK bound to Smart Routing hits zero-output upstream-overload after in-turn retries.
   // Must switch immediately (0ms, even when interruptedTurnsResume=false), refresh full createOpts across
   // engines (codex -> acp), run fallback BEFORE acquiring the send lock, and replay via anchorClientId handoff.
-  it('单号 BYOK 绑定智能路由且零产出底层重试耗尽时立即 0ms 跨引擎换源续跑（不锁死、不重复落用户气泡）', async () => {
+  // #14864 (unit): exercise the channel terminal event and replay, including the original overload contract.
+  it.each([
+    ['overload', 'Selected model is at capacity. Please try a different model.'],
+    ['usage-limit', "You've hit your weekly limit · resets tomorrow"],
+  ] as const)('recovers after %s without duplicating the original input', async (cause, message) => {
     setMainLocale('zh-CN');
     const prevResolved = { ...h.resolvedConfig };
     try {
@@ -3632,19 +3917,21 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
 
       const cb1 = h.eventCbs.get('sess-new')!;
       // 底层单号过载自动重试（非终态）后仍失败（终态）。
+      if (cause === 'overload') {
+        cb1({
+          type: 'error',
+          data: {
+            message: 'Selected model is at capacity. Please try a different model. (auto-retry 1/4)',
+            isTerminal: false,
+            willRetry: true,
+          },
+        });
+      }
       cb1({
         type: 'error',
         data: {
-          message: 'Selected model is at capacity. Please try a different model. (auto-retry 1/4)',
-          isTerminal: false,
-          willRetry: true,
-        },
-      });
-      cb1({
-        type: 'error',
-        data: {
-          message: 'Selected model is at capacity. Please try a different model.',
-          reason: 'upstream-overload',
+          message,
+          ...(cause === 'overload' ? { reason: 'upstream-overload' } : { sdkError: 'rate_limit' }),
           isTerminal: true,
         },
       });
@@ -3657,6 +3944,7 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
         'sess-new',
         expect.objectContaining({
           hasImages: false,
+          ...(cause === 'usage-limit' ? { fallbackReason: cause, accountUnavailable: true } : {}),
           retryClientId: persistedUserClientId,
         }),
       );
@@ -3678,7 +3966,9 @@ describe('上游过载自动重试期间的渠道进度(零产出窗口)', () =>
       expect(h.startSessionRuntimeFallbackTurn).toHaveBeenCalledTimes(1);
       expect(
         progressFrames.some((f) =>
-          f.includes('gpt-6.2-astra · OpenAI-Codex 的服务繁忙，已换到 claude-opus-5-5 · Claude 继续'),
+          f.includes(cause === 'overload'
+            ? 'gpt-6.2-astra · OpenAI-Codex 的服务繁忙，已换到 claude-opus-5-5 · Claude 继续'
+            : 'gpt-6.2-astra · OpenAI-Codex 已达到用量上限，已换到 claude-opus-5-5 · Claude 继续'),
         ),
       ).toBe(true);
 
@@ -4271,6 +4561,103 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
       ),
     };
   }
+
+  // R3: a question can still be answered after turn.end. Verify the actual Session follow-up
+  // and official outbound frame, rather than just the card's answered state (unit).
+  it.each(['feishu', 'desktop'] as const)('returns only the late answer submitted on Feishu (%s)', async surface => {
+    const endFirst = Promise.withResolvers<void>();
+    const endAnswer = Promise.withResolvers<void>();
+    const closed = Promise.withResolvers<void>();
+    let running = false;
+    let ask!: import('@cindy/maker-core').InteractionResolver;
+    const handle = {
+      id: 'runtime', agentKind: 'codex', model: 'm',
+      send: vi.fn(async () => { running = true; }),
+      close: async () => { closed.resolve(); }, isTurnRunning: () => running,
+      setInteractionResolver(resolve: typeof ask) { ask = resolve; },
+      async *events() {
+        await endFirst.promise;
+        running = false;
+        yield { type: 'done', data: {} } as AgentEvent;
+        await endAnswer.promise;
+        yield { type: 'text', data: { text: 'follow-up', isFinal: true } } as AgentEvent;
+        running = false;
+        yield { type: 'done', data: {} } as AgentEvent;
+        await closed.promise;
+      },
+    };
+    const logger = { ...log, debug() {}, trace() {}, error() {}, fatal() {}, child() { return this; } };
+    const session = new Session({ id: 'sess-new', agentKind: 'codex', workDir: 'D:/repo',
+      handle: handle as unknown as AgentSessionHandle, logger, turnStallMs: 0,
+      capabilities: { sameTurnSteer: { supported: true } } as Capabilities });
+    fakeMaker.createSession.mockResolvedValueOnce(session as never);
+    fakeMaker.getSession.mockReturnValue(session);
+    const answer = Promise.withResolvers<import('@cindy/maker-core').InteractionDecision>();
+    installDesktopInteractionHandler(session, () => answer.promise, undefined, (_id, decision) => answer.resolve({ ...decision }));
+    let click!: (button: string, text?: string) => Promise<boolean>;
+    const publisher = createHookQuestionPublisher({ requestId: 'turn', sequential: true,
+      send: () => true, register: (_id, callback) => { click = callback; return () => {}; } });
+    const sender = createCardReplySender();
+    const emitted: string[] = [];
+    const sendQuestionReply = (text: string, key: string) => sender.send({ route: {
+      channel: 'official', conversation: 'feishu:topic:app:chat:root:user:g0', group: true,
+      scopeId: 'app', bindingId: 'binding', respondent: 'user', companion: null,
+    } }, text, key, frame => {
+      if (frame.type !== 'tool.request' || !frame.payload.args) throw new Error('Expected an outbound frame');
+      expect(frame.payload.args).toMatchObject({ bindingId: 'binding', chatId: 'chat', threadId: 'root' });
+      emitted.push(String(frame.payload.args.text));
+      sender.result({ replyTo: frame.payload.requestId, ok: true });
+      return true;
+    });
+    try {
+      const run = createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: 'D:/repo',
+        source: { im: 'feishu' }, onQuestion: publisher.open, sendQuestionReply }));
+      await vi.waitFor(() => expect(handle.send).toHaveBeenCalledOnce());
+      void ask({ kind: 'ask_user_question', delivery: 'async', requestId: 'question',
+        questions: [{ question: 'Pick?', options: [{ label: 'A' }] }] });
+      await vi.waitFor(() => expect(click).toBeTypeOf('function'));
+      endFirst.resolve();
+      await run;
+      await publisher.drain();
+      if (surface === 'feishu') {
+        await click('question:reply', 'A');
+      } else {
+        answer.resolve({ kind: 'ask_user_question', answers: { 'Pick?': 'A' } });
+      }
+      await vi.waitFor(() => expect(handle.send).toHaveBeenCalledTimes(2));
+      const finished = Promise.withResolvers<void>();
+      session.onEvent(ev => { if (ev.type === 'done') finished.resolve(); });
+      endAnswer.resolve();
+      await finished.promise;
+      await Promise.resolve();
+      expect(emitted).toEqual(surface === 'feishu' ? ['follow-up'] : []);
+      expect(await click('question:reply', 'A')).toBe(false);
+    } finally {
+      endFirst.resolve(); endAnswer.resolve(); closed.resolve();
+      await session.close();
+    }
+  });
+
+  // Unit: a bound automation has no incoming dispatch. Accept only the receipt for its own card.
+  it.each([true, false])('matches the bound create receipt to the original operation (matching=%s)', async matching => {
+    const sender = createCardReplySender();
+    const args = { op: 'create' as const, revision: 1, expiresAt: 1000, operationId: 'op', cardId: 'card',
+      requestId: 'bound:52da1e2f-fbf1-490e-a2f6-9d104d826faa', card: { title: 'scheduled' } };
+    const route = { channel: 'official' as const, conversation: 'feishu:topic:app:chat:root:user:g0',
+      group: true, scopeId: 'app', bindingId: 'binding', respondent: 'user', companion: null };
+    const sent = sender.createBound(route, args, frame => {
+      if (frame.type !== 'tool.request') throw new Error('Expected a gateway tool request');
+      expect(frame.payload.tool).toBe('feishu.create_bound_card');
+      expect(frame.payload.args).toMatchObject({ bindingId: 'binding', externalKey: route.conversation, requestId: args.requestId });
+      sender.result({ replyTo: frame.payload.requestId, ok: true, result: {
+        requestId: args.requestId, operationId: args.operationId, revision: 1,
+        cardId: matching ? args.cardId : 'other', ok: true,
+      } });
+      return true;
+    });
+    if (matching) await expect(sent).resolves.toBeUndefined();
+    else await expect(sent).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
+  });
 
   // Unit regression: native async questions must reach Telegram outside its turn-scoped card carrier.
   it.each(['async', 'blocking'] as const)('routes %s Telegram questions through the shared App answer gate', async mode => {
@@ -5327,10 +5714,11 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
     const relative = 'resources/app-icons/cat.png'; // 仓库里真实存在的图片: 相对路径要落到真文件才算数
     const absolute = path.resolve(workDir, relative);
     const url = `cindy-media://blobs/${'c'.repeat(64)}.png`;
-    const materialize = vi.fn(async (_id: string, text: string) => {
-      const replacements = new Map(text.includes(absolute) ? [[absolute, url]] : []);
-      return { text: rewriteTaskImageReferences(text, replacements), replacements, failures: [] };
+    const importImage = vi.fn(async (source: string) => {
+      expect(source).toBe(absolute);
+      return url;
     });
+    const materialize = (_id: string, text: string) => materializeTaskImageMarkdown(text, { importImage });
     const snapshot = vi.spyOn(taskImages, 'materializeTaskImageTextResult').mockImplementation(materialize);
     const read = vi.spyOn(fs, 'readFile').mockImplementation(async () => Buffer.from('cat bytes'));
     try {
@@ -5342,7 +5730,7 @@ describe('watchContinuation: 观察桌面端续跑并回流', () => {
       emit({ type: 'done', data: null });
       await vi.waitFor(() => expect(onEnd).toHaveBeenCalledOnce());
       const outcome = onEnd.mock.calls[0]![0];
-      expect(materialize.mock.calls[0]![1]).toContain(absolute);
+      expect(importImage).toHaveBeenCalledExactlyOnceWith(absolute);
       expect(outcome.finalText).toBe('结果：🖼️ _加载态_');
       expect(outcome.attachments).toHaveLength(1);
       expect(outcome.attachments[0].dataBase64).toBe(Buffer.from('cat bytes').toString('base64'));
@@ -6074,6 +6462,84 @@ describe('official hook plugin engine (acp) sessions', () => {
         agentDeviceId: 'mini',
       }),
     );
+  });
+
+  // 依据：真实事故任务 a27a0f86（Slack Hook 通过智能路由「工作主力」首次选到 Antigravity acp 后，
+  // session-runner 把 attach 包在 agentKind !== 'acp' 里跳过，导致首轮撞配额时无法触发智能路由换源）。
+  // 覆盖缺口：此前无用例验证 modelGroup 选到 acp 引擎时的 attach 时序（含 createOnly）与 dispatched 结算。
+  // 最小失败输入与 tier：unit，imDefaults.modelGroup='work-main' 解析出 acp 路由 + 新建与 createOnly 两条路径。
+  it('attaches Smart Routing modelGroupStart for new and createOnly acp hook sessions before startSession', async () => {
+    const pluginProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    h.isWorkspacePrefsMigrated.mockReturnValue(false);
+    h.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS,
+      modelGroup: 'work-main',
+    });
+    const order: string[] = [];
+    const bridge = {
+      resolve: vi.fn(),
+      prepare: vi.fn(),
+      attach: vi.fn((sessionId: string, token: string) => {
+        order.push(`attach:${sessionId}:${token}`);
+      }),
+      dispatched: vi.fn((sessionId: string, clientId: string) => {
+        order.push(`dispatched:${sessionId}:${clientId}`);
+      }),
+    };
+    registerModelGroupStartBridge(bridge);
+    try {
+      bridge.prepare.mockResolvedValueOnce({
+        token: 'tok-acp-new',
+        route: {
+          agentKind: 'acp',
+          providerId: pluginProvider,
+          model: 'claude-opus-5-5',
+          effort: 'high',
+        },
+      });
+      fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) => {
+        order.push(`createSession:${opts.id ?? 'sess-acp-mg'}`);
+        return {
+          ...makeFakeSession(opts.id ?? 'sess-acp-mg'),
+          agentKind: 'acp',
+        };
+      });
+
+      const runner = createMakerHookSessionRunner({ log });
+      const outcome = await runner.run(baseReq({
+        sessionId: 'sess-acp-mg',
+        source: { im: 'slack', channelId: 'C1' } as never,
+      }));
+
+      expect(outcome.status).toBe('ok');
+      expect(bridge.attach).toHaveBeenCalledWith('sess-acp-mg', 'tok-acp-new');
+      expect(bridge.dispatched).toHaveBeenCalledWith('sess-acp-mg', expect.any(String));
+      expect(order.indexOf('attach:sess-acp-mg:tok-acp-new')).toBeGreaterThanOrEqual(0);
+      expect(order.indexOf('attach:sess-acp-mg:tok-acp-new')).toBeLessThan(
+        order.indexOf('createSession:sess-acp-mg'),
+      );
+      expect(h.setSessionProvider).not.toHaveBeenCalled();
+
+      // createOnly (/new) 路径同样必须绑定智能路由，避免首条真实消息发来时丢失路由托管。
+      bridge.prepare.mockResolvedValueOnce({
+        token: 'tok-acp-create-only',
+        route: {
+          agentKind: 'acp',
+          providerId: pluginProvider,
+          model: 'claude-opus-5-5',
+          effort: 'high',
+        },
+      });
+      const createOnlyOutcome = await runner.run(baseReq({
+        sessionId: 'sess-acp-mg-create-only',
+        createOnly: true,
+        source: { im: 'slack', channelId: 'C1' } as never,
+      }));
+      expect(createOnlyOutcome.status).toBe('ok');
+      expect(bridge.attach).toHaveBeenCalledWith('sess-acp-mg-create-only', 'tok-acp-create-only');
+    } finally {
+      registerModelGroupStartBridge(null);
+    }
   });
 
   // Regression: official Telegram hook turns must persist autoReviewUserText, expose an owner

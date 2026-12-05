@@ -54,6 +54,12 @@ export type LockStatus = { held: true } | { held: false; reason: 'busy' | 'unava
 export interface FileLockOptions {
   label: string;
   waitMs?: number;
+  /**
+   * Optional guard invoked before every filesystem lock recovery, publication,
+   * takeover attempt, and again before entering the critical section (inside the
+   * release scope so a just-published lock is never leaked on refusal).
+   */
+  beforeAttempt?: () => void;
 }
 
 interface LockRecord {
@@ -120,6 +126,25 @@ const pendingOwnRecordRecovery = new Map<string, string>();
 const pendingAdvisoryRecovery = new Map<string, string>();
 const pendingOwnGateCleanup = new Set<string>();
 
+/** Sentinel wrapper so admission refusals inside publish helpers are never swallowed by retry catches. */
+class AdmissionDeniedError extends Error {
+  readonly original: unknown;
+
+  constructor(original: unknown) {
+    super('lock admission denied');
+    this.original = original;
+  }
+}
+
+function checkAdmission(beforeAttempt?: () => void): void {
+  if (!beforeAttempt) return;
+  try {
+    beforeAttempt();
+  } catch (error) {
+    throw new AdmissionDeniedError(error);
+  }
+}
+
 function gateReleaseMarkerPath(gatePath: string): string {
   return `${gatePath}.released`;
 }
@@ -150,27 +175,23 @@ export async function withCrossProcessLock<T>(
   let ownLock: AdvisoryPublishedLock | null = null;
 
   for (;;) {
-    signal?.throwIfAborted();
+    const guardAttempt = () => {
+      signal?.throwIfAborted();
+      opts.beforeAttempt?.();
+    };
+    guardAttempt();
     await recoverPendingAdvisoryLock(lockPath);
-    if (await ordinaryReclaimInProgress(lockPath)) {
+    if (await ordinaryReclaimInProgress(lockPath, guardAttempt)) {
       reason = 'busy';
       if (Date.now() >= deadline) break;
       await sleep(LOCK_RETRY_MS);
       continue;
     }
+    guardAttempt();
     try {
-      ownLock = await publishAdvisoryLock(lockPath);
-      if (await ordinaryReclaimInProgress(lockPath)) {
-        await releaseAdvisoryLock(lockPath, opts.label, ownLock);
-        ownLock = null;
-        reason = 'busy';
-        if (Date.now() >= deadline) break;
-        await sleep(LOCK_RETRY_MS);
-        continue;
-      }
-      held = true;
-      break;
+      ownLock = await publishAdvisoryLock(lockPath, guardAttempt);
     } catch (error) {
+      if (error instanceof AdmissionDeniedError) throw error.original;
       const code = (error as NodeJS.ErrnoException)?.code;
       // Windows may transiently report these while a recently removed path is
       // still being released by the filesystem. Keep them inside the bounded
@@ -183,8 +204,9 @@ export async function withCrossProcessLock<T>(
         ? await inspectStaleAdvisoryLock(lockPath)
         : null;
       if (stale) {
+        guardAttempt();
         takeovers += 1;
-        const takeover = await quarantineAdvisoryLock(lockPath, stale);
+        const takeover = await quarantineAdvisoryLock(lockPath, stale, guardAttempt);
         if (takeover === 'taken' || takeover === 'changed') continue;
         reason = 'busy';
         break;
@@ -194,7 +216,26 @@ export async function withCrossProcessLock<T>(
         break;
       }
       await sleep(LOCK_RETRY_MS);
+      continue;
     }
+    try {
+      if (await ordinaryReclaimInProgress(lockPath, guardAttempt)) {
+        await releaseAdvisoryLock(lockPath, opts.label, ownLock);
+        ownLock = null;
+        reason = 'busy';
+        if (Date.now() >= deadline) break;
+        await sleep(LOCK_RETRY_MS);
+        continue;
+      }
+    } catch (error) {
+      if (ownLock) {
+        await releaseAdvisoryLock(lockPath, opts.label, ownLock).catch(() => undefined);
+        ownLock = null;
+      }
+      throw error;
+    }
+    held = true;
+    break;
   }
 
   const heartbeat = held
@@ -209,6 +250,7 @@ export async function withCrossProcessLock<T>(
     // Cancellation can race the final acquisition or timeout. Check inside the
     // release scope so a just-published lock is never abandoned on cancellation.
     signal?.throwIfAborted();
+    opts.beforeAttempt?.();
     return await task(held ? { held: true } : { held: false, reason });
   } finally {
     if (heartbeat) clearInterval(heartbeat);
@@ -234,41 +276,36 @@ export async function withSecurityBoundaryLock<T>(
   let ownLock: PublishedLock | null = null;
   let takeovers = 0;
   let publishingAfterTakeover = false;
+  opts.beforeAttempt?.();
   const processIdentity = await getProcessIdentity(process.pid);
   // Do not charge the first process-identity probe against the caller's wait
   // budget. On Windows the initial CIM/WMIC lookup can take several seconds.
   const deadline = Date.now() + (opts.waitMs ?? LOCK_WAIT_MS);
   if (!processIdentity) {
+    opts.beforeAttempt?.();
     return task({ held: false, reason: 'unavailable' });
   }
 
   for (;;) {
+    opts.beforeAttempt?.();
     await recoverPendingOwnRecord(lockPath);
-    if (await reclaimInProgress(lockPath)) {
+    if (await reclaimInProgress(lockPath, true, opts.beforeAttempt)) {
       reason = 'busy';
       if (Date.now() >= deadline) break;
       await sleep(LOCK_RETRY_MS);
       continue;
     }
+    opts.beforeAttempt?.();
+    let publishedLock: PublishedLock | null = null;
     try {
-      const publishedLock = await publishLockRecord(lockPath, processIdentity?.key ?? null);
+      publishedLock = await publishLockRecord(
+        lockPath,
+        processIdentity?.key ?? null,
+        opts.beforeAttempt,
+      );
       if (!publishedLock) throw Object.assign(new Error('lock exists'), { code: 'EEXIST' });
-      const { nonce } = publishedLock;
-      const [published, reclaiming] = await Promise.all([
-        readLockRecord(lockPath, true),
-        reclaimInProgress(lockPath),
-      ]);
-      if (reclaiming || typeof published === 'string' || published.nonce !== nonce) {
-        await cleanupPublishedLock(lockPath, opts.label, publishedLock);
-        reason = 'busy';
-        if (Date.now() >= deadline) break;
-        await sleep(LOCK_RETRY_MS);
-        continue;
-      }
-      ownLock = publishedLock;
-      held = true;
-      break;
     } catch (err) {
+      if (err instanceof AdmissionDeniedError) throw err.original;
       const code = (err as NodeJS.ErrnoException)?.code;
       // EEXIST = 锁被别人持着(正常竞争)。
       // EBUSY / EPERM / EACCES 在 Windows 上可能是文件刚被删除但 FS 还没完全释放,
@@ -308,11 +345,13 @@ export async function withSecurityBoundaryLock<T>(
           true,
         );
         if (stale) {
+          opts.beforeAttempt?.();
           log.warn(`taking over stale ${opts.label} lock from a dead owner`);
           const takeover = await quarantineStaleLock(
             lockPath,
             stale,
             true,
+            opts.beforeAttempt,
           );
           if (takeover === 'taken') {
             takeovers += 1;
@@ -345,6 +384,27 @@ export async function withSecurityBoundaryLock<T>(
         break;
       }
       await sleep(LOCK_RETRY_MS);
+      continue;
+    }
+    try {
+      const { nonce } = publishedLock;
+      const [published, reclaiming] = await Promise.all([
+        readLockRecord(lockPath, true),
+        reclaimInProgress(lockPath, true, opts.beforeAttempt),
+      ]);
+      if (reclaiming || typeof published === 'string' || published.nonce !== nonce) {
+        await cleanupPublishedLock(lockPath, opts.label, publishedLock);
+        reason = 'busy';
+        if (Date.now() >= deadline) break;
+        await sleep(LOCK_RETRY_MS);
+        continue;
+      }
+      ownLock = publishedLock;
+      held = true;
+      break;
+    } catch (err) {
+      await cleanupPublishedLock(lockPath, opts.label, publishedLock).catch(() => undefined);
+      throw err;
     }
   }
 
@@ -357,6 +417,7 @@ export async function withSecurityBoundaryLock<T>(
   heartbeat?.unref?.();
 
   try {
+    opts.beforeAttempt?.();
     return await task(held ? { held: true } : { held: false, reason });
   } finally {
     if (heartbeat) clearInterval(heartbeat);
@@ -436,7 +497,10 @@ async function inspectStaleAdvisoryLock(
   };
 }
 
-async function publishAdvisoryLock(lockPath: string): Promise<AdvisoryPublishedLock> {
+async function publishAdvisoryLock(
+  lockPath: string,
+  beforeAttempt?: () => void,
+): Promise<AdvisoryPublishedLock> {
   const nonce = crypto.randomUUID();
   let handle: Awaited<ReturnType<typeof fsp.open>> | null = null;
   let created = false;
@@ -445,6 +509,7 @@ async function publishAdvisoryLock(lockPath: string): Promise<AdvisoryPublishedL
     // clients and older Cindy versions already coordinate through this shape.
     handle = await fsp.open(lockPath, 'wx');
     created = true;
+    checkAdmission(beforeAttempt);
     await handle.writeFile(
       JSON.stringify({ pid: process.pid, startedAt: Date.now(), nonce }),
       'utf8',
@@ -501,16 +566,21 @@ function sameAdvisoryCandidate(
 async function quarantineAdvisoryLock(
   lockPath: string,
   expected: AdvisoryStaleCandidate,
+  beforeAttempt?: () => void,
 ): Promise<'taken' | 'changed' | 'busy' | 'failed'> {
+  beforeAttempt?.();
   // Only crash recovery pays for the reclaim gate. Cooperating acquisitions
   // check it both before and after publication, so a successor cannot enter
   // its task while the stale canonical path is being isolated.
-  const gate = await acquireAdvisoryReclaimGate(lockPath, 0);
+  const gate = await acquireAdvisoryReclaimGate(lockPath, 0, beforeAttempt);
   if (!gate) return 'busy';
   const quarantinePath = `${lockPath}.stale-${process.pid}-${crypto.randomUUID()}`;
   try {
+    beforeAttempt?.();
     const current = await inspectStaleAdvisoryLock(lockPath);
+    beforeAttempt?.();
     if (!sameAdvisoryCandidate(current, expected)) return 'changed';
+    beforeAttempt?.();
     try {
       await fsp.rename(lockPath, quarantinePath);
     } catch (error) {
@@ -598,9 +668,12 @@ async function recoverPendingAdvisoryLock(lockPath: string): Promise<void> {
   await releaseAdvisoryLock(lockPath, 'advisory recovery', { nonce });
 }
 
-async function ordinaryReclaimInProgress(lockPath: string): Promise<boolean> {
+async function ordinaryReclaimInProgress(
+  lockPath: string,
+  beforeAttempt?: () => void,
+): Promise<boolean> {
   await cleanupPendingOwnGates();
-  return reclaimInProgress(lockPath);
+  return reclaimInProgress(lockPath, true, beforeAttempt);
 }
 
 /** Absorb bounded path churn while the previous owner removes the shared gate directory. */
@@ -624,16 +697,20 @@ async function waitForReclaimGatePathRetry(error: unknown, deadline: number): Pr
 async function acquireAdvisoryReclaimGate(
   lockPath: string,
   waitMs = RELEASE_GATE_WAIT_MS,
+  beforeAttempt?: () => void,
 ): Promise<AdvisoryReclaimGate | null> {
+  beforeAttempt?.();
   await cleanupPendingOwnGates();
   const deadline = Date.now() + waitMs;
   const dirPath = reclaimGateDirPath(lockPath);
   do {
-    if (await legacyReclaimInProgress(lockPath)) {
+    beforeAttempt?.();
+    if (await legacyReclaimInProgress(lockPath, beforeAttempt)) {
       if (Date.now() >= deadline) return null;
       await sleep(LOCK_RETRY_MS);
       continue;
     }
+    beforeAttempt?.();
     try {
       await fsp.mkdir(dirPath, { recursive: true });
     } catch (error) {
@@ -643,12 +720,16 @@ async function acquireAdvisoryReclaimGate(
     const nonce = crypto.randomUUID();
     const filePath = path.join(dirPath, `gate-${process.pid}-${nonce}.json`);
     let handle: Awaited<ReturnType<typeof fsp.open>> | null = null;
+    let created = false;
     try {
+      checkAdmission(beforeAttempt);
       // Keep the shared `gate-*` name and complete LockRecord shape so strict
       // and older contenders observe this lightweight recovery gate. The
       // estimated self identity avoids CIM/WMIC on the advisory path; freshness
       // and the nonce-bound file name protect the short reclaim transaction.
       handle = await fsp.open(filePath, 'wx');
+      created = true;
+      checkAdmission(beforeAttempt);
       await handle.writeFile(JSON.stringify({
         pid: process.pid,
         startedAt: Date.now(),
@@ -660,7 +741,11 @@ async function acquireAdvisoryReclaimGate(
       handle = null;
     } catch (error) {
       await handle?.close().catch(() => undefined);
-      await removePathWithRetry(filePath);
+      if (created) await removePathWithRetry(filePath);
+      if (error instanceof AdmissionDeniedError) {
+        await removeEmptyDirectoryWithRetry(dirPath);
+        throw error.original;
+      }
       if (await waitForReclaimGatePathRetry(error, deadline)) continue;
       return null;
     }
@@ -671,14 +756,20 @@ async function acquireAdvisoryReclaimGate(
     }, LOCK_HEARTBEAT_MS);
     heartbeat.unref?.();
     const gate = { dirPath, filePath, nonce, heartbeat };
-    for (;;) {
-      const winner = await findActiveReclaimGate(dirPath);
-      if (winner === filePath) return gate;
-      if (winner === null || Date.now() >= deadline) {
-        await releaseAdvisoryReclaimGate(gate);
-        break;
+    try {
+      for (;;) {
+        const winner = await findActiveReclaimGate(dirPath, true, beforeAttempt);
+        beforeAttempt?.();
+        if (winner === filePath) return gate;
+        if (winner === null || Date.now() >= deadline) {
+          await releaseAdvisoryReclaimGate(gate);
+          break;
+        }
+        await sleep(LOCK_RETRY_MS);
       }
-      await sleep(LOCK_RETRY_MS);
+    } catch (error) {
+      await releaseAdvisoryReclaimGate(gate);
+      throw error;
     }
     if (Date.now() >= deadline) return null;
   } while (true);
@@ -806,12 +897,17 @@ async function readLockRecord(
 async function publishLockRecord(
   targetPath: string,
   processStartIdentity: string | null,
+  beforeAttempt?: () => void,
 ): Promise<PublishedLock | null> {
   const nonce = crypto.randomUUID();
   const candidatePath = `${targetPath}.candidate-${process.pid}-${nonce}.tmp`;
   let handle: Awaited<ReturnType<typeof fsp.open>> | null = null;
+  let created = false;
   try {
+    checkAdmission(beforeAttempt);
     handle = await fsp.open(candidatePath, 'wx');
+    created = true;
+    checkAdmission(beforeAttempt);
     const record: LockRecord = {
       pid: process.pid,
       startedAt: Date.now(),
@@ -820,7 +916,9 @@ async function publishLockRecord(
       state: 'held',
     };
     await handle.writeFile(JSON.stringify(record), 'utf8');
+    checkAdmission(beforeAttempt);
     await handle.sync();
+    checkAdmission(beforeAttempt);
     try {
       // A hard link publishes the already-flushed inode atomically and refuses
       // to replace an existing target on every supported desktop platform.
@@ -839,7 +937,7 @@ async function publishLockRecord(
     await handle?.close().catch(() => undefined);
     throw error;
   } finally {
-    await fsp.rm(candidatePath, { force: true }).catch(() => undefined);
+    if (created) await fsp.rm(candidatePath, { force: true }).catch(() => undefined);
   }
 }
 
@@ -847,18 +945,23 @@ async function quarantineStaleLock(
   lockPath: string,
   expected: StaleLockCandidate,
   requireCompleteRecord = false,
+  beforeAttempt?: () => void,
 ): Promise<'taken' | 'reclaiming' | 'changed' | 'retry' | 'failed'> {
-  const gate = await acquireReclaimGate(lockPath, 0);
+  beforeAttempt?.();
+  const gate = await acquireReclaimGate(lockPath, 0, true, beforeAttempt);
   if (!gate) return 'reclaiming';
   const quarantinePath = `${lockPath}.reclaim-${process.pid}-${crypto.randomUUID()}`;
   let quarantineMatchesExpected = false;
   try {
+    beforeAttempt?.();
     const current = await inspectStaleLock(
       lockPath,
       expected.kind === 'malformed',
       requireCompleteRecord,
     );
+    beforeAttempt?.();
     if (!sameStaleCandidate(current, expected)) return 'changed';
+    beforeAttempt?.();
     try {
       await fsp.rename(lockPath, quarantinePath);
     } catch (error) {
@@ -880,15 +983,20 @@ async function quarantineStaleLock(
 async function reclaimInProgress(
   lockPath: string,
   requireProcessIdentity = true,
+  beforeAttempt?: () => void,
 ): Promise<boolean> {
-  if (await legacyReclaimInProgress(lockPath)) return true;
+  if (await legacyReclaimInProgress(lockPath, beforeAttempt)) return true;
   return (await findActiveReclaimGate(
     reclaimGateDirPath(lockPath),
     requireProcessIdentity,
+    beforeAttempt,
   )) !== null;
 }
 
-async function legacyReclaimInProgress(lockPath: string): Promise<boolean> {
+async function legacyReclaimInProgress(
+  lockPath: string,
+  beforeAttempt?: () => void,
+): Promise<boolean> {
   const gatePath = `${lockPath}.reclaim`;
   let exists = true;
   try {
@@ -900,6 +1008,7 @@ async function legacyReclaimInProgress(lockPath: string): Promise<boolean> {
   if (!exists) return false;
   const expected = await inspectStaleLock(gatePath, false);
   if (!expected) return true;
+  beforeAttempt?.();
 
   const quarantinePath = `${gatePath}-stale-${process.pid}-${crypto.randomUUID()}`;
   try {
@@ -944,6 +1053,7 @@ async function cleanupPendingOwnGates(): Promise<void> {
 async function findActiveReclaimGate(
   dirPath: string,
   requireProcessIdentity = true,
+  beforeAttempt?: () => void,
 ): Promise<string | null> {
   let entries: string[];
   try {
@@ -970,6 +1080,7 @@ async function findActiveReclaimGate(
     // nonce, else it belongs to a different instance and must be ignored.
     const expectedNonce = typeof record !== 'string' ? (record.nonce ?? undefined) : undefined;
     if (await hasValidGateReleaseMarker(filePath, expectedNonce)) {
+      beforeAttempt?.();
       await removePathWithRetry(filePath);
       // Keep the release proof while Windows still retains the gate path. If
       // the marker were removed first, the next contender would reinterpret
@@ -985,11 +1096,13 @@ async function findActiveReclaimGate(
         fresh
         || (requireProcessIdentity && await isMalformedGateOwnerActive(filePath, stat))
       ) return filePath;
+      beforeAttempt?.();
       await removePathWithRetry(filePath);
       if (await pathExists(filePath)) return filePath;
       continue;
     }
     if (record.state === 'released') {
+      beforeAttempt?.();
       await removePathWithRetry(filePath);
       continue;
     }
@@ -1002,6 +1115,7 @@ async function findActiveReclaimGate(
     } else {
       // Gate paths contain a never-reused nonce, so deleting a dead contender
       // cannot remove a successor that later acquired the same logical gate.
+      beforeAttempt?.();
       await removePathWithRetry(filePath);
     }
   }
@@ -1039,16 +1153,23 @@ async function acquireReclaimGate(
   lockPath: string,
   waitMs = RELEASE_GATE_WAIT_MS,
   requireProcessIdentity = true,
+  beforeAttempt?: () => void,
 ): Promise<ReclaimGate | null> {
+  beforeAttempt?.();
   await cleanupPendingOwnGates();
   const deadline = Date.now() + waitMs;
   do {
-    if (await legacyReclaimInProgress(lockPath)) {
+    beforeAttempt?.();
+    if (await legacyReclaimInProgress(lockPath, beforeAttempt)) {
       if (Date.now() >= deadline) return null;
       await sleep(LOCK_RETRY_MS);
       continue;
     }
 
+    const ownerIdentity = requireProcessIdentity
+      ? ((await getProcessIdentity(process.pid))?.key ?? null)
+      : null;
+    beforeAttempt?.();
     const dirPath = reclaimGateDirPath(lockPath);
     try {
       await fsp.mkdir(dirPath, { recursive: true });
@@ -1059,13 +1180,12 @@ async function acquireReclaimGate(
     const filePath = path.join(dirPath, `gate-${process.pid}-${crypto.randomUUID()}.json`);
     let lock: PublishedLock | null = null;
     try {
-      lock = await publishLockRecord(
-        filePath,
-        requireProcessIdentity
-          ? ((await getProcessIdentity(process.pid))?.key ?? null)
-          : null,
-      );
+      lock = await publishLockRecord(filePath, ownerIdentity, beforeAttempt);
     } catch (error) {
+      if (error instanceof AdmissionDeniedError) {
+        await removeEmptyDirectoryWithRetry(dirPath);
+        throw error.original;
+      }
       if (await waitForReclaimGatePathRetry(error, deadline)) continue;
       return null;
     }
@@ -1077,14 +1197,20 @@ async function acquireReclaimGate(
     }, LOCK_HEARTBEAT_MS);
     heartbeat.unref?.();
     const gate: ReclaimGate = { dirPath, filePath, lock, heartbeat };
-    for (;;) {
-      const winner = await findActiveReclaimGate(dirPath, requireProcessIdentity);
-      if (winner === filePath) return gate;
-      if (winner === null || Date.now() >= deadline) {
-        await releaseReclaimGate(gate);
-        break;
+    try {
+      for (;;) {
+        const winner = await findActiveReclaimGate(dirPath, requireProcessIdentity, beforeAttempt);
+        beforeAttempt?.();
+        if (winner === filePath) return gate;
+        if (winner === null || Date.now() >= deadline) {
+          await releaseReclaimGate(gate);
+          break;
+        }
+        await sleep(LOCK_RETRY_MS);
       }
-      await sleep(LOCK_RETRY_MS);
+    } catch (error) {
+      await releaseReclaimGate(gate);
+      throw error;
     }
     if (Date.now() >= deadline) return null;
   } while (true);

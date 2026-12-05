@@ -2,6 +2,10 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { InteractionDecision, InteractionRequest, InteractionResolver } from '@cindy/maker-core';
+import { taskInboxSection } from '@cindy/maker-shared/live-task-priority';
+import { createTurnNotificationRegistry } from '../maker-ipc/turnNotificationState.js';
+import { selectMakerBroadcastTargets } from '../maker-ipc/broadcastTargets';
+import { flushLocalDeltaBroadcastForSession } from '../maker-ipc/localDeltaBroadcast';
 import { createSharedPermission, guardSharedPermissionAnswer, type SharedPermission } from '../maker-ipc/sharedPermission';
 import { schedulePendingInteractionTimeout } from '../maker-ipc/interactionTimeout';
 import { beginInteractionRoute, installDesktopInteractionHandler, type InteractionHandler, type InteractionSession } from '../maker-ipc/interactionRouter';
@@ -11,11 +15,11 @@ import { assertSharedTaskInteractionResolveCurrent, assertSharedTaskInvoke, setS
 const source = readFileSync(new URL('../maker-ipc/register.ts', import.meta.url), 'utf8');
 const ast = ts.createSourceFile('register.ts', source, ts.ScriptTarget.ES2022, true);
 const names = new Set([
-  'installDesktopInteractionListener', 'clearPendingInteraction', 'publishWorkerQuestionState', 'hasPendingWorkerQuestion',
+  'installDesktopInteractionListener', 'wakePresetSilentTurnForInteraction', 'clearPendingInteraction', 'publishWorkerQuestionState', 'hasPendingWorkerQuestion',
   'schedulePendingPermissionTimeout',
   'resolvePendingInteraction', 'cancelPendingInteraction', 'defaultDecisionForPending',
   'cleanupPendingAgentInteractionsForSession', 'takePendingInteractionsForSession',
-  'bindSharedPermission',
+  'bindSharedPermission', 'broadcastToAllWindows', 'sendToLocalMakerWindows', 'getPendingInteractionsForSession',
 ]);
 const functions = ast.statements.filter((node) => ts.isFunctionDeclaration(node)
   && node.name && names.has(node.name.text)).map(node => node.getText(ast).replace(/^export /, ''));
@@ -26,7 +30,11 @@ functions.push(...stepsAst.statements.filter((node) => ts.isFunctionDeclaration(
   && node.name && names.has(node.name.text)).map(node => node.getText(stepsAst).replace(/^export /, '')));
 let resolveHandlerSource = '';
 let interactionReaderSource = '';
+let userActionSource = '';
 function visit(node: ts.Node): void {
+  if (ts.isPropertyAssignment(node) && node.name.getText(ast) === 'onUserAction') {
+    userActionSource = node.initializer.getText(ast);
+  }
   if (ts.isCallExpression(node) && node.expression.getText(ast) === 'setSharedTaskInteractionReader') {
     interactionReaderSource = node.arguments[0].getText(ast);
   }
@@ -39,11 +47,13 @@ function visit(node: ts.Node): void {
 visit(ast);
 if (!resolveHandlerSource) throw new Error('Resolve interaction IPC handler missing');
 if (!interactionReaderSource) throw new Error('Shared-task interaction reader missing');
+if (!userActionSource) throw new Error('User action callback missing');
 const compiled = ts.transpileModule(`${functions.join('\n')}
 setSharedTaskInteractionReader(${interactionReaderSource});
 return { install: installDesktopInteractionListener,
   answer: resolvePendingInteraction, cleanup: cleanupPendingAgentInteractionsForSession,
-  take: takePendingInteractionsForSession, resolveFromIpc: ${resolveHandlerSource} };`, {
+  take: takePendingInteractionsForSession, broadcast: broadcastToAllWindows,
+  userAction: ${userActionSource}, resolveFromIpc: ${resolveHandlerSource} };`, {
   compilerOptions: { target: ts.ScriptTarget.ES2022 },
 }).outputText;
 const MINUTE = 60_000;
@@ -60,6 +70,9 @@ function harness() {
   const listeners = new Map<string, InteractionResolver>();
   const entries = new Map();
   const dismiss = vi.fn();
+  const dismissInteractionNotifications = vi.fn();
+  const pendingSetup: Array<{ request: { kind: 'plugin_setup'; requestId: string } }> = [];
+  const emptyBridge = { pendingSnapshots: () => [] };
   const deps = {
     maker: { getSession: () => ({ submitAsyncQuestionAnswer: vi.fn(async () => true) }) },
     createSharedPermission, guardSharedPermissionAnswer,
@@ -68,8 +81,13 @@ function harness() {
     setSharedTaskInteractionReader,
     isPluginSetupInteractionDecision: () => false,
     assertResolveInteractionOrigin: vi.fn(), isPendingDesktopOnlyConfirmation: () => false,
-    issueConfirmBridge: { pendingSnapshots: () => [] },
-    ghostGrantConfirmBridge: { pendingSnapshots: () => [] },
+    issueConfirmBridge: emptyBridge,
+    mcpSetupBridge: emptyBridge, renameSessionsConfirmBridge: emptyBridge,
+    orcaWorkerPermissionConfirmBridge: emptyBridge,
+    ghostGrantConfirmBridge: emptyBridge,
+    getInputHandoffService: () => undefined,
+    usageLimitAutoResume: { noteUserAction: vi.fn() },
+    networkRecoveryAutoResume: { noteUserAction: vi.fn() },
     pendingInteractionResolvers: entries,
     isKnownOrcaWorkerSession: (id: string) => id === 'worker',
     broadcastSessionPatched: vi.fn(),
@@ -79,14 +97,24 @@ function harness() {
     shouldNotifyAgentIslandForSession: () => false,
     flushAssistantBlock: vi.fn(), onInteractionMessage: vi.fn(),
     redactToolInputForUntrustedBoundary: (_tool: string, input: unknown) => input,
-    broadcastToAllWindows: vi.fn(),
+    BrowserWindow: { getAllWindows: () => [] },
+    selectMakerBroadcastTargets,
+    flushLocalDeltaBroadcastForSession,
+    getActiveDataOwnerPushStamp: () => undefined,
+    isDataOwnerBroadcastScopeCurrent: () => true,
+    tapWindowBroadcast: vi.fn(),
+    invalidateWorkersByLeadSingleFlight: vi.fn(),
+    dismissSessionInteractionNotifications: dismissInteractionNotifications,
     log: { warn: vi.fn(), error: vi.fn(), info: vi.fn(), debug: vi.fn() },
     normalizeAndStampAskUserDecision: (decision: InteractionDecision) => decision,
     isSessionSharedTaskActive: () => false,
     MAKER_PUSH: { INTERACTION_REQUEST: 'request', INTERACTION_DISMISSED: 'dismissed' },
     handleAgentIslandInteractionAfterBroadcast: vi.fn(), handleAgentIslandInteractionDismissed: vi.fn(),
     dismissRendererInteraction: dismiss, persistInteractionDecision: vi.fn(),
-    goalAskAnswerObserver: null, ghostSetupInteractionBridge: { cleanupForSession: vi.fn() },
+    goalAskAnswerObserver: null,
+    turnNotificationRegistry: createTurnNotificationRegistry(),
+    touchUserSendInDb: vi.fn(async (_sessionId: string) => {}),
+    ghostSetupInteractionBridge: { cleanupForSession: vi.fn(), pendingSnapshots: () => pendingSetup },
   };
   const runtime = new Function(...Object.keys(deps), compiled)(...Object.values(deps)) as {
     install: (session: InteractionSession) => void;
@@ -94,7 +122,12 @@ function harness() {
     cleanup: (id: string, reason: string) => void;
     take: (id: string) => Array<{ resolve: (decision: InteractionDecision) => void; sharedPermission?: SharedPermission }>;
     resolveFromIpc: (event: unknown, id: string, decision: InteractionDecision) => Promise<{ accepted: boolean }>;
+    broadcast: (channel: string, payload: unknown) => void;
+    userAction: (sessionId: string) => void;
   };
+  dismiss.mockImplementation((entry, requestId, reason, resolvedAs) => runtime.broadcast('dismissed', {
+    sessionId: entry.sessionId, requestId, reason, resolvedAs,
+  }));
   const request = (id = 'permission', sessionId = 'task', kind: InteractionRequest['kind'] = 'permission', channel?: InteractionHandler, signal?: AbortSignal, isBlocking?: boolean, delivery?: 'async') => {
     const session: InteractionSession = { id: sessionId, setInteractionListener: handler => { if (handler) listeners.set(sessionId, handler); } };
     runtime.install(session);
@@ -109,11 +142,46 @@ function harness() {
     void promise.then(settled);
     return { promise, settled, lease };
   };
-  return { ...runtime, request, entries, dismiss, patch: deps.broadcastSessionPatched, setSharedTask: (peer?: SharedTaskPeerCapture) => { sharedTask = peer; } };
+  return { ...runtime, request, entries, dismiss, dismissInteractionNotifications, pendingSetup, patch: deps.broadcastSessionPatched,
+    turnNotificationRegistry: deps.turnNotificationRegistry, touchUserSendInDb: deps.touchUserSendInDb,
+    setPaused: (id: string, paused: boolean) => coordinator.setExecutionPaused(id, paused),
+    setSharedTask: (peer?: SharedTaskPeerCapture) => { sharedTask = peer; } };
 }
 
 beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(0); });
 afterEach(() => { setSharedTaskInteractionReader(null); vi.clearAllTimers(); vi.useRealTimers(); });
+
+it.each(['permission', 'ask_user_question', 'plan_review'] as const)('wakes a preset-silent task while %s is pending', async kind => {
+  const h = harness();
+  vi.setSystemTime(2_000);
+  const task = { status: 'active', snoozedAt: new Date(1_000).toISOString(), snoozedUntil: new Date(10_000).toISOString(), userSendAt: '' };
+  h.touchUserSendInDb.mockImplementation(async () => { task.userSendAt = new Date().toISOString(); });
+  const waiting = { waiting: true, running: true, projectMuted: true };
+  h.turnNotificationRegistry.beginTurn('task', { mode: 'silent', presetSilent: true });
+  expect(taskInboxSection(task, waiting, Date.now())).toBe('snoozed');
+
+  const request = h.request('silent-request', 'task', kind);
+  expect(h.entries.has('silent-request')).toBe(true);
+  expect(h.touchUserSendInDb).toHaveBeenCalledExactlyOnceWith('task');
+  expect(taskInboxSection(task, waiting, Date.now())).toBe('inbox');
+  expect(h.turnNotificationRegistry.isSilenced('task')).toBe(true);
+  h.cleanup('task', 'session_closed');
+  await request.promise;
+});
+
+// #14791 (unit): stopping one of two pending tasks leaves the other card live in the IPC handler.
+it.each(['permission', 'ask_user_question'] as const)('isolates parallel %s cards during stop and reply', async kind => {
+  const h = harness();
+  const first = h.request('a', 'first', kind);
+  const second = h.request('b', 'second', kind);
+  h.cleanup('first', 'session_aborted');
+  await expect(first.promise).resolves.toMatchObject(kind === 'permission' ? { behavior: 'deny' } : { dismissed: true });
+  expect(second.settled).not.toHaveBeenCalled();
+  const decision: InteractionDecision = kind === 'permission'
+    ? { kind, behavior: 'allow' } : { kind, answers: { choice: 'yes' } };
+  await expect(h.resolveFromIpc({}, 'b', decision)).resolves.toEqual({ accepted: true });
+  await expect(second.promise).resolves.toEqual(decision);
+});
 
 it('publishes the Worker list badge with Island disabled until its last question is answered', async () => {
   const h = harness();
@@ -126,6 +194,61 @@ it('publishes the Worker list badge with Island disabled until its last question
   h.answer('b', answer);
   expect(h.patch).toHaveBeenLastCalledWith('worker', { orcaHasPendingQuestion: false });
   await Promise.all([a.promise, b.promise]);
+});
+
+// #9944 patch / unit: exercise the actual resolve IPC and main broadcast seam.
+// A displayed request or a paused/rejected choice must keep its OS reminder;
+// only a successfully handled choice retires it.
+it.each(['permission', 'ask_user_question', 'plan_review'] as const)('retires notifications after an accepted %s decision', async (kind) => {
+  const h = harness();
+  const pending = h.request('request', 'task', kind);
+  const decision: InteractionDecision = kind === 'ask_user_question'
+    ? { kind, answers: { choice: 'yes' } } : { kind, behavior: 'allow' };
+  expect(h.dismissInteractionNotifications).not.toHaveBeenCalled();
+  h.setPaused('task', true);
+  expect(h.answer('request', decision)).toBe(false);
+  expect(h.dismissInteractionNotifications).not.toHaveBeenCalled();
+  h.setPaused('task', false);
+  await expect(h.resolveFromIpc({}, 'request', decision)).resolves.toEqual({ accepted: true });
+  await expect(pending.promise).resolves.toEqual(decision);
+  expect(h.dismissInteractionNotifications).toHaveBeenCalledExactlyOnceWith('task');
+});
+
+// #9944 review / unit: a queued message can update user activity while an
+// unanswered permission still blocks dispatch. Exercise that production callback.
+it('keeps interaction reminders when new input only updates user activity', () => {
+  const h = harness();
+  h.request('permission', 'task');
+  h.userAction('task');
+  expect(h.entries.has('permission')).toBe(true);
+  expect(h.dismissInteractionNotifications).not.toHaveBeenCalled();
+});
+
+// #9944 review / unit: one resolved permission must not erase another pending
+// async question or Host-owned card. Retire the group only when it is empty.
+it('keeps reminders until the last interaction in the task is handled', async () => {
+  const h = harness();
+  h.request('question', 'task', 'ask_user_question', undefined, undefined, false, 'async');
+  h.request('permission', 'task');
+  h.request('other-task-permission', 'other-task');
+  expect(h.answer('permission', { kind: 'permission', behavior: 'allow' })).toBe(true);
+  expect(h.dismissInteractionNotifications).not.toHaveBeenCalled();
+
+  await expect(h.resolveFromIpc({}, 'question', { kind: 'ask_user_question', answers: { choice: 'yes' } }))
+    .resolves.toEqual({ accepted: true });
+  expect(h.dismissInteractionNotifications).toHaveBeenCalledExactlyOnceWith('task');
+  expect(h.entries.has('other-task-permission')).toBe(true);
+});
+
+it('keeps reminders while a Host-owned setup confirmation is still pending', () => {
+  const h = harness();
+  h.request('permission', 'task');
+  h.pendingSetup.push({ request: { kind: 'plugin_setup', requestId: 'setup' } });
+  expect(h.answer('permission', { kind: 'permission', behavior: 'allow' })).toBe(true);
+  expect(h.dismissInteractionNotifications).not.toHaveBeenCalled();
+  h.pendingSetup.length = 0;
+  h.broadcast('dismissed', { sessionId: 'task', requestId: 'setup', reason: 'resolved' });
+  expect(h.dismissInteractionNotifications).toHaveBeenCalledExactlyOnceWith('task');
 });
 
 it('does not consume the pending decision when membership is revoked after dispatch admission', async () => {

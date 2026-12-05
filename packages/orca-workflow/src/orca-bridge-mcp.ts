@@ -191,8 +191,12 @@ export interface OrcaBridgeMcpDeps {
     senderLabel: string;
     workerId?: string;
     reportClientId?: string;
+    /** Explicit visible message clientId on the sending task (e.g. remote Worker active input). */
+    senderMessageClientId?: string;
     /** 仅 send_to_lead 显式选择时传入;缺省(含 auto-bridge 自动补报)等价 'queue'。 */
     delivery?: OrcaMessageDelivery;
+    /** 仅 send_to_lead 显式选择时传入;true = 静默轮次，不发通知/不亮未读绿点/不放进待处理。 */
+    silent?: boolean;
     onAccepted?: () => void | Promise<void>;
     onAcceptedRollback?: () => void | Promise<void>;
     meta: {
@@ -935,6 +939,8 @@ async function ensureCapturedSession(
 interface WorkerBridgeInvokeOptions {
   manageWorkerStatus?: boolean;
   reportClientId?: string;
+  /** Visible turn message clientId captured on the remote Worker for source-jump navigation. */
+  senderMessageClientId?: string;
   /** Host-only proof that dispatch returned a definite rejection, not an exception. */
   onReportRejected?: () => void;
 }
@@ -973,8 +979,12 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
             .enum(['queue', 'steer'])
             .optional()
             .describe('queue (default) = deliver now or queue behind the Lead\'s current turn; steer = try to enter the Lead\'s current turn.'),
+          silent: z
+            .boolean()
+            .optional()
+            .describe('Optional, default false. Set true for routine/background reports whose Lead turn should stay silent (no completion alert, sound, unread dot, list bump, or Task Inbox Pending promotion) unless the Lead explicitly calls notify_current_turn or fails.'),
         },
-        async ({ message, worker_id, delivery }) => {
+        async ({ message, worker_id, delivery, silent }) => {
           const authorization = authorizeSendToLeadCaller(resolveRuntimeMcpContext(ctx));
           if (!authorization.ok) return text(authorization.error, true);
           // The host owns delivery and persistence. Resolving a recipient must
@@ -1002,7 +1012,9 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
                 targetSessionId: link.leadSessionId, rawContent: message, source: 'worker',
                 senderLabel: link.workerId, workerId: link.workerId,
                 ...(options.reportClientId ? { reportClientId: options.reportClientId } : {}),
+                ...(options.senderMessageClientId ? { senderMessageClientId: options.senderMessageClientId } : {}),
                 ...(delivery ? { delivery } : {}),
+                ...(silent === true ? { silent: true } : {}),
                 onAccepted: () => { bindLiveLead(); markAccepted?.(); },
                 onAcceptedRollback: () => { markAccepted?.rollback(); },
                 meta: { source: 'mcp-tool', context: makeOrcaSendContext(
@@ -1029,6 +1041,7 @@ export function createOrcaWorkerBridgeMcpProvider(deps: OrcaBridgeMcpDeps) {
               return text({ ok: true,
                 ...(result.mode === 'queued' ? { queued: true } : {}),
                 ...(result.mode === 'steered' ? { steered: true } : {}),
+                ...(silent === true ? { silent: true } : {}),
                 ...(result.mode === 'queued' && result.steerFallbackReason
                   ? { steer_fallback_reason: result.steerFallbackReason } : {}),
                 ...(result.mode === 'queued'

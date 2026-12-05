@@ -7,6 +7,7 @@
  * lifetime of a Session instance; turn producers only register an active route.
  */
 
+import { withAsyncQuestionChannelReply, type AsyncQuestionChannelReply } from '@cindy/maker-core';
 import type {
   InteractionDecision,
   InteractionRequest,
@@ -26,7 +27,7 @@ export type InteractionSurface = 'desktop' | 'channel-card' | 'headless';
 export type InteractionRouteState = 'waiting' | 'resolved' | 'cancelled';
 
 export interface QuestionControls {
-  answer(decision: Extract<InteractionDecision, { kind: 'ask_user_question' }>): void;
+  answer(decision: Extract<InteractionDecision, { kind: 'ask_user_question' }>, channelReply?: AsyncQuestionChannelReply): void;
   settled: Promise<InteractionDecision>;
 }
 
@@ -364,8 +365,9 @@ class SessionInteractionRouter {
       if (questionPresentation && request.kind === 'ask_user_question') {
         try {
           void questionPresentation(request, {
-            answer: decision => {
-              if (this.pending.has(request.requestId)) this.desktopDecide?.(request.requestId, decision);
+            answer: (decision, channelReply) => {
+              if (this.pending.has(request.requestId)) this.desktopDecide?.(request.requestId,
+                channelReply ? withAsyncQuestionChannelReply(decision, channelReply) : decision);
             },
             settled: result,
           }).catch(() => undefined);

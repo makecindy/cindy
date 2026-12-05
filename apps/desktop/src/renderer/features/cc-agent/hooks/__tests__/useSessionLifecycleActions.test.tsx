@@ -2,6 +2,7 @@
 
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE } from '@cindy/maker-shared/device-link-contract';
 import { clearSessionScroll, readSessionScroll, saveSessionScroll, sessionScrollKey } from '@/lib/sessionScrollStore';
 
 const mocks = vi.hoisted(() => ({
@@ -336,8 +337,52 @@ describe('archive uses current state after asynchronous checks', () => {
     expect(mocks.setStatus).toHaveBeenNthCalledWith(2, 'session-1', 'active', target);
     expect(mocks.beginPendingStatus).toHaveBeenNthCalledWith(1, 'selected', 'session-1', 'archived');
     expect(mocks.beginPendingStatus).toHaveBeenNthCalledWith(2, 'selected', 'session-1', 'active');
-    expect(mocks.closeSessionQuery).toHaveBeenCalledWith('session-1', 'selected');
+    expect(mocks.closeSessionQuery).toHaveBeenCalledWith('session-1', 'selected', { onlyIfIdle: true });
     expect(mocks.purgeSession).not.toHaveBeenCalled();
+  });
+
+  it('closes archived sessions only after setStatus resolves and with onlyIfIdle', async () => {
+    let resolveStatus!: (value: unknown) => void;
+    mocks.setStatus.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveStatus = resolve;
+    }));
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = result.current.runSessionAction('session-1', 'archive', { activeSessionId: null });
+    });
+    expect(mocks.setStatus).toHaveBeenCalledWith('session-1', 'archived', expect.anything());
+    expect(mocks.closeSessionQuery).not.toHaveBeenCalled();
+    await act(async () => {
+      resolveStatus({ id: 'session-1', status: 'archived', pinnedAt: null });
+      await pending;
+    });
+    expect(mocks.closeSessionQuery).toHaveBeenCalledExactlyOnceWith('session-1', undefined, { onlyIfIdle: true });
+  });
+
+  it('does not close the session runtime when archive status write is rejected', async () => {
+    mocks.setStatus.mockRejectedValueOnce(new Error('TASK_RUNNING'));
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    await act(async () => {
+      await result.current.runSessionAction('session-1', 'archive', { activeSessionId: null });
+    });
+    expect(mocks.closeSessionQuery).not.toHaveBeenCalled();
+    expect(mocks.rollbackStatusTransition).toHaveBeenCalledTimes(1);
+    expect(mocks.toastError).toHaveBeenCalledWith('ccAgent.sidebar.archiveFailed');
+  });
+
+  it('warns with archiveBlocked.running when the host refuses archive due to active background work', async () => {
+    mocks.setStatus.mockRejectedValueOnce(
+      new Error(`Error invoking remote method 'local-db:sessions:patch-meta': Error: [PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`),
+    );
+    const { result } = renderHook(() => useSessionLifecycleActions());
+    await act(async () => {
+      await result.current.runSessionAction('session-1', 'archive', { activeSessionId: null });
+    });
+    expect(mocks.closeSessionQuery).not.toHaveBeenCalled();
+    expect(mocks.rollbackStatusTransition).toHaveBeenCalledTimes(1);
+    expect(mocks.toastWarning).toHaveBeenCalledWith('ccAgent.sidebar.archiveBlocked.running');
+    expect(mocks.toastError).not.toHaveBeenCalled();
   });
 
   it.each(['archive', 'delete'] as const)('only clears the selected device bookmark on remote %s', async (action) => {

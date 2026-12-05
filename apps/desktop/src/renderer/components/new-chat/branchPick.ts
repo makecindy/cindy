@@ -1,11 +1,13 @@
 /**
- * branchPick — 分支区点选语义的纯函数(与 UI 解耦,便于单测)。
+ * branchPick — 分支与已有 worktree 点选语义的纯函数（与 UI 解耦，便于单测）。
  *
- * 系统/环境探测无权改动 worktree 开关状态；仅以下用户显式操作可开启 worktree 并持久化偏好：
- *   - 直接切换 worktree 开关或点击「用 worktree 开始」/「都不动，改用 worktree」；
- *   - 主目录当前不可原地切分支（busy / operation / occupied）且具备 worktree 资格时，
- *     用户直接点选列表中的其它分支（如最新 origin/main）一步转为 worktree 并以该分支为基线。
- * 主目录可切且未开 worktree 时，选分支只切换主目录，不写 worktree 源分支记忆。
+ * 规则（P0 + P1）：
+ *   1. 系统探测和冲突回退**绝不改动**用户的持久化 worktree 偏好。
+ *   2. 关闭新建副本时，点选「已有 worktree」直接进入该工作目录（保留未提交改动，不新建副本）；
+ *      如果该 worktree 正有任务运行，交由界面给出「仅本次新建 / 仍直接进入」选择。
+ *   3. 关闭新建副本时，主目录受阻（busy / operation，或旧执行端无 linkedWorktrees 详情时的 occupied）
+ *      点选其它分支触发 `use-worktree-once`（仅本次生效，发完自动恢复关闭）。
+ *   4. 开启新建副本（含仅本次）时，点选分支只切换新建副本的起点分支。
  */
 
 export type MainCheckoutBlock = 'busy' | 'operation' | 'occupied';
@@ -30,13 +32,15 @@ export function getMainCheckoutBlock(
 }
 
 export interface BranchPickState {
-  /** worktree 勾选框当前显示状态(工作端保存的用户偏好)。 */
+  /** 是否处于「新建隔离副本」模式（含项目默认 ON 或仅本次 ON）。 */
   worktreeEnabled: boolean;
-  /** 仓库当前 HEAD 分支;保留在决策输入中,但不得据此联动 checkbox。 */
+  /** 仓库主目录当前 HEAD 分支。 */
   currentBranch: string | null;
-  /** worktree 源分支(仅 worktreeEnabled 时有意义)。 */
+  /** 新建副本的起点分支（仅 worktreeEnabled 时有意义）。 */
   sourceBranch: string;
-  /** 主目录无法原地切到所选分支且允许改用 worktree 时，为 true。 */
+  /** 当前是否已选中某个已有 worktree。 */
+  inExistingWorktree?: boolean;
+  /** 主目录无法原地切到所选分支且允许仅本次改用 worktree 时，为 true。 */
   fallbackToWorktree?: boolean;
 }
 
@@ -44,13 +48,16 @@ export type BranchPickEffect =
   | { kind: 'noop' }
   | { kind: 'set-source'; branch: string }
   | { kind: 'checkout'; branch: string }
-  | { kind: 'use-worktree'; branch: string };
+  | { kind: 'return-to-main' }
+  | { kind: 'use-worktree-once'; branch: string };
 
 export function resolveBranchPick(state: BranchPickState, picked: string): BranchPickEffect {
   if (!state.worktreeEnabled) {
-    if (picked === state.currentBranch) return { kind: 'noop' };
+    if (picked === state.currentBranch) {
+      return state.inExistingWorktree ? { kind: 'return-to-main' } : { kind: 'noop' };
+    }
     return state.fallbackToWorktree
-      ? { kind: 'use-worktree', branch: picked }
+      ? { kind: 'use-worktree-once', branch: picked }
       : { kind: 'checkout', branch: picked };
   }
   if (picked === state.sourceBranch) return { kind: 'noop' };

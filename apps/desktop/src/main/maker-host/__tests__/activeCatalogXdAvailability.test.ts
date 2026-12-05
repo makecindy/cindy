@@ -895,6 +895,55 @@ describe('XD 网关权威模型清单重建', () => {
     setXdGatewayModels([]);
     expect(xdModels('claude-code')).toEqual([]);
   });
+
+  it('保留 cindy/realtime 与 cindy/realtime-pro 在原始网关快照中计价，但不投影到 xd.audioModels', () => {
+    setActiveCatalog(BUNDLED_CATALOG);
+    // Unit: qualified voice aliases stay in the snapshot, but a colon alone
+    // must not hide an ordinary realtime model from Model Providers.
+    const qualifiedIds = ['cindy/realtime:example', 'cindy/realtime-pro:example', 'gpt-realtime-mini:example'];
+    setXdGatewayModels(
+      [
+        {
+          id: 'cindy/realtime',
+          name: 'Cindy Realtime',
+          mode: 'realtime',
+          agents: [],
+          availability: 'available',
+          currency: 'CNY',
+          inputCostPerAudioToken: 0.00007,
+          outputCostPerAudioToken: 0.00014,
+        },
+        {
+          id: 'cindy/realtime-pro',
+          name: 'Cindy Realtime Pro',
+          mode: 'realtime',
+          agents: [],
+          availability: 'available',
+          currency: 'CNY',
+          inputCostPerAudioToken: 0.000224,
+          outputCostPerAudioToken: 0.000448,
+        },
+        {
+          id: 'gpt-realtime-mini',
+          name: 'GPT Realtime Mini',
+          mode: 'realtime',
+          agents: [],
+          availability: 'available',
+          currency: 'CNY',
+        },
+        ...qualifiedIds.map((id) => ({ id, mode: 'realtime', agents: [] })),
+      ],
+      { authoritative: true },
+    );
+    expect(getXdGatewayModels().map((m) => m.id)).toEqual([
+      'cindy/realtime',
+      'cindy/realtime-pro',
+      'gpt-realtime-mini',
+      ...qualifiedIds,
+    ]);
+    const xd = getActiveCatalog().providers.find((p) => p.id === 'xd');
+    expect(xd?.audioModels?.map((m) => m.id)).toEqual(['gpt-realtime-mini', 'gpt-realtime-mini:example']);
+  });
 });
 
 describe('Anthropic 权威模型清单注入', () => {

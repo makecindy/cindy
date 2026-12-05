@@ -14,7 +14,9 @@ import { CONNECTION_BRANDS, CONNECTION_BRAND_OPTIONS, resolveProviderLogoKind } 
 import { isPluginEngineSelectable, type PluginEngineChoice } from '@/lib/pluginEngineSelection';
 import {
   MODEL_GROUP_AUTO_PREFIX,
+  SOURCE_ROUTE_PROVIDER_PREFIX,
   isMergedRouteSource,
+  isSourceRouteProviderId,
   modelGroupSourceKey,
   type ModelGroupCandidate,
   type ModelGroupRoute,
@@ -24,12 +26,7 @@ import {
 } from '../../../shared/modelGroups';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, pluginEngineKeyFromProviderId, type PluginEngineModel } from '../../../shared/pluginEngines';
 
-export const SOURCE_ROUTE_PROVIDER_PREFIX = 'sroute:';
-
-/** 面板里这一格是不是合并了整个供应商的路由(不是一个真实的供应商)。 */
-export function isSourceRouteProviderId(providerId: string | null | undefined): boolean {
-  return !!providerId && providerId.startsWith(SOURCE_ROUTE_PROVIDER_PREFIX);
-}
+export { SOURCE_ROUTE_PROVIDER_PREFIX, isSourceRouteProviderId };
 
 export interface SourceRouteHit {
   /** 这个模型对应的那条展开的路由：选中后记到草稿的 modelGroup。 */
@@ -282,6 +279,7 @@ export function withSourceRouteProviders(
         removed: undefined,
         // 这些说的是某一个成员自己的账号、状态、组与远程设置，不属于合并后的条目。
         subscriptionAccountKeys: undefined,
+        subscriptionPool: undefined,
         subscriptionPoolAlias: undefined,
         subscriptionPoolTarget: undefined,
         subscriptionAccountPool: undefined,
@@ -335,6 +333,10 @@ export interface SourceRoutePluginEngines {
   engines: PluginEngineChoice[];
   hit(providerId: string | null | undefined, modelId: string): SourceRouteHit | null;
   shownAs(providerId: string | null | undefined, activeRouteId?: string | null, deviceId?: string | null): string | null;
+  /** 选着的那条展开的路由在合并插件引擎条目里对应的代表 modelId；没选路由返回 null。 */
+  shownModelId(activeRouteId?: string | null): string | null;
+  /** 一个成员插件引擎的模型并在哪个合并插件引擎条目里、在那里是哪一行；不在任何合并条目里返回 null。 */
+  mergedOf(providerId: string, modelId: string, deviceId?: string | null): { providerId: string; modelId: string } | null;
   shortName(providerId: string): string | null;
 }
 
@@ -351,10 +353,19 @@ export function withSourceRoutePluginEngines(
   _keepMembers = false,
 ): SourceRoutePluginEngines {
   const routes = (config?.sourceRoutes ?? []).filter((route) => !route.hidden);
-  const none: SourceRoutePluginEngines = { engines: [...engines], hit: () => null, shownAs: () => null, shortName: () => null };
+  const none: SourceRoutePluginEngines = {
+    engines: [...engines],
+    hit: () => null,
+    shownAs: () => null,
+    shownModelId: () => null,
+    mergedOf: () => null,
+    shortName: () => null,
+  };
   if (!config || routes.length === 0 || engines.length === 0) return none;
   const hits = new Map<string, SourceRouteHit>();
   const byRoute = new Map<string, string>();
+  const routeRepModel = new Map<string, string>();
+  const candidateRepModel = new Map<string, { routeProviderId: string; modelId: string }>();
   const shortNames = new Map<string, string>();
   const virtual: PluginEngineChoice[] = [];
   for (const route of routes) {
@@ -406,14 +417,24 @@ export function withSourceRoutePluginEngines(
       }
       if (!picked) continue;
       if (isMemberUsable(picked.member)) hasUsableCandidate = true;
+      const repModelId = picked.model ? picked.model.id : PLUGIN_ENGINE_DEFAULT_MODEL;
       if (picked.model) {
         models.push({ ...picked.model, displayName: child.name });
-        hits.set(`${id}\u0000${picked.model.id}`, { route: child, candidate: picked.candidate });
       } else {
         allowDefault = true;
-        hits.set(`${id}\u0000${PLUGIN_ENGINE_DEFAULT_MODEL}`, { route: child, candidate: picked.candidate });
       }
+      hits.set(`${id}\u0000${repModelId}`, { route: child, candidate: picked.candidate });
       byRoute.set(child.id, id);
+      routeRepModel.set(child.id, repModelId);
+      for (const candidate of child.candidates) {
+        if (candidate.off || candidate.agentKind !== 'acp') continue;
+        const identity = memberKey(candidate.agentDeviceId, candidate.providerId);
+        if (!seenMembers.has(identity)) continue;
+        const key = `${identity}\u0000${candidate.model}`;
+        if (!candidateRepModel.has(key)) {
+          candidateRepModel.set(key, { routeProviderId: id, modelId: repModelId });
+        }
+      }
     }
     const children = config.routes.filter((child) => child.parent?.id === route.id);
     if (models.length === 0 && !allowDefault && !(children.length > 0 && children.every((child) => child.hidden))) continue;
@@ -448,8 +469,33 @@ export function withSourceRoutePluginEngines(
     engines: [...virtual, ...engines],
     hit: (providerId, modelId) => (providerId ? hits.get(`${providerId}\u0000${modelId}`) ?? null : null),
     shownAs: (_providerId, activeRouteId) => (activeRouteId ? byRoute.get(activeRouteId) ?? null : null),
+    shownModelId: (activeRouteId) => (activeRouteId ? routeRepModel.get(activeRouteId) ?? null : null),
+    mergedOf: (providerId, modelId, deviceId) => {
+      const mapped = candidateRepModel.get(`${memberKey(deviceId, providerId)}\u0000${modelId}`);
+      return mapped ? { providerId: mapped.routeProviderId, modelId: mapped.modelId } : null;
+    },
     shortName: (providerId) => shortNames.get(providerId) ?? null,
   };
+}
+
+function sameModelsOnlyKeys(config: ModelGroupsConfig): Set<string> {
+  return new Set((config.sourceRoutes ?? []).flatMap((route) => route.sources
+    .filter((source) => source.sameModelsOnly).map((source) => `${route.id}\u0000${modelGroupSourceKey(source)}`)));
+}
+
+function sourceRouteMatchesMember(
+  route: ModelGroupRoute,
+  listedAlone: ReadonlySet<string>,
+  current: { providerId?: string | null; model: string; agentDeviceId?: string | null; agentKind?: 'acp' },
+): boolean {
+  if (!route.parent || route.hidden || !current.providerId) return false;
+  return route.candidates.some((candidate) =>
+    !candidate.off
+    && (!current.agentKind || candidate.agentKind === current.agentKind)
+    && (candidate.agentDeviceId ?? null) === (current.agentDeviceId ?? null)
+    && candidate.providerId === current.providerId
+    && candidate.model === current.model
+    && !listedAlone.has(`${route.parent!.id}\u0000${modelGroupSourceKey(candidate)}`));
 }
 
 /**
@@ -460,17 +506,60 @@ export function withSourceRoutePluginEngines(
  */
 export function implicitSourceRouteSelection(
   config: ModelGroupsConfig,
-  current: { providerId?: string | null; model: string; agentDeviceId?: string | null },
+  current: { providerId?: string | null; model: string; agentDeviceId?: string | null; agentKind?: 'acp' },
 ): ModelGroupSelection | null {
   if (!current.providerId) return null;
-  const listedAlone = new Set((config.sourceRoutes ?? []).flatMap((route) => route.sources
-    .filter((source) => source.sameModelsOnly).map((source) => `${route.id}\u0000${modelGroupSourceKey(source)}`)));
-  const route = config.routes.find((item) => item.parent && !item.hidden && item.candidates.some((candidate) =>
-    !candidate.off
-    && (candidate.agentDeviceId ?? null) === (current.agentDeviceId ?? null)
-    && candidate.providerId === current.providerId && candidate.model === current.model
-    && !listedAlone.has(`${item.parent!.id}\u0000${modelGroupSourceKey(candidate)}`)));
+  const listedAlone = sameModelsOnlyKeys(config);
+  const route = config.routes.find((item) => sourceRouteMatchesMember(item, listedAlone, current));
   return route ? { type: 'route', id: route.id } : null;
+}
+
+/**
+ * 校验草稿已附挂的合并供应商路由(`selection`)是否真正属于当前选中的插件引擎与模型：
+ * 仅接受未隐藏、带 `parent` 且非 `sameModelsOnly` 的匹配 `acp` 候选；不匹配时返回 null，
+ * 防止休眠内置模型或跨窗口残留的 `draft.modelGroup` 劫持插件引擎的展示、快捷调档与发送。
+ */
+export function attachedSourceRouteForPluginEngine(
+  config: ModelGroupsConfig,
+  selection: ModelGroupSelection | null | undefined,
+  engine: { providerId: string; modelId: string; deviceId?: string | null },
+): ModelGroupSelection | null {
+  if (!selection || selection.deviceId) return null;
+  const route = config.routes.find((item) => item.id === selection.id);
+  if (!route) return null;
+  return sourceRouteMatchesMember(route, sameModelsOnlyKeys(config), {
+    agentKind: 'acp',
+    providerId: engine.providerId,
+    model: engine.modelId,
+    agentDeviceId: engine.deviceId ?? null,
+  })
+    ? selection
+    : null;
+}
+
+/**
+ * 新建草稿选着插件引擎时，展示层与发送层共用的合并路由解析：
+ * - `sourceRoutesImplicit` 关闭（例如在左栏直选了单成员，标记了 `sourcePinned`）时返回 null；
+ * - 否则优先采用经 `attachedSourceRouteForPluginEngine` 核验匹配的已附挂路由；
+ * - 残留的错配路由一律忽略，回落到按该插件引擎自身查 `implicitSourceRouteSelection`。
+ */
+export function resolveDraftPluginSourceRoute(
+  config: ModelGroupsConfig,
+  options: {
+    activeModelGroup: ModelGroupSelection | null | undefined;
+    sourceRoutesImplicit: boolean;
+    pluginEngine: { providerId: string; modelId: string; deviceId?: string | null } | null | undefined;
+  },
+): ModelGroupSelection | null {
+  const { activeModelGroup, sourceRoutesImplicit, pluginEngine } = options;
+  if (!pluginEngine || !sourceRoutesImplicit) return null;
+  return attachedSourceRouteForPluginEngine(config, activeModelGroup, pluginEngine)
+    ?? implicitSourceRouteSelection(config, {
+      agentKind: 'acp',
+      providerId: pluginEngine.providerId,
+      model: pluginEngine.modelId,
+      agentDeviceId: pluginEngine.deviceId ?? null,
+    });
 }
 
 /**
