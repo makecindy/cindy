@@ -9,7 +9,7 @@ import {
   isProjectImageDraft,
 } from "../projectIcons";
 import { projectSymbolDrawing } from "../projectSymbolIcons";
-import { hostProjectSymbols } from "../projectAliasSync";
+import { hostProjectSymbols, hostSupportsProjectIcon } from "../projectAliasSync";
 it.each([
   ...PROJECT_EMOJIS,
   "👩🏽‍💻",
@@ -117,6 +117,12 @@ it("offers the brand symbols only to hosts that can save them", () => {
   expect(names(9)).not.toContain("BrandArrow");
   expect(names(undefined)).toContain("Folder");
   expect(names(10).slice(0, 2)).toEqual(["CindyMark", "BrandArrow"]);
+  // Remote writes (the project tools' create and update) use the same rule.
+  expect(hostSupportsProjectIcon("symbol:CindyMark", 9)).toBe(false);
+  expect(hostSupportsProjectIcon("symbol:BrandArrow:blue", undefined)).toBe(false);
+  expect(hostSupportsProjectIcon("symbol:BrandArrow:blue", 10)).toBe(true);
+  expect(hostSupportsProjectIcon("symbol:Folder:blue", 9)).toBe(true);
+  expect(hostSupportsProjectIcon(undefined, 2)).toBe(true);
 });
 
 // CodeQL #503: replace the suffix regexp while preserving cross-platform labels.

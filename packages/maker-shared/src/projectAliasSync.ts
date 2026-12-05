@@ -15,7 +15,7 @@ import {
 } from './projectOrderSync.js';
 
 export const PROJECT_SETTINGS_SET_CHANNEL = 'sidebar-settings:set-project-info';
-import { PROJECT_SYMBOLS, validProjectIcon } from './projectIcons.js';
+import { PROJECT_SYMBOLS, parseProjectSymbol, validProjectIcon } from './projectIcons.js';
 export * from './projectIcons.js';
 export const PROJECT_ALIASES_GET_CHANNEL = 'sidebar-settings:get-project-aliases';
 export const PROJECT_ALIASES_CHANGED_CHANNEL = 'local-db:project-aliases:changed';
@@ -32,6 +32,16 @@ export function hostProjectSymbols(settingsVersion: number | undefined) {
   return (settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_BRAND_SYMBOLS
     ? PROJECT_SYMBOLS
     : PROJECT_SYMBOLS.filter((symbol) => !BRAND_SYMBOLS.has(symbol.name));
+}
+
+/** Whether a host at this settingsVersion can save the icon (brand symbols need a newer host). */
+export function hostSupportsProjectIcon(icon: unknown, settingsVersion: number | undefined): boolean {
+  const symbol = typeof icon === 'string' ? parseProjectSymbol(icon) : null;
+  return (
+    !symbol ||
+    !BRAND_SYMBOLS.has(symbol.name) ||
+    (settingsVersion ?? 0) >= HOST_PROJECT_SETTINGS_VERSION_BRAND_SYMBOLS
+  );
 }
 
 export interface HostProjectAliasesSnapshot {
