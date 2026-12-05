@@ -1329,6 +1329,7 @@ import {
   type WorkerTerminalTurnCapture,
   rebaseRestoredWorkerTerminal,
 } from './orcaTeamService.js';
+import { installDesktopDispatchJudgeModel } from './orcaTurnGateModel.js';
 import {
   agentDeviceCatalogFailure,
   buildOrcaLeadSessionSnapshot,
@@ -19519,6 +19520,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       inputCoordinator.mergeQueuedMessagesAtomically(sessionId, clientIds, buildReplacement).merged,
   };
 
+  // L1 派发判定：桌面注入自己的辅助模型链（Host 走它自己的 ports）。
+  installDesktopDispatchJudgeModel();
   const orcaTeamService = createOrcaTeamService(orcaRemoteWorkers.wrapTeamDeps({
     captureControlAuthority: async () => (await captureOrcaTaskAuthority()).assertCurrent,
     // Queued dispatch acceptance and terminal-time retries land after this turn is gone.

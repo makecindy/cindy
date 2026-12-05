@@ -1,3 +1,4 @@
+import type { UtilityTextResult } from '../../shared/utilityTextResult.js';
 import { requestUtilityTextWithinTimeout } from '../utility-model/utilityTextTimeout.js';
 import { createLogger } from '../logger.js';
 import {
@@ -16,6 +17,22 @@ const log = createLogger('orca-turn-gate');
  */
 const JUDGE_TIMEOUT_MS = 10_000;
 const JUDGE_MAX_TOKENS = 8;
+export { JUDGE_MAX_TOKENS };
+
+/**
+ * 辅助模型端口：判一句「这轮有没有口头声称已派」。
+ *
+ * 桌面与 Host 各自注入自己的辅助模型实现（桌面走 oneShotCandidates，
+ * Host 走它自己的 autoReview one-shot）。本模块因此不认识任何 provider 服务，
+ * 也就不会把 Electron 侧的凭据/桌面装配拖进 Host 的 import 图。
+ * 未注入时判定一律 unavailable（放行），与「缺席不纠」口径一致。
+ */
+export type DispatchJudgeModel = (params: { prompt: string; signal: AbortSignal }) => Promise<UtilityTextResult>;
+let dispatchJudgeModel: DispatchJudgeModel | null = null;
+
+export function setDispatchJudgeModel(model: DispatchJudgeModel | null): void {
+  dispatchJudgeModel = model;
+}
 /**
  * 判官必须看到**整段**回复：要么全文，要么不判。
  *
@@ -183,26 +200,11 @@ async function judgeOneText(params: {
   text: string;
   timeoutMs: number;
 }): Promise<DispatchClaimVerdict> {
+  const model = dispatchJudgeModel;
+  if (!model) return 'unavailable';
   try {
-    // 动态取 maker：静态 import 会把整棵 maker-host 模块图拉进任何间接引用
-    // 本模块的测试里（它们的 orcaTeamStore mock 不全），collect 阶段就会失败。
-    const { getMaker } = await import('../maker-host/index.js');
-    // requestUtilityText 同理：oneShotCandidates 静态拉 createDesktopProviderService
-    // -> authManager -> localProfileDataMigration -> original-fs（Electron 专有），
-    // host 侧纯 node --test 收集阶段就炸。真调用只在 judge 实际跑时发生。
-    const { requestUtilityText } = await import('../utility-model/oneShotCandidates.js');
     const result = await requestUtilityTextWithinTimeout(
-      (signal) =>
-        requestUtilityText(
-          getMaker(),
-          judgePrompt(params.workerLabels, params.priorDispatches ?? [], params.text),
-          {
-            source: 'orca-turn-gate',
-            maxTokens: JUDGE_MAX_TOKENS,
-            disableReasoning: true,
-            signal,
-          },
-        ),
+      (signal) => model({ prompt: judgePrompt(params.workerLabels, params.priorDispatches ?? [], params.text), signal }),
       params.timeoutMs,
       undefined,
       () => ({ ok: false, reason: 'timeout', attempts: [] }),

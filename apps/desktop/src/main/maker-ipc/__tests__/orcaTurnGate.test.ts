@@ -1,11 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import type { UtilityTextResult } from '../../../shared/utilityTextResult.js';
+
 const mocks = vi.hoisted(() => ({ requestUtilityText: vi.fn() }));
 const { requestUtilityText } = mocks;
-vi.mock('../../utility-model/oneShotCandidates.js', () => ({
-  requestUtilityText: mocks.requestUtilityText,
-}));
-vi.mock('../../maker-host/index.js', () => ({ getMaker: () => ({}) }));
 
 import { noteLeadDispatchFact, resetDispatchClaimState } from '../orcaDispatchClaims.js';
 import {
@@ -17,6 +15,7 @@ import {
   judgeDispatchClaim,
   markTurnGateHandled,
   noteTurnEvent,
+  setDispatchJudgeModel,
   turnGateHandled,
 } from '../orcaTurnGate.js';
 
@@ -26,6 +25,10 @@ beforeEach(() => {
   forgetTurnGate();
   resetDispatchClaimState();
   requestUtilityText.mockReset();
+  // 辅助模型经端口注入；这里转调同一个 mock，保持 (maker, prompt, opts) 断言形状。
+  setDispatchJudgeModel(({ prompt, signal }) =>
+    mocks.requestUtilityText({}, prompt, { signal }) as Promise<UtilityTextResult>,
+  );
 });
 
 describe('turn numbering', () => {
