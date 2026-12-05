@@ -22,6 +22,11 @@ export interface HostChannelDef {
   readonly map?: (response: unknown) => unknown;
   /** Desktop-only settings: preserve trusted-renderer admission; no web shim. */
   readonly trustedRenderer?: boolean;
+  /**
+   * Carries the authoritative owner id and generation on the request and refuses a reply
+   * that lands after an account switch. Used for account-scoped reads such as the composer list.
+   */
+  readonly ownerBound?: boolean;
 }
 
 export const HOST_BROWSER_SETTINGS_ACTIONS = {
@@ -739,6 +744,14 @@ export const HOST_CONTRACT_CHANNELS: readonly HostChannelDef[] = [
     webPath: 'ghosts.listSync',
     hostPath: '/api/ghosts',
     body: () => null,
+  },
+  {
+    desktopChannel: 'ghosts:composer-list',
+    webPath: 'ghosts.composerList',
+    hostPath: '/api/ghosts/composer-list',
+    body: ([workingDir]) => ({ workingDir }),
+    trustedRenderer: true,
+    ownerBound: true,
   },
   {
     desktopChannel: 'ghosts:runtime-states',

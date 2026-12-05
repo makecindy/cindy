@@ -96,6 +96,16 @@ export function listDisabledGhostIdsForWorkdir(workdir: string | null | undefine
   return readPrefs().disabledByWorkdir[normalizeWorkdirKey(workdir)] ?? [];
 }
 
+/** 当前 owner 全部工作目录的禁用快照（浅拷贝数组，供客户端同步镜像与只读查询复用）。 */
+export function readAllDisabledGhostIdsByWorkdir(): Record<string, string[]> {
+  const map = readPrefs().disabledByWorkdir;
+  const copy: Record<string, string[]> = {};
+  for (const [key, ids] of Object.entries(map)) {
+    copy[key] = [...ids];
+  }
+  return copy;
+}
+
 /** 某意识在某目录是否被禁用(生效点统一走这一个谓词)。 */
 export function isGhostDisabledForWorkdir(ghostId: string, workdir: string | null | undefined): boolean {
   return listDisabledGhostIdsForWorkdir(workdir).includes(ghostId);

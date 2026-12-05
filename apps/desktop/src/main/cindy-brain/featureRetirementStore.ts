@@ -78,6 +78,20 @@ export class FeatureRetirementStore {
     };
   }
 
+  /**
+   * Read-only projection for held-profile roster reads: the same answer as `observe`
+   * without creating the record the first observation would write.
+   */
+  observeReadOnly(retirementId: string, pluginId: string, enabled: boolean): InstalledFeatureRetirement {
+    const record = this.read(retirementId, pluginId);
+    if (!record) return { id: retirementId, eligible: enabled, unread: enabled };
+    return {
+      id: retirementId,
+      eligible: record.previouslyEnabled,
+      unread: record.previouslyEnabled && !record.acknowledgedAt,
+    };
+  }
+
   acknowledge(retirementId: string, pluginId: string): void {
     const record = this.read(retirementId, pluginId);
     if (!record) throw new Error('Feature retirement has not been recorded');

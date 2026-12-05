@@ -131,6 +131,19 @@ export function readLegacyOneshotPins(): Record<string, string | null> | null {
   );
 }
 
+/**
+ * Strict counterpart for the client-mode snapshot: a file that exists but cannot be
+ * read must not look like "no legacy pins". Only ENOENT is absence.
+ */
+export function readLegacyOneshotPinsStrict(): Record<string, string | null> | null {
+  store.invalidateIfChanged();
+  const overrides = store.readStrict().overrides;
+  if (!overrides) return null;
+  return Object.fromEntries(
+    Object.entries(overrides).map(([ghostId, caps]) => [ghostId, caps['text.oneshot'] ?? null]),
+  );
+}
+
 /** 迁移完成后删除旧 `overrides` 键(保留其它键;文件随之为空则整份删除)。 */
 export function clearLegacyOverrides(): void {
   assertGhostPrefsWritable(GHOST_CINDY_PREFS_FILE);

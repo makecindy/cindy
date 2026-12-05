@@ -35,6 +35,7 @@ import {
   GHOST_CINDY_PREFS_FILE,
   clearLegacyOverrides,
   readLegacyOneshotPins,
+  readLegacyOneshotPinsStrict,
 } from './cindyPrefsStore.js';
 
 /** User-owned plugin task permission policy. A model source never grants authority. */
@@ -209,6 +210,66 @@ export async function validatePluginTaskConfig(raw: unknown): Promise<void> {
   await validateSelection(config);
 }
 
+/**
+ * 单条旧钉档 → 当前配置的映射(读取投影与落盘迁移共用同一优先级):
+ * 已有 model 的配置保持不变;轻量档位键、解码失败、跨设备钉档丢弃;
+ * effort/fastMode/agentDeviceId 一律清空,由新模型默认补。
+ */
+type LegacyPinMerge =
+  | { kind: 'ignored' }
+  | { kind: 'kept' }
+  | { kind: 'migrated'; config: PluginTaskConfig };
+
+function mergeLegacyPin(current: PluginTaskConfig, pin: string): LegacyPinMerge {
+  const route = decodeCatalogModelPin(pin);
+  if (!route || route.agentDeviceId) return { kind: 'ignored' };
+  if (current.model !== undefined) return { kind: 'kept' };
+  const rest: PluginTaskConfig = { ...current };
+  delete rest.effort;
+  delete rest.fastMode;
+  // 旧钉档是本机目录项,不继承任何运行位置。
+  delete rest.agentDeviceId;
+  const next = normalizeConfig({
+    ...rest,
+    agentKind: route.agentKind === 'claude-code' ? 'cc' : 'codex',
+    providerId: route.providerId,
+    model: route.model,
+  });
+  if (next.model === undefined || next.providerId === undefined) return { kind: 'ignored' };
+  return { kind: 'migrated', config: next };
+}
+
+/**
+ * 只读地把旧钉档叠到已存配置上,不写 ghost-errand-prefs.json,也不清
+ * ghost-cindy-prefs.json。coexistence hold 下的快照必须看到桌面原读取会看到的模型。
+ */
+function projectLegacyPins(
+  errand: Record<string, PluginTaskConfig>,
+  legacy: Record<string, string | null>,
+): Record<string, PluginTaskConfig> {
+  const projected: Record<string, PluginTaskConfig> = { ...errand };
+  for (const [ghostId, pin] of Object.entries(legacy)) {
+    if (pin === null) continue;
+    const merged = mergeLegacyPin(projected[ghostId] ?? {}, pin);
+    if (merged.kind === 'migrated') projected[ghostId] = merged.config;
+  }
+  return projected;
+}
+
+/**
+ * 旧钉档的只读投影读取;文件不可读/不存在返回 null(= 没有可解释的旧钉档)。
+ */
+function readLegacyPinsForProjection(): Record<string, string | null> | null {
+  try {
+    return readLegacyOneshotPins();
+  } catch (error) {
+    log.warn('legacy plugin oneshot pins unavailable for projection', {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return null;
+  }
+}
+
 /** 已完成旧钉档迁移的 owner 作用域(按旧文件的 owner 路径区分账号)。 */
 const legacyPinMigrationDone = new Set<string>();
 
@@ -241,32 +302,16 @@ function migrateLegacyOneshotPins(): void {
       const dropped: string[] = [];
       for (const [ghostId, pin] of Object.entries(legacy)) {
         if (pin === null) continue;
-        const route = decodeCatalogModelPin(pin);
-        if (!route || route.agentDeviceId) {
-          dropped.push(ghostId);
-          continue;
-        }
-        const current = errand[ghostId] ?? {};
-        if (current.model !== undefined) {
+        const merged = mergeLegacyPin(errand[ghostId] ?? {}, pin);
+        if (merged.kind === 'kept') {
           kept.push(ghostId);
           continue;
         }
-        const rest: PluginTaskConfig = { ...current };
-        delete rest.effort;
-        delete rest.fastMode;
-        // 旧钉档是本机目录项,不继承任何运行位置。
-        delete rest.agentDeviceId;
-        const next = normalizeConfig({
-          ...rest,
-          agentKind: route.agentKind === 'claude-code' ? 'cc' : 'codex',
-          providerId: route.providerId,
-          model: route.model,
-        });
-        if (next.model === undefined || next.providerId === undefined) {
+        if (merged.kind === 'ignored') {
           dropped.push(ghostId);
           continue;
         }
-        errand[ghostId] = next;
+        errand[ghostId] = merged.config;
         migrated.push(ghostId);
       }
       if (migrated.length > 0) store.writePatch({ errand });
@@ -288,11 +333,50 @@ function migrateLegacyOneshotPins(): void {
 }
 
 /** 读某插件的任务配置(缺省空对象 = 全跟随默认)。 */
-export function readPluginTaskConfig(ghostId: string): PluginTaskConfig {
-  migrateLegacyOneshotPins();
+export function readPluginTaskConfig(ghostId: string, options?: { allowMigrate?: boolean }): PluginTaskConfig {
+  if (options?.allowMigrate !== false) migrateLegacyOneshotPins();
   // mtime 守卫现读:直接改文件也算配置入口(与 cindy prefs 同契约)。
   store.invalidateIfChanged();
   return store.read().errand[ghostId] ?? {};
+}
+
+/**
+ * 读取当前 owner 全部插件任务配置快照（供客户端同步镜像复用）。
+ * `allowMigrate: false` 严格只读：不迁移落盘、不写任何偏好文件，但仍按落盘迁移
+ * 完全相同的优先级把旧钉档投影进结果，因此快照与桌面原读取一致。
+ */
+export function readAllPluginTaskConfigs(options?: { allowMigrate?: boolean }): Record<string, PluginTaskConfig> {
+  if (options?.allowMigrate !== false) {
+    migrateLegacyOneshotPins();
+  }
+  store.invalidateIfChanged();
+  let errand = store.read().errand;
+  if (options?.allowMigrate === false) {
+    const legacy = readLegacyPinsForProjection();
+    if (legacy) errand = projectLegacyPins(errand, legacy);
+  }
+  const copy: Record<string, PluginTaskConfig> = {};
+  for (const [ghostId, cfg] of Object.entries(errand)) {
+    copy[ghostId] = { ...cfg };
+  }
+  return copy;
+}
+
+/**
+ * Strict snapshot for the client-mode mirror. A preference file that exists but
+ * cannot be read must not be published as "nothing saved": only ENOENT is
+ * absence. Either source throwing keeps the whole errand slice non-authoritative.
+ */
+export function readAllPluginTaskConfigsStrict(): Record<string, PluginTaskConfig> {
+  store.invalidateIfChanged();
+  let errand = store.readStrict().errand;
+  const legacy = readLegacyOneshotPinsStrict();
+  if (legacy) errand = projectLegacyPins(errand, legacy);
+  const copy: Record<string, PluginTaskConfig> = {};
+  for (const [ghostId, cfg] of Object.entries(errand)) {
+    copy[ghostId] = { ...cfg };
+  }
+  return copy;
 }
 
 /**

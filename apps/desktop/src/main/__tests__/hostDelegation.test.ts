@@ -7,11 +7,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { IpcMainInvokeEvent } from 'electron';
 
 import {
+  HOST_CLIENT_CAPABILITIES,
   PROXIED_CHANNELS,
   claimProxiedChannels,
+  claimProxiedEventChannels,
   createHostClient,
   createHostRelaunchActivityClientDelegate,
   installUnsupportedMakerFallbacks,
+  readHostCapabilities,
+  registerHostDelegatedChannel,
   registerHostDelegatedIpc,
   registerHostDelegatedSync,
   resolveHostDelegation,
@@ -260,10 +264,170 @@ describe('createHostClient', () => {
     expect(new Headers(init.headers).get('authorization')).toBe(`Bearer ${token}`);
   });
 
+  it('maps Host route rejections to typed IPC errors instead of a JSON message', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({
+      ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' },
+    }), { status: 409 })));
+    const client = createHostClient({ baseUrl: 'http://127.0.0.1:3456', token: 't' });
+    await expect(client.request('/api/ghosts/composer-list', {})).rejects.toMatchObject({
+      code: 'OWNER_CHANGED',
+      message: expect.stringContaining('The active account changed'),
+    });
+  });
+
+  it('maps an unadvertised Host route to UNSUPPORTED_CAPABILITY', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: 'not_found' }), { status: 404 })));
+    const client = createHostClient({ baseUrl: 'http://127.0.0.1:3456', token: 't' });
+    await expect(client.request('/api/ghosts/composer-list', {})).rejects.toMatchObject({
+      code: 'UNSUPPORTED_CAPABILITY',
+    });
+  });
+
   it('surfaces the host error text instead of a silent empty result', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response('boom', { status: 500 })));
     const client = createHostClient({ baseUrl: 'http://127.0.0.1:3456', token: 't' });
     await expect(client.request('/api/providers')).rejects.toThrow('boom');
+  });
+});
+
+describe('delegated failure exits', () => {
+  it('re-checks the owner on the failure exit and keeps the business error when it is unchanged', async () => {
+    let owner = { dataOwnerId: 'owner-a', ownerGeneration: 1 };
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    const ipcMain = {
+      removeHandler: (channel: string) => { handlers.delete(channel); },
+      handle: (channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => {
+        handlers.set(channel, listener);
+      },
+    };
+    const boom = new Error('boom');
+    registerHostDelegatedIpc({ client: { request: async () => { throw boom; } }, ipcMain,
+      readOwner: () => owner, capabilities: new Set(['ghosts-composer-list']),
+      deferChannels: ['ghosts:composer-list'], assertTrusted: () => {} });
+    registerHostDelegatedChannel({ client: { request: async () => { throw boom; } }, ipcMain,
+      readOwner: () => owner, capabilities: new Set(['ghosts-composer-list']),
+      deferChannels: ['ghosts:composer-list'], assertTrusted: () => {} }, 'ghosts:composer-list');
+
+    await expect(handlers.get('ghosts:composer-list')!({} as IpcMainInvokeEvent, '/proj'))
+      .rejects.toBe(boom);
+
+    // The reply lands after the account switched: the switch wins over the old owner's error.
+    const switching = {
+      request: async () => {
+        owner = { dataOwnerId: 'owner-b', ownerGeneration: 2 };
+        throw boom;
+      },
+    };
+    registerHostDelegatedChannel({ client: switching, ipcMain, readOwner: () => owner,
+      capabilities: new Set(['ghosts-composer-list']), deferChannels: ['ghosts:composer-list'],
+      assertTrusted: () => {} }, 'ghosts:composer-list');
+    await expect(handlers.get('ghosts:composer-list')!({} as IpcMainInvokeEvent, '/proj'))
+      .rejects.toMatchObject({ code: 'OWNER_CHANGED' });
+  });
+
+  it('passes the EventEmitter return value through the claimed on()', () => {
+    const chained = { __marker: 7 };
+    const target = {
+      on(_channel: string, _listener: (...args: never[]) => unknown) { return chained; },
+    } as unknown as {
+      on(channel: string, listener: (...args: never[]) => unknown): unknown;
+      __originalOn?: (channel: string, listener: (...args: never[]) => unknown) => unknown;
+    };
+    claimProxiedEventChannels(target, ['ghosts:errand-prefs'], () => {});
+    expect(target.on('ghosts:other', () => {})).toBe(chained);
+    expect(target.on('ghosts:errand-prefs', () => {})).toBe(target);
+  });
+});
+
+describe('Host capability negotiation', () => {
+  async function hostReply(handler: (pathname: string, body: unknown) => { status: number; body: unknown }) {
+    const server = http.createServer((request, response) => {
+      const chunks: Buffer[] = [];
+      request.on('data', chunk => chunks.push(chunk as Buffer));
+      request.on('end', () => {
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null;
+        const reply = handler(request.url ?? '/', body);
+        response.writeHead(reply.status, { 'content-type': 'application/json' });
+        response.end(JSON.stringify(reply.body));
+      });
+    });
+    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as { port: number }).port;
+    return { baseUrl: `http://127.0.0.1:${port}`, close: () => server.close() };
+  }
+
+  function fakeIpc() {
+    const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+    return {
+      handlers,
+      ipcMain: {
+        removeHandler: (channel: string) => { handlers.delete(channel); },
+        handle: (channel: string, listener: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => {
+          handlers.set(channel, listener);
+        },
+      },
+    };
+  }
+
+  it('leaves the local composer handler and mirrors alone when the Host does not advertise them', async () => {
+    // Base-point Host: attachment answers, neither optional route exists.
+    const host = await hostReply((pathname) => pathname === '/control/attachment'
+      ? { status: 200, body: { protocol: 1, instanceId: 'base-point-host', ready: true } }
+      : { status: 404, body: { error: 'not_found' } });
+    afterEach(() => host.close());
+    const client = createHostClient({ baseUrl: host.baseUrl, token: 'fixture' });
+    const capabilities = await readHostCapabilities(client);
+    expect(capabilities.size).toBe(0);
+    expect(capabilities.has(HOST_CLIENT_CAPABILITIES.ghostComposerList)).toBe(false);
+
+    const { handlers, ipcMain } = fakeIpc();
+    const localComposer = async () => [{ manifest: { id: 'local-plugin', name: 'Local' } }];
+    handlers.set('ghosts:composer-list', localComposer);
+    const deps = { client, ipcMain, deferChannels: ['ghosts:composer-list'] as const,
+      capabilities };
+    registerHostDelegatedIpc(deps);
+    claimProxiedChannels(ipcMain, () => {}, [], deps.deferChannels);
+    // The desktop registers its own handler later (registerGhostIpc); it must survive.
+    const desktopOwned = async () => [{ manifest: { id: 'desktop-owned', name: 'Owned' } }];
+    ipcMain.handle('ghosts:composer-list', desktopOwned);
+    expect(handlers.get('ghosts:composer-list')).toBe(desktopOwned);
+
+    // Only an explicit capability grants the Host proxy.
+    expect(registerHostDelegatedChannel(deps, 'ghosts:composer-list')).toBe(false);
+    expect(handlers.get('ghosts:composer-list')).toBe(desktopOwned);
+    host.close();
+  });
+
+  it('hands the composer channel to the Host only after it advertises the route', async () => {
+    const seen: Array<{ pathname: string; body: unknown }> = [];
+    const host = await hostReply((pathname, body) => {
+      seen.push({ pathname, body });
+      if (pathname === '/control/attachment') {
+        return { status: 200, body: { protocol: 1, instanceId: 'new-host', ready: true,
+          capabilities: ['ghosts-mirrors', 'ghosts-composer-list'] } };
+      }
+      if (pathname === '/api/ghosts/composer-list') return { status: 200, body: [{ manifest: { id: 'host-plugin', name: 'Host' } }] };
+      return { status: 404, body: { error: 'not_found' } };
+    });
+    const client = createHostClient({ baseUrl: host.baseUrl, token: 'fixture' });
+    const capabilities = await readHostCapabilities(client);
+    expect([...capabilities].sort()).toEqual(['ghosts-composer-list', 'ghosts-mirrors']);
+
+    const { handlers, ipcMain } = fakeIpc();
+    const owner = { dataOwnerId: 'owner-a', ownerGeneration: 3 };
+    const deps = { client, ipcMain, deferChannels: ['ghosts:composer-list'] as const, readOwner: () => owner,
+      capabilities, assertTrusted: () => {} };
+    registerHostDelegatedIpc(deps);
+    ipcMain.handle('ghosts:composer-list', async () => [{ manifest: { id: 'desktop-owned', name: 'Owned' } }]);
+    expect(registerHostDelegatedChannel(deps, 'ghosts:composer-list')).toBe(true);
+
+    await expect(handlers.get('ghosts:composer-list')!({} as IpcMainInvokeEvent, '/proj'))
+      .resolves.toEqual([{ manifest: { id: 'host-plugin', name: 'Host' } }]);
+    expect(seen.at(-1)).toEqual({
+      pathname: '/api/ghosts/composer-list',
+      body: { workingDir: '/proj', ownerId: 'owner-a', ownerGeneration: 3 },
+    });
+    host.close();
   });
 });
 
