@@ -1804,13 +1804,18 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   // the plugin catalog returns. Never submit the draft's built-in fallback in that gap.
   // Once that source's catalog has been read and the engine is gone, waiting is no longer
   // useful: keep the choice (and the submit guard) but tell the user to pick another one.
-  const recoveredPluginEngineCatalogueSettled = pluginEngineChoice?.recoveryPending === true
-    && pluginEngineChoice.controlledDeviceId === selectedDeviceId
-    && (pluginEngineChoice.selection.deviceId
+  // 守卫看的是「这个来源现在的目录落定没」，不是「这次选择是不是恢复来的」：
+  // 用户主动选中的引擎在之后的推送/回前台失效里同样可能被移除，那时不能再按旧行提交
+  // (审查 P1)。目录重新读回来后会落到 ready 或 unavailable。
+  const recoveredPluginEngineCatalogueSettled = pluginEngineChoice?.controlledDeviceId === selectedDeviceId
+    && (pluginEngineChoice?.selection.deviceId
       ? hasSettledControlledPluginEngineCatalogue(pluginEngineChoice.controlledDeviceId, pluginEngineChoice.selection.deviceId)
       : hasSettledPluginEngineCatalogue(selectedDeviceId));
   const recoveredPluginEngineState = resolveRecoveredPluginEngineState({
-    recoveryPending: pluginEngineChoice?.recoveryPending,
+    // 有选择、但目录未落定或引擎已不在时都要挡住提交。
+    recoveryPending: pluginEngineChoice
+      ? (!recoveredPluginEngineCatalogueSettled || !activePluginEngineRaw)
+      : undefined,
     controlledDeviceId: pluginEngineChoice?.controlledDeviceId,
     selectedDeviceId,
     engineAvailable: !!activePluginEngineRaw,
