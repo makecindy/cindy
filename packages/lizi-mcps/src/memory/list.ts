@@ -24,7 +24,7 @@ export function registerMemoryListTool(registry: MemoryToolRegistry, deps: Memor
       withStore(deps, async (_store, ctx) => {
         const records = [];
         for (const scope of ['user', 'project'] as const) {
-          const store = await ctx.open(scope);
+          const store = await ctx.open(scope, { createIfMissing: false });
           if (store) for (const r of await store.list()) records.push({ ...r, scope });
         }
         return records.map((r) => ({
@@ -36,6 +36,6 @@ export function registerMemoryListTool(registry: MemoryToolRegistry, deps: Memor
           updatedAt: r.frontmatter.updatedAt,
           sizeBytes: r.sizeBytes,
         }));
-      }, { project: project as string | undefined }),
+      }, { project: project as string | undefined, createIfMissing: false }),
   });
 }

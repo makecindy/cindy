@@ -28,6 +28,6 @@ export function registerMemoryDeleteTool(registry: MemoryToolRegistry, deps: Mem
         const target = await storeHolding(ctx, filename, scope as MemoryScopeName | undefined);
         await target.store.delete(filename);
         return { deleted: filename, scope: target.scope };
-      }, { project: project as string | undefined }),
+      }, { project: project as string | undefined, createIfMissing: false }),
   });
 }

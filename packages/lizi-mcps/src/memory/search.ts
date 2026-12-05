@@ -12,7 +12,7 @@
 
 import { z } from 'zod';
 
-import { withStore } from './_shared.js';
+import { memoryScopeArg, withStore, type MemoryScopeName } from './_shared.js';
 import type { MemoryMcpDeps, MemoryProviderHit } from '../types.js';
 import type { MemoryToolRegistry } from '../cindy_memoryToolRegistry.js';
 
@@ -26,26 +26,30 @@ export function registerMemorySearchTool(registry: MemoryToolRegistry, deps: Mem
       '2 个词时再滤掉分数过低的单关键词命中), 覆盖越多排得越前, ' +
       '片段展示命中词附近的上下文并用 <mark> 标记。' +
       '返回按相关度排序的命中列表 (scope / filename / type / title / snippet / score)。' +
-      ' 可选 type 限定类目, limit 默认 10 (上限 50)。' +
+      ' 可选 scope (user / project) 限定搜索范围, type 限定类目, limit 默认 10 (上限 50)。' +
       ' 拿到候选后走 memory_read 拉全文。',
     inputShape: {
       query: z.string().min(1).max(200).describe('搜索关键词, 短语优先; 多词用空格分隔 (最多 8 个词)'),
+      scope: memoryScopeArg,
       type: z
         .enum(['user', 'feedback', 'project', 'reference', 'digest'])
         .optional()
         .describe('限定类目 (默认排除系统压缩 digest；需检索压缩摘要时显式传 digest)'),
       limit: z.number().int().min(1).max(50).optional().describe('默认 10'),
     },
-    handler: async ({ query, type, limit }) =>
+    handler: async ({ query, scope, type, limit }) =>
       withStore(deps, async (_store, ctx) => {
         const opts: { type?: typeof type; excludeTypes?: readonly ('digest')[]; limit?: number } = {};
         if (type) opts.type = type;
         else opts.excludeTypes = ['digest'];
         if (limit) opts.limit = limit;
         const all = [];
-        for (const scope of ['project', 'user'] as const) {
-          const store = await ctx.open(scope);
-          if (store) for (const hit of await store.search(query, opts)) all.push({ ...hit, scope });
+        const targetScopes: readonly MemoryScopeName[] = scope
+          ? [scope as MemoryScopeName]
+          : ['project', 'user'];
+        for (const s of targetScopes) {
+          const store = await ctx.open(s, { createIfMissing: false });
+          if (store) for (const hit of await store.search(query, opts)) all.push({ ...hit, scope: s });
         }
         // bm25: 越小越相关; 两份各自已排好, 合并后再取前 limit 条。
         const max = limit ?? 10;
@@ -56,7 +60,7 @@ export function registerMemorySearchTool(registry: MemoryToolRegistry, deps: Mem
           const providerOpts = type && type !== 'digest'
             ? { type, ...(limit ? { limit } : {}) }
             : (limit ? { limit } : {});
-          const pending = type === 'digest'
+          const pending = type === 'digest' || scope !== undefined
             ? undefined
             : deps.searchProviders?.(query, providerOpts, deps.getSessionContext?.());
           if (!pending) return { hits, count: hits.length };
@@ -74,6 +78,6 @@ export function registerMemorySearchTool(registry: MemoryToolRegistry, deps: Mem
           if (i < provided.length && merged.length < max) merged.push(provided[i]);
         }
         return { hits: merged, count: merged.length, ...(truncated ? { truncated: true } : {}) };
-      }),
+      }, { createIfMissing: false }),
   });
 }

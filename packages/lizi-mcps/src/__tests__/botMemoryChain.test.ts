@@ -807,4 +807,88 @@ describe('Cindy 记忆工具:账号级与项目两份之间的路由', () => {
       .toMatchObject({ scope: 'project', filename: 'feedback_style.md' });
     expect(await stored()).toEqual({ user: ['feedback_style.md'], project: ['feedback_style.md'] });
   });
+
+  it('memory_read 支持无歧义 _/- 分隔符容错, 同会话未变更去重且支持 force:true 与修改后自动失效', async () => {
+    await call('memory_write', entry('feedback', 'response-style', { scope: 'user', body: 'first version' }));
+
+    // 下划线误写自动命中 kebab-case 文件, 返回规范文件名与全文
+    const first = data(await call('memory_read', { filename: 'feedback_response_style.md' }));
+    expect(first).toMatchObject({
+      filename: 'feedback_response-style.md',
+      scope: 'user',
+      body: 'first version',
+    });
+
+    // 同会话再次读取未变更分片 (无论传规范名还是别名): 返回紧凑 unchanged 提示, 不重复吐正文
+    const second = data(await call('memory_read', { filename: 'feedback_response-style.md' }));
+    expect(second).toMatchObject({
+      unchanged: true,
+      filename: 'feedback_response-style.md',
+      scope: 'user',
+    });
+    expect(second.body).toBeUndefined();
+
+    // 显式 force:true 强制返回全文 (压缩上下文后重读)
+    const forced = data(await call('memory_read', { filename: 'feedback_response-style.md', force: true }));
+    expect(forced).toMatchObject({
+      filename: 'feedback_response-style.md',
+      body: 'first version',
+    });
+    expect(forced.unchanged).toBeUndefined();
+
+    // 更新正文后缓存自动失效, 下一次 memory_read 直接返回新版全文
+    await call('memory_write', entry('feedback', 'response-style', {
+      scope: 'user', mode: 'update', body: 'second version',
+    }));
+    const updated = data(await call('memory_read', { filename: 'feedback_response-style.md' }));
+    expect(updated).toMatchObject({
+      filename: 'feedback_response-style.md',
+      body: 'second version',
+    });
+    expect(updated.unchanged).toBeUndefined();
+
+    // 不同会话互不共享去重缓存
+    const otherSession = await connectBotSession({ agentKind: 'codex', sessionId: 'other-project-task' });
+    try {
+      const otherRead = data(parseEnvelope(await otherSession.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'memory_read', args: { filename: 'feedback_response-style.md' } },
+      })));
+      expect(otherRead).toMatchObject({ filename: 'feedback_response-style.md', body: 'second version' });
+      expect(otherRead.unchanged).toBeUndefined();
+    } finally {
+      await otherSession.cleanup();
+    }
+  });
+
+  it('memory_search 支持按 scope (user / project) 精确过滤', async () => {
+    await call('memory_write', entry('feedback', 'repo-alpha', { body: 'shared-keyword in project' }));
+    await call('memory_write', entry('feedback', 'user-alpha', { scope: 'user', body: 'shared-keyword in user' }));
+
+    const userOnly = data(await call('memory_search', { query: 'shared-keyword', scope: 'user' })) as unknown as {
+      hits: Array<{ scope: string; filename: string }>;
+    };
+    expect(userOnly.hits.map((h) => `${h.scope}:${h.filename}`)).toEqual(['user:feedback_user-alpha.md']);
+
+    const projectOnly = data(await call('memory_search', { query: 'shared-keyword', scope: 'project' })) as unknown as {
+      hits: Array<{ scope: string; filename: string }>;
+    };
+    expect(projectOnly.hits.map((h) => `${h.scope}:${h.filename}`)).toEqual(['project:feedback_repo-alpha.md']);
+  });
+
+  it('冷项目上只读工具与写 user 记忆都不会建空项目目录, 非法文件名仍报 INVALID_PARAMS', async () => {
+    const projectDirPath = path.join(root, 'maker-memory', memoryScopeDirName(buildMemoryScopeKey(PROJECT_DIR)));
+
+    expect(data(await call('memory_list', {}))).toEqual([]);
+    expect(data(await call('memory_search', { query: 'nothing' }))).toEqual({ hits: [], count: 0 });
+    expect(await call('memory_read', { filename: 'project_missing.md' })).toMatchObject({ ok: false, code: 'NOT_FOUND' });
+    expect(await call('memory_read', { filename: '../secret.md' })).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+    expect(await call('memory_read', { filename: 'badname' })).toMatchObject({ ok: false, code: 'INVALID_PARAMS' });
+    expect(await call('memory_delete', { filename: 'project_missing.md' })).toMatchObject({ ok: false, code: 'NOT_FOUND' });
+    expect(data(await call('memory_scopes', {}))).toEqual([{ kind: 'user', project: null, count: 0, current: false }]);
+    // 写账号级记忆也不应顺带创建项目目录
+    expect(data(await call('memory_write', entry('user', 'only-account')))).toMatchObject({ scope: 'user' });
+
+    expect(existsSync(projectDirPath)).toBe(false);
+  });
 });

@@ -327,4 +327,38 @@ describe('MemoryStorage · 分片地址解析', () => {
     await expect(storage.write(opts('feedback_foo.md'))).rejects.toThrow(/invalid-type/);
     expect(await missing('project_feedback_foo.md')).toBe(true);
   });
+
+  it('read 开启分隔符容错时无歧义解析 _/- 差异, 多候选时拒绝猜测, 默认仍精确匹配', async () => {
+    await storage.write({
+      type: 'feedback',
+      name: 'pr-approve-rule',
+      title: 'PR 审批规则',
+      description: 'desc',
+      body: 'exact body',
+    });
+
+    await expect(storage.read('feedback_pr_approve_rule.md')).rejects.toThrow(/not-found/);
+
+    const fallback = await storage.read('feedback_pr_approve_rule.md', { allowSeparatorFallback: true });
+    expect(fallback.filename).toBe('feedback_pr-approve-rule.md');
+    expect(fallback.body).toBe('exact body');
+
+    // 共存同名仅分隔符不同的两个文件时, 容错不猜测
+    await storage.write({
+      type: 'feedback',
+      name: 'feedback_a_b.md',
+      title: 'A underscore B',
+      description: 'desc',
+      body: 'underscore',
+    });
+    await storage.write({
+      type: 'feedback',
+      name: 'feedback_a-b.md',
+      title: 'A dash B',
+      description: 'desc',
+      body: 'dash',
+    });
+    expect((await storage.read('feedback_a_b.md', { allowSeparatorFallback: true })).body).toBe('underscore');
+    await expect(storage.read('feedback_a__b.md', { allowSeparatorFallback: true })).rejects.toThrow(/not-found/);
+  });
 });

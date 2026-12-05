@@ -1145,4 +1145,27 @@ describe('MakerMemoryManager · 账号级与项目两份记忆', () => {
       await rm(repoBase, { recursive: true, force: true });
     }
   });
+
+  it('只读路径 (getPromptIndex / getStore createIfMissing=false / runReview / listScopes) 绝不为冷作用域建空目录或 fts.db', async () => {
+    const coldWorkdir = path.join(rootA, 'never-written-eval-dir');
+    const coldStorageDir = path.join(rootA, 'maker-memory', memoryScopeDirName(coldWorkdir));
+    const userStorageDir = path.join(rootA, 'user-memory');
+
+    const promptIndex = await manager.getPromptIndex(coldWorkdir);
+    expect(promptIndex).toContain('scope "user"');
+    expect(promptIndex).toContain('scope "project"');
+    expect(promptIndex).toContain('_(empty — no memories saved yet)_');
+
+    expect(await manager.getStore(coldWorkdir, { createIfMissing: false })).toBeNull();
+    expect(await manager.runReview(coldWorkdir)).toEqual({ suggestions: 'No memories in this workdir yet.' });
+    expect(await manager.listScopes()).toEqual([{ scopeKey: USER_MEMORY_SCOPE_KEY, kind: 'user', count: 0 }]);
+
+    expect(existsSync(coldStorageDir)).toBe(false);
+    expect(existsSync(userStorageDir)).toBe(false);
+
+    // 首次写入才真正建目录并落盘
+    await manager.write(coldWorkdir, record('project', 'first'));
+    expect(existsSync(path.join(coldStorageDir, 'project_first.md'))).toBe(true);
+    expect(existsSync(userStorageDir)).toBe(false);
+  });
 });

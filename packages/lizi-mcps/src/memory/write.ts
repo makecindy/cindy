@@ -95,7 +95,7 @@ export function registerMemoryWriteTool(registry: MemoryToolRegistry, deps: Memo
           // 只是提示: 记忆已经存好, 列不出来也不能把这次写入报成失败 (账号边界由 withStore 收尾复核)。
           : await recentlySaved(target.store, written.filename).catch(() => []);
         return { ...written, scope: target.scope, ...(savedRecently.length ? { savedRecently } : {}) };
-      }, { project: project as string | undefined });
+      }, { project: project as string | undefined, createIfMissing: false });
       if (!result.isError && written) saved?.({ key: written.filename, title: args.title as string,
         action: args.mode === 'update' || args.mode === 'append' ? 'updated' : 'created',
         ...(writtenScope ? { scope: writtenScope } : {}) });

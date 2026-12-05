@@ -26,6 +26,6 @@ export function registerMemoryReviewTool(registry: MemoryToolRegistry, deps: Mem
       // 必须走 withStore: list/search/write 已按解析后的 scope 开 store。
       // 原先直接 runReview(deps.workdir) 会在 linked worktree 上读旧分片
       // (Codex #2399 P1)。runReview 的入参是 scope key, 与 getStore 同一把钥匙。
-      withStore(deps, (_store, { manager, scopeKey }) => manager.runReview(scopeKey)),
+      withStore(deps, (_store, { manager, scopeKey }) => manager.runReview(scopeKey), { createIfMissing: false }),
   });
 }
