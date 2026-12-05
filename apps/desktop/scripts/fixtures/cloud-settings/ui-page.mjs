@@ -119,6 +119,14 @@ export default {
       about: 'Cloud controls and dropdowns at a narrow desktop window',
       viewport: { width: 760, height: 850 },
     },
+    'sidebar-back-stays-put': {
+      about:
+        'Scrolled to the last settings category in a short window, the back arrow and title stay visible and clickable (#14830)',
+      data: { shown: true, sidebarScrolled: true },
+      // 菜单项比可用高度多:这正是 #14830 报的场景(滚到「关于」后返回键跟着滚出去了)。
+      // 10 个分类加标题约 540px,窗口再矮一点就必须滚。
+      viewport: { width: 760, height: 400 },
+    },
   },
   async ready(page) {
     await page
@@ -127,6 +135,43 @@ export default {
       .waitFor();
   },
   async check(page, ui) {
+    if (ui.data.sidebarScrolled) {
+      // #14830: 菜单比窗口高时,滚到最后一项,返回键仍必须留在视野里。
+      // 旧实现把返回键和菜单放进同一个 overflow-y-auto 容器,滚到底就一起滚出去了。
+      const aside = page.locator('aside[aria-label]').first();
+      const back = aside.getByRole('button', { name: await ui.t('settings.back'), exact: true });
+      const lastTab = aside.locator('[role="tab"]').last();
+      await lastTab.scrollIntoViewIfNeeded();
+      // 等一帧,让 scrollIntoView 的滚动真正落地。
+      await page.waitForFunction(() => {
+        const el = document.querySelector('aside [role="tablist"]')?.lastElementChild;
+        const scroller = el?.closest('.overflow-y-auto');
+        if (!scroller) return false;
+        return scroller.scrollTop > 0 || scroller.scrollHeight <= scroller.clientHeight;
+      });
+      const box = await back.boundingBox();
+      if (!box) throw Error('back arrow is not rendered');
+      const asideBox = await aside.boundingBox();
+      // 可见判定:返回键整个落在侧栏的可视范围内,而不是被滚到容器上方去。
+      assert.ok(box.height > 0, 'back arrow has no height');
+      assert.ok(
+        box.y >= asideBox.y - 1 && box.y + box.height <= asideBox.y + asideBox.height + 1,
+        `back arrow is outside the sidebar viewport (arrow ${box.y}..${box.y + box.height}, sidebar ${asideBox.y}..${asideBox.y + asideBox.height})`,
+      );
+      // 真能点:命中测试必须落在返回键自己身上(没被别的层盖住)。
+      const hitBack = await page.evaluate((label) => {
+        const button = [...document.querySelectorAll('aside button')].find(
+          (el) => el.getAttribute('aria-label') === label,
+        );
+        if (!button) return false;
+        const rect = button.getBoundingClientRect();
+        const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+        return !!hit && (hit === button || button.contains(hit));
+      }, await ui.t('settings.back'));
+      assert.ok(hitBack, 'back arrow is not the hit target at its own centre');
+      await ui.capture('sidebar-scrolled');
+      return;
+    }
     if (ui.data.offline) {
       await page
         .getByRole('button', { name: await ui.t('settings.tabs.remoteControl'), exact: true })
