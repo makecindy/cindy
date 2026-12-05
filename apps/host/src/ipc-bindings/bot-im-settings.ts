@@ -13,8 +13,9 @@
  */
 import path from 'node:path';
 
-import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
-import { createImDefaultSettingsStore } from '../../../desktop/src/main/im/defaultSettingsStoreCore.js';
+import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
+import { createHostOwnerImDefaultSettingsStore } from '../../../desktop/src/main/im/defaultSettingsStoreCore.js';
+import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import {
   projectImDefaultSettingsWithPorts,
   type ImDefaultProjectionPorts,
@@ -245,9 +246,11 @@ export function createHostImDefaultSettingsPrepare(deps: {
 
 /** Registry family `bot-im-settings`. */
 export function botImSettingsIpcBindings(deps: BotImSettingsDeps): Record<string, HostIpcBinding> {
-  const imStore = createImDefaultSettingsStore(
-    () => path.join(ownerScopedUserDataPath(), 'im-default-settings.json'),
-  );
+  const imStore = createHostOwnerImDefaultSettingsStore({
+    userDataDir: getUserDataDir,
+    scopedFile: () => path.join(ownerScopedUserDataPath(), 'im-default-settings.json'),
+    ownerId: () => getActiveDataOwnerPushStamp().dataOwnerId,
+  });
 
   const readStateDir = (): string => ownerScopedUserDataPath();
 
@@ -402,6 +405,7 @@ export function botImSettingsIpcBindings(deps: BotImSettingsDeps): Record<string
         // The backfill crossed awaits; the account and the exact database it wrote through must
         // still be the ones this save commits against, right now and inside the file lock.
         prepared?.assertStillCurrent();
+        imStore.prepareWrite(prepareWriteGuard(ctx, deps, holdGeneration));
         // The lock re-reads the on-disk document and merges this patch into the current channel:
         // a desktop write during the backfill (Slack, say) survives a queued Discord save.
         await imStore.writeImDefaultSettingsPatchAtomic(patch, channel, {
@@ -425,6 +429,7 @@ export function botImSettingsIpcBindings(deps: BotImSettingsDeps): Record<string
         }
         assertWritableHere(ctx, deps, holdGeneration);
         prepared?.assertStillCurrent();
+        imStore.prepareWrite(prepareWriteGuard(ctx, deps, holdGeneration));
         await imStore.resetImDefaultSettingsAtomic(channel, {
           assertWritable: () => { assertWritableHere(ctx, deps, holdGeneration); prepared?.assertStillCurrent(); },
         });

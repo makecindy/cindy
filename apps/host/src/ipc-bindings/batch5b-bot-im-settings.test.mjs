@@ -26,7 +26,7 @@ import { createHostIpcBindings } from './index.ts';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { holdError } from '../agent/profile-hold.ts';
-import { getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
+import { dataOwnerStorageKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { createBotModelChainStore } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.ts';
 import {
@@ -537,6 +537,55 @@ test('partner routes, legacy IM patch fields, over-long prune lists and stored l
   }, null, 2), 'utf8');
   assert.equal((await h.invoke('maker:im-default-settings:get', 'slack')).agents.codex.model, longModel);
   h.assertNoResultMismatch();
+});
+
+test('claimed legacy IM defaults are readable during hold and survive the first permission save', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const legacy = path.join(h.profileDir, 'im-default-settings.json');
+  fs.writeFileSync(legacy, JSON.stringify({ agentKind: 'codex', model: 'old-route', permissionMode: 'ask' }));
+  fs.writeFileSync(path.join(h.profileDir, '.owner-namespace-claim-v1.json'), JSON.stringify({
+    version: 1, ownerKey: dataOwnerStorageKey(OWNER), complete: true,
+  }));
+
+  h.setHeld(true);
+  const before = treeFingerprint(h.profileDir);
+  const settings = await h.invoke('maker:im-default-settings:get', 'telegram');
+  assert.equal(settings.agents.codex.model, 'old-route');
+  assert.equal(settings.permissionMode, 'ask');
+  await assert.rejects(h.invoke('maker:im-default-settings:set', { permissionMode: 'plan' }, 'telegram'), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(h.invoke('maker:im-default-settings:reset', 'telegram'), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(treeFingerprint(h.profileDir), before);
+
+  h.setHeld(false);
+  const saved = await h.invoke('maker:im-default-settings:set', { permissionMode: 'plan' }, 'telegram');
+  assert.equal(saved.permissionMode, 'plan');
+  assert.equal(saved.agents.codex.model, 'old-route');
+  assert.equal(h.prepareCalls.length, 0);
+  assert.equal(fs.existsSync(legacy), false);
+  assert.equal(fs.existsSync(IM_FILE()), true);
+  assert.equal((await h.invoke('maker:im-default-settings:get', 'slack')).permissionMode, 'ask');
+});
+
+test('pending attribution refuses IM settings while a foreign claim stays isolated', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const legacy = path.join(h.profileDir, 'im-default-settings.json');
+  const claim = path.join(h.profileDir, '.owner-namespace-claim-v1.json');
+  const legacyBody = JSON.stringify({ agentKind: 'codex', model: 'private-old-route', permissionMode: 'ask' });
+  fs.writeFileSync(legacy, legacyBody);
+  fs.writeFileSync(claim, JSON.stringify({ version: 1, ownerKey: dataOwnerStorageKey(OWNER), complete: false }));
+
+  const before = treeFingerprint(h.profileDir);
+  await assert.rejects(h.invoke('maker:im-default-settings:get', 'telegram'), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(h.invoke('maker:im-default-settings:set', { permissionMode: 'plan' }, 'telegram'), { code: 'PRECONDITION_FAILED' });
+  await assert.rejects(h.invoke('maker:im-default-settings:reset', 'telegram'), { code: 'PRECONDITION_FAILED' });
+  assert.deepEqual(treeFingerprint(h.profileDir), before);
+
+  fs.writeFileSync(claim, JSON.stringify({ version: 1, ownerKey: dataOwnerStorageKey(OWNER), complete: true }));
+  fs.writeFileSync(path.join(h.profileDir, 'im-legacy-owner.json'), JSON.stringify({ ownerKey: dataOwnerStorageKey('other-owner') }));
+  const saved = await h.invoke('maker:im-default-settings:set', { permissionMode: 'plan' }, 'telegram');
+  assert.equal(saved.permissionMode, 'plan');
+  assert.notEqual(saved.agents.codex.model, 'private-old-route');
+  assert.equal(fs.readFileSync(legacy, 'utf8'), legacyBody);
 });
 
 test('a provider catalog failure projects the saved defaults instead of failing the settings call', { timeout: TEST_TIMEOUT_MS }, async t => {

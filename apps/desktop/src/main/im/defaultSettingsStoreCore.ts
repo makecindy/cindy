@@ -26,6 +26,10 @@ import {
   isImDefaultPluginEngineEffort,
 } from '../../shared/imDefaultSettings.js';
 import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
+import { createIpcError } from '../../shared/ipc-errors.js';
+import { dataOwnerStorageKey } from '../dataOwnerPath.js';
+import { OWNER_NAMESPACE_CLAIM_MARKER, parseOwnerNamespaceClaim, readLegacyImOwnerKey } from '../legacyOwnerMarkersCore.js';
+import { LOCAL_PROFILE_DATA_OWNER_ID } from '../profile/profileRegistryModel.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import {
   createOverrideSettingsFile,
@@ -318,14 +322,7 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string) {
   function readImDefaultSettingsState(
     channel?: ImDefaultSettingsChannel,
   ): OverrideSettingsState<ImDefaultSettings> {
-    const value = readImDefaultSettings(channel);
-    const customizedKeys = settingsCustomizedKeys(value, IM_DEFAULT_SETTINGS);
-    return {
-      value,
-      isCustomized: customizedKeys.length > 0,
-      defaults: cloneSettings(IM_DEFAULT_SETTINGS),
-      customizedKeys,
-    };
+    return imDefaultSettingsState(readImDefaultSettings(channel));
   }
 
   function writeImDefaultSettingsPatch(
@@ -395,9 +392,7 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string) {
     patch: ImDefaultSettingsPatch,
     channel?: ImDefaultSettingsChannel,
   ): { current: ImDefaultSettings; next: ImDefaultSettings } {
-    store.invalidateIfChanged();
-    const document = store.read();
-    const current = channel ? document.channels[channel] : document.global;
+    const current = readImDefaultSettings(channel);
     return { current, next: mergeSettingsPatch(current, patch) };
   }
 
@@ -405,10 +400,8 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string) {
   function previewImDefaultSettingsReset(
     channel?: ImDefaultSettingsChannel,
   ): { current: ImDefaultSettings; next: ImDefaultSettings } {
-    store.invalidateIfChanged();
-    const document = store.read();
     return {
-      current: channel ? document.channels[channel] : document.global,
+      current: readImDefaultSettings(channel),
       next: cloneSettings(IM_DEFAULT_SETTINGS),
     };
   }
@@ -461,6 +454,75 @@ export function createImDefaultSettingsStore(settingsFilePath: () => string) {
     resetImDefaultSettingsGlobal,
     resetImDefaultSettingsChannel,
     resetImDefaultSettingsAtomic,
+  };
+}
+
+function imDefaultSettingsState(value: ImDefaultSettings): OverrideSettingsState<ImDefaultSettings> {
+  const customizedKeys = settingsCustomizedKeys(value, IM_DEFAULT_SETTINGS);
+  return { value, isCustomized: customizedKeys.length > 0, defaults: cloneSettings(IM_DEFAULT_SETTINGS), customizedKeys };
+}
+
+export function createHostOwnerImDefaultSettingsStore(paths: {
+  userDataDir: () => string;
+  scopedFile: () => string;
+  ownerId: () => string | null;
+}) {
+  const scopedStore = createImDefaultSettingsStore(paths.scopedFile);
+  const migrationPending = () => createIpcError('PRECONDITION_FAILED', '旧版 IM 默认设置尚未完成归属迁移，请在普通桌面模式完成迁移后重试');
+  const exists = (file: string): boolean => {
+    try { fs.lstatSync(file); return true; }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw migrationPending();
+    }
+  };
+
+  function readClaimedLegacy() {
+    const ownerId = paths.ownerId();
+    const scoped = paths.scopedFile();
+    if (!ownerId || ownerId === LOCAL_PROFILE_DATA_OWNER_ID || exists(scoped)) return null;
+    const root = paths.userDataDir();
+    const legacy = path.join(root, 'im-default-settings.json');
+    if (!exists(legacy)) return null;
+    const ownerKey = dataOwnerStorageKey(ownerId);
+    const claim = inspectSettingsJson(path.join(root, OWNER_NAMESPACE_CLAIM_MARKER), parseOwnerNamespaceClaim, 4096);
+    if (claim.status !== 'ready' || !claim.value) throw migrationPending();
+    if (claim.value.ownerKey !== ownerKey) return null;
+    const imOwnerKey = readLegacyImOwnerKey(root);
+    if (imOwnerKey && imOwnerKey !== ownerKey) return null;
+    if (!claim.value.complete || imOwnerKey === null) throw migrationPending();
+    const settings = inspectSettingsJson(legacy, normalizeDocument);
+    if (settings.status !== 'ready') throw migrationPending();
+    return settings.missing ? null : { scoped, legacy, settings: settings.value };
+  }
+
+  function readImDefaultSettings(channel?: ImDefaultSettingsChannel): ImDefaultSettings {
+    const legacy = readClaimedLegacy();
+    if (!legacy) return scopedStore.readImDefaultSettings(channel);
+    return cloneSettings(channel ? legacy.settings.channels[channel] : legacy.settings.global);
+  }
+
+  function prepareWrite(assertWritable: () => void): void {
+    assertWritable();
+    const legacy = readClaimedLegacy();
+    if (!legacy || exists(legacy.scoped)) return;
+    fs.mkdirSync(path.dirname(legacy.scoped), { recursive: true });
+    fs.renameSync(legacy.legacy, legacy.scoped);
+  }
+
+  return {
+    readImDefaultSettings,
+    readImDefaultSettingsState: (channel?: ImDefaultSettingsChannel) => imDefaultSettingsState(readImDefaultSettings(channel)),
+    previewImDefaultSettingsChange: (patch: ImDefaultSettingsPatch, channel?: ImDefaultSettingsChannel) => {
+      const current = readImDefaultSettings(channel);
+      return { current, next: mergeSettingsPatch(current, patch) };
+    },
+    previewImDefaultSettingsReset: (channel?: ImDefaultSettingsChannel) => ({
+      current: readImDefaultSettings(channel), next: cloneSettings(IM_DEFAULT_SETTINGS),
+    }),
+    writeImDefaultSettingsPatchAtomic: scopedStore.writeImDefaultSettingsPatchAtomic,
+    resetImDefaultSettingsAtomic: scopedStore.resetImDefaultSettingsAtomic,
+    prepareWrite,
   };
 }
 
