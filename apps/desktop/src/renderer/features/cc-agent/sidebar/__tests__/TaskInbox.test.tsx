@@ -658,13 +658,18 @@ describe('clearing Pending', () => {
     expect(rowDevices('snoozed')).toEqual(saved ? ['studio'] : []);
   });
 
-  it('does not overwrite a remote wake already applied before the snooze reply arrives', async () => {
+  // Unit regression (PR #15428, r4798859553): the published wake must win even
+  // when it leaves the mirrored snooze fields unchanged from before the request.
+  it.each([
+    { initial: 'snoozed', alreadySnoozed: true },
+    { initial: 'awake', alreadySnoozed: false },
+  ])('preserves a remote wake before a late snooze reply (initially $initial)', async ({ alreadySnoozed }) => {
     const id = 'remote-wake';
     const now = Date.now();
     const until = new Date(now + 3_600_000).toISOString();
     remoteProjectsStore.setDeviceSessions('studio', 'Studio', [task(id, {
-      snoozedUntil: new Date(now + 1_800_000).toISOString(),
-      snoozedAt: new Date(now - 1_000).toISOString(),
+      snoozedUntil: alreadySnoozed ? new Date(now + 1_800_000).toISOString() : null,
+      snoozedAt: alreadySnoozed ? new Date(now - 1_000).toISOString() : null,
     })]);
     const { result } = renderHook(() => useSessionSnooze(remoteProjectsStore.getDeviceSessions('studio')[0]));
     let acknowledge!: () => void;

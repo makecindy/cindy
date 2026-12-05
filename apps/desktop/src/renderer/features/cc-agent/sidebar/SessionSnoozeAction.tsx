@@ -44,6 +44,7 @@ export function useSessionSnooze(session: Session) {
     if (pending.current) return;
     pending.current = true;
     setSaving(true);
+    let unsubscribeRemotePatches: (() => void) | undefined;
     try {
       const remoteDeviceId = session.deviceLinkDeviceId;
       const readRemoteSession = (deviceId: string) =>
@@ -64,10 +65,21 @@ export function useSessionSnooze(session: Session) {
         ? remoteProjectsStore.getDeviceLifecycleEpoch(remoteDeviceId)
         : undefined;
       const before = remoteDeviceId ? readRemoteSession(remoteDeviceId) ?? session : session;
+      let sawRemoteStatePatch = false;
+      if (remoteDeviceId) {
+        // A coalesced host push can return the row to its starting values before the reply arrives.
+        unsubscribeRemotePatches = remoteProjectsStore.subscribePatches((deviceId, sessionId, patch) => {
+          if (deviceId === remoteDeviceId && sessionId === session.id && (
+            patch.status !== undefined || patch.snoozedUntil !== undefined || patch.snoozedAt !== undefined
+          )) {
+            sawRemoteStatePatch = true;
+          }
+        });
+      }
       const updated = await sessionService.patchMeta(session.id, { snoozedUntil: until }, target);
       if (updated.snoozedUntil !== until) throw new Error('UNSUPPORTED_CAPABILITY');
-      // Reflect the host acknowledgement without waiting for a push or overwriting a newer state.
-      if (remoteDeviceId && remoteProjectsStore.getDeviceLifecycleEpoch(remoteDeviceId) === remoteEpoch) {
+      // A snapshot can also replace these fields without emitting a patch.
+      if (remoteDeviceId && !sawRemoteStatePatch && remoteProjectsStore.getDeviceLifecycleEpoch(remoteDeviceId) === remoteEpoch) {
         const current = readRemoteSession(remoteDeviceId);
         if (
           current &&
@@ -84,6 +96,7 @@ export function useSessionSnooze(session: Session) {
     } catch {
       toast.error(t('ccAgent.sidebar.inbox.snoozeFailed'));
     } finally {
+      unsubscribeRemotePatches?.();
       pending.current = false;
       setSaving(false);
     }
