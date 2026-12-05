@@ -329,24 +329,34 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     return platform === 'win32' && path.extname(binary).toLowerCase() === '.cmd';
   }
 
-  async function resolveWindowsCmdShim(binary: string): Promise<string | null> {
+  async function resolveWindowsCmdShim(
+    binary: string,
+    assertBeforeLaunch?: () => void,
+  ): Promise<string | null> {
     // npm's cmd-shim writes "%dp0%\...\cli.js"; older pnpm shims can use
     // "%~dp0...". Resolve the Node.js entrypoint from the fixed shim file, then
     // let the platform launcher keep argv as an argument array.
+    let raw: string;
     try {
-      const raw = await fs.readFile(binary, 'utf8');
-      const match = raw.match(/"%(?:~dp0|dp0%)([^"\r\n]*\.js)"/i);
-      if (!match) return null;
-      const parts = match[1].split(/[\\/]+/).filter(Boolean);
-      const target = path.resolve(path.dirname(binary), ...parts);
-      const homeRoot = path.resolve(options.homeDir);
-      const relative = path.relative(homeRoot, target);
-      if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
-      await fs.access(target, fsConstants.R_OK);
-      return target;
+      raw = await fs.readFile(binary, 'utf8');
     } catch {
       return null;
     }
+    assertBeforeLaunch?.();
+    const match = raw.match(/"%(?:~dp0|dp0%)([^"\r\n]*\.js)"/i);
+    if (!match) return null;
+    const parts = match[1].split(/[\\/]+/).filter(Boolean);
+    const target = path.resolve(path.dirname(binary), ...parts);
+    const homeRoot = path.resolve(options.homeDir);
+    const relative = path.relative(homeRoot, target);
+    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) return null;
+    try {
+      await fs.access(target, fsConstants.R_OK);
+    } catch {
+      return null;
+    }
+    assertBeforeLaunch?.();
+    return target;
   }
 
   async function spawnCli(
@@ -355,10 +365,11 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     env: Record<string, string | undefined>,
     cwd: string,
     timeoutMs: number,
+    assertBeforeLaunch?: () => void,
   ): Promise<FeishuLocalCliResult> {
     let child: FeishuLocalNodeLauncherChild;
     if (isWindowsCmdShim(binary)) {
-      const entrypoint = await resolveWindowsCmdShim(binary);
+      const entrypoint = await resolveWindowsCmdShim(binary, assertBeforeLaunch);
       const launcher = options.nodeLauncher;
       if (!entrypoint || !launcher) {
         return {
@@ -369,6 +380,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
           reasonCode: 'CLI_FAILED',
         };
       }
+      assertBeforeLaunch?.();
       child = launcher(entrypoint, argv, env, cwd);
     } else {
       child = spawnFn(binary, argv, {
@@ -487,30 +499,37 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     timeoutMs: number,
   ): Promise<FeishuLocalCliResult> {
     assertBound(bound);
-    const result = await spawnCli(binary, argv, env, cwd, timeoutMs);
+    const result = await spawnCli(binary, argv, env, cwd, timeoutMs, () => assertBound(bound));
     assertBound(bound);
     return result;
   }
 
-  async function probeBinary(): Promise<FeishuLocalBinaryProbe> {
+  async function probeBinary(operation?: FeishuLocalOperationBinding): Promise<FeishuLocalBinaryProbe> {
     const now = Date.now();
     if (cachedProbe && cachedProbe.expiresAt > now) return cachedProbe.value;
-    const resolved = await resolveBinary();
-    if (!resolved) {
-      const value: FeishuLocalBinaryProbe = { installed: false, binary_source: 'unavailable', version: null, version_supported: false };
+    try {
+      const resolved = await resolveBinary();
+      if (!resolved) {
+        const value: FeishuLocalBinaryProbe = { installed: false, binary_source: 'unavailable', version: null, version_supported: false };
+        cachedProbe = { expiresAt: now + 60_000, value };
+        return value;
+      }
+      const result = await spawnCli(resolved.path, ['--version'], baseEnv(options.homeDir, platform), options.profileDir, 10_000, () => assertOperation(operation));
+      const version = result.ok ? parseVersionOutput(result.stdout) : null;
+      const value: FeishuLocalBinaryProbe = {
+        installed: true,
+        binary_source: resolved.source,
+        version,
+        version_supported: isVersionSupported(version),
+      };
       cachedProbe = { expiresAt: now + 60_000, value };
       return value;
+    } catch (error) {
+      if (error instanceof OwnerBindingChangedError) {
+        return { installed: false, binary_source: 'unavailable', version: null, version_supported: false };
+      }
+      throw error;
     }
-    const result = await spawnCli(resolved.path, ['--version'], baseEnv(options.homeDir, platform), options.profileDir, 10_000);
-    const version = result.ok ? parseVersionOutput(result.stdout) : null;
-    const value: FeishuLocalBinaryProbe = {
-      installed: true,
-      binary_source: resolved.source,
-      version,
-      version_supported: isVersionSupported(version),
-    };
-    cachedProbe = { expiresAt: now + 60_000, value };
-    return value;
   }
 
   async function withMaterializedProfile<T>(
@@ -601,11 +620,16 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
       }
     },
 
-    async checkUpdate(): Promise<FeishuLocalUpdateProbe | null> {
-      const resolved = await resolveBinary();
-      if (!resolved) return null;
-      const result = await spawnCli(resolved.path, ['update', '--check', '--json'], baseEnv(options.homeDir, platform), options.profileDir, 30_000);
-      return result.ok ? parseUpdateCheck(result.stdout) : null;
+    async checkUpdate(operation?: FeishuLocalOperationBinding): Promise<FeishuLocalUpdateProbe | null> {
+      try {
+        const resolved = await resolveBinary();
+        if (!resolved) return null;
+        const result = await spawnCli(resolved.path, ['update', '--check', '--json'], baseEnv(options.homeDir, platform), options.profileDir, 30_000, () => assertOperation(operation));
+        return result.ok ? parseUpdateCheck(result.stdout) : null;
+      } catch (error) {
+        if (error instanceof OwnerBindingChangedError) return null;
+        throw error;
+      }
     },
 
     async runCli(invocation): Promise<FeishuLocalCliResult> {
@@ -619,7 +643,7 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
           return { ok: false, stdout: '', stderr: '', exitCode: -1, reasonCode: 'LOCAL_CLI_NOT_INSTALLED' };
         }
         if (!invocation.withCredential) {
-          const result = await spawnCli(resolved.path, invocation.argv, baseEnv(options.homeDir, platform), invocation.cwd ?? options.profileDir, invocation.timeoutMs ?? 30_000);
+          const result = await spawnCli(resolved.path, invocation.argv, baseEnv(options.homeDir, platform), invocation.cwd ?? options.profileDir, invocation.timeoutMs ?? 30_000, () => assertOperation(operation));
           assertOperation(operation);
           return result;
         }

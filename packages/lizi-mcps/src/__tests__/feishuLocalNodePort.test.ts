@@ -199,6 +199,66 @@ describe('Feishu local CLI Node port', () => {
       expect(spawnFn).not.toHaveBeenCalled();
     });
 
+    // 测试价值
+    // - 生产入口与可观察结果：在 Windows npm .cmd shim 的异步 fs.access 上切换 owner，验证解析完 shim 后、启动 Node launcher 之前会重新核对发起 owner，不会用 A 的凭证执行 B 账号下的写命令。
+    // - Bug／规则依据：owner 绑定必须覆盖单次 CLI 调用内部的每个 await；spawnBoundCli 只在启动前后断言，漏掉 shim 文件 I/O 窗口。Codex P1（PR #11697 discussion_r4811860427）。
+    // - 现有覆盖缺口：既有 Windows shim 测试只覆盖解析格式、argv 边界与缺少 launcher，没有覆盖 owner 在 shim 解析期间切换。
+    // - 最小失败输入：platform=win32 + npm 生成式 .cmd + shim 目标 fs.access gate 上 A→B 切换；修复前 launcher 会启动并返回成功。
+    // - tier：unit（fs.access、spawn 与 Node launcher 均为进程内桩，显式 Promise gate，不依赖真实 Windows 或 CLI）。
+    // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalNodePort.test.ts，<1s。
+    it('rechecks the owner after resolving the Windows shim before launching', async () => {
+      const nodeLauncher = fakeNodeLauncher((_entrypoint, _argv, child) => {
+        setImmediate(() => child.emit('close', 0));
+      });
+      const spawnFn = fakeSpawn(() => {});
+      const { port, homeDir, credentials } = await createPort({
+        spawnFn,
+        platform: 'win32',
+        managedBinaryPath: null,
+        nodeLauncher,
+        ownerValues: {
+          'owner-a:1': archive('fixture-owner-a'),
+          'owner-b:2': archive('fixture-owner-b'),
+        },
+      });
+      await writeNpmShim(homeDir,
+        '"%dp0%\\node_modules\\lark-cli\\bin\\lark-cli.js" %*\n');
+      let markShimAccessStarted!: () => void;
+      let releaseShimAccess!: () => void;
+      const shimAccessStarted = new Promise<void>(resolve => { markShimAccessStarted = resolve; });
+      const shimAccessGate = new Promise<void>(resolve => { releaseShimAccess = resolve; });
+      const originalAccess = fs.access.bind(fs);
+      const accessSpy = vi.spyOn(fs, 'access').mockImplementation(async (target, mode) => {
+        if (String(target).endsWith('lark-cli.js')) {
+          markShimAccessStarted();
+          await shimAccessGate;
+        }
+        return originalAccess(target, mode);
+      });
+      let owner = 'owner-a:1';
+      const operation = {
+        ownerKey: owner,
+        assertCurrent: () => {
+          if (owner !== 'owner-a:1') throw new Error('OWNER_SCOPE_CHANGED');
+        },
+      };
+      try {
+        const running = port.runCli({ argv: ['+cells-clear'], withCredential: true, operation });
+        await shimAccessStarted;
+        owner = 'owner-b:2';
+        credentials.setOwner('owner-b:2');
+        releaseShimAccess();
+        const result = await running;
+        expect(result.ok).toBe(false);
+        expect(result.reasonCode).toBe('SETUP_REQUIRED');
+        expect(nodeLauncher.mock.calls).toHaveLength(0);
+        expect(spawnFn.mock.calls).toHaveLength(0);
+        expect(credentials.writes).toEqual([]);
+      } finally {
+        accessSpy.mockRestore();
+      }
+    });
+
     it('fails closed when a .cmd shim has no resolvable Node entrypoint', async () => {
       const nodeLauncher = fakeNodeLauncher((_entrypoint, _argv, child) => {
         setImmediate(() => child.emit('close', 0));
