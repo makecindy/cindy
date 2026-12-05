@@ -134,7 +134,18 @@ export function createHostPlatformTools(options: {
   }), () => registry);
   let closing: Promise<void> | undefined;
   return {
-    providers, browser, computer,
+    providers,
+    browser: {
+      ...browser,
+      openBrowserForLogin: (openOptions?: { assertBeforeStart?: () => void }) =>
+        browser.openBrowserForLogin({
+          assertBeforeStart: () => {
+            check();
+            openOptions?.assertBeforeStart?.();
+          },
+        }),
+    },
+    computer,
     browserSettings: guardMethods(browser.createBrowserSettingsHandlers(check)),
     async closeSession(id: string) {
       browser.clearUserBrowserMarksForSession(id);

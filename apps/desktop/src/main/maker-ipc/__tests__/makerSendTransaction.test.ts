@@ -59,7 +59,9 @@ import { captureMessageDispatchRoute, messageDispatchRouteMismatch, readMessageD
 import { describe, expect, it, vi } from 'vitest';
 import { GitSnapshotCoordinator } from '../../git-snapshot/gitSnapshotCoordinator';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
-import { TELEGRAM_QUESTION_ORIGIN, telegramQuestionOrigin, stampTelegramQuestionAnswer, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
+import { createAsyncQuestionInputDispatcher } from '../asyncQuestionInput';
+import { observeOfficialFeishuReply } from '../../hook-control/taskCards';
+import { TELEGRAM_QUESTION_ORIGIN, channelQuestionAnswerOrigin, telegramQuestionOrigin, stampTelegramQuestionAnswer, telegramQuestionAnswerOrigin } from '../telegramQuestionReply';
 import { FORWARDED_REQUEST_RECEIPT, formatForwardedRequest } from '../../../shared/forwardedRequest.js';
 import { appMessageInput, MCP_APP_MESSAGE_GUARD } from '../../mcp-apps/message.js';
 import {
@@ -605,7 +607,44 @@ it('keeps the Telegram answer destination across successive question turns', asy
   expect(activate.mock.calls).toEqual([[session], [session]]);
 });
 
-
+// R3 / unit: the fallback Session test did not exercise Desktop admission. A late
+// answer must survive queue stamping and activate the final observer at vendor dispatch.
+it('relays a late Feishu answer through the Desktop input queue and send transaction', async ({ onTestFinished }) => {
+  const listeners = new Set<(e: AgentEvent) => void>();
+  const { session, deps } = createDeps();
+  Object.assign(session, { getTurnGeneration: () => 2, getCurrentTurnOrigin: () => null,
+    onStatusChange: () => () => {}, onEvent(fn: (e: AgentEvent) => void) {
+      listeners.add(fn); return () => listeners.delete(fn);
+    } });
+  onTestFinished(imPorts.bindImRuntimePorts({ maker: () => ({ getSession: () => session }) } as never));
+  const accepted = vi.fn();
+  const transaction = createMakerSendTransaction(deps);
+  const queue = new AgentInputCoordinator({
+    sendToAgent: async (id, msg, opts, sendOpts) =>
+      (await transaction.sendToAgentAccepted(id, msg, opts, sendOpts)).outcome,
+    isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+    getSdkSessionId: async () => undefined, emitProjection: vi.fn(), touchUserSend: async () => {},
+    steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(), onAcceptedQueuedMessage: accepted,
+  });
+  const dispatch = createAsyncQuestionInputDispatcher({
+    maker: { getSession: () => session, getSessionMeta: async () => ({}) } as never,
+    inputCoordinator: queue, noteAsyncQuestionReplyClientId() {}, stampOrigin: item => item,
+    buildSessionControlInputItem: async ({ clientId, message, persistedContent }) => ({
+      clientId, text: message, persistedContent, workingDir: session.workDir, model: 'model', effort: 'medium', permissionMode: 'default',
+      chatMessage: { clientId, content: persistedContent, role: 'user', createdAt: new Date(0).toISOString() },
+      createOpts: { agentKind: 'codex', model: 'model', workingDir: session.workDir },
+    }),
+  });
+  const sent = vi.fn(async (_text: string, _key?: string) => {});
+  const origin = channelQuestionAnswerOrigin({ kind: 'user' }, (instance, key) =>
+    observeOfficialFeishuReply(session.id, text => sent(text, key))(instance));
+  await dispatch(session as Session, 'Answer', new AbortController().signal, 'q', '> Q? Answer', origin);
+  await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
+  for (const event of [{ type: 'text', data: { text: 'follow-up', isFinal: true } }, { type: 'done', data: {} }]) {
+    for (const listen of listeners) listen(event as AgentEvent);
+  }
+  await vi.waitFor(() => expect(sent).toHaveBeenCalledExactlyOnceWith('follow-up', accepted.mock.calls[0][1].clientId));
+});
 
 // Unit regression: a guest answer in an idle Full Access task must receive the
 // original sealed policy and the same temporary runtime mode as its IM turn.

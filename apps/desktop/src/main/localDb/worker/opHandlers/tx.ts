@@ -37,6 +37,7 @@ import {
   wechatCommitPreDispatchFailure,
   wechatCommitPollBatch,
   wechatCommitTerminal,
+  wechatExpirePendingTasks,
   wechatLeaseNextTask,
   wechatMarkAccepted,
   wechatMarkOutboxDelivered,
@@ -236,6 +237,8 @@ function dispatchTransaction(db: Database.Database, args: unknown): unknown {
       return wechatActivateBindingEpoch(db, txArgs);
     case 'wechatCommitPollBatch':
       return wechatCommitPollBatch(db, txArgs);
+    case 'wechatExpirePendingTasks':
+      return wechatExpirePendingTasks(db, txArgs);
     case 'wechatLeaseNextTask':
       return wechatLeaseNextTask(db, txArgs);
     case 'wechatReleaseDispatch':
