@@ -1,7 +1,7 @@
 # Host 通道覆盖清单（脚本生成）
 
 > 由 `node scripts/host-channel-coverage.mjs` 生成，不要手工修改；行号只在 `--json` 输出里。
-> 生成时的源码提交：`08b34514b0`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
+> 生成时的源码提交：`2e3a8d9cfd`。归属规则见下方「归属规则」，正本在脚本的 `OWNERSHIP_RULES`。
 
 统计对象是桌面主进程（`apps/desktop/src/main`，不含测试）里所有 `ipcMain.handle/on`
 及其包装函数注册的通道；注册、调用次数和排行均按 `(kind, channel)` 区分。
@@ -10,14 +10,14 @@
 
 ## 总口径
 
-**真正要 Host 做的 = A + C-后台 + C-两段式 = 1029 + 32 + 58 = 1119**；巡检实际调用到 **120** 个（584 次，其中 A 116）。
+**真正要 Host 做的 = A + C-后台 + C-两段式 = 1027 + 32 + 58 = 1117**；巡检实际调用到 **120** 个（584 次，其中 A 116）。
 同步通道（S）与回执通道（R）已单列，不在 A 里；C-窗口本地与 C-专项设计不计入。
 
 | 分类 | 含义 | 通道数 |
 |---|---|---:|
-| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 147（巡检调用 47） |
+| contract | 已在 Host 通道合同或通用路由登记表里，窗口做客户端时转发给 Host | 155（巡检调用 47） |
 | client | 客户端模式自己的通道（连接状态、重连） | 2（巡检调用 1） |
-| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 1029（巡检调用 115） |
+| **A** | 必须由后台处理：读写后台持有的数据或运行状态 | 1027（巡检调用 115） |
 | **B** | 永久留在窗口：只能在 Electron／图形界面里做 | 393（巡检调用 69） |
 | **W** | 窗口本地设置：窗口直接读写同一份 profile，不经 Host | 5（巡检调用 1） |
 | **S** | 同步通道（给 `event.returnValue` 赋值）：不能转发给 Host | 15（巡检调用 11） |
@@ -29,12 +29,12 @@
 | 　C-两段式（窗口做界面动作，数据调 Host） | | 58（巡检调用 2） |
 | 　C-窗口本地 | | 11（巡检调用 2） |
 | 　C-专项设计（安全边界） | | 4（巡检调用 0） |
-| 合计 | | 1702 |
+| 合计 | | 1708 |
 
 **窗口类**（B + W + S·本地 + C-窗口本地）在客户端模式下：
 已注册 **372**（其中 10 个只有源码判定，客户端快照里还没有）、未注册 **0**（今天被拒或无人监听，见下文）、快照无法判断 46。
 
-判定依据：A:default 182、A:rule 847、B:rule 393、C:dependency 32、C:rule 73、R:rule 6、S:dependency 15、W:rule 5（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
+判定依据：A:default 182、A:rule 845、B:rule 393、C:dependency 32、C:rule 73、R:rule 6、S:dependency 15、W:rule 5（rule = 规则表，dependency = 窗口 API 或同步返回值判定，default = 未登记前缀且没用窗口 API）。
 
 合同一侧（`hostChannelContract.ts`、`host-delegation.ts`、客户端模式预取、Host 通用路由的登记表 `hostIpcEntries/`）的通道名全部静态解析：解析不出任何一个时脚本直接失败，不会生成本清单。
 
@@ -97,12 +97,12 @@
 | 1 | 伙伴与 IM | 147 | 22 | 128 | im 68、maker-ipc 36、localDb 29 |
 | 2 | 插件、技能与 MCP | 164 | 16 | 93 | cindy-brain 62、skillhub 41、plugin-market 27 |
 | 3 | 任务、消息与输入队列 | 91 | 12 | 74 | maker-ipc 56、localDb 25、bootstrap-electron 5 |
-| 4 | git 与工作树 | 73 | 8 | 72 | git-context 24、git-review 21、worktree 21 |
-| 5 | 设备互联与远程执行 | 94 | 7 | 66 | device-link 60、remote-ssh 29、bootstrap-electron 4 |
-| 6 | 供应商与模型 | 82 | 13 | 59 | maker-ipc 53、local-model-runtime 19、bootstrap-electron 4 |
+| 4 | git 与工作树 | 76 | 8 | 72 | git-context 24、git-review 24、worktree 21 |
+| 5 | 设备互联与远程执行 | 95 | 7 | 66 | device-link 61、remote-ssh 29、bootstrap-electron 4 |
+| 6 | 供应商与模型 | 84 | 13 | 59 | maker-ipc 53、local-model-runtime 19、device-link 5 |
 | 7 | 未登记前缀 | 188 | 16 | 25 | maker-ipc 55、cloud-settings-client 29、billing 28 |
 | 8 | 记忆、学习与钩子 | 46 | 4 | 24 | hook-control 28、maker-ipc 9、learn-host 6 |
-| 9 | 账号与凭据 | 49 | 4 | 17 | bootstrap-electron 39、device-link 7、subscription-accounts 2 |
+| 9 | 账号与凭据 | 41 | 4 | 17 | bootstrap-electron 31、device-link 7、subscription-accounts 2 |
 | 10 | 设置与偏好 | 30 | 6 | 9 | appearance-settings-ipc 8、maker-ipc 6、analyticsSettingsService 5 |
 | 11 | 自动化 | 30 | 5 | 6 | maker-ipc 30 |
 | 12 | Orca | 28 | 1 | 5 | maker-ipc 23、localDb 5 |
@@ -409,8 +409,8 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | 模块 | 已代理 | A | B | W | S | R | C | 合计 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | maker-ipc | 52 | 286 | 10 | 0 | 0 | 3 | 16 | 367 |
-| bootstrap-electron | 29 | 124 | 59 | 0 | 1 | 0 | 24 | 237 |
-| device-link | 0 | 68 | 0 | 0 | 0 | 0 | 4 | 72 |
+| bootstrap-electron | 37 | 116 | 59 | 0 | 1 | 0 | 24 | 237 |
+| device-link | 0 | 71 | 0 | 0 | 0 | 0 | 4 | 75 |
 | im | 0 | 68 | 0 | 0 | 0 | 0 | 1 | 69 |
 | localDb | 34 | 57 | 1 | 0 | 0 | 0 | 4 | 96 |
 | cindy-brain | 7 | 55 | 2 | 0 | 6 | 0 | 8 | 78 |
@@ -421,8 +421,8 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | remote-ssh | 0 | 28 | 0 | 0 | 0 | 0 | 1 | 29 |
 | plugin-market | 0 | 27 | 0 | 0 | 0 | 0 | 1 | 28 |
 | git-context | 0 | 24 | 0 | 0 | 0 | 0 | 0 | 24 |
+| git-review | 0 | 23 | 0 | 0 | 0 | 0 | 1 | 24 |
 | worktree | 0 | 21 | 0 | 0 | 0 | 0 | 1 | 22 |
-| git-review | 0 | 20 | 0 | 0 | 0 | 0 | 1 | 21 |
 | local-model-runtime | 0 | 19 | 0 | 0 | 0 | 0 | 0 | 19 |
 | plugin-author | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
 | plugin-contributions | 0 | 13 | 0 | 0 | 0 | 0 | 0 | 13 |
@@ -655,22 +655,22 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `auth:account-deletion:get-availability` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
 | `auth:account-deletion:get-status` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
 | `auth:account-deletion:request-challenge` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
-| `auth:accounts:begin-add` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
-| `auth:accounts:cancel-add` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
-| `auth:accounts:list` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
-| `auth:accounts:switch` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
-| `auth:accounts:sync` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
+| `auth:accounts:begin-add` | invoke | contract | 0 | `bootstrap-electron.ts` |
+| `auth:accounts:cancel-add` | invoke | contract | 0 | `bootstrap-electron.ts` |
+| `auth:accounts:list` | invoke | contract | 0 | `bootstrap-electron.ts` |
+| `auth:accounts:switch` | invoke | contract | 0 | `bootstrap-electron.ts` |
+| `auth:accounts:sync` | invoke | contract | 0 | `bootstrap-electron.ts` |
 | `auth:contact-change:cancel` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
 | `auth:contact-change:confirm` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
 | `auth:contact-change:get-availability` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
 | `auth:contact-change:request-current-code` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
 | `auth:contact-change:request-new-code` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
 | `auth:contact-change:verify-current-code` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
-| `auth:dispatch-login-action` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
+| `auth:dispatch-login-action` | invoke | contract | 0 | `bootstrap-electron.ts` |
 | `auth:enter-local` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
 | `auth:exit-local` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
-| `auth:get-captcha-challenge-url` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
-| `auth:get-login-state` | invoke | A（账号与凭据） | 0 | `bootstrap-electron.ts` |
+| `auth:get-captcha-challenge-url` | invoke | contract | 0 | `bootstrap-electron.ts` |
+| `auth:get-login-state` | invoke | contract | 0 | `bootstrap-electron.ts` |
 | `auth:has-persisted-session-hint-sync` | event | 同步·本地（窗口读 profile：界面设置与首帧提示）（同步通道·账号提示：只读 profile 里的首帧提示（事件流连上之前就要回答），登录状态仍以 Host 为准） | 4 | `bootstrap-electron.ts` |
 | `auth:initialize` | invoke | A（账号与凭据） | 2 | `bootstrap-electron.ts` |
 | `auth:logout` | invoke | contract | 0 | `bootstrap-electron.ts` |
@@ -1057,6 +1057,7 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `device-link:set-enabled` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:set-keep-awake` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:set-peer-path-preference` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
+| `device-link:set-remote-terminal-enabled` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:topic-subscribe` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:topic-unsubscribe` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
 | `device-link:wol:get-status` | invoke | A（设备互联与远程执行） | 0 | `device-link/ipc.ts` |
@@ -1089,6 +1090,8 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `plugin-oauth:submit-secret` | invoke | A（账号与凭据） | 0 | `device-link/ipc.ts` |
 | `provider-share:command` | invoke | A（供应商与模型） | 4 | `device-link/providerShareRuntime.ts` |
 | `provider-share:export-roster` | invoke | C-两段式（窗口做界面动作，数据调 Host）（供应商与模型，但处理函数用到窗口 API：BrowserWindow.fromWebContents、dialog；窗口做界面动作，数据那一半调 Host） | 0 | `device-link/providerShareRuntime.ts` |
+| `provider-share:read-received-notes` | invoke | A（供应商与模型） | 0 | `device-link/providerShareRuntime.ts` |
+| `provider-share:set-received-note` | invoke | A（供应商与模型） | 0 | `device-link/providerShareRuntime.ts` |
 | `self-hosted-relay:command` | invoke | A（设备互联与远程执行） | 3 | `device-link/selfHostedRelayRuntime.ts` |
 | `shared-task:account` | invoke | A（设备互联与远程执行） | 0 | `device-link/sharedTaskIpc.ts` |
 
@@ -1183,15 +1186,18 @@ C-后台：换窗口时不能断、网页和手机也要用，计入要 Host 做
 | `git-review:branch-diff` | invoke | A（git 与工作树） | 0 | `git-review/ipc.ts` |
 | `git-review:commit` | invoke | A（git 与工作树） | 0 | `git-review/ipc.ts` |
 | `git-review:commit-diff` | invoke | A（git 与工作树） | 0 | `git-review/ipc.ts` |
+| `git-review:commit-message` | invoke | A（git 与工作树） | 0 | `git-review/ipc.ts` |
 | `git-review:commits` | invoke | A（git 与工作树） | 0 | `git-review/ipc.ts` |
 | `git-review:discard-all` | invoke | A（git 与工作树） | 0 | `git-review/ipc.ts` |
 | `git-review:discard-file` | invoke | A（git 与工作树） | 0 | `git-review/ipc.ts` |
 | `git-review:discard-hunk` | invoke | A（git 与工作树） | 0 | `git-review/ipc.ts` |
 | `git-review:file-diff` | invoke | A（git 与工作树） | 0 | `git-review/ipc.ts` |
 | `git-review:get` | invoke | A（git 与工作树） | 0 | `git-review/ipc.ts` |
+| `git-review:history` | invoke | A（git 与工作树） | 0 | `git-review/ipc.ts` |
 | `git-review:image-preview` | invoke | A（git 与工作树） | 0 | `git-review/ipc.ts` |
 | `git-review:markdown-preview` | invoke | A（git 与工作树） | 0 | `git-review/ipc.ts` |
 | `git-review:open-file` | invoke | C-两段式（窗口做界面动作，数据调 Host）（git 与工作树，但处理函数用到窗口 API：shell；窗口做界面动作，数据那一半调 Host） | 0 | `git-review/ipc.ts` |
+| `git-review:pull` | invoke | A（git 与工作树） | 0 | `git-review/ipc.ts` |
 | `git-review:push` | invoke | A（git 与工作树） | 0 | `git-review/ipc.ts` |
 | `git-review:remote-op` | invoke | A（git 与工作树） | 0 | `git-review/device-op.ts` |
 | `git-review:stage-all` | invoke | A（git 与工作树） | 0 | `git-review/ipc.ts` |

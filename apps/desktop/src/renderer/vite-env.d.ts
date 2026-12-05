@@ -5264,6 +5264,10 @@ interface ElectronAPI {
       sessionId: string;
       ignoreWhitespace?: boolean;
     }) => Promise<import('@/lib/gitReview.types').ReviewData>;
+    commitMessage: (params: {
+      sessionId: string;
+      includeUnstaged?: boolean;
+    }) => Promise<import('@/lib/gitReview.types').ReviewCommitMessageDraft>;
     summary: (params: {
       sessionId: string;
     }) => Promise<import('@/lib/gitReview.types').ReviewDirtySummary>;
@@ -5271,6 +5275,10 @@ interface ElectronAPI {
       sessionId: string;
       baseRef?: string | null;
     }) => Promise<import('@/lib/gitReview.types').ReviewCommitListData>;
+    history: (params: {
+      sessionId: string;
+      limit?: number;
+    }) => Promise<import('@/lib/gitReview.types').ReviewHistoryData>;
     commitDiff: (params: {
       sessionId: string;
       oid: string;
@@ -5338,6 +5346,9 @@ interface ElectronAPI {
       confirmForce?: import('@/lib/gitReview.types').ReviewPushConfirmForce;
       syncBeforePush?: boolean;
     }) => Promise<import('@/lib/gitReview.types').ReviewPushResult>;
+    pull: (params: {
+      sessionId: string;
+    }) => Promise<import('@/lib/gitReview.types').ReviewPullResult>;
   };
 
   sshAccess: import('../shared/sshAccess').SshAccessApi;
