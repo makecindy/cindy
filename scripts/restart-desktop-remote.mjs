@@ -144,15 +144,22 @@ const launchDarwinGhosttyScript = Object.freeze([
   'set tabTitle to item 2 of argv',
   'tell application "Ghostty"',
   'set cfg to new surface configuration',
-  'set initial input of cfg to "/bin/zsh -li " & quoted form of scriptPath & linefeed',
+  // 启动脚本必须成为该表面自己的主命令：走 initial input 时脚本只跑在内层子进程，
+  // 外层交互 shell 退出前标签页不会关闭；用 command 还能完全绕开用户配置的交互 shell。
+  'set command of cfg to "/bin/zsh -li " & quoted form of scriptPath',
+  'set wait after command of cfg to false',
   'if (count of windows) > 0 then',
   'set targetTab to new tab in front window with configuration cfg',
   'else',
   'set targetWindow to new window with configuration cfg',
   'set targetTab to selected tab of targetWindow',
   'end if',
+  'try',
   'if tabTitle is not "" then set name override of targetTab to tabTitle',
+  'end try',
   'end tell',
+  // 标记“标签页已创建”：创建之后再出错不能再回退到 Terminal.app，否则会重复启动。
+  'return "created"',
   'end run',
 ]);
 
@@ -1605,11 +1612,16 @@ export function launchDarwinDevTerminal(command, {
       osascriptLaunchDarwinGhosttyArgs(scriptPath, tabTitle),
       { timeout: GHOSTTY_LAUNCH_TIMEOUT_MS },
     );
-    if (!result.error && result.status === 0) {
+    // AppleScript 只在标签页创建成功后返回 created；创建之后再失败不能回退，否则会重复开一个终端。
+    const tabCreated = String(result.stdout ?? '').trim() === 'created';
+    const detail = String(result.stderr ?? '').trim() || result.error?.message || `exit ${result.status ?? 1}`;
+    if (tabCreated) {
+      if (result.error || result.status !== 0) {
+        logger.warn(`==> Ghostty tab opened, but osascript exited abnormally: ${detail}`);
+      }
       logger.log(`==> Opened desktop ${mode} dev in a Ghostty tab (${tabTitle}).`);
       return { backend: 'ghostty', fallback: false, scriptPath, tabTitle };
     }
-    const detail = String(result.stderr ?? '').trim() || result.error?.message || `exit ${result.status ?? 1}`;
     if (explicit) {
       removeScript();
       throw new Error(`Failed to open Ghostty tab (${detail})`);

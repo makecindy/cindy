@@ -2380,7 +2380,7 @@ test("macOS Ghostty launch opens named tab, falls back in auto mode, and fails c
       existsSync: installed,
       runCommand: (cmd, args, opts) => {
         runCalls.push({ cmd, args, opts });
-        return { status: 0, stdout: "", stderr: "" };
+        return { status: 0, stdout: "created\n", stderr: "" };
       },
       spawnCommand: (...args) => {
         spawnCalls.push(args);
@@ -2395,15 +2395,40 @@ test("macOS Ghostty launch opens named tab, falls back in auto mode, and fails c
     assert.equal(runCalls.length, 1);
     const ghosttyLines = appleScriptLines(runCalls[0].args);
     assert.ok(ghosttyLines.includes("set targetTab to new tab in front window with configuration cfg"));
-    // The launch script must run under an explicit /bin/zsh instead of the shell the user
-    // configured in Ghostty (fish/zsh/custom), whose syntax the script does not target.
-    assert.ok(ghosttyLines.some((line) => line.includes('"/bin/zsh -li " & quoted form of scriptPath')));
+    // The launch script must be the surface's own command under an explicit /bin/zsh: running it
+    // through `initial input` keeps the user's interactive shell alive, which the script's exit
+    // cannot close, and leaves the script running under whatever shell Ghostty is configured with.
+    assert.ok(ghosttyLines.includes('set command of cfg to "/bin/zsh -li " & quoted form of scriptPath'));
+    assert.ok(ghosttyLines.includes("set wait after command of cfg to false"));
+    assert.ok(!ghosttyLines.some((line) => line.includes("initial input of cfg")));
     assert.ok(!ghosttyLines.includes("activate"), "Ghostty tab launch must not steal focus");
     assert.equal(runCalls[0].args.at(-2), ok.scriptPath);
     assert.equal(runCalls[0].args.at(-1), "Cindy Dev · feature-x");
     assert.ok(fs.existsSync(ok.scriptPath));
 
-    // 2. Auto fallback: Ghostty AppleScript failure falls back to Terminal.app with the same script.
+    // 1b. The tab was created before a later AppleScript step failed: falling back would open a
+    // second terminal for the same script, so the launch counts as successful (with a warning).
+    const partialSpawns = [];
+    const partialWarnings = [];
+    const partial = launchDarwinDevTerminal("echo partial", {
+      mode: "remote",
+      rootDir: path.resolve("/repo/cindy-src"),
+      env: {},
+      dir,
+      existsSync: installed,
+      runCommand: () => ({ status: 1, stdout: "created\n", stderr: "Ghostty got an error: name override failed" }),
+      spawnCommand: (...args) => {
+        partialSpawns.push(args);
+        return fakeChild();
+      },
+      logger: { log: () => {}, warn: (m) => partialWarnings.push(m) },
+    });
+    assert.equal(partial.backend, "ghostty");
+    assert.equal(partial.fallback, false);
+    assert.equal(partialSpawns.length, 0, "an already-created Ghostty tab must not trigger a Terminal fallback");
+    assert.match(partialWarnings.join("\n"), /osascript exited abnormally/);
+
+    // 2. Auto fallback: Ghostty AppleScript failure before tab creation falls back to Terminal.app.
     const fallbackSpawns = [];
     const fallbackWarnings = [];
     const fb = launchDarwinDevTerminal("echo fallback", {
