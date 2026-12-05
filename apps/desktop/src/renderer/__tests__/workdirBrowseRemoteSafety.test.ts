@@ -50,6 +50,11 @@ const markdownImageHostSource = readFileSync(
   'utf8',
 );
 
+const imagePreviewSource = readFileSync(
+  resolve(__dirname, '..', 'features', 'cc-agent', 'workdir-browse', 'ImagePreview.tsx'),
+  'utf8',
+);
+
 let sessionSeq = 0;
 function session(partial: Partial<Session>): Session {
   sessionSeq += 1;
@@ -259,6 +264,14 @@ describe('workdir browse remote safety', () => {
     expect(fileBodySource).toContain('focusAnnotationPreviewForHost(fileBodyHostId)');
     expect(fileBodySource).toContain('hostId={fileBodyHostId}');
     expect(markdownImageHostSource).toContain('PreviewHostScope.Provider value={hostId}');
+    expect(markdownImageHostSource).toContain('requestId: ++requestIdRef.current');
+    expect(markdownImageHostSource).toContain('imageSourceSnapshotFields(opening)');
+    expect(imagePreviewSource).toContain('PreviewHostScope.Provider value={hostId ?? null}');
+    const imagePreviewCalls = fileBodySource.match(/<ImagePreview[\s\S]*?\/>/g) ?? [];
+    expect(imagePreviewCalls.length).toBe(3);
+    for (const call of imagePreviewCalls) {
+      expect(call).toMatch(/hostId=\{(fileBodyHostId|hostId)\}/);
+    }
   });
 
   it('keeps empty workdir from reading local files', () => {

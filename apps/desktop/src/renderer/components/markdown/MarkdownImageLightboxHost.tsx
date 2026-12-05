@@ -37,6 +37,7 @@ export function MarkdownImageLightboxHost({
 }) {
   const sessionRef = useRef(sessionId);
   sessionRef.current = sessionId;
+  const requestIdRef = useRef(0);
   const [opening, setOpening] = useState<MarkdownImageLightboxState | null>(null);
 
   useEffect(() => {
@@ -46,6 +47,7 @@ export function MarkdownImageLightboxHost({
       setOpening({
         ...imageSourceSnapshotFields({
           src: detail.src,
+          requestId: ++requestIdRef.current,
           sessionId: sessionRef.current,
           galleryId: detail.galleryId,
           enableGallery: Boolean(detail.gallery && detail.gallery.length > 0),

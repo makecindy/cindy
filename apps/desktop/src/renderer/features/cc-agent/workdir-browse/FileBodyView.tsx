@@ -896,6 +896,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
         workdir={workdir}
         stat={content.stat}
         cachePath={content.cachePath}
+        hostId={fileBodyHostId}
         stale={content.stale === true}
         progress={content.progress}
         visible={visible}
@@ -948,6 +949,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
           size={content.stat.size}
           mtimeMs={content.stat.mtimeMs}
           sessionId={sessionId}
+          hostId={fileBodyHostId}
         />
       );
     }
@@ -1174,6 +1176,7 @@ export const FileBodyView = forwardRef<FileBodyHandle, FileBodyViewProps>(functi
               size={content.size}
               mtimeMs={content.mtimeMs}
               sessionId={sessionId}
+              hostId={fileBodyHostId}
               remote={!!remoteHostId || !!deviceId}
               src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(dirty && svgDraft !== null ? svgDraft : content.content)}`}
             />
@@ -1456,11 +1459,13 @@ function CachedFileView({
   stale,
   progress,
   visible,
+  hostId,
 }: {
   workdir: string;
   stat: { relPath: string; size: number; mtimeMs: number };
   cachePath: string;
   visible: boolean;
+  hostId: string;
   /** true = 实时取回失败后回落的历史副本(可能非远端最新),顶部标注提示。 */
   stale?: boolean;
   progress?: Extract<FileContent, { kind: 'fetching' }>;
@@ -1480,7 +1485,7 @@ function CachedFileView({
         </div>
       )}
       <div className="min-h-0 flex-1">
-        <CachedFileBody workdir={workdir} stat={stat} cachePath={cachePath} visible={visible} />
+        <CachedFileBody workdir={workdir} stat={stat} cachePath={cachePath} visible={visible} hostId={hostId} />
       </div>
     </div>
   );
@@ -1551,11 +1556,13 @@ function CachedFileBody({
   stat,
   cachePath,
   visible,
+  hostId,
 }: {
   workdir: string;
   stat: { relPath: string; size: number; mtimeMs: number };
   cachePath: string;
   visible: boolean;
+  hostId: string;
 }) {
   const sep = Math.max(cachePath.lastIndexOf('/'), cachePath.lastIndexOf('\\'));
   const cacheDir = cachePath.slice(0, sep);
@@ -1594,7 +1601,7 @@ function CachedFileBody({
   }, [cachePath, isImg, isPdf, isVideo, isXlsx]);
 
   if (isImg) {
-    return <ImagePreview workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} />;
+    return <ImagePreview workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} hostId={hostId} />;
   }
   if (isPdf) {
     return <PdfPreview workdir={cacheDir} relPath={cacheBase} size={stat.size} mtimeMs={stat.mtimeMs} />;
