@@ -1,5 +1,8 @@
+import { submitScheduledCard } from './scheduledCardTurn.js';
+import { personalScheduleChannel } from './scheduledPersonal.js';
+import { parseLaneRouteKey, companionConnectionRouteKeyPrefix } from '../shared/imBotBindingRoute.js';
 import { personalFeishuCardGeneration } from '../shared/personalChannelStore.js';
-import { decodeFeishuLaneUserId, type FeishuIM } from '@cindy/im';
+import { encodeFeishuLaneUserId, decodeFeishuLaneUserId, type FeishuIM } from '@cindy/im';
 import { createHash } from 'node:crypto';
 import type { FeishuBotHostSession } from '@cindy/mcps';
 import { readChannelToolScope, type FeishuToolTransport } from '../shared/channelToolScope.js';
@@ -8,7 +11,7 @@ import { cardOwner, operateTaskCard, receiveTaskCard, recoverPersonalTaskCards, 
 import { readImRuntimePorts } from '../shared/runtimePorts.js';
 import { currentOfficialCardRoute, submitOfficialCardOperation } from '../../hook-control/taskCards.js';
 
-const connections = new Map<FeishuToolTransport, { id: string; companion: () => string | null; current: (row: CardRecord) => boolean }>();
+const connections = new Map<FeishuToolTransport, { id: string; connected: () => boolean; companion: () => string | null; current: (row: CardRecord) => boolean }>();
 function bindingId(im: FeishuToolTransport, id: string, create = false) {
   const generation = im.cardBindingGeneration(create);
   if (!generation) return null;
@@ -19,7 +22,7 @@ export function attachPersonalCards(im: FeishuIM, id: string | undefined, bindin
   const current = (row: CardRecord): boolean => connections.get(im) === connection && im.getStatus().kind === 'connected' &&
     row.route.channel === 'personal' && row.route.bindingId === bindingId(im, connection.id) &&
     row.route.scopeId === im.getBotAppId() && row.route.companion === companion();
-  const connection = { id: id ?? 'personal', companion, current };
+  const connection = { id: id ?? 'personal', connected: () => im.getStatus().kind === 'connected', companion, current };
   connections.set(im, connection);
   const patch = async (row: CardRecord, save: () => Promise<void>) => {
     if (!current(row) || !row.statusPatch) return;
@@ -53,6 +56,35 @@ export function attachPersonalCards(im: FeishuIM, id: string | undefined, bindin
   if (im.getStatus().kind === 'connected') recover();
   return () => { connections.delete(im); clearTimeout(retry); status(); handle(); };
 }
+export function scheduledPersonalChannel(appId: string | null, laneId: string | null,
+  link?: { botId: string; role: string; routeKey: string | null }) {
+  const matches = [];
+  for (const [im, binding] of connections) {
+    const scopeId = im.getBotAppId();
+    const respondent = im.getOwnerOpenId();
+    if (!scopeId || !respondent || (appId && appId !== scopeId)) continue;
+    let conversation = laneId;
+    const companion = binding.companion();
+    if (link) {
+      if (!companion || link.botId !== companion) continue;
+      const parsed = parseLaneRouteKey(companionConnectionRouteKeyPrefix('feishu', scopeId), link.routeKey);
+      if (link.role === 'canonical') conversation = respondent;
+      else if (link.role === 'channel' && parsed && parsed.kind !== 'guest-dm') conversation = encodeFeishuLaneUserId(parsed.chatId, parsed.threadId);
+      else continue;
+    } else if (!appId || !conversation || companion) continue;
+    if (!conversation || (conversation !== respondent && !decodeFeishuLaneUserId(conversation))) continue;
+    const grant = bindingId(im, binding.id, true);
+    if (!grant) continue;
+    const route = { channel: 'personal' as const, scopeId, respondent, ownerOpenId: respondent, bindingId: grant,
+      conversation, companion, group: conversation !== respondent };
+    matches.push(personalScheduleChannel(im, route, () => {
+      if (connections.get(im) !== binding || bindingId(im, binding.id) !== grant || companion !== binding.companion() ||
+          im.getBotAppId() !== scopeId || im.getOwnerOpenId() !== respondent) throw new Error('CARD_ROUTE_CHANGED');
+      if (!binding.connected()) throw new Error('CARD_CONNECTION_UNAVAILABLE');
+    }));
+  }
+  return matches.length === 1 ? matches[0] : undefined;
+}
 /** Reply to the recorded card message, including after the original lane's live topic anchor is gone. */
 export async function sendPersonalCardReply(row: CardRecord, text: string, clientId: string) {
   const owner = cardOwner();
@@ -72,6 +104,11 @@ export async function sendPersonalCardReply(row: CardRecord, text: string, clien
 }
 export async function runFeishuCard(input: CardInput, session: FeishuBotHostSession) {
   if (!session.sessionId || !session.sessionInstanceId) throw new Error('CARD_SESSION_UNAVAILABLE');
+  const instance = readImRuntimePorts().maker().getSession(session.sessionId);
+  if (instance?.instanceId === session.sessionInstanceId) {
+    const scheduled = submitScheduledCard(instance, input, () => readImRuntimePorts().maker().getSession(session.sessionId!) === instance);
+    if (scheduled) return scheduled;
+  }
   const official = submitOfficialCardOperation(session, input);
   if (official) return official;
   const scope = readChannelToolScope(session);

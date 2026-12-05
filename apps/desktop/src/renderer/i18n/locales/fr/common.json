@@ -20620,6 +20620,33 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "feishuConfirm": "Confirmer l’envoi des prochains résultats à {{name}}",
+    "feishuUnavailable": "Les résultats restent sur cet ordinateur. Vérifiez la connexion Feishu et la conversation associée.",
+    "feishuConfirmChanged": "Le plan ou son association a changé. Rouvrez les détails.",
+    "feishuDelivery": {
+      "owner": "Conversation privée avec le propriétaire du bot",
+      "sent": "Livraison à Feishu effectuée : {{kind}}.",
+      "failed": "Échec de la livraison à Feishu : {{kind}}. {{reason}}",
+      "unknown": "Livraison incertaine : {{kind}}. Vérifiez la conversation d’origine.",
+      "text": "Texte",
+      "card": "Carte",
+      "CONFIRM": "Autorisation manquante ou plan ou association modifiés. Confirmez dans les détails du plan.",
+      "UNSUPPORTED": "Ce serveur ne permet pas encore de créer des cartes planifiées.",
+      "INVALID_ARGS": "Les paramètres de la carte sont incorrects.",
+      "BINDING_MISMATCH": "L’association a changé. Confirmez de nouveau.",
+      "BOUND_SCOPE_UNAVAILABLE": "La conversation d’origine est indisponible.",
+      "NOT_CHAT_MEMBER": "Le propriétaire a quitté le groupe ou le bot ne peut pas consulter ses membres.",
+      "RATE_LIMITED": "Envois trop fréquents.",
+      "IDEMPOTENCY_CONFLICT": "Le contenu a changé lors du nouvel essai.",
+      "CARD_UNAVAILABLE": "Le serveur n’a pas pu envoyer la carte.",
+      "CARD_PERMISSION_MISSING_STORE_APP": "L’application de la boutique ne peut pas écrire de cartes.",
+      "CARD_PERMISSION_MISSING_ORG_APP": "L’application de l’entreprise ne peut pas écrire de cartes.",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "Le bot personnel ne peut pas écrire de cartes.",
+      "api": "Feishu a rejeté la demande ({{code}}).",
+      "FAILED": "Feishu a refusé l’envoi.",
+      "CONNECTION": "La connexion au bot d’origine est indisponible.",
+      "topic": "Sujet"
+    },
     "remotePiNotFoundHint": "La session Pi sur l’ordinateur distant sélectionné a signalé cette erreur pendant le tour. Vérifiez les journaux Pi et la connexion au modèle sur cet ordinateur.",
     "billingWait": "En attente du rétablissement du crédit ou de l’abonnement. Une fois l’accès rétabli, envoyez un message via cette connexion pour reprendre les tâches planifiées.",
     "prTrigger": {

@@ -93,6 +93,27 @@ export function RunHistoryPane({
   const [expandedSessionIds, setExpandedSessionIds] = useState<ReadonlySet<string>>(
     () => new Set(),
   );
+  const [feishu, setFeishu] = useState<{ id: string; token?: string; name?: string; state: string } | null>(null);
+  const [confirming, setConfirming] = useState(false);
+  const deliveryApi = window.electronAPI.maker.schedule.feishuDelivery;
+  useEffect(() => {
+    let current = true;
+    if (s.targetSessionId && deliveryApi) {
+      void deliveryApi(s.id).then(view => { if (current) setFeishu(view && { ...view, id: s.id }); })
+        .catch(() => { if (current) setFeishu(null); });
+    } else setFeishu(null);
+    return () => { current = false; };
+  }, [s.id, s.targetSessionId, s.updatedAt, runs, deliveryApi]);
+  const grantButton = feishu?.id === s.id && feishu.state === 'confirm' && feishu.name && feishu.token ? (
+    <button type="button" disabled={confirming} className="text-sm underline" onClick={async () => {
+      setConfirming(true);
+      try {
+        const updated = await deliveryApi(s.id, feishu.token);
+        setFeishu(updated && { ...updated, id: s.id });
+      } catch { toast.error(t('scheduler.feishuConfirmChanged')); }
+      finally { setConfirming(false); }
+    }}>{t('scheduler.feishuConfirm', { name: feishu.name })}</button>
+  ) : null;
   const { confirm } = useConfirmDialog();
 
   // 历史 cell 上的 agent icon 应反映"这次 run 实际用的 agent"，而不是 schedule 当前选的。
@@ -267,6 +288,11 @@ export function RunHistoryPane({
           <h2 className="truncate text-lg font-medium text-[var(--msg-assistant-text)]">
             {s.name}
           </h2>
+          {feishu?.id === s.id && feishu.state !== 'authorized' && (
+            <div className="text-sm text-[var(--text-secondary)]">
+              {grantButton ?? t('scheduler.feishuUnavailable')}
+            </div>
+          )}
           {s.expireAt != null && (
             <p className="text-xs text-[var(--text-secondary)]">
               {t('scheduler.deadline.label')} · {new Date(s.expireAt).toLocaleString(appI18n.language)} · {Intl.DateTimeFormat().resolvedOptions().timeZone}
@@ -400,6 +426,7 @@ export function RunHistoryPane({
                   const r = entry.run;
                   return (
                     <li key={entry.key}>
+                      {r.feishuNeedsConfirmation && grantButton}
                       <RunHistoryCard
                         run={r}
                         scheduleName={s.name}
@@ -464,6 +491,7 @@ export function RunHistoryPane({
                         <ul className="ml-3 flex flex-col gap-3 border-l border-[var(--cmd-palette-border)] pl-3">
                           {visibleRuns.map((r) => (
                             <li key={r.id}>
+                              {r.feishuNeedsConfirmation && grantButton}
                               <RunHistoryCard
                                 run={r}
                                 scheduleName={s.name}

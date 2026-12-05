@@ -20380,6 +20380,33 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "feishuConfirm": "Künftige Ergebnisse an {{name}} senden",
+    "feishuUnavailable": "Ergebnisse bleiben auf diesem Computer. Prüfe die Feishu-Verbindung und den zugeordneten Chat.",
+    "feishuConfirmChanged": "Plan oder Zuordnung geändert. Öffne die Details erneut.",
+    "feishuDelivery": {
+      "owner": "Privatchat mit dem Bot-Inhaber",
+      "sent": "{{kind}} an Feishu zugestellt.",
+      "failed": "{{kind}} nicht an Feishu zugestellt. {{reason}}",
+      "unknown": "Zustellung unklar ({{kind}}). Prüfe den ursprünglichen Chat.",
+      "text": "Text",
+      "card": "Karte",
+      "CONFIRM": "Freigabe fehlt oder Plan bzw. Zuordnung geändert. Bitte in den Plandetails bestätigen.",
+      "UNSUPPORTED": "Dieser Server unterstützt noch keine geplanten Karten.",
+      "INVALID_ARGS": "Die Kartenparameter sind ungültig.",
+      "BINDING_MISMATCH": "Die Zuordnung hat sich geändert. Bitte erneut bestätigen.",
+      "BOUND_SCOPE_UNAVAILABLE": "Der ursprüngliche Chat ist nicht verfügbar.",
+      "NOT_CHAT_MEMBER": "Der Inhaber ist nicht mehr in der Gruppe oder der Bot kann die Mitglieder nicht prüfen.",
+      "RATE_LIMITED": "Zu viele Sendeversuche.",
+      "IDEMPOTENCY_CONFLICT": "Der Inhalt hat sich beim erneuten Senden geändert.",
+      "CARD_UNAVAILABLE": "Der Server konnte die Karte nicht senden.",
+      "CARD_PERMISSION_MISSING_STORE_APP": "Der Store-App fehlt die Schreibberechtigung für Karten.",
+      "CARD_PERMISSION_MISSING_ORG_APP": "Der Organisations-App fehlt die Schreibberechtigung für Karten.",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "Dem persönlichen Bot fehlt die Schreibberechtigung für Karten.",
+      "api": "Feishu hat die Anfrage abgelehnt ({{code}}).",
+      "FAILED": "Feishu hat den Versand abgelehnt.",
+      "CONNECTION": "Die ursprüngliche Bot-Verbindung ist nicht verfügbar.",
+      "topic": "Thema"
+    },
     "remotePiNotFoundHint": "Die Pi-Sitzung auf dem ausgewählten Remotecomputer hat diesen Fehler während des Durchlaufs gemeldet. Prüfe dort die Pi-Protokolle und die Modellverbindung.",
     "billingWait": "Guthaben oder Abonnement noch nicht wieder verfügbar. Sende nach der Wiederherstellung über diese Verbindung eine Nachricht, damit geplante Aufgaben fortgesetzt werden.",
     "prTrigger": {

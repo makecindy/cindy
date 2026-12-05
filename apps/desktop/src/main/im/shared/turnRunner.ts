@@ -1,3 +1,4 @@
+import { ownsScheduledFeishuRun } from '../feishu/scheduledCardTurn.js';
 /**
  * main/im/shared/turnRunner.ts
  * ---------------------------------------------------------------------------
@@ -3776,7 +3777,8 @@ export function createTurnRunner(
           (event.turnOrigin?.kind === 'scheduler' && (channelOwned || state.attached)) ||
           (channelOwned && state.relayedTurn)
         ) {
-          transpondScheduledEvent(state, event);
+          if (!(channel === 'feishu' && event.turnOrigin?.kind === 'scheduler' &&
+                ownsScheduledFeishuRun(event.turnOrigin.runId, state.makerSession.id))) transpondScheduledEvent(state, event);
         }
         // done / 终止型 error 同时是"session 空闲了"的信号 — 触发排队消息派发。
         // 非终止 error 表示底层仍在自动恢复，不能抢跑下一条消息（放行排队消息会让

@@ -669,6 +669,8 @@ interface SchedulerRunContextOwner {
 
 /** Execution ports supplied by the launcher; no desktop imports in the runner. */
 export interface SchedulerRunnerRuntime {
+  beginFeishuDelivery?(schedule: Schedule, runId: string, signal: AbortSignal, reload: () => Promise<Schedule | null>):
+    Promise<{ finish(text: string): Promise<string | undefined>; release(): void } | undefined>;
   remotePiNotFoundHint(): string;
   billingWaitMessage?(): string;
   terminalErrorText(data: unknown): string;
@@ -1261,6 +1263,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
    * 事件流进行中不能关;这里在 run 终态(done/error 已收)之后关,不冲突。
    */
   async fire(schedule: Schedule, ctx: FireContext, enqueuePrompt?: SchedulerQueueDeps['enqueuePrompt']): Promise<FireResult> {
+    const savedDefinition = schedule;
     if (ctx.resumeSessionId) {
       // The original precheck may now say "nothing to do" because the agent
       // already applied effects. Resume its transcript, never replay that gate
@@ -1329,8 +1332,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
       : undefined;
     try {
       throwIfFireAborted(ctx.signal, 'runner entry');
+      if (savedDefinition.targetSessionId && this.scheduler && this.runtime.beginFeishuDelivery &&
+          savedDefinition.executionMode !== 'script') {
+        holder.feishuDelivery = await this.runtime.beginFeishuDelivery(savedDefinition, ctx.runId, ctx.signal,
+          () => this.scheduler!.get(savedDefinition.id));
+      }
       return await this.fireInner(schedule, ctx, holder, enqueuePrompt);
     } finally {
+      holder.feishuDelivery?.release();
       this.rejectedBillingProviders.delete(ctx.runId);
       closeQuietOutput?.();
       holder.releaseAgentSwitchLock?.();
@@ -3381,7 +3390,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       session.id,
       runError,
       waiter.getAssistantText(),
-      waiter.finalTextMatchesStream(),
+      waiter.finalTextMatchesStream(), holder,
     );
   }
 
@@ -4276,7 +4285,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       sessionId,
       runError,
       assistantText,
-      activeWaiter?.finalTextMatchesStream() ?? false,
+      activeWaiter?.finalTextMatchesStream() ?? false, holder,
     );
   }
 
@@ -4822,7 +4831,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
     runError: string | undefined,
     assistantText: string,
     finalTextMatchesStream: boolean,
+    holder: EphemeralSessionHolder,
   ): Promise<FireResult> {
+    if (!ctx.signal.aborted && !this.scheduler?.isRunAbandoned?.(ctx.runId) && sessionId === schedule.targetSessionId && holder.feishuDelivery) {
+      const deliveryError = await holder.feishuDelivery.finish(runError ? '' : assistantText);
+      if (deliveryError) runError = [runError, deliveryError].filter(Boolean).join('\n');
+    }
     const declinedPlanReviews = takeUnattendedPlanReviewDeclines(sessionId);
     const rejectedProvider = this.rejectedBillingProviders.get(ctx.runId);
     if (runError && rejectedProvider && isGrokBillingRejection({ message: runError })) {
@@ -5558,6 +5572,7 @@ function throwIfFireAborted(signal: AbortSignal, stage: FireAbortStage): void {
  * 用 per-call 对象而非实例字段:并发 fire(多任务同 tick 触发)互不串扰。
  */
 interface EphemeralSessionHolder {
+  feishuDelivery?: Awaited<ReturnType<NonNullable<SchedulerRunnerRuntime['beginFeishuDelivery']>>>;
   assertOwner?: () => void;
   ownerScope?: ReturnType<typeof captureDataOwnerBroadcastScope>;
   /** 这次新建任务按模式选来源时的凭据，随建任务参数交给 bootstrapSession(model-groups/sessionStart.ts)。 */

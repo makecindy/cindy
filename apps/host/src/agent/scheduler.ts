@@ -14,7 +14,7 @@ import { withQuietRunArchive } from '../../../desktop/src/main/scheduler-host/qu
 import { ownTeammateProjectPrimaryModel, ownTeammateProjectState, readOwnTeammateProject } from '../../../desktop/src/main/scheduler-host/ownTeammateProject.js';
 import { resolveTeammateScheduleModel } from '../../../desktop/src/main/scheduler-host/teammateScheduleModel.js';
 import { withTeammateHomeGuard, type TeammateProjectHomeCheck } from '../../../desktop/src/main/scheduler-host/teammateHomeGuard.js';
-import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.js';
+import { FeishuScheduleStorage as DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/feishuScheduleStorage.js';
 import { projectForNewTask } from '../../../desktop/src/main/mcp-integrations/projectManagementCore.js';
 import { createScheduleOperations, rewrapSchedulerError, subscribeSchedulerEvents } from '../../../desktop/src/main/maker-ipc/scheduleOperationsCore.js';
 import { resolveSessionRuntimeAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeControl.js';
@@ -312,6 +312,16 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
           },
           onSessionCreated: ports.onSessionCreated,
         }, {
+          async beginFeishuDelivery(plan, id, signal, load) {
+            const { beginScheduledFeishuDelivery } = await import('../../../desktop/src/main/scheduler-host/feishuDelivery.js');
+            assertFireWritable();
+            // This launcher masks desktop notifications during fire. Authorize against the persisted setting.
+            const saved = await load();
+            assertFireWritable();
+            if (!saved) return;
+            return beginScheduledFeishuDelivery({ ...plan, notify: { ...plan.notify, desktop: saved.notify.desktop } },
+              id, signal, load, assertFireWritable);
+          },
           terminalErrorText,
           billingWaitMessage: () => i18n.t('scheduler.billingWait'),
           remotePiNotFoundHint: () => i18n.t('scheduler.remotePiNotFoundHint'),

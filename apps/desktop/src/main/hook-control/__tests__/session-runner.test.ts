@@ -4637,6 +4637,27 @@ describe('交互卡链路(interaction listener 覆盖)', () => {
     }
   });
 
+  // Unit: a bound automation has no incoming dispatch. Accept only the receipt for its own card.
+  it.each([true, false])('matches the bound create receipt to the original operation (matching=%s)', async matching => {
+    const sender = createCardReplySender();
+    const args = { op: 'create' as const, revision: 1, expiresAt: 1000, operationId: 'op', cardId: 'card',
+      requestId: 'bound:52da1e2f-fbf1-490e-a2f6-9d104d826faa', card: { title: 'scheduled' } };
+    const route = { channel: 'official' as const, conversation: 'feishu:topic:app:chat:root:user:g0',
+      group: true, scopeId: 'app', bindingId: 'binding', respondent: 'user', companion: null };
+    const sent = sender.createBound(route, args, frame => {
+      if (frame.type !== 'tool.request') throw new Error('Expected a gateway tool request');
+      expect(frame.payload.tool).toBe('feishu.create_bound_card');
+      expect(frame.payload.args).toMatchObject({ bindingId: 'binding', externalKey: route.conversation, requestId: args.requestId });
+      sender.result({ replyTo: frame.payload.requestId, ok: true, result: {
+        requestId: args.requestId, operationId: args.operationId, revision: 1,
+        cardId: matching ? args.cardId : 'other', ok: true,
+      } });
+      return true;
+    });
+    if (matching) await expect(sent).resolves.toBeUndefined();
+    else await expect(sent).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
+  });
+
   // Unit regression: native async questions must reach Telegram outside its turn-scoped card carrier.
   it.each(['async', 'blocking'] as const)('routes %s Telegram questions through the shared App answer gate', async mode => {
     vi.useFakeTimers();

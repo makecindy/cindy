@@ -9728,6 +9728,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
           }
         | UtilityTextFailure
       > => ipcRenderer.invoke('maker:schedule:generate-pre-run-hook', params),
+      feishuDelivery: (id: string, token?: string) =>
+        ipcRenderer.invoke('maker:schedule:feishu-delivery', id, token),
       listRuns: (id: string, limit?: number): Promise<unknown[]> =>
         ipcRenderer.invoke('maker:schedule:list-runs', id, limit),
       // 回传 { runs, inflightRunIds, inflightPolicies }:inflightRunIds 是引擎内存里的

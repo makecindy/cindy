@@ -559,6 +559,30 @@ beforeEach(() => {
 });
 
 describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
+  // Unit: a terminal agent event alone used to mark the automation successful even when delivery failed.
+  it('finishes a queued bound run only after its own final reply delivery and records a refusal as failed', async () => {
+    const delivery = await import('../feishuDelivery.js');
+    const finish = vi.fn(async () => 'Feishu delivery refused');
+    const release = vi.fn();
+    const begin = vi.spyOn(delivery, 'beginScheduledFeishuDelivery').mockResolvedValue({ finish, release });
+    try {
+      const h = createSessionHarness(async () => ({ accepted: true }));
+      const queue = createQueueHarness({ busy: true });
+      const { runner, notifier } = createRunnerHarness(h.session, queue.deps);
+      const schedule = heartbeatSchedule();
+      runner.attachScheduler({ get: async () => schedule, isRunSilenced: () => false } as unknown as Scheduler);
+      const fire = runner.fire(schedule, createFireContext());
+      await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
+      await queue.accept();
+      h.emit({ type: 'text', data: { text: 'final', isFinal: true, isFullText: true }, source: 'claude-code' });
+      h.emit({ type: 'done', data: { status: 'success' }, source: 'claude-code' });
+      await expect(fire).rejects.toThrow('Feishu delivery refused');
+      expect(finish).toHaveBeenCalledExactlyOnceWith('final');
+      expect(latestNotifiedRun(notifier)).toMatchObject({ status: 'failed', errorMsg: 'Feishu delivery refused' });
+      expect(release).toHaveBeenCalledOnce();
+    } finally { begin.mockRestore(); }
+  });
+
   // #10802 / unit: before accept there is no Session event listener. The
   // scheduler must settle from the queued failure callback, not its later poll.
   // Only the real typed snapshot deadline is handed to #10834's backoff recovery;

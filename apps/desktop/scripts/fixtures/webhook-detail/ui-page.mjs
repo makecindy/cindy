@@ -12,6 +12,7 @@ export default {
     'src/renderer/lib/errorDiagnosisPrompt': 'export const buildErrorDiagnosisPrompt = () => ""; export const prefillErrorDiagnosisDraft = () => {};',
   },
   cases: {
+    'feishu-delivery': { about: '旧计划详情和运行记录显示具名的飞书投递确认入口', data: {} },
     'single-pr': { about: '特定 PR 的合并触发条件与运行记录', data: {} },
     'app-editing': { about: '编辑时背景详情停止账号读取：返回窗口仅一次读取', data: {} },
     'app-source': { about: 'GitHub App 仓库和事件选择：无需独立地址或密钥', data: {} },
@@ -28,6 +29,12 @@ export default {
     await page.locator('[role="status"], textarea, h2').first().waitFor();
   },
   async check(page, ui) {
+    if (ui.case === 'feishu-delivery') {
+      const confirm = page.getByRole('button', { name: /测试项目群/ });
+      await confirm.first().waitFor();
+      if (await confirm.count() !== 2) throw new Error('Expected confirmation on the plan and its run');
+      return;
+    }
     if (ui.case === 'single-pr') {
       await page.getByText(/example\/project#42/).first().waitFor();
       await page.getByRole('button', { name: await ui.t('scheduler.editor.webhook.authorizeRepositories') }).waitFor();

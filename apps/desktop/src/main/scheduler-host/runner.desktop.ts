@@ -15,6 +15,7 @@ export * from './runner.js';
 export class MakerScheduleRunner extends SharedScheduleRunner {
   constructor(deps: MakerScheduleRunnerDeps) {
     super(deps, {
+      beginFeishuDelivery: async (...args) => (await import('./feishuDelivery.js')).beginScheduledFeishuDelivery(...args),
       terminalErrorText: data => terminalErrorText(data),
       billingWaitMessage: () => t('scheduler.billingWait'),
       remotePiNotFoundHint: () => t('scheduler.remotePiNotFoundHint'),

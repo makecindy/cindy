@@ -1,6 +1,6 @@
-import { FEISHU_CARD_REPLY_FEATURE, createCardReplySender, createOfficialCardRequests, registerOfficialCardRoute } from './taskCards.js';
+import { registerScheduledOfficial, FEISHU_CARD_REPLY_FEATURE, createCardReplySender, createOfficialCardRequests, registerOfficialCardRoute } from './taskCards.js';
 import { receiveTaskCard, type CardCaller } from '../im/feishu/taskCards.js';
-import { HOOK_FEATURE_FEISHU_CARDS, makeFeishuCardReceipt } from '@cindy/slack-hook-protocol';
+import { HOOK_FEATURE_FEISHU_BOUND_CARD, HOOK_FEATURE_FEISHU_CARDS, makeFeishuCardReceipt } from '@cindy/slack-hook-protocol';
 /**
  * hook-control/manager.ts
  * ---------------------------------------------------------------------------
@@ -912,6 +912,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       HOOK_FEATURE_FEISHU_FINAL_OPS,
       HOOK_FEATURE_FEISHU_CARDS,
       FEISHU_CARD_REPLY_FEATURE,
+      HOOK_FEATURE_FEISHU_BOUND_CARD,
       HOOK_FEATURE_IM_QUESTIONS,
     ],
 
@@ -2671,6 +2672,40 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       // transportReady 已保证 lane 非空(neutral 帧不会带 null lane 走到这里)
       if (lane !== null) {
         handleProviderBindStatus(lane, msg.payload, msg.type === 'provider.bind.state');
+        if (expectedProvider === 'feishu') registerScheduledOfficial((sessionId, directory, link) => {
+          const connection = dispatchId('feishu');
+          const conversation = () => dispatcher?.boundFeishuConversation?.(connection, sessionId, directory, link);
+          const bound = conversation();
+          const key = bound?.key;
+          const identity = key && feishuLaneIdentityOf(key);
+          if (!key || !identity) return;
+          const binding = confirmedLaneBindings(lane).find(row =>
+            row.scopeId === identity.appId && row.principalId === identity.openId);
+          if (!binding?.bindingId) return;
+          const generation = accountGeneration;
+          const route = { channel: 'official' as const, scopeId: identity.appId, respondent: identity.openId,
+            bindingId: binding.bindingId, conversation: key, group: key.startsWith('feishu:topic:'),
+            companion: store.get().companionBotIds?.feishu ?? null, companionGeneration: store.get().feishuCardGeneration };
+          const assertCurrent = () => {
+            if (!accountActive || generation !== accountGeneration || lane.status !== 'connected' ||
+                lane.awaitingStateSnapshot || !laneCapabilityReady(lane)) throw new Error('CARD_CONNECTION_UNAVAILABLE');
+            const live = conversation();
+            if (live?.key !== key || live.generation !== bound.generation || route.companionGeneration !== store.get().feishuCardGeneration ||
+                route.companion !== (store.get().companionBotIds?.feishu ?? null) ||
+                !confirmedLaneBindings(lane).some(b => b.scopeId === identity.appId && b.principalId === identity.openId &&
+                  b.bindingId === route.bindingId)) throw new Error('CARD_ROUTE_CHANGED');
+          };
+          const transmit = (frame: HookMessage) => { assertCurrent(); return lane.transport?.send(frame) ?? false; };
+          return { route, botName: binding.scopeName ?? undefined, bindingGeneration: bound.generation, caller: requestId => ({ route, requestId, assertCurrent, apply: (_row, req) => {
+            assertCurrent();
+            if (!lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_CARDS) ||
+                (req.op === 'create' && !lane.serverFeatures.includes(HOOK_FEATURE_FEISHU_BOUND_CARD))) throw new Error('CARD_SCHEDULE_UNSUPPORTED');
+            return req.op === 'create' ? cardReplies.createBound(route, req, transmit) : cardRequests.send(req, transmit, true);
+          } }), sendText: (text, id, check) => cardReplies.send({ route }, text, id, frame => {
+            if (!lane.serverFeatures.includes(FEISHU_CARD_REPLY_FEATURE)) throw new Error('CARD_UNSUPPORTED');
+            return transmit(frame);
+          }, check) };
+        });
         if (expectedProvider === 'feishu') registerOfficialCardRoute(row => {
           const assertCurrent = () => {
             if (!accountActive || lane.status !== 'connected' || lane.awaitingStateSnapshot || !laneCapabilityReady(lane) ||
