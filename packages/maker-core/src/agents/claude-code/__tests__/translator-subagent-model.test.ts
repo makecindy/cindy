@@ -64,10 +64,11 @@ async function collect(queue: ReturnType<typeof createAsyncQueue<AgentEvent>>): 
 describe('Claude Code request context at settlement', () => {
   it.each([
     { streamFirst: false, missingInputs: false, childLast: false, expected: 498069 },
+    { streamFirst: false, missingInputs: false, childLast: false, omitResultCache: true, expected: 498069 },
     { streamFirst: true, missingInputs: true, childLast: false, expected: 0 },
-    { streamFirst: true, missingInputs: false, childLast: true, expected: 429872 },
-  ])('keeps the last parent prompt through result ($streamFirst/$missingInputs/$childLast)', async ({
-    streamFirst, missingInputs, childLast, expected,
+    { streamFirst: true, missingInputs: false, childLast: true, expected: 429972 },
+  ])('keeps the last parent prompt through result %#', async ({
+    streamFirst, missingInputs, childLast, omitResultCache, expected,
   }) => {
     const ctx = createCtx();
     const queue = createAsyncQueue<AgentEvent>();
@@ -76,7 +77,7 @@ describe('Claude Code request context at settlement', () => {
       const last = index === 2;
       const parent = last && childLast ? 'tool-1' : null;
       const usage = missingInputs ? { output_tokens: 1 } : {
-        input_tokens: input, output_tokens: 1, cache_read_input_tokens: last ? 497792 : 0,
+        input_tokens: input, output_tokens: 1, cache_read_input_tokens: last ? 497792 : 100,
       };
       const content = last ? [{ type: 'text', text: 'ok' }]
         : [{ type: 'tool_use', id: `tool-${index}`, name: 'lookup', input: {} }];
@@ -94,7 +95,10 @@ describe('Claude Code request context at settlement', () => {
       ] } });
     }
     expect(ctx.tracker.snapshot().contextTokens).toBe(expected);
-    const usage = { input_tokens: 855149, output_tokens: 3, cache_read_input_tokens: 497792 };
+    const usage = {
+      input_tokens: 855149, output_tokens: 3,
+      ...(omitResultCache ? {} : { cache_read_input_tokens: 497992 }),
+    };
     send({ type: 'result', result: 'ok', usage });
     const events = await collect(queue);
     expect(events.find(event => event.type === 'done')?.data).toMatchObject({ usage });
