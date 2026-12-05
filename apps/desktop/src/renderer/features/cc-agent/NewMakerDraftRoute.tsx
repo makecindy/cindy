@@ -7030,6 +7030,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       if (sendInFlightRef.current || directoryRecoveryRef.current?.isSelecting()) return false;
       const clientCommand = window.electronAPI?.hostClientMode
         ? matchWindowSlashCommandName(message) : null;
+      let selectedAgentCommand: UnifiedCommand | undefined;
       if (clientCommand) {
         const page = activeDraftPage.current;
         const owner = getDataOwnerGeneration();
@@ -7042,17 +7043,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 skipAgentSkills: !!effectiveRemoteHostId ||
                   (!!activePluginEngine?.engine.deviceId &&
                     activePluginEngine.engine.deviceId !== effectiveDeviceLinkDeviceId),
+                ...(opts?.selectedSlashCommand ? { forceReload: true } : {}),
                 ...(activePluginEngine ? { skipAgentCommands: true, pluginEngineSkills: true } : {}),
               }, effectiveDeviceLinkDeviceId ?? undefined).catch(() => [])
             : [];
           if (!isCurrent()) return false;
-          if (!findSelectedWindowCollision(clientCommand, opts?.selectedSlashCommand, commands)) {
+          selectedAgentCommand = findSelectedWindowCollision(clientCommand, opts?.selectedSlashCommand, commands);
+          if (!selectedAgentCommand) {
             if (clientCommand !== 'help') {
               await tryHandleNavigationCommand(message, { navigate, t, isNavigationCurrent: isCurrent });
               return false;
             }
             setDraftHelp({ owner, commands: commandsForHelpCard(commands) });
-            return commands.some((command) => command.kind === 'desktop' && command.name === 'help');
+            return false;
           }
         } finally {
           markSendInFlight(false);
@@ -7850,6 +7853,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             setPending(remoteSessionId, {
               text: message,
               builtInSkillIntent: currentBuiltInSkillIntent(),
+              ...(selectedAgentCommand ? { selectedSlashCommand: selectedAgentCommand } : {}),
               files: rehydratedFiles,
               mentions,
               ...(shouldEnableCollab
@@ -8684,6 +8688,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               setPending(newSession.id, {
                 text: message,
                 builtInSkillIntent: currentBuiltInSkillIntent(),
+                ...(selectedAgentCommand ? { selectedSlashCommand: selectedAgentCommand } : {}),
                 files: rehydratedFiles,
                 mentions,
                 ...(opts?.quotesEncoded ? { quotesEncoded: true } : {}),

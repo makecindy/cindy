@@ -176,9 +176,10 @@ function setup(options: {
     sessionNavigationVersionRef: { current: 0 }, canNavigateSession: true, navigationMode: 'route',
   };
   Object.assign(environment, { getHelpCommandsSnapshot: runInNewContext(catalogCode, environment) });
-  Object.assign(environment, { maybeDispatchDesktopSlashCommand: runInNewContext(slashCode, environment) });
+  const dispatchPendingSlash = runInNewContext(slashCode, environment);
+  Object.assign(environment, { maybeDispatchDesktopSlashCommand: dispatchPendingSlash });
   const send = bindSend(environment);
-  return { send, auth, storeSend, dispatchCommand, insertSystemCard, recordRebalance, order, loadAllCommands: environment.loadAllCommands, getStoreOpts: () => storeOpts };
+  return { send, auth, storeSend, dispatchCommand, dispatchPendingSlash, insertSystemCard, recordRebalance, order, loadAllCommands: environment.loadAllCommands, getStoreOpts: () => storeOpts };
 }
 
 // PR #10998 P1: execute the real send callback and catalog resolver while the
@@ -232,6 +233,24 @@ it.each(['withdrawn', 'current', 'not selected'] as const)(
     }
   },
 );
+
+it.each([false, true])('does not dispatch Desktop /help after an explicit first-message Skill choice (available=%s)', async (available) => {
+  vi.stubGlobal('electronAPI', { hostClientMode: true });
+  const skill = { kind: 'agent-skill', name: 'help', source: 'skill', path: '/fixture/help/SKILL.md' } as const;
+  const help = { kind: 'desktop', name: 'help', description: '' } as const;
+  const { dispatchPendingSlash, dispatchCommand, loadAllCommands } = setup({
+    proceed: true, cachedCommands: [help, skill],
+    slashCatalog: Promise.resolve(available ? [help, skill] : [help]),
+  });
+
+  await expect(dispatchPendingSlash('/help', [], { selectedSlashCommand: skill })).resolves.toEqual({
+    handled: !available, accepted: false, message: '/help',
+  });
+  expect(loadAllCommands).toHaveBeenCalledExactlyOnceWith(
+    'claude-code', '/repo', expect.objectContaining({ forceReload: true, sessionId: 'session-1' }), null,
+  );
+  expect(dispatchCommand).not.toHaveBeenCalled();
+});
 
 // PR #10998 / discussion 4609117751: execute the real send callback and navigation
 // handler. The /help test only covered broadcast commands, not renderer-owned

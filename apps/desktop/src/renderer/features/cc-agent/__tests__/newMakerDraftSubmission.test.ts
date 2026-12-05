@@ -749,6 +749,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
       hostClientMode: true,
       slashCatalog: [{ kind: 'desktop', name: 'help', description: 'Help' }],
     });
+    expect(result.accepted).toBe(false);
     expect(result.environment.setDraftHelp).toHaveBeenCalledExactlyOnceWith({
       owner: { dataOwnerId: 'fixture' },
       commands: [{ name: 'help', description: 'Help', source: 'desktop' }],
@@ -778,6 +779,13 @@ describe('homepage submission to Main admission and first-message handoff', () =
     });
     expect(result.ipcCreate).toHaveBeenCalledTimes(available ? 1 : 0);
     expect(result.environment.setDraftHelp).toHaveBeenCalledTimes(available ? 0 : 1);
+    if (available) {
+      expect(result.setPending).toHaveBeenCalledExactlyOnceWith(
+        'created', expect.objectContaining({ text: '/help', selectedSlashCommand: helpSkill }),
+      );
+    } else {
+      expect(result.setPending).not.toHaveBeenCalled();
+    }
   });
 
   // A palette-picked Agent must not own a longer name or a manually restored

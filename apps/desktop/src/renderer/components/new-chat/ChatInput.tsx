@@ -2690,10 +2690,11 @@ export function ChatInput({
         }
         return false;
       },
-      handlePaste(view, event) {
+      handlePaste(view, event, slice) {
         if (composerMutationLockedRef.current) return true;
-        const leadingSlash = view.state.doc.textContent.startsWith('/') ||
-          (!view.state.doc.textContent && event.clipboardData?.getData('text/plain').startsWith('/'));
+        const pastedStart = slice.content.firstChild?.textContent;
+        const leadingSlash = (view.state.selection.from <= 1 && pastedStart
+          ? pastedStart : view.state.doc.textContent).startsWith('/');
         onComposerTypingRef.current?.(leadingSlash);
         // Intercept clipboard file/folder/image. Three sources to handle,
         // matching the onDrop logic below:

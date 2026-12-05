@@ -4643,6 +4643,7 @@ function CCAgentSessionContent({
       options?: {
         allowDesktopDispatch?: boolean;
         builtInSkillIntent?: BuiltInSkillDraftIntent;
+        selectedSlashCommand?: UnifiedCommand;
         piRuntimeRetryDelaysMs?: readonly number[];
         workingDirOverride?: string;
         preparePiRuntime?: () => Promise<void>;
@@ -4668,6 +4669,16 @@ function CCAgentSessionContent({
           return { handled: true, accepted: false, message };
         }
         return { handled: false, accepted: false, message: rewritten };
+      }
+      if (window.electronAPI?.hostClientMode && options?.selectedSlashCommand) {
+        const name = matchWindowSlashCommandName(message);
+        const owner = getDataOwnerGeneration();
+        const commands = name ? await getHelpCommandsSnapshot(true) : [];
+        const selected = name && findSelectedWindowCollision(name, options.selectedSlashCommand, commands);
+        if (!selected || !isDataOwnerGenerationCurrent(owner)) {
+          return { handled: true, accepted: false, message };
+        }
+        return { handled: false, accepted: false, message: rewriteAgentSkillInvocationForDispatch(message, selected) };
       }
       const slashMatch = message.match(/^\/(\S+)(?:\s+(.*))?$/s);
       const leading =
@@ -6431,6 +6442,7 @@ function CCAgentSessionContent({
         let pendingText = pending.text;
         const slashDispatch = await maybeDispatchDesktopSlashCommand(pending.text, pending.files, {
           builtInSkillIntent: pending.builtInSkillIntent,
+          selectedSlashCommand: pending.selectedSlashCommand,
           piRuntimeRetryDelaysMs: PI_RUNTIME_SKILL_RETRY_DELAYS_MS,
         });
         if (!isDataOwnerGenerationCurrent(handoffOwner)) return;
