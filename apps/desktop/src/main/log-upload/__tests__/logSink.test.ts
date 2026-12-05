@@ -237,3 +237,192 @@ describe('sendLogs', () => {
       error: 'getaddrinfo ENOTFOUND' });
   });
 });
+
+/**
+ * 测试价值（崩溃按锚点优先发批回归锁）
+ * - 生产入口与可观察结果：经 `splitBatches` / `sendLogs` 构造并发送 SLS web-tracking 批次，
+ *   验证崩溃上报第 1 批即送达崩溃现场且每批内部保持时间正序，中途失败仍判 `ok: false` 止步；
+ *   手动无锚点路径与非法锚点／时间戳保持原有顺序不丢记录。
+ * - Bug／规则依据：生产崩溃巡检（GLOBAL-5E3W-ZG6M / CN-PVNJ-RCKQ / GLOBAL-NFPC-VHPF 等）
+ *   暴露旧实现按最旧时间正序发批导致 `crash-immediate` 退出前与 `crash-backfill` 中途失败时
+ *   崩溃现场 0 条送达；同时锁住 `docs/dev-rules/log-upload-and-redaction.md` §1.3 部分成功仍判失败不变量。
+ * - 现有覆盖缺口：相邻 `logSink.test.ts` 用例仅用 `reason: 'manual'`，未验证崩溃锚点优先发批、
+ *   多锚点覆盖与末批仅 1 条崩溃记录时第 1 批是否带足崩溃现场。
+ * - 最小失败输入：`MAX_LOGS_PER_BATCH * 2 + 1` 条时间正序日志（末条为崩溃现场），单锚点或双锚点，
+ *   第 2 批返回 503；修复前第 1 批全是最早历史记录、崩溃现场 0 条。
+ * - tier：unit（纯内存 `fetchImpl` fake，无 I/O 与真实等待，单文件 < 5s）。
+ */
+describe('崩溃锚点优先发批', () => {
+  function recordAt(tsMs: number, msg: string): UploadRecord {
+    return {
+      ts: new Date(tsMs).toISOString(),
+      level: 'info',
+      src: 'main',
+      scope: 'lifecycle',
+      msg,
+    };
+  }
+
+  function sentPayloads(fetchImpl: ReturnType<typeof vi.fn>): Array<{
+    logs: Array<Record<string, string>>;
+    rawBody: string;
+    headers: Record<string, string>;
+  }> {
+    return fetchImpl.mock.calls.map(([, init]) => {
+      const request = init as RequestInit;
+      const rawBody = request.body as string;
+      const parsed = JSON.parse(rawBody) as { __logs__: Array<Record<string, string>> };
+      return {
+        logs: parsed.__logs__,
+        rawBody,
+        headers: request.headers as Record<string, string>,
+      };
+    });
+  }
+
+  it('单锚点（crash-immediate / meta.crashAtMs）：第 1 批即装满最靠近崩溃的 500 条且批内保持时间正序', async () => {
+    const baseMs = Date.parse('2026-12-04T00:00:00.000Z');
+    const total = MAX_LOGS_PER_BATCH * 2 + 1; // 1001 条：旧逻辑末批仅 1 条、第 0 批全是 8h 前旧日志
+    const records = Array.from({ length: total }, (_, i) =>
+      recordAt(baseMs + i * 30_000, i === total - 1 ? 'CRASH-FATAL-LINE' : `rec-${i}`),
+    );
+    const crashAtMs = baseMs + (total - 1) * 30_000 + 500;
+    const fetchImpl = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(
+      async () => okResponse(),
+    );
+
+    const result = await sendLogs(
+      { fetchImpl },
+      TARGET,
+      { ...META, reason: 'crash-immediate', crashToken: '4516e779f7ac', crashAtMs },
+      records,
+    );
+
+    expect(result).toEqual({ ok: true, batches: 3, records: total });
+    const payloads = sentPayloads(fetchImpl);
+    expect(payloads).toHaveLength(3);
+
+    // 第 1 批必须满载最靠近崩溃的 500 条（索引 501..1000），包含 CRASH-FATAL-LINE，且批内时间正序
+    expect(payloads[0].logs).toHaveLength(MAX_LOGS_PER_BATCH);
+    expect(payloads[0].logs[0].msg).toBe('rec-501');
+    expect(payloads[0].logs[MAX_LOGS_PER_BATCH - 1].msg).toBe('CRASH-FATAL-LINE');
+    for (let i = 1; i < payloads[0].logs.length; i += 1) {
+      expect(Date.parse(payloads[0].logs[i].ts)).toBeGreaterThanOrEqual(
+        Date.parse(payloads[0].logs[i - 1].ts),
+      );
+    }
+
+    // 第 2 批为次近的 500 条（索引 1..500），第 3 批为最远的 1 条（索引 0）
+    expect(payloads[1].logs[0].msg).toBe('rec-1');
+    expect(payloads[1].logs[MAX_LOGS_PER_BATCH - 1].msg).toBe('rec-500');
+    expect(payloads[2].logs.map((l) => l.msg)).toEqual(['rec-0']);
+
+    // 每批 x-log-bodyrawsize 仍精确等于 UTF-8 字节数
+    for (const p of payloads) {
+      expect(p.headers['x-log-bodyrawsize']).toBe(String(Buffer.byteLength(p.rawBody, 'utf8')));
+    }
+  });
+
+  it('多锚点（crash-backfill）：第 1 批同时优先送达各崩溃锚点现场，不因 meta.crashAtMs 只含最早一次而遗漏', async () => {
+    const baseMs = Date.parse('2026-12-04T00:00:00.000Z');
+    const total = MAX_LOGS_PER_BATCH * 3; // 1500 条
+    const crashAIdx = 250;
+    const crashBIdx = 1250;
+    const records = Array.from({ length: total }, (_, i) => {
+      const msg =
+        i === crashAIdx ? 'CRASH-A-SCENE' : i === crashBIdx ? 'CRASH-B-SCENE' : `rec-${i}`;
+      return recordAt(baseMs + i * 10_000, msg);
+    });
+    const anchorA = baseMs + crashAIdx * 10_000;
+    const anchorB = baseMs + crashBIdx * 10_000;
+    const fetchImpl = vi.fn<(input: string, init?: RequestInit) => Promise<Response>>(
+      async () => okResponse(),
+    );
+
+    const result = await sendLogs(
+      { fetchImpl },
+      TARGET,
+      { ...META, reason: 'crash-backfill', crashToken: 'tok-a', crashAtMs: anchorA },
+      records,
+      { anchors: [anchorA, anchorB] },
+    );
+
+    expect(result).toEqual({ ok: true, batches: 3, records: total });
+    const payloads = sentPayloads(fetchImpl);
+    const batch0Msgs = payloads[0].logs.map((l) => l.msg);
+    expect(batch0Msgs).toContain('CRASH-A-SCENE');
+    expect(batch0Msgs).toContain('CRASH-B-SCENE');
+    // 批内仍维持时间正序（A 在 B 之前）
+    expect(batch0Msgs.indexOf('CRASH-A-SCENE')).toBeLessThan(batch0Msgs.indexOf('CRASH-B-SCENE'));
+    for (let i = 1; i < payloads[0].logs.length; i += 1) {
+      expect(Date.parse(payloads[0].logs[i].ts)).toBeGreaterThanOrEqual(
+        Date.parse(payloads[0].logs[i - 1].ts),
+      );
+    }
+  });
+
+  it('第 2 批中断（503）：第 1 批已送达崩溃现场，仍立刻止步并返回 ok: false 保留待补传标记', async () => {
+    const baseMs = Date.parse('2026-12-04T00:00:00.000Z');
+    const total = MAX_LOGS_PER_BATCH * 3;
+    const records = Array.from({ length: total }, (_, i) =>
+      recordAt(baseMs + i * 10_000, i === total - 1 ? 'CRASH-FATAL-LINE' : `rec-${i}`),
+    );
+    const crashAtMs = baseMs + (total - 1) * 10_000;
+    const fetchImpl = vi
+      .fn<(input: string, init?: RequestInit) => Promise<Response>>()
+      .mockResolvedValueOnce(okResponse(200))
+      .mockResolvedValueOnce(okResponse(503))
+      .mockResolvedValue(okResponse(200));
+
+    const result = await sendLogs(
+      { fetchImpl },
+      TARGET,
+      { ...META, reason: 'crash-backfill', crashToken: 'tok-1', crashAtMs },
+      records,
+      { anchors: [crashAtMs] },
+    );
+
+    expect(result).toEqual({
+      ok: false,
+      batches: 1,
+      sentRecords: MAX_LOGS_PER_BATCH,
+      status: 503,
+    });
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    const payloads = sentPayloads(fetchImpl);
+    expect(payloads[0].logs.some((l) => l.msg === 'CRASH-FATAL-LINE')).toBe(true);
+  });
+
+  it('无有效锚点（manual 或全 NaN/Infinity）与含无效时间戳记录：顺序清晰且不丢记录', () => {
+    const baseMs = Date.parse('2026-12-04T00:00:00.000Z');
+    const records = Array.from({ length: MAX_LOGS_PER_BATCH + 2 }, (_, i) =>
+      recordAt(baseMs + i * 1000, `rec-${i}`),
+    );
+
+    // 无锚点（manual）与全非法锚点：严格保留输入顺序（最早批在前）
+    const manualBatches = splitBatches(records, META.uploadCode);
+    const invalidAnchorBatches = splitBatches(records, META.uploadCode, [
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ]);
+    expect(manualBatches[0][0].msg).toBe('rec-0');
+    expect(manualBatches[1][0].msg).toBe(`rec-${MAX_LOGS_PER_BATCH}`);
+    expect(invalidAnchorBatches).toEqual(manualBatches);
+
+    // 混合无效 ts 记录：有效崩溃现场先发，无效 ts 排最后且不丢
+    const mixed: UploadRecord[] = [
+      { ts: 'not-a-timestamp', level: 'info', src: 'main', scope: 'lifecycle', msg: 'bad-ts-1' },
+      ...Array.from({ length: MAX_LOGS_PER_BATCH }, (_, i) =>
+        recordAt(baseMs + (i + 1) * 1000, `valid-${i}`),
+      ),
+      { ts: '', level: 'info', src: 'main', scope: 'lifecycle', msg: 'bad-ts-2' },
+    ];
+    const mixedBatches = splitBatches(mixed, META.uploadCode, [
+      baseMs + MAX_LOGS_PER_BATCH * 1000,
+    ]);
+    expect(mixedBatches).toHaveLength(2);
+    expect(mixedBatches[0]).toHaveLength(MAX_LOGS_PER_BATCH);
+    expect(mixedBatches[0][MAX_LOGS_PER_BATCH - 1].msg).toBe(`valid-${MAX_LOGS_PER_BATCH - 1}`);
+    expect(mixedBatches[1].map((l) => l.msg)).toEqual(['bad-ts-1', 'bad-ts-2']);
+  });
+});

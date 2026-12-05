@@ -1,3 +1,4 @@
+import { wallpaperPlaylist } from '../wallpaper-playlist-store';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -194,6 +195,13 @@ describe('terminal appearance overrides', () => {
     expect(JSON.parse(fs.readFileSync(file, 'utf8')).customizedKeys).toBeUndefined();
     await writeAppearanceSettingsPatch(appearanceResetPatch(['uiFamily', 'uiSize', 'wallpaperId']));
     expect(appearanceService.read()).toMatchObject({ uiFamily: 'Helvetica', uiSize: 20, wallpaperId: 'custom' });
+    const themeUrl = appearanceService.read().customWallpaperUrl;
+    await wallpaperPlaylist.writePatchAtomic({ entries: [{ key: 'dune-dawn', name: '' }], current: 'dune-dawn' });
+    expect(appearanceService.read()).toMatchObject({ wallpaperId: 'dune-dawn', singleWallpaperUrlDuringPlaylist: '' });
+    expect(appearanceService.read().customizedKeys).not.toContain('wallpaperId');
+    await writeAppearanceSettingsPatch(appearanceResetPatch(['wallpaper']));
+    expect(appearanceService.read()).toMatchObject({ wallpaperId: 'custom', customWallpaperUrl: themeUrl });
+    expect(wallpaperPlaylist.readStrict().current).toBeNull();
     const snapshot = appearanceService.snapshot();
     expect(Object.isFrozen(snapshot.settings.reading)).toBe(true);
     const wallpaperUrl = snapshot.settings.customWallpaperUrl!;

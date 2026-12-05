@@ -22,11 +22,13 @@ export interface McpDuplicatePreferencesPorts {
   readCustomMcpToken: (mcpId: string) => string | null;
   getBuiltinMcpServerNames: () => string[];
   listRegistrableCustomMcpServers: ReturnType<typeof import('../mcp-integrations/custom-mcp-registry.js').createCustomMcpRegistry>['listRegistrableCustomMcpServers'];
+  /** Optional write guard (e.g. Node Host profileHold) re-checked inside the atomic file lock. */
+  assertWritable?: () => void;
 }
 
 /** One instance per launcher; the former module state lives in it. */
 export function createMcpDuplicatePreferences(ports: McpDuplicatePreferencesPorts) {
-const { app, readCustomMcpToken, getBuiltinMcpServerNames, listRegistrableCustomMcpServers } = ports;
+const { app, readCustomMcpToken, getBuiltinMcpServerNames, listRegistrableCustomMcpServers, assertWritable } = ports;
 
 
 const store = createOverrideSettingsFile<{ choices: Record<string, McpDuplicateChoice> }>({
@@ -44,6 +46,7 @@ const store = createOverrideSettingsFile<{ choices: Record<string, McpDuplicateC
   logLoadedValue: false,
   logReadErrorDetails: false,
   maxBytes: 1024 * 1024,
+  assertWritable,
 });
 
 function listMcpDuplicates(input?: { env: NodeJS.ProcessEnv; workingDir?: string }) {
@@ -71,6 +74,7 @@ async function saveMcpDuplicateChoice(id: string, choice: McpDuplicateChoice | n
   const related = groupMcpDuplicateConnections(report.connections)
     .find(group => group.some(pair => pair.id === id))!;
   await store.updateAtomic(current => {
+    assertWritable?.();
     if (owner !== activeOwnerScopeKey()) throw new Error('MCP preference owner changed');
     const choices = { ...current.value.choices };
     for (const pair of related) {

@@ -220,8 +220,8 @@ export function buildCompactionStormTerminalError(opts: {
   const elapsedS = Math.round(opts.elapsedMs / 1000);
   const head =
     `Codex kept compacting the context without making progress — ` +
-    `${opts.ineffectiveCount} compactions over ${elapsedS}s, each leaving about ` +
-    `${opts.contextTokens} input tokens behind, so compaction cannot recover this turn. ` +
+    `${opts.ineffectiveCount} compactions over ${elapsedS}s; the latest reported input size was about ` +
+    `${opts.contextTokens} tokens. ` +
     `It was interrupted automatically to stop the loop.`;
   if (opts.switchedModel) {
     return {
@@ -237,7 +237,7 @@ export function buildCompactionStormTerminalError(opts: {
   return {
     reason: COMPACTION_STORM_REASON,
     message:
-      `${head}\nThe bulk of the context is the system prompt and tool definitions, ` +
-      `which compaction cannot shrink. Start a new task to continue.`,
+      `${head}\nCompaction did not sufficiently reduce the reported context size. ` +
+      `The cause has not been determined.`,
   };
 }

@@ -1285,6 +1285,12 @@
       "settings": "操持",
       "sound": "声",
       "showConnectionInfo": "于画面显连线之讯",
+      "connectionRoute": "择路",
+      "routeAuto": "自动",
+      "routeDirect": "直连",
+      "routeRelay": "中继",
+      "connectionRouteHint": "自动依网路情形择路；跨境直连滞涩时可改走中继。",
+      "connectionRouteRelayUnavailable": "今网路未设中继，已自退为直连。",
       "fullscreen": "满屏",
       "exitFullscreen": "出满屏",
       "fps": "帧率",
@@ -1864,7 +1870,7 @@
       "deviceOnline": "在线",
       "deviceBusy": "忙",
       "deviceSeen": "{{time}}在线",
-      "devicesRemoteSettings": "远程操控之设",
+      "devicesManage": "理设备",
       "gateTitle": "登门后观余量",
       "gateBody": "于 Cindy 中登门，或择「略登门」，此处即显订阅余量与今日耗用。",
       "settings": "掌理",
@@ -2454,6 +2460,24 @@
         "aria": "易差事列表之显式"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "壁纸轮显",
+          "import": "添本机图影",
+          "add": "添内置壁纸",
+          "current": "今所示",
+          "remove": "移除",
+          "next": "下一幅",
+          "stop": "止轮显",
+          "order": "次序",
+          "sequence": "依次",
+          "random": "随机",
+          "trigger": "更替之时",
+          "manual": "手更",
+          "interval": "定时",
+          "startup": "启时",
+          "minutes": "间隔（分）",
+          "error": "壁纸之列未能更新。"
+        },
         "title": "壁纸",
         "description": "为全应用择 Cindy 之景、自家之图或影，与主题各自独立。",
         "reset": "复预设",
@@ -3267,17 +3291,21 @@
         "localHint": "未登门时不用 Cindy 名籍服务；请连支持实时 ASR 之服务，并设独立语音凭证。",
         "ariaLabel": "择语音服务来源",
         "options": {
-          "cindy": "Cindy 官方服务",
-          "byok": "自定语音服务"
+          "cindy": "Cindy 默认",
+          "byok": "自定"
         },
         "optionDescriptions": {
           "cindy": "用 Cindy 名籍之登门状态，无须设任何密钥",
-          "byok": "用具 ASR 之能之服务及其独立语音凭证"
+          "byok": "自择 Cindy AI 模型或自备实时 ASR 服务",
+          "cindyWithModel": "今用 {{model}} · 无须配钥"
         },
         "asr": {
           "label": "辨声模型",
           "hint": "语音转文字所用之 ASR 模型。",
-          "ariaLabel": "择语音识别模型"
+          "ariaLabel": "择语音识别模型",
+          "byokGroup": "自备服务（BYOK）",
+          "cindyModel": "{{model}} · Cindy AI 网关",
+          "cindyModelWithPrice": "{{model}} · 约 {{price}} / 分"
         },
         "connectionTest": {
           "action": "试连接",
@@ -3352,7 +3380,8 @@
           "codexRealtimeUnsupported": "Codex 登门不可用于实时语音识别，请择受支持之 ASR 服务。"
         },
         "manageProviders": "往模型供方",
-        "reset": "复预设"
+        "reset": "复预设",
+        "activeDefaultHint": "今用 {{model}} · Cindy 自为择优更替默认听写模型，无须配钥。"
       },
       "historyToggle": {
         "show": "展近期历史",
@@ -3687,7 +3716,19 @@
         },
         "realtimeModel": {
           "label": "实时语音模型",
-          "hint": "供双工实时语音对谈之用。"
+          "hint": "供双工实时语音对谈之用。",
+          "tiers": {
+            "standard": "预设（标准档）",
+            "pro": "高质（Pro 档）",
+            "custom": "自定",
+            "customHint": "择 Cindy AI 或自设之兼容实时语音模型"
+          },
+          "tierOptionWithPrice": "{{model}} · 约 {{price}} / 分",
+          "tierActiveHint": "今用 {{model}}",
+          "tierActiveHintWithPrice": "今用 {{model}} · 约 {{price}} / 分，按实用计费",
+          "customModelLabel": "自定模型",
+          "customModelHint": "可择 Cindy AI 明列之兼容实时语音模型，或自设之供应商模型。",
+          "byokGroup": "自配模型（BYOK）"
         },
         "speechModel": {
           "label": "语音合成模型",
@@ -6595,6 +6636,11 @@
           "action": "新之",
           "updating": "方更新…",
           "installing": "取下已毕，方安装…",
+          "autoUpdated": "已自行更新至 v{{version}}",
+          "permissionNotice": {
+            "title": "代操此机须重新授权",
+            "body": "cua-driver 已自行更新至 v{{version}}，macOS 须重新授权，方可续操此机。点此往规制。"
+          },
           "toast": {
             "success": "cua-driver 已至最新，本姑娘办事，君放心。",
             "failed": "cua-driver 更新未成，请稍后再试"
@@ -9266,6 +9312,10 @@
         "shortcut": "预设之键与「{{name}}」相冲而避让，点右可另定",
         "voice": "预设之键与声入捷径相冲而避让，点右可另定"
       },
+      "openCompanion": {
+        "label": "启同伴之谈",
+        "description": "启此同伴主谈，置游标于书讯处。"
+      },
       "quickSwitchRange": {
         "label": "速赴第 1–9 可见差事",
         "description": "长按修饰键显侧栏序号，展之可逐项自定或除",
@@ -9277,6 +9327,10 @@
         "terminalPreferCtrl": {
           "label": "内置终端优先受 Ctrl 捷径",
           "description": "焦点在终端时，留 Shell、Vim、Tmux 之 Ctrl+B/C/E/K/N/F/R 等键，独留 Ctrl+` 以出。"
+        },
+        "vimMode": {
+          "label": "Vim 之法",
+          "description": "非书写时或输入框常态下，按 f 显可点击处之捷径标；于谈话输入框按 Esc 入常态，行 w/b/e/$/^/d/y/c 诸法。"
         },
         "voiceInput": {
           "label": "声入捷径",
@@ -11052,6 +11106,7 @@
         "identity": "目录身分需查",
         "conflict": "尚有未解之合并冲突",
         "submodule": "含已启用之 Git 子模块",
+        "missing": "Git 信息已失",
         "failed": "回收未能毕",
         "pending": "已入队列"
       },
@@ -13500,7 +13555,10 @@
         "label": "点名同伴",
         "allBots": "诸同伴",
         "groupBuddyTag": "群中同伴",
-        "allBotsHint": "仅同伴"
+        "allBotsHint": "仅同伴",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "启私谈",
+        "copyName": "录其名"
       },
       "composer": {
         "label": "群议之讯",
@@ -14703,6 +14761,7 @@
         "add": "增实时声模型",
         "off": "用语音合成",
         "proTitle": "实时语音·上阶",
+        "estimatedPerMinute": "约每分钟 {{price}}",
         "standardCostHint": "常阶应答迅捷而费省，通常约每分钟 {{price}}（按实际 token 用量计费，随对话疏密与时长浮动）。",
         "proCostHint": "上阶（Pro）听辨解意尤精，通常约每分钟 {{price}}（按实际 token 用量计费，单价高于常阶，随对话疏密与时长浮动）。",
         "standardOptionHint": "通常约每分钟 {{price}} · 常阶，应答迅捷、按实耗计费",
@@ -14808,6 +14867,7 @@
         "quota": "限额或余资不足，请察供方账户或易他模型。",
         "send": "此讯未获接收，文已留。",
         "speech": "回复朗读未成，文字回复仍留言谈中。",
+        "guideOutdated": "模型之语音设置已变，请开启语音设置再试。",
         "speechTimeout": "声应逾时"
       },
       "voiceIdHint": "填该供方名籍可用之音色 ID。",
@@ -15925,6 +15985,7 @@
           "companionDmNew": "此处与同伴共一长久差事，记录与记忆皆存。欲理上下文，请于 Cindy 重启同伴。",
           "newConversation": "已开新言谈。",
           "unknownCommand": "未识之令。发 /help 以观可用之令。",
+          "queueExpired": "[{{receivedAt}}] 此微信消息候三十分钟，犹未办理。请重发消息及附件。",
           "overloaded": "今微信差事甚繁，请稍后再试。"
         },
         "preDispatch": {
@@ -16350,7 +16411,7 @@
         "free": "限时无偿",
         "discount": "省 {{percent}}%",
         "perMillion": "模型标准之价",
-        "fixedFx": "按定汇 1 USD = 6.7 CNY 约计",
+        "fixedFx": "按参考汇率约计",
         "subscriptionEstimate": "价值估算，非实际帐单",
         "discountedVsStandard": "折扣之中，较标准价省 {{percent}}%"
       },
@@ -17248,6 +17309,9 @@
       "directDoneToast": "已清理 {{count}} 个 worktree，释放约 {{size}}",
       "directNothingRemoved": "所选 worktree 当前不可自动清理",
       "directFailed": "清理 worktree 失败"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -17651,6 +17715,7 @@
       "failed": "图生成未成，请再试"
     },
     "errorBanner": {
+      "companionModelRequired": "请为此言谈择可用模型，或于主力电脑「规制 → 模型供方 → 智能路由 → 同伴之模型」设定后，重试原消息。",
       "codexHelperUnavailable": "此差事已启用 cindy_helper，然今不可用；差事结果或无法回传。",
       "codexHelperUnverified": "未能核实此差事之 cindy_helper 是否可用；差事结果或无法回传。",
       "requestFormatError": "应用程序所发请求格式有谬，此答未能竟。",
@@ -19162,6 +19227,7 @@
       "createSessionFailed": "开差事未成，请再试",
       "piRemoteUnsupported": "Pi 仅于此机行之，不能用 SSH 远程主机。请切至 Claude 或 Codex 以用此主机。",
       "localWorktreeCleanupPending": "前番此机 worktree 差事犹待回收，请待清理毕后再试。",
+      "worktreeTemporaryLocation": "此仓库居系统临时文件夹，旧文件时遭清除，worktree 中之改动或将遗失。长久之工，宜移置他处文件夹",
       "remoteWorktreeCleanupPending": "前番远程 worktree 犹待回收，请重连设备后再试。",
       "remoteWorktreeCleanupOpenSettings": "往收拾之处",
       "remoteWorktreeCleanup": {
@@ -19403,7 +19469,8 @@
         "running": "方行",
         "needsAttention": "候君处置",
         "done": "已毕 — 点而览之",
-        "error": "差事有谬 — 点而览之"
+        "error": "差事有谬 — 点而览之",
+        "autoContinuePending": "候自续"
       },
       "scheduleBinding": {
         "label": "已系自运",
@@ -19813,6 +19880,7 @@
           "worktreeRecycleSingleTitle": "Worktree「{{name}}」回收已停",
           "worktreeRecycleConflictDesc": "尚有未解之 Git 合并冲突，自动回收已停。请解冲突或留存目录。",
           "worktreeRecycleSubmoduleDesc": "含已启用之 Git 子模块，自动回收已停。请手动清理或留存目录。",
+          "worktreeRecycleMissingDesc": "目录之 Git 信息已失，或遭系统清理，或经移动，自动回收已停。若不复需，请手动删除，或留存目录。",
           "worktreeRecycleIdentityDesc": "目录身分需查，自动回收已停。",
           "worktreeRecycleStorageDesc": "磁盘余量或权限不足，自动回收已停。",
           "worktreeRecycleIntegrityDesc": "备份校验未过，原目录已留存待查。",
@@ -22601,7 +22669,7 @@
       "upstreamResponseIdleTimeout": "模型久无所应，此轮已自断，以免空待无期。已成之工具调用皆存，径遣下一讯即可续之。",
       "codexHistoryOversized": "图之历史过巨，未能自复。请遣「继续」，Cindy 当接续今之差事。",
       "codexHistoryOversizedRemote": "此段历史中有过巨之图，远程压缩遣之不出。请于行 Codex 之机开此差事再遣，Cindy 将自略其图而续之。",
-      "codexCompactionNotConverging": "Codex 屡压上下文，而所占不减，此轮已止，免陷循环。占其地者乃固定说明与工具定义，压缩不能去。请新开一差事续之。",
+      "codexCompactionNotConverging": "Codex 屡压上下文，而所报占用未显减，此轮已自动止，免陷循环。其因未明。",
       "codexCompactionNotConvergingModelSwitch": "Codex 屡压上下文，而所占不减，此轮已止。此差事中途易过模型，Codex 仍依易前之上下文上限而断。请易回原模型，或新开一差事再续。",
       "turnNoEventTimeout": "此轮久无进展（模型、工具与后台处理程序俱寂），已自断以免空待无期。径遣下一讯即可续之。",
       "toolUseLoopDetected": "模型重复调用工具过多，Cindy 已止此轮，以免陷无尽循环。遣新讯即可续之。",
@@ -25616,6 +25684,7 @@
     "failed": "无法读取或更新账号。请检查 CLI 登录和网络连接后重试。",
     "unreachable": "暂时连不上账号服务，无法确认登录状态。请检查网络后重试。",
     "openDirectory": "启账号目录",
+    "claudeSettingsDirectoryHint": "用户钩子，读取此目录之 settings.json。各账号目录间，Cindy 不自动同步钩子，~/.claude 亦然。",
     "openDirectoryFailed": "账号目录未能启，或已移或已删。",
     "loginAgain": "重登",
     "login": "登录",
@@ -25780,8 +25849,8 @@
       "autoBalance": "他源限额偏紧或正繁忙，故先以此分担",
       "autoBalanceQuota": "权衡余量与负载，先择此源（尚余 {{left}}%）",
       "lessBusy": "他源方有事务在行，先用此闲源",
-      "paygFallback": "订阅与共享皆暂不可用，暂以按量之源兜底",
-      "paygReserve": "按量计费之源，待他源皆不可用再启",
+      "paygFallback": "主力与备用皆不可用，乃以按量之源兜底",
+      "paygReserve": "按量之源兜底，俟主力与备用皆不可用而启",
       "standbyQuotaNeutral": "限额尚余 {{left}}%，{{reset}} 重设，今次未轮及",
       "secondaryFallback": "主力之源暂不可用或方紧，改用备用之源",
       "secondaryReserve": "备用之级，主力尚可用时姑留之",
@@ -25881,8 +25950,7 @@
       "tier": "先后层级",
       "tierAria": "「{{name}}」之先后层级",
       "tierHint": "循「主力 → 备用 → 兜底」之序择用，同级之中依限额与负载自理。",
-      "tierDefault": "常例",
-      "tierFollowSource": "从其源",
+      "sourceTierHint": "诸源初皆为主力，可各定为备用或兜底。",
       "tierOptions": {
         "primary": "主力",
         "secondary": "备用",
@@ -26316,5 +26384,37 @@
     "allow": "许远程终端",
     "allowHint": "许已登门之同名籍设备，以今系统户权于此机启交互终端。决不授于共享差事之客；闭之即断诸活跃远程终端。",
     "saveError": "未能更远程终端之设，请重试。"
+  },
+  "vimium": {
+    "hintsOverlayAria": "捷径导引标",
+    "help": {
+      "title": "Vim 捷径一览",
+      "footerHint": "按 ? 或 Esc 阖之；常态下按 Enter 仍可发讯。",
+      "groups": {
+        "navigation": "捷径导引与卷页",
+        "motions": "输入框态势与游移",
+        "editing": "输入框删改"
+      },
+      "items": {
+        "hints": "显可点击处之捷径标（Esc 止之）",
+        "scrollMain": "上下卷动主幅",
+        "scrollHalfPage": "半幅上下卷动主幅",
+        "scrollSidebar": "上下卷动左栏",
+        "toggleHelp": "启阖此捷径览表",
+        "enterNormal": "入常态（复按则止所行任务）",
+        "enterInsert": "入书写态",
+        "moveCharLine": "左右上下游移",
+        "moveWord": "进退词首与词末（W/B/E 以空白分）",
+        "moveLineEdge": "行首 / 首实字 / 行末",
+        "moveDocEdge": "赴文首 / 文末",
+        "delete": "删所指 / 删整行 / 删至行末",
+        "yank": "录所指 / 录整行",
+        "change": "改所指 / 改整行 / 改至行末并书写",
+        "deleteChar": "删当字 / 前字 / 易字",
+        "paste": "贴于其后 / 其前",
+        "undoRedo": "复原 / 重行",
+        "countPrefix": "冠数以重行多次"
+      }
+    }
   }
 }

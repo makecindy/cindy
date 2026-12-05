@@ -639,7 +639,7 @@ export interface InterruptedBotTaskLink {
 }
 
 export async function listInterruptedPendingRows(
-  options: { includeBotTasks?: boolean } = {},
+  options: { includeBotTasks?: boolean; sessionId?: string } = {},
 ): Promise<{ sessionId: string; startedAt: number; botTask?: InterruptedBotTaskLink }[]> {
   const db = getDbClient().drizzle;
   // 只统计桌面 sidebar 可见来源(含 feishu/slack 等 IM 渠道)——
@@ -668,12 +668,12 @@ export async function listInterruptedPendingRows(
     .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
     .where(
       and(
+        options.sessionId === undefined ? undefined : eq(sessions.id, options.sessionId),
         eq(sessions.status, 'active'),
+        isNull(sessions.hiddenAt),
         options.includeBotTasks
           ? or(listedSource, and(eq(sessions.source, 'bot'), visibleBotRole))
           : listedSource,
-        // 插件后台隐藏任务不在侧栏展示，红点无处展示也无法清除。
-        isNull(sessions.hiddenAt),
         gt(sessions.activeTurnStartedAt, sql`COALESCE(${sessions.lastTurnEndedAt}, 0)`),
         gt(sessions.activeTurnStartedAt, sql`COALESCE(${sessions.clearedAt}, 0)`),
         // 只认「开始于本进程启动之前」的 turn —— 排除正在跑的(见 _bootAtMs 注释)。

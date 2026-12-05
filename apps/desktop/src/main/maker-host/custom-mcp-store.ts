@@ -185,8 +185,10 @@ function parseHeaders(raw: string): Record<string, string> {
 export function createCustomMcpStore(ports: {
   getDbClient: typeof import('../localDb/client/current.js').getDbClient;
   credentials: { assertAvailable(): void; encrypt(value: string): string; decrypt(value: string): string };
+  canUpgradeLegacyHeaders?: () => boolean;
+  assertWritable?: () => void;
 }) {
-const { getDbClient, credentials } = ports;
+const { getDbClient, credentials, canUpgradeLegacyHeaders, assertWritable } = ports;
 const ENCRYPTED_HEADERS_PREFIX = 'safe-storage:v1:';
 
 function encodeStdio(config: CustomMcpConfig): string | null {
@@ -245,7 +247,7 @@ async function rowToConfig(
     }
   } else {
     headers = parseHeaders(row.headers);
-    if (Object.keys(headers).length > 0) {
+    if (Object.keys(headers).length > 0 && canUpgradeLegacyHeaders?.() !== false) {
       const encrypted = encodeHeaders(headers);
       // Captured DB belongs to the read's owner. CAS preserves concurrent edits/deletes;
       // encryption-only conversion does not change the runtime generation.
@@ -339,6 +341,7 @@ async function createCustomMcpServer(
   config: CustomMcpConfig,
   now: number = Date.now(),
 ): Promise<CustomMcpConfig> {
+  assertWritable?.();
   const c = normalizeConfig(config);
   const db = getDbClient().drizzle;
   const agg = await db
@@ -346,6 +349,7 @@ async function createCustomMcpServer(
     .from(customMcpServers)
     .get();
   const nextOrder = (agg?.maxOrder ?? -1) + 1;
+  assertWritable?.();
   await db.insert(customMcpServers).values({
     id: c.id,
     name: c.name,
@@ -369,6 +373,7 @@ async function updateCustomMcpServer(
   config: CustomMcpConfig,
   now: number = Date.now(),
 ): Promise<CustomMcpConfig | null> {
+  assertWritable?.();
   const c = normalizeConfig({ ...config, id });
   const db = getDbClient().drizzle;
   const existing = await db
@@ -377,6 +382,7 @@ async function updateCustomMcpServer(
     .where(eq(customMcpServers.id, id))
     .get();
   if (!existing) return null;
+  assertWritable?.();
   await db
     .update(customMcpServers)
     .set({
@@ -393,6 +399,7 @@ async function updateCustomMcpServer(
 
 /** 删除（幂等：不存在也不报错）。 */
 async function deleteCustomMcpServer(id: string): Promise<void> {
+  assertWritable?.();
   const db = getDbClient().drizzle;
   await db.delete(customMcpServers).where(eq(customMcpServers.id, id));
 }

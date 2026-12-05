@@ -52,6 +52,7 @@ import { createHostGroupEntry } from './agent/group-entry.js';
 import { bindHostGroupExecutionRuntime } from './agent/group-execution-runtime.js';
 import { createHostGroupToolAuthority } from './agent/group-execution-local.js';
 import { createHostGroupTaskTool } from './agent/group-task-tool.js';
+import { readSessionSenderMessageAnchor, setSessionSenderAnchorCandidateReader } from '../../desktop/src/main/maker-ipc/senderMessageAnchor.js';
 import { createBotGroupPlanDecider } from '../../desktop/src/main/maker-ipc/botGroupPlanDecider.js';
 import { ChatResponseError, chatErrorDiagnostic } from '../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { getRemoteNewMakerDefaults, getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
@@ -220,6 +221,7 @@ import { readHostMainLogTail, readPluginRuntimeDiagnostics } from '../../desktop
 import { reapCodexToolTreesSync } from '../../desktop/src/main/codex-tool-tree-reaper.js';
 import { createHostIpcRoute } from './ipc-route.mjs';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
+import { createHostMcpHarnessRefresher } from './ipc-bindings/maker-mcp.js';
 import { projectHostAuthState } from './auth-state.js';
 import { createHostModelAccess } from './agent/model-access.js';
 import { createHostUsagePricing } from './agent/usage-pricing.ts';
@@ -231,8 +233,10 @@ import { getActiveCatalog, getXdGatewayModels, markXdGatewayModelAccessUnknown, 
 import {
   setClaudeBackgroundActivityBroadcaster,
   setClaudeBackgroundCommandWorkBroadcaster,
+  setPluginEngineBackgroundWorkListener,
 } from '../../desktop/src/main/maker-host/claude-session-background-activity.js';
 import { buildModelsSyncRequest, parseModelsSyncPayload, withModelsSyncOverallDeadline } from '../../desktop/src/main/model-access/modelsSyncRefresh.js';
+import { applyUsdCnyRate } from '../../desktop/src/shared/usdCnyRate.js';
 import { createHostProviderConfig } from './agent/provider-config.js';
 import { createProviderRouteResolver } from './agent/provider-credentials.mjs';
 import { createHostHistoryReader, dismissHostErrorMessage, readHostHistoryView, readHostSessionActivityMeta, readHostWorkDetails, readMessagesList, readMessagesAroundClientId } from './agent/history.js';
@@ -699,6 +703,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       },
       async releaseDesktopHold() {
         await telegramPausing;
+        if (agentGraph?.piPackages.store.hasActiveMutation()) return false;
         return inputQueue.releaseDesktopHold();
       },
     },
@@ -1137,6 +1142,8 @@ const listProviders = createProviderCatalog({
     const payload = await withModelsSyncOverallDeadline(serverApi(request.path, { ...request.options, redactErrorDetails: true }));
     const parsed = parseModelsSyncPayload(payload);
     if (!parsed.ok) throw new Error('HOST_MODEL_ACCESS_INVALID_RESPONSE');
+    // Same reference rate as the desktop (shared/usdCnyRate.ts); the long-lived Host keeps it in memory.
+    applyUsdCnyRate(parsed.exchangeRate);
     return parsed.models;
   },
   readOwner: () => ({ ...getActiveAppSession(), pending: isAppSessionBoundaryPending() }),
@@ -1153,6 +1160,10 @@ let platformTools: ReturnType<typeof createHostPlatformTools> | null = null;
 let plugins: Awaited<ReturnType<typeof createHostPluginRuntime>> | null = null;
 let pluginEngines: ReturnType<typeof createHostPluginEngines> | null = null;
 let pluginGateway: ReturnType<typeof createHostPluginGateway> | null = null;
+let ownerMcpDuplicates: ReturnType<typeof createHostMcpDuplicateChoices> | null = null;
+let readBotModelSelectionForMcp: ((
+  config: Record<string, unknown>,
+) => Promise<{ chain: import('../../desktop/src/shared/botModelChain.js').BotModelRoute[]; followsCindyDefault: boolean }>) | null = null;
 let pluginManager: ReturnType<typeof createHostGhostManager> | null = null;
 let hostTools: ReturnType<typeof createHostToolService> | null = null;
 let hostConfirmations: ReturnType<typeof createHostConfirmations> | null = null;
@@ -1395,6 +1406,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
   const orcaMcp = createHostOrcaMcp({
     orca: ownerOrca,
     approval: orcaWorkerApproval,
+    readSessionActivity: async id => deviceLink?.getSessionActivitySnapshot(id) ?? null,
     getMaker: () => { if (!agentGraph) throw new Error('Agent runtime is unavailable'); return agentGraph.maker; },
     readProviderViews: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
     selection: runtimeSelection,
@@ -1405,6 +1417,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       readSession: getRemoteOrcaSession,
       getActiveInputClientIds: id => inputQueue.activeInputClientIds(id),
       getAcceptedInputProvenance: id => inputQueue.acceptedInputProvenance(id),
+      resolveReportSenderMessageClientId: (id, candidateClientIds) =>
+        readSessionSenderMessageAnchor(getCurrentDbClientSnapshot()?.client.drizzle, id, {
+          candidateClientIds, capturedTurnOnly: true,
+        }),
       remoteInvoke: async (peer, _channel, args) => {
         if (!deviceLink) throw new Error('Lead connection is unavailable');
         return deviceLink.invokeOrcaWorkerBridge(peer, args);
@@ -1414,9 +1430,15 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       type: 'orca_worker_changed', sessionId: leadSessionId, leadSessionId,
     }),
   });
-  ownerOrca.bindRemoteWorkerBridge((ctx, tool, args, reportClientId, onReportRejected) =>
+  setSessionSenderAnchorCandidateReader(id => [
+    ...inputQueue.activeInputClientIds(id).slice(-1),
+    inputQueue.acceptedInputProvenance(id)?.retrySourceClientId,
+  ]);
+  ownerOrca.bindRemoteWorkerBridge((ctx, tool, args, reportClientId, onReportRejected, senderMessageClientId) =>
     orcaMcp.bridge.invokeTool(ctx, tool, args, { manageWorkerStatus: false,
-      ...(reportClientId ? { reportClientId } : {}), onReportRejected }));
+      ...(reportClientId ? { reportClientId } : {}),
+      ...(senderMessageClientId ? { senderMessageClientId } : {}),
+      onReportRejected }));
   const confirmations = createHostConfirmations({ current: toolOwnerCurrent });
   hostConfirmations = confirmations;
   const readLocalHostPluginDiagnostics = (pluginId?: string) => readPluginRuntimeDiagnostics({
@@ -1581,6 +1603,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
 
   pluginGateway = createHostPluginGateway({ runtime: plugins, profileDir: dataDir, ownerId,
     version: layout.version, credentials, fileConfirmation,
+    isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    assertWritable: () => assertHostIpcWritable(),
     getSession: id => agentGraph?.maker.getSession(id),
     // The input queue acquires the task's send lock after entering its command chain.
     restoreSession: (id, check) => inputQueue.restoreSession(id, check),
@@ -1707,6 +1731,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     const gatewayOwner = pluginGateway;
     const mcpProviders = await pluginGateway.prepareMcpProviders([...hostTools.providers, ...memory.providers({ readsAccountHistory: hostTools.readsAccountHistory, deviceId: () => currentDeviceId ?? '', searchProviders: taskPlugins.searchGhostRuntimeMemories }), orcaMcp.bridge, pluginGateway.provider]);
     currentMcpProviders = mcpProviders;
+    ownerMcpDuplicates = createHostMcpDuplicateChoices(pluginGateway.customMcp, {
+      assertWritable: () => assertHostIpcWritable(),
+    });
     agentGraph = createHostAgentGraph({
       deviceLink: () => deviceLink,
       appVersion: layout.version,
@@ -1746,11 +1773,23 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       wakeSession: (id: string, reason: string) => inputQueue.wakeSession(id, reason),
       // Coexistence plan A: reading a login state writes nothing the desktop shares (agent/runtime.ts).
       isProfileHeld: () => inputQueue.isHeldForDesktop(),
+      assertWritable: () => {
+        if (isAppSessionBoundaryPending()) {
+          throwIpcError('OWNER_CHANGED', 'Active account is switching');
+        }
+        assertHostIpcWritable();
+      },
+      onPiPackagesChanged: () => {
+        if (isAppSessionBoundaryPending()) return;
+        const stamp = getActiveDataOwnerPushStamp();
+        eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.PI_PACKAGES_CHANGED, payload: undefined, ownerStamp: stamp });
+        tapWindowBroadcast(MAKER_PUSH.PI_PACKAGES_CHANGED, undefined, stamp);
+      },
       // A task restored at startup waits for the account's models, as on the desktop.
       ensureProviderCatalog: () => listProviders({ gateway: currentGateway(), ownerId: runtime.owner }),
       getGhostRosterPrompt: pluginGateway.rosterPrompt,
       // The MCP duplicate choices made in the window, read from the same owner file.
-      resolveLocalMcpDuplicateChoices: createHostMcpDuplicateChoices(pluginGateway.customMcp).resolveLocalMcpDuplicateChoices,
+      resolveLocalMcpDuplicateChoices: ownerMcpDuplicates.resolveLocalMcpDuplicateChoices,
       // Built-in and approved plugin Skills, as the desktop gives all three engines
       // (listCindyManagedSkills). Codex's Skill projection is release table row 25.
       getManagedSkills: pluginGateway.managedSkills,
@@ -2682,6 +2721,39 @@ const ipcRoute = createHostIpcRoute({
     },
     getUsageService: () => hostUsageService,
     isProfileHeld: () => inputQueue.isHeldForDesktop(),
+    getBrowserRuntime: () => platformTools?.browser ?? null,
+    getCustomMcp: () => pluginGateway?.customMcp ?? null,
+    getMcpDuplicates: () => ownerMcpDuplicates,
+    getMcpProviders: () => currentMcpProviders,
+    readEffectiveBotModelSelection: config => readBotModelSelectionForMcp
+      ? readBotModelSelectionForMcp(config)
+      : Promise.resolve({ chain: [], followsCindyDefault: false }),
+    pickModelGroupRoute: (groupId, options) => hostModelGroups.pickModelGroupRoute(groupId, options),
+    getPendingSwitchIntent: sessionId => runtimeSelection.getPendingSwitchIntent(sessionId),
+    getBotLiveSession: sessionId => agentGraph?.maker.getSession(sessionId),
+    broadcastMcpChanged: ownerStamp => {
+      eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.MCP_CHANGED, payload: {}, ownerStamp });
+      tapWindowBroadcast(MAKER_PUSH.MCP_CHANGED, {}, ownerStamp);
+    },
+    refreshMcpHarnesses: createHostMcpHarnessRefresher({
+      getCodexRefresher: () => {
+        const graph = agentGraph;
+        return graph ? reason => graph.refreshCodexMcpEnvironment(reason) : null;
+      },
+      getMcpRuntime: () => mcpRuntime,
+      isOwnerCurrent: ingress => {
+        if (isAppSessionBoundaryPending()) return false;
+        const current = getActiveDataOwnerPushStamp();
+        return current.dataOwnerId === ingress.dataOwnerId
+          && current.ownerGeneration === ingress.ownerGeneration;
+      },
+    }),
+    getPiPackages: () => agentGraph?.piPackages ?? null,
+    isBotToolsetAvailable: input => isBotToolsetProviderAvailable(currentMcpProviders, input),
+    invalidatePiEnvironment: () => mcpRuntime?.invalidatePiEnvironment(),
+    refreshCodexMcpEnvironment: reason =>
+      agentGraph ? agentGraph.refreshCodexMcpEnvironment(reason) : Promise.resolve({ codexMcpRefreshed: true }),
+    getGhostSetupInteractionBridge: () => plugins?.authorization.bridge ?? null,
   }),
   readOwnerStamp: getActiveDataOwnerPushStamp,
   isOwnerBoundaryPending: isAppSessionBoundaryPending,
@@ -2695,6 +2767,14 @@ setClaudeBackgroundActivityBroadcaster((payload) => {
 });
 setClaudeBackgroundCommandWorkBroadcaster((payload) => {
   eventHub.publish({ type: 'plugin_push', channel: MAKER_PUSH.SESSION_BACKGROUND_WORK_CHANGED, payload });
+});
+setPluginEngineBackgroundWorkListener((sessionId, active, options) => {
+  eventHub.publish({
+    type: 'session_background_work',
+    sessionId,
+    active,
+    turnStarting: options.turnStarting,
+  });
 });
 
 // The working-directory move's ports (session-move.ts): the desktop's worktree registry (worktrees.json
@@ -3523,8 +3603,8 @@ async function disposeOwnerRuntime(): Promise<void> {
     await attempt(() => drainingOrca);
     await attempt(() => inputQueue.dispose());
     await attempt(() => (agentGraph?.maker as { shutdown?: () => Promise<void> } | undefined)?.shutdown?.());
-    // Stop watching this profile's Pi packages once Maker no longer runs Pi.
-    agentGraph?.piPackages.close();
+    // Close admission, cancel any lock-waiting Pi mutations, and drain the full mutationTail.
+    await attempt(() => agentGraph?.piPackages.close());
     await attempt(() => codexRuntime?.close());
     await attempt(() => claudeProxy?.close());
     await attempt(() => mcpRuntime?.close());
@@ -3545,6 +3625,7 @@ async function disposeOwnerRuntime(): Promise<void> {
     plugins = null;
     pluginEngines = null;
     pluginGateway = null;
+    ownerMcpDuplicates = null;
     pluginManager = null;
     hostTools = null;
     hostConfirmations = null;
@@ -4448,6 +4529,7 @@ function startDeviceLink(): void {
     availableAgents: () => new Set((agentGraph?.agents ?? []).map(kind => kind === 'claude-code' ? 'cc' : kind)),
     modelVisibilityOverride: () => undefined, log: hostLog,
   });
+  readBotModelSelectionForMcp = config => modelChain.readEffectiveBotModelSelection(config);
   const onProjectAliasesChanged = () => eventHub.publish({ type: 'project_aliases_changed' });
   companionAssembly = createHostCompanionAssembly({
     facts: () => ({

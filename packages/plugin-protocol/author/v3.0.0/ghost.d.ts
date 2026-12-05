@@ -85,7 +85,7 @@ export type GhostManifest = {
   githubRelease?: string;
   slots?: never;
   /** card 能力；v3 空对象表示仅渲染、无外链。
-   * externalLinks: true 时卡片内可声明 data-ghost-link,点击经宿主确认框后打开浏览器。 */
+   * externalLinks: true 时卡片内可声明 data-ghost-link,点击经宿主直接在系统浏览器打开。 */
   card?: GhostCardNeeds;
   /** 注册给 agent 的工具声明；字段本身就是能力声明。 */
   tools?: Array<GhostToolDecl>;
@@ -175,7 +175,7 @@ export type GhostManifestLocales = {
 };
 
 export type GhostAgentNeeds = {
-  /** Independently approved groups of the same Host tools exposed to Agents. */
+  /** Whole-package install/update approved groups of the same Host tools exposed to Agents. */
   hostTools?: Array<string>;
   background?: false | true;
   errand?: false | true;
@@ -672,6 +672,8 @@ export type GhostHostUiContribution = {
   /** Composer header action template; actual items come from native state. */
   dynamicItems?: false | true;
   icon?: string;
+  /** Append the plugin name to a sidebar.section title unless explicitly false. */
+  showPluginName?: false | true;
   /** Status bar button label in host typography steps. Unknown values use the default. */
   fontSize?: 12 | 13 | 14;
   options?: Array<{

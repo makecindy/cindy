@@ -61,6 +61,7 @@ import { t } from '../i18n.desktop.js';
 import { executeTaskTags } from '../localDb/ipc/taskTags.js';
 import { getPluginMarketService } from '../plugin-market/service.js';
 import { resolveHelperSurface } from './helperSurface.js';
+import { readSessionSenderMessageAnchor } from '../maker-ipc/senderMessageAnchor.js';
 import { createProject } from './createProject.js';
 import { createMoveSession } from './moveSession.js';
 import { createTaskWorktreeHost } from './createTaskWorktree.js';
@@ -348,11 +349,18 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       return { kind: 'plugin' as const, pluginId: plugin.caller.pluginId };
     }
     const dbClient = tryGetDbClient();
-    const [row] = dbClient
-      ? await dbClient.drizzle.select({ title: sessions.title }).from(sessions)
-        .where(eq(sessions.id, dispatcherSessionId)).limit(1).catch(() => [])
-      : [];
-    return { sessionId: dispatcherSessionId, ...(row?.title ? { title: row.title } : {}) };
+    const [[row], messageClientId] = await Promise.all([
+      dbClient
+        ? dbClient.drizzle.select({ title: sessions.title }).from(sessions)
+          .where(eq(sessions.id, dispatcherSessionId)).limit(1).catch(() => [])
+        : Promise.resolve([]),
+      readSessionSenderMessageAnchor(dbClient?.drizzle, dispatcherSessionId),
+    ]);
+    return {
+      sessionId: dispatcherSessionId,
+      ...(row?.title ? { title: row.title } : {}),
+      ...(messageClientId ? { messageClientId } : {}),
+    };
   };
   const remoteSessionControl = deps.historyRemote
     ? createRemoteSessionControl({

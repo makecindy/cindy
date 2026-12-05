@@ -12,7 +12,7 @@ import { richAnswerText } from '@cindy/maker-shared/rich-answer';
 
 import { DEFAULT_DRAFT_SESSION_TITLE } from '@cindy/maker-shared/session-title';
 import { getImSidebarSessionChannel } from '@cindy/maker-shared/session-list';
-import { getHostInterruptedTurnStartedAt } from './sessionInterruptionBoot';
+import { getHostAutoContinuePending, getHostInterruptedTurnStartedAt } from './sessionInterruptionBoot';
 import { stripInternalWebCitations } from '@cindy/maker-shared/internal-citation';
 import { parsePluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import { PLUGIN_PAGE_ACTIVITY_PHASES, PLUGIN_PAGE_LIST_TEXT_MAX_CHARS, type PluginPageActivityPhase } from '@cindy/plugin-protocol';
@@ -147,6 +147,7 @@ export type SessionRowWithCount = SessionRow & {
   orcaLeadSessionId?: string | null;
   pluginSessionJson?: string | null;
   imChannel?: string | null;
+  lastUserTurnFromAutomation?: boolean;
   companion?: Session['companion'];
   tags?: import('@cindy/maker-shared').TaskTag[];
   messageCount: number;
@@ -333,6 +334,9 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
     agentKind: row.agentKind as AgentKind,
     source,
     ...(imChannel ? { imChannel } : {}),
+    ...(row.lastUserTurnFromAutomation !== undefined
+      ? { lastUserTurnFromAutomation: Boolean(row.lastUserTurnFromAutomation) }
+      : {}),
     ...(row.source === 'side-chat' && row.sideChatPromoted && { sideChatPromoted: true as const }),
     ...(row.orcaLeadSessionId ? { orcaLeadSessionId: row.orcaLeadSessionId } : {}),
     orcaRole: row.orcaRole as OrcaRole | null,
@@ -367,7 +371,9 @@ export function sessionToCamel(row: SessionRowWithCount): Session {
   // Only the owning host can distinguish a pre-boot interruption from a live
   // turn. Keep the generation so existing ended/clear patches revoke it without
   // another query; a normal read acknowledgement must not revoke this evidence.
-  base.interruptedTurnStartedAt = getHostInterruptedTurnStartedAt(row.source, base);
+  base.interruptedTurnStartedAt = getHostInterruptedTurnStartedAt(row.source, base, row.id);
+  // Being continued automatically after restart: shown as waiting, not as an error.
+  if (getHostAutoContinuePending(row.source, base, row.id)) base.autoContinuePending = true;
   if (row.source === 'plugin-page') return base;
   return { ...base, ...projectSessionRuntimeFields({ ...base, scheduledModelBaseline: row.scheduledModelBaseline, pendingModelChoice: row.pendingModelChoice }) };
 }

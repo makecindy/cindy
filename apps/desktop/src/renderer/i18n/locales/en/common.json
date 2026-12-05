@@ -1297,6 +1297,12 @@
       "settings": "Controls",
       "sound": "Sound",
       "showConnectionInfo": "Show connection info on the picture",
+      "connectionRoute": "Route preference",
+      "routeAuto": "Auto",
+      "routeDirect": "Direct",
+      "routeRelay": "Relay",
+      "connectionRouteHint": "Auto follows network conditions. Switch to Relay when a cross-region direct link stutters.",
+      "connectionRouteRelayUnavailable": "No relay is configured on this network. Falling back to direct connection.",
       "fullscreen": "Full screen",
       "exitFullscreen": "Exit full screen",
       "fps": "Frame rate",
@@ -1897,7 +1903,7 @@
       "deviceOnline": "Online",
       "deviceBusy": "Busy",
       "deviceSeen": "Seen {{time}}",
-      "devicesRemoteSettings": "Remote control settings",
+      "devicesManage": "Manage devices",
       "gateTitle": "Sign in to see what's left",
       "gateBody": "Sign in to Cindy, or choose Skip Sign-In, and this panel shows your subscription quota and today's usage.",
       "settings": "Manage",
@@ -2492,6 +2498,24 @@
         "aria": "Switch session list style"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Wallpaper playlist",
+          "import": "Add local files",
+          "add": "Add built-in wallpaper",
+          "current": "Current wallpaper",
+          "remove": "Remove",
+          "next": "Next wallpaper",
+          "stop": "Stop playlist",
+          "order": "Playback order",
+          "sequence": "In order",
+          "random": "Random",
+          "trigger": "Switch wallpapers",
+          "manual": "Manually",
+          "interval": "At intervals",
+          "startup": "On startup",
+          "minutes": "Interval (minutes)",
+          "error": "Could not update the wallpaper playlist."
+        },
         "title": "Wallpaper",
         "description": "Choose a Cindy scene, image or video for the whole app, independently of the theme.",
         "reset": "Reset",
@@ -3305,17 +3329,21 @@
         "localHint": "Cindy account services are unavailable while not signed in; connect a realtime ASR service with separate voice credentials.",
         "ariaLabel": "Voice service source",
         "options": {
-          "cindy": "Cindy official service",
-          "byok": "Custom voice service"
+          "cindy": "Cindy Default",
+          "byok": "Custom"
         },
         "optionDescriptions": {
           "cindy": "Uses your Cindy sign-in, no keys to configure",
-          "byok": "Uses an ASR-capable service and its own voice credentials"
+          "byok": "Choose a Cindy AI model or your own realtime ASR service",
+          "cindyWithModel": "Currently using {{model}} · No keys to configure"
         },
         "asr": {
           "label": "Recognition model",
           "hint": "ASR model used for speech-to-text.",
-          "ariaLabel": "Speech recognition model"
+          "ariaLabel": "Speech recognition model",
+          "byokGroup": "Custom services (BYOK)",
+          "cindyModel": "{{model}} · Cindy AI Gateway",
+          "cindyModelWithPrice": "{{model}} · About {{price}} / min"
         },
         "connectionTest": {
           "action": "Test connection",
@@ -3390,7 +3418,8 @@
           "codexRealtimeUnsupported": "Codex sign-in cannot be used for realtime speech recognition. Choose a supported ASR service."
         },
         "manageProviders": "Open model providers",
-        "reset": "Reset to default"
+        "reset": "Reset to default",
+        "activeDefaultHint": "Currently using {{model}} · Cindy manages and updates the default recognition model automatically, with no keys to configure."
       },
       "historyToggle": {
         "show": "Show recent history",
@@ -3725,7 +3754,19 @@
         },
         "realtimeModel": {
           "label": "Realtime voice model",
-          "hint": "Used for full-duplex realtime voice calls."
+          "hint": "Used for full-duplex realtime voice calls.",
+          "tiers": {
+            "standard": "Default (Standard)",
+            "pro": "High quality (Pro)",
+            "custom": "Custom",
+            "customHint": "Pick any compatible Cindy AI or BYOK realtime voice model"
+          },
+          "tierOptionWithPrice": "{{model}} · About {{price}} / min",
+          "tierActiveHint": "Currently using {{model}}",
+          "tierActiveHintWithPrice": "Currently using {{model}} · About {{price}} / min, billed by usage",
+          "customModelLabel": "Custom model",
+          "customModelHint": "Choose from compatible Cindy AI realtime models or your own configured providers.",
+          "byokGroup": "Bring Your Own Key (BYOK)"
         },
         "speechModel": {
           "label": "Speech synthesis model",
@@ -6656,6 +6697,11 @@
           "action": "Update",
           "updating": "Updating…",
           "installing": "Download complete, installing…",
+          "autoUpdated": "Updated automatically to v{{version}}",
+          "permissionNotice": {
+            "title": "Computer automation needs permission again",
+            "body": "cua-driver was updated automatically to v{{version}}. macOS requires its permissions to be granted again before computer automation can continue. Click to open Settings."
+          },
           "toast": {
             "success": "cua-driver updated to the latest version",
             "failed": "Failed to update cua-driver. Try again later."
@@ -9327,6 +9373,10 @@
         "shortcut": "Default key yielded to your existing “{{name}}” binding. Click to assign a new key.",
         "voice": "Default key yielded to your voice input shortcut. Click to assign a new key."
       },
+      "openCompanion": {
+        "label": "Open Buddy chat",
+        "description": "Open this Buddy’s main conversation and focus the message box."
+      },
       "quickSwitchRange": {
         "label": "Quick switch to visible tasks 1–9",
         "description": "Hold Mod to show sidebar slot badges; expand to customize or clear individual slots",
@@ -9338,6 +9388,10 @@
         "terminalPreferCtrl": {
           "label": "Let built-in terminal receive Ctrl shortcuts first",
           "description": "Keep Shell, Vim, and Tmux keys (Ctrl+B, C, E, K, N, F, R) inside the terminal while reserving Ctrl+` to leave."
+        },
+        "vimMode": {
+          "label": "Vim mode",
+          "description": "Press f outside text editing (or in Normal mode) to show click navigation hints; press Esc in the message composer to enter Normal mode (w, b, e, $, ^, d, y, c)."
         },
         "voiceInput": {
           "label": "Voice input shortcut",
@@ -11114,6 +11168,7 @@
         "identity": "Directory identity needs review",
         "conflict": "Unresolved merge conflicts",
         "submodule": "Contains initialized Git submodules",
+        "missing": "Git data is missing",
         "failed": "Cleanup could not finish",
         "pending": "Queued"
       },
@@ -13568,7 +13623,10 @@
         "label": "Mention a buddy",
         "allBots": "All buddies",
         "groupBuddyTag": "Group buddy",
-        "allBotsHint": "Buddies only"
+        "allBotsHint": "Buddies only",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "Open direct chat",
+        "copyName": "Copy name"
       },
       "composer": {
         "label": "Group chat message",
@@ -14772,6 +14830,7 @@
         "add": "Add realtime audio models",
         "off": "Use text to speech",
         "proTitle": "Realtime Voice Pro",
+        "estimatedPerMinute": "About {{price}} / min",
         "standardCostHint": "Standard tier offers fast responses at lower cost, typically ~{{price}}/min (billed by actual token usage; varies with speech density and call length).",
         "proCostHint": "Pro tier offers stronger spoken understanding and instruction following, typically ~{{price}}/min (billed by actual token usage at a higher rate than Standard; varies with speech density and call length).",
         "standardOptionHint": "~{{price}}/min · Standard tier, fast response, billed by usage",
@@ -14877,6 +14936,7 @@
         "quota": "Quota or balance exhausted. Check your provider account or switch to another model.",
         "send": "This message was not accepted. Your text is kept below.",
         "speech": "Could not read the reply aloud. The text reply remains in the conversation.",
+        "guideOutdated": "The model’s voice settings changed. Open Voice settings and try again.",
         "speechTimeout": "Speech response timed out"
       },
       "voiceIdHint": "Enter a voice ID available to this provider account.",
@@ -16002,6 +16062,7 @@
           "companionDmNew": "Here you share one long-running session with the buddy, so history and memory are kept. To clean up the context, restart the buddy in Cindy.",
           "newConversation": "Started a new conversation.",
           "unknownCommand": "Unknown command. Send /help to see available commands.",
+          "queueExpired": "[{{receivedAt}}] This WeChat message waited 30 minutes without being processed. Send it again, including any attachments.",
           "overloaded": "WeChat is handling a lot of tasks right now. Try again later."
         },
         "preDispatch": {
@@ -16427,7 +16488,7 @@
         "free": "Free for a limited time",
         "discount": "Save {{percent}}%",
         "perMillion": "Standard model pricing",
-        "fixedFx": "Estimated at the fixed rate of 1 USD = 6.7 CNY",
+        "fixedFx": "Estimated at the reference exchange rate",
         "subscriptionEstimate": "Value estimate, not an actual bill",
         "discountedVsStandard": "Discounted · {{percent}}% off standard"
       },
@@ -17333,6 +17394,9 @@
       "directDoneToast": "Cleaned {{count}} worktree(s), freed ~{{size}}",
       "directNothingRemoved": "Selected worktrees could not be cleaned safely",
       "directFailed": "Could not clean worktrees"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -17752,6 +17816,7 @@
       "failed": "Couldn't generate the image — try again"
     },
     "errorBanner": {
+      "companionModelRequired": "Choose an available model for this conversation, or set up your buddy’s model in Settings → Model providers → Smart routing on its main computer, then retry the original message.",
       "codexHelperUnavailable": "cindy_helper is enabled but unavailable in this task. Task result reporting may be unavailable.",
       "codexHelperUnverified": "Could not verify cindy_helper for this task. Task result reporting may be unavailable.",
       "requestFormatError": "The app sent an invalid request, so this reply could not be completed.",
@@ -19263,6 +19328,7 @@
       "createSessionFailed": "Couldn’t create the session. Try again.",
       "piRemoteUnsupported": "Pi runs locally only and can't use SSH remote hosts. Switch to Claude or Codex to use this host.",
       "localWorktreeCleanupPending": "The previous local worktree session is still awaiting cleanup. Try again after cleanup finishes.",
+      "worktreeTemporaryLocation": "This repository is in a system temporary folder that the system clears regularly, so changes in this worktree may be lost. Keep long-term work in another folder.",
       "remoteWorktreeCleanupPending": "The previous remote worktree is still awaiting cleanup. Reconnect the device and try again.",
       "remoteWorktreeCleanupOpenSettings": "Worktree cleanup",
       "remoteWorktreeCleanup": {
@@ -19504,7 +19570,8 @@
         "running": "Running",
         "needsAttention": "Awaiting your input",
         "done": "Completed — click to view",
-        "error": "Failed — click to view"
+        "error": "Failed — click to view",
+        "autoContinuePending": "Waiting to continue automatically"
       },
       "scheduleBinding": {
         "label": "Bound to automation",
@@ -19919,6 +19986,7 @@
           "worktreeRecycleSingleTitle": "Worktree “{{name}}” cleanup paused",
           "worktreeRecycleConflictDesc": "Unresolved Git merge conflicts stopped automatic cleanup. Resolve them or keep the directory.",
           "worktreeRecycleSubmoduleDesc": "Initialized Git submodules stopped automatic cleanup. Remove them or keep the directory.",
+          "worktreeRecycleMissingDesc": "The directory’s Git data is missing, likely cleared by the system or moved. Automatic cleanup stopped. Delete it yourself if you no longer need it, or keep the directory.",
           "worktreeRecycleIdentityDesc": "Directory identity needs review before automatic cleanup can continue.",
           "worktreeRecycleStorageDesc": "Disk space or permissions blocked automatic cleanup.",
           "worktreeRecycleIntegrityDesc": "Backup verification failed; the directory was kept intact.",
@@ -22729,7 +22797,7 @@
       "upstreamResponseIdleTimeout": "The model stopped responding for a long time, so this turn was interrupted to avoid hanging forever. Completed tool calls are preserved — send the next message to continue.",
       "codexHistoryOversized": "The image history is too large to resume automatically. Send “Continue”, and Cindy will pick up the current task.",
       "codexHistoryOversizedRemote": "This task’s history includes oversized images, so remote compaction cannot finish. Open the task on the machine running Codex and send again; Cindy will omit those images there.",
-      "codexCompactionNotConverging": "Codex kept compacting the context, but the size did not come down, so this turn stopped to avoid a loop. The fixed instructions and tool definitions are using that space, and compacting cannot remove them. Start a new task to continue.",
+      "codexCompactionNotConverging": "Codex kept compacting the context without sufficiently reducing its reported size, so this turn was stopped automatically to avoid a loop. The cause has not been determined.",
       "codexCompactionNotConvergingModelSwitch": "Codex kept compacting the context, but the size did not come down, so this turn stopped. This task switched models, and Codex is still using the earlier context limit. Switch back to the original model, or start a new task.",
       "turnNoEventTimeout": "This turn showed no activity for a long time (model, tools and background processes were all silent), so it was interrupted to avoid hanging forever. Send the next message to continue.",
       "toolUseLoopDetected": "The model repeated a tool call too many times, so Cindy stopped this turn to prevent an infinite loop. Send a new message to continue.",
@@ -25761,6 +25829,7 @@
     "failed": "Could not read or update this account. Check the CLI login and connection, then try again.",
     "unreachable": "Couldn't reach the account service, so the sign-in status can't be confirmed. Check your network and try again.",
     "openDirectory": "Open account folder",
+    "claudeSettingsDirectoryHint": "User hooks are read from settings.json in this directory. Cindy does not sync hooks between account directories, including ~/.claude.",
     "openDirectoryFailed": "Couldn’t open the account folder. It may have been moved or deleted.",
     "loginAgain": "Sign in again",
     "login": "Sign in",
@@ -25926,8 +25995,8 @@
       "autoBalance": "Taking load while other sources are tight or busy",
       "autoBalanceQuota": "Balanced by quota headroom and load ({{left}}% quota left)",
       "lessBusy": "Other sources are running tasks, so this idle one goes first",
-      "paygFallback": "Subscriptions and shared sources are unavailable, falling back to pay-as-you-go",
-      "paygReserve": "Pay-as-you-go reserve; used only when other sources are unavailable",
+      "paygFallback": "Primary and backup sources are unavailable, using a pay-as-you-go fallback",
+      "paygReserve": "Pay-as-you-go fallback, used when higher-priority sources are unavailable",
       "standbyQuotaNeutral": "{{left}}% of its quota is left and resets {{reset}}; not picked this time",
       "secondaryFallback": "Primary sources are unavailable or tight, using backup source",
       "secondaryReserve": "Backup tier; kept in reserve while primary sources are available",
@@ -26027,8 +26096,7 @@
       "tier": "Priority tier",
       "tierAria": "Priority tier for “{{name}}”",
       "tierHint": "Uses Primary, then Backup, then Fallback. Within a tier, picks by quota and load.",
-      "tierDefault": "Default",
-      "tierFollowSource": "Follow source",
+      "sourceTierHint": "Each source starts as Primary. You can set any source to Backup or Fallback.",
       "tierOptions": {
         "primary": "Primary",
         "secondary": "Backup",
@@ -26464,5 +26532,37 @@
     "allow": "Allow remote terminal",
     "allowHint": "Allow your signed-in devices to open an interactive shell on this computer with your local user permissions. Never available to shared-task guests. Turning this off ends active remote terminals.",
     "saveError": "Could not update the remote terminal setting. Try again."
+  },
+  "vimium": {
+    "hintsOverlayAria": "Quick navigation hints",
+    "help": {
+      "title": "Vim Mode Shortcuts",
+      "footerHint": "Press ? or Esc to close. Enter still sends messages in Normal mode.",
+      "groups": {
+        "navigation": "Navigation & Scrolling",
+        "motions": "Composer Mode & Motions",
+        "editing": "Composer Editing"
+      },
+      "items": {
+        "hints": "Show clickable navigation hints (Esc to cancel)",
+        "scrollMain": "Scroll main view down / up",
+        "scrollHalfPage": "Half-page scroll main view down / up",
+        "scrollSidebar": "Scroll left sidebar down / up",
+        "toggleHelp": "Show or hide this shortcut sheet",
+        "enterNormal": "Enter Normal mode (press again to stop running task)",
+        "enterInsert": "Enter Insert mode",
+        "moveCharLine": "Move left / down / up / right",
+        "moveWord": "Next word / previous word / word end (W/B/E for WORD)",
+        "moveLineEdge": "Line start / first non-blank / line end",
+        "moveDocEdge": "Start / end of document",
+        "delete": "Delete with motion / line / to line end",
+        "yank": "Yank (copy) with motion / line",
+        "change": "Change with motion / line / to line end",
+        "deleteChar": "Delete under / before cursor / substitute char",
+        "paste": "Paste after / before cursor",
+        "undoRedo": "Undo / redo",
+        "countPrefix": "Repeat action N times"
+      }
+    }
   }
 }

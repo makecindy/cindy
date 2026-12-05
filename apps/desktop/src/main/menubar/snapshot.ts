@@ -1,3 +1,4 @@
+import type { AgentKind } from '@cindy/model-providers';
 import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 /**
  * Builds the menu bar view model from normalized usage inputs.
@@ -30,7 +31,6 @@ import {
   type QuotaLevel,
 } from '@cindy/maker-shared/quota-level';
 import {
-  capacityAmountInCurrency,
   capacityGroupPoolKey,
   formatCapacityMoney,
   formatCapacityTokens,
@@ -66,7 +66,7 @@ import {
 } from '../../shared/menubarQuota.js';
 
 export type MenubarHarness = 'claude-code' | 'codex' | 'pi' | 'acp';
-export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'bailian-personal' | 'zhipu' | 'plugin' | 'shared';
+export type MenubarFamily = 'claude' | 'codex' | 'grok' | 'kimi' | 'opencode-go' | 'command-code' | 'stepfun-plan' | 'bailian-personal' | 'zhipu' | 'plugin' | 'shared';
 
 export interface MenubarWindowInput {
   kind: 'session' | 'week' | 'scoped' | 'period' | 'custom';
@@ -100,6 +100,8 @@ export interface MenubarSubscriptionInput {
   id: string;
   providerId: string;
   family: MenubarFamily;
+  /** Engine whose credential was used for this reading. Kept in the main process. */
+  routingAgent?: AgentKind;
   logoSvg: string;
   /** Brand shown as the detail title: Claude, Codex, Grok. */
   brand: string;
@@ -334,13 +336,14 @@ const MIN_PACE_ELAPSED = 0.03;
 const ROOMY_CELL_LIMIT = 4;
 /** Settings' soft daily limit for a period quota: period total / 30 × 4.5 (a display hint, not a cap). */
 const DAILY_SOFT_LIMIT_FACTOR = 4.5;
-const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'stepfun-plan': 5, 'bailian-personal': 5, zhipu: 5, plugin: 6, shared: 7 };
+const FAMILY_ORDER: Record<MenubarFamily, number> = { claude: 0, codex: 1, grok: 2, kimi: 3, 'opencode-go': 4, 'command-code': 5, 'stepfun-plan': 5, 'bailian-personal': 5, zhipu: 5, plugin: 6, shared: 7 };
 const FAMILY_COLORS: Record<MenubarFamily, MenubarColor[]> = {
   claude: ['claude', 'claude2', 'claude3'],
   codex: ['codex', 'codex2'],
   grok: ['fill', 'fill2', 'fill3'],
   kimi: ['fill', 'fill2', 'fill3'],
   'opencode-go': ['fill', 'fill2', 'fill3'],
+  'command-code': ['fill', 'fill2', 'fill3'],
   'stepfun-plan': ['fill', 'fill2', 'fill3'],
   'bailian-personal': ['fill'],
   zhipu: ['fill', 'fill2', 'fill3'],
@@ -968,6 +971,7 @@ class Builder {
         const picked = selectPluginWindowsForModel([...rows.keys()], { id: model.id, displayName: model.name }, this.input.nowMs, {
           strictModelMatch: true,
           includeExpired: false,
+          knownMultiPool: isAntigravityProviderId(source.providerId, source.brand),
         });
         for (const row of picked.windows) kept.add(rows.get(row)!);
       }
@@ -1069,7 +1073,7 @@ class Builder {
 
   private routing(flat: { primary: string; secondary: string | null; alert: boolean }): MenubarRouting | undefined {
     const routes = this.input.routes ?? [];
-    if (this.input.gate || routes.length === 0) return undefined;
+    if (this.input.gate) return undefined;
     const roomy = this.visible.length <= ROOMY_CELL_LIMIT;
     return buildMenubarRouting(routes, {
       nowMs: this.input.nowMs,
@@ -1856,10 +1860,6 @@ class Builder {
     return this.t(`harness.${harness}`);
   }
 
-  private displayCurrency(): 'USD' | 'CNY' {
-    return this.input.usage.scopes.local.currency ?? (this.input.moneySymbol === '¥' ? 'CNY' : 'USD');
-  }
-
   private ungroupedCapacityFacts(source: MenubarSubscriptionInput): MenubarFact[] {
     if (source.device || source.shared || !source.capacity?.length) return [];
     if (source.capacity.length >= 2) {
@@ -1889,12 +1889,11 @@ class Builder {
   private capacityFact(estimate: SubscriptionCapacityEstimate, poolPrefix?: string): MenubarFact {
     const baseLabel = this.t(this.capacityFactLabelKey(estimate.windowMinutes));
     const label = poolPrefix?.trim() ? `${poolPrefix.trim()} · ${baseLabel}` : baseLabel;
-    const currency = this.displayCurrency();
     if (estimate.status === 'ready' && estimate.fullUsd !== null) {
-      const fullText = formatCapacityMoney(estimate.fullUsd, currency, this.input.locale);
+      const fullText = formatCapacityMoney(estimate.fullUsd, this.input.locale);
       const remainingText =
         estimate.remainingUsd !== null
-          ? formatCapacityMoney(estimate.remainingUsd, currency, this.input.locale)
+          ? formatCapacityMoney(estimate.remainingUsd, this.input.locale)
           : null;
       const tokensText =
         estimate.fullTokens !== null ? formatCapacityTokens(estimate.fullTokens) : null;
@@ -1932,7 +1931,6 @@ class Builder {
   }
 
   private planCapacities(): MenubarPlanCapacity[] {
-    const currency = this.displayCurrency();
     const localSubs = this.visible.filter(
       (source): source is MenubarSubscriptionInput =>
         source.kind === 'subscription' && !source.device && !source.shared && !!source.capacity?.length,
@@ -1962,14 +1960,14 @@ class Builder {
         const remainingPct = est.remainingPercent ?? this.remaining(source) ?? 0;
         const remainingFraction = clamp(remainingPct / 100, 0, 1);
         if (est.status === 'ready' && est.fullUsd !== null) {
-          const fullValue = capacityAmountInCurrency(est.fullUsd, currency);
+          // 满额估算按海外官方美元参考价算，固定以美元展示。
+          const fullValue = Math.max(0, est.fullUsd);
           const remainingValue =
             est.remainingUsd !== null
-              ? capacityAmountInCurrency(est.remainingUsd, currency)
+              ? Math.max(0, est.remainingUsd)
               : fullValue * remainingFraction;
           const remainingText = formatCapacityMoney(
             est.remainingUsd ?? est.fullUsd * remainingFraction,
-            currency,
             this.input.locale,
           );
           const tokensText = est.fullTokens !== null ? formatCapacityTokens(est.fullTokens) : null;
@@ -1995,7 +1993,7 @@ class Builder {
               ready: true,
               fullValue,
               remainingValue,
-              valueLabel: formatCapacityMoney(est.fullUsd, currency, this.input.locale),
+              valueLabel: formatCapacityMoney(est.fullUsd, this.input.locale),
               meta,
               remainingFraction,
             },
