@@ -86,7 +86,9 @@ async function ensureProjectGitInitializedInner(
       return { status: 'skipped', reason: 'not-directory' };
     }
 
-    const before = await detectCwd(request.workingDir);
+    const before = await detectCwd(request.workingDir, request.assertCurrent
+      ? { repairSafeDirectory: false }
+      : undefined);
     if (!before.gitInstalled) {
       return { status: 'skipped', reason: 'git-unavailable' };
     }
