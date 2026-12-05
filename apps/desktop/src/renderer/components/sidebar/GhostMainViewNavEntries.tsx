@@ -26,6 +26,7 @@ import {
   resolvePluginOpenTarget,
 } from '@/features/right-sidebar/pluginPlacement';
 import { useTabGroupAssignments } from '@/features/right-sidebar/tabGroups';
+import { ghostPluginIconSource } from '@/features/plugin/lib/ghostPluginViewModel';
 import { cn } from '@/lib/utils';
 import { themeDecorRowProps } from '@/themes/decorationHooks';
 
@@ -41,6 +42,34 @@ const RAIL_ACTIVE_CLASS =
 
 export { MAIN_VIEW_ICONS } from '@/cindy-brain/mainViewIcons';
 import { MAIN_VIEW_ICONS } from '@/cindy-brain/mainViewIcons';
+
+export function GhostMainViewNavIcon({
+  item,
+  size = 15,
+}: {
+  item: GhostMainViewItem;
+  size?: number;
+}) {
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const iconDataUrl = ghostPluginIconSource(item.installedGhost.iconDataUrl);
+  const Icon = MAIN_VIEW_ICONS[item.icon];
+  return iconDataUrl && iconDataUrl !== failedSrc ? (
+    <img
+      src={iconDataUrl}
+      alt=""
+      aria-hidden="true"
+      width={size}
+      height={size}
+      style={{ width: size, height: size }}
+      draggable={false}
+      referrerPolicy="no-referrer"
+      onError={() => setFailedSrc(iconDataUrl)}
+      className="shrink-0 object-contain"
+    />
+  ) : (
+    <Icon aria-hidden="true" size={size} strokeWidth={1.8} className="shrink-0" />
+  );
+}
 
 /** Expanded and rail variants consume the exact same sorted visibility projection. */
 export function GhostMainViewNavEntries({ variant }: { variant: 'row' | 'rail' }) {
@@ -62,15 +91,7 @@ export function GhostMainViewNavEntry({
   const navigate = useNavigate();
   const activeMatch = useMatch('/apps/:ghostId');
   const active = activeMatch?.params.ghostId === item.instanceId;
-  const Icon = MAIN_VIEW_ICONS[item.icon];
-  const icon = (
-    <Icon
-      aria-hidden="true"
-      size={variant === 'row' ? 15 : 18}
-      strokeWidth={1.8}
-      className="shrink-0"
-    />
-  );
+  const icon = <GhostMainViewNavIcon item={item} size={variant === 'row' ? 15 : 18} />;
   const openPage = () => navigate(`/apps/${encodeURIComponent(item.instanceId)}`, {
     state: pluginViewNavigationState(item.instanceId, 'main-view'),
   });
