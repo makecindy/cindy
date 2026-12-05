@@ -132,6 +132,30 @@ const workerSelectionSource = readFileSync(
   'utf8',
 );
 
+const sessionSlashDispatchSource = readFileSync(
+  resolve(
+    __dirname,
+    '..',
+    'features',
+    'cc-agent',
+    '__tests__',
+    'sessionSlashDispatch.guard.test.ts',
+  ),
+  'utf8',
+);
+
+const sessionBaselineRecoverySource = readFileSync(
+  resolve(
+    __dirname,
+    '..',
+    'features',
+    'cc-agent',
+    '__tests__',
+    'sessionBaselineRecovery.test.ts',
+  ),
+  'utf8',
+);
+
 let sessionSeq = 0;
 function session(partial: Partial<Session>): Session {
   sessionSeq += 1;
@@ -505,6 +529,18 @@ describe('workdir browse remote safety', () => {
     expect(workerSelectionSource).toContain(
       'focusAnnotationPreviewForHost(workerSessionId)',
     );
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：执行 CCAgentSessionView 真实 handleSend 闭包的两组 guard-tier
+  //   harness 必须绑定 guardedNavigate；否则 /jump-session 分支会在 Source-contract guards 报 ReferenceError。
+  // - Bug／规则依据：#11952 round 73 `Source-contract guards` / run 47581764532。
+  // - 现有覆盖缺口：上一轮只给侧栏 AST harness 补了 guardedNavigate，漏了 session view 的两份 harness。
+  // - 最小失败输入：执行 handleSend 源码闭包 -> tryHandleNavigationCommand 分支引用 guardedNavigate。
+  // - tier：guard；新增两份 guard-tier 源码读取，断言跨文件接线。
+  it('binds guarded navigation in extracted session-view send harnesses', () => {
+    expect(sessionSlashDispatchSource).toContain('guardedNavigate: vi.fn()');
+    expect(sessionBaselineRecoverySource).toContain('guardedNavigate: navigate');
   });
 
   // 测试价值

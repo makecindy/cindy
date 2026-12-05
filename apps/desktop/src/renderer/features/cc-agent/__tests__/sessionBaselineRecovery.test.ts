@@ -164,7 +164,7 @@ function setup(options: {
     PI_RUNTIME_SKILL_RETRY_DELAYS_MS, leadingSlashInvocation,
     reconcilePiRuntimeCommandForDispatch, reconcilePiRuntimeCommandForSessionDispatch,
     rewriteAgentSkillInvocationForDispatch, dispatchCommand,
-    matchNavigationCommandName, tryHandleNavigationCommand, navigate,
+    matchNavigationCommandName, tryHandleNavigationCommand, navigate, guardedNavigate: navigate,
     sessionNavigationVersionRef: { current: 0 }, canNavigateSession: true, navigationMode: 'route',
   };
   Object.assign(environment, { getHelpCommandsSnapshot: runInNewContext(catalogCode, environment) });
