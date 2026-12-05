@@ -113,3 +113,43 @@ it('maps ack-interrupted and dismiss-error to their Host routes', () => {
   });
   expect(retry.body?.(['s1', { ownerConfirmed: false, confirmedRecoveryClientId: 'r-1' }])).toEqual({ sessionId: 's1' });
 });
+
+it('maps session runtime-control and around-client-id routes with trustedRenderer admission', () => {
+  const handlers = createHostChannelHandlers(async () => ({ ok: true }));
+  const expectedChannels = [
+    ['maker:get-session-agent-switch-intent', '/api/sessions/agent-switch-intent', 'maker.getSessionAgentSwitchIntent'],
+    ['maker:switch-session-agent', '/api/sessions/switch-agent', 'maker.switchSessionAgent'],
+    ['maker:set-model', '/api/sessions/set-model', 'maker.setModel'],
+    ['maker:set-effort', '/api/sessions/set-effort', 'maker.setEffort'],
+    ['maker:set-fast-mode', '/api/sessions/set-fast-mode', 'maker.setFastMode'],
+    ['maker:set-thinking-enabled', '/api/sessions/set-thinking-enabled', 'maker.setThinkingEnabled'],
+    ['maker:set-permission-mode', '/api/sessions/set-permission-mode', 'maker.setPermissionMode'],
+    ['maker:set-plan-mode', '/api/sessions/set-plan-mode', 'maker.setPlanMode'],
+    ['local-db:messages:around-client-id', '/api/messages/around-client-id', 'localDb.messages.aroundClientId'],
+  ] as const;
+  for (const [desktopChannel, hostPath, webPath] of expectedChannels) {
+    const entry = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === desktopChannel);
+    expect(entry, desktopChannel).toBeDefined();
+    expect(entry?.hostPath).toBe(hostPath);
+    expect(entry?.trustedRenderer).toBe(true);
+    // trustedRenderer entries stay out of the web shim adapter (web/shim.js owns its own routes).
+    expect(handlers[webPath]).toBeUndefined();
+  }
+  const setModel = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:set-model')!;
+  expect(setModel.body?.(['s1', 'gpt-5', 'openai', 3, { effort: 'high', fastMode: false }])).toEqual({
+    sessionId: 's1', model: 'gpt-5', providerId: 'openai', revision: 3, selection: { effort: 'high', fastMode: false },
+  });
+  const switchAgent = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:switch-session-agent')!;
+  expect(switchAgent.body?.(['s1', 'codex', 'gpt-5', null, 'high', true, { confirmedContextWindow: 200_000 }, false])).toEqual({
+    sessionId: 's1', targetAgentKind: 'codex', model: 'gpt-5', providerId: null, effort: 'high', fastMode: true,
+    options: { confirmedContextWindow: 200_000 }, thinking: false,
+  });
+  const setEffort = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'maker:set-effort')!;
+  expect(setEffort.body?.(['s1', 'medium'])).toEqual({ sessionId: 's1', effort: 'medium' });
+  expect(setEffort.body?.(['s1', 'high', { taskChoice: true }])).toEqual({ sessionId: 's1', effort: 'high', options: { taskChoice: true } });
+  expect(setEffort.map?.(null)).toBeUndefined();
+  const around = HOST_CONTRACT_CHANNELS.find(c => c.desktopChannel === 'local-db:messages:around-client-id')!;
+  expect(around.body?.(['s1', 'c1', { before: 10, after: 10 }])).toEqual({
+    sessionId: 's1', clientId: 'c1', opts: { before: 10, after: 10 },
+  });
+});

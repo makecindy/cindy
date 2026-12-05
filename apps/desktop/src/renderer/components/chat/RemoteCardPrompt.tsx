@@ -4,7 +4,7 @@ import { toast } from '@/lib/toast';
 import { useOptionalConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import {
   answerRemoteCardConfirm, answerRemoteCardModel, claimRemoteCardPrompt,
-  getRemoteCardPrompt, routeForPicker, subscribeRemoteCardPrompts, type RemoteCardPrompt,
+  getRemoteCardPrompt, subscribeRemoteCardPrompts, type RemoteCardPrompt,
 } from '@/cindy-brain/ghostCardActions';
 import { GhostCardModelSelect } from './GhostCardModelSelect';
 
@@ -47,7 +47,8 @@ export function RemoteCardModelRequest({ prompt }: { prompt: Extract<RemoteCardP
   return (
     <GhostCardModelSelect key={attempt}
       rect={{ top: 0, left: 0, width: 0, height: 0 }}
-      initial={routeForPicker(prompt.request.initial ?? null, prompt.remote)}
+      deviceId={prompt.remote.deviceId}
+      initial={prompt.request.initial ?? null}
       onSelect={(route) => {
         chosen.current = true;
         void answerRemoteCardModel(prompt, route).then((answer) => {

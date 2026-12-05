@@ -23,6 +23,8 @@ const state = vi.hoisted(() => ({
     clearedAt: null as number | null,
     permissionMode: 'default',
     planModeEnabled: false,
+    agentDeviceId: null as string | null,
+    remoteHostId: null as string | null,
   },
   row: null as Record<string, unknown> | null,
   updateResult: [] as Record<string, unknown>[],
@@ -36,6 +38,7 @@ const state = vi.hoisted(() => ({
   handleDrop: undefined as undefined | ((event: unknown, payload: unknown) => Promise<void>),
   invoke: vi.fn(),
   open: vi.fn(),
+  openResource: vi.fn(),
   allowCindyLinks: vi.fn(),
   dispatch: vi.fn(),
   action: vi.fn(),
@@ -71,6 +74,8 @@ vi.mock('../host.js', () => ({
   McpAppsHost: class {
     redeemComposerAttachmentDrag = state.redeem;
     open = state.open;
+    openResource = state.openResource;
+    serverRevision = () => 'rev';
     allowCindyLinks = state.allowCindyLinks;
     dispatch = state.dispatch;
     callPluginAction = state.action;
@@ -139,7 +144,7 @@ beforeEach(() => {
   state.predicates = [];
   state.duringUpdate = () => {};
   state.beforePublish = () => {};
-  state.session = { id: 'task', status: 'active', clearedAt: null, permissionMode: 'default', planModeEnabled: false };
+  state.session = { id: 'task', status: 'active', clearedAt: null, permissionMode: 'default', planModeEnabled: false, agentDeviceId: null, remoteHostId: null };
   state.row = {
     id: 'row',
     sessionId: 'task',
@@ -220,6 +225,57 @@ describe('MCP App persistence and IPC wiring', () => {
       expect(state.action.mock.calls[0][4]).toEqual({ scope: 'fixed', value: 'two' });
       snapshot.mockReturnValue({ visible: false, items: [{ id: 'two', title: 'Two' }] });
       await expect(state.action.mock.calls[0][2].assertCurrent()).rejects.toThrow('MCP_APP_INVALID_REQUEST');
+    } finally { snapshot.mockRestore(); }
+  });
+
+  // Unit at the Main IPC boundary: a local session whose Agent executes remotely
+  // still owns its local draft editor, while SSH remoteHostId sessions remain blocked.
+  // Minimal failing inputs: agentDeviceId set (must allow) vs remoteHostId set (must reject).
+  it('allows dynamic and inline composer actions on remote-agent local sessions while rejecting SSH sessions', async () => {
+    const { webContents, BrowserWindow } = await import('electron');
+    const mainWindow = { isDestroyed: () => false, webContents: { id: 1 } };
+    vi.mocked(webContents.fromId).mockReturnValue({ isDestroyed: () => false, id: 1 } as never);
+    vi.mocked(BrowserWindow.fromWebContents).mockReturnValue(mainWindow as never);
+    state.plugin = {
+      host: {
+        views: [{ id: 'polish', title: 'Polish', resourceUri: 'ui://polish', scope: 'task' }],
+        contributions: [
+          { id: 'actions', title: 'Actions', position: 'composer.header', dynamicItems: true, visible: true, tool: 'apply' },
+          { id: 'polish', title: 'Polish', position: 'composer.toolbar', view: 'polish', composerAction: 'inline', visible: true },
+        ],
+        capabilities: ['draft'],
+      },
+      config: { id: 'plugin', url: 'in-process://plugin', transport: 'in-process', plugin: { assertCurrent() {} } as AppServerConfig['plugin'] },
+    };
+    state.openResource.mockResolvedValue({ viewId: 'v-inline', resourceUri: 'ui://polish', prefersBorder: false });
+    const snapshot = vi.spyOn(nativePluginUi, 'snapshot').mockReturnValue({ visible: true, items: [{ id: 'two', title: 'Two' }] });
+    const event = { sender: { id: 1, isDestroyed: () => false } };
+    const dynamicInput = { op: 'plugin-action', instanceId: 'local__demo', id: 'actions', value: 'two' };
+    const inlineInput = {
+      op: 'open-resource',
+      openId: 'open-1',
+      source: {
+        instanceId: 'local__demo',
+        viewId: 'polish',
+        composerAction: { id: '00000000-0000-4000-8000-000000000001', contributionId: 'polish' },
+      },
+    };
+    try {
+      state.session.agentDeviceId = 'remote-agent-computer';
+      await state.handle!(event, 'task', dynamicInput);
+      expect(state.action).toHaveBeenCalledTimes(1);
+      await expect(state.action.mock.calls[0][2].assertCurrent()).resolves.toBeUndefined();
+
+      await state.handle!(event, 'task', inlineInput);
+      expect(state.openResource).toHaveBeenCalledTimes(1);
+      const binding = state.openResource.mock.calls[0][2] as { assertOperation: () => Promise<void> };
+      state.session.agentDeviceId = 'another-remote-agent';
+      await expect(binding.assertOperation()).resolves.toBeUndefined();
+
+      state.session.remoteHostId = 'ssh-host';
+      await expect(state.handle!(event, 'task', dynamicInput)).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
+      await expect(state.handle!(event, 'task', inlineInput)).rejects.toThrow('MCP_APP_OWNER_ONLY');
+      await expect(binding.assertOperation()).rejects.toThrow('MCP_APP_SESSION_UNAVAILABLE');
     } finally { snapshot.mockRestore(); }
   });
 

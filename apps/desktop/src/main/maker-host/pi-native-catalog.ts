@@ -595,6 +595,14 @@ export function buildPiNativeProvidersFromConfigs(
             ? { samplingParams: structuredClone(bundledModel.samplingParams) }
             : {}),
         };
+        // The mainland Messages endpoint rejects M4 output budgets above 256 Ki
+        // even when the catalog declares a larger output or context window.
+        if (spec.maxTokens !== undefined && spec.maxTokens > 262_144 &&
+            (spec.wireId ?? spec.id) === 'MiniMax-M4' && modelApi === 'anthropic-messages' &&
+            !explicitRoute?.requestPath && !rt.requestPath &&
+            officialPiRouteMatches('minimax-cn', modelBaseUrl ?? rt.baseUrl, 'anthropic-messages')) {
+          spec.maxTokens = 262_144;
+        }
         // StepFun's Messages API does not consume Anthropic's
         // thinking.budget_tokens. Pi's adaptive compat emits
         // thinking.type=adaptive plus output_config.effort instead.

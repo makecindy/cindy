@@ -16,6 +16,14 @@ export interface PluginHostToolPorts {
   /** A headless host may lack the service entirely rather than be starting it. */
   unavailableRuntimeError?: { errorCode: string; message: string };
   recordCall?(pluginId: string, server: string, tool: string): void;
+  /** Optional host-side pacing for repetitive background idle polling of read-only tools. */
+  paceIdlePoll?(input: {
+    pluginId: string;
+    server: string;
+    tool: string;
+    argsJson: string;
+    current: () => boolean;
+  }): Promise<{ suppressInfoLog?: boolean }>;
   /** Oversized payloads in Host custody; defaults to the process-local store. */
   retainedToolResults?(): ToolResultRetention;
   /** Check whether `pluginId` is still selected for `point` on `sessionId`; defaults to task runtime settings. */
@@ -41,12 +49,13 @@ const TOOL_NAME_PATTERN = /^[a-z][a-z0-9_:-]{0,127}$/;
  * Unknown, evicted, cross-owner, or out-of-range handles return an empty page with
  * `nextOffset: null` without leaking handle existence across accounts.
  */
-function readRetainedOriginal(
+async function readRetainedOriginal(
   pluginId: string,
   ghost: InstalledGhost,
   tool: string,
   args: Record<string, unknown>,
   ports: PluginHostToolPorts,
+  current: () => boolean,
 ) {
   if (tool !== 'original') return fail('UNKNOWN_TOOL');
   const canReadToolResult = ghostControlPointActive(ghost, 'did-tool-result');
@@ -55,7 +64,9 @@ function readRetainedOriginal(
   const { token, offset, limit } = args;
   if (typeof token !== 'string' || !/^[0-9a-f]{16}$/.test(token)) return fail('INVALID_PARAMS');
   const store = ports.retainedToolResults?.() ?? getToolResultRetention();
-  const meta = store.meta(token);
+  const companion = store.companionReader(token);
+  const retainedToken = companion?.token ?? token;
+  const meta = store.meta(retainedToken);
   const currentOwnerId = activeOwnerScopeKey();
   if (meta) {
     if (meta.ownerId !== undefined && meta.ownerId !== currentOwnerId) {
@@ -67,10 +78,15 @@ function readRetainedOriginal(
     const isSelected = ports.isControlPointSelected
       ?? ((sessionId: string, controlPoint: RetainedPayloadPoint, id: string) =>
         (readRuntimePluginSettings(sessionId)?.[controlPoint] ?? []).some((target) => target.pluginId === id));
-    if (!isSelected(meta.sessionId, point, pluginId)) return fail('PERMISSION_DENIED');
+    if (companion) {
+      if (companion.pluginId !== pluginId || !await companion.isCurrent().catch(() => false) || !current()
+        || store.meta(retainedToken) !== meta || store.companionReader(token) !== companion) {
+        return fail('PERMISSION_DENIED');
+      }
+    } else if (!isSelected(meta.sessionId, point, pluginId)) return fail('PERMISSION_DENIED');
   }
   const page = store.read(
-    token,
+    retainedToken,
     typeof offset === 'number' ? offset : undefined,
     typeof limit === 'number' ? limit : undefined,
     meta?.ownerId !== undefined ? currentOwnerId : undefined,
@@ -132,15 +148,21 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
   const ghost = ports.getGhost(id);
   const installDir = ghost?.dir;
   const revision = ghostInstallApprovalToken(ghost?.approval);
+  const isOwnerCurrent = () => {
+    const activeOwner = ports.owner();
+    return activeOwner.dataOwnerId === owner.dataOwnerId && activeOwner.ownerGeneration === owner.ownerGeneration;
+  };
   const installationCurrent = () => {
-    const latest = ports.getGhost(id), activeOwner = ports.owner();
+    const latest = ports.getGhost(id);
     return latest?.enabled === true && latest.approval.state === 'approved' &&
       latest.dir === installDir && ghostInstallApprovalToken(latest.approval) === revision &&
-      activeOwner.dataOwnerId === owner.dataOwnerId && activeOwner.ownerGeneration === owner.ownerGeneration;
+      isOwnerCurrent();
   };
   const current = () => pageCurrent() && installationCurrent();
+  // Pure in-memory liveness check for sleep cancellation (zero getGhost disk I/O during 250ms ticks).
+  const sleepCurrent = () => pageCurrent() && isOwnerCurrent();
   if (!ghost || !current()) return fail('PERMISSION_DENIED');
-  if (server === LIFECYCLE_SERVER) return readRetainedOriginal(id, ghost, tool, args, ports);
+  if (server === LIFECYCLE_SERVER) return readRetainedOriginal(id, ghost, tool, args, ports, current);
   const serviceGroup = SERVICE_GROUPS[server];
   if (serviceGroup && !declaredGhostHostToolGroups(ghost.manifest).includes(serviceGroup)) return fail('PERMISSION_DENIED');
   const caller = { kind: 'plugin' as const, pluginId: id, ...owner };
@@ -158,6 +180,10 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
       if (!installationCurrent() || !hasPluginHostToolGroupApproval(ports.getGhost(id), group))
         throw new Error('PERMISSION_DENIED');
     };
+    const pollControl = ports.paceIdlePoll
+      ? await ports.paceIdlePoll({ pluginId: id, server, tool: definition.name, argsJson, current: sleepCurrent })
+      : undefined;
+    assertCurrent();
     const result = await runPluginHostToolCall({
       caller, server, tool: definition.name, argsJson,
       ...(callId !== undefined ? { callId } : {}),
@@ -167,7 +193,7 @@ export async function handlePluginHostToolRequest(id: string, payload: unknown, 
     await runtime.close();
     // Cleanup is an async boundary too; old-owner data must not escape it.
     assertCurrent();
-    ports.recordCall?.(id, server, definition.name);
+    if (!pollControl?.suppressInfoLog) ports.recordCall?.(id, server, definition.name);
     return result;
   } catch (error) {
     return fail((error instanceof Error && error.message === 'PERMISSION_DENIED') || !current()

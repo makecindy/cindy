@@ -155,6 +155,22 @@ export function isAcpAccountLicenseRequiredError(message: string, reason?: unkno
   return reason === 'acp-auth-required' && message.trim() === ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE;
 }
 
+/** Fixed Host-produced message; keep the existing continuation reason across clients and stored rows. */
+export const ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE =
+  'The engine plugin was stopped for an update. Continue in this task after the plugin restarts.';
+
+export function isAcpPluginUpdateInterruption(message: string, reason?: unknown): boolean {
+  if (reason === 'acp-agent-exited') return message === ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE;
+  // Startup failures retain the host's pre-dispatch classification and queue recovery.
+  // Its live projection may omit reason, but always includes this exact host envelope.
+  const startup = /^(LAZY_CREATE_FAILED|REHYDRATE_FAILED): (.*)$/.exec(message);
+  if (startup) {
+    return (reason == null || reason === startup[1]) && startup[2] === ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE;
+  }
+  return (reason === 'LAZY_CREATE_FAILED' || reason === 'REHYDRATE_FAILED')
+    && message === ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE;
+}
+
 /**
  * A plugin engine refused to open or resume a session until its account signs in (ACP auth-required
  * on `session/new` / `session/load`). The startup path carries only this message (wrapped in
@@ -260,7 +276,7 @@ export function redactSensitiveTextDeep(input: unknown): unknown {
 }
 
 export interface NonSecretErrorSignals {
-  errorStatus?: 401 | 402 | 403 | 429 | 529;
+  errorStatus?: 401 | 402 | 403 | 404 | 429 | 529;
   usageLimit: boolean;
 }
 
@@ -380,9 +396,9 @@ export function extractNonSecretErrorSignals(input: string): NonSecretErrorSigna
   const statusMatch =
     // Pi's OpenAI SDK puts the authentication status before the error body.
     /^OpenAI API error \((401)\):/.exec(input)
-    ?? /(?:^|[\s,{;])["']?(?:status(?:[-_ ]?code)?|http(?:[-_ ]?status)?|code)["']?\s*(?:[:=]\s*)?["']?(401|402|403|429|529)["']?(?=$|[\s,;:}\]])/i.exec(
+    ?? /(?:^|[\s,{;(])["']?(?:status(?:[-_ ]?code)?|http(?:[-_ ]?status)?|code)["']?\s*(?:[:=]\s*)?["']?(401|402|403|404|429|529)["']?(?=$|[\s,;:}\])])/i.exec(
       input,
-    ) ?? /\brequest\s+rejected\s*\(\s*(401|402|403|429|529)\s*\)/i.exec(input);
+    ) ?? /\brequest\s+rejected\s*\(\s*(401|402|403|404|429|529)\s*\)/i.exec(input);
   const usageLimit =
     !isProviderSafetyRefusalError(input) &&
     /(?:^|[\s,{;])(?:rate\s+limit(?:ed|s|ing)?|usage\s+limit(?:ed|s|ing)?|too\s+many\s+requests|quota(?:["']?\s*[:=]\s*["']?|\s+)(?:exhausted|exceeded|reached)|(?:["']?(?:code|type|error|message)["']?\s*[:=]\s*["']?)?(?:rate_limit_exceeded|insufficient_quota|exceeded[-_ ]?budget|budget[-_ ]?exceeded))\b/i.test(

@@ -2010,6 +2010,58 @@ describe('PR follow watch', () => {
     }
   });
 
+  // Invariant: a schedule's parked wakeup is consumed at most once — by the drain, or by a
+  // newer trigger that runs (or re-parks) the schedule first. The drain iterated a snapshot of
+  // the pending map across awaits, so an entry a fresh trigger had already consumed was replayed:
+  // B ran for its new event while the drain awaited A, then the drain re-ran B's stale wakeup,
+  // which re-parked and ran B a second time a minute later for the same change.
+  // tier: unit (fake timers, in-memory deps). Minimal: two capacity-parked schedules, one
+  // fresh event for the second while the first is being retried.
+  it('does not replay a parked wakeup that a newer trigger already consumed', async () => {
+    vi.useFakeTimers();
+    try {
+      const [urlA, urlB] = [401, 402].map((n) => `https://github.com/makecindy/cindy/pull/${n}`);
+      const tasks = [
+        schedule('follow-a', urlA, { prTrigger: { url: urlA, change: 'any' } }),
+        schedule('follow-b', urlB, { prTrigger: { url: urlB, change: 'any' } }),
+      ];
+      let capacityOpen = false;
+      let gate: Promise<void> | undefined;
+      let openGate!: () => void;
+      const dispatched: string[] = [];
+      const watch = new PrFollowWatch({
+        listActive: async () => {
+          const wait = gate;
+          gate = undefined;
+          await wait;
+          return tasks;
+        },
+        inflight: () => 0,
+        autoRunAllowed: () => true,
+        hasCapacity: () => capacityOpen,
+        runNow: vi.fn(async (id: string) => { dispatched.push(id); return { runId: `run-${id}` }; }),
+      });
+      await watch.notify(urlA);
+      await watch.notify(urlB);
+      expect(dispatched).toEqual([]);
+
+      capacityOpen = true;
+      gate = new Promise((resolve) => { openGate = resolve; });
+      await vi.advanceTimersByTimeAsync(5_000); // drain starts retrying A and waits in listActive
+      await watch.notify(urlB); // a fresh event for B runs it now
+      expect(dispatched).toEqual(['follow-b']);
+      openGate();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(dispatched).toEqual(['follow-b', 'follow-a']);
+
+      await vi.advanceTimersByTimeAsync(20 * 60_000);
+      expect(dispatched).toEqual(['follow-b', 'follow-a']);
+    } finally {
+      vi.clearAllTimers();
+      vi.useRealTimers();
+    }
+  });
+
   // 测试价值：
   // - 生产入口与可观察结果：真实 fetchPrRemoteWithFallback、PrStatusService(adaptiveCacheTtlMs) 与 PrFollowWatch.observe 链路。
   // - 规则依据：docs/dev-rules/server-channel-review.md（减少 GitHub REST core 消耗、低配额退避自恢复、避免首次基线后的伪 reconcile 唤醒）。

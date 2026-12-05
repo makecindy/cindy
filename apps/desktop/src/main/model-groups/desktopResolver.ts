@@ -29,6 +29,7 @@ import { getProviderGroupRouter } from '../provider-group/runtime.js';
 import { fiveHourTightFor } from '../provider-group/scheduler.js';
 import { onProviderGroupChanged, readProviderGroup } from '../provider-group/store.js';
 import { quotaWindowsScheduleState } from '../provider-group/usage.js';
+import { registerMenubarRouteCatalogRefresh } from '../menubar/routeConfig.js';
 import { getQuotaOverviewService, type QuotaOverviewBuild } from '../quota-overview/service.js';
 import { readDeviceProviderCatalog } from '../remote-agent/controller/deviceCatalog.js';
 import { readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.desktop.js';
@@ -353,7 +354,8 @@ async function quotaWindows(options?: {
   const byProvider = new Map<string, ModelGroupQuotaWindow[]>();
   const sources = build?.routing?.subscriptions ?? build?.input.sources ?? [];
   for (const source of sources) {
-    if (source.kind !== 'subscription' || (source.device && source.lastSeenAtMs != null)) continue;
+    // The authorized Bailian display account may not own the model API key.
+    if (source.kind !== 'subscription' || source.family === 'bailian-personal' || (source.device && source.lastSeenAtMs != null)) continue;
     const windows = toModelGroupWindows(source.windows);
     const location = source.shared ? source.id : source.device?.id;
     if (!location && source.pooled) {
@@ -415,7 +417,7 @@ function runningSessions(): ModelGroupRunningSession[] {
 }
 
 function accountDisplayLabel(label: string, index: number): string {
-  return label || (t('providerGroup.member.accountFallback' as never, { index: index + 1 } as never) as string);
+  return label || t('providerGroup.member.accountFallback').replaceAll('{{index}}', String(index + 1));
 }
 
 function readLocalAccounts(
@@ -680,6 +682,9 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   },
   now: () => Date.now(),
 });
+
+// The quota panel draws merged providers; it asks for the catalog here because it cannot import this module.
+registerMenubarRouteCatalogRefresh(() => desktopModelGroupRuntime.refreshAutoModelGroupRoutes({ waitRemote: false }));
 
 export const resolver = desktopModelGroupRuntime.resolver;
 export const localProviderView = desktopModelGroupRuntime.localProviderView;

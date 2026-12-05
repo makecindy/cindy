@@ -52,7 +52,10 @@ function packageDirectory(parent: string, name: string): string {
 
 function parseTheme(raw: unknown, manifest: CindyThemePackageManifest): LocalThemeDocument {
   try {
-    const theme = parseLocalThemeDocument(raw, true);
+    // v1 packages predate decorations. Loading an already-installed one keeps
+    // the field ignored, so this client never drops a theme the user already has;
+    // the installer rejects new v1 packages that declare it.
+    const theme = parseLocalThemeDocument(manifest.formatVersion === 2 ? raw : withoutLegacyDecorations(raw), true);
     if (theme.appearance && manifest.formatVersion !== 2) throw new CindyFileError('invalid');
     for (const asset of Object.values(theme.brand ?? {})) {
       if (!isCindyPackagePath(asset)) throw new CindyFileError('invalid');
@@ -63,6 +66,14 @@ function parseTheme(raw: unknown, manifest: CindyThemePackageManifest): LocalThe
     }
     return theme;
   } catch { throw new CindyFileError('invalid'); }
+}
+
+/** A shallow copy without the decorations key; the authored document is never mutated. */
+function withoutLegacyDecorations(raw: unknown): unknown {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+  const { decorations: _decorations, ...rest } = raw as Record<string, unknown>;
+  void _decorations;
+  return rest;
 }
 
 function checkVariants(themes: LocalThemeDocument[]): void {
@@ -191,6 +202,11 @@ export async function installThemePackage(
     let raw: unknown;
     try { raw = JSON.parse((await read(relative, THEME_MAX_BYTES)).toString('utf8')); }
     catch { throw new CindyFileError('invalid'); }
+    // Strict at install, on the authored document: a v1 package whose decorations
+    // this client would drop is still rejected rather than silently installed.
+    if (inspected.manifest.formatVersion !== 2 && raw && typeof raw === 'object' && Object.hasOwn(raw, 'decorations')) {
+      throw new CindyFileError('invalid');
+    }
     const theme = parseTheme(raw, inspected.manifest);
     for (const asset of Object.values(theme.brand ?? {})) {
       const bytes = await read(asset, THEME_BRAND_MAX_BYTES);

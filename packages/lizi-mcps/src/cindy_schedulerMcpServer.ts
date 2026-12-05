@@ -165,22 +165,28 @@ function registerListToolsEntry(
   );
 }
 
-function registerCallToolEntry(
-  server: McpServer,
+function createSchedulerCallHandler(
   registry: SchedulerToolRegistry,
   access: AccountDataAccess | undefined,
   getSessionContext: () => LiziMcpSessionContext,
   authorizeCall: ToolCallAuthorizer | undefined,
 ): HostToolRuntime['call'] {
-  const call: HostToolRuntime['call'] = async (name, args) => {
-    const sessionId = getSessionContext().sessionId;
+  return async (name, args) => {
+    const context = getSessionContext();
+    const sessionId = context.sessionId;
     return withToolCallAuthority(
       authorizeCall,
       { sessionId, server: 'cindy_scheduler', tool: name, args,
-        ...(getSessionContext().hostCaller ? { caller: getSessionContext().hostCaller } : {}) },
+        ...(context.hostCaller ? { caller: context.hostCaller } : {}) },
       () => withAccountDataAccess(access, sessionId, () => registry.call(name, args)),
     );
   };
+}
+
+function registerCallToolEntry(
+  server: McpServer,
+  call: HostToolRuntime['call'],
+): void {
   server.tool(
     'call_tool',
     D_CALL_TOOL,
@@ -192,20 +198,18 @@ function registerCallToolEntry(
     },
     ({ name, args }) => call(name, args),
   );
-  return call;
 }
 
 // ── Factory ────────────────────────────────────────────────────────────────
 
-export function createSchedulerMcpServer(
+function createSchedulerCore(
   deps: SchedulerMcpDeps,
   sessionCtx?: SchedulerMcpSessionCtx,
-): HostToolMcpServer {
-  const server = new McpServer({
-    name: 'cindy_scheduler',
-    version: '1.0.0',
-  });
-
+): {
+  registry: SchedulerToolRegistry;
+  getSessionContext: () => LiziMcpSessionContext;
+  call: HostToolRuntime['call'];
+} {
   const registry = new SchedulerToolRegistry();
 
   // 解析"是谁在调我":cc 路径取闭包 ctx,codex 路径由 AsyncLocalStorage 补回当前
@@ -242,16 +246,51 @@ export function createSchedulerMcpServer(
   registerScheduleNotifyCurrentRunTool(registry, deps, getSessionContext);
   registerScheduleDeleteTool(registry, deps, getSessionContext);
 
-  registerListToolsEntry(server, registry, deps.withAccountDataAccess, getSessionContext);
-  const call = registerCallToolEntry(server, registry, deps.withAccountDataAccess, getSessionContext, deps.authorizeCall);
+  const call = createSchedulerCallHandler(
+    registry,
+    deps.withAccountDataAccess,
+    getSessionContext,
+    deps.authorizeCall,
+  );
+  return { registry, getSessionContext, call };
+}
 
-  return Object.assign(server, { hostTools: {
+function buildSchedulerHostTools(
+  registry: SchedulerToolRegistry,
+  call: HostToolRuntime['call'],
+  close: () => Promise<void>,
+): HostToolRuntime {
+  return {
     list: () => registry.list().map(({ name, category }) => ({ name, category })),
-    describe(name: string) {
+    describe: (name: string) => {
       const tool = registry.get(name);
       return tool ? { name: tool.name, category: tool.category } : undefined;
     },
     call,
-    close: () => server.close(),
-  } });
+    close,
+  };
+}
+
+export function createSchedulerHostTools(
+  deps: SchedulerMcpDeps,
+  sessionCtx?: SchedulerMcpSessionCtx,
+): HostToolRuntime {
+  const { registry, call } = createSchedulerCore(deps, sessionCtx);
+  return buildSchedulerHostTools(registry, call, async () => {});
+}
+
+export function createSchedulerMcpServer(
+  deps: SchedulerMcpDeps,
+  sessionCtx?: SchedulerMcpSessionCtx,
+): HostToolMcpServer {
+  const server = new McpServer({
+    name: 'cindy_scheduler',
+    version: '1.0.0',
+  });
+  const { registry, getSessionContext, call } = createSchedulerCore(deps, sessionCtx);
+
+  registerListToolsEntry(server, registry, deps.withAccountDataAccess, getSessionContext);
+  registerCallToolEntry(server, call);
+
+  return Object.assign(server, { hostTools: buildSchedulerHostTools(registry, call, () => server.close()) });
 }

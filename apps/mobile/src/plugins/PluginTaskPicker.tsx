@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useDeviceLink } from "@/device-link/DeviceLinkContext";
+import { useDeviceLinkActions } from "@/device-link/useDeviceLinkActions";
 import {
   getMobileAuthOwner,
   isMobileAuthOwnerCurrent,
@@ -19,7 +19,7 @@ export function PluginTaskPicker({
   onClose(): void;
   onSelect(sessionId: string): void;
 }) {
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const [query, setQuery] = useState("");
   const [rows, setRows] = useState<RemoteSession[]>([]);
   const [loading, setLoading] = useState(false),

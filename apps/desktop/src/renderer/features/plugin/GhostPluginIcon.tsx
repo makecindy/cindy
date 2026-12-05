@@ -76,6 +76,7 @@ export function GhostPluginIcon({
   onIconLoad,
   onIconLoadError,
   size = 'md',
+  className,
 }: {
   iconDataUrl?: string;
   iconId: string;
@@ -86,6 +87,7 @@ export function GhostPluginIcon({
   onIconLoad?: () => void;
   onIconLoadError?: () => void;
   size?: GhostPluginIconSize;
+  className?: string;
 }) {
   const [imageState, setImageState] = useState({ source: iconDataUrl, failed: false });
   // Reset with the source, before committing the image. A passive reset can
@@ -108,6 +110,7 @@ export function GhostPluginIcon({
           ? 'bg-[var(--plugin-icon-surface)]'
           : 'bg-[var(--surface-elevated)] text-[var(--text-secondary)]',
         CONTAINER_CLASSES[size],
+        className,
       )}
     >
       {antigravity ? (

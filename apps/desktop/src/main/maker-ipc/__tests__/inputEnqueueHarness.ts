@@ -8,6 +8,7 @@ import { isAutomaticInputOriginKind, type AgentInputCreateOpts, type AgentInputP
 import type { SchedulerQueuedPreparation } from '../schedulerQueuedPreparation.js';
 import type { SavedUsageLimitWait } from '../usageLimitRecoveryStore.js';
 import type { UsageLimitAutoResume } from '../usageLimitAutoResume.js';
+import { classifyNetworkRecoveryReason, isHardOfflineFailure } from '../networkRecoveryAutoResume.js';
 import { createSchedulerQueueBridge } from '../schedulerQueueBridge.js';
 import { MAKER_INVOKE } from '../channels.js';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
@@ -41,7 +42,8 @@ const compiledGroupFallback = transpileModule(
 ).outputText;
 
 export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unknown>) {
-  const fallback = new Function(...Object.keys(bindings), compiledGroupFallback)(...Object.values(bindings)) as UsageLimitAutoResume['onTurnError'];
+  const fallbackPorts = { classifyNetworkRecoveryReason, isHardOfflineFailure, isHostLocallyOffline: () => false, ...bindings };
+  const fallback = new Function(...Object.keys(fallbackPorts), compiledGroupFallback)(...Object.values(fallbackPorts)) as UsageLimitAutoResume['onTurnError'];
   // These fixtures exercise the ordinary scheduler/group quota route, not the
   // account-pool-specific replay fence. Leave the host port replaceable.
   const ports = { mixedProviderCanRetryTurn: () => true, workerInputs: new WeakSet<object>(), ...bindings, waitForUsageLimitAfterGroup: fallback };
@@ -138,6 +140,7 @@ export function createInputStopHarness(harness: { coordinator: AgentInputCoordin
       take: options.cancelQuotaWait ?? (async () => true),
     },
     throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
+    turnNotificationRegistry: { clearSession: noop, onUserAction: noop },
     log: { warn: noop },
   };
   new Function(...Object.keys(bindings), compiledStop)(...Object.values(bindings));

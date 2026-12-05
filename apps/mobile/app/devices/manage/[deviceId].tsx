@@ -323,6 +323,10 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
     pathname: '/devices/desktop/[deviceId]',
     params: { deviceId, deviceName },
   }), [deviceId, deviceName, push]);
+  const openRemoteTerminal = useCallback(() => push({
+    pathname: '/devices/terminal/[deviceId]',
+    params: { deviceId, deviceName },
+  }), [deviceId, deviceName, push]);
   const openImportSessions = () => {
     if (!busy) setSessionImportOpen(true);
   };
@@ -400,6 +404,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           subtitle={heroSubtitle}
           statusText={heroStatusText}
           power={powerLabel ? { label: powerLabel, onBattery: liveStatus?.onBattery === true } : null}
+          onOpenRemoteTerminal={canOpen ? openRemoteTerminal : null}
           onImportSessions={canOpen ? openImportSessions : null}
           onOpenProviderShares={canOpen ? openProviderShares : null}
           update={monitoring.updateEligible ? {
@@ -549,6 +554,16 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
 
           {/* 5. Quiet Device Management Actions */}
           <SettingsGroup title={t('devices.management.manageSection')}>
+            {canOpen ? (
+              <ActionInfoRow
+                accessibilityLabel={t('remoteTerminal.title')}
+                chevron
+                disabled={busy}
+                label={t('remoteTerminal.title')}
+                onPress={openRemoteTerminal}
+                testID="deviceInformation.remoteTerminal"
+              />
+            ) : null}
             {canOpen ? (
               <ActionInfoRow
                 accessibilityLabel={t('devices.sessionImport.entry')}

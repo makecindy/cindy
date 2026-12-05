@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CINDY_LEARN_SOURCE_DESCRIPTION } from '../../../shared/cindyBuiltInSkills';
 import { DesktopCommandRegistry } from '../../../main/commands/registry';
@@ -815,5 +816,60 @@ describe('plugin Skill setup rows', () => {
 
   it('does not mark an ordinary desktop command of the same shape', () => {
     expect(pluginSkillSetupName({ kind: 'desktop', name: 'pr', description: 'x' })).toBeUndefined();
+  });
+});
+
+/*
+ * 测试价值（properties from fix history）
+ * - 生产入口与可观察结果：filterSlashCommands；用户在 `/`、`$` 面板输入关键词后看到的候选与先后顺序。
+ * - Bug／规则依据：e0f5f18f8ba（命令面板只做前缀匹配，命令中间的关键词搜不到）、ee17d251aad
+ *   （Pi 已加载的包技能按 runtimeCommandName 调用，补全里搜不到）。
+ * - 现有覆盖缺口：样例各钉一个名字；没有大小写、中文、多别名与上限组合。
+ * - 最小失败输入：命令 `a-b` 查询 `b`（旧实现无结果）；runtimeCommandName `skill:x` 查询 `skill:`。
+ * - tier：unit（纯函数）；实测耗时：整文件约 1.5 s。
+ */
+describe('filterSlashCommands properties from fix history', () => {
+  const nameArb = fc.string({ unit: fc.constantFrom('a', 'A', 'b', 'B', '-', ':', '图'), minLength: 1, maxLength: 5 });
+  const commandArb: fc.Arbitrary<UnifiedCommand> = fc.oneof(
+    fc.record({ name: nameArb, runtimeCommandName: fc.option(nameArb, { nil: undefined }) }).map(({ name, runtimeCommandName }) => ({
+      kind: 'agent-skill' as const, name, source: 'skill' as const, ...(runtimeCommandName ? { runtimeCommandName } : {}),
+    }) as UnifiedCommand),
+    fc.record({ name: nameArb, label: fc.option(nameArb, { nil: undefined }) }).map(({ name, label }) => ({
+      kind: 'desktop' as const, name, description: '', ...(label ? { label } : {}),
+    }) as UnifiedCommand),
+  );
+  const visibleNames = (command: UnifiedCommand): string[] => {
+    const names = [command.name];
+    if (command.kind === 'agent-skill' && command.runtimeCommandName) names.push(command.runtimeCommandName);
+    if (command.kind === 'desktop' && command.label) names.push(command.label);
+    return names.map((name) => name.toLowerCase());
+  };
+  const bestRank = (command: UnifiedCommand, q: string): number => {
+    const ranks = visibleNames(command).map((name) => (name === q ? 0 : name.startsWith(q) ? 1 : name.includes(q) ? 2 : 3));
+    return Math.min(...ranks);
+  };
+
+  it('returns exactly the commands any visible name of which contains the query, best match first', () => {
+    fc.assert(
+      fc.property(
+        fc.array(commandArb, { maxLength: 12 }),
+        fc.string({ unit: fc.constantFrom('a', 'B', '-', ':', '图'), maxLength: 3 }),
+        fc.constantFrom('', ' '),
+        (commands, rawQuery, pad) => {
+          const q = rawQuery.toLowerCase();
+          const result = filterSlashCommands(commands, `${pad}${rawQuery}${pad}`);
+          const expected = commands.filter((command) => !q || bestRank(command, q) < 3);
+          expect(new Set(result)).toEqual(new Set(expected));
+          expect(result).toHaveLength(expected.length);
+          if (!q) return;
+          for (let i = 1; i < result.length; i += 1) {
+            const [prev, next] = [bestRank(result[i - 1], q), bestRank(result[i], q)];
+            expect(prev).toBeLessThanOrEqual(next);
+            if (prev === next) expect(commands.indexOf(result[i - 1])).toBeLessThan(commands.indexOf(result[i]));
+          }
+        },
+      ),
+      { seed: 0x9c01, numRuns: 400 },
+    );
   });
 });

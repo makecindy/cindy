@@ -39,6 +39,23 @@ const ghostNamespaceInput = z
     '插件身份。local 为本地开发副本，其它字符串为企业 orgSlug。JSON null（不带引号）表示已确认 root；字符串 "null" 是企业名。按发现结果保留类型。省略时，同名 public/local 副本选择可用的较新版本，同版本选 public；其它同名多实例仍返回 GHOST_AMBIGUOUS。显式 namespace 精确寻址，不自动换源。候选里未提供 namespace 的待迁移旧安装也会标成 null；没有已确认 root 且存在同名实例时，null 可选择该待迁移安装。',
   );
 
+/**
+ * 桥接层（Pi 网关、agy-cli 等）转发工具调用时，可能先把整个 args
+ * JSON.stringify 成字符串再发过来。MCP SDK 的入参校验在 record 层就拒掉
+ * 字符串，插件业务代码根本没机会跑（issue #12445）。
+ *
+ * 这里只解析 ghost_call.args 这一个字段一次，随后仍交给原来的 record 校验：
+ * 不是字符串原样透传，坏 JSON 也原样交给 record 报原本的错，不吞坏数据。
+ */
+function parseStringifiedGhostCallArgs(value: unknown): unknown {
+  if (typeof value !== "string") return value;
+  try {
+    return JSON.parse(value);
+  } catch {
+    return value;
+  }
+}
+
 const D_GHOST_LIST = [
   "列出用户当前已安装并启用、提供工具或手册的插件(Ghost)。",
   "插件是扩展 Cindy 能力的 .cindy 能力包,可能由 Cindy 内置或由用户安装;",
@@ -121,7 +138,9 @@ const D_GHOST_CALL = [
   "GHOST_DISABLED_IN_WORKDIR(用户在当前工作目录停用了该插件——不要重试,改用其它方式完成)/",
   "TOOL_NOT_FOUND(常见是把二级分派操作名当成了顶层 tool,按上文 call_tool 形态改写后重试)/ GHOST_CRASHED /",
   "TIMEOUT / ATTACHMENT_INVALID(附件过户失败,查 message)/",
-  "DIR_INVALID(目录过户失败,查 message)/ INTERNAL。缺失插件时按宿主返回的恢复动作呈现安装确认；其它错误按具体原因处理。",
+  "DIR_INVALID(目录过户失败,查 message)/",
+  "PLUGIN_TOOL_ERROR(插件已执行并交卷失败,但没给可用错误码;message 是插件原话。明确是参数校验失败时可修正后再调;若操作可能已生效或状态不明,先核对状态,不要直接重试,也不要当成插件没执行或宿主故障)/",
+  "INTERNAL(宿主自身故障,不是插件结论)。缺失插件时按宿主返回的恢复动作呈现安装确认；其它错误按具体原因处理。",
 ].join("\n");
 
 const D_MEDIA = [
@@ -1553,15 +1572,17 @@ export function createCindyGhostsMcpServer(
     async (input) => handleGhostManual(deps, input),
   );
 
-  server.tool(
-    "ghost_call",
-    D_GHOST_CALL,
-    {
+  server.registerTool("ghost_call", {
+    description: D_GHOST_CALL,
+    inputSchema: z.strictObject({
       ghost_id: z.string().describe("目标插件 id(来自 ghost_info / ghost_list 或用户消息附带的工具清单)"),
       namespace: ghostNamespaceInput,
       tool: z.string().describe("工具名(来自 ghost_info / ghost_list 该插件的 tools)"),
       args: z
-        .record(z.string(), z.unknown())
+        .preprocess(
+          parseStringifiedGhostCallArgs,
+          z.record(z.string(), z.unknown()),
+        )
         .optional()
         .describe("工具参数(JSON 对象,按该工具的参数 schema;无参可省略)"),
       grant_only: z
@@ -1594,10 +1615,12 @@ export function createCindyGhostsMcpServer(
         .describe(
           "可选:当 ghost_info / ghost_list 对目标插件返回 setup.state=required 时,基于该 assessment 编排 Ask 风格配置卡。assessment_revision 必须原样带回;requirement_refs 与 action_id 只能选 Host 给出的引用和动作。每个未满足 any_of 组里的所有可执行选项都必须保留为独立 step,让用户看到完整选择;Host 会拒绝隐藏任一合法配置路径的 plan。成功结果若带 setup.reauthSuggest,插件仍可用,但当前授权未含插件新增权限;通常只在插件返回权限或 scope 错误后,下一次 ghost_call 可携带只引用该 requirement 的单步 setup_plan 弹出重新连接卡,未报错时不要主动打断用户。文案保持克制:单字段配置只写一句必要说明,不要在 intro、step title、description 中重复插件名、字段 label 或 Host hint。Host 会校验并执行动作,配置完成后继续本次 ghost_call;本字段不会进入插件 args。不要提供插件名、icon、URL、凭证值或完成状态。用户取消会返回 SETUP_CANCELLED;无交互面返回 SETUP_REQUIRED + 脱敏 setup,都不要自动重试。",
         ),
-    },
-    async (input, extra) =>
-      handleGhostCall(deps, input, extractAgentToolUseId(extra), extra.signal),
-  );
+    }, {
+      error: issue => issue.code === "unrecognized_keys" && issue.keys.includes("arguments")
+        ? "Unknown ghost_call field 'arguments'. Use 'args' for plugin parameters."
+        : undefined,
+    }),
+  }, (input, extra) => handleGhostCall(deps, input, extractAgentToolUseId(extra), extra.signal));
 
   const evaluationModelFields = {
     model_id: z.string().max(256).optional().describe("list_models 返回的模型 id；只有一个可用模型时可省略"),

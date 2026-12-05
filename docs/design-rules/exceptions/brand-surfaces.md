@@ -14,6 +14,8 @@ The brand block reads only `brand.icon/logo` — no compatibility with the legac
 
 The splash wordmark is a separate asset pair (`assets/splash/wordmark.png`, white text, for DARK / `wordmark-light.png`, dark text, for LIGHT): both 459×156 (@2x) with a 229.5×78 render frame (its exact 2x full frame), and **neither carries a drop shadow** — `SplashScreen.test.tsx` asserts the absence. (Asset-size and shadow history: decision log.)
 
+**Theme signature (registered 2026-12-04).** A v2 theme package may supply `decorations.signature`: validated vector path data, never an image or markup. Where present it replaces the logo slot of `ThemeBrandLockup` (static, inside the same 110×37.5px box) and the startup/login brand stage's wordmark slot (`WORDMARK.inner`, 423×145 on the stage canvas), where it writes once per launch ([motion entry](./motion.md#other-sanctioned-motion-classes), Theme decorations). Its color is a palette token or hex from the package; the icon slot keeps `brand.icon`. Nowhere else: no other surface may render a theme signature, and built-in themes keep the official wordmark assets above.
+
 **Reserved artwork namespace — Bot avatar sentinels (Desktop registered 2026-08-17).**
 
 - **Where**: the Bot identity mark only — `features/bots/BotAvatar.tsx`. A Bot's `avatar` field holds either one grapheme or a reserved `cindy://avatar/…` sentinel (`botAvatarIdentity.ts`). The three user-selected Cindy, Dash and LiZi preset portraits share this component and its round crop. Custom graphemes and the initial-letter fallback render over the §10 `--bot-avatar-*-bg` hue.
