@@ -21384,6 +21384,7 @@
       "runDeleted": "Ausführung gelöscht",
       "restarted": "Neu gestartet",
       "runFailed": "Ausführung fehlgeschlagen: {{error}}",
+      "runOutcomeUnknown": "Das Ergebnis des Laufs ist unbekannt – prüfe den Verlauf.",
       "actionFailed": "Aktion fehlgeschlagen: {{error}}",
       "renameFailed": "Umbenennen fehlgeschlagen: {{error}}",
       "deleteFailed": "Löschen fehlgeschlagen: {{error}}",

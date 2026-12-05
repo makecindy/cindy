@@ -73,6 +73,11 @@ import {
   type MakerRuntimeRoutesDeps,
 } from './maker-runtime-routes.js';
 import {
+  MAKER_SCHEDULE_RESULT_FIELDS,
+  makerScheduleIpcBindings,
+  type MakerScheduleDeps,
+} from './maker-schedule.js';
+import {
   MAKER_SESSION_BACKGROUND_ACTIVITY_RESULT_FIELDS,
   makerSessionBackgroundActivityIpcBindings,
 } from './maker-session-background-activity.js';
@@ -122,6 +127,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_PI_PACKAGES_RESULT_FIELDS,
   ...MAKER_PLUGINS_RESULT_FIELDS,
   ...MAKER_RUNTIME_ROUTES_RESULT_FIELDS,
+  ...MAKER_SCHEDULE_RESULT_FIELDS,
   ...MAKER_SESSION_BACKGROUND_ACTIVITY_RESULT_FIELDS,
   ...MAKER_SESSION_BACKGROUND_TASKS_RESULT_FIELDS,
   ...MAKER_SIDE_CHAT_RESULT_FIELDS,
@@ -142,6 +148,7 @@ export type HostIpcBindingsDeps =
   & MakerPiPackagesDeps
   & MakerPluginsDeps
   & MakerRuntimeRoutesDeps
+  & MakerScheduleDeps
   & MakerSessionBackgroundTasksDeps
   & MakerUsageDeps
   & SkillhubIpcDeps;
@@ -161,6 +168,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-pi-packages': makerPiPackagesIpcBindings(deps),
     'maker-plugins': makerPluginsIpcBindings(deps),
     'maker-runtime-routes': makerRuntimeRoutesIpcBindings(deps),
+    'maker-schedule': makerScheduleIpcBindings(deps),
     'maker-session-background-activity': makerSessionBackgroundActivityIpcBindings(),
     'maker-session-background-tasks': makerSessionBackgroundTasksIpcBindings(deps),
     'maker-side-chat': makerSideChatIpcBindings(),

@@ -304,6 +304,17 @@ export interface SchedulerOptions {
   canTick?: () => boolean;
   /** Launcher-specific capabilities; omitted where all schedule paths are assembled. */
   assertScheduleAvailable?: (schedule: Schedule) => void;
+  /**
+   * Host-only: re-check the launcher's admission (client abort, profile hold,
+   * owner) after pause/delete read the row and before they persist or cancel
+   * anything. A request that was withdrawn or held must stop nothing.
+   */
+  assertMutationAdmitted?: () => void;
+  /**
+   * Host-only: the paused decision is durable. Settling the cancelled runs then
+   * belongs to the plan, not to the caller that may disconnect meanwhile.
+   */
+  noteMutationCommitted?: () => void;
   /** Inspect loaded schedules once before automatic dispatch begins. */
   beforeAutomaticTimers?: (active: Iterable<Schedule>) => Promise<void>;
   /** Skip definitions this launcher cannot own before changing their automatic timing. */
@@ -698,6 +709,8 @@ export class Scheduler extends EventEmitter {
   private readonly captureFireContext?: () => () => void;
   private readonly canTick?: SchedulerOptions['canTick'];
   private readonly assertScheduleAvailable?: SchedulerOptions['assertScheduleAvailable'];
+  private readonly assertMutationAdmitted?: SchedulerOptions['assertMutationAdmitted'];
+  private readonly noteMutationCommitted?: SchedulerOptions['noteMutationCommitted'];
   private readonly beforeAutomaticTimers?: SchedulerOptions['beforeAutomaticTimers'];
   private readonly canManageAutomaticSchedule?: SchedulerOptions['canManageAutomaticSchedule'];
   private readonly clock: Clock;
@@ -980,6 +993,8 @@ export class Scheduler extends EventEmitter {
     this.captureFireContext = opts.captureFireContext;
     this.canTick = opts.canTick;
     this.assertScheduleAvailable = opts.assertScheduleAvailable;
+    this.assertMutationAdmitted = opts.assertMutationAdmitted;
+    this.noteMutationCommitted = opts.noteMutationCommitted;
     this.beforeAutomaticTimers = opts.beforeAutomaticTimers;
     this.canManageAutomaticSchedule = opts.canManageAutomaticSchedule;
     this.clock = opts.clock ?? { now: () => Date.now() };
@@ -3343,12 +3358,28 @@ export class Scheduler extends EventEmitter {
     const schedule = await this.storage.get(id);
     if (!schedule || (schedule.source === 'bot' && !opts?.internalRoutine))
       throw new Error(`Schedule not found: ${id}`);
+    // Admission is checked first; the decision is then written before anything is
+    // cancelled, so a busy database or a failed write stops no run.
+    this.assertMutationAdmitted?.();
+    const updated = await this.persistPaused(id);
+    // Durable from here: settling the cancelled runs must not depend on whether
+    // this caller is still connected.
+    this.noteMutationCommitted?.();
     // 先中断这条 schedule 名下所有 in-flight run。pause 语义 = 立刻停 + 不再触发,
     // in-flight 跑完才算停就跟用户预期不符(且老行为还会更新 lastFinishedAt 把 schedule
     // 数据弄脏)。abort 触发后 fireOne 的 wasAborted 分支会自己把 run 标 'aborted'。
     // exemptRunId(s):调用方自己所在的 run(agent 或插件代调在任务内 pause 自己的 schedule)不 abort,
     // 让它自然跑完 —— 语义与豁免理由见 abortInflightAndWait。
     await this.abortInflightAndWait(id, collectExemptRunIds(opts));
+    return updated;
+  }
+
+  /**
+   * Persist `paused` together with its bookkeeping. pause and delete both call
+   * this before cancelling runs, so a busy database, a failed write or a request
+   * withdrawn at that point leaves the plan and its runs untouched.
+   */
+  private async persistPaused(id: string): Promise<Schedule> {
     const updated = await this.storage.update(id, { status: 'paused', updatedAt: this.clock.now() });
     if (!updated) throw new Error(`Schedule not found: ${id}`);
     // pause 是**排期语义**的改动(用户改主意了,这条任务不再按原排期跑),这一版不再是
@@ -3447,6 +3478,11 @@ export class Scheduler extends EventEmitter {
     const schedule = await this.storage.get(id);
     if (!schedule || (schedule.source === 'bot' && !opts?.internalRoutine))
       throw new Error(`Schedule not found: ${id}`);
+    // Same admission point as pause. Deletion cancels work, so the recoverable
+    // paused decision is committed first: if the final delete fails (busy, hold,
+    // disconnect) the plan stays paused with its runs stopped and can be retried.
+    this.assertMutationAdmitted?.();
+    await this.persistPaused(id);
     // 先中断 in-flight,等它们 settle,再删 schedule 行。否则被删 schedule 名下的
     // in-flight run 会继续跑到底(原行为),用户点删除后看到的是"还在跑"。
     // abort + 等待逻辑见 abortInflightAndWait。

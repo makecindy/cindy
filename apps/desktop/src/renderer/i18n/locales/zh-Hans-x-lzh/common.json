@@ -21256,6 +21256,7 @@
       "runDeleted": "行录已删",
       "restarted": "已再启",
       "runFailed": "行之未成：{{error}}",
+      "runOutcomeUnknown": "未知其果，请以行录为准",
       "actionFailed": "操作未成：{{error}}",
       "renameFailed": "易名未成：{{error}}",
       "deleteFailed": "删之未成：{{error}}",

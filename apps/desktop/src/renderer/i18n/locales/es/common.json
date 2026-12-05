@@ -21626,6 +21626,7 @@
       "runDeleted": "Ejecución eliminada",
       "restarted": "Reiniciado",
       "runFailed": "Error al ejecutar: {{error}}",
+      "runOutcomeUnknown": "Se desconoce el resultado de la ejecución; consulta el historial.",
       "actionFailed": "Error en la acción: {{error}}",
       "renameFailed": "Error al cambiar el nombre: {{error}}",
       "deleteFailed": "Error al eliminar: {{error}}",

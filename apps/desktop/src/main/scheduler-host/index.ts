@@ -70,6 +70,13 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   captureFireContext?: () => () => void;
   canTick?: () => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
+  /**
+   * Host-only: admission re-check before pause/delete persists or cancels
+   * anything (a withdrawn or held request must stop nothing).
+   */
+  assertMutationAdmitted?: () => void;
+  /** Host-only: the paused decision is durable; the caller may now disconnect. */
+  noteMutationCommitted?: () => void;
   validateScheduleModel?: (schedule: Schedule) => Promise<void>;
   beforeAutomaticTimers?: (active: Iterable<Schedule>, deps: Deps) => Promise<void>;
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
@@ -212,6 +219,8 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       captureFireContext: runtime.captureFireContext,
       canTick: runtime.canTick,
       assertScheduleAvailable: runtime.assertScheduleAvailable,
+      assertMutationAdmitted: runtime.assertMutationAdmitted,
+      noteMutationCommitted: runtime.noteMutationCommitted,
       beforeAutomaticTimers: runtime.beforeAutomaticTimers && (active => runtime.beforeAutomaticTimers!(active, deps)),
       canManageAutomaticSchedule: runtime.canManageAutomaticSchedule,
       logger: deps.logger,

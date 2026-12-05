@@ -286,7 +286,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   projectRead = () => { holdGeneration += 2; };
   assert.equal((await invoke('set-enabled', [toggle])).body.error.code, 'PRECONDITION_FAILED');
   projectRead = () => { const release = beginAppSessionBoundary(); owner = { ...owner, ownerGeneration: 2 }; release(); };
-  assert.equal((await invoke('set-enabled', [toggle])).body.error.code, 'OWNER_CHANGED');
+  assert.equal((await invoke('set-enabled', [toggle])).body.error.code, 'owner_scope_changed');
   projectRead = () => {};
   assert.equal((await invoke('read-raw', [{ filePath: mdPath }])).body.error?.code, 'PERMISSION_DENIED');
   const dbRelative = path.relative(root, dbFile);
