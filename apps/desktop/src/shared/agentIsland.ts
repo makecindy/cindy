@@ -49,6 +49,7 @@ export interface AgentIslandSessionSnapshot {
   completionToken?: string;
   /** This completion preserves older unread state without requesting a new alert. */
   completionNotification?: 'silent';
+  turnInboxPolicy?: 'silent' | 'notify';
   sessionId: string;
   title: string;
   companion?: AgentIslandCompanionSnapshot;
@@ -81,6 +82,7 @@ export interface AgentIslandSessionActivity
   extends Omit<SessionActivitySnapshot, 'phase' | 'interactionKind'> {
   completionToken?: string;
   completionNotification?: 'silent';
+  turnInboxPolicy?: 'silent' | 'notify';
   phase: AgentIslandSessionPhase;
   interactionKind?: AgentIslandInteractionKind;
   /** Compatibility/display alias; canonical probe field is currentActionSummary. */

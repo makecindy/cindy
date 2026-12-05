@@ -637,7 +637,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
     const sameLogin = new Map<string, { key: string; make: () => Omit<MapNode, 'id' | 'kind'> }>();
     const accountCell = (providerId: string, providerLabel: string, account: SubscriptionAccountView, index: number,
       where?: { agentDeviceId: string; location?: string; iconDataUrl?: string }) => () => {
-      const label = account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
+      const label = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
       const left = accountLeftPercent(account, t, now, scopedModel);
       const key = verifiedQuotaMember(account, scopedModel?.id, now);
       return {
@@ -1151,7 +1151,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         const remote = (remotePools.get(remoteAccountPoolKey({ deviceId: candidate.agentDeviceId, providerId: candidate.providerId }))?.accounts ?? [])
           .filter((account) => !isUnusedDefaultAccount(account) && (!candidate.accountId || candidate.accountId === account.id))
           .map((account, index) => {
-            const name = account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
+            const name = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
             const key = nodeId('account', (account.accountKey ? sameLogin.get(account.accountKey)?.key : undefined)
               ?? `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000${account.id}`);
             const left = tightestRemainingPercent(models.map((model) => accountLeftPercent(account, t, now, model)));
@@ -1188,7 +1188,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       const every = (pools.get(candidate.providerId)?.accounts ?? [])
         .flatMap((account, index) => {
           if (picked ? !picked.has(account.id) : candidate.accountId && account.id !== candidate.accountId) return [];
-          const name = account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
+          const name = account.label?.trim() || account.identity || t('providerGroup.member.accountFallback', { index: index + 1 });
           const left = tightestRemainingPercent(models.map((model) => accountLeftPercent(account, t, now, model)));
           const soon = account.paused
             ? null

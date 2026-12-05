@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "Plan allowance"
+    },
     "bailian": {
       "dashboard": "Open Bailian quota dashboard",
       "title": "Bailian account quota",
@@ -1272,6 +1275,7 @@
     "packetLoss": "Loss {{value}}",
     "shortcut": {
       "open": "Open remote desktop",
+      "label": "Desktop",
       "checking": "Checking remote desktop…",
       "opening": "Opening remote desktop…",
       "unavailable": "Remote desktop unavailable: {{reason}}",
@@ -1641,24 +1645,30 @@
       "sentence": "{{text}}.",
       "joiner": ", "
     },
-    "verdict": {
-      "none": "Everything is used up",
-      "unread": "Quota not read yet",
-      "empty": "Nothing with a quota yet",
-      "low": "{{n}} accounts are running low",
-      "usedOne": "{{name}} is used up",
-      "usedMany": "{{n}} accounts are used up",
-      "fineOne": "{{name}} has room",
-      "fineBoth": "Both accounts have room",
-      "fineAll": "All {{n}} accounts have room",
-      "count": "{{n}} accounts"
+    "routing": {
+      "scopeMerged": "Providers",
+      "scopeRoutes": "Smart routing",
+      "left": "{{name}} has {{n}}% left.",
+      "unread": "{{name}} has no reading yet.",
+      "expiring_one": "{{count}} quota expiring unused",
+      "expiring_other": "{{count}} quotas expiring unused",
+      "expiringShort": "Expiring",
+      "expiringBadge_one": "{{count}} expiring",
+      "expiringBadge_other": "{{count}} expiring",
+      "accounts_one": "{{count}} account",
+      "accounts_other": "{{count}} accounts",
+      "sources_one": "{{count}} source",
+      "sources_other": "{{count}} sources",
+      "models_one": "{{count}} model",
+      "models_other": "{{count}} models",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "No reading",
+      "a11y": "{{name}}, {{n}}% left, {{detail}}"
     },
-    "pool": {
-      "lowAll": "All running low",
-      "low": "{{n}} running low",
-      "usedAll": "All used up",
+    "alert": {
+      "none": "Everything is used up",
       "used": "{{n}} used up",
-      "nextReset": "first reset"
+      "usedOne": "{{name}} is used up"
     },
     "cell": {
       "payg": "API",
@@ -1821,14 +1831,11 @@
     },
     "usage": {
       "recordedSpend": "Recorded spend {{amount}}",
-      "subscriptionEstimate": "Subscription estimate {{amount}}",
-      "estimateNote": "Subscription value = what the usage would cost at API reference prices. It is not a bill.",
       "deviceSelf": "this {{name}} (live)",
       "deviceSynced": "{{name}} (synced {{date}})",
       "deviceNotSynced": "{{name}} (not synced yet)",
       "deviceJoiner": " + ",
-      "allDevices": "All devices = {{list}}.",
-      "spendLine": "{{spent}} spent · {{value}} subscription value"
+      "allDevices": "All devices = {{list}}."
     },
     "manage": {
       "balance": "Balance · doesn't refill on its own",
@@ -1888,6 +1895,8 @@
       "usageTitle": "Usage",
       "wideCaptionMoney_one": "Last {{n}} day · Subscription value",
       "wideCaptionMoney_other": "Last {{n}} days · Subscription value",
+      "wideCaptionTokens_one": "Last {{n}} day · Token usage",
+      "wideCaptionTokens_other": "Last {{n}} days · Token usage",
       "scopeLocal": "This computer",
       "scopeAll": "All devices",
       "noUsage": "No usage",
@@ -1928,6 +1937,9 @@
       "reorderHint": "Drag, or use the actions menu to reorder",
       "moveUp": "Move up",
       "moveDown": "Move down",
+      "routingScope": "Quota view",
+      "routingManage": "Manage smart routing",
+      "routingOpenLayer": "Show what makes up {{name}}",
       "needsInput_one": "{{n}} task needs your input",
       "needsInput_other": "{{n}} tasks need your input",
       "unreadCount_one": "{{n}} unread",
@@ -2495,6 +2507,7 @@
         "visibilityHint": "0% hides the wallpaper; 100% shows it without an overlay.",
         "desktopVisibilityLabel": "Desktop Transparency",
         "desktopVisibilityHint": "Reveal the desktop and windows behind Cindy. Text and controls stay clear.",
+        "desktopVisibilityHintWindows": "Reveal the desktop and windows behind Cindy. Text and controls stay clear. If the desktop does not show through after turning it on, restart the app for the change to take effect.",
         "desktopBlurLabel": "Desktop Blur",
         "desktopBlurHint": "Blur the desktop behind the window. 0 turns it off; higher values increase blur. Systems without adjustable blur use their default effect.",
         "desktopBlurSwitchHint": "Blur the desktop behind the window with the Windows system effect. Requires Windows 11 version 22H2 or later. After turning it off, restart the app for the change to take effect.",
@@ -3919,6 +3932,51 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_one": "{{count}} running",
+          "running_other": "{{count}} running",
+          "awaiting_one": "{{count}} awaiting your input",
+          "awaiting_other": "{{count}} awaiting your input",
+          "error_one": "{{count}} failed",
+          "error_other": "{{count}} failed",
+          "idle_one": "{{count}} task in use",
+          "idle_other": "{{count}} tasks in use",
+          "awaitingAtLeast": "{{amount}}+ awaiting your input",
+          "errorAtLeast": "{{amount}}+ failed",
+          "idleAtLeast": "{{amount}}+ tasks in use"
+        },
+        "status": {
+          "running": "Running",
+          "awaiting": "Awaiting your input",
+          "error": "Failed",
+          "idle": "Idle"
+        },
+        "close": "Close",
+        "title": "Tasks using {{provider}}",
+        "total_one": "{{count}} total",
+        "total_other": "{{count}} total",
+        "menu": "Tasks in use",
+        "activeGroup_one": "Active (<qty>{{count}}</qty>)",
+        "activeGroup_other": "Active (<qty>{{count}}</qty>)",
+        "idleGroup_one": "Idle (<qty>{{count}}</qty>)",
+        "idleGroup_other": "Idle (<qty>{{count}}</qty>)",
+        "tip_one": "{{count}} task uses this provider. Click to view",
+        "tip_other": "{{count}} tasks use this provider. Click to view",
+        "tipRunning_one": "{{count}} task uses this provider; {{running}} running. Click to view",
+        "tipRunning_other": "{{count}} tasks use this provider; {{running}} running. Click to view",
+        "allShown_one": "{{count}} task shown",
+        "allShown_other": "All {{count}} tasks shown",
+        "smartRouting": "Smart routing",
+        "hint": "To use this provider less, open a task and choose another model. For tasks marked “Smart routing”, adjust smart routing instead.",
+        "totalAtLeast": "{{amount}}+ total",
+        "activeGroupAtLeast": "Active (<qty>{{amount}}+</qty>)",
+        "idleGroupAtLeast": "Idle (<qty>{{amount}}+</qty>)",
+        "tipAtLeast": "{{amount}}+ tasks use this provider. Click to view",
+        "tipRunningAtLeast": "{{amount}}+ tasks use this provider; {{running}} running. Click to view",
+        "recentShown_one": "Showing {{count}} recently active task",
+        "recentShown_other": "Showing {{count}} recently active tasks"
+      },
       "llamacpp": {
         "ownedElsewhere": "The model service is running in another Cindy instance. Download models or change context there, or stop its service first.",
         "primaryPick": "Primary pick · try this first",
@@ -5898,6 +5956,7 @@
       },
       "health": {
         "configTitle": "No auxiliary model is available",
+        "loopReviewUnavailable": "Repeated tool actions may continue without model review. The final loop limits still apply.",
         "configDescription": "Automatic task naming, pinned task summaries, Help and plugin tasks such as subtitle translation are affected. Fix the issues below, or choose other available models under Custom.",
         "runtimeTitle": "Recent auxiliary model requests failed",
         "runtimeDescription": "The network or service may be temporarily unavailable. This notice clears on its own once requests succeed. If it keeps appearing, choose other available models under Custom.",
@@ -7907,7 +7966,8 @@
         "deleteFailed": "Delete failed",
         "disconnected": "Disconnected all remote connections",
         "disconnectFailed": "Failed to disconnect remote connection",
-        "remoteSessionEnded": "The remote device ended this session"
+        "remoteSessionEnded": "The remote device ended this session",
+        "remotePowerControlToggleFailed": "Failed to update remote sleep and restart setting"
       },
       "control": "Control",
       "standbyHint": "Another Cindy instance on this computer is using the remote connection. Close it and this instance takes over automatically.",
@@ -7986,6 +8046,31 @@
         "activityTasksAndBackground_one": "{{count}} task and background work (commands, generation, or schedules) are active. You can resume the task with “Continue task” after updating, while background commands and in-flight generation will be stopped.",
         "activityTasksAndBackground_other": "{{count}} tasks and background work (commands, generation, or schedules) are active. You can resume tasks with “Continue task” after updating, while background commands and in-flight generation will be stopped.",
         "activityBackgroundOnly": "No conversation tasks are in progress, but background commands, generation, or scheduled runs are active and will be stopped on restart."
+      },
+      "remotePowerControl": "Allow remote sleep and restart",
+      "remotePowerControlHint": "Off by default to prevent accidental power interruption. When enabled, other devices on your account can request this computer to sleep or restart after confirmation. Wake-on-LAN works without enabling this.",
+      "wol": {
+        "wakeButton": "Wake",
+        "wakeAria": "Wake {{name}} over LAN",
+        "waking": "Waking…",
+        "waitingOnline": "Waiting…",
+        "sent": "Sent Wake-on-LAN packet to “{{name}}”. Waiting for it to come online…",
+        "alreadyOnline": "“{{name}}” is already online.",
+        "proxyUpdateRequired": "Update Cindy on an online computer in the same LAN to enable Wake-on-LAN.",
+        "rateLimited": "Too many wake requests. Wait a moment and try again.",
+        "noLanProxy": "No online Cindy computer in the same LAN can wake this device right now.",
+        "failed": "Could not wake “{{name}}”.",
+        "sleepButton": "Sleep",
+        "sleepAria": "Put {{name}} to sleep",
+        "sleepConfirmTitle": "Put “{{name}}” to sleep?",
+        "sleepConfirmDescription": "“{{name}}” will enter sleep mode and pause current remote connections. Running tasks may be interrupted.",
+        "sleepConfirmAction": "Put to sleep",
+        "sleepSent": "Sent sleep command to “{{name}}”.",
+        "sleepDisabled": "Remote sleep is disabled on “{{name}}”.",
+        "sleepFailed": "Could not put “{{name}}” to sleep.",
+        "trustedProxy": "LAN wake helper",
+        "trustedProxyAria": "Allow {{name}} to store this computer’s Wake-on-LAN network info",
+        "trustedProxyFailed": "Failed to update Wake-on-LAN helper authorization."
       }
     },
     "imBot": {
@@ -11182,6 +11267,60 @@
         "openAria": "Open detailed settings for this device (Remote Desktop, SSH, and relay route)",
         "controlOff": "Control off"
       }
+    },
+    "iconEditor": {
+      "title": "Edit device icon",
+      "edit": "Edit icon",
+      "sectionLabel": "Icon",
+      "default": "Reset to default",
+      "defaultPlatformHint": "Default (OS platform)",
+      "defaultCloudHint": "Default (Cindy Cloud)",
+      "ownImage": "Custom image",
+      "imageError": "Could not read that image. Try a PNG, JPG, or WebP file.",
+      "cancel": "Cancel",
+      "save": "Save",
+      "presets": {
+        "cindy": "Cindy Cloud",
+        "laptop": "Laptop",
+        "desktop": "Desktop",
+        "pc-case": "Workstation",
+        "server": "Server",
+        "cloud": "Cloud",
+        "smartphone": "Phone",
+        "tablet": "Tablet",
+        "terminal": "Terminal",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "Home",
+        "building": "Office",
+        "briefcase": "Work",
+        "globe": "Remote region",
+        "sparkles": "Primary",
+        "rocket": "Build & release",
+        "wrench": "Dev & debug",
+        "shield": "Secure",
+        "bot": "AI host",
+        "gamepad": "Test device",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "Mini PC",
+        "handheld": "Handheld"
+      },
+      "defaultDetectedHint": "Default · Detected {{label}}"
     }
   },
   "accountDeletion": {
@@ -14122,6 +14261,8 @@
       "title": "Create a buddy",
       "generate": "Create buddy",
       "modelRequired": "Choose an available model above to continue.",
+      "remoteDefaultModelRequired": "Set an available default buddy model on {{device}}, then try again.",
+      "remoteCreateUnconfirmed": "Creation on {{device}} is unconfirmed. Retry to open the same buddy.",
       "modelFollowsDefault": "Follows the default buddy model.",
       "modelForThisBot": "This selection applies only to this buddy.",
       "duplicateName": "That name is taken. Choose a name you can easily tell apart.",
@@ -14690,6 +14831,7 @@
         "busy": "Voice is in use by another call, read-aloud, preview or dictation. End it and try again.",
         "connection": "Voice connection interrupted. Your unsent text is kept below.",
         "microphone": "Microphone stopped. Check its permission and connection, then resume.",
+        "quota": "Quota or balance exhausted. Check your provider account or switch to another model.",
         "send": "This message was not accepted. Your text is kept below.",
         "speech": "Could not read the reply aloud. The text reply remains in the conversation.",
         "speechTimeout": "Speech response timed out"
@@ -16111,6 +16253,7 @@
       "addRemoteProject": "Add remote project"
     },
     "modelSelector": {
+      "accountPoolAlias": "Account pool alias",
       "displayPricing": {
         "components": {
           "text": "Text",
@@ -17517,6 +17660,7 @@
       "piRetryHistoryUnavailable": "Your message was not sent. Pi could not read the history needed to send it. You can retry, or continue in a new task.",
       "upstreamStatusError": "The model provider service returned an error (HTTP {{status}}). This reply did not complete.",
       "messageNotSent": "Your message was not sent.",
+      "acpPluginUpdateInterrupted": "The engine plugin stopped for an update, interrupting this reply. You can continue in this task after it restarts.",
       "replyFailed": "Could not complete the reply",
       "queuedSendRecovery": "Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.",
       "retryTitle": "Resend the last message",
@@ -18300,6 +18444,7 @@
       "editStopTimeout": "Timed out waiting for the task to stop. Try again.",
       "editQueueNotEmpty": "This session has queued messages — send or remove them before editing",
       "editNotLast": "A newer message exists in this session — this one is no longer the latest and cannot be edited",
+      "editQueuedBatchFollower": "This message was sent in the same turn as earlier messages. Rewind that turn before sending again.",
       "editPendingPersist": "This message has not been sent yet and cannot be edited",
       "editFailed": "Couldn’t edit and resend. Try again.",
       "editCancel": "Cancel",
@@ -18355,9 +18500,11 @@
         "summaryEmpty": "No project file changes were detected after this message. Continuing will remove the later chat.",
         "summaryEmptyWithNote": "Subsequent messages will be discarded.",
         "runningNotice": "The task is still running. Confirming will stop it before recalculating and applying the rewind.",
+        "batchRunningNotice": "The task is running. Stop it before rewinding this group of messages.",
         "runningQueueNotice": "Queued messages will be kept paused and will not be sent automatically.",
         "summaryPrefix": "{{count}} files, ",
         "linesSuffix": "lines",
+        "queuedBatchMessages": "Messages from this turn that will be withdrawn together:",
         "errorHint": "Tip: you can fork a new session and continue editing.",
         "cancel": "Cancel",
         "confirm": "Confirm rewind",
@@ -19068,7 +19215,7 @@
         "tasksLoadFailed": "Can't reach sessions on {{device}} right now — retrying automatically…",
         "tasksPartiallyFailed": "Can't reach sessions on {{device}} right now — retrying automatically; showing what's already loaded",
         "devicesLoading": "Loading remote devices…",
-        "remoteSettings": "Remote connection settings",
+        "manageDevices": "Manage devices",
         "multiSelect": "Multi-select",
         "deselect": "Deselect",
         "menuTrigger": "Session scope",
@@ -19221,8 +19368,11 @@
       "taskInfoSummarySeparator": ", ",
       "taskInfo": {
         "harness": "Harness icon",
-        "project": "Project icon and name",
+        "project": "Project icon",
+        "projectName": "Project name",
+        "automation": "Automation icon",
         "teammate": "Buddy avatar",
+        "remote": "Remote device icon",
         "time": "Time",
         "pr": "PR status",
         "worktree": "worktree",
@@ -19492,7 +19642,8 @@
         "compactResumeFirst": "Send a message to resume this session before compacting its context.",
         "compactNothing": "Nothing to compact yet",
         "sessionBranches": "Session branches",
-        "copySessionLink": "Copy session link"
+        "copySessionLink": "Copy session link",
+        "mutedByProject": "From project"
       },
       "sessionBranches": {
         "title": "Session branches",
@@ -19681,7 +19832,59 @@
             "viewAutomations": "View automations",
             "connectGithub": "Connect GitHub",
             "openGithubPlugin": "Open GitHub plugin",
-            "openWorktreeCleanup": "Manage cleanup"
+            "openWorktreeCleanup": "Manage cleanup",
+            "resolveWithAi": "Resolve with AI"
+          },
+          "automationSubscriptionLimitedUntilDesc": "Subscription usage limit reached. Expected reset: {{resetAt}}.",
+          "automationSubscriptionLimitedDesc": "Subscription usage limit reached. Switch model sources or wait for reset.",
+          "automationSubscriptionAuthDesc": "The linked subscription account needs sign-in or is unavailable.",
+          "automationPrCheckAuthDesc": "GitHub sign-in expired and blocked the pre-run check.",
+          "automationModelUnavailableDesc": "The selected model or route is currently unavailable.",
+          "automationSessionRebuildDesc": "The session must be rebuilt before this automation can run. Choose “Run now” to retry.",
+          "automationPluginEngineDesc": "This automation runs on a plugin engine, where scheduled runs aren’t supported. Switch it to another model and retry.",
+          "automationAuthExpiredDesc": "Action authorization expired and needs confirmation.",
+          "automationMultiSubscriptionLimitedUntilDesc": "Affected: {{names}}. Earliest reset: {{resetAt}}.",
+          "automationMultiMixedDesc": "{{reasons}}. Affected: {{names}}.",
+          "reasonSeparator": ", ",
+          "automationMultiSubscriptionLimitedTitle_one": "{{count}} automation hit its subscription usage limit",
+          "automationMultiSubscriptionLimitedTitle_other": "{{count}} automations hit subscription usage limits",
+          "automationMultiSubscriptionAuthTitle_one": "{{count}} automation needs subscription sign-in",
+          "automationMultiSubscriptionAuthTitle_other": "{{count}} automations need subscription sign-in",
+          "automationMultiMissingPluginTitle_one": "{{count}} automation is missing a required plugin",
+          "automationMultiMissingPluginTitle_other": "{{count}} automations are missing required plugins",
+          "automationMultiPrCheckAuthTitle_one": "{{count}} automation failed GitHub auth check",
+          "automationMultiPrCheckAuthTitle_other": "{{count}} automations failed GitHub auth checks",
+          "automationMultiPrecheckTitle_one": "{{count}} automation was blocked by its pre-run check",
+          "automationMultiPrecheckTitle_other": "{{count}} automations were blocked by pre-run checks",
+          "automationMultiModelUnavailableTitle_one": "{{count}} automation has an unavailable model route",
+          "automationMultiSessionRebuildTitle_one": "{{count}} automation needs its session rebuilt",
+          "automationMultiPluginEngineTitle_one": "{{count}} automation can’t run on a plugin engine",
+          "automationMultiModelUnavailableTitle_other": "{{count}} automations have unavailable model routes",
+          "automationMultiSessionRebuildTitle_other": "{{count}} automations need their sessions rebuilt",
+          "automationMultiPluginEngineTitle_other": "{{count}} automations can’t run on a plugin engine",
+          "automationMultiAuthExpiredTitle_one": "{{count}} automation needs action re-authorization",
+          "automationMultiAuthExpiredTitle_other": "{{count}} automations need action re-authorization",
+          "automationReasonSegment": {
+            "subscriptionLimited_one": "{{count}} usage limit",
+            "subscriptionLimited_other": "{{count}} usage limits",
+            "subscriptionAuth_one": "{{count}} account sign-in",
+            "subscriptionAuth_other": "{{count}} account sign-ins",
+            "missingPlugin_one": "{{count}} missing plugin",
+            "missingPlugin_other": "{{count}} missing plugins",
+            "prCheckAuth_one": "{{count}} GitHub auth",
+            "prCheckAuth_other": "{{count}} GitHub auth",
+            "precheck_one": "{{count}} pre-run check",
+            "precheck_other": "{{count}} pre-run checks",
+            "modelUnavailable_one": "{{count}} model route",
+            "sessionRebuild_one": "{{count}} session rebuild",
+            "pluginEngine_one": "{{count}} plugin engine",
+            "modelUnavailable_other": "{{count}} model routes",
+            "sessionRebuild_other": "{{count}} session rebuilds",
+            "pluginEngine_other": "{{count}} plugin engines",
+            "authExpired_one": "{{count}} expired authorization",
+            "authExpired_other": "{{count}} expired authorizations",
+            "execution_one": "{{count}} run failure",
+            "execution_other": "{{count}} run failures"
           }
         }
       },
@@ -21155,6 +21358,11 @@
       "usage": "Waiting for usage limit to reset",
       "permission": "Waiting for permission status",
       "other": "Execution deferred"
+    },
+    "aiResolve": {
+      "singlePrompt": "Investigate this blocked automation, find the root cause, and identify available fixes:\n\nAutomation: {{name}}\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run it.",
+      "multiPrompt_one": "Investigate this blocked automation, find the root cause, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run it.",
+      "multiPrompt_other": "Investigate these {{count}} blocked automations, summarize shared and individual causes, and identify available fixes:\n\n{{details}}\n\nUse the available automation, subscription usage, provider, and log tools to check current status and healthy alternatives first. Present a clear diagnosis and recommended options so I can confirm in one step before you change automation settings, switch model routes, or re-run them."
     }
   },
   "issueTracker": {
@@ -25620,6 +25828,9 @@
       "back": "Back to smart routing",
       "name": "Name",
       "nameHint": "Shown in the model picker.",
+      "note": "Usage note",
+      "noteHint": "Explain when to use this route so AI can choose it automatically.",
+      "notePlaceholder": "e.g. Complex architecture, deep debugging, or high-stakes reviews",
       "routeType": "Route type",
       "routeTypeModel": "Custom route",
       "routeTypeProvider": "Combined provider",
@@ -25898,7 +26109,13 @@
     "sourceShort_local": "Local folder",
     "sourceHint_local": "Enter a name to create a folder, or choose an existing one.",
     "chooseExistingFolder": "Choose existing folder",
-    "changeMainDirectory": "Change"
+    "changeMainDirectory": "Change",
+    "muteNotifications": "Mute notifications",
+    "muteNotificationsHint": "Tasks in this project stay silent by default: normal completions send no notifications, show no unread dot, and stay out of Pending. Errors and requests needing your input still alert as usual.",
+    "mutedToast": "Muted notifications for this project",
+    "unmutedToast": "Allowed notifications for this project",
+    "muteFailed": "Could not update project notification setting. Try again.",
+    "alreadyMutedByProject": "This project is already muted. Turn it off in Project Settings."
   },
   "taskManagement": {
     "scope": "Applies to this account on this computer only.",
@@ -26113,5 +26330,10 @@
         "restoreDetail": "Services resume automatically as soon as the device comes online."
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "Allow remote terminal",
+    "allowHint": "Allow your signed-in devices to open an interactive shell on this computer with your local user permissions. Never available to shared-task guests. Turning this off ends active remote terminals.",
+    "saveError": "Could not update the remote terminal setting. Try again."
   }
 }

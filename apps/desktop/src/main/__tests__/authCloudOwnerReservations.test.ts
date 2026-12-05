@@ -45,6 +45,7 @@ const compiled = transpileModule(`${functions.join('\n')}\nreturn { withCloudOwn
 function setup(overrides: Record<string, unknown> = {}) {
   const deps = {
     ...profile, ...native,
+    assertNotClientModeLocalAuthWrite: () => {},
     LOCAL_DATA_OWNER_ID: 'local-v1',
     app: { getPath: () => context.root },
     BRAND_IDENTITY: { dbFilePrefix: 'cindy' },

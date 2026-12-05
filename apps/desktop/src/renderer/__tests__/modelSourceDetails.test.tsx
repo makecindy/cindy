@@ -138,6 +138,39 @@ afterEach(() => {
 });
 
 describe('model source second line', () => {
+  it('renders Step Plan remaining quota when the local account snapshot arrives', async () => {
+    const stepPlan: ProviderView = {
+      ...provider('stepfun-plan'), auth: { method: 'apiKey' }, agents: ['pi'],
+      routing: { pi: { upstream: 'https://api.stepfun.com/step_plan', authStrategy: 'api-key-header' } },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'stepfun-plan-quota', fetchedAt: now,
+        buckets: [{ total: '100', remaining: '61', usedPercent: 39, resetsAt: null, expiresAt: now + 2000 }],
+      },
+    }));
+    vi.stubGlobal('electronAPI', {
+      maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} },
+    });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[stepPlan]} scope={local}>
+          {details(stepPlan.id, 'step-5')}
+        </ModelSourceUsageProvider>,
+      );
+      expect(view.container.textContent).not.toContain('61%');
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(view.container.textContent).toContain('61%');
+      await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+      expect(view.container.textContent).not.toContain('61%');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   // #9711 (unit): the production menu reader used the paused native Pro account
   // even when the only assignable pool account was Max. Existing tests only
   // exercised the default-account usage API, not a configured pool or its changes.

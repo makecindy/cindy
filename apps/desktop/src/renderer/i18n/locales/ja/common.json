@@ -46,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "プランの利用枠"
+    },
     "bailian": {
       "dashboard": "百煉の使用量ページを開く",
       "title": "百煉アカウントの残り使用枠",
@@ -1260,6 +1263,7 @@
     "packetLoss": "パケット損失 {{value}}",
     "shortcut": {
       "open": "リモートデスクトップを開く",
+      "label": "デスクトップ",
       "checking": "リモートデスクトップを確認中…",
       "opening": "リモートデスクトップを開いています…",
       "unavailable": "リモートデスクトップに接続できません：{{reason}}",
@@ -1622,24 +1626,25 @@
       "sentence": "{{text}}。",
       "joiner": "、"
     },
-    "verdict": {
-      "none": "すべて使い切りました",
-      "unread": "残りをまだ取得できていません",
-      "empty": "残りを表示できるアカウントがまだありません",
-      "low": "{{n}} 件のアカウントがまもなく上限",
-      "usedOne": "{{name}} は使い切りました",
-      "usedMany": "{{n}} 件のアカウントを使い切りました",
-      "fineOne": "{{name}} は余裕があります",
-      "fineBoth": "どちらのアカウントも余裕があります",
-      "fineAll": "{{n}} 件すべてのアカウントに余裕があります",
-      "count": "{{n}} アカウント"
+    "routing": {
+      "scopeMerged": "プロバイダー",
+      "scopeRoutes": "スマートルーティング",
+      "left": "{{name}} は残り {{n}}% です。",
+      "unread": "{{name}} はまだ取得できていません。",
+      "expiring_other": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
+      "expiringShort": "まもなく失効",
+      "expiringBadge_other": "{{count}} 件まもなく失効",
+      "accounts_other": "アカウント {{count}} 件",
+      "sources_other": "ソース {{count}} 件",
+      "models_other": "モデル {{count}} 件",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "未取得",
+      "a11y": "{{name}}、残り {{n}}%、{{detail}}"
     },
-    "pool": {
-      "lowAll": "すべてまもなく上限",
-      "low": "{{n}} 件がまもなく上限",
-      "usedAll": "すべて使い切り",
+    "alert": {
+      "none": "すべて使い切りました",
       "used": "{{n}} 件使い切り",
-      "nextReset": "最初のリセット"
+      "usedOne": "{{name}} は使い切りました"
     },
     "cell": {
       "payg": "従量",
@@ -1797,14 +1802,11 @@
     },
     "usage": {
       "recordedSpend": "記録済みの支出 {{amount}}",
-      "subscriptionEstimate": "サブスクリプション推定額 {{amount}}",
-      "estimateNote": "サブスク換算 = サブスクで使った分を API の参考価格で換算した額で、請求額ではありません。",
       "deviceSelf": "この {{name}}（リアルタイム）",
       "deviceSynced": "{{name}}（{{date}} まで同期）",
       "deviceNotSynced": "{{name}}（未同期）",
       "deviceJoiner": " + ",
-      "allDevices": "すべてのデバイス = {{list}}。",
-      "spendLine": "支出 {{spent}} · サブスク換算 {{value}}"
+      "allDevices": "すべてのデバイス = {{list}}。"
     },
     "manage": {
       "balance": "残高 · 自動では回復しない",
@@ -1859,6 +1861,7 @@
       "back": "戻る",
       "usageTitle": "使用量",
       "wideCaptionMoney_other": "直近 {{n}} 日 · サブスク換算",
+      "wideCaptionTokens_other": "直近 {{n}} 日 · トークン使用量",
       "scopeLocal": "このコンピュータ",
       "scopeAll": "すべてのデバイス",
       "noUsage": "使用量なし",
@@ -1898,6 +1901,9 @@
       "reorderHint": "ドラッグするか、アクションメニューで並べ替えます",
       "moveUp": "上へ移動",
       "moveDown": "下へ移動",
+      "routingScope": "表示範囲",
+      "routingManage": "スマートルーティングを管理",
+      "routingOpenLayer": "{{name}} の内訳を表示",
       "needsInput_other": "{{n}} 件のタスクが確認待ち",
       "unreadCount_other": "未読 {{n}} 件",
       "moreRunning": "ほか {{n}} 件実行中",
@@ -2462,6 +2468,7 @@
         "visibilityHint": "0% で壁紙を非表示にし、100% でそのまま表示します。",
         "desktopVisibilityLabel": "デスクトップの透明度",
         "desktopVisibilityHint": "Cindy の背後にあるデスクトップやウィンドウを透かします。文字や操作部分は鮮明に保たれます。",
+        "desktopVisibilityHintWindows": "Cindy の背後にあるデスクトップやウィンドウを透かします。文字や操作部分は鮮明に保たれます。オンにしてもデスクトップが透けない場合は、反映するにはアプリの再起動が必要です。",
         "desktopBlurLabel": "デスクトップのぼかし",
         "desktopBlurHint": "背後のデスクトップをぼかします。0 でオフ、値が大きいほど強くなります。強さを調整できない OS では標準の効果を使います。",
         "desktopBlurSwitchHint": "Windows のシステム効果でウィンドウ背後のデスクトップをぼかします。Windows 11 バージョン 22H2 以降が必要です。オフにした後は、反映するにはアプリの再起動が必要です。",
@@ -3875,6 +3882,40 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_other": "{{count}} 件実行中",
+          "awaiting_other": "{{count}} 件対応待ち",
+          "error_other": "{{count}} 件エラー",
+          "idle_other": "{{count}} 件が使用中",
+          "awaitingAtLeast": "{{amount}}+ 件対応待ち",
+          "errorAtLeast": "{{amount}}+ 件エラー",
+          "idleAtLeast": "{{amount}}+ 件が使用中"
+        },
+        "status": {
+          "running": "実行中",
+          "awaiting": "対応待ち",
+          "error": "エラー",
+          "idle": "待機中"
+        },
+        "close": "閉じる",
+        "title": "{{provider}} を使用中のタスク",
+        "total_other": "計 {{count}} 件",
+        "menu": "使用中のタスク",
+        "activeGroup_other": "アクティブ <qty>{{count}}</qty> 件",
+        "idleGroup_other": "待機中 <qty>{{count}}</qty> 件",
+        "tip_other": "このプロバイダーを使用中のタスクは {{count}} 件です。クリックして表示",
+        "tipRunning_other": "このプロバイダーを使用中のタスクは {{count}} 件、うち実行中は {{running}} 件です。クリックして表示",
+        "allShown_other": "全 {{count}} 件を表示済み",
+        "smartRouting": "スマートルーティング",
+        "hint": "このプロバイダーの利用を減らすには、タスクを開いてモデルを変更します。「スマートルーティング」のタスクはルーティング設定で調整すると効果的です。",
+        "totalAtLeast": "計 {{amount}}+ 件",
+        "activeGroupAtLeast": "アクティブ <qty>{{amount}}+</qty> 件",
+        "idleGroupAtLeast": "待機中 <qty>{{amount}}+</qty> 件",
+        "tipAtLeast": "このプロバイダーを使用中のタスクは {{amount}}+ 件です。クリックして表示",
+        "tipRunningAtLeast": "このプロバイダーを使用中のタスクは {{amount}}+ 件、うち実行中は {{running}} 件です。クリックして表示",
+        "recentShown_other": "最近アクティブだった {{count}} 件を表示済み"
+      },
       "llamacpp": {
         "ownedElsewhere": "モデルサービスは別の Cindy インスタンスで実行中です。モデルのダウンロードやコンテキストの変更はそちらで行うか、先にそのサービスを停止してください。",
         "primaryPick": "第一候補 · まず試す",
@@ -5853,6 +5894,7 @@
       },
       "health": {
         "configTitle": "利用できる補助モデルがありません",
+        "loopReviewUnavailable": "ツールの呼び出しが繰り返されても、モデルの確認なしでタスクが続く場合があります。ループの最終上限は引き続き適用されます。",
         "configDescription": "タスクの自動命名、ピン留めタスクの要約、Help、字幕翻訳などのプラグインタスクに影響します。以下の問題を解決するか、「カスタム」で利用できる他のモデルを選択してください。",
         "runtimeTitle": "補助モデルへのリクエストが続けて失敗しています",
         "runtimeDescription": "ネットワークやサービスが一時的に不安定な可能性があります。リクエストが成功すると、この通知は自動的に消えます。表示が続く場合は、「カスタム」で利用できる他のモデルを選択してください。",
@@ -7862,7 +7904,8 @@
         "deleteFailed": "削除に失敗しました",
         "disconnected": "すべてのリモート接続を切断しました",
         "disconnectFailed": "リモート接続の切断に失敗しました",
-        "remoteSessionEnded": "リモートデバイスがこのセッションを終了しました"
+        "remoteSessionEnded": "リモートデバイスがこのセッションを終了しました",
+        "remotePowerControlToggleFailed": "リモートスリープ・再起動設定の更新に失敗しました"
       },
       "control": "操作",
       "standbyHint": "このパソコンの別の Cindy インスタンスがリモート接続を使用しています。それを閉じると、このインスタンスが自動的に引き継ぎます。",
@@ -7941,6 +7984,31 @@
         "activityTasksAndBackground_one": "現在 {{count}} 件のタスクと、バックグラウンドコマンド・生成・スケジュール処理が進行中です。会話タスクは更新後に再開できますが、バックグラウンドコマンドや生成処理は停止されます。",
         "activityTasksAndBackground_other": "現在 {{count}} 件のタスクと、バックグラウンドコマンド・生成・スケジュール処理が進行中です。会話タスクは更新後に再開できますが、バックグラウンドコマンドや生成処理は停止されます。",
         "activityBackgroundOnly": "進行中の会話タスクはありませんが、バックグラウンドコマンド・生成・スケジュール処理が動作中のため、再起動すると停止されます。"
+      },
+      "remotePowerControl": "リモートスリープと再起動を許可",
+      "remotePowerControlHint": "誤操作による電源断を防ぐためデフォルトではオフです。オンにすると、同じアカウントの他のデバイスが確認後にこのコンピューターのスリープや再起動を要求できます。Wake-on-LAN にはこの設定は不要です。",
+      "wol": {
+        "wakeButton": "リモート起動",
+        "wakeAria": "LAN 経由で {{name}} を起動",
+        "waking": "起動中…",
+        "waitingOnline": "接続待ち…",
+        "sent": "「{{name}}」に Wake-on-LAN パケットを送信しました。オンラインになるのを待っています…",
+        "alreadyOnline": "「{{name}}」はすでにオンラインです。",
+        "proxyUpdateRequired": "Wake-on-LAN を使用するには、同じ LAN 内のオンラインコンピューターの Cindy をアップデートしてください。",
+        "rateLimited": "起動リクエストが多すぎます。しばらくしてから再試行してください。",
+        "noLanProxy": "同じ LAN 内にこのデバイスを起動できるオンラインの Cindy コンピューターがありません。",
+        "failed": "「{{name}}」を起動できませんでした。",
+        "sleepButton": "スリープ",
+        "sleepAria": "{{name}} をスリープ状態にする",
+        "sleepConfirmTitle": "「{{name}}」をスリープしますか？",
+        "sleepConfirmDescription": "「{{name}}」はスリープ状態になり、リモート接続が一時停止されます。実行中のタスクが中断される場合があります。",
+        "sleepConfirmAction": "スリープにする",
+        "sleepSent": "「{{name}}」にスリープ指示を送信しました。",
+        "sleepDisabled": "「{{name}}」ではリモートスリープが無効になっています。",
+        "sleepFailed": "「{{name}}」をスリープできませんでした。",
+        "trustedProxy": "起動プロキシ",
+        "trustedProxyAria": "{{name}} にこのコンピューターの Wake-on-LAN ネットワーク情報のキャッシュを許可",
+        "trustedProxyFailed": "起動プロキシの認可更新に失敗しました。"
       }
     },
     "imBot": {
@@ -11136,6 +11204,60 @@
         "openAria": "このデバイスの詳細設定（リモートデスクトップ、SSH、接続ルート）を開く",
         "controlOff": "操作オフ"
       }
+    },
+    "iconEditor": {
+      "title": "デバイスアイコンを編集",
+      "edit": "アイコンを編集",
+      "sectionLabel": "アイコン",
+      "default": "デフォルトに戻す",
+      "defaultPlatformHint": "デフォルト（OS プラットフォーム）",
+      "defaultCloudHint": "デフォルト（Cindy クラウド）",
+      "ownImage": "カスタム画像",
+      "imageError": "画像を読み込めませんでした。PNG、JPG、または WebP ファイルをお試しください。",
+      "cancel": "キャンセル",
+      "save": "保存",
+      "presets": {
+        "cindy": "Cindy クラウド",
+        "laptop": "ノート PC",
+        "desktop": "デスクトップ",
+        "pc-case": "ワークステーション",
+        "server": "サーバー",
+        "cloud": "クラウド",
+        "smartphone": "スマートフォン",
+        "tablet": "タブレット",
+        "terminal": "ターミナル",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "自宅",
+        "building": "オフィス",
+        "briefcase": "仕事",
+        "globe": "海外リージョン",
+        "sparkles": "メイン機",
+        "rocket": "ビルド・リリース",
+        "wrench": "開発・デバッグ",
+        "shield": "セキュア",
+        "bot": "AI ホスト",
+        "gamepad": "テスト機",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "Raspberry Pi",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "ミニ PC",
+        "handheld": "ハンドヘルド"
+      },
+      "defaultDetectedHint": "デフォルト · {{label}} を自動認識"
     }
   },
   "accountDeletion": {
@@ -14070,6 +14192,8 @@
       "title": "仲間を作成",
       "generate": "仲間を生成",
       "modelRequired": "上で利用可能なモデルを選択して続けてください。",
+      "remoteDefaultModelRequired": "{{device}} で仲間の既定モデルを利用可能なものに設定し、もう一度お試しください。",
+      "remoteCreateUnconfirmed": "{{device}} での作成を確認できません。もう一度試すと同じ仲間を開けます。",
       "modelFollowsDefault": "仲間の既定モデルに従います。",
       "modelForThisBot": "この選択はこの仲間にのみ適用されます。",
       "duplicateName": "同じ名前の仲間がいます。区別しやすい名前を選んでください。",
@@ -14637,6 +14761,7 @@
         "busy": "音声は別の通話、読み上げ、試聴、または音声入力で使用中です。終了してからもう一度お試しください。",
         "connection": "音声接続が途切れました。未送信のテキストは保持されています。",
         "microphone": "マイクが停止しました。権限と接続を確認して再開してください。",
+        "quota": "クォータまたは残高が不足しています。プロバイダーのアカウントを確認するか、別のモデルに切り替えてください。",
         "send": "メッセージは受け付けられませんでした。テキストは保持されています。",
         "speech": "読み上げに失敗しました。返答のテキストは会話に残っています。",
         "speechTimeout": "音声の応答がタイムアウトしました"
@@ -16051,6 +16176,7 @@
       "addRemoteProject": "リモートプロジェクトを追加"
     },
     "modelSelector": {
+      "accountPoolAlias": "アカウントプールの別名",
       "displayPricing": {
         "components": {
           "text": "テキスト",
@@ -17441,6 +17567,7 @@
       "piRetryHistoryUnavailable": "メッセージは送信されませんでした。Pi が送信に必要な履歴を読み込めませんでした。再試行するか、新しいタスクで続けてください。",
       "upstreamStatusError": "モデルプロバイダーのサービスがエラー（HTTP {{status}}）を返しました。今回の返信は完了しませんでした。",
       "messageNotSent": "メッセージは送信されませんでした。",
+      "acpPluginUpdateInterrupted": "エンジンプラグインの更新で、この応答が中断されました。プラグインの再起動後、元のタスクで続行できます。",
       "replyFailed": "返信を完了できませんでした",
       "queuedSendRecovery": "直前のメッセージは送信されていません。「再試行」でそのまま送信できます。新しいメッセージを送ると、直前のメッセージは置き換わります。",
       "retryTitle": "最後のメッセージを再送信",
@@ -18224,6 +18351,7 @@
       "editStopTimeout": "タスクの停止待ちがタイムアウトしました。もう一度お試しください",
       "editQueueNotEmpty": "このセッションには送信待ちのメッセージがあります。先に送信または削除してから編集してください",
       "editNotLast": "セッションに新しいメッセージがあるため、これは最新ではなくなり編集して再送信できません",
+      "editQueuedBatchFollower": "このメッセージは前のメッセージと同じターンで送信されました。そのターンを巻き戻してから再送信してください。",
       "editPendingPersist": "このメッセージはまだ送信されていないため、編集して再送信できません",
       "editFailed": "編集の再送信に失敗しました。もう一度お試しください",
       "editCancel": "キャンセル",
@@ -18279,9 +18407,11 @@
         "summaryEmpty": "このメッセージ以降、プロジェクトファイルの変更は検出されませんでした。続行すると、以降のチャットが削除されます。",
         "summaryEmptyWithNote": "このメッセージ以降の会話は破棄されます。",
         "runningNotice": "タスクはまだ実行中です。確認するとタスクを停止し、最新の状態から巻き戻します。",
+        "batchRunningNotice": "タスクが実行中です。タスクを停止してから、このメッセージグループを巻き戻してください。",
         "runningQueueNotice": "送信待ちのメッセージは一時停止したまま保持され、自動送信されません。",
         "summaryPrefix": "計 {{count}} 件のファイル、",
         "linesSuffix": "行",
+        "queuedBatchMessages": "このターンの以下のメッセージがまとめて取り消されます：",
         "errorHint": "ヒント：新しいセッションを fork して編集を続けられます。",
         "cancel": "キャンセル",
         "confirm": "巻き戻す",
@@ -18983,7 +19113,7 @@
         "tasksLoadFailed": "現在 {{device}} のセッションを読み込めません。自動的に再試行中…",
         "tasksPartiallyFailed": "現在 {{device}} のセッションを読み込めません。自動的に再試行中のため、読み込み済みの内容のみ表示しています",
         "devicesLoading": "リモートデバイスを読み込み中…",
-        "remoteSettings": "リモート接続設定",
+        "manageDevices": "デバイスを管理",
         "multiSelect": "複数選択",
         "deselect": "選択を解除",
         "menuTrigger": "セッション範囲",
@@ -19136,8 +19266,11 @@
       "taskInfoSummarySeparator": "、",
       "taskInfo": {
         "harness": "Harness アイコン",
-        "project": "プロジェクトのアイコンと名前",
+        "project": "プロジェクトアイコン",
+        "projectName": "プロジェクト名",
+        "automation": "自動化アイコン",
         "teammate": "仲間のアバター",
+        "remote": "リモートデバイスアイコン",
         "time": "時間",
         "pr": "PR ステータス",
         "worktree": "worktree",
@@ -19407,7 +19540,8 @@
         "compactResumeFirst": "先にメッセージを送信してタスクを再開してから、コンテキストを圧縮してください。",
         "compactNothing": "圧縮できる内容がまだありません",
         "sessionBranches": "セッション分岐",
-        "copySessionLink": "セッションリンクをコピー"
+        "copySessionLink": "セッションリンクをコピー",
+        "mutedByProject": "プロジェクト設定"
       },
       "sessionBranches": {
         "title": "セッション分岐",
@@ -19590,7 +19724,40 @@
             "viewAutomations": "自動化を見る",
             "connectGithub": "GitHub を接続",
             "openGithubPlugin": "GitHub プラグインを開く",
-            "openWorktreeCleanup": "クリーンアップを管理"
+            "openWorktreeCleanup": "クリーンアップを管理",
+            "resolveWithAi": "AI で解決"
+          },
+          "automationSubscriptionLimitedUntilDesc": "サブスクリプションの利用上限に達しました。リセット予定: {{resetAt}}。",
+          "automationSubscriptionLimitedDesc": "サブスクリプションの利用上限に達しました。モデルソースを切り替えるかリセットをお待ちください。",
+          "automationSubscriptionAuthDesc": "関連するサブスクリプションアカウントの再ログインが必要か、利用できません。",
+          "automationPrCheckAuthDesc": "GitHub の認証が切れており、実行前チェックがブロックされました。",
+          "automationModelUnavailableDesc": "選択中のモデルまたはルートは現在利用できません。",
+          "automationSessionRebuildDesc": "この自動化は実行前にセッションの再構築が必要です。「今すぐ実行」で再試行してください。",
+          "automationPluginEngineDesc": "この自動化はプラグインエンジン上で動作しており、定期実行はサポートされていません。別のモデルに切り替えて再試行してください。",
+          "automationAuthExpiredDesc": "操作の承認期限が切れています。再確認が必要です。",
+          "automationMultiSubscriptionLimitedUntilDesc": "対象: {{names}}。最短リセット予定: {{resetAt}}。",
+          "automationMultiMixedDesc": "{{reasons}}。対象: {{names}}。",
+          "reasonSeparator": "、",
+          "automationMultiSubscriptionLimitedTitle_other": "{{count}} 件の自動化がサブスクリプション上限で停止しています",
+          "automationMultiSubscriptionAuthTitle_other": "{{count}} 件の自動化でサブスクリプションの再ログインが必要です",
+          "automationMultiMissingPluginTitle_other": "{{count}} 件の自動化で必要なプラグインが不足しています",
+          "automationMultiPrCheckAuthTitle_other": "{{count}} 件の自動化で GitHub 認証が失敗しています",
+          "automationMultiPrecheckTitle_other": "{{count}} 件の自動化が実行前チェックで停止しています",
+          "automationMultiModelUnavailableTitle_other": "{{count}} 件の自動化で選択モデルが利用できません",
+          "automationMultiSessionRebuildTitle_other": "{{count}} 件の自動化でセッションの再構築が必要です",
+          "automationMultiPluginEngineTitle_other": "{{count}} 件の自動化はプラグインエンジンでは実行できません",
+          "automationMultiAuthExpiredTitle_other": "{{count}} 件の自動化で承認の再確認が必要です",
+          "automationReasonSegment": {
+            "subscriptionLimited_other": "利用上限 {{count}} 件",
+            "subscriptionAuth_other": "再ログイン必要 {{count}} 件",
+            "missingPlugin_other": "プラグイン不足 {{count}} 件",
+            "prCheckAuth_other": "GitHub 認証 {{count}} 件",
+            "precheck_other": "実行前チェック {{count}} 件",
+            "modelUnavailable_other": "モデル利用不可 {{count}} 件",
+            "sessionRebuild_other": "{{count}} 件のセッション再構築",
+            "pluginEngine_other": "{{count}} 件のプラグインエンジン制限",
+            "authExpired_other": "承認期限切れ {{count}} 件",
+            "execution_other": "実行失敗 {{count}} 件"
           }
         }
       },
@@ -21064,6 +21231,10 @@
       "usage": "利用上限の回復待ち",
       "permission": "権限状態の確認待ち",
       "other": "実行を延期中"
+    },
+    "aiResolve": {
+      "singlePrompt": "次の停止している自動化を調査し、根本原因と利用可能な解決策を特定してください。\n\n自動化: {{name}}\n{{details}}\n\nまず利用可能な自動化・サブスクリプション利用量・プロバイダー・ログのツールで現状と代替案を確認してください。設定変更・モデル切替・再実行は行わず、原因と推奨案を簡潔な選択肢で提示し、私が確認してから実行してください。",
+      "multiPrompt_other": "次の {{count}} 件の停止している自動化を調査し、共通原因と個別の状態、利用可能な解決策をまとめてください。\n\n{{details}}\n\nまず利用可能な自動化・サブスクリプション利用量・プロバイダー・ログのツールで現状と代替案を確認してください。設定変更・モデル切替・再実行は行わず、原因と推奨案を簡潔な選択肢で提示し、私が確認してから実行してください。"
     }
   },
   "issueTracker": {
@@ -25510,6 +25681,9 @@
       "back": "スマートルーティングに戻る",
       "name": "名前",
       "nameHint": "モデル選択に表示される名前です。",
+      "note": "用途メモ",
+      "noteHint": "このルートを使う場面を書いておくと、AI がモデル選択の参考にします。",
+      "notePlaceholder": "例：複雑な設計・難しい調査、または普段の軽い作業",
       "routeType": "ルート種別",
       "routeTypeModel": "カスタムルート",
       "routeTypeProvider": "まとめたプロバイダー",
@@ -25786,7 +25960,13 @@
     "sourceShort_local": "ローカルフォルダ",
     "sourceHint_local": "名前を入力して作成するか、既存のフォルダを選択します。",
     "chooseExistingFolder": "既存フォルダを選択",
-    "changeMainDirectory": "変更"
+    "changeMainDirectory": "変更",
+    "muteNotifications": "通知をミュート",
+    "muteNotificationsHint": "このプロジェクトのタスクは既定でサイレントになります。通常完了時は通知・未読ドットを出さず、受信箱の「未処理」にも入りません。エラーや確認が必要な場合は通常どおり通知します。",
+    "mutedToast": "このプロジェクトの通知をミュートしました",
+    "unmutedToast": "このプロジェクトの通知を許可しました",
+    "muteFailed": "プロジェクトの通知設定を更新できませんでした。もう一度お試しください。",
+    "alreadyMutedByProject": "このプロジェクトはすでにミュートされています。プロジェクト設定から解除してください。"
   },
   "taskManagement": {
     "scope": "このコンピューターの現在のアカウントにのみ適用されます。",
@@ -26001,5 +26181,10 @@
         "restoreDetail": "オンライン復帰後、各サービスが自動で再開されます。"
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "リモートターミナルを許可",
+    "allowHint": "同じアカウントのデバイスから、現在のシステムユーザー権限でこのコンピューターの対話型シェルを開くことを許可します。共有タスクのゲストには公開されません。オフにすると実行中のリモートターミナルをすべて終了します。",
+    "saveError": "リモートターミナル設定を更新できませんでした。もう一度お試しください。"
   }
 }

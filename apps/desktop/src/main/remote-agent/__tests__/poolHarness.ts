@@ -24,6 +24,7 @@ import {
 } from '@cindy/maker-core';
 import type { GhostAgentTurnRunnerDeps } from '../../maker-ipc/ghostAgentTurnRunner';
 import { restoreAutoReviewUserIntent } from '../../maker-ipc/autoReviewUserIntent';
+import { channelTurnReservation, hostWakeRouteFor, stampHostWakeInput } from '../../maker-ipc/channelTurnSignal';
 import { expect, vi } from 'vitest';
 import {
   createMakerSendTransaction,
@@ -52,7 +53,7 @@ export function sharedAccountSendTransaction(ports: Pick<MakerSendTransactionDep
   'getSession' | 'captureSharedReconnectRecovery' | 'bootstrapSession' | 'peekPendingHandoff'
   | 'consumePendingHandoff' | 'createDbMessage' | 'reconcileCreateOptsWithDb' | 'readScheduledPermissions'>
   & Partial<Pick<MakerSendTransactionDeps, 'readAutoReviewHistory' | 'onSharedReconnectClaimed'
-    | 'onSharedReconnectFailed' | 'onSharedReconnectFinished' | 'prepareUnhealthySession'>>) {
+    | 'onSharedReconnectFailed' | 'onSharedReconnectFinished' | 'prepareUnhealthySession' | 'applyPendingAgentSwitch'>>) {
   const noop = () => {};
   return createMakerSendTransaction({
     getResolvedMainLocale: () => null,
@@ -150,6 +151,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     toSessionDispatchOutcome, readSessionSource: none, assertCindyMakeSessionAvailable: noop, prepareUpstreamMergeTurn: noop,
     app: { getPath: () => '/fixture' }, isCindyMakeWorktreePath: () => false, withCindyMakeProjectUse: (_dir: string, _work: string, run: () => unknown) => run(),
     shouldPrependMobileClientPromptNote: () => false, noteChannelTurnSource: () => noop, channelTurnSourceFor: noop,
+    channelTurnReservation, hostWakeRouteFor, stampHostWakeInput,
     beginTurnChangeSetAtDispatch: none, clearPendingTurnChangeSets: noop, gitSnapshotCoordinator: null,
     deferredProductTurnFailureGate: { clearSession: noop }, touchSessionActivityInDb: none,
     tagDirectSessionModelGroupInput: none, tagDirectSessionBotFallbackInput: none,

@@ -6,6 +6,7 @@ import type { DbClient } from '../../localDb/client/DbClient.js';
 import { messages, sessions } from '../../localDb/schema.js';
 import { readAutoReviewHistoryPage } from '../../localDb/agentHandoffHistory.js';
 import { QUEUED_TURN_BATCH } from '../queuedTurnBatch.js';
+import * as imPorts from '../../im/shared/runtimePorts.js';
 import { createHash } from 'node:crypto';
 import * as logger from '../../logger.js';
 import { createImageCacheStore } from '../../imageCacheStore.js';
@@ -16,7 +17,7 @@ import { createAttachmentNormalizer } from '../normalizeAttachments.js';
 import { ACCEPTED_ATTACHMENT_REPLAY } from '../attachmentReplay.js';
 import { promises as attachmentFs } from 'node:fs';
 import { cleanupSessionTempAttachments, normalizeUserMessage } from '../normalizeAttachments.desktop.js';
-import { createChannelTurnObserver, onChannelTurn } from '../channelTurnSignal';
+import { HOST_WAKE_ROUTE, captureHostWakeRoute, createChannelTurnObserver, noteAppSteer, onChannelTurn } from '../channelTurnSignal';
 import { withSharedSessionResumeRecovery, type SharedSessionResumeRecoveryDeps } from '../sharedSessionResumeRecovery.js';
 import { createAgentHandoffPendingRegistry } from '../agentHandoff.js';
 import { ROUTINE_TRIGGER_DATA_LEAD } from '../../../shared/botAutonomy.js';
@@ -607,7 +608,7 @@ it('keeps the Telegram answer destination across successive question turns', asy
 
 // Unit regression: a guest answer in an idle Full Access task must receive the
 // original sealed policy and the same temporary runtime mode as its IM turn.
-it.each(['done', 'rejected', 'thrown', 'user-change'])('reapplies guest policy and cleans up on %s', async (outcome) => {
+it.each(['done', 'rejected', 'thrown', 'user-change', 'feishu-card'])('reapplies guest policy and cleans up on %s', async (outcome) => {
   const { deps, session } = createDeps();
   let mode = { mode: 'bypassPermissions', generation: 0 };
   const listeners = new Set<(event: AgentEvent) => void>();
@@ -637,20 +638,27 @@ it.each(['done', 'rejected', 'thrown', 'user-change'])('reapplies guest policy a
   Object.defineProperty(session, 'stablePermissionModeState', { get: () => mode });
   const policy = { origin: { kind: 'im', channel: 'telegram' }, confirmationSurface: 'desktop' } as const;
   const origin = telegramQuestionOrigin(() => {}, { session: session as unknown as Session, policy: policy as never });
+  const isCard = outcome === 'feishu-card';
+  const imMaker = isCard ? vi.spyOn(imPorts, 'getImMaker').mockReturnValue({
+    getSession: () => session,
+  } as unknown as ReturnType<typeof imPorts.getImMaker>) : undefined;
   vi.mocked(session.send).mockImplementation(async (_message, options) => {
     await options?.afterTurnReserved?.();
     expect(mode.mode).toBe('auto');
-    expect(options?.turnPermissionPolicy).toBe(policy);
+    if (isCard) expect(options?.turnPermissionPolicy).toMatchObject({
+      origin: { kind: 'im', channel: 'feishu' }, autoReviewContext: { requesterAuthority: 'guest', source: 'group' },
+    });
+    else expect(options?.turnPermissionPolicy).toBe(policy);
     if (outcome === 'thrown') throw new Error('provider refused');
     if (outcome === 'rejected') return { accepted: false, reason: 'cancelled-before-dispatch' };
     options?.onDispatching?.();
     return { accepted: true };
   });
   const tx = createMakerSendTransaction(deps);
-  const answer = tx.sendToAgentAccepted(session.id, 'guest answer', undefined, { [TELEGRAM_QUESTION_ORIGIN]: origin });
+  const answer = tx.sendToAgentAccepted(session.id, 'guest answer', undefined, isCard ? { feishuGuestScope: 'mutating' } : { [TELEGRAM_QUESTION_ORIGIN]: origin });
   if (outcome === 'thrown') await expect(answer).rejects.toThrow('provider refused');
   else await answer;
-  if (outcome === 'done' || outcome === 'user-change') {
+  if (outcome === 'done' || outcome === 'user-change' || isCard) {
     for (const listener of [...listeners]) listener({ type: 'done', data: {} } as AgentEvent);
     expect(release).not.toHaveBeenCalled();
     // A prior answer shares this exact origin. Neither a provider's old generation
@@ -672,6 +680,7 @@ it.each(['done', 'rejected', 'thrown', 'user-change'])('reapplies guest policy a
     if (outcome === 'user-change') mode = { mode: 'ask', generation: mode.generation + 1 };
     for (const listener of [...listeners]) listener({ type: 'done', data: {}, turnOrigin: origin, sessionTurnGeneration: 2, sessionInstanceId: session.instanceId });
   }
+  imMaker?.mockRestore();
   await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
   expect(mode.mode).toBe(outcome === 'user-change' ? 'ask' : 'bypassPermissions');
 });
@@ -698,6 +707,122 @@ it('inherits provider-wake delivery from an admitted question answer and clears 
     }
     expect(seen.mock.calls.filter(call => call[2]?.startsWith('provider-wake')).map(call => call[2]))
       .toEqual(['provider-wake', 'provider-wake-local', 'provider-wake-local']);
+  } finally { unsubscribe(); }
+});
+
+// Regression (2026-12-05, official Telegram): a queued input handoff continuation must answer in
+// the chat whose turn asked for it. Production entry: sendToAgentAccepted with the coordinator's
+// host-only route; observable: the turn source official hook and personal IM relay on. An app turn
+// dispatched since makes the route stale, and so does one rolled back after dispatching started.
+// Minimal input: chat turn, continuation, app turn, continuation. Unit tier.
+it('answers a queued host wake in the chat only while its route is current', async () => {
+  const { deps, session } = createDeps();
+  const chat = { kind: 'user', surface: 'im' } as const;
+  let origin: typeof chat | undefined = chat;
+  Object.assign(session, { getCurrentTurnOrigin: () => origin });
+  const observer = createChannelTurnObserver(session as unknown as Session);
+  vi.mocked(session.send).mockImplementation(async (message, opts) => {
+    observer.onTurnReserved();
+    opts?.onTurnReserved?.(1);
+    await opts?.beforeProviderStart?.();
+    await observer.beforeProviderStart();
+    await opts?.onAccepted?.();
+    opts?.onDispatching?.();
+    observer.onDispatching();
+    if (JSON.stringify(message).includes('rolled back')) {
+      await observer.onUndispatched();
+      return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+    }
+    return { accepted: true };
+  });
+  const seen = vi.fn();
+  const unsubscribe = onChannelTurn(seen);
+  try {
+    await observer.beforeProviderStart();
+    observer.onDispatching();
+    const route = captureHostWakeRoute(session.id);
+    origin = undefined;
+    const { sendToAgentAccepted } = createMakerSendTransaction(deps);
+    await sendToAgentAccepted(session.id, 'handoff ended', undefined, { [HOST_WAKE_ROUTE]: route });
+    await sendToAgentAccepted(session.id, 'typed in the app');
+    await sendToAgentAccepted(session.id, 'late continuation', undefined, { [HOST_WAKE_ROUTE]: route });
+    origin = chat;
+    await sendToAgentAccepted(session.id, 'asked again in the chat');
+    const second = captureHostWakeRoute(session.id);
+    origin = undefined;
+    await sendToAgentAccepted(session.id, 'typed in the app, rolled back').catch(() => undefined);
+    await sendToAgentAccepted(session.id, 'second continuation', undefined, { [HOST_WAKE_ROUTE]: second });
+    expect(second).toBeDefined();
+    expect(seen.mock.calls.filter((call) => call[1] === 'starting').map((call) => call[2]))
+      .toEqual([undefined, 'provider-wake', undefined, 'provider-wake-local', undefined, undefined, 'provider-wake-local']);
+  } finally { unsubscribe(); }
+});
+
+// Review (2026-12-05): the turn source was keyed by task alone, so an app send that overtook a host
+// wake waiting on a turn lease took its chat route. Production entry: two overlapping
+// sendToAgentAccepted calls; observable: the turn source official hook and personal IM relay on.
+// Minimal input: a host wake held before provider start, an app send that starts first. Unit tier.
+it('relays neither of two overlapping sends of one task', async () => {
+  const { deps, session } = createDeps();
+  Object.assign(session, { getCurrentTurnOrigin: () => ({ kind: 'user', surface: 'im' }) });
+  const observer = createChannelTurnObserver(session as unknown as Session);
+  observer.onDispatching();
+  const route = captureHostWakeRoute(session.id);
+  Object.assign(session, { getCurrentTurnOrigin: () => undefined });
+  let releaseLease!: () => void;
+  const lease = new Promise<void>((resolve) => { releaseLease = resolve; });
+  vi.mocked(session.send).mockImplementation(async (message, opts) => {
+    if (JSON.stringify(message).includes('handoff ended')) await lease;
+    observer.onTurnReserved();
+    opts?.onTurnReserved?.(1);
+    await opts?.beforeProviderStart?.();
+    await observer.beforeProviderStart();
+    await opts?.onAccepted?.();
+    opts?.onDispatching?.();
+    observer.onDispatching();
+    return { accepted: true };
+  });
+  const seen = vi.fn();
+  const unsubscribe = onChannelTurn(seen);
+  try {
+    const { sendToAgentAccepted } = createMakerSendTransaction(deps);
+    const wake = sendToAgentAccepted(session.id, 'handoff ended', undefined, { [HOST_WAKE_ROUTE]: route });
+    await vi.waitFor(() => expect(session.send).toHaveBeenCalledOnce());
+    await session.send('typed in the app');
+    releaseLease();
+    await wake;
+    expect(route).toBeDefined();
+    expect(seen.mock.calls.filter((call) => call[1] === 'starting').map((call) => call[2])).toEqual([undefined, 'provider-wake-local']);
+  } finally { unsubscribe(); }
+});
+
+it.each(['before preparation', 'after preparation'] as const)('keeps a host wake local after an app steer %s', async (when) => {
+  const { deps, session } = createDeps();
+  Object.assign(session, { getCurrentTurnOrigin: () => ({ kind: 'user', surface: 'im' }) });
+  const observer = createChannelTurnObserver(session as unknown as Session);
+  observer.onDispatching();
+  const route = captureHostWakeRoute(session.id);
+  expect(route).toBeDefined();
+  Object.assign(session, { getCurrentTurnOrigin: () => undefined });
+  vi.mocked(session.send).mockImplementation(async (_message, opts) => {
+    if (when === 'before preparation') noteAppSteer(session.id);
+    observer.onTurnReserved();
+    opts?.onTurnReserved?.(1);
+    await observer.beforeProviderStart();
+    await opts?.onAccepted?.();
+    if (when === 'after preparation') noteAppSteer(session.id);
+    opts?.onDispatching?.();
+    observer.onDispatching();
+    return { accepted: true };
+  });
+  const seen = vi.fn();
+  const unsubscribe = onChannelTurn(seen);
+  try {
+    const { sendToAgentAccepted } = createMakerSendTransaction(deps);
+    await sendToAgentAccepted(session.id, 'handoff ended', undefined, { [HOST_WAKE_ROUTE]: route });
+    expect(seen.mock.calls.filter((call) => call[1] === 'starting').map((call) => call[2]))
+      .toEqual(['provider-wake-local']);
+    expect(captureHostWakeRoute(session.id)).toBeUndefined();
   } finally { unsubscribe(); }
 });
 

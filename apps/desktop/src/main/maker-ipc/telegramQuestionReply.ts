@@ -65,6 +65,13 @@ export async function withTelegramQuestionPolicy(
   const permissions = origin && routes.get(origin)?.permissions;
   if (!permissions) return send({});
   if (permissions.session !== session) throw new Error('Question runtime changed');
+  return withImTurnPermissions(permissions, send);
+}
+
+export async function withImTurnPermissions(
+  permissions: { session: Session; policy: TurnPermissionPolicy },
+  send: (options: Partial<SessionSendOptions>) => Promise<SessionSendResult>,
+): Promise<SessionSendResult> {
   let restore = () => {};
   let unsubscribe = () => {};
   let unsubscribeStatus = () => {};

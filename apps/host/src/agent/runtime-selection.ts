@@ -97,7 +97,9 @@ import { persistSessionFieldsWith } from '../../../desktop/src/main/localDb/sess
 import { getSessionRowSnapshot, readSessionSource } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.ts';
 import {
   clearOwnerScopedSessionRuntimeSelection,
+  getPendingSessionRuntimeMutation,
   getSessionRuntimeControlSnapshot,
+  isPendingSessionRuntimeRouteExplicit,
   recordUserSessionRuntimeMutation,
   startSessionRuntimeFallbackTurn,
   type SessionRuntimeProfile,
@@ -130,7 +132,14 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { getSessionEffort, getSessionFastMode, setSessionEffort as restoreEffort, setSessionFastMode as restoreFastMode } from '../../../desktop/src/main/maker-host/session-effort-store.js';
 import { readRuntimePluginSettings } from '../../../desktop/src/main/maker-host/runtime-plugin-settings.js';
 import { RuntimePluginControlError } from '../../../desktop/src/main/cindy-brain/runtimeControl.js';
-import { closeRejectedRuntimeAndRestoreControlStores } from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
+import {
+  closeRejectedRuntimeAndRestoreControlStores,
+  refreshActiveModelContextSettings,
+} from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
+import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
+import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
+import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
 import { createKeepSessionTaskChoice, createSessionControlRuntimeWriter } from '../../../desktop/src/main/maker-ipc/sessionControlRuntimeWriter.js';
 import { shouldApplyExclusiveProviderRerouteLive } from '../../../desktop/src/main/maker-host/model-route-guard-catalog.js';
 import { admitPluginEngineSwitchTarget } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.js';
@@ -1099,6 +1108,81 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           isSelfDeviceId: () => false,
           // Accepted controls land through the Host's own turn settlement (createHostTurnSettlement).
           settlePendingRuntimeControlIfIdle: undefined,
+          applyModelGroup: async ({ targetSessionId, modelGroup, expectedGeneration, beforeMutation, effort: requestedEffort, fastMode: requestedFastMode, writeConcrete }) => {
+            const bridge = getModelGroupStartBridge();
+            if (!bridge) {
+              return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Model groups are unavailable on this Host.' };
+            }
+            await bridge.refresh?.();
+            await beforeMutation?.();
+            const resolved = await bridge.resolve({
+              selection: { type: 'route', id: modelGroup },
+              location: { agentDeviceId: null },
+              context: {
+                ...(typeof requestedEffort === 'string' && requestedEffort
+                  ? { effort: requestedEffort, taskEffort: true as const }
+                  : {}),
+                ...(requestedFastMode ? { fastMode: requestedFastMode } : {}),
+              },
+            });
+            await beforeMutation?.();
+            if (resolved.outcome !== 'routed') {
+              return {
+                ok: false,
+                errorCode: 'ROUTE_UNAVAILABLE',
+                message: `Model group "${modelGroup}" has no available route right now.`,
+              };
+            }
+            if (resolved.route.agentKind === 'acp') {
+              return {
+                ok: false,
+                errorCode: 'UNSUPPORTED_CAPABILITY',
+                message: 'Plugin engine candidates in a model group cannot be applied via set_session_runtime.',
+              };
+            }
+            const resolvedHarness: AgentKind = resolved.route.agentKind === 'cc' ? 'claude-code' : resolved.route.agentKind;
+            const currentProfiles = await readSessionRuntimeProfiles(targetSessionId);
+            await beforeMutation?.();
+            const result = await writeConcrete({
+              targetSessionId,
+              expectedGeneration,
+              beforeMutation,
+              preserveModelGroupBinding: true,
+              patch: {
+                ...workerModelGroupRouteAxes(
+                  { agentKind: resolvedHarness, agentDeviceId: null },
+                  currentProfiles?.effective,
+                  Boolean(pendingSwitches.get(targetSessionId)),
+                ),
+                model: resolved.route.model,
+                providerId: resolved.route.providerId,
+                ...(requestedEffort === null
+                  ? { effort: null }
+                  : resolved.route.effort
+                    ? { effort: resolved.route.effort as Effort }
+                    : {}),
+                ...(requestedFastMode !== undefined
+                  ? { fastMode: requestedFastMode }
+                  : resolved.route.fastMode !== undefined
+                    ? { fastMode: resolved.route.fastMode }
+                    : {}),
+              },
+            });
+            if (!result.ok) return result;
+            try {
+              if (resolved.decisionId) bridge.commit?.(resolved.decisionId);
+            } catch {}
+            bindModelGroupSession(
+              targetSessionId,
+              { type: 'route', id: modelGroup },
+              modelGroupCandidateKey(resolved.route),
+              Date.now(),
+              requestedEffort !== undefined
+                ? { taskEffort: true, ...(typeof requestedEffort === 'string' ? { taskEffortLevel: requestedEffort } : {}) }
+                : {},
+            );
+            return { ...result, modelGroup };
+          },
         }));
       return write(input);
     });
@@ -1364,6 +1448,63 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     },
     /** The session settings write with the budget hook (persistSessionFieldsWith): /sessions/update's budget. */
     persistSessionFields,
+    /** Apply edited per-model context-limit or compaction overrides to live sessions (register.ts refreshContextSettings). */
+    refreshContextSettings: (() => {
+      let contextRefresh: Promise<void> = Promise.resolve();
+      return (
+        targets: readonly { agent: AgentKind; providerId: string; modelId: string }[] | undefined,
+        inferProviderId: (model: string, agent: AgentKind) => string | null,
+      ): Promise<void> => {
+        const owner = getActiveAppSession();
+        const assertCurrent = () => {
+          const now = getActiveAppSession();
+          if (isAppSessionBoundaryPending() || now.dataOwnerId !== owner.dataOwnerId || now.generation !== owner.generation) {
+            throw new Error('OWNER_CHANGED');
+          }
+        };
+        const next = contextRefresh.catch(() => undefined).then(() => {
+          assertCurrent();
+          const activeMaker = deps.getMakerIfReady();
+          if (!activeMaker) return;
+          return refreshActiveModelContextSettings({
+            targets,
+            inferProviderId,
+            withSessionLock: withSendToSessionLock,
+            applyPiRefresh: async (sessionId, model, providerId) => {
+              const generation = getSessionRuntimeControlSnapshot(sessionId).generation;
+              const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
+                source: 'agent',
+                sessionLockHeld: true,
+                applyingUserSelectionOnSend: true,
+                expectedGeneration: generation,
+                refreshPiConfiguration: true,
+              });
+              if (result.contextWindowConfirmationRequired) {
+                throw new Error('Pi model settings need a smaller context window; confirm the switch before continuing');
+              }
+            },
+            hasPendingSelection: (sessionId) => {
+              const pending = getPendingSessionRuntimeMutation(sessionId);
+              return !!pendingSwitches.get(sessionId) ||
+                (!!pending && isPendingSessionRuntimeRouteExplicit(sessionId, pending.generation));
+            },
+            assertCurrent,
+            runtime: {
+              maker: activeMaker,
+              isSessionInTurn,
+              registerPendingCredentialSwitch: (sessionId, target) => registerPendingCredentialSwitchWith(accessPorts(), sessionId, target),
+              clearPendingCredentialSwitch: (sessionId, opts) => clearPendingCredentialSwitchWith(accessPorts(), sessionId, opts),
+              wakeSessionInputQueue: sessionId => wakeSessionInputAfterCredentialSwitchWith(accessPorts(), sessionId),
+              getPendingCredentialSwitch: sessionId => getPendingCredentialSwitchTargetWith(accessPorts(), sessionId),
+              codexAuthInjection: deps.codexProxyAuthInjectionState(),
+              logger: deps.log,
+            },
+          });
+        });
+        contextRefresh = next.catch(() => undefined);
+        return next;
+      };
+    })(),
     onTurnSettled: settlement.settle,
     disposeTurnSettlements: settlement.dispose,
     holdTurnSettlements: settlement.hold,

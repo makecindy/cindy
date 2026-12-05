@@ -1153,9 +1153,11 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
 
   // Standard regression for PR #11549: exercise fire and the real dispatch callbacks.
   // The direct-send fixture bypassed both queue admission points for a fresh ACP task.
-  it.each([true, false])('dispatches a fresh ACP run only if its engine is still enabled (%s)', async (enabled) => {
+  // #15587: an admitted explicit model may be missing from a fresh session.
+  // Assert the run's failure reason and lack of dispatch through runner.fire (unit).
+  it.each(['enabled', 'disabled', 'model not applied'] as const)('checks a fresh ACP run before dispatch (%s)', async (scenario) => {
     const h = createSessionHarness(async () => ({ accepted: true }));
-    Object.assign(h.session, { agentKind: 'acp', model: 'plugin-model' });
+    Object.assign(h.session, { agentKind: 'acp', model: scenario === 'model not applied' ? undefined : 'plugin-model' });
     mocks.setSessionProvider.mockImplementation((_id, providerId) => {
       mocks.getSessionProvider.mockReturnValue(providerId);
     });
@@ -1170,16 +1172,18 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
     }), ctx);
     const outcome = fire.then(result => ({ result }), error => ({ error }));
     await vi.waitFor(() => expect(queue.enqueueCalls).toHaveLength(1));
-    if (!enabled) admitPluginEngine.mockImplementation(() => { throw new Error('plugin disabled'); });
+    if (scenario === 'disabled') admitPluginEngine.mockImplementation(() => { throw new Error('plugin disabled'); });
     await queue.accept();
-    if (enabled) {
+    if (scenario === 'enabled') {
       await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
       h.emit({ type: 'done', data: {} });
       expect(await outcome).toMatchObject({ result: { sessionId: SESSION_ID } });
       expect(ctx.onTurnActive).toHaveBeenCalledOnce();
     } else {
-      expect(await outcome).toMatchObject({ error: { message: expect.stringContaining('plugin disabled') } });
+      const message = scenario === 'disabled' ? 'plugin disabled' : 'the plugin engine did not apply the scheduled model';
+      expect(await outcome).toMatchObject({ error: { message: expect.stringContaining(message) } });
       expect(ctx.onTurnActive).not.toHaveBeenCalled();
+      expect(h.session.send).not.toHaveBeenCalled();
     }
     expect(admitPluginEngine).toHaveBeenCalledTimes(2);
   });
@@ -1658,6 +1662,8 @@ describe('MakerScheduleRunner queued dispatch (busy bound session)', () => {
       SESSION_ID,
       expect.any(AbortSignal),
       expect.objectContaining({ agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' }),
+      undefined,
+      expect.any(Function),
     );
     await overrideQueue.accept();
     await vi.waitFor(() => expect(h.listenerCount()).toBe(1));
