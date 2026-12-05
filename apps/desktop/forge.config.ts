@@ -720,10 +720,22 @@ function applyMacPackagedDisplayName(buildPath: string, platform: string): void 
     // 否则 Electron 找不到 Helper app(见函数头 ⚠️)。
     const key = 'CFBundleDisplayName';
     const displayName = BRAND_IDENTITY.displayName;
-    // plutil 在键缺失时也会写入,并按原样接收显示名。
-    const result = spawnSync('/usr/bin/plutil', ['-replace', key, '-string', displayName, '--', plistPath]);
+    const plutil = '/usr/bin/plutil';
+    const keyType = spawnSync(plutil, ['-type', key, '--', plistPath], { encoding: 'utf8' });
+    if (keyType.status !== 0 && keyType.status !== 1) {
+      const detail = keyType.error?.message || keyType.signal || `exit ${keyType.status}`;
+      throw new Error(`[forge:postPackage] plutil could not check ${key} in ${plistPath}: ${detail}`);
+    }
+    // 缺键时显式插入。损坏或不可读的 plist 会在写入时报错。
+    const operation = keyType.status === 0 ? '-replace' : '-insert';
+    const result = spawnSync(plutil, [operation, key, '-string', displayName, '--', plistPath], {
+      encoding: 'utf8',
+    });
     if (result.status !== 0) {
-      throw new Error(`[forge:postPackage] plutil failed to set ${key} in ${plistPath}`);
+      const detail =
+        result.error?.message || result.stderr?.trim() || result.stdout?.trim() ||
+        result.signal || `exit ${result.status}`;
+      throw new Error(`[forge:postPackage] plutil ${operation} failed for ${key} in ${plistPath}: ${detail}`);
     }
     console.log(`[forge:postPackage] mac display name → ${displayName} (${appDir}/Contents/Info.plist)`);
   }
