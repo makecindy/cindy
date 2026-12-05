@@ -120,22 +120,23 @@ describe('PendingQueueBubble after a plugin edit', () => {
   });
 });
 
-// Unit through the real queue bubble. Both rows preserve the same unsent text;
-// only the terminal authorization refusal must omit the retry control.
-it.each([true, false])('only offers retry on a retryable unsent input (terminal=%s)', (terminal) => {
+// Unit through the real queue bubble: a retained input keeps its text and
+// the existing explicit retry and delete actions, regardless of why it failed.
+it('offers retry and delete for an unsent input', async () => {
   const view = render(createElement(PendingQueueBubble, {
     pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES,
     entry: queuedMessage({ remoteDelivery: { state: 'failed' } }),
     index: 0, count: 0, editingClientId: null, steeringClientIds: [],
-    editLocks: [], interactionLocks: [], retainedUnsent: true, hideDeliveryRetry: terminal,
+    editLocks: [], interactionLocks: [], retainedUnsent: true,
     onEdit: vi.fn(), onRemove: vi.fn(), onMove: vi.fn(),
     onRetryDelivery: vi.fn(), onDiscardDelivery: vi.fn(),
   }), {
     wrapper: ({ children }: PropsWithChildren) =>
       createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
   });
+  await act(async () => {});
   expect(view.getByText('queued text', { exact: true })).toBeTruthy();
-  expect(Boolean(view.queryByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') }))).toBe(!terminal);
+  expect(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.retry') })).toBeTruthy();
   expect(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.delete') })).toBeTruthy();
 });
 

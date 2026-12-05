@@ -600,15 +600,10 @@ export function normalizeAgentInputClearBoundaryMs(value: unknown): number | nul
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
-export type AgentInputUnsentInput = UnsentInput<AgentInputQueuedMessage> & {
-  /** Terminal host refusal: keep the original text, but allow only deletion. */
-  retryable?: false;
-};
-
 export interface AgentInputProjection extends InputDeliveryProjection {
   sessionId: string;
   /** Owner-only rows which cannot dispatch without an explicit retry. */
-  unsentInputs?: AgentInputUnsentInput[];
+  unsentInputs?: UnsentInput<AgentInputQueuedMessage>[];
   /** Recent explicit withdrawals. Older hosts omit this field. */
   withdrawnQueueClientIds?: string[];
   /** Snapshot order within a coordinator lifetime. Dispatch ownership is omitted until queue restore succeeds. */

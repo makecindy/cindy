@@ -17086,33 +17086,127 @@ describe('AgentInputCoordinator replaceQueuedMessage(Orca lead 排队消息修�
 // Only bootstrap/native execution and route application are injected. Existing
 // turn-error tests never enter the cold, unpersisted queue-head failure boundary.
 describe('Bot subscription startup admission', () => {
-  // Unit: real coordinator, send transaction and registered legacy IPC handler.
-  // A fresh grant can accept a new user message but must not re-send the old one.
-  it('keeps a revoked input unsent when the next input starts successfully', async () => {
-    const failure = new AgentStartupStoppedError(new AcpConnectionClosedError({
+  function revokedStartup() {
+    return new AgentStartupStoppedError(new AcpConnectionClosedError({
       reason: 'closed-by-client', hostStopReason: 'enterprise-model-relay-revoked',
     }));
-    const h = startupHarness(false, false, false, false, { failure, enterprise: true });
+  }
+
+  // Unit: real coordinator and send transaction. A failed, unpersisted A must
+  // remain ordinary unsent when both an idle wake and a new user input arrive.
+  it('keeps a revoked input unsent when the next input starts successfully', async () => {
+    const h = startupHarness(false, false, false, false, { failure: revokedStartup(), enterprise: true });
     h.coordinator.enqueue(h.sid, h.item);
     await flush();
     await h.sendToAgent.mock.results[0].value;
     await flush();
-    expect(h.session.send).not.toHaveBeenCalled();
+    h.coordinator.wakeSession(h.sid, 'test-idle-wake');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
     const before = h.coordinator.getProjection(h.sid);
+
     h.coordinator.enqueue(h.sid, makeItem('next', 'new input', { createOpts: h.item.createOpts }));
     await flush();
     await h.sendToAgent.mock.results[1].value;
     await flush();
+
     expect(h.session.send).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ content: 'new input' }), expect.anything(),
     );
-    expect(before).toMatchObject({ pendingQueue: [], recovery: null, errorRetryText: null,
-      unsentInputs: [{ item: { clientId: h.item.clientId }, retryable: false }],
+    expect(before).toMatchObject({
+      pendingQueue: [], recovery: null, errorRetryText: null,
+      errorReason: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON,
     });
-    const retained = h.coordinator.getProjection(h.sid).unsentInputs?.[0];
-    if (!retained) throw new Error('revoked input was not retained');
-    await h.coordinator.mutateUnsentInput(h.sid, { clientId: h.item.clientId, generation: retained.generation, action: 'retry' });
-    expect(h.coordinator.getProjection(h.sid).pendingQueue).toEqual([]);
+    expect(before.unsentInputs).toEqual([{
+      item: expect.objectContaining({ clientId: h.item.clientId }),
+      generation: expect.any(String),
+      receivedAt: expect.any(Number),
+    }]);
+    expect(h.coordinator.getProjection(h.sid).unsentInputs).toEqual(before.unsentInputs);
+    expect(h.networkRecovery).not.toHaveBeenCalled();
+  });
+
+  // Unit: existing startup tests never explicitly resubmit an input retained
+  // after revocation. Use one input, two refused starts and one permitted start;
+  // only the explicit retry may start again, and each retry rechecks admission.
+  it('rechecks the enterprise grant on manual retry and only sends once it is restored', async () => {
+    const h = startupHarness(false, false, false, false, {
+      failure: revokedStartup(), enterprise: true, failingSources: 2,
+    });
+    await h.coordinator.ensureQueueRestored(h.sid);
+    h.coordinator.enqueue(h.sid, h.item);
+    await flush();
+    await h.sendToAgent.mock.results[0].value;
+    await flush();
+    const first = h.coordinator.getProjection(h.sid).unsentInputs![0]!;
+    const retry = (generation: string) => h.coordinator.mutateUnsentInput(h.sid, {
+      clientId: h.item.clientId, generation, action: 'retry',
+    });
+
+    await retry(first.generation);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    await h.sendToAgent.mock.results[1].value;
+    await flush();
+    expect(h.bootstrap).toHaveBeenCalledTimes(2);
+    const refused = h.coordinator.getProjection(h.sid);
+    expect(refused).toMatchObject({
+      errorReason: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON,
+      pendingQueue: [], recovery: null, errorRetryText: null, networkRecoveryWait: null,
+      unsentInputs: [{ item: { clientId: h.item.clientId, text: h.item.text } }],
+    });
+    expect(h.session.send).not.toHaveBeenCalled();
+    const latest = refused.unsentInputs![0]!;
+    expect(latest.generation).not.toBe(first.generation);
+
+    await retry(latest.generation);
+    await flush();
+    await h.sendToAgent.mock.results[2].value;
+    await flush();
+    expect(h.bootstrap).toHaveBeenCalledTimes(3);
+    expect(h.session.send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ content: h.item.text }), expect.anything(),
+    );
+    expect(h.coordinator.getProjection(h.sid).unsentInputs ?? []).toEqual([]);
+    expect(h.networkRecovery).not.toHaveBeenCalled();
+  });
+
+  // Unit: run the real queue save/load boundary across coordinator lifetimes.
+  // A single retained row must use the same projection before and after restart
+  // and never become runnable during snapshot restoration or an idle wake.
+  it('restores a revoked input as ordinary unsent after host restart', async () => {
+    const h = startupHarness(false, false, false, false, { failure: revokedStartup(), enterprise: true });
+    await h.coordinator.ensureQueueRestored(h.sid);
+    h.coordinator.enqueue(h.sid, h.item);
+    await flush();
+    await h.sendToAgent.mock.results[0].value;
+    await flush();
+    const first = h.coordinator.getProjection(h.sid).unsentInputs;
+    const saved = h.persistQueueSnapshot.mock.calls.at(-1)?.[1];
+    expect(saved).toEqual([expect.objectContaining({
+      clientId: h.item.clientId, unsentGeneration: first?.[0]?.generation,
+    })]);
+
+    const restarted = startupHarness(false, false, false, false, {
+      failure: revokedStartup(), enterprise: true, failingSources: 0,
+    });
+    restarted.setLoadQueueSnapshot(async () => JSON.parse(JSON.stringify(saved)));
+    await restarted.coordinator.ensureQueueRestored(h.sid);
+    restarted.coordinator.wakeSession(h.sid, 'test-restart-wake');
+    await flush();
+    expect(restarted.sendToAgent).not.toHaveBeenCalled();
+    const restored = restarted.coordinator.getProjection(h.sid);
+    expect(restored.pendingQueue).toEqual([]);
+    expect(restored.unsentInputs).toEqual(first);
+    await restarted.coordinator.mutateUnsentInput(h.sid, {
+      clientId: h.item.clientId, generation: restored.unsentInputs![0]!.generation, action: 'retry',
+    });
+    await flush();
+    await restarted.sendToAgent.mock.results[0].value;
+    await flush();
+    expect(restarted.session.send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ content: h.item.text }), expect.anything(),
+    );
   });
 
   function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
