@@ -59,6 +59,12 @@ class FakeTunnelConn {
   async connect() {
     this.status = 'ready';
   }
+  listRemoteForwards() {
+    return this.armCalls.map(spec => ({
+      localHost: spec.localHost, localPort: spec.localPort,
+      remotePort: spec.preferredRemotePort, armed: this.armFailuresRemaining === 0,
+    }));
+  }
   async ensureRemoteForward(spec: Record<string, unknown>) {
     this.armCalls.push(spec);
     if (this.armFailuresRemaining > 0) {

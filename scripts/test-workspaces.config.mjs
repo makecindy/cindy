@@ -648,15 +648,15 @@ export default {
         unit: {
           status: 'required',
           command: unitVitestCommand(),
-          exclude: ['src/__tests__/installer-download.integration.test.ts'],
+          exclude: ['src/__tests__/openSshCommand.integration.test.ts', 'src/__tests__/openSshReverseRelay.integration.test.ts', 'src/__tests__/openSshMaxSessions.integration.test.ts', 'src/__tests__/installer-download.integration.test.ts'],
         },
         integration: {
           status: 'manual',
-          reason: 'Installer download policy exercises three real Bash bootstrap scripts.',
+          reason: 'OpenSSH cancellation and relay tests use real processes and sockets; installer download policy tests execute real Bash bootstrap scripts.',
           execution: 'exclusive',
           coverage: 'allowlist',
           command: vitestBin('run', '--pool=forks', '--maxWorkers=1'),
-          include: ['src/__tests__/installer-download.integration.test.ts'],
+          include: ['src/__tests__/openSshCommand.integration.test.ts', 'src/__tests__/openSshReverseRelay.integration.test.ts', 'src/__tests__/openSshMaxSessions.integration.test.ts', 'src/__tests__/installer-download.integration.test.ts'],
         },
       },
     },
