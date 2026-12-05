@@ -202,6 +202,42 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+// #15873: ACP rows render the chip from a descriptor, so click and keyboard
+// activation must use that same structured target, including after input hydration.
+it.each(['click', 'Enter', ' '])('opens the structured ACP read target via %s', async key => {
+  const row = { ...mkTool('opaque', 'File ../../wrong.txt', {}), acp: { kind: 'read', path: 'notes.txt' } };
+  render(<Harness message={row} />);
+  const button = screen.getByRole('button');
+  if (key === 'click') fireEvent.click(button);
+  else fireEvent.keyDown(button, { key });
+  await waitFor(() => expect(screen.getByText('v1')).toBeTruthy());
+  expect(readTextFilePreview).toHaveBeenCalledWith({ filePath: FILE_PATH });
+});
+
+it('uses the hydrated ACP target when the preview had no path', async () => {
+  const row = { ...mkTool('compact', 'File ../../wrong.txt', {}), acp: { kind: 'read' } };
+  vi.spyOn(makerChatStore, 'hasCompactedToolPayload').mockReturnValue(true);
+  vi.spyOn(makerChatStore, 'hydrateCompactedMessage').mockResolvedValue({
+    toolUse: { ...row, toolInput: { AbsolutePath: FILE_PATH } },
+  });
+  render(<Harness message={row} />);
+  fireEvent.click(screen.getByRole('button'));
+  await waitFor(() => expect(screen.getByText('v1')).toBeTruthy());
+  expect(readTextFilePreview).toHaveBeenCalledWith({ filePath: FILE_PATH });
+});
+
+it.each([
+  { ...mkTool('missing', 'File ../../wrong.txt', {}), acp: { kind: 'read' } },
+  mkTool('dir', 'ls', { path: '/repo' }),
+  { ...mkTool('mcp', 'File ../../wrong.txt', { path: FILE_PATH }), mcpToolName: 'mcp:cindy:lookup' },
+])('keeps $clientId inline without opening a document', row => {
+  render(<Harness message={row} />);
+  const button = screen.getByRole('button');
+  fireEvent.click(button);
+  expect(button.getAttribute('aria-expanded')).toBe('true');
+  expect(readTextFilePreview).not.toHaveBeenCalled();
+});
+
 it('keeps the file preview open after the tool row that opened it is gone', async () => {
   const view = render(<Harness message={readMessage} />);
   fireEvent.click(screen.getByRole('button'));

@@ -129,6 +129,15 @@ import {
  */
 const FILE_PATH_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'Read', 'edit', 'write', 'read']);
 
+function readPreviewPath(descriptor: ToolUseDescriptor, message: ChatMessage): string | undefined {
+  if (descriptor.kind !== 'file' || descriptor.action !== 'read' || !descriptor.filePath) return;
+  // Directory listings and mounted MCP calls keep their own interactions.
+  if (message.mcpToolName || descriptor.toolName === 'ls') return;
+  if (message.acp?.kind === 'read' || descriptor.toolName === 'Read' || descriptor.toolName === 'read') {
+    return descriptor.filePath;
+  }
+}
+
 /**
  * v10 (2026-04-20): 命令类工具(Bash/Grep/Glob/WebFetch/WebSearch/...)的
  * 二级查看从 lightbox 改为就地展开 — 用户反馈:文稿浏览器只该用于"打开
@@ -1002,16 +1011,16 @@ export function AgentActionRow({
     };
   }, [diffSources, initialStats, inp, syncDiff, toolName]);
   const stats = asyncDiff?.truncated ? null : (asyncDiff?.stats ?? initialStats);
-  const isFilePathTool = FILE_PATH_TOOLS.has(toolName);
+  const isFilePathTool = descriptor.kind === 'file' && descriptor.action !== 'read' && FILE_PATH_TOOLS.has(toolName);
   const filePath = descriptor.kind === 'file' ? descriptor.filePath : '';
   const singleFileChange =
     isFileChange && descriptor.changes.length === 1 ? descriptor.changes[0] : null;
   const chipFilePath = filePath || singleFileChange?.movePath || singleFileChange?.path || '';
   // v10:命令类工具走就地展开；Claude/Codex 文件编辑统一走 diff lightbox。
-  const isInlineExpand = !isFilePathTool && !isFileChange;
+  const [expanded, setExpanded] = useState(false);
+  const isInlineExpand = expanded || (!readPreviewPath(descriptor, message) && !isFilePathTool && !isFileChange);
 
   const [lightbox, setLightbox] = useState<LightboxState>({ kind: 'none' });
-  const [expanded, setExpanded] = useState(false);
   const triggerRef = useRef<HTMLElement | null>(null);
   const fileChipRef = useRef<HTMLSpanElement | null>(null);
   // 文件预览交给会话级宿主(issue #12851):这一行随时会被重建(实时预览区收起 /
@@ -1033,6 +1042,7 @@ export function AgentActionRow({
       onActivateOverride();
       return;
     }
+    let activeMessage = message;
     let activeInput = inp;
     let activeDescriptor = descriptor;
     if (
@@ -1045,6 +1055,7 @@ export function AgentActionRow({
         message.toolUseId,
       );
       if (hydrated.toolUse && hydrated.toolUse.toolInput !== undefined) {
+        activeMessage = hydrated.toolUse;
         activeInput = (hydrated.toolUse.toolInput as Record<string, unknown> | null) ?? null;
         if (!descriptorOverride) {
           const resolved = describeToolUse(toolName, activeInput, hydrated.toolUse);
@@ -1070,16 +1081,13 @@ export function AgentActionRow({
       }
       return;
     }
-    if (isInlineExpand) {
-      setExpanded((prev) => !prev);
-      return;
-    }
-    triggerRef.current = anchor;
-    if ((toolName === 'Read' || toolName === 'read') && filePath) {
+    const activePath = readPreviewPath(activeDescriptor, activeMessage);
+    if (activePath) {
+      triggerRef.current = anchor;
       // 模型可能给相对路径(runtime 按会话工作目录解析后 Read 照样成功),而
       // 预览 / 定位 IPC 一律要求绝对路径 —— 先按 workingDir 补齐,镜像 runtime
       // 语义,保证 chip 打开的就是 agent 实际读到的那个文件。
-      const absPath = resolveToolFilePath(filePath, fileCtx.workingDir);
+      const absPath = resolveToolFilePath(activePath, fileCtx.workingDir);
       // 按扩展名分流:图片 → ImageLightbox(xdt-file:// 协议直接渲染),
       // 其他 → TextLightbox(文稿浏览器)。镜像 MarkdownRenderer / UserMessage
       // 里 image-local vs text-local 的同款决策(见 localPathResolver.classifyMarkdownHref)。
