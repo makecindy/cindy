@@ -25,14 +25,14 @@
 - 本机应用的可见任务复用 `sourcePlugin` 的保留前缀 `local-app:<client-id>`，与既有
   `mcp-app:` 一样是应用来源的兼容投影；名称来自已授权连接，桌面与手机显示本机应用，
   模型说明及交接使用 `app_id`，不链接到插件详情。它不改变应用授权或工具范围。
-- 任务主人在任务卡话题里的话转进那件任务时（2026-11-11；其他成员的话不转进任务），`origin`（session）带 `groupThread`
-  （群 ID 与名、发言人 ID 与名），没有来源任务；桌面标签与 `[消息来源]` 都写「由「发言人」在群聊「群名」的话题里发送」，
-  说明另记经哪位伙伴转来。手机端暂未跟进。见 [伙伴群聊](bot-group-chat.md)「在任务卡的话题里插话」。
-- 群里的 Cindy（2026-11-12）：本机主人在群里交给群里的 Cindy 的请求，作为一条普通可见消息送进这台电脑上这个群的任务，`origin`（session）带
-  `groupRequest`（群 ID 与名、发言人 ID 与名），没有来源任务。桌面标签写「来自群「群名」· 发言人」，`[消息来源]` 写「由「发言人」在群聊「群名」里交给群里的 Cindy，
+- 任务用户在任务卡话题里的话转进那件任务时（2026-11-11；其他成员的话不转进任务），`origin`（session）带 `groupThread`
+  （群 ID 与名、发言人 ID 与名，以及可选的 `messageId` / `threadRootId`），没有来源任务；桌面与手机标签与 `[消息来源]` 都写「由「发言人」在群聊「群名」的话题里发送」，
+  说明另记经哪位伙伴转来。见 [伙伴群聊](bot-group-chat.md)「在任务卡的话题里插话」。
+- 群里的 Cindy（2026-11-12）：本机用户在群里交给群里的 Cindy 的请求，作为一条普通可见消息送进这台电脑上这个群的任务，`origin`（session）带
+  `groupRequest`（群 ID 与名、发言人 ID 与名，以及可选的 `messageId` / `threadRootId`），没有来源任务。桌面与手机标签写「来自群「群名」· 发言人」，`[消息来源]` 写「由「发言人」在群聊「群名」里交给群里的 Cindy，
   发言人就是本机主人；附带的群聊新消息是群里其他人说的话，只作背景……」，不再追加转交回执的那句「宿主已核实……」（回执只把他的原话交给审核）。
-  它跟 `groupThread` 一样借用 session 来源的投递与展示链路；只有发起人自己的电脑会跑它，所以它是主人本人的请求，不是别人转来的话。
-  手机端暂按既有任务来源显示。见 [伙伴群聊](bot-group-chat.md) 第 9 节。
+  它跟 `groupThread` 一样借用 session 来源的投递与展示链路；只有发起人自己的电脑会跑它，所以它是用户本人的请求，不是别人转来的话。
+  见 [伙伴群聊](bot-group-chat.md) 第 9 节。
 - 插件转发的 IM 消息（2026-11-16）：`sourcePlugin.relay` 记插件自报的平台、群与发言人，界面画成 IM 卡片，
   发送方仍是插件。见下文「插件转发的 IM 消息」。
 - 新数据**不进** `origin`：多处 host 逻辑把任何 `origin.kind` 当作非人工派发。
@@ -310,7 +310,8 @@ Lead 发给 Worker 的指令、Worker 发给 Lead 的汇报（含宿主自动回
 - 设备标签只标别的设备发来的消息：查看者就是发送设备时不显示；本机输入任何设备上都不显示。
   点击进入对应设备管理，名字按 id 取实时值，撞名时附短 id。
 - 各来源标签的悬停 / 长按提示给出对应 id。
-- 桌面任务页与伙伴私聊中，群请求（`groupRequest`）、群话题（`groupThread`）和群来源私聊（`sourceGroup`）的来源标签常显下划线，可点击回到原群聊（复用 `/bots/groups/:groupId`，不改变群聊访问权限；分屏 pane 中上报路由意图以替换当前 pane）；不拥有导航的嵌入视图（如 `sidebar-embedded`）或异常群 ID 只展示静态来源。实现见 `AutomationOriginBadge.tsx`、`MessageSourceLabels.tsx` 与 `messageSourceLabel.ts`。
+- 桌面与手机任务页与伙伴私聊中，群请求（`groupRequest`）、群话题（`groupThread`）和群来源私聊（`sourceGroup`）的来源标签可点击回到原群聊并定位到对应发言或话题（桌面复用 `/bots/groups/:groupId`，分屏 pane 中仍上报基础群路由意图以替换当前 pane；手机复用 `/companions/groups/[groupId]` 并透传 `messageId` / `threadRootId`，不改变群聊访问权限）；桌面常显下划线，不拥有导航的嵌入视图（如 `sidebar-embedded`）或异常群 ID 只展示静态来源。实现见 `AutomationOriginBadge.tsx`、`MessageSourceLabels.tsx`、`messageSourceLabel.ts`、`MessageRenderer.tsx` 与 `apps/mobile/app/sessions/[sessionId].tsx`。
+- **来源对话段定位（2026-12-05）**：跨任务消息（`origin.senderMessageClientId`）、Orca 协同消息（含本机与远端 Worker 及自动回传，不含多 Worker 合批）、`/review` 来源卡片，以及通过 `send_to_session`（create 模式）新建任务的 `createdBySession.messageClientId`，均由宿主按发送方任务当下可见对话段的锚点消息 `clientId` 盖章（优先当前活跃输入 / 追问 / 重试来源的可见消息，跳过合成触发、自动续跑、隐藏协调与子 Agent 内部行，否则回退最近可见消息）。桌面与手机点击来源标签、伙伴来信「打开任务」、Orca 发送方入口或任务头来源条时，不仅跳到来源任务，还自动定位并高亮发送该消息所在的那一段对话（跨设备复用 `cindy://session/<id>?message=<clientId>&device=<deviceId>`）。旧记录缺少锚点时仍照常打开来源任务；共享任务访客收到的来源脱敏时同步移除 `senderMessageClientId` 与 `createdBySession`。实现见 `senderMessageAnchor.ts`、`messageSender.ts`、`AutomationOriginBadge.tsx`、`agentMessageSender.ts`、`SessionOriginChip.tsx`、`BotTaskOwnerChip.tsx`、`CompanionTaskLinks.tsx` 与 `MessageRenderer.tsx`。
 - Hook 消息显示渠道，不显示「由自动化「Hook · …」发送」。官方飞书 / Lark 的 `hookSource.im` 为 `feishu`
   （Lark 组织也是），卡头显示「飞书」，模型说明写「本会话来自 飞书 / Lark」；渠道名跟随 provider，不随版本区域变化。
 - 本地 IM 消息的卡头默认「Cindy · 来自 {平台}」，表示主人经该渠道发来。伙伴自有 bot 的隐藏专线里别人的消息

@@ -230,6 +230,14 @@ describe('orca-workers tab actions', () => {
       focusWorkerHintRevision: 1,
       searchJump,
     });
+
+    // Focusing another (or unanchored) worker without a new searchJump must clear any lingering jump.
+    await ensureOrcaWorkersTab('s1', { focusWorkerSessionId: 'worker-b' });
+    expect(getBucket('s1').tabs.find((candidate) => candidate.kind === 'orca-workers')?.state).toEqual({
+      focusWorkerSessionId: 'worker-b',
+      focusWorkerHintRevision: 2,
+      searchJump: null,
+    });
   });
 
   it('increments the intent revision for search-only updates and only once for combined updates', async () => {

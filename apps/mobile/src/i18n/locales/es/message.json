@@ -330,6 +330,9 @@
     "groupSentNamed": "Enviado desde el grupo “{{name}}”",
     "groupSent": "Enviado desde un grupo",
     "sourceGroupId": "ID de grupo: {{id}}",
+    "groupRequestSent": "Del grupo “{{group}}” · {{name}}",
+    "groupThreadSent": "Enviado por “{{name}}” en un hilo de “{{group}}”",
+    "groupViewChat": "Ver chat grupal",
     "selectText": "Seleccionar texto",
     "you": "Tú",
     "recentActivity": "Actividad reciente"

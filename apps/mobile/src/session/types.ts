@@ -118,6 +118,7 @@ export interface RemoteSession {
   createdBySession?: {
     kind: 'session';
     sessionId: string;
+    messageClientId?: string;
     title?: string;
     deviceId?: string;
     deviceName?: string;

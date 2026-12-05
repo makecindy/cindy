@@ -230,6 +230,7 @@ export function buildRemoteWorkerQueuedMessage(params: {
   workerId?: string;
   clientId: string;
   rawContent: string;
+  senderMessageClientId?: string;
   createOpts: AgentInputCreateOpts;
   createdAt: string;
 }): AgentInputQueuedMessage {
@@ -251,7 +252,12 @@ export function buildRemoteWorkerQueuedMessage(params: {
       createdAt: params.createdAt,
     },
     createOpts: params.createOpts,
-    origin: { kind: 'orca', senderLabel: 'Lead', displayText: params.rawContent },
+    origin: {
+      kind: 'orca',
+      senderLabel: 'Lead',
+      displayText: params.rawContent,
+      ...(params.senderMessageClientId ? { senderMessageClientId: params.senderMessageClientId } : {}),
+    },
   };
 }
 
@@ -922,6 +928,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       rawContent: string;
       clientId: string;
       initialTask?: boolean;
+      senderMessageClientId?: string;
       /** Lead 的 accepted 权限／状态复核必须先于运行设备持久入队。 */
       beforeEnqueue?: () => void | Promise<void>;
     }): Promise<RemoteWorkerDispatchResult> {
@@ -952,6 +959,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
           workerId: ref.workerId,
           clientId: params.clientId,
           rawContent: params.rawContent,
+          ...(params.senderMessageClientId ? { senderMessageClientId: params.senderMessageClientId } : {}),
           createOpts,
           createdAt: new Date(deps.now()).toISOString(),
         });

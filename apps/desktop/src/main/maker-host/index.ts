@@ -1429,9 +1429,13 @@ export function getMaker(): Maker {
       activeTeamId: async id => (await getActiveTeamByLead(id))?.id ?? null,
       remoteInvoke,
       // Remote runtime settles only the reported inputs; queued assignments keep running.
-      invokeTool: (ctx, tool, args, reportClientId, onReportRejected) => orcaWorkerBridgeProvider.invokeTool(ctx, tool, args, {
-        manageWorkerStatus: false, ...(reportClientId ? { reportClientId } : {}), onReportRejected,
-      }),
+      invokeTool: (ctx, tool, args, reportClientId, onReportRejected, senderMessageClientId) =>
+        orcaWorkerBridgeProvider.invokeTool(ctx, tool, args, {
+          manageWorkerStatus: false,
+          ...(reportClientId ? { reportClientId } : {}),
+          ...(senderMessageClientId ? { senderMessageClientId } : {}),
+          onReportRejected,
+        }),
       deliverReport: (sessionId, ids, send) => deliverRemoteWorkerReport(sessionId, ids, send, result => !result.isError),
       getActiveInputClientIds: getSessionActiveInputClientIds,
       getAcceptedInputProvenance: sessionId => getSessionInputProvenance(sessionId).input,

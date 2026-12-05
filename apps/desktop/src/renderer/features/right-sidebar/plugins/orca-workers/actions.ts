@@ -78,8 +78,10 @@ function withWorkerOpenIntent(
   next.focusWorkerHintRevision = (state.focusWorkerHintRevision ?? 0) + 1;
   if (hasFocusIntent) {
     next.focusWorkerSessionId = opts.focusWorkerSessionId ?? null;
-    // 显式 null 是“清 worker open intent”，不能遗留上一条消息定位意图。
-    if (opts.focusWorkerSessionId === null && !hasSearchJump) next.searchJump = null;
+    // 显式 null 是“清 worker open intent”；切到新的无锚点聚焦意图时也必须清掉残留的旧 searchJump。
+    if (!hasSearchJump && (opts.focusWorkerSessionId === null || state.searchJump)) {
+      next.searchJump = null;
+    }
   }
   if (hasSearchJump) {
     next.searchJump = parseConversationSearchJump(opts.searchJump);

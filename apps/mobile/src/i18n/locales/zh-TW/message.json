@@ -330,6 +330,9 @@
     "groupSentNamed": "從群聊「{{name}}」傳送",
     "groupSent": "從群聊傳送",
     "sourceGroupId": "群聊 ID：{{id}}",
+    "groupRequestSent": "來自群「{{group}}」· {{name}}",
+    "groupThreadSent": "由「{{name}}」在群聊「{{group}}」的話題裡傳送",
+    "groupViewChat": "檢視群聊",
     "selectText": "選取文字",
     "you": "你",
     "recentActivity": "最近活動"

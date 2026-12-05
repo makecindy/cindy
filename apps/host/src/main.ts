@@ -52,6 +52,7 @@ import { createHostGroupEntry } from './agent/group-entry.js';
 import { bindHostGroupExecutionRuntime } from './agent/group-execution-runtime.js';
 import { createHostGroupToolAuthority } from './agent/group-execution-local.js';
 import { createHostGroupTaskTool } from './agent/group-task-tool.js';
+import { setSessionSenderAnchorCandidateReader } from '../../desktop/src/main/maker-ipc/senderMessageAnchor.js';
 import { createBotGroupPlanDecider } from '../../desktop/src/main/maker-ipc/botGroupPlanDecider.js';
 import { ChatResponseError, chatErrorDiagnostic } from '../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { getRemoteNewMakerDefaults, getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
@@ -1414,9 +1415,15 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       type: 'orca_worker_changed', sessionId: leadSessionId, leadSessionId,
     }),
   });
-  ownerOrca.bindRemoteWorkerBridge((ctx, tool, args, reportClientId, onReportRejected) =>
+  setSessionSenderAnchorCandidateReader(id => [
+    ...inputQueue.activeInputClientIds(id).slice(-1),
+    inputQueue.acceptedInputProvenance(id)?.retrySourceClientId,
+  ]);
+  ownerOrca.bindRemoteWorkerBridge((ctx, tool, args, reportClientId, onReportRejected, senderMessageClientId) =>
     orcaMcp.bridge.invokeTool(ctx, tool, args, { manageWorkerStatus: false,
-      ...(reportClientId ? { reportClientId } : {}), onReportRejected }));
+      ...(reportClientId ? { reportClientId } : {}),
+      ...(senderMessageClientId ? { senderMessageClientId } : {}),
+      onReportRejected }));
   const confirmations = createHostConfirmations({ current: toolOwnerCurrent });
   hostConfirmations = confirmations;
   const readLocalHostPluginDiagnostics = (pluginId?: string) => readPluginRuntimeDiagnostics({

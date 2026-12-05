@@ -18,6 +18,7 @@ import {
 } from './handoffWorktree.js';
 import { checkWorktreeBaseRefArg } from '../worktree/sourceRef.js';
 import { buildSessionCreatedBy } from '../../shared/sessionOrigin.js';
+import { readSessionSenderMessageAnchor } from './senderMessageAnchor.js';
 import { isReviewSessionSource } from '../../shared/sessionSource.js';
 import type { ModelGroupSessionStart, ModelGroupStartPrepared } from '../model-groups/sessionStart.js';
 
@@ -181,10 +182,12 @@ export function createDedicatedScheduleSessionProvisioner(
     }
     const normalizedAgentKind: NonNullable<SessionOpenBody['agentKind']> = rawAgentKind;
     const inheritedPermissionMode = permissionModeOrAsk(sourceRow.permissionMode);
+    const sourceMessageClientId = await readSessionSenderMessageAnchor(db, sourceRow.id);
     const createdBySession =
       buildSessionCreatedBy({
         sessionId: sourceRow.id,
         title: sourceRow.title,
+        messageClientId: sourceMessageClientId,
       }) ?? undefined;
     const sessionTitle = request.title?.trim() || undefined;
 

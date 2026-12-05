@@ -26,6 +26,7 @@ export interface OrcaRemoteWorkerBridgeDeps {
     args: Record<string, unknown>,
     reportClientId?: string,
     onReportRejected?: () => void,
+    senderMessageClientId?: string,
   ): Promise<OrcaToolResult>;
   deliverReport?(
     proxySessionId: string, inputClientIds: readonly string[],
@@ -185,8 +186,10 @@ export function createOrcaRemoteWorkerBridge(deps: OrcaRemoteWorkerBridgeDeps) {
         throwIpcError('PERMISSION_DENIED', 'worker team has ended');
       }
       assertOwner(owner);
-      const send = (reportClientId?: string, onReportRejected?: () => void) => deps.invokeTool(
-        {
+      const senderMessageClientId =
+        request.tool === 'send_to_lead' ? request.reportedInputClientIds?.at(-1) : undefined;
+      const send = (reportClientId?: string, onReportRejected?: () => void) => {
+        const toolCtx: McpProviderContext = {
           sessionId: worker.sessionId,
           agentKind: workerAgentKind === 'acp' ? 'pi' : workerAgentKind,
           workingDir: '',
@@ -198,12 +201,11 @@ export function createOrcaRemoteWorkerBridge(deps: OrcaRemoteWorkerBridgeDeps) {
             orcaWorkerSessionId: worker.sessionId,
             orcaLeadSessionId: request.leadSessionId,
           },
-        },
-        request.tool,
-        request.args,
-        reportClientId,
-        onReportRejected,
-      );
+        };
+        return senderMessageClientId
+          ? deps.invokeTool(toolCtx, request.tool, request.args, reportClientId, onReportRejected, senderMessageClientId)
+          : deps.invokeTool(toolCtx, request.tool, request.args, reportClientId, onReportRejected);
+      };
       let result: OrcaToolResult;
       try {
         result = request.tool === 'send_to_lead' && deps.deliverReport

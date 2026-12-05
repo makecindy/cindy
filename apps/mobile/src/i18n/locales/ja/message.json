@@ -330,6 +330,9 @@
     "groupSentNamed": "グループ「{{name}}」から送信",
     "groupSent": "グループから送信",
     "sourceGroupId": "グループ ID: {{id}}",
+    "groupRequestSent": "グループ「{{group}}」から · {{name}}",
+    "groupThreadSent": "「{{name}}」がグループチャット「{{group}}」のスレッドから送信",
+    "groupViewChat": "グループチャットを表示",
     "selectText": "テキストを選択",
     "you": "あなた",
     "recentActivity": "直近のアクティビティ"

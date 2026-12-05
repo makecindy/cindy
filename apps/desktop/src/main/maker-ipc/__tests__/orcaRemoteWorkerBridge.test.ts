@@ -87,7 +87,13 @@ function setup(deliverReport?: OrcaRemoteWorkerBridgeDeps['deliverReport']) {
     readSession: vi.fn(),
     listWorkers: async () => [worker],
     remoteInvoke: vi.fn(),
-    invokeTool: (ctx, tool, args, reportClientId, onReportRejected) => provider.invokeTool(ctx, tool, args, { manageWorkerStatus: false, reportClientId, onReportRejected }),
+    invokeTool: (ctx, tool, args, reportClientId, onReportRejected, senderMessageClientId) =>
+      provider.invokeTool(ctx, tool, args, {
+        manageWorkerStatus: false,
+        reportClientId,
+        ...(senderMessageClientId ? { senderMessageClientId } : {}),
+        onReportRejected,
+      }),
     ...(deliverReport ? { deliverReport } : {}),
     captureReportSettlement: captureSettlement,
   });
@@ -166,7 +172,10 @@ describe('cross-device Worker bridge', () => {
     });
     expect(result.isError).toBe(false);
     expect(deliver).toHaveBeenCalledWith('proxy-1', ['input-a'], expect.any(Function));
-    expect(s.dispatch).toHaveBeenCalledWith(expect.objectContaining({ reportClientId: 'host-report-id' }));
+    expect(s.dispatch).toHaveBeenCalledWith(expect.objectContaining({
+      reportClientId: 'host-report-id',
+      senderMessageClientId: 'input-a',
+    }));
     expect(s.captureSettlement).not.toHaveBeenCalled();
   });
   // PR #6659 discussion_r4336139384: a persisted remote link does not authorize
