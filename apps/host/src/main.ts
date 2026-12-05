@@ -312,6 +312,8 @@ import { isWorktreeCreationQueueBusy } from '../../desktop/src/main/worktree/wor
 import { prepareHandoffWorktree } from '../../desktop/src/main/maker-ipc/handoffWorktree.js';
 import { resolveExplicitSourceRef, resolveFreshSourceBranch } from '../../desktop/src/main/worktree/freshBase.js';
 import { getForSession, listAll, revParseCommit } from '../../desktop/src/main/worktree/WorktreeManager.js';
+import { isWorktreeDirty } from '../../desktop/src/main/worktree/dirty.js';
+import { createHostQuietRunArchive } from './agent/scheduler-quiet-archive.js';
 import { requireBuiltinAgentKind } from '../../desktop/src/main/maker-host/engineKind.ts';
 import { createInteractionBroker } from './agent/interactions.mjs';
 import { messageToCamel, sessionToCamel } from '../../desktop/src/main/localDb/mapper.ts';
@@ -1439,6 +1441,9 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     storage: () => { if (!plugins) throw new Error('UNSUPPORTED_CAPABILITY'); return plugins.storage; },
     getSession: id => agentGraph?.maker.getSession(id), confirmations: hostConfirmations, t: i18n.t,
     scheduler: hostScheduler.mcp,
+    turnNotification: {
+      setCurrentTurnNotification: ({ sessionId, mode }) => inputQueue.setCurrentTurnNotification(sessionId, mode),
+    },
     getPluginPendingCallLookup: () => plugins?.dispatcher ?? null,
     taskActions: {
       input: id => inputQueue.taskActionInput(id),
@@ -1457,6 +1462,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     hostVersion: layout.version,
     catalogServicesForCapabilities: hostTools.catalogServicesForCapabilities,
     hasScheduler: hostTools.hasScheduler,
+    hasModelRegistry: hostTools.hasModelRegistry,
     onTaskRevealed: (sessionId, time, status) => {
       eventHub.publish({ type: 'session_changed', sessionId, patch: { hiddenAt: null, updatedAt: time } });
       eventHub.publish({
@@ -1957,7 +1963,10 @@ const hostProviderBindings = createProviderGroupBindings(hostProviderGroups);
 const assertProviderExecutionSupported = createHostProviderExecutionCheck({ hostProviderBindings, hostProviderGroups });
 const readSessionForRun = createHostSessionReader(botId => companionAssembly?.runtime()?.canRun(botId) === true,
   id => !!inputQueue.groupLaneAdmission(id));
-const interactionBroker = createInteractionBroker({ hub: eventHub });
+const interactionBroker = createInteractionBroker({
+  hub: eventHub,
+  onPendingInteraction: (sessionId: string) => inputQueue.wakePresetSilentTurnForInteraction(sessionId),
+});
 const fileConfirmation = new GhostGrantConfirmBridge({
   broadcast: (channel, payload) => eventHub.publish({
     ...(payload as Record<string, unknown>),
@@ -2159,6 +2168,55 @@ const inputQueue = createInputQueue({
     return row.clearedAt;
   },
   touchUserSend,
+  getScheduler: () => hostScheduler.mcp.getScheduler(),
+  onQuietSilentTurnArchive: (
+    sessionId: string,
+    policy: { startedAtMs: number; priorArchivedAt?: number | null },
+  ) => {
+    const owner = getCurrentDbClientSnapshot();
+    const ownerScope = activeOwnerScopeKey();
+    const archive = createHostQuietRunArchive({
+      assertOwner: () => {
+        if (!owner || getCurrentDbClientSnapshot() !== owner || activeOwnerScopeKey() !== ownerScope || isAppSessionBoundaryPending()) {
+          throw new Error('The Host account is not ready');
+        }
+      },
+      isProfileHeld: () => inputQueue.isHeldForDesktop(),
+      lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
+      isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
+      hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
+      flushQueueSnapshots: id => inputQueue.flushQueueSnapshots(id),
+      shouldKeepOpen: async (row) => {
+        if (!row.worktreePath) return false;
+        try {
+          return await isWorktreeDirty(row.worktreePath);
+        } catch {
+          return true;
+        }
+      },
+      publish: (id, archivedAt) => eventHub.publish({
+        type: 'session_changed', action: 'update', sessionId: id, status: 'archived',
+        patch: { status: 'archived', archivedAt: archivedAt === null ? null : new Date(archivedAt).toISOString(),
+          snoozedAt: null, snoozedUntil: null },
+      }),
+    });
+    void archive.archiveIfUntouched(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null)
+      .catch((error: unknown) => {
+        hostLog.warn('host quiet silent-turn archive failed', {
+          sessionId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      })
+      .finally(() => {
+        deviceLink?.releaseSilentTurnHold(sessionId);
+      });
+  },
+  onPresetSilentTurnNotified: (sessionId: string) => {
+    void touchUserSend(sessionId).catch(() => undefined);
+  },
+  onSilentTurnSettled: (sessionId: string) => {
+    deviceLink?.releaseSilentTurnHold(sessionId);
+  },
   sent: (sessionId: string) => commitProvisionalSession(sessionId, sessionDraftPorts),
 });
 const scheduleAgentLocation = createHostScheduleAgentLocation(() => deviceLink);

@@ -54,6 +54,7 @@ import {
  */
 
 import { randomUUID } from 'node:crypto';
+import { withScheduledModelDispatch } from '../remote-agent/controller/scheduledModelDispatch.js';
 
 import {
   isTerminalAgentErrorEvent,
@@ -1329,7 +1330,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       : undefined;
     try {
       throwIfFireAborted(ctx.signal, 'runner entry');
-      return await this.fireInner(schedule, ctx, holder, enqueuePrompt);
+      return await withScheduledModelDispatch({ signal: ctx.signal, assertCurrent: ctx.assertFireContext },
+        () => this.fireInner(schedule, ctx, holder, enqueuePrompt));
     } finally {
       this.rejectedBillingProviders.delete(ctx.runId);
       closeQuietOutput?.();
@@ -4842,6 +4844,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       firedAt: ctx.firedAt,
       finishedAt: Date.now(),
       status: runError ? 'failed' : 'success',
+      ...(this.scheduler?.isRunCompletionNotificationRequested?.(ctx.runId)
+        ? { completionNotificationRequested: true } : {}),
       errorMsg: runError,
       // 仅 success 时落库 — 失败 run 的部分输出意义不大,errorMsg 已经覆盖原因
       resultText,

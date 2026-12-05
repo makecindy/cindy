@@ -235,6 +235,24 @@ export interface MenubarModelUsage {
 }
 
 /** Live task/companion projection, independent of today's local usage ranking. */
+/** One of the account's devices, as the panel lists it. */
+export interface MenubarDevice {
+  id: string;
+  /** Display name; under Hide personal information, a generic one ("Computer", "Phone"). */
+  name: string;
+  /** Picks the symbol. */
+  kind: 'computer' | 'laptop' | 'phone' | 'tablet';
+  /** Operating system family shown beside the state ("macOS", "Windows"); empty when unknown. */
+  system: string;
+  online: boolean;
+  busy: boolean;
+  isSelf: boolean;
+  /** Connected to this computer and controlling it now (the same set as the menu bar dot). */
+  controlling: boolean;
+  /** When the directory last saw it; the panel phrases it relative to now for offline devices. */
+  lastSeenAtMs: number | null;
+}
+
 export interface MenubarActivity {
   sessionId: string;
   title: string;
@@ -413,8 +431,11 @@ export interface MenubarView {
   activities?: MenubarActivity[];
   /** Same active-controller predicate as the in-app connection indicator. */
   remotelyControlled?: boolean;
-  /** Live display names from the same controller set as the in-app indicator. */
-  remoteControllerNames?: string[];
+  /**
+   * The account's devices for the header chip and the devices page: this computer first, then the ones
+   * controlling it, the other online ones and the offline ones. Absent or empty hides the chip.
+   */
+  devices?: MenubarDevice[];
   updatedAtMs: number | null;
   headlinePrimary: string;
   headlineSecondary: string | null;
@@ -465,7 +486,6 @@ export type MenubarHelperMessage =
   | { type: 'open-session'; sessionId: string }
   | { type: 'detail-action'; sourceId: string }
   | { type: 'open-provider-settings' }
-  | { type: 'open-routing-settings' }
   | { type: 'open-remote-control-settings' }
   | { type: 'settings'; patch: MenubarSettingsPatch };
 

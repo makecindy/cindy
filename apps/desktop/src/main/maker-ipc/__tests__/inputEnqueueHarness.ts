@@ -140,6 +140,7 @@ export function createInputStopHarness(harness: { coordinator: AgentInputCoordin
       take: options.cancelQuotaWait ?? (async () => true),
     },
     throwIpcError: (code: string, message: string) => { throw Object.assign(new Error(message), { code }); },
+    turnNotificationRegistry: { clearSession: noop, onUserAction: noop },
     log: { warn: noop },
   };
   new Function(...Object.keys(bindings), compiledStop)(...Object.values(bindings));

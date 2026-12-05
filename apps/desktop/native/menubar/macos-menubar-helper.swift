@@ -193,6 +193,29 @@ struct MBActivity: Decodable, Identifiable, Equatable {
   let lastActivityAtMs: Double
 }
 
+/// One of the account's devices (`MenubarDevice`): main orders them and resolves names.
+struct MBDevice: Decodable, Identifiable, Equatable {
+  let id: String
+  let name: String
+  /// "computer", "laptop", "phone" or "tablet".
+  let kind: String
+  let system: String
+  let online: Bool
+  let busy: Bool
+  let isSelf: Bool
+  let controlling: Bool
+  let lastSeenAtMs: Double?
+
+  var symbol: String {
+    switch kind {
+    case "laptop": return "laptopcomputer"
+    case "phone": return "iphone"
+    case "tablet": return "ipad"
+    default: return "desktopcomputer"
+    }
+  }
+}
+
 struct MBDaily: Decodable, Equatable {
   let money: [Double]
   let paid: Double
@@ -353,7 +376,8 @@ struct MBView: Decodable, Equatable {
   let attentionCount: Int?
   let activities: [MBActivity]?
   let remotelyControlled: Bool?
-  let remoteControllerNames: [String]?
+  /// Optional for older main: without it the header shows no devices chip.
+  let devices: [MBDevice]?
   let updatedAtMs: Double?
   let headlinePrimary: String
   let headlineSecondary: String?
@@ -904,6 +928,7 @@ enum Page: Equatable {
   case detail(String)
   case usage
   case manage
+  case devices
 }
 
 enum UsageList: String {
@@ -935,6 +960,10 @@ final class MenubarStore: ObservableObject {
   @Published var usageContentHeight: CGFloat = 0
   /// Natural height of the manage page; the panel takes it instead of the main page's height.
   @Published var manageContentHeight: CGFloat = 0
+  /// Natural height of the devices page; the panel takes it instead of the main page's height.
+  @Published var devicesContentHeight: CGFloat = 0
+  /// Offline devices stay folded under their heading until asked for; every opening folds them again.
+  @Published var offlineDevicesShown = false
   @Published var shakeId: String?
   /// Set when the panel opens on a short screen (13–14" laptops at default scaling): tubes,
   /// rings and the task list tighten so the main page stays well clear of the Dock.
@@ -982,6 +1011,7 @@ final class MenubarStore: ObservableObject {
   func resetMainPage() {
     tasksExpanded = false
     runningExpanded = false
+    offlineDevicesShown = false
   }
 
   /// A running task shows its clock, any other how long ago it last moved.
@@ -989,7 +1019,12 @@ final class MenubarStore: ObservableObject {
     if activity.phase == "running", let started = activity.startedAtMs {
       return Fmt.clock(max(0, now.timeIntervalSince1970 - started / 1000))
     }
-    let minutes = max(0, Int((now.timeIntervalSince1970 - activity.lastActivityAtMs / 1000) / 60))
+    return ago(activity.lastActivityAtMs, now: now)
+  }
+
+  /// "5m ago", in the same words as the task list.
+  func ago(_ ms: Double, now: Date) -> String {
+    let minutes = max(0, Int((now.timeIntervalSince1970 - ms / 1000) / 60))
     if minutes < 1 { return s("activityNow") }
     if minutes < 60 { return s("activityMinutes", ["n": String(minutes)]) }
     if minutes < 1440 { return s("activityHours", ["n": String(minutes / 60)]) }
@@ -1007,6 +1042,8 @@ final class MenubarStore: ObservableObject {
     }
     if case .detail(let id) = page, next.details[id] == nil { page = .main }
     if next.gate != nil, page == .usage { page = .main }
+    // Signed out, or the account's devices gone with device link: nothing left to list.
+    if page == .devices, next.gate != nil || (next.devices ?? []).isEmpty { page = .main }
     reconcileRoute(next.routing)
     let activeExpiring: [MBExpiringItem] = next.routing.flatMap { routeLayer($0)?.expiringItems } ?? next.expiringItems ?? []
     if showingExpiring && activeExpiring.isEmpty { showingExpiring = false }
@@ -1400,6 +1437,14 @@ final class StatusController: NSObject, NSWindowDelegate {
         self.layoutPanel(for: .manage, animated: true)
       }
       .store(in: &cancellables)
+    store.$devicesContentHeight
+      .removeDuplicates()
+      .receive(on: RunLoop.main)
+      .sink { [weak self] _ in
+        guard let self, self.isOpen, self.store.page == .devices else { return }
+        self.layoutPanel(for: .devices, animated: true)
+      }
+      .store(in: &cancellables)
     store.$detailContentHeight
       .removeDuplicates()
       .receive(on: RunLoop.main)
@@ -1610,6 +1655,7 @@ final class StatusController: NSObject, NSWindowDelegate {
     if case .detail = page { natural = max(natural, store.detailContentHeight) }
     if page == .usage, store.usageContentHeight > 0 { natural = store.usageContentHeight }
     if page == .manage, store.manageContentHeight > 0 { natural = store.manageContentHeight }
+    if page == .devices, store.devicesContentHeight > 0 { natural = store.devicesContentHeight }
     let height = min(maxHeight, natural)
     return NSRect(x: x, y: top - height, width: width, height: height).insetBy(dx: -PanelGlass.bleed, dy: -PanelGlass.bleed)
   }
@@ -1803,6 +1849,11 @@ struct PanelRoot: View {
       }
       if store.page == .manage {
         ManagePage(store: store, view: view, controller: controller)
+          .frame(width: store.narrowWidth)
+          .transition(.move(edge: .trailing).combined(with: .opacity))
+      }
+      if store.page == .devices {
+        DevicesPage(store: store, view: view, controller: controller)
           .frame(width: store.narrowWidth)
           .transition(.move(edge: .trailing).combined(with: .opacity))
       }
@@ -2592,57 +2643,56 @@ struct RecoveryWaterline: Shape {
 
 // MARK: - Main page
 
-/// A quiet status strip, tied to the same state and color as the menu-bar dot.
-struct RemoteControlStatus: View {
-  let title: String
-  let detail: String
-  let names: [String]
-  let actionLabel: String
-  let action: () -> Void
+/// Header chip for the account's devices: how many others are online, and the menu-bar dot's orange
+/// while one of them controls this computer. Opens the devices page.
+struct DeviceChip: View {
+  @ObservedObject var store: MenubarStore
+  let devices: [MBDevice]
   @State private var hovering = false
 
-  private var description: String { names.isEmpty ? detail : names.joined(separator: " · ") }
+  private var others: Int { devices.filter { $0.online && !$0.isSelf }.count }
+  private var controllers: [String] { devices.filter(\.controlling).map(\.name) }
+
+  private var summary: String {
+    var lines: [String] = []
+    if !controllers.isEmpty {
+      lines.append(store.s("devicesControlledHelp", ["names": controllers.joined(separator: " · ")]))
+    }
+    lines.append(others > 0 ? store.s("devicesOtherOnline", ["n": String(others)]) : store.s("devicesNoneOnline"))
+    return lines.joined(separator: "\n")
+  }
 
   var body: some View {
-    Button(action: action) {
-      HStack(alignment: .center, spacing: 10) {
-        Image(systemName: "desktopcomputer")
-          .font(.system(size: 16, weight: .regular))
-          .foregroundStyle(Palette.ink2)
-          .frame(width: 32, height: 32)
-          .background(Circle().fill(Palette.ink5))
-          .overlay(alignment: .topTrailing) {
-            Circle().fill(Palette.remoteControl)
-              .frame(width: 6, height: 6)
-              .offset(x: -1, y: 1)
-          }
-          .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 3) {
-          Text(title)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(Palette.ink)
-          Text(description)
-            .font(.system(size: 11))
-            .foregroundStyle(Palette.ink2)
-            .lineSpacing(2)
-            .lineLimit(2)
+    Button { store.go(.devices) } label: {
+      HStack(spacing: 4) {
+        Image(systemName: "macbook.and.iphone")
+          .font(.system(size: 12, weight: .medium))
+        if others > 0 {
+          Text(String(others))
+            .font(.system(size: 12, weight: .semibold))
+            .monospacedDigit()
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        Image(systemName: "chevron.right")
-          .font(.system(size: 10, weight: .medium))
-          .foregroundStyle(hovering ? Palette.ink2 : Palette.ink3)
-          .accessibilityHidden(true)
       }
-      .padding(10)
-      .background(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).fill(hovering ? Palette.ink5 : .clear))
-      .contentShape(Rectangle())
+      .padding(.horizontal, others > 0 ? 9 : 0)
+      .frame(minWidth: 28, minHeight: 28)
+      .foregroundStyle(hovering ? Palette.ink : Palette.ink2)
+      .glassBacking(in: Capsule(), interactive: true) { Capsule().fill(hovering ? Palette.ink5 : .clear) }
+      // Where the menu-bar icon carries it: the upper-left corner.
+      .overlay(alignment: .topLeading) {
+        if !controllers.isEmpty {
+          Circle().fill(Palette.remoteControl)
+            .frame(width: 6, height: 6)
+            .offset(x: 2, y: 2)
+            .accessibilityHidden(true)
+        }
+      }
+      .contentShape(Capsule())
     }
-    .buttonStyle(PressScaleStyle())
+    .buttonStyle(.plain)
     .onHover { value in withAnimation(Motion.quick) { hovering = value } }
-    .help(description + "\n" + actionLabel)
-    .accessibilityLabel(title + ", " + description)
-    .accessibilityHint(actionLabel)
+    .help(summary)
+    .accessibilityLabel(store.s("devicesTitle"))
+    .accessibilityValue(summary)
   }
 }
 
@@ -2692,22 +2742,12 @@ struct MainPage: View {
             .padding(.leading, 8)
         }
         Spacer(minLength: 0)
-        if view.routing != nil {
-          IconButton(systemName: "slider.horizontal.3", label: store.s("routingManage")) {
-            controller.emitAndClose(["type": "open-routing-settings"])
-          }
+        if let devices = view.devices, !devices.isEmpty {
+          DeviceChip(store: store, devices: devices)
         }
       }
       .frame(minHeight: 28)
       .padding(EdgeInsets(top: 10, leading: 18, bottom: 0, trailing: 10))
-      if view.remotelyControlled == true {
-        RemoteControlStatus(
-          title: store.s("remoteControlTitle"), detail: store.s("remoteControlBody"),
-          names: view.remoteControllerNames ?? [], actionLabel: store.s("settings")
-        ) { controller.emitAndClose(["type": "open-remote-control-settings"]) }
-          .padding(EdgeInsets(top: 0, leading: 8, bottom: 4, trailing: 8))
-        Hairline().padding(.horizontal, 18)
-      }
     }
   }
 
@@ -2827,15 +2867,6 @@ struct GatePage: View {
     VStack(alignment: .leading, spacing: 0) {
       Wordmark().frame(height: 13)
         .padding(EdgeInsets(top: 18, leading: 18, bottom: 0, trailing: 18))
-
-      if store.view?.remotelyControlled == true {
-        RemoteControlStatus(
-          title: store.s("remoteControlTitle"), detail: store.s("remoteControlBody"),
-          names: store.view?.remoteControllerNames ?? [], actionLabel: store.s("settings")
-        ) { controller.emitAndClose(["type": "open-remote-control-settings"]) }
-          .padding(EdgeInsets(top: 8, leading: 8, bottom: 4, trailing: 8))
-        Hairline().padding(.horizontal, 18)
-      }
 
       Image(systemName: "person.crop.circle")
         .font(.system(size: 26, weight: .regular))
@@ -5618,6 +5649,203 @@ struct HarnessBar: View {
 
 // MARK: - Manage page
 
+/// The account's devices, opened from the header chip: this computer and whoever controls it first,
+/// the other online devices, then the offline ones folded under their heading.
+struct DevicesPage: View {
+  @ObservedObject var store: MenubarStore
+  let view: MBView
+  let controller: StatusController
+  @State private var offset: CGFloat = 0
+  @State private var contentHeight: CGFloat = 0
+  @State private var headerHeight: CGFloat = 0
+
+  private var devices: [MBDevice] { view.devices ?? [] }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 4) {
+        IconButton(systemName: "chevron.left", label: store.s("back")) { store.go(.main) }
+        Text(store.s("devicesTitle")).font(.system(size: 13, weight: .bold)).lineLimit(1)
+        Spacer(minLength: 0)
+      }
+      .padding(EdgeInsets(top: 12, leading: 10, bottom: 8, trailing: 14))
+      .background(GeometryReader { g in
+        Color.clear
+          .onAppear { headerHeight = g.size.height }
+          .onChange(of: g.size.height) { _, h in headerHeight = h }
+      })
+      EdgeLine(visible: offset > 2)
+      TrackedScroll(offset: $offset, contentHeight: $contentHeight) {
+        content
+      }
+    }
+    .onChange(of: contentHeight) { report() }
+    .onChange(of: headerHeight) { report() }
+  }
+
+  /// Sizes the panel to the whole page; it only scrolls when the screen is shorter.
+  private func report() {
+    guard contentHeight > 0 else { return }
+    let natural = (headerHeight + contentHeight + 1).rounded(.up)
+    if abs(store.devicesContentHeight - natural) > 0.5 { store.devicesContentHeight = natural }
+  }
+
+  private var content: some View {
+    let online = devices.filter(\.online)
+    let offline = devices.filter { !$0.online }
+    let controllers = devices.filter(\.controlling).map(\.name)
+    return VStack(alignment: .leading, spacing: 0) {
+      heading(store.s("devicesOnline"), online.count)
+      VStack(spacing: 0) {
+        ForEach(online) { DeviceRow(store: store, device: $0, controllers: controllers) }
+      }
+      .padding(.horizontal, 8)
+      if !offline.isEmpty {
+        Button {
+          withAnimation(Motion.quick) { store.offlineDevicesShown.toggle() }
+        } label: {
+          heading(store.s("devicesOffline"), offline.count, expanded: store.offlineDevicesShown)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(store.offlineDevicesShown ? store.s("collapseTasks") : store.s("expand"))
+        if store.offlineDevicesShown {
+          VStack(spacing: 0) {
+            ForEach(offline) { DeviceRow(store: store, device: $0, controllers: controllers) }
+          }
+          .padding(.horizontal, 8)
+          .transition(.opacity)
+        }
+      }
+      SettingsLinkRow(title: store.s("devicesRemoteSettings")) {
+        controller.emitAndClose(["type": "open-remote-control-settings"])
+      }
+      .padding(EdgeInsets(top: 14, leading: 12, bottom: 12, trailing: 12))
+    }
+    .frame(width: store.narrowWidth, alignment: .leading)
+  }
+
+  /// A section title with its count; `expanded` adds the disclosure chevron after the count.
+  private func heading(_ title: String, _ count: Int, expanded: Bool? = nil) -> some View {
+    HStack(alignment: .center, spacing: 6) {
+      Text(title).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Palette.ink3).lineLimit(1)
+      Spacer(minLength: 0)
+      Text(String(count)).font(.system(size: 11)).foregroundStyle(Palette.ink3).monospacedDigit()
+      if let expanded {
+        Image(systemName: "chevron.right")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(Palette.ink3)
+          .rotationEffect(.degrees(expanded ? 90 : 0))
+          .frame(width: 10)
+          .accessibilityHidden(true)
+      }
+    }
+    .padding(EdgeInsets(top: 12, leading: 18, bottom: 4, trailing: 18))
+  }
+}
+
+/// One device: its symbol, name, and one quiet line saying what it is doing.
+struct DeviceRow: View {
+  @ObservedObject var store: MenubarStore
+  let device: MBDevice
+  /// Names of the devices controlling this computer, for this computer's own line.
+  let controllers: [String]
+
+  /// The line under the name, and whether it carries the menu-bar dot's orange.
+  private var status: (text: String, controlled: Bool)? {
+    if device.isSelf {
+      if !controllers.isEmpty {
+        return (store.s("deviceControlledBy", ["names": controllers.joined(separator: " · ")]), true)
+      }
+      return device.system.isEmpty ? nil : (device.system, false)
+    }
+    if device.controlling { return (store.s("deviceControlling"), true) }
+    let state: String
+    if device.online {
+      state = store.s(device.busy ? "deviceBusy" : "deviceOnline")
+    } else if let seen = device.lastSeenAtMs {
+      state = store.s("deviceSeen", ["time": store.ago(seen, now: Date())])
+    } else {
+      state = store.s("devicesOffline")
+    }
+    return ([device.system, state].filter { !$0.isEmpty }.joined(separator: " · "), false)
+  }
+
+  var body: some View {
+    HStack(spacing: 10) {
+      Image(systemName: device.symbol)
+        .font(.system(size: 14, weight: .regular))
+        .foregroundStyle(Palette.ink2)
+        .frame(width: 30, height: 30)
+        .background(Circle().fill(Palette.ink5))
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 6) {
+          Text(device.name)
+            .font(.system(size: 12.5, weight: .medium))
+            .lineLimit(1)
+            .truncationMode(.middle)
+          // Hide personal information already names this computer "This computer".
+          if device.isSelf, device.name != store.s("deviceThisComputer") {
+            Text(store.s("deviceThisComputer"))
+              .font(.system(size: 10, weight: .medium))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+              .padding(.horizontal, 5)
+              .frame(height: 16)
+              .overlay(Capsule().strokeBorder(Palette.ink4, lineWidth: 0.5))
+              .fixedSize()
+          }
+        }
+        if let status {
+          HStack(spacing: 5) {
+            if status.controlled {
+              Circle().fill(Palette.remoteControl).frame(width: 6, height: 6).accessibilityHidden(true)
+            }
+            Text(status.text)
+              .font(.system(size: 11))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+              .truncationMode(.tail)
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .padding(.horizontal, 10)
+    .padding(.vertical, 6)
+    .opacity(device.online ? 1 : 0.6)
+    .accessibilityElement(children: .combine)
+  }
+}
+
+/// A full-width quiet row that leaves the panel for a page in Cindy.
+struct SettingsLinkRow: View {
+  let title: String
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 8) {
+        Text(title).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+        Spacer(minLength: 0)
+        Image(systemName: "arrow.up.right")
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(hovering ? Palette.ink2 : Palette.ink3)
+          .accessibilityHidden(true)
+      }
+      .padding(.horizontal, 14)
+      .frame(height: 36)
+      .background(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).fill(hovering ? Palette.ink5 : Palette.tile))
+      .overlay(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).strokeBorder(Palette.line, lineWidth: 0.5))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(PressScaleStyle())
+    .onHover { value in withAnimation(Motion.quick) { hovering = value } }
+  }
+}
+
 struct ManagePage: View {
   @ObservedObject var store: MenubarStore
   let view: MBView
@@ -6045,6 +6273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       let value = args[index + 1]
       if value == "usage" || value == "wide" { page = .usage }
       if value == "manage" { page = .manage }
+      if value == "devices" { page = .devices }
       if value.hasPrefix("detail:") { page = .detail(String(value.dropFirst(7))) }
     }
     if args.contains("--short") { controller?.forceShort = true }

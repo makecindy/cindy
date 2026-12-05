@@ -1854,8 +1854,23 @@
       "moreTasks_other": "另外 {{n}} 个任务",
       "running": "运行中",
       "openApp": "打开 Cindy",
-      "remoteControlTitle": "远程控制中",
-      "remoteControlBody": "其他设备正在访问此电脑上的 Cindy。",
+      "devicesTitle": "设备",
+      "devicesOnline": "在线",
+      "devicesOffline": "离线",
+      "devicesOtherOnline_one": "另有 {{n}} 台设备在线",
+      "devicesOtherOnline_other": "另有 {{n}} 台设备在线",
+      "devicesNoneOnline": "没有其他设备在线",
+      "devicesControlledHelp": "{{names}} 正在远程控制这台电脑",
+      "deviceThisComputer": "这台电脑",
+      "deviceComputer": "电脑",
+      "devicePhone": "手机",
+      "deviceTablet": "平板",
+      "deviceControlling": "正在控制这台电脑",
+      "deviceControlledBy": "{{names}} 正在远程控制",
+      "deviceOnline": "在线",
+      "deviceBusy": "忙碌",
+      "deviceSeen": "{{time}}在线",
+      "devicesRemoteSettings": "远程控制设置",
       "gateTitle": "登录后查看余量",
       "gateBody": "在 Cindy 里登录，或选择跳过登录，这里就会显示订阅余量和今天的用量。",
       "settings": "管理",
@@ -1908,7 +1923,6 @@
       "moveUp": "上移",
       "moveDown": "下移",
       "routingScope": "余量范围",
-      "routingManage": "管理智能路由",
       "routingOpenLayer": "查看 {{name}} 的组成",
       "needsInput_other": "{{n}} 个任务等你确认",
       "unreadCount_other": "{{n}} 个未读",
@@ -5900,6 +5914,7 @@
       },
       "health": {
         "configTitle": "辅助模型都不可用",
+        "loopReviewUnavailable": "重复调用工具时，任务可能未经模型复核而继续。循环保护的最终上限仍然生效。",
         "configDescription": "任务自动命名、置顶任务摘要、Help 和插件任务（如字幕翻译）等功能会受影响。修复下列问题，或自定义其他可用的模型。",
         "runtimeTitle": "辅助模型最近多次请求失败",
         "runtimeDescription": "可能是网络或服务暂时异常，恢复后此提示会自动消失。如果一直出现，可以自定义其他可用的模型。",
@@ -19545,7 +19560,8 @@
         "compactResumeFirst": "请先发送一条消息恢复任务，再压缩上下文。",
         "compactNothing": "暂无可压缩内容",
         "sessionBranches": "任务分支",
-        "copySessionLink": "复制任务链接"
+        "copySessionLink": "复制任务链接",
+        "mutedByProject": "跟随项目"
       },
       "sessionBranches": {
         "title": "任务分支",
@@ -19728,7 +19744,40 @@
             "viewAutomations": "查看自动化",
             "connectGithub": "连接 GitHub",
             "openGithubPlugin": "打开 GitHub 插件",
-            "openWorktreeCleanup": "前往处理"
+            "openWorktreeCleanup": "前往处理",
+            "resolveWithAi": "让 AI 处理"
+          },
+          "automationSubscriptionLimitedUntilDesc": "订阅用量已达上限，预计 {{resetAt}} 重置。",
+          "automationSubscriptionLimitedDesc": "订阅用量已达上限，可切换模型来源或等待重置。",
+          "automationSubscriptionAuthDesc": "关联的订阅账号需要重新登录或暂不可用。",
+          "automationPrCheckAuthDesc": "GitHub 登录已失效，启动前检查受阻。",
+          "automationModelUnavailableDesc": "所选模型或路由当前不可用。",
+          "automationSessionRebuildDesc": "这项自动化需要先重建任务才能运行，选择「立即运行」即可重试。",
+          "automationPluginEngineDesc": "这项自动化运行在插件引擎上，暂不支持定时运行，请改用其他模型后重试。",
+          "automationAuthExpiredDesc": "操作授权已失效，需要重新确认。",
+          "automationMultiSubscriptionLimitedUntilDesc": "涉及：{{names}}。最早预计 {{resetAt}} 重置。",
+          "automationMultiMixedDesc": "{{reasons}}。涉及：{{names}}。",
+          "reasonSeparator": "、",
+          "automationMultiSubscriptionLimitedTitle_other": "{{count}} 项自动化因订阅用量达上限受阻",
+          "automationMultiSubscriptionAuthTitle_other": "{{count}} 项自动化需要重新登录订阅账号",
+          "automationMultiMissingPluginTitle_other": "{{count}} 项自动化缺少所需插件",
+          "automationMultiPrCheckAuthTitle_other": "{{count}} 项自动化因 GitHub 登录失效受阻",
+          "automationMultiPrecheckTitle_other": "{{count}} 项自动化启动前检查未通过",
+          "automationMultiModelUnavailableTitle_other": "{{count}} 项自动化所选模型暂不可用",
+          "automationMultiSessionRebuildTitle_other": "{{count}} 项自动化需要重建任务",
+          "automationMultiPluginEngineTitle_other": "{{count}} 项自动化无法在插件引擎上运行",
+          "automationMultiAuthExpiredTitle_other": "{{count}} 项自动化操作授权已失效",
+          "automationReasonSegment": {
+            "subscriptionLimited_other": "订阅用量达上限 {{count}} 项",
+            "subscriptionAuth_other": "订阅账号异常 {{count}} 项",
+            "missingPlugin_other": "缺少插件 {{count}} 项",
+            "prCheckAuth_other": "GitHub 鉴权失效 {{count}} 项",
+            "precheck_other": "前置检查未通过 {{count}} 项",
+            "modelUnavailable_other": "模型不可用 {{count}} 项",
+            "sessionRebuild_other": "{{count}} 项任务重建",
+            "pluginEngine_other": "{{count}} 项插件引擎限制",
+            "authExpired_other": "授权已失效 {{count}} 项",
+            "execution_other": "运行失败 {{count}} 项"
           }
         }
       },
@@ -21202,6 +21251,10 @@
       "usage": "正等待额度恢复",
       "permission": "正等待权限状态可用",
       "other": "已顺延执行"
+    },
+    "aiResolve": {
+      "singlePrompt": "请帮我排查下面这条运行受阻的自动化，查明完整原因和当前可用的解决选项：\n\n自动化：{{name}}\n{{details}}\n\n请先用可用的自动化、订阅用量、模型供应商和日志工具核查现状以及当前有余量的替代方案；先给出清晰结论和建议，再用简短选项让我一步确认后再修改自动化配置、切换模型来源或重新运行。",
+      "multiPrompt_other": "请帮我排查下面这 {{count}} 项运行受阻的自动化，汇总共同原因与各自状态，并查明当前可用的解决选项：\n\n{{details}}\n\n请先用可用的自动化、订阅用量、模型供应商和日志工具核查现状以及当前有余量的替代方案；先给出清晰结论和建议，再用简短选项让我一步确认后再修改自动化配置、切换模型来源或重新运行。"
     }
   },
   "issueTracker": {
@@ -25937,7 +25990,13 @@
     "sourceShort_local": "本地文件夹",
     "sourceHint_local": "填写名称自动创建，也可以选择已有文件夹。",
     "chooseExistingFolder": "选择已有文件夹",
-    "changeMainDirectory": "更改"
+    "changeMainDirectory": "更改",
+    "muteNotifications": "消息免打扰",
+    "muteNotificationsHint": "此项目下的任务默认静默：正常完成不发通知、不亮未读绿点，也不进入收件箱「待处理」；出错或需要你确认时仍会照常提醒。",
+    "mutedToast": "已开启项目消息免打扰",
+    "unmutedToast": "已关闭项目消息免打扰",
+    "muteFailed": "无法更新项目免打扰状态，请重试。",
+    "alreadyMutedByProject": "所属项目已开启消息免打扰，请在项目设置中关闭。"
   },
   "taskManagement": {
     "scope": "仅应用于当前账号在这台电脑上的任务。",

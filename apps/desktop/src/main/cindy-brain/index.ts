@@ -229,6 +229,8 @@ async function requestPluginHostToolCall(id: string, payload: unknown, current: 
   let idlePollRequest = false;
   return handlePluginHostToolRequest(id, payload, current, withPluginSchedulerApproval(id, {
     getGhost: findGhostForInstanceId, owner: getActiveDataOwnerPushStamp,
+    // 只暴露公开目录参考价正本（registry）：BYOK 自带价与 user-override 属用户配置，不出仓。
+    modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
     createRuntime: (server, caller) => {
       const root = server === 'cindy_docs' || server === 'cindy_computer' ? ownerScopedUserDataPath('ghost-fs', caller.pluginId) : '';
       const runtime = createHostToolRuntime(server, caller, root, ghostInstallApprovalToken(findGhostForInstanceId(caller.pluginId)?.approval));
@@ -850,6 +852,7 @@ import { readModelDisableOverrides } from '../maker-host/model-disable-store.js'
 import { isCatalogMediaModelVisible } from './mediaDisplayVisibility.js';
 import { readProviderOrder } from '../maker-host/provider-order-store.js';
 import { getGhostGithubReleaseRepository } from '@cindy/plugin-protocol';
+import { GHOST_FEATURE_MODELS_PUBLIC_PRICES } from '@cindy/plugin-protocol';
 import { GITHUB_PLUGIN_RELEASE_PROGRESS_CHANNEL, type GithubPluginReleaseInstallResult } from '../../shared/githubPluginRelease.js';
 import { checkGithubPluginRelease, downloadGithubPluginRelease, findGithubPluginInstall, installCheckedGithubPluginRelease, parseGithubPluginReleaseSource } from './githubPluginRelease.js';
 import { compareAppUpdateVersions } from '../updateVersionPolicy.js';
@@ -4150,6 +4153,7 @@ export function runGhostAssistantReplyHook(
   void runAssistantReplyHook(
     {
       isCurrent,
+      ownerScope: activeOwnerScopeKey,
       hasHook: hasEnabledGhostAssistantHook,
       isEligible: async (sid) =>
         isCurrent() && (await isGhostEligibleSession(sid)).outcome === 'eligible',
@@ -11265,6 +11269,9 @@ export function registerGhostIpc(): void {
             'scheduler.modelGroup': true,
             'scheduler.prTrigger': true,
             'models.remoteRoutes': true,
+            // Same source the `model-prices` dispatch reads (`getActiveCatalog().modelRegistry`),
+            // so the capability bit never claims support the call would deny.
+            [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: Boolean(getActiveCatalog().modelRegistry),
             'tasks.hiddenTasks': true,
             'tasks.pluginDefaultModel': true,
             'card.liveSlots': true,

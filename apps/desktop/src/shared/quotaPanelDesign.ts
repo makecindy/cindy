@@ -44,6 +44,8 @@ export const QUOTA_PANEL_DESIGN = {
     warn: ['#f3a115', '#f3a115'],
     /** "Use freely" teal: quota that will still be left when it refills (pie, pill, time until refill). */
     spare: ['#14b8a6', '#2dd4bf'],
+    /** A computer under remote control: the dot on the device button and its rows (Swift: `Palette.remoteControl`). */
+    remoteControl: ['#ff9f0a', '#ff9f0a'],
     error: ['#ef4444', '#ef4444'],
     claude: ['#d97757', '#d97757'],
     claude2: ['#e8a184', '#e8a184'],
