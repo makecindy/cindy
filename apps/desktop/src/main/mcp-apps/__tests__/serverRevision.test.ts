@@ -106,6 +106,45 @@ describe('private MCP App server revisions', () => {
     });
   });
 
+  // 方案 A 允许历史卡片重开，但不能复用「已删除注册」留下的上游会话：
+  // 同名重建后代次变了，卡片里记的 connectionId 属于旧配置，必须换新连接。
+  it('does not reuse a connection created before a same-id recreation', async () => {
+    const tool = { name: 'form', description: 'form', inputSchema: { type: 'object' as const }, _meta: { ui: { resourceUri: 'ui://form' } } };
+    let generation = 1;
+    const owner = {};
+    const cardTool = tool;
+    const oldConnection = new AppConnection(config);
+    const newConnection = new AppConnection(config);
+    const oldClient = { getServerCapabilities: () => ({}) };
+    const newClient = { getServerCapabilities: () => ({}) };
+    vi.spyOn(oldConnection, 'getClient').mockResolvedValue(oldClient as never);
+    vi.spyOn(newConnection, 'getClient').mockResolvedValue(newClient as never);
+    vi.spyOn(oldConnection, 'tools').mockResolvedValue([tool]);
+    vi.spyOn(newConnection, 'tools').mockResolvedValue([tool]);
+    vi.spyOn(newConnection, 'resource').mockResolvedValue({ result: { contents: [{
+      uri: 'ui://form', mimeType: 'text/html;profile=mcp-app', text: '<html>form</html>',
+    }] } });
+    const closeOld = vi.spyOn(oldConnection, 'close');
+    const current = new McpAppsHost({
+      owner: () => owner,
+      config: () => ({ ...config, generation }),
+      revisionKey: () => key,
+      connection: () => newConnection,
+      readCard: async () => ({ version: 1, serverId: config.id, serverRevision: appServerRevision(config, key),
+        resourceUri: 'ui://form', tool: cardTool, arguments: {}, result: { content: [] },
+        connectionId: current.registerConnection(oldConnection, owner) }),
+      writeCard: async () => {},
+      authorizeTool: async () => {},
+      sendMessage: async () => {},
+    });
+    // The task is still alive with its generation-1 connection registered.
+    generation = 2;
+    const document = await current.open('renderer:1', 'task', 'card', {});
+    expect(document.viewId).toEqual(expect.any(String));
+    expect(newConnection.getClient).toHaveBeenCalled();
+    expect(closeOld).toHaveBeenCalled();
+  });
+
   it('fails closed when the injected persistent key cannot be read', () => {
     const current = host(() => { throw new Error('MCP_APP_REVISION_KEY_UNAVAILABLE'); });
     expect(() => current.serverRevision(config)).toThrow('MCP_APP_REVISION_KEY_UNAVAILABLE');
