@@ -108,7 +108,12 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
     );
     const parsed = parseMultiboxAddResult(stdout);
     logMultiboxAddResult(worktreePath, stdout, parsed);
-    const multiboxWarnings = parsed?.warnings.length ? parsed.warnings : undefined;
+    // An empty, successfully parsed summary means the previous warning is resolved.
+    // If parsing failed, retain the previous value rather than silently erasing recovery
+    // evidence while still allowing a later retry to repair the metadata.
+    const multiboxWarnings = parsed
+      ? (parsed.warnings.length ? parsed.warnings : undefined)
+      : record.meta.multiboxWarnings;
     if (parsed && Object.keys(parsed.environment).length > 0) {
       record.meta = {
         ...record.meta,
