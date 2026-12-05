@@ -180,7 +180,6 @@ export const CAPACITY_RESET_TOLERANCE_MS = 10 * 60_000;
 export const CAPACITY_DROP_RESET_TOLERANCE_PERCENT = 0.5;
 export const CAPACITY_MIN_FULL_USD = 0.5;
 export const CAPACITY_MAX_FULL_USD = 50_000;
-export const CAPACITY_USD_TO_CNY_RATE = 6.7;
 
 const MINUTE_MS = 60_000;
 
@@ -600,42 +599,29 @@ export function createWarmingCapacityEstimate(input: {
   };
 }
 
-/** Converts canonical USD into display currency (`USD` or `CNY`). */
-export function capacityAmountInCurrency(
-  usd: number,
-  currency: 'USD' | 'CNY',
-  usdToCnyRate = CAPACITY_USD_TO_CNY_RATE,
-): number {
-  if (!Number.isFinite(usd) || usd <= 0) return 0;
-  return currency === 'CNY' ? usd * usdToCnyRate : usd;
-}
-
 /**
- * Formats an approximate capacity dollar amount with leading `~`, keeping values concise
- * enough for narrow fact cards and hover cards (e.g. `~$220`, `~$4.5`, `~¥1,480`, `~$12.5k`).
+ * Formats an approximate capacity amount with leading `~`, keeping values concise enough for
+ * narrow fact cards and hover cards (e.g. `~$220`, `~$4.5`, `~$12.5k`).
+ *
+ * Capacity is derived from official USD reference prices of overseas subscriptions, so it is
+ * always shown in USD — never converted to the account's settlement currency.
  */
-export function formatCapacityMoney(
-  usd: number,
-  currency: 'USD' | 'CNY',
-  locale?: string,
-  usdToCnyRate = CAPACITY_USD_TO_CNY_RATE,
-): string {
-  const symbol = currency === 'CNY' ? '¥' : '$';
-  const amount = capacityAmountInCurrency(usd, currency, usdToCnyRate);
-  if (amount <= 0) return `~${symbol}0`;
+export function formatCapacityMoney(usd: number, locale?: string): string {
+  const amount = Number.isFinite(usd) && usd > 0 ? usd : 0;
+  if (amount <= 0) return '~$0';
   if (amount >= 10_000) {
     const thousands = amount / 1_000;
     const formatted = new Intl.NumberFormat(locale, {
       maximumFractionDigits: thousands >= 100 ? 0 : 1,
     }).format(thousands);
-    return `~${symbol}${formatted}k`;
+    return `~$${formatted}k`;
   }
   if (amount >= 10) {
-    return `~${symbol}${new Intl.NumberFormat(locale, {
+    return `~$${new Intl.NumberFormat(locale, {
       maximumFractionDigits: 0,
     }).format(Math.round(amount))}`;
   }
-  return `~${symbol}${new Intl.NumberFormat(locale, {
+  return `~$${new Intl.NumberFormat(locale, {
     minimumFractionDigits: amount < 1 ? 2 : 1,
     maximumFractionDigits: amount < 1 ? 2 : 1,
   }).format(amount)}`;

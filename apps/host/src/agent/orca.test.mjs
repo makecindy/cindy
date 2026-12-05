@@ -325,6 +325,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       },
     },
       persistUserMessage: (id, body) => persist(id, { ...body, role: 'user' }),
+      readSessionActivity: async id => host?.getSessionActivitySnapshot(id) ?? null,
       wireSession: session => input.startPorts().bindSession(session.id, session),
       forwardRemoteWorkerTool: createOrcaRemoteWorkerForwarder({
         getOwnerToken: getCurrentDbClientSnapshot, readSession: getRemoteOrcaSession,
@@ -375,7 +376,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     await until(() => host.state().status === 'online');
     await orca.startRemoteWorkers();
     if (restoreReports) await orca.restoreReportQueues();
-    return { orca, mcp, input, maker, terminal, unavailableModels, restoredQueues, host, prepareReview,
+    return { orca, mcp, input, maker, terminal, unavailableModels, restoredQueues, host, prepareReview, publish: hub.publish,
       failNextRemoteBootstrap() { failRemoteBootstrap = true; },
       beforeNextWorkerBootstrapFinishes: barrier => { workerBootstrapBarrier = barrier; },
       async stop() { input.beginStop(); await orca.close(); await host.stop(); await input.dispose(); } };
@@ -659,6 +660,46 @@ test('controllers share the authoritative Orca team, permission decisions and pe
   });
   assert.equal(dispatch.ok, true, JSON.stringify(dispatch));
   await until(() => runtime.maker.getSession(first.workerSessionId)?.sent.some(text => typeof text === 'string' && text.includes('check the fixture')));
+  // #12038 / architecture-invariants §5: shared diagnostic tests cannot catch a
+  // missing Host port. Integration tier, existing loopback/SQLite fixture and
+  // fake engine; one pending event must reach all three production MCP tools.
+  await t.test('Host diagnostics expose pending interactions and clear them without crossing Lead ownership', async t => {
+    // Device capability probes are unrelated to local activity; keep this
+    // regression off the controllers' deliberately unanswered catalog RPCs.
+    t.mock.method(runtime.orca.remoteWorkers, 'listExecutionDirectory', async () => ({ devices: [], authoritative: false }));
+    const sessionId = first.workerSessionId;
+    const queueBefore = await runtime.orca.getSessionQueueSnapshot(sessionId);
+    const read = name => fromAgent(runtime.mcp, 'lead', name, { worker_id: first.workerId });
+    for (const kind of ['permission', 'ask_user_question']) {
+      const requestId = `diagnostic-${kind}`;
+      const request = kind === 'permission'
+        ? { kind, requestId, toolName: 'Write', displayName: 'Write', input: { path: 'private-diagnostic-input' } }
+        : { kind, requestId, questions: [{ header: 'Question', question: 'private-diagnostic-input' }] };
+      runtime.publish({ type: 'interaction_request', sessionId, request });
+      assert.equal(runtime.host.getSessionActivitySnapshot(sessionId)?.phase, 'needs-interaction');
+      const results = [await read('worker_status'), await read('read_worker'),
+        (await fromAgent(runtime.mcp, 'lead', 'get_workspace_info', {})).workers.find(w => w.worker_id === first.workerId)];
+      for (const result of results) {
+        assert.equal(result.activity_phase, 'needs-interaction');
+        assert.equal(result.waiting_for_user, true);
+        assert.equal(result.interaction_kind, kind);
+        assert.equal(JSON.stringify(result).includes('private-diagnostic-input'), false);
+      }
+      const foreign = await fromAgent(runtime.mcp, 'unattended', 'worker_status', { worker_id: first.workerId });
+      assert.equal(foreign.errorCode, 'WORKER_NOT_FOUND');
+      assert.equal(foreign.interaction_kind, undefined);
+      runtime.publish({ type: 'interaction_dismissed', sessionId, requestId });
+      for (const name of ['worker_status', 'read_worker']) {
+        const cleared = await read(name);
+        assert.equal(cleared.waiting_for_user, false);
+        assert.equal(cleared.interaction_kind, null);
+      }
+      const cleared = (await fromAgent(runtime.mcp, 'lead', 'get_workspace_info', {})).workers.find(w => w.worker_id === first.workerId);
+      assert.equal(cleared.waiting_for_user, false);
+      assert.equal(cleared.interaction_kind, null);
+    }
+    assert.deepEqual(await runtime.orca.getSessionQueueSnapshot(sessionId), queueBefore);
+  });
   runtime.terminal(runtime.maker.getSession(first.workerSessionId), 'checked the fixture');
   await until(() => runtime.maker.getSession('lead')?.sent.some(text => typeof text === 'string' && text.includes('checked the fixture')));
 

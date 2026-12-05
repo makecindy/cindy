@@ -250,6 +250,7 @@ const syncOn = async (clipboardSync: RemoteDesktopViewerApi['clipboardSync']) =>
         hostMute: false,
         clipboardSync: true,
         lockOnExit: false,
+        connectionRoute: 'auto',
       }),
     },
   });
@@ -353,6 +354,7 @@ it('a display switch that drops and regains control without a reconnect drops th
         hostMute: false,
         clipboardSync: true,
         lockOnExit: false,
+        connectionRoute: 'auto',
       }),
     },
   });

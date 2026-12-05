@@ -78,7 +78,7 @@ export function chatGroupSettingsPageTitle(page: ChatGroupSettingsPage, t: TFunc
 }
 
 /** Shared group identity and companion grants are server-authoritative. */
-export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
+export function ChatGroupSettings({ group, onMentionMember }: { group: BotGroupSummary; onMentionMember?: (member: BotGroupMemberView) => void }) {
   const { t } = useTranslation();
   const { computers, selectOptions: computerOptions, triggerAdornmentFor: computerTriggerAdornmentFor } = useAssistantComputerOptions(group);
   const navigate = useNavigate();
@@ -290,6 +290,7 @@ export function ChatGroupSettings({ group }: { group: BotGroupSummary }) {
     } finally { removing.current = false; }
   }
   const memberActions: MemberActions = {
+    mention: onMentionMember,
     access: member => go(`${COMPANION_PAGE}${member.actorId}`),
     role: member => {
       const actorId = member.actorId!, role = member.role === 'admin' ? 'member' : 'admin';
