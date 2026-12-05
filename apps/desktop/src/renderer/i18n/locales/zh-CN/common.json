@@ -46,6 +46,8 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "确认绑定账号",
+    "bailianCodingNote": "请确认刚登录的百炼账号下的 Coding Plan 就是这条连接使用的套餐。余量来自你在本次打开应用期间绑定的账号。",
     "stepFunPlan": {
       "allowance": "套餐额度"
     },

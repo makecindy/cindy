@@ -6588,7 +6588,7 @@ interface ElectronAPI {
     ) => Promise<import('../shared/providerConnectionTest').ProviderConnectionTestResult>;
     /** 供应商账户余额查询（API Key 计费连接的余额卡，查询型结构化结果，快照不含密钥材料）。 */
     onBailianQuotaChanged?: (callback: () => void) => () => void;
-    setBailianQuotaConnection: (input: { providerId: string; action: 'connect' | 'disconnect' }) =>
+    setBailianQuotaConnection: (input: { providerId: string; action: 'connect' | 'confirm' | 'disconnect' }) =>
       Promise<import('../shared/providerAccountUsage').ProviderAccountUsageResult>;
     fetchProviderAccountUsage: (input: {
       providerId: string;

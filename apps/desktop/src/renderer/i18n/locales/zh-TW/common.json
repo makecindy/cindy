@@ -46,6 +46,8 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "確認綁定帳號",
+    "bailianCodingNote": "請確認剛登入的百鍊帳號下的 Coding Plan 就是這個連線使用的方案。餘額來自你在本次應用程式工作階段綁定的帳號。",
     "stepFunPlan": {
       "allowance": "方案額度"
     },

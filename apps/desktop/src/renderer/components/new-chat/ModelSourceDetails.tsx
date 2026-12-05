@@ -196,6 +196,17 @@ function modelSourceQuota(
         resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
       })),
     };
+  if (usage.source === 'bailian-coding') {
+    const current = usage.bailianCoding;
+    return {
+      plan: current?.level ?? null,
+      windows: current?.windows.filter(window => window.resetsAt === null || window.resetsAt > nowMs).map(window => ({
+        labelKey: window.id === 'per5Hour' ? 'providerAccountUsage.kimi.limit_5h' : window.id === 'perWeek' ? 'providerAccountUsage.kimi.limit_7d' : 'providerAccountUsage.kimi.limit_month_total',
+        usedPercent: 100 * (1 - window.remaining / window.total),
+        resetsAt: window.resetsAt === null ? null : window.resetsAt / 1000,
+      })) ?? [],
+    };
+  }
   if (usage.source === 'mimo-token-plan') {
     const current = currentMimoTokenPlanSnapshot(usage.mimoTokenPlan, nowMs);
     return {

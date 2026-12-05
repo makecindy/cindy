@@ -3,6 +3,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
 import {
+  mutateBailianPersonalUsage,
+  setBailianCodingUsageAdapter,
+  setBailianPersonalUsageAdapter,
   invalidateKimiAccountUsage,
   setAccountUsageOAuthReader,
   readKimiCodingAccountUsage,
@@ -64,6 +67,67 @@ const DEEPSEEK_BALANCE = {
     },
   ],
 };
+
+describe('Bailian Coding Plan binding', () => {
+  afterEach(() => {
+    setBailianCodingUsageAdapter(undefined);
+    setBailianPersonalUsageAdapter(undefined);
+    resetProviderAccountUsageForTest();
+  });
+
+  it('keeps the existing Token Plan authorization for a connection with both plans', async () => {
+    const provider = mkProvider({ id: 'mixed', routing: {
+      codex: { upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-coding' },
+      pi: { upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1', authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-token-plan-cn' },
+    } });
+    setAccountUsageProviderReader(() => provider);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'test-owner', generation: 1 }));
+    const unavailable = { status: 'unavailable', error: 'no-credentials' } as const;
+    const personal = {
+      read: vi.fn(async () => unavailable), connect: vi.fn(async () => unavailable), disconnect: vi.fn(async () => unavailable),
+    };
+    const coding = { ...personal, connect: vi.fn(async () => unavailable) };
+    setBailianPersonalUsageAdapter(personal);
+    setBailianCodingUsageAdapter(coding);
+    await mutateBailianPersonalUsage('mixed', 'connect');
+    expect(personal.connect).toHaveBeenCalledTimes(1);
+    expect(coding.connect).not.toHaveBeenCalled();
+  });
+
+  it('does not publish account quota until confirmed, then hides it after the model key changes', async () => {
+    const provider = mkProvider({ id: 'coding', routing: { codex: {
+      upstream: 'https://coding.dashscope.aliyuncs.com/v1',
+      authStrategy: 'api-key-header',
+      catalogPresetId: 'aliyun-bailian-coding',
+    } } });
+    setAccountUsageProviderReader(id => id === 'coding' ? provider : undefined);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'test-owner', generation: 1 }));
+    let modelKey = 'original-test-key';
+    setAccountUsageKeyReader(() => modelKey);
+    const receipt = { status: 'ready', stale: false, snapshot: {
+      kind: 'bailian-coding-quota', level: 'pro', fetchedAt: 1,
+      windows: [{ id: 'perWeek', remaining: 500, total: 1000, resetsAt: null }],
+    } } as const;
+    const adapter = {
+      connect: vi.fn(async () => ({ ...receipt, snapshot: { ...receipt.snapshot, windows: [...receipt.snapshot.windows] } })),
+      read: vi.fn(async () => ({ ...receipt, snapshot: { ...receipt.snapshot, windows: [...receipt.snapshot.windows] } })),
+      disconnect: vi.fn(async () => ({ status: 'unavailable', error: 'no-credentials' } as const)),
+    };
+    setBailianCodingUsageAdapter(adapter);
+    const request = { providerId: 'coding' };
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ status: 'unavailable', error: 'no-credentials' });
+    await expect(mutateBailianPersonalUsage('coding', 'confirm')).resolves.toMatchObject({ status: 'unavailable', error: 'no-credentials' });
+    await expect(mutateBailianPersonalUsage('coding', 'connect')).resolves.toMatchObject({ error: 'bailian-confirmation-required' });
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ error: 'bailian-confirmation-required' });
+    expect(adapter.read).not.toHaveBeenCalled();
+    await expect(mutateBailianPersonalUsage('coding', 'confirm')).resolves.toMatchObject(receipt);
+    await expect(readProviderAccountUsage(request, undefined, false)).resolves.toEqual({ status: 'unsupported' });
+    modelKey = 'replacement-test-key';
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ error: 'no-credentials' });
+    modelKey = 'original-test-key';
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ error: 'no-credentials' });
+  });
+});
 
 function jsonRes(body: unknown, status = 200, headers: Record<string, string> = {}) {
   return new Response(JSON.stringify(body), { status, headers });

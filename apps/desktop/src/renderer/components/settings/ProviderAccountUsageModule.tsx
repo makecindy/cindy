@@ -22,12 +22,13 @@ import {
   isMimoTokenPlanProviderView,
   isZhipuCodingPlanProviderView,
   isBailianPersonalProviderView,
+  isBailianCodingProviderView,
 } from '../../lib/providerAccountUsageView';
 import { isStepFunPlanProvider } from '../../../shared/stepFunPlanUsage';
 import { useProviderAccountUsage } from '../../hooks/useProviderAccountUsage';
 import { Button } from '../ui/button';
 import { QuotaHoverCard } from '../status/QuotaHoverCard';
-import { buildBailianPersonalUsageCard, buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildMimoTokenPlanUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard, buildStepFunPlanUsageCard } from '../status/usageCardModel';
+import { buildBailianCodingUsageCard, buildBailianPersonalUsageCard, buildCommandCodeUsageCard, buildDeepSeekUsageCard, buildMimoTokenPlanUsageCard, buildZhipuUsageCard, buildKimiUsageCard, buildOpenCodeGoUsageCard, buildStepFunPlanUsageCard } from '../status/usageCardModel';
 
 export function ProviderAccountUsageModule({
   provider,
@@ -46,9 +47,10 @@ export function ProviderAccountUsageModule({
   const opencodeGo = !stepFun && isOpenCodeGoProviderView(provider);
   const commandCode = !stepFun && isCommandCodeProviderView(provider);
   const bailian = !stepFun && !reader && isBailianPersonalProviderView(provider);
+  const bailianCoding = !stepFun && !reader && isBailianCodingProviderView(provider);
   const [bailianBusy, setBailianBusy] = useState(false);
   const [bailianFailure, setBailianFailure] = useState<ProviderAccountUsageError | null>(null);
-  async function setBailianConnection(action: 'connect' | 'disconnect') {
+  async function setBailianConnection(action: 'connect' | 'confirm' | 'disconnect') {
     if (!provider?.id || bailianBusy) return;
     setBailianBusy(true);
     setBailianFailure(null);
@@ -60,11 +62,16 @@ export function ProviderAccountUsageModule({
       setBailianFailure('unknown');
     } finally { setBailianBusy(false); }
   }
-  const usage = useProviderAccountUsage(bailian || deepSeek || zhipu || mimo || kimi || opencodeGo || commandCode || stepFun ? provider : undefined, undefined, null, {}, reader);
+  const usage = useProviderAccountUsage(bailianCoding || bailian || deepSeek || zhipu || mimo || kimi || opencodeGo || commandCode || stepFun ? provider : undefined, undefined, null, {}, reader);
   const dashboardUrl = usage.result?.dashboardUrl ?? getProviderAccountUsageDashboardUrlView(provider);
-  if (!bailian && !deepSeek && !zhipu && !mimo && !kimi && !opencodeGo && !commandCode && !stepFun) return null;
+  if (!bailianCoding && !bailian && !deepSeek && !zhipu && !mimo && !kimi && !opencodeGo && !commandCode && !stepFun) return null;
   const snapshot = usage.result?.status === 'ready' ? usage.result.snapshot : null;
-  const errorText = bailian && bailianFailure === 'official-cli-missing'
+  const codingError = usage.result?.status === 'unavailable' ? usage.result.error : bailianFailure;
+  const errorText = bailianCoding
+    ? codingError === 'bailian-confirmation-required' ? null
+      : codingError === 'official-cli-missing' ? t('providerAccountUsage.bailian.cliMissing')
+      : codingError ? t(`providerAccountUsage.bailian.error.${codingError}`) : null
+    : bailian && bailianFailure === 'official-cli-missing'
     ? t('providerAccountUsage.bailian.cliMissing')
     : bailian && bailianFailure
       ? t(`providerAccountUsage.bailian.error.${bailianFailure}`)
@@ -73,7 +80,9 @@ export function ProviderAccountUsageModule({
       : usage.result?.status === 'unavailable'
       ? t(`providerAccountUsage.${mimo ? 'mimo.' : kimi ? 'kimi.' : ''}error.${usage.result.error}`)
       : null;
-  const account = bailian
+  const account = bailianCoding
+    ? buildBailianCodingUsageCard(snapshot?.kind === 'bailian-coding-quota' ? snapshot : null, t, locale)
+    : bailian
     ? buildBailianPersonalUsageCard(snapshot?.kind === 'bailian-personal-quota' ? snapshot : null, t)
     : mimo
     ? buildMimoTokenPlanUsageCard(snapshot?.kind === 'mimo-token-plan-quota' ? snapshot : null, t, Date.now(), locale)
@@ -112,7 +121,7 @@ export function ProviderAccountUsageModule({
       <QuotaHoverCard
         variant="embedded"
         account={account}
-        dashboardLabel={bailian ? t('providerAccountUsage.bailian.dashboard') : opencodeGo || commandCode ? undefined : mimo ? t('providerAccountUsage.mimo.usage') : kimi ? t('providerAccountUsage.kimi.usage') : stepFun ? 'Step Plan' : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
+        dashboardLabel={bailian || bailianCoding ? t('providerAccountUsage.bailian.dashboard') : opencodeGo || commandCode ? undefined : mimo ? t('providerAccountUsage.mimo.usage') : kimi ? t('providerAccountUsage.kimi.usage') : stepFun ? 'Step Plan' : deepSeek ? t('providerAccountUsage.openDashboard') : t('providerAccountUsage.zhipuCodingPlan.usage')}
         onOpenDashboard={!opencodeGo && !commandCode && dashboardUrl ? () => void window.electronAPI.openExternal(dashboardUrl) : undefined}
       >
         {bailian && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
@@ -127,6 +136,16 @@ export function ProviderAccountUsageModule({
           </>}
         </div>}
         {(mimo || kimi || opencodeGo || commandCode || stepFun) && <div className="px-4 pb-2"><Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button></div>}
+        {bailianCoding && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
+          <p className="w-full text-xs text-muted-foreground">{t('providerAccountUsage.bailianCodingNote')}</p>
+          {codingError === 'bailian-confirmation-required'
+            ? <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('confirm')}>{t('providerAccountUsage.bailianCodingConfirm')}</Button>
+            : snapshot?.kind === 'bailian-coding-quota'
+              ? <Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy || bailianBusy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button>
+              : <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('connect')}>{t('providerAccountUsage.bailian.connect')}</Button>}
+          {(codingError === 'bailian-confirmation-required' || snapshot?.kind === 'bailian-coding-quota') &&
+            <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>}
+        </div>}
       </QuotaHoverCard>
     </div>
   );

@@ -46,6 +46,8 @@
     }
   },
   "providerAccountUsage": {
+    "bailianCodingConfirm": "Confirm account binding",
+    "bailianCodingNote": "Confirm that the Coding Plan under the Bailian account you signed into is the one used by this connection. Quota comes from the account you bind for this app session.",
     "stepFunPlan": {
       "allowance": "Plan allowance"
     },

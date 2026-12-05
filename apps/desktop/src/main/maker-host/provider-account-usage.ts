@@ -1,4 +1,5 @@
 import { BAILIAN_PERSONAL_DASHBOARD, isBailianPersonalUsageRoute } from '../../shared/bailianPersonalUsage.js';
+import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute } from '../../shared/bailianCodingUsage.js';
 /**
  * provider-account-usage —— 供应商官方余额与订阅配额查询。
  *
@@ -159,10 +160,96 @@ type BailianUsageAdapter = {
   disconnect(owner: string): Promise<ProviderAccountUsageResult>;
 };
 let bailianUsageAdapter: BailianUsageAdapter | undefined;
+let bailianCodingAdapter: BailianUsageAdapter | undefined;
+let codingBinding: { providerId: string; stamp: string; confirmed: boolean } | undefined;
+let codingConnecting = false;
+export function setBailianCodingUsageAdapter(adapter: BailianUsageAdapter | undefined): void {
+  bailianCodingAdapter = adapter;
+  clearBailianCodingBinding();
+}
+export function clearBailianCodingBinding(): void {
+  codingBinding = undefined;
+}
+export function invalidateChangedBailianCodingBinding(): void {
+  const binding = codingBinding;
+  if (!binding || currentCodingBindingStamp(binding.providerId) === binding.stamp) return;
+  codingBinding = undefined;
+  void bailianCodingAdapter?.disconnect(JSON.stringify(ownerStampReader()));
+}
+function hasBailianCodingRoute(provider: Provider | undefined, agent?: AgentKind): boolean {
+  return !!provider && provider.source === 'user' && provider.auth.method === 'apiKey' &&
+    !Object.values(provider.routing).some(isBailianPersonalUsageRoute) &&
+    (agent ? [provider.routing[agent]] : Object.values(provider.routing)).some(isBailianCodingUsageRoute);
+}
+function currentCodingBindingStamp(providerId: string): string | undefined {
+  const owner = ownerStampReader();
+  const provider = providerReader(providerId);
+  if (!owner.dataOwnerId || !provider || !hasBailianCodingRoute(provider)) return undefined;
+  const routes = PROVIDER_ACCOUNT_USAGE_AGENTS.flatMap(agent => {
+    const route = provider.routing[agent];
+    return isBailianCodingUsageRoute(route) ? [{ agent, key: keyReader(providerId, agent), endpoint: route?.upstream }] : [];
+  });
+  // The settings view binds the entire connection. Do not claim a shared
+  // subscription when different runtimes on that connection use different keys.
+  if (!routes.length || routes.some(route => !route.key) || new Set(routes.map(route => route.key)).size !== 1) return undefined;
+  return createHash('sha256').update(JSON.stringify([owner, providerId, routes])).digest('hex');
+}
+async function readBailianCodingUsage(request: ProviderAccountUsageRequest, action?: 'connect' | 'confirm' | 'disconnect'): Promise<ProviderAccountUsageResult> {
+  const dashboardUrl = BAILIAN_CODING_DASHBOARD;
+  const unavailable = (error: Extract<ProviderAccountUsageResult, { status: 'unavailable' }>['error']): ProviderAccountUsageResult =>
+    ({ status: 'unavailable', error, dashboardUrl });
+  const adapter = bailianCodingAdapter;
+  const provider = providerReader(request.providerId);
+  if (!adapter || !hasBailianCodingRoute(provider, request.agent)) return { status: 'unsupported' };
+  const owner = JSON.stringify(ownerStampReader());
+  const stamp = currentCodingBindingStamp(request.providerId);
+  if (!stamp || (codingBinding?.providerId === request.providerId && codingBinding.stamp !== stamp)) {
+    invalidateChangedBailianCodingBinding();
+    if (!stamp) return unavailable('no-credentials');
+  }
+  const current = () => currentCodingBindingStamp(request.providerId) === stamp;
+  if (codingConnecting) return unavailable('updating');
+  if (action === 'connect') {
+    codingConnecting = true;
+    const binding = { providerId: request.providerId, stamp, confirmed: false };
+    codingBinding = binding;
+    try {
+      // Start a fresh isolated OAuth session; never reuse another route's approval.
+      const disconnected = await adapter.disconnect(owner);
+      if (disconnected.status === 'unavailable' && disconnected.error !== 'no-credentials') {
+        codingBinding = undefined;
+        return { ...disconnected, dashboardUrl };
+      }
+      if (!current() || codingBinding !== binding) return unavailable('no-credentials');
+      const result = await adapter.connect(owner);
+      if (!current() || codingBinding !== binding) return unavailable('no-credentials');
+      if (result.status !== 'ready') {
+        codingBinding = undefined;
+        await adapter.disconnect(owner);
+        return { ...result, dashboardUrl };
+      }
+      return unavailable('bailian-confirmation-required');
+    } finally { codingConnecting = false; }
+  }
+  const binding = codingBinding;
+  if (!binding || binding.stamp !== stamp) return unavailable('no-credentials');
+  if (action === 'disconnect') {
+    codingBinding = undefined;
+    return { ...await adapter.disconnect(owner), dashboardUrl };
+  }
+  if (action === 'confirm') binding.confirmed = true;
+  if (!binding.confirmed) return unavailable('bailian-confirmation-required');
+  const result = await adapter.read(owner, request.forceRefresh === true);
+  if (!current() || codingBinding !== binding) return unavailable('no-credentials');
+  if (result.status === 'unavailable' && (result.error === 'auth' || result.error === 'no-credentials')) codingBinding = undefined;
+  return { ...result, dashboardUrl };
+}
 export function setBailianPersonalUsageAdapter(adapter: BailianUsageAdapter | undefined): void {
   bailianUsageAdapter = adapter;
 }
-export async function mutateBailianPersonalUsage(providerId: string, action: 'connect' | 'disconnect'): Promise<ProviderAccountUsageResult> {
+export async function mutateBailianPersonalUsage(providerId: string, action: 'connect' | 'confirm' | 'disconnect'): Promise<ProviderAccountUsageResult> {
+  if (hasBailianCodingRoute(providerReader(providerId))) return readBailianCodingUsage({ providerId }, action);
+  if (action === 'confirm') return { status: 'unsupported' };
   return readBailianPersonalUsage({ providerId }, action);
 }
 async function readBailianPersonalUsage(
@@ -635,6 +722,9 @@ export async function readProviderAccountUsage(
   const ownerStamp = ownerStampReader();
   const provider = providerReader(request.providerId);
   const isStepFunPlan = isStepFunPlanProvider(provider, request.agent);
+  if (!isStepFunPlan && hasBailianCodingRoute(provider, request.agent)) {
+    return allowLocalOnly ? readBailianCodingUsage(request) : { status: 'unsupported' };
+  }
   const isMimoTokenPlan = hasMimoTokenPlanRoute(provider, request.agent);
   if ((isStepFunPlan || isMimoTokenPlan) && !allowLocalOnly) return { status: 'unsupported' };
   if (!isStepFunPlan && provider?.source === 'user' && provider.auth.method === 'apiKey' &&

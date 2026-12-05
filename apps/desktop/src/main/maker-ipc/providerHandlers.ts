@@ -392,7 +392,7 @@ export interface ProviderHandlerDeps {
   /** 测试连接（生产 = testProviderConnection；单测注入 stub 不联网）。 */
   testConnection(input: ProviderTestInput, signal?: AbortSignal): Promise<ProviderTestResult>;
   /** 账户余额查询（生产 = readProviderAccountUsage；单测注入 stub 不联网）。 */
-  bailianQuotaConnection?(providerId: string, action: 'connect' | 'disconnect'): Promise<ProviderAccountUsageResult>;
+  bailianQuotaConnection?(providerId: string, action: 'connect' | 'confirm' | 'disconnect'): Promise<ProviderAccountUsageResult>;
   accountUsage(input: ProviderAccountUsageRequest, allowLocalBailian?: boolean): Promise<ProviderAccountUsageResult>;
   /** 获取模型列表（生产 = fetchProviderModels；单测注入 stub 不联网）。 */
   fetchModels(spec: ProviderModelsFetchSpec): Promise<ProviderModelsFetchResult>;
@@ -3150,7 +3150,7 @@ export function registerProviderHandlers(
     if (deps.isTrustedSender?.(event) !== true) throwIpcError('PERMISSION_DENIED', 'local renderer required');
     assertTrustedProviderMutationSender(event);
     const data = input as { providerId?: unknown; action?: unknown } | null;
-    if (typeof data?.providerId !== 'string' || !data.providerId || data.providerId.length > 256 || (data.action !== 'connect' && data.action !== 'disconnect')) {
+    if (typeof data?.providerId !== 'string' || !data.providerId || data.providerId.length > 256 || (data.action !== 'connect' && data.action !== 'confirm' && data.action !== 'disconnect')) {
       throwIpcError('INVALID_PARAMS', 'invalid Bailian quota connection input');
     }
     return deps.bailianQuotaConnection!(data.providerId, data.action);
