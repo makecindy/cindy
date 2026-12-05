@@ -29,7 +29,7 @@ import {
   bodyBlocks, bodyText, chatId as id, isGroupRoom, stripGroupTitleMentions, taskCardOf, titleWords,
   type Actor, type ChatRequest, type Member, type Message, type Room, type Snapshot, type createChatGroupProjection,
 } from './chatServerGroupCore.js';
-import type { ChatUploadAttachment, createChatMediaCore } from './chatServerMediaCore.js';
+import { isPermanentMediaDownloadFailure, type ChatUploadAttachment, type createChatMediaCore } from './chatServerMediaCore.js';
 import type { prepareChatReplyFiles } from './chatServerReplyFiles.js';
 import type { prepareChatReplyImages } from './chatServerReplyImages.js';
 import type { chatServerWorkspaces } from './chatServerWorkspaces.js';
@@ -553,8 +553,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     if (limitReached) return 'ATTACHMENTS_LIMIT_REACHED';
     return undefined;
   }
-  const downloadTaskAttachments = (roomId: string, messages: Pick<Message, 'content'>[]) =>
-    readTaskAttachments(messages.map(message => message.content), mediaId => media.download(roomId, id.parse(mediaId)));
+  const downloadTaskAttachments = (roomId: string, messages: Pick<Message, 'content'>[], explicitCount = messages.length) =>
+    readTaskAttachments(messages.map(message => message.content), mediaId => media.download(roomId, id.parse(mediaId)), explicitCount);
   /**
    * The requester's own words in the Thread under a task card go into the card's task as one
    * ordinary message, when this computer runs that task (bot-group-chat.md §10). It is this
@@ -588,11 +588,13 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       && m.author.kind === 'human' && m.authorId !== ports.selfId && (card.threadSeenSeq === undefined || BigInt(m.seq) > BigInt(card.threadSeenSeq))));
     const quote = readBotGroupQuote(source.content);
     const original = quote ? availableQuotedOriginal(await readMessage(s.room.id, quote.messageId).catch(() => undefined), source) : undefined;
-    const { attachments, downloadFailed, limitReached } = await downloadTaskAttachments(s.room.id, [
-      source, ...(original ? [original] : []), ...others.included.reverse().filter(message => message.id !== quote?.messageId),
-    ]);
+    const explicitAttachments = [source, ...(original ? [original] : [])];
+    const backgroundAttachments = others.included.reverse().filter(message => message.id !== quote?.messageId);
+    const { attachments, explicitDownloadFailed, explicitLimitReached } = await downloadTaskAttachments(
+      s.room.id, [...explicitAttachments, ...backgroundAttachments], explicitAttachments.length,
+    );
     if (!current() || running.get(execution.id) !== run || run.settlement) throw new Error('STALE_EXECUTOR');
-    const notice = attachmentNotice(downloadFailed || (!!quote && quote.attachmentCount > 0 && !original), limitReached);
+    const notice = attachmentNotice(explicitDownloadFailed || (!!quote && quote.attachmentCount > 0 && !original), explicitLimitReached);
     if (notice) {
       void postCapabilityNotice(run, notice, rootId);
       others.lines.push(t(`bots.groupChat.notice.capability.${notice}`).replaceAll('{{name}}', () => bot?.displayName ?? BOT_GROUP_ASSISTANT_NAME));
@@ -800,9 +802,11 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!live() || run.settlement) throw new Error('STALE_EXECUTOR');
       selectReplyQuote(run, s.members, source, quotedMessage, []);
       // Files on the request and its direct quote take priority over its displayed background.
-      const { attachments, downloadFailed, limitReached } = await downloadTaskAttachments(roomId,
-        [source, ...(quotedMessage ? [quotedMessage] : []), ...attachmentSources]);
-      const notice = attachmentNotice(downloadFailed || (!!quote && quote.attachmentCount > 0 && !quotedMessage), limitReached);
+      const explicitAttachments = [source, ...(quotedMessage ? [quotedMessage] : [])];
+      const { attachments, explicitDownloadFailed, explicitLimitReached } = await downloadTaskAttachments(
+        roomId, [...explicitAttachments, ...attachmentSources], explicitAttachments.length,
+      );
+      const notice = attachmentNotice(explicitDownloadFailed || (!!quote && quote.attachmentCount > 0 && !quotedMessage), explicitLimitReached);
       if (notice) {
         void postCapabilityNotice(run, notice, threadRootId);
         // The model also needs to know that a referenced file was not delivered.
@@ -1097,8 +1101,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         const rejected = ordinary ? settings?.rejectedHistory?.[lane.sessionId] : undefined;
         const root = thread?.root;
         const unseenRoot = root && !root.deleted && (!ordinary || !localAfter || BigInt(root.seq) > BigInt(localAfter));
-        const quote = (source && !source.deleted ? readBotGroupQuote(source.content) : null)
-          ?? (unseenRoot ? readBotGroupQuote(root.content) : null);
+        const sourceQuote = source && !source.deleted ? readBotGroupQuote(source.content) : null;
+        const quote = sourceQuote ?? (unseenRoot ? readBotGroupQuote(root.content) : null);
         const quoted = quote ? await quotes.read(quote.messageId) : undefined;
         const quotedMessage = quoted && quoted.threadRootId === null
           && BigInt(quoted.seq) <= BigInt(execution.context_seq) ? quoted : undefined;
@@ -1132,6 +1136,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         }
         const attachments: BotGroupAttachment[] = [];
         const missingQuotedMedia = !!quote && quote.attachmentCount > 0 && (!quotedMessage || quotedMessage.deleted);
+        const explicitMissingQuotedMedia = !!sourceQuote && missingQuotedMedia;
         const missingAttachments: string[] = missingQuotedMedia ? [quote.attachmentName ?? '附件'] : [];
         // Attach a bounded newest set, and retain the names of older files in context.
         // The request and its Thread come first so the cap cannot drop the files under discussion.
@@ -1145,12 +1150,15 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
           if (message.id === thread?.root?.id) return 2;
           return focus.has(message.id) ? 1 : 0;
         };
+        const explicitMediaIds = new Set<string>();
         const candidates: Array<{ mediaId: string; name: string; rejected: boolean }> = [];
         for (const message of attachmentHistory.sort((a, b) => order(b) - order(a) || (BigInt(a.seq) < BigInt(b.seq) ? 1 : -1))) for (const block of message.content) {
           // Threads have their own lanes: the main lane never takes a Thread's files.
           if (message.id === quote?.messageId && (!quotedMessage || quotedMessage.deleted)) continue;
           if (message.threadRootId && !focus.has(message.id)) continue;
-          if (message.deleted || block.type !== 'media' || !block.mediaId || mediaDelivery.has(block.mediaId)) continue;
+          if (message.deleted || block.type !== 'media' || !block.mediaId) continue;
+          if (message.id === source?.id || (!!sourceQuote && message.id === quotedMessage?.id)) explicitMediaIds.add(block.mediaId);
+          if (mediaDelivery.has(block.mediaId)) continue;
           const retry = ordinary ? message.id === source?.id || message.id === quotedMessage?.id : focus.has(message.id);
           if (!retry && BigInt(message.seq) <= historyAfter) continue;
           mediaDelivery.set(block.mediaId, 'not-included');
@@ -1162,6 +1170,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         // one by one; a few download at once. A failed file frees its place for the next one.
         let next = 0;
         let skipped = 0;
+        let explicitDownloadFailed = explicitMissingQuotedMedia;
+        let transientDownloadFailed = false;
         while (next < candidates.length && attachments.length + skipped < 40) {
           const window = candidates.slice(next, next + 40 - attachments.length - skipped);
           next += window.length;
@@ -1172,19 +1182,27 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
             return media.download(s.room.id, id.parse(candidate.mediaId));
           });
           results.forEach((result, index) => {
-            if (result.status === 'fulfilled') { attachments.push(result.value); mediaDelivery.set(batch[index]!.mediaId, 'included'); }
-            else missingAttachments.push(batch[index]!.name);
+            const candidate = batch[index]!;
+            if (result.status === 'fulfilled') { attachments.push(result.value); mediaDelivery.set(candidate.mediaId, 'included'); }
+            else {
+              missingAttachments.push(candidate.name);
+              if (explicitMediaIds.has(candidate.mediaId)) explicitDownloadFailed = true;
+              if (!isPermanentMediaDownloadFailure(result.reason)) transientDownloadFailed = true;
+            }
           });
         }
-        const notice = attachmentNotice(missingAttachments.length > 0, next < candidates.length);
+        const explicitLimitReached = candidates.slice(next).some(candidate => explicitMediaIds.has(candidate.mediaId));
+        const notice = attachmentNotice(explicitDownloadFailed, explicitLimitReached);
         if (ordinary && source) {
           const explicitMedia = new Set([source, quotedMessage].flatMap(m => m?.content.map(block => block.mediaId) ?? []));
           const media = attachments.filter(file => file.category === 'image' && !explicitMedia.has(file.id)).map(file => file.id);
           if (media.length) run.historyImageBatch = { sourceSeq: source.seq, media };
         }
         for (const candidate of candidates.slice(next)) missingAttachments.push(candidate.name);
-        // Ordinary lanes retire attempted history after successful settlement. Plans keep retry semantics.
-        if (ordinary || !notice) run.attachmentAfter = execution.context_seq;
+        // Ordinary lanes retire attempted history after successful settlement. Non-ordinary lanes
+        // (plans, mask, digest) also advance past permanent download failures so one broken historical
+        // file never stalls the watermark across turns or restarts.
+        if (ordinary || (!transientDownloadFailed && next >= candidates.length)) run.attachmentAfter = execution.context_seq;
         return { history, source, threadRootId, thread, focusMessages, quotedMessage, attachments, missingAttachments, notice, mediaDelivery, earlyFailureSourceIds, earlyFailureRead };
       })();
       // Observed here so a read that fails after a failed setup is not an unhandled rejection.
