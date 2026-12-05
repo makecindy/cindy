@@ -13,9 +13,10 @@ import {
   unmergedDiscardHeadAndIndexMatches, worktreeContentMatches, worktreeStagedContentMatches,
   WorktreeUnmergedIndexError,
 } from './contentSnapshot';
+import { isEmptiedWorktree } from './emptiedWorktree';
 import { gitExec } from './gitExec';
 import { runWithLowPriorityGit } from './gitPriority';
-import { buildMultiboxRemoveArgs, shouldUseMultibox } from './multibox';
+import { buildMultiboxGitEnv, buildMultiboxRemoveArgs, probeMultiboxVersion, shouldUseMultibox } from './multibox';
 import { hasLiveSessionReference, loadLiveSessionPathKeys } from './liveSessionRefs';
 import { inventoryWorktree, sameWorktreeFiles, verifyRecoveryArchive } from './recoveryArchive';
 import {
@@ -363,6 +364,20 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       }
       record.directoryIdentity = identity;
       await assertManagedResourcePath(meta, store.getAllPaths());
+      // Temporary-folder purges delete old files, .git included, and leave the folders behind.
+      // Close the alert without deleting unverified paths or unregistering a live resource.
+      if ((record.phase === 'pending' || record.phase === 'snapshotted')
+        && !(await hasGitLink(meta.path)) && await isEmptiedWorktree(meta.path)) {
+        if (!(await canRemove())) return defer('referenced-before-removal');
+        if (await directoryIdentity(meta.path) !== identity) return defer('directory-replaced');
+        if (!(await hasGitLink(meta.path)) && await isEmptiedWorktree(meta.path)) {
+          record.retryPolicy = { ...policy, state: 'kept' };
+          record.reason = 'git-metadata-missing';
+          record.nextAttemptAt = 0;
+          await writeRecycleRecord(record);
+          return false;
+        }
+      }
       // Once deletion may have started, the directory can be partial (Windows stops at the first
       // locked file, with or without .git). Never snapshot it again: that would replace the
       // snapshot verified before deletion with a tree missing the files already deleted.
@@ -423,7 +438,10 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       };
       // Decide the removal command before the final revalidation so the probe does not widen
       // the window between that check and the destructive operation.
-      const removeArgs = await shouldUseMultibox(meta.baseRepo)
+      const useMultiboxForRemove = meta.multibox
+        ? (await probeMultiboxVersion(meta.baseRepo)).available
+        : await shouldUseMultibox(meta.baseRepo, { purpose: 'remove' });
+      const removeArgs = useMultiboxForRemove
         ? buildMultiboxRemoveArgs(meta.path, { force: true })
         : ['-c', 'core.longpaths=true', 'worktree', 'remove', '--force', meta.path];
       if (!(await canRemove())) return defer('referenced-before-removal');
@@ -448,7 +466,11 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
         await writeRecycleRecord(record);
       }
       try {
-        await gitExec(removeArgs, meta.baseRepo);
+        if (useMultiboxForRemove) {
+          await gitExec(removeArgs, meta.baseRepo, { extraEnv: buildMultiboxGitEnv() });
+        } else {
+          await gitExec(removeArgs, meta.baseRepo);
+        }
       } catch {
         if (await directoryIdentity(meta.path) !== identity) return defer('remove-unconfirmed');
         if (!(await canRemove())) return defer('referenced-before-fallback');
@@ -465,9 +487,23 @@ async function recycleManagedWorktreeInSlot(meta: WorktreeMeta, options: Managed
       await unregisterResource(meta);
       return true;
     } catch (error) {
-      return defer(recycleFailureReason(error));
+      return defer(await classifyRecycleFailure(meta, record, error));
     }
   }));
+}
+
+/**
+ * Names a lost `.git` link or Git directory so the pause says what happened; retrying cannot
+ * prove the directory's identity again. A removal in progress may have deleted `.git` itself.
+ */
+async function classifyRecycleFailure(meta: WorktreeMeta, record: WorktreeRecycleRecord, error: unknown): Promise<string> {
+  const reason = recycleFailureReason(error);
+  if (record.phase === 'removing' || (reason !== 'ENOENT' && reason !== 'recycle-failed')) return reason;
+  try {
+    return await gitMetadataUsable(meta.path) ? reason : 'git-metadata-missing';
+  } catch {
+    return reason;
+  }
 }
 
 async function isSnapshotClean(

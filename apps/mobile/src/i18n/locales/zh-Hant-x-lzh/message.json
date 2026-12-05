@@ -9,6 +9,9 @@
     }
   },
   "voiceCall": {
+    "readAloud": "誦",
+    "stopReadAloud": "止朗讀",
+    "readAloudFailed": "朗讀未成",
     "title": "聲通",
     "saved": "錄已存",
     "you": "君",
@@ -38,18 +41,24 @@
     },
     "hint": {
       "speakNow": "直言即可",
-      "muted": "已靜音，復擊麥標以言"
+      "muted": "已靜音，復擊麥標以言",
+      "tapForMore": "徑啟口言 · 點此覽錄並調設"
     },
     "actions": {
       "mute": "靜音",
       "unmute": "復音",
       "interrupt": "止其言",
+      "stopTask": "止當前任務",
       "end": "止通話",
       "reconnect": "重連",
       "dismiss": "閉示",
       "showTranscript": "展通話錄",
       "hideTranscript": "收通話錄",
-      "openConversation": "歸對談"
+      "openConversation": "歸對談",
+      "collapse": "收為浮丸",
+      "expand": "展通話列",
+      "sendUtterance": "即遣此言",
+      "more": "詳"
     },
     "notice": {
       "reconnecting": "聲路忽絕，方自動重連（{{attempt}}/{{max}}）…",
@@ -66,10 +75,11 @@
       "permission": "未得麥克風之權，請於系統設定啟之再試。",
       "microphone": "受話器啟閉有礙，請檢裝置後再試。",
       "busy": "另有語音通話未畢，請先止之。",
-      "modelUnavailable": "電腦端未備可用即時語音模型，請赴電腦端夥伴設定檢視。",
+      "modelUnavailable": "電腦尚未設可用語音模型，請赴「設定 → 聲語」查之。",
       "hostOffline": "電腦已離網或斷連，俟復連再啟。",
       "invalidCompanion": "此對談不支援夥伴語音通話。",
-      "connection": "聲路已斷，請擊重連。"
+      "connection": "聲路已斷，請擊重連。",
+      "invalidSession": "此差事不可用或不支援語音通話。"
     },
     "settings": {
       "title": "語音通話之設",
@@ -79,8 +89,8 @@
       "cindyProvider": "Cindy AI",
       "cindyStandard": "即時語音 · Cindy AI",
       "cindyPro": "即時語音·上階 · Cindy AI",
-      "cindyStandardHint": "常階輕便 · 應答迅捷，費省",
-      "cindyProHint": "上階精敏 · 解意尤深，資費高於常階，按實耗計",
+      "cindyStandardHint": "常階 · 通常約每分鐘 {{price}}（應答迅捷，按實耗計費）",
+      "cindyProHint": "上階 · 通常約每分鐘 {{price}}（解意尤精，單價高於常階，按實耗計費）",
       "byokBadge": "自備密鑰（BYOK）",
       "modelSection": "即時語音模型",
       "protocolSection": "即時介面規約",
@@ -101,7 +111,20 @@
       "hostUpgrade": "「{{device}}」所行 Cindy 尚未通手執改設，請升電腦端後再試。",
       "loadFailed": "讀取語音設失，請重試。",
       "saveFailed": "存錄未成，請重試。",
-      "retry": "重試"
+      "retry": "重試",
+      "globalCurrentSection": "今全域語音之設",
+      "editGlobalVoice": "修全域語音之設",
+      "voiceFallbackNotice": "前所存夥伴自訂音色與今全域模型不合，已復歸全域音色。",
+      "companionModeSection": "夥伴對談之法",
+      "companionVoiceSection": "夥伴音色",
+      "followGlobal": "隨全域",
+      "modeRealtime": "即時語音",
+      "modeRealtimeShort": "低延雙工即時對談",
+      "modeSpeech": "語音合成",
+      "modeSpeechShort": "承本事模型配 TTS 朗讀",
+      "restoreFollowGlobal": "復歸隨全域",
+      "companionOverrideFootnote": "此處唯存此夥伴之對談法與音色別定；模型、語速與逐句朗讀皆統於全域語音之設。",
+      "estimatedPerMinute": "約 {{price}} / 分，按實用計費"
     }
   },
   "piSubagentControl": {
@@ -293,6 +316,7 @@
     "mediaDeviceLinkHint": "啟之前，手機將先請遠端裝置上呈此媒體。",
     "controlDelete": "刪訊",
     "controlEdit": "修",
+    "editQueuedBatchFollower": "此訊與前諸訊同輪發出，請退此輪而重發。",
     "controlRewind": "歸於此",
     "controlFork": "自此新開差事",
     "markdownDocAriaLabel": "訊之正文",
@@ -307,6 +331,9 @@
     "groupSentNamed": "遣自群議「{{name}}」",
     "groupSent": "遣自群議",
     "sourceGroupId": "群議 ID：{{id}}",
+    "groupRequestSent": "自群「{{group}}」· {{name}}",
+    "groupThreadSent": "「{{name}}」於群聊「{{group}}」之話題所遣",
+    "groupViewChat": "觀群議",
     "selectText": "選文字",
     "you": "君",
     "recentActivity": "近事"
@@ -357,6 +384,8 @@
     "clearError": "清謬",
     "usageLimitAutoContinueAt": "將於 {{time}} 自續",
     "usageLimitAutoContinueCancel": "罷自續",
+    "networkRecoveryAutoContinue": "待網路復通後自續",
+    "networkRecoveryRemoteDeviceAutoContinue": "待裝置重連後自續",
     "noRetryContent": "無可重遣之內容，請清謬誤後重書。",
     "piImageInputUnsupported": "今 Pi 模型未啟圖之輸入。請轉至支圖之模型；若為自定模型，請於供方規制中啟“支援圖輸入”，然後新開 Pi 差事。",
     "codexResumeNotReady": "Codex 暫不能復此差事，請稍後再試",
@@ -412,7 +441,7 @@
       "handoffTitleEnglishSource": "交接之文——整理後遣予後續言談之上下文摘要，原文為英文（不入言談錄，唯示於此）"
     },
     "compact": {
-      "savedTokens": "省 {{tokens}} tokens",
+      "tokensBeforeAfter": "{{before}} → {{after}} tokens",
       "manual": "手壓",
       "auto": "自壓",
       "aria": "言談已壓"
@@ -426,6 +455,7 @@
       "failed": "復連未成",
       "neutral": "復連",
       "usageReset": "耗用已復，已自續",
+      "networkRecovered": "網路已復，已自續",
       "pending": "方復連…",
       "continuingWithProgress": "自動續行中（{{attempt}}/{{total}}）…",
       "pendingWithProgress": "方復連 {{attempt}}/{{total}}…",
@@ -470,7 +500,8 @@
         "failed": "{{plugin}} 未及回應，此差事用 {{model}}",
         "unavailable-route": "{{plugin}} 所擇之模型今不可用，此差事用 {{model}}"
       }
-    }
+    },
+    "goalNetworkResumed": "網路已復，續推目標"
   },
   "queuePresentation": {
     "panel": {

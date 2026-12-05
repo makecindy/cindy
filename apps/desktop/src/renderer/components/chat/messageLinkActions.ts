@@ -181,9 +181,11 @@ export async function openHtmlFileByPreference(
                 ? 'previewTooLarge'
                 : code === 'HTML_PREVIEW_UNSUPPORTED'
                   ? 'previewUnsupported'
-                  : code === 'NOT_FOUND'
-                    ? 'previewNotFound'
-                    : 'previewFailed';
+                  : code === 'PERMISSION_DENIED'
+                    ? 'forbidden'
+                    : code === 'NOT_FOUND'
+                      ? 'previewNotFound'
+                      : 'previewFailed';
       toast.error(t(`chat.remoteFile.${key}`));
     } finally {
       finished = true;

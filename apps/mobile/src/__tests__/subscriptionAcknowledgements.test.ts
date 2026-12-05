@@ -1,3 +1,4 @@
+import type { Topic } from '@cindy/device-link';
 import { startFocusedTopicSubscription } from '../device-link/focusedTopicSubscription';
 import { describe, expect, it, vi } from 'vitest';
 import {
@@ -94,22 +95,65 @@ it('shares a pending topic ACK without losing independently registered owners', 
   let finish!: (sent: boolean) => void;
   const ack = new Promise<boolean>(resolve => { finish = resolve; });
   const send = vi.fn(() => ack);
+  const acknowledge = vi.fn((topics: Topic[]) => {
+    markHeldRemoteTopicsSubscribed(table, registry, 'host', topics);
+  });
   const pending = Array.from({ length: 100 }, (_, i) => {
     registry.trackSubscribe(`owner-${i}`, 'host', ['session:lane']);
     return confirmTrackedSubscription({
       share: { scope, deviceId: 'host' },
       isCurrent: () => true, generation: () => String(table.generation('host', ['session:lane'])),
       missing: () => topicsMissingRemoteAck(table, 'host', ['session:lane']).filter(topic => registry.hasTopic('host', topic)),
-      send, acknowledge: topics => { markHeldRemoteTopicsSubscribed(table, registry, 'host', topics); },
+      send, acknowledge,
     });
   });
   try {
     expect(send).toHaveBeenCalledTimes(1);
     for (let i = 0; i < 99; i++) expect(registry.untrackSubscribe(`owner-${i}`, 'host')).toEqual([]);
     finish(true); await Promise.all(pending);
+    expect(acknowledge).toHaveBeenCalledTimes(1);
     expect(table.identity('host', ['session:lane'])).not.toBeNull();
     expect(registry.untrackSubscribe('owner-99', 'host')).toEqual(['session:lane']);
   } finally { finish(true); await Promise.all(pending); }
+});
+
+// Unit regression: deduplicating shared ACK callbacks must still let a remaining current
+// waiter acknowledge when the original initiator became non-current mid-flight.
+it('lets a remaining current waiter acknowledge once if the shared initiator is no longer current', async () => {
+  const scope = {};
+  let initiatorCurrent = true;
+  let finish!: (sent: boolean) => void;
+  const send = vi.fn(() => new Promise<boolean>(resolve => { finish = resolve; }));
+  const acknowledge = vi.fn();
+  const first = confirmTrackedSubscription({
+    share: { scope, deviceId: 'host' },
+    isCurrent: () => initiatorCurrent,
+    generation: () => '1',
+    missing: () => ['sessions'],
+    send,
+    acknowledge,
+  });
+  const second = confirmTrackedSubscription({
+    share: { scope, deviceId: 'host' },
+    isCurrent: () => true,
+    generation: () => '1',
+    missing: () => ['sessions'],
+    send,
+    acknowledge,
+  });
+  const third = confirmTrackedSubscription({
+    share: { scope, deviceId: 'host' },
+    isCurrent: () => true,
+    generation: () => '1',
+    missing: () => ['sessions'],
+    send,
+    acknowledge,
+  });
+  expect(send).toHaveBeenCalledTimes(1);
+  initiatorCurrent = false;
+  finish(true);
+  await Promise.all([first, second, third]);
+  expect(acknowledge).toHaveBeenCalledTimes(1);
 });
 
 it('retries a rejected shared topic ACK instead of retaining its failure', async () => {

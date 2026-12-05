@@ -34,10 +34,15 @@ import {
 } from '@cindy/slack-hook-protocol';
 import type { StreamingProcessRecord } from '@cindy/im';
 import {
+  appendTelegramGroupMarkdownSignature,
+  appendTelegramGroupPlainSignature,
   callWithTelegramRateLimitRetry,
   chunkTelegramSource,
   editTelegramHtmlWithFallback,
+  formatSharedBotMarkdownSignature,
+  formatSharedBotPlainSignature,
   markdownToTelegramHtml,
+  sanitizeSharedBotOwnerName,
   sendTelegramHtmlWithFallback,
   startTelegramTurnCarrier,
   type TelegramStreamingDeps,
@@ -61,6 +66,7 @@ export const TELEGRAM_DM_COMPLETION_EFFECT_ID = '5107584321108051014';
 const NO_REPLY = 'NO_REPLY';
 // 包含等待在途进度、终稿分段及清理。超时交回已有服务端出箱，不截短 retry_after
 // 后继续发请求；否则小时级限流会一直挡住 turn.end 和同一任务的下一轮。
+// 限流给出的等待本身就越过这个期限时不等满，立即交回（见 handBackIfOutlastsDeadline）。
 const CLIENT_FINAL_TIMEOUT_MS = 120_000;
 
 /** Telegram 完整应答后的 4xx(渠道错误码; 服务端自判的 RATE_LIMITED 也映射为 429)。 */
@@ -97,8 +103,12 @@ export interface OfficialTelegramTurnCarrierDeps {
   connectionId: string;
   requestId: string;
   externalKey: string;
-  /** 私聊 lane(终稿首段挂完成特效)。 */
+  /** 私聊 lane(终稿首段挂完成特效，且绝不拼接群聊归属署名)。 */
   directMessage: boolean;
+  /** 群聊共享 Bot 的绑定主人可读显示名（私聊忽略；拿不到或为裸 ID 时安全降级不署名）。 */
+  ownerName?: string | null;
+  /** 当前桌面界面语言（用于署名中英文文案，缺省按中文）。 */
+  locale?: string;
   /** 该连接**当前**的发送函数; 断线时 undefined。每次出站现取, 不缓存旧 socket。 */
   getSend: () => MsgOpSendFn | undefined;
   router: MsgOpResultRouter;
@@ -147,6 +157,34 @@ export function createOfficialTelegramTurnCarrier(
   const sleep = abortableSleep(abort.signal);
   const isLive = (): boolean => !closed && !turnStopped;
   const isProgressLive = (): boolean => isLive() && !progressStopped;
+  /** 终稿交接期限(epoch ms); 只在 publishFinal 期间非 null。 */
+  let finalDeadlineAt: number | null = null;
+  /** 正在限流退避的 op 各自的醒来时刻(epoch ms)。 */
+  const backoffWakeAt = new Set<number>();
+  /**
+   * 退避要等到交接期限之后才醒 = 本端这一轮注定发不出终稿。立刻关闭载体交回服务端
+   * (既有 turn.end 出箱), 不把期限等满: 等的那段时间里聊天里什么都没有, 同任务的
+   * 下一轮也一直排着。关闭即唤醒其余退避, 醒来后 isLive 复核为否, 不再发任何 op。
+   */
+  const handBackIfOutlastsDeadline = (wakeAt: number): boolean => {
+    if (finalDeadlineAt === null || closed || wakeAt < finalDeadlineAt) return false;
+    log.warn(
+      `telegram client final for ${requestId} rate limited past the handoff deadline (retry in ${wakeAt - Date.now()}ms); handing back to the server now`,
+    );
+    close();
+    return true;
+  };
+  /** 限流退避的等待: 记下醒来时刻, 终稿交接开始后据此判断是否值得等。 */
+  const backoffSleep = async (ms: number): Promise<void> => {
+    const wakeAt = Date.now() + ms;
+    if (handBackIfOutlastsDeadline(wakeAt)) return;
+    backoffWakeAt.add(wakeAt);
+    try {
+      await sleep(ms);
+    } finally {
+      backoffWakeAt.delete(wakeAt);
+    }
+  };
 
   /**
    * 回执未知的过程帧首个 send。服务端按 opId + 内容指纹去重, 所以下一次 send 必须
@@ -275,12 +313,23 @@ export function createOfficialTelegramTurnCarrier(
     part === 0 && deps.directMessage ? { effectId: TELEGRAM_DM_COMPLETION_EFFECT_ID } : {};
 
   const retry = <T>(call: () => Promise<T>, live: () => boolean = isLive): Promise<T> =>
-    callWithTelegramRateLimitRetry(call, { sleep, isLive: live });
+    callWithTelegramRateLimitRetry(call, { sleep: backoffSleep, isLive: live });
+
+  // 共享官方 Bot 群聊署名：仅群聊且拿到可读主人名时生效，私聊一律不加。
+  const groupOwner = deps.directMessage ? null : sanitizeSharedBotOwnerName(deps.ownerName);
+  const expectedMdSig = groupOwner ? formatSharedBotMarkdownSignature(groupOwner, deps.locale) : null;
+  const expectedPlainSig = groupOwner ? formatSharedBotPlainSignature(groupOwner, deps.locale) : null;
+  const signMarkdown = (markdown: string): string =>
+    groupOwner ? appendTelegramGroupMarkdownSignature(markdown, groupOwner, deps.locale) : markdown;
+  const signPlain = (text: string): string =>
+    groupOwner ? appendTelegramGroupPlainSignature(text, groupOwner, deps.locale) : text;
 
   const streamingDeps: TelegramStreamingDeps = {
     async send(markdown) {
-      const { html } = markdownToTelegramHtml(markdown);
-      const result = await sendTelegramHtmlWithFallback(html, markdown, (text, parseHtml) =>
+      const signedMarkdown = signMarkdown(markdown);
+      const { html } = markdownToTelegramHtml(signedMarkdown);
+      const plainFallback = signPlain(markdown);
+      const result = await sendTelegramHtmlWithFallback(html, plainFallback, (text, parseHtml) =>
         retry(
           () =>
             progressOp({ kind: 'send', text, tier: parseHtml ? 'html' : 'plain', silent: true }),
@@ -296,7 +345,7 @@ export function createOfficialTelegramTurnCarrier(
       return messageId;
     },
     async edit(messageId, markdown) {
-      const { html } = markdownToTelegramHtml(markdown);
+      const { html } = markdownToTelegramHtml(signMarkdown(markdown));
       await editTelegramHtmlWithFallback(html, async (text, parseHtml) => {
         await retry(
           () => progressOp({ kind: 'edit', messageId, text, tier: parseHtml ? 'html' : 'plain' }),
@@ -309,7 +358,12 @@ export function createOfficialTelegramTurnCarrier(
     },
     async sendFinalChunk(markdown, part) {
       const { html } = markdownToTelegramHtml(markdown);
-      const result = await sendTelegramHtmlWithFallback(html, markdown, (text, parseHtml) =>
+      // 末片已在 chunk() 末尾带上 Markdown 斜体署名；若 HTML 400 回落纯文本，去掉外层 `*`。
+      const plainFallback =
+        expectedMdSig && expectedPlainSig && markdown.endsWith(expectedMdSig)
+          ? `${markdown.slice(0, -expectedMdSig.length)}${expectedPlainSig}`
+          : markdown;
+      const result = await sendTelegramHtmlWithFallback(html, plainFallback, (text, parseHtml) =>
         retry(() =>
           finalOp(part, {
             kind: 'send',
@@ -325,9 +379,10 @@ export function createOfficialTelegramTurnCarrier(
       // Rich 是终稿的新消息; Telegram 完整应答后的任一 4xx(含退避重试后仍 429)= 这条
       // Rich 没有落地, 交给 finalize 回落 HTML —— 与个人 bot sendRichFinal 同一判据。
       // 拿不到应答 / 服务端自判拒绝码(无渠道错误码)必须抛出, 不能伪装成可安全降级。
+      const signedMarkdown = signMarkdown(markdown);
       try {
         const result = await retry(() =>
-          finalOp(0, { kind: 'send', text: markdown, tier: 'rich', ...effectFor(0) }),
+          finalOp(0, { kind: 'send', text: signedMarkdown, tier: 'rich', ...effectFor(0) }),
         );
         return messageIdOf(result, 'rich final');
       } catch (err) {
@@ -337,7 +392,14 @@ export function createOfficialTelegramTurnCarrier(
     },
     // 官方终稿的受管图片已由 runner 收成附件、正文里的引用已剥掉: 这里不会有图片
     // 引用; 带附件的轮次整轮交回服务端, 不走本端发布。
-    chunk: chunkTelegramSource,
+    // 长消息分片时只在最后一条分片末尾加一次署名，不每片重复。
+    chunk: (text) => {
+      const chunks = chunkTelegramSource(text);
+      if (!groupOwner || chunks.length === 0) return chunks;
+      const lastIndex = chunks.length - 1;
+      chunks[lastIndex] = signMarkdown(chunks[lastIndex]!);
+      return chunks;
+    },
     extractImageUrls: () => [],
     uploadImages: async () => {
       throw new Error('official telegram finals with attachments are published by the server');
@@ -345,12 +407,12 @@ export function createOfficialTelegramTurnCarrier(
   };
   const carrier = startTelegramTurnCarrier(streamingDeps);
 
-  const close = (): void => {
+  function close(): void {
     if (closed) return;
     closed = true;
     abort.abort();
     carrier.close();
-  };
+  }
 
   return {
     update(markdown) {
@@ -367,6 +429,9 @@ export function createOfficialTelegramTurnCarrier(
         close();
         return false;
       }
+      finalDeadlineAt = Date.now() + CLIENT_FINAL_TIMEOUT_MS;
+      // 在途进度已经在等一段越过期限的退避: 终稿排在它后面, 同样不必等满。
+      if ([...backoffWakeAt].some(handBackIfOutlastsDeadline)) return false;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const deadline = new Promise<boolean>((resolve) => {
         timer = setTimeout(() => {

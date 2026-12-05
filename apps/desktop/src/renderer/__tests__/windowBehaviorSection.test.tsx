@@ -265,6 +265,32 @@ describe('WindowBehaviorSection close behavior', () => {
     expect(screen.queryByText('settings.windowBehavior.macRestartNote')).toBeNull();
   });
 
+  // 依据：B6 要求 Linux 检测到 StatusNotifierWatcher 后提供托盘配额卡片开关且使用 Linux 专属文案，未检测到时隐藏。
+  // 覆盖缺口：已有 Linux 用例未覆盖 menubar.available=true 时的开关文案。最小失败输入：Linux 下 getMenubarState 返回 available=true。
+  // tier: unit (jsdom)。
+  it('shows Linux tray quota card toggle only when StatusNotifierWatcher tray panel is available', async () => {
+    installWindowBehaviorApi('linux');
+    const { windowBehavior } = window.electronAPI;
+    windowBehavior.getMenubarState = vi.fn().mockResolvedValue({ available: true, enabled: true });
+    windowBehavior.setMenubarEnabled = vi.fn(async (enabled) => ({ available: true, enabled }));
+
+    render(<WindowBehaviorSection />);
+
+    const card = await screen.findByRole('switch', {
+      name: windowBehaviorSettings.linuxTrayCardLabel.titleKey,
+    });
+    expect(card.getAttribute('aria-checked')).toBe('true');
+    expect(
+      screen.queryByRole('switch', { name: windowBehaviorSettings.menubarLabel.titleKey }),
+    ).toBeNull();
+    expect(
+      screen.queryByRole('switch', { name: windowBehaviorSettings.trayCardLabel.titleKey }),
+    ).toBeNull();
+    fireEvent.click(card);
+    await waitFor(() => expect(card.getAttribute('aria-checked')).toBe('false'));
+    expect(windowBehavior.setMenubarEnabled).toHaveBeenCalledWith(false);
+  });
+
   it('keeps tray and quit on Windows', async () => {
     const api = installWindowBehaviorApi('win32');
     // Unit regression for #11277: exercise the searchable Windows hover-card switch.

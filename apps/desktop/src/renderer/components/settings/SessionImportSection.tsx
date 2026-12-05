@@ -70,8 +70,11 @@ import { SessionShareImportWizard } from './SessionShareImportWizard';
 import { SettingsPageHeader } from '@/components/ui/settings-rows';
 
 const MB = 1024 * 1024;
+const DAY_MS = 24 * 60 * 60 * 1000;
 /** 结果里「可以继续」超过这么多条时折叠成一行。 */
 const READY_COLLAPSE_AT = 8;
+
+type TimeRangeFilter = 'all' | '7d' | '30d';
 
 const HARNESS_LABEL: Record<NativeHarness, string> = { cc: 'Claude Code', codex: 'Codex', pi: 'Pi' };
 
@@ -176,6 +179,7 @@ export function SessionImportSection() {
   const [scanFailed, setScanFailed] = useState(false);
   const [job, setJob] = useState<ImportJobView | null>(null);
   const [source, setSource] = useState<ImportSourceId | 'all'>('all');
+  const [timeRange, setTimeRange] = useState<TimeRangeFilter>('all');
   const [query, setQuery] = useState('');
   const [shownHidden, setShownHidden] = useState<Set<HiddenCategory>>(() => new Set());
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
@@ -255,19 +259,30 @@ export function SessionImportSection() {
 
   const visible = useMemo(() => {
     const kw = query.trim().toLowerCase();
+    const cutoff = timeRange === '7d' ? Date.now() - 7 * DAY_MS : timeRange === '30d' ? Date.now() - 30 * DAY_MS : 0;
     return listable.filter((c) => {
       if (source !== 'all' && c.source !== source) return false;
+      if (cutoff > 0 && c.updatedAt < cutoff) return false;
       if (projectKey && (c.dialogue || c.groupKey !== projectKey)) return false;
       if (!kw) return true;
       return c.title.toLowerCase().includes(kw) || c.groupName.toLowerCase().includes(kw)
         || (c.groupPath ?? '').toLowerCase().includes(kw);
     });
-  }, [listable, projectKey, query, source]);
+  }, [listable, projectKey, query, source, timeRange]);
 
   const groups = useMemo(() => buildGroups(visible), [visible]);
   const openGroups = useMemo(() => open ?? new Set(groups.slice(0, 1).map((g) => g.key)), [groups, open]);
 
   const selectable = useMemo(() => visible.filter((c) => !c.unsupportedVersion), [visible]);
+  const recent7dKeys = useMemo(() => {
+    const cutoff = Date.now() - 7 * DAY_MS;
+    return selectable.filter((c) => c.updatedAt >= cutoff).map((c) => c.key);
+  }, [selectable]);
+  const existingDirKeys = useMemo(
+    () => selectable.filter((c) => !c.missingDir).map((c) => c.key),
+    [selectable],
+  );
+  const hasMissingDirSelectable = selectable.length > existingDirKeys.length && existingDirKeys.length > 0;
   const byKey = useMemo(() => new Map((scan?.candidates ?? []).map((c) => [c.key, c])), [scan]);
   const selectedList = useMemo(() => [...selected].map((k) => byKey.get(k)).filter((c): c is ImportCandidate => !!c), [byKey, selected]);
   const selectedBytes = useMemo(() => selectedList.reduce((acc, c) => acc + c.sizeBytes, 0), [selectedList]);
@@ -362,6 +377,7 @@ export function SessionImportSection() {
       <>
         <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-[var(--settings-input-border)] px-4 py-3">
           <SourceFilter value={source} counts={sourceCounts} total={listable.length} onChange={setSource} />
+          <TimeRangeSelect value={timeRange} onChange={setTimeRange} />
           <SearchInput
             className="w-[240px] min-w-0"
             value={query}
@@ -410,15 +426,41 @@ export function SessionImportSection() {
             </div>
           ) : (
             <>
-              <label className="flex h-9 w-full cursor-pointer items-center gap-2.5 border-b border-[var(--settings-input-border)] px-4 text-12 font-medium text-[var(--text-secondary)] select-none">
-                <Checkbox
-                  data-settings-search-action="Select every importable task in the session import list"
-                  checked={allState === 'on'}
-                  indeterminate={allState === 'mixed'}
-                  onChange={() => toggleKeys(selectable.map((c) => c.key), allState !== 'on')}
-                />
-                {t('settings.sessionImport.selectAll')}
-              </label>
+              <div className="flex min-h-9 w-full flex-wrap items-center justify-between gap-2 border-b border-[var(--settings-input-border)] px-4 py-1 text-12 font-medium text-[var(--text-secondary)] select-none">
+                <label className="flex cursor-pointer items-center gap-2.5">
+                  <Checkbox
+                    data-settings-search-action="Select every importable task in the session import list"
+                    checked={allState === 'on'}
+                    indeterminate={allState === 'mixed'}
+                    onChange={() => toggleKeys(selectable.map((c) => c.key), allState !== 'on')}
+                  />
+                  {t('settings.sessionImport.selectAll')}
+                </label>
+                {(recent7dKeys.length > 0 || hasMissingDirSelectable) && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {recent7dKeys.length > 0 && (
+                      <button
+                        type="button"
+                        data-settings-search-action="Select only importable tasks updated in the last 7 days"
+                        onClick={() => setSelected(new Set(recent7dKeys))}
+                        className="rounded-full bg-[var(--surface-chip)] px-2.5 py-0.5 text-12 font-normal text-[var(--text-secondary)] transition-colors hover:bg-[var(--settings-menu-bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        {t('settings.sessionImport.quickSelect7d', { count: recent7dKeys.length })}
+                      </button>
+                    )}
+                    {hasMissingDirSelectable && (
+                      <button
+                        type="button"
+                        data-settings-search-action="Select only importable tasks whose original folder still exists"
+                        onClick={() => setSelected(new Set(existingDirKeys))}
+                        className="rounded-full bg-[var(--surface-chip)] px-2.5 py-0.5 text-12 font-normal text-[var(--text-secondary)] transition-colors hover:bg-[var(--settings-menu-bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        {t('settings.sessionImport.quickSelectExistingDir')}
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
               {groups.map((g, i) => (
                 <ImportGroup
                   key={g.key}
@@ -480,7 +522,9 @@ export function SessionImportSection() {
                   onClick={() => void runScan(true)}
                   className="w-9 px-0"
                 >
-                  <RefreshCw size={15} className={cn(scanning && 'animate-spin')} />
+                  <span className={cn('inline-flex', scanning && 'animate-spin')}>
+                    <RefreshCw size={15} />
+                  </span>
                 </Button>
               </Tip>
             </div>
@@ -548,6 +592,31 @@ function SourceFilter({
   );
 }
 
+function TimeRangeSelect({
+  value,
+  onChange,
+}: {
+  value: TimeRangeFilter;
+  onChange: (value: TimeRangeFilter) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <Select
+      data-settings-search-action="Filters the importable task list by time range"
+      label={t('settings.sessionImport.timeRangeAria')}
+      value={value}
+      size="compact"
+      width="sm"
+      options={[
+        { value: 'all', label: t('settings.sessionImport.timeRangeAll') },
+        { value: '7d', label: t('settings.sessionImport.timeRange7d') },
+        { value: '30d', label: t('settings.sessionImport.timeRange30d') },
+      ]}
+      onValueChange={(next) => onChange(next as TimeRangeFilter)}
+    />
+  );
+}
+
 function HiddenMenu({
   scan,
   total,
@@ -587,8 +656,9 @@ function HiddenMenu({
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
         <button
+          data-settings-search-action="Open the hidden task counts and filters for this session import scan"
           type="button"
-          className="inline-flex h-7 items-center gap-1.5 rounded-full px-2 text-12 text-[var(--text-tertiary)] select-none hover:bg-[var(--settings-menu-bg-hover)] hover:text-[var(--text-secondary)]"
+          className="inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-full px-2 text-12 text-[var(--text-tertiary)] select-none hover:bg-[var(--settings-menu-bg-hover)] hover:text-[var(--text-secondary)] [&_svg]:shrink-0"
         >
           <EyeOff size={14} aria-hidden />
           <span className="tabular-nums">{t('settings.sessionImport.hiddenCount', { count: total })}</span>
@@ -784,7 +854,7 @@ function EmptyState({ onRescan, scanning }: { onRescan: () => void; scanning: bo
     <div className="flex flex-1 flex-col items-center justify-center gap-4 px-6 py-10 text-center">
       <p className="text-14 font-medium leading-[1.43] text-[var(--text-primary)]">{t('settings.sessionImport.emptyTitle')}</p>
       <p className="max-w-[440px] text-13 leading-[1.5] text-[var(--text-secondary)]">{t('settings.sessionImport.emptyDescription')}</p>
-      <div className="mt-1 grid grid-cols-[repeat(3,max-content)] justify-center gap-x-8 gap-y-2.5">
+      <div className="mt-1 grid grid-cols-[repeat(3,max-content)] justify-center gap-x-6 gap-y-2.5 sm:grid-cols-[repeat(4,max-content)]">
         {IMPORT_SOURCE_IDS.map((id) => (
           <div key={id} className="flex items-center gap-2 whitespace-nowrap text-13 leading-[1.38] text-[var(--text-secondary)]">
             <ImportSourceMark source={id} size={16} />
@@ -1004,7 +1074,10 @@ function JobRow({
     line = t('settings.sessionImport.result.cancelled');
   } else {
     icon = <CircleCheck size={14} className="text-[var(--status-success)]" aria-hidden />;
-    const harness = HARNESS_LABEL[item.harness ?? 'cc'];
+    const harness =
+      item.harnessLabel
+      || (item.harness && item.harness !== 'acp' ? HARNESS_LABEL[item.harness] : null)
+      || 'Claude Code';
     line = item.mode === 'native'
       ? t('settings.sessionImport.result.readyNative', { harness })
       : t('settings.sessionImport.result.readyHandoff', { harness });

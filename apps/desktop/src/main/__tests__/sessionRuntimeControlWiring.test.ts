@@ -34,6 +34,9 @@ const registerSource = readFileSync(resolve(mainRoot, 'maker-ipc/register.ts'), 
   /\r\n?/g,
   '\n',
 );
+const hostRuntimeSelectionSource = readFileSync(
+  resolve(mainRoot, '../../../host/src/agent/runtime-selection.ts'), 'utf8',
+).replace(/\r\n?/g, '\n');
 const runtimePluginTaskBindingsSource = readFileSync(
   resolve(mainRoot, 'maker-ipc/runtimePluginTaskBindings.ts'), 'utf8',
 ).replace(/\r\n?/g, '\n');
@@ -319,7 +322,7 @@ describe.each([
     const bindings = { sessionService: { update: h.persist }, window: { electronAPI: { maker: {
       setEffort: h.run, setFastMode: h.run,
     } } }, log: { warn: vi.fn() }, getStickySessionDeviceId: () => undefined, setState: vi.fn(),
-      activeModel: undefined, fastMode: false, onEffortDidChange: vi.fn() };
+      activeModel: undefined, fastMode: false, onEffortDidChange: vi.fn(), isPendingManagedRoute: false };
     if (field === 'fastMode') await compile(fastSetter.getText(rendererStoreAst), bindings)('archived-task', true);
     else {
       const coordinator = createEffortChangeCoordinator();
@@ -1154,7 +1157,7 @@ describe('session runtime control wiring', () => {
 
   it('stages user routes before every runtime mutation and prevents remote persistence of the source route', () => {
     const body = setModelSource();
-    const stage = body.indexOf('agentSwitchPending.set(sessionId, intent)');
+    const stage = body.search(/agentSwitchPending\.set\(sessionId, intent, \{\s*beforeMutation: internalOptions\.beforeMutation, assertSelectionCurrent: assertRuntimeOwnerCurrent,?\s*\}\)/);
     expect(stage).toBeGreaterThan(body.indexOf('assertModelRouteUsable('));
     expect(stage).toBeGreaterThan(body.indexOf('resolveSessionRuntimeAxes('));
     expect(stage).toBeLessThan(body.indexOf('prepareModelWindowSwitch('));
@@ -1225,6 +1228,15 @@ describe('session runtime control wiring', () => {
     expect(body).not.toContain('prepareNativeSessionRecovery(');
     expect(body).toContain('codexAuthInjection: getCodexProxyAuthInjectionState()');
     expect(body).toContain('confirmedTargetPressure:');
+    // Saved automation routes accept the documented smaller-window handoff;
+    // Agent catalog refreshes must still request confirmation.
+    expect(body).toContain('internalOptions.applyingUnattendedSelection === true && localWindowRebuild');
+    expect(body.match(/\| unattendedWindowRebuild \|\|/g)).toHaveLength(2);
+    // Node Host uses the same scheduler port; dropping this internal option there
+    // would reintroduce the unattended confirmation failure on the Host path.
+    expect(hostRuntimeSelectionSource).toContain(
+      "...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),",
+    );
     expect(body).toContain('internalOptions.applyingUserSelectionOnSend === true');
     expect(body).toContain('if (atomicSelection.effort !== null)');
     // The agent switch deps' selectSameAgentModel (register.ts binds it from this file).

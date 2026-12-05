@@ -129,6 +129,12 @@ export const sessions = sqliteTable(
   {
     id: text('id').primaryKey(),
     title: text('title').notNull().default('New Maker'),
+    /**
+     * 标题来源：'default' = 草稿占位，'auto' = 首轮自动起名或 mode='auto' 自动改名，
+     * 'user' = 用户显式改名（侧边栏重命名、远程改名、批量改名或显式 set_current_session_title）。
+     * NULL 表示迁移前的历史行。宿主在 mode='auto' 自动改名时以本列与标签联合守门。
+     */
+    titleSource: text('title_source', { enum: ['default', 'auto', 'user'] }),
     workingDir: text('working_dir'),
     /** Explicit project membership; null retains the legacy cwd-based grouping. */
     projectDir: text('project_dir'),
@@ -187,6 +193,12 @@ export const sessions = sqliteTable(
     snoozedUntil: integer('snoozed_until'), // unix ms; presentation only
     snoozedAt: integer('snoozed_at'), // host time of the explicit snooze
     archivedAt: integer('archived_at'), // host time of the explicit archive (unix ms)
+    /**
+     * Host time (unix ms) of the last inbox Done on a task that stays open (active automation or
+     * pin). Until the list activity clock passes it, the task stays out of Pending; reading alone
+     * never settles it. NULL = never handled since the task was created.
+     */
+    inboxHandledAt: integer('inbox_handled_at'),
     /**
      * 后台隐藏时刻（unix ms）。非 NULL = 插件以 `agent.hiddenTasks` 声明创建或切换为
      * 隐藏的后台任务：不进入任务列表、搜索、未结束提示与新任务通知；用户仍可在插件
@@ -262,6 +274,12 @@ export const sessions = sqliteTable(
      * 进入桌面 sidebar；feishu 仍由飞书模块独立查询，不混进桌面主列表。
      */
     source: text('source', { enum: SESSION_SOURCES }).notNull().default('desktop'),
+    /**
+     * 外部 IM 渠道标识（仅对 sessions.source 自身不足以表达 IM 来源的任务持久化，
+     * 例如保持 source='desktop' 的官方 Slack hook，或 source='plugin' 的 IM 插件任务）。
+     * 数据库瘦身清空 messages 后仍保留该字段，确保 IM 分组与隐藏不退化。
+     */
+    imChannel: text('im_channel'),
     /** Display an Orca lead as an independent task while retaining its side-chat provenance. */
     sideChatPromoted: integer('side_chat_promoted', { mode: 'boolean' }).notNull().default(false),
     sideChatClosePending: integer('side_chat_close_pending', { mode: 'boolean' }).notNull().default(false),
@@ -818,6 +836,13 @@ export const orcaTeams = sqliteTable(
     status: text('status', { enum: ['active', 'completed', 'cancelled', 'failed'] })
       .notNull()
       .default('active'),
+    /**
+     * 团队创建时显式指定的 Worker 权限（仅 `auto` / `bypassPermissions`）。
+     * null = 团队未显式选择，按 Lead 权限与已保存偏好解析；老团队不回填。
+     */
+    workerPermissionMode: text('worker_permission_mode', {
+      enum: ['auto', 'bypassPermissions'],
+    }),
     completedAt: integer('completed_at'),
     createdAt: integer('created_at').notNull(),
     updatedAt: integer('updated_at').notNull(),
@@ -1687,6 +1712,10 @@ export const sessionGoals = sqliteTable(
     noProgressStreak: integer('no_progress_streak').notNull().default(0),
     /** usageLimited 时记录的限额重置时刻(unix ms);到点自动续跑。其它状态为 null。 */
     usageResetAt: integer('usage_reset_at'),
+    /** 断网恢复预算的首次失败时刻(unix ms)；仅在断网等待期间非 null，跨重启保留。 */
+    networkFirstFailedAt: integer('network_first_failed_at'),
+    /** 断网恢复期间已确认联网后仍失败的次数；有进展或手动恢复时清零，跨重启保留。 */
+    networkOnlineAttempts: integer('network_online_attempts').notNull().default(0),
     lastReason: text('last_reason'),
     /** 'acp' = 插件引擎任务的目标(2026-11-25；列无 CHECK 约束，只放宽 TS 枚举，无需迁移)。 */
     agentKind: text('agent_kind', { enum: ['claude-code', 'codex', 'pi', 'acp'] }).notNull(),

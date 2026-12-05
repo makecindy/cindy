@@ -29,15 +29,26 @@ export interface SessionCreatedBroadcastOptions {
    * 导入历史归档会话或迁移含归档子任务的团队），renderer 需同步重拉 `archived` 桶。
    */
   includeArchived?: boolean;
+  /**
+   * 为 true 时表示该任务因静默消息新建（`send_to_session(create, silent: true)`），
+   * renderer 在列表重拉前先把该 session 标为静默待归档，避免首帧闪进 TaskInbox「待处理」。
+   */
+  silentPendingArchive?: boolean;
 }
 
 export function emitSessionCreated(
   sessionId: string,
   options?: SessionCreatedBroadcastOptions,
 ): void {
-  const payload = options?.includeArchived
-    ? { sessionId, includeArchived: true }
-    : { sessionId };
+  const payload: {
+    sessionId: string;
+    includeArchived?: true;
+    silentPendingArchive?: true;
+  } = {
+    sessionId,
+    ...(options?.includeArchived ? { includeArchived: true as const } : {}),
+    ...(options?.silentPendingArchive ? { silentPendingArchive: true as const } : {}),
+  };
   // 未发送任务只在本机可见；转正时会再通知一次。
   if (!isProvisionalSession(sessionId)) tapWindowBroadcast('local-db:sessions:created', payload);
   for (const win of BrowserWindow.getAllWindows()) {

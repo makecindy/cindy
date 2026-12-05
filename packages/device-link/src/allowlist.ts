@@ -30,7 +30,13 @@ import { MACHINE_STATUS_CHANNEL } from './machineStatus.js';
 import { AGENT_NET_SWITCH_CHANNEL, AGENT_NET_SWITCH_TIMEOUT_MS } from './agentNetSwitch.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
 import { PEER_APP_UPDATE_CHANNEL, PEER_APP_UPDATE_TIMEOUT_MS } from './peerAppUpdate.js';
+import {
+  DEVICE_REMOTE_SETTINGS_CHANNEL,
+  DEVICE_REMOTE_SETTINGS_TIMEOUT_MS,
+} from './deviceRemoteSettings.js';
+import { WOL_WAKE_CHANNEL, WOL_WAKE_TIMEOUT_MS } from './wol.js';
 import { DL_VOICE_CALL_CHANNEL } from './voiceCall.js';
+import { DL_REMOTE_TERMINAL_CHANNEL } from './remoteTerminal.js';
 import { PROVIDER_GROUP_CHANGED_CHANNEL, PROVIDER_GROUP_REMOTE_CHANNEL } from './providerGroup.js';
 import { REMOTE_AGENT_CHANNEL } from './remoteAgent.js';
 import {
@@ -266,6 +272,7 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'maker:input:set-expanded',
   'maker:input:set-interaction-lock',
   'maker:input:set-edit-lock',
+  'maker:input:set-hold',
   'maker:input:clear-session',
   // device-link:auth error 重试失败/放弃时控制端调此补落被控端 DB;被控端 main 执行无 sender 依赖。
   'maker:persist-turn-error-deferred',
@@ -491,6 +498,17 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   // 仍然永不放行。被控端 dispatch 拦截执行，只给同账号电脑(共享任务访客与供应商分享受邀者再拒一次)。
   // 老版本无 handler → CHANNEL_NOT_ALLOWED，卡片不显示更新图标。
   PEER_APP_UPDATE_CHANNEL,
+  // 远程读写同账号电脑的 Cindy 设置（通用、个性化、供应商、IM 机器人、工具、存储等）：复用既有
+  // host-settings 修订号/操作日志与 management 票据模型，被控端 dispatch 拦截执行，只给同账号电脑
+  // （共享任务访客与供应商分享受邀者返回 CHANNEL_NOT_ALLOWED）。老版本无 handler → CHANNEL_NOT_ALLOWED，
+  // 控制端降级只展示既有可用页签（定时任务、插件与技能）。
+  DEVICE_REMOTE_SETTINGS_CHANNEL,
+  // 同局域网 Cindy 代理 WOL 远程唤醒与可选电源闭环（被控端 dispatch 拦截执行，不落 ipcMain handler）：
+  // 仅同账号设备可用，共享任务访客与供应商分享受邀者在 dispatch 拒绝并返回 CHANNEL_NOT_ALLOWED；
+  // 代理端只接受当前账号已登记且已缓存合法单播 MAC、处于同一私有 IPv4 子网的 targetDeviceId，
+  // 禁止向任意未知 MAC 广播，内置频控；远程休眠/重启默认关闭，须由目标电脑显式开启。
+  // 旧代理端无 handler → CHANNEL_NOT_ALLOWED，控制端明确提示升级代理端 Cindy。
+  WOL_WAKE_CHANNEL,
   // 远程 Agent(被控端 dispatch 拦截执行，不落 ipcMain handler)：在被控端用它自己的登录与
   // 供应商运行 Agent，文件、命令与 Cindy 工具回到控制端执行。准入同 fs:list-dir 的论证：
   // 同账号 + 被控端显式打开远程控制时，控制端本就能驱动被控端的 Agent；不进共享任务白名单。
@@ -515,6 +533,10 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   // 仅同账号本人；共享任务访客与供应商分享受邀者由 dispatch 拒绝；老被控端回
   // CHANNEL_NOT_ALLOWED，手机据此提示升级电脑版。
   DL_VOICE_CALL_CHANNEL,
+  // 手机端原生轻量远程终端(被控端 dispatch 拦截执行，不落通用 terminal:* ipcMain)。
+  // 仅同账号本人且被控电脑显式开启「允许远程终端」与「允许远程控制」开关；共享任务访客与
+  // 供应商分享受邀者由 dispatch 拒绝；老被控端回 CHANNEL_NOT_ALLOWED，手机提示升级电脑版。
+  DL_REMOTE_TERMINAL_CHANNEL,
 ];
 
 /**
@@ -883,6 +905,7 @@ export const REMOTE_REVIEW_EXTERNAL_INPUT_CHANNELS: ReadonlySet<string> = new Se
   'maker:input:set-expanded',
   'maker:input:set-interaction-lock',
   'maker:input:set-edit-lock',
+  'maker:input:set-hold',
   'maker:input:clear-session',
 ]);
 
@@ -1090,6 +1113,8 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   [SETUP_TRANSFER_CHANNEL]: SETUP_TRANSFER_TIMEOUT_MS,
   [AGENT_NET_SWITCH_CHANNEL]: AGENT_NET_SWITCH_TIMEOUT_MS,
   [PEER_APP_UPDATE_CHANNEL]: PEER_APP_UPDATE_TIMEOUT_MS,
+  [DEVICE_REMOTE_SETTINGS_CHANNEL]: DEVICE_REMOTE_SETTINGS_TIMEOUT_MS,
+  [WOL_WAKE_CHANNEL]: WOL_WAKE_TIMEOUT_MS,
   // listing tier 轻量 DB 读:毫秒级查询,12s 仍等不到只能是链路问题,快速失败喂给熔断器。
   // 12s 同时覆盖被控端冷启动 DB 迁移的常见时长(那类失败是快速返回的 DbClient not ready,
   // 不吃满超时),不会误伤首拉重试。

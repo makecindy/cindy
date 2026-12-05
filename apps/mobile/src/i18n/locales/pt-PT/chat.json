@@ -1,4 +1,13 @@
 {
+  "routeRecovery": {
+    "retrying": "A tentar novamente",
+    "retryCurrentSource": "A tentar novamente com a origem atual",
+    "sourceSwitched": "Mudou para outra fonte",
+    "tryAnotherSource": "A tentar outra origem…",
+    "retryRecord": "Nova tentativa automática",
+    "retrySucceeded": "Nova tentativa automática bem-sucedida",
+    "retryFailed": "Falha na nova tentativa automática"
+  },
   "imageDelivery": {
     "stored": "Imagem entregue",
     "failed": "Não foi possível entregar a imagem. Tente transferir novamente a imagem existente.",
@@ -182,7 +191,19 @@
   "workGroup": {
     "working": "A processar…",
     "worked": "Trabalhou durante {{duration}}",
-    "workDetails": "Detalhes do trabalho"
+    "workDetails": "Detalhes do trabalho",
+    "rhythm": {
+      "steps_one": "{{count}} passo",
+      "steps_many": "{{count}} passos",
+      "steps_other": "{{count}} passos",
+      "kind": {
+        "thinking": "Reflexão",
+        "looking": "Consulta",
+        "acting": "Execução",
+        "editing": "Edição",
+        "failed": "Falhas"
+      }
+    }
   },
   "teammateProcess": {
     "retry": "Tentar novamente",
@@ -240,6 +261,7 @@
     "limitedUntil": "A conta de subscrição desta tarefa atingiu o limite de utilização. Reposição prevista: {{resetAt}}. Aguarda até lá ou escolhe outra origem de modelos.",
     "loginRequired": "A conta de subscrição desta tarefa requer um novo início de sessão. Inicia sessão no computador que executa a tarefa e tenta novamente.",
     "verificationRequired": "A conta Google desta tarefa precisa de ser verificada. Inicia sessão no Google com essa conta num navegador, conclui a verificação e tenta novamente. Também podes mudar para outra conta nas definições do fornecedor de modelos.",
+    "licenseRequired": "A conta Google desta tarefa não tem licença para este serviço. Se for uma conta de trabalho ou escola, pede ao administrador que te atribua uma licença. Se for uma conta pessoal, atualiza o Antigravity para a versão mais recente, inicia sessão novamente e tenta outra vez. Também podes mudar para outra conta nas definições do fornecedor de modelos.",
     "signingIn": "O início de sessão na conta de subscrição desta tarefa está em curso. Tenta novamente quando terminar.",
     "unavailable": "A conta de subscrição atribuída a esta tarefa não pode ser utilizada neste pedido. Verifica a conta nas definições do fornecedor de modelos no computador que executa a tarefa ou escolhe outra origem de modelos.",
     "legacy": "A conta de subscrição atribuída a esta tarefa não está disponível. Verifica o início de sessão e a utilização no computador que executa a tarefa ou escolhe outra origem de modelos. A conta não muda automaticamente."

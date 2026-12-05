@@ -11,6 +11,7 @@ import { parseSubscriptionPoolScheduling } from '../../../shared/subscriptionAcc
 import type { ProviderGroupBinding } from '../bindings.desktop';
 import type { DeviceLinkDeviceView } from '../../../shared/deviceLinkIpc';
 import { createProviderGroupDirectory, type ProviderGroupDirectory, type ResolvedProviderGroupMember } from '../directory';
+import { createProviderGroupExternalLoad } from '../externalLoad';
 import { createProviderGroupRouter, PROVIDER_GROUP_PICK_QUICK_MS, type ProviderGroupRouterDeps } from '../router';
 import { SHARED_GROUP_STATUS_CAPS_CACHE_MS, SHARED_GROUP_STATUS_TIMEOUT_MS } from '../sharedStatus';
 // The full @cindy/device-link barrel is not under test here. The reachable
@@ -131,14 +132,45 @@ describe('subscription pools within a group', () => {
     expect(keyOf(await pick())).toBe(remote.key);
   });
 
+  // PR #15216: a preview for a locally recovered pool must not reuse a zero-account result.
+  // Prior preview coverage only verified reusing healthy facts; no clock advance or dispatch. Tier: unit.
+  it('sees a recovered local subscription pool on the next preview', async () => {
+    let accounts = 0;
+    const router = harness({}, {}, [], { ...config, members: [LOCAL] }, {
+      readPoolScheduling: async () => summary(accounts, 0),
+    });
+    const input = { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL, localTask: true, preview: true } as const;
+    expect((await router.pick(input)).kind).toBe('unavailable');
+    accounts = 1;
+    expect(await router.pick(input)).toMatchObject({ kind: 'member', member: { key: 'local' } });
+  });
+
+  // PR #15216: remote account-change invalidation releases a negative preview for that
+  // computer only. A repeat preview before the change must still reuse the remote read. Tier: unit.
+  it('refreshes only the remote pool whose account facts were invalidated', async () => {
+    const other = member('another-remote', 'device', 'mac-second');
+    let accounts = 0;
+    const readPoolScheduling = vi.fn(async (m: ProviderGroupMember) => summary(m.key === remote.key ? accounts : 0, 0));
+    const router = harness({}, {}, [], { ...config, members: [remote, other] }, { readPoolScheduling });
+    const input = { providerId: 'anthropic', agentKind: 'claude-code', model: MODEL, localTask: true, preview: true } as const;
+    expect((await router.pick(input)).kind).toBe('unavailable');
+    accounts = 1;
+    expect((await router.pick(input)).kind).toBe('unavailable');
+    expect(readPoolScheduling).toHaveBeenCalledTimes(2);
+    router.invalidatePreviewSchedules({ agentDeviceId: remote.agentDeviceId!, providerIds: [remote.providerId] });
+    expect(await router.pick(input)).toMatchObject({ kind: 'member', member: { key: remote.key } });
+    expect(readPoolScheduling).toHaveBeenCalledTimes(3);
+  });
+
   it('counts concurrent provisional picks even when a busy sibling hides them in the pool total', async () => {
     const router = harness({ local: 4, [remote.key]: 3 }, {}, [], config, {
       readPoolScheduling: async m => m.kind === 'local' ? summary(2, 0, 4) : summary(1, 3),
     });
     const picks = await Promise.all(Array.from({ length: 5 }, (_, i) => router.pick({ providerId: 'anthropic',
       agentKind: 'claude-code', model: MODEL, localTask: true, reserveFor: `pending-${i}` })));
+    // 第 4 次选择时 local 与 remote 的 selectionRunning 同为 3，平局轮转到 remote，第 5 次再回到 local。
     expect(picks.map(pick => pick.kind === 'member' ? pick.member.key : null))
-      .toEqual(['local', 'local', 'local', 'local', remote.key]);
+      .toEqual(['local', 'local', 'local', remote.key, 'local']);
   });
 
   // PR #10910 review: localTask selects a remote executor with owner privileges,
@@ -739,5 +771,69 @@ describe('group pick source budget', () => {
   it('does not assign a new task to a member whose source budget has expired', async () => {
     await expect(continuityRouter(0).pick({ providerId: 'anthropic', agentKind: 'claude-code', model: MODEL }))
       .resolves.toMatchObject({ kind: 'unavailable' });
+  });
+});
+
+describe('balanced tie-breaking across equivalent computers under expiring', () => {
+  const input = { providerId: 'anthropic', agentKind: 'claude-code' as const, model: MODEL, localTask: true as const };
+
+  it('distributes sequential running=0 picks across equivalent computers without pinning local, while keeping preview pure and order strict', async () => {
+    const config: ProviderGroupConfig = { strategy: 'expiring', autoSwitch: true, members: [LOCAL, SHARE_A, SHARE_B] };
+    const router = harness({}, {}, [], config);
+    const keyOf = async (preview?: true) => {
+      const picked = await router.pick(preview ? { ...input, preview } : input);
+      return picked.kind === 'member' ? picked.member.key : null;
+    };
+    const sequence: Array<string | null> = [];
+    for (let i = 0; i < 6; i += 1) {
+      const predicted = await keyOf(true);
+      const actual = await keyOf();
+      expect(actual).toBe(predicted);
+      sequence.push(actual);
+    }
+    expect(sequence).toEqual([LOCAL.key, SHARE_A.key, SHARE_B.key, LOCAL.key, SHARE_A.key, SHARE_B.key]);
+    // 显式 order 策略仍严格固定在首位成员。
+    const orderRouter = harness({}, {}, [], { ...config, strategy: 'order' });
+    const orderPicks = [await orderRouter.pick(input), await orderRouter.pick(input), await orderRouter.pick(input)]
+      .map(p => p.kind === 'member' ? p.member.key : null);
+    expect(orderPicks).toEqual([LOCAL.key, LOCAL.key, LOCAL.key]);
+  });
+
+  it('prefers computers with fewer idle relayed sessions on equal running without rejecting when only high-resident local is free', async () => {
+    const config: ProviderGroupConfig = { strategy: 'expiring', autoSwitch: true, members: [LOCAL, SHARE_A, SHARE_B] };
+    const externalLoad = createProviderGroupExternalLoad({ now: () => 1_000 });
+    const reported: Record<string, number> = { [LOCAL.key]: 0, [SHARE_A.key]: 0, [SHARE_B.key]: 0 };
+    const router = harness(reported, {}, [], config, {
+      externalRunning: (p, m) => externalLoad.running(p, m),
+      externalPending: (p, m) => externalLoad.pending(p, m),
+      externalResident: (p, m) => externalLoad.idleRelays(p, m),
+    });
+    // local 上已有 2 个空闲驻留中转句柄（running=0 但未 release）。
+    const idle1 = externalLoad.trackRelay('anthropic', LOCAL.key);
+    const idle2 = externalLoad.trackRelay('anthropic', LOCAL.key);
+    idle1.setRunning(false);
+    idle2.setRunning(false);
+    expect(externalLoad.running('anthropic', LOCAL.key)).toBe(0);
+    expect(externalLoad.idleRelays('anthropic', LOCAL.key)).toBe(2);
+
+    const pickKey = async () => {
+      const picked = await router.pick(input);
+      return picked.kind === 'member' ? picked.member.key : null;
+    };
+    // 同为 running=0 时优先避开驻留负载更高的 local，在空闲机器间轮转。
+    expect([await pickKey(), await pickKey(), await pickKey()]).toEqual([SHARE_A.key, SHARE_B.key, SHARE_A.key]);
+
+    // 其余机器忙碌(running=1)时，高驻留但 running=0 的 local 立即接单，绝不因驻留数拒接。
+    reported[SHARE_A.key] = 1;
+    reported[SHARE_B.key] = 1;
+    expect(await pickKey()).toBe(LOCAL.key);
+
+    // 驻留句柄释放后，local 恢复与其余机器平等轮转。
+    reported[SHARE_A.key] = 0;
+    reported[SHARE_B.key] = 0;
+    idle1.release();
+    idle2.release();
+    expect(externalLoad.idleRelays('anthropic', LOCAL.key)).toBe(0);
+    expect([await pickKey(), await pickKey(), await pickKey()]).toEqual([SHARE_A.key, SHARE_B.key, LOCAL.key]);
   });
 });

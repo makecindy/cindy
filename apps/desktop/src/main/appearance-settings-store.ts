@@ -1,3 +1,5 @@
+import { wallpaperPlaylist } from './wallpaper-playlist-store.js';
+import { isPlaylistBuiltin } from '../shared/wallpaperPlaylist.js';
 import { app } from 'electron';
 import path from 'node:path';
 import { readCustomWallpaperUrl, customWallpaperStore, configureAppearanceWallpaperReferences } from './custom-wallpaper-settings.js';
@@ -49,6 +51,16 @@ const store = createOverrideSettingsFile<AppearanceSettings>({
 
 export const appearanceService = new AppearanceService({ store, resolveTheme: resolveThemeAppearance,
   wallpaper: () => ({ url: readCustomWallpaperUrl(), fallbackUrl: customWallpaperStore.read().fallbackUrl }),
+  playlistSelection: () => {
+    const { current } = wallpaperPlaylist.read();
+    if (!current) return undefined;
+    return isPlaylistBuiltin(current) ? { wallpaperId: current } : { wallpaperId: 'custom', customWallpaperUrl: current };
+  },
+  stopPlaylist: async () => {
+    if (wallpaperPlaylist.read().current) {
+      await wallpaperPlaylist.updateAtomic(({ value }) => value.current ? { current: null, trigger: 'manual' } : null);
+    }
+  },
   cleanupMedia: recycleAppearanceWallpapers,
 });
 configureAppearanceWallpaperReferences(() => appearanceService.referencedWallpapers());

@@ -22,6 +22,8 @@ export interface WorktreeMeta {
   createdAt: string;
   /** 隔离回收期间的实际路径；正常 worktree 不设置。 */
   quarantinePath?: string;
+  /** Multibox 返回的引擎环境变量（如 `UNITY_PROJECT_PATH`）。 */
+  multiboxEnv?: Record<string, string>;
 }
 
 /**
@@ -55,7 +57,13 @@ export interface CreateWorktreeReq {
 }
 
 export type CreateWorktreeResp =
-  { ok: true; meta: WorktreeMeta } | { ok: false; error: WorktreeError };
+  | {
+    ok: true;
+    meta: WorktreeMeta;
+    /** The repository sits in a folder the system purges, so its files can disappear. */
+    temporaryLocation?: true;
+  }
+  | { ok: false; error: WorktreeError };
 
 export interface DetectCwdResp {
   isGitRepo: boolean;

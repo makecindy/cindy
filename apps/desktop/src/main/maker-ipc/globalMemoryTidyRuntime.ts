@@ -23,6 +23,7 @@ import { broadcastSessionPatched } from '../localDb/ipc/sessions.js';
 import { botProfiles, botSessionLinks, messages, scheduleRuns, schedules, sessions } from '../localDb/schema.js';
 import { createLogger } from '../logger.js';
 import { getMakerIfReady } from '../maker-host/index.js';
+import { getSelectedNewMakerRoute } from '../maker-host/newMakerDefaultsCache.js';
 import { assertDesktopSendDispatched } from '../maker-host/send-outcome.js';
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
 import { inspectAppDefaultModel } from './appDefaultModelControl.js';
@@ -36,6 +37,7 @@ import { isTeammateProjectIgnoreReady } from './botProjectGitignore.js';
 import { teammateWorkspaceDir } from './botProjectMemory.js';
 import {
   createGlobalMemoryTidyCoordinator,
+  selectLocalTidyRoute,
   TIDY_MIN_HUMAN_MESSAGES,
   type GlobalMemoryTidyCoordinator,
   type TidyTeammateInput,
@@ -260,6 +262,9 @@ async function countHumanMessagesSince(botId: string, sinceMs: number, untilMs: 
   let count = 0;
 
   type UserMessageRow = { id: string; created_at: number; content: string; agent_meta: string | null };
+  // Most messages are not rewound. Disqualify that low-selectivity index so SQLite
+  // can narrow by this teammate's sessions and their message timestamps instead.
+  // Unary + preserves the IS NULL result (and does not require a schema migration).
   while (count < TIDY_MIN_HUMAN_MESSAGES) {
     const rows: UserMessageRow[] = cursorId === null
       ? await getDbClient().query<UserMessageRow>(
@@ -268,7 +273,7 @@ async function countHumanMessagesSince(botId: string, sinceMs: number, untilMs: 
          JOIN messages m ON m.session_id = l.session_id
          WHERE l.bot_id = ?
            AND m.role = 'user'
-           AND m.rewind_at IS NULL
+           AND +m.rewind_at IS NULL
            AND m.created_at > ?
            AND m.created_at <= ?
          ORDER BY m.created_at DESC, m.id DESC
@@ -281,7 +286,7 @@ async function countHumanMessagesSince(botId: string, sinceMs: number, untilMs: 
          JOIN messages m ON m.session_id = l.session_id
          WHERE l.bot_id = ?
            AND m.role = 'user'
-           AND m.rewind_at IS NULL
+           AND +m.rewind_at IS NULL
            AND m.created_at > ?
            AND (m.created_at < ? OR (m.created_at = ? AND m.id < ?))
          ORDER BY m.created_at DESC, m.id DESC
@@ -333,14 +338,7 @@ async function hasConcurrentTeammateActivity(
 
 async function resolveTidyRoute(): Promise<{ agentKind: EngineKind; model: string; providerId?: string } | null> {
   const inspected = await inspectAppDefaultModel().catch(() => null);
-  const route = inspected?.current ?? inspected?.available[0]?.route ?? null;
-  if (!route) return null;
-  const agentKind: EngineKind = route.harness === 'claude' ? 'claude-code' : route.harness;
-  return {
-    agentKind,
-    model: route.model,
-    ...(route.providerId ? { providerId: route.providerId } : {}),
-  };
+  return selectLocalTidyRoute(inspected, getSelectedNewMakerRoute(activeOwnerScopeKey()));
 }
 
 // 一次性整理会话不该出现在侧栏：老版本只归档、没隐藏，会在任务列表留下「未启动」空壳。

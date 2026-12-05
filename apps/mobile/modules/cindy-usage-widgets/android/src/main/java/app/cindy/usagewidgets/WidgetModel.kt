@@ -13,16 +13,24 @@ import java.util.Locale
 // widget model. The app writes the store into the app's files directory; the providers read it.
 
 private val antigravitySourceId = Regex(
-  "(?:^|:)acp-plugin:(?:_root__|_ns__[a-z0-9-]+__)?(?:agy|agy-acp|agy-plugin|cindy-antigravity-acp|cindy-antigravity-plugin|antigravity):(?:agy|antigravity)(?:~[^:]+)?$",
+  "(?:^|:)acp-plugin:(?:_root__|_ns__[a-z0-9-]+__)?(?:agy|agy-acp|agy-plugin|cindy-antigravity-acp|cindy-antigravity-plugin|antigravity):(?:agy|antigravity)(?:~[^:]+)?(?::account:[^:]+)?$",
   RegexOption.IGNORE_CASE,
 )
 
-private val pluginSourceId = Regex("(?:^|:)acp-plugin:[^:]+:[^:~]+(?:~[^:]+)?$", RegexOption.IGNORE_CASE)
+private val pluginSourceId = Regex("(?:^|:)acp-plugin:[^:]+:[^:~]+(?:~[^:]+)?(?::account:[^:]+)?$", RegexOption.IGNORE_CASE)
+
+private fun isLegacyGoogleGeminiPluginName(raw: String?): Boolean {
+  val normalized = raw?.trim()?.lowercase(Locale.ROOT) ?: return false
+  return normalized == "antigravity" ||
+    normalized.startsWith("antigravity · ") ||
+    normalized == "google gemini" ||
+    normalized.startsWith("google gemini · ")
+}
 
 fun widgetDisplayLogo(id: String, name: String, logo: String?, detailTitle: String? = null): String? {
-  val legacy = (name.trim().equals("antigravity", ignoreCase = true) ||
-    detailTitle?.trim().equals("antigravity", ignoreCase = true)) && pluginSourceId.containsMatchIn(id)
-  return if (antigravitySourceId.containsMatchIn(id) || legacy) "antigravity" else logo
+  val legacy = (isLegacyGoogleGeminiPluginName(name) || isLegacyGoogleGeminiPluginName(detailTitle)) &&
+    pluginSourceId.containsMatchIn(id)
+  return if (antigravitySourceId.containsMatchIn(id) || legacy) "google" else logo
 }
 
 class WidgetSource(json: JSONObject) {
@@ -37,6 +45,8 @@ class WidgetSource(json: JSONObject) {
   val label: String? = json.nullableString("label")
   val level: String = json.optString("level", "normal")
   val fill: Double = json.optDouble("fill", 0.0)
+  /** Optional cycle remaining height 0...1 shown behind `fill` when 5h throttles below cycle. */
+  val cycleFill: Double? = if (json.has("cycleFill") && !json.isNull("cycleFill")) json.optDouble("cycleFill").takeIf { it.isFinite() } else null
   val reserve: Boolean = json.optBoolean("reserve", false)
   val emphasized: Boolean = json.optBoolean("emphasized", false)
   val whenText: String = json.optString("when")
@@ -389,8 +399,9 @@ class WidgetFormat(val context: Context, val snapshot: WidgetSnapshot?, val nowM
   }
 
   /**
-   * Reset-time color (`resetTimeLevel` in `@cindy/maker-shared/quota-level`): only for quota that
-   * will go unused, a day or less to go is yellow, six hours or less red.
+   * Whether the reset time is marked (`resetTimeLevel` in `@cindy/maker-shared/quota-level`): only
+   * for quota that will still be left at the reset, with a day or less to go ("warn", "error" from
+   * six hours). Both draw as the one "use freely" teal (`WidgetPalette.resetTint`).
    */
   fun resetLevel(source: WidgetSource): String {
     val resetsAtMs = source.resetsAtMs
