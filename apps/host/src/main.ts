@@ -1462,6 +1462,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     hostVersion: layout.version,
     catalogServicesForCapabilities: hostTools.catalogServicesForCapabilities,
     hasScheduler: hostTools.hasScheduler,
+    hasModelRegistry: hostTools.hasModelRegistry,
     onTaskRevealed: (sessionId, time, status) => {
       eventHub.publish({ type: 'session_changed', sessionId, patch: { hiddenAt: null, updatedAt: time } });
       eventHub.publish({
