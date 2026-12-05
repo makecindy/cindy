@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, createElement } from 'react';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SESSION_ACTIVITY_CHANNEL } from '@cindy/device-link';
@@ -8,12 +9,15 @@ import {
   receiveHostTaskActivity,
 } from '@/widgets/foregroundTaskActivity';
 import { AgentActivityBridge } from '@/widgets/AgentActivityBridge';
+import { saveHomeViewPreferences } from '@/session/homeViewPreferenceStore';
+import { queueMobileOfflineInboxSnooze, removeMobileOfflineInboxIntent } from '@/session/offlineInboxIntents';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
 import type { AgentActivityNative, ActivityPushRegistration } from '@/widgets/agentActivityPush';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
 const mock = vi.hoisted(() => ({
+  storage: new Map<string, string>(),
   auth: { initialized: true, isAuthenticated: true, user: { id: 'account-a' }, accountGeneration: 1, getAccessToken: async () => 'test-token' },
   native: { setState: vi.fn(), markStale: vi.fn() } as AgentActivityNative & { setState: ReturnType<typeof vi.fn>; markStale: ReturnType<typeof vi.fn> },
   link: {
@@ -46,6 +50,13 @@ vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: mock.t }),
 }));
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: vi.fn(async (key: string) => mock.storage.get(key) ?? null),
+    setItem: vi.fn(async (key: string, value: string) => { mock.storage.set(key, value); }),
+    removeItem: vi.fn(async (key: string) => { mock.storage.delete(key); }),
+  },
+}));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => mock.auth }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => mock.link }));
 
@@ -55,13 +66,16 @@ let container: HTMLDivElement;
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  mock.storage.clear();
   mock.appState.currentState = "active";
+  mock.t = key => key;
   mock.appStateListeners.clear();
   remoteSessionStore.clear();
   mock.auth = { initialized: true, isAuthenticated: true, user: { id: 'account-a' }, accountGeneration: 1, getAccessToken: async () => 'test-token' };
   delete mock.native.addListener;
   delete mock.native.updateForeground;
   delete mock.native.configureAccount; delete mock.native.getPushRegistration;
+  mock.link.status = 'online';
   mock.link.presenceVersion = 0;
   mock.link.getConnectionState.mockImplementation(() => ({ status: 'online' }));
   mock.link.getPresenceAvailability.mockImplementation(() => true);
@@ -315,7 +329,7 @@ it('keeps stale recovery bounded across connection changes in the mounted bridge
 // activity whose computer went away was greyed out at once and then stayed for
 // hours. The cases above use a native build without expiry reporting. Mount the
 // real bridge: unconfirmed content stays as it is until its stale date, then ends.
-it('keeps unconfirmed content until it expires, then ends it instead of leaving it greyed out', async () => {
+it.each(['tasks', 'inbox'] as const)('keeps unconfirmed %s content until it expires', async mode => {
   setMobileAuthOwner('account-a', 'global');
   vi.stubGlobal('__DEV__', true);
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 503 } as Response)));
@@ -337,12 +351,28 @@ it('keeps unconfirmed content until it expires, then ends it instead of leaving 
   remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
     sessionId: row.id, phase: 'running', attention: false,
   });
+  await saveHomeViewPreferences({ taskListMode: mode });
   await act(() => root.render(createElement(AgentActivityBridge)));
   expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state.status).toBe('running');
+  if (mode === 'inbox') {
+    mock.t = key => `online:${key}`;
+    await act(() => root.render(createElement(AgentActivityBridge)));
+    expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state.detail)
+      .toBe('online:devices.companions.avatarStatus.running');
+  }
   mock.native.setState.mockClear();
   mock.link.getConnectionState.mockImplementation(() => ({ status: 'offline' }));
   mock.link.presenceVersion++;
   await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(mock.native.setState).not.toHaveBeenCalled();
+
+  // #15784 r4810962561: changing language cannot invalidate an unchanged
+  // Inbox scope or renew its activity without a live host confirmation.
+  if (mode === 'inbox') {
+    mock.t = key => `offline:${key}`;
+    await act(() => root.render(createElement(AgentActivityBridge)));
+    expect(mock.native.setState).not.toHaveBeenCalled();
+  }
   await act(() => vi.advanceTimersByTimeAsync(60_000));
   expect(mock.native.markStale).not.toHaveBeenCalled();
   expect(mock.native.setState).not.toHaveBeenCalled();
@@ -486,4 +516,341 @@ it('coalesces rapid running-to-running foreground host updates onto one trailing
   await act(() => vi.advanceTimersByTime(FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS));
   expect(write).toHaveBeenCalledTimes(2);
   expect(JSON.parse(write.mock.calls[1]![1])).toMatchObject({ status: 'running', runningCount: 7, title: 'a-3' });
+});
+
+// Unit (real bridge + preference store): turning on Mobile Home hide/filter settings must
+// immediately pause cloud APNs (DELETE), stop unfiltered foreground host writes, and project
+// only visible sessions onto the Live Activity; clearing filters resumes cloud APNs (PUT).
+it('pauses cloud APNs and applies Mobile Home hide/filter changes immediately, then resumes when cleared', async () => {
+  const scope = JSON.stringify(['https://example.test', 'account-a']);
+  setMobileAuthOwner('account-a', 'global');
+  vi.stubGlobal('__DEV__', true);
+  const fetchMock = vi.fn<typeof fetch>(async () => ({ ok: true, status: 200 } as Response));
+  vi.stubGlobal('fetch', fetchMock);
+  mock.native.configureAccount = vi.fn(async () => {});
+  mock.native.getPushRegistration = vi.fn(async () => ({
+    accountScope: scope, enabled: true, startToken: 'start', updateToken: 'update',
+    activityId: 'active', dismissed: false, supportsInputPushToken: true,
+  }));
+  const write = mock.native.updateForeground = vi.fn();
+  Object.assign(mock.link, {
+    readDeviceList: async () => ({
+      devices: [{ deviceId: 'mac-a', online: true, platform: 'darwin', remoteControlEnabled: true }],
+    }),
+    invoke: vi.fn(async () => ({
+      schemaVersion: 1, revision: 1, runningCount: 2, waitingCount: 0, unreadCount: 0,
+      selected: { sessionId: 'auto-1', title: 'Auto run', status: 'running' },
+    })),
+    subscribe: async () => {},
+    unsubscribe: async () => {},
+  });
+  const autoRow: RemoteSession = {
+    id: 'auto-1', userId: '', title: 'Auto run', source: 'scheduler',
+    snoozedAt: new Date().toISOString(),
+    snoozedUntil: new Date(Date.now() + 3_600_000).toISOString(),
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  const normalRow: RemoteSession = {
+    id: 'normal-1', userId: '', title: 'Normal task',
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', [autoRow, normalRow]);
+  remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: autoRow.id, phase: 'running', attention: false,
+  });
+  remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: normalRow.id, phase: 'running', attention: false,
+  });
+
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'PUT' });
+  expect(JSON.parse(write.mock.calls.at(-1)![1])).toMatchObject({ runningCount: 2, title: 'Auto run' });
+  expect(mock.native.setState).not.toHaveBeenCalled();
+
+  // Unit, #15784 r4810555527: Inbox narrows the default view even without
+  // content filters. While snoozed, the automation stays off the island.
+  await act(() => saveHomeViewPreferences({ taskListMode: 'inbox' }));
+  expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'DELETE' });
+  expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state).toMatchObject({
+    title: 'Normal task', count: 1, runningCount: 1,
+  });
+  await act(() => saveHomeViewPreferences({ taskListMode: 'tasks' }));
+  expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'PUT' });
+
+  // Enable hideAutomations in Home preferences: cloud APNs unregisters via DELETE and local
+  // filtered sync immediately replaces the Live Activity with only the visible normal task.
+  await act(async () => {
+    await saveHomeViewPreferences({ hideAutomations: true }, 'tasks');
+  });
+  expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'DELETE' });
+  expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0])).toMatchObject({
+    accountId: scope,
+    state: { status: 'running', title: 'Normal task', count: 1, runningCount: 1 },
+  });
+
+  // Hide all remaining tasks via archived-only view: Live Activity ends immediately.
+  await act(async () => {
+    await saveHomeViewPreferences({ statusFilter: 'archived' }, 'tasks');
+  });
+  expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+
+  // Clear filters: cloud APNs registration resumes via PUT.
+  await act(async () => {
+    await saveHomeViewPreferences({ hideAutomations: false, statusFilter: 'active' }, 'tasks');
+  });
+  expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'PUT' });
+});
+
+// Unit (real bridge + single-device scope): selecting an online idle computer must end
+// the Live Activity even when another unselected computer is offline with active rows.
+it('does not retain stale activity for an offline computer excluded by selectedDevice', async () => {
+  const macARow: RemoteSession = {
+    id: 'a-1', userId: '', title: 'Mac A task',
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  const macBRow: RemoteSession = {
+    id: 'b-1', userId: '', title: 'Mac B offline task',
+    workingDir: '/repo/b', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', [macARow]);
+  remoteSessionStore.setDeviceSessions('mac-b', 'Mac B', [macBRow]);
+  remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: macARow.id, phase: 'running', attention: false,
+  });
+  mock.link.getPresenceAvailability.mockImplementation((id: string) => id === 'mac-a');
+  await saveHomeViewPreferences({ selectedDevice: { deviceId: 'mac-a', name: 'Mac A' } }, 'tasks');
+
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0])).toMatchObject({
+    state: { status: 'running', title: 'Mac A task', count: 1 },
+  });
+
+  // Mac A finishes while Mac B stays offline: because Mac B is outside selectedDevice,
+  // Live Activity ends cleanly instead of staying stale.
+  remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: macARow.id, phase: 'completed', attention: false,
+  });
+  await act(() => vi.advanceTimersByTime(1000));
+  expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+});
+
+// Unit, #15784 r4810054336/r4810093373: bridge retention needs a real Home
+// preference change during both full-phone and per-computer disconnection.
+// A cached visible Orca question should survive, but cannot retain an old scope.
+it.each(['phone', 'computer'] as const)(
+  'retains a visible worker on %s disconnect but clears it when switching scope', async disconnected => {
+    const worker: RemoteSession = {
+      id: 'worker', userId: '', title: 'Worker question',
+      workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+      permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+      createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+      orcaRole: 'worker', orcaLeadSessionId: 'missing-lead',
+      // Older hosts may only publish a live question, which the store clears on disconnect.
+      orcaHasPendingQuestion: disconnected === 'phone' ? true : undefined,
+    };
+    remoteSessionStore.setDeviceSessions('a', 'Mac A', [worker]);
+    remoteSessionStore.setDeviceSessions('b', 'Mac B', [
+      { ...worker, id: 'other-worker', title: 'Another question', orcaHasPendingQuestion: true },
+    ]);
+    if (disconnected === 'computer') {
+      remoteSessionStore.applyRemotePush('a', SESSION_ACTIVITY_CHANNEL, {
+        sessionId: worker.id, phase: 'needs-interaction', interactionKind: 'ask_user_question', attention: true,
+      });
+    }
+    await saveHomeViewPreferences({ selectedDevice: { deviceId: 'a', name: 'Mac A' } }, 'tasks');
+    await act(() => root.render(createElement(AgentActivityBridge)));
+    expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state.title).toBe('Worker question');
+    mock.native.setState.mockClear();
+
+    mock.link.getConnectionState.mockImplementation(() => ({ status: 'offline' }));
+    if (disconnected === 'phone') mock.link.status = 'offline';
+    mock.link.presenceVersion++;
+    await act(() => {
+      remoteSessionStore.markDevicesOffline(['a', 'b']);
+      root.render(createElement(AgentActivityBridge));
+    });
+    expect(mock.native.setState).not.toHaveBeenCalled();
+
+    await act(() => saveHomeViewPreferences({ selectedDevice: { deviceId: 'b', name: 'Mac B' } }, 'tasks'));
+    expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+  },
+);
+
+// Unit, #15784 r4810164419: Home routes an aggregated Orca question to its
+// Worker. The bridge must send that device/session link without replacing the
+// Lead row, losing its offline retention, or overriding a Lead's own question.
+it.each([false, true])('links the waiting Orca row to the right question (Lead also asks=%s)', async leadAsks => {
+  const lead: RemoteSession = {
+    id: 'lead-task', userId: '', title: 'Lead task',
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+    orcaRole: 'lead', orcaHasPendingQuestion: leadAsks,
+  };
+  remoteSessionStore.setDeviceSessions('lead-mac', 'Lead Mac', [lead]);
+  remoteSessionStore.setDeviceSessions('worker-mac', 'Worker Mac', [{
+    ...lead, id: 'worker-task', title: 'Worker question', orcaRole: 'worker', orcaHasPendingQuestion: true,
+    orcaRemoteLead: {
+      leadDeviceId: 'lead-mac', leadDeviceName: 'Lead Mac',
+      leadSessionId: lead.id, leadTitle: lead.title, workerLabel: 'worker',
+    },
+  }]);
+  await saveHomeViewPreferences({
+    selectedDevice: { deviceId: 'lead-mac', name: 'Lead Mac' },
+  }, 'tasks');
+
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state).toMatchObject({
+    title: lead.title, status: 'attention', count: 1, attentionCount: 1,
+    url: leadAsks
+      ? 'cindy:///sessions/lead-task?deviceId=lead-mac'
+      : 'cindy:///sessions/worker-task?deviceId=worker-mac',
+  });
+
+  mock.native.setState.mockClear();
+  mock.link.getConnectionState.mockImplementation(() => ({ status: 'offline' }));
+  mock.link.presenceVersion++;
+  await act(() => {
+    remoteSessionStore.markDevicesOffline(['lead-mac', 'worker-mac']);
+    root.render(createElement(AgentActivityBridge));
+  });
+  expect(mock.native.setState).not.toHaveBeenCalled();
+});
+
+// The old bridge projected only online rows, making a cached Lead disappear
+// from the ownership calculation and promoting its Worker into the Live Activity.
+it('keeps Orca ownership across either computer disconnecting', async () => {
+  const lead: RemoteSession = {
+    id: 'lead-task', userId: '', title: 'Lead task', orcaRole: 'lead',
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  const worker: RemoteSession = {
+    ...lead, id: 'worker-task', title: 'Worker question', orcaRole: 'worker', orcaHasPendingQuestion: true,
+    orcaRemoteLead: {
+      leadDeviceId: 'lead-mac', leadDeviceName: 'Lead Mac',
+      leadSessionId: lead.id, leadTitle: lead.title, workerLabel: 'worker',
+    },
+  };
+  const select = (id: string) => saveHomeViewPreferences({ selectedDevice: { deviceId: id, name: id } }, 'tasks');
+  remoteSessionStore.setDeviceSessions('lead-mac', 'Lead Mac', [lead]);
+  remoteSessionStore.setDeviceSessions('worker-mac', 'Worker Mac', [worker]);
+  await select('lead-mac');
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.title).toBe(lead.title);
+
+  const disconnect = async (device: string) => {
+    mock.link.getConnectionState.mockImplementation(id => ({ status: id === device ? 'offline' : 'online' }));
+    mock.link.presenceVersion++;
+    await act(() => {
+      remoteSessionStore.markDevicesOffline([device]);
+      root.render(createElement(AgentActivityBridge));
+    });
+  };
+  await disconnect('worker-mac');
+  // A cached question may identify a Worker, but may not publish an online Lead's activity.
+  expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+  const writesBeforeScopeChange = mock.native.setState.mock.calls.length;
+  await disconnect('lead-mac');
+  await act(() => select('worker-mac'));
+  expect(mock.native.setState.mock.calls.slice(writesBeforeScopeChange).filter(([state]) => state !== null)).toEqual([]);
+
+  await act(async () => {
+    remoteSessionStore.setDeviceSessions('lead-mac', 'Lead Mac', []);
+    await vi.advanceTimersByTimeAsync(1_000);
+  });
+  expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.title).toBe(worker.title);
+});
+
+// The real offline queue updates the Home snapshot without new host activity.
+// An explicit snooze must end unpinned Inbox content, not the Pinned section.
+it.each([false, true])('applies a queued Inbox snooze while offline (pinned=%s)', async pinned => {
+  const row: RemoteSession = {
+    id: 'offline-snooze', userId: '', title: 'Inbox task',
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    pinnedAt: pinned ? '2026-06-10T10:00:00.000Z' : null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', [row]);
+  remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: row.id, phase: 'running', attention: false,
+  });
+  await saveHomeViewPreferences({ taskListMode: 'inbox' });
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.title).toBe(row.title);
+  mock.native.setState.mockClear();
+
+  mock.link.getConnectionState.mockImplementation(() => ({ status: 'offline' }));
+  mock.link.presenceVersion++;
+  await act(() => {
+    remoteSessionStore.markDevicesOffline(['mac-a']);
+    root.render(createElement(AgentActivityBridge));
+  });
+  expect(mock.native.setState).not.toHaveBeenCalled();
+
+  try {
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    await act(() => queueMobileOfflineInboxSnooze('account-a', 'mac-a', row.id, row, until));
+    expect(remoteSessionStore.getHomeSessions().find(task => task.id === row.id)?.snoozedUntil).toBe(until);
+    if (pinned) expect(mock.native.setState).not.toHaveBeenCalled();
+    else expect(mock.native.setState.mock.calls).toEqual([[null]]);
+  } finally {
+    await act(() => removeMobileOfflineInboxIntent('account-a', 'mac-a', row.id));
+  }
+});
+
+// Unit, #15784 r4810223674: a single bridge storage rejection at startup
+// or after a successful unrelated save must not enable unfiltered cloud writes.
+it.each(['startup', 'after save'] as const)('keeps unfiltered cloud updates off when the preference read fails at %s', async failure => {
+  const scope = JSON.stringify(['https://example.test', 'account-a']);
+  setMobileAuthOwner('account-a', 'global');
+  const fetchMock = vi.fn<typeof fetch>(async () => ({ ok: true, status: 200 } as Response));
+  vi.stubGlobal('fetch', fetchMock);
+  mock.native.configureAccount = vi.fn(async () => {});
+  mock.native.getPushRegistration = vi.fn(async () => ({
+    accountScope: scope, enabled: true, startToken: 'start', updateToken: 'update',
+    activityId: 'active', dismissed: false, supportsInputPushToken: true,
+  }));
+  await saveHomeViewPreferences({ hideAutomations: true }, 'tasks');
+  const failNextRead = () => vi.mocked(AsyncStorage.getItem).mockRejectedValueOnce(new Error('storage unavailable'));
+  if (failure === 'startup') failNextRead();
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  if (failure === 'after save') {
+    expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['DELETE']);
+    // The save itself succeeds. Any read after the write would fail.
+    const reads = vi.mocked(AsyncStorage.getItem);
+    const originalRead = reads.getMockImplementation()!;
+    vi.mocked(AsyncStorage.setItem).mockImplementationOnce(async (key, value) => {
+      mock.storage.set(key, value);
+      reads.mockRejectedValue(new Error('storage unavailable'));
+    });
+    const readsBeforeSave = reads.mock.calls.length;
+    try {
+      await act(() => saveHomeViewPreferences({ groupDialogue: true }, 'tasks'));
+      expect(reads).toHaveBeenCalledTimes(readsBeforeSave + 1);
+    } finally {
+      reads.mockImplementation(originalRead);
+    }
+  }
+  expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(
+    failure === 'startup' ? [] : ['DELETE'],
+  );
+
+  await act(() => {
+    for (const listener of mock.appStateListeners) listener('active');
+  });
+  expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['DELETE']);
+
+  await act(() => saveHomeViewPreferences({ hideAutomations: false }, 'tasks'));
+  expect(fetchMock.mock.calls.map(([, init]) => init?.method)).toEqual(['DELETE', 'PUT']);
 });

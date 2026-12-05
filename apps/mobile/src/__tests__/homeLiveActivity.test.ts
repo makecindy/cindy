@@ -8,7 +8,13 @@ import {
   type RemoteSessionLiveActivity,
 } from '@/session/sessionList';
 import type { RemoteSession } from '@/session/types';
-import { projectAgentActivity } from '@/widgets/agentActivity';
+import type { ProjectAliasesByDevice } from '@cindy/maker-shared/project-alias-sync';
+import { defaultHomeViewPreferences } from '@/session/homeViewPreferenceStore';
+import {
+  hasActiveMobileLiveActivityFilters,
+  projectAgentActivity,
+  resolveMobileLiveActivityFilterScope,
+} from '@/widgets/agentActivity';
 import { createAgentActivitySync } from '@/widgets/agentActivitySync';
 
 function session(id: string, patch: Partial<RemoteSession> = {}): RemoteSession {
@@ -240,6 +246,174 @@ describe('mobile Home live activity', () => {
     } finally {
       await i18n.changeLanguage(previousLanguage);
     }
+  });
+
+  // Unit, mobile Live Activity filter parity: every Mobile Home filter, hide toggle,
+  // computer scope, archived-only status, project mute, and Inbox rule must apply to
+  // projectAgentActivity while keeping pinned tasks visible (unless device/archived excludes them).
+  it('applies Mobile Home filters, hides, device scope, mute, inbox rules and error priority', () => {
+    const nowMs = Date.parse('2026-06-10T12:00:00.000Z');
+    const labels = { attention: 'Waiting', running: 'Working', completed: 'Done', error: 'Error' };
+    const url = (row: RemoteSession) => `cindy://sessions/${row.id}?deviceId=${row.deviceLinkDeviceId}`;
+    const activities = new Map<string, RemoteSessionLiveActivity>();
+    const read = (row: RemoteSession) => activities.get(row.id) ?? null;
+
+    const autoTask = session('auto-1', {
+      deviceLinkDeviceId: 'mac-a',
+      title: 'Nightly run',
+      source: 'scheduler',
+      workingDir: '/repo/app',
+      updatedAt: '2026-06-10T11:50:00.000Z',
+    });
+    const imTask = session('im-1', {
+      deviceLinkDeviceId: 'mac-a',
+      title: 'Feishu chat',
+      source: 'feishu',
+      workingDir: '/repo/app',
+      updatedAt: '2026-06-10T11:55:00.000Z',
+    });
+    const childTask = session('child-1', {
+      deviceLinkDeviceId: 'mac-a',
+      title: 'Subtask',
+      createdBySession: { kind: 'session', sessionId: 'parent-1' },
+      workingDir: '/repo/app',
+      updatedAt: '2026-06-10T11:55:00.000Z',
+    });
+    const botTask = session('bot-1', {
+      deviceLinkDeviceId: 'mac-a',
+      title: 'Teammate task',
+      source: 'bot',
+      companion: { id: 'b1', role: 'channel' },
+      workingDir: '/repo/app',
+      updatedAt: '2026-06-10T11:55:00.000Z',
+    });
+    const pinnedAuto = session('pinned-auto', {
+      deviceLinkDeviceId: 'mac-a',
+      title: 'Pinned auto',
+      source: 'scheduler',
+      pinnedAt: '2026-06-09T00:00:00.000Z',
+      workingDir: '/repo/app',
+      updatedAt: '2026-06-10T11:55:00.000Z',
+    });
+    const codexOld = session('codex-old', {
+      deviceLinkDeviceId: 'mac-b',
+      title: 'Old codex',
+      agentKind: 'codex',
+      workingDir: '/repo/other',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    });
+    const normalErr = session('err-1', {
+      deviceLinkDeviceId: 'mac-a',
+      title: 'Failed task',
+      workingDir: '/repo/app',
+      updatedAt: '2026-06-10T11:58:00.000Z',
+    });
+    const normalDone = session('done-1', {
+      deviceLinkDeviceId: 'mac-a',
+      title: 'Completed task',
+      workingDir: '/repo/app',
+      updatedAt: '2026-06-10T11:59:00.000Z',
+    });
+    const orcaWorker = session('worker-1', {
+      deviceLinkDeviceId: 'mac-a',
+      title: 'Worker',
+      orcaRole: 'worker',
+      workingDir: '/repo/app',
+      updatedAt: '2026-06-10T11:59:00.000Z',
+    });
+
+    for (const id of [autoTask.id, imTask.id, childTask.id, botTask.id, pinnedAuto.id, codexOld.id, orcaWorker.id]) {
+      activities.set(id, { sessionId: id, phase: 'running', compactDetail: '', attention: false });
+    }
+    activities.set(normalErr.id, { sessionId: normalErr.id, phase: 'error', compactDetail: '', attention: true });
+    activities.set(normalDone.id, { sessionId: normalDone.id, phase: 'completed', compactDetail: '', attention: true });
+
+    // Hide toggles exclude automation / IM / task-created / teammates, keep pinned, exclude Orca worker,
+    // and rank error above completed.
+    const hideScope = resolveMobileLiveActivityFilterScope({
+      ...defaultHomeViewPreferences(),
+      hideAutomations: true,
+      hideIm: true,
+      hideTaskCreated: true,
+      teammateFilter: 'none',
+    });
+    expect(hasActiveMobileLiveActivityFilters(hideScope)).toBe(true);
+    const hideResult = projectAgentActivity(
+      [autoTask, imTask, childTask, botTask, pinnedAuto, normalDone, normalErr, orcaWorker],
+      read, labels, url, 'Outdated',
+      { scope: hideScope, nowMs },
+    );
+    expect(hideResult).toMatchObject({
+      status: 'error',
+      title: 'Failed task',
+      count: 3, // normalErr + normalDone + pinnedAuto
+      runningCount: 1, // pinnedAuto
+      attentionCount: 0,
+    });
+
+    // Selected device excludes tasks (even pinned) on other devices; vendor & lastActivity narrow further.
+    const deviceScope = resolveMobileLiveActivityFilterScope({
+      ...defaultHomeViewPreferences(),
+      selectedDevice: { deviceId: 'mac-b', name: 'Mac B' },
+      vendorFilter: ['codex'],
+    });
+    expect(projectAgentActivity([pinnedAuto, codexOld], read, labels, url, 'Outdated', { scope: deviceScope, nowMs }))
+      .toMatchObject({ status: 'running', title: 'Old codex', count: 1 });
+    const recentScope = resolveMobileLiveActivityFilterScope({
+      ...defaultHomeViewPreferences(),
+      selectedDevice: { deviceId: 'mac-b', name: 'Mac B' },
+      lastActivityFilter: '1d',
+    });
+    expect(projectAgentActivity([codexOld], read, labels, url, 'Outdated', { scope: recentScope, nowMs })).toBeNull();
+
+    // Archived-only status hides all active sessions (including pinned).
+    const archivedScope = resolveMobileLiveActivityFilterScope({
+      ...defaultHomeViewPreferences(),
+      statusFilter: 'archived',
+    });
+    expect(hasActiveMobileLiveActivityFilters(archivedScope)).toBe(true);
+    expect(projectAgentActivity([pinnedAuto, normalDone], read, labels, url, 'Outdated', { scope: archivedScope, nowMs }))
+      .toBeNull();
+
+    // Project mute suppresses normal completed unread but still surfaces errors/running.
+    const mutedAliases: ProjectAliasesByDevice = new Map([
+      ['mac-a', { platform: 'darwin', aliases: [], mutedProjects: ['local:/repo/app'] }],
+    ]);
+    expect(projectAgentActivity([normalDone], read, labels, url, 'Outdated', { projectAliases: mutedAliases, nowMs }))
+      .toBeNull();
+    expect(projectAgentActivity([normalDone, normalErr], read, labels, url, 'Outdated', { projectAliases: mutedAliases, nowMs }))
+      .toMatchObject({ status: 'error', count: 1 });
+
+    // Inbox mode uses inboxFilters independently, excludes snoozed, idle teammate-own tasks, and optimistic completions.
+    const snoozed = session('snoozed-1', {
+      deviceLinkDeviceId: 'mac-a',
+      title: 'Snoozed',
+      workingDir: '/repo/app',
+      snoozedUntil: '2026-06-11T00:00:00.000Z',
+      snoozedAt: '2026-06-10T10:00:00.000Z',
+    });
+    activities.set(snoozed.id, { sessionId: snoozed.id, phase: 'completed', compactDetail: '', attention: true });
+    activities.set(botTask.id, { sessionId: botTask.id, phase: 'completed', compactDetail: '', attention: true });
+    const inboxScope = resolveMobileLiveActivityFilterScope({
+      ...defaultHomeViewPreferences(),
+      taskListMode: 'inbox',
+      hideAutomations: true, // belongs to tasks mode, must not affect inbox mode
+      inboxFilters: {
+        projectFilter: 'all',
+        teammateFilter: 'all',
+        vendorFilter: 'all',
+        lastActivityFilter: 'all',
+        hideIm: true,
+        viewMode: 'list',
+        taskInfoFields: ['time'],
+      },
+    });
+    expect(projectAgentActivity(
+      [autoTask, imTask, snoozed, botTask, normalDone, normalErr],
+      read, labels, url, 'Outdated',
+      // Unit, #15784 r4810054342: finishing a failed task hides it just like a completed task.
+      { scope: inboxScope, nowMs, inboxCompletePreviewIds: new Set([normalDone.id, normalErr.id]) },
+    )).toMatchObject({ status: 'running', title: 'Nightly run', count: 1 });
   });
 });
 
