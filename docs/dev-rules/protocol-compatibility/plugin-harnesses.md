@@ -562,3 +562,20 @@ v2 同名扩展字段不具有 Host 引擎语义。该名单仅用于发现，�
 
 - **旧端兼容**：不新增 channel、wire 字段、能力位或中转帧。新控制端仅在直连分享（`share:<id>`）的插件引擎 `open` 载荷携带既有可选 `acceptsGroupSwitch: true`（绝不携带 `groupAssigned`，自有电脑远程插件引擎继续省略两者），旧执行端忽略该字段并按原路径执行；旧控制端不发 `acceptsGroupSwitch: true`，新执行端不下发切换凭证，保持原错误与历史不变。官方与自建中转按既有 `maker:remote-agent:v1` 透传，无需同步修改。
 - **实现与回归**：`apps/desktop/src/main/plugin-engine-accounts/{runtime,agent}.ts`、`apps/desktop/src/main/remote-agent/host/{runHost,service}.ts`、`apps/desktop/src/main/remote-agent/controller/{service,startRemote}.ts`、`apps/desktop/src/main/maker-ipc/sessionAgentSwitchHandler.ts`；回归见 `plugin-engine-accounts/__tests__/runtime.test.ts`、`remote-agent/__tests__/roundtrip.test.ts` 与 `maker-ipc/__tests__/sessionAgentSwitchHandler.test.ts`。
+
+## 宿主模型路由（账号无关插件 Harness，2026-12-04）
+
+支持插件声明纯 Harness 能力：插件自己不管理模型账号或令牌，而是把模型请求交由 Cindy 宿主的既有模型供应商与账号池（如 xAI/SuperGrok OAuth、自定义 API Key / OAuth 供应商）按单会话环回代理转发，实现「任何兼容模型供应商 × 任何 Harness」的解耦：
+
+- **可用性回报扩展（`PUT /harnesses`）**：`GhostHarnessAvailability`（`available: true` 时）追加可选字段 `hostModelRouting?: { protocols: ('openai-responses' | 'openai-chat' | 'anthropic-messages')[] }`。未声明该字段的存量插件（如 Antigravity、DSH）完全走原独立引擎路径，零变更、零迁移。`parseGhostHarnessAvailability` 忽略不认识的未来协议名（向前兼容），空数组或非数组以 400 拒绝。
+- **运行时路由标识与代理注入**：
+  - 宿主路由会话的 `providerId` 编码为 `acp-plugin:<ghostId>:<harnessId>@<hostProviderId>`；无 `@<hostProviderId>` 后缀时保持独立引擎语义。
+  - `plugin-engine-accounts` 识别到 `@<hostProviderId>` 后跳过插件自管账号池逻辑，模型鉴权与 401 刷新/降级完全由 Cindy 宿主代理（`pluginHarnessModelProxy.ts`）接管。
+  - 每次 `endpoints.connect` 带有 `hostModelRoute` 时，宿主启动一次性 `127.0.0.1` 环回 HTTP 代理，仅向该 Harness 子进程环境注入 4 个只读变量：`CINDY_HOST_MODEL_PROXY_URL`、`CINDY_HOST_MODEL_PROXY_TOKEN`（256-bit 随机一次性令牌）、`CINDY_HOST_MODEL_PROTOCOL`、`CINDY_HOST_MODEL_ID`。真实供应商密钥、OAuth 令牌、账号目录与刷新令牌绝不落入插件进程或磁盘。子进程启动失败或传输关闭时立即关闭代理。
+  - 宿主代理强制校验一次性 Bearer 令牌，锁定会话选定的 `model`（覆写请求体 `model` 字段，防止子进程越权改用其他模型），仅放行已声明协议的对应路径（如 `/v1/responses`、`/v1/chat/completions`、`/v1/messages` 以及只读 `/v1/models`、`/v1/api-key` 探活），不暴露其他端点。
+- **选择器与准入**：
+  - 仅声明 `hostModelRouting` 且未声明自有模型列表的纯宿主路由插件，不在模型选择器左栏重复占独立 tab，而是直接出现在匹配模型供应商的 `ModelHarnessPicker` 中作为执行引擎可选项。
+  - `admitPluginEngineSession`、`admitPluginEngineSwitchTarget`、`admitDispatchedPluginEngineTarget` 在遇到 `@<hostProviderId>` 时要求目标引擎已声明 `hostModelRouting` 且指定了具体模型（拒绝 `default`），否则 fail-closed。
+- **旧端与中转兼容**：
+  - 不新增 IPC channel、device-link allowlist 项或中转帧；`PluginEngineView.hostModelRouting` 为可选字段，旧端与自建中转按既有 JSON 字段透传／忽略，存量插件与旧会话零回归。
+- **实现与回归**：`packages/plugin-protocol/src/pluginHarnesses.ts`、`packages/maker-core/src/agents/acp/acp-agent.ts`、`apps/desktop/src/shared/pluginEngines.ts`、`apps/desktop/src/main/plugin-engine-accounts/{ids,agent}.ts`、`apps/desktop/src/main/cindy-brain/{pluginHarnesses,nodeRuntimeBroker,nodeRuntimeBroker.desktop}.ts`、`apps/desktop/src/main/maker-host/{pluginHarnessModelProxy,pluginHarnessModelProxy.desktop,acpHostCore,acp-host}.ts`、`apps/desktop/src/main/maker-ipc/{pluginEnginesIpc,pluginEngineSessionAdmission}.ts`、`apps/desktop/src/renderer/{lib/pluginEngineSelection,components/new-chat/{ModelHarnessPicker,ModelConfigFlyout,UnifiedModelPanel}}.tsx`、`apps/host/src/plugins/node-process.ts`。

@@ -1,0 +1,91 @@
+---
+const { lang } = Astro.locals.starlightRoute;
+const isZh = lang.toLowerCase().startsWith('zh');
+const ariaLabel = isZh ? '切换深浅色主题' : 'Toggle color theme';
+---
+
+<cindy-theme-toggle>
+  <button
+    type="button"
+    class="cindy-theme-btn"
+    aria-label={ariaLabel}
+    title={ariaLabel}
+  >
+    <svg class="icon-sun" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" aria-hidden="true">
+      <circle cx="12" cy="12" r="4.2" />
+      <path d="M12 2.5v2.2M12 19.3v2.2M4.8 4.8l1.6 1.6M17.6 17.6l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.8 19.2l1.6-1.6M17.6 6.4l1.6-1.6" />
+    </svg>
+    <svg class="icon-moon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="square" aria-hidden="true">
+      <path d="M20.2 14.8A8.3 8.3 0 0 1 9.2 3.8a8.5 8.5 0 1 0 11 11Z" />
+    </svg>
+  </button>
+</cindy-theme-toggle>
+
+<style>
+  cindy-theme-toggle {
+    display: inline-flex;
+  }
+  .cindy-theme-btn {
+    display: grid;
+    place-items: center;
+    width: 2.125rem;
+    height: 2.125rem;
+    border: 1px solid var(--cindy-line);
+    border-radius: 2px;
+    background: transparent;
+    color: var(--cindy-fg-muted);
+    cursor: pointer;
+    transition: color 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+  }
+  .cindy-theme-btn:hover {
+    color: var(--cindy-fg-strong);
+    border-color: var(--cindy-line-strong);
+    background: var(--cindy-surface-hover);
+  }
+  .icon-sun {
+    display: block;
+  }
+  .icon-moon {
+    display: none;
+  }
+  :global(:root[data-theme='light']) .icon-sun {
+    display: none;
+  }
+  :global(:root[data-theme='light']) .icon-moon {
+    display: block;
+  }
+</style>
+
+<script>
+  const storageKey = 'starlight-theme';
+  const getSystem = () => (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+  const currentTheme = () =>
+    document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+
+  function applyTheme(next: 'dark' | 'light') {
+    document.documentElement.dataset.theme = next;
+    try {
+      localStorage.setItem(storageKey, next);
+    } catch {}
+  }
+
+  matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => {
+    try {
+      if (!localStorage.getItem(storageKey)) {
+        document.documentElement.dataset.theme = getSystem();
+      }
+    } catch {}
+  });
+
+  class CindyThemeToggle extends HTMLElement {
+    constructor() {
+      super();
+      this.querySelector('button')?.addEventListener('click', () => {
+        applyTheme(currentTheme() === 'dark' ? 'light' : 'dark');
+      });
+    }
+  }
+  if (!customElements.get('cindy-theme-toggle')) {
+    customElements.define('cindy-theme-toggle', CindyThemeToggle);
+  }
+</script>

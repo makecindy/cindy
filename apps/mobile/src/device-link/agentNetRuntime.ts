@@ -355,6 +355,8 @@ installMobileAgentNetPush({ selected: isMobileAgentNetActive, clear: clearMobile
 export function openMobileAgentNetSocket(options: MobileAgentNetEnrollmentOptions): Promise<AgentNetSocket | null> {
   if (!isMobileAgentNetActive()) return Promise.resolve(null);
   const attempt = ++openAttempt;
+  // The old socket is no longer live, even if opening its replacement stalls.
+  peerConnectedAt.clear();
   mobileWebRtc?.dispose();
   mobileWebRtc = undefined;
   pendingMediaDirectory.clear();
@@ -608,7 +610,6 @@ async function openSocket(options: MobileAgentNetEnrollmentOptions, attempt: num
     try { guard(); } catch (error) { socket.close(); throw error; }
     const previous = current; current = { socket, guard };
     previous?.socket.close();
-    peerConnectedAt.clear();
     for (const [id, at] of connectedDuringOpen) peerConnectedAt.set(id, at);
     if (official) {
       socket.restrictPeers(membership.rule());

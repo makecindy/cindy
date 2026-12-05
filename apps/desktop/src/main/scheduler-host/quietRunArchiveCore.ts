@@ -11,6 +11,7 @@ const OWNER_MESSAGE_SINCE_SQL = `SELECT 1 AS hit FROM messages
     AND CASE WHEN role = 'user' AND json_valid(agent_meta)
       THEN COALESCE(json_extract(agent_meta, '$.autoReviewUserText.kind'), '')
         NOT IN ('scheduled-continuation', 'delegated-continuation')
+        AND COALESCE(json_extract(agent_meta, '$.silentInput'), 0) != 1
       ELSE 1 END
   LIMIT 1`;
 
@@ -32,6 +33,8 @@ export interface QuietRunArchivePorts {
   waitForSettlement?(sessionId: string, sinceMs: number): Promise<void>;
   /** Wait for pending async queue-snapshot writes before querying `CANDIDATE_SQL`'s `queued` bit. */
   flushQueueSnapshots?(sessionId: string): Promise<void>;
+  /** Optional check inside the route lock; return true to keep the task open (e.g. dirty worktree). */
+  shouldKeepOpen?(row: ArchiveCandidateRow): Promise<boolean> | boolean;
   /** Called with the route lock held. Recheck before the archive write. */
   writeArchive(sessionId: string, options: { beforeWrite(): void; archivedAt: number | null }): Promise<void>;
   /** Called with the route lock held. Atomically soft-delete an unused zero-message session. */
@@ -82,6 +85,7 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
         if (!row || row.status !== 'active' || row.pinnedAt != null || row.queued
           || (row.snoozedAt ?? 0) >= since) return;
         if (await db.queryOne(OWNER_MESSAGE_SINCE_SQL, [id, since])) return;
+        if (ports.shouldKeepOpen && await ports.shouldKeepOpen(row)) return;
 
         const superseded = new Error('Quiet round no longer owns the idle task');
         const beforeWrite = () => {

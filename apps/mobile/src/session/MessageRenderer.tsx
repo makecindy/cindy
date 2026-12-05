@@ -181,6 +181,8 @@ import { ModelMismatchNotice } from '@/session/ModelMismatchNotice';
 import { NoticeExplainButton } from '@/session/NoticeExplainSheet';
 import { resolveMobileErrorExplain } from '@/session/chatErrorExplain';
 import { messageCostParts } from '@cindy/maker-shared/usage-cost-details';
+import { streamingSpeechText } from '@cindy/maker-shared/speech-text';
+import { ReplyReadAloudContext } from '@/voice-call/ReplyReadAloudContext';
 import { buildMobileMessageMenu, type MobileMessageMenuActionId } from '@/session/messageActionMenu';
 import { isShareableMessage } from '@/session/shareSelectionStore';
 import {
@@ -4170,12 +4172,14 @@ function MessageBubble({
     && actions.onForkMessage
     && (item.message.kind === 'assistant' || (item.message.kind === 'user' && !isFirstUserMessage))
   );
+  const batchHeadClientId = item.message.sessionOrigin
+    ? item.message.source.agentMeta?.queuedBatchHeadClientId : undefined;
   const canRewind = !!(
     showCompletedActionBar
     && clientId
     && actions.onPreviewRewind
     && item.message.kind === 'user'
-    && !isFirstUserMessage
+    && (!isFirstUserMessage || typeof batchHeadClientId === 'string')
   );
   // 对齐桌面 edit-last-message:只在最后一条用户消息开放,首条同样可编辑。
   // 任务运行中不外显、收进「…」菜单(点编辑不中断任务,发送时才中断);停下后回到操作行。
@@ -4186,9 +4190,10 @@ function MessageBubble({
     && item.message.kind === 'user'
     && clientId === actions.lastUserMessageClientId
   );
-  const editInMenu = canEditMessage && actions.isSessionStreaming === true;
+  const batchEditDisabled = canEditMessage && typeof batchHeadClientId === 'string' && batchHeadClientId !== clientId;
+  const editInMenu = canEditMessage && !batchEditDisabled && actions.isSessionStreaming === true;
   const canEdit = canEditMessage && !editInMenu;
-  const editing = canEditMessage && clientId === actions.editingMessageClientId;
+  const editing = canEditMessage && !batchEditDisabled && clientId === actions.editingMessageClientId;
   // 对齐桌面:任务运行中也保留删除入口,点了由页面提示等回复结束,不让菜单项时有时无。
   const canDelete = !!(
     showCompletedActionBar
@@ -4262,14 +4267,21 @@ function MessageBubble({
   const longMessageCollapsed = shouldCollapseLongMessage && !longMessageExpanded;
   // label 走 i18n.t,所以语言必须进依赖:否则用户在任务页挂载期间切语言,菜单会一直
   // 停在切换前的语言,直到 capability 变化或组件重挂。
+  const readAloud = useContext(ReplyReadAloudContext);
+  const readAvailable = Boolean(readAloud);
+  const readableText = useMemo(() => readAvailable && item.message.kind === 'assistant' && item.message.turnCompleted
+    ? streamingSpeechText(copyText, true) : '', [readAvailable, item.message.kind, item.message.turnCompleted, copyText]);
+  const readAction = readAloud && clientId && item.message.kind === 'assistant' && item.message.turnCompleted && !isStreamingAssistant
+    && !item.message.systemCardType && !actions.intermediateProcess && readableText
+    ? (readAloud.messageId === clientId ? 'stopReadAloud' : 'readAloud') : undefined;
   const messageMenu = useMemo(() => buildMobileMessageMenu({
-    canSideChat,
+    readAction, canSideChat,
     canAddToChat,
     canCopyLink,
     canDelete,
     canEditInMenu: editInMenu && !editing,
     canRewind,
-  }), [canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
+  }), [readAction, canSideChat, canAddToChat, canCopyLink, canDelete, editInMenu, editing, canRewind, i18nInstance.language]);
   const actionBar = useMemo(() => buildMessageActionBarPresentation({
     align: isUser ? 'user' : 'agent',
     canCopy,
@@ -4336,7 +4348,7 @@ function MessageBubble({
       });
       return;
     }
-    if (id === 'edit' && clientId) {
+    if (id === 'edit' && clientId && !batchEditDisabled) {
       actions.onEditMessage?.(clientId, {
         document: composerDraftDocument ?? composerDocumentFromSerializedMessage(draftBody),
         text: draftText,
@@ -4377,13 +4389,18 @@ function MessageBubble({
   ]);
   const selectMenuAction = useCallback((id: MobileMessageMenuActionId) => {
     if (!clientId) return;
+    if (id === 'read-aloud') return readAloud?.start(clientId);
+    if (id === 'stop-read-aloud') {
+      if (readAloud?.messageId === clientId) return readAloud.stop();
+      return;
+    }
     if (id === 'rewind') return selectControlAction('rewind');
     if (id === 'edit') return selectControlAction('edit');
     if (id === 'delete') return selectControlAction('delete');
     if (id === 'add-to-chat') return actions.onAddMessageToComposer?.(clientId);
     if (id === 'side-chat') return actions.onSideChatMessage?.(copyText);
     actions.onCopyMessageLink?.(clientId);
-  }, [actions, clientId, copyText, selectControlAction]);
+  }, [actions, clientId, copyText, readAloud, selectControlAction]);
   const openMessageActionMenu = useCallback(() => {
     playHaptic('selection');
     if (usesSystemActionMenu()) {
@@ -4875,6 +4892,9 @@ function MessageBubble({
       {item.message.kind === 'assistant' && item.message.modelMismatch ? (
         <ModelMismatchNotice mismatch={item.message.modelMismatch} />
       ) : null}
+      {batchEditDisabled && !actions.intermediateProcess ? (
+        <Text style={styles.batchEditHint}>{t('message.renderer.editQueuedBatchFollower')}</Text>
+      ) : null}
       {item.historyConfirmation && actions.pendingSend ? (
         <OutboxHistoryConfirmationRow clientId={clientId} requested={item.historyConfirmation === 'requested'}
           onConfirm={actions.pendingSend.onRetryOutbox} onRemove={actions.pendingSend.onRemoveOutbox} />
@@ -4925,7 +4945,7 @@ function MessageBubble({
                     buttonSize={actionBar.buttonSize}
                     busy={id === 'fork' && forkBusy}
                     copyState={copyState}
-                    disabled={disabled || actionBusy || (id === 'copy' && copyState === 'copying') || (id === 'edit' && editing)}
+                    disabled={disabled || actionBusy || (id === 'copy' && copyState === 'copying') || (id === 'edit' && (editing || batchEditDisabled))}
                     id={id}
                     iconSize={actionBar.iconSize}
                     onPress={() => selectControlAction(id)}
@@ -10732,6 +10752,12 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   diffDelete: { color: colors.textSecondary },
   diffAdd: { color: colors.textPrimary, fontWeight: fontWeight.medium },
   diffMore: { color: colors.textTertiary, fontSize: typeScale.caption, lineHeight: lineHeight.caption },
+  batchEditHint: {
+    fontSize: typeScale.footnote,
+    lineHeight: lineHeight.caption,
+    color: colors.textSecondary,
+    alignSelf: 'flex-end',
+  },
   messageActionBar: {
     alignItems: 'center',
     flexDirection: 'row',

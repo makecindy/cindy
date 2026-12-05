@@ -2,7 +2,7 @@ import Database from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
-import { hasConversationChanges } from '../historyChangeCheck';
+import { hasConversationChanges, readTaskArchiveHumanRevision } from '../historyChangeCheck';
 
 // DB tier: exercise the production existence query against real SQLite. A scheduled
 // turn is the minimal self-wake regression; a human reply in that session must still wake.
@@ -11,7 +11,7 @@ afterEach(() => {
   clearCurrentDbClient();
   db?.close();
 });
-it('ignores scheduled turns while retaining human replies, malformed origins and time boundaries', async () => {
+function openHistory() {
   db = new Database(':memory:');
   db.exec(`CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT);
     CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, created_at INTEGER, rewind_at INTEGER, agent_meta TEXT);
@@ -24,6 +24,9 @@ it('ignores scheduled turns while retaining human replies, malformed origins and
     } as DbClient,
     'test-owner',
   );
+}
+it('ignores scheduled turns while retaining human replies, malformed origins and time boundaries', async () => {
+  openHistory();
   const add = (id: string, role: string, at: number, meta: string | null = null) =>
     db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, NULL, ?)').run(id, 's', role, at, meta);
   expect(await hasConversationChanges(0, 100)).toBe(false);
@@ -46,4 +49,32 @@ it('ignores scheduled turns while retaining human replies, malformed origins and
   expect(await hasConversationChanges(30, 31)).toBe(false);
   db.exec("UPDATE sessions SET status = 'deleted'");
   expect(await hasConversationChanges(20, 22)).toBe(false);
+});
+
+// #14888, DB tier: a phone may evict all messages before a PR merges. Only a new
+// human row in the same task may invalidate its saved host revision.
+it('changes the archive revision for human messages including official IM hooks', async () => {
+  openHistory();
+  const add = (id: string, session: string, at: number, meta: object | null) =>
+    db.prepare("INSERT INTO messages VALUES (?, ?, 'user', ?, NULL, ?)").run(id, session, at, JSON.stringify(meta));
+  const empty = await readTaskArchiveHumanRevision('s');
+  add('human', 's', 1, null);
+  const human = await readTaskArchiveHumanRevision('s');
+  expect(human).not.toBe(empty);
+  add('other-task', 'other', 2, null);
+  add('schedule', 's', 3, { origin: { kind: 'scheduler', scheduleId: 'follow' } });
+  add('plugin', 's', 4, { sourcePlugin: { pluginId: 'test' } });
+  add('tool', 's', 5, { parentToolUseId: 'parent' });
+  add('resume', 's', 6, { autoResume: true });
+  expect(await readTaskArchiveHumanRevision('s')).toBe(human);
+  add('hook', 's', 7, { origin: { kind: 'scheduler', scheduleId: 'hook:slack:team' } });
+  expect(await readTaskArchiveHumanRevision('s')).not.toBe(human);
+});
+
+// #14888, DB tier: manually archived tasks retain their messages and must stop polling.
+it('stops issuing an archive revision once the task is archived', async () => {
+  openHistory();
+  expect(await readTaskArchiveHumanRevision('s')).toBe('empty');
+  db.exec("UPDATE sessions SET status = 'archived' WHERE id = 's'");
+  expect(await readTaskArchiveHumanRevision('s')).toBeUndefined();
 });

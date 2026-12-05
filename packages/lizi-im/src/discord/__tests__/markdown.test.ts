@@ -1,3 +1,4 @@
+import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 
 import { markdownToDiscord } from '../markdown.js';
@@ -161,5 +162,46 @@ describe('markdownToDiscord', () => {
       markdownToDiscord('<A\t'.repeat(20_000));
       expect(Date.now() - start).toBeLessThan(2_000);
     });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Properties from fix history
+//
+// 测试价值
+// - 生产入口与可观察结果：markdownToDiscord 的 imageUrls（作为附件上传的受管图片）与正文。
+// - Bug／规则依据：a8ecb85216a（未闭合的 ![..](xdt-image://.. 吞掉后面合法图片及其文字）。
+// - 现有覆盖缺口：上面只有一个固定样例；这里对任意「合法引用 × 未闭合引用 × 普通词」序列断言：
+//   抽出的图片恰为合法引用（按出现顺序），普通词都留在正文里。
+// - 最小失败输入：revert 后收缩到 ["![b](xdt-image://oops", "![a](cindy-media://k1)"] 这一类。
+// - tier：unit；纯函数，固定 seed。
+// - 实测耗时：整文件定向运行 < 1s。
+// ---------------------------------------------------------------------------
+
+describe('properties from fix history (discord image refs)', () => {
+  it('extracts exactly the well-formed managed image refs, whatever malformed refs surround them', () => {
+    type Tok = { kind: 'good' | 'bad' | 'word' };
+    fc.assert(
+      fc.property(fc.array(fc.constantFrom<Tok>({ kind: 'good' }, { kind: 'bad' }, { kind: 'word' }), { maxLength: 12 }), (toks) => {
+        const good: string[] = [];
+        const words: string[] = [];
+        const text = toks
+          .map((t, i) => {
+            if (t.kind === 'good') {
+              const url = `${i % 2 ? 'cindy-media' : 'xdt-image'}://k${i}`;
+              good.push(url);
+              return `![a${i}](${url})`;
+            }
+            if (t.kind === 'bad') return `![b${i}](xdt-image://oops${i}`;
+            words.push(`word${i}`);
+            return `word${i}`;
+          })
+          .join(' ');
+        const out = markdownToDiscord(text);
+        expect(out.imageUrls).toEqual(good);
+        for (const w of words) expect(out.text).toContain(w);
+      }),
+      { seed: 0xa8ec, numRuns: 500 },
+    );
   });
 });

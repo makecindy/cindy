@@ -5,6 +5,8 @@
     "refresh": "刷新验证二维码"
   },
   "runtimePlugins": {
+    "companionPayloadTitle": "主对话插件",
+    "companionPayloadDescription": "使用本机支持的模型连接时，允许所选插件读取并改写此伙伴主对话的模型请求正文。",
     "save": "保存",
     "promptUnsupported": "当前 Pi 运行位置不支持系统提示词片段。",
     "nativeHooksUnsupported": "工具钩子仅支持本机 Claude Code 和 Pi。",
@@ -44,6 +46,9 @@
     }
   },
   "providerAccountUsage": {
+    "stepFunPlan": {
+      "allowance": "套餐额度"
+    },
     "bailian": {
       "dashboard": "打开百炼用量页",
       "title": "百炼账号余量",
@@ -1258,6 +1263,7 @@
     "packetLoss": "丢包 {{value}}",
     "shortcut": {
       "open": "打开远程桌面",
+      "label": "桌面",
       "checking": "正在检查远程桌面…",
       "opening": "正在打开远程桌面…",
       "unavailable": "无法连接远程桌面：{{reason}}",
@@ -1620,24 +1626,25 @@
       "sentence": "{{text}}。",
       "joiner": "，"
     },
-    "verdict": {
-      "none": "余量都用完了",
-      "unread": "还没读到余量",
-      "empty": "还没有带余量的账号",
-      "low": "{{n}} 个账号快见底",
-      "usedOne": "{{name}} 用完了",
-      "usedMany": "{{n}} 个账号用完了",
-      "fineOne": "{{name}} 余量充足",
-      "fineBoth": "两个账号余量都充足",
-      "fineAll": "{{n}} 个账号余量都充足",
-      "count": "{{n}} 个账号"
+    "routing": {
+      "scopeMerged": "供应商",
+      "scopeRoutes": "智能路由",
+      "left": "{{name}} 还剩 {{n}}%。",
+      "unread": "{{name}} 还没读到余量。",
+      "expiring_other": "{{count}} 份配额快过期，还没用完",
+      "expiringShort": "快过期",
+      "expiringBadge_other": "{{count}} 份快过期",
+      "accounts_other": "{{count}} 个账号",
+      "sources_other": "{{count}} 个来源",
+      "models_other": "{{count}} 个模型",
+      "modelSource": "{{model}} · {{name}}",
+      "unreadable": "读不到",
+      "a11y": "{{name}}，剩余 {{n}}%，{{detail}}"
     },
-    "pool": {
-      "lowAll": "都快见底",
-      "low": "{{n}} 个快见底",
-      "usedAll": "都用完了",
+    "alert": {
+      "none": "余量都用完了",
       "used": "{{n}} 个已用完",
-      "nextReset": "最早重置"
+      "usedOne": "{{name}} 用完了"
     },
     "cell": {
       "payg": "按量",
@@ -1795,14 +1802,11 @@
     },
     "usage": {
       "recordedSpend": "已记录支出 {{amount}}",
-      "subscriptionEstimate": "订阅估值 {{amount}}",
-      "estimateNote": "订阅等值 = 按 API 参考价折算订阅里用掉的量，不是账单。",
       "deviceSelf": "这台 {{name}}（实时）",
       "deviceSynced": "{{name}}（同步到 {{date}}）",
       "deviceNotSynced": "{{name}}（还没同步）",
       "deviceJoiner": " + ",
-      "allDevices": "全部设备 = {{list}}。",
-      "spendLine": "已记录支出 {{spent}} · 订阅估值 {{value}}"
+      "allDevices": "全部设备 = {{list}}。"
     },
     "manage": {
       "balance": "余额 · 不会自动回满",
@@ -1844,8 +1848,23 @@
       "moreTasks_other": "另外 {{n}} 个任务",
       "running": "运行中",
       "openApp": "打开 Cindy",
-      "remoteControlTitle": "远程控制中",
-      "remoteControlBody": "其他设备正在访问此电脑上的 Cindy。",
+      "devicesTitle": "设备",
+      "devicesOnline": "在线",
+      "devicesOffline": "离线",
+      "devicesOtherOnline_one": "另有 {{n}} 台设备在线",
+      "devicesOtherOnline_other": "另有 {{n}} 台设备在线",
+      "devicesNoneOnline": "没有其他设备在线",
+      "devicesControlledHelp": "{{names}} 正在远程控制这台电脑",
+      "deviceThisComputer": "这台电脑",
+      "deviceComputer": "电脑",
+      "devicePhone": "手机",
+      "deviceTablet": "平板",
+      "deviceControlling": "正在控制这台电脑",
+      "deviceControlledBy": "{{names}} 正在远程控制",
+      "deviceOnline": "在线",
+      "deviceBusy": "忙碌",
+      "deviceSeen": "{{time}}在线",
+      "devicesRemoteSettings": "远程控制设置",
       "gateTitle": "登录后查看余量",
       "gateBody": "在 Cindy 里登录，或选择跳过登录，这里就会显示订阅余量和今天的用量。",
       "settings": "管理",
@@ -1857,6 +1876,7 @@
       "back": "返回",
       "usageTitle": "用量",
       "wideCaptionMoney_other": "近 {{n}} 天 · 订阅等值估算",
+      "wideCaptionTokens_other": "近 {{n}} 天 · Token 用量",
       "scopeLocal": "这台电脑",
       "scopeAll": "全部设备",
       "noUsage": "没有用量",
@@ -1896,6 +1916,8 @@
       "reorderHint": "拖动，或用操作菜单调整顺序",
       "moveUp": "上移",
       "moveDown": "下移",
+      "routingScope": "余量范围",
+      "routingOpenLayer": "查看 {{name}} 的组成",
       "needsInput_other": "{{n}} 个任务等你确认",
       "unreadCount_other": "{{n}} 个未读",
       "moreRunning": "+{{n}} 个运行中",
@@ -2460,6 +2482,7 @@
         "visibilityHint": "0% 隐藏壁纸，100% 完全显示壁纸。",
         "desktopVisibilityLabel": "桌面透明度",
         "desktopVisibilityHint": "透出 Cindy 后面的桌面与窗口，文字和控件保持清晰。",
+        "desktopVisibilityHintWindows": "透出 Cindy 后面的桌面与窗口，文字和控件保持清晰。开启后如果没有透出桌面，需要重启应用才能生效。",
         "desktopBlurLabel": "桌面模糊",
         "desktopBlurHint": "模糊窗口后面的桌面，0 为关闭，数值越大越模糊。不支持强度调节的系统使用默认效果。",
         "desktopBlurSwitchHint": "用 Windows 系统效果模糊窗口后面的桌面。需要 Windows 11 22H2 或更高版本。关闭后需要重启应用才能生效。",
@@ -3873,6 +3896,40 @@
       }
     },
     "providers": {
+      "tasksInUse": {
+        "count": {
+          "running_other": "{{count}} 个运行中",
+          "awaiting_other": "{{count}} 个等你处理",
+          "error_other": "{{count}} 个出错",
+          "idle_other": "{{count}} 个任务在用",
+          "awaitingAtLeast": "{{amount}}+ 个等你处理",
+          "errorAtLeast": "{{amount}}+ 个出错",
+          "idleAtLeast": "{{amount}}+ 个任务在用"
+        },
+        "status": {
+          "running": "运行中",
+          "awaiting": "等你处理",
+          "error": "出错了",
+          "idle": "闲置"
+        },
+        "close": "关闭",
+        "title": "正在使用 {{provider}} 的任务",
+        "total_other": "共 {{count}} 个",
+        "menu": "正在使用的任务",
+        "activeGroup_other": "活跃中 <qty>{{count}}</qty>",
+        "idleGroup_other": "闲置 <qty>{{count}}</qty>",
+        "tip_other": "共 {{count}} 个任务在用这个供应商。点击查看",
+        "tipRunning_other": "共 {{count}} 个任务在用这个供应商，{{running}} 个正在运行。点击查看",
+        "allShown_other": "已显示全部 {{count}} 个",
+        "smartRouting": "智能路由",
+        "hint": "想少用这个供应商：打开任务换一个模型。带「智能路由」的任务由路由分配，去智能路由里调整更有效。",
+        "totalAtLeast": "共 {{amount}}+ 个",
+        "activeGroupAtLeast": "活跃中 <qty>{{amount}}+</qty>",
+        "idleGroupAtLeast": "闲置 <qty>{{amount}}+</qty>",
+        "tipAtLeast": "共 {{amount}}+ 个任务在用这个供应商。点击查看",
+        "tipRunningAtLeast": "共 {{amount}}+ 个任务在用这个供应商，{{running}} 个正在运行。点击查看",
+        "recentShown_other": "已显示最近活跃的 {{count}} 个"
+      },
       "llamacpp": {
         "ownedElsewhere": "模型服务正在另一个 Cindy 实例中运行。请在那里下载模型或修改上下文，或先在该实例停止服务。",
         "primaryPick": "主推 · 先试这个",
@@ -5851,6 +5908,7 @@
       },
       "health": {
         "configTitle": "辅助模型都不可用",
+        "loopReviewUnavailable": "重复调用工具时，任务可能未经模型复核而继续。循环保护的最终上限仍然生效。",
         "configDescription": "任务自动命名、置顶任务摘要、Help 和插件任务（如字幕翻译）等功能会受影响。修复下列问题，或自定义其他可用的模型。",
         "runtimeTitle": "辅助模型最近多次请求失败",
         "runtimeDescription": "可能是网络或服务暂时异常，恢复后此提示会自动消失。如果一直出现，可以自定义其他可用的模型。",
@@ -7860,7 +7918,8 @@
         "deleteFailed": "删除失败",
         "disconnected": "已断开所有远程连接",
         "disconnectFailed": "断开远程连接失败",
-        "remoteSessionEnded": "远程设备已结束本次远程连接"
+        "remoteSessionEnded": "远程设备已结束本次远程连接",
+        "remotePowerControlToggleFailed": "更新远程休眠与重启设置失败"
       },
       "control": "控制",
       "standbyHint": "本机另一 Cindy 实例正在使用远程连接。关闭它后，本实例会自动接管。",
@@ -7939,6 +7998,31 @@
         "activityTasksAndBackground_one": "当前有 {{count}} 个正在进行的任务，以及后台命令、生成或定时任务。对话任务可在更新后点击「继续任务」恢复，但后台命令与在途生成会被直接中止。",
         "activityTasksAndBackground_other": "当前有 {{count}} 个正在进行的任务，以及后台命令、生成或定时任务。对话任务可在更新后点击「继续任务」恢复，但后台命令与在途生成会被直接中止。",
         "activityBackgroundOnly": "当前没有进行中的对话任务，但有后台命令、生成或定时任务正在运行，重启会直接中止它们。"
+      },
+      "remotePowerControl": "允许远程休眠与重启",
+      "remotePowerControlHint": "默认关闭，防止意外断电或中断运行中的任务。开启后，同账号下的其他设备经二次确认可请求本机休眠或重启；远程唤醒（WOL）无需开启此开关。",
+      "wol": {
+        "wakeButton": "远程唤醒",
+        "wakeAria": "通过局域网远程唤醒 {{name}}",
+        "waking": "唤醒中…",
+        "waitingOnline": "等待上线…",
+        "sent": "已向“{{name}}”发送唤醒包，正在等待上线…",
+        "alreadyOnline": "“{{name}}”已在线。",
+        "proxyUpdateRequired": "请先升级同一局域网内在线电脑上的 Cindy，再使用局域网远程唤醒。",
+        "rateLimited": "操作过于频繁，请稍后再试。",
+        "noLanProxy": "当前同一局域网内没有可用的在线 Cindy 电脑可唤醒该设备。",
+        "failed": "未能唤醒“{{name}}”。",
+        "sleepButton": "远程休眠",
+        "sleepAria": "让 {{name}} 进入休眠",
+        "sleepConfirmTitle": "让“{{name}}”进入休眠？",
+        "sleepConfirmDescription": "“{{name}}”将立即进入休眠并暂停远程连接，正在运行的任务可能会被中断。",
+        "sleepConfirmAction": "确认休眠",
+        "sleepSent": "已向“{{name}}”发送休眠指令。",
+        "sleepDisabled": "“{{name}}”未开启允许远程休眠与重启。",
+        "sleepFailed": "未能让“{{name}}”进入休眠。",
+        "trustedProxy": "代发唤醒",
+        "trustedProxyAria": "允许 {{name}} 缓存本机网卡信息以代发局域网唤醒",
+        "trustedProxyFailed": "更新代发唤醒授权失败。"
       }
     },
     "imBot": {
@@ -11134,6 +11218,60 @@
         "openAria": "查看和配置本机详细设置（远程桌面、SSH 与连接线路）",
         "controlOff": "未开启被控"
       }
+    },
+    "iconEditor": {
+      "title": "编辑设备图标",
+      "edit": "编辑图标",
+      "sectionLabel": "图标",
+      "default": "恢复默认",
+      "defaultPlatformHint": "默认（系统平台）",
+      "defaultCloudHint": "默认（官方云主机）",
+      "ownImage": "自定义图片",
+      "imageError": "无法读取该图片，请换一张 PNG、JPG 或 WebP 图片。",
+      "cancel": "取消",
+      "save": "保存",
+      "presets": {
+        "cindy": "Cindy 云主机",
+        "laptop": "笔记本",
+        "desktop": "台式显示器",
+        "pc-case": "主机",
+        "server": "服务器",
+        "cloud": "云端",
+        "smartphone": "手机",
+        "tablet": "平板",
+        "terminal": "终端",
+        "apple": "Apple",
+        "windows": "Windows",
+        "linux": "Linux",
+        "android": "Android",
+        "home": "家里",
+        "building": "办公室",
+        "briefcase": "工作",
+        "globe": "海外节点",
+        "sparkles": "主力机",
+        "rocket": "构建与发布",
+        "wrench": "开发调试",
+        "shield": "安全专用",
+        "bot": "AI 主机",
+        "gamepad": "测试机",
+        "macbook": "MacBook",
+        "mac-studio": "Mac Studio",
+        "mac-mini": "Mac mini",
+        "imac": "iMac",
+        "mac-pro": "Mac Pro",
+        "nas": "NAS",
+        "raspberry-pi": "树莓派",
+        "docker": "Docker",
+        "ubuntu": "Ubuntu",
+        "debian": "Debian",
+        "arch": "Arch Linux",
+        "fedora": "Fedora",
+        "nixos": "NixOS",
+        "alpine": "Alpine Linux",
+        "mini-pc": "迷你主机",
+        "handheld": "掌机"
+      },
+      "defaultDetectedHint": "默认 · 自动识别为 {{label}}"
     }
   },
   "accountDeletion": {
@@ -14068,6 +14206,8 @@
       "title": "创建伙伴",
       "generate": "生成伙伴",
       "modelRequired": "请在上方选择可用模型后继续。",
+      "remoteDefaultModelRequired": "请先在「{{device}}」设置可用的伙伴默认模型，再重试。",
+      "remoteCreateUnconfirmed": "还未确认是否已在「{{device}}」创建。重试可打开同一位伙伴。",
       "modelFollowsDefault": "跟随伙伴默认模型。",
       "modelForThisBot": "此选择仅用于这位伙伴。",
       "duplicateName": "已有同名伙伴，换一个更容易分辨的名字吧。",
@@ -14635,6 +14775,7 @@
         "busy": "语音正被其他通话、朗读、试听或听写占用，请结束后重试。",
         "connection": "语音连接中断，未发送的文字已保留。",
         "microphone": "麦克风已停止，请检查权限和设备连接后继续。",
+        "quota": "配额或余额不足，请检查供应商账户或切换其他模型。",
         "send": "这条消息未被接收，文字已保留。",
         "speech": "回复朗读失败，文字回复仍保留在对话中。",
         "speechTimeout": "语音响应超时"
@@ -16049,6 +16190,7 @@
       "addRemoteProject": "添加远程项目"
     },
     "modelSelector": {
+      "accountPoolAlias": "账号池别名",
       "displayPricing": {
         "components": {
           "text": "文字",
@@ -17439,6 +17581,7 @@
       "piRetryHistoryUnavailable": "本次消息未发送。Pi 读取发送所需的历史记录失败。你可以重试，或在新任务中继续。",
       "upstreamStatusError": "模型供应商服务返回异常（HTTP {{status}}），本次回复未完成。",
       "messageNotSent": "本次消息未发送。",
+      "acpPluginUpdateInterrupted": "引擎插件为更新而停止，本轮已中断。插件重启后，可在原任务继续。",
       "replyFailed": "回复未完成",
       "queuedSendRecovery": "上一条消息未发送。点「重试」可原样发送。发送新消息会替换这一条。",
       "retryTitle": "重新发送最后一条消息",
@@ -18222,6 +18365,7 @@
       "editStopTimeout": "等待任务停止超时，请稍后重试",
       "editQueueNotEmpty": "任务有排队中的消息，先发送或移除队列内容后再编辑",
       "editNotLast": "任务里已有更新的消息，这条不再是最后一条，无法编辑重发",
+      "editQueuedBatchFollower": "这条和前面的消息在同一轮里发出，请回退这一轮后重新发送",
       "editPendingPersist": "这条消息尚未发出，暂无法编辑重发",
       "editFailed": "编辑重发失败，请重试",
       "editCancel": "取消",
@@ -18277,9 +18421,11 @@
         "summaryEmpty": "这条消息之后没有检测到项目文件改动，继续后会移除后续对话记录。",
         "summaryEmptyWithNote": "后续消息会被丢弃。",
         "runningNotice": "任务仍在运行。确认后会先停止任务，再按最新状态执行回退。",
+        "batchRunningNotice": "任务正在运行。请先停止任务，再回退这一组消息。",
         "runningQueueNotice": "排队消息会保留并暂停，不会自动发送。",
         "summaryPrefix": "共 {{count}} 个文件，",
         "linesSuffix": "行",
+        "queuedBatchMessages": "以下同一轮中的消息将一起撤回：",
         "errorHint": "提示：可以从这里开启新任务继续编辑。",
         "cancel": "取消",
         "confirm": "确认回退",
@@ -18981,7 +19127,7 @@
         "tasksLoadFailed": "暂时读取不到 {{device}} 上的任务，正在自动重试…",
         "tasksPartiallyFailed": "暂时读取不到 {{device}} 上的任务，正在自动重试；先显示已加载的内容",
         "devicesLoading": "正在读取远程设备…",
-        "remoteSettings": "远程连接设置",
+        "manageDevices": "管理设备",
         "multiSelect": "多选",
         "deselect": "取消勾选",
         "menuTrigger": "任务范围",
@@ -19134,8 +19280,11 @@
       "taskInfoSummarySeparator": "、",
       "taskInfo": {
         "harness": "Harness 图标",
-        "project": "项目图标和名称",
+        "project": "项目图标",
+        "projectName": "项目名称",
+        "automation": "自动化图标",
         "teammate": "伙伴头像",
+        "remote": "远程设备图标",
         "time": "时间",
         "pr": "PR 状态",
         "worktree": "worktree",
@@ -19405,7 +19554,8 @@
         "compactResumeFirst": "请先发送一条消息恢复任务，再压缩上下文。",
         "compactNothing": "暂无可压缩内容",
         "sessionBranches": "任务分支",
-        "copySessionLink": "复制任务链接"
+        "copySessionLink": "复制任务链接",
+        "mutedByProject": "跟随项目"
       },
       "sessionBranches": {
         "title": "任务分支",
@@ -19588,7 +19738,40 @@
             "viewAutomations": "查看自动化",
             "connectGithub": "连接 GitHub",
             "openGithubPlugin": "打开 GitHub 插件",
-            "openWorktreeCleanup": "前往处理"
+            "openWorktreeCleanup": "前往处理",
+            "resolveWithAi": "让 AI 处理"
+          },
+          "automationSubscriptionLimitedUntilDesc": "订阅用量已达上限，预计 {{resetAt}} 重置。",
+          "automationSubscriptionLimitedDesc": "订阅用量已达上限，可切换模型来源或等待重置。",
+          "automationSubscriptionAuthDesc": "关联的订阅账号需要重新登录或暂不可用。",
+          "automationPrCheckAuthDesc": "GitHub 登录已失效，启动前检查受阻。",
+          "automationModelUnavailableDesc": "所选模型或路由当前不可用。",
+          "automationSessionRebuildDesc": "这项自动化需要先重建任务才能运行，选择「立即运行」即可重试。",
+          "automationPluginEngineDesc": "这项自动化运行在插件引擎上，暂不支持定时运行，请改用其他模型后重试。",
+          "automationAuthExpiredDesc": "操作授权已失效，需要重新确认。",
+          "automationMultiSubscriptionLimitedUntilDesc": "涉及：{{names}}。最早预计 {{resetAt}} 重置。",
+          "automationMultiMixedDesc": "{{reasons}}。涉及：{{names}}。",
+          "reasonSeparator": "、",
+          "automationMultiSubscriptionLimitedTitle_other": "{{count}} 项自动化因订阅用量达上限受阻",
+          "automationMultiSubscriptionAuthTitle_other": "{{count}} 项自动化需要重新登录订阅账号",
+          "automationMultiMissingPluginTitle_other": "{{count}} 项自动化缺少所需插件",
+          "automationMultiPrCheckAuthTitle_other": "{{count}} 项自动化因 GitHub 登录失效受阻",
+          "automationMultiPrecheckTitle_other": "{{count}} 项自动化启动前检查未通过",
+          "automationMultiModelUnavailableTitle_other": "{{count}} 项自动化所选模型暂不可用",
+          "automationMultiSessionRebuildTitle_other": "{{count}} 项自动化需要重建任务",
+          "automationMultiPluginEngineTitle_other": "{{count}} 项自动化无法在插件引擎上运行",
+          "automationMultiAuthExpiredTitle_other": "{{count}} 项自动化操作授权已失效",
+          "automationReasonSegment": {
+            "subscriptionLimited_other": "订阅用量达上限 {{count}} 项",
+            "subscriptionAuth_other": "订阅账号异常 {{count}} 项",
+            "missingPlugin_other": "缺少插件 {{count}} 项",
+            "prCheckAuth_other": "GitHub 鉴权失效 {{count}} 项",
+            "precheck_other": "前置检查未通过 {{count}} 项",
+            "modelUnavailable_other": "模型不可用 {{count}} 项",
+            "sessionRebuild_other": "{{count}} 项任务重建",
+            "pluginEngine_other": "{{count}} 项插件引擎限制",
+            "authExpired_other": "授权已失效 {{count}} 项",
+            "execution_other": "运行失败 {{count}} 项"
           }
         }
       },
@@ -21062,6 +21245,10 @@
       "usage": "正等待额度恢复",
       "permission": "正等待权限状态可用",
       "other": "已顺延执行"
+    },
+    "aiResolve": {
+      "singlePrompt": "请帮我排查下面这条运行受阻的自动化，查明完整原因和当前可用的解决选项：\n\n自动化：{{name}}\n{{details}}\n\n请先用可用的自动化、订阅用量、模型供应商和日志工具核查现状以及当前有余量的替代方案；先给出清晰结论和建议，再用简短选项让我一步确认后再修改自动化配置、切换模型来源或重新运行。",
+      "multiPrompt_other": "请帮我排查下面这 {{count}} 项运行受阻的自动化，汇总共同原因与各自状态，并查明当前可用的解决选项：\n\n{{details}}\n\n请先用可用的自动化、订阅用量、模型供应商和日志工具核查现状以及当前有余量的替代方案；先给出清晰结论和建议，再用简短选项让我一步确认后再修改自动化配置、切换模型来源或重新运行。"
     }
   },
   "issueTracker": {
@@ -25507,6 +25694,9 @@
       "back": "返回智能路由",
       "name": "名字",
       "nameHint": "选模型时显示这个名字。",
+      "note": "用途说明",
+      "noteHint": "写明这条路由适合做什么，AI 选择模型时会参考。",
+      "notePlaceholder": "例如：复杂架构设计、疑难排障，或日常轻量改动",
       "routeType": "路由类型",
       "routeTypeModel": "自定义路由",
       "routeTypeProvider": "合并的供应商",
@@ -25779,7 +25969,13 @@
     "sourceShort_local": "本地文件夹",
     "sourceHint_local": "填写名称自动创建，也可以选择已有文件夹。",
     "chooseExistingFolder": "选择已有文件夹",
-    "changeMainDirectory": "更改"
+    "changeMainDirectory": "更改",
+    "muteNotifications": "消息免打扰",
+    "muteNotificationsHint": "此项目下的任务默认静默：正常完成不发通知、不亮未读绿点，也不进入收件箱「待处理」；出错或需要你确认时仍会照常提醒。",
+    "mutedToast": "已开启项目消息免打扰",
+    "unmutedToast": "已关闭项目消息免打扰",
+    "muteFailed": "无法更新项目免打扰状态，请重试。",
+    "alreadyMutedByProject": "所属项目已开启消息免打扰，请在项目设置中关闭。"
   },
   "taskManagement": {
     "scope": "仅应用于当前账号在这台电脑上的任务。",
@@ -25994,5 +26190,10 @@
         "restoreDetail": "设备重新上线后自动恢复各项服务。"
       }
     }
+  },
+  "remoteTerminal": {
+    "allow": "允许远程终端",
+    "allowHint": "允许已登录的同账号设备以当前系统用户权限在此电脑打开交互式终端。绝不对共享任务访客开放；关闭后将立即断开所有活跃远程终端。",
+    "saveError": "无法更新远程终端设置，请重试。"
   }
 }

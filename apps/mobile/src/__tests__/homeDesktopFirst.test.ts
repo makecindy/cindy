@@ -1148,6 +1148,26 @@ describe('Home list sync wiring', () => {
     expect(reset).toContain('homeFullReloadOnFocusRef.current = null;');
     expect(reset).toContain('homeScheduleIndexDirtyRef.current.clear();');
   });
+
+  it('prevents an unfocused pre-warmed drawer Home from polluting global device identity or probing revoked hosts', () => {
+    const publishBlock = source.slice(
+      source.indexOf('// 把当前权威设备列表注入 remoteSessionStore'),
+      source.indexOf('// Auto-heal revoked access:'),
+    );
+    expect(publishBlock).toContain('homeDeviceRosterPublisher.canPublish(');
+    expect(publishBlock).toContain('if (policy.publishIdentity)');
+    expect(publishBlock).toContain('if (policy.publishDirectory)');
+    const presenceStart = publishBlock.indexOf('if (!deviceIdentityCacheReady || !lastPresenceSnapshot) return;');
+    expect(presenceStart).toBeGreaterThan(-1);
+    const presenceEffect = publishBlock.slice(presenceStart);
+    expect(presenceEffect.indexOf("if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;"))
+      .toBeLessThan(presenceEffect.indexOf('patchDeviceViewsWithPresence('));
+    const revokedEffect = source.slice(
+      source.indexOf('// Auto-heal revoked access:'),
+      source.indexOf('// Close the revoked tip automatically'),
+    );
+    expect(revokedEffect).toContain("if (!screenFocusedRef.current && deviceRosterStateRef.current === 'none') return;");
+  });
 });
 
 
