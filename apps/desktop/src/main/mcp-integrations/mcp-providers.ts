@@ -1,3 +1,4 @@
+import { getTelegramDeliveryBridge } from '../hook-control/telegramDelivery.js';
 import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import { runFeishuCard } from '../im/feishu/personalCards.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
@@ -764,6 +765,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       logger: createLogger('mcp/cindy_slack'),
     },
     scheduler: {
+      telegramDelivery: { getBridge: getTelegramDeliveryBridge },
       getSessionProject: readCurrentSessionProject,
       provisionDedicatedSession: createDedicatedScheduleSessionProvisioner({
         captureOwner: () => {

@@ -375,6 +375,16 @@ export interface ProvisionedDedicatedScheduleSession {
 }
 
 export interface SchedulerMcpDeps {
+  /** Official hook bridge; fetched per call so logout/owner changes revoke access. */
+  telegramDelivery?: { getBridge(): {
+    status(): unknown;
+    receipt(idempotencyKey: string): unknown;
+    send(input: {
+      idempotencyKey: string;
+      target: { bindingId: string; principalId: string; principalName: string | null; externalKey: string; botId: string; botName: string | null };
+      text: string; tier: 'html' | 'plain'; sourceSha256: string; presentationSha256: string;
+    }): Promise<unknown>;
+  } | null };
   getSessionProject?: (sessionId: string) => Promise<{ projectDir: string | null; remoteHostId: string | null }>;
   /**
    * Optional host callback for `schedule_create({ dedicatedSession })`: provisions an empty

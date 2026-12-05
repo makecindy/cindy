@@ -23,6 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 export interface HookBindingStore {
+  listKeys?(connectionId: string): string[];
   findBySession?(sessionId: string, withGeneration?: boolean): Array<{ connectionId: string; externalKey: string; generation?: number }>;
   get(connectionId: string, externalKey: string): string | null;
   /**
@@ -92,6 +93,13 @@ export function createHookBindingStore(deps: {
   type TargetRow = { connectionId: string; externalKey: string; generation: number };
   let reverseIndex: { identity: string; targets: Map<string, TargetRow[]> } | undefined;
   return {
+    listKeys(connectionId) {
+      const ns: unknown = readAll()[connectionId];
+      if (!ns || typeof ns !== 'object' || Array.isArray(ns)) return [];
+      return Object.entries(ns).filter(([, row]) =>
+        row && typeof row === 'object' && typeof row.sessionId === 'string'
+      ).map(([key]) => key);
+    },
     findBySession(sessionId, withGeneration) {
       let stat;
       try { stat = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false }); }

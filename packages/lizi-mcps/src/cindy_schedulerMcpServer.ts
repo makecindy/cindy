@@ -20,6 +20,7 @@
  *  - 读 tool（list/get/list_runs）payload 与 maker.schedule.list() 同形透传
  */
 
+import { TELEGRAM_DELIVERY_TOOL_NAMES, registerTelegramDeliveryTools } from './scheduler/telegramDelivery.js';
 import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import type { HostToolMcpServer, HostToolRuntime } from './host-tool-runtime.js';
@@ -224,6 +225,7 @@ function createSchedulerCore(
   const registry = new SchedulerToolRegistry(new InvalidArgsFeedback(sessionCtx ? getSessionContext : undefined));
 
   // 注册顺序 = list_tools 里的位次。读优先 → 写次之 → 危险写在最后。
+  registerTelegramDeliveryTools(registry, deps);
   registerScheduleListTool(registry, deps);
   registerScheduleGetTool(registry, deps);
   registerScheduleWebhookTools(registry, deps);
@@ -256,18 +258,27 @@ function createSchedulerCore(
   return { registry, getSessionContext, call };
 }
 
+// Telegram sends reach a real person. Only the MCP tool path runs the Host's per-call approval
+// policy; host-tools runtimes (plugins granted `scheduler`, desktop internals) authorize by
+// category, so they never see or call these tools.
+const MCP_ONLY_TOOLS: ReadonlySet<string> = new Set(TELEGRAM_DELIVERY_TOOL_NAMES);
+
 function buildSchedulerHostTools(
   registry: SchedulerToolRegistry,
   call: HostToolRuntime['call'],
   close: () => Promise<void>,
 ): HostToolRuntime {
   return {
-    list: () => registry.list().map(({ name, category }) => ({ name, category })),
+    list: () => registry.list()
+      .filter(({ name }) => !MCP_ONLY_TOOLS.has(name))
+      .map(({ name, category }) => ({ name, category })),
     describe: (name: string) => {
-      const tool = registry.get(name);
+      const tool = MCP_ONLY_TOOLS.has(name) ? undefined : registry.get(name);
       return tool ? { name: tool.name, category: tool.category } : undefined;
     },
-    call,
+    call: (name, args, signal) => MCP_ONLY_TOOLS.has(name)
+      ? Promise.resolve({ content: [{ type: 'text' as const, text: JSON.stringify({ ok: false, code: 'PERMISSION_DENIED' }) }], isError: true })
+      : call(name, args, signal),
     close,
   };
 }
