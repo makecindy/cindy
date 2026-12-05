@@ -52,6 +52,8 @@ ARG UV_TARBALL_URL=https://github.com/astral-sh/uv/releases/download/0.13.10/uv-
 ARG JQ_BINARY_URL=https://github.com/jqlang/jq/releases/download/jq-1.8.2/jq-linux-amd64
 ARG RIPGREP_TARBALL_URL=https://github.com/BurntSushi/ripgrep/releases/download/16.0.0/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz
 ARG MISE_BINARY_URL=https://github.com/jdx/mise/releases/download/v2026.11.14/mise-v2026.11.14-linux-x64-musl
+# Cindy's Computer Use driver for Linux (X11 and AT-SPI), as its own installer would fetch it.
+ARG CUA_DRIVER_TARBALL_URL=https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.69.0/cua-driver-rs-0.69.0-linux-x86_64-binary.tar.gz
 ADD --checksum=sha256:8fbd2ae69cdf7ee98b7513c3396a7b5e06f974f8625fdd590df3091dd0c3e9de \
     ${CHROME_DEB_URL} /downloads/google-chrome-stable_155.0.8059.84-1_amd64.deb
 ADD --checksum=sha256:e4d4bb4498e8d007abe545b6568926793ace1b6447da598294a610018cb164be \
@@ -70,6 +72,8 @@ ADD --checksum=sha256:54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9b
     ${RIPGREP_TARBALL_URL} /downloads/ripgrep-16.0.0-x86_64-unknown-linux-musl.tar.gz
 ADD --checksum=sha256:3b2dbc7011bfd96c4b1160db2bca9f0937f226cc61ae5beddfd1fec536e81b2a \
     ${MISE_BINARY_URL} /downloads/mise-v2026.11.14-linux-x64-musl
+ADD --checksum=sha256:83103437af93b2b88ed191e4b06babb730ec5183f54da53430e61c5e7257dfee \
+    ${CUA_DRIVER_TARBALL_URL} /downloads/cua-driver-rs-0.69.0-linux-x86_64-binary.tar.gz
 RUN --mount=type=bind,source=.,target=/recipe <<'EOF'
 umask 022
 install -d -o _apt /debs
@@ -113,6 +117,9 @@ I18NPATH=/x/locales/usr/share/i18n localedef --no-archive -i zh_CN -f /x/UTF-8 \
 install -D -m 0644 /x/locales/usr/share/doc/locales/copyright /out/usr/share/doc/locales/copyright
 printf 'LANG=zh_CN.UTF-8\nLANGUAGE=zh_CN:zh\n' > /x/locale
 install -D -m 0644 /x/locale /out/etc/default/locale
+# China time, like the zh_CN locale: replaces tzdata's Etc/UTC once the packages are installed.
+ln -s /usr/share/zoneinfo/Asia/Shanghai /out/etc/localtime
+printf 'Asia/Shanghai\n' > /out/etc/timezone
 # GitHub CLI: the release binary only.
 tar --extract --gzip --file /downloads/gh_2.100.0_linux_amd64.tar.gz --directory /x \
   gh_2.100.0_linux_amd64/bin/gh
@@ -134,6 +141,14 @@ tar --extract --gzip --file /downloads/ripgrep-16.0.0-x86_64-unknown-linux-musl.
   ripgrep-16.0.0-x86_64-unknown-linux-musl/rg
 install -m 0755 /x/ripgrep-16.0.0-x86_64-unknown-linux-musl/rg /out/usr/local/bin/rg
 install -m 0755 /downloads/mise-v2026.11.14-linux-x64-musl /out/usr/local/bin/mise
+# Computer Use driver: the CLI and its cursor-theme helper, which it finds beside itself.
+# Cindy looks in /usr/local/bin; a newer one its updater puts in ~/.local/bin comes first.
+install -d /x/cua-driver
+tar --extract --gzip --file /downloads/cua-driver-rs-0.69.0-linux-x86_64-binary.tar.gz \
+  --directory /x/cua-driver cua-driver cua-cursor-theme
+install -D -m 0755 /x/cua-driver/cua-driver /out/usr/local/lib/cua-driver/cua-driver
+install -m 0755 /x/cua-driver/cua-cursor-theme /out/usr/local/lib/cua-driver/cua-cursor-theme
+ln -s ../lib/cua-driver/cua-driver /out/usr/local/bin/cua-driver
 EOF
 
 FROM snapshot AS assembled
@@ -190,7 +205,8 @@ ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     NODE_VERSION=24.19.0 \
     YARN_VERSION=1.22.22 \
     LANG=zh_CN.UTF-8 \
-    LANGUAGE=zh_CN:zh
+    LANGUAGE=zh_CN:zh \
+    TZ=Asia/Shanghai
 LABEL io.cindy.base-recipe-commit=${CINDY_SOURCE_COMMIT} \
       io.cindy.region=cn \
       io.cindy.target-architecture=amd64
@@ -228,7 +244,7 @@ FROM scratch AS runtime-base-slim
 ARG CINDY_SOURCE_COMMIT
 COPY --from=normalized-slim /rootfs/ /
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    NODE_VERSION=24.19.0 YARN_VERSION=1.22.22 LANG=zh_CN.UTF-8 LANGUAGE=zh_CN:zh
+    NODE_VERSION=24.19.0 YARN_VERSION=1.22.22 LANG=zh_CN.UTF-8 LANGUAGE=zh_CN:zh TZ=Asia/Shanghai
 LABEL io.cindy.base-recipe-commit=${CINDY_SOURCE_COMMIT} \
       io.cindy.region=cn io.cindy.target-architecture=amd64 \
       io.cindy.base-variant=single-browser

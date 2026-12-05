@@ -2,7 +2,7 @@
 
 Keeps the Cindy main window open on cloud instances: the close button is hidden, and
 close IPC and window-manager close events are blocked. Minimize, maximize, restore from
-the Dock and orderly shutdown still work; other windows are unaffected.
+the panel and orderly shutdown still work; other windows are unaffected.
 
 The main process decides by instance configuration. The main window also receives
 `--cindy-cloud-main-window`, from which the preload derives a presentation-only flag;
