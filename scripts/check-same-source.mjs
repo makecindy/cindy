@@ -23,6 +23,9 @@ const repoRoot = path.resolve(import.meta.dirname, '..');
 const LOCALES = ['zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'id'];
 const SOURCE = 'zh-CN';
 const REFERENCE = 'en';
+const PLURAL_KEY = /^(.*)_(zero|one|two|few|many|other)$/;
+const SOURCE_PLURALS = new Intl.PluralRules(SOURCE).resolvedOptions().pluralCategories;
+const REFERENCE_PLURALS = new Intl.PluralRules(REFERENCE).resolvedOptions().pluralCategories;
 const DESKTOP = path.join(repoRoot, 'apps/desktop/src/renderer/i18n/locales');
 const MOBILE = path.join(repoRoot, 'apps/mobile/src/i18n/locales');
 const MOBILE_NS = ['mcpApps', 'plugins', 'taskTags', 'apiErrors', 'remoteDesktop', 'chat', 'composer', 'deviceLink', 'devices', 'files', 'giftCard', 'groupChat', 'home', 'interaction', 'message', 'models', 'providerShare', 'relay', 'session', 'sharedTask', 'settings', 'shared', 'startup', 'update'];
@@ -86,11 +89,15 @@ function collect(catalog) {
     for (const locale of LOCALES) {
       const target = byLocale.get(locale);
       if (!target) continue;
-      for (const [key, zh] of source) {
-        const en = reference.get(key);
-        const value = target.get(key);
-        if (en === undefined || value === undefined) continue;
-        const id = locale + '\t' + zh + '\t' + en;
+      for (const [key, value] of target) {
+        const [, base, category] = PLURAL_KEY.exec(key) ?? [];
+        const otherKey = category ? base + '_other' : undefined;
+        const isPlural = otherKey !== undefined
+          && target.has(otherKey) && source.has(otherKey) && reference.has(otherKey);
+        const zh = source.get(key) ?? (isPlural && !SOURCE_PLURALS.includes(category) ? source.get(otherKey) : undefined);
+        const en = reference.get(key) ?? (isPlural && !REFERENCE_PLURALS.includes(category) ? reference.get(otherKey) : undefined);
+        if (zh === undefined || en === undefined) continue;
+        const id = JSON.stringify([locale, zh, en, isPlural ? category : null]);
         if (!groups.has(id)) groups.set(id, new Map());
         const variants = groups.get(id);
         if (!variants.has(value)) variants.set(value, []);
@@ -104,7 +111,7 @@ function collect(catalog) {
 const groups = collect(loadCatalog());
 const byLocale = new Map();
 for (const [id] of groups) {
-  const locale = id.slice(0, id.indexOf('\t'));
+  const [locale] = JSON.parse(id);
   byLocale.set(locale, (byLocale.get(locale) ?? 0) + 1);
 }
 
@@ -114,7 +121,7 @@ for (const [locale, count] of [...byLocale].sort((a, b) => b[1] - a[1])) {
 }
 
 for (const [id, variants] of groups.slice(0, 10)) {
-  const [locale, zh, en] = id.split('\t');
+  const [locale, zh, en] = JSON.parse(id);
   console.log('\n- ' + locale + ' | zh: ' + zh.slice(0, 60) + ' | en: ' + en.slice(0, 60));
   for (const [value, keys] of [...variants].slice(0, 4)) {
     console.log('    ' + JSON.stringify(value).slice(0, 80) + '  @ ' + keys[0] + (keys.length > 1 ? ' (+' + (keys.length - 1) + ')' : ''));
