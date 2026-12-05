@@ -1556,19 +1556,29 @@ describe('LibraryVault', () => {
       expect(await readEffectiveLibraryOrphanedStrict(metaDir, meta)).toEqual({ at: 2, name: 'ok' });
     });
 
-    it.skipIf(process.platform === 'win32')('readBoundedSettingsFile*: 无 O_NOFOLLOW 时拒绝有效/悬空符号链接，只有真正 ENOENT 才算缺失', async () => {
+    it('readBoundedSettingsFile*: 无 O_NOFOLLOW 时拒绝有效/悬空符号链接，只有真正 ENOENT 才算缺失', async () => {
       const metaDir = path.join(libraryRoot, '.cindy-library');
       fs.mkdirSync(metaDir, { recursive: true });
       const meta = { ghostId: 'test-ghost', createdAt: 1 };
       const markerPath = libraryOrphanStateFile(metaDir, meta.ghostId, meta.createdAt);
       const outside = path.join(tmpRoot, 'outside-cleared.json');
-      fs.writeFileSync(outside, JSON.stringify({
-        version: 1, ghostId: 'test-ghost', metaCreatedAt: 1, state: 'cleared', at: 2,
-      }));
-      fs.symlinkSync(outside, markerPath);
-      // 指向库外合法 cleared：严格读拒绝，容错读 null，绝不把链接目标当成本库状态。
-      await expect(readBoundedSettingsFileStrict(markerPath, 65536, { noFollowFlag: null }))
-        .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
+      if (process.platform === 'win32') {
+        fs.mkdirSync(outside);
+        fs.symlinkSync(outside, markerPath, 'junction');
+      } else {
+        fs.writeFileSync(outside, JSON.stringify({
+          version: 1, ghostId: 'test-ghost', metaCreatedAt: 1, state: 'cleared', at: 2,
+        }));
+        fs.symlinkSync(outside, markerPath, 'file');
+      }
+      const openSpy = vi.spyOn(fs.promises, 'open');
+      try {
+        await expect(readBoundedSettingsFileStrict(markerPath, 65536, { noFollowFlag: null }))
+          .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
+        expect(openSpy.mock.calls.some(([target]) => target === markerPath)).toBe(false);
+      } finally {
+        openSpy.mockRestore();
+      }
       expect(await readBoundedSettingsFile(markerPath, 65536, { noFollowFlag: null })).toBeNull();
       await expect(readEffectiveLibraryOrphanedStrict(
         metaDir, { ...meta, orphaned: { at: 9, name: 'legacy' } }, { noFollowFlag: null },
@@ -1580,7 +1590,7 @@ describe('LibraryVault', () => {
 
       // 悬空链接：open 的 ENOENT 不能被当成真正缺失（不得回退 legacy）。
       fs.rmSync(markerPath);
-      fs.symlinkSync(path.join(tmpRoot, 'missing-target.json'), markerPath);
+      fs.symlinkSync(path.join(tmpRoot, 'missing-target.json'), markerPath, 'junction');
       await expect(readBoundedSettingsFileStrict(markerPath, 65536, { noFollowFlag: null }))
         .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
       expect(await readBoundedSettingsFile(markerPath, 65536, { noFollowFlag: null })).toBeNull();

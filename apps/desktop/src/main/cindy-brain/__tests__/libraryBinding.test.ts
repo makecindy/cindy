@@ -742,7 +742,7 @@ describe('LibraryBindingStore', () => {
     ))).toMatchObject({ state: 'cleared' });
   });
 
-  it.skipIf(process.platform === 'win32')('rejects a symlinked generation state when O_NOFOLLOW is unavailable and keeps the source', async () => {
+  it('rejects a symlinked generation state when O_NOFOLLOW is unavailable and keeps the source', async () => {
     const root = path.join(defaultRootBase, 'hello');
     const dir = path.join(root, '.cindy-library');
     const file = path.join(dir, 'meta.json');
@@ -754,14 +754,25 @@ describe('LibraryBindingStore', () => {
     const sourceState = libraryOrphanStateFile(dir, 'hello', 1);
     const targetState = libraryOrphanStateFile(dir, '_ns__acme__hello', 1);
     const outside = path.join(tmp, 'outside-cleared.json');
-    await fs.promises.writeFile(outside, JSON.stringify({
-      version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'cleared', at: 3,
-    }));
-    await fs.promises.symlink(outside, sourceState);
+    if (process.platform === 'win32') {
+      await fs.promises.mkdir(outside);
+      await fs.promises.symlink(outside, sourceState, 'junction');
+    } else {
+      await fs.promises.writeFile(outside, JSON.stringify({
+        version: 1, ghostId: 'hello', metaCreatedAt: 1, state: 'cleared', at: 3,
+      }));
+      await fs.promises.symlink(outside, sourceState, 'file');
+    }
 
     // 无 O_NOFOLLOW 时 open 会跟随链接：必须按目录项拒绝，不能把库外 cleared 当成本库状态。
-    await expect(relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello', () => {}, { noFollowFlag: null }))
-      .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    try {
+      await expect(relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello', () => {}, { noFollowFlag: null }))
+        .rejects.toMatchObject({ code: 'LIBRARY_ORPHAN_STATE_UNAVAILABLE' });
+      expect(openSpy.mock.calls.some(([target]) => target === sourceState)).toBe(false);
+    } finally {
+      openSpy.mockRestore();
+    }
     expect(await fs.promises.readFile(file, 'utf8')).toBe(metaBytes);
     expect(fs.existsSync(targetState)).toBe(false);
 
@@ -776,7 +787,7 @@ describe('LibraryBindingStore', () => {
     });
   });
 
-  it.skipIf(process.platform === 'win32')('does not treat a dangling symlinked generation state as missing when O_NOFOLLOW is unavailable', async () => {
+  it('does not treat a dangling symlinked generation state as missing when O_NOFOLLOW is unavailable', async () => {
     const root = path.join(defaultRootBase, 'hello');
     const dir = path.join(root, '.cindy-library');
     const file = path.join(dir, 'meta.json');
@@ -787,7 +798,7 @@ describe('LibraryBindingStore', () => {
     await fs.promises.writeFile(file, metaBytes);
     const sourceState = libraryOrphanStateFile(dir, 'hello', 1);
     const targetState = libraryOrphanStateFile(dir, '_ns__acme__hello', 1);
-    await fs.promises.symlink(path.join(tmp, 'absent-target.json'), sourceState);
+    await fs.promises.symlink(path.join(tmp, 'absent-target.json'), sourceState, 'junction');
 
     // open 的 ENOENT 来自悬空链接，不是真正缺失：不得回退老字段继续迁移。
     await expect(relocateLibraryMetaOwner(root, 'hello', '_ns__acme__hello', () => {}, { noFollowFlag: null }))
