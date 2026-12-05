@@ -578,7 +578,7 @@ it('draws shared plugin engine accounts, scoped quota, and standalone shared plu
     connected: true,
   })) as unknown as CandidateNames;
 
-  const graph = buildRelationGraph({
+  const input: RelationGraphInput = {
     userRoutes: [route],
     providerRoutes: [],
     standalone: [
@@ -613,7 +613,8 @@ it('draws shared plugin engine accounts, scoped quota, and standalone shared plu
     namesOf,
     t,
     locale: 'en',
-  });
+  };
+  const graph = buildRelationGraph(input);
 
   // 1) 自定义路由里的共享插件引擎：按 Claude 模型组算两个不记名账号（80% 与 40%，平均 60%，不被 Gemini 拉低）。
   const allRoutes = graph.groups.flatMap((g) => g.routes);
@@ -628,6 +629,9 @@ it('draws shared plugin engine accounts, scoped quota, and standalone shared plu
   const standaloneSingle = allRoutes.find((n) => n.id === `route:standalone\u0000${shareSingleId}\u0000${pluginProviderId}`)!;
   expect(standaloneSingle).toBeTruthy();
   expect(standaloneSingle.left).toBe(64);
+  const scoped = buildRelationGraph({ ...input, userRoutes: [], scopedModel: { id: 'claude-opus-4-7-thinking' } });
+  const scopedMulti = scoped.groups.flatMap((group) => group.routes).find((node) => node.id === standaloneMulti.id);
+  expect(scopedMulti?.left).toBe(60);
   standaloneSingle.open?.();
   expect(opened).toEqual([{ providerId: pluginProviderId, agentDeviceId: shareSingleId }]);
 });

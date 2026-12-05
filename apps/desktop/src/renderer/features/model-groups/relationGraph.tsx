@@ -31,6 +31,7 @@ import {
   accountUsageCard,
   remoteAccountPoolKey,
   shareAccountLeftPercent,
+  shareAccountQuotaWindows,
   shareAccountUsageCard,
   useProviderAccountPools,
   useRemoteProviderAccountPools,
@@ -675,15 +676,15 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       payAsYouGo: Boolean(account.apiKey),
       hasCreditsBackup: Boolean(account.usage?.codex?.credits?.hasCredits || account.usage?.codex?.credits?.unlimited),
     });
-    const shareWindowsOf = (account: ShareQuotaView['accounts'][number]): QuotaPoolWindow[] =>
-      (account.windows ?? [])
-        .filter((w) => typeof w.remainingPercent === 'number' && Number.isFinite(w.remainingPercent) && (w.resetsAt === null || w.resetsAt > now))
+    const shareWindowsOf = (account: ShareQuotaView['accounts'][number], models: readonly PluginQuotaModelRef[]): QuotaPoolWindow[] =>
+      shareAccountQuotaWindows(account, now, models)
         .map((w) => ({
           remainingPercent: w.remainingPercent,
           resetsAtMs: w.resetsAt,
           windowMinutes: w.windowMinutes && w.windowMinutes > 0 ? w.windowMinutes : w.kind === 'session' ? 300 : 10_080,
           kind: w.kind,
           label: w.label,
+          groupKey: models.length === 1 ? '' : undefined,
         }));
 
     /**
@@ -755,7 +756,8 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       view.accounts.slice(0, SHARE_ACCOUNT_CELLS).forEach((account, index) => {
         const label = t('providerShare.insights.account', { number: index + 1 });
         const shareMemberId = `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`;
-        const shareLeft = shareAccountLeftPercent(account, now, scopedModel);
+        const windows = shareWindowsOf(account, scopedModel ? [scopedModel] : []);
+        const shareLeft = tightestRemainingPercent(windows.map((window) => window.remainingPercent));
         const node = leaf(from, shareMemberId, () => ({
           name: label,
           ...(location ? { detail: location } : {}),
@@ -764,9 +766,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             id: shareMemberId,
             name: label,
             family: candidate.providerId,
-            windows: shareWindowsOf(account),
-            ...(shareLeft != null ? { remainingPercent: shareLeft } : {}),
-            model: scopedModel ?? null,
+            windows,
           }],
           usageCard: shareAccountUsageCard(account, { title: `${providerLabel} · ${label}`, t }),
           ...openProvider(candidate, providerLabel),
@@ -1253,12 +1253,16 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           const view = shareQuota.get(shareId);
           if (!view || view.accounts.length < 2) continue;
           const rows = view.accounts.slice(0, SHARE_ACCOUNT_CELLS)
-            .map((account, index) => ({
-              key: nodeId('account', `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`),
-              id: `#${index}`,
-              name: t('providerShare.insights.account', { number: index + 1 }),
-              left: tightestRemainingPercent(models.map((model) => shareAccountLeftPercent(account, now, model))),
-            }))
+            .map((account, index) => {
+              const windows = shareWindowsOf(account, models);
+              return {
+                key: nodeId('account', `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`),
+                id: `#${index}`,
+                name: t('providerShare.insights.account', { number: index + 1 }),
+                windows,
+                left: tightestRemainingPercent(windows.map((window) => window.remainingPercent)),
+              };
+            })
             .filter((row) => row.left != null);
           if (rows.length === 0) continue;
           node.scopedLeft = Object.fromEntries(rows.map((row) => [row.key, row.left!]));
@@ -1266,7 +1270,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
             id: row.key,
             name: row.name,
             family: candidate.providerId,
-            remainingPercent: row.left!,
+            windows: row.windows,
           }));
           const shareScopedPool = computeWeightedQuotaPool(shareScopedMembers, now);
           settledMembers.set(node.id, shareScopedMembers);

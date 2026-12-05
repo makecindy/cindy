@@ -573,6 +573,8 @@ export function extractAccountQuotaState(
   }
   const quotaGroupKey = scopedQuotaGroupKey ?? (pluginGroupName ? capacityGroupPoolKey(pluginGroupName) : null);
   const { primaryEstimate, shortEstimate } = selectAccountCapacityPair(input.capacity, quotaGroupKey);
+  const hasUniqueCapacityWindows = levelWindows.length <= 2
+    && levelWindows.filter((window) => window.cycle).length === 1;
 
   return {
     usableNowPercent,
@@ -582,10 +584,12 @@ export function extractAccountQuotaState(
     shortWindow,
     levelWindows,
     canReadCapacityAmounts: (capacityAmountsAllowed ?? (groups.size === 1))
-      && rawWindows.every((window) => window.kind !== 'scoped'),
+      && rawWindows.every((window) => window.kind !== 'scoped')
+      && hasUniqueCapacityWindows
+      && (!primaryEstimate || primaryEstimate.windowMinutes === mainWindow.windowMinutes),
     quotaGroupKey,
     primaryEstimate,
-    shortEstimate,
+    shortEstimate: !shortWindow || shortEstimate?.windowMinutes === shortWindow.windowMinutes ? shortEstimate : null,
   };
 }
 

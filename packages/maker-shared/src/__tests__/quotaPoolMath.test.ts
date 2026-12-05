@@ -309,7 +309,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
 
   it.each([
     { monthlyRemaining: null, percent: 100, tokens: 500_000_000, usd: 250 },
-    { monthlyRemaining: 20, percent: 20, tokens: 200_000_000, usd: 100 },
+    { monthlyRemaining: 20, percent: 20, tokens: null, usd: null },
   ])('caps the 5h recovery estimate at the projected cycle (monthly remaining: $monthlyRemaining)', ({ monthlyRemaining, percent, tokens, usd }) => {
     const pool = computeWeightedQuotaPool(
       [
@@ -340,6 +340,23 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
       deltaTokens: tokens,
       deltaUsd: usd,
     });
+  });
+
+  it.each([
+    { weeklyReset: NOW + 2 * DAY, monthly: true, percent: 10, tokens: null, recovery: 70, delta: null },
+    { weeklyReset: NOW - HOUR, monthly: true, percent: 10, tokens: null, recovery: 90, delta: null },
+    { weeklyReset: NOW + 2 * DAY, monthly: false, percent: 80, tokens: 800_000_000, recovery: 20, delta: 200_000_000 },
+  ])('never prices a plugin monthly limit with a weekly estimate ($weeklyReset, $monthly)', ({ weeklyReset, monthly, percent, tokens, recovery, delta }) => {
+    const pool = computeWeightedQuotaPool([{
+      id: 'engine', name: 'Engine', family: 'plugin:example',
+      usage: { plugin: { windows: [
+        { label: 'Claude · weekly', remainingPercent: 80, resetsAt: weeklyReset, windowMinutes: 10_080 },
+        ...(monthly ? [{ label: 'Claude · monthly', remainingPercent: 10, resetsAt: NOW + DAY, windowMinutes: 43_200 }] : []),
+      ] } },
+      capacity: [readyEst({ fullUsd: 500, fullTokens: 1_000_000_000 })],
+    }], NOW);
+    expect(pool).toMatchObject({ usableNowPercent: percent, totalUsableTokens: tokens });
+    expect(pool.recovery.nextWave).toMatchObject({ deltaPercent: recovery, deltaTokens: delta, deltaUsd: delta === null ? null : 100 });
   });
 
   it('keeps multi-account pool on cycle capacity while any account is runnable, and switches to dual-layer 5h throttle only when all accounts are 5h-blocked', () => {
