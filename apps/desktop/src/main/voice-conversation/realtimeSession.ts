@@ -1,6 +1,7 @@
 import {
   RealtimeProtocolAdapter,
   isPromptEchoTranscript,
+  withRealtimeGatewayLocale,
   type RealtimeToolRequest,
 } from './realtimeProtocol.js';
 export { isPromptEchoTranscript } from './realtimeProtocol.js';
@@ -620,10 +621,16 @@ export class RealtimeVoiceSession {
       if (JSON.stringify(this.deps.connection()) !== identity)
         throw new Error('connection_changed');
     };
+    const { reference } = this.deps;
+    // Use the call prompt's locale, including a remote controller's override.
+    const dialBinding = withRealtimeGatewayLocale(
+      binding,
+      typeof reference === 'string' ? undefined : reference.locale,
+    );
     const socket = this.deps.connect
-      ? await this.deps.connect(binding)
+      ? await this.deps.connect(dialBinding)
       : await (await import('./realtimeSocket.js')).connectRealtimeSocket(
-          binding,
+          dialBinding,
           this.deps.assertCurrent,
         );
     // An owner change or End while resolving the proxy must dispose the late socket.
@@ -650,7 +657,7 @@ export class RealtimeVoiceSession {
           voice: this.deps.selection.voice,
           ...(speed !== undefined ? { speed } : {}),
           ...(this.deps.thinkingLevel ? { thinkingLevel: this.deps.thinkingLevel } : {}),
-          instructions: nativeVoiceCallInstructions(this.deps.reference),
+          instructions: nativeVoiceCallInstructions(reference),
           ...(this.deps.transcriptionPrompt?.trim()
             ? { transcriptionPrompt: this.deps.transcriptionPrompt.trim() }
             : {}),

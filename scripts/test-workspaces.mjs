@@ -180,9 +180,18 @@ export function parseWorkspaceSelectorValue(value) {
 
 export function expandWorkspacePatterns(root = ROOT, patterns) {
 	const workspaces = [];
+	const excluded = new Set();
 	for (const pattern of patterns) {
 		const normalizedPattern = normalizeRelPath(pattern);
-		if (!normalizedPattern.endsWith("/*") || normalizedPattern.slice(0, -2).includes("*"))
+		if (/^![^!*?{}\[\]]+$/.test(normalizedPattern)) {
+			excluded.add(normalizedPattern.slice(1));
+			continue;
+		}
+		if (
+			normalizedPattern.startsWith("!") ||
+			!normalizedPattern.endsWith("/*") ||
+			normalizedPattern.slice(0, -2).includes("*")
+		)
 			throw new Error(`Unsupported workspace pattern: ${pattern}`);
 		const base = normalizedPattern.slice(0, -2);
 		const absBase = path.join(root, ...base.split("/"));
@@ -194,7 +203,7 @@ export function expandWorkspacePatterns(root = ROOT, patterns) {
 				workspaces.push(cwd);
 		}
 	}
-	return workspaces.sort();
+	return workspaces.filter((workspace) => !excluded.has(workspace)).sort();
 }
 
 export function isIgnoredFile(file) {

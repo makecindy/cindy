@@ -7,7 +7,8 @@
 > `apps/desktop/src/shared/{mainLogRecordFormat,logUpload,logRetention}.ts`、
 > `apps/desktop/src/renderer/components/log-support/**`、
 > `apps/desktop/src/renderer/hooks/useLogUploadSettings.ts`、
-> `apps/mobile/src/debug/{mobileDebugLog,mobileDebugRecord,diagnosticEvents}*`、
+> `apps/mobile/src/debug/{mobileDebugLog,mobileDebugRecord,mobileDebugFiles,diagnosticEvents}*`、
+> `apps/mobile/src/session/PhoneDiagnosticCard.tsx`、
 > `config/log-upload.json.example`、`scripts/shared/log-upload-build-env.mjs`、
 > `scripts/__tests__/log-upload-build-env.test.mjs`
 
@@ -311,7 +312,15 @@ Mobile 的设置 → 调试 / 开发者提供 Debug 开关、导出与手动上�
   无论开关是否开启，启动及回到前台都会清理过期文件；App 未运行时无法执行清理，下次启动时补做。
 - `diagnosticEvents.ts` 继续作为上传摘要的写入与读取白名单：只重建固定事件名、有限数值和枚举，
   不保留错误正文、堆栈、地址、凭证、消息正文或设备/账号标识。摘要仍在 AsyncStorage，最多 500 条、最近 7 天。
-  上传不得读取详细 Debug 文件；上传前再次投影。
+  上传（发往日志后台）不得读取详细 Debug 文件；上传前再次投影。
+- 发给电脑任务（手机诊断卡）与「导出」同属用户主动交出详细日志，不是日志后台的另一条通道。电脑上的
+  Agent 调用 `request_phone_diagnostic_logs` 后，只有同账号、发来当前消息且正在查看该任务的手机显示卡片；
+  每次都须用户在卡片上点「上传」，拒绝、掉线或旧版本都不发送。只读取用户在卡片上选定的时间段
+  （开启记录以来、最近 30 分钟或保留期内全部），只打包 `cindy-debug/` 中已落盘、经 `mobileDebugRecord.ts`
+  脱敏的完整记录，不读其他文件。打包结果作为普通消息附件发到该任务：优先直连电脑，不可用时走与普通附件
+  相同的云端中转；不进入 SLS 日志后台。到达后由该任务的 Agent 及其模型读取。临时压缩包在缓存目录，
+  发送结束即删，冷启动清理残留。改变这条出口的触发条件、接收方、读取范围或传输路线，等同放宽隐私边界，
+  须在本节同步并经维护者确认。
 - 手动上传检查隐私政策同意，不依赖使用统计偏好；复用 §4 的构建目标校验器与 Desktop SLS
   web-tracking 协议、上传编号格式。附带的元数据仅有区域、版本、平台、系统版本与本次上传编号。
   不增加自动上传、崩溃标记、后台重试或新的服务端接口；20 秒超时，失败保留本地日志。

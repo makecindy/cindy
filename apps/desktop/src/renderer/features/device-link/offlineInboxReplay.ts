@@ -124,6 +124,8 @@ function rejectToastKey(intent: OfflineInboxIntent, reason: OfflineInboxReplayRe
     }
   }
   switch (reason) {
+    case 'complete-failed':
+      return 'ccAgent.sidebar.inbox.completeFailed';
     case 'dirty-worktree':
       return 'ccAgent.sidebar.inbox.offlineCompleteRejectedDirty';
     case 'new-activity':
@@ -282,7 +284,8 @@ function createDefaultDepsForPass(): OfflineInboxReplayDeps {
         const index = await readRemoteScheduleIndex(deviceId);
         const unreadRunIds = index.get(sessionId)?.unreadRunIds ?? [];
         const { failed, firstError } = await markScheduleRunsReadAndSync(unreadRunIds, deviceId);
-        return failed.length === 0 && firstError === undefined;
+        if (firstError !== undefined) throw new Error(firstError);
+        return failed.length === 0;
       } catch (err) {
         if (isUnsupportedChannelError(err)) return true;
         throw err;
@@ -425,17 +428,21 @@ export function replayOfflineInboxIntentsForDevice(
       if (automationStatus === 'active') {
         try {
           const ok = await deps.markAutomationTaskRead(deviceId, intent.sessionId);
-          if (ok && isStillCurrent(intent)) {
-            await safeRemoveIntent(intent.sessionId);
-          } else if (!ok && isStillCurrent(intent)) {
-            await safeRemoveIntent(intent.sessionId);
-            deps.notifyRejected(intent, 'preflight-unknown');
+          if (!isStillCurrent(intent)) continue;
+          if (!ok) throw new Error('Inbox mark-read failed');
+          if (freshSession?.inboxHandledAt !== undefined) {
+            const updated = await deps.patchMeta(deviceId, intent.sessionId, {
+              inboxHandled: freshSession.lastActivityAt ?? freshSession.userSendAt ?? null,
+            });
+            if (typeof updated?.inboxHandledAt !== 'string') throw new Error('UNSUPPORTED_CAPABILITY');
+            deps.applyPatchedSession(deviceId, intent.sessionId, { inboxHandledAt: updated.inboxHandledAt });
           }
+          if (isStillCurrent(intent)) await safeRemoveIntent(intent.sessionId);
         } catch (err) {
-          if (isTransientReplayError(err, deps.isDeviceConnected(deviceId))) continue;
-          log.warn('offline inbox replay mark-read failed', err);
+          if (!isStillCurrent(intent) || isTransientReplayError(err, deps.isDeviceConnected(deviceId))) continue;
+          log.warn('offline inbox replay completion failed', err);
           await safeRemoveIntent(intent.sessionId);
-          deps.notifyRejected(intent, 'preflight-unknown');
+          deps.notifyRejected(intent, 'complete-failed');
         }
         continue;
       }

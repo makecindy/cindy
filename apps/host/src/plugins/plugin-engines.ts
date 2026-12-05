@@ -32,13 +32,14 @@ import type { DataOwnerPushStamp } from '../../../desktop/src/shared/dataOwnerPu
 
 export interface HostPluginEnginesDeps {
   availabilityPolicy: Pick<ReturnType<typeof createAvailabilityPolicy>, 'withAvailabilityPolicyMutation'>;
+  remoteAccessStore?: ReturnType<typeof createRemoteProviderAccessStore>;
   publish(channel: string, payload: unknown): void;
   isCurrentOwner?(stamp: DataOwnerPushStamp): boolean;
   isDeviceLinkInvoke?(): boolean;
 }
 
 export function createHostPluginEngines(deps: HostPluginEnginesDeps) {
-  const remoteAccessStore = createRemoteProviderAccessStore({
+  const remoteAccessStore = deps.remoteAccessStore ?? createRemoteProviderAccessStore({
     withAvailabilityPolicyMutation: (providerId, work) =>
       deps.availabilityPolicy.withAvailabilityPolicyMutation(providerId, work),
   });
