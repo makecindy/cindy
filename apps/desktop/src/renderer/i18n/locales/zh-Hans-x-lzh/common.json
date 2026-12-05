@@ -17430,6 +17430,27 @@
         "search_other": "寻索 {{count}} 次",
         "list_one": "列目录 {{count}} 次",
         "list_other": "列目录 {{count}} 次"
+      },
+      "rhythm": {
+        "label": "劳作节律",
+        "phase": "第 {{index}} 段，凡 {{total}} 段",
+        "running": "方行",
+        "steps_one": "凡 {{count}} 步",
+        "steps_other": "凡 {{count}} 步",
+        "kind": {
+          "thinking": "思",
+          "looking": "阅",
+          "acting": "行",
+          "editing": "改",
+          "failed": "谬"
+        },
+        "edited": "改 {{files}}",
+        "editedMore_one": "改 {{files}} 等 {{count}} 卷",
+        "editedMore_other": "改 {{files}} 等 {{count}} 卷",
+        "failedStep": "谬：{{step}}",
+        "openPhase": "点之即至此段",
+        "openFailure": "点之以观谬误之步",
+        "openFirstFailure": "观首谬之步"
       }
     },
     "agentTask": {
@@ -17883,6 +17904,8 @@
       "fetchFailed": "自远程取卷未成",
       "notFound": "远程无此卷",
       "outsideWorkdir": "此卷在差事工作目录之外，远程差事暂不能访问；可把交付副本置差事目录而后开之",
+      "forbidden": "限于安防之规，此远端路径不可访问",
+      "dirOutsideWorkdir": "此目录在差事工作目录之外，不可于侧栏文件浏览器中定位；可右击择「取下至此机」",
       "staleCopy": "远程连接不可用，已示此机旧存副本(或非最新)",
       "staleBadge": "旧存副本",
       "downloadToLocal": "取下至此机",

@@ -17493,6 +17493,27 @@
         "search_other": "{{count}}-mal gesucht",
         "list_one": "Dateien einmal aufgelistet",
         "list_other": "Dateien {{count}}-mal aufgelistet"
+      },
+      "rhythm": {
+        "label": "Arbeitsrhythmus",
+        "phase": "Phase {{index}} von {{total}}",
+        "running": "In Arbeit",
+        "steps_one": "{{count}} Schritt",
+        "steps_other": "{{count}} Schritte",
+        "kind": {
+          "thinking": "Nachdenken",
+          "looking": "Ansehen",
+          "acting": "Ausführen",
+          "editing": "Bearbeiten",
+          "failed": "Fehlgeschlagen"
+        },
+        "edited": "Geändert: {{files}}",
+        "editedMore_one": "Geändert: {{files}} und weitere ({{count}} Datei)",
+        "editedMore_other": "Geändert: {{files}} und weitere ({{count}} Dateien)",
+        "failedStep": "Fehlgeschlagen: {{step}}",
+        "openPhase": "Klicken, um diese Phase zu öffnen",
+        "openFailure": "Klicken, um den fehlgeschlagenen Schritt zu sehen",
+        "openFirstFailure": "Ersten fehlgeschlagenen Schritt anzeigen"
       }
     },
     "agentTask": {
@@ -17950,6 +17971,8 @@
       "fetchFailed": "Datei konnte nicht vom Remote-Gerät abgerufen werden",
       "notFound": "Datei auf dem Remote-Gerät nicht gefunden",
       "outsideWorkdir": "Diese Datei liegt außerhalb des Arbeitsverzeichnisses der Sitzung und ist in Remote-Sitzungen noch nicht zugänglich; lege eine Kopie im Arbeitsverzeichnis der Sitzung ab, um sie zu öffnen",
+      "forbidden": "Der Zugriff auf diesen Remote-Pfad ist aus Sicherheitsgründen blockiert",
+      "dirOutsideWorkdir": "Dieses Verzeichnis liegt außerhalb des Arbeitsverzeichnisses der Sitzung und kann nicht im Datei-Browser der Seitenleiste geöffnet werden; Rechtsklick zum Herunterladen",
       "staleCopy": "Remote-Verbindung nicht verfügbar — lokale Cache-Kopie wird angezeigt (möglicherweise veraltet)",
       "staleBadge": "Cache-Kopie",
       "downloadToLocal": "Auf diesen Computer herunterladen",

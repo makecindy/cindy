@@ -205,7 +205,18 @@
   "workGroup": {
     "working": "作業中…",
     "worked": "{{duration}} 作業しました",
-    "workDetails": "作業内容"
+    "workDetails": "作業内容",
+    "rhythm": {
+      "steps_one": "全 {{count}} ステップ",
+      "steps_other": "全 {{count}} ステップ",
+      "kind": {
+        "thinking": "思考",
+        "looking": "確認",
+        "acting": "実行",
+        "editing": "編集",
+        "failed": "失敗"
+      }
+    }
   },
   "geminiRateLimit": {
     "retried": "Gemini の指定時間後に自動で再試行しました",

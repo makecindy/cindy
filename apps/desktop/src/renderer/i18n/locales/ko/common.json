@@ -17439,6 +17439,27 @@
         "search_other": "{{count}}회 검색",
         "list_one": "{{count}}회 파일 목록 확인",
         "list_other": "{{count}}회 파일 목록 확인"
+      },
+      "rhythm": {
+        "label": "작업 리듬",
+        "phase": "{{total}}개 구간 중 {{index}}번째",
+        "running": "진행 중",
+        "steps_one": "총 {{count}}단계",
+        "steps_other": "총 {{count}}단계",
+        "kind": {
+          "thinking": "생각",
+          "looking": "확인",
+          "acting": "실행",
+          "editing": "수정",
+          "failed": "실패"
+        },
+        "edited": "{{files}} 변경",
+        "editedMore_one": "{{files}} 외 총 {{count}}개 파일 변경",
+        "editedMore_other": "{{files}} 외 총 {{count}}개 파일 변경",
+        "failedStep": "실패: {{step}}",
+        "openPhase": "클릭하여 이 구간 열기",
+        "openFailure": "클릭하여 실패한 단계 보기",
+        "openFirstFailure": "처음 실패한 단계 보기"
       }
     },
     "agentTask": {
@@ -17892,6 +17913,8 @@
       "fetchFailed": "원격에서 파일을 가져오지 못했습니다",
       "notFound": "원격에 파일이 없습니다",
       "outsideWorkdir": "이 파일은 세션 작업 디렉터리 외부에 있어 원격 세션에서는 아직 접근할 수 없습니다. 세션 작업 디렉터리에 사본을 두면 열 수 있습니다",
+      "forbidden": "보안 정책에 따라 이 원격 경로에는 접근할 수 없습니다",
+      "dirOutsideWorkdir": "이 디렉터리는 세션 작업 디렉터리 외부에 있어 사이드바 파일 브라우저에서 열 수 없습니다. 마우스 오른쪽 버튼으로 클릭해 다운로드하세요",
       "staleCopy": "원격 연결을 사용할 수 없어 로컬 캐시 복사본을 표시합니다(최신이 아닐 수 있습니다)",
       "staleBadge": "캐시 복사본",
       "downloadToLocal": "이 컴퓨터로 다운로드",

@@ -17439,6 +17439,27 @@
         "search_other": "{{count}} 回検索",
         "list_one": "{{count}} 回ファイルを一覧表示",
         "list_other": "{{count}} 回ファイルを一覧表示"
+      },
+      "rhythm": {
+        "label": "作業のリズム",
+        "phase": "第 {{index}} 段階（全 {{total}} 段階）",
+        "running": "進行中",
+        "steps_one": "全 {{count}} ステップ",
+        "steps_other": "全 {{count}} ステップ",
+        "kind": {
+          "thinking": "思考",
+          "looking": "確認",
+          "acting": "実行",
+          "editing": "編集",
+          "failed": "失敗"
+        },
+        "edited": "{{files}} を変更",
+        "editedMore_one": "{{files}} など {{count}} ファイルを変更",
+        "editedMore_other": "{{files}} など {{count}} ファイルを変更",
+        "failedStep": "失敗：{{step}}",
+        "openPhase": "クリックでこの段階を開く",
+        "openFailure": "クリックで失敗したステップを表示",
+        "openFirstFailure": "最初に失敗したステップを表示"
       }
     },
     "agentTask": {
@@ -17892,6 +17913,8 @@
       "fetchFailed": "リモートからのファイル取得に失敗しました",
       "notFound": "リモートにファイルが見つかりません",
       "outsideWorkdir": "このファイルはセッションの作業ディレクトリ外にあるため、リモートセッションではまだアクセスできません。セッションの作業ディレクトリにコピーを置いて開いてください",
+      "forbidden": "セキュリティポリシーにより、このリモートパスにはアクセスできません",
+      "dirOutsideWorkdir": "このディレクトリはセッションの作業ディレクトリ外にあるため、サイドバーのファイルブラウザーで開けません。右クリックしてダウンロードしてください",
       "staleCopy": "リモート接続が利用できないため、ローカルのキャッシュ済みコピーを表示しています(最新ではない可能性があります)",
       "staleBadge": "キャッシュ済み",
       "downloadToLocal": "このコンピュータにダウンロード",

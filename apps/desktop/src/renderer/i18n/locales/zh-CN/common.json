@@ -17439,6 +17439,27 @@
         "search_other": "搜索 {{count}} 次",
         "list_one": "列出目录 {{count}} 次",
         "list_other": "列出目录 {{count}} 次"
+      },
+      "rhythm": {
+        "label": "工作节奏",
+        "phase": "第 {{index}} 段，共 {{total}} 段",
+        "running": "正在进行",
+        "steps_one": "共 {{count}} 步",
+        "steps_other": "共 {{count}} 步",
+        "kind": {
+          "thinking": "思考",
+          "looking": "查看",
+          "acting": "执行",
+          "editing": "修改",
+          "failed": "出错"
+        },
+        "edited": "改了 {{files}}",
+        "editedMore_one": "改了 {{files}} 等 {{count}} 个文件",
+        "editedMore_other": "改了 {{files}} 等 {{count}} 个文件",
+        "failedStep": "出错：{{step}}",
+        "openPhase": "点击跳到这一段",
+        "openFailure": "点击查看出错的那一步",
+        "openFirstFailure": "查看第一处出错"
       }
     },
     "agentTask": {
@@ -17892,6 +17913,8 @@
       "fetchFailed": "从远端获取文件失败",
       "notFound": "远端文件不存在",
       "outsideWorkdir": "该文件在任务工作目录之外，远程任务暂不支持访问；可将交付副本放入任务目录后再打开",
+      "forbidden": "出于安全策略限制，无法访问该远端路径",
+      "dirOutsideWorkdir": "该目录在任务工作目录之外，无法在侧边栏文件浏览器中定位；可右键选择「下载到本地」",
       "staleCopy": "远端连接不可用，已显示本地历史副本（可能不是最新版本）",
       "staleBadge": "历史副本",
       "downloadToLocal": "下载到本地",

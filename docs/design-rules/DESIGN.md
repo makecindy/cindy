@@ -6,10 +6,17 @@
 - **双模式与语义 Token**：所有界面必须同时成立 Light/Dark，一律使用语义 Token（禁硬编码色值，由 `pnpm check:design-colors` 门禁）；优先复用 `apps/desktop/src/renderer/components/ui/*` 标准原语（`Button`/`Input`/`SearchInput`/`Select`/`Badge`/`ConfirmDialog`/`SettingsRow`/`Spinner` 等）。
 - **三层层次**：全窗页面用扁平 `--surface` + 1px `--border-default` 分隔（不做整页 Card 拆分）；居中卡片/弹窗/输入框等浮起控件用 `--surface-elevated`；默认无阴影，仅浮层用 `--shadow-menu`。
 - **文本阶梯与层级**：严格遵循 `primary > description > secondary > tertiary > placeholder` 五档中性字色，禁用 `tertiary` 作 placeholder，禁靠 `opacity` 凑灰阶；叠放用 `z-<layer>` token（禁裸 `z-50`/`z-[999]`）。
+- **时间与数字用界面字体**：时间、日期、用时、计数、进度、百分比、大小、金额、版本号和改动行数沿用所在角色的字号、字重与字色；原位更新或纵向对齐时加 `tabular-nums`（手机用 `fontVariant: ['tabular-nums']`）。等宽字体只给代码类内容：代码与 diff、命令与工具输出、路径、网址与主机、标识符（ID、哈希、分支名、PR／Issue 编号等）、验证码与配对码、快捷键、原始日志；其中的数字随所在内容。桌面 `typographyDiscipline.test.ts` 的 `mono-numeral` 禁止同一 class 字符串同时使用 `font-mono` 和 `tabular-nums`。
 - **单一动效焦点与视觉克制**：同屏尽量只保留一个主动态焦点，避免多个 spinner/光环同时争抢注意力；状态与进度优先用结构化视觉（分段条、进度环、节奏条、大纲）表达而非长段解释文案，图标 + tooltip 能说清就不堆冗余文字标签；刷新态静默更新、保留旧内容不闪白。
 - **渐变与环状动效例外**：默认使用扁平语义 Token；经批准的品牌/连接态多段渐变例外须将全套调色板色标集中定义在对应主题 token（如 `apps/mobile/src/theme/tokens.ts` 的 `resolveHomeAvatarRingPalette`），每个组件实例用 `useId()` 隔离 SVG `<Defs>` ID，对 `rotation={-90}` 等旋转 SVG 做渐变坐标补偿，并遵守 `useReducedMotion()`。当前显式例外：`apps/mobile/src/components/HomeConnectionAvatar.tsx` 头像连接环。
 - **英文与界面文案**：不用 `Please`、`successfully`、直引号或无宾语 `Confirm`/`OK`/`Submit`（由 `check:i18n-glossary` 校验）；全部文案走 `useTranslation()` `t(...)`。
 - **手机任务与项目全滑**：iOS／Android 共用 `useTaskRowSwipeWidth.ts`，阈值按实际行宽取 `clamp(160pt, 55% 行宽, 248pt)`；项目标题左滑越过同一阈值，松手只打开预填的新建页。iOS 只按位移触发，动作文字出现即表示松手生效，回拉超过 12pt 可取消；主图标轻弹确认，遵循减弱动态效果。左滑完成／归档在原位生效并随行收拢，取消归档和右滑已读回位，不拉伸到整行宽度。
+
+## 对话工作节奏条
+
+- Desktop／Mobile：每段工作一簇，每步一根宽 2px／2pt 的竖条；思考 2、查看 5（浅墨）、执行 9（中墨）、修改 13（主墨）。只有引擎失败标记、结构化错误、结果开头的报错行或行首非零退出码才标红，且保留原高度；仅提到错误词不算失败。运行中不加专用竖条或循环动效；超出 40 步合并相邻竖条并保留失败色，超过 40 段时合为一簇。
+- Desktop：每簇可点击并支持方向键导航，指向或打开时显示胶囊底；指向时其他簇淡到 35%。悬停 200ms 或键盘聚焦显示阶段说明、分类计数、改动文件、首处失败、阶段序号及用时；点击展开并定位首处失败，没有失败时定位首步。此淡化仅用于节奏条，遵循减弱动态效果。
+- 展开后两步以上时，首行总览兼作图例，只显示有步骤的分类。Desktop 指向图例时其他竖条淡到 25%，点失败项跳到首处失败；Mobile 图例静态，点标题行展开。不加首次教学。失败判定与阶段汇总以 `messagePresentation.ts` 和 `workActivityProjection.ts` 为准。
 
 ## 生成的语义色表与字号阶梯（DS-8）
 
