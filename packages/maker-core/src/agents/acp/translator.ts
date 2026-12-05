@@ -324,6 +324,32 @@ export class AcpUpdateTranslator {
     return { events, toolCall: { ...tool, ...fields } };
   }
 
+  /**
+   * Settles a tracked tool call as failed when Cindy rejects its permission request,
+   * preserving an explainable failure even when the ACP agent ends the turn without
+   * emitting a `tool_call_update(failed)` or flattens `reject_once` into "user denied".
+   */
+  rejectToolCall(toolCallId: string, message: string): AgentEvent[] {
+    const tool = this.tools.get(toolCallId);
+    if (!tool || tool.settled) return [];
+    tool.settled = true;
+    tool.status = 'failed';
+    return [
+      {
+        type: 'tool_result_full',
+        data: {
+          toolUseId: tool.toolCallId,
+          fullText: clip(message),
+          isError: true,
+        },
+      },
+      {
+        type: 'tool_result',
+        data: { summary: 'failed', toolUseIds: [tool.toolCallId] },
+      },
+    ];
+  }
+
   /** Closes open text / thinking segments without ending the turn (used before a new turn starts). */
   flushPending(): AgentEvent[] {
     const events: AgentEvent[] = [];
