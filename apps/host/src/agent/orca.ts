@@ -502,6 +502,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
     cancelWorkerResume: resume.cancel,
     updateWorkerStatus: store.updateWorkerStatus,
     updateWorkerIdentity: store.updateWorkerIdentity,
+    setWorkerLatestReport: store.setWorkerLatestReport,
     async markWorkerIdle(id) {
       const now = Date.now();
       await owner!.client.drizzle.update(orcaWorkers).set({ status: 'idle', idleSince: now, updatedAt: now })
