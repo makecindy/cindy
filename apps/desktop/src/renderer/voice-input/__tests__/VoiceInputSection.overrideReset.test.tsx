@@ -216,12 +216,13 @@ describe('VoiceInputSection credential recovery', () => {
 describe('VoiceInputSection transparent default and grouped custom ASR picker', () => {
   const sampleProfiles = [
     {
-      id: 'litellm-volcengine-sauc-asr',
-      model: 'volcengine-sauc-asr',
-      displayName: 'Doubao SeedASR',
+      id: 'litellm-gpt-realtime-whisper',
+      model: 'gpt-realtime-whisper',
+      displayName: 'GPT Realtime Whisper',
       source: 'cindy',
-      mode: 'provider-native-websocket',
+      mode: 'realtime-websocket',
       auth: 'api-key',
+      pricing: { unit: 'audio-minute', usd: 0.017 },
     },
     {
       id: 'litellm-qwen3-asr-flash-realtime',
@@ -233,13 +234,12 @@ describe('VoiceInputSection transparent default and grouped custom ASR picker', 
       pricing: { unit: 'audio-second', usd: 0.00009 },
     },
     {
-      id: 'litellm-gpt-realtime-whisper',
-      model: 'gpt-realtime-whisper',
-      displayName: 'GPT Realtime Whisper',
+      id: 'litellm-volcengine-sauc-asr',
+      model: 'volcengine-sauc-asr',
+      displayName: 'Doubao SeedASR',
       source: 'cindy',
-      mode: 'realtime-websocket',
+      mode: 'provider-native-websocket',
       auth: 'api-key',
-      pricing: { unit: 'audio-minute', usd: 0.017 },
     },
     {
       id: 'openai-realtime-whisper',
@@ -339,6 +339,10 @@ describe('VoiceInputSection transparent default and grouped custom ASR picker', 
     expect(
       within(listbox).getByText('settings.voiceInput.serviceSource.asr.cindyModelWithPrice: gpt-realtime-whisper | $0.017'),
     ).toBeTruthy();
+    // Cindy AI models follow the product fallback priority, not registry order.
+    const cindyGroupText = listbox.textContent ?? '';
+    expect(cindyGroupText.indexOf('Doubao SeedASR')).toBeLessThan(cindyGroupText.indexOf('Qwen3 ASR Flash'));
+    expect(cindyGroupText.indexOf('Qwen3 ASR Flash')).toBeLessThan(cindyGroupText.indexOf('GPT Realtime Whisper'));
     expect(within(listbox).getByText('settings.voiceInput.serviceSource.customAsr.optionLabel')).toBeTruthy();
     expect(within(listbox).getByText('ElevenLabs Scribe v2')).toBeTruthy();
     // Permanently-disabled Codex OAuth realtime must not clutter the dropdown unless saved
@@ -346,6 +350,36 @@ describe('VoiceInputSection transparent default and grouped custom ASR picker', 
 
     fireEvent.click(within(listbox).getByText('Qwen3 ASR Flash'));
     expect(setAsrProvider).toHaveBeenCalledWith('litellm-qwen3-asr-flash-realtime');
+  });
+
+  it('does not label the Cindy option as current while Custom is selected', async () => {
+    Object.defineProperty(Element.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+    serviceModel.current = {
+      ready: true,
+      defaultAsrProvider: 'litellm-volcengine-sauc-asr',
+      asrProfiles: sampleProfiles,
+      selection: {
+        serviceMode: 'byok',
+        serviceModeConfigured: true,
+        asrProvider: 'litellm-qwen3-asr-flash-realtime',
+      },
+      readiness: { ok: true, provider: 'litellm-qwen3-asr-flash-realtime', auth: 'api-key' },
+      setServiceMode: vi.fn(),
+      setAsrProvider: vi.fn(),
+      saveCustomAsr: vi.fn(),
+      clearCustomAsrApiKey: vi.fn(),
+      resetToDefault: vi.fn(),
+    };
+    render(<MemoryRouter><VoiceInputSection /></MemoryRouter>);
+
+    const trigger = screen.getByRole('combobox', { name: 'settings.voiceInput.serviceSource.ariaLabel' });
+    fireEvent.click(trigger);
+    const listbox = await screen.findByRole('listbox');
+    expect(
+      within(listbox).getByText('settings.voiceInput.serviceSource.optionDescriptions.cindy'),
+    ).toBeTruthy();
+    expect(within(listbox).queryByText(/optionDescriptions\.cindyWithModel/)).toBeNull();
+    expect(screen.queryByText(/activeDefaultHint/)).toBeNull();
   });
 
   it('retains the legacy Codex option only when it is already persisted on disk', async () => {

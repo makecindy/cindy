@@ -253,8 +253,9 @@ export const voiceInputSettings = defineSettings({
     descriptionKey: 'settings.voiceInput.serviceSource.hint',
     descriptionKeyForContext: ({ mode }) => mode === 'local'
       ? 'settings.voiceInput.serviceSource.localHint' : undefined,
+    // The local hint only appears in local mode; it is indexed through
+    // descriptionKeyForContext so cloud search never matches hidden copy.
     keywordKeys: [
-      'settings.voiceInput.serviceSource.localHint',
       'settings.voiceInput.serviceSource.activeDefaultHint',
       'settings.voiceInput.serviceSource.optionDescriptions.cindyWithModel',
     ],

@@ -238,6 +238,31 @@ describe('VoiceInputModelSelection', () => {
     ]);
   });
 
+  it('keeps Cindy default on the product chain after a BYOK model was picked', () => {
+    const switchedBack = resolveVoiceInputModelSelectionValues({
+      serviceMode: 'cindy',
+      asrProvider: 'litellm-qwen3-asr-flash-realtime',
+    }).values;
+    // The pick survives for the next BYOK session...
+    expect(switchedBack.asrProvider).toBe('litellm-qwen3-asr-flash-realtime');
+    // ...but it must not pin the managed route away from our recommendation.
+    expect(voiceInputAsrChainForServiceMode(switchedBack)).toEqual([
+      'litellm-volcengine-sauc-asr',
+      'litellm-qwen3-asr-flash-realtime',
+      'litellm-gpt-realtime-whisper',
+    ]);
+
+    // An explicitly configured chain is an operator override and still wins.
+    const explicitManaged = resolveVoiceInputModelSelectionValues({
+      serviceMode: 'cindy',
+      asrProvider: 'litellm-gpt-realtime-whisper',
+      asrProviderChain: ['litellm-gpt-realtime-whisper'],
+    }).values;
+    expect(voiceInputAsrChainForServiceMode(explicitManaged)).toEqual([
+      'litellm-gpt-realtime-whisper',
+    ]);
+  });
+
   it('validates custom realtime ASR metadata without accepting insecure remote ws URLs', () => {
     expect(validateVoiceInputCustomAsrConfig({
       protocol: 'openai-realtime',

@@ -1,4 +1,5 @@
 import { usesMacProtectionOverride } from '../../../shared/macControlPermission';
+import { DEFAULT_VOICE_INPUT_ASR_PROVIDER_CHAIN } from '../../../shared/voiceInputAsrProfiles';
 import { voiceInputSettings } from './VoiceInputSection.settings-search';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { SearchInput } from '@/components/ui/search-input';
@@ -407,7 +408,13 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
       const matched = asrProfiles.find((profile) => profile.id === defaultAsrProvider);
       if (matched) return matched;
     }
-    return asrProfiles.find((profile) => profile.mode !== 'batch-http' && isCindyAsrProfile(profile));
+    // Fall back to the product chain head rather than registry order: the
+    // registry lists GPT Realtime Whisper first, which is not our default.
+    for (const provider of DEFAULT_VOICE_INPUT_ASR_PROVIDER_CHAIN) {
+      const candidate = asrProfiles.find((profile) => profile.id === provider);
+      if (candidate && candidate.mode !== 'batch-http' && isCindyAsrProfile(candidate)) return candidate;
+    }
+    return undefined;
   }, [asrProfiles, defaultAsrProvider, isCindyAsrProfile]);
 
   const defaultAsrName = defaultAsrProfile?.displayName ?? defaultAsrProfile?.model;
@@ -420,13 +427,13 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
           value,
           label: t(labelKey),
           description:
-            value === 'cindy' && defaultAsrName
+            value === 'cindy' && !byok && defaultAsrName
               ? t('settings.voiceInput.serviceSource.optionDescriptions.cindyWithModel', {
                   model: defaultAsrName,
                 })
               : t(descriptionKey),
         })),
-    [defaultAsrName, localMode, t],
+    [byok, defaultAsrName, localMode, t],
   );
 
   const serviceSourceHint = useMemo(() => {
@@ -447,8 +454,16 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     const cindyOptions: VoiceInputSelectOption<string>[] = [];
     const byokOptions: VoiceInputSelectOption<string>[] = [];
     const selectedProvider = selection?.asrProvider;
+    // Cindy AI options follow the product fallback priority, so the model we
+    // try first also appears first instead of registry insertion order.
+    const chainPriority = new Map<string, number>(
+      DEFAULT_VOICE_INPUT_ASR_PROVIDER_CHAIN.map((provider, index) => [provider, index]),
+    );
+    const orderedProfiles = [...asrProfiles].sort((a, b) =>
+      (chainPriority.get(a.id) ?? Number.MAX_SAFE_INTEGER)
+      - (chainPriority.get(b.id) ?? Number.MAX_SAFE_INTEGER));
 
-    for (const profile of asrProfiles) {
+    for (const profile of orderedProfiles) {
       // The batch profile only serves the mobile/remote file-relay path; it is
       // not a valid inline dictation choice.
       if (profile.mode === 'batch-http') continue;
