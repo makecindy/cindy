@@ -76,6 +76,7 @@ export function isBailianPersonalProviderView(provider: ProviderView | undefined
 export function isBailianCodingProviderView(provider: ProviderView | undefined | null, agent?: AgentKind): boolean {
   return !!provider && provider.source === 'user' && provider.auth.method === 'apiKey' &&
     !isBailianPersonalProviderView(provider) &&
+    !isMimoTokenPlanUsageProviderView(provider) &&
     (agent ? [provider.routing[agent]] : Object.values(provider.routing)).some(isBailianCodingUsageRoute);
 }
 

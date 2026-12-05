@@ -15,8 +15,10 @@ void mountPage({
       onBailianQuotaChanged: subscription('bailian'),
       onProvidersChanged: subscription('providers'),
       fetchProviderAccountUsage: async () => ctx.data.pending
-        ? { status: 'unavailable', error: 'bailian-confirmation-required' }
-        : { status: 'ready', stale: false, snapshot: {
+        ? { status: 'unavailable', error: 'bailian-confirmation-required', bailianCodingBinding: { state: 'pending', confirmationId: '00000000-0000-4000-8000-000000000001' } }
+        : ctx.data.failed
+        ? { status: 'unavailable', error: 'invalid-response', bailianCodingBinding: { state: 'confirmed' } }
+        : { status: 'ready', stale: false, bailianCodingBinding: { state: 'confirmed' }, snapshot: {
           kind: 'bailian-coding-quota', fetchedAt: Date.now(), level: 'pro',
           windows: [
             { id: 'per5Hour', remaining: 62, total: 100, resetsAt: Date.now() + 3_600_000 },

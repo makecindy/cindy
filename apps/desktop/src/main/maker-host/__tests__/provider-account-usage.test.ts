@@ -94,6 +94,21 @@ describe('Bailian Coding Plan binding', () => {
     expect(coding.connect).not.toHaveBeenCalled();
   });
 
+  it('keeps reading MiMo on a mixed connection when Coding Plan is not bound', async () => {
+    const provider = mkProvider({ id: 'mixed-mimo', routing: {
+      pi: { upstream: 'https://coding.dashscope.aliyuncs.com/v1', authStrategy: 'api-key-header', catalogPresetId: 'aliyun-bailian-coding' },
+      codex: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1', authStrategy: 'api-key-header' },
+    } });
+    setAccountUsageProviderReader(() => provider);
+    setAccountUsageOwnerStampReader(() => ({ dataOwnerId: 'test-owner', generation: 1 }));
+    setAccountUsageKeyReader(() => 'fixture-key');
+    const fetcher = vi.fn<typeof fetch>().mockResolvedValue(jsonRes({ object: 'token_plan', plan_code: 'pro',
+      quota: { total_credits: 100, used_credits: 20, remaining_credits: 80 } }));
+    setAccountUsageFetch(fetcher);
+    await readProviderAccountUsage({ providerId: provider.id });
+    expect(fetcher).toHaveBeenCalledWith('https://token-plan-cn.xiaomimimo.com/v1/platform/token_plan', expect.anything());
+  });
+
   it('does not publish account quota until confirmed, then hides it after the model key changes', async () => {
     const provider = mkProvider({ id: 'coding', routing: { codex: {
       upstream: 'https://coding.dashscope.aliyuncs.com/v1',
@@ -117,10 +132,21 @@ describe('Bailian Coding Plan binding', () => {
     const request = { providerId: 'coding' };
     await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ status: 'unavailable', error: 'no-credentials' });
     await expect(mutateBailianPersonalUsage('coding', 'confirm')).resolves.toMatchObject({ status: 'unavailable', error: 'no-credentials' });
-    await expect(mutateBailianPersonalUsage('coding', 'connect')).resolves.toMatchObject({ error: 'bailian-confirmation-required' });
+    const pending = await mutateBailianPersonalUsage('coding', 'connect');
+    expect(pending).toMatchObject({ error: 'bailian-confirmation-required', bailianCodingBinding: { state: 'pending' } });
+    const obsoleteId = pending.bailianCodingBinding?.state === 'pending' ? pending.bailianCodingBinding.confirmationId : undefined;
+    const fresh = await mutateBailianPersonalUsage('coding', 'connect');
+    const freshId = fresh.bailianCodingBinding?.state === 'pending' ? fresh.bailianCodingBinding.confirmationId : undefined;
+    expect(freshId).toBeDefined();
+    expect(freshId).not.toBe(obsoleteId);
+    await expect(mutateBailianPersonalUsage('coding', 'confirm', obsoleteId)).resolves.toMatchObject({ error: 'bailian-confirmation-required' });
     await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ error: 'bailian-confirmation-required' });
     expect(adapter.read).not.toHaveBeenCalled();
-    await expect(mutateBailianPersonalUsage('coding', 'confirm')).resolves.toMatchObject(receipt);
+    await expect(mutateBailianPersonalUsage('coding', 'confirm', freshId)).resolves.toMatchObject(receipt);
+    adapter.read.mockResolvedValueOnce({ status: 'unavailable', error: 'invalid-response' } as never);
+    await expect(readProviderAccountUsage(request)).resolves.toMatchObject({
+      error: 'invalid-response', bailianCodingBinding: { state: 'confirmed' },
+    });
     await expect(readProviderAccountUsage(request, undefined, false)).resolves.toEqual({ status: 'unsupported' });
     modelKey = 'replacement-test-key';
     await expect(readProviderAccountUsage(request)).resolves.toMatchObject({ error: 'no-credentials' });

@@ -16,9 +16,16 @@ export default {
     default: { about: 'Confirmed connection with three official quota windows', data: {} },
     narrow: { about: 'Confirmed connection at 320px', viewport: { width: 320, height: 740 }, data: {} },
     pending: { about: 'No quota before explicit confirmation', data: { pending: true } },
+    failed: { about: 'An authorized connection can disconnect after a failed refresh', data: { failed: true } },
   },
   async check(page, ui) {
     const settings = page.getByTestId('provider-usage-module');
+    if (ui.case === 'failed') {
+      await settings.getByRole('button', { name: await ui.t('providerAccountUsage.bailian.disconnect') }).waitFor();
+      await settings.getByRole('button', { name: await ui.t('providerAccountUsage.kimi.refresh') }).waitFor();
+      assert.equal(await settings.getByRole('progressbar').count(), 0);
+      return;
+    }
     if (ui.case === 'pending') {
       await settings.getByRole('button', { name: await ui.t('providerAccountUsage.bailianCodingConfirm') }).waitFor();
       assert.equal(await settings.getByRole('progressbar').count(), 0);

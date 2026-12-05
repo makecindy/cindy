@@ -9653,9 +9653,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     getModelCatalog: () => getActiveCatalog(),
     testConnection: (input, signal) => testProviderConnection(input, undefined, signal),
     detectProvider: detectProviderDeployment,
-    bailianQuotaConnection: async (providerId, action) => {
+    bailianQuotaConnection: async (providerId, action, confirmationId) => {
       const scope = captureDataOwnerBroadcastScope();
-      const result = await mutateBailianPersonalUsage(providerId, action);
+      const result = await mutateBailianPersonalUsage(providerId, action, confirmationId);
       if (result.status !== 'unsupported') {
         broadcastToAllWindows('maker:provider:bailian-quota-changed', {}, scope);
         getQuotaOverviewService().rebuildLocalQuotaView();

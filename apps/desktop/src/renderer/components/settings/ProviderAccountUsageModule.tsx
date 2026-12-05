@@ -50,12 +50,12 @@ export function ProviderAccountUsageModule({
   const bailianCoding = !stepFun && !reader && isBailianCodingProviderView(provider);
   const [bailianBusy, setBailianBusy] = useState(false);
   const [bailianFailure, setBailianFailure] = useState<ProviderAccountUsageError | null>(null);
-  async function setBailianConnection(action: 'connect' | 'confirm' | 'disconnect') {
+  async function setBailianConnection(action: 'connect' | 'confirm' | 'disconnect', confirmationId?: string) {
     if (!provider?.id || bailianBusy) return;
     setBailianBusy(true);
     setBailianFailure(null);
     try {
-      const result = await window.electronAPI.maker.setBailianQuotaConnection({ providerId: provider.id, action });
+      const result = await window.electronAPI.maker.setBailianQuotaConnection({ providerId: provider.id, action, ...(confirmationId ? { confirmationId } : {}) });
       if (result.status === 'unavailable' && (action === 'connect' || result.error !== 'no-credentials')) setBailianFailure(result.error);
       usage.refresh();
     } catch {
@@ -66,6 +66,7 @@ export function ProviderAccountUsageModule({
   const dashboardUrl = usage.result?.dashboardUrl ?? getProviderAccountUsageDashboardUrlView(provider);
   if (!bailianCoding && !bailian && !deepSeek && !zhipu && !mimo && !kimi && !opencodeGo && !commandCode && !stepFun) return null;
   const snapshot = usage.result?.status === 'ready' ? usage.result.snapshot : null;
+  const codingBinding = usage.result?.bailianCodingBinding;
   const codingError = usage.result?.status === 'unavailable' ? usage.result.error : bailianFailure;
   const errorText = bailianCoding
     ? codingError === 'bailian-confirmation-required' ? null
@@ -138,12 +139,12 @@ export function ProviderAccountUsageModule({
         {(mimo || kimi || opencodeGo || commandCode || stepFun) && <div className="px-4 pb-2"><Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button></div>}
         {bailianCoding && <div className="flex flex-wrap items-center gap-2 px-4 pb-2">
           <p className="w-full text-xs text-muted-foreground">{t('providerAccountUsage.bailianCodingNote')}</p>
-          {codingError === 'bailian-confirmation-required'
-            ? <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('confirm')}>{t('providerAccountUsage.bailianCodingConfirm')}</Button>
-            : snapshot?.kind === 'bailian-coding-quota'
+          {codingBinding?.state === 'pending'
+            ? <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('confirm', codingBinding.confirmationId)}>{t('providerAccountUsage.bailianCodingConfirm')}</Button>
+            : codingBinding?.state === 'confirmed'
               ? <Button variant="secondary" tone="quiet" size="sm" disabled={usage.busy || bailianBusy} onClick={usage.refresh}>{t('providerAccountUsage.kimi.refresh')}</Button>
               : <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('connect')}>{t('providerAccountUsage.bailian.connect')}</Button>}
-          {(codingError === 'bailian-confirmation-required' || snapshot?.kind === 'bailian-coding-quota') &&
+          {codingBinding &&
             <Button variant="secondary" tone="quiet" size="sm" disabled={bailianBusy} onClick={() => void setBailianConnection('disconnect')}>{t('providerAccountUsage.bailian.disconnect')}</Button>}
         </div>}
       </QuotaHoverCard>

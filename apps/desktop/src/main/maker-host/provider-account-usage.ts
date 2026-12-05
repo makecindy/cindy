@@ -19,7 +19,7 @@ import { BAILIAN_CODING_DASHBOARD, isBailianCodingUsageRoute } from '../../share
  *     换 runtime 配置不串数据。
  */
 
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 import type { AgentKind, Provider } from '@cindy/model-providers';
 
@@ -161,7 +161,7 @@ type BailianUsageAdapter = {
 };
 let bailianUsageAdapter: BailianUsageAdapter | undefined;
 let bailianCodingAdapter: BailianUsageAdapter | undefined;
-let codingBinding: { providerId: string; stamp: string; confirmed: boolean } | undefined;
+let codingBinding: { providerId: string; stamp: string; confirmed: boolean; confirmationId: string } | undefined;
 let codingConnecting = false;
 export function setBailianCodingUsageAdapter(adapter: BailianUsageAdapter | undefined): void {
   bailianCodingAdapter = adapter;
@@ -178,6 +178,7 @@ export function invalidateChangedBailianCodingBinding(): void {
 }
 function hasBailianCodingRoute(provider: Provider | undefined, agent?: AgentKind): boolean {
   return !!provider && provider.source === 'user' && provider.auth.method === 'apiKey' &&
+    !hasMimoTokenPlanRoute(provider) &&
     !Object.values(provider.routing).some(isBailianPersonalUsageRoute) &&
     (agent ? [provider.routing[agent]] : Object.values(provider.routing)).some(isBailianCodingUsageRoute);
 }
@@ -194,7 +195,7 @@ function currentCodingBindingStamp(providerId: string): string | undefined {
   if (!routes.length || routes.some(route => !route.key) || new Set(routes.map(route => route.key)).size !== 1) return undefined;
   return createHash('sha256').update(JSON.stringify([owner, providerId, routes])).digest('hex');
 }
-async function readBailianCodingUsage(request: ProviderAccountUsageRequest, action?: 'connect' | 'confirm' | 'disconnect'): Promise<ProviderAccountUsageResult> {
+async function readBailianCodingUsage(request: ProviderAccountUsageRequest, action?: 'connect' | 'confirm' | 'disconnect', confirmationId?: string): Promise<ProviderAccountUsageResult> {
   const dashboardUrl = BAILIAN_CODING_DASHBOARD;
   const unavailable = (error: Extract<ProviderAccountUsageResult, { status: 'unavailable' }>['error']): ProviderAccountUsageResult =>
     ({ status: 'unavailable', error, dashboardUrl });
@@ -211,7 +212,7 @@ async function readBailianCodingUsage(request: ProviderAccountUsageRequest, acti
   if (codingConnecting) return unavailable('updating');
   if (action === 'connect') {
     codingConnecting = true;
-    const binding = { providerId: request.providerId, stamp, confirmed: false };
+    const binding = { providerId: request.providerId, stamp, confirmed: false, confirmationId: randomUUID() };
     codingBinding = binding;
     try {
       // Start a fresh isolated OAuth session; never reuse another route's approval.
@@ -228,7 +229,7 @@ async function readBailianCodingUsage(request: ProviderAccountUsageRequest, acti
         await adapter.disconnect(owner);
         return { ...result, dashboardUrl };
       }
-      return unavailable('bailian-confirmation-required');
+      return { ...unavailable('bailian-confirmation-required'), bailianCodingBinding: { state: 'pending', confirmationId: binding.confirmationId } };
     } finally { codingConnecting = false; }
   }
   const binding = codingBinding;
@@ -237,18 +238,18 @@ async function readBailianCodingUsage(request: ProviderAccountUsageRequest, acti
     codingBinding = undefined;
     return { ...await adapter.disconnect(owner), dashboardUrl };
   }
-  if (action === 'confirm') binding.confirmed = true;
-  if (!binding.confirmed) return unavailable('bailian-confirmation-required');
+  if (action === 'confirm' && !binding.confirmed && binding.confirmationId === confirmationId) binding.confirmed = true;
+  if (!binding.confirmed) return { ...unavailable('bailian-confirmation-required'), bailianCodingBinding: { state: 'pending', confirmationId: binding.confirmationId } };
   const result = await adapter.read(owner, request.forceRefresh === true);
   if (!current() || codingBinding !== binding) return unavailable('no-credentials');
   if (result.status === 'unavailable' && (result.error === 'auth' || result.error === 'no-credentials')) codingBinding = undefined;
-  return { ...result, dashboardUrl };
+  return { ...result, dashboardUrl, ...(codingBinding === binding ? { bailianCodingBinding: { state: 'confirmed' as const } } : {}) };
 }
 export function setBailianPersonalUsageAdapter(adapter: BailianUsageAdapter | undefined): void {
   bailianUsageAdapter = adapter;
 }
-export async function mutateBailianPersonalUsage(providerId: string, action: 'connect' | 'confirm' | 'disconnect'): Promise<ProviderAccountUsageResult> {
-  if (hasBailianCodingRoute(providerReader(providerId))) return readBailianCodingUsage({ providerId }, action);
+export async function mutateBailianPersonalUsage(providerId: string, action: 'connect' | 'confirm' | 'disconnect', confirmationId?: string): Promise<ProviderAccountUsageResult> {
+  if (hasBailianCodingRoute(providerReader(providerId))) return readBailianCodingUsage({ providerId }, action, confirmationId);
   if (action === 'confirm') return { status: 'unsupported' };
   return readBailianPersonalUsage({ providerId }, action);
 }
