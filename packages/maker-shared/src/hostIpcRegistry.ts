@@ -28,6 +28,7 @@
  * automatically replayed by the desktop proxy after a lost connection.
  */
 
+import { BOT_DIRECTORY_IPC } from './hostIpcEntries/botDirectory.js';
 import { BOT_IM_SETTINGS_IPC } from './hostIpcEntries/botImSettings.js';
 import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
 import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
@@ -175,6 +176,7 @@ export interface HostIpcManifest {
 
 /** One file per family in `hostIpcEntries/`; keys sorted (registry test). */
 export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {
+  'bot-directory': BOT_DIRECTORY_IPC,
   'bot-im-settings': BOT_IM_SETTINGS_IPC,
   'database-size-warning': DATABASE_SIZE_WARNING_IPC,
   'maker-browser': MAKER_BROWSER_IPC,
