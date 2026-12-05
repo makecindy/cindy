@@ -991,7 +991,7 @@ export function computeWeightedQuotaPool(
       family: input.usage?.claude ? 'claude' : input.usage?.codex ? 'codex' : input.family,
       plan: input.plan,
       quotaGroupKey: state.quotaGroupKey,
-      primaryWindowMinutes: state.canReadCapacityAmounts ? state.mainWindow?.windowMinutes ?? null : null,
+      primaryWindowMinutes: state.mainWindow?.windowMinutes ?? null,
       estimate: state.primaryEstimate,
       shortEstimate: state.shortEstimate,
     })),

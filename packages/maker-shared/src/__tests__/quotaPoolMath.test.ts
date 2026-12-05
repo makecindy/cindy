@@ -815,6 +815,37 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     }
   });
 
+  it.each([
+    { kind: 'scoped', minutes: 10_080 },
+    { kind: 'period', minutes: 43_200 },
+    { kind: 'session', minutes: 60 },
+  ] as const)('keeps the measured weight when a $kind limit prevents absolute amounts', ({ kind, minutes }) => {
+    const weekly = { kind: 'week' as const, remainingPercent: 10, windowMinutes: 10_080, resetsAtMs: NOW + DAY };
+    const donor = {
+      id: 'donor', name: 'Claude', family: 'claude', plan: 'Pro',
+      windows: [
+        weekly,
+        { kind, remainingPercent: 30, windowMinutes: minutes, resetsAtMs: NOW + 2 * HOUR },
+        ...(kind === 'session' ? [{ kind: 'session' as const, remainingPercent: 40, windowMinutes: 300, resetsAtMs: NOW + HOUR }] : []),
+      ],
+      capacity: [readyEst({ fullUsd: 900, fullTokens: 1_000_000_000 })],
+    };
+    const peer = {
+      id: 'peer', name: 'Claude', family: 'claude', plan: 'Pro',
+      windows: [{ ...weekly, remainingPercent: 100 }],
+    };
+    const measured = computeWeightedQuotaPool([donor, {
+      ...peer, capacity: [readyEst({ fullUsd: 100, fullTokens: 100_000_000 })],
+    }], NOW);
+    expect(measured).toMatchObject({ usableNowPercent: 19, totalUsableTokens: null, totalRemainingUsd: null });
+    expect(measured.members[0]).toMatchObject({ weightSource: 'calibrated', sharePercent: 90, fullTokens: null, fullUsd: null });
+
+    const borrowed = computeWeightedQuotaPool([peer, donor], NOW);
+    expect(borrowed).toMatchObject({ usableNowPercent: 55, totalUsableTokens: null });
+    expect(borrowed.members[0]).toMatchObject({ weightSource: 'tier-calibrated', sharePercent: 50, fullTokens: 1_000_000_000 });
+    expect(borrowed.recovery.nextWave).toMatchObject({ deltaTokens: null, deltaUsd: null });
+  });
+
   it.each([false, true])('keeps a distinct calibration for each quota bucket of one account (reversed: %s)', (reversed) => {
     const members = [
       { id: 'engine', dedupeKey: 'engine:claude', name: 'Engine', remainingPercent: 100, capacity: [readyEst({ fullUsd: 100, fullTokens: 20_000_000 })] },
