@@ -122,7 +122,7 @@ export function WindowBehaviorSection() {
   }
 
   if (menubar.available) {
-    const setting = windowBehaviorSettings[isWindows ? 'trayCardLabel' : 'menubarLabel'];
+    const setting = windowBehaviorSettings[isWindows ? 'trayCardLabel' : isLinux ? 'linuxTrayCardLabel' : 'menubarLabel'];
     rows.push({
       key: 'menubar',
       node: (

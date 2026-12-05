@@ -17,6 +17,11 @@ const h = vi.hoisted(() => ({
   gnomeReady: false,
   x11Clipboard: false,
   x11Capture: false,
+  x11CaptureDisplay: vi.fn((_display: string): { output: string; scale: number } | null => ({
+    output: 'x11:0,0,1920,1080',
+    scale: 1,
+  })),
+  useRealX11CaptureResolve: false,
   x11LocalOnly: false,
   x11PrivacyInput: false,
   gnomeClipboard: false,
@@ -159,7 +164,10 @@ vi.mock('electron', () => ({
   nativeImage: {},
   screen: {
     on: (name: string, handler: any) => h.screenHandlers.set(name, handler),
-    getAllDisplays: () => [{ id: 1 }],
+    getAllDisplays: () => [
+      { id: 1, label: 'DP-1', scaleFactor: 1, size: { width: 1920, height: 1080 }, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+    ],
+    getPrimaryDisplay: () => ({ id: 1 }),
   },
   systemPreferences: { getMediaAccessStatus: () => h.screenPermission },
   desktopCapturer: {
@@ -203,8 +211,8 @@ vi.mock('../captureWindow', () => ({
         win.cancel = () => reject(new Error('DESKTOP_VIDEO_STOPPED'));
       });
     }
-    dispose() {
-      h.dispose();
+    dispose(beforeDestroy?: (contents: any, destroy: () => void) => void) {
+      h.dispose(beforeDestroy);
       const owner = h.owner;
       h.owner = null;
       if (owner) {
@@ -254,17 +262,25 @@ vi.mock('../controller', () => ({
     viewHeartbeat = h.viewHeartbeat;
   },
 }));
-vi.mock('../nativeCapture', async (original) => ({
-  ...(await original<typeof import('../nativeCapture')>()),
-  NativeDesktopCapture: class {
-    stop = h.nativeStop;
-    frame = h.nativeFrame;
-    deferRestart = h.deferRestart;
-    setWindow = h.setWindow;
-    setExcludedWindows = h.setExcludedWindows;
-    preparePrivacy = h.preparePrivacy;
-  },
-}));
+vi.mock('../nativeCapture', async (original) => {
+  const actual = await original<typeof import('../nativeCapture')>();
+  return {
+    ...actual,
+    NativeDesktopCapture: class {
+      stop = h.nativeStop;
+      frame = h.nativeFrame;
+      deferRestart = h.deferRestart;
+      setWindow = h.setWindow;
+      setExcludedWindows = h.setExcludedWindows;
+      preparePrivacy = h.preparePrivacy;
+    },
+    x11CaptureDisplay: (display: string) => h.x11CaptureDisplay(display),
+    resolveX11CaptureDisplay: async (display: string) =>
+      h.useRealX11CaptureResolve
+        ? actual.resolveX11CaptureDisplay(display)
+        : h.x11CaptureDisplay(display),
+  };
+});
 vi.mock('../inputHost', () => ({
   isEditableDesktopPoint: vi.fn(async () => false),
   resolveDesktopInputBinary: vi.fn(async () => '/fake/desktop-input'),
@@ -276,6 +292,7 @@ vi.mock('../inputHost', () => ({
     input = h.hostInput;
     start = h.startInput;
   },
+  clearSavedX11DisplayMode: vi.fn(),
   readDesktopDisplayModes: vi.fn(),
   setDesktopDisplayMode: vi.fn(),
   readDesktopInputPermission: vi.fn(),
@@ -363,6 +380,10 @@ beforeEach(() => {
   h.gnomeReady = false;
   h.x11Clipboard = false;
   h.x11Capture = false;
+  h.x11CaptureDisplay
+    .mockReset()
+    .mockImplementation(() => ({ output: 'x11:0,0,1920,1080', scale: 1 }));
+  h.useRealX11CaptureResolve = false;
   h.x11LocalOnly = false;
   h.x11PrivacyInput = false;
   h.gnomeClipboard = false;
@@ -414,11 +435,26 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each([false, true])('only stops on added displays with privacy masks active=%s', (active) => {
-  vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(active);
-  h.screenHandlers.get('display-added')({}, { id: 2 });
-  expect(h.stop).toHaveBeenCalledTimes(active ? 1 : 0);
-});
+// User decision 2026-12-05 (docs/product-rules/privacy-screen.md): a screen added under the
+// session's privacy masks is covered too; only one that cannot be covered ends the lease
+// (protected like any other end). Without masks an added screen changes nothing.
+it.each([
+  [false, false, 0, 0],
+  [true, false, 1, 0],
+  [true, true, 1, 1],
+] as const)(
+  'covers added displays under privacy masks (active=%s, cannot cover=%s)',
+  async (active, fails, extended, stops) => {
+    vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(active);
+    const extend = vi.spyOn(PrivacyScreen.prototype, 'extend').mockImplementation(async () => {
+      if (fails) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    });
+    h.screenHandlers.get('display-added')({}, { id: 2 });
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    expect(extend).toHaveBeenCalledTimes(extended);
+    expect(h.stop).toHaveBeenCalledTimes(stops);
+  },
+);
 
 it.each(['resolution', 'restoreResolution'])(
   'waits for native completion and projection on %s',
@@ -760,6 +796,84 @@ it('hands the active capture window only the named group and retires its peer be
   h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, acknowledgement);
   await expect(closing).resolves.toEqual(acknowledgement);
   expect(owner.dead).toBe(true);
+});
+
+// Unit: host applies server-supplied relay policy and viewer iceRoute overrides ('direct' skips TURN API).
+it('forwards iceTransportPolicy to capture host and skips ICE API on explicit direct route', async () => {
+  const iceServers = [0, 1].map((node) => ({
+    urls: [`turns:node${node}.example.test:5349?transport=tcp`],
+    username: 'temporary',
+    credential: 'test-only',
+  }));
+  vi.mocked(deviceLinkApiFetch).mockResolvedValueOnce({
+    iceServers,
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    iceServerGroups: [
+      { region: 'sg-accel', indexes: [0], iceTransportPolicy: 'relay' },
+      { region: 'hk-backup', indexes: [1] },
+    ],
+  });
+  const relayPending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    undefined,
+    false,
+    'attempt-relay',
+    { peerDeviceId: 'phone', region: 'sg-accel' },
+  );
+  const owner = h.owner;
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const relayCommand = owner.send.mock.lastCall[1];
+  expect(relayCommand.iceServers).toEqual([iceServers[0]]);
+  expect(relayCommand.iceTransportPolicy).toBe('relay');
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), relayCommand.id, 'answer');
+  await relayPending;
+
+  vi.mocked(deviceLinkApiFetch).mockClear();
+  const directPending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    undefined,
+    false,
+    'attempt-direct',
+    { peerDeviceId: 'phone', route: 'direct' },
+  );
+  const directOwner = h.owner;
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const directCommand = directOwner.send.mock.lastCall[1];
+  expect(deviceLinkApiFetch).not.toHaveBeenCalled();
+  expect(directCommand.iceTransportPolicy).toBeUndefined();
+  expect(directCommand.iceServers.every((server: { credential?: string }) => !server.credential)).toBe(true);
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), directCommand.id, 'answer');
+  await directPending;
+
+  // Relaxing a TURN-only relay group to 'all' supplies fallback STUN alongside the selected group.
+  vi.mocked(deviceLinkApiFetch).mockResolvedValueOnce({
+    iceServers,
+    expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    iceServerGroups: [
+      { region: 'sg-accel', indexes: [0], iceTransportPolicy: 'relay' },
+      { region: 'hk-backup', indexes: [1] },
+    ],
+  });
+  const relaxedPending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    undefined,
+    false,
+    'attempt-relaxed',
+    { peerDeviceId: 'phone', region: 'sg-accel', route: 'all' },
+  );
+  const relaxedOwner = h.owner;
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const relaxedCommand = relaxedOwner.send.mock.lastCall[1];
+  expect(relaxedCommand.iceTransportPolicy).toBeUndefined();
+  expect(relaxedCommand.iceServers).toEqual([iceServers[0], ...directCommand.iceServers]);
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), relaxedCommand.id, 'answer');
+  await relaxedPending;
 });
 
 it('revocation while fetching ICE config prevents a late credential from starting capture', async () => {
@@ -2178,4 +2292,297 @@ it('never falls back to desktopCapturer screenshot on Linux X11 while privacy ma
     maskStopSpy.mockRestore();
     Object.defineProperty(process, 'platform', { value: platform });
   }
+});
+
+// 依据：B9 要求 Linux X11 远程控制接入 liveDisplaySwitch，原生采集就绪时支持无重协商切屏，
+// 且切换到超出原生采集范围的显示器时应返回 false 以便回退重协商。
+// 覆盖缺口：现有 liveDisplaySwitch 测试只覆盖 darwin。最小失败输入：X11 下读取 capabilities 并执行 pauseVideo/resumeVideo。
+// tier: unit。
+it('advertises liveDisplaySwitch on X11 native capture and falls back when target display is unsupported', async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  try {
+    h.wayland = false;
+    h.hyprland = false;
+    h.gnomeSession = false;
+    h.gnomeReady = false;
+    const settings = await import('../../device-link/settings-store.desktop');
+    vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
+      remoteDesktopEnabled: true,
+      remoteControlEnabled: true,
+    } as ReturnType<typeof settings.readDeviceLinkSettings>);
+
+    h.x11Capture = false;
+    expect((await h.deps.capabilities()).liveDisplaySwitch).toBe(false);
+
+    h.x11Capture = true;
+    const caps = await h.deps.capabilities();
+    expect(caps.cursorOverlay).toBe(true);
+    expect(caps.liveDisplaySwitch).toBe(true);
+
+    const pending = h.deps.offer(
+      { lease: h.lease, display: { id: '1' } },
+      'sdp',
+      undefined,
+      true,
+      'x11-switch',
+    );
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await waitForHostOffer();
+    const offerCommand = h.owner.send.mock.calls.at(-1)[1];
+    expect(offerCommand).toMatchObject({ op: 'offer', nativeCapture: true, cursorOverlay: true });
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), offerCommand.id, 'answer');
+    await pending;
+
+    const owner = h.owner;
+    const frame = h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME);
+    const reply = h.handlers.get(DESKTOP_LOCAL.REPLY);
+    expect(h.deps.pauseVideo!()).toBe(true);
+    expect(owner.send.mock.calls.at(-1)[1]).toMatchObject({ op: 'display-hold', lease: h.lease });
+
+    h.nativeStop.mockClear();
+    const resuming = h.deps.resumeVideo!({ id: '2', name: 'DP-2', width: 3840, height: 2160 });
+    await flush();
+    const swapCommand = owner.send.mock.calls.at(-1)[1];
+    expect(swapCommand).toMatchObject({ op: 'display-swap', lease: h.lease });
+    reply(event(), swapCommand.id, true);
+    await expect(resuming).resolves.toBe(true);
+    expect(h.nativeStop).toHaveBeenCalled();
+    await frame(event(), h.lease);
+    expect(h.nativeFrame).toHaveBeenLastCalledWith('2', true, undefined);
+
+    // Target monitor outside X11 native helper limits must reject live swap so controller renegotiates.
+    expect(h.deps.pauseVideo!()).toBe(true);
+    const callsBefore = owner.send.mock.calls.length;
+    h.x11CaptureDisplay.mockReturnValueOnce(null);
+    await expect(
+      h.deps.resumeVideo!({ id: '3', name: '8K', width: 7680, height: 4320 }),
+    ).resolves.toBe(false);
+    expect(owner.send.mock.calls.length).toBe(callsBefore);
+  } finally {
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+// 依据：#14379 评审 PRRT_kwDOTgdRUs6966X1 — index.ts 必须只在临时分辨率切换（带 expected）时
+// 以 temporary=true 通知 setDesktopDisplayMode 记录恢复状态，永久切换（不带 expected）传 false，恢复时传 restoringOriginal=true。
+// 覆盖缺口：已有 waitForGeometry 测试未断言 permanent vs temporary vs restore 传入 setDesktopDisplayMode 的位置参数差异。
+// 最小失败输入：分别经 h.deps.resolution（无/有 expected）与 h.deps.restoreResolution 调用一次。
+// tier: unit。
+it('passes temporary=true only for temporary resolution switches and restoringOriginal=true for restores', async () => {
+  const { setDesktopDisplayMode } = await import('../inputHost');
+  const setMock = vi.mocked(setDesktopDisplayMode);
+  setMock.mockClear();
+  const before = vi.fn();
+
+  await h.deps.resolution('1', '2', before);
+  expect(setMock).toHaveBeenLastCalledWith('1', '2', before, false, false);
+
+  await h.deps.resolution('1', '2', before, { width: 1280, height: 720 });
+  expect(setMock).toHaveBeenLastCalledWith('1', '2', before, false, true);
+
+  await h.deps.restoreResolution('1', '1', before, { width: 1920, height: 1080 });
+  expect(setMock).toHaveBeenLastCalledWith('1', '1', before, true);
+});
+
+// 依据：#14379 评审 PRRT_kwDOTgdRUs6966X4 — 混合缩放 X11 + 协商 cursorOverlay 的备用截图回退路径中，
+// 稳定拓扑下连续多次取帧必须复用按布局签名缓存的 RandR 解析结果，只读一次 RandR；布局变化后重新读取。
+// 覆盖缺口：已有 captureBoundary 测试把 resolveX11CaptureDisplay 整体 mock，未覆盖真实解析在连续 frame 轮询中的 RandR 调用次数。
+// 最小失败输入：混合缩放 X11 下连续调用 5 次 h.deps.frame('2', true)，再变更显示器布局后再次调用。
+// tier: unit。
+it('reuses layout-keyed X11 RandR capture resolution across consecutive screenshot frames and re-queries after layout changes', async () => {
+  const platform = process.platform;
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  const { screen } = await import('electron');
+  const { linuxX11Modes } = await import('../linuxX11Modes');
+  const readOutputs = vi.spyOn(linuxX11Modes, 'readOutputs');
+  const displaysSpy = vi.spyOn(screen, 'getAllDisplays');
+  const primarySpy = vi.spyOn(screen, 'getPrimaryDisplay');
+  try {
+    h.wayland = false;
+    h.hyprland = false;
+    h.gnomeSession = false;
+    h.gnomeReady = false;
+    h.x11Capture = true;
+    h.useRealX11CaptureResolve = true;
+    h.nativeFrame.mockResolvedValue('anBlZw==');
+
+    let currentDisplays = [
+      {
+        id: 1,
+        label: 'HDMI-1',
+        scaleFactor: 1,
+        rotation: 0,
+        size: { width: 960, height: 540 },
+        bounds: { x: 0, y: 0, width: 960, height: 540 },
+      },
+      {
+        id: 2,
+        label: 'DP-1',
+        scaleFactor: 2,
+        rotation: 0,
+        size: { width: 1280, height: 800 },
+        bounds: { x: 960, y: 0, width: 1280, height: 800 },
+      },
+    ];
+    displaysSpy.mockImplementation(() => currentDisplays as unknown as Electron.Display[]);
+    primarySpy.mockImplementation(() => currentDisplays[1] as unknown as Electron.Display);
+    readOutputs.mockResolvedValue([
+      { name: 'HDMI-1', primary: false, normal: true, bounds: { x: 0, y: 0, width: 960, height: 540 } },
+      { name: 'DP-1', primary: true, normal: true, bounds: { x: 960, y: 0, width: 2560, height: 1600 } },
+    ]);
+
+    for (let i = 0; i < 5; i++) {
+      await expect(h.deps.frame('2', true)).resolves.toBe('anBlZw==');
+    }
+    expect(readOutputs).toHaveBeenCalledTimes(1);
+
+    // Changing Electron display layout must invalidate the cached RandR resolution and re-query once.
+    currentDisplays = [
+      {
+        id: 1,
+        label: 'HDMI-1',
+        scaleFactor: 1,
+        rotation: 0,
+        size: { width: 1920, height: 1080 },
+        bounds: { x: 0, y: 0, width: 1920, height: 1080 },
+      },
+      {
+        id: 2,
+        label: 'DP-1',
+        scaleFactor: 2,
+        rotation: 0,
+        size: { width: 1280, height: 800 },
+        bounds: { x: 1920, y: 0, width: 1280, height: 800 },
+      },
+    ];
+    readOutputs.mockResolvedValue([
+      { name: 'HDMI-1', primary: false, normal: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 } },
+      { name: 'DP-1', primary: true, normal: true, bounds: { x: 1920, y: 0, width: 2560, height: 1600 } },
+    ]);
+    await expect(h.deps.frame('2', true)).resolves.toBe('anBlZw==');
+    await expect(h.deps.frame('2', true)).resolves.toBe('anBlZw==');
+    expect(readOutputs).toHaveBeenCalledTimes(2);
+
+    // A metrics-changed event (e.g. rotation without changing bounds) also invalidates the cache.
+    h.screenHandlers.get('display-metrics-changed')(
+      {},
+      { id: 2, size: { width: 1280, height: 800 } },
+      ['rotation'],
+    );
+    await expect(h.deps.frame('2', true)).resolves.toBe('anBlZw==');
+    expect(readOutputs).toHaveBeenCalledTimes(3);
+  } finally {
+    readOutputs.mockRestore();
+    displaysSpy.mockRestore();
+    primarySpy.mockRestore();
+    Object.defineProperty(process, 'platform', { value: platform });
+  }
+});
+
+// Production entry: remoteDesktop deps.offer -> deps.stopVideo -> captureWindow.dispose & remote-desktop-stop quit hook.
+// Basis: stopping a host with an active RTCPeerConnection previously called captureWindow.dispose() without a
+// stop grace period, destroying the renderer before TURN REFRESH lifetime=0 flushed and leaking coturn allocations for 600s.
+// Gap: captureBoundary.test.ts never verified that stopVideo() sends op:'stop' with a bounded destroy grace window after offer.
+// Minimal failing input: offer sent to capture host, then deps.stopVideo() called (plus pre-offer failure and quit flush).
+// Tier: unit.
+it('gives an active host peer a bounded stop grace period before destroying the capture window and flushes on quit', async () => {
+  // Failure before dispatching op:'offer' to the capture host must not defer window destruction.
+  h.dispose.mockClear();
+  const failedOffer = h.deps.offer(
+    { lease: 'lease', display: { id: '1', width: 1920, height: 1080, scaleFactor: 1 } },
+    'sdp',
+  );
+  h.lease = 'revoked';
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await expect(failedOffer).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+  expect(h.dispose.mock.calls.at(-1)?.[0]).toBeUndefined();
+  h.lease = 'lease';
+
+  // Once op:'offer' reaches the capture host, stopVideo() passes closeDesktopCapture to dispose().
+  const pendingOffer = h.deps.offer(
+    { lease: 'lease', display: { id: '1', width: 1920, height: 1080, scaleFactor: 1 } },
+    'sdp',
+    undefined,
+    false,
+    'attempt-turn-close',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const offerCommand = h.owner.send.mock.calls.find(
+    ([, msg]: [unknown, DesktopHostCommand]) => msg.op === 'offer',
+  )![1];
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), offerCommand.id, 'answer');
+  await expect(pendingOffer).resolves.toBe('answer');
+
+  h.dispose.mockClear();
+  h.deps.stopVideo();
+  const beforeDestroy = h.dispose.mock.calls.at(-1)?.[0] as
+    | ((contents: unknown, destroy: () => void) => void)
+    | undefined;
+  expect(typeof beforeDestroy).toBe('function');
+
+  const makeContents = (sendImpl?: () => void) => {
+    const listeners = new Map<string, Set<() => void>>();
+    return {
+      destroyed: false,
+      isDestroyed() {
+        return this.destroyed;
+      },
+      send: vi.fn(sendImpl),
+      once(name: string, fn: () => void) {
+        let set = listeners.get(name);
+        if (!set) listeners.set(name, (set = new Set()));
+        set.add(fn);
+      },
+      removeListener(name: string, fn: () => void) {
+        listeners.get(name)?.delete(fn);
+      },
+      emit(name: string) {
+        for (const fn of Array.from(listeners.get(name) ?? [])) {
+          listeners.get(name)?.delete(fn);
+          fn();
+        }
+      },
+    };
+  };
+
+  // Bounded timer path: sends op:'stop', waits 250ms, then destroys exactly once.
+  const liveContents = makeContents();
+  const destroyTimed = vi.fn();
+  beforeDestroy!(liveContents, destroyTimed);
+  expect(liveContents.send).toHaveBeenCalledWith(
+    DESKTOP_LOCAL.COMMAND,
+    expect.objectContaining({ op: 'stop' }),
+  );
+  vi.advanceTimersByTime(249);
+  expect(destroyTimed).not.toHaveBeenCalled();
+  vi.advanceTimersByTime(1);
+  expect(destroyTimed).toHaveBeenCalledTimes(1);
+
+  // Early renderer destruction path: destroys immediately and cancels the timer.
+  const earlyContents = makeContents();
+  const destroyEarly = vi.fn();
+  beforeDestroy!(earlyContents, destroyEarly);
+  earlyContents.destroyed = true;
+  earlyContents.emit('destroyed');
+  expect(destroyEarly).toHaveBeenCalledTimes(1);
+  vi.advanceTimersByTime(500);
+  expect(destroyEarly).toHaveBeenCalledTimes(1);
+
+  // Send failure path: destroys synchronously without waiting for the timer.
+  const failingContents = makeContents(() => {
+    throw new Error('ipc-closed');
+  });
+  const destroyFailed = vi.fn();
+  beforeDestroy!(failingContents, destroyFailed);
+  expect(destroyFailed).toHaveBeenCalledTimes(1);
+
+  // Quit hook flushes any still-pending deferred capture window destroy synchronously.
+  const quitContents = makeContents();
+  const destroyQuit = vi.fn();
+  beforeDestroy!(quitContents, destroyQuit);
+  expect(destroyQuit).not.toHaveBeenCalled();
+  h.quit.get('remote-desktop-stop')!.fn();
+  expect(destroyQuit).toHaveBeenCalledTimes(1);
 });

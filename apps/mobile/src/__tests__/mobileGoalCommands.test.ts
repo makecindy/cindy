@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { parseGoalCommand } from '@cindy/maker-shared/goal-command';
+import { createGhostCardTaskAutoArchive } from '@cindy/maker-shared/ghost-card-task-archive';
 import { executeMobileGoalCommand, parseMobileDesktopCommand } from '@/session/desktopSlashCommands';
 import { humanizeRemoteError } from '@/device-link/remoteStatus';
 import { evictDeviceProviders, fetchDeviceProviders, retainedProviderModelKey, type RetainedProviderCatalog } from '@/device-link/deviceProvidersCache';
@@ -59,7 +60,7 @@ function newHarness(text = '/goal target', overrides: (bindings: Record<string, 
     deviceDisplayName, knownMobileDeviceName,
     parseGoalCommand, parseMobileDesktopCommand,
     firstMessageRef: { current: text }, slashCommands: [], pendingGoalSkillRef: { current: null as string | null },
-    creatingRef: { current: false }, voiceIsBusy: false, attachmentsRef: { current: [] as unknown[] }, pendingUploads: [] as unknown[],
+    creatingRef: { current: false }, mainCheckoutBusyRef: { current: false }, voiceIsBusy: false, attachmentsRef: { current: [] as unknown[] }, pendingUploads: [] as unknown[],
     createMessageSession: vi.fn(), createGoalSession: vi.fn(),
     setError: vi.fn(), setGoalError: vi.fn(), setContextSheetView: vi.fn(), setContextSheetOpen: vi.fn(), t: (key: string) => key,
     leaveForeignOutboxRecovery: () => false, goalBusy: false, runtimePendingRef: { current: false },
@@ -109,6 +110,7 @@ function existingHarness(args = 'target') {
     setError: vi.fn(), setGoalError: vi.fn(), t: (key: string) => key,
     isRemoteSessionMissing: () => false, readSessionRowNow: () => session, goalBusy: false, setGoalBusy: vi.fn(),
     executeMobileGoalCommand, unarchiveSessionAfterSend: vi.fn(), sessionId: 'existing-task', deviceId: 'host', deviceIdRef: { current: 'host' },
+    taskAutoArchive: createGhostCardTaskAutoArchive(),
     params: {} as Record<string, string | string[] | undefined>,
     outboxSessionAliveRef: { current: 'existing-task' }, getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true,
     maker: { goal: { set: vi.fn(async () => {}), clear: vi.fn(async () => {}), getStatus: vi.fn(async () => ({ status: 'active', objective: 'target' })) } },
@@ -146,9 +148,6 @@ function existingHarness(args = 'target') {
     composerAnnotationsRef: { current: null }, setAttachments: noop, setAttachmentError: noop,
     voiceDictionaryLearningTrackerRef: { current: null }, formatRemoteError: String,
     pendingReplyScope: 'test-reply-scope',
-    readSendButtonOrigin: () => null, sendButtonRef: { current: null },
-    inboxCelebrationRowKey: noop, markInboxDisposition: noop, trackMobileOutboxReplyDisposition: noop,
-    armReplyInboxClearWatch: noop, settleMobileOutboxReplyDisposition: noop,
     getPendingCompanionReplyQuote: () => null, clearSentCompanionReplyQuote: noop,
   };
   bindings.setSending = vi.fn((value: boolean) => { bindings.sending = value; });

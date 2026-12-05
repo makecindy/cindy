@@ -11,7 +11,7 @@
 
 可达组件、样式来源与 Token / 裸颜色 / 裸圆角统计不入库：需要时运行 `pnpm design:inventory:report`，输出到 `tmp/design-inventory-report.md`；要看某次提交时的数字，在该提交上重跑。
 
-登记 surface 数：64。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。
+登记 surface 数：66。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。
 
 | ID | 平台 | 标题 | 生产入口 |
 | --- | --- | --- | --- |
@@ -45,6 +45,7 @@
 | `desktop.skillhub.market` | desktop | SkillHub 市场 | hash `/skillhub/market`（SkillhubMarketListView） |
 | `desktop.window.cloud-login` | desktop | 云实例登录窗口 | `?cloudLoginWindow=1` → renderer/cloud-login-entry.tsx（不走 router.tsx；只在配置了云实例服务的客户端创建） |
 | `desktop.window.computer-permission-guide` | desktop | 电脑使用权限引导 | `?view=computer-permission-guide` → ComputerPermissionGuideWindow；backdrop 同文件 |
+| `desktop.window.device-terminal` | desktop | 设备终端独立窗口 | `?deviceTerminal=1` → renderer/device-terminal-entry.tsx（设备详情「终端」打开，ssh 到那台设备） |
 | `desktop.window.quota-tray` | desktop | Windows 托盘额度卡片 | `?quotaTray=1` → renderer/quota-tray-entry.tsx（不走 router.tsx） |
 | `desktop.window.recording-preview` | desktop | 录屏独立回放窗口 | `?recordingPreview=1` → renderer/recording-preview-entry.tsx（不走 router.tsx） |
 | `desktop.window.region-screenshot` | desktop | 全局截图浮层 | `?regionScreenshot=1` → renderer/region-screenshot-entry.tsx（不走 router.tsx） |
@@ -77,8 +78,9 @@
 | `mobile.provider-shares` | mobile | 供应商分享管理：我分享的供应商、分享详情与选择供应商 | app/provider-shares/index.tsx / app/provider-shares/detail.tsx / app/provider-shares/pick.tsx |
 | `mobile.relay-join` | mobile | 扫码加入自建中转 | app/relay-join.tsx |
 | `mobile.remote-desktop` | mobile | 远程桌面 | app/devices/desktop/[deviceId].tsx |
+| `mobile.remote-terminal` | mobile | 远程终端 | app/devices/terminal/[deviceId].tsx |
 | `mobile.resources` | mobile | 远程资源列表与详情 | app/resources/[collectionId].tsx / app/resources/[collectionId]/[resourceId].tsx |
-| `mobile.settings` | mobile | 设置（含调试与日志上传可见入口） | app/settings.tsx / app/settings/developer.tsx / app/settings/device-name.tsx / app/settings/handheld.tsx / app/settings/user-bubble.tsx / app/settings/voice-dictionary.tsx / app/settings/voice-speaker-filter.tsx / app/settings/wallpaper.tsx |
+| `mobile.settings` | mobile | 设置（含调试与日志上传可见入口） | app/settings.tsx / app/settings/developer.tsx / app/settings/device-name.tsx / app/settings/handheld.tsx / app/settings/user-bubble.tsx / app/settings/voice.tsx / app/settings/voice-dictionary.tsx / app/settings/voice-speaker-filter.tsx / app/settings/wallpaper.tsx |
 
 ### 生产路由覆盖
 
@@ -152,6 +154,7 @@
 | apps/mobile/app/devices/index.tsx | HomeScreen | `mobile.home` |
 | apps/mobile/app/devices/manage/[deviceId].tsx | DeviceInformationScreen | `mobile.device-management` |
 | apps/mobile/app/devices/manage.tsx | DeviceManagementScreen | `mobile.device-management` |
+| apps/mobile/app/devices/terminal/[deviceId].tsx | RemoteTerminalRoute | `mobile.remote-terminal` |
 | apps/mobile/app/files/[sessionId].tsx | RemoteFileBrowserScreen | `mobile.files` |
 | apps/mobile/app/files/preview/[sessionId].tsx | RemoteFilePreviewScreen | `mobile.files` |
 | apps/mobile/app/incoming-share.tsx | IncomingShareScreen | `mobile.chat.incoming-share` |
@@ -174,6 +177,7 @@
 | apps/mobile/app/settings/user-bubble.tsx | UserBubblePage | `mobile.settings` |
 | apps/mobile/app/settings/voice-dictionary.tsx | VoiceDictionaryScreen | `mobile.settings` |
 | apps/mobile/app/settings/voice-speaker-filter.tsx | VoiceSpeakerFilterRoute | `mobile.settings` |
+| apps/mobile/app/settings/voice.tsx | VoiceSettingsScreen | `mobile.settings` |
 | apps/mobile/app/settings/wallpaper.tsx | WallpaperPage | `mobile.settings` |
 | apps/mobile/app/settings.tsx | SettingsScreen | `mobile.settings` |
 | apps/mobile/app/shared-session.tsx | SharedSessionScreen | `mobile.chat.sharing` |
@@ -245,6 +249,7 @@ Mobile 已由 DS-7 纳入同一台账（2026-09-10 静态入口发现），保�
 | `desktop.skillhub.market` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | SkillhubDiffPanel 复用 DiffView，列表/网络逻辑不变 | 真实 Diff 组件验证不等于市场流程完成；真实远端联调按 DS-10 平台清单继续安排 |
 | `desktop.window.cloud-login` | unassigned | legacy | — | 查现有标准组件与治理 §12 当前路线；按人工下一动作接管 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `desktop.window.computer-permission-guide` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | DS-9 保留现有专属表面；未改全局 Button/主题源，按共享依赖核影响 | 本批未直接改该入口；无真实实例的独立/原生/账号/插件场景保留原合同，未作完整运行验收；下一步待定 |
+| `desktop.window.device-terminal` | unassigned | legacy | — | 查现有标准组件与治理 §12 当前路线；按人工下一动作接管 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `desktop.window.quota-tray` | unassigned | legacy | — | 查现有标准组件与治理 §12 当前路线；按人工下一动作接管 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `desktop.window.recording-preview` | unassigned | legacy | — | 查现有标准组件与治理 §12 当前路线；按人工下一动作接管 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `desktop.window.region-screenshot` | unassigned | legacy | — | 查现有标准组件与治理 §12 当前路线；按人工下一动作接管 | 保持现状；发现问题记下一动作，本张不修视觉 |
@@ -277,6 +282,7 @@ Mobile 已由 DS-7 纳入同一台账（2026-09-10 静态入口发现），保�
 | `mobile.provider-shares` | unassigned（外部贡献 PR 引入；页面 owner 待维护者认领） | legacy | — | 手机分享管理新入口；沿用 Mobile 主题、Typography 与设置分组行，未声明整体设计系统迁移 | 2026-11-24 仅完成静态检查与组件测试；模拟器 / 真机 Light·Dark 与真实电脑↔手机流程未验证，补齐前不记为已验收 |
 | `mobile.relay-join` | unassigned | legacy | — | DS-7 发现入口，Mobile 独立阶段接管；未迁移 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `mobile.remote-desktop` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
+| `mobile.remote-terminal` | unassigned | legacy | — | DS-7 发现入口，Mobile 独立阶段接管；未迁移 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `mobile.resources` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
 | `mobile.settings` | kirozeng 协调 / Codex 发现维护；页面 owner 待认领 | legacy | — | DS-7 已发现入口；Mobile 独立阶段接管，未迁移 | 待定；动态内容、平台实际呈现留 Mobile 独立阶段验证 |
 

@@ -11,14 +11,14 @@ import type { TFunction } from 'i18next';
 
 import * as authOwnerGeneration from '@/auth/authOwnerGeneration';
 import type { MobileMakerTransport as MakerTransport } from '@/device-link/mobileMakerTransport';
-import type { CompanionModelGroup } from './companionProfileData';
+import { MODEL_GROUP_EFFORTS, type CompanionModelGroup } from './companionProfileData';
 import type { NewSessionDraft } from './newSession';
 import {
   parseHostModelGroupsPayload,
   type HostModelGroupsPayload,
 } from './sourceRouteProviders';
 import type { RemoteSessionModelGroupBinding } from './types';
-import type { UnifiedMobileModelGroupOptions } from './UnifiedModelPickerSheet';
+import type { UnifiedMobileModelGroupOptions, UnifiedMobileModelGroupQuickEffort } from './UnifiedModelPickerSheet';
 
 export type HostModelGroup = CompanionModelGroup;
 export type { HostModelGroupsPayload } from './sourceRouteProviders';
@@ -204,16 +204,46 @@ export function cachedHostModelGroups(deviceId: string): HostModelGroup[] | null
   return cachedHostModelGroupsPayload(deviceId)?.groups ?? null;
 }
 
-/** 来源数 · 选法 · 推理强度，与电脑上选择器里模型组那一行同一写法。 */
+/** 旧主机省略路由默认时，与电脑一致：沿用所有启用来源共有的档位，否则用中档。 */
+function hostModelGroupDefaultEffort(group: HostModelGroup): string {
+  return group.routeEffort ?? group.effort ?? 'medium';
+}
+
+export function buildDraftModelGroupQuickEffort(
+  group: HostModelGroup,
+  taskEffort: string | null,
+  t: TFunction,
+  setTaskEffort: (effort: string | undefined) => void,
+): UnifiedMobileModelGroupQuickEffort {
+  const routeDefault = hostModelGroupDefaultEffort(group);
+  const override = MODEL_GROUP_EFFORTS.find(level => level === taskEffort);
+  const effort = override ?? routeDefault;
+  const hasSourceOverrides = group.candidateEfforts?.some(candidate => candidate.effort !== routeDefault);
+  return {
+    efforts: MODEL_GROUP_EFFORTS,
+    effort: hasSourceOverrides ? override ?? '' : effort,
+    effortLabel: t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
+    recommendedEffort: routeDefault,
+    ...(hasSourceOverrides ? {
+      customOption: { label: t('models.modelGroups.picker.followRoute'), onSelect: () => setTaskEffort(undefined) },
+    } : {}),
+    hint: t('models.modelGroups.picker.draftEffortHint'),
+    onChange: next => setTaskEffort(next === routeDefault && !hasSourceOverrides ? undefined : next),
+  };
+}
+
+/** 来源数 · 选法 · 路由默认推理强度，与电脑上选择器里模型组那一行同一写法。 */
 export function hostModelGroupHint(
   group: HostModelGroup,
   t: TFunction,
   options?: { omitEffort?: boolean },
 ): string {
+  const effort = hostModelGroupDefaultEffort(group);
   return [
     t('models.modelGroups.sourceCount', { count: group.sources }),
     group.strategy ? t(`models.modelGroups.strategy.${group.strategy}`) : '',
-    !options?.omitEffort && group.effort ? t(`models.options.effortLevels.${group.effort}`, { defaultValue: group.effort }) : '',
+    options?.omitEffort ? '' : t(`models.options.effortLevels.${effort}`, { defaultValue: effort }),
+    group.note ? group.note.replace(/\s+/g, ' ').trim() : '',
   ].filter(Boolean).join(' · ');
 }
 
@@ -544,7 +574,7 @@ function whyText(result: Extract<HostModelGroupResult, { outcome: 'routed' }>, t
         : t('models.modelGroups.why.soonest');
     case 'headroom':
       return left !== null ? t('models.modelGroups.why.headroomQuota', { left }) : t('models.modelGroups.why.headroom');
-    case 'order': case 'rotate': case 'only': case 'cheapest': case 'cheapestFree': case 'drain': case 'drainNext': case 'weighted': case 'lessBusy': case 'paygFallback':
+    case 'order': case 'rotate': case 'only': case 'cheapest': case 'cheapestFree': case 'drain': case 'drainNext': case 'weighted': case 'lessBusy': case 'secondaryFallback': case 'paygFallback': case 'tierFallback':
       return t(`models.modelGroups.why.${result.why}`);
     default:
       return '';
@@ -555,6 +585,18 @@ function exceptionText(result: Extract<HostModelGroupResult, { outcome: 'routed'
   return result.exceptions.map((item) => (item.type === 'hours'
     ? t('models.modelGroups.why.exceptionHours', { name: item.viaRouteName ?? '' })
     : t(`models.modelGroups.why.${item.type === 'image' ? 'exceptionImage' : 'exceptionImageFallback'}`))).join(t('models.modelGroups.why.separator'));
+}
+
+/** 横幅「换到 X 继续」里的模型与来源名：跨电脑或分享时标出位置名，与桌面端同口径。 */
+export function formatHostModelGroupSwitchOfferModel(
+  offer: Pick<HostModelGroupSwitchOffer, 'modelName' | 'sourceName' | 'agentDeviceId'>,
+  t: TFunction,
+  deviceName: (agentDeviceId: string) => string,
+): string {
+  const source = offer.agentDeviceId
+    ? t('models.modelGroups.sourceOnDevice', { provider: offer.sourceName, device: deviceName(offer.agentDeviceId) })
+    : offer.sourceName;
+  return `${offer.modelName} · ${source}`;
 }
 
 /**

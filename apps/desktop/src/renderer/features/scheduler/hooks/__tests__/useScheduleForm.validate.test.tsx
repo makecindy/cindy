@@ -68,6 +68,28 @@ describe('useScheduleForm validate — script 模式跳过隐藏的前置检查�
 
 
 describe('saved automation model selection', () => {
+  // issue 14702 / unit: exercise the callbacks wired to the run-mode and task pickers.
+  // A fresh rule's plugin selection must not be submitted when binding its next run.
+  it('serializes explicit clears when binding a fresh plugin schedule to a buddy', () => {
+    const saved = { id: 'fresh', name: 'Daily', prompt: 'check', cronExpr: '0 9 * * *',
+      timezone: 'UTC', recurring: true, agentKind: 'acp', modelAgentKind: 'acp',
+      model: 'old-model', providerId: 'acp-plugin:test:engine', effort: 'high',
+      agentDeviceId: 'old-device', modelAgentDeviceId: 'old-device', notify: {} } as Schedule;
+    const { result } = renderHook(() => useScheduleForm(saved));
+    expect(result.current.toInput().modelAgentKind).toBe('acp');
+    act(() => result.current.setRunMode('bound'));
+    // The session list carries the plugin engine's wire tag even though Session's
+    // renderer type only lists built-in engines.
+    const buddy = { id: 'buddy', source: 'bot', agentKind: 'acp', providerId: 'acp-plugin:buddy:engine' };
+    act(() => result.current.selectBoundSession(buddy as Session));
+    expect(result.current.validate()).toBeNull();
+    expect(result.current.toInput()).toMatchObject({
+      targetSessionId: 'buddy', modelAgentKind: undefined, model: undefined,
+      providerId: undefined, effort: undefined, fastMode: undefined,
+      agentDeviceId: undefined, modelAgentDeviceId: undefined,
+    });
+  });
+
   const template: ScheduleTemplate = {
     id: 'model-template', name: 'Model template', description: '',
     category: 'code-quality', source: 'builtin',

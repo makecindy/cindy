@@ -37,6 +37,7 @@ import { useDeviceLinkSettings, type DeviceLinkSettings } from '@/hooks/useDevic
 import { MyDevicesPanel } from './MyDevicesPanel';
 import { RelayServicePanel, useSelfHostedRelayState } from './RelayServicePanel';
 import { RemoteDesktopSetting } from './RemoteDesktopSetting';
+import { RemoteTerminalSetting } from './RemoteTerminalSetting';
 import { SshAccessSetting } from './SshAccessSetting';
 import { useSshDeviceHosts } from './SshDeviceHostRow';
 import { selfDeviceName } from './deviceLabels';
@@ -176,8 +177,13 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
   const [hosts, setHosts] = useState<RemoteHostSnapshot[] | null>(null);
 
   useLayoutEffect(() => {
-    if (entry?.targetId === 'settings-search-target-remote-ssh') setSshOpen(true);
-  }, [entry, activation]);
+    if (
+      entry?.targetId === 'settings-search-target-remote-ssh' ||
+      new URLSearchParams(location.search).get('section') === 'remoteControl.ssh'
+    ) {
+      setSshOpen(true);
+    }
+  }, [entry, activation, location.search]);
 
   const refreshHosts = useCallback(async () => {
     try {
@@ -263,6 +269,7 @@ export function RemoteControlSection({ children }: { children?: ReactNode }) {
                               selfSettings={
                                 <div className="flex flex-col gap-2">
                                   <RemoteDesktopSetting />
+                                  <RemoteTerminalSetting />
                                   <SshAccessSetting
                                     selfName={selfDevice ? selfDeviceName(selfDevice) : undefined}
                                     selfDeviceId={selfDevice?.deviceId}

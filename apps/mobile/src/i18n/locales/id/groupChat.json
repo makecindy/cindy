@@ -61,7 +61,9 @@
     "all": "Semua orang",
     "allHint": "Hanya manusia",
     "label": "Sebut Rekan",
-    "avatarHint": "Menyebut buddy ini di akhir draf.",
+    "memberAction": "@ {{name}}",
+    "copyName": "Salin nama",
+    "avatarHint": "Membuka menu anggota. Tekan dan tahan untuk menyebut anggota ini.",
     "allBots": "Semua Rekan",
     "groupBuddyTag": "Rekan grup",
     "allBotsHint": "Hanya Rekan"
@@ -89,6 +91,8 @@
   "timeline": {
     "newMessages_one": "{{count}} pesan baru",
     "newMessages_other": "{{count}} pesan baru",
+    "today": "Hari ini",
+    "yesterday": "Kemarin",
     "emptyTitle": "Belum ada pesan di grup ini",
     "emptyDescription": "Katakan sesuatu untuk memulai, Rekan akan ikut menanggapi. @ satu Rekan agar hanya dia yang membalas.",
     "roundEnded": "Rekan sudah selesai membalas",
@@ -574,6 +578,7 @@
   "groupSettings": {
     "assistantComputer": "Komputer pelaksana",
     "chooseComputer": "Pilih komputer",
+    "thisComputer": "Komputer ini",
     "tabSettings": "Pengaturan grup",
     "youAreOwner": "Kamu pemilik grup",
     "youAreAdmin": "Kamu admin",

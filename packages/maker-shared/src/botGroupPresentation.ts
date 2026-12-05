@@ -34,20 +34,78 @@ import {
   type BotGroupThreadSummary,
 } from './botGroupChat.js';
 
-/** Keep the server's eligible targets and routing IDs; resolve labels from this account's directory. */
+export interface GroupAssistantComputerDirectoryEntry extends DeviceNameSource {
+  online?: boolean;
+  isSelf?: boolean;
+}
+
+export interface GroupAssistantComputerOptionsConfig {
+  /** Authoritative registered device IDs for this account; null/undefined while not yet loaded or partial. */
+  registeredIds?: ReadonlySet<string> | null;
+  /** Currently bound computer ID for this group; always kept visible even if absent from `registeredIds`. */
+  selectedId?: string | null;
+  /** This computer's own device ID when known outside the directory (e.g. Chat Server `/me.deviceId`). */
+  selfDeviceId?: string | null;
+}
+
+export interface GroupAssistantComputerOption {
+  id: string;
+  name: string;
+  isSelf: boolean;
+  online: boolean | null;
+}
+
+/**
+ * Keep the server's eligible targets and routing IDs:
+ * - Filter out retired/unregistered computers once an authoritative directory is known (always retaining
+ *   the currently selected device and never emptying a non-empty list into a dead end).
+ * - Resolve display names from this account's directory and disambiguate remaining duplicates.
+ * - Order this computer first, then online computers, then unknown status, then offline computers.
+ */
 export function groupAssistantComputerOptions(
   computers: readonly { id: string; name: string }[] | undefined,
-  directory: readonly DeviceNameSource[] | null,
+  directory: readonly GroupAssistantComputerDirectoryEntry[] | null,
   unnamed: string,
-) {
-  const names = new Map(directory?.map(device => [device.deviceId, device.name?.trim()]));
-  const peers = computers?.map(({ id, name }) => {
-    const known = names.get(id);
-    return { deviceId: id, name: known && known !== id ? known : name };
+  config?: GroupAssistantComputerOptionsConfig,
+): GroupAssistantComputerOption[] | undefined {
+  if (!computers) return undefined;
+  const byId = new Map(directory?.map(device => [device.deviceId, device]));
+  const selfId = config?.selfDeviceId?.trim() || directory?.find(device => device.isSelf)?.deviceId || null;
+  const selectedId = config?.selectedId?.trim() || null;
+  const registeredIds = config?.registeredIds ?? null;
+
+  let kept = computers;
+  if (registeredIds !== null) {
+    const filtered = computers.filter(({ id }) =>
+      registeredIds.has(id) || (selectedId !== null && id === selectedId) || (selfId !== null && id === selfId),
+    );
+    if (filtered.length > 0) kept = filtered;
+  }
+
+  const peers = kept.map(({ id, name }) => {
+    const entry = byId.get(id);
+    const known = entry?.name?.trim();
+    const isSelf = Boolean(entry?.isSelf || (selfId !== null && id === selfId));
+    const online = typeof entry?.online === 'boolean' ? entry.online : null;
+    return { deviceId: id, name: known && known !== id ? known : name, isSelf, online };
   });
-  return peers?.map(({ deviceId, name }) => ({
-    id: deviceId, name: deviceDisplayName(deviceId, name, unnamed, peers),
-  }));
+
+  const rank = (peer: { isSelf: boolean; online: boolean | null }) =>
+    peer.isSelf ? 0 : peer.online === true ? 1 : peer.online === null ? 2 : 3;
+
+  return peers
+    .map((peer, index) => ({
+      index,
+      rank: rank(peer),
+      option: {
+        id: peer.deviceId,
+        name: deviceDisplayName(peer.deviceId, peer.name, unnamed, peers),
+        isSelf: peer.isSelf,
+        online: peer.online,
+      },
+    }))
+    .sort((a, b) => a.rank - b.rank || a.index - b.index)
+    .map(({ option }) => option);
 }
 
 interface ChatGroupNamedMember {
@@ -106,6 +164,17 @@ export function chatGroupMentionRoster(
     roster.push(aliases.length ? { ...displayMember, aliases } : displayMember);
   }
   return roster;
+}
+
+/** Whether a member can be directly @-mentioned from an avatar, name, or member row in this group. */
+export function canMentionBotGroupMember(
+  member: BotGroupMemberView | null | undefined,
+  options: { assistantEnabled?: boolean; direct?: boolean; readOnly?: boolean } = {},
+): member is BotGroupMemberView {
+  if (!member || options.direct || options.readOnly) return false;
+  if (member.isSelf === true) return false;
+  if (member.assistant === true && !options.assistantEnabled) return false;
+  return isActiveBotGroupMember(member) && Boolean(member.botId && member.name.trim());
 }
 
 /** Trailing tag shown in the `@` mention picker to separate Buddies and human managers from regular members. */

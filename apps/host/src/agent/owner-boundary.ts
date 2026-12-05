@@ -27,7 +27,9 @@ import { beginSessionTurnEndedSuppression } from '../../../desktop/src/main/loca
  * 4. server.mjs logout() (the HTTP logout entry, `beginOwnerBoundaryStop`): each of its own steps runs on its
  *    own, a failed one skips neither the others nor deps.logout() (which is 1), and the release is in the
  *    flight's finally.
- * A new call (the account switch) is added to this list and checked the same way.
+ * 5. auth/account-switch.ts switchAccount / in-Host login account replacement, through runOwnerBoundary:
+ *    preflight of B runs before begin(); once begun, dispose always runs before afterDispose commits B or
+ *    rolls back to A / error state, and the turn-end suppression release always runs in finally.
  */
 export interface OwnerBoundaryStop {
   /** Enter the stopping state; returns the release of the turn-end suppression (idempotent). */

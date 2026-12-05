@@ -14,7 +14,7 @@
  * - tier：unit(依赖注入，与 sessionAgentSwitchHandler.test.ts 同一套 harness 形状)。
  */
 import { describe, expect, it, vi } from 'vitest';
-import { estimateHandoffTokens } from '../agentHandoff';
+import { ACP_HANDOFF_MAX_UTF8_BYTES, estimateHandoffTokens } from '../agentHandoff';
 import {
   getPluginEngineHandoffWindow,
   observePluginEngineContextWindow,
@@ -22,6 +22,8 @@ import {
 } from '../../maker-host/pluginEngineModelCache';
 import { providerShareGuestPeer } from '@cindy/device-link';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context';
+import { createBotModelRouteReconciler } from '../botModelRouteReconciler';
+import { admitPluginEngineSwitchTarget } from '../pluginEngineSessionAdmission';
 
 import {
   applyPendingAgentSwitchIfIdle,
@@ -172,9 +174,82 @@ describe('handoff budget when switching engines', () => {
     expect(text.length).toBeGreaterThan(12_000);
     expect(text.length).toBeLessThanOrEqual(16_000);
   });
+
+  it('caps Antigravity agy handoffs to ACP_HANDOFF_MAX_UTF8_BYTES even with a 1M token window', async () => {
+    const agyProvider = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    resetPluginHarnessModelCacheForTests();
+    observePluginEngineContextWindow(agyProvider)('gemini-4-neon', 1_000_000);
+    const row = makeRow();
+    const { deps } = makeDeps(row, {
+      listMessagesForHandoff: async () => history,
+      resolveLocalPluginHandoffWindow: getPluginEngineHandoffWindow,
+      admitPluginEngineTarget: (target) => ({
+        model: target.model,
+        effort: 'high',
+        permissionMode: 'default',
+        engineName: 'Antigravity',
+      }),
+    });
+    await performSessionAgentSwitch(deps, {
+      sessionId: row.id,
+      targetAgentKind: 'acp',
+      model: 'gemini-4-neon',
+      providerId: agyProvider,
+    });
+    await applyPendingAgentSwitchIfIdle(deps, row.id);
+    const handoff = vi.mocked(deps.setPendingHandoff).mock.calls.at(-1)?.[1];
+    expect(handoff).toBeTruthy();
+    expect(Buffer.byteLength(handoff!, 'utf8')).toBeLessThanOrEqual(ACP_HANDOFF_MAX_UTF8_BYTES);
+    expect(handoff!.trimEnd().endsWith("== End of handoff note; the user's new message follows ==")).toBe(true);
+  });
 });
 
 describe('switching a task onto a plugin engine', () => {
+  // #15423 / r4808972959, unit: real deferred cross-engine switch and plugin
+  // admission, then the next send's companion admission after clearing intent.
+  // Same-engine ACP coverage never sees pending effort=null versus stored ''.
+  it('retains a landed companion ACP choice without reasoning levels on the next send', async () => {
+    const row = { ...makeRow({ source: 'bot' }), effort: 'high', fastMode: false };
+    const engine: Parameters<typeof admitPluginEngineSwitchTarget>[1][number] = {
+      key: '_root__fixture:engine', providerId: 'acp-plugin:_root__fixture:engine',
+      ghostId: '_root__fixture', harnessId: 'engine', name: 'Fixture', availability: { state: 'available' },
+      models: [{ id: 'chosen', displayName: 'Chosen', efforts: [] }],
+      permissionModes: [{ id: 'default', displayName: 'Default' }], defaultPermissionMode: 'default',
+    };
+    const { deps, pendingSwitches } = makeDeps(row, {
+      admitPluginEngineTarget: target => admitPluginEngineSwitchTarget(target, [engine]),
+      applyAgentSwitchToDb: async (_id, patch) => { Object.assign(row, patch); },
+    });
+    const saved = new Map<string, string>();
+    const botDeps: Parameters<typeof createBotModelRouteReconciler>[0] = {
+      ownerEpoch: () => 'fixture-owner',
+      read: async () => {
+        const intent = pendingSwitches.get(row.id);
+        return { chain: [], followsCindyDefault: true, hasRuntimeOverride: !!intent, hasTaskChoice: !!intent,
+          current: { agentKind: row.agentKind === 'acp' ? 'acp' : 'claude-code', model: row.model!,
+            providerId: row.providerId ?? null, effort: row.effort ?? null, fastMode: false },
+          next: intent ? { agentKind: intent.targetAgentKind, model: intent.model,
+            providerId: intent.providerId ?? null, effort: intent.effort ?? null, fastMode: intent.fastMode ?? false } : undefined };
+      },
+      apply: async () => { throw new Error('must not rewrite companion defaults'); },
+      applied: { get: async id => saved.get(id), set: async (id, key) => { saved.set(id, key); } },
+    };
+    const reconcile = createBotModelRouteReconciler(botDeps);
+    deps.onUserRouteSelectionLanded = id => reconcile.acceptTaskChoice(id);
+    await performSessionAgentSwitch(deps, {
+      sessionId: row.id, targetAgentKind: 'acp', model: 'chosen', providerId: engine.providerId,
+    });
+    expect(pendingSwitches.get(row.id)?.effort).toBeUndefined();
+    await reconcile.acceptTaskChoice(row.id);
+    expect(saved.size).toBe(0); // Staging must not authorize the old builtin route.
+    await reconcile(row.id, true);
+    await applyPendingAgentSwitchIfIdle(deps, row.id);
+    expect(row).toMatchObject({ agentKind: 'acp', model: 'chosen', providerId: engine.providerId, effort: '' });
+    expect(pendingSwitches.get(row.id)).toBeUndefined();
+    await expect(reconcile(row.id, true)).resolves.toBeUndefined();
+    await expect(createBotModelRouteReconciler(botDeps)(row.id, true)).resolves.toBeUndefined();
+  });
+
   // #12397: a finished, separate automation task keeps its conversation and
   // hands it to the selected plugin on the next manual send. Unit, same harness.
   it.each([false, true])('applies a local plugin selection on next send from a completed automation (remote=%s)', async (remote) => {
@@ -743,6 +818,215 @@ describe('switching a plugin-engine task back to a built-in engine', () => {
     expect(deps.applyAgentSwitchToDb).toHaveBeenLastCalledWith('s1', expect.objectContaining({
       agentKind: 'acp', model: 'second-model', providerId: OTHER_ENGINE, agentDeviceId: null, sdkSessionId: null,
     }));
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：performSessionAgentSwitch 在任务处于定时任务临时覆盖期间
+  //   （DB 行是临时 codex，scheduledModelBaseline 指向原 acp 插件引擎，含本机与远端位置）
+  //   用户切回所见插件引擎时，应撤销此前登记的跨引擎切换意图并返回 sameEngineRevision，
+  //   不再重复登记新的 acp 切换意图；存在 pendingBotProfileVersion 时不误判为临时覆盖基线。
+  // - Bug／规则依据：2026-12-03 线上回归（定时任务临时切到 codex 后，acp 任务改模型/思考强度报错）。
+  // - 现有覆盖缺口：此前用例只测 row.agentKind === 'acp'，未覆盖 row.agentKind !== 'acp' 但
+  //   scheduledModelBaseline.agentKind === 'acp' 的投影一致场景。
+  // - 最小失败输入：row.agentKind='codex' + scheduledModelBaseline(agentKind='acp', providerId=ENGINE)，
+  //   先登记一个待切意图，再调用 performSessionAgentSwitch 选回 ENGINE。
+  // - tier：unit（沿用本文件 harness）。
+  it.each([null, 'mini'] as const)(
+    'cancels a pending switch instead of restaging when returning to a scheduled plugin baseline (agentDeviceId=%s)',
+    async (baselineDeviceId) => {
+      const baseline = JSON.stringify({
+        scopeId: 'sched-1',
+        agentKind: 'acp',
+        agentDeviceId: baselineDeviceId,
+        model: 'deepseek-v4',
+        providerId: ENGINE,
+        effort: 'xhigh',
+        fastMode: false,
+      });
+      const row = makeRow({
+        agentKind: 'codex',
+        model: 'auto',
+        providerId: 'xd',
+        scheduledModelBaseline: baseline,
+      });
+      const { deps, pendingSwitches } = makeDeps(row);
+      await pendingSwitches.set('s1', {
+        targetAgentKind: 'claude-code',
+        model: 'claude-fable-5',
+        providerId: 'xd',
+      });
+
+      const result = await performSessionAgentSwitch(deps, {
+        sessionId: 's1',
+        targetAgentKind: 'acp',
+        model: 'deepseek-v4',
+        providerId: ENGINE,
+        ...(baselineDeviceId ? { agentDeviceId: baselineDeviceId } : {}),
+      });
+
+      expect(result).toMatchObject({ switched: false, agentKind: 'acp', sameEngineRevision: expect.any(Number) });
+      expect(result.deferred).toBeUndefined();
+      expect(pendingSwitches.get('s1')).toBeUndefined();
+      expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+      if (baselineDeviceId) {
+        expect(deps.admitPluginEngineTarget).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it('does not treat a pendingBotProfileVersion baseline as a temporary scheduled plugin baseline', async () => {
+    const row = makeRow({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'bot-save',
+        pendingBotProfileVersion: 2,
+        agentKind: 'acp',
+        agentDeviceId: null,
+        model: 'deepseek-v4',
+        providerId: ENGINE,
+        effort: 'high',
+        fastMode: false,
+      }),
+    });
+    const { deps, pendingSwitches } = makeDeps(row);
+    const result = await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'acp',
+      model: 'deepseek-v4',
+      providerId: ENGINE,
+    });
+    expect(result).toMatchObject({ switched: false, deferred: true, agentKind: 'acp' });
+    expect(pendingSwitches.get('s1')).toMatchObject({ targetAgentKind: 'acp', providerId: ENGINE });
+  });
+
+  it.each([
+    { name: 'configStaged', extra: { configStaged: true as const } },
+    { name: 'runtimeSource=agent', extra: { runtimeSource: 'agent' as const } },
+  ])('still stages internal $name switches instead of cancelling against a scheduled baseline', async ({ extra }) => {
+    const row = makeRow({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-internal',
+        agentKind: 'acp',
+        agentDeviceId: null,
+        model: 'deepseek-v4',
+        providerId: ENGINE,
+        effort: 'high',
+        fastMode: false,
+      }),
+    });
+    const { deps, pendingSwitches } = makeDeps(row);
+    const result = await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'acp',
+      model: 'deepseek-v4',
+      providerId: ENGINE,
+      ...extra,
+    });
+    expect(result).toMatchObject({ switched: false, deferred: true, agentKind: 'acp' });
+    expect(pendingSwitches.get('s1')).toMatchObject({ targetAgentKind: 'acp', providerId: ENGINE });
+  });
+
+  it('cancels a pending switch when returning to a built-in scheduled baseline while the DB row is temporarily ACP', async () => {
+    const row = makeRow({
+      agentKind: 'acp',
+      model: 'deepseek-v4',
+      providerId: ENGINE,
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-builtin-return',
+        agentKind: 'claude-code',
+        agentDeviceId: null,
+        model: 'claude-fable-5',
+        providerId: 'anthropic',
+        effort: 'high',
+        fastMode: false,
+        permissionMode: 'bypassPermissions',
+      }),
+    });
+    const selectSameAgentModel = vi.fn();
+    const { deps, pendingSwitches } = makeDeps(row, { selectSameAgentModel });
+    await pendingSwitches.set('s1', {
+      targetAgentKind: 'pi',
+      model: 'glm-5',
+      providerId: 'xd',
+    });
+
+    const result = await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'claude-code',
+      model: 'claude-opus-4-6',
+      providerId: 'anthropic',
+    });
+    expect(result).toMatchObject({ switched: false, agentKind: 'claude-code', sameEngineRevision: expect.any(Number) });
+    expect(result.deferred).toBeUndefined();
+    expect(pendingSwitches.get('s1')).toBeUndefined();
+    expect(selectSameAgentModel).not.toHaveBeenCalled();
+  });
+
+  it('defaults omitted agentDeviceId and route admission to the scheduled baseline location instead of the temporary DB row', async () => {
+    const localBaselineRow = makeRow({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      agentDeviceId: 'studio',
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-cross-device',
+        agentKind: 'acp',
+        agentDeviceId: null,
+        model: 'deepseek-v4',
+        providerId: ENGINE,
+        effort: 'xhigh',
+        fastMode: false,
+      }),
+    });
+    const localHarness = makeDeps(localBaselineRow);
+    const localResult = await performSessionAgentSwitch(localHarness.deps, {
+      sessionId: 's1',
+      targetAgentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+    });
+    expect(localResult).toMatchObject({ switched: false, deferred: true, agentKind: 'codex' });
+    expect(localHarness.deps.assertModelRouteUsable).toHaveBeenCalledWith(
+      'codex', 'gpt-6.2-astra', 'openai', 's1', null,
+    );
+    expect(localHarness.pendingSwitches.get('s1')).toMatchObject({
+      targetAgentKind: 'codex',
+      model: 'gpt-6.2-astra',
+      providerId: 'openai',
+      targetAgentDeviceId: null,
+    });
+
+    const remoteBaselineRow = makeRow({
+      agentKind: 'codex',
+      model: 'auto',
+      providerId: 'xd',
+      agentDeviceId: null,
+      scheduledModelBaseline: JSON.stringify({
+        scopeId: 'sched-cross-device-remote',
+        agentKind: 'claude-code',
+        agentDeviceId: 'studio',
+        model: 'claude-fable-5',
+        providerId: 'remote-only-provider',
+        effort: 'high',
+        fastMode: false,
+      }),
+    });
+    const remoteHarness = makeDeps(remoteBaselineRow);
+    const remoteResult = await performSessionAgentSwitch(remoteHarness.deps, {
+      sessionId: 's1',
+      targetAgentKind: 'claude-code',
+      model: 'claude-opus-4-6',
+      providerId: 'remote-only-provider',
+    });
+    expect(remoteResult).toMatchObject({ switched: false, agentKind: 'claude-code', sameEngineRevision: expect.any(Number) });
+    expect(remoteHarness.deps.assertModelRouteUsable).toHaveBeenCalledWith(
+      'claude-code', 'claude-opus-4-6', 'remote-only-provider', 's1', 'studio',
+    );
   });
 
   // 2026-12-03 regression: a task whose physical row temporarily switched to a local

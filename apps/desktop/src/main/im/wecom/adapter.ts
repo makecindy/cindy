@@ -1,4 +1,4 @@
-import { receivedWindowImages } from '../shared/receivedImageHistory';
+import { receivedHistoryScope, receivedWindowImages } from '../shared/receivedImageHistory';
 import { createWecomGuestTurnPermissionPolicy } from './permissionPolicy';
 import fs from 'node:fs';
 import { randomUUID } from 'node:crypto';
@@ -58,7 +58,7 @@ export interface WecomAdapterOptions {
 
 export function buildWecomAdapter(
   wecomIm: WecomIM,
-  interactions: WecomTextInteractions,
+  _interactions: WecomTextInteractions | null,
   config: ImOrchestratorConfig,
   _options: WecomAdapterOptions = {},
 ): ImChannelAdapter {
@@ -75,9 +75,8 @@ export function buildWecomAdapter(
     channel: 'wecom',
     im: wecomIm,
     output: {
-      kind: 'chunked-text',
+      kind: 'rich-card',
       im: wecomIm,
-      beginReply: (userId) => wecomIm.beginReply(userId),
       commitFinal: async (output) => {
         await wecomIm.commitFinal(output);
         // 群消息本地窗口(与 Telegram 同一张表): 机器人自己发出的终稿也入窗, 下次群里
@@ -116,7 +115,13 @@ export function buildWecomAdapter(
       }),
     },
     processingEmoji: '',
-    silentQueue: true,
+    // /project: 把当前会话切到侧栏的某个项目里干活(与个人飞书、Telegram 同款)。
+    projectSwitching: true,
+    groupHistoryAccessFor: (event) => {
+      const chatId = groupChatIdOf(event.senderId);
+      if (!chatId) return undefined;
+      return receivedHistoryScope('wecom', event.contextId, chatId, '');
+    },
     buildVendorOptions: (userId) => ({
       source: 'wecom',
       wecomConversationId: userId,
@@ -135,7 +140,6 @@ export function buildWecomAdapter(
       const owner = wecomIm.getOwnerUserId();
       return owner && userId === owner ? { kind: 'owner-dm' } : { kind: 'guest-dm', userId };
     },
-    handleTextInteraction: (userId, request, options) => interactions.handle(userId, request, options),
     // 群成员触发的轮次(个人机器人「群成员也能提问」、伙伴连接都不会把成员标成主人): 破坏性动作要主人
     // 确认, 完全访问的会话临时降到 Auto。主人自己的群轮次与私聊照旧按会话权限档。
     turnPermissionPolicyFor: (event) =>

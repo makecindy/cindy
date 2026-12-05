@@ -1545,6 +1545,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
 
     let stopped = false;
     let busy = false;
+    const maxProcessingNotices = 4;
+    let processingNoticeAttempts = 0;
     let nextHeartbeatAt = this.#now() + 60_000;
     const timer = setInterval(() => {
       if (stopped || busy || this.#compatibilityDisabled || epoch.abort.signal.aborted) return;
@@ -1552,7 +1554,12 @@ export class WechatIM extends BaseIM implements RichChannelIM {
       void (async () => {
         try {
           await epoch.transport.setTyping(task.peerId, ticket, true, epoch.abort.signal);
-          if (this.#now() >= nextHeartbeatAt) {
+          if (
+            !stopped && !this.#compatibilityDisabled && !epoch.abort.signal.aborted &&
+            processingNoticeAttempts < maxProcessingNotices && this.#now() >= nextHeartbeatAt
+          ) {
+            processingNoticeAttempts += 1;
+            nextHeartbeatAt = this.#now() + 120_000;
             await this.#runSendOperation(task.bindingEpoch, epoch.abort.signal, () =>
               epoch.transport.sendMessage(
                 {
@@ -1564,7 +1571,6 @@ export class WechatIM extends BaseIM implements RichChannelIM {
                 epoch.abort.signal,
               ),
             );
-            nextHeartbeatAt = this.#now() + 120_000;
           }
         } catch {
           // Presence is best effort and must never fail the task.

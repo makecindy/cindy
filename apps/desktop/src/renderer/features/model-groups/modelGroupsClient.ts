@@ -64,7 +64,7 @@ let loading: {
   owner: string | null;
   generation: number;
   watchEpoch: number;
-  promise: Promise<void>;
+  promise: Promise<void | 'failed'>;
   explicitDirty: boolean;
   pushDirty: boolean;
 } | null = null;
@@ -92,7 +92,7 @@ function publish(owner: string | null, generation: number, next: ModelGroupsConf
   for (const listener of listeners) listener();
 }
 
-function runModelGroupsRefresh(reason: 'join' | 'explicit' | 'push'): Promise<void> {
+function runModelGroupsRefresh(reason: 'join' | 'explicit' | 'push'): Promise<void | 'failed'> {
   const { dataOwnerId: owner, generation } = getDataOwnerGeneration();
   const isCurrent = () => isDataOwnerGenerationCurrent({ dataOwnerId: owner, generation });
   if (loading && loading.owner === owner && loading.generation === generation) {
@@ -107,7 +107,7 @@ function runModelGroupsRefresh(reason: 'join' | 'explicit' | 'push'): Promise<vo
     }
     return loading.promise;
   }
-  const state = {
+  const state: NonNullable<typeof loading> = {
     owner,
     generation,
     watchEpoch,
@@ -117,9 +117,10 @@ function runModelGroupsRefresh(reason: 'join' | 'explicit' | 'push'): Promise<vo
   };
   // 读不到(含桥接还没有这个接口)只记日志：选择器照常显示其余内容，不让挂载它的页面报错；
   // 在途读取期间又收到结构变更推送或显式重读时，合并补读一次最新快照，且在 try/finally 内与循环退出同同步阶段清空 loading。
-  const promise = (async () => {
+  const promise = (async (): Promise<void | 'failed'> => {
     try {
       while (true) {
+        let result: 'failed' | undefined;
         try {
           const pendingSave = saving;
           await pendingSave;
@@ -144,9 +145,10 @@ function runModelGroupsRefresh(reason: 'join' | 'explicit' | 'push'): Promise<vo
           }
         } catch (err: unknown) {
           log.warn('model groups unavailable', err);
+          result = 'failed';
         }
         const shouldRepeat = isCurrent() && (state.explicitDirty || (state.pushDirty && activeWatchers > 0));
-        if (!shouldRepeat) break;
+        if (!shouldRepeat) return result;
       }
     } finally {
       if (loading === state) loading = null;
@@ -157,7 +159,7 @@ function runModelGroupsRefresh(reason: 'join' | 'explicit' | 'push'): Promise<vo
   return promise;
 }
 
-export function refreshModelGroups(): Promise<void> {
+export function refreshModelGroups(): Promise<void | 'failed'> {
   return runModelGroupsRefresh('explicit');
 }
 
@@ -246,6 +248,11 @@ export function hasSmartRoutes(config: ModelGroupsConfig): boolean {
   return config.routes.some((route) => !route.parent) || (config.sourceRoutes ?? []).some((route) => !route.hidden);
 }
 
+/** 当前账号的模型组是否已读到缓存且存在智能路由：设置页切换进模型供应商时可直接落到智能路由，免去二次跳转。 */
+export function hasCachedSmartRoutes(): boolean {
+  return isCachedCurrent() && hasSmartRoutes(cached!.visible);
+}
+
 /** 供应商页用：这个供应商的账号现在归哪条路由管(见 accountsRouteOf)；不归路由管时为 null。 */
 export function useAccountsRoute(providerId: string | null | undefined): ModelGroupSourceRoute | null {
   const { config } = useModelGroups(!!providerId);
@@ -253,7 +260,10 @@ export function useAccountsRoute(providerId: string | null | undefined): ModelGr
 }
 
 /** 当前账号的模型组；每次挂载或账号代次变化重新读一次，覆盖换账号、同账号修复和别的窗口里的修改。 */
-export function useModelGroups(enabled = true, options: { includeHidden?: boolean } = {}): { config: ModelGroupsConfig; loaded: boolean } {
+export function useModelGroups(
+  enabled = true,
+  options: { includeHidden?: boolean } = {},
+): { config: ModelGroupsConfig; loaded: boolean; loadFailed: boolean } {
   const ownerState = useSyncExternalStore(
     subscribeDataOwnerGeneration,
     getDataOwnerGeneration,
@@ -271,15 +281,29 @@ export function useModelGroups(enabled = true, options: { includeHidden?: boolea
     options.includeHidden ? currentConfig : currentVisible,
     () => MODEL_GROUPS_DEFAULTS,
   );
+  const [failedReadOwner, setFailedReadOwner] = useState<typeof ownerState | null>(null);
   useEffect(() => {
-    if (!enabled) return undefined;
+    if (!enabled) {
+      setFailedReadOwner(null);
+      return undefined;
+    }
     const release = retainModelGroupsSubscription();
-    void runModelGroupsRefresh('join');
-    return release;
-  }, [enabled, ownerState.dataOwnerId, ownerState.generation]);
+    let active = true;
+    void runModelGroupsRefresh('join').then((result) => {
+      if (active && result === 'failed' && isDataOwnerGenerationCurrent(ownerState) && !isCachedCurrent()) {
+        setFailedReadOwner(ownerState);
+      }
+    });
+    return () => {
+      active = false;
+      release();
+    };
+  }, [enabled, ownerState]);
+  const loaded = !!cached && cached.owner === ownerState.dataOwnerId && cached.generation === ownerState.generation;
   return {
     config: enabled ? config : MODEL_GROUPS_DEFAULTS,
-    loaded: !!cached && cached.owner === ownerState.dataOwnerId && cached.generation === ownerState.generation,
+    loaded,
+    loadFailed: enabled && !loaded && failedReadOwner === ownerState,
   };
 }
 
@@ -305,9 +329,18 @@ export async function resolveModelGroup(
 }
 
 /** 只看此刻会选谁：不推进「轮流」，也没有选路凭据(伙伴等保存设置时用，实际选路在主进程)。 */
-export async function previewModelGroup(selection: ModelGroupSelection): Promise<ModelGroupResolveResult | null> {
+export async function previewModelGroup(
+  selection: ModelGroupSelection,
+  context?: ModelGroupResolveRequest['context'],
+  location?: ModelGroupResolveRequest['location'],
+): Promise<ModelGroupResolveResult | null> {
   try {
-    return await window.electronAPI.modelGroups.resolve({ selection, dryRun: true });
+    return await window.electronAPI.modelGroups.resolve({
+      selection,
+      ...(context ? { context } : {}),
+      ...(location ? { location } : {}),
+      dryRun: true,
+    });
   } catch (err) {
     log.warn('model group preview failed', err);
     return null;
@@ -448,10 +481,13 @@ export function useModelGroupCandidateNames(
       const shareId = providerShareIdOfAgentDeviceId(candidate.agentDeviceId);
       const sharedLabel = shareId ? receivedShares.find((share) => share.shareId === shareId)?.providerLabel : undefined;
       const modelEntry = (exactEngine ?? anyEngine)?.models.find((item) => item.id === candidate.model);
-      const sourceName = exactEngine?.name
-        ?? (fallback?.sourceName && fallback.sourceName !== candidate.providerId
-          ? fallback.sourceName
-          : anyEngine?.name ?? sharedLabel ?? fallback?.sourceName ?? t('newChat.pluginEngines.genericName'));
+      const hasAccountSourceName = !!candidate.accountId && !!fallback?.sourceName && fallback.sourceName !== candidate.providerId;
+      const sourceName = hasAccountSourceName
+        ? fallback!.sourceName!
+        : exactEngine?.name
+          ?? (fallback?.sourceName && fallback.sourceName !== candidate.providerId
+            ? fallback.sourceName
+            : anyEngine?.name ?? sharedLabel ?? fallback?.sourceName ?? t('newChat.pluginEngines.genericName'));
       const modelName = candidate.model === PLUGIN_ENGINE_DEFAULT_MODEL
         ? t('newChat.pluginEngines.defaultModel')
         : modelEntry?.displayName ?? (fallback?.modelName && fallback.modelName !== candidate.model ? fallback.modelName : candidate.model);

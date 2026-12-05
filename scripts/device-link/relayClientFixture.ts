@@ -1,6 +1,7 @@
 import WebSocket from "ws";
 import {
   DeviceLinkClient,
+  type DeviceLinkClientOptions,
   type DeviceLinkFrameAuth,
   type DeviceLinkTiming,
   type DeviceLinkTransferCodec,
@@ -15,16 +16,18 @@ export function createClient(
     authorizationScheme?: "Bearer" | "CindyRelay";
     timing?: Partial<DeviceLinkTiming>;
     desktop?: boolean;
+    platform?: string;
     /** 自建中转的设备签名钩子(与 Desktop / Mobile 传给 DeviceLinkClient 的同一选项)。 */
     frameAuth?: () => DeviceLinkFrameAuth | null;
     /** 与 Desktop / Mobile 注入的编解码同一选项；缺省时走未声明压缩能力的旧路径。 */
     transferCodec?: DeviceLinkTransferCodec;
   } = {},
+  buildClient = (config: DeviceLinkClientOptions) => new DeviceLinkClient(config),
 ) {
   const sockets: WebSocket[] = [];
   const socketCreatedAt: number[] = [];
   const statuses: string[] = [];
-  const client = new DeviceLinkClient({
+  const client = buildClient({
     getWsUrl: () => url,
     getToken: async () => options.token ?? `fixture-${id}`,
     authorizationScheme: options.authorizationScheme,
@@ -32,7 +35,7 @@ export function createClient(
     transferCodec: options.transferCodec,
     getHello: () => ({
       deviceName: `Integration ${id}`,
-      platform: host || options.desktop ? "darwin" : "ios",
+      platform: options.platform ?? (host || options.desktop ? "darwin" : "ios"),
       appVersion: "0.0.0-test",
       remoteControlEnabled: host,
       busy: false,

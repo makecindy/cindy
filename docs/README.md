@@ -1,5 +1,7 @@
 # Docs 规范索引
 
+安装、接入模型、用手机连接电脑，请从 [Cindy 中国版用户文档](https://cindy.cn/docs/) 或 [国际版用户文档](https://cindy.app/docs/) 开始。
+
 本索引用于发现 `docs/` 下仍保留的产品规则、设计规则、开发规则、运维与合规文档。
 
 **状态含义**：`authoritative` = 权威、对治理模块有约束力；`参考` = 设计 / 记录 / spike，非约束、仅供背景参考（不区分是否完成，要看正文）。
@@ -20,6 +22,7 @@
 | [design-rules/DESIGN.md](design-rules/DESIGN.md) | 设计规范 | authoritative | Desktop 与 Mobile 的视觉语言、Token、组件和交互约定 | — |
 | [dev-rules/README.md](./dev-rules/README.md) | 开发规则索引 | authoritative | Cindy 客户端工程规则 | — |
 | [DSH harness 接入计划](./plans/dsh-harness-integration.md) | 接入提案与证据入口 | 参考 | 第四种 Agent 的现状、F0–F11 依赖与验收条件；尚未实现 | — |
+| [远程使用的电脑：按需了解情况与负载收尾](./plans/machine-management-design.md) | 设计草稿 | 参考 | 按需查看机器负载、进程归属与收尾规则、项目声明 `.cindy/resources.json`；尚未实现 | — |
 | [environment-setup.md](./dev-rules/environment-setup.md) | 开发环境 | authoritative | 公共依赖、submodule 与首次安装 | — |
 | [model-catalog-maintenance.md](./dev-rules/model-catalog-maintenance.md) | 模型配置与下发入口 | authoritative | 架构、配置层级、修改位置、代码导航与发布验收 | — |
 | [model-metadata-precedence.md](./product-rules/model-metadata-precedence.md) | 模型资料合同 | authoritative | 继承、用户覆盖、多账号与成员语义 | — |

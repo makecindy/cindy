@@ -255,14 +255,15 @@ Every commit needs a [Developer Certificate of Origin](DCO) sign-off
 (`git commit -s`); a DCO check on each pull request enforces it, and no CLA is
 required.
 Please also follow [`CODE_OF_CONDUCT.en.md`](CODE_OF_CONDUCT.en.md). For ordinary
-usage questions, see [`SUPPORT.en.md`](SUPPORT.en.md); report security issues
-privately through [`SECURITY.en.md`](SECURITY.en.md).
+usage questions, see [`SUPPORT.en.md`](SUPPORT.en.md); report unpublicized
+high-impact security vulnerabilities privately through [`SECURITY.en.md`](SECURITY.en.md).
 
 ## Security
 
-Never commit credentials or authorization files to the working tree. If you
-discover a security issue, follow [`SECURITY.en.md`](SECURITY.en.md) to report it
-privately rather than opening a public issue.
+Never commit credentials or authorization files to the working tree. Report
+unpublicized high-impact security vulnerabilities privately via
+[`SECURITY.en.md`](SECURITY.en.md); ordinary bugs, routine hardening, and fixes
+for already-public issues can go straight to public issues or pull requests.
 
 ## Privacy & telemetry
 

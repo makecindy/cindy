@@ -1,5 +1,6 @@
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import type { AgentInputSendOpts, AgentInputSendResult } from './agent-input-coordinator.js';
+import { queuedSendClientIds, retainQueuedBatchCallbacks } from './queuedTurnBatch.js';
 import { runAcceptedCallback, runAcceptedRollback, type AcceptedCallbackLogger } from './acceptedCallbackRunner.js';
 
 /** queued 消息的 accepted 副作用状态，用于派发失败时只回滚已经执行过的副作用。 */
@@ -38,11 +39,13 @@ export function createQueuedAcceptedCallbacks(log?: AcceptedCallbackLogger) {
   const rollback = async (
     sessionId: string,
     clientId: string | undefined,
+    retain = false,
   ): Promise<void> => {
     if (!clientId) return;
     const callback = callbacks.get(clientId);
     if (!callback?.didRun) return;
-    callbacks.delete(clientId);
+    if (retain) callback.didRun = false;
+    else callbacks.delete(clientId);
     await runAcceptedRollback(callback.rollback, sessionId, clientId, log);
   };
 
@@ -51,29 +54,22 @@ export function createQueuedAcceptedCallbacks(log?: AcceptedCallbackLogger) {
     sendOpts: AgentInputSendOpts,
     result: AgentInputSendResult,
   ): Promise<void> => {
-    const clientId = sendOpts.persistUserMessage?.clientId;
-    if (!clientId) return;
-    const callback = callbacks.get(clientId);
-    if (!callback) return;
-    if (result.kind === 'session-dispatch' && result.dispatched) {
-      callbacks.delete(clientId);
-      if (callback.didRun) {
-        await runAcceptedCallback(callback.commit, sessionId, clientId, log);
+    const clientIds = queuedSendClientIds(sendOpts);
+    // Provisional side effects nest in dispatch order. Unwind in reverse so
+    // failure restores the pre-batch state rather than an intermediate member.
+    for (const clientId of [...clientIds].reverse()) {
+      const callback = callbacks.get(clientId);
+      if (!callback) continue;
+      if (result.kind === 'session-dispatch' && result.dispatched) {
+        callbacks.delete(clientId);
+        if (callback.didRun) await runAcceptedCallback(callback.commit, sessionId, clientId, log);
+      } else if (callback.didRun) {
+        if (retainQueuedBatchCallbacks(sendOpts)) callback.didRun = false;
+        else callbacks.delete(clientId);
+        const reason = result.kind === 'session-dispatch' && result.reason === 'cancelled-before-dispatch'
+          ? result.reason : undefined;
+        await runAcceptedRollback(() => callback.rollback?.(reason), sessionId, clientId, log);
       }
-      return;
-    }
-    if (callback.didRun) {
-      callbacks.delete(clientId);
-      const reason =
-        result.kind === 'session-dispatch' && result.reason === 'cancelled-before-dispatch'
-          ? result.reason
-          : undefined;
-      await runAcceptedRollback(
-        () => callback.rollback?.(reason),
-        sessionId,
-        clientId,
-        log,
-      );
     }
   };
 

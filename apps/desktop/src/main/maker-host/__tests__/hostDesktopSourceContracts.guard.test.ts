@@ -127,7 +127,7 @@ describe('Host main.ts wiring', () => {
 
   // 规则：Host 建的每个 Cindy 账号客户端都经 hostAuthFetch（出口代理）。失效后果：账号请求绕过出口代理。
   it('builds every Cindy auth client on hostAuthFetch', () => {
-    for (const [file, count] of [['main.ts', 2], ['login-cli.mjs', 1]] as const) {
+    for (const [file, count] of [['main.ts', 3], ['login-cli.mjs', 1]] as const) {
       const source = read(path.join(hostSrc, file));
       assert.equal(source.split('new CindyAuthClient(').length - 1, count, file);
       assert.equal(source.split('fetch: (input, init) => hostAuthFetch(input, init),').length - 1, count, file);
@@ -253,7 +253,7 @@ describe('Host engine assembly (runtime.ts) against the desktop construction sit
     for (const line of [
       'claudeAllowedTools: getDesktopClaudeReadOnlyAllowedTools(),',
       'registerClaudeSubagentTask: (task) => claudeSubagentUsageBridge.registerTask(task),',
-      'getClaudeSubagentTaskUsage: (taskId) => claudeSubagentUsageBridge.getTaskUsage(taskId),',
+      'getClaudeSubagentTaskUsage: (taskId, sdkId) => claudeSubagentUsageBridge.getTaskUsage(taskId, sdkId),',
     ]) {
       assert.equal(desktop.split(line).length - 1, 1, `desktop: ${line}`);
       assert.equal(host.split(line).length - 1, 1, `host: ${line}`);
@@ -652,7 +652,9 @@ describe('shared turn files moved out of register.ts', () => {
   // 或只续接型的续接在重建后丢失。
   it('keeps the auto-resume hooks\' attempt, rebuild and unconfirmed-turn steps', () => {
     expect(autoResumeHooksSource).toContain('if (!attempt.isCurrent()) {');
-    expect(autoResumeHooksSource).toContain('if (isContinuationOnlyAutoResumeReason(signals.reason)) {');
+    // 续接型判定读接管时记下的 reason（Antigravity 上游瞬时 404 会从 acp-request-failed 换成只续接型）。
+    expect(autoResumeHooksSource).toContain('const resumeReason = autoResumeReasonForSignals(signals);');
+    expect(autoResumeHooksSource).toContain('if (isContinuationOnlyAutoResumeReason(resumeReason)) {');
     expect(autoResumeHooksSource).toContain(
       'pendingContinuationOnlyAutoResumeRebuilds.set(runtimeSession, decision.attemptToken);',
     );

@@ -2671,9 +2671,11 @@ it('packs the named Host UI author example through the original packer', async (
 // 0.1.122-beta and later must pack; 0.1.121 shipped without UI support and must fail.
 it('packs the shared page, defaults its version floor, and rejects missing HTML or a low floor', async () => {
   const base = { ...GOOD_MANIFEST, schemaVersion: 3, slots: undefined,
+    network: { hosts: ['http://127.0.0.1:48731', 'ws://127.0.0.1:48731'] },
     mcpApps: { ui: { resources: [{
             uri: "ui://planner",
-            file: 'ui/planner.html'
+            file: 'ui/planner.html',
+            csp: { connectDomains: ['ws://127.0.0.1:48731'], resourceDomains: ['http://127.0.0.1:48731'] }
         }], tools: { do_thing: { resourceUri: "ui://planner" } } } } };
   const dir = await makeSrcDir({ 'ghost.json': JSON.stringify(base), 'main.js': '/* fixture */', 'ui/planner.html': '<html>Planner</html>' });
   const result = await packGhostDir(dir);
