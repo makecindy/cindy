@@ -1338,6 +1338,10 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         });
       },
       notifyRejected: (intent, reason: OfflineInboxReplayRejectReason) => {
+        if (reason === 'complete-failed') {
+          Alert.alert(t('devices.list.alert.actionFailed'));
+          return;
+        }
         const title = intent.sessionTitle || t('session.menu.unnamedTitle');
         const key =
           reason === 'dirty-worktree'

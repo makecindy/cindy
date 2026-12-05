@@ -374,6 +374,12 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
     session[field] = typeof item[field] === 'string' && Number.isFinite(Date.parse(item[field]))
       ? item[field] : null;
   }
+  // Missing stays missing: an older host has no handled time, and reading settles its tasks.
+  if (typeof item.inboxHandledAt === 'string' && Number.isFinite(Date.parse(item.inboxHandledAt))) {
+    session.inboxHandledAt = item.inboxHandledAt;
+  } else if (item.inboxHandledAt === null) {
+    session.inboxHandledAt = null;
+  }
   if (session.pinnedAt && typeof item.summary === 'string') session.summary = truncateText(item.summary);
   if (typeof item.preview === 'string') session.preview = truncateText(item.preview);
 
