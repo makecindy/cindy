@@ -235,6 +235,26 @@ test('SQL file and companion statement boundaries preserve the whole trigger but
   }
 });
 
+test('both companion SQL policies inspect the same static arguments through TypeScript wrappers', () => {
+  const gitPath = 'apps/desktop/drizzle/scripts/0172_policy.ts';
+  const ddl = 'CREATE VIEW v AS SELECT cjk_seg(content) FROM messages;';
+  const cases = [
+    [`db.exec((` + JSON.stringify(ddl + ' -- comment') + ') as string);', true, true],
+    [`db.prepare((` + JSON.stringify('/* comment */ ' + ddl) + ') satisfies string);', true, true],
+    ['db.prepare((<string>' + JSON.stringify(ddl) + ')!);', true, false],
+    ['db.exec(' + JSON.stringify(ddl.replace('cjk_seg', 'lower') + ' --> statement-breakpoint') + ');', false, true],
+    [`db.exec("INSERT INTO logs VALUES ('-- content', '/* content */')");`, false, false],
+    ['console.log(' + JSON.stringify(ddl + ' -- log') + ');', false, false],
+    ['db.exec(tag`' + ddl + ' -- tag output unknown`);', false, false],
+  ];
+  for (const [text, udf, commented] of cases) {
+    const entry = { gitPath, file: 'scripts/0172_policy.ts', kind: 'ts', text };
+    assert.equal(findPersistentUdfViolations([entry]).length, Number(udf), text);
+    assert.equal(findNewMigrationCommentViolations([entry], []).length, Number(commented), text);
+    assert.deepEqual(findNewMigrationCommentViolations([entry], [gitPath]), [], text);
+  }
+});
+
 test('findNewMigrationCommentViolations blocks comments in unfrozen migrations and allows frozen history, statement-breakpoint, and regexes', () => {
   const frozen = new Set(['apps/desktop/drizzle/0000_init.sql']);
   const violations = findNewMigrationCommentViolations(

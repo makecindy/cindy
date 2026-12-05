@@ -341,6 +341,17 @@ export function findPersistentUdfViolations(migrationFiles) {
   return violations;
 }
 
+function unwrapTsExpression(ts, expression) {
+  while (
+    ts.isParenthesizedExpression(expression) || ts.isAsExpression(expression) ||
+    ts.isTypeAssertionExpression(expression) || ts.isNonNullExpression(expression) ||
+    ts.isSatisfiesExpression(expression)
+  ) {
+    expression = expression.expression;
+  }
+  return expression;
+}
+
 function getCompanionSql(file, source) {
   const ts = loadTs();
   const ast = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
@@ -349,14 +360,15 @@ function getCompanionSql(file, source) {
   function visit(node) {
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
       const method = node.expression.name.text;
-      const argument = node.arguments[0];
-      if ((method === 'exec' || method === 'prepare') && argument) {
+      if ((method === 'exec' || method === 'prepare') && node.arguments.length > 0) {
+        const argument = unwrapTsExpression(ts, node.arguments[0]);
         if (ts.isStringLiteralLike(argument)) {
           sql.push(argument.text);
         } else if (ts.isTemplateExpression(argument)) {
           let text = argument.head.text;
           for (const { expression, literal } of argument.templateSpans) {
-            text += (ts.isStringLiteralLike(expression) ? expression.text : '?') + literal.text;
+            const value = unwrapTsExpression(ts, expression);
+            text += (ts.isStringLiteralLike(value) ? value.text : '?') + literal.text;
           }
           sql.push(text);
         }
@@ -374,10 +386,10 @@ function isDrizzleBreakpoint(token) {
 }
 
 /** Detect SQL comments outside string/identifier literals, ignoring Drizzle's `--> statement-breakpoint`. */
-export function hasSqlComment(sql) {
+export function hasSqlComment(sql, allowDrizzleBreakpoint = true) {
   for (const tok of tokenizeSql(sql)) {
     if (tok.type === 'block_comment') return true;
-    if (tok.type === 'line_comment' && !isDrizzleBreakpoint(tok)) return true;
+    if (tok.type === 'line_comment' && !(allowDrizzleBreakpoint && isDrizzleBreakpoint(tok))) return true;
   }
   return false;
 }
@@ -416,7 +428,9 @@ export function findNewMigrationCommentViolations(entries, frozenGitPaths) {
   const violations = [];
   for (const { gitPath, kind, text } of entries) {
     if (frozen.has(gitPath)) continue;
-    const commented = kind === 'sql' ? hasSqlComment(text) : hasTsComment(text);
+    const commented = kind === 'sql'
+      ? hasSqlComment(text)
+      : hasTsComment(text) || getCompanionSql(gitPath, text).some((sql) => hasSqlComment(sql, false));
     if (commented) {
       violations.push({
         file: gitPath,
