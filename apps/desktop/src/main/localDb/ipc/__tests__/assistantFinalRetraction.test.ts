@@ -525,8 +525,11 @@ it('keeps the newest user origin when historical automation input is edited or a
 });
 
 // Unit: the real message write and realtime list patch must agree with the
-// SQL list read when a background completion resumes an automation turn.
-it('keeps the automation marker in the live patch after a background command wakes the task', async () => {
+// SQL list read when a host status message resumes an automation turn.
+it.each([
+  [`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}fixture`, 'background command finished'],
+  ['input-handoff-result:fixture', '[Input handoff ended]\nResult: nothing_to_fill'],
+])('keeps the automation marker in the live patch after %s', async (clientId, status) => {
   await createMessage('s1', {
     clientId: 'scheduled',
     role: 'user',
@@ -536,9 +539,9 @@ it('keeps the automation marker in the live patch after a background command wak
   });
   h.broadcast.mockClear();
   await createMessage('s1', {
-    clientId: `${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}fixture`,
+    clientId,
     role: 'user',
-    content: { text: `${UI_ACTION_TRIGGER_PREFIX}background command finished` },
+    content: { text: `${UI_ACTION_TRIGGER_PREFIX}${status}` },
     createdAt: 2,
   });
   expect(h.broadcast).toHaveBeenCalledWith('local-db:sessions:patched', {

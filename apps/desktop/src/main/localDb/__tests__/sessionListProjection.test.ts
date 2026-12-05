@@ -556,16 +556,23 @@ describe('session list projection backfill SQL', () => {
       insertSession.run('cleared-sched', 'desktop', 50);
       insertMsg.run('m11', 'cleared-sched', 'user', '"old cron"', JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'sched-4' } }), null, 20);
 
-      // A synthetic scheduler prompt still opens a new turn. A later host
-      // wake only continues it and must leave its origin intact.
-      insertSession.run('background-wake', 'desktop', null);
-      insertMsg.run('scheduled-turn', 'background-wake', 'user', JSON.stringify({
-        text: `${UI_ACTION_TRIGGER_PREFIX}scheduled input`,
-      }), JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'real-schedule' } }), null, 10);
-      insertMsg.run('host-wake', 'background-wake', 'user',
-        JSON.stringify({ text: `${UI_ACTION_TRIGGER_PREFIX}background command finished` }), null, null, 20);
-      sqlite.prepare("UPDATE messages SET client_id = ? WHERE id = 'host-wake'")
-        .run(`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}fixture`);
+      // A scheduler prompt can use the same hidden envelope as host status
+      // messages. Each persisted status ID must preserve the original source.
+      const continuationIds = [
+        `${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}fixture`,
+        'input-handoff-result:fixture',
+        'bot-authorization-resume:fixture:retry:prior-row',
+      ];
+      const setClientId = sqlite.prepare('UPDATE messages SET client_id = ? WHERE id = ?');
+      for (const clientId of continuationIds) {
+        insertSession.run(clientId, 'desktop', null);
+        insertMsg.run(`scheduled:${clientId}`, clientId, 'user', JSON.stringify({
+          text: `${UI_ACTION_TRIGGER_PREFIX}scheduled input`,
+        }), JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'real-schedule' } }), null, 10);
+        insertMsg.run(`status:${clientId}`, clientId, 'user',
+          JSON.stringify({ text: `${UI_ACTION_TRIGGER_PREFIX}host status update` }), null, null, 20);
+        setClientId.run(clientId, `status:${clientId}`);
+      }
 
       // A subsequent manual turn supersedes the scheduler even if it also
       // receives a background completion notification.
@@ -584,7 +591,9 @@ describe('session list projection backfill SQL', () => {
       expect(byId.get('pr-followup')).toBe(true);
       expect(byId.get('human-replied')).toBe(false);
       expect(byId.get('auto-resumed')).toBe(true);
-      expect(byId.get('background-wake')).toBe(true);
+      for (const clientId of continuationIds) {
+        expect(byId.get(clientId), clientId).toBe(true);
+      }
       expect(byId.get('official-slack-hook')).toBe(false);
       expect(byId.get('hook-prefix-only')).toBe(false);
       expect(byId.get('hook-meta-only')).toBe(false);

@@ -1,4 +1,4 @@
-import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
+import { HOST_CONTINUATION_CLIENT_ID_PREFIXES } from '@cindy/maker-shared/synthetic-trigger';
 import { SESSION_LIST_MESSAGE_COUNT_CAP } from '@cindy/maker-shared/session-list';
 
 export { SESSION_LIST_MESSAGE_COUNT_CAP };
@@ -114,9 +114,13 @@ export const SESSION_LIST_IM_CHANNEL_SQL = `(
   END
 )`;
 
+const excludeHostContinuations = HOST_CONTINUATION_CLIENT_ID_PREFIXES
+  .map((prefix) => `AND COALESCE(m.client_id, '') NOT GLOB '${prefix}*'`)
+  .join('\n        ');
+
 /**
- * 最近一条有效 user 消息是否由真实自动化发出（排除复用 scheduler 形态的官方 IM hook、
- * 已 rewind、清空边界内、崩溃自动续跑 autoResume 和后台命令唤醒行）。
+ * 最近一条有效 user 消息是否由真实自动化发出。跳过已回退、清空边界内、
+ * 崩溃自动续跑和宿主状态续接；调度器形态的官方 IM hook 归为非自动化。
  * 用于统一「隐藏自动化任务」与详情区「由自动化任务发送」口径，复用 idx_messages_session_created 索引。
  */
 export const SESSION_LIST_LAST_USER_TURN_FROM_AUTOMATION_SQL = `(
@@ -134,7 +138,7 @@ export const SESSION_LIST_LAST_USER_TURN_FROM_AUTOMATION_SQL = `(
       FROM messages m
       WHERE m.session_id = sessions.id
         AND m.role = 'user'
-        AND COALESCE(m.client_id, '') NOT GLOB '${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}*'
+        ${excludeHostContinuations}
         AND m.rewind_at IS NULL
         AND (sessions.cleared_at IS NULL OR m.created_at > sessions.cleared_at)
         AND (m.agent_meta IS NULL OR CASE WHEN json_valid(m.agent_meta) THEN json_extract(m.agent_meta, '$.autoResume') END IS NOT 1)
