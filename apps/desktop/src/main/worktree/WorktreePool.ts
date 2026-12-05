@@ -33,6 +33,7 @@ import { getBranchName } from './nameGenerator';
 import { hasKeepSentinel } from './safety';
 import * as store from './worktreeStore';
 import { createLogger } from '../logger';
+import { getActiveDataOwnerPushStamp } from '../appSessionState';
 
 import type { CreateWorktreeReq, CreateWorktreeResp, WorktreeMeta } from './types';
 
@@ -51,6 +52,10 @@ const inflight = new Set<string>();
 
 function repoKey(baseRepo: string): string {
   return path.resolve(baseRepo);
+}
+
+function matchesPoolOwner(meta: WorktreeMeta): boolean {
+  return !meta.ownerStamp || meta.ownerStamp.dataOwnerId === getActiveDataOwnerPushStamp().dataOwnerId;
 }
 
 // ── acquire ──────────────────────────────────────────────────────────────────
@@ -74,7 +79,7 @@ export async function acquireWorktree(
   try {
     const entry = pool.get(key);
 
-    if (entry) {
+    if (entry && matchesPoolOwner(entry.meta)) {
       pool.delete(key);
 
       let checkpointed = false;
@@ -97,6 +102,7 @@ export async function acquireWorktree(
             branchName,
             opts,
             async () => {
+              if (!matchesPoolOwner(entry.meta)) throw new Error('Worktree ownership changed during reuse');
               await checkpointWorktreeForReuse(entry.meta);
               checkpointed = true;
               if (!legacyGuardHeld()) throw new Error('runtime evidence unavailable');
@@ -258,7 +264,7 @@ async function resetWorktree(
  */
 export async function releaseWorktree(sessionId: string): Promise<'pooled' | 'preserved' | false> {
   const meta = store.get(sessionId);
-  if (!meta?.ephemeral) return false;
+  if (!meta?.ephemeral || !matchesPoolOwner(meta)) return false;
 
   try {
     await fs.access(meta.path);
@@ -296,6 +302,7 @@ export async function releaseWorktree(sessionId: string): Promise<'pooled' | 'pr
   for (let existing = pool.get(key); existing; existing = pool.get(key)) {
     if (existing.meta.sessionId === meta.sessionId) return 'pooled';
     pool.delete(key);
+    if (!matchesPoolOwner(existing.meta)) continue;
     if (hasLiveSessionReference(existing.meta, liveSessionPathKeys)) {
       logPreservedLiveSessionWorktree(existing.meta);
     } else {
@@ -312,7 +319,7 @@ export async function releaseWorktree(sessionId: string): Promise<'pooled' | 'pr
   // removeWorktreeForSession 可正常清理。acquire 时会用新 sessionId 覆盖 store.set。
 
   // 上面的 await 期间可能有 acquire 开始：与入口处同一条守卫，不入池。
-  if (inflight.has(key)) return 'preserved';
+  if (inflight.has(key) || !matchesPoolOwner(meta)) return 'preserved';
   pool.set(key, { meta });
   log.info(`[WorktreePool] pooled worktree at ${meta.path}`);
 
@@ -357,7 +364,7 @@ async function findOldestCleanCandidate(
   for (const meta of sorted) {
     // 非 ephemeral 条目是用户自己的 session，归正常 session 生命周期管理，
     // 不是池资源，永远不作为数量淘汰候选。
-    if (!meta.ephemeral) continue;
+    if (!meta.ephemeral || !matchesPoolOwner(meta)) continue;
 
     // 跳过当前池中正在使用的条目
     const key = repoKey(meta.baseRepo);
@@ -391,6 +398,7 @@ async function findOldestCleanCandidate(
 async function drainEntry(meta: WorktreeMeta): Promise<void> {
   const removed = await recycleManagedWorktree(meta, {
     canRemove: async () => {
+      if (!matchesPoolOwner(meta)) return false;
       if (!meta.ephemeral || hasLiveSessionReference(meta, await loadLiveSessionPathKeys({ contextPath: meta.path }))) return false;
       try { await fs.lstat(meta.path); } catch (error) {
         if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
@@ -417,7 +425,7 @@ function logPreservedLiveSessionWorktree(meta: WorktreeMeta): void {
 export async function drainOne(baseRepo: string): Promise<void> {
   const key = repoKey(baseRepo);
   const entry = pool.get(key);
-  if (!entry) return;
+  if (!entry || !matchesPoolOwner(entry.meta)) return;
   pool.delete(key);
   await drainEntry(entry.meta);
   await store.del(entry.meta.sessionId);
@@ -445,7 +453,7 @@ export async function recoverPool(): Promise<void> {
   const sorted = all.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 
   for (const meta of sorted) {
-    if (!meta.ephemeral || hasLiveSessionReference(meta, liveSessionPathKeys)) continue;
+    if (!meta.ephemeral || !matchesPoolOwner(meta) || hasLiveSessionReference(meta, liveSessionPathKeys)) continue;
     // 1. 路径是否还存在
     try {
       await fs.access(meta.path);

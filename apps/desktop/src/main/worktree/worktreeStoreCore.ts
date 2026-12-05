@@ -197,14 +197,20 @@ export async function replace(
   beforeMutation?: () => Promise<void>,
 ): Promise<void> {
   if (!sessionId) throw new Error('worktreeStore.replace: sessionId is required');
-  const stamped = stampOwner(meta);
+  const ownerId = storePorts().getDataOwnerId();
   await mutateRegistry((map) => {
+    const previousOwner = map[previousSessionId]?.ownerStamp?.dataOwnerId;
+    if (storePorts().getDataOwnerId() !== ownerId
+      || (previousOwner && previousOwner !== ownerId)
+      || (meta.ownerStamp?.dataOwnerId && meta.ownerStamp.dataOwnerId !== ownerId)) {
+      throw new Error('Worktree ownership changed during transfer');
+    }
     if (expected && (JSON.stringify(map[previousSessionId]) !== JSON.stringify(expected)
       || (previousSessionId !== sessionId && map[sessionId]))) {
       throw new Error('Worktree ownership changed during transfer');
     }
     if (previousSessionId && previousSessionId !== sessionId) delete map[previousSessionId];
-    map[sessionId] = stamped;
+    map[sessionId] = stampOwner(meta);
   }, beforeMutation);
   try {
     await setWorktreePathInDb(sessionId, meta.path);

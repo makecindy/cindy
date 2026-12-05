@@ -29,6 +29,15 @@ import {
   type OwnerStampLike,
 } from './worktree-read-scope.js';
 
+export function detectHostWorktreeForRead(cwd: string, options?: ReadOnlyGitBudget) {
+  const budget = createReadOnlyGitBudget(options);
+  return detectCwd(cwd, {
+    repairSafeDirectory: false,
+    signal: budget.signal,
+    deadlineAtMs: budget.deadlineAtMs,
+  });
+}
+
 /**
  * Bind the shared Git lifecycle to this Host's profile. The general archive/recovery
  * recycler remains Desktop-only; the narrow precreated flow uses preserveDirty and
@@ -73,12 +82,16 @@ export function createHostWorktreeLifecycle(profileDir: string) {
     return projectWorktreeRegistry(entries, scope, owner);
   };
 
+  const hostCapabilities = async (probe: ReturnType<typeof detectCwd>) => ({
+    ...await probe, supportsRecoveryKeyDiscard: true, supportsCheckout: false,
+  });
+
   return {
     async detect(cwd: string, options?: ReadOnlyGitBudget) {
-      const result = await detectCwd(cwd, options);
-      // The Host does not expose the main-checkout switch invoked by this flag.
-      return { ...result, supportsRecoveryKeyDiscard: true, supportsCheckout: false };
+      return hostCapabilities(detectCwd(cwd, options));
     },
+    detectForRead: (cwd: string, options?: ReadOnlyGitBudget) =>
+      hostCapabilities(detectHostWorktreeForRead(cwd, options)),
     async listBranches(baseRepo: string, options?: ReadOnlyGitBudget) {
       const budget = createReadOnlyGitBudget(options);
       const branches = await listBranches(baseRepo);

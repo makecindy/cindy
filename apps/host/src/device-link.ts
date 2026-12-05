@@ -707,7 +707,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent();
     const body = requireObject(raw);
     try {
-      const result = await worktrees.detect(requireString(body.cwd, 'cwd'));
+      const result = await worktrees.detectForRead(requireString(body.cwd, 'cwd'));
       assertCurrent();
       return result;
     } catch {

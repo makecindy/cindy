@@ -30,16 +30,15 @@ export interface SessionDirectoryRow {
 export interface OwnerWorktreeScope {
   /** Local sessions that exist in the current owner's database, keyed by id. */
   sessions: Map<string, SessionDirectoryRow>;
-  /** Physical local directories this owner may read Git state from. */
+  /** Local directories recorded for this owner; resolve only when checking a target. */
   roots: string[];
+  signal?: AbortSignal;
 }
 
 export interface OwnerStampLike {
   dataOwnerId?: string | null;
   ownerGeneration?: number;
 }
-
-const ROOT_REALPATH_CONCURRENCY = 8;
 
 /** Resolve a caller-supplied path off the request thread; null when it is gone or unreadable. */
 async function physicalDirectory(candidate: string, timeoutMs = 5_000): Promise<string | null> {
@@ -61,43 +60,16 @@ export function isWithinPhysicalRoot(physicalPath: string, root: string): boolea
   return relative !== '..' && !relative.startsWith('..' + path.sep);
 }
 
-/** Async containment: a stalled volume must never block the Host's event loop. */
-export async function physicallyInside(roots: readonly string[], candidate: string): Promise<boolean> {
-  const physical = await physicalDirectory(candidate);
-  if (!physical) return false;
-  return roots.some((root) => isWithinPhysicalRoot(physical, root));
-}
-
-async function mapBounded<T, R>(
-  items: readonly T[],
-  limit: number,
-  signal: AbortSignal | undefined,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results = new Array<R>(items.length);
-  let cursor = 0;
-  const workers = Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, async () => {
-    while (cursor < items.length) {
-      signal?.throwIfAborted();
-      const index = cursor++;
-      results[index] = await fn(items[index]);
-    }
-  });
-  await Promise.all(workers);
-  return results;
-}
-
 /**
  * Snapshot of the current owner's readable local directories.
  *
- * SSH sessions store remote paths, so they never grant local filesystem scope. Duplicates are
- * collapsed before the (bounded, cancellable) realpath work so a hundred sessions sharing one
- * checkout cost one syscall each per distinct directory.
+ * SSH sessions store remote paths, so they never grant local filesystem scope.
  */
 export async function readOwnerWorktreeScope(
   client?: CurrentDbClientSnapshot | null,
   signal?: AbortSignal,
 ): Promise<OwnerWorktreeScope> {
+  signal?.throwIfAborted();
   const db = client?.client ?? getDbClient();
   const rows = await db.drizzle
     .select({
@@ -115,13 +87,10 @@ export async function readOwnerWorktreeScope(
     if (row.remoteHostId) continue;
     byId.set(row.id, row);
     for (const candidate of [row.workingDir, row.projectDir, row.worktreePath]) {
-      if (candidate) candidates.add(candidate);
+      if (candidate && path.isAbsolute(candidate)) candidates.add(path.resolve(candidate));
     }
   }
-  const deadline = performance.now() + 5_000;
-  const resolved = await mapBounded([...candidates], ROOT_REALPATH_CONCURRENCY, signal,
-    (candidate) => physicalDirectory(candidate, deadline - performance.now()));
-  return { sessions: byId, roots: [...new Set(resolved.filter((root): root is string => root !== null))] };
+  return { sessions: byId, roots: [...candidates], signal };
 }
 
 /** Resolve a caller-supplied directory to its physical path, or null when it is out of scope. */
@@ -129,9 +98,31 @@ export async function resolveOwnedDirectory(
   candidate: string,
   scope: OwnerWorktreeScope,
 ): Promise<string | null> {
-  const physical = await physicalDirectory(candidate);
+  scope.signal?.throwIfAborted();
+  if (scope.roots.length === 0) return null;
+  const requested = path.resolve(candidate);
+  const physical = await physicalDirectory(requested);
   if (!physical) return null;
-  return scope.roots.some((root) => isWithinPhysicalRoot(physical, root)) ? physical : null;
+  scope.signal?.throwIfAborted();
+  if (scope.roots.includes(requested) || scope.roots.includes(physical)) return physical;
+
+  const likelyRoots: string[] = [];
+  const aliases: string[] = [];
+  for (const root of scope.roots) {
+    const spelling = root.toLowerCase();
+    const likely = isWithinPhysicalRoot(requested.toLowerCase(), spelling)
+      || isWithinPhysicalRoot(physical.toLowerCase(), spelling);
+    (likely ? likelyRoots : aliases).push(root);
+  }
+  const deadline = performance.now() + 5_000;
+  for (const root of [...likelyRoots, ...aliases]) {
+    scope.signal?.throwIfAborted();
+    const remaining = deadline - performance.now();
+    if (remaining <= 0) break;
+    const resolved = await physicalDirectory(root, remaining);
+    if (resolved && isWithinPhysicalRoot(physical, resolved)) return physical;
+  }
+  return null;
 }
 
 /**
@@ -149,7 +140,7 @@ export function activeWorktreePaths(scope: OwnerWorktreeScope): string[] {
 }
 
 export async function scopeAuthorizesDirectory(scope: OwnerWorktreeScope, dir: string): Promise<boolean> {
-  return physicallyInside(scope.roots, dir);
+  return (await resolveOwnedDirectory(dir, scope)) !== null;
 }
 
 /** The wire shape, so a record from another writer cannot leak extra keys through this channel. */

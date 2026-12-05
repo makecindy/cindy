@@ -35,6 +35,7 @@ import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { gitWorktreeIpcBindings } from './git-worktree.ts';
 import { assertReadOnlyGitReady, readOnlyGitExec, ReadOnlyGitUnavailableError } from '../../../desktop/src/main/worktree/readOnlyGit.ts';
+import { workdirProbeHostClient } from '../../../desktop/src/main/workdir-probe-host/index.ts';
 import { isWithinPhysicalRoot } from '../agent/worktree-read-scope.ts';
 
 function execGit(cwd, args, input) {
@@ -677,6 +678,8 @@ test('Host reads resolve paths off the request thread', { timeout: 20_000 }, asy
   fs.writeFileSync(path.join(repo, 'README.md'), 'fixture\n');
   git('add', '.');
   git('commit', '-m', 'initial');
+  const unrelated = path.join(root, 'unavailable-project');
+  harness.insertSession('unavailable-session', unrelated);
   harness.insertSession('session-a', repo);
   const meta = { sessionId: 'session-a', name: 'linked', path: path.join(repo, '.cindy-worktrees', 'linked'),
     baseRepo: repo, branch: 'cindy/linked', sourceBranch: 'main', createdAt: '2026-12-06T00:00:00.000Z' };
@@ -686,6 +689,12 @@ test('Host reads resolve paths off the request thread', { timeout: 20_000 }, asy
   // Host thread: containment is decided by asynchronous realpath, so the sync form stays unused.
   for (let index = 0; index < 100; index += 1) harness.insertSession('bulk-' + index, repo);
   const syncCalls = [];
+  const probes = [];
+  const runBounded = workdirProbeHostClient.runBounded.bind(workdirProbeHostClient);
+  context.mock.method(workdirProbeHostClient, 'runBounded', (directory, ...args) => {
+    probes.push(directory);
+    return runBounded(directory, ...args);
+  });
   context.mock.method(fs, 'realpathSync', source => {
     syncCalls.push(String(source));
     throw new Error('synchronous realpath must not run on a Host read');
@@ -695,6 +704,7 @@ test('Host reads resolve paths off the request thread', { timeout: 20_000 }, asy
   const listed = await harness.invoke('worktree:list-all', []);
   assert.deepEqual(listed.map(entry => entry.sessionId), ['session-a']);
   assert.deepEqual(syncCalls, [], 'a read resolves paths asynchronously');
+  assert.ok(!probes.includes(unrelated), 'an authorized project does not wait for unrelated roots');
   assert.deepEqual(harness.logs.filter(event => event.outcome === 'result_mismatch'), []);
 });
 

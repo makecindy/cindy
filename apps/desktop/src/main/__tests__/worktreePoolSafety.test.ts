@@ -34,6 +34,11 @@ const liveSessionRows: Array<{
 }> = [];
 let liveSessionLookupError: Error | null = null;
 let liveSessionQueryCount = 0;
+let currentOwner = 'owner-a';
+
+vi.mock('../appSessionState', () => ({
+  getActiveDataOwnerPushStamp: () => ({ dataOwnerId: currentOwner, ownerGeneration: 1 }),
+}));
 
 vi.mock('../worktree/gitExec', () => ({
   gitExec: (...args: unknown[]) => gitExecMock(...args),
@@ -122,6 +127,7 @@ describe('WorktreePool safety', () => {
     fsSync.mkdirSync(path.join(baseRepo, '.xdt-worktrees'), { recursive: true });
 
     storeMap.clear();
+    currentOwner = 'owner-a';
     liveSessionRows.length = 0;
     liveSessionRows.push({
       id: '__unrelated_active_session__',
@@ -157,6 +163,22 @@ describe('WorktreePool safety', () => {
     pool?.parkAll();
     rmSpy.mockRestore();
     fsSync.rmSync(tmpRoot, { recursive: true, force: true });
+  });
+
+  it('creates a new checkout instead of taking another owner’s pooled registration', async () => {
+    const existing = { ...makeMeta(baseRepo, 'old-session', '2026-05-26T00:00:00.000Z'),
+      ownerStamp: { dataOwnerId: 'owner-a' } };
+    fsSync.mkdirSync(existing.path, { recursive: true });
+    storeMap.set(existing.sessionId, existing);
+    expect(await pool.releaseWorktree(existing.sessionId)).toBe('pooled');
+    currentOwner = 'owner-b';
+    const request = { baseRepo, sessionId: 'new-session', name: 'new', sourceBranch: 'main' };
+    const created = { ok: true, meta: makeMeta(baseRepo, 'new-session', '2026-05-26T00:01:00.000Z') };
+    createWorktreeMock.mockResolvedValue(created);
+    expect(await pool.acquireWorktree(request)).toEqual(created);
+    expect(createWorktreeMock).toHaveBeenCalledOnce();
+    expect(checkpointMock).not.toHaveBeenCalled();
+    expect(storeMap.get(existing.sessionId)).toEqual(existing);
   });
 
   it('does not evict a worktree still referenced by an active session', async () => {

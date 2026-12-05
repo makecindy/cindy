@@ -35,9 +35,9 @@ import {
   type SessionGitDirResult,
 } from '../../../desktop/src/main/git-context/sessionDirResolver.js';
 import { listAllPrRefs, listPrRefs, type SessionPrRef } from '../../../desktop/src/main/git-context/prRefsStore.js';
-import { detectCwd } from '../../../desktop/src/main/worktree/WorktreeManager.js';
 import { createReadOnlyGitBudget, readOnlyGitExec, type ReadOnlyGitBudget } from '../../../desktop/src/main/worktree/readOnlyGit.js';
 import { runBoundedWorkdirOperation } from '../../../desktop/src/main/workdir-probe-host/index.js';
+import { detectHostWorktreeForRead } from '../agent/worktree-lifecycle.js';
 import type { WorktreeMeta } from '../../../desktop/src/main/worktree/types.js';
 import type { BranchSyncRequest, BranchSyncStatus } from '../../../desktop/src/shared/worktreeBranchSync.js';
 import { branchSyncFailureMessage, parseBranchSyncRequest } from '../../../desktop/src/main/worktree/branchSyncHandlers.js';
@@ -207,15 +207,6 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
     return createReadOnlyGitBudget({ signal: ctx.signal, timeoutMs: 10_000 });
   }
 
-  /** Host reads never repair global Git trust; a dubious directory is reported as unusable. */
-  function readOnlyDetect(dir: string, shared: ReadOnlyGitBudget) {
-    return detectCwd(dir, {
-      repairSafeDirectory: false,
-      signal: shared.signal,
-      deadlineAtMs: shared.deadlineAtMs,
-    });
-  }
-
   /**
    * Resolve a caller-supplied directory against the owner's authorized roots (local session
    * working directory, project root, bound worktree). Out-of-scope paths, including symlinks that
@@ -279,7 +270,7 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
       return findLiveLinkedWorktreeLive(sessionId, {
         authorizeDir: async (dir) => (await scopeAuthorizesDirectory(scope, dir)) && !ctx.signal.aborted,
         authorizeGitDir: authorizeGitDir(scope),
-        detect: (dir) => readOnlyDetect(dir, shared),
+        detect: (dir) => detectHostWorktreeForRead(dir, shared),
         signal: shared.signal,
       });
     }),
@@ -314,7 +305,7 @@ export function gitWorktreeIpcBindings(deps: GitWorktreeDeps): Record<string, Ho
       }, {
         authorizeDir: async (dir) => (await scopeAuthorizesDirectory(scope, dir)) && !ctx.signal.aborted,
         authorizeGitDir: authorizeGitDir(scope),
-        detect: (dir) => readOnlyDetect(dir, shared),
+        detect: (dir) => detectHostWorktreeForRead(dir, shared),
         signal: shared.signal,
       });
     }),
