@@ -11,6 +11,7 @@ export default {
   notCovered: 'Real device-link transport, main authorization, actual Agent execution and persistence',
   cases: {
     default: { about: 'A controls B: choose A, B-only share, then B private source' },
+    revoked: { about: 'A controls B; B has lost access to A but retains its share' },
     local: { about: 'Local catalog still includes private sources without remote reads' },
     worker: { about: 'Worker uses B-only share; creation returns the actual share ID' },
     favorites: { about: 'B-only share favorites read and write B without any membership on A' },
@@ -31,6 +32,14 @@ export default {
     }
     const list = page.getByRole('listbox', { name: await ui.t('newChat.modelSelector.modelListAria') });
     await list.waitFor();
+    if (ui.case === 'revoked') {
+      await page.getByRole('button', { name: 'Shared · B-only share', exact: true }).click();
+      await list.getByText('Shared Model', { exact: true }).waitFor();
+      assert.equal(await page.getByRole('button', { name: /Computer A/ }).count(), 0);
+      assert.equal(await list.getByText('A Open Model', { exact: true }).count(), 0);
+      await ui.capture('revoked-source-with-active-share');
+      return;
+    }
     if (ui.case === 'local') {
       await list.getByText('A Private Model', { exact: true }).waitFor();
       assert.equal(await list.getByText('B Main Model', { exact: true }).count(), 0);

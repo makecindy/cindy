@@ -74,7 +74,8 @@ void mountPage({ route: '/', host: ctx => {
         let includeSharedGroupStatus = false;
         if (channel === 'maker:model-catalog:read') {
           const request = args[0] as { op: string; agentDeviceId: string; channel: string; args?: Array<{ includeSharedGroupStatus?: boolean }> };
-          if (request.op === 'locations') return { locations };
+          if (request.op === 'locations') return { locations: ctx.case === 'revoked'
+            ? locations.filter(source => source.agentDeviceId !== 'device-a') : locations };
           source = request.agentDeviceId; channel = request.channel;
           includeSharedGroupStatus = request.args?.[0]?.includeSharedGroupStatus === true;
         }
