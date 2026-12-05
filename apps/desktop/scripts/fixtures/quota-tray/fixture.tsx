@@ -225,6 +225,7 @@ mountPage({
         directory: listed,
         controllers: listed ? [{ deviceId: 'air', name: 'MacBook Air' }] : [],
         selfName: 'Studio MacBook Pro',
+        selfDeviceId: null,
         selfPlatform: 'darwin',
         iconPrefs: {
           dataOwnerId: 'fixture', ownerGeneration: 1, cloudIds: new Set(),

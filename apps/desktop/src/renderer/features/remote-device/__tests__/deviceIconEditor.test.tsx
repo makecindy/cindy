@@ -231,12 +231,13 @@ describe('DeviceIcon & DeviceIconEditorDialog', () => {
 
   // Owner report 2026-12-05: the menu bar's devices page ignored icons chosen here. The main
   // window pushes the active account's choices to main (menubar/deviceIcons.ts resolves them);
-  // a missed push leaves the panel on automatic icons. Unit, jsdom: renders the production sync.
-  it('主窗口把当前账号的图标选择推给菜单栏面板，推送失败或改动后都会再推', async () => {
+  // a missed push leaves the panel on automatic icons. Unit, jsdom: renders the production sync
+  // (file runs in about 1.7 s).
+  it('主窗口启动时、改图标后、切换账号后把当前账号的图标选择推给菜单栏面板，一次推送失败不影响之后的推送', async () => {
     setDataOwnerGeneration('account-a', 4);
     recordKnownCloudDeviceIds(['managed-cloud-1']);
     setDeviceCustomIcon('mac-1', 'rocket');
-    const push = vi.fn().mockRejectedValueOnce(new Error('main not ready')).mockResolvedValue(undefined);
+    const push = vi.fn().mockRejectedValueOnce(new Error('rejected')).mockResolvedValue(undefined);
     (window as unknown as { electronAPI: object }).electronAPI = { menubarSetDeviceIconPrefs: push };
     render(<MenubarDeviceIconSync />);
     await waitFor(() => expect(push).toHaveBeenCalledTimes(1));

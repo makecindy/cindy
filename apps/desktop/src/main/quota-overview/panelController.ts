@@ -32,6 +32,7 @@ import {
 } from '../deepLink.js';
 import { getActiveControllers } from '../device-link/dispatch.desktop.js';
 import { deviceName } from '../device-link/deviceName.js';
+import { getSelfDeviceId } from '../device-link/index.js';
 import { getResolvedMainLocale, mainStringKeysUnder, rawMainString } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
 import {
@@ -322,6 +323,7 @@ export class QuotaPanelController {
       controllers,
       selfName: deviceName(),
       selfPlatform: process.platform,
+      selfDeviceId: getSelfDeviceId(),
       iconPrefs: menubarDeviceIconPrefs(getActiveAppSession()),
       privacy: this.overview.settings.privacy,
       t: createMenubarTranslate(locale, key => rawMainString(key, locale)),

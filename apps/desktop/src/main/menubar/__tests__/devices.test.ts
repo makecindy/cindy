@@ -11,7 +11,7 @@
  * - Gap: no test covered the devices page rows before.
  * - Smallest failing input: a Mac Studio in the directory (no `icon` before the fix), or a pushed
  *   custom icon for the active account.
- * - Tier: unit (in-process, no Electron runtime).
+ * - Tier: unit (in-process, no Electron runtime; single run about 1 s).
  */
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -50,6 +50,7 @@ function build(directory: DeviceLinkDeviceView[], extra: Partial<MenubarDeviceIn
     controllers: [],
     selfName: 'This Mac',
     selfPlatform: 'darwin',
+    selfDeviceId: 'studio',
     iconPrefs: menubarDeviceIconPrefs(OWNER),
     privacy: false,
     t: (key) => key,
@@ -116,6 +117,11 @@ describe('menu bar device icons', () => {
       controller: 'preset:home',
     });
     expect(shown.deviceIcons['image:mini']).toBe(PNG);
+
+    // Review (2026-12-05): with the directory dropped (reads failing) this computer's stand-in row
+    // still shows the icon chosen for it, which is kept under its real device ID.
+    const unlisted = build([], { controllers });
+    expect(unlisted.devices.find((row) => row.isSelf)).toMatchObject({ id: 'self', icon: 'preset:rocket' });
 
     const hidden = build(directory, { controllers, privacy: true });
     expect(hidden.devices.find((row) => row.id === 'mini')?.icon).toBe('preset:mac-mini');

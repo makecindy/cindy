@@ -16,6 +16,7 @@ import { devicePresetGlyphDocument, platformGlyphDocument, platformGlyphKind } f
 import {
   isDeviceCustomImage,
   type DeviceCustomIcon,
+  type DeviceCustomImage,
   type DevicePresetIcon,
 } from '../../shared/deviceIconPresets.js';
 import { resolveAutoDevicePreset } from '../../shared/deviceIconResolver.js';
@@ -42,17 +43,29 @@ let prefs: MenubarDeviceIconPrefsState | null = null;
 /**
  * Validates and keeps a push. Returns whether the stored choices changed; a push for an account that
  * is no longer the active one is dropped, since its storage is not what the panel shows.
+ *
+ * `normalizeImage` decodes an uploaded picture and encodes it again before the panel draws it; a
+ * picture it cannot read is left out, and that device keeps its automatic icon.
  */
-export function acceptMenubarDeviceIconPrefs(payload: unknown, owner: MenubarDeviceIconOwner): boolean {
+export function acceptMenubarDeviceIconPrefs(
+  payload: unknown,
+  owner: MenubarDeviceIconOwner,
+  normalizeImage: (image: DeviceCustomImage) => DeviceCustomImage | null = (image) => image,
+): boolean {
   const parsed = parseMenubarDeviceIconPrefs(payload);
   if (!parsed) throwIpcError('INVALID_PARAMS', 'Device icon preferences are malformed');
   if (owner.dataOwnerId === null || parsed.dataOwnerId !== owner.dataOwnerId || parsed.ownerGeneration !== owner.generation) {
     return false;
   }
+  const icons = new Map<string, DeviceCustomIcon>();
+  for (const [deviceId, icon] of Object.entries(parsed.icons)) {
+    const kept = isDeviceCustomImage(icon) ? normalizeImage(icon) : icon;
+    if (kept) icons.set(deviceId, kept);
+  }
   const next: MenubarDeviceIconPrefsState = {
     dataOwnerId: owner.dataOwnerId,
     ownerGeneration: owner.generation,
-    icons: new Map(Object.entries(parsed.icons)),
+    icons,
     cloudIds: new Set(parsed.cloudIds),
   };
   if (prefs && samePrefs(prefs, next)) return false;

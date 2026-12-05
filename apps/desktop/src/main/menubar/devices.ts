@@ -26,6 +26,8 @@ export interface MenubarDeviceInput {
   selfName: string;
   /** This computer's platform, for its icon while the directory has not listed it. */
   selfPlatform: string;
+  /** This computer's device ID, under which the user's own icon for it is kept; null before it has one. */
+  selfDeviceId: string | null;
   /** The user's icon choices as the main window last pushed them; null before then. */
   iconPrefs: MenubarDeviceIconPrefsState | null;
   privacy: boolean;
@@ -90,7 +92,9 @@ export function buildMenubarDevices(input: MenubarDeviceInput): MenubarDeviceLis
   const iconKeys = new Map<string, string>();
   for (const row of ordered) {
     const source = iconSources.get(row.id)
-      ?? (row.id === 'self' ? { deviceId: row.id, platform: input.selfPlatform, name: input.selfName } : { deviceId: row.id, platform: null });
+      ?? (row.id === 'self'
+        ? { deviceId: input.selfDeviceId ?? row.id, platform: input.selfPlatform, name: input.selfName }
+        : { deviceId: row.id, platform: null });
     const icon = resolveMenubarDeviceIcon(source, input.iconPrefs, input.privacy);
     if (!icon) continue;
     deviceIcons[icon.key] = icon.value;
