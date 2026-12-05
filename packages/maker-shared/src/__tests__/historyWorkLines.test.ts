@@ -295,6 +295,8 @@ describe('work rhythm bar', () => {
     ['```sh\npnpm build\n```\n\n---\nThen [the log](https://example.com/log) says *why*.', 'Then the log says why.'],
     ['- first item\n- second item', 'first item'],
     ['a'.repeat(100), `${'a'.repeat(84)}…`],
+    ['[Draft] [report](report.md)![chart](chart.png) ready', '[Draft] reportchart ready'],
+    ['[report](report.md) | [scratch](draft', 'report | [scratch](draft'],
     ['字'.repeat(60), `${'字'.repeat(42)}…`],
     ['\n\n', ''],
   ])('titles a phase with the first line of its narration as plain text: %#', (markdown, headline) => {

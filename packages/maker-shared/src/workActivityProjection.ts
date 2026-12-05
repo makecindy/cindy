@@ -794,6 +794,29 @@ export function mergeWorkPhaseSummaries(phases: readonly WorkPhaseSummary[]): Wo
   return total;
 }
 
+function keepInlineLinkLabels(line: string): string {
+  const parts: string[] = [];
+  let copiedThrough = 0;
+  let searchFrom = 0;
+  while (searchFrom < line.length) {
+    const labelStart = line.indexOf('[', searchFrom);
+    if (labelStart === -1) break;
+    const labelEnd = line.indexOf(']', labelStart + 1);
+    if (labelEnd === -1) break;
+    searchFrom = labelEnd + 1;
+    if (line[searchFrom] !== '(') continue;
+    const destinationEnd = line.indexOf(')', searchFrom + 1);
+    if (destinationEnd === -1) break;
+    const linkStart = labelStart > copiedThrough && line[labelStart - 1] === '!' ? labelStart - 1 : labelStart;
+    parts.push(line.slice(copiedThrough, linkStart), line.slice(labelStart + 1, labelEnd));
+    copiedThrough = destinationEnd + 1;
+    searchFrom = copiedThrough;
+  }
+  if (parts.length === 0) return line;
+  parts.push(line.slice(copiedThrough));
+  return parts.join('');
+}
+
 /**
  * A phase's narration as one plain line for the rhythm card's title: its first line of prose with
  * Markdown marks removed. Code fences and rules are skipped; an empty result means no title.
@@ -813,9 +836,7 @@ export function narrationHeadline(markdown: string, maxColumns = 84): string {
     line = candidate;
     break;
   }
-  const plain = line
-    .replace(/^(#{1,6}|>|[-*+]|\d+[.)])\s+/, '')
-    .replace(/!?\[([^\]]*)\]\([^)]*\)/g, '$1')
+  const plain = keepInlineLinkLabels(line.replace(/^(#{1,6}|>|[-*+]|\d+[.)])\s+/, ''))
     .replace(/\*\*|__|~~|`/g, '')
     .replace(/\*(\S[^*]*)\*/g, '$1')
     .replace(/\s+/g, ' ')
