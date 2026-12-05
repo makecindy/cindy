@@ -1199,17 +1199,18 @@ export function createComputerMcpServer(
       if (snapshotId && carried) {
         const unchanged = data?.since_status === 'no_change';
         const structural = (carry.added.length + carry.removed.length) > 0;
+        const reuseHint = unchanged
+          ? `Nothing in the observed rows changed after this action. Changes in selection or focus may not be visible here; check before repeating input. Rows keep their [N].`
+          : structural
+            ? 'The diff lists added (+) and removed (-) rows without shifting the others.'
+            : 'Only row values changed; every row keeps its [N].';
         return {
           ...read,
           data: { ...evidence, snapshot_id: carried },
           snapshot_id: snapshotId,
           reusable_snapshot: true,
           ...(unchanged ? { no_visible_change: true } : {}),
-          hint: unchanged
-            ? `Nothing in the observed rows changed after this action. Rows do not show selection or focus, so a selection change is not visible here; for any other expected change the input may not have taken effect (or changed something outside this view): check before sending it again. Rows keep their [N]; use snapshot_id ${snapshotId} with element_index, or element_token ${carried}:N.`
-            : structural
-              ? `Rows were added or removed (listed in tree_diff) without shifting the others: unchanged and + rows have the [N] shown, - rows are gone. Use snapshot_id ${snapshotId} with element_index, or element_token ${carried}:N, without another get_window_state.`
-              : `Only row values changed; every row keeps its [N]. Use snapshot_id ${snapshotId} with element_index, or element_token ${carried}:N, without another get_window_state.`,
+          hint: `${reuseHint} For non-text actions, use snapshot_id ${snapshotId} with element_index, or element_token ${carried}:N. Before sending text to an element, call get_window_state for a fresh observation.`,
         };
       }
       // The driver's diff header invites its new tokens, which Cindy has not
@@ -1935,7 +1936,7 @@ export function createComputerMcpServer(
         if (typeof payload.errorCode === 'string') firstErrorCode = payload.errorCode;
         else if (remainingChars) firstErrorCode = 'type_text_incomplete';
         else firstErrorCode = stepOutcomeUnknown ? 'ACTION_OUTCOME_UNKNOWN' : 'COMPUTER_DRIVER_ERROR';
-        outcomeUnknownError = stepOutcomeUnknown || remainingChars;
+        outcomeUnknownError = stepOutcomeUnknown || remainingChars || unverifiedSteps.length > 0;
         windowUnresolved = Boolean(payload.recovery);
         break;
       }
@@ -1967,14 +1968,12 @@ export function createComputerMcpServer(
       }
     }
 
-    let observation: Record<string, unknown> | undefined;
-    if (
-      observe
-      && !signal?.aborted
+    const canReadBack = !signal?.aborted
       && !windowUnresolved
       && firstErrorCode !== 'REQUEST_CANCELLED'
-      && (failed === 0 || outcomeUnknownError)
-    ) {
+      && (failed === 0 || outcomeUnknownError);
+    let observation: Record<string, unknown> | undefined;
+    if (observe && canReadBack) {
       const read = await handleCallTool(
         'get_window_state',
         {
@@ -1991,12 +1990,12 @@ export function createComputerMcpServer(
       observation = JSON.parse(read.content[0].text) as Record<string, unknown>;
     }
 
+    // Without observe, unconfirmed steps get the same one automatic read a single
+    // action would: the diff against the read the batch started from.
+    const postcheck = !observe && canReadBack && unverifiedSteps.length > 0
+      ? await checkActionState({ pid, window_id: windowId }, undefined, { ...readCallContext(options), signal })
+      : undefined;
     if (failed === 0) {
-      // Without observe, unconfirmed steps get the same one automatic read a single
-      // action would: the diff against the read the batch started from.
-      const postcheck = !observe && unverifiedSteps.length > 0 && !signal?.aborted
-        ? await checkActionState({ pid, window_id: windowId }, undefined, { ...readCallContext(options), signal })
-        : undefined;
       return textResult({
         ok: true,
         tool: 'run_steps',
@@ -2040,6 +2039,7 @@ export function createComputerMcpServer(
           steps: stepResults,
         },
         ...(observation ? { observation } : {}),
+        ...(postcheck ? { postcheck } : {}),
       },
       true,
     );
@@ -2336,6 +2336,14 @@ export function createComputerMcpServer(
     // even when a platform probe or element frame is unavailable.
     if (index !== undefined && snapshotTracker.isSecureElement(sessionId, pid, windowId, index, snapshotId)) {
       return secureRefusal();
+    }
+    if (index !== undefined && ((windowId === undefined && snapshotId === undefined)
+      || snapshotTracker.isCarried(sessionId, pid, windowId, snapshotId))) {
+      return textResult({
+        ok: false,
+        errorCode: 'STALE_SNAPSHOT',
+        data: { tool: name, message: 'Call get_window_state and use a fresh element token before sending text to this element.' },
+      }, true);
     }
     if (!deps.isSecureTarget) return null;
     const frame = index === undefined ? undefined : snapshotTracker.elementFrame(sessionId, pid, windowId, index, snapshotId);

@@ -11,9 +11,9 @@ afterEach(async () => {
   await Promise.all(cleanups.splice(0).map((close) => close()));
 });
 
-async function harness(dispatch: ComputerMcpDeps["callTool"]) {
+async function harness(dispatch: ComputerMcpDeps["callTool"], isSecureTarget?: ComputerMcpDeps["isSecureTarget"]) {
   const server = createComputerMcpServer(
-    { getStatus: vi.fn(), callTool: dispatch },
+    { getStatus: vi.fn(), callTool: dispatch, isSecureTarget },
     { sessionId: "recovery-test" },
   );
   const client = new Client({ name: "recovery-test", version: "1" });
@@ -184,16 +184,45 @@ describe("bounded Computer Use recovery", () => {
 
     const carried = await start(swap);
     expect(carried.result.postcheck).toMatchObject({ reusable_snapshot: true, data: { snapshot_id: 's2' } });
-    expect(carried.result.postcheck.hint).toContain('Rows were added or removed');
+    expect(carried.result.postcheck.hint).toContain('added (+) and removed (-)');
     const before = carried.dispatch.mock.calls.length;
-    expect(await carried.call('set_value', { pid: 1, window_id: 2, element_token: 's2:8', value: 'x' })).not.toMatchObject({ errorCode: expect.anything() });
-    expect(carried.dispatch.mock.calls[before]).toEqual(['set_value', expect.objectContaining({ element_token: 's2:8' }), expect.any(Object)]);
+    expect(await carried.call('set_value', { pid: 1, window_id: 2, element_token: 's2:8', value: 'x' })).toMatchObject({ errorCode: 'STALE_SNAPSHOT' });
+    expect(await carried.call('click', { pid: 1, window_id: 2, element_token: 's2:8' })).toMatchObject({ ok: true });
+    expect(carried.dispatch.mock.calls[before]).toEqual(['click', expect.objectContaining({ element_token: 's2:8' }), expect.any(Object)]);
 
     const evidence = await start(field);
     expect(evidence.result.postcheck).toMatchObject({ reusable_snapshot: false });
     expect(evidence.result.postcheck.data.tree_diff).not.toContain('Use element_tokens');
     expect(evidence.result.postcheck.data.tree_diff).toContain('+ [8] AXTextField');
     expect(await evidence.call('click', { pid: 1, element_token: 's2:8' })).toMatchObject({ errorCode: 'STALE_SNAPSHOT' });
+  });
+
+  it('requires a full observation for targeted text after a diff without fresh frames', async () => {
+    const dispatch = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name !== 'get_window_state') return { effect: 'unverifiable' };
+      if (args.since === 's1') return { snapshot_id: 's2', ...unchanged };
+      const fresh = dispatch.mock.calls.length > 1;
+      const snapshotId = fresh ? 's3' : 's1';
+      return {
+        snapshot_id: snapshotId,
+        elements: [{ element_index: 0, element_token: snapshotId + ':0', role: 'AXTextField', frame: { x: 20, y: fresh ? 80 : 10, w: 20, h: 10 } }],
+      };
+    });
+    const isSecureTarget = vi.fn(async () => true);
+    const call = await harness(dispatch, isSecureTarget);
+    const window = { pid: 1, window_id: 2 };
+    await call('get_window_state', window);
+    const action = await call('click', { ...window, x: 5, y: 5 });
+    expect(action.postcheck).toMatchObject({ reusable_snapshot: true, no_visible_change: true });
+
+    for (const target of [{ element_token: 's2:0' }, { element_index: 0 }]) {
+      expect(await call('set_value', { ...window, ...target, value: 'x' })).toMatchObject({ errorCode: 'STALE_SNAPSHOT' });
+    }
+    expect(isSecureTarget).not.toHaveBeenCalled();
+    await call('get_window_state', window);
+    expect(await call('set_value', { ...window, element_token: 's3:0', value: 'x' })).toMatchObject({ errorCode: 'SECURE_FIELD' });
+    expect(isSecureTarget).toHaveBeenCalledExactlyOnceWith({ pid: 1, point: { x: 30, y: 85 } });
+    expect(dispatch.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'click', 'get_window_state', 'get_window_state']);
   });
 
   // 2026-09..12 audit: 469 of 1,034 readable action -> same-window re-reads came right after an
@@ -243,6 +272,34 @@ describe("bounded Computer Use recovery", () => {
       postcheck: { ok: true, reusable_snapshot: true },
     });
     expect(dispatch.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'press_key', 'press_key', 'press_key', 'get_window_state']);
+  });
+
+  it.each(['observation', 'postcheck'])('returns one %s after an unconfirmed step followed by a refusal', async (attachment) => {
+    const dispatch = vi.fn(async (name: string) => {
+      if (name === 'get_window_state') return { snapshot_id: 's1', tree_markdown: '- [0] AXButton "Next"' };
+      if (name === 'press_key') return { effect: 'unverifiable' };
+      return { effect: 'refused', code: 'background_unavailable' };
+    });
+    const call = await harness(dispatch);
+    const batch = await call('run_steps', {
+      pid: 1,
+      window_id: 2,
+      steps: [
+        { tool: 'press_key', args: { key: '1' } },
+        { tool: 'click', args: { x: 1, y: 2 } },
+        { tool: 'press_key', args: { key: '2' } },
+      ],
+      ...(attachment === 'observation' ? { observe: {} } : {}),
+    });
+    expect(batch).toMatchObject({
+      ok: false,
+      errorCode: 'background_unavailable',
+      outcome: { status: 'unknown', next_step: 'fresh_state' },
+      data: { attempted: 2, succeeded: 1, failed: 1, stopped_at_step: 1, unverified_steps: [0], outcome_unknown: true },
+      [attachment]: { ok: true },
+    });
+    expect(batch).not.toHaveProperty(attachment === 'observation' ? 'postcheck' : 'observation');
+    expect(dispatch.mock.calls.map(([name]) => name)).toEqual(['press_key', 'click', 'get_window_state']);
   });
 
   it("preserves interrupted typing progress without replaying input", async () => {

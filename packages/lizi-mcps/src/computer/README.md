@@ -193,18 +193,21 @@ The changes are general routing rules, not answers to benchmark items.
   `unverified_steps`; the batch outcome is `unknown` / `verify_state`. Without
   `observe`, the batch reads once at the end (`postcheck`). Refusals, errors,
   thrown `outcomeUnknown`, partial input and `suspected_noop` still stop it.
+  If a later step is refused, the batch preserves that error and still reads
+  back once for earlier unconfirmed steps when the window is observable.
 - **Carried-forward postcheck.** The automatic read after an action asks the
   driver for a diff against the session's latest observation of that window
   (`since: <driver snapshot>`). When the driver answers `no_change`, or a diff
   with no `reindexed:` line, every unchanged row keeps its index, so the tracker
-  re-registers the previous tokens, frames and secure-field metadata under the new
+  re-registers the previous tokens and secure-field metadata under the new
   driver snapshot (`WindowSnapshotTracker.carryForward`). Added and removed rows
   are allowed only when the diff lists every one of them (`+`/`-` lines match
   `diff_counts`) and no added row is text entry (text field/area, search field,
   combo box, web area, secure/password, UIA Edit/Document, AT-SPI entry): removed
-  indices lose their token, frame and secure mark, added indices become
-  addressable by token without a frame, so typing into a new field still needs a
-  full read. The postcheck then returns a usable `snapshot_id` and
+  indices lose their token and secure mark, and added indices become addressable
+  by token. A diff cannot refresh screen positions, so these tokens are usable
+  for non-text actions only; targeted text input needs a fresh window observation.
+  The postcheck then returns a usable `snapshot_id` and
   `reusable_snapshot: true`; `no_visible_change: true` marks `no_change`, with a
   hint that text rows do not show selection or focus. Anything else (a reindex, an
   added text-entry row, unlisted rows, a fallback read, another baseline, or a
