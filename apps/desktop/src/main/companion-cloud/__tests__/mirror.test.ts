@@ -86,7 +86,7 @@ describe('splitMirrorText', () => {
 });
 
 function setup(rows: CompanionMirrorRow[], failImport?: (call: number) => boolean, uploadMedia?: Parameters<typeof createCompanionMirror>[0]['uploadMedia'],
-  replyAttachments?: Parameters<typeof createCompanionMirror>[0]['replyAttachments']) {
+  replyAttachments?: Parameters<typeof createCompanionMirror>[0]['replyAttachments'], contentSync?: () => boolean) {
   let imports = 0;
   const { api, calls } = fakeApi((route, method) => {
     if (route === '/conversations' && method === 'POST') return { id: ROOM };
@@ -108,6 +108,7 @@ function setup(rows: CompanionMirrorRow[], failImport?: (call: number) => boolea
     latestRows: async (_sessionId, limit) => [...rows].reverse().slice(0, limit),
     ...(uploadMedia ? { uploadMedia } : {}),
     ...(replyAttachments ? { replyAttachments } : {}),
+    ...(contentSync ? { contentSync } : {}),
   });
   const imported = () => calls.filter(call => call.route.endsWith('/import'))
     .map(call => (call.data as { messages: Array<{ sourceId: string; authorId: string; content: Array<{ type?: string; text: string; mediaId?: string }> }> }).messages);
@@ -115,6 +116,20 @@ function setup(rows: CompanionMirrorRow[], failImport?: (call: number) => boolea
 }
 
 describe('companion conversation mirror', () => {
+  it('uploads nothing while "cloud can not read" is on, and catches up when it turns off', async () => {
+    const rows = [user('hi'), reply('hello')];
+    let enabled = false;
+    const t = setup(rows, undefined, undefined, undefined, () => enabled);
+    await t.mirror.syncBot('bot', 'actor', 'Mia');
+    await t.mirror.syncBot('bot', 'actor', 'Mia', { drain: true });
+    expect(t.calls).toHaveLength(0);
+    expect(t.state.bot('bot')).toBeNull();
+    // Turning it back on mirrors from scratch: the cursor never moved, so the backlog is still there.
+    enabled = true;
+    await t.mirror.syncBot('bot', 'actor', 'Mia');
+    expect(t.imported().flat().map(message => message.content[0]!.text)).toEqual(['hi', 'hello']);
+  });
+
   it('creates the deterministic room once and imports authored messages in order', async () => {
     const rows = [user('hi'), row('tool_use', {}), reply('hello')];
     const t = setup(rows);
