@@ -5,6 +5,7 @@
  * 错误映射)与生产完全一致。
  */
 
+import { promises as fs } from 'node:fs';
 import { PassThrough } from 'node:stream';
 import { mkdtemp, mkdir, realpath, rm, symlink, writeFile as fsWriteFile, readFile as fsReadFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -302,6 +303,7 @@ describe('remote-file-service RPC end-to-end', () => {
 // ~ expansion, sensitive blocklist (literal + symlink escape), baseDir containment,
 // maxBytes enforcement, and regular-file-only reads.
 describe('remote-file-service statAbs & readFileChunkAbs (outside-workdir read-only)', () => {
+  const supportsVerifiedRead = process.platform === 'linux' || process.platform === 'darwin';
   let rootDir: string;
   let fakeHome: string;
   let outsideDir: string;
@@ -352,6 +354,11 @@ describe('remote-file-service statAbs & readFileChunkAbs (outside-workdir read-o
     expect(st.size).toBe(16);
     expect(st.absPath).toBe(path.resolve(target));
 
+    if (!supportsVerifiedRead) {
+      await expect(client.request('readFileChunkAbs', { absPath: target, offset: 0, length: 8 }))
+        .rejects.toMatchObject({ code: 'FORBIDDEN' });
+      return;
+    }
     const first = await client.request('readFileChunkAbs', { absPath: target, offset: 0, length: 8 });
     expect(first.eof).toBe(false);
     expect(Buffer.from(first.dataBase64, 'base64').toString('utf8')).toBe('outside ');
@@ -364,12 +371,46 @@ describe('remote-file-service statAbs & readFileChunkAbs (outside-workdir read-o
     const st = await client.request('statAbs', { absPath: '~/docs/note.md' });
     expect(st.type).toBe('file');
     expect(st.absPath).toBe(path.join(fakeHome, 'docs', 'note.md'));
-    const chunk = await client.request('readFileChunkAbs', {
+    const reading = client.request('readFileChunkAbs', {
       absPath: '~/docs/note.md',
       offset: 0,
       length: 64,
     });
-    expect(Buffer.from(chunk.dataBase64, 'base64').toString('utf8')).toBe('home note\n');
+    if (supportsVerifiedRead) {
+      expect(Buffer.from((await reading).dataBase64, 'base64').toString('utf8')).toBe('home note\n');
+    } else {
+      await expect(reading).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+  });
+
+  it.runIf(process.platform === 'linux').each(['different-path', 'unavailable'])(
+    'rejects a Linux read when the opened descriptor path is %s',
+    async (status) => {
+      const target = path.join(outsideDir, 'report.txt');
+      const descriptorPath = vi.spyOn(fs, 'readlink').mockImplementationOnce(async () => {
+        if (status === 'unavailable') throw new Error('descriptor path unavailable');
+        return path.join(outsideDir, 'another-report.txt');
+      });
+      try {
+        await expect(client.request('readFileChunkAbs', { absPath: target, offset: 0, length: 8 }))
+          .rejects.toMatchObject({ code: 'FORBIDDEN' });
+      } finally {
+        descriptorPath.mockRestore();
+      }
+    },
+  );
+
+  it.runIf(process.platform === 'darwin')('returns FORBIDDEN when Darwin rejects the open path', async () => {
+    const open = vi.spyOn(fs, 'open').mockRejectedValueOnce(Object.assign(new Error('unsafe path'), { code: 'ELOOP' }));
+    try {
+      await expect(client.request('readFileChunkAbs', {
+        absPath: path.join(outsideDir, 'report.txt'), offset: 0, length: 8,
+      })).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      expect(open).toHaveBeenCalledOnce();
+      expect(Number(open.mock.calls[0]?.[1]) & 0x20000000).toBe(0x20000000);
+    } finally {
+      open.mockRestore();
+    }
   });
 
   it('authorizes only directory archives whose entire tree is outside sensitive paths', async () => {
@@ -409,13 +450,17 @@ describe('remote-file-service statAbs & readFileChunkAbs (outside-workdir read-o
     const inside = path.join(outsideDir, 'sub', 'style.css');
     const st = await client.request('statAbs', { absPath: inside, baseDir: outsideDir });
     expect(st.type).toBe('file');
-    const chunk = await client.request('readFileChunkAbs', {
+    const reading = client.request('readFileChunkAbs', {
       absPath: inside,
       baseDir: outsideDir,
       offset: 0,
       length: 64,
     });
-    expect(Buffer.from(chunk.dataBase64, 'base64').toString('utf8')).toBe('body{}');
+    if (supportsVerifiedRead) {
+      expect(Buffer.from((await reading).dataBase64, 'base64').toString('utf8')).toBe('body{}');
+    } else {
+      await expect(reading).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
 
     // Sibling path outside baseDir
     await expect(
@@ -442,14 +487,17 @@ describe('remote-file-service statAbs & readFileChunkAbs (outside-workdir read-o
   });
 
   it('rejects files exceeding maxBytes and rejects reading directories', async () => {
-    await expect(
-      client.request('readFileChunkAbs', {
-        absPath: path.join(outsideDir, 'report.txt'),
-        offset: 0,
-        length: 64,
-        maxBytes: 4,
-      }),
-    ).rejects.toThrow('FILE_TOO_LARGE');
+    const reading = client.request('readFileChunkAbs', {
+      absPath: path.join(outsideDir, 'report.txt'),
+      offset: 0,
+      length: 64,
+      maxBytes: 4,
+    });
+    if (supportsVerifiedRead) {
+      await expect(reading).rejects.toThrow('FILE_TOO_LARGE');
+    } else {
+      await expect(reading).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
 
     const dirStat = await client.request('statAbs', { absPath: outsideDir });
     expect(dirStat.type).toBe('directory');

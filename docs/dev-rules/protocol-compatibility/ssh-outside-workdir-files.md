@@ -7,12 +7,13 @@ SSH 远程任务中，Agent 常读写或交付任务工作目录之外的文件�
 - `statAbs({ absPath, baseDir?, directoryArchive? })`：支持 POSIX 绝对路径与 `~` / `~/...` 展开，返回 `{ absPath, type, size, mtimeMs }`；打包目录时必须收到远端校验后的 `archiveRoot` 方可继续，旧回包缺该字段时拒绝打包。
 - `readFileChunkAbs({ absPath, offset, length, baseDir?, maxBytes? })`：分片读取常规文件字节（与 `readFileChunk` 同返回形态）。
 
-同时 `FILE_SERVICE_SCHEMA_VERSION` 从 `5` 升至 `6`，`FILE_SERVICE_BUNDLE_VERSION` 从 `0.2.10` 升至 `0.2.12`，RPC 错误码新增 `FORBIDDEN`。
+同时 `FILE_SERVICE_SCHEMA_VERSION` 从 `5` 升至 `6`，`FILE_SERVICE_BUNDLE_VERSION` 从 `0.2.10` 升至 `0.2.13`，RPC 错误码新增 `FORBIDDEN`。
 
 ## 安全边界
 
 - **严格只读**：未新增任何 workdir 外列目录（`listDir`）、写入、创建、重命名、删除、搜索或 watch 能力；侧边栏文件浏览器仍严格限制在任务工作目录内。
-- **统一敏感路径黑名单**：`filePathPolicy.ts` 抽至 `@cindy/file-browser-core`，由桌面本地、`device-link` `media:fetch` 与 SSH `remote-file-service` 共享同一套 `getSensitiveMediaBlocklist()` / `isPathAllowedAgainst()` 规则；`statAbs` / `readFileChunkAbs` 在 `realpath` 前后各校验一次，并用 `O_RDONLY | O_NOFOLLOW` 仅读取常规文件，命中黑名单返回 `FORBIDDEN`。
+- **统一敏感路径黑名单**：`filePathPolicy.ts` 抽至 `@cindy/file-browser-core`，由桌面本地、`device-link` `media:fetch` 与 SSH `remote-file-service` 共享同一套 `getSensitiveMediaBlocklist()` / `isPathAllowedAgainst()` 规则；`statAbs` / `readFileChunkAbs` 在 `realpath` 前后各校验一次，命中黑名单返回 `FORBIDDEN`。
+- **打开后仍须满足路径边界**：`readFileChunkAbs` 仅读取常规文件。Linux 在读取前验证已打开句柄指向已授权的真实路径；macOS 打开时由内核拒绝真实路径各级的软链。无法验证时拒绝读取（例如 Linux 缺少 procfs），不会回退到不安全的读取方式。其他系统不提供此分片读取能力。
 - **HTML 预览目录收口**：workdir 外的 HTML 预览将 `baseDir` 固定为入口 HTML 所在目录，远端 daemon 在词法与 `realpath` 双层拒绝越出该目录的伴随资源或软链逃逸。
 - **共享任务访客不放宽**：被控桌面通过 `media:fetch` 代理 SSH 会话时，若调用来自共享任务访客（`sharedTask`），固定传 `allowOutsideWorkdir: false`，仍严格限制在任务工作目录内。
 - **文件夹下载**：直连 SSH 由远端 daemon 校验，Device Link 本机目录由被控端校验。目录本身或其子树若与敏感路径重叠，拒绝整个归档，不跟随目录内软链。暂不支持经被控电脑二跳 SSH 下载目录，不回退到被控电脑的同名目录。

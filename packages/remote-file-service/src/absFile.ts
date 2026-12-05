@@ -8,8 +8,7 @@
  *   1. 只读，不提供任何列目录或写操作；
  *   2. 复用 `@cindy/file-browser-core` 同一份敏感目录/凭据黑名单
  *      (`getSensitiveMediaBlocklist` / `isPathAllowedAgainst`)，realpath 前后双重校验；
- *   3. 读取打开 `realPath` 时使用 `O_RDONLY | O_NOFOLLOW`，关闭 check→open TOCTOU 窗口，
- *      仅允许普通文件（拒绝 FIFO / socket / 设备文件）；
+ *   3. 对实际打开的文件执行平台路径校验，无法校验时不读取字节，仅允许普通文件；
  *   4. 可选 `baseDir` 约束（HTML 同目录预览）：目标与基目录各自 realpath 后验证包含关系。
  */
 
@@ -24,6 +23,8 @@ import {
   isPathAllowedAgainst,
   type FileChunkResult,
 } from '@cindy/file-browser-core';
+
+const DARWIN_O_NOFOLLOW_ANY = 0x20000000;
 
 export interface AbsFileStat {
   /** 规范化后的绝对路径（已展开 `~` 并归一 `.` / `..`）。 */
@@ -177,10 +178,22 @@ export async function readAbsFileChunk(
     throw new Error(before.isDirectory() ? 'is a directory' : 'not a regular file');
   }
 
-  const openFlags =
-    constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
-  const handle = await fs.open(realPath, openFlags);
+  if (process.platform !== 'linux' && process.platform !== 'darwin') {
+    taggedError('FORBIDDEN', 'verified absolute file reads are unavailable on this host');
+  }
+  const noFollowFlag = process.platform === 'darwin' ? DARWIN_O_NOFOLLOW_ANY : constants.O_NOFOLLOW;
+  const openFlags = constants.O_RDONLY | constants.O_NONBLOCK | noFollowFlag;
+  const handle = await fs.open(realPath, openFlags).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ELOOP') taggedError('FORBIDDEN', 'file path changed before opening');
+    throw error;
+  });
   try {
+    if (process.platform === 'linux') {
+      const openedPath = await fs.readlink(`/proc/self/fd/${handle.fd}`).catch(() => null);
+      if (openedPath !== realPath) {
+        taggedError('FORBIDDEN', 'opened file path could not be verified');
+      }
+    }
     const st = await handle.stat();
     if (!st.isFile()) {
       throw new Error(st.isDirectory() ? 'is a directory' : 'not a regular file');
