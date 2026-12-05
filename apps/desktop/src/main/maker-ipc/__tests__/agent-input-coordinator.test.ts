@@ -8,6 +8,7 @@ import { createSharedTaskDelivery } from '../../mcp-integrations/sharedTaskDeliv
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
 import { getDeviceLinkInvokeContext, runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { buildTaskDeepLink } from '../../../shared/deepLinkSchemes.js';
+import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { schedulePendingInteractionTimeout, type PendingInteractionTimeoutEntry } from '../interactionTimeout.js';
 import { desktopContextRecoveryAbortSignal } from '../contextRecoveryAssembly.desktop.js';
 import { acceptedAttachmentReplay } from '../attachmentReplay.js';
@@ -846,6 +847,52 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
       expect(h.sendToAgent).not.toHaveBeenCalled();
     }
   });
+
+  // Regression (message-source.md「来源对话段定位」2026-12-05):
+  // On Desktop execution devices, authenticated Lead assignments over INPUT_ENQUEUE reconstruct
+  // a host-trusted Orca origin with `${leadDeviceId}::${leadSessionId}` and senderMessageClientId,
+  // while non-Lead peers have any wire origin stripped.
+  it.each(['lead-computer', 'other-computer'] as const)(
+    'reconstructs trusted Lead origin and anchor only for the authenticated Lead peer (%s)',
+    async (controllerDeviceId) => {
+      const h = createHarness();
+      h.setRunning(true);
+      const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+        controllerDeviceId,
+        getInputSessionRow: async () => ({
+          clearedAt: null,
+          agentKind: 'codex',
+          orcaRemoteLead: JSON.stringify({
+            leadDeviceId: 'lead-computer',
+            leadSessionId: 'lead-task',
+            workerLabel: 'qa',
+          }),
+        }),
+      });
+      const item = makeItem('lead-assign-1', 'Run smoke tests', {
+        origin: {
+          kind: 'orca',
+          senderLabel: 'Lead',
+          senderMessageClientId: 'lead-turn-5',
+          displayText: 'Run smoke tests',
+        },
+      });
+      await enqueue({}, 'remote-worker', item);
+      const queued = h.coordinator.getProjection('remote-worker').pendingQueue[0];
+      if (controllerDeviceId === 'lead-computer') {
+        expect(queued?.origin).toEqual({
+          kind: 'orca',
+          senderSessionId: 'lead-computer::lead-task',
+          senderLabel: 'Lead',
+          senderMessageClientId: 'lead-turn-5',
+          displayText: 'Run smoke tests',
+        });
+        expect(queued?.sourceDevice).toBeUndefined();
+      } else {
+        expect(queued?.origin).toBeUndefined();
+      }
+    },
+  );
 
   // #13293 / #13225, unit: the host stamp unit alone would miss the IPC
   // gate rejecting a guest ACP payload before it gets the trusted task route.
@@ -19178,10 +19225,10 @@ describe('Orca report durable recovery', () => {
     const source = readFileSync(resolve(__dirname, '..', 'register.ts'), 'utf8');
     const start = source.indexOf('  const requireQueuedMessage = (');
     const end = source.indexOf('  ipcMain.handle(DL_SESSION_REFERENCE_CAPABILITY_CHANNEL', start);
-    const parse = new Function('throwIpcError', 'requireSessionRefs', 'isDeviceLinkInvoke', transpileModule(
+    const parse = new Function('throwIpcError', 'requireSessionRefs', 'isDeviceLinkInvoke', 'sanitizeSourceMessageClientId', transpileModule(
       `${source.slice(start, end)}\nreturn requireQueuedMessage;`,
       { compilerOptions: { target: ScriptTarget.ES2022 } },
-    ).outputText)((code: string) => { throw new Error(code); }, () => [], () => false);
+    ).outputText)((code: string) => { throw new Error(code); }, () => [], () => false, sanitizeSourceMessageClientId);
     const h = createHarness({ canRestoreOrcaReport: async () => true });
     const parsed = parse(Object.assign(report(), { orcaReportDeliveryFence: true }));
     expect(parsed).not.toHaveProperty('orcaReportDeliveryFence');

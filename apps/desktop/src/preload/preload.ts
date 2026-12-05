@@ -1481,6 +1481,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ...cloudWindowBridges(process.argv),
   appearanceSettings: {
     ...createPluginFontReader(),
+    onWallpaperPlaylistChanged: createIpcFanOut('appearance-settings:wallpaper-playlist-changed'),
+    wallpaperPlaylist: (action: import('../shared/wallpaperPlaylist').PlaylistAction): Promise<import('../shared/wallpaperPlaylist').WallpaperPlaylist> =>
+      ipcRenderer.invoke('appearance-settings:wallpaper-playlist', action),
     importWallpaper: () => ipcRenderer.invoke('appearance-settings:import-wallpaper'),
     ...createWallpaperAssetsBridge(),
     removeWallpaper: () => ipcRenderer.invoke('appearance-settings:remove-wallpaper'),
@@ -2207,6 +2210,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     realtimeModels: () => ipcRenderer.invoke('voice-conversation:realtime-models'),
     globalPreference: () => ipcRenderer.invoke('voice-conversation:global-preference'),
     setGlobalMode: (mode) => ipcRenderer.invoke('voice-conversation:set-global-mode', mode),
+    setGlobalRealtimeTier: (tier, voicePref) =>
+      ipcRenderer.invoke('voice-conversation:set-global-realtime-tier', tier, voicePref),
     setGlobalRealtimePreference: (selection) => ipcRenderer.invoke('voice-conversation:set-global-realtime', selection),
     setGlobalSpeechPreference: (selection, sentencePlayback) =>
       ipcRenderer.invoke('voice-conversation:set-global-speech', selection, sentencePlayback),

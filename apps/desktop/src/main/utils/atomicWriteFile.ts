@@ -16,14 +16,15 @@ function sleepSync(ms: number): void {
 }
 
 /** rename 遇瞬时锁短退避重试;EPERM/EEXIST 与其余错误立即上抛。 */
-function renameSyncWithRetry(from: string, to: string): void {
+export function renameSyncWithRetry(from: string, to: string, retryWindowsPermission = false): void {
   for (let attempt = 0; ; attempt += 1) {
     try {
       fs.renameSync(from, to);
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
-      if (attempt >= 3 || !code || !TRANSIENT_RENAME_CODES.has(code)) throw error;
+      const windowsPermission = retryWindowsPermission && process.platform === 'win32' && code === 'EPERM';
+      if (attempt >= 3 || !code || (!windowsPermission && !TRANSIENT_RENAME_CODES.has(code))) throw error;
       sleepSync(20 * (attempt + 1));
     }
   }

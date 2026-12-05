@@ -60,6 +60,63 @@ describe('StartupInterruptedAutoResumeRunner', () => {
     expect(h.deps.listCandidates).not.toHaveBeenCalled();
   });
 
+  // Production entry: the runner that bootstrap starts after restart. Rule: 2026-12-05 owner
+  // request — tasks being resumed must not look failed; red returns only when a resume fails.
+  // The sidebar registry needs the decided batch and each dispatch outcome to do that.
+  // Minimal failing input: without these hooks every interruption stays red until provider
+  // acceptance, and a superseded or failed dispatch is never told apart. Tier: standard.
+  it('reports the decided online batch and each dispatch outcome for the waiting presentation', async () => {
+    const onBatchScheduled = vi.fn();
+    const onDispatchSettled = vi.fn();
+    const h = createHarness({
+      listCandidates: vi.fn(async () => [
+        { sessionId: 'continued', interruptedAt: 300 },
+        { sessionId: 'taken-over', interruptedAt: 200 },
+        { sessionId: 'failed', interruptedAt: 100 },
+      ]),
+      isStillEligible: vi.fn(async (id) => id !== 'taken-over'),
+      resumeSessionNow: vi.fn(async (id) => {
+        if (id === 'failed') throw new Error('dispatch failed');
+        return true;
+      }),
+      onBatchScheduled,
+      onDispatchSettled,
+    });
+
+    expect(await h.runner.run()).toEqual({ mode: 'resumed', count: 3 });
+    expect(onBatchScheduled).toHaveBeenCalledWith(['continued', 'taken-over', 'failed']);
+    expect(onDispatchSettled).not.toHaveBeenCalled();
+
+    await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS * 2);
+    expect(onDispatchSettled.mock.calls).toEqual([
+      ['continued', true],
+      ['taken-over', false],
+      ['failed', false],
+    ]);
+  });
+
+  it('does not report a batch when offline or cancelled before dispatch', async () => {
+    const onBatchScheduled = vi.fn();
+    const onDispatchSettled = vi.fn();
+    const offline = createHarness({
+      listCandidates: vi.fn(async () => [{ sessionId: 'a', interruptedAt: 1 }]),
+      probeConnectivity: vi.fn(async () => false),
+      onBatchScheduled,
+      onDispatchSettled,
+    });
+    expect(await offline.runner.run()).toEqual({ mode: 'waiting-network', count: 1 });
+    expect(onBatchScheduled).not.toHaveBeenCalled();
+
+    const cancelled = createHarness({
+      listCandidates: vi.fn(async () => [{ sessionId: 'a', interruptedAt: 1 }]),
+      onDispatchSettled,
+    });
+    await cancelled.runner.run();
+    cancelled.runner.cancel();
+    await cancelled.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS);
+    expect(onDispatchSettled).not.toHaveBeenCalled();
+  });
+
   it('stagger-resumes eligible interrupted sessions in most-recent order when online', async () => {
     const h = createHarness({
       listCandidates: vi.fn(async () => [

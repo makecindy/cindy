@@ -2545,6 +2545,24 @@
         "aria": "Cambiar estilo de lista de sesiones"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Lista de fondos",
+          "import": "Añadir archivos locales",
+          "add": "Añadir un fondo integrado",
+          "current": "Fondo actual",
+          "remove": "Quitar",
+          "next": "Siguiente fondo",
+          "stop": "Detener la lista",
+          "order": "Orden de reproducción",
+          "sequence": "En orden",
+          "random": "Aleatorio",
+          "trigger": "Cambiar de fondo",
+          "manual": "Manualmente",
+          "interval": "A intervalos",
+          "startup": "Al iniciar",
+          "minutes": "Intervalo (minutos)",
+          "error": "No se pudo actualizar la lista de fondos."
+        },
         "title": "Fondo de pantalla",
         "description": "Elige una escena de Cindy, una imagen o un vídeo para toda la aplicación, independientemente del tema.",
         "reset": "Restablecer",
@@ -3783,7 +3801,19 @@
         },
         "realtimeModel": {
           "label": "Modelo de voz en tiempo real",
-          "hint": "Usado en llamadas de voz bidireccionales."
+          "hint": "Usado en llamadas de voz bidireccionales.",
+          "tiers": {
+            "standard": "Predeterminado (Estándar)",
+            "pro": "Alta calidad (Pro)",
+            "custom": "Personalizado",
+            "customHint": "Elige un modelo de voz en tiempo real de Cindy AI o BYOK compatible"
+          },
+          "tierOptionWithPrice": "{{model}} · aprox. {{price}} / min",
+          "tierActiveHint": "Usando actualmente {{model}}",
+          "tierActiveHintWithPrice": "Usando actualmente {{model}} · aprox. {{price}} / min según uso",
+          "customModelLabel": "Modelo personalizado",
+          "customModelHint": "Elige entre modelos compatibles de Cindy AI o tus propios proveedores configurados.",
+          "byokGroup": "Clave propia (BYOK)"
         },
         "speechModel": {
           "label": "Modelo de síntesis de voz",
@@ -9454,6 +9484,10 @@
           "label": "Priorizar atajos Ctrl en el terminal integrado",
           "description": "Conserva teclas de Shell, Vim y Tmux (Ctrl+B, C, E, K, N, F, R) dentro del terminal y reserva Ctrl+` para salir."
         },
+        "vimMode": {
+          "label": "Modo Vim",
+          "description": "Pulsa f fuera de campos de texto (o en modo Normal) para mostrar etiquetas de navegación rápida; pulsa Esc en el cuadro de chat para entrar en modo Normal (w, b, e, $, ^, d, y, c)."
+        },
         "voiceInput": {
           "label": "Atajo de entrada de voz",
           "description": "Configura los atajos de dictado por voz en los ajustes de Entrada de voz"
@@ -11232,6 +11266,7 @@
         "identity": "Es necesario revisar la identidad del directorio",
         "conflict": "Conflictos de fusión sin resolver",
         "submodule": "Contiene submódulos de Git inicializados",
+        "missing": "Faltan los datos de Git",
         "failed": "No se pudo completar la limpieza",
         "pending": "En cola"
       },
@@ -14926,6 +14961,7 @@
         "add": "Añadir modelos de audio en tiempo real",
         "off": "Usar síntesis de voz",
         "proTitle": "Voz en tiempo real Pro",
+        "estimatedPerMinute": "Aprox. {{price}}/min",
         "standardCostHint": "El nivel estándar ofrece respuestas rápidas a menor costo, normalmente alrededor de {{price}}/min (se cobra según el consumo real de tokens y varía según la densidad del habla y la duración).",
         "proCostHint": "El nivel Pro ofrece mejor comprensión hablada y seguimiento de instrucciones, normalmente alrededor de {{price}}/min (se cobra según el consumo real de tokens a una tarifa más alta que el estándar; varía según la densidad del habla y la duración).",
         "standardOptionHint": "Aprox. {{price}}/min · Nivel estándar, respuesta rápida, cobro por uso",
@@ -15031,6 +15067,7 @@
         "quota": "Cuota o saldo agotado. Comprueba tu cuenta del proveedor o cambia a otro modelo.",
         "send": "Este mensaje no se aceptó. Tu texto se conserva abajo.",
         "speech": "No se pudo leer la respuesta en voz alta. La respuesta de texto permanece en la conversación.",
+        "guideOutdated": "La configuración de voz del modelo cambió. Abre los ajustes de voz e inténtalo de nuevo.",
         "speechTimeout": "Se agotó el tiempo de espera de la respuesta de voz"
       },
       "voiceIdHint": "Ingresa un ID de voz disponible para esta cuenta del proveedor.",
@@ -16171,6 +16208,7 @@
           "companionDmNew": "Aquí compartes con tu amigo una misma sesión de larga duración, así que el historial y la memoria se conservan. Para limpiar el contexto, reinicia al amigo en Cindy.",
           "newConversation": "Nueva conversación iniciada.",
           "unknownCommand": "Comando desconocido. Envía /help para ver los comandos disponibles.",
+          "queueExpired": "[{{receivedAt}}] Este mensaje de WeChat estuvo 30 minutos en cola sin procesarse. Vuelve a enviarlo con sus archivos adjuntos.",
           "overloaded": "Ahora mismo hay muchas tareas de WeChat. Vuelve a intentarlo más tarde."
         },
         "preDispatch": {
@@ -17513,6 +17551,9 @@
       "directDoneToast": "Se limpiaron {{count}} worktree(s), liberados ~{{size}}",
       "directNothingRemoved": "Los worktrees seleccionados no se pueden limpiar con seguridad",
       "directFailed": "No se pudieron limpiar los worktrees"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -19488,6 +19529,7 @@
       "createSessionFailed": "No se pudo crear la sesión. Vuelve a intentarlo",
       "piRemoteUnsupported": "Pi solo se ejecuta localmente y no puede usar hosts remotos SSH. Cambia a Claude o Codex para usar este host.",
       "localWorktreeCleanupPending": "La sesión anterior del worktree local sigue pendiente de limpieza. Inténtalo de nuevo cuando termine la limpieza.",
+      "worktreeTemporaryLocation": "Este repositorio está en una carpeta temporal del sistema, que se limpia periódicamente, así que los cambios de este worktree podrían perderse. Guarda el trabajo a largo plazo en otra carpeta.",
       "remoteWorktreeCleanupPending": "El worktree remoto anterior sigue pendiente de limpieza. Vuelve a conectar el dispositivo e inténtalo de nuevo.",
       "remoteWorktreeCleanupOpenSettings": "Limpieza de worktrees",
       "remoteWorktreeCleanup": {
@@ -19730,7 +19772,8 @@
         "running": "En ejecución",
         "needsAttention": "Esperando tu respuesta",
         "done": "Completada: haz clic para ver",
-        "error": "Fallida: haz clic para ver"
+        "error": "Fallida: haz clic para ver",
+        "autoContinuePending": "Esperando para continuar automáticamente"
       },
       "scheduleBinding": {
         "label": "Vinculada a una automatización",
@@ -20160,6 +20203,7 @@
           "worktreeRecycleSingleTitle": "Limpieza del worktree «{{name}}» en pausa",
           "worktreeRecycleConflictDesc": "Los conflictos de fusión de Git sin resolver detuvieron la limpieza automática. Resuélvelos o conserva el directorio.",
           "worktreeRecycleSubmoduleDesc": "Los submódulos de Git inicializados detuvieron la limpieza automática. Elimínalos o conserva el directorio.",
+          "worktreeRecycleMissingDesc": "Faltan los datos de Git del directorio; puede que el sistema los haya borrado o que se haya movido. Se detuvo la limpieza automática. Si ya no lo necesitas, elimínalo manualmente o conserva el directorio.",
           "worktreeRecycleIdentityDesc": "Es necesario revisar la identidad del directorio antes de continuar con la limpieza automática.",
           "worktreeRecycleStorageDesc": "El espacio en disco o los permisos bloquearon la limpieza automática.",
           "worktreeRecycleIntegrityDesc": "La verificación de la copia de seguridad falló; el directorio se conservó intacto.",
@@ -26799,5 +26843,37 @@
     "allow": "Permitir terminal remoto",
     "allowHint": "Permite que tus dispositivos con la misma cuenta abran un shell interactivo en esta computadora con tus permisos de usuario locales. Nunca está disponible para invitados de tareas compartidas. Al desactivarlo se cierran de inmediato los terminales remotos activos.",
     "saveError": "No se pudo actualizar la configuración del terminal remoto. Inténtalo de nuevo."
+  },
+  "vimium": {
+    "hintsOverlayAria": "Etiquetas de navegación rápida",
+    "help": {
+      "title": "Atajos del modo Vim",
+      "footerHint": "Pulsa ? o Esc para cerrar. Enter sigue enviando mensajes en modo Normal.",
+      "groups": {
+        "navigation": "Navegación y desplazamiento",
+        "motions": "Modo de entrada y movimientos",
+        "editing": "Edición en el cuadro de texto"
+      },
+      "items": {
+        "hints": "Mostrar etiquetas clicables de navegación (Esc para cancelar)",
+        "scrollMain": "Desplazar vista principal abajo / arriba",
+        "scrollHalfPage": "Desplazar media página abajo / arriba",
+        "scrollSidebar": "Desplazar barra lateral izquierda abajo / arriba",
+        "toggleHelp": "Mostrar u ocultar esta guía de atajos",
+        "enterNormal": "Entrar en modo Normal (pulsa de nuevo para detener la tarea)",
+        "enterInsert": "Entrar en modo Insert",
+        "moveCharLine": "Mover izquierda / abajo / arriba / derecha",
+        "moveWord": "Palabra siguiente / anterior / fin de palabra (W/B/E por espacios)",
+        "moveLineEdge": "Inicio de línea / primer carácter / fin de línea",
+        "moveDocEdge": "Inicio / fin del documento",
+        "delete": "Eliminar rango / línea / hasta el fin de línea",
+        "yank": "Copiar rango / línea",
+        "change": "Cambiar rango / línea / hasta el fin de línea",
+        "deleteChar": "Eliminar bajo / antes del cursor / sustituir carácter",
+        "paste": "Pegar después / antes del cursor",
+        "undoRedo": "Deshacer / rehacer",
+        "countPrefix": "Repetir acción N veces"
+      }
+    }
   }
 }
