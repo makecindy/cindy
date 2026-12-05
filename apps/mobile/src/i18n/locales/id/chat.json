@@ -1,4 +1,13 @@
 {
+  "routeRecovery": {
+    "retrying": "Sedang mencoba lagi secara otomatis",
+    "retryCurrentSource": "Mencoba lagi dengan sumber saat ini",
+    "sourceSwitched": "Beralih ke sumber lain",
+    "tryAnotherSource": "Mencoba sumber lain…",
+    "retryRecord": "Percobaan ulang otomatis",
+    "retrySucceeded": "Percobaan ulang otomatis berhasil",
+    "retryFailed": "Percobaan ulang otomatis gagal"
+  },
   "teammateProcess": {
     "retry": "Coba lagi",
     "empty": "Balasan ini tidak punya catatan proses untuk ditampilkan",

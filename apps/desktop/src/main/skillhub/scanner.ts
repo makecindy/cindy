@@ -26,8 +26,8 @@ import matter from 'gray-matter';
 import type { ListCustomizationsResult, Maker, PiRuntimeCapabilityStatus } from '@cindy/maker-core';
 import type { BuiltInSkillDescriptor } from '../maker-host/built-in-skills';
 import { registryService, type StoredInstall } from './registry';
-import { app } from 'electron';
-import { projectSkillList } from './customizationScanHost';
+import { getAppDataDir, getUserDataDir } from '../userDataPath';
+import { buildSkillList, type SkillListProjectionInput } from './skillListProjection';
 import { isIgnoredSkillPackagePath } from './packageIgnore';
 
 import { createLogger } from '../logger';
@@ -163,9 +163,10 @@ export interface ProjectInput {
  */
 export async function scanAllSkills(
   params: { projects?: ProjectInput[] },
-  maker: Maker,
+  maker: Pick<Maker, 'listCustomizations'>,
   managedSkillRoots: readonly string[] = [],
   builtInSkills: readonly BuiltInSkillDescriptor[] = [],
+  projectSkillList: (input: SkillListProjectionInput) => ScanResult | Promise<ScanResult> = buildSkillList,
 ): Promise<ScanResult> {
   const projects = params.projects ?? [];
   let listed: ListCustomizationsResult;
@@ -184,7 +185,7 @@ export async function scanAllSkills(
   // Listing must never start filesystem maintenance. Install/uninstall keep
   // their existing mutation leases and final on-disk validation in Main.
   return projectSkillList({ projects, listed, registryEntries, managedSkillRoots, builtInSkills,
-    disabledPaths: readDisabledSkillPathsForListing(), userDataDir: app.getPath('userData'), appDataDir: app.getPath('appData') });
+    disabledPaths: readDisabledSkillPathsForListing(), userDataDir: getUserDataDir(), appDataDir: getAppDataDir() });
 }
 
 /**
@@ -193,7 +194,13 @@ export async function scanAllSkills(
  * `.claude/{skills,commands,agents}/` layout so the IPC can't be coerced
  * into a generic file reader.
  */
-export async function readSkillContent(params: { mdPath: string; attestedRoot?: string }): Promise<{
+interface SkillReadGrant {
+  attestedRoot?: string;
+  /** Physical root from the caller's scan, fixed even if the path is replaced. */
+  grantedRoot?: string;
+}
+
+export async function readSkillContent(params: { mdPath: string } & SkillReadGrant): Promise<{
   success: boolean;
   content?: string;
   error?: string;
@@ -209,7 +216,7 @@ export async function readSkillContent(params: { mdPath: string; attestedRoot?: 
     return { success: false, error: 'only .md files may be read via this channel' };
   }
 
-  const resolvedMdPath = resolveReadableExistingSkillPath(mdPath, attestedRoot);
+  const resolvedMdPath = resolveReadableExistingSkillPath(mdPath, params);
   if (!resolvedMdPath) {
     return { success: false, error: 'path is not under a recognized skills directory' };
   }
@@ -240,7 +247,7 @@ export async function readSkillContent(params: { mdPath: string; attestedRoot?: 
  */
 const PREVIEW_SIZE_CAP = 1024 * 1024; // 1 MB
 
-export async function readSkillSiblingFile(params: { filePath: string; attestedRoot?: string }): Promise<{
+export async function readSkillSiblingFile(params: { filePath: string } & SkillReadGrant): Promise<{
   success: boolean;
   content?: string;
   error?: string;
@@ -250,7 +257,7 @@ export async function readSkillSiblingFile(params: { filePath: string; attestedR
     return { success: false, error: 'filePath must be an absolute path' };
   }
 
-  const resolvedFilePath = resolveReadableExistingSkillPath(filePath, attestedRoot);
+  const resolvedFilePath = resolveReadableExistingSkillPath(filePath, params);
   if (!resolvedFilePath) {
     return { success: false, error: 'path is not under a recognized skills directory' };
   }
@@ -284,7 +291,7 @@ export async function readSkillSiblingFile(params: { filePath: string; attestedR
  * — only paths within a skill folder are accepted, so commands / agents
  * (single .md files) can't trigger directory traversal here.
  */
-export async function listSkillFolderChildren(params: { dirPath: string; attestedRoot?: string }): Promise<{
+export async function listSkillFolderChildren(params: { dirPath: string } & SkillReadGrant): Promise<{
   success: boolean;
   entries?: SkillFileEntry[];
   error?: string;
@@ -294,7 +301,7 @@ export async function listSkillFolderChildren(params: { dirPath: string; atteste
     return { success: false, error: 'dirPath must be an absolute path' };
   }
 
-  const resolvedDirPath = resolveReadableExistingSkillPath(dirPath, attestedRoot);
+  const resolvedDirPath = resolveReadableExistingSkillPath(dirPath, params);
   if (!resolvedDirPath) {
     return { success: false, error: 'path is not under a recognized skills directory' };
   }
@@ -350,17 +357,15 @@ const EDIT_SIZE_CAP_WRITE = 1024 * 1024; // 1 MB write cap (defensive against pa
  */
 function resolveReadableExistingSkillPath(
   absolutePath: string,
-  attestedRoot?: string,
+  { attestedRoot, grantedRoot }: SkillReadGrant,
 ): string | null {
-  if (!attestedRoot) return resolveAllowedExistingSkillPath(absolutePath);
-  if (!path.isAbsolute(attestedRoot)) return null;
   try {
-    const realRoot = fs.realpathSync.native(attestedRoot);
-    const realTarget = fs.realpathSync.native(path.resolve(absolutePath));
-    return isPathWithin(realRoot, realTarget) ? realTarget : null;
-  } catch {
-    return null;
-  }
+    const realTarget = attestedRoot ? fs.realpathSync.native(path.resolve(absolutePath))
+      : resolveAllowedExistingSkillPath(absolutePath);
+    if (!realTarget || (grantedRoot && !isPathWithin(grantedRoot, realTarget))) return null;
+    if (attestedRoot && (!path.isAbsolute(attestedRoot) || !isPathWithin(fs.realpathSync.native(attestedRoot), realTarget))) return null;
+    return realTarget;
+  } catch { return null; }
 }
 
 /**
@@ -500,7 +505,7 @@ function isIgnoredSkillFilePath(filePath: string, attestedRoot?: string): boolea
   );
 }
 
-export async function readSkillRawFile(params: { filePath: string; attestedRoot?: string }): Promise<{
+export async function readSkillRawFile(params: { filePath: string } & SkillReadGrant): Promise<{
   success: boolean;
   content?: string;
   error?: string;
@@ -513,7 +518,7 @@ export async function readSkillRawFile(params: { filePath: string; attestedRoot?
   if (path.normalize(filePath).split(path.sep).includes('..')) {
     return { success: false, error: 'filePath contains traversal segments' };
   }
-  const resolvedFilePath = resolveReadableExistingSkillPath(filePath, attestedRoot);
+  const resolvedFilePath = resolveReadableExistingSkillPath(filePath, params);
   if (!resolvedFilePath) {
     return { success: false, error: 'path is not under a recognized skills directory' };
   }
@@ -687,7 +692,6 @@ export async function renameLocalSkill(params: {
     releaseShared = await acquireSharedSkillMutationLease([oldName, newName]);
     if (!releaseShared) return { success: false, error: 'Skill is busy; retry after the current operation' };
     await renameSkillWithActivation(absolutePath, newAbsolutePath, () => {
-      if (!canMutate()) throw new Error('Skill mutation context changed');
       // Recheck after waiting for the preferences lock; never replace a new entity.
       const current = fs.lstatSync(absolutePath);
       if (current.dev !== stat.dev || current.ino !== stat.ino || fs.existsSync(newAbsolutePath)) {
@@ -709,7 +713,7 @@ export async function renameLocalSkill(params: {
       fs.renameSync(newSkillMd, backupPath);
       backedUp = true;
       fs.renameSync(tmpPath, newSkillMd);
-    });
+    }, canMutate);
     // packageIgnore excludes this reserved backup from browsing, hashes,
     // snapshots and ZIPs even if Windows keeps it locked after commit.
     try { fs.unlinkSync(backupPath); } catch { /* Do not roll back committed preferences. */ }

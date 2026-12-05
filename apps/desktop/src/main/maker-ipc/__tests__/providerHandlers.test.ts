@@ -4163,6 +4163,44 @@ describe('provider:custom:* CRUD handlers', () => {
     expect((await listCustomProviders())[0]?.name).toBe('Second edit');
   });
 
+  // #15376, unit: the subscription command has its own deletion path. Read its result
+  // through the agent's provider-list action with isolated owner preferences.
+  it('drops a deleted subscription from the agent provider list and preserves the other slots', async () => {
+    mountDb();
+    raw!.exec('CREATE TABLE account_usage_snapshots (agent_kind TEXT PRIMARY KEY, snapshot TEXT, updated_at INTEGER)');
+    const { createSubscriptionProvider, orderableProviderIds, readCreatedSubscriptionProviders } = await import('../../subscription-accounts/placement.js');
+    const { readAccountBinding, readPool, updatePool, writeAccountBindings } = await import('../../subscription-accounts/store.js');
+    const { runSubscriptionAccountCommand } = await import('../../subscription-accounts/runtime.js');
+    const { DEFAULT_SUBSCRIPTION_ACCOUNT } = await import('../../../shared/subscriptionAccounts.js');
+    const accountA = 'cindy-123456789abc-11111111-1111-4111-8111-111111111111';
+    const accountB = 'cindy-123456789abc-22222222-2222-4222-8222-222222222222';
+    await updatePool('anthropic', pool => ({
+      ...pool, accounts: [accountA, accountB].map(id => ({ ...DEFAULT_SUBSCRIPTION_ACCOUNT, id })),
+    }));
+    const a = await createSubscriptionProvider('anthropic', accountA, 'A', () => 'aaaa0001');
+    const b = await createSubscriptionProvider('anthropic', accountB, 'B', () => 'bbbb0002');
+    await writeAccountBindings(['task:retained'], 'anthropic', accountA, a);
+    onTestFinished(() => { orderTesting.reset(); });
+    setProviderOrder(['xd', b, a, 'hidden']);
+    const harness = new IpcHarness();
+    const published = [a, b].map(id => ({ id, subscriptionPool: 'anthropic' as const }));
+    configureModelSettingsActions(registerProviderHandlers(harness, makeDeps({
+      listProviders: async () => Object.keys(readCreatedSubscriptionProviders()).map(id => fakeView(id, true)),
+      listProviderIds: () => orderableProviderIds(published),
+      setProviderOrder,
+      getProviderOrder: readProviderOrder,
+    })));
+    const list = () => manageAppModels({ operation: 'list' }, async () => {});
+    expect(await list()).toMatchObject({ providers: [{ id: a }, { id: b }], providerOrder: ['xd', b, a, 'hidden'] });
+    await runSubscriptionAccountCommand({ action: 'remove-provider', providerId: a });
+    await expect(harness.invoke(MAKER_INVOKE.PROVIDER_ORDER_SET, {
+      dataOwnerId: null, ownerGeneration: 0, providerIds: [a, b],
+    })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    expect(await list()).toMatchObject({ providers: [{ id: b }], providerOrder: ['xd', b, 'hidden'] });
+    expect(readPool('anthropic')?.accounts.map(account => account.id)).toEqual([accountB]);
+    expect(readAccountBinding('task:retained', 'anthropic')).toMatchObject({ accountId: accountA, via: a });
+  });
+
   // #14211, unit: deleting a connection used to leave its display slot in the owner file.
   // Exercise the real order store and deletion IPC, including a DB refusal after staging.
   it.each([false, true])('removes only the deleted provider order slot (DB failure: %s)', async fail => {

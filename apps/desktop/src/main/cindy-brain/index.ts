@@ -5564,6 +5564,7 @@ let browserExtensionSlotSingleton: GhostBrowserExtensionSlot | null = null;
 export function getGhostBrowserExtensionSlot(): GhostBrowserExtensionSlot {
   if (!browserExtensionSlotSingleton) {
     browserExtensionSlotSingleton = new GhostBrowserExtensionSlot({
+      assertAdmission: () => { captureGhostMutationOwner(); },
       createNativeBinding: options => createNativeBinding({
         ...options,
         loadWindowsManifestReader: async () => {
@@ -11822,7 +11823,13 @@ export function registerGhostIpc(): void {
     if (typeof id !== 'string' || !isGhostInstanceId(id))
       throwIpcError('INVALID_PARAMS', 'Invalid plugin instance');
     requireGhostAvailableForActiveSession(id);
-    return { ok: await getGhostBrowserExtensionSlot().activate(id) };
+    const owner = captureGhostMutationOwner();
+    return { ok: await getGhostBrowserExtensionSlot().activate(id, () => {
+      if (!isSameGhostMutationOwner(owner) || !mainShellWindows().some(window => window.webContents === event.sender))
+        throw new Error('BROWSER_ACTIVATION_STALE');
+      assertTrustedAppRendererEvent(event);
+      requireGhostAvailableForActiveSession(id);
+    }) };
   });
 
   ipcMain.handle('ghosts:open-retirement', (event, id: unknown) => {

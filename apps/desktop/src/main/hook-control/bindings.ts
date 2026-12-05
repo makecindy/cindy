@@ -24,7 +24,7 @@ import path from 'node:path';
 
 export interface HookBindingStore {
   listKeys?(connectionId: string): string[];
-  findBySession?(sessionId: string): Array<{ connectionId: string; externalKey: string }>;
+  findBySession?(sessionId: string, withGeneration?: boolean): Array<{ connectionId: string; externalKey: string; generation?: number }>;
   get(connectionId: string, externalKey: string): string | null;
   /**
    * 整行覆盖写。只在绑定真正变化时调用(新建会话、legacy 命名空间迁移、接管)——
@@ -90,6 +90,8 @@ export function createHookBindingStore(deps: {
     return fresh;
   }
 
+  type TargetRow = { connectionId: string; externalKey: string; generation: number };
+  let reverseIndex: { identity: string; targets: Map<string, TargetRow[]> } | undefined;
   return {
     listKeys(connectionId) {
       const ns: unknown = readAll()[connectionId];
@@ -98,15 +100,27 @@ export function createHookBindingStore(deps: {
         row && typeof row === 'object' && typeof row.sessionId === 'string'
       ).map(([key]) => key);
     },
-    findBySession(sessionId) {
-      const found: Array<{ connectionId: string; externalKey: string }> = [];
-      for (const [connectionId, rows] of Object.entries(readAll())) {
-        if (!rows || typeof rows !== 'object' || Array.isArray(rows)) continue;
-        for (const [externalKey, row] of Object.entries(rows)) {
-          if (row?.sessionId === sessionId) found.push({ connectionId, externalKey });
+    findBySession(sessionId, withGeneration) {
+      let stat;
+      try { stat = fs.statSync(filePath, { bigint: true, throwIfNoEntry: false }); }
+      catch { log.warn('Could not read the hook binding index.'); return []; }
+      if (!stat) return [];
+      const identity = [stat.ino, stat.ctimeNs, stat.mtimeNs, stat.size].join('/');
+      if (reverseIndex?.identity !== identity) {
+        const targets = new Map<string, TargetRow[]>();
+        for (const [connectionId, rows] of Object.entries(readAll())) {
+          if (!rows || typeof rows !== 'object' || Array.isArray(rows)) continue;
+          for (const [externalKey, row] of Object.entries(rows)) {
+            if (typeof row?.sessionId !== 'string') continue;
+            const matches = targets.get(row.sessionId) ?? [];
+            matches.push({ connectionId, externalKey, generation: row.updatedAt });
+            targets.set(row.sessionId, matches);
+          }
         }
+        reverseIndex = { identity, targets };
       }
-      return found;
+      return (reverseIndex.targets.get(sessionId) ?? []).map(({ connectionId, externalKey, generation }) =>
+        ({ connectionId, externalKey, ...(withGeneration ? { generation } : {}) }));
     },
     get(connectionId, externalKey) {
       const ns: unknown = readAll()[connectionId];

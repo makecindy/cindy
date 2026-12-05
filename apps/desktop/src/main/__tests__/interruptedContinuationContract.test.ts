@@ -289,14 +289,14 @@ describe('interrupted continuation enqueue contract', () => {
     expect(sessionViewSource).toMatch(
       /if \(syntheticContinuationPending && sessionInterruptAcked\) \{\s*setSessionInterruptAcked\(false\);\s*\}/,
     );
-    // 五处消费点：原有 error-tail / interrupted / unread-failed-schedule banner
-    // 的互斥渲染条件、分享任务恢复弹窗的 active 门，以及已关闭尾部错误卡的
-    // 重试入口。弹窗和错误卡同样必须让排队／
-    // 在飞的自动继续优先，不能在后台恢复期间要求用户换电脑。
-    // 注:PR #879 加的「挂起状态落回 false 的边沿 → 重算告警红点」effect 走的是
-    // 早退写法(`if (!was || syntheticContinuationPending) return;`),不消费这个
-    // 否定形式,故计数不变。
-    expect(matchIndexes(sessionViewSource, /!syntheticContinuationPending/)).toHaveLength(5);
+    // The cross-file guard keeps cancel/retry and the renderer in agreement
+    // about which pending state owns the root failure.
+    expect(sessionViewSource).toMatch(/recoveryPending\s*=\s*syntheticContinuationPending\s*\|\|\s*!!activeReconnect\?\.recoveryAction/);
+    expect(sessionViewSource).toMatch(/const showErrorTailBanner = [^;]*!recoveryPending/);
+    expect(sessionViewSource).toMatch(/const retryErrorClientId = [^;]*!recoveryPending/);
+    expect(sessionViewSource).toMatch(/interruptedFromSession\s*&&\s*!recoveryPending/);
+    expect(sessionViewSource).toContain('continuationPending: recoveryPending');
+    expect(sessionViewSource).toContain('!syntheticContinuationPending && !usageLimitWait && !networkRecoveryWait && !activeReconnect');
   });
 
   it('defers Orca worker terminal while auto-resume owns the failure, and finalizes on surface', () => {

@@ -60,7 +60,7 @@ describe('scheduler official Telegram tools', () => {
       getScheduler: () => { throw new Error('unused'); },
       telegramDelivery: { getBridge: () => ({ status, send, receipt }) },
     });
-    const names = runtime.list().map(tool => tool.name);
+    const names = (runtime.list?.() ?? []).map(tool => tool.name);
     expect(names).toContain('schedule_list');
     for (const name of ['schedule_telegram_status', 'schedule_telegram_send', 'schedule_telegram_receipt']) {
       expect(names).not.toContain(name);

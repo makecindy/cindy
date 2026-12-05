@@ -359,6 +359,22 @@ describe('send_to_session tool', () => {
     expect(payload).not.toHaveProperty('provider_note');
   });
 
+  // 依据:2026-12 inspiring-cohen 回收暂停——派任务把 worktree 建在 /tmp 草稿区的克隆里,系统清理
+  // 删光文件后回收卡住。worktree 后台准备(provisioning)时回执没有基线,临时目录提示仍须带上。
+  it('create + 仓库在系统临时目录(后台准备中)→ 回执标出临时目录并提示转告用户', async () => {
+    const { registry } = setup({
+      result: {
+        ok: true, targetSessionId: 'tgt-3', agentKind: 'codex', wakeKind: 'provisioning',
+        worktreeStatus: 'provisioning', targetTitle: 'PR #10', targetLastUserSendAt: null,
+        worktreePath: null, worktreeTemporaryLocation: true, providerDeviceId: null,
+      },
+    });
+    const payload = parse(await registry.call('send_to_session', { message: '跟进 PR #10', use_worktree: true }));
+    expect(payload).toMatchObject({ ok: true, wake_kind: 'provisioning', worktree_temporary_location: true });
+    expect(payload).not.toHaveProperty('worktree_base_fetched');
+    expect(payload.worktree_warning).toContain('system temporary folder');
+  });
+
   it.each([
     ['省略 use_worktree', {}],
     ['use_worktree=false', { use_worktree: false }],
