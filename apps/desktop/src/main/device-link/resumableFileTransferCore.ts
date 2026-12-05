@@ -180,7 +180,7 @@ export async function validateAuthorizedTransferWorkdir(
   }
   let realRequested: string;
   try {
-    const stat = await fs.stat(trimmed);
+    const stat = await fs.stat(trimmed, { bigint: true });
     if (!stat.isDirectory()) return { ok: false, message: 'FILE_TRANSFER_DENIED' };
     realRequested = await fs.realpath(trimmed);
   } catch {
@@ -247,7 +247,7 @@ export async function resolveSafeDestinationDir(
   if (createBase) {
     await fs.mkdir(baseDir, { recursive: true, mode: 0o755 });
   }
-  const baseLstat = await fs.lstat(baseDir).catch(() => null);
+  const baseLstat = await fs.lstat(baseDir, { bigint: true }).catch(() => null);
   if (!baseLstat) throw new Error('FILE_TRANSFER_PATH_ESCAPE');
   if (baseLstat.isSymbolicLink() || !baseLstat.isDirectory()) {
     throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
@@ -261,7 +261,7 @@ export async function resolveSafeDestinationDir(
   let current = realBase;
   for (const segment of normalized.split('/')) {
     const next = path.join(current, segment);
-    const stat = await fs.lstat(next).catch(() => null);
+    const stat = await fs.lstat(next, { bigint: true }).catch(() => null);
     if (stat) {
       if (stat.isSymbolicLink()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
       if (!stat.isDirectory()) throw new Error('FILE_TRANSFER_PATH_ESCAPE');
@@ -288,7 +288,7 @@ export async function resolveSafeSourceFile(
   const normalized = normalizeSafeRelativeSubPath(relPath);
   if (!normalized) throw new Error('FILE_TRANSFER_PATH_ESCAPE');
 
-  const baseLstat = await fs.lstat(baseDir).catch(() => null);
+  const baseLstat = await fs.lstat(baseDir, { bigint: true }).catch(() => null);
   if (!baseLstat) throw new Error('FILE_TRANSFER_PATH_ESCAPE');
   if (baseLstat.isSymbolicLink() || !baseLstat.isDirectory()) {
     throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
@@ -299,7 +299,7 @@ export async function resolveSafeSourceFile(
   let current = realBase;
   for (let i = 0; i < segments.length; i++) {
     const next = path.join(current, segments[i]!);
-    const stat = await fs.lstat(next).catch(() => null);
+    const stat = await fs.lstat(next, { bigint: true }).catch(() => null);
     if (!stat) throw new Error('FILE_TRANSFER_NOT_FOUND');
     if (stat.isSymbolicLink()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
     if (i < segments.length - 1) {
@@ -430,7 +430,7 @@ export async function atomicCommitStagedFile(
   };
 
   const tryExclusivePlace = async (candidatePath: string): Promise<'placed' | 'exists'> => {
-    const existing = await fs.lstat(candidatePath).catch(() => null);
+    const existing = await fs.lstat(candidatePath, { bigint: true }).catch(() => null);
     if (existing) {
       if (existing.isSymbolicLink()) {
         if (conflictPolicy === 'overwrite') throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
@@ -480,7 +480,7 @@ export async function atomicCommitStagedFile(
   try {
     if (conflictPolicy === 'overwrite') {
       const candidatePath = path.join(destDir, safeName);
-      const existing = await fs.lstat(candidatePath).catch(() => null);
+      const existing = await fs.lstat(candidatePath, { bigint: true }).catch(() => null);
       if (existing?.isSymbolicLink()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
       if (existing?.isDirectory()) throw new Error('FILE_TRANSFER_EXISTS');
       const tempPath = path.join(destDir, `.cindy-commit-${randomUUID()}.tmp`);
@@ -498,7 +498,7 @@ export async function atomicCommitStagedFile(
           publishSource = await ensureStagedDestTemp();
         }
         // Re-check destination is still not a symlink and authorization is still current before atomic rename.
-        const beforeRename = await fs.lstat(candidatePath).catch(() => null);
+        const beforeRename = await fs.lstat(candidatePath, { bigint: true }).catch(() => null);
         if (beforeRename?.isSymbolicLink()) throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
         assertAuthorized?.();
         publishGate?.enterPublish();
@@ -614,10 +614,11 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
     trimTail: boolean,
     assertAuthorized?: () => void,
   ): Promise<number | null> {
-    const stat = await fs.lstat(partPath).catch(() => null);
+    const stat = await fs.lstat(partPath, { bigint: true }).catch(() => null);
     if (!stat || stat.isSymbolicLink() || !stat.isFile()) return null;
-    const committed = Math.min(stat.size, meta.receivedBytes, meta.size);
-    if (trimTail && stat.size > committed) {
+    const partSize = Number(stat.size);
+    const committed = Math.min(partSize, meta.receivedBytes, meta.size);
+    if (trimTail && partSize > committed) {
       assertAuthorized?.();
       const handle = await fs.open(partPath, constants.O_RDWR | O_NOFOLLOW);
       try {
@@ -680,8 +681,8 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
       if (!isUploadPart && !isDownloadPart) continue;
       const fullPath = path.join(root, name);
       if (deps.isPartPathInUse?.(fullPath)) continue;
-      const stat = await fs.lstat(fullPath).catch(() => null);
-      if (stat && t - stat.mtimeMs > ttlMs) {
+      const stat = await fs.lstat(fullPath, { bigint: true }).catch(() => null);
+      if (stat && t - Number(stat.mtimeMs) > ttlMs) {
         await fs.rm(fullPath, { force: true }).catch(() => {});
       }
     }
@@ -1341,7 +1342,7 @@ export function createResumableFileTransferHost(deps: ResumableFileTransferHostD
       if (!trimmed) continue;
       let absPath: string;
       try {
-        const lstat = await fs.lstat(trimmed);
+        const lstat = await fs.lstat(trimmed, { bigint: true });
         if (lstat.isSymbolicLink() || !lstat.isFile()) continue;
         absPath = await fs.realpath(trimmed);
       } catch {
@@ -1557,7 +1558,7 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
     if (!scope.current()) throw new Error('FILE_TRANSFER_DENIED');
     const initialCloseEpoch = deps.getCloseEpoch?.(params.peerDeviceId);
 
-    const lstat = await fs.lstat(params.localFilePath);
+    const lstat = await fs.lstat(params.localFilePath, { bigint: true });
     if (lstat.isSymbolicLink() || !lstat.isFile()) {
       throw new Error('FILE_TRANSFER_SYMLINK_REJECTED');
     }
@@ -1813,10 +1814,10 @@ export function createResumableFileTransferManager(deps: ResumableFileTransferMa
       };
       try {
         assertRunLinkCurrent();
-        const existingStat = await fs.lstat(localPartPath).catch(() => null);
+        const existingStat = await fs.lstat(localPartPath, { bigint: true }).catch(() => null);
         let initialOffset = 0;
         if (existingStat && !existingStat.isSymbolicLink() && existingStat.isFile()) {
-          initialOffset = existingStat.size;
+          initialOffset = Number(existingStat.size);
         } else {
           await fs.writeFile(localPartPath, '', { flag: 'wx', mode: 0o600 });
         }
