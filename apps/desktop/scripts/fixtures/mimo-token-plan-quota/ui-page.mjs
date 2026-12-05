@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import organizationQuota from '../organization-quota/ui-page.mjs';
 
-const provider = {
+// Static module source (no runtime interpolation) for the synthetic MiMo Token Plan provider.
+const USE_PROVIDERS_STUB = `const providers = [{
   id: 'xiaomi-mimo-token-plan-cn',
   name: '小米 MiMo Token Plan',
   source: 'user',
@@ -13,7 +14,8 @@ const provider = {
     codex: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1' },
     pi: { upstream: 'https://token-plan-cn.xiaomimimo.com/v1' },
   },
-};
+}];
+export const useProviders = () => ({ providers });`;
 
 export default {
   name: 'mimo-token-plan-quota',
@@ -23,7 +25,7 @@ export default {
   notCovered: 'Live MiMo Token Plan credentials/API, actual remote transport and native macOS menu bar. Synthetic account only.',
   stubs: {
     ...organizationQuota.stubs,
-    'src/renderer/hooks/useProviders': `export const useProviders = () => ({ providers: [${JSON.stringify(provider)}] });`,
+    'src/renderer/hooks/useProviders': USE_PROVIDERS_STUB,
     'src/renderer/hooks/useClaudeAccountUsage': 'export const useClaudeAccountUsage = () => null;',
   },
   cases: {
