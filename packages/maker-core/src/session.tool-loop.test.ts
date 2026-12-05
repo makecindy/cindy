@@ -79,6 +79,49 @@ describe.each(['pi', 'codex'] as const)('%s Session tool loop coverage', (agentK
     expect(t.errors()[0]).toMatchObject({ data: { reason: 'tool_use_loop_detected' } });
   });
 
+  // #15691: replay each engine's native MCP events through the translator and Session.
+  it.each([
+    { server: 'cindy_scheduler', rejected: true, stop: true },
+    { server: 'cindy_scheduler_test', rejected: true, stop: false },
+    { server: 'cindy_scheduler', rejected: false, stop: false },
+  ])('handles repeated $server receipts (rejected=$rejected)', async ({ server, rejected, stop }) => {
+    const reviewer = vi.fn<ToolLoopReviewer>(async () => 'no_candidate');
+    const t = setup(agentKind, false, reviewer);
+    const pi = createPiTranslateContext(t.logger);
+    const codex = { rt: newCodexRuntimeState(), log: t.logger };
+    const input = rejected ? { name: 'schedule_get' } : { name: 'schedule_get', args: { id: 'job' } };
+    const text = JSON.stringify(rejected
+      ? { ok: false, errorCode: 'INVALID_ARGS', data: { tool: 'schedule_get', validation_errors: [{ path: ['id'] }] } }
+      : { ok: true, data: { state: 'running' } });
+    const result = { content: [{ type: 'text', text }] };
+    await t.session.send('Check the scheduled task.');
+    const count = stop ? 4 : 24;
+    for (let i = 1; i <= count; i++) {
+      const id = String(i);
+      await vi.advanceTimersByTimeAsync(3_000);
+      if (agentKind === 'pi') {
+        const call = { toolCallId: id, toolName: 'cindy_mcp_call_tool' };
+        translatePiEvent({ type: 'tool_execution_start', ...call,
+          args: { server, tool: 'call_tool', args: input } }, t.queue, pi);
+        translatePiEvent({ type: 'tool_execution_end', ...call, result, isError: rejected }, t.queue, pi);
+      } else {
+        const call = { type: 'mcpToolCall', id, server, tool: 'call_tool', arguments: input };
+        translateItemNotification('started', { threadId: 'parent', turnId: 'turn', item: { ...call, status: 'inProgress' } }, t.queue, codex);
+        translateItemNotification('completed', { threadId: 'parent', turnId: 'turn',
+          item: { ...call, status: rejected ? 'failed' : 'completed', result, error: null } }, t.queue, codex);
+      }
+      await vi.advanceTimersByTimeAsync(0);
+    }
+    expect(reviewer).toHaveBeenCalledOnce();
+    expect(reviewer.mock.calls[0]![0]).toMatchObject({
+      verdict: { reason: 'consecutive', count: 4, toolName: `mcp:${server}:call_tool` },
+      evidence: Array(4).fill({ input, output: text, isError: rejected }),
+    });
+    expect(t.seen.filter(e => e.type === 'tool_result')).toHaveLength(count);
+    expect(t.handle.abort).toHaveBeenCalledTimes(stop ? 1 : 0);
+    if (stop) expect(t.errors()[0]).toMatchObject({ data: { toolLoop: { kind: 'consecutive', count: 4 } } });
+  });
+
   it('does not interpret one parallel batch of distinct contract failures as retries', async () => {
     const t = setup(agentKind);
     await t.session.send('investigate');

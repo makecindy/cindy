@@ -10,13 +10,14 @@ const guideResponse = z.object({
   guide: z.object({
     schemaVersion: z.literal(1),
     kind: z.literal('realtime_voice'),
+    revision: z.string().max(128).optional(),
     realtimeVoice: z.object({
       voices: z.array(z.object({
         id: label.refine(value => normalizeSpeechVoiceId(value) === value),
         name: label,
         language: label.optional(),
         gender: label.optional(),
-      })).min(1).max(256),
+      })).min(1).max(1024),
       defaultVoiceId: label,
       speed: z.object({ min: z.number().positive(), max: z.number(), default: z.number() })
         .refine(speed => speed.min <= speed.default && speed.default <= speed.max).optional(),

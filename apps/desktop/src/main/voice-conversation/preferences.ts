@@ -21,12 +21,22 @@ import {
 } from '../../shared/voiceConversation.js';
 import type { VoiceInputSettings } from '../../shared/voiceInputData.js';
 import {
+  DEFAULT_REALTIME_VOICE_TIER,
+  findRecommendedRealtimeTierModel,
+  guidedRealtimeOutput,
+  legacyCindyRealtimeAliasTier,
+  normalizeRealtimeTierVoicePreferences,
   normalizeRealtimeVoicePreferences,
   normalizeRealtimeVoiceSelection,
+  normalizeRealtimeVoiceTier,
+  normalizeRealtimeVoiceTierVoicePreference,
   realtimeSystemVoices,
-  guidedRealtimeOutput,
+  resolveDefaultRealtimeModel,
   type RealtimeVoiceModel,
   type RealtimeVoiceSelection,
+  type RealtimeVoiceTier,
+  type RealtimeVoiceTierVoicePreference,
+  type RealtimeVoiceTierVoicePreferences,
 } from '../../shared/realtimeVoice.js';
 import {
   gatewayReferenceSpeechVoices,
@@ -38,7 +48,26 @@ export function globalVoicePreference(
 ): GlobalVoiceConversationPreference {
   const modeOverride = normalizeVoiceCallMode(settings.voiceCallMode);
   const mode = modeOverride ?? DEFAULT_VOICE_CALL_MODE;
-  const realtimeSelection = normalizeRealtimeVoiceSelection(settings.defaultRealtimeSelection) ?? null;
+  const rawSelection = normalizeRealtimeVoiceSelection(settings.defaultRealtimeSelection) ?? null;
+  const explicitTier = normalizeRealtimeVoiceTier(settings.defaultRealtimeTier);
+  const legacyAliasTier = !explicitTier ? legacyCindyRealtimeAliasTier(rawSelection) : undefined;
+  const tierVoicePreferences: RealtimeVoiceTierVoicePreferences = {
+    ...normalizeRealtimeTierVoicePreferences(settings.realtimeTierVoicePreferences),
+  };
+  if (legacyAliasTier && rawSelection && !tierVoicePreferences[legacyAliasTier]) {
+    const migratedPref = normalizeRealtimeVoiceTierVoicePreference({
+      ...(rawSelection.voice ? { voice: rawSelection.voice } : {}),
+      ...(rawSelection.speed !== undefined ? { speed: rawSelection.speed } : {}),
+    });
+    if (migratedPref) {
+      tierVoicePreferences[legacyAliasTier] = migratedPref;
+    }
+  }
+  const realtimeSelection = legacyAliasTier ? null : rawSelection;
+  const realtimeTier: RealtimeVoiceTier =
+    explicitTier ?? legacyAliasTier ?? DEFAULT_REALTIME_VOICE_TIER;
+  const realtimeTierCustomized = !realtimeSelection && realtimeTier !== DEFAULT_REALTIME_VOICE_TIER;
+  const hasTierVoicePrefs = Object.keys(tierVoicePreferences).length > 0;
   const previousRealtimeSelection = normalizeRealtimeVoiceSelection(
     settings.previousDefaultRealtimeSelection,
   );
@@ -54,6 +83,9 @@ export function globalVoicePreference(
   return {
     mode,
     modeCustomized: modeOverride !== undefined,
+    realtimeTier,
+    realtimeTierCustomized,
+    ...(hasTierVoicePrefs ? { realtimeTierVoicePreferences: tierVoicePreferences } : {}),
     realtimeSelection,
     ...(previousRealtimeSelection ? { previousRealtimeSelection } : {}),
     speechSelection,
@@ -63,6 +95,8 @@ export function globalVoicePreference(
     openingGreetingCustomized,
     customized: Boolean(
       modeOverride !== undefined ||
+        realtimeTierCustomized ||
+        hasTierVoicePrefs ||
         realtimeSelection ||
         speechSelection ||
         sentencePlaybackCustomized ||
@@ -77,11 +111,51 @@ export function updateGlobalVoiceMode(
   return { voiceCallMode: mode };
 }
 
+export function updateGlobalRealtimeTierPreference(
+  settings: VoiceInputSettings,
+  tier: RealtimeVoiceTier | null,
+  voicePref?: RealtimeVoiceTierVoicePreference | null,
+): Partial<VoiceInputSettings> {
+  const current = normalizeRealtimeVoiceSelection(settings.defaultRealtimeSelection);
+  const preservePreviousCustom =
+    current && !legacyCindyRealtimeAliasTier(current) ? current : undefined;
+  const nextPrefs: RealtimeVoiceTierVoicePreferences = {
+    ...normalizeRealtimeTierVoicePreferences(settings.realtimeTierVoicePreferences),
+  };
+  if (tier === null) {
+    return {
+      defaultRealtimeTier: null,
+      defaultRealtimeSelection: null,
+      realtimeTierVoicePreferences: {},
+      ...(preservePreviousCustom ? { previousDefaultRealtimeSelection: preservePreviousCustom } : {}),
+    };
+  }
+  if (voicePref === null) {
+    delete nextPrefs[tier];
+  } else if (voicePref !== undefined) {
+    const normalized = normalizeRealtimeVoiceTierVoicePreference(voicePref);
+    if (normalized) {
+      nextPrefs[tier] = {
+        ...(nextPrefs[tier] ?? {}),
+        ...normalized,
+      };
+    }
+  }
+  return {
+    defaultRealtimeTier: tier === 'pro' ? 'pro' : null,
+    defaultRealtimeSelection: null,
+    realtimeTierVoicePreferences: nextPrefs,
+    ...(preservePreviousCustom ? { previousDefaultRealtimeSelection: preservePreviousCustom } : {}),
+  };
+}
+
 export function updateGlobalRealtimePreference(
   settings: VoiceInputSettings,
   selection: RealtimeVoiceSelection | null,
 ): Partial<VoiceInputSettings> {
   const current = normalizeRealtimeVoiceSelection(settings.defaultRealtimeSelection);
+  const preservePreviousCustom =
+    current && !legacyCindyRealtimeAliasTier(current) ? current : undefined;
   if (selection) {
     return {
       defaultRealtimeSelection: selection,
@@ -89,8 +163,10 @@ export function updateGlobalRealtimePreference(
     };
   }
   return {
+    defaultRealtimeTier: null,
     defaultRealtimeSelection: null,
-    ...(current ? { previousDefaultRealtimeSelection: current } : {}),
+    realtimeTierVoicePreferences: {},
+    ...(preservePreviousCustom ? { previousDefaultRealtimeSelection: preservePreviousCustom } : {}),
   };
 }
 
@@ -333,30 +409,54 @@ function isSpeechVoiceOverrideCompatible(
 function resolveCatalogRealtime(
   saved: RealtimeVoiceSelection | null,
   models: readonly RealtimeVoiceModel[],
+  tier: RealtimeVoiceTier = DEFAULT_REALTIME_VOICE_TIER,
+  tierVoicePreferences?: RealtimeVoiceTierVoicePreferences,
 ): { selection: RealtimeVoiceSelection; model: RealtimeVoiceModel } | null {
   if (saved) {
-    const matched = models.find((m) => voiceModelKey(m) === voiceModelKey(saved));
+    const exact = models.find((m) => voiceModelKey(m) === voiceModelKey(saved));
+    const legacyTier = !exact ? legacyCindyRealtimeAliasTier(saved) : undefined;
+    const matched = exact ?? (legacyTier ? findRecommendedRealtimeTierModel(models, legacyTier) : undefined);
     if (!matched) return null;
     const protocol = matched.protocolLocked && matched.protocol ? matched.protocol : saved.protocol;
     if (matched.providerId === 'xd') {
       const { voice, speed } = guidedRealtimeOutput(matched.realtimeVoice, saved.voice, saved.speed);
-      const selection = { ...saved, protocol, voice: voice ?? '' };
+      const selection: RealtimeVoiceSelection = {
+        ...saved,
+        modelId: matched.id,
+        protocol,
+        voice: voice ?? '',
+      };
       if (speed === undefined) delete selection.speed;
       else selection.speed = speed;
       return { selection, model: matched };
     }
     return { selection: { ...saved, protocol }, model: matched };
   }
-  const gatewayDefault = models.find(
-    (m) => m.providerId === 'xd' && m.pickerVisible !== false && m.protocol !== undefined,
-  );
-  const candidate =
-    gatewayDefault ?? models.find((m) => m.pickerVisible !== false && m.protocol !== undefined);
+  const candidate = resolveDefaultRealtimeModel(models, tier);
   if (!candidate) return null;
   const protocol = candidate.protocol ?? 'openai-realtime';
+  if (candidate.providerId === 'xd') {
+    const effectiveTier = candidate.recommendedTier ?? tier;
+    const tierPref = tierVoicePreferences?.[effectiveTier] ?? tierVoicePreferences?.[tier];
+    const { voice, speed } = guidedRealtimeOutput(
+      candidate.realtimeVoice,
+      tierPref?.voice ?? '',
+      tierPref?.speed,
+    );
+    return {
+      selection: {
+        mode: 'realtime',
+        providerId: 'xd',
+        modelId: candidate.id,
+        protocol,
+        voice: voice ?? '',
+        ...(speed !== undefined ? { speed } : {}),
+      },
+      model: candidate,
+    };
+  }
   const voice =
-    candidate.providerId === 'xd' ? candidate.realtimeVoice?.defaultVoiceId ?? ''
-      : candidate.systemVoices?.[0]?.id ?? realtimeSystemVoices(protocol, candidate.id)[0]?.id ?? 'alloy';
+    candidate.systemVoices?.[0]?.id ?? realtimeSystemVoices(protocol, candidate.id)[0]?.id ?? 'alloy';
   return {
     selection: {
       mode: 'realtime',
@@ -429,7 +529,12 @@ export function resolveEffectiveVoiceCallConfig(input: {
       : null;
 
   const savedRealtime = legacyBotRealtime ?? globalPref.realtimeSelection;
-  const baseRealtime = resolveCatalogRealtime(savedRealtime, realtimeModels);
+  const baseRealtime = resolveCatalogRealtime(
+    savedRealtime,
+    realtimeModels,
+    globalPref.realtimeTier ?? DEFAULT_REALTIME_VOICE_TIER,
+    globalPref.realtimeTierVoicePreferences,
+  );
   const baseSpeech = resolveCatalogSpeech(
     legacyBotSpeech ?? globalPref.speechSelection,
     speechModels,

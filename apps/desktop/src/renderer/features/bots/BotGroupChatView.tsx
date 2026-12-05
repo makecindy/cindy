@@ -1,3 +1,4 @@
+import { acknowledgeVisibleGroupTaskResults } from './botGroupTaskResultRead';
 import { botTimelineDayStart } from '@cindy/maker-shared/botTimeline';
 import { beginBotGroupDetailRead, cachedBotGroupDetail, forgetBotGroupDetail, preloadBotGroupDetail } from './botGroupDetailCache';
 import { MessageViewport, type MessageViewportApi } from '@/components/chat/MessageViewport';
@@ -1045,6 +1046,9 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
     const at = latestIncomingRef.current;
     if (at > 0) markBotRead(botGroupReadKey(groupId), at);
     const current = stateRef.current;
+    if (!direct && current.kind === 'ready') {
+      acknowledgeVisibleGroupTaskResults(current.group, readMessages.current, element);
+    }
     const latest = readMessages.current.at(-1);
     if (current.kind === 'ready' && current.group.serverUnread && latest && readRequest.current !== latest.id) {
       readRequest.current = latest.id;

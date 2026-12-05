@@ -31,7 +31,7 @@ import {
 import { useAuth } from '@/auth/AuthContext';
 import { getActiveMobileSessionRealm } from '@/config/env';
 import { Text, TextInput } from '@/components/AppText';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import {
   fontWeight,
   iconSize,
@@ -97,7 +97,7 @@ function MobileVoiceSettingsSheetContent({
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const insets = useSafeAreaInsets();
-  const { invoke, openLink } = useDeviceLink();
+  const { invoke, openLink } = useDeviceLinkActions();
   const callState = useMobileVoiceCallState();
   const billingCurrency: CindyRealtimeCurrency =
     accountGeneration >= 0 && getActiveMobileSessionRealm() === 'cn' ? 'CNY' : 'USD';
@@ -314,20 +314,32 @@ function MobileVoiceSettingsSheetContent({
 
   const formatModelTitle = useCallback(
     (model: Pick<RemoteVoiceCallModelOption, 'providerId' | 'providerName' | 'id' | 'name'>) => {
-      const alias = isCindyGatewayAlias(model.providerId, model.id);
-      if (alias === 'standard') return t('message.voiceCall.settings.cindyStandard');
-      if (alias === 'pro') return t('message.voiceCall.settings.cindyPro');
       const provider =
         model.providerId === 'xd'
           ? t('message.voiceCall.settings.cindyProvider')
           : model.providerName;
-      return [model.name, provider].filter(Boolean).join(' · ');
+      const trimmedName = model.name?.trim();
+      const alias = isCindyGatewayAlias(model.providerId, model.id);
+      const genericAliasName =
+        !trimmedName ||
+        /^(?:cindy(?:\/|\s+)realtime(?:-pro|\s+pro)?)$/i.test(trimmedName);
+      if (alias && genericAliasName) {
+        return alias === 'pro'
+          ? t('message.voiceCall.settings.cindyPro')
+          : t('message.voiceCall.settings.cindyStandard');
+      }
+      return [trimmedName || model.id, provider].filter(Boolean).join(' · ');
     },
     [t],
   );
 
   const formatModelSubtitle = useCallback(
     (model: RemoteVoiceCallModelOption): string | null => {
+      if (model.estimatedPerMinute?.rangeLabel) {
+        return t('message.voiceCall.settings.estimatedPerMinute', {
+          price: model.estimatedPerMinute.rangeLabel,
+        });
+      }
       const alias = isCindyGatewayAlias(model.providerId, model.id);
       if (alias === 'standard') {
         return t('message.voiceCall.settings.cindyStandardHint', {
@@ -651,6 +663,15 @@ function MobileVoiceSettingsSheetContent({
                       </Text>
                       {effectiveV2Mode === 'realtime' &&
                       (() => {
+                        if (globalRealtimeModel?.estimatedPerMinute?.rangeLabel) {
+                          return (
+                            <Text style={styles.rowSubtitle}>
+                              {t('message.voiceCall.settings.estimatedPerMinute', {
+                                price: globalRealtimeModel.estimatedPerMinute.rangeLabel,
+                              })}
+                            </Text>
+                          );
+                        }
                         const tier = getCindyRealtimeTier(
                           globalRealtimeSelection?.providerId,
                           globalRealtimeSelection?.modelId,

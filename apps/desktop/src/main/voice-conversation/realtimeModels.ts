@@ -9,11 +9,14 @@ import {
   isModelVisible,
 } from '@cindy/model-providers';
 import {
+  CINDY_REALTIME_MODEL_ID,
+  CINDY_REALTIME_PRO_MODEL_ID,
   isGeminiConversationalLiveModel,
   officialRealtimeProtocol,
   realtimeSystemVoices,
   type RealtimeVoiceModel,
   type RealtimeVoiceSelection,
+  type RealtimeVoiceTier,
   type RealtimeProtocol,
 } from '../../shared/realtimeVoice.js';
 import { voiceModelKey } from '../../shared/voiceConversation.js';
@@ -88,11 +91,21 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
       // explicit audio capabilities instead of assuming what a model ID means.
       for (const entry of deps.gatewayModels ?? []) {
         const { id } = entry;
+        const hasAudioModalities =
+          Boolean(entry.modalities?.input.includes('audio')) &&
+          Boolean(entry.modalities?.output.includes('audio'));
+        // Pre-#1894 model-access servers emit cindy/realtime and cindy/realtime-pro
+        // via realtime_aliases without a modalities field; admit only those two
+        // dedicated conversational aliases when realtimeVoiceDefaults is absent so
+        // clients never lose Realtime Voice during server rollout.
+        const legacyRealtimeAliasWithoutModalities =
+          !deps.realtimeVoiceDefaults &&
+          !entry.modalities &&
+          (id === CINDY_REALTIME_MODEL_ID || id === CINDY_REALTIME_PRO_MODEL_ID);
         if (
           entry.mode !== 'realtime' ||
           entry.availability !== 'available' ||
-          !entry.modalities?.input.includes('audio') ||
-          !entry.modalities?.output.includes('audio') ||
+          (!hasAudioModalities && !legacyRealtimeAliasWithoutModalities) ||
           deps.disabled('xd', id) ||
           (selection && (selection.agent !== undefined || selection.modelId !== id))
         ) continue;
@@ -100,6 +113,17 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
           entry,
         ) ?? undefined;
         const realtimeVoice = deps.realtimeGuide?.(id);
+        const recommendedTier: RealtimeVoiceTier | undefined = deps.realtimeVoiceDefaults
+          ? id === deps.realtimeVoiceDefaults.standard
+            ? 'standard'
+            : id === deps.realtimeVoiceDefaults.pro
+              ? 'pro'
+              : undefined
+          : id === CINDY_REALTIME_MODEL_ID
+            ? 'standard'
+            : id === CINDY_REALTIME_PRO_MODEL_ID
+              ? 'pro'
+              : undefined;
         result.push({
           model: {
             id,
@@ -108,6 +132,7 @@ function bindings(deps: SpeechCatalogDeps, selection?: RealtimeRoute) {
             providerName: provider.name,
             protocol: 'openai-realtime',
             protocolLocked: true,
+            ...(recommendedTier ? { recommendedTier } : {}),
             ...(realtimeVoice ? { realtimeVoice, systemVoices: realtimeVoice.voices } : {}),
             pickerVisible: isModelVisible(undefined, entry.defaultEnabled),
             ...(estimatedPerMinute ? { estimatedPerMinute } : {}),

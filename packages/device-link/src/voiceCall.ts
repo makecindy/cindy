@@ -58,6 +58,7 @@ export const REMOTE_VOICE_CALL_PING_INTERVAL_MS = 15_000;
 /** Host watchdog timeout when no uplink audio, control frame, or ping arrives from the controller. */
 export const REMOTE_VOICE_CALL_IDLE_TIMEOUT_MS = 45_000;
 /** Mobile invoke timeout budgets for remote voice call operations. */
+export const REMOTE_REPLY_SEGMENT_TIMEOUT_MS = 45_000;
 export const REMOTE_VOICE_CALL_START_TIMEOUT_MS = 30_000;
 export const REMOTE_VOICE_CALL_AUDIO_TIMEOUT_MS = 8_000;
 
@@ -66,6 +67,11 @@ export const REMOTE_CINDY_REALTIME_MODEL_ID = 'cindy/realtime';
 export const REMOTE_CINDY_REALTIME_PRO_MODEL_ID = 'cindy/realtime-pro';
 
 export type RemoteVoiceCallMode = 'realtime' | 'speech';
+export type RemoteVoiceCallRealtimeTier = 'standard' | 'pro';
+export type RemoteVoiceCallTierVoicePreference = {
+  voice?: string;
+  speed?: number;
+};
 
 export type RemoteVoiceCallProtocol =
   | 'openai-realtime'
@@ -104,6 +110,8 @@ export type RemoteVoiceCallModelOption = {
   protocol?: RemoteVoiceCallProtocol;
   protocolLocked: boolean;
   pickerVisible?: boolean;
+  /** Append-only server-recommended tier (`standard` / `pro`) for Cindy AI Gateway models. */
+  recommendedTier?: RemoteVoiceCallRealtimeTier;
   systemVoices: RemoteVoiceCallVoiceOption[];
   /** On guide-aware hosts, null means the model uses the server's default settings. */
   realtimeVoice?: { defaultVoiceId: string; speed?: { min: number; max: number; default: number } } | null;
@@ -165,6 +173,12 @@ export type RemoteVoiceCallSettingsResult = {
   speechModels?: RemoteVoiceCallSpeechModelOption[];
   globalMode?: RemoteVoiceCallMode;
   globalModeCustomized?: boolean;
+  /** Append-only v3 fields for server-switchable 2-tier realtime defaults + custom mode. */
+  globalRealtimeTier?: RemoteVoiceCallRealtimeTier;
+  globalRealtimeTierCustomized?: boolean;
+  globalRealtimeTierVoicePreferences?: Partial<
+    Record<RemoteVoiceCallRealtimeTier, RemoteVoiceCallTierVoicePreference>
+  >;
   globalRealtimeSelection?: RemoteVoiceCallSelection | null;
   globalSpeechSelection?: RemoteVoiceCallSpeechSelection | null;
   resolvedSpeechDefault?: RemoteVoiceCallSpeechSelection | null;
@@ -221,12 +235,16 @@ export type RemoteVoiceCallRequest =
       op: 'set-settings';
       scope: 'global';
       mode?: RemoteVoiceCallMode | null;
+      realtimeTier?: RemoteVoiceCallRealtimeTier | null;
+      realtimeTierVoice?: RemoteVoiceCallTierVoicePreference | null;
       realtimeSelection?: RemoteVoiceCallSelection | null;
       speechSelection?: RemoteVoiceCallSpeechSelection | null;
       sentencePlayback?: boolean | null;
       openingGreeting?: boolean | null;
       playInteractionSound?: boolean;
     }
+  | { op: 'open-reply'; callId: string; sessionId: string; botId?: string; messageId: string }
+  | { op: 'read-segment'; callId: string; index: number }
   | {
       op: 'start';
       callId: string;
@@ -281,6 +299,7 @@ export type RemoteVoiceCallUnavailableReason =
   | 'changing_account';
 
 export type RemoteVoiceCallProbeResult = {
+  readAloud?: boolean;
   available: boolean;
   reason?: RemoteVoiceCallUnavailableReason;
   mode?: RemoteVoiceCallMode;
@@ -363,7 +382,38 @@ const VALID_SPEECH_PROTOCOLS = new Set<string>([
   'dashscope-tts',
 ]);
 const VALID_VOICE_MODES = new Set<string>(['realtime', 'speech']);
+const VALID_REALTIME_TIERS = new Set<string>(['standard', 'pro']);
 const VALID_VOICE_AGENTS = new Set<string>(['claude-code', 'codex', 'pi']);
+
+function parseRemoteTierVoicePreference(raw: unknown): RemoteVoiceCallTierVoicePreference | null {
+  if (!isPlainRecord(raw)) return null;
+  for (const key of Object.keys(raw)) {
+    if (key !== 'voice' && key !== 'speed') return null;
+  }
+  let voice: string | undefined;
+  if (raw.voice !== undefined) {
+    const parsed = parseRemoteVoiceId(raw.voice);
+    if (!parsed) return null;
+    voice = parsed;
+  }
+  let speed: number | undefined;
+  if (raw.speed !== undefined) {
+    if (
+      typeof raw.speed !== 'number' ||
+      !Number.isFinite(raw.speed) ||
+      raw.speed < 0.01 ||
+      raw.speed > 10
+    ) {
+      return null;
+    }
+    speed = raw.speed;
+  }
+  if (voice === undefined && speed === undefined) return null;
+  return {
+    ...(voice !== undefined ? { voice } : {}),
+    ...(speed !== undefined ? { speed } : {}),
+  };
+}
 
 function parseRemoteVoiceId(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 128) return null;
@@ -597,6 +647,29 @@ export function parseRemoteVoiceCallRequest(raw: unknown): RemoteVoiceCallReques
           }
           hasField = true;
         }
+        if ('realtimeTier' in raw && raw.realtimeTier !== undefined) {
+          if (raw.realtimeTier === null) {
+            result.realtimeTier = null;
+          } else if (
+            typeof raw.realtimeTier === 'string' &&
+            VALID_REALTIME_TIERS.has(raw.realtimeTier)
+          ) {
+            result.realtimeTier = raw.realtimeTier as RemoteVoiceCallRealtimeTier;
+          } else {
+            return null;
+          }
+          hasField = true;
+        }
+        if ('realtimeTierVoice' in raw && raw.realtimeTierVoice !== undefined) {
+          if (raw.realtimeTierVoice === null) {
+            result.realtimeTierVoice = null;
+          } else {
+            const parsed = parseRemoteTierVoicePreference(raw.realtimeTierVoice);
+            if (!parsed) return null;
+            result.realtimeTierVoice = parsed;
+          }
+          hasField = true;
+        }
         if ('realtimeSelection' in raw && raw.realtimeSelection !== undefined) {
           if (raw.realtimeSelection === null) {
             result.realtimeSelection = null;
@@ -657,6 +730,13 @@ export function parseRemoteVoiceCallRequest(raw: unknown): RemoteVoiceCallReques
       if (!selection) return null;
       return { op: 'set-settings', botId, selection };
     }
+    case 'read-segment': {
+      const callId = boundedNonEmptyString(raw.callId, 64);
+      const index = raw.index;
+      if (!callId || typeof index !== 'number' || !Number.isSafeInteger(index) || index < 0) return null;
+      return { op: 'read-segment', callId, index };
+    }
+    case 'open-reply':
     case 'start': {
       const callId = boundedNonEmptyString(raw.callId, 64);
       const sessionId = boundedNonEmptyString(raw.sessionId, 256);
@@ -666,6 +746,10 @@ export function parseRemoteVoiceCallRequest(raw: unknown): RemoteVoiceCallReques
         const parsed = boundedNonEmptyString(raw.botId, 256);
         if (!parsed) return null;
         botId = parsed;
+      }
+      if (raw.op === 'open-reply') {
+        const messageId = boundedNonEmptyString(raw.messageId, 256);
+        return messageId ? { op: 'open-reply', callId, sessionId, botId, messageId } : null;
       }
       const locale =
         raw.locale === undefined ? undefined : boundedNonEmptyString(raw.locale, 32) ?? undefined;

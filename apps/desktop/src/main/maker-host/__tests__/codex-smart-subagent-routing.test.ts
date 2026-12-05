@@ -1,9 +1,13 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { CatalogModel, ProviderView } from '@cindy/model-providers';
 
 import {
   buildCodexSmartModelCatalog,
   parentReasoningEffortForSmartRoute,
+  prepareCodexSmartSubagentConfig,
   selectCodexSmartSubagentCandidates,
   withParentReasoningEffort,
 } from '../codex-smart-subagent-routing';
@@ -228,6 +232,51 @@ describe('Codex smart Subagent catalog', () => {
         { providerId: 'openai', catalogModel: 'gpt-5.6-sol' },
         { providerId: 'xd', catalogModel: 'deepseek/deepseek-v4-flash' },
       ]);
+    }
+  });
+
+  it('skips rewriting the smart catalog when content is unchanged and updates it when routes change', () => {
+    const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-smart-subagent-'));
+    try {
+      fs.writeFileSync(path.join(codexHome, 'models_cache.json'), JSON.stringify(baseCatalog), 'utf8');
+      const initialProviders = [provider('xd', [model('deepseek/deepseek-v4-flash')])];
+      const first = prepareCodexSmartSubagentConfig({
+        codexHome,
+        providerViews: initialProviders,
+        allowChatGptOAuth: false,
+        catalogRevision: 1,
+      });
+      expect(first).not.toBeNull();
+      const catalogPath = first!.catalogPath;
+      const pastTime = new Date(1_700_000_000_000);
+      fs.utimesSync(catalogPath, pastTime, pastTime);
+
+      const second = prepareCodexSmartSubagentConfig({
+        codexHome,
+        providerViews: initialProviders,
+        allowChatGptOAuth: false,
+        catalogRevision: 1,
+      });
+      expect(second).toEqual(first);
+      expect(fs.statSync(catalogPath).mtimeMs).toBe(pastTime.getTime());
+
+      const updated = prepareCodexSmartSubagentConfig({
+        codexHome,
+        providerViews: [provider('xd', [model('deepseek/deepseek-v4-flash'), model('z-ai/glm-5.2')])],
+        allowChatGptOAuth: false,
+        catalogRevision: 2,
+      });
+      expect(updated?.routes.map((route) => route.catalogModel)).toEqual([
+        'deepseek/deepseek-v4-flash',
+        'z-ai/glm-5.2',
+      ]);
+      expect(fs.statSync(catalogPath).mtimeMs).toBeGreaterThan(pastTime.getTime());
+      const written = JSON.parse(fs.readFileSync(catalogPath, 'utf8')) as {
+        models: Array<{ slug: string }>;
+      };
+      expect(written.models.some((entry) => entry.slug === 'z-ai/glm-5.2')).toBe(true);
+    } finally {
+      fs.rmSync(codexHome, { recursive: true, force: true });
     }
   });
 });

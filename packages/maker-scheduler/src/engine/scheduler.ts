@@ -304,6 +304,8 @@ export interface SchedulerOptions {
   canTick?: () => boolean;
   /** Launcher-specific capabilities; omitted where all schedule paths are assembled. */
   assertScheduleAvailable?: (schedule: Schedule) => void;
+  /** Inspect loaded schedules once before automatic dispatch begins. */
+  beforeAutomaticTimers?: (active: Iterable<Schedule>) => Promise<void>;
   /** Skip definitions this launcher cannot own before changing their automatic timing. */
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   clock?: Clock;
@@ -633,6 +635,7 @@ interface ReplanWriteReceipt {
 }
 
 interface InflightAttempt extends SchedulerInflightRun {
+  completionNotificationRequested?: boolean;
   lastLongRunningLogAt?: number;
   /** 卡死判定命中并已发出 abort 的时刻；用于计算强制收回槽位的宽限。 */
   stallAbortedAt?: number;
@@ -695,6 +698,7 @@ export class Scheduler extends EventEmitter {
   private readonly captureFireContext?: () => () => void;
   private readonly canTick?: SchedulerOptions['canTick'];
   private readonly assertScheduleAvailable?: SchedulerOptions['assertScheduleAvailable'];
+  private readonly beforeAutomaticTimers?: SchedulerOptions['beforeAutomaticTimers'];
   private readonly canManageAutomaticSchedule?: SchedulerOptions['canManageAutomaticSchedule'];
   private readonly clock: Clock;
   private readonly logger?: Logger;
@@ -976,6 +980,7 @@ export class Scheduler extends EventEmitter {
     this.captureFireContext = opts.captureFireContext;
     this.canTick = opts.canTick;
     this.assertScheduleAvailable = opts.assertScheduleAvailable;
+    this.beforeAutomaticTimers = opts.beforeAutomaticTimers;
     this.canManageAutomaticSchedule = opts.canManageAutomaticSchedule;
     this.clock = opts.clock ?? { now: () => Date.now() };
     this.logger = opts.logger;
@@ -1112,6 +1117,11 @@ export class Scheduler extends EventEmitter {
         else current = { ...current, nextFireAt: next };
       }
       this.activeSchedules.set(current.id, current);
+    }
+    try {
+      await this.beforeAutomaticTimers?.(this.activeSchedules.values());
+    } catch (error) {
+      this.logger?.warn?.('scheduler: startup notice failed', error);
     }
     // 刚做完全量加载,视作一次已完成的 DB 同步。
     this.lastDbSyncAt = now;
@@ -3603,6 +3613,8 @@ export class Scheduler extends EventEmitter {
     const scheduleId = this.findInflightScheduleId(runId);
     if (!scheduleId) return false;
     this.silencedRuns.add(runId);
+    const attempt = this.inflightAttempts.get(runId);
+    if (attempt) attempt.completionNotificationRequested = false;
     const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
     if (sessionId) this.emitEvent({ type: 'silenced', scheduleId, runId, sessionId });
     return true;
@@ -3612,11 +3624,13 @@ export class Scheduler extends EventEmitter {
    * 静默运行中的单条 in-flight run 主动请求提醒用户。成功后该 run 恢复普通
    * completion 路径:success 不再自动置 readAt,runner 会按通知渠道提醒。
    */
-  notifyRun(runId: string): boolean {
+  notifyRun(runId: string, options?: { overrideProjectMute?: boolean }): boolean {
     if (!this.inflightControllers.has(runId)) return false;
     const scheduleId = this.findInflightScheduleId(runId);
     if (!scheduleId) return false;
     const wasSilenced = this.silencedRuns.delete(runId);
+    const attempt = this.inflightAttempts.get(runId);
+    if (attempt && options?.overrideProjectMute) attempt.completionNotificationRequested = true;
     if (wasSilenced) {
       const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
       if (sessionId) this.emitEvent({ type: 'notified', scheduleId, runId, sessionId });
@@ -3639,6 +3653,10 @@ export class Scheduler extends EventEmitter {
   /** run 是否被标记静默(runner 在完成通知前查询)。 */
   isRunSilenced(runId: string): boolean {
     return this.silencedRuns.has(runId);
+  }
+
+  isRunCompletionNotificationRequested(runId: string): boolean {
+    return this.inflightAttempts.get(runId)?.completionNotificationRequested === true;
   }
 
   /** run 是否为静默期内的瞬时前置检查故障(quietRunArchive 在异常出口查询)。 */

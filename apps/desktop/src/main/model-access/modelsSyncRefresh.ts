@@ -2,6 +2,7 @@ import {
   isCindyAutoModelId,
   MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
   parseListModelsResponse,
+  type RealtimeVoiceDefaults,
 } from '@cindy/model-providers';
 import type {
   ModelAccessAccountTier,
@@ -17,7 +18,12 @@ export const XD_MODELS_SYNC_PATH =
   `/api/model-access/models?schemaVersion=${MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION}` as const;
 
 export type ModelsSyncPayloadParseResult =
-  | { ok: true; models: ModelAccessGatewayModel[]; accountTier: ModelAccessAccountTier }
+  | {
+      ok: true;
+      models: ModelAccessGatewayModel[];
+      accountTier: ModelAccessAccountTier;
+      realtimeVoiceDefaults?: RealtimeVoiceDefaults;
+    }
   | { ok: false; error: string };
 
 /**
@@ -63,7 +69,14 @@ export function parseModelsSyncPayload(value: unknown): ModelsSyncPayloadParseRe
     };
   }
   const response: ModelAccessModelsResponse = parsed.value;
-  return { ok: true, models: response.models, accountTier: response.accountTier! };
+  return {
+    ok: true,
+    models: response.models,
+    accountTier: response.accountTier!,
+    ...(response.realtimeVoiceDefaults
+      ? { realtimeVoiceDefaults: response.realtimeVoiceDefaults }
+      : {}),
+  };
 }
 
 /**

@@ -8,8 +8,80 @@ export const CINDY_REALTIME_MODEL_ID = 'cindy/realtime';
 export const CINDY_REALTIME_PRO_MODEL_ID = 'cindy/realtime-pro';
 export const CINDY_TRANSCRIPTION_MODEL_ID = 'cindy/transcription';
 
+export const REALTIME_VOICE_TIERS = ['standard', 'pro'] as const;
+export type RealtimeVoiceTier = (typeof REALTIME_VOICE_TIERS)[number];
+export const DEFAULT_REALTIME_VOICE_TIER: RealtimeVoiceTier = 'standard';
+
+export type RealtimeVoiceTierVoicePreference = {
+  voice?: string;
+  speed?: number;
+};
+
+export type RealtimeVoiceTierVoicePreferences = Partial<
+  Record<RealtimeVoiceTier, RealtimeVoiceTierVoicePreference>
+>;
+
 export function isCindyRealtimeAlias(modelId: string): boolean {
   return modelId === CINDY_REALTIME_MODEL_ID || modelId === CINDY_REALTIME_PRO_MODEL_ID;
+}
+
+export function legacyCindyRealtimeAliasTier(
+  selection: Pick<RealtimeVoiceSelection, 'providerId' | 'modelId'> | null | undefined,
+): RealtimeVoiceTier | undefined {
+  if (!selection || selection.providerId !== 'xd') return undefined;
+  if (selection.modelId === CINDY_REALTIME_MODEL_ID) return 'standard';
+  if (selection.modelId === CINDY_REALTIME_PRO_MODEL_ID) return 'pro';
+  return undefined;
+}
+
+export function normalizeRealtimeVoiceTier(value: unknown): RealtimeVoiceTier | undefined {
+  return value === 'standard' || value === 'pro' ? value : undefined;
+}
+
+export function normalizeRealtimeVoiceTierVoicePreference(
+  value: unknown,
+): RealtimeVoiceTierVoicePreference | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+  const raw = value as Record<string, unknown>;
+  for (const key of Object.keys(raw)) {
+    if (key !== 'voice' && key !== 'speed') return undefined;
+  }
+  let voice: string | undefined;
+  if (raw.voice !== undefined) {
+    voice = normalizeSpeechVoiceId(raw.voice);
+    if (!voice) return undefined;
+  }
+  let speed: number | undefined;
+  if (raw.speed !== undefined) {
+    if (
+      typeof raw.speed !== 'number' ||
+      !Number.isFinite(raw.speed) ||
+      raw.speed < 0.01 ||
+      raw.speed > 10
+    ) {
+      return undefined;
+    }
+    speed = raw.speed;
+  }
+  if (voice === undefined && speed === undefined) return undefined;
+  return {
+    ...(voice !== undefined ? { voice } : {}),
+    ...(speed !== undefined ? { speed } : {}),
+  };
+}
+
+export function normalizeRealtimeTierVoicePreferences(
+  value: unknown,
+): RealtimeVoiceTierVoicePreferences {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const result: RealtimeVoiceTierVoicePreferences = {};
+  for (const tier of REALTIME_VOICE_TIERS) {
+    const entry = normalizeRealtimeVoiceTierVoicePreference(
+      (value as Record<string, unknown>)[tier],
+    );
+    if (entry) result[tier] = entry;
+  }
+  return result;
 }
 export const COMPATIBLE_REALTIME_PROTOCOLS = ['openai-realtime', 'qwen-audio-realtime'] as const;
 const REALTIME_PROTOCOLS = [...COMPATIBLE_REALTIME_PROTOCOLS, 'glm-realtime', 'gemini-live'] as const;
@@ -66,6 +138,8 @@ export type RealtimeVoiceModel = {
   protocol?: RealtimeProtocol;
   protocolLocked: boolean;
   pickerVisible?: boolean;
+  /** Server-recommended tier (`standard` / `pro`) when backed by Cindy AI Gateway. */
+  recommendedTier?: RealtimeVoiceTier;
   systemVoices?: SpeechVoice[];
   realtimeVoice?: RealtimeVoiceGuide;
   hasCustomVoiceCatalog?: boolean;
@@ -135,6 +209,49 @@ export function normalizeRealtimeVoicePreferences(
       const selection = normalizeRealtimeVoiceSelection(raw);
       return id.trim() && id.length <= 256 && selection ? [[id, selection]] : [];
     }),
+  );
+}
+
+/** Find the Cindy AI model currently designated for a recommended tier (`standard` / `pro`). */
+export function findRecommendedRealtimeTierModel(
+  models: readonly RealtimeVoiceModel[],
+  tier: RealtimeVoiceTier,
+): RealtimeVoiceModel | undefined {
+  const tagged =
+    models.find(
+      (m) =>
+        m.providerId === 'xd' &&
+        m.recommendedTier === tier &&
+        m.pickerVisible !== false &&
+        m.protocol !== undefined,
+    ) ??
+    models.find(
+      (m) => m.providerId === 'xd' && m.recommendedTier === tier && m.protocol !== undefined,
+    );
+  if (tagged) return tagged;
+  const legacyAliasId = tier === 'pro' ? CINDY_REALTIME_PRO_MODEL_ID : CINDY_REALTIME_MODEL_ID;
+  return models.find(
+    (m) => m.providerId === 'xd' && m.id === legacyAliasId && m.protocol !== undefined,
+  );
+}
+
+/**
+ * Resolve the effective default realtime model for a recommended tier, falling back
+ * gracefully if Pro is temporarily absent or if only BYOK models are configured.
+ */
+export function resolveDefaultRealtimeModel(
+  models: readonly RealtimeVoiceModel[],
+  tier: RealtimeVoiceTier = DEFAULT_REALTIME_VOICE_TIER,
+): RealtimeVoiceModel | undefined {
+  const direct = findRecommendedRealtimeTierModel(models, tier);
+  if (direct) return direct;
+  if (tier === 'pro') {
+    const standard = findRecommendedRealtimeTierModel(models, 'standard');
+    if (standard) return standard;
+  }
+  return (
+    models.find((m) => m.providerId === 'xd' && m.pickerVisible !== false && m.protocol !== undefined) ??
+    models.find((m) => m.pickerVisible !== false && m.protocol !== undefined)
   );
 }
 

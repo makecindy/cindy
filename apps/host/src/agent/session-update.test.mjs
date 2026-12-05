@@ -1058,6 +1058,42 @@ test('task snooze: the Host update saves, rejects and clears the date like the d
   });
 });
 
+// §3.2 DB: 2026-12-05 user decision, inbox Done is the only thing that settles a task that stays open.
+// - Production entry: /api/sessions/update with { inboxHandled: activityAt }, what desktop and phone send.
+// - Gap: this entry rejected the flag, so Done on a Node Host task could never leave Pending.
+// - Minimal failing input: retry an earlier activity timestamp after lastActivityAt changes.
+// - Contract: the Host stamps its own clock (no controller skew), publishes inboxHandledAt rather than
+//   the request flag, leaves updatedAt alone (the sidebar order), and writes nothing for invalid input.
+test('inbox Done: the Host update stamps its own time and publishes it instead of the flag', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const id = 'handled-task';
+  await f.task(id);
+  await f.database.drizzle.update(sessions).set({ updatedAt: 1, lastActivityAt: 2 }).where(eq(sessions.id, id));
+  const invoke = createHostService({ updateSession: lockSessionRoute(f.update) });
+  const update = patch => invoke('/api/sessions/update', { sessionId: id, patch });
+  const before = Date.now();
+  const inboxHandled = new Date(2).toISOString();
+  const { status, body: saved } = await update({ inboxHandled });
+  assert.equal(status, 200);
+  const row = await f.row(id);
+  assert.ok(row.inboxHandledAt >= before && row.inboxHandledAt <= Date.now());
+  assert.equal(saved.inboxHandledAt, new Date(row.inboxHandledAt).toISOString());
+  assert.equal(row.updatedAt, 1);
+  assert.deepEqual(movedEvents(f, id).at(-1).patch, { inboxHandledAt: saved.inboxHandledAt });
+
+  const pushes = f.events.length;
+  await f.database.drizzle.update(sessions).set({ lastActivityAt: 3 }).where(eq(sessions.id, id));
+  await assert.rejects(update({ inboxHandled }), { code: 'PRECONDITION_FAILED' });
+  for (const invalid of [false, 1, 'yes']) {
+    await assert.rejects(update({ title: 'Do not apply', inboxHandled: invalid }), {
+      code: 'INVALID_PARAMS',
+      message: '[INVALID_PARAMS] inboxHandled requires a standalone activity timestamp or null',
+    });
+  }
+  assert.deepEqual(await f.row(id), { ...row, lastActivityAt: 3 });
+  assert.equal(f.events.length, pushes);
+});
+
 // df520e3564: a send in an unregistered directory must neither add a project nor push a project refresh.
 // The existing fixture covered recency and owner checks, but not the registered/unregistered boundary.
 test('send: only a registered project becomes recent and is announced; an unchanged stamp or another owner announces nothing', { timeout: 30_000 }, async t => {

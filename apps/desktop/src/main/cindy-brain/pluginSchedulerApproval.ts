@@ -50,30 +50,36 @@ export function withPluginSchedulerApproval(id: string, ports: PluginHostToolPor
     } finally { await runtime.close(); }
   };
   const check = async (server: string, tool: string, args: Record<string, unknown>, assertCurrent: () => void): Promise<ScheduleMutationGuard | undefined> => {
-    if (server !== 'cindy_scheduler' || !noNode()) return;
+    if (server !== 'cindy_scheduler') return;
+    const isDirectShellMutation = tool === 'schedule_set_pre_run_hook'
+      || ((tool === 'schedule_create' || tool === 'schedule_update') && hasShell(args));
+    const needsStoredScheduleCheck = tool === 'schedule_update' || tool === 'schedule_run_now' || tool === 'schedule_resume';
+    if (!isDirectShellMutation && !needsStoredScheduleCheck) return;
+    if (!noNode()) return;
     assertCurrent();
-    if (tool === 'schedule_set_pre_run_hook'
-      || ((tool === 'schedule_create' || tool === 'schedule_update') && hasShell(args)))
-      throw new Error('UNSUPPORTED_CAPABILITY');
+    if (isDirectShellMutation) throw new Error('UNSUPPORTED_CAPABILITY');
     // Any update can reactivate an expired schedule (e.g. recurring: true).
     // Inspect the stored definition through the existing shared read handler.
-    if (tool === 'schedule_update' || tool === 'schedule_run_now' || tool === 'schedule_resume') {
-      const schedule = await readSchedule(args, assertCurrent);
-      assertCurrent();
-      if (hasShell(schedule)) throw new Error('UNSUPPORTED_CAPABILITY');
-      return schedule as unknown as ScheduleMutationGuard;
-    }
+    const schedule = await readSchedule(args, assertCurrent);
+    assertCurrent();
+    if (hasShell(schedule)) throw new Error('UNSUPPORTED_CAPABILITY');
+    return schedule as unknown as ScheduleMutationGuard;
   };
   return {
     ...ports,
-    createRuntime: (server, identity) => {
+    createRuntime: (server, identity, revision) => {
       caller = identity;
-      const runtime = ports.createRuntime(server, identity);
-      if (!runtime) return null;
+      const runtime = ports.createRuntime(server, identity, revision);
+      if (!runtime || server !== 'cindy_scheduler') return runtime;
       return { ...runtime, call: async (tool, args, signal) => {
+        const input = args ?? {};
+        const isDirectShellMutation = tool === 'schedule_set_pre_run_hook'
+          || ((tool === 'schedule_create' || tool === 'schedule_update') && hasShell(input));
+        const needsStoredScheduleCheck = tool === 'schedule_update' || tool === 'schedule_run_now' || tool === 'schedule_resume';
+        if (!isDirectShellMutation && !needsStoredScheduleCheck) return runtime.call(tool, args, signal);
         const current = getPluginHostToolCaller();
         if (!current) throw new Error('PERMISSION_DENIED');
-        const scheduleGuard = await check(server, tool, args ?? {}, current.assertCurrent);
+        const scheduleGuard = await check(server, tool, input, current.assertCurrent);
         if (!scheduleGuard) return runtime.call(tool, args, signal);
         return runPluginHostToolCall({ ...current, scheduleGuard }, () => runtime.call(tool, args, signal));
       } };

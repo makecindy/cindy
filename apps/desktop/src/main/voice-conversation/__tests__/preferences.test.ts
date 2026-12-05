@@ -9,6 +9,7 @@ import {
   updateCompanionVoicePreference,
   updateGlobalOpeningGreeting,
   updateGlobalRealtimePreference,
+  updateGlobalRealtimeTierPreference,
   updateGlobalVoiceMode,
   updateRealtimeVoicePreference,
   updateSentencePlaybackPreference,
@@ -463,4 +464,134 @@ it('preserves colon-qualified global selections and companion overrides after re
   }).selection).toMatchObject({ modelId: 'example/realtime:one' });
   expect(resolveEffectiveVoiceCallConfig({ ...config, botId: 'buddy' }).selection)
     .toEqual({ ...selection, voice: 'oak' });
+});
+
+it('persists server-switchable realtime tiers without snapshotting modelId and degrades voices safely across vendor upgrades', () => {
+  const qwenGuide = {
+    voices: [
+      { id: 'longanqian_v3.1', name: 'longanqian_v3.1' },
+      { id: 'Cherry', name: 'Cherry' },
+    ],
+    defaultVoiceId: 'longanqian_v3.1',
+    tools: { supported: true },
+    inputTranscription: { supported: false },
+  };
+  const openaiGuide = {
+    voices: [
+      { id: 'marin', name: 'marin' },
+      { id: 'cedar', name: 'cedar' },
+    ],
+    defaultVoiceId: 'marin',
+    speed: { min: 0.25, max: 1.5, default: 1.1 },
+    tools: { supported: true },
+    inputTranscription: { supported: false },
+  };
+  const qwenFlash: RealtimeVoiceModel = {
+    id: 'qwen-audio-3.1-realtime-flash',
+    name: 'Qwen 3.1 Flash',
+    providerId: 'xd',
+    providerName: 'Cindy AI',
+    protocol: 'openai-realtime',
+    protocolLocked: true,
+    recommendedTier: 'standard',
+    realtimeVoice: qwenGuide,
+  };
+  const qwenPlus: RealtimeVoiceModel = {
+    id: 'qwen-audio-3.1-realtime-plus',
+    name: 'Qwen 3.1 Plus',
+    providerId: 'xd',
+    providerName: 'Cindy AI',
+    protocol: 'openai-realtime',
+    protocolLocked: true,
+    recommendedTier: 'pro',
+    realtimeVoice: qwenGuide,
+  };
+  const qwenNextPlus: RealtimeVoiceModel = {
+    ...qwenPlus,
+    id: 'qwen-audio-3.2-realtime-plus',
+    name: 'Qwen 3.2 Plus',
+  };
+  const gptPro: RealtimeVoiceModel = {
+    id: 'gpt-realtime-2.1',
+    name: 'GPT Realtime 2.1',
+    providerId: 'xd',
+    providerName: 'Cindy AI',
+    protocol: 'openai-realtime',
+    protocolLocked: true,
+    recommendedTier: 'pro',
+    realtimeVoice: openaiGuide,
+  };
+
+  // Selecting Pro + a custom voice stores ONLY tier pointer & per-tier voice (never modelId).
+  let settings = normalizeVoiceInputSettings({});
+  settings = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimeTierPreference(settings, 'pro', { voice: 'Cherry' }),
+  });
+  expect(settings.defaultRealtimeTier).toBe('pro');
+  expect(settings.defaultRealtimeSelection).toBeUndefined();
+  expect(settings.realtimeTierVoicePreferences).toEqual({ pro: { voice: 'Cherry' } });
+
+  // Resolves to current Pro model with preferred voice.
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings,
+      realtimeModels: [qwenFlash, qwenPlus],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: 'qwen-audio-3.1-realtime-plus', voice: 'Cherry' });
+
+  // Same-vendor server upgrade automatically reaches user and preserves chosen voice.
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings,
+      realtimeModels: [qwenFlash, qwenNextPlus],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: 'qwen-audio-3.2-realtime-plus', voice: 'Cherry' });
+
+  // Cross-vendor server upgrade falls back safely to the new model's defaultVoiceId & default speed.
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings,
+      realtimeModels: [qwenFlash, gptPro],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: 'gpt-realtime-2.1', voice: 'marin', speed: 1.1 });
+
+  // Switching back to Standard clears defaultRealtimeTier override (standard IS the default).
+  settings = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimeTierPreference(settings, 'standard'),
+  });
+  expect(settings.defaultRealtimeTier).toBeUndefined();
+  expect(globalVoicePreference(settings)).toMatchObject({
+    realtimeTier: 'standard',
+    realtimeTierCustomized: false,
+    realtimeSelection: null,
+  });
+
+  // Legacy cindy/realtime-pro selection seamlessly maps onto Pro tier without failing when alias retires.
+  const legacySettings = normalizeVoiceInputSettings({
+    defaultRealtimeSelection: {
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime-pro',
+      protocol: 'openai-realtime',
+      voice: 'Cherry',
+    },
+  });
+  expect(globalVoicePreference(legacySettings)).toMatchObject({
+    realtimeTier: 'pro',
+    realtimeTierCustomized: true,
+    realtimeSelection: null,
+    realtimeTierVoicePreferences: { pro: { voice: 'Cherry' } },
+  });
+  expect(
+    resolveEffectiveVoiceCallConfig({
+      settings: legacySettings,
+      realtimeModels: [qwenFlash, qwenPlus],
+      speechModels: [],
+    }).realtimeSelection,
+  ).toMatchObject({ modelId: 'qwen-audio-3.1-realtime-plus', voice: 'Cherry' });
 });

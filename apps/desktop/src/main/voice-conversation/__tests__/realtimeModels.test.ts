@@ -306,6 +306,7 @@ it('requires catalog entries before listing or dialing gateway routes', () => {
       providerName: 'Cindy AI',
       protocol: 'openai-realtime',
       protocolLocked: true,
+      recommendedTier: 'standard',
       pickerVisible: true,
     },
     {
@@ -315,6 +316,7 @@ it('requires catalog entries before listing or dialing gateway routes', () => {
       providerName: 'Cindy AI',
       protocol: 'openai-realtime',
       protocolLocked: true,
+      recommendedTier: 'pro',
       pickerVisible: true,
     },
   ]);
@@ -412,6 +414,19 @@ it('admits a new Gateway model ID without a client update and excludes ineligibl
       providerId: 'xd', modelId, protocol: 'openai-realtime',
     })).toThrow('realtime_model_unavailable');
   }
+
+  // Backward compatibility: pre-#1894 model-access servers emit cindy/realtime*
+  // without modalities or realtimeVoiceDefaults; admit them without admitting
+  // arbitrary missing-modalities realtime rows (such as ASR models).
+  deps.gatewayModels = [
+    { ...gatewayRow(CINDY_REALTIME_MODEL_ID, 'Cindy Realtime'), modalities: undefined },
+    { ...gatewayRow(CINDY_REALTIME_PRO_MODEL_ID, 'Cindy Realtime Pro'), modalities: undefined },
+    { ...gatewayRow('qwen3-asr-flash-realtime'), modalities: undefined },
+  ];
+  expect(realtimeModels(deps).map((m) => [m.id, m.recommendedTier])).toEqual([
+    [CINDY_REALTIME_MODEL_ID, 'standard'],
+    [CINDY_REALTIME_PRO_MODEL_ID, 'pro'],
+  ]);
 });
 
 // Unit: the V5 catalog, single-guide fetch and dial resolver must keep the

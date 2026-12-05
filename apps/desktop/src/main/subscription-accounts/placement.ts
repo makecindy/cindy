@@ -15,6 +15,7 @@ import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
+import { isGeneratedSubscriptionProviderName } from '../../shared/subscriptionProviderName.js';
 import { knownRouteStrategy, type RouteStrategy } from '../../shared/routeStrategy.js';
 import { apiKeyMemberForConnection, apiKeyPoolMember, apiKeyPoolMembers } from './apiKeyMembers.js';
 import {
@@ -388,13 +389,22 @@ export async function deleteCreatedSubscriptionProvider(providerId: string): Pro
 }
 
 /** Rename a created provider's default name (display overrides still apply on top). */
-export async function renameCreatedSubscriptionProvider(providerId: string, name: string): Promise<void> {
+export async function renameCreatedSubscriptionProvider(
+  providerId: string,
+  name: string,
+  options?: { onlyIfGenerated?: boolean; identities?: readonly (string | undefined)[] },
+): Promise<void> {
   const owner = activeOwnerScopeKey();
   await file.updateAtomic(({ value }) => {
     assertOwner(owner);
     const current = value.providers?.[providerId];
     if (!current) return {};
-    return { providers: { ...value.providers, [providerId]: { ...current, name: name.trim().slice(0, MAX_PROVIDER_NAME) || current.name } } };
+    const nextName = name.trim().slice(0, MAX_PROVIDER_NAME) || current.name;
+    if (nextName === current.name) return {};
+    if (options?.onlyIfGenerated && !isGeneratedSubscriptionProviderName(current.name, options.identities)) {
+      return {};
+    }
+    return { providers: { ...value.providers, [providerId]: { ...current, name: nextName } } };
   });
 }
 

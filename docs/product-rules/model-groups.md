@@ -189,6 +189,11 @@
   与本机其他供应商、自己的其他电脑以及别人分享来的来源平级排在同一张「可用的来源」列表中——用户可以逐个开关、排序、设权重，
   直接决定哪个账号／供应商／设备／被共享来源参与或排除出这套路由；点击「试一下」与真正派发时都直接命中单个真实来源
   （并把任务固定到选中的账号槽位，且不再交由旧电脑组二次选路），不出现被包裹的内层 auto。
+  **「可用的来源」账号命名与层级（2026-12-05 用户裁决）**：拆平账号与单账号订阅来源在「可用的来源」行内以账号为主标题
+  （优先显示用户给账号起的备注名 `account.label`，其次登录邮箱），不再把自动生成的供应商旧邮箱拼成 `OpenAI · A · A` 或
+  `OpenAI · A · B`；来源容器名与补充信息（如备注名下的原始邮箱、自定义供应商池名、跨品牌容器名或远端电脑名）弱化到副标题，
+  与当前路由同名的默认品牌前缀在副标题里省略去噪。下拉选择器、无障碍名称、「试一下」与切源说明仍输出去重后的完整单行
+  `品牌/容器 · 账号`（共享工具 `shared/subscriptionProviderName.ts`）。
   合并后的插件引擎路由同样收在模型选择器的「智能路由」二级菜单里，插件引擎本身照常保留在模型选择器左栏独立占格（直选 = 只用该引擎，进「智能路由」选 = 走合并路由）。
   账号来源的约束（2026-11-28 review）：是否拆开看账号池里有几个账号，不看几个没暂停——暂停其中一个后剩下那个仍是同一个账号来源，
   用户在它上面的开关、权重与顺序照样生效。经路由落到某个账号的任务只在这个账号上启动；它用不了时启动失败、由路由换到下一个来源，
@@ -280,13 +285,15 @@
   第二种画法）。本机来源是几台电脑合成的组时，每台电脑上的账号直接接在这个来源后面，不在本机的账号第二行写它在哪台电脑；读不到账号的
   那台电脑（离线、版本较旧、别人分享来的）在账号那一列占一格、写电脑的名字，同一台上分享来的几个账号各画一格；本机只有一个账号时
   那一格写「本机」和这个账号的余额。组里暂停的电脑，连到它那几个账号的线画虚线。组这一格的余额是它后面各格的平均。
-  **自己的另一台电脑上的账号也画出来**（2026-11-30 用户要求：共享的电脑下也要看得到对应的账号）：路由里用到的自己另一台电脑上的
-  供应商，以及本机电脑组里的别的电脑，后面接着画那台电脑上这个供应商的账号——那里只有一个账号也画，用户要看的就是它登的是哪个。
+  **自己的另一台电脑上的账号也画出来**（2026-11-30 用户要求：共享的电脑下也要看得到对应的账号；2026-12-04 补齐插件引擎）：路由里用到的自己另一台电脑上的
+  供应商（含声明了账号的插件引擎），以及本机电脑组里的别的电脑，后面接着画那台电脑上这个供应商的账号——那里只有一个账号也画，用户要看的就是它登的是哪个。
   账号经账号管理通道读（只对本机和同账号电脑开放，电脑组页同一个接口），不对别人的分享开放；那台电脑离线、版本较旧没有这个接口
-  时读不到，仍只画到那台电脑。**同一个登录整张图只画一格**：另一台电脑上的账号与本机某个账号是同一个登录（宿主核实过的账号指纹相同，
+  或插件引擎未声明账号时读不到，仍只画到那台电脑。**同一个登录整张图只画一格**：另一台电脑上的账号与本机某个账号是同一个登录（宿主核实过的账号指纹相同，
   也就是同一份配额）时，线连到本机那一格；两台别的电脑上是同一个登录时共用一格；只在别的电脑上有的登录单独一格，第二行写它在哪台电脑。
+  同一个插件引擎登录以同一额度窗口最新的读数为准；某台电脑没读到的窗口可用另一台的读数补齐，账号格与按模型计算的余额共用这份读数。
+  同名窗口的重置时间不同则分别保留；同一快照中完全同描述的多行不做逐条配对，保留一个快照中报告最全的一组，组内条数相同时以更新的为准。
   读取次数：每个（电脑 × 供应商）打开页面时读一次，那台电脑推来这个供应商的账号变化、或它从离线回到在线时再读，同一目标两次之间
-  至少隔 15 秒，不轮询、失败不重试；窗口不在前台时不读，一张图最多读 12 个目标。插件引擎在别的电脑上的账号暂不读。
+  至少隔 15 秒，不轮询、失败不重试；窗口不在前台时不读，一张图最多读 12 个目标。
   **别人分享来的来源画不记名的账号**（2026-11-30 用户裁决：可以画出来）：对方的账号是谁读不到，也不该读到——账号管理通道不对分享开放，
   分享带过来的只有对方打开「查看剩余额度」后的额度（各窗口剩多少、多久后重置），没有邮箱或账号名。对方有两个以上账号时，
   这个来源后面画「账号 1」「账号 2」各一格（第二行写是谁的分享），各写各的余额，来源那一格写它们的平均；对方只有一个账号时
@@ -668,8 +675,8 @@
 | 定时任务与自动化 | 每次运行新建任务时（含启用 `sessions.dispatch` 的脚本自动化经协议新建任务时），新建任务按模式选来源，额度与时段按那一刻算；发到已有任务（含持续任务第二次起）时按那个任务自己的模式走：平时按 §4.4 持续托管，撞配额或故障时由任务层接替。存下的具体模型只在模式已删除或里面都用不了时沿用。改了具体模型或运行位置却没提模式的编辑（旧版手机、只认识具体模型的工具）一并去掉模式。插件引擎任务不按模式选（已实现） |
 | IM 默认模型、飞书群覆盖与云端 IM 设置 | 桌面端与云端设置页均可选智能路由；每条新的 IM 对话开始时按路由选路并绑定持续托管，旧渠道配置自动兼容（已实现） |
 | 工作区 Hook 偏好 | 工作区偏好支持配置智能路由；每次据此建任务时按路由选路并绑定持续托管（已实现） |
-| 协同模式 | 桌面和手机新建 Lead、手动创建首个或追加 Worker，以及 Agent 侧 `create_worker` / `create_workers` / `set_worker_runtime` 均可传 `model_group`（`list_available_models` 返回本机 `model_groups[]`）；选路在建任务或切路线时完成并持续托管，仅调整 `effort` / `fast` 不解除模型组托管并记录任务级推理强度（`taskEffort`）。旧电脑沿用具体模型选择（已实现） |
-| 跨任务派发（`send_to_session`） | 本机新建任务支持显式 `model_group`（与具体路线参数互斥；不可用时 fail-closed 返回 `PROVIDER_ROUTE_UNAVAILABLE`），省略且未覆盖 `agent_kind` / `model` / `provider_id` / `provider_device_id` 时自动继承来源任务的本机模型组并绑定持续托管（已实现） |
+| 协同模式 | 桌面和手机新建 Lead、手动创建首个或追加 Worker，以及 Agent 侧 `create_worker` / `create_workers` / `set_worker_runtime` 均可传 `model_group`（含跨电脑 `execution_device_id` + `model_group`，由执行电脑按自身路由解析；`list_available_models` 同层优先返回 `custom_routes[]` 与 `merged_provider_routes[]` 并保留 `model_groups[]` 兼容字段）；选路在建任务或切路线时完成并持续托管，仅调整 `effort` / `fast` 不解除模型组托管并记录任务级推理强度（`taskEffort`）。旧电脑沿用具体模型选择（已实现） |
+| 跨任务派发（`send_to_session`）与任务运行时控制 | 本机与跨电脑新建任务均支持显式 `model_group`（跨电脑由 `ordinaryCreateModelGroup: 1` 能力位门控；与具体路线参数互斥，不可用时 fail-closed 返回 `PROVIDER_ROUTE_UNAVAILABLE`），本机省略且未覆盖具体路线参数时自动继承来源任务的本机模型组；进行中任务的 `set_session_runtime` 支持本机与跨电脑（`sessionControlModelGroup: 1`）按 `model_group` 切换并绑定持续托管，`get_session_runtime` / `get_task_digest` 返回当前生效的 `model_group`（对共享任务访客隐藏）（已实现） |
 | 子代理模型设置 | Claude Code 那一格可以选一条自己排的路由（已实现，见 §6.4）：子代理跑在父任务的来源上，所以每次起 Claude Code 时用路由里与父任务同一个供应商的成员（按路由此刻会选的先后）；父任务的供应商不在路由里时不注入，用 Claude Code 自己的默认。Codex 子代理照旧走原生或智能调配 |
 | 插件任务偏好、单次模型固定、插件挑模型的弹窗与定时草稿 | 桌面端与移动端插件选择器均可选智能路由与合并供应商路由；落盘与回传严格保留旧版 6 字段具体模型兜底并附带可选 `modelGroup` 字段，旧插件免重装免重授权即可工作。碰到插件基座，合并前需维护者明确 Approve（[插件安全规则](../dev-rules/plugin-security-and-authoring.md)）（已实现） |
 | Node Host 无界面服务与网页端 | 复用纯 Node 核心（`runtimeCore` / `handlersCore` / `sessionStart` / `applyTurnRouting` / `auxiliaryRouteRefsCore`），通过共享契约通道暴露给网页端与 Electron Client Mode，并支持发前持续托管、故障接替、辅助模型与子代理展开（已实现） |
@@ -689,6 +696,25 @@ Subagent、辅助模型与伙伴的模型设置都在智能路由页下方直接
   路由删掉后这一格显示「已删除的路由」，执行时跳过。Node Host 没有智能路由，这种设置在那里展开为空。
 - **伙伴**：上面是「伙伴默认模型」，下面列出单独设置了模型的本机伙伴，可从下拉里给跟随默认的伙伴单独设一个；存下的形状与
   以前伙伴页相同（`botModelChainPatch`）。其他电脑上的伙伴按电脑各占一行，点开进入那台电脑的伙伴模型页，模型在那台电脑的目录里选。
+
+### 6.5 自定义路由说明与 AI 同层优先发现（2026-12-02 用户裁决，已实现）
+
+目标是用户在聊天里可以直接对 Agent 说「把模型换成专家」「找苦工去做什么事」「把默认模型换成专家」等自然语言，
+Agent 在查看可用模型时就能**与具体模型同层、且优先看到**用户的自定义路由与使用说明，并直接按 `model_group` 完成切换或派活（不向普通聊天全局注入额外的系统提示词块，避免污染无关对话上下文）：
+
+- **使用说明（`note`）与详情页精简**：仅用户自建路由（`!parent`）支持可选 `note`（最长 300 字符，去控制字符），按供应商合并路由（`parent`）不携带 `note`。
+  桌面端路由详情页支持点击顶栏标题直接原地改名（去掉卡片内重复的「名字」行）；新建空路由（0 来源）时顶部保留「路由类型」双选卡引导，
+  已有来源的编辑态将其收成页头右侧紧凑类型下拉，让「用途说明」（失焦或 Cmd/Ctrl+Enter 提交，摘要行同步显示）与「可以用的来源」直接进入第一屏；
+  桌面端新建/任务模型选择器展示并支持按 `note` 关键词搜索；移动端通过 `model-groups:get` 透传并在路由副标题里展示。
+- **AI 同层优先发现**：纯共享模块 `main/model-groups/aiDiscovery.ts`（Desktop 与 Node Host 共用）将未隐藏路由拆分为：
+  - `custom_routes` / `customRoutes`（排在所有可用模型回包的最前面，附 `selection_guidance`）：含 `id`、`name`、`note`、去重后的脱敏模型展示名列表（仅模型简称，不暴露供应商名、邮箱、账号 ID 或设备名）、`effort`、`strategy`、`sources`、`available`。
+  - `merged_provider_routes` / `mergedProviderRoutes`（单独列出，不与自定义路由混在一起）；保留扁平 `model_groups` 兼容旧调用方。
+  - 覆盖 `list_available_models`（含 `agent="acp"` 与远程 Lead 场景）、`schedule_list_models`、以及 `get_app_default_model` / `update_teammate_profile` 模型候选列表（自定义路由以 `model-group:<routeId>` 置顶）。
+- **AI 全控制面切路由与说明管理**：
+  - 当前/任意任务切换：`set_session_runtime(model_group)`（与具体模型参数互斥，可叠加 `effort` / `fast` / `permission_mode`，支持本机、Node Host 与跨电脑）；`get_session_runtime`（`route_source.model_group`）与 `get_task_digest`（`current_route.model_group`，共享任务访客隐藏）读回当前托管路由。
+  - 全局默认模型与伙伴：`set_app_default_model`、`update_teammate_profile` 接受 `model-group:<routeId>`（写入新任务草稿 `modelGroup` 与伙伴链）。在这两个入口选择自定义路由时必须省略 `effort`，沿用路由及来源的配置；具体型号仍可指定档位，单个任务仍可单独调档。`get_teammate_state` 返回 `modelGroupName`。
+  - 跨电脑派活：`create_worker` / `create_workers` 支持 `execution_device_id` + `model_group`，`send_to_session` 支持 `device` + `model_group`；两者均由目标电脑按其自身路由解析。
+  - AI 管理说明：`cindy_helper` `settings` 分类提供 `manage_custom_routes`（`action: "list" | "setNote"`，走任务实效性闸 `assertTaskActionCurrent()` 并仅限本机，支持读写自定义路由 `note`；增删路由与改成员仍只在设置页）。
 
 ## 7. 每轮重新选（待实现，2026-11-21 用户裁决）
 
@@ -753,6 +779,7 @@ Subagent、辅助模型与伙伴的模型设置都在智能路由页下方直接
 - 用完再换、余量最多的先用、按权重三种选法，时段例外按星期（#12268）；
 - 智能路由并入模型供应商、按供应商合并的路由（§3.5）、辅助模型与 Subagent 选路由、伙伴模型在智能路由页里改（§6.4）、各选择器列出合并条目（#12593）；
 - **任务中间持续托管与全入口打通（2026-11-27）**：发前可用性/配额预检、带图自动切视觉来源、提示缓存过期后重评、跨引擎与跨运行位置交接、全部任务类型接替（含 Goal / Orca / 伙伴 / 远程 Agent / 共享任务 / SSH / IM / Hook / 插件）、托管状态展示与一键解除托管、移动端与远程控制合并供应商路由与横幅换源提议、插件全入口（保持旧插件 6 字段兼容）、Node Host 与网页端完整支持。
+- **自定义路由说明与 AI 同层优先发现（2026-12-02）**：自定义路由新增可选 `note`（桌面设置页、选择器展示与搜索、移动端透传）；Desktop 与 Node Host 共用 `aiDiscovery.ts` 在 `list_available_models`、`schedule_list_models`、`get_app_default_model` 优先展示 `custom_routes` 并拆分合并供应商路由；打通 `set_session_runtime` / `get_session_runtime` / `get_task_digest` / `set_app_default_model` / 跨电脑 `create_worker` 与 `send_to_session` / `manage_custom_routes`。
 
 待实现：
 1. 自动路由与出问题时一键开启（§3.4）。
@@ -761,8 +788,8 @@ Subagent、辅助模型与伙伴的模型设置都在智能路由页下方直接
 
 ## 实现位置
 
-`apps/desktop/src/shared/modelGroups.ts`、`apps/desktop/src/main/model-groups/`、
-`apps/desktop/src/renderer/features/model-groups/`、设置页 `ModelGroupsSection.tsx`、
+`apps/desktop/src/shared/modelGroups.ts`、`apps/desktop/src/main/model-groups/`（含 AI 发现投影 `aiDiscovery.ts`）、
+`apps/desktop/src/renderer/features/model-groups/`、设置页 `ModelGroupsSection.tsx`、`ModelGroupRowControls.tsx`、
 选择器 `ModelGroupsPickerSection.tsx`；任务层按模式开任务、第一轮派发时结算见 `main/model-groups/sessionStart.ts`（接在 `maker-ipc/register.ts` 的 `bootstrapSession` 与派发钩子上，入口只调 `prepare` 并把凭据随建任务参数交出）；撞配额时的提议见 `main/model-groups/switchOffer.ts`、`sessionBindings.ts`，
 横幅入口 `components/chat/ErrorBanner.tsx`；远程来源的位置与目录读取接在 `main/model-groups/ipc.ts`
-（`readWorkerAgentLocations`、`readDeviceProviderCatalog`；只拿到上次留下的旧目录时按读不到处理）；回归见 `main/model-groups/__tests__/pick.test.ts`、`switchOffer.test.ts`。
+（`readWorkerAgentLocations`、`readDeviceProviderCatalog`；只拿到上次留下的旧目录时按读不到处理）；回归见 `main/model-groups/__tests__/pick.test.ts`、`switchOffer.test.ts`、`aiDiscovery.test.ts`。

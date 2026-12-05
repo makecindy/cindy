@@ -469,7 +469,13 @@ export class VoiceConversationController {
           return;
         }
         if (event.type === 'error' && this.realtime) {
-          this.fail(event.text === 'realtime_guide_outdated' ? 'guideOutdated' : 'connection');
+          this.fail(
+            event.text === 'realtime_guide_outdated'
+              ? 'guideOutdated'
+              : event.text === 'quota'
+                ? 'quota'
+                : 'connection',
+          );
           return;
         }
         if (event.type === 'realtime-input-start') {
@@ -637,8 +643,15 @@ export class VoiceConversationController {
     } catch (error) {
       if (current()) {
         const code = extractIpcError(error)?.code;
-        this.fail(code === 'VOICE_CONVERSATION_BUSY' ? 'busy' :
-          code === 'VOICE_REALTIME_GUIDE_OUTDATED' ? 'guideOutdated' : 'connection');
+        this.fail(
+          code === 'VOICE_CONVERSATION_BUSY'
+            ? 'busy'
+            : code === 'VOICE_REALTIME_GUIDE_OUTDATED'
+              ? 'guideOutdated'
+              : code === 'VOICE_QUOTA_EXCEEDED'
+                ? 'quota'
+                : 'connection',
+        );
       }
     }
   }

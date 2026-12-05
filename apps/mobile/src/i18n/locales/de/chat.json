@@ -167,7 +167,18 @@
   "workGroup": {
     "working": "Wird verarbeitet…",
     "worked": "{{duration}} gearbeitet",
-    "workDetails": "Arbeitsdetails"
+    "workDetails": "Arbeitsdetails",
+    "rhythm": {
+      "steps_one": "{{count}} Schritt",
+      "steps_other": "{{count}} Schritte",
+      "kind": {
+        "thinking": "Nachdenken",
+        "looking": "Ansehen",
+        "acting": "Ausführen",
+        "editing": "Bearbeiten",
+        "failed": "Fehlgeschlagen"
+      }
+    }
   },
   "teammateProcess": {
     "retry": "Erneut versuchen",

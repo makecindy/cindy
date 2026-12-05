@@ -9,7 +9,7 @@
  * 设计要点:
  *  - 用 sharp (libvips Node binding)。所有 decode/resize/encode 都在 libuv
  *    线程池里跑, V8 主线程不阻塞 (await 期间 IPC / agent 事件正常流动)。
- *  - 跳过短路: 原文件 ≤ skipUnderBytes (默认 500KB) 直接返回原 path,不进队列。
+ *  - 跳过短路: 原文件 ≤ skipUnderBytes (默认 0) 直接返回原 path,不进队列。
  *  - 并发上限: 默认 2 个并发 (semaphore), 给 libuv 池其他 IO 留余量。
  *  - 软超时: 单图 5s 没完直接放弃, 降级用原图 (log warn)。
  *  - 缓存键: 原图内容 sha256 + 完整编码参数 + sharp/libvips 版本；同一原图和
@@ -29,6 +29,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  MODEL_IMAGE_PREVIEW_BUDGET,
   compressImageBuffer,
   detectSupportedImageMime,
   imageCompressionCacheKey,
@@ -62,7 +63,7 @@ export interface ImageResizerLogger {
 export interface ImageResizerConfig {
   /** 长边像素上限。默认 1568 (Claude vision 推荐值)。 */
   maxEdgePx?: number;
-  /** 原图字节 ≤ 此阈值直接跳过, 不缩。默认 500_000 (500KB)。 */
+  /** 原图字节 ≤ 此阈值直接跳过, 不缩。默认 0，按尺寸和体积判断。 */
   skipUnderBytes?: number;
   /** 缓存根目录。默认 os.tmpdir()/maker-core-image-resize。 */
   cacheDir?: string;
@@ -76,8 +77,8 @@ export interface ImageResizerConfig {
 }
 
 const DEFAULTS = {
-  maxEdgePx: 1568,
-  skipUnderBytes: 500_000,
+  maxEdgePx: MODEL_IMAGE_PREVIEW_BUDGET.maxEdgePx,
+  skipUnderBytes: 0,
   cacheLimitBytes: 200 * 1024 * 1024,
   concurrency: 2,
   timeoutMs: 5000,
@@ -183,10 +184,16 @@ export class ImageResizer {
     } catch {
       return absPath;
     }
+    // Most small attachments already fit. Read just their dimensions before
+    // paying for a content hash and probing the derived-file cache.
+    if (source.length <= MODEL_IMAGE_PREVIEW_BUDGET.maxBytes) {
+      const meta = await loadSharp()!(source).metadata().catch(() => undefined);
+      if (!meta || Math.max(meta.width ?? 0, meta.height ?? 0) <= this.cfg.maxEdgePx) return absPath;
+    }
     const mimeType = detectSupportedImageMime(source) ?? mimeFromPath(absPath);
     const key = imageCompressionCacheKey(source, {
       mimeType,
-      budget: { maxEdgePx: this.cfg.maxEdgePx },
+      budget: { ...MODEL_IMAGE_PREVIEW_BUDGET, maxEdgePx: this.cfg.maxEdgePx },
     });
 
     // 命中缓存 → 直接返回 (touch atime 让 LRU 把它判为最近用过)
@@ -304,7 +311,7 @@ export class ImageResizer {
       const result = await compressImageBuffer({
         bytes: source,
         mimeType: detectSupportedImageMime(source) ?? mimeFromPath(absPath),
-        budget: { maxEdgePx: this.cfg.maxEdgePx },
+        budget: { ...MODEL_IMAGE_PREVIEW_BUDGET, maxEdgePx: this.cfg.maxEdgePx },
       });
       if (!result.changed) return absPath;
       const ext = result.mimeType === 'image/jpeg' ? '.jpg' : result.mimeType === 'image/webp' ? '.webp' : '.png';

@@ -7,6 +7,7 @@ import { serializeMobileDebugRecord } from "./mobileDebugRecord";
 import {
   appendMobileDebugFile,
   clearMobileDebugFiles,
+  clearInterruptedDiagnosticUploads,
   copyMobileDebugFiles,
   pruneMobileDebugFiles,
 } from "./mobileDebugFiles";
@@ -27,6 +28,12 @@ const DEFAULT_ENABLED = process.env.EXPO_PUBLIC_CINDY_DIAGNOSTICS === "1";
 let enabled = false;
 let override: boolean | undefined;
 let persistedOverride: boolean | undefined;
+let cardOpenedAt: number | undefined;
+let cardRequestId: string | undefined;
+let autoCloseAt: number | undefined;
+let persistedCardOpenedAt: number | undefined;
+let persistedCardRequestId: string | undefined;
+let persistedAutoCloseAt: number | undefined;
 const recordingListeners = new Set<() => void>();
 let events: DiagnosticEvent[] = [];
 let hydration: Promise<void> | undefined;
@@ -35,6 +42,7 @@ let dirty = false;
 let writes = Promise.resolve();
 let flushing = false;
 let sharing = false;
+let clearedInterruptedUploads = false;
 let debugBatch = "";
 let debugBytes = 0;
 let dropped = 0;
@@ -84,11 +92,21 @@ export function hydrateDiagnostics(): Promise<void> {
           (saved.enabled !== undefined && typeof saved.enabled !== "boolean")
         )
           throw new Error("invalid diagnostics");
+        cardRequestId = typeof saved.cardRequestId === "string" ? saved.cardRequestId : undefined;
+        cardOpenedAt = typeof saved.cardOpenedAt === "number" && Number.isFinite(saved.cardOpenedAt) ? saved.cardOpenedAt : undefined;
+        autoCloseAt = typeof saved.autoCloseAt === "number" && Number.isFinite(saved.autoCloseAt) ? saved.autoCloseAt : undefined;
         override =
           typeof saved.enabled === "boolean" ? saved.enabled : undefined;
         events = retainedEvents(saved.events);
         dirty =
           Array.isArray(saved.events) && saved.events.length !== events.length;
+      }
+      if (autoCloseAt !== undefined && autoCloseAt <= Date.now()) {
+        override = false;
+        cardOpenedAt = undefined;
+        cardRequestId = undefined;
+        autoCloseAt = undefined;
+        dirty = true;
       }
       enabled = override ?? DEFAULT_ENABLED;
     } catch {
@@ -98,6 +116,9 @@ export function hydrateDiagnostics(): Promise<void> {
     }
     ready = true;
     persistedOverride = override;
+    persistedCardOpenedAt = cardOpenedAt;
+    persistedCardRequestId = cardRequestId;
+    persistedAutoCloseAt = autoCloseAt;
     updateDebugSink();
   })());
 }
@@ -147,8 +168,11 @@ export function flushDiagnostics(): Promise<void> {
   dropped = 0;
   // Snapshot before enqueueing; sequential writes prevent an older flush resurrecting cleared logs.
   const snapshotOverride = override;
+  const snapshotOpenedAt = cardOpenedAt;
+  const snapshotRequestId = cardRequestId;
+  const snapshotCloseAt = autoCloseAt;
   const snapshot = needsSnapshotWrite
-    ? JSON.stringify({ enabled: snapshotOverride, events })
+    ? JSON.stringify({ enabled: snapshotOverride, events, cardOpenedAt: snapshotOpenedAt, cardRequestId: snapshotRequestId, autoCloseAt: snapshotCloseAt })
     : undefined;
   let snapshotPersisted = !needsSnapshotWrite;
   const pending = writes.then(async () => {
@@ -164,6 +188,9 @@ export function flushDiagnostics(): Promise<void> {
       if (snapshot !== undefined) {
         await AsyncStorage.setItem(KEY, snapshot);
         persistedOverride = snapshotOverride;
+        persistedCardOpenedAt = snapshotOpenedAt;
+        persistedCardRequestId = snapshotRequestId;
+        persistedAutoCloseAt = snapshotCloseAt;
         snapshotPersisted = true;
       }
     }
@@ -180,20 +207,36 @@ export function flushDiagnostics(): Promise<void> {
   return pending;
 }
 
-export async function setDiagnosticsEnabled(value: boolean): Promise<void> {
+export function diagnosticCardOpenedAt(requestId: string): number | undefined {
+  return cardRequestId === requestId ? cardOpenedAt : undefined;
+}
+
+export function subscribeDiagnosticsRecording(listener: () => void): () => void {
+  recordingListeners.add(listener);
+  return () => { recordingListeners.delete(listener); };
+}
+
+export async function setDiagnosticsEnabled(value: boolean, card?: { autoClose: boolean; requestId: string }): Promise<void> {
   if (!ready) await hydrateDiagnostics();
+  if (card && (enabled || override === true)) return;
   // Opt-out stops collection before any storage await; a failed save restores the durable state.
   if (!value) {
     enabled = false;
     updateDebugSink();
   }
   override = value;
+  cardOpenedAt = value && card ? Date.now() : undefined;
+  cardRequestId = value ? card?.requestId : undefined;
+  autoCloseAt = cardOpenedAt !== undefined && card?.autoClose ? cardOpenedAt + 24 * 60 * 60 * 1000 : undefined;
   dirty = true;
   try {
     await flushDiagnostics();
   } finally {
     // The switch and probe reflect the last durable preference, including failed opt-outs.
     override = persistedOverride;
+    cardOpenedAt = persistedCardOpenedAt;
+    cardRequestId = persistedCardRequestId;
+    autoCloseAt = persistedAutoCloseAt;
     enabled = override ?? DEFAULT_ENABLED;
     updateDebugSink();
   }
@@ -201,6 +244,21 @@ export async function setDiagnosticsEnabled(value: boolean): Promise<void> {
     mobileDebugLog("info", "lifecycle", "debug recording enabled", {
       appState: AppState.currentState,
     });
+}
+
+function expireCardRecording(): void {
+  if (autoCloseAt === undefined || Date.now() < autoCloseAt) return;
+  // A storage failure must never extend a time-limited consent to record.
+  enabled = false;
+  override = false;
+  cardOpenedAt = undefined;
+  cardRequestId = undefined;
+  autoCloseAt = undefined;
+  dirty = true;
+  // updateDebugSink also notifies all recording state subscribers, before
+  // storage I/O; settings and open cards must not show an expired consent.
+  updateDebugSink();
+  void flushDiagnostics().catch(() => {});
 }
 
 export async function clearDiagnostics(): Promise<void> {
@@ -242,6 +300,10 @@ export async function exportDiagnostics(): Promise<void> {
 
 /** Lifecycle flush plus a low-frequency foreground-only stall probe; no Metro dependency. */
 export function startLocalDiagnostics(): () => void {
+  if (!clearedInterruptedUploads) {
+    clearedInterruptedUploads = true;
+    try { clearInterruptedDiagnosticUploads(); } catch { /* Cache housekeeping only. */ }
+  }
   // Retention is independent of recording. Reuse the write queue and lifecycle, not a timer.
   const prune = () => {
     writes = writes.then(pruneMobileDebugFiles).catch(() => {});
@@ -258,11 +320,12 @@ export function startLocalDiagnostics(): () => void {
   let loopTimer: ReturnType<typeof setInterval> | undefined;
   let uiProbe: ReturnType<typeof createUiThreadProbe> | null = null;
   void hydrateDiagnostics().then(() => {
+    if (dirty) void flushDiagnostics().catch(() => {});
     if (!stopped)
       mobileDebugLog("info", "lifecycle", "app started", { appState: state });
   });
   const listener = AppState.addEventListener("change", (next) => {
-    if (next === "active") prune();
+    if (next === "active") { prune(); expireCardRecording(); }
     state = next;
     lastTick = performance.now();
     lastWallTick = Date.now();
@@ -276,6 +339,7 @@ export function startLocalDiagnostics(): () => void {
   let timer: ReturnType<typeof setInterval> | undefined;
   let ticksSinceJankMetrics = 0;
   const tick = () => {
+    expireCardRecording();
     const now = performance.now();
     const stalled = state === "active" && now - lastTick > 3000;
     if (stalled)

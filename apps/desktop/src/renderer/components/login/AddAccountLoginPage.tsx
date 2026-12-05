@@ -5,6 +5,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useAppShellCover } from '@/contexts/AppShellCoverContext';
 import { useAuth } from '@/contexts/AuthContext';
 import { toast } from '@/lib/toast';
+import { hostProfileHoldI18nKey } from '@/utils/ipcError';
 import { LoginPage } from './LoginPage';
 
 interface AddAccountLocationState {
@@ -46,8 +47,9 @@ export function AddAccountLoginPage() {
     initializedRef.current = true;
     void beginAddAccount()
       .then(() => setFlowInitialized(true))
-      .catch(() => {
-        toast.error(t('sidebar.accountSwitcher.startFailed'));
+      .catch((error) => {
+        const holdKey = hostProfileHoldI18nKey(error);
+        toast.error(t(holdKey ?? 'sidebar.accountSwitcher.startFailed'));
         navigate(returnTo, { replace: true });
       })
       .finally(() => setInitializing(false));

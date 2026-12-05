@@ -89,6 +89,78 @@ describe('RemoteVoiceCallBridge', () => {
     };
   }
 
+  // #15500, unit: ordinary history reads must not open capture, repeat a paid segment,
+  // or let a different controller read a lease. Existing call tests all start microphones.
+  it('binds playback-only synthesis to the selected saved reply and controller', async () => {
+    let busy = true;
+    const readCompletedReply = vi.fn(async (session: string, message: string) =>
+      session === 'task' && message === 'earlier' ? 'Earlier answer.' : '');
+    const assertSession = async (id: string) => { if (id === 'hidden') throw new Error('invalid_session'); };
+    const assertCompanion = async () => { throw new Error('invalid_companion'); };
+    const models = (): VoiceConversationModel[] => [{ id: 'gpt-4o-mini-tts', name: 'Speech', providerId: 'xd',
+      providerName: 'Cindy AI', protocol: 'openai', protocolLocked: true, defaultVoice: 'alloy' }];
+    const fetchSpeech = vi.fn<typeof fetch>(async () => new Response(new Uint8Array([0, 1]), { headers: { 'Content-Type': 'audio/pcm' } }));
+    const service = new VoiceConversationService({
+      owner: () => 'owner', hasDictation: () => busy, assertSession, assertCompanion, models,
+      readCompletedReply, fetch: fetchSpeech, emit: vi.fn(), createProvider: vi.fn(),
+      connection: () => ({ baseUrl: 'https://speech.test/v1', headers: {}, protocol: 'openai' }),
+    });
+    const bridge = new RemoteVoiceCallBridge({
+      service, assertSession, assertCompanion, supportsReplyPlayback: true, isChangingAccount: () => false,
+      readPreference: () => ({ selection: null, customized: false, sentencePlayback: true }),
+      readSettings: () =>
+        normalizeVoiceInputSettings({
+          voiceCallMode: 'realtime',
+          defaultRealtimeSelection: {
+            mode: 'realtime',
+            providerId: 'byok',
+            agent: 'codex',
+            modelId: 'removed-realtime',
+            protocol: 'openai-realtime',
+            voice: 'marin',
+          },
+        }),
+      realtimeModels: () => [
+        {
+          id: 'other-byok-realtime',
+          name: 'Other BYOK Realtime',
+          providerId: 'byok',
+          providerName: 'BYOK',
+          agent: 'codex',
+          protocol: 'openai-realtime',
+          protocolLocked: true,
+        },
+      ],
+      speechModels: models,
+    });
+    bridges.push(bridge);
+    const push = vi.fn();
+    const open = { op: 'open-reply', callId: 'read', sessionId: 'task', messageId: 'earlier' };
+    const next = { op: 'read-segment', callId: 'read', index: 0 };
+    const probe = { op: 'probe', sessionId: 'task' };
+    await expect(bridge.handleInvoke('phone', probe, push)).resolves.toMatchObject({
+      available: false, reason: 'busy', readAloud: true,
+    });
+    await expect(bridge.handleInvoke('phone', open, push)).rejects.toThrow('busy');
+    busy = false;
+    await expect(bridge.handleInvoke('phone', probe, push)).resolves.toMatchObject({
+      available: false, reason: 'model_unavailable', readAloud: true,
+    });
+    await expect(bridge.handleInvoke('phone', { ...open, sessionId: 'hidden' }, push)).rejects.toThrow();
+    expect(readCompletedReply).not.toHaveBeenCalled();
+    await expect(bridge.handleInvoke('phone', { ...open, sessionId: 'other' }, push)).rejects.toThrow();
+    expect(fetchSpeech).not.toHaveBeenCalled();
+    await expect(bridge.handleInvoke('phone', open, push)).resolves.toEqual({ count: 1 });
+    await expect(bridge.handleInvoke('other-phone', next, push)).rejects.toThrow();
+    expect(fetchSpeech).not.toHaveBeenCalled();
+    await bridge.handleInvoke('phone', next, push);
+    expect(push).toHaveBeenCalledWith(DL_VOICE_CALL_EVENT_CHANNEL, expect.objectContaining({
+      event: expect.objectContaining({ pcmBase64: 'AAE=', done: true }),
+    }));
+    await expect(bridge.handleInvoke('phone', next, push)).rejects.toThrow();
+    expect(fetchSpeech).toHaveBeenCalledTimes(1);
+  });
+
   it('auto-resolves saved realtime selection first, then falls back to cindy/realtime', () => {
     const models = [gatewayModel()];
     const fallback = resolveRemoteRealtimeSelection({ selection: null, sentencePlayback: true, customized: false }, models);
@@ -1162,5 +1234,94 @@ describe('RemoteVoiceCallBridge', () => {
     );
     await Promise.resolve();
     expect(pushed.some((p) => p.payload.event.type === 'error')).toBe(false);
+  });
+
+  it('exposes append-only recommendedTier and handles realtimeTier / realtimeTierVoice global updates', async () => {
+    const qwenGuide = {
+      voices: [
+        { id: 'longanqian_v3.1', name: 'longanqian_v3.1' },
+        { id: 'Cherry', name: 'Cherry' },
+      ],
+      defaultVoiceId: 'longanqian_v3.1',
+      tools: { supported: true },
+      inputTranscription: { supported: false },
+    };
+    const models: RealtimeVoiceModel[] = [
+      {
+        id: 'qwen-audio-3.1-realtime-flash',
+        name: 'Qwen 3.1 Flash',
+        providerId: 'xd',
+        providerName: 'Cindy AI',
+        protocol: 'openai-realtime',
+        protocolLocked: true,
+        recommendedTier: 'standard',
+        realtimeVoice: qwenGuide,
+      },
+      {
+        id: 'qwen-audio-3.1-realtime-plus',
+        name: 'Qwen 3.1 Plus',
+        providerId: 'xd',
+        providerName: 'Cindy AI',
+        protocol: 'openai-realtime',
+        protocolLocked: true,
+        recommendedTier: 'pro',
+        realtimeVoice: qwenGuide,
+      },
+    ];
+    let currentSettings = normalizeVoiceInputSettings({});
+    const { updateGlobalRealtimeTierPreference } = await import('../preferences.js');
+    const bridge = new RemoteVoiceCallBridge({
+      service: { isBusy: () => false } as unknown as VoiceConversationService,
+      assertCompanion: async () => {},
+      isChangingAccount: () => false,
+      readPreference: () => ({ selection: null, customized: false, sentencePlayback: true }),
+      readSettings: () => currentSettings,
+      writeGlobalSettings: async (patch) => {
+        if ('realtimeTier' in patch || 'realtimeTierVoice' in patch) {
+          currentSettings = normalizeVoiceInputSettings({
+            ...currentSettings,
+            ...updateGlobalRealtimeTierPreference(
+              currentSettings,
+              patch.realtimeTier ?? 'standard',
+              patch.realtimeTierVoice,
+            ),
+          });
+        }
+        const { globalVoicePreference } = await import('../preferences.js');
+        return globalVoicePreference(currentSettings);
+      },
+      realtimeModels: () => models,
+      speechModels: () => [],
+    });
+    bridges.push(bridge);
+
+    const initial = (await bridge.handleInvoke('mobile-1', { op: 'get-settings' }, vi.fn())) as any;
+    expect(initial.models.map((m: any) => m.recommendedTier)).toEqual(['standard', 'pro']);
+    expect(initial.globalRealtimeTier).toBe('standard');
+    expect(initial.globalRealtimeSelection).toBeNull();
+    expect(initial.resolvedDefault).toMatchObject({
+      modelId: 'qwen-audio-3.1-realtime-flash',
+      voice: 'longanqian_v3.1',
+    });
+
+    const updated = (await bridge.handleInvoke(
+      'mobile-1',
+      {
+        op: 'set-settings',
+        scope: 'global',
+        realtimeTier: 'pro',
+        realtimeTierVoice: { voice: 'Cherry' },
+      },
+      vi.fn(),
+    )) as any;
+    expect(currentSettings.defaultRealtimeSelection).toBeUndefined();
+    expect(currentSettings.defaultRealtimeTier).toBe('pro');
+    expect(updated.globalRealtimeTier).toBe('pro');
+    expect(updated.globalRealtimeTierCustomized).toBe(true);
+    expect(updated.globalRealtimeSelection).toBeNull();
+    expect(updated.resolvedDefault).toMatchObject({
+      modelId: 'qwen-audio-3.1-realtime-plus',
+      voice: 'Cherry',
+    });
   });
 });

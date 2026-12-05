@@ -391,6 +391,46 @@ describe("model access catalog contract", () => {
         models: [{ ...embeddingModel, availability: "available" }],
       }).ok,
     ).toBe(true);
+    if (mode === "realtime") {
+      const validWithDefaults = parseListModelsResponse({
+        schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
+        accountTier: "paid",
+        models: [
+          { ...embeddingModel, id: "qwen-audio-3.1-realtime-flash", availability: "available" },
+          { ...embeddingModel, id: "qwen-audio-3.1-realtime-plus", availability: "available" },
+          { ...embeddingModel, id: "paid-only-rt", availability: "requires_payment" },
+        ],
+        realtimeVoiceDefaults: {
+          standard: "qwen-audio-3.1-realtime-flash",
+          pro: "qwen-audio-3.1-realtime-plus",
+        },
+      });
+      expect(validWithDefaults.ok).toBe(true);
+      if (validWithDefaults.ok) {
+        expect(validWithDefaults.value.realtimeVoiceDefaults).toEqual({
+          standard: "qwen-audio-3.1-realtime-flash",
+          pro: "qwen-audio-3.1-realtime-plus",
+        });
+      }
+      expectReject(
+        {
+          schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
+          accountTier: "free",
+          models: [{ ...embeddingModel, id: "paid-only-rt", availability: "requires_payment" }],
+          realtimeVoiceDefaults: { standard: "paid-only-rt" },
+        },
+        "response.realtimeVoiceDefaults.standard",
+      );
+      expectReject(
+        {
+          schemaVersion: MODEL_ACCESS_CATALOG_V5_SCHEMA_VERSION,
+          accountTier: "paid",
+          models: [{ ...embeddingModel, id: "qwen-audio-3.1-realtime-flash", availability: "available" }],
+          realtimeVoiceDefaults: {},
+        },
+        "response.realtimeVoiceDefaults",
+      );
+    }
     expect(
       parseListModelsResponse({
         schemaVersion: MODEL_ACCESS_CATALOG_V3_SCHEMA_VERSION,

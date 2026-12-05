@@ -25,9 +25,11 @@ import {
 } from '../maker-host/index.js';
 import {
   getXdGatewayModels,
+  getXdRealtimeVoiceDefaults,
   markXdGatewayModelAccessUnknown,
   setXdGatewayModels,
 } from '../maker-host/active-catalog.js';
+import { clearOpeningGreetingAudioCache } from '../voice-conversation/realtimeSession.js';
 import {
   migrateLegacyNamespacedModelDisableOverrides,
   onProviderDisableChange,
@@ -41,6 +43,7 @@ import {
   type ModelAccessAccountTier,
   type ModelAccessGatewayModel,
   type ModelAccessStatus,
+  type RealtimeVoiceDefaults,
 } from '../../shared/modelAccess.js';
 import { getModelAccessCredentialsStore } from './credentialsStore.js';
 import { getAppCapabilities } from '../appCapabilities.js';
@@ -210,6 +213,17 @@ export function peekGatewayRealtimeGuide(modelId: string) {
 
 let lastAuthRealm: ReturnType<typeof authManager.getActiveAuthRealm> | null = null;
 
+function realtimeGatewaySnapshotSignature(
+  models: readonly Pick<ModelAccessGatewayModel, 'id' | 'mode' | 'availability'>[],
+  defaults: RealtimeVoiceDefaults | null | undefined,
+): string {
+  const ids = models
+    .filter((model) => model.mode === 'realtime' && model.availability === 'available')
+    .map((model) => model.id)
+    .sort();
+  return JSON.stringify([ids, defaults?.standard ?? '', defaults?.pro ?? '']);
+}
+
 function applyGatewayModels(
   models: ModelAccessGatewayModel[],
   options: {
@@ -217,8 +231,15 @@ function applyGatewayModels(
     authoritative?: boolean;
     preservePaymentRequiredRoutes?: boolean;
     suppressEmbeddingFallback?: boolean;
+    realtimeVoiceDefaults?: RealtimeVoiceDefaults | null;
   } = {},
 ): void {
+  const prevRealtimeSig = realtimeGatewaySnapshotSignature(
+    getXdGatewayModels(),
+    getXdRealtimeVoiceDefaults(),
+  );
+  const nextRealtimeDefaults = options.realtimeVoiceDefaults ?? null;
+  const nextRealtimeSig = realtimeGatewaySnapshotSignature(models, nextRealtimeDefaults);
   // 同一次 /models 响应建立 XD 模型与价格投影。空成功响应会同时清空模型和价格；请求失败不会调用本函数，
   // 因而保留上一份完整成功快照。
   const pricing = replaceGatewayModelPricing(models, options.authenticatedUserId);
@@ -254,10 +275,14 @@ function applyGatewayModels(
     });
   }
   resetExecutableMediaModelCache();
+  if (prevRealtimeSig !== nextRealtimeSig) {
+    clearOpeningGreetingAudioCache();
+  }
   setXdGatewayModels(models, {
     authoritative: options.authoritative ?? false,
     preservePaymentRequiredRoutes: options.preservePaymentRequiredRoutes,
     suppressEmbeddingFallback: options.suppressEmbeddingFallback,
+    realtimeVoiceDefaults: nextRealtimeDefaults,
   });
 }
 
@@ -275,6 +300,7 @@ async function runModelsSync(
   // 只有本次同认证世代的成功响应会重新把三态提升为 authoritative。
   markXdGatewayModelAccessUnknown();
   let models: ModelAccessGatewayModel[];
+  let realtimeVoiceDefaults: RealtimeVoiceDefaults | null = null;
   try {
     const request = buildModelsSyncRequest(() => getClientEndpoint('modelAccessApiBaseUrl'), canSwitchAutoEngines);
     const payload = await withModelsSyncOverallDeadline(
@@ -287,14 +313,23 @@ async function runModelsSync(
       });
       if (myGen === authGeneration) {
         setAccountTier(null);
-        setXdGatewayModels(modelsWithoutStalePaymentUpsell(getXdGatewayModels()), {
+        const filtered = modelsWithoutStalePaymentUpsell(getXdGatewayModels());
+        if (
+          realtimeGatewaySnapshotSignature(getXdGatewayModels(), getXdRealtimeVoiceDefaults()) !==
+          realtimeGatewaySnapshotSignature(filtered, null)
+        ) {
+          clearOpeningGreetingAudioCache();
+        }
+        setXdGatewayModels(filtered, {
           authoritative: false,
           preservePaymentRequiredRoutes: true,
+          realtimeVoiceDefaults: null,
         });
       }
       return;
     }
     models = parsed.models;
+    realtimeVoiceDefaults = parsed.realtimeVoiceDefaults ?? null;
     if (myGen === authGeneration) setAccountTier(parsed.accountTier);
   } catch (err) {
     log.warn('xd gateway models fetch failed (keeping executable last valid list)', {
@@ -302,9 +337,17 @@ async function runModelsSync(
     });
     if (myGen === authGeneration) {
       setAccountTier(null);
-      setXdGatewayModels(modelsWithoutStalePaymentUpsell(getXdGatewayModels()), {
+      const filtered = modelsWithoutStalePaymentUpsell(getXdGatewayModels());
+      if (
+        realtimeGatewaySnapshotSignature(getXdGatewayModels(), getXdRealtimeVoiceDefaults()) !==
+        realtimeGatewaySnapshotSignature(filtered, null)
+      ) {
+        clearOpeningGreetingAudioCache();
+      }
+      setXdGatewayModels(filtered, {
         authoritative: false,
         preservePaymentRequiredRoutes: true,
+        realtimeVoiceDefaults: null,
       });
     }
     return;
@@ -318,13 +361,13 @@ async function runModelsSync(
   };
   if (models.length === 0) {
     log.warn('xd gateway models fetch returned empty list; clearing current list');
-    applyGatewayModels([], { authenticatedUserId, authoritative: true });
+    applyGatewayModels([], { authenticatedUserId, authoritative: true, realtimeVoiceDefaults: null });
     lastModelsSyncSucceededAttempt = myAttempt;
     refreshPoolIfCindyAutoMoved();
     return;
   }
   log.info(`xd gateway models synced: ${models.length}`);
-  applyGatewayModels(models, { authenticatedUserId, authoritative: true });
+  applyGatewayModels(models, { authenticatedUserId, authoritative: true, realtimeVoiceDefaults });
   refreshPoolIfCindyAutoMoved();
   try {
     const availability = await listExecutableMediaModels([], {
