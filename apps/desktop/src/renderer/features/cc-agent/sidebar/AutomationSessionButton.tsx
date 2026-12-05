@@ -7,16 +7,19 @@ import {
   loadScheduleSidebarIndexRuns,
 } from '@/features/scheduler/lib/scheduleSidebarIndexRuns';
 import { AutomationTimerIcon } from './AutomationTimerIcon';
+import { openRemoteScheduleSettings } from './remoteScheduleNavigation';
 
 // Keep the route subscription inside this optional control. Ordinary task rows
 // must not subscribe to route changes merely to support an automation shortcut.
 export function AutomationSessionButton({
   sessionId,
+  deviceLinkDeviceId,
   size,
   activeForeground,
   centered = false,
 }: {
   sessionId: string;
+  deviceLinkDeviceId: string | null | undefined;
   size: number;
   activeForeground: boolean;
   centered?: boolean;
@@ -44,6 +47,10 @@ export function AutomationSessionButton({
         aria-label={t('ccAgent.sidebar.scheduleBinding.viewTask')}
         onClick={(event) => {
           event.stopPropagation();
+          if (deviceLinkDeviceId) {
+            openRemoteScheduleSettings(navigate, deviceLinkDeviceId);
+            return;
+          }
           void openSchedule();
         }}
         onKeyDown={centered ? (event) => event.stopPropagation() : undefined}

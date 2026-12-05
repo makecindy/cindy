@@ -1,8 +1,10 @@
 import type { ChatMessage } from './makerChatStore';
 import type {
+  WorktreeProvisioningProgress,
   WorktreeProvisioningSnapshot,
   WorktreeProvisioningStage,
 } from '../../shared/worktreeProvisioning';
+import type { TFunction } from 'i18next';
 import { useSyncExternalStore } from 'react';
 
 /**
@@ -32,6 +34,8 @@ export type WorktreeCreationState =
       startedAt?: number;
       message?: ChatMessage;
       stage?: WorktreeProvisioningStage;
+      /** Optional structured progress emitted during large Multibox clones. */
+      progress?: WorktreeProvisioningProgress;
       /** True when driven by main-process asynchronous handoff provisioning. */
       hostManaged?: boolean;
     }
@@ -94,6 +98,26 @@ export const worktreeCreationStore = {
     notify();
   },
 
+  /** 为进行中的 worktree 创建条目增量写入 Multibox 进度（不新建、不覆盖终态或宿主归属）。 */
+  updateProgress(sessionId: string, progress: WorktreeProvisioningProgress): void {
+    if (!sessionId) return;
+    const existing = states.get(sessionId);
+    if (!existing || existing.status !== 'creating') return;
+    const prev = existing.progress;
+    if (
+      prev &&
+      prev.phase === progress.phase &&
+      prev.percent === progress.percent &&
+      prev.filesDone === progress.filesDone &&
+      prev.filesTotal === progress.filesTotal &&
+      prev.bytesText === progress.bytesText
+    ) {
+      return;
+    }
+    states.set(sessionId, { ...existing, progress });
+    notify();
+  },
+
   /** 同步来自 main 进程的单条异步 worktree 创建态快照。 */
   syncHostProvisioning(sessionId: string, snapshot: WorktreeProvisioningSnapshot | null): void {
     if (!sessionId) return;
@@ -115,6 +139,7 @@ export const worktreeCreationStore = {
         name: snapshot.name ?? '',
         startedAt: snapshot.startedAt,
         stage: snapshot.stage,
+        ...(snapshot.progress ? { progress: snapshot.progress } : {}),
         hostManaged: true,
       });
     } else {
@@ -150,6 +175,7 @@ export const worktreeCreationStore = {
           name: snapshot.name ?? '',
           startedAt: snapshot.startedAt,
           stage: snapshot.stage,
+          ...(snapshot.progress ? { progress: snapshot.progress } : {}),
           hostManaged: true,
         });
       } else {
@@ -173,6 +199,31 @@ export const worktreeCreationStore = {
     notify();
   },
 };
+
+/** Format structured Multibox clone progress for display using the active UI locale. */
+export function formatWorktreeCreationProgress(
+  progress: WorktreeProvisioningProgress | undefined,
+  t: TFunction,
+): string | undefined {
+  if (!progress) return undefined;
+  if (progress.percent !== undefined) {
+    if (progress.bytesText) return `${progress.percent}% · ${progress.bytesText}`;
+    if (progress.filesDone !== undefined && progress.filesTotal !== undefined) {
+      return `${progress.percent}% (${progress.filesDone}/${progress.filesTotal})`;
+    }
+    return `${progress.percent}%`;
+  }
+  switch (progress.phase) {
+    case 'cloning':
+      return progress.filesTotal !== undefined
+        ? t('newChat.worktreeCreatingOverlay.progressCloningFiles', { count: progress.filesTotal })
+        : t('newChat.worktreeCreatingOverlay.progressCloning');
+    case 'checkout':
+      return t('newChat.worktreeCreatingOverlay.progressCheckout');
+    case 'refreshing':
+      return t('newChat.worktreeCreatingOverlay.progressRefreshingIndex');
+  }
+}
 
 /**
  * React hook:订阅某 session 的 worktree 创建状态。

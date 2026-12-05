@@ -99,8 +99,8 @@ class FakeBridge {
   connectedClients() {
     return [];
   }
-  async act(action: unknown, payload: unknown) {
-    this.calls.push(['act', [action, payload]]);
+  async act(action: unknown, payload: unknown, ...rest: unknown[]) {
+    this.calls.push(['act', [action, payload, ...rest]]);
     return { ok: true, text: 'hello' };
   }
   setPolicy() {
@@ -1156,4 +1156,29 @@ it('dispose waits for a transport already being retired by reconcile', async () 
   await disposing;
   expect(f.bridges[0].closed).toBe(true);
   expect(f.natives[0].close).toHaveBeenCalledOnce();
+});
+
+// Production entry: GhostBrowserExtensionSlot.reconcile + handleRequest(kind:'act').
+// Protects open-task-v1 wiring: slot forwards host onOpenTask to bridges and never forwards
+// plugin-supplied taskId through the untrusted plugin pipe. Unit tier.
+it('forwards onOpenTask to created bridges and keeps plugin act requests free of taskId', async () => {
+  const onOpenTask = vi.fn(async () => true);
+  const f = await makeSlot({ onOpenTask });
+  try {
+    f.slot.reconcile(f.ghosts);
+    await f.slot.handleRequest('_root__my-browser', {
+      kind: 'act',
+      action: 'text',
+      payload: { url: 'https://example.test/p' },
+      taskId: 'forged-task',
+    });
+    expect(await f.bridges[0].options.onOpenTask?.('real-task')).toBe(true);
+    expect(onOpenTask).toHaveBeenCalledWith('real-task');
+    expect(f.bridges[0].calls.find(([name]) => name === 'act')).toEqual([
+      'act',
+      ['text', { url: 'https://example.test/p' }],
+    ]);
+  } finally {
+    await f.slot.dispose();
+  }
 });

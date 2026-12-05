@@ -214,7 +214,7 @@ export function createTelegramBotMcpServer(deps: TelegramBotMcpDeps): McpServer 
       sessionId: ctx.sessionId,
       sessionInstanceId: ctx.sessionInstanceId,
     });
-    return scope?.channel === 'telegram' ? scope : null;
+    return scope?.channel === 'telegram' && 'im' in scope ? scope : null;
   };
 
   const apiOf = (scope: TelegramToolScope) => {

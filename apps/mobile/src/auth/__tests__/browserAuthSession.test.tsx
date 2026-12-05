@@ -164,6 +164,11 @@ import { AuthApiError, accountVaultKey } from '@cindy/auth-client';
 import { ApiError } from '@/api/client';
 import { MOBILE_ACCOUNT_VAULT_KEY } from '../mobileAccountVault';
 import { AuthProvider, useAuth } from '../AuthContext';
+import {
+  clearQrAddAccountSession,
+  getQrAddAccountSessionId,
+  startQrAddAccountSession,
+} from '../qrLoginIntent';
 import AddAccountScreen from '../../../app/add-account';
 import { redirectSystemPath } from '../../../app/+native-intent';
 
@@ -225,6 +230,7 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
   beforeEach(async () => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
     native.platform = 'android';
+    clearQrAddAccountSession();
     native.replaceRoute.mockReset();
     native.closeAccount = undefined;
     native.crossRealm = false;
@@ -1586,6 +1592,182 @@ describe('browser auth session lifecycle (real AuthProvider, mocked native/netwo
       expect(native.pollQrHandoff).toHaveBeenCalledOnce();
       expect(native.discoverOrganization).not.toHaveBeenCalled();
       expect(auth.loginState?.step).not.toBe('realm-confirmation');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：经 AuthContext.beginQrLogin 验证冷启动深链扫码失败时的首屏恢复，
+  //   以及已登录态下扫码拉起时的「保护当前会话 + 取消不掉线 + 电脑允许后平滑切号/刷新」行为。
+  // - Bug／规则依据：docs/dev-rules/protocol-compatibility/auth-signup-qr-login.md（系统相机扫码拉起）。
+  // - 现有覆盖缺口：此前仅有未登录态 dispatchLoginAction('qr-claim') 用例，未覆盖冷启动无
+  //   providers 时的过期回落与已登录态扫码保护。
+  // - 最小失败输入：未先 initialize 即调用 beginQrLogin 且码被拒绝时 loginState 滞留 null，
+  //   或已登录态调用 beginQrLogin 后取消丢失原账号会话。
+  // - tier：unit；进程内 AuthProvider + fake auth client。
+  it('restores identifier providers after cold-start deep-link QR denial and preserves active session when already signed in', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      const cnPayload = {
+        kind: 'handoff', region: 'cn', id: 'fixture-handoff-0004', scanToken: 'fixture-scan-token-0000000000000004',
+      } as const;
+      native.pollQrHandoff.mockResolvedValueOnce({ status: 'denied' });
+      await act(async () => { await auth.beginQrLogin(cnPayload); });
+      expect(auth.loginState?.step).toBe('qr-waiting');
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(auth.authError).toBe('QR_LOGIN_DENIED');
+      expect(auth.loginState?.step).toBe('identifier');
+
+      // 先登录账号 A，再在已登录态下用外部深链扫电脑二维码：取消不得影响账号 A。
+      native.pollQrHandoff.mockResolvedValueOnce({
+        status: 'approved',
+        outcome: {
+          status: 'ok', accessToken: 'access-a', refreshToken: 'refresh-a', expiresIn: 3600,
+          membership: { id: 'account-a', kind: 'personal', role: 'owner', displayName: 'Account A',
+            email: 'a@example.invalid', orgId: null, orgName: null },
+        },
+      });
+      await act(async () => { await auth.beginQrLogin(cnPayload); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(auth.isAuthenticated).toBe(true);
+      expect(auth.user?.id).toBe('account-a');
+
+      const secondPayload = {
+        kind: 'handoff', region: 'cn', id: 'fixture-handoff-0005', scanToken: 'fixture-scan-token-0000000000000005',
+      } as const;
+      await act(async () => { await auth.beginQrLogin(secondPayload); });
+      expect(auth.loginState?.step).toBe('qr-waiting');
+      expect(auth.user?.id).toBe('account-a');
+
+      await act(async () => { await auth.cancelAddAccount(); });
+      expect(auth.isAuthenticated).toBe(true);
+      expect(auth.user?.id).toBe('account-a');
+      expect(auth.loginState).toBeNull();
+
+      // 再次扫码并由电脑允许另一个账号 B：自动切到账号 B。
+      native.pollQrHandoff.mockResolvedValueOnce({
+        status: 'approved',
+        outcome: {
+          status: 'ok', accessToken: 'access-b', refreshToken: 'refresh-b', expiresIn: 3600,
+          membership: { id: 'account-b', kind: 'personal', role: 'owner', displayName: 'Account B',
+            email: 'b@example.invalid', orgId: null, orgName: null },
+        },
+      });
+      await act(async () => { await auth.beginQrLogin(secondPayload); });
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(auth.isAuthenticated).toBe(true);
+      expect(auth.user?.id).toBe('account-b');
+      expect(auth.loginState?.step).toBe('completed');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：经 AuthContext.beginQrLogin 与 AddAccountScreen 验证三类竞态修复：
+  //   1) 中途从 select_account 改扫码登录时，旧账号的 accountRefreshToken / memberships /
+  //      accountDeletionRestored / PENDING_OAUTH_KEY 全部清零，不污染新账号 Vault；
+  //   2) qr-waiting 期间连续扫码（不经 cancelAddAccount）必定重启轮询；
+  //   3) AddAccountScreen 取消在途时收到新扫码不误关新流，且完成后 <Stack key> 重建不丢扫码去向。
+  // - Bug／规则依据：docs/dev-rules/protocol-compatibility/auth-signup-qr-login.md。
+  // - 现有覆盖缺口：此前无 select_account → beginQrLogin 串号、连续扫码重轮询与 AddAccountScreen 竞态用例。
+  // - 最小失败输入：select_account 后直接 beginQrLogin 把旧账号 passport 写入新账号 Vault；
+  //   或 qr-waiting 中连续 beginQrLogin 停滞轮询。
+  // - tier：unit；进程内 AuthProvider + AddAccountScreen + fake auth client。
+  it('clears stale select_account credentials on beginQrLogin, restarts polling on back-to-back QR scans, and protects AddAccountScreen races', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      // 1. 先经浏览器登录停在 select_account（写入旧账号 A 的 accountRefreshToken 与恢复提示），
+      //    同时在存储里保留 pendingOAuth，然后直接用外部深链扫账号 B 的码。
+      native.exchange.mockResolvedValueOnce({
+        status: 'select_account',
+        loginTicket: 'fixture-select-ticket',
+        accountRefreshToken: 'stale-passport-refresh-a',
+        accountDeletionRestored: true,
+        accounts: [
+          {
+            id: 'stale-account-a', passportId: 'passport-a', kind: 'personal', role: 'owner',
+            displayName: 'Stale A', email: 'a@example.invalid', orgId: null, orgName: null,
+          },
+        ],
+      });
+      await start();
+      await emitLink(callbackUrl());
+      expect(auth.loginState?.step).toBe('account-selection');
+      native.storage.set(pendingKey, JSON.stringify({
+        state: 'stale-state', codeVerifier: 'stale-verifier', deviceId: 'fixture-device',
+        realm: 'cn', label: 'Stale SSO', createdAt: Date.now(),
+      }));
+
+      // 2. 连续两次 beginQrLogin（不经 cancelAddAccount）：第二次必须重启轮询并认领第二次的 handoff。
+      const firstQr = {
+        kind: 'handoff', region: 'cn', id: 'fixture-handoff-0010', scanToken: 'fixture-scan-token-0000000000000010',
+      } as const;
+      const secondQr = {
+        kind: 'handoff', region: 'cn', id: 'fixture-handoff-0011', scanToken: 'fixture-scan-token-0000000000000011',
+      } as const;
+      native.pollQrHandoff.mockImplementation(async (handoffId: string) => {
+        if (handoffId === secondQr.id) {
+          return {
+            status: 'approved',
+            outcome: {
+              status: 'ok', accessToken: 'access-qr-b', refreshToken: 'refresh-qr-b', expiresIn: 3600,
+              membership: {
+                id: 'qr-account-b', passportId: 'passport-b', kind: 'personal', role: 'owner',
+                displayName: 'QR B', email: 'b@example.invalid', orgId: null, orgName: null,
+              },
+            },
+          };
+        }
+        return { status: 'pending' };
+      });
+      await act(async () => { await auth.beginQrLogin(firstQr); });
+      expect(auth.loginState?.step).toBe('qr-waiting');
+      expect(native.storage.has(pendingKey)).toBe(false);
+
+      await act(async () => { await auth.beginQrLogin(secondQr); });
+      expect(auth.loginState?.step).toBe('qr-waiting');
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(auth.isAuthenticated).toBe(true);
+      expect(auth.user?.id).toBe('qr-account-b');
+      expect(auth.accountDeletionRestored).toBe(false);
+      const vault = JSON.parse(native.storage.get(MOBILE_ACCOUNT_VAULT_KEY) ?? '{}');
+      expect(JSON.stringify(vault)).not.toContain('stale-passport-refresh-a');
+      expect(JSON.stringify(vault)).not.toContain('stale-account-a');
+
+      // 3. 已登录态 AddAccountScreen：取消在途时又扫新码，旧取消返回后不得误关新扫码页。
+      startQrAddAccountSession();
+      await act(async () => { await auth.beginQrLogin(firstQr); });
+      await act(async () => { root.render(<AuthProvider><Probe /><AddAccountScreen /></AuthProvider>); });
+      native.replaceRoute.mockClear();
+
+      let finishDelete!: () => void;
+      native.deleteSecure.mockImplementationOnce(() => new Promise<void>(resolve => { finishDelete = resolve; }));
+      await act(async () => { native.closeAccount!(); });
+      // 在旧 cancelAddAccount 尚未完成时，用户扫入新码（persistPendingOAuth 串行排队，
+      // 须等前一次 deleteSecure 结束后新流才继续，期间旧 onClose 不得关闭新扫码页）：
+      let newSessionId = 0;
+      let nextQrRun!: Promise<boolean>;
+      await act(async () => {
+        newSessionId = startQrAddAccountSession();
+        nextQrRun = auth.beginQrLogin(secondQr);
+      });
+      await act(async () => { finishDelete(); await nextQrRun; });
+      expect(native.replaceRoute).not.toHaveBeenCalled();
+      expect(getQrAddAccountSessionId()).toBe(newSessionId);
+
+      // 4. 新码在电脑端批准后模拟 <Stack key={accountGeneration}> 重建：
+      //    旧 AddAccountScreen 卸载时 cancelAddAccount 必须为 no-op，新实例读取到扫码标记并跳回 '/'。
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(auth.loginState?.step).toBe('completed');
+      await act(async () => {
+        root.render(<AuthProvider><Probe /><AddAccountScreen key="remounted" /></AuthProvider>);
+      });
+      expect(native.replaceRoute).toHaveBeenCalledWith('/');
+      expect(getQrAddAccountSessionId()).toBe(0);
     } finally {
       vi.useRealTimers();
     }

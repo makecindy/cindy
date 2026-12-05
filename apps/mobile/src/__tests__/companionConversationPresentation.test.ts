@@ -2,7 +2,7 @@ import { redactMessageRowForSharedGuest } from '../../../desktop/src/main/device
 import { HISTORY_GAP_SPLIT_MS } from '@cindy/maker-shared/history-gap';
 import { expect, it } from 'vitest';
 import { buildMobileMessageRenderItems } from '../session/messageRenderModel';
-import { companionConversationItems, companionProcessItems } from '../session/companionConversationPresentation';
+import { attachCompanionStartedTasks, companionConversationItems, companionProcessItems } from '../session/companionConversationPresentation';
 import { projectLargeSettledToolInputs } from '../session/messageToolPayloadProjection';
 import { findMobileRenderItemKeyByClientId } from '../session/messageScroll';
 import type { RemoteMessage } from '../session/types';
@@ -68,6 +68,18 @@ it('keeps working prose through streaming metadata and tools, folding only after
   const completed = bodies([base[0], marked, ...base.slice(2), row('a4', 'assistant', 'Done', { turnCompleted: true })], false);
   expect(completed.filter(item => item.type === 'message').map(item => item.message.body)).toEqual(['Help', 'Done']);
   expect(JSON.stringify(completed.find(item => item.type === 'work_group'))).toContain('Checking the refresh');
+});
+// P4-2: the main timeline now folds a running turn's finished phases into a summary. Companion
+// chats keep their own journal, so it must hold the same rows as before, not a nested summary.
+it('keeps the companion journal flat while the main timeline folds a running turn', () => {
+  const source = [...base, row('a4', 'assistant', 'Second progress'),
+    row('t5', 'tool_use', { toolName: 'Read', toolUseId: 't5', input: { path: 'next' } })];
+  const main = buildMobileMessageRenderItems(source, { isSessionStreaming: true });
+  expect(main.some(item => item.type === 'work_group' && item.openTail !== undefined)).toBe(true);
+  const visible = companionProcessItems(main, true);
+  const journal = visible.find(item => item.type === 'work_group' && item.teammateJournal);
+  expect(journal?.type === 'work_group' && journal.children.map(child => child.key))
+    .toEqual(['message-a1', 'work-t2', 'message-a4', 'work-t5']);
 });
 // #6351: this consumer expands work groups and infers contiguous sealed runs,
 // so grouping alone cannot prevent a failed sample becoming another reply.
@@ -365,4 +377,24 @@ it.each([HISTORY_GAP_SPLIT_MS, HISTORY_GAP_SPLIT_MS + 1])('places task receipts 
   } else {
     expect(answer).toMatchObject({ message: { botStartedTasks: [{ sessionId: 'old-task' }] } });
   }
+});
+
+// Unit regression (ordinary task send_to_session receipts): ordinary tasks bypass companionProcessItems
+// but still attach queued/created send_to_session receipts (including shared task_link) to the reply.
+it('attaches send_to_session receipts directly on ordinary task timelines and preserves shared task_link', () => {
+  const sharedLink = 'cindy://session/s-shared?device=shared:host-1';
+  const ordinaryTurn: RemoteMessage[] = [
+    row('u1', 'user', '回传结果'),
+    row('t2', 'tool_use', { toolName: 'mcp__cindy_helper__call_tool', toolUseId: 'send-q', input: { name: 'send_to_session', args: {} } }),
+    { ...row('r2', 'tool_result', JSON.stringify({ ok: true, target_session_id: 'origin-task', target_title: '原任务标题', wake_kind: 'queued' })), toolUseId: 'send-q' },
+    row('t3', 'tool_use', { toolName: 'send_to_session', toolUseId: 'send-s', input: {} }),
+    { ...row('r3', 'tool_result', JSON.stringify({ ok: true, target_session_id: 's-shared', task_link: sharedLink, target_title: '共享原任务', wake_kind: 'queued' })), toolUseId: 'send-s' },
+    row('a4', 'assistant', '完成，结果已发送至原任务，目前已入队。', { turnCompleted: true }),
+  ];
+  const items = attachCompanionStartedTasks(buildMobileMessageRenderItems(ordinaryTurn, { isSessionStreaming: false }));
+  const reply = items.find((item) => item.type === 'message' && item.message.source.clientId === 'a4');
+  expect(reply?.type === 'message' ? reply.message.botStartedTasks : null).toEqual([
+    { sessionId: 'origin-task', title: '原任务标题', created: false },
+    { sessionId: sharedLink, title: '共享原任务', created: false },
+  ]);
 });

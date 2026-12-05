@@ -8,7 +8,7 @@
 
 import { getAppCapabilities } from '../appCapabilities.js';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
-import { ghostRequiresCindyAccount, type InstalledGhost } from '../../shared/ghost.js';
+import { ghostRequiresCindyAccount, type GhostManifest, type InstalledGhost } from '../../shared/ghost.js';
 import {
   findInstalledGhostByInstanceId,
   installedGhostStoragePart,
@@ -17,10 +17,13 @@ import {
   resolvePluginInstanceQuery,
 } from '../../shared/pluginIdentity.js';
 import type { GhostOwnerScope } from './ghostOwnerScope.js';
+import type { InstalledGhostTargetFacts } from './GhostManager.js';
 
 /** The GhostManager reads these checks use. */
 export interface GhostAvailabilityManager {
   findInstalledInstance(id: string): InstalledGhost | null | undefined;
+  readInstalledInstanceTarget?(id: string): InstalledGhostTargetFacts | null | undefined;
+  readInstalledInstanceApproval?(id: string): { revision: string; manifest: GhostManifest } | undefined;
   list(): InstalledGhost[];
   listAsync(): Promise<InstalledGhost[]>;
 }
@@ -32,12 +35,19 @@ export interface GhostInstanceLookup {
   availableGhosts(): InstalledGhost[];
 }
 
+export interface GhostTargetLookup {
+  getGhostManager(): Pick<GhostAvailabilityManager, 'readInstalledInstanceTarget'>;
+  findGhostForInstanceId(id: string): InstalledGhost | null;
+}
+
 /** Account-managed built-ins are unavailable outside a verified cloud session. */
 export function isGhostAvailableForSessionIn(managerSingleton: GhostAvailabilityManager | null | undefined, id: string): boolean {
   if (isAppSessionBoundaryPending()) return false;
   const identity = parsePluginStoragePart(id) ?? parsePluginInstallRelId(id);
   const ghostId = identity?.ghostId ?? id;
   if (getAppCapabilities().canUseCindyAccountServices) return true;
+  const approved = managerSingleton?.readInstalledInstanceApproval?.(id);
+  if (approved) return !ghostRequiresCindyAccount(approved.manifest);
   const exact = managerSingleton?.findInstalledInstance(id);
   if (exact) return !ghostRequiresCindyAccount(exact.manifest);
   const ghosts = managerSingleton?.list() ?? [];
@@ -68,6 +78,29 @@ export function findGhostForInstanceIdIn(
   }
   const resolved = resolvePluginInstanceQuery(lookup.availableGhosts(), id, namespace);
   return resolved.status === 'unique' ? resolved.ghost : null;
+}
+
+/**
+ * Lightweight live instance-target lookup for hot authorization paths such as
+ * plugin Host tools. Reads only the single instance's registry record, real
+ * directory type, disabled marker and live approval receipt—skipping market
+ * ledger, bundled-seed and UI/locale projections—while enforcing the same
+ * session boundary and Cindy-account availability gates.
+ */
+export function findGhostTargetForInstanceIdIn(
+  lookup: GhostTargetLookup,
+  id: string,
+): InstalledGhostTargetFacts | InstalledGhost | null {
+  if (isAppSessionBoundaryPending()) return null;
+  const target = lookup.getGhostManager().readInstalledInstanceTarget?.(id);
+  if (target === null) return null;
+  if (target) {
+    if (!getAppCapabilities().canUseCindyAccountServices && ghostRequiresCindyAccount(target.manifest)) {
+      return null;
+    }
+    return target;
+  }
+  return lookup.findGhostForInstanceId(id);
 }
 
 /** Discovery may yield, but never carries an old owner's results into a new account. */

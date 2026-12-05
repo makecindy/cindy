@@ -12,6 +12,16 @@
  *   后连续读取；或本机策略返回 `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Transport disabled by current host policy` 后重试。
  * - tier：unit（纯 Node `EventEmitter` 模拟 `ipcRenderer`，无 Electron 进程或真实网络）。
  * - 实测耗时：0.99s（`pnpm --dir apps/desktop exec vitest run src/preload/__tests__/remoteReadBridge.test.ts`）
+ *
+ * Host 缺失的周期读取（2026-12-05 补充：git-context 只读族与远程任务后台模式）
+ * - 生产入口与可观察结果：同一 `invoke` 入口；对 Cindy Host 这类没有对应 handler 的对端，
+ *   发往 main 的 `device-link:invoke` 次数，以及断链、升级、切号后的重探。
+ * - Bug／规则依据：2026-12-04 Mac Studio 单日 108 组 `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'git-context:pr-refs:list'
+ *   not allowed remotely`（侧栏 PR 徽标 90 秒节拍 + 聚焦 + 行重挂载，每次一个约 1.3 秒的中转往返）。
+ * - 现有覆盖缺口：上面的用例只覆盖模型、历史、调度类通道；这些通道此前不在可选只读集合里，每轮都会发出
+ *   （后台模式每 15 秒两次，调用方把错误降为空状态，界面无感、请求不停）。
+ *   超时、背压、本机传输策略等与通道无关的错误由上面的大表覆盖，这里只补与通道相关的分支。
+ * - 最小失败输入：同一 Host 上三个任务刷新三轮，对端每次答 `not allowed remotely`；修复前发出 9 次。
  */
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
@@ -22,6 +32,12 @@ const history = 'local-db:history:query';
 const roster = 'maker:remote-resources:list';
 const contextLimit = 'maker:model-context-limit:get';
 const modelGroups = 'model-groups:get';
+const prRefs = 'git-context:pr-refs:list';
+const prStatus = 'git-context:pr-status';
+const hostMissingPolls = [
+  prRefs, prStatus, 'git-context:mr-status', 'git-context:get-for-session',
+  'maker:session-background-activity', 'maker:session-background-tasks:list',
+];
 
 const missing = (channel: string) => new Error(
   `Error invoking remote method 'device-link:invoke': Error: [NOT_FOUND] no local IPC handler for channel '${channel}'`,
@@ -88,6 +104,46 @@ describe('remote optional reads at the desktop IPC boundary', () => {
     invoke.mockRejectedValueOnce(error).mockResolvedValueOnce(['task']);
     await expect(read()).rejects.toBe(error);
     await expect(read()).resolves.toEqual(['task']);
+  });
+
+  it.each(hostMissingPolls)('asks a peer without %s once per link generation across tasks and refresh rounds', async (channel) => {
+    const { bridge, invoke, push } = fixture();
+    const sends = () => invoke.mock.calls.filter(([method]) => method === DEVICE_LINK_INVOKE.INVOKE).length;
+    invoke.mockImplementation(async (method: string) => {
+      if (method === DEVICE_LINK_INVOKE.OPEN_LINK) return { appVersion: '1', allowlistHash: 'h', capabilities: [] };
+      throw disallowedRemotely(channel);
+    });
+    await bridge.openLink('host');
+    for (let round = 0; round < 3; round++) {
+      for (const task of ['a', 'b', 'c']) {
+        await expect(bridge.invoke('host', channel, [task])).rejects.toThrow(`[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${channel}'`);
+      }
+    }
+    expect(sends()).toBe(1);
+    const relinks: Array<[string, unknown]> = [
+      [DEVICE_LINK_PUSH.PRESENCE_CHANGED, { deviceId: 'host', online: true, remoteControlEnabled: true, appVersion: '2' }],
+      [DEVICE_LINK_PUSH.PEER_LINK_RESET, { deviceId: 'host' }],
+      ['auth:state-change', {}],
+    ];
+    for (const [event, payload] of relinks) {
+      push(event, payload);
+      await expect(bridge.invoke('host', channel, ['a'])).rejects.toThrow('not allowed remotely');
+      await expect(bridge.invoke('host', channel, ['b'])).rejects.toThrow('not allowed remotely');
+    }
+    expect(sends()).toBe(4);
+  });
+
+  it.each([
+    [prRefs, `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${prRefs}' not allowed`],
+    [prRefs, `[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${prStatus}' not allowed remotely`],
+    [prRefs, `[NOT_FOUND] no local IPC handler for channel '${prRefs}'`],
+    // Host 按请求形态答复：数组请求被拒后控制端逐条读取，同一对端的 projection 请求仍可读。
+    ['local-db:sessions:get-many', "[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel 'local-db:sessions:get-many' not allowed remotely"],
+  ])('keeps sending %s after %s', async (channel, message) => {
+    const { read, invoke } = fixture();
+    invoke.mockRejectedValueOnce(new Error(message)).mockResolvedValueOnce(['ok']);
+    await expect(read('host', channel)).rejects.toThrow(message);
+    await expect(read('host', channel)).resolves.toEqual(['ok']);
   });
 
   it('rechecks known misses on reconnect and ignores in-flight failures from before it', async () => {

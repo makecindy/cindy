@@ -594,6 +594,37 @@ describe('WatchVoiceSessionMachine wrist posture, iPhone proximity, barge-in, an
       }),
     ).toBeNull();
 
+    // Gemini Live voice settings from the phone survive wire validation instead of being dropped.
+    const parsedSettings = parsePhoneToWatchEvent({
+      type: 'voice_settings',
+      settings: {
+        companionId: 'cindy',
+        deviceId: 'mac-1',
+        models: [
+          {
+            id: 'gemini/live',
+            name: 'Gemini Live',
+            providerId: 'xd',
+            providerName: 'Cindy AI',
+            protocol: 'gemini-live',
+            voices: [{ id: 'puck', name: 'Puck' }],
+          },
+        ],
+        selection: {
+          providerId: 'xd',
+          modelId: 'gemini/live',
+          voice: 'puck',
+          protocol: 'gemini-live',
+        },
+        resolvedDefault: null,
+      },
+    });
+    expect(parsedSettings?.type).toBe('voice_settings');
+    if (parsedSettings?.type === 'voice_settings') {
+      expect(parsedSettings.settings.models.map((model) => model.protocol)).toEqual(['gemini-live']);
+      expect(parsedSettings.settings.selection?.protocol).toBe('gemini-live');
+    }
+
     const machine = new WatchVoiceSessionMachine({
       phoneProximity: 'nearby_reachable',
       phoneAccountReady: true,

@@ -357,6 +357,57 @@ it.each(['auth', 'network'])('shows API account %s errors instead of waiting for
   expect(within(card).queryByText('等待额度数据')).toBeNull();
 });
 
+// 测试价值
+// - 生产入口与可观察结果：TodaySpendChip → QuotaHoverCard；失败后底栏不显示旧百分比，卡片标明最近一次读取失败。
+// - Bug 依据：PR #14976 当前 head 的 review #4774910172。
+// - 现有覆盖缺口：已有 stale 展示只测 Kimi/OpenCodeGo，没有 Bailian 分支。
+// - 最小失败输入与 tier：Bailian ready + stale 快照（已用 37%）；unit。
+it('marks a retained Bailian quota snapshot as stale in the task usage card', async () => {
+  mocks.providers = [{
+    id: 'personal-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: {
+      upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: 'aliyun-bailian-token-plan-cn', usagePresetId: 'aliyun-bailian-token-plan-cn',
+      authStrategy: 'api-key-header',
+    } },
+  } as ProviderView];
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready',
+    stale: true,
+    snapshot: { kind: 'bailian-personal-quota', usedPercent: 37, resetsAt: null, fetchedAt: Date.now() },
+  });
+
+  render(<TodaySpendChip vendorKey="codex" providerId="personal-bailian" sessionId="session-1" />);
+  await act(async () => {});
+  const { card } = openCardFromHover();
+
+  expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('63%');
+  expect(within(card).getByTestId('quota-status').textContent).toContain('providerAccountUsage.kimi.stale');
+  expect(within(card).getByTestId('quota-window')).toBeTruthy();
+});
+
+// 测试价值
+// - 生产入口与可观察结果：TodaySpendChip → QuotaHoverCard; no credentials prompts connecting the Bailian account.
+// - Bug 依据：PR #14976 当前 review #4775002929。
+// - 现有覆盖缺口：chip 的未连接态沿用通用 API Key 错误文案。
+// - 最小失败输入与 tier：Bailian unavailable/no-credentials；unit。
+it('explains that Bailian must be connected before showing account quota', async () => {
+  mocks.providers = [{
+    id: 'personal-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: {
+      upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: 'aliyun-bailian-token-plan-cn', usagePresetId: 'aliyun-bailian-token-plan-cn',
+      authStrategy: 'api-key-header',
+    } },
+  } as ProviderView];
+  mocks.fetchProviderAccountUsage.mockResolvedValue({ status: 'unavailable', error: 'no-credentials' });
+
+  render(<TodaySpendChip vendorKey="codex" providerId="personal-bailian" sessionId="session-1" />);
+  await act(async () => {});
+  const { card } = openCardFromHover();
+  expect(within(card).getByText('providerAccountUsage.bailian.error.no-credentials')).toBeTruthy();
+});
+
 // #4907: QuotaHoverCard tests cover the threshold, but the real chip never supplied
 // the personal balance observation time. Unit/jsdom: stale balance 60 is sufficient.
 describe('TodaySpendChip credit snapshot time', () => {
@@ -1328,8 +1379,8 @@ describe('TodaySpendChip Claude subscription popover', () => {
     expect(screen.getByText('本轮消耗：$0.70')).toBeTruthy();
     expect(screen.getByText(/^197/)).toBeTruthy();
     expect(screen.getByText('按模型拆分：')).toBeTruthy();
-    expect(screen.getByText('· claude-fable-5 $0.20')).toBeTruthy();
-    expect(screen.getByText('· claude-opus-5 $0.50')).toBeTruthy();
+    expect(screen.getByText('· Fable 5 $0.20')).toBeTruthy();
+    expect(screen.getByText('· Opus 5 $0.50')).toBeTruthy();
     expect(screen.queryByText('最后一个 SDK 分段')).toBeNull();
   });
 
@@ -1360,8 +1411,26 @@ describe('TodaySpendChip Claude subscription popover', () => {
 
     expect(screen.getByText('按模型拆分：')).toBeTruthy();
     expect(screen.getByText('· Opus 4.8 $0.35')).toBeTruthy();
-    expect(screen.getByText('· Haiku 4.5 $0.11')).toBeTruthy();
+    expect(screen.getByText('· Haiku 4.5-20251001 $0.11')).toBeTruthy();
     expect(screen.queryByText('claude-opus-5[1m]')).toBeNull();
+  });
+
+  // Unit, PR #14779: the status-card entry also collapsed a dated edition into the base model.
+  it('shows separate charges for the base and dated Qwen editions', () => {
+    setLatestUsageMessage({
+      turnUsageDetails: {
+        ...TURN_USAGE_DETAILS,
+        perModelCost: [
+          { model: 'qwen/qwen3-235b-a22b', money: usdMoney(0.35) },
+          { model: 'qwen/qwen3-235b-a22b-2507', money: usdMoney(0.11) },
+        ],
+      },
+    });
+    renderClaudeSubscriptionChip();
+    openCardFromHover();
+
+    expect(screen.getByText('· qwen3-235b-a22b $0.35')).toBeTruthy();
+    expect(screen.getByText('· qwen3-235b-a22b-2507 $0.11')).toBeTruthy();
   });
 
   it.each([

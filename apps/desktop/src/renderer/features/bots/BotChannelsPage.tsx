@@ -29,10 +29,12 @@ import { SegmentedControl } from '@/components/ui/segmented-control';
 import { Spinner } from '@/components/ui/spinner';
 import { DiscordChannelAccessSection } from '@/components/settings/DiscordChannelAccessSection';
 import { FeishuBotQrConfig } from '@/components/settings/FeishuBotQrConfig';
+import { WecomBotQrConfig } from '@/components/settings/WecomBotQrConfig';
 import { WechatBotSection } from '@/components/settings/WechatBotSection';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { type FeishuBotRegistrationTransport } from '@/hooks/useFeishuBotRegistration';
+import { type WecomBotRegistrationTransport } from '@/hooks/useWecomBotRegistration';
 import { formatRelative } from '@/hooks/useRelativeTime';
 import { extractIpcError } from '@/utils/ipcError';
 import type {
@@ -819,6 +821,7 @@ function BotChannelAddDialog({
   // 企业微信 / 钉钉 / Discord 各自的两格: 字段名跟平台的叫法走, 互不串用。
   const [wecomBotId, setWecomBotId] = useState('');
   const [wecomSecret, setWecomSecret] = useState('');
+  const [wecomManual, setWecomManual] = useState(false);
   const [dingtalkAppKey, setDingtalkAppKey] = useState('');
   const [dingtalkAppSecret, setDingtalkAppSecret] = useState('');
   const [discordToken, setDiscordToken] = useState('');
@@ -871,6 +874,36 @@ function BotChannelAddDialog({
       onStatus: (callback) => api.onFeishuRegistrationStatus(callback),
     };
   }, [api, bot.id, bot.name]);
+  const wecomTransport = useMemo<WecomBotRegistrationTransport | undefined>(() => {
+    const begin = api?.wecomRegistrationBegin;
+    const cancel = api?.wecomRegistrationCancel;
+    const onStatus = api?.onWecomRegistrationStatus;
+    if (
+      typeof begin !== 'function' ||
+      typeof cancel !== 'function' ||
+      typeof onStatus !== 'function'
+    ) {
+      return undefined;
+    }
+    return {
+      begin: async () => {
+        try {
+          return await begin({ botId: bot.id });
+        } catch (failure) {
+          const ipc = extractIpcError(failure);
+          if (ipc?.code === 'NOT_FOUND' || (ipc?.message ?? '').includes('BOT_INACTIVE')) {
+            throw new Error(
+              translateRef.current('bots.channels.add.errors.botUnavailable', { name: bot.name }),
+            );
+          }
+          throw failure;
+        }
+      },
+      cancel: (runId) => cancel(runId),
+      onStatus: (callback) => onStatus(callback),
+    };
+  }, [api, bot.id, bot.name]);
+  const wecomQrMode = channel === 'wecom' && credentialsHere && !useExisting && !wecomManual && Boolean(wecomTransport);
   const handleFeishuConnected = useCallback(() => {
     const current = apiRef.current;
     if (!current) return;
@@ -890,6 +923,7 @@ function BotChannelAddDialog({
   useEffect(() => {
     setError(null);
     setSource('existing');
+    setWecomManual(false);
   }, [channel]);
 
   const filled = (...values: string[]) => values.every((value) => value.trim().length > 0);
@@ -1145,40 +1179,59 @@ function BotChannelAddDialog({
                   </p>
                 )
               ) : channel === 'wecom' ? (
-                <>
-                  <FormField label={t('bots.channels.add.wecom.botIdLabel')}>
-                    {(control) => (
-                      <Input
-                        {...control}
-                        mono
-                        value={wecomBotId}
-                        onChange={setWecomBotId}
-                        placeholder={t('bots.channels.add.wecom.botIdPlaceholder')}
-                        autoComplete="off"
-                        spellCheck={false}
-                        disabled={busy}
-                      />
-                    )}
-                  </FormField>
-                  <FormField
-                    label={t('bots.channels.add.wecom.secretLabel')}
-                    hint={t('bots.channels.add.wecom.ownerHint', { name: bot.name })}
-                  >
-                    {(control) => (
-                      <Input
-                        {...control}
-                        secret
-                        mono
-                        value={wecomSecret}
-                        onChange={setWecomSecret}
-                        placeholder={t('bots.channels.add.wecom.secretPlaceholder')}
-                        autoComplete="off"
-                        spellCheck={false}
-                        disabled={busy}
-                      />
-                    )}
-                  </FormField>
-                </>
+                wecomQrMode ? (
+                  <WecomBotQrConfig
+                    transport={wecomTransport}
+                    onConnected={handleFeishuConnected}
+                    onSwitchToManual={() => setWecomManual(true)}
+                  />
+                ) : (
+                  <>
+                    <FormField label={t('bots.channels.add.wecom.botIdLabel')}>
+                      {(control) => (
+                        <Input
+                          {...control}
+                          mono
+                          value={wecomBotId}
+                          onChange={setWecomBotId}
+                          placeholder={t('bots.channels.add.wecom.botIdPlaceholder')}
+                          autoComplete="off"
+                          spellCheck={false}
+                          disabled={busy}
+                        />
+                      )}
+                    </FormField>
+                    <FormField
+                      label={t('bots.channels.add.wecom.secretLabel')}
+                      hint={t('bots.channels.add.wecom.ownerHint', { name: bot.name })}
+                    >
+                      {(control) => (
+                        <Input
+                          {...control}
+                          secret
+                          mono
+                          value={wecomSecret}
+                          onChange={setWecomSecret}
+                          placeholder={t('bots.channels.add.wecom.secretPlaceholder')}
+                          autoComplete="off"
+                          spellCheck={false}
+                          disabled={busy}
+                        />
+                      )}
+                    </FormField>
+                    {wecomTransport ? (
+                      <div className="flex justify-center pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setWecomManual(false)}
+                          className="cursor-pointer bg-transparent p-0 text-12 font-medium text-[var(--settings-source-link)] underline decoration-[var(--settings-source-link)] decoration-1 underline-offset-2"
+                        >
+                          {t('settings.wecomBot.qr.switchToQr')}
+                        </button>
+                      </div>
+                    ) : null}
+                  </>
+                )
               ) : channel === 'dingtalk' ? (
                 <>
                   <FormField label={t('bots.channels.add.dingtalk.appKeyLabel')}>
@@ -1264,7 +1317,7 @@ function BotChannelAddDialog({
                   {t('bots.cancel')}
                 </Button>
               </Dialog.Close>
-              {manualFeishu ? null : (
+              {manualFeishu || wecomQrMode ? null : (
                 <Button
                   type="submit"
                   variant="cta"

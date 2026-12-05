@@ -15,23 +15,43 @@ import {
   cloudComputerActions,
   openCloudComputerPage,
   useCloudComputerEntry,
+  type CloudComputerEntry,
 } from '@/features/device-link/cloudComputerEntry';
 import { toast } from '@/lib/toast';
 import { remoteControlSettings } from './RemoteControlSection.settings-search';
 
-export function CloudComputerRow() {
+export function CloudComputerRow({
+  entry: providedEntry,
+  hasMachines = false,
+}: {
+  /** Optional shared entry read by parent so RemoteControlSection does not fetch twice. */
+  entry?: CloudComputerEntry | null;
+  /** True once Cloud Computer cards are already rendered above; suppresses redundant 「管理云主机」 row. */
+  hasMachines?: boolean;
+} = {}) {
   const { t } = useTranslation();
-  const entry = useCloudComputerEntry();
+  const fetchedEntry = useCloudComputerEntry(providedEntry === undefined);
+  const entry = providedEntry !== undefined ? providedEntry : fetchedEntry;
   if (!entry) return null;
+  const actions = hasMachines
+    ? 'canAdd' in entry && entry.canAdd
+      ? (['addCloud'] as const)
+      : []
+    : cloudComputerActions(entry);
+  if (actions.length === 0) return null;
   return (
     <SettingsCard>
       <SettingsRow
         title={t(remoteControlSettings.cloudComputer.titleKey)}
-        hint={t(`settings.remoteControl.cloudComputer.hint.${entry.action}`)}
+        hint={t(
+          hasMachines
+            ? 'settings.remoteControl.cloudComputer.hint.add'
+            : `settings.remoteControl.cloudComputer.hint.${entry.action}`,
+        )}
         wrap
         trailing={
           <div className="flex shrink-0 flex-wrap gap-2">
-            {cloudComputerActions(entry).map((action) => (
+            {actions.map((action) => (
               <Button
                 key={action}
                 data-setting-id={remoteControlSettings.cloudComputer.id}

@@ -6,10 +6,15 @@
  * 用满空闲核,但用户前台应用永远优先,机器不再卡顿。
  *
  * 实现方式: claude 子进程由 Claude SDK 内部 spawn(host 拿不到 pid),codex / pi 由
- * maker-core spawn —— 统一用周期扫描:找到"当前主进程直接子进程 + 命中本产品
- * agent 二进制路径 marker"的进程,按设置档位调 os.setPriority;后续 spawn 的
- * 子进程(bash / 测试 worker)自动继承。发现窗口 ≤ intervalMs,即会话最初几秒
- * 启动的命令可能仍以原优先级跑完 —— 可接受,重负载通常出现在会话中后期。
+ * maker-core spawn,acp 插件引擎(如 agy / dsh)运行在每任务独立的 utilityProcess
+ * harness 下 —— 统一用周期扫描:
+ *  - 内置引擎: 找到"当前主进程直接子进程 + 命中本产品 agent 二进制路径 marker"的进程;
+ *  - ACP 插件引擎: 以运行期登记的活体 harness PID 为根(先核对 ppid == 本进程防 PID
+ *    复用),定位其拉起的实际 ACP CLI 子进程(跳过共享插件 worker 与 harness utilityProcess
+ *    宿主本身,避免影响插件 IPC 响应;若经 sh/cmd 等壳启动则再向下穿透一层);
+ * 按设置档位调 os.setPriority;后续 spawn 的子进程(bash / 测试 / 构建)自动继承。发现
+ * 窗口 ≤ intervalMs,即会话最初几秒启动的命令可能仍以原优先级跑完 —— 可接受,重负载通常
+ * 出现在会话中后期。
  *
  * 档位映射:
  *  - 'low'    → PRIORITY_BELOW_NORMAL(nice 10 / Windows BELOW_NORMAL)
@@ -19,9 +24,10 @@
  *               无法调回已升高的 nice(EPERM 静默接受,新进程自然是 normal),
  *               macOS 的 taskpolicy -B 钳制清除是例外、可恢复。
  *
- * 安全边界: 只匹配 ppid == 本进程 且命令行带产品二进制 marker 的进程,绝不触碰
- * 外部安装的 claude/codex 或另一个 Cindy 实例的进程(与 claude-orphan-reaper
- * 同一套 marker 策略)。所有失败 best-effort,永不影响 agent 功能。
+ * 安全边界: 内置引擎只匹配 ppid == 本进程 且命令行带产品二进制 marker 的进程;ACP
+ * 引擎只匹配"本实例登记的活体 harness(且当前快照中 ppid == 本进程)所派生的子进程",
+ * 绝不触碰共享插件 worker、无关 Electron helper、外部安装的 claude/codex/agy 或
+ * 另一个 Cindy 实例的进程。所有失败 best-effort,永不影响 agent 功能。
  */
 
 import { execFile } from 'node:child_process';
@@ -46,7 +52,7 @@ const DEFAULT_INTERVAL_MS = 15_000;
 
 export interface AgentProcessRow {
   pid: number;
-  kind: 'claude' | 'codex' | 'pi';
+  kind: 'claude' | 'codex' | 'pi' | 'acp';
 }
 
 /**
@@ -220,13 +226,40 @@ export function classifyAgentCommandLine(
 }
 
 const POSIX_PS_ROW_RE = /^(\d+)\s+(\d+)\s+(.+)$/;
+/** POSIX 壳/启动器包装(如 sh -c agy / env agy):命中后再向下穿透 1 层找到实际 ACP CLI。 */
+const POSIX_WRAPPER_RE = /^(?:-\s*)?(?:[^\s]*\/)?(?:sh|dash|bash|zsh|env)(?:\s|$)/;
+/** Windows 壳包装(如 npm .cmd 走 cmd.exe /c → agy.exe):命中后再向下穿透 1 层。 */
+const WINDOWS_WRAPPER_PROCESS_NAMES = new Set([
+  'cmd.exe',
+  'powershell.exe',
+  'pwsh.exe',
+  'sh.exe',
+  'bash.exe',
+]);
 
-/** POSIX: 一次 ps 全表,过滤"本进程直接子进程 + 命中 marker"。 */
+function normalizeAcpHarnessPids(pids: readonly number[] | undefined): number[] {
+  if (!pids || pids.length === 0) return [];
+  const out = new Set<number>();
+  for (const pid of pids) {
+    if (typeof pid === 'number' && Number.isSafeInteger(pid) && pid > 0) {
+      out.add(pid);
+    }
+  }
+  return [...out];
+}
+
+/**
+ * POSIX: 一次 ps 全表,返回:
+ *  1) 本进程直接子进程且命中内置 agent marker 的进程(claude / codex / pi);
+ *  2) 活体 ACP harness(须先在同快照确认 ppid === selfPid 防 PID 复用)拉起的
+ *     子进程(及经 shell/env 包装启动的直接孙进程),不降 harness 宿主本身。
+ */
 export function parsePosixAgentProcesses(
   psOutput: string,
   selfPid: number,
+  acpHarnessPids: readonly number[] = [],
 ): AgentProcessRow[] {
-  const rows: AgentProcessRow[] = [];
+  const parsed: Array<{ pid: number; ppid: number; cmdLineLower: string }> = [];
   for (const raw of psOutput.split(/\r?\n/)) {
     const line = raw.trim();
     if (!line) continue;
@@ -234,14 +267,70 @@ export function parsePosixAgentProcesses(
     if (!match) continue;
     const pid = Number.parseInt(match[1], 10);
     const ppid = Number.parseInt(match[2], 10);
-    if (!Number.isFinite(pid) || !Number.isFinite(ppid) || ppid !== selfPid) continue;
-    const kind = classifyAgentCommandLine(match[3].toLowerCase());
-    if (kind) rows.push({ pid, kind });
+    if (!Number.isFinite(pid) || !Number.isFinite(ppid)) continue;
+    parsed.push({ pid, ppid, cmdLineLower: match[3].toLowerCase() });
   }
+
+  const rows: AgentProcessRow[] = [];
+  const seen = new Set<number>();
+  for (const entry of parsed) {
+    if (entry.ppid !== selfPid) continue;
+    const kind = classifyAgentCommandLine(entry.cmdLineLower);
+    if (kind && !seen.has(entry.pid)) {
+      seen.add(entry.pid);
+      rows.push({ pid: entry.pid, kind });
+    }
+  }
+
+  const candidateHarnessPids = normalizeAcpHarnessPids(acpHarnessPids);
+  if (candidateHarnessPids.length === 0) return rows;
+
+  const candidateSet = new Set(candidateHarnessPids);
+  const verifiedHarnessPids = new Set<number>();
+  for (const entry of parsed) {
+    if (candidateSet.has(entry.pid) && entry.ppid === selfPid) {
+      verifiedHarnessPids.add(entry.pid);
+    }
+  }
+  if (verifiedHarnessPids.size === 0) return rows;
+
+  const wrapperPids = new Set<number>();
+  for (const entry of parsed) {
+    if (
+      !verifiedHarnessPids.has(entry.ppid) ||
+      entry.pid === selfPid ||
+      verifiedHarnessPids.has(entry.pid)
+    ) {
+      continue;
+    }
+    if (!seen.has(entry.pid)) {
+      seen.add(entry.pid);
+      rows.push({ pid: entry.pid, kind: 'acp' });
+    }
+    if (POSIX_WRAPPER_RE.test(entry.cmdLineLower)) {
+      wrapperPids.add(entry.pid);
+    }
+  }
+
+  if (wrapperPids.size > 0) {
+    for (const entry of parsed) {
+      if (
+        !wrapperPids.has(entry.ppid) ||
+        entry.pid === selfPid ||
+        verifiedHarnessPids.has(entry.pid) ||
+        seen.has(entry.pid)
+      ) {
+        continue;
+      }
+      seen.add(entry.pid);
+      rows.push({ pid: entry.pid, kind: 'acp' });
+    }
+  }
+
   return rows;
 }
 
-async function scanPosix(): Promise<AgentProcessRow[]> {
+async function scanPosix(acpHarnessPids: readonly number[] = []): Promise<AgentProcessRow[]> {
   // -ww: macOS ps 默认按显示宽度截断 command 列,长路径(长用户名/重定向
   // userData)会把 /claude-code/ marker 截掉导致扫描静默漏认;重复 -w 取消截断。
   const { stdout } = await execFileAsync('ps', ['-Aww', '-o', 'pid=,ppid=,command='], {
@@ -249,46 +338,152 @@ async function scanPosix(): Promise<AgentProcessRow[]> {
     timeout: 5_000,
     maxBuffer: 8 * 1024 * 1024,
   });
-  return parsePosixAgentProcesses(stdout, process.pid);
+  return parsePosixAgentProcesses(stdout, process.pid, acpHarnessPids);
 }
 
 /**
  * Windows CIM 扫描按进程名过滤(命令行全表扫描太慢)。新增受治理的 agent 二进制
  * 时同步这里;漏名等于该类 agent 的优先级治理在 Windows 整体失明(2026-10-25
  * 本机事故:pi 会话全速清理脚本占满一核,治理设置对 pi 无效,即此漏名)。
+ * ACP 插件引擎二进制名不固定(agy.exe / dsh.exe / node.exe 等),在存在活体
+ * harness PID 时于同一次 PowerShell 调用里按 ParentProcessId 定向补查。
  */
 export const WINDOWS_AGENT_PROCESS_NAMES = ['claude.exe', 'codex.exe', 'pi.exe'] as const;
 
-async function scanWindows(): Promise<AgentProcessRow[]> {
+export function buildWindowsScanScript(
+  selfPid: number,
+  acpHarnessPids: readonly number[] = [],
+): string {
   // 与 claude-orphan-reaper 的 Windows 扫描同一套写法(含行尾管道符的坑,见其注释)。
   const filter = WINDOWS_AGENT_PROCESS_NAMES.map((name) => `Name='${name}'`).join(' OR ');
-  const script = [
+  const lines = [
     `Get-CimInstance Win32_Process -Filter "${filter}" |`,
     'ForEach-Object {',
     '  $cmd = ([string]$_.CommandLine) -replace "`r|`n", " "',
     '  Write-Output ("{0}|{1}|{2}" -f $_.ProcessId, $_.ParentProcessId, $cmd)',
     '}',
-  ].join('\n');
-  const { stdout } = await execFileAsync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', script],
-    { encoding: 'utf8', timeout: 10_000, windowsHide: true },
-  );
+  ];
+  const validHarnessPids = normalizeAcpHarnessPids(acpHarnessPids);
+  if (validHarnessPids.length > 0 && Number.isSafeInteger(selfPid) && selfPid > 0) {
+    const harnessFilter = validHarnessPids.map((pid) => `ProcessId=${pid}`).join(' OR ');
+    lines.push(
+      `$verified = @(Get-CimInstance Win32_Process -Filter "${harnessFilter}" -Property ProcessId,ParentProcessId | Where-Object { $_.ParentProcessId -eq ${selfPid} } | ForEach-Object { $_.ProcessId })`,
+      'if ($verified.Count -gt 0) {',
+      '  $childFilter = ($verified | ForEach-Object { "ParentProcessId=$_" }) -join \' OR \'',
+      '  $lvl1 = @(Get-CimInstance Win32_Process -Filter $childFilter -Property ProcessId,ParentProcessId,Name)',
+      '  $wrappers = @()',
+      '  foreach ($p in $lvl1) {',
+      '    $n = ([string]$p.Name).ToLowerInvariant()',
+      '    if ($n -eq \'conhost.exe\') { continue }',
+      '    Write-Output ("ACP|{0}|{1}|{2}" -f $p.ProcessId, $p.ParentProcessId, $n)',
+      '    if ($n -in @(\'cmd.exe\',\'powershell.exe\',\'pwsh.exe\',\'sh.exe\',\'bash.exe\')) { $wrappers += $p.ProcessId }',
+      '  }',
+      '  if ($wrappers.Count -gt 0) {',
+      '    $grandFilter = ($wrappers | ForEach-Object { "ParentProcessId=$_" }) -join \' OR \'',
+      '    Get-CimInstance Win32_Process -Filter $grandFilter -Property ProcessId,ParentProcessId,Name | ForEach-Object {',
+      '      $n = ([string]$_.Name).ToLowerInvariant()',
+      '      if ($n -ne \'conhost.exe\') { Write-Output ("ACP|{0}|{1}|{2}" -f $_.ProcessId, $_.ParentProcessId, $n) }',
+      '    }',
+      '  }',
+      '}',
+    );
+  }
+  return lines.join('\n');
+}
+
+export function parseWindowsAgentProcesses(
+  stdout: string,
+  selfPid: number,
+  acpHarnessPids: readonly number[] = [],
+): AgentProcessRow[] {
   const rows: AgentProcessRow[] = [];
+  const seen = new Set<number>();
+  const acpCandidates: Array<{ pid: number; ppid: number; name: string }> = [];
+
   for (const raw of stdout.split(/\r?\n/)) {
-    const parts = raw.trim().split('|');
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith('ACP|')) {
+      const parts = line.split('|');
+      if (parts.length < 4) continue;
+      const pid = Number.parseInt(parts[1]?.trim() ?? '', 10);
+      const ppid = Number.parseInt(parts[2]?.trim() ?? '', 10);
+      const name = parts.slice(3).join('|').trim().toLowerCase();
+      if (!Number.isFinite(pid) || !Number.isFinite(ppid) || name === 'conhost.exe') continue;
+      acpCandidates.push({ pid, ppid, name });
+      continue;
+    }
+    const parts = line.split('|');
     if (parts.length < 3) continue;
     const pid = Number.parseInt(parts[0]?.trim() ?? '', 10);
     const ppid = Number.parseInt(parts[1]?.trim() ?? '', 10);
-    if (!Number.isFinite(pid) || !Number.isFinite(ppid) || ppid !== process.pid) continue;
+    if (!Number.isFinite(pid) || !Number.isFinite(ppid) || ppid !== selfPid) continue;
     const kind = classifyAgentCommandLine(parts.slice(2).join('|').toLowerCase());
-    if (kind) rows.push({ pid, kind });
+    if (kind && !seen.has(pid)) {
+      seen.add(pid);
+      rows.push({ pid, kind });
+    }
+  }
+
+  const harnessSet = new Set(normalizeAcpHarnessPids(acpHarnessPids));
+  if (harnessSet.size === 0 || acpCandidates.length === 0) return rows;
+
+  const wrapperPids = new Set<number>();
+  for (const entry of acpCandidates) {
+    if (!harnessSet.has(entry.ppid) || entry.pid === selfPid || harnessSet.has(entry.pid)) {
+      continue;
+    }
+    if (!seen.has(entry.pid)) {
+      seen.add(entry.pid);
+      rows.push({ pid: entry.pid, kind: 'acp' });
+    }
+    if (WINDOWS_WRAPPER_PROCESS_NAMES.has(entry.name)) {
+      wrapperPids.add(entry.pid);
+    }
+  }
+  if (wrapperPids.size > 0) {
+    for (const entry of acpCandidates) {
+      if (
+        !wrapperPids.has(entry.ppid) ||
+        entry.pid === selfPid ||
+        harnessSet.has(entry.pid) ||
+        seen.has(entry.pid)
+      ) {
+        continue;
+      }
+      seen.add(entry.pid);
+      rows.push({ pid: entry.pid, kind: 'acp' });
+    }
   }
   return rows;
 }
 
-function defaultScanAgentProcesses(): Promise<AgentProcessRow[]> {
-  return process.platform === 'win32' ? scanWindows() : scanPosix();
+async function scanWindows(acpHarnessPids: readonly number[] = []): Promise<AgentProcessRow[]> {
+  const script = buildWindowsScanScript(process.pid, acpHarnessPids);
+  const { stdout } = await execFileAsync(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-Command', script],
+    { encoding: 'utf8', timeout: 10_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
+  );
+  return parseWindowsAgentProcesses(stdout, process.pid, acpHarnessPids);
+}
+
+function readSafeAcpHarnessPids(
+  listAcpHarnessPids?: () => readonly number[],
+): readonly number[] {
+  if (!listAcpHarnessPids) return [];
+  try {
+    return listAcpHarnessPids();
+  } catch {
+    return [];
+  }
+}
+
+function defaultScanAgentProcesses(
+  listAcpHarnessPids?: () => readonly number[],
+): Promise<AgentProcessRow[]> {
+  const harnessPids = readSafeAcpHarnessPids(listAcpHarnessPids);
+  return process.platform === 'win32' ? scanWindows(harnessPids) : scanPosix(harnessPids);
 }
 
 function priorityValue(tier: AgentProcessPriority): number {
@@ -450,10 +645,22 @@ export function createAgentProcessPriorityWatcher(
   };
 }
 
-export const __testing = { makeDefaultApplyPriority, scanWindows };
+export const __testing = {
+  makeDefaultApplyPriority,
+  scanWindows,
+  buildWindowsScanScript,
+  parseWindowsAgentProcesses,
+};
+
+export interface StartAgentProcessPriorityWatcherOptions {
+  /** Returns OS PIDs of currently live per-task ACP plugin harness processes. */
+  listAcpHarnessPids?: () => readonly number[];
+}
 
 /** 生产入口:默认依赖(设置 store + 平台扫描 + os.setPriority/taskpolicy)组装并启动。 */
-export function startAgentProcessPriorityWatcher(): AgentProcessPriorityWatcher {
+export function startAgentProcessPriorityWatcher(
+  options?: StartAgentProcessPriorityWatcherOptions,
+): AgentProcessPriorityWatcher {
   const log = createLogger('agent-process-priority');
   try {
     // userData 实际值派生 marker(XDG_CONFIG_HOME / --user-data-dir 重定向场景)。
@@ -465,7 +672,7 @@ export function startAgentProcessPriorityWatcher(): AgentProcessPriorityWatcher 
   }
   const watcher = createAgentProcessPriorityWatcher({
     readPriority: () => readAgentResourceSettings().processPriority,
-    scanAgentProcesses: defaultScanAgentProcesses,
+    scanAgentProcesses: () => defaultScanAgentProcesses(options?.listAcpHarnessPids),
     applyPriority: makeDefaultApplyPriority(log),
     log,
   });

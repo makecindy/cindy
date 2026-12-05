@@ -1,3 +1,5 @@
+import type { RemoteVoiceCallProtocol } from '@cindy/device-link';
+
 export const WATCH_VOICE_PROTOCOL_VERSION = 1;
 /** Control-plane protocol revision (append-only over v1; binary "CW" audio frames remain v1). */
 export const WATCH_CONTROL_PROTOCOL_VERSION = 2;
@@ -148,13 +150,15 @@ export type WatchVoiceSettingVoiceOption = {
   name: string;
 };
 
+export type WatchVoiceProtocol = RemoteVoiceCallProtocol;
+
 export type WatchVoiceSettingModelOption = {
   id: string;
   name: string;
   providerId: string;
   providerName: string;
   agent?: 'claude-code' | 'codex' | 'pi';
-  protocol: 'openai-realtime' | 'qwen-audio-realtime' | 'glm-realtime';
+  protocol: WatchVoiceProtocol;
   voices: WatchVoiceSettingVoiceOption[];
 };
 
@@ -163,7 +167,7 @@ export type WatchVoiceSelection = {
   agent?: 'claude-code' | 'codex' | 'pi';
   modelId: string;
   voice: string;
-  protocol: 'openai-realtime' | 'qwen-audio-realtime' | 'glm-realtime';
+  protocol: WatchVoiceProtocol;
   speed?: number;
 };
 
@@ -542,11 +546,13 @@ const VALID_APPROVAL_OUTCOMES = new Set<WatchApprovalOutcome>([
   'already_resolved',
   'failed',
 ]);
-const VALID_VOICE_PROTOCOLS = new Set<'openai-realtime' | 'qwen-audio-realtime' | 'glm-realtime'>([
-  'openai-realtime',
-  'qwen-audio-realtime',
-  'glm-realtime',
-]);
+const VOICE_PROTOCOL_SUPPORT: Record<WatchVoiceProtocol, true> = {
+  'openai-realtime': true,
+  'qwen-audio-realtime': true,
+  'glm-realtime': true,
+  'gemini-live': true,
+};
+const VALID_VOICE_PROTOCOLS = new Set<WatchVoiceProtocol>(Object.keys(VOICE_PROTOCOL_SUPPORT) as WatchVoiceProtocol[]);
 const VALID_VOICE_AGENTS = new Set<'claude-code' | 'codex' | 'pi'>(['claude-code', 'codex', 'pi']);
 const VALID_REALMS = new Set<'cn' | 'global' | 'dev'>(['cn', 'global', 'dev']);
 

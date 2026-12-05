@@ -69,4 +69,46 @@ describe('list_machines', () => {
     expect(requestRemoteControl).not.toHaveBeenCalled();
   });
 
+  // Production entry: wake_machine via cindy_helper top-level MCP and devices.wol discovery.
+  // Rule basis: docs/product-rules/agent-user-parity.md & docs/product-rules/cindy-machines.md (unit).
+  it('lists and discovers wake_machine via devices.wol and denies restricted tasks', async () => {
+    const list = vi.fn(async () => ({ ok: true as const, machines: {} }));
+    const wakeMachine = vi.fn(async () => ({
+      ok: true as const,
+      status: 'sent' as const,
+      proxyDeviceId: 'proxy-mac',
+      packetsSent: 1,
+    }));
+    const { names, call } = await connect(list, { machines: { list, wakeMachine } });
+    expect(await names()).toContain('wake_machine');
+    const discovery = await call('list_tools', { key: 'devices.wol' });
+    expect(discovery.control.operations).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'wake_machine' })]),
+    );
+    expect(await call('wake_machine', { device_id: 'offline-pc' })).toMatchObject({
+      ok: true,
+      device_id: 'offline-pc',
+      status: 'sent',
+      proxy_device_id: 'proxy-mac',
+      packets_sent: 1,
+    });
+    expect(wakeMachine).toHaveBeenCalledWith({ callerSessionId: 's1', deviceId: 'offline-pc' });
+    expect(await call('call_tool', { name: 'wake_machine', args: { device_id: 'offline-pc' } })).toMatchObject({
+      ok: true,
+      status: 'sent',
+    });
+
+    const restrictedWake = vi.fn();
+    const restricted = await connect(list, {
+      machines: { list, wakeMachine: restrictedWake },
+      resolveSurface: async () => 'restricted',
+    });
+    expect(await restricted.names()).not.toContain('wake_machine');
+    expect(await restricted.call('wake_machine', { device_id: 'offline-pc' })).toMatchObject({
+      ok: false,
+      errorCode: 'CAPABILITY_NOT_AVAILABLE',
+    });
+    expect(restrictedWake).not.toHaveBeenCalled();
+  });
+
 });

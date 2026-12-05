@@ -2,9 +2,12 @@
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import type { BrowserWindow } from 'electron';
+import { REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX, UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
+import { markAppContentWindow } from '../../../windowFocusClassifier';
 import { messages, sessions } from '../../schema';
 import { tx } from '../../worker/opHandlers/tx';
-import { createMessage, discardPersistedAssistantMessage, updateMessageContent } from '../messages';
+import { commitMessageDeletion, createMessage, discardPersistedAssistantMessage, updateMessageContent } from '../messages';
 import * as prRefsStore from '../../../git-context/prRefsStore';
 import * as previewRows from '../../latestMessageText';
 import { commitMessageMediaRefs } from '../../../cindy-media/chatAttachments';
@@ -25,7 +28,11 @@ const h = vi.hoisted(() => ({
 
 vi.mock('electron', () => ({
   ipcMain: { handle: vi.fn() },
-  BrowserWindow: { getAllWindows: () => [{ isDestroyed: () => false, webContents: { send: h.broadcast } }] },
+  BrowserWindow: { getAllWindows: () => {
+    const window = { isDestroyed: () => false, webContents: { send: h.broadcast } } as unknown as BrowserWindow;
+    markAppContentWindow(window);
+    return [window];
+  } },
 }));
 vi.mock('../../../logger', () => ({
   createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: h.warn, error: vi.fn() }),
@@ -61,6 +68,8 @@ function setupDb(): void {
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY,
       cleared_at INTEGER,
+      sdk_session_id TEXT,
+      updated_at INTEGER,
       list_preview TEXT,
       list_preview_role TEXT,
       list_message_count INTEGER,
@@ -90,6 +99,8 @@ function setupDb(): void {
       ref_kind TEXT NOT NULL, ref_id TEXT NOT NULL, origin_session_id TEXT,
       origin_kind TEXT, origin_id TEXT, label TEXT, created_at INTEGER NOT NULL
     );
+    CREATE TABLE embedding_jobs (source TEXT, source_id TEXT, vec_table TEXT);
+    CREATE TABLE mcp_app_view_states (message_id TEXT);
     CREATE TABLE session_pr_refs (
       id TEXT PRIMARY KEY, session_id TEXT NOT NULL,
       provider TEXT NOT NULL DEFAULT 'github', host TEXT NOT NULL DEFAULT 'github.com',
@@ -496,6 +507,62 @@ it('publishes the surviving preview when an ordinary latest-message rewrite has 
   });
 });
 
+
+// Unit, real write + SQLite: revising or inserting older automation input must
+// keep the current manual turn visible even when the preview belongs to an assistant.
+it('keeps the newest user origin when historical automation input is edited or arrives late', async () => {
+  const agentMeta = { origin: { kind: 'scheduler', scheduleId: 'check-pr', scheduleName: 'Check PR' } } as const;
+  await createMessage('s1', { clientId: 'old', role: 'user', content: 'scheduled', agentMeta, createdAt: 1 });
+  await createMessage('s1', { clientId: 'human', role: 'user', content: 'manual', createdAt: 3 });
+  await createMessage('s1', { clientId: 'answer', role: 'assistant', content: 'answer', createdAt: 4 });
+  h.broadcast.mockClear();
+  await updateMessageContent('s1', 'old', 'updated old input');
+  expect(h.broadcast.mock.calls.filter(([channel]) => channel === 'local-db:sessions:patched')).toEqual([]);
+  await createMessage('s1', { clientId: 'late', role: 'user', content: 'delayed', agentMeta, createdAt: 2 });
+  expect(h.broadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+    sessionId: 's1', patch: { lastUserTurnFromAutomation: false },
+  });
+});
+
+// Unit: the real message write and realtime list patch must agree with the
+// SQL list read when a host status message resumes an automation turn.
+it.each([
+  [`${REMOTE_EXEC_BACKGROUND_WAKEUP_CLIENT_ID_PREFIX}fixture`, 'background command finished'],
+  ['input-handoff-result:fixture', '[Input handoff ended]\nResult: nothing_to_fill'],
+])('keeps the automation marker in the live patch after %s', async (clientId, status) => {
+  await createMessage('s1', {
+    clientId: 'scheduled',
+    role: 'user',
+    content: 'Check PR',
+    agentMeta: { origin: { kind: 'scheduler', scheduleId: 'check-pr', scheduleName: 'Check PR' } },
+    createdAt: 1,
+  });
+  h.broadcast.mockClear();
+  await createMessage('s1', {
+    clientId,
+    role: 'user',
+    content: { text: `${UI_ACTION_TRIGGER_PREFIX}${status}` },
+    createdAt: 2,
+  });
+  expect(h.broadcast).toHaveBeenCalledWith('local-db:sessions:patched', {
+    sessionId: 's1', patch: expect.objectContaining({ lastUserTurnFromAutomation: true }),
+  });
+});
+
+// Unit, real delete transaction: removing the latest manual input exposes the
+// prior automated input, and deleting the remaining input clears both projections.
+it('refreshes origin and preview after deleting visible user turns', async () => {
+  const agentMeta = { origin: { kind: 'scheduler', scheduleId: 'check-pr', scheduleName: 'Check PR' } } as const;
+  await createMessage('s1', { clientId: 'old', role: 'user', content: 'scheduled', agentMeta, createdAt: 1 });
+  await createMessage('s1', { clientId: 'human', role: 'user', content: 'manual', createdAt: 2 });
+  expect(await commitMessageDeletion('s1', ['human'], '')).toMatchObject({
+    preview: 'scheduled', lastUserTurnFromAutomation: true,
+  });
+  expect(await commitMessageDeletion('s1', ['old'], '')).toMatchObject({
+    preview: null, lastUserTurnFromAutomation: false,
+  });
+  expect(h.sqlite!.prepare('SELECT list_preview FROM sessions').get()).toEqual({ list_preview: null });
+});
 
 it('does not republish a rewritten message at the session clear boundary', async () => {
   h.sqlite!.prepare("INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES ('target', 'target', 's1', 'assistant', 'Old body', 10)").run();

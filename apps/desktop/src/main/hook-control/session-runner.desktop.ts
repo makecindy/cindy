@@ -8,7 +8,7 @@ import {
 import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast.js';
 import { createMessage } from '../localDb/ipc/messages.js';
 import {
-  setSessionProviderIdInDb, setSessionSourceInDb, setWorktreePathInDb, touchUserSendInDb,
+  setSessionImChannelInDb, setSessionProviderIdInDb, setSessionSourceInDb, setWorktreePathInDb, touchUserSendInDb,
 } from '../localDb/ipc/sessions.js';
 import { desktopSessionStorage } from '../maker-host/session-storage.js';
 import { prepareBotSessionForImSend } from '../maker-ipc/register.js';
@@ -27,6 +27,7 @@ const desktopPorts = {
   touchUserSendInDb: (...args) => touchUserSendInDb(...args),
   setSessionProviderIdInDb: (...args) => setSessionProviderIdInDb(...args),
   setSessionSourceInDb: (...args) => setSessionSourceInDb(...args),
+  setSessionImChannelInDb: (...args) => setSessionImChannelInDb(...args),
   setWorktreePathInDb: (...args) => setWorktreePathInDb(...args),
   getWorktree: (...args) => worktreeStore.get(...args),
   removeWorktree: (...args) => WorktreeManager.removeWorktreeForSession(...args),

@@ -13,17 +13,25 @@
 import { afterEach, describe, expect, it } from 'vitest';
 
 import type { Session } from '@/lib/ccAgent.types';
+import { getRemoteScheduleIndex, remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { projectScheduleSidebarIndex } from '@/features/scheduler/lib/projectScheduleSidebarIndex';
 import {
   DIALOGUE_FILTER_KEY,
   getSidebarFilterChangeSnapshot,
+  loadGroupIm,
+  loadHideIm,
   loadHideTaskCreated,
   persistCreators,
+  persistGroupIm,
   persistHideAutomations,
+  persistHideIm,
   persistHideTaskCreated,
   persistLastActivity,
   persistProjects,
   persistVendor,
   sidebarContentFilterCount,
+  sidebarHideCount,
+  sidebarNarrowFilterCount,
   subscribeSidebarFilterChanges,
 } from '../../hooks/helpers/sidebarFilterCore';
 import {
@@ -163,14 +171,26 @@ describe('hideTaskCreated persistence and filter count', () => {
     expect(loadHideTaskCreated('tasks')).toBe(false);
     expect(loadHideTaskCreated('inbox')).toBe(true);
 
-    expect(sidebarContentFilterCount({
-      projects: 'all',
-      vendor: 'all',
-      lastActivity: 'all',
-      creators: 'all',
-      hideAutomations: false,
+    const hideOnly = {
+      projects: 'all' as const,
+      vendor: 'all' as const,
+      lastActivity: 'all' as const,
+      creators: 'none' as const,
+      hideAutomations: true,
       hideTaskCreated: true,
-    })).toBe(1);
+    };
+    expect(sidebarNarrowFilterCount(hideOnly)).toBe(0);
+    expect(sidebarHideCount(hideOnly)).toBe(3);
+    expect(sidebarContentFilterCount(hideOnly)).toBe(3);
+
+    const combined = {
+      ...hideOnly,
+      projects: ['local:/repo'],
+      creators: ['cindy'],
+    };
+    expect(sidebarNarrowFilterCount(combined)).toBe(2);
+    expect(sidebarHideCount(combined)).toBe(2);
+    expect(sidebarContentFilterCount(combined)).toBe(4);
   });
 
   // 测试价值
@@ -310,4 +330,145 @@ describe('isSessionHiddenBySidebarRules', () => {
       baseContext({ rules: { ...baseContext().rules, mode: 'inbox' } }),
     )).toBe(false);
   });
+
+  // Unit: hideIm filters all 4 IM origins while keeping desktop, plain plugin, internal bot group, and pinned tasks visible;
+  // tasks and inbox modes persist hideIm independently and groupIm defaults on.
+  it('filters IM tasks across all origins with hideIm and persists hideIm per mode', () => {
+    const tasks: Session[] = [
+      makeSession({ id: 'desktop', source: 'desktop' }),
+      makeSession({ id: 'personal-feishu', source: 'feishu' }),
+      makeSession({ id: 'official-x', source: 'x' }),
+      makeSession({ id: 'official-slack', source: 'desktop', imChannel: 'slack' }),
+      makeSession({ id: 'plugin-wechat', source: 'plugin', imChannel: 'wechat' }),
+      makeSession({ id: 'plugin-plain', source: 'plugin' }),
+      makeSession({ id: 'bot-im', source: 'bot', companion: { id: 'b1', role: 'channel', channel: 'telegram' } }),
+      makeSession({ id: 'bot-group', source: 'bot', companion: { id: 'b1', role: 'group' } }),
+    ];
+
+    const kept = filterSidebarTasks(
+      tasks,
+      { hideAutomations: false, hideIm: true, hideTaskCreated: false, creators: 'all', lastActivity: 'all' },
+      emptyCreators,
+    );
+    expect(kept.map((s) => s.id)).toEqual(['desktop', 'plugin-plain', 'bot-group']);
+
+    // Pinned IM task remains visible even when hideIm is enabled.
+    const pinnedIm = makeSession({ id: 'pinned-wechat', source: 'plugin', imChannel: 'wechat', pinnedAt: '2026-11-29T00:00:00.000Z' });
+    const ctx = {
+      rules: {
+        mode: 'tasks' as const,
+        hideAutomations: false,
+        hideIm: true,
+        hideTaskCreated: false,
+        creators: 'all' as const,
+        projects: 'all' as const,
+        vendor: 'all' as const,
+        lastActivity: 'all' as const,
+      },
+      hiddenProjectKeys: new Set<string>(),
+      pinnedProjectKeys: new Set<string>(),
+      taskCreatorIndex: emptyCreators,
+      localPlatform: 'darwin',
+    };
+    expect(isSessionHiddenBySidebarRules(tasks[4], ctx)).toBe(true);
+    expect(isSessionHiddenBySidebarRules(pinnedIm, ctx)).toBe(false);
+    expect(sidebarHideCount({ creators: 'all', hideAutomations: false, hideIm: true, hideTaskCreated: false })).toBe(1);
+
+    const store = new Map<string, string>();
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, v); },
+        removeItem: (k: string) => { store.delete(k); },
+      },
+    });
+    expect(loadGroupIm()).toBe(true);
+    persistGroupIm(false);
+    expect(loadGroupIm()).toBe(false);
+
+    expect(loadHideIm('tasks')).toBe(false);
+    expect(loadHideIm('inbox')).toBe(false);
+    persistHideIm(true, 'tasks');
+    expect(loadHideIm('tasks')).toBe(true);
+    expect(loadHideIm('inbox')).toBe(false);
+    persistHideIm(true, 'inbox');
+    persistHideIm(false, 'tasks');
+    expect(loadHideIm('tasks')).toBe(false);
+    expect(loadHideIm('inbox')).toBe(true);
+  });
+
+  // Unit: hideAutomations hides desktop sessions whose latest visible user turn was sent by an automation
+  // (e.g. PR follow-up schedules) while keeping human-replied desktop sessions visible.
+  it('hides automation-sent desktop tasks when hideAutomations is enabled', () => {
+    const prFollowUp = makeSession({
+      id: 'pr-15717',
+      title: '#15717 PR follow-up',
+      source: 'desktop',
+      lastUserTurnFromAutomation: true,
+    });
+    const humanReplied = makeSession({
+      id: 'human-1',
+      title: 'Human chat',
+      source: 'desktop',
+      lastUserTurnFromAutomation: false,
+    });
+
+    const kept = filterSidebarTasks(
+      [prFollowUp, humanReplied],
+      { hideAutomations: true, creators: 'all', lastActivity: 'all' },
+      emptyCreators,
+    );
+    expect(kept.map((s) => s.id)).toEqual(['human-1']);
+
+    const ctx = baseContext({
+      rules: { ...baseContext().rules, hideAutomations: true },
+    });
+    expect(isSessionHiddenBySidebarRules(prFollowUp, ctx)).toBe(true);
+    expect(isSessionHiddenBySidebarRules(humanReplied, ctx)).toBe(false);
+  });
+  // Unit: an old host omits the origin, so the real remote schedule mirror must
+  // keep the task hidden only while the current binding is active and has run.
+  it('filters an older host follow-up from the sidebar and its visibility projection', () => {
+    const deviceId = 'old-host';
+    const oldTask = makeSession({ id: 'old-task', source: 'desktop', deviceLinkDeviceId: deviceId });
+    const human = { ...oldTask, lastUserTurnFromAutomation: false };
+    const canonical = { ...oldTask, companion: { id: 'companion', role: 'canonical' as const } };
+    const binding = {
+      id: 'schedule', name: 'PR follow-up', status: 'active' as const,
+      targetSessionId: oldTask.id, cronExpr: '* * * * *', manual: false,
+    };
+    const visible = (task: Session) => filterSidebarTasks([task], {
+      hideAutomations: true, creators: 'all', lastActivity: 'all',
+      remoteScheduleIndex: getRemoteScheduleIndex(),
+    }, emptyCreators);
+    remoteProjectsStore.setDeviceSessions(deviceId, 'Old host', [oldTask]);
+    try {
+      remoteProjectsStore.setDeviceScheduleBindings(deviceId, [binding]);
+      expect(visible(oldTask)).toEqual([oldTask]);
+      const read = remoteProjectsStore.beginDeviceScheduleIndexRead(deviceId);
+      read.commit(projectScheduleSidebarIndex([{
+        runId: 'run', scheduleId: binding.id, scheduleName: binding.name,
+        scheduleStatus: 'active', sessionId: oldTask.id, status: 'success', firedAt: 1,
+      }]));
+      read.release();
+
+      expect(visible(oldTask)).toEqual([]);
+      expect(visible(human)).toEqual([human]);
+      expect(visible(canonical)).toEqual([canonical]);
+      const { rules } = baseContext();
+      for (const mode of ['tasks', 'inbox'] as const) {
+        expect(isSessionHiddenBySidebarRules(oldTask, baseContext({
+          rules: { ...rules, mode, hideAutomations: true },
+          remoteScheduleIndex: getRemoteScheduleIndex(),
+        }))).toBe(true);
+      }
+
+      remoteProjectsStore.setDeviceScheduleBindings(deviceId, [{ ...binding, status: 'paused' }]);
+      expect(visible(oldTask)).toEqual([oldTask]);
+    } finally {
+      remoteProjectsStore.removeDevice(deviceId);
+    }
+  });
+
 });

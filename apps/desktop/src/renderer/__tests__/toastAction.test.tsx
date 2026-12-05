@@ -5,13 +5,47 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { Toast } from '../components/ui/toast/Toast';
 import { QuotaResetConfetti } from '../components/status/QuotaResetConfetti';
+import { computeConfettiCanvasBounds, runConfettiAnimation } from '../components/ui/confettiEngine';
 import { getToastSnapshot, toast } from '../lib/toast';
 import { showGithubStarPrompt } from '../lib/githubStarPrompt';
 
 vi.mock('@/i18n', () => ({ default: { t: (key: string) => key } }));
 
-const confettiMock = vi.hoisted(() => ({ create: vi.fn() }));
-vi.mock('canvas-confetti', () => ({ default: { create: confettiMock.create } }));
+interface FakeWorkerInstance {
+  onmessage: ((event: MessageEvent) => void) | null;
+  onerror: ((event: Event) => void) | null;
+  onmessageerror: ((event: Event) => void) | null;
+  posted: Array<{ data: unknown; transfer?: Transferable[] }>;
+  terminated: boolean;
+  postMessage: ReturnType<typeof vi.fn>;
+  terminate: ReturnType<typeof vi.fn>;
+}
+
+const workerMock = vi.hoisted(() => ({
+  instances: [] as FakeWorkerInstance[],
+  throwOnConstruct: false,
+}));
+
+vi.mock('../components/ui/confetti.worker?worker&inline', () => ({
+  default: class FakeConfettiWorker {
+    onmessage: ((event: MessageEvent) => void) | null = null;
+    onerror: ((event: Event) => void) | null = null;
+    onmessageerror: ((event: Event) => void) | null = null;
+    posted: Array<{ data: unknown; transfer?: Transferable[] }> = [];
+    terminated = false;
+    postMessage = vi.fn((data: unknown, transfer?: Transferable[]) => {
+      this.posted.push({ data, transfer });
+    });
+    terminate = vi.fn(() => {
+      this.terminated = true;
+    });
+
+    constructor() {
+      if (workerMock.throwOnConstruct) throw new Error('worker blocked');
+      workerMock.instances.push(this);
+    }
+  },
+}));
 
 afterEach(() => {
   cleanup();
@@ -104,16 +138,33 @@ describe('Toast action', () => {
   });
 });
 
-// Verify the real Toast lifecycle with the canvas engine boundary mocked.
+// Verify the real Toast & QuotaResetConfetti lifecycle across the OffscreenCanvas worker boundary
+// and main-thread fallback, including reduced-motion suppression, hidden-window stop, and bounds.
 describe('Toast celebration', () => {
-  let finish: () => void;
-  let fire: ReturnType<typeof vi.fn> & { reset: ReturnType<typeof vi.fn> };
+  const originalTransfer = HTMLCanvasElement.prototype.transferControlToOffscreen;
+  const originalWorker = globalThis.Worker;
+  let transferredOffscreen: Record<string, unknown>;
+
   beforeEach(() => {
-    confettiMock.create.mockReset();
-    fire = Object.assign(vi.fn(() => new Promise<void>(resolve => { finish = resolve; })), { reset: vi.fn() });
-    confettiMock.create.mockReturnValue(fire);
+    workerMock.instances.length = 0;
+    workerMock.throwOnConstruct = false;
+    transferredOffscreen = { width: 0, height: 0 };
+    vi.stubGlobal('Worker', class StubWorker {});
+    HTMLCanvasElement.prototype.transferControlToOffscreen = vi.fn(
+      () => transferredOffscreen as unknown as OffscreenCanvas,
+    );
   });
-  afterEach(() => { vi.unstubAllGlobals(); });
+
+  afterEach(() => {
+    HTMLCanvasElement.prototype.transferControlToOffscreen = originalTransfer;
+    if (originalWorker === undefined) {
+      delete (globalThis as Record<string, unknown>).Worker;
+    } else {
+      globalThis.Worker = originalWorker;
+    }
+    vi.unstubAllGlobals();
+  });
+
   // Unit regression: the real Star success must expire even when hovered. Existing
   // timer-only coverage never delivered hover events to the success component.
   it('dismisses the Star acknowledgement after five seconds despite hovering', async () => {
@@ -139,7 +190,8 @@ describe('Toast celebration', () => {
     expect(getToastSnapshot().some(item => item.id === invitation.id)).toBe(false);
     close();
   });
-  it.each([false, true])('celebrates an explicit success once, respecting reduced motion (%s)', async reduced => {
+
+  it.each([false, true])('celebrates an explicit success once via off-thread worker, respecting reduced motion (%s)', async reduced => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: reduced })));
     const item = { id: 'burst', variant: 'success' as const, message: 'Thanks', duration: 0, createdAt: 0, exiting: false };
     const view = render(<Toast item={item} />);
@@ -147,71 +199,134 @@ describe('Toast celebration', () => {
     view.rerender(<Toast item={{ ...item, celebrate: true }} />);
     if (reduced) {
       await act(async () => {});
-      expect(confettiMock.create).not.toHaveBeenCalled();
+      expect(workerMock.instances).toHaveLength(0);
       expect(document.querySelector('[data-confetti-burst]')).toBeNull();
       return;
     }
-    await waitFor(() => expect(fire).toHaveBeenCalledOnce());
-    expect(confettiMock.create).toHaveBeenCalledWith(expect.any(HTMLCanvasElement), { resize: true, useWorker: false });
-    expect(fire).toHaveBeenCalledWith(expect.objectContaining({ particleCount: 160, spread: 360, disableForReducedMotion: true }));
-    await act(async () => { finish(); });
+    await waitFor(() => expect(workerMock.instances[0]?.posted.length).toBeGreaterThan(0));
+    const worker = workerMock.instances[0]!;
+    expect(worker.posted[0]?.data).toEqual(expect.objectContaining({
+      type: 'start',
+      canvas: transferredOffscreen,
+      config: expect.objectContaining({ preset: 'star' }),
+    }));
+    expect(worker.posted[0]?.transfer).toEqual([transferredOffscreen]);
+    await act(async () => {
+      worker.onmessage?.({ data: { type: 'done' } } as MessageEvent);
+    });
+    expect(worker.terminated).toBe(true);
     expect(document.querySelector('[data-confetti-burst]')).toBeNull();
     view.rerender(<Toast item={{ ...item, message: 'Still thanks', celebrate: true }} />);
-    expect(fire).toHaveBeenCalledOnce();
+    expect(workerMock.instances).toHaveLength(1);
   });
-  it('cancels and removes an in-flight burst when the toast is dismissed', async () => {
+
+  it('defers worker start until the next animation frame and cancels cleanly if unmounted early', () => {
+    vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
+    const queued: FrameRequestCallback[] = [];
+    const cancelRaf = vi.fn();
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      queued.push(cb);
+      return queued.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', cancelRaf);
+
+    const item = { id: 'early-unmount', variant: 'success' as const, message: 'Thanks', duration: 0, createdAt: 0, exiting: false, celebrate: true };
+    const view = render(<Toast item={item} />);
+    expect(workerMock.instances).toHaveLength(1);
+    const worker = workerMock.instances[0]!;
+    expect(worker.posted).toHaveLength(0);
+    expect(queued).toHaveLength(1);
+
+    view.rerender(<Toast item={{ ...item, exiting: true }} />);
+    expect(cancelRaf).toHaveBeenCalledWith(1);
+    expect(worker.posted.some(entry => (entry.data as { type?: string }).type === 'start')).toBe(false);
+    expect(worker.terminated).toBe(true);
+  });
+
+  it('cancels and terminates an in-flight worker burst when the toast is dismissed', async () => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
     const item = { id: 'burst', variant: 'success' as const, message: 'Thanks', duration: 0, createdAt: 0, exiting: false, celebrate: true };
     const view = render(<Toast item={item} />);
-    await waitFor(() => expect(fire).toHaveBeenCalledOnce());
+    await waitFor(() => expect(workerMock.instances).toHaveLength(1));
+    const worker = workerMock.instances[0]!;
     view.rerender(<Toast item={{ ...item, exiting: true }} />);
     expect(document.querySelector('[data-confetti-burst]')).toBeNull();
-    expect(fire.reset).toHaveBeenCalledOnce();
-    await act(async () => { finish(); });
-    expect(document.querySelector('[data-confetti-burst]')).toBeNull();
+    expect(worker.posted.some(entry => (entry.data as { type?: string }).type === 'stop')).toBe(true);
+    expect(worker.terminated).toBe(true);
   });
-  it('does not start a late-loading animation after unmount', async () => {
+
+  it('terminates an in-flight worker burst when the window becomes hidden', async () => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
-    const view = render(<Toast item={{ id: 'late', variant: 'success', message: 'Thanks', duration: 0, createdAt: 0, exiting: false, celebrate: true }} />);
-    view.unmount();
-    await act(async () => {});
-    expect(confettiMock.create).not.toHaveBeenCalled();
-    expect(document.querySelector('[data-confetti-burst]')).toBeNull();
+    const hiddenSpy = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+    try {
+      render(<Toast item={{ id: 'hide', variant: 'success', message: 'Thanks', duration: 0, createdAt: 0, exiting: false, celebrate: true }} />);
+      await waitFor(() => expect(workerMock.instances).toHaveLength(1));
+      const worker = workerMock.instances[0]!;
+      hiddenSpy.mockReturnValue(true);
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      expect(worker.terminated).toBe(true);
+      expect(document.querySelector('[data-confetti-burst]')).toBeNull();
+    } finally {
+      hiddenSpy.mockRestore();
+    }
   });
-  it.each([{ x: 210, y: 100, expected: { x: 0.25, y: 0.2 } }, { x: 1500, y: -100, expected: { x: 1, y: 0 } }])(
-    'maps the saved click to the actual canvas and clamps after resize ($x, $y)', async ({ x, y, expected }) => {
+
+  it.each([
+    { x: 210, y: 100, expectedOrigin: { x: 210, y: 100 } },
+    { x: 1500, y: -100, expectedOrigin: { x: 500, y: 0 } },
+  ])(
+    'clamps saved click origin to a tight bounded canvas after resize ($x, $y)',
+    async ({ x, y, expectedOrigin }) => {
       vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: false })));
-      const rect = vi.spyOn(HTMLCanvasElement.prototype, 'getBoundingClientRect').mockReturnValue({ left: 10, top: 20, width: 800, height: 400 } as DOMRect);
-      try {
-        render(<Toast item={{ id: 'origin', variant: 'success', message: 'Thanks', duration: 0, createdAt: 0,
-          exiting: false, celebrate: true, celebrationOrigin: { x, y } }} />);
-        await waitFor(() => expect(fire).toHaveBeenCalledOnce());
-        expect(fire).toHaveBeenCalledWith(expect.objectContaining({ origin: expected }));
-      } finally { rect.mockRestore(); }
+      vi.stubGlobal('innerWidth', 800);
+      vi.stubGlobal('innerHeight', 400);
+      render(<Toast item={{ id: 'origin', variant: 'success', message: 'Thanks', duration: 0, createdAt: 0,
+        exiting: false, celebrate: true, celebrationOrigin: { x, y } }} />);
+      await waitFor(() => expect(workerMock.instances[0]?.posted.length).toBeGreaterThan(0));
+      const start = workerMock.instances[0]!.posted[0]!.data as {
+        config: { originX: number; originY: number; width: number; height: number };
+      };
+      expect({ x: start.config.originX, y: start.config.originY }).toEqual(expectedOrigin);
+      expect(start.config.width).toBeLessThanOrEqual(800);
+      expect(start.config.height).toBeLessThanOrEqual(400);
     },
   );
-  it.each([false, true])('shares the quota engine while keeping its small themed burst (%s)', async reduced => {
+
+  it.each([false, true])('shares the off-thread engine for quota with a compact themed canvas (%s)', async reduced => {
     vi.stubGlobal('matchMedia', vi.fn(() => ({ matches: reduced })));
+    vi.stubGlobal('innerWidth', 1600);
+    vi.stubGlobal('innerHeight', 1000);
     const tokens = ['--card-status-done', '--card-status-awaiting', '--warning-accent', '--card-status-error'];
     const colors = ['#2aae5b', '#19d2c1', '#ea6b17', '#d91f37'];
     const previous = tokens.map(token => document.documentElement.style.getPropertyValue(token));
     tokens.forEach((token, index) => document.documentElement.style.setProperty(token, colors[index]!));
     const anchor = document.createElement('span');
     document.body.append(anchor);
-    vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue({ left: 40, top: 200, width: 80, height: 20 } as DOMRect);
+    vi.spyOn(anchor, 'getBoundingClientRect').mockReturnValue({ left: 400, top: 800, width: 80, height: 20 } as DOMRect);
     const onDone = vi.fn();
     try {
       render(<QuotaResetConfetti anchor={anchor} onDone={onDone} />);
       if (reduced) {
         await waitFor(() => expect(onDone).toHaveBeenCalledOnce());
-        expect(fire).not.toHaveBeenCalled();
+        expect(workerMock.instances).toHaveLength(0);
       } else {
-        await waitFor(() => expect(fire).toHaveBeenCalledOnce());
-        expect(fire).toHaveBeenCalledWith(expect.objectContaining({
-          particleCount: 18, spread: 80, colors,
-          origin: { x: 80 / window.innerWidth, y: 210 / window.innerHeight },
-        }));
-        await act(async () => { finish(); });
+        await waitFor(() => expect(workerMock.instances[0]?.posted.length).toBeGreaterThan(0));
+        const worker = workerMock.instances[0]!;
+        const start = worker.posted[0]!.data as {
+          config: { preset: string; colors: string[]; width: number; height: number; originX: number; originY: number };
+        };
+        expect(start.config.preset).toBe('quota');
+        expect(start.config.colors).toEqual(colors);
+        // Quota canvas stays tightly bounded around the footer chip instead of full-window 1600x1000.
+        expect(start.config.width).toBeLessThanOrEqual(240);
+        expect(start.config.height).toBeLessThanOrEqual(240);
+        expect(start.config.originX).toBe(120);
+        expect(start.config.originY).toBe(110);
+        await act(async () => {
+          worker.onmessage?.({ data: { type: 'done' } } as MessageEvent);
+        });
         expect(onDone).toHaveBeenCalledOnce();
       }
     } finally {
@@ -220,5 +335,65 @@ describe('Toast celebration', () => {
         ? document.documentElement.style.setProperty(token, previous[index]!)
         : document.documentElement.style.removeProperty(token));
     }
+  });
+
+  it('batches particle drawing by color and finishes deterministically in the shared engine', () => {
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', vi.fn());
+
+    const fills: string[] = [];
+    const clearCalls: Array<[number, number, number, number]> = [];
+    const fakeCtx = {
+      globalAlpha: 1,
+      fillStyle: '',
+      setTransform: vi.fn(),
+      clearRect: vi.fn((x: number, y: number, w: number, h: number) => clearCalls.push([x, y, w, h])),
+      beginPath: vi.fn(),
+      moveTo: vi.fn(),
+      lineTo: vi.fn(),
+      ellipse: vi.fn(),
+      closePath: vi.fn(),
+      fill: vi.fn(() => fills.push(fakeCtx.fillStyle)),
+    };
+    const fakeCanvas = {
+      width: 0,
+      height: 0,
+      getContext: vi.fn(() => fakeCtx),
+    } as unknown as OffscreenCanvas;
+    const onDone = vi.fn();
+
+    const bounds = computeConfettiCanvasBounds({ x: 500, y: 400 }, { width: 1200, height: 800 }, 'star');
+    expect(bounds.width).toBe(1000);
+    expect(bounds.left).toBe(0);
+
+    runConfettiAnimation(
+      fakeCanvas,
+      { width: bounds.width, height: bounds.height, dpr: 2, originX: bounds.originX, originY: bounds.originY, preset: 'star' },
+      onDone,
+      () => 0.25,
+    );
+
+    expect(fakeCanvas.width).toBe(2000);
+    expect(fakeCanvas.height).toBe(1480);
+
+    // Frame 1 draws all 160 particles in at most 7 color-batched fill calls (not 160).
+    frames.shift()!(0);
+    expect(fills.length).toBeGreaterThan(0);
+    expect(fills.length).toBeLessThanOrEqual(7);
+    expect(onDone).not.toHaveBeenCalled();
+
+    // Frame 2 clears only the tight dirty rect from Frame 1, far smaller than the full canvas.
+    frames.shift()!(8.33);
+    expect(clearCalls).toHaveLength(1);
+    const [, , cw, ch] = clearCalls[0]!;
+    expect(cw * ch).toBeLessThan(bounds.width * bounds.height * 0.25);
+
+    // After duration elapses, clears dirty region and resolves cleanly.
+    frames.shift()!(2400);
+    expect(onDone).toHaveBeenCalledOnce();
   });
 });

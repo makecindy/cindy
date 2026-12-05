@@ -33,6 +33,7 @@ import {
   readModelDisableOverrides,
 } from '../maker-host/model-disable-store.js';
 import { replaceGatewayModelPricing, trackGatewayModelPricingSync } from '../usage/modelPricing.js';
+import { rememberUsdCnyRate } from '../usage/usdCnyRateStore.js';
 import { isPricedGatewayModel } from '../../shared/modelPriceQuote.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
@@ -275,6 +276,8 @@ async function runModelsSync(
     }
     models = parsed.models;
     if (myGen === authGeneration) setAccountTier(parsed.accountTier);
+    // 汇率与账号无关；没带时继续用上次保存的值。
+    void rememberUsdCnyRate(parsed.exchangeRate);
   } catch (err) {
     log.warn('xd gateway models fetch failed (keeping executable last valid list)', {
       error: err instanceof Error ? err.message : String(err),

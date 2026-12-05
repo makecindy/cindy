@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SsrFBlockedError } from '@cindy/browser-control-runtime/ssrf-runtime';
-import type { MediaCapability } from '@cindy/model-providers';
+import { buildUserProvider, type AgentKind, type MediaCapability } from '@cindy/model-providers';
 import { parseMediaInvocationGuide, parsePreparedMediaInvocationGuide } from '../../../shared/mediaInvocation.js';
+import { customMediaGuideProtocol, resolveCustomMediaConnection } from '../../cindy-brain/customMediaConnection.js';
+import { videoConnectionRevision } from '../customVideoProtocol.js';
 
 interface MockPreparedGuide extends Record<string, unknown> {
   modelId: string;
@@ -839,6 +841,101 @@ describe('Cindy Core media invocation state and security boundary', () => {
     if (source === 'custom') expect(mocks.confirm).toHaveBeenCalledExactlyOnceWith({ source: 'https://known.example.com', reasons: ['source'] });
     else expect(mocks.confirm).not.toHaveBeenCalled();
     expect(mocks.outboundFetch.mock.calls.filter(([, init]) => init.method === 'POST')).toHaveLength(1);
+  });
+
+  // #12091 (unit): the built-in adapter test does not cover a user connection.
+  // A selected Google /v1beta runtime with a discovered image model must use
+  // its own key and Gemini Guide for both text and managed reference images.
+  it.each([
+    ['image.generate', 'gemini-3.1-flash-image', 'normal'],
+    ['image.edit', 'gemini-nano-banana-2.1', 'normal'],
+    ['image.edit', 'gemini-nano-banana-2.1', 'proxy-rotation'],
+    ['image.edit', 'gemini-nano-banana-2.1', 'after-send-rotation'],
+    ['image.generate', 'gemini-3.1-flash-image', 'oversized-response'],
+  ] as const)('binds %s for %s to the selected Google connection (%s)', async (capability, modelId, scenario) => {
+    const baseUrl = 'https://generativelanguage.googleapis.com/v1beta';
+    const declaration = { id: modelId, name: 'Gemini image', mode: 'image_generation' as const,
+      modalities: { input: ['text', 'image'], output: ['image'] } };
+    const provider = buildUserProvider({ id: 'google-gemini-api', name: 'Google Gemini API', auth: { method: 'apiKey' },
+      runtimes: {
+        pi: { baseUrl, wireProtocol: 'google-generative-ai', models: [declaration] },
+        codex: { baseUrl: `${baseUrl}/openai`, wireProtocol: 'openai-chat', models: [declaration] },
+      },
+    });
+    const model = { ...declaration, providerId: provider.id, guideDriven: true, sourceAgents: ['pi', 'codex'] };
+    mocks.models.mockResolvedValue([model]);
+    mocks.providerModel.mockReturnValue(model);
+    let key = 'fake-pi-key';
+    const readApiKey = vi.fn((agent: AgentKind) => agent === 'pi' ? key : 'fake-codex-key');
+    mocks.httpConnection.mockImplementation((providerId: string, id: string, _capability, agent: AgentKind) => {
+      const binding = resolveCustomMediaConnection({ getProvider: () => providerId === provider.id ? provider : undefined,
+        readApiKey, isOwnerBoundaryPending: () => false }, id, 'image', { guideDriven: true, agent });
+      const capturedKey = key;
+      return binding && { ...binding, revision: videoConnectionRevision(providerId, id, binding), assertCurrent: () => {
+        if (key !== capturedKey) throw new Error('changed');
+      } };
+    });
+    mocks.resolvedGuide.mockImplementation(async (target: { providerId: string; modelId: string; agent: AgentKind }) => {
+      expect(target).toEqual({ providerId: provider.id, modelId, agent: 'pi' });
+      const protocol = customMediaGuideProtocol(provider, target.modelId, target.agent) ?? 'gateway';
+      const value = (await mocks.guide(target.modelId, protocol)).guide;
+      if (scenario === 'oversized-response') {
+        for (const operation of value.operations) operation.request.maxResponseBytes = 64;
+      }
+      return { source: 'official', protocol, value };
+    });
+    const prepared = await callCindyMedia({ action: 'prepare', providerId: provider.id, modelId, capability, sourceAgent: 'pi' });
+    expect(mocks.guide).toHaveBeenCalledExactlyOnceWith(modelId, 'gemini');
+    expect(prepared).toMatchObject({ ok: true, guide_source: 'official', source_agent: 'pi' });
+    const invocationId = String(prepared.invocation_id);
+    expect(parsePreparedMediaInvocationGuide(mocks.rows.get(invocationId)?.guide)).toMatchObject({
+      ok: true, value: { binding: { executor: 'provider-image', providerId: provider.id, sourceAgent: 'pi' } },
+    });
+    const reference = capability === 'image.edit' ? `cindy-media://blobs/${'a'.repeat(64)}.png` : undefined;
+    const file = '/test-managed-image.png';
+    const stat = vi.spyOn(fs, 'stat').mockResolvedValue({ size: PNG.length } as Awaited<ReturnType<typeof fs.stat>>);
+    const read = vi.spyOn(fs, 'readFile').mockResolvedValue(PNG);
+    mocks.resolveBlob.mockReturnValue({ absPath: file, mimeType: 'image/png' });
+    // Unit: simulate key rotation on each side of the transport's actual
+    // dispatch gate. A rejected dispatch must not issue a paid request.
+    const sends = vi.fn();
+    mocks.outboundFetch.mockImplementationOnce(async (_url, _init, beforeDispatch?: () => void) => {
+      if (scenario === 'proxy-rotation') key = 'fake-rotated-key';
+      beforeDispatch?.();
+      sends();
+      if (scenario === 'after-send-rotation') key = 'fake-rotated-key';
+      return Response.json({
+        candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: PNG.toString('base64') } }] } }],
+      });
+    });
+    try {
+      const result = await callCindyMedia({ action: 'request', invocationId, body: { prompt: 'cat', ...(reference ? { image: reference } : {}) } });
+      if (scenario === 'proxy-rotation') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'CONNECTION_CHANGED', outcomeKnown: true });
+        expect(sends).not.toHaveBeenCalled();
+        return;
+      }
+      if (scenario === 'oversized-response') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'SUBMISSION_OUTCOME_UNKNOWN', outcomeKnown: false });
+        expect(result).toEqual(expect.objectContaining({ message: expect.stringContaining('64 字节') }));
+        expect(mocks.ingestMedia).not.toHaveBeenCalled();
+        return;
+      }
+      expect(result).toMatchObject({ ok: true, status: 'complete' });
+      if (reference) expect(read).toHaveBeenCalledExactlyOnceWith(file);
+    } finally {
+      stat.mockRestore();
+      read.mockRestore();
+    }
+    expect(mocks.outboundFetch).toHaveBeenCalledTimes(1);
+    const [url, request] = mocks.outboundFetch.mock.calls[0]!;
+    expect(url).toBe(`${baseUrl}/models/${modelId}:generateContent`);
+    const headers = new Headers(request.headers);
+    expect(headers.get('x-goog-api-key')).toBe('fake-pi-key');
+    expect(headers.has('authorization')).toBe(false);
+    expect(JSON.parse(request.body).contents).toEqual([{ parts: [{ text: 'cat' },
+      ...(reference ? [{ inlineData: { mimeType: 'image/png', data: PNG.toString('base64') } }] : [])] }]);
+    expect(readApiKey.mock.calls.every(([agent]) => agent === 'pi')).toBe(true);
   });
 
   // Native adapter dispatch must select a saved Guide too, while retaining its

@@ -16,6 +16,7 @@ import type {
   WatchStandaloneAuthBundle,
   WatchStandaloneAuthStatus,
   WatchVoiceSelection,
+  WatchVoiceProtocol,
   WatchVoiceSettingsSnapshot,
 } from './protocol';
 
@@ -414,7 +415,7 @@ export class WatchStandaloneRelayClient {
         ...(typeof m.agent === 'string'
           ? { agent: m.agent as 'claude-code' | 'codex' | 'pi' }
           : {}),
-        protocol: (m.protocol as 'openai-realtime' | 'qwen-audio-realtime' | 'glm-realtime') ?? 'openai-realtime',
+        protocol: (m.protocol as WatchVoiceProtocol) ?? 'openai-realtime',
         voices: Array.isArray(m.systemVoices)
           ? (m.systemVoices as Array<{ id: string; name: string }>).map((v) => ({
               id: v.id,

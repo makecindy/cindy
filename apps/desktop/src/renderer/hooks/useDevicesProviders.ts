@@ -20,6 +20,8 @@ import {
 } from './useDeviceProviders';
 
 export interface DeviceProvidersSnapshot {
+  /** Rows kept only for their display names during a transient catalog failure. */
+  retained?: true;
   providers: ProviderView[];
   /** 那台电脑的「模型显示 / 隐藏」override 快照;undefined = 旧版,不过滤。 */
   modelVisibilityOverrides?: Record<string, boolean>;
@@ -111,6 +113,7 @@ export function useDevicesProviders(
       const error = retainedThroughFailure ? null : failure;
       result.set(deviceId, {
         providers: display?.providers ?? [],
+        ...(!cached && display ? { retained: true as const } : {}),
         ...(display?.modelVisibilityOverrides !== undefined
           ? { modelVisibilityOverrides: display.modelVisibilityOverrides }
           : {}),
