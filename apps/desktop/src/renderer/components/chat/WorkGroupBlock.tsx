@@ -81,7 +81,7 @@ import {
   ACTIVITY_ROW_RADIUS_CLASS,
 } from './activityRowChrome';
 import { AgentActionRow } from './AgentActionRow';
-import { WorkGroupPreviewScope } from './AttachmentCollectionContext';
+import { PreviewHostScope, WorkGroupPreviewScope } from './AttachmentCollectionContext';
 import { focusAnnotationPreviewForHost } from './messageStreamAnnotationGuard';
 import { WorkStepSheen } from './ToolActivityRow';
 import { ThinkingCard, formatDuration } from './ThinkingCard';
@@ -728,7 +728,6 @@ export function TeammateWorkSegment({
   const { t } = useTranslation();
   const memory = useExpandedBlockMemory(blockId);
   const inspectParent = useContext(InspectTeammateProcess);
-  const previewHostId = useContext(WorkGroupPreviewScope);
   const projection = useMemo(
     () => projectWorkActivities(childItems, active, true),
     [childItems, active],
@@ -766,14 +765,14 @@ export function TeammateWorkSegment({
     </>
   );
   return (
-    <div className="min-w-0" data-teammate-segment="">
+    <div className="min-w-0" data-teammate-segment="" data-work-group-segment-host={blockId}>
       {tools.length ? (
         <button
           type="button"
           aria-expanded={memory.expanded}
           data-scroll-disclosure-header=""
           onClick={() => {
-            if (memory.expanded && focusAnnotationPreviewForHost(previewHostId)) return;
+            if (memory.expanded && focusAnnotationPreviewForHost(blockId)) return;
             memory.setExpanded((value) => !value);
             (onInspect ?? inspectParent)?.();
           }}
@@ -796,16 +795,18 @@ export function TeammateWorkSegment({
       )}
       {tools.length > 0 && (
         <Collapse open={memory.expanded}>
-          <div className="mt-1 ml-6 flex min-w-0 flex-col gap-1">
-            {tools.map((child) => (
-              <ExpandedWorkGroupChild
-                key={child.key}
-                child={child}
-                pluginUi={pluginUi}
-                toolActivities={projection.toolActivitiesByChildKey.get(child.key)}
-              />
-            ))}
-          </div>
+          <PreviewHostScope.Provider value={blockId}>
+            <div className="mt-1 ml-6 flex min-w-0 flex-col gap-1">
+              {tools.map((child) => (
+                <ExpandedWorkGroupChild
+                  key={child.key}
+                  child={child}
+                  pluginUi={pluginUi}
+                  toolActivities={projection.toolActivitiesByChildKey.get(child.key)}
+                />
+              ))}
+            </div>
+          </PreviewHostScope.Provider>
         </Collapse>
       )}
     </div>

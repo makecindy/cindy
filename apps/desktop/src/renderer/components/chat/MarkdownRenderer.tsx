@@ -1994,13 +1994,16 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
         : [{ start: 0, content: renderedContent }],
     [emitSourceLines, isStreaming, renderedContent],
   );
+  const nextImageRequestIdRef = useRef(0);
   const [lightbox, setLightbox] = useState<{
     src: string;
+    requestId?: number;
     galleryTarget?: string;
     galleryOccurrence?: GalleryOccurrence;
   } | null>(null);
   // Links and chips open a single image; only embedded reply images carry a gallery target.
-  const setLightboxSrc = useCallback((src: string | null) => setLightbox(src ? { src } : null), []);
+  const setLightboxSrc = useCallback((src: string | null) =>
+    setLightbox(src ? { src, requestId: ++nextImageRequestIdRef.current } : null), []);
   // Which repeat of an image was clicked, in the reply section the gallery lists it
   // under. Read at click time: positions refer to the rendered text.
   const occurrenceSourceRef = useRef({
@@ -2210,6 +2213,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
                   onZoom={(clicked) =>
                     setLightbox({
                       src: clicked,
+                      requestId: ++nextImageRequestIdRef.current,
                       galleryTarget,
                       galleryOccurrence: galleryTarget ? clickedOccurrence(galleryTarget, sourceOffset) : undefined,
                     })}
@@ -2415,6 +2419,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       {lightbox && (
         <ImageLightbox
           src={lightbox.src}
+          requestId={lightbox.requestId}
           galleryTarget={lightbox.galleryTarget}
           galleryOccurrence={lightbox.galleryOccurrence}
           enableGallery={lightbox.galleryTarget !== undefined}

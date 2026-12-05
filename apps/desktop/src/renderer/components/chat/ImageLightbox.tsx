@@ -414,6 +414,8 @@ interface ImageLightboxProps {
   annotationDisabled?: boolean;
   /** Stable attachment ID used to select the initial item in a collection. */
   initialItemId?: string;
+  /** Distinct identity for a host open request; re-opening the same source must settle again. */
+  requestId?: number;
   /** Called when a source-retarget leave is rejected; hosts must restore their request to the displayed source snapshot. */
   onSourceChangeCancelled?: (displayed: ImageSourceSnapshot) => void;
   /** External preview hosts settle this guard before unmounting the image viewer. */
@@ -463,6 +465,7 @@ function sourceSnapshotFromProps({
 function imageSourceKey(source: ImageSourceSnapshot): string {
   return JSON.stringify([
     source.src,
+    source.requestId ?? null,
     source.sessionId ?? null,
     source.filename ?? null,
     source.galleryId ?? null,
@@ -488,9 +491,22 @@ function collectionForSource(
 }
 
 /** Single projection used by hosts to restore the displayed source identity after a rejected retarget. */
-export function imageSourceSnapshotFields(displayed: ImageSourceSnapshot) {
+export function imageSourceSnapshotFields(displayed: ImageSourceSnapshot): {
+  src: string;
+  requestId?: number;
+  sessionId?: string;
+  filename?: string;
+  galleryId?: string;
+  galleryTarget?: string;
+  galleryOccurrence?: GalleryOccurrence;
+  enableGallery?: boolean;
+  annotationFallbackSrc?: string;
+  autoAnnotate?: boolean;
+  annotationDisabled?: boolean;
+} {
   return {
     src: displayed.src,
+    requestId: displayed.requestId,
     sessionId: displayed.sessionId,
     filename: displayed.filename,
     galleryId: displayed.galleryId,

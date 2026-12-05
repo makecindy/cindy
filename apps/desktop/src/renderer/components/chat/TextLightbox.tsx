@@ -271,6 +271,8 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
 
   const handleClose = useCallback(() => {
     if (isClosingRef.current) return;
+    if (renderable.kind === 'markdown' && !showSource &&
+        focusAnnotationPreviewForHost(filePath)) return;
     isClosingRef.current = true;
     setIsVisible(false);
     // F6 focus return: restore focus to the trigger chip BEFORE the parent
@@ -289,7 +291,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
       }
       onClose();
     }, 200);
-  }, [onClose, triggerRef]);
+  }, [filePath, onClose, renderable.kind, showSource, triggerRef]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: filePath/initialLine 需要触发滚动状态重置。
   useEffect(() => {

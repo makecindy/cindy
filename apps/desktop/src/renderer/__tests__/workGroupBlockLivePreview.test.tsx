@@ -422,21 +422,21 @@ describe('WorkGroupBlock — running latest-three preview', () => {
 
 
   // 测试价值
-  // - 生产入口与可观察结果：journal 分支的 WorkGroupBlock；收起记录标题或过程段时，
-  //   portal 到 document.body 的同宿主未保存预览会阻止折叠、保持展开并获得焦点。
-  // - Bug／规则依据：#11952 round 49 review PRRT_kwDOTgdRUs7ABIW1。
-  // - 现有覆盖缺口：上一轮只覆盖 ActivityWorkGroupBlock；journal 分支直接切换 memory.expanded。
-  // - 最小失败输入：同宿主 data-work-group-preview + 未保存标记 -> 点击 journal 标题／过程段按钮。
+  // - 生产入口与可观察结果：journal 分支的 WorkGroupBlock；正文预览不阻挡无关工具段，
+  //   段内预览只阻挡该段收起，记录级预览仍阻挡记录标题收起。
+  // - Bug／规则依据：#11952 round 49 review PRRT_kwDOTgdRUs7ABIW1 与 round 51 PRRT_kwDOTgdRUs7ACjUS。
+  // - 现有覆盖缺口：上一轮把整个记录当成一个宿主，正文图片会锁住无关工具段。
+  // - 最小失败输入：正文 record 级预览 -> 收起工具段；段内 data-preview-host -> 收起该段。
   // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
-  it('protects portaled unsaved previews before journal header and segment collapse', async () => {
-    const makePortalPreview = (workGroupPreview: string) => {
+  it('scopes journal collapse guards to the subtree that owns the unsaved preview', async () => {
+    const makePortalPreview = (workGroupPreview: string, previewHost?: string) => {
       const preview = document.body.appendChild(document.createElement('div'));
       preview.dataset.previewAnnotationUnsaved = 'true';
       preview.dataset.workGroupPreview = workGroupPreview;
+      if (previewHost) preview.dataset.previewHost = previewHost;
       preview.tabIndex = -1;
       return preview;
     };
-    const portalPreview = makePortalPreview('work:journal');
     const childItems: WorkGroupChild[] = [
       rendered('progress', 'Checking the market'),
       tools('tools', [mkTool('search')], new Map([['search', 'ok']]), new Set(['search'])),
@@ -454,18 +454,31 @@ describe('WorkGroupBlock — running latest-three preview', () => {
       const header = container.querySelector('[data-teammate-process] > button') as HTMLElement;
       fireEvent.click(header);
       expect(header.getAttribute('aria-expanded')).toBe('true');
-      const segment = container.querySelector('[data-teammate-segment] button') as HTMLElement;
+      const segmentRoot = container.querySelector('[data-teammate-segment]') as HTMLElement;
+      const segmentHost = segmentRoot.dataset.workGroupSegmentHost as string;
+      const segment = segmentRoot.querySelector('button') as HTMLElement;
       fireEvent.click(segment);
       expect(segment.getAttribute('aria-expanded')).toBe('true');
 
+      const bodyPreview = makePortalPreview('work:journal', 'work:journal');
       fireEvent.click(header);
       expect(header.getAttribute('aria-expanded')).toBe('true');
-      expect(document.activeElement).toBe(portalPreview);
+      expect(document.activeElement).toBe(bodyPreview);
+      fireEvent.click(segment);
+      await waitFor(() => expect(segment.getAttribute('aria-expanded')).toBe('false'));
+
+      bodyPreview.remove();
       fireEvent.click(segment);
       expect(segment.getAttribute('aria-expanded')).toBe('true');
-      expect(document.activeElement).toBe(portalPreview);
+      const segmentPreview = makePortalPreview('work:journal', segmentHost);
+      fireEvent.click(header);
+      expect(header.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(segmentPreview);
+      fireEvent.click(segment);
+      expect(segment.getAttribute('aria-expanded')).toBe('true');
+      expect(document.activeElement).toBe(segmentPreview);
 
-      portalPreview.remove();
+      segmentPreview.remove();
       makePortalPreview('work:other');
       fireEvent.click(header);
       await waitFor(() => expect(header.getAttribute('aria-expanded')).toBe('false'));
