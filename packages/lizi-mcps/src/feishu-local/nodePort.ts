@@ -76,6 +76,33 @@ interface BoundCredentials {
   assertCurrent(): void;
 }
 
+/** A captured owner/session binding went stale before this invocation settled. */
+class OwnerBindingChangedError extends Error {}
+
+function assertBound(bound: BoundCredentials): void {
+  try {
+    bound.assertCurrent();
+  } catch {
+    throw new OwnerBindingChangedError('owner binding changed');
+  }
+}
+
+function withInputAssertion(bound: BoundCredentials, assertCurrent?: () => void): BoundCredentials {
+  if (!assertCurrent) return bound;
+  return {
+    read: bound.read,
+    write: bound.write,
+    assertCurrent: () => {
+      bound.assertCurrent();
+      assertCurrent();
+    },
+  };
+}
+
+function setupRequiredCliResult(): FeishuLocalCliResult {
+  return { ok: false, stdout: '', stderr: '', exitCode: -1, reasonCode: 'SETUP_REQUIRED' };
+}
+
 /** Serialize only the short credential-store critical sections, never a CLI run. */
 const credentialQueues = new Map<string, Promise<void>>();
 
@@ -234,16 +261,19 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
   }
 
   async function readBound(bound: BoundCredentials): Promise<string | null> {
-    bound.assertCurrent();
+    assertBound(bound);
     const value = await bound.read().catch(() => null);
-    bound.assertCurrent();
+    assertBound(bound);
     return value;
   }
 
   async function writeBound(bound: BoundCredentials, value: string): Promise<void> {
-    bound.assertCurrent();
-    await bound.write(value);
-    bound.assertCurrent();
+    assertBound(bound);
+    await bound.write(value).catch(error => {
+      assertBound(bound);
+      throw error;
+    });
+    assertBound(bound);
   }
 
   async function commitCredentialArchive(
@@ -398,6 +428,31 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     return null;
   }
 
+  /** Resolve the binary only for the owner that started this invocation. */
+  async function resolveBoundBinary(
+    bound: BoundCredentials,
+  ): Promise<{ path: string; source: 'managed' | 'fixed-path' } | null> {
+    assertBound(bound);
+    const resolved = await resolveBinary();
+    assertBound(bound);
+    return resolved;
+  }
+
+  /** Reject late results if the owner or setup session changed during a CLI run. */
+  async function spawnBoundCli(
+    bound: BoundCredentials,
+    binary: string,
+    argv: string[],
+    env: Record<string, string | undefined>,
+    cwd: string,
+    timeoutMs: number,
+  ): Promise<FeishuLocalCliResult> {
+    assertBound(bound);
+    const result = await spawnCli(binary, argv, env, cwd, timeoutMs);
+    assertBound(bound);
+    return result;
+  }
+
   async function probeBinary(): Promise<FeishuLocalBinaryProbe> {
     const now = Date.now();
     if (cachedProbe && cachedProbe.expiresAt > now) return cachedProbe.value;
@@ -419,18 +474,21 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     return value;
   }
 
-  async function withMaterializedProfile<T>(run: (home: string) => Promise<T>): Promise<T | null> {
-    const bound = currentCredentials();
-    if (!bound) return null;
+  async function withMaterializedProfile<T>(
+    bound: BoundCredentials,
+    run: (home: string) => Promise<T>,
+  ): Promise<T | null> {
     let raw: string | null = null;
     let tempHome: string | null = null;
     try {
+      assertBound(bound);
       await withCredentialQueue(queueKey, async () => {
         raw = await readBound(bound);
         if (!raw) return;
         tempHome = await fs.mkdtemp(path.join(options.profileDir, 'feishu-local-home-'));
         await materializeDir(raw, configDir(tempHome, platform));
       });
+      assertBound(bound);
     } catch {
       if (tempHome) await fs.rm(tempHome, { recursive: true, force: true }).catch(() => {});
       return null;
@@ -439,7 +497,13 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     const home = tempHome;
     if (!profile || !home) return null;
     try {
-      return await run(home);
+      assertBound(bound);
+      const result = await run(home);
+      assertBound(bound);
+      return result;
+    } catch (error) {
+      if (error instanceof OwnerBindingChangedError) return null;
+      throw error;
     } finally {
       const refreshed = await archiveDir(configDir(home, platform)).catch(() => null);
       if (refreshed && !sameCredentialArchive(refreshed, profile)) {
@@ -452,8 +516,18 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     }
   }
 
-  async function terminalAuthStatus(resolved: { path: string }): Promise<FeishuLocalCliResult> {
-    return spawnCli(resolved.path, ['auth', 'status', '--json'], baseEnv(options.homeDir, platform), options.profileDir, 15_000);
+  async function terminalAuthStatus(
+    bound: BoundCredentials,
+    resolved: { path: string },
+  ): Promise<FeishuLocalCliResult> {
+    return spawnBoundCli(
+      bound,
+      resolved.path,
+      ['auth', 'status', '--json'],
+      baseEnv(options.homeDir, platform),
+      options.profileDir,
+      15_000,
+    );
   }
 
   return {
@@ -462,16 +536,23 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     probeBinary,
 
     async readAuth(): Promise<FeishuLocalAuthState> {
-      const resolved = await resolveBinary();
-      if (!resolved) return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'LOCAL_CLI_NOT_INSTALLED' };
       const bound = currentCredentials();
-      if (!bound) return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'SETUP_UNAVAILABLE' };
-      const raw = await withCredentialQueue(queueKey, () => readBound(bound)).catch(() => null);
-      if (!raw) return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'SETUP_REQUIRED' };
-      const result = await withMaterializedProfile(async home =>
-        spawnCli(resolved.path, ['auth', 'status', '--json'], baseEnv(home, platform), options.profileDir, 15_000));
-      const auth = result ? authStateFromStatus(result) : null;
-      return auth ?? { state: 'missing', identity_alias: null, scopes: [], reason_code: result ? cliFailure(result).reasonCode : 'CLI_FAILED' };
+      try {
+        const resolved = await (bound ? resolveBoundBinary(bound) : resolveBinary());
+        if (!resolved) return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'LOCAL_CLI_NOT_INSTALLED' };
+        if (!bound) return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'SETUP_UNAVAILABLE' };
+        const raw = await withCredentialQueue(queueKey, () => readBound(bound)).catch(() => null);
+        if (!raw) return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'SETUP_REQUIRED' };
+        const result = await withMaterializedProfile(bound, async home =>
+          spawnBoundCli(bound, resolved.path, ['auth', 'status', '--json'], baseEnv(home, platform), options.profileDir, 15_000));
+        const auth = result ? authStateFromStatus(result) : null;
+        return auth ?? { state: 'missing', identity_alias: null, scopes: [], reason_code: result ? cliFailure(result).reasonCode : 'SETUP_REQUIRED' };
+      } catch (error) {
+        if (error instanceof OwnerBindingChangedError) {
+          return { state: 'missing', identity_alias: null, scopes: [], reason_code: 'SETUP_REQUIRED' };
+        }
+        throw error;
+      }
     },
 
     async checkUpdate(): Promise<FeishuLocalUpdateProbe | null> {
@@ -482,16 +563,23 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
     },
 
     async runCli(invocation): Promise<FeishuLocalCliResult> {
-      const resolved = await resolveBinary();
-      if (!resolved) {
-        return { ok: false, stdout: '', stderr: '', exitCode: -1, reasonCode: 'LOCAL_CLI_NOT_INSTALLED' };
+      const bound = invocation.withCredential ? currentCredentials() : null;
+      try {
+        const resolved = await (bound ? resolveBoundBinary(bound) : resolveBinary());
+        if (!resolved) {
+          return { ok: false, stdout: '', stderr: '', exitCode: -1, reasonCode: 'LOCAL_CLI_NOT_INSTALLED' };
+        }
+        if (!invocation.withCredential) {
+          return spawnCli(resolved.path, invocation.argv, baseEnv(options.homeDir, platform), invocation.cwd ?? options.profileDir, invocation.timeoutMs ?? 30_000);
+        }
+        if (!bound) return setupRequiredCliResult();
+        const result = await withMaterializedProfile(bound, async home =>
+          spawnBoundCli(bound, resolved.path, invocation.argv, baseEnv(home, platform), invocation.cwd ?? options.profileDir, invocation.timeoutMs ?? 30_000));
+        return result ?? setupRequiredCliResult();
+      } catch (error) {
+        if (error instanceof OwnerBindingChangedError) return setupRequiredCliResult();
+        throw error;
       }
-      if (!invocation.withCredential) {
-        return spawnCli(resolved.path, invocation.argv, baseEnv(options.homeDir, platform), invocation.cwd ?? options.profileDir, invocation.timeoutMs ?? 30_000);
-      }
-      const result = await withMaterializedProfile(async home =>
-        spawnCli(resolved.path, invocation.argv, baseEnv(home, platform), invocation.cwd ?? options.profileDir, invocation.timeoutMs ?? 30_000));
-      return result ?? { ok: false, stdout: '', stderr: '', exitCode: -1, reasonCode: 'SETUP_REQUIRED' };
     },
 
     async resolveImage(imageRef: string): Promise<FeishuLocalImageHandoff> {
@@ -520,29 +608,34 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
       const mode = input.mode ?? 'login';
       const bound = currentCredentials();
       if (!bound) return { ok: false as const, reasonCode: 'SETUP_UNAVAILABLE' as const };
+      const connectBound = withInputAssertion(bound, input.assertCurrent);
       try {
-        const expected = await withCredentialQueue(queueKey, () => readBound(bound));
-        const resolved = await resolveBinary();
+        assertBound(connectBound);
+        const expected = await withCredentialQueue(queueKey, () => readBound(connectBound));
+        const resolved = await resolveBoundBinary(connectBound);
         if (!resolved) return { ok: false as const, reasonCode: 'LOCAL_CLI_NOT_INSTALLED' as const };
         if (mode === 'import-terminal') {
-          const status = await terminalAuthStatus(resolved);
+          const status = await terminalAuthStatus(connectBound, resolved);
           const auth = authStateFromStatus(status);
           if (!auth || auth.state !== 'ready') {
             return { ok: false as const, reasonCode: auth?.reason_code ?? (status.ok ? 'NOT_AUTHORIZED' : cliFailure(status).reasonCode) };
           }
-          input.assertCurrent?.();
+          assertBound(connectBound);
           if (input.beforeCommit) await input.beforeCommit();
+          assertBound(connectBound);
           const archive = await archiveDir(configDir(options.homeDir, platform));
+          assertBound(connectBound);
           if (!archive) return { ok: false as const, reasonCode: 'NOT_AUTHORIZED' as const, message: 'Feishu CLI profile was not created.' };
-          if (!await commitCredentialArchive(bound, expected, archive)) {
+          if (!await commitCredentialArchive(connectBound, expected, archive)) {
             return { ok: false as const, reasonCode: 'SETUP_REQUIRED' as const, message: 'Feishu CLI credentials changed; retry setup.' };
           }
+          assertBound(connectBound);
           return { ok: true as const };
         }
         const loginHome = await fs.mkdtemp(path.join(options.profileDir, 'feishu-local-login-'));
         try {
           const env = baseEnv(loginHome, platform);
-          const start = await spawnCli(resolved.path,
+          const start = await spawnBoundCli(connectBound, resolved.path,
             ['auth', 'login', '--domain', 'sheets,drive', '--no-wait', '--json'],
             env, options.profileDir, 30_000);
           if (!start.ok) return cliFailure(start);
@@ -557,18 +650,21 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
           } catch {
             return { ok: false as const, reasonCode: 'SETUP_UNAVAILABLE' as const, message: 'Feishu Local CLI setup was cancelled or unavailable.' };
           }
-          input.assertCurrent?.();
-          const complete = await spawnCli(resolved.path,
+          assertBound(connectBound);
+          const complete = await spawnBoundCli(connectBound, resolved.path,
             ['auth', 'login', '--device-code', deviceCode, '--json'],
             env, options.profileDir, 10 * 60_000);
           if (!complete.ok) return cliFailure(complete);
-          input.assertCurrent?.();
+          assertBound(connectBound);
           if (input.beforeCommit) await input.beforeCommit();
+          assertBound(connectBound);
           const archive = await archiveDir(configDir(loginHome, platform));
+          assertBound(connectBound);
           if (!archive) return { ok: false as const, reasonCode: 'NOT_AUTHORIZED' as const, message: 'Feishu CLI profile was not created.' };
-          if (!await commitCredentialArchive(bound, expected, archive)) {
+          if (!await commitCredentialArchive(connectBound, expected, archive)) {
             return { ok: false as const, reasonCode: 'SETUP_REQUIRED' as const, message: 'Feishu CLI credentials changed; retry setup.' };
           }
+          assertBound(connectBound);
           return { ok: true as const };
         } finally {
           await fs.rm(loginHome, { recursive: true, force: true }).catch(() => {});

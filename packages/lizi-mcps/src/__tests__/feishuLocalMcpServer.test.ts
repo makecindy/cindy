@@ -86,6 +86,13 @@ function makeFakePort(): { port: FeishuLocalHostPort; state: FakeState } {
   return { port, state };
 }
 
+function parseToolPayload(result: unknown): Record<string, unknown> {
+  const content = (result as { content?: Array<{ type?: string; text?: string }> }).content ?? [];
+  const first = content[0];
+  if (!first || first.type !== 'text' || typeof first.text !== 'string') throw new Error('missing text result');
+  return JSON.parse(first.text) as Record<string, unknown>;
+}
+
 async function callTool(
   port: FeishuLocalHostPort,
   name: string,
@@ -98,15 +105,31 @@ async function callTool(
   await server.connect(serverTransport);
   await client.connect(clientTransport);
   try {
-    const result = await client.callTool({ name, arguments: args });
-    const content = (result as { content?: Array<{ type?: string; text?: string }> }).content ?? [];
-    const first = content[0];
-    if (!first || first.type !== 'text' || typeof first.text !== 'string') throw new Error('missing text result');
-    return JSON.parse(first.text) as Record<string, unknown>;
+    return parseToolPayload(await client.callTool({ name, arguments: args }));
   } finally {
     await client.close();
     await server.close();
   }
+}
+
+/** Keep one runner alive so a sequence of tool calls exercises its real lifecycle state. */
+async function createToolSession(
+  port: FeishuLocalHostPort,
+  getSessionId: () => string | undefined = () => 'session-fixture',
+) {
+  const server = createFeishuLocalMcpServer({ port, getSessionId });
+  const client = new Client({ name: 'test', version: '1' });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await server.connect(serverTransport);
+  await client.connect(clientTransport);
+  return {
+    call: async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> =>
+      parseToolPayload(await client.callTool({ name, arguments: args })),
+    close: async () => {
+      await client.close();
+      await server.close();
+    },
+  };
 }
 
 function noRawOutput(payload: Record<string, unknown>): void {
@@ -536,6 +559,70 @@ describe('cindy_feishu_local MCP server', () => {
     port.readAuth = async () => ({ state: 'ready', identity_alias: 'Fixture User', scopes: [...FEISHU_LOCAL_REQUIRED_SCOPES] });
     const refreshed = await callTool(port, 'status', {});
     expect(refreshed.reason_code).toBe('OK');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：同一个 MCP server / runner 上，让连接前发起的 status 与连接中发起的 read_cells 都卡在旧授权结果；设置完成后再放行，验证紧接着的 read_cells 不返回 NOT_AUTHORIZED。
+  // - Bug／规则依据：授权状态缓存被连接前／中的迟到结果重新写满，会让 setup 成功后仍保留 60 秒的旧失败态。Codex P2（PR #11697 discussion_r4810960748）；按收敛规则删除非必要的状态缓存，而不是再加一层并发栅栏。
+  // - 现有覆盖缺口：既有 SETUP_REQUIRED 测试覆盖失败态本身不缓存，没有覆盖成功 setup 与两条并发旧状态加载交错的情形。
+  // - 最小失败输入：旧 auth 卡在显式 Promise gate，connect 完成并切到 ready 后同时放行两个旧结果；修复前最后一次 read_cells 命中旧缓存。
+  // - tier：unit（内存 MCP transport、显式 Promise gate，不依赖真实时间、CLI 或网络）。
+  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalMcpServer.test.ts，<2s。
+  it('does not let status loads from before or during setup restore stale authorization', async () => {
+    const { port, state } = makeFakePort();
+    const staleAuth: FeishuLocalAuthState = {
+      state: 'missing', identity_alias: null, scopes: [], reason_code: 'NOT_AUTHORIZED',
+    };
+    const markStaleStarted: Array<() => void> = [];
+    const releaseStale: Array<() => void> = [];
+    const staleStarted = [0, 1].map(index => new Promise<void>(resolve => { markStaleStarted[index] = resolve; }));
+    const staleGate = [0, 1].map(index => new Promise<void>(resolve => { releaseStale[index] = resolve; }));
+    let markSetupStarted!: () => void;
+    let releaseSetup!: () => void;
+    const setupStarted = new Promise<void>(resolve => { markSetupStarted = resolve; });
+    const setupGate = new Promise<void>(resolve => { releaseSetup = resolve; });
+    let readAuthCalls = 0;
+    port.readAuth = async () => {
+      const index = readAuthCalls++;
+      if (index < 2) {
+        markStaleStarted[index]();
+        await staleGate[index];
+        return staleAuth;
+      }
+      return state.auth;
+    };
+    port.requestSetup = async (input) => {
+      state.setupInputs.push(input);
+      markSetupStarted();
+      await setupGate;
+      state.auth = { state: 'ready', identity_alias: 'Fixture User', scopes: [...FEISHU_LOCAL_REQUIRED_SCOPES] };
+      return { ok: true };
+    };
+
+    const session = await createToolSession(port);
+    try {
+      const readArgs = {
+        spreadsheet: 'fixture-token', sheet: { sheet_id: 'sheet-fixture' }, range: 'A85:K85',
+      };
+      const statusBeforeSetup = session.call('status', {});
+      await staleStarted[0];
+      const connectCall = session.call('connect', {});
+      await setupStarted;
+      const readDuringSetup = session.call('read_cells', readArgs);
+      await staleStarted[1];
+      releaseSetup();
+      expect((await connectCall).ok).toBe(true);
+      releaseStale[0]();
+      releaseStale[1]();
+      expect((await statusBeforeSetup).reason_code).toBe('NOT_AUTHORIZED');
+      expect((await readDuringSetup).reason_code).toBe('NOT_AUTHORIZED');
+      const readAfterSetup = await session.call('read_cells', readArgs);
+      expect(readAfterSetup.ok).toBe(true);
+      expect(readAfterSetup.reason_code).toBe('OK');
+      expect(state.calls.some(call => call.argv.includes('+cells-get') && call.argv.includes('A85:K85'))).toBe(true);
+    } finally {
+      await session.close();
+    }
   });
 
   it('fails closed when the Host has no interactive setup surface', async () => {

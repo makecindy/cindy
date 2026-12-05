@@ -113,7 +113,7 @@ export function createFeishuLocalMcpServer(deps: FeishuLocalMcpDeps): HostToolMc
     {
       name: 'status',
       category: 'discovery',
-      description: 'Report the local Feishu CLI non-secret availability projection: installed, binary source, version, min supported version, user identity alias, auth state, scopes, supported operations, local/target device and a stable reasonCode. refresh_version=true is the only case that checks upstream version; the default is cached and performs no network request.' + REASON_TAIL,
+      description: 'Report the local Feishu CLI non-secret availability projection: installed, binary source, version, min supported version, user identity alias, auth state, scopes, supported operations, local/target device and a stable reasonCode. refresh_version=true is the only case that checks upstream version; every call rechecks local authorization and performs no upstream version check by default.' + REASON_TAIL,
       inputShape: {
         device_id: deviceId,
         capability_hint: z.enum(['sheet_image', 'cell_clear', 'any']).optional(),

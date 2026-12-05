@@ -30,4 +30,4 @@ Use `cindy_feishu_local` through the current runtime tool catalog. Do not shell 
 - `CLI_FAILED`: the CLI returned an unusable, truncated or failed result; raw output is withheld.
 - `VERIFY_FAILED`: readback did not match; report the mismatch and stop.
 
-`status` is cached and performs no upstream check by default. `refresh_version:true` is an explicit user action. Never poll for updates or authorization completion.
+`status` rechecks local authorization on each call and performs no upstream check by default. `refresh_version:true` is an explicit user action. Never poll for updates or authorization completion.

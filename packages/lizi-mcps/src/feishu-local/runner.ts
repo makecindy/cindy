@@ -28,8 +28,6 @@ import type {
 } from './types.js';
 import { decodeConfirmationToken, encodeConfirmationToken } from '../xdt-helper/_confirmation_token.js';
 
-const STATUS_CACHE_TTL_MS = 60_000;
-
 type CapabilityHint = 'sheet_image' | 'cell_clear' | 'any';
 
 interface TargetInfo {
@@ -160,8 +158,6 @@ function samePayload(actual: ConfirmationPayload | null, expected: ConfirmationP
 }
 
 export class FeishuLocalRunner {
-  private cachedBase: { expiresAt: number; value: BaseStatus } | null = null;
-
   constructor(private readonly port: FeishuLocalHostPort) {}
 
   private async target(requested?: string): Promise<TargetInfo> {
@@ -171,8 +167,8 @@ export class FeishuLocalRunner {
   }
 
   private async readBaseStatus(refreshVersion: boolean): Promise<BaseStatus> {
-    const now = Date.now();
-    if (!refreshVersion && this.cachedBase && this.cachedBase.expiresAt > now) return this.cachedBase.value;
+    // Authorization is rechecked on every call. A cached snapshot can outlive
+    // setup and let a late pre-connection result survive a completed connect.
     const [deviceId, probe, auth] = await Promise.all([
       this.port.deviceId(),
       this.port.probeBinary(),
@@ -187,13 +183,7 @@ export class FeishuLocalRunner {
     }
     else if (auth.state === 'missing' || auth.state === 'expired') reasonCode = 'NOT_AUTHORIZED';
     else if (auth.state === 'scope_missing' || !hasRequiredScopes(auth.scopes)) reasonCode = 'SCOPE_MISSING';
-    const value: BaseStatus = { deviceId, probe, auth, update, reasonCode };
-    if (reasonCode === 'SETUP_REQUIRED' || reasonCode === 'SETUP_UNAVAILABLE' || reasonCode === 'CLI_FAILED') {
-      this.cachedBase = null;
-    } else {
-      this.cachedBase = { expiresAt: now + STATUS_CACHE_TTL_MS, value };
-    }
-    return value;
+    return { deviceId, probe, auth, update, reasonCode };
   }
 
   private async ensureReady(target: TargetInfo): Promise<FeishuLocalError | null> {
@@ -497,7 +487,7 @@ export class FeishuLocalRunner {
   }
 
   async connect(input: FeishuLocalConnectRequest): Promise<FeishuLocalResult<{ message: string }>> {
-    this.cachedBase = null;
+    // Every later status/read rechecks authorization; no stale snapshot can outlive setup.
     if (!input.sessionId) {
       return error('SETUP_UNAVAILABLE', 'A native setup card is unavailable for this task.');
     }

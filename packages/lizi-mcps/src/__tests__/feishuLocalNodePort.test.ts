@@ -40,6 +40,7 @@ function fakeSpawn(
 async function createPort(options: {
   spawnFn: ReturnType<typeof fakeSpawn>;
   initial?: string | null;
+  ownerValues?: Record<string, string | null>;
   platform?: string;
   managedBinaryPath?: string | null;
   additionalBinaryPaths?: string[];
@@ -56,14 +57,23 @@ async function createPort(options: {
   let value = options.initial ?? null;
   let owner = 'owner-a:1';
   const writes: string[] = [];
+  const ownerValues = options.ownerValues;
+  if (ownerValues && ownerValues[owner] === undefined) ownerValues[owner] = value;
+  const activeValue = () => ownerValues ? ownerValues[owner] ?? null : value;
+  const boundValue = (scope: string) => ownerValues ? ownerValues[scope] ?? null : value;
+  const setOwnerValue = (scope: string, next: string) => {
+    writes.push(next);
+    if (ownerValues) ownerValues[scope] = next;
+    else value = next;
+  };
   const credentials = {
-    read: async () => value,
-    write: async (next: string) => { writes.push(next); value = next; },
+    read: async () => activeValue(),
+    write: async (next: string) => { setOwnerValue(owner, next); },
     bind: () => {
       const scope = owner;
       return {
-        read: async () => value,
-        write: async (next: string) => { writes.push(next); value = next; },
+        read: async () => boundValue(scope),
+        write: async (next: string) => { setOwnerValue(scope, next); },
         assertCurrent: () => { if (owner !== scope) throw new Error('OWNER_SCOPE_CHANGED'); },
       };
     },
@@ -86,7 +96,7 @@ async function createPort(options: {
     homeDir,
     configDir,
     credentials: {
-      get value() { return value; },
+      get value() { return activeValue(); },
       writes,
       write: credentials.write,
       setOwner(next: string) { owner = next; },
@@ -94,7 +104,22 @@ async function createPort(options: {
   };
 }
 
+function gateBinaryAccess() {
+  let markStarted!: () => void;
+  let release!: () => void;
+  const started = new Promise<void>(resolve => { markStarted = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const originalAccess = fs.access.bind(fs);
+  const accessSpy = vi.spyOn(fs, 'access').mockImplementation(async (target, mode) => {
+    markStarted();
+    await gate;
+    return originalAccess(target, mode);
+  });
+  return { started, release, restore: () => accessSpy.mockRestore() };
+}
+
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const root of roots.splice(0)) await fs.rm(root, { recursive: true, force: true });
 });
 
@@ -372,5 +397,103 @@ describe('Feishu local CLI Node port', () => {
     expect(credentials.value).toBe(archive('fixture-new-login-profile'));
     const tempHomes = (await fs.readdir(root)).filter(name => name.startsWith('feishu-local-login-'));
     expect(tempHomes).toHaveLength(0);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：从 readAuth / runCli / connect 分别发起，在 resolveBinary 的固定 await 点切换数据 owner；再让 CLI 运行中切换 owner，验证旧任务既不会启动新命令，也不会返回或写回新 owner 的凭证。
+  // - Bug／规则依据：凭证按账号隔离；owner 绑定必须在任何 await（尤其 fs.access 探测 CLI）之前捕获并贯穿执行，迟到的 A 结果不能绑定 B。Codex P1（PR #11697 discussion_r4810960741）。
+  // - 现有覆盖缺口：既有测试只覆盖提交前 owner 变化，没有覆盖 resolveBinary / CLI 运行中间的账号切换，也没有覆盖 readAuth 与 connect 的对称路径。
+  // - 最小失败输入：owner A 发起调用，在 fs.access 或 spawn 的显式 Promise gate 上切到 owner B；修复前会启动 CLI 或返回旧 owner 结果。
+  // - tier：unit（fs.access / spawn 均为进程内桩，显式 Promise gate，不依赖真实 CLI 或等待）。
+  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalNodePort.test.ts，<1s。
+  describe('owner binding lifecycle', () => {
+    type TestPort = Awaited<ReturnType<typeof createPort>>['port'];
+    type OwnerSwitchCase = {
+      name: string;
+      invoke: (port: TestPort) => Promise<unknown>;
+      reasonOf: (result: unknown) => unknown;
+      expectedReason: string;
+    };
+
+    const scopedOwnerValues = () => ({
+      'owner-a:1': archive('fixture-owner-a'),
+      'owner-b:2': archive('fixture-owner-b'),
+    });
+
+    const ownerSwitchCases: OwnerSwitchCase[] = [
+      {
+        name: 'readAuth',
+        invoke: port => port.readAuth(),
+        reasonOf: result => (result as { reason_code?: unknown }).reason_code,
+        expectedReason: 'SETUP_REQUIRED',
+      },
+      {
+        name: 'runCli',
+        invoke: port => port.runCli({ argv: ['auth', 'status', '--json'], withCredential: true }),
+        reasonOf: result => (result as { reasonCode?: unknown }).reasonCode,
+        expectedReason: 'SETUP_REQUIRED',
+      },
+      {
+        name: 'connect',
+        invoke: port => port.connect({ mode: 'login' }),
+        reasonOf: result => (result as { reasonCode?: unknown }).reasonCode,
+        expectedReason: 'SETUP_UNAVAILABLE',
+      },
+    ];
+
+    it.each(ownerSwitchCases)('rejects $name before spawning when the owner changes during binary resolution', async ({ invoke, reasonOf, expectedReason }) => {
+      const spawnFn = fakeSpawn((_argv, _env, child) => {
+        setImmediate(() => child.emit('close', 0));
+      });
+      const gate = gateBinaryAccess();
+      const { port, credentials } = await createPort({
+        spawnFn,
+        ownerValues: scopedOwnerValues(),
+      });
+      try {
+        const running = invoke(port);
+        await gate.started;
+        credentials.setOwner('owner-b:2');
+        gate.release();
+        const result = await running;
+        expect(reasonOf(result)).toBe(expectedReason);
+        expect(spawnFn).not.toHaveBeenCalled();
+        expect(credentials.writes).toEqual([]);
+        expect(credentials.value).toBe(archive('fixture-owner-b'));
+      } finally {
+        gate.restore();
+      }
+    });
+
+    it('rejects a stale CLI result after the owner changes while the command runs', async () => {
+      let markSpawned!: () => void;
+      let releaseSpawn!: () => void;
+      const spawned = new Promise<void>(resolve => { markSpawned = resolve; });
+      const spawnGate = new Promise<void>(resolve => { releaseSpawn = resolve; });
+      const spawnFn = fakeSpawn((_argv, env, child) => {
+        void (async () => {
+          const dir = path.join(env.HOME ?? '', '.config', 'lark-cli');
+          await fs.mkdir(dir, { recursive: true });
+          await fs.writeFile(path.join(dir, 'auth.json'), 'fixture-refreshed-profile');
+          markSpawned();
+          await spawnGate;
+          child.stdout.emit('data', Buffer.from('{"ok":true}'));
+          child.emit('close', 0);
+        })().catch(() => child.emit('error', new Error('fake spawn failed')));
+      });
+      const { port, credentials } = await createPort({
+        spawnFn,
+        ownerValues: scopedOwnerValues(),
+      });
+      const running = port.runCli({ argv: ['auth', 'status', '--json'], withCredential: true });
+      await spawned;
+      credentials.setOwner('owner-b:2');
+      releaseSpawn();
+      const result = await running;
+      expect(result.ok).toBe(false);
+      expect(result.reasonCode).toBe('SETUP_REQUIRED');
+      expect(credentials.writes).toEqual([]);
+      expect(credentials.value).toBe(archive('fixture-owner-b'));
+    });
   });
 });
