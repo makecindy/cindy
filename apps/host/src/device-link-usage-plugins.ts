@@ -424,7 +424,8 @@ export async function readDefaultSubscriptionPoolView(
   providerId: string,
   { taskId, previewDefault = false, includeApiKeyMembers = false, readTask }: {
     taskId?: string; previewDefault?: boolean; includeApiKeyMembers?: boolean;
-    readTask?: (id: string) => Promise<Pick<SessionMeta, 'agentKind' | 'sdkSessionId' | 'agentDeviceId' | 'remoteHostId' | 'providerId'> | null | undefined> | undefined;
+    readTask?: (id: string) => Promise<(Pick<SessionMeta, 'sdkSessionId' | 'agentDeviceId' | 'remoteHostId' | 'providerId'>
+      & { agentKind: SessionMeta['agentKind'] | 'cc' }) | null | undefined> | undefined;
   } = {},
 ): Promise<SubscriptionPoolView> {
   const ref = resolveSubscriptionPoolProvider(providerId);

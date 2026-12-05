@@ -521,6 +521,7 @@ test('task pool reads retain native affinity without selecting another member fo
   const accountId = `cindy-${accountOwnerPrefix()}-${crypto.randomUUID()}`;
   await updatePool('openai', pool => ({ ...pool, accounts: [...pool.accounts, { id: accountId, paused: false, limit: 4, weight: 1 }] }));
   await writeAccountBindings(['native:fixture-native'], 'openai', accountId);
+  await writeAccountBindings(['native:fixture-claude'], 'anthropic', 'default');
   await writeAccountBindings(['task:fixture-task-override'], 'openai', 'default');
   h.holdForDesktop();
   const before = h.fingerprint();
@@ -539,6 +540,9 @@ test('task pool reads retain native affinity without selecting another member fo
     assert.equal(pool.boundAccountId, expected, name);
     if (expected) assert.ok(pool.accounts.some(account => account.id === expected), name);
   }
+  h.subscriptionTasks.set('fixture-task-claude', { agentKind: 'cc', sdkSessionId: 'fixture-claude', providerId: 'anthropic' });
+  const claudePool = await h.invokeSubscription({ action: 'read', providerId: 'anthropic', taskId: 'fixture-task-claude' });
+  assert.equal(claudePool.boundAccountId, 'default');
   assert.deepEqual(h.fingerprint(), before);
 });
 
