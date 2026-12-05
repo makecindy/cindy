@@ -142,4 +142,4 @@ Cindy 有国际版（cindy.app）和中国版（cindy.cn）两个版本，账号
   <https://learn.chatgpt.com/docs/pricing>、
   [移动端](https://openai.com/index/work-with-codex-from-anywhere/)、
   [GitHub 集成](https://developers.openai.com/codex/integrations/github)
-- Cindy：本仓库，见 [README](../README.zh-CN.md) 与[团队架构](dev-rules/orca-team-architecture.md)。
+- Cindy：本仓库，见 [README](../README.zh-CN.md)。

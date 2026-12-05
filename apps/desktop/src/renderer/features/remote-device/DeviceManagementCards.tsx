@@ -87,7 +87,12 @@ import {
   deviceSettingsPath,
   remoteControlReturnPath,
 } from '@/features/cloud-settings/cloudInstancesLink';
-import { PlatformGlyph } from '@/features/remote-connection-v2/PlatformGlyph';
+import { DeviceIcon } from './DeviceIcon';
+import {
+  DeviceIconEditorDialog,
+  type DeviceIconEditorTarget,
+} from './DeviceIconEditorDialog';
+import { forgetDeviceCustomIcon } from './deviceIconStore';
 import { RouteChoicePanel } from '@/features/remote-connection-v2/RouteChoicePanel';
 import { peerUpdateStore } from '@/features/remote-connection-v2/peerAppUpdate';
 import { derivePeerNode, type TopologyNode } from '@/features/remote-connection-v2/topologyModel';
@@ -281,6 +286,7 @@ export function DeviceManagementCards({
   const [editingName, setEditingName] = useState('');
   const [showAllOffline, setShowAllOffline] = useState(false);
   const [updateDialogTarget, setUpdateDialogTarget] = useState<DeviceUpdateDialogTarget | null>(null);
+  const [iconEditorTarget, setIconEditorTarget] = useState<DeviceIconEditorTarget | null>(null);
   const [sleepConfirmTarget, setSleepConfirmTarget] = useState<{ deviceId: string; name: string } | null>(null);
   const wol = useDeviceWol(s.devices, selectedId);
   /** 当前打开的「⋯」菜单：`card:<id>` 为卡片（含右键），`drawer:<id>` 为详情标题栏。 */
@@ -292,6 +298,7 @@ export function DeviceManagementCards({
     async (deviceId: string) => {
       const removed = await s.remove(deviceId);
       if (removed) {
+        forgetDeviceCustomIcon(deviceId);
         onDeviceRemoved?.(deviceId);
         setSelectedId((prev) => (prev === deviceId ? null : prev));
       }
@@ -900,14 +907,20 @@ export function DeviceManagementCards({
           </div>
         </div>
 
-        {/* 中行：官方云主机用 Cindy AI 模型同款小标作为彩蛋，其余设备用平台矢量标，排版和尺寸完全一致 */}
+        {/* 中行：自定义图标优先；默认官方云主机用 Cindy 图标，其余设备用 OS 平台矢量标 */}
         <div className="flex min-h-[24px] min-w-0 items-center gap-2">
           <span className="flex h-[17px] w-[17px] shrink-0 items-center justify-center text-[var(--text-primary)]">
-            {isManagedCloud ? (
-              <CindyMark size={14} />
-            ) : (
-              <PlatformGlyph platform={d.platform} isMobile={isMobile} size={17} />
-            )}
+            <DeviceIcon
+              deviceId={d.deviceId}
+              platform={d.platform}
+              isMobile={isMobile}
+              isCloudHost={isManagedCloud}
+              modelLabel={d.deviceInfo?.modelLabel}
+              osVersion={d.deviceInfo?.osVersion}
+              name={title}
+              app={d.app}
+              size={17}
+            />
           </span>
           {isEditing ? (
             <div
@@ -976,7 +989,7 @@ export function DeviceManagementCards({
                   {node?.rttMs != null ? <span>{formatRtt(node.rttMs, t)}</span> : null}
                 </span>
               ) : d.appVersion?.trim() ? (
-                <span className="shrink-0 font-mono text-11 text-[var(--text-tertiary)]">
+                <span className="shrink-0 text-11 tabular-nums text-[var(--text-tertiary)]">
                   {d.appVersion.trim().startsWith('v') ? d.appVersion.trim() : `v${d.appVersion.trim()}`}
                 </span>
               ) : null}
@@ -1019,7 +1032,7 @@ export function DeviceManagementCards({
                   </span>
                 </button>
               ) : d.appVersion?.trim() ? (
-                <span className="shrink-0 font-mono text-11 text-[var(--text-tertiary)]">
+                <span className="shrink-0 text-11 tabular-nums text-[var(--text-tertiary)]">
                   {d.appVersion.trim().startsWith('v') ? d.appVersion.trim() : `v${d.appVersion.trim()}`}
                 </span>
               ) : null}
@@ -1096,7 +1109,7 @@ export function DeviceManagementCards({
 
         <div className="flex min-h-[24px] min-w-0 items-center gap-2">
           <span className="flex h-[17px] w-[17px] shrink-0 items-center justify-center text-[var(--text-primary)]">
-            <CindyMark size={14} />
+            <DeviceIcon deviceId={card.deviceId} isCloudHost size={17} />
           </span>
           <span
             className="min-w-0 flex-1 truncate text-14 font-medium leading-[1.35] text-[var(--text-primary)]"
@@ -1241,13 +1254,44 @@ export function DeviceManagementCards({
       >
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2.5">
-            <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-chip)] text-[var(--text-primary)]">
-              {isManagedCloud ? (
-                <CindyMark size={15} />
-              ) : (
-                <PlatformGlyph platform={d.platform} isMobile={isMobile} size={18} />
-              )}
-            </span>
+            <Tip text={t('remoteDevice.iconEditor.edit')} side="bottom">
+              <button
+                type="button"
+                data-testid="device-icon-edit-button"
+                aria-label={t('remoteDevice.iconEditor.edit')}
+                onClick={() =>
+                  setIconEditorTarget({
+                    deviceId: d.deviceId,
+                    name: title,
+                    platform: d.platform,
+                    isMobile,
+                    isCloudHost: isManagedCloud,
+                    modelLabel: d.deviceInfo?.modelLabel,
+                    osVersion: d.deviceInfo?.osVersion,
+                    app: d.app,
+                  })
+                }
+                className="group/icon relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-chip)] text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+              >
+                <DeviceIcon
+                  deviceId={d.deviceId}
+                  platform={d.platform}
+                  isMobile={isMobile}
+                  isCloudHost={isManagedCloud}
+                  modelLabel={d.deviceInfo?.modelLabel}
+                  osVersion={d.deviceInfo?.osVersion}
+                  name={title}
+                  app={d.app}
+                  size={18}
+                />
+                <span
+                  aria-hidden
+                  className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] text-[var(--text-secondary)] transition-colors group-hover/icon:border-[var(--text-tertiary)] group-hover/icon:text-[var(--text-primary)]"
+                >
+                  <Pencil size={9} />
+                </span>
+              </button>
+            </Tip>
             <div className="min-w-0">
               <div className="flex min-w-0 items-center gap-1.5">
                 <span className="truncate text-14 font-medium text-[var(--text-primary)]" title={title}>
@@ -1510,9 +1554,31 @@ export function DeviceManagementCards({
     >
       <div className="flex items-start justify-between gap-2">
         <div className="flex min-w-0 items-center gap-2.5">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-chip)] text-[var(--text-primary)]">
-            <CindyMark size={15} />
-          </span>
+          <Tip text={t('remoteDevice.iconEditor.edit')} side="bottom">
+            <button
+              type="button"
+              data-testid="device-icon-edit-button"
+              aria-label={t('remoteDevice.iconEditor.edit')}
+              onClick={() =>
+                setIconEditorTarget({
+                  deviceId: card.deviceId,
+                  name: card.name,
+                  platform: 'linux',
+                  isMobile: false,
+                  isCloudHost: true,
+                })
+              }
+              className="group/icon relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-[var(--surface-chip)] text-[var(--text-primary)] transition-colors hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+            >
+              <DeviceIcon deviceId={card.deviceId} isCloudHost size={18} />
+              <span
+                aria-hidden
+                className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full border border-[var(--border-default)] bg-[var(--surface-elevated)] text-[var(--text-secondary)] transition-colors group-hover/icon:border-[var(--text-tertiary)] group-hover/icon:text-[var(--text-primary)]"
+              >
+                <Pencil size={9} />
+              </span>
+            </button>
+          </Tip>
           <div className="min-w-0">
             <div className="flex min-w-0 items-center gap-1.5">
               <span className="truncate text-14 font-medium text-[var(--text-primary)]" title={card.name}>
@@ -1758,6 +1824,13 @@ export function DeviceManagementCards({
     />
   );
 
+  const iconEditorDialog = iconEditorTarget ? (
+    <DeviceIconEditorDialog
+      target={iconEditorTarget}
+      onClose={() => setIconEditorTarget(null)}
+    />
+  ) : null;
+
   const sleepConfirmDialog = (
     <ConfirmDialog
       open={Boolean(sleepConfirmTarget)}
@@ -1786,6 +1859,7 @@ export function DeviceManagementCards({
         </div>
         {dialog}
         {updateDialog}
+        {iconEditorDialog}
         {sleepConfirmDialog}
       </>
     );
@@ -1830,6 +1904,7 @@ export function DeviceManagementCards({
       </Dialog.Root>
       {dialog}
       {updateDialog}
+      {iconEditorDialog}
       {sleepConfirmDialog}
     </div>
   );

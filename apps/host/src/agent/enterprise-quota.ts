@@ -22,6 +22,8 @@ export interface HostEnterpriseQuotaPorts {
   isProfileHeld(): boolean;
   /** Fetch GET /api/model-access/quota using Cindy session authentication (not gateway key). */
   fetchQuota(baseUrl: string): Promise<unknown>;
+  /** Optional listener for attached local clients (`eventHub`); `tapWindowBroadcast` still runs for Device Link. */
+  onChanged?(payload: ClaudeAccountUsageSnapshot | ClaudeQuotaClear | null): void;
   now?: () => number;
 }
 
@@ -55,6 +57,7 @@ export function createHostEnterpriseQuotaReader(ports: HostEnterpriseQuotaPorts)
     },
     broadcast(payload) {
       tapWindowBroadcast(HOST_USAGE_CLAUDE_ACCOUNT_CHANGED, payload);
+      ports.onChanged?.(payload);
     },
     canRefresh: () => !ports.isProfileHeld(),
     throttleForceAfterFailure: true,

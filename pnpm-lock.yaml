@@ -1666,6 +1666,9 @@ importers:
 
   packages/maker-shared:
     dependencies:
+      marked:
+        specifier: ^16.4.2
+        version: 16.4.2
       parse5:
         specifier: 8.0.1
         version: 8.0.1

@@ -270,6 +270,15 @@ export class GhostPanelGuestRegistry {
     return this.entries.get(makeSlotKey(instanceKey, scope))?.holder?.token ?? null;
   }
 
+  /** True if any panel/view slot for this plugin instance currently has a live holder or waiter. */
+  hasActiveHolderForInstance(instanceKey: string): boolean {
+    for (const entry of this.entries.values()) {
+      if (entry.instanceKey !== instanceKey) continue;
+      if (entry.holder || entry.waiters.length > 0) return true;
+    }
+    return false;
+  }
+
   waiterCount(instanceKey: string, scope?: string): number {
     return this.entries.get(makeSlotKey(instanceKey, scope))?.waiters.length ?? 0;
   }

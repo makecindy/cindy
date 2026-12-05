@@ -64,8 +64,9 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 
+const guideLocale = vi.hoisted(() => ({ value: 'en' }));
 vi.mock('@/hooks/useLocale', () => ({
-  useLocale: () => ({ locale: 'en', effectiveLocale: 'en', setLocale: vi.fn() }),
+  useLocale: () => ({ locale: 'en', effectiveLocale: guideLocale.value, setLocale: vi.fn() }),
 }));
 
 vi.mock('@/hooks/useUpdateStatus', () => ({
@@ -112,6 +113,7 @@ beforeEach(() => {
   anyActivityBlockingRelaunch.mockReset();
   relaunchToUpdate.mockReset();
   openExternal.mockClear();
+  guideLocale.value = 'en';
   updateStatus.current = { status: 'ready', version: '1.2.3', errorCode: null };
   dismissState.dismissed = false;
   Object.defineProperty(window, 'electronAPI', {
@@ -173,7 +175,13 @@ describe('UpdateBanner relaunch entry', () => {
     expect(relaunchToUpdate).not.toHaveBeenCalled();
   });
 
-  it.each(['light', 'dark'])('offers the Linux guide without restarting in %s mode', async (theme) => {
+  it.each([
+    ['light', 'https://cindy.app', 'en', 'https://cindy.app/docs/en/start/linux/'],
+    ['dark', 'https://cindy.com.cn', 'en', 'https://cindy.cn/docs/zh-cn/start/linux/'],
+    ['light', 'https://cindy.app', 'zh-TW', 'https://cindy.app/docs/zh-cn/start/linux/'],
+  ])('opens the Linux guide in %s mode from %s (%s)', async (theme, website, language, expected) => {
+    guideLocale.value = language;
+    Object.assign(window.electronAPI.clientEndpoints, { websiteUrl: website });
     document.documentElement.classList.toggle('dark', theme === 'dark');
     updateStatus.current.errorCode = 'linux_installation_unsupported';
     render(<UpdateBanner isCollapsed={false} />);
@@ -183,7 +191,7 @@ describe('UpdateBanner relaunch entry', () => {
     fireEvent.click(screen.getByRole('button', { name: 'update.banner.ariaExpanded' }));
     await screen.findByText('update.linuxInstallation.title');
     fireEvent.click(screen.getByRole('button', { name: 'update.linuxInstallation.guide' }));
-    expect(openExternal).toHaveBeenCalledWith('https://github.com/makecindy/cindy/blob/main/docs/linux.md');
+    expect(openExternal).toHaveBeenCalledWith(expected);
     expect(anyActivityBlockingRelaunch).not.toHaveBeenCalled();
     expect(relaunchToUpdate).not.toHaveBeenCalled();
     document.documentElement.classList.remove('dark');

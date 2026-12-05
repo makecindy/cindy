@@ -13,6 +13,7 @@ import {
   createHostRelaunchActivityClientDelegate,
   installUnsupportedMakerFallbacks,
   registerHostDelegatedIpc,
+  registerHostDelegatedSync,
   resolveHostDelegation,
   startHostEventBridge,
 } from '../host-delegation';
@@ -572,6 +573,143 @@ it('enforces trusted renderer admission for local-db:messages:work-details in Ho
     client: { request: async () => ({ messages: [] }) },
   });
   await expect(noGuardHandlers.get('local-db:messages:work-details')!(event, 's1', {}, {})).rejects.toThrow(/Trusted renderer admission is required/);
+});
+
+it('proxies all 8 single-writer auth account & login channels with trusted-renderer admission and sanitized error decoding', async () => {
+  const handlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  const ipcMain = {
+    handle: (ch: string, fn: (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown) => handlers.set(ch, fn),
+    removeHandler: (ch: string) => handlers.delete(ch),
+  };
+  const trusted = { sender: { id: 1 } } as unknown as IpcMainInvokeEvent;
+  const untrusted = { sender: { id: 2 } } as unknown as IpcMainInvokeEvent;
+  const calls: Array<{ path: string; body: unknown }> = [];
+  registerHostDelegatedIpc({
+    ipcMain,
+    assertTrusted: (event) => {
+      if (event !== trusted) throw new Error('UNTRUSTED_RENDERER');
+    },
+    client: {
+      request: async (reqPath: string, body: unknown) => {
+        calls.push({ path: reqPath, body });
+        return { ok: true, path: reqPath };
+      },
+    },
+  });
+
+  const authChannels: Array<[string, string, unknown[]]> = [
+    ['auth:accounts:list', '/api/auth/accounts/list', []],
+    ['auth:accounts:sync', '/api/auth/accounts/sync', []],
+    ['auth:accounts:switch', '/api/auth/accounts/switch', ['["global","b"]', { interruptConfirmed: true }]],
+    ['auth:accounts:begin-add', '/api/auth/accounts/add/begin', []],
+    ['auth:accounts:cancel-add', '/api/auth/accounts/add/cancel', []],
+    ['auth:dispatch-login-action', '/api/auth/accounts/add/action', [{ type: 'discover', email: 'a@b.invalid' }]],
+    ['auth:get-login-state', '/api/auth/accounts/add/state', []],
+    ['auth:get-captcha-challenge-url', '/api/auth/accounts/add/captcha-url', []],
+  ];
+
+  for (const [channel, expectedPath, args] of authChannels) {
+    const fn = handlers.get(channel);
+    expect(fn, `handler registered for ${channel}`).toBeTypeOf('function');
+    await expect(fn!(untrusted, ...args)).rejects.toThrow('UNTRUSTED_RENDERER');
+    await fn!(trusted, ...args);
+    expect(calls.at(-1)?.path).toBe(expectedPath);
+  }
+  const switchCall = calls.find((c) => c.path === '/api/auth/accounts/switch');
+  expect(switchCall?.body).toEqual({ accountKey: '["global","b"]', interruptConfirmed: true });
+
+  // Verify auth:accounts:switch whitelists only interruptConfirmed === true and cannot override accountKey
+  await handlers.get('auth:accounts:switch')!(trusted, '["global","target"]', {
+    accountKey: '["global","hijack"]',
+    interruptConfirmed: 'yes',
+    extra: 1,
+  });
+  expect(calls.at(-1)?.body).toEqual({ accountKey: '["global","target"]' });
+
+  // Verify createHostClient decodes sanitized /api/auth/accounts/* error codes cleanly
+  const fetchSpy = vi.spyOn(globalThis, 'fetch');
+  try {
+    const client = createHostClient({ baseUrl: 'http://127.0.0.1:1', token: 'tok', instanceId: 'inst-1' });
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'RUNNING_TURNS_CONFIRMATION_REQUIRED' }), { status: 409 }),
+    );
+    await expect(client.request('/api/auth/accounts/switch', { accountKey: 'b' }))
+      .rejects.toMatchObject({ code: 'RUNNING_TURNS_CONFIRMATION_REQUIRED', message: '[RUNNING_TURNS_CONFIRMATION_REQUIRED] RUNNING_TURNS_CONFIRMATION_REQUIRED' });
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'HOST_PROFILE_IN_USE_BY_DESKTOP' }), { status: 409 }),
+    );
+    await expect(client.request('/api/auth/accounts/switch', { accountKey: 'b' }))
+      .rejects.toMatchObject({ code: 'PRECONDITION_FAILED', message: '[PRECONDITION_FAILED] HOST_PROFILE_IN_USE_BY_DESKTOP' });
+  } finally {
+    fetchSpy.mockRestore();
+  }
+});
+
+it('clears and refreshes registerHostDelegatedSync caches on account switch and discards stale in-flight A responses (§8.6)', async () => {
+  const listeners = new Map<string, (event: { returnValue: unknown }) => void>();
+  const ipcMain = {
+    on: (ch: string, fn: (event: { returnValue: unknown }) => void) => { listeners.set(ch, fn); },
+  };
+  let resolveA!: (val: unknown) => void;
+  let callIndex = 0;
+  const client = {
+    request: vi.fn(() => {
+      callIndex += 1;
+      if (callIndex === 1) return Promise.resolve([{ id: 'ghost-a' }]);
+      if (callIndex === 2) return new Promise((r) => { resolveA = r; });
+      return Promise.resolve([{ id: 'ghost-b' }]);
+    }),
+  };
+
+  const handle = registerHostDelegatedSync({
+    channel: 'ghosts:list',
+    path: '/api/ghosts',
+    client,
+    map: (res) => ({ ghosts: Array.isArray(res) ? res : [] }),
+    fallback: { ghosts: [] },
+    ipcMain,
+  });
+
+  // Listener is installed synchronously before initial fetch settles and returns fallback immediately
+  expect(listeners.has('ghosts:list')).toBe(true);
+  const preReadyEvt: { returnValue: unknown } = { returnValue: undefined };
+  listeners.get('ghosts:list')!(preReadyEvt);
+  expect(preReadyEvt.returnValue).toEqual({ ghosts: [] });
+
+  await handle.ready;
+
+  const readSync = () => {
+    const evt: { returnValue: unknown } = { returnValue: undefined };
+    listeners.get('ghosts:list')!(evt);
+    return evt.returnValue;
+  };
+  expect(readSync()).toEqual({ ghosts: [{ id: 'ghost-a' }] });
+
+  // Start an in-flight refresh under A, then clear for A -> B switch before A settles
+  const staleRefresh = handle.refresh();
+  handle.clear();
+  expect(readSync()).toEqual({ ghosts: [] });
+
+  // Now refresh for B and resolve A's stale response afterwards: B's value must win
+  await handle.refresh();
+  resolveA([{ id: 'stale-ghost-a' }]);
+  await staleRefresh;
+  expect(readSync()).toEqual({ ghosts: [{ id: 'ghost-b' }] });
+
+  // Signed-out / initial-fetch failure still installs listener and serves fallback without unhandled rejection
+  const failedListeners = new Map<string, (event: { returnValue: unknown }) => void>();
+  const failedHandle = registerHostDelegatedSync({
+    channel: 'ghosts:list-signed-out',
+    path: '/api/ghosts',
+    client: { request: vi.fn(async () => { throw new Error('409 owner_runtime_unavailable'); }) },
+    fallback: { ghosts: [] },
+    ipcMain: { on: (ch, fn) => { failedListeners.set(ch, fn); } },
+  });
+  await expect(failedHandle.ready).resolves.toBeUndefined();
+  const signedOutEvt: { returnValue: unknown } = { returnValue: undefined };
+  failedListeners.get('ghosts:list-signed-out')!(signedOutEvt);
+  expect(signedOutEvt.returnValue).toEqual({ ghosts: [] });
 });
 
 it('proxies update-relaunch:blocking-activity and blocking-summary with trusted admission, local driver busy, post-await re-check, and unconditional fail-closed', async () => {

@@ -697,11 +697,20 @@ export function createHostOrca(ports: HostOrcaPorts) {
       orcaRole: null, orcaWorkflowId: null, orcaLeadSessionId: null, initialWorker: null,
     });
   }
+  async function getLeadPermissionMode(id: string): Promise<string | null> {
+    const liveMode = ports.getMaker()?.getSession(id)?.stablePermissionModeState?.mode;
+    if (typeof liveMode === 'string' && liveMode) return liveMode;
+    const row = await getSessionRowSnapshotStrict(id);
+    return typeof row?.permissionMode === 'string' ? row.permissionMode : null;
+  }
+
   const lifecycle = createOrcaLifecycleService({
     getActiveTeamByLead: store.getActiveTeamByLead,
     createActiveTeam: leadSessionId => store.createActiveTeam({ leadSessionId }),
+    setTeamWorkerPermissionMode: (teamId, mode) => store.setTeamWorkerPermissionMode(teamId, mode),
     isOrphanedTeamInit: store.isOrphanedTeamInit,
     getWorkerPermissionMode: () => permissionMode,
+    getLeadPermissionMode,
     getWorkerPermissionModeOverride: async () => {
       const assertCurrent = captureAuthority();
       return { assertCurrent: async () => { assertCurrent(); } };
@@ -970,6 +979,7 @@ export function createHostOrca(ports: HostOrcaPorts) {
         await admitLead(id, assertStartCurrent);
         const result = await startOrcaTeamWithPermissionGate({ leadSessionId: id, workerPermissionMode: mode }, {
           getCurrentWorkerPermissionMode: () => permissionMode,
+          getLeadPermissionMode,
           requestFullAccessConfirmation: async sessionId => {
             assertStartCurrent();
             if (!ports.hasConfirmationChannel(sessionId)) {
