@@ -60,6 +60,7 @@ export type MaterializedSshRemoteMedia =
       ok: false;
       status: 400 | 403 | 404 | 415 | 502;
       message: string;
+      reason?: 'directory' | 'oversize';
     };
 
 function defaultDeps(): SshMediaDeps {
@@ -347,12 +348,13 @@ export async function materializeSshRemoteMedia(
         absPath: abs,
         ...(normalizedBaseDir ? { baseDir: normalizedBaseDir } : {}),
       });
-      if (stat.type !== 'file') return { ok: false, status: 404, message: 'SSH 媒体文件不存在' };
+      if (stat.type !== 'file') return { ok: false, status: 404, message: 'SSH 媒体文件不存在', reason: 'directory' };
       const maxBytes = limits?.maxBytes;
       if (maxBytes !== undefined && stat.size > maxBytes) {
         return {
           ok: false,
           status: 403,
+          reason: 'oversize',
           message: `资源超出取件大小上限(${stat.size} > ${maxBytes} 字节)`,
         };
       }
@@ -401,12 +403,13 @@ export async function materializeSshRemoteMedia(
       'stat',
       { workdir: origin.workdir, relPath },
     );
-    if (stat.type !== 'file') return { ok: false, status: 404, message: 'SSH 媒体文件不存在' };
+    if (stat.type !== 'file') return { ok: false, status: 404, message: 'SSH 媒体文件不存在', reason: 'directory' };
     const maxBytes = limits?.maxBytes;
     if (maxBytes !== undefined && stat.size > maxBytes) {
       return {
         ok: false,
         status: 403,
+        reason: 'oversize',
         message: `资源超出取件大小上限(${stat.size} > ${maxBytes} 字节)`,
       };
     }

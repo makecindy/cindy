@@ -38,7 +38,7 @@ import type { AbsFileStat } from './absFile.js';
 export const FILE_SERVICE_SCHEMA_VERSION = 6;
 
 /** 实现版本;含共享扫描器在内的行为变化需 bump,使已安装的远端自动更新。 */
-export const FILE_SERVICE_BUNDLE_VERSION = '0.2.11';
+export const FILE_SERVICE_BUNDLE_VERSION = '0.2.12';
 
 /* ============================== 帧 ============================== */
 
@@ -195,7 +195,7 @@ export interface FsRpcMethods {
    * 支持 `~/` 主目录展开）。不开放列目录或写操作。
    */
   statAbs: {
-    params: { absPath: string; baseDir?: string };
+    params: { absPath: string; baseDir?: string; directoryArchive?: boolean };
     result: AbsFileStat;
   };
   /**

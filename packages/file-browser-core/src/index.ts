@@ -84,6 +84,7 @@ export {
   isPathAllowedAgainst,
   buildSensitiveMediaBlocklist,
   getSensitiveMediaBlocklist,
+  isDirectoryArchiveAllowed,
   type SystemBlocklistOptions,
   type SensitiveMediaBlocklistOptions,
 } from './filePathPolicy.js';

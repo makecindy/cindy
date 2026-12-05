@@ -178,12 +178,17 @@ export function runFileService(
     },
     stat: (p) =>
       statEntry(requireString(p?.workdir, 'workdir'), requireString(p?.relPath, 'relPath')),
-    statAbs: (p) =>
-      statAbsPath(requireString(p?.absPath, 'absPath'), {
+    statAbs: (p) => {
+      if (p?.directoryArchive !== undefined && typeof p.directoryArchive !== 'boolean') {
+        bad('directoryArchive must be a boolean');
+      }
+      return statAbsPath(requireString(p?.absPath, 'absPath'), {
         ...(p?.baseDir !== undefined ? { baseDir: requireString(p.baseDir, 'baseDir') } : {}),
+        directoryArchive: p?.directoryArchive,
         ...(opts.homeDir !== undefined ? { homeDir: opts.homeDir } : {}),
         ...(opts.sensitiveBlocklist !== undefined ? { blocklist: opts.sensitiveBlocklist } : {}),
-      }),
+      });
+    },
     readFileChunkAbs: async (p) => {
       if (typeof p?.offset !== 'number' || typeof p?.length !== 'number') {
         bad('offset/length must be numbers');

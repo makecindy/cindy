@@ -27,7 +27,7 @@ import path from 'node:path';
 
 import { toWorkdirRel } from '../../shared/workdirPath.js';
 import type { FetchProgressFn, RemoteFileIdentity } from './remote-file-cache.js';
-import { fetchRemoteFileToCache, findStaleCached } from './remote-file-cache.js';
+import { deviceSshCachePathIdentity, fetchRemoteFileToCache, findStaleCached } from './remote-file-cache.js';
 
 // abs→rel 换算已抽到 shared/workdirPath(renderer 目录 chip 定位共用),
 // re-export 维持既有引用面(单测 / index.ts)。
@@ -161,7 +161,7 @@ export function buildDevicePathUrl(
  *  - unknown   → 无法判定(链路断 / device workdir 外无 stat 通道),由 renderer
  *                乐观按文件点亮——点击链路自带 NOT_FOUND / FORBIDDEN / stale 兜底。
  */
-export type ChatFileStatVerdict = 'file' | 'directory' | 'nonfile' | 'unknown';
+export type ChatFileStatVerdict = 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown';
 
 function errorSummary(err: unknown): string {
   return String((err as Error & { code?: string })?.code ?? '') + ' ' + String(err);
@@ -189,7 +189,8 @@ function isValidSshAbsPath(absPath: string): boolean {
 /** 错误消息 → 「确定不存在/禁止访问」还是「链路/未知」。传输类错误绝不能当 nonfile
  *  (会把整条消息的 chip 全灭掉,断链时连缓存副本都点不进去)。 */
 function classifyStatError(err: unknown): ChatFileStatVerdict {
-  if (isNotFoundError(err) || isForbiddenError(err)) return 'nonfile';
+  if (isForbiddenError(err)) return 'forbidden';
+  if (isNotFoundError(err)) return 'nonfile';
   return 'unknown';
 }
 
@@ -291,7 +292,7 @@ export async function statChatFile(
   if (origin.kind !== 'device' || !origin.deviceId) return 'nonfile';
   // device workdir 外:stat 通道是 workdir 相对的,验证不了;media:fetch 全量
   // 取回只为预检太贵 → unknown(乐观点亮)。
-  if (!relPath) return 'unknown';
+  if (origin.ssh || !relPath) return 'unknown';
   try {
     const stat = await deps.deviceStat(origin.deviceId, workdir, relPath);
     return verdictFor(stat);
@@ -438,8 +439,8 @@ export async function fetchChatFile(
 
   // device 来源
   const sshCtx = origin.ssh ? { ...origin.ssh, workdir } : undefined;
-  let fallthroughToDeviceMedia = !relPath;
-  if (relPath) {
+  let fallthroughToDeviceMedia = Boolean(sshCtx) || !relPath;
+  if (relPath && !sshCtx) {
     let stat: ChatFileStat | null = null;
     try {
       stat = await deps.deviceStat(origin.deviceId, workdir, relPath);
@@ -469,7 +470,6 @@ export async function fetchChatFile(
             size: stat.size,
             mtimeMs: stat.mtimeMs,
             deviceId: origin.deviceId,
-            ...(sshCtx ? { ssh: sshCtx } : {}),
           },
           onProgress,
           signal,
@@ -497,11 +497,14 @@ export async function fetchChatFile(
   // identity 无 mtime(被控端不给 stat 到 workdir 外),以 path+size 去重——同路径同大小复用缓存副本。
   // relPath 统一正斜杠(Windows 被控端反斜杠路径的 basename/展示归一)。
   const cacheRel = absPath.replace(/\\/g, '/');
-  const identity: RemoteFileIdentity = {
-    transport: 'device',
+  const pathIdentity = sshCtx ? deviceSshCachePathIdentity(origin.deviceId, sshCtx, absPath) : {
+    transport: 'device' as const,
     endpointId: origin.deviceId,
     workdir: '',
     relPath: cacheRel,
+  };
+  const identity: RemoteFileIdentity = {
+    ...pathIdentity,
     size: 0, // 占位;拿到 media:fetch 的 size 后重建
     mtimeMs: 0,
   };
@@ -530,6 +533,7 @@ export async function fetchChatFile(
           },
           onProgress,
           signal,
+          sshCtx ? { revalidate: true } : undefined,
         );
         return { ok: true, cachePath, stale: false, size: fetched.size };
       } finally {
@@ -559,6 +563,7 @@ export async function fetchChatFile(
       },
       onProgress,
       signal,
+      sshCtx ? { revalidate: true } : undefined,
     );
     if (!consumed) deps.removeRemote(fetched.ossKey);
     return { ok: true, cachePath, stale: false, size: fetched.size };
@@ -566,9 +571,12 @@ export async function fetchChatFile(
     if (uploadedKey && !consumed) deps.removeRemote(uploadedKey);
     if (isForbiddenError(err)) return { ok: false, code: 'FORBIDDEN', message: String(err) };
     if (isNotFoundError(err)) return { ok: false, code: 'NOT_FOUND', message: String(err) };
+    if (sshCtx && String(err).includes('[REMOTE_UNSUPPORTED]')) {
+      return { ok: false, code: 'FETCH_FAILED', message: String(err) };
+    }
     return staleFallback(
       deps,
-      { transport: 'device', endpointId: origin.deviceId, workdir: '', relPath: cacheRel },
+      pathIdentity,
       err,
     );
   }

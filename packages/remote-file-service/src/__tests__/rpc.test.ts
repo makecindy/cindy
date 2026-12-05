@@ -6,7 +6,7 @@
  */
 
 import { PassThrough } from 'node:stream';
-import { mkdtemp, mkdir, rm, symlink, writeFile as fsWriteFile, readFile as fsReadFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, rm, symlink, writeFile as fsWriteFile, readFile as fsReadFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -370,6 +370,16 @@ describe('remote-file-service statAbs & readFileChunkAbs (outside-workdir read-o
       length: 64,
     });
     expect(Buffer.from(chunk.dataBase64, 'base64').toString('utf8')).toBe('home note\n');
+  });
+
+  it('authorizes only directory archives whose entire tree is outside sensitive paths', async () => {
+    expect(await client.request('statAbs', { absPath: '~' })).toMatchObject({ type: 'directory' });
+    for (const absPath of ['~', path.parse(rootDir).root]) {
+      await expect(client.request('statAbs', { absPath, directoryArchive: true }))
+        .rejects.toMatchObject({ code: 'FORBIDDEN' });
+    }
+    expect(await client.request('statAbs', { absPath: '~/docs', directoryArchive: true }))
+      .toMatchObject({ archiveRoot: await realpath(path.join(fakeHome, 'docs')) });
   });
 
   it('rejects sensitive blocklist paths directly and through symlinks with FORBIDDEN', async () => {

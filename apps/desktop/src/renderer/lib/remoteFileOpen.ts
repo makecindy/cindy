@@ -181,7 +181,7 @@ export async function downloadRemoteChatEntry(
 //     unknown)。这是刻意取舍——让「peek 有值」严格等价于「有确定结论」,
 //     「把 unknown 当结论」这个错误在类型与结构上不可表达,比省一帧重绘值钱。
 
-export type RemotePathVerdict = 'file' | 'directory' | 'nonfile' | 'unknown';
+export type RemotePathVerdict = 'file' | 'directory' | 'nonfile' | 'forbidden' | 'unknown';
 export type RemoteModifiedWindow = { startMs: number; endMs: number | null };
 
 const VERDICT_CACHE_CAP = 1000;

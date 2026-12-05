@@ -51,6 +51,7 @@ import { getRemoteSshPool } from '../remote-ssh/index.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import {
   fetchRemoteFileToCache,
+  deviceSshCachePathIdentity,
   findStaleCached,
   isInsideCacheDir,
   putCachedContent,
@@ -231,10 +232,9 @@ async function fetchRemoteBigFile(
     const deviceId = args.deviceId;
     return fetchRemoteFileToCache(
       {
-        transport: 'device',
-        endpointId: deviceId,
-        workdir: args.workdir,
-        relPath: args.relPath,
+        ...(args.ssh
+          ? deviceSshCachePathIdentity(deviceId, args.ssh, path.posix.join(args.workdir, args.relPath), args.workdir)
+          : { transport: 'device', endpointId: deviceId, workdir: args.workdir, relPath: args.relPath }),
         size: args.size,
         mtimeMs: args.mtimeMs,
       },
@@ -420,7 +420,7 @@ async function fetchRemoteSshAbsFile(
     {
       transport: 'ssh',
       endpointId: args.remoteHostId,
-      workdir: '',
+      workdir: args.baseDir ?? '',
       relPath: args.absPath,
       size: args.size,
       mtimeMs: args.mtimeMs,
@@ -451,10 +451,7 @@ async function fetchDeviceSshPreviewToCache(
     signal,
   });
   const identity = {
-    transport: 'device' as const,
-    endpointId: deviceId,
-    workdir: '',
-    relPath: absPath,
+    ...deviceSshCachePathIdentity(deviceId, ssh, absPath, baseDir),
     size: fetched.size,
     mtimeMs: 0,
   };
@@ -544,18 +541,16 @@ export function registerFileBrowserIpc(): void {
       if (args.origin.kind === 'local') return Promise.resolve(null);
       if (args.origin.kind === 'device' && args.origin.ssh) {
         if (prefetchedDeviceSsh.get(args)?.has(relPath)) return Promise.resolve(null);
-        return findStaleCached({
-          transport: 'device',
-          endpointId: args.origin.deviceId,
-          workdir: '',
-          relPath: path.posix.join(root, relPath),
-        });
+        return findStaleCached(deviceSshCachePathIdentity(
+          args.origin.deviceId, { ...args.origin.ssh, workdir: args.workdir },
+          path.posix.join(root, relPath), root,
+        ));
       }
       if (args.origin.kind === 'ssh' && !toWorkdirRel(args.workdir, path.posix.resolve(args.absPath))) {
         return findStaleCached({
           transport: 'ssh',
           endpointId: args.origin.remoteHostId,
-          workdir: '',
+          workdir: root,
           relPath: path.posix.join(root, relPath),
         });
       }
@@ -730,6 +725,7 @@ export function registerFileBrowserIpc(): void {
     findStale: findStaleCached,
   };
   ipcMain.handle(FILE_BROWSER_INVOKE.CHAT_FILE_FETCH, async (event, args: ChatFileFetchArgs) => {
+    assertTrustedAppRendererEvent(event);
     const wc = event.sender;
     const transfer = beginChatTransfer(wc, args?.requestId);
     const onProgress = createFileTransferProgressReporter(
@@ -787,12 +783,18 @@ export function registerFileBrowserIpc(): void {
       else await removeRemote(ref.ossKey);
     },
     sshTar: async (hostId, absDir) => {
+      const { archiveRoot } = await getRemoteFileBrowser().request(hostId, 'statAbs', {
+        absPath: absDir, directoryArchive: true,
+      });
+      if (!archiveRoot || !path.posix.isAbsolute(archiveRoot)) {
+        throw new Error('FORBIDDEN: directory archive was not authorized');
+      }
       const host = getRemoteSshPool().get(hostId);
       if (!host) throw new Error(`remote host not found in pool: ${hostId}`);
       // sh -c 包一层:不依赖远端登录 shell 的语法;COPYFILE_DISABLE 让 macOS 的 tar
       // 不额外写出 `._*` 元数据文件。
-      const script = 'cd -- "$1" && COPYFILE_DISABLE=1 exec tar -cf - .';
-      const handle = await host.execStream(`sh -c ${shq(script)} sh ${shq(absDir)}`, {
+      const script = 'cd -P -- "$1" && [ "$PWD" = "$1" ] && unset TAR_OPTIONS && COPYFILE_DISABLE=1 exec tar -cf - .';
+      const handle = await host.execStream(`sh -c ${shq(script)} sh ${shq(archiveRoot)}`, {
         timeoutMs: 30_000,
       });
       const stream = new PassThrough();
@@ -891,7 +893,8 @@ export function registerFileBrowserIpc(): void {
 
   // chip 点亮预检:远端精确 stat,verdict 见 statChatFile 注释。查询型接口,
   // 任何异常都折叠进 verdict(unknown),不 throw。
-  ipcMain.handle(FILE_BROWSER_INVOKE.CHAT_FILE_STAT, async (_event, args: ChatFileFetchArgs) => {
+  ipcMain.handle(FILE_BROWSER_INVOKE.CHAT_FILE_STAT, async (event, args: ChatFileFetchArgs) => {
+    assertTrustedAppRendererEvent(event);
     try {
       return { verdict: await statChatFile(args, chatFileDeps) };
     } catch (err) {
@@ -903,7 +906,10 @@ export function registerFileBrowserIpc(): void {
   // SSH 会话 `~` / `~/...` 展开(经远端 statAbs,受敏感路径黑名单约束)。
   ipcMain.handle(
     FILE_BROWSER_INVOKE.CHAT_FILE_RESOLVE_HOME,
-    async (_event, args: ChatHomeResolveArgs) => resolveChatHomePath(args, chatFileDeps),
+    async (event, args: ChatHomeResolveArgs) => {
+      assertTrustedAppRendererEvent(event);
+      return resolveChatHomePath(args, chatFileDeps);
+    },
   );
 
   // 远程小文件写穿:fire-and-forget,内容上限 2.5MB(inline 路径本身 ≤2MiB)。

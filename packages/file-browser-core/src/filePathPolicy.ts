@@ -136,7 +136,7 @@ export function isPathAllowedAgainst(
     const normBlocked = p.resolve(isWin ? stripWinNamespace(blocked) : blocked);
     const blockedKey = trimSep(isWin ? normBlocked.toLowerCase() : normBlocked);
     if (target === blockedKey) return false;
-    if (target.startsWith(blockedKey + p.sep)) return false;
+    if (target.startsWith(blockedKey.endsWith(p.sep) ? blockedKey : blockedKey + p.sep)) return false;
   }
   return true;
 }
@@ -392,6 +392,19 @@ export function buildSensitiveMediaBlocklist(
 let cachedSensitiveMediaBlocklist: readonly string[] | null = null;
 export function getSensitiveMediaBlocklist(): readonly string[] {
   return (cachedSensitiveMediaBlocklist ??= buildSensitiveMediaBlocklist());
+}
+
+export function isDirectoryArchiveAllowed(
+  root: string,
+  blocklist: readonly string[] = getSensitiveMediaBlocklist(),
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  const paths = platform === 'darwin' ? blocklist.map((entry) => entry.toLowerCase()) : blocklist;
+  const directory = platform === 'darwin' ? root.toLowerCase() : root;
+  return (
+    isPathAllowedAgainst(directory, paths, platform) &&
+    paths.every((entry) => isPathAllowedAgainst(entry, [directory], platform))
+  );
 }
 
 /**

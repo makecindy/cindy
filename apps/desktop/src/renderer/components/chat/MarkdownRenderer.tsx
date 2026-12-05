@@ -1676,8 +1676,8 @@ function MarkdownTargetLink({
             workdir: workingDir,
             absPath,
           });
-          if (verdict === 'nonfile') {
-            toast.error(t('chat.markdownRenderer.fileUnavailable'));
+          if (verdict === 'nonfile' || verdict === 'forbidden') {
+            toast.error(t(verdict === 'forbidden' ? 'chat.remoteFile.forbidden' : 'chat.markdownRenderer.fileUnavailable'));
             return;
           }
           // Unknown may mean offline: the existing preview can still serve a

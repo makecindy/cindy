@@ -38,8 +38,7 @@ import { promisify } from 'node:util';
 import { ipcMain } from 'electron';
 import { eq, isNotNull, and } from 'drizzle-orm';
 import {
-  getSensitiveMediaBlocklist,
-  isPathAllowedAgainst,
+  isDirectoryArchiveAllowed,
   listAllFiles,
   listDir,
   loadIgnoreMatcher,
@@ -809,8 +808,7 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
           return bad('not a directory');
         }
         const absDir = path.resolve(workdir, relPath);
-        const blocklist = getSensitiveMediaBlocklist();
-        if (!isPathAllowedAgainst(absDir, blocklist)) {
+        if (!isDirectoryArchiveAllowed(absDir)) {
           return bad('FORBIDDEN: path is not allowed');
         }
         const realAbs = await fsp.realpath(absDir);
@@ -818,7 +816,7 @@ async function handleRemoteOp(args: RemoteOpArgs): Promise<unknown> {
         if (realAbs !== realRoot && !realAbs.startsWith(realRoot + path.sep)) {
           return bad(`path escapes workdir: ${relPath}`);
         }
-        if (!isPathAllowedAgainst(realAbs, blocklist)) {
+        if (!isDirectoryArchiveAllowed(realAbs)) {
           return bad('FORBIDDEN: path is not allowed');
         }
         dirExportDeps ??= createDirExportDeps();

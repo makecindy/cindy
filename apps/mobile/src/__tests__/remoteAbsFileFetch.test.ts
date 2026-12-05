@@ -348,5 +348,14 @@ describe('readRemoteTextFilePreview (SSH outside-workdir)', () => {
         ssh,
       ),
     ).toMatchObject({ success: false, reason: 'forbidden' });
+
+    expect(
+      await readRemoteTextFilePreview(
+        makeBase(new Error('[PERMISSION_DENIED] SSH 媒体取回失败（403）：资源超出取件大小上限')),
+        '/tmp/large.md',
+        new AbortController().signal,
+        ssh,
+      ),
+    ).toMatchObject({ success: false, reason: 'oversize' });
   });
 });

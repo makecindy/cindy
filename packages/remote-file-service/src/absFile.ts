@@ -20,6 +20,7 @@ import {
   FILE_CHUNK_MAX_LENGTH,
   buildSensitiveMediaBlocklist,
   getSensitiveMediaBlocklist,
+  isDirectoryArchiveAllowed,
   isPathAllowedAgainst,
   type FileChunkResult,
 } from '@cindy/file-browser-core';
@@ -30,6 +31,7 @@ export interface AbsFileStat {
   type: 'file' | 'directory';
   size: number;
   mtimeMs: number;
+  archiveRoot?: string;
 }
 
 export interface AbsFilePolicyOptions {
@@ -123,18 +125,26 @@ async function resolveAllowedAbsPath(
 /** 只读 stat 任意允许的绝对路径（支持 `~/` 展开与可选 `baseDir` 同目录限制）。 */
 export async function statAbsPath(
   rawPath: string,
-  opts?: AbsFilePolicyOptions,
+  opts?: AbsFilePolicyOptions & { directoryArchive?: boolean },
 ): Promise<AbsFileStat> {
   const { absPath, realPath } = await resolveAllowedAbsPath(rawPath, opts);
   const st = await fs.stat(realPath);
   if (!st.isFile() && !st.isDirectory()) {
     taggedError('FORBIDDEN', 'unsupported file type');
   }
+  if (opts?.directoryArchive) {
+    const blocklist = resolveBlocklist(opts);
+    if (!st.isDirectory() || !isDirectoryArchiveAllowed(absPath, blocklist) ||
+        !isDirectoryArchiveAllowed(realPath, blocklist)) {
+      taggedError('FORBIDDEN', 'directory archive is not allowed');
+    }
+  }
   return {
     absPath,
     type: st.isDirectory() ? 'directory' : 'file',
     size: st.isDirectory() ? 0 : st.size,
     mtimeMs: st.mtimeMs,
+    ...(opts?.directoryArchive ? { archiveRoot: realPath } : {}),
   };
 }
 

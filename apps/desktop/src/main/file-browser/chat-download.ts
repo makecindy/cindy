@@ -319,13 +319,15 @@ export async function downloadChatEntry(
   }
   // 引用的正好是工作目录本身时按目录下载(toWorkdirRel 对根返回 null)。
   const isRoot = isWorkdirRoot(workdir, absPath);
+  const nestedSsh = origin.kind === 'device' && Boolean(origin.ssh);
+  if (isRoot && nestedSsh) return { ok: false, code: 'REMOTE_UNSUPPORTED' };
   const relPath = isRoot ? '' : toWorkdirRel(workdir, absPath);
   let isDirectory = isRoot;
   let sshAbsDir = isRoot ? workdir : relPath ? path.posix.join(workdir, relPath) : absPath;
   let deviceDirWorkdir = workdir;
   let deviceDirRelPath = relPath ?? '';
   const sshPathLike = absPath.startsWith('/') || absPath === '~' || absPath.startsWith('~/');
-  if (relPath) {
+  if (relPath && !nestedSsh) {
     try {
       const stat =
         origin.kind === 'ssh'
@@ -349,7 +351,7 @@ export async function downloadChatEntry(
       }
       // 不存在 / 链路断:交给文件取回链路给出 NOT_FOUND 或历史副本兜底。
     }
-  } else if (!isRoot) {
+  } else if (!isRoot && !nestedSsh) {
     if (origin.kind === 'ssh' && deps.sshStatAbs && sshPathLike) {
       try {
         const absStat = await deps.sshStatAbs(origin.remoteHostId, absPath);
@@ -389,7 +391,12 @@ export async function downloadChatEntry(
         (received, total, phase) => onProgress(received, total, phase ?? 'download'),
         signal,
       );
-      if (!fetched.ok) return fetched;
+      if (!fetched.ok) {
+        if (nestedSsh && fetched.message?.includes('[REMOTE_UNSUPPORTED]')) {
+          return { ok: false, code: 'REMOTE_UNSUPPORTED' };
+        }
+        return fetched;
+      }
       throwIfAborted(signal);
       await fsp.mkdir(downloads, { recursive: true });
       staging = await fsp.mkdtemp(path.join(downloads, '.cindy-download-'));

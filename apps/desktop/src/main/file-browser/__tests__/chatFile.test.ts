@@ -360,6 +360,7 @@ describe('fetchChatFile — device 来源', () => {
       expect.any(Function),
       noop,
       abort.signal,
+      undefined,
     );
   });
 
@@ -391,6 +392,17 @@ describe('fetchChatFile — device 来源', () => {
       undefined,
       noop,
     );
+    const otherOrigin = { ...twoHopOrigin, ssh: { ...twoHopOrigin.ssh, remoteHostId: 'h2' } };
+    await fetchChatFile({ origin: otherOrigin, workdir: '/w', absPath: '/tmp/out.md' }, noop, deps);
+    const [first, second] = vi.mocked(deps.fetchToCache).mock.calls;
+    expect(first[0].endpointId).not.toBe(second[0].endpointId);
+    expect(first[0].transport).toBe('device-ssh');
+    expect(first[4]).toEqual({ revalidate: true });
+    const offline = makeDeps({ deviceMediaFetch: vi.fn().mockRejectedValue(new Error('offline')) });
+    await fetchChatFile({ origin: otherOrigin, workdir: '/w', absPath: '/tmp/out.md' }, noop, offline);
+    expect(offline.findStale).toHaveBeenCalledWith(expect.objectContaining({
+      transport: second[0].transport, endpointId: second[0].endpointId, relPath: '/tmp/out.md',
+    }));
 
     const forbidden = makeDeps({
       deviceMediaFetch: vi.fn().mockRejectedValue(new Error('[PERMISSION_DENIED] blocked')),
@@ -457,7 +469,7 @@ describe('statChatFile — chip 点亮预检', () => {
     expect(await statChatFile({ origin: ssh, workdir: '/w', absPath: '/w/x.txt' }, linkDown)).toBe('unknown');
   });
 
-  it('ssh workdir 外走 statAbs(合法→file/directory,黑名单→nonfile);device workdir 外 → unknown', async () => {
+  it('ssh workdir 外走 statAbs(合法→file/directory,黑名单→forbidden);device workdir 外 → unknown', async () => {
     const deps = makeDeps();
     expect(await statChatFile({ origin: ssh, workdir: '/w', absPath: '/tmp/report.md' }, deps)).toBe('file');
     expect(deps.sshStatAbs).toHaveBeenCalledWith('h1', '/tmp/report.md');
@@ -466,7 +478,7 @@ describe('statChatFile — chip 点亮预检', () => {
     const blocked = makeDeps({
       sshStatAbs: vi.fn().mockRejectedValue(Object.assign(new Error('FORBIDDEN'), { code: 'FORBIDDEN' })),
     });
-    expect(await statChatFile({ origin: ssh, workdir: '/w', absPath: '/etc/hosts' }, blocked)).toBe('nonfile');
+    expect(await statChatFile({ origin: ssh, workdir: '/w', absPath: '/etc/hosts' }, blocked)).toBe('forbidden');
 
     expect(await statChatFile({ origin: dev, workdir: '/w', absPath: '/etc/hosts' }, deps)).toBe('unknown');
     expect(deps.deviceStat).not.toHaveBeenCalled();

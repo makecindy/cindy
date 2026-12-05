@@ -273,11 +273,11 @@ export async function readRemoteTextFilePreview(
         if (/\[MEDIA_SOURCE_MISSING\]|ENOENT|NOT_FOUND/i.test(msg)) {
           return { success: false, reason: 'not_found', size: 0, limitMb: 10 };
         }
-        if (/\[PERMISSION_DENIED\]|\bFORBIDDEN\b/i.test(msg)) {
-          return { success: false, reason: 'forbidden', size: 0, limitMb: 10 };
-        }
         if (/超出取件大小上限|REMOTE_FILE_TOO_LARGE|FILE_TOO_LARGE/i.test(msg)) {
           return { success: false, reason: 'oversize', size: maxBytes + 1, limitMb: 10 };
+        }
+        if (/\[PERMISSION_DENIED\]|\bFORBIDDEN\b/i.test(msg)) {
+          return { success: false, reason: 'forbidden', size: 0, limitMb: 10 };
         }
       }
       throw error;

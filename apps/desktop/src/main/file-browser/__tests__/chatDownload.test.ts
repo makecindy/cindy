@@ -62,6 +62,21 @@ const device = { kind: 'device', deviceId: 'dev-1' } as const;
 const ssh = { kind: 'ssh', remoteHostId: 'host-1' } as const;
 
 describe('downloadChatEntry', () => {
+  it('never probes or exports a same-named device directory for a nested SSH task', async () => {
+    const deps = makeDeps({
+      deviceStat: vi.fn().mockResolvedValue({ type: 'directory', size: 0, mtimeMs: 1 }),
+      fetchFile: vi.fn().mockResolvedValue({ ok: false, code: 'FETCH_FAILED', message: '[REMOTE_UNSUPPORTED]' }),
+    });
+    const origin = { ...device, ssh: { remoteHostId: 'ssh-host', sessionId: 'ssh-session' } };
+    for (const absPath of ['/w', '/w/reports', '/tmp/reports']) {
+      expect(await downloadChatEntry({ origin, workdir: '/w', absPath }, () => undefined, deps))
+        .toEqual({ ok: false, code: 'REMOTE_UNSUPPORTED' });
+    }
+    expect(deps.fetchFile).toHaveBeenCalledTimes(2);
+    expect(deps.deviceStat).not.toHaveBeenCalled();
+    expect(deps.deviceOp).not.toHaveBeenCalled();
+  });
+
   it('文件:取回后复制进下载文件夹,重名加编号', async () => {
     const cache = path.join(tmp, 'cache.bin');
     await fsp.writeFile(cache, 'data');

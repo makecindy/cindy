@@ -355,6 +355,12 @@ export async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number
     };
     const materialized = await materializeSshRemoteMedia(sshOrigin, url, undefined, sshLimits);
     if (!materialized.ok) {
+      if (materialized.reason === 'directory') {
+        throw new Error('[REMOTE_UNSUPPORTED] Directory transfer through a nested SSH connection is not supported');
+      }
+      if (materialized.reason === 'oversize') {
+        throw new Error('[FILE_TOO_LARGE] ' + materialized.message);
+      }
       if (materialized.status === 404) {
         throw new Error(`[MEDIA_SOURCE_MISSING] SSH 媒体取回失败（404）：${materialized.message}`);
       }
