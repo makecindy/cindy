@@ -3,7 +3,7 @@ import { act, createElement, useImperativeHandle, useState } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 
-const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, scrollToEnd: vi.fn() }));
+const viewportHarness = vi.hoisted(() => ({ list: null as any, finishReveal: null as any, renders: 0, expanded: false, scrollToEnd: vi.fn(), scrollToIndex: vi.fn() }));
 const cardHarness = vi.hoisted(() => ({ read: vi.fn(() => ({})) }));
 
 // Keep site-video's native surface out of this Node message-rendering test.
@@ -54,7 +54,7 @@ vi.mock('@legendapp/list/react-native', () => ({
   LegendList: ({ data, renderItem, ref, ...props }: any) => {
     viewportHarness.renders += 1;
     viewportHarness.list = { ...props, data };
-    useImperativeHandle(ref, () => ({ scrollToEnd: viewportHarness.scrollToEnd, scrollToIndex() {}, scrollToOffset() {}, getState() { return undefined; } }));
+    useImperativeHandle(ref, () => ({ scrollToEnd: viewportHarness.scrollToEnd, scrollToIndex: viewportHarness.scrollToIndex, scrollToOffset() {}, getState() { return undefined; } }));
     return data.map((item: any, index: number) => createElement('section', { key: item.key }, renderItem({ item, index })));
   },
   useRecyclingState: (initial: any) => useState(initial), useViewability: () => {},
@@ -104,7 +104,11 @@ vi.mock('@/session/messageActions', async (original) => ({ ...await original<obj
 import { MessageRenderer } from '@/session/MessageRenderer';
 import { useFoldableExpandedState } from '@/session/expandedBlockMemory';
 import { MessageHistoryActive, MessageHistoryPositioning } from '@/session/messageHistoryActivity';
-import { clearMessageReadingPositions, messageReadingPosition } from '@/session/messageReadingPosition';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import {
+  clearMessageReadingPositions, flushMessageReadingPositions, hydrateMessageReadingPositions,
+  installMessageReadingPositionStorage, messageReadingPosition,
+} from '@/session/messageReadingPosition';
 import { buildMobileMessageRenderItems } from '@/session/messageRenderModel';
 import { companionConversationItems, companionProcessItems } from '@/session/companionConversationPresentation';
 import type { RemoteMessage } from '@/session/types';
@@ -626,6 +630,90 @@ it('copies a kept row with the attachment prefix of the current UI language', as
     act(() => root.unmount());
     await i18n.changeLanguage(previous);
     vi.mocked(copyMessageText).mockReset();
+  }
+});
+
+it.each([
+  'before mount', 'after mount', 'empty', 'read failed', 'user drag', 'follow latest', 'newer tail', 'message link',
+  'task switch', 'account switch', 'cleared', 'preloaded',
+] as const)('restores a persisted reading bookmark only for the eligible viewport (%s)', async (scenario) => {
+  const { createRoot } = await import('react-dom/client');
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const root = createRoot(document.createElement('div'));
+  const items = buildMobileMessageRenderItems([msg('earlier', 'user', 'Earlier'), msg('latest', 'assistant', 'Latest')]);
+  const account = 'cold-bookmark-reader';
+  const device = 'cold-bookmark-device';
+  const session = 'cold-bookmark-task';
+  let persisted: string | null = null;
+  let resolveRead!: (value: string | null) => void;
+  let rejectRead!: (error: Error) => void;
+  const read = new Promise<string | null>((resolve, reject) => { resolveRead = resolve; rejectRead = reject; });
+  installMessageReadingPositionStorage({
+    getItem: () => read,
+    setItem: async (_key, value) => { persisted = value; },
+    removeItem: async () => {},
+    getAllKeys: async () => [],
+  });
+  const render = (active = true, task = session, followLatestRequestKey?: number) => act(async () => {
+    root.render(<MessageHistoryActive.Provider value={active}>
+      <MessageRenderer items={items} remoteDeviceId={device} scrollResetKey={task}
+        followLatestRequestKey={followLatestRequestKey}
+        focusedItemKey={scenario === 'message link' ? items[1].key : undefined}
+        readingTail={{ clientId: scenario === 'newer tail' ? 'new-tail' : 'latest' }} />
+    </MessageHistoryActive.Provider>);
+  });
+  setMobileAuthOwner(account);
+  messageReadingPosition(device, session).write({
+    anchor: { key: items[0].key, viewportOffset: 12 }, atEnd: false, readingTail: { clientId: 'latest' },
+  });
+  await flushMessageReadingPositions();
+  setMobileAuthOwner(null);
+  setMobileAuthOwner(account);
+  const hydration = hydrateMessageReadingPositions();
+  const finishRead = () => act(async () => {
+    if (scenario === 'read failed') rejectRead(new Error('storage unavailable'));
+    else resolveRead(scenario === 'empty' ? null : persisted);
+    await hydration;
+  });
+  viewportHarness.scrollToIndex.mockClear();
+  viewportHarness.scrollToEnd.mockClear();
+  try {
+    if (scenario === 'before mount') await finishRead();
+    await render(scenario !== 'preloaded');
+    if (scenario !== 'before mount') {
+      if (scenario === 'message link') {
+        expect(viewportHarness.scrollToEnd).not.toHaveBeenCalled();
+        expect(viewportHarness.scrollToIndex).toHaveBeenCalledExactlyOnceWith({ animated: false, index: 1, viewPosition: 0.45 });
+        viewportHarness.scrollToIndex.mockClear();
+      } else {
+        expect(viewportHarness.scrollToEnd).toHaveBeenCalled();
+        expect(viewportHarness.scrollToIndex).not.toHaveBeenCalled();
+      }
+      if (scenario === 'user drag') await act(async () => viewportHarness.list.onScrollBeginDrag({
+        nativeEvent: { contentSize: { height: 1600 }, layoutMeasurement: { height: 400 }, contentOffset: { y: 100 } },
+      }));
+      if (scenario === 'task switch') await render(true, 'another-task');
+      if (scenario === 'follow latest') await render(true, session, 1);
+      if (scenario === 'account switch') await act(async () => setMobileAuthOwner('another-reader'));
+      if (scenario === 'cleared') clearMessageReadingPositions(device, session);
+      await finishRead();
+      if (scenario === 'after mount') expect(viewportHarness.scrollToIndex).toHaveBeenCalledTimes(1);
+      if (scenario === 'preloaded') {
+        expect(viewportHarness.scrollToIndex).not.toHaveBeenCalled();
+        await render();
+      }
+    }
+    if (scenario !== 'task switch') await render();
+    const restores = ['before mount', 'after mount', 'preloaded'].includes(scenario);
+    expect(viewportHarness.scrollToIndex).toHaveBeenCalledTimes(restores ? 1 : 0);
+    if (restores) expect(viewportHarness.scrollToIndex).toHaveBeenCalledWith({
+      animated: false, index: 0, viewPosition: 0, viewOffset: 12,
+    });
+  } finally {
+    act(() => root.unmount());
+    installMessageReadingPositionStorage(undefined);
+    setMobileAuthOwner(null);
+    clearMessageReadingPositions();
   }
 });
 

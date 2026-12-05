@@ -39,11 +39,22 @@ let storageEpoch = 0;
 let dirty = false;
 let writeTimer: ReturnType<typeof setTimeout> | undefined;
 let queue: Promise<void> = Promise.resolve();
+let hydration: { owner: typeof owner; epoch: number; done: Promise<void> } | undefined;
+const hydrationListeners = new Set<() => void>();
 const touched = new Set<string>();
 const positions = new Map<string, { device: string; session: string; value?: MessageReadingPosition }>();
 
 export function installMessageReadingPositionStorage(port: ReadingPositionStorage | undefined): void {
   storage = port;
+}
+
+export function subscribeMessageReadingPositionHydration(listener: () => void): () => void {
+  hydrationListeners.add(listener);
+  return () => { hydrationListeners.delete(listener); };
+}
+
+function notifyHydrationChanged(): void {
+  for (const listener of hydrationListeners) listener();
 }
 
 function enqueue(work: () => Promise<void>): Promise<void> {
@@ -167,17 +178,19 @@ export function hydrateMessageReadingPositions(accountKey = getMobileAuthOwner()
   const capturedOwner = syncOwner();
   if (!storage || !accountKey || capturedOwner.accountKey !== accountKey) return queue;
   const epoch = storageEpoch;
+  if (hydration?.owner === capturedOwner && hydration.epoch === epoch) return hydration.done;
   const key = storageKeyFor(accountKey);
   const ownerDigest = digest(accountKey);
-  return enqueue(async () => {
-    if (!storage || epoch !== storageEpoch || owner !== capturedOwner) return;
+  const isCurrent = () => epoch === storageEpoch && getMobileAuthOwner() === capturedOwner;
+  const done = enqueue(async () => {
+    if (!storage || !isCurrent()) return;
     let raw: string | null;
     try {
       raw = await storage.getItem(key);
     } catch {
       return;
     }
-    if (!raw || epoch !== storageEpoch || owner !== capturedOwner) return;
+    if (!raw || !isCurrent()) return;
     let parsed: unknown;
     try {
       parsed = JSON.parse(raw);
@@ -211,7 +224,15 @@ export function hydrateMessageReadingPositions(accountKey = getMobileAuthOwner()
       positions.set(entryKey, entry);
     }
     while (positions.size > MAX_POSITIONS) positions.delete(positions.keys().next().value!);
+  }).then(() => {
+    if (hydration?.done === done) {
+      hydration = undefined;
+      notifyHydrationChanged();
+    }
   });
+  hydration = { owner: capturedOwner, epoch, done };
+  notifyHydrationChanged();
+  return done;
 }
 
 /** Persist the current account's bounded reading bookmarks immediately. */
@@ -287,6 +308,7 @@ export function messageReadingPosition(device: string, session: string) {
   const current = () => capturedOwner === getMobileAuthOwner() && positions.get(key) === entry;
   return {
     read: () => current() ? entry.value : undefined,
+    isHydrating: () => current() && hydration?.owner === capturedOwner && hydration.epoch === storageEpoch,
     write: (value: MessageReadingPosition) => {
       if (!current()) return;
       const tail = value.readingTail;
