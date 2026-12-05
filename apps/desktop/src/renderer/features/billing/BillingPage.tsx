@@ -1386,7 +1386,7 @@ export function BillingSettingsSection({
               }));
             }}
             onRetry={() => void loadOrders(ordersRequestRef.current.cursor, ordersRequestRef.current.previousCursors)}
-            onRefresh={() => void loadOrders(ordersRequestRef.current.cursor, ordersRequestRef.current.previousCursors)}
+            onRefresh={() => void loadOrders(orderHistory.cursor, orderHistory.previousCursors)}
             onNext={() => {
               if (orderHistory.nextCursor) void loadOrders(orderHistory.nextCursor, [...orderHistory.previousCursors, orderHistory.cursor]);
             }}
@@ -2197,11 +2197,10 @@ function PromotionalGrantStatus({ state }: { state: ModelAccessPromotionalGrantS
  * 加右侧数列),因为它们在同一页里是同一类东西:一条条只读流水。
  */
 type BillingRequest = {
-  kind: 'invoice' | 'refund';
   order: Pick<BillingPaymentHistoryRecord, 'amount' | 'currency' | 'provider' | 'providerTransactionId'> & {
     orderId: string;
   };
-};
+} & ({ kind: 'invoice' } | { kind: 'refund'; reason: string });
 
 export function OrderHistoryCard({
   orders,
@@ -2230,17 +2229,20 @@ export function OrderHistoryCard({
   onNext: () => void;
   onPrevious?: () => void;
   onRetry: () => void;
-  /** 退款申请提交或撤回后重新拉取当前页，让行内状态跟上服务端。 */
+  /** 读取退款进度或提交、撤回后，重新拉取当前显示的订单页。 */
   onRefresh?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const billingLocale = i18n.resolvedLanguage ?? i18n.language;
   const [request, setRequest] = useState<BillingRequest | null>(null);
-  const [refundOrder, setRefundOrder] = useState<BillingPaymentHistoryRecord | null>(null);
+  const [refundSelection, setRefundSelection] = useState<{
+    order: BillingPaymentHistoryRecord;
+    viewingProgress: boolean;
+  } | null>(null);
   const [selectedInvoiceOrder, setSelectedInvoiceOrder] = useState<BillingPaymentHistoryRecord | null>(null);
   const orderHistoryRef = useRef<HTMLElement>(null);
   const invoiceOpenerRef = useRef<string | null>(null);
-  const orderDialogOpen = selectedInvoiceOrder !== null || refundOrder !== null || request !== null;
+  const orderDialogOpen = selectedInvoiceOrder !== null || refundSelection !== null || request !== null;
   const orderDialogOpenRef = useRef(orderDialogOpen);
   useLayoutEffect(() => {
     orderDialogOpenRef.current = orderDialogOpen;
@@ -2266,10 +2268,22 @@ export function OrderHistoryCard({
   const existingInvoiceOrder = !viewingInvoice && latestInvoiceOrder && isActiveTaxInvoice(latestInvoiceOrder.taxInvoice)
     ? latestInvoiceOrder
     : undefined;
-  const openRequest = (order: BillingPaymentHistoryRecord, kind: BillingRequest['kind']) => {
-    if (kind === 'refund') invoiceOpenerRef.current = null;
+  const refreshRefundStatus = onRefresh ?? onRetry;
+  const refundOrder = refundSelection
+    ? orders.find((order) => order.recordId === refundSelection.order.recordId) ?? refundSelection.order
+    : null;
+  const openRefundAction = (order: BillingPaymentHistoryRecord) => {
+    invoiceOpenerRef.current = null;
+    const viewingProgress = isActiveRefundRequest(order.refundRequest);
+    setRefundSelection({ order, viewingProgress });
+    if (viewingProgress) refreshRefundStatus();
+  };
+  const openRequest = (
+    order: BillingPaymentHistoryRecord,
+    draft: { kind: 'invoice' } | { kind: 'refund'; reason: string },
+  ) => {
     setRequest({
-      kind,
+      ...draft,
       order: {
         orderId: order.sourceId, amount: order.amount, currency: order.currency,
         provider: order.provider, providerTransactionId: order.providerTransactionId,
@@ -2282,7 +2296,7 @@ export function OrderHistoryCard({
       setSelectedInvoiceOrder(order);
       return;
     }
-    openRequest(order, 'invoice');
+    openRequest(order, { kind: 'invoice' });
   };
   const copyOrderId = async (orderId: string) => {
     try {
@@ -2401,10 +2415,7 @@ export function OrderHistoryCard({
               {canRequestRefund(order) ? (
                 <Button
                   variant="secondary"
-                  onClick={() => {
-                    invoiceOpenerRef.current = null;
-                    setRefundOrder(order);
-                  }}
+                  onClick={() => openRefundAction(order)}
                   className="whitespace-nowrap px-3"
                 >
                   <RefundActionLabel viewing={isActiveRefundRequest(order.refundRequest)} />
@@ -2462,15 +2473,17 @@ export function OrderHistoryCard({
         onRefresh={onRetry}
         onFallbackToMail={(fallbackOrder) => {
           setSelectedInvoiceOrder(null);
-          openRequest(fallbackOrder, 'invoice');
+          openRequest(fallbackOrder, { kind: 'invoice' });
         }}
       />
       <BillingRequestDialog request={request} onClose={() => setRequest(null)} restoreFocusTarget={invoiceReturnFocus} />
       <RefundRequestDialog
         order={refundOrder}
-        onClose={() => setRefundOrder(null)}
-        onChanged={onRefresh ?? onRetry}
-        onUnsupported={(order) => openRequest(order, 'refund')}
+        viewingProgress={refundSelection?.viewingProgress ?? false}
+        refreshing={loading}
+        onClose={() => setRefundSelection(null)}
+        onChanged={refreshRefundStatus}
+        onUnsupported={(order, reason) => openRequest(order, { kind: 'refund', reason })}
       />
     </>
   );
@@ -2540,7 +2553,7 @@ function BillingRequestDialog({
     ? t('billing.orders.history.unknownAmount')
     : formatMoney(order.amount, order.currency, billingLocale);
   const buildRequestEmail = () => {
-    if (!order) return null;
+    if (!request || !order) return null;
     const subject = t(`${translationPrefix}.emailSubject`, { orderId: order.orderId });
     const body = t(`${translationPrefix}.emailBody`, {
       orderId: order.orderId,
@@ -2548,7 +2561,9 @@ function BillingRequestDialog({
       application: 'Cindy',
       paymentMethod,
       amount,
-      invoiceTitleHint: t('billing.orders.invoice.invoiceTitleHint'),
+      ...(request.kind === 'refund'
+        ? { reason: request.reason }
+        : { invoiceTitleHint: t('billing.orders.invoice.invoiceTitleHint') }),
     });
     return { subject, body };
   };

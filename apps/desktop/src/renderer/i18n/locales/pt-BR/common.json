@@ -23689,7 +23689,7 @@
         "emailSubject": "Solicitação de reembolso Cindy - {{orderId}}",
         "sendAction": "Enviar solicitação de reembolso",
         "gmailFallbackDescription": "Sua solicitação de reembolso inclui dados do pedido. Abrir o Gmail compartilhará essas informações com o Google. Continuar?",
-        "emailBody": "Olá, gostaria de solicitar o reembolso do pedido abaixo. Vocês podem me ajudar com essa solicitação?\n\nID do pedido: {{orderId}}\nID da transação do provedor: {{providerTransactionId}}\nAplicativo: {{application}}\nForma de pagamento: {{paymentMethod}}\nValor pago: {{amount}}\n\nProblema encontrado:\n(Descreva brevemente o que aconteceu)\n\nObrigado.",
+        "emailBody": "Olá, gostaria de solicitar o reembolso do pedido abaixo. Vocês podem me ajudar com essa solicitação?\n\nID do pedido: {{orderId}}\nID da transação do provedor: {{providerTransactionId}}\nAplicativo: {{application}}\nForma de pagamento: {{paymentMethod}}\nValor pago: {{amount}}\n\nProblema encontrado:\n{{reason}}\n\nObrigado.",
         "fields": {
           "amount": "Valor pago"
         }

@@ -23424,7 +23424,7 @@
         "emailSubject": "Cindy refund request - {{orderId}}",
         "sendAction": "Send Refund Request",
         "gmailFallbackDescription": "Your refund request includes order details. Opening Gmail will share this information with Google. Continue?",
-        "emailBody": "Hello, I would like to request a refund for the following order. Could you help me with this?\n\nOrder ID: {{orderId}}\nProvider transaction ID: {{providerTransactionId}}\nApplication: {{application}}\nPayment method: {{paymentMethod}}\nAmount paid: {{amount}}\n\nIssue encountered:\n(Briefly describe what happened)\n\nThank you.",
+        "emailBody": "Hello, I would like to request a refund for the following order. Could you help me with this?\n\nOrder ID: {{orderId}}\nProvider transaction ID: {{providerTransactionId}}\nApplication: {{application}}\nPayment method: {{paymentMethod}}\nAmount paid: {{amount}}\n\nIssue encountered:\n{{reason}}\n\nThank you.",
         "fields": {
           "amount": "Amount paid"
         }

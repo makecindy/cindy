@@ -23389,7 +23389,7 @@
         "emailSubject": "Permintaan pengembalian dana Cindy - {{orderId}}",
         "sendAction": "Kirim permintaan pengembalian dana",
         "gmailFallbackDescription": "Permintaan pengembalian dana memuat detail pesanan. Membuka Gmail akan membagikan informasi ini ke Google. Lanjutkan?",
-        "emailBody": "Halo, mohon bantuan untuk memproses pengembalian dana pesanan berikut.\n\nID pesanan: {{orderId}}\nID transaksi penyedia: {{providerTransactionId}}\nAplikasi: {{application}}\nMetode pembayaran: {{paymentMethod}}\nJumlah dibayar: {{amount}}\n\nKendala yang dialami:\n(Jelaskan singkat masalah yang terjadi)\n\nTerima kasih.",
+        "emailBody": "Halo, mohon bantuan untuk memproses pengembalian dana pesanan berikut.\n\nID pesanan: {{orderId}}\nID transaksi penyedia: {{providerTransactionId}}\nAplikasi: {{application}}\nMetode pembayaran: {{paymentMethod}}\nJumlah dibayar: {{amount}}\n\nKendala yang dialami:\n{{reason}}\n\nTerima kasih.",
         "fields": {
           "amount": "Jumlah dibayar"
         }

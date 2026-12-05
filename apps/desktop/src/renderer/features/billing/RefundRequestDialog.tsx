@@ -29,14 +29,18 @@ export function isActiveRefundRequest(request: BillingRefundRequest | null | und
  */
 export function RefundRequestDialog({
   order,
+  viewingProgress,
+  refreshing,
   onClose,
   onChanged,
   onUnsupported,
 }: {
   order: BillingPaymentHistoryRecord | null;
+  viewingProgress: boolean;
+  refreshing: boolean;
   onClose: () => void;
   onChanged: () => void;
-  onUnsupported: (order: BillingPaymentHistoryRecord) => void;
+  onUnsupported: (order: BillingPaymentHistoryRecord, reason: string) => void;
 }) {
   const { t } = useTranslation();
   const [reason, setReason] = useState('');
@@ -48,8 +52,8 @@ export function RefundRequestDialog({
     setReason('');
   }, [orderKey]);
   const current = order?.refundRequest ?? null;
-  const active = isActiveRefundRequest(current);
-  const cancelable = Boolean(active && current && CANCELABLE_REFUND_REQUEST_STATUSES.includes(current.status));
+  const progress = viewingProgress || isActiveRefundRequest(current);
+  const cancelable = !refreshing && Boolean(current && CANCELABLE_REFUND_REQUEST_STATUSES.includes(current.status));
   const trimmed = reason.trim();
 
   const run = (task: () => Promise<void>) => {
@@ -63,16 +67,17 @@ export function RefundRequestDialog({
 
   const submit = () => {
     if (!order || busyRef.current || !trimmed) return;
+    const submittedReason = trimmed.slice(0, MAX_REFUND_REASON_LENGTH);
     run(async () => {
       try {
-        const result = await billingApi.createRefundRequest(order, trimmed.slice(0, MAX_REFUND_REASON_LENGTH));
+        const result = await billingApi.createRefundRequest(order, submittedReason);
         if (result.ok) {
           toast.success(t('billing.orders.refundRequest.submitted'));
           onChanged();
           onClose();
         } else if (result.reason === 'UNSUPPORTED') {
           onClose();
-          onUnsupported(order);
+          onUnsupported(order, submittedReason);
         } else {
           toast.error(t('billing.orders.refundRequest.notAvailable'));
           onChanged();
@@ -85,7 +90,7 @@ export function RefundRequestDialog({
   };
 
   const cancel = () => {
-    if (!current || busyRef.current) return;
+    if (!current || !cancelable || busyRef.current) return;
     run(async () => {
       try {
         const result = await billingApi.cancelRefundRequest(current.id);
@@ -110,7 +115,7 @@ export function RefundRequestDialog({
     </div>
   ) : null;
 
-  const content = active ? statusBlock : (
+  const content = progress ? statusBlock : (
     <div className="grid gap-3">
       {current?.status === 'REJECTED' && statusBlock}
       <p className="text-12 leading-5 text-[var(--confirm-desc)]">
@@ -140,17 +145,17 @@ export function RefundRequestDialog({
         if (open || busyRef.current) return;
         onClose();
       }}
-      title={t(active ? 'billing.orders.refundRequest.progressTitle' : 'billing.orders.refundRequest.title')}
+      title={t(progress ? 'billing.orders.refundRequest.progressTitle' : 'billing.orders.refundRequest.title')}
       content={content}
       contentSelectable
       maxWidth={460}
       loading={busy}
-      confirmText={t(active ? 'billing.actions.close' : 'billing.orders.refundRequest.submit')}
-      confirmDisabled={!active && !trimmed}
-      showCancel={!active || cancelable}
-      cancelText={t(active ? 'billing.orders.refundRequest.cancelAction' : 'billing.actions.close')}
-      autoFocusConfirm={active}
-      onConfirm={active ? undefined : submit}
+      confirmText={t(progress ? 'billing.actions.close' : 'billing.orders.refundRequest.submit')}
+      confirmDisabled={!progress && !trimmed}
+      showCancel={!progress || cancelable}
+      cancelText={t(progress ? 'billing.orders.refundRequest.cancelAction' : 'billing.actions.close')}
+      autoFocusConfirm={progress}
+      onConfirm={progress ? undefined : submit}
       onCancel={cancelable ? cancel : undefined}
     />
   );

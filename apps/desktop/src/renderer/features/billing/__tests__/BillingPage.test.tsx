@@ -4091,10 +4091,10 @@ describe('BillingPage order history', () => {
     updatedAt: '2026-08-01T14:00:00.000Z',
   });
 
-  const openBillingRequest = async (kind: 'invoice' | 'refund') => {
+  const openBillingRequest = async (kind: 'invoice' | 'refund', reason?: string) => {
     fireEvent.click(await screen.findByRole('button', { name: `billing.orders.${kind}.action` }));
     if (kind === 'refund') {
-      await submitRefundReason();
+      await submitRefundReason(reason);
       await screen.findByRole('button', { name: 'billing.orders.refund.sendAction' });
     }
   };
@@ -4142,6 +4142,7 @@ describe('BillingPage order history', () => {
     const history = install([order()]);
     const fixture = (await history()).records[0]!;
     history.mockResolvedValueOnce({ records: [{ ...fixture, refundRequest: refundRequest(status) }], nextCursor: null })
+      .mockResolvedValueOnce({ records: [{ ...fixture, refundRequest: refundRequest(status) }], nextCursor: null })
       .mockResolvedValue({ records: [{ ...fixture, refundRequest: refundRequest('CANCELED') }], nextCursor: null });
     const billing = window.electronAPI.billing as unknown as Record<string, ReturnType<typeof vi.fn>>;
     billing.cancelRefundRequest!.mockResolvedValueOnce({ ok: true, request: refundRequest('CANCELED') });
@@ -4151,15 +4152,47 @@ describe('BillingPage order history', () => {
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText(`billing.orders.refundRequest.statusHint.${status}`)).toBeTruthy();
     expect(within(dialog).queryByRole('textbox')).toBeNull();
-    const withdraw = within(dialog).queryByRole('button', { name: 'billing.orders.refundRequest.cancelAction' });
     if (!withdrawable) {
-      expect(withdraw).toBeNull();
+      expect(within(dialog).queryByRole('button', { name: 'billing.orders.refundRequest.cancelAction' })).toBeNull();
       return;
     }
-    fireEvent.click(withdraw!);
+    fireEvent.click(await within(dialog).findByRole('button', { name: 'billing.orders.refundRequest.cancelAction' }));
     await waitFor(() => expect(billing.cancelRefundRequest).toHaveBeenCalledWith({ requestId: 'rr_1' }));
     expect(uiMocks.toastSuccess).toHaveBeenCalledWith('billing.orders.refundRequest.canceled');
     expect(await screen.findByRole('button', { name: 'billing.orders.refund.action' })).toBeTruthy();
+  });
+
+  // The open progress dialog on page two must consume a late terminal result without turning into a new request form.
+  it('refreshes refund progress on the current order page and keeps showing the result when the refund finishes', async () => {
+    const history = install([order()], 'older');
+    const [first] = (await history()).records;
+    const older = { ...first, recordId: 'CREDIT_TOPUP:older', sourceId: 'older', refundRequest: refundRequest('SUBMITTED') };
+    let finishRefresh!: (result: unknown) => void;
+    history.mockResolvedValueOnce({ records: [first], nextCursor: 'older' })
+      .mockResolvedValueOnce({ records: [older], nextCursor: null })
+      .mockImplementationOnce(() => new Promise((resolve) => { finishRefresh = resolve; }));
+
+    render(<BillingPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.history.next' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'billing.orders.refundRequest.viewAction' }));
+
+    const dialog = await screen.findByRole('alertdialog');
+    expect(history).toHaveBeenCalledTimes(4); // fixture, initial load, page two, progress refresh
+    expect(history).toHaveBeenLastCalledWith({ limit: 10, cursor: 'older' });
+    expect(within(dialog).getByText('billing.orders.refundRequest.status.SUBMITTED')).toBeTruthy();
+    expect(within(dialog).queryByRole('button', { name: 'billing.orders.refundRequest.cancelAction' })).toBeNull();
+
+    await act(async () => finishRefresh({ records: [{
+      ...older,
+      refundRequest: refundRequest('REFUNDED'),
+      refundSummary: { status: 'REFUNDED', refundedMinor: 3300, refundedAmount: '33' },
+    }], nextCursor: null }));
+
+    expect(within(dialog).getByText('billing.orders.refundRequest.status.REFUNDED')).toBeTruthy();
+    expect(within(dialog).queryByRole('textbox')).toBeNull();
+    expect(within(dialog).queryByRole('button', { name: 'billing.orders.refundRequest.cancelAction' })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'billing.actions.close' }));
+    expect(await screen.findByText('billing.orders.history.refunded')).toBeTruthy();
   });
 
   it('shows why the last request was declined and drops the refund entry once fully refunded', async () => {
@@ -4236,16 +4269,16 @@ describe('BillingPage order history', () => {
     ));
   });
 
-  // 用户确认的退款入口必须生成反馈邮箱草稿；原开票测试未覆盖该收件人和友好问题提示。
+  // 旧服务端只支持邮件时，把原表单原因原样带入草稿，不要求用户重输。
   // 最小输入：一笔成功充值，直接点击该行退款按钮；tier: unit/jsdom，无真实发信。
-  it('opens a refund draft for the feedback inbox with the friendly issue prompt', async () => {
+  it('opens a refund draft for the feedback inbox with the submitted reason', async () => {
     await i18n.changeLanguage('zh-CN');
     const history = install([order()]);
     const fixture = (await history()).records[0]!;
     history.mockResolvedValue({ records: [{ ...fixture, provider: 'alipay', providerTransactionId: 'alipay_refund_fixture' }], nextCursor: null });
 
     render(<BillingPage />);
-    await openBillingRequest('refund');
+    await openBillingRequest('refund', '  重复扣款 & <备注>？\n第二行 + 100%  ');
     const dialog = await screen.findByRole('alertdialog');
     expect(within(dialog).getByText('alipay_refund_fixture')).toBeTruthy();
     expect(within(dialog).getByRole('button', { name: 'feedback@cindy.app' })).toBeTruthy();
@@ -4261,7 +4294,8 @@ describe('BillingPage order history', () => {
     expect(body).toContain(`订单号：${fixture.sourceId}`);
     expect(body).toContain('渠道交易号：alipay_refund_fixture');
     expect(body).toContain('支付金额：¥33.00');
-    expect(body).toContain('遇到的问题：\n（请简单描述您遇到的情况）');
+    expect(body).toContain('遇到的问题：\n重复扣款 & <备注>？\n第二行 + 100%\n\n');
+    expect(body).not.toContain('（请简单描述您遇到的情况）');
     expect(body).not.toContain('退款原因');
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
   });
@@ -4305,6 +4339,7 @@ describe('BillingPage order history', () => {
       expect(body.split('\n').find((line) => line.startsWith(fields.paymentMethod))).toContain(provider);
       expect(body.split('\n').find((line) => line.startsWith(resources.billing.orders.refund.fields.amount)))
         .toContain(new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', currencyDisplay: 'narrowSymbol' }).format(33));
+      expect(body).toContain('买错了');
       expect(body).not.toMatch(/\{\{|billing\.orders\.|退款原因|Refund reason/);
       expect(body.split('\n').some((line) => line.startsWith(fields.invoiceTitle))).toBe(false);
       expect(mailto.searchParams.get('subject')).toContain(fixture.sourceId);
