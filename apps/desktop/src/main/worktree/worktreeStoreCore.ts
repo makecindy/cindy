@@ -36,6 +36,19 @@ export interface WorktreeStorePorts {
   getCleanupStore(): SafeDirectoryCleanupStoreBackend;
 }
 
+let ownerIdResolver: () => string | null = () => null;
+
+/** Bound by each launcher: the stable account id every new registration belongs to. */
+export function configureWorktreeStoreOwner(next: () => string | null): void {
+  ownerIdResolver = next;
+}
+
+function stampOwner(meta: WorktreeMeta): WorktreeMeta {
+  if (meta.ownerStamp?.dataOwnerId) return meta;
+  const ownerId = ownerIdResolver();
+  return ownerId ? { ...meta, ownerStamp: { dataOwnerId: ownerId } } : meta;
+}
+
 export interface WorktreeStoreSetOptions {
   /** Skip the denormalized session row update until the owning transaction commits. */
   syncDb?: boolean;
@@ -63,11 +76,14 @@ function storePorts(): WorktreeStorePorts {
   return ports;
 }
 
-function readMap(): Record<string, WorktreeMeta> {
-  const raw = storePorts().getStore().get('worktrees', {});
-  // Historical or damaged data must fail closed rather than making a resource look unreferenced.
+/** Historical or damaged data must fail closed rather than making a resource look unreferenced. */
+export function normalizeWorktreeRegistry(raw: unknown): Record<string, WorktreeMeta> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('invalid worktree registry');
   return raw as Record<string, WorktreeMeta>;
+}
+
+function readMap(): Record<string, WorktreeMeta> {
+  return normalizeWorktreeRegistry(storePorts().getStore().get('worktrees', {}));
 }
 
 function writeMap(map: Record<string, WorktreeMeta>): void {
@@ -155,7 +171,7 @@ export async function set(
   options?: WorktreeStoreSetOptions,
 ): Promise<void> {
   if (!sessionId) throw new Error('worktreeStore.set: sessionId is required');
-  await mutateRegistry((map) => { map[sessionId] = meta; }, beforeMutation);
+  await mutateRegistry((map) => { map[sessionId] = stampOwner(meta); }, beforeMutation);
   if (options?.syncDb === false) return;
   try {
     await setWorktreePathInDb(sessionId, meta.path);
@@ -192,7 +208,7 @@ export async function replace(
       throw new Error('Worktree ownership changed during transfer');
     }
     if (previousSessionId && previousSessionId !== sessionId) delete map[previousSessionId];
-    map[sessionId] = meta;
+    map[sessionId] = stampOwner(meta);
   }, beforeMutation);
   try {
     await setWorktreePathInDb(sessionId, meta.path);

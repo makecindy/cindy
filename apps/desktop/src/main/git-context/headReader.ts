@@ -150,11 +150,33 @@ export async function mayBeInsideLinkedWorktree(workdir: string): Promise<boolea
 }
 
 /**
+ * A linked worktree's gitdir reaches the main repository through its commondir file; a plain
+ * checkout is its own common dir. Missing or unreadable files fall back to the gitdir itself.
+ */
+export async function resolveGitCommonDir(gitDir: string): Promise<string> {
+  const content = await fs.readFile(path.join(gitDir, 'commondir'), 'utf8').catch(() => null);
+  const value = content?.split(/\r?\n/, 1)[0]?.trim();
+  return value ? path.resolve(gitDir, value) : gitDir;
+}
+
+export interface ReadGitHeadOptions {
+  /**
+   * Host reads: refuse to deliver a HEAD whose Git directory lands outside the account's
+   * authorized roots. The walk up ancestors and the gitdir pointer are both unverified paths.
+   */
+  authorizeGitDir?: (gitDir: string) => Promise<boolean>;
+}
+
+/**
  * 一步到位:workdir → 当前 HEAD 信息。非 git 目录返回 null。
  */
-export async function readGitHead(workdir: string): Promise<GitHeadInfo | null> {
+export async function readGitHead(
+  workdir: string,
+  options?: ReadGitHeadOptions,
+): Promise<GitHeadInfo | null> {
   const loc = await resolveHeadLocation(workdir);
   if (!loc) return null;
+  if (options?.authorizeGitDir && !(await options.authorizeGitDir(loc.gitDir))) return null;
   const content = await fs.readFile(loc.headPath, 'utf8').catch(() => null);
   if (content === null) return null;
   return parseHeadContent(content);
