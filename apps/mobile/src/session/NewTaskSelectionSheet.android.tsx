@@ -28,6 +28,7 @@ import {
   type ContextSheetSnap,
 } from "./contextSheetModel";
 import { newSessionText } from "./newSessionMessages";
+import { WorkspaceSearchField } from "./WorkspaceSearchField";
 import type { NewTaskSelectionSheetProps } from "./NewTaskSelectionSheet";
 
 /** Same remote callbacks as iOS; the UI never reads the phone's local filesystem. */
@@ -111,7 +112,7 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
           ))
         ) : p.page === "workspace" ? (
           <>
-            {p.workspaceLoading ? <ActivityIndicator color={colors.textSecondary} /> : null}
+            {p.workspaceLoading || p.workspaceCatalogPending ? <ActivityIndicator color={colors.textSecondary} /> : null}
             {displayError ? <ErrorNotice message={displayError} /> : null}
             <NewTaskSelectionRow
               title={t("session.new.workspaceDialogue")}
@@ -121,6 +122,29 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
               onPress={p.onDialogue}
               testID="newSession.workspaceDialogueOption"
             />
+            {p.onWorkspaceSearchChange && p.workspaceSearchPlaceholder ? (
+              <View style={{ paddingHorizontal: spacing.md, paddingVertical: spacing.xs }}>
+                <WorkspaceSearchField
+                  value={p.workspaceQuery ?? ""}
+                  placeholder={p.workspaceSearchPlaceholder}
+                  disabled={workspaceUnavailable}
+                  onChange={p.onWorkspaceSearchChange}
+                />
+              </View>
+            ) : null}
+            {p.onWorkspaceSearchChange && p.workspaceQuery?.trim() && !p.workspaces.length && !p.workspaceLoading && !p.workspaceCatalogPending && !displayError ? (
+              <Text
+                style={{
+                  color: colors.textSecondary,
+                  fontSize: typeScale.footnote,
+                  lineHeight: lineHeight.caption,
+                  paddingHorizontal: spacing.md,
+                  paddingVertical: spacing.sm,
+                }}
+              >
+                {t("devices.presentation.sessionList.context.noResults")}
+              </Text>
+            ) : null}
             {p.workspaces.map((workspace) => {
               const canRemove = Boolean(workspace.removable && p.onRemoveWorkspace);
               const missingDir = workspace.exists === false;

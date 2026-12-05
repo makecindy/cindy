@@ -49,7 +49,7 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
     };
   },
 }));
-import { useRemoteProjectAliases } from '@/session/useRemoteProjectAliases';
+import { useRemoteProjectAliases, useRemoteProjectAliasesState } from '@/session/useRemoteProjectAliases';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { remoteProjectAlias } from '@cindy/maker-shared/mobile-home';
 let view: ReadonlyMap<string, string>;
@@ -164,4 +164,61 @@ it('rejects late old-account/device replies and clears old-account names immedia
   await render(['b']);
   await act(async () => resolve(rows('Private old name')));
   expect(view.size).toBe(0);
+});
+
+// #14657, unit: the search empty state must wait for the alias catalog too — a query
+// that matches only a saved alias is indistinguishable from "no results" until the
+// read lands (Codex P2).
+let settledView: boolean;
+function SettledProbe({ ids = ['a'] }: { ids?: string[] }) {
+  settledView = useRemoteProjectAliasesState(ids).settled;
+  return null;
+}
+function SnapshotProbe({ ids = ['a'] }: { ids?: string[] }) {
+  const state = useRemoteProjectAliasesState(ids);
+  view = state.aliases;
+  settledView = state.settled;
+  return null;
+}
+it('reports unsettled until every reachable device has been read once', async () => {
+  let resolve!: (rows: unknown) => void;
+  h.invoke.mockImplementationOnce(
+    () =>
+      new Promise((done) => {
+        resolve = done;
+      }),
+  );
+  await act(async () => root.render(createElement(SettledProbe)));
+  expect(settledView).toBe(false);
+  await act(async () => resolve(rows('Portal')));
+  expect(settledView).toBe(true);
+});
+it('treats an unreachable device as settled instead of blocking the search', async () => {
+  h.offline.add('a');
+  await act(async () => root.render(createElement(SettledProbe)));
+  expect(settledView).toBe(true);
+});
+it('settles after the retry budget is exhausted instead of pending forever', async () => {
+  h.invoke.mockRejectedValue(new Error('timeout'));
+  await act(async () => root.render(createElement(SettledProbe)));
+  expect(settledView).toBe(false);
+  // 前 3 次读失败会各排一次 2s 重试;预算用完后必须给出结论,不能一直挂着加载态。
+  await act(async () => {
+    await vi.runAllTimersAsync();
+  });
+  expect(settledView).toBe(true);
+});
+it('keeps the last good alias snapshot when the retry budget runs out after a success', async () => {
+  await act(async () => root.render(createElement(SnapshotProbe)));
+  expect(remoteProjectAlias(view, 'a', '/repo/app')).toBe('Portal');
+  expect(settledView).toBe(true);
+  // 之后一次后台刷新连续失败:重试预算用完也不能用空清单盖掉上一次的好结果,
+  // 否则项目名会退回、只按别名命中的搜索会报「没有结果」(Codex P2)。
+  h.invoke.mockRejectedValue(new Error('timeout'));
+  await act(async () => {
+    h.push?.('a');
+    await vi.runAllTimersAsync();
+  });
+  expect(remoteProjectAlias(view, 'a', '/repo/app')).toBe('Portal');
+  expect(settledView).toBe(true);
 });

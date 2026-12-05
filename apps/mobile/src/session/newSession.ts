@@ -4,6 +4,7 @@ import { buildComposerPaletteCacheKey } from './composerPaletteCache';
 import { deviceDisplayName } from '@/device-link/deviceName';
 import { getSessionListActivityAt } from '@cindy/maker-shared/session-activity';
 import { modelNeedsReselection } from './modelReselection';
+import { workspacePathMatchesQuery } from './workspaceSelection';
 import { stripTrailingPathSeparators } from '@cindy/maker-shared/path-text';
 import { collapseWorktreeDirForGrouping, sessionProjectDirectory } from '@cindy/maker-shared/worktree-paths';
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
@@ -548,6 +549,21 @@ export function buildRecentWorkspaceOptions(
   return [...byPath.values()]
     .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.workingDir.localeCompare(b.workingDir))
     .slice(0, Math.max(0, limit));
+}
+
+/** Search the full device-scoped project list without changing recency or membership. */
+export function filterRecentWorkspaceOptions(
+  workspaces: readonly RecentWorkspaceOption[],
+  query: string,
+  limit?: number,
+): RecentWorkspaceOption[] {
+  const normalized = query.trim();
+  const matches = normalized
+    ? workspaces.filter((workspace) =>
+        workspace.title.toLocaleLowerCase().includes(normalized.toLocaleLowerCase())
+        || workspacePathMatchesQuery(workspace.workingDir, normalized))
+    : workspaces;
+  return matches.slice(0, limit === undefined ? matches.length : Math.max(0, limit));
 }
 
 /** 被控端登记的项目行(`local-db:recent-workdirs:list` 的返回元素)。 */

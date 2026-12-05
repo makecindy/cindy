@@ -89,6 +89,11 @@ vi.mock("@/session/ContextSheet", () => ({
     </button>
   ),
 }));
+vi.mock("@/session/WorkspaceSearchField", () => ({
+  WorkspaceSearchField: ({ value, onChange }: any) => (
+    <input aria-label="workspace search" value={value} onChange={(event) => onChange(event.target.value)} />
+  ),
+}));
 vi.mock("@/session/newSessionMessages", () => ({
   newSessionText: (s: string) => s,
 }));
@@ -142,6 +147,44 @@ function click(id: string) {
     ).click(),
   );
 }
+// #14657 / unit: older filtered projects must still select their original remote path;
+// existing sheet tests did not exercise search results or an empty result.
+it("selects a filtered project and shows an empty search result", async () => {
+  const onWorkspaceSearchChange = vi.fn();
+  render({ page: "workspace", workspaceQuery: "older", workspaceSearchPlaceholder: "Search", onWorkspaceSearchChange,
+    workspaces: [{ title: "Older", workingDir: "D:/original" }] });
+  // 搜索入口必须真实可输入:删掉搜索框或断开 onWorkspaceSearchChange 回调时这里会红。
+  const search = container.querySelector('input[aria-label="workspace search"]') as HTMLInputElement | null;
+  expect(search).not.toBeNull();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search!, "old");
+    search!.dispatchEvent(new Event("input", { bubbles: true }));
+    search!.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(onWorkspaceSearchChange).toHaveBeenCalledWith("old");
+  click("workspaceProjectOption");
+  expect(props.onProject).toHaveBeenCalledWith("D:/original");
+  render({ workspaces: [] });
+  expect(container.textContent).toContain("devices.presentation.sessionList.context.noResults");
+});
+
+// #14657 / unit: the host project catalog is still being read, so an empty search
+// result is a transient state, not a conclusion (Codex P2).
+it("keeps the empty search result hidden while the project catalog is pending", () => {
+  render({
+    page: "workspace",
+    workspaceQuery: "older",
+    workspaceSearchPlaceholder: "Search",
+    onWorkspaceSearchChange: vi.fn(),
+    workspaces: [],
+  });
+  expect(container.textContent).toContain("devices.presentation.sessionList.context.noResults");
+  render({ workspaceCatalogPending: true });
+  expect(container.textContent).not.toContain("devices.presentation.sessionList.context.noResults");
+  // 待读期间要给加载态,不是一片空白。
+  expect(container.textContent).toContain("loading");
+});
+
 it("selects a device and retains the native presentation until its closing animation finishes", () => {
   render();
   click("deviceOption");
