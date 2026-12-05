@@ -43,7 +43,6 @@ const mocks = vi.hoisted(() => ({
   params: {} as { botId?: string; deviceId?: string },
   refreshBotProfiles: vi.fn(),
   setBotHidden: vi.fn(async () => undefined),
-  setBotPinned: vi.fn(async () => undefined),
   duplicateBotProfile: vi.fn(async () => ({ id: 'copy' })),
   toastError: vi.fn(),
   logToMain: vi.fn(),
@@ -96,7 +95,6 @@ vi.mock('../botStore', async importOriginal => {
   useBotUnreadCounts: () => mocks.unread,
   refreshBotProfiles: () => mocks.realStore ? actual.refreshBotProfiles() : mocks.refreshBotProfiles(),
   setBotHidden: mocks.setBotHidden,
-  setBotPinned: mocks.setBotPinned,
   duplicateBotProfile: mocks.duplicateBotProfile,
   canonicalBotSessionId: (bot: {
     sessions?: Array<{ id: string; role?: string; kind?: string }>;
@@ -123,6 +121,7 @@ interface BotFixture {
   description?: string;
   lastMessagePreview?: string | null;
   lastMessageAt?: number | null;
+  pinnedAt?: number | null;
   hiddenAt?: number | null;
   needsAttention?: boolean;
 }
@@ -163,10 +162,8 @@ beforeEach(() => {
   mocks.observeSession.mockReset();
   mocks.refreshBotProfiles.mockReset();
   mocks.setBotHidden.mockReset();
-  mocks.setBotPinned.mockReset();
   mocks.duplicateBotProfile.mockReset();
   mocks.setBotHidden.mockResolvedValue(undefined);
-  mocks.setBotPinned.mockResolvedValue(undefined);
   mocks.duplicateBotProfile.mockResolvedValue({ id: 'copy' });
   mocks.toastError.mockReset();
   mocks.logToMain.mockReset();
@@ -231,10 +228,77 @@ describe('one Cindy entry across devices', () => {
     await renderSidebar();
     fireEvent.click(screen.getByRole('button', { name: /Recovered Cindy/ }));
     expect(mocks.navigate).toHaveBeenCalledWith('/bots/remote/desk/cindy-default');
+    fireEvent.contextMenu(screen.getByRole('button', { name: /Recovered Cindy/ }));
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+    const pinned = screen.getByRole('region', { name: 'bots.folders.pinned' });
+    expect(pinned.textContent).toContain('Recovered Cindy');
+    expect(pinned.querySelector('[data-testid="cindy-device-row"]')).toBeNull();
   });
   const remote = (deviceId: string, deviceName: string, extra = {}) => ({
     id: 'cindy-default', deviceId, deviceName, name: 'Cindy', avatar: '🤖', avatarColor: 'violet',
     description: '', preview: `${deviceName} preview`, activityAt: 1, sessionId: `${deviceId}-chat`, online: true, ...extra,
+  });
+
+  it('keeps an existing folder and manual pin when the cloud identity arrives', async () => {
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer' })];
+    localStorage.setItem('sidebar.teammateOrganization.v1.owner.fixture-owner', JSON.stringify({
+      folders: [{ id: 'work', name: 'Work', parentId: null, collapsed: false }],
+      membership: { '[null,"writer"]': 'work' }, pins: ['[null,"writer"]'], legacyUnpinned: [],
+    }));
+    const view = await renderSidebar();
+    const pins = () => screen.getByRole('region', { name: 'bots.folders.pinned' });
+    expect(pins().textContent).toContain('Writer');
+    mocks.cloud = { ...mocks.cloud, enabled: true, selfDeviceId: 'desk', actors: [
+      { id: 'actor-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'desk' },
+    ] };
+    view.rerender(<TeammatesSection />);
+    expect(pins().textContent).toContain('Writer');
+    expect(screen.getByText('bots.folders.membersPinned')).toBeTruthy();
+  });
+
+  // PR #14913: the production dialog remains open while the cloud key replaces
+  // the local key, then the user chooses Ungrouped. A same-ID device keeps its folder.
+  it.each([false, true])('moves an open buddy dialog after verified migration or discards it on account switch (%s)', async switchAccount => {
+    const storageKey = (owner: string) => 'sidebar.teammateOrganization.v1.owner.' + owner;
+    const localKey = '[null,"writer"]';
+    const peerKey = '["peer","writer"]';
+    const cloudKey = '["cloud","actor-writer",null]';
+    const saved = {
+      folders: [{ id: 'work', name: 'Work', parentId: null, collapsed: false }],
+      membership: { [localKey]: 'work', [peerKey]: 'work' }, pins: [], legacyUnpinned: [],
+    };
+    mocks.profiles = [bot({ id: 'writer', name: 'Writer' })];
+    localStorage.setItem(storageKey('fixture-owner'), JSON.stringify(saved));
+    const view = await renderSidebar();
+    fireEvent.contextMenu(screen.getByText('Writer').closest('button')!);
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.folders.moveBuddy' }));
+    const dialog = screen.getByRole('dialog');
+    expect(dialog.textContent).toContain('Writer · Work');
+
+    mocks.cloud = { ...mocks.cloud, enabled: true, selfDeviceId: 'desk', actors: [
+      { id: 'actor-writer', externalId: 'writer', name: 'Writer', avatar: null, homeDeviceId: 'desk' },
+    ] };
+    view.rerender(<TeammatesSection />);
+    const readMembership = (owner: string) => JSON.parse(localStorage.getItem(storageKey(owner))!).membership;
+    expect(readMembership('fixture-owner')).toEqual({ [cloudKey]: 'work', [peerKey]: 'work' });
+    if (switchAccount) {
+      mocks.dataOwnerId = 'other-owner';
+      setDataOwnerGeneration('other-owner');
+      view.rerender(<TeammatesSection />);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      expect(localStorage.getItem(storageKey('other-owner'))).toBeNull();
+      expect(readMembership('fixture-owner')).toEqual({ [cloudKey]: 'work', [peerKey]: 'work' });
+      return;
+    }
+
+    expect.soft(dialog.textContent).toContain('Writer · Work');
+    const destination = screen.getByRole('combobox', { name: 'bots.folders.destination' });
+    expect(destination.textContent).toContain('Work');
+    fireEvent.keyDown(destination, { key: 'Enter' });
+    fireEvent.click(await screen.findByRole('option', { name: 'bots.folders.ungrouped' }));
+    fireEvent.click(screen.getByRole('button', { name: 'bots.folders.save' }));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(readMembership('fixture-owner')).toEqual({ [peerKey]: 'work' });
   });
 
   it('keeps the original local row and only offers switching while another Cindy exists', async () => {
@@ -440,7 +504,7 @@ describe('teammate host labels', () => {
     expect(screen.queryByText('ccAgent.agentStatus.processing')).toBeNull();
   });
 
-  it('shows only the remote device for same-name teammates and preserves remote routing', async () => {
+  it('distinguishes the computers for same-name teammates and preserves remote routing', async () => {
     mocks.profiles = [bot({ id: 'local-bot', name: 'Cindy', lastMessagePreview: 'Local preview' })];
     mocks.devices = [{ deviceId: 'local-device', name: 'MBP-M5', isSelf: true }];
     mocks.remoteBots = [{ id: 'remote-bot', deviceId: 'remote-device', deviceName: 'Mac-Studio',
@@ -448,7 +512,7 @@ describe('teammate host labels', () => {
       activityAt: 1, sessionId: 'remote-session', online: true }];
     const view = await renderSidebar();
     expect(screen.queryByText('bots.remote.online')).toBeNull();
-    expect(view.container.innerHTML).not.toContain('MBP-M5');
+    expect(screen.getByText('MBP-M5')).toBeTruthy();
     expect(screen.queryByRole('img', { name: /bots.remote.online/ })).toBeNull();
     expect(screen.getByText('Mac-Studio')).toBeTruthy();
     expect(screen.getByText('Local preview')).toBeTruthy();
@@ -668,7 +732,7 @@ describe('TeammatesSection header', () => {
       } else {
         writeTeammatesViewMode('fixture-owner', 'icons');
       }
-      await renderSidebar();
+      const view = await renderSidebar();
       const avatars = screen.getAllByRole('button', { name: /^Mate \d$/ });
       expect(avatars).toHaveLength(4);
       // The open chat keeps a slot even when it sorts past the cut.
@@ -676,8 +740,48 @@ describe('TeammatesSection header', () => {
       const more = screen.getByRole('button', { name: 'bots.list.sectionExpand · +2' });
       fireEvent.click(more);
       expect(header().getAttribute('aria-expanded')).toBe('true');
-      expect(readTeammatesViewMode('fixture-owner')).toBe('list');
+      expect(readTeammatesViewMode('fixture-owner')).toBe(collapsedAvatars ? 'list' : 'icons');
       expect(screen.getByText('Mate 5')).toBeTruthy();
+      if (!collapsedAvatars) {
+        fireEvent.click(header());
+        fireEvent.click(header());
+        expect(screen.getByRole('button', { name: 'Mate 4' }).getAttribute('aria-current')).toBe('page');
+        view.unmount();
+        await renderSidebar();
+        expect(screen.getByRole('button', { name: 'Mate 4' }).getAttribute('aria-current')).toBe('page');
+      }
+    } finally {
+      globalThis.ResizeObserver = original;
+    }
+  });
+
+  // Unit: three legacy pins and one ordinary selection fill a three-slot avatar
+  // strip. An ordinary selection cannot reclaim either of the two visible pins.
+  it('keeps the first two pinned avatars when a more active chat is opened', async () => {
+    const original = globalThis.ResizeObserver;
+    globalThis.ResizeObserver = class {
+      constructor(private readonly callback: ResizeObserverCallback) {}
+      observe() { this.callback([{ contentRect: { width: 128 } } as ResizeObserverEntry], this as unknown as ResizeObserver); }
+      disconnect() {}
+      unobserve() {}
+    } as unknown as typeof ResizeObserver;
+    try {
+      mocks.profiles = [
+        bot({ id: 'first', name: 'First pin', pinnedAt: 3 }),
+        bot({ id: 'second', name: 'Second pin', pinnedAt: 2 }),
+        bot({ id: 'third', name: 'Third pin', pinnedAt: 1 }),
+        bot({ id: 'active', name: 'Active chat', lastMessageAt: 100 }),
+      ];
+      mocks.params = { botId: 'active' };
+      writeTeammatesViewMode('fixture-owner', 'icons');
+      const view = await renderSidebar();
+      expect(screen.getByRole('button', { name: 'First pin' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Second pin' })).toBeTruthy();
+      fireEvent.click(header());
+      mocks.unread = { active: 1 };
+      view.rerender(<TeammatesSection />);
+      expect(screen.getByRole('button', { name: 'First pin' })).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Second pin' })).toBeTruthy();
     } finally {
       globalThis.ResizeObserver = original;
     }
@@ -1166,14 +1270,14 @@ describe('TeammatesSection rows', () => {
     // On macOS the context menu can open before the original button is released.
     fireEvent(pin, new MouseEvent('pointerup', { bubbles: true, cancelable: true, ...pointer }));
     if (pointer.button !== 0 || pointer.ctrlKey) fireEvent.click(pin, pointer);
-    expect(mocks.setBotPinned).not.toHaveBeenCalled();
+    expect(screen.queryByRole('region', { name: 'bots.folders.pinned' })).toBeNull();
     expect(mocks.navigate).not.toHaveBeenCalled();
     expect(screen.getByRole('menuitem', { name: 'bots.list.pin' })).toBeTruthy();
 
     fireEvent(pin, new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
     fireEvent(pin, new MouseEvent('pointerup', { bubbles: true, button: 0 }));
     fireEvent.click(pin);
-    expect(mocks.setBotPinned).toHaveBeenCalledExactlyOnceWith('bot-1', true);
+    expect((await screen.findByRole('region', { name: 'bots.folders.pinned' })).textContent).toContain('PR steward');
   });
 
   it('supports keyboard selection and restores row focus when dismissed', async () => {
@@ -1183,20 +1287,19 @@ describe('TeammatesSection rows', () => {
     row.focus();
     fireEvent.keyDown(row, { key: 'F10', shiftKey: true });
     const pin = await screen.findByRole('menuitem', { name: 'bots.list.pin' });
-    expect(mocks.setBotPinned).not.toHaveBeenCalled();
+    expect(screen.queryByRole('region', { name: 'bots.folders.pinned' })).toBeNull();
     fireEvent.keyDown(pin, { key: 'Escape' });
     await waitFor(() => expect(document.activeElement).toBe(row));
     expect(screen.queryByRole('menu')).toBeNull();
 
     fireEvent.keyDown(row, { key: 'ContextMenu' });
     fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'bots.list.pin' }), { key: 'Enter' });
-    expect(mocks.setBotPinned).toHaveBeenCalledExactlyOnceWith('bot-1', true);
+    expect((await screen.findByRole('region', { name: 'bots.folders.pinned' })).textContent).toContain('PR steward');
   });
 
   // Regression: roster writes are not optimistic, so a rejected pin / hide used to
   // leave the row unchanged with no feedback (an unhandled rejection).
   it.each([
-    { item: 'bots.list.pin', write: () => mocks.setBotPinned, message: 'bots.list.pinFailed' },
     { item: 'bots.list.hide', write: () => mocks.setBotHidden, message: 'bots.list.hideFailed' },
   ])('reports a failed $item instead of silently doing nothing', async ({ item, write, message }) => {
     mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
@@ -1207,6 +1310,20 @@ describe('TeammatesSection rows', () => {
     fireEvent.click(await screen.findByRole('menuitem', { name: item }));
     await waitFor(() => expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith(message));
     expect(mocks.navigate).not.toHaveBeenCalled();
+  });
+
+  it('reports when the account-scoped pin cannot be saved', async () => {
+    mocks.profiles = [bot({ id: 'bot-1', name: 'PR steward' })];
+    await renderSidebar();
+    const storage = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('storage unavailable'); });
+    try {
+      fireEvent.contextMenu(screen.getByText('PR steward'));
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.pin' }));
+      expect(mocks.toastError).toHaveBeenCalledExactlyOnceWith('bots.folders.saveFailed');
+      expect(screen.queryByRole('region', { name: 'bots.folders.pinned' })).toBeNull();
+    } finally {
+      storage.mockRestore();
+    }
   });
 
   // Regression: duplicating reads the avatar and waits for the new profile with no
@@ -1570,7 +1687,7 @@ it('hides remote companions locally, merges them into the hidden section, opens 
   fireEvent.keyDown(remoteRow, { key: 'F10', shiftKey: true });
   const openItem = await screen.findByRole('menuitem', { name: 'ccAgent.sidebar.sessionMenu.openInNewWindow' });
   expect(screen.getByRole('menuitem', { name: 'bots.list.hide' })).toBeTruthy();
-  expect(screen.queryByRole('menuitem', { name: 'bots.list.pin' })).toBeNull();
+  expect(screen.getByRole('menuitem', { name: 'bots.list.pin' })).toBeTruthy();
   expect(screen.queryByRole('menuitem', { name: 'bots.list.duplicate' })).toBeNull();
   expect(screen.queryByRole('menuitem', { name: 'bots.lifecycle.delete' })).toBeNull();
   fireEvent.keyDown(openItem, { key: 'Escape' });

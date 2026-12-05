@@ -19,6 +19,7 @@ import {
 type MakerApi = Window['electronAPI']['maker'];
 
 let snapshot: CompanionCloudSnapshot = EMPTY_COMPANION_CLOUD_SNAPSHOT;
+let verifiedSnapshot: CompanionCloudSnapshot = EMPTY_COMPANION_CLOUD_SNAPSHOT;
 let owner = getDataOwnerGeneration();
 // Counts pushes: a refresh answered after a push may carry the older snapshot.
 let pushes = 0;
@@ -48,6 +49,7 @@ function accept(next: CompanionCloudSnapshot): void {
       void companionCloudApi()?.chatDisplayCache?.({ action: 'remove', key: `companion:${actor.externalId}`, owner }).catch(() => undefined);
     }
   }
+  verifiedSnapshot = next;
   apply(next);
   if (next.enabled || next.humanActorId) {
     void companionCloudApi()?.chatDisplayCache?.({ action: 'write', key: 'cloud-homes', owner, value: next }).catch(() => undefined);
@@ -72,6 +74,7 @@ function ensureOwner(): void {
   if (isDataOwnerGenerationCurrent(owner)) return;
   owner = getDataOwnerGeneration();
   snapshot = EMPTY_COMPANION_CLOUD_SNAPSHOT;
+  verifiedSnapshot = EMPTY_COMPANION_CLOUD_SNAPSHOT;
 }
 
 /** Re-reads the snapshot; resolves once the answer is applied (or dropped as superseded), never rejects. */
@@ -124,10 +127,16 @@ function read(): CompanionCloudSnapshot {
   return snapshot;
 }
 
+function readVerified(): CompanionCloudSnapshot {
+  ensureOwner();
+  return verifiedSnapshot;
+}
+
 /** Live companion homes; inert (`enabled: false`) on servers without the feature. */
-export function useCompanionCloud(): CompanionCloudSnapshot {
+export function useCompanionCloud(verifiedOnly = false): CompanionCloudSnapshot {
   useEffect(() => start(), []);
-  return useSyncExternalStore(subscribe, read, read);
+  const readSnapshot = verifiedOnly ? readVerified : read;
+  return useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
 }
 
 /** Latest snapshot outside React (e.g. while waiting for a companion to arrive here). */
@@ -139,5 +148,6 @@ export function getCompanionCloudSnapshot(): CompanionCloudSnapshot {
 export function resetCompanionCloudStoreForTests(next: CompanionCloudSnapshot = EMPTY_COMPANION_CLOUD_SNAPSHOT): void {
   owner = getDataOwnerGeneration();
   hydratedOwner = '';
+  verifiedSnapshot = next;
   apply(next);
 }
