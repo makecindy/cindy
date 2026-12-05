@@ -125,6 +125,8 @@ describe('Desktop tool projection consumed by Mobile', () => {
     expect(merge({ ...page, content: { ...page.content, acpLocations: [] } }).content).toEqual(filled.content);
     merge({ ...full, content: { ...full.content, acpKind: 'edit', acpLocations: [] } });
     expect(merge(page).content).toMatchObject({ input, acpLocations: [] });
+    const machine = merge({ ...page, content: { ...page.content, mcpToolName: 'mcp:cindy:ghost_call' } });
+    expect(machine.content).toMatchObject({ input, mcpToolName: 'mcp:cindy:ghost_call' });
     merge({ ...full, content: { ...full.content, mcpToolName: 'mcp:server:exact' } });
     expect(merge(page).content).toEqual({ ...full.content, mcpToolName: 'mcp:server:exact' });
     remoteSessionStore.setMessages(tool.sessionId, [page]);

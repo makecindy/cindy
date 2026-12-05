@@ -44,8 +44,9 @@ interface ToolPresentation {
 /** A truncated sibling may supply missing metadata, but never a conflicting target. */
 export function mergeTruncatedToolPresentation(preferred: ToolPresentation, other: ToolPresentation): ToolPresentation {
   const acp = preferred.acp;
-  if (preferred.mcpToolName) return { mcpToolName: preferred.mcpToolName };
-  if (!acp) return { mcpToolName: other.mcpToolName, acp: other.acp };
+  const mcpToolName = preferred.mcpToolName ?? other.mcpToolName;
+  if (mcpToolName) return { mcpToolName };
+  if (!acp) return { acp: other.acp };
   if (acp.path === undefined && other.acp?.kind === acp.kind && other.acp.path !== undefined) {
     return { acp: { ...acp, path: other.acp.path } };
   }

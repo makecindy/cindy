@@ -4389,9 +4389,10 @@ function compactToolInputForMemory(input: unknown, toolName: string, acp?: AcpTo
   if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined;
   const obj = input as Record<string, unknown>;
   const slim: Record<string, unknown> = acp ? compactAcpToolInput(toolName, input, acp) : {};
+  // ACP target selection (including omission beyond the budget) belongs to compactAcpToolInput.
+  const acpTarget = acp?.kind === 'read' || acp?.kind === 'edit' || acp?.kind === 'search';
   for (const key of [
-    'file_path',
-    'path',
+    ...(acpTarget ? [] : ['file_path', 'path']),
     'filePath',
     'pattern',
     'url',

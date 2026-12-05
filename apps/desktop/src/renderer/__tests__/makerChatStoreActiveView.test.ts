@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { compactAcpToolInput, describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
 import type { Message } from '@/lib/ccAgent.types';
 
 vi.mock('@/lib/messageService', () => ({
@@ -1709,7 +1710,8 @@ describe('makerChatStore active view tracking', () => {
   // (<= 8KB) tool_results are slimmed in memory while >8KB live tool_results (only copy of the
   // tail beyond SQLite's 8KB cap), recent rows, in-flight tools, and plan tools stay intact, and
   // expanding rehydrates both adjacent and non-adjacent (parallel tool) rows from SQLite.
-  it.each([false, true])('slims heavy historical tool payloads and rehydrates them on demand (remote excerpt: %s)', async excerpt => {
+  it.each([{ excerpt: true, length: 513 }, { excerpt: false, length: 4096 }, { excerpt: false, length: 4097 }])(
+    'slims heavy historical tool payloads and rehydrates them on demand (excerpt=$excerpt, path length=$length)', async ({ excerpt, length }) => {
     const sessionId = sid('long-single-turn-compact');
     enter(sessionId);
     const bigFileBody = 'line\n'.repeat(3000);
@@ -1755,11 +1757,12 @@ describe('makerChatStore active view tracking', () => {
       new Date(BASE_TIME.getTime() + 1700).toISOString(),
     );
     // Non-adjacent parallel tool call: 5 intervening rows separate tool_use from tool_result (> radius 2).
+    const target = '/repo/'.padEnd(length - 1, 'a') + ' ';
     const parallelTool = dbToolUseMessage(
       sessionId,
       'parallel-write',
       'Change file',
-      { TargetFile: '/repo/src/parallel.ts', content: bigFileBody },
+      { file_path: target, path: '/repo/wrong.js', content: bigFileBody },
       new Date(BASE_TIME.getTime() + 1800).toISOString(),
     );
     Object.assign(parallelTool.content as object, { acpKind: 'edit', ...(excerpt ? { acpLocations: [{ path: '/repo/src/parallel.ts' }] } : {}) });
@@ -1884,7 +1887,12 @@ describe('makerChatStore active view tracking', () => {
     expect(compactedRes?.content.length).toBeLessThan(recoverableStdout.length);
     expect(compactedParallel?.payloadCompacted).toBe(true);
     expect(compactedParallel?.acp).toEqual(excerpt ? { kind: 'edit', path: '/repo/src/parallel.ts' } : { kind: 'edit' });
-    expect(compactedParallel?.toolInput).toEqual(excerpt ? undefined : { path: '/repo/src/parallel.ts' });
+    expect(compactedParallel?.toolInput).toEqual(!excerpt && length <= 4096 ? { path: target } : undefined);
+    const hints = compactedParallel!.acp!;
+    const repeated = compactAcpToolInput('Change file', compactedParallel!.toolInput, hints);
+    expect(describeToolUse('Change file', repeated, { acp: hints })).toMatchObject({
+      kind: 'file', filePath: excerpt ? '/repo/src/parallel.ts' : length <= 4096 ? target : '',
+    });
     expect(compactedParallelRes?.payloadCompacted).toBe(true);
 
     // Oversized live (>8KB) tool_result stays uncompacted so active-turn tail beyond SQLite's 8KB cap is never lost.
