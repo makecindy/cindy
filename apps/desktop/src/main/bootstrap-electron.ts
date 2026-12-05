@@ -1,4 +1,5 @@
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
+import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
@@ -365,6 +366,7 @@ import {
   type RelaunchBusyActivitySources,
 } from './relaunchBusyActivity';
 import { hasPersistedSessionHint } from './authSessionHint';
+import { AUTH_GET_ORG_SPLASH_SYNC_CHANNEL, registerOrgSplashSyncIpc } from './orgSplashCache';
 import {
   hasExclusiveSharedLegacyUserDataAccess,
   warmStaleProcessProvenance,
@@ -5354,10 +5356,8 @@ const createWindow = () => {
       // Feishu OAuth 走 will-navigate 自定义 scheme + 主窗自身 webContents,
       // 跟嵌套 webview 是两条独立路径,不受影响。
       webviewTag: true,
-      // File drops are handled by renderer attachment/global-drop handlers.
-      // Do not let Chromium navigate the main window to a local dropped path
-      // when a platform-specific drag event misses a target.
-      navigateOnDragDrop: false,
+      // Explicit Electron security baseline (includes navigateOnDragDrop: false).
+      ...LOCKED_SECURE_WEB_PREFERENCES,
     },
   });
   markAppContentWindow(mainWindow);
@@ -6394,6 +6394,16 @@ const registerIpcHandlers = () => {
   // 亮色首帧。必须 sendSync——判定发生在首帧之前,异步 IPC 赶不上。
   ipcMain.on('auth:has-persisted-session-hint-sync', (event) => {
     event.returnValue = hasPersistedSessionHint({ userDataPath: app.getPath('userData') });
+  });
+
+  // 企业定制启动图同步缓存读取(见 orgSplashCache.ts):renderer 首帧挂载 LoginBrandStage
+  // 前必须同步得知是否存在已落盘的企业启动图，否则冷启动会出现 Cindy 默认图→企业图闪切。
+  // 仅回答 Cindy 自有应用窗口顶层页面；非可信或销毁期来源同步回 null，避免同步抛错。
+  registerOrgSplashSyncIpc({
+    ipcMain,
+    getUserDataPath: () => app.getPath('userData'),
+    isTrustedEvent: (event) =>
+      guardTrustedAppRendererIpcOnEvent(event, AUTH_GET_ORG_SPLASH_SYNC_CHANNEL),
   });
 
   ipcMain.on('get-app-display-version-info', (event) => {
