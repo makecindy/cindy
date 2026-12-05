@@ -1026,6 +1026,63 @@ describe('Claude Code translator is_error result guard', () => {
     expect((done?.data as Record<string, unknown>)?.result).toBe('');
   });
 
+  it('drops stale refusal metadata when a later API-error envelope is not a refusal', async () => {
+    const queue = createAsyncQueue<AgentEvent>();
+    const ctx = createCtx(new UsageTracker(), 'anthropic');
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        error: 'invalid_request',
+        message: {
+          id: 'msg-refusal-retry-1',
+          role: 'assistant',
+          content: [
+            {
+              type: 'text',
+              text: "API Error: Opus 5.5's safeguards flagged this message. This may be a false positive. Try rephrasing or starting a new session. Details: [reasoning_extraction]",
+            },
+          ],
+        },
+      } as never,
+      queue,
+      ctx,
+    );
+    expect(ctx.turn.pendingApiError).toMatchObject({ safetyRefusal: true, refusalCategory: 'reasoning_extraction' });
+    translateSdkMessage(
+      {
+        type: 'assistant',
+        error: 'rate_limit',
+        message: {
+          id: 'msg-rate-limit-1',
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Rate limited — retry later. status=429' }],
+        },
+      } as never,
+      queue,
+      ctx,
+    );
+    expect(ctx.turn.pendingApiError?.safetyRefusal).toBeUndefined();
+    expect(ctx.turn.pendingApiError?.refusalCategory).toBeUndefined();
+    translateSdkMessage(
+      {
+        type: 'result',
+        is_error: true,
+        result: 'Rate limited — retry later. status=429',
+        stop_reason: 'end_turn',
+        usage: { input_tokens: 50, output_tokens: 0 },
+      } as never,
+      queue,
+      ctx,
+    );
+    const events = await drain(queue);
+    const errors = events.filter((e) => e.type === 'error');
+    expect(errors).toHaveLength(1);
+    const errorData = errors[0]?.data as Record<string, unknown>;
+    expect(errorData).toMatchObject({ sdkError: 'rate_limit', errorStatus: 429, isTerminal: true });
+    expect(errorData.reason).not.toBe('provider-safety-refusal');
+    expect(errorData.refusalCategory).toBeUndefined();
+  });
+
   it('ignores subagent assistant messages when tracking root pendingRefusal state', async () => {
     const queue = createAsyncQueue<AgentEvent>();
     const ctx = createCtx(new UsageTracker(), 'anthropic');

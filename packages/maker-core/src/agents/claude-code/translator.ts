@@ -1778,8 +1778,12 @@ function handleAssistant(
       stopDetailsCategory ??
       ctx.turn.pendingRefusal?.category ??
       (safetyRefusal ? extractProviderSafetyRefusalCategory(errorMessage) : undefined);
+    // 拒答字段只描述当前 envelope：SDK 重试后换成限流等其他错误时，不能沿用上一条的拒答结论。
+    const previousApiError: Partial<NonNullable<TurnState['pendingApiError']>> = { ...ctx.turn.pendingApiError };
+    delete previousApiError.safetyRefusal;
+    delete previousApiError.refusalCategory;
     ctx.turn.pendingApiError = {
-      ...ctx.turn.pendingApiError,
+      ...previousApiError,
       message: redactSensitiveText(errorMessage),
       sdkError: redactSensitiveText(msg.error),
       agentMeta: assistantMeta,
