@@ -222,7 +222,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'get_window_state',
     description:
-      'Inspect one exact window before acting. A tree_markdown row [N] is element_index N: act on it with the top-level snapshot_id plus element_index, or with its element_token. include_screenshot:false returns only the accessibility tree; request an image when visual grounding is needed. query, max_elements and max_depth bound the observation. Omit screenshot_out_file for a host-managed temporary image.',
+      'Inspect one exact window before acting. A tree_markdown row [N] is element_index N: act on it with the top-level snapshot_id plus element_index, or with its element_token. When the driver supplies them, data.ui_tree_revision identifies the observed tree and data.links pairs a Markdown row index with its destination URL. include_screenshot:false returns only the accessibility tree; request an image when visual grounding is needed. query, max_elements and max_depth bound the observation. Omit screenshot_out_file for a host-managed temporary image.',
     readOnly: true,
     inputShape: {
       pid: z.number().int().positive(),
@@ -351,6 +351,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
     inputShape: {
       pid: z.number().int().positive(),
       text: z.string(),
+      literal: z.boolean().optional().describe('Preserve trailing unbalanced agent-protocol closing tags in the text. The driver normally strips them.'),
       delivery_mode: z.enum(['background', 'foreground']).optional(),
       element_index: z.number().int().nonnegative().optional(),
       element_token: ELEMENT_TOKEN_ARG,
