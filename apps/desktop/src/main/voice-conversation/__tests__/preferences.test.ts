@@ -722,6 +722,73 @@ it('replaces a stale cross-vendor tier voice when only the new speed is saved', 
   expect(kept.realtimeTierVoicePreferences).toEqual({ pro: { voice: 'Cherry', speed: 0.8 } });
 });
 
+it('routes legacy alias selections from older clients into the tier preference', () => {
+  const guide = {
+    voices: [{ id: 'Cherry', name: 'Cherry' }, { id: 'longanqian', name: 'longanqian' }],
+    defaultVoiceId: 'longanqian',
+    speed: { min: 0.25, max: 1.5, default: 1.1 },
+    tools: { supported: true },
+    inputTranscription: { supported: false },
+  };
+  const makeModel = (id: string, recommendedTier: 'standard' | 'pro'): RealtimeVoiceModel => ({
+    id,
+    name: id,
+    providerId: 'xd',
+    providerName: 'Cindy AI',
+    protocol: 'openai-realtime',
+    protocolLocked: true,
+    recommendedTier,
+    realtimeVoice: guide,
+  });
+  const qwenFlash = makeModel('qwen-audio-3.1-realtime-flash', 'standard');
+  const qwenPlus = makeModel('qwen-audio-3.1-realtime-plus', 'pro');
+
+  let settings = normalizeVoiceInputSettings({});
+  settings = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimeTierPreference(settings, 'standard', { voice: 'longanqian', speed: 1.2 }),
+  });
+
+  // v2 mobile still saves the transitional alias as a complete selection.
+  settings = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimePreference(settings, {
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime',
+      protocol: 'openai-realtime',
+      voice: 'Cherry',
+      speed: 1.4,
+    }),
+  });
+  expect(settings.defaultRealtimeSelection).toBeUndefined();
+  expect(settings.realtimeTierVoicePreferences).toEqual({ standard: { voice: 'Cherry', speed: 1.4 } });
+  expect(
+    resolveEffectiveVoiceCallConfig({ settings, realtimeModels: [qwenFlash, qwenPlus], speechModels: [] })
+      .realtimeSelection,
+  ).toMatchObject({ modelId: 'qwen-audio-3.1-realtime-flash', voice: 'Cherry', speed: 1.4 });
+
+  // The Pro alias writes the Pro tier preference.
+  const proWrite = normalizeVoiceInputSettings({
+    ...settings,
+    ...updateGlobalRealtimePreference(settings, {
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: 'cindy/realtime-pro',
+      protocol: 'openai-realtime',
+      voice: 'Cherry',
+      speed: 1.3,
+    }),
+  });
+  expect(proWrite.defaultRealtimeTier).toBe('pro');
+  expect(proWrite.defaultRealtimeSelection).toBeUndefined();
+  expect(proWrite.realtimeTierVoicePreferences).toEqual({
+    standard: { voice: 'Cherry', speed: 1.4 },
+    pro: { voice: 'Cherry', speed: 1.3 },
+  });
+  expect(globalVoicePreference(proWrite)).toMatchObject({ realtimeTier: 'pro', realtimeSelection: null });
+});
+
 it('keeps a migrated legacy alias voice and speed when a tier preference is first saved', () => {
   const legacySettings = normalizeVoiceInputSettings({
     defaultRealtimeSelection: {

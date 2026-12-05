@@ -208,6 +208,17 @@ export function updateGlobalRealtimePreference(
   settings: VoiceInputSettings,
   selection: RealtimeVoiceSelection | null,
 ): Partial<VoiceInputSettings> {
+  const legacyTier = legacyCindyRealtimeAliasTier(selection);
+  if (selection && legacyTier) {
+    // Older clients still submit the transitional cindy/realtime* alias as a
+    // complete selection. Persist its voice/speed into the tier preference:
+    // a plain alias selection is dropped on read, and an existing tier
+    // preference would otherwise mask the user's edit.
+    return updateGlobalRealtimeTierPreference(settings, legacyTier, {
+      ...(selection.voice ? { voice: selection.voice } : {}),
+      ...(selection.speed !== undefined ? { speed: selection.speed } : {}),
+    });
+  }
   const current = normalizeRealtimeVoiceSelection(settings.defaultRealtimeSelection);
   const preservePreviousCustom =
     current && !legacyCindyRealtimeAliasTier(current) ? current : undefined;
