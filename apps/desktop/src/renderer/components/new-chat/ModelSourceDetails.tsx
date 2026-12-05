@@ -24,7 +24,9 @@ import { CHATGPT_MODEL_PREFIX } from '../../../shared/subscriptionModels';
 import { RESET_PENDING_MAX_MS } from '../status/quotaResetRollup';
 import {
   providerWeeklyQuotaSource,
+  isZhipuPickerPlan,
   poolCodexBuckets,
+  zhipuPickerQuota,
   useProviderUsageSnapshots,
   type ProviderGroupUsage,
   type ProviderUsageScope,
@@ -57,7 +59,7 @@ function SourceUsageProvider({
   children: ReactNode;
 }) {
   const parent = useContext(UsageContext);
-  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan } = useProviderUsageSnapshots(
+  const { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, zhipuCodingPlan } = useProviderUsageSnapshots(
     provider,
     scope,
     { web: true },
@@ -65,9 +67,9 @@ function SourceUsageProvider({
   const value = useMemo(() => {
     if (!source) return parent;
     const next = new Map(parent);
-    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan });
+    next.set(usageKey, { source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, zhipuCodingPlan });
     return next;
-  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan]);
+  }, [parent, usageKey, source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, zhipuCodingPlan]);
   return <UsageContext.Provider value={value}>{children}</UsageContext.Provider>;
 }
 
@@ -127,9 +129,10 @@ export function ModelSourceUsageProvider({
         const source = providerWeeklyQuotaSource(provider);
         const stepFun = isStepFunPlanProvider(provider);
         const mimo = isMimoTokenPlanUsageProviderView(provider);
-        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo)
+        const zhipu = (readerDeviceId === null || readerDeviceId === selfDeviceId) && isZhipuPickerPlan(provider);
+        if (provider.auth?.method !== 'oauth' && source !== 'kimi' && source !== 'opencode-go' && !stepFun && !mimo && !zhipu)
           return content;
-        if ((!source && !stepFun && !mimo) || provider.subscriptionAccount?.reconnectRequired) return content;
+        if ((!source && !stepFun && !mimo && !zhipu) || provider.subscriptionAccount?.reconnectRequired) return content;
         return (
           <SourceUsageProvider
             key={`${readerDeviceId ?? ''}:${provider.id}:${row.id}`}
@@ -209,6 +212,7 @@ function modelSourceQuota(
         : [],
     };
   }
+  if (usage.source === 'zhipu-coding-plan') return zhipuPickerQuota(usage.zhipuCodingPlan);
   if (usage.source === 'opencode-go')
     return {
       plan: null,
@@ -341,7 +345,8 @@ export function ModelSourceDetails({
         : formatClaudeSubscriptionPlanLabel(account.plan, account.planTier, account.planDisplayName);
     return { percent, title: [name, memberPlan, detail || '—'].filter(Boolean).join(' · ') };
   });
-  const quota = modelSourceQuota(usages.get(providerId), modelId, nowMs);
+  const usage = usages.get(providerId);
+  const quota = modelSourceQuota(usage, modelId, nowMs);
   const { windows } = quota;
   const plan = pickerAccount
     ? codex
@@ -351,9 +356,10 @@ export function ModelSourceDetails({
   const parts = windows
     .filter((window) => Number.isFinite(window.usedPercent))
     .map((window) => {
-      const countdown =
-        formatCompactTimeUntilReset(window.resetsAt, nowMs, t, window.windowMinutes) ??
-        (window.labelKey ? t(window.labelKey) : null);
+      const reset = formatCompactTimeUntilReset(window.resetsAt, nowMs, t, window.windowMinutes);
+      const label = window.labelKey ? t(window.labelKey) : null;
+      const countdown = reset ?? label;
+      const titleLabel = usage?.source === 'zhipu-coding-plan' ? label : null;
       // Do not present the previous period's percentage as a fresh quota.
       const expired =
         typeof window.resetsAt === 'number' &&
@@ -365,13 +371,13 @@ export function ModelSourceDetails({
         countdown: pending ? t('quotaCard.resetPending') : (countdown ?? '—'),
         percentage: expired ? null : `${remaining}%`,
         remaining: expired ? null : remaining,
-        title: expired
-          ? pending
-            ? t('quotaCard.resetPending')
-            : '—'
-          : [countdown, t('quotaCard.remainingPercent', { percent: remaining })]
-              .filter(Boolean)
-              .join(' · '),
+        title: [
+          titleLabel,
+          expired
+            ? pending ? t('quotaCard.resetPending') : '—'
+            : titleLabel ? reset : countdown,
+          expired ? null : t('quotaCard.remainingPercent', { percent: remaining }),
+        ].filter(Boolean).join(' · '),
         // Expired windows rank below every live one, even a live window at 0% used.
         used: expired ? -1 : window.usedPercent,
       };

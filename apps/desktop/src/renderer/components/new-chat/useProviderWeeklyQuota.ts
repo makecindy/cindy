@@ -1,7 +1,12 @@
 import { currentStepFunPlanBuckets, isStepFunPlanProvider, type StepFunPlanUsageSnapshot } from '../../../shared/stepFunPlanUsage';
 import { currentMimoTokenPlanSnapshot, isMimoTokenPlanUsageProviderView, type MimoTokenPlanUsageSnapshot } from '../../../shared/mimoTokenPlanUsage';
-import { PROVIDER_ACCOUNT_USAGE_AGENTS } from '../../../shared/providerAccountUsage';
-import { isBailianPersonalProviderView } from '@/lib/providerAccountUsageView';
+import {
+  isZhipuCodingPlanRoute,
+  PROVIDER_ACCOUNT_USAGE_AGENTS,
+  type ZhipuCodingPlanQuotaSnapshot,
+} from '../../../shared/providerAccountUsage';
+import { hasDeepSeekOfficialRouteView, isBailianPersonalProviderView, isZhipuCodingPlanProviderView } from '@/lib/providerAccountUsageView';
+import { FIVE_HOUR_WINDOW_MINUTES, WEEKLY_WINDOW_MINUTES } from '@/lib/compactQuotaCountdown';
 import { useProviderAccountUsage } from '@/hooks/useProviderAccountUsage';
 import type { KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
 import type { OpenCodeGoUsageSnapshot } from '../../../shared/opencodeGoUsage';
@@ -42,6 +47,29 @@ export interface ProviderWeeklyQuota {
   /** Upper-layer cycle remaining percent when throttled by a tighter short window. */
   cycleRemaining?: number | null;
   shortThrottled?: boolean;
+  zhipuPlan?: ReturnType<typeof zhipuPickerQuota>;
+}
+
+export function isZhipuPickerPlan(provider: ProviderView): boolean {
+  return provider.connected && !provider.suspended && !provider.removed &&
+    provider.auth?.method === 'apiKey' && isZhipuCodingPlanProviderView(provider) &&
+    Object.values(provider.routing).some(isZhipuCodingPlanRoute);
+}
+
+export function zhipuPickerQuota(snapshot: ZhipuCodingPlanQuotaSnapshot | null | undefined) {
+  const window = (value: ZhipuCodingPlanQuotaSnapshot['fiveHour'], windowMinutes: number, labelKey: string) =>
+    value && Number.isFinite(value.usedPercent)
+      ? { usedPercent: value.usedPercent, resetsAt: value.resetsAt === null ? null : value.resetsAt / 1000, windowMinutes, labelKey }
+      : null;
+  return {
+    plan: snapshot && !snapshot.noPlan ? snapshot.level?.toUpperCase() ?? null : null,
+    windows: snapshot && !snapshot.noPlan
+      ? [
+          window(snapshot.fiveHour, FIVE_HOUR_WINDOW_MINUTES, 'quotaCard.fiveHourLabel'),
+          window(snapshot.weekly, WEEKLY_WINDOW_MINUTES, 'quotaCard.weeklyLabel'),
+        ].filter(value => value !== null)
+      : [],
+  };
 }
 
 /**
@@ -200,11 +228,12 @@ export function pickerAccountWeeklyQuota(providerId: string, account: ModelPicke
 }
 
 export interface ProviderUsageSnapshots {
-  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'mimo-token-plan' | null;
+  source: 'codex' | 'claude' | 'xai' | 'kimi' | 'opencode-go' | 'stepfun-plan' | 'mimo-token-plan' | 'zhipu-coding-plan' | null;
   kimi?: KimiCodingUsageSnapshot | null;
   opencodeGo?: OpenCodeGoUsageSnapshot | null;
   stepFunPlan?: StepFunPlanUsageSnapshot | null;
   mimoTokenPlan?: MimoTokenPlanUsageSnapshot | null;
+  zhipuCodingPlan?: ZhipuCodingPlanQuotaSnapshot | null;
   codex: CodexQuotaView | null;
   claude: ClaudeSubscriptionUsageSnapshot | null;
   xai: XaiSubscriptionUsageSnapshot | null;
@@ -235,7 +264,9 @@ export function useProviderUsageSnapshots(
     ? 'stepfun-plan'
     : ownsPlanQuota && isMimoTokenPlanUsageProviderView(provider)
       ? 'mimo-token-plan'
-      : providerWeeklyQuotaSource(provider);
+      : providerWeeklyQuotaSource(provider) ?? (
+        ownsPlanQuota && isZhipuPickerPlan(provider) ? 'zhipu-coding-plan' : null
+      );
   const pickerAccount = useModelPickerAccount(provider.id, scope.deviceId);
   const { snapshot: localCodex } = useCodexRateLimits(local && reader === 'codex' && !pickerAccount, provider.id);
   const localWeb = useAccountUsage(
@@ -250,9 +281,15 @@ export function useProviderUsageSnapshots(
   const mimoAgent = source === 'mimo-token-plan' && isBailianPersonalProviderView(provider)
     ? PROVIDER_ACCOUNT_USAGE_AGENTS.find((agent) => isMimoTokenPlanUsageProviderView(provider, agent))
     : undefined;
+  // Unpinned reads can try every saved GLM key. Pin only when the generic
+  // reader could otherwise choose a different integration on a mixed connection.
+  const zhipuAgent = source === 'zhipu-coding-plan' &&
+    (isBailianPersonalProviderView(provider) || hasDeepSeekOfficialRouteView(provider))
+    ? PROVIDER_ACCOUNT_USAGE_AGENTS.find(agent => isZhipuCodingPlanRoute(provider.routing[agent]))
+    : undefined;
   const accountUsage = useProviderAccountUsage(
-    source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' ? provider : undefined,
-    mimoAgent,
+    source === 'kimi' || source === 'opencode-go' || source === 'stepfun-plan' || source === 'mimo-token-plan' || source === 'zhipu-coding-plan' ? provider : undefined,
+    mimoAgent ?? zhipuAgent,
     remoteDeviceId,
   );
   const localClaude = useClaudeSubscriptionUsage(local && reader === 'claude' && !pickerAccount, provider.id);
@@ -287,6 +324,8 @@ export function useProviderUsageSnapshots(
       && accountUsage.result.snapshot.kind === 'stepfun-plan-quota' ? accountUsage.result.snapshot : null,
     mimoTokenPlan: source === 'mimo-token-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'mimo-token-plan-quota' ? accountUsage.result.snapshot : null,
+    zhipuCodingPlan: source === 'zhipu-coding-plan' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
+      && accountUsage.result.snapshot.kind === 'zhipu-coding-plan-quota' ? accountUsage.result.snapshot : null,
     opencodeGo: source === 'opencode-go' && accountUsage.result?.status === 'ready' && !accountUsage.result.stale
       && accountUsage.result.snapshot.kind === 'opencode-go-quota' ? accountUsage.result.snapshot : null,
     codex,
@@ -303,13 +342,13 @@ export function useProviderWeeklyQuota(
 }
 
 /** Reuse one account reader for the rail's bar and short-window warning. */
-export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
+export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, opencodeGo, stepFunPlan, mimoTokenPlan, zhipuCodingPlan }: ProviderUsageSnapshots): ProviderWeeklyQuota | null {
   const [nowMs, setNowMs] = useState(Date.now);
   // Local display clock only; fetching and cached-first updates remain in the
   // existing hooks. Hide expired windows even when the panel is left open.
   useEffect(() => {
     if (!source) return;
-    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    const timer = setInterval(() => setNowMs(Date.now()), source === 'zhipu-coding-plan' ? 1000 : 30_000);
     return () => clearInterval(timer);
   }, [source]);
   if (source === 'kimi') {
@@ -337,6 +376,24 @@ export function useWeeklyQuotaFromSnapshots({ source, codex, claude, xai, kimi, 
           planAllowance: true,
         }
       : null;
+  }
+  if (source === 'zhipu-coding-plan') {
+    const { plan, windows } = zhipuPickerQuota(zhipuCodingPlan);
+    const live = windows.flatMap(window => {
+      const quota = weeklyQuota(window.usedPercent, window.resetsAt, nowMs);
+      return quota ? [{ ...window, usedPercent: quota.usedPercent }] : [];
+    });
+    const short = live.find(window => window.windowMinutes === FIVE_HOUR_WINDOW_MINUTES);
+    const weekly = live.find(window => window.windowMinutes === WEEKLY_WINDOW_MINUTES);
+    const shortThrottled = !!short && !!weekly && short.usedPercent > weekly.usedPercent;
+    const tightest = shortThrottled ? short : weekly ?? short;
+    return tightest ? {
+      usedPercent: tightest.usedPercent,
+      resetsAt: tightest.resetsAt,
+      shortThrottled,
+      cycleRemaining: shortThrottled && weekly ? Math.round(100 - weekly.usedPercent) : null,
+      zhipuPlan: { plan, windows: live },
+    } : null;
   }
   if (source === 'opencode-go') {
     const weeklyWindow = opencodeGo?.windows.find(w => w.id === 'weekly');

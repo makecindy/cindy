@@ -139,6 +139,50 @@ afterEach(() => {
 });
 
 describe('model source second line', () => {
+  it.each(['lite', 'pro', 'max'])('shows the returned GLM %s tier and both reset windows', async level => {
+    const glm: ProviderView = {
+      ...provider('glm-plan'), auth: { method: 'apiKey' }, access: { kind: 'api' },
+      routing: { codex: { upstream: 'https://api.z.ai/api/coding/paas/v4', authStrategy: 'api-key-header' } },
+    };
+    const fetchProviderAccountUsage = vi.fn(async () => ({
+      status: 'ready', stale: false, snapshot: {
+        kind: 'zhipu-coding-plan-quota', level, noPlan: false, fetchedAt: now,
+        fiveHour: { usedPercent: 90, resetsAt: now + 2_000 },
+        weekly: { usedPercent: 50, resetsAt: now + 259_200_000 },
+      },
+    }));
+    vi.stubGlobal('electronAPI', { maker: { fetchProviderAccountUsage } });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[glm]} scope={local}>
+          {details(glm.id, 'glm-5')}
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      const row = view.container.querySelector('[data-model-source-details]');
+      expect(row?.textContent).toContain(level.toUpperCase());
+      expect(row?.textContent).toContain('2秒 10%');
+      expect(row?.getAttribute('title')).toContain('quotaCard.fiveHourLabel · 2秒 · 剩余 10%');
+      expect(row?.getAttribute('title')).toContain('quotaCard.weeklyLabel · 3天 · 剩余 50%');
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+      expect(row?.textContent).toContain('3天 50%');
+      expect(row?.getAttribute('title')).not.toContain('剩余 10%');
+      view.unmount();
+      render(
+        <ModelSourceUsageProvider providers={[glm]} scope={{ deviceId: 'remote-peer' }}>
+          {details(glm.id, 'glm-5')}
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledTimes(1);
+      expect(screen.queryByText(new RegExp(level.toUpperCase()))).toBeNull();
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('renders Step Plan remaining quota when the local account snapshot arrives', async () => {
     const stepPlan: ProviderView = {
       ...provider('stepfun-plan'), auth: { method: 'apiKey' }, agents: ['pi'],

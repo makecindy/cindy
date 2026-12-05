@@ -40,6 +40,7 @@ import {
   type ProviderUsageScope,
 } from './useProviderWeeklyQuota';
 import { formatQuotaResetCountdown, formatQuotaResetDuration } from '../status/usageCardModel';
+import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
 import { agentOptionOf } from './agentOptions';
 import { ProviderRailMark } from './UnifiedFlyoutHost';
 import { RemoteSourceMark } from '@/components/icons/RemoteSourceMark';
@@ -599,6 +600,12 @@ function RailButtonView({
         ? `${t('quotaCard.remainingPercent', { percent: remaining })} · ${t('modelGroups.balance.cycleRemaining', { percent: cycleRemaining })}`
         : `${t(ownQuota?.planAllowance && mixed?.left == null ? 'providerAccountUsage.stepFunPlan.allowance' : 'quotaCard.weeklyLabel')} · ${t('quotaCard.remainingPercent', { percent: remaining })}`;
   const reset = formatQuotaResetCountdown(quota?.resetsAt, nowMs, t);
+  const zhipuPlan = mixed?.left == null ? ownQuota?.zhipuPlan : undefined;
+  const zhipuLines = zhipuPlan?.windows.map(window => [
+    t(window.labelKey),
+    t('quotaCard.remainingPercent', { percent: Math.round(100 - window.usedPercent) }),
+    formatCompactTimeUntilReset(window.resetsAt, nowMs, t, window.windowMinutes),
+  ].filter(Boolean).join(' · '));
   // 供应商组：组名不带某一台的账号，账号跟在「当前在 {电脑} 上运行」后面。
   const displayLabel = groupNote ? label : providerAccountLabel(label, accountIdentity, t, customProviderName);
   const note = groupNote ? providerAccountLabel(groupNote, accountIdentity, t) : null;
@@ -628,7 +635,7 @@ function RailButtonView({
   const warningText = pool?.warningLabel ?? pluginWarning?.label ?? null;
   const description = mixed
     ? mixedBalanceDescription(mixed, t)
-    : [note, quotaLabel, ...(!pool?.hasAccountDetails ? [warningText] : []), ...(accountLines ?? []), ...(pluginTooltipLines ?? [])].filter(Boolean).join(' · ');
+    : [note, ...(zhipuPlan ? [zhipuPlan.plan, ...(zhipuLines ?? [])] : [quotaLabel]), ...(!pool?.hasAccountDetails ? [warningText] : []), ...(accountLines ?? []), ...(pluginTooltipLines ?? [])].filter(Boolean).join(' · ');
   const tooltip = mixed ? (
     <MixedBalanceDetails balance={mixed} title={displayLabel} />
   ) : pool && (pool.hasAccountDetails || pool.warning) ? (
@@ -645,6 +652,12 @@ function RailButtonView({
       ))}
       {pluginResetSoon && <div className="text-11">{t('subscriptionAccounts.quotaResetHint')}</div>}
     </div>
+  ) : zhipuPlan ? (
+    <>
+      <div>{[displayLabel, zhipuPlan.plan].filter(Boolean).join(' · ')}</div>
+      {note && <div>{note}</div>}
+      {zhipuLines?.map(line => <div key={line}>{line}</div>)}
+    </>
   ) : quotaLabel || note ? (
     <>
       <div>{displayLabel}</div>
