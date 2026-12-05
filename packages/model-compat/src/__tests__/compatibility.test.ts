@@ -479,33 +479,49 @@ describe('request-owned Responses compatibility', () => {
     expect(logger.warn.mock.calls[0]![1]).toMatchObject({ reqId: 3, tool: 'exec', shape: 'non-string-input', fields: ['input:object(1)'] });
   });
 
-  // #15835 review, unit: a provider may skip function_call_arguments.done, or stream only part of
-  // the arguments before output_item.done. The completed item's arguments are authoritative, so
-  // the done item must match the terminal output instead of executing the cached prefix.
-  // An empty completed item must not discard complete cached deltas either.
   it.each([
-    { label: 'none', deltas: [] as string[], doneArguments: undefined },
-    { label: 'partial', deltas: ['{"input":"te'], doneArguments: undefined },
-    { label: 'complete, empty done item', deltas: ['{"input":"text(1)"}'], doneArguments: '' },
-  ])('restores output_item.done from its own arguments when argument events are incomplete (deltas: $label)', async ({ deltas, doneArguments }) => {
+    { label: 'no deltas', deltas: [] as string[] },
+    { label: 'partial delta', deltas: ['{"input":"te'] },
+    { label: 'empty done item', deltas: ['{"input":"text(1)"}'], doneArguments: '' },
+    { label: 'empty terminal item', deltas: ['{"input":"text(1)"}'], doneArguments: '', terminalArguments: '' },
+    { label: 'no done item', deltas: ['{"input":"text(1)"}'], doneArguments: null, terminalArguments: '' },
+    { label: 'empty arguments-done', deltas: ['{"input":"text(1)"}'], argumentCompletion: '', doneArguments: '', terminalArguments: '' },
+    { label: 'malformed delta', deltas: ['{"input":{"code":"text(1)"}}'], doneArguments: '', terminalArguments: '', malformed: true },
+    { label: 'literal empty object', deltas: ['{"input":"text(1)"}'], doneArguments: '{}', terminalArguments: '', malformed: true, expectedInput: '{}' },
+  ])('keeps Code Mode input across completion events ($label)', async ({ deltas, argumentCompletion, doneArguments, terminalArguments, malformed, expectedInput }) => {
     const logger = { warn: vi.fn() };
     const adapter = createCodexResponsesCompatibilityAdapter({ logger });
     const route = { harness: 'codex', protocol: 'openai-responses', upstreamBase: 'https://gateway.example/v1', model: 'deepseek/deepseek-flash' } as const;
-    const request = adapter.adaptRequest({ model: route.model, tools: [{ type: 'custom', name: 'exec', description: 'Run JavaScript' }] }, 4, route, true) as { tools: Array<{ name: string }> };
+    const request = adapter.adaptRequest({ model: route.model, tools: [
+      { type: 'custom', name: 'exec', description: 'Run JavaScript' },
+      { type: 'function', name: 'count', parameters: { type: 'object', properties: { count: { type: 'integer' } } } },
+    ] }, 4, route, true) as { tools: Array<{ name: string }> };
     const item = { type: 'function_call', id: 'fc_a', call_id: 'a', name: request.tools[0]!.name, arguments: '{"input":"text(1)"}' };
+    const ordinary = { type: 'function_call', id: 'fc_b', call_id: 'b', name: 'count', arguments: '{"count":3.0}' };
     const events = [
       { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
       ...deltas.map(delta => ({ type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta })),
-      { type: 'response.output_item.done', output_index: 0, item: { ...item, arguments: doneArguments ?? item.arguments } },
-      { type: 'response.completed', response: { output: [item] } },
+      ...(argumentCompletion === undefined ? [] : [
+        { type: 'response.function_call_arguments.done', output_index: 0, item_id: item.id, arguments: argumentCompletion },
+      ]),
+      ...(doneArguments === null ? [] : [
+        { type: 'response.output_item.done', output_index: 0, item: { ...item, arguments: doneArguments ?? item.arguments } },
+      ]),
+      { type: 'response.completed', response: { output: [ordinary, { ...item, arguments: terminalArguments ?? item.arguments }] } },
     ];
     const transformed = await responseText(adapter.createResponseTransform(4, { contentType: 'text/event-stream', contentEncoding: '' })!,
       events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''));
     const frames = transformed.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
-    const restored = { type: 'custom_tool_call', id: 'ctc_a', call_id: 'a', name: 'exec', input: 'text(1)' };
-    expect(frames.find(frame => frame.type === 'response.output_item.done').item).toEqual(restored);
-    expect(frames.at(-1).response.output).toEqual([restored]);
-    expect(logger.warn).not.toHaveBeenCalled();
+    const restored = { type: 'custom_tool_call', id: 'ctc_a', call_id: 'a', name: 'exec', input: expectedInput ?? (malformed ? deltas[0] : 'text(1)') };
+    if (argumentCompletion !== undefined) {
+      expect(frames.find(frame => frame.type === 'response.custom_tool_call_input.done')).toMatchObject({ input: restored.input });
+    }
+    if (doneArguments !== null) {
+      expect(frames.find(frame => frame.type === 'response.output_item.done').item).toEqual(restored);
+    }
+    expect(frames.at(-1).response.output).toEqual([{ ...ordinary, arguments: '{"count":3}' }, restored]);
+    expect(logger.warn).toHaveBeenCalledTimes(malformed ? 1 : 0);
+    if (malformed) expect(logger.warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ shape: expectedInput ? 'missing-input' : 'non-string-input' }));
   });
 
   it('keeps native GPT namespaces and no-op response bodies unchanged', () => {

@@ -50,7 +50,10 @@ export function createCodexResponsesCompatibilityAdapter(options: ResponsesCusto
             preserveReasoningContentModels: Array.isArray(profile.preserveReasoningContentModels) ? profile.preserveReasoningContentModels.filter((value): value is string => typeof value === 'string') : undefined,
           }, route!.model),
         } : {};
-        const tools = upstream.adaptRequest(code, requestId, overrides) ?? code;
+        const tools = upstream.adaptRequest(code, requestId, {
+          ...overrides,
+          rawFunctionArgumentNames: codeMode.adaptedFunctionNames(requestId),
+        }) ?? code;
         return tools === body ? null : tools;
       } catch (error) {
         codeMode.releaseResponse(requestId);
