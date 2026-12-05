@@ -20,6 +20,12 @@ import { randomUUID } from 'node:crypto';
 import { mcpAppSchemePrivilege, registerMcpAppProtocol } from './mcp-apps/sandboxProtocol.js';
 import { listWorktreeRecycleStatus, controlWorktreeRecycle } from './worktree/recycleControls';
 import { registerFilePeerIpc } from './device-link/filePeer';
+import {
+  getResumableFileTransferRemoteHandler,
+  registerClipboardTransferFiles,
+  registerResumableFileTransferIpc,
+  revokeClipboardTransferLease,
+} from './device-link/resumableFileTransfer.desktop';
 import { registerTaskMigrationIpc } from './task-migration/service';
 import { registerSetupMigration } from './setup-migration/register';
 import { registerLoginItemIpc } from './login-item-ipc.js';
@@ -765,6 +771,7 @@ import {
   syncControlledOverlay,
   requestRemoteDesktop,
   setAwayCaptureExcludedWindows,
+  setRemoteDesktopClipboardFileTransferPort,
   startLinuxAwayCover,
 } from './remote-desktop';
 import { registerLocalNetworkIpc } from './local-network/index.js';
@@ -871,6 +878,7 @@ import {
   setSessionsSubscribedListener,
   setAgentNetSwitchRemoteHandler,
   setPeerAppUpdateRemoteHandler,
+  setResumableFileTransferRemoteHandler,
   getCloudPrivateInvokeHandler,
   getProviderGroupRemoteHandler,
 } from './device-link/dispatch.desktop';
@@ -12211,6 +12219,29 @@ app.on('ready', async () => {
   registerProviderGroupRemoteHandler({ onGroupChanged: () => providerGroupReshare.kick('group') });
   registerProviderGroupReshare();
   registerFilePeerIpc();
+  setResumableFileTransferRemoteHandler(getResumableFileTransferRemoteHandler());
+  setRemoteDesktopClipboardFileTransferPort({
+    registerFiles: registerClipboardTransferFiles,
+    revokeLease: revokeClipboardTransferLease,
+  });
+  const stopResumableFileTransfer = registerResumableFileTransferIpc({
+    resolveSenderScope: (sender) => {
+      const viewer = remoteDesktopViewerWindows.resolveFileTransferSender(sender);
+      if (viewer.kind === 'viewer') return { kind: 'viewer', deviceId: viewer.deviceId };
+      if (viewer.kind === 'viewer-unbound') return { kind: 'denied' };
+      const isAppWindow = isResourceUsageOpenSender({
+        sender,
+        mainWindow: mainWindowRef,
+        senderWindow: BrowserWindow.fromWebContents(sender),
+        isSecondaryAppWindow,
+      });
+      return isAppWindow ? { kind: 'main' } : { kind: 'denied' };
+    },
+  });
+  app.once('will-quit', () => {
+    setRemoteDesktopClipboardFileTransferPort(null);
+    stopResumableFileTransfer();
+  });
   registerLocalNetworkIpc();
   registerRemoteDesktopIpc(
     isGlobalVoiceInputOverlaySender,

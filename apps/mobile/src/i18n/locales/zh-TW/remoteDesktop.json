@@ -219,5 +219,23 @@
   "keySpace": "空白鍵",
   "lockOnExitHintPrivacy": "退出遠端桌面後蓋上隱私畫面，AI 可以繼續工作；有人碰電腦就會鎖定。",
   "lockedEnablePrivacyHint": "想讓 AI 在你離開時繼續使用這台電腦，可以在它的「設定 → 通用 → 離開電腦時」中開啟隱私畫面。",
-  "protectingOnExit": "正在蓋上隱私畫面…"
+  "protectingOnExit": "正在蓋上隱私畫面…",
+  "fileTransferTitle": "檔案傳輸",
+  "fileTransferSend": "傳送檔案",
+  "fileTransferClear": "清除已完成",
+  "fileTransferEmpty": "可向這台電腦傳送檔案，或在電腦上複製檔案後傳到手機。",
+  "fileTransferUnnamed": "未命名檔案",
+  "fileTransferPause": "暫停",
+  "fileTransferResume": "繼續",
+  "fileTransferCancel": "取消",
+  "fileTransferShare": "分享檔案",
+  "fileTransferState": {
+    "pending": "準備中…",
+    "active": "傳輸中…",
+    "paused": "已暫停",
+    "verifying": "校驗中…",
+    "completed": "已完成",
+    "failed": "失敗",
+    "cancelled": "已取消"
+  }
 }

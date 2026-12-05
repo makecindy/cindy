@@ -26,6 +26,10 @@
  */
 import { SESSION_DELETE_STATUS_CHANNEL } from './sessionDeletion.js';
 import { FILE_PEER_CHANNEL } from './filePeer.js';
+import {
+  RESUMABLE_FILE_TRANSFER_CHANNEL,
+  RESUMABLE_FILE_TRANSFER_TIMEOUT_MS,
+} from './resumableFileTransfer.js';
 import { MACHINE_STATUS_CHANNEL } from './machineStatus.js';
 import { AGENT_NET_SWITCH_CHANNEL, AGENT_NET_SWITCH_TIMEOUT_MS } from './agentNetSwitch.js';
 import { SSH_ACCESS_CHANNEL } from './sshAccess.js';
@@ -916,6 +920,9 @@ export const REMOTE_INVOKE_ALLOWLIST: ReadonlySet<string> = new Set([
   // Dedicated Host-only OAuth transaction. Args/replies are never forwarded to Renderer.
   'device-link:plugin-oauth:v3',
   'device-link:remote-desktop:v1',
+  // Same-account bidirectional resumable chunked file transfer. Shared-task guests and
+  // provider-share invitees are explicitly refused by dispatch.
+  RESUMABLE_FILE_TRANSFER_CHANNEL,
   ...CORE_INVOKE_CHANNELS,
   ...EXTENDED_INVOKE_CHANNELS,
 ]);
@@ -1114,6 +1121,7 @@ export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
   [AGENT_NET_SWITCH_CHANNEL]: AGENT_NET_SWITCH_TIMEOUT_MS,
   [PEER_APP_UPDATE_CHANNEL]: PEER_APP_UPDATE_TIMEOUT_MS,
   [DEVICE_REMOTE_SETTINGS_CHANNEL]: DEVICE_REMOTE_SETTINGS_TIMEOUT_MS,
+  [RESUMABLE_FILE_TRANSFER_CHANNEL]: RESUMABLE_FILE_TRANSFER_TIMEOUT_MS,
   [WOL_WAKE_CHANNEL]: WOL_WAKE_TIMEOUT_MS,
   // listing tier 轻量 DB 读:毫秒级查询,12s 仍等不到只能是链路问题,快速失败喂给熔断器。
   // 12s 同时覆盖被控端冷启动 DB 迁移的常见时长(那类失败是快速返回的 DbClient not ready,

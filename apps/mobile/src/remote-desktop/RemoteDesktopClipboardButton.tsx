@@ -23,11 +23,13 @@ export function RemoteDesktopClipboardButton({
   supported,
   transfer,
   tint,
+  onOpenFileTransfer,
 }: {
   tint?: string;
   enabled: boolean;
   supported: boolean;
   transfer(action: "copy" | "paste"): Promise<void>;
+  onOpenFileTransfer?(): void;
 }) {
   const { t } = useTranslation();
   const { colors } = useTheme();
@@ -53,6 +55,10 @@ export function RemoteDesktopClipboardButton({
     return () => clearTimeout(timer);
   }, [done]);
   const run = async (action: string) => {
+    if (action === "files") {
+      if (enabled) onOpenFileTransfer?.();
+      return;
+    }
     if (
       !enabled ||
       pending.current ||
@@ -121,6 +127,16 @@ export function RemoteDesktopClipboardButton({
       image: "doc.on.clipboard",
       disabled: !enabled || busy,
     },
+    ...(onOpenFileTransfer
+      ? [
+          {
+            id: "files",
+            title: t("remoteDesktop.fileTransferTitle"),
+            image: "arrow.up.arrow.down.circle",
+            disabled: !enabled,
+          },
+        ]
+      : []),
   ];
   return (
     <>

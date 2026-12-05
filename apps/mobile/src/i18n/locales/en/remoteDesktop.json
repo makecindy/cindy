@@ -219,5 +219,23 @@
   "keySpace": "Space",
   "lockOnExitHintPrivacy": "Shows the privacy screen when you exit, so AI can keep working; touching the computer locks it.",
   "lockedEnablePrivacyHint": "To let AI keep using this computer while you're away, turn on the privacy screen in its Settings → General → When You're Away.",
-  "protectingOnExit": "Showing the privacy screen…"
+  "protectingOnExit": "Showing the privacy screen…",
+  "fileTransferTitle": "File transfer",
+  "fileTransferSend": "Send file",
+  "fileTransferClear": "Clear finished",
+  "fileTransferEmpty": "Send files to this computer or copy files on the computer to transfer them here.",
+  "fileTransferUnnamed": "Unnamed file",
+  "fileTransferPause": "Pause",
+  "fileTransferResume": "Resume",
+  "fileTransferCancel": "Cancel",
+  "fileTransferShare": "Share file",
+  "fileTransferState": {
+    "pending": "Preparing…",
+    "active": "Transferring…",
+    "paused": "Paused",
+    "verifying": "Verifying…",
+    "completed": "Completed",
+    "failed": "Failed",
+    "cancelled": "Cancelled"
+  }
 }

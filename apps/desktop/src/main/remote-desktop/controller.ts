@@ -279,8 +279,15 @@ export interface DesktopControllerDeps {
     action: 'copy' | 'paste',
     content: RemoteClipboardContent | undefined,
     isCurrent: () => boolean,
-    options?: { sync?: boolean; version?: string },
+    options?: {
+      sync?: boolean;
+      version?: string;
+      acceptFiles?: boolean;
+      peer?: string;
+      lease?: string;
+    },
   ): Promise<RemoteClipboardContent | { version: string } | void>;
+  revokeClipboardLease?(lease: string): void;
   clipboardVersion?(): Promise<string>;
   stopClipboardVersion?(): void;
   privacyScreen?(enabled: boolean, isCurrent: () => boolean): Promise<void>;
@@ -627,7 +634,10 @@ export class RemoteDesktopController {
       void pending.catch(() => log.warn('Screen lock failed while ending remote desktop'));
       return pending;
     }
-    if (this.active) this.lastEnded = { peer: this.active.peer, lease: this.active.lease };
+    if (this.active) {
+      this.lastEnded = { peer: this.active.peer, lease: this.active.lease };
+      this.deps.revokeClipboardLease?.(this.active.lease);
+    }
     this.clipboardTransfer.reset();
     this.controlGeneration++;
     const restoring = this.clearSafety().catch(() =>
@@ -1637,7 +1647,12 @@ export class RemoteDesktopController {
             const result = await this.clipboardTransfer.handle(
               request,
               isCurrent,
-              this.deps.clipboardContent!,
+              (action, content, current, opts) =>
+                this.deps.clipboardContent!(action, content, current, {
+                  ...opts,
+                  peer,
+                  lease: active.lease,
+                }),
             );
             if (!isCurrent()) {
               this.clipboardTransfer.reset();

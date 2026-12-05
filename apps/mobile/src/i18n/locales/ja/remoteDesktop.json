@@ -219,5 +219,23 @@
   "keySpace": "スペース",
   "lockOnExitHintPrivacy": "終了時にプライバシースクリーンを表示し、AI は作業を続けられます。パソコンに触れるとロックされます。",
   "lockedEnablePrivacyHint": "離席中もこのパソコンを AI に使わせるには、このパソコンの「設定 → 一般 → 離席中」でプライバシースクリーンをオンにしてください。",
-  "protectingOnExit": "プライバシースクリーンを表示しています…"
+  "protectingOnExit": "プライバシースクリーンを表示しています…",
+  "fileTransferTitle": "ファイル転送",
+  "fileTransferSend": "ファイルを送信",
+  "fileTransferClear": "完了済みを消去",
+  "fileTransferEmpty": "このコンピュータへファイルを送信するか、コンピュータ側でコピーしたファイルを受け取れます。",
+  "fileTransferUnnamed": "名称未設定ファイル",
+  "fileTransferPause": "一時停止",
+  "fileTransferResume": "再開",
+  "fileTransferCancel": "キャンセル",
+  "fileTransferShare": "ファイルを共有",
+  "fileTransferState": {
+    "pending": "準備中…",
+    "active": "転送中…",
+    "paused": "一時停止中",
+    "verifying": "検証中…",
+    "completed": "完了",
+    "failed": "失敗",
+    "cancelled": "キャンセル済み"
+  }
 }

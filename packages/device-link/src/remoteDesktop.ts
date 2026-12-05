@@ -281,6 +281,8 @@ export interface RemoteDesktopCapabilities {
   clipboardSync?: boolean;
   /** Bounded single-message clipboard payloads, with legacy chunk fallback. */
   clipboardInline?: boolean;
+  /** Supports negotiating copied file references into resumable cross-device transfers. */
+  clipboardFiles?: boolean;
   privacyScreen?: boolean;
   hostMute?: boolean;
   /**

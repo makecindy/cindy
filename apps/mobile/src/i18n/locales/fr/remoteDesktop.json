@@ -220,5 +220,23 @@
   "keySpace": "Espace",
   "lockOnExitHintPrivacy": "Affiche l'écran de confidentialité à la sortie pour que l'IA continue de travailler ; toucher l'ordinateur le verrouille.",
   "lockedEnablePrivacyHint": "Pour que l'IA continue d'utiliser cet ordinateur en votre absence, activez l'écran de confidentialité dans ses Paramètres → Général → En votre absence.",
-  "protectingOnExit": "Affichage de l'écran de confidentialité…"
+  "protectingOnExit": "Affichage de l'écran de confidentialité…",
+  "fileTransferTitle": "Transfert de fichiers",
+  "fileTransferSend": "Envoyer un fichier",
+  "fileTransferClear": "Effacer les terminés",
+  "fileTransferEmpty": "Envoyez des fichiers vers cet ordinateur ou copiez-en sur l'ordinateur pour les transférer ici.",
+  "fileTransferUnnamed": "Fichier sans nom",
+  "fileTransferPause": "Mettre en pause",
+  "fileTransferResume": "Reprendre",
+  "fileTransferCancel": "Annuler",
+  "fileTransferShare": "Partager le fichier",
+  "fileTransferState": {
+    "pending": "Préparation…",
+    "active": "Transfert…",
+    "paused": "En pause",
+    "verifying": "Vérification…",
+    "completed": "Terminé",
+    "failed": "Échec",
+    "cancelled": "Annulé"
+  }
 }

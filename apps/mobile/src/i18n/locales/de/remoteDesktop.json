@@ -219,5 +219,23 @@
   "keySpace": "Leertaste",
   "lockOnExitHintPrivacy": "Zeigt beim Beenden den Sichtschutz, damit die KI weiterarbeiten kann; eine Berührung am Computer sperrt ihn.",
   "lockedEnablePrivacyHint": "Damit die KI diesen Computer weiter nutzen kann, während du weg bist, aktiviere auf ihm den Sichtschutz unter Einstellungen → Allgemein → Wenn du weg bist.",
-  "protectingOnExit": "Sichtschutz wird angezeigt…"
+  "protectingOnExit": "Sichtschutz wird angezeigt…",
+  "fileTransferTitle": "Dateiübertragung",
+  "fileTransferSend": "Datei senden",
+  "fileTransferClear": "Abgeschlossene leeren",
+  "fileTransferEmpty": "Senden Sie Dateien an diesen Computer oder kopieren Sie dort Dateien zur Übertragung.",
+  "fileTransferUnnamed": "Unbenannte Datei",
+  "fileTransferPause": "Pausieren",
+  "fileTransferResume": "Fortsetzen",
+  "fileTransferCancel": "Abbrechen",
+  "fileTransferShare": "Datei teilen",
+  "fileTransferState": {
+    "pending": "Wird vorbereitet…",
+    "active": "Wird übertragen…",
+    "paused": "Pausiert",
+    "verifying": "Wird geprüft…",
+    "completed": "Abgeschlossen",
+    "failed": "Fehlgeschlagen",
+    "cancelled": "Abgebrochen"
+  }
 }

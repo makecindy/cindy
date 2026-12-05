@@ -414,6 +414,40 @@ it('discovers the shared files service and validates its opaque directory reques
   } finally { await server.close(); }
 });
 
+it('registers transfer_file_between_devices in files category and discovers devices.file-transfer', async () => {
+  const execute = vi.fn(async () => ({ ok: true as const, transfers: [] }));
+  const server = createXdtHelperMcpServer(
+    { fileTransfer: { execute } },
+    { sessionId: 'sess-1', agentKind: 'codex', workingDir: '/tmp/work' },
+  );
+  try {
+    expect(server.hostTools.describe('transfer_file_between_devices')).toMatchObject({ category: 'files' });
+    const discovery = parsePayload(
+      await server.hostTools.call('get_capabilities', { scope: 'control', key: 'devices.file-transfer' }),
+    );
+    expect(discovery).toMatchObject({
+      ok: true,
+      control: {
+        key: 'devices.file-transfer',
+        operations: expect.arrayContaining([
+          expect.objectContaining({ name: 'transfer_file_between_devices' }),
+        ]),
+      },
+    });
+    expect(
+      parsePayload(
+        await server.hostTools.call('transfer_file_between_devices', {
+          action: 'list',
+          device_id: 'peer-1',
+        }),
+      ),
+    ).toMatchObject({ ok: true, transfers: [] });
+    expect(execute).toHaveBeenCalledOnce();
+  } finally {
+    await server.close();
+  }
+});
+
 // §27 unit: provider selection and explicit snapshot sharing must use the same
 // public registry. Existing directory tests do not cover storage providers.
 it('discovers storage providers through the public tool and rejects undeclared request shapes', async () => {
