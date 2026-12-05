@@ -48,6 +48,9 @@ function TurnChangeFileRow({
   const [sourcePreviewOpen, setSourcePreviewOpen] = useState(false);
   const sessionFileContext = useChatSessionFile();
   const absolutePath = resolveToolFilePath(file.path, cwd);
+  const separator = Math.max(file.path.lastIndexOf('/'), file.path.lastIndexOf('\\'));
+  const directory = separator >= 0 ? file.path.slice(0, separator) : '';
+  const fileName = file.path.slice(separator >= 0 ? separator : 0);
   const htmlWithSession = isHtmlFilePath(absolutePath) ? sessionId : undefined;
   const contextMenu = useFileChipContextMenu({
     fileName: absolutePath,
@@ -75,8 +78,9 @@ function TurnChangeFileRow({
         className="flex h-9 w-full items-center gap-2 rounded-lg px-2 text-left transition-colors hover:bg-[var(--surface-hover)]"
       >
         <FileTypeIcon name={file.path} size={15} className="shrink-0 text-[var(--text-secondary)]" />
-        <span className="min-w-0 flex-1 truncate text-13 text-[var(--text-primary)]">
-          {file.path}
+        <span className="flex min-w-0 flex-1 text-13 text-[var(--text-primary)]">
+          {directory && <span className="min-w-0 truncate">{directory}</span>}
+          <span className="max-w-full shrink-0 truncate">{fileName}</span>
         </span>
         <span className="shrink-0 whitespace-nowrap text-12 tabular-nums">
           {file.additions > 0 && (
