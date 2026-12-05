@@ -833,7 +833,8 @@ describe('Agent Island display state', () => {
       type: 'error',
       source: 'codex',
       data: {
-        message: 'Reconnecting... 2/5',
+        message: 'Reconnecting... 2/5 (401 Missing bearer)',
+        errorStatus: 401,
         isTerminal: false,
         willRetry: true,
       },
@@ -842,6 +843,13 @@ describe('Agent Island display state', () => {
       detail: '（2/5）正在重连…',
       compactDetail: '（2/5）正在重连…',
     });
+
+    applyAgentIslandEvent(state, { sessionId: 's1' }, {
+      type: 'error',
+      source: 'codex',
+      data: { message: '401 Missing bearer', errorStatus: 401, willRetry: true, retryAttempt: 3, maxRetries: 5 },
+    }, start + 260);
+    expect(state.sessions.get('s1')?.reconnectStatus).toBeNull();
 
     applyAgentIslandEvent(state, { sessionId: 's1' }, {
       type: 'error',

@@ -3613,14 +3613,16 @@ function formatReconnectStatus(template: string, attempt: number, maxAttempts: n
 
 function formatIslandRetryStatus(state: AgentIslandState, data: ReturnType<typeof asRecord>): string | null {
   const message = typeof data?.message === 'string' ? data.message : '';
-  const reason = typeof data?.reason === 'string' ? data.reason : undefined;
-  const retry = readModelRequestRetry(data);
-  if (!retry && data?.willRetry === true) return null;
-  const counts = modelRetryCounts(retry?.attempt, retry?.maxAttempts);
+  // The active-turn guard already admitted this non-terminal event. Keep
+  // the explicit transport marker even if its last diagnostic was a 401.
   const reconnect = parseReconnectAttemptMessage(message);
   if (reconnect) {
     return formatReconnectStatus(state.strings.networkReconnecting, reconnect.attempt, reconnect.maxAttempts);
   }
+  const reason = typeof data?.reason === 'string' ? data.reason : undefined;
+  const retry = readModelRequestRetry(data);
+  if (!retry && data?.willRetry === true) return null;
+  const counts = modelRetryCounts(retry?.attempt, retry?.maxAttempts);
   const rateLimit = parseTerminalRateLimitRetryProgress(message, reason)
     ?? (reason === TERMINAL_RATE_LIMIT_RETRY_REASON ? counts : null);
   if (rateLimit) return formatReconnectStatus(state.retryStrings.rateLimit, rateLimit.attempt, rateLimit.maxAttempts);
