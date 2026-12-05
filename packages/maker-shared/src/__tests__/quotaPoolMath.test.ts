@@ -15,8 +15,10 @@ import { describe, expect, it } from 'vitest';
 import {
   CAPACITY_FIVE_HOUR_POOL_KEY,
   CAPACITY_WEEKLY_POOL_KEY,
+  capacityGroupPoolKey,
   computeCapacityEstimate,
   computeWeightedEffectiveTokens,
+  normalizeCapacityPlanTier,
   observeCapacityQuota,
   recordCapacityTurn,
   resolveMemberCapacityWeights,
@@ -396,6 +398,64 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
       readyEst({ poolKey: '5h', windowMinutes: 300, fullUsd: 180, sampleCount: 9_999 }),
     ]);
     expect(kept?.map((entry) => [entry.poolKey, entry.fullUsd, entry.sampleCount])).toEqual([['5h', 180, 24]]);
+  });
+
+  it('reads the plugin plan table for every provider id of a plugin engine', () => {
+    // Review 2026-12-05: only Antigravity ids were recognized. Any other engine arrives as
+    // `acp-plugin:<plugin>:<engine>` and fell to the generic table (Pro = 120 a week, not 600).
+    const engine = 'acp-plugin:_root__cindy-cursor-acp:cursor';
+    const family = 'plugin:_root__cindy-cursor-acp:cursor';
+    for (const id of [engine, `${engine}~a1b2c3d4`, `${engine}@anthropic`, `${engine}~a1b2c3d4@anthropic`, family]) {
+      expect(normalizeCapacityPlanTier(id, 'Pro')).toEqual({ family, tierKey: 'pro', multiplier: 1, defaultWeeklyUsd: 600 });
+    }
+    expect(normalizeCapacityPlanTier('acp-plugin:someone:agy~a1b2c3d4', 'Ultra')).toMatchObject({ family: 'plugin:agy', defaultWeeklyUsd: 1200 });
+
+    // Uncalibrated, it weighs its plan beside a calibrated account.
+    const shares = (members: Parameters<typeof resolveMemberCapacityWeights>[0]) =>
+      resolveMemberCapacityWeights(members).map((member) => [Math.round(member.share * 100), member.source]);
+    expect(shares([
+      { id: 'calibrated', family: 'claude', plan: 'Max 20x', estimate: readyEst({ fullUsd: 600 }) },
+      { id: 'engine', family: engine, plan: 'Pro' },
+    ])).toEqual([[50, 'calibrated'], [50, 'plan-prior']]);
+    // An account taken out of the engine is the same engine: it borrows its sibling's calibration.
+    expect(shares([
+      { id: 'own', family: engine, plan: 'Pro', estimate: readyEst({ fullUsd: 900 }) },
+      { id: 'taken-out', family: `${engine}~a1b2c3d4`, plan: 'Pro' },
+    ])).toEqual([[50, 'calibrated'], [50, 'tier-calibrated']]);
+  });
+
+  it('looks a plugin estimate up under the key it was stored under', () => {
+    const model = { id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5' };
+    const week = (label: string, remainingPercent: number, days: number) =>
+      ({ label, remainingPercent, resetsAt: NOW + days * DAY, windowMinutes: 10_080 });
+    const estimatesOf = (windows: object[], capacity: SubscriptionCapacityEstimate[], ref?: typeof model) => {
+      const state = extractAccountQuotaState({ usage: { plugin: { windows } } as never, capacity, model: ref }, NOW);
+      return [state?.primaryEstimate ?? null, state?.shortEstimate ?? null];
+    };
+    const weekly = readyEst({ fullUsd: 300 });
+    const short = readyEst({ poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, windowMinutes: 300, fullUsd: 30 });
+    const claude = readyEst({ poolKey: capacityGroupPoolKey('Claude'), fullUsd: 100 });
+    const gemini = readyEst({ poolKey: capacityGroupPoolKey('Gemini'), fullUsd: 900 });
+
+    // Review 2026-12-05: windows naming one group are estimated as one pool (`weekly`, `5h`). A
+    // routed model looked for `pool:claude` and lost both estimates; the unfiltered view kept them.
+    const oneGroup = [week('Claude · weekly', 60, 3), { label: 'Claude · 5h', remainingPercent: 40, resetsAt: NOW + 2 * HOUR, windowMinutes: 300 }];
+    expect(estimatesOf(oneGroup, [weekly, short])).toEqual([weekly, short]);
+    expect(estimatesOf(oneGroup, [weekly, short], model)).toEqual([weekly, short]);
+    expect(estimatesOf([...oneGroup, week('monthly', 90, 20)], [weekly, short], model)).toEqual([weekly, short]);
+
+    // Several groups: a reading uses its own group's estimate and never borrows another's. Read
+    // as a whole, the account uses the group whose cycle governs it, not the first one calibrated.
+    const twoGroups = [week('Gemini · weekly', 80, 3), week('Claude · weekly', 30, 2)];
+    expect(estimatesOf(twoGroups, [gemini, claude], model)).toEqual([claude, null]);
+    expect(estimatesOf(twoGroups, [gemini], model)).toEqual([null, null]);
+    expect(estimatesOf(twoGroups, [gemini, claude])).toEqual([claude, null]);
+
+    // Several groups beside a window naming none: the one estimate is taken off one window. It
+    // stands for the account read as a whole and for no single group.
+    const mixed = [...twoGroups, week('monthly', 90, 20)];
+    expect(estimatesOf(mixed, [weekly], model)).toEqual([null, null]);
+    expect(estimatesOf(mixed, [weekly])).toEqual([weekly, null]);
   });
 
   it('prevents unknown-tier accounts from collapsing to weight=1 beside calibrated peers', () => {

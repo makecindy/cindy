@@ -119,6 +119,84 @@ describe('menubar snapshot capacity presentation', () => {
     expect(view.routing?.nodes['m:team']?.headlineExpiringPercent).toBe(8);
   });
 
+  it('counts in the pie exactly the quota the use-freely list shows', () => {
+    // Review 2026-12-05: the list keeps each account once, by its soonest refill, while the pie
+    // also added that account's other model pool: one entry listed, two counted (26 here).
+    const claude = { id: 'claude', name: 'Claude' };
+    const gemini = { id: 'gemini', name: 'Gemini' };
+    const engine: MenubarSubscriptionInput = {
+      kind: 'subscription', id: 'engine', providerId: 'engine', family: 'plugin', brand: 'Engine', logoSvg: '',
+      accountKeys: ['verified-engine'], account: null, plan: null,
+      credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW,
+      windows: [
+        { kind: 'week', label: 'Claude · Weekly', models: ['claude'], usedPercent: 20, resetsAtMs: NOW + 6 * 3_600_000, windowMinutes: 10_080 },
+        { kind: 'session', label: 'Claude · 5h', models: ['claude'], usedPercent: 5, resetsAtMs: RESET_5H, windowMinutes: 300 },
+        { kind: 'week', label: 'Gemini · Weekly', models: ['gemini'], usedPercent: 40, resetsAtMs: NOW + 10 * 3_600_000, windowMinutes: 10_080 },
+      ],
+      capacity: [readyEstimate({ poolKey: capacityGroupPoolKey('Claude'), fullUsd: 100 }), readyEstimate({ poolKey: capacityGroupPoolKey('Gemini'), fullUsd: 300 })],
+    };
+    const other: MenubarSubscriptionInput = {
+      ...engine, id: 'other', providerId: 'other', family: 'claude', accountKeys: ['verified-other'],
+      windows: [{ kind: 'week', usedPercent: 30, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 }],
+      capacity: [readyEstimate({ fullUsd: 600 })],
+    };
+    const view = buildMenubarView({ ...makeInput([engine, other]), routes: [{
+      kind: 'custom', id: 'daily', name: 'Daily', sources: [
+        { model: claude, name: 'Claude', logoSvg: '', members: [{ providerId: 'engine', name: 'Engine', logoSvg: '', models: [claude] }] },
+        { model: gemini, name: 'Gemini', logoSvg: '', members: [
+          { providerId: 'engine', name: 'Engine', logoSvg: '', models: [gemini] },
+          { providerId: 'other', name: 'Other', logoSvg: '' },
+        ] },
+      ],
+    }] });
+    // Both pools refill within the day; the account is listed once, by the one that refills first:
+    // 80% of the Claude pool, a tenth of the route.
+    const invitation = {
+      headlineExpiringPercent: 8,
+      headlineExpiringBadge: 'routing.expiringBadge(count=1,n=1)',
+      expiringItems: [{ detailId: 'engine', detailGroupId: 'claude', resetsAtMs: NOW + 6 * 3_600_000 }],
+    };
+    expect(view.routing?.nodes['r:daily']).toMatchObject({ ...invitation, cell: { expiringPercent: 8 } });
+    expect(view.routing?.scopes.find((scope) => scope.id === 'routes')).toMatchObject(invitation);
+    // The other pool is not lost: the account's own page invites to each pool on its own.
+    expect(view.details.engine?.groups?.map((group) => [group.id, group.expiringPercent])).toEqual([['claude', 80], ['gemini', 60]]);
+  });
+
+  it.each(['a model row', 'the whole account'])('reads the one estimate of an account whose windows name one group (%s)', (shape) => {
+    // Review 2026-12-05: such an account is estimated as one pool (`weekly`), but the reading
+    // looked for `pool:claude`, found nothing and weighed the account like its neighbour (60 here).
+    const claude = { id: 'claude', name: 'Claude' };
+    const engine: MenubarSubscriptionInput = {
+      kind: 'subscription', id: 'engine', providerId: 'engine', family: 'plugin', brand: 'Engine', logoSvg: '',
+      account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null, updatedAtMs: NOW,
+      windows: [
+        { kind: 'week', label: 'Claude · Weekly', models: ['claude'], usedPercent: 80, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 },
+        { kind: 'session', label: 'Claude · 5h', models: ['claude'], usedPercent: 10, resetsAtMs: RESET_5H, windowMinutes: 300 },
+      ],
+      capacity: [readyEstimate({ fullUsd: 400 })],
+    };
+    const other: MenubarSubscriptionInput = {
+      ...engine, id: 'other', providerId: 'other', family: 'claude',
+      windows: [{ kind: 'week', usedPercent: 0, resetsAtMs: RESET_WEEK, windowMinutes: 10_080 }],
+      capacity: [readyEstimate({ fullUsd: 100 })],
+    };
+    const view = buildMenubarView({ ...makeInput([engine, other]), routes: [shape === 'a model row' ? {
+      kind: 'custom', id: 'daily', name: 'Daily', sources: [{
+        model: claude, name: 'Claude', logoSvg: '', members: [
+          { providerId: 'engine', name: 'Engine', logoSvg: '', models: [claude] },
+          { providerId: 'other', name: 'Other', logoSvg: '' },
+        ],
+      }],
+    } : {
+      kind: 'merged', id: 'daily', name: 'Daily', members: [
+        { providerId: 'engine', name: 'Engine', logoSvg: '' },
+        { providerId: 'other', name: 'Other', logoSvg: '' },
+      ],
+    }] });
+    // 20% of 400 and 100% of 100, over 500.
+    expect(view.routing?.nodes[shape === 'a model row' ? 'r:daily' : 'm:daily']?.cell.value).toBe('36');
+  });
+
   it('weights a routed model with its capacity group instead of the first calibrated group', () => {
     const plugin: MenubarSubscriptionInput = {
       kind: 'subscription', id: 'engine', providerId: 'engine', family: 'plugin', brand: 'Engine', logoSvg: '',

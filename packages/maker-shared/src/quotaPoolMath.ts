@@ -25,6 +25,7 @@
 import { matchCodexBucketForModel } from './codexUsageBuckets.js';
 import {
   effectivePluginWindowMinutes,
+  parsePluginQuotaWindowLabel,
   selectPluginWindowsForModel,
   type PluginQuotaModelRef,
   type PluginQuotaWindow,
@@ -32,6 +33,8 @@ import {
 import {
   CAPACITY_FIVE_HOUR_POOL_KEY,
   capacityGroupPoolKey,
+  capacityIsOnePool,
+  capacityIsPerQuotaGroup,
   capacityShortPoolKey,
   isShortCapacityPoolKey,
   primaryCapacityEstimates,
@@ -169,6 +172,11 @@ export interface QuotaPoolMemberInput {
   windowMinutes?: number | null;
   /** Local or synced capacity estimates for this account. */
   capacity?: readonly SubscriptionCapacityEstimate[] | null;
+  /**
+   * With `windows`: the quota group whose estimate this member reads. Leave empty for an account
+   * that is one pool (`capacityIsOnePool`), whatever its windows are called. With `usage` it is
+   * worked out from the usage itself.
+   */
   capacityGroupName?: string | null;
   /** Model filter when evaluating a model-scoped route or model row. */
   model?: PluginQuotaModelRef | null;
@@ -324,14 +332,20 @@ function extractWindowsFromUsage(
   usage: BalanceAccountUsage,
   nowMs: number,
   model?: PluginQuotaModelRef | null,
-): { windows: QuotaPoolWindow[]; pluginGroupName: string | null } {
+): { windows: QuotaPoolWindow[]; pluginGroupName: string | null; capacityPerGroup: boolean } {
   const reported = usage.plugin?.windows;
   if (reported?.length) {
+    const isLive = (w: PluginQuotaWindow): boolean =>
+      finite(w.remainingPercent) && (w.resetsAt === undefined || w.resetsAt > nowMs);
     const selected = model
       ? selectPluginWindowsForModel(reported, model, nowMs, { strictModelMatch: false, includeExpired: false })
       : { windows: reported, groupName: null };
+    // Read over every live window of the account, as the estimator does, not only the selected ones.
+    const capacityGroups = reported.filter(isLive).map((w) => parsePluginQuotaWindowLabel(w.label).groupName);
+    const capacityPerGroup = capacityIsPerQuotaGroup(capacityGroups);
+    const capacityGroupName = capacityIsOnePool(capacityGroups) ? null : selected.groupName ?? null;
     const live = selected.windows
-      .filter((w) => finite(w.remainingPercent) && (w.resetsAt === undefined || w.resetsAt > nowMs))
+      .filter(isLive)
       .map((w): QuotaPoolWindow => {
         const mins = effectivePluginWindowMinutes(w) ?? WEEK_MINUTES;
         return {
@@ -344,7 +358,7 @@ function extractWindowsFromUsage(
           groupKey: model ? '' : quotaWindowGroupKey(w),
         };
       });
-    return { windows: live, pluginGroupName: selected.groupName ?? null };
+    return { windows: live, pluginGroupName: capacityGroupName, capacityPerGroup };
   }
 
   if (usage.claude) {
@@ -361,7 +375,7 @@ function extractWindowsFromUsage(
       if (sc.resetsAtMs !== null && sc.resetsAtMs <= nowMs) continue;
       out.push({ remainingPercent: clampPercent(100 - sc.utilization), resetsAtMs: sc.resetsAtMs, windowMinutes: WEEK_MINUTES, kind: 'scoped' });
     }
-    return { windows: out, pluginGroupName: null };
+    return { windows: out, pluginGroupName: null, capacityPerGroup: false };
   }
 
   if (usage.codex) {
@@ -380,12 +394,17 @@ function extractWindowsFromUsage(
         kind: mins <= SHORT_WINDOW_MAX_MINUTES ? 'session' : mins >= 6 * 1440 ? 'week' : 'custom',
       });
     }
-    return { windows: out, pluginGroupName: null };
+    return { windows: out, pluginGroupName: null, capacityPerGroup: false };
   }
 
-  return { windows: [], pluginGroupName: null };
+  return { windows: [], pluginGroupName: null, capacityPerGroup: false };
 }
 
+/**
+ * The estimates behind one reading. With a group name, that group's own (`pool:<group>`), never
+ * another group's; without one, the account's. Callers pass no group name for an account that is
+ * one pool (`capacityIsOnePool`).
+ */
 function selectAccountCapacityPair(
   estimates: readonly SubscriptionCapacityEstimate[] | null | undefined,
   pluginGroupName: string | null,
@@ -424,6 +443,7 @@ export function extractAccountQuotaState(
 ): ExtractedAccountQuotaState | null {
   let rawWindows: QuotaPoolWindow[] = [];
   let pluginGroupName = input.capacityGroupName ?? null;
+  let capacityPerGroup = false;
 
   if (input.windows && input.windows.length > 0) {
     rawWindows = input.windows.filter(
@@ -433,6 +453,7 @@ export function extractAccountQuotaState(
     const extracted = extractWindowsFromUsage(input.usage, nowMs, input.model);
     rawWindows = extracted.windows;
     pluginGroupName = extracted.pluginGroupName;
+    capacityPerGroup = extracted.capacityPerGroup;
   } else if (finite(input.remainingPercent)) {
     const resetsAtMs = finite(input.resetsAtMs) && input.resetsAtMs > 0 ? input.resetsAtMs : null;
     if (resetsAtMs !== null && resetsAtMs <= nowMs) return null;
@@ -503,6 +524,11 @@ export function extractAccountQuotaState(
 
   usableNowPercent = Math.min(cycleRemainingPercent, usableNowPercent);
   const lockedByShortPercent = Math.max(0, cycleRemainingPercent - usableNowPercent);
+  // An account estimated per group and read as a whole: the group whose cycle governs the reading,
+  // not whichever group happens to be calibrated first.
+  if (capacityPerGroup && !pluginGroupName && mainWindow.label) {
+    pluginGroupName = parsePluginQuotaWindowLabel(mainWindow.label).groupName;
+  }
   const { primaryEstimate, shortEstimate } = selectAccountCapacityPair(input.capacity, pluginGroupName);
 
   return {

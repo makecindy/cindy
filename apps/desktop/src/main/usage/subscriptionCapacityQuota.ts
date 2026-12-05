@@ -18,6 +18,7 @@ import {
   CAPACITY_FIVE_HOUR_POOL_KEY,
   CAPACITY_WEEKLY_POOL_KEY,
   capacityGroupPoolKey,
+  capacityIsPerQuotaGroup,
   capacityPoolKeyForWindow,
   capacityShortPoolKey,
   compactCapacityPoolLabel,
@@ -418,20 +419,7 @@ function pluginCapacityWindows(
 ): LiveCapacityWindow[] {
   if (raw.length === 0) return [];
 
-  const grouped = new Map<string, { label: string; rows: PluginQuotaWindow[] }>();
-  let allGrouped = true;
-  for (const row of raw) {
-    const parsed = parsePluginQuotaWindowLabel(row.label);
-    if (!parsed.groupName) {
-      allGrouped = false;
-      break;
-    }
-    const label = compactCapacityPoolLabel(parsed.groupName);
-    const poolKey = capacityGroupPoolKey(parsed.groupName);
-    const entry = grouped.get(poolKey);
-    if (entry) entry.rows.push(row);
-    else grouped.set(poolKey, { label, rows: [row] });
-  }
+  const groupNames = raw.map((row) => parsePluginQuotaWindowLabel(row.label).groupName);
 
   const pickMainWindow = (rows: readonly PluginQuotaWindow[]): PluginQuotaWindow => {
     const weekly = rows.find((row) => pluginQuotaWindowKind(row) === 'week');
@@ -452,7 +440,16 @@ function pluginCapacityWindows(
     return null;
   };
 
-  if (allGrouped && grouped.size >= 2) {
+  // Readers look an estimate up with the same test (`capacityIsPerQuotaGroup`): keep them in step.
+  if (capacityIsPerQuotaGroup(groupNames)) {
+    const grouped = new Map<string, { label: string; rows: PluginQuotaWindow[] }>();
+    raw.forEach((row, index) => {
+      const groupName = groupNames[index]!;
+      const poolKey = capacityGroupPoolKey(groupName);
+      const entry = grouped.get(poolKey);
+      if (entry) entry.rows.push(row);
+      else grouped.set(poolKey, { label: compactCapacityPoolLabel(groupName), rows: [row] });
+    });
     const out: LiveCapacityWindow[] = [];
     for (const [poolKey, { label, rows }] of grouped) {
       const main = pickMainWindow(rows);

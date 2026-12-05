@@ -111,8 +111,10 @@ instead of passing to the next one (PR #15360 review).
     pie and the countdown wear the one “use freely” teal (`spare`, `#14B8A6` / `#2DD4BF`), never yellow or red, and the
     copy speaks of quota refilling soon instead of expiring unused. Tapping the pill opens a focused
     “Use freely” (`尽情用`) layer in place with a clickable breadcrumb (`‹ 供应商 › ◔ 尽情用`) and deduplicated accounts sorted
-    soonest-reset first (owner request, 2026-12-04): 1–4 expiring items render as native glass tubes (keeping panel height
-    steady), and 5+ items switch to compact urgency-sorted rows so names and model pools stay readable. Tapping any expiring
+    soonest-reset first (owner request, 2026-12-04; an account whose model pools reset separately is listed once, by the
+    pool that refills first, and the pill's count and pie read exactly the listed entries): 1–4 expiring items render as
+    native glass tubes (keeping panel height steady), and 5+ items switch to compact urgency-sorted rows so names and
+    model pools stay readable. Tapping any expiring
     item opens its account detail page (automatically preselecting the expiring model pool when grouped) and pressing back
     returns to the expiring layer so multiple expiring items can be checked in turn (`Esc` / `⌘[` exits the layer).
     The invitation holds all the way down that path (owner question “点进去之后呢”, 2026-12-05): inside the layer the

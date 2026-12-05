@@ -215,6 +215,7 @@ export interface MenubarAlertTube {
 interface ExpiringLeaf {
   /** Account identity key so one account reached through several branches only counts once. */
   key: string;
+  /** The pool member this invitation was read from; that member's capacity share weighs it. */
   poolKey: string;
   /** Display name for fallback matching in `summarizePoolExpiring`. */
   name: string;
@@ -285,6 +286,15 @@ function locationOf(source: MenubarSourceInput): string | undefined {
 
 function accountKeyOf(source: MenubarSourceInput): string {
   return source.kind === 'subscription' ? source.accountKeys?.[0] ?? source.id : source.id;
+}
+
+/**
+ * The "use freely" entries of one layer: each account once, by whichever of its quotas refills
+ * soonest (its detail page invites to every model pool on its own). The list, its badge count and
+ * its pool percent all read this one set, so the pie never counts quota the list does not show.
+ */
+function invitationsOf(leaves: readonly ExpiringLeaf[]): ExpiringLeaf[] {
+  return earliestExpiringPerAccount(leaves).sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
 }
 
 function matches(source: MenubarSourceInput, member: MenubarRouteMemberInput): boolean {
@@ -418,17 +428,8 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
     for (const child of children) for (const accountId of child.accountIds) accountIds.add(accountId);
     const accountCount = accountIds.size > 1 ? accountIds.size : undefined;
     const expiringBuckets = children.flatMap((child) => child.expiring);
-    const uniqueExpiring = earliestExpiringPerAccount(expiringBuckets)
-      .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
-    const expiringSummary = uniqueExpiring.length > 0
-      ? summarizePoolExpiring(
-          earliestExpiringPerAccount(
-            expiringBuckets.map((leaf) => ({ ...leaf, key: leaf.poolKey })),
-          ),
-          pool,
-        )
-      : null;
-    const expiringPercent = expiringSummary?.poolPercent ?? null;
+    const uniqueExpiring = invitationsOf(expiringBuckets);
+    const expiringPercent = summarizePoolExpiring(uniqueExpiring, pool)?.poolPercent ?? null;
     const expiringItems = uniqueExpiring.map((entry) => entry.item);
     const earliestExpiringAtMs = uniqueExpiring.length > 0
       ? Math.min(...uniqueExpiring.map((item) => item.resetsAt))
@@ -705,8 +706,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
   const scope = (id: MenubarRoutingScopeId, label: string, built: Built[]): MenubarRoutingScope => {
     const top = built.filter((item) => (item.value ?? 0) > 0).sort((a, b) => (b.value ?? 0) - (a.value ?? 0))[0];
     const expiringBuckets = built.flatMap((item) => item.expiring);
-    const uniqueExpiring = earliestExpiringPerAccount(expiringBuckets)
-      .sort((a, b) => a.resetsAt - b.resetsAt || b.remaining - a.remaining);
+    const uniqueExpiring = invitationsOf(expiringBuckets);
     const measured = built.flatMap((item) => item.ownPoolMembers);
     const invitations = new Map(uniqueExpiring.map((item) => [item.key, item]));
     const byAccount = new Map<string, QuotaPoolMemberInput[]>();
@@ -732,8 +732,9 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       });
     });
     const scopePool = scopeMembers.length > 0 ? computeWeightedQuotaPool(scopeMembers, host.nowMs) : null;
+    // The members above are keyed by account outside the routes scope, and by quota bucket inside it.
     const scopeExpiring = id === 'routes'
-      ? earliestExpiringPerAccount(expiringBuckets.map(({ poolKey, name, remaining, resetsAt }) => ({ key: poolKey, name, remaining, resetsAt })))
+      ? uniqueExpiring
       : uniqueExpiring.map(({ key, name, remaining }) => ({ key, name, remaining }));
     const expiringPercent = summarizePoolExpiring(scopeExpiring, scopePool)?.poolPercent ?? null;
     const expiringItems = uniqueExpiring.map((entry) => entry.item);

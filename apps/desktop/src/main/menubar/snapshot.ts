@@ -33,6 +33,8 @@ import {
 import {
   capacityAmountInCurrency,
   capacityGroupPoolKey,
+  capacityIsOnePool,
+  capacityIsPerQuotaGroup,
   formatCapacityMoney,
   formatCapacityTokens,
   isShortCapacityPoolKey,
@@ -1087,12 +1089,20 @@ class Builder {
           label: window.displayLabel ?? window.label, models: window.models,
         })).filter(Boolean))]
       : [];
-    const capacityGroups = source.family === 'plugin'
-      ? [...new Set(liveWindows.map((window) => parsePluginQuotaWindowLabel(window.displayLabel ?? window.label ?? '').groupName).filter(Boolean))]
+    const capacityGroupOf = (window: MenubarWindowInput | undefined): string | null =>
+      parsePluginQuotaWindowLabel(window?.displayLabel ?? window?.label ?? '').groupName;
+    // Which estimate this reading uses follows the estimator's own tests, asked of every live
+    // window of the account and not only the ones counted here. An account naming one group at
+    // most is one pool; narrowed to a group it reads that group's estimate and no other; read as
+    // a whole it reads the group whose cycle governs it when each group is estimated on its own.
+    const accountGroups = source.family === 'plugin'
+      ? source.windows
+          .filter((window) => Number.isFinite(window.usedPercent) && (window.resetsAtMs === null || window.resetsAtMs > this.input.nowMs))
+          .map(capacityGroupOf)
       : [];
-    const capacityWindow = state.cycleLimit?.window;
-    const capacityGroupName = capacityGroups.length === 1 ? capacityGroups[0] : capacityGroups.length > 1
-      ? parsePluginQuotaWindowLabel(capacityWindow?.displayLabel ?? capacityWindow?.label ?? '').groupName : null;
+    const capacityGroups = capacityIsOnePool(accountGroups) ? [] : [...new Set(liveWindows.map(capacityGroupOf).filter(Boolean))];
+    const capacityGroupName = capacityGroups.length === 1 ? capacityGroups[0]
+      : capacityGroups.length > 1 && capacityIsPerQuotaGroup(accountGroups) ? capacityGroupOf(state.cycleLimit?.window) : null;
     return {
       id: source.id,
       dedupeKey: separateBuckets.length > 0 ? JSON.stringify([accountKey, 'codex', separateBuckets.sort()])

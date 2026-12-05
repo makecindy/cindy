@@ -288,6 +288,40 @@ export function capacityGroupPoolKey(groupName: string): string {
 }
 
 /**
+ * How a plugin account's capacity estimates are keyed follows from the quota groups its live
+ * windows name. The estimator and every reader of its estimates ask the two tests below, so an
+ * estimate is looked up under the key it was stored under:
+ * - every window names a group and together they name several: one estimate per group
+ *   (`pool:<group>`), and a reading uses its own group's only;
+ * - the windows name one group at most: the account is one pool (`weekly`, `monthly`, `5h`),
+ *   whatever its windows are called;
+ * - several groups beside windows naming none: one estimate taken off one window. It stands for
+ *   the account read as a whole and for no single group.
+ *
+ * Both take one entry per live window: the group its label names, or nothing when it names none.
+ */
+function namedCapacityPools(windowGroupNames: readonly (string | null | undefined)[]): { pools: Set<string>; allNamed: boolean } {
+  const pools = new Set<string>();
+  let allNamed = true;
+  for (const groupName of windowGroupNames) {
+    if (groupName) pools.add(capacityGroupPoolKey(groupName));
+    else allNamed = false;
+  }
+  return { pools, allNamed };
+}
+
+/** Whether the account's capacity is estimated per quota group instead of for the account. */
+export function capacityIsPerQuotaGroup(windowGroupNames: readonly (string | null | undefined)[]): boolean {
+  const { pools, allNamed } = namedCapacityPools(windowGroupNames);
+  return allNamed && pools.size >= 2;
+}
+
+/** Whether every reading of the account, also one narrowed to a model, uses the account's one estimate. */
+export function capacityIsOnePool(windowGroupNames: readonly (string | null | undefined)[]): boolean {
+  return namedCapacityPools(windowGroupNames).pools.size <= 1;
+}
+
+/**
  * Attributes a local turn's API-equivalent USD and tokens to an active bracketed quota window.
  * Turns at or before the active baseline are ignored, including those whose asynchronous
  * accounting finishes after that baseline advanced. A closed interval never funds a later one.
@@ -973,7 +1007,14 @@ function normalizeFamilyKey(raw: string | null | undefined): string {
   if (head === 'xai' || head === 'grok') return 'grok';
   if (lower === 'zhipu' || lower === 'glm' || lower.includes('zhipu') || lower.includes('zai')) return 'zhipu';
   if (lower === 'kimi' || lower.includes('kimi')) return 'kimi';
-  if (lower.includes('antigravity') || lower === 'agy' || lower.endsWith(':agy')) return 'plugin:agy';
+  if (lower.includes('antigravity') || lower === 'agy' || /:agy(?:$|[~@:])/.test(lower)) return 'plugin:agy';
+  // A plugin engine arrives as its provider id, `acp-plugin:<plugin>:<engine>`, optionally followed
+  // by `~<suffix>` (an account taken out of the engine), `@<host provider>` or an account suffix.
+  // All of them are that one engine, and every engine reads the plugin tier table.
+  if (head === 'acp-plugin' || head === 'plugin') {
+    const engine = lower.slice(head.length + 1).split(/[~@]|:account:/)[0];
+    return engine ? `plugin:${engine}` : 'plugin';
+  }
   return lower;
 }
 
@@ -1022,7 +1063,7 @@ export function normalizeCapacityPlanTier(
     return null;
   }
 
-  if (family === 'plugin:agy' || family.startsWith('plugin:')) {
+  if (family === 'plugin' || family.startsWith('plugin:')) {
     if (/\bultra\b/i.test(plan)) {
       return { family, tierKey: 'ultra', multiplier: 2, defaultWeeklyUsd: 1200 };
     }
