@@ -473,6 +473,7 @@ describe.skipIf(!PYTHON)('resident Python client event loop', () => {
       expect(String(finalComplete.resultText ?? '')).toBeTruthy();
       const exitCode = await Promise.race([
         exited,
+        // real-wait: 等真实 Python 子进程退出，8s 仅为超时兜底
         new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 8_000)),
       ]);
       expect(exitCode, diagnostics()).toBe(0);
@@ -519,6 +520,7 @@ describe.skipIf(!PYTHON)('resident Python client event loop', () => {
     child.stdin?.end();
     const exitCode = await Promise.race([
       exited,
+      // real-wait: 等真实 Python 子进程自行退出（EOF 后 fail-fast），8s 仅为超时兜底
       new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 8_000)),
     ]);
     expect(exitCode, `stderr=${stderr.join('')}`).toBe(3);
@@ -572,6 +574,7 @@ describe.skipIf(!PYTHON)('resident Python client event loop', () => {
           resolve();
         }
       }, 50);
+      // real-wait: 轮询真实子进程写出的 ready 帧，10s 仅为超时兜底
       setTimeout(() => {
         clearInterval(poll);
         resolve();
@@ -582,6 +585,7 @@ describe.skipIf(!PYTHON)('resident Python client event loop', () => {
     child.stdin?.end();
     const exitCode = await Promise.race([
       exited,
+      // real-wait: 等真实 Python 子进程自行退出（EOF 后静默停机），8s 仅为超时兜底
       new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 8_000)),
     ]);
     expect(exitCode, JSON.stringify(frames)).toBe(0);
