@@ -22607,7 +22607,7 @@
       "upstreamResponseIdleTimeout": "模型久無所應，此輪已自斷，以免空待無期。已成之工具呼叫皆存，逕遣下一訊即可續之。",
       "codexHistoryOversized": "圖之歷史過鉅，未能自復。請遣「繼續」，Cindy 當接續今之差事。",
       "codexHistoryOversizedRemote": "此段歷史中有過鉅之圖，遠端壓縮遣之不出。請於行 Codex 之機開此差事再遣，Cindy 將自略其圖而續之。",
-      "codexCompactionNotConverging": "Codex 屢壓上下文，而所佔不減，此輪已止，免陷循環。佔其地者乃固定說明與工具定義，壓縮不能去。請新開一差事續之。",
+      "codexCompactionNotConverging": "Codex 屢壓上下文，而所報占用未顯減，此輪已自動止，免陷循環。其因未明。",
       "codexCompactionNotConvergingModelSwitch": "Codex 屢壓上下文，而所佔不減，此輪已止。此差事中途易過模型，Codex 仍依易前之上下文上限而斷。請易回原模型，或新開一差事再續。",
       "turnNoEventTimeout": "此輪久無進展（模型、工具與後臺處理程序俱寂），已自斷以免空待無期。逕遣下一訊即可續之。",
       "toolUseLoopDetected": "模型重複呼叫工具過多，Cindy 已止此輪，以免陷無盡迴圈。遣新訊即可續之。",
