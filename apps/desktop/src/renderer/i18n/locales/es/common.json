@@ -17616,6 +17616,15 @@
     "verificationFailed": "Cindy no pudo confirmar si se restauró el inicio de sesión de ChatGPT. Vuelve a comprobarlo."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "Reintentando automáticamente",
+      "retryCurrentSource": "Reintentando con la fuente actual",
+      "sourceSwitched": "Se cambió a otra fuente",
+      "tryAnotherSource": "Probando otra fuente…",
+      "retryRecord": "Reintento automático",
+      "retrySucceeded": "El reintento automático tuvo éxito",
+      "retryFailed": "Falló el reintento automático"
+    },
     "pluginModelRoute": {
       "routed": "eligió para esta tarea",
       "kept": {
@@ -17986,6 +17995,8 @@
       "attachmentAccessDeniedRecovery": "Guarda una copia en Descargas o en otra carpeta accesible, quita el archivo adjunto original y agrega la copia con el botón de adjuntar antes de volver a enviar.",
       "providerSafetyRefusalWithProvider": "La política de seguridad de {{provider}} bloqueó esta respuesta. Ajusta tu solicitud y vuelve a enviarla.",
       "overloadRetryingWithProvider": "{{provider}} está ocupado temporalmente. Reintentando automáticamente ({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} está ocupado temporalmente. Reintentando automáticamente…",
+      "overloadRetryingNoCount": "El servicio del modelo está ocupado. Reintentando automáticamente…",
       "overloadBusyWithProvider": "{{provider}} está ocupado temporalmente y sin capacidad disponible. Pulsa «Reintentar» o cambia de modelo.",
       "overloadBusyNoRetryWithProvider": "{{provider}} está ocupado temporalmente y sin capacidad disponible. Vuelve a intentarlo más tarde o cambia de modelo.",
       "streamInterruptedWithProvider": "La respuesta de {{provider}} se interrumpió a mitad de transmisión. Pulsa «Reintentar».",

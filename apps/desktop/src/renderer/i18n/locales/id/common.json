@@ -17438,6 +17438,15 @@
     "verificationFailed": "Cindy belum bisa memastikan login ChatGPT sudah pulih. Periksa lagi."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "Sedang mencoba lagi secara otomatis",
+      "retryCurrentSource": "Mencoba lagi dengan sumber saat ini",
+      "sourceSwitched": "Beralih ke sumber lain",
+      "tryAnotherSource": "Mencoba sumber lain…",
+      "retryRecord": "Percobaan ulang otomatis",
+      "retrySucceeded": "Percobaan ulang otomatis berhasil",
+      "retryFailed": "Percobaan ulang otomatis gagal"
+    },
     "pluginModelRoute": {
       "routed": "Dipilih untuk tugas ini",
       "kept": {
@@ -17831,6 +17840,8 @@
       "attachmentAccessDeniedRecovery": "Simpan berkas ke “Unduhan” atau folder lain yang bisa diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran sebelum mengirim lagi.",
       "providerSafetyRefusalWithProvider": "Kebijakan keamanan {{provider}} memblokir balasan ini. Sesuaikan permintaanmu lalu coba kirim lagi.",
       "overloadRetryingWithProvider": "{{provider}} sedang sibuk sementara. Mencoba lagi otomatis ({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} sedang sibuk sementara. Mencoba lagi otomatis…",
+      "overloadRetryingNoCount": "Layanan model sedang sibuk. Mencoba ulang otomatis…",
       "overloadBusyWithProvider": "{{provider}} sedang sibuk sementara dan tidak ada kapasitas. Klik Coba lagi atau beralih ke model lain.",
       "overloadBusyNoRetryWithProvider": "{{provider}} sedang sibuk sementara dan tidak ada kapasitas. Coba lagi nanti atau beralih ke model lain.",
       "streamInterruptedWithProvider": "Aliran balasan dari {{provider}} terputus di tengah respons. Klik Coba lagi untuk mencoba.",

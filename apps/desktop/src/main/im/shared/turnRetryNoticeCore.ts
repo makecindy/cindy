@@ -1,3 +1,4 @@
+import { formatModelRecoveryAction, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy/maker-shared';
 /**
  * main/im/shared/turnRetryNoticeCore.ts
@@ -18,11 +19,7 @@ import { parseOutputLimitDetails, isReasoningDominatedOutputLimit } from '@cindy
  * currentTurnProducedOutput 守卫), 于是那段退避窗口(交互式约 22-38s)里过程区
  * 与正文都是空的, 渠道那条占位消息一个字都不变 —— 用户看到的就是"卡死了"。
  *
- * 只认已有本地化契约的过载、终态 429 外层重投与 Auto 档审阅器不可用；其它非终止
- * error(普通 429 / 5xx / 网络重连等)保持既有静默行为:
- * 它们的 message 是内部英文串, 渠道侧没有对应的中文表达, 贸然透出等于把裸英文
- * 推给用户(这也是 maker-core 侧 claude translator 只透过载类的同一条理由)。
- * 将来要放开某一类, 在这里按 kind 补一条文案即可, 不要直接外发原文。
+ * 保留过载和限流的专属文案。其他明确的重试事件共用自动重试进度，不外发供应商原文。
  *
  * 文案走 imText(`imBot.text.shared.*`), 跟随主人的 Cindy 界面语言, 发送时现取。
  */
@@ -141,7 +138,8 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
   /** 已知的非终止自动重试事件 -> 渠道侧本地化进度；其它错误保持静默。 */
   function turnRetryNotice(data: unknown, options?: { channel?: string }): string | null {
     if (!data || typeof data !== 'object') return null;
-    const record = data as { message?: unknown; reason?: unknown };
+    const record = data as { message?: unknown; reason?: unknown; isTerminal?: unknown; willRetry?: unknown };
+    if (record.isTerminal === true || record.willRetry === false) return null;
     const message = typeof record.message === 'string' ? record.message : '';
     const reason = typeof record.reason === 'string' ? record.reason : undefined;
     const autoReviewNotice = autoReviewUnavailableNotice(message, options?.channel);
@@ -153,7 +151,10 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
         maxAttempts: rateLimitProgress.maxAttempts,
       });
     }
-    return overloadRetryNotice(data);
+    const overload = overloadRetryNotice(data);
+    if (overload) return overload;
+    const retry = readModelRequestRetry(data);
+    return retry ? formatModelRecoveryAction({ recoveryAction: 'retry', ...retry }, true, imText) : null;
   }
 
   /**
@@ -183,6 +184,12 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
         maxAttempts: progress.maxAttempts,
       })
       : imText('imBot.text.shared.retry.overloadRetryingNoCount');
+  }
+
+  /** An early progress notice can be shown without consuming the channel's existing recovery budget. */
+  function countsAsInTurnOverloadRetry(data: unknown): boolean {
+    return (data as { retryProgressOnly?: unknown } | null)?.retryProgressOnly !== true
+      && overloadRetryNotice(data) !== null;
   }
 
   /**
@@ -354,6 +361,7 @@ export function createTurnRetryNotices(imText: ReturnType<typeof createImText>) 
   return {
     turnRetryNotice,
     overloadRetryNotice,
+    countsAsInTurnOverloadRetry,
     overloadFailureNotice,
     quotaFailureNoticePrefix,
     openAiSubscriptionReconnectNotice,

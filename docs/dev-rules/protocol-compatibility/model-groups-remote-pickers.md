@@ -37,6 +37,8 @@
     2026-11-29 追加可选字段 `providerGroupExhausted: true`（这次错误是供应商组整组拒绝 `REMOTE_AGENT_GROUP_USAGE_LIMIT`）：新主机据此不再提议同一个供应商在其他自有电脑上的候选；旧主机忽略该字段、照旧提议，旧控制端不传时行为不变。
   - `model-groups:apply-switch-offer`（2026-11-29 新增，仅本机）：`{ sessionId, offer, providerGroupExhausted? }` → `'switched' | 'stale' | 'failed'`。本机界面点横幅「换到 X 继续」时由 main 用自动接替同一条切换立即换过去；不进远程通道与 Node Host 契约，远程控制与 Host Client Mode 仍走选择器换模型路径。
   - `session.modelGroupBinding`（2026-11-27 新增，增补式会话投影字段）：任务读取与 `session_changed` 补丁中附带可选 `ModelGroupSessionBindingView | null`（仅对 owner 投影，访客/共享视图自动省略）；旧控制端忽略未知字段。
+  - 输入投影 `autoResumePending` 和续跑记录 `autoResumeInfo` 可带 `recoveryAction`。`retry` 表示已安排自动重试。值为 `retry-source` 时，`attempt/maxAttempts` 表示当前来源的重试进度。`switch-source` 表示正在尝试其他来源，实际切换沿用既有回执。旧控制端忽略新字段，新控制端遇到缺省或未知值沿用原有续跑提示。自建中转沿现有输入投影与消息通道透传这段内容。
+  - 引擎原生重试复用非终止的 `maker:event` 错误与 `willRetry: true`，可附既有数值字段 `retryAttempt/maxRetries`；没有有效计数时仅显示重试状态。`retryProgressOnly: true` 仅用于提前展示，不消耗渠道外层重试预算。旧控制端仍可读取原有的重连、容量和限流文案。
   - `model-groups:route-note`：`{ sessionId, note }`。远程不能裸写消息(`local-db:messages:create` 不放行)，说明由被控端代写，限制同前。
   - `model-groups:set`、`model-groups:decisions` 不放行 Device Link：改模式与读取完整决策日志只在本机/本地 Host 会话。
 - **Node Host 与网页端（2026-11-27 新增）**：9 个本地通道（`get / set / resolve / commit / bind-session / unbind-session / get-session-binding / switch-offer / decisions`）纳入 `packages/maker-shared/src/hostChannelContract.ts` 并映射到 `/api/model-groups/*`；`apps/host/src/service.mjs` 在 `profileHold` 期间仅放行只读接口（`get / resolve / get-session-binding / switch-offer / decisions`），拒绝所有写接口；`model-groups:route-note` 在 `apps/host/src/device-link.ts` 中单独按 owner + `refuseWhileHeld()` 注册；`apps/desktop` 在 `hostClientMode` 下跳过重复注册本地 IPC；`apps/web/shim.js` 通过共享契约自动暴露全部接口。
