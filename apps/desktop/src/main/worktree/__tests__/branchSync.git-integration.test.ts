@@ -204,6 +204,19 @@ it('falls back to origin/same-name without upstream configuration; disables miss
   fs.writeFileSync(path.join(f.repo, 'dirty-without-remote'), 'user changes');
   expect((await syncBranch(f.req)).status).toMatchObject({ blocked: 'no-remote', dirtyFiles: 1 });
 });
+it('runs checkout authorization before Git probes that checkout', async () => {
+  const fixtureRepo = fixture();
+  const denied = new Error('checkout authorization denied');
+  const resolveAuthorizedCheckout = vi.fn(async () => { throw denied; });
+  const gitExec = vi.spyOn(gitModule, 'gitExec');
+  try {
+    await expect(readBranchSyncStatus(fixtureRepo.req, { readOnly: true, resolveAuthorizedCheckout })).rejects.toBe(denied);
+    expect(resolveAuthorizedCheckout).toHaveBeenCalledOnce();
+    expect(gitExec.mock.calls.some(([args]) => args.includes('status') || args.includes('--git-common-dir'))).toBe(false);
+  } finally {
+    gitExec.mockRestore();
+  }
+});
 it('uses a valid origin/HEAD, otherwise main then master, and never upstream', async () => {
   const f = fixture();
   git(f.repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', `refs/remotes/origin/${f.branch}`);
