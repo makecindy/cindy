@@ -2636,8 +2636,10 @@ describe('PR follow watch', () => {
   // - 最小失败输入：批量对 cindy 的 PR 回 404,`recoverToken` 提供可读的另一个账号。
   // - tier：unit（纯内存替身）。
   it('recovers a batched 404 through another local account instead of caching not-found', async () => {
-    const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) => qs.map(() => (
-      { ok: false as const, error: Object.assign(new Error('Not Found'), { status: 404 }) }
+    const batchSpy = vi.fn(async (token: string, qs: readonly typeof Q[]) => qs.map(() => (
+      token === 'ghp_other'
+        ? { ok: true as const, remote: remote({ title: 'read by the other account' }) }
+        : { ok: false as const, error: Object.assign(new Error('Not Found'), { status: 404 }) }
     )));
     const singleSpy = vi.fn(async (token: string) => {
       if (token === 'ghp_active') throw Object.assign(new Error('Not Found'), { status: 404 });
@@ -2655,9 +2657,11 @@ describe('PR follow watch', () => {
     ] as never);
     expect(results.map((r) => r.ok)).toEqual([true, true]);
     expect(results[0].ok && results[0].title).toBe('read by the other account');
-    expect(batchSpy).toHaveBeenCalledTimes(1);
-    // Both 404s go through the single-read recovery; the alternate token is used for each.
-    expect(singleSpy.mock.calls.map((call) => call[0]).filter((token) => token === 'ghp_other')).toHaveLength(2);
+    // One batch per account: the rejected token, then the recovered one — not one single read
+    // per 404 with the rejected token first.
+    expect(batchSpy.mock.calls.map((call) => call[0])).toEqual(['ghp_active', 'ghp_other']);
+    expect(batchSpy.mock.calls[1]?.[1]).toHaveLength(2);
+    expect(singleSpy).not.toHaveBeenCalled();
   });
 
   // 测试价值

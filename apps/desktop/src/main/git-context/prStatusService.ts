@@ -687,34 +687,78 @@ export class PrStatusService {
         const readSource = (q: PrStatusQuery) => reads.get(repoKey(q))!.source;
         const mapped: Array<{ result: PrStatusResult; forbiddenBackoff?: boolean }> =
           new Array(items.length);
+        /** Batch 404s, kept per repository so one alternate-token read serves them all. */
+        const recoverable = new Map<string, { token: string; entries: Array<{ idx: number; error: unknown }> }>();
+        const mapOne = (
+          idx: number,
+          item: { ok: true; remote: PrRemoteState } | { ok: false; error: unknown } | undefined,
+        ) => {
+          const { q } = items[idx]!;
+          if (!item) {
+            mapped[idx] = { result: { ok: false, ...prStatusQuery(q), reason: 'fetch-failed' } };
+            return;
+          }
+          if (item.ok) {
+            mapped[idx] = { result: this.buildOkResult(q, item.remote) };
+            return;
+          }
+          mapped[idx] = this.mapFetchError(q, item.error, readSource(q));
+        };
         // Groups are independent accounts: run them together instead of one after another,
         // so one slow account does not delay the repositories of the others (审查 P2).
         await Promise.all([...byToken].map(async ([token, indexes]) => {
           try {
             const batchResults = await fetchPrBatch(token, indexes.map((idx) => items[idx]!.q));
-            await Promise.all(indexes.map(async (idx, n) => {
+            indexes.forEach((idx, n) => {
               const { q } = items[idx]!;
               const item = batchResults[n];
-              if (!item) {
-                mapped[idx] = { result: { ok: false, ...prStatusQuery(q), reason: 'fetch-failed' } };
-                return;
-              }
-              if (item.ok) {
-                mapped[idx] = { result: this.buildOkResult(q, item.remote) };
-                return;
-              }
               // A batch 404 is the same evidence a single read gets: a private repository the
-              // active account cannot see. Route it through the account recovery path instead
-              // of caching "not found" without ever asking another local account (审查 P2).
-              if ((item.error as { status?: unknown } | undefined)?.status === 404 && q.provider !== 'gitlab') {
-                mapped[idx] = await this.fetchOne(q);
+              // active account cannot see. Collect it per repository instead of re-reading
+              // each PR with the rejected token first (审查 P2).
+              if (
+                item && !item.ok
+                && (item.error as { status?: unknown } | undefined)?.status === 404
+                && q.provider !== 'gitlab'
+              ) {
+                const key = repoKey(q);
+                const group = recoverable.get(key) ?? { token, entries: [] };
+                group.entries.push({ idx, error: item.error });
+                recoverable.set(key, group);
                 return;
               }
-              mapped[idx] = this.mapFetchError(q, item.error, readSource(q));
-            }));
+              mapOne(idx, item);
+            });
           } catch (err) {
             // A failing group fails only its own entries; the other accounts still read.
             for (const idx of indexes) mapped[idx] = this.mapFetchError(items[idx]!.q, err, readSource(items[idx]!.q));
+          }
+        }));
+        // One account recovery per repository, then one batch read with the recovered token.
+        await Promise.all([...recoverable].map(async ([, { token, entries }]) => {
+          const { q } = items[entries[0]!.idx]!;
+          const alt = await this.deps.recoverToken?.(q, token).catch(() => null);
+          if (alt && !alt.ok) {
+            // Inconclusive probe: retryable, never cached as "not found".
+            for (const { idx } of entries) {
+              mapped[idx] = {
+                result: { ok: false, ...prStatusQuery(items[idx]!.q), reason: 'fetch-failed' },
+              };
+            }
+            return;
+          }
+          if (!alt) {
+            for (const { idx, error } of entries) {
+              mapped[idx] = this.mapFetchError(items[idx]!.q, error, readSource(items[idx]!.q));
+            }
+            return;
+          }
+          try {
+            const recovered = await fetchPrBatch(alt.token, entries.map(({ idx }) => items[idx]!.q));
+            entries.forEach(({ idx }, n) => mapOne(idx, recovered[n]));
+          } catch (err) {
+            for (const { idx } of entries) {
+              mapped[idx] = this.mapFetchError(items[idx]!.q, err, readSource(items[idx]!.q));
+            }
           }
         }));
         // A repository whose credential could not be read keeps its own failure: another
