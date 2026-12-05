@@ -3,7 +3,7 @@ import { primaryHostTargetIsRemote, withPluginAutomationHost } from './pluginAut
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { and, eq, or } from 'drizzle-orm';
-import { Scheduler, type Logger, type FireContext, type PreRunPluginConfig, type Schedule, type ScheduleRunner, type Notifier } from '@cindy/maker-scheduler';
+import { Scheduler, type Logger, type FireContext, type PreRunPluginConfig, type Schedule, type ScheduleRunner, type SchedulerOptions, type Notifier } from '@cindy/maker-scheduler';
 import { isGitlabMrTriggerUrl } from '@cindy/maker-scheduler/pr-trigger';
 import type { Maker } from '@cindy/maker-core';
 import type { GhostControlPointResult, GhostScheduleRunPointData } from '../../shared/ghost.js';
@@ -68,6 +68,7 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   wrapInterruptedRunner?(runner: ScheduleRunner): ScheduleRunner;
   automationAccount?: Parameters<typeof withPluginAutomationHost>[1];
   captureFireContext?: () => () => void;
+  createBackgroundInterval?: SchedulerOptions['createBackgroundInterval'];
   canTick?: () => boolean;
   assertScheduleAvailable?: (schedule: Schedule) => void;
   /**
@@ -217,6 +218,7 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
       storage,
       runner,
       captureFireContext: runtime.captureFireContext,
+      createBackgroundInterval: runtime.createBackgroundInterval,
       canTick: runtime.canTick,
       assertScheduleAvailable: runtime.assertScheduleAvailable,
       assertMutationAdmitted: runtime.assertMutationAdmitted,

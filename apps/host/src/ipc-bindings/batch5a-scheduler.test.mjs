@@ -394,6 +394,8 @@ async function createProductionSchedulerHarness(t) {
     runtime,
     sqlite,
     profileDir,
+    clearDbSnapshot: () => clearCurrentDbClient(dbClient),
+    reinstallDbSnapshot: () => setCurrentDbClient(dbClient, OWNER),
     /** Hold from the Nth profileHold() call of the next operation onward. */
     flipHoldAtCall: n => {
       holdOnSelect = false; holdNow = false; selectArmed = false; holdCalls = 0; holdFrom = n;
@@ -726,6 +728,27 @@ test('maker-schedule: an unreadable grant ledger during the orphan sweep keeps t
   }
   assert.equal(readScheduleGrant(doomed.id), undefined, 'the orphan grant is eventually swept');
   assert.equal(readScheduleGrant(keep.id)?.fingerprint, fingerprint, 'the live grant is kept');
+});
+
+test('maker-schedule: delete registers grant cleanup when the DB snapshot changes at commit', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const production = await createProductionSchedulerHarness(t);
+  const keep = await createGuardSchedule(production, { name: 'Keep me' });
+  const doomed = await createGuardSchedule(production, { name: 'Delete me' });
+  const fingerprint = 'e'.repeat(64);
+  await writeScheduleGrant(keep.id, fingerprint, () => {});
+  await writeScheduleGrant(doomed.id, fingerprint, () => {});
+
+  production.sqlite.function('clear_db_snapshot_after_delete', production.clearDbSnapshot);
+  production.sqlite.exec('CREATE TRIGGER clear_db_snapshot AFTER DELETE ON schedules BEGIN SELECT clear_db_snapshot_after_delete(); END');
+  await production.runtime.localWriteOperations['maker:schedule:delete'](doomed.id);
+  production.sqlite.exec('DROP TRIGGER clear_db_snapshot');
+  assert.equal(production.countSchedules(), 1);
+  assert.equal(readScheduleGrant(doomed.id)?.fingerprint, fingerprint);
+
+  production.reinstallDbSnapshot();
+  await production.runtime.localWriteOperations['maker:schedule:update'](keep.id, { name: 'Recovered' });
+  assert.equal(readScheduleGrant(doomed.id), undefined);
+  assert.equal(readScheduleGrant(keep.id)?.fingerprint, fingerprint);
 });
 
 test('maker-schedule: an unreadable grant lookup during delete still registers the cleanup', { timeout: TEST_TIMEOUT_MS }, async t => {
@@ -1184,29 +1207,31 @@ test('maker-schedule: a busy database leaves pause and delete without stopping r
   const operations = production.runtime.localWriteOperations;
   production.sqlite.pragma('busy_timeout = 0');
   const blocker = new Database(path.join(production.profileDir, 'scheduler.db'));
-  blocker.pragma('busy_timeout = 0');
-  t.after(() => blocker.close());
-
-  for (const channel of ['maker:schedule:pause', 'maker:schedule:delete']) {
-    const run = await startHeldRun(production, operations);
-    // Another connection reserves the writer slot, so the paused decision cannot
-    // be committed: the decision must then stop nothing.
-    blocker.exec('BEGIN IMMEDIATE');
-    try {
-      await assert.rejects(() => operations[channel](run.created.id), channel);
-    } finally {
-      blocker.exec('ROLLBACK');
+  try {
+    blocker.pragma('busy_timeout = 0');
+    for (const channel of ['maker:schedule:pause', 'maker:schedule:delete']) {
+      const run = await startHeldRun(production, operations);
+      // Another connection reserves the writer slot, so the paused decision cannot
+      // be committed: the decision must then stop nothing.
+      blocker.exec('BEGIN IMMEDIATE');
+      try {
+        await assert.rejects(() => operations[channel](run.created.id), channel);
+      } finally {
+        blocker.exec('ROLLBACK');
+      }
+      assert.equal(run.aborts(), 0, channel + ' must not stop a run before its decision is durable');
+      assert.deepEqual(runStatuses(production, run.created.id), ['running'], channel);
+      assert.equal(
+        production.sqlite.prepare('SELECT status FROM schedules WHERE id = ?').get(run.created.id).status,
+        'active',
+        channel + ' leaves the plan unchanged',
+      );
+      run.release();
+      await run.running;
+      assert.deepEqual(runStatuses(production, run.created.id), ['success']);
     }
-    assert.equal(run.aborts(), 0, channel + ' must not stop a run before its decision is durable');
-    assert.deepEqual(runStatuses(production, run.created.id), ['running'], channel);
-    assert.equal(
-      production.sqlite.prepare('SELECT status FROM schedules WHERE id = ?').get(run.created.id).status,
-      'active',
-      channel + ' leaves the plan unchanged',
-    );
-    run.release();
-    await run.running;
-    assert.deepEqual(runStatuses(production, run.created.id), ['success']);
+  } finally {
+    blocker.close();
   }
 });
 

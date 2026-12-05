@@ -33,6 +33,10 @@ export function currentScheduleSignal(): AbortSignal | undefined {
   return callSignal.getStore();
 }
 
+export function createScheduleBackgroundInterval(callback: () => void, delayMs: number): ReturnType<typeof setInterval> {
+  return callSignal.exit(() => callWriteGuard.exit(() => setInterval(callback, delayMs)));
+}
+
 /**
  * Install the write admission for one request. DrizzleScheduleStorage calls
  * assertScheduleWriteAdmitted at every persist point, so an account switch,

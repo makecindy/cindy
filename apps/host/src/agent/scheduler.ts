@@ -48,6 +48,7 @@ import {
   noteScheduleMutationAccepted,
   noteScheduledRunPersisted,
   runWithScheduleWriteGuard,
+  createScheduleBackgroundInterval,
   throwIfScheduleCallAborted,
   waitForSchedulerReady,
 } from './scheduler-call-context.js';
@@ -406,6 +407,7 @@ export function createHostScheduler(ports: HostSchedulerPorts) {
       };
     },
     isPassive: () => false,
+    createBackgroundInterval: createScheduleBackgroundInterval,
     canTick: () => !stopping && !ports.profileHold(),
     wrapRunner: runner => {
       const assertOwner = captureScheduledOwnerGuard();

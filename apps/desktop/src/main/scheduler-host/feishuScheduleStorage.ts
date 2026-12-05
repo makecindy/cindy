@@ -90,7 +90,10 @@ export class FeishuScheduleStorage extends SharedScheduleStorage {
     await sweepOrphanGrants(this);
     const owner = getCurrentDbClientSnapshot();
     await super.delete(id);
-    if (!owner || owner !== getCurrentDbClientSnapshot()) return;
+    if (!owner || owner !== getCurrentDbClientSnapshot()) {
+      markSweepPending(this);
+      return;
+    }
     const grant = inspectScheduleGrant(id);
     if (!grant.readable) {
       // An unreadable ledger hides whether this plan still has a grant. Register

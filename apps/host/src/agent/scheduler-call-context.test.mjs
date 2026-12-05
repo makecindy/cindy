@@ -17,7 +17,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  assertScheduleFileCleanupAdmitted,
+  assertScheduleWriteAdmitted,
+  createScheduleBackgroundInterval,
+  currentScheduleSignal,
+  noteScheduledRunPersisted,
   runWithScheduleSignal,
+  runWithScheduleWriteGuard,
   waitForSchedulerReady,
 } from './scheduler-call-context.ts';
 import { makerScheduleIpcBindings } from '../ipc-bindings/maker-schedule.ts';
@@ -78,4 +84,37 @@ test('the wait still returns the typed not-ready error when the deadline passes'
   const h = harness({ waitMs: 80 });
   await assert.rejects(h.invoke(new AbortController().signal), error => error.code === 'PRECONDITION_FAILED');
   assert.deepEqual(h.writes, []);
+});
+
+test('background intervals do not inherit either an active or an accepted request', { timeout: 10_000 }, async () => {
+  for (const accepted of [false, true]) {
+    const controller = new AbortController();
+    const guard = {
+      assertOwner: () => {},
+      assertHold: () => {},
+    };
+    const tick = Promise.withResolvers();
+    const timer = runWithScheduleSignal(controller.signal, () => runWithScheduleWriteGuard(guard, () => {
+      const interval = createScheduleBackgroundInterval(() => {
+        try {
+          assert.equal(currentScheduleSignal(), undefined);
+          assertScheduleWriteAdmitted();
+          assertScheduleFileCleanupAdmitted();
+          tick.resolve();
+        } catch (error) {
+          tick.reject(error);
+        }
+      }, 1);
+      if (accepted) noteScheduledRunPersisted();
+      controller.abort();
+      assert.equal(currentScheduleSignal(), controller.signal);
+      assert.throws(assertScheduleFileCleanupAdmitted, /Request aborted/);
+      return interval;
+    }));
+    try {
+      await tick.promise;
+    } finally {
+      clearInterval(timer);
+    }
+  }
 });
