@@ -592,39 +592,24 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     // 扫描预算不足不代表没有回复，保留当前游标与候选，下一轮继续。
     if (!last.complete) return;
     awaiting.historyScan = null;
-    if (
-      last.id &&
-      last.id !== awaiting.baselineMessageId &&
-      last.id !== state.ref.lastBridgedMessageId
-    ) {
-      await finishTurn(
-        state,
-        { status: last.terminalError ? 'error' : 'done', finalText: last.text },
-        last.id,
-        awaiting,
-        clientIds,
-        last.senderMessageClientId,
-      );
-      return;
+    const messageId = last.id !== awaiting.baselineMessageId && last.id !== state.ref.lastBridgedMessageId
+      ? last.id : null;
+    if (!messageId) {
+      awaiting.missingReplyPolls += 1;
+      if (!last.terminalError && awaiting.missingReplyPolls < MISSING_REPLY_POLLS) return;
     }
-    awaiting.missingReplyPolls += 1;
-    if (last.terminalError || awaiting.missingReplyPolls >= MISSING_REPLY_POLLS) {
-      await finishTurn(
-        state,
-        {
-          status: 'error',
-          finalText: '',
-          diagnostic: states.some((value) => value === 'unknown')
-            ? `无法确认派给 ${deps.deviceName(state.ref.deviceId)} 的消息是否执行，请检查运行设备上的任务。消息没有重新发送。`
-            : last.terminalError
-              ? `Worker 在 ${deps.deviceName(state.ref.deviceId)} 上异常结束，没有产生回复。`
-              : `Worker 在 ${deps.deviceName(state.ref.deviceId)} 上本轮结束，但没有产生回复。`,
-        },
-        null,
-        awaiting,
-        clientIds,
-      );
-    }
+    const turn: RemoteWorkerTurnEnd = messageId
+      ? { status: last.terminalError ? 'error' : 'done', finalText: last.text }
+      : {
+        status: 'error',
+        finalText: '',
+        diagnostic: states.some((value) => value === 'unknown')
+          ? `无法确认派给 ${deps.deviceName(state.ref.deviceId)} 的消息是否执行，请检查运行设备上的任务。消息没有重新发送。`
+          : last.terminalError
+            ? `Worker 在 ${deps.deviceName(state.ref.deviceId)} 上异常结束，没有产生回复。`
+            : `Worker 在 ${deps.deviceName(state.ref.deviceId)} 上本轮结束，但没有产生回复。`,
+      };
+    await finishTurn(state, turn, messageId, awaiting, clientIds, last.senderMessageClientId);
   }
 
   async function pollDevice(deviceId: string, states: WorkerState[]): Promise<void> {
