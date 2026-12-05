@@ -1,5 +1,5 @@
 import { QUEUED_TURN_BATCH, queuedSendClientIds, retainQueuedBatchCallbacks } from '../queuedTurnBatch.js';
-import { createBotModelRouteApplier } from '../botModelRouteReconciler.js';
+import { createBotModelRouteApplier, createBotModelRouteReconciler } from '../botModelRouteReconciler.js';
 import { BotCapabilityRefreshDeferredError } from '../botCompactRuntimeRefresh.js';
 import { BotRouteWaitingForIdleError } from '../modelSelectionBusyError.js';
 import { BackgroundWakeDeferral, canStartBackgroundWake } from '../../remote-agent/controller/backgroundJobWakeup.js';
@@ -42,7 +42,7 @@ import { admitTaskAction, bindTaskActionInput, settleTaskActionInput, taskAction
 import { isBotCandidateUnavailable } from '../botCandidateRecovery.js';
 import { computeModelGroupSwitchOffer } from '../../model-groups/switchOffer.js';
 import { createSessionRuntimeFallback } from '../sessionRuntimeFallback.js';
-import { performSessionAgentSwitch, type AgentSwitchSessionRow } from '../sessionAgentSwitchHandler.js';
+import { applyPendingAgentSwitchIfIdle, createPendingAgentSwitchRegistry, performSessionAgentSwitch, type AgentSwitchSessionRow, type MakerSessionAgentSwitchHandlerDeps } from '../sessionAgentSwitchHandler.js';
 import * as delegationHistory from '../botDelegationHistory.js';
 import { modelGroupCandidateKey, type ModelGroupCandidate } from '../../../shared/modelGroups.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.desktop.js';
@@ -136,6 +136,58 @@ const mocks = vi.hoisted(() => {
     touchUserSendInDb: vi.fn(async () => {}),
     logger,
   };
+});
+
+// #15423, unit: production pending switch + empty-chain admission + input queue.
+// Same-engine fixtures miss the cross-engine fail-continue catch. Losing the
+// chosen target must retain the original clientId without sending on the old route.
+it('retains a companion queue head when its explicit cross-engine target becomes unavailable', async () => {
+  const h = createHarness(), sid = 'empty-chain-cross-engine';
+  const pending = createPendingAgentSwitchRegistry();
+  let available = true;
+  let row: AgentSwitchSessionRow = { id: sid, source: 'bot', status: 'active',
+    agentKind: 'pi', model: 'old', providerId: 'old-provider', sdkSessionId: 'old-native',
+    remoteHostId: null, orcaRole: null };
+  const switchDeps: MakerSessionAgentSwitchHandlerDeps = {
+    pendingSwitches: pending, getSessionRow: async () => row,
+    getLiveSession: () => ({ isTurnRunning: () => false }),
+    assertModelRouteUsable: async () => { if (!available) throw new Error('chosen target unavailable'); },
+    closeSession: vi.fn(async () => {}), listMessagesForHandoff: async () => [],
+    applyAgentSwitchToDb: vi.fn(async (_id, patch) => { row = { ...row, ...patch }; }),
+    setSessionProvider: vi.fn(), insertBoundaryMessage: async () => 'boundary',
+    applyResumeFallbackAtomically: vi.fn(), setPendingHandoff: vi.fn(),
+    bootstrapSwitchedSession: vi.fn(), withCloseSuppressed: (_id, run) => run(),
+    log: { info: vi.fn(), warn: vi.fn() },
+  };
+  const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'owner',
+    read: async () => ({ chain: [], hasRuntimeOverride: !!pending.get(sid), hasTaskChoice: !!pending.get(sid),
+      current: { agentKind: 'pi', model: 'old', providerId: 'old-provider', effort: null, fastMode: false } }),
+    apply: async () => { throw new Error('must not rewrite companion defaults'); } });
+  await performSessionAgentSwitch(switchDeps, { sessionId: sid, targetAgentKind: 'codex', model: 'chosen', providerId: 'chosen-provider' });
+  const acceptedSend = h.sendToAgent.getMockImplementation()!;
+  const dispatched = vi.fn();
+  h.sendToAgent.mockImplementation(async (...args) => {
+    await reconcile(sid, true);
+    await applyPendingAgentSwitchIfIdle(switchDeps, sid);
+    dispatched(row.agentKind);
+    return acceptedSend(...args);
+  });
+  await h.coordinator.ensureQueueRestored(sid);
+  available = false;
+  h.coordinator.enqueue(sid, makeItem('original-client', 'original input'));
+  await vi.waitFor(() => expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'queue-head' }));
+  expect(h.coordinator.getProjection(sid).pendingQueue).toMatchObject([{ clientId: 'original-client' }]);
+  expect(pending.get(sid)).toMatchObject({ targetAgentKind: 'codex', preparation: 'failed' });
+  expect(dispatched).not.toHaveBeenCalled();
+  expect(h.onUserMessagePersisted).not.toHaveBeenCalled();
+  available = true;
+  await h.coordinator.retryLastError(sid);
+  await vi.waitFor(() => expect(dispatched).toHaveBeenCalledOnce());
+  await flush();
+  expect(dispatched).toHaveBeenCalledExactlyOnceWith('codex');
+  expect(pending.get(sid)).toBeUndefined();
+  expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+  expect(h.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.clientId)).toEqual(['original-client', 'original-client']);
 });
 
 // #15217, unit tier. A deadline can pass while the receiver is paused or running.
@@ -2418,6 +2470,16 @@ function makeOrcaBatchItem(clientId: string, text: string, patch: Partial<AgentI
   });
 }
 
+// Mirrors the host-stamped wire, stored body and per-row sender of send_to_lead.
+function makeWorkerReportBatchItem(clientId: string, text: string, sender: string, patch: Partial<AgentInputQueuedMessage> = {}) {
+  const persistedContent = JSON.stringify({ orcaSource: 'worker', content: text });
+  return makeOrcaBatchItem(clientId, `[From Orca Worker ${sender} (worker_id: ${sender}-id)]\n${text}`, {
+    persistedContent,
+    origin: { kind: 'orca', senderSessionId: `${sender}-session`, senderLabel: sender, displayText: text },
+    ...patch,
+  });
+}
+
 // Real send_to_session receipts (no owner delegation). Every row can have
 // an independent delivery grant, bound below through the production guard.
 function makeSessionBatchItem(clientId: string, patch: Partial<AgentInputQueuedMessage> = {}) {
@@ -2469,6 +2531,7 @@ async function stopBatchBeforeDispatch(
     pauseQueue?: boolean;
     members?: Array<[string, string]>;
     stopAt?: string;
+    memberFactory?: (clientId: string, text: string) => AgentInputQueuedMessage;
     send?: (sessionId: string, sendOpts: Parameters<AgentInputCoordinatorDeps['sendToAgent']>[3]) => Promise<AgentInputSendResult>;
   },
 ): Promise<void> {
@@ -2507,7 +2570,7 @@ async function stopBatchBeforeDispatch(
     }
   });
   h.setRunning(true);
-  for (const [id, text] of members) h.coordinator.enqueue(sid, makeOrcaBatchItem(id, text));
+  for (const [id, text] of members) h.coordinator.enqueue(sid, (opts.memberFactory ?? makeOrcaBatchItem)(id, text));
   h.setRunning(false);
   h.coordinator.onTurnEvent(sid, 'done');
   await pending.promise;
@@ -8913,6 +8976,77 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.onDispatchedUserTurn.mock.calls.map(([, row]) => row.clientId)).toEqual(['first', 'last']);
   });
 
+  // 测试价值：真实 drain 入口；原实现按 Worker senderSessionId 拆轮，
+  // A/B/A/C 交错时无法一次发送，且后续 Queue note 不能把 A 代称同一发件人。tier: unit。
+  it('dispatches interleaved Worker reports in one turn with distinct attribution', async () => {
+    const h = createHarness();
+    const sid = 'mixed-worker-reports';
+    await h.coordinator.ensureQueueRestored(sid);
+    const dispatched = trackDispatches(h);
+    const rows = ['A', 'B', 'A', 'C'].map((sender, i) => makeWorkerReportBatchItem(`row-${i}`, `report-${i}`, sender));
+    h.setRunning(true);
+    for (const row of rows) h.coordinator.enqueue(sid, row);
+    h.coordinator.enqueue(sid, makeItem('human', 'human'));
+    h.coordinator.enqueue(sid, makeWorkerReportBatchItem('later', 'later message', 'A'));
+    finishTurn(h, sid);
+    await dispatched.next('row-3');
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    const [, message, , opts] = h.sendToAgent.mock.calls[0]!;
+    expect(queuedSendClientIds(opts)).toEqual(rows.map(row => row.clientId));
+    expect(message).toEqual({ type: 'user', content: '[4 worker reports, in the order they were sent]\n\n' + rows.map(row => row.text).join('\n\n---\n\n') +
+      '\n\n---\n(Queue note: 1 more collaboration message is queued behind this one:\n- queued_message_id: later | from: "A" | starts: later message)' });
+    const persisted = [opts.persistUserMessage!, ...opts[QUEUED_TURN_BATCH]!];
+    expect(persisted.map(row => row.origin)).toEqual(rows.map(row => row.origin));
+    expect(persisted.map(row => row.content)).toEqual(rows.map(row => row.persistedContent));
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['human', 'later']);
+  });
+
+  // 1d 字符预算：原有上限测试只覆盖系统兜底回报；两条主动回报的正文加分隔符恰好
+  // 到上限，新批次头会超限。真实 drain 应只派发首条且不加批次头。tier: unit。
+  it('counts the explicit Worker report header in the batch character budget', async () => {
+    const h = createHarness();
+    const sid = 'worker-report-header-budget';
+    const dispatched = trackDispatches(h);
+    h.setRunning(true);
+    const a = makeWorkerReportBatchItem('a', 'one', 'A');
+    const emptyB = makeWorkerReportBatchItem('b', '', 'B');
+    const b = makeWorkerReportBatchItem('b', 'x'.repeat(32_000 - a.text.length - emptyB.text.length - '\n\n---\n\n'.length), 'B');
+    h.coordinator.enqueue(sid, a);
+    h.coordinator.enqueue(sid, b);
+    finishTurn(h, sid);
+    await dispatched.next('a');
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['a']);
+    expect(h.sendToAgent.mock.calls[0]![1]).not.toEqual(expect.objectContaining({
+      content: expect.stringContaining('worker reports, in the order they were sent'),
+    }));
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['b']);
+  });
+
+  // 测试价值：同一发件人也不能跨主动/兜底/派活边界，保留设置、暂停和其它来源的分界。
+  // 四条队列中的第三条改变边界，即使第四条又是 Worker 回报也不能越过。tier: unit。
+  it.each(['auto-bridge', 'lead', 'session', 'effort', 'hold'] as const)('stops a mixed Worker report batch at %s', async boundary => {
+    const h = createHarness();
+    const sid = `mixed-worker-boundary-${boundary}`;
+    const dispatched = trackDispatches(h);
+    h.setRunning(true);
+    const a = makeWorkerReportBatchItem('a', 'one', 'A');
+    const b = makeWorkerReportBatchItem('b', 'two', 'B');
+    const c = makeWorkerReportBatchItem('c', 'three', 'A');
+    if (boundary === 'auto-bridge') c.origin = { ...c.origin as Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'orca' }>, autoBridge: true };
+    if (boundary === 'lead') c.persistedContent = JSON.stringify({ orcaSource: 'lead', content: 'three' });
+    if (boundary === 'session') c.origin = { kind: 'session', senderSessionId: 'A-session', displayText: 'three' };
+    if (boundary === 'effort') c.effort = 'high';
+    if (boundary === 'hold') c.held = true;
+    for (const row of [a, b, c, makeWorkerReportBatchItem('d', 'four', 'C')]) h.coordinator.enqueue(sid, row);
+    if (boundary === 'hold') h.coordinator.hold(sid, 'c');
+    finishTurn(h, sid);
+    await dispatched.next('b');
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['a', 'b']);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['c', 'd']);
+  });
+
   // Phase-one sender / authority boundary: the third row cannot join the first
   // two, even when all three arrive before one drain (unit).
   it.each([
@@ -9070,10 +9204,15 @@ describe('AgentInputCoordinator send transaction', () => {
   it('restores requeued retry copies from the snapshot with their attachment replay mark', async () => {
     const h = createHarness();
     const sid = 'batch-stop-restart';
-    await stopBatchBeforeDispatch(h, sid, { during: 'accepted', pauseQueue: true });
+    await stopBatchBeforeDispatch(h, sid, { during: 'accepted', pauseQueue: true,
+      memberFactory: (id, text) => makeWorkerReportBatchItem(id, text, id.toUpperCase()) });
     const saved = h.persistQueueSnapshot.mock.calls.at(-1)![1];
     expect(saved.map(item => item.supersedesUserClientId ?? item.clientId)).toEqual(['b', 'c']);
     expect(saved[0]!.acceptedReplay).toBe(true);
+    expect(saved.map(item => item.origin)).toEqual([
+      makeWorkerReportBatchItem('b', 'two', 'B').origin,
+      makeWorkerReportBatchItem('c', 'three', 'C').origin,
+    ]);
 
     const restarted = createHarness();
     const dispatched = trackDispatches(restarted);
@@ -9090,6 +9229,11 @@ describe('AgentInputCoordinator send transaction', () => {
     finishTurn(restarted, sid);
     await dispatched.next('c');
     expect(dispatched.keys).toEqual(['copy:b', 'c']);
+    expect(restarted.sendToAgent.mock.calls.map(call => call[3].persistUserMessage?.origin)).toEqual(saved.map(item => item.origin));
+    expect(restarted.sendToAgent.mock.calls.map(call => call[1])).toEqual([
+      { type: 'user', content: makeWorkerReportBatchItem('b', 'two', 'B').text },
+      { type: 'user', content: makeWorkerReportBatchItem('c', 'three', 'C').text },
+    ]);
   });
 
   // 测试价值：经真实 drain / stop / retryLastError 与真实 Orca dispatcher 回调，按 register 的发送包装结算或回滚
@@ -9174,8 +9318,8 @@ describe('AgentInputCoordinator send transaction', () => {
       if (supersededUserClientId === 'b') replaced.resolve();
     });
     h.setRunning(true);
-    h.coordinator.enqueue(sid, makeOrcaBatchItem('a', 'one'));
-    h.coordinator.enqueue(sid, makeOrcaBatchItem('b', 'two'));
+    h.coordinator.enqueue(sid, makeWorkerReportBatchItem('a', 'one', 'A'));
+    h.coordinator.enqueue(sid, makeWorkerReportBatchItem('b', 'two', 'B'));
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'done');
     await dispatched.promise;
@@ -9187,7 +9331,11 @@ describe('AgentInputCoordinator send transaction', () => {
     await h.coordinator.retryLastError(sid);
     await replaced.promise;
     expect(h.sendToAgent).toHaveBeenCalledTimes(2);
-    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'one\n\n---\n\ntwo' });
+    const original = [makeWorkerReportBatchItem('a', 'one', 'A'), makeWorkerReportBatchItem('b', 'two', 'B')];
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: '[2 worker reports, in the order they were sent]\n\n' + original.map(row => row.text).join('\n\n---\n\n') });
+    const replayOpts = h.sendToAgent.mock.calls[1]![3];
+    expect([replayOpts.persistUserMessage!, ...replayOpts[QUEUED_TURN_BATCH]!].map(row => row.origin))
+      .toEqual(original.map(row => row.origin));
     const replayIds = queuedSendClientIds(h.sendToAgent.mock.calls[1]![3]);
     expect(replayIds).toHaveLength(2);
     expect(h.supersedeRetriedUserTurn.mock.calls).toEqual([
@@ -24442,5 +24590,198 @@ describe('queue message hold (stop point)', () => {
     expect(heldIds(h, sid)).toEqual(['a']);
     expect(h.sendToAgent).toHaveBeenCalledOnce();
     expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('b');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：AgentInputCoordinator.steer() 在队列暂停（Stop 暂停或队首停点 held）且空闲时，把输入框直接插队消息插到队首立即单条发出，同时维持后方原有暂停队列不自动恢复。
+  // - Bug／规则依据：此前 fallbackPreparedAsTurn 在 !removeFromQueue 时把消息 push 到队尾并清掉 queuePaused，导致停点暂停时消息被 held 挡住发不出，Stop 暂停时误发旧队首并把暂停队列全部放行。
+  // - 现有覆盖缺口：此前 steer-fallback 用例队列为空，未覆盖 queuePaused / held 队列下的直接插队、在途再插话保暂停及 Stop 抢占边界。
+  // - 最小失败输入：已暂停队列 ['a', 'b']（queuePaused=true 或 a.held=true）空闲时调用 coordinator.steer(sid, urgent, { touchUserSend: true })。
+  // - tier：unit。
+  it('dispatches a direct composer steer ahead of a Stop-paused queue without unpausing remaining rows', async () => {
+    const { h, sid } = await withQueued(['a', 'b']);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(queuedIds(h, sid)).toEqual(['a', 'b']);
+
+    const urgent = makeItem('urgent-1', 'jump the paused queue');
+    await expect(h.coordinator.steer(sid, urgent, { touchUserSend: true })).resolves.toBe(true);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]![1]).toEqual({ type: 'user', content: 'jump the paused queue' });
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('urgent-1');
+    expect(queuedIds(h, sid)).toEqual(['a', 'b']);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+
+    // While the jump-the-queue turn is running, another composer steer must still keep the paused queue paused.
+    h.setRunning(true);
+    await expect(
+      h.coordinator.steer(sid, makeItem('urgent-2', 'in-turn follow-up'), { touchUserSend: true }),
+    ).resolves.toBe(true);
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+
+    // Finishing the turn must leave ['a', 'b'] paused until explicitly resumed.
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedIds(h, sid)).toEqual(['a', 'b']);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('a');
+  });
+
+  it.each(['CREDENTIAL_SWITCH_BUSY', 'SESSION_RUNNING'] as const)(
+    'retries a direct composer steer after %s without releasing the paused queue',
+    async (code) => {
+      vi.useFakeTimers();
+      const { h, sid } = await withQueued(['a']);
+      h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+
+      h.sendToAgent.mockResolvedValueOnce(hostSendFailure(code, code, { busySessionIds: ['blocker'] }));
+      await expect(h.coordinator.steer(sid, makeItem('urgent', 'urgent'), { touchUserSend: true })).resolves.toBe(true);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      expect(queuedIds(h, sid)).toEqual(['urgent', 'a']);
+
+      if (code === 'CREDENTIAL_SWITCH_BUSY') h.coordinator.onExternalTurnSettled('blocker');
+      else await vi.advanceTimersByTimeAsync(250);
+      await flush();
+
+      expect(h.sendToAgent.mock.calls.map((call) => call[3].persistUserMessage?.clientId)).toEqual(['urgent', 'urgent']);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(queuedIds(h, sid)).toEqual(['a']);
+      expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    },
+  );
+
+  it('does not restore the pause bypass when Stop precedes a transient send result', async () => {
+    vi.useFakeTimers();
+    const { h, sid } = await withQueued(['a']);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+
+    const sendResult = deferred<ReturnType<typeof hostSendFailure>>();
+    h.sendToAgent.mockReturnValueOnce(sendResult.promise);
+    await h.coordinator.steer(sid, makeItem('urgent', 'urgent'), { touchUserSend: true });
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    sendResult.resolve(hostSendFailure('SESSION_RUNNING', 'SESSION_RUNNING'));
+    await flush();
+    await vi.advanceTimersByTimeAsync(250);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedIds(h, sid)).toEqual(['a']);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+  });
+
+  it('keeps the previous queue paused after removing a rejected direct image steer', async () => {
+    const { h, sid } = await withQueued(['a']);
+    h.setAgentKind('acp');
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+
+    await h.coordinator.steer(sid, makeItem('urgent', 'urgent'), { touchUserSend: true });
+    await flush();
+    h.setRunning(true);
+    h.steerToAgent.mockRejectedValueOnce(new TurnDispatchRejectedError('oversized', { diagnostic: 'acp-image-prompt-too-large' }));
+    await expect(h.coordinator.steer(sid, makeItem('image', 'describe this image'), { touchUserSend: true })).resolves.toBe(false);
+    expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'queue-head', clientId: 'image' });
+
+    h.coordinator.remove(sid, 'image');
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedIds(h, sid)).toEqual(['a']);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+  });
+
+  it('dispatches a direct composer steer ahead of a held queue head while keeping the stop point intact', async () => {
+    const { h, sid } = await withQueued(['a', 'b']);
+    h.coordinator.hold(sid, 'a');
+    finishTurn(h, sid);
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    await expect(
+      h.coordinator.steer(sid, makeItem('urgent-held', 'jump held queue'), { touchUserSend: true }),
+    ).resolves.toBe(true);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('urgent-held');
+    expect(queuedIds(h, sid)).toEqual(['a', 'b']);
+    expect(heldIds(h, sid)).toEqual(['a']);
+
+    // Finishing the jumped turn must stop again at held 'a'.
+    finishTurn(h, sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedIds(h, sid)).toEqual(['a', 'b']);
+    expect(heldIds(h, sid)).toEqual(['a']);
+  });
+
+  it('places a direct composer steer ahead of a held head when same-turn steer is unsupported', async () => {
+    const h = createHarness({ supportsSameTurnSteer: () => false });
+    const sid = 'hold-steer-unsupported';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    h.coordinator.enqueue(sid, makeItem('a', 'first'));
+    h.coordinator.enqueue(sid, makeItem('b', 'second'));
+    await flush();
+    h.coordinator.hold(sid, 'a');
+
+    await expect(
+      h.coordinator.steer(sid, makeItem('urgent-next', 'next turn first'), { touchUserSend: true }),
+    ).resolves.toBe(true);
+    expect(queuedIds(h, sid)).toEqual(['urgent-next', 'a', 'b']);
+    expect(heldIds(h, sid)).toEqual(['a']);
+
+    finishTurn(h, sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('urgent-next');
+    expect(queuedIds(h, sid)).toEqual(['a', 'b']);
+    expect(heldIds(h, sid)).toEqual(['a']);
+  });
+
+  it('clears the pause-bypass mark if Stop lands before the fallback drain runs', async () => {
+    const { h, sid } = await withQueued(['a']);
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+
+    // Start steer without awaiting so Stop lands synchronously before the scheduled drain microtask.
+    const steering = h.coordinator.steer(sid, makeItem('urgent-stopped', 'stopped before drain'), { touchUserSend: true });
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    await expect(steering).resolves.toBe(true);
+    await flush();
+
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(queuedIds(h, sid)).toEqual(['urgent-stopped', 'a']);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
   });
 });

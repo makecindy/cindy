@@ -25,6 +25,9 @@ export function isZhipuCodingPlanPath(path: string): boolean {
 export function isZhipuCodingPlanRoute(route: Provider['routing'][AgentKind]): boolean {
   if (!route?.upstream || route.disabled) return false;
   const url = URL.parse(route.upstream);
+  // The regular GLM API and Coding Plan share the Messages endpoint.
+  const preset = route.usagePresetId ?? route.catalogPresetId;
+  if (url?.pathname.startsWith('/api/anthropic') && (preset === 'zhipu-glm-cn' || preset === 'zhipu-glm-global')) return false;
   return url !== null
     && ZHIPU_CODING_PLAN_ORIGINS.some(origin => origin === url.origin)
     && isZhipuCodingPlanPath(url.pathname);

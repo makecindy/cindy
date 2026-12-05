@@ -102,6 +102,7 @@
     "linkNotOpen": "與遠方之機之連線已斷，方重連。",
     "accountChanged": "Codex 名籍或工作區已變，請更察限額後再確認。",
     "offerExpired": "Codex 重設憑證已失效，請更察限額後再確認。",
+    "taskBusyArchiveBlocked": "此差事方行或尚有背景之役未畢，請先止之再封存。",
     "preconditionFailed": "操作條件已變，請更察後再確認。",
     "transient": "網路或遠方之機暫不可用，可稍後重新同步。",
     "callFailed": "遠端呼叫未畢。請稍後再試。",

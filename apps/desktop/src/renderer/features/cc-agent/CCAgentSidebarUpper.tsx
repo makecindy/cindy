@@ -167,7 +167,7 @@ import { useSessionDisplayRunningState } from './hooks/useSessionDisplayRunningS
 import { useOrcaWorkerAttentionWatcher } from './hooks/useOrcaWorkerAttentionWatcher';
 import { useMarkSessionsRead } from './hooks/useMarkSessionsRead';
 import { markScheduleRunsReadAndSync } from '../scheduler/lib/scheduleRunReadSync';
-import { shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
+import { markCompletedTaskHandled, shouldKeepCompletedTaskActive } from './lib/taskInboxCompletion';
 import { scrollIntoNearestView } from './lib/scrollIntoNearestView';
 import { usePublishedAutomationScheduleSessionIndex } from './hooks/useAutomationScheduleSessionIndex';
 import { useSessionLifecycleActions } from './hooks/useSessionLifecycleActions';
@@ -1760,12 +1760,12 @@ function ExpandedView({
   const activityFilteredSessions = useMemo(() => {
     const tasks = filterSidebarTasks(
       sidebarSessions,
-      { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity },
+      { hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, remoteScheduleIndex },
       taskCreatorIndex,
     );
     return filter.pluginSources === 'all' || filter.pluginSources === undefined ? tasks
       : tasks.filter(session => matchesPluginSessionSource(session, filter.pluginSources));
-  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, filter.pluginSources]);
+  }, [sidebarSessions, hideAutomations, hideIm, hideTaskCreated, creators, lastActivity, taskCreatorIndex, remoteScheduleIndex, filter.pluginSources]);
   const statusIndependentSidebarSessions = useMemo(() => {
     const scoped = selectVisibleSessions(allSessionsForAttention, remoteProjectSessions, selectedMachineId)
       .filter(session => !isOrcaWorkerSession(session)
@@ -1775,9 +1775,9 @@ function ExpandedView({
   }, [allSessionsForAttention, remoteProjectSessions, selectedMachineId, hiddenProjectKeys, localPlatform]);
   const inboxFilter = filter.inbox;
   const inboxSourceSessions = useMemo(
-    () => filterSidebarTasks(statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex)
+    () => filterSidebarTasks(statusIndependentSidebarSessions, { ...inboxFilter, remoteScheduleIndex }, taskCreatorIndex)
       .filter(session => matchesPluginSessionSource(session, filter.pluginSources)),
-    [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, filter.pluginSources],
+    [statusIndependentSidebarSessions, inboxFilter, taskCreatorIndex, remoteScheduleIndex, filter.pluginSources],
   );
   // A teammate's own conversations and its project's tasks stay out of the inbox until they need the
   // owner; a task it opened elsewhere is ordinary work (shared with the phone).
@@ -3472,6 +3472,11 @@ function ExpandedView({
           if (await blockedByAttachment()) return;
           const read = await markSessionsRead([sessionId], session?.deviceLinkDeviceId ?? undefined, { announce: false });
           if (!read) return;
+          // Reading never settles a task; Done does, by recording it on the task's computer.
+          if (!(await markCompletedTaskHandled(sessionId, session))) {
+            toast.error(t('ccAgent.sidebar.inbox.completeFailed'));
+            return;
+          }
           advanceInbox();
           // The inbox owns the reactive placement of this explicit successful action.
           return 'marked-read' as const;

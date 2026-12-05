@@ -54,6 +54,11 @@ export const DEFAULT_CLOUDFLARE_STUN_SERVERS: readonly AgentNetIceServer[] = Obj
   Object.freeze({ urls: ['stun:stun.cloudflare.com:3478'] }),
 ]);
 
+/**
+ * The optional v1 close reason lets newer peers distinguish capacity refusals
+ * while older peers still process the close. Short backoff applies only to a
+ * capacity refusal matching the current attempt before its channel opens.
+ */
 export type AgentNetRtcSignal =
   | { v: 1; id: string; action: 'offer'; sdp: string; iceServers?: AgentNetIceServer[] }
   | { v: 1; id: string; action: 'answer'; sdp: string }
@@ -1116,7 +1121,8 @@ export class AgentNetWebRtcOverlay {
       !peer.port.isRelayPreferred?.() &&
       !peer.port.isDirectUdp?.()
     ) {
-      // Capacity failures and intentional suspension say nothing about the peer's path.
+      // Capacity and suspension keep a separate short retry count. Only failures
+      // of the negotiation itself can extend the wait beyond the initial minute.
       const runtimeUnavailable = reason === 'runtime-capacity' || reason === 'suspended';
       const previous = this.failureBackoffs.get(peer.deviceId);
       const negotiationFailures = (previous?.negotiationFailures ?? 0) + (runtimeUnavailable ? 0 : 1);

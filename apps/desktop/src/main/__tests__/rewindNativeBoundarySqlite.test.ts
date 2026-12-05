@@ -14,6 +14,8 @@ import { getTableConfig } from 'drizzle-orm/sqlite-core';
 import type { DbClient } from '../localDb/client/DbClient';
 import { clearCurrentDbClient, setCurrentDbClient } from '../localDb/client/current';
 import { messages, sessions } from '../localDb/schema';
+import { tx } from '../localDb/worker/opHandlers/tx';
+import { broadcastSessionPatched } from '../localDb/ipc/sessions';
 import { commitRewindAtMessage, previewRewindAtMessage } from '../maker-orchestration/rewind';
 
 // Keep the real local rewind SQL and history helpers without starting the
@@ -25,6 +27,10 @@ vi.mock('../device-link/index.js', () => ({
 // Local SQL rewind reuses fork helpers without initializing the device-link host.
 vi.mock('../device-link/index.js', () => ({
   remoteBackgroundInvoke: () => { throw new Error('unexpected remote invocation in local rewind'); },
+}));
+
+vi.mock('../localDb/ipc/sessions.js', () => ({
+  broadcastSessionPatched: vi.fn(),
 }));
 
 const commitRewindFilesMock = vi.fn();
@@ -220,6 +226,28 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
     });
   });
 
+  // Unit: run the real SQLite rewind transaction and observe the list push,
+  // including edit-latest rewind, which skips the history-deleted push.
+  it.each([false, true])('publishes the origin of the surviving user turn after rewind (edit: %s)', async (requireLatestUser) => {
+    insertSession();
+    insertMessage({ id: 'scheduler', role: 'user', createdAt: 1000,
+      agentMeta: JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'check-pr' } }) });
+    insertMessage({ id: 'answer', role: 'assistant', createdAt: 2000,
+      agentMeta: JSON.stringify({ turnCompleted: true, nativeForkAnchor: {
+        agentKind: 'codex', kind: 'turn', sdkSessionId: 'codex-thread-live', id: 'turn-1',
+      } }) });
+    insertMessage({ id: 'human', role: 'user', createdAt: 3000 });
+    txMock.mockImplementationOnce(async (_name, args) => tx(sqlite, { name: 'rewind.commit', args }) as string[]);
+    vi.mocked(broadcastSessionPatched).mockClear();
+
+    const result = await commitRewindAtMessage('sess-1', 'human', { requireLatestUser, allowFileRestore: false });
+
+    expect(result.lastUserTurnFromAutomation).toBe(true);
+    expect(broadcastSessionPatched).toHaveBeenCalledWith('sess-1', {
+      lastUserTurnFromAutomation: true,
+    }, expect.anything());
+  });
+
   it('keeps a hidden context_rebuild marker as the native-thread cutoff', async () => {
     insertSession();
     insertMessage({ id: 'old-user', role: 'user', createdAt: 1000 });
@@ -279,12 +307,12 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
     insertSession();
     insertMessage({ id: 'target', role: 'user', createdAt: 1000 });
     insertMessage({ id: 'target-result', role: 'assistant', createdAt: 2000, agentMeta: oldAnchorMeta });
-    const marker = { queuedBatchHeadClientId: 'report-a', delivery: 'turn', origin: { kind: 'orca' } };
+    const marker = { queuedBatchHeadClientId: 'report-a', delivery: 'turn' };
     insertMessage({ id: 'report-a', role: 'user', createdAt: 3000,
-      content: JSON.stringify({ orcaSource: 'worker', content: 'first report' }), agentMeta: JSON.stringify(marker),
+      content: JSON.stringify({ orcaSource: 'worker', content: 'first report' }), agentMeta: JSON.stringify({ ...marker, origin: { kind: 'orca', senderSessionId: 'worker-A', senderLabel: 'A' } }),
       ...(headDeleted ? { rewindAt: 3500 } : {}) });
     insertMessage({ id: 'report-b', role: 'user', createdAt: 3100,
-      content: JSON.stringify({ orcaSource: 'worker', content: 'second report' }), agentMeta: JSON.stringify(marker) });
+      content: JSON.stringify({ orcaSource: 'worker', content: 'second report' }), agentMeta: JSON.stringify({ ...marker, origin: { kind: 'orca', senderSessionId: 'worker-B', senderLabel: 'B' } }) });
     insertMessage({ id: 'report-result', role: 'assistant', createdAt: 4000 });
     // Legacy controllers or direct tool actions cannot target a batch member.
     for (const id of headDeleted ? ['report-b'] : ['report-a', 'report-b']) {
