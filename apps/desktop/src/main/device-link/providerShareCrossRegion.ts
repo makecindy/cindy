@@ -965,7 +965,7 @@ function crossRegionClientStopped(client: DeviceLinkClient | null): boolean {
 }
 
 export async function crossRegionInvoke(peerKey: string, channel: string, args: unknown[], timeoutMs?: number,
-  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; liveProviderMetadata?: true; ownFreshness?: true }): Promise<InvokeResultPayload> {
+  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal; liveProviderMetadata?: true; ownFreshness?: true }): Promise<InvokeResultPayload> {
   const rt = runtime;
   const peer = parseProviderSharePeer(peerKey);
   const state = peer ? stateForShare(peer.shareId) : null;
@@ -988,7 +988,7 @@ export async function crossRegionInvoke(peerKey: string, channel: string, args: 
 }
 
 async function crossRegionInvokeLive(peerKey: string, channel: string, args: unknown[], timeoutMs?: number,
-  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void }): Promise<InvokeResultPayload> {
+  options?: { preSend?: () => void; beforeDispatch?: () => void; assertScheduledModelCurrent?: () => void; skipScheduledModelRetry?: true; cancelBeforeWrite?: AbortSignal }): Promise<InvokeResultPayload> {
   const rt = runtime;
   const peer = parseProviderSharePeer(peerKey);
   const state = peer ? stateForShare(peer.shareId) : null;
@@ -1000,6 +1000,14 @@ async function crossRegionInvokeLive(peerKey: string, channel: string, args: unk
   const preSend = () => options?.preSend?.();
   try {
     preSend();
+    if (options?.cancelBeforeWrite) {
+      options.cancelBeforeWrite.throwIfAborted();
+      if (!client.isLinkReady(peerKey) || client.needsLinkRecovery(peerKey)) {
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready share link');
+      }
+      return client.invoke(peerKey, { channel, args }, timeoutMs,
+        { ...options, preSend });
+    }
     if (!client.hasOfflineDirectPath(peerKey)) await client.waitUntilOnline(ONLINE_WAIT_MS);
     preSend();
     const open = async () => {
