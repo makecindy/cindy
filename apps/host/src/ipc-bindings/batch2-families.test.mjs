@@ -102,6 +102,12 @@ async function setupBatch2Harness(t, opts = {}) {
   };
   const ownerStamp = () => getActiveDataOwnerPushStamp();
   const bindings = createHostIpcBindings({
+    skillhub: {
+      getMaker: () => { throw new Error('Unused SkillHub route'); },
+      getManagedSkillRoots: () => [], isOwnerCurrent: () => true,
+      isOwnerBoundaryPending: () => false, assertWritable: () => {}, profileHoldGeneration: () => 0,
+      fetch: () => async () => { throw new Error('Unused SkillHub route'); },
+    },
     getLiveSession: () => undefined,
     getContextLiveSession: () => undefined,
     getUserDataDir: () => profileDir,
@@ -500,7 +506,7 @@ test('context-window mutations classify owner-switch during refresh as PRECONDIT
   switchDuringRefresh = true;
   await assert.rejects(
     h.invoke('maker:model-context-limit:set', target, 180_000, ownerA),
-    { code: 'PRECONDITION_FAILED' },
+    { code: 'OWNER_CHANGED' },
   );
   assert.equal(h.getProviderChangedCount(), 0, 'stale owner mutation must not broadcast provider-changed');
 
@@ -514,7 +520,7 @@ test('context-window mutations classify owner-switch during refresh as PRECONDIT
   switchDuringRefresh = true;
   await assert.rejects(
     h.invoke('maker:model-compaction:set', target, 72, ownerA2),
-    { code: 'PRECONDITION_FAILED' },
+    { code: 'OWNER_CHANGED' },
   );
   assert.equal(h.getProviderChangedCount(), 0);
   configureHostOwner({ userDataDir: h.profileDir, ownerId: 'owner-batch2-race-a' });

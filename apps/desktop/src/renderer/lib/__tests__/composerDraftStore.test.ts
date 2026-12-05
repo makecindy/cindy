@@ -12,6 +12,7 @@ import {
   discardDraft,
   discardDraftTree,
   draftHasContent,
+  flushComposerDraftPersistence,
   getAllDraftAttachmentUrls,
   getDraft,
   getDraftPresence,
@@ -1119,6 +1120,105 @@ describe('quickStartTextToTiptapDoc', () => {
     expect(textNodes.length).toBeGreaterThanOrEqual(2);
     for (const tn of textNodes) {
       expect(tn.marks).toEqual(expect.arrayContaining([{ type: 'quickStartPill' }]));
+    }
+  });
+});
+
+// 测试价值
+// - 生产入口与可观察结果：saveDraft / clearDraft / flushComposerDraftPersistence 写入，
+//   重新加载模块后 setComposerDraftOwner 读回；用户看到的是重启后输入框文字和侧栏草稿标记。
+// - 依据：2026-12-05 用户确认桌面端任务输入框文字跨重启保留（对齐手机端，只存文字）。
+// - 现有覆盖缺口：此前草稿只在内存，没有任何跨重启的读写路径。
+// - 最小失败输入：保存一条文字后重新加载模块；发送后清空再重新加载；未到防抖就关窗。
+// - tier：unit（内存版 localStorage + 假计时器，不触碰真实磁盘）。
+describe('restart persistence (text only)', () => {
+  class MemoryStorage implements Storage {
+    private readonly map = new Map<string, string>();
+    get length() { return this.map.size; }
+    clear() { this.map.clear(); }
+    getItem(key: string) { return this.map.get(key) ?? null; }
+    key(index: number) { return [...this.map.keys()][index] ?? null; }
+    removeItem(key: string) { this.map.delete(key); }
+    setItem(key: string, value: string) { this.map.set(key, String(value)); }
+  }
+
+  async function restart() {
+    // reset-modules: composerDraftStore 的内存草稿表与已读回账号集合（模拟应用重启）
+    vi.resetModules();
+    return import('@/lib/composerDraftStore');
+  }
+
+  it('restores task text for the same account only, without attachments or scoped composers', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('localStorage', new MemoryStorage());
+    try {
+      setComposerDraftOwner('persist-alice');
+      saveDraft('persist-task', draft({
+        text: plainTextToTiptapDoc('unsent words'),
+        attachments: [attachment('photo')],
+      }), { silent: true });
+      saveDraft('bot-group:g1', draft({ text: plainTextToTiptapDoc('group words') }), { silent: true });
+      vi.advanceTimersByTime(400);
+
+      const fresh = await restart();
+      fresh.setComposerDraftOwner('persist-bob');
+      expect(fresh.getDraft('persist-task')).toBeUndefined();
+      fresh.setComposerDraftOwner('persist-alice');
+      expect(fresh.getDraft('persist-task')).toEqual({
+        text: plainTextToTiptapDoc('unsent words'),
+        attachments: [],
+      });
+      expect(fresh.getDraftPresence('persist-task')).toBe(true);
+      expect(fresh.getDraft('bot-group:g1')).toBeUndefined();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('forgets text after send, and flushes a pending edit when the window closes', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('localStorage', new MemoryStorage());
+    try {
+      setComposerDraftOwner('persist-carol');
+      saveDraft('sent-task', draft({ text: plainTextToTiptapDoc('sent') }), { silent: true });
+      vi.advanceTimersByTime(400);
+      clearDraft('sent-task');
+      saveDraft('closing-task', draft({ text: plainTextToTiptapDoc('typed just now') }), { silent: true });
+      flushComposerDraftPersistence();
+
+      const fresh = await restart();
+      fresh.setComposerDraftOwner('persist-carol');
+      expect(fresh.getDraft('sent-task')).toBeUndefined();
+      expect(fresh.getDraft('closing-task')?.text).toEqual(plainTextToTiptapDoc('typed just now'));
+      // A restored draft cleared later must also turn the sidebar marker off.
+      fresh.clearDraft('closing-task');
+      expect(fresh.getDraftPresence('closing-task')).toBe(false);
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+      setComposerDraftOwner(null);
+    }
+  });
+
+  it('drops entries untouched for longer than the retention window', async () => {
+    const storage = new MemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    try {
+      const key = 'cindy.composerDraft.v1:owner:persist-dave:old-task';
+      storage.setItem(key, JSON.stringify({
+        v: 1,
+        text: plainTextToTiptapDoc('old'),
+        updatedAt: Date.now() - 31 * 24 * 60 * 60 * 1000,
+      }));
+      const fresh = await restart();
+      fresh.setComposerDraftOwner('persist-dave');
+      expect(fresh.getDraft('old-task')).toBeUndefined();
+      expect(storage.getItem(key)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+      setComposerDraftOwner(null);
     }
   });
 });

@@ -33,7 +33,14 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'database-size-warning:measure': 'c9bd9ed1d781ef24',
   'database-size-warning:reset-settings': '3788a2987f6c1e1b',
   'database-size-warning:set-settings': '243ee38faa168f76',
+  'local-db:bots:model-chain-settings-get': '94e8033fa6152d2f',
+  'local-db:bots:model-chain-settings-reset': '756e6e6432337950',
+  'local-db:bots:model-chain-settings-set': 'a29019f7370c553e',
+  'local-db:bots:read-state:get': '08320264acce472f',
+  'local-db:bots:read-state:update': 'ac5f0de5275860d1',
   'maker:api-key:present': 'ef683af9a825bba6',
+  'maker:browser:open-for-login': '2cca4820ab36d7ff',
+  'maker:browser:status': '555d8e12d62fe1a1',
   'maker:claude-session-route:get': '5ecd714df283636f',
   'maker:codex-compaction:get': '9cda9ed92449f337',
   'maker:codex-compaction:set': 'c2a4617a5d991d86',
@@ -45,6 +52,16 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:git-safety:get': '2448cdd9b94fe15e',
   'maker:git-safety:reset': 'f5e26a3943a014d5',
   'maker:git-safety:set': '693f1a219c7ba11b',
+  'maker:im-default-settings:get': '192f0ba31601c6c6',
+  'maker:im-default-settings:reset': '36b41552f0bc2779',
+  'maker:im-default-settings:set': '2f99cf797f957f96',
+  'maker:mcp:custom:create': '7d4c104828e9dc66',
+  'maker:mcp:custom:delete': '0a0492751c72f76e',
+  'maker:mcp:custom:list': '657b94f91870a21c',
+  'maker:mcp:custom:refresh': '7f31829b2d0b5f7b',
+  'maker:mcp:custom:update': '3ed8617b86c6c043',
+  'maker:mcp:duplicates:choose': 'b98525e6b15e8015',
+  'maker:mcp:duplicates:list': '455e596978b9d85d',
   'maker:model-compaction:set': '3c4e3e30f9b5e184',
   'maker:model-context-limit:get': 'f9a43507a388e86c',
   'maker:model-context-limit:reset': '6026794afc913e9f',
@@ -62,6 +79,15 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:pi-compaction:get-state': '557409bb81bc8cd5',
   'maker:pi-compaction:reset-pct': '1363be37356a62f2',
   'maker:pi-compaction:set-pct': '3e763e7a05d2e44a',
+  'maker:pi-packages:list': 'e388d7652390c93e',
+  'maker:pi-packages:mutate': 'fb8c93909be2cf8b',
+  'maker:plugin-setup:submit-inline': '93541e6133cbae70',
+  'maker:plugins:clear-enabled': '324702e240f6c8ca',
+  'maker:plugins:clear-project-enabled': '1da0f5d1bf32dd7f',
+  'maker:plugins:get-state': '28a9ed6b1d64b17b',
+  'maker:plugins:list': '4cd3458987ae4628',
+  'maker:plugins:set-enabled': 'fc41308af6c6f873',
+  'maker:plugins:set-project-enabled': '059392ca166fc708',
   'maker:provider:order:set': 'aab1c56a189321ad',
   'maker:provider:presentation:set': '862ca7cebc98e276',
   'maker:provider:remote-access:set': '70a3381cfa421adc',
@@ -91,6 +117,36 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:usage:subscription-capacity': '238f88262720be64',
   'maker:usage:today': 'e23a90332558ed8c',
   'maker:usage:xai-subscription': '1a15a9912fc4159c',
+  'plugin-market:author-usage': '3f86b60f29787b93',
+  'plugin-market:git-preflight': 'c4c81c4f8dc6106e',
+  'skillhub:compare-published': '3cfe0733cb3dc4f3',
+  'skillhub:get-folder-hash': '249470689289b225',
+  'skillhub:get-my-depts': 'a323bdd45ebc0efe',
+  'skillhub:get-published-files': '9b4d76ce6cfdf599',
+  'skillhub:get-published-visibility': 'a7bf8b48c65a2335',
+  'skillhub:get-scan-status': 'e7e09ab29463a1dc',
+  'skillhub:get-snapshot-diff': 'dc7ab3eea85e28ae',
+  'skillhub:get-usage-diagnosis-context': 'e35d9cbd861d2b20',
+  'skillhub:get-usage-summary': '54e54d36a3b4d037',
+  'skillhub:has-snapshot': '0f894eb27ccd3620',
+  'skillhub:info': '7139ecd3847c903a',
+  'skillhub:list-categories': 'c8f9fdee5fd3649a',
+  'skillhub:list-children': 'ea808ab26eb3e3fa',
+  'skillhub:list-market': '88c8882b3c191ac5',
+  'skillhub:list-published-versions': '10e66a1b5d83548b',
+  'skillhub:list-user-teams': '2d7e36a4e5fddb35',
+  'skillhub:read-published-file': 'c94886f23059d0de',
+  'skillhub:read-raw': 'd2f898d2e34c0d1c',
+  'skillhub:read-sibling-file': '6e7ded08e392f115',
+  'skillhub:read-skill': 'da44cdd802cc3f90',
+  'skillhub:reconcile-mine-registry': '6982686a350efe30',
+  'skillhub:registry:get-by-name': '26b41e819ef94abd',
+  'skillhub:rename-local': '00208f8b47e7aa93',
+  'skillhub:scan': 'e74b6000008e6246',
+  'skillhub:set-enabled': '2982343a2e465637',
+  'skillhub:sync': '9fbdd9c4f261c773',
+  'skillhub:validate-frontmatter': '235ac056b3d8e509',
+  'skillhub:write-file': 'bfb3922aae6bfb9e',
 };
 
 const sorted = (values: readonly string[]) => [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -147,6 +203,28 @@ describe('host IPC registry', () => {
     // An extra field is a shape change the fingerprint does not know about.
     expect(checkHostIpcValue(entry.result, [{ id: 'child-1', title: 'x' }])).toBe('value[0].title is not part of the contract');
     expect(checkHostIpcValue(entry.result, [{}])).toBe('value[0].id must be a string');
+  });
+
+  it('requires the author usage fields and keeps hidden counts distinct from exact counts', () => {
+    const { result } = findHostIpcEntry('plugin-market:author-usage')!;
+    const exact = { state: 'exact', value: '10' };
+    const hidden = { state: 'below_minimum' };
+    const kinds = ['tool', 'execution', 'main-view', 'panel', 'task-view', 'card-action', 'control-point', 'engine-turn'];
+    const dailyAverage = {
+      total: { state: 'suppressed' },
+      byKind: Object.fromEntries(kinds.map(kind => [kind, { state: 'unavailable' }])),
+    };
+    const day = { date: '2026-01-01', total: hidden, byKind: Object.fromEntries(kinds.map(kind => [kind, exact])) };
+    const usage = { schemaVersion: 1, timeZone: 'UTC', asOf: '2026-01-02T00:00:00.000Z', days: [day], dailyAverage };
+
+    expect(checkHostIpcValue(result, null)).toBeNull();
+    expect(checkHostIpcValue(result, usage)).toBeNull();
+    expect(checkHostIpcValue(result, { ...usage, days: undefined })).toBe('value.days must be an array');
+    expect(checkHostIpcValue(result, { ...usage, days: [{ ...day, byKind: {} }] })).toMatch(/value\.days\[0\]\.byKind\.tool/);
+    expect(checkHostIpcValue(result, { ...usage, days: [{ ...day, total: { ...hidden, value: '2' } }] }))
+      .toMatch(/value\.days\[0\]\.total/);
+    expect(checkHostIpcValue(result, { ...usage, dailyAverage: { ...dailyAverage, total: hidden } }))
+      .toMatch(/value\.dailyAverage\.total/);
   });
 
   it('accepts absent optional fields and refuses values outside a closed set', () => {

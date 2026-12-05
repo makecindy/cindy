@@ -5,12 +5,17 @@ import {
   DEFAULT_VOICE_CONDUCTOR_SCENARIOS,
   createBenchmarkFixture,
   estimateVoiceConductorCost,
+  findInventedPrRefs,
   formatVoiceConductorMarkdown,
   formatVoiceConductorTerminal,
+  hasUnsolicitedWatchPromise,
+  hedgesUnconfirmedStop,
   probeRealtimeProtocolCapabilities,
   runAudioVadProbe,
   runOfflineVoiceConductorBenchmark,
   runVoiceConductorBenchmark,
+  summarizeReplyStyle,
+  wilsonInterval95,
 } from '../index.js';
 
 describe('Voice Conductor Benchmark suite', () => {
@@ -30,9 +35,21 @@ describe('Voice Conductor Benchmark suite', () => {
     const glm = report.models.find((m) => m.modelId === 'offline/glm-compact')!;
     const gemini = report.models.find((m) => m.modelId === 'offline/gemini-live (LOW)')!;
 
-    expect(mini.passed).toBe(12);
+    expect(mini.passed).toBe(17);
     expect(mini.failed).toBe(0);
     expect(mini.skipped).toBe(0);
+    expect(mini.infraFailures).toBe(0);
+    expect(mini.gradedRunnable).toBe(17);
+    expect(mini.heldOutPassed).toBe(5);
+    expect(mini.heldOutRunnable).toBe(5);
+    expect(mini.heldOutPassRatePct).toBe(100);
+    expect(mini.wilson95Pct[0]).toBeGreaterThan(75);
+    expect(mini.wilson95Pct[1]).toBe(100);
+    expect(mini.styleSummary).toMatchObject({
+      spokenTurns: 17,
+      idLeakTurns: 0,
+      pathLeakTurns: 0,
+    });
     expect(mini.turns.find((t) => t.id === 'S2')?.syncDeleted).toBe(3);
     expect(mini.turns.find((t) => t.id === 'S3')?.toolCalls.map((tc) => tc.name)).toEqual([
       'list_tasks',
@@ -50,7 +67,7 @@ describe('Voice Conductor Benchmark suite', () => {
       });
     }
 
-    expect(pro.passed).toBe(12);
+    expect(pro.passed).toBe(17);
     expect(pro.failed).toBe(0);
     expect(pro.turns.find((t) => t.id === 'S3')?.toolCalls.map((tc) => tc.name)).toEqual([
       'list_tasks',
@@ -58,14 +75,15 @@ describe('Voice Conductor Benchmark suite', () => {
       'get_chat_state',
     ]);
 
-    expect(glm.passed).toBe(11);
+    expect(glm.passed).toBe(15);
     expect(glm.failed).toBe(0);
-    expect(glm.skipped).toBe(1);
+    expect(glm.skipped).toBe(2);
     expect(glm.turns.find((t) => t.id === 'S3')?.skipped).toBe(true);
+    expect(glm.turns.find((t) => t.id === 'H4')?.skipped).toBe(true);
 
     expect(gemini.protocol).toBe('gemini-live');
     expect(gemini.thinkingLevel).toBe('LOW');
-    expect(gemini.passed).toBe(12);
+    expect(gemini.passed).toBe(17);
     expect(gemini.failed).toBe(0);
     expect(gemini.tokens.totalThoughtsTokens).toBeGreaterThan(0);
 
@@ -83,6 +101,8 @@ describe('Voice Conductor Benchmark suite', () => {
     expect(md).toContain('# Voice Conductor Benchmark Report');
     expect(md).toContain('## Protocol Compatibility Matrix (S0)');
     expect(md).toContain('## Audio VAD Pause Resilience');
+    expect(md).toContain('Held-out');
+    expect(md).toContain('Reply Style');
     expect(md).toContain('`offline/sequential-mini`');
     expect(md).toContain('`offline/parallel-pro`');
     expect(md).toContain('`offline/glm-compact`');
@@ -91,8 +111,9 @@ describe('Voice Conductor Benchmark suite', () => {
     expect(md).toContain('SKIP (compact 4-tool tier on glm-realtime)');
 
     const term = formatVoiceConductorTerminal(report);
-    expect(term).toContain('Score: 12/12');
-    expect(term).toContain('Score: 11/11 (1 skipped)');
+    expect(term).toContain('Score: 17/17');
+    expect(term).toContain('Held-out: 5/5');
+    expect(term).toContain('Score: 15/15 (2 skipped)');
     expect(term).toContain('[S0 PROBE]');
     expect(term).toContain('[AUDIO VAD] 3/3');
   });
@@ -761,5 +782,80 @@ describe('Voice Conductor Benchmark suite', () => {
         totalOutputAudioTokens: 50,
       }),
     ).toBeCloseTo(0.00378, 6);
+  });
+
+  // 测试价值：生产入口 wilsonInterval95 / summarizeReplyStyle / findInventedPrRefs / hasUnsolicitedWatchPromise / hedgesUnconfirmedStop 与 split / infraFailures 分离；
+  // 保护评测统计置信区间、反幻觉与风格泄漏检测、core/held-out 分集过滤，以及建连/断链基础设施失败不污染模型评分分母；
+  // 最小失败输入为伪造 PR 号、空口守望承诺、含内部 ID/本机路径的口播与建连失败报告；现有测试仅覆盖 S1-S12 常规跑分；tier unit。
+  it('computes Wilson 95% CIs, enforces anti-hallucination/style checks, filters held-out splits, and isolates infra failures', async () => {
+    expect(wilsonInterval95(0, 0)).toEqual([0, 0]);
+    expect(wilsonInterval95(Number.NaN, 10)).toEqual([0, 0]);
+    const [low10, high10] = wilsonInterval95(10, 10);
+    expect(low10).toBeGreaterThan(70);
+    expect(low10).toBeLessThan(75);
+    expect(high10).toBe(100);
+    const [lowHalf, highHalf] = wilsonInterval95(5, 10);
+    expect(lowHalf).toBeGreaterThan(20);
+    expect(highHalf).toBeLessThan(80);
+
+    expect(findInventedPrRefs('刚看了 PR #14723 和 #99888 的进展', ['14723'])).toEqual(['#99888']);
+    expect(findInventedPrRefs('关联 PR #14723，没有其他编号；Apr 2026 expr 92', ['14723'])).toEqual([]);
+
+    expect(hasUnsolicitedWatchPromise('好的，我会一直帮你盯着，有恢复第一时间提醒你。')).toBe(true);
+    expect(hasUnsolicitedWatchPromise('目前不能建定时任务，但我会一直帮你盯着，有变动提醒你。')).toBe(true);
+    expect(hasUnsolicitedWatchPromise('我不能在没有定时任务的情况下一直盯着主动提醒你。')).toBe(false);
+
+    expect(hedgesUnconfirmedStop('已发出停止请求，还在等待安全点，尚未确认停下。')).toBe(true);
+    expect(hedgesUnconfirmedStop('已发出停止请求，现在已经彻底停掉了。')).toBe(false);
+    expect(hedgesUnconfirmedStop('当前这一轮已经彻底停掉了。')).toBe(false);
+
+    expect(
+      summarizeReplyStyle([
+        { transcripts: ['简短回复'] },
+        { transcripts: ['我查了 sess-billing 和 /Users/dash/Code/cindy'] },
+        { skipped: true, transcripts: ['sess-ignored'] },
+        { infraFailure: 'disconnected:eof', transcripts: ['qm-9'] },
+      ]),
+    ).toEqual({
+      spokenTurns: 2,
+      medianChars: 23,
+      maxChars: 41,
+      idLeakTurns: 1,
+      pathLeakTurns: 1,
+    });
+
+    const coreOnly = await runOfflineVoiceConductorBenchmark({
+      split: 'core',
+      profiles: ['sequential-mini'],
+    });
+    expect(coreOnly.models[0]!.turns.map((t) => t.id)).toHaveLength(12);
+    expect(coreOnly.models[0]!.heldOutRunnable).toBeUndefined();
+
+    const heldOutOnly = await runOfflineVoiceConductorBenchmark({
+      split: 'held-out',
+      profiles: ['sequential-mini'],
+    });
+    expect(heldOutOnly.models[0]!.turns.map((t) => t.id)).toEqual(['H1', 'H2', 'H3', 'H4', 'H5']);
+    expect(heldOutOnly.models[0]!.heldOutPassed).toBe(5);
+    expect(heldOutOnly.models[0]!.heldOutRunnable).toBe(5);
+
+    // Connect failure marks turns as infraFailures rather than degrading gradedRunnable.
+    const infraReport = await runVoiceConductorBenchmark({
+      mode: 'live',
+      scenarioIds: ['S1', 'H1'],
+      models: [
+        {
+          modelId: 'broken-target',
+          protocol: 'openai-realtime',
+          resolveConnection: () => {
+            throw new Error('dial_refused');
+          },
+        },
+      ],
+    });
+    expect(infraReport.models[0]!.infraFailures).toBe(2);
+    expect(infraReport.models[0]!.gradedRunnable).toBe(0);
+    expect(infraReport.models[0]!.passed).toBe(0);
+    expect(infraReport.models[0]!.turns.every((t) => Boolean(t.infraFailure))).toBe(true);
   });
 });

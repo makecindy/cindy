@@ -103,6 +103,7 @@ describe('WolService & WolRegistryStore', () => {
     });
 
     const service = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => tempDir,
       getAccountScope: () => accountScope,
       getSelfDeviceId: () => overrides.selfDeviceId ?? 'proxy-mac',
@@ -1516,6 +1517,7 @@ describe('WolService & WolRegistryStore', () => {
   it('returns retryable WOL_UNAVAILABLE instead of WOL_PROFILE_FORBIDDEN when a partial/stale directory omits an authorized proxy, preserving proxy cache', async () => {
     // Target side: proxy-mac is authorized locally, but target's directory snapshot is incomplete (partial/stale) and omits proxy-mac.
     const target = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => path.join(tempDir, 'target'),
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'target-pc',
@@ -4389,6 +4391,7 @@ describe('WolService & WolRegistryStore', () => {
       },
     });
     const serviceB = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => dirB,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
@@ -4611,6 +4614,7 @@ describe('WolService & WolRegistryStore', () => {
           },
       });
       const serviceA = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => dir,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'proxy-mac',
@@ -4855,6 +4859,7 @@ describe('WolService & WolRegistryStore', () => {
     const restartedSentPackets: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
     const restartedRegistry = createWolRegistryStore({ getUserDataDir: () => tempDir });
     const restartedService = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => tempDir,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
@@ -5046,6 +5051,7 @@ describe('WolService & WolRegistryStore', () => {
     const restartedPackets: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
     const restartedRegistry = createWolRegistryStore({ getUserDataDir: () => tempDir });
     const restartedService = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => tempDir,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
@@ -5365,6 +5371,7 @@ describe('WolService & WolRegistryStore', () => {
       },
     });
     const serviceA2 = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => dirB,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
@@ -5481,6 +5488,7 @@ describe('WolService & WolRegistryStore', () => {
         },
       });
       const serviceA = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => dir,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'proxy-mac',
@@ -5573,6 +5581,7 @@ describe('WolService & WolRegistryStore', () => {
       },
     });
     const serviceA2 = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => dir2,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
@@ -5665,6 +5674,7 @@ describe('WolService & WolRegistryStore', () => {
       },
     });
     const serviceA3 = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => dir3,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
@@ -5752,6 +5762,7 @@ describe('WolService & WolRegistryStore', () => {
       },
     });
     const serviceA4a = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => dir4a,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
@@ -5841,6 +5852,7 @@ describe('WolService & WolRegistryStore', () => {
       },
     });
     const serviceA4b = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => dir4b,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
@@ -5953,6 +5965,7 @@ describe('WolService & WolRegistryStore', () => {
       const sent: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
       const registryA = createWolRegistryStore({ getUserDataDir: () => dir });
       const serviceA = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => dir,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'proxy-mac',
@@ -6059,6 +6072,7 @@ describe('WolService & WolRegistryStore', () => {
     const sent3: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
     const registryA3 = createWolRegistryStore({ getUserDataDir: () => dir3 });
     const serviceA3 = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => dir3,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
@@ -6163,6 +6177,7 @@ describe('WolService & WolRegistryStore', () => {
       let targetOnline = true;
       const sent1: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
       const serviceA1 = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => dir1,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'proxy-mac',
@@ -6289,6 +6304,7 @@ describe('WolService & WolRegistryStore', () => {
 
     let resolvePartial!: (reply: unknown) => void;
     const serviceA2 = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => dir2,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
@@ -6374,6 +6390,7 @@ describe('WolService & WolRegistryStore', () => {
       },
     });
     const serviceA3 = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => dir3,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
@@ -6490,6 +6507,7 @@ describe('WolService & WolRegistryStore', () => {
     const handleB1 = createWolRegistryStore({ getUserDataDir: () => dir1 });
     const sent1: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
     const serviceA1 = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => dir1,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
@@ -6621,6 +6639,7 @@ describe('WolService & WolRegistryStore', () => {
     let target2Online = true;
     const sent2: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
     const serviceA2 = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => dir2,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
@@ -6638,6 +6657,7 @@ describe('WolService & WolRegistryStore', () => {
       },
     });
     const serviceB2 = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => dir2,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
@@ -6844,6 +6864,7 @@ describe('WolService & WolRegistryStore', () => {
         },
       });
       const serviceB2 = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => dir2,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'proxy-mac',
@@ -6883,6 +6904,7 @@ describe('WolService & WolRegistryStore', () => {
       const sentC2: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
       const registryC2 = createWolRegistryStore({ getUserDataDir: () => dir2 });
       const serviceC2 = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => dir2,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'proxy-mac',
@@ -6916,6 +6938,7 @@ describe('WolService & WolRegistryStore', () => {
       const sentD2: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
       const registryD2 = createWolRegistryStore({ getUserDataDir: () => dir2 });
       const serviceD2 = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => dir2,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'proxy-mac',
@@ -7001,6 +7024,7 @@ describe('WolService & WolRegistryStore', () => {
       },
     });
     const serviceB1 = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => dir1,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
@@ -7057,6 +7081,7 @@ describe('WolService & WolRegistryStore', () => {
 
     const sentA1: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
     const serviceA1 = createWolService({
+      readPeerLinkIdentity: () => null,
       getUserDataDir: () => dir1,
       getAccountScope: () => 'global:user-1',
       getSelfDeviceId: () => 'proxy-mac',
@@ -7114,6 +7139,7 @@ describe('WolService & WolRegistryStore', () => {
         },
       });
       const serviceB2 = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => dir2,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'proxy-mac',
@@ -7140,6 +7166,7 @@ describe('WolService & WolRegistryStore', () => {
       const sentC2: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
       const registryC2 = createWolRegistryStore({ getUserDataDir: () => dir2 });
       const serviceC2 = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => dir2,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'proxy-mac',
@@ -7320,6 +7347,7 @@ describe('WolService & WolRegistryStore', () => {
       // Target goes offline -> wake succeeds with 102-byte Magic Packet.
       const sent: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
       const serviceC = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => dir,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'proxy-mac',
@@ -7464,6 +7492,7 @@ describe('WolService & WolRegistryStore', () => {
       // Offline wake succeeds with a 102-byte Magic Packet.
       const sent: Array<{ packet: Uint8Array; broadcastAddress: string; port: WolPort }> = [];
       const serviceB = createWolService({
+        readPeerLinkIdentity: () => null,
         getUserDataDir: () => dir,
         getAccountScope: () => 'global:user-1',
         getSelfDeviceId: () => 'proxy-mac',

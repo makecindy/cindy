@@ -234,11 +234,6 @@ async function startHosted(fixture: Fixture) {
     recordCodexThreadLocation,
   };
   const agent = new CodexAgent(deps);
-  // 斜杠技能解析走工具宿主的技能清单；测试里直接给出同一份清单。
-  Object.defineProperty(agent, 'listSkillsForCwd', {
-    configurable: true,
-    value: async () => ({ skills: skillList(), errors: [] }),
-  });
   agents.push(agent);
 
   function skillList() {
@@ -374,7 +369,7 @@ async function startHosted(fixture: Fixture) {
   };
   const started = agent.startSession({
     sessionId: 'hosted-session',
-    model: 'gpt-5.5',
+    model: fixture.guestProvider?.modelIds[0] ?? 'gpt-5.5',
     ...(fixture.guest ? { providerId: fixture.providerId ?? SHARED_PROVIDER.providerId } : {}),
     workingDir,
     permissionMode: fixture.permissionMode ?? 'acceptEdits',
@@ -1067,17 +1062,25 @@ describe('Codex device-hosted guest sessions', () => {
   });
 
   it.each([
-    ['guest', true, 'private', false],
-    ['guest', true, 'guest', true],
-    ['same-account', false, 'private', true],
-  ] as const)('resolves a leading slash Skill for a %s session only from allowed Skills (/%s)', async (_label, guest, name, resolved) => {
-    const fixture = await startHosted({ guest, guestHome: guest });
+    ['guest', 'private', true, false, undefined],
+    ['guest', 'guest', true, true, undefined],
+    ['custom-provider guest', 'private', true, false, 'xai'],
+    ['custom-provider guest', 'guest', true, true, 'xai'],
+    ['same-account', 'private', false, true, undefined],
+  ] as const)('resolves a leading slash Skill for a %s session only from allowed Skills (/%s)', async (_label, name, guest, resolved, providerId) => {
+    const fixture = await startHosted({
+      guest,
+      ...(providerId ? { providerId, guestProvider: { ...SHARED_PROVIDER, providerId, modelIds: ['xai/grok-4.3'] } } : {}),
+    });
     const handle = await fixture.started;
     await handle.send({ type: 'user', content: `/${name} go` });
     const turn = threadParams(fixture.request, Method.TurnStart);
     const skillInputs = (turn.input as Array<{ type: string; path?: string }>).filter((item) => item.type === 'skill');
     const expectedPath = name === 'guest' ? fixture.guestSkill : fixture.hostSkill;
     expect(skillInputs.map((item) => item.path)).toEqual(resolved ? [expectedPath] : []);
+    if (guest) {
+      expect(fixture.getHost).not.toHaveBeenCalledWith(undefined, 'provider-oauth', expect.objectContaining({ hostPurpose: 'control-plane' }));
+    }
     await handle.close();
   });
 
@@ -1087,23 +1090,33 @@ describe('Codex device-hosted guest sessions', () => {
   //   skills/list 缓存避免重连后命中旧影子目录。
   // - Bug／规则依据：同账号远端 Codex 同步全局 Skill 到影子目录后，显式调用须命中任务电脑的副本而非旧缓存或本机同名副本。
   // - 现有覆盖缺口：原有 slash 用例只含不重名的 private / guest，未验证同名 repo 优先与 forceReload=true。
-  // - 最小失败输入：listSkillsForCwd 先返回 user 同名项再返回 repo 同名项；修复前 selectInvocableCodexSkill 误选 user 且 forceReload=false。
+  // - 最小失败输入：会话宿主的 skills/list 先返回 user 同名项再返回 repo 同名项；解析应强制刷新并选 repo。
   // - tier：unit（复用同文件内存 app-server fixture）。
   it('prefers the synced repo-scope Skill over an Agent-host user Skill and reloads skills on hosted turns', async () => {
     const fixture = await startHosted({ guest: false });
     const repoCopy = path.join(fixture.workingDir, '.agents', 'skills', 'shared', 'SKILL.md');
     const hostCopy = path.join(fixture.codexHome, 'skills', 'shared', 'SKILL.md');
-    const listSpy = vi.fn(async () => ({
-      skills: [
-        { name: 'shared', description: 'host user copy', path: hostCopy, scope: 'user' as const, enabled: true },
-        { name: 'shared', description: 'task synced copy', path: repoCopy, scope: 'repo' as const, enabled: true },
-      ],
-      errors: [],
-    }));
-    Object.defineProperty(fixture.agent, 'listSkillsForCwd', { value: listSpy });
     const handle = await fixture.started;
+    const request = fixture.request.getMockImplementation()!;
+    fixture.request.mockClear();
+    fixture.request.mockImplementation(async (method, params) => {
+      if (method !== Method.SkillsList) return request(method, params);
+      return {
+        data: [{
+          cwd: fixture.workingDir,
+          skills: [
+            { name: 'shared', description: 'host user copy', path: hostCopy, scope: 'user', enabled: true },
+            { name: 'shared', description: 'task synced copy', path: repoCopy, scope: 'repo', enabled: true },
+          ],
+          errors: [],
+        }],
+      };
+    });
     await handle.send({ type: 'user', content: '/shared run' });
-    expect(listSpy).toHaveBeenCalledWith(fixture.workingDir, true);
+    expect(threadParams(fixture.request, Method.SkillsList)).toMatchObject({
+      cwds: [fixture.workingDir],
+      forceReload: true,
+    });
     const turn = threadParams(fixture.request, Method.TurnStart);
     const skillInputs = (turn.input as Array<{ type: string; path?: string }>).filter((item) => item.type === 'skill');
     expect(skillInputs.map((item) => item.path)).toEqual([repoCopy]);
