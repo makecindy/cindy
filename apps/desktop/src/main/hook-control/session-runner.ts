@@ -159,7 +159,10 @@ import {
 import { collectOutboundAttachments, buildHookPromptNote, hasOutboundRefs, resolveRelativeImageRefs } from './outbound.js';
 import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.js';
 import { readWindowUserPrompt } from '../maker-host/userPromptWindowRead.js';
-import { whenColdCodexMarkerSweepSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
+import {
+  whenColdCodexMarkerSweepSettled,
+  whenUserPromptInvalidationSettled,
+} from '../maker-host/user-prompt-runtime-invalidation.js';
 import { imText } from '../im/shared/imText.js';
 import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 
@@ -1377,6 +1380,9 @@ export function createMakerHookSessionRunner(
         if (!req.isNew) {
           // 复用路径直发前：软退役意图挂起且闲态时先关旧运行时（后台在跑
           // 则 deferred，直发按原样投递、由回合收口边界收敛）。
+          // 读意图前先等本轮保存的整轮失效落定：活退役标记在元数据扫描后才
+          // 发布，不等会把消息派发到旧启动快照（评审 PRRT_kwDOTgdRUs7AAR8A）。
+          await whenUserPromptInvalidationSettled();
           const existing = readImRuntimePorts().maker().getSession(req.sessionId);
           if (existing?.hasPendingSoftRetirement?.() && !existing.isTurnRunning()) {
             await existing.closeAfterCurrentTurn({ soft: true }).catch(() => {});

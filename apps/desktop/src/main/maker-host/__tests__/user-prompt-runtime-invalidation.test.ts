@@ -8,6 +8,7 @@ import {
 import {
   invalidateLocalUserPromptRuntimes,
   whenColdCodexMarkerSweepSettled,
+  whenUserPromptInvalidationSettled,
 } from '../user-prompt-runtime-invalidation.js';
 
 vi.mock('../session-storage.js', () => ({
@@ -224,6 +225,31 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     expect(during).not.toBe(previous);
     await runPromise;
     await during;
+  });
+
+  it('发布失效落定信号早于元数据扫描：派发侧等到的是本轮整轮失效（评审 PRRT_kwDOTgdRUs7AAR8A）', async () => {
+    const previous = await whenUserPromptInvalidationSettled();
+    const maker = fakeMaker([fakeSession('live', 'pi')]);
+    // 元数据读取挂起：此窗口内活退役标记尚未发布，派发侧必须等到本轮信号。
+    let releaseMeta!: () => void;
+    const metaGate = new Promise<null>((resolve) => {
+      releaseMeta = () => resolve(null);
+    });
+    (maker as unknown as { getSessionMeta: () => Promise<null> }).getSessionMeta = () => metaGate;
+    const runPromise = invalidateLocalUserPromptRuntimes(maker);
+    const during = whenUserPromptInvalidationSettled();
+    expect(during).not.toBe(previous);
+    // 信号未落定时，派发侧的 await 不会提前返回。
+    let settled = false;
+    void during.then(() => {
+      settled = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+    releaseMeta();
+    await runPromise;
+    await during;
+    expect(settled).toBe(true);
   });
 
   it('清扫落定后再快照失败集合：晚到的冷清扫失败不被漏报（评审 Greptile P2）', async () => {

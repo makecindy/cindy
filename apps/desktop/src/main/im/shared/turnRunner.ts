@@ -227,7 +227,10 @@ import {
 } from './permissionModeControl';
 import { adoptStagedInboundFiles } from './inboundFileStaging';
 import { readWindowUserPrompt } from '../../maker-host/userPromptWindowRead.js';
-import { whenColdCodexMarkerSweepSettled } from '../../maker-host/user-prompt-runtime-invalidation.js';
+import {
+  whenColdCodexMarkerSweepSettled,
+  whenUserPromptInvalidationSettled,
+} from '../../maker-host/user-prompt-runtime-invalidation.js';
 import { enqueueAskCardPatch } from './askCardPatchQueue';
 import { needsAskMultiCard } from './interactionCardModel';
 
@@ -2166,6 +2169,9 @@ export function createTurnRunner(
         // 闲态先关（栅栏同参幂等），随后的重建把运行时换绑为最新指令实例
         // （rebind 保观察者；旧实例由发布点栅栏延迟退役，后台在跑不中断）。
         // 有在途回合则维持原样，由回合收口边界收敛。
+        // 先等本轮保存的整轮失效落定：活退役标记在元数据扫描后才发布，
+        // 不等会把消息派发到旧启动快照（评审 PRRT_kwDOTgdRUs7AAR8A）。
+        await whenUserPromptInvalidationSettled();
         const softPending = state.makerSession.hasPendingSoftRetirement?.() ?? false;
         if (softPending && !state.makerSession.isTurnRunning()) {
           await state.makerSession.closeAfterCurrentTurn({ soft: true }).catch(() => {});

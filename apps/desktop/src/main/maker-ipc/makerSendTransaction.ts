@@ -91,6 +91,7 @@ import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type A
 import type { McpAppModelContext } from '../mcp-apps/host.js';
 import { MCP_APP_MESSAGE_GUARD, type McpAppMessageGuard } from '../mcp-apps/message.js';
 import { runTaskActionRequest } from './taskActionAuthorization.js';
+import { whenUserPromptInvalidationSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
 
 type CreateOpts = MakerSessionCreateOpts;
 
@@ -1433,6 +1434,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         deps.log.info('send: project resources drifted, recycling runtime before dispatch', { sessionId });
         sess = undefined;
       }
+      // 保存与发送并发时，活退役标记在元数据扫描后才发布；先等本轮保存的
+      // 整轮失效落定，再读软退役意图，否则会派发到旧启动快照
+      // （评审 PRRT_kwDOTgdRUs7AAR8A）。已落定时等价于一个已 resolve 的
+      // microtask，无额外开销。
+      await whenUserPromptInvalidationSettled();
       // 自定义提示词保存后的软退役意图：闲置间隙的下一次发送在此退役重建，
       // 不再复用旧指令的运行时；后台仍在跑时 closeAfterCurrentTurn 返回
       // deferred，按原运行时投递，等回合收口边界/空闲回收收敛（send 期间

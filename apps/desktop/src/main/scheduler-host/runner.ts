@@ -102,6 +102,7 @@ import {
   hydrateSessionProvider,
 } from '../maker-host/session-provider-store.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
+import { whenUserPromptInvalidationSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
 import {
   CredentialModeSwitchBusyError,
   crossesCodexSessionCustomProviderIdentity,
@@ -3013,6 +3014,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
     // 与 IPC 广播绑定到实例之前换实例,否则重建后的回复不进本轮监听。
     // 终止已开始时 hasPendingSoftRetirement 翻 false,但栅栏软关仍可能刚落进来
     // —— 已在关停就跳过 close 直接重建(评审 PRRT_kwDOTgdRUs6_1Uq4)。
+    // 读意图前先等本轮保存的整轮失效落定：活退役标记在元数据扫描后才发布，
+    // 不等会把本轮派发到旧启动快照(评审 PRRT_kwDOTgdRUs7AAR8A)。
+    await whenUserPromptInvalidationSettled();
     if (session.hasPendingSoftRetirement?.() || session.hasStartedClosing?.()) {
       if (
         session.hasStartedClosing?.()

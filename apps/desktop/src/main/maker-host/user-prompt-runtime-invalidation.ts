@@ -79,7 +79,34 @@ export function whenColdCodexMarkerSweepSettled(): Promise<void> {
   return lastColdMarkerSweep;
 }
 
-export async function invalidateLocalUserPromptRuntimes(
+/** 最近一次保存的整轮失效（活退役+冷清扫）的落定信号。 */
+let lastUserPromptInvalidation: Promise<void> = Promise.resolve();
+
+/**
+ * 等「最近一次保存」的整轮失效落定。派发侧（发送事务/IM 直发/hook fire）在读
+ * hasPendingSoftRetirement 前必须先 await：活退役标记的发布在元数据扫描之后，
+ * 扫描的 await 段是「保存已提交、退役标记未落」的窗口，不等就会把消息派发到
+ * 旧启动快照（评审 PRRT_kwDOTgdRUs7AAR8A）。
+ */
+export function whenUserPromptInvalidationSettled(): Promise<void> {
+  return lastUserPromptInvalidation;
+}
+
+export function invalidateLocalUserPromptRuntimes(
+  maker: UserPromptInvalidationMaker,
+): Promise<UserPromptRuntimeInvalidationResult> {
+  // 落定信号必须在第一个 await 前同步发布：发送事务等到的必须是「本次」保存；
+  // 若等元数据扫描完成后再赋值，与保存并发的发送会拿到上一轮已 resolved 的旧
+  // promise，在退役标记发布前读 false 而派发旧快照（评审 PRRT_kwDOTgdRUs7AAR8A）。
+  const invalidated = runUserPromptInvalidation(maker);
+  lastUserPromptInvalidation = invalidated.then(
+    () => undefined,
+    () => undefined,
+  );
+  return invalidated;
+}
+
+async function runUserPromptInvalidation(
   maker: UserPromptInvalidationMaker,
 ): Promise<UserPromptRuntimeInvalidationResult> {
   maker.advanceLocalUserPromptRuntimeGeneration();
