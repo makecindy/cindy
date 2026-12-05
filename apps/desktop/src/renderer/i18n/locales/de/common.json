@@ -19875,6 +19875,7 @@
           }
         },
         "snoozeFailed": "Die Zeit konnte nicht gespeichert werden. Prüfe die Verbindung und aktualisiere den Computer mit dieser Aufgabe.",
+        "completeFailed": "„Erledigt“ konnte nicht gespeichert werden. Prüfe die Verbindung und versuche es erneut.",
         "hours": "In {{count}} Stunden",
         "hours_one": "In {{count}} Stunde",
         "hours_other": "In {{count}} Stunden",

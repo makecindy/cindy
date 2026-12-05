@@ -20088,6 +20088,7 @@
           }
         },
         "snoozeFailed": "Não foi possível salvar o horário. Verifique a conexão e atualize o computador que hospeda esta tarefa.",
+        "completeFailed": "Não foi possível salvar “Concluído”. Verifique a conexão e tente novamente.",
         "hours": "Em {{count}} horas",
         "hours_one": "Em {{count}} hora",
         "hours_many": "Em {{count}} horas",

@@ -20088,6 +20088,7 @@
           }
         },
         "snoozeFailed": "Não foi possível guardar a hora. Verifique a ligação e atualize o computador onde está a tarefa.",
+        "completeFailed": "Não foi possível guardar «Concluído». Verifique a ligação e tente novamente.",
         "hours": "Daqui a {{count}} horas",
         "hours_one": "Daqui a {{count}} hora",
         "hours_many": "Daqui a {{count}} horas",
