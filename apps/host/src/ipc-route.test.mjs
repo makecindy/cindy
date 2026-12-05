@@ -22,7 +22,7 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { getTableColumns, getTableName } from 'drizzle-orm';
 import {
-  HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
+  HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_ENTRIES, HOST_IPC_FAMILIES, checkHostIpcValue, findHostIpcEntry, hostIpcFingerprint, hostIpcPath,
 } from '@cindy/maker-shared/host-ipc-registry';
 
 import { createHostServer } from './server.mjs';
@@ -74,10 +74,10 @@ const pinned = (extra = {}) => ({ authorization: `Bearer ${TOKEN}`, 'x-cindy-hos
   'x-cindy-ipc-contract': hostIpcFingerprint(ENTRY), ...extra });
 
 test('admission runs in order and the handler only runs for an admitted call', { timeout: TEST_TIMEOUT_MS }, async t => {
-  let calls = 0;
+  const documents = [];
   let owner = OWNER;
   const route = createHostIpcRoute({ instanceId: 'host-a', readOwnerStamp: () => owner, unsupported: OTHERS,
-    bindings: { [CHANNEL]: async ([id]) => { calls++; return [{ id: `${id}-child` }]; } } });
+    bindings: { [CHANNEL]: async ([id], ctx) => { documents.push(ctx.callerDocument); return [{ id: `${id}-child` }]; } } });
   const webAuth = createWebAuth();
   const cookie = `cindy_host_web=${webAuth.exchange(webAuth.pair())}`;
   const request = await serve(t, { ipcRoute: route, webAuth });
@@ -89,7 +89,7 @@ test('admission runs in order and the handler only runs for an admitted call', {
     // [label, request, status, code]
     ['no credential', call({ 'x-cindy-host-instance': 'host-a' }), 401, 'unauthorized'],
     // A browser session learns nothing about registered names, known or not.
-    ['web caller, registered', call({ cookie }), 403, 'audience_denied'],
+    ['web caller, registered', call({ cookie, [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc' }), 403, 'audience_denied'],
     ['web caller, unknown', call({ cookie }, undefined, 'maker:nope'), 403, 'audience_denied'],
     ['missing instance pin', call({ authorization: `Bearer ${TOKEN}` }), 428, 'host_instance_required'],
     ['stale instance', call(pinned({ 'x-cindy-host-instance': 'host-old' })), 409, 'host_instance_changed'],
@@ -99,6 +99,9 @@ test('admission runs in order and the handler only runs for an admitted call', {
     ['older generation', call(pinned(), { args: ['parent'], owner: { ...OWNER, ownerGeneration: 2 } }), 409, 'owner_scope_changed'],
     ['no owner stamp', call(pinned(), { args: ['parent'] }), 400, 'INVALID_PARAMS'],
     ['blank id', call(pinned(), { args: ['  '], owner: OWNER }), 400, 'INVALID_PARAMS'],
+    ['browser origin with bearer', call(pinned({ host: 'localhost', origin: 'http://localhost', [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc' })), 403, 'audience_denied'],
+    ['repeat identity', call(pinned({ [HOST_IPC_CALLER_DOCUMENT_HEADER]: ['one', 'two'] })), 400, 'INVALID_PARAMS'],
+    ['oversized identity', call(pinned({ [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'x'.repeat(65) })), 400, 'INVALID_PARAMS'],
     ['extra argument', call(pinned(), { args: ['parent', 'x'], owner: OWNER }), 400, 'INVALID_PARAMS'],
   ];
   for (const [label, pending, status, expected] of rejected) {
@@ -106,11 +109,12 @@ test('admission runs in order and the handler only runs for an admitted call', {
     assert.equal(response.status, status, label);
     assert.equal(code(response), expected, label);
   }
-  assert.equal(calls, 0, 'no rejected call reached the handler');
+  assert.deepEqual(documents, [], 'no rejected call reached the handler');
 
   const ok = await call(pinned());
   assert.deepEqual([ok.status, ok.body], [200, { ok: true, result: [{ id: 'parent-child' }] }]);
-  assert.equal(calls, 1);
+  assert.equal((await call(pinned({ [HOST_IPC_CALLER_DOCUMENT_HEADER]: 'doc_a-19' }))).status, 200);
+  assert.deepEqual(documents, [undefined, 'doc_a-19']);
 
   // Owner runtime gate (server) answers before the route when the account is not ready.
   const paused = await serve(t, { ipcRoute: route, isOwnerReady: () => false });
@@ -236,6 +240,12 @@ test('a result outside the contract is still returned, but logged as result_mism
 });
 
 const STUB_BINDINGS_DEPS = {
+  skillhub: {
+    getMaker: () => { throw new Error('Unused SkillHub route'); },
+    getManagedSkillRoots: () => [], isOwnerCurrent: () => true,
+    isOwnerBoundaryPending: () => false, assertWritable: () => {}, profileHoldGeneration: () => 0,
+    fetch: () => async () => { throw new Error('Unused SkillHub route'); },
+  },
   getLiveSession: () => undefined,
   getContextLiveSession: () => undefined,
   getUserDataDir: () => os.tmpdir(),

@@ -186,4 +186,54 @@ describe('StartupInterruptedAutoResumeRunner', () => {
     await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS * 2);
     expect(h.deps.resumeSessionNow).not.toHaveBeenCalled();
   });
+
+  // Regression from #15316: tasks auto-resume does not continue (Orca Workers / remote Leads are
+  // ineligible; others give up or fail at dispatch) must stay offered by the batch resume dialog.
+  // Main excludes only what isCovering() reports, after whenDispatchesSettled().
+  it('covers only tasks it actually continued or parked, once every staggered dispatch settled', async () => {
+    const h = createHarness({
+      listCandidates: vi.fn(async () => [
+        { sessionId: 'resumed', interruptedAt: 500 },
+        { sessionId: 'orca-worker', interruptedAt: 400 },
+        { sessionId: 'superseded', interruptedAt: 300 },
+        { sessionId: 'not-dispatched', interruptedAt: 200 },
+        { sessionId: 'dispatch-threw', interruptedAt: 100 },
+      ]),
+      isEligible: vi.fn(async (id) => id !== 'orca-worker'),
+      isStillEligible: vi.fn(async (id) => id !== 'superseded'),
+      resumeSessionNow: vi.fn(async (id) => {
+        if (id === 'dispatch-threw') throw new Error('Startup continuation was superseded');
+        return id !== 'not-dispatched';
+      }),
+    });
+
+    expect(await h.runner.run()).toEqual({ mode: 'resumed', count: 4 });
+    let settled = false;
+    void h.runner.whenDispatchesSettled().then(() => { settled = true; });
+    await h.advanceBy(0);
+    // Scheduled but not dispatched yet: still covered, so the dialog cannot double-continue it.
+    expect(h.runner.isCovering('dispatch-threw')).toBe(true);
+    expect(settled).toBe(false);
+
+    await h.advanceBy(NETWORK_RECOVERY_STAGGER_STEP_MS * 3);
+    expect(settled).toBe(true);
+    expect(['resumed', 'orca-worker', 'superseded', 'not-dispatched', 'dispatch-threw']
+      .filter((id) => h.runner.isCovering(id))).toEqual(['resumed']);
+  });
+
+  it('covers only tasks actually parked for network recovery and settles immediately offline', async () => {
+    const h = createHarness({
+      listCandidates: vi.fn(async () => [
+        { sessionId: 'parked', interruptedAt: 200 },
+        { sessionId: 'park-failed', interruptedAt: 100 },
+      ]),
+      probeConnectivity: vi.fn(async () => false),
+      parkForNetworkRecovery: vi.fn(async (id) => id === 'parked'),
+    });
+
+    expect(await h.runner.run()).toEqual({ mode: 'waiting-network', count: 1 });
+    await h.runner.whenDispatchesSettled();
+    expect(h.runner.isCovering('parked')).toBe(true);
+    expect(h.runner.isCovering('park-failed')).toBe(false);
+  });
 });

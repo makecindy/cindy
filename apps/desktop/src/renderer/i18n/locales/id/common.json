@@ -107,6 +107,24 @@
       "invalid-response": "Penyedia mengembalikan data saldo yang tidak dikenali. Coba lagi nanti.",
       "throttled": "Saldo baru saja disegarkan. Coba lagi beberapa saat lagi.",
       "unknown": "Cindy tidak dapat memuat saldo Penyedia. Coba lagi nanti."
+    },
+    "mimo": {
+      "usage": "Lihat penggunaan MiMo Token Plan",
+      "period": "Siklus saat ini",
+      "creditsLine": "Tersisa {{remaining}} / {{total}} kredit",
+      "resetsAt": "Reset pada {{at}}",
+      "expiresAt": "Berakhir pada {{at}}",
+      "error": {
+        "no-credentials": "Tidak ada kunci API MiMo Token Plan untuk penyedia ini. Edit penyedia lalu tambahkan kuncinya.",
+        "auth": "MiMo Token Plan menolak kunci API ini. Periksa kunci Token Plan pribadi (tp-) dan endpoint wilayah, lalu coba lagi.",
+        "rate-limited": "MiMo Token Plan membatasi frekuensi permintaan kuota. Coba lagi nanti.",
+        "network": "Cindy tidak dapat terhubung ke MiMo Token Plan. Periksa jaringan lalu coba lagi.",
+        "server": "MiMo Token Plan belum dapat mengembalikan kuota. Coba lagi nanti.",
+        "invalid-response": "MiMo Token Plan mengembalikan data kuota yang tidak dikenali. Coba lagi nanti.",
+        "throttled": "Kuota baru saja disegarkan. Coba lagi beberapa saat lagi.",
+        "unknown": "Cindy tidak dapat memuat kuota MiMo Token Plan. Coba lagi nanti.",
+        "updating": "Koneksi berubah. Segarkan untuk mengambil kuota."
+      }
     }
   },
   "localAgent": {
@@ -1634,7 +1652,8 @@
       "kimiMonthCode": "Coding bulanan",
       "session": "{{hours}} jam",
       "week": "Minggu ini",
-      "scoped": "{{model}} minggu ini"
+      "scoped": "{{model}} minggu ini",
+      "planCycle": "Siklus saat ini"
     },
     "headline": {
       "recommend": "{{name}} paling banyak tersisa.",
@@ -1656,11 +1675,11 @@
       "scopeRoutes": "Perutean pintar",
       "left": "{{name}} tersisa {{n}}%.",
       "unread": "Sisa {{name}} belum terbaca.",
-      "expiring_one": "{{count}} kuota akan kedaluwarsa tanpa digunakan",
-      "expiring_other": "{{count}} kuota akan kedaluwarsa tanpa digunakan",
-      "expiringShort": "Segera kedaluwarsa",
-      "expiringBadge_one": "{{count}} segera habis",
-      "expiringBadge_other": "{{count}} segera habis",
+      "expiring_one": "{{count}} kuota segera terisi lagi, pakai sepuasnya",
+      "expiring_other": "{{count}} kuota segera terisi lagi, pakai sepuasnya",
+      "expiringShort": "Pakai sepuasnya",
+      "expiringBadge_one": "{{count}} bebas dipakai",
+      "expiringBadge_other": "{{count}} bebas dipakai",
       "accounts_one": "{{count}} akun",
       "accounts_other": "{{count}} akun",
       "sources_one": "{{count}} sumber",
@@ -1729,6 +1748,7 @@
       "full": "Penuh.",
       "relaxed": "Ruang masih lega.",
       "onPace": "Laju normal.",
+      "useFreely": "Kuota {{window}} masih {{n}}% dan terisi lagi dalam {{duration}}. Pakai sepuasnya.",
       "windowRefresh": "Jendela {{window}} disegarkan {{at}}",
       "usedUpWithResets_one": "{{n}} reset tersedia; menggunakannya akan langsung mengisi ulang saldo.",
       "usedUpWithResets_other": "Masih ada {{n}} reset; sekali pakai langsung penuh."
@@ -1812,7 +1832,12 @@
       "capacityDetailCache": "Diperkirakan secara lokal dari {{samples}} perubahan kuota (total {{delta}}%, cache read {{cache}}%) memakai harga referensi API publik. Penggunaan di perangkat lain dikecualikan.",
       "capacityWarmingProgress": "Sampel {{current}}% / {{target}}%",
       "capacityWarmingEmpty": "Mengkalibrasi dari penggunaan lokal",
-      "capacityWarmingDetail": "Estimasi muncul setelah {{target}}% penggunaan kuota lokal kumulatif teramati pada periode ini."
+      "capacityWarmingDetail": "Estimasi muncul setelah {{target}}% penggunaan kuota lokal kumulatif teramati pada periode ini.",
+      "nextRecovery": "Pemulihan berikutnya",
+      "nextRecoveryUnlock": "+{{percent}}% terbuka",
+      "nextRecoveryRefill": "+{{percent}}% pulih",
+      "nextRecoverySub": "dalam {{duration}} · ~{{tokens}} token",
+      "nextRecoverySubPlain": "dalam {{duration}}"
     },
     "action": {
       "newTask": "Jalankan tugas baru dengan {{name}}",
@@ -5943,6 +5968,7 @@
       },
       "emptySlot": "Belum dipilih",
       "customHint": "Model dicoba sesuai urutan pilihanmu dan juga dipakai sebagai cadangan tinjauan otomatis ketika model tinjauan bawaannya tidak tersedia. Penyedia yang dipilih akan menerima konteks tinjauan, termasuk pesan dan kutipan, teks publik Agent (hanya sebagai rujukan), detail tugas dan tindakan beserta catatan pemblokiran, identitas dan izin, path berkas, serta sistem operasi.",
+      "claudeSubscriptionHint": "Langganan Claude dapat digunakan di engine bawaan Claude Code. Untuk memakai model Claude di sini, pilih penyedia yang kompatibel dengan kunci API yang sudah dikonfigurasi. Penggunaan API ditagih terpisah dari langganan.",
       "signInHint": "Masuk ke Cindy untuk memakai rekomendasi otomatis; jika belum masuk, pilih model penyedia lain yang sudah dikonfigurasi di Kustom.",
       "chooseAgent": "Pilih Agent",
       "backToAgents": "Kembali ke pemilihan Agent",
@@ -17502,6 +17528,15 @@
     "verificationFailed": "Cindy belum bisa memastikan login ChatGPT sudah pulih. Periksa lagi."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "Sedang mencoba lagi secara otomatis",
+      "retryCurrentSource": "Mencoba lagi dengan sumber saat ini",
+      "sourceSwitched": "Beralih ke sumber lain",
+      "tryAnotherSource": "Mencoba sumber lain…",
+      "retryRecord": "Percobaan ulang otomatis",
+      "retrySucceeded": "Percobaan ulang otomatis berhasil",
+      "retryFailed": "Percobaan ulang otomatis gagal"
+    },
     "pluginModelRoute": {
       "routed": "Dipilih untuk tugas ini",
       "kept": {
@@ -17895,6 +17930,8 @@
       "attachmentAccessDeniedRecovery": "Simpan berkas ke “Unduhan” atau folder lain yang bisa diakses, hapus lampiran asli, lalu tambahkan salinannya lewat tombol lampiran sebelum mengirim lagi.",
       "providerSafetyRefusalWithProvider": "Kebijakan keamanan {{provider}} memblokir balasan ini. Sesuaikan permintaanmu lalu coba kirim lagi.",
       "overloadRetryingWithProvider": "{{provider}} sedang sibuk sementara. Mencoba lagi otomatis ({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} sedang sibuk sementara. Mencoba lagi otomatis…",
+      "overloadRetryingNoCount": "Layanan model sedang sibuk. Mencoba ulang otomatis…",
       "overloadBusyWithProvider": "{{provider}} sedang sibuk sementara dan tidak ada kapasitas. Klik Coba lagi atau beralih ke model lain.",
       "overloadBusyNoRetryWithProvider": "{{provider}} sedang sibuk sementara dan tidak ada kapasitas. Coba lagi nanti atau beralih ke model lain.",
       "streamInterruptedWithProvider": "Aliran balasan dari {{provider}} terputus di tengah respons. Klik Coba lagi untuk mencoba.",
@@ -20524,6 +20561,35 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "feishuConfirm": "Konfirmasi pengiriman hasil berikutnya ke {{name}}",
+    "feishuUnavailable": "Hasil tetap di komputer ini. Periksa koneksi Feishu dan percakapan yang ditautkan.",
+    "feishuConfirmChanged": "Rencana atau tautannya berubah. Buka kembali detail untuk mengonfirmasi.",
+    "feishuDelivery": {
+      "SILENT": "Mode senyap. Tidak ada yang dikirim.",
+      "boundConversation": "Percakapan Feishu yang terhubung ke {{name}}",
+      "owner": "Percakapan pribadi dengan pemilik bot",
+      "sent": "{{kind}} terkirim ke Feishu.",
+      "failed": "{{kind}} tidak terkirim ke Feishu. {{reason}}",
+      "unknown": "Pengiriman {{kind}} belum pasti. Periksa percakapan asal.",
+      "text": "Teks",
+      "card": "Kartu",
+      "CONFIRM": "Belum diizinkan atau rencana atau tautan telah berubah. Konfirmasikan di detail rencana.",
+      "UNSUPPORTED": "Server ini belum mendukung pembuatan kartu terjadwal.",
+      "INVALID_ARGS": "Parameter kartu tidak valid.",
+      "BINDING_MISMATCH": "Tautan berubah. Konfirmasikan kembali.",
+      "BOUND_SCOPE_UNAVAILABLE": "Percakapan asal tidak tersedia.",
+      "NOT_CHAT_MEMBER": "Pemilik telah keluar dari grup atau bot tidak dapat memeriksa anggotanya.",
+      "RATE_LIMITED": "Pengiriman terlalu sering.",
+      "IDEMPOTENCY_CONFLICT": "Isi berubah saat pengiriman dicoba kembali.",
+      "CARD_UNAVAILABLE": "Server tidak dapat mengirim kartu.",
+      "CARD_PERMISSION_MISSING_STORE_APP": "Aplikasi toko tidak memiliki izin menulis kartu.",
+      "CARD_PERMISSION_MISSING_ORG_APP": "Aplikasi organisasi tidak memiliki izin menulis kartu.",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "Bot pribadi tidak memiliki izin menulis kartu.",
+      "api": "Feishu menolak permintaan ({{code}}).",
+      "FAILED": "Feishu menolak pengiriman.",
+      "CONNECTION": "Koneksi bot asal tidak tersedia.",
+      "topic": "Topik"
+    },
     "aiResolve": {
       "singlePrompt": "Selidiki otomasi yang terhambat ini, cari akar masalahnya, dan identifikasi cara mengatasinya:\n\nOtomasi: {{name}}\n{{details}}\n\nGunakan alat otomasi, pemakaian langganan, penyedia model, dan log yang tersedia untuk memeriksa kondisi saat ini dan alternatif yang bisa digunakan. Jelaskan penyebab dan rekomendasimu dengan jelas agar saya bisa mengonfirmasi dalam satu langkah sebelum kamu mengubah pengaturan otomasi, mengganti rute model, atau menjalankannya kembali.",
       "multiPrompt_other": "Selidiki {{count}} otomasi yang terhambat ini, rangkum penyebab yang sama dan penyebab masing-masing, lalu identifikasi cara mengatasinya:\n\n{{details}}\n\nGunakan alat otomasi, pemakaian langganan, penyedia model, dan log yang tersedia untuk memeriksa kondisi saat ini dan alternatif yang bisa digunakan. Jelaskan penyebab dan rekomendasimu dengan jelas agar saya bisa mengonfirmasi dalam satu langkah sebelum kamu mengubah pengaturan otomasi, mengganti rute model, atau menjalankannya kembali."
@@ -25801,8 +25867,8 @@
     "quotaAverage": "Rata-rata sisa {{percent}}%",
     "quotaUpdating": "Kuota menunggu pembaruan",
     "quotaResetSoon": "Segera direset",
-    "quotaAverageHint": "Kuota mingguan · Bobot sama per akun",
-    "quotaResetHint": "Dengan laju saat ini, kuota mungkin masih tersisa saat reset: kuning dalam 24 jam, merah dalam 6 jam.",
+    "quotaAverageHint": "Kuota mingguan · Dibobot menurut ukuran paket",
+    "quotaResetHint": "Dengan laju saat ini, kuota masih akan tersisa saat reset, jadi pakai sepuasnya.",
     "capacity": {
       "weeklyLabel": "Est. kapasitas mingguan",
       "monthlyLabel": "Est. kapasitas bulanan",
@@ -26159,12 +26225,21 @@
     "balance": {
       "current": "Sedang digunakan",
       "sources": "Semua sumber",
-      "expiringShort": "Segera kedaluwarsa",
-      "expiringTitle_one": "{{count}} kuota akan kedaluwarsa tanpa digunakan",
-      "expiringTitle_other": "{{count}} kuota akan kedaluwarsa tanpa digunakan",
+      "expiringShort": "Pakai sepuasnya",
+      "expiringTitle_one": "{{count}} kuota segera terisi lagi, pakai sepuasnya",
+      "expiringTitle_other": "{{count}} kuota segera terisi lagi, pakai sepuasnya",
       "expiringMore_one": "{{count}} lagi",
       "expiringMore_other": "{{count}} lagi",
-      "expiringHint": "Kuota yang belum digunakan akan hangus saat direset. Gunakan sekarang."
+      "cycleRemaining": "Siklus {{percent}}%",
+      "tokensRemaining": "~{{remaining}} / {{total}} token",
+      "tokensRemainingPartial": "~{{remaining}} token terkalibrasi",
+      "recoveryTitle": "Pemulihan berikutnya",
+      "recoveryKindUnlock": "terbuka",
+      "recoveryKindRefill": "diatur ulang",
+      "recoveryWaveTokens": "~{{tokens}} token",
+      "memberShare": "porsi {{percent}}%",
+      "expiringTotal": "{{percent}}% dari total",
+      "expiringTotalTokens": "{{percent}}% dari total · ~{{tokens}} token"
     }
   },
   "projectSettings": {

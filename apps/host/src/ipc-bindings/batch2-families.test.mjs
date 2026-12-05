@@ -102,6 +102,12 @@ async function setupBatch2Harness(t, opts = {}) {
   };
   const ownerStamp = () => getActiveDataOwnerPushStamp();
   const bindings = createHostIpcBindings({
+    skillhub: {
+      getMaker: () => { throw new Error('Unused SkillHub route'); },
+      getManagedSkillRoots: () => [], isOwnerCurrent: () => true,
+      isOwnerBoundaryPending: () => false, assertWritable: () => {}, profileHoldGeneration: () => 0,
+      fetch: () => async () => { throw new Error('Unused SkillHub route'); },
+    },
     getLiveSession: () => undefined,
     getContextLiveSession: () => undefined,
     getUserDataDir: () => profileDir,

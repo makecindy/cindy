@@ -1,4 +1,5 @@
 import { parseOutputLimitDetails, type OutputLimitDetails } from '@cindy/maker-shared';
+import { readModelRecoveryAction } from '@cindy/maker-shared/agent-input-projection';
 /**
  * 会话尾部收尾提示(error-tail / interrupted)的纯判定模型 —— 对齐桌面
  * CCAgentSessionView 的 errorTailMsg / interruptedFromSession 两套 banner 语义,
@@ -102,6 +103,7 @@ export function isSessionTailContinuationSuppressed(
     input.projection.error
       || input.projection.credentialSwitchWait
       || input.projection.autoResumePending?.reason === 'codex_reconnect_stalled'
+      || readModelRecoveryAction(input.projection.autoResumePending?.recoveryAction)
       || input.isSessionStreaming
       || input.continuationInFlight,
   );

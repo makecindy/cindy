@@ -1,3 +1,4 @@
+import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import { runFeishuCard } from '../im/feishu/personalCards.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { createProjectToolCallbacks, type ProjectToolPorts } from './projectToolCallbacks.js';
@@ -57,7 +58,7 @@ import { getDeviceId } from '../authManager.js';
 import { readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
 import { buildHistorySessionDeepLink } from '../deepLink.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
-import { t } from '../i18n.desktop.js';
+import { getResolvedMainLocale, t } from '../i18n.desktop.js';
 import { executeTaskTags } from '../localDb/ipc/taskTags.js';
 import { getPluginMarketService } from '../plugin-market/service.js';
 import { resolveHelperSurface } from './helperSurface.js';
@@ -530,6 +531,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     getDb: () => (isAppSessionBoundaryPending() ? null : tryGetDbClient()),
     isScopeCurrent: (db) => !isAppSessionBoundaryPending() && db === tryGetDbClient(),
     authorizeAction: createDesktopTaskActionAuthorizer({
+      getUiLocale: getResolvedMainLocale,
       input: getTaskActionInputState, getSession: getTaskActionSession, confirm: confirmTaskAction,
     }),
   });
@@ -803,6 +805,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         broadcastCreated: broadcastSessionCreated,
       }),
       withAccountDataAccess,
+      captureFeishuDeliveryOwner: captureFeishuPlanOwner,
       authorizeCall: authorizeTaskToolCall,
       getScheduler: () => getScheduler(),
       getLocalDeviceId: deps.getLocalDeviceId,

@@ -8790,6 +8790,14 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       expect(refreshedStrings).toBeDefined();
       expect(refreshedStrings).not.toBe(initialStrings);
       expect(refreshedStrings?.running).not.toBe(initialStrings?.running);
+      service.handleAgentEvent(meta, {
+        type: 'error',
+        source: 'claude-code',
+        data: { message: 'Upstream temporarily unavailable', willRetry: true, retryAttempt: 2, maxRetries: 3 },
+      });
+      vi.advanceTimersByTime(300);
+      expect(published.at(-1)?.sessions.find(session => session.sessionId === meta.sessionId)?.compactDetail)
+        .toBe('正在自动重试 · 2/3');
       setMainLocale('en');
     } finally {
       vi.useRealTimers();

@@ -107,6 +107,24 @@
       "invalid-response": "プロバイダーが認識できない残高データを返しました。後でもう一度お試しください。",
       "throttled": "残高は更新されたばかりです。少し待ってから再試行してください。",
       "unknown": "プロバイダーの残高を読み込めませんでした。後でもう一度お試しください。"
+    },
+    "mimo": {
+      "usage": "MiMo Token Plan の使用量を表示",
+      "period": "現在の周期",
+      "creditsLine": "残り {{remaining}} / {{total}} credits",
+      "resetsAt": "リセット時刻 {{at}}",
+      "expiresAt": "有効期限 {{at}}",
+      "error": {
+        "no-credentials": "このプロバイダーには MiMo Token Plan の API キーがありません。プロバイダーを編集してキーを追加してください。",
+        "auth": "MiMo Token Plan がこの API キーを拒否しました。個人版 Token Plan の専用キー（tp-）とリージョンのエンドポイントを確認して再試行してください。",
+        "rate-limited": "MiMo Token Plan がクォータの照会を制限しています。後でもう一度お試しください。",
+        "network": "MiMo Token Plan に接続できません。ネットワークを確認して再試行してください。",
+        "server": "MiMo Token Plan のクォータを取得できません。後でもう一度お試しください。",
+        "invalid-response": "MiMo Token Plan のクォータデータを読み取れません。後でもう一度お試しください。",
+        "throttled": "クォータは更新されたばかりです。少し待って再試行してください。",
+        "unknown": "MiMo Token Plan のクォータを読み込めません。後でもう一度お試しください。",
+        "updating": "接続が変更されました。更新してクォータを取得してください。"
+      }
     }
   },
   "localAgent": {
@@ -1615,7 +1633,8 @@
       "kimiMonthCode": "月間コーディング",
       "session": "{{hours}} 時間",
       "week": "今週",
-      "scoped": "{{model}} 今週"
+      "scoped": "{{model}} 今週",
+      "planCycle": "現在の周期"
     },
     "headline": {
       "recommend": "{{name}} がいちばん余裕があります。",
@@ -1637,9 +1656,9 @@
       "scopeRoutes": "スマートルーティング",
       "left": "{{name}} は残り {{n}}% です。",
       "unread": "{{name}} はまだ取得できていません。",
-      "expiring_other": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
-      "expiringShort": "まもなく失効",
-      "expiringBadge_other": "{{count}} 件まもなく失効",
+      "expiring_other": "{{count}} 件の枠がまもなく満タンに戻ります。思いきり使えます",
+      "expiringShort": "思いきり使える",
+      "expiringBadge_other": "{{count}} 件 思いきり使える",
       "accounts_other": "アカウント {{count}} 件",
       "sources_other": "ソース {{count}} 件",
       "models_other": "モデル {{count}} 件",
@@ -1704,6 +1723,7 @@
       "full": "満タンです。",
       "relaxed": "ペースに余裕があります。",
       "onPace": "ペースは標準です。",
+      "useFreely": "{{window}}の枠は残り {{n}}%、あと {{duration}}で満タンに戻ります。思いきり使えます。",
       "windowRefresh": "{{window}}の枠は{{at}}に更新",
       "usedUpWithResets_other": "リセットがあと {{n}} 回使えます。使うとすぐ満タンに戻ります。"
     },
@@ -1785,7 +1805,12 @@
       "capacityDetailCache": "公開 API 参考価格とこの端末での {{samples}} 回のクォータ変動（計 {{delta}}%、キャッシュ参照 {{cache}}%）から算出。他端末の使用量は除外します。",
       "capacityWarmingProgress": "計測中 {{current}}% / {{target}}%",
       "capacityWarmingEmpty": "利用しながら校正中",
-      "capacityWarmingDetail": "この端末で累計 {{target}}% のクォータ消費を観測すると推定値が表示されます。"
+      "capacityWarmingDetail": "この端末で累計 {{target}}% のクォータ消費を観測すると推定値が表示されます。",
+      "nextRecovery": "次の回復予定",
+      "nextRecoveryUnlock": "+{{percent}}% 解除",
+      "nextRecoveryRefill": "+{{percent}}% 回復",
+      "nextRecoverySub": "{{duration}}後 · 約 {{tokens}} tokens",
+      "nextRecoverySubPlain": "{{duration}}後"
     },
     "action": {
       "newTask": "{{name}} で新しいタスクを開始",
@@ -5896,6 +5921,7 @@
       },
       "emptySlot": "未選択",
       "customHint": "選んだ順に試し、内蔵モデルが使えない場合は自動レビューにも使います。選択したプロバイダーに送るレビュー情報には、メッセージと引用内容、Agent の公開テキスト（参考用）、タスク・操作の詳細（ブロック済みの操作を含む）、依頼者の識別・権限情報、ファイルパス、OS が含まれます。",
+      "claudeSubscriptionHint": "Claude のサブスクリプションは内蔵の Claude Code エンジンで利用できます。ここで Claude モデルを使うには、API キーを設定済みの対応プロバイダーを選んでください。API の利用料金はサブスクリプションとは別に請求されます。",
       "signInHint": "Cindy にログインすると自動おすすめを使えます。未ログイン時は「カスタム」で設定済みの他のプロバイダーのモデルを選択してください。",
       "chooseAgent": "Agent を選択",
       "backToAgents": "Agent の選択に戻る",
@@ -17430,6 +17456,15 @@
     "verificationFailed": "ChatGPT ログインが復旧したか確認できませんでした。再確認してください。"
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "自動で再試行中",
+      "retryCurrentSource": "現在のソースで再試行中",
+      "sourceSwitched": "別のソースに切り替えました",
+      "tryAnotherSource": "別のソースを試しています…",
+      "retryRecord": "自動再試行",
+      "retrySucceeded": "自動再試行に成功しました",
+      "retryFailed": "自動再試行に失敗しました"
+    },
     "pluginModelRoute": {
       "routed": "がこのタスクに選んだモデル：",
       "kept": {
@@ -17818,6 +17853,8 @@
       "attachmentAccessDeniedRecovery": "「ダウンロード」などアクセス可能なフォルダーにコピーを保存し、元の添付ファイルを削除してから、添付ボタンでコピーを追加し、再送信してください。",
       "providerSafetyRefusalWithProvider": "{{provider}} の安全ポリシーによりこの返信がブロックされました。リクエスト内容を調整して再送信してください。",
       "overloadRetryingWithProvider": "{{provider}} が一時的に混雑しています。自動再試行中（{{attempt}}/{{maxAttempts}}）…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} が一時的に混雑しています。自動再試行中…",
+      "overloadRetryingNoCount": "モデルサービスが混雑しています。自動で再試行しています…",
       "overloadBusyWithProvider": "{{provider}} が一時的に混雑しており、空き容量がありません。「再試行」を押すか、別のモデルに切り替えてください。",
       "overloadBusyNoRetryWithProvider": "{{provider}} が一時的に混雑しており、空き容量がありません。しばらくしてから再試行するか、別のモデルに切り替えてください。",
       "streamInterruptedWithProvider": "{{provider}} からの応答ストリームが途中で中断されました。「再試行」を押してください。",
@@ -20432,6 +20469,35 @@
     "ultra": "究極"
   },
   "scheduler": {
+    "feishuConfirm": "今後の結果を「{{name}}」に送ることを確認",
+    "feishuUnavailable": "結果はこの端末に保存されます。元の飛書接続とチャットの紐付けを確認してください。",
+    "feishuConfirmChanged": "プランまたは紐付けが変わりました。詳細を開き直してください。",
+    "feishuDelivery": {
+      "SILENT": "サイレント実行のため、送信しませんでした。",
+      "boundConversation": "{{name}} に紐づいた Feishu チャット",
+      "owner": "ボットの所有者との個別チャット",
+      "sent": "{{kind}}を飛書に送信しました。",
+      "failed": "{{kind}}を飛書に送信できませんでした。{{reason}}",
+      "unknown": "{{kind}}の送達は未確認です。元のチャットを確認してください。",
+      "text": "テキスト",
+      "card": "カード",
+      "CONFIRM": "未承認、またはプランや紐付けが変わりました。プラン詳細で確認してください。",
+      "UNSUPPORTED": "このサーバーはまだスケジュールからのカード作成に対応していません。",
+      "INVALID_ARGS": "カードの引数が無効です。",
+      "BINDING_MISMATCH": "紐付けが変わりました。再度確認してください。",
+      "BOUND_SCOPE_UNAVAILABLE": "元のチャットを利用できません。",
+      "NOT_CHAT_MEMBER": "所有者が退会したか、ボットにメンバーの確認権限がありません。",
+      "RATE_LIMITED": "送信頻度が高すぎます。",
+      "IDEMPOTENCY_CONFLICT": "再送時に内容が変わりました。",
+      "CARD_UNAVAILABLE": "サーバーがカードを送信できません。",
+      "CARD_PERMISSION_MISSING_STORE_APP": "ストアアプリにカード書き込み権限がありません。",
+      "CARD_PERMISSION_MISSING_ORG_APP": "組織アプリにカード書き込み権限がありません。",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "個人ボットにカード書き込み権限がありません。",
+      "api": "飛書がリクエストを拒否しました（{{code}}）。",
+      "FAILED": "飛書が送信を拒否しました。",
+      "CONNECTION": "元のボットに接続できません。",
+      "topic": "トピック"
+    },
     "remotePiNotFoundHint": "選択したリモートコンピューターの Pi セッションが、このターンの実行中にエラーを報告しました。そのコンピューターで Pi のログとモデルの接続を確認してください。",
     "billingWait": "クレジットまたはサブスクリプションの回復を待っています。回復後、この接続でメッセージを送信すると、スケジュールされたタスクが再開します。",
     "prTrigger": {
@@ -25691,8 +25757,8 @@
     "quotaAverage": "クォータ残り {{percent}}%（平均）",
     "quotaUpdating": "クォータ更新待ち",
     "quotaResetSoon": "まもなくリセット",
-    "quotaAverageHint": "週間クォータ · アカウントごとの単純平均",
-    "quotaResetHint": "現在の利用ペースではリセット時にクォータが残る見込みです。24時間以内は黄色、6時間以内は赤色で表示します。",
+    "quotaAverageHint": "週間クォータ · プラン容量で加重平均",
+    "quotaResetHint": "現在の利用ペースではリセット時にクォータが残る見込みです。思いきり使えます。",
     "capacity": {
       "weeklyLabel": "週間満額の目安",
       "monthlyLabel": "月間満額の目安",
@@ -26046,12 +26112,21 @@
     "balance": {
       "current": "使用中",
       "sources": "すべてのソース",
-      "expiringShort": "まもなく失効",
-      "expiringTitle_one": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
-      "expiringTitle_other": "{{count}} 件の枠が使い切れないまま、まもなくリセットされます",
+      "expiringShort": "思いきり使える",
+      "expiringTitle_one": "{{count}} 件の枠がまもなく満タンに戻ります。思いきり使えます",
+      "expiringTitle_other": "{{count}} 件の枠がまもなく満タンに戻ります。思いきり使えます",
       "expiringMore_one": "ほか {{count}} 件",
       "expiringMore_other": "ほか {{count}} 件",
-      "expiringHint": "リセット後は残りません。今のうちに使いましょう。"
+      "cycleRemaining": "周期残り {{percent}}%",
+      "tokensRemaining": "約 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "計測済み約 {{remaining}} tokens",
+      "recoveryTitle": "次の回復予定",
+      "recoveryKindUnlock": "解除",
+      "recoveryKindRefill": "リセット",
+      "recoveryWaveTokens": "約 {{tokens}} tokens",
+      "memberShare": "配分 {{percent}}%",
+      "expiringTotal": "全体の {{percent}}%",
+      "expiringTotalTokens": "全体の {{percent}}% · 約 {{tokens}} tokens"
     }
   },
   "projectSettings": {

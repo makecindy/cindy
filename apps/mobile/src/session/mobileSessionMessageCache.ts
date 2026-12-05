@@ -119,9 +119,11 @@ export async function cacheSessionMessagesIfCurrent(
       const raw = await messageCacheStorage.getItem(authority.key);
       try { previous = raw ? JSON.parse(raw) : null; } catch { /* Replace an unreadable cache. */ }
     }
+    const normalizedKeys = new Set(normalized.map(messageKey));
     const arrivals = isRecord(previous) && Array.isArray(previous.messages)
       ? normalizeCachedMessages(previous.messages).filter(row =>
-        historyCacheReceiptFollows(row.cacheReceipt, authority.capturedReceipt)) : [];
+        (isLocalSessionMessage(row) && !normalizedKeys.has(messageKey(row)))
+        || historyCacheReceiptFollows(row.cacheReceipt, authority.capturedReceipt)) : [];
     if (!isSessionMessageCacheWriteAuthorityCurrent(authority)) return;
     normalized = normalizeCachedMessages([...normalized, ...arrivals]);
     const payload: StoredSessionMessageCache = {
@@ -146,6 +148,31 @@ export async function replaceCachedSessionMessages(
   keyWriteEpochs.set(key, (keyWriteEpochs.get(key) ?? 0) + 1);
   const authority = captureSessionMessageCacheWriteAuthority(deviceId, sessionId);
   return cacheSessionMessagesIfCurrent(authority, messages, false);
+}
+
+export function isLocalSessionMessage(message: RemoteMessage): boolean {
+  return messageKey(message).startsWith('mobile-system-');
+}
+
+export async function retireCoveredSessionMessages(
+  authority: SessionMessageCacheWriteAuthority | null,
+  receipt: HistoryCacheReceipt,
+  isHistoryCurrent: () => boolean = () => true,
+): Promise<void> {
+  if (!isSessionMessageCacheWriteAuthorityCurrent(authority)) return;
+  const canRetire = () => isHistoryCurrent() && isSessionMessageCacheWriteAuthorityCurrent(authority);
+  await enqueueCacheOperation(authority.key, async () => {
+    if (!canRetire()) return;
+    const raw = await messageCacheStorage.getItem(authority.key);
+    if (!raw || !canRetire()) return;
+    const parsed: unknown = JSON.parse(raw);
+    const rows = normalizeCachedMessages(isRecord(parsed) && Array.isArray(parsed.messages)
+      ? parsed.messages : Array.isArray(parsed) ? parsed : []);
+    const retained = rows.filter(row => isLocalSessionMessage(row) || historyCacheReceiptFollows(row.cacheReceipt, receipt));
+    if (retained.length === rows.length) return;
+    if (retained.length === 0) await messageCacheStorage.removeItem(authority.key);
+    else await messageCacheStorage.setItem(authority.key, JSON.stringify({ version: 1, updatedAt: Date.now(), messages: retained }));
+  });
 }
 
 // 仅检查某 (host, session) 是否已有本地消息缓存(不解析正文);无缓存或读取失败返回 false。
@@ -276,7 +303,7 @@ function normalizeCachedMessages(input: readonly unknown[]): RemoteMessage[] {
     byKey.set(messageKey(message), message);
   }
   const sorted = [...byKey.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const protectedRows = sorted.filter((message) => messageKey(message).startsWith('mobile-system-'));
+  const protectedRows = sorted.filter(isLocalSessionMessage);
   const protectedKeys = new Set(protectedRows.map(messageKey));
   const latestRows = sorted
     .filter((message) => !protectedKeys.has(messageKey(message)))

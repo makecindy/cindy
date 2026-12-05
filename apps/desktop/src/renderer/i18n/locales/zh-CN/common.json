@@ -107,6 +107,24 @@
       "invalid-response": "供应商返回了无法识别的余额数据，请稍后重试。",
       "throttled": "刚刚刷新过余额，请稍后重试。",
       "unknown": "Cindy 无法加载供应商余额，请稍后重试。"
+    },
+    "mimo": {
+      "usage": "查看 MiMo Token Plan 用量",
+      "period": "当前周期",
+      "creditsLine": "剩余 {{remaining}} / {{total}} credits",
+      "resetsAt": "恢复时间 {{at}}",
+      "expiresAt": "到期时间 {{at}}",
+      "error": {
+        "no-credentials": "这个供应商没有可用的 MiMo Token Plan API 密钥，请编辑供应商并补齐密钥。",
+        "auth": "MiMo Token Plan 拒绝了这个 API 密钥，请确认使用个人版 Token Plan 专属密钥（tp-）及对应区域端点后重试。",
+        "rate-limited": "MiMo Token Plan 限制了配额查询频率，请稍后重试。",
+        "network": "Cindy 无法连接 MiMo Token Plan，请检查网络后重试。",
+        "server": "MiMo Token Plan 暂时无法返回配额，请稍后重试。",
+        "invalid-response": "MiMo Token Plan 返回了无法识别的配额数据，请稍后重试。",
+        "throttled": "刚刚刷新过配额，请稍后重试。",
+        "unknown": "Cindy 无法加载 MiMo Token Plan 配额，请稍后重试。",
+        "updating": "连接已变更，请刷新以获取配额。"
+      }
     }
   },
   "localAgent": {
@@ -1615,7 +1633,8 @@
       "kimiMonthCode": "每月编程配额",
       "session": "{{hours}} 小时",
       "week": "本周",
-      "scoped": "{{model}} 本周"
+      "scoped": "{{model}} 本周",
+      "planCycle": "当前周期"
     },
     "headline": {
       "recommend": "{{name}} 余量最足。",
@@ -1637,9 +1656,9 @@
       "scopeRoutes": "智能路由",
       "left": "{{name}} 还剩 {{n}}%。",
       "unread": "{{name}} 还没读到余量。",
-      "expiring_other": "{{count}} 份配额快过期，还没用完",
-      "expiringShort": "快过期",
-      "expiringBadge_other": "{{count}} 份快过期",
+      "expiring_other": "{{count}} 份配额即将回满，尽情用",
+      "expiringShort": "尽情用",
+      "expiringBadge_other": "{{count}} 份尽情用",
       "accounts_other": "{{count}} 个账号",
       "sources_other": "{{count}} 个来源",
       "models_other": "{{count}} 个模型",
@@ -1704,6 +1723,7 @@
       "full": "满格。",
       "relaxed": "节奏宽松。",
       "onPace": "节奏正常。",
+      "useFreely": "{{window}}还剩 {{n}}%，{{duration}}后回满，尽情用。",
       "windowRefresh": "{{window}}窗口{{at}}刷新",
       "usedUpWithResets_other": "还有 {{n}} 次重置可用，用一次立即回满。"
     },
@@ -1785,7 +1805,12 @@
       "capacityDetailCache": "按公开 API 参考价与本机 {{samples}} 次配额变化（累计 {{delta}}%，缓存命中约 {{cache}}%）估算，自动剔除他机用量干扰。",
       "capacityWarmingProgress": "已采样 {{current}}% / {{target}}%",
       "capacityWarmingEmpty": "需继续使用以校准",
-      "capacityWarmingDetail": "本机累计观测到 {{target}}% 配额消耗后自动给出估算，仅在本地计算。"
+      "capacityWarmingDetail": "本机累计观测到 {{target}}% 配额消耗后自动给出估算，仅在本地计算。",
+      "nextRecovery": "下一阶段恢复",
+      "nextRecoveryUnlock": "解锁 +{{percent}}%",
+      "nextRecoveryRefill": "恢复 +{{percent}}%",
+      "nextRecoverySub": "{{duration}}后 · 约 {{tokens}} token",
+      "nextRecoverySubPlain": "{{duration}}后"
     },
     "action": {
       "newTask": "用 {{name}} 开新任务",
@@ -5896,6 +5921,7 @@
       },
       "emptySlot": "未选择",
       "customHint": "所选模型按顺序尝试；内置审核模型不可用时，也用于自动审核兜底。所选供应商会收到审核上下文，包括消息与引用内容、Agent 的公开文字（仅作参考）、任务与操作详情及拦截记录、身份与权限、文件路径和操作系统。",
+      "claudeSubscriptionHint": "Claude 订阅适用于内置 Claude Code 引擎。要在此使用 Claude 模型，请选择已配置 API 密钥的兼容供应商。API 用量与订阅分开计费。",
       "signInHint": "登录 Cindy 后可使用自动推荐；未登录时请在自定义中选择已配置的其他供应商模型。",
       "chooseAgent": "选择 Agent",
       "backToAgents": "返回选择 Agent",
@@ -17430,6 +17456,15 @@
     "verificationFailed": "暂时无法确认 ChatGPT 登录是否已恢复，请重新检测。"
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "正在自动重试",
+      "retryCurrentSource": "正在重试当前来源",
+      "sourceSwitched": "已切换到其他来源",
+      "tryAnotherSource": "正在尝试其他来源…",
+      "retryRecord": "自动重试",
+      "retrySucceeded": "自动重试成功",
+      "retryFailed": "自动重试未成功"
+    },
     "pluginModelRoute": {
       "routed": "为这个任务选了",
       "kept": {
@@ -17818,6 +17853,8 @@
       "attachmentAccessDeniedRecovery": "请将文件另存到「下载」或其他可访问的文件夹，移除原附件，再用附件按钮添加副本后发送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全策略拦截了本次回复。如需继续，请调整请求内容后再发送",
       "overloadRetryingWithProvider": "{{provider}} 暂时繁忙，正在自动重试（{{attempt}}/{{maxAttempts}}）…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} 暂时繁忙，正在自动重试…",
+      "overloadRetryingNoCount": "模型服务繁忙，正在自动重试…",
       "overloadBusyWithProvider": "{{provider}} 暂时繁忙，当前没有可用容量。可点击「重试」，或换一个模型。",
       "overloadBusyNoRetryWithProvider": "{{provider}} 暂时繁忙，当前没有可用容量。可稍后重试，或换一个模型。",
       "streamInterruptedWithProvider": "{{provider}} 返回回复时中途中断，可点击「重试」。",
@@ -20432,6 +20469,35 @@
     "ultra": "极致"
   },
   "scheduler": {
+    "feishuConfirm": "确认后，将此计划的结果发到「{{name}}」",
+    "feishuUnavailable": "结果保留在这台电脑。请检查原飞书连接和对话绑定。",
+    "feishuConfirmChanged": "计划或飞书绑定已变化，请重新打开详情确认。",
+    "feishuDelivery": {
+      "SILENT": "静默，未发送",
+      "boundConversation": "{{name}}绑定的飞书对话",
+      "owner": "飞书机器人主人私聊",
+      "sent": "{{kind}}已送达飞书",
+      "failed": "{{kind}}没有发到飞书。{{reason}}",
+      "unknown": "{{kind}}送达状态未知，请查看原对话。",
+      "text": "文字",
+      "card": "卡片",
+      "CONFIRM": "尚未授权，或计划、飞书绑定已变更。请在计划详情确认。",
+      "UNSUPPORTED": "当前服务端还不支持定时任务新建飞书卡片。",
+      "INVALID_ARGS": "卡片参数不符合要求。",
+      "BINDING_MISMATCH": "飞书绑定已变更，请重新确认。",
+      "BOUND_SCOPE_UNAVAILABLE": "原飞书对话已不可用。",
+      "NOT_CHAT_MEMBER": "主人已不在群里，或机器人没有查询群成员的权限。",
+      "RATE_LIMITED": "发得太频繁。",
+      "IDEMPOTENCY_CONFLICT": "同一次发送的内容发生变化。",
+      "CARD_UNAVAILABLE": "服务端无法发送这张卡片。",
+      "CARD_PERMISSION_MISSING_STORE_APP": "商店机器人缺少卡片写权限。",
+      "CARD_PERMISSION_MISSING_ORG_APP": "企业自建机器人缺少卡片写权限。",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "个人机器人缺少卡片写权限。",
+      "api": "飞书拒绝了请求（{{code}}）。",
+      "FAILED": "飞书未接受本次发送。",
+      "CONNECTION": "原机器人的连接不可用。",
+      "topic": "话题"
+    },
     "remotePiNotFoundHint": "本轮任务在所选远程电脑上运行时，Pi 报告了此错误。请在该电脑上查看 Pi 日志并检查模型连接。",
     "billingWait": "正在等待点数或订阅恢复。恢复后，用此连接成功发送一条消息，即可继续运行定时任务。",
     "prTrigger": {
@@ -25691,8 +25757,8 @@
     "quotaAverage": "平均余量 {{percent}}%",
     "quotaUpdating": "余量待更新",
     "quotaResetSoon": "即将重置",
-    "quotaAverageHint": "每周配额 · 按账号等权平均",
-    "quotaResetHint": "按当前使用速度，重置时可能仍有余量：24 小时内为黄色，6 小时内为红色。",
+    "quotaAverageHint": "每周配额 · 按套餐容量加权",
+    "quotaResetHint": "按当前使用速度，重置时还会有余量，尽情用。",
     "capacity": {
       "weeklyLabel": "周满额参考",
       "monthlyLabel": "月满额参考",
@@ -26041,12 +26107,21 @@
     "balance": {
       "current": "正在用",
       "sources": "全部来源",
-      "expiringShort": "快过期",
-      "expiringTitle_one": "{{count}} 份配额快过期，还没用完",
-      "expiringTitle_other": "{{count}} 份配额快过期，还没用完",
+      "expiringShort": "尽情用",
+      "expiringTitle_one": "{{count}} 份配额即将回满，尽情用",
+      "expiringTitle_other": "{{count}} 份配额即将回满，尽情用",
       "expiringMore_one": "另有 {{count}} 份",
       "expiringMore_other": "另有 {{count}} 份",
-      "expiringHint": "重置后不保留，趁现在多用。"
+      "cycleRemaining": "周期余量 {{percent}}%",
+      "tokensRemaining": "约 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "已校准约 {{remaining}} tokens",
+      "recoveryTitle": "下一阶段恢复",
+      "recoveryKindUnlock": "解锁",
+      "recoveryKindRefill": "重置",
+      "recoveryWaveTokens": "约 {{tokens}} token",
+      "memberShare": "占 {{percent}}%",
+      "expiringTotal": "占总量 {{percent}}%",
+      "expiringTotalTokens": "占总量 {{percent}}% · 约 {{tokens}} tokens"
     }
   },
   "projectSettings": {

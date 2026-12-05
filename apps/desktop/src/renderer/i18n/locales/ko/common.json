@@ -107,6 +107,24 @@
       "invalid-response": "제공자가 인식할 수 없는 잔액 데이터를 반환했습니다. 나중에 다시 시도하세요.",
       "throttled": "잔액을 방금 새로고침했습니다. 잠시 후 다시 시도하세요.",
       "unknown": "제공자 잔액을 불러올 수 없습니다. 나중에 다시 시도하세요."
+    },
+    "mimo": {
+      "usage": "MiMo Token Plan 사용량 보기",
+      "period": "현재 주기",
+      "creditsLine": "남은 credits {{remaining}} / {{total}}",
+      "resetsAt": "초기화 시각 {{at}}",
+      "expiresAt": "만료 시각 {{at}}",
+      "error": {
+        "no-credentials": "이 제공자에 사용 가능한 MiMo Token Plan API 키가 없습니다. 제공자를 편집해 키를 추가하세요.",
+        "auth": "MiMo Token Plan이 이 API 키를 거부했습니다. 개인용 Token Plan 전용 키(tp-)와 지역 엔드포인트를 확인한 후 다시 시도하세요.",
+        "rate-limited": "MiMo Token Plan이 할당량 조회를 제한하고 있습니다. 나중에 다시 시도하세요.",
+        "network": "MiMo Token Plan에 연결할 수 없습니다. 네트워크를 확인한 후 다시 시도하세요.",
+        "server": "MiMo Token Plan 할당량을 가져올 수 없습니다. 나중에 다시 시도하세요.",
+        "invalid-response": "MiMo Token Plan 할당량 데이터를 읽을 수 없습니다. 나중에 다시 시도하세요.",
+        "throttled": "할당량을 방금 새로고침했습니다. 잠시 후 다시 시도하세요.",
+        "unknown": "MiMo Token Plan 할당량을 불러올 수 없습니다. 나중에 다시 시도하세요.",
+        "updating": "연결이 변경되었습니다. 새로고침하여 할당량을 가져오세요."
+      }
     }
   },
   "localAgent": {
@@ -1615,7 +1633,8 @@
       "kimiMonthCode": "월간 코딩",
       "session": "{{hours}}시간",
       "week": "이번 주",
-      "scoped": "{{model}} 이번 주"
+      "scoped": "{{model}} 이번 주",
+      "planCycle": "현재 주기"
     },
     "headline": {
       "recommend": "{{name}}에 가장 많이 남았어요.",
@@ -1637,9 +1656,9 @@
       "scopeRoutes": "스마트 라우팅",
       "left": "{{name}}에 {{n}}% 남았어요.",
       "unread": "{{name}}의 남은 양을 아직 읽지 못했어요.",
-      "expiring_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
-      "expiringShort": "곧 만료",
-      "expiringBadge_other": "{{count}}개 곧 만료",
+      "expiring_other": "할당량 {{count}}개가 곧 다시 채워집니다. 마음껏 사용하세요",
+      "expiringShort": "마음껏 사용",
+      "expiringBadge_other": "{{count}}개 마음껏 사용",
       "accounts_other": "계정 {{count}}개",
       "sources_other": "소스 {{count}}개",
       "models_other": "모델 {{count}}개",
@@ -1704,6 +1723,7 @@
       "full": "가득 찼어요.",
       "relaxed": "속도에 여유가 있어요.",
       "onPace": "속도가 적당해요.",
+      "useFreely": "{{window}} 할당량이 {{n}}% 남았고 {{duration}} 후 다시 채워져요. 마음껏 사용하세요.",
       "windowRefresh": "{{window}} 구간은 {{at}}에 갱신",
       "usedUpWithResets_other": "초기화를 {{n}}회 더 쓸 수 있어요. 쓰면 바로 다시 채워져요."
     },
@@ -1785,7 +1805,12 @@
       "capacityDetailCache": "공개 API 참고가와 이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%, 캐시 적중 {{cache}}%)로 로컬 추정합니다. 다른 기기 사용량은 보정에서 제외됩니다.",
       "capacityWarmingProgress": "{{current}}% / {{target}}% 수집됨",
       "capacityWarmingEmpty": "로컬 사용량으로 보정 중",
-      "capacityWarmingDetail": "이 기기에서 누적 {{target}}% 할당량 소모가 관측되면 추정치가 표시됩니다."
+      "capacityWarmingDetail": "이 기기에서 누적 {{target}}% 할당량 소모가 관측되면 추정치가 표시됩니다.",
+      "nextRecovery": "다음 회복 예정",
+      "nextRecoveryUnlock": "+{{percent}}% 해제",
+      "nextRecoveryRefill": "+{{percent}}% 회복",
+      "nextRecoverySub": "{{duration}} 후 · 약 {{tokens}} tokens",
+      "nextRecoverySubPlain": "{{duration}} 후"
     },
     "action": {
       "newTask": "{{name}}(으)로 새 작업 시작",
@@ -5896,6 +5921,7 @@
       },
       "emptySlot": "선택 안 함",
       "customHint": "선택한 순서대로 시도하며, 내장 모델을 사용할 수 없을 때는 자동 리뷰에도 사용합니다. 선택한 제공자에게 메시지와 참조 콘텐츠, Agent의 공개 텍스트(참고용), 작업·동작의 상세 정보(차단된 동작 포함), 요청자의 신원과 권한, 파일 경로, 운영 체제를 포함한 리뷰 맥락이 전송됩니다.",
+      "claudeSubscriptionHint": "Claude 구독은 내장 Claude Code 엔진에서 사용할 수 있습니다. 여기서 Claude 모델을 사용하려면 API 키가 설정된 호환 제공자를 선택하세요. API 사용 요금은 구독과 별도로 청구됩니다.",
       "signInHint": "Cindy에 로그인하면 자동 추천을 사용할 수 있습니다. 로그인하지 않은 상태에서는 「사용자 지정」에서 설정된 다른 제공자의 모델을 선택하세요.",
       "chooseAgent": "Agent 선택",
       "backToAgents": "Agent 선택으로 돌아가기",
@@ -17430,6 +17456,15 @@
     "verificationFailed": "ChatGPT 로그인이 복구되었는지 확인할 수 없습니다. 다시 확인해 주세요."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "자동으로 재시도 중",
+      "retryCurrentSource": "현재 소스로 다시 시도 중",
+      "sourceSwitched": "다른 소스로 전환했어요",
+      "tryAnotherSource": "다른 소스로 시도 중…",
+      "retryRecord": "자동 재시도",
+      "retrySucceeded": "자동 재시도 성공",
+      "retryFailed": "자동 재시도 실패"
+    },
     "pluginModelRoute": {
       "routed": "이(가) 이 작업에 선택한 모델:",
       "kept": {
@@ -17818,6 +17853,8 @@
       "attachmentAccessDeniedRecovery": "다운로드 등 접근 가능한 폴더에 사본을 저장하고, 원본 첨부 파일을 제거한 뒤 첨부 버튼으로 사본을 추가하여 다시 전송하세요.",
       "providerSafetyRefusalWithProvider": "{{provider}}의 안전 정책으로 이번 응답이 차단되었습니다. 요청 내용을 조정한 뒤 다시 보내세요.",
       "overloadRetryingWithProvider": "{{provider}}가 일시적으로 혼잡합니다. 자동 재시도 중({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}}가 일시적으로 혼잡합니다. 자동 재시도 중…",
+      "overloadRetryingNoCount": "모델 서비스가 혼잡합니다. 자동으로 다시 시도하는 중입니다…",
       "overloadBusyWithProvider": "{{provider}}가 일시적으로 혼잡해 가용 용량이 없습니다. 「다시 시도」를 누르거나 다른 모델로 전환하세요.",
       "overloadBusyNoRetryWithProvider": "{{provider}}가 일시적으로 혼잡해 가용 용량이 없습니다. 잠시 후 다시 시도하거나 다른 모델로 전환하세요.",
       "streamInterruptedWithProvider": "{{provider}}의 응답 스트림이 도중에 중단되었습니다. 「다시 시도」를 누르세요.",
@@ -20432,6 +20469,35 @@
     "ultra": "극한"
   },
   "scheduler": {
+    "feishuConfirm": "이후 결과를 {{name}}에 보내도록 확인",
+    "feishuUnavailable": "결과는 이 컴퓨터에 보관됩니다. 기존 Feishu 연결과 대화 연결을 확인하세요.",
+    "feishuConfirmChanged": "계획이나 연결이 변경되었습니다. 세부 정보를 다시 열어 확인하세요.",
+    "feishuDelivery": {
+      "SILENT": "무음 실행으로 전송하지 않았습니다.",
+      "boundConversation": "{{name}}에 연결된 Feishu 대화",
+      "owner": "봇 소유자와의 개인 대화",
+      "sent": "{{kind}} 전송 완료 (Feishu).",
+      "failed": "{{kind}} 전송 실패 (Feishu). {{reason}}",
+      "unknown": "{{kind}} 도착 여부를 알 수 없습니다. 원래 대화를 확인하세요.",
+      "text": "텍스트",
+      "card": "카드",
+      "CONFIRM": "권한이 없거나 계획 또는 연결이 바뀌었습니다. 계획 세부 정보에서 확인하세요.",
+      "UNSUPPORTED": "이 서버는 예약된 카드 생성을 아직 지원하지 않습니다.",
+      "INVALID_ARGS": "카드 매개변수가 올바르지 않습니다.",
+      "BINDING_MISMATCH": "연결이 변경되었습니다. 다시 확인하세요.",
+      "BOUND_SCOPE_UNAVAILABLE": "원래 대화를 사용할 수 없습니다.",
+      "NOT_CHAT_MEMBER": "소유자가 그룹을 떠났거나 봇에 멤버 조회 권한이 없습니다.",
+      "RATE_LIMITED": "너무 자주 보내고 있습니다.",
+      "IDEMPOTENCY_CONFLICT": "재시도 중 내용이 변경되었습니다.",
+      "CARD_UNAVAILABLE": "서버가 카드를 보낼 수 없습니다.",
+      "CARD_PERMISSION_MISSING_STORE_APP": "스토어 앱에 카드 쓰기 권한이 없습니다.",
+      "CARD_PERMISSION_MISSING_ORG_APP": "조직 앱에 카드 쓰기 권한이 없습니다.",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "개인 봇에 카드 쓰기 권한이 없습니다.",
+      "api": "Feishu가 요청을 거부했습니다({{code}}).",
+      "FAILED": "Feishu가 전송을 거부했습니다.",
+      "CONNECTION": "기존 봇에 연결할 수 없습니다.",
+      "topic": "주제"
+    },
     "remotePiNotFoundHint": "선택한 원격 컴퓨터의 Pi 세션이 이번 실행 중에 이 오류를 보고했습니다. 해당 컴퓨터에서 Pi 로그와 모델 연결을 확인하세요.",
     "billingWait": "크레딧 또는 구독 복구를 기다리는 중입니다. 복구 후 이 연결로 메시지를 보내면 예약 작업이 재개됩니다.",
     "prTrigger": {
@@ -25691,8 +25757,8 @@
     "quotaAverage": "평균 잔여량 {{percent}}%",
     "quotaUpdating": "잔여량 업데이트 대기",
     "quotaResetSoon": "곧 초기화",
-    "quotaAverageHint": "주간 할당량 · 계정별 동일 가중 평균",
-    "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남을 수 있습니다. 24시간 이내는 노란색, 6시간 이내는 빨간색입니다.",
+    "quotaAverageHint": "주간 할당량 · 플랜 용량 기준 가중 평균",
+    "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남습니다. 마음껏 사용하세요.",
     "capacity": {
       "weeklyLabel": "주간 용량 참고",
       "monthlyLabel": "월간 용량 참고",
@@ -26046,12 +26112,21 @@
     "balance": {
       "current": "사용 중",
       "sources": "전체 소스",
-      "expiringShort": "곧 만료",
-      "expiringTitle_one": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
-      "expiringTitle_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
+      "expiringShort": "마음껏 사용",
+      "expiringTitle_one": "할당량 {{count}}개가 곧 다시 채워집니다. 마음껏 사용하세요",
+      "expiringTitle_other": "할당량 {{count}}개가 곧 다시 채워집니다. 마음껏 사용하세요",
       "expiringMore_one": "{{count}}개 더",
       "expiringMore_other": "{{count}}개 더",
-      "expiringHint": "초기화되면 남지 않습니다. 지금 더 사용하세요."
+      "cycleRemaining": "주기 남은 비율 {{percent}}%",
+      "tokensRemaining": "약 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "보정됨 약 {{remaining}} tokens",
+      "recoveryTitle": "다음 회복 예정",
+      "recoveryKindUnlock": "해제",
+      "recoveryKindRefill": "초기화",
+      "recoveryWaveTokens": "약 {{tokens}} tokens",
+      "memberShare": "비중 {{percent}}%",
+      "expiringTotal": "전체의 {{percent}}%",
+      "expiringTotalTokens": "전체의 {{percent}}% · 약 {{tokens}} tokens"
     }
   },
   "projectSettings": {
