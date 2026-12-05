@@ -40,7 +40,7 @@ const h = vi.hoisted(() => ({
   root: '',
   files: new Map<string, unknown>(),
   cooling: {} as Record<string, Record<string, unknown>>,
-  status: new Map<string, { state: 'signed-in' | 'signed-out'; identity?: { email?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
+  status: new Map<string, { state: 'signed-in' | 'signed-out'; plan?: string; identity?: { email?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
   usage: new Map<string, GhostHarnessUsage | null>(),
   usageFallback: new Map<string, GhostHarnessUsage>(),
   login: vi.fn(),
@@ -159,6 +159,35 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  // #15734 (unit): a failed settings retry lost the second account's badge despite retaining its email.
+  it('retains only the last identified plan across failed settings reads', async () => {
+    const a = { state: 'signed-in' as const, identity: { email: 'a@example.com' }, plan: 'Basic' };
+    const b = { state: 'signed-in' as const, identity: { email: 'b@example.com' }, plan: 'Pro' };
+    h.status.set(A, a);
+    h.status.set(B, b);
+    const read = async () => {
+      const { accounts } = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, retryStatus: B });
+      expect(accounts.find(row => row.id === A)?.plan).toBe('Basic');
+      return accounts.find(row => row.id === B);
+    };
+    expect((await read())?.plan).toBe('Pro');
+    h.status.delete(B);
+    expect(await read()).toMatchObject({ identity: 'b@example.com', plan: 'Pro', status: 'unavailable' });
+    h.status.set(B, { ...b, plan: 'Ultra' });
+    expect((await read())?.plan).toBe('Ultra');
+    h.status.set(B, { ...b, verification: { url: 'https://example.com/check' } });
+    expect((await read())?.authIssue).toBe('verification-required');
+    h.status.delete(B);
+    expect((await read())?.plan).toBeUndefined();
+    h.status.set(B, b);
+    expect((await read())?.plan).toBe('Pro');
+    h.status.set(B, { state: 'signed-out' });
+    expect((await read())?.plan).toBeUndefined();
+    h.status.delete(B);
+    expect((await read())?.plan).toBeUndefined();
+    h.status.set(B, { state: 'signed-in', identity: { email: 'other@example.com' } });
+    expect((await read())?.plan).toBeUndefined();
+  });
   // #13766: within the five-second failure TTL, only the row explicitly retried may recover.
   it('rechecks only the requested plugin account inside the failure cache period', async () => {
     h.status.clear();
