@@ -178,6 +178,20 @@ describe('image input edits', () => {
     await expect(writeModelImageInputOverride([target], true, refresh)).rejects.toThrow();
     expect(fs.readFileSync(file, 'utf8')).toBe(original);
   });
+  it('preserves the original refresh error when a profile hold forbids rollback', async () => {
+    owner.current = 'image-held';
+    const refreshError = new Error('refresh failed');
+    let held = false;
+    const refreshWhileAcquiringHold = vi.fn(async () => {
+      held = true;
+      throw refreshError;
+    });
+    await expect(writeModelImageInputOverride([target], true, refreshWhileAcquiringHold, {
+      assertWritable: () => { if (held) throw new Error('profile held'); },
+    })).rejects.toBe(refreshError);
+    expect(readModelImageInputOverride(target)).toBe(true);
+    expect(refreshWhileAcquiringHold).toHaveBeenCalledTimes(1);
+  });
 });
 
 // Unit, new-computer setup (docs/product-rules/new-device-setup-migration.md): this store's own merge

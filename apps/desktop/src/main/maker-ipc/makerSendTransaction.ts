@@ -85,7 +85,7 @@ import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
 import { TELEGRAM_QUESTION_ORIGIN, activateTelegramQuestionReply, withTelegramQuestionPolicy, withImTurnPermissions } from './telegramQuestionReply.js';
-import { channelTurnSourceFor, withChannelTurnSource } from './channelTurnSignal.js';
+import { HOST_WAKE_ROUTE, channelTurnReservation, channelTurnSourceFor, type HostWakeRoute } from './channelTurnSignal.js';
 import type { CindyLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistory } from './autoReviewUserIntent.js';
 import type { McpAppModelContext } from '../mcp-apps/host.js';
@@ -159,6 +159,7 @@ type MakerSendOptions = {
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
   readonly [TELEGRAM_QUESTION_ORIGIN]?: import('@cindy/maker-core').SendOrigin;
+  readonly [HOST_WAKE_ROUTE]?: HostWakeRoute;
   /** Main-only observation: preparation may have side effects even if selection later changes. */
   onRuntimePreparation?: () => void;
   reconnectRecovery?: {
@@ -2183,10 +2184,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           const policy = createFeishuGroupTurnPermissionPolicy(persistUserMessage?.clientId ?? sessionId, false, so.feishuGuestScope);
           return withImTurnPermissions({ session: imSession, policy }, dispatch);
         };
-        const send = () => withChannelTurnSource(sess.id, channelTurnSourceFor(
-          persistUserMessage?.origin,
-          persistUserMessage?.botTaskCoordination !== undefined,
-        ), () => withInputPolicy(questionOptions => sess.send(outgoing as never, {
+        const send = () => withInputPolicy(questionOptions => sess.send(outgoing as never, {
           ...questionOptions,
           ...(retryTranscriptUserEntryId ? { retryTranscriptUserEntryId } : {}),
           ...(beforeProviderStart ? { beforeProviderStart } : {}),
@@ -2237,7 +2235,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           [ASYNC_QUESTION_ANSWER]: so[ASYNC_QUESTION_ANSWER],
           [PI_CACHE_RECOVERY_EXPECTATION]: so[PI_CACHE_RECOVERY_EXPECTATION],
           ...(so[MODEL_REQUEST_CONTROL] ? { [MODEL_REQUEST_CONTROL]: so[MODEL_REQUEST_CONTROL] } : {}),
-          ...(so.onVendorTurnReserved ? { onTurnReserved: so.onVendorTurnReserved } : {}),
+          onTurnReserved: channelTurnReservation(sess, so[HOST_WAKE_ROUTE] ?? channelTurnSourceFor(
+            persistUserMessage?.origin,
+            persistUserMessage?.botTaskCoordination !== undefined,
+          ), so.onVendorTurnReserved),
           // scheduler 排队消息:origin 打到本轮 turnOrigin(IM 转播识别自动 turn),
           // 与 runner 直发路径的 session.send({ origin }) 语义对齐。
           origin: so.origin ?? so[TELEGRAM_QUESTION_ORIGIN],
@@ -2428,7 +2429,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             }
             providerDispatchStarted = true;
           },
-        })));
+        }));
         const sendResult = await (recovery?.observeSend ? recovery.observeSend.run(send)
           : reconnect ? reconnect.captureOffer(send, sendEvidence) : send());
         if (sendEvidence?.failure?.kind === 'unconfirmed') throw sendEvidence.failure.error;

@@ -213,6 +213,10 @@ function requestPluginTaskApproval(id: string, isCurrent: () => boolean, confirm
   }, capability));
 }
 
+function findGhostHostToolTargetForInstanceId(id: string): PluginHostToolGhost | null {
+  return findGhostTargetForInstanceIdIn({ getGhostManager, findGhostForInstanceId }, id);
+}
+
 const inFlightHostToolCalls = new Map<string, number>();
 let hostToolPollGuardSingleton: PluginHostToolPollGuard | null = null;
 function getHostToolPollGuard(): PluginHostToolPollGuard {
@@ -228,12 +232,19 @@ function getHostToolPollGuard(): PluginHostToolPollGuard {
 async function requestPluginHostToolCall(id: string, payload: unknown, current: () => boolean) {
   let idlePollRequest = false;
   return handlePluginHostToolRequest(id, payload, current, withPluginSchedulerApproval(id, {
-    getGhost: findGhostForInstanceId, owner: getActiveDataOwnerPushStamp,
+    getGhost: findGhostHostToolTargetForInstanceId, owner: getActiveDataOwnerPushStamp,
     // 只暴露公开目录参考价正本（registry）：BYOK 自带价与 user-override 属用户配置，不出仓。
     modelRegistry: () => getActiveCatalog().modelRegistry ?? null,
-    createRuntime: (server, caller) => {
+    createRuntime: (server, caller, revision) => {
       const root = server === 'cindy_docs' || server === 'cindy_computer' ? ownerScopedUserDataPath('ghost-fs', caller.pluginId) : '';
-      const runtime = createHostToolRuntime(server, caller, root, ghostInstallApprovalToken(findGhostForInstanceId(caller.pluginId)?.approval));
+      const runtime = createHostToolRuntime(
+        server,
+        caller,
+        root,
+        server === 'cindy_computer'
+          ? (revision ?? ghostInstallApprovalToken(findGhostHostToolTargetForInstanceId(caller.pluginId)?.approval))
+          : '',
+      );
       if (!runtime) return runtime;
       return { describe: tool => runtime.describe(tool), close: () => runtime.close(), call: async (tool, args) => {
         // Only track real non-idle-poll executions as busy; pacing sleeps and background idle
@@ -544,6 +555,7 @@ import { type GhostOwnerScope } from './ghostOwnerScope.js';
 import {
   availableGhostsIn,
   findGhostForInstanceIdIn,
+  findGhostTargetForInstanceIdIn,
   isGhostAvailableForSessionIn,
   listAvailableGhostsFrom,
   listInstalledGhostsForOwner,
@@ -866,7 +878,7 @@ import {
   reconcilePluginHostTools,
 } from '../mcp-integrations/hostToolCaller.js';
 import { getDesktopHostTerminalService } from '../terminal/terminalService.desktop.js';
-import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds } from './hostToolSlot.js';
+import { handlePluginHostToolRequest, resolvePendingGhostCallSessionIds, type PluginHostToolGhost } from './hostToolSlot.js';
 import { withPluginSchedulerApproval } from './pluginSchedulerApproval.js';
 import { getSharedGhCliTokenSource, invalidateSharedGhCliTokenSource } from '../git-context/ghCliTokenSource.js';
 import { openGithubSignIn, readLocalGithubToken } from '../git-context/githubSetupIpc.js';

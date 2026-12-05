@@ -588,6 +588,36 @@ it.each(['pinned', 'automation'])('only marks the %s task read from inbox Done',
   expect(Alert.alert).not.toHaveBeenCalled();
 });
 
+// 2026-12-05 user decision: reading never settles a task. On a host that keeps the handled time
+// (inboxHandledAt present, even null), Done also records it there and the row adopts the host's
+// stamp; a host that rejects the write leaves the task in Pending with an error, never silently.
+it.each([
+  { reason: 'pinned', reply: '2026-12-05T08:00:00.000Z' },
+  { reason: 'automation', reply: '2026-12-05T08:00:00.000Z' },
+  { reason: 'automation', reply: undefined },
+])('records the handled time for a $reason task on Done (host reply: $reply)', async ({ reason, reply }) => {
+  const original = { ...task, id: 'inbox-handled-task', status: 'active', inboxHandledAt: null,
+    pinnedAt: reason === 'pinned' ? '2026-11-25T00:00:00Z' : null } as RemoteSession;
+  remoteSessionStore.upsertDeviceSession('old-shard', 'Host', original);
+  expect(remoteSessionStore.getSessions().find(s => s.id === original.id)?.inboxHandledAt).toBeNull();
+  mocks.invoke.mockImplementation(async (_device: string, channel: string) => {
+    if (channel === 'local-db:sessions:patch-meta') return { ...original, inboxHandledAt: reply };
+    if (channel === 'maker:schedule:list') return [];
+    if (channel === 'maker:schedule:list-sidebar-index-runs') return { runs: [] };
+    return undefined;
+  });
+  mount(undefined, (session) => reason === 'automation' && session.id === original.id);
+  await act(async () => actions.sessionSwipeControls.onComplete?.(original));
+  await act(async () => { await vi.dynamicImportSettled(); });
+  const writes = mocks.invoke.mock.calls.filter(([, channel]) => channel === 'local-db:sessions:patch-meta');
+  expect(writes.map(call => call.slice(0, 3))).toEqual([['host', 'local-db:sessions:patch-meta', [original.id, { inboxHandled: null }]]]);
+  const row = remoteSessionStore.getSessions().find(s => s.id === original.id);
+  expect(row?.status).toBe('active');
+  expect(row?.inboxHandledAt).toBe(reply ?? null);
+  if (reply) expect(Alert.alert).not.toHaveBeenCalled();
+  else expect(Alert.alert).toHaveBeenCalledTimes(1);
+});
+
 // Unit: archiving stamps optimistic archivedAt, settles to the host value (or clears
 // to null when an older host does not return archivedAt), and restoring clears it.
 it.each([

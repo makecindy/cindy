@@ -187,7 +187,7 @@ export const ThinkingCard = memo(function ThinkingCard({
               <span className="thinking-dot thinking-dot-3" />
             </div>
             <div className="flex-1" />
-            <span className="font-mono text-12 text-[var(--msg-tool-card-chevron)]">
+            <span className="text-12 tabular-nums text-[var(--msg-tool-card-chevron)]">
               {formatDuration(elapsedMs, t)}
             </span>
             <ChevronRight
