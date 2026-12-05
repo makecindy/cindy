@@ -469,11 +469,41 @@ it('renders MiMo Token Plan chip and popover with expiry and hides expired non-r
       fetchedAt: now,
     },
   });
-  render(<TodaySpendChip vendorKey="codex" providerId="xiaomi-mimo-token-plan-cn" sessionId="session-1" />);
+  const expiredView = render(<TodaySpendChip vendorKey="codex" providerId="xiaomi-mimo-token-plan-cn" sessionId="session-1" />);
   await act(async () => {});
   expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('80%');
   const expiredCard = openCardFromHover().card;
   expect(within(expiredCard).getByText('quotaCard.noWindows')).toBeTruthy();
+
+  // PR #15817 review #4811054790: an auto-renewing plan whose refresh failed after resetsAt must
+  // also hide stale previous-cycle percentage and credits instead of showing outdated quota.
+  expiredView.unmount();
+  mocks.fetchProviderAccountUsage.mockResolvedValue({
+    status: 'ready',
+    stale: true,
+    error: 'network',
+    agent: 'codex',
+    snapshot: {
+      kind: 'mimo-token-plan-quota',
+      planCode: 'pro',
+      periodStartAt: now - 40 * 86_400_000,
+      resetsAt: now - 1_000,
+      totalCredits: 10_000_000,
+      usedCredits: 1_500_000,
+      remainingCredits: 8_500_000,
+      usedPercent: 15,
+      autoRenew: true,
+      fetchedAt: now - 60_000,
+    },
+  });
+  render(<TodaySpendChip vendorKey="codex" providerId="xiaomi-mimo-token-plan-cn" sessionId="session-1" />);
+  await act(async () => {});
+  expect(screen.getByTestId('task-usage-trigger').textContent).not.toContain('85%');
+  const staleExpiredCard = openCardFromHover().card;
+  expect(within(staleExpiredCard).getByText('quotaCard.noWindows')).toBeTruthy();
+  expect(within(staleExpiredCard).queryByRole('progressbar')).toBeNull();
+  expect(within(staleExpiredCard).queryByText('providerAccountUsage.mimo.creditsLine')).toBeNull();
+  expect(within(staleExpiredCard).getByTestId('quota-status').textContent).toContain('providerAccountUsage.kimi.stale');
 });
 
 // #4907: QuotaHoverCard tests cover the threshold, but the real chip never supplied

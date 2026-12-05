@@ -232,6 +232,78 @@ describe('model source second line', () => {
     }
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：ModelSourceUsageProvider → useProviderUsageSnapshots → useProviderAccountUsage
+  //   在百炼与 MiMo 混合自定义供应商上显式传 MiMo 所属引擎（codex），不被主进程百炼分支截胡。
+  // - Bug 依据：PR #15817 review #4811054797。
+  // - 现有覆盖缺口：纯 MiMo 供应商未传 agent 也能通过，只有百炼+MiMo 混合路由才会暴露主进程抢占。
+  // - 最小失败输入与 tier：claude-code 配百炼、codex 配 MiMo 的自定义供应商；unit/jsdom。
+  it('pins the MiMo engine when a custom provider mixes Bailian and MiMo Token Plan routes', async () => {
+    const mixed: ProviderView = {
+      ...provider('mixed-bailian-mimo'),
+      source: 'user',
+      auth: { method: 'apiKey' },
+      agents: ['claude-code', 'codex'],
+      routing: {
+        'claude-code': {
+          upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+          catalogPresetId: 'aliyun-bailian-token-plan-cn',
+          usagePresetId: 'aliyun-bailian-token-plan-cn',
+          authStrategy: 'api-key-header',
+        },
+        codex: {
+          upstream: 'https://token-plan-cn.xiaomimimo.com/v1',
+          authStrategy: 'api-key-header',
+        },
+      },
+      access: { kind: 'api' },
+    };
+    const fetchProviderAccountUsage = vi.fn(async (input: { providerId: string; agent?: string }) =>
+      input.agent === 'codex'
+        ? {
+            status: 'ready',
+            stale: false,
+            agent: 'codex',
+            snapshot: {
+              kind: 'mimo-token-plan-quota',
+              planCode: 'pro',
+              periodStartAt: now - 86_400_000,
+              resetsAt: now + 86_400_000,
+              totalCredits: 10_000_000,
+              usedCredits: 1_500_000,
+              remainingCredits: 8_500_000,
+              usedPercent: 15,
+              autoRenew: true,
+              fetchedAt: now,
+            },
+          }
+        : {
+            status: 'ready',
+            stale: false,
+            snapshot: { kind: 'bailian-personal-quota', usedPercent: 40, resetsAt: null, fetchedAt: now },
+          },
+    );
+    vi.stubGlobal('electronAPI', {
+      maker: { fetchProviderAccountUsage, onProvidersChanged: () => () => {} },
+    });
+    try {
+      const view = render(
+        <ModelSourceUsageProvider providers={[mixed]} scope={local}>
+          {details(mixed.id, 'mimo-v2-pro')}
+        </ModelSourceUsageProvider>,
+      );
+      await act(async () => {});
+      expect(fetchProviderAccountUsage).toHaveBeenCalledWith(
+        expect.objectContaining({ providerId: mixed.id, agent: 'codex' }),
+      );
+      expect(view.container.textContent).toContain('PRO');
+      expect(view.container.textContent).toContain('85%');
+    } finally {
+      cleanup();
+      vi.unstubAllGlobals();
+    }
+  });
+
   // #9711 (unit): the production menu reader used the paused native Pro account
   // even when the only assignable pool account was Max. Existing tests only
   // exercised the default-account usage API, not a configured pool or its changes.

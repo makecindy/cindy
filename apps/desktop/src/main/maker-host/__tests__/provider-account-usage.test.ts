@@ -1368,6 +1368,21 @@ describe('Command Code subscription quota', () => {
           },
         });
       }
+      if (id === 'mimo-bailian-mixed') {
+        return mkProvider({
+          id,
+          source: 'user',
+          routing: {
+            'claude-code': {
+              upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+              catalogPresetId: 'aliyun-bailian-token-plan-cn',
+              usagePresetId: 'aliyun-bailian-token-plan-cn',
+              authStrategy: 'api-key-header' as const,
+            },
+            codex: route('https://token-plan-cn.xiaomimimo.com/v1'),
+          },
+        });
+      }
       return mkProvider({
         id,
         routing: {
@@ -1424,6 +1439,12 @@ describe('Command Code subscription quota', () => {
       snapshot: { kind: 'mimo-token-plan-quota', planCode: 'pro', usedPercent: 15, remainingCredits: 8_500_000 },
     });
     expect(codex).toMatchObject({ status: 'ready', stale: false, snapshot: { usedPercent: 15 } });
+    // Mixed Bailian + MiMo provider pinned to codex reads MiMo instead of falling into Bailian.
+    expect(await readProviderAccountUsage({ providerId: 'mimo-bailian-mixed', agent: 'codex' })).toMatchObject({
+      status: 'ready',
+      agent: 'codex',
+      snapshot: { kind: 'mimo-token-plan-quota', usedPercent: 15 },
+    });
 
     // Crossing resetsAt refreshes immediately without manual forceRefresh.
     nowMs = Date.UTC(2026, 8, 21, 12, 1, 1);

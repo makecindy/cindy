@@ -3,7 +3,7 @@ import type { BailianPersonalUsageSnapshot } from '../../../shared/bailianPerson
 /** Provider snapshots are adapted here; the card renders only this common presentation model. */
 import type { CommandCodeUsageSnapshot } from '../../../shared/commandCodeUsage';
 import { kimiUsageWindowMinutes, type KimiCodingUsageSnapshot } from '../../../shared/kimiCodingUsage';
-import type { MimoTokenPlanUsageSnapshot } from '../../../shared/mimoTokenPlanUsage';
+import { currentMimoTokenPlanSnapshot, type MimoTokenPlanUsageSnapshot } from '../../../shared/mimoTokenPlanUsage';
 import type { TFunction } from 'i18next';
 import type { CodexRateLimitResetSummary } from '@cindy/maker-shared/session-controls';
 import type { RateLimitSnapshot } from '@/hooks/useAccountUsage';
@@ -579,9 +579,8 @@ export function buildMimoTokenPlanUsageCard(
       emptyText: t('quotaCard.waiting'),
     };
   }
-  const expiredWithoutAutoRenew =
-    snapshot.autoRenew === false && snapshot.resetsAt !== null && snapshot.resetsAt <= nowMs;
-  if (expiredWithoutAutoRenew) {
+  const current = currentMimoTokenPlanSnapshot(snapshot, nowMs);
+  if (!current) {
     return {
       title: 'MiMo Token Plan',
       planLabel: snapshot.planCode ? snapshot.planCode.toUpperCase() : undefined,
@@ -591,19 +590,19 @@ export function buildMimoTokenPlanUsageCard(
     };
   }
   const details: string[] = [];
-  if (snapshot.totalCredits > 0) {
+  if (current.totalCredits > 0) {
     details.push(
       t('providerAccountUsage.mimo.creditsLine', {
-        remaining: formatMimoCompactCredits(snapshot.remainingCredits, locale),
-        total: formatMimoCompactCredits(snapshot.totalCredits, locale),
+        remaining: formatMimoCompactCredits(current.remainingCredits, locale),
+        total: formatMimoCompactCredits(current.totalCredits, locale),
       }),
     );
   }
-  const periodEndText = formatMimoPeriodEndAt(snapshot.resetsAt, nowMs, locale);
+  const periodEndText = formatMimoPeriodEndAt(current.resetsAt, nowMs, locale);
   if (periodEndText) {
     details.push(
       t(
-        snapshot.autoRenew === false
+        current.autoRenew === false
           ? 'providerAccountUsage.mimo.expiresAt'
           : 'providerAccountUsage.mimo.resetsAt',
         { at: periodEndText },
@@ -612,15 +611,15 @@ export function buildMimoTokenPlanUsageCard(
   }
   return {
     title: 'MiMo Token Plan',
-    planLabel: snapshot.planCode ? snapshot.planCode.toUpperCase() : undefined,
+    planLabel: current.planCode ? current.planCode.toUpperCase() : undefined,
     windows: [
       {
         key: 'mimo-period',
         title: t('providerAccountUsage.mimo.period'),
         showRemaining: true,
         window: {
-          utilization: snapshot.usedPercent,
-          resetsAt: snapshot.resetsAt === null ? null : snapshot.resetsAt / 1000,
+          utilization: current.usedPercent,
+          resetsAt: current.resetsAt === null ? null : current.resetsAt / 1000,
         },
       },
     ],
