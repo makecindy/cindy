@@ -14,6 +14,7 @@ export function orcaModelDiscoveryFailure(err: unknown, executionDevice: boolean
   let errorCode = 'INTERNAL';
   if (executionDevice && code) {
     if (MODEL_DISCOVERY_CONNECTION_ERRORS.has(code)) errorCode = 'REMOTE_AGENT_DEVICE_UNREACHABLE';
+    else if (code === 'PROVIDER_ROUTE_UNAVAILABLE') errorCode = code;
     else if (code === 'HOST_NOT_READY' || code === 'UNSUPPORTED_CAPABILITY' || code.startsWith('REMOTE_AGENT_')) errorCode = code;
   }
   return { ok: false, errorCode, message };

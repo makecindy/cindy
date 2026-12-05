@@ -28,6 +28,20 @@ const provider = (id: string, efforts: string[]) =>
   }) as unknown as ProviderView;
 
 describe('plugin model projection', () => {
+  it('keeps an in-flight share catalog when another computer loses access', async () => {
+    const revisions = new Map<string, string>();
+    const cache = createGhostAgentModelsCache({ accessRevision: id => revisions.get(id ?? 'directory') });
+    let finish!: (views: ProviderView[]) => void;
+    const read = vi.fn(() => new Promise<ProviderView[]>(resolve => { finish = resolve; }));
+    const pending = cache.catalog('owner', 'share:s', read);
+    await Promise.resolve();
+    revisions.set('directory', '1');
+    revisions.set('device-x', '1');
+    finish([]);
+    await expect(pending).resolves.toMatchObject({ ok: true, agentDeviceId: 'share:s' });
+    await expect(cache.catalog('owner', 'share:s', read)).resolves.toMatchObject({ ok: true });
+    expect(read).toHaveBeenCalledTimes(1);
+  });
   it('uses per-route user visibility before catalog defaults without removing hidden models', () => {
     const a = provider('a', ['high']);
     a.models.codex![0]!.defaultEnabled = false;

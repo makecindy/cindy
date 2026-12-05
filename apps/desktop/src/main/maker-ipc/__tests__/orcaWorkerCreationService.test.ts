@@ -364,6 +364,19 @@ describe('Worker of a lead whose agent runs on another computer', () => {
       expect(deps.getProviderRoutingContext).toHaveBeenCalledWith('pi', null, 'device-c');
     });
 
+    it('identifies denied model access before reserving a Worker on the task computer', async () => {
+      const { deps, service } = createDeps({
+        getProviderRoutingContext: vi.fn(async () => {
+          throw Object.assign(new Error('access revoked by target device'), { code: 'ACCESS_REVOKED' });
+        }),
+      });
+      await expect(create(service, { agentDeviceId: 'device-a' })).resolves.toMatchObject({
+        ok: false, errorCode: 'PROVIDER_ROUTE_UNAVAILABLE',
+        message: 'The model computer has revoked access from the task computer.',
+      });
+      expect(deps.reserveWorkerCreation).not.toHaveBeenCalled();
+    });
+
     it.each([
       ['[REMOTE_AGENT_SHARE_PAUSED] the owner has paused this share', 'REMOTE_AGENT_SHARE_PAUSED'],
       ['[DEVICE_LINK_NOT_CONNECTED] offline', 'REMOTE_AGENT_DEVICE_UNREACHABLE'],

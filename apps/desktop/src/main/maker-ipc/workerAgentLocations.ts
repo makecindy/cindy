@@ -1,6 +1,7 @@
 import { getAppCapabilities } from '../appCapabilities.js';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
+import { isAccessRevokedByPeer } from '../device-link/index.js';
 import { getReceivedShares, providerShareAgentDeviceId } from '../device-link/providerShareGuest.js';
 import { isExecutionDeviceCandidate } from './orcaRemoteWorkers.js';
 import type { ControlledModelLocation } from '../../shared/controlledModelCatalog.js';
@@ -32,7 +33,7 @@ export async function readWorkerAgentLocations(options?: { favoriteSources?: boo
   const shares = getReceivedShares().filter((share) => share.status === 'active');
   const locations = [
     ...devices
-      .filter(isExecutionDeviceCandidate)
+      .filter(device => isExecutionDeviceCandidate(device) && !isAccessRevokedByPeer(device.deviceId))
       .map((device) => ({ agentDeviceId: device.deviceId, name: device.name || device.deviceId })),
     ...shares.flatMap((share) => {
       try {
