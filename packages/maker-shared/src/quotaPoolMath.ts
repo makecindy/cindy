@@ -100,8 +100,9 @@ export interface QuotaPoolWindow {
  */
 export function quotaWindowGroupKey(window: { label?: string | null; models?: readonly string[] | null }): string {
   if (window.models && window.models.length > 0) return `models:${[...window.models].sort().join('\u0000')}`;
-  const parts = window.label?.trim().split(/\s*[·|]\s*/) ?? [];
-  return parts.length >= 2 ? parts[0]!.trim().toLowerCase() : '';
+  const label = window.label ?? '';
+  const separatorIndex = label.search(/[·|]/);
+  return separatorIndex < 0 ? '' : label.slice(0, separatorIndex).trim().toLowerCase();
 }
 
 function hasSingleQuotaGroup(keys: readonly string[]): boolean {

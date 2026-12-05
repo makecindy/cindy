@@ -33,6 +33,7 @@ import {
   memberRecoveryTargetPercent,
   poolRecoveryTargetPercent,
   projectPoolPercentAt,
+  quotaWindowGroupKey,
   shouldShowRecoveryPreview,
   summarizePoolExpiring,
 } from '../quotaPoolMath';
@@ -64,6 +65,20 @@ function readyEst(overrides: Partial<SubscriptionCapacityEstimate> = {}): Subscr
 }
 
 describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
+  it.each([
+    ['  Gemini Models\t· 5h ', 'gemini models'],
+    ['Claude Models | weekly · extra', 'claude models'],
+    ['  weekly  ', ''],
+    [' · weekly', ''],
+  ])('reads the first quota label separator in %j', (label, expected) => {
+    expect(quotaWindowGroupKey({ label })).toBe(expected);
+  });
+
+  it('prefers the declared models over the quota label', () => {
+    expect(quotaWindowGroupKey({ label: 'Gemini Models · weekly', models: ['model-b', 'model-a'] }))
+      .toBe('models:model-a\u0000model-b');
+  });
+
   it('weights heterogeneous plans accurately instead of unweighted 50/50 averaging', () => {
     const pool = computeWeightedQuotaPool(
       [
