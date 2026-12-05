@@ -3,6 +3,8 @@ import {
   scoreAtResourceItem,
   type AtResourceItem,
 } from './atResourceService';
+import type { GhostComposerEntry } from '../../shared/ghostComposer';
+import { installedGhostStoragePart } from '../../shared/pluginIdentity';
 
 /**
  * Unified composer suggestion layer — the union of the legacy `@` mention
@@ -51,7 +53,7 @@ export type ComposerSuggestionEntry =
   | {
       kind: 'resource';
       item: AtResourceItem;
-      /** Plugin rows without a usable command stay visible but unselectable. */
+      /** Disabled command plugin rows stay visible but unselectable. */
       disabled?: boolean;
       disabledReason?: string;
     }
@@ -62,6 +64,49 @@ export interface ComposerPluginSuggestion {
   item: AtResourceItem;
   disabled?: boolean;
   disabledReason?: string;
+}
+
+/**
+ * Build composer `+` / `@` plugin suggestions from the installed plugin roster.
+ *
+ * Only plugins that declare a composer `manifest.command` belong in the
+ * composer menu. Background, statusbar, engine-harness, or tool/skill-only
+ * plugins have no direct composer command entry and are omitted instead of
+ * cluttering the panel as unclickable grey rows. Command plugins that are
+ * currently disabled (globally or in the active workdir) stay visible with
+ * `disabledLabel` so users can tell why an expected command is unavailable.
+ */
+export function buildComposerPluginSuggestions(
+  plugins: readonly GhostComposerEntry[],
+  availableIds: ReadonlySet<string>,
+  disabledLabel: string,
+): ComposerPluginSuggestion[] {
+  const suggestions: ComposerPluginSuggestion[] = [];
+  for (const ghost of plugins) {
+    const command = ghost.manifest.command;
+    if (!command) continue;
+    const instanceId = installedGhostStoragePart(ghost);
+    const selectable = availableIds.has(instanceId);
+    suggestions.push({
+      item: {
+        type: 'plugin-command' as const,
+        name: ghost.manifest.name,
+        relPath: command,
+        pluginId: instanceId,
+        ...(ghost.iconDataUrl ? { iconDataUrl: ghost.iconDataUrl } : {}),
+        sourceLabel: command,
+        _nameLower: `${ghost.manifest.name} ${command}`.toLowerCase(),
+        _relPathLower: `${command} ${instanceId}`.toLowerCase(),
+      },
+      ...(selectable
+        ? {}
+        : {
+            disabled: true,
+            disabledReason: disabledLabel,
+          }),
+    });
+  }
+  return suggestions;
 }
 
 export type ComposerAtActivation =
@@ -160,7 +205,7 @@ interface BuildComposerSuggestionEntriesInput {
   actions: readonly ComposerSuggestionAction[];
   /** Scanned mention resources (workspace/context/task/plugin resources). */
   resources: readonly AtResourceItem[];
-  /** Installed plugins incl. unavailable ones (disabled rows, `+`-menu parity). */
+  /** Command plugins (disabled command plugins stay visible as disabled rows). */
   plugins: readonly ComposerPluginSuggestion[];
 }
 
@@ -169,7 +214,7 @@ interface BuildComposerSuggestionEntriesInput {
  *   1. attach-files action
  *   2. remaining non-directory actions (goal / plan mode / collaboration)
  *   3. browser tabs (≤3), agents (≤3)
- *   4. all plugins (unavailable ones disabled)
+ *   4. command plugins (disabled ones greyed out)
  *   5. directory actions (add directory, then project settings)
  *
  * Non-empty query — one flat pool ranked by the shared scorer, capped to
