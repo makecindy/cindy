@@ -31,7 +31,11 @@ import { app, ipcMain, BrowserWindow, shell, type IpcMainInvokeEvent } from 'ele
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 
 import { createLogger } from '../logger.js';
-import { t } from '../i18n.desktop.js';
+import { getResolvedMainLocale, t } from '../i18n.desktop.js';
+import { slackFileConsentDescription } from '../../shared/slackFileConsentCopy.js';
+import { SlackUploadAuthorizer } from './slackUploadConsent.js';
+import { getGhostSetupInteractionBridge } from '../cindy-brain/ghostSetupInteractionBridge.js';
+import { openDeviceAuthorizationCard } from '../plugin-oauth/deviceCard.js';
 import { buildOfficialBotCommandMenus } from '../im/shared/botCommands.js';
 import { stopSessionTurnExplicitly } from '../maker-ipc/register.js';
 import { onChannelTurn } from '../maker-ipc/channelTurnSignal.js';
@@ -142,6 +146,7 @@ import {
 import { resolveGroupHistoryImageFile } from '../im/shared/groupHistoryImages.desktop.js';
 import { collectOfficialGroupHistoryImages } from './groupHistoryImages.js';
 import { createHookDispatcher } from './dispatcher.js';
+import { resolveOfficialOwnerDisplayName } from './providerRouting.js';
 import { projectOfficialTelegramStatus } from './officialTelegramStatus.js';
 import { setOfficialTelegramRemoteStatus } from '../device-link/telegramRemoteControl.js';
 import { listHookAgentModels } from './agentModels.js';
@@ -744,14 +749,19 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       }),
       resolveCompanionTarget: (botId, externalKey, subject, provider) =>
         resolveOfficialCompanionTarget(provider, botId, externalKey, subject),
-      buildContextPrefix: buildGroupContextPrefix,
+      buildContextPrefix: (payload) =>
+        buildGroupContextPrefix(payload, true, {
+          ownerName: manager
+            ? resolveOfficialOwnerDisplayName(manager.snapshot(), payload.externalKey)
+            : null,
+        }),
       collectGroupHistoryImages: (...args) => collectOfficialGroupHistoryImages({
         resolveGroupHistoryImageFile, warn: message => log.warn(message),
       }, ...args),
       // 新建 hook 会话默认预建独立 worktree(并发隔离); deps 组装与
       // maker-ipc/register.ts 的 use_worktree 分支同款。失败由 dispatcher
       // 回退共享目录。
-      prepareWorktree: async (workingDir) => {
+      prepareWorktree: async (workingDir, options) => {
         try {
           const prep = await prepareHandoffWorktree(
             {
@@ -767,6 +777,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
             },
             undefined, // hook 派发没有 dispatcher session, 直接从 workingDir 解析 base repo
             workingDir,
+            options?.signal ? { signal: options.signal } : undefined,
           );
           if (!prep.ok) return { ok: false, message: prep.message };
           return {
@@ -826,6 +837,9 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       // 官方 Telegram 命令菜单以 desktop 注册表为准(telegram-commands-v1), 按 Telegram
       // 用户语言各渲染一份。
       telegramCommandMenus: () => buildOfficialBotCommandMenus((key, locale) => t(key, locale)),
+      resolveOwnerDisplayName: (_connectionId, externalKey) =>
+        manager ? resolveOfficialOwnerDisplayName(manager.snapshot(), externalKey) : null,
+      getLocale: () => getResolvedMainLocale(),
       log,
     });
     const instance = getInstanceConfig();
@@ -834,7 +848,9 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       cloudAuthorizationWindows = new HookAuthorizationWindows(cloudAuthorizationBrowser,
         () => log.warn('Cloud authorization window cleanup failed'));
     }
+    const uploadConsent = new SlackUploadAuthorizer();
     manager = createHookControlManager({
+      onSlackBindUpdate: payload => uploadConsent.onUpdate(payload),
       store,
       isAvailable: hookControlAvailable,
       createTransport: createDesktopHookTransport,
@@ -862,6 +878,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       // Pi is optional on unsupported/unprepared platforms.
       agents: getMaker().listAvailableAgents(),
       notifyStatus: (view) => {
+        if (view.status !== 'connected') uploadConsent.cancel();
         cloudAuthorizationWindows?.update(view);
         broadcastStatus(view);
       },
@@ -942,6 +959,15 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         : null;
     });
     registerSlackToolBridge({
+      authorizeUpload: async input => {
+        const bridge = getGhostSetupInteractionBridge();
+        if (!bridge || !hookControlAvailable()) return 'unavailable';
+        return uploadConsent.request(input, m, (card, team) => {
+          return openDeviceAuthorizationCard(card, { bridge, openExternal: url => shell.openExternal(url),
+            copy: { title: t('pluginDeviceAuthorization.slackTitle'),
+              description: slackFileConsentDescription(t, team, input) } });
+        });
+      },
       availability: () =>
         hookControlAvailable()
           ? m.getSlackToolAvailability()

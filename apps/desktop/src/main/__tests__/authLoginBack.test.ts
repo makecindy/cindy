@@ -65,6 +65,7 @@ function setup({ cached = false, sealed = false, credentialStoreUnavailable = fa
     let loginFlowEpoch = 1, loginFlowState = { step: 'error', code: 'REQUEST_TIMEOUT', recoverTo: 'identifier' };
     let providerConfig = cachedProviders, sessionInvalidationPromise = null;
     let loginActionPromise = null, loginActionPromiseEpoch = null, accessToken = null;
+    let authRefreshOverride = null;
     const session = null;
     ${identityGuardSource}
     const AUTH_REGION = 'global', activeAuthRealm = 'global';

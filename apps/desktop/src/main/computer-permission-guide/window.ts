@@ -211,6 +211,15 @@ function hasPermissionGuide(): boolean {
   );
 }
 
+/** Whether the permission guide window, backdrop, native coach, or drag operation is active. */
+export function isComputerPermissionGuideActive(): boolean {
+  return (
+    hasPermissionGuide()
+    || dragInProgress
+    || Boolean(backdropWindow && !backdropWindow.isDestroyed())
+  );
+}
+
 function isGuideLifecycleActive(generation: number): boolean {
   return generation === guideLifecycleGeneration && hasPermissionGuide();
 }

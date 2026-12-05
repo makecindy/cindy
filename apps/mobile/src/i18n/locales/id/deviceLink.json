@@ -1,4 +1,11 @@
 {
+  "avatarConnection": {
+    "label": "Koneksi komputer",
+    "connecting": "Menghubungkan",
+    "waiting": "Menunggu komputer yang tersedia",
+    "connected": "Terhubung ke komputer",
+    "offline": "Terputus"
+  },
   "cachedHistory": {
     "title": "Komputer tidak terhubung",
     "hint": "Konten yang sudah di-cache bisa dilihat; konten lainnya dimuat setelah komputer online."
@@ -48,6 +55,13 @@
   },
   "authFailedTitle": "Login tidak berlaku",
   "authFailedHint": "Status login sudah kedaluwarsa. Keluar lalu masuk lagi.",
+  "avatarConnection": {
+    "label": "Koneksi komputer",
+    "connecting": "Menghubungkan",
+    "waiting": "Menunggu komputer yang tersedia",
+    "connected": "Terhubung ke komputer",
+    "offline": "Terputus"
+  },
   "replacedTitle": "Koneksi digantikan",
   "replacedHint": "Koneksi perangkat ini digantikan dari tempat lain. Menyambung ulang.",
   "tooManyConnectionsTitle": "Koneksi mencapai batas",
@@ -95,6 +109,7 @@
     "linkNotOpen": "Koneksi ke komputer jarak jauh terputus dan sedang menyambung ulang.",
     "accountChanged": "Akun atau workspace Codex berubah. Muat ulang kuota lalu konfirmasi lagi.",
     "offerExpired": "Kredensial reset Codex sudah tidak berlaku. Muat ulang kuota lalu konfirmasi lagi.",
+    "taskBusyArchiveBlocked": "Tugas ini masih berjalan atau memiliki pekerjaan latar belakang. Hentikan dulu sebelum mengarsipkan.",
     "preconditionFailed": "Kondisi operasi berubah. Muat ulang lalu konfirmasi lagi.",
     "transient": "Jaringan atau komputer jarak jauh sementara tidak tersedia. Sinkronkan lagi nanti.",
     "callFailed": "Panggilan jarak jauh tidak selesai. Coba lagi nanti.",
@@ -119,5 +134,12 @@
     "installFailed": "Instalasi gagal.",
     "checkFailed": "Pemeriksaan gagal.",
     "offline": "Komputer ini sedang luring."
+  },
+  "avatarConnection": {
+    "label": "Koneksi komputer",
+    "connecting": "Menghubungkan",
+    "waiting": "Menunggu komputer yang tersedia",
+    "connected": "Terhubung ke komputer",
+    "offline": "Terputus"
   }
 }

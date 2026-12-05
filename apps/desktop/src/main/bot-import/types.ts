@@ -5,6 +5,52 @@ import type {
 } from '@cindy/maker-shared/companion-import';
 import type { RoutineInput } from '@cindy/maker-scheduler';
 
+export interface GrokBotReviewMemory {
+  entryId: string;
+  content: string;
+  role: 'reference' | 'user';
+  topic?: string;
+  dependsOnGrokBot?: boolean;
+}
+
+export interface GrokBotReviewRoutine {
+  entryId: string;
+  name: string;
+  instruction: string;
+  trigger: string;
+  scheduleSummary?: string;
+  timezone?: string;
+  active?: boolean;
+  contextNotes?: string;
+  dependencies?: string[];
+  delivery?: string;
+}
+
+export interface GrokBotReviewApp {
+  name: string;
+  entryId?: string;
+  url?: string;
+  reviewAddress?: string;
+  notes?: string;
+}
+
+export interface GrokBotReviewDraft {
+  botName: string;
+  exportedAt?: string;
+  memories: GrokBotReviewMemory[];
+  routines: GrokBotReviewRoutine[];
+  apps: GrokBotReviewApp[];
+  workspaceFiles: string[];
+}
+
+export interface GrokBotSourceRef {
+  origin: 'file' | 'text';
+  filePath?: string;
+  inlineText?: string;
+  botIndex: number;
+  botKey: string;
+}
+
 export interface ImportSource {
   kind: CompanionImportSourceKind | 'cindy';
   agentId: string;
@@ -12,6 +58,7 @@ export interface ImportSource {
   root: string;
   workspace: string;
   configFile: string;
+  grokBot?: GrokBotSourceRef;
 }
 
 export interface ImportFile {
@@ -85,6 +132,7 @@ export interface ImportItem {
 export interface ImportSnapshot {
   nativePackage?: import('../../shared/botMarket.js').BotPackageIdentity & { description: string; locale?: string;
     opening?: import('../../shared/botMarket.js').BotPackageOpening };
+  grokBotReview?: GrokBotReviewDraft;
   source: ImportSource;
   items: ImportItem[];
   avatarImageBase64?: string;

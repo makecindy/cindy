@@ -56,7 +56,10 @@ export async function ownerChannelInputEvidence(
 ): Promise<RequestInputEvidence | null> {
   if (!lane?.requesterIsOwner || !lane.inputClientId) return null;
   const text = await readUserText(lane.inputClientId);
-  return text?.trim() ? { clientId: lane.inputClientId, authoredText: text } : null;
+  return {
+    clientId: lane.inputClientId,
+    ...(text?.trim() ? { authoredText: text } : {}),
+  };
 }
 
 /**

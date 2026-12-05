@@ -101,6 +101,7 @@ import { isAgentNetOnlyRelay } from './selfHostedRelayRouting.js';
 import type { AgentNetSwitchDisableBlock } from '@cindy/device-link';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { providerShareLinkApp } from './providerShareApi.js';
+import { forgetAgentNetSharingRelay } from './agentNetSharing.js';
 import {
   activeRelayOrigin,
   activeSelfHostedRelay,
@@ -336,6 +337,17 @@ async function stopHost(retire: boolean): Promise<void> {
   if (current) await current.close({ retire }).catch((error) => log.warn('relay host close failed', String(error)));
 }
 
+/** 删掉本机在这个中转上的秘密，同时清理 sharing-v2/v3 中该自建中转的宿主路由，
+ * 避免切回官方或其他中转后残留无效源持续阻塞审批与列表完整度。 */
+function removeRelayIdentity(relayId: string): void {
+  deleteRelaySecrets(relayId);
+  try {
+    forgetAgentNetSharingRelay(relayId);
+  } catch (error) {
+    log.warn('failed to forget sharing routes for removed relay', String(error));
+  }
+}
+
 /**
  * 准备本机中转的数据目录与主人身份。主人秘密丢失(钥匙串被清)或数据来自旧版本时重建中转,
  * 已加入的设备需要重新加入。返回中转 ID。
@@ -349,7 +361,7 @@ async function prepareHostData(dataDir: string, config: RelayConfig): Promise<st
   fs.rmSync(dataDir, { recursive: true, force: true });
   if (existingId) {
     const wasActive = readRelayConfig().active?.relayId === existingId;
-    deleteRelaySecrets(existingId);
+    removeRelayIdentity(existingId);
     // Missing secrets switch the routing source to official immediately.
     if (wasActive) restartDeviceLinkForRelayChange();
   }
@@ -855,7 +867,7 @@ async function leaveMemberRelay(): Promise<void> {
     log.info('could not notify the relay before leaving; switching locally');
   }
   assertOwner();
-  deleteRelaySecrets(relay.relayId);
+  removeRelayIdentity(relay.relayId);
   // Retire the old connection before the caller resumes on the official route.
   restartDeviceLinkForRelayChange();
 }
@@ -1145,7 +1157,7 @@ async function joinAsTenant(link: RelayJoinLink, relayName: string, abort: Abort
     log.info('joined a relay shared by another account');
     restartDeviceLinkForRelayChange();
   } finally {
-    if (!adopted) deleteRelaySecrets(networkId);
+    if (!adopted) removeRelayIdentity(networkId);
   }
 }
 
@@ -1616,7 +1628,7 @@ function deploy(input: { sshHostId: string; address: string; name: string; repla
         stopPairing();
         config.active = null;
       }
-      deleteRelaySecrets(old.relayId);
+      removeRelayIdentity(old.relayId);
     }
     if (!reuse) writeRelaySecrets(relayId, secrets);
     // 升级沿用原记录:失败时服务器上仍是这一份中转,那一行照常显示,可以重试。
@@ -1695,7 +1707,7 @@ function forgetDeploymentLocally(deployment: RelayDeployment, removeIdentity: bo
   const config = readRelayConfig();
   const wasActive = config.active?.relayId === deployment.relayId;
   if (wasActive) stopPairing();
-  if (removeIdentity) deleteRelaySecrets(deployment.relayId);
+  if (removeIdentity) removeRelayIdentity(deployment.relayId);
   writeRelayConfig({
     ...config,
     active: wasActive ? null : config.active,

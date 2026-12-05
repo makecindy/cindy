@@ -13,7 +13,7 @@ import type { LogUploadReason } from '../../shared/logUpload';
 import { AUTO_UPLOAD_MIN_INTERVAL_MS } from './limits';
 import { evaluateGate, type ConsentGateDeps, type GateVerdict } from './consentGate';
 import type { ClaimedMarker, PendingMarkerStore } from './pendingMarkers';
-import type { LogSinkResult } from './logSink';
+import type { LogSinkResult, SendLogsOptions } from './logSink';
 import type { CollectResult, LogUploadMeta, LogUploadTarget } from './types';
 
 export type UploadOutcome =
@@ -37,6 +37,7 @@ export interface UploadRunnerDeps {
     target: LogUploadTarget,
     meta: LogUploadMeta,
     records: CollectResult['records'],
+    options?: SendLogsOptions,
   ): Promise<LogSinkResult>;
   /** 组装环境元数据（uploadCode 由 runner 生成后传入）。 */
   buildMeta(args: {
@@ -156,7 +157,11 @@ async function runUploadInner(
     crashToken: request.crashToken,
     crashAtMs: request.crashAtMs,
   });
-  const result = await deps.send(target, meta, collected.records);
+  const sendOptions: SendLogsOptions | undefined =
+    request.anchors.length > 0 ? { anchors: request.anchors } : undefined;
+  const result = sendOptions
+    ? await deps.send(target, meta, collected.records, sendOptions)
+    : await deps.send(target, meta, collected.records);
 
   if (!result.ok) {
     for (const claim of request.claimed) deps.markers.releaseClaimed(claim);

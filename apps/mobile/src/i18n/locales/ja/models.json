@@ -146,6 +146,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "このルートではオフ",
+      "unavailable": "未接続、またはこのモデルは今選べません",
+      "limited": "クォータを使い切りました",
+      "tight": "5 時間のクォータがほぼ上限のため、今は使いません",
+      "noVision": "メッセージに画像があり、このソースは画像を扱えません",
       "expiringQuota": "残り {{left}}%、{{reset}} にリセットされるため先に使用",
       "expiring": "クォータの順で先頭",
       "order": "利用できる先頭のソース",
@@ -169,19 +174,24 @@
       "autoBalance": "他のソースの余裕が少ないため負荷分散で選択",
       "autoBalanceQuota": "クォータの余裕と負荷を考慮して優先（残り {{left}}%）",
       "lessBusy": "他のソースが実行中のため空いているこちらを先に使用",
-      "paygFallback": "サブスクリプションや共有ソースが使えないため従量課金へフォールバック"
+      "paygFallback": "主力と予備が利用できないため、従量課金のフォールバックを使用",
+      "secondaryFallback": "主力ソースが利用不可または逼迫しているため、予備ソースを使用",
+      "tierFallback": "主力と予備ソースが利用できないため、フォールバックを使用"
     },
     "picker": {
       "switched": "「{{name}}」でこのタスクを {{model}} に切り替えました",
       "switchUnavailable": "「{{name}}」には、今このタスクで使えるソースがありません。モデルは変更していません。",
+      "selectedRouteUnavailable": "選択したルートには現在利用できるソースがないため、メッセージは送信されていません。",
       "chooseUnavailable": "「{{name}}」には今使えるソースがないため、選択しませんでした。",
       "managedBy": "「{{name}}」で継続管理中",
       "detach": "管理を解除",
       "detached": "スマートルーティングの管理を解除しました。現在のモデルを維持します。",
       "autoTab": "自動",
       "routeDefault": "ルート既定",
-      "taskEffortHint": "このタスクのみに適用（ルート「{{name}}」の既定は変わりません）",
-      "draftEffortHint": "この新しいタスクのみに適用（ルート「{{name}}」の既定は変わりません）"
+      "followRoute": "ルートに従う",
+      "taskEffortHint": "このタスクのみ",
+      "draftEffortHint": "このタスクのみ",
+      "customEffort": "カスタム"
     },
     "anotherDevice": "別のコンピュータ",
     "sourceRouteTitle_one": "{{name}} · スマートルート（{{count}} 件のソース）",

@@ -33,6 +33,10 @@ const log = createLogger('custom-mcp-registry');
 
 /** 被注入的 agent mcpProviders 数组(原地 mutate 的目标)。 */
 const registeredArrays: McpProvider[][] = [];
+let registryEpoch = 0;
+let refreshRevision = 0;
+let readyOwner: ReturnType<typeof getCurrentDbClientSnapshot> = null;
+let pendingRefresh: Promise<void> | null = null;
 
 /**
  * 注册一个 agent 的 mcpProviders 数组,后续 refresh 会原地更新它。
@@ -40,12 +44,18 @@ const registeredArrays: McpProvider[][] = [];
  */
 function registerCustomMcpArrays(...arrays: McpProvider[][]): void {
   for (const arr of arrays) {
-    if (!registeredArrays.includes(arr)) registeredArrays.push(arr);
+    if (!registeredArrays.includes(arr)) {
+      registeredArrays.push(arr);
+      readyOwner = null;
+    }
   }
 }
 
 /** 清空注册表（切账号 / resetMaker 时调用，防止旧数组引用残留）。 */
 function resetCustomMcpRegistry(): void {
+  registryEpoch += 1;
+  readyOwner = null;
+  pendingRefresh = null;
   registeredArrays.length = 0;
   resetAppServers();
 }
@@ -81,7 +91,33 @@ const __resetCustomMcpRegistryForTest = resetCustomMcpRegistry;
  * 读 DB → 重建 CustomMcpProvider[] → 原地更新每个已注册数组
  * (移除旧 CustomMcpProvider,追加新的)。任何一步失败只 warn,不抛。
  */
-async function refreshCustomMcpProviders(): Promise<void> {
+function refreshCustomMcpProviders(): Promise<void> {
+  const pending = refreshProviders(++refreshRevision, registryEpoch).finally(() => {
+    if (pendingRefresh === pending) pendingRefresh = null;
+  });
+  pendingRefresh = pending;
+  return pending;
+}
+
+/** Startup waits for custom MCP rows only, never Cindy model/sign-in readiness. */
+async function ensureCustomMcpProvidersReady(): Promise<void> {
+  const owner = getCurrentDbClientSnapshot();
+  const epoch = registryEpoch;
+  if (!owner) throw new Error('Custom MCP database is not ready');
+  if (pendingRefresh || readyOwner !== owner) {
+    // A CRUD refresh may supersede the initial read while we wait. Join the
+    // latest read instead of publishing a builtin-only startup snapshot.
+    do {
+      await (pendingRefresh ?? refreshCustomMcpProviders());
+      if (getCurrentDbClientSnapshot() !== owner || registryEpoch !== epoch) {
+        throw new Error('Custom MCP owner changed during startup');
+      }
+    } while (pendingRefresh);
+  }
+  if (readyOwner !== owner) throw new Error('Custom MCP configuration could not be loaded');
+}
+
+async function refreshProviders(revision: number, epoch: number): Promise<void> {
   // Maker may be constructed before localDb. onReady refreshes again before
   // publishing account-provider readiness; a missing DB is not an empty registry.
   const owner = getCurrentDbClientSnapshot();
@@ -91,7 +127,7 @@ async function refreshCustomMcpProviders(): Promise<void> {
   const skippedNames = new Set<string>();
   try {
     const configs = await listCustomMcpServers();
-    if (getCurrentDbClientSnapshot() !== owner) return;
+    if (getCurrentDbClientSnapshot() !== owner || registryEpoch !== epoch || refreshRevision !== revision) return;
     const reservedIds = getBuiltinMcpServerNames();
     providers = configs.flatMap((config) => {
       const validation = validateCustomMcpConfig(config, reservedIds);
@@ -155,6 +191,7 @@ async function refreshCustomMcpProviders(): Promise<void> {
       arr.push(provider);
     }
   }
+  readyOwner = owner;
   log.info('custom mcp providers refreshed', {
     count: providers.length,
     skipped: skippedNames.size,
@@ -162,5 +199,5 @@ async function refreshCustomMcpProviders(): Promise<void> {
   });
 }
 
-return { registerCustomMcpArrays, resetCustomMcpRegistry, getBuiltinMcpServerNames, listRegistrableCustomMcpServers, refreshCustomMcpProviders, __resetCustomMcpRegistryForTest };
+return { registerCustomMcpArrays, resetCustomMcpRegistry, getBuiltinMcpServerNames, listRegistrableCustomMcpServers, refreshCustomMcpProviders, ensureCustomMcpProvidersReady, __resetCustomMcpRegistryForTest };
 }

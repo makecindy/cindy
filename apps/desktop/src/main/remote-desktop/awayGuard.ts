@@ -7,10 +7,12 @@
  * display-sleep time by default), every display gets a black cover and Agents keep
  * working behind it. Physical input at this Mac turns into the real system lock (the
  * native helper does this itself), so the owner unlocks with Touch ID or password.
- * Turning the setting off, a new display, or the masks failing also end in the real
- * lock. Remote desktop sessions do not end the cover: the remote viewer captures
- * through it, and a session alone does not prove anyone protects this screen.
- * Nothing here ever unlocks the screen.
+ * That deliberate touch is the only thing that locks: turning the setting off hands the
+ * display back to the system's own sleep and lock while the cover stays, a new display
+ * is covered too, and a failed mask or helper is restarted first; only a cover that
+ * cannot be kept whole ends in the real lock. Remote desktop sessions do not end the
+ * cover: the remote viewer captures through it, and a session alone does not prove
+ * anyone protects this screen. Nothing here ever unlocks the screen.
  *
  * Fail-safe direction: whenever the guard cannot prove masks are up (missing
  * permission, mask failure, unknown input state), it releases the display
@@ -37,6 +39,8 @@ export interface AwayGuardDeps {
   keepDisplayAwake(awake: boolean): void;
   /** Rejects when masks or the native input guard cannot start. */
   showMasks(): Promise<void>;
+  /** Covers displays added since the masks went up; rejects when they cannot all be covered. */
+  coverNewDisplays(): Promise<void>;
   /**
    * Locks the screen, then removes the masks. Rejects when the lock is not confirmed;
    * the masks then stay up until the system locks by itself.
@@ -97,7 +101,11 @@ export class AwayGuardController {
   private previewUntil = 0;
   private displayAddedWhileShowing = false;
   private ticking = false;
-  private remoteExit = false;
+  /**
+   * The cover outlives the away rule: a remote exit put it up, or the setting was turned
+   * off while covered. It stays until the system locks or someone here touches it.
+   */
+  private persistent = false;
   private showing: Promise<boolean> | null = null;
 
   constructor(private readonly deps: AwayGuardDeps) {
@@ -134,26 +142,30 @@ export class AwayGuardController {
     if (this.mask !== 'none') return this.inputShielded;
     if (!(await this.show())) return false;
     // A remote exit can adopt a preview while its masks are still loading.
-    if (this.remoteExit) return true;
+    if (this.persistent) return true;
     this.previewUntil = this.deps.now() + AWAY_GUARD_PREVIEW_MS;
     this.deps.keepDisplayAwake(true);
     this.deps.log('preview shown');
     return true;
   }
 
-  /** Protect a remote exit even when automatic away protection is disabled. */
+  /**
+   * Protect a remote exit even when automatic away protection is disabled. The display
+   * stays awake only while that setting is on; otherwise the system's own sleep and lock
+   * apply behind the cover.
+   */
   async coverRemoteExit(): Promise<void> {
     if (this.deps.screenLocked()) return;
     if (this.mask === 'ending') throw new Error('DESKTOP_LOCK_PENDING');
-    this.remoteExit = true;
+    this.persistent = true;
     this.previewUntil = 0;
     try {
       if (this.mask !== 'shown') await this.show();
       if (!this.inputShielded && !this.deps.screenLocked())
         throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
-      if (this.inputShielded) this.deps.keepDisplayAwake(true);
+      if (this.inputShielded) this.deps.keepDisplayAwake(this.deps.enabled());
     } catch (error) {
-      this.remoteExit = false;
+      this.persistent = false;
       throw error;
     }
   }
@@ -183,7 +195,7 @@ export class AwayGuardController {
    * on the black cover, unlocked 1.6 s later, cover still there).
    */
   screenLockedNow(): void {
-    this.remoteExit = false;
+    this.persistent = false;
     this.previewUntil = 0;
     this.ownerInputAt = this.deps.now();
     if (this.mask === 'shown' || this.mask === 'showing') {
@@ -194,9 +206,9 @@ export class AwayGuardController {
     if (this.mask === 'none') this.deps.keepDisplayAwake(false);
   }
 
-  /** The masks or the helper went away on their own (input lock, window loss). */
+  /** The masks or the helper went away on their own (input lock, a cover that could not be kept). */
   masksEnded(): void {
-    this.remoteExit = false;
+    this.persistent = false;
     this.previewUntil = 0;
     if (this.mask === 'none') return;
     this.mask = 'none';
@@ -205,12 +217,12 @@ export class AwayGuardController {
     this.deps.log('masks ended');
   }
 
-  /** A display was added while covered: it is not masked, so lock. */
+  /** A display was added while covered: cover it too, and lock only when that fails. */
   async displaysChanged(): Promise<void> {
     // Masks are built for the displays seen when showing began; recheck once they are up.
     if (this.mask === 'showing') this.displayAddedWhileShowing = true;
     if (this.mask !== 'shown') return;
-    await this.end(true, 'display added');
+    await this.coverAddedDisplays('display added');
   }
 
   private beginShowing(): void {
@@ -222,12 +234,26 @@ export class AwayGuardController {
   private async finishShowing(): Promise<boolean> {
     if (this.mask !== 'showing') return false;
     this.mask = 'shown';
-    if (!this.displayAddedWhileShowing) {
-      this.lastFailure = undefined;
-      return true;
+    if (this.displayAddedWhileShowing && !(await this.coverAddedDisplays('display added while covering')))
+      return false;
+    this.lastFailure = undefined;
+    return true;
+  }
+
+  /**
+   * Extends the cover to a display that appeared. An uncovered screen would show the
+   * desktop, so a display that cannot be covered still ends in the real lock.
+   */
+  private async coverAddedDisplays(reason: string): Promise<boolean> {
+    try {
+      await this.deps.coverNewDisplays();
+      this.deps.log('masks extended', { reason });
+      return this.mask === 'shown';
+    } catch (error) {
+      this.deps.log('masks not extended', { reason, error: error instanceof Error ? error.message : String(error) });
+      if (this.mask === 'shown') await this.end(true, reason);
+      return false;
     }
-    await this.end(true, 'display added while covering');
-    return false;
   }
 
   private async evaluate(): Promise<void> {
@@ -239,11 +265,13 @@ export class AwayGuardController {
       // The owner unlocking starts a fresh absence period.
       this.ownerInputAt = now;
       this.previewUntil = 0;
-      this.remoteExit = false;
-      return this.standDown(false, 'locked');
+      this.persistent = false;
+      return this.standDown('locked');
     }
-    // A persistent cover stays awake until the lock (failed-lock hold releases in the service).
-    if (this.remoteExit && this.mask === 'shown') return deps.keepDisplayAwake(true);
+    // A persistent cover stays until the lock. It keeps the display awake only while the
+    // setting is on (failed-lock hold releases in the service); with it off, the system
+    // sleeps and locks by its own settings behind the cover.
+    if (this.persistent && this.mask === 'shown') return deps.keepDisplayAwake(deps.enabled());
     if (this.previewUntil) {
       if (this.mask === 'shown' && now < this.previewUntil) return deps.keepDisplayAwake(true);
       this.previewUntil = 0;
@@ -251,7 +279,15 @@ export class AwayGuardController {
     }
     if (!deps.enabled()) {
       this.lastFailure = undefined;
-      return this.standDown(true, 'disabled');
+      // Turned off while covered: hand the display back to the system's own sleep and lock.
+      // Turning a setting off neither uncovers this unattended screen nor locks it; the
+      // cover stays like a remote-exit cover until the system locks or someone touches it.
+      if (this.mask === 'shown') {
+        this.persistent = true;
+        deps.log('cover kept for the system lock', { reason: 'disabled' });
+        return deps.keepDisplayAwake(false);
+      }
+      return this.standDown('disabled');
     }
     if (this.mask !== 'none') {
       deps.keepDisplayAwake(this.mask !== 'ending');
@@ -284,22 +320,19 @@ export class AwayGuardController {
     }
   }
 
-  private async standDown(lock: boolean, reason: string): Promise<void> {
+  /** Nothing to protect any more (the system locked, or nothing is covered): release. */
+  private standDown(reason: string): void {
     if (this.mask === 'shown' || this.mask === 'showing') {
-      if (lock) {
-        await this.end(true, reason);
-      } else {
-        this.mask = 'none';
-        this.deps.hideMasks();
-        this.deps.log('masks released', { reason });
-      }
+      this.mask = 'none';
+      this.deps.hideMasks();
+      this.deps.log('masks released', { reason });
     }
     if (this.mask === 'none') this.deps.keepDisplayAwake(false);
   }
 
   private async end(lock: boolean, reason: string): Promise<void> {
     this.mask = 'ending';
-    this.remoteExit = false;
+    this.persistent = false;
     this.previewUntil = 0;
     try {
       if (lock) await this.deps.lockAndHideMasks();

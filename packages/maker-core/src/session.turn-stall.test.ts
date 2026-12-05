@@ -134,6 +134,24 @@ function createSession(
 }
 
 describe('Session turn stall watchdog', () => {
+  // #15184: the host can be waiting on Git after 45 minutes of silence
+  // in the Codex event stream. The exemption ends on completion or deadline.
+  it.each(['finish', 'deadline'] as const)('bounds a running project import until %s', async outcome => {
+    vi.useFakeTimers();
+    try {
+      const stub = createStubHandle();
+      const session = createSession(stub, { agentKind: 'codex', turnStallMs: 45 * 60_000 });
+      await session.send('import');
+      const finish = session.beginProjectImportWait();
+      await vi.advanceTimersByTimeAsync(46 * 60_000);
+      expect(stub.abort).not.toHaveBeenCalled();
+      if (outcome === 'finish') finish();
+      await vi.advanceTimersByTimeAsync((outcome === 'finish' ? 45 : 16) * 60_000);
+      expect(stub.abort).toHaveBeenCalledTimes(1);
+      await session.close();
+    } finally { vi.useRealTimers(); }
+  });
+
   it('logs bounded activity refreshes, suspension, resumption and disarming', async () => {
     vi.useFakeTimers();
     try {

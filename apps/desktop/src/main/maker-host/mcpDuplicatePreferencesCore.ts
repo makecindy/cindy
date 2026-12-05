@@ -22,11 +22,13 @@ export interface McpDuplicatePreferencesPorts {
   readCustomMcpToken: (mcpId: string) => string | null;
   getBuiltinMcpServerNames: () => string[];
   listRegistrableCustomMcpServers: ReturnType<typeof import('../mcp-integrations/custom-mcp-registry.js').createCustomMcpRegistry>['listRegistrableCustomMcpServers'];
+  /** Optional write guard (e.g. Node Host profileHold) re-checked inside the atomic file lock. */
+  assertWritable?: () => void;
 }
 
 /** One instance per launcher; the former module state lives in it. */
 export function createMcpDuplicatePreferences(ports: McpDuplicatePreferencesPorts) {
-const { app, readCustomMcpToken, getBuiltinMcpServerNames, listRegistrableCustomMcpServers } = ports;
+const { app, readCustomMcpToken, getBuiltinMcpServerNames, listRegistrableCustomMcpServers, assertWritable } = ports;
 
 
 const store = createOverrideSettingsFile<{ choices: Record<string, McpDuplicateChoice> }>({
@@ -44,6 +46,7 @@ const store = createOverrideSettingsFile<{ choices: Record<string, McpDuplicateC
   logLoadedValue: false,
   logReadErrorDetails: false,
   maxBytes: 1024 * 1024,
+  assertWritable,
 });
 
 function listMcpDuplicates(input?: { env: NodeJS.ProcessEnv; workingDir?: string }) {
@@ -71,6 +74,7 @@ async function saveMcpDuplicateChoice(id: string, choice: McpDuplicateChoice | n
   const related = groupMcpDuplicateConnections(report.connections)
     .find(group => group.some(pair => pair.id === id))!;
   await store.updateAtomic(current => {
+    assertWritable?.();
     if (owner !== activeOwnerScopeKey()) throw new Error('MCP preference owner changed');
     const choices = { ...current.value.choices };
     for (const pair of related) {
@@ -83,8 +87,13 @@ async function saveMcpDuplicateChoice(id: string, choice: McpDuplicateChoice | n
 
 async function resolveLocalMcpDuplicateChoices(input: { env: NodeJS.ProcessEnv; workingDir: string }) {
   const owner = activeOwnerScopeKey();
+  store.invalidateIfChanged();
+  const savedChoices = store.read().choices;
+  if (!Object.values(savedChoices).some(choice => choice === 'cindy' || choice === 'claude')) {
+    return { skipHostServers: [], denyNativeServers: [], nativeServersToKeep: [] };
+  }
   const report = await listMcpDuplicates(input);
-  if (owner !== activeOwnerScopeKey()) return { skipHostServers: [], denyNativeServers: [] };
+  if (owner !== activeOwnerScopeKey()) return { skipHostServers: [], denyNativeServers: [], nativeServersToKeep: [] };
   const choices = resolveMcpDuplicateChoices(report);
   return { ...choices, nativeServersToKeep: [...new Set(report.connections
     .filter(pair => choices.skipHostServers.includes(pair.cindyId)).map(pair => pair.claudeName))] };

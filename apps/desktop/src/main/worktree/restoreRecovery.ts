@@ -6,7 +6,14 @@ import { randomUUID } from 'node:crypto';
 
 import { GitExecError, gitExec } from './gitExec';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
-import { buildMultiboxRestoreArgs, isCarriedMultiboxConfig, logMultiboxAddResult, shouldUseMultibox } from './multibox';
+import {
+  buildMultiboxGitEnv,
+  buildMultiboxRestoreArgs,
+  isCarriedMultiboxConfig,
+  logMultiboxAddResult,
+  parseMultiboxAddResult,
+  shouldUseMultibox,
+} from './multibox';
 import { withMultiboxHeavyOpQueue } from './worktreeConcurrency';
 import { readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
 import { extractRecoveryArchive, inventoryWorktree, sameWorktreeFiles, verifyRecoveryArchive } from './recoveryArchive';
@@ -96,10 +103,17 @@ async function restoreMultiboxSnapshot(record: RecycleRecord, worktreePath: stri
     if ((await fs.readdir(worktreePath)).length !== 0 || !guardHeld()) return false;
     await gitExec(['worktree', 'prune'], record.meta.baseRepo);
     const { stdout } = await withMultiboxHeavyOpQueue(
-      () => gitExec(buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true }), record.meta.baseRepo),
+      () => gitExec(buildMultiboxRestoreArgs(worktreePath, snapshot.commit, { detach: true }), record.meta.baseRepo, { extraEnv: buildMultiboxGitEnv() }),
       { baseRepo: record.meta.baseRepo },
     );
-    logMultiboxAddResult(worktreePath, stdout);
+    const parsed = parseMultiboxAddResult(stdout);
+    logMultiboxAddResult(worktreePath, stdout, parsed);
+    if (parsed && Object.keys(parsed.environment).length > 0) {
+      record.meta = { ...record.meta, multibox: true, multiboxEnv: parsed.environment };
+    } else {
+      record.meta = { ...record.meta, multibox: true };
+    }
+    await writeRecycleRecord(record);
   }
   const identity = await fs.lstat(worktreePath, { bigint: true });
   const currentIdentity = formatDirectoryIdentity(identity);
@@ -249,7 +263,7 @@ export async function restoreRecordedWorktree(sessionId: string, worktreePath: s
       record.phase = 'restoring';
       record.restoredGeneration ??= randomUUID();
       record.directoryIdentity = null;
-      if (!record.archive && !record.restoreCheckoutPath && await shouldUseMultibox(record.meta.baseRepo)) {
+      if (!record.archive && !record.restoreCheckoutPath && await shouldUseMultibox(record.meta.baseRepo, { purpose: 'restore' })) {
         record.multiboxRestore = true;
       }
       await writeRecycleRecord(record);

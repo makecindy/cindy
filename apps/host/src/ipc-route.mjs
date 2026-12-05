@@ -13,8 +13,10 @@
  * (ids, paths, names as keys); an entry that adds one must log the position
  * without those keys.
  *
- * Handlers get the checked arguments only; a proxy timeout does not cancel
- * them. Add a handler context before binding writes or long reads.
+ * Handlers receive `(args, ctx)` where `ctx` holds the verified caller audience,
+ * the ingress owner stamp, and a request-scoped `AbortSignal`. Write entries
+ * additionally run `deps.assertWritable` before invoking the handler and bail
+ * out before executing if the client already disconnected.
  *
  * Deliberately served by the HTTP server only. Device Link dispatches through
  * `service.mjs` and never reaches this table, so remote callers stay out of it
@@ -24,6 +26,7 @@
 import {
   HOST_INSTANCE_HEADER,
   HOST_IPC_CONTRACT_HEADER,
+  HOST_IPC_CALLER_DOCUMENT_HEADER,
   HOST_IPC_ENTRIES,
   HOST_IPC_PROTOCOL,
   HOST_IPC_REJECTION,
@@ -44,20 +47,22 @@ function callerAudience(caller) {
 const sameOwner = (a, b) => a.dataOwnerId === b.dataOwnerId && a.ownerGeneration === b.ownerGeneration;
 
 /** Typed `[CODE] message` errors keep their contract; anything else is not serialised. */
-function handlerFailure(error) {
+function handlerFailure(error, signal) {
   const typed = parseTypedError(error);
   if (typed) return { status: typedErrorStatus(typed.code) ?? 500, body: { ok: false, error: typed } };
+  if (signal?.aborted) return reject(499, 'ABORTED', 'Request aborted');
   return reject(500, 'INTERNAL', 'Host handler failed');
 }
 
 /**
  * @param {{
  *   instanceId?: string,
- *   bindings: Record<string, (args: unknown[]) => unknown>,
+ *   bindings: Record<string, (args: unknown[], ctx: import('@cindy/maker-shared/host-ipc-registry').HostIpcHandlerContext) => unknown>,
  *   unsupported?: readonly string[],
  *   entries?: readonly import('@cindy/maker-shared/host-ipc-registry').HostIpcEntry[],
  *   readOwnerStamp: () => { dataOwnerId: string | null, ownerGeneration: number },
  *   isOwnerBoundaryPending?: () => boolean,
+ *   assertWritable?: () => void,
  *   log?: (event: { channel: string, caller: string, outcome: string, ms: number, detail?: string }) => void,
  *   now?: () => number,
  * }} deps
@@ -77,14 +82,19 @@ export function createHostIpcRoute(deps) {
   for (const channel of [...Object.keys(deps.bindings), ...unsupported]) {
     if (!byChannel.has(channel)) throw new Error(`Host IPC binding ${channel} is not a registered entry`);
   }
+  const hasBoundWrites = entries.some(entry => entry.access !== 'read' && !unsupported.has(entry.channel));
+  if (hasBoundWrites && typeof deps.assertWritable !== 'function') {
+    throw new Error('Host IPC route with write entries requires assertWritable');
+  }
   const fingerprints = new Map(entries.map(entry => [entry.channel, hostIpcFingerprint(entry)]));
   const now = deps.now ?? Date.now;
   const ownerStamp = () => (deps.isOwnerBoundaryPending?.() ? null : deps.readOwnerStamp());
 
-  async function admit({ channel, caller, headers, body }) {
+  async function admit({ channel, caller, headers, body, signal: callerSignal }) {
     // Before any lookup: a caller outside every audience learns nothing about
     // which channels exist.
-    if (callerAudience(caller) !== 'local') return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
+    const audience = callerAudience(caller);
+    if (audience !== 'local') return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
     const instance = headers[HOST_INSTANCE_HEADER];
     if (typeof instance !== 'string' || !instance) {
       return reject(428, HOST_IPC_REJECTION.instanceRequired, 'Host instance header is required');
@@ -94,7 +104,7 @@ export function createHostIpcRoute(deps) {
     }
     const entry = byChannel.get(channel);
     if (!entry) return reject(404, HOST_IPC_REJECTION.channelUnknown, 'Channel is not registered');
-    if (!entry.audience.includes('local')) return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
+    if (!entry.audience.includes(audience)) return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
     if (unsupported.has(channel)) return reject(501, HOST_IPC_REJECTION.channelUnsupported, 'Channel is not served by this Host');
     if (headers[HOST_IPC_CONTRACT_HEADER] !== fingerprints.get(channel)) {
       return reject(409, HOST_IPC_REJECTION.contractMismatch, 'Channel contract differs on this Host');
@@ -106,13 +116,27 @@ export function createHostIpcRoute(deps) {
     }
     const problem = checkHostIpcArgs(entry, body.args);
     if (problem) return reject(400, 'INVALID_PARAMS', problem);
+    const signal = callerSignal ?? new AbortController().signal;
+    if (signal.aborted) return reject(499, 'ABORTED', 'Request aborted');
+    const callerDocument = headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
+    if (callerDocument !== undefined && (typeof callerDocument !== 'string' || !/^[0-9A-Za-z_-]{1,64}$/.test(callerDocument))) {
+      return reject(400, 'INVALID_PARAMS', 'Invalid caller document');
+    }
+    const ctx = Object.freeze({
+      caller: audience,
+      ...(callerDocument !== undefined ? { callerDocument } : {}),
+      owner: Object.freeze({ dataOwnerId: ingress.dataOwnerId, ownerGeneration: ingress.ownerGeneration }),
+      signal,
+    });
     let result;
     try {
-      result = await deps.bindings[channel](body.args);
+      if (entry.access !== 'read') deps.assertWritable();
+      result = await deps.bindings[channel](body.args, ctx);
     } catch (error) {
-      return handlerFailure(error);
+      return handlerFailure(error, signal);
     }
-    // A read that straddled an account switch belongs to neither account.
+    if (signal.aborted) return reject(499, 'ABORTED', 'Request aborted');
+    // A call that straddled an account switch must never return data across accounts.
     const egress = ownerStamp();
     if (!egress || !sameOwner(ingress, egress)) {
       return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');

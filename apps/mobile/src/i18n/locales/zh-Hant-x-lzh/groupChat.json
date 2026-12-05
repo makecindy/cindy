@@ -61,8 +61,11 @@
     "all": "眾人",
     "allHint": "僅真人",
     "label": "點名同伴",
-    "avatarHint": "於草稿末點名此同伴。",
+    "memberAction": "@ {{name}}",
+    "copyName": "錄其名",
+    "avatarHint": "輕按見選單，長按則點名。",
     "allBots": "諸同伴",
+    "groupBuddyTag": "群中同伴",
     "allBotsHint": "僅同伴"
   },
   "composer": {
@@ -88,6 +91,8 @@
   "timeline": {
     "newMessages_one": "新訊 {{count}} 則",
     "newMessages_other": "新訊 {{count}} 則",
+    "today": "今日",
+    "yesterday": "昨日",
     "emptyTitle": "群議寂寂，尚待君開言",
     "emptyDescription": "一言既出，眾同伴應聲而和。@ 某同伴，則唯彼作答。",
     "roundEnded": "同伴皆言畢",
@@ -573,6 +578,7 @@
   "groupSettings": {
     "assistantComputer": "執行之機",
     "chooseComputer": "擇機",
+    "thisComputer": "此機",
     "tabSettings": "群之規制",
     "youAreOwner": "君乃群主",
     "youAreAdmin": "君乃群執事",

@@ -6,6 +6,7 @@ import {
 import type {
   AgentKind,
   Effort,
+  EngineKind,
   PermissionMode,
 } from '@cindy/maker-core';
 import type {
@@ -70,11 +71,14 @@ const WRITE_TARGET_REJECTIONS = new Set([
   'PRECONDITION_FAILED',
   'SESSION_RUNNING',
   'COMPACT_FAILED',
+  'RETRY_NOT_STARTED',
   'NO_ACTIVE_TURN',
   'INPUT_LOCKED',
   'DELIVERY_FAILED',
   'QUEUED_MESSAGE_NOT_FOUND',
   'MESSAGE_CONSUMING',
+  'MESSAGE_HELD',
+  'QUEUE_HELD_BOUNDARY',
   'NOT_AUTHORIZED',
   'TASK_ACTION_AUTHORIZATION_EXPIRED',
 ]);
@@ -191,6 +195,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       assertActionSync?: () => void;
       requireTaskAction?: boolean;
       requirePluginCaller?: boolean;
+      requireSessionControlModelGroup?: boolean;
       read?: boolean;
     } = {},
   ): Promise<{ ok: true; plainRequestBody: boolean } | Failure> {
@@ -221,6 +226,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       }
       const capability = support.result as {
         sessionControlVersion?: unknown;
+        sessionControlModelGroup?: unknown;
         taskActionVersion?: unknown;
         plainRequestBody?: unknown;
         pluginCaller?: unknown;
@@ -230,6 +236,13 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
           ok: false,
           errorCode: 'REMOTE_UNSUPPORTED',
           message: '目标电脑的版本不支持跨电脑运行控制与队列管理，请更新目标电脑。',
+        };
+      }
+      if (options.requireSessionControlModelGroup && capability.sessionControlModelGroup !== 1) {
+        return {
+          ok: false,
+          errorCode: 'REMOTE_UNSUPPORTED',
+          message: '目标电脑的版本不支持通过自定义路由 / 模型组切换运行设置，请更新目标电脑。',
         };
       }
       if (options.requireTaskAction && capability.taskActionVersion !== 1) {
@@ -337,6 +350,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
     unknownKind?: 'steer' | 'mutation';
     requirePluginCaller?: boolean;
     requireTaskAction?: boolean;
+    requireSessionControlModelGroup?: boolean;
     allowPartialInternalData?: boolean;
     buildPayload(plainRequestBody: boolean, assertCurrent: () => void): Promise<
       | { ok: true; wire: Record<string, unknown>; receiptId?: string; releaseOnSuccess?: boolean }
@@ -361,6 +375,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
       assertActionSync,
       requireTaskAction: params.requireTaskAction,
       requirePluginCaller: params.requirePluginCaller,
+      requireSessionControlModelGroup: params.requireSessionControlModelGroup,
     });
     if (!probe.ok) return probe;
 
@@ -496,13 +511,13 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
 
   return {
     getSessionRuntime(deviceId: string, sessionId: string) {
-      return invokeRead<{ ok: true; runtime: SessionRuntimeSnapshot }>(
+      return invokeRead<{ ok: true; runtime: SessionRuntimeSnapshot<EngineKind> }>(
         deviceId,
         sessionId,
         { action: 'get-runtime', sessionId },
         (raw) =>
           raw.ok === true && raw.runtime && typeof raw.runtime === 'object' && !Array.isArray(raw.runtime)
-            ? { ok: true, runtime: raw.runtime as SessionRuntimeSnapshot }
+            ? { ok: true, runtime: raw.runtime as SessionRuntimeSnapshot<EngineKind> }
             : null,
       );
     },
@@ -527,6 +542,7 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
         harness?: AgentKind;
         agentDeviceId?: string | null;
         model?: string;
+        modelGroup?: string;
         providerId?: string | null;
         effort?: Effort;
         fastMode?: boolean | 'ultrafast';
@@ -541,9 +557,11 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
         effectiveProfile: NonNullable<SessionRuntimeSnapshot['effectiveProfile']>;
         pendingMutation: SessionRuntimeSnapshot['pendingMutation'];
         permissionMode?: PermissionMode;
+        modelGroup?: string;
       }>({
         deviceId: params.deviceId,
         sessionId: params.sessionId,
+        requireSessionControlModelGroup: Boolean(params.patch.modelGroup),
         allowPartialInternalData: true,
         buildPayload: async () => ({
           ok: true,
@@ -570,6 +588,9 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
                 pendingMutation: (raw.pendingMutation ?? null) as SessionRuntimeSnapshot['pendingMutation'],
                 ...(typeof raw.permissionMode === 'string'
                   ? { permissionMode: raw.permissionMode as PermissionMode }
+                  : {}),
+                ...(typeof raw.modelGroup === 'string' && raw.modelGroup
+                  ? { modelGroup: raw.modelGroup }
                   : {}),
               }
             : null,
@@ -896,6 +917,37 @@ export function createRemoteSessionControl(deps: RemoteSessionControlDeps) {
         validateResult: (raw) =>
           raw.ok === true && typeof raw.queuedMessageId === 'string' && typeof raw.position === 'number'
             ? { ok: true, queuedMessageId: raw.queuedMessageId, position: raw.position }
+            : null,
+      });
+    },
+    async holdQueuedMessage(params: {
+      deviceId: string;
+      sessionId: string;
+      callerSessionId?: string;
+      queuedMessageId: string;
+    }) {
+      let sender: RemoteSessionHandoffRequest['sender'];
+      try {
+        sender = await deps.resolveSender(params.callerSessionId);
+      } catch {
+        return { ok: false as const, errorCode: 'HOST_NOT_READY' as const, message: '无法确定当前调用方身份，停点未设置。' };
+      }
+      return invokeWrite<{ ok: true; queuedMessageId: string }>({
+        deviceId: params.deviceId,
+        sessionId: params.sessionId,
+        requirePluginCaller: 'pluginId' in sender,
+        buildPayload: async () => ({
+          ok: true,
+          wire: {
+            action: 'queue-hold',
+            sessionId: params.sessionId,
+            queuedMessageId: params.queuedMessageId,
+            sender,
+          },
+        }),
+        validateResult: (raw) =>
+          raw.ok === true && typeof raw.queuedMessageId === 'string'
+            ? { ok: true as const, queuedMessageId: raw.queuedMessageId }
             : null,
       });
     },

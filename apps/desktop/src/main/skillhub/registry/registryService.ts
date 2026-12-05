@@ -4,7 +4,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { app } from 'electron';
+import { getUserDataDir } from '../../userDataPath';
 import { RegistryError, type StoredInstall, type StoredManifest } from './types.js';
 import * as manifestIO from './manifestIO.js';
 import { sanitizeSkillName } from './derivations.js';
@@ -16,7 +16,7 @@ import { createLogger } from '../../logger';
 const log = createLogger('registryService');
 
 function backupRoot(): string {
-  return path.join(app.getPath('userData'), 'skillhub', 'manifests-backup');
+  return path.join(getUserDataDir(), 'skillhub', 'manifests-backup');
 }
 
 function backupPath(skillName: string): string {
@@ -94,11 +94,11 @@ async function listBackupSkillNames(): Promise<string[]> {
   return names;
 }
 
-async function readManifestWithBackup(skillName: string): Promise<StoredManifest | null> {
+async function readManifestWithBackup(skillName: string, readOnly = false): Promise<StoredManifest | null> {
   const manifest = await manifestIO.readFile(skillName);
   if (manifest) {
     const migrated = migrateStoredManifest(manifest);
-    if (migrated.changed) await writeManifestWithBackup(skillName, migrated.manifest);
+    if (migrated.changed && !readOnly) await writeManifestWithBackup(skillName, migrated.manifest);
     return migrated.manifest;
   }
 
@@ -108,7 +108,7 @@ async function readManifestWithBackup(skillName: string): Promise<StoredManifest
   const backup = await readBackupManifest(skillName);
   if (!backup) return null;
   if (!(await hasLiveInstallPath(backup))) return null;
-  await writeManifestWithBackup(skillName, backup);
+  if (!readOnly) await writeManifestWithBackup(skillName, backup);
   return backup;
 }
 
@@ -215,9 +215,10 @@ export async function removeInstall(
  * 读取整个 manifest。
  * 文件不存在返 null。JSON 损坏 → 返 null + console.warn（降级，不抛）
  */
-export async function readManifest(skillName: string): Promise<StoredManifest | null> {
+export async function readManifest(skillName: string, { readOnly = false } = {}): Promise<StoredManifest | null> {
   try {
-    return await withLock(skillName, () => readManifestWithBackup(skillName));
+    return readOnly ? await readManifestWithBackup(skillName, true)
+      : await withLock(skillName, () => readManifestWithBackup(skillName));
   } catch (err) {
     if (err instanceof RegistryError && err.code === 'REGISTRY_IO_FAILED') {
       log.warn('readManifest IO error:', err);

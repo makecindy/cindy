@@ -11,6 +11,7 @@ export * from './cindyMakeFeature.js';
 export * from './composerPalette.js';
 export * from './dataUrl.js';
 export * from './deviceList.js';
+export * from './deviceIcons.js';
 export * from './fileBrowser.js';
 export * from './fileBrowserGrid.js';
 export * from './filePreview.js';
@@ -79,3 +80,15 @@ export * from './userBubbleAppearance.js';
 export type { BotDmThreadSummary } from './botDmThread.js';
 
 export { parseOutputLimitDetails, isReasoningDominatedOutputLimit, type OutputLimitDetails } from './outputLimitError.js';
+export {
+  estimateRealtimePerMinuteFromModelPricing,
+  getCindyRealtimeTier,
+  formatCindyRealtimePerMinuteRange,
+  resolveCindyRealtimePerMinuteRange,
+  getCindyRealtimePerMinuteEstimate,
+  type CindyRealtimeTier,
+  type CindyRealtimeCurrency,
+  type CindyRealtimePerMinuteEstimate,
+  type RealtimeDisplayPricingItem,
+  type RealtimeVoicePricingInput,
+} from './realtimeVoicePricing.js';

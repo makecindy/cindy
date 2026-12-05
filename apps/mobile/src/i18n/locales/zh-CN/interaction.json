@@ -1,4 +1,29 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "来自「",
+    "metaSuffix": "」· 已脱敏",
+    "recordingInfo": "开启后只记录连接、语音设备等运行信息，不含对话内容，最多 {{mb}} MB、保留 {{days}} 天。",
+    "recordingStatus": "正在记录 · {{size}}",
+    "reproduceHint": "去复现问题，回来点「已复现，上传」",
+    "estimateSize": "约 {{size}} KB",
+    "recent": "最近 30 分钟",
+    "all": "全部（{{days}} 天内）",
+    "reproducedUpload": "已复现，上传",
+    "autoClose": "24 小时后自动关闭记录",
+    "noUpload": "不上传",
+    "noThanks": "不用了",
+    "enable": "打开记录",
+    "upload": "上传",
+    "working": "正在准备…",
+    "uploading": "正在上传…",
+    "sending": "正在发送到任务…",
+    "failed": "未能完成，请重试。",
+    "retry": "重试",
+    "messageRecent": "手机诊断日志（最近 30 分钟）",
+    "messageAll": "手机诊断日志（全部记录）",
+    "messageSinceEnabled": "手机诊断日志（开启记录以来）",
+    "fileName": "手机诊断日志 {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "安装",
     "installSourceUnverified": "这台电脑没有提供这个自定义市场的仓库信息，不能从手机安装。可以先在那台电脑上更新 Cindy 并刷新这个市场，再让 Agent 重试；这里只能拒绝，要安装请在电脑上确认。",
@@ -45,6 +70,8 @@
     "exit": "退出计划模式"
   },
   "panel": {
+    "recommended": "推荐",
+    "recommendedOption": "{{label}}（推荐）",
     "questionUnanswered": "未回答",
     "questionWithdrawn": "无需再回答",
     "withdrawnDraft": "这个问题已不再需要回答。\n{{reason}}\n草稿已保留，你仍可作为补充发送。",
@@ -170,6 +197,10 @@
       "title": "需要处理远程请求",
       "label": "请求"
     },
+    "phone_diagnostics": {
+      "title": "手机诊断日志",
+      "label": "诊断日志"
+    },
     "input_handoff": {
       "title": "需要你代为输入",
       "label": "代输入"
@@ -179,6 +210,7 @@
     "readError": "无法读取回退预览结果，请重新同步后再试。",
     "noFilesNote": "这条消息之后没有检测到项目文件改动，继续后会移除后续对话记录。",
     "conversationOnlyNote": "当前无法恢复项目文件，因为没有可用的 Git 保存点；继续后会移除这条消息之后的对话记录，项目文件不会回到之前的状态。",
+    "queuedBatchMessages": "以下同一轮中的消息将一起撤回：",
     "gitSafetyDisabledNote": "Git 安全保存点未开启，因此当前无法恢复项目文件。请在电脑端设置中开启；继续后会移除这条消息之后的对话记录。",
     "moreFiles": "另有 {{count}} 个文件",
     "stats": "{{count}} 个文件 · +{{insertions}} / -{{deletions}} 行",
@@ -211,6 +243,17 @@
     "fromWorkerNamed": "来自 Worker「{{role}}」的消息",
     "fromWorker": "来自 Worker 的消息",
     "fromWorkerBatch": "系统回传的 {{count}} 条 Worker 结果",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} 条 Worker 回报",
+      "task": "其他任务",
+      "autoDone": "Worker 完成后自动回传",
+      "autoFailed": "Worker 异常终止 · 自动回传",
+      "openTask": "打开任务",
+      "expand": "展开全文",
+      "collapse": "收起"
+    },
     "emptyMessageBody": "（空消息）"
   },
   "contextSheet": {
@@ -222,7 +265,8 @@
       "complete": "已完成",
       "budgetLimited": "已达上限",
       "usageLimited": "用量受限",
-      "capacityLimited": "模型服务繁忙"
+      "capacityLimited": "模型服务繁忙",
+      "networkWaiting": "等待网络恢复"
     },
     "goalLabel": "目标",
     "goalObjectiveAccessibility": "目标内容",
@@ -247,7 +291,8 @@
     "enablePhotoPermission": "开启照片权限",
     "enable": "去开启",
     "icloudTimeout": "照片还在从 iCloud 下载，等待超时了。请检查网络，稍后重试。",
-    "photoNotReadable": "这张照片暂时无法读取（可能还没从 iCloud 下载完成），请稍后重试。"
+    "photoNotReadable": "这张照片暂时无法读取（可能还没从 iCloud 下载完成），请稍后重试。",
+    "goalNetworkHint": "网络或 Proxy 暂时不可用，恢复后会自动继续目标"
   },
   "pluginSetup": {
     "remoteDesktop": "打开远程桌面",

@@ -39,6 +39,7 @@ import {
   Target,
 } from 'lucide-react';
 import { readAgentInputReferences } from '@cindy/maker-shared/agent-input-projection';
+import { isRemoteExecBackgroundWakeupClientId } from '@cindy/maker-shared/synthetic-trigger';
 import {
   projectSlashCommandsInText,
   slashCommandDisplayLabel,
@@ -62,7 +63,7 @@ import type {
   MessageSourceDevice,
   MessageSourcePlugin,
 } from '@cindy/maker-shared/message-source';
-import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
+import { isRealAutomationOrigin, orcaMessageSender } from '@/lib/messageAutomationOrigin';
 import { SHARE_SOURCE_ATTR } from '@/lib/shareConversationImage';
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 import type { AgentInputReference } from '../../../shared/agentInputQueue';
@@ -131,6 +132,7 @@ import {
 import { MessageSourceLabels } from './MessageSourceLabels';
 import { BotTaskLetterOpen, BotTaskLetterPill } from './BotStartedTasks';
 import { OrcaMessageHeading } from './OrcaMessageHeading';
+import { UserAgentMessage } from './UserAgentMessage';
 import { UserMessageUrlLink } from './UserMessageUrlLink';
 import { InlineReferenceChip } from './InlineReferenceChip';
 import { QuoteChip } from './QuoteChip';
@@ -213,6 +215,7 @@ interface UserMessageProps {
   sessionRunning?: boolean;
   /** Host-side delivery marker. Same-turn steer user rows are unstable while running. */
   delivery?: 'turn' | 'steer';
+  queuedBatchHeadClientId?: string;
   /** True iff this is the first user message in the visible list. Both
    *  Fork and Rewind buttons are hidden — fork-at-first 等价于复制整条
    *  session（无意义），rewind-at-first 后端会抛 NO_PRIOR_ASSISTANT。 */
@@ -221,6 +224,10 @@ interface UserMessageProps {
    *  edit-last-message: 只有最后一条 user 消息显示编辑入口(编辑 = rewind 到
    *  这条 + 重发,更早的消息编辑会静默丢弃后续轮次,v1 不开放)。 */
   isLastUserMessage?: boolean;
+  /** 乐观显示中、尚未落库确认的用户消息(任务/worktree 创建中、agent 启动中、
+   *  远端发件箱在途等)。隐藏依赖落库行的历史动作(分叉/回退/删除/开话题),
+   *  并透传给 UserMessageEditBox 让编辑重发等落库后再执行。 */
+  isPendingPersist?: boolean;
   /** 伙伴对话使用常显、无 Fork 的轻量消息操作栏。 */
   simplifiedBotConversation?: boolean;
   /** 伙伴私聊引用回复:本条回复的那条消息,气泡正文上方显示引用块。 */
@@ -867,8 +874,10 @@ export function UserMessage({
   clientId,
   sessionRunning,
   delivery,
+  queuedBatchHeadClientId,
   isFirstUserMessage,
   isLastUserMessage,
+  isPendingPersist,
   simplifiedBotConversation = false,
   replyQuote,
   automationOrigin,
@@ -939,6 +948,13 @@ export function UserMessage({
   // rendered as a dedicated Chip-Row above the text bubble (per cc-agent-view
   // pen DLGJ9 / s2N4G). The text bubble itself only renders user-typed content.
   const orcaCommunication = parseOrcaCommunicationContent(content);
+  // 宿主盖章的 Orca 发送方（Lead / Worker / 合批）：画成回复侧的发送方一行 + 正文预览。只有信封、没有
+  // 来源的行（手打同格式文本、早期记录）不归属到 Agent，保持既有展示（message-source.md）。
+  const orcaSourceDirection = orcaCommunication?.orcaSource;
+  const orcaSender = useMemo(
+    () => (orcaSourceDirection ? orcaMessageSender(orcaSourceDirection, automationOrigin) : null),
+    [orcaSourceDirection, automationOrigin],
+  );
   // 显示文本推导(Orca JSON 解包 / hook 消息取 userText 或剥 <thread_context>)
   // 与提问导航条预览共用同一实现,规则见 userMessageDisplayText.ts;上面已
   // 解析过的 Orca 结果传入复用,渲染热路径不重复 JSON.parse(Copilot review)。
@@ -1158,6 +1174,7 @@ export function UserMessage({
   const navigationMode = useSessionNavigationMode();
   const canFork =
     !sharedGuest &&
+    !isPendingPersist &&
     isInteractiveSessionNavigationMode(navigationMode) &&
     Boolean(sessionId && messageClientId) &&
     !isFirstUserMessage &&
@@ -1208,34 +1225,39 @@ export function UserMessage({
         userSendAt: session.userSendAt,
       });
       // Force chat store to re-fetch messages (server filters rewind_at).
-      makerChatStore.reloadMessages(sessionId, { rewindFromClientId: messageClientId });
+      makerChatStore.reloadMessages(sessionId, { rewindFromClientId: queuedBatchHeadClientId ?? messageClientId });
     },
-    [sessionId, messageClientId, draftBody, quoteDraftDocument, images, files],
+    [sessionId, messageClientId, queuedBatchHeadClientId, draftBody, quoteDraftDocument, images, files],
   );
 
   // 第一条消息同样可回退：Codex / Pi 回到原生线程开头，Claude 目标之前没有可续接的
   // 回复时换全新原生会话(见 main 侧 commitRewindAtMessage)。
   // 按 capabilities.rewind.supported gate；文件恢复能力由实际 Git 保存点决定。
-  const canRewind =
+  const canRewindTarget =
     !sharedGuest &&
     Boolean(sessionId && messageClientId) &&
     rewindSupported &&
     !orcaCommunication &&
     !hasEmbeddedImPrompt(hookSource);
+  const canRewind = canRewindTarget && !isPendingPersist;
 
   // ── edit-last-message ──────────────────────────────────────────────────
   // 编辑 = rewind 到本条 + 用编辑后的文本立即重发(见 UserMessageEditBox)。
-  // 只在最后一条 user 消息开放;能力门控与 Rewind 完全一致(编辑走同一条
-  // commit 链路,rewind 不可用则编辑必然也不可用),首条消息同样可编辑。
+  // 只在最后一条 user 消息开放;能力门控与 Rewind 一致(编辑走同一条 commit 链路),
+  // 首条消息与尚未落库的最后一条乐观消息同样允许进入编辑态(未落库时由 EditBox
+  // 挂起等落库确认再提交,不提前 stop 或误报「已有新消息」)。
   // 进入编辑态零副作用,取消原样恢复。
   const [editing, setEditing] = useState(false);
   // 被意识钩子拦下的消息(订阅槽①):从未落库、无 turn 可 rewind,编辑走
   // 普通重发(onCommitOverride),故可编辑条件与 rewind 无关——只要有
   // session/clientId 就能改了重发。
   const isBlocked = Boolean(blockedByGhost);
-  const canEdit = !sharedGuest && (isBlocked
+  const batchFollower = !!queuedBatchHeadClientId && queuedBatchHeadClientId !== messageClientId;
+  const batchEditDisabledReason = batchFollower && canRewindTarget && isLastUserMessage
+    ? t('chat.userMessage.editQueuedBatchFollower') : undefined;
+  const canEdit = !batchFollower && !sharedGuest && (isBlocked
     ? Boolean(sessionId && messageClientId)
-    : canRewind && Boolean(isLastUserMessage));
+    : canRewindTarget && Boolean(isLastUserMessage));
 
   // 中断运行中的 turn——Stop 语义与输入框的 Stop 按钮完全一致
   // (useCCAgentChat.stopSession):始终 keepQueue+pauseQueue，保留并暂停任何排队或未发出的消息。
@@ -1256,7 +1278,12 @@ export function UserMessage({
   // 错乱时间线,不如让用户先发送/清空队列再编辑。点击时读快照即可(非响应式):
   // mid-edit 队列突增的竞态由 commitEditAndResend 的同名硬守卫兜底。
   const handleEdit = useCallback(() => {
-    if (sessionId && makerChatStore.getSnapshot(sessionId).pendingQueue.length > 0) {
+    if (
+      sessionId &&
+      makerChatStore.getSnapshot(sessionId).pendingQueue.some(
+        (entry) => !isRemoteExecBackgroundWakeupClientId(entry.clientId),
+      )
+    ) {
       toast.error(t('chat.userMessage.editQueueNotEmpty'));
       return;
     }
@@ -1283,8 +1310,8 @@ export function UserMessage({
   // 退出无内容损失风险 —— 用户改到一半的文本被放弃,但这是极罕见路径,
   // 保数据正确性优先)。
   useEffect(() => {
-    if (editing && !isLastUserMessage) setEditing(false);
-  }, [editing, isLastUserMessage]);
+    if (editing && (!isLastUserMessage || batchFollower)) setEditing(false);
+  }, [editing, isLastUserMessage, batchFollower]);
 
   // 伙伴对话：其他任务转来的消息不占主人在右侧的位置，收成左侧一行来信，点开看全文
   // （2026-11-10 主人裁决；普通任务页不变）。
@@ -1301,7 +1328,7 @@ export function UserMessage({
     && Boolean(inlineQuoteCount > 0 || displayBubbleBody.trim() || ghostChipDisplay || attachmentsInBubble);
   // 私聊话题：只有本机伙伴主对话里、主人自己发的消息能开话题（cindy-bots-runtime.md「私聊话题」）。
   const dmThread = useBotDmThreadForMessage(
-    simplifiedBotConversation && !sharedGuest && !isBlocked && !automationOrigin && !orcaCommunication && !hookSource ? sessionId : undefined,
+    simplifiedBotConversation && !sharedGuest && !isBlocked && !isPendingPersist && !automationOrigin && !orcaCommunication && !hookSource ? sessionId : undefined,
     messageClientId,
   );
 
@@ -1325,13 +1352,29 @@ export function UserMessage({
       onFork={!isBlocked && canFork ? handleFork : undefined}
       onAddToChat={!isBlocked && messageDeepLink ? handleAddToChat : undefined}
       onShareAsImage={handleShareAsImage}
-      onDelete={!sharedGuest && !isBlocked && sessionId && messageClientId ? handleDelete : undefined}
+      onDelete={!sharedGuest && !isBlocked && !isPendingPersist && sessionId && messageClientId ? handleDelete : undefined}
       onEdit={canEdit ? handleEdit : undefined}
-      editInMenu={sessionRunning === true}
+      editDisabledReason={batchEditDisabledReason}
+      editInMenu={sessionRunning === true && !batchEditDisabledReason}
       onRewind={!isBlocked && canRewind ? handleRewind : undefined}
       rewindInFlight={rewindOpen}
     />
   );
+
+  // Agent 发来的消息不是本人输入：只留复制、复制链接与加入对话，不提供编辑 / 分叉 / 回退 / 删除
+  // （分叉不会把对方汇报正文填进输入框），也不开分享为图片（与改版前的协同卡片一致）。复制得到存储的全文，
+  // 包括自动回传说明行。
+  const agentMessageActions = orcaSender ? (pendingActions ?? (
+    <MessageActionBar
+      pluginUi={pluginUi}
+      createdAt={createdAt}
+      copyText={copyText}
+      copyLinkText={messageDeepLink}
+      align="left"
+      hovered={hovered}
+      onAddToChat={!isBlocked && messageDeepLink ? handleAddToChat : undefined}
+    />
+  )) : null;
 
   // Define each renderer once, then place it inside the hook / ordinary branch
   // so the ordinary message keeps its established badge-before-attachment order.
@@ -1416,6 +1459,8 @@ export function UserMessage({
           'flex flex-col gap-2',
           botLetter || (simplifiedBotConversation && hookSource)
             ? cn(CHAT_BUBBLE_COLUMN_CLASS, 'w-full items-start')
+            : orcaSender
+            ? 'w-full min-w-0 items-start'
             : orcaCommunication || hookSource
             ? 'w-full max-w-[560px] items-start'
             : // 编辑态铺满可用宽度(上限 720px,Codex 同款"气泡展开成编辑器"观感);
@@ -1459,7 +1504,16 @@ export function UserMessage({
             {sharedAuthorName}
           </span>
         )}
-        {orcaCommunication ? (
+        {orcaSender && orcaCommunication ? (
+          <UserAgentMessage
+            sender={orcaSender}
+            text={displayContent}
+            hostSessionId={sessionId}
+            allowPrivilegedLinks={allowPrivilegedLinks}
+            footer={historyNotice}
+            actions={agentMessageActions}
+          />
+        ) : orcaCommunication ? (
           <>
             {/* Orca 卡片标题只说明 Lead / Worker 角色；来源标签补上可跳转的发送方任务。 */}
             <MessageSourceLabels
@@ -1528,6 +1582,7 @@ export function UserMessage({
                 </div>
                 <BotTaskLetterOpen
                   senderSessionId={automationOrigin?.kind === 'session' ? automationOrigin.senderSessionId : undefined}
+                  senderMessageClientId={automationOrigin?.kind === 'session' ? automationOrigin.senderMessageClientId : undefined}
                   hostSessionId={sessionId}
                 />
               </div>
@@ -1609,6 +1664,7 @@ export function UserMessage({
                 pastedTextRanges={pastedTextRanges}
                 slashCommandRanges={slashCommandRanges}
                 sessionRunning={sessionRunning}
+                isPendingPersist={isPendingPersist}
                 onRequestStop={stopForEdit}
                 onCancel={exitEditing}
                 onSent={exitEditing}
@@ -1938,6 +1994,7 @@ export function UserMessage({
           sessionId={sessionId}
           clientId={messageClientId}
           sessionRunning={sessionRunning === true}
+          queuedBatch={!!queuedBatchHeadClientId}
           onCommitted={handleRewindCommitted}
         />
       )}

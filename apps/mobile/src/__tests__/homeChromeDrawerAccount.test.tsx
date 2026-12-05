@@ -47,6 +47,10 @@ vi.mock('react-native-reanimated', async () => {
     cancelAnimation: vi.fn(),
     runOnJS: (fn: unknown) => fn,
     runOnUI: (fn: unknown) => fn,
+    withSpring: (to: number, _config: unknown, complete?: (finished: boolean) => void) => {
+      driver.animations.push({ to, complete });
+      return to;
+    },
     withTiming: (to: number, _config: unknown, complete?: (finished: boolean) => void) => {
       driver.animations.push({ to, complete });
       return to;
@@ -69,6 +73,12 @@ vi.mock('@/platform/gestureHandler', async () => {
   };
 });
 vi.mock('react-native-screens', () => ({ FullWindowOverlay: ({ children }: { children: ReactNode }) => children }));
+vi.mock('expo-image', async () => {
+  const { createElement } = await import('react');
+  return {
+    Image: ({ source }: { source: { uri: string } }) => createElement('img', { src: source.uri }),
+  };
+});
 vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ left: 0, top: 0, bottom: 0 }) }));
 vi.mock('lucide-react-native', () => Object.fromEntries(
   ['Building2', 'LogOut', 'Monitor', 'Puzzle', 'Search', 'Settings', 'UsersRound'].map(name => [name, () => null]),

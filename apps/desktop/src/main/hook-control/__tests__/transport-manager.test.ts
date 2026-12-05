@@ -3566,6 +3566,9 @@ describe('官方飞书 / Lark provider lane', () => {
       HOOK_FEATURE_MESSAGE_OPS,
       'feishu-progress-ops-v1',
       'feishu-final-ops-v1',
+      'feishu-cards-v1',
+      'im-outbound-v1',
+      'feishu-bound-card-v1',
       HOOK_FEATURE_IM_QUESTIONS,
     ]);
     expect((opts.buildHello().features ?? []).some((feature) => feature.startsWith('telegram-'))).toBe(false);
@@ -3612,6 +3615,7 @@ describe('官方飞书 / Lark provider lane', () => {
       expect.stringMatching(/:feishu$/),
       dispatch.payload,
       expect.any(Function),
+      undefined, undefined,
     );
   });
 
@@ -3836,6 +3840,7 @@ describe('官方飞书 / Lark provider lane', () => {
           externalKey: `feishu:dm:cli_a000000000000001:ou_${actor.id}:g0`,
         }),
         expect.any(Function),
+        undefined, undefined,
       );
     }
     for (const [recipient, sender] of [[a, b], [b, a]]) {
@@ -4162,7 +4167,7 @@ describe('官方 Discord provider lane', () => {
       source: { im: 'discord', channelName: 'general' },
     });
     opts.onMessage(accepted, reply);
-    expect(dispatcher.handleDispatch).toHaveBeenCalledWith(expect.stringMatching(/:discord$/), accepted.payload, expect.any(Function));
+    expect(dispatcher.handleDispatch).toHaveBeenCalledWith(expect.stringMatching(/:discord$/), accepted.payload, expect.any(Function), undefined, undefined);
   });
 
   it('冷启动沿用缓存的绑定时, 等这条连接上服务端的绑定快照到了才接派发', () => {

@@ -72,7 +72,7 @@ AND NOT EXISTS (SELECT 1 FROM orca_workers w WHERE w.session_id = s.id)
 AND NOT EXISTS (SELECT 1 FROM orca_teams t WHERE t.lead_session_id = s.id AND t.status = 'active')
 AND NOT EXISTS (SELECT 1 FROM session_goals g WHERE g.session_id = s.id AND g.status != 'complete')`;
 };
-export const ORDINARY_CLAUDE_TASK_SQL = ordinaryTaskSql('cc');
+export const ORDINARY_CLAUDE_TASK_SQL = ordinaryTaskSql('cc', true);
 /**
  * Codex scope admits its host-owned lanes: a plugin-owned Codex task holds a thread in
  * the shared app-server with no process owner of its own, and an archived task keeps its

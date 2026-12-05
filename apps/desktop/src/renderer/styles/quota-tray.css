@@ -113,9 +113,6 @@ button:disabled { opacity: .3; cursor: default; }
 .usage strong { font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
 .chart { height: 30px; width: 100%; overflow: visible; color: var(--ink2); }
 .chart polygon { fill-opacity: .66; }
-.chart .claude { fill: var(--claude); }
-.chart .codex { fill: var(--codex); }
-.chart .pi { fill: var(--pi); }
 .expand { display: inline-flex; align-items: center; color: var(--ink2); font-size: 12px; white-space: nowrap; }
 footer { justify-content: space-between; padding: 8px 10px 12px 12px; }
 footer[hidden] { display: none; }
@@ -124,9 +121,34 @@ footer[hidden] { display: none; }
 .open-app { display: flex; align-items: center; gap: 8px; height: 30px; }
 .open-app > svg { width: 7px; height: 11px; fill: var(--brand); }
 kbd { font: inherit; opacity: .45; }
-.remote, .unmeasured { display: flex; align-items: center; gap: 8px; width: calc(100% - 24px); margin: 4px 12px; padding: 6px; text-align: left; }
-.remote > span, .unmeasured > span:not(.logo) { flex: 1; min-width: 0; }
-.remote small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.unmeasured { display: flex; align-items: center; gap: 8px; width: calc(100% - 24px); margin: 4px 12px; padding: 6px; text-align: left; }
+.unmeasured > span:not(.logo) { flex: 1; min-width: 0; }
+/* The header's device button: other devices online, and the menu-bar dot while this computer is controlled. */
+.devices-button { margin-left: auto; position: relative; display: inline-flex; align-items: center; gap: 4px; height: 28px; min-width: 28px; padding: 0 8px; border-radius: 9999px; color: var(--ink2); font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.devices-button:hover { color: var(--ink); }
+.devices-button + .refresh { margin-left: 0; }
+.devices-button[data-controlled=true]::before, .device-text > small[data-controlled=true]::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: var(--remoteControl); }
+.devices-button[data-controlled=true]::before { position: absolute; top: 2px; left: 2px; }
+.devices { padding: 0 10px 12px; }
+.devices .section-caption { align-items: center; margin: 10px 0 2px; padding: 0 8px; }
+.devices-toggle { width: 100%; text-align: left; }
+.devices-toggle:hover { background: none; color: var(--ink); }
+.devices-toggle > small:last-child { display: inline-flex; align-items: center; gap: 4px; }
+.devices-toggle[aria-expanded=true] svg { rotate: 90deg; }
+.device-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; }
+.device-row[data-online=false] { opacity: .6; }
+.device-icon { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 50%; background: var(--ink5); color: var(--ink2); }
+/* Same size as the app's device tiles: a 16px glyph, or the user's picture with 25% corners. */
+.device-icon > .logo { width: 16px; height: 16px; }
+.device-image { width: 16px; height: 16px; border-radius: 25%; object-fit: cover; }
+.device-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.device-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.device-name strong { font-size: 12.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.device-tag { flex: none; padding: 0 6px; border: .5px solid var(--ink4); border-radius: 9999px; font-size: 10.5px; }
+.device-text > small { display: flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.device-text > small[data-controlled=true]::before { flex: none; }
+.devices-settings { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: calc(100% - 4px); margin: 14px 2px 0; padding: 9px 12px; text-align: left; }
+.devices-settings:hover { background: var(--tile); }
 .manage, .detail, .usage-page { padding: 8px 14px 16px; }
 .section-caption { display: flex; justify-content: space-between; gap: 8px; margin: 6px 0 8px; }
 .manage-source { display: flex; gap: 8px; align-items: center; padding: 6px 8px; }
@@ -151,22 +173,51 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
 .detail { text-align: center; }
 .detail > .logo { width: 24px; height: 24px; }
 .detail h1 { margin-top: 8px; font-size: 18px; overflow-wrap: anywhere; }
+.detail-segments { display: flex; gap: 2px; padding: 3px; margin: 12px 0 0; border-radius: 12px; background: var(--ink5); }
+.detail-segments button { flex: 1 1 0; min-width: 0; min-height: 28px; padding: 4px 6px; border-radius: 8px; display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-size: 11.5px; font-weight: 600; color: var(--ink2); white-space: nowrap; }
+.detail-segments button[aria-selected=true] { background: var(--segmentThumb); color: var(--ink); box-shadow: 0 1px 3px var(--wellShade); }
+.detail-segment-label { overflow: hidden; text-overflow: ellipsis; }
+.detail-segment-value { flex: none; font-variant-numeric: tabular-nums; color: var(--ink3); }
+.detail-segments button[aria-selected=true] .detail-segment-value { color: var(--ink2); }
+.detail-footnote { margin: -6px 0 12px; text-align: center; }
 .rings { position: relative; width: var(--ring-size); height: var(--ring-size); margin: 16px auto; }
 .rings > svg { width: 100%; height: 100%; }
 .rings circle { fill: none; stroke-width: 8px; stroke-linecap: round; }
 .ring-track { stroke: var(--ink5); }
 .rings > div { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; padding: 30px; }
+.rings > div > small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rings b { font-size: 34px; }
 .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; text-align: left; margin: 16px 0; }
-.facts > div { padding: 10px; }
+.facts > div, .facts > button.fact-card { padding: 10px; text-align: left; border-radius: var(--tile-radius); align-self: start; }
 .facts strong, .facts small { display: block; overflow-wrap: anywhere; }
+.fact-card:hover { background: var(--tile); }
+.fact-header { display: flex; align-items: center; justify-content: space-between; gap: 4px; color: var(--ink3); }
+.fact-card[aria-expanded=true] .fact-header { color: var(--ink2); }
+.fact-detail { display: block; margin-top: 6px; padding-top: 6px; border-top: .5px solid var(--line); font-size: 11px; color: var(--ink2); line-height: 1.4; }
+.plan-list { display: flex; flex-direction: column; gap: 4px; }
+.plan-row { display: flex; flex-direction: column; gap: 4px; width: 100%; padding: 7px 8px; text-align: left; }
+.plan-head { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.plan-name { font-size: 12px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plan-value { margin-left: auto; flex: none; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.plan-value[data-ready=false] { color: var(--ink3); font-weight: 500; }
+.plan-bar { position: relative; display: block; width: 100%; height: 4px; border-radius: 9999px; background: var(--ink5); overflow: hidden; }
+.plan-bar-full, .plan-bar-rem { position: absolute; inset: 0 auto 0 0; border-radius: 9999px; }
+.plan-bar-full { opacity: .28; }
+.plan-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
 .legend { display: flex; justify-content: center; gap: 8px; flex-wrap: wrap; }
 .legend i { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 4px; }
 .range { display: flex; gap: 4px; }
 .range button { flex: 1; padding: 4px; }
 .range button[aria-pressed=true] { background: var(--tile); }
 .usage-total { font-size: 38px; display: block; margin-top: 14px; }
+.usage-total small, .task-summary b small { font-family: system-ui, -apple-system, sans-serif; font-size: 13px; font-weight: 500; color: var(--ink3); }
+.task-summary b small { font-size: 11.5px; }
 .usage-page > .chart { height: 100px; margin-top: 16px; }
+.usage-page > .tabs.lens { padding: 12px 0 0; }
+.usage-page > .tabs.lens + .chart { margin-top: 8px; }
+.usage-page .dot { display: inline-block; width: 6px; height: 6px; border-radius: 50%; margin-right: 6px; vertical-align: middle; flex: none; }
+.usage-page > .list-title { margin: 0; padding: 12px 20px 6px; font-size: 12px; font-weight: 500; color: var(--ink); }
 
 /*
  * Motion of the Swift panel (native/menubar/macos-menubar-helper.swift), same curves and
@@ -211,6 +262,7 @@ select { max-width: 100%; background: var(--tile); padding: 5px; border: 1px sol
   .panel[data-visible=true] .open-app:active > svg { translate: 4px; scale: .8 1; transition: translate 120ms ease-out, scale 120ms ease-out; }
   .panel[data-visible=true] .manage-source input[data-shake=true] { animation: quota-shake 60ms ease-in-out 4 alternate; }
   .panel[data-visible=true] .refresh svg { transition: rotate 900ms cubic-bezier(.4, .1, .3, 1); }
+  .panel[data-visible=true] .devices-toggle svg { transition: rotate 200ms ease-out; }
   input[role=switch], input[role=switch]::before { transition: background-color 200ms ease-out, left 200ms ease-out; }
   /* A running task's icon sends out a slow ring. */
   .panel[data-visible=true] .task-icon[data-running=true]::after {

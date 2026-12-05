@@ -151,6 +151,11 @@
     },
     "sourceOnDevice": "{{provider}} · {{device}}",
     "why": {
+      "off": "Desativada nesta rota",
+      "unavailable": "Sem ligação, ou este modelo não pode ser escolhido agora",
+      "limited": "Sem quota",
+      "tight": "A quota de 5 horas está quase cheia, por isso é ignorada por agora",
+      "noVision": "A mensagem tem imagens e esta fonte não as consegue ver",
       "expiringQuota": "Restam {{left}}% da quota, reposta a {{reset}}, por isso vai primeiro",
       "expiring": "Primeira pela quota",
       "order": "A primeira fonte disponível",
@@ -174,19 +179,24 @@
       "autoBalance": "Assume a carga enquanto outras fontes estão apertadas ou ocupadas",
       "autoBalanceQuota": "Equilibrada por folga de quota e carga ({{left}}% de quota restante)",
       "lessBusy": "Outras fontes estão a executar tarefas, pelo que esta livre vai primeiro",
-      "paygFallback": "Subscrições e fontes partilhadas indisponíveis; a recorrer a pagamento por utilização"
+      "paygFallback": "As fontes principais e de reserva estão indisponíveis. É utilizada uma fonte de contingência com pagamento por utilização.",
+      "secondaryFallback": "Fontes principais indisponíveis ou limitadas; a usar fonte de reserva",
+      "tierFallback": "Fontes principais e de reserva indisponíveis; a usar fonte de contingência"
     },
     "picker": {
       "switched": "«{{name}}» mudou esta tarefa para {{model}}",
       "switchUnavailable": "«{{name}}» não tem agora nenhuma fonte que esta tarefa possa usar. O modelo não foi alterado.",
+      "selectedRouteUnavailable": "De momento, a rota selecionada não tem fontes disponíveis. A mensagem não foi enviada.",
       "chooseUnavailable": "«{{name}}» não tem agora nenhuma fonte utilizável, por isso não foi selecionado.",
       "managedBy": "Gerido por «{{name}}»",
       "detach": "Desassociar",
       "detached": "Desassociado do roteamento inteligente. O modelo atual mantém-se.",
       "autoTab": "Auto",
       "routeDefault": "Padrão da rota",
-      "taskEffortHint": "Aplica-se apenas a esta tarefa; o padrão da rota «{{name}}» mantém-se",
-      "draftEffortHint": "Aplica-se apenas a esta nova tarefa; o padrão da rota «{{name}}» mantém-se"
+      "followRoute": "Seguir a rota",
+      "taskEffortHint": "Apenas esta tarefa",
+      "draftEffortHint": "Apenas esta tarefa",
+      "customEffort": "Personalizado"
     },
     "anotherDevice": "Outro computador",
     "sourceRouteTitle_one": "{{name}} · Rota inteligente ({{count}} fonte)",

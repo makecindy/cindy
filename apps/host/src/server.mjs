@@ -18,7 +18,7 @@ import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
-import { HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX } from '@cindy/maker-shared/host-ipc-registry';
+import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX } from '@cindy/maker-shared/host-ipc-registry';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
@@ -163,10 +163,38 @@ export function createHostServer(input) {
         send(response, 200, deps.ipcRoute.manifest());
         return;
       }
+      const isTrustedNativeClient = () => isLoopbackRequest(request) && !request.headers.origin
+        && isAuthorized(request.headers.authorization, deps.token)
+        && Boolean(deps.instanceId && request.headers['x-cindy-host-instance'] === deps.instanceId);
+      const cleanSignedOutRelaunchIdleBody = (pathname) => {
+        if (pathname === '/api/relaunch/blocking-activity') return { busy: false };
+        if (pathname === '/api/relaunch/blocking-summary') return { busy: false, categories: [], companionNames: [] };
+        if (pathname === '/api/relaunch/status') {
+          return { busy: false, activeTaskCount: 0, hasNonResumableBackgroundWork: false };
+        }
+        return null;
+      };
       const ownerRequest = (url.pathname.startsWith('/api/') && !url.pathname.startsWith('/api/auth/') && url.pathname !== '/api/me')
         || ['/control/platform', '/control/remote', '/control/telegram', '/control/feishu', '/control/discord', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
       if (ownerRequest) {
         if (ownerPaused || logoutFlight || deps.isOwnerReady?.() === false) {
+          if (request.method === 'POST' && url.pathname.startsWith('/api/relaunch/')) {
+            if (!isWebAuthorized(request, deps)) { send(response, 401, { error: 'unauthorized' }); return; }
+            if (!isTrustedNativeClient()) {
+              send(response, 403, { error: 'PERMISSION_DENIED', message: '[PERMISSION_DENIED] A trusted desktop renderer is required' });
+              return;
+            }
+            if (!ownerPaused && !logoutFlight && deps.isCleanlySignedOutIdle?.() === true) {
+              const idleBody = cleanSignedOutRelaunchIdleBody(url.pathname);
+              if (idleBody) { send(response, 200, idleBody); return; }
+              send(response, 404, { error: 'not_found' }); return;
+            }
+            send(response, 409, {
+              error: 'owner_runtime_unavailable',
+              ...(deps.ownerUnavailableReason?.() ?? { reason: 'HOST_RUNTIME_TRANSITIONING' }),
+            });
+            return;
+          }
           // Why, when the Host can say it (coexistence plan A: its start was refused because a desktop
           // uses this profile): a reason code and a sentence for the window. Older clients read only `error`.
           send(response, 409, { error: 'owner_runtime_unavailable', ...(deps.ownerUnavailableReason?.() ?? {}) }); return;
@@ -327,15 +355,30 @@ export function createHostServer(input) {
           ?? (isAuthorized(request.headers.authorization, deps.token) ? `local-api:${deps.instanceId}` : null);
         if (url.pathname.startsWith(HOST_IPC_PATH_PREFIX)) {
           if (!deps.ipcRoute) { send(response, 404, { error: 'not_found' }); return; }
+          const documentFromUntrusted = expectedInstance !== undefined
+            && request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER] !== undefined && !isTrustedNativeClient();
           let channel;
           try { channel = decodeURIComponent(url.pathname.slice(HOST_IPC_PATH_PREFIX.length)); } catch { channel = ''; }
-          const routed = await deps.ipcRoute.handle({ channel, caller, headers: request.headers, body });
-          send(response, routed.status, routed.body);
+          const controller = new AbortController();
+          const onAborted = () => controller.abort();
+          const onClose = () => { if (!response.writableEnded) controller.abort(); };
+          request.once('aborted', onAborted);
+          response.once('close', onClose);
+          // Re-check after wiring listeners in case the client disconnected while
+          // readJson() was settling (do not inspect request.destroyed, which Node
+          // sets true after normal POST body completion).
+          if (request.aborted || response.destroyed || response.closed) controller.abort();
+          let routed;
+          try {
+            routed = await deps.ipcRoute.handle({ channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body, signal: controller.signal });
+          } finally {
+            request.off('aborted', onAborted);
+            response.off('close', onClose);
+          }
+          if (!response.writableEnded && !response.destroyed) send(response, routed.status, routed.body);
           return;
         }
-        const trustedNativeClient = isLoopbackRequest(request) && !request.headers.origin
-          && isAuthorized(request.headers.authorization, deps.token)
-          && Boolean(deps.instanceId && request.headers['x-cindy-host-instance'] === deps.instanceId);
+        const trustedNativeClient = isTrustedNativeClient();
         const result = await service(url.pathname, body, { caller, trustedNativeClient });
         send(response, result.status, result.body);
         return;
@@ -529,8 +572,12 @@ export function createHostServer(input) {
     deps.webAuth.clear();
     return Promise.all([cancelPendingAuth(), Promise.allSettled([...ownerRequests])]);
   };
+  const resumeOwnerRequests = () => {
+    ownerPaused = false;
+    authDrain = undefined;
+  };
   server.once('close', () => unsubscribeSessions?.());
-  return Object.assign(server, { stopAccepting, pauseOwnerRequests });
+  return Object.assign(server, { stopAccepting, pauseOwnerRequests, resumeOwnerRequests });
 }
 
 /** Bound request memory before parsing; aborted requests must not hang forever. */

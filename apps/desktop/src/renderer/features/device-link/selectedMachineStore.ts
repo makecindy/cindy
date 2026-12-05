@@ -18,7 +18,7 @@ import { isOrdinaryTaskListSession } from '../../../shared/sessionSource';
 
 import { useSyncExternalStore } from 'react';
 import type { Session } from '@/lib/ccAgent.types';
-import { readSidebarOwnerStorage, writeSidebarOwnerStorage } from '@/lib/sidebarOwnerStorage';
+import { readSidebarOwnerStorage, sidebarOwnerStorageKey, writeSidebarOwnerStorage } from '@/lib/sidebarOwnerStorage';
 
 /** 「所有」:本机 + 全部已连接远程机器(默认)。 */
 export const MACHINE_ALL = 'all';
@@ -105,11 +105,21 @@ function commit(next: MachineSelection): boolean {
 /** Rebind the module singleton before owner-scoped routes render. */
 export function setSelectedMachineOwner(ownerId: string | null): void {
   if (activeOwnerId === ownerId) return;
+  if (typeof window !== 'undefined') {
+    window.removeEventListener('storage', reloadSelection);
+    if (ownerId) window.addEventListener('storage', reloadSelection);
+  }
   activeOwnerId = ownerId;
   const next = loadPersistedSelection(ownerId);
   if (machineSelectionEquals(currentSelection, next)) return;
   currentSelection = next;
   emit();
+}
+
+function reloadSelection(event: StorageEvent): void {
+  if (activeOwnerId && (event.key === null || event.key === sidebarOwnerStorageKey(STORAGE_KEY, activeOwnerId))) {
+    commit(loadPersistedSelection(activeOwnerId));
+  }
 }
 
 /** 当前选择(默认 MACHINE_ALL)。 */

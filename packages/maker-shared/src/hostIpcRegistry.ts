@@ -21,20 +21,52 @@
  *   Hosts keeps calling the old name until they are gone;
  * - a change of meaning without a shape change bumps `contractVersion`.
  *
- * Handlers receive the checked positional arguments only. Before a write
- * channel or a long-running read is registered, the handler signature must
- * gain a context (caller audience, ingress owner stamp, AbortSignal): today a
- * proxy timeout or abort does not cancel the Host-side handler.
+ * Handlers receive `(args, ctx)` where `ctx` carries the verified caller
+ * audience, the ingress owner stamp, and an `AbortSignal` that aborts when the
+ * local HTTP client disconnects or cancels the request. Write channels also
+ * pass the Host's profile-writability guard before running and are never
+ * automatically replayed by the desktop proxy after a lost connection.
  */
 
+import { DATABASE_SIZE_WARNING_IPC } from './hostIpcEntries/databaseSizeWarning.js';
+import { MAKER_BROWSER_IPC } from './hostIpcEntries/makerBrowser.js';
+import { MAKER_COMPACTION_IPC } from './hostIpcEntries/makerCompaction.js';
+import { MAKER_CONTEXT_WINDOW_IPC } from './hostIpcEntries/makerContextWindow.js';
+import { MAKER_CORE_SETTINGS_IPC } from './hostIpcEntries/makerCoreSettings.js';
+import { MAKER_MCP_IPC } from './hostIpcEntries/makerMcp.js';
+import { MAKER_MODEL_FAVORITES_IPC } from './hostIpcEntries/makerModelFavorites.js';
+import { MAKER_MODEL_SETTINGS_IPC } from './hostIpcEntries/makerModelSettings.js';
+import { MAKER_PI_PACKAGES_IPC } from './hostIpcEntries/makerPiPackages.js';
+import { MAKER_PLUGINS_IPC } from './hostIpcEntries/makerPlugins.js';
+import { MAKER_RUNTIME_ROUTES_IPC } from './hostIpcEntries/makerRuntimeRoutes.js';
+import { MAKER_SESSION_BACKGROUND_ACTIVITY_IPC } from './hostIpcEntries/makerSessionBackgroundActivity.js';
 import { MAKER_SESSION_BACKGROUND_TASKS_IPC } from './hostIpcEntries/makerSessionBackgroundTasks.js';
 import { MAKER_SIDE_CHAT_IPC } from './hostIpcEntries/makerSideChat.js';
+import { MAKER_USAGE_IPC } from './hostIpcEntries/makerUsage.js';
+import { SKILLHUB_IPC } from './hostIpcEntries/skillhub.js';
 
-/** Who may call an entry. Only the profile bearer (`local-api:*`) exists in batch 1a. */
+/** Who may call an entry. Only the profile bearer (`local-api:*`) is admitted on the generic route. */
 export type HostIpcAudience = 'local';
 
-/** Reads only in batch 1a; writes need ordering and no-replay rules first. */
-export type HostIpcAccess = 'read';
+/**
+ * Side-effect class of a registered entry:
+ * - `read`: idempotent read; the proxy may retry once after a lost connection if
+ *   the same account and contract are confirmed.
+ * - `write`: state-mutating operation; checked against profile writability on
+ *   the Host and never automatically replayed by the proxy.
+ */
+export type HostIpcAccess = 'read' | 'write';
+
+/**
+ * Execution context passed to every Host IPC handler as its second argument.
+ * Derived from authenticated server state, never from the request body.
+ */
+export interface HostIpcHandlerContext {
+  readonly caller: HostIpcAudience;
+  readonly callerDocument?: string;
+  readonly owner: HostIpcOwnerStamp;
+  readonly signal: AbortSignal;
+}
 
 /**
  * Sender admission the desktop proxy applies before forwarding. It names the
@@ -50,12 +82,29 @@ export type HostIpcSchema = (
     readonly enum?: readonly string[];
   }
   | { readonly type: 'number'; readonly integer?: boolean }
-  | { readonly type: 'boolean' }
+  | { readonly type: 'boolean'; readonly literal?: boolean }
+  | { readonly type: 'void' }
+  /** Open JSON from upstream responses or Skill frontmatter. */
+  | { readonly type: 'json' }
   | { readonly type: 'array'; readonly items: HostIpcSchema; readonly maxItems?: number }
   | { readonly type: 'object'; readonly properties: Readonly<Record<string, HostIpcSchema>> }
+  | {
+    /** Plain object with user-data keys; validation reports keyless `${at}[*]` so keys are never logged. */
+    readonly type: 'record';
+    readonly values: HostIpcSchema;
+    readonly maxEntries?: number;
+    readonly maxKeyLength?: number;
+  }
+  | {
+    /** Union of allowed schemas; succeeds when any variant matches. */
+    readonly type: 'oneOf';
+    readonly variants: readonly HostIpcSchema[];
+  }
 ) & {
-  /** Object property only: may be absent (JSON drops `undefined`). */
+  /** Object property or trailing positional param: may be absent (JSON drops `undefined`; proxy trims trailing `undefined`). */
   readonly optional?: boolean;
+  /** When true, `null` is accepted in addition to the declared type. */
+  readonly nullable?: boolean;
 };
 
 export interface HostIpcEntry {
@@ -76,6 +125,7 @@ export interface HostIpcEntry {
 export const HOST_IPC_PROTOCOL = 1;
 export const HOST_IPC_PATH_PREFIX = '/api/ipc/';
 export const HOST_IPC_MANIFEST_PATH = '/control/ipc-manifest';
+export const HOST_IPC_CALLER_DOCUMENT_HEADER = 'x-cindy-ipc-document';
 export const HOST_INSTANCE_HEADER = 'x-cindy-host-instance';
 export const HOST_IPC_CONTRACT_HEADER = 'x-cindy-ipc-contract';
 export const HOST_IPC_DEFAULT_TIMEOUT_MS = 30_000;
@@ -103,7 +153,7 @@ export interface HostIpcRequestBody {
 }
 
 export type HostIpcResponseBody =
-  | { readonly ok: true; readonly result: unknown }
+  | { readonly ok: true; readonly result?: unknown }
   | { readonly ok: false; readonly error: { readonly code: string; readonly message: string } };
 
 export interface HostIpcManifest {
@@ -114,8 +164,22 @@ export interface HostIpcManifest {
 
 /** One file per family in `hostIpcEntries/`; keys sorted (registry test). */
 export const HOST_IPC_FAMILIES: Readonly<Record<string, readonly HostIpcEntry[]>> = {
+  'database-size-warning': DATABASE_SIZE_WARNING_IPC,
+  'maker-browser': MAKER_BROWSER_IPC,
+  'maker-compaction': MAKER_COMPACTION_IPC,
+  'maker-context-window': MAKER_CONTEXT_WINDOW_IPC,
+  'maker-core-settings': MAKER_CORE_SETTINGS_IPC,
+  'maker-mcp': MAKER_MCP_IPC,
+  'maker-model-favorites': MAKER_MODEL_FAVORITES_IPC,
+  'maker-model-settings': MAKER_MODEL_SETTINGS_IPC,
+  'maker-pi-packages': MAKER_PI_PACKAGES_IPC,
+  'maker-plugins': MAKER_PLUGINS_IPC,
+  'maker-runtime-routes': MAKER_RUNTIME_ROUTES_IPC,
+  'maker-session-background-activity': MAKER_SESSION_BACKGROUND_ACTIVITY_IPC,
   'maker-session-background-tasks': MAKER_SESSION_BACKGROUND_TASKS_IPC,
   'maker-side-chat': MAKER_SIDE_CHAT_IPC,
+  'maker-usage': MAKER_USAGE_IPC,
+  skillhub: SKILLHUB_IPC,
 };
 
 const byChannel = (a: HostIpcEntry, b: HostIpcEntry) => (a.channel < b.channel ? -1 : a.channel > b.channel ? 1 : 0);
@@ -166,13 +230,28 @@ export function hostIpcFingerprint(entry: HostIpcEntry): string {
   }));
 }
 
+function isJsonValue(value: unknown, depth = 0): boolean {
+  if (depth > 128) return false;
+  if (value === null || typeof value === 'string' || typeof value === 'boolean') return true;
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (Array.isArray(value)) return value.every(item => isJsonValue(item, depth + 1));
+  return !!value && typeof value === 'object'
+    && (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null)
+    && Object.values(value).every(item => item === undefined || isJsonValue(item, depth + 1));
+}
+
 /**
  * Null when `value` matches `schema`; otherwise where and why it does not. The
  * position names object keys but never values; the Host logs it as is, so a
  * schema with user data as object keys needs a keyless position first.
  */
 export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'value'): string | null {
+  if (schema.nullable && value === null) return null;
   switch (schema.type) {
+    case 'json':
+      return isJsonValue(value) ? null : at + ' must be JSON data';
+    case 'void':
+      return value === undefined ? null : `${at} must be undefined`;
     case 'string':
       if (typeof value !== 'string') return `${at} must be a string`;
       if (schema.enum && !schema.enum.includes(value)) return `${at} is not an allowed value`;
@@ -184,7 +263,9 @@ export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'v
       if (schema.integer && !Number.isInteger(value)) return `${at} must be an integer`;
       return null;
     case 'boolean':
-      return typeof value === 'boolean' ? null : `${at} must be a boolean`;
+      if (typeof value !== 'boolean') return `${at} must be a boolean`;
+      if (schema.literal !== undefined && value !== schema.literal) return `${at} is not an allowed value`;
+      return null;
     case 'array': {
       if (!Array.isArray(value)) return `${at} must be an array`;
       if (schema.maxItems !== undefined && value.length > schema.maxItems) return `${at} has too many items`;
@@ -207,15 +288,41 @@ export function checkHostIpcValue(schema: HostIpcSchema, value: unknown, at = 'v
       }
       return null;
     }
+    case 'record': {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return `${at} must be an object`;
+      const record = value as Record<string, unknown>;
+      const keys = Object.keys(record);
+      if (schema.maxEntries !== undefined && keys.length > schema.maxEntries) return `${at} has too many entries`;
+      for (const key of keys) {
+        if (schema.maxKeyLength !== undefined && key.length > schema.maxKeyLength) return `${at}[*] key is too long`;
+        const problem = checkHostIpcValue(schema.values, record[key], `${at}[*]`);
+        if (problem) return problem;
+      }
+      return null;
+    }
+    case 'oneOf': {
+      for (const variant of schema.variants) {
+        if (checkHostIpcValue(variant, value, at) === null) return null;
+      }
+      return `${at} did not match any allowed shape`;
+    }
   }
 }
 
-/** Positional arguments: exactly the declared count, each matching its schema. */
+/** Positional arguments: required prefix plus any optional trailing parameters, each matching its schema. */
 export function checkHostIpcArgs(entry: HostIpcEntry, args: unknown): string | null {
   if (!Array.isArray(args)) return 'args must be an array';
-  if (args.length !== entry.params.length) return `expected ${entry.params.length} argument(s), got ${args.length}`;
+  let minArgs = entry.params.length;
+  while (minArgs > 0 && entry.params[minArgs - 1]!.optional) minArgs -= 1;
+  if (args.length < minArgs || args.length > entry.params.length) {
+    return minArgs === entry.params.length
+      ? `expected ${entry.params.length} argument(s), got ${args.length}`
+      : `expected ${minArgs}..${entry.params.length} argument(s), got ${args.length}`;
+  }
   for (let index = 0; index < args.length; index += 1) {
-    const problem = checkHostIpcValue(entry.params[index]!, args[index], `argument ${index + 1}`);
+    const schema = entry.params[index]!;
+    if (schema.optional && args[index] === undefined) continue;
+    const problem = checkHostIpcValue(schema, args[index], `argument ${index + 1}`);
     if (problem) return problem;
   }
   return null;

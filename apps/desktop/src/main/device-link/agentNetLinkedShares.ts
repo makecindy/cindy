@@ -53,6 +53,11 @@ const MAX_GUESTS_PER_SHARE = 512;
 const MAX_LINKS = 1024;
 /** `linked-shares-v1.enc` 落盘与读盘共用同一大小上限，确保写出的文件始终可重读。 */
 const MAX_VAULT_BYTES = 2 * 1024 * 1024;
+/**
+ * 热路径设置缓存窗口：进程内通过 `writeDeviceLinkSetting` 切换开关会立刻清空 `settings-store` 缓存（0ms 生效），
+ * 有界 `maxAgeMs` 仅避免每次 `scopedPeerTarget` / `send` / `transportAllowed` 都触发同步 `fs.statSync`。
+ */
+const AGENT_NET_HOT_SETTINGS_MAX_AGE_MS = 5_000;
 /** 活跃访客续租时节流异步回写 vault：单设备距上次落盘超过 1 小时、且全 vault 距上次活跃回写超过 5 分钟才异步落盘。 */
 const GUEST_ACTIVITY_PERSIST_MS = 60 * 60_000;
 const GUEST_TOUCH_SAVE_COOLDOWN_MS = 5 * 60_000;
@@ -329,7 +334,7 @@ function businessClient(s: State, route: LinkRoute, member?: AgentNetClient): Ag
 
 /** 本机的官方 Agent-Net 主连接；关着、走自建中转、仅自建网络时为 null（第一版只在官方服务上换线路）。 */
 function hostAgentNetClient(): AgentNetClient | null {
-  if (readDeviceLinkSettings().agentNetEnabled !== true || activeSelfHostedRelay() || !isAgentNetActive()) return null;
+  if (readDeviceLinkSettings(false, AGENT_NET_HOT_SETTINGS_MAX_AGE_MS).agentNetEnabled !== true || activeSelfHostedRelay() || !isAgentNetActive()) return null;
   const base = officialAgentNetBase(), api = currentAgentNetClient();
   if (!base || !api || api.delegation || api.base !== base || !api.certificate.networkId.startsWith('account:')
     || api.identity.deviceId !== getDeviceId()) return null;
@@ -1048,14 +1053,14 @@ export async function waitLinkedProviderShareExecutorProof(input: SharingExecuto
   if (immediate) return { active: true as const, ownerDeviceId: immediate.ownerDeviceId,
     generation: immediate.generation, expiresAt: immediate.expiresAt, proofId: immediate.delegation.id };
   signal?.throwIfAborted();
-  if (!hostAgentNetClient()) return { active: false as const };
-  const result = await new Promise<ReturnType<typeof linkedProviderShareExecutorProof> | 'aborted'>((resolve) => {
+  if (!hostAgentNetClient()) throw new Error('AGENT_NET_EXECUTOR_OFFLINE');
+  const result = await new Promise<ReturnType<typeof linkedProviderShareExecutorProof> | 'aborted' | 'offline'>((resolve) => {
     let done = false;
     let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     let refreshTimer: ReturnType<typeof setTimeout> | undefined;
     let fallbackPoll: ReturnType<typeof setInterval> | undefined;
     let offDelegations: (() => void) | null = null;
-    const finish = (value: ReturnType<typeof linkedProviderShareExecutorProof> | 'aborted') => {
+    const finish = (value: ReturnType<typeof linkedProviderShareExecutorProof> | 'aborted' | 'offline') => {
       if (done) return;
       done = true;
       clearTimeout(deadlineTimer);
@@ -1069,7 +1074,7 @@ export async function waitLinkedProviderShareExecutorProof(input: SharingExecuto
     const check = () => {
       const found = linkedProviderShareExecutorProof(input, generation);
       if (found) { finish(found); return; }
-      if (!hostAgentNetClient()) finish(null);
+      if (!hostAgentNetClient() || agentNetRuntime.agentNetRelayConnected?.() === false) finish('offline');
     };
     signal?.addEventListener('abort', onAbort, { once: true });
     offDelegations = subscribeRuntimeDelegations(check);
@@ -1086,6 +1091,7 @@ export async function waitLinkedProviderShareExecutorProof(input: SharingExecuto
     check();
   });
   if (result === 'aborted' || signal?.aborted) signal?.throwIfAborted();
+  if (result === 'offline') throw new Error('AGENT_NET_EXECUTOR_OFFLINE');
   if (result && result !== 'aborted') {
     return { active: true as const, ownerDeviceId: result.ownerDeviceId,
       generation: result.generation, expiresAt: result.expiresAt, proofId: result.delegation.id };
@@ -1127,7 +1133,7 @@ function dropHosted(s: State, shareId: string): void {
 
 /** 受邀者这台此刻能不能换线路：开着官方 Agent-Net、没走自建中转、没开「仅使用 Agent-Net」（那时旧分享本来就不可用）。 */
 function guestEligible(): boolean {
-  return readDeviceLinkSettings().agentNetEnabled === true && isAgentNetActive() && !activeSelfHostedRelay()
+  return readDeviceLinkSettings(false, AGENT_NET_HOT_SETTINGS_MAX_AGE_MS).agentNetEnabled === true && isAgentNetActive() && !activeSelfHostedRelay()
     && !!officialAgentNetBase() && !agentNetRequiresEncryption() && secureStorageAvailable();
 }
 
@@ -1282,7 +1288,7 @@ function install(s: State, link: JoinedLink): void {
     s.guard();
     const current = s.vault.joined.find(j => j.shareId === link.shareId);
     if (bound !== target || state !== s || !current || current.seed !== link.seed || current.memberId !== link.memberId
-      || readDeviceLinkSettings().agentNetEnabled !== true) throw new Error('AGENT_NET_OWNER_CHANGED');
+      || readDeviceLinkSettings(false, AGENT_NET_HOT_SETTINGS_MAX_AGE_MS).agentNetEnabled !== true) throw new Error('AGENT_NET_OWNER_CHANGED');
   };
   const identity = transportIdentity(link.shareId, link.seed);
   const lease = new AgentNetSharingTransport({ client: businessClient(s, route), applicant: signer(identity), assertCurrent: guard,

@@ -15,9 +15,16 @@ import {
   __testing as dataOwnerTesting,
   setDataOwnerGeneration,
 } from '@/contexts/dataOwnerGeneration';
+import {
+  COMPOSER_SEND_SHORTCUT_STORAGE_KEY,
+  _resetComposerSendShortcutPreferenceForTests,
+} from '@/hooks/useComposerSendShortcutPreference';
 
 vi.mock('react-i18next', () => ({
-  useTranslation: () => ({ t: (key: string) => key }),
+  useTranslation: () => ({
+    t: (key: string, options?: Record<string, unknown>) =>
+      options?.shortcut ? `${key} ${String(options.shortcut)}` : key,
+  }),
 }));
 
 // The stubs record `allowPrivilegedLinks` so the remote boundary can be asserted
@@ -649,6 +656,71 @@ describe('SubagentsBody', () => {
     ).toBeTruthy();
     expect(screen.queryByText('rightSidebar.subagents.controlActions.follow_up')).toBeNull();
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：真实子代理 DetailView 输入框在 smart 模式下，单行草稿 title 提示显示 Enter，输入两行后只显示平台组合键（Ctrl+Enter / ⌘+Enter），与按 Enter 换行而非发送的行为一致。
+  // - Bug／规则依据：PR #15190 review（zqchris）指出子代理输入框此前在多行草稿下仍显示 `Enter / 组合键`。
+  // - 现有覆盖缺口：此前 SubagentsBody.test.tsx 未测试 smart 模式下单行切多行后的 sendShortcutHint 更新。
+  // - 最小失败输入：smart 模式下分别在 win32 / darwin 渲染子代理输入框，从单行切到两行后检查 textarea title 与 Enter 行为。
+  // - tier：unit/jsdom。
+  it.each([
+    { platform: 'win32', modifierLabel: 'Ctrl+Enter' },
+    { platform: 'darwin', modifierLabel: '⌘+Enter' },
+  ] as const)(
+    'updates the subagent composer send hint from Enter to $modifierLabel when switching to multiline in smart mode ($platform)',
+    async ({ platform, modifierLabel }) => {
+      localStorage.clear();
+      _resetComposerSendShortcutPreferenceForTests();
+      localStorage.setItem(COMPOSER_SEND_SHORTCUT_STORAGE_KEY, 'smart');
+      Object.defineProperty(window, 'electronAPI', {
+        configurable: true,
+        value: {
+          ...window.electronAPI,
+          platform,
+        },
+      });
+      currentDetail = {
+        ...detail('still wrapping up'),
+        capabilities: { ...detail('unused').capabilities, viewFullTranscript: true, steer: true },
+        children: [{
+          id: 'child-1', role: 'worker', title: 'Active worker', status: 'running',
+        }],
+      };
+      try {
+        render(
+          <SubagentsBody
+            state={{ selectedRunId: 'run-1', selectedProvider: 'pi' }}
+            ctx={{
+              tabId: 'tab-1', sessionId: 'session-1', workdir: '/workspace',
+              remoteHostId: null, deviceLinkDeviceId: null, patchState: vi.fn(),
+              onVisibilityChange: vi.fn(), setCloseInterceptor: vi.fn(() => () => undefined),
+            }}
+          />,
+        );
+        const input = (await screen.findByLabelText(
+          'rightSidebar.subagents.sendDirection',
+        )) as HTMLTextAreaElement;
+
+        fireEvent.change(input, { target: { value: 'Single line' } });
+        expect(input.title).toBe('rightSidebar.subagents.sendShortcutHint Enter');
+
+        fireEvent.change(input, { target: { value: 'Line 1\nLine 2' } });
+        expect(input.title).toBe(`rightSidebar.subagents.sendShortcutHint ${modifierLabel}`);
+
+        // Multiline plain Enter must not submit; modifier+Enter submits.
+        fireEvent.keyDown(input, { key: 'Enter' });
+        expect(controlPiSubagent).not.toHaveBeenCalled();
+        fireEvent.keyDown(
+          input,
+          platform === 'darwin' ? { key: 'Enter', metaKey: true } : { key: 'Enter', ctrlKey: true },
+        );
+        await waitFor(() => expect(controlPiSubagent).toHaveBeenCalledTimes(1));
+      } finally {
+        localStorage.clear();
+        _resetComposerSendShortcutPreferenceForTests();
+      }
+    },
+  );
 
   it.each(['claude-code', 'codex'] as const)(
     'restores the supported read-only provider detail for a persisted %s selection',

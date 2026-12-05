@@ -28,8 +28,111 @@ import {
  * editing this table. Keys stay sorted (checked below).
  */
 const LOCKED_FINGERPRINTS: Record<string, string> = {
+  'database-size-warning:get-settings': 'd8cd1e0bdb6fb8f4',
+  'database-size-warning:get-status': 'e0c6c82236a92e97',
+  'database-size-warning:measure': 'c9bd9ed1d781ef24',
+  'database-size-warning:reset-settings': '3788a2987f6c1e1b',
+  'database-size-warning:set-settings': '243ee38faa168f76',
+  'maker:api-key:present': 'ef683af9a825bba6',
+  'maker:browser:open-for-login': '2cca4820ab36d7ff',
+  'maker:browser:status': '555d8e12d62fe1a1',
+  'maker:claude-session-route:get': '5ecd714df283636f',
+  'maker:codex-compaction:get': '9cda9ed92449f337',
+  'maker:codex-compaction:set': 'c2a4617a5d991d86',
+  'maker:compaction:get-pct': 'c7eea16dc291e64a',
+  'maker:compaction:get-state': '929b4ff642e1719d',
+  'maker:compaction:reset-pct': 'b8c59c548d8942ca',
+  'maker:compaction:set-pct': '5585fff9b5b34012',
+  'maker:get-context-window-bounds': 'be91ae223a3e7c65',
+  'maker:git-safety:get': '2448cdd9b94fe15e',
+  'maker:git-safety:reset': 'f5e26a3943a014d5',
+  'maker:git-safety:set': '693f1a219c7ba11b',
+  'maker:mcp:custom:create': '7d4c104828e9dc66',
+  'maker:mcp:custom:delete': '0a0492751c72f76e',
+  'maker:mcp:custom:list': '657b94f91870a21c',
+  'maker:mcp:custom:refresh': '7f31829b2d0b5f7b',
+  'maker:mcp:custom:update': '3ed8617b86c6c043',
+  'maker:mcp:duplicates:choose': 'b98525e6b15e8015',
+  'maker:mcp:duplicates:list': '455e596978b9d85d',
+  'maker:model-compaction:set': '3c4e3e30f9b5e184',
+  'maker:model-context-limit:get': 'f9a43507a388e86c',
+  'maker:model-context-limit:reset': '6026794afc913e9f',
+  'maker:model-context-limit:set': '3dcf3af413195da2',
+  'maker:model-disable:set': 'b9ce791fc561c8ca',
+  'maker:model-favorites:apply': '8b79440c5a6dcd77',
+  'maker:model-favorites:get': 'ae9025e4cff562c8',
+  'maker:model-image-input:get': '495808362153ce17',
+  'maker:model-image-input:set': '5cae63db9a41d656',
+  'maker:model-price-override:get': '37b413335a785a77',
+  'maker:model-price-override:reset': 'e27de4e448e31f8a',
+  'maker:model-price-override:set': '57ce2ad44b58c431',
+  'maker:model-visibility:sync': 'd065a3dbbdfc90c4',
+  'maker:pi-compaction:get-pct': 'd4ffbe75be6def92',
+  'maker:pi-compaction:get-state': '557409bb81bc8cd5',
+  'maker:pi-compaction:reset-pct': '1363be37356a62f2',
+  'maker:pi-compaction:set-pct': '3e763e7a05d2e44a',
+  'maker:pi-packages:list': 'e388d7652390c93e',
+  'maker:pi-packages:mutate': 'fb8c93909be2cf8b',
+  'maker:plugin-setup:submit-inline': '93541e6133cbae70',
+  'maker:plugins:clear-enabled': '324702e240f6c8ca',
+  'maker:plugins:clear-project-enabled': '1da0f5d1bf32dd7f',
+  'maker:plugins:get-state': '28a9ed6b1d64b17b',
+  'maker:plugins:list': '4cd3458987ae4628',
+  'maker:plugins:set-enabled': 'fc41308af6c6f873',
+  'maker:plugins:set-project-enabled': '059392ca166fc708',
+  'maker:provider:order:set': 'aab1c56a189321ad',
+  'maker:provider:presentation:set': '862ca7cebc98e276',
+  'maker:provider:remote-access:set': '70a3381cfa421adc',
+  'maker:provider:run-location:set': '52420ad15034556f',
+  'maker:session-background-activity': '271ba90bc46486f6',
+  'maker:session-background-activity:list': '7f25b8d92705de17',
   'maker:session-background-tasks:list': '57eb48ca440d1aa0',
+  'maker:session-background-work:list': 'e7589629eec3386b',
+  'maker:session-runtime-fallback:get': '5d6d963faf33b1aa',
+  'maker:session-runtime-fallback:reset': 'fb53e85fe7df2f3b',
+  'maker:session-runtime-fallback:set': 'd3b1fccf233795fa',
+  'maker:set-context-window-budget': 'cd012c3c7c83316e',
   'maker:side-chat:list:v1': '6190d57f7d39b3a1',
+  'maker:silent-encrypted-retry:get': '5f92ec46a6a2d3e5',
+  'maker:silent-encrypted-retry:reset': 'a12ca518bd949bb6',
+  'maker:silent-encrypted-retry:set': 'c42a726aaca7a6cb',
+  'maker:subagent-model-settings:get': 'd5a7a556909eb5c7',
+  'maker:subagent-model-settings:reset': 'ca1fcc8c4d70535b',
+  'maker:subagent-model-settings:set': 'dd19495c4ef34a13',
+  'maker:usage:account': 'c0ca3acf0faf705d',
+  'maker:usage:claude-subscription': '8817d098961dfe77',
+  'maker:usage:codex-rate-limit-reset': '4839da201ee3e621',
+  'maker:usage:codex-rate-limits': 'e6cf19f557a35789',
+  'maker:usage:codex-reset-auto-use': '9be281a4d0cc6e24',
+  'maker:usage:device-rows': 'bc57636e480976bb',
+  'maker:usage:history': '5d8e0479428bdbed',
+  'maker:usage:subscription-capacity': '238f88262720be64',
+  'maker:usage:today': 'e23a90332558ed8c',
+  'maker:usage:xai-subscription': '1a15a9912fc4159c',
+  'skillhub:compare-published': '3cfe0733cb3dc4f3',
+  'skillhub:get-folder-hash': '249470689289b225',
+  'skillhub:get-my-depts': 'a323bdd45ebc0efe',
+  'skillhub:get-published-files': '9b4d76ce6cfdf599',
+  'skillhub:get-published-visibility': 'a7bf8b48c65a2335',
+  'skillhub:get-scan-status': 'e7e09ab29463a1dc',
+  'skillhub:get-snapshot-diff': 'dc7ab3eea85e28ae',
+  'skillhub:get-usage-diagnosis-context': 'e35d9cbd861d2b20',
+  'skillhub:get-usage-summary': '54e54d36a3b4d037',
+  'skillhub:has-snapshot': '0f894eb27ccd3620',
+  'skillhub:info': '7139ecd3847c903a',
+  'skillhub:list-categories': 'c8f9fdee5fd3649a',
+  'skillhub:list-children': 'ea808ab26eb3e3fa',
+  'skillhub:list-market': '88c8882b3c191ac5',
+  'skillhub:list-published-versions': '10e66a1b5d83548b',
+  'skillhub:list-user-teams': '2d7e36a4e5fddb35',
+  'skillhub:read-published-file': 'c94886f23059d0de',
+  'skillhub:read-raw': 'd2f898d2e34c0d1c',
+  'skillhub:read-sibling-file': '6e7ded08e392f115',
+  'skillhub:read-skill': 'da44cdd802cc3f90',
+  'skillhub:registry:get-by-name': '26b41e819ef94abd',
+  'skillhub:scan': 'e74b6000008e6246',
+  'skillhub:set-enabled': '2982343a2e465637',
+  'skillhub:validate-frontmatter': '235ac056b3d8e509',
 };
 
 const sorted = (values: readonly string[]) => [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -43,8 +146,8 @@ describe('host IPC registry', () => {
     }
     // New entries must be locked here too, so the next edit to them is caught.
     expect(Object.keys(actual).sort()).toEqual(Object.keys(LOCKED_FINGERPRINTS).sort());
-    // Batch 1a: local reads only; remote/web audiences and writes need their own design.
-    expect(HOST_IPC_ENTRIES.every((entry) => entry.access === 'read' && entry.audience.join() === 'local')).toBe(true);
+    // Local audience only on the generic route; read and write entries both have defined replay rules.
+    expect(HOST_IPC_ENTRIES.every((entry) => (entry.access === 'read' || entry.access === 'write') && entry.audience.join() === 'local')).toBe(true);
   });
 
   it('keeps every registration point sorted and every channel registered once', () => {
@@ -105,5 +208,100 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(entry.result, { tasks: [] })).toBe('value.pendingContinuations must be a finite number');
     expect(checkHostIpcValue(entry.result, { tasks: [], pendingContinuations: 0.5 }))
       .toBe('value.pendingContinuations must be an integer');
+  });
+
+  it('validates void results, nullable values, and write entries without perturbing existing fingerprints', () => {
+    const writeEntry: HostIpcEntry = {
+      channel: 'test:write:v1',
+      contractVersion: 1,
+      audience: ['local'],
+      access: 'write',
+      sender: 'trusted-app-renderer',
+      params: [{ type: 'string', nonBlank: true, nullable: true }],
+      result: { type: 'void' },
+    };
+    expect(checkHostIpcArgs(writeEntry, [null])).toBeNull();
+    expect(checkHostIpcArgs(writeEntry, ['ok'])).toBeNull();
+    expect(checkHostIpcArgs(writeEntry, ['   '])).toBe('argument 1 must not be blank');
+    expect(checkHostIpcArgs(writeEntry, [42])).toBe('argument 1 must be a string');
+    expect(checkHostIpcValue(writeEntry.result, undefined)).toBeNull();
+    expect(checkHostIpcValue(writeEntry.result, null)).toBe('value must be undefined');
+    expect(checkHostIpcValue(writeEntry.result, {})).toBe('value must be undefined');
+    // Nullable changes the contract shape, so it must change the fingerprint.
+    const nonNullable: HostIpcEntry = { ...writeEntry, params: [{ type: 'string', nonBlank: true }] };
+    expect(hostIpcFingerprint(nonNullable)).not.toBe(hostIpcFingerprint(writeEntry));
+
+    // Optional + nullable object property accepts absent, undefined, null, or valid string.
+    const optionalNullableObj = {
+      type: 'object' as const,
+      properties: { note: { type: 'string' as const, optional: true, nullable: true } },
+    };
+    expect(checkHostIpcValue(optionalNullableObj, {})).toBeNull();
+    expect(checkHostIpcValue(optionalNullableObj, { note: undefined })).toBeNull();
+    expect(checkHostIpcValue(optionalNullableObj, { note: null })).toBeNull();
+    expect(checkHostIpcValue(optionalNullableObj, { note: 'ok' })).toBeNull();
+    expect(checkHostIpcValue(optionalNullableObj, { note: 1 })).toBe('value.note must be a string');
+
+    // Nullable array items allow null elements while rejecting undefined or wrong types.
+    const nullableItems = { type: 'array' as const, items: { type: 'string' as const, nullable: true } };
+    expect(checkHostIpcValue(nullableItems, ['a', null])).toBeNull();
+    expect(checkHostIpcValue(nullableItems, [undefined])).toBe('value[0] must be a string');
+    expect(checkHostIpcValue(nullableItems, [1])).toBe('value[0] must be a string');
+  });
+
+  it('supports optional trailing positional arguments and forbids required params after optional ones', () => {
+    for (const entry of HOST_IPC_ENTRIES) {
+      let sawOptional = false;
+      for (const param of entry.params) {
+        if (param.optional) sawOptional = true;
+        else expect(sawOptional, `${entry.channel}: required param after optional param`).toBe(false);
+      }
+    }
+    const bounds = findHostIpcEntry('maker:get-context-window-bounds')!;
+    expect(checkHostIpcArgs(bounds, ['sess-1'])).toBeNull();
+    expect(checkHostIpcArgs(bounds, ['sess-1', undefined])).toBeNull();
+    expect(checkHostIpcArgs(bounds, ['sess-1', null])).toBeNull();
+    expect(checkHostIpcArgs(bounds, ['sess-1', { agent: 'codex', model: 'gpt-5', providerId: null }])).toBeNull();
+    expect(checkHostIpcArgs(bounds, [])).toMatch(/expected 1\.\.2 argument/);
+    expect(checkHostIpcArgs(bounds, ['sess-1', null, 'extra'])).toMatch(/expected 1\.\.2 argument/);
+    expect(checkHostIpcArgs(bounds, ['sess-1', 42])).toBe('argument 2 must be an object');
+  });
+
+  it('validates record (keyless errors), oneOf unions, and boolean literals', () => {
+    const mapSchema = {
+      type: 'record' as const,
+      values: { type: 'boolean' as const },
+      maxEntries: 2,
+      maxKeyLength: 16,
+    };
+    expect(checkHostIpcValue(mapSchema, { 'a:b:c': true, 'd:e:f': false })).toBeNull();
+    expect(checkHostIpcValue(mapSchema, [])).toBe('value must be an object');
+    expect(checkHostIpcValue(mapSchema, { a: true, b: true, c: true })).toBe('value has too many entries');
+    // Key names are user data and must never appear in error strings.
+    const badValueErr = checkHostIpcValue(mapSchema, { 'secret-key': 'nope' });
+    expect(badValueErr).toBe('value[*] must be a boolean');
+    expect(badValueErr).not.toContain('secret-key');
+    const badKeyErr = checkHostIpcValue(mapSchema, { 'secret-key-longer-than-16': true });
+    expect(badKeyErr).toBe('value[*] key is too long');
+    expect(badKeyErr).not.toContain('secret-key');
+
+    const unionSchema = {
+      type: 'oneOf' as const,
+      nullable: true,
+      variants: [
+        { type: 'boolean' as const, literal: true },
+        { type: 'string' as const, enum: ['ultrafast'] },
+      ],
+    };
+    expect(checkHostIpcValue(unionSchema, null)).toBeNull();
+    expect(checkHostIpcValue(unionSchema, true)).toBeNull();
+    expect(checkHostIpcValue(unionSchema, 'ultrafast')).toBeNull();
+    expect(checkHostIpcValue(unionSchema, false)).toBe('value did not match any allowed shape');
+    expect(checkHostIpcValue(unionSchema, 'other')).toBe('value did not match any allowed shape');
+
+    const syncEntry = findHostIpcEntry('maker:model-visibility:sync')!;
+    expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': true }])).toBeNull();
+    expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': true }, { fallback: false, followCatalogKeys: [] }])).toBeNull();
+    expect(checkHostIpcArgs(syncEntry, ['owner-1', 1, { 'codex:openai:gpt-5': 'bad' }])).toBe('argument 3[*] must be a boolean');
   });
 });

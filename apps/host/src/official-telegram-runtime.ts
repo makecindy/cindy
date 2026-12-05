@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { listHookAgentModels } from '../../desktop/src/main/hook-control/agentModels.js';
 import { createHookBindingStore } from '../../desktop/src/main/hook-control/bindings.js';
-import { createHookDispatcher } from '../../desktop/src/main/hook-control/dispatcher.js';
+import { createHookDispatcher, type HookDispatcherDeps } from '../../desktop/src/main/hook-control/dispatcher.js';
 import { collectOfficialGroupHistoryImages } from '../../desktop/src/main/hook-control/groupHistoryImages.js';
 import { readImProjectCatalog } from '../../desktop/src/main/hook-control/projectCatalogCore.js';
 import { createProjectWorkspaceSync, type ProjectWorkspaceSync } from '../../desktop/src/main/hook-control/projectWorkspaceSync.js';
@@ -44,6 +44,7 @@ import { createHostOfficialTelegramConnection } from './official-telegram-connec
 interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHostOfficialTelegramConnection>[0],
   'assemble' | 'listAgentModels'> {
   owner: CurrentDbClientSnapshot;
+  resolveCompanionTarget?: HookDispatcherDeps['resolveCompanionTarget'];
   input: ReturnType<typeof createInputQueue>;
   createDraft: HookSessionRunnerPorts['createDraft'];
   createMessage: ReturnType<typeof createHostMessageStore>;
@@ -110,6 +111,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
         syncProjectWorkspaces: workspaceSync.run,
         listRecentSessions: () => { assertCurrent(); return listRecentHookSessions(store.get().workspaces); },
         dispatcher: createHookDispatcher({
+          resolveCompanionTarget: ports.resolveCompanionTarget,
           getConnection: id => {
             if (!ports.isCurrent()) return null;
             const config = store.get();
@@ -125,6 +127,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             }
             return {
               id, ...channel, name: `${BRAND_NAME} ${channel.name}`,
+              ...(id.endsWith(':feishu') ? { companionBotId: config.companionBotIds?.feishu ?? null } : {}),
               workspaces: lookupWorkspaces(config.workspaces, config.retiredWorkspaces ?? {}),
               retiredWorkspaceNames: Object.keys(config.retiredWorkspaces ?? {}).filter(
                 name => !Object.hasOwn(config.workspaces, name),
@@ -160,6 +163,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             touchUserSendInDb: (...args) => { assertCurrent(); return ports.touchUserSendInDb(...args); },
             setSessionProviderIdInDb: (id, providerId) => writeTaskColumns(id, { providerId }),
             setSessionSourceInDb: (id, source) => writeTaskColumns(id, { source }),
+            setSessionImChannelInDb: (id, imChannel) => writeTaskColumns(id, { imChannel }),
             setWorktreePathInDb: (id, worktreePath) => writeTaskColumns(id, { worktreePath }),
             emitSessionCreated: id => { assertCurrent(); ports.emitSessionCreated(id); },
             getWorktree: getForSession,
@@ -181,7 +185,7 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             locale: i18n.getResolvedMainLocale,
             translate: i18n.t,
           }),
-          async prepareWorktree(workingDir) {
+          async prepareWorktree(workingDir, options) {
             assertCurrent();
             const worktree = ports.worktree?.();
             if (!worktree) return { ok: false, message: 'Worktree support is unavailable' };
@@ -196,8 +200,9 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
               getForSession, listAll, resolveCommit: revParseCommit, resolveFreshSource: resolveFreshSourceBranch,
               detectCwd: worktree.detect, listBranches: worktree.listBranches, suggestName: worktree.suggestName,
               createId: randomUUID,
-              createWorktree: request => worktree.createWorktree(request, { awaitFullCheckout: true, assertWriteAllowed }),
-            }, undefined, workingDir);
+              createWorktree: (request, createOptions) =>
+                worktree.createWorktree(request, { ...createOptions, awaitFullCheckout: true, assertWriteAllowed }),
+            }, undefined, workingDir, options?.signal ? { signal: options.signal } : undefined);
             if (!prepared.ok) return { ok: false, message: prepared.message };
             return {
               ok: true, sessionId: prepared.sessionId, path: prepared.meta.path,
@@ -212,7 +217,12 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             rootDir: dialogueWorkspaceRootDir, rootDirs: dialogueWorkspaceRoots,
             async allocateDir(id) { assertCurrent(); return ensureDialogueWorkspaceDir(id, Date.now()); },
           },
-          buildContextPrefix: payload => { assertCurrent(); return buildGroupContextPrefix(payload, false); },
+          buildContextPrefix: payload => {
+            assertCurrent();
+            return buildGroupContextPrefix(payload, false, {
+              ownerName: connection.ownerDisplayName(payload.externalKey),
+            });
+          },
           collectGroupHistoryImages: (...args) => collectOfficialGroupHistoryImages({
             warn: log.warn,
             resolveGroupHistoryImageFile: request => resolveGroupHistoryImageFile({
@@ -220,6 +230,8 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
             }, request),
           }, ...args),
           telegramCommandMenus: () => buildOfficialBotCommandMenus((key, locale) => i18n.t(key, locale)),
+          resolveOwnerDisplayName: (_connectionId, externalKey) => connection.ownerDisplayName(externalKey),
+          getLocale: i18n.getResolvedMainLocale,
           abortSession: async id => { await ports.input.stop(id, { keepQueue: true, pauseQueue: true }); },
           stopSessionExplicitly: async id => {
             assertCurrent();
