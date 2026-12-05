@@ -203,3 +203,27 @@ it('does not reread settled aliases when 20 conversation owners reuse an acknowl
   expect(aliasReads).toHaveLength(1);
   expect(currentAlias()).toBe('Current project');
 });
+
+// Unit regression: Inbox mode issues active + archived sessions:list back-to-back.
+// Passive list refreshes must reuse the accepted alias snapshot within the fresh window
+// while still honoring host change notifications immediately.
+it('reuses settled aliases across consecutive sessions:list invokes until host notifies a change', async () => {
+  await act(async () => context.subscribe('home', 'host', ['sessions']));
+  expect(aliasReads).toHaveLength(1);
+  await act(async () => aliasReads[0]('Cached alias'));
+  await act(async () => {
+    await context.invoke('host', 'local-db:sessions:list', [200, 'active', { includePinned: true, fresh: true }]);
+    await context.invoke('host', 'local-db:sessions:list', [200, 'archived', { includePinned: true, fresh: true }]);
+  });
+  expect(aliasReads).toHaveLength(1);
+  await act(async () => transport.clients[0].frame({
+    kind: 'push', src: 'host', dst: 'controller',
+    payload: {
+      channel: PROJECT_ALIASES_CHANGED_CHANNEL, payload: {},
+      ownerStamp: { dataOwnerId: 'test-account', ownerGeneration: 1 },
+    },
+  } as Envelope));
+  expect(aliasReads).toHaveLength(2);
+  await act(async () => aliasReads[1]('Updated alias'));
+  expect(currentAlias()).toBe('Updated alias');
+});

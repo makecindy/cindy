@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import { libraryOrphanStateFile, readBoundedSettingsFileStrict, readEffectiveLibraryOrphanedStrict } from './libraryVault.js';
 
 import { isArchiveInstanceKey, isPluginInstanceKey } from '../../shared/pluginIdentity.js';
 
@@ -105,16 +106,17 @@ function isLibraryBindingRecord(value: unknown): value is LibraryBindingRecord {
     (record.libraryReady === undefined || typeof record.libraryReady === 'boolean');
 }
 
-async function readLibraryMeta(root: string): Promise<Record<string, unknown> | null> {
+const LIBRARY_META_MAX_BYTES = 64 * 1024;
+
+async function readLibraryMeta(root: string, noFollowFlag?: number | null): Promise<Record<string, unknown> | null> {
   const file = path.join(root, '.cindy-library', 'meta.json');
-  let raw: string;
-  try {
-    raw = await fs.promises.readFile(file, 'utf8');
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT' && !fs.existsSync(root)) return null;
-    throw error;
+  // 非阻塞有界读：FIFO/超大文件/符号链接都安全失败，不会无限挂起。
+  const read = await readBoundedSettingsFileStrict(file, LIBRARY_META_MAX_BYTES, { noFollowFlag });
+  if (read.kind === 'missing') {
+    if (!fs.existsSync(root)) return null;
+    throw Object.assign(new Error('library meta is unavailable'), { code: 'ENOENT' });
   }
-  const meta: unknown = JSON.parse(raw);
+  const meta: unknown = JSON.parse(read.text);
   if (!meta || typeof meta !== 'object' || Array.isArray(meta) ||
       (meta as { version?: unknown }).version !== 1 ||
       typeof (meta as { createdAt?: unknown }).createdAt !== 'number' ||
@@ -130,38 +132,95 @@ export async function assertLibraryMetaOwner(root: string, ownerId: string): Pro
   if (meta && meta.ghostId !== ownerId) throw new Error('library meta belongs to a different plugin');
 }
 
-export async function relocateLibraryMetaOwner(
-  root: string, fromId: string, toId: string, assertCurrent: () => void = () => {},
-  options: { clearOrphaned?: boolean } = {},
-): Promise<boolean> {
-  if (!isLibraryOwnerId(fromId) || !isLibraryOwnerId(toId)) {
-    throw new Error('library meta relocate ids are invalid');
-  }
-  const meta = await readLibraryMeta(root);
-  assertCurrent();
-  if (!meta) return false;
-  const owner = meta.ghostId;
-  const clearOrphaned = options.clearOrphaned === true && meta.orphaned !== undefined;
-  if (owner === toId && !clearOrphaned) return false;
-  if (owner !== fromId && owner !== toId) throw new Error('library meta belongs to a different plugin');
-  const next: Record<string, unknown> = { ...meta, ghostId: toId };
-  if (clearOrphaned) delete next.orphaned;
-  const file = path.join(root, '.cindy-library', 'meta.json');
+async function writeLibraryMetadata(
+  file: string,
+  value: Record<string, unknown>,
+  assertCurrent: () => void,
+  assertMetaUnchanged: () => Promise<void>,
+): Promise<void> {
   const temporary = file + '.' + randomUUID() + '.tmp';
   try {
+    assertCurrent();
     const handle = await fs.promises.open(temporary, 'wx', 0o600);
     try {
-      await handle.writeFile(JSON.stringify(next), 'utf8');
+      assertCurrent();
+      await handle.writeFile(JSON.stringify(value), 'utf8');
+      assertCurrent();
       await handle.sync();
+      assertCurrent();
     } finally {
       await handle.close();
     }
+    await assertMetaUnchanged();
     assertCurrent();
     await fs.promises.rename(temporary, file);
     await syncDirectory(path.dirname(file));
   } finally {
     await fs.promises.rm(temporary, { force: true });
   }
+}
+
+export async function relocateLibraryMetaOwner(
+  root: string, fromId: string, toId: string, assertCurrent: () => void = () => {},
+  options: { clearOrphaned?: boolean; noFollowFlag?: number | null } = {},
+): Promise<boolean> {
+  if (!isLibraryOwnerId(fromId) || !isLibraryOwnerId(toId)) {
+    throw new Error('library meta relocate ids are invalid');
+  }
+  const meta = await readLibraryMeta(root, options.noFollowFlag);
+  assertCurrent();
+  if (!meta) return false;
+  const owner = meta.ghostId as string;
+  const metaCreatedAt = meta.createdAt as number;
+  const clearRequested = options.clearOrphaned === true;
+  if (owner !== fromId && owner !== toId) throw new Error('library meta belongs to a different plugin');
+  const metaDir = path.join(root, '.cindy-library');
+  const assertMetaUnchanged = async (): Promise<void> => {
+    assertCurrent();
+    const current = await readLibraryMeta(root, options.noFollowFlag);
+    if (!isDeepStrictEqual(current, meta)) {
+      throw Object.assign(new Error('library meta changed during relocation'), { code: 'LIBRARY_META_CHANGED' });
+    }
+  };
+  const targetState = libraryOrphanStateFile(metaDir, toId, metaCreatedAt);
+
+  if (owner === toId) {
+    // owner 已是目标：只有显式清除还有事可做；纯无操作连状态文件都不读。
+    if (!clearRequested) return false;
+    // 迁移决策用严格读取：I/O 失败、畸形或错代都拒绝，绝不当成 cleared。
+    const current = await readEffectiveLibraryOrphanedStrict(metaDir, {
+      ghostId: owner, createdAt: metaCreatedAt, orphaned: meta.orphaned,
+    }, { noFollowFlag: options.noFollowFlag });
+    // 读完状态后跨了 await：发布前复核原资格。
+    assertCurrent();
+    if (!current) return false;
+    await writeLibraryMetadata(targetState, {
+      version: 1, ghostId: toId, metaCreatedAt, state: 'cleared', at: Date.now(),
+    }, assertCurrent, assertMetaUnchanged);
+    return true;
+  }
+
+  // owner === fromId !== toId：目标代次状态先落盘，再原子提交 meta.json，崩溃重试幂等；全程零 unlink。
+  // 显式迁移清除的结果与来源状态无关，跳过无谓读取。
+  const effective = clearRequested
+    ? undefined
+    : await readEffectiveLibraryOrphanedStrict(metaDir, {
+      ghostId: owner, createdAt: metaCreatedAt, orphaned: meta.orphaned,
+    }, { noFollowFlag: options.noFollowFlag });
+  // 读完状态后跨了 await：任何后续写入前复核原资格。
+  assertCurrent();
+  const next: Record<string, unknown> = { ...meta, ghostId: toId };
+  if (clearRequested || !effective) delete next.orphaned;
+  else next.orphaned = effective;
+  await writeLibraryMetadata(targetState, {
+    version: 1,
+    ghostId: toId,
+    metaCreatedAt,
+    ...(!clearRequested && effective
+      ? { state: 'orphaned', at: effective.at, name: effective.name }
+      : { state: 'cleared', at: Date.now() }),
+  }, assertCurrent, assertMetaUnchanged);
+  await writeLibraryMetadata(path.join(metaDir, 'meta.json'), next, assertCurrent, assertMetaUnchanged);
   return true;
 }
 
@@ -188,8 +247,25 @@ export interface LibraryBindingDeps {
 export type LocationValidationFailure = {
   ok: false;
   errorCode: 'PATH_INVALID' | 'LIBRARY_UNAVAILABLE' | 'DISK_FULL';
+  /** 中文诊断文案(日志与无 i18n 的调用方兜底);界面展示先经 toLibraryValidationMessage 翻译。 */
   message: string;
+  /** 有对应多语言文案的失败原因;界面按它取 i18n key,不直接展示 message。 */
+  reason?: LibraryLocationFailureReason;
 };
+
+/** 候选位置失败原因 → 多语言 key(renderer common.json,main 的 t 与 renderer 共用同一份)。 */
+export const LIBRARY_LOCATION_REASON_KEYS = {
+  NO_FILE_IDENTITY: 'settings.ghosts.library.noFileIdentity',
+} as const;
+export type LibraryLocationFailureReason = keyof typeof LIBRARY_LOCATION_REASON_KEYS;
+
+/** 给界面的失败文案:有 reason 时按当前界面语言翻译,否则沿用 message。 */
+export function toLibraryValidationMessage(
+  failure: Pick<LocationValidationFailure, 'message' | 'reason'>,
+  translate: (key: string) => string,
+): string {
+  return failure.reason ? translate(LIBRARY_LOCATION_REASON_KEYS[failure.reason]) : failure.message;
+}
 
 /** 候选位置校验结果:ok 时可能带云盘等警告(允许但必须向用户如实展示)。 */
 export type LocationValidation =
@@ -264,18 +340,40 @@ export async function validateLibraryCandidateLocation(req: {
       break;
     }
   }
-  // 可写探针:创建+删除一个临时文件(目录可能尚不存在 → mkdir 该父目录)。
+  // 可写探针与文件 ID 探测:创建临时文件并用 bigint stat 确认磁盘提供非零文件 ID
+  // (与 libraryVault 读路径 fail-closed 口径对齐),关闭后删除(目录可能尚不存在 → mkdir 该父目录)。
+  let probeIno: bigint;
   try {
     await fs.promises.mkdir(candidate, { recursive: true });
     const probe = path.join(candidate, `.cindy-probe-${randomUUID()}`);
     const fh = await fs.promises.open(probe, 'wx', 0o600);
-    await fh.close();
+    try {
+      try {
+        const st = await fh.stat({ bigint: true });
+        probeIno = st.ino;
+      } catch (statErr) {
+        await fh.close().catch(() => {});
+        throw statErr;
+      }
+      await fh.close();
+    } catch (err) {
+      await fs.promises.unlink(probe).catch(() => {});
+      throw err;
+    }
     await fs.promises.unlink(probe);
   } catch (err) {
     return {
       ok: false,
       errorCode: 'LIBRARY_UNAVAILABLE',
       message: `目录不可写(${err instanceof Error ? err.message : String(err)})`,
+    };
+  }
+  if (probeIno === 0n) {
+    return {
+      ok: false,
+      errorCode: 'PATH_INVALID',
+      reason: 'NO_FILE_IDENTITY',
+      message: '该磁盘不提供文件身份信息，作品库无法在这里可靠读写；请选择本机硬盘上的目录（NTFS / APFS）',
     };
   }
   if (req.getDiskFreeBytes) {

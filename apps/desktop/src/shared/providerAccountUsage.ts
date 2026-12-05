@@ -1,3 +1,4 @@
+import type { BailianPersonalUsageSnapshot } from './bailianPersonalUsage';
 /**
  * providerAccountUsage —— API Key 计费供应商的账户余额 / 用量快照（renderer ↔ main 共享形状）。
  *
@@ -9,8 +10,13 @@
  * `error`，renderer 按 code 渲染分类文案与重试入口。快照本身不含任何密钥材料。
  */
 
+import type { StepFunPlanUsageSnapshot } from './stepFunPlanUsage';
 import type { CommandCodeUsageSnapshot } from './commandCodeUsage';
 import type { KimiCodingUsageSnapshot } from './kimiCodingUsage';
+import {
+  MIMO_TOKEN_PLAN_DASHBOARD_URL,
+  type MimoTokenPlanUsageSnapshot,
+} from './mimoTokenPlanUsage';
 import type { OpenCodeGoUsageSnapshot } from './opencodeGoUsage';
 
 import type { AgentKind, Provider } from '@cindy/model-providers';
@@ -23,6 +29,9 @@ export function isZhipuCodingPlanPath(path: string): boolean {
 export function isZhipuCodingPlanRoute(route: Provider['routing'][AgentKind]): boolean {
   if (!route?.upstream || route.disabled) return false;
   const url = URL.parse(route.upstream);
+  // The regular GLM API and Coding Plan share the Messages endpoint.
+  const preset = route.usagePresetId ?? route.catalogPresetId;
+  if (url?.pathname.startsWith('/api/anthropic') && (preset === 'zhipu-glm-cn' || preset === 'zhipu-glm-global')) return false;
   return url !== null
     && ZHIPU_CODING_PLAN_ORIGINS.some(origin => origin === url.origin)
     && isZhipuCodingPlanPath(url.pathname);
@@ -61,7 +70,10 @@ export type ProviderAccountUsageSnapshot =
   | ZhipuCodingPlanQuotaSnapshot
   | KimiCodingUsageSnapshot
   | OpenCodeGoUsageSnapshot
-  | CommandCodeUsageSnapshot;
+  | StepFunPlanUsageSnapshot
+  | CommandCodeUsageSnapshot
+  | BailianPersonalUsageSnapshot
+  | MimoTokenPlanUsageSnapshot;
 
 /** 智谱 GLM Coding Plan 一个计费窗口的已用比例与重置时间。 */
 export interface ZhipuCodingPlanWindow {
@@ -87,6 +99,7 @@ export interface ZhipuCodingPlanQuotaSnapshot {
 }
 
 export type ProviderAccountUsageError =
+  | 'official-cli-missing'
   | 'no-credentials'
   | 'updating'
   | 'auth'
@@ -135,8 +148,14 @@ export function getProviderAccountUsageDashboardUrl(upstream: string): string | 
         return ZHIPU_CODING_PLAN_USAGE_URL;
       case 'https://api.z.ai':
         return 'https://z.ai/manage-apikey/coding-plan/personal/my-plan';
+      case 'https://api.stepfun.com':
+        return 'https://platform.stepfun.com/account-overview';
       case 'https://opencode.ai':
         return 'https://opencode.ai/console';
+      case 'https://token-plan-cn.xiaomimimo.com':
+      case 'https://token-plan-sgp.xiaomimimo.com':
+      case 'https://token-plan-ams.xiaomimimo.com':
+        return MIMO_TOKEN_PLAN_DASHBOARD_URL;
     }
   } catch {
     // 未配置或非法地址没有对应的官方看板。

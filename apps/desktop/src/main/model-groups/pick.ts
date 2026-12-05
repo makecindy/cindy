@@ -6,11 +6,17 @@
  */
 import type {
   ModelGroupRoute,
+  ModelGroupTier,
   ModelGroupTraceEntry,
   ModelGroupTraceQuota,
   ModelGroupTraceWhy,
 } from '../../shared/modelGroups.js';
-import { modelGroupCandidateKey, modelGroupCandidateRowKey, modelGroupWeight } from '../../shared/modelGroups.js';
+import {
+  DEFAULT_MODEL_GROUP_TIER,
+  modelGroupCandidateKey,
+  modelGroupCandidateRowKey,
+  modelGroupWeight,
+} from '../../shared/modelGroups.js';
 import { pickRouteMember, PROVIDER_GROUP_SIMILAR_URGENCY, type RouteWeightStep } from '../provider-group/scheduler.js';
 import { FIVE_HOURS_MS, quotaWindowsScheduleState } from '../provider-group/usage.js';
 import {
@@ -25,8 +31,11 @@ import {
  * 外层按它判断能不能用、快满没、急不急、余量，与内层实际会用的一致；只看本机那一份快照会和内层判断对不上。
  */
 export interface ModelGroupInnerQuota {
+  providerGroupMemberAvailable?: true;
   /** 内层一个能接的都没有，且不是因为都满载(满载只是忙，不算额度用完)。 */
   limited: boolean;
+  /** 内层全员受限时最早的恢复时刻(Unix ms)，不知道为 null。 */
+  limitedUntilMs?: number | null;
   urgency: number | null;
   fiveHourTight: boolean;
   headroom: number | null;
@@ -36,6 +45,8 @@ export interface ModelGroupCandidateFactsOptions {
   remoteInvocableOnly?: boolean;
   sshHostId?: string;
   cachedQuota?: boolean;
+  /** 撞配额恢复/横幅提议时允许等待新额度并刷新陈旧的远端配额缓存。 */
+  freshQuota?: boolean;
   /** Only this exact source may retain a merged alias while resuming its existing native thread. */
   continuingSourceKey?: string;
 }
@@ -63,7 +74,7 @@ export interface ModelGroupCandidateFacts {
   contextWindow?: number | null;
   /** 供应商类型(如 anthropic / openai / google)，用于估算提示缓存 TTL。 */
   providerType?: string | null;
-  /** 本机按量付费来源（个人 API Key / 按量网关，非分享）：Auto 模式下归入兜底档，主力池健康时不误烧。 */
+  /** 按量付费来源，用于说明用户设为兜底的来源如何计费。 */
   payAsYouGo?: boolean;
   /** 该来源当前正在运行的本机任务数（内存实时读，0 表示空闲）。 */
   running?: number;
@@ -138,8 +149,8 @@ function costOf(fact: ModelGroupCandidateFacts | undefined): number {
  * 才判定为「真快过期有富余」，进入抢跑档优先消耗；刚重置不久的闲置个人号(1.0–1.5)留在主力池与平时常用源公平竞争。
  */
 const AUTO_EXPIRING_SURPLUS_URGENCY = 2.0;
-/** 读不到配额的非按量来源(如共享、远端、插件引擎)在主力池里的中性余量分。 */
-const AUTO_UNKNOWN_QUOTA_SCORE = 0.85;
+/** 同档内读不到配额的来源（如用户放入主力的共享/远端/无余额来源）的中性余量分。 */
+const AUTO_UNKNOWN_QUOTA_SCORE = 0.78;
 /** 近 14 天本机用量习惯在主力池里的最大加分。 */
 const AUTO_USAGE_MAX_BONUS = 0.45;
 /** 达到满置信度所需的近 14 天加权使用次数（约 2–3 次近期任务即满置信度）。 */
@@ -166,6 +177,7 @@ interface AutoRowInput {
   urgency: number | null;
   quota: ModelGroupTraceQuota | null;
   payAsYouGo: boolean;
+  tier: ModelGroupTier;
   running: number;
 }
 
@@ -176,56 +188,22 @@ function nextAutoCandidate<T extends { row: AutoRowInput }>(band: readonly T[], 
 }
 
 /**
- * 「自动（expiring）」选路核心（纯函数，无 IO）：
- * 1. 分层：主力池（未 5h 快满且非按量付费） > 兜底池（5h 快满的非按量 > 按量付费 API Key/网关）。
- * 2. Tier 1（快过期富余抢跑）：结合工作日/周末活跃节奏修正有效急迫度；若存在达到 2.0 的订阅则优先消耗快过期额度，
- *    同档内按空闲并发 > 本机平时用量 > 软轮转 > 列表顺序决胜。
- * 3. Tier 2（主力池综合编排）：健康订阅与读不到配额的非按量来源同台竞争，按「余量健康度 + 近 14 天本机用量习惯 - 并发负载」
- *    综合排序，相近分数下结合 lastPickedKey 软轮转，避免死用偏紧个人号或永远冷落共享/远端源。
+ * 同一优先级档位内的「自动」编排：
+ * - Tier 1（快过期富余抢跑）：有效急迫度 >= 2.0× 的订阅优先消耗，同档按空闲并发 > 本机平时用量 > 软轮转。
+ * - Tier 2（综合编排）：按「余量健康度 + 近 14 天本机用量习惯 - 并发负载」综合排序并在相近分数间软轮转。
  */
-function pickAutoCandidate<T extends AutoRowInput>(
-  ready: readonly T[],
-  usable: readonly T[],
+function pickWithinTier<T extends AutoRowInput>(
+  pool: readonly T[],
   options: {
     now: number;
     lastPickedKey?: string | null;
     usageProfile?: AutoUsageProfileSnapshot | null;
     keepKey?: string | null;
+    keep?: T;
   },
 ): { picked: T; why: ModelGroupTraceWhy } {
-  const { now, lastPickedKey, usageProfile } = options;
-  const keep = options.keepKey ? ready.find((row) => row.key === options.keepKey) : undefined;
-  const nonPayg = ready.filter((row) => !row.payAsYouGo);
-  const nonTightNonPayg = nonPayg.filter((row) => !row.tight);
-
-  // 兜底池：所有主力（订阅/共享/插件）都不可用或 5h 快满
-  if (nonTightNonPayg.length === 0) {
-    if (nonPayg.length > 0) {
-      // 正在用的也是非按量来源：大家都快满，换走省不下什么。
-      if (keep && !keep.payAsYouGo) return { picked: keep, why: 'autoBalance' };
-      // 还有非按量来源（只是 5h 快满）：先从非按量里挑，不轻易烧按量钱包
-      const scored = nonPayg.map((row) => ({
-        row,
-        urgency: row.urgency ?? AUTO_UNKNOWN_QUOTA_SCORE,
-      }));
-      const best = scored.reduce((top, cur) => {
-        if (!options.keepKey && cur.row.running !== top.row.running) {
-          return cur.row.running < top.row.running ? cur : top;
-        }
-        return cur.urgency > top.urgency ? cur : top;
-      });
-      const why: ModelGroupTraceWhy = best.row.urgency !== null ? 'expiring' : 'autoBalance';
-      return { picked: best.row, why };
-    }
-    // 只剩按量付费来源可用：若路由里原本存在非按量成员，明确标注兜底
-    if (keep) return { picked: keep, why: 'paygFallback' };
-    const bestPayg = ready.reduce((top, cur) => (cur.running < top.running ? cur : top));
-    const hadNonPayg = usable.some((row) => !row.payAsYouGo);
-    return { picked: bestPayg, why: hadNonPayg ? 'paygFallback' : 'order' };
-  }
-
-  const primary = nonTightNonPayg;
-  const enriched = primary.map((row) => {
+  const { now, lastPickedKey, usageProfile, keep } = options;
+  const enriched = pool.map((row) => {
     const timeFactor = row.urgency !== null
       ? effectiveRemainingTimeFactor(usageProfile, now, row.quota?.resetAtMs ?? null)
       : 1;
@@ -267,7 +245,7 @@ function pickAutoCandidate<T extends AutoRowInput>(
     return { picked: winner.row, why };
   }
 
-  // Tier 2：主力池综合编排（余量健康度 + 近 14 天本机用量习惯 - 并发负载）
+  // Tier 2：同档综合编排（余量健康度 + 近 14 天本机用量习惯 - 并发负载）
   const totalUsageWeight = enriched.reduce((sum, item) => sum + item.usageWeight, 0);
   const confidence = totalUsageWeight > 0 ? Math.min(1, totalUsageWeight / AUTO_USAGE_FULL_CONFIDENCE) : 0;
   const scored = enriched.map((item) => {
@@ -326,6 +304,83 @@ function pickAutoCandidate<T extends AutoRowInput>(
   return { picked: winner.row, why };
 }
 
+function pickTightPool<T extends AutoRowInput>(
+  pool: readonly T[],
+  options: { keepKey?: string | null; keep?: T },
+): { picked: T; why: ModelGroupTraceWhy } {
+  if (options.keep && pool.includes(options.keep)) return { picked: options.keep, why: 'autoBalance' };
+  const scored = pool.map((row) => ({
+    row,
+    urgency: row.urgency ?? AUTO_UNKNOWN_QUOTA_SCORE,
+  }));
+  const best = scored.reduce((top, cur) => {
+    if (!options.keepKey && cur.row.running !== top.row.running) {
+      return cur.row.running < top.row.running ? cur : top;
+    }
+    return cur.urgency > top.urgency ? cur : top;
+  });
+  const why: ModelGroupTraceWhy = best.row.urgency !== null ? 'expiring' : 'autoBalance';
+  return { picked: best.row, why };
+}
+
+/**
+ * 「自动（expiring）」选路核心（纯函数，无 IO）：
+ * 1. 按三档优先级依次落点（所有来源行默认主力，用户可逐行调整）：
+ *    主力未 5h 快满 → 备用未 5h 快满 → 主力 5h 快满 → 备用 5h 快满 → 兜底未 5h 快满 → 兜底 5h 快满。
+ * 2. 同一档位内按 `pickWithinTier`：快过期富余（>= 2.0× 含工作日/周末活跃修正）优先抢跑，其余按「余量健康度 + 近 14 天本机用量习惯 - 并发负载」综合排序并软轮转。
+ */
+function pickAutoCandidate<T extends AutoRowInput>(
+  ready: readonly T[],
+  enabled: readonly T[],
+  options: {
+    now: number;
+    lastPickedKey?: string | null;
+    usageProfile?: AutoUsageProfileSnapshot | null;
+    keepKey?: string | null;
+  },
+): { picked: T; why: ModelGroupTraceWhy } {
+  const { now, lastPickedKey, usageProfile } = options;
+  const keep = options.keepKey ? ready.find((row) => row.key === options.keepKey) : undefined;
+  const primary = ready.filter((row) => row.tier === 'primary');
+  const secondary = ready.filter((row) => row.tier === 'secondary');
+  const fallback = ready.filter((row) => row.tier === 'fallback');
+
+  const primaryRoomy = primary.filter((row) => !row.tight);
+  const secondaryRoomy = secondary.filter((row) => !row.tight);
+  const fallbackRoomy = fallback.filter((row) => !row.tight);
+
+  // 1. 主力（未 5h 快满）
+  if (primaryRoomy.length > 0) {
+    return pickWithinTier(primaryRoomy, { now, lastPickedKey, usageProfile, keepKey: options.keepKey, keep });
+  }
+  // 2. 备用（未 5h 快满）：主力全部不可用/满额/5h 快满时承接
+  if (secondaryRoomy.length > 0) {
+    const result = pickWithinTier(secondaryRoomy, { now, lastPickedKey, usageProfile, keepKey: options.keepKey, keep });
+    const hadPrimary = enabled.some((row) => row.tier === 'primary');
+    return hadPrimary ? { picked: result.picked, why: 'secondaryFallback' } : result;
+  }
+  // 3. 主力（5h 快满）：还没彻底用完，先顶着不轻易动兜底
+  if (primary.length > 0) {
+    return pickTightPool(primary, { keepKey: options.keepKey, keep });
+  }
+  // 4. 备用（5h 快满）
+  if (secondary.length > 0) {
+    const result = pickTightPool(secondary, { keepKey: options.keepKey, keep });
+    const hadPrimary = enabled.some((row) => row.tier === 'primary');
+    return hadPrimary ? { picked: result.picked, why: 'secondaryFallback' } : result;
+  }
+  // 5. 兜底（前两档全部不可用或配额用满）
+  const hadHigherTier = enabled.some((row) => row.tier !== 'fallback');
+  if (fallbackRoomy.length > 0) {
+    const result = pickWithinTier(fallbackRoomy, { now, lastPickedKey, usageProfile, keepKey: options.keepKey, keep });
+    if (!hadHigherTier) return result;
+    return { picked: result.picked, why: result.picked.payAsYouGo ? 'paygFallback' : 'tierFallback' };
+  }
+  const result = pickTightPool(fallback, { keepKey: options.keepKey, keep });
+  if (!hadHigherTier) return result;
+  return { picked: result.picked, why: result.picked.payAsYouGo ? 'paygFallback' : 'tierFallback' };
+}
+
 export function pickModelGroupCandidate(
   route: ModelGroupRoute,
   facts: readonly ModelGroupCandidateFacts[],
@@ -357,19 +412,24 @@ export function pickModelGroupCandidate(
     const outerUsesHeadroom = route.strategy === 'headroom';
     const innerUsesHeadroom = candidate.via?.strategy === 'headroom';
     // 引用合并的供应商的那一行展开出来的成员(via)：同一行里按合并的供应商自己的选法挑，「余量最多」时要它自己的余量。
-    const headroom = outerUsesHeadroom || innerUsesHeadroom ? modelGroupHeadroom(fact?.windows ?? null, now) : null;
+    const usesHeadroom = outerUsesHeadroom || innerUsesHeadroom;
+    // A percentage is still displayable when the provider supplies no reset date for pace scoring.
+    const headroom = usesHeadroom || !state?.quota ? modelGroupHeadroom(fact?.windows ?? null, now) : null;
     const remaining = fact?.inner ? fact.inner.headroom : headroom?.left ?? null;
     const quota = headroom?.window ?? state?.quota ?? null;
     const running = typeof fact?.running === 'number' && Number.isFinite(fact.running) && fact.running > 0
       ? Math.floor(fact.running)
       : 0;
+    const payAsYouGo = fact?.payAsYouGo === true && quota === null && !fact?.inner;
+    const innerTier = candidate.tier ?? DEFAULT_MODEL_GROUP_TIER;
+    const outerTier = (candidate.via ?? candidate).tier ?? DEFAULT_MODEL_GROUP_TIER;
     return {
       candidate, index, key: modelGroupCandidateKey(candidate),
       noVision: anyVision && fact?.acceptsImage !== true,
       usable: !candidate.off && fact?.available === true && !(anyVision && fact?.acceptsImage !== true),
       // 内层(电脑组、几个账号)按它下一个会接任务的那一个判断；说明里写的额度窗口仍是读到的那一份。
       limited: fact?.inner ? fact.inner.limited : state?.limited ?? false,
-      limitedUntilMs: fact?.inner ? null : state?.resetAtMs ?? null,
+      limitedUntilMs: fact?.inner ? (fact.inner.limitedUntilMs ?? null) : state?.resetAtMs ?? null,
       tight: fact?.inner ? fact.inner.fiveHourTight : state?.fiveHourTight ?? false,
       urgency: fact?.inner ? fact.inner.urgency : state?.urgency ?? null,
       quota,
@@ -378,7 +438,10 @@ export function pickModelGroupCandidate(
       weight: modelGroupWeight(candidate.via ? candidate.via.weight : candidate.weight),
       group: candidate.via?.key ?? null,
       innerHeadroom: innerUsesHeadroom ? remaining : null,
-      payAsYouGo: fact?.payAsYouGo === true && quota === null && !fact?.inner,
+      payAsYouGo,
+      innerTier,
+      outerTier,
+      tier: outerTier,
       running,
     };
   });
@@ -387,6 +450,7 @@ export function pickModelGroupCandidate(
   // 「轮流」「按权重」在同一行里不另记位置与计数：轮流接着上一次采用的往下数，按权重退化成按权重最大的先用。
   const benched = new Set<number>();
   const innerWhy = new Map<string, ModelGroupTraceWhy>();
+  const groupRep = new Map<string, (typeof rows)[number]>();
   const groupSize = new Map<string, number>();
   const groups = new Map<string, (typeof rows)[number][]>();
   for (const row of rows) if (row.group) groups.set(row.group, [...(groups.get(row.group) ?? []), row]);
@@ -399,8 +463,10 @@ export function pickModelGroupCandidate(
     let winner = inReady[0];
     let reason: ModelGroupTraceWhy = strategy;
     if (strategy === 'expiring') {
-      const auto = pickAutoCandidate(inReady, inUsable, { now, lastPickedKey: options.lastPickedKey, usageProfile: options.usageProfile, keepKey: options.keepKey });
-      winner = auto.picked;
+      const innerReady = inReady.map((row) => ({ ...row, tier: row.innerTier }));
+      const innerEnabled = members.filter((row) => !row.candidate.off).map((row) => ({ ...row, tier: row.innerTier }));
+      const auto = pickAutoCandidate(innerReady, innerEnabled, { now, lastPickedKey: options.lastPickedKey, usageProfile: options.usageProfile, keepKey: options.keepKey });
+      winner = inReady.find((row) => row.index === auto.picked.index) ?? inReady[0];
       reason = auto.why;
     } else {
       const result = pickRouteMember(members.map((row) => {
@@ -421,12 +487,14 @@ export function pickModelGroupCandidate(
       if (result.plain) reason = 'order';
     }
     innerWhy.set(group, reason);
+    groupRep.set(group, winner);
     for (const row of members) if (row !== winner) benched.add(row.index);
   }
   /** 这条路由的选法眼里的一项：普通来源是它自己，合并的那一行是整行。 */
   const entryKey = (row: (typeof rows)[number]) => modelGroupCandidateRowKey(row.candidate);
   const lastRow = options.lastPickedKey ? rows.find((row) => row.key === options.lastPickedKey) : undefined;
   const outerLast = options.lastPickedRowKey ?? (lastRow ? entryKey(lastRow) : options.lastPickedKey ?? null);
+  const enabledOuter = rows.filter((row) => !row.candidate.off && !benched.has(row.index));
   const usable = rows.filter((row) => row.usable && !benched.has(row.index));
   const ready = usable.filter((row) => !row.limited);
   const current = options.keepKey ? rows.find((row) => row.key === options.keepKey) : undefined;
@@ -439,7 +507,7 @@ export function pickModelGroupCandidate(
   let strategyWhy: ModelGroupTraceWhy = route.strategy;
   if (ready.length > 0) {
     if (route.strategy === 'expiring') {
-      const auto = pickAutoCandidate(ready, usable, {
+      const auto = pickAutoCandidate(ready, enabledOuter, {
         now,
         lastPickedKey: ready.find((row) => entryKey(row) === outerLast)?.key,
         usageProfile: options.usageProfile,
@@ -504,9 +572,53 @@ export function pickModelGroupCandidate(
     if (fact?.available !== true) return { ...base, state: 'skipped', why: 'unavailable' };
     if (row.noVision) return { ...base, state: 'skipped', why: 'noVision' };
     if (row.limited) return { ...base, state: 'skipped', why: 'limited', limitedUntilMs: row.limitedUntilMs };
-    // 只有自动选法时，5 小时快满与按量付费兜底才是没选它的原因；别的选法下它只是没轮到。
-    if (row.tight && route.strategy === 'expiring' && ready.some((other) => !other.tight)) return { ...base, state: 'skipped', why: 'tight' };
-    if (row.payAsYouGo && route.strategy === 'expiring' && ready.some((other) => !other.payAsYouGo)) return { ...base, state: 'standby', why: 'paygReserve' };
+    // 只有自动选法时，5 小时快满与优先级档位保留才是没选它的原因；别的选法下它只是没轮到。
+    const isBenchedMember = !!row.group && benched.has(row.index);
+    const effectiveStrategy = isBenchedMember ? row.candidate.via!.strategy : route.strategy;
+    const reserveRank = (reason: ModelGroupTraceWhy): number => (
+      reason === 'paygReserve' || reason === 'tierReserve' ? 2
+        : reason === 'secondaryReserve' ? 1
+          : 0
+    );
+    const standbyReasonFor = (
+      entry: (typeof rows)[number],
+      peers: readonly (typeof rows)[number][],
+      tierOf: (item: (typeof rows)[number]) => ModelGroupTier,
+    ): { state: 'standby' | 'skipped'; why: ModelGroupTraceWhy } => {
+      const rowTier = tierOf(entry);
+      if (rowTier === 'fallback' && peers.some((other) => tierOf(other) !== 'fallback')) {
+        return { state: 'standby', why: entry.payAsYouGo ? 'paygReserve' : 'tierReserve' };
+      }
+      if (rowTier === 'secondary' && peers.some((other) => tierOf(other) === 'primary' && !other.tight)) {
+        return { state: 'standby', why: 'secondaryReserve' };
+      }
+      if (entry.tight && peers.some((other) => !other.tight && (rowTier === 'fallback' || tierOf(other) !== 'fallback'))) {
+        return { state: 'skipped', why: 'tight' };
+      }
+      if (rowTier === 'secondary' && peers.some((other) => tierOf(other) === 'primary')) {
+        return { state: 'standby', why: 'secondaryReserve' };
+      }
+      return { state: 'standby', why: 'standby' };
+    };
+    const innerOutcome = effectiveStrategy === 'expiring'
+      ? standbyReasonFor(
+        row,
+        isBenchedMember ? groups.get(row.group!)!.filter((other) => other.usable && !other.limited) : ready,
+        (entry) => (isBenchedMember ? entry.innerTier : entry.outerTier),
+      )
+      : { state: 'standby' as const, why: 'standby' as ModelGroupTraceWhy };
+    // 当合并供应商整行在外层被更高优先级挡住(备用/兜底)时，行内备选成员至少与代表同一保留档位，避免预览里排到代表前面。
+    if (isBenchedMember && innerOutcome.state === 'standby' && route.strategy === 'expiring') {
+      const rep = groupRep.get(row.group!);
+      if (rep && rep !== picked) {
+        const repOuter = standbyReasonFor(rep, ready, (entry) => entry.outerTier);
+        if (repOuter.state === 'standby' && reserveRank(repOuter.why) > reserveRank(innerOutcome.why)) {
+          const inheritedWhy: ModelGroupTraceWhy = repOuter.why === 'paygReserve' && !row.payAsYouGo ? 'tierReserve' : repOuter.why;
+          return { ...base, state: 'standby', why: inheritedWhy };
+        }
+      }
+    }
+    if (effectiveStrategy === 'expiring') return { ...base, ...innerOutcome };
     return { ...base, state: 'standby', why: 'standby' };
   });
   return {

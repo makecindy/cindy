@@ -227,6 +227,7 @@ export function registerOrcaTeamUiHandlers(registry: IpcHandlerRegistry, deps: O
           ? b.providerId.trim()
           : undefined,
       workerPermissionMode: b.workerPermissionMode,
+      ...(b.followsWorkerPermissionDefault === true ? { followsWorkerPermissionDefault: true as const } : {}),
       label: label.value,
       initialTask:
         typeof b.initialTask === 'string' && b.initialTask.length > 0 ? b.initialTask : undefined,

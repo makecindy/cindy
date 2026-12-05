@@ -1,0 +1,298 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { MachineSwitcherMenu } from '../MachineSwitcherMenu';
+import type { SwitcherDevice } from '@/features/device-link/switcherDevices';
+import type { MachineSelection } from '@/features/device-link/selectedMachineStore';
+import {
+  __resetDeviceIconStoreForTests,
+  recordKnownCloudDeviceIds,
+  setDeviceCustomIcon,
+} from '@/features/remote-device/deviceIconStore';
+import {
+  __resetDeviceStatusModalStoreForTests,
+  openDeviceStatusModal,
+} from '@/features/remote-device/deviceStatusModalStore';
+
+vi.mock('@/features/remote-device/deviceStatusModalStore', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('@/features/remote-device/deviceStatusModalStore')>();
+  return {
+    ...actual,
+    openDeviceStatusModal: vi.fn(actual.openDeviceStatusModal),
+  };
+});
+
+const mocks = vi.hoisted(() => ({
+  devices: [] as SwitcherDevice[],
+  directory: [] as Array<{
+    deviceId: string;
+    name: string;
+    platform: string;
+    online: boolean;
+    isSelf: boolean;
+    remoteControlEnabled: boolean;
+    controlEnabled: boolean;
+    remoteDesktopEnabled?: boolean;
+  }>,
+  selectedDeviceId: 'all' as MachineSelection,
+  select: vi.fn(),
+  toggle: vi.fn(),
+  navigateToView: vi.fn(),
+  openRemoteDesktop: vi.fn(async () => undefined),
+  toastError: vi.fn(),
+  toastWarning: vi.fn(),
+}));
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({ t: (key: string) => key }),
+}));
+
+vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
+  useDeviceLinkDeviceList: () => mocks.directory,
+}));
+
+vi.mock('@/features/device-link/useMachineSwitcher', () => ({
+  useMachineSwitcher: () => ({
+    devices: mocks.devices,
+    selectedDeviceId: mocks.selectedDeviceId,
+    select: mocks.select,
+    toggle: mocks.toggle,
+  }),
+  useRemoteSessionBootstrapLoading: () => false,
+}));
+
+vi.mock('@/hooks/useActiveMainView', () => ({
+  useActiveMainView: () => ({ navigateToView: mocks.navigateToView }),
+}));
+
+vi.mock('@/lib/toast', () => ({
+  toast: {
+    error: mocks.toastError,
+    warning: mocks.toastWarning,
+  },
+}));
+
+async function openMenu() {
+  render(
+    <MemoryRouter initialEntries={['/cc-agent/new']}>
+      <Routes>
+        <Route path="/cc-agent/new" element={<MachineSwitcherMenu />} />
+      </Routes>
+    </MemoryRouter>,
+  );
+  fireEvent.keyDown(screen.getByRole('button'), { key: 'Enter' });
+  return screen.findByRole('menu');
+}
+
+describe('MachineSwitcherMenu — 左侧勾选与右侧悬停远程桌面', () => {
+  beforeEach(() => {
+    mocks.devices = [
+      { deviceId: 'mac-studio', name: 'Dash的Mac Studio', status: 'connected', online: true },
+      { deviceId: 'macbook-offline', name: 'Offline MacBook', status: 'connecting', online: false },
+      { deviceId: 'headless-host', name: 'Silicon Valley Host', status: 'connected', online: true },
+      { deviceId: 'iphone', name: 'Dash iPhone', status: 'connected', online: true },
+      { deviceId: 'revoked-mac', name: 'Revoked Mac', status: 'rejected', online: true },
+    ];
+    mocks.directory = [
+      {
+        deviceId: 'mac-studio',
+        name: 'Dash的Mac Studio',
+        platform: 'darwin',
+        online: true,
+        isSelf: false,
+        remoteControlEnabled: true,
+        controlEnabled: true,
+        remoteDesktopEnabled: true,
+      },
+      {
+        deviceId: 'macbook-offline',
+        name: 'Offline MacBook',
+        platform: 'darwin',
+        online: false,
+        isSelf: false,
+        remoteControlEnabled: true,
+        controlEnabled: true,
+        remoteDesktopEnabled: true,
+      },
+      {
+        deviceId: 'headless-host',
+        name: 'Silicon Valley Host',
+        platform: 'linux',
+        online: true,
+        isSelf: false,
+        remoteControlEnabled: true,
+        controlEnabled: true,
+        remoteDesktopEnabled: false,
+      },
+      {
+        deviceId: 'iphone',
+        name: 'Dash iPhone',
+        platform: 'ios',
+        online: true,
+        isSelf: false,
+        remoteControlEnabled: true,
+        controlEnabled: true,
+      },
+      {
+        deviceId: 'revoked-mac',
+        name: 'Revoked Mac',
+        platform: 'darwin',
+        online: true,
+        isSelf: false,
+        remoteControlEnabled: true,
+        controlEnabled: true,
+        remoteDesktopEnabled: true,
+      },
+    ];
+    mocks.selectedDeviceId = ['mac-studio'];
+    Object.defineProperty(window, 'electronAPI', {
+      configurable: true,
+      value: { openRemoteDesktop: mocks.openRemoteDesktop },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    localStorage.clear();
+    __resetDeviceIconStoreForTests();
+    __resetDeviceStatusModalStoreForTests();
+    delete (window as { electronAPI?: unknown }).electronAPI;
+    vi.clearAllMocks();
+  });
+
+  it('底部不再渲染独立的「远程桌面」子菜单，点击底部入口直接打开设备弹窗面板，且勾选框位于左侧', async () => {
+    const menu = await openMenu();
+
+    // 底部只保留「管理设备」，不再有独立的「远程桌面」菜单项，也不再跳远程连接设置页。
+    expect(within(menu).queryByRole('menuitem', { name: 'remoteDesktop.title' })).toBeNull();
+    const manageItem = within(menu).getByRole('menuitem', {
+      name: 'ccAgent.sidebar.machineSwitcher.manageDevices',
+    });
+    expect(manageItem).toBeTruthy();
+
+    // 所有勾选槽都在各自行的最左侧（先于文本节点）。
+    const studioRow = within(menu).getByRole('menuitemcheckbox', { name: /Dash的Mac Studio/ });
+    const checkSlot = studioRow.querySelector('[data-machine-check-slot="true"]');
+    expect(checkSlot).not.toBeNull();
+    expect(studioRow.firstElementChild).toBe(checkSlot);
+    expect(checkSlot?.querySelector('.lucide-check')).not.toBeNull();
+    // 左侧勾选槽后渲染有意义的设备图标（默认 OS 平台图标，官方云主机用 Cindy 图标，可被自定义图标覆盖）。
+    expect(menu.querySelector('.lucide-monitor-smartphone')).toBeNull();
+    expect(studioRow.querySelector('[data-machine-device-icon="true"] svg')).not.toBeNull();
+
+    // 全部行不是具体设备，不渲染设备图标槽。
+    const allRow = within(menu).getByRole('menuitemcheckbox', {
+      name: /ccAgent\.sidebar\.machineSwitcher\.allMachines/,
+    });
+    expect(allRow.querySelector('[data-machine-device-icon="true"]')).toBeNull();
+
+    // 点击「管理设备」直接打开设备弹窗面板，而不是跳转设置页。
+    fireEvent.click(manageItem);
+    expect(openDeviceStatusModal).toHaveBeenCalledTimes(1);
+    expect(openDeviceStatusModal).toHaveBeenCalledWith({ tab: 'devices' });
+  });
+
+  it('官方云主机默认用 Cindy 图标，自定义预设图标会立即生效于下拉菜单', async () => {
+    recordKnownCloudDeviceIds(['headless-host']);
+    setDeviceCustomIcon('mac-studio', 'rocket');
+
+    const menu = await openMenu();
+
+    // 官方云主机渲染 CindyMark（含特征耳饰路径）
+    const cloudRow = within(menu).getByRole('menuitemcheckbox', { name: /Silicon Valley Host/ });
+    const cloudIcon = cloudRow.querySelector('[data-machine-device-icon="true"]');
+    expect(cloudIcon?.querySelectorAll('svg path').length).toBeGreaterThanOrEqual(2);
+
+    // 自定义为 rocket 预设的设备渲染 Lucide Rocket 图标
+    const studioRow = within(menu).getByRole('menuitemcheckbox', { name: /Dash的Mac Studio/ });
+    expect(
+      studioRow.querySelector('[data-machine-device-icon="true"] .lucide-rocket'),
+    ).not.toBeNull();
+  });
+
+  it('只在可用远程桌面电脑的右侧提供悬停出现的文字按钮，点击打开远程桌面且不切换勾选范围', async () => {
+    const menu = await openMenu();
+
+    const studioRow = within(menu).getByRole('menuitemcheckbox', { name: /Dash的Mac Studio/ });
+    const rdBtn = studioRow.querySelector<HTMLButtonElement>(
+      '[data-machine-remote-desktop="true"]',
+    );
+    expect(rdBtn).not.toBeNull();
+    expect(rdBtn?.className).toContain('invisible');
+    expect(rdBtn?.className).toContain('group-hover/machine-item:visible');
+    // 按钮上是短词，完整的「打开远程桌面」留给提示和读屏。
+    expect(rdBtn?.textContent?.trim()).toBe('remoteDesktop.shortcut.label');
+    expect(rdBtn?.getAttribute('aria-label')).toBe('remoteDesktop.shortcut.open: Dash的Mac Studio');
+    expect(rdBtn?.querySelector('.lucide-monitor')).not.toBeNull();
+
+    // 本机 / 全部 / 离线 / 显式禁用远程桌面 / 移动端 / 被拒设备不显示右侧远程桌面按钮。
+    for (const label of [
+      'ccAgent.sidebar.machineSwitcher.allMachines',
+      'ccAgent.sidebar.machineSwitcher.localMachine',
+      'Offline MacBook',
+      'Silicon Valley Host',
+      'Dash iPhone',
+      'Revoked Mac',
+    ]) {
+      const row = within(menu).getByRole('menuitemcheckbox', { name: new RegExp(label) });
+      expect(row.querySelector('[data-machine-remote-desktop="true"]')).toBeNull();
+    }
+
+    // 点击「远程桌面」按钮：调用 openRemoteDesktop、关闭菜单，且不触发设备切换/多选。
+    fireEvent.pointerDown(rdBtn!);
+    fireEvent.pointerUp(rdBtn!);
+    fireEvent.click(rdBtn!);
+
+    expect(mocks.openRemoteDesktop).toHaveBeenCalledTimes(1);
+    expect(mocks.openRemoteDesktop).toHaveBeenCalledWith({
+      deviceId: 'mac-studio',
+      name: 'Dash的Mac Studio',
+    });
+    expect(mocks.select).not.toHaveBeenCalled();
+    expect(mocks.toggle).not.toHaveBeenCalled();
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('方向键可进入和退出「桌面」按钮，回车打开远程桌面且不切换设备', async () => {
+    const user = userEvent.setup();
+    const menu = await openMenu();
+    const studioRow = within(menu).getByRole('menuitemcheckbox', { name: /Dash的Mac Studio/ });
+    const desktopButton = studioRow.querySelector('[data-machine-remote-desktop="true"]');
+    act(() => studioRow.focus());
+
+    await user.keyboard('{ArrowRight}');
+    expect(document.activeElement).toBe(desktopButton);
+    await user.keyboard('{ArrowLeft}');
+    expect(document.activeElement).toBe(studioRow);
+    await user.keyboard('{ArrowRight}{Enter}');
+
+    expect(mocks.openRemoteDesktop).toHaveBeenCalledExactlyOnceWith({
+      deviceId: 'mac-studio',
+      name: 'Dash的Mac Studio',
+    });
+    expect(mocks.select).not.toHaveBeenCalled();
+    expect(mocks.toggle).not.toHaveBeenCalled();
+    expect(screen.queryByRole('menu')).toBeNull();
+  });
+
+  it('左侧勾选框点击仍可多选 / 取消勾选，且菜单保持打开', async () => {
+    const menu = await openMenu();
+    const studioRow = within(menu).getByRole('menuitemcheckbox', { name: /Dash的Mac Studio/ });
+    const deselectTarget = studioRow.querySelector<HTMLElement>(
+      '[title="ccAgent.sidebar.machineSwitcher.deselect"]',
+    );
+    expect(deselectTarget).not.toBeNull();
+
+    fireEvent.pointerDown(deselectTarget!);
+    fireEvent.pointerUp(deselectTarget!);
+    fireEvent.click(deselectTarget!);
+
+    expect(mocks.toggle).toHaveBeenCalledWith('mac-studio');
+    expect(mocks.select).not.toHaveBeenCalled();
+    expect(screen.getByRole('menu')).toBeTruthy();
+  });
+});

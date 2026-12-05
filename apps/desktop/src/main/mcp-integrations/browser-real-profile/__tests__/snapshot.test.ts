@@ -210,6 +210,28 @@ describe('copied browser identity isolation', () => {
 });
 
 describe('snapshotRealProfile', () => {
+  it('refuses publication and discards only the snapshot that still owns its copied files', async () => {
+    const root = makeTempDir();
+    const source = seedSource(root);
+    const destDir = realProfileDestDir(path.join(root, 'runtime'));
+    const cookies = path.join(destDir, 'Default', 'Cookies');
+    const options = { source, destDir, platform: 'darwin' as const };
+    const error = new Error('PROFILE_HELD');
+    await expect(snapshotRealProfile({ ...options, assertBeforePublish: () => { throw error; } })).rejects.toBe(error);
+    expect(fs.existsSync(cookies)).toBe(false);
+    expect(leftoverStagingNames(destDir)).toEqual([]);
+
+    const older = await snapshotRealProfile({ ...options, assertBeforePublish: () => {} });
+    const newer = await snapshotRealProfile({ ...options, assertBeforePublish: () => {} });
+    const unrelatedCache = path.join(destDir, 'unrelated-cache');
+    fs.writeFileSync(unrelatedCache, 'keep');
+    older.discard?.();
+    expect(readSqlite(cookies, 'cookies')).toBe('session-cookie');
+    newer.discard?.();
+    expect(fs.existsSync(cookies)).toBe(false);
+    expect(fs.readFileSync(unrelatedCache, 'utf8')).toBe('keep');
+  });
+
   // Regression: a copied Google cookie jar plus Chrome identity metadata can
   // activate DICE without matching refresh tokens, causing a network logout.
   // The public snapshot must preserve website cookies/autofill while excluding

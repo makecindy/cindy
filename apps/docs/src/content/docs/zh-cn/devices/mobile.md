@@ -1,0 +1,24 @@
+---
+title: "用手机连接电脑"
+description: "扫码登录，在手机上找到电脑并继续任务。"
+sidebar:
+  order: 1
+sources:
+  - "apps/desktop/src/renderer/components/sidebar/MobileDownloadDialog.tsx"
+  - "apps/desktop/src/renderer/components/sidebar/useQrLoginHandoff.ts"
+  - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
+  - "apps/mobile/src/auth/**"
+  - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/session/HomeSurface.tsx"
+verified: 2026-12-02
+verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92
+---
+
+1. 在电脑上登录 Cindy。点左侧栏底部头像旁的手机图标 **下载 Cindy 移动端**，打开 **远程控制 Cindy**。
+2. 在手机上安装与电脑同一版本的 Cindy。电脑显示「用 Cindy App 扫码」时，用手机上的 Cindy 扫码，在电脑上核对设备名称并点 **允许**。码过期可点 **刷新**。如果显示的是下载码，安装后在手机上登录和电脑相同的账号。
+3. 在电脑弹窗底部查看 **允许同账号设备控制本机**。如果显示 **去开启**，点击进入远程连接设置，启用该权限。
+4. 保持电脑在线、Cindy 运行。在手机的设备列表选这台电脑，打开一个已有任务，发一条消息。电脑端同一任务中出现这条消息，即已连通。
+
+手机找不到电脑时，先比对两端的账号、国际版或中国版，再检查电脑是否休眠。想看见电脑屏幕？继续[开启远程桌面](/docs/zh-cn/devices/remote-desktop/)。
+
+在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。

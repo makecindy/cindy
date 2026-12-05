@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { defineConfig } from "@terrazzo/cli";
@@ -193,50 +193,54 @@ export async function buildProductionFiles(root = findRepoRoot()) {
             ]),
           );
           const docPath = "docs/design-rules/DESIGN.md";
-          let doc = readFileSync(join(root, docPath), "utf8");
-          const docRegion = (name: string, body: string) => {
-            doc = replaceRegion(doc, name, body, "markdown");
-          };
-          docRegion(
-            "semantic-colors",
-            "| Category | Slot | Classic Light | Classic Dark | Primary use |\n| --- | --- | --- | --- | --- |\n" +
-              bindings.documentation.semanticColors
-                .map((row) => {
-                  const modes = bindings.defaults[row.id];
-                  return `| ${row.category} | \`--${row.id}\` | \`${formatToken(modes.light!, tokens, source)}\` | \`${formatToken(modes.dark!, tokens, source)}\` | ${row.use} |`;
-                })
-                .join("\n"),
-          );
-          const loginDocPath = "docs/design-rules/login-flow.md";
-          outputFile(
-            loginDocPath,
-            replaceRegion(
-              readFileSync(join(root, loginDocPath), "utf8"),
-              "login-colors",
-              "| token | light | dark | 核验源 |\n| --- | --- | --- | --- |\n" +
-                bindings.documentation.loginColors
+          if (existsSync(join(root, docPath))) {
+            let doc = readFileSync(join(root, docPath), "utf8");
+            const docRegion = (name: string, body: string) => {
+              doc = replaceRegion(doc, name, body, "markdown");
+            };
+            docRegion(
+              "semantic-colors",
+              "| Category | Slot | Classic Light | Classic Dark | Primary use |\n| --- | --- | --- | --- | --- |\n" +
+                bindings.documentation.semanticColors
                   .map((row) => {
-                    const values = (mode: "light" | "dark") =>
-                      row.ids
-                        .map(
-                          (id) =>
-                            `\`${formatToken(bindings.defaults[id][mode]!, tokens, source)}\``,
-                        )
-                        .join(" / ");
-                    return `| ${row.label} | ${values("light")} | ${values("dark")} | ${row.use} |`;
+                    const modes = bindings.defaults[row.id];
+                    return `| ${row.category} | \`--${row.id}\` | \`${formatToken(modes.light!, tokens, source)}\` | \`${formatToken(modes.dark!, tokens, source)}\` | ${row.use} |`;
                   })
                   .join("\n"),
-              "markdown",
-            ),
-          );
-          const sizes = Object.values(f.numeric).map((id) =>
-            Number.parseFloat(formatToken(id, tokens, source)),
-          );
-          docRegion(
-            "numeric-type",
-            `- **UI 段:{${sizes.filter((n) => n <= 16).join(", ")}}px;标题 / 内容段:{${sizes.filter((n) => n > 16).join(", ")}}px。** 下限 10px —— 9px 及以下禁止(再小就不是文字是纹理)。`,
-          );
-          outputFile(docPath, doc);
+            );
+            const sizes = Object.values(f.numeric).map((id) =>
+              Number.parseFloat(formatToken(id, tokens, source)),
+            );
+            docRegion(
+              "numeric-type",
+              `- **UI 段:{${sizes.filter((n) => n <= 16).join(", ")}}px;标题 / 内容段:{${sizes.filter((n) => n > 16).join(", ")}}px。** 下限 10px —— 9px 及以下禁止(再小就不是文字是纹理)。`,
+            );
+            outputFile(docPath, doc);
+          }
+          const loginDocPath = "docs/design-rules/login-flow.md";
+          if (existsSync(join(root, loginDocPath))) {
+            outputFile(
+              loginDocPath,
+              replaceRegion(
+                readFileSync(join(root, loginDocPath), "utf8"),
+                "login-colors",
+                "| token | light | dark | 核验源 |\n| --- | --- | --- | --- |\n" +
+                  bindings.documentation.loginColors
+                    .map((row) => {
+                      const values = (mode: "light" | "dark") =>
+                        row.ids
+                          .map(
+                            (id) =>
+                              `\`${formatToken(bindings.defaults[id][mode]!, tokens, source)}\``,
+                          )
+                          .join(" / ");
+                      return `| ${row.label} | ${values("light")} | ${values("dark")} | ${row.use} |`;
+                    })
+                    .join("\n"),
+                "markdown",
+              ),
+            );
+          }
           const path = "apps/desktop/src/renderer/themes/colors.ts";
           outputFile(
             path,

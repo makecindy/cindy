@@ -49,6 +49,7 @@ vi.mock('@/lib/makerChatStore', () => ({
         storeMock.listeners.delete(listener);
       };
     },
+    getLastGroupTaskReply: () => undefined,
     getRunningSnapshot: () => storeMock.snapshot,
     hasSessionTerminalError: (sessionId: string) => storeMock.terminalErrorSessions.has(sessionId),
     hasSessionRecoveryPending: (sessionId: string) => storeMock.recoverySessions.has(sessionId),

@@ -3,8 +3,14 @@ import type { AgentEvent, Session } from '@cindy/maker-core';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 import { bindUsageBroadcastPorts } from '../../../desktop/src/main/usageBroadcastPorts.ts';
 import { bindTurnUsagePorts } from '../../../desktop/src/main/maker-ipc/turnUsagePorts.ts';
-import { recordSessionTurnSpend, recordSessionTurnTokens } from '../../../desktop/src/main/sessionSpendBroadcasterCore.ts';
 import {
+  broadcastSessionSpend,
+  broadcastSessionTokens,
+  recordSessionTurnSpend,
+  recordSessionTurnTokens,
+} from '../../../desktop/src/main/sessionSpendBroadcasterCore.ts';
+import {
+  broadcastTurnCostPayload,
   codexUsageToTokens,
   piUsageToTokens,
   recordSchedulerTurnCost,
@@ -12,7 +18,10 @@ import {
   recordTurnUsageOnMessage,
   type TurnCostDeps,
 } from '../../../desktop/src/main/turnCostBroadcasterCore.ts';
-import { recordModelMismatchOnMessage } from '../../../desktop/src/main/modelMismatchBroadcasterCore.ts';
+import {
+  broadcastModelMismatchPayload,
+  recordModelMismatchOnMessage,
+} from '../../../desktop/src/main/modelMismatchBroadcasterCore.ts';
 import { recordCodexTurnUsage, recordModelTurnUsage, recordTurnSpend } from '../../../desktop/src/main/usageBroadcasterCore.ts';
 import { recordSessionAcpTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionAcpTurnUsageCore.ts';
 import { recordSessionClaudeTurnUsage } from '../../../desktop/src/main/maker-ipc/sessionClaudeTurnUsageCore.ts';
@@ -79,6 +88,18 @@ interface RecordingContext {
   history: HistoryQueue;
 }
 
+export interface HostUsageQuotaRefreshers {
+  triggerClaudeAccountUsageRefresh?: (force?: boolean) => Promise<void>;
+  triggerClaudeSubscriptionUsageRefresh?: (
+    providerId?: string,
+    options?: { source?: 'turn' | 'poll' | 'manual' },
+  ) => void;
+  triggerXaiSubscriptionUsageRefresh?: (
+    providerId?: string,
+    options?: { source?: 'turn' | 'poll' | 'manual' },
+  ) => void;
+}
+
 export interface HostUsageRecordingOptions {
   pricing: Pick<HostUsagePricing, 'getGatewayModelPricing' | 'getGatewayModelPricingForModel' | 'getGatewayAccountCurrency'>;
   isOpenAiSubscriptionProviderId(providerId?: string | null): boolean;
@@ -90,6 +111,8 @@ export interface HostUsageRecordingOptions {
   isProfileHeld(): boolean;
   /** The owner database now (main.ts: getCurrentDbClientSnapshot). */
   getOwner?: () => CurrentDbClientSnapshot | null;
+  /** Forward broadcaster window sends (`usage:*`) to attached local Desktop clients over `/events`. */
+  onUsagePush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
 }
 
 export function createHostUsageRecording(options: HostUsageRecordingOptions) {
@@ -98,6 +121,7 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
   let accepting = true;
   const tracked = new Set<Promise<unknown>>();
   let retryDeferred = false;
+  let quotaRefreshers: HostUsageQuotaRefreshers = {};
 
   /** Whether a write port may run now: inside a task context, for the current owner, before drain. */
   function writeAllowed(port: string): RecordingContext | null {
@@ -138,9 +162,8 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
       ? applyScheduleRunCostMetaChange(previous, next) : Promise.resolve()),
     readPriorUserRoundCost: (sessionId, clientId) => readPriorUserRoundCost(sessionId, clientId, current.owner.client),
     enqueue: (label, fn) => current.history.enqueueDurableWrite(label, fn),
-    // Phase 1 pushes no usage (release table row 13, 3f; §二).
-    broadcast() {},
-    broadcastWithOwnerScope() {},
+    broadcast: payload => broadcastTurnCostPayload(payload, null),
+    broadcastWithOwnerScope: (payload, ownerScope) => broadcastTurnCostPayload(payload, ownerScope),
   });
   /** A message write port: the task in context, its owner, its queue; dropped (resolving `dropped`) otherwise. */
   const messageWrite = <A, R>(port: string, write: (args: A, current: RecordingContext) => Promise<R>, dropped: R) =>
@@ -149,8 +172,19 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
       return current ? track(write(args, current)) : Promise.resolve(dropped);
     };
 
+  const syntheticUsageWindows = options.onUsagePush
+    ? [{
+        isDestroyed: () => false,
+        webContents: {
+          send: (channel: string, payload?: unknown, ownerStamp?: unknown) => {
+            options.onUsagePush!(channel, payload, ownerStamp);
+          },
+        },
+      }]
+    : [];
   bindUsageBroadcastPorts({
-    getAllWindows: () => [],
+    getAllWindows: () => syntheticUsageWindows,
+    isTrustedAppRendererWindow: () => Boolean(options.onUsagePush),
     getGatewayModelPricing: () => options.pricing.getGatewayModelPricing(),
   });
   bindTurnUsagePorts({
@@ -172,7 +206,8 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
       (args: Parameters<typeof recordModelMismatchOnMessage>[0], current) => recordModelMismatchOnMessage(args, {
         patchAgentMeta: async (sessionId, clientId, patch) => (await turnCostDeps(current).patchAgentMeta(sessionId, clientId, patch)) !== null,
         enqueue: (label, fn) => current.history.enqueueDurableWrite(label, fn),
-        broadcast() {},
+        broadcast: payload => broadcastModelMismatchPayload(payload, null),
+        broadcastWithOwnerScope: (payload, ownerScope) => broadcastModelMismatchPayload(payload, ownerScope),
       }), undefined),
     // The day's Codex token snapshot is process memory the desktop pushes to its windows; no database write.
     recordCodexTurnUsage: usage => { if (writeAllowed('recordCodexTurnUsage')) recordCodexTurnUsage(usage); },
@@ -183,18 +218,24 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
     codexUsageToTokens,
     piUsageToTokens,
     getModelPriceQuote,
-    // Pushes: none in phase 1 (release table row 13, 3f).
-    broadcastSessionSpend: () => {},
-    broadcastSessionTokens: () => {},
+    // Forward session spend/token pushes to remote controllers through the device-link tap.
+    broadcastSessionSpend,
+    broadcastSessionTokens,
     rebroadcastTodaySpend: async () => {},
     rebroadcastCodexTodayUsage: () => {},
     broadcastSchedulerChanged: () => {},
-    // No request on the recording path in phase 1 (desktop-module-setters.ts).
-    triggerClaudeAccountUsageRefresh: async () => {},
-    triggerClaudeSubscriptionUsageRefresh: () => {},
+    // Delegate turn-end quota refreshes to the Host quota readers bound by main.ts.
+    triggerClaudeAccountUsageRefresh: (force) =>
+      quotaRefreshers.triggerClaudeAccountUsageRefresh?.(force) ?? Promise.resolve(),
+    triggerClaudeSubscriptionUsageRefresh: (providerId, opts) => {
+      quotaRefreshers.triggerClaudeSubscriptionUsageRefresh?.(providerId, opts);
+    },
     triggerCodexAccountUsageRefresh: () => {},
-    triggerXaiSubscriptionUsageRefresh: () => {},
+    triggerXaiSubscriptionUsageRefresh: (providerId, opts) => {
+      quotaRefreshers.triggerXaiSubscriptionUsageRefresh?.(providerId, opts);
+    },
     recordProviderAccountActivity: () => {},
+    recordSubscriptionCapacityTurn: () => false,
   });
 
   // The desktop's per-task usage tables (register.ts :4229–4284, :4802–4804), cleared on close (:6064–6070).
@@ -328,6 +369,9 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
       claudeOutputLagTimingGuard.clear(sessionId);
       inTurn.delete(sessionId);
     },
+
+    /** Bind Host quota readers so turn-end refreshes and activity tracking fire after usage recording. */
+    bindQuotaRefreshers(next: HostUsageQuotaRefreshers): void { quotaRefreshers = next; },
 
     /** Pending Pi receipts once prices are ready (bootstrap-electron.ts :10384) or the profile is released. */
     retryPending,

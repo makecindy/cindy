@@ -3,7 +3,7 @@ import { Image, StyleSheet, View } from 'react-native';
 import type { RemoteResourceAvatar } from '@cindy/device-link';
 import { Text } from '@/components/AppText';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { resolveMobileRemoteMedia, type MobileRemoteMediaPresignResult } from '@/session/remoteMedia';
 import { DEVICE_LINK_API_BASE_URL, getActiveMobileSessionRealm } from '@/config/env';
@@ -21,7 +21,7 @@ const presets: Record<string, number> = {
 export function RemoteCompanionAvatar({ avatar, imageUrl, deviceId, name, online, size = 40, framed = false }: { avatar?: RemoteResourceAvatar; imageUrl?: string | null; deviceId: string; name: string; online: boolean; size?: number; framed?: boolean }) {
   const { colors } = useTheme();
   const auth = useAuth();
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const value = avatar?.value || '';
   const realm = getActiveMobileSessionRealm();
   const owner = JSON.stringify([realm, auth.user?.id ?? '']);

@@ -16,8 +16,12 @@ import {
   CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS,
   CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS,
   CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS,
+  decideChannelFallbackRecovery,
   decideChannelOverloadRecovery,
+  extractChannelTurnErrorSignals,
   formatChannelOverloadSwitchNotice,
+  formatChannelRecoveryNotice,
+  isChannelFallbackCandidateError,
   isChannelOverloadError,
   isChannelOverloadRetryable,
 } from '../overloadAutoRetry';
@@ -198,7 +202,7 @@ describe('overloadAutoRetry decision matrix', () => {
     ).toMatchObject({ action: 'retry-same-source', attempt: 4, maxAttempts: 4 });
   });
 
-  it('formats Smart Routing overload switch notice with shared 12-locale key', () => {
+  it('shows same-source retries, pending switches and confirmed destinations', () => {
     setMainLocale('zh-CN');
     expect(
       formatChannelOverloadSwitchNotice({
@@ -206,6 +210,14 @@ describe('overloadAutoRetry decision matrix', () => {
         to: 'claude-opus-5-5 · Claude',
       }),
     ).toBe('gpt-6.2-astra · OpenAI-Codex 的服务繁忙，已换到 claude-opus-5-5 · Claude 继续');
+    expect(formatChannelOverloadSwitchNotice({ from: 'Model A', to: 'Model A' })).toBe('已切换到其他来源');
+    const err = { errorStatus: 503, message: 'gateway error' };
+    const input = { errorData: err, modelGroupAutoSwitch: true, hasOutput: false,
+      hadInTurnOverloadRetry: false, canSwitchAccount: false };
+    const retry = decideChannelFallbackRecovery({ ...input, sameSourceAttempt: 0 });
+    const switching = decideChannelFallbackRecovery({ ...input, sameSourceAttempt: 2 });
+    expect(retry.action !== 'stop' && formatChannelRecoveryNotice(retry, err)).toBe('正在重试当前来源 · 1/2');
+    expect(switching.action !== 'stop' && formatChannelRecoveryNotice(switching, err)).toBe('正在尝试其他来源…');
   });
 });
 
@@ -254,6 +266,7 @@ describe('createChannelModelGroupOverloadFallback', () => {
         retryClientId: 'user-msg-1',
       },
       'overload',
+      'user-msg-1',
     );
     expect(rebuilds.has(fakeSession)).toBe(false);
   });
@@ -299,5 +312,245 @@ describe('createChannelModelGroupOverloadFallback', () => {
     });
     expect(result).toEqual({ outcome: 'superseded' });
     expect(maybeApply).not.toHaveBeenCalled();
+  });
+
+  // 依据：docs/product-rules/model-groups.md §4.1、§4.5、§6.2 及 telegram-bot-parity.md。
+  // 覆盖缺口：此前渠道层仅覆盖过载（overload），未覆盖额度/欠费/鉴权/供应商组耗尽/瞬态 503/首派被拒及伙伴静态备用链。
+  // 最小失败输入：429 usageLimit、401/402/403、503 瞬态、provider-rejected-before-dispatch、UPSTREAM_OVERLOADED、伙伴静态链。Tier: unit。
+  it('routes non-overload Smart Routing and companion failures via decideChannelFallbackRecovery and channelModelGroupFallback', async () => {
+    expect(extractChannelTurnErrorSignals(new Error('401: invalid api key'))).toMatchObject({
+      errorStatus: 401,
+      message: '401: invalid api key',
+    });
+    expect(isChannelFallbackCandidateError({ reason: 'UPSTREAM_OVERLOADED', message: 'busy' })).toBe(false);
+    expect(isChannelFallbackCandidateError({ errorStatus: 400, message: 'prompt too long' })).toBe(false);
+    expect(isChannelFallbackCandidateError({ errorStatus: 429, usageLimit: true, message: 'quota exceeded' })).toBe(true);
+
+    expect(decideChannelFallbackRecovery({
+      errorData: { errorStatus: 429, usageLimit: true, message: '[REMOTE_AGENT_GROUP_USAGE_LIMIT] exhausted' },
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      accountUnavailable: true,
+      providerGroupExhausted: true,
+      cause: 'usage-limit',
+    });
+
+    // 503 瞬态故障先同源重试 2 次再换源
+    expect(decideChannelFallbackRecovery({
+      errorData: { errorStatus: 503, message: 'service unavailable' },
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      random: () => 0.5,
+    })).toMatchObject({ action: 'retry-same-source', attempt: 1, maxAttempts: 2 });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: { errorStatus: 503, message: 'service unavailable' },
+      sameSourceAttempt: 2,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+    })).toMatchObject({ action: 'switch-model-group', accountUnavailable: false });
+
+    // Claude rate_limit_event 携带 usageResetAt 时，即使正文只是 "Rate limit reached" 也应归为 connection/usage-limit 立即换源
+    expect(decideChannelFallbackRecovery({
+      errorData: {
+        sdkError: 'rate_limit',
+        errorStatus: 429,
+        usageLimit: true,
+        usageResetAt: 1_800_000_000_000,
+        message: 'Rate limit reached',
+      },
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      accountUnavailable: true,
+      cause: 'usage-limit',
+      forceContinuation: false,
+    });
+
+    // 已受理 continuation-only 中断（即使零可见产出）必须强制 forceContinuation=true，禁止重放原用户消息
+    for (const reason of ['turn_no_event_timeout', 'upstream_response_idle_timeout', 'acp-agent-exited', 'remote_agent_lost']) {
+      const decision = decideChannelFallbackRecovery({
+        errorData: { reason, message: 'stalled after accept' },
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: false,
+        modelGroupAutoSwitch: true,
+      });
+      expect(decision.action).not.toBe('stop');
+      if (decision.action !== 'stop') {
+        expect(decision.forceContinuation).toBe(true);
+      }
+    }
+
+    // 接受状态未知的 TurnDispatchUnconfirmedError 严禁盲目重放（避免重复副作用）
+    const unconfirmedErr = Object.assign(new Error('Pi prompt acceptance timed out'), {
+      name: 'TurnDispatchUnconfirmedError',
+      code: 'TURN_DISPATCH_UNCONFIRMED',
+    });
+    expect(isChannelFallbackCandidateError(unconfirmedErr)).toBe(false);
+    expect(decideChannelFallbackRecovery({
+      errorData: unconfirmedErr,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: true,
+      botFallback: true,
+      fromStartupFailure: true,
+    })).toEqual({ action: 'stop' });
+
+    // 未绑智能路由但为伙伴任务：允许通过 allowBotFallback 回落静态备用链
+    expect(decideChannelFallbackRecovery({
+      errorData: { errorStatus: 401, message: 'invalid api key' },
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: false,
+      botFallback: true,
+    })).toMatchObject({
+      action: 'switch-model-group',
+      allowBotFallback: true,
+      cause: 'auth',
+    });
+
+    const maybeApply = vi.fn(async () => ({ session: null, outcome: 'switched' as const }));
+    const runFallback = createChannelModelGroupOverloadFallback({
+      canUseModelGroupOverloadFallback: async () => false,
+      canUseBotFallback: async () => true,
+      isSessionBusy: () => false,
+      maybeApplySessionRuntimeFallback: maybeApply,
+      pendingSessionRuntimeFallbackRebuilds: new Map(),
+      log: { warn: vi.fn() },
+    });
+    expect(await runFallback('bot-sess', {
+      hasImages: false,
+      allowBotFallback: true,
+      fallbackReason: 'auth',
+      retryClientId: 'bot-msg-anchor-1',
+    })).toEqual({ outcome: 'switched' });
+    expect(maybeApply).toHaveBeenCalledWith(
+      'bot-sess',
+      1,
+      expect.any(Number),
+      true,
+      expect.any(Function),
+      undefined,
+      'auth',
+      'bot-msg-anchor-1',
+    );
+  });
+
+  // 依据：真实事故任务 a27a0f86（Slack Hook 任务在 Antigravity 撞 Third-party quota reached，
+  // 同池仍有健康兄弟账号但未绑智能路由）。
+  // 覆盖缺口：此前 decideChannelFallbackRecovery 仅在过载路径使用 canSwitchAccount，
+  // 非过载账号限额 / 计费耗尽在 modelGroupAutoSwitch=false 时直接 stop。
+  // 最小失败输入：acp-request-failed + Third-party quota reached、acp-usage-limit、billing_error、
+  // REMOTE_AGENT_GROUP_USAGE_LIMIT、HTTP 400、fromStartupFailure。Tier: unit。
+  it('switches sibling pool account on non-overload usage limit when Smart Routing auto-switch is off', () => {
+    const thirdPartyQuota = {
+      reason: 'acp-request-failed',
+      message: 'ACP session/prompt failed (-32603): Third-party quota reached. Please switch to Gemini models or upgrade your subscription to increase your limits. Resets in 4h7m52s.',
+    };
+
+    // 普通多账号池（即使全局 interruptedTurnsResume 关闭）：同池有健康兄弟账号时走短延迟换号重试。
+    const unbindLocal = bindImRuntimeFixture({ interruptedTurnsResume: () => false });
+    try {
+      expect(decideChannelFallbackRecovery({
+        errorData: thirdPartyQuota,
+        sameSourceAttempt: 0,
+        hasOutput: true,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: true,
+        modelGroupAutoSwitch: false,
+      })).toEqual({
+        action: 'retry-same-source',
+        attempt: 1,
+        maxAttempts: CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS,
+        delayMs: CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS,
+        forceContinuation: true,
+        requireAccountSwitch: true,
+      });
+
+      expect(decideChannelFallbackRecovery({
+        errorData: { sdkError: 'billing_error', message: 'credit balance too low' },
+        sameSourceAttempt: 0,
+        hasOutput: false,
+        hadInTurnOverloadRetry: false,
+        canSwitchAccount: true,
+        modelGroupAutoSwitch: false,
+      })).toEqual({
+        action: 'retry-same-source',
+        attempt: 1,
+        maxAttempts: CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS,
+        delayMs: CHANNEL_OVERLOAD_ACCOUNT_SWITCH_DELAY_MS,
+        forceContinuation: false,
+        requireAccountSwitch: true,
+      });
+    } finally {
+      unbindLocal();
+    }
+
+    // 同池无可切账号、整组耗尽、非法请求 400、首派启动失败、以及达到重试上限时均不得触发同池重试。
+    expect(decideChannelFallbackRecovery({
+      errorData: thirdPartyQuota,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: false,
+      modelGroupAutoSwitch: false,
+    })).toEqual({ action: 'stop' });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: { errorStatus: 429, usageLimit: true, message: '[REMOTE_AGENT_GROUP_USAGE_LIMIT] exhausted' },
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: false,
+    })).toEqual({ action: 'stop' });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: { errorStatus: 400, message: 'invalid_request: quota parameter invalid' },
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: false,
+    })).toEqual({ action: 'stop' });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: thirdPartyQuota,
+      sameSourceAttempt: 0,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: false,
+      fromStartupFailure: true,
+    })).toEqual({ action: 'stop' });
+
+    expect(decideChannelFallbackRecovery({
+      errorData: thirdPartyQuota,
+      sameSourceAttempt: CHANNEL_OVERLOAD_RETRY_MAX_ATTEMPTS,
+      hasOutput: false,
+      hadInTurnOverloadRetry: false,
+      canSwitchAccount: true,
+      modelGroupAutoSwitch: false,
+    })).toEqual({ action: 'stop' });
   });
 });

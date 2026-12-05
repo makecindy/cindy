@@ -91,8 +91,8 @@ export function SharedTaskListContent({ width, height, active, children, onDock,
     context?.publish({ owner, width, height, active, children, onDock, navigation, route, actionNavigation, handleHref });
   }, [context, owner, focused, retainPresentation, width, height, active, children, onDock, navigation, route, actionNavigation, handleHref]);
   useLayoutEffect(() => {
-    if (!focused) context?.release(owner);
+    if (!focused && !retainPresentation) context?.release(owner);
     return () => context?.release(owner);
-  }, [context, owner, focused]);
+  }, [context, owner, focused, retainPresentation]);
   return null;
 }

@@ -226,6 +226,24 @@ export function InlineQueueSection({
                 />
               ) : null}
             </View>
+          ) : projection.networkRecoveryWait ? (
+            <View style={styles.errorActions} testID="queue.inline.networkRecoveryWait">
+              <Text style={styles.disabledHint}>
+                {projection.networkRecoveryWait.reason === 'remote-device'
+                  ? t('message.queue.networkRecoveryRemoteDeviceAutoContinue')
+                  : t('message.queue.networkRecoveryAutoContinue')}
+              </Text>
+              {onCancelUsageLimitWait ? (
+                <ActionPill
+                  busy={busy}
+                  disabled={!!errorDisabledReason}
+                  disabledReason={errorDisabledReason}
+                  label={t('message.queue.usageLimitAutoContinueCancel')}
+                  onPress={onCancelUsageLimitWait}
+                  testID="queue.inline.cancelNetworkRecoveryWaitButton"
+                />
+              ) : null}
+            </View>
           ) : null}
         </ErrorNotice>
       ) : null}

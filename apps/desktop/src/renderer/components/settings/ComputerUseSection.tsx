@@ -225,7 +225,11 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     'browser detection',
     useCallback(() => window.electronAPI.maker.browser.status(), []),
   );
-  const availability = availabilityRead.value;
+  const {
+    value: availability,
+    retry: retryAvailability,
+    refresh: refreshAvailability,
+  } = availabilityRead;
   const [androidStatus, setAndroidStatus] = useState<AndroidStatusSummary | null>(null);
   const [androidConfig, setAndroidConfig] = useState<AndroidAutomationConfigState | null>(null);
   const [androidAdbPathDraft, setAndroidAdbPathDraft] = useState('');
@@ -467,6 +471,32 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   );
   const { value: backendConfig, setValue: setBackendConfig } = backendRead;
   const browserBackendKind = backendConfig?.active ?? null;
+  const shouldRefreshAvailabilityOnReturn =
+    browserBackendKind === 'external' &&
+    availability !== null &&
+    (!availability.detected || availability.snapPackaged === true);
+
+  const previousBackendKindRef = useRef(browserBackendKind);
+
+  useEffect(() => {
+    const previousBackendKind = previousBackendKindRef.current;
+    previousBackendKindRef.current = browserBackendKind;
+    if (!shouldRefreshAvailabilityOnReturn) return;
+    // 从侧边栏等其它后端切回独立浏览器时，旧的探测结果可能已过期（期间可能装了原生浏览器），补读一次。
+    if (previousBackendKind !== null && previousBackendKind !== 'external') {
+      refreshAvailability();
+    }
+    const handleReturn = () => {
+      if (document.visibilityState === 'hidden') return;
+      refreshAvailability();
+    };
+    window.addEventListener('focus', handleReturn);
+    document.addEventListener('visibilitychange', handleReturn);
+    return () => {
+      window.removeEventListener('focus', handleReturn);
+      document.removeEventListener('visibilitychange', handleReturn);
+    };
+  }, [browserBackendKind, refreshAvailability, shouldRefreshAvailabilityOnReturn]);
   const setBrowserBackendKind = useCallback(
     (active: 'external' | 'rsb-webview' | 'user-browser' | null) => {
       setBackendConfig((current) => (current && active ? { ...current, active } : current));
@@ -768,6 +798,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       try {
         const res = await window.electronAPI.browserBackend.setUseRealProfile(next);
         setUseRealProfile(res.enabled);
+        retryAvailability();
         toast.success(
           res.enabled
             ? t('settings.computerUse.realProfile.toast.enabled')
@@ -787,7 +818,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
         setUseRealProfilePending(false);
       }
     },
-    [confirmDialog, setUseRealProfile, t, useRealProfilePending],
+    [confirmDialog, retryAvailability, setUseRealProfile, t, useRealProfilePending],
   );
 
   const handleRecoverBrowserBackend = useCallback(async () => {
@@ -859,19 +890,30 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   // resume 路径传 joinOnly:若 main 侧安装在 IPC 到达前恰好完成,只读状态
   // 刷新,绝不误起一次新安装(用户没点按钮不该有安装发生)。
   const joinDriverUpdate = useCallback(
-    async (joinOnly: boolean) => {
+    async (intent: 'manual' | 'resume-manual' | 'resume-background') => {
       try {
         let nextStatus: ComputerDriverStatus | null = null;
         let updateSucceeded = false;
         try {
           const result = await window.electronAPI.maker.computer.updateDriver(
-            joinOnly ? { joinOnly: true } : undefined,
+            intent === 'manual' ? undefined : { joinOnly: true },
           );
+          const statusOnly = result.updateSource === 'status-only';
+          const background = result.updateSource === 'background' || (statusOnly && intent === 'resume-background');
+          if (background) {
+            if (!computerUseSectionMountedRef.current) return;
+            setComputerStatus(result.status);
+            if (!statusOnly && result.ok) setDriverUpdate(null);
+            if (!result.ok && intent === 'manual') {
+              toast.error(t('settings.computerUse.directControl.update.toast.failed'));
+            }
+            return;
+          }
           nextStatus = result.status;
-          updateSucceeded = true;
+          updateSucceeded = !statusOnly && result.ok;
         } catch (err) {
           log.warn('computer driver update failed', err);
-          if (!computerUseSectionMountedRef.current) return;
+          if (!computerUseSectionMountedRef.current || intent === 'resume-background') return;
           toast.error(t('settings.computerUse.directControl.update.toast.failed'));
           // A nonzero installer exit does not mean the old binary is still on disk.
           try {
@@ -946,6 +988,18 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     [refreshDriverUpdateCheck, setComputerEnabled, t],
   );
 
+  // One join per install: the opening check and a progress broadcast can both
+  // report the same running update, and each join reprobes permissions.
+  const driverUpdateJoinActiveRef = useRef(false);
+  const joinRunningDriverUpdate = useCallback((background: boolean) => {
+    if (driverUpdateJoinActiveRef.current) return;
+    driverUpdateJoinActiveRef.current = true;
+    setDriverUpdatePending(true);
+    void joinDriverUpdate(background ? 'resume-background' : 'resume-manual').finally(() => {
+      driverUpdateJoinActiveRef.current = false;
+    });
+  }, [joinDriverUpdate]);
+
   useEffect(() => {
     if (!computerStatus?.installed || driverUpdateCheckedRef.current) return;
     driverUpdateCheckedRef.current = true;
@@ -958,8 +1012,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
         if (result.updating) {
           // 上次面板关闭前发起的更新还在 main 侧跑:恢复「更新中」态并以
           // join-only 语义重挂结果(安装恰好已完成时只读状态,不起新安装)。
-          setDriverUpdatePending(true);
-          void joinDriverUpdate(true);
+          joinRunningDriverUpdate(result.updatingInBackground === true);
         }
       })
       .catch((err) => {
@@ -972,12 +1025,29 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       // request settles. Let the next effect consume the shared main check.
       if (!settled) driverUpdateCheckedRef.current = false;
     };
-  }, [computerStatus?.installed, joinDriverUpdate, refreshDriverUpdateCheck]);
+  }, [computerStatus?.installed, joinRunningDriverUpdate, refreshDriverUpdateCheck]);
+
+  // A background update can start while this page is open. Join it the same way
+  // as an update that was already running when the page opened.
+  useEffect(() => {
+    if (!computerStatus?.installed || driverUpdatePending) return;
+    return window.electronAPI.maker.computer.onUpdateProgress((progress) => {
+      if (progress.phase !== 'done') {
+        joinRunningDriverUpdate(progress.background === true);
+      } else if (!driverUpdateJoinActiveRef.current) {
+        // Finished before this page saw it start: drop the stale offer quietly.
+        void refreshDriverUpdateCheck();
+      }
+    });
+  }, [computerStatus?.installed, driverUpdatePending, joinRunningDriverUpdate, refreshDriverUpdateCheck]);
 
   const handleUpdateDriver = useCallback(() => {
-    if (driverUpdatePending || driverCheckPending) return;
+    if (driverUpdatePending || driverCheckPending || driverUpdateJoinActiveRef.current) return;
+    driverUpdateJoinActiveRef.current = true;
     setDriverUpdatePending(true);
-    void joinDriverUpdate(false);
+    void joinDriverUpdate('manual').finally(() => {
+      driverUpdateJoinActiveRef.current = false;
+    });
   }, [driverUpdatePending, driverCheckPending, joinDriverUpdate]);
 
   const persistComputerEnabled = useCallback(
@@ -1631,14 +1701,19 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
             <SettingsBlock className="flex flex-wrap items-center justify-between gap-3">
               <p className={cn('min-w-0', SETTINGS_HINT)}>
                 {availability.detected
-                  ? t('settings.computerUse.browser.detected', {
-                      browser: (availability.browserKind ?? 'chromium').replace(/^./, (c) =>
-                        c.toUpperCase(),
-                      ),
-                    })
+                  ? t(
+                      availability.snapPackaged
+                        ? 'settings.computerUse.browser.snapDetected'
+                        : 'settings.computerUse.browser.detected',
+                      {
+                        browser: (availability.browserKind ?? 'chromium').replace(/^./, (c) =>
+                          c.toUpperCase(),
+                        ),
+                      },
+                    )
                   : t('settings.computerUse.browser.notDetected')}
               </p>
-              {availability.detected ? (
+              {availability.detected && !availability.snapPackaged ? (
                 <Button data-setting-id={computerUseSettings.browserTitle.id}
                   variant="secondary"
                   size="sm"
@@ -1649,6 +1724,31 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                   <LogIn size={12} className="shrink-0" />
                   {t('settings.computerUse.browser.openForLogin')}
                 </Button>
+              ) : availability.detected && availability.snapPackaged ? (
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    data-settings-search-action="Switch browser backend to the built-in sidebar browser when the resolved Linux external browser is Snap-packaged"
+                    variant="secondary"
+                    size="sm"
+                    className="px-3"
+                    type="button"
+                    disabled={browserBackendPending || browserBackendRecovering}
+                    onClick={() => void handleSelectBackend('rsb-webview')}
+                  >
+                    {t('settings.computerUse.browser.switchToSidebarBrowser')}
+                  </Button>
+                  <Button
+                    data-settings-search-action="Open Chrome download page to install a native non-Snap external browser on Linux"
+                    variant="secondary"
+                    size="sm"
+                    className="px-3"
+                    type="button"
+                    onClick={handleDownload}
+                  >
+                    <Download size={12} className="shrink-0" />
+                    {t('settings.computerUse.browser.download')}
+                  </Button>
+                </div>
               ) : (
                 <Button data-setting-id={computerUseSettings.browserTitle.id}
                   variant="secondary"
@@ -1665,7 +1765,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
           ) : null}
         </SettingsCard>
 
-        {browserBackendKind === 'external' && availability?.detected ? (
+        {browserBackendKind === 'external' && availability?.detected && !availability.snapPackaged ? (
           <p className={SETTINGS_HINT}>
             {t('settings.computerUse.browser.openForLoginHint')}
           </p>
@@ -1861,7 +1961,12 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                                     : driverCheckFailed
                                       ? t('settings.computerUse.directControl.update.checkFailed')
                                       : driverUpdate
-                                        ? t('settings.computerUse.directControl.update.upToDate')
+                                        ? driverUpdate.autoUpdated &&
+                                          driverUpdate.autoUpdated.version === driverUpdate.currentVersion
+                                          ? t('settings.computerUse.directControl.update.autoUpdated', {
+                                              version: driverUpdate.autoUpdated.version,
+                                            })
+                                          : t('settings.computerUse.directControl.update.upToDate')
                                         : t('settings.computerUse.directControl.update.notChecked')}
                             </span>
                           </>

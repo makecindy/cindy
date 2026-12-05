@@ -13,6 +13,8 @@ import {
   isValidPluginResourceId,
   isValidPluginNamespace,
   PLUGIN_PREFIX_PATTERN,
+  parsePutMyPluginReview,
+  type PluginReviewStars,
   type OrganizationPluginAccessError,
   type PluginCurrentOrganization,
   type GhostReadmeContent,
@@ -56,6 +58,8 @@ import type {
   OfficialModelPluginPage,
   PluginMarketQuery,
   PluginMarketPage,
+  PluginReviewTarget,
+  PluginReviewTargetRequest,
   PluginMarketCounts,
   PluginMarketSortFields,
   PluginRemovalUserNotice,
@@ -76,7 +80,7 @@ import {
   PLUGIN_MARKET_CUSTOM_ICON_SOURCE_TOKEN_LENGTH,
   pluginMarketCustomIconProjectionToken,
 } from '../../shared/pluginMarket.js';
-import { getAuthState, getCurrentUserId } from '../authManager.js';
+import { getAccessToken, getActiveAuthRealm, getAuthState, getCurrentUserId } from '../authManager.js';
 import {
   confirmLegacyLibraryReattach,
   getGhostManager,
@@ -134,6 +138,7 @@ import {
   findInstalledGhostByInstanceId,
   hasDeliveryNamespace,
   installedGhostPhysicalRelId,
+  installedGhostLogicalIdentity,
   installedGhostStoragePart,
   pluginInstallStoragePart,
   pluginNewInstallRelId,
@@ -857,6 +862,11 @@ export interface PluginMarketSnapshotOptions {
   onDeferredReconciliationSettled?: () => void;
   /** Main-only completion signal; it is not part of the Renderer snapshot. */
   onDefaultReconciliationOutcome?: (outcome: 'completed' | 'failed') => void;
+  /**
+   * Main-only: rediscover and reconcile custom sources without the official catalog.
+   * Used after a background Git refresh whose cycle already ran the official pass.
+   */
+  customSourcesOnly?: boolean;
   /** Main-only signal when the remote market catalog failed or was skipped due to HTTP 429. */
   onRateLimited?: (info: PluginMarketRateLimitEvent) => void;
   /**
@@ -1019,9 +1029,11 @@ function isDeterministicLocalIconReadFailure(error: unknown): boolean {
   return code === 'ENOENT' || code === 'ENOTDIR' || code === 'EISDIR' || code === 'ELOOP';
 }
 
-/** A compatibility-filtered catalog can return an older release. Never replace
- * newer installed bytes during background maintenance; explicit installs retain
- * their existing behavior, as do same-version repairs and non-SemVer releases. */
+/** A compatibility-filtered or rolled-back catalog can return an older release.
+ * Never project a same-route downgrade as an available update or overwrite an
+ * approved install on the same route with an older SemVer release; explicit
+ * source replacements (`conflict` / custom `sourceSwitch`), unapproved receipt
+ * recoveries, same-version repairs, and non-SemVer releases retain their flow. */
 function isPluginDowngrade(version: string, installed: InstalledGhost | null | undefined): boolean {
   return Boolean(installed && compareCindyVersions(version, installed.manifest.version) === -1);
 }
@@ -1083,6 +1095,29 @@ function seededBuiltinYieldsToRelease(
     serverRecordMatchesSummaryRoute(plugin, record) &&
     builtinSeedYieldsToStoreVersion(plugin.ghostId, plugin.currentRelease.version),
   );
+}
+
+function validateServerInstallSource(
+  plugin: VisiblePluginSummary,
+  installed: InstalledGhost | null | undefined,
+  record: PluginMarketInstallationRecord | null,
+  mode: ServerSourceReplacementMode,
+  identity?: InstalledMarketManifestIdentity | null,
+): boolean {
+  if (!installed) return false;
+  const matchesDelivery = serverRecordMatchesDelivery(plugin, installed, record, identity);
+  const sourceChanged = !matchesDelivery && mode !== 'preserve-existing-source';
+  if (!sourceChanged && !matchesDelivery && !seededBuiltinYieldsToRelease(plugin, installed, record)) {
+    throwIpcError('ALREADY_EXISTS', 'A local Plugin already uses this Plugin ID');
+  }
+  if (
+    installed.approval.state === 'approved' &&
+    isPluginDowngrade(plugin.currentRelease.version, installed) &&
+    (!sourceChanged || seededBuiltinYieldsToRelease(plugin, installed, record))
+  ) {
+    throwIpcError('PRECONDITION_FAILED', 'Plugin downgrade is not allowed');
+  }
+  return sourceChanged;
 }
 
 /**
@@ -1435,6 +1470,8 @@ export class PluginMarketService {
   private readonly countDeductionMaxBatches = MARKET_COUNT_DEDUCTION_MAX_BATCHES;
   private lastMaintenanceCatalog: { owner: string; fingerprint: string } | null = null;
   private readonly mutations = new Map<string, Promise<unknown>>();
+  /** Process-local retry budget; source incarnation and owner generation cannot share it. */
+  private readonly customGitRefreshRetries = new Map<string, { failures: number; retryAfter: number }>();
   private ledgerMutation: Promise<void> = Promise.resolve();
   private readonly pendingRemovalNotices = new Map<string, PluginRemovalUserNotice>();
   /**
@@ -1685,6 +1722,7 @@ export class PluginMarketService {
   ): boolean {
     const ghost = binding.ghost;
     return plugin.defaultInstall === true && binding.installState === 'installed' && binding.matchesUpdateRoute &&
+      !isPluginDowngrade(plugin.currentRelease.version, ghost) &&
       ghost?.approval.state === 'approved' && ghost.uiCapabilityApproved !== true &&
       pluginHasToolUi(ghost.manifest) && isGhostAvailableForActiveSession(plugin.ghostId) &&
       getGhostManager().readApprovedInstallOriginStrict(installedGhostPhysicalRelId(ghost)) !== 'agent-forge' &&
@@ -1859,9 +1897,21 @@ export class PluginMarketService {
       if (endpoint !== getClientEndpoint('pluginApiBaseUrl')) throwIpcError('PRECONDITION_FAILED', 'Plugin endpoint changed');
     };
     assertCurrent();
-    const page = await this.api.catalog({ scope: 'public', limit: 100, cursor, counts: cursor === null });
+    const page = await this.api.catalog({ scope: 'public', limit: 100, cursor, counts: cursor === null, filter: 'official-model-engines' }).catch(error => {
+      assertCurrent();
+      if (error?.statusCode === 401 || error?.statusCode === 403)
+        throwIpcError('PERMISSION_DENIED', 'Plugin catalog access denied');
+      if (cursor && error?.statusCode === 400 && error?.code === 'INVALID_PARAMS')
+        throwIpcError('PLUGIN_LIST_CHANGED', 'Plugin catalog cursor changed');
+      throw error;
+    });
     assertCurrent();
     const candidates = (page.legacyQueryPlugins ?? page.plugins).filter(plugin => plugin.scope === 'public' && plugin.publisherKind === 'official');
+    if (page.filterApplied === 'official-model-engines') {
+      return { items: candidates.map(plugin => ({ pluginId: plugin.id, ghostId: plugin.ghostId,
+        ...deliveryNamespaceFields(plugin), name: plugin.name, description: plugin.description })),
+        nextCursor: page.nextCursor, officialIds: candidates.map(plugin => plugin.id), totalOfficial: null };
+    }
     const items: OfficialModelPluginPage['items'] = [];
     let incomplete = false;
     for (const plugin of candidates) {
@@ -2205,7 +2255,8 @@ export class PluginMarketService {
     if (options.onConsentHoldsChanged) this.consentHoldsChangedListener = options.onConsentHoldsChanged;
     const owner = getActiveAppSession();
     const ownerKey = marketOwnerKey(owner);
-    const key = JSON.stringify([ownerKey, !!options.discoveryOnly, !!options.deferReconciliation, ...(options.legacyCatalog ? [true] : [])]);
+    const key = JSON.stringify([ownerKey, !!options.discoveryOnly, !!options.deferReconciliation,
+      ...(options.legacyCatalog ? [true] : []), ...(options.customSourcesOnly ? ['custom-only'] : [])]);
     const generation = this.installGeneration();
     const existing = this.snapshotFlights.get(key);
     // 只读的发现快照只并入同代次的在途读取；带对账的快照照旧合并（保持对账的串行与执行顺序）。
@@ -2326,7 +2377,8 @@ export class PluginMarketService {
       }
       const local = await this.localInstallSnapshotAsync(owner, ledger, refresh);
       requireSameMarketOwner(owner);
-      if (!options.discoveryOnly) {
+      // A custom-only pass follows an official pass; it must not resume namespace work offline.
+      if (!options.discoveryOnly && !options.customSourcesOnly) {
         getGhostManager().resumePendingResidentsOffline?.(local.ghosts);
       }
       const snapshot: PluginMarketSnapshot = {
@@ -2351,11 +2403,12 @@ export class PluginMarketService {
       }
       return snapshot;
     };
-    if (!getClientEndpoint('pluginApiBaseUrl')) {
+    const endpointConfigured = !!getClientEndpoint('pluginApiBaseUrl');
+    if (!endpointConfigured || options.customSourcesOnly) {
       const customDiscovery = await customDiscoveryPromise;
       return customOnlySnapshot(
         customDiscovery,
-        customSourceNames.length > 0 ? null : 'not-configured',
+        endpointConfigured || customSourceNames.length > 0 ? null : 'not-configured',
       );
     }
     let plugins: VisiblePluginSummary[];
@@ -2582,6 +2635,19 @@ export class PluginMarketService {
     }
   }
 
+  private async readCatalogDetail(
+    pluginId: string, includeReadme: boolean, includeUpdates: boolean, usage: 'none' | 'week',
+  ) {
+    try {
+      return await this.api.detail(pluginId, ...detailRequestArgs(includeReadme, includeUpdates, usage));
+    } catch (error) {
+      if (error && typeof error === 'object' && 'statusCode' in error && error.statusCode === 404) {
+        throwIpcError('NOT_FOUND', 'Plugin is unavailable to the active account');
+      }
+      throw error;
+    }
+  }
+
   /** 未登录只读公开插件详情；安装仍必须走 owner 门禁。 */
   private async detailPublicCatalogWithoutOwner(
     pluginId: string,
@@ -2593,7 +2659,7 @@ export class PluginMarketService {
     const requested = catalog.plugins.find(
       (plugin) => plugin.id === pluginId && plugin.scope === 'public',
     );
-    const plugin = await this.api.detail(pluginId, ...detailRequestArgs(includeReadme, includeUpdates, usage));
+    const plugin = await this.readCatalogDetail(pluginId, includeReadme, includeUpdates, usage);
     // Plugin Server resolves canonical/historical IDs into the active regional view.
     const summary = requested ?? catalog.plugins.find(
       (item) => item.id === plugin.id && item.scope === 'public',
@@ -2673,7 +2739,7 @@ export class PluginMarketService {
       if (!requested && listed.organizationAccessError) {
         throwListedPluginUnavailable(listed.organizationAccessError);
       }
-      const plugin = await this.api.detail(pluginId, ...detailRequestArgs(includeReadme, includeUpdates, usage));
+      const plugin = await this.readCatalogDetail(pluginId, includeReadme, includeUpdates, usage);
       requireSameMarketOwner(owner);
       const summary = requested ?? catalog.find((candidate) => candidate.id === plugin.id);
       if (!summary) throwListedPluginUnavailable(listed.organizationAccessError);
@@ -2694,6 +2760,135 @@ export class PluginMarketService {
         manifest: compatible.manifest,
         ...serverReadmeField(plugin, includeReadme),
         ...(includeUpdates ? { updates: plugin.updates ?? [] } : {}),
+      });
+    });
+  }
+
+  private reviewOwnerKey(owner: ActiveAppSession): string {
+    return crypto.createHash('sha256').update(JSON.stringify([owner.mode, owner.dataOwnerId, owner.generation])).digest('hex');
+  }
+
+  private reviewContext(owner: ActiveAppSession, target?: PluginReviewTarget) {
+    this.requireConfigured();
+    const serverRoot = getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '');
+    const assertCurrent = () => {
+      requireSameMarketOwner(owner);
+      if (getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '') !== serverRoot ||
+          (target && (target.serverRoot !== serverRoot || target.ownerKey !== this.reviewOwnerKey(owner)))) {
+        throwIpcError('PRECONDITION_FAILED', 'Plugin review target changed');
+      }
+    };
+    assertCurrent();
+    return { serverRoot, token: owner.mode === 'cloud' ? getAccessToken() : null, assertCurrent };
+  }
+
+  /** Resolve only on demand. An instance may never be joined to a market by its bare name. */
+  async reviewTarget(request: PluginReviewTargetRequest): Promise<PluginReviewTarget> {
+    return this.runForOwner(async (owner) => {
+      const context = this.reviewContext(owner);
+      let pluginId: string;
+      if ('instanceId' in request) {
+        if (typeof request.instanceId !== 'string' || request.instanceId.length > 512) throwIpcError('INVALID_PARAMS', 'Invalid Plugin instance');
+        const local = await this.readLocalInstallSnapshot(owner);
+        context.assertCurrent();
+        const ghost = local.ghosts.find(candidate => installedGhostStoragePart(candidate) === request.instanceId);
+        const record = ghost ? snapshotInstallation(local, installedGhostLogicalIdentity(ghost)) : undefined;
+        if (!ghost || !record?.installed || (record.source !== 'market' && record.source !== 'legacy-adopted') ||
+            (record.serverRoot && record.serverRoot !== context.serverRoot)) throwIpcError('PLUGIN_NOT_INSTALLED', 'Plugin has no matching market installation');
+        pluginId = record.pluginId;
+      } else pluginId = request.pluginId;
+      if (!isValidPluginResourceId(pluginId)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
+      const listed = await this.resolveSummary(pluginId);
+      context.assertCurrent();
+      const plugin = visiblePluginsForOwner(owner, listed.plugins).find(candidate => candidate.id === pluginId);
+      if (!plugin) throwIpcError('instanceId' in request ? 'PLUGIN_NOT_INSTALLED' : 'NOT_FOUND', 'Plugin is unavailable');
+      const local = await this.readLocalInstallSnapshot(owner);
+      context.assertCurrent();
+      const binding = this.serverMarketBinding(plugin, local);
+      const installed = binding.matchesUpdateRoute && binding.record?.installed && binding.ghost &&
+        (!binding.record.serverRoot || binding.record.serverRoot === context.serverRoot);
+      if ('instanceId' in request && (!installed || installedGhostStoragePart(binding.ghost!) !== request.instanceId)) {
+        throwIpcError('PLUGIN_NOT_INSTALLED', 'Plugin has no matching market installation');
+      }
+      return { pluginId, serverRoot: context.serverRoot, ownerKey: this.reviewOwnerKey(owner),
+        installedVersion: installed ? binding.ghost!.manifest.version : null, canReadOwnReview: Boolean(context.token) };
+    });
+  }
+
+  async reviews(target: PluginReviewTarget, cursor: string | null = null) {
+    return this.runForOwner(async owner => {
+      const context = this.reviewContext(owner, target);
+      if (!isValidPluginResourceId(target.pluginId) || (cursor !== null && (typeof cursor !== 'string' || !cursor || cursor.length > 4096))) throwIpcError('INVALID_PARAMS', 'Invalid reviews request');
+      return this.api.reviews(target.pluginId, cursor, context);
+    });
+  }
+
+  async myReview(target: PluginReviewTarget) {
+    return this.runForOwner(async owner => {
+      const context = this.reviewContext(owner, target);
+      if (owner.mode !== 'cloud') throwIpcError('PERMISSION_DENIED', 'Sign in to review');
+      if (!isValidPluginResourceId(target.pluginId)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
+      return this.api.myReview(target.pluginId, context);
+    });
+  }
+
+  async putMyReview(target: PluginReviewTarget, input: { anonymous: boolean; stars: PluginReviewStars; text: string }) {
+    return this.runForOwner(async owner => {
+      const context = this.reviewContext(owner, target);
+      if (owner.mode !== 'cloud') throwIpcError('PERMISSION_DENIED', 'Sign in to review');
+      if (!isValidPluginResourceId(target.pluginId)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
+      // Validate before reading installations; caller-supplied version/author are never used.
+      let draft: import('@cindy/plugin-protocol').PutMyPluginReview;
+      try { draft = parsePutMyPluginReview({ anonymous: input.anonymous, stars: input.stars, text: input.text, installedVersion: 'pending' }); }
+      catch { throwIpcError('INVALID_PARAMS', 'Invalid Plugin review'); }
+      const listed = await this.resolveSummary(target.pluginId);
+      context.assertCurrent();
+      const plugin = visiblePluginsForOwner(owner, listed.plugins).find(candidate => candidate.id === target.pluginId);
+      if (!plugin) throwIpcError('PLUGIN_NOT_INSTALLED', 'Plugin has no matching market installation');
+      // Fresh facts at the write boundary; disabled and older installed versions remain eligible.
+      const local = await this.readLocalInstallSnapshot(owner, true);
+      context.assertCurrent();
+      const binding = this.serverMarketBinding(plugin, local);
+      if (!binding.matchesUpdateRoute || !binding.ghost || !binding.record?.installed ||
+          (binding.record.serverRoot && binding.record.serverRoot !== context.serverRoot)) {
+        throwIpcError('PLUGIN_NOT_INSTALLED', 'Plugin has no matching market installation');
+      }
+      // The catalog preflight may have renewed the token for this owner.
+      const writeContext = this.reviewContext(owner, target);
+      return this.api.putMyReview(target.pluginId, { anonymous: draft.anonymous, stars: draft.stars, text: draft.text,
+        installedVersion: binding.ghost.manifest.version,
+        ...(binding.record.version === binding.ghost.manifest.version ? { installedReleaseId: binding.record.releaseId } : {}) }, writeContext);
+    });
+  }
+
+  async deleteMyReview(target: PluginReviewTarget): Promise<void> {
+    return this.runForOwner(async owner => {
+      const context = this.reviewContext(owner, target);
+      if (owner.mode !== 'cloud') throwIpcError('PERMISSION_DENIED', 'Sign in to withdraw a review');
+      if (!isValidPluginResourceId(target.pluginId)) throwIpcError('INVALID_PARAMS', 'Invalid Plugin ID');
+      // Withdrawal depends on ownership, including after uninstall or delisting.
+      await this.api.deleteMyReview(target.pluginId, context);
+    });
+  }
+
+  /** Read the server's author-authorized aggregate, independent of catalog visibility. */
+  async authorUsage(pluginId: string) {
+    if (!isValidPluginResourceId(pluginId) || !canCaptureMarketOwner()) return null;
+    return this.runForOwner(async owner => {
+      if (owner.mode !== 'cloud') return null;
+      const userId = getCurrentUserId();
+      const token = getAccessToken();
+      const realm = getActiveAuthRealm();
+      const serverRoot = getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '');
+      if (!userId || userId !== owner.dataOwnerId || !token || !serverRoot) return null;
+      return this.api.authorUsage(pluginId, {
+        token, serverRoot, ownerScope: JSON.stringify([realm, owner.dataOwnerId, owner.generation]),
+        assertCurrent: () => {
+          requireSameMarketOwner(owner);
+          if (getCurrentUserId() !== userId || getActiveAuthRealm() !== realm ||
+              getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, '') !== serverRoot)
+            throwIpcError('PRECONDITION_FAILED', 'Plugin usage scope changed');
+        },
       });
     });
   }
@@ -3134,7 +3329,11 @@ export class PluginMarketService {
     return this.runForOwner((owner) =>
       this.withMutation(SOURCE_MUTATION_KEY, async () => {
         requireSameMarketOwner(owner);
-        return this.sourceManagerForOwner(owner).removeSource(name);
+        const store = this.sourceStore.bind(ownerScopedUserDataPath('plugin-market', 'sources.v1.json'));
+        const config = store.get(name);
+        const result = await this.sourceManagerForOwner(owner).removeSource(name);
+        if (config) this.customGitRefreshRetries.delete(this.customGitRefreshRetryKey(owner, config));
+        return result;
       }),
     );
   }
@@ -3143,9 +3342,72 @@ export class PluginMarketService {
     return this.runForOwner((owner) =>
       this.withMutation(SOURCE_MUTATION_KEY, async () => {
         requireSameMarketOwner(owner);
-        return this.sourceManagerForOwner(owner).refreshSource(name);
+        const store = this.sourceStore.bind(ownerScopedUserDataPath('plugin-market', 'sources.v1.json'));
+        const config = store.get(name);
+        const result = await this.sourceManagerForOwner(owner).refreshSource(name);
+        // A successful explicit retry starts a fresh normal refresh interval.
+        if (config) this.customGitRefreshRetries.delete(this.customGitRefreshRetryKey(owner, config));
+        return result;
       }),
     );
+  }
+
+  private customGitRefreshRetryKey(owner: ActiveAppSession, config: MarketSourceConfig): string {
+    return JSON.stringify([owner.mode, owner.dataOwnerId, owner.generation,
+      config.name, config.addedAt, marketSourceKey(config.source)]);
+  }
+
+  /** Background-only network refresh; ordinary snapshots keep reading the existing cache. */
+  async refreshCustomGitSourcesForBackground(
+    options: PluginMarketSnapshotOptions = {},
+  ): Promise<PluginMarketSnapshot | null> {
+    const owner = captureMarketOwner();
+    const store = this.sourceStore.bind(ownerScopedUserDataPath('plugin-market', 'sources.v1.json'));
+    const configs = store.list().filter(config => config.source.type === 'git');
+    // Retain only this owner's current source incarnations. Repeated switches or
+    // replacements cannot accumulate unreachable entries in this process singleton.
+    const liveRetryKeys = new Set(configs.map(config => this.customGitRefreshRetryKey(owner, config)));
+    for (const key of this.customGitRefreshRetries.keys()) {
+      if (!liveRetryKeys.has(key)) this.customGitRefreshRetries.delete(key);
+    }
+    const refreshIntervalMs = 30 * 60 * 1000;
+    let refreshed = false;
+    for (const config of configs) {
+      requireSameMarketOwner(owner);
+      const sourceKey = marketSourceKey(config.source);
+      const retryKey = this.customGitRefreshRetryKey(owner, config);
+      await this.withMutation(SOURCE_MUTATION_KEY, async () => {
+        requireSameMarketOwner(owner);
+        // A manual refresh/removal may have won while we waited for the source lock.
+        const current = store.get(config.name);
+        if (!current || current.addedAt !== config.addedAt ||
+            marketSourceKey(current.source) !== sourceKey) return;
+        const now = Date.now();
+        const syncedAt = Date.parse(current.lastSyncedAt ?? '');
+        if (Number.isFinite(syncedAt) && now - syncedAt < refreshIntervalMs) return;
+        const retry = this.customGitRefreshRetries.get(retryKey);
+        if (retry && now < retry.retryAfter) return;
+        try {
+          await this.sourceManagerForOwner(owner).refreshSource(config.name);
+          requireSameMarketOwner(owner);
+          this.customGitRefreshRetries.delete(retryKey);
+          refreshed = true;
+        } catch (error) {
+          requireSameMarketOwner(owner);
+          const failures = (retry?.failures ?? 0) + 1;
+          const retryAfter = Date.now() + Math.min(refreshIntervalMs * 2 ** Math.min(failures - 1, 4), 6 * 60 * 60 * 1000);
+          this.customGitRefreshRetries.set(retryKey, { failures, retryAfter });
+          // Do not log Git URLs, stderr or credentials. The old cache remains usable.
+          log.warn('custom marketplace background refresh failed', {
+            code: isIpcError(error) ? error.code : 'INTERNAL', failures, retryAfter,
+          });
+        }
+      });
+    }
+    requireSameMarketOwner(owner);
+    // Reconcile the newly discovered versions through the existing install policy.
+    // The caller's cycle already reconciled the official catalog; do not request it again.
+    return refreshed ? this.snapshot({ ...options, customSourcesOnly: true }) : null;
   }
 
   async gitPreflight(): Promise<GitPreflightResult> {
@@ -3292,6 +3554,14 @@ export class PluginMarketService {
         // 与同一路由下实际来源变化都算。它同时决定确认内容（按首装展示完整权限并提示数据隔离）、授予范围与运行时归档；
         // 提交锁内的判定必须与它一致，否则拒绝。
         const replacesSource = Boolean(existing && (!matchesSelectedRoute || sourceSwitch));
+        if (
+          existing &&
+          !replacesSource &&
+          existing.approval.state === 'approved' &&
+          isPluginDowngrade(plugin.version, existing)
+        ) {
+          throwIpcError('PRECONDITION_FAILED', 'Plugin downgrade is not allowed');
+        }
         const assertCustomApprovalStateUnchanged = (installedNow: InstalledGhost | null): void => {
           if (!installedNow) return;
           if (options.expectedInstalledApproval === undefined) {
@@ -3427,6 +3697,14 @@ export class PluginMarketService {
             }
             if (current && !reviewInstalledIdentity && options.allowSourceReplacement !== true) {
               throwIpcError('PRECONDITION_FAILED', 'Installed Plugin manifest is unreadable');
+            }
+            if (
+              current &&
+              !replacesSource &&
+              current.approval.state === 'approved' &&
+              isPluginDowngrade(plugin.version, current)
+            ) {
+              throwIpcError('PRECONDITION_FAILED', 'Plugin downgrade is not allowed');
             }
             // raw manifest 摘要不含 Host receipt；内容未变但批准态变化也必须拒绝。
             assertCustomApprovalStateUnchanged(current ?? null);
@@ -3773,7 +4051,7 @@ export class PluginMarketService {
       ? 'conflict'
       : !matchesUpdateRoute
         ? 'not-installed'
-        : record?.releaseId === releaseId && !sourceSwitch
+        : !sourceSwitch && (record?.releaseId === releaseId || isPluginDowngrade(plugin.version, ghost))
           ? 'installed'
           : 'update-available';
     return withInstallSnapshot({
@@ -3926,14 +4204,9 @@ export class PluginMarketService {
         'Organization default Plugin takeover target presence changed',
       );
     }
-    if (
-      existing &&
-      sourceReplacementMode === 'preserve-existing-source' &&
-      !serverRecordMatchesDelivery(plugin, existing, currentRecord, snapshotManifestIdentity(local, existing)) &&
-      !seededBuiltinYieldsToRelease(plugin, existing, currentRecord)
-    ) {
-      throwIpcError('ALREADY_EXISTS', 'A local Plugin already uses this Plugin ID');
-    }
+    validateServerInstallSource(
+      plugin, existing, currentRecord, sourceReplacementMode, snapshotManifestIdentity(local, existing),
+    );
     // 更新必须用发起时的 receipt token 绑定当前受体；首装没有既有 token。
     if (existing) {
       if (options.expectedInstalledApproval === undefined) {
@@ -4130,14 +4403,9 @@ export class PluginMarketService {
             : 'Plugin was uninstalled while the update was downloading',
         );
       }
-      if (
-        installedNow &&
-        options.sourceReplacementMode === 'preserve-existing-source' &&
-        !serverRecordMatchesDelivery(plugin, installedNow, currentRecordNow) &&
-        !seededBuiltinYieldsToRelease(plugin, installedNow, currentRecordNow)
-      ) {
-        throwIpcError('ALREADY_EXISTS', 'A local Plugin already uses this Plugin ID');
-      }
+      const sourceChanged = validateServerInstallSource(
+        plugin, installedNow, currentRecordNow, options.sourceReplacementMode,
+      );
       if (installedNow) {
         if (options.expectedInstalledApproval === undefined) {
           throwIpcError(
@@ -4162,12 +4430,6 @@ export class PluginMarketService {
       requireSameMarketOwner(owner);
       // 退订按发起时的账号记账；落位后的账本写入可能发生在切号之后，不能再现读身份。
       const resubscribeSubject = options.explicitInstall ? defaultInstallSubject(owner) : null;
-      const sourceChanged = Boolean(
-        installedNow &&
-        (options.sourceReplacementMode === 'user-requested-source-change' ||
-          options.sourceReplacementMode === 'organization-default-takeover') &&
-        !serverRecordMatchesDelivery(plugin, installedNow, currentRecordNow),
-      );
       if (options.reviewSourceChanged !== undefined && sourceChanged !== options.reviewSourceChanged) {
         throwIpcError('PRECONDITION_FAILED', 'The installed Plugin source changed during the update');
       }
@@ -4426,9 +4688,11 @@ export class PluginMarketService {
       ? 'conflict'
       : !matchesUpdateRoute
         ? 'not-installed'
-        : record?.releaseId === plugin.currentRelease.id && !needsSourceRecovery && !seedYield
+        : isPluginDowngrade(plugin.currentRelease.version, ghost)
           ? 'installed'
-          : 'update-available';
+          : record?.releaseId === plugin.currentRelease.id && !needsSourceRecovery && !seedYield
+            ? 'installed'
+            : 'update-available';
     const projectedTarget = matchesUpdateRoute && !hasDeliveryNamespace(target) &&
       target.scope !== 'organization' && ghost && hasDeliveryNamespace(ghost) && ghost.namespace === null
       ? { ...target, namespace: null }
@@ -4448,6 +4712,9 @@ export class PluginMarketService {
     return withInstallSnapshot({
       ...(plugin.usageStatistics ? { usageStatistics: plugin.usageStatistics } : {}),
       ...(plugin.downloadStatistics ? { downloadStatistics: plugin.downloadStatistics } : {}),
+      ...(plugin.ratingStatistics ? { ratingStatistics: plugin.ratingStatistics } : {}),
+      reviewSource: { serverRoot: getClientEndpoint('pluginApiBaseUrl').replace(/\/+$/, ''),
+        ownerKey: this.reviewOwnerKey(getActiveAppSession()) },
       ...(plugin.sortValue === undefined ? {} : { sortValue: plugin.sortValue }),
       pluginId: plugin.id,
       ghostId: plugin.ghostId,

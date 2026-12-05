@@ -1,4 +1,5 @@
-import type { ModelDisplayPricing } from '@cindy/model-providers';
+import type { ModelDisplayPricing, RealtimeVoiceDefaults } from '@cindy/model-providers';
+export type { RealtimeVoiceDefaults };
 /**
  * modelAccess.ts — 网关凭据自动下发(model-access-server)的 main / renderer 共享类型。
  *
@@ -246,6 +247,9 @@ export interface ModelAccessModelsResponse {
   schemaVersion: 1 | 2 | 3 | 4 | 5;
   accountTier?: ModelAccessAccountTier;
   models: ModelAccessGatewayModel[];
+  realtimeVoiceDefaults?: RealtimeVoiceDefaults;
+  /** USD→CNY reference rate, only for clients that declare `exchange_rate`. */
+  exchangeRate?: { base: 'USD'; quote: 'CNY'; rate: number; publishedAt: string };
 }
 
 /** Secret-free enterprise connection status exposed to Settings. */

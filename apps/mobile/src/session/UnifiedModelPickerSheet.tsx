@@ -262,9 +262,12 @@ export interface UnifiedMobileModelGroupManagedMeta {
 /** 选中的自定义智能路由行尾快捷思考强度配置（与普通模型 / 插件引擎行尾强度胶囊同构，仅思考强度）。 */
 export interface UnifiedMobileModelGroupQuickEffort {
   efforts: readonly string[];
+  /** 菜单勾选的固定档；空字符串表示勾选 customOption。按钮始终使用 effortLabel。 */
   effort: string;
   effortLabel: string;
   recommendedEffort?: string;
+  /** 混合分来源路由使用：勾选后清除任务级覆写、恢复各来源自定义设置。 */
+  customOption?: { label: string; onSelect(): void };
   hint?: string | null;
   onChange(effort: string): void;
 }
@@ -1230,6 +1233,7 @@ export function UnifiedModelPickerSheet(
       now,
       pluginEngineCountdown,
       modelName ?? engine.models.find((candidate) => candidate.id === modelId)?.displayName,
+      t("providerShare.manage.computers.status.quotaExhausted"),
     );
   const pluginEngineLabels = {
     defaultModel: t("models.pluginEngines.defaultModel"),
@@ -1445,7 +1449,7 @@ export function UnifiedModelPickerSheet(
   // 插件引擎(「全部」、搜索命中或来源筛选选中某个插件引擎时)：每个引擎一段，列在内置模型之前(与 Desktop 面板顺序一致)。
   const pluginEffortKey = (choice: { providerId: string; deviceId?: string | null }, modelId: string) =>
     `${pluginEngineChoiceKey(choice)}#${modelId}`;
-  const pluginEngineQuotaOf = (choiceKey: string) =>
+  const pluginEngineQuotaOf = (choiceKey: string, focus?: Parameters<typeof formatPluginEnginePickerQuota>[5]) =>
     formatPluginEnginePickerQuota(
       pluginEngineQuotas?.[choiceKey],
       now,
@@ -1455,6 +1459,7 @@ export function UnifiedModelPickerSheet(
         formatRemaining: (percent) => t("session.menu.usage.remaining", { percent }),
         formatResetIn: (duration) => t("models.unified.quotaResetIn", { duration }),
         resetSoonLabel: t("models.unified.quotaResetSoon"),
+        exhaustedLabel: t("providerShare.manage.computers.status.quotaExhausted"),
         fallbackWindowLabel: (windowMinutes, rawLabel) =>
           windowMinutes === 10080
             ? t("session.menu.usage.week")
@@ -1464,6 +1469,7 @@ export function UnifiedModelPickerSheet(
                 ? t("session.menu.usage.minutes", { count: windowMinutes })
                 : rawLabel || t("session.menu.usage.quota"),
       },
+      focus,
     );
   const matchingPluginEngines = effectivePluginEngineOptions
     ? all
@@ -1495,7 +1501,10 @@ export function UnifiedModelPickerSheet(
               return { ...pluginRow, effort: override, effortLabel: pluginEngineLabels.effort(override) };
             })
           : group.rows;
-        const quota = pluginEngineQuotaOf(group.choiceKey);
+        const quota = pluginEngineQuotaOf(group.choiceKey, {
+          models: rowsWithOverrides.map((row) => ({ id: row.modelId, displayName: row.title })),
+          activeModelId: rowsWithOverrides.find((row) => row.selected)?.modelId ?? null,
+        });
         return { ...group, rows: rowsWithOverrides, ...(quota ? { quota } : {}) };
       })
     : [];

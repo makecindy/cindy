@@ -58,9 +58,27 @@ export function getSidebarTabWindowsState(): SidebarTabWindowsState {
   return state;
 }
 
+/** 等待冷启动首帧状态拉取落定；已就绪时立即返回当前镜像。 */
+export async function ensureSidebarTabWindowsStateReady(): Promise<SidebarTabWindowsState> {
+  ensureWired();
+  if (bootstrapPromise) {
+    await bootstrapPromise.catch(() => undefined);
+  }
+  return state;
+}
+
 /** 该页签当前是否活在弹出窗口里(非 hook,store 等纯函数路径用)。 */
 export function isTabPoppedOut(tabId: string): boolean {
   return getSidebarTabWindowsState()[tabId] !== undefined;
+}
+
+/** 按话题去重键跨窗口查找已弹出的页签 id（包括在弹出窗口内新建收编的话题页签）。 */
+export function findPoppedOutTabIdByTopicKey(topicKey: string): string | null {
+  if (!topicKey) return null;
+  for (const [tabId, entry] of Object.entries(getSidebarTabWindowsState())) {
+    if (entry.topicKey === topicKey) return tabId;
+  }
+  return null;
 }
 
 function subscribe(cb: () => void): () => void {

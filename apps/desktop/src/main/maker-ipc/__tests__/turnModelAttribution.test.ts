@@ -13,7 +13,8 @@ import { createTurnModelAttribution } from '../turnModelAttribution';
 // dispatched user turn records the model that ran it; when the previous turn of the same engine
 // ran another model, one model-change card follows; an owner change records nothing.
 describe('turn model attribution', () => {
-  function fixture(live: TurnModelIdentity = { agentKind: 'codex', model: 'gpt-b', providerId: 'p' }) {
+  function fixture(live: TurnModelIdentity & { remoteHostId?: string; agentDeviceId?: string } =
+    { agentKind: 'codex', model: 'gpt-b', providerId: 'p' }) {
     const sqlite = new Database(':memory:');
     sqlite.exec(`
       CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, im_default_route TEXT);
@@ -80,7 +81,23 @@ describe('turn model attribution', () => {
         clientId: 'model-change:1', agentKind: 'acp',
         agentMeta: { modelChange: { fromModel: 'A', toModel: 'B', modelOnly: true } },
       })]);
-      expect(f.choices).toEqual([]);
+      expect(f.choices).toEqual(['A', 'B', 'B', 'C'].map(model => ({
+        model, harness: 'plugin:other', automatic: false,
+      })));
+    } finally {
+      f.sqlite.close();
+    }
+  });
+
+  it.each([
+    [{ remoteHostId: 'ssh-host' }, [{ model: 'gpt-b', harness: 'codex', automatic: false }]],
+    [{ agentDeviceId: 'peer-device' }, []],
+  ] as const)('reports SSH model choices and excludes peer-device choices (%j)', async (location, choices) => {
+    const f = fixture({ agentKind: 'codex', model: 'gpt-b', providerId: 'p', ...location });
+    try {
+      f.attribute('s1', 'second');
+      await f.settle();
+      expect(f.choices).toEqual(choices);
     } finally {
       f.sqlite.close();
     }

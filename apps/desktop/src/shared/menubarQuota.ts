@@ -27,6 +27,8 @@ export interface MenubarSettings {
   privacy: boolean;
   scope: MenubarUsageScope;
   currency?: 'USD' | 'CNY' | 'auto';
+  /** Quota scope the user last chose in the panel; absent follows `MenubarRouting.defaultScope`. */
+  routingScope?: MenubarRoutingScopeId;
 }
 
 export const DEFAULT_MENUBAR_SETTINGS: MenubarSettings = {
@@ -49,13 +51,23 @@ export type MenubarColor =
   | 'ink2'
   | 'ink3'
   | 'fill'
+  | 'fill2'
+  | 'fill3'
   | 'warn'
   | 'error'
   | 'claude'
   | 'claude2'
   | 'claude3'
   | 'codex'
-  | 'pi';
+  | 'codex2'
+  | 'pi'
+  | 'acp'
+  /** Usage chart categories (`--usage-model-1` … `--usage-model-5`). */
+  | 'model1'
+  | 'model2'
+  | 'model3'
+  | 'model4'
+  | 'model5';
 
 export type MenubarLevel = 'normal' | 'warn' | 'error';
 
@@ -77,7 +89,10 @@ export interface MenubarSourceCell {
   fill: number | null;
   /** Diagonal hatch: the window is used up but extra credits keep the account working. */
   reserve: boolean;
-  /** Outline the tube: the source with the most room left. */
+  /**
+   * The source with the most room left. The Windows card outlines its tube; the Mac panel singles
+   * none out (owner decision, 2026-12-05), so cells of the routing tree always carry `false`.
+   */
   emphasized: boolean;
   /** A running task on this computer is drawing on this source; its liquid ripples. */
   active: boolean;
@@ -89,7 +104,33 @@ export interface MenubarSourceCell {
   stale?: boolean;
   /** A long window will reset with quota unused at the current pace; `whenLevel` colors the time. */
   unusedAtReset?: boolean;
+  /** Colored and still counted on: read from a reachable computer, not kept working by credits or a balance. */
+  low?: boolean;
+  /**
+   * Average remaining percent (0–100) of expiring-unused quota(s) inside this node (`expiringLeft`),
+   * drawn as the small yellow pie beside the yellow countdown time (matching the model picker).
+   */
+  expiringPercent?: number;
+  /**
+   * Number of unique measured subscription accounts behind this tube when greater than one; scales
+   * tube width to convey quota volume and shows a subtle `×N` mark beside the logo.
+   */
+  accountCount?: number;
   accessibilityLabel: string;
+}
+
+/**
+ * What needs the user among the tubes on screen, shown as a pill at the right of the quota header
+ * beside the expiring pill (owner decision 2026-12-04, folding in the 2026-12-02 verdict line). Only
+ * states that ask for action exist; when every tube has room there is no alert.
+ */
+export interface MenubarQuotaAlert {
+  /** `error` when something is used up or nothing is left, `warn` when tubes are only running low. */
+  level: Exclude<MenubarLevel, 'normal'>;
+  /** Compact pill text ("2 个快见底", "余量都用完了", "订阅都用完了"). */
+  badge: string;
+  /** Full sentence for the tooltip and VoiceOver: which tubes, or when quota is back. */
+  detail: string;
 }
 
 export interface MenubarRing {
@@ -102,6 +143,8 @@ export interface MenubarFact {
   label: string;
   value: string;
   sub: string;
+  /** Optional click-to-expand provenance or calibration note. Older helpers omit/ignore it. */
+  detail?: string;
 }
 
 export type MenubarDetailAction =
@@ -110,6 +153,25 @@ export type MenubarDetailAction =
   | { kind: 'open-settings' }
   | { kind: 'open-app' }
   | { kind: 'none' };
+
+export interface MenubarDetailGroup {
+  id: string;
+  /** Short model-pool label shown on the segmented switcher (e.g. "Gemini", "Claude & GPT"). */
+  label: string;
+  /** Tightest remaining percentage shown beside the label (e.g. "92%"). */
+  value: string;
+  level: MenubarLevel;
+  rings: MenubarRing[];
+  bigValue: string;
+  bigUnit: string | null;
+  bigColor: MenubarColor | null;
+  bigCompact: boolean;
+  bigCaption: string;
+  legend: { label: string; color: MenubarColor }[];
+  sayPrimary: string;
+  saySecondary: string | null;
+  facts: MenubarFact[];
+}
 
 export interface MenubarDetail {
   id: string;
@@ -127,6 +189,12 @@ export interface MenubarDetail {
   sayPrimary: string;
   saySecondary: string | null;
   facts: MenubarFact[];
+  /** Present when windows split into 2+ model pools; top-level fields mirror the default group. */
+  groups?: MenubarDetailGroup[];
+  /** Group selected initially (the tightest pool). */
+  defaultGroupId?: string;
+  /** Compact device / freshness line placed below the cards on grouped details. */
+  footnote?: string;
   actionLabel: string;
   action: MenubarDetailAction;
 }
@@ -149,13 +217,58 @@ export interface MenubarTask {
 }
 
 export interface MenubarModelUsage {
+  engineName?: string;
   name: string;
   harness: MenubarTask['harness'];
   money: number;
   tokens: number;
 }
 
+export type MenubarUsageWindow = '7' | '30' | '90';
+/** The usage chart's two tabs: which models used the tokens, and which engines ran them. */
+export type MenubarUsageLens = 'models' | 'engines';
+
+/** One stacked layer of the usage chart and its legend entry. */
+export interface MenubarUsageSlice {
+  /** Stable within a scope: `model:<id>`, `engine:<providerId>`, a built-in harness, `acp`, `auxiliary` or `other`. */
+  id: string;
+  name: string;
+  color: MenubarColor;
+}
+
+/** Tokens of one 7/30/90-day window, split into slices. */
+export interface MenubarUsageBreakdown {
+  /** Bottom to top in the chart; the legend lists them in the same order. */
+  slices: MenubarUsageSlice[];
+  /** One row per day of the window, oldest first; each row has one value per slice. */
+  tokens: number[][];
+}
+
 /** Live task/companion projection, independent of today's local usage ranking. */
+/** One of the account's devices, as the panel lists it. */
+export interface MenubarDevice {
+  id: string;
+  /** Display name; under Hide personal information, a generic one ("Computer", "Phone"). */
+  name: string;
+  /** Picks the generic symbol drawn when the device has no `icon`. */
+  kind: 'computer' | 'laptop' | 'phone' | 'tablet';
+  /**
+   * Key into `MenubarView.deviceIcons`: the icon Cindy shows for this device everywhere else (the
+   * user's own choice, the Cindy mark for official cloud hosts, the recognised model or distribution,
+   * else the system's mark). Absent when none is known; the panel draws the kind's symbol.
+   */
+  icon?: string;
+  /** Operating system family shown beside the state ("macOS", "Windows"); empty when unknown. */
+  system: string;
+  online: boolean;
+  busy: boolean;
+  isSelf: boolean;
+  /** Connected to this computer and controlling it now (the same set as the menu bar dot). */
+  controlling: boolean;
+  /** When the directory last saw it; the panel phrases it relative to now for offline devices. */
+  lastSeenAtMs: number | null;
+}
+
 export interface MenubarActivity {
   sessionId: string;
   title: string;
@@ -170,6 +283,8 @@ export interface MenubarActivity {
 }
 
 export interface MenubarUsageScopeData {
+  /** The two month amounts on one line, for the macOS panel's spend row. */
+  monthLine?: string;
   monthSummary?: string[];
   /** One entry per day, oldest first, aligned with `MenubarUsage.days`. */
   daily: {
@@ -181,16 +296,54 @@ export interface MenubarUsageScopeData {
     paid: number;
     tokens: [number, number, number, ...number[]];
   }[];
-  /** Model totals for the last 7, 30 and 90 days. */
+  /**
+   * Model totals for the last 7, 30 and 90 days, by engine. The usage page stopped listing them on
+   * 2026-12-05 (the chart's Models tab shows models); kept so the helper's decoder stays compatible.
+   */
   models: { '7': MenubarModelUsage[]; '30': MenubarModelUsage[]; '90': MenubarModelUsage[] };
-  /** Footnote describing which devices the scope covers. */
+  /** Chart split per tab and window. Absent from older main processes: renderers fall back to `daily` by harness. */
+  breakdowns?: Record<MenubarUsageLens, Record<MenubarUsageWindow, MenubarUsageBreakdown>>;
+  /** The value note under the usage page: one line saying what the total is, never a list. */
   note: string;
+  /**
+   * Which devices "All devices" covers and how fresh each one's data is. Only for the all-devices
+   * scope with more than one device, and shown as the tooltip of the scope caption, not on the page
+   * (owner decision, 2026-12-05).
+   */
+  devicesNote?: string;
+}
+
+export interface MenubarPlanCapacity {
+  /** Stable key (`<sourceId>:<poolKey>`). */
+  id: string;
+  /** Source id in `MenubarView.details`, so selecting a row can open its detail page. */
+  sourceId: string;
+  /** Plan / pool display name (already privacy-masked). */
+  name: string;
+  /** Secondary plan or pool tag (e.g. "Max", "Pro", "Gemini"). */
+  subtitle: string;
+  logoSvg: string;
+  color: MenubarColor;
+  /** True when enough local delta samples exist; false while still warming up. */
+  ready: boolean;
+  /** Full window value in display currency (0 when warming), used for relative bar scaling. */
+  fullValue: number;
+  /** Remaining window value in display currency (0 when warming). */
+  remainingValue: number;
+  /** Formatted full-window value label (e.g. "~$220" or localized "Estimating"). */
+  valueLabel: string;
+  /** Secondary line (e.g. "~$110 left · ~42M tok · 50%" or warming progress). */
+  meta: string;
+  /** Remaining fraction 0...1 of the capacity window. */
+  remainingFraction: number;
 }
 
 export interface MenubarUsage {
   /** ISO dates (YYYY-MM-DD), oldest first, ending today. */
   days: string[];
   scopes: Record<MenubarUsageScope, MenubarUsageScopeData>;
+  /** Local subscription/pool weekly capacity rankings for the Plans tab. Older helpers ignore it. */
+  plans?: MenubarPlanCapacity[];
 }
 
 export interface MenubarManageRow {
@@ -200,6 +353,84 @@ export interface MenubarManageRow {
   subtitle: string;
   value: string;
   hidden: boolean;
+}
+
+/**
+ * Smart-routing view of the quota area (owner request, 2026-12-03): merged providers and custom
+ * routes drawn as a tree the panel walks one layer at a time. Main decides every number and
+ * sentence; the helper only keeps which scope and path the user is looking at.
+ */
+export type MenubarRoutingScopeId = 'merged' | 'routes' | 'accounts';
+export const MENUBAR_ROUTING_SCOPES: readonly MenubarRoutingScopeId[] = ['merged', 'routes', 'accounts'];
+
+export interface MenubarExpiringItem {
+  /** Stable deduplicated key (account source id). */
+  id: string;
+  /** Leaf tube cell shown when inspecting expiring quotas (value, fill, level, yellow pie + countdown). */
+  cell: MenubarSourceCell;
+  /** Provider + account label ("Antigravity · sub1", "Codex · dash") so cross-provider items stay unmistakable. */
+  title: string;
+  /** Optional model/pool or plan context ("Claude & GPT", "Pro") shown in compact rows and tooltips. */
+  subtitle?: string;
+  /** Account detail page id (`MenubarView.details[detailId]`). */
+  detailId: string;
+  /** Optional model-pool id inside `MenubarDetail.groups` so opening the detail lands on the expiring pool. */
+  detailGroupId?: string;
+  /** Reset timestamp (ms) used to sort soonest-expiring first. */
+  resetsAtMs: number;
+}
+
+export interface MenubarRouteNode {
+  id: string;
+  /** How the node draws: one tube, whatever it stands for; `cell.id` equals `id`. */
+  cell: MenubarSourceCell;
+  /** Name in the path above the tubes. */
+  title: string;
+  /** What the layer below holds ("3 个账号"); empty for a leaf. */
+  subtitle: string;
+  /** Headline while this node's children are on screen. */
+  headlinePrimary: string;
+  headlineSecondary: string | null;
+  headlineAlert: boolean;
+  /** Average remaining percent (0–100) of expiring-unused quota(s) for the headline pie mark. */
+  headlineExpiringPercent?: number;
+  /** Compact inline pill label ("1 份快过期", "1 expiring") for the top bar; absent when nothing is expiring. */
+  headlineExpiringBadge?: string;
+  /** Deduplicated expiring accounts inside this node, sorted soonest-expiring first. */
+  expiringItems?: MenubarExpiringItem[];
+  /** Judged on this node's children, the tubes on screen once it is opened. */
+  quotaAlert?: MenubarQuotaAlert;
+  /** Next layer, in display order; empty for a leaf. */
+  childIds: string[];
+  /** Leaf: the account detail to open (a key of `MenubarView.details`). */
+  detailId?: string;
+  detailGroupId?: string;
+}
+
+export interface MenubarRoutingScope {
+  id: MenubarRoutingScopeId;
+  label: string;
+  headlinePrimary: string;
+  headlineSecondary: string | null;
+  headlineAlert: boolean;
+  /** Average remaining percent (0–100) of expiring-unused quota(s) for the headline pie mark. */
+  headlineExpiringPercent?: number;
+  /** Compact inline pill label ("1 份快过期", "1 expiring") for the top bar; absent when nothing is expiring. */
+  headlineExpiringBadge?: string;
+  /** Deduplicated expiring accounts inside this scope, sorted soonest-expiring first. */
+  expiringItems?: MenubarExpiringItem[];
+  /** Judged on the scope's top tubes: a merged provider or a route as a whole, not one of its accounts. */
+  quotaAlert?: MenubarQuotaAlert;
+  /** Top layer, in display order. */
+  nodeIds: string[];
+}
+
+export interface MenubarRouting {
+  /** Scope a freshly opened panel shows: merged providers whenever there are any. */
+  defaultScope: MenubarRoutingScopeId;
+  /** One or two scopes; the switch appears only with two. */
+  scopes: MenubarRoutingScope[];
+  nodes: Record<string, MenubarRouteNode>;
 }
 
 export interface MenubarStrings {
@@ -222,14 +453,42 @@ export interface MenubarView {
   activities?: MenubarActivity[];
   /** Same active-controller predicate as the in-app connection indicator. */
   remotelyControlled?: boolean;
-  /** Live display names from the same controller set as the in-app indicator. */
-  remoteControllerNames?: string[];
+  /**
+   * The account's devices for the header chip and the devices page: this computer first, then the ones
+   * controlling it, the other online ones and the offline ones. Absent or empty hides the chip.
+   */
+  devices?: MenubarDevice[];
+  /**
+   * The devices' icons by `MenubarDevice.icon`, each sent once however many devices share it: a
+   * monochrome SVG document drawn as a template, `cindy:mark` for the built-in Cindy mark, or the
+   * user's 48×48 PNG as a data URL, drawn as is.
+   */
+  deviceIcons?: Record<string, string>;
   updatedAtMs: number | null;
   headlinePrimary: string;
   headlineSecondary: string | null;
   /** The second line is about sources running low or resetting, so it carries the warning mark. */
   headlineAlert: boolean;
+  /** Section heading for the compact flat header ("Providers" / "供应商"), matching the routing view. */
+  providersLabel?: string;
+  /** Short breadcrumb title for the expiring focus layer ("Expiring" / "快过期"). */
+  expiringLabel?: string;
+  /** Average remaining percent (0–100) of expiring-unused flat quotas for the inline expiring pill. */
+  headlineExpiringPercent?: number;
+  /** Compact inline pill label ("1 份快过期", "1 expiring") for flat view; absent when nothing is expiring. */
+  headlineExpiringBadge?: string;
+  /** Full localized expiring-quota sentence for tooltip and accessibility on the flat expiring pill. */
+  headlineExpiringDetail?: string;
+  /** Deduplicated expiring accounts for the flat view, sorted soonest-expiring first. */
+  expiringItems?: MenubarExpiringItem[];
+  /** Alert for the flat row of `sources` (macOS panel); the Windows tray and the status item keep reading the headline. */
+  quotaAlert?: MenubarQuotaAlert;
   sources: MenubarSourceCell[];
+  /**
+   * Present when the user has a merged provider or a custom route. `sources` and the headline
+   * above stay the flat account view, which older helpers and the widgets keep reading.
+   */
+  routing?: MenubarRouting;
   details: Record<string, MenubarDetail>;
   taskSummary: string;
   tasks: MenubarTask[];
@@ -255,7 +514,7 @@ export type MenubarHelperMessage =
   | { type: 'open-session'; sessionId: string }
   | { type: 'detail-action'; sourceId: string }
   | { type: 'open-provider-settings' }
-  | { type: 'open-remote-control-settings' }
+  | { type: 'open-device-management' }
   | { type: 'settings'; patch: MenubarSettingsPatch };
 
 /** Settings → Window behavior toggle; only the local app renderer may call these. */

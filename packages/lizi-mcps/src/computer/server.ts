@@ -2,6 +2,8 @@ import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { ensureZodDefaultLocale } from '../shared/zodLocale.js';
+import { InvalidArgsFeedback } from '../shared/invalidArgs.js';
 import { jsonObjectArg } from '../json-object-arg.js';
 import { resolvePathInsideRoot, PathBoundaryError } from '../shared/assertInsidePath.js';
 import {
@@ -26,7 +28,7 @@ import {
 import { logToolResultErrorCode } from "../tool-error-telemetry.js";
 import type { HostToolMcpServer } from '../host-tool-runtime.js';
 import { WindowSnapshotTracker } from "./snapshot-tracker.js";
-import { computerResultOutcome, isUnavailableDesktopObservation, isUnavailableWindowObservation, normalizeInputFailureAdvice, normalizePointerAdvice } from "./result.js";
+import { computerResultOutcome, isUnavailableDesktopObservation, isUnavailableWindowObservation, normalizeBatchAdvice, normalizeInputFailureAdvice, normalizePointerAdvice, refusalAdvice } from "./result.js";
 import {
   APP_CONTROL_DENIED_HINT,
   canLocateRunningApp,
@@ -159,6 +161,9 @@ const SESSION_AWARE_TOOLS = new Set<ComputerMcpToolName>([
   'press_key',
   'hotkey',
   'scroll',
+  'invoke_menu',
+  'bring_to_front',
+  'set_window_frame',
   'move_cursor',
   'get_agent_cursor_state',
 ]);
@@ -217,6 +222,13 @@ interface ReplayTrajectoryAction {
 interface ComputerDispatchOptions {
   pathWorkingDirOverride?: string;
   preAuthorizedOutsidePaths?: Map<string, AuthorizedOutsidePath>;
+  /**
+   * A run_steps step: the batch reads once at the end, so no per-step postcheck or
+   * batching advice. `after_window_step` marks a step after an earlier one in the
+   * batch that can change the window (anything but text entry), so the pre-batch
+   * observation no longer vouches for targeted text input.
+   */
+  batchStep?: 'text_only_so_far' | 'after_window_step';
 }
 
 type ComputerMcpTextResult = ReturnType<typeof textResult>;
@@ -239,27 +251,22 @@ function serializeJsonSchema(schema: z.ZodObject<z.ZodRawShape>): unknown {
   }
 }
 
-function validationError(name: string, schema: z.ZodObject<z.ZodRawShape>, error: z.ZodError) {
-  return textResult(
-    {
-      ok: false,
-      errorCode: 'INVALID_ARGS',
-      data: {
-        tool: name,
-        validation_errors: error.issues,
-        schema: serializeJsonSchema(schema),
-      },
-    },
-    true,
-  );
-}
-
 /** Values retained so INVALID_ARGS can explain an alias/canonical mismatch. */
 interface CompatibilityAliasConflict {
   alias: string;
   canonical: string;
   aliasValue: unknown;
   canonicalValue: unknown;
+}
+
+/** Browser KeyboardEvent key names mapped to the driver's physical key names. */
+const BROWSER_KEY_NAMES: Record<string, string> = {
+  arrowdown: 'down', arrowup: 'up', arrowleft: 'left', arrowright: 'right', spacebar: 'space',
+};
+
+function driverKeyName(key: string): string {
+  if (key === ' ') return 'space';
+  return BROWSER_KEY_NAMES[key.trim().toLowerCase()] ?? key;
 }
 
 /**
@@ -290,6 +297,15 @@ function normalizeCompatibilityArgs(
         },
       };
     }
+  }
+
+  // Browser KeyboardEvent names are a common guess ("ArrowDown"); cua-driver 0.45
+  // rejects them (2026-11 real task), 0.73 maps them. One physical key, same meaning.
+  if (name === 'press_key' && typeof normalized.key === 'string') {
+    normalized.key = driverKeyName(normalized.key);
+  }
+  if (name === 'hotkey' && Array.isArray(normalized.keys)) {
+    normalized.keys = normalized.keys.map((key) => typeof key === 'string' ? driverKeyName(key) : key);
   }
 
   if (name === 'get_window_state' && normalized.screenshot === true) {
@@ -495,6 +511,7 @@ export function createComputerMcpServer(
   // 快照代际状态。claude 路径下每 session 一个 server 实例;codex HTTP bridge 下
   // 单实例跨 session 共享,所以 tracker 内部按 sessionId 分键。
   const snapshotTracker = new WindowSnapshotTracker();
+  const invalidArgs = new InvalidArgsFeedback(options.getSessionContext);
 
   server.tool('list_tools', DESCRIPTION_LIST, {
     names: z.array(z.enum(COMPUTER_TOOL_NAMES)).min(1).max(COMPUTER_TOOL_NAMES.length).optional(),
@@ -508,7 +525,7 @@ export function createComputerMcpServer(
         inputSchema: z.toJSONSchema(z.object(tool.inputShape).strict()),
       })),
       workflow:
-        'Start with status and check_permissions. Reuse these schemas; CLI flags are not MCP arguments. Find the exact pid/window_id with list_windows, optionally query/workspace_root/process_name (for example, {"process_name":"Simulator"}); reuse known identities instead of guessing app names; read identity.hints for targets that need a different route. Inspect with get_window_state (include_screenshot:false for text), then use an action with observe:{} to return the next usable text snapshot in the same call (observe:{include_screenshot:true} for visual evidence), or postcondition for an explicit assertion. Keep query/max_elements/max_depth stable; narrow with query and broaden only if needed. Window actions require pid; include window_id whenever known, always for coordinates within the window. Menu-bar/status items outside windows require get_desktop_state followed by an explicit desktop target and its capture_id for click/drag; foreground control requires user authorization. Never retry a refused window action automatically as desktop input. Prefer the latest element_token or snapshot_id plus element_index. Re-observe on STALE_SNAPSHOT. A delivered/unverifiable action is not proof of success: assess the observation before continuing. This MCP manages a stable session automatically; the native cua-driver CLI/MCP, osascript keystrokes, cliclick, CGEvent scripts and clipboard paste are not alternatives — if an input is refused (background_unavailable, type_text_incomplete, HOTKEY_BLOCKED, SECURE_FIELD), report it and stop. Text in Electron, browser or other web-content fields: use set_value on the field\'s element_token; foreground type_text there is unreliable. iOS Simulator and Device Hub windows do not receive synthetic input: drive them with xcrun simctl or AXe instead. Prefer element actions; foreground input already activates its target, so do not also bring_to_front unless it must stay frontmost between calls. Foreground input is refused while the person is using this computer (USER_INPUT_ACTIVE). Keep working without their pointer: background delivery, the element\'s window-local coordinates, double_click, a menu bar item, set_value, or files and command-line tools for the same change; wait or ask them only when none of these can do it. Never replay input after cancellation or uncertain delivery. Record/replay only when explicitly requested.',
+        'Start with status and check_permissions. Reuse these schemas; CLI flags are not MCP arguments. Find the exact pid/window_id with list_windows, optionally query/workspace_root/process_name (for example, {"process_name":"Simulator"}); reuse known identities instead of guessing app names; read identity.hints for targets that need a different route. Inspect with get_window_state (include_screenshot:false for text), then use an action with observe:{} to return the next usable text snapshot in the same call (observe:{include_screenshot:true} for visual evidence), or postcondition for an explicit assertion. For short multi-step window sequences (up to 8 actions on the same window, e.g. filling several fields and clicking submit), use run_steps with one final observe:{}. Keep query/max_elements/max_depth stable; narrow with query and broaden only if needed. Window actions require pid; include window_id whenever known, always for coordinates within the window. Use invoke_menu for application menu bar items and set_window_frame to move/resize windows without moving the real pointer. Menu-bar/status items outside windows require get_desktop_state followed by an explicit desktop target and its capture_id for click/drag; foreground control requires user authorization. Never retry a refused window action automatically as desktop input. Prefer the latest element_token or snapshot_id plus element_index. Re-observe on STALE_SNAPSHOT. A delivered/unverifiable action is not proof of success: assess the observation before continuing. This MCP manages a stable session automatically; the native cua-driver CLI/MCP, osascript keystrokes, cliclick, CGEvent scripts and clipboard paste are not alternatives — if an input is refused (background_unavailable, type_text_incomplete, HOTKEY_BLOCKED, SECURE_FIELD), report it and stop. Text in Electron, browser or other web-content fields: use set_value on the field\'s element_token; foreground type_text there is unreliable. For closed web <select> or native AXPopUpButton dropdowns, prefer set_value with the fresh element_token and exact option text instead of background clicking the popup (select_menu_would_raise_window). iOS Simulator and Device Hub windows do not receive synthetic input: drive them with xcrun simctl or AXe instead. Prefer element actions; foreground input already activates its target, so do not also call bring_to_front unless the window must become visible or stay frontmost between calls. Foreground input and bring_to_front are refused while the person is using this computer (USER_INPUT_ACTIVE). Keep working without their pointer: background delivery, the element\'s window-local coordinates, double_click, invoke_menu, set_value, set_window_frame, or files and command-line tools for the same change; wait or ask them only when none of these can do it. Never replay input after cancellation or uncertain delivery. Record/replay only when explicitly requested.',
     }),
   );
 
@@ -550,9 +567,13 @@ export function createComputerMcpServer(
     if (normalized.conflict) {
       return compatibilityAliasConflictError(name, schema, normalized.conflict);
     }
+    ensureZodDefaultLocale();
     const parsed = schema.safeParse(normalized.args);
     if (!parsed.success) {
-      return validationError(name, schema, parsed.error);
+      return textResult({
+        ok: false, errorCode: 'INVALID_ARGS',
+        data: invalidArgs.describe(name, args, parsed.error.issues, schema),
+      }, true);
     }
     if (signal?.aborted) return replayCancelledResult();
     const callContext = readCallContext(options);
@@ -587,6 +608,10 @@ export function createComputerMcpServer(
       return replayTrajectoryWithGuards(parsedData, signal, authorizedOutsidePaths);
     }
 
+    if (name === 'run_steps') {
+      return runStepsWithGuards(parsedData, sessionId, signal, dispatchOptions);
+    }
+
     // 快照代际护栏:element_index 指向"某次 get_window_state 的第几项",观察和
     // 动作之间 UI 树变化时会静默作用到错误元素。带 snapshot_id 的动作在此校验
     // 它是否仍是目标窗口最新观察;不带的放行(过渡兼容)但打遥测日志。
@@ -596,7 +621,7 @@ export function createComputerMcpServer(
       sessionId,
     );
     if (staleResult) return staleResult;
-    const secureFieldResult = await checkSecureField(name as ComputerMcpToolName, parsedData, sessionId);
+    const secureFieldResult = await checkSecureField(name as ComputerMcpToolName, parsedData, sessionId, dispatchOptions?.batchStep);
     if (secureFieldResult) return secureFieldResult;
     const blockedChord = blockedSessionHotkey(name as ComputerMcpToolName, parsedData);
     if (blockedChord) {
@@ -754,6 +779,7 @@ export function createComputerMcpServer(
       const postcheck =
         !recovery &&
         !observe &&
+        !dispatchOptions?.batchStep &&
         POSTCHECK_ACTION_TOOLS.has(name as ComputerMcpToolName) &&
         outcome.ok &&
         (postcondition || outcome.outcome?.status === "unknown")
@@ -796,7 +822,20 @@ export function createComputerMcpServer(
           ...outcome,
           tool: name,
           ...(snapshotId ? { snapshot_id: snapshotId } : {}),
-          data: normalizeInputFailureAdvice(name, outcome.ok ? undefined : outcome.errorCode, normalizePointerAdvice(name, withoutDuplicateElements(name, data))),
+          data: withAttachedReadAdvice(
+            normalizeBatchAdvice(
+              withReturnedRefusalHint(
+                name,
+                parsedData,
+                outcome.ok ? undefined : outcome.errorCode,
+                normalizeInputFailureAdvice(name, outcome.ok ? undefined : outcome.errorCode, normalizePointerAdvice(name, withoutDuplicateElements(name, data))),
+              ),
+              dispatchOptions?.batchStep ? 'in_batch' : parsedData,
+            ),
+            observation?.ok === true
+              ? 'observation'
+              : (postcheck as { reusable_snapshot?: unknown } | undefined)?.reusable_snapshot === true ? 'postcheck' : undefined,
+          ),
           ...(recovery ? { recovery } : {}),
           ...(postcheck ? { postcheck } : {}),
           ...(observation ? { observation } : {}),
@@ -850,7 +889,7 @@ export function createComputerMcpServer(
       const observation = observe && shouldObserveUnknownAction
         ? await readActionObservation()
         : undefined;
-      const postcheck = !observe && shouldObserveUnknownAction
+      const postcheck = !observe && !dispatchOptions?.batchStep && shouldObserveUnknownAction
         ? await checkActionState(parsedData, postcondition, {
             ...callContext,
             signal,
@@ -1004,7 +1043,7 @@ export function createComputerMcpServer(
                   hint: unresolvedReason?.hint
                     ?? "Rediscover the target PID/window, then take fresh get_window_state before acting. Do not reuse old element references or automatically switch to a similar window.",
                 }
-              : {}),
+              : withRefusalHint(name, parsedData, errorCode, err instanceof Error ? err.message : String(err))),
           }),
         },
         true,
@@ -1100,6 +1139,10 @@ export function createComputerMcpServer(
       );
     }
     const scope = snapshotTracker.observationScope(context.sessionId, args.pid, args.window_id);
+    // Diff against the exact read the agent holds, so an unchanged row layout can keep its indices.
+    const baseline = postcondition
+      ? undefined
+      : snapshotTracker.latestObservation(context.sessionId, args.pid, args.window_id);
     snapshotTracker.invalidate(context.sessionId, args.pid, args.window_id);
     const tool = postcondition ? "verify_state" : "get_window_state";
     const readArgs = {
@@ -1113,14 +1156,16 @@ export function createComputerMcpServer(
             include_screenshot: false,
           }
         // Automatic evidence must not create unmanaged screenshots of user windows.
-        // It is never reused for element actions, so the compact tree is enough.
+        // The compact Markdown diff is enough: element reuse comes from the baseline.
         : {
             ...scope,
             include_screenshot: false,
             tree_format: "markdown",
-            // CUA 0.37's structured diff fails its own output validation. Only
-            // non-reusable Markdown evidence uses since; actionable reads stay full.
-            ...(scope ? { since: 'latest' } : {}),
+            // CUA 0.37's structured diff fails its own output validation, so
+            // automatic evidence asks for the Markdown diff only.
+            ...(baseline?.driverSnapshotId
+              ? { since: baseline.driverSnapshotId }
+              : scope ? { since: 'latest' } : {}),
           }),
     };
     const read = await readForRecovery(
@@ -1132,15 +1177,62 @@ export function createComputerMcpServer(
     if (tool === "get_window_state" && read.ok) {
       if (isUnavailableWindowObservation(read.data, readArgs))
         return { ...read, ok: false };
-      // This is post-action evidence, not a reusable element observation. A late
-      // automatic read must not supersede another caller's newer explicit state.
+      const data = read.data && typeof read.data === 'object' && !Array.isArray(read.data)
+        ? read.data as Record<string, unknown>
+        : undefined;
+      const { snapshot_id: _snapshotId, elements: _elements, ...evidence } = data ?? {};
+      const carried = data && baseline?.driverSnapshotId
+        ? carriedSnapshotId(data, baseline.driverSnapshotId)
+        : undefined;
+      const snapshotId = carried && baseline
+        ? snapshotTracker.carryForward(context.sessionId, baseline.snapshotId, carried)
+        : undefined;
+      if (snapshotId && carried) {
+        const unchanged = data?.since_status === 'no_change';
+        const reuseHint = unchanged
+          ? `Nothing in the observed rows changed after this action. Changes in selection or focus may not be visible here; check before repeating input. Rows keep their [N].`
+          : 'Only row values changed; every row keeps its [N].';
+        return {
+          ...read,
+          data: { ...evidence, snapshot_id: carried },
+          snapshot_id: snapshotId,
+          reusable_snapshot: true,
+          ...(unchanged ? { no_visible_change: true } : {}),
+          hint: `${reuseHint} For non-text actions, use snapshot_id ${snapshotId} with element_index, or element_token ${carried}:N. Before sending text to an element, call get_window_state for a fresh observation.`,
+        };
+      }
+      // The driver's diff header invites its new tokens, which Cindy has not
+      // registered here; drop that sentence so the evidence does not contradict
+      // the hint below (bench 2026-12-05: agents followed it into STALE_SNAPSHOT).
+      if (typeof evidence.tree_diff === 'string') {
+        evidence.tree_diff = evidence.tree_diff.replace(/[ \t]*Use element_tokens\b[^\n]*/, '');
+      }
+      // Rows were added, removed or shifted, or the diff was incomplete or
+      // impossible: this read is evidence only. Strip driver snapshot_id /
+      // structured elements so callers cannot copy an unregistered id into a later
+      // element_token.
       return {
         ...read,
+        data: data ? evidence : read.data,
         reusable_snapshot: false,
         next_step: "get_window_state",
+        hint: "Post-action evidence only: the row structure changed or a stable diff was unavailable. Pass observe:{} on the action or call get_window_state for fresh element tokens.",
       };
     }
     return read;
+  }
+
+  /**
+   * Carry only when the diff against `since` confirms there were no structural changes.
+   */
+  function carriedSnapshotId(data: Record<string, unknown>, since: string): string | undefined {
+    const snapshotId = data.snapshot_id;
+    if (data.since !== since || typeof snapshotId !== 'string' || snapshotId.length === 0) return undefined;
+    if (data.since_status === 'no_change') return snapshotId;
+    if (data.since_status !== 'diff' || typeof data.tree_diff !== 'string') return undefined;
+    const counts = data.diff_counts as Record<string, unknown> | undefined;
+    if (counts?.added !== 0 || counts.removed !== 0 || /^[ \t]*(?:reindexed:|[+-][ \t])/m.test(data.tree_diff)) return undefined;
+    return snapshotId;
   }
 
   function invalidateWindowSnapshot(
@@ -1401,10 +1493,10 @@ export function createComputerMcpServer(
         }
         const action = rawAction as Record<string, unknown>;
         const tool = action.tool;
-        if (typeof tool !== 'string' || tool === 'replay_trajectory') {
+        if (typeof tool !== 'string' || tool === 'replay_trajectory' || tool === 'run_steps') {
           return {
             error: trajectoryValidationFailedResult(
-              'Nested or unnamed trajectory replay actions are not allowed.',
+              'Nested batch or trajectory replay actions are not allowed.',
               turn,
             ),
           };
@@ -1437,6 +1529,7 @@ export function createComputerMcpServer(
             ),
           };
         }
+        ensureZodDefaultLocale();
         const parsed = z.object(definition.inputShape).strict().safeParse(normalized.args);
         if (!parsed.success) {
           return {
@@ -1531,6 +1624,399 @@ export function createComputerMcpServer(
     if (summary.length <= maxChars) return summary;
     if (maxChars <= 1) return summary.slice(0, maxChars);
     return `${summary.slice(0, maxChars - 1)}…`;
+  }
+
+  async function runStepsWithGuards(
+    parsedData: Record<string, unknown>,
+    sessionId: string | undefined,
+    signal: AbortSignal | undefined,
+    dispatchOptions: ComputerDispatchOptions | undefined,
+  ): Promise<ComputerMcpTextResult> {
+    const pid = parsedData.pid as number;
+    const windowId = parsedData.window_id as number;
+    const rawSteps = parsedData.steps as Array<{ tool: ComputerMcpToolName; args?: Record<string, unknown> }>;
+    const delayMs = typeof parsedData.delay_ms === 'number' ? parsedData.delay_ms : 0;
+    const observe = parsedData.observe as Record<string, unknown> | undefined;
+    const topSession = typeof parsedData.session === 'string' ? parsedData.session : undefined;
+    const topSessionGoal = typeof parsedData.session_goal === 'string' ? parsedData.session_goal : undefined;
+
+    const preparedSteps: Array<{ tool: ComputerMcpToolName; args: Record<string, unknown> }> = [];
+    for (const [index, step] of rawSteps.entries()) {
+      const stepDef = getComputerTool(step.tool);
+      if (!stepDef) {
+        return textResult(
+          {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            data: { tool: 'run_steps', step: index, message: `Unsupported step tool ${step.tool}.` },
+          },
+          true,
+        );
+      }
+      const stepRawArgs = step.args ?? {};
+      if ('target' in stepRawArgs && stepRawArgs.target !== undefined) {
+        return textResult(
+          {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            data: {
+              tool: 'run_steps',
+              step: index,
+              message: 'run_steps only executes window-scoped actions and cannot specify target.',
+            },
+          },
+          true,
+        );
+      }
+      if ('observe' in stepRawArgs && stepRawArgs.observe !== undefined) {
+        return textResult(
+          {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            data: {
+              tool: 'run_steps',
+              step: index,
+              message: 'Specify observe on run_steps itself rather than on individual steps.',
+            },
+          },
+          true,
+        );
+      }
+      if ('postcondition' in stepRawArgs && stepRawArgs.postcondition !== undefined) {
+        return textResult(
+          {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            data: {
+              tool: 'run_steps',
+              step: index,
+              message: 'Per-step postcondition is not supported inside run_steps; use top-level observe or verify_state.',
+            },
+          },
+          true,
+        );
+      }
+      if (stepRawArgs.pid !== undefined && stepRawArgs.pid !== pid) {
+        return textResult(
+          {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            data: {
+              tool: 'run_steps',
+              step: index,
+              message: 'Step pid must match run_steps top-level pid.',
+            },
+          },
+          true,
+        );
+      }
+      if (stepRawArgs.window_id !== undefined && stepRawArgs.window_id !== windowId) {
+        return textResult(
+          {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            data: {
+              tool: 'run_steps',
+              step: index,
+              message: 'Step window_id must match run_steps top-level window_id.',
+            },
+          },
+          true,
+        );
+      }
+      const mergedArgs: Record<string, unknown> = {
+        ...stepRawArgs,
+        pid,
+        window_id: windowId,
+        ...(topSession !== undefined && stepRawArgs.session === undefined ? { session: topSession } : {}),
+        ...(index === 0 && topSessionGoal !== undefined && stepRawArgs.session_goal === undefined
+          ? { session_goal: topSessionGoal }
+          : {}),
+      };
+      const normalized = normalizeCompatibilityArgs(step.tool, mergedArgs);
+      const stepSchema = z.object(stepDef.inputShape).strict();
+      if (normalized.conflict) {
+        return compatibilityAliasConflictError(step.tool, stepSchema, normalized.conflict);
+      }
+      const parsedStep = stepSchema.safeParse(normalized.args);
+      if (!parsedStep.success) {
+        return textResult(
+          {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            data: {
+              tool: 'run_steps',
+              step: index,
+              step_tool: step.tool,
+              validation_errors: parsedStep.error.issues,
+              schema: serializeJsonSchema(stepSchema),
+            },
+          },
+          true,
+        );
+      }
+      const validatedStepArgs = parsedStep.data as Record<string, unknown>;
+      const targetError = computerPointerTargetError(step.tool, validatedStepArgs);
+      if (targetError) {
+        return textResult(
+          {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            data: { tool: 'run_steps', step: index, step_tool: step.tool, message: targetError },
+          },
+          true,
+        );
+      }
+      if (step.tool === 'scroll' && (validatedStepArgs.x !== undefined || validatedStepArgs.y !== undefined)) {
+        if (
+          validatedStepArgs.x === undefined
+          || validatedStepArgs.y === undefined
+          || validatedStepArgs.element_index !== undefined
+          || validatedStepArgs.element_token !== undefined
+        ) {
+          return textResult(
+            {
+              ok: false,
+              errorCode: 'INVALID_ARGS',
+              data: {
+                tool: 'run_steps',
+                step: index,
+                step_tool: step.tool,
+                message: 'Scroll coordinates require both x and y and an exact window_id, without element_index or element_token. Use a point from the latest window screenshot.',
+              },
+            },
+            true,
+          );
+        }
+      }
+      if (
+        step.tool === 'set_value'
+        && validatedStepArgs.element_index === undefined
+        && validatedStepArgs.element_token === undefined
+      ) {
+        return textResult(
+          {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            data: {
+              tool: 'run_steps',
+              step: index,
+              step_tool: step.tool,
+              message: 'set_value requires element_token or element_index.',
+            },
+          },
+          true,
+        );
+      }
+      const blockedChord = blockedSessionHotkey(step.tool, validatedStepArgs);
+      if (blockedChord) {
+        return textResult(
+          {
+            ok: false,
+            errorCode: 'HOTKEY_BLOCKED',
+            data: {
+              tool: 'run_steps',
+              step: index,
+              step_tool: step.tool,
+              message: `The shortcut ${blockedChord} locks, logs out or sleeps this computer. Cindy does not send session-level shortcuts; nothing was dispatched.`,
+              hint: 'Act on the target window instead (close it, quit the app via its menu, or report that the step needs the person).',
+            },
+          },
+          true,
+        );
+      }
+      preparedSteps.push({ tool: step.tool, args: validatedStepArgs });
+    }
+
+    const observationScope = snapshotTracker.observationScope(sessionId, pid, windowId);
+    const stepResults: Array<{
+      step: number;
+      tool: ComputerMcpToolName;
+      ok: boolean;
+      errorCode?: string;
+      outcome?: unknown;
+      unverified?: true;
+      data?: unknown;
+    }> = [];
+    let attempted = 0;
+    let succeeded = 0;
+    let failed = 0;
+    let firstErrorCode: string | undefined;
+    let outcomeUnknownError = false;
+    let windowUnresolved = false;
+    let windowStepDelivered = false;
+    const unverifiedSteps: number[] = [];
+
+    for (const [index, step] of preparedSteps.entries()) {
+      if (signal?.aborted) {
+        return textResult(
+          {
+            ok: false,
+            tool: 'run_steps',
+            errorCode: 'REQUEST_CANCELLED',
+            outcome: { status: attempted > 0 ? 'unknown' : 'failed', next_step: 'fresh_state' },
+            data: {
+              pid,
+              window_id: windowId,
+              attempted,
+              succeeded,
+              failed,
+              ...(attempted > 0 ? { outcome_unknown: true, next_step: 'fresh_state' } : {}),
+              message: 'Batch stopped because the request was cancelled.',
+              steps: stepResults,
+            },
+          },
+          true,
+        );
+      }
+      attempted += 1;
+      const result = await handleCallTool(step.tool, step.args, signal, {
+        ...dispatchOptions,
+        batchStep: windowStepDelivered ? 'after_window_step' : 'text_only_so_far',
+      });
+      const payload = JSON.parse(result.content[0].text) as {
+        ok?: boolean;
+        errorCode?: string;
+        outcome?: { status?: string };
+        recovery?: unknown;
+        data?: Record<string, unknown>;
+      };
+      const thrownUnknown = payload.data?.outcome_unknown === true;
+      const stepOutcomeUnknown = payload.outcome?.status === 'unknown' || thrownUnknown;
+      const remainingChars = typeof payload.data?.remaining_chars === 'number' && payload.data.remaining_chars > 0;
+      // Delivered in full with nothing refused, partial or suspected of doing nothing;
+      // only its effect is unconfirmed (background keys, most AXPress clicks, a
+      // selection-only row click). The planned next step still runs, as it would
+      // after a single call; the batch then reports unknown and reads once at the end.
+      const deliveredUnverified = result.isError !== true && payload.ok === true
+        && payload.outcome?.status === 'unknown' && !thrownUnknown && !remainingChars
+        && (payload.data?.effect === 'unverifiable' || payload.data?.effect === 'confirmed');
+      const stepFailed = result.isError === true || payload.ok === false
+        || (stepOutcomeUnknown && !deliveredUnverified) || remainingChars;
+      stepResults.push({
+        step: index,
+        tool: step.tool,
+        ok: !stepFailed,
+        ...(typeof payload.errorCode === 'string' ? { errorCode: payload.errorCode } : {}),
+        ...(payload.outcome ? { outcome: payload.outcome } : {}),
+        ...(deliveredUnverified ? { unverified: true as const } : {}),
+        // The batch-level hint and final read replace each step's "read before resending" advice.
+        ...(payload.data !== undefined ? { data: deliveredUnverified ? withoutStepAdvice(payload.data) : payload.data } : {}),
+      });
+      if (deliveredUnverified) unverifiedSteps.push(index);
+      if (stepFailed) {
+        failed += 1;
+        if (typeof payload.errorCode === 'string') firstErrorCode = payload.errorCode;
+        else if (remainingChars) firstErrorCode = 'type_text_incomplete';
+        else firstErrorCode = stepOutcomeUnknown ? 'ACTION_OUTCOME_UNKNOWN' : 'COMPUTER_DRIVER_ERROR';
+        outcomeUnknownError = stepOutcomeUnknown || remainingChars || unverifiedSteps.length > 0;
+        windowUnresolved = Boolean(payload.recovery);
+        break;
+      }
+      succeeded += 1;
+      if (!isTextEntryStep(step.tool, step.args)) windowStepDelivered = true;
+      if (index < preparedSteps.length - 1 && delayMs > 0) {
+        const completedDelay = await waitForReplayDelay(delayMs, signal);
+        if (!completedDelay) {
+          return textResult(
+            {
+              ok: false,
+              tool: 'run_steps',
+              errorCode: 'REQUEST_CANCELLED',
+              outcome: { status: 'unknown', next_step: 'fresh_state' },
+              data: {
+                pid,
+                window_id: windowId,
+                attempted,
+                succeeded,
+                failed,
+                outcome_unknown: true,
+                next_step: 'fresh_state',
+                message: 'Batch stopped because the request was cancelled.',
+                steps: stepResults,
+              },
+            },
+            true,
+          );
+        }
+      }
+    }
+
+    const canReadBack = !signal?.aborted
+      && !windowUnresolved
+      && firstErrorCode !== 'REQUEST_CANCELLED'
+      && (succeeded > 0 || outcomeUnknownError);
+    let observation: Record<string, unknown> | undefined;
+    if (observe && canReadBack) {
+      const read = await handleCallTool(
+        'get_window_state',
+        {
+          ...observationScope,
+          ...observe,
+          pid,
+          window_id: windowId,
+          include_screenshot: observe.include_screenshot ?? false,
+          ...(topSession !== undefined ? { session: topSession } : {}),
+        },
+        signal,
+        dispatchOptions,
+      );
+      observation = JSON.parse(read.content[0].text) as Record<string, unknown>;
+    }
+
+    // Without observe, unconfirmed steps get the same one automatic read a single
+    // action would: the diff against the read the batch started from.
+    const postcheck = !observe && canReadBack && unverifiedSteps.length > 0
+      ? await checkActionState({ pid, window_id: windowId }, undefined, { ...readCallContext(options), signal })
+      : undefined;
+    if (failed === 0) {
+      return textResult({
+        ok: true,
+        tool: 'run_steps',
+        outcome: unverifiedSteps.length > 0
+          ? { status: 'unknown', next_step: 'verify_state' }
+          : { status: 'confirmed', next_step: 'done' },
+        data: {
+          pid,
+          window_id: windowId,
+          attempted,
+          succeeded,
+          failed: 0,
+          ...(unverifiedSteps.length > 0
+            ? {
+                unverified_steps: unverifiedSteps,
+                hint: 'Every step was delivered; the listed steps have no confirmed effect. Check the observation or postcheck for the expected result before continuing (a field that took text shows it as = "…"; checkbox, radio and selection states do not appear in text rows, so confirm those with observe:{include_screenshot:true}), and do not resend a step blindly.',
+              }
+            : {}),
+          steps: stepResults,
+        },
+        ...(observation ? { observation } : {}),
+        ...(postcheck ? { postcheck } : {}),
+      });
+    }
+
+    return textResult(
+      {
+        ok: false,
+        tool: 'run_steps',
+        errorCode: firstErrorCode ?? 'COMPUTER_DRIVER_ERROR',
+        outcome: { status: outcomeUnknownError ? 'unknown' : 'failed', next_step: 'fresh_state' },
+        data: {
+          pid,
+          window_id: windowId,
+          attempted,
+          succeeded,
+          failed,
+          stopped_at_step: stepResults.length - 1,
+          ...(unverifiedSteps.length > 0 ? { unverified_steps: unverifiedSteps } : {}),
+          ...(outcomeUnknownError ? { outcome_unknown: true, next_step: 'fresh_state' } : {}),
+          steps: stepResults,
+        },
+        ...(observation ? { observation } : {}),
+        ...(postcheck ? { postcheck } : {}),
+      },
+      true,
+    );
   }
 
   async function replayTrajectoryWithGuards(
@@ -1770,6 +2256,26 @@ export function createComputerMcpServer(
     );
   }
 
+  /** Text entry: the steps the password-field guard checks, and the only ones a batch treats as leaving the window's layout alone. */
+  function isTextEntryStep(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
+    return name === 'type_text'
+      || name === 'set_value'
+      || (name === 'press_key' && isPrintableKeyPress(parsedData));
+  }
+
+  function isPrintableKeyPress(parsedData: Record<string, unknown>): boolean {
+    const key = typeof parsedData.key === 'string' ? parsedData.key : '';
+    if (key.length === 0) return false;
+    const modifiers = Array.isArray(parsedData.modifiers)
+      ? parsedData.modifiers
+          .filter((modifier): modifier is string => typeof modifier === 'string')
+          .map((modifier) => HOTKEY_ALIASES[modifier.trim().toLowerCase()] ?? modifier.trim().toLowerCase())
+      : [];
+    if (modifiers.includes('cmd') || modifiers.includes('win')) return false;
+    if (modifiers.includes('ctrl') && !modifiers.includes('alt')) return false;
+    return Array.from(key).length === 1 || key.trim().toLowerCase() === 'space';
+  }
+
   /**
    * 代输入 hint: a password field is the owner's to fill. Typing into one from
    * the agent would put the secret in the model's context, so refuse and point
@@ -1779,8 +2285,9 @@ export function createComputerMcpServer(
     name: ComputerMcpToolName,
     parsedData: Record<string, unknown>,
     sessionId: string | undefined,
+    batchStep: ComputerDispatchOptions['batchStep'],
   ) {
-    if ((name !== 'type_text' && name !== 'set_value') || !deps.isSecureTarget) return null;
+    if (!isTextEntryStep(name, parsedData)) return null;
     const pid = parsedData.pid as number;
     let snapshotId = typeof parsedData.snapshot_id === 'string' ? parsedData.snapshot_id : undefined;
     let index = typeof parsedData.element_index === 'number' ? parsedData.element_index : undefined;
@@ -1792,13 +2299,7 @@ export function createComputerMcpServer(
       }
     }
     const windowId = typeof parsedData.window_id === 'number' ? parsedData.window_id : undefined;
-    const frame = index === undefined ? undefined : snapshotTracker.elementFrame(sessionId, pid, windowId, index, snapshotId);
-    // An element we cannot place is not guessed at; plain typing goes to the focused element.
-    if (index !== undefined && !frame) return null;
-    const point = frame ? { x: frame.x + frame.w / 2, y: frame.y + frame.h / 2 } : undefined;
-    const secure = await deps.isSecureTarget({ pid, ...(point ? { point } : {}) }).catch(() => false);
-    if (!secure) return null;
-    return textResult(
+    const secureRefusal = () => textResult(
       {
         ok: false,
         errorCode: 'SECURE_FIELD',
@@ -1810,6 +2311,50 @@ export function createComputerMcpServer(
       },
       true,
     );
+    // AX/UIA metadata marks password fields across macOS, Windows, and Linux
+    // even when a platform probe or element frame is unavailable.
+    if (index !== undefined && snapshotTracker.isSecureElement(sessionId, pid, windowId, index, snapshotId)) {
+      return secureRefusal();
+    }
+    if (index !== undefined && (batchStep === 'after_window_step' || (windowId === undefined && snapshotId === undefined)
+      || snapshotTracker.isCarried(sessionId, pid, windowId, snapshotId))) {
+      return textResult({
+        ok: false,
+        errorCode: 'STALE_SNAPSHOT',
+        data: { tool: name, message: 'Call get_window_state and use a fresh element token before sending text to this element.' },
+      }, true);
+    }
+    if (!deps.isSecureTarget) return null;
+    const frame = index === undefined ? undefined : snapshotTracker.elementFrame(sessionId, pid, windowId, index, snapshotId);
+    // An element we cannot place is not guessed at; plain typing goes to the focused element.
+    if (index !== undefined && !frame) return null;
+    const point = frame ? { x: frame.x + frame.w / 2, y: frame.y + frame.h / 2 } : undefined;
+    let secure: boolean;
+    try {
+      secure = await deps.isSecureTarget({ pid, ...(point ? { point } : {}) });
+    } catch (err) {
+      deps.logger?.warn('secure-field probe failed; refusing text input fail-closed', {
+        tool: name,
+        pid,
+        ...(sessionId ? { sessionId } : {}),
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return textResult(
+        {
+          ok: false,
+          errorCode: 'SECURE_FIELD_CHECK_UNAVAILABLE',
+          data: {
+            tool: name,
+            message: 'Cindy could not verify whether the target is a password field, so text input was not sent.',
+            detail: err instanceof Error ? err.message : String(err),
+            hint: 'Check Computer Use host status and permissions before retrying text input.',
+          },
+        },
+        true,
+      );
+    }
+    if (!secure) return null;
+    return secureRefusal();
   }
 
   /** get_window_state 成功观察后登记新一代快照;其余工具或观察失败时返回 null。 */
@@ -1858,6 +2403,52 @@ function withoutDuplicateElements(name: string, data: unknown): unknown {
   if (typeof markdown !== 'string' || markdown.trim().length === 0) return data;
   if (!('elements' in data)) return data;
   const { elements: _elements, ...rest } = data as Record<string, unknown>;
+  return rest;
+}
+
+/**
+ * The driver ends an unconfirmed action with next_call get_window_state ("read what changed").
+ * When this result already carries a usable read of that window (an explicit observation or a
+ * carried-forward postcheck), that advice contradicts it: in the 2026-09..12 audit 469 of 1,034
+ * readable action -> same-window re-reads followed an action whose observation was already
+ * attached. Drop that next_call and point at the attached read; other driver advice stays.
+ */
+function withAttachedReadAdvice(data: unknown, attached: 'observation' | 'postcheck' | undefined): unknown {
+  if (!attached || !data || typeof data !== 'object' || Array.isArray(data)) return data;
+  const result = data as Record<string, unknown>;
+  const nextCall = result.next_call as { tool?: unknown } | undefined;
+  if (nextCall?.tool !== 'get_window_state') return data;
+  const { next_call: _nextCall, ...rest } = result;
+  const note = `The ${attached} in this result is that read: act on it and its snapshot_id instead of calling get_window_state again.`;
+  return { ...rest, hint: typeof rest.hint === 'string' && rest.hint.trim() ? `${rest.hint.trim()} ${note}` : note };
+}
+
+function withRefusalHint(
+  name: string,
+  args: Record<string, unknown>,
+  code: string | undefined,
+  message: string,
+): { hint?: string } {
+  const hint = refusalAdvice(name, args, code, message);
+  return hint ? { hint } : {};
+}
+
+function withReturnedRefusalHint(
+  name: string,
+  args: Record<string, unknown>,
+  code: string | undefined,
+  data: unknown,
+): unknown {
+  if (code === undefined || !data || typeof data !== 'object' || Array.isArray(data)) return data;
+  const result = data as Record<string, unknown>;
+  const message = [result.message, result.error, result.summary].find((value) => typeof value === 'string') as string | undefined;
+  const hint = refusalAdvice(name, args, typeof result.code === 'string' ? result.code : code, message ?? '');
+  if (!hint) return data;
+  return { ...result, hint: typeof result.hint === 'string' && result.hint.trim() ? `${result.hint.trim()} ${hint}` : hint };
+}
+
+function withoutStepAdvice(data: Record<string, unknown>): Record<string, unknown> {
+  const { hint: _hint, next_call: _nextCall, ...rest } = data;
   return rest;
 }
 

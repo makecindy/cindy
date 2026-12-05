@@ -228,6 +228,8 @@ function setup(options: { bComesBack?: boolean; scheduled?: boolean; shared?: bo
       agentInputCoordinatorHolder: coordinator,
       pendingSchedulerAutoResumeRunBySession,
       pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
+      pendingRuntimeRebuildAutoResumes: new WeakMap(),
+      shouldPreserveRuntimeRebuildAutoResume: () => false,
       shouldPreserveSessionRuntimeFallbackAutoResume: () => false,
       shouldPreservePreSendAutoResume: () => false,
       shouldPreserveContinuationOnlyAutoResume: (session: FakeSession) => shouldPreserveWaitingContinuationOnlyAutoResume({
@@ -817,6 +819,8 @@ describe('pre-send native-session rebuild during scheduled auto-resume', () => {
         agentInputCoordinatorHolder: coordinator,
         pendingSchedulerAutoResumeRunBySession,
         pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
+        pendingRuntimeRebuildAutoResumes: new WeakMap(),
+        shouldPreserveRuntimeRebuildAutoResume: () => false,
         shouldPreserveSessionRuntimeFallbackAutoResume: () => false,
         shouldPreservePreSendAutoResume: (session: FakeSession, reason: string) =>
           shouldPreservePreSendAutoResumeRebuild({
@@ -1113,4 +1117,50 @@ describe('pre-send native-session rebuild during scheduled auto-resume', () => {
       expect(h.onAutoResumeFailed).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+// Basis: 2026-12-04 outage incident — terminal error drain (250ms) called
+// Session.closeFromRuntime() (closeReason='unexpected', wasClosedByRuntime=true)
+// while a provider-group failover hold was still resolving the next computer.
+// captureCloseContext only checked closeReason === 'agent-switch', tearing down
+// the hold before failover could dispatch.
+// Gap: existing failoverSessionClose tests used wasClosedByRuntime()=false.
+// Minimal failing input: a session with an active provider-group switch hold
+// closed by runtime self-close (unexpected + wasClosedByRuntime=true). Tier: unit.
+describe('runtime self-close preserves active provider-group switch hold', () => {
+  it('preserves provider-group recovery when terminal error drain self-closes before agent-switch', () => {
+    const coordinator = {
+      hasUsageLimitRecovery: () => false,
+      hasProviderGroupSwitchHold: () => true,
+    };
+    const capture = createSessionCloseContextHarness<FakeSession>({
+      getWiredSessionCloseReason: (session: FakeSession) => session.closeReason,
+      getDirectAbortBoundaryForClosingSession: () => null,
+      agentInputCoordinatorHolder: coordinator,
+      pendingSchedulerAutoResumeRunBySession: new Map(),
+      pendingContinuationOnlyAutoResumeRebuilds: new WeakMap(),
+      pendingRuntimeRebuildAutoResumes: new WeakMap(),
+      shouldPreserveRuntimeRebuildAutoResume: () => false,
+      shouldPreserveSessionRuntimeFallbackAutoResume: () => false,
+      shouldPreservePreSendAutoResume: () => false,
+      shouldPreserveContinuationOnlyAutoResume: () => false,
+    });
+
+    const runtimeClosed: FakeSession = {
+      id: SID,
+      closeReason: 'unexpected',
+      listeners: new Set(),
+      onStatusChange: () => () => {},
+      setInteractionListener: () => {},
+      wasClosedByRuntime: () => true,
+    };
+    const explicitClosed: FakeSession = {
+      ...runtimeClosed,
+      closeReason: 'requested',
+      wasClosedByRuntime: () => false,
+    };
+
+    expect(capture(runtimeClosed).preserveAutoResumeIntent).toBe(true);
+    expect(capture(explicitClosed).preserveAutoResumeIntent).toBe(false);
+  });
 });

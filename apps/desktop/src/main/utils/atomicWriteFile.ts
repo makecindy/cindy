@@ -16,14 +16,15 @@ function sleepSync(ms: number): void {
 }
 
 /** rename 遇瞬时锁短退避重试;EPERM/EEXIST 与其余错误立即上抛。 */
-function renameSyncWithRetry(from: string, to: string): void {
+export function renameSyncWithRetry(from: string, to: string, retryWindowsPermission = false): void {
   for (let attempt = 0; ; attempt += 1) {
     try {
       fs.renameSync(from, to);
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code;
-      if (attempt >= 3 || !code || !TRANSIENT_RENAME_CODES.has(code)) throw error;
+      const windowsPermission = retryWindowsPermission && process.platform === 'win32' && code === 'EPERM';
+      if (attempt >= 3 || !code || (!windowsPermission && !TRANSIENT_RENAME_CODES.has(code))) throw error;
       sleepSync(20 * (attempt + 1));
     }
   }
@@ -98,18 +99,26 @@ function restoreBackupIfMainMissing(filePath: string): 'restored' | 'not-needed'
  * 降级成 null:那等于把"有一份救得回来的数据"说成"没有数据",后续写入会清掉它。
  */
 export function readAtomicFileSync(filePath: string, { repair = true }: { repair?: boolean } = {}): string | null {
-  if (repair) restoreBackupIfMainMissing(filePath);
   try {
     return fs.readFileSync(filePath, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
-    if (repair) return null;
-    // A read-only caller can recover the value without renaming the .bak file.
+    if (!repair) {
+      // A read-only caller can recover the value without renaming the .bak file.
+      try {
+        return fs.readFileSync(`${filePath}.bak`, 'utf8');
+      } catch (backupError) {
+        if ((backupError as NodeJS.ErrnoException)?.code !== 'ENOENT') throw backupError;
+        return null;
+      }
+    }
+    if (!fs.existsSync(`${filePath}.bak`)) return null;
+    restoreBackupIfMainMissing(filePath);
     try {
-      return fs.readFileSync(`${filePath}.bak`, 'utf8');
-    } catch (backupError) {
-      if ((backupError as NodeJS.ErrnoException)?.code !== 'ENOENT') throw backupError;
-      return null;
+      return fs.readFileSync(filePath, 'utf8');
+    } catch (retryError) {
+      if ((retryError as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+      throw retryError;
     }
   }
 }

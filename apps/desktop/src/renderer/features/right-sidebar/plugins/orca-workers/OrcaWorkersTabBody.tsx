@@ -15,6 +15,12 @@ import { mergeSessionSources } from '@/features/cc-agent/lib/mergeSessionSources
 import { useDocumentVisible, useWindowVisible } from '@/hooks/useWindowVisible';
 import { isSidebarWindow } from '@/lib/sidebarWindow';
 import { createLogger } from '@/lib/logger';
+import { getStickySessionDeviceId } from '@/features/device-link/stickySessionOrigin';
+import { get as getLocalSession } from '@/lib/sessionService';
+import { getSessionOnDevice } from '@/lib/makerTransport';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { withOrcaTabLifecycle } from '@/features/cc-agent/lib/orcaWorkersRevealRetry';
+import { closeTab } from '../../store';
 import { mergeSidebarWindowBack } from '../../lib/mergeSidebarWindowBack';
 import { SidebarHostSessionProvider } from '../../lib/sidebarHostSession';
 import type { TabKindBodyProps } from '../../types';
@@ -66,16 +72,63 @@ export function OrcaWorkersTabBody({
       (candidate) => candidate.id === ctx.sessionId,
     ) ?? null;
   const closeDecision = getOrcaWorkersCloseDecision({ isLoading, leadSession });
+  // A restored tab can outlive the team without this window ever seeing a role transition.
+  // The list may also predate a new team. Confirm the role before closing this exact tab.
+  const { sessionId, tabId, deviceLinkDeviceId } = ctx;
+  useEffect(() => {
+    if (isLoading || closeDecision === 'stop-team' || deviceLinkDeviceId === undefined) return;
+    const owner = getDataOwnerGeneration();
+    let cancelled = false;
+    void withOrcaTabLifecycle(sessionId, 'reconcile', async () => {
+      if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+      const current = await (deviceLinkDeviceId
+        ? getSessionOnDevice(sessionId, deviceLinkDeviceId)
+        : getLocalSession(sessionId));
+      if (cancelled || !isDataOwnerGenerationCurrent(owner)) return;
+      if (current.id === sessionId && current.orcaRole === null) {
+        await closeTab(sessionId, tabId, { skipBeforeClose: true });
+      }
+    }).catch(err => log.warn('reconcile restored collaboration tab failed', err));
+    return () => { cancelled = true; };
+  }, [closeDecision, deviceLinkDeviceId, isLoading, sessionId, tabId]);
   const { requestStop } = useStopOrcaCollabWithoutNavigation({
     leadSessionId: ctx.sessionId,
   });
-  const closeHandler = useCallback(() => {
-    if (closeDecision === 'close') return true;
-    if (closeDecision === 'stop-team') return requestStop();
-    return false;
-  }, [closeDecision, requestStop]);
+  const canReadLocalBuddy = !isLoading && !leadSession && !ctx.remoteHostId && ctx.deviceLinkDeviceId === null;
+  useEffect(() => {
+    let disposed = false;
+    let closing = false;
+    const stopIntercepting = ctx.setCloseInterceptor(async () => {
+      if (closeDecision === 'close') return true;
+      if (closeDecision === 'stop-team') return requestStop();
+      if (closing || !canReadLocalBuddy || getStickySessionDeviceId(ctx.sessionId) !== undefined) return false;
 
-  useEffect(() => ctx.setCloseInterceptor(closeHandler), [closeHandler, ctx]);
+      // Buddy chats can own a team without appearing in the ordinary task list.
+      const owner = getDataOwnerGeneration();
+      closing = true;
+      try {
+        // Wait until first Worker creation settles before reading the role. An optimistic tab can
+        // be visible before the lead role has been saved.
+        const result: { decision?: ReturnType<typeof getOrcaWorkersCloseDecision> } = {};
+        await withOrcaTabLifecycle(ctx.sessionId, 'close', async () => {
+          const session = await getLocalSession(ctx.sessionId);
+          if (
+            disposed || !isDataOwnerGenerationCurrent(owner) || getStickySessionDeviceId(ctx.sessionId) !== undefined ||
+            session?.id !== ctx.sessionId || session.source !== 'bot' || session.status === 'deleted'
+          ) return;
+
+          result.decision = getOrcaWorkersCloseDecision({ isLoading: false, leadSession: session });
+        });
+        return result.decision === 'stop-team' ? await requestStop() : result.decision === 'close';
+      } finally {
+        closing = false;
+      }
+    });
+    return () => {
+      disposed = true;
+      stopIntercepting();
+    };
+  }, [canReadLocalBuddy, closeDecision, ctx, requestStop]);
   useEffect(() => {
     if (!active || !shellVisible || !windowVisible) return;
     void revalidateActiveWorkersProjection(ctx.sessionId);
@@ -137,6 +190,7 @@ export function OrcaWorkersTabBody({
     leadSessionId: ctx.sessionId,
     deviceId: ctx.deviceLinkDeviceId,
     agentDeviceId: leadSession ? (leadSession.agentDeviceId ?? null) : undefined,
+    leadPermissionMode: leadSession?.permissionMode ?? null,
     sshRemote: !!ctx.remoteHostId,
     viewVisible,
     chatRealtime,

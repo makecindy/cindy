@@ -24,10 +24,21 @@ export default {
     'src/renderer/features/provider-group/useLocalProviderGroups': { partial: 'export const useLocalProviderGroups = () => ({});' },
   },
   cases: {
+    'draft-effort': {
+      about: 'Pick a custom route with different source efforts. Its row, composer and slider show the configured default and follow a task override.',
+      data: { customRoute: {
+        id: 'writing', name: 'Writing', strategy: 'order', effort: 'high',
+        candidates: [
+          { agentKind: 'codex', providerId: 'xd', model: 'gpt-5.5', effort: 'low' },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-6-luna', effort: 'medium' },
+        ],
+      } },
+    },
     default: { about: 'Two providers of one brand: the merged provider sits in the routing cell, members keep their cells, a chosen row records member and route' },
     hidden: { about: 'The user hid the provider route: members are listed as before', data: { hidden: true } },
     shared: { about: 'Every member is a provider shared by someone else: choosing a model keeps the merged entry and the selection', data: { shared: true } },
     running: { about: 'A running task: the merged entry is listed, and choosing its model asks the route instead of switching to a member', data: { running: true } },
+    plugin: { about: 'Merged plugin engine route in a running task: effort adjustment updates row & trigger without jumping back, and starring saves real member favorites', data: { pluginRoute: true } },
   },
   async check(page, ui) {
     await page.emulateMedia({ reducedMotion: 'reduce' });
@@ -41,9 +52,77 @@ export default {
     };
     await trigger.click();
     await page.getByRole('listbox').waitFor();
+    if (ui.case === 'draft-effort') {
+      await page.locator('[data-rail-item="model-groups"]').click();
+      const row = page.locator('[data-model-group="route:writing"]');
+      const high = await ui.t('effortLevels.high');
+      assert.ok((await row.innerText()).includes(high));
+      await row.click();
+      await page.getByRole('listbox').waitFor({ state: 'hidden' });
+      const shortcut = page.locator('[data-composer-effort-trigger]');
+      assert.ok((await shortcut.innerText()).includes(high));
+      await shortcut.click();
+      const defaultValue = page.locator('[data-effort-quick-value="high"]');
+      assert.ok((await defaultValue.innerText()).includes(await ui.t('modelGroups.picker.routeDefault')));
+      assert.ok(await defaultValue.getByText(high, { exact: true }).evaluate(node => node.scrollWidth <= node.clientWidth + 1),
+        'the configured effort is fully visible beside the route default label');
+      await ui.capture('route-default-effort');
+      const reset = page.locator('[data-effort-quick-reset]');
+      await page.locator('[data-effort-thumb]').click();
+      await reset.waitFor();
+      await reset.click();
+      await reset.waitFor({ state: 'hidden' });
+      await page.getByRole('slider').press('ArrowLeft');
+      await page.locator('[data-effort-quick-value="medium"]').waitFor();
+      await page.keyboard.press('Escape');
+      await trigger.click();
+      const rowEffort = row.locator('[data-model-group-row-effort]');
+      assert.equal((await rowEffort.innerText()).trim(), await ui.t('effortLevels.medium'));
+      await rowEffort.click();
+      await reset.click();
+      await defaultValue.waitFor();
+      assert.equal((await rowEffort.innerText()).trim(), high);
+      return;
+    }
     if (ui.case === 'hidden') {
       assert.deepEqual((await rail()).filter(key => key.startsWith('provider:')), ['provider:xd', 'provider:openai', 'provider:byok-1']);
       await ui.capture('members-listed');
+      return;
+    }
+    if (ui.case === 'plugin') {
+      await openMerged('sroute:auto:antigravity');
+      assert.equal(await page.locator('[data-picker-sub-tab="sroute:auto:antigravity"] [data-route-source-mark]').count(), 1);
+      const neonRow = page.locator('[data-plugin-engine="sroute:auto:antigravity"] [data-plugin-engine-model="sroute:auto:antigravity#gemini-4-neon"]');
+      await neonRow.waitFor();
+      assert.equal(await neonRow.locator('[data-route-source-mark]').count(), 1);
+      await neonRow.hover();
+      // Favorite star is visible on the merged plugin engine row and saves a real member (never sroute:).
+      await neonRow.locator('button[aria-label*="收藏"]').click();
+      const favRow = page.locator('[data-plugin-engine-favorite]').first();
+      await favRow.waitFor();
+      assert.equal(await favRow.locator('[data-route-source-mark]').count(), 1);
+      const storedFavs = await page.evaluate(() => {
+        const parsed = JSON.parse(localStorage.getItem('xdt:modelFavorites:v1') ?? '{}');
+        return Array.isArray(parsed) ? parsed : (parsed.items ?? []);
+      });
+      assert.equal(storedFavs.length, 1);
+      assert.equal(storedFavs[0].providerId, 'acp-plugin:agy:agy');
+      // Open config flyout and drag effort from high to xhigh; row updates immediately and trigger shows Gemini 4 Neon.
+      await neonRow.locator('[data-row-customize]').click();
+      const flyout = page.locator('[data-plugin-engine-config]');
+      await flyout.waitFor();
+      assert.equal(await flyout.locator('button[aria-label*="收藏"]').count(), 1);
+      const slider = flyout.getByRole('slider');
+      await slider.focus();
+      await page.keyboard.press('ArrowRight');
+      await page.waitForFunction(() => window.sourceRoutesFixture.calls.picked.length === 1);
+      const done = await calls();
+      assert.deepEqual(done.picked[0], { route: { type: 'route', id: 'src:agy:gemini-4-neon' }, context: { effort: 'xhigh', taskEffort: true } });
+      await neonRow.locator('[data-plugin-engine-effort="xhigh"]').waitFor();
+      assert.equal(await neonRow.getAttribute('aria-selected'), 'true');
+      assert.match(await trigger.innerText(), /Gemini 4 Neon/);
+      assert.equal(await trigger.locator('[data-route-source-mark]').count(), 1);
+      await ui.capture('plugin-route-flyout');
       return;
     }
     if (ui.case === 'running') {
@@ -51,6 +130,7 @@ export default {
       // Minimal failing input: members listed again; the click switches to a member first (unified call) before the route.
       assert.deepEqual((await rail()).filter(key => key.startsWith('provider:')), ['provider:xd', 'provider:openai', 'provider:byok-1']);
       await openMerged('sroute:auto:openai');
+      assert.equal(await page.locator('[data-picker-sub-tab="sroute:auto:openai"] [data-route-source-mark]').count(), 1);
       await page.getByRole('option').filter({ hasText: 'GPT-6-LUNA' }).first().getByText('GPT-6-LUNA', { exact: true }).click();
       await page.waitForFunction(() => window.sourceRoutesFixture.calls.picked.length === 1);
       const done = await calls();
@@ -61,6 +141,7 @@ export default {
       // The actual trigger must already name the selected model, without dispatching a model change.
       await page.getByRole('listbox').waitFor({ state: 'hidden' });
       assert.match(await trigger.innerText(), /GPT-6-LUNA/);
+      assert.equal(await trigger.locator('[data-route-source-mark]').count(), 1);
       const title = await trigger.getAttribute('title');
       assert.match(title, /GPT-5\.5/);
       assert.match(title, /GPT-6-LUNA/);
@@ -97,17 +178,20 @@ export default {
     // The members keep their own rail cells; the merged provider takes none and sits in the routing cell.
     assert.deepEqual((await rail()).filter(key => key.startsWith('provider:')), ['provider:xd', 'provider:openai', 'provider:byok-1']);
     await page.locator('[data-rail-item="model-groups"]').click();
-    // Its second-level entry keeps the brand mark of its first member instead of falling back to a letter.
+    // Its second-level entry keeps the brand mark of its first member with the smart-routing badge instead of falling back to a letter.
     assert.equal(await page.locator('[data-picker-sub-tab="sroute:auto:openai"] svg').count() > 0, true);
+    assert.equal(await page.locator('[data-picker-sub-tab="sroute:auto:openai"] [data-route-source-mark]').count(), 1);
     await ui.capture('routing-cell');
     await page.locator('[data-picker-sub-tab="sroute:auto:openai"]').click();
     // Selected pill shows only the short route name ("OpenAI"), keeping the full source-count heading in aria-label/Tip.
     const mergedPill = page.locator('[data-picker-sub-tab="sroute:auto:openai"]');
     assert.equal((await mergedPill.textContent())?.trim(), 'OpenAI');
     assert.match((await mergedPill.getAttribute('aria-label')) ?? '', /OpenAI · .*2/);
+    assert.equal(await mergedPill.locator('[data-route-source-mark]').count(), 1);
     const rows = page.getByRole('option');
     await rows.filter({ hasText: 'GPT-6-LUNA' }).first().waitFor();
     assert.equal(await rows.filter({ hasText: 'GPT-6-LUNA' }).count(), 1);
+    assert.equal(await rows.filter({ hasText: 'GPT-6-LUNA' }).first().locator('[data-route-source-mark]').count(), 1);
     await ui.capture('merged-entry');
     // Click the name, not the row centre: the favourite and customise buttons sit right after a short name.
     await rows.filter({ hasText: 'GPT-6-LUNA' }).first().getByText('GPT-6-LUNA', { exact: true }).click();
@@ -116,8 +200,9 @@ export default {
     const first = await calls();
     assert.deepEqual(first.unified, [{ providerId: 'openai', modelId: 'gpt-6-luna', effort: first.unified[0].effort }]);
     assert.deepEqual(first.attached, [{ type: 'route', id: 'src:luna' }]);
-    // The trigger reads as an ordinary model, and reopening shows that row selected under the merged entry.
+    // The trigger reads as the chosen model with the smart-routing mark, and reopening shows that row selected under the merged entry.
     await page.waitForFunction(() => document.querySelector('[data-source-routes-trigger] button')?.textContent?.includes('GPT-6-LUNA'));
+    assert.equal(await trigger.locator('[data-route-source-mark]').count(), 1);
     await page.getByRole('listbox').waitFor({ state: 'hidden' });
     await trigger.click();
     await page.getByRole('listbox').waitFor();
@@ -126,14 +211,16 @@ export default {
     await ui.capture('chosen-row');
     // The same model in the member's own cell is that member only: the draft gets the member and no route.
     await page.locator('[data-rail-item="provider:openai"]').click();
+    assert.equal(await page.getByRole('option').filter({ hasText: 'GPT-6-LUNA' }).first().locator('[data-route-source-mark]').count(), 0);
     await page.getByRole('option').filter({ hasText: 'GPT-6-LUNA' }).first().getByText('GPT-6-LUNA', { exact: true }).click();
     await page.waitForFunction(() => window.sourceRoutesFixture.calls.unified.length === 2);
     const member = await calls();
     assert.equal(member.unified[1].providerId, 'openai');
     assert.equal(member.attached.length, 1);
     assert.equal(member.cleared, 1);
-    // Reopened: that row is the selected one in the member's own cell, and the merged provider shows none selected.
+    // Reopened: that row is the selected one in the member's own cell (no smart-routing mark on trigger or row), and the merged provider shows none selected.
     await page.getByRole('listbox').waitFor({ state: 'hidden' });
+    assert.equal(await trigger.locator('[data-route-source-mark]').count(), 0);
     await trigger.click();
     await page.getByRole('listbox').waitFor();
     await page.locator('[data-rail-item="provider:openai"]').click();

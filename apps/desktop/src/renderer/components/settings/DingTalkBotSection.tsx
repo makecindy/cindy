@@ -265,7 +265,9 @@ export function DingTalkBotSectionView({
                 className="flex-1"
               >
                 {bot.isSaving && (
-                  <Loader2 size={14} className="animate-spin motion-reduce:animate-none" />
+                  <span className="inline-flex shrink-0 animate-spinner motion-reduce:animate-none">
+                    <Loader2 size={14} />
+                  </span>
                 )}
                 {t('settings.dingtalkBot.connect')}
               </Button>
@@ -489,7 +491,11 @@ function DingTalkSetupForm({ bot, onClear }: { bot: ReturnType<typeof useDingTal
         ) : (
           <Button data-setting-id={imBotSettings.dingtalk.id} variant="cta" size="lg" loading={bot.isSaving} type="button"
             onClick={() => void bot.connect()} disabled={!bot.canConnect} className="flex-1">
-            {bot.isSaving && <Loader2 size={14} className="animate-spin motion-reduce:animate-none" />}
+            {bot.isSaving && (
+              <span className="inline-flex shrink-0 animate-spinner motion-reduce:animate-none">
+                <Loader2 size={14} />
+              </span>
+            )}
             {t('settings.dingtalkBot.connect')}
           </Button>
         )}

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { EngineKind, Maker } from '@cindy/maker-core';
 import type { SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { readSessionSenderMessageAnchor } from '../../../desktop/src/main/maker-ipc/senderMessageAnchor.js';
 import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { getSessionRowSnapshotStrict } from '../../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { readPersistedSessionActivityFacts } from '../../../desktop/src/main/localDb/sessionActivityFacts.js';
@@ -24,11 +25,14 @@ import { revokeTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/make
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
 import { isProviderShareAgentDeviceId } from '../../../desktop/src/shared/providerShare.js';
 import { makerToDbAgentKind } from '../../../desktop/src/shared/agentKindConversion.js';
+import { findModelGroupRoute } from '../../../desktop/src/shared/modelGroups.js';
 import { readModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import { readModelGroupsConfigForSelected } from '../../../desktop/src/main/model-groups/store.js';
 import { readSessionSubscriptionAccountBinding } from '../../../desktop/src/main/subscription-accounts/session.js';
 import { accountIdValid } from '../../../desktop/src/main/subscription-accounts/store.js';
 import { readTaskPoolAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { isPluginEngineTask } from '../../../desktop/src/main/maker-host/engineKind.js';
 import { assertHostTaskExecutionSupported } from './send-preflight.js';
 import { holdError } from './profile-hold.js';
 import { readHostDeviceName } from '../platform/machine-status.js';
@@ -84,6 +88,12 @@ export function createHostSessionControl(ports: {
       const plugin = getPluginHostToolCaller();
       return plugin ? { source: { pluginId: plugin.caller.pluginId }, assertCurrent: plugin.assertCurrent } : undefined;
     },
+    // 停点必须走宿主队列的持久化闸门(与界面 mutate 同一条路径):先暂停执行、
+    // 等快照写好再放行;保存失败时队列保持暂停,不会先把消息发出去。
+    // 权限断言随请求带进闸门:入口拦不住「排队等压缩/发送让完之后被撤销」,
+    // 实际改动前重断言才是最后一道(与 stop 的 assertAuthority 同口径)。
+    holdQueuedMessage: (sessionId, clientId, gate) => ports.input.setHold(sessionId, clientId, gate),
+    releaseQueueHold: (sessionId, gate) => ports.input.setHold(sessionId, null, gate),
     runSessionAction: async params => {
       if (params.action === 'compact') {
         const result = await ports.input.compactControl(params.targetSessionId, params.instructions,
@@ -104,6 +114,7 @@ export function createHostSessionControl(ports: {
       }), { resumeInteractions: params.action === 'resume' });
     },
     sessionExists: async id => Boolean(await ports.getMaker()?.getSessionMeta(id)),
+    isPluginEngineTask: async id => isPluginEngineTask(await ports.getMaker()?.getSessionMeta(id)),
     getLiveSession: getLive,
     getSessionActivitySnapshot: activity,
     getSessionRuntimeDetails: async id => {
@@ -121,7 +132,15 @@ export function createHostSessionControl(ports: {
           providerId: profiles.effective.providerId,
         })?.accountId
         : null;
-      const managedBy = readModelGroupSessionBinding(id, { repair: false }) ? 'model-group'
+      const modelGroupBinding = readModelGroupSessionBinding(id, { repair: false });
+      const boundModelGroup = modelGroupBinding
+        ? {
+            id: modelGroupBinding.selection.id,
+            name: findModelGroupRoute(readModelGroupsConfigForSelected(), modelGroupBinding.selection)?.name
+              ?? modelGroupBinding.selection.id,
+          }
+        : null;
+      const managedBy = modelGroupBinding ? 'model-group'
         : ports.readProviderGroupBinding(id) ? 'provider-group' : null;
       return {
         ...state,
@@ -138,6 +157,7 @@ export function createHostSessionControl(ports: {
             : locationKind === 'share' ? null : ports.getKnownDeviceName(effectiveDeviceId),
           ...(accountIdValid(accountId) ? { accountId } : {}),
           managedBy,
+          ...(boundModelGroup ? { modelGroup: boundModelGroup } : {}),
         },
         lastRouteChange: profiles.control.lastRouteChange,
       };
@@ -180,11 +200,22 @@ export function createHostSessionControl(ports: {
         ? await deps.captureRequest!(params.callerSessionId, params.message, { sessionId: params.targetSessionId })
         : null;
       const text = captured?.message ?? params.message;
+      const localSenderMessageClientId = !params.remoteSender && params.callerSessionId
+        ? await readSessionSenderMessageAnchor(getCurrentDbClientSnapshot()?.client.drizzle, params.callerSessionId, {
+            candidateClientIds: [
+              coordinator().getActiveInputClientId(params.callerSessionId),
+              coordinator().getAcceptedInputProvenance(params.callerSessionId)?.retrySourceClientId,
+            ],
+          })
+        : undefined;
       const origin: AgentInputQueuedMessage['origin'] = params.remoteSender?.kind === 'session'
         ? { kind: 'session', senderSessionId: params.remoteSender.senderSessionId,
+          ...(params.remoteSender.senderMessageClientId ? { senderMessageClientId: params.remoteSender.senderMessageClientId } : {}),
           displayText: text, ...(params.remoteSender.senderSessionTitle ? { senderSessionTitle: params.remoteSender.senderSessionTitle } : {}) }
         : params.callerSessionId
-          ? { kind: 'session', senderSessionId: params.callerSessionId, displayText: text }
+          ? { kind: 'session', senderSessionId: params.callerSessionId,
+            ...(localSenderMessageClientId ? { senderMessageClientId: localSenderMessageClientId } : {}),
+            displayText: text }
           : undefined;
       const sourcePlugin = params.remoteSender?.kind === 'plugin' ? params.remoteSender.sourcePlugin
         : plugin ? { pluginId: plugin.caller.pluginId } : undefined;
@@ -309,6 +340,10 @@ export function createHostSessionControl(ports: {
       write(params.targetSessionId, check => service.steerQueuedMessage({ ...params, beforeMutation: before(check, params.beforeMutation) }), true),
     moveQueuedMessage: (params: Parameters<typeof service.moveQueuedMessage>[0]) =>
       write(params.targetSessionId, check => service.moveQueuedMessage({ ...params, beforeMutation: before(check, params.beforeMutation) }), true),
+    holdQueuedMessage: (params: Parameters<typeof service.holdQueuedMessage>[0]) =>
+      write(params.targetSessionId, check => service.holdQueuedMessage({ ...params, beforeMutation: before(check, params.beforeMutation) })),
+    releaseQueueHold: (params: Parameters<typeof service.releaseQueueHold>[0]) =>
+      write(params.targetSessionId, check => service.releaseQueueHold({ ...params, beforeMutation: before(check, params.beforeMutation) })),
     isSelfDeviceId: ports.isSelfDeviceId,
   };
   return { ...controlled, readLocalActivity: activity };
