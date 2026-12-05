@@ -579,6 +579,7 @@ import {
   getComputerDriverStatus,
   grantComputerDriverPermissions,
   installComputerDriver,
+  isComputerDriverBackgroundUpdateInstalling,
   listComputerWindowsForAtMention,
   pauseComputerDriverPermissionProbe,
   updateComputerDriver,
@@ -1483,7 +1484,12 @@ import {
 } from '../local-agent/visibleSessions.js';
 import { resolveLocalAgentClaudeSessionId } from '../local-agent/runtime.js';
 import { ingestChatImageFromPath } from '../cindy-media/chatAttachments.js';
-import { INPUT_HANDOFF_ENDED_PREFIX, UI_ACTION_TRIGGER_PREFIX, CONTINUE_AFTER_APP_EXIT_PROMPT } from '@cindy/maker-shared/synthetic-trigger';
+import {
+  CONTINUE_AFTER_APP_EXIT_PROMPT,
+  INPUT_HANDOFF_ENDED_PREFIX,
+  INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX,
+  UI_ACTION_TRIGGER_PREFIX,
+} from '@cindy/maker-shared/synthetic-trigger';
 import {
   createContextOverflowRollover,
   canContinueContextRecovery,
@@ -7193,7 +7199,7 @@ function isAgentIslandCompletionTail(event: AgentEvent): boolean {
   return isProductTurnCompletionTailEvent(event);
 }
 
-/** A plugin engine started or stopped working after its turn: island, other devices, phone. */
+/** Post-turn background work (plugin engine or finite background command): island, other devices, phone. */
 function notifyAgentIslandPluginEngineBackgroundWork(
   sessionId: string,
   active: boolean,
@@ -10032,7 +10038,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setClaudeBackgroundCommandWorkBroadcaster((payload) =>
     broadcastToAllWindows(MAKER_PUSH.SESSION_BACKGROUND_WORK_CHANGED, payload),
   );
-  // 插件引擎回合外仍在工作 → Agent Island(本机岛面、其他设备与手机的任务列表显示运行中)。
+  // 插件引擎回合外工作与工作类后台命令 → Agent Island(本机岛面、其他设备与手机的任务列表显示运行中)。
   setPluginEngineBackgroundWorkListener(notifyAgentIslandPluginEngineBackgroundWork);
 
   // per-session 供应商路由:把 cc loopback proxy 看到的 x-claude-code-session-id(= sdkSessionId)
@@ -10683,6 +10689,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       readActiveTeam: readActiveOrcaTeamByLeadReadOnly,
       listWorkersByLead,
       getSessionStatus: orcaSessionStatus,
+      readSessionActivity: readCanonicalSessionActivity,
       getWorkerFlowStatus: async (sessionId: string) => {
         await inputCoordinator.ensureQueueRestored(sessionId);
         const inspection = inputCoordinator.getQueueInspection(sessionId);
@@ -13916,6 +13923,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 用户选择落地 → 给 IM 任务打「脱离跟随」标记(同值重选也永久脱离, PR #5155)。
     onUserRouteSelectionLanded: async (sessionId) => {
       await updateScheduledPreference(sessionId, null);
+      await reconcileBotModelRoute.acceptTaskChoice(sessionId);
       await markImSessionManualRouteOverride(sessionId);
     },
     log,
@@ -14202,7 +14210,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       agentHandoffPending.set(sessionId, handoff, expectedGeneration),
     readPendingHandoffGeneration: (sessionId) => agentHandoffPending.readGeneration(sessionId),
     onCommitted: (
-      { sessionId, deletedClientIds, subagentRunIds, updatedAt, preview },
+      { sessionId, deletedClientIds, subagentRunIds, updatedAt, preview, lastUserTurnFromAutomation },
       requestedClientId,
     ) => {
       broadcastMessageDeleted({
@@ -14220,6 +14228,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         sdkSessionId: null,
         updatedAt: new Date(updatedAt).toISOString(),
         preview,
+        ...(lastUserTurnFromAutomation !== undefined ? { lastUserTurnFromAutomation } : {}),
       });
     },
     withCloseSuppressed: withRehydrateCloseSuppressed,
@@ -16504,7 +16513,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   // The route captured when the handoff started returns the result to the chat that asked for it.
   inputHandoffContinuation = async (sessionId, requestId, message, route) => {
     await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
-    const clientId = `input-handoff-result:${requestId}`;
+    const clientId = `${INPUT_HANDOFF_RESULT_CLIENT_ID_PREFIX}${requestId}`;
     const result = await runHostWake(route, sessionId, clientId, () => dispatchBotSessionMessage({
       targetSessionId: sessionId,
       message,
@@ -20873,6 +20882,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         },
         // The task owns its model: a manual change sticks until the configured route itself changes.
         hasRuntimeOverride: control.effectiveOverride !== null || control.pending !== null || !!intent,
+        hasTaskChoice: (!!intent && intent.configStaged !== true && !intent.localAutomationSwitch)
+          || control.pending?.source === 'agent',
         next: intent ? { agentDeviceId: intent.targetAgentDeviceId === undefined ? row.agentDeviceId : intent.targetAgentDeviceId, agentKind: intent.targetAgentKind, model: intent.model,
           providerId: intent.providerId ?? null, effort: intent.effort ?? null, fastMode: intent.fastMode ?? false }
           : control.pending?.profile ?? control.effectiveOverride ?? undefined,
@@ -28454,6 +28465,9 @@ export function registerComputerUseIpc(): void {
     const options = parseComputerPermissionGrantRequest(payload);
     if (!options) {
       throwIpcError('INVALID_PARAMS', 'Invalid Computer Use permission request');
+    }
+    if (isComputerDriverBackgroundUpdateInstalling()) {
+      throwIpcError('PRECONDITION_FAILED', 'The computer-control driver is updating. Try again after the update finishes.');
     }
     let releaseMaintenance: (() => void) | null = null;
     let guideMode: ReturnType<typeof getComputerPermissionGuideMode> | null = null;

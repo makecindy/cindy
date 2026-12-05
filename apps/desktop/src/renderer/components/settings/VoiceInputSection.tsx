@@ -1,4 +1,5 @@
 import { usesMacProtectionOverride } from '../../../shared/macControlPermission';
+import { DEFAULT_VOICE_INPUT_ASR_PROVIDER_CHAIN } from '../../../shared/voiceInputAsrProfiles';
 import { voiceInputSettings } from './VoiceInputSection.settings-search';
 import { ErrorNotice } from '@/components/ui/error-notice';
 import { SearchInput } from '@/components/ui/search-input';
@@ -43,9 +44,10 @@ import type { useVoiceInputModelSelection } from '@/hooks/useVoiceInputModelSele
 import { useVoiceInputUsageStats } from '@/hooks/useVoiceInputUsageStats';
 import { useVoiceInputHistory } from '@/hooks/useVoiceInputHistory';
 import { getAppShortcutCombos, getAppShortcutOverrides } from '@/lib/appShortcutStore';
+import { providerDisplayName } from '@/lib/providerDisplayName';
 import { toast } from '@/lib/toast';
 import {
-  APP_SHORTCUT_DEFINITIONS,
+  shortcutDefinitionsWithOverrides,
   getAppShortcutDefinition,
   type AppShortcutId,
 } from '../../../shared/appShortcuts';
@@ -82,6 +84,7 @@ import {
   MAX_CUSTOM_ASR_WEBSOCKET_URL_CHARS,
   validateVoiceInputCustomAsrWebsocketUrl,
 } from '../../../shared/voiceInputCustomAsr';
+import { formatVoiceInputAsrPerMinuteUsd } from '../../../shared/voiceInputAsrProfiles';
 import type { VoiceInputConnectionTestFailureReason } from '../../../shared/voiceInputConnectionTest';
 import appI18n from 'i18next';
 
@@ -123,13 +126,20 @@ interface VoiceInputSelectOption<T extends string> {
   disabled?: boolean;
 }
 
+interface VoiceInputSelectGroup<T extends string> {
+  label?: string;
+  options: ReadonlyArray<VoiceInputSelectOption<T>>;
+}
+
 interface VoiceInputSelectProps<T extends string> {
   'data-setting-id': string;
   value: T;
-  options: ReadonlyArray<VoiceInputSelectOption<T>>;
+  options?: ReadonlyArray<VoiceInputSelectOption<T>>;
+  groups?: ReadonlyArray<VoiceInputSelectGroup<T>>;
   onChange: (value: T) => void;
   ariaLabel: string;
   width?: 'md' | 'full';
+  showSelectedDescription?: boolean;
 }
 
 interface VoiceInputCardProps {
@@ -211,28 +221,37 @@ function VoiceInputSelect<T extends string>({
   'data-setting-id': settingId,
   value,
   options,
+  groups,
   onChange,
   ariaLabel,
   width = 'full',
+  showSelectedDescription = true,
 }: VoiceInputSelectProps<T>) {
-  const selectedOption = options.find((option) => option.value === value);
+  const flatOptions = groups ? groups.flatMap((group) => group.options) : (options ?? []);
+  const selectedOption = flatOptions.find((option) => option.value === value);
+  const mapOption = (option: VoiceInputSelectOption<T>) => ({
+    value: option.value,
+    label: option.label,
+    disabled: option.disabled,
+    description: option.description,
+    title: option.description,
+  });
 
   return (
     <div className={cn('flex min-w-0 flex-col gap-1', width === 'md' ? 'w-[320px] max-w-full shrink-0' : 'w-full')}>
       <Select data-setting-id={settingId}
         label={ariaLabel}
         value={value}
-        options={options.map((option) => ({
-          value: option.value,
-          label: option.label,
-          disabled: option.disabled,
-          title: option.description,
+        options={groups ? undefined : (options ?? []).map(mapOption)}
+        groups={groups?.map((group) => ({
+          label: group.label,
+          options: group.options.map(mapOption),
         }))}
         onValueChange={(next) => onChange(next as T)}
         truncateOptions
         width="full"
       />
-      {selectedOption?.description ? (
+      {showSelectedDescription && selectedOption?.description ? (
         <p className={cn('px-3', SETTINGS_HINT)}>{selectedOption.description}</p>
       ) : null}
     </div>
@@ -301,6 +320,7 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
   const {
     ready,
     selection,
+    defaultAsrProvider,
     asrProfiles,
     readiness,
     customAsrApiKeyConfigured,
@@ -377,7 +397,52 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
 
-  const modeOptions = useMemo<ReadonlyArray<VoiceInputSelectOption<VoiceInputServiceModeData>>>(() => voiceInputSettings.serviceSource.options.filter((option) => !localMode || option.value === 'byok').map(({ value, labelKey, descriptionKey }) => ({ value, label: t(labelKey), description: t(descriptionKey) })), [localMode, t]);
+  const isCindyAsrProfile = useCallback(
+    (profile: { id: string; source?: 'cindy' | 'byok' | 'local' }) =>
+      profile.source === 'cindy' || (!profile.source && profile.id.startsWith('litellm-')),
+    [],
+  );
+
+  const defaultAsrProfile = useMemo(() => {
+    if (defaultAsrProvider) {
+      const matched = asrProfiles.find((profile) => profile.id === defaultAsrProvider);
+      if (matched) return matched;
+    }
+    // Fall back to the product chain head rather than registry order: the
+    // registry lists GPT Realtime Whisper first, which is not our default.
+    for (const provider of DEFAULT_VOICE_INPUT_ASR_PROVIDER_CHAIN) {
+      const candidate = asrProfiles.find((profile) => profile.id === provider);
+      if (candidate && candidate.mode !== 'batch-http' && isCindyAsrProfile(candidate)) return candidate;
+    }
+    return undefined;
+  }, [asrProfiles, defaultAsrProvider, isCindyAsrProfile]);
+
+  const defaultAsrName = defaultAsrProfile?.displayName ?? defaultAsrProfile?.model;
+
+  const modeOptions = useMemo<ReadonlyArray<VoiceInputSelectOption<VoiceInputServiceModeData>>>(
+    () =>
+      voiceInputSettings.serviceSource.options
+        .filter((option) => !localMode || option.value === 'byok')
+        .map(({ value, labelKey, descriptionKey }) => ({
+          value,
+          label: t(labelKey),
+          description:
+            value === 'cindy' && !byok && defaultAsrName
+              ? t('settings.voiceInput.serviceSource.optionDescriptions.cindyWithModel', {
+                  model: defaultAsrName,
+                })
+              : t(descriptionKey),
+        })),
+    [byok, defaultAsrName, localMode, t],
+  );
+
+  const serviceSourceHint = useMemo(() => {
+    if (localMode) return t('settings.voiceInput.serviceSource.localHint');
+    if (!byok && defaultAsrName) {
+      return t('settings.voiceInput.serviceSource.activeDefaultHint', { model: defaultAsrName });
+    }
+    return t('settings.voiceInput.serviceSource.hint');
+  }, [byok, defaultAsrName, localMode, t]);
 
   const credentialSourceLabel = useCallback((profile: { id: string; auth: 'api-key' | 'codex' | 'local' }): string => {
     if (profile.auth === 'codex') return t('settings.voiceInput.serviceSource.credential.codexLogin');
@@ -385,24 +450,79 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
     return t('settings.voiceInput.serviceSource.credential.gatewayKey');
   }, [t]);
 
-  const asrOptions = useMemo<ReadonlyArray<VoiceInputSelectOption<string>>>(() => (
-    asrProfiles
+  const asrGroups = useMemo<ReadonlyArray<VoiceInputSelectGroup<string>>>(() => {
+    const cindyOptions: VoiceInputSelectOption<string>[] = [];
+    const byokOptions: VoiceInputSelectOption<string>[] = [];
+    const selectedProvider = selection?.asrProvider;
+    // Cindy AI options follow the product fallback priority, so the model we
+    // try first also appears first instead of registry insertion order.
+    const chainPriority = new Map<string, number>(
+      DEFAULT_VOICE_INPUT_ASR_PROVIDER_CHAIN.map((provider, index) => [provider, index]),
+    );
+    const orderedProfiles = [...asrProfiles].sort((a, b) =>
+      (chainPriority.get(a.id) ?? Number.MAX_SAFE_INTEGER)
+      - (chainPriority.get(b.id) ?? Number.MAX_SAFE_INTEGER));
+
+    for (const profile of orderedProfiles) {
       // The batch profile only serves the mobile/remote file-relay path; it is
       // not a valid inline dictation choice.
-      .filter((profile) => profile.mode !== 'batch-http')
-      .map((profile) => ({
+      if (profile.mode === 'batch-http') continue;
+      // Hide permanently-disabled Codex OAuth realtime unless already saved on disk.
+      if (profile.id === 'openai-realtime-whisper' && selectedProvider !== profile.id) continue;
+
+      if (isCindyAsrProfile(profile)) {
+        const price = formatVoiceInputAsrPerMinuteUsd(profile.pricing);
+        cindyOptions.push({
+          value: profile.id,
+          label: profile.displayName ?? profile.model,
+          description: price
+            ? t('settings.voiceInput.serviceSource.asr.cindyModelWithPrice', {
+                model: profile.model,
+                price,
+              })
+            : t('settings.voiceInput.serviceSource.asr.cindyModel', {
+                model: profile.model,
+              }),
+        });
+        continue;
+      }
+
+      const option: VoiceInputSelectOption<string> = {
         value: profile.id,
-        label: profile.id === 'custom-realtime-asr'
-          ? t('settings.voiceInput.serviceSource.customAsr.optionLabel')
-          : profile.model,
-        description: profile.id === 'custom-realtime-asr'
-          ? t('settings.voiceInput.serviceSource.customAsr.optionDescription')
-          : profile.id === 'openai-realtime-whisper'
-            ? t('settings.voiceInput.serviceSource.credential.codexRealtimeUnsupported')
-            : credentialSourceLabel(profile),
+        label:
+          profile.id === 'custom-realtime-asr'
+            ? t('settings.voiceInput.serviceSource.customAsr.optionLabel')
+            : (profile.displayName ?? profile.model),
+        description:
+          profile.id === 'custom-realtime-asr'
+            ? t('settings.voiceInput.serviceSource.customAsr.optionDescription')
+            : profile.id === 'openai-realtime-whisper'
+              ? t('settings.voiceInput.serviceSource.credential.codexRealtimeUnsupported')
+              : credentialSourceLabel(profile),
         disabled: profile.id === 'openai-realtime-whisper',
-      }))
-  ), [asrProfiles, credentialSourceLabel, t]);
+      };
+      if (profile.id === 'custom-realtime-asr') {
+        byokOptions.unshift(option);
+      } else {
+        byokOptions.push(option);
+      }
+    }
+
+    const groups: VoiceInputSelectGroup<string>[] = [];
+    if (cindyOptions.length > 0) {
+      groups.push({
+        label: providerDisplayName({ id: 'xd', name: 'Cindy AI' }, t),
+        options: cindyOptions,
+      });
+    }
+    if (byokOptions.length > 0) {
+      groups.push({
+        label: t('settings.voiceInput.serviceSource.asr.byokGroup'),
+        options: byokOptions,
+      });
+    }
+    return groups;
+  }, [asrProfiles, credentialSourceLabel, isCindyAsrProfile, selection?.asrProvider, t]);
 
   const cannotRefineWithAuxiliary = Boolean(
     selection
@@ -508,9 +628,7 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
         id={voiceInputSettings.serviceSource.targetId}
         wrap
         title={t(voiceInputSettings.serviceSource.titleKey)}
-        hint={t(localMode
-          ? 'settings.voiceInput.serviceSource.localHint'
-          : 'settings.voiceInput.serviceSource.hint')}
+        hint={serviceSourceHint}
         trailing={
           <VoiceInputSelect data-setting-id={voiceInputSettings.serviceSource.id}
             value={serviceMode}
@@ -518,6 +636,7 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
             onChange={(value) => void setServiceMode(value)}
             ariaLabel={t('settings.voiceInput.serviceSource.ariaLabel')}
             width="md"
+            showSelectedDescription={false}
           />
         }
       />
@@ -553,7 +672,7 @@ function VoiceInputServiceSourceCard({ modelSelection }: VoiceInputSectionProps)
             trailing={
               <VoiceInputSelect data-setting-id={voiceInputSettings.asr.id}
                 value={selection?.asrProvider ?? ''}
-                options={asrOptions}
+                groups={asrGroups}
                 onChange={(value) => void setAsrProvider(value)}
                 ariaLabel={t('settings.voiceInput.serviceSource.asr.ariaLabel')}
                 width="md"
@@ -1327,7 +1446,7 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
     // 默认,用户显式录制获胜 —— 与 findAppShortcutConflict 对 app 快捷键
     // 改绑的放行同一规则,否则存量语音绑定能赢、新录制却被卡死。
     const overrides = getAppShortcutOverrides();
-    return APP_SHORTCUT_DEFINITIONS.filter(
+    return shortcutDefinitionsWithOverrides(overrides).filter(
       (def) => !(def.yieldsToUserBindings && overrides[def.id] === undefined),
     ).map((def) => ({
       id: def.id,

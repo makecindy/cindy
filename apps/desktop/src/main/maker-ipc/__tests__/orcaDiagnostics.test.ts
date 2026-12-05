@@ -1,10 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { InteractionRequest } from '@cindy/maker-core';
+import { createAgentIslandState, applyAgentIslandUserPrompt, applyAgentIslandInteractionRequest, applyAgentIslandInteractionDismissed, buildAllSessionActivitySnapshots } from '../../agent-island/state';
+import { toSessionActivity } from '../../agent-island/sessionActivitySnapshot';
+import { createSessionActivityReader } from '../sessionActivityReader';
 
 import {
   getOrcaWorkspaceInfoReadOnly,
   getOrcaWorkerDiagnosticStatusReadOnly,
   projectOrcaTurnErrorSummary,
   readOrcaWorkerOutputReadOnly,
+  withRemoteWorkerDiagnostics,
   type OrcaDiagnosticsDeps,
 } from '../orcaDiagnostics';
 
@@ -53,6 +58,67 @@ function createDeps(overrides: Partial<OrcaDiagnosticsDeps> = {}): OrcaDiagnosti
 }
 
 describe('orca diagnostics read-only helpers', () => {
+  // #12038: existing fixtures only supplied running/not_running, so they could
+  // not catch loss of a real pending interaction. Unit tier, in-memory host
+  // state -> canonical reader -> production diagnostics; no approval executes.
+  it.each(['permission', 'ask_user_question'] as const)('projects pending %s and clears it without changing queue or team ownership', async (kind) => {
+    const state = createAgentIslandState();
+    const meta = { sessionId: 'worker-session-1', title: 'ACP fixture' };
+    applyAgentIslandUserPrompt(state, meta, 'isolated task', 1000);
+    const readActivity = createSessionActivityReader({
+      getLiveSnapshot: id => {
+        const snapshot = buildAllSessionActivitySnapshots(state).find(s => s.sessionId === id);
+        return snapshot ? toSessionActivity(snapshot) : null;
+      },
+      getPersistedFacts: async () => null,
+      getLatestTerminal: async () => undefined,
+    });
+    const deps = createDeps({
+      readSessionActivity: vi.fn(readActivity),
+      getSessionStatus: () => 'running',
+      getWorkerFlowStatus: async () => ({ isWorking: true, willQueue: true, queuedCount: 2, queuePaused: true }),
+    });
+    const ownWorkers = await deps.listWorkersByLead('lead-1');
+    ownWorkers[0]!.session.agentKind = 'acp';
+    deps.listWorkersByLead = async lead => lead === 'lead-1' ? ownWorkers : [];
+    const read = () => getOrcaWorkerDiagnosticStatusReadOnly(deps, 'lead-1', 'worker-1');
+    await expect(read()).resolves.toMatchObject({ waiting_for_user: false, interaction_kind: null });
+    const request = (requestId: string): InteractionRequest => kind === 'permission'
+      ? { kind, requestId, toolName: 'Write', input: { path: 'private-fixture-path' }, displayName: 'Write' }
+      : { kind, requestId, questions: [{ question: 'private fixture question', header: 'Question' }] };
+    applyAgentIslandInteractionRequest(state, meta, request('first'), 1100);
+    applyAgentIslandInteractionRequest(state, meta, request('second'), 1200);
+    await expect(read()).resolves.toMatchObject({ session_status: 'running', activity_phase: 'needs-interaction', waiting_for_user: true, interaction_kind: kind });
+    const workspace = await getOrcaWorkspaceInfoReadOnly(deps, 'lead-1');
+    expect(workspace.workers[0]).toMatchObject({ waiting_for_user: true, queued_count: 2, queue_paused: true, is_working: true, will_queue: true });
+    await expect(readOrcaWorkerOutputReadOnly(deps, 'lead-1', meta.sessionId)).resolves.toMatchObject({
+      activity_phase: 'needs-interaction', waiting_for_user: true, interaction_kind: kind,
+    });
+    expect(JSON.stringify(workspace)).not.toContain('private-fixture');
+    applyAgentIslandInteractionDismissed(state, meta.sessionId, 'first', 1300);
+    await expect(read()).resolves.toMatchObject({ waiting_for_user: true });
+    applyAgentIslandInteractionDismissed(state, meta.sessionId, 'second', 1400);
+    await expect(read()).resolves.toMatchObject({ activity_phase: 'running', waiting_for_user: false, interaction_kind: null });
+    vi.mocked(deps.readSessionActivity!).mockClear();
+    await expect(getOrcaWorkerDiagnosticStatusReadOnly(deps, 'other-lead', meta.sessionId)).resolves.toMatchObject({ ok: false, errorCode: 'WORKER_NOT_FOUND' });
+    expect(deps.readSessionActivity).not.toHaveBeenCalled();
+  });
+
+  it('keeps execution-device activity unknown and does not read proxy-local activity', async () => {
+    const local = createDeps({ readSessionActivity: vi.fn(async () => ({ phase: 'needs-interaction', interactionKind: 'permission' })) });
+    const deps = withRemoteWorkerDiagnostics(local, {
+      isRemote: id => id === 'worker-session-1',
+      isReachable: () => true,
+      isTurnRunning: () => true,
+      latestReply: async () => '',
+    });
+    await expect(getOrcaWorkerDiagnosticStatusReadOnly(deps, 'lead-1', 'worker-1')).resolves.toMatchObject({
+      activity_phase: null, waiting_for_user: null, interaction_kind: null,
+    });
+    expect(local.readSessionActivity).not.toHaveBeenCalled();
+    await expect(deps.readSessionActivity!('local-session')).resolves.toMatchObject({ phase: 'needs-interaction' });
+  });
+
   it('returns empty workspace info without reading workers when there is no active team', async () => {
     const deps = createDeps({
       readActiveTeam: vi.fn(async () => null),
@@ -316,7 +382,9 @@ describe('projectOrcaTurnErrorSummary', () => {
 // PR2 unit: ownership affects archive behavior; cwd alone cannot distinguish inherited trees.
 // Existing diagnostics only cover the directory and queue state.
 it('reports only Worker-owned checkouts and never queries local ownership for execution-device Workers', async () => {
-  const deps = createDeps();
+  // Persisted execution identity remains authoritative before remote runtime
+  // restoration has tracked this proxy (#12038). Its local activity is unrelated.
+  const deps = createDeps({ readSessionActivity: vi.fn(async () => ({ phase: 'needs-interaction', interactionKind: 'permission' })) });
   const [base] = await deps.listWorkersByLead('lead');
   deps.listWorkersByLead = async () => ['owned', 'inherited', 'remote'].map(sessionId => ({...base!, sessionId,
     session: {...base!.session, workingDir: '/repo/.cindy-worktrees/tree'},
@@ -327,10 +395,11 @@ it('reports only Worker-owned checkouts and never queries local ownership for ex
   expect(result).toMatchObject({workers: [
     {session_id: 'owned', owns_worktree: true, worktree: {path: '/repo/.cindy-worktrees/tree', branch: 'cindy/new'}},
     {session_id: 'inherited', owns_worktree: false},
-    {session_id: 'remote', owns_worktree: false, working_dir: '/remote/project'},
+    {session_id: 'remote', owns_worktree: false, working_dir: '/remote/project', activity_phase: null, waiting_for_user: null, interaction_kind: null},
   ]});
   if (!result.ok) throw new Error('Expected workspace info');
   expect(result.workers[1]).not.toHaveProperty('worktree');
   expect(result.workers[2]).not.toHaveProperty('worktree');
   expect(deps.getWorkerWorktree).not.toHaveBeenCalledWith('remote');
+  expect(deps.readSessionActivity).not.toHaveBeenCalledWith('remote');
 });

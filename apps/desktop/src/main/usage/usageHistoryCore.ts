@@ -10,14 +10,15 @@ import { formatModelShort } from '../../shared/usageModelLabel.js';
 import { usageEngineKey, type UsagePluginEngine } from '../../shared/usagePluginEngine.js';
 import {
   addCompatibleRegionalMoney,
+  aggregateDisplayCurrency,
   convertMoneyForDisplay,
   normalizeRegionalMoney,
-  USD_TO_CNY_FIXED_RATE,
   type MoneyCurrency,
   type MoneyEstimateReason,
   type RegionalMoney,
   zeroUsageMoney,
 } from '../../shared/regionalMoney.js';
+import { usdToCnyRate } from '../../shared/usdCnyRate.js';
 import { localDayKey } from '../localDb/dailySpend.js';
 import type { DailyModelUsageRow } from '../localDb/dailyModelUsage.js';
 import type { getSessionUsageSince, getUsageTaskMeta } from '../localDb/dailySessionUsage.js';
@@ -457,14 +458,14 @@ export async function readUsageHistoryWith(
       );
       money = computePriceQuoteTurnMoney(row, quote) ?? money;
     }
-    if (money.amount > 0 || (row.agentKind === 'acp' && money.kind === 'value-estimate')) {
+    if (money.amount > 0) {
       available.add(money.currency);
     }
     return { ...row, money };
   });
   const currencies = [...available].sort();
   const ledgerCurrency =
-    opts?.currency ?? (currencies.length === 1 ? currencies[0] : currentLedgerCurrency());
+    opts?.currency ?? aggregateDisplayCurrency(currencies, currentLedgerCurrency());
   const zeroActual = (): RegionalMoney => ({
     amount: 0,
     currency: ledgerCurrency,
@@ -718,7 +719,7 @@ export async function readUsageHistoryWith(
   });
 
   const heuristicThreshold = (base: number, currency: MoneyCurrency): number =>
-    currency === 'CNY' ? base * USD_TO_CNY_FIXED_RATE : base;
+    currency === 'CNY' ? base * usdToCnyRate() : base;
   const activeDayMin = heuristicThreshold(ACTIVE_DAY_MIN_USD, ledgerCurrency);
   const anomalyMinToday = heuristicThreshold(ANOMALY_MIN_TODAY_USD, ledgerCurrency);
   const activeDays = allDays
@@ -935,7 +936,7 @@ export function emptyUsageHistoryPayload(): UsageHistoryPayload {
 // v6：重算每日展示投影，避免迁移前的 USD 历史继续沿用已归零的旧缓存
 // v10：重算曾将独立目录模型按推理档位、日期或版本后缀合并的展示聚合。
 // v11：聚合展示把异币种金额按固定汇率换算到当前展示币种，并合并同模型跨币种拆分行，作废旧截断缓存。
-const DISK_CACHE_VERSION = 11;
+const DISK_CACHE_VERSION = 12;
 /** 后台刷新完成后, renderer 的短轮询能拿到 fresh payload, 避免 stale 状态自循环。 */
 const MEMORY_FRESH_MS = 10_000;
 
