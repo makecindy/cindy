@@ -113,20 +113,29 @@
     "quotaUpdating": "余量待新",
     "quotaResetSoon": "将重置",
     "quotaResetIn": "{{duration}}后复初",
-    "quotaAverageHint": "周限额 · 诸名籍等权均值",
-    "quotaResetHint": "依今耗速，重置或尚有余：距 24 小时以内示黄，6 小时以内示红。",
+    "quotaAverageHint": "周限额 · 依其量之大小权衡",
+    "quotaResetHint": "依今耗速，重置时尚有余，可恣用之。",
     "mixed": {
       "current": "方用",
       "sources": "诸源",
-      "expiringShort": "将届期",
-      "expiringTitle_one": "{{count}} 份配额将届期而未尽",
-      "expiringTitle_other": "{{count}} 份配额将届期而未尽",
+      "expiringShort": "可恣用",
+      "expiringTitle_one": "{{count}} 份配额将复盈，可恣用之",
+      "expiringTitle_other": "{{count}} 份配额将复盈，可恣用之",
       "expiringMore_one": "另有 {{count}} 份",
       "expiringMore_other": "另有 {{count}} 份",
-      "expiringHint": "重置则不存，宜及今用之。",
       "memberNote": "{{name}}：{{note}}",
       "off": "未用",
-      "unreadable": "余额不可读"
+      "unreadable": "余额不可读",
+      "cycleRemaining": "周期余 {{percent}}%",
+      "tokensRemaining": "约 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "已校约 {{remaining}} tokens",
+      "recoveryTitle": "下阶复充",
+      "recoveryKindUnlock": "启封",
+      "recoveryKindRefill": "重置",
+      "recoveryWaveTokens": "约 {{tokens}} tokens",
+      "memberShare": "占 {{percent}}%",
+      "expiringTotal": "占总额 {{percent}}%",
+      "expiringTotalTokens": "占总额 {{percent}}% · 约 {{tokens}} tokens"
     },
     "brandTabs": "依厂家而择"
   },
@@ -174,7 +183,9 @@
       "autoBalance": "他源限额偏紧或正繁忙，故先以此分担",
       "autoBalanceQuota": "权衡余量与负载，先择此源（尚余 {{left}}%）",
       "lessBusy": "他源方有事务在行，先用此闲源",
-      "paygFallback": "订阅与共享皆暂不可用，暂以按量之源兜底"
+      "paygFallback": "主力与备用皆不可用，乃以按量之源兜底",
+      "secondaryFallback": "主力之源暂不可用或方紧，改用备用之源",
+      "tierFallback": "主力与备用皆暂不可用，改用兜底之源"
     },
     "picker": {
       "switched": "「{{name}}」已将此差事易为 {{model}}",
@@ -186,8 +197,10 @@
       "detached": "已解智能路由常管，仍用今之模型",
       "autoTab": "自动",
       "routeDefault": "路定",
-      "taskEffortHint": "独施此务，路「{{name}}」常设不易",
-      "draftEffortHint": "独施此新务，路「{{name}}」常设不易"
+      "followRoute": "从路",
+      "taskEffortHint": "仅此务",
+      "draftEffortHint": "仅此务",
+      "customEffort": "自定"
     },
     "anotherDevice": "他机",
     "sourceRouteTitle_one": "{{name}} · 智能路由（{{count}} 源）",

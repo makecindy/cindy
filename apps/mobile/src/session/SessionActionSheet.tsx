@@ -1,4 +1,5 @@
-import { TaskMenuHeading, TaskTagsPanel } from "./TaskTags";
+import { TaskTagsPanel } from "./TaskTags";
+import { SessionContextHeader } from "./SessionContextHeader";
 import { SessionActionSheetFrame } from "./SessionActionSheetFrame";
 import type { RemoteSession } from "./types";
 /** Task actions share content; Android presents them in a Compose bottom sheet. */
@@ -9,6 +10,7 @@ import {
   Clock,
   ArchiveRestore,
   Folder,
+  GitFork,
   Link2,
   Pencil,
   Sparkles,
@@ -47,6 +49,7 @@ const ACTION_ICONS: Record<SessionSwipeAction, LucideIcon> = {
   pin: Pin,
   rename: Pencil,
   aiRename: Sparkles,
+  fork: GitFork,
   restore: ArchiveRestore,
   unpin: PinOff,
 };
@@ -55,6 +58,7 @@ export function SessionActionSheet({
   session,
   inboxMode = false,
   allowAiRename,
+  allowFork,
   onAction,
   onMove,
   onOpenSharing,
@@ -68,6 +72,7 @@ export function SessionActionSheet({
   session?: RemoteSession | null;
   inboxMode?: boolean;
   allowAiRename?: boolean;
+  allowFork?: boolean;
   /** 点菜单项:父级负责关 sheet 并串后续(删除 Alert / 重命名弹窗 / 直接执行)。 */
   onAction(action: SessionSwipeAction): void;
   onMove?(): void;
@@ -88,7 +93,7 @@ export function SessionActionSheet({
   const { colors } = useTheme();
   const { t } = useTranslation();
   const nativeSheet = Platform.OS === "android";
-  const menu = sharingOnly ? [] : buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined, allowAiRename);
+  const menu = sharingOnly ? [] : buildSessionActionMenu(pinnedAt, status, inboxMode ? session ?? undefined : undefined, allowAiRename, allowFork);
 
   return (
     <SessionActionSheetFrame
@@ -103,7 +108,7 @@ export function SessionActionSheet({
             overlayColor={colors.sheetActionSurface}
           />
         )}
-        {session && <TaskMenuHeading session={session} />}
+        {session && !tagsExpanded && <SessionContextHeader session={session} />}
         {!tagsExpanded &&
           menu
             .filter(

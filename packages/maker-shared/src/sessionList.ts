@@ -56,6 +56,7 @@ export interface RemoteSessionListSessionLike extends SessionInterruptionState {
   createdBySession?: {
     kind: 'session';
     sessionId: string;
+    messageClientId?: string;
     title?: string;
     deviceId?: string;
     deviceName?: string;
@@ -65,6 +66,17 @@ export interface RemoteSessionListSessionLike extends SessionInterruptionState {
   permissionMode?: string | null;
   pinnedAt?: string | null;
   source?: string | null;
+  /**
+   * 外部 IM 渠道标识（如 'wechat' / 'slack' / 'feishu' / 'x'，或通用 'im'）。
+   * 覆盖 4 类 IM 来源（个人 IM、官方 IM 含 X/Slack、伙伴 IM 专线、IM 插件任务）；
+   * 旧主机缺省时由 getImSidebarSessionChannel 从 source / companion.role==='channel' 兜底。
+   */
+  imChannel?: string | null;
+  /**
+   * 最近一条有效 user 消息是否由自动化任务发出（不含复用 scheduler 形态的官方 IM hook）。
+   * 宿主持久化读模型投影；旧主机缺省时由隐藏筛选结合 scheduleInfo 兜底。
+   */
+  lastUserTurnFromAutomation?: boolean;
   status: 'active' | 'archived' | 'deleted' | string;
   title: string;
   updatedAt: string;
@@ -77,6 +89,7 @@ export interface RemoteSessionListSessionLike extends SessionInterruptionState {
   companion?: {
     id?: string;
     role?: string;
+    channel?: string | null;
     routineId?: string;
     taskProjectDir?: string | null;
   } | null;
@@ -107,6 +120,7 @@ export type RemoteSessionListMessage = RemoteSessionListMessageLike;
 export type RemoteSessionLiveActivityPhase = 'running' | 'needs-interaction' | 'completed' | 'error';
 
 export interface RemoteSessionLiveActivity {
+  turnInboxPolicy?: 'silent' | 'notify';
   workingPhase?: string;
   sessionId: string;
   phase: RemoteSessionLiveActivityPhase;
@@ -189,6 +203,7 @@ export interface RemoteSessionScheduleInfo {
   /** An active PR follow-up currently targets this task, including between runs. */
   hasActiveFollowUp?: boolean;
   unreadRunIds: string[];
+  unreadFailedRunIds?: readonly string[];
   hasUnreadFailedRun?: boolean;
   latestFailedRun?: FailedScheduleRunSnapshot;
   unreadCount: number;
@@ -754,6 +769,9 @@ export function buildSessionScheduleIndex(
       // A recovered failure remains in history, but no longer represents an
       // unread task result. Use the same recovery set as the in-task notice.
       const isUnreadFailure = activeFailures.has(run.id) && isUnreadFailedScheduleRun(run);
+      const unreadFailedRunIds = isUnreadFailure
+        ? [...(existing?.unreadFailedRunIds ?? []), run.id]
+        : existing?.unreadFailedRunIds;
       if (isUnreadScheduleRun(run) && (run.status === 'success' || isUnreadFailure)) {
         unreadRunIds.push(run.id);
       }
@@ -779,7 +797,8 @@ export function buildSessionScheduleIndex(
         unreadRunIds,
         unreadCount: unreadRunIds.length,
         latestFailedRun,
-        hasUnreadFailedRun: existing?.hasUnreadFailedRun === true || isUnreadFailure,
+        unreadFailedRunIds,
+        hasUnreadFailedRun: !!unreadFailedRunIds?.length,
         running,
         latestRunAt: Math.max(existing?.latestRunAt ?? 0, firedAt),
       });
@@ -1006,6 +1025,68 @@ export function isAutomationSidebarSession(session: RemoteSessionListItem['sessi
 }
 
 /**
+ * 「隐藏 → 自动化任务」统一判定（桌面侧栏、手机首页/收件箱与灵动岛共用）：
+ *   1. 自动化生成的任务（`source === 'scheduler'`、历史 `[Schedule] ` 前缀、伙伴例行任务）；
+ *   2. 最近一条有效 user 消息由自动化发出（如 PR 跟进等绑定了定时的普通任务，详情显示「由自动化任务发送」）；
+ *   3. 旧主机未下发 `lastUserTurnFromAutomation` 时，按当前存在启用中的自动跟进且已运行过兜底（排除伙伴主对话）。
+ */
+export function isAutomationHiddenSidebarSession(
+  session: Pick<RemoteSessionListSessionLike, 'source' | 'title' | 'orcaRole' | 'companion' | 'lastUserTurnFromAutomation'>,
+  scheduleInfo?: Pick<RemoteSessionScheduleInfo, 'hasActiveFollowUp' | 'latestRunAt'> | null,
+): boolean {
+  if (isAutomationSidebarSession(session as RemoteSessionListItem['session'])) return true;
+  if (session.lastUserTurnFromAutomation === true) return true;
+  if (session.lastUserTurnFromAutomation === false) return false;
+  return Boolean(
+    scheduleInfo?.hasActiveFollowUp === true
+    && scheduleInfo.latestRunAt > 0
+    && session.companion?.role !== 'canonical',
+  );
+}
+
+/** 内置 IM / 外部消息渠道的 sessions.source 枚举（个人 IM 机器人 + 官方/共享机器人）。 */
+export const IM_SESSION_SOURCES: ReadonlySet<string> = new Set([
+  'feishu',
+  'slack',
+  'telegram',
+  'x',
+  'discord',
+  'discord-hook',
+  'wechat',
+  'dingtalk',
+  'wecom',
+  'imessage',
+]);
+
+/**
+ * 列表 IM 任务统一渠道判定（分组与「隐藏 IM 任务」筛选共用）：
+ *   1. 宿主已投影的 `imChannel`（覆盖 IM 插件任务、保留 source='desktop' 的官方 Slack 及未来新渠道）；
+ *   2. 内置 IM 来源 `sessions.source`（个人机器人 + 官方 Telegram / 飞书 / X / Discord）；
+ *   3. 伙伴外部 IM 专线（`source === 'bot'` 且 `companion.role === 'channel'`；不含站内伙伴群聊 `role === 'group'`）。
+ */
+export function getImSidebarSessionChannel(
+  session: Pick<RemoteSessionListSessionLike, 'source' | 'imChannel' | 'companion'>,
+): string | null {
+  if (typeof session.imChannel === 'string' && session.imChannel.trim()) {
+    return session.imChannel.trim();
+  }
+  if (typeof session.source === 'string' && IM_SESSION_SOURCES.has(session.source)) {
+    return session.source === 'discord-hook' ? 'discord' : session.source;
+  }
+  if (session.source === 'bot' && session.companion?.role === 'channel') {
+    const channel = session.companion.channel;
+    return typeof channel === 'string' && channel.trim() ? channel.trim() : 'im';
+  }
+  return null;
+}
+
+export function isImSidebarSession(
+  session: Pick<RemoteSessionListSessionLike, 'source' | 'imChannel' | 'companion'>,
+): boolean {
+  return getImSidebarSessionChannel(session) !== null;
+}
+
+/**
  * 旧伙伴例行任务专线(`source='bot'`、`companion.role='routine'`)按例行规则归组,与桌面
  * getAutomationSidebarGroupInfo 同口径;旧主机不带 routineId 时返回 null,维持逐条显示。
  */
@@ -1109,11 +1190,15 @@ function mergeScheduleInfo(group: readonly RemoteSessionListItem[]): RemoteSessi
   const base = primary.scheduleInfo;
   if (!base) return null;
   const unreadRunIds = Array.from(new Set(group.flatMap((item) => item.scheduleInfo?.unreadRunIds ?? [])));
+  const unreadFailedRunIds = group.every((item) => !item.scheduleInfo?.hasUnreadFailedRun || item.scheduleInfo.unreadFailedRunIds)
+    ? Array.from(new Set(group.flatMap((item) => item.scheduleInfo?.unreadFailedRunIds ?? [])))
+    : undefined;
   return {
     ...base,
     hasActiveFollowUp: group.some((item) => item.scheduleInfo?.hasActiveFollowUp === true),
     allSchedulesStopped: group.every((item) => item.scheduleInfo?.allSchedulesStopped === true),
     unreadRunIds,
+    unreadFailedRunIds,
     unreadCount: unreadRunIds.length,
     hasUnreadFailedRun: group.some((item) => item.scheduleInfo?.hasUnreadFailedRun === true),
     running: group.some((item) => item.scheduleInfo?.running),

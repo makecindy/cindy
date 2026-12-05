@@ -146,6 +146,7 @@ export interface OrcaWorkerSubmittedChoice {
   taskHostDeviceId?: string;
   /** null = 本次提交改用逐 Agent 默认，删除该 host 的旧完整路线；缺省 = 不改。 */
   selection?: OrcaWorkerModelSelection | null;
+  followPermissionDefault?: boolean;
   model: { id: string; effort: string | null; fast: boolean | 'ultrafast' } | null;
 }
 
@@ -164,7 +165,7 @@ export function mergeOrcaWorkerChoice(
     ...previous,
     ...(modelSelectionByHost ? { modelSelectionByHost } : {}),
     lastAgent: submitted.agent,
-    workerPermissionMode: submitted.permissionMode,
+    workerPermissionMode: submitted.followPermissionDefault ? previous.workerPermissionMode : submitted.permissionMode,
     agents: submitted.model
       ? {
         ...previous.agents,

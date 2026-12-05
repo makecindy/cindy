@@ -163,7 +163,8 @@ const monitors = new Map<string, { connection: string; stop(): void }>();
  */
 function probeStats(connection: string, budgetMs = 5_000): Promise<string | null> {
   // A session connection has no WebRTC statistics (its route is the Agent-Net route).
-  if (!connections.has(connection) || connections.get(connection)!.stream || !host.contents || host.contents.isDestroyed())
+  const contents = host.contents;
+  if (!connections.has(connection) || connections.get(connection)!.stream || !contents || contents.isDestroyed())
     return Promise.resolve(null);
   return new Promise((resolve) => {
     const id = randomUUID();
@@ -180,7 +181,7 @@ function probeStats(connection: string, budgetMs = 5_000): Promise<string | null
       probe: true,
     });
     try {
-      host.contents!.send(FILE_PEER_LOCAL.COMMAND, id, { action: 'stats', connection });
+      contents.send(FILE_PEER_LOCAL.COMMAND, id, { action: 'stats', connection });
     } catch {
       replies.delete(id);
       clearTimeout(timer);
@@ -359,8 +360,15 @@ function stopConnection(id: string, reason: string) {
       void sink.file.close().catch(() => {});
     }
   // The last connection closes with the entire runtime in its final traffic request.
-  if (connections.size && host.contents && !host.contents.isDestroyed())
-    host.contents.send(FILE_PEER_LOCAL.COMMAND, randomUUID(), { action: 'close', connection: id });
+  if (connections.size) {
+    try {
+      const contents = host.contents;
+      if (contents && !contents.isDestroyed())
+        contents.send(FILE_PEER_LOCAL.COMMAND, randomUUID(), { action: 'close', connection: id });
+    } catch {
+      // Best-effort notice: a destroyed or closing capture window must never abort cleanup.
+    }
+  }
   for (const [key, p] of replies)
     if (p.connection === id) {
       replies.delete(key);
@@ -368,17 +376,20 @@ function stopConnection(id: string, reason: string) {
       p.reject(new Error('FILE_PEER_CLOSED'));
     }
   if (!connections.size) {
-    host.dispose(finishDataTraffic);
-    for (const p of replies.values()) {
-      clearTimeout(p.timer);
-      p.reject(new Error('FILE_PEER_CLOSED'));
+    try {
+      host.dispose(finishDataTraffic);
+    } finally {
+      for (const p of replies.values()) {
+        clearTimeout(p.timer);
+        p.reject(new Error('FILE_PEER_CLOSED'));
+      }
+      replies.clear();
     }
-    replies.clear();
   }
 }
 export function stopFilePeers(peer?: string) {
   invalidateFilePeerScopes(peer);
-  for (const [id, c] of connections) if (!peer || peer === c.peer) stopConnection(id, 'stop');
+  for (const [id, c] of [...connections]) if (!peer || peer === c.peer) stopConnection(id, 'stop');
 }
 /**
  * The Agent-Net session with this peer closed: its file connections on that session end with it, both ways. A session-bound one
@@ -472,6 +483,11 @@ async function streamReceive(conn: Connection, c: { connection: string; ticket: 
 
 function sendCommand(c: FilePeerCommand): Promise<string | undefined> {
   return new Promise((resolve, reject) => {
+    const contents = host.contents;
+    if (!contents || contents.isDestroyed()) {
+      reject(new Error('FILE_PEER_CLOSED'));
+      return;
+    }
     const id = randomUUID();
     const timer = setTimeout(
       () => {
@@ -489,7 +505,13 @@ function sendCommand(c: FilePeerCommand): Promise<string | undefined> {
     );
     timer.unref();
     replies.set(id, { connection: c.connection, resolve, reject, timer });
-    host.contents!.send(FILE_PEER_LOCAL.COMMAND, id, c);
+    try {
+      contents.send(FILE_PEER_LOCAL.COMMAND, id, c);
+    } catch {
+      replies.delete(id);
+      clearTimeout(timer);
+      reject(new Error('FILE_PEER_CLOSED'));
+    }
   });
 }
 

@@ -183,6 +183,24 @@ describe('side chat task lifecycle', () => {
   // Unit regression 2026-10-24 (#6976 review): preserving the entire task leaked
   // local state and late completions. Exercise the production layout boundary
   // with stateful children; the sidebar must survive while detail is replaced.
+  it.each([false, true])('returns to the parent exactly once after a local close with persistent sidebar=%s', (persistent) => {
+    state.persistent = persistent;
+    state.source = 'side-chat';
+    const returnToParent = vi.fn();
+    let prepareRemoval!: Parameters<React.ComponentProps<typeof SessionTaskLayout>['children']>[0]['prepareSessionRemovalAdvance'];
+    act(() => root.render(<SessionTaskLayout>{({ prepareSessionRemovalAdvance }) => {
+      prepareRemoval = prepareSessionRemovalAdvance;
+      return <textarea aria-label="Message" />;
+    }}</SessionTaskLayout>));
+    const close = prepareRemoval({ sessionId: 'child', deviceId: 'host', source: 'side-chat' }, { returnToParent });
+    expect(close).not.toBeNull();
+    remove();
+    expect(close?.commit()).toBe(true);
+    expect(close?.commit()).toBe(false);
+    expect(returnToParent).toHaveBeenCalledOnce();
+    expect(state.back).not.toHaveBeenCalled();
+  });
+
   it('keeps sidebar measurement/search nodes while replacing tasks and computers', () => {
     const renderRoute = (sessionId: string, deviceId = 'host') => {
       state.route = { deviceId, sessionId };

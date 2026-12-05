@@ -202,13 +202,29 @@ describe('tool loop reviewer', () => {
     expect(validate('I think it is fine')).toBe(false);
   });
 
-  it('allows continuation when no model answers usefully', async () => {
+  it('distinguishes missing candidates from an unparseable answer', async () => {
     const unavailable = createToolLoopReviewer({
       requestText: vi.fn(async (): Promise<UtilityTextResult> => ({ ok: false, reason: 'no_candidate', attempts: [] })),
     });
-    await expect(unavailable(request, { signal: new AbortController().signal })).resolves.toBe('continue');
+    await expect(unavailable(request, { signal: new AbortController().signal })).resolves.toBe('no_candidate');
     const unparseable = createToolLoopReviewer({ requestText: vi.fn(async () => okResult('not sure')) });
-    await expect(unparseable(request, { signal: new AbortController().signal })).resolves.toBe('continue');
+    await expect(unparseable(request, { signal: new AbortController().signal })).resolves.toBe('unparseable');
+  });
+
+  it.each([
+    ['timeout', false, 'timeout'],
+    ['empty_response', false, 'unparseable'],
+    ['all_candidates_failed', true, 'unparseable'],
+    ['all_candidates_failed', false, 'request_failed'],
+  ] as const)('preserves chain failure %s (output rejected: %s)', async (reason, rejected, expected) => {
+    const reviewer = createToolLoopReviewer({
+      requestText: async () => ({
+        ok: false, reason, attempts: [{ status: 'failed', reason: 'request_failed',
+          model: 'm', providerId: 'p', transport: 'litellm-chat-completions',
+          ...(rejected ? { outputRejected: true } : {}) }],
+      }),
+    });
+    await expect(reviewer(request, { signal: new AbortController().signal })).resolves.toBe(expected);
   });
 
   // 2026-10-27 游戏截图误停：此前复核只有工具摘要，缺目标/理由；新增文本同样必须脱敏。

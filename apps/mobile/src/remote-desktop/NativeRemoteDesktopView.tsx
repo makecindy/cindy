@@ -25,6 +25,7 @@ export const nativeMediaCommands = new Set([
   "init",
   "stop",
   "videoSettings",
+  "displayGeometry",
   "iceConfig",
   "answer",
   "ice",

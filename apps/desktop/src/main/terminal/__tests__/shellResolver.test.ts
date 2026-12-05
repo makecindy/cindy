@@ -31,7 +31,6 @@ vi.mock('node:fs', () => {
       if (fixture.files.has(p)) return { isFile: () => true } as { isFile: () => boolean };
       return { isFile: () => false } as { isFile: () => boolean };
     },
-    lstatSync: (p: string) => ({ isSymbolicLink: () => fixture.links.has(p) }),
     readlinkSync: (p: string) => {
       const target = fixture.links.get(p);
       if (!target) throw Object.assign(new Error('EINVAL'), { code: 'EINVAL' });
@@ -196,6 +195,8 @@ describe('Windows Store PowerShell execution aliases', () => {
   });
 
   it.each([
+    // #14747 (unit): a readable alias target must suffice even when metadata differs.
+    { directory: windowsApps, code: 'UNKNOWN', exists: false },
     { directory: windowsApps, code: 'EACCES', exists: false },
     {
       directory: path.win32.join(windowsApps, 'Microsoft.PowerShell_8wekyb3d8bbwe'),
@@ -226,6 +227,18 @@ describe('Windows Store PowerShell execution aliases', () => {
       });
     },
   );
+
+  it('offers the verified user alias when the GUI process lacks WindowsApps in PATH', () => {
+    process.env.PATH = '';
+    const alias = path.win32.join(windowsApps, 'pwsh.exe');
+    setExistingFiles([target]);
+    fixture.links.set(alias, target);
+    expect(probeAvailableShells()).toContainEqual(expect.objectContaining({
+      id: 'pwsh', command: alias, isAutoDetectTarget: false,
+    }));
+    expect(resolveShellForCreate('pwsh').command).toBe(alias);
+    expect(resolveShellForCreate(null).id).toBe('cmd');
+  });
 
   it('keeps Windows PowerShell as the auto target when Store PowerShell is available', () => {
     const alias = path.win32.join(windowsApps, 'pwsh.exe');

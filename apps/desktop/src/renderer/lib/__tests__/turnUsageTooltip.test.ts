@@ -48,8 +48,12 @@ describe('formatModelShort', () => {
   });
 
   it('认不出 → 回退 (空串原样)', () => {
-    expect(formatModelShort('deepseek-v3')).toBe('deepseek-v3');
+    expect(formatModelShort('private-model')).toBe('private-model');
     expect(formatModelShort('')).toBe('');
+  });
+
+  it('DeepSeek 模型显示简短标签', () => {
+    expect(formatModelShort('deepseek-v3')).toBe('DeepSeek V3');
   });
 });
 
@@ -94,11 +98,23 @@ describe('buildTurnUsageTooltipLines — 按模型成本明细', () => {
       out.some(
         (l) =>
           l.startsWith('usageDetails.modelCostLine') &&
-          l.includes('Haiku 4.5') &&
+          l.includes('Haiku 4.5-20251001') &&
           l.includes('$0.80'),
       ),
     ).toBe(true);
     expect(out.some((l) => l.startsWith('usageDetails.modelLine'))).toBe(false);
+  });
+
+  // Unit, PR #14779: unrelated model families never exposed the duplicate labels in the message tooltip.
+  it('keeps separately priced Codex editions and their amounts distinct', () => {
+    const out = lines([
+      { model: 'openai/gpt-5.1-codex[1m]', costUsd: 0.94 },
+      { model: 'gpt-5.1-codex-max', costUsd: 0.8 },
+    ]);
+    expect(out.filter(line => line.startsWith('usageDetails.modelCostLine'))).toEqual([
+      'usageDetails.modelCostLine|{"model":"GPT-5.1-CODEX","cost":"$0.94"}',
+      'usageDetails.modelCostLine|{"model":"GPT-5.1-CODEX-MAX","cost":"$0.80"}',
+    ]);
   });
 
   it('单模型 (perModelCost 长度 1) → 不展开, 保留 modelLine', () => {

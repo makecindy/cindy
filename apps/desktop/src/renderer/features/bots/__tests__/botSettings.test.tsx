@@ -39,6 +39,7 @@ const mocks = vi.hoisted(() => {
   onboarding: false,
   selectableDevices: [] as Array<{ deviceId: string; name: string; platform: string; online: boolean }>,
   readSession: sessionGet,
+  locationState: null as unknown,
   initialSearch: '' as string,
   listCustomMcpServers: vi.fn<(context?: CustomMcpListContext) => Promise<CustomMcpListResult>>(),
   getSession: sessionGet,
@@ -77,6 +78,7 @@ vi.mock('react-router-dom', async (importOriginal) => {
   return {
     ...actual,
     useParams: () => mocks.params,
+    useLocation: () => ({ state: mocks.locationState }),
     useNavigate: () => mocks.navigate,
     useSearchParams: () => {
       const [params, setParams] = useState(() => new URLSearchParams(mocks.initialSearch));
@@ -250,6 +252,7 @@ beforeEach(() => {
   mocks.openPath.mockReset();
   mocks.openPath.mockResolvedValue({ success: true });
   mocks.initialSearch = '';
+  mocks.locationState = null;
   mocks.profiles = [];
   mocks.profilesLoaded = true;
   mocks.profileLoadError = false;
@@ -571,6 +574,25 @@ describe('Bot settings profile consolidation', () => {
     expect(screen.queryByTestId('model-selector')).toBeNull();
     expect(createCanonicalSession).not.toHaveBeenCalled();
     expect(mocks.updateBotProfile).not.toHaveBeenCalled();
+  });
+
+  it('preserves the source message jump when opening the canonical buddy task', async () => {
+    const existing = bot();
+    mocks.profiles = [existing];
+    mocks.params = { botId: existing.id };
+    mocks.locationState = {
+      searchJump: {
+        kind: 'conversation-search', sessionId: existing.canonicalSessionId,
+        messageId: 'source-message', messageIdKind: 'clientId',
+      },
+    };
+    mocks.readSession.mockResolvedValue({ id: existing.canonicalSessionId, status: 'active', source: 'bot' });
+
+    render(<BotsHomeView />);
+
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith('/bots/bot-1/session/bot-1-chat', {
+      replace: true, state: mocks.locationState,
+    }));
   });
 
   it.each(['missing', 'archived', 'foreign'])('requires a model before rebuilding a %s canonical task', async (state) => {
@@ -1185,6 +1207,38 @@ describe('same-Bot capability updates while editing settings', () => {
     expect(mocks.listAgentSkills).toHaveBeenLastCalledWith('codex', expect.anything());
     expect(mocks.listToolsets).toHaveBeenLastCalledWith('/bot/workspace', true, expect.objectContaining({ agentKind: 'codex' }));
     expect((screen.getByRole('switch', { name: /SSE Events/ }) as HTMLInputElement).disabled).toBe(true);
+  });
+
+  // #15108: a local ACP companion's skill list uses the engine in the IPC response.
+  // A Pi compatibility catalog alone used to hide the plugin engine's Skills.
+  it('loads selectable ACP skills while using the Pi toolset catalog', async () => {
+    mocks.getSession.mockResolvedValue({ agentKind: 'acp', workingDir: '/bot/workspace' });
+    mocks.listCustomMcpServers.mockResolvedValue({ agentKind: 'pi', engineKind: 'acp', servers: [] });
+    mocks.listAgentSkills.mockImplementation(async (kind) => ({
+      success: true,
+      skills: kind === 'acp'
+        ? [{ name: 'release-check' }, { name: 'same-name', description: 'ACP copy' }]
+        : [{ name: 'package-check', origin: 'package' }, { name: 'same-name', description: 'Package copy', origin: 'package' }],
+    }));
+    renderSettings({ skills: ['package-check'] });
+    await openCapabilities();
+    const packageSkill = screen.getByRole('switch', { name: 'package-check' });
+    expect(packageSkill.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(packageSkill);
+    await waitFor(() => expect(packageSkill.getAttribute('aria-checked')).toBe('false'));
+    fireEvent.click(packageSkill);
+    await waitFor(() => expect(packageSkill.getAttribute('aria-checked')).toBe('true'));
+    expect(screen.queryByText('bots.capabilities.notOnThisComputer')).toBeNull();
+    expect(screen.getAllByRole('switch', { name: 'same-name' })).toHaveLength(1);
+    expect(screen.getByText('Package copy')).toBeTruthy();
+    expect(mocks.listCustomMcpServers).toHaveBeenCalledWith(expect.objectContaining({ agentKind: 'acp' }));
+    expect(mocks.listAgentSkills).toHaveBeenCalledWith('acp', expect.objectContaining({ workingDir: '/bot/workspace' }));
+    expect(mocks.listToolsets).toHaveBeenCalledWith('/bot/workspace', true, expect.objectContaining({ agentKind: 'pi' }));
+    fireEvent.change(screen.getByPlaceholderText('bots.capabilities.search'), { target: { value: 'release-check' } });
+    const skill = screen.getByRole('switch', { name: 'release-check' });
+    expect(skill.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(skill);
+    await waitFor(() => expect(skill.getAttribute('aria-checked')).toBe('true'));
   });
 
   it('refreshes an open panel on pending fallback and ignores unrelated session pushes', async () => {

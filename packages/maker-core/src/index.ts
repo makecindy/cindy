@@ -72,11 +72,12 @@ export type {
   PiOversizedFrameHandler,
 } from './agents/pi/transport.js';
 // pi 远端 agentHome 文件操作原语(host 经 SSH 实现)。
-export type { PiRemoteFileOps } from './agents/base-agent.js';
+export type { ClaudeSubagentTaskRegistration, ClaudeSubagentTaskUsage, PiRemoteFileOps } from './agents/base-agent.js';
 // 设备托管会话的链路往来快照(host 的任务隧道记录)。
 export type { AppliedRemoteRuntimeSelection, DeviceHostedLinkActivity } from './agents/base-agent.js';
 
 // core
+export { withAsyncQuestionChannelReply, type AsyncQuestionChannelReply } from './agents/shared/async-user-questions.js';
 export * from './session.js';
 export * from './session-send-outcome.js';
 export * from './maker.js';
@@ -140,12 +141,16 @@ export { LIBRARY_READ_ROOT, parseLibraryAssetRef, resolveLibraryAssetPath } from
 export {
   VoiceCallContext,
   nativeVoiceCallInstructions,
+  buildVoiceOpeningGreeting,
   formatVoiceCallHandoffMessage,
   buildRealtimeTranscriptionPrompt,
   sanitizeVoiceCallResultForSpeech,
   summarizeVoiceCallTaskProgress,
   type NativeVoiceCallReference,
   type VoiceCallActiveTaskSummary,
+  type VoiceCallHandoffDelivery,
+  type VoiceCallLiveQueueItem,
+  type VoiceCallLiveSessionState,
   type VoiceCallMainChatTurn,
   type VoiceCallTaskProgress,
   type VoiceCallTaskProgressEvent,

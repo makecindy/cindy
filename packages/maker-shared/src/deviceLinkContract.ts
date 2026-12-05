@@ -52,8 +52,10 @@ export interface MobileUsageWidgetSource {
   unit: string | null;
   label: string | null;
   level: 'normal' | 'warn' | 'error';
-  /** Liquid height 0...1. */
+  /** Liquid height 0...1 (immediately usable remaining). */
   fill: number;
+  /** Optional cycle (e.g. weekly) remaining height 0...1 shown behind `fill` when 5h throttles below cycle. */
+  cycleFill?: number | null;
   reserve: boolean;
   emphasized: boolean;
   /** Text under the tube at build time ("5天9时", "约20天"). */
@@ -524,11 +526,14 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'maker:session:enable-orca',
   'maker:session:disable-orca',
   'maker:worker:create',
+  'maker:worker:dispatch-ui-assignment',
   // 只读 Lead 所在电脑视角下的运行设备；旧端拒绝时保留本机 Worker 创建。
   'maker:orca:execution-devices',
   'maker:worker:switch-focus',
+  'maker:worker:idle',
   'maker:worker:acknowledge-done',
   'maker:worker:archive',
+  'maker:worker:update',
   'maker:collaboration-settings:get',
   // 创建 Worker 的角色清单与每个角色记的内容：只存在任务所在的电脑上，手机不留副本。
   // 旧端拒绝时只列内置角色，不能增删也不记忆。
@@ -753,6 +758,14 @@ export function describeAgentAuthError(error: string | null | undefined): string
   }
 }
 
+/**
+ * Canonical pre-write refusal message when a task cannot be archived because a
+ * turn, background work, or task creation is still active. Shared across Desktop,
+ * Node Host, and Mobile so clients distinguish it from generic precondition errors.
+ */
+export const TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE =
+  'Task is still running or preparing to run and cannot be archived.';
+
 export function describeRemoteError(error: string | null): string | null {
   if (!error) return null;
   const agentAuth = describeAgentAuthError(error);
@@ -769,6 +782,7 @@ export function describeRemoteError(error: string | null): string | null {
   if (error.includes('PRECONDITION_FAILED')) {
     if (error.includes('ACCOUNT_CHANGED')) return 'Codex 账号或工作区已变化，请刷新额度后重新确认。';
     if (error.includes('OFFER_EXPIRED')) return 'Codex 重置凭证已失效，请刷新额度后重新确认。';
+    if (error.includes(TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE)) return '当前任务仍在运行或有后台工作未结束，请先停止后再归档。';
     return '操作条件已变化，请刷新后重新确认。';
   }
   if (error.includes('BACKPRESSURE') || error.includes('DEVICE_LINK_BUSY')) {
@@ -829,6 +843,13 @@ export function remoteCreateEngineFailureReason(error: string, code?: string): '
   if (message.startsWith('binary_not_ready:')) return 'binary_not_ready';
   if (message.startsWith('pi_selection_invalid:')) return 'pi_selection_invalid';
   return null;
+}
+
+export function isTaskBusyArchiveBlockedError(error: unknown): boolean {
+  const code = readStringField(error, 'code');
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  if (code === 'PRECONDITION_FAILED') return message.includes(TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE);
+  return message.includes(`[PRECONDITION_FAILED] ${TASK_BUSY_ARCHIVE_BLOCKED_MESSAGE}`);
 }
 
 export function isPreconditionFailedRemoteError(error: unknown): boolean {

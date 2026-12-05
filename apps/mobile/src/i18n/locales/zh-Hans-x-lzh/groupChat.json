@@ -61,7 +61,9 @@
     "all": "众人",
     "allHint": "仅真人",
     "label": "点名同伴",
-    "avatarHint": "于草稿末点名此同伴。",
+    "memberAction": "@ {{name}}",
+    "copyName": "录其名",
+    "avatarHint": "轻按见选单，长按则点名。",
     "allBots": "诸同伴",
     "groupBuddyTag": "群中同伴",
     "allBotsHint": "仅同伴"
@@ -89,6 +91,8 @@
   "timeline": {
     "newMessages_one": "新讯 {{count}} 则",
     "newMessages_other": "新讯 {{count}} 则",
+    "today": "今日",
+    "yesterday": "昨日",
     "emptyTitle": "群议寂寂，尚待君开言",
     "emptyDescription": "一言既出，众同伴应声而和。@ 某同伴，则唯彼作答。",
     "roundEnded": "同伴皆言毕",
@@ -574,6 +578,7 @@
   "groupSettings": {
     "assistantComputer": "执行之机",
     "chooseComputer": "择机",
+    "thisComputer": "此机",
     "tabSettings": "群之规制",
     "youAreOwner": "君乃群主",
     "youAreAdmin": "君乃群执事",

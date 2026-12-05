@@ -1,3 +1,4 @@
+import { withoutScheduledModelDispatch } from './scheduledModelDispatch.js';
 import { acceptSharedTurnValue } from '../sharedTurnValue.js';
 import { lookupShareAvailability, allocateShareAvailability, reportShareAvailabilityStatus } from '../../device-link/providerShareAvailability.js';
 /**
@@ -43,7 +44,7 @@ import { canSwitchSharedHistoryOnRestoreFailure } from '../../../shared/sharedTa
 import { findReceivedShare, findReceivedShareForExecution, parseProviderShareAgentDeviceId, providerShareAccessEpoch,
   onProviderShareReceivedChanged } from '../../device-link/providerShareGuest.js';
 import { hasLinkedProviderShareGuest, noteLinkedProviderShareExecutor } from '../../device-link/agentNetLinkedShares.js';
-import { getRemoteLinkCloseEpoch, isPeerDeliveringBusinessTraffic, onRemoteLinkClosed } from '../../device-link/index.js';
+import { getRemoteLinkCloseEpoch, isPeerDeliveringBusinessTraffic, notePeerRestartAuthorized, onPeerRestartRecovered, onRemoteLinkClosed, wasPeerRecentlyRestarted } from '../../device-link/index.js';
 import { isTemporaryProviderMetadataFailure } from '../../device-link/providerMetadataContinuity.js';
 import { credentialGrantFor } from '../executor/credentialGrants';
 import type { ExecutorCaptureHooks } from '../executor/executor';
@@ -52,7 +53,7 @@ import type { GuardedFetch } from '../executor/webFetch';
 import { RemoteConnectionPool } from './connectionPool';
 import { createDirectStatusBatcher } from './directStatusBatch.js';
 import { clearAgentNetStandbyPlacement, readAgentNetStandbyPlacement, rememberAgentNetStandbyPlacement, type AgentNetStandbyPlacement } from './agentNetStandbyPlacement.js';
-import { isRetryableLinkError, isSharedTaskAuthorizationDenied, remoteAgentErrorFrom } from './poller';
+import { isRetryableLinkError, isSharedTaskAuthorizationDenied, remoteAgentErrorFrom, type RemoteAgentInvoke } from './poller';
 import { remoteAgentEventMapper } from './eventMap';
 import {
   collectAncestorInstructionFiles,
@@ -70,12 +71,13 @@ import type { RemoteExecBackgroundContinuation } from './backgroundJobWakeup';
 import { authorizeSharedTaskExecutor, authorizeSharedTaskHistory, sharedTaskLeaseDeadline,
   trackActiveSharedTaskProbe, trackLiveSharedTaskTarget, rememberSharedTaskAuthorization, forgetSharedTaskAuthorization,
   captureSharedTaskAuthorizationCheck } from './providerShareTaskLocation.js';
+import { readStartupRecoveryRemainingMs } from '../../../shared/sharedTaskRecovery.js';
 
 export interface DeviceAgentServiceDeps {
   attachmentPreservation?(sessionId: string): PreserveAttachmentBatch;
   attachmentStorageRoots?(sessionId: string): Record<string, string>;
   readImageDeliveryEpoch?(sessionId: string): Promise<number>;
-  remoteInvoke(deviceId: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void }): Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
+  remoteInvoke(deviceId: string, channel: string, args: unknown[], options?: Parameters<RemoteAgentInvoke>[1]): Promise<{ ok: boolean; result?: unknown; error?: { code?: string; message?: string } }>;
   /** Re-open the authenticated share link after a successful lease renewal. */
   renewSharedProviderLink?(peer: string): Promise<unknown>;
   rgPath(): string;
@@ -128,6 +130,8 @@ export interface DeviceAgentServiceDeps {
   backgroundContinuation?(): RemoteExecBackgroundContinuation | null;
   /** 远程执行器上仍会唤醒会话的后台命令有没有(见 StartRemoteAgentDeps.backgroundCommandWork)。 */
   backgroundCommandWork?(sessionId: string, reporterId: string, working: boolean): void;
+  /** 远程插件引擎(ACP)连接释放远端运行实例时清空旧进程遗留的后台活动态。 */
+  onRemotePluginEngineReset?(sessionId: string): void;
   logger: Logger;
 }
 
@@ -158,6 +162,8 @@ export interface DirectGuestRecovery {
 
 interface DirectGuestSession {
   ownerRoute: string;
+  /** Pinned scoped executor peer (`ps:<shareId>:<executorDeviceId>`) when known. */
+  target?: string;
   requestSwitch(): Promise<string | undefined>;
   captureRecovery?(): DirectGuestRecovery | null;
   probeReconnect?(isCurrent?: () => boolean): Promise<'ok' | 'offline' | 'unavailable'>;
@@ -192,11 +198,19 @@ export function remoteAgentPollerFor(
   }
   let poller = byDevice.get(deviceId);
   if (!poller) {
+    // Only scoped direct-share executor routes (`ps:<share>:<device>`) can lose an
+    // in-memory per-task grant on restart and have O reinstall it. Same-account
+    // devices must never exempt explicit `ACCESS_REVOKED` via restart grace.
+    const canReauthorizeSharedPeerAfterRestart = isProviderSharePeer(deviceId);
     poller = new RemoteAgentPoller(
       remoteAgentInvoker(deviceId, remoteInvoke),
       log,
       Date.now,
       () => isPeerDeliveringBusinessTraffic(deviceId),
+      canReauthorizeSharedPeerAfterRestart ? () => wasPeerRecentlyRestarted(deviceId) : undefined,
+      (listener) => onPeerRestartRecovered(deviceId, listener),
+      () => notePeerRestartAuthorized(deviceId),
+      () => notePeerRestartAuthorized(deviceId),
     );
     byDevice.set(deviceId, poller);
   }
@@ -416,11 +430,15 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       if (!sessionId) throw new Error('[REMOTE_AGENT_INVALID] shared history requires its task identity');
       const allocationStartedAt = Date.now();
       const allocationStartedMonotonic = performance.now();
+      const parentRemainingMs = readStartupRecoveryRemainingMs(input.options);
+      const parentDeadlineAt = parentRemainingMs !== undefined
+        ? allocationStartedMonotonic + parentRemainingMs
+        : undefined;
       requireCurrent();
       let history: Awaited<ReturnType<typeof authorizeSharedTaskHistory>>;
       try {
         history = await authorizeSharedTaskHistory(input.deviceId, sessionId, agentKind, opts.model,
-          attempt.signal, standbyPlacement ?? null);
+          attempt.signal, standbyPlacement ?? null, parentDeadlineAt);
       } catch (error) {
         registerHistoricalRestoreSwitchRecovery(error);
         throw error;
@@ -725,10 +743,12 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const poller = pollerFor(target);
     const directIdentity = {};
     let reconnectAuthorization: ((isCurrent: () => boolean, options?: { force?: boolean }) => Promise<void>) | undefined;
+    let canRecoverAuthorization: (() => boolean) | undefined;
     if (shareId && sessionId && target !== input.deviceId) {
       liveDirectGuestSessions.set(sessionId, {
         identity: directIdentity,
         ownerRoute: input.deviceId,
+        target,
         async requestSwitch() {
           const result = await remoteAgentInvoker(input.deviceId, deps.remoteInvoke)([{ op: 'direct-switch', sessionId }]);
           const token = result && typeof result === 'object' ? (result as { token?: unknown }).token : undefined;
@@ -792,6 +812,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       ...(preparedAdmission ? { onStartupOpenRequest: () => { standbyOpenRequested = true; } } : {}),
       nativeHistoryBackup: !shared && !isProviderSharePeer(target) && !opts[LOCAL_AGENT_CLIENT],
       recoverSharedReconnect: shared && target === input.deviceId,
+      canRecoverAuthorization: () => canRecoverAuthorization?.() ?? false,
       reconnectAuthorization: (isCurrent, options) => reconnectAuthorization?.(isCurrent, options) ?? Promise.resolve(),
       onTaskGrantRenewable: (renewable) => { grantRenewable = renewable; },
       readImageDeliveryEpoch: deps.readImageDeliveryEpoch,
@@ -815,6 +836,9 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
                 }
               : {}),
           }
+        : {}),
+      ...(deps.onRemotePluginEngineReset
+        ? { onRemotePluginEngineReset: (sid: string) => deps.onRemotePluginEngineReset?.(sid) }
         : {}),
       invoke: poller.invoke,
       poller,
@@ -1263,6 +1287,9 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
       };
       reconnectAuthorization = (isCurrent, options) => changingModel ? Promise.resolve()
         : confirmExistingExecutor(() => !changingModel && isCurrent(), options?.force === true);
+      canRecoverAuthorization = () => !stopped && !changingModel
+        && Date.now() < authorizedUntil && performance.now() < leaseDeadline
+        && findReceivedShareForExecution(shareId, { existingLease: true })?.status === 'active';
       const direct = liveDirectGuestSessions.get(sessionId);
       if (direct?.identity === directIdentity) direct.captureRecovery = () => {
         const isCurrent = captureSharedTaskAuthorizationCheck(input.deviceId, sessionId,
@@ -1274,12 +1301,34 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
         } } : null;
       };
       if (direct?.identity === directIdentity) direct.probeReconnect = (isCurrent = () => true) => serializeAuthorization(async () => {
+        const isRetryableProbeError = (err: unknown): boolean => {
+          const message = err instanceof Error ? err.message : String(err);
+          return !stopped && (
+            isRetryableLinkError(err)
+            || remoteAgentErrorFrom(err).code === 'REMOTE_AGENT_UNAVAILABLE'
+            || /\[SHARED_TASK_RECOVERY_(?:offline|timeout|relay)\]/.test(message)
+          );
+        };
         try {
           await confirmExistingExecutor(isCurrent);
           return stopped || !isCurrent() ? 'unavailable' : 'ok';
         } catch (error) {
-          return !stopped && (isRetryableLinkError(error) || remoteAgentErrorFrom(error).code === 'REMOTE_AGENT_UNAVAILABLE')
-            ? 'offline' : 'unavailable';
+          const code = (error as { code?: unknown } | null)?.code;
+          const reportedCode = remoteAgentErrorFrom(error).code;
+          const accessRevoked = code === 'ACCESS_REVOKED' || reportedCode === 'ACCESS_REVOKED';
+          if (accessRevoked && canRecoverAuthorization?.() && wasPeerRecentlyRestarted(target)) {
+            // Delegated executor M drops its in-memory grant across restart and rejects
+            // `caps` with ACCESS_REVOKED until O reissues the task grant for M.
+            try {
+              await confirmExistingExecutor(isCurrent, true);
+              return stopped || !isCurrent() ? 'unavailable' : 'ok';
+            } catch (reauthError) {
+              if (isRetryableProbeError(reauthError)) return 'offline';
+              notePeerRestartAuthorized(target);
+              return 'unavailable';
+            }
+          }
+          return isRetryableProbeError(error) ? 'offline' : 'unavailable';
         }
       });
       const canRenew = () => {
@@ -1339,8 +1388,10 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
             // The allocate response can be lost after O has already changed M's
             // lease. Reconfirm A even when B's outcome is ambiguous.
             try {
-              await authorizeCurrentExecutor(previousModel);
-              await setModel(previousModel, { providerId: null });
+              await withoutScheduledModelDispatch(async () => {
+                await authorizeCurrentExecutor(previousModel);
+                await setModel(previousModel, { providerId: null });
+              });
             } catch (restoreError) {
               directTasks.delete(taskKey);
               log.warn('shared provider previous model could not be restored', { error: String(restoreError) });

@@ -67,7 +67,7 @@ export interface MediaFetchPorts {
   // session/SSH modules behind them would drag their UI graph into the Host bundle.
   materializeSshRemoteMedia: (...args: any[]) => Promise<
     | { ok: true; cachePath: string; sourceVersion?: string; mime?: string }
-    | { ok: false; status: number; message: string }>;
+    | { ok: false; status: number; message: string; reason?: 'directory' | 'oversize' }>;
   getSessionFsSnapshot: (sessionId: string) => Promise<{ remoteHostId?: string | null; workingDir?: string | null } | null>;
   // Structural for the same reason; shared tasks are M3 on the Host, which never captures one.
   assertSharedTaskMedia: (url: string, capture: any) => Promise<string | { file: string } | undefined>;
@@ -211,7 +211,7 @@ interface PathMediaConstraints {
   maxBytes: number | null;
 }
 
-function parsePathMediaConstraints(url: string): PathMediaConstraints {
+function parsePathMediaConstraints(url: string, posixOnly = false): PathMediaConstraints {
   const params = new URL(url).searchParams;
   const rawBaseDir = params.get('baseDir');
   const rawMaxBytes = params.get('maxBytes');
@@ -219,10 +219,17 @@ function parsePathMediaConstraints(url: string): PathMediaConstraints {
   let baseDir: string | null = null;
   if (rawBaseDir !== null) {
     if (!rawBaseDir.trim()) throw new Error('媒体 baseDir 不能为空');
-    if (!(rawBaseDir.startsWith('/') || WIN_ABS_RE.test(rawBaseDir))) {
-      throw new Error('媒体 baseDir 必须为绝对路径');
+    if (posixOnly) {
+      if (!rawBaseDir.startsWith('/')) {
+        throw new Error('媒体 baseDir 必须为绝对路径');
+      }
+      baseDir = path.posix.resolve(rawBaseDir);
+    } else {
+      if (!(rawBaseDir.startsWith('/') || WIN_ABS_RE.test(rawBaseDir))) {
+        throw new Error('媒体 baseDir 必须为绝对路径');
+      }
+      baseDir = path.resolve(rawBaseDir);
     }
-    baseDir = path.resolve(rawBaseDir);
   }
 
   let maxBytes: number | null = null;
@@ -351,7 +358,7 @@ async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number) {
   const isPathMedia = url.startsWith('xdt-file://') || url.startsWith('xdt-audio://');
   const sshOrigin = isPathMedia ? await parseSshMediaOrigin(url) : null;
   const constraints: PathMediaConstraints = isPathMedia
-    ? parsePathMediaConstraints(url)
+    ? parsePathMediaConstraints(url, Boolean(sshOrigin))
     : { baseDir: null, maxBytes: null };
   if (maximumBytes !== undefined)
     constraints.maxBytes = Math.min(constraints.maxBytes ?? maximumBytes, maximumBytes);
@@ -359,17 +366,29 @@ async function resolveAuthorizedMedia(arg: unknown, maximumBytes?: number) {
   let sourceVersion: string | undefined;
   let mimeType: string | undefined;
   if (sshOrigin) {
-    // SSH 分支的两道约束必须在 materialize **内部**生效:它 stat 完就会把整份文件分片拉进
+    // SSH 分支的约束必须在 materialize **内部**生效:它 stat 完就会把整份文件分片拉进
     // Desktop 磁盘缓存,拉完再判等于流量已经花掉。
-    const sshLimits =
-      constraints.baseDir !== null || constraints.maxBytes !== null
-        ? {
-            ...(constraints.baseDir ? { baseDir: constraints.baseDir } : {}),
-            ...(constraints.maxBytes !== null ? { maxBytes: constraints.maxBytes } : {}),
-          }
-        : undefined;
+    // 共享任务访客严格维持 workdir 限界(allowOutsideWorkdir: false),不放宽到房主 SSH 机器其它目录。
+    const sshLimits = {
+      ...(constraints.baseDir ? { baseDir: constraints.baseDir } : {}),
+      ...(constraints.maxBytes !== null ? { maxBytes: constraints.maxBytes } : {}),
+      allowOutsideWorkdir: !sharedTask,
+      allowAnyMime: true,
+    };
     const materialized = await materializeSshRemoteMedia(sshOrigin, url, undefined, sshLimits);
     if (!materialized.ok) {
+      if (materialized.reason === 'directory') {
+        throw new Error('[REMOTE_UNSUPPORTED] Directory transfer through a nested SSH connection is not supported');
+      }
+      if (materialized.reason === 'oversize') {
+        throw new Error('[FILE_TOO_LARGE] ' + materialized.message);
+      }
+      if (materialized.status === 404) {
+        throw new Error(`[MEDIA_SOURCE_MISSING] SSH 媒体取回失败（404）：${materialized.message}`);
+      }
+      if (materialized.status === 403) {
+        throw new Error(`[PERMISSION_DENIED] SSH 媒体取回失败（403）：${materialized.message}`);
+      }
       throw new Error(`SSH 媒体取回失败（${materialized.status}）：${materialized.message}`);
     }
     absPath = materialized.cachePath;

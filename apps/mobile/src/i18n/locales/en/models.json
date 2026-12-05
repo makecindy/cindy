@@ -113,20 +113,29 @@
     "quotaUpdating": "Quota updating",
     "quotaResetSoon": "Resets soon",
     "quotaResetIn": "Resets in {{duration}}",
-    "quotaAverageHint": "Weekly quota · Equal weight per account",
-    "quotaResetHint": "At the current pace, quota may remain at reset: yellow within 24 hours, red within 6 hours.",
+    "quotaAverageHint": "Weekly quota · Weighted by plan size",
+    "quotaResetHint": "At the current pace, quota will still be left when it resets, so use it freely.",
     "mixed": {
       "current": "In use",
       "sources": "All sources",
-      "expiringShort": "Expiring",
-      "expiringTitle_one": "{{count}} quota expiring unused",
-      "expiringTitle_other": "{{count}} quotas expiring unused",
+      "expiringShort": "Use freely",
+      "expiringTitle_one": "{{count}} quota refills soon, so use it freely",
+      "expiringTitle_other": "{{count}} quotas refill soon, so use them freely",
       "expiringMore_one": "{{count}} more",
       "expiringMore_other": "{{count}} more",
-      "expiringHint": "Unused quota is lost at reset. Use it now.",
       "memberNote": "{{name}}: {{note}}",
       "off": "Not in use",
-      "unreadable": "Quota cannot be read"
+      "unreadable": "Quota cannot be read",
+      "cycleRemaining": "Cycle {{percent}}%",
+      "tokensRemaining": "~{{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "~{{remaining}} tokens calibrated",
+      "recoveryTitle": "Next recovery",
+      "recoveryKindUnlock": "unlocks",
+      "recoveryKindRefill": "resets",
+      "recoveryWaveTokens": "~{{tokens}} tokens",
+      "memberShare": "{{percent}}% share",
+      "expiringTotal": "{{percent}}% of total",
+      "expiringTotalTokens": "{{percent}}% of total · ~{{tokens}} tokens"
     },
     "brandTabs": "Filter by maker"
   },
@@ -174,7 +183,9 @@
       "autoBalance": "Taking load while other sources are tight or busy",
       "autoBalanceQuota": "Balanced by quota headroom and load ({{left}}% quota left)",
       "lessBusy": "Other sources are running tasks, so this idle one goes first",
-      "paygFallback": "Subscriptions and shared sources are unavailable, falling back to pay-as-you-go"
+      "paygFallback": "Primary and backup sources are unavailable, using a pay-as-you-go fallback",
+      "secondaryFallback": "Primary sources are unavailable or tight, using backup source",
+      "tierFallback": "Primary and backup sources are unavailable, using fallback source"
     },
     "picker": {
       "switched": "“{{name}}” switched this task to {{model}}",
@@ -186,8 +197,10 @@
       "detached": "Detached from smart routing. Keeping the current model.",
       "autoTab": "Auto",
       "routeDefault": "Route default",
-      "taskEffortHint": "Applies to this task only; route “{{name}}” default stays unchanged",
-      "draftEffortHint": "Applies to this new task only; route “{{name}}” default stays unchanged"
+      "followRoute": "Follow route",
+      "taskEffortHint": "This task only",
+      "draftEffortHint": "This task only",
+      "customEffort": "Custom"
     },
     "anotherDevice": "Another computer",
     "sourceRouteTitle_one": "{{name}} · Smart Route ({{count}} source)",

@@ -820,4 +820,74 @@ describe('VoiceInputButton & useFieldVoiceInput', () => {
     expect(voiceApi.cancel).toHaveBeenCalledTimes(1);
     expect(screen.getByTestId('with-image-voice').getAttribute('aria-pressed')).toBe('false');
   });
+
+  // 回归测试：挂载带提示音开关的输入框不得提前构造 AudioContext，实际点击录音后才按需创建。
+  // 依据：CN-AWGZ-B4NP 视图切换期同步 new AudioContext() 阻塞主线程 20ms。
+  // 缺口：既有 useFieldVoiceInput 用例 playInteractionSound 为 false，未校验 AudioContext 构造时机。
+  // 最小输入：playInteractionSound=true 挂载 Host（0 次构造）→ 点击麦克风触发录音（按需构造播放提示音）。
+  // tier: unit（jsdom）。
+  it('defers cue AudioContext creation until voice input actually starts', async () => {
+    const previousPlaySound = mocks.settings.playInteractionSound;
+    mocks.settings.playInteractionSound = true;
+    const createdContexts: Array<{ state: string }> = [];
+    const createdOscillators: Array<{
+      disconnect: ReturnType<typeof vi.fn>;
+      onended: (() => void) | null;
+    }> = [];
+    const parameter = { setValueAtTime: vi.fn(), exponentialRampToValueAtTime: vi.fn() };
+    const audioContextCtor = vi.fn(function () {
+      const ctx = {
+        state: 'running',
+        currentTime: 0,
+        destination: {},
+        createOscillator: () => {
+          const osc = {
+            type: '',
+            frequency: parameter,
+            connect: vi.fn(),
+            disconnect: vi.fn(),
+            start: vi.fn(),
+            stop: vi.fn(),
+            onended: null as (() => void) | null,
+          };
+          createdOscillators.push(osc);
+          return osc;
+        },
+        createGain: () => ({ gain: parameter, connect: vi.fn(), disconnect: vi.fn() }),
+        resume: vi.fn().mockResolvedValue(undefined),
+      };
+      createdContexts.push(ctx);
+      return ctx;
+    });
+    vi.stubGlobal('AudioContext', audioContextCtor);
+    let view: ReturnType<typeof render> | null = null;
+    try {
+      view = render(
+        <Tooltip.Provider>
+          <FieldHarness id="lazy-cue" />
+        </Tooltip.Provider>,
+      );
+      expect(audioContextCtor).not.toHaveBeenCalled();
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId('lazy-cue-voice'));
+      });
+      expect(audioContextCtor).toHaveBeenCalledTimes(1);
+      expect(createdOscillators).toHaveLength(1);
+
+      // 确定性结束提示音播放，清理 startCue 内部的 310ms fallback 定时器与音频节点。
+      const timersBeforeCueEnd = vi.getTimerCount();
+      await act(async () => {
+        createdOscillators[0].onended?.();
+        await Promise.resolve();
+      });
+      expect(createdOscillators[0].disconnect).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(timersBeforeCueEnd - 1);
+    } finally {
+      view?.unmount();
+      mocks.settings.playInteractionSound = previousPlaySound;
+      for (const ctx of createdContexts) ctx.state = 'closed';
+      vi.unstubAllGlobals();
+    }
+  });
 });

@@ -1,12 +1,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
-import { linkSync } from 'node:fs';
+import { linkSync, truncateSync, unlinkSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const scope = vi.hoisted(() => ({ snapshot: null as unknown, row: {} as Record<string, unknown>, reply: null as { content: string } | null }));
 vi.mock('../../localDb/client/current.js', () => ({ getCurrentDbClientSnapshot: () => scope.snapshot }));
+import { ReplyFileUnavailable } from '../chatServerReplyAttachments.js';
 import { messages } from '../../localDb/schema.js';
 import { prepareChatReplyFiles, readReplyFile } from '../chatServerReplyFiles.js';
 
@@ -35,6 +36,78 @@ describe('group reply file delivery', () => {
     expect(result.attachments).toHaveLength(1);
     expect(result.attachments[0]).toMatchObject({ name: path.basename(pdf), mimeType: 'application/pdf', path: null, url: null });
     expect((await result.attachments[0]!.readBytes!()).toString()).toBe('%PDF-1.4\nreport');
+  });
+
+  // #15464, unit: a local image descriptor is valid only in the lane selected at dispatch.
+  it('keeps relative image lookup inside the original canonical directory', async () => {
+    const prepare = (url: string, original = work) =>
+      prepareChatReplyFiles('![picture](' + url + ')', 'lane', () => {}, undefined, true, original);
+    await expect(prepare('pic.png', root)).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+    await expect(prepare('../TASK/pic.png')).resolves.toMatchObject({ attachments: [], omittedFiles: 1 });
+    await expect(prepare('https://example.test/pic.png')).resolves.toEqual({ text: '![picture](https://example.test/pic.png)', attachments: [] });
+    await fs.writeFile(path.join(work, 'pic.png'), 'not an image');
+    const prepared = await prepare('./pic.png');
+    await expect(prepared.attachments[0]!.readBytes!()).rejects.toThrow('ATTACHMENT_UNAVAILABLE');
+  });
+
+  // #14954, unit: a file can disappear between Markdown preparation and upload.
+  it('distinguishes a late missing file from a revoked execution', async () => {
+    let revoked = false;
+    const result = await prepareChatReplyFiles(`[report](${pathToFileURL(pdf).href})`, 'lane', () => {
+      if (revoked) throw new Error('STALE_EXECUTOR');
+    }, undefined, true);
+    await fs.unlink(pdf);
+    await expect(result.attachments[0]!.readBytes!()).rejects.toBeInstanceOf(ReplyFileUnavailable);
+    revoked = true;
+    await expect(result.attachments[0]!.readBytes!()).rejects.toThrow('STALE_EXECUTOR');
+  });
+
+  it('omits a file removed during collection or emptied just before opening', async () => {
+    const markdown = `[report](${pathToFileURL(pdf).href})`;
+    const prepared = await prepareChatReplyFiles(markdown, 'lane', () => {}, undefined, true);
+    const open = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open').mockImplementationOnce(async (...args) => {
+      await fs.truncate(pdf);
+      return open(...args);
+    });
+    try { await expect(prepared.attachments[0]!.readBytes!()).rejects.toBeInstanceOf(ReplyFileUnavailable); }
+    finally { openSpy.mockRestore(); }
+    await fs.writeFile(pdf, 'report');
+    const original = fs.realpath.bind(fs);
+    const realpathSpy = vi.spyOn(fs, 'realpath').mockImplementation(async source => {
+      if (source === pdf) await fs.unlink(pdf);
+      return original(source);
+    });
+    try {
+      expect(await prepareChatReplyFiles(markdown, 'lane', () => {}, undefined, true))
+        .toMatchObject({ text: 'report', attachments: [], unavailableFiles: 1 });
+    } finally { realpathSpy.mockRestore(); }
+  });
+
+  // #14954: mutate the actual file after descriptor validation, before the first read.
+  it.each(['truncate', 'unlink'])('omits a file changed during the bounded read (%s)', async mode => {
+    let checks = 0;
+    await expect(readReplyFile(pdf, work, () => {
+      if (++checks === 2) {
+        if (mode === 'truncate') truncateSync(pdf);
+        else unlinkSync(pdf);
+      }
+    })).rejects.toBeInstanceOf(ReplyFileUnavailable);
+  });
+
+  it('omits a missing child when its parent has become an ordinary file', async () => {
+    const parent = path.join(work, 'former-folder');
+    await fs.mkdir(parent);
+    const child = path.join(parent, 'note.txt');
+    await fs.writeFile(child, 'note');
+    const markdown = `[note](${pathToFileURL(child).href})`;
+    const prepare = () => prepareChatReplyFiles(markdown, 'lane', () => {}, undefined, true);
+    const pending = await prepare();
+    await fs.unlink(child);
+    await fs.rmdir(parent);
+    await fs.writeFile(parent, 'replacement');
+    await expect(pending.attachments[0]!.readBytes!()).rejects.toBeInstanceOf(ReplyFileUnavailable);
+    expect(await prepare()).toMatchObject({ text: 'note', attachments: [], unavailableFiles: 1 });
   });
 
   it('supports angle-bracket paths, relative and reference links without consuming images or examples', async () => {

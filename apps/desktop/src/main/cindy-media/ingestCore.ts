@@ -82,6 +82,30 @@ export interface MediaIngestPorts {
   withMediaRefCompensation: ReturnType<typeof createMediaRefCompensationJournal>['withMediaRefCompensation'];
 }
 
+export type OrgSplashMimeType = 'image/png' | 'image/jpeg' | 'image/webp';
+
+const ORG_SPLASH_ALLOWED_MIMES = new Set<string>(['image/png', 'image/jpeg', 'image/webp']);
+
+/**
+ * Enterprise custom splash media is read synchronously before the account DB opens
+ * on cold start, so its pointer lives in `active-org-splash.json` rather than an
+ * account DB ledger. Reuse the same atomic byte store in the isolated `org-splash`
+ * deletion scope.
+ */
+export async function ingestOrgSplashBlob(
+  store: Pick<ReturnType<typeof createBlobStore>, 'writeBlob'>,
+  params: {
+    buffer: Uint8Array;
+    mimeType: OrgSplashMimeType;
+    assertStillValid?: () => void;
+  },
+): Promise<blobStore.WrittenBlob> {
+  if (!ORG_SPLASH_ALLOWED_MIMES.has(params.mimeType)) {
+    throw new Error('cindy-media: unsupported org splash type');
+  }
+  return store.writeBlob({ ...params, scope: 'org-splash' });
+}
+
 export function createMediaIngest(ports: MediaIngestPorts) {
   const { blobStore, withMediaRefCompensation } = ports;
 
@@ -177,5 +201,13 @@ export function createMediaIngest(ports: MediaIngestPorts) {
       throw new Error('cindy-media: unsupported client wallpaper type');
     return blobStore.writeBlob({ ...params, scope: 'client-wallpaper' });
   }
-  return { ingestMedia, supportedMime, ingestClientWallpaper };
+
+  async function ingestOrgSplash(params: {
+    buffer: Uint8Array;
+    mimeType: OrgSplashMimeType;
+    assertStillValid?: () => void;
+  }): Promise<blobStore.WrittenBlob> {
+    return ingestOrgSplashBlob(blobStore, params);
+  }
+  return { ingestMedia, supportedMime, ingestClientWallpaper, ingestOrgSplash };
 }

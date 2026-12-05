@@ -47,12 +47,13 @@ export function createBackgroundWorkAdapter(deps: {
   return { beginBackgroundWork };
 }
 
+const currentPlatform = Platform?.OS ?? 'unknown';
 const defaultAdapter = createBackgroundWorkAdapter({
-  platform: Platform.OS,
-  native: Platform.OS === 'ios' || Platform.OS === 'android'
+  platform: currentPlatform,
+  native: currentPlatform === 'ios' || currentPlatform === 'android'
     ? requireOptionalNativeModule<NativeBackgroundWork>('CindyBackgroundWork')
     : null,
-  registerHeadlessTask: (taskKey, taskProvider) => AppRegistry.registerHeadlessTask(taskKey, taskProvider),
+  registerHeadlessTask: (taskKey, taskProvider) => AppRegistry?.registerHeadlessTask?.(taskKey, taskProvider),
 });
 
 /**
