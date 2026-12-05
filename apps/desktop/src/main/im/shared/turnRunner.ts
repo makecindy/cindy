@@ -753,6 +753,8 @@ export interface ImTurnRunner {
   disposeAllSessions(): Promise<void>;
   detachIdleCompanionGroup(botContextId: string, chatId: string): void;
   disposeOneSession(sessionId: string): Promise<void>;
+  /** 当前转发器回传该任务定时结果的对话标识。 */
+  scheduledOutputTarget?(sessionId: string): string | undefined;
   /** Get the live Maker Session for a given DB session id, or null. */
   getMakerSessionById(sessionId: string): MakerSession | null;
   /**
@@ -6262,6 +6264,11 @@ export function createTurnRunner(
       for (const [id, state] of states) detachSessionStateNow(id, state);
     },
     disposeOneSession,
+    scheduledOutputTarget(sessionId) {
+      const state = sessionStates.get(sessionId);
+      if (state && !state.queue.length && !state.disposalIntent && (ownsChannelOutput(state) || state.attached) &&
+          state.makerSession === getMaker().getSession(sessionId)) return state.userId;
+    },
     getMakerSessionById,
     vendorOptionsForSession: (sessionId) => {
       const cold = coldWiringVendorOptions.get(sessionId);

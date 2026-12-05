@@ -1,3 +1,4 @@
+import { captureFeishuPlanOwner } from '../scheduler-host/feishuDelivery.js';
 import { runFeishuCard } from '../im/feishu/personalCards.js';
 import { normalizeAutoTitle } from '@cindy/maker-shared/session-title';
 import { createProjectToolCallbacks, type ProjectToolPorts } from './projectToolCallbacks.js';
@@ -804,6 +805,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         broadcastCreated: broadcastSessionCreated,
       }),
       withAccountDataAccess,
+      captureFeishuDeliveryOwner: captureFeishuPlanOwner,
       authorizeCall: authorizeTaskToolCall,
       getScheduler: () => getScheduler(),
       getLocalDeviceId: deps.getLocalDeviceId,
