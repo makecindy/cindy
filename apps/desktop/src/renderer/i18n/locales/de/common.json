@@ -6668,6 +6668,11 @@
           "action": "Aktualisieren",
           "updating": "Wird aktualisiert…",
           "installing": "Download abgeschlossen, Installation läuft…",
+          "autoUpdated": "Automatisch auf v{{version}} aktualisiert",
+          "permissionNotice": {
+            "title": "Computerautomatisierung braucht erneut Berechtigungen",
+            "body": "cua-driver wurde automatisch auf v{{version}} aktualisiert. Damit die Computerautomatisierung weiterläuft, musst du die Berechtigungen in macOS erneut erteilen. Klicke, um die Einstellungen zu öffnen."
+          },
           "toast": {
             "success": "cua-driver auf die neueste Version aktualisiert",
             "failed": "cua-driver konnte nicht aktualisiert werden. Bitte versuche es später erneut."

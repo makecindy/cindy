@@ -690,7 +690,7 @@ import {
   clearLinuxAttentionFlash,
   refreshWindowsAppBadge,
 } from './appBadgeService';
-import { initNotificationService, showDeviceSessionDesktopEvent, showPrivacyScreenNotification } from './notificationService';
+import { initNotificationService, showDeviceSessionDesktopEvent, showPrivacyScreenNotification, showSettingsNotification } from './notificationService';
 import { initWecomGroupNotificationIpc } from './wecomGroupNotification';
 import { getAgentIslandService, initAgentIslandService } from './agent-island/service.js';
 import { startAgentIslandQuota } from './agent-island/quota.js';
@@ -768,14 +768,21 @@ import { registerLocalNetworkIpc } from './local-network/index.js';
 import { isAwayCoverUp, registerAwayGuardIpc, startAwayGuard } from './remote-desktop/awayGuardService';
 import { DisplayDemand } from './remote-desktop/displayDemand';
 import {
+  autoUpdateComputerDriver,
   hasActiveComputerDriverOperations,
   isDesktopScreenLocked,
   seedDesktopScreenLocked,
   msSinceForeignDesktopInput,
   setPhysicalInputShielded,
 } from './mcp-integrations/computer.desktop.js';
+import { startComputerDriverAutoUpdate } from './mcp-integrations/computerDriverAutoUpdate.js';
 import { isComputerPermissionGuideActive } from './computer-permission-guide/window.js';
-import { hasActiveComputerDriverMaintenance } from './host-platform/computer-maintenance-lease.js';
+import {
+  beginComputerDriverMaintenance,
+  countActiveComputerDriverMaintenance,
+  hasActiveComputerDriverMaintenance,
+  isComputerDriverMaintenancePaused,
+} from './host-platform/computer-maintenance-lease.js';
 import * as usageReporting from './product-token-usage/reporting.js';
 import { initAnalyticsSettingsService, noteAuthColdStartState, onAnalyticsPermissionChange } from './analyticsSettingsService';
 import { initCrashDiagnosisService } from './crash-diagnosis';
@@ -6137,6 +6144,47 @@ const registerIpcHandlers = () => {
   if (!authManager.isPassiveSharedUserDataInstance()) {
     const stopDesktopWidgets = startDesktopWidgets(getQuotaOverviewService());
     if (stopDesktopWidgets) onQuit('desktop-widgets', stopDesktopWidgets);
+  }
+  // 电脑操控驱动后台更新:只装镜像放行的版本,空闲时才替换;被动实例不动共享驱动。
+  if (!authManager.isPassiveSharedUserDataInstance()) {
+    const driverMaintenanceBusy = () => isComputerPermissionGuideActive() || isComputerDriverMaintenancePaused();
+    const driverAutoUpdate = startComputerDriverAutoUpdate({
+      attempt: async ({ shouldSkip }) => {
+        if (driverMaintenanceBusy() || hasActiveComputerDriverMaintenance()) return { kind: 'busy' };
+        let releaseMaintenance: () => void;
+        try {
+          releaseMaintenance = beginComputerDriverMaintenance();
+        } catch {
+          return { kind: 'busy' };
+        }
+        try {
+          return await autoUpdateComputerDriver({
+            shouldSkip,
+            // A permission grant admitted after our lease probes before it counts as a driver operation.
+            isBusy: () => driverMaintenanceBusy() || countActiveComputerDriverMaintenance() > 1,
+            // The settings page joins this install from the same progress broadcast as a manual update.
+            onProgress: (progress) => {
+              for (const win of BrowserWindow.getAllWindows()) {
+                if (!win.isDestroyed()) win.webContents.send('computer-driver-update-progress', progress);
+              }
+            },
+          });
+        } finally {
+          releaseMaintenance();
+        }
+      },
+      onUpdated: (record) => {
+        if (!record.permissionsNeedAttention) return;
+        showSettingsNotification(
+          t('settings.computerUse.directControl.update.permissionNotice.title'),
+          t('settings.computerUse.directControl.update.permissionNotice.body').replace('{{version}}', record.version),
+          () => openMainWindowSettingsNavigation({
+            deviceId: authManager.getDeviceId(), tab: 'computer-use', section: 'settings.computerUse.directControl.title',
+          }),
+        );
+      },
+    });
+    onQuit('computer-driver-auto-update', () => driverAutoUpdate.stop());
   }
 
   // 全局框选截图快捷键 (键盘快捷键设置里可改)，支持复制、保存、贴图与新任务。

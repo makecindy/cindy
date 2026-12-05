@@ -6606,6 +6606,11 @@
           "action": "新之",
           "updating": "方更新…",
           "installing": "取下已毕，方安装…",
+          "autoUpdated": "已自行更新至 v{{version}}",
+          "permissionNotice": {
+            "title": "代操此机须重新授权",
+            "body": "cua-driver 已自行更新至 v{{version}}，macOS 须重新授权，方可续操此机。点此往规制。"
+          },
           "toast": {
             "success": "cua-driver 已至最新，本姑娘办事，君放心。",
             "failed": "cua-driver 更新未成，请稍后再试"

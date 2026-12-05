@@ -6606,6 +6606,11 @@
           "action": "업데이트",
           "updating": "업데이트 중…",
           "installing": "다운로드 완료, 설치 중…",
+          "autoUpdated": "v{{version}}(으)로 자동 업데이트됨",
+          "permissionNotice": {
+            "title": "컴퓨터 자동 조작 권한을 다시 허용해야 합니다",
+            "body": "cua-driver가 v{{version}}(으)로 자동 업데이트되었습니다. 컴퓨터 자동 조작을 계속하려면 macOS에서 권한을 다시 허용해야 합니다. 클릭하면 설정이 열립니다."
+          },
           "toast": {
             "success": "cua-driver가 최신 버전으로 업데이트되었습니다",
             "failed": "cua-driver 업데이트에 실패했습니다. 잠시 후 다시 시도해 주세요."

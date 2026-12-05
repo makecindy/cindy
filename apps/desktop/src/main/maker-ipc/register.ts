@@ -578,6 +578,7 @@ import {
   getComputerDriverStatus,
   grantComputerDriverPermissions,
   installComputerDriver,
+  isComputerDriverBackgroundUpdateInstalling,
   listComputerWindowsForAtMention,
   pauseComputerDriverPermissionProbe,
   updateComputerDriver,
@@ -28447,6 +28448,9 @@ export function registerComputerUseIpc(): void {
     const options = parseComputerPermissionGrantRequest(payload);
     if (!options) {
       throwIpcError('INVALID_PARAMS', 'Invalid Computer Use permission request');
+    }
+    if (isComputerDriverBackgroundUpdateInstalling()) {
+      throwIpcError('PRECONDITION_FAILED', 'The computer-control driver is updating. Try again after the update finishes.');
     }
     let releaseMaintenance: (() => void) | null = null;
     let guideMode: ReturnType<typeof getComputerPermissionGuideMode> | null = null;

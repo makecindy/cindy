@@ -6667,6 +6667,11 @@
           "action": "Update",
           "updating": "Updating…",
           "installing": "Download complete, installing…",
+          "autoUpdated": "Updated automatically to v{{version}}",
+          "permissionNotice": {
+            "title": "Computer automation needs permission again",
+            "body": "cua-driver was updated automatically to v{{version}}. macOS requires its permissions to be granted again before computer automation can continue. Click to open Settings."
+          },
           "toast": {
             "success": "cua-driver updated to the latest version",
             "failed": "Failed to update cua-driver. Try again later."
