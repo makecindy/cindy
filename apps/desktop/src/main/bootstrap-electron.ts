@@ -1,4 +1,5 @@
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
+import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
@@ -365,6 +366,8 @@ import {
   type RelaunchBusyActivitySources,
 } from './relaunchBusyActivity';
 import { hasPersistedSessionHint } from './authSessionHint';
+import { registerAuthStartupHintsIpc } from './orgSplashCache';
+import { AUTH_STARTUP_HINTS_SYNC_CHANNEL } from '../shared/orgSplash';
 import {
   hasExclusiveSharedLegacyUserDataAccess,
   warmStaleProcessProvenance,
@@ -5354,10 +5357,8 @@ const createWindow = () => {
       // Feishu OAuth 走 will-navigate 自定义 scheme + 主窗自身 webContents,
       // 跟嵌套 webview 是两条独立路径,不受影响。
       webviewTag: true,
-      // File drops are handled by renderer attachment/global-drop handlers.
-      // Do not let Chromium navigate the main window to a local dropped path
-      // when a platform-specific drag event misses a target.
-      navigateOnDragDrop: false,
+      // Explicit Electron security baseline (includes navigateOnDragDrop: false).
+      ...LOCKED_SECURE_WEB_PREFERENCES,
     },
   });
   markAppContentWindow(mainWindow);
@@ -6390,10 +6391,14 @@ const registerIpcHandlers = () => {
 
   // 首启亮色门的同步会话线索(见 authSessionHint.ts):renderer bootstrap 在
   // 任何渲染前判定「真首启」,localStorage 为空但主进程持有存量会话(持久化
-  // refresh token / local 模式)时不得激活亮色门,否则已登录暗色用户会先看到
-  // 亮色首帧。必须 sendSync——判定发生在首帧之前,异步 IPC 赶不上。
-  ipcMain.on('auth:has-persisted-session-hint-sync', (event) => {
-    event.returnValue = hasPersistedSessionHint({ userDataPath: app.getPath('userData') });
+  // refresh token / local 模式)时不得激活亮色门。企业启动图共享这次同步读取，
+  // 让主窗口能在首帧前决定主题和启动图，避免默认图闪切。
+  registerAuthStartupHintsIpc({
+    ipcMain,
+    getUserDataPath: () => app.getPath('userData'),
+    hasPersistedSession: (userDataPath) => hasPersistedSessionHint({ userDataPath }),
+    isTrustedEvent: (event) =>
+      guardTrustedAppRendererIpcOnEvent(event, AUTH_STARTUP_HINTS_SYNC_CHANNEL),
   });
 
   ipcMain.on('get-app-display-version-info', (event) => {

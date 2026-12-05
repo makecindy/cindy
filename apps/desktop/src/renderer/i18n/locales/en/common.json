@@ -25781,6 +25781,7 @@
     "failed": "Could not read or update this account. Check the CLI login and connection, then try again.",
     "unreachable": "Couldn't reach the account service, so the sign-in status can't be confirmed. Check your network and try again.",
     "openDirectory": "Open account folder",
+    "claudeSettingsDirectoryHint": "User hooks are read from settings.json in this directory. Cindy does not sync hooks between account directories, including ~/.claude.",
     "openDirectoryFailed": "Couldn’t open the account folder. It may have been moved or deleted.",
     "loginAgain": "Sign in again",
     "login": "Sign in",

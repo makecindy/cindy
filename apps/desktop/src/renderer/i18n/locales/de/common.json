@@ -25783,6 +25783,7 @@
     "failed": "Das Konto konnte nicht gelesen oder aktualisiert werden. Prüfe die CLI-Anmeldung und die Netzwerkverbindung und versuche es erneut.",
     "unreachable": "Der Kontodienst ist nicht erreichbar, daher lässt sich die Anmeldung nicht bestätigen. Prüfe die Netzwerkverbindung und versuche es erneut.",
     "openDirectory": "Kontoordner öffnen",
+    "claudeSettingsDirectoryHint": "Benutzer-Hooks werden aus settings.json in diesem Verzeichnis gelesen. Cindy synchronisiert Hooks nicht automatisch zwischen Kontoverzeichnissen, einschließlich ~/.claude.",
     "openDirectoryFailed": "Der Kontoordner konnte nicht geöffnet werden. Er wurde möglicherweise verschoben oder gelöscht.",
     "loginAgain": "Erneut anmelden",
     "login": "Anmelden",
