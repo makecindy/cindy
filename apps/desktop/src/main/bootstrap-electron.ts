@@ -2,7 +2,7 @@ import { createCompanyTokenReporting } from './usage/companyTokenReporting.deskt
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import { isHostGhostMirrorPush, matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
-import { registerHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
+import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrorsHandle } from './host-ghost-mirrors.js';
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
 import { setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
@@ -1753,13 +1753,14 @@ function installHostClientMode(): boolean {
     fallback: { ghosts: [] },
     ipcMain,
   });
-  const sendToTrustedWindows = (channel: string, payload: unknown, ownerStamp?: unknown) => {
-    for (const win of BrowserWindow.getAllWindows()) {
-      if (!isTrustedAppRendererWindow(win)) continue;
-      if (ownerStamp !== undefined) win.webContents.send(channel, payload, ownerStamp);
-      else win.webContents.send(channel, payload);
-    }
-  };
+  const deliverPluginPush = (channel: string, payload: unknown, ownerStamp: unknown) =>
+    deliverHostPluginPush({
+      channel, payload, ownerStamp,
+      windows: BrowserWindow.getAllWindows(),
+      isTrusted: isTrustedAppRendererWindow,
+      activeOwner: projectWindowOwnerStamp(),
+      boundaryPending: isAppSessionBoundaryPending(),
+    });
   // Both optional families are negotiated once: an older Host (or a failed
   // handshake) keeps the desktop's own synchronous reads and local composer list.
   const hostCapabilities = readHostCapabilities(hostClient);
@@ -1771,27 +1772,19 @@ function installHostClientMode(): boolean {
   });
   void hostCapabilities.then((capabilities) => {
     if (!capabilities.has(HOST_CLIENT_CAPABILITIES.ghostMirrors)) return;
+    const mirrors = selectHostGhostMirrors([...installed, ...routed]);
     ghostMirrors = registerHostGhostMirrors({
       client: hostClient,
       readOwner: projectWindowOwnerStamp,
       isTrusted: isTrustedAppRendererEvent,
       onBroadcast: ({ unreadEntries, recentIds }, ownerStamp) => {
-        if (ownerStamp && !matchesHostIpcOwnerStamp(ownerStamp, projectWindowOwnerStamp())) return;
-        sendToTrustedWindows('ghosts:unread-snapshot', { entries: unreadEntries }, ownerStamp);
-        sendToTrustedWindows('ghosts:recent-usage-changed', { ids: recentIds }, ownerStamp);
+        deliverPluginPush('ghosts:unread-snapshot', { entries: unreadEntries }, ownerStamp);
+        deliverPluginPush('ghosts:recent-usage-changed', { ids: recentIds }, ownerStamp);
       },
-      mirrors: [
-        { channel: 'ghosts:recommendations' },
-        { channel: 'ghosts:recent-usage' },
-        { channel: 'ghosts:unread' },
-        { channel: 'ghosts:builtin-status' },
-        { channel: 'ghosts:workdir-prefs' },
-        { channel: 'ghosts:errand-prefs' },
-      ],
+      mirrors,
       isBoundaryPending: isAppSessionBoundaryPending,
       onErrandPrefsChanged: (ghostId, ownerStamp) => {
-        if (ownerStamp && !matchesHostIpcOwnerStamp(ownerStamp, projectWindowOwnerStamp())) return;
-        sendToTrustedWindows('ghosts:errand-prefs-changed', { ghostId }, ownerStamp);
+        deliverPluginPush('ghosts:errand-prefs-changed', { ghostId }, ownerStamp);
       },
       ipcMain,
     });
@@ -1810,6 +1803,7 @@ function installHostClientMode(): boolean {
     ipcProxy.invalidate();
   };
   syncHostMirrorOwner = (auth) => {
+    if (!matchesHostIpcOwnerStamp(auth, projectWindowOwnerStamp())) return;
     if (!(ghostMirrors?.updateOwner(auth) ?? false)) {
       // Same owner, but a boundary may have skipped the prefetch it guarded.
       ghostMirrors?.resumeAfterBoundary();
@@ -1852,9 +1846,9 @@ function installHostClientMode(): boolean {
   };
   applyHostAuthStateImpl = (auth: authManager.AuthState): Promise<void> => {
     const nextOwner = auth.isAuthenticated && auth.user?.id ? auth.user.id : null;
+    authManager.receiveHostAuthState(auth);
     const ownerChanged = ghostMirrors?.updateOwner(auth) ?? (nextOwner !== lastHostAuthOwner);
     if (ownerChanged) acceptHostOwnerChange(auth);
-    authManager.receiveHostAuthState(auth);
     if (ownerChanged) refreshHostOwnerCaches(auth);
     else if (!isAppSessionBoundaryPending()) ghostMirrors?.resumeAfterBoundary();
     return reconcilePlatformClient();
@@ -1941,13 +1935,7 @@ function installHostClientMode(): boolean {
         'usage:session-spend-changed', 'usage:session-tokens-changed',
         'usage:message-turn-cost',
         'usage:message-model-mismatch'].includes(channel)) {
-        deliverHostPluginPush({
-          channel, payload, ownerStamp,
-          windows: BrowserWindow.getAllWindows(),
-          isTrusted: isTrustedAppRendererWindow,
-          activeOwner: projectWindowOwnerStamp(),
-          boundaryPending: isAppSessionBoundaryPending(),
-        });
+        deliverPluginPush(channel, payload, ownerStamp);
         return;
       }
       const requestId = (payload as { requestId?: unknown } | null)?.requestId;

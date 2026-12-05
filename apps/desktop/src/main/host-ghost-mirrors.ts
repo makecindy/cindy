@@ -44,6 +44,13 @@ export interface HostGhostMirrorRegistration {
   readonly channel: HostGhostMirrorChannel;
 }
 
+export function selectHostGhostMirrors(hostWriteChannels: readonly string[]): HostGhostMirrorRegistration[] {
+  const hostWritesErrandPrefs = hostWriteChannels.includes('ghosts:errand-prefs:set');
+  return HOST_GHOST_MIRROR_CHANNELS
+    .filter((channel) => channel !== 'ghosts:errand-prefs' || hostWritesErrandPrefs)
+    .map((channel) => ({ channel }));
+}
+
 export interface HostGhostMirrorsSnapshot {
   ownerStamp: HostIpcOwnerStamp;
   recommendations?: HomePluginRecommendationsSnapshot;
@@ -182,7 +189,7 @@ export function registerHostGhostMirrors(input: {
   readonly readOwner: () => HostIpcOwnerStamp;
   readonly isTrusted: (event: IpcMainEvent) => boolean;
   readonly mirrors: readonly HostGhostMirrorRegistration[];
-  readonly onBroadcast?: (state: { unreadEntries: GhostUnreadEntry[]; recentIds: string[] }, owner?: HostIpcOwnerStamp) => void;
+  readonly onBroadcast?: (state: { unreadEntries: GhostUnreadEntry[]; recentIds: string[] }, owner: HostIpcOwnerStamp) => void;
   /** True while the app session is between owners: the cache must not serve or absorb anything. */
   readonly isBoundaryPending?: () => boolean;
   /**
@@ -197,6 +204,8 @@ export function registerHostGhostMirrors(input: {
   };
 }): HostGhostMirrorsHandle {
   let activeOwner = { ...input.readOwner() };
+  const onErrandPrefsChanged = input.mirrors.some(({ channel }) => channel === 'ghosts:errand-prefs')
+    ? input.onErrandPrefsChanged : undefined;
   let epoch = 0;
   let sequence = 0;
   const full = new Map<SliceKey, number>();
@@ -254,6 +263,14 @@ export function registerHostGhostMirrors(input: {
    */
   const cacheIsCurrent = () => !input.isBoundaryPending?.()
     && matchesHostIpcOwnerStamp(input.readOwner(), activeOwner);
+
+  const broadcast = () => {
+    if (!cacheIsCurrent()) return;
+    input.onBroadcast?.({
+      unreadEntries: unreadEntries.map((entry) => ({ ...entry })),
+      recentIds: [...recentIds],
+    }, activeOwner);
+  };
 
   const handlers: Record<HostGhostMirrorChannel, (event: IpcMainEvent, ...args: unknown[]) => void> = {
     'ghosts:recommendations': (event) => {
@@ -386,14 +403,9 @@ export function registerHostGhostMirrors(input: {
       if (writable() && (errandChanged || errandPrefsReady !== errandWasReady)) {
         // The mounted editor re-reads the mirror on every authority or value change,
         // so a reconnect that updates the saved model cannot leave a stale card.
-        input.onErrandPrefsChanged?.(null, owner);
+        onErrandPrefsChanged?.(null, owner);
       }
-      if (options?.broadcast && cacheIsCurrent()) {
-        input.onBroadcast?.({
-          unreadEntries: unreadEntries.map((entry) => ({ ...entry })),
-          recentIds: [...recentIds],
-        }, owner);
-      }
+      if (options?.broadcast) broadcast();
     } catch (error) {
       // A failed prefetch is not an authoritative empty configuration; retry on the
       // next auth/connection event instead of ever presenting `{}` as saved values.
@@ -419,7 +431,7 @@ export function registerHostGhostMirrors(input: {
     full.clear();
     clearKeys();
     resetState();
-    input.onBroadcast?.({ unreadEntries: [], recentIds: [] });
+    broadcast();
     return true;
   };
 
@@ -493,7 +505,7 @@ export function registerHostGhostMirrors(input: {
         noteFull('auxiliaryModelLabel');
         auxiliaryModelLabel = p.auxiliaryModelLabel;
       }
-      input.onErrandPrefsChanged?.(p.ghostId, activeOwner);
+      onErrandPrefsChanged?.(p.ghostId, activeOwner);
       return;
     }
     if (channel === 'ghosts:recommendations-changed') {
@@ -510,6 +522,6 @@ export function registerHostGhostMirrors(input: {
     }
   };
 
-  const ready = refresh().catch(() => undefined);
+  const ready = refresh({ broadcast: true }).catch(() => undefined);
   return { ready, refresh, updateOwner, applyPush, resumeAfterBoundary };
 }

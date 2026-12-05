@@ -377,7 +377,8 @@ describe('authentication does not wait for optional plugin provisioning', () => 
     let initialize!: () => Promise<unknown>;
     const deps = {
       hostClientMode: false,
-    authRefreshOverride: null,
+      authRefreshOverride: null,
+      syncHostMirrorOwner: null,
       ipcMain: {
         handle: (_channel: string, handler: typeof initialize) => {
           initialize = handler;

@@ -17,6 +17,7 @@ import { clientMigrationContract } from '../src/client-migration-contract.mjs';
 import { selectReleaseHarnesses } from '../src/release-harnesses.mjs';
 import { assertWebRegion, selectReleaseRegion, validateDevelopmentEndpoints } from '../src/release-region.mjs';
 import { redundantCopies } from '../src/release-dependency-copies.mjs';
+import { stageHostBuiltinGhostSeeds } from '../src/runtime-layout.mjs';
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
 const host = path.join(repo, 'apps/host');
@@ -188,6 +189,7 @@ try {
   });
   // The built-in Skill bundle, as the desktop packages it (forge extraResource system-skills).
   await fs.cp(path.join(desktop, 'resources', 'system-skills'), path.join(resources, 'system-skills'), { recursive: true, dereference: true });
+  await stageHostBuiltinGhostSeeds(desktop, resources);
   // Migration companion scripts remain byte-for-byte identical CommonJS, even
   // with .ts extensions. This must not change their frozen runtime hashes.
   await fs.mkdir(path.join(resources, 'config'));

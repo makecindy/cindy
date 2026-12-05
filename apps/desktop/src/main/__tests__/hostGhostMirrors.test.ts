@@ -24,6 +24,7 @@ import type { HostClient } from '../host-delegation.js';
 import {
   HOST_GHOST_MIRROR_CHANNELS,
   registerHostGhostMirrors,
+  selectHostGhostMirrors,
   type HostGhostMirrorRegistration,
   type HostGhostMirrorsSnapshot,
 } from '../host-ghost-mirrors.js';
@@ -334,7 +335,7 @@ describe('host ghost sync mirrors', () => {
     mirrors.applyPush('ghosts:badge', { ghostId: 'before', unread: true, at: 2 }, ownerA);
     owner = { ...ownerA, ownerGeneration: 2 };
     expect(mirrors.updateOwner(owner)).toBe(true);
-    expect(onBroadcast).toHaveBeenCalledWith({ unreadEntries: [], recentIds: [] });
+    expect(onBroadcast).toHaveBeenCalledWith({ unreadEntries: [], recentIds: [] }, owner);
     mirrors.applyPush('ghosts:badge', { ghostId: 'stale', unread: true, at: 3 }, ownerA);
     mirrors.applyPush('ghosts:badge', { ghostId: 'unstamped', unread: true, at: 4 }, undefined);
     const refresh = mirrors.refresh({ broadcast: true });
@@ -458,6 +459,60 @@ describe('host ghost sync mirrors', () => {
     expect(ipc.sendSync('ghosts:errand-prefs', true, 'other')).toEqual({
       config: {}, auxiliaryModelLabel: 'Aux', ready: true,
     });
+  });
+
+  it('keeps the task preference read on the desktop while its writer is local', async () => {
+    const ipc = createFakeIpc();
+    const localConfig = { model: 'saved-on-desktop' };
+    ipc.ipcMain.on('ghosts:errand-prefs', (event) => { event.returnValue = { config: localConfig }; });
+    const onErrandPrefsChanged = vi.fn();
+    const mirrors = registerHostGhostMirrors({
+      client: { request: async () => ({
+        ownerStamp: ownerA,
+        errandPrefs: { byGhostId: { demo: { model: 'old-host-value' } } },
+      }) },
+      readOwner: () => ownerA,
+      isTrusted: () => true,
+      mirrors: selectHostGhostMirrors([]),
+      onErrandPrefsChanged,
+      ipcMain: ipc.ipcMain,
+    });
+
+    await mirrors.ready;
+    mirrors.applyPush('ghosts:errand-prefs-changed', { ghostId: 'demo', config: {} }, ownerA);
+    expect(ipc.sendSync('ghosts:errand-prefs', true, 'demo')).toEqual({ config: localConfig });
+    expect(onErrandPrefsChanged).not.toHaveBeenCalled();
+    expect(selectHostGhostMirrors(['ghosts:errand-prefs:set'])).toEqual(ALL_MIRRORS);
+  });
+
+  it('broadcasts hydrated unread and recent usage with the current owner after a cold renderer read', async () => {
+    const pending = deferred<HostGhostMirrorsSnapshot>();
+    const ipc = createFakeIpc();
+    const onBroadcast = vi.fn();
+    let owner = ownerA;
+    let boundaryPending = false;
+    const mirrors = registerHostGhostMirrors({
+      client: { request: () => pending.promise },
+      readOwner: () => owner,
+      isTrusted: () => true,
+      isBoundaryPending: () => boundaryPending,
+      mirrors: ALL_MIRRORS,
+      onBroadcast,
+      ipcMain: ipc.ipcMain,
+    });
+    expect(ipc.sendSync('ghosts:unread', true)).toEqual({ entries: [] });
+    expect(ipc.sendSync('ghosts:recent-usage', true)).toEqual({ ids: [] });
+
+    const entries = [{ ghostId: 'demo', summary: 'Existing unread', at: 7 }];
+    pending.resolve({ ownerStamp: ownerA, unread: { entries }, recentUsage: { ids: ['demo'] } });
+    await mirrors.ready;
+
+    expect(onBroadcast).toHaveBeenCalledExactlyOnceWith({ unreadEntries: entries, recentIds: ['demo'] }, ownerA);
+    boundaryPending = true;
+    owner = ownerB;
+    expect(mirrors.updateOwner(owner)).toBe(true);
+    expect(onBroadcast).toHaveBeenCalledTimes(1);
+    expect(ipc.sendSync('ghosts:unread', true)).toEqual({ entries: [] });
   });
 
   it('keeps the last good errand values while the Host cannot read a source, then re-reads after recovery', async () => {
