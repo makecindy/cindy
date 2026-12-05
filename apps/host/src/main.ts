@@ -2722,6 +2722,7 @@ const commitClientProvisionalSession = createHostProvisionalSessionCommit({
 const ipcRoute = createHostIpcRoute({
   instanceId,
   bindings: createHostIpcBindings({
+    getWorktree: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
     taskProjections: {
       ...taskWriteAdmission,
       commitProvisional: commitClientProvisionalSession,

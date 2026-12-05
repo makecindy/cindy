@@ -261,6 +261,11 @@ const STUB_BINDINGS_DEPS = {
   prepareImDefaultSettingsChange: async () => {},
   capturePushStamp: () => undefined,
   broadcastBotReadStateChanged: () => {},
+  getWorktree: () => ({
+    getForSession: () => null,
+    listAll: () => [],
+    branchSyncStatus: async () => ({ branch: '', remoteOnly: false, ahead: 0, behind: 0, dirtyFiles: 0 }),
+  }),
   skillhub: {
     getMaker: () => { throw new Error('Unused SkillHub route'); },
     getManagedSkillRoots: () => [], isOwnerCurrent: () => true,
