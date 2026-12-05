@@ -373,6 +373,7 @@ describe('readProviderAccountUsage', () => {
     setAccountUsageFetch(fetch);
     const panel = readZhipuCodingPlanAccountUsage({ providerId: 'mixed' });
     const settings = readProviderAccountUsage({ providerId: 'mixed', agent: 'pi' });
+    await Promise.resolve(); // Both quota views now share the pending account read.
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(fetch).toHaveBeenCalledWith('https://api.z.ai/api/monitor/usage/quota/limit', expect.objectContaining({
       headers: expect.objectContaining({ Authorization: 'fake-pi-key' }),
@@ -423,6 +424,7 @@ describe('readProviderAccountUsage', () => {
     setAccountUsageFetch(fetch);
     const original = readZhipuCodingPlanAccountUsage({ providerId: 'original' });
     const alias = readZhipuCodingPlanAccountUsage({ providerId: 'alias' });
+    await Promise.resolve(); // Keep the original request in flight before changing its key.
     firstKey = 'fake-replacement-glm-key';
     reply(jsonRes({ data: { limits: [{ type: 'CREDIT_LIMIT', unit: 6, percentage: 35 }] } }));
     await expect(original).resolves.toEqual({ status: 'unavailable', error: 'updating' });
@@ -858,6 +860,26 @@ describe('Kimi Code subscription quota', () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
 
+  // Unit: two engines sharing a token must share the official request but report their own agent.
+  it('coalesces OAuth quota by token and fetches again after logout even if the token is reused', async () => {
+    current.routing.codex = current.routing.pi;
+    current.auth = { method: 'oauth', oauth: { tokenUrl: 'https://auth.kimi.com/api/oauth/token' } } as Provider['auth'];
+    setAccountUsageOAuthReader(() => 'fixture-oauth-token', async () => {});
+    fetcher.mockImplementation(async () => jsonRes(payload));
+    const both = () => Promise.all([read(), readKimiCodingAccountUsage({ providerId: current.id, agent: 'pi' })]);
+    expect(await both()).toMatchObject([
+      { status: 'ready', agent: 'codex' }, { status: 'ready', agent: 'pi' },
+    ]);
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    recordProviderAccountActivity(current.id);
+    nowMs += 300_001;
+    await both();
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    invalidateKimiAccountUsage();
+    expect(await read()).toMatchObject({ status: 'ready' });
+    expect(fetcher).toHaveBeenCalledTimes(3);
+  });
+
   it('refreshes OAuth through the host before reading its token, without using an API key', async () => {
     current.auth = { method: 'oauth', oauth: { tokenUrl: 'https://auth.kimi.com/api/oauth/token' } } as Provider['auth'];
     let refreshed = false;
@@ -915,6 +937,7 @@ describe('Kimi Code subscription quota', () => {
     let release!: (response: Response) => void;
     fetcher.mockImplementationOnce(() => new Promise(resolve => { release = resolve; }));
     const pending = read();
+    await Promise.resolve(); // Let the quota read start before revoking its identity.
     if (change === 'logout') invalidateKimiAccountUsage();
     if (change === 'owner') owner++;
     if (change === 'key') key = 'synthetic-second-key';
@@ -995,6 +1018,7 @@ describe('OpenCode Go subscription quota', () => {
     fetcher.mockResolvedValueOnce(jsonRes({ usage: { rolling: { ...rolling, status: 'rate-limited', percent: 100 } } }));
     const panel = read(true);
     const goal = afterRejection();
+    await Promise.resolve(); // Keep the panel request in flight during the later refresh.
     finishPanel(jsonRes({ usage: { rolling } }));
     await panel;
     const result = await goal;
@@ -1020,6 +1044,7 @@ describe('OpenCode Go subscription quota', () => {
     fetcher.mockImplementationOnce(() => new Promise<Response>(resolve => { finishPanel = resolve; }));
     const panel = read(true);
     const goal = afterRejection();
+    await Promise.resolve(); // Rotate credentials while the panel request is in flight.
     setAccountUsageKeyReader(() => 'synthetic-replacement-key');
     finishPanel(jsonRes(OPENCODE_GO_USAGE));
     for (const result of await Promise.all([panel, goal])) {
@@ -1050,6 +1075,25 @@ describe('OpenCode Go subscription quota', () => {
     }));
     await read();
     expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
+  // Unit: the caller's engine is independent of the shared credential and refresh window.
+  it('shares cold and active-refresh reads only across engines with the same key', async () => {
+    current.routing.pi = current.routing.codex;
+    current.routing['claude-code'] = current.routing.codex;
+    setAccountUsageKeyReader((_id, agent) => agent === 'pi' ? 'separate-fixture-key' : 'synthetic-opencode-key');
+    fetcher.mockImplementation(async () => jsonRes(OPENCODE_GO_USAGE));
+    const readAll = () => Promise.all((['claude-code', 'codex', 'pi'] as const).map(agent =>
+      readOpenCodeGoAccountUsage({ providerId: current.id, agent }),
+    ));
+    expect(await readAll()).toMatchObject([
+      { status: 'ready', agent: 'claude-code' }, { status: 'ready', agent: 'codex' }, { status: 'ready', agent: 'pi' },
+    ]);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    recordProviderAccountActivity(current.id);
+    nowMs += 300_001;
+    await readAll();
+    expect(fetcher).toHaveBeenCalledTimes(4);
   });
 
   it('does not send a Go key to a proxy copied into the same route shape', async () => {
