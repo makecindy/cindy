@@ -128,8 +128,8 @@ export function noteSessionStartAccountIndex(sessionId: string, included: boolea
  * 登记发生在它启动之后 (把正在运行的桌面任务接管到群里; 升级前就在运行的群聊任务)。
  * 这种任务要先重新启动、去掉索引, 才能继续接这段对话里的轮次。
  */
-export function sharedSessionCarriesAccountIndex(sessionId: string): boolean {
-  return startedWithAccountIndex.has(sessionId) && isSharedChannelSession(sessionId);
+export function sharedSessionCarriesAccountIndex(sessionId: string, isShared?: boolean): boolean {
+  return startedWithAccountIndex.has(sessionId) && (isShared === true || isSharedChannelSession(sessionId));
 }
 
 /** 仅测试用: 模拟应用重启 (内存清空, 文件还在)。 */

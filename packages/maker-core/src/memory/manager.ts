@@ -1027,7 +1027,7 @@ export class MakerMemoryManager {
         while (probe.length > scopeKey.length && !fsSync.existsSync(probe)) probe = path.dirname(probe);
       }
       const resolved = await resolveMemoryScopeKey(probe).catch(() => probe);
-      if (resolved === scopeKey) sources.push(dir);
+      if (fold(resolved) === fold(scopeKey)) sources.push(dir);
     }
     // 探测的 await 之后、落盘之前复核; 之后的拷贝与回执全是同步调用, 不再让出事件循环。
     this.assertScopeUnchanged(scopeAtEntry);

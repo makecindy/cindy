@@ -285,6 +285,21 @@ export function channelGuestForceConfirmMutatingToolCall(toolName: string, input
   return channelForceConfirmMutatingToolCall(toolName, input) || isCindyMemoryToolCall(toolName, input);
 }
 
+/** 共享任务访客轮次: 仅强制确认 cindy_memory 调用 (list_tools 除外), 函数身份固定供远程协议编码。 */
+export function sharedTaskGuestForceConfirmToolCall(toolName: string, input: unknown): boolean {
+  return isCindyMemoryToolCall(toolName, input);
+}
+
+/** 共享任务访客轮次用的记忆确认策略: Auto 档由 auto-permission-reviewer 直接转 ask, Ask 档直出确认卡, 由任务所有者确认。 */
+export function createSharedTaskGuestMemoryTurnPolicy(): TurnPermissionPolicy {
+  return {
+    origin: { kind: 'desktop' },
+    confirmationSurface: 'desktop',
+    autoReviewContext: { source: 'group', requesterAuthority: 'guest' },
+    forceConfirmToolCall: sharedTaskGuestForceConfirmToolCall,
+  };
+}
+
 /**
  * 访客轮次的策略加上「记忆调用要主人确认」。主人的轮次原样返回。
  * 渠道自有任务与伙伴任务同一条规则: 两者都读写得到主人账号级的记忆。

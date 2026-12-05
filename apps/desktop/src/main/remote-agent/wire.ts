@@ -38,6 +38,7 @@ import {
   channelForceConfirmToolCall,
   channelGuestForceConfirmMutatingToolCall,
   channelGuestForceConfirmToolCall,
+  sharedTaskGuestForceConfirmToolCall,
 } from '../im/shared/channelToolPolicy';
 
 export const REMOTE_AGENT_MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
@@ -713,7 +714,7 @@ export async function decodeUserMessage(
 
 // ─── 发送选项 ────────────────────────────────────────────────────
 
-type WireForceConfirm = 'all' | 'channel' | 'channel-mutating';
+type WireForceConfirm = 'all' | 'channel' | 'channel-mutating' | 'memory-only';
 
 interface WireTurnPolicy {
   forceConfirm: WireForceConfirm;
@@ -768,6 +769,7 @@ export interface EncodedSendOptions {
 
 function forceConfirmKind(policy: TurnPermissionPolicy): WireForceConfirm {
   const force = policy.forceConfirmToolCall;
+  if (force === sharedTaskGuestForceConfirmToolCall) return 'memory-only';
   if (force === channelForceConfirmToolCall || force === channelGuestForceConfirmToolCall) return 'channel';
   if (force === channelForceConfirmMutatingToolCall || force === channelGuestForceConfirmMutatingToolCall) {
     return 'channel-mutating';
@@ -777,7 +779,8 @@ function forceConfirmKind(policy: TurnPermissionPolicy): WireForceConfirm {
 
 function carriesGuestMemoryRule(policy: TurnPermissionPolicy): boolean {
   return policy.forceConfirmToolCall === channelGuestForceConfirmToolCall
-    || policy.forceConfirmToolCall === channelGuestForceConfirmMutatingToolCall;
+    || policy.forceConfirmToolCall === channelGuestForceConfirmMutatingToolCall
+    || policy.forceConfirmToolCall === sharedTaskGuestForceConfirmToolCall;
 }
 
 export async function encodeSendOptions(
@@ -914,11 +917,13 @@ export async function decodeSendOptions(value: unknown, callbacks: DecodeSendCal
     if (!origin) throw new Error('REMOTE_AGENT_INVALID: unsupported turn permission origin');
     const surface = policy.confirmationSurface === 'channel' ? 'channel' : 'desktop';
     const guestMemory = policy.guestMemory === true;
-    const force = policy.forceConfirm === 'channel'
-      ? (guestMemory ? channelGuestForceConfirmToolCall : channelForceConfirmToolCall)
-      : policy.forceConfirm === 'channel-mutating'
-        ? (guestMemory ? channelGuestForceConfirmMutatingToolCall : channelForceConfirmMutatingToolCall)
-        : () => true;
+    const force = policy.forceConfirm === 'memory-only'
+      ? sharedTaskGuestForceConfirmToolCall
+      : policy.forceConfirm === 'channel'
+        ? (guestMemory ? channelGuestForceConfirmToolCall : channelForceConfirmToolCall)
+        : policy.forceConfirm === 'channel-mutating'
+          ? (guestMemory ? channelGuestForceConfirmMutatingToolCall : channelForceConfirmMutatingToolCall)
+          : () => true;
     opts.turnPermissionPolicy = prune({
       origin,
       confirmationSurface: surface,
