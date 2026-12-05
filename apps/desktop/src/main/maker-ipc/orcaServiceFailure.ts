@@ -49,6 +49,8 @@ export function throwOrcaServiceFailure(result: { ok: false; errorCode: string; 
     case 'BUSY':
       return throwIpcError('SESSION_RUNNING', result.message);
     // 协同远端 Worker：运行设备不可达 / 版本过旧。device-link 控制端按既有规则降级。
+    case 'DEVICE_LINK_ACCESS_REVOKED':
+      return throwIpcError('DEVICE_LINK_ACCESS_REVOKED', result.message);
     case 'REMOTE_AGENT_DEVICE_UNREACHABLE':
       return throwIpcError('REMOTE_AGENT_DEVICE_UNREACHABLE', result.message);
     // Worker 用分享来的供应商：分享已暂停 / 已不可用 / 暂时不可用。

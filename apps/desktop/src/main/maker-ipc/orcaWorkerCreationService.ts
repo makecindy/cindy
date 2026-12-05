@@ -5,6 +5,7 @@ import type { AgentKind, EngineKind } from '@cindy/maker-core';
 import { isCodexGatewayWireModel, type AuthStrategy, type CatalogModel, type ProviderAccess } from '@cindy/model-providers';
 import { normalizeOrcaWorkerLabel, normalizeOrcaWorkerRole, orcaWorkerSessionTitle } from '@cindy/maker-shared/orca-team';
 import path from 'node:path';
+import { isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
 
 import { isCredentialModeSwitchBusyError } from '../maker-host/credentialSwitchError.js';
 import { isSubscriptionDirectModel } from '../../shared/subscriptionModels.js';
@@ -242,6 +243,7 @@ export type OrcaWorkerCreationErrorCode =
   | 'BUSY'
   /** 指定的运行设备或 Worker 的 Agent 所在电脑离线、未开启远程控制或调用失败。 */
   | 'REMOTE_AGENT_DEVICE_UNREACHABLE'
+  | 'DEVICE_LINK_ACCESS_REVOKED'
   /** Worker 用的分享来的供应商已暂停 / 已不可用 / 暂时不可用。 */
   | 'REMOTE_AGENT_SHARE_PAUSED'
   | 'REMOTE_AGENT_SHARE_REMOVED'
@@ -366,7 +368,7 @@ export type OrcaRemoteWorkerOpenResult =
   | {
       ok: false;
       errorCode: Extract<OrcaWorkerCreationErrorCode,
-        `REMOTE_AGENT_${string}` | 'UNSUPPORTED_CAPABILITY' | 'INVALID_PARAMS' | 'DELIVERY_UNKNOWN' | 'INTERNAL' |
+        `REMOTE_AGENT_${string}` | 'DEVICE_LINK_ACCESS_REVOKED' | 'UNSUPPORTED_CAPABILITY' | 'INVALID_PARAMS' | 'DELIVERY_UNKNOWN' | 'INTERNAL' |
         'REMOTE_WORKDIR_NOT_FOUND' | 'REMOTE_WORKDIR_NOT_DIRECTORY' | 'REMOTE_WORKDIR_INVALID' | 'REMOTE_WORKDIR_UNAVAILABLE'>;
       message: string;
     };
@@ -906,7 +908,7 @@ const SHARE_ROUTE_REJECTION = /\[(REMOTE_AGENT_SHARE_(?:PAUSED|REMOVED|UNAVAILAB
 /** 读不到 Worker 的 Agent 所在电脑的目录：分享保留具体原因，其余按那台连不上。 */
 export function agentDeviceCatalogFailure(err: unknown): {
   ok: false;
-  errorCode: Extract<OrcaWorkerCreationErrorCode, `REMOTE_AGENT_${string}`>;
+  errorCode: Extract<OrcaWorkerCreationErrorCode, `REMOTE_AGENT_${string}` | 'DEVICE_LINK_ACCESS_REVOKED'>;
   message: string;
 } {
   const message = err instanceof Error ? err.message : String(err);
@@ -916,6 +918,10 @@ export function agentDeviceCatalogFailure(err: unknown): {
     | 'REMOTE_AGENT_SHARE_UNAVAILABLE'
     | 'REMOTE_AGENT_SHARE_LEGACY_DISABLED'
     | undefined;
+  if (!share && (isAccessRevokedRemoteError(err) || message === 'access revoked by target device')) {
+    return { ok: false, errorCode: 'DEVICE_LINK_ACCESS_REVOKED',
+      message: 'The model computer has revoked access from the task computer.' };
+  }
   return share
     ? { ok: false, errorCode: share, message: `the shared provider for this Worker is not available: ${message}` }
     : {

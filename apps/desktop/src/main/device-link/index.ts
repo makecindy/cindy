@@ -870,6 +870,11 @@ type OpenLinkInFlightEntry = {
 const openLinkInFlight = new Map<string, OpenLinkInFlightEntry>();
 /** 对端已对本机撤权：自动 recover/probe 不得再 openLink；用户显式重试可清掉。 */
 const revokedByRemote = new Set<string>();
+
+/** The peer has withdrawn this computer's outbound access. Independent of inbound control. */
+export function isAccessRevokedByPeer(deviceId: string): boolean {
+  return revokedByRemote.has(deviceId);
+}
 const orcaCatalogAuthority = createOrcaCatalogAuthority({
   readClient: () => client,
   targetAllowed: deviceId => deviceId !== client?.getSelfDeviceId() && isPeerControlAvailable(deviceId) &&
