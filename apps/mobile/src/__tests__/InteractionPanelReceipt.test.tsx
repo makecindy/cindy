@@ -1,13 +1,14 @@
 // @vitest-environment jsdom
 import { act, useLayoutEffect, useState, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import { classifyAskUserCard } from '@cindy/maker-shared/interaction';
 import { AuthorizationMessageCard } from '@/session/AuthorizationMessageCard';
 import { AskUserHistoryCard } from '@/session/AskUserHistoryCard';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
 import { InteractionPanel, PluginSetupMessageContent } from '@/session/InteractionPanel';
+import { mobileVoiceCallStore } from '@/voice-call/mobileVoiceCallStore';
 import { remoteSessionStore, useSessionPendingInteractions } from '@/session/remoteSessionStore';
 import { clearAllInteractionDrafts, readAskUserDraft, readPlanReviewDraft } from '@/session/interactionDraftStore';
 import { forwardNavigationLock } from '@/utils/navigationLock';
@@ -30,7 +31,7 @@ const voiceStarter = vi.hoisted(() => ({ start: vi.fn() }));
 const theme = vi.hoisted(() => ({ mode: 'light' as 'light' | 'dark' }));
 vi.mock('@/session/askCardVoiceStart', () => ({ startAskCardDictation: voiceStarter.start }));
 
-const evidence = vi.hoisted(() => ({ openURL: vi.fn() }));
+const evidence = vi.hoisted(() => ({ openURL: vi.fn(), keyboardDismiss: vi.fn() }));
 // As in LegendList, setters are inert outside a list item. The composer card
 // needs ordinary React state to upgrade a reference after its remote stat.
 vi.mock('@legendapp/list/react-native', async () => {
@@ -62,15 +63,18 @@ vi.mock('@/components/PaperPlaneIcon', () => ({ PaperPlaneIcon: () => null }));
 vi.mock('react-native', async () => {
   const window = { width: 390, height: 844, scale: 3, fontScale: 1 };
   const { createElement } = await import('react');
-  const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityState, accessibilityLabel, style }: {
-    children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityState?: { busy?: boolean }; accessibilityLabel?: string; style?: unknown;
-  }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel }, children);
+  const view = (tag: string) => ({ children, onPress, disabled, testID, accessibilityState, accessibilityLabel, accessibilityElementsHidden, importantForAccessibility, style }: {
+    children?: ReactNode; onPress?: () => void; disabled?: boolean; testID?: string; accessibilityState?: { busy?: boolean }; accessibilityLabel?: string;
+    accessibilityElementsHidden?: boolean; importantForAccessibility?: string; style?: unknown;
+  }) => createElement(tag, { onClick: onPress, disabled, 'data-testid': testID, 'data-native-style': JSON.stringify(style), 'aria-busy': accessibilityState?.busy, 'aria-label': accessibilityLabel,
+    'aria-hidden': accessibilityElementsHidden, 'data-important-for-accessibility': importantForAccessibility }, children);
   // Text keeps its onTextLayout so a test can report how many lines a label took.
   const Text = ({ children, onTextLayout, onPress, onLongPress, testID }: { children?: ReactNode; onTextLayout?: (event: { nativeEvent: { lines: unknown[] } }) => void; onPress?: () => void; onLongPress?: () => void; testID?: string }) => {
     if (onTextLayout) textLayouts.set(String(children), onTextLayout);
     return createElement('span', { onClick: onPress, onContextMenu: onLongPress, 'data-testid': testID }, children);
   };
   return { View: view('div'), Text, Pressable: view('button'), Linking: { openURL: evidence.openURL },
+    Keyboard: { dismiss: evidence.keyboardDismiss },
     ScrollView: view('div'), Image: () => null, ActivityIndicator: () => null,
     useWindowDimensions: () => window,
     Dimensions: { get: () => window, addEventListener: () => ({ remove() {} }) },
@@ -88,12 +92,16 @@ vi.mock('@/components/AppText', async () => {
 });
 vi.mock('lucide-react-native', async () => {
   const { createElement } = await import('react');
-  return { ArrowUpRight: () => null, Globe2: () => null, ShieldCheck: () => null, MessageCircle: () => null, ChevronDown: () => null, ChevronUp: () => null, Check: () => null, CornerDownLeft: () => null,
+  return { Sparkles: () => createElement('svg', { 'data-icon': 'sparkles' }), ArrowUpRight: () => null, Globe2: () => null, ShieldCheck: () => null, MessageCircle: () => null, ChevronDown: () => null, ChevronUp: () => null, Check: () => null, CornerDownLeft: () => null,
     Maximize2: () => null, Minimize2: () => null, Minus: () => null, Mic: ({ color }: { color: string }) => createElement('span', { 'data-mic-color': color }), Square: ({ color }: { color: string }) => createElement('span', { 'data-stop-color': color }), Pencil: () => null, Plus: () => null };
 });
 vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
-  useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }),
+  useTranslation: () => ({
+    t: (key: string, options?: { label?: string }) => key === 'interaction.panel.selectAnswer' || key === 'interaction.panel.recommendedOption' || key === 'interaction.panel.recommended'
+      ? i18n.t(key, { ...options, lng: 'en' }) : key,
+    i18n: { language: 'en' },
+  }),
 }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
@@ -308,7 +316,9 @@ it.each(['stop', 'live'] as const)('retains text and permits manual correction a
   expect(host.querySelector<HTMLInputElement>('[data-testid="interaction.ask.textInput"]')!.value).toBe('保留文字');
   expect(host.querySelector('[data-testid="interaction.ask.voiceError"]')!.textContent).toBe('识别失败');
   await type('interaction.ask.textInput', '修改后的回答');
+  evidence.keyboardDismiss.mockClear();
   await click('interaction.ask.submitButton');
+  expect(evidence.keyboardDismiss).toHaveBeenCalledOnce();
   expect(resolveInteraction).toHaveBeenCalledOnce();
   expect(JSON.stringify(resolveInteraction.mock.calls[0])).toContain('修改后的回答');
 });
@@ -849,6 +859,68 @@ it('keeps multiple selections and the free answer when moving back, remounting, 
   expect(readAskUserDraft(requestId)).toBeNull();
 });
 
+// P3-3: pending labels and voice aliases are presentation only. Existing receipt tests
+// used different plain labels, so an alias collision or display-only draft passed. Tier: unit.
+it('reads recommended options without markers and keeps original labels through touch, voice and submission', async () => {
+  const single = ' Blue（推荐） ';
+  const first = 'Fast (Recommended)';
+  const second = '[Recommended] Fast';
+  remoteSessionStore.setPendingInteractions('s1', [{ request: {
+    kind: 'ask_user_question', requestId, questions: [
+      { id: 'one', question: 'Color?', options: [{ label: single }] },
+      { id: 'two', question: 'Modes?', multiSelect: true, options: [{ label: first }, { label: second }] },
+    ],
+  } }]);
+  mobileVoiceCallStore.setTargetAndSnapshot(
+    { deviceId: 'd1', sessionId: 's1', deviceName: 'Desktop', botId: 'bot', botName: 'Bot' },
+    { ...mobileVoiceCallStore.getState().snapshot, phase: 'listening' },
+  );
+  try {
+    resolveInteraction.mockResolvedValue({ accepted: true });
+    await act(async () => root.render(<Harness />));
+    const option = host.querySelector('[data-testid="interaction.ask.option.1"]')!;
+    expect(option.textContent).toBe('BlueRecommended');
+    expect(option.getAttribute('aria-label')).toBe('Select answer Blue (Recommended)');
+    expect(option.querySelector('[aria-hidden="true"][data-important-for-accessibility="no-hide-descendants"]')?.textContent).toBe('Recommended');
+    expect(option.querySelector('[data-icon="sparkles"]')).toBeTruthy();
+    const say = (text: string) => act(async () => { mobileVoiceCallStore.getQuestionTarget('d1', 's1')!.receive(text); });
+    await say('Blue');
+    await click('interaction.ask.option.1');
+    expect(readAskUserDraft(requestId)?.selectedLabels).toEqual([first]);
+    await say('Fast');
+    expect(resolveInteraction).not.toHaveBeenCalled();
+    await say(second);
+    expect(resolveInteraction.mock.calls[0]?.[1]).toMatchObject({ answers: { one: single, two: JSON.stringify([first, second]) } });
+  } finally {
+    await act(async () => mobileVoiceCallStore.reset());
+  }
+});
+
+// P3-3: an expired question can contain both model options and literal user text
+// with the same annotation. Exercise the real history card and its follow-up receipt. Tier: unit.
+it('marks only offered answers in history and sends the original follow-up option', async () => {
+  const raw = ' Apply（推薦） ';
+  const custom = '  Release Notes (Recommended)  ';
+  const followUp = { id: 'again', question: 'Apply again?', options: [{ label: raw }] };
+  const classification = classifyAskUserCard({
+    status: 'answered',
+    questions: [{ id: 'saved', question: 'Saved?', multiSelect: true, options: [{ label: raw }] }, followUp],
+    answers: { saved: JSON.stringify([raw, custom]) },
+  });
+  const onFollowUp = vi.fn(async () => true);
+  await act(async () => root.render(<AskUserHistoryCard requestId={requestId} classification={classification} onFollowUp={onFollowUp} />));
+  const saved = host.querySelector('[data-testid="message.askUserCard.item.0"]')!;
+  expect(saved.querySelector('[aria-label="Apply (Recommended)"]')?.textContent).toBe('ApplyRecommended');
+  expect(saved.textContent).toContain(custom);
+  expect(saved.querySelectorAll('[data-icon="sparkles"]')).toHaveLength(1);
+  await click('message.askUserCard.followUpToggle');
+  const choice = host.querySelector<HTMLButtonElement>('button[aria-label="Apply (Recommended)"]')!;
+  expect(choice.textContent).toBe('ApplyRecommended');
+  await act(async () => choice.click());
+  await click('message.askUserCard.followUpSubmit');
+  expect(onFollowUp).toHaveBeenCalledWith({ requestId, questions: [followUp], answers: { again: raw } });
+});
+
 it('replaces a model-authored "Other" option with the single host custom input', async () => {
   remoteSessionStore.setPendingInteractions('s1', [{ request: {
     kind: 'ask_user_question', requestId, questions: [
@@ -903,7 +975,9 @@ it.each([true, false])('preserves edited plan and feedback through rejected rece
   }
   const action = approve ? 'interaction.plan.approveButton' : 'interaction.plan.submitFeedbackButton';
   resolveInteraction.mockResolvedValueOnce({ accepted: false });
+  evidence.keyboardDismiss.mockClear();
   await click(action);
+  if (!approve) expect(evidence.keyboardDismiss).toHaveBeenCalledOnce();
   expect(readPlanReviewDraft(requestId)?.planText).toBe('# Revised plan\nRead only.');
   resolveInteraction.mockResolvedValueOnce({ accepted: true });
   await click(action);
@@ -1023,6 +1097,140 @@ it('keeps plugin update decisions outside the scrollable permission details', as
     expect(button).not.toBeNull();
     expect(details!.contains(button)).toBe(false);
   }
+});
+
+// Maintainer review 04:44 #2 (#12684): an Agent-initiated first install reaches the phone as a task card. The plugin
+// management sheet's "no repository" block did not apply there; the card must use the Host's source identity too.
+describe('plugin first-install task card and its source', () => {
+  const source = { kind: 'git', repository: 'github.com/acme/market', sourceId: 'SourceA_0123456789abcd' };
+  const card = (input: Record<string, unknown>) => ({ kind: 'permission', requestId, toolName: 'cindy.plugin.install',
+    description: 'Install Runner\nPermission detail', input: { ghost_id: 'runner', version: '1', ...input } });
+  const render = async (input: Record<string, unknown>) => act(async () => root.render(<InteractionPanel deviceId="d1" sessionId="s1"
+    pinPermissionActions interactions={[{ request: card(input) }]} onError={onError} />));
+  it.each([
+    ['an older Host card without an origin', { operation: 'install' }],
+    ['a custom-market card without a source', { operation: 'install', origin: 'custom-market' }],
+    ['a custom-market card with a malformed source', { operation: 'install', origin: 'custom-market', source: { kind: 'git', repository: 'https://u:p@github.com/a/b', sourceId: 'x' } }],
+  ])('keeps only Reject for %s and says to confirm on the computer', async (_name, input) => {
+    await render(input);
+    expect(host.querySelector('[data-testid="interaction.permission.installSourceUnverified"]')).not.toBeNull();
+    await click('interaction.permission.allowOnceButton');
+    expect(resolveInteraction).not.toHaveBeenCalled();
+    resolveInteraction.mockResolvedValueOnce({ accepted: true });
+    await click('interaction.permission.denyButton');
+    expect(resolveInteraction).toHaveBeenLastCalledWith(requestId, expect.objectContaining({ behavior: 'deny' }));
+  });
+  // Android re-check of d81200da: after expanding, the button still said "Details". It now says what a tap does.
+  it.each([false, true])('labels the install details button by what a tap does (companion=%s)', async (companion) => {
+    remoteSessionStore.setPendingInteractions('s1', [{ request: card({ operation: 'install', origin: 'market' }) }]);
+    await act(async () => root.render(<Harness companion={companion} />));
+    const button = () => host.querySelector('[data-testid="interaction.permission.installDetailsButton"]')!;
+    expect(button().textContent).toBe('interaction.companion.details');
+    await click('interaction.permission.installDetailsButton');
+    expect(button().textContent).toBe('interaction.panel.collapse');
+    await click('interaction.permission.installDetailsButton');
+    expect(button().textContent).toBe('interaction.companion.details');
+  });
+  // Maintainer review 05:55 #1: the expanded details handed the whole input to the generic previews (the companion
+  // card serializes it), so a valid source's sourceId and a malformed source's credential URL appeared.
+  it.each([false, true])('never shows the raw source fields in the expanded details (companion=%s)', async (companion) => {
+    for (const shown of [source, { kind: 'git', repository: 'https://ghp_secret@github.com/acme/market', sourceId: 'x' }]) {
+      remoteSessionStore.setPendingInteractions('s1', [{ request: card({ operation: 'install', origin: 'custom-market', source: shown }) }]);
+      await act(async () => root.render(<Harness companion={companion} />));
+      await click('interaction.permission.installDetailsButton');
+      const details = host.querySelector<HTMLButtonElement>('[data-testid="interaction.permission.detailsButton"]');
+      if (details) await act(async () => details.click());
+      expect(host.textContent).toContain('runner');
+      for (const raw of ['SourceA_0123456789abcd', 'ghp_secret', 'sourceId', '"source"']) expect(host.textContent).not.toContain(raw);
+      await act(async () => root.render(<></>));
+    }
+  });
+  // Maintainer review 05:55 #3: an update card that is explicitly from a custom market but carries no source is not
+  // allowed here either. Its first press still opens the details; the decision itself stays unavailable.
+  it('keeps only Reject for a custom-market update card without a source', async () => {
+    await render({ operation: 'update', origin: 'custom-market' });
+    await click('interaction.permission.allowOnceButton'); // Opens the update details.
+    expect(host.querySelector('[data-testid="interaction.permission.installSourceUnverified"]')).not.toBeNull();
+    await click('interaction.permission.allowOnceButton');
+    expect(resolveInteraction).not.toHaveBeenCalled();
+    resolveInteraction.mockResolvedValueOnce({ accepted: true });
+    await click('interaction.permission.denyButton');
+    expect(resolveInteraction).toHaveBeenLastCalledWith(requestId, expect.objectContaining({ behavior: 'deny' }));
+  });
+  // Contract V2.4b: an update card from another source than the installed version says so without opening details.
+  it('says on a custom-market update card when the source differs from the installed version', async () => {
+    await render({ operation: 'update', origin: 'custom-market', source, originSourceChanged: true });
+    expect(host.querySelector('[data-testid="interaction.permission.installOriginSourceChanged"]')?.textContent)
+      .toBe('plugins.notice.consentSource.originSourceChanged');
+    // Only `true` counts.
+    await render({ operation: 'update', origin: 'custom-market', source, originSourceChanged: 'yes' });
+    expect(host.querySelector('[data-testid="interaction.permission.installOriginSourceChanged"]')).toBeNull();
+  });
+  // Maintainer review 08:15 #2: verify with a Host-built card, not a hand-made field. This is byte for byte the
+  // input asserted for buildGhostInstallConsentInteraction in apps/desktop/src/main/cindy-brain/__tests__/
+  // ghostInstallConsentInteraction.test.ts ("marks a custom-market update confirmed for a source change in the task
+  // card input", SOURCE_SWITCH_CARD_INPUT_SAMPLE); the phone cannot import Desktop test code. A source switch is confirmed
+  // like a first install (contract V2.4b), so the card's operation is 'install'.
+  const hostSourceSwitchCardInput = JSON.parse('{"ghost_id":"weather-chip","version":"2.0.0","operation":"install","origin":"custom-market","source":{"kind":"git","repository":"github.com/acme/plugins","ref":"main","sourceId":"AbCdEfGhIjKlMnOpQrStUv"},"originSourceChanged":true}');
+  it.each([false, true])('shows the source change of a Host-built source-switch card without opening details (companion=%s)', async (companion) => {
+    remoteSessionStore.setPendingInteractions('s1', [{ request: { kind: 'permission', requestId, toolName: 'cindy.plugin.install',
+      description: 'Update Weather 2.0.0\nPermission detail', input: hostSourceSwitchCardInput } }]);
+    await act(async () => root.render(<Harness companion={companion} />));
+    // Collapsed: no details opened.
+    expect(host.querySelector('[data-testid="interaction.permission.installOriginSourceChanged"]')?.textContent)
+      .toBe('plugins.notice.consentSource.originSourceChanged');
+    expect(host.querySelector('[data-testid="interaction.permission.installRepository"]')?.textContent)
+      .toBe('plugins.notice.consentSource.repositoryRef');
+    expect(host.textContent).not.toContain('AbCdEfGhIjKlMnOpQrStUv');
+    // It names its source, so it is not treated as a card without one: Allow works.
+    expect(host.querySelector('[data-testid="interaction.permission.installSourceUnverified"]')).toBeNull();
+    resolveInteraction.mockResolvedValueOnce({ accepted: true });
+    await click('interaction.permission.allowOnceButton');
+    expect(resolveInteraction).toHaveBeenLastCalledWith(requestId, expect.objectContaining({ behavior: 'allow' }));
+  });
+  // Contract V2.4b (#12731 00b3c1a6): a replacement with the plugin market's version is marked by originSourceChanged
+  // alone (origin 'market', no source); the card shows the computer's sentence for it and stays allowable. A
+  // custom-market switch card without a valid source stays rejectable only, with no switch sentence.
+  it('picks the source switch sentence on the card the way the computer does', async () => {
+    await render({ operation: 'install', origin: 'market', originSourceChanged: true });
+    expect(host.querySelector('[data-testid="interaction.permission.installOriginSourceChanged"]')?.textContent)
+      .toBe('plugins.notice.consentSource.marketSourceChanged');
+    expect(host.querySelector('[data-testid="interaction.permission.installSourceUnverified"]')).toBeNull();
+    resolveInteraction.mockResolvedValueOnce({ accepted: true });
+    await click('interaction.permission.allowOnceButton');
+    expect(resolveInteraction).toHaveBeenLastCalledWith(requestId, expect.objectContaining({ behavior: 'allow' }));
+    // A custom-market switch card without a valid source names no repository: the sentence without it, and only Reject.
+    await render({ operation: 'install', origin: 'custom-market', originSourceChanged: true });
+    expect(host.querySelector('[data-testid="interaction.permission.installOriginSourceChanged"]')?.textContent)
+      .toBe('plugins.notice.consentSource.sourceChangedIsolated');
+    expect(host.querySelector('[data-testid="interaction.permission.installSourceUnverified"]')).not.toBeNull();
+    // A local-folder source: the sentence without a repository too (#12731 e2fbe72a); it has a source, so Allow stays.
+    await render({ operation: 'install', origin: 'custom-market', originSourceChanged: true, source: { kind: 'local', sourceId: 'SourceB_0123456789abcd' } });
+    expect(host.querySelector('[data-testid="interaction.permission.installOriginSourceChanged"]')?.textContent)
+      .toBe('plugins.notice.consentSource.sourceChangedIsolated');
+    expect(host.querySelector('[data-testid="interaction.permission.installSourceUnverified"]')).toBeNull();
+  });
+  it('shows the repository of a custom-market card and allows it', async () => {
+    await render({ operation: 'install', origin: 'custom-market', source });
+    expect(host.querySelector('[data-testid="interaction.permission.installRepository"]')?.textContent)
+      .toBe('plugins.notice.consentSource.repository');
+    expect(host.querySelector('[data-testid="interaction.permission.installSourceUnverified"]')).toBeNull();
+    resolveInteraction.mockResolvedValueOnce({ accepted: true });
+    await click('interaction.permission.allowOnceButton');
+    expect(resolveInteraction).toHaveBeenLastCalledWith(requestId, expect.objectContaining({ behavior: 'allow' }));
+  });
+  it.each([
+    ['an official market card', { operation: 'install', origin: 'market' }],
+    ['an older Host update card', { operation: 'update' }],
+  ])('still allows %s', async (_name, input) => {
+    await render(input);
+    expect(host.querySelector('[data-testid="interaction.permission.installSourceUnverified"]')).toBeNull();
+    resolveInteraction.mockResolvedValueOnce({ accepted: true });
+    await click('interaction.permission.allowOnceButton');
+    // An update first opens its details; a first install allows directly.
+    if (input.operation === 'update') await click('interaction.permission.allowOnceButton');
+    expect(resolveInteraction).toHaveBeenLastCalledWith(requestId, expect.objectContaining({ behavior: 'allow' }));
+  });
 });
 
 // #8706 unit: both actual confirmation layouts must use the safe quota translation.
@@ -1649,4 +1857,49 @@ it('clears stale answers and confirmation on Mobile when clearing multi-select o
     kind: 'ask_user_question',
     answers: { q1: JSON.stringify(['Safe']), q2: 'final note' },
   });
+});
+
+// Regression (ask-user layout polish): unlabeled multi-question step pills stay compact (numeric/check)
+// instead of duplicating the full question sentence, and badge-less history cards place the follow-up
+// toggle inline with the first question row rather than an empty header row.
+// Entry: InteractionPanel + AskUserHistoryCard; tier: unit.
+it('renders compact step badges for unlabeled questions and inlines follow-up toggle when history card has no badges', async () => {
+  remoteSessionStore.setPendingInteractions('s1', [
+    {
+      request: {
+        kind: 'ask_user_question',
+        requestId: 'ask-compact-steps',
+        delivery: 'async',
+        questions: [
+          { id: 'u1', question: 'First long question without header?', options: [{ label: 'Yes' }] },
+          { id: 'u2', question: 'Second long question without header?', options: [{ label: 'No' }] },
+        ],
+      },
+    },
+  ]);
+  await act(async () => root.render(<Harness />));
+
+  expect(host.querySelector('[data-testid="interaction.ask.step.0"]')?.textContent).toBe('1');
+  expect(host.querySelector('[data-testid="interaction.ask.step.1"]')?.textContent).toBe('2');
+
+  await click('interaction.ask.option.1');
+  await click('interaction.ask.submitButton');
+  expect(host.querySelector('[data-testid="interaction.ask.step.0"]')?.textContent).toBe('✓');
+  expect(host.querySelector('[data-testid="interaction.ask.step.1"]')?.textContent).toBe('2');
+
+  await act(async () =>
+    root.render(
+      <AskUserHistoryCard
+        classification={classifyAskUserCard({
+          status: 'expired',
+          questions: [{ id: 'h1', question: 'Keep draft?' }],
+          answers: {},
+        })}
+        onFollowUp={vi.fn(async () => true)}
+        requestId="ask-inline-toggle"
+      />,
+    ),
+  );
+  const firstItem = host.querySelector('[data-testid="message.askUserCard.item.0"]');
+  expect(firstItem?.querySelector('[data-testid="message.askUserCard.followUpToggle"]')).not.toBeNull();
 });

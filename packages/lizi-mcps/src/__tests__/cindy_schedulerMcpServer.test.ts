@@ -21,6 +21,7 @@
  */
 
 import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { z } from 'zod';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
@@ -165,7 +166,9 @@ interface Harness {
 async function makeHarness(opts?: {
   schedulerNotReady?: boolean;
   getSessionProject?: SchedulerMcpDeps['getSessionProject'];
+  provisionDedicatedSession?: SchedulerMcpDeps['provisionDedicatedSession'];
   webhookManagement?: SchedulerMcpDeps['webhookManagement'];
+  listModels?: SchedulerMcpDeps['listModels'];
   context?: Parameters<typeof createSchedulerMcpServer>[1];
 }): Promise<Harness> {
   const storage = new InMemoryStorage();
@@ -182,7 +185,9 @@ async function makeHarness(opts?: {
 
   const server = createSchedulerMcpServer({
     getSessionProject: opts?.getSessionProject,
+    provisionDedicatedSession: opts?.provisionDedicatedSession,
     webhookManagement: opts?.webhookManagement,
+    listModels: opts?.listModels,
     getScheduler: () => {
       if (opts?.schedulerNotReady) {
         throw new Error('scheduler not started');
@@ -444,6 +449,32 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     expect(fromMcp).toEqual(fromScheduler);
     expect(fromMcp).toHaveLength(1);
     expect(fromMcp[0]).toEqual(createdData);
+
+    // schedule_list(compact: true, targetSessionId) omits bulky prompt while preserving key fields.
+    const compactRes = await h.client.callTool({
+      name: 'call_tool',
+      arguments: {
+        name: 'schedule_list',
+        args: { compact: true, targetSessionId: `dev-1::${createdData.targetSessionId ?? 'missing'}` },
+      },
+    });
+    const compactEnv = parseToolResult(compactRes as { content: unknown[]; isError?: boolean }).envelope;
+    expect(compactEnv.ok).toBe(true);
+    if (compactEnv.ok) {
+      const compactAll = await h.client.callTool({
+        name: 'call_tool',
+        arguments: { name: 'schedule_list', args: { compact: true } },
+      });
+      const compactAllEnv = parseToolResult(compactAll as { content: unknown[]; isError?: boolean }).envelope;
+      expect(compactAllEnv.ok).toBe(true);
+      if (compactAllEnv.ok) {
+        const rows = compactAllEnv.data as Array<Record<string, unknown>>;
+        expect(rows).toHaveLength(1);
+        expect(rows[0].id).toBe(createdData.id);
+        expect(rows[0].prompt).toBeUndefined();
+        expect(rows[0].promptChars).toBe(createdData.prompt.length);
+      }
+    }
 
     await h.cleanup();
   });
@@ -752,6 +783,56 @@ describe('cindy_scheduler MCP server (in-process smoke)', () => {
     expect(payload.errorCode).toBe('UNKNOWN_TOOL');
     expect(payload.data.available).toContain('schedule_create');
     await h.cleanup();
+  });
+
+  // Unit, #15688: exercise repeated name-only calls through the actual MCP
+  // envelope. The existing validation test only covers explicit arguments.
+  it('explains omitted args once per session and preserves no-argument reads', async () => {
+    let sessionId = 'synthetic-A';
+    const other = await makeHarness({ context: {
+      agentKind: 'codex', workingDir: '',
+      getSessionContext: () => ({ agentKind: 'codex', workingDir: '', sessionId }),
+    } });
+    const get = async (client: Client, args?: Record<string, unknown>) => {
+      const result = await client.callTool({
+        name: 'call_tool', arguments: { name: 'schedule_get', ...(args && { args }) },
+      });
+      expect(result.isError).toBe(true);
+      const payload = JSON.parse((result.content as Array<{ text: string }>)[0].text);
+      expect(payload).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS', data: {
+        received: [], validation_errors: [expect.objectContaining({ path: ['id'] })],
+      } });
+      return payload.data;
+    };
+    try {
+      const first = await get(h.client);
+      expect(first).toMatchObject({ missing: ['args'], schema: {
+        required: ['id'], properties: { id: { type: 'string' }, device: { type: 'string' } },
+      } });
+      expect(first.hint).toContain('"name":"schedule_get","args":{"id":');
+      const repeated = await get(h.client);
+      expect(repeated.schema).toBeUndefined();
+      expect(repeated.hint).not.toMatch(/重试|retry/i);
+      expect(await get(other.client)).toMatchObject({ schema: first.schema });
+      expect((await get(other.client)).schema).toBeUndefined();
+      sessionId = 'synthetic-B';
+      expect(await get(other.client)).toMatchObject({ schema: first.schema });
+      const empty = await get(h.client, {});
+      expect(empty.missing).toBeUndefined();
+      expect(empty.schema).toEqual(first.schema);
+      const example = JSON.parse(first.hint.slice(first.hint.indexOf('{')));
+      example.args.id = 'synthetic-id';
+      const corrected = await h.client.callTool({ name: 'call_tool', arguments: example });
+      expect(corrected.isError).not.toBe(true);
+      for (const args of [{ name: 'schedule_list' }, { name: 'schedule_list', args: {} }]) {
+        const result = await h.client.callTool({ name: 'call_tool', arguments: args });
+        expect(JSON.parse((result.content as Array<{ text: string }>)[0].text)).toMatchObject({
+          ok: true, data: [],
+        });
+      }
+    } finally {
+      await Promise.all([h.cleanup(), other.cleanup()]);
+    }
   });
 
   it('call_tool(schedule_create, missing required field) returns INVALID_ARGS with schema', async () => {
@@ -1165,6 +1246,7 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     resolveInflightRunForSession: (sessionId: string) => string | undefined;
     notifyRun: (runId: string) => boolean;
     notifiedArg?: string;
+    notifiedArgs: string[];
   }
 
   function setup(opts: {
@@ -1174,9 +1256,11 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     vendorRunId?: string;
   }) {
     const fake: FakeScheduler = {
+      notifiedArgs: [],
       resolveInflightRunForSession: () => opts.inflightRunForSession,
       notifyRun: (runId: string) => {
         fake.notifiedArg = runId;
+        fake.notifiedArgs.push(runId);
         return typeof opts.notifyReturns === 'function'
           ? opts.notifyReturns(runId)
           : (opts.notifyReturns ?? true);
@@ -1261,6 +1345,159 @@ describe('schedule_notify_current_run — runId resolution branches', () => {
     expect(env.ok).toBe(true);
     expect(env.data).toMatchObject({ notified: true, runId: 'run-fallback' });
     expect(fake.notifiedArg).toBe('run-fallback');
+  });
+
+  it('expectedRunId 严格模式: A 已过期 + B 活跃 → 只尝试 A，返回 NOT_FOUND 且绝不通知 B', async () => {
+    const { fake, registry } = setup({
+      sessionId: 'sess-1',
+      vendorRunId: 'run-A',
+      inflightRunForSession: 'run-B',
+      notifyReturns: (runId) => runId === 'run-B',
+    });
+    const env = await callNotify(registry, { expectedRunId: 'run-A' });
+    expect(env.ok).toBe(false);
+    expect(env.code).toBe('NOT_FOUND');
+    expect(fake.notifiedArgs).toEqual(['run-A']);
+  });
+
+  it('expectedRunId 严格模式: A 仍活跃且 B 已映射 → expected B 零调用拒绝，expected A 精确成功', async () => {
+    const { fake, registry } = setup({
+      sessionId: 'sess-1',
+      vendorRunId: 'run-A',
+      inflightRunForSession: 'run-B',
+      notifyReturns: true,
+    });
+    const wrong = await callNotify(registry, { expectedRunId: 'run-B' });
+    expect(wrong.ok).toBe(false);
+    expect(wrong.code).toBe('NOT_FOUND');
+    expect(fake.notifiedArgs).toEqual([]);
+
+    const ok = await callNotify(registry, { expectedRunId: 'run-A' });
+    expect(ok.ok).toBe(true);
+    expect(ok.data).toMatchObject({ notified: true, runId: 'run-A' });
+    expect(fake.notifiedArgs).toEqual(['run-A']);
+  });
+
+  it('expectedRunId 严格模式: 缺 sessionId 或缺 hostOwnedRunId(含跨会话) → 零调用返回 NOT_FOUND', async () => {
+    for (const cfg of [
+      { sessionId: undefined, vendorRunId: 'run-A', inflightRunForSession: 'run-A' },
+      { sessionId: 'sess-1', vendorRunId: undefined, inflightRunForSession: 'run-A' },
+      { sessionId: 'sess-2', vendorRunId: 'run-other', inflightRunForSession: 'run-other' },
+    ]) {
+      const { fake, registry } = setup({ ...cfg, notifyReturns: true });
+      const env = await callNotify(registry, { expectedRunId: 'run-A' });
+      expect(env.ok).toBe(false);
+      expect(env.code).toBe('NOT_FOUND');
+      expect(fake.notifiedArgs).toEqual([]);
+    }
+  });
+
+  it('expectedRunId 与 runId 同时传入且不一致(含易误分类字符串) → 零调用返回 INVALID_PARAMS', async () => {
+    const { fake, registry } = setup({
+      sessionId: 'sess-1',
+      vendorRunId: 'run-A',
+      notifyReturns: true,
+    });
+    for (const [r, e] of [
+      ['run-B', 'run-A'],
+      ['not found', 'run-A'],
+      ['run-A', 'not found'],
+    ]) {
+      const env = await callNotify(registry, { runId: r, expectedRunId: e });
+      expect(env.ok).toBe(false);
+      expect(env.code).toBe('INVALID_PARAMS');
+    }
+    expect(fake.notifiedArgs).toEqual([]);
+  });
+
+  it('真实 Scheduler 对照: A 已结束、B 静默运行中 → expectedRunId: A 报错且 B 仍静默无事件；不传参数回退 B；同轮重复调用不重发事件', async () => {
+    const events: Array<{ type: string; runId?: string }> = [];
+    let releaseB: (() => void) | undefined;
+    let runBId = '';
+    const storage = new InMemoryStorage();
+    const scheduler = new Scheduler({
+      storage,
+      clock: new FakeClock(),
+      tickIntervalMs: 60_000_000,
+      runner: {
+        fire: async (_schedule, ctx) => {
+          ctx.onTurnActive?.('sess-real');
+          runBId = ctx.runId;
+          await new Promise<void>((resolve) => { releaseB = resolve; });
+          return { status: 'success', sessionId: 'sess-real' };
+        },
+      },
+    });
+    scheduler.on('notified', (ev) => {
+      events.push({ type: ev.type, runId: ev.runId });
+    });
+    try {
+      const sched = await scheduler.create({
+        name: 'silent-real-test',
+        kind: 'cron',
+        useWorktree: false,
+        prompt: 'check',
+        kind: 'cron',
+        cronExpr: '*/5 * * * *',
+        timezone: 'Asia/Shanghai',
+        recurring: true,
+        agentKind: 'claude-code',
+        useWorktree: false,
+        targetSessionId: 'sess-real',
+        silentWhenIdle: true,
+        notify: { desktop: true, feishu: false },
+      });
+      const firePromise = scheduler.runNow(sched.id);
+      await vi.waitFor(() => { expect(runBId).toBeTruthy(); });
+      expect(scheduler.isRunSilenced(runBId)).toBe(true);
+
+      const registry = new SchedulerToolRegistry();
+      let vendorRunId = 'run-A-expired';
+      registerScheduleNotifyCurrentRunTool(
+        registry,
+        { getScheduler: () => scheduler },
+        () => ({
+          agentKind: 'claude-code',
+          workingDir: '/x',
+          sessionId: 'sess-real',
+          vendorOptions: { [SCHEDULER_RUN_ID_VENDOR_OPTION]: vendorRunId },
+        }),
+      );
+
+      // 1. 传 expectedRunId: A(已过期) → NOT_FOUND，B 保持静默，无 notified 事件
+      const strictExpired = await callNotify(registry, { expectedRunId: 'run-A-expired' });
+      expect(strictExpired.ok).toBe(false);
+      expect(strictExpired.code).toBe('NOT_FOUND');
+      expect(scheduler.isRunSilenced(runBId)).toBe(true);
+      expect(events).toEqual([]);
+
+      // 2. 严格模式匹配活跃轮次 B → 首次解除 B 静默并发出 1 次 notified 事件
+      vendorRunId = runBId;
+      const strictOk = await callNotify(registry, { expectedRunId: runBId });
+      expect(strictOk.ok).toBe(true);
+      expect(strictOk.data).toMatchObject({ notified: true, runId: runBId });
+      expect(scheduler.isRunSilenced(runBId)).toBe(false);
+      expect(events).toEqual([{ type: 'notified', runId: runBId }]);
+
+      // 3. 同一活跃轮次 B 重复调用 expectedRunId: B → 返回同一成功回执，不重复发 notified 事件
+      const repeat = await callNotify(registry, { expectedRunId: runBId });
+      expect(repeat.ok).toBe(true);
+      expect(repeat.data).toMatchObject({ notified: true, runId: runBId });
+      expect(events).toEqual([{ type: 'notified', runId: runBId }]);
+
+      // 4. 不传 expectedRunId 时，即使宿主仍指向过期 A 也能保持原有回退到 B
+      vendorRunId = 'run-A-expired';
+      const fallback = await callNotify(registry, {});
+      expect(fallback.ok).toBe(true);
+      expect(fallback.data).toMatchObject({ notified: true, runId: runBId });
+      expect(events).toEqual([{ type: 'notified', runId: runBId }]);
+
+      releaseB?.();
+      await firePromise;
+    } finally {
+      releaseB?.();
+      scheduler.stop();
+    }
   });
 });
 
@@ -1751,20 +1988,25 @@ describe('SchedulerToolRegistry — strict args (no silent drop)', () => {
 describe('schedule_delete / schedule_pause — caller-run exemption passthrough', () => {
   interface CapturedCall {
     id: string;
-    opts?: { exemptRunId?: string };
+    opts?: { exemptRunId?: string; exemptRunIds?: readonly string[] };
   }
 
   function setup(opts: {
     sessionId?: string;
-    inflightRunForSession?: string | undefined;
+    inflightRunForSession?: string | Record<string, string | undefined> | undefined;
+    pluginId?: string;
+    pluginPendingSessionIds?: Record<string, readonly string[]>;
   }) {
     const captured: { delete?: CapturedCall; pause?: CapturedCall } = {};
     const fake = {
-      resolveInflightRunForSession: () => opts.inflightRunForSession,
-      delete: async (id: string, o?: { exemptRunId?: string }) => {
+      resolveInflightRunForSession: (sid: string) =>
+        typeof opts.inflightRunForSession === 'object' && opts.inflightRunForSession !== null
+          ? opts.inflightRunForSession[sid]
+          : opts.inflightRunForSession,
+      delete: async (id: string, o?: { exemptRunId?: string; exemptRunIds?: readonly string[] }) => {
         captured.delete = { id, opts: o };
       },
-      pause: async (id: string, o?: { exemptRunId?: string }) => {
+      pause: async (id: string, o?: { exemptRunId?: string; exemptRunIds?: readonly string[] }) => {
         captured.pause = { id, opts: o };
         return { id, status: 'paused' };
       },
@@ -1774,8 +2016,16 @@ describe('schedule_delete / schedule_pause — caller-run exemption passthrough'
       agentKind: 'claude-code',
       workingDir: '/x',
       sessionId: opts.sessionId,
+      ...(opts.pluginId
+        ? { hostCaller: { kind: 'plugin' as const, pluginId: opts.pluginId, dataOwnerId: 'owner-1', ownerGeneration: 1 } }
+        : {}),
     };
-    const deps = { getScheduler: () => fake as never };
+    const deps = {
+      getScheduler: () => fake as never,
+      ...(opts.pluginPendingSessionIds
+        ? { getPluginPendingCallSessionIds: (pluginId: string) => opts.pluginPendingSessionIds?.[pluginId] ?? [] }
+        : {}),
+    };
     registerScheduleDeleteTool(registry, deps, () => sessionCtx);
     registerSchedulePauseTool(registry, deps, () => sessionCtx);
     return { captured, registry };
@@ -1825,6 +2075,48 @@ describe('schedule_delete / schedule_pause — caller-run exemption passthrough'
     const env = await call(registry, 'schedule_pause', { id: 'sch-1' });
     expect(env.ok).toBe(true);
     expect(captured.pause).toEqual({ id: 'sch-1', opts: { exemptRunId: 'run-owned' } });
+  });
+
+  // 回归(飞书/GitHub 跟进卡收尾自杀):插件经 host.call 代调 schedule_delete / schedule_pause
+  // 时 sessionId 恒为 undefined,须按宿主验身的在途插件工具调用 session 反查豁免 run。
+  it.each(['schedule_delete', 'schedule_pause'] as const)(
+    '%s:插件调用 + 单条在途工具调用 session 有 in-flight run → 透传 exemptRunId',
+    async (tool) => {
+      const { captured, registry } = setup({
+        sessionId: undefined,
+        pluginId: 'xd-feishu',
+        pluginPendingSessionIds: { 'xd-feishu': ['sess-1'], 'other-plugin': ['sess-2'] },
+        inflightRunForSession: { 'sess-1': 'run-feishu', 'sess-2': 'run-other' },
+      });
+      const env = await call(registry, tool, { id: 'sch-1' });
+      expect(env.ok).toBe(true);
+      const record = tool === 'schedule_delete' ? captured.delete : captured.pause;
+      expect(record).toEqual({ id: 'sch-1', opts: { exemptRunId: 'run-feishu' } });
+    },
+  );
+
+  it('delete:插件并发服务多条定时任务会话 → 透传 exemptRunIds 集合', async () => {
+    const { captured, registry } = setup({
+      sessionId: undefined,
+      pluginId: 'xd-feishu',
+      pluginPendingSessionIds: { 'xd-feishu': ['sess-1', 'sess-2', 'sess-idle'] },
+      inflightRunForSession: { 'sess-1': 'run-1', 'sess-2': 'run-2', 'sess-idle': undefined },
+    });
+    const env = await call(registry, 'schedule_delete', { id: 'sch-1' });
+    expect(env.ok).toBe(true);
+    expect(captured.delete).toEqual({ id: 'sch-1', opts: { exemptRunIds: ['run-1', 'run-2'] } });
+  });
+
+  it('delete:插件无在途工具调用(如卡片手动点停止) → 不豁免', async () => {
+    const { captured, registry } = setup({
+      sessionId: undefined,
+      pluginId: 'xd-feishu',
+      pluginPendingSessionIds: { 'xd-feishu': [] },
+      inflightRunForSession: { 'sess-1': 'run-1' },
+    });
+    const env = await call(registry, 'schedule_delete', { id: 'sch-1' });
+    expect(env.ok).toBe(true);
+    expect(captured.delete).toEqual({ id: 'sch-1', opts: undefined });
   });
 });
 
@@ -2370,6 +2662,331 @@ describe('schedule_get deferral visibility', () => {
         lastReason: 'session-running',
       });
     } finally {
+      await h.cleanup();
+    }
+  });
+});
+
+// 依据：schedule_create({ dedicatedSession }) 原子新建专属会话并绑定调度，消除插件/多 PR 场景依赖 Agent 读 todo 调 send_to_session 的脆弱链路；
+// 既有覆盖缺口：此前无 dedicatedSession 参数、来源会话防越权校验、缺失回调返回 UNSUPPORTED_CAPABILITY、以及 create 失败自动回滚的验证；
+// 最小失败输入：1) 插件传 sourceSessionId 原子建任务绑定并调用 commit；2) Agent 传其他 sourceSessionId 拒掉；3) scheduler.create 抛错时调用 rollback 且不调用 commit；4) 未注入 provisionDedicatedSession 返回 UNSUPPORTED_CAPABILITY；5) 与 targetSessionId / bindToCurrentSession / persistentSession / script 互斥。tier: unit。
+describe('schedule_create dedicatedSession atomic provisioning', () => {
+  it('provisions a dedicated session for a plugin caller, binds targetSessionId, strips workingDir, and commits', async () => {
+    const commit = vi.fn();
+    const rollback = vi.fn().mockResolvedValue(undefined);
+    const provisionDedicatedSession = vi.fn().mockResolvedValue({
+      sessionId: 'sess-dedicated-1',
+      title: '#647 Mac dmg build',
+      worktreeStatus: 'ready' as const,
+      worktreePath: '/repo/.cindy-worktrees/pr-647',
+      commit,
+      rollback,
+    });
+    const h = await makeHarness({ provisionDedicatedSession });
+    try {
+      const res = await h.hostTools.call('schedule_create', {
+        name: 'PR #647 follow',
+        prompt: 'Follow PR #647',
+        cronExpr: '*/10 * * * *',
+        timezone: 'UTC',
+        recurring: true,
+        agentKind: 'claude-code',
+        workingDir: '/should/be/ignored',
+        dedicatedSession: {
+          sourceSessionId: 'sess-source',
+          title: '#647 Mac dmg build',
+          useWorktree: 'auto',
+        },
+        notify: { desktop: true, feishu: false },
+      });
+      const parsed = parseToolResult(res as { content: unknown[] }).envelope;
+      expect(parsed.ok).toBe(true);
+      if (!parsed.ok) throw new Error(parsed.code);
+      const data = parsed.data as Record<string, unknown>;
+      expect(provisionDedicatedSession).toHaveBeenCalledWith({
+        sourceSessionId: 'sess-source',
+        title: '#647 Mac dmg build',
+        useWorktree: 'auto',
+      });
+      expect(commit).toHaveBeenCalledOnce();
+      expect(rollback).not.toHaveBeenCalled();
+      expect(data.targetSessionId).toBe('sess-dedicated-1');
+      expect(data.workingDir).toBeUndefined();
+      expect(data.useWorktree).toBe(false);
+      expect(data.dedicatedSession).toEqual({
+        sessionId: 'sess-dedicated-1',
+        title: '#647 Mac dmg build',
+        worktreeStatus: 'ready',
+        worktreePath: '/repo/.cindy-worktrees/pr-647',
+      });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  // 回归依据：schedule_create({ dedicatedSession, modelGroup }) 此前未把 modelGroup 及兜底路由上下文交给
+  // provisionDedicatedSession，导致新建的独立任务既不走模型路由也不绑定 modelGroup。tier: unit。
+  it('forwards modelGroup and fallback modelRoute context to provisionDedicatedSession', async () => {
+    const commit = vi.fn();
+    const provisionDedicatedSession = vi.fn().mockResolvedValue({
+      sessionId: 'sess-dedicated-mg',
+      title: 'PR #648 follow',
+      worktreeStatus: 'ready' as const,
+      worktreePath: '/repo/.cindy-worktrees/pr-648',
+      commit,
+      rollback: vi.fn().mockResolvedValue(undefined),
+    });
+    const h = await makeHarness({ provisionDedicatedSession });
+    try {
+      const res = await h.hostTools.call('schedule_create', {
+        name: 'PR #648 follow',
+        prompt: 'Follow PR #648',
+        cronExpr: '*/10 * * * *',
+        timezone: 'UTC',
+        recurring: true,
+        agentKind: 'codex',
+        modelAgentKind: 'codex',
+        model: 'gpt-6.2-sol',
+        providerId: 'openai-a',
+        effort: 'xhigh',
+        fastMode: 'ultrafast',
+        modelAgentDeviceId: '',
+        modelGroup: 'src:auto:openai:gpt-6.2-sol',
+        dedicatedSession: {
+          sourceSessionId: 'sess-source',
+          title: 'PR #648 follow',
+          useWorktree: 'auto',
+        },
+      });
+      const parsed = parseToolResult(res as { content: unknown[] }).envelope;
+      expect(parsed.ok).toBe(true);
+      expect(provisionDedicatedSession).toHaveBeenCalledWith({
+        sourceSessionId: 'sess-source',
+        title: 'PR #648 follow',
+        useWorktree: 'auto',
+        modelGroup: 'src:auto:openai:gpt-6.2-sol',
+        modelRoute: {
+          agentKind: 'codex',
+          model: 'gpt-6.2-sol',
+          providerId: 'openai-a',
+          effort: 'xhigh',
+          fastMode: 'ultrafast',
+          agentDeviceId: '',
+        },
+      });
+      expect(commit).toHaveBeenCalledOnce();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('defaults agent caller sourceSessionId to current session and rejects cross-session spoofing', async () => {
+    const provisionDedicatedSession = vi.fn().mockResolvedValue({
+      sessionId: 'sess-dedicated-2',
+      title: 'Follow task',
+      rollback: vi.fn().mockResolvedValue(undefined),
+    });
+    const h = await makeHarness({
+      provisionDedicatedSession,
+      context: { sessionId: 'sess-current', agentKind: 'claude-code', workingDir: '/repo' },
+    });
+    try {
+      const spoofed = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_create',
+          args: {
+            name: 'Follow task',
+            prompt: 'Follow PR',
+            cronExpr: '*/10 * * * *',
+            timezone: 'UTC',
+            recurring: true,
+            agentKind: 'claude-code',
+            dedicatedSession: { sourceSessionId: 'sess-other' },
+          },
+        },
+      });
+      const spoofedEnv = parseToolResult(spoofed as { content: unknown[] }).envelope;
+      expect(spoofedEnv.ok).toBe(false);
+      if (!spoofedEnv.ok) expect(spoofedEnv.code).toBe('INVALID_PARAMS');
+      expect(provisionDedicatedSession).not.toHaveBeenCalled();
+
+      const own = await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'schedule_create',
+          args: {
+            name: 'Follow task',
+            prompt: 'Follow PR',
+            cronExpr: '*/10 * * * *',
+            timezone: 'UTC',
+            recurring: true,
+            agentKind: 'claude-code',
+            dedicatedSession: {},
+          },
+        },
+      });
+      const ownEnv = parseToolResult(own as { content: unknown[] }).envelope;
+      expect(ownEnv.ok).toBe(true);
+      expect(provisionDedicatedSession).toHaveBeenCalledWith({
+        sourceSessionId: 'sess-current',
+        title: 'Follow task',
+        useWorktree: 'auto',
+      });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('rolls back the provisioned session and skips commit when scheduler.create throws', async () => {
+    const commit = vi.fn();
+    const rollback = vi.fn().mockResolvedValue(undefined);
+    const provisionDedicatedSession = vi.fn().mockResolvedValue({
+      sessionId: 'sess-rollback',
+      title: 'Rollback task',
+      commit,
+      rollback,
+    });
+    const h = await makeHarness({ provisionDedicatedSession });
+    try {
+      vi.spyOn(h.scheduler, 'create').mockRejectedValueOnce(new Error('invalid schedule rule'));
+      const res = await h.hostTools.call('schedule_create', {
+        name: 'Rollback task',
+        prompt: 'Follow PR',
+        cronExpr: '*/10 * * * *',
+        timezone: 'UTC',
+        recurring: true,
+        agentKind: 'claude-code',
+        dedicatedSession: { sourceSessionId: 'sess-source' },
+      });
+      const env = parseToolResult(res as { content: unknown[] }).envelope;
+      expect(env.ok).toBe(false);
+      if (!env.ok) expect(env.code).toBe('INVALID_PARAMS');
+      expect(rollback).toHaveBeenCalledOnce();
+      expect(commit).not.toHaveBeenCalled();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  it('returns UNSUPPORTED_CAPABILITY when host does not wire provisionDedicatedSession and rejects mutually exclusive options', async () => {
+    const h = await makeHarness();
+    try {
+      const unsupported = await h.hostTools.call('schedule_create', {
+        name: 'No host support',
+        prompt: 'Follow PR',
+        cronExpr: '*/10 * * * *',
+        timezone: 'UTC',
+        recurring: true,
+        agentKind: 'claude-code',
+        dedicatedSession: { sourceSessionId: 'sess-source' },
+      });
+      const unsupportedEnv = parseToolResult(unsupported as { content: unknown[] }).envelope;
+      expect(unsupportedEnv.ok).toBe(false);
+      if (!unsupportedEnv.ok) expect(unsupportedEnv.code).toBe('UNSUPPORTED_CAPABILITY');
+
+      for (const badExtra of [
+        { targetSessionId: 'sess-x' },
+        { bindToCurrentSession: true },
+        { persistentSession: true },
+        { useWorktree: true },
+        { executionMode: 'script', scriptConfig: { command: 'node a.mjs' }, workingDir: '/repo' },
+      ]) {
+        const res = await h.hostTools.call('schedule_create', {
+          name: 'Conflict',
+          prompt: 'Follow PR',
+          cronExpr: '*/10 * * * *',
+          timezone: 'UTC',
+          recurring: true,
+          agentKind: 'claude-code',
+          dedicatedSession: { sourceSessionId: 'sess-source' },
+          ...badExtra,
+        });
+        const env = parseToolResult(res as { content: unknown[] }).envelope;
+        expect(env.ok).toBe(false);
+        if (!env.ok) expect(env.code).toBe('INVALID_PARAMS');
+      }
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  // 2026-12-02 回归：schedule_list_models 必须把 customRoutes 与 selectionGuidance 排在普通具体模型之前，并单独返回 mergedProviderRoutes。
+  it('surfaces customRoutes before concrete models in schedule_list_models', async () => {
+    const h = await makeHarness({
+      listModels: async () => ({
+        ok: true as const,
+        agentDeviceId: null,
+        customRoutes: [
+          {
+            id: 'worker-pool',
+            name: '苦工',
+            note: '批量改写、跑单测、日常杂活',
+            models: ['GPT-5.4 Mini'],
+            strategy: 'expiring',
+            sources: 2,
+            available: true,
+          },
+        ],
+        mergedProviderRoutes: [
+          { id: 'auto:openai::gpt-5.4', name: 'GPT-5.4', parentName: 'OpenAI', strategy: 'expiring', sources: 2 },
+        ],
+        codex: [{ id: 'gpt-5.4', label: 'GPT-5.4', providers: [{ id: 'openai', name: 'OpenAI' }] }],
+      }),
+    });
+    try {
+      const res = await h.hostTools.call('schedule_list_models', {});
+      const env = parseToolResult(res as { content: unknown[] }).envelope;
+      expect(env.ok).toBe(true);
+      if (!env.ok) throw new Error('expected ok');
+      const data = env.data as Record<string, unknown>;
+      const keys = Object.keys(data);
+      expect(keys.indexOf('customRoutes')).toBeGreaterThan(-1);
+      expect(keys.indexOf('customRoutes')).toBeLessThan(keys.indexOf('codex'));
+      expect(keys.indexOf('selectionGuidance')).toBeLessThan(keys.indexOf('codex'));
+      expect(data.customRoutes).toEqual([
+        {
+          id: 'worker-pool',
+          name: '苦工',
+          note: '批量改写、跑单测、日常杂活',
+          models: ['GPT-5.4 Mini'],
+          strategy: 'expiring',
+          sources: 2,
+          available: true,
+        },
+      ]);
+      expect(data.mergedProviderRoutes).toEqual([
+        { id: 'auto:openai::gpt-5.4', name: 'GPT-5.4', parentName: 'OpenAI', strategy: 'expiring', sources: 2 },
+      ]);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  // 依据：Zod v4 标了 sideEffects:false，Vite/Rollup 打包可能裁掉顶层 config(en())，导致所有 strictObject 未知字段报错退化为 "Invalid input"；
+  // 既有覆盖缺口：此前单测运行在未打包 Node 环境，localeError 恒存在，未验证 localeError 缺失时工具注册表是否自愈；
+  // 最小失败输入：清空 z.config().localeError 后调用 schedule_list 传入未知字段 unknownField → 返回的 validation_errors[0].message 仍包含 Unrecognized key 与 unknownField。tier: unit。
+  it('restores Zod default English locale when globalConfig.localeError was stripped by a bundler', async () => {
+    const h = await makeHarness();
+    const prevLocaleError = z.config().localeError;
+    try {
+      z.config({ localeError: undefined });
+      const res = await h.hostTools.call('schedule_list', { unknownField: 1 });
+      const raw = JSON.parse(((res as { content: Array<{ text: string }> }).content[0]!).text) as {
+        ok: boolean;
+        errorCode?: string;
+        data?: { validation_errors?: Array<{ code?: string; keys?: string[]; message?: string }> };
+      };
+      expect(raw.ok).toBe(false);
+      expect(raw.errorCode).toBe('INVALID_ARGS');
+      expect(raw.data?.validation_errors?.[0]).toMatchObject({
+        code: 'unrecognized_keys',
+        keys: ['unknownField'],
+      });
+      expect(raw.data?.validation_errors?.[0]?.message).toContain('Unrecognized key');
+      expect(raw.data?.validation_errors?.[0]?.message).toContain('unknownField');
+    } finally {
+      z.config({ localeError: prevLocaleError });
       await h.cleanup();
     }
   });

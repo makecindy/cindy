@@ -7,6 +7,7 @@ export interface SessionDrawerRouteTarget {
   taskListEntry?: 'sidebar';
   sessionEntry?: 'taskList';
   deviceId: string;
+  deviceIdSource?: 'mcp-app';
   deviceName: string;
   sessionId: string;
   focusClientId?: string;

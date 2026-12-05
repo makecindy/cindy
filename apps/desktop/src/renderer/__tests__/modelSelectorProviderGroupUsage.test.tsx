@@ -448,6 +448,8 @@ describe('同一个供应商在几台自己的电脑上只列一项', () => {
     setModelFavoritesOwner('me');
     addModelFavorite({ providerId: 'b-shared', modelId: 'opus', agent: 'cc' });
     await withShared({ runLocation: 'device-d' }, () => {
+      fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
+      fireEvent.click(document.querySelector<HTMLElement>('[data-picker-sub-tab=":favorites"]')!);
       const favorites = within(screen.getByRole('listbox')).getByRole('group', { name: 'newChat.modelSelector.unified.favoritesGroup' });
       expect(within(favorites).getAllByText('Opus')).toHaveLength(1);
       // 模型分组里仍只有一处，不把本机那一项带回来。

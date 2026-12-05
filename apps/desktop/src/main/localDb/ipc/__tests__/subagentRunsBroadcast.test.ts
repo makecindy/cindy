@@ -59,6 +59,7 @@ vi.mock('../../../appSessionState.js', () => ({
 }));
 vi.mock('../../../device-link/invoke-context.js', () => ({
   isDeviceLinkInvoke: () => h.deviceLinkInvoke,
+  readDeviceLinkModelSelectionOrigin: () => h.deviceLinkInvoke ? (h.sharedTask ? 'scoped' : 'owner') : undefined,
   getDeviceLinkInvokeContext: () => (h.deviceLinkInvoke ? { sharedTask: h.sharedTask ? {} : undefined } : null),
 }));
 vi.mock('../../../device-link/broadcast-tap.js', () => ({
@@ -986,7 +987,8 @@ describe('Subagent runs broadcast boundary', () => {
     );
   });
 
-  it('limits device-link reads to PI before querying durable records', async () => {
+  it('limits scoped device-link reads to PI before querying durable records', async () => {
+    h.sharedTask = true;
     h.deviceLinkInvoke = true;
     registerSubagentRunsIpc();
     const list = h.ipcHandlers.get('local-db:subagent-runs:list');
@@ -998,7 +1000,7 @@ describe('Subagent runs broadcast boundary', () => {
     expect(h.listSubagentRuns).toHaveBeenCalledWith('session-1', {
       cursor: undefined,
       limit: undefined,
-      provider: 'pi',
+      providers: ['pi'],
     });
     await expect(detail({}, {
       sessionId: 'session-1', provider: 'codex', runIdOrAlias: 'native-id',
@@ -1021,11 +1023,16 @@ describe('Subagent runs broadcast boundary', () => {
     },
   );
 
-  it('validates and forwards provider-scoped detail lookups', async () => {
+  it.each([false, true])('validates provider-scoped detail lookups on the owner device (remote=%s)', async remote => {
+    h.deviceLinkInvoke = remote;
     registerSubagentRunsIpc();
     const detail = h.ipcHandlers.get('local-db:subagent-runs:detail');
     if (!detail) throw new Error('Subagent detail handler not registered');
 
+    if (remote) {
+      await h.ipcHandlers.get('local-db:subagent-runs:list')!({}, { sessionId: 'session-1' });
+      expect(h.listSubagentRuns).toHaveBeenCalledWith('session-1', { cursor: undefined, limit: undefined });
+    }
     await expect(
       detail({}, {
         sessionId: 'session-1',

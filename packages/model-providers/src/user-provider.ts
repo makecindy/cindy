@@ -1,4 +1,4 @@
-import { copilotModelsUrl } from './modelDiscovery.js';
+import { copilotModelsUrl, openAiSpecializedModelDefaults } from './modelDiscovery.js';
 import { previousModelGenerations, generationCapabilities } from './modelGeneration.js';
 import { alignModelApiRoute, providerInterfaceModelRoute, hasDeclaredProviderInterface, providerWireProtocolForApi, providerBaseUrlForApi } from './providerInterfaceRoutes.js';
 import { nativeModelAgents } from './modelProtocol.js';
@@ -590,14 +590,16 @@ export function buildUserProvider(
       // Existing catalog identities keep their established execution path. A
       // predecessor supplies parameters, not permission to switch their adapter.
       const keepExistingApi = imported?.inheritedFrom && registrySources.some(source => findBaseModel(source, m.id));
-      const copilotResponses = discoverCopilotRoute && !m.api && !m.piApi && !m.route
+      const discoveredApi = m.discoveredMetadata?.nativeApi;
+      const copilotApi = discoverCopilotRoute && !m.api && !m.piApi && !m.route
         && !presetModel && (!imported || imported.inheritedFrom)
-        && m.discoveredMetadata?.nativeApi === 'openai-responses';
-      const importedApi = copilotResponses ? 'openai-responses' : imported && !keepExistingApi &&
+        && (discoveredApi === 'openai-responses' || discoveredApi === 'openai-completions' || discoveredApi === 'anthropic-messages')
+        ? discoveredApi : undefined;
+      const importedApi = copilotApi ?? (imported && !keepExistingApi &&
         PI_MODEL_APIS.some(api => api === imported.execution.pi.api)
           ? imported.execution.pi.api as NonNullable<ProviderRuntimeModelConfig['piApi']>
           : !m.route && presetApi ? presetApi
-          : wire === 'google-generative-ai' ? 'google-generative-ai' : undefined;
+          : wire === 'google-generative-ai' ? 'google-generative-ai' : undefined);
       // Recompute inherited defaults from declarations, never save them as user edits.
       // Same-connection declarations win within a generation; public defaults fill gaps.
       const protocol = m.api ?? m.piApi ?? (wire === 'openai-chat' ? 'openai-completions' : wire);
@@ -640,8 +642,10 @@ export function buildUserProvider(
       const baseDefaults = (imported || catalogDefaults)
         ? findBaseModel(options.modelRegistry ?? BUNDLED_CATALOG.modelRegistry, m.id)?.defaults
         : undefined;
-      const defaults = imported || catalogDefaults || presetDefaults
+      const openAiSpecialized = openAiSpecializedModelDefaults(m.id, m.route?.baseUrl ?? resolvedBaseUrl);
+      const defaults = imported || catalogDefaults || presetDefaults || openAiSpecialized
         ? mergeModelMetadata(
+            openAiSpecialized,
             imported && !imported.inheritedFrom ? providerModelMetadata(imported) : exactRelayDefaults,
             catalogDefaults,
             baseDefaults?.mode === 'realtime' ? { modalities: baseDefaults.modalities } : undefined,
@@ -681,6 +685,10 @@ export function buildUserProvider(
       return {
         ...(imported?.cost ? { cost: imported.cost } : {}),
         ...projected,
+        // The agent transports do not serialize Chat Completions web_search_options.
+        // Keep the model visible in management and reject a stale selection at dispatch.
+        ...(openAiSpecialized?.mode === 'web_search'
+          ? { mode: openAiSpecialized.mode, interfaceUnavailable: true } : {}),
         // Only the exact current route lends an on/off switch. Explicit user
         // choices stay authoritative, and derived defaults are never persisted.
         ...(agent === 'pi' && m.thinkingToggle === undefined && m.reasoning !== false &&
@@ -711,6 +719,12 @@ export function buildUserProvider(
         ...(rt.catalogPresetId ? { catalogPresetId: rt.catalogPresetId } : {}),
       };
     });
+    if (agent === 'claude-code' && rt.supportsDeferredTools === true &&
+      (rt.wireProtocol ?? defaultWireProtocol(agent)) === 'anthropic-messages' &&
+      models[agent]!.every(model => (!model.route || model.route.wireProtocol === 'anthropic-messages') &&
+        (!model.api || model.api === 'anthropic-messages'))) {
+      routing[agent]!.supportsDeferredTools = true;
+    }
   }
   if (native === 'claude' || native === 'xai') {
     const identity = BUILTIN_PROVIDERS.find((provider) => provider.id === (native === 'claude' ? 'anthropic' : 'xai'))!;

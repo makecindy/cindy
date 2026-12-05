@@ -15,14 +15,22 @@ import path from 'node:path';
 
 import { BrowserWindow } from 'electron';
 
+import { isAntigravityEngine } from '@cindy/maker-shared/branding';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
 import { recordPrRefsForImportedMessages } from '../git-context/prRefsStore.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
 import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast.js';
 import { createLogger } from '../logger.js';
 import { resolveDefaultScheduleRoute, resolveNewTaskDefaultModelRoute } from '../maker-host/model-route-guard-live.js';
-import { getNewMakerModelTuning, getRemoteNewMakerDefaults, getSelectedNewMakerRoute } from '../maker-host/newMakerDefaultsCache.js';
+import {
+  getNewMakerModelTuning,
+  getRemoteNewMakerDefaults,
+  getSelectedNewMakerPluginEngine,
+  getSelectedNewMakerRoute,
+} from '../maker-host/newMakerDefaultsCache.js';
+import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../utils/atomicWriteFile.js';
+import { PLUGIN_ENGINE_AGENT_KIND, PLUGIN_ENGINE_DEFAULT_MODEL, type NewTaskPluginEngineSelection, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../../shared/sessionImport.js';
 import { normalizeWorkingDirForStorage } from '../../shared/workingDir.js';
 import { buildImportHandoffMarker } from './handoff.js';
@@ -32,8 +40,10 @@ import type {
   ImportItemIssue,
   ImportItemView,
   ImportJobView,
+  ImportTargetHarness,
   NativeHarness,
   NativeMaterialization,
+  SourceAdapter,
   SourceSession,
 } from './types.js';
 import { createMessageSink, runImportTx, writeImportCards } from './writer.js';
@@ -163,16 +173,102 @@ async function pickSessionId(source: string, sourceSessionId: string): Promise<s
   return base;
 }
 
-/** 目标引擎与模型：原生来源用同名引擎，其它来源用新任务默认引擎；模型按新建任务口径解析。 */
+function isPluginEngineUsable(view: PluginEngineView): boolean {
+  return !view.suspended
+    && view.availability.state !== 'unavailable'
+    && (view.defaultModelAllowed !== false || view.models.length > 0);
+}
+
+function isDeepSeekPluginEngine(view: PluginEngineView): boolean {
+  const hay = `${view.ghostId} ${view.harnessId} ${view.providerId} ${view.name}`.toLowerCase();
+  return hay.includes('deepseek') || /(?:^|[:_-])dsh(?:$|[:_-])/.test(hay);
+}
+
+export function pickPluginEngineRoute(
+  preferred: SourceAdapter['preferredPluginEngine'],
+  selectedPlugin: NewTaskPluginEngineSelection | undefined,
+  views: readonly PluginEngineView[],
+): {
+  agentKind: 'acp';
+  model: string;
+  providerId: string;
+  effort: string;
+  permissionMode: string;
+  harnessLabel: string;
+} | null {
+  const usable = views.filter(isPluginEngineUsable);
+  if (usable.length === 0) return null;
+
+  let chosen: PluginEngineView | undefined;
+  if (preferred === 'antigravity') {
+    chosen = usable.find((v) => isAntigravityEngine(v));
+  } else if (preferred === 'deepseek') {
+    chosen = usable.find(isDeepSeekPluginEngine);
+  }
+  if (!chosen && selectedPlugin && !selectedPlugin.deviceId) {
+    chosen = usable.find((v) => v.providerId === selectedPlugin.providerId);
+  }
+  if (!chosen) return null;
+
+  const matchingSelection = selectedPlugin && !selectedPlugin.deviceId && selectedPlugin.providerId === chosen.providerId
+    ? selectedPlugin
+    : undefined;
+  const requestedModel = matchingSelection?.modelId?.trim();
+  const modelValid = !!requestedModel && (
+    (requestedModel === PLUGIN_ENGINE_DEFAULT_MODEL && chosen.defaultModelAllowed !== false)
+    || chosen.models.some((m) => m.id === requestedModel)
+  );
+  const model = modelValid
+    ? requestedModel!
+    : chosen.defaultModelAllowed !== false
+      ? PLUGIN_ENGINE_DEFAULT_MODEL
+      : chosen.models[0]?.id ?? PLUGIN_ENGINE_DEFAULT_MODEL;
+  const effort = matchingSelection?.effort
+    ?? chosen.modelEfforts?.[model]
+    ?? chosen.models.find((m) => m.id === model)?.defaultEffort
+    ?? '';
+  return {
+    agentKind: PLUGIN_ENGINE_AGENT_KIND,
+    model,
+    providerId: chosen.providerId,
+    effort,
+    permissionMode: matchingSelection?.permissionMode ?? chosen.defaultPermissionMode ?? 'ask',
+    harnessLabel: chosen.name,
+  };
+}
+
 /**
- * 导入后的模型：与「新建任务」同一口径，并且只选当前账号真正连接着的来源。
- * 用户选中的新任务默认正好是这个引擎时优先用它（仍要验证来源可用）；否则按新任务默认解析。
+ * 导入后的模型与引擎路线：
+ * 1. 原生来源（Claude Code / Codex / Pi）固定用同名内置引擎；
+ * 2. 其它来源若匹配本地已启用的对应 ACP 插件引擎（如 Antigravity / DeepSeek Harness），
+ *    或用户新任务默认路线本身就是本机已启用的 ACP 插件引擎，则交给该插件引擎续做；
+ * 3. 否则按新建任务默认内置引擎与已连接模型来源解析。
  */
-async function resolveRoute(native: NativeHarness | undefined): Promise<{
-  agentKind: NativeHarness; model: string; providerId: string | null; effort: string; permissionMode: string;
+async function resolveRoute(
+  native: NativeHarness | undefined,
+  preferredPluginEngine?: SourceAdapter['preferredPluginEngine'],
+): Promise<{
+  agentKind: ImportTargetHarness;
+  model: string;
+  providerId: string | null;
+  effort: string;
+  permissionMode: string;
+  harnessLabel?: string | null;
 }> {
   const owner = activeOwnerScopeKey();
-  const selected = getSelectedNewMakerRoute(owner);
+  if (!native) {
+    let views: PluginEngineView[] = [];
+    try {
+      views = listPluginEngineViews();
+    } catch {
+      views = [];
+    }
+    const pluginRoute = pickPluginEngineRoute(preferredPluginEngine, getSelectedNewMakerPluginEngine(owner), views);
+    if (pluginRoute) return pluginRoute;
+  }
+
+  const rawSelected = getSelectedNewMakerRoute(owner);
+  const selected = rawSelected && !rawSelected.agentDeviceId ? rawSelected : undefined;
   const selectedKind: NativeHarness | null = selected
     ? selected.harness === 'claude' ? 'cc' : selected.harness === 'codex' ? 'codex' : selected.harness === 'pi' ? 'pi' : null
     : null;
@@ -192,6 +288,7 @@ async function resolveRoute(native: NativeHarness | undefined): Promise<{
     providerId: route ? route.providerId : (draft.providerId ?? null),
     effort: tuning.effort ?? (selected && selectedKind === agentKind ? selected.effort : undefined) ?? draft.effort ?? 'high',
     permissionMode: draft.permissionMode ?? 'auto',
+    harnessLabel: null,
   };
 }
 
@@ -222,7 +319,7 @@ async function importOne(job: Job, key: string, source: SourceSession): Promise<
   item.status = 'running';
   emit(job);
   const sessionId = await pickSessionId(source.source, source.sourceSessionId);
-  const route = await resolveRoute(adapter.native);
+  const route = await resolveRoute(adapter.native, adapter.preferredPluginEngine);
   if (!ownerCurrent(job)) {
     Object.assign(item, { status: 'queued' });
     return;
@@ -231,6 +328,7 @@ async function importOne(job: Job, key: string, source: SourceSession): Promise<
   const now = Date.now();
   item.sessionId = sessionId;
   item.harness = route.agentKind;
+  item.harnessLabel = route.harnessLabel ?? null;
   try {
     await runImportTx({
       action: 'begin',
@@ -335,10 +433,16 @@ async function importOne(job: Job, key: string, source: SourceSession): Promise<
         originalCwd: source.cwd,
         mode,
         harness: route.agentKind,
+        ...(route.harnessLabel ? { harnessLabel: route.harnessLabel } : {}),
       },
     });
     if (mode === 'handoff') {
-      marker = await buildImportHandoffMarker({ sessionId, fromLabel: adapter.label, toHarness: route.agentKind });
+      marker = await buildImportHandoffMarker({
+        sessionId,
+        fromLabel: adapter.label,
+        toHarness: route.agentKind,
+        toLabel: route.harnessLabel,
+      });
     }
     const missingDir = !source.dialogue && !!source.cwd && !(await dirExists(source.cwd));
     if (signal.aborted) throw new Error('cancelled');
@@ -418,8 +522,15 @@ async function runJob(job: Job): Promise<void> {
   persist(job);
   // 页面可以已经关闭；由执行器在批次写完后通知所有已加载的任务列表。
   // 部分失败／取消也可能留下可见任务；整批只需一次重拉，避免逐项广播放大读取。
-  const visible = job.view.items.find((item) => item.sessionId && (item.status === 'ready' || item.status === 'action'));
-  if (visible?.sessionId) emitSessionCreated(visible.sessionId);
+  const visibleItems = job.view.items.filter(
+    (item) => item.sessionId && (item.status === 'ready' || item.status === 'action'),
+  );
+  const visible = visibleItems[0];
+  if (visible?.sessionId) {
+    const includeArchived = visibleItems.some((item) => sources.get(item.key)?.archived !== false);
+    if (includeArchived) emitSessionCreated(visible.sessionId, { includeArchived: true });
+    else emitSessionCreated(visible.sessionId);
+  }
   emit(job, true);
   log.info('session import job finished', {
     requestId: job.view.requestId,

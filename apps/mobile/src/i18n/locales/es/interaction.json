@@ -1,6 +1,32 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "De «",
+    "metaSuffix": "» · Depurados",
+    "recordingInfo": "Solo datos de conexión/audio, sin chats. Hasta {{mb}} MB, {{days}} días.",
+    "recordingStatus": "Registrando · {{size}}",
+    "reproduceHint": "Reproduce el problema y vuelve a pulsar «Reproducido, subir»",
+    "estimateSize": "Unos {{size}} KB",
+    "recent": "Últimos 30 min",
+    "all": "Todo ({{days}} días)",
+    "reproducedUpload": "Reproducido, subir",
+    "autoClose": "Detener el registro automáticamente después de 24 horas",
+    "noUpload": "No subir",
+    "noThanks": "Ahora no",
+    "enable": "Activar registro",
+    "upload": "Subir",
+    "working": "Preparando…",
+    "uploading": "Subiendo…",
+    "sending": "Enviando a la tarea…",
+    "failed": "No se pudo completar. Inténtalo de nuevo.",
+    "retry": "Reintentar",
+    "messageRecent": "Registros de diagnóstico del teléfono (últimos 30 minutos)",
+    "messageAll": "Registros de diagnóstico del teléfono (todos los registros)",
+    "messageSinceEnabled": "Registros de diagnóstico del teléfono (desde el inicio del registro)",
+    "fileName": "Registros de diagnóstico del teléfono {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "Instalar",
+    "installSourceUnverified": "Este ordenador no ha indicado el repositorio de este mercado personalizado, así que no se puede instalar desde el teléfono. Puedes actualizar Cindy en ese ordenador, actualizar este mercado y pedir al Agent que lo intente de nuevo; aquí solo puedes rechazarla. Para instalar, confirma en el ordenador.",
     "mcpComplete": "Listo",
     "mcpCancel": "Cancelar",
     "mode": {
@@ -44,6 +70,8 @@
     "exit": "Salir del modo de plan"
   },
   "panel": {
+    "recommended": "Recomendado",
+    "recommendedOption": "{{label}} (Recomendado)",
     "questionUnanswered": "Sin respuesta",
     "questionWithdrawn": "Ya no necesita respuesta",
     "withdrawnDraft": "Esta pregunta ya no necesita respuesta.\n{{reason}}\nTu borrador se conserva y puedes enviarlo como información adicional.",
@@ -169,6 +197,10 @@
       "title": "La solicitud remota necesita atención",
       "label": "Solicitud"
     },
+    "phone_diagnostics": {
+      "title": "Registros de diagnóstico del teléfono",
+      "label": "Diagnóstico"
+    },
     "input_handoff": {
       "title": "Entrada manual necesaria",
       "label": "Entrada manual"
@@ -178,6 +210,7 @@
     "readError": "No se pudo leer la vista previa de rebobinado. Sincroniza nuevamente y vuelve a intentarlo.",
     "noFilesNote": "No se detectaron cambios en el archivo del proyecto después de este mensaje. Continuar eliminará el chat posterior.",
     "conversationOnlyNote": "Los archivos del proyecto no se pueden restaurar porque no hay ningún punto de guardado de Git disponible. Continuar eliminará el chat después de este mensaje; los archivos no volverán a su estado anterior.",
+    "queuedBatchMessages": "Se retirarán juntos estos mensajes del mismo turno:",
     "gitSafetyDisabledNote": "Los puntos de guardado de seguridad de Git están deshabilitados, por lo que los archivos del proyecto no se pueden restaurar. Habilítalos en la Configuración de tu computadora; continuar eliminará el chat después de este mensaje.",
     "moreFiles": "{{count}} archivos más",
     "stats": "{{count}} archivos · +{{insertions}} / -{{deletions}} líneas",
@@ -210,6 +243,17 @@
     "fromWorkerNamed": "Mensaje de Worker “{{role}}”",
     "fromWorker": "Mensaje de Worker",
     "fromWorkerBatch": "Informe del sistema: {{count}} resultados de Worker",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "{{count}} informes de Worker",
+      "task": "Otra tarea",
+      "autoDone": "Devuelto automáticamente al terminar el Worker",
+      "autoFailed": "El Worker se detuvo con un error · devuelto automáticamente",
+      "openTask": "Abrir tarea",
+      "expand": "Ver el mensaje completo",
+      "collapse": "Contraer"
+    },
     "emptyMessageBody": "(Mensaje vacío)"
   },
   "contextSheet": {
@@ -221,7 +265,8 @@
       "complete": "Completado",
       "budgetLimited": "Límite alcanzado",
       "usageLimited": "Uso limitado",
-      "capacityLimited": "Servicio de modelo ocupado"
+      "capacityLimited": "Servicio de modelo ocupado",
+      "networkWaiting": "Esperando red"
     },
     "goalLabel": "Objetivo",
     "goalObjectiveAccessibility": "Contenido del objetivo",
@@ -246,7 +291,8 @@
     "enablePhotoPermission": "Activar el acceso a las fotos",
     "enable": "Activar",
     "icloudTimeout": "La foto todavía se está descargando desde iCloud y se agotó el tiempo de espera. Comprueba tu red y vuelve a intentarlo.",
-    "photoNotReadable": "Esta foto no se puede leer en este momento (es posible que no haya terminado de descargarse desde iCloud). Vuelve a intentarlo más tarde."
+    "photoNotReadable": "Esta foto no se puede leer en este momento (es posible que no haya terminado de descargarse desde iCloud). Vuelve a intentarlo más tarde.",
+    "goalNetworkHint": "La red o el proxy no están disponibles temporalmente; el objetivo se reanudará automáticamente al reconectarse"
   },
   "pluginSetup": {
     "remoteDesktop": "Abrir escritorio",

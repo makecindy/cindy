@@ -40,7 +40,7 @@ import { providerUsageReaderSource } from '../new-chat/useProviderWeeklyQuota';
  *     fetchProviderModels,additions-only 合并进配置(与 OAuth 动态发现同语义)。
  */
 
-import { Activity, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Activity, createContext, useContext, lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { useRemoteControlEnabled } from '@/hooks/useRemoteControlEnabled';
@@ -56,6 +56,7 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Sparkles,
   Trash2,
 } from 'lucide-react';
@@ -158,7 +159,9 @@ import {
   MANAGED_OLLAMA_PROVIDER_ID,
 } from '../../../shared/localModelRuntime';
 import { ProviderListEntry } from './ProviderListEntry';
-import { ProviderAccountHeader, ConnectedPill } from './ProviderAccountHeader';
+import { ProviderTaskPill, ProviderTaskMenuItem, ProviderTaskStatusDot, ProviderTasksDialog } from './ProviderTasksInUse';
+import { useProviderTasksInUse } from './useProviderTasksInUse';
+import { ProviderAccountHeader, ConnectedPill, PROVIDER_PANE_HEADER_HEIGHT } from './ProviderAccountHeader';
 import { OAuthBrowserLink, OAuthDeviceCodeCard } from './OAuthDeviceCodeCard';
 import { ProviderImportDialog, ProviderImportBatchDialog, ProviderImportFileButton } from './ProviderImportDialog';
 import { ProviderAppearanceDialog } from './ProviderAppearanceDialog';
@@ -579,6 +582,24 @@ function useProviderManagement(provider?: ProviderView) {
       setBusy(false);
     }
   };
+  const resetName = async () => {
+    if (!provider || busy || provider.source !== 'builtin' || !provider.customName) return;
+    try {
+      const scope = await window.electronAPI.maker.listProviders();
+      setBusy(true);
+      await window.electronAPI.maker.setProviderPresentation({
+        providerId: provider.id,
+        action: 'resetName',
+        dataOwnerId: scope.dataOwnerId,
+        ownerGeneration: scope.ownerGeneration,
+      });
+      refetch();
+    } catch {
+      toast.error(t('settings.providers.custom.toast.saveFailed'));
+    } finally {
+      setBusy(false);
+    }
+  };
   const removeBuiltin = async () => {
     if (!provider || busy) return;
     try {
@@ -616,7 +637,7 @@ function useProviderManagement(provider?: ProviderView) {
       refetch();
     }
   };
-  return { busy, rename, removeBuiltin, editor };
+  return { busy, rename, resetName, removeBuiltin, editor };
 }
 
 function ManagedProviderHeader({
@@ -696,6 +717,8 @@ function ManagedProviderHeader({
   );
 }
 
+const ProviderTaskCatalogContext = createContext<readonly ProviderView[]>([]);
+
 function DetailHeader({
   children,
   icon,
@@ -737,6 +760,20 @@ function DetailHeader({
   assetModule?: ReactNode;
 }) {
   const { t } = useTranslation();
+  const providerCatalog = useContext(ProviderTaskCatalogContext);
+  const { rows: tasksInUse, summary: taskSummary } = useProviderTasksInUse(provider?.id ?? '', providerCatalog);
+  const [tasksDialogOpen, setTasksDialogOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const taskReturnFocus = useRef<HTMLElement | null>(null);
+  const openTasksDialog = () => setTasksDialogOpen(true);
+  const closeTasksDialog = () => {
+    // The available opener may change while the dialog is visible (resize or task migration).
+    const pill = rootRef.current?.querySelector<HTMLElement>('[data-provider-tasks-pill] button');
+    taskReturnFocus.current = pill && !pill.closest('[inert]') ? pill
+      : rootRef.current?.querySelector<HTMLElement>('[data-settings-search-action="Open the provider action menu"]') ?? null;
+    setTasksDialogOpen(false);
+  };
+  useEffect(() => { setTasksDialogOpen(false); }, [provider?.id]);
   const management = useProviderManagement(provider);
   // Model execution can be remote while account management still belongs to this computer.
   const borrowing = useProviderBorrow(provider).borrowed !== null;
@@ -822,7 +859,7 @@ function DetailHeader({
   ) : null;
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div ref={rootRef} className="flex min-h-0 flex-1 flex-col">
       <ProviderAccountHeader
         icon={provider && (isProviderConnectionIcon(provider.logoKind) || provider.customIcon) ? providerIcon(provider, 18) : icon}
         title={provider ? providerDisplayName(provider, t) : title}
@@ -874,7 +911,8 @@ function DetailHeader({
               ) : null}
               {primaryAction && <PillButton {...primaryAction} />}
         </>}
-        menu={<>
+        usageStatus={taskSummary.total > 0 ? <span data-provider-tasks-pill><ProviderTaskPill summary={taskSummary} onClick={openTasksDialog} /></span> : undefined}
+        overflowMenu={(collapsed) => <>
             {/* 供应商级低频动作(停用/启用):所有供应商详情头统一入口。停用 = 保留凭证、
               整体不可路由(model-disable-store);恢复入口在菜单与下方的已停用条带都有。 */}
             {provider && (
@@ -884,14 +922,16 @@ function DetailHeader({
                     <button data-settings-search-action="Open the provider action menu"
                       type="button"
                       aria-label={t('settings.providers.detail.moreActionsAria')}
-                      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)]"
+                      className="relative flex h-8 w-8 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-[var(--surface-hover)]"
                       style={{ color: 'var(--text-tertiary)' }}
                     >
                       <MoreHorizontal size={18} />
+                      {collapsed && taskSummary.counts.running > 0 && <span data-testid="provider-tasks-overflow-running" className="absolute right-0.5 top-0.5 inline-flex size-1.5 rounded-full ring-2 ring-[var(--settings-theme-card-bg)]"><ProviderTaskStatusDot status="running" /></span>}
                     </button>
                   </Tip>
                 </DropdownMenuTrigger>
-                <DropdownMenuContent align="end">
+                <DropdownMenuContent align="end" onCloseAutoFocus={event => { if (tasksDialogOpen) event.preventDefault(); }}>
+                  {collapsed && <ProviderTaskMenuItem summary={taskSummary} onClick={openTasksDialog} />}
                   {canRename && (
                     <DropdownMenuItem
                       onClick={() => void management.rename()}
@@ -899,6 +939,15 @@ function DetailHeader({
                     >
                       <Pencil size={18} className="mr-2.5" />
                       {t(provider.source === 'user' ? 'settings.providers.menu.appearance' : 'settings.providers.pill.rename')}
+                    </DropdownMenuItem>
+                  )}
+                  {canRename && provider.source === 'builtin' && provider.customName && (
+                    <DropdownMenuItem
+                      onClick={() => void management.resetName()}
+                      disabled={management.busy}
+                    >
+                      <RotateCcw size={18} className="mr-2.5" />
+                      {t('settings.providers.menu.resetName')}
                     </DropdownMenuItem>
                   )}
                   {editAction && !provider?.auth.native && (
@@ -996,6 +1045,7 @@ function DetailHeader({
           ))}
         {children}
       </div>
+      {tasksDialogOpen && provider && <ProviderTasksDialog key={provider.id} provider={provider} providerCatalog={providerCatalog} rows={tasksInUse} summary={taskSummary} onClose={closeTasksDialog} returnFocus={taskReturnFocus} />}
     </div>
   );
 }
@@ -2649,7 +2699,7 @@ function SuggestionRow({
 /** 这次打开模型供应商页指名要看什么的地址参数：带着其中任何一个，就不先落在智能路由。 */
 const PROVIDER_PAGE_TARGET_PARAMS = [
   'connect', 'wizard', 'import', 'model', 'agent', 'section',
-  PROVIDER_SHARE_MANAGE_PARAM, PROVIDER_SHARE_RECEIVED_PARAM, PLUGIN_ENGINE_SETTINGS_PARAM,
+  PROVIDER_SHARE_MANAGE_PARAM, PROVIDER_SHARE_RECEIVED_PARAM, PLUGIN_ENGINE_SETTINGS_PARAM, 'route',
 ] as const;
 
 export function ProvidersSection({ routing = false, onRoutingChange }: {
@@ -2658,16 +2708,16 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   onRoutingChange?: (routing: boolean) => void;
 } = {}) {
   const { t } = useTranslation();
+  const navigate = useNavigate();
   // 从供应商页的「在智能路由里查看」过来：带着是哪个供应商，智能路由页落到它那一行。
   const [routingFocus, setRoutingFocus] = useState<{ providerId: string; at: number } | null>(null);
+  // 从推理强度浮层等处直达某条具体路由详情（?tab=model-groups&route=<id>）。
+  const [routingRouteFocus, setRoutingRouteFocus] = useState<{ routeId: string; at: number } | null>(null);
   const openSmartRouting = useCallback((providerId?: string) => {
     if (providerId) setRoutingFocus({ providerId, at: Date.now() });
     onRoutingChange?.(true);
   }, [onRoutingChange]);
   const routingPaneRef = useRef<HTMLDivElement | null>(null);
-  // 进过一次智能路由就一直留着那一格(见右栏)；没进过时不加载它。
-  const [routingVisited, setRoutingVisited] = useState(routing);
-  if (routing && !routingVisited) setRoutingVisited(true);
   useEffect(() => {
     if (typeof requestIdleCallback === 'function') {
       const id = requestIdleCallback(preloadProviderDialogs, { timeout: 4_000 });
@@ -3118,26 +3168,70 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
     next.delete(PROVIDER_SHARE_MANAGE_PARAM);
     setSearchParams(next, { replace: true });
   }, [searchParams, setSearchParams]);
+  // 智能路由详情深链(?tab=model-groups&route=<id>)：原子切到智能路由页并一次性摘除 route 参数（避免与 tab 切换竞态或残留空值）。
+  useEffect(() => {
+    if (!searchParams.has('route')) return;
+    const routeId = searchParams.get('route')?.trim() ?? '';
+    if (routeId) setRoutingRouteFocus({ routeId, at: Date.now() });
+    const next = new URLSearchParams(searchParams);
+    next.delete('route');
+    if (routeId && !routing) {
+      next.delete('section');
+      next.set('tab', 'model-groups');
+    }
+    setSearchParams(next, { replace: true });
+  }, [searchParams, setSearchParams, routing]);
   // 分享来的供应商深链(?receivedShare=<shareId>，来自模型选择器底部「配置模型」)：等分享列表到了再消费
   // 并从 URL 摘除；这条分享已不在列表里(刚被撤销或退出)时只停在供应商页。设备互联断开或换账号时 main
   // 会先推一份空列表表示「暂时读不到」(providerShareStore 同一口径)，这时保留参数，等列表回来再选中；
   // 等待期间用户自己改选了别的，就放弃这次跳转，不在列表回来时把右栏切走。
   const selectionKey = `${selectedId ?? ''}\n${selectedShareId ?? ''}\n${selectedRemoteKey ?? ''}\n${selectedEngineKey ?? ''}`;
+  // 打开模型供应商页时，智能路由里有路由就先落在智能路由(2026-11-29 用户裁决)。只在这次打开没指名要看什么时这样做：
+  // 带着连接、导入、分享、插件引擎等深链，或设置搜索指向本页的某一项，照旧去那里。在页面里来回切换不算打开。
+  // 路由配置已读到时首帧即按智能路由渲染（并同步 URL），还没读到时右栏先不露出排名第一的供应商，等读到再定；
+  // 等待期间用户已经在页面上点过或按过键，就不再替他换。
+  const [openOnRouting, setOpenOnRouting] = useState(() => !routing && Boolean(onRoutingChange)
+    && searchEntry?.tab !== 'providers'
+    && !PROVIDER_PAGE_TARGET_PARAMS.some((key) => searchParams.has(key)));
+  const {
+    config: openRoutingConfig,
+    loaded: openRoutingLoaded,
+    loadFailed: openRoutingFailed = false,
+  } = useModelGroups(openOnRouting);
+  const autoOpenRouting = openOnRouting && openRoutingLoaded && hasSmartRoutes(openRoutingConfig);
+  const awaitingOpenRouting = openOnRouting && !openRoutingLoaded && !openRoutingFailed;
+  const effectiveRouting = routing || autoOpenRouting;
+  const hideProviderSelection = effectiveRouting || awaitingOpenRouting;
+  // 进过一次智能路由就一直留着那一格(见右栏)；没进过时不加载它。
+  const [routingVisited, setRoutingVisited] = useState(effectiveRouting);
+  if (effectiveRouting && !routingVisited) setRoutingVisited(true);
+  // 准备默认落到智能路由时，趁读配置的空档先把智能路由模块预取回来，避免路由读完后再串行等分包。
+  useEffect(() => {
+    if (!openOnRouting && !routing) return;
+    void loadModelGroupsSection().catch(() => undefined);
+    void loadOtherModelSettings().catch(() => undefined);
+  }, [openOnRouting, routing]);
   // 从智能路由点某个供应商进来(2026-11-28 用户裁决)：右栏换成它的详情，上方给一个「返回智能路由」，回到路由页原来的位置
   // (那一格一直留着，打开的路由详情与滚动位置都在)。记下点进来时选中的是谁：之后用户自己在左栏换了别的，
   // 就不再是「从智能路由进来的那一页」，返回入口随之消失。
-  const routingReturn = useRoutingReturn(routing, selectionKey);
-  // 打开模型供应商页时，智能路由里有路由就先落在智能路由(2026-11-29 用户裁决)。只在这次打开没指名要看什么时这样做：
-  // 带着连接、导入、分享、插件引擎等深链，或设置搜索指向本页的某一项，照旧去那里。在页面里来回切换不算打开。
-  // 路由配置通常早已读到(任务页就在用)；还没读到就等读到再定，在此之前用户已经在页面上点过或按过键，就不再替他换。
-  const [openOnRouting, setOpenOnRouting] = useState(() => !routing && searchEntry?.tab !== 'providers'
-    && !PROVIDER_PAGE_TARGET_PARAMS.some((key) => searchParams.has(key)));
-  const { config: openRoutingConfig, loaded: openRoutingLoaded } = useModelGroups(openOnRouting);
+  const routingReturn = useRoutingReturn(effectiveRouting, selectionKey);
+  const openRoutingRequestedRef = useRef(false);
   useEffect(() => {
-    if (!openOnRouting || !openRoutingLoaded) return;
+    if (!openOnRouting) return;
+    if (routing || openRoutingFailed) {
+      setOpenOnRouting(false);
+      return;
+    }
+    if (!openRoutingLoaded) return;
+    if (hasSmartRoutes(openRoutingConfig)) {
+      if (!openRoutingRequestedRef.current) {
+        openRoutingRequestedRef.current = true;
+        onRoutingChange?.(true);
+      }
+      return;
+    }
     setOpenOnRouting(false);
-    if (!routing && hasSmartRoutes(openRoutingConfig)) onRoutingChange?.(true);
-  }, [openOnRouting, openRoutingLoaded, openRoutingConfig, routing, onRoutingChange]);
+  }, [openOnRouting, openRoutingLoaded, openRoutingFailed, openRoutingConfig, routing, onRoutingChange]);
   const userActedOnOpen = useCallback(() => setOpenOnRouting(false), []);
   const routingReturnShown = routingReturn.shown;
   const endRoutingReturn = routingReturn.end;
@@ -3830,7 +3924,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
       renderItem={(provider, index) => (
         <ListRow
           provider={provider}
-          selected={!routing && !otherDeviceSelected && !cindySigninActive && (effectiveSelected?.id === provider.id || localDuplicates.get(effectiveSelected?.id ?? '') === provider.id)}
+          selected={!hideProviderSelection && !otherDeviceSelected && !cindySigninActive && (effectiveSelected?.id === provider.id || localDuplicates.get(effectiveSelected?.id ?? '') === provider.id)}
           reconnectRequired={
             (provider.id === 'openai' && openaiReconnectRequired) ||
             provider.openAiAccount?.reconnectRequired === true
@@ -3857,7 +3951,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const renderRemoteProviderRows = (entries: readonly OwnRemoteProvider[]) => (
     <OwnRemoteProviderRows
       entries={entries}
-      selectedKey={routing ? null : selectedRemote?.key ?? null}
+      selectedKey={hideProviderSelection ? null : selectedRemote?.key ?? null}
       onSelect={key => {
         setFocusedModel(null);
         selectRemote(key);
@@ -3868,7 +3962,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const renderEngineRows = (engines: readonly PluginEngineView[]) => (
     <PluginEngineProviderRows
       engines={engines}
-      selectedKey={routing ? null : selectedEngine?.key ?? null}
+      selectedKey={hideProviderSelection ? null : selectedEngine?.key ?? null}
       onSelect={key => {
         setFocusedModel(null);
         selectEngine(key);
@@ -3879,7 +3973,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
   const renderRemoteEngineRows = (entries: readonly OwnRemotePluginEngine[]) => (
     <OwnRemotePluginEngineRows
       entries={entries}
-      selectedKey={routing ? null : selectedRemoteEngine?.key ?? null}
+      selectedKey={hideProviderSelection ? null : selectedRemoteEngine?.key ?? null}
       onSelect={key => {
         setFocusedModel(null);
         selectEngine(key);
@@ -3926,8 +4020,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
 
   return (
     <SubscriptionPoolViewCache.Provider value={subscriptionPoolViews}>
-    <div className="flex h-full min-h-0 flex-col gap-6" onPointerDownCapture={openOnRouting ? userActedOnOpen : undefined}
-      onKeyDownCapture={openOnRouting ? userActedOnOpen : undefined}>
+    <div className="flex h-full min-h-0 flex-col gap-6" onPointerDownCapture={awaitingOpenRouting ? userActedOnOpen : undefined}
+      onKeyDownCapture={awaitingOpenRouting ? userActedOnOpen : undefined}>
       {shareManagePage}
       {/* Preserve both scroll panes and their filters while their subscriptions are paused. */}
       <Activity mode={shareManagePage ? 'hidden' : 'visible'}>
@@ -3956,27 +4050,26 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             className="flex w-[224px] shrink-0 flex-col border-r"
             style={{ borderColor: 'var(--settings-theme-card-border)' }}
           >
+            {/* 智能路由是左栏的固定顶栏：与右栏头部同高（box-content 让下边线落在头部之下而不是之内），
+                两栏的分隔线连成一条，列表滚动时也不跟着走。 */}
             <div
-              data-testid="provider-list-scroll"
-              className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2"
-              // 点左栏里的一个供应商时，右栏从智能路由回到供应商。展开/收起分组、行上的菜单、检测到的本机 CLI
-              // (它打开添加向导)不算选中供应商，留在智能路由。
-              onClickCapture={(event) => {
-                if (routing && !(event.target as HTMLElement).closest(
-                  '[data-provider-routing-entry],[aria-expanded],[aria-haspopup],[data-provider-suggestion]',
-                )) onRoutingChange?.(false);
-              }}
+              data-testid="provider-routing-bar"
+              className={cn('box-content flex shrink-0 items-center border-b px-2', PROVIDER_PANE_HEADER_HEIGHT)}
+              style={{ borderColor: 'var(--settings-theme-card-border)' }}
             >
               <button
                 data-provider-routing-entry
                 data-settings-search-action="Open smart routing inside the model providers page"
                 type="button"
                 // 只在选中时标 current：没选中时它不是「供应商列表里的一行」，不带这个属性。
-                aria-current={routing ? 'true' : undefined}
-                onClick={() => onRoutingChange?.(true)}
+                aria-current={effectiveRouting ? 'true' : undefined}
+                onClick={() => {
+                  setOpenOnRouting(false);
+                  onRoutingChange?.(true);
+                }}
                 className={cn(
                   'flex w-full shrink-0 items-center gap-2.5 rounded-lg py-2 pl-3 pr-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--focus-ring-soft)]',
-                  routing ? 'bg-[var(--settings-menu-bg-selected)]' : 'hover:bg-[var(--settings-menu-bg-hover)]',
+                  effectiveRouting ? 'bg-[var(--settings-menu-bg-selected)]' : 'hover:bg-[var(--settings-menu-bg-hover)]',
                 )}
               >
                 <span
@@ -3993,10 +4086,24 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                   {t('modelGroups.title')}
                 </span>
               </button>
-              <div aria-hidden className="mx-2.5 my-1.5 h-px shrink-0 bg-[var(--settings-theme-card-border)]" />
+            </div>
+            <div
+              data-testid="provider-list-scroll"
+              className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto p-2"
+              // 点左栏里的一个供应商时，右栏从智能路由回到供应商。展开/收起分组、行上的菜单、检测到的本机 CLI
+              // (它打开添加向导)不算选中供应商，留在智能路由。
+              onClickCapture={(event) => {
+                if ((effectiveRouting || openOnRouting) && !(event.target as HTMLElement).closest(
+                  '[aria-expanded],[aria-haspopup],[data-provider-suggestion]',
+                )) {
+                  setOpenOnRouting(false);
+                  onRoutingChange?.(false);
+                }
+              }}
+            >
               {showCindySignin && (
                 <CindySigninRow
-                  selected={!routing && cindySigninActive && !otherDeviceSelected}
+                  selected={!hideProviderSelection && cindySigninActive && !otherDeviceSelected}
                   onSelect={() => {
                     selectProvider(CINDY_SIGNIN_ID);
                   }}
@@ -4038,7 +4145,7 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               )}
               {/* 分享给我的供应商(受邀者)：单独成组，没有分享时不显示。 */}
               <ProviderShareReceivedRailGroup
-                selectedShareId={routing ? null : selectedShare?.shareId ?? null}
+                selectedShareId={hideProviderSelection ? null : selectedShare?.shareId ?? null}
                 hiddenShareIds={groupedShareIds}
                 onSelect={(shareId) => {
                   setFocusedModel(null);
@@ -4076,13 +4183,15 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
               <Button data-setting-id={providersSettings.addProvider.id}
                 variant="secondary"
                 size="lg"
+                compact
                 ref={addProviderButtonRef}
                 type="button"
                 onClick={() => setWizard({})}
-                className="w-full"
+                title={t(providersSettings.addProvider.titleKey)}
+                className="w-full min-w-0"
               >
                 <Plus size={15} />
-                {t(providersSettings.addProvider.titleKey)}
+                <span className="min-w-0 truncate">{t(providersSettings.addProvider.titleKey)}</span>
               </Button>
               <ProviderImportFileButton
                 key={`${dataOwnerId}:${ownerGeneration}`}
@@ -4097,16 +4206,25 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
           {/* 智能路由与供应商详情各自一格，进过一次就留着(隐藏时不显示、效果暂停)：来回切换不重建，
               路由页里打开的详情、草稿、试一下的结果、展开的「最近的选择」都还在(2026-11-26 用户反馈)。 */}
           {routingVisited && (
-            <Activity mode={routing ? 'visible' : 'hidden'}>
+            <Activity mode={effectiveRouting ? 'visible' : 'hidden'}>
               <div ref={routingPaneRef} id="settings-panel-model-groups" data-testid="provider-routing-pane" className="min-h-0 min-w-0 flex-1 overflow-y-auto px-5 py-5">
                 <Suspense fallback={<div role="status" className="py-1 text-13 leading-[1.5] text-[var(--text-secondary)]">{t('ccAgent.common.loading')}</div>}>
                   {/* 滚动的是这一格：进出某条路由的详情时，回到列表要落在原来的位置。 */}
-                  <ModelGroupsSection scrollRef={routingPaneRef} focusProvider={routingFocus} providerOpener={providerOpener} />
+                  <ModelGroupsSection scrollRef={routingPaneRef} focusProvider={routingFocus} focusRoute={routingRouteFocus} providerOpener={providerOpener} />
                 </Suspense>
               </div>
             </Activity>
           )}
-          <Activity mode={routing ? 'hidden' : 'visible'}>
+          {awaitingOpenRouting && (
+            <div
+              role="status"
+              data-testid="provider-routing-loading"
+              className="min-h-0 min-w-0 flex-1 px-5 py-5 text-13 leading-[1.5] text-[var(--text-secondary)]"
+            >
+              {t('ccAgent.common.loading')}
+            </div>
+          )}
+          <Activity mode={hideProviderSelection ? 'hidden' : 'visible'}>
           <div
             key={
               selectedShare || retryCatalogShareId
@@ -4219,7 +4337,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                 />
               </div>
             ) : effectiveSelected ? (
-              renderDetailHeader(
+              <ProviderTaskCatalogContext.Provider value={currentProviders}>
+              {renderDetailHeader(
                 effectiveSelected,
                 <>
                   {selectedAccountConnections.length > 1 && (
@@ -4504,7 +4623,8 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
                     <LlamaCppProviderDetail onChanged={refetch} />
                   )}
                 </>,
-              )
+              )}
+              </ProviderTaskCatalogContext.Provider>
             ) : (
               <div
                 className="flex flex-1 items-center justify-center px-8 text-center text-13"
@@ -4548,6 +4668,14 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             if (reason !== 'connection-failed') toast.error(t('settings.providers.custom.nameSearchUnavailable'));
           } : undefined}
           showOfficialModelPlugins
+          onOpenPluginPage={(ghostInstanceId) => {
+            setWizard(null);
+            navigate(
+              ghostInstanceId
+                ? `/settings?tab=ghosts&ghost=${encodeURIComponent(ghostInstanceId)}`
+                : '/settings?tab=ghosts',
+            );
+          }}
           onOpenCustomForm={() => {
             setWizard(null);
             setDialog({ mode: 'create' });
@@ -4558,7 +4686,11 @@ export function ProvidersSection({ routing = false, onRoutingChange }: {
             setWizard(current => current === wizard ? null : current);
             // 只清理本次搜索挂起的草稿；刷新期间用户可以打开另一个编辑框。
             setDialog(current => current?.mode === 'create' && current === dialog ? null : current);
-            if (providerId) selectProvider(providerId);
+            if (providerId) {
+              const engineKey = pluginEngineKeyFromProviderId(providerId);
+              if (engineKey) selectEngine(engineKey);
+              else selectProvider(providerId);
+            }
             await refetch();
           }}
         />

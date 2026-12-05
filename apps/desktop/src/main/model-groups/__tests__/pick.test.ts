@@ -20,14 +20,19 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
+  DEFAULT_MODEL_GROUP_EFFORT,
+  expandMergedSources,
   modelGroupAutoSwitchFor,
   modelGroupAutoSwitchOn,
+  modelGroupCandidateEffort,
   modelGroupCandidateKey,
   modelGroupResolveResultForRemote,
   modelGroupResolveResultFromRemote,
+  modelGroupRouteEffort,
   modelGroupsConfigForRemote,
   modelGroupUniformEffort,
   normalizeModelGroupsConfig,
+  resolveModelGroupCandidateEffort,
   sanitizeModelGroupSelection,
   type ModelGroupRoute,
   type ModelGroupResolveResult,
@@ -38,6 +43,7 @@ import {
 import { pickModelGroupCandidate, type ModelGroupCandidateFacts } from '../pick.js';
 import { createModelGroupResolver, MODEL_GROUP_REMOTE_WAIT_MS, modelGroupQuotaKey } from '../resolver.js';
 import { createSshModelGroupSupport } from '../sshFilter.js';
+import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 
 const NOW = Date.UTC(2026, 10, 11, 4);
 const HOUR = 3_600_000;
@@ -275,6 +281,128 @@ describe('createModelGroupResolver', () => {
     expect(resolved.trace[0]).toMatchObject({ state: 'skipped', why: 'unavailable' });
   });
 
+  // 回归（2026-12-04）：ACP 插件引擎在冷启动/远端/多账号场景下 reportedModelDetails 为空时，
+  // 此前把 acceptsImage 写死为 false，导致带图轮次误将 Gemini 4 Neon · Antigravity 强切到其他来源。
+  it.each([
+    {
+      label: 'known vision model without live details stays on ACP on image turn',
+      modelId: 'gemini-4-neon',
+      reported: undefined,
+      expectedAcceptsImage: true,
+      expectedTurnAction: 'keep' as const,
+      expectedImageExceptionProvider: 'acp-plugin:agy-acp:agy',
+    },
+    {
+      label: 'known no-vision model without live details switches to vision source on image turn',
+      modelId: 'deepseek-v4-pro',
+      reported: undefined,
+      expectedAcceptsImage: false,
+      expectedTurnAction: 'switch' as const,
+      expectedImageExceptionProvider: 'anthropic',
+    },
+    {
+      label: 'unknown model without live details is unknown (not forced off on image turn, yields to vision exception)',
+      modelId: 'custom-acp-model',
+      reported: undefined,
+      expectedAcceptsImage: undefined,
+      expectedTurnAction: 'keep' as const,
+      expectedImageExceptionProvider: 'anthropic',
+    },
+    {
+      label: 'live reported imageInput=false overrides known vision model name',
+      modelId: 'gemini-4-neon',
+      reported: [{ modelId: 'gemini-4-neon', imageInput: false }],
+      expectedAcceptsImage: false,
+      expectedTurnAction: 'switch' as const,
+      expectedImageExceptionProvider: 'anthropic',
+    },
+    {
+      label: 'live reported imageInput=true overrides unknown model name',
+      modelId: 'custom-acp-model',
+      reported: [{ modelId: 'custom-acp-model', imageInput: true }],
+      expectedAcceptsImage: true,
+      expectedTurnAction: 'keep' as const,
+      expectedImageExceptionProvider: 'acp-plugin:agy-acp:agy',
+    },
+  ])(
+    'resolves ACP acceptsImage from live reported details then model-name inference ($label)',
+    async ({ modelId, reported, expectedAcceptsImage, expectedTurnAction, expectedImageExceptionProvider }) => {
+      const AGY = 'acp-plugin:agy-acp:agy';
+      const expertRoute: ModelGroupRoute = {
+        id: 'expert',
+        name: '专家',
+        strategy: 'order',
+        candidates: [
+          { agentKind: 'acp', providerId: AGY, model: modelId },
+          { agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-5-5' },
+        ],
+        exceptions: [{ when: { type: 'image' }, use: 'vision' }],
+      };
+      const groups: ModelGroupsConfig = { routes: [expertRoute] };
+      const resolver = createModelGroupResolver({
+        config: () => groups,
+        views: async () => [
+          {
+            id: 'anthropic',
+            name: 'Anthropic',
+            connected: true,
+            agents: ['claude-code'],
+            routing: { 'claude-code': { enabled: true } },
+            models: { 'claude-code': [{ id: 'claude-opus-5-5', name: 'Opus 5.5', supportsImageInput: true }] },
+          } as unknown as ProviderView,
+        ],
+        agents: () => ['claude-code'],
+        harnessInstalled: async () => true,
+        quotaWindows: async () => new Map(),
+        pluginEngines: () => [
+          {
+            key: 'agy-acp:agy',
+            providerId: AGY,
+            ghostId: 'agy-acp',
+            harnessId: 'agy',
+            name: 'Antigravity',
+            availability: { state: 'available' },
+            models: [{ id: modelId, displayName: modelId, efforts: ['high'] }],
+            ...(reported ? { reportedModelDetails: reported } : {}),
+            permissionModes: [{ id: 'default' }],
+            defaultPermissionMode: 'default',
+          } as never,
+        ],
+        scope: () => 'owner',
+        now: () => NOW,
+      });
+
+      const facts = await resolver.candidateFacts(expertRoute);
+      expect(facts[0]?.acceptsImage).toBe(expectedAcceptsImage);
+
+      const resolvedWithImage = await resolver.resolve({
+        selection: { type: 'route', id: 'expert' },
+        context: { hasImages: true },
+      });
+      expect(resolvedWithImage).toMatchObject({
+        outcome: 'routed',
+        route: { providerId: expectedImageExceptionProvider },
+      });
+
+      const pickedKey = modelGroupCandidateKey({ agentKind: 'acp', providerId: AGY, model: modelId });
+      const turnDecision = await evaluateModelGroupBeforeSend(
+        {
+          readBinding: () => ({ selection: { type: 'route', id: 'expert' }, pickedKey, at: NOW }),
+          config: () => groups,
+          candidateFacts: (r, ctx, opts) => resolver.candidateFacts(r, ctx, opts),
+          now: () => NOW,
+        },
+        'sess-1',
+        { source: 'desktop', agentKind: 'acp', providerId: AGY, model: modelId },
+        { hasImages: true },
+      );
+      expect(turnDecision.action).toBe(expectedTurnAction);
+      if (expectedTurnAction === 'switch') {
+        expect(turnDecision).toMatchObject({ cause: 'image-input', target: { providerId: 'anthropic', model: 'claude-opus-5-5' } });
+      }
+    },
+  );
+
   it('advances rotation only after adoption, not on cancelled picks or previews (#10240)', async () => {
     const resolver = make();
     const selection = { type: 'route', id: 'r1' } as const;
@@ -403,12 +531,12 @@ describe('createModelGroupResolver', () => {
     expect(result.outcome === 'routed' ? result.exceptions : null).toEqual(providerId === 'b' ? [{ type: 'hours', viaRouteName: '省着用' }] : undefined);
   });
 
-  /** 模型只支持 low / high。 */
+  /** 模型只支持 low / high。2026-12-03 起自定义路由必有唯一目标强度（默认 medium），落到候选模型按跨厂商就近钳位。 */
   it.each([
     ['the route\'s own effort', 20, 'high', undefined, 'high'],
-    ['nothing when the picked model does not support it', 20, 'xhigh', undefined, undefined],
+    ['clamped nearest tier when the route effort exceeds target model max', 20, 'xhigh', undefined, 'high'],
     ['the effort of the route an hours exception switched to', 14, 'high', 'low', 'low'],
-    ['no effort when the switched-to route has none', 14, 'high', undefined, undefined],
+    ['default medium clamped to target model when switched-to route omits effort', 14, 'high', undefined, 'low'],
   ] as const)('applies %s', async (_name, hour, ownEffort, otherEffort, expected) => {
     const groups = hoursConfig(toR2(9, 18));
     groups.routes[0] = { ...groups.routes[0], effort: ownEffort };
@@ -418,15 +546,19 @@ describe('createModelGroupResolver', () => {
     expect(result.outcome === 'routed' ? result.route.effort : 'unrouted').toBe(expected);
   });
 
-  // 2026-11-29 用户裁决：每个来源可单独配推理强度，新任务还能只给这个任务调。生效顺序 任务 → 来源 → 路由，
-  // 取选中模型支持的第一档。最小失败输入：来源配了 low、路由是 high，旧代码只看路由给 high。tier: unit。
+  // 2026-12-04 用户裁决：自定义路由生效顺序为「任务级手动覆写（taskEffort: true）→ 来源单独设定（candidate.effort）→ 路由默认（route.effort / medium）」，
+  // 三级落到不支持该精确档位的目标模型时统一走跨厂商等价映射与就近钳位。
   /** 20 点不走时段例外，选中 a 的 claude(只支持 low / high)。 */
   it.each([
-    ['the source effort over the route', 'high', 'low', undefined, 'low'],
-    ['the route when the source effort is unsupported', 'high', 'xhigh', undefined, 'high'],
-    ['the task effort over source and route', 'low', 'low', { effort: 'high', taskEffort: true }, 'high'],
-    ['the source when the task effort is unsupported', 'high', 'low', { effort: 'xhigh', taskEffort: true }, 'low'],
-    ['no task effort without the task flag', undefined, undefined, { effort: 'high' }, undefined],
+    ['source effort over route effort', 'high', 'low', undefined, 'low'],
+    ['clamped source effort when source exceeds target model max', 'low', 'xhigh', undefined, 'high'],
+    ['route effort when source omits effort', 'high', undefined, undefined, 'high'],
+    ['source effort when unnormalized route omits effort', undefined, 'high', undefined, 'high'],
+    ['the task effort over both source effort and route effort', 'low', 'low', { effort: 'high', taskEffort: true }, 'high'],
+    ['the task effort overriding higher source effort downwards', 'high', 'high', { effort: 'low', taskEffort: true }, 'low'],
+    ['nearest supported tier when the task effort exceeds target model max', 'high', 'low', { effort: 'xhigh', taskEffort: true }, 'high'],
+    ['nearest supported tier when the task effort is below target model min', 'high', 'high', { effort: 'minimal', taskEffort: true }, 'low'],
+    ['route default instead of unflagged context effort', undefined, undefined, { effort: 'high' }, 'low'],
   ] as const)('prefers %s', async (_name, routeEffort, sourceEffort, context, expected) => {
     const groups = hoursConfig(toR2(9, 18));
     const own = groups.routes[0]!;
@@ -443,32 +575,135 @@ describe('createModelGroupResolver', () => {
     expect(result.outcome === 'routed' ? result.route.effort : 'unrouted').toBe(expected);
   });
 
-  // 按钮与说明只在所有开着的来源想用同一档时写一档；来源之间不同时不写，免得写「高」却按「低」跑。
+  // 2026-12-02 / 2026-12-04 回归：自定义路由的目标档位（含来源单独配置）与任务手动档位（taskEffort: true）切到不同档位集合模型时：
+  // 1) xhigh 在仅支持 [low, medium, high, max] 的模型上就近等价为 max；
+  // 2) max 在仅支持 [low, medium, high, xhigh] 的模型上就近等价为 xhigh；
+  // 3) 目标模型不支持任何思考强度（efforts: []）时返回 undefined；
+  // 4) 合并供应商展开路由（带 parent）不强制默认 medium，仍沿用用户在模型行上所选的 context.effort；
+  // 5) 自定义路由引用合并供应商（candidate.merged）并单独设了 effort 时，展开后的真实成员保留该行 effort，且 taskEffort 仍可覆盖。
+  it('clamps route, source, and task effort across vendor equivalents, propagates merged row effort, and keeps merged routes unforced', () => {
+    const baseRoute = { effort: 'low' };
+    const baseCandidate = { effort: 'low' };
+    expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, ['low', 'medium', 'high', 'max'], { effort: 'xhigh', taskEffort: true })).toBe('max');
+    expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, ['low', 'medium', 'high', 'xhigh'], { effort: 'max', taskEffort: true })).toBe('xhigh');
+    expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, ['low', 'high'], { effort: 'medium', taskEffort: true })).toBe('low');
+    expect(resolveModelGroupCandidateEffort(baseRoute, baseCandidate, [], { effort: 'xhigh', taskEffort: true })).toBeUndefined();
+    expect(resolveModelGroupCandidateEffort({ effort: 'low' }, { effort: 'xhigh' }, ['low', 'medium', 'high', 'max'])).toBe('max');
+    expect(resolveModelGroupCandidateEffort({ effort: 'high' }, { effort: 'low' }, ['low', 'medium', 'high', 'max'])).toBe('low');
+    expect(resolveModelGroupCandidateEffort({ effort: 'xhigh' }, {}, ['low', 'medium', 'high', 'max'])).toBe('max');
+    expect(resolveModelGroupCandidateEffort({ effort: 'max' }, {}, ['low', 'medium', 'high', 'xhigh'])).toBe('xhigh');
+    expect(resolveModelGroupCandidateEffort({ effort: 'xhigh' }, {}, [])).toBeUndefined();
+    // 未知档位不静默升到最高档，回落路由默认 medium；极端已知档（minimal/ultra）按 5 档边界收拢。
+    expect(resolveModelGroupCandidateEffort({ effort: 'bogus' }, {}, ['low', 'medium', 'high', 'max'])).toBe('medium');
+    expect(resolveModelGroupCandidateEffort({ effort: 'high' }, { effort: 'bogus' }, ['low', 'medium', 'high', 'max'])).toBe('high');
+    expect(resolveModelGroupCandidateEffort({ effort: 'high' }, {}, ['low', 'medium', 'high', 'max'], { effort: 'bogus', taskEffort: true })).toBe('high');
+    expect(resolveModelGroupCandidateEffort({ effort: 'ultra' }, {}, ['low', 'medium', 'high', 'xhigh'])).toBe('xhigh');
+    expect(resolveModelGroupCandidateEffort({ effort: 'minimal' }, {}, ['low', 'medium', 'high'])).toBe('low');
+    const expanded = { parent: { id: 'auto:openai', name: 'OpenAI' } };
+    expect(resolveModelGroupCandidateEffort(expanded, {}, ['low', 'medium', 'high'], { effort: 'high' })).toBe('high');
+    expect(resolveModelGroupCandidateEffort(expanded, {}, ['low', 'medium', 'high'])).toBeUndefined();
+
+    // 引用合并供应商的行自带 effort 时，expandMergedSources 必须带到展开成员上。
+    const mergedCustomRoute: ModelGroupRoute = {
+      id: 'custom-merged',
+      name: 'Expert',
+      strategy: 'order',
+      effort: 'medium',
+      candidates: [{
+        agentKind: 'cc',
+        providerId: 'a',
+        model: 'opus',
+        effort: 'max',
+        merged: { id: 'auto:anthropic', model: 'opus' },
+      }],
+    };
+    const mergedCfg: Pick<ModelGroupsConfig, 'routes' | 'sourceRoutes'> = {
+      sourceRoutes: [{ id: 'auto:anthropic', name: 'Anthropic', strategy: 'order', sources: [{ providerId: 'a' }, { providerId: 'b' }] }],
+      routes: [
+        mergedCustomRoute,
+        {
+          id: 'src:auto:anthropic|opus',
+          name: 'Opus',
+          strategy: 'order',
+          parent: { id: 'auto:anthropic', name: 'Anthropic', model: 'opus' },
+          candidates: [
+            { agentKind: 'cc', providerId: 'a', model: 'opus' },
+            { agentKind: 'cc', providerId: 'b', model: 'opus' },
+          ],
+        },
+      ],
+    };
+    const expandedCustom = expandMergedSources(mergedCustomRoute, mergedCfg);
+    expect(expandedCustom.candidates.map((item) => item.effort)).toEqual(['max', 'max']);
+    expect(modelGroupCandidateEffort(expandedCustom, expandedCustom.candidates[0]!)).toBe('max');
+    expect(resolveModelGroupCandidateEffort(expandedCustom, expandedCustom.candidates[0]!, ['low', 'medium', 'high', 'xhigh'])).toBe('xhigh');
+    expect(resolveModelGroupCandidateEffort(expandedCustom, expandedCustom.candidates[0]!, ['low', 'medium', 'high', 'max'], { effort: 'low', taskEffort: true })).toBe('low');
+  });
+
+  // 路由默认强度（modelGroupRouteEffort）始终确定；统一展示强度（modelGroupUniformEffort）仅在全部启用来源一致时返回该档，混合时返回 null。
   it.each([
-    ['route only', 'high', [undefined, undefined], 'high'],
-    ['a source differs', 'high', ['low', undefined], null],
-    ['every source agrees', undefined, ['low', 'low'], 'low'],
-    ['the differing source is off', 'high', ['low!', undefined], 'high'],
-  ] as const)('writes one effort for a route when %s', (_name, routeEffort, sources, expected) => {
-    expect(modelGroupUniformEffort({
+    ['route only', 'high', [undefined, undefined], undefined, 'high', 'high'],
+    ['mixed per-source override', 'high', ['low', undefined], undefined, 'high', null],
+    ['all enabled sources override to same effort', 'high', ['xhigh', 'xhigh'], undefined, 'high', 'xhigh'],
+    ['disabled differing source ignored for uniform check', 'high', ['low!', undefined], undefined, 'high', 'high'],
+    ['legacy uniform candidates when route omits effort', undefined, ['low', 'low'], undefined, 'low', 'low'],
+    ['legacy differing candidates when route omits effort', undefined, ['low', 'high'], undefined, DEFAULT_MODEL_GROUP_EFFORT, null],
+    ['skips disabled legacy candidate and falls back to default medium', undefined, ['low!', undefined], undefined, DEFAULT_MODEL_GROUP_EFFORT, DEFAULT_MODEL_GROUP_EFFORT],
+    ['expanded merged provider route without effort returns null', undefined, [undefined], { id: 'auto:openai', name: 'OpenAI' }, null, null],
+  ] as const)('resolves route & uniform effort when %s', (_name, routeEffort, sources, parent, expectedRoute, expectedUniform) => {
+    const candidateRoute = {
       ...(routeEffort ? { effort: routeEffort } : {}),
+      ...(parent ? { parent } : {}),
       candidates: sources.map((effort, i) => ({
         agentKind: 'codex' as const, providerId: `p${i}`, model: 'gpt',
         ...(effort ? { effort: effort.replace('!', '') } : {}),
         ...(effort?.endsWith('!') ? { off: true } : {}),
       })),
-    })).toBe(expected);
+    };
+    expect(modelGroupRouteEffort(candidateRoute)).toBe(expectedRoute);
+    expect(modelGroupUniformEffort(candidateRoute)).toBe(expectedUniform);
   });
 
-  // 保存、读盘、远程读取都过 normalizeModelGroupsConfig：旧白名单会把来源的推理强度悄悄丢掉。
-  it('keeps a source effort through normalisation', () => {
+  // 2026-12-04 归一：保存、读盘、远程读取经过 normalizeModelGroupsConfig 时，
+  // 1) 保留各来源上合法的独立 effort（清洗极端档与非法字符串）；
+  // 2) 未设路由强度的旧自定义路由在全部启用来源同档时沿用该档为路由默认，否则默认 medium；
+  // 3) 合并供应商展开路由（带 parent）不强制写入 default effort。
+  it('preserves sanitized per-source effort, migrates uniform legacy route effort, and defaults missing custom route effort', () => {
     const saved = normalizeModelGroupsConfig({
-      routes: [{ ...route('order'), candidates: [
-        { agentKind: 'cc', providerId: 'a', model: 'claude', effort: 'low' },
-        { agentKind: 'codex', providerId: 'b', model: 'gpt', effort: '' },
-      ] }],
+      routes: [
+        {
+          ...route('order'),
+          candidates: [
+            { agentKind: 'cc', providerId: 'a', model: 'claude', effort: 'ultra', off: true },
+            { agentKind: 'codex', providerId: 'b', model: 'gpt', effort: 'low' },
+            { agentKind: 'codex', providerId: 'api', model: 'gpt', effort: 'bogus' },
+          ],
+        },
+        {
+          id: 'r-uniform-legacy',
+          name: '一致旧配置',
+          strategy: 'order',
+          candidates: [
+            { agentKind: 'cc', providerId: 'a', model: 'claude', effort: 'high' },
+            { agentKind: 'codex', providerId: 'b', model: 'gpt', effort: 'high' },
+          ],
+        },
+        { id: 'r-default', name: '默认中档', strategy: 'order', candidates: [] },
+        {
+          id: 'src:auto:openai|gpt',
+          name: 'GPT',
+          strategy: 'order',
+          parent: { id: 'auto:openai', name: 'OpenAI' },
+          candidates: [{ agentKind: 'codex', providerId: 'a', model: 'gpt' }],
+        },
+      ],
     });
-    expect(saved.routes[0]!.candidates.map((candidate) => candidate.effort)).toEqual(['low', undefined]);
+    expect(saved.routes[0]!.effort).toBe(DEFAULT_MODEL_GROUP_EFFORT);
+    expect(saved.routes[0]!.candidates.map((candidate) => candidate.effort)).toEqual(['max', 'low', undefined]);
+    expect(saved.routes[1]!.effort).toBe('high');
+    expect(saved.routes[1]!.candidates.map((candidate) => candidate.effort)).toEqual(['high', 'high']);
+    expect(saved.routes[2]!.effort).toBe(DEFAULT_MODEL_GROUP_EFFORT);
+    expect(saved.routes[3]!.effort).toBeUndefined();
   });
 
   it('reads a config and a selection saved before modes were merged into routes', async () => {
@@ -519,7 +754,7 @@ describe('createModelGroupResolver', () => {
       { when: { type: 'image' }, use: 'vision' },
       { when: { type: 'hours', from: 22, to: 6 }, use: { type: 'route', routeId: 'r2' } },
     ]);
-    expect(saved.routes[1]).toEqual({ id: 'r2', name: '省着用', strategy: 'cheapest', candidates: [] });
+    expect(saved.routes[1]).toEqual({ id: 'r2', name: '省着用', strategy: 'cheapest', effort: 'medium', candidates: [] });
   });
 });
 
@@ -942,7 +1177,7 @@ it('resolves flattened per-account candidates with individual quotas without inv
     candidates: [
       { agentKind: 'codex', providerId: 'openai', accountId: 'default', model: 'gpt-6.2' },
       { agentKind: 'codex', providerId: 'openai', accountId: 'second', model: 'gpt-6.2' },
-      { agentKind: 'codex', providerId: 'byok-1', model: 'gpt-6.2' },
+      { agentKind: 'codex', providerId: 'byok-1', model: 'gpt-6.2', tier: 'secondary' },
     ],
   };
   const resolver = createModelGroupResolver({
@@ -977,7 +1212,7 @@ it('resolves flattened per-account candidates with individual quotas without inv
   expect(result.trace.map((entry) => [entry.accountId ?? null, entry.sourceName, entry.state, entry.why])).toEqual([
     ['default', 'OpenAI · first@example.com', 'skipped', 'limited'],
     ['second', 'OpenAI · second@example.com', 'picked', 'expiring'],
-    [null, 'OpenAI-Codex', 'standby', 'standby'],
+    [null, 'OpenAI-Codex', 'standby', 'secondaryReserve'],
   ]);
 });
 
@@ -1135,5 +1370,136 @@ describe('a source that refers to a combined provider', () => {
       candidates: [{ ...merged, via: { key: 'k', strategy: 'order', name: 'OpenAI' } }] }] });
     expect(saved.routes[0].candidates).toEqual([merged]);
     expect(modelGroupCandidateKey(merged)).not.toBe(modelGroupCandidateKey(plain('a')));
+  });
+});
+
+describe('flattened multi-account plugin engine candidates', () => {
+  // 2026-12-02 用户裁决（PR #14390）：拆平后的插件引擎多账号候选（agentKind: 'acp' + accountId）
+  // 各自读取对应账号的可用性、标签与独立配额，挑出余量更优的账号。Tier: unit。
+  it('resolves per-account availability, labels, and quotas for acp candidates with accountId', async () => {
+    const agyProviderId = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const agyRoute: ModelGroupRoute = {
+      id: 'auto:antigravity:gemini-4-neon',
+      name: 'Gemini 4 Neon',
+      strategy: 'headroom',
+      parent: { id: 'auto:antigravity', name: 'Antigravity' },
+      candidates: [
+        { agentKind: 'acp', providerId: agyProviderId, accountId: 'a1', model: 'gemini-4-neon' },
+        { agentKind: 'acp', providerId: agyProviderId, accountId: 'a2', model: 'gemini-4-neon' },
+        { agentKind: 'acp', providerId: agyProviderId, accountId: 'a3', model: 'gemini-4-neon' },
+      ],
+    };
+    const accountFacts: Record<string, { available: boolean; label: string; running: number }> = {
+      a1: { available: false, label: 'a1@example.test', running: 0 },
+      a2: { available: true, label: 'a2@example.test', running: 0 },
+      a3: { available: true, label: 'a3@example.test', running: 0 },
+    };
+    const resolver = createModelGroupResolver({
+      config: () => ({ routes: [agyRoute] }),
+      views: async () => [],
+      pluginEngines: () => [{
+        key: '_root__cindy-antigravity-acp:agy',
+        ghostId: '_root__cindy-antigravity-acp',
+        harnessId: 'agy',
+        providerId: agyProviderId,
+        name: 'Antigravity',
+        availability: { state: 'available' },
+        models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon', efforts: ['medium', 'high'] }],
+        permissionModes: [],
+        defaultPermissionMode: 'ask',
+        defaultModelAllowed: true,
+      }],
+      localAccount: (providerId, accountId, _model, agent) => {
+        expect(providerId).toBe(agyProviderId);
+        expect(agent).toBe('acp');
+        return accountFacts[accountId] ?? null;
+      },
+      agents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map([
+        [modelGroupQuotaKey(undefined, agyProviderId, 'a2'), [week(80, 100)]],
+        [modelGroupQuotaKey(undefined, agyProviderId, 'a3'), [
+          { ...week(20, 100), models: ['gemini-4-neon'] },
+          // #14336：不支持候选模型的用尽窗口不应淘汰有余量的账号。
+          { ...week(100, 100), models: ['claude-opus-5'] },
+        ]],
+      ]),
+      scope: () => 'owner',
+      now: () => NOW,
+    });
+    const resolved = await resolver.resolve({ selection: { type: 'route', id: agyRoute.id }, dryRun: true });
+    expect(resolved).toMatchObject({
+      outcome: 'routed',
+      route: { agentKind: 'acp', providerId: agyProviderId, accountId: 'a3', model: 'gemini-4-neon' },
+    });
+    expect(resolved.trace.map((entry) => ({ accountId: entry.accountId, sourceName: entry.sourceName, state: entry.state }))).toEqual([
+      { accountId: 'a1', sourceName: 'Antigravity · a1@example.test', state: 'skipped' },
+      { accountId: 'a2', sourceName: 'Antigravity · a2@example.test', state: 'standby' },
+      { accountId: 'a3', sourceName: 'Antigravity · a3@example.test', state: 'picked' },
+    ]);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：createModelGroupResolver 解析多账号供应商拆平候选时，若供应商仍带自动生成单账号名
+  //   ("OpenAI · sub1@huang.co")，trace 与 sourceName 剥掉旧邮箱，绝不输出重复或双邮箱；用户自定义名则保留。
+  // - Bug／规则依据：docs/product-rules/model-groups.md §3.5（2026-12-05 命名清洗规则）。
+  // - 现有覆盖缺口：此前用例中多账号池名称均为干净的 "OpenAI"，未覆盖带邮箱后缀的存量名称。
+  // - 最小失败输入：view.name="OpenAI · sub1@huang.co" 搭配 accountFact.label="dashhuang@gmail.com"。
+  // - tier：unit（内存 resolver 桩，无磁盘与网络）。
+  it('strips stale auto-generated single-account emails from flattened pool sourceName while preserving custom provider names', async () => {
+    const stalePool = {
+      id: 'openai-sub-12345678',
+      name: 'OpenAI · sub1@huang.co',
+      source: 'builtin',
+      connected: true,
+      agents: ['codex'],
+      routing: { codex: { enabled: true } },
+      subscriptionPool: 'openai',
+      subscriptionAccountPool: 'openai',
+      models: { codex: [{ id: 'gpt-6.2', name: 'GPT-6.2' }] },
+    } as unknown as ProviderView;
+    const customPool = {
+      id: 'openai-sub-custom01',
+      name: '工作池',
+      source: 'builtin',
+      customName: true,
+      connected: true,
+      agents: ['codex'],
+      routing: { codex: { enabled: true } },
+      subscriptionPool: 'openai',
+      subscriptionAccountPool: 'openai',
+      models: { codex: [{ id: 'gpt-6.2', name: 'GPT-6.2' }] },
+    } as unknown as ProviderView;
+    const flatRoute: ModelGroupRoute = {
+      id: 'r-stale-names',
+      name: 'GPT-6.2',
+      strategy: 'order',
+      candidates: [
+        { agentKind: 'codex', providerId: stalePool.id, accountId: 'a1', model: 'gpt-6.2' },
+        { agentKind: 'codex', providerId: stalePool.id, accountId: 'a2', model: 'gpt-6.2' },
+        { agentKind: 'codex', providerId: customPool.id, accountId: 'c1', model: 'gpt-6.2' },
+      ],
+    };
+    const resolver = createModelGroupResolver({
+      config: () => ({ version: 1, routes: [flatRoute] }),
+      views: async () => [stalePool, customPool],
+      agents: () => ['codex'],
+      harnessInstalled: async () => true,
+      quotaWindows: async () => new Map(),
+      localAccount: (_providerId, accountId) => ({
+        available: true,
+        label: accountId === 'a1' ? 'sub1@huang.co' : accountId === 'a2' ? 'dashhuang@gmail.com' : 'work@example.test',
+        running: 0,
+      }),
+      scope: () => 'owner',
+      now: () => NOW,
+    });
+    const resolved = await resolver.resolve({ selection: { type: 'route', id: flatRoute.id }, dryRun: true });
+    expect(resolved.outcome).toBe('routed');
+    expect(resolved.trace.map((entry) => entry.sourceName)).toEqual([
+      'OpenAI · sub1@huang.co',
+      'OpenAI · dashhuang@gmail.com',
+      '工作池 · work@example.test',
+    ]);
   });
 });

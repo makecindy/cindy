@@ -4,8 +4,9 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import userEvent from '@testing-library/user-event';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BUNDLED_CATALOG, buildUserProvider, unifiedModelEntries, type CustomProviderConfig, type ProviderPreset, type ModelRegistry } from '@cindy/model-providers';
-import { customProviderModelConfigFromCatalogModel } from '@/lib/customProviders';
+import { customProviderModelConfigFromCatalogModel, providerViewToCustomProviderConfig } from '@/lib/customProviders';
 
+import codexPackage from '../../../../../../../tools/codex-package/latest.json';
 import { ProviderConnectionDialog } from '../ProviderConnectionDialog';
 import { fetchProviderModels as fetchModelsThroughMain } from '../../../../main/maker-host/provider-model-fetch';
 
@@ -55,6 +56,60 @@ beforeEach(() => {
 });
 
 afterEach(cleanup);
+
+// #14714: changing the endpoint drops saved credentials but still needs the preset's manifest.
+it.each([
+  ['claude-code', undefined, 'https://new.example.test/v1'],
+  ['pi', 'https://old.example.test/v1/models?client_version=0.147.0', 'https://old.example.test/team/v1'],
+  ['codex', 'https://old.example.test/v1/models?client_version=0.147.0', 'https://new.example.test/v1'],
+] as const)('discovers the Sub2API manifest after editing the %s endpoint', async (agent, modelsUrl, newBase) => {
+  const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'sub2api')!;
+  vi.mocked(window.electronAPI.maker.listProviderPresets).mockResolvedValue({ presets: [preset] });
+  customProviderMocks.readCustomProviderKey.mockResolvedValue('old-test-key');
+  const transport = vi.fn<typeof fetch>(async url => {
+    const current = String(url) === `${newBase}/models?client_version=${codexPackage.version}`;
+    return new Response(JSON.stringify({ data: [{ id: current ? 'new-model' : 'old-model' }] }));
+  });
+  window.electronAPI.maker.fetchProviderModels = vi.fn(input => fetchModelsThroughMain(input, transport));
+  render(<ProviderConnectionDialog initial={{ id: 'edited-sub2api', name: 'Sub2API', runtimes: {
+    [agent]: { ...preset.runtimes[agent]!, modelsUrl, catalogPresetId: preset.id, baseUrl: 'https://old.example.test/v1' },
+  } }} focusAgent={agent} onClose={vi.fn()} onSaved={vi.fn()} />);
+  await waitForInitialDialogFocus();
+  fireEvent.change(screen.getByDisplayValue('https://old.example.test/v1'), { target: { value: newBase } });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.button' }));
+  await screen.findByRole('dialog', { name: 'settings.providers.custom.fetch.pickerTitle' });
+  expect(screen.getAllByText('new-model').length).toBeGreaterThan(0);
+  expect(transport).toHaveBeenCalledOnce();
+  expect(new Headers(transport.mock.calls[0][1]?.headers).has('authorization')).toBe(false);
+  expect(vi.mocked(window.electronAPI.maker.fetchProviderModels).mock.calls[0][0].savedProviderId).toBeUndefined();
+  for (const box of screen.getAllByRole('checkbox')) {
+    if (!(box as HTMLInputElement).checked) fireEvent.click(box);
+  }
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.fetch.confirm' }));
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+  await waitFor(() => expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledOnce());
+  const saved = customProviderMocks.updateCustomProvider.mock.calls[0][0].runtimes[agent];
+  expect(saved.baseUrl).toBe(newBase);
+  expect(saved.catalogPresetId).toBe('sub2api');
+  expect(saved.modelsUrl).toBeUndefined();
+});
+
+it.each([false, true])('preserves the saved Messages opt-in only on the original route (replace endpoint: %s)', async replaceEndpoint => {
+  const provider = buildUserProvider({ id: 'messages', name: 'Messages', auth: { method: 'none' },
+    runtimes: { 'claude-code': { baseUrl: 'http://127.0.0.1:4000', models: [{ id: 'chat', name: 'Chat' }], supportsDeferredTools: true } },
+  });
+  const initial = providerViewToCustomProviderConfig({ ...provider, connected: true });
+  render(<ProviderConnectionDialog initial={initial} onSaved={vi.fn()} onClose={vi.fn()} />);
+  await waitForInitialDialogFocus();
+  fireEvent.change(screen.getByDisplayValue('Messages'), { target: { value: 'Renamed' } });
+  if (replaceEndpoint) fireEvent.change(screen.getByDisplayValue('http://127.0.0.1:4000'), { target: { value: 'http://127.0.0.1:4001' } });
+  fireEvent.click(screen.getByRole('button', { name: 'settings.providers.custom.save' }));
+  await waitFor(() => expect(customProviderMocks.updateCustomProvider).toHaveBeenCalledOnce());
+  const [saved] = customProviderMocks.updateCustomProvider.mock.calls[0]!;
+  expect(saved.name).toBe('Renamed');
+  expect(saved.runtimes['claude-code'].baseUrl).toBe(replaceEndpoint ? 'http://127.0.0.1:4001' : 'http://127.0.0.1:4000');
+  expect(buildUserProvider(saved).routing['claude-code']?.supportsDeferredTools).toBe(replaceEndpoint ? undefined : true);
+});
 
 it('refreshes only the selected Token Rhythm runtime using that runtime stored key', async () => {
   const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'tokenrhythm')!;

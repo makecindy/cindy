@@ -1,5 +1,5 @@
 /**
- * Subagent tab discovery — "does this Pi task own a durable Subagent tab?".
+ * Subagent tab discovery — "does this task have viewable Subagent runs?".
  *
  * Historical Pi runs keep the manual entry available. A new or running run
  * registers the tab. Unchanged snapshots leave a manually closed tab alone.
@@ -70,7 +70,7 @@ export interface SubagentTabDiscoveryOptions {
   /** Idempotent tab registration. */
   readonly registerTab: () => Promise<void>;
   /**
-   * Called after every completed read with "this task has durable Pi runs".
+   * Called after every completed read with "this task has viewable Subagent runs".
    *
    * Supplying it keeps the local subscription running past registration, so the
    * caller sees the falling edge too. Omit it and this behaves exactly as it
@@ -108,7 +108,7 @@ export function startSubagentTabDiscovery(options: SubagentTabDiscoveryOptions):
 
   let disposed = false;
   let registered = false;
-  // Compare successful snapshots. A newly observed Pi run can already be
+  // Compare successful snapshots. A newly observed run can already be
   // terminal between notifications, especially on a polling Host.
   let observedRuns: Map<string, boolean> | undefined;
   /** Set once the remote Host's reply declared it forwards its change push. */
@@ -140,23 +140,17 @@ export function startSubagentTabDiscovery(options: SubagentTabDiscoveryOptions):
     }
     // `unsupported` is the honest answer from a device that has no durable
     // Subagent store; an empty list means this task simply has no children yet.
-    //
-    // The tab itself is Pi-only, and `SubagentsBody` drops every non-Pi row, so
-    // registering on "any run" opens a permanently empty tab for a task that
-    // switched to Pi but only has Claude Code / Codex history in the store. The
-    // remote read is already narrowed to Pi on the Main side; this is the local
-    // path catching up, filtered here so the IPC contract stays unchanged.
-    const piRuns = response.supported ? response.runs.filter((run) => run.provider === 'pi') : [];
-    onPresenceChange?.(piRuns.length > 0);
+    const runs = response.supported ? response.runs : [];
+    onPresenceChange?.(runs.length > 0);
     if (!response.supported) return;
     const previous = observedRuns;
-    const shouldRegister = piRuns.some((run) =>
+    const shouldRegister = runs.some((run) =>
       (run.status === 'running' && !previous?.get(run.id)) ||
       (previous !== undefined && !previous.has(run.id)),
     );
     if (shouldRegister) await registerTab();
     observedRuns ??= new Map();
-    for (const run of piRuns) observedRuns.set(run.id, run.status === 'running');
+    for (const run of runs) observedRuns.set(run.id, run.status === 'running');
     if (!shouldRegister || disposed) return;
     registered = true;
     // Without a presence consumer the first registration completes discovery.

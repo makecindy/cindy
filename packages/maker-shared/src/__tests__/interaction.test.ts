@@ -2,10 +2,13 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   askQuestionOptions,
   splitQuestionReferences,
+  answeredAsyncQuestionRequestId,
   asyncQuestionNeedsSupplement,
   asyncQuestionReplyDisplayText,
   formatAsyncQuestionReplyDisplay,
   formatAsyncQuestionSupplement,
+  placeAnsweredAsyncQuestionsAtReplies,
+  parseAsyncQuestionReplyWireText,
   withdrawnQuestionDraftText,
   buildAskQuestionProgressSummary,
   buildAskQuestionReviewPresentation,
@@ -37,6 +40,7 @@ import {
   pendingInteractionsBlockRemoteComposer,
   isFreeTextAskOptionLabel,
   normalizeAskQuestions,
+  parseRecommendedOptionLabel,
   normalizeIssueConfirm,
   permissionRiskSummary,
   permissionTitle,
@@ -58,6 +62,58 @@ it('restores the composer for collapsed questions while another approval still b
 });
 
 describe('interaction shared model', () => {
+  // P3-3: labels used to be rendered verbatim. Exercise the public display parser,
+  // including literal code and prose that must never turn into a recommendation. Tier: unit.
+  it.each<[string, string, boolean]>([
+    ['Recommended: Use SQLite', 'Use SQLite', true],
+    ['推薦：採用甲案', '採用甲案', true],
+    ['(Recommended) Phase 1 完整对齐（推荐）：域名迁移', 'Phase 1 完整对齐：域名迁移', true],
+    ['[推荐] 使用补丁', '使用补丁', true],
+    ['保留现状(推荐)', '保留现状', true],
+    ['保留現狀（推薦）', '保留現狀', true],
+    ['Keep — Recommended', 'Keep', true],
+    ['Use (Recommended: custom (local) mode)', 'Use (custom (local) mode)', true],
+    ['Missing (Recommended, close with `)`', 'Missing (Recommended, close with `)`', false],
+    ['Small[recommended]diff', 'Small diff', true],
+    ['Alt + 1..9（推荐，改动最小）', 'Alt + 1..9（改动最小）', true],
+    ['Patch (Recommended — minimal diff)', 'Patch (minimal diff)', true],
+    ['Use (Recommended, keep `a  (Recommended).ts`)', 'Use (keep `a  (Recommended).ts`)', true],
+    ['Keep `draft (Recommended).md` and `（推荐）`', 'Keep `draft (Recommended).md` and `（推荐）`', false],
+    ['``keep ` (Recommended)   intact`` [Recommended]', '``keep ` (Recommended)   intact``', true],
+    ['Recommended practices', 'Recommended practices', false],
+    ['recommended-config.json', 'recommended-config.json', false],
+    ['不推荐自动重启', '不推荐自动重启', false],
+    ['  [Recommended]  ', '  [Recommended]  ', true],
+    ['(not recommended)', '(not recommended)', false],
+  ])('projects %s to its display label', (raw, displayLabel, recommended) => {
+    expect(parseRecommendedOptionLabel(raw)).toEqual({ displayLabel, recommended });
+  });
+
+  it('honors an explicit recommendation on an otherwise literal option', () => {
+    const raw = ' Keep `(Recommended)` ';
+    const questions = normalizeAskQuestions([{ question: 'Keep?', options: [{ label: raw, recommended: true }] }]);
+    const [option] = questions[0].options!;
+    expect(parseRecommendedOptionLabel(option.label, option.recommended)).toEqual({
+      displayLabel: raw, recommended: true,
+    });
+    expect(formatAsyncQuestionSupplement(questions, { 'Keep?': raw })).toBe(`> Keep?\n\n${raw}`);
+  });
+
+  // P3-3: a literal JSON answer in single-select history must not be decoded and
+  // mistaken for a selected recommendation. Keep support for choice + note. Tier: unit.
+  it('distinguishes a JSON label and typed JSON from an encoded choice with a note', () => {
+    const label = '["1"] (Recommended)';
+    const jsonLabel = '["2"]';
+    const question = { question: 'Choose?', options: [{ label }, { label: jsonLabel }] };
+    const items = (answer: string) => classifyAskUserCard({
+      questions: [question], answers: { 'Choose?': answer },
+    }).items[0].answerItems;
+    expect(items(jsonLabel)).toEqual([jsonLabel]);
+    const custom = JSON.stringify([label]);
+    expect(items(custom)).toEqual([custom]);
+    expect(items(JSON.stringify([label, custom]))).toEqual([label, custom]);
+  });
+
   // Unit regression: existing question presentation tests only covered prose.
   // Bug: review questions hid the only way to open their evidence.
   // exercise the shared presentation entry, including punctuation and unsafe links.
@@ -145,6 +201,14 @@ describe('interaction shared model', () => {
       .toBe('> Q?\n\nA');
     const unreadable = '<send_user_message_question_reply>\nnot a reply list\n</send_user_message_question_reply>';
     expect(asyncQuestionReplyDisplayText(unreadable)).toBe(unreadable);
+    expect(parseAsyncQuestionReplyWireText(unreadable)).toBeNull();
+    expect(parseAsyncQuestionReplyWireText('> Q?\n\nA')).toBeNull();
+    expect(parseAsyncQuestionReplyWireText(formatAsyncQuestionSupplement([question], answers)))
+      .toEqual({ displayText: '> Install?\n> Now?\n\nYes', hasAuthoredAnswer: true, isNativeFormat: true });
+    expect(parseAsyncQuestionReplyWireText(formatAsyncQuestionSupplement([question], answers, { late: true })))
+      .toEqual({ displayText: '> Install?\n> Now?\n\nYes', hasAuthoredAnswer: true, isNativeFormat: true });
+    expect(parseAsyncQuestionReplyWireText(formatAsyncQuestionSupplement([{ question: 'Q?' }], { 'Q?': 'A' }, { late: true })))
+      .toEqual({ displayText: '> Q?\n\nA', hasAuthoredAnswer: true, isNativeFormat: false });
   });
 
   // Issue #13109: pure-image async answers carry no answer text yet must still quote the question.
@@ -159,6 +223,10 @@ describe('interaction shared model', () => {
     expect(nativePure).toContain('"answer":""');
     expect(nativePure).toContain('<cindy_question_context>');
     expect(asyncQuestionReplyDisplayText(nativePure)).toBe('> Which layout looks right?');
+    expect(parseAsyncQuestionReplyWireText(nativePure))
+      .toEqual({ displayText: '> Which layout looks right?', hasAuthoredAnswer: false, isNativeFormat: true });
+    expect(parseAsyncQuestionReplyWireText(formatAsyncQuestionSupplement([plain], {}, { late: true, hasAttachments: true })))
+      .toEqual({ displayText: '> Which layout looks right?', hasAuthoredAnswer: false, isNativeFormat: false });
   });
 
   it('never supplements an accepted native answer', async () => {
@@ -879,6 +947,17 @@ describe('interaction shared model', () => {
     expect(pendingInteractionsBlockRemoteComposer([feedback,
       { request: { kind: 'permission', requestId: 'p1' } },
     ])).toBe(true);
+
+    // Remote file-grant confirmation is resolvable only when opted in, and never locks older clients' composer.
+    const remoteGrant = { request: { kind: 'ghost_grant_confirm', requestId: 'ghost-grant-1', remoteConfirmSupported: true } };
+    const legacyGrant = { request: { kind: 'ghost_grant_confirm', requestId: 'desktop-confirm-1' } };
+    expect(remoteInteractionHandling(remoteGrant)).toBe('resolvable');
+    expect(remoteInteractionHandling(legacyGrant)).toBe('desktop-only');
+    expect(interactionBlocksRemoteComposer(remoteGrant)).toBe(false);
+    expect(pendingInteractionsBlockRemoteComposer([remoteGrant])).toBe(false);
+    expect(pendingInteractionsBlockRemoteComposer([remoteGrant,
+      { request: { kind: 'permission', requestId: 'p1' } },
+    ])).toBe(true);
   });
 
   it('lets the controller answer 代输入 without taking over its composer', () => {
@@ -1120,6 +1199,44 @@ describe('interaction shared model', () => {
       stepCount: 0,
       terminal: false,
     });
+  });
+
+  // Unit regression (async question reply parsing & relocation):
+  // Root cause: async requestIds contain colons (e.g. async-question:<uuid>:0), so parsing
+  // question-reply:answered:<requestId>:<digest> must split at the last colon; relocation
+  // moves only paired answered ask_user rows (or optimistic async tails) while leaving sync
+  // questions and unmatched rows untouched.
+  it('parses colon-bearing async requestIds and places answered async questions after their replies', () => {
+    expect(answeredAsyncQuestionRequestId('question-reply:answered:async-question:abc-1:0:deadbeef')).toBe('async-question:abc-1:0');
+    expect(answeredAsyncQuestionRequestId('question-reply:answered:q1:digest')).toBe('q1');
+    expect(answeredAsyncQuestionRequestId('question-reply:q1:digest')).toBeNull();
+    expect(answeredAsyncQuestionRequestId('user-1')).toBeNull();
+
+    type Row = { id: string; role: 'user' | 'ask' | 'assistant'; reqId?: string; optimisticTail?: boolean };
+    const rows: Row[] = [
+      { id: 'u1', role: 'user' },
+      { id: 'ask-async', role: 'ask', reqId: 'async-question:abc-1:0' },
+      { id: 'ask-sync', role: 'ask', reqId: 'sync-1' },
+      { id: 'proposal', role: 'assistant' },
+      { id: 'question-reply:answered:async-question:abc-1:0:deadbeef', role: 'user' },
+      { id: 'final', role: 'assistant' },
+    ];
+    const placed = placeAnsweredAsyncQuestionsAtReplies(rows, (row) => {
+      if (row.role === 'ask' && row.reqId) return { kind: 'answered-ask', requestId: row.reqId, optimisticTail: row.optimisticTail };
+      if (row.role === 'user') {
+        const reqId = answeredAsyncQuestionRequestId(row.id);
+        return reqId ? { kind: 'answer-reply', requestId: reqId } : null;
+      }
+      return null;
+    });
+    expect(placed.map((row) => row.id)).toEqual([
+      'u1',
+      'ask-sync',
+      'proposal',
+      'question-reply:answered:async-question:abc-1:0:deadbeef',
+      'ask-async',
+      'final',
+    ]);
   });
 
   // Regression: partial 1-of-4 answers and empty {} closes rendered as fully answered / skipped.

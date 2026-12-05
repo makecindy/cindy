@@ -3,7 +3,7 @@ import { agentDesktopInputRevision, desktopInputRevision, hasRemoteDesktopInput,
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, unlinkSync } from 'node:fs';
 import type { Stream } from 'node:stream';
 import { hasProxyEnvConfig, parseOutboundProxyUrl } from '@cindy/anthropic-compat-proxy';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
@@ -32,6 +32,15 @@ import {
 import { computerResultOutcome, computerPointerTargetError, getComputerTool, isDesktopComputerTarget, isUnavailableDesktopObservation, isUnavailableWindowObservation } from '@cindy/mcps/computer';
 import { callComputerToolWithOutputValidation } from './computer-output.js';
 import { getPluginHostToolCaller } from './hostToolCaller.js';
+import {
+  isLinuxX11EwmhSession,
+  LINUX_X11_EWMH_FALLBACK_SOURCE,
+  LINUX_X11_EWMH_PYTHON_PATH,
+  LINUX_X11_EWMH_SNAPSHOT_SCRIPT,
+  LINUX_X11_EWMH_TIMEOUT_MS,
+  parseLinuxX11EwmhSnapshot,
+  type LinuxX11EwmhFallbackSnapshot,
+} from './linuxX11Ewmh.js';
 
 
 interface ExecResult {
@@ -115,6 +124,7 @@ export interface ComputerDriverInstallResult {
   stdout: string;
   stderr: string;
   status: ComputerDriverStatus;
+  updateSource?: 'background' | 'status-only';
 }
 
 /**
@@ -128,6 +138,7 @@ export interface ComputerDriverUpdateCheck {
   latestVersion: string | null;
   updateAvailable: boolean;
   updating: boolean;
+  updatingInBackground?: true;
   /** Optional on the wire for older desktop peers. */
   checkStatus?: 'success' | 'error';
   checkedAt?: number;
@@ -137,7 +148,28 @@ export interface ComputerDriverUpdateCheck {
    * 仍按 checkStatus 显示原来的失败文案。
    */
   checkError?: { kind: 'rate_limited' | 'network' };
+  /** The latest background update in this app run; older renderers ignore it. */
+  autoUpdated?: ComputerDriverAutoUpdateRecord;
 }
+
+/** One background driver update that completed in this app run. */
+export interface ComputerDriverAutoUpdateRecord {
+  fromVersion: string;
+  version: string;
+  at: number;
+  /** macOS only: permissions were ready before the update and are missing after it. */
+  permissionsNeedAttention: boolean;
+}
+
+/** What one background update attempt did; the desktop scheduler paces the next attempt from it. */
+export type ComputerDriverAutoUpdateOutcome =
+  | { kind: 'unavailable' }
+  | { kind: 'busy' }
+  | { kind: 'current'; version: string }
+  | { kind: 'skipped'; version: string }
+  | { kind: 'check-failed'; message: string }
+  | { kind: 'install-failed'; version: string; message: string }
+  | { kind: 'updated'; record: ComputerDriverAutoUpdateRecord };
 
 export interface ComputerDriverPermissionGrantResult {
   ok: boolean;
@@ -206,6 +238,7 @@ export interface ComputerDriverUpdateProgress {
   phase: 'downloading' | 'installing' | 'done';
   downloadedBytes: number | null;
   totalBytes: number | null;
+  background?: true;
   /** Standard progress (speed, time left) for the shared DownloadMeter. */
   download?: DownloadProgress;
 }
@@ -306,6 +339,13 @@ const unixInstallUrl = `${mirrorBase ?? upstreamScripts}/install.sh`;
 const windowsInstallUrl = `${mirrorBase ?? upstreamScripts}/install.ps1`;
 // SWR 后台刷新节流:打开面板即触发刷新,频繁开合面板会放大上游请求量。
 const UPDATE_CHECK_REFRESH_MIN_INTERVAL_MS = 10 * 60_000;
+// Background updates read only this mirror entry. The mirror workflow moves it
+// after the public install test passed for a release that has soaked for a day.
+const AUTO_UPDATE_VERSION_FILE = 'auto-update-version';
+// A driver MCP server launched by path, from the app bundle, or as cua-driver.exe on Windows.
+const FOREIGN_DRIVER_MCP_COMMAND = /(?:^|[\\/])cua-driver(?:\.exe)?"?\s+mcp(?:\s|$)/i;
+// A task that starts during a driver update waits this long, then gets a retryable error.
+const DRIVER_UPDATE_SESSION_WAIT_MS = 120_000;
 const CUA_DRIVER_RELEASE_TAG_PREFIX = 'cua-driver-rs-v';
 const UPDATE_CHECK_TIMEOUT_MS = 10_000;
 const LOG_OUTPUT_PREVIEW_CHARS = 2_000;
@@ -329,6 +369,9 @@ const DRIVER_SESSION_ARG_TOOL_NAMES = new Set<ComputerMcpToolName>([
   'press_key',
   'hotkey',
   'scroll',
+  'invoke_menu',
+  'bring_to_front',
+  'set_window_frame',
   'move_cursor',
   'get_agent_cursor_state',
   'start_recording',
@@ -345,6 +388,9 @@ const CURSOR_STYLED_TOOL_NAMES = new Set<ComputerMcpToolName>([
   'press_key',
   'hotkey',
   'scroll',
+  'invoke_menu',
+  'bring_to_front',
+  'set_window_frame',
   'move_cursor',
   'start_recording',
 ]);
@@ -370,6 +416,18 @@ const CINDY_CURSOR_MOTION = {
   cursor_label: BRAND_NAME,
   cursor_size: 30,
   cursor_opacity: 0.96,
+} as const;
+// cua-driver 0.45+ replaced cursor_color/cursor_label with session-scoped
+// signature motion presets and visual effect toggles.
+const CINDY_CURSOR_MOTION_V2 = {
+  style: 'signature_arc',
+  timing: 'relaxed',
+  effects: {
+    trail: 'on',
+    glow: 'on',
+    ripple: 'on',
+    squish: 'on',
+  },
 } as const;
 const MCP_STARTUP_TIMEOUT_MS = 10_000;
 const MCP_END_SESSION_TIMEOUT_MS = 5_000;
@@ -654,14 +712,17 @@ function getInstallCommand(useUpstream = false): string {
     const fallback = mirrorBase && !useUpstream
       ? `try { $cuaScript = ${download} } catch { $cuaScript = Invoke-RestMethod -ErrorAction Stop -Uri '${upstreamScripts}/install.ps1' }`
       : `$cuaScript = ${download}`;
-    return `${fallback}; & ([ScriptBlock]::Create($cuaScript))`;
+    // Keep upstream install.ps1 from running `cua-driver connect` (which writes
+    // raw cua-driver MCP/Skill entries into other local agents) or `cua-driver test`.
+    return `$env:CUA_DRIVER_NO_CONNECT='1'; $env:CUA_DRIVER_NO_TEST='1'; ${fallback}; & ([ScriptBlock]::Create($cuaScript))`;
   }
   const url = useUpstream ? `${upstreamScripts}/install.sh` : unixInstallUrl;
   const download = `curl -fsSL '${url}'`;
   const fallback = mirrorBase && !useUpstream ? ` || cua_script="$(curl -fsSL '${upstreamScripts}/install.sh')"` : '';
   // Capture each fetch separately: partial bytes from a failed mirror transfer
   // must never be concatenated with a successful upstream script.
-  return `cua_script="$(${download})"${fallback}; [ $? -eq 0 ] && /bin/bash -c "$cua_script"`;
+  // Keep upstream install.sh from running `cua-driver connect` or `cua-driver test`.
+  return `cua_script="$(${download})"${fallback}; [ $? -eq 0 ] && CUA_DRIVER_NO_CONNECT=1 CUA_DRIVER_NO_TEST=1 /bin/bash -c "$cua_script"`;
 }
 
 function getPermissionPlatform(): ComputerDriverPermissionPlatform {
@@ -945,6 +1006,12 @@ function runProcessWithActivityTimeout(
         ...process.env,
         CUA_DRIVER_NO_MODIFY_PATH: '1',
         CUA_DRIVER_RS_NO_MODIFY_PATH: '1',
+        // Cindy owns desktop automation via cindy_computer. Never let the
+        // upstream installer auto-run `cua-driver connect` (which registers raw
+        // cua-driver MCP in Claude/Codex/Cursor and links the cua-driver Skill
+        // into ~/.agents/skills + ~/.claude/skills) or `cua-driver test`.
+        CUA_DRIVER_NO_CONNECT: '1',
+        CUA_DRIVER_NO_TEST: '1',
         ...options.extraEnv,
       },
     });
@@ -2012,6 +2079,94 @@ async function buildWindowsWin32ListAppsFallback(): Promise<unknown> {
   };
 }
 
+async function readLinuxX11EwmhFallbackSnapshot(): Promise<LinuxX11EwmhFallbackSnapshot> {
+  if (!isLinuxX11EwmhSession(process.platform, process.env)) {
+    throw new ComputerDriverError('Linux X11 EWMH fallback is only available on local X11 sessions');
+  }
+  const result = await runProcess(
+    LINUX_X11_EWMH_PYTHON_PATH,
+    ['-I', '-B', '-c', LINUX_X11_EWMH_SNAPSHOT_SCRIPT],
+    LINUX_X11_EWMH_TIMEOUT_MS,
+  );
+  if (result.exitCode !== 0) {
+    throw new ComputerDriverError(
+      result.stderr.trim() || result.stdout.trim() || `Linux X11 EWMH fallback exited ${result.exitCode}`,
+    );
+  }
+  try {
+    return parseLinuxX11EwmhSnapshot(result.stdout);
+  } catch (error) {
+    throw new ComputerDriverError(error instanceof Error ? error.message : String(error));
+  }
+}
+
+async function buildLinuxX11EwmhListWindowsFallback(args: Record<string, unknown>): Promise<unknown> {
+  const fallbackSnapshot = await readLinuxX11EwmhFallbackSnapshot();
+  return enrichAndFilterListWindowsResult(
+    {
+      ok: true,
+      source: LINUX_X11_EWMH_FALLBACK_SOURCE,
+      degraded: true,
+      accessibility_unavailable: true,
+      ...(fallbackSnapshot.truncated ? { truncated: true } : {}),
+      ...(fallbackSnapshot.truncated && fallbackSnapshot.totalWindowCount !== undefined
+        ? { total_window_count: fallbackSnapshot.totalWindowCount }
+        : {}),
+      windows: fallbackSnapshot.windows,
+    },
+    args,
+    {
+      processSnapshot: fallbackSnapshot.processSnapshot,
+      applyDriverSideFilters: true,
+    },
+  );
+}
+
+async function buildLinuxX11EwmhListAppsFallback(): Promise<unknown> {
+  const fallbackSnapshot = await readLinuxX11EwmhFallbackSnapshot();
+  const apps = Array.from(fallbackSnapshot.processSnapshot.processes.values())
+    .flatMap((processInfo): Record<string, unknown>[] => {
+      const windows = fallbackSnapshot.windows.filter((window) => window.pid === processInfo.pid);
+      if (windows.length === 0) return [];
+      return [{
+        pid: processInfo.pid,
+        name: processInfo.name ?? `pid:${processInfo.pid}`,
+        app_name: processInfo.name ?? `pid:${processInfo.pid}`,
+        process_name: processInfo.name,
+        executable: processInfo.executable,
+        is_running: true,
+        running_windows_only: true,
+        installed_app_metadata_unavailable: true,
+        source: LINUX_X11_EWMH_FALLBACK_SOURCE,
+        accessibility_unavailable: true,
+        window_count: windows.length,
+        windows: windows.map((window) => ({
+          window_id: window.window_id,
+          title: window.title,
+          bounds: window.bounds,
+          z_index: window.z_index,
+          is_on_screen: window.is_on_screen,
+          source: LINUX_X11_EWMH_FALLBACK_SOURCE,
+          accessibility_unavailable: true,
+        })),
+      }];
+    });
+
+  return {
+    ok: true,
+    source: LINUX_X11_EWMH_FALLBACK_SOURCE,
+    degraded: true,
+    running_apps_only: true,
+    installed_app_metadata_unavailable: true,
+    accessibility_unavailable: true,
+    ...(fallbackSnapshot.truncated ? { truncated: true } : {}),
+    ...(fallbackSnapshot.truncated && fallbackSnapshot.totalWindowCount !== undefined
+      ? { total_window_count: fallbackSnapshot.totalWindowCount }
+      : {}),
+    apps,
+  };
+}
+
 /**
  * Cheap, read-only window catalog for the Composer's `@` palette.
  *
@@ -2019,6 +2174,8 @@ async function buildWindowsWin32ListAppsFallback(): Promise<unknown> {
  * MCP session. On macOS a cold app cache first refreshes permission state via
  * the driver's strictly read-only status command; unsupported/older drivers
  * fail closed, so opening the palette can never become a permission prompt.
+ * On local Linux X11 sessions, a failing/unavailable CUA CLI falls back to
+ * the read-only EWMH (_NET_CLIENT_LIST + /proc) snapshot.
  * Results are briefly cached because the palette rescans while the user types.
  */
 async function listComputerWindowsForAtMention(): Promise<unknown> {
@@ -2045,19 +2202,26 @@ async function listComputerWindowsForAtMention(): Promise<unknown> {
     ) {
       result = { ok: true, windows: [] };
     } else {
-      const response = await runDriver(
-        ['call', 'list_windows'],
-        WINDOWS_WIN32_FALLBACK_TIMEOUT_MS,
-        { stdin: '{}\n' },
-      );
-      if (response.exitCode !== 0) {
-        throw new ComputerDriverError(
-          response.stderr.trim()
-          || response.stdout.trim()
-          || `cua-driver call list_windows exited ${response.exitCode}`,
+      try {
+        const response = await runDriver(
+          ['call', 'list_windows'],
+          WINDOWS_WIN32_FALLBACK_TIMEOUT_MS,
+          { stdin: '{}\n' },
         );
+        if (response.exitCode !== 0) {
+          throw new ComputerDriverError(
+            response.stderr.trim()
+            || response.stdout.trim()
+            || `cua-driver call list_windows exited ${response.exitCode}`,
+          );
+        }
+        result = parseJsonOutput(response.stdout);
+      } catch (driverErr) {
+        if (!isLinuxX11EwmhSession(process.platform, process.env)) {
+          throw driverErr;
+        }
+        result = await buildLinuxX11EwmhListWindowsFallback({});
       }
-      result = parseJsonOutput(response.stdout);
     }
   }
 
@@ -2072,19 +2236,114 @@ function resetAtMentionWindowCacheForTests(): void {
   cachedAtMentionWindows = null;
 }
 
+const MAX_OWNED_WINDOW_SCREENSHOTS_PER_SESSION = 12;
+const STALE_WINDOW_SCREENSHOT_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+const STALE_WINDOW_SCREENSHOT_SWEEP_LIMIT = 256;
+const HOST_TEMP_SCREENSHOT_NAME_RE = /^get_(?:window|desktop)_state-[^-]+-\d+-[a-z0-9]+\.png$/;
+
+const windowScreenshots = new Map<string, string[]>();
+let staleWindowScreenshotsSwept = false;
+
+function unlinkHostWindowScreenshot(filePath: string): void {
+  try {
+    unlinkSync(filePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') {
+      logger.warn('Window screenshot cleanup failed', {
+        filePath,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+}
+
+function sweepStaleWindowScreenshotsOnce(dir: string): void {
+  if (staleWindowScreenshotsSwept) return;
+  staleWindowScreenshotsSwept = true;
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch {
+    return;
+  }
+  const cutoff = Date.now() - STALE_WINDOW_SCREENSHOT_MAX_AGE_MS;
+  let inspected = 0;
+  for (const name of entries) {
+    if (inspected >= STALE_WINDOW_SCREENSHOT_SWEEP_LIMIT) break;
+    if (!HOST_TEMP_SCREENSHOT_NAME_RE.test(name)) continue;
+    inspected += 1;
+    const candidate = path.join(dir, name);
+    try {
+      const stat = lstatSync(candidate);
+      if (stat.isFile() && !stat.isSymbolicLink() && stat.mtimeMs < cutoff) {
+        unlinkSync(candidate);
+      }
+    } catch {
+      // Best-effort sweep only.
+    }
+  }
+}
+
+function trackWindowScreenshot(sessionId: string, filePath: string): void {
+  let owned = windowScreenshots.get(sessionId);
+  if (!owned) {
+    owned = [];
+    windowScreenshots.set(sessionId, owned);
+  }
+  owned.push(filePath);
+  while (owned.length > MAX_OWNED_WINDOW_SCREENSHOTS_PER_SESSION) {
+    const oldest = owned.shift();
+    if (oldest) unlinkHostWindowScreenshot(oldest);
+  }
+}
+
+function forgetAndUnlinkWindowScreenshot(sessionId: string, filePath: string): void {
+  const owned = windowScreenshots.get(sessionId);
+  if (owned) {
+    const index = owned.lastIndexOf(filePath);
+    if (index >= 0) owned.splice(index, 1);
+    if (owned.length === 0) windowScreenshots.delete(sessionId);
+  }
+  unlinkHostWindowScreenshot(filePath);
+}
+
+function retireWindowScreenshots(sessionId: string): void {
+  const owned = windowScreenshots.get(sessionId);
+  if (!owned) return;
+  windowScreenshots.delete(sessionId);
+  for (const filePath of owned) {
+    unlinkHostWindowScreenshot(filePath);
+  }
+}
+
 function normalizeToolArgsForDriver(
   name: ComputerMcpToolName,
   args: Record<string, unknown>,
-): Record<string, unknown> {
+  sessionId?: string,
+): { args: Record<string, unknown>; managedWindowScreenshotPath?: string } {
   if (!SCREENSHOT_OUTPUT_TOOL_NAMES.has(name) || typeof args.screenshot_out_file === 'string') {
-    return args;
+    return { args };
   }
   if (args.include_screenshot === false || (args.include_screenshot === undefined && args.capture_mode === 'ax')) {
-    return args;
+    return { args };
+  }
+  const outputPath = defaultScreenshotOutputPath(name, args);
+  sweepStaleWindowScreenshotsOnce(path.dirname(outputPath));
+  if (name === 'get_window_state' && sessionId) {
+    trackWindowScreenshot(sessionId, outputPath);
+    return {
+      args: {
+        ...args,
+        screenshot_out_file: outputPath,
+      },
+      managedWindowScreenshotPath: outputPath,
+    };
   }
   return {
-    ...args,
-    screenshot_out_file: defaultScreenshotOutputPath(name, args),
+    args: {
+      ...args,
+      screenshot_out_file: outputPath,
+    },
   };
 }
 
@@ -2271,8 +2530,10 @@ function shouldUseCliFallbackAfterError(name: ComputerMcpToolName, err: unknown)
   return /timed out after|not connected/i.test(message);
 }
 
-function shouldUseWindowsWin32FallbackAfterError(name: ComputerMcpToolName, err: unknown): boolean {
-  if (process.platform !== 'win32' || !WINDOWS_WIN32_FALLBACK_TOOL_NAMES.has(name)) return false;
+function shouldUsePlatformDegradedFallbackAfterError(name: ComputerMcpToolName, err: unknown): boolean {
+  const supportedPlatform =
+    process.platform === 'win32' || isLinuxX11EwmhSession(process.platform, process.env);
+  if (!supportedPlatform || !WINDOWS_WIN32_FALLBACK_TOOL_NAMES.has(name)) return false;
   const message = err instanceof Error ? err.message : String(err);
   if (!/timed out after/i.test(message)) return false;
   if (STALE_CUA_SESSION_MARKER_RE.test(message)) return false;
@@ -2288,18 +2549,28 @@ async function tryWindowsWin32Fallback(
   args: Record<string, unknown>,
   cause: unknown,
 ): Promise<unknown> {
-  if (!shouldUseWindowsWin32FallbackAfterError(name, cause)) {
+  if (!shouldUsePlatformDegradedFallbackAfterError(name, cause)) {
     throw cause;
   }
   try {
-    if (name === 'list_windows') {
-      return await buildWindowsWin32ListWindowsFallback(args);
-    }
-    if (name === 'list_apps') {
-      return await buildWindowsWin32ListAppsFallback();
+    if (process.platform === 'win32') {
+      if (name === 'list_windows') {
+        return await buildWindowsWin32ListWindowsFallback(args);
+      }
+      if (name === 'list_apps') {
+        return await buildWindowsWin32ListAppsFallback();
+      }
+    } else if (isLinuxX11EwmhSession(process.platform, process.env)) {
+      if (name === 'list_windows') {
+        return await buildLinuxX11EwmhListWindowsFallback(args);
+      }
+      if (name === 'list_apps') {
+        return await buildLinuxX11EwmhListAppsFallback();
+      }
     }
   } catch (fallbackErr) {
-    logger.warn('Win32 degraded computer-use fallback failed', {
+    logger.warn('Platform degraded computer-use fallback failed', {
+      platform: process.platform,
       tool: name,
       cause: cause instanceof Error ? cause.message : String(cause),
       error: fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr),
@@ -2458,10 +2729,46 @@ async function getCuaMcpSession(sessionId: string, signal?: AbortSignal): Promis
       return next;
     }
   }
+  // The installer stops the daemon and swaps the binary. A new session waits for
+  // it instead of connecting to the driver that is about to be replaced.
+  const installing = driverUpdateInstallInFlight?.promise;
+  if (installing) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settled = await waitForCuaSession(Promise.race([
+      installing.then(() => true, () => true),
+      new Promise<false>((resolve) => {
+        timer = setTimeout(() => resolve(false), DRIVER_UPDATE_SESSION_WAIT_MS);
+        timer.unref?.();
+      }),
+    ]), signal).finally(() => clearTimeout(timer));
+    if (!settled) {
+      throw new ComputerDriverError(
+        'The computer-control driver is still updating. Try again in a minute.',
+        'COMPUTER_DRIVER_UPDATING',
+      );
+    }
+    signal?.throwIfAborted();
+    const started = cuaMcpSessions.get(sessionId);
+    if (started) {
+      await waitForCuaSession(started.ready, signal);
+      return started;
+    }
+  }
+  assertComputerDriverToolDispatchAvailable();
   const entry = createCuaMcpSession(sessionId);
   await waitForCuaSession(entry.ready, signal);
   return entry;
 }
+
+/**
+ * AppKit apps answer some AX actions they performed with an error: Finder's AXOpen on a
+ * folder navigates the window and returns -25205 (bench 2026-12-05). cua-driver 0.73
+ * treats kAXErrorFailure (-25200), AttributeUnsupported (-25205) and ActionUnsupported
+ * (-25206) as "may have acted" (click.rs press_error_may_have_acted); older drivers report
+ * them as a plain failure. Mark them uncertain so the caller observes instead of retrying.
+ * Errors that mean the request never reached the app (-25201/-25202/-25204/-25211) stay failures.
+ */
+const AX_ACTION_MAY_HAVE_ACTED_RE = /AXUIElementPerformAction\([^)]{0,64}\) returned -252(?:00|05|06)\b/;
 
 async function callCuaMcpTool(
   entry: CuaMcpSessionEntry,
@@ -2523,7 +2830,8 @@ async function callCuaMcpTool(
         : reportedCode,
       getComputerTool(name)?.readOnly !== true && (
         details?.effect === 'partial' || details?.effect === 'unverifiable' ||
-        details?.code === 'type_text_incomplete'
+        details?.code === 'type_text_incomplete' ||
+        AX_ACTION_MAY_HAVE_ACTED_RE.test(message)
       ),
     );
   }
@@ -2645,6 +2953,17 @@ async function initializeDefaultCursorStyle(
 ): Promise<void> {
   if (!CURSOR_STYLED_TOOL_NAMES.has(name)) return;
 
+  const motionSchema = entry.toolSchemas.get('set_agent_cursor_motion');
+  const motionProps = motionSchema?.properties;
+  const usesModernMotionSchema = Boolean(
+    motionProps
+    && Object.hasOwn(motionProps, 'session')
+    && Object.hasOwn(motionProps, 'style')
+    && Object.hasOwn(motionProps, 'timing')
+    && Object.hasOwn(motionProps, 'effects')
+    && !Object.hasOwn(motionProps, 'cursor_color'),
+  );
+
   const calls: Array<{
     stateKey: keyof CuaMcpSessionEntry['cursorSetup'];
     tool: string;
@@ -2653,10 +2972,15 @@ async function initializeDefaultCursorStyle(
     {
       stateKey: 'motion',
       tool: 'set_agent_cursor_motion',
-      args: {
-        cursor_id: session,
-        ...CINDY_CURSOR_MOTION,
-      },
+      args: usesModernMotionSchema
+        ? {
+            session,
+            ...CINDY_CURSOR_MOTION_V2,
+          }
+        : {
+            cursor_id: session,
+            ...CINDY_CURSOR_MOTION,
+          },
     },
     {
       stateKey: 'style',
@@ -3004,30 +3328,38 @@ async function getComputerDriverStatus(
   }
 }
 
+let driverInstallInFlightCount = 0;
+let grantPermissionsInFlightCount = 0;
+
 async function installComputerDriver(
   onSpawn?: (pid: number | undefined) => void,
   targetVersion?: string,
 ): Promise<ComputerDriverInstallResult> {
-  const res = await runInstallCommand(onSpawn, targetVersion);
-  const status = await getComputerDriverStatus();
-  if (res.exitCode !== 0 || !status.installed) {
-    logger.warn('cua-driver install did not complete cleanly', {
-      exitCode: res.exitCode,
-      signal: res.signal,
-      installed: status.installed,
-      installedVersion: status.version,
-      statusError: status.error,
-    });
-    throw new ComputerDriverError(
-      res.stderr.trim() || res.stdout.trim() || `cua-driver installer exited ${res.exitCode}`,
-    );
+  driverInstallInFlightCount += 1;
+  try {
+    const res = await runInstallCommand(onSpawn, targetVersion);
+    const status = await getComputerDriverStatus();
+    if (res.exitCode !== 0 || !status.installed) {
+      logger.warn('cua-driver install did not complete cleanly', {
+        exitCode: res.exitCode,
+        signal: res.signal,
+        installed: status.installed,
+        installedVersion: status.version,
+        statusError: status.error,
+      });
+      throw new ComputerDriverError(
+        res.stderr.trim() || res.stdout.trim() || `cua-driver installer exited ${res.exitCode}`,
+      );
+    }
+    return {
+      ok: true,
+      stdout: res.stdout,
+      stderr: res.stderr,
+      status,
+    };
+  } finally {
+    driverInstallInFlightCount = Math.max(0, driverInstallInFlightCount - 1);
   }
-  return {
-    ok: true,
-    stdout: res.stdout,
-    stderr: res.stderr,
-    status,
-  };
 }
 
 /**
@@ -3213,15 +3545,22 @@ async function probeCuaDriverReleaseAsset(
 // 缓存与 in-flight 都托管在 main:设置面板只是显示层,关闭/重开不丢状态。
 let cachedDriverUpdateCheck: Omit<ComputerDriverUpdateCheck, 'updating'> | null = null;
 let driverUpdateCheckInFlight: Promise<Omit<ComputerDriverUpdateCheck, 'updating'>> | null = null;
-let driverUpdateInstallInFlight: Promise<ComputerDriverInstallResult> | null = null;
+let driverUpdateInstallInFlight: {
+  promise: Promise<ComputerDriverInstallResult>;
+  background: boolean;
+} | null = null;
 // 当前更新目标的 asset(name + size),供更新进度采样换算总字节数。
 let upstreamFallbackVersion: string | null = null;
 let cachedDriverReleaseAssets: CuaDriverReleaseAsset[] = [];
 // 上次检查(成功或失败)完成时刻,自动检查节流用。
 let driverUpdateCheckLastFetchAt = 0;
+let lastAutoUpdate: ComputerDriverAutoUpdateRecord | null = null;
 
 /** 测试隔离用:清空更新检查缓存与 in-flight 状态。 */
 function resetComputerDriverUpdateStateForTests(): void {
+  lastAutoUpdate = null;
+  // A test that leaves an installer hanging must not make later idle checks busy.
+  driverInstallInFlightCount = 0;
   upstreamFallbackVersion = null;
   cachedDriverUpdateCheck = null;
   driverUpdateCheckInFlight = null;
@@ -3414,11 +3753,20 @@ async function checkComputerDriverUpdate(
     const refreshDue =
       Date.now() - driverUpdateCheckLastFetchAt >= UPDATE_CHECK_REFRESH_MIN_INTERVAL_MS;
     if (updating || (!options?.force && !refreshDue && !driverUpdateCheckInFlight)) {
-      return { ...cachedDriverUpdateCheck, updating };
+      return withDriverUpdateState(cachedDriverUpdateCheck);
     }
   }
   const result = await startDriverUpdateCheck(fetchImpl);
-  return { ...result, updating: driverUpdateInstallInFlight !== null };
+  return withDriverUpdateState(result);
+}
+
+function withDriverUpdateState(check: Omit<ComputerDriverUpdateCheck, 'updating'>): ComputerDriverUpdateCheck {
+  return {
+    ...check,
+    updating: driverUpdateInstallInFlight !== null,
+    ...(driverUpdateInstallInFlight?.background ? { updatingInBackground: true } : {}),
+    ...(lastAutoUpdate ? { autoUpdated: lastAutoUpdate } : {}),
+  };
 }
 
 /** 点击更新时再次核对目标;失效时排除它并回退到下一个可安装版本。 */
@@ -3545,45 +3893,226 @@ async function updateComputerDriver(
   onProgress?: (progress: ComputerDriverUpdateProgress) => void,
   opts?: { joinOnly?: boolean; fetchImpl?: typeof fetch },
 ): Promise<ComputerDriverInstallResult> {
-  if (!driverUpdateInstallInFlight && opts?.joinOnly) {
-    const status = await getComputerDriverStatus();
-    return { ok: true, stdout: '', stderr: '', status };
+  const activeInstall = driverUpdateInstallInFlight;
+  if (activeInstall) {
+    if (!activeInstall.background) return activeInstall.promise;
+    try {
+      return { ...await activeInstall.promise, updateSource: 'background' };
+    } catch {
+      return readDriverUpdateObservation('background', false);
+    }
   }
-  if (!driverUpdateInstallInFlight) {
-    let stopSampler: () => void = () => {};
-    const report = onProgress ? withStandardDriverProgress(onProgress) : undefined;
-    // preflight + install 立即收进同一个 Promise,避免并发点击各起一轮安装。
-    driverUpdateInstallInFlight = (async () => {
-      const targetVersion = await revalidateComputerDriverUpdateTarget(opts?.fetchImpl ?? outboundFetch);
-      if (!targetVersion) {
-        throw new ComputerDriverError('no verified installable cua-driver update is available');
+  if (opts?.joinOnly) return readDriverUpdateObservation('status-only', true);
+  return startDriverUpdateInstall(
+    () => revalidateComputerDriverUpdateTarget(opts?.fetchImpl ?? outboundFetch),
+    onProgress,
+  );
+}
+
+async function readDriverUpdateObservation(
+  updateSource: NonNullable<ComputerDriverInstallResult['updateSource']>,
+  ok: boolean,
+): Promise<ComputerDriverInstallResult> {
+  const status = await getComputerDriverStatus({ passivePermissionProbeOnly: true });
+  return { ok, stdout: '', stderr: '', status, updateSource };
+}
+
+function isComputerDriverBackgroundUpdateInstalling(): boolean {
+  return driverUpdateInstallInFlight?.background === true;
+}
+
+/**
+ * Manual and background updates share one in-flight install, so the settings
+ * page can join either one and a second install never starts beside it.
+ * `afterInstall` runs before the shared promise settles; it must not throw.
+ */
+function startDriverUpdateInstall(
+  resolveTarget: () => Promise<string | null>,
+  onProgress?: (progress: ComputerDriverUpdateProgress) => void,
+  afterInstall?: (result: ComputerDriverInstallResult) => Promise<ComputerDriverInstallResult>,
+): Promise<ComputerDriverInstallResult> {
+  const background = afterInstall !== undefined;
+  let stopSampler: () => void = () => {};
+  const report = onProgress ? withStandardDriverProgress((progress) => {
+    try {
+      onProgress(background ? { ...progress, background: true } : progress);
+    } catch (error) {
+      logger.debug('could not deliver cua-driver update progress', { error: String(error) });
+    }
+  }) : undefined;
+  // preflight + install 立即收进同一个 Promise,避免并发点击各起一轮安装。
+  const pending = (async () => {
+    const targetVersion = await resolveTarget();
+    if (!targetVersion) {
+      throw new ComputerDriverError('no verified installable cua-driver update is available');
+    }
+    try {
+      const result = await installComputerDriver((pid) => {
+        stopSampler();
+        if (report) stopSampler = startInstallProgressSampler(pid, report);
+      }, targetVersion);
+      const installedVersion = extractDriverSemver(result.status.version);
+      if (!installedVersion || compareSemver(installedVersion, targetVersion) < 0) {
+        throw new ComputerDriverError(
+          `cua-driver update did not reach v${targetVersion} (installed: ${result.status.version ?? 'unknown'})`,
+        );
       }
-      try {
-        const result = await installComputerDriver((pid) => {
-          stopSampler();
-          if (report) stopSampler = startInstallProgressSampler(pid, report);
-        }, targetVersion);
-        const installedVersion = extractDriverSemver(result.status.version);
-        if (!installedVersion || compareSemver(installedVersion, targetVersion) < 0) {
-          throw new ComputerDriverError(
-            `cua-driver update did not reach v${targetVersion} (installed: ${result.status.version ?? 'unknown'})`,
-          );
-        }
-        return result;
-      } finally {
-        // Failed installers can still replace the binary. The next check must
-        // read it again, including when the settings panel was closed meanwhile.
-        cachedDriverUpdateCheck = null;
-        cachedDriverReleaseAssets = [];
-        driverUpdateCheckInFlight = null;
-      }
-    })().finally(() => {
-      driverUpdateInstallInFlight = null;
-      stopSampler();
-      report?.({ phase: 'done', downloadedBytes: null, totalBytes: null });
-    });
+      return afterInstall ? await afterInstall(result) : result;
+    } finally {
+      // Failed installers can still replace the binary. The next check must
+      // read it again, including when the settings panel was closed meanwhile.
+      cachedDriverUpdateCheck = null;
+      cachedDriverReleaseAssets = [];
+      driverUpdateCheckInFlight = null;
+    }
+  })().finally(() => {
+    driverUpdateInstallInFlight = null;
+    stopSampler();
+    report?.({ phase: 'done', downloadedBytes: null, totalBytes: null });
+  });
+  driverUpdateInstallInFlight = { promise: pending, background };
+  if (background) report?.({ phase: 'downloading', downloadedBytes: null, totalBytes: null });
+  return pending;
+}
+
+/**
+ * Another app or agent (for example a second Cindy build sharing this driver)
+ * holds an MCP connection. Replacing the driver would cut it off, so background
+ * updates wait. Null when the process list cannot be read.
+ */
+async function hasForeignCuaDriverClients(): Promise<boolean | null> {
+  const snapshot = await readProcessSnapshotResult({ forceFresh: true });
+  if (!snapshot.available) return null;
+  for (const entry of snapshot.processes.values()) {
+    // Match the raw command: the parsed name of an app-bundle launch
+    // (…/CuaDriver.app/Contents/MacOS/cua-driver mcp) keeps its arguments.
+    if (FOREIGN_DRIVER_MCP_COMMAND.test((entry.command ?? '').trim())) return true;
   }
-  return driverUpdateInstallInFlight;
+  return false;
+}
+
+/** No task holds the driver, no install or grant runs, and onboarding is not waiting for a drag. */
+function isComputerDriverIdleForAutoUpdate(): boolean {
+  return cuaMcpSessions.size === 0
+    && cuaMcpSessionCleanups.size === 0
+    && !hasActiveComputerDriverOperations()
+    && !computerDriverPermissionProbePaused;
+}
+
+async function fetchAutoUpdateCuaDriverVersion(base: string, fetchImpl: typeof fetch): Promise<string> {
+  const res = await fetchImpl(`${base}/${AUTO_UPDATE_VERSION_FILE}`, {
+    headers: { 'User-Agent': 'xdt-maker' },
+    signal: AbortSignal.timeout(UPDATE_CHECK_TIMEOUT_MS),
+  });
+  if (!res.ok) throw new Error(`cua-driver auto-update entry responded ${res.status}`);
+  const version = (await res.text()).trim();
+  if (!isStableCuaDriverVersion(version)) {
+    throw new Error(`unexpected cua-driver auto-update payload: ${version.slice(0, 32)}`);
+  }
+  return version;
+}
+
+/**
+ * One background update attempt. It installs the mirror's released version only
+ * while the driver is idle, and on macOS compares permissions with the state
+ * before the update so a signing change that cleared them can be reported.
+ * Development builds and a custom XDT_CUA_DRIVER_PATH are left to their owner.
+ */
+async function autoUpdateComputerDriver(options: {
+  onProgress?: (progress: ComputerDriverUpdateProgress) => void;
+  fetchImpl?: typeof fetch;
+  /** Host-side work (maintenance lease, permission guide) that must not be interrupted. */
+  isBusy?: () => boolean;
+  /** Versions the caller gave up on in this run, such as after repeated install failures. */
+  shouldSkip?: (version: string) => boolean;
+} = {}): Promise<ComputerDriverAutoUpdateOutcome> {
+  if (!mirrorBase || process.env.XDT_CUA_DRIVER_PATH?.trim()) return { kind: 'unavailable' };
+  const idle = () =>
+    isComputerDriverIdleForAutoUpdate() && driverUpdateInstallInFlight === null && options.isBusy?.() !== true;
+  if (!idle()) return { kind: 'busy' };
+  let currentVersion: string | null = null;
+  try {
+    currentVersion = extractDriverSemver(await readDriverVersion());
+  } catch {
+    // Not installed: first installation stays an explicit user action.
+  }
+  if (!currentVersion) return { kind: 'unavailable' };
+  // Our own sessions are idle, so any driver MCP process belongs to someone else.
+  // Checked before any request: busy retries come every 15 minutes and stay local.
+  if ((await hasForeignCuaDriverClients()) !== false) return { kind: 'busy' };
+  const fetchImpl = options.fetchImpl ?? outboundFetch;
+  let target: string;
+  let asset: CuaDriverReleaseAsset | null;
+  try {
+    target = await fetchAutoUpdateCuaDriverVersion(mirrorBase, fetchImpl);
+    if (compareSemver(currentVersion, target) >= 0) return { kind: 'current', version: currentVersion };
+    if (options.shouldSkip?.(target)) return { kind: 'skipped', version: target };
+    asset = await probeCuaDriverReleaseAsset(target, fetchImpl, false);
+  } catch (err) {
+    return { kind: 'check-failed', message: err instanceof Error ? err.message : String(err) };
+  }
+  if (!asset) return { kind: 'check-failed', message: `no downloadable cua-driver ${target} asset` };
+  const releaseAsset = asset;
+  // Only a loss caused by this update is reported; permissions missing before stay as they were.
+  const before = process.platform === 'darwin'
+    ? await getComputerDriverStatus({ passivePermissionProbeOnly: true }).catch(() => null)
+    : null;
+  // Someone may have connected during the network checks and the status probe.
+  if ((await hasForeignCuaDriverClients()) !== false) return { kind: 'busy' };
+  // Recheck in the same tick that claims the install slot; later sessions wait for it.
+  if (!idle()) return { kind: 'busy' };
+  const fromVersion = currentVersion;
+  const outcome: { record?: ComputerDriverAutoUpdateRecord } = {};
+  logger.info('installing background cua-driver update', { fromVersion, version: target });
+  try {
+    const install = startDriverUpdateInstall(
+      async () => {
+        cachedDriverReleaseAssets = releaseAsset.size > 0 ? [releaseAsset] : [];
+        return target;
+      },
+      options.onProgress,
+      async (result) => {
+        // The installer stops the daemon. Restart it only if it was running,
+        // then read permissions without opening any macOS prompt.
+        const recheck = before?.installed === true && before.daemonRunning;
+        const status = recheck
+          ? await getComputerDriverStatus({
+            forcePermissionProbe: true,
+            freshPermissionProbe: true,
+            passivePermissionProbeOnly: true,
+          }).catch(() => result.status)
+          : result.status;
+        const record: ComputerDriverAutoUpdateRecord = {
+          fromVersion,
+          version: extractDriverSemver(result.status.version) ?? target,
+          at: Date.now(),
+          // Only the restarted daemon's own answer counts. Without a daemon the
+          // probe cannot tell a lost grant from one it could not read.
+          permissionsNeedAttention: recheck
+            && before.permissionState?.status === 'granted'
+            && status.daemonRunning
+            && status.permissionState?.status === 'missing'
+            && status.permissionState.source === 'driver-daemon',
+        };
+        lastAutoUpdate = record;
+        outcome.record = record;
+        return { ...result, status: status.installed ? status : result.status };
+      },
+    );
+    await install;
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    logger.warn('background cua-driver update failed', { fromVersion, version: target, message });
+    return { kind: 'install-failed', version: target, message };
+  }
+  const record = outcome.record;
+  if (!record) return { kind: 'install-failed', version: target, message: 'update finished without a result' };
+  logger.info('background cua-driver update finished', {
+    fromVersion,
+    version: record.version,
+    permissionsNeedAttention: record.permissionsNeedAttention,
+  });
+  return { kind: 'updated', record };
 }
 
 // CuaDriver.app 图标 dataURL 缓存:安装位置与图标在一次运行内不变,取一次即可。
@@ -3664,54 +4193,69 @@ function cancelComputerDriverPermissionGrant(): void {
 async function grantComputerDriverPermissions(
   knownStatus?: ComputerDriverStatus,
 ): Promise<ComputerDriverPermissionGrantResult> {
-  if (process.platform !== 'darwin') {
-    const status = await getComputerDriverStatus();
+  grantPermissionsInFlightCount += 1;
+  try {
+    if (process.platform !== 'darwin') {
+      const status = await getComputerDriverStatus();
+      return {
+        ok: true,
+        stdout: '',
+        stderr: '',
+        status,
+      };
+    }
+
+    // The phase-one macOS guide owns the drag/enable interaction. While it is
+    // waiting for the real CuaDriver.app row, do not run upstream
+    // `permissions grant`: that command would recreate the row and replace the
+    // designed drag step with its own legacy onboarding.
+    if (computerDriverPermissionProbePaused) {
+      const status = knownStatus
+        ?? await getComputerDriverStatus({ skipPermissionProbe: true });
+      return {
+        ok: false,
+        stdout: '',
+        stderr: '',
+        status,
+      };
+    }
+
+    // Legacy callers without the new guide retain upstream CuaDriver's grant.
+    const grantFlow = startPermissionGrantFlow();
+    await Promise.race([
+      grantFlow.catch(() => null),
+      sleep(PERMISSIONS_GRANT_SETTLE_WAIT_MS),
+    ]);
+    // 授权流程本就伴随系统弹窗,这里必须拿第一手状态(同时刷新弹窗抑制缓存)。
+    const status = await getComputerDriverStatus({
+      forcePermissionProbe: true,
+      bypassPermissionProbeCache: true,
+    });
+    const granted = status.permissionState?.status === 'granted';
+    if (granted && permissionGrantInFlight) {
+      // 只收割本次调用发起/复用的那一代流程;若期间已被 stale 重启换代,新流程归新调用管。
+      stopPermissionGrantFlow('permissions verified', { expectedFlow: grantFlow });
+    }
+    const res = lastPermissionGrantResult;
     return {
-      ok: true,
-      stdout: '',
-      stderr: '',
+      ok: granted,
+      stdout: res?.stdout ?? '',
+      stderr: res?.stderr ?? lastPermissionGrantError ?? '',
       status,
     };
+  } finally {
+    grantPermissionsInFlightCount = Math.max(0, grantPermissionsInFlightCount - 1);
   }
+}
 
-  // The phase-one macOS guide owns the drag/enable interaction. While it is
-  // waiting for the real CuaDriver.app row, do not run upstream
-  // `permissions grant`: that command would recreate the row and replace the
-  // designed drag step with its own legacy onboarding.
-  if (computerDriverPermissionProbePaused) {
-    const status = knownStatus
-      ?? await getComputerDriverStatus({ skipPermissionProbe: true });
-    return {
-      ok: false,
-      stdout: '',
-      stderr: '',
-      status,
-    };
-  }
-
-  // Legacy callers without the new guide retain upstream CuaDriver's grant.
-  const grantFlow = startPermissionGrantFlow();
-  await Promise.race([
-    grantFlow.catch(() => null),
-    sleep(PERMISSIONS_GRANT_SETTLE_WAIT_MS),
-  ]);
-  // 授权流程本就伴随系统弹窗,这里必须拿第一手状态(同时刷新弹窗抑制缓存)。
-  const status = await getComputerDriverStatus({
-    forcePermissionProbe: true,
-    bypassPermissionProbeCache: true,
-  });
-  const granted = status.permissionState?.status === 'granted';
-  if (granted && permissionGrantInFlight) {
-    // 只收割本次调用发起/复用的那一代流程;若期间已被 stale 重启换代,新流程归新调用管。
-    stopPermissionGrantFlow('permissions verified', { expectedFlow: grantFlow });
-  }
-  const res = lastPermissionGrantResult;
-  return {
-    ok: granted,
-    stdout: res?.stdout ?? '',
-    stderr: res?.stderr ?? lastPermissionGrantError ?? '',
-    status,
-  };
+/** Whether any CuaDriver install, update, or permission-grant operation is in flight. */
+function hasActiveComputerDriverOperations(): boolean {
+  return (
+    driverInstallInFlightCount > 0
+    || driverUpdateInstallInFlight !== null
+    || permissionGrantInFlight !== null
+    || grantPermissionsInFlightCount > 0
+  );
 }
 
 // Human input and other tasks invalidate observed targets after ownership ends.
@@ -3861,7 +4405,10 @@ function setPhysicalInputShielded(isShielded: () => boolean): void {
 
 /** Refuse foreground delivery while a person is using this computer. */
 function assertNoRecentUserInput(name: ComputerMcpToolName, args: Record<string, unknown>): void {
-  if (getComputerTool(name)?.readOnly === true || (args.delivery_mode !== 'foreground' && !isDesktopComputerTarget(args))) return;
+  if (
+    getComputerTool(name)?.readOnly === true
+    || (name !== 'bring_to_front' && args.delivery_mode !== 'foreground' && !isDesktopComputerTarget(args))
+  ) return;
   ports.assertAvailable?.();
   if (physicalInputShielded()) return;
   let idleSeconds: number;
@@ -3959,7 +4506,7 @@ async function callComputerDriverTool(
     if (isHumanDesktopInputActive()) {
       throw new ComputerDriverError('Remote desktop input is active. Yield briefly, then get fresh window state before retrying; the remote connection can stay open.', 'DESKTOP_INPUT_BUSY');
     }
-    if ((desktop || args.pid !== undefined) && observations && (desktop || revision > 0 || observations.requiresObservation)
+    if (name !== 'bring_to_front' && (desktop || args.pid !== undefined) && observations && (desktop || revision > 0 || observations.requiresObservation)
       && observations.windows.get(window) !== revision) {
       throw new ComputerDriverError(desktop
         ? 'Desktop input or a newer observation invalidated this target. Call get_desktop_state before acting again.'
@@ -4015,9 +4562,30 @@ async function callComputerDriverToolImpl(
     cuaDriverSessionNames.set(sessionId, goal ? `${goal} · ${++cuaDriverNamedRunSequence}` : sessionId);
   }
   const driverInputArgs = stripLocalListWindowsArgs(name, operationArgs);
-  const normalizedArgs = normalizeToolArgsForDriver(name, driverInputArgs);
-  const entry = await getCuaMcpSession(sessionId, signal);
-  const driverArgs = applyDriverSessionArgs(name, normalizedArgs, entry.driverSessionId, entry.toolSchemas);
+  const { args: normalizedArgs, managedWindowScreenshotPath } = normalizeToolArgsForDriver(
+    name,
+    driverInputArgs,
+    sessionId,
+  );
+  const cleanupManagedWindowScreenshot = () => {
+    if (managedWindowScreenshotPath) {
+      forgetAndUnlinkWindowScreenshot(sessionId, managedWindowScreenshotPath);
+    }
+  };
+  let entry: CuaMcpSessionEntry;
+  try {
+    entry = await getCuaMcpSession(sessionId, signal);
+  } catch (err) {
+    cleanupManagedWindowScreenshot();
+    throw err;
+  }
+  let driverArgs: Record<string, unknown>;
+  try {
+    driverArgs = applyDriverSessionArgs(name, normalizedArgs, entry.driverSessionId, entry.toolSchemas);
+  } catch (err) {
+    cleanupManagedWindowScreenshot();
+    throw err;
+  }
   const timeoutMs = getCuaMcpToolTimeoutMs(name);
   let inputDispatched = false;
   try {
@@ -4042,6 +4610,16 @@ async function callComputerDriverToolImpl(
           if (observation) observation.desktopCapture = undefined;
         }
       }, { signal, assertCurrent: assertActive });
+    if (
+      managedWindowScreenshotPath
+      && (
+        signal?.aborted
+        || getCuaMcpSessionCloseVersion(sessionId) !== sessionCloseVersion
+        || isUnavailableWindowObservation(result, normalizedArgs)
+      )
+    ) {
+      cleanupManagedWindowScreenshot();
+    }
     return name === 'list_windows' ? enrichAndFilterListWindowsResult(result, rawArgs) : result;
   } catch (err) {
     logger.warn('cua-driver MCP tool call failed', {
@@ -4051,6 +4629,7 @@ async function callComputerDriverToolImpl(
       error: err instanceof Error ? err.message : String(err),
     });
     if (signal?.aborted) {
+      cleanupManagedWindowScreenshot();
       if (inputDispatched) await cleanupCuaMcpSessionAfterError(sessionId, entry).catch(() => undefined);
       throw Object.assign(new ComputerDriverError(
         inputDispatched ? 'Computer Use cancelled. An action already dispatched may have taken effect; observe before acting again.'
@@ -4061,6 +4640,7 @@ async function callComputerDriverToolImpl(
     if (shouldCleanupCuaMcpSessionAfterError(err)) {
       const cleanup = cleanupCuaMcpSessionAfterError(sessionId, entry);
       if (getComputerTool(name)?.readOnly !== true) {
+        cleanupManagedWindowScreenshot();
         await cleanup.catch(() => undefined);
         throw Object.assign(new ComputerDriverError('Driver connection failed during an action. Its outcome is unknown; the action was not replayed. Take fresh state before continuing.', 'ACTION_OUTCOME_UNKNOWN', true),
           { inputProgress: (err as { inputProgress?: unknown })?.inputProgress });
@@ -4079,11 +4659,23 @@ async function callComputerDriverToolImpl(
       }
       if (shouldRetryWithFreshCuaSession(name, err)) {
         await cleanup.catch(() => undefined);
-        assertActive();
+        try {
+          assertActive();
+        } catch (activeErr) {
+          cleanupManagedWindowScreenshot();
+          throw activeErr;
+        }
         if (getCuaMcpSessionCloseVersion(sessionId) !== sessionCloseVersion) {
+          cleanupManagedWindowScreenshot();
           throw err;
         }
-        const freshEntry = await getCuaMcpSession(sessionId, signal);
+        let freshEntry: CuaMcpSessionEntry;
+        try {
+          freshEntry = await getCuaMcpSession(sessionId, signal);
+        } catch (freshErr) {
+          cleanupManagedWindowScreenshot();
+          throw freshErr;
+        }
         let retryResult: unknown;
         try {
           assertActive();
@@ -4092,16 +4684,28 @@ async function callComputerDriverToolImpl(
             sessionCloseVersion, signal, assertActive);
           retryResult = await callCuaMcpToolWithTypeTextChunks(freshEntry, name, freshArgs, timeoutMs, signal, assertActive);
         } catch (retryErr) {
+          cleanupManagedWindowScreenshot();
           if (signal?.aborted || getCuaMcpSessionCloseVersion(sessionId) !== sessionCloseVersion
             || shouldCleanupCuaMcpSessionAfterError(retryErr)) {
             await cleanupCuaMcpSessionAfterError(sessionId, freshEntry).catch(() => undefined);
           }
           return tryWindowsWin32Fallback(name, rawArgs, retryErr);
         }
+        if (
+          managedWindowScreenshotPath
+          && (
+            signal?.aborted
+            || getCuaMcpSessionCloseVersion(sessionId) !== sessionCloseVersion
+            || isUnavailableWindowObservation(retryResult, normalizedArgs)
+          )
+        ) {
+          cleanupManagedWindowScreenshot();
+        }
         return name === 'list_windows' ? enrichAndFilterListWindowsResult(retryResult, rawArgs) : retryResult;
       }
       void cleanup;
     }
+    cleanupManagedWindowScreenshot();
     return tryWindowsWin32Fallback(name, rawArgs, err);
   }
 }
@@ -4137,6 +4741,7 @@ async function cleanupComputerDriverSessionEntry(sessionId: string, entry: CuaMc
 
 function cleanupComputerDriverSession(sessionId: string): Promise<void> {
   retireDesktopScreenshots(sessionId);
+  retireWindowScreenshots(sessionId);
   inputObservations.delete(sessionId);
   cuaMcpSessionCursorCapabilities.delete(sessionId);
   markCuaMcpSessionClosed(sessionId);
@@ -4172,13 +4777,14 @@ function cleanupComputerDriverSessionInternal(
 }
 
 async function cleanupActiveComputerDriverSessions(): Promise<void> {
-  const sessionIds = [...new Set([...cuaMcpSessions.keys(), ...desktopScreenshots.keys()])];
+  const sessionIds = [...new Set([...cuaMcpSessions.keys(), ...desktopScreenshots.keys(), ...windowScreenshots.keys()])];
   await Promise.allSettled(sessionIds.map((sessionId) => cleanupComputerDriverSession(sessionId)));
   await Promise.allSettled(Array.from(cuaMcpSessionCleanups.values()));
 }
 
 async function cleanupAllComputerDriverSessions(): Promise<void> {
   inputObservations.clear();
+  staleWindowScreenshotsSwept = false;
   stopPermissionGrantFlow('cleanup');
   clearProcessSnapshotCache();
   await cleanupActiveComputerDriverSessions();
@@ -4240,5 +4846,5 @@ async function dispose(): Promise<void> {
   powerMonitorHooked = false;
   await cleanupAllComputerDriverSessions();
 }
-return { dispose, getComputerDriverAppBundlePath, resetComputerDriverPermissionProbeCacheForTests, isComputerDriverPermissionProbePaused, pauseComputerDriverPermissionProbe, resumeComputerDriverPermissionProbe, isInstallLockHolderAlive, clearStaleCuaInstallLock, sampleInstallProcessTree, runProcessWithActivityTimeout, installIdleTimeoutForPlatform, buildCuaInstallerProxyEnv, listComputerWindowsForAtMention, resetAtMentionWindowCacheForTests, getComputerDriverStatus, installComputerDriver, extractDriverSemver, compareSemver, resolveCuaDriverHostArch, getCuaDriverReleaseAssetName, resetComputerDriverUpdateStateForTests, checkComputerDriverUpdate, extractCurlOutputPath, matchAssetSizeByFilename, updateComputerDriver, getComputerDriverAppIcon, resetComputerDriverAppIconCacheForTests, cancelComputerDriverPermissionGrant, grantComputerDriverPermissions, USER_INPUT_ACTIVE_WINDOW_MS, resetDesktopInputGuardStateForTests, seedDesktopScreenLocked, isDesktopScreenLocked, msSinceForeignDesktopInput, setPhysicalInputShielded, assertNoRecentUserInput, callComputerDriverTool, cleanupComputerDriverSession, cleanupAllComputerDriverSessions, getComputerMcpDeps };
+return { dispose, getComputerDriverAppBundlePath, resetComputerDriverPermissionProbeCacheForTests, isComputerDriverPermissionProbePaused, pauseComputerDriverPermissionProbe, resumeComputerDriverPermissionProbe, isInstallLockHolderAlive, clearStaleCuaInstallLock, sampleInstallProcessTree, runProcessWithActivityTimeout, installIdleTimeoutForPlatform, buildCuaInstallerProxyEnv, listComputerWindowsForAtMention, resetAtMentionWindowCacheForTests, getComputerDriverStatus, installComputerDriver, extractDriverSemver, compareSemver, resolveCuaDriverHostArch, getCuaDriverReleaseAssetName, resetComputerDriverUpdateStateForTests, checkComputerDriverUpdate, extractCurlOutputPath, matchAssetSizeByFilename, updateComputerDriver, autoUpdateComputerDriver, isComputerDriverBackgroundUpdateInstalling, getComputerDriverAppIcon, resetComputerDriverAppIconCacheForTests, cancelComputerDriverPermissionGrant, grantComputerDriverPermissions, hasActiveComputerDriverOperations, USER_INPUT_ACTIVE_WINDOW_MS, resetDesktopInputGuardStateForTests, seedDesktopScreenLocked, isDesktopScreenLocked, msSinceForeignDesktopInput, setPhysicalInputShielded, assertNoRecentUserInput, callComputerDriverTool, cleanupComputerDriverSession, cleanupAllComputerDriverSessions, getComputerMcpDeps };
 }

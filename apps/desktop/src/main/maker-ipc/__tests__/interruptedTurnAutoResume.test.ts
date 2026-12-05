@@ -4,16 +4,20 @@ import { botGroupRuntimeFailureCode } from '../botGroupRuntimeFailure.js';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/usageLimit.js';
 
 import {
+  ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS,
+  INTERRUPTED_TURN_EPISODE_WINDOW_MS,
   INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS,
   INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
   InterruptedTurnAutoResumeGuard,
   interruptedTurnResumeDelayMs,
   isAcceptedTurnContinuationOnlyReason,
+  isAcpTransientEntityNotFoundError,
   isContinuationOnlyAutoResumeReason,
   isAutoResumeUserMessage,
   isInterruptedTurnError,
   isSubstantiveProgressEvent,
   shouldPreserveWaitingContinuationOnlyAutoResume,
+  shouldPreserveWaitingRuntimeRebuildAutoResume,
   shouldPreserveRuntimeFallbackAutoResume,
   shouldPreservePreSendAutoResumeRebuild,
 } from '../interruptedTurnAutoResume.js';
@@ -76,6 +80,20 @@ describe('isInterruptedTurnError', () => {
     // A terminal snapshot consumer can omit codexErrorInfo; reason must suffice.
     expect(isInterruptedTurnError({ message: data.message, reason: typeof data.reason === 'string' ? data.reason : undefined })).toBe(false);
     expect(botGroupRuntimeFailureCode(data)).toBe('UPSTREAM_OVERLOADED');
+    expect(classifyTurnOverload(data)).toBe(false);
+    expect(classifyTurnUsageLimit(data)).toBe(false);
+  });
+
+  it.each([
+    'stream disconnected before completion: stream closed before response.completed',
+    'The request failed during streaming.',
+  ])('keeps Codex stream-interrupt "%s" presentation-only and out of host auto-resume', message => {
+    const data = classifyCodexError({
+      message,
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } } as never,
+    }).data;
+    expect(data.reason).toBe('upstream-stream-interrupted');
+    expect(isInterruptedTurnError(data)).toBe(false);
     expect(classifyTurnOverload(data)).toBe(false);
     expect(classifyTurnUsageLimit(data)).toBe(false);
   });
@@ -213,10 +231,21 @@ describe('isInterruptedTurnError', () => {
     expect(isInterruptedTurnError({ reason: 'upstream_response_idle_timeout' })).toBe(true);
   });
 
-  it('marks accepted-turn timeouts as continuation-only', () => {
+  // 生产入口与可观察结果：isAcceptedTurnContinuationOnlyReason / isContinuationOnlyAutoResumeReason / isInterruptedTurnError
+  // 将 acp-agent-exited 纳入已接受回合的 CONTINUE-only 自动续跑，跨过 250ms terminal-error drain 的 unexpected close。
+  // Bug／规则依据：2026-12-02 实机故障（插件热更新重启引擎进程导致活跃 ACP 任务收 acp-agent-exited 后无法自动续跑）。
+  // 现有覆盖缺口：此前仅覆盖 timeout / codex_reconnect_stalled，未覆盖 acp-agent-exited。
+  // 最小失败输入与 tier：unit，{ reason: 'acp-agent-exited', message: 'The agent process ended unexpectedly.' }。
+  it('marks accepted-turn timeouts and ACP agent exits as continuation-only', () => {
     expect(isAcceptedTurnContinuationOnlyReason('turn_no_event_timeout')).toBe(true);
     expect(isAcceptedTurnContinuationOnlyReason('upstream_response_idle_timeout')).toBe(true);
     expect(isAcceptedTurnContinuationOnlyReason('codex_reconnect_stalled')).toBe(true);
+    expect(isAcceptedTurnContinuationOnlyReason('acp-agent-exited')).toBe(true);
+    expect(isContinuationOnlyAutoResumeReason('acp-agent-exited')).toBe(true);
+    expect(isInterruptedTurnError({
+      reason: 'acp-agent-exited',
+      message: 'The agent process ended unexpectedly.',
+    })).toBe(true);
     expect(isAcceptedTurnContinuationOnlyReason('empty-response')).toBe(false);
     expect(isAcceptedTurnContinuationOnlyReason('upstream-overload')).toBe(false);
     expect(isAcceptedTurnContinuationOnlyReason('turn-failed')).toBe(false);
@@ -303,6 +332,35 @@ describe('isInterruptedTurnError', () => {
         isContinuationOnly: false,
       }),
     ).toBe(false);
+    // 2026-12-04 incident: terminal error drain (250ms) calls closeFromRuntime()
+    // (closeReason='unexpected', wasClosedByRuntime=true) on non-continuation-only
+    // errors such as `acp-request-failed`. Keep the already-approved retry alive
+    // across runtime self-close, while still rejecting explicit or non-runtime closes.
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({
+        ...waiting,
+        leasedAttemptToken: undefined,
+        isContinuationOnly: false,
+        wasClosedByRuntime: true,
+      }),
+    ).toBe(true);
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({
+        ...waiting,
+        leasedAttemptToken: undefined,
+        isContinuationOnly: false,
+        wasClosedByRuntime: true,
+        closeReason: 'requested',
+      }),
+    ).toBe(false);
+    expect(
+      shouldPreserveWaitingContinuationOnlyAutoResume({
+        ...waiting,
+        leasedAttemptToken: undefined,
+        isContinuationOnly: false,
+        wasClosedByRuntime: false,
+      }),
+    ).toBe(false);
   });
 
   it('rejects oversized-history classification so auto-resume cannot loop', () => {
@@ -326,6 +384,20 @@ describe('isInterruptedTurnError', () => {
     ).toBe(true);
     // reason 是权威判据:不要求 sdkError tag,也不要求文案形态。
     expect(isInterruptedTurnError({ reason: 'empty-response' })).toBe(true);
+  });
+
+  it('accepts the classified malformed-tool-markup reason (#2518)', () => {
+    // translator 只在「零结构化 tool_use、正文命中泄漏工具调用标记对」的严格
+    // 形态下盖这个 key —— 模型把写坏的工具调用块当纯文本输出,工具没执行;
+    // 泄漏正文已落库,恢复走「已有进展 → 续跑提示」分支,模型基于上下文重发
+    // 调用即可救回。止损与其他放行 reason 共用同一套上限与退避。
+    expect(
+      isInterruptedTurnError({
+        reason: 'malformed-tool-markup',
+        message: '模型输出了格式错误的工具调用块。',
+      }),
+    ).toBe(true);
+    expect(isInterruptedTurnError({ reason: 'malformed-tool-markup' })).toBe(true);
   });
 
   it('rejects errors that carry a stable reason (已分类,另有处置路径)', () => {
@@ -467,6 +539,7 @@ describe('isInterruptedTurnError', () => {
       ['请求非法', { sdkError: 'invalid_request', message: 'prompt too long' }],
       ['codex thread', { message: 'thread not found' }],
       ['加密内容失效', { message: 'invalid encrypted content' }],
+      ['Pi certificate verification failed', { reason: 'tls-certificate-error', message: 'Connection error.: unable to get local issuer certificate (UNABLE_TO_GET_ISSUER_CERT_LOCALLY)' }],
       ['Pi auto-retry 耗尽后交给用户点重试', { reason: 'pi-gateway-drop', message: 'The operation timed out.' }],
       ['Codex 鉴权会话结束', { message: 'app_session_terminated' }],
     ] as Array<[string, Parameters<typeof isInterruptedTurnError>[0]]>) {
@@ -939,5 +1012,494 @@ describe('InterruptedTurnAutoResumeGuard', () => {
     const otherDecision = g.guard.onInterruptedTurn(other, g.now());
     expect(otherDecision.action).toBe('resume');
     if (otherDecision.action === 'resume') expect(otherDecision.sessionTotal).toBe(1);
+  });
+
+  // 依据：实机排查（2026-12-01）—— 长时间运行的 PR 跟进 / 长任务在高频 30s 过载下会被永久累计的
+  // episodeAttempts 锁死，且后台定时任务开启新轮次时连 consecutiveAttempts 也不重置。
+  // 覆盖缺口：此前无滑动窗口滑出恢复、noteAutomaticTurn、及 acp-overloaded 放行回归覆盖。
+  // 最小失败输入与 tier：unit，注入单调时钟纯内存断言。
+  it('slides expired episode attempts out of the window so long-lived sessions recover', () => {
+    const g = createGuard();
+    for (let round = 0; round < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS; round++) {
+      const decision = g.guard.onInterruptedTurn(SID, runInterruptedTurn(g));
+      expect(decision.action).toBe('resume');
+      if (decision.action === 'resume') g.guard.noteProgress(SID, decision.attemptToken);
+    }
+    expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g))).toMatchObject({
+      action: 'exhausted',
+      reason: 'episode',
+      episodeAttempts: INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
+    });
+    expect(g.guard.isBudgetExhausted(SID)).toBe(true);
+
+    // 超过滑动时间窗后旧过载记录滑出，无需人工发话也可恢复自动续跑。
+    g.tick(INTERRUPTED_TURN_EPISODE_WINDOW_MS + 1);
+    expect(g.guard.isBudgetExhausted(SID)).toBe(false);
+    const recovered = g.guard.onInterruptedTurn(SID, runInterruptedTurn(g));
+    expect(recovered).toMatchObject({
+      action: 'resume',
+      attempt: 1,
+      episodeAttempt: 1,
+    });
+  });
+
+  it('noteAutomaticTurn resets consecutive failures for a fresh automated turn without bypassing the sliding episode cap', () => {
+    const g = createGuard();
+    // 先把连续失败打满 5 次（此时 episode 窗口还远未到 20 上限）。
+    for (let i = 0; i < INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS; i++) {
+      expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g)).action).toBe('resume');
+    }
+    expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g))).toMatchObject({
+      action: 'exhausted',
+      reason: 'consecutive',
+    });
+
+    // 新一轮定时任务到达：连续失败归零，保留同一窗口内的 episode 累计。
+    g.guard.noteAutomaticTurn(SID);
+    expect(g.guard.isBudgetExhausted(SID)).toBe(false);
+    const nextRun = g.guard.onInterruptedTurn(SID, runInterruptedTurn(g));
+    expect(nextRun).toMatchObject({
+      action: 'resume',
+      attempt: 1,
+      episodeAttempt: INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS + 1,
+    });
+
+    // 若在窗口内把剩余 episode 额度全部耗尽，再次 noteAutomaticTurn 也不能突破窗口硬上限。
+    for (let i = INTERRUPTED_TURN_MAX_CONSECUTIVE_ATTEMPTS + 1; i < INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS; i++) {
+      const d = g.guard.onInterruptedTurn(SID, runInterruptedTurn(g));
+      expect(d.action).toBe('resume');
+      if (d.action === 'resume') g.guard.noteProgress(SID, d.attemptToken);
+    }
+    expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g))).toMatchObject({
+      action: 'exhausted',
+      reason: 'episode',
+    });
+    g.guard.noteAutomaticTurn(SID);
+    expect(g.guard.onInterruptedTurn(SID, runInterruptedTurn(g))).toMatchObject({
+      action: 'exhausted',
+      reason: 'episode',
+      consecutiveAttempts: 0,
+      episodeAttempts: INTERRUPTED_TURN_MAX_EPISODE_ATTEMPTS,
+    });
+  });
+
+  it('allows acp-overloaded through isInterruptedTurnError like upstream-overload', () => {
+    expect(isInterruptedTurnError({ reason: 'acp-overloaded', errorStatus: 529, message: 'The plugin engine service is currently overloaded.' })).toBe(true);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：isInterruptedTurnError；单来源 ACP 会话遇到未结构化分类的瞬时网络/5xx
+  //   错误（reason: 'acp-request-failed'）时自动进入退避续跑，确定性失败（权限拒绝、上下文超限、
+  //   4xx/限额、安全策略拒答、OAuth 账号池耗尽）保持拒绝不误重试。
+  // - Bug／规则依据：2026-12-02 排查 Antigravity ACP 502 Bad Gateway 发现 isInterruptedTurnError
+  //   一刀切拒绝所有非白名单 reason，导致 acp-request-failed 永远走不到网络/过载判定。
+  // - 现有覆盖缺口：已有用例仅覆盖 acp-overloaded，未覆盖 acp-request-failed。
+  // - 最小失败输入：{ reason: 'acp-request-failed', message: '... Bad Gateway' }。
+  // - tier：unit（纯函数表驱动）。
+  it.each([
+    [
+      'ACP Bad Gateway 瞬时网关错误放行自动续跑',
+      {
+        reason: 'acp-request-failed',
+        message: 'ACP session/prompt failed (-32603): agent executor error: generating and executing: request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": Bad Gateway',
+      },
+      true,
+    ],
+    [
+      'ACP 503 状态码放行自动续跑',
+      { reason: 'acp-request-failed', errorStatus: 503, message: 'Service temporarily unavailable' },
+      true,
+    ],
+    [
+      'ACP ECONNRESET 连接重置放行自动续跑',
+      { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): read ECONNRESET' },
+      true,
+    ],
+    [
+      'ACP 上游瞬时 NOT_FOUND (code 404): Requested entity was not found 放行自动续跑',
+      {
+        reason: 'acp-request-failed',
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+    ],
+    [
+      'ACP 上游瞬时 NOT_FOUND 附带 errorStatus 404 同样放行自动续跑',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 404,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+    ],
+    [
+      'ACP 普通 404（非 Requested entity was not found）不自动续跑',
+      { reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): Model not found' },
+      false,
+    ],
+    [
+      'ACP 404 带 model_not_found sdkError 不自动续跑',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 404,
+        sdkError: 'model_not_found',
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      false,
+    ],
+    [
+      '非 acp-request-failed 即使文案含 NOT_FOUND (code 404) 也不放行',
+      {
+        errorStatus: 404,
+        message: 'NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      false,
+    ],
+    [
+      'ACP 非 404 的 4xx（如 400）即使文案含 NOT_FOUND 也不放行',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 400,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      false,
+    ],
+    [
+      'ACP 权限拒绝不自动续跑',
+      { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): User denied permission' },
+      false,
+    ],
+    [
+      'ACP 上下文超限不自动续跑',
+      { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): Prompt too long for context window' },
+      false,
+    ],
+    [
+      'ACP 429 限流不进入秒级网络续跑',
+      { reason: 'acp-request-failed', errorStatus: 429, message: 'Rate limit exceeded' },
+      false,
+    ],
+    [
+      'ACP usageLimit 限额交由额度重置等待，不进入秒级续跑',
+      { reason: 'acp-request-failed', usageLimit: true, message: '502 Bad Gateway' },
+      false,
+    ],
+    [
+      'ACP OAuth 账号池不可用不进入秒级续跑',
+      { reason: 'acp-request-failed', errorStatus: 503, message: '503 no available oauth accounts' },
+      false,
+    ],
+    [
+      '已结构化分类的 acp-auth-required 仍不放行',
+      { reason: 'acp-auth-required', message: '502 Bad Gateway' },
+      false,
+    ],
+    [
+      '已结构化分类的 acp-usage-limit 仍不放行',
+      { reason: 'acp-usage-limit', message: '502 Bad Gateway' },
+      false,
+    ],
+    [
+      'ACP 瞬时 NOT_FOUND (code 404): Requested entity was not found. 放行自动续跑 (#14975)',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 404,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+    ],
+    [
+      'ACP 无 status 的 Requested entity was not found. 仍放行自动续跑 (#14975)',
+      {
+        reason: 'acp-request-failed',
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+    ],
+    [
+      '确定性 404 (model_not_found) 不自动续跑',
+      { reason: 'acp-request-failed', errorStatus: 404, message: 'HTTP 404: model_not_found' },
+      false,
+    ],
+    [
+      '普通 404 Not Found 不自动续跑',
+      { reason: 'acp-request-failed', errorStatus: 404, message: 'HTTP 404 Not Found' },
+      false,
+    ],
+    [
+      '非 404 的 400 状态码不越过 4xx 护栏',
+      { reason: 'acp-request-failed', errorStatus: 400, message: 'Requested entity was not found.' },
+      false,
+    ],
+    [
+      '无 sdkError 但正文显式携带 model_not_found 时不触发 404 entity-not-found 例外',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 404,
+        message: 'HTTP 404 model_not_found: Requested entity was not found.',
+      },
+      false,
+    ],
+    [
+      '正向防回归：含 /models/gemini-2.5-pro:streamGenerateContent URL 的 NOT_FOUND (code 404): Requested entity was not found. 仍放行 (#14975)',
+      {
+        reason: 'acp-request-failed',
+        errorStatus: 404,
+        message: 'ACP session/prompt failed (-32603): agent executor error: Post "https://daily-cloudcode-pa.googleapis.com/v1internal/models/gemini-2.5-pro:streamGenerateContent?alt=sse": NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+    ],
+  ])('acp-request-failed 判定：%s', (_label, signals, expected) => {
+    expect(isInterruptedTurnError(signals)).toBe(expected);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：isInterruptedTurnError；显式结构化确定性分类（sdkError / codexErrorInfo）
+  //   优先于文本兼容白名单（含 404 Requested entity was not found 例外与 Bad Gateway/503 兜底），
+  //   防止确定性模型缺失/权限/配额/非法请求失败被误判为可自动续跑。
+  // - Bug／规则依据：PR #15022 P1 review 指出 `sdkError: 'model_not_found'` 会在 404
+  //   Requested entity was not found 分支前漏出，且确定性分类需按不变量成族拦截。
+  // - 现有覆盖缺口：已有用例仅覆盖 8 个旧 sdkError 与部分 codexErrorInfo，未覆盖新增确定性分类及与 404/503 文案叠加。
+  // - 最小失败输入：`{ reason: 'acp-request-failed', sdkError: 'model_not_found', errorStatus: 404, message: 'NOT_FOUND (code 404): Requested entity was not found.' }`。
+  // - tier：unit（纯函数表驱动）。
+  it.each([
+    [
+      'sdkError=model_not_found + 404 + Requested entity was not found. 拒绝自动续跑',
+      {
+        reason: 'acp-request-failed',
+        sdkError: 'model_not_found',
+        errorStatus: 404,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+    ],
+    [
+      'sdkError=model_not_found 无 errorStatus + Requested entity was not found. 拒绝自动续跑',
+      {
+        sdkError: 'model_not_found',
+        message: 'NOT_FOUND: Requested entity was not found.',
+      },
+    ],
+    ...[
+      'user_model_access_denied',
+      'invalid_request_error',
+      'account_on_hold',
+      'max_output_tokens',
+      'agent_start_failed',
+    ].flatMap((sdkError): Array<[string, Parameters<typeof isInterruptedTurnError>[0]]> => [
+      [
+        `sdkError=${sdkError} 即使带 404 Requested entity was not found. 也拒绝`,
+        {
+          reason: 'acp-request-failed',
+          sdkError,
+          errorStatus: 404,
+          message: 'NOT_FOUND (code 404): Requested entity was not found.',
+        },
+      ],
+      [
+        `sdkError=${sdkError} 即使带 503/Bad Gateway 文案也拒绝`,
+        {
+          reason: 'acp-request-failed',
+          sdkError,
+          errorStatus: 503,
+          message: '502 Bad Gateway',
+        },
+      ],
+    ]),
+    ...[
+      'contextWindowExceeded',
+      'sessionBudgetExceeded',
+      'unauthorized',
+      'badRequest',
+      'sandboxError',
+      'threadRollbackFailed',
+    ].flatMap((codexErrorInfo): Array<[string, Parameters<typeof isInterruptedTurnError>[0]]> => [
+      [
+        `codexErrorInfo=${codexErrorInfo} 即使带 404 Requested entity was not found. 也拒绝`,
+        {
+          codexErrorInfo,
+          errorStatus: 404,
+          message: 'NOT_FOUND (code 404): Requested entity was not found.',
+        },
+      ],
+      [
+        `codexErrorInfo=${codexErrorInfo} 即使带 503/Bad Gateway 文案也拒绝`,
+        {
+          codexErrorInfo,
+          errorStatus: 503,
+          message: '502 Bad Gateway',
+        },
+      ],
+    ]),
+  ])('显式确定性分类优先于文本兼容白名单：%s', (_label, signals) => {
+    expect(isInterruptedTurnError(signals)).toBe(false);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：isInterruptedTurnError / isAcpTransientEntityNotFoundError；
+  //   在 #15060 基础上收紧两条安全边界：当调用方提供 providerId 时必须属于 Antigravity 家族；
+  //   当运行时显式标明全新无进展/未恢复会话（hasRecoverableSessionContext: false）时单来源不自动重试。
+  // - Bug／规则依据：避免非 Antigravity ACP 引擎或全新会话首拍配置/模型错误被误重试。
+  // - 现有覆盖缺口：#15060 的 acp-request-failed 矩阵未覆盖 providerId 作用域与全新首拍上下文边界。
+  // - 最小失败输入：{ reason: 'acp-request-failed', providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+  //   hasRecoverableSessionContext: false, message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }。
+  // - tier：unit（纯函数表驱动）。
+  it.each([
+    [
+      '本地 Antigravity ACP 已有可恢复上下文触发瞬态 404 放行自动续跑',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+      true,
+    ],
+    [
+      '远端/多账号作用域 Antigravity ACP 带 errorStatus=404 放行自动续跑',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'remote:mac-1:acp-plugin:_root__cindy-antigravity-acp:agy~acct2',
+        hasRecoverableSessionContext: true,
+        errorStatus: 404,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+      true,
+    ],
+    [
+      '全新 Antigravity 会话首拍（hasRecoverableSessionContext=false）单来源不自动重试但保留 Bot 候选识别',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: false,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+      false,
+    ],
+    [
+      '非 Antigravity ACP 引擎不放行 404',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__other-plugin:dsh',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      false,
+      false,
+    ],
+    [
+      '非 ACP / 自定义网关引擎不放行 404',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'custom-gateway',
+        hasRecoverableSessionContext: true,
+        errorStatus: 404,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      false,
+      false,
+    ],
+    [
+      'Antigravity 非目标形态的确定性 404（模型不存在/路径错误）不放行',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        errorStatus: 404,
+        message: 'ACP session/prompt failed (-32603): HTTP 404: models/gemini-nonexistent is not found',
+      },
+      false,
+      false,
+    ],
+    [
+      'Antigravity 鉴权或模型未找到标签仍拦截不重试',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        sdkError: 'model_not_found',
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      true,
+      false,
+    ],
+    [
+      'Antigravity 结构化 errorStatus 为 403/429 等非 404 状态码仍拦截',
+      {
+        reason: 'acp-request-failed',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        errorStatus: 403,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      false,
+      false,
+    ],
+    [
+      '已分类的 acp-auth-required 即使含同文案也不放行',
+      {
+        reason: 'acp-auth-required',
+        providerId: 'acp-plugin:_root__cindy-antigravity-acp:agy',
+        hasRecoverableSessionContext: true,
+        message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.',
+      },
+      false,
+      false,
+    ],
+  ])('Antigravity ACP 瞬态 404 边界：%s', (_label, signals, expectedClassifier, expectedAutoResume) => {
+    expect(isAcpTransientEntityNotFoundError(signals)).toBe(expectedClassifier);
+    expect(isInterruptedTurnError(signals)).toBe(expectedAutoResume);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：shouldPreserveWaitingRuntimeRebuildAutoResume 与 InterruptedTurnAutoResumeGuard.hasObservedProgress；
+  //   ACP 终态错误 250ms terminal-error drain 自关闭时必须保留同实例的待触发退避续跑，而用户/产品直关
+  //   （closedByRuntime=false 或 requested）与跨实例关闭必须拆除；守卫准确区分已产生实质进展的会话与重置后的会话。
+  // - Bug／规则依据：ACP 终态 error 不补发 paired done，Session 250ms 后会 closeFromRuntime 销毁坏进程，
+  //   若 captureCloseContext 不保活等待中的退避续跑，3s 自动续跑会被提前撕毁。
+  // - 现有覆盖缺口：此前仅测试 continuation-only 续跑跨 unexpected close，未覆盖一般 runtime self-close 与进展记忆。
+  // - 最小失败输入：closeReason='unexpected' + closedByRuntime=true + 持有同实例 lease 与 live schedule。
+  // - tier：unit。
+  it('preserves waiting auto-resume across exact-instance runtime self-close only', () => {
+    const valid = {
+      closeReason: 'unexpected',
+      closedByRuntime: true,
+      leasedAttemptToken: 3,
+      guardIsCurrentAttempt: true,
+      bookIsCurrentAttempt: true,
+      coordinatorAttemptToken: 3,
+      hasLiveSchedule: true,
+    };
+    expect(shouldPreserveWaitingRuntimeRebuildAutoResume(valid)).toBe(true);
+    for (const invalid of [
+      { closeReason: 'requested' },
+      { closeReason: 'agent-switch' },
+      { closedByRuntime: false },
+      { leasedAttemptToken: undefined },
+      { guardIsCurrentAttempt: false },
+      { bookIsCurrentAttempt: false },
+      { coordinatorAttemptToken: 4 },
+      { hasLiveSchedule: false },
+    ]) {
+      expect(shouldPreserveWaitingRuntimeRebuildAutoResume({ ...valid, ...invalid })).toBe(false);
+    }
+  });
+
+  it('tracks hasObservedProgress across follow-up user sends and clears it on session reset', () => {
+    const g = createGuard();
+    expect(g.guard.hasObservedProgress(SID)).toBe(false);
+    g.guard.noteUserSend(SID);
+    expect(g.guard.hasObservedProgress(SID)).toBe(false);
+    expect(g.guard.noteProgress(SID)).toBe(true);
+    expect(g.guard.hasObservedProgress(SID)).toBe(true);
+    // Subsequent user follow-up on an already productive session keeps recoverable context.
+    g.guard.noteUserSend(SID);
+    expect(g.guard.hasObservedProgress(SID)).toBe(true);
+    // Explicit reset (/clear / abort) clears it back to false.
+    g.guard.noteSessionReset(SID);
+    expect(g.guard.hasObservedProgress(SID)).toBe(false);
+    expect(ACP_TRANSIENT_ENTITY_NOT_FOUND_MAX_CONSECUTIVE_ATTEMPTS).toBe(2);
   });
 });

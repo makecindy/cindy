@@ -2,15 +2,24 @@
  * mobileImagePreprocess.ts — 本机图片上传前降采样 / 压缩。
  * ---------------------------------------------------------------------------
  * 拍照 / 相册原图(quality 1 的 12MP+ JPEG 动辄 5-10MB)直传 OSS 是「拍照后照片
- * 半天不出现」的主因之一。附件的下游消费者是 agent(Anthropic API 对图片长边
- * 上限 ~1568px,超出会被服务端再压),长边 2048 + JPEG 0.8 对模型输入零损失,
- * 上传体积却能降一个数量级。
+ * 半天不出现」的主因之一。普通照片与单屏截图按长边 2048 + JPEG 0.8 降采样,
+ * 上传体积可降一个数量级;超长截图 / 全景经共享 `planUploadImageResize` 保留
+ * 短边下限(800px)并用总像素(12MP)与单边硬上限(16384px)兜底,避免短边被压到
+ * ~100px 导致文字完全不可读。
  *
  *   - 决策(plan)是纯函数,node 可单测;
  *   - 执行(expo-image-manipulator)动态 import + deps 注入,测试不碰原生层;
  *   - gif 跳过(重编码会毁动画);png / webp 只在需要缩尺寸时处理并输出 png(不毁透明);
  *   - 处理失败或产物反而更大时回退原图——压缩只能锦上添花,不能挡住发图。
  */
+
+import {
+  UPLOAD_IMAGE_HARD_MAX_LONG_EDGE,
+  UPLOAD_IMAGE_MAX_LONG_EDGE,
+  UPLOAD_IMAGE_MAX_PIXELS,
+  UPLOAD_IMAGE_MIN_SHORT_EDGE,
+  planUploadImageResize,
+} from '@cindy/maker-shared/upload-image-resize';
 
 export interface MobileImagePreprocessInput {
   uri: string;
@@ -30,15 +39,23 @@ export interface MobileImagePreprocessOutput {
   size: number;
 }
 
+export type MobileImageResizeTarget = { width: number } | { height: number };
+
 export interface MobileImagePreprocessPlan {
   /** 传给 manipulator 的等比缩放目标(只给长边一维);null = 只重编码不缩尺寸。 */
-  resize: { width: number } | { height: number } | null;
+  resize: MobileImageResizeTarget | null;
   format: 'jpeg' | 'png';
   compress: number;
 }
 
-/** 长边超过此值才缩尺寸;2048 > Anthropic 服务端上限(~1568),模型侧零损失。 */
-export const MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE = 2048;
+/** 普通照片 / 单屏截图的长边上限(px)。 */
+export const MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE = UPLOAD_IMAGE_MAX_LONG_EDGE;
+/** 超长截图 / 全景保留的短边下限(px),避免文字被压糊。 */
+export const MOBILE_IMAGE_UPLOAD_MIN_SHORT_EDGE = UPLOAD_IMAGE_MIN_SHORT_EDGE;
+/** 超长图降采样总像素上限(width × height)。 */
+export const MOBILE_IMAGE_UPLOAD_MAX_PIXELS = UPLOAD_IMAGE_MAX_PIXELS;
+/** 极端长宽比的单边硬上限(px)。 */
+export const MOBILE_IMAGE_UPLOAD_HARD_MAX_LONG_EDGE = UPLOAD_IMAGE_HARD_MAX_LONG_EDGE;
 export const MOBILE_IMAGE_UPLOAD_JPEG_QUALITY = 0.8;
 /** 文件小于此值时不值得重编码,直接原样上传。 */
 export const MOBILE_IMAGE_UPLOAD_SKIP_BYTES = 400 * 1024;
@@ -47,6 +64,23 @@ export const MOBILE_IMAGE_UPLOAD_SKIP_BYTES = 400 * 1024;
  * 与放开附件体积前的解码范围一致(当时超过 30 MB 的图片不会进入这里)。
  */
 export const MOBILE_IMAGE_PREPROCESS_MAX_BYTES = 30 * 1024 * 1024;
+
+/**
+ * 仅在已知完整尺寸且需要降采样时返回等比缩放目标;
+ * 普通比例按长边 2048 缩,超长截图 / 全景保留短边下限并受总像素 / 单边硬上限兜底;
+ * 尺寸未知、不完整或无需缩图时返回 null(避免 manipulator.resize 放大小图)。
+ */
+export function planMobileImageLongEdgeResize(
+  width?: number | null,
+  height?: number | null,
+): MobileImageResizeTarget | null {
+  const target = planUploadImageResize(width, height);
+  if (!target) return null;
+  // 只给长边一维,manipulator 按比例算另一维(精度更高且不会因短边舍入突破硬上限)。
+  return target.width >= target.height
+    ? { width: target.longEdge }
+    : { height: target.longEdge };
+}
 
 /**
  * 决定一张图要不要 / 怎么在上传前处理。返回 null = 原样上传。
@@ -58,10 +92,8 @@ export function planMobileImageUploadPreprocess(
   if (mime === 'image/gif') return null;
   if (input.size > MOBILE_IMAGE_PREPROCESS_MAX_BYTES) return null;
 
-  const width = normalizeDim(input.width);
-  const height = normalizeDim(input.height);
-  const longEdge = Math.max(width, height);
-  const needsResize = longEdge > MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE;
+  const resize = planMobileImageLongEdgeResize(input.width, input.height);
+  const needsResize = resize !== null;
   const isBig = input.size > MOBILE_IMAGE_UPLOAD_SKIP_BYTES;
 
   if (mime === 'image/png' || mime === 'image/webp') {
@@ -71,7 +103,7 @@ export function planMobileImageUploadPreprocess(
     // 产物若反而更大,preprocess 入口的体积守卫会回退原图。
     if (!needsResize) return null;
     return {
-      resize: resizeForLongEdge(width, height),
+      resize,
       format: 'png',
       compress: 1,
     };
@@ -80,7 +112,7 @@ export function planMobileImageUploadPreprocess(
   if (!needsResize && !isBig) return null;
   return {
     // 尺寸未知时不缩(manipulator 的 resize 会放大小图),只做 JPEG 重编码。
-    resize: needsResize ? resizeForLongEdge(width, height) : null,
+    resize,
     format: 'jpeg',
     compress: MOBILE_IMAGE_UPLOAD_JPEG_QUALITY,
   };
@@ -121,38 +153,33 @@ export async function preprocessMobileImageForUpload(
   };
   const plan = planMobileImageUploadPreprocess(input);
   if (!plan) return original;
+  let generatedUri: string | undefined;
   try {
     const run = deps.run ?? runManipulateNative;
     const result = await run(input.uri, plan);
+    generatedUri = result.uri;
     const statSize = deps.statSize ?? statSizeNative;
     const size = await statSize(result.uri);
-    if (!Number.isFinite(size) || size <= 0) return original;
-    // 原 size 已知且产物没变小(小图重编码可能反增)→ 白做,回退原图。
-    if (input.size > 0 && size >= input.size) return original;
-    return {
-      uri: result.uri,
-      name: renameForMobileImagePreprocess(input.name, plan.format),
-      mimeType: plan.format === 'png' ? 'image/png' : 'image/jpeg',
-      size,
-    };
+    if (Number.isFinite(size) && size > 0 && (input.size <= 0 || size < input.size)) {
+      return {
+        uri: result.uri,
+        name: renameForMobileImagePreprocess(input.name, plan.format),
+        mimeType: plan.format === 'png' ? 'image/png' : 'image/jpeg',
+        size,
+      };
+    }
   } catch {
-    // 压缩失败不能挡发图,静默回退原图(上传路径自身仍有大小校验兜底)。
-    return original;
+    // 压缩或读取产物失败时继续发送原图。
   }
-}
-
-function normalizeDim(value: number | null | undefined): number {
-  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
-}
-
-function resizeForLongEdge(
-  width: number,
-  height: number,
-): { width: number } | { height: number } {
-  // 只给长边一维,manipulator 会按比例算另一维。
-  return width >= height
-    ? { width: MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE }
-    : { height: MOBILE_IMAGE_UPLOAD_MAX_LONG_EDGE };
+  if (generatedUri?.startsWith('file://') && generatedUri !== input.uri) {
+    try {
+      const { deleteAsync } = await import('expo-file-system/legacy');
+      await deleteAsync(generatedUri, { idempotent: true });
+    } catch {
+      // 清理缓存失败不影响原图上传。
+    }
+  }
+  return original;
 }
 
 /**

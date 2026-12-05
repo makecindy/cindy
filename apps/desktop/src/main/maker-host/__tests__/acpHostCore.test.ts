@@ -1,6 +1,8 @@
+import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AcpAgentDeps, StartSessionOptions } from '@cindy/maker-core';
@@ -10,6 +12,10 @@ import {
   hasRunningPluginEngineTurn,
   resetPluginEngineSessionsForTests,
 } from '../../cindy-brain/pluginHarnesses.js';
+import {
+  _resetCodexProcessRegistryForTests,
+  resolveAgentProcessRegistration,
+} from '../../process-monitor/codex-process-registry.js';
 import { buildAcpAgentCore, installPluginEnginesCore } from '../acpHostCore.js';
 import {
   getDesktopMcpToolApprovalEvidence,
@@ -19,6 +25,8 @@ import {
   createPluginEngineContextWatermarkStore,
   resetPluginEngineContextWatermarkStoreForTests,
 } from '../pluginEngineBriefingState.js';
+import type { PluginHarnessModelProxyHandle } from '../pluginHarnessModelProxy.js';
+import { createPluginEngineRemoteUse } from '../pluginEngineRemoteUseCore.js';
 
 // 测试价值
 // - 生产入口与可观察结果：buildAcpAgentCore（installPluginEngines 注册的 ACP 引擎）开出的任务会话，
@@ -71,9 +79,28 @@ afterEach(() => {
   capturedDeps.length = 0;
   startGate.wait = null;
   resetPluginEngineSessionsForTests();
+  _resetCodexProcessRegistryForTests();
 });
 
 describe('plugin engine turn tracking', () => {
+  it('meters prompts written by the exact installed engine with only a normalized source', () => {
+    const onTurnStarted = vi.fn();
+    const observeEngineTurn = vi.fn(() => onTurnStarted);
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: vi.fn() as never,
+      observeEngineTurn,
+    });
+    const onPromptSent = capturedDeps[0].observeTurnStart?.('_root__engine-plugin:agy', 'task');
+    expect(observeEngineTurn).toHaveBeenCalledExactlyOnceWith('_root__engine-plugin', 'task');
+    expect(onTurnStarted).not.toHaveBeenCalled();
+    onPromptSent?.(undefined, 'desktop');
+    onPromptSent?.('scheduler', 'desktop');
+    onPromptSent?.();
+    expect(onTurnStarted.mock.calls).toEqual([['user'], ['automatic'], ['unspecified']]);
+  });
   it('reports a running turn for the plugin instance until the task session closes', async () => {
     const agent = buildAcpAgentCore({
       logger: { child: () => ({}) } as never,
@@ -262,6 +289,226 @@ describe('plugin engine turn tracking', () => {
     } finally {
       resetPluginEngineContextWatermarkStoreForTests();
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // 回归：宿主模型路由会话在 endpoints.connect 时拉起单会话代理并注入 spawnHarness，
+  // 传输关闭或 spawn 失败时必须立即关闭代理，不得泄漏环回端口。
+  it('opens and tears down a per-session host model proxy around harness spawn and transport close', async () => {
+    const closeProxy = vi.fn(async () => {});
+    const openHostModelProxy = vi.fn(async (): Promise<PluginHarnessModelProxyHandle> => ({
+      url: 'http://127.0.0.1:43210',
+      token: 'ephemeral-token',
+      protocol: 'openai-responses' as const,
+      modelId: 'grok-4.6',
+      close: closeProxy,
+    }));
+    const exitListeners: Array<(code: number | null, signal: string | null) => void> = [];
+    const emitExit = () => {
+      for (const listener of exitListeners.splice(0)) listener(0, null);
+    };
+    const child = {
+      stdin: { write: vi.fn(() => true), end: vi.fn(() => { emitExit(); }), on: vi.fn(), off: vi.fn() },
+      stdout: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
+      stderr: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
+      on: vi.fn((event: string, listener: (code: number | null, signal: string | null) => void) => {
+        if (event === 'exit') exitListeners.push(listener);
+      }),
+      once: vi.fn((event: string, listener: (code: number | null, signal: string | null) => void) => {
+        if (event === 'exit') exitListeners.push(listener);
+      }),
+      off: vi.fn(),
+      sendControl: vi.fn(() => {
+        emitExit();
+      }),
+      kill: vi.fn(() => {
+        emitExit();
+        return true;
+      }),
+      killed: false,
+      exitCode: null,
+    };
+    const spawnHarness = vi.fn(async () => child as never);
+    buildAcpAgentCore({
+      logger: { child: () => ({}) } as never,
+      appVersion: '0.0.0',
+      preparePiExtraSpawnConfig: vi.fn() as never,
+      spawnHarness: spawnHarness as never,
+      openHostModelProxy,
+    });
+    const endpoints = capturedDeps[0]?.endpoints;
+    expect(endpoints).toBeDefined();
+
+    const transport = await endpoints!.connect('grok-acp:grok', {
+      hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+    });
+    expect(openHostModelProxy).toHaveBeenCalledWith('grok-acp:grok', {
+      providerId: 'xai',
+      model: 'grok-4.6',
+    });
+    expect(spawnHarness).toHaveBeenCalledWith(
+      'grok-acp:grok',
+      expect.objectContaining({
+        hostModelProxy: {
+          url: 'http://127.0.0.1:43210',
+          token: 'ephemeral-token',
+          protocol: 'openai-responses',
+          modelId: 'grok-4.6',
+        },
+      }),
+    );
+    expect(closeProxy).not.toHaveBeenCalled();
+    await transport.close();
+
+    // Remote and guest tasks must fail closed before opening a host model proxy or spawning.
+    openHostModelProxy.mockClear();
+    spawnHarness.mockClear();
+    await expect(endpoints!.connect('grok-acp:grok', {
+      remoteWorkspace: true,
+      hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+    })).rejects.toThrow(/local tasks/i);
+    await expect(endpoints!.connect('grok-acp:grok', {
+      guestWorkspace: true,
+      hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+    })).rejects.toThrow(/local tasks/i);
+    expect(openHostModelProxy).not.toHaveBeenCalled();
+    expect(spawnHarness).not.toHaveBeenCalled();
+
+    // Remote-use admission also refuses host-routed providerIds even when the underlying harness is offered remotely.
+    const listSpy = vi.spyOn(getPluginHarnessRegistry(), 'list').mockReturnValue([
+      {
+        key: 'grok-acp:grok',
+        availability: { state: 'available' },
+        remoteWorkspace: true,
+        guestWorkspace: true,
+      } as never,
+    ]);
+    try {
+      const remoteUse = createPluginEngineRemoteUse({
+        isRemoteProviderInvocationAllowed: () => true,
+        setRemoteProviderInvocationEnabled: async () => {},
+      });
+      expect(remoteUse.isPluginEngineOfferedRemotely('acp-plugin:grok-acp:grok')).toBe(true);
+      expect(remoteUse.isPluginEngineOfferedToGuests('acp-plugin:grok-acp:grok')).toBe(true);
+      expect(remoteUse.isPluginEngineOfferedRemotely('acp-plugin:grok-acp:grok@xai')).toBe(false);
+      expect(remoteUse.isPluginEngineOfferedToGuests('acp-plugin:grok-acp:grok@xai')).toBe(false);
+    } finally {
+      listSpy.mockRestore();
+    }
+    expect(closeProxy).toHaveBeenCalledTimes(1);
+
+    // Proxy self-revocation (e.g. provider config/credential change) must close the bound ACP transport
+    // so the stale harness session is evicted and the next turn opens a fresh proxy + harness process.
+    let triggerRevoked: (() => void) | null = null;
+    const closeRevokedProxy = vi.fn(async () => {});
+    const revokedExitListeners: Array<(code: number | null, signal: string | null) => void> = [];
+    const emitRevokedExit = () => {
+      for (const listener of revokedExitListeners.splice(0)) listener(0, null);
+    };
+    const revokedChild = {
+      stdin: { write: vi.fn(() => true), end: vi.fn(() => { emitRevokedExit(); }), on: vi.fn(), off: vi.fn() },
+      stdout: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
+      stderr: { on: vi.fn(), once: vi.fn(), off: vi.fn() },
+      on: vi.fn((event: string, listener: (code: number | null, signal: string | null) => void) => {
+        if (event === 'exit') revokedExitListeners.push(listener);
+      }),
+      once: vi.fn((event: string, listener: (code: number | null, signal: string | null) => void) => {
+        if (event === 'exit') revokedExitListeners.push(listener);
+      }),
+      off: vi.fn(),
+      sendControl: vi.fn(() => { emitRevokedExit(); }),
+      kill: vi.fn(() => { emitRevokedExit(); return true; }),
+      killed: false,
+      exitCode: null,
+    };
+    openHostModelProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43212',
+      token: 'ephemeral-token-3',
+      protocol: 'openai-responses',
+      modelId: 'grok-4.6',
+      close: closeRevokedProxy,
+      onRevoked: (listener: () => void) => {
+        triggerRevoked = listener;
+        return () => { triggerRevoked = null; };
+      },
+    });
+    spawnHarness.mockResolvedValueOnce(revokedChild as never);
+    const revokedTransport = await endpoints!.connect('grok-acp:grok', {
+      hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+    });
+    const onTransportClose = vi.fn();
+    revokedTransport.onClose(onTransportClose);
+    expect(triggerRevoked).not.toBeNull();
+    triggerRevoked!();
+    await Promise.resolve();
+    expect(revokedChild.sendControl).toHaveBeenCalledWith({ type: 'stdin-end' });
+    expect(onTransportClose).toHaveBeenCalledTimes(1);
+
+    // Spawn failure must close the newly opened proxy immediately.
+    const closeFailedProxy = vi.fn(async () => {});
+    openHostModelProxy.mockResolvedValueOnce({
+      url: 'http://127.0.0.1:43211',
+      token: 'ephemeral-token-2',
+      protocol: 'openai-responses',
+      modelId: 'grok-4.6',
+      close: closeFailedProxy,
+    });
+    spawnHarness.mockRejectedValueOnce(new Error('spawn failed'));
+    await expect(endpoints!.connect('grok-acp:grok', {
+      hostModelRoute: { providerId: 'xai', model: 'grok-4.6' },
+    })).rejects.toThrow('spawn failed');
+    expect(closeFailedProxy).toHaveBeenCalledTimes(1);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：installPluginEnginesCore 连接 ACP 端点时把活体 harness PID、引擎展示名
+  //   与本地 sessionId 登记到 process-monitor 注册表,并在进程 exit 时自动注销。
+  // - Bug／规则依据：补齐活动监视器对 ACP 插件引擎进程树的识别、任务标题关联与安全终止边界。
+  // - 现有覆盖缺口：此前 acpHostCore.test 只测回合跟踪与水印持久化,未覆盖进程登记生命周期。
+  // - 最小失败输入：connect 产出一个带 pid 的活体 NodeWorkerProcess,随后触发 exit。
+  // - tier：unit(内存假进程)。
+  it('registers spawned ACP harness PIDs with display name and sessionId and unregisters on exit', async () => {
+    const fakeProc = Object.assign(new EventEmitter(), {
+      pid: 7788,
+      killed: false,
+      stdin: { destroyed: false, write: vi.fn(() => true) },
+      stdout: new PassThrough(),
+      stderr: new PassThrough(),
+      kill: vi.fn(() => true),
+    });
+    const registry = getPluginHarnessRegistry();
+    const listSpy = vi.spyOn(registry, 'list').mockReturnValue([
+      { key: '_root__engine-plugin:agy', name: 'Antigravity' } as never,
+    ]);
+    const onChangeSpy = vi.spyOn(registry, 'onChange').mockReturnValue(() => {});
+    const spawnSpy = vi.spyOn(registry, 'spawn').mockResolvedValue(fakeProc as never);
+    try {
+      const dispose = installPluginEnginesCore({
+        maker: { registerAgent: vi.fn(() => true) },
+        logger: { child: () => ({ warn: vi.fn() }), info: vi.fn() } as never,
+        appVersion: '0.0.0',
+        preparePiExtraSpawnConfig: vi.fn() as never,
+        wrapAgent: (agent) => agent,
+      });
+      try {
+        await capturedDeps[0].endpoints.connect('_root__engine-plugin:agy', {
+          sessionId: 'sess-acp-1',
+        });
+        expect(resolveAgentProcessRegistration(7788)).toMatchObject({
+          kind: 'acp',
+          role: 'task-host',
+          sessionId: 'sess-acp-1',
+          label: 'Antigravity',
+        });
+        fakeProc.emit('exit', 0, null);
+        expect(resolveAgentProcessRegistration(7788)).toBeNull();
+      } finally {
+        dispose();
+      }
+    } finally {
+      listSpy.mockRestore();
+      onChangeSpy.mockRestore();
+      spawnSpy.mockRestore();
     }
   });
 });

@@ -11,7 +11,9 @@ import { createLogger } from '../logger.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { createMessage } from '../localDb/ipc/messages.js';
 import { messages } from '../localDb/schema.js';
+import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
+import { bindSessionPluginEngineAccount } from '../plugin-engine-accounts/runtime.js';
 import { markProviderGroupReleased, readProviderGroupBinding } from '../provider-group/bindings.desktop.js';
 import { readProviderGroup } from '../provider-group/store.js';
 import { bindSessionSubscriptionAccount, readSubscriptionSessionAccount } from '../subscription-accounts/runtime.js';
@@ -40,10 +42,14 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
       log.warn('model group start commit failed', { error: String(error) });
     }
   },
-  bind: (sessionId, selection, pickedKey) => bindModelGroupSession(sessionId, selection, pickedKey),
+  bind: (sessionId, selection, pickedKey, options) => bindModelGroupSession(sessionId, selection, pickedKey, Date.now(), options),
   pinLocalSource: async (sessionId, { providerId, accountId }) => {
     if (accountId) {
-      await bindSessionSubscriptionAccount(sessionId, providerId, accountId).catch(() => undefined);
+      if (pluginEngineKeyFromProviderId(providerId)) {
+        await bindSessionPluginEngineAccount(sessionId, providerId, accountId).catch(() => undefined);
+      } else {
+        await bindSessionSubscriptionAccount(sessionId, providerId, accountId).catch(() => undefined);
+      }
     }
     if (readProviderGroup(providerId)) {
       await markProviderGroupReleased(sessionId, { providerId }).catch(() => undefined);
@@ -86,6 +92,7 @@ export const modelGroupSessionStart = createModelGroupSessionStart({
 
 registerModelGroupStartBridge({
   resolve: (request) => resolver.resolve(request),
+  commit: (decisionId) => resolver.commit(decisionId),
   refresh: () => refreshAutoModelGroupRoutes(),
   prepare: modelGroupSessionStart.prepare,
   attach: modelGroupSessionStart.attach,

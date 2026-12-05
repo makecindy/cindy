@@ -6,6 +6,13 @@ vi.mock('@/config/env', () => ({
 }));
 
 import { setMobileAuthOwner, invalidateMobileAuthOwnerForSwitch } from '@/auth/authOwnerGeneration';
+import {
+  clearQrAddAccountSession,
+  clearQrLoginIntent,
+  getPendingQrLoginIntent,
+  takePendingQrLoginIntent,
+} from '@/auth/qrLoginIntent';
+import { encodeQrLoginUrl } from '@cindy/auth-client';
 import { clearSharedTaskInvitationIntent, getPendingSharedTaskInvitationIntent } from '@/device-link/sharedTaskInvitationIntent';
 import {
   clearProviderShareLinkIntent,
@@ -18,6 +25,10 @@ import { sharedTaskGuestPeer, sharedTaskHostPeer } from '@cindy/device-link';
 import { buildMobileSessionDeepLink } from '@/session/sessionLinks';
 import { closeChatInvite, getChatInviteIntent, openManualChatInvite, setManualChatInviteLink } from '@/chat/chatInviteIntent';
 import { closeGiftCard, getGiftCardIntent } from '@/gift-card/giftCardIntent';
+import {
+  consumePendingShortcutAction,
+  resetShortcutIntentStateForTests,
+} from '@/shortcuts/shortcutIntent';
 
 const invitation = 'A'.repeat(43);
 const incoming = 'cindy://shared-session?invitation=' + invitation + '&server=https%3A%2F%2Frelay.example.test';
@@ -37,13 +48,33 @@ function clearGiftCard() {
   const pending = getGiftCardIntent();
   if (pending) closeGiftCard(pending.id);
 }
-beforeEach(() => { vi.useFakeTimers(); clearSharedTaskInvitationIntent(); clearProviderShareLinkIntent(); clearRelayJoinIntent(); clearChatInvite(); clearGiftCard(); setMobileAuthOwner(null); });
-afterEach(() => { clearSharedTaskInvitationIntent(); clearProviderShareLinkIntent(); clearRelayJoinIntent(); clearChatInvite(); clearGiftCard(); vi.useRealTimers(); });
+beforeEach(() => { vi.useFakeTimers(); clearSharedTaskInvitationIntent(); clearProviderShareLinkIntent(); clearRelayJoinIntent(); clearQrLoginIntent(); clearQrAddAccountSession(); clearChatInvite(); clearGiftCard(); resetShortcutIntentStateForTests(); setMobileAuthOwner(null); });
+afterEach(() => { clearSharedTaskInvitationIntent(); clearProviderShareLinkIntent(); clearRelayJoinIntent(); clearQrLoginIntent(); clearQrAddAccountSession(); clearChatInvite(); clearGiftCard(); resetShortcutIntentStateForTests(); vi.useRealTimers(); });
 
 describe('mobile native deep-link redirects', () => {
+  // Contract: iOS 18+ Action Button / Control Center Controls open `<scheme>://shortcut/...`.
+  // The native intent handler must queue the parsed action and return `/` (cold) or `null` (warm)
+  // so expo-router never renders a 404 screen, and deduplicate repeated nonces.
+  it.each([true, false])('intercepts shortcut control deep links without 404 (initial=%s)', (initial) => {
+    for (const scheme of ['cindy', 'cindycn', 'cindydev']) {
+      const path = `${scheme}://shortcut/voice-new-task?deviceId=mac-1&nonce=n-${scheme}-${initial}`;
+      expect(redirectSystemPath({ path, initial })).toBe(initial ? '/' : null);
+      expect(consumePendingShortcutAction()).toMatchObject({
+        kind: 'voice_new_task',
+        deviceId: 'mac-1',
+      });
+      // Replaying the same nonce must not enqueue a second launch.
+      expect(redirectSystemPath({ path, initial: false })).toBeNull();
+      expect(consumePendingShortcutAction()).toBeNull();
+    }
+    // Malformed shortcut paths still never fall through to unmatched routes.
+    expect(redirectSystemPath({ path: 'cindy://shortcut/unknown', initial })).toBe(initial ? '/' : null);
+    expect(consumePendingShortcutAction()).toBeNull();
+  });
+
   it.each(['cindy', 'cindycn', 'cindydev'])('opens a ready device in the %s app', scheme => {
     for (const initial of [true, false]) {
-      expect(redirectSystemPath({ path: scheme + '://devices/guest-42', initial })).toBe('/devices/guest-42');
+      expect(redirectSystemPath({ path: scheme + '://devices/guest-42', initial })).toBe('/devices/manage/guest-42');
     }
   });
 
@@ -441,5 +472,70 @@ describe('mobile native deep-link redirects', () => {
       path: '/sessions/session-1',
       initial: false,
     })).toBe('/sessions/session-1');
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：经 app/+native-intent.ts 的 redirectSystemPath 拦截系统相机
+  //   Universal Link / App Link 与官网兜底自定义 scheme，把扫码凭据留在内存 intent 中，
+  //   冷启动回 '/'、热唤起返 null，绝不把 scanToken 留进路由或触发 404。
+  // - Bug／规则依据：docs/dev-rules/protocol-compatibility/auth-signup-qr-login.md（系统相机直连唤起）。
+  // - 现有覆盖缺口：此前 nativeIntent.test.ts 无 cindy_login 深链拦截用例。
+  // - 最小失败输入：https://cindy.cn/app/login?cindy_login=<valid> 或残缺 /app/login 未拦截落到原路径。
+  // - tier：unit；纯进程内调用 redirectSystemPath 与内存 store。
+  it.each([true, false])('captures QR login Universal Links and scheme fallbacks without leaking tokens to routes (initial=%s)', (initial) => {
+    clearQrLoginIntent();
+    const payload = {
+      kind: 'handoff' as const,
+      region: 'cn' as const,
+      id: 'H'.repeat(22),
+      scanToken: 'T'.repeat(32),
+      deviceName: 'Dash Mac',
+      platform: 'darwin',
+    };
+    const universalCn = encodeQrLoginUrl('https://cindy.cn/app/login', payload);
+    const encoded = new URL(universalCn).searchParams.get('cindy_login')!;
+    const cases = [
+      universalCn,
+      encodeQrLoginUrl('https://cindy.app/app/login', { ...payload, region: 'global' }),
+      // 与 mock 的 WECHAT_UNIVERSAL_LINK (https://login.example.com/app/) 同源同前缀，确认不被微信回调抢走。
+      encodeQrLoginUrl('https://login.example.com/app/login', payload),
+      encodeQrLoginUrl('https://cindy.cn/download/', payload),
+      `cindycn://qr-login?cindy_login=${encoded}`,
+      `cindy://qr-login?cindy_login=${encoded}`,
+      `cindydev://qr-login?cindy_login=${encoded}`,
+      `cindy:///qr-login?cindy_login=${encoded}`,
+      `cindycn:///app/login?cindy_login=${encoded}`,
+      `/app/login?cindy_login=${encoded}`,
+      `/qr-login?cindy_login=${encoded}`,
+    ];
+    for (const incomingPath of cases) {
+      expect(redirectSystemPath({ path: incomingPath, initial })).toBe(initial ? '/' : null);
+      const taken = takePendingQrLoginIntent();
+      expect(taken?.payload?.id).toBe(payload.id);
+      expect(taken?.payload?.scanToken).toBe(payload.scanToken);
+      expect(getPendingQrLoginIntent()).toBeNull();
+    }
+
+    // 参数残缺或非法时同样拦截，避免把原始参数带入路由或展示 404。
+    for (const malformed of [
+      'https://cindy.cn/app/login?cindy_login=broken',
+      'https://cindy.app/app/login',
+      'cindy://qr-login?cindy_login=not-valid',
+      'cindy:///qr-login?cindy_login=not-valid',
+      '/qr-login',
+    ]) {
+      expect(redirectSystemPath({ path: malformed, initial })).toBe(initial ? '/' : null);
+      expect(takePendingQrLoginIntent()?.payload).toBeNull();
+    }
+
+    // 2 分钟 TTL 到期后自动清除未消费的内存 intent。
+    expect(redirectSystemPath({ path: universalCn, initial })).toBe(initial ? '/' : null);
+    expect(getPendingQrLoginIntent()?.payload?.id).toBe(payload.id);
+    vi.advanceTimersByTime(2 * 60_000);
+    expect(getPendingQrLoginIntent()).toBeNull();
+
+    // 普通不带 cindy_login 的下载页路径不得误拦。
+    expect(redirectSystemPath({ path: 'https://cindy.cn/download/', initial: false })).toBe('https://cindy.cn/download/');
+    expect(getPendingQrLoginIntent()).toBeNull();
   });
 });

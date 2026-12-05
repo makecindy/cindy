@@ -174,18 +174,37 @@ export function buildMobileHomePresentation({
   // 后续设备筛选统计、matchesSelectedDevice 过滤、项目分组、概览、卡片 deviceId 全部按 canonicalDeviceId
   // 判断,保证「首页卡片 / 设备筛选 / 跳转参数」的设备维度一致;deviceLinkDeviceId 保持物理路由 key,
   // openSession / applySessionPatch 仍按它路由,不受归并影响。
-  const deviceIdentity = buildDeviceIdentity(
-    devices,
-    visibleSessions.map((session) => ({ deviceId: session.deviceLinkDeviceId, name: session.deviceLinkDeviceName })),
-  );
-  const normalizedSessions = visibleSessions.map((session) => canonicalizeSessionDevice(session, deviceIdentity));
+  const knownDeviceIdSet = new Set<string>();
+  for (const device of devices) {
+    const id = device.deviceId.trim();
+    if (id) knownDeviceIdSet.add(id);
+  }
+  const staleIdentities: Array<{ deviceId?: string | null; name?: string | null }> = [];
+  for (const session of visibleSessions) {
+    const rawId = session.deviceLinkDeviceId?.trim();
+    if (rawId && !knownDeviceIdSet.has(rawId)) {
+      staleIdentities.push({ deviceId: session.deviceLinkDeviceId, name: session.deviceLinkDeviceName });
+    }
+  }
+  const deviceIdentity = buildDeviceIdentity(devices, staleIdentities);
+  let allCanonical = true;
+  for (const session of visibleSessions) {
+    if (resolveCanonicalDeviceId(session.deviceLinkDeviceId, session.deviceLinkDeviceName, deviceIdentity) !== session.canonicalDeviceId) {
+      allCanonical = false;
+      break;
+    }
+  }
+  const normalizedSessions = allCanonical
+    ? visibleSessions
+    : visibleSessions.map((session) => canonicalizeSessionDevice(session, deviceIdentity));
   const deviceFilters = buildDeviceFilters(devices, normalizedSessions, pendingInteractionIndex, selectedDeviceId);
   const normalizedSelectedDeviceId = normalizeSelectedDeviceId(deviceFilters, selectedDeviceId);
   const query = normalizeSearchQuery(searchQuery);
-  const filteredSessions = normalizedSessions
-    .filter((session) => matchesSelectedDevice(session, normalizedSelectedDeviceId))
-    .filter((session) => matchesStatusFilter(session, statusFilter, pendingInteractionIndex, scheduleIndex))
-    .filter((session) => matchesSearchQuery(
+  const matched: Array<{ session: MobileHomeSessionLike; statusRank: number; activityTime: string }> = [];
+  for (const session of normalizedSessions) {
+    if (!matchesSelectedDevice(session, normalizedSelectedDeviceId)) continue;
+    if (!matchesStatusFilter(session, statusFilter, pendingInteractionIndex, scheduleIndex)) continue;
+    if (query && !matchesSearchQuery(
       session,
       query,
       messagePreviewIndex,
@@ -194,9 +213,19 @@ export function buildMobileHomePresentation({
       scheduleIndex,
       unnamedLabel,
       projectAliases,
-    ))
-    .sort(compareSessionsByStatusThenActivityDesc);
-  const items = filteredSessions.map((session) => toRemoteSessionListItem(
+    )) continue;
+    matched.push({
+      session,
+      statusRank: sessionStatusRank(session.status),
+      activityTime: lastActivityTime(session),
+    });
+  }
+  matched.sort((a, b) => {
+    const statusDiff = a.statusRank - b.statusRank;
+    if (statusDiff !== 0) return statusDiff;
+    return compareSessionListStrings(b.activityTime, a.activityTime);
+  });
+  const items = matched.map(({ session }) => toRemoteSessionListItem(
     session,
     now,
     scheduleIndex,
@@ -481,9 +510,11 @@ function canonicalizeSessionDevice(
   session: MobileHomeSessionLike,
   identity: DeviceIdentityIndex,
 ): MobileHomeSessionLike {
+  const canonicalDeviceId = resolveCanonicalDeviceId(session.deviceLinkDeviceId, session.deviceLinkDeviceName, identity);
+  if (canonicalDeviceId === session.canonicalDeviceId) return session;
   return {
     ...session,
-    canonicalDeviceId: resolveCanonicalDeviceId(session.deviceLinkDeviceId, session.deviceLinkDeviceName, identity),
+    canonicalDeviceId,
   };
 }
 

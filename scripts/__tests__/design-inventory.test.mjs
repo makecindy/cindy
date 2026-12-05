@@ -59,7 +59,7 @@ test('DS-8: every desktop globals.css surface includes its generated token style
   const { surfaces } = buildGeneratedSurfaces(ROOT);
   const consumers = surfaces.filter(surface => surface.platform === 'desktop'
     && surface.styleSources.includes('apps/desktop/src/renderer/styles/globals.css'));
-  assert.equal(consumers.length, 10);
+  assert.equal(consumers.length, 11);
   for (const surface of consumers) {
     assert.ok(surface.styleSources.includes('apps/desktop/src/renderer/styles/generated/tokens.css'), surface.id);
   }
@@ -132,6 +132,7 @@ test('extractRouterFacts: 真实 router.tsx 的三类去向逐条钉死', () => 
     '/cc-agent/orca/:sessionId OrcaWorkflowRoute',
     '/cc-agent/scheduled SchedulerPage',
     '/cloud-settings CloudSettingsRoute',
+    '/device-settings CloudSettingsRoute',
     '/issues IssueTrackerFeatureLayout',
     '/login LoginPage',
     '/maker-experimental MakerExperimentalView',
@@ -835,7 +836,7 @@ test('plugins.installed 纳入直接渲染子组件与 plugin-motion.css', () =>
     'PluginManagementLayout',
     'MarketPluginDetailView',
     'PluginProjectMenu',
-    'MyPublishesSection',
+    'MyPluginsPage',
     'AddMarketplaceDialog',
     'UpdateAllDialog',
   ]) {
@@ -850,7 +851,7 @@ test('plugins.installed 纳入直接渲染子组件与 plugin-motion.css', () =>
   const { surfaces } = buildGeneratedSurfaces(ROOT, {});
   const generated = surfaces.find((surface) => surface.id === 'desktop.plugins.installed');
   assert.ok(generated.styleSources.some((file) => file.endsWith('plugin-motion.css')));
-  assert.ok(generated.styleSources.some((file) => file.endsWith('MyPublishesSection.tsx')));
+  assert.ok(generated.styleSources.some((file) => file.endsWith('MyPluginsPage.tsx')));
 });
 
 test('主窗口壳纳入全局基础样式 globals.css', () => {
@@ -1020,6 +1021,7 @@ test('renderer 模块图入口双向核对: index.tsx 的参数→入口模块�
     cloudLoginWindow: './cloud-login-entry',
     recordingPreview: './recording-preview-entry',
     remoteDesktopViewer: './remote-desktop-viewer-entry',
+    deviceTerminal: './device-terminal-entry',
     resourceUsageWindow: './resource-usage-entry',
     sidebarWindow: './sidebar-window-entry',
     regionScreenshot: './region-screenshot-entry',

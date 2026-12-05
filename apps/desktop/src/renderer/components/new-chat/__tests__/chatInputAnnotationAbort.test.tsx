@@ -6,6 +6,7 @@
  * 相同:外部宿主服务全部惰性,编辑器、输入框状态与发送派发真实运行。
  */
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { GlobalDropImportListener } from '@/components/layout/GlobalDropImportListener';
 import * as cindyImport from '@/cindy-brain/importCindyFile';
@@ -16,6 +17,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import { sshNativeCodexProvider, sshModel, sshProvider } from '@/features/cc-agent/__tests__/sshModelFixtures';
 import type { AttachedFile } from '@/lib/fileTypes';
 import { ChatInput } from '../ChatInput';
+import { ImageLightbox } from '@/components/chat/ImageLightbox';
 import type { SlashCommandPalette } from '../SlashCommandPalette';
 import { resolveBotChatIdentity } from '@/features/bots/botChatPresentation';
 import { useTaskBotMentions } from '@/features/cc-agent/hooks/useTaskBotMentions';
@@ -609,6 +611,27 @@ it('keeps unsaved editor text when an unmounted composer finishes caching an ima
   }
 });
 
+// #15768, unit. A shortcut arriving while the destination is read-only must
+// survive until that editor can accept input, even with another composer mounted.
+it('types one character only in the newly writable shortcut destination without sending', async () => {
+  supplyRangeGeometry();
+  const previous = renderComposer({ draftKey: 'shortcut-a', shortcutFocusKey: 'entry-a' });
+  const first = await waitFor(() => {
+    expect(previous.container.querySelector('.ProseMirror')).toBe(document.activeElement);
+    return document.activeElement!;
+  });
+  const next = renderComposer({ draftKey: 'shortcut-b', shortcutFocusKey: 'entry-b', disabled: true });
+  expect(first).toBe(document.activeElement);
+  next.rerender(<ChatInput {...next.props} disabled={false} />);
+  const destination = next.container.querySelector('.ProseMirror');
+  await waitFor(() => expect(document.activeElement).toBe(destination));
+  await userEvent.keyboard('x');
+  expect(destination?.textContent).toBe('x');
+  expect(first.textContent).toBe('');
+  expect(next.props.onSend).not.toHaveBeenCalled();
+  expect(previous.props.onSend).not.toHaveBeenCalled();
+});
+
 // Companion chat 「回复」 bug: the quote appeared above the composer but focus stayed on the
 // message's button. Each new quote (also a second one on the same message) is a new request.
 it('focuses the editor for each new focus request, not on mount or a repeated value', async () => {
@@ -1009,6 +1032,53 @@ it('defers Escape on top-level surfaces and cancels voice once from the editor',
   expect(h.cancel).toHaveBeenCalledExactlyOnceWith();
 });
 
+// 测试价值
+// - 生产入口与可观察结果:真实 ChatInput + 真实 ImageLightbox 同屏挂载；录音期间打开图片后，
+//   首次 Escape 关闭图片且保持语音输入运行，图片卸载后再次 Escape 才取消语音输入；即使焦点停在
+//   编辑器上也不会误取消语音或中断运行中的任务。
+// - Bug / 规则依据:用户反馈打开语音输入后再打开图片，按 Esc 误取消了语音输入而不是关闭图片。
+// - 现有覆盖缺口:上方用例只覆盖 alertdialog 与 data-morph-side，未覆盖真实 ImageLightbox 的 Esc 归属。
+// - 最小失败输入:listening 态 ChatInput + 打开 ImageLightbox → 按两次 Escape。
+// - tier:unit (jsdom)。
+it('closes an open ImageLightbox on Escape without cancelling active composer voice input', async () => {
+  h.listening = true;
+  const onStop = vi.fn();
+  renderComposer({ isStreaming: true, onStop });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  vi.useFakeTimers();
+  try {
+    const onClose = vi.fn();
+    const lightbox = render(<ImageLightbox src="data:image/png;base64,AA==" onClose={onClose} />);
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
+    // 即使焦点或派发目标落在编辑器上，首次 Escape 也只关闭图片、不取消语音、不中止运行中任务。
+    let firstAllowed = true;
+    await act(async () => {
+      firstAllowed = fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
+      vi.advanceTimersByTime(250);
+    });
+    expect(firstAllowed).toBe(false);
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(h.cancel).not.toHaveBeenCalled();
+    expect(onStop).not.toHaveBeenCalled();
+
+    lightbox.unmount();
+
+    // 图片关闭后再次按 Escape，此时归还给语音输入取消。
+    let secondAllowed = true;
+    await act(async () => {
+      secondAllowed = fireEvent.keyDown(h.editor!.view.dom, { key: 'Escape', code: 'Escape' });
+    });
+    expect(secondAllowed).toBe(false);
+    expect(h.cancel).toHaveBeenCalledExactlyOnceWith();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 // A prompt preview hides the old draft. Its first key must only dismiss the
 // preview; dispatch tests without a preview cannot catch this accidental send.
 it('dismisses a preview on Enter without sending or changing the hidden draft', async () => {
@@ -1122,6 +1192,62 @@ it.each(['Enter', 'Tab'])('consumes %s for an empty slash result without sending
   expect(view.props.onSend).not.toHaveBeenCalled();
   expect(h.editor!.getText()).toBe(text);
   expect(screen.queryByTestId('test-slash-palette')).toBeNull();
+});
+
+// #14907 / unit: feed the real composer roster through its IPC boundary and
+// submit both rows. The displayed buddy alias must also work as a query, even
+// when the caret splits it and selection is handled by the composer keyboard.
+it('shows the buddy Skill name and submits the selected invocation for each same-named Skill', async () => {
+  supplyRangeGeometry();
+  h.realSlashPalette = true;
+  Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: vi.fn() });
+  const buddy = { id: 'bot_1234_123e4567-e89b-12d3-a456-426614174000', name: 'Jiavis' };
+  const buddyCommand = 'cindy-bot-bot_1234_123e4567-e89b-12d3-a456-426614174000:demo';
+  const pluginCommand = 'cindy-bot-external:demo';
+  h.localProviders = [sshProvider('buddy-provider', [sshModel('buddy-model')], 'claude-code')];
+  h.listAgentSkills.mockResolvedValue({ success: true, skills: [buddyCommand, 'demo', pluginCommand].map(name => ({
+    kind: 'agent-skill', name, source: 'skill', runtimeStatus: 'loaded',
+  })) });
+  const onSend = vi.fn().mockResolvedValue(true);
+  const view = renderComposer({ sessionId: 'buddy-skill', runtimeAgentKind: 'claude-code', vendorKey: 'cc',
+    initialProviderId: 'buddy-provider', initialModel: 'buddy-model', buddy, onSend });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+
+  for (const [query, caret, label, invocation, key, buddyName] of [
+    ['/demo', 6, 'Jiavis:demo', buddyCommand, null, 'Jiavis'],
+    ['/demo', 6, 'demo', 'demo', null, 'Jiavis'],
+    ['/jiavis:demo', 8, 'Jiavis:demo', buddyCommand, 'Enter', 'Jiavis'],
+    ['/Jiavis:demo', 13, 'Jiavis:demo', buddyCommand, 'Tab', 'Jiavis'],
+    ['/Jill Doe:demo', 15, 'Jill Doe:demo', buddyCommand, 'Enter', 'Jill Doe'],
+    ['/R/D:demo', 10, 'R/D:demo', buddyCommand, 'Tab', 'R/D'],
+  ] as const) {
+    view.rerender(<ChatInput {...view.props} buddy={{ ...buddy, name: buddyName }} />);
+    await act(async () => {
+      h.editor!.commands.setContent(`<p>${query}</p>`);
+      h.editor!.commands.setTextSelection(caret);
+    });
+    const row = await screen.findByRole('button', { name: label });
+    expect(row.textContent).toContain(label);
+    expect(screen.queryByText(buddyCommand)).toBeNull();
+    if (query === '/demo') expect(screen.getByRole('button', { name: pluginCommand })).toBeTruthy();
+    else expect(screen.queryByRole('button', { name: pluginCommand })).toBeNull();
+    await act(async () => {
+      if (key) fireEvent.keyDown(h.editor!.view.dom, { key, code: key });
+      else fireEvent.mouseDown(row);
+    });
+    await waitFor(() => expect(h.editor!.getText().trim()).toBe(`/${invocation}`));
+    // #15749 / unit: the real editor previously rendered the entire internal
+    // invocation after selection even though the menu displayed the buddy name.
+    if (invocation === buddyCommand) {
+      expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')?.textContent).toBe(`${buddyName}:`);
+    } else {
+      expect(h.editor!.view.dom.querySelector('.slash-cmd-buddy-label')).toBeNull();
+    }
+    const send = screen.getByRole<HTMLButtonElement>('button', { name: 'newChat.sendButton.send' });
+    await waitFor(() => expect(send.disabled).toBe(false));
+    await act(async () => { fireEvent.click(send); });
+    await waitFor(() => expect(onSend.mock.lastCall?.[0]).toBe(`/${invocation}`));
+  }
 });
 
 // #10456 unit: the real composer and palette used to show only the generic empty

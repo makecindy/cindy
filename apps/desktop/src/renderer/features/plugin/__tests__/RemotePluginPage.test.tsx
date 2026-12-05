@@ -229,8 +229,10 @@ afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
-function openSourceMenu() {
-  fireEvent.keyDown(screen.getByRole('combobox', { name: /^settings\.ghosts\.page\.filtersAria/ }), { key: 'ArrowDown' });
+// Every source is a flat choice; its accessible name is the label followed by the count.
+function sourceChoice(key: string) {
+  return within(screen.getByRole('radiogroup', { name: 'settings.ghosts.page.filtersAria' }))
+    .getByRole('radio', { name: new RegExp(`^${key.replaceAll('.', '\\.')}\\d*$`) });
 }
 
 describe('selected plugin host', () => {
@@ -572,8 +574,7 @@ describe('selected plugin host', () => {
     const mounted = render(view(true));
     await screen.findByText('computer-a');
     fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
-    openSourceMenu();
-    fireEvent.click(screen.getByRole('option', { name: 'settings.ghosts.page.filterAll' }));
+    fireEvent.click(sourceChoice('settings.ghosts.page.filterAll'));
     await screen.findByText('Old market release');
     mounted.rerender(view(false));
     marketName = 'New market release';
@@ -908,6 +909,37 @@ describe('selected plugin host', () => {
       kind: 'install-file',
       attachment: 'sandbox-transferred-package',
     });
+  });
+  // Codex P1 on PR #12731 (unit, real RemotePluginPage confirmation path): when the target Host forces an update
+  // confirmation because the custom-market source changed, a Desktop managing it remotely must show the same
+  // warning. The repository text alone may not change (only the SSH user or port differ). Before this change the
+  // remote dialog never received the flag. Minimum input: one confirmation receipt with originSourceChanged.
+  it('warns in the remote confirmation when the Host reports a changed custom-market source', async () => {
+    const pick = vi.fn(async () => ({ attachment: 'sandbox-transferred-package' }));
+    Object.assign(window.electronAPI.deviceLink, { pickPluginPackage: pick });
+    const normal = invoke.getMockImplementation()!;
+    invoke.mockImplementation(async (device, channel, args) => {
+      const request = args?.[0];
+      if (request?.actionId === 'management:begin' || request?.actionId === 'management:operation')
+        return { effects: [], result: { operationId: request.input.operationId, phase: 'confirmation', consent: {
+          requestId: 'source-switch', initiator: 'user', origin: 'custom-market', originLabel: 'Acme',
+          originSource: { kind: 'git', repository: 'git.example.test/acme/plugins', sourceId: 'AbCdEfGhIjKlMnOpQrStUv' },
+          originSourceChanged: true,
+          facts: { kind: 'update', ghostId: 'weather', name: 'Weather', version: '2.0.0', previousVersion: '1.0.0',
+            added: [], removed: [], unchangedCount: 1, builtinOauthClientChanged: false },
+        } } };
+      return normal(device, channel, args);
+    });
+    confirm.mockResolvedValue(false);
+    render(<RemotePluginPage device={{ deviceId: 'computer-b', name: 'B' }} online />);
+    await screen.findByText('computer-b');
+    fireEvent.keyDown(screen.getByRole('button', { name: 'settings.ghosts.page.addPluginAria' }), { key: 'ArrowDown' });
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'settings.ghosts.install' }));
+    await waitFor(() => expect(confirm).toHaveBeenCalled());
+    const [options] = confirm.mock.calls[0] as unknown as [{ content: Parameters<typeof render>[0] }];
+    const { unmount } = render(options.content);
+    expect(screen.getByText('settings.ghosts.installConsent.originSourceChanged')).toBeTruthy();
+    unmount();
   });
   // Production picker/transfer entry: an interrupted WebRTC upload must report an action failure,
   // not tell the user that the installed-plugin list could not be read (#13918 live acceptance).
@@ -1849,9 +1881,8 @@ it.each([[120, 50], [-50, 0]])('switches a remote source without forcing an unpi
   fireEvent.click(screen.getByRole('tab', { name: /^settings.ghosts.page.marketSection/ }));
   const marker = document.querySelector('[data-catalog-region="heading"]')!.previousElementSibling!;
   const root = screen.getByRole('main');
-  openSourceMenu();
-  expect(screen.getByRole('option', { name: 'settings.ghosts.market.publisherKind.official' }).getAttribute('data-state')).toBe('checked');
-  const option = screen.getByRole('option', { name: 'settings.ghosts.market.publisherKind.community' });
+  expect(sourceChoice('settings.ghosts.market.publisherKind.official').getAttribute('aria-checked')).toBe('true');
+  const option = sourceChoice('settings.ghosts.market.publisherKind.community');
   vi.spyOn(root, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 800, 800));
   vi.spyOn(marker, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, top, 800, 0));
   root.scrollTop = 50; fireEvent.click(option);

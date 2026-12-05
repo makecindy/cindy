@@ -1,18 +1,25 @@
+import { queuedSendClientIds, retainQueuedBatchCallbacks } from '../../../desktop/src/main/maker-ipc/queuedTurnBatch.js';
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
+import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
 import { runSchedulerQueuedPreparation } from '../../../desktop/src/main/maker-ipc/schedulerQueuedPreparation.ts';
 import type { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
 import type { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
 import { prepareQueuedPromptSnapshot, type createSchedulerQueueBridge, type SchedulerQueuedPromptObserver } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
-import { settleTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { notifyRecordedTaskActionDispatchRejected, settleTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import type { HostAutoResume } from './auto-resume.ts';
+import type { TurnNotificationRegistry } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
+import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
 import { explicitPorts } from './explicit-ports.ts';
+import { isScheduledDeviceAgentTask } from './send-preflight.ts';
 
 type Deps = AgentInputCoordinatorDeps;
 type LiveSession = {
   agentKind?: string;
+  workDir?: string | null;
+  remoteHostId?: string | null;
   capabilities?: { sameTurnSteer?: { supported: boolean } };
   isTurnRunning?(): boolean;
   getTurnGeneration?(): number | null;
@@ -24,7 +31,19 @@ export interface HostCoordinatorQueueDeps {
   getOrca?: () => HostOrca | null;
   getTaskRuntimePlugins?(): Pick<Deps, 'screenUserMessage' | 'onUserMessageBlocked' | 'onUserMessageRewritten'> | null;
   getMaker(): { getSession(sessionId: string): LiveSession | undefined } | null | undefined;
-  readSession(sessionId: string): Promise<{ sdkSessionId?: string | null }>;
+  readSession(sessionId: string): Promise<{
+    sdkSessionId?: string | null;
+    workingDir?: string | null;
+    projectDir?: string | null;
+    workspaceKind?: string | null;
+    companion?: { taskProjectDir?: string | null } | null;
+    orcaRole?: string | null;
+    orcaRemoteLead?: string | null;
+    source?: string | null;
+    agentDeviceId?: string | null;
+    remoteHostId?: string | null;
+    status?: string | null;
+  }>;
   persistMessage?: Deps['createUserMessage'];
   touchUserSend?: Deps['touchUserSend'];
   interactions?: { pending(sessionId: string): unknown[] | undefined } | null;
@@ -62,7 +81,7 @@ export interface HostCoordinatorExecutor {
       (snapshots: Parameters<typeof prepareQueuedPromptSnapshot>[0]) => Promise<void>]
   ): ReturnType<NonNullable<Deps['beforeDispatchUserTurn']>>;
   onUndispatchedUserTurn: NonNullable<Deps['onUndispatchedUserTurn']>;
-  persistTerminalSendError(sessionId: string, message: string, inputClientId?: string): void;
+  persistTerminalSendError(sessionId: string, message: string, inputClientId?: string): string | void;
   /** The task's event persistence (historyFor), for the reply anchor of a user row. */
   autoResumeHistory(sessionId: string): { getLastAssistantTranscriptUuid(sessionId: string): string | undefined };
   onPersistedSendRejected(sessionId: string, message: string): void;
@@ -100,6 +119,12 @@ export interface HostCoordinatorContext {
   rollover(): { cancelRecovery(sessionId: string): void } | null | undefined;
   /** Records smart-routing auto-switch mode onto the dispatched createOpts object for auto-resume hooks. */
   markModelGroupInput?(createOpts: object, mode: 'enabled' | 'disabled' | null): void;
+  /** Host-verified Worker inputs shared with auto-resume hooks (unexpected stream EOF recovery). */
+  workerInputs?: WeakSet<object>;
+  /** Slim platform port for queue-head cold-start retry on scheduled remote device tasks. */
+  remoteStartupRecovery?: AgentInputCoordinatorDeps['remoteStartupRecovery'];
+  /** Unified per-turn notification policy registry shared with the turn executor. */
+  turnNotificationRegistry?: TurnNotificationRegistry;
 }
 
 const makerKind = (kind: string | undefined) => kind === 'cc' ? 'claude-code' : kind;
@@ -121,6 +146,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       ? ctx.autoResume.autoResumeBookkeeping.surfaceSuppressedErrorForRetry(id, item.clientId)
       : ctx.autoResume.autoResumeBookkeeping.flushSuppressedErrorForRetry(id, item.clientId);
   return explicitPorts<AgentInputCoordinatorDeps>({
+    now: Date.now,
     mayStartQueuedDispatch: ctx.mayStartQueuedDispatch,
     async assertQueuedOrcaAuthority(id, item) {
       if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
@@ -133,18 +159,42 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
           () => { ctx.scheduleDiscardWatchers.delete(clientId as string); ctx.acceptedCallbacks.discard(clientId as string); });
         ctx.assertCurrent();
         if (!ctx.mayStartQueuedDispatch(id)) throw new Error('The service is not accepting new input');
-        if (deps.readModelGroupAutoSwitchMode && createOpts && typeof createOpts === 'object') {
-          const mode = await deps.readModelGroupAutoSwitchMode(id, createOpts as { agentKind?: string | null; providerId?: string | null; model?: string | null }).catch(() => null);
-          ctx.markModelGroupInput?.(createOpts, mode);
+        let scheduledRemoteDeviceId: string | null = null;
+        if (createOpts && typeof createOpts === 'object') {
+          if (ctx.workerInputs || ctx.remoteStartupRecovery) {
+            const row = await deps.readSession(id).catch(() => null);
+            if (ctx.workerInputs) {
+              if (row?.orcaRole === 'worker' || parseOrcaRemoteLead(row?.orcaRemoteLead)) ctx.workerInputs.add(createOpts);
+              else ctx.workerInputs.delete(createOpts);
+            }
+            if (ctx.remoteStartupRecovery && row && isScheduledDeviceAgentTask(row) && typeof row.agentDeviceId === 'string' && row.agentDeviceId.length > 0) {
+              scheduledRemoteDeviceId = row.agentDeviceId;
+            }
+          }
+          if (deps.readModelGroupAutoSwitchMode) {
+            const mode = await deps.readModelGroupAutoSwitchMode(id, createOpts as { agentKind?: string | null; providerId?: string | null; model?: string | null }).catch(() => null);
+            ctx.markModelGroupInput?.(createOpts, mode);
+          }
         }
         const send = () => executor.send(id, message, createOpts, sendOpts);
-        const result = await (ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send());
+        let result = await (ctx.withGroupDispatch ? ctx.withGroupDispatch(id, clientId, sendOpts.persistUserMessage?.autoResume === true, send) : send());
+        if (
+          scheduledRemoteDeviceId
+          && result.kind === 'host-send'
+          && result.code === 'LAZY_CREATE_FAILED'
+          && !result.remoteAgentDeviceId
+        ) {
+          result = { ...result, remoteAgentDeviceId: scheduledRemoteDeviceId };
+        }
         await ctx.acceptedCallbacks.settle(id, sendOpts, result);
         await deps.getOrca?.()?.dispatcher.settleQueuedOrcaInterAgentAcceptedCallback(id, sendOpts, result);
         return result;
       } catch (error) {
-        await ctx.acceptedCallbacks.rollback(id, clientId);
-        await deps.getOrca?.()?.dispatcher.rollbackQueuedOrcaInterAgentAcceptedCallback(id, clientId);
+        const ids = queuedSendClientIds(sendOpts);
+        for (const clientId of ids.reverse()) {
+          await ctx.acceptedCallbacks.rollback(id, clientId, retainQueuedBatchCallbacks(sendOpts, error));
+          await deps.getOrca?.()?.dispatcher.rollbackQueuedOrcaInterAgentAcceptedCallback(id, clientId, retainQueuedBatchCallbacks(sendOpts, error));
+        }
         throw error;
       }
     },
@@ -203,6 +253,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     onRetryUndispatchedUserTurn: (id, item) => executor.onUndispatchedUserTurn(id, item, 'cancelled'),
     // A durable turn that never reached the vendor: drop the record, then the baseline.
     // Then, as register.ts, the auto-resume that item carried hands its error back (exactly once).
+    onRecordedDispatchRejected: notifyRecordedTaskActionDispatchRejected,
     onUndispatchedUserTurn: (id, item, disposition) => {
       executor.onUndispatchedUserTurn(id, item, disposition);
       if (disposition === 'failed') ctx.onGroupDispatchRejected?.(id, item);
@@ -233,7 +284,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
         return;
       }
       const recovery = ctx.coordinator().getProjection(id).recovery;
-      executor.persistTerminalSendError(id, message, recovery?.kind === 'active-turn' ? recovery.item?.clientId : undefined);
+      return executor.persistTerminalSendError(id, message, recovery?.kind === 'active-turn' ? recovery.item?.clientId : undefined);
     },
     // As register.ts: the scheduler bridge first (a scheduled prompt's persisted failure), then the
     // Pi prompt timeout's runtime close (turn-executor).
@@ -246,6 +297,19 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     onAcceptedQueuedMessage: async (id, item, restoredFromSnapshot) => {
       ctx.schedulePreparations.delete(item.clientId);
       ctx.scheduleDiscardWatchers.delete(item.clientId);
+      const liveSession = deps.getMaker()?.getSession?.(id);
+      const projectMembership = ctx.turnNotificationRegistry ? await deps.readSession(id).catch(() => null) : null;
+      ctx.turnNotificationRegistry?.beginTurn(id, {
+        mode: item.silent === true ? 'silent' : 'notify',
+        presetSilent: item.silent === true,
+        projectKey: sessionHostProjectKey(projectMembership ?? {
+          workingDir: item.workingDir ?? item.createOpts?.workingDir ?? liveSession?.workDir ?? null,
+          remoteHostId: item.createOpts?.remoteHostId ?? liveSession?.remoteHostId ?? null,
+        }),
+        clientId: item.clientId,
+        quietArchive: item.quietArchiveOnSilentComplete,
+        preserveExistingForAutoResume: item.autoResume === true,
+      });
       const recoverySourceId = ctx.scheduleBridge().recoverySourceClientId(id, item);
       await ctx.acceptedCallbacks.run(id, item, recoverySourceId);
       await deps.getOrca?.()?.dispatcher.runQueuedOrcaInterAgentAcceptedCallback(id, item, restoredFromSnapshot, recoverySourceId);
@@ -276,23 +340,31 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
       ctx.autoResume.interruptedTurnAutoResumeGuard.claimExternalAutomaticRecovery(id).action === 'allow',
     onResumableTurnErrorDiscarded: ctx.autoResume.onResumableTurnErrorDiscarded,
     onResumableTurnError: ctx.autoResume.onResumableTurnError,
+    // Scheduled tasks running on another same-account computer (`supportsScheduledDeviceAgent`)
+    // share the coordinator's internal queue-head cold-start retry lease for transient remote restarts.
+    remoteStartupRecovery: ctx.remoteStartupRecovery,
     onUnconfirmedAutoResumeTurn: ctx.autoResume.onUnconfirmedAutoResumeTurn,
     // The desktop also settles Teammate group, plugin-task and welcome receipts and the Agent Island
     // here; the Host has none of them.
-    onRejectedUserTurn: ctx.autoResume.onRejectedUserTurn,
+    onRejectedUserTurn: (id, item) => {
+      if (ctx.turnNotificationRegistry?.getActiveRecord(id)?.clientId === item.clientId) {
+        ctx.turnNotificationRegistry.clearSession(id);
+      }
+      ctx.autoResume.onRejectedUserTurn(id, item);
+    },
     onDispatchedUserTurn: (id, item, preVendorDispatchAt) => {
-      if (!item.autoResume && item.origin?.kind !== 'scheduler') void deps.touchSessionActivity?.(id, preVendorDispatchAt);
+      if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') void deps.touchSessionActivity?.(id, preVendorDispatchAt);
       void settleTaskActionInput(item).catch(() => undefined);
       const attemptToken = ctx.autoResume.autoResumeAttemptToken(item);
       // The vendor accepted the resume: the held error is dropped, unless a newer attempt owns it.
       if (attemptToken !== null) ctx.autoResume.autoResumeBookkeeping.discardSuppressedError(id, attemptToken);
     },
     onSteerAccepted: (id, item) => {
-      if (!item.autoResume && item.origin?.kind !== 'scheduler') void deps.touchSessionActivity?.(id);
+      if (!item.autoResume && !item.silent && item.origin?.kind !== 'scheduler') void deps.touchSessionActivity?.(id);
       void settleTaskActionInput(item).catch(() => undefined);
       deps.getOrca?.()?.dispatcher.discardQueuedOrcaInterAgentAcceptedCallback(item.clientId);
     },
-    workerInputs: new WeakSet(),
+    workerInputs: ctx.workerInputs,
     onUiRetry: (id, clientId, source, attemptToken) => {
       const bookkeeping = ctx.autoResume.autoResumeBookkeeping;
       bookkeeping.claimSuppressedErrorForRetry(id, clientId, source);
@@ -328,14 +400,18 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     canRestoreOrcaReport: (id, item) => deps.getOrca?.()?.canRestoreReport(id, item) ?? Promise.resolve(false),
     // Host sessions are not stamped with a reconciled send_to_session route, so no hint is projected.
     sendToSessionHint: undefined,
-    // The usage-limit resume arrives with the third batch (release table).
+    // The usage-limit and desktop network-outage recovery waits arrive with the third batch (release table).
     onUsageLimitedTurnError: undefined,
+    onNetworkRecoverableError: undefined,
     isScheduledQuotaInput: undefined,
-    onUserAction: undefined,
+    // Queue-head scheduler recovery claims only exist alongside those waits, so the Host has
+    // no pending run to register here yet; bound with the same release-table batch.
+    onSchedulerQueueHeadRetryClaim: undefined,
+    onUserAction: (id) => {
+      ctx.turnNotificationRegistry?.onUserAction(id);
+    },
     // Provider-group tasks are refused at Host admission.
     providerGroupSwitchCandidate: undefined,
-    // The Host also refuses Orca/mixed-pool assignments at admission.
-    isLocalMixedPoolWorkerInput: undefined,
     onUserMessageQueryable: id => deps.getOrca?.()?.noteUserMessageQueryable(id),
     // Orca queue notes; Orca tasks are refused at Host admission.
     describeQueueBehindDispatch: undefined,

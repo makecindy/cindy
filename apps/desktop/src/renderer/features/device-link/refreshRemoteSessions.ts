@@ -22,9 +22,15 @@ import { projectScheduleSidebarIndex } from '../scheduler/lib/projectScheduleSid
 import { parseScheduleBindings } from '../scheduler/lib/scheduleBindingIndex';
 import type { ScheduleSidebarIndexSnapshot } from '../scheduler/lib/scheduleSidebarIndexRuns';
 import { isTeammateTaskSession } from '../../../shared/sessionSource';
+import {
+  coerceCachedSession,
+  MAX_CACHED_DEVICES,
+  MAX_CACHED_SESSIONS_PER_DEVICE,
+  sessionListActivityTime,
+} from '../../../shared/mirrorCacheSessionList';
 import type { Session } from '@/lib/ccAgent.types';
 import { createLogger } from '@/lib/logger';
-import { extractIpcError } from '@/utils/ipcError';
+import { extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 import { readSessionBatch, isSessionListRow as isRemoteSessionListSession } from '@/lib/sessionBatchRead';
 import { remoteProjectsStore, type RemoteSessionStatus } from './remoteProjectsStore';
 import { removeRemoteSessionActivityEntry } from './remoteSessionActivityStore';
@@ -34,8 +40,10 @@ import type { CachedDeviceSessionsSnapshot } from './mirrorCacheClient';
 const log = createLogger('device-link-refresh');
 
 /**
- * 把 store 当前的全部设备分片摊成可缓存的快照(字段瘦身与 live 态剔除在 main 侧
- * 白名单里做,见 mirrorCacheStore.coerceCachedSession)。
+ * 把 store 当前的全部设备分片预收敛为可缓存的快照:按活跃度排序并收敛到与 main 落盘一致的
+ * 设备/会话上限,同时做白名单投影、只携带留存会话引用到的 projectAliases,避免每次 1.2s 去抖
+ * 经 Electron IPC structuredClone 传输上千条完整 Session 与无关大字段。
+ * Main 侧仍独立把 renderer 视为不可信输入并执行完整校验与边界裁剪。
  *
  * 用 `getAllDeviceIds()` 而不是 `getDeviceIds()`:后者只返回 **connected** 分片,于是
  * 「A 设备离线、B 设备刚完成 refresh」时这次整份回写会把 A 从缓存里抹掉,下次冷启动就
@@ -44,15 +52,35 @@ const log = createLogger('device-link-refresh');
  */
 export function collectSessionListSnapshot(): CachedDeviceSessionsSnapshot[] {
   const snapshots = remoteProjectAliases.getSnapshot();
-  return remoteProjectsStore.getAllDeviceIds().map((deviceId) => {
-    const sessions = [...remoteProjectsStore.getDeviceSessions(deviceId)];
-    return {
+  const devices: CachedDeviceSessionsSnapshot[] = [];
+  for (const deviceId of remoteProjectsStore.getAllDeviceIds()) {
+    const byId = new Map<string, Session>();
+    for (const session of remoteProjectsStore.getDeviceSessions(deviceId)) {
+      if (typeof session?.id !== 'string' || !session.id) continue;
+      if (session.status !== 'active' && session.status !== 'archived') continue;
+      byId.set(session.id, session);
+    }
+    const topSessions = [...byId.values()]
+      .sort((a, b) => sessionListActivityTime(b) - sessionListActivityTime(a))
+      .slice(0, MAX_CACHED_SESSIONS_PER_DEVICE);
+    if (topSessions.length === 0) continue;
+    const projectAliases = projectAliasesForSessionList(snapshots.get(deviceId), topSessions);
+    const sessions: Session[] = [];
+    for (const raw of topSessions) {
+      const coerced = coerceCachedSession(raw);
+      if (coerced) sessions.push(coerced as unknown as Session);
+    }
+    if (sessions.length === 0) continue;
+    devices.push({
       deviceId,
       deviceName: remoteProjectsStore.getDeviceName(deviceId) ?? deviceId,
       sessions,
-      projectAliases: projectAliasesForSessionList(snapshots.get(deviceId), sessions),
-    };
-  });
+      ...(projectAliases ? { projectAliases } : {}),
+    });
+  }
+  return devices
+    .sort((a, b) => sessionListActivityTime(b.sessions[0]) - sessionListActivityTime(a.sessions[0]))
+    .slice(0, MAX_CACHED_DEVICES);
 }
 
 /** 与 listing tier 的拉取上限一致(useDeviceLinkRemoteProjects 的 LIST_LIMIT)。 */
@@ -82,6 +110,37 @@ const TIMEOUT_MARKER = 'DEVICE_LINK_TIMEOUT';
 
 /** 永久错误标记:命中即立即放弃(被控开关关 / channel 不在白名单)—— 重试也不会变。 */
 const PERMANENT_MARKERS = ['REMOTE_DISABLED', 'CHANNEL_NOT_ALLOWED'] as const;
+
+/**
+ * 可选辅助通道被远端明确拒收(DEVICE_LINK_CHANNEL_NOT_ALLOWED)时的单连接期退避:
+ * 避免每次 refresh 对老被控端重复打 local-db:history:query / maker:schedule:* 风暴。
+ * key 绑定 (deviceId, channel) 并比对 remoteProjectsStore.getDeviceLifecycleEpoch(deviceId):
+ * 设备断连重连/升级后 epoch 递增立即自动重探;同一连接内 10 分钟后也会自愈重探。
+ */
+const UNSUPPORTED_CHANNEL_BACKOFF_MS = 10 * 60_000;
+const unsupportedChannelsByDevice = new Map<string, { lifecycleEpoch: number; at: number }>();
+
+function unsupportedChannelKey(deviceId: string, channel: string): string {
+  return `${deviceId}\0${channel}`;
+}
+
+function isRemoteChannelBackedOff(deviceId: string, channel: string, lifecycleEpoch: number): boolean {
+  const key = unsupportedChannelKey(deviceId, channel);
+  const entry = unsupportedChannelsByDevice.get(key);
+  if (!entry) return false;
+  if (entry.lifecycleEpoch !== lifecycleEpoch || Date.now() - entry.at >= UNSUPPORTED_CHANNEL_BACKOFF_MS) {
+    unsupportedChannelsByDevice.delete(key);
+    return false;
+  }
+  return true;
+}
+
+function markRemoteChannelUnsupported(deviceId: string, channel: string, lifecycleEpoch: number): void {
+  unsupportedChannelsByDevice.set(unsupportedChannelKey(deviceId, channel), {
+    lifecycleEpoch,
+    at: Date.now(),
+  });
+}
 
 /**
  * 「访问已被撤销」标记(被控端逐设备黑名单)。bootstrap 期间被撤销(subscribe 已成功、list 被拒)时,
@@ -116,6 +175,8 @@ function parseRemoteSessionList(value: unknown, expectedStatus: RemoteSessionSta
 async function readRemoteTeammateTasks(
   deviceId: string, status: RemoteSessionStatus, limit: number, current: () => boolean,
 ): Promise<Session[]> {
+  const lifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
+  if (isRemoteChannelBackedOff(deviceId, 'local-db:history:query', lifecycleEpoch)) return [];
   const links = new Map<string, NonNullable<Session['companion']>>();
   const cursors = new Set<string>();
   let cursor: string | undefined;
@@ -142,6 +203,9 @@ async function readRemoteTeammateTasks(
       ? [{ ...value, companion: links.get(sessionId)! }] : []);
   } catch (error) {
     if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
+    if (extractRemoteOptionalReadMiss(error, 'local-db:history:query') !== null) {
+      markRemoteChannelUnsupported(deviceId, 'local-db:history:query', lifecycleEpoch);
+    }
     // Unsupported/offline history must not replace ordinary tasks or cached companion rows.
     return [];
   }
@@ -459,7 +523,7 @@ async function runRefreshRemoteDeviceSessions(
                   removeRemoteSessionActivityEntry(session.id, deviceId);
               }
             }
-            remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status);
+            remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status, ordinary.length < listLimit);
             await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
           } else {
             remoteProjectsStore.mergeDeviceSessions(deviceId, deviceName, sessions, status);
@@ -468,47 +532,64 @@ async function runRefreshRemoteDeviceSessions(
             }
           }
         } else {
-          remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status);
+          remoteProjectsStore.setDeviceSessions(deviceId, deviceName, sessions, status, ordinary.length < listLimit);
           await probeMissingSessionStatuses(deviceId, epoch, missingCompanionIds, status);
         }
       }
       if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
       if (opts.scope === 'schedule' || opts.scope === 'both') {
         if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
+        const lifecycleEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(deviceId);
         let scheduleIndexError: unknown;
-        const pendingIndex = remoteProjectsStore.beginDeviceScheduleIndexRead(deviceId);
-        try {
-          const indexRead = { seq: ++scheduleIndexReadSeq, startedAt: Date.now() };
-          const index = await readRemoteScheduleIndex(deviceId);
-          if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status))
-            return 'superseded';
-          if (!pendingIndex.commit(index)) return 'superseded';
-          if (indexRead.seq > (lastScheduleIndexRead.get(deviceId)?.seq ?? 0)) {
-            lastScheduleIndexRead.set(deviceId, indexRead);
+        if (isRemoteChannelBackedOff(deviceId, 'maker:schedule:list-sidebar-index-runs', lifecycleEpoch)) {
+          scheduleIndexError = new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] cached unsupported');
+        } else {
+          const pendingIndex = remoteProjectsStore.beginDeviceScheduleIndexRead(deviceId);
+          try {
+            const indexRead = { seq: ++scheduleIndexReadSeq, startedAt: Date.now() };
+            const index = await readRemoteScheduleIndex(deviceId);
+            if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status))
+              return 'superseded';
+            if (!pendingIndex.commit(index)) return 'superseded';
+            if (indexRead.seq > (lastScheduleIndexRead.get(deviceId)?.seq ?? 0)) {
+              lastScheduleIndexRead.set(deviceId, indexRead);
+            }
+          } catch (error) {
+            // Older peers may not expose this existing channel. Keep the last mirror;
+            // failure of optional schedule metadata must not hide a valid session list.
+            if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
+            if (extractRemoteOptionalReadMiss(error, 'maker:schedule:list-sidebar-index-runs') !== null) {
+              markRemoteChannelUnsupported(
+                deviceId,
+                'maker:schedule:list-sidebar-index-runs',
+                lifecycleEpoch,
+              );
+            }
+            scheduleIndexError = error;
+            log.debug('remote schedule index unavailable');
+          } finally {
+            pendingIndex.release();
           }
-        } catch (error) {
-          // Older peers may not expose this existing channel. Keep the last mirror;
-          // failure of optional schedule metadata must not hide a valid session list.
-          if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
-          scheduleIndexError = error;
-          log.debug('remote schedule index unavailable');
-        } finally {
-          pendingIndex.release();
         }
         // 与现有首拉、重连及 schedule push 共用刷新与代次保护，每设备一份列表。
         // 不能从 run 索引猜绑定：尚未首次运行、绑定多个调度、解除绑定都需要当前列表。
-        try {
-          if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
-          if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
-          const raw = await window.electronAPI.deviceLink.invoke(
-            deviceId, 'maker:schedule:list', [null, { sessionBindings: true }],
-          );
-          if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
-          remoteProjectsStore.setDeviceScheduleBindings(deviceId, parseScheduleBindings(raw));
-        } catch (error) {
-          if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
-          // 辅助信息读取失败保留上次镜像；后续既有 push/重连重查，不影响任务列表。
-          log.debug('remote schedule bindings unavailable');
+        if (!isRemoteChannelBackedOff(deviceId, 'maker:schedule:list', lifecycleEpoch)) {
+          try {
+            if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
+            if (unresponsiveDevicesStore.has(deviceId)) return 'gave-up';
+            const raw = await window.electronAPI.deviceLink.invoke(
+              deviceId, 'maker:schedule:list', [null, { sessionBindings: true }],
+            );
+            if (!remoteProjectsStore.isLatestSnapshotEpoch(deviceId, epoch, status)) return 'superseded';
+            remoteProjectsStore.setDeviceScheduleBindings(deviceId, parseScheduleBindings(raw));
+          } catch (error) {
+            if (String(error).includes(ACCESS_REVOKED_MARKER)) throw error;
+            if (extractRemoteOptionalReadMiss(error, 'maker:schedule:list') !== null) {
+              markRemoteChannelUnsupported(deviceId, 'maker:schedule:list', lifecycleEpoch);
+            }
+            // 辅助信息读取失败保留上次镜像；后续既有 push/重连重查，不影响任务列表。
+            log.debug('remote schedule bindings unavailable');
+          }
         }
         // 老端的 run 索引不可用也不阻止读取绑定；索引自身仍沿用原有失败处理。
         if (scheduleIndexError && opts.scope === 'schedule') throw scheduleIndexError;

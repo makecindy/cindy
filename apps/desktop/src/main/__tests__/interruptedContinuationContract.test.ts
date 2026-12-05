@@ -68,9 +68,10 @@ describe('interrupted continuation enqueue contract', () => {
   // Ack timing runs through the shared production send transaction in
   // makerSendTransaction.test.ts; retain the cross-stage coordinator guard.
   it('runs dispatched-user side effects only after vendor dispatch is irreversible', () => {
-    // coordinator must invoke the hook only after isSendDispatched(result) is true.
+    // coordinator must invoke the hook only after isSendDispatched(result) is true,
+    // once for every item of a merged turn batch (not just its head).
     const dispatchedCall = coordinatorSource.indexOf(
-      'await this.deps.onDispatchedUserTurn?.(sessionId, head, preVendorDispatchAt)',
+      'await this.deps.onDispatchedUserTurn?.(sessionId, item, preVendorDispatchAt)',
     );
     expect(dispatchedCall).toBeGreaterThan(-1);
     const sendCall = coordinatorSource.lastIndexOf('const result = await this.deps.sendToAgent(', dispatchedCall);
@@ -81,6 +82,12 @@ describe('interrupted continuation enqueue contract', () => {
     expect(dispatchedMark).toBeGreaterThan(dispatchedCheck);
     expect(dispatchedCall).toBeGreaterThan(dispatchedMark);
     expect(coordinatorSource.slice(dispatchedCheck, dispatchedMark)).toMatch(/return;/);
+    // The per-item loop itself starts after the dispatch mark, and the hook is its first statement.
+    const itemLoop = coordinatorSource.lastIndexOf('for (const item of items) {', dispatchedCall);
+    expect(itemLoop).toBeGreaterThan(dispatchedMark);
+    expect(coordinatorSource.slice(itemLoop, dispatchedCall)).toMatch(
+      /^for \(const item of items\) \{\s*try \{\s*$/,
+    );
   });
 
   it('keeps a scheduler auto-resume owned until dispatch and fails it when discarded', () => {

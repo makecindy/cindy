@@ -30,7 +30,7 @@ import type { BotGroupMemberView, BotGroupThreadCodeRef, BotGroupThreadSummary }
 import {
   PR_STATUS_ICON,
   prStatusIconColor,
-  shouldShowPrUnresolvedDot,
+  shouldShowPrAttentionDot,
 } from '../cc-agent/gitContextPrVisuals';
 import { BotAvatar } from './BotAvatar';
 import { chatErrorKey } from './ChatServerControls';
@@ -67,7 +67,8 @@ function ThreadCodeRefChip({
   const isPr = codeRef.kind === 'pr';
   const kind = isPr && prStatus?.ok ? prStatus.status : null;
   const unresolvedCount = isPr && prStatus?.ok ? prStatus.unresolvedCount : null;
-  const showDot = isPr && shouldShowPrUnresolvedDot(kind, unresolvedCount);
+  const failedChecksCount = isPr && prStatus?.ok ? (prStatus.checks?.failed ?? null) : null;
+  const showDot = isPr && shouldShowPrAttentionDot(kind, unresolvedCount, failedChecksCount);
   const Icon = isPr ? (kind ? PR_STATUS_ICON[kind] : GitPullRequest) : CircleDot;
   const iconColor = isPr
     ? prStatusIconColor(kind, isDark ? 'dark' : 'light', prStatus?.ok ? prStatus.conflicts : null)
@@ -78,7 +79,10 @@ function ThreadCodeRefChip({
   const unresolvedSuffix = showDot && unresolvedCount
     ? ` · ${t('ccAgent.gitContext.pr.unresolved', { count: unresolvedCount })}`
     : '';
-  const tip = `${repoLabel}${statusSuffix}${titleSuffix}${unresolvedSuffix}`;
+  const failedChecksSuffix = showDot && failedChecksCount
+    ? ` · ${t('ccAgent.gitContext.pr.checksFailed', { count: failedChecksCount })}`
+    : '';
+  const tip = `${repoLabel}${statusSuffix}${titleSuffix}${unresolvedSuffix}${failedChecksSuffix}`;
 
   return (
     <Tip text={tip}>
@@ -92,7 +96,7 @@ function ThreadCodeRefChip({
           void window.electronAPI?.openExternal?.(codeRef.url);
         }}
         className={cn(
-          'inline-flex shrink-0 items-center gap-0.5 rounded px-1 -mx-1 py-0.5 font-mono text-11 leading-[1.455] tabular-nums text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]',
+          'inline-flex shrink-0 items-center gap-0.5 rounded px-1 -mx-1 py-0.5 font-mono text-11 leading-[1.455] text-[var(--text-tertiary)] transition-colors duration-[var(--motion-fast)] hover:bg-[var(--surface-chip)] hover:text-[var(--text-primary)]',
           FOCUS,
         )}
       >
@@ -297,6 +301,8 @@ export function ChatThreadListPanel({
   onRefresh,
   onClose,
   resize,
+  embedded = false,
+  visible = true,
 }: {
   groupId: string;
   threads: readonly BotGroupThreadSummary[];
@@ -309,6 +315,8 @@ export function ChatThreadListPanel({
   onRefresh?: () => void;
   onClose: () => void;
   resize?: ThreadPanelResize;
+  embedded?: boolean;
+  visible?: boolean;
 }) {
   const { t } = useTranslation();
   const isDark = useIsDarkMode();
@@ -319,6 +327,8 @@ export function ChatThreadListPanel({
   const fetchedPrKeysRef = useRef<Set<string>>(new Set());
   const inFlightPrKeysRef = useRef<Set<string>>(new Set());
   const mountedRef = useRef(true);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -378,7 +388,7 @@ export function ChatThreadListPanel({
   useEffect(() => {
     const getPrStatuses = window.electronAPI?.gitContext?.getPrStatuses;
     const currentPrs = visiblePrsRef.current;
-    if (!getPrStatuses || currentPrs.size === 0) return;
+    if (!visible || !getPrStatuses || currentPrs.size === 0) return;
     const pending: Array<{ key: string; identity: PrIdentity }> = [];
     for (const [statusKey, identity] of currentPrs) {
       if (fetchedPrKeysRef.current.has(statusKey) || inFlightPrKeysRef.current.has(statusKey)) continue;
@@ -389,6 +399,10 @@ export function ChatThreadListPanel({
     void (async () => {
       for (let i = 0; i < pending.length; i += MAX_STATUS_BATCH) {
         if (!mountedRef.current) return;
+        if (!visibleRef.current) {
+          for (const item of pending.slice(i)) inFlightPrKeysRef.current.delete(item.key);
+          return;
+        }
         const batch = pending.slice(i, i + MAX_STATUS_BATCH);
         try {
           const raw = await getPrStatuses(batch.map(item => prStatusQuery(item.identity)));
@@ -412,7 +426,7 @@ export function ChatThreadListPanel({
         }
       }
     })();
-  }, [visiblePrKey]);
+  }, [visible, visiblePrKey]);
 
   const toggleFollow = async (thread: BotGroupThreadSummary) => {
     if (thread.following === undefined || togglingIds.has(thread.rootId)) return;
@@ -450,6 +464,7 @@ export function ChatThreadListPanel({
   return (
     <ThreadPanel
       inlineActions={false}
+      embedded={embedded}
       title={t(key('indexTitle'))}
       resize={resize}
       onClose={onClose}

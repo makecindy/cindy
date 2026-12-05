@@ -11,8 +11,14 @@ import path from 'node:path';
 
 import { BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron';
 
+import { createLogger } from '../logger.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isAppContentWindow } from '../windowFocusClassifier.js';
+
+const log = createLogger('trustedAppRenderer');
+const IPC_ON_REJECT_LOG_INTERVAL_MS = 30_000;
+const IPC_ON_REJECT_LOG_MAX_KEYS = 64;
+const ipcOnRejectLastLogAt = new Map<string, number>();
 
 interface TrustedRendererUrlOptions {
   devServerUrl: string | null;
@@ -71,11 +77,13 @@ export function isTrustedTopLevelCindyRendererEventForLocation(
   options: TrustedRendererUrlOptions,
 ): boolean {
   try {
+    const sender = event.sender;
+    if (!sender || (typeof sender.isDestroyed === 'function' && sender.isDestroyed())) return false;
     const frame = event.senderFrame;
-    if (!frame || frame !== event.sender.mainFrame || frame.parent !== null) return false;
+    if (!frame || frame !== sender.mainFrame || frame.parent !== null) return false;
     return isTrustedAppRendererUrl(frame.url, options);
   } catch {
-    // Renderer 已退出时 Electron 的 frame getter 会直接抛错；失效页面一律不可信。
+    // Renderer 已退出或窗口销毁期 Electron 的 frame getter 会直接抛错；失效页面一律不可信。
     return false;
   }
 }
@@ -86,9 +94,16 @@ export function isTrustedAppRendererEventForLocation(
   options: TrustedRendererUrlOptions,
 ): boolean {
   if (!isTrustedTopLevelCindyRendererEventForLocation(event, options)) return false;
-  const win = BrowserWindow.fromWebContents(event.sender);
-  if (!isAppContentWindow(win)) return false;
-  return true;
+  try {
+    const sender = event.sender;
+    if (!sender || (typeof sender.isDestroyed === 'function' && sender.isDestroyed())) return false;
+    const win = BrowserWindow.fromWebContents(sender);
+    if (!isAppContentWindow(win)) return false;
+    return true;
+  } catch {
+    // 窗口/WebContents 正在销毁时 Electron 访问器可能抛错；一律失败关闭。
+    return false;
+  }
 }
 
 /**
@@ -134,7 +149,82 @@ export function isTrustedAppRendererWindowForLocation(
   return isTrustedCindyRendererWindowForLocation(win, options);
 }
 
-/** 高权限 IPC 的统一断言；失败时不泄露真实允许地址。 */
+function isDisposedOrDestroyedIpcOnEvent(event: IpcMainEvent): boolean {
+  try {
+    const sender = event.sender;
+    if (!sender) return true;
+    if (typeof sender.isDestroyed === 'function' && sender.isDestroyed()) return true;
+    const frame = event.senderFrame;
+    if (!frame) return true;
+    // 读取 mainFrame 与 url 探测已销毁/已卸载的 render frame（销毁期会抛 Render frame was disposed）。
+    void sender.mainFrame;
+    void frame.url;
+    const win = BrowserWindow.fromWebContents(sender);
+    if (win && win.isDestroyed()) return true;
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function logRejectedIpcOnEvent(channel: string, disposed: boolean): void {
+  const now = Date.now();
+  const key = `${disposed ? 'disposed' : 'untrusted'}:${channel}`;
+  const lastAt = ipcOnRejectLastLogAt.get(key);
+  if (lastAt !== undefined && now - lastAt < IPC_ON_REJECT_LOG_INTERVAL_MS) return;
+  if (ipcOnRejectLastLogAt.size >= IPC_ON_REJECT_LOG_MAX_KEYS && !ipcOnRejectLastLogAt.has(key)) {
+    const oldestKey = ipcOnRejectLastLogAt.keys().next().value;
+    if (oldestKey !== undefined) ipcOnRejectLastLogAt.delete(oldestKey);
+  }
+  ipcOnRejectLastLogAt.set(key, now);
+  if (disposed) {
+    log.debug('Dropped ipcMain.on event from destroyed/disposed renderer', { channel });
+  } else {
+    log.warn('Blocked ipcMain.on event from untrusted renderer', { channel });
+  }
+}
+
+/** 与生产判定相同，但允许测试显式传入 renderer 地址。 */
+export function guardTrustedAppRendererIpcOnEventForLocation(
+  event: IpcMainEvent,
+  channel: string,
+  options: TrustedRendererUrlOptions,
+): boolean {
+  if (isTrustedAppRendererEventForLocation(event, options)) return true;
+  logRejectedIpcOnEvent(channel, isDisposedOrDestroyedIpcOnEvent(event));
+  return false;
+}
+
+/**
+ * `ipcMain.on`（单向 `send` / 同步 `sendSync`）专用的非抛错来源闸。
+ *
+ * `ipcMain.handle` 抛错会被 Electron 包装成 rejected Promise 返回给渲染进程；
+ * 但 `ipcMain.on` 在 Electron 的 EventEmitter 回调里同步执行，直接抛错会冒泡成
+ * 主进程 `FATAL uncaughtException`（例如 `forceQuit()` / 关窗销毁期在途 IPC 到达，
+ * 或非主页面向受保护通道发消息）。
+ *
+ * 返回 `false` 时调用方必须立即返回、不得执行任何受保护副作用；若对应
+ * `ipcRenderer.sendSync`，返回前必须显式设置安全的 `event.returnValue`（例如 `null`），
+ * 避免渲染进程永久阻塞。
+ */
+export function guardTrustedAppRendererIpcOnEvent(
+  event: IpcMainEvent,
+  channel: string,
+): boolean {
+  return guardTrustedAppRendererIpcOnEventForLocation(event, channel, currentRendererUrlOptions());
+}
+
+/** 仅供单测重置节流状态，避免跨用例串扰。 */
+export function resetTrustedAppRendererIpcOnLogThrottleForTest(): void {
+  ipcOnRejectLastLogAt.clear();
+}
+
+/**
+ * 高权限 `ipcMain.handle` 的统一断言；失败时不泄露真实允许地址。
+ *
+ * 禁止在 `ipcMain.on` / `once` / `addListener` 中未捕获直接调用：同步抛错会变成
+ * 主进程 `uncaughtException`。单向或同步 `ipcMain.on` 请使用 `guardTrustedAppRendererIpcOnEvent`。
+ */
 export function assertTrustedAppRendererEvent(event: MainIpcEvent): void {
   if (!isTrustedAppRendererEvent(event)) {
     throwIpcError('PERMISSION_DENIED', '此操作只能从 Cindy 主页面发起');

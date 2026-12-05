@@ -36,6 +36,11 @@ export interface WorktreeStorePorts {
   getCleanupStore(): SafeDirectoryCleanupStoreBackend;
 }
 
+export interface WorktreeStoreSetOptions {
+  /** Skip the denormalized session row update until the owning transaction commits. */
+  syncDb?: boolean;
+}
+
 let ports: WorktreeStorePorts | null = null;
 let setWorktreePathInDb: (sessionId: string, worktreePath: string | null) => Promise<void> = async () => {
   throw new Error('Worktree DB synchronization is not configured');
@@ -147,9 +152,11 @@ export async function set(
   sessionId: string,
   meta: WorktreeMeta,
   beforeMutation?: () => Promise<void>,
+  options?: WorktreeStoreSetOptions,
 ): Promise<void> {
   if (!sessionId) throw new Error('worktreeStore.set: sessionId is required');
   await mutateRegistry((map) => { map[sessionId] = meta; }, beforeMutation);
+  if (options?.syncDb === false) return;
   try {
     await setWorktreePathInDb(sessionId, meta.path);
   } catch (err) {
@@ -160,10 +167,14 @@ export async function set(
   }
 }
 
-/** Delete metadata while preserving the historical DB path. */
-export async function del(sessionId: string): Promise<void> {
+/** Delete metadata while preserving the historical DB path and any newer binding. */
+export async function del(sessionId: string, expected?: Pick<WorktreeMeta, 'path' | 'generation'>): Promise<void> {
   if (!sessionId) return;
-  await mutateRegistry((map) => { delete map[sessionId]; });
+  await mutateRegistry((map) => {
+    const current = map[sessionId];
+    if (expected && (!current || current.path !== expected.path || current.generation !== expected.generation)) return;
+    delete map[sessionId];
+  });
 }
 
 /** Atomically replace a pooled registration under the registry lock. */

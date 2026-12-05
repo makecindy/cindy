@@ -8,6 +8,7 @@ import type { ModelGroupSessionStart } from './sessionStart.js';
 
 export interface ModelGroupStartBridge {
   resolve(request: ModelGroupResolveRequest): Promise<ModelGroupResolveResult>;
+  commit?(decisionId: string): void;
   refresh?(): Promise<void>;
   prepare: ModelGroupSessionStart['prepare'];
   attach: ModelGroupSessionStart['attach'];

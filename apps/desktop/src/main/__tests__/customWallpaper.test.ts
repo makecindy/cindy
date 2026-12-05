@@ -37,6 +37,9 @@ vi.mock('../appSessionState.js', () => ({
 import {
   importCustomWallpaper,
   removeCustomWallpaper,
+  importCompanionCustomWallpaper,
+  removeCompanionCustomWallpaper,
+  deleteCompanionWallpaper,
   prepareWallpaperImage,
   savePluginWallpaper,
 } from '../custom-wallpaper';
@@ -45,6 +48,7 @@ import {
   readCustomWallpaperUrl,
   readReferencedClientWallpaperUrls,
 } from '../custom-wallpaper-settings';
+import { readCompanionWallpapers } from '../companion-wallpaper-settings';
 import {
   writeBlob,
   readFile,
@@ -359,5 +363,64 @@ describe('client-owned custom wallpaper lifecycle', () => {
     expect(readCustomWallpaperUrl()).toBe(original);
     await expect(prepareWallpaperImage(Buffer.from('<svg/>'))).rejects.toThrow('INVALID_PARAMS');
     await expect(prepareWallpaperImage(Buffer.alloc(0))).rejects.toThrow('INVALID_PARAMS');
+  });
+
+  // Per-buddy custom wallpapers share client-wallpaper blob storage with the global
+  // wallpaper. Replacing/removing/deleting one must never recycle another's blob,
+  // and a corrupt companion-wallpapers.json must fail closed before recycling.
+  it('isolates global and per-buddy custom wallpaper lifecycles and recycles only unreferenced blobs', async () => {
+    await selectImage('blue');
+    await importCustomWallpaper(parent);
+    const globalUrl = readCustomWallpaperUrl();
+
+    await selectImage('red');
+    const afterA = await importCompanionCustomWallpaper(parent, 'bot-a');
+    const urlA = afterA?.['bot-a']?.customWallpaperUrl ?? '';
+    expect(urlA).toMatch(/^cindy-media:\/\/client-wallpaper\/[a-f0-9]{64}\.webp$/);
+    expect(afterA?.['bot-a']?.wallpaperId).toBe('custom');
+
+    await selectImage('green');
+    const afterB = await importCompanionCustomWallpaper(parent, 'bot-b');
+    const urlB = afterB?.['bot-b']?.customWallpaperUrl ?? '';
+    expect(urlB).not.toBe(urlA);
+    expect(urlB).not.toBe(globalUrl);
+    expect((await listBlobFiles('client-wallpaper')).entries).toHaveLength(3);
+
+    // Removing global custom wallpaper must keep both buddies' blobs intact.
+    await removeCustomWallpaper();
+    expect(readCustomWallpaperUrl()).toBe('');
+    await expect(readClientWallpaperFile(globalUrl)).rejects.toThrow();
+    await expect(readClientWallpaperFile(urlA)).resolves.toBeDefined();
+    await expect(readClientWallpaperFile(urlB)).resolves.toBeDefined();
+    expect((await listBlobFiles('client-wallpaper')).entries).toHaveLength(2);
+
+    // Removing bot-a's custom wallpaper while wallpaperId === 'custom' reverts bot-a
+    // to follow-app (entry deleted) and recycles bot-a's blob while keeping bot-b's.
+    const afterRemoveA = await removeCompanionCustomWallpaper('bot-a');
+    expect(afterRemoveA['bot-a']).toBeUndefined();
+    expect(readCompanionWallpapers()['bot-a']).toBeUndefined();
+    await expect(readClientWallpaperFile(urlA)).rejects.toThrow();
+    await expect(readClientWallpaperFile(urlB)).resolves.toBeDefined();
+    expect((await listBlobFiles('client-wallpaper')).entries).toHaveLength(1);
+
+    // Deleting bot-b permanently cleans its entry and recycles its custom blob.
+    const afterDeleteB = await deleteCompanionWallpaper('bot-b');
+    expect(afterDeleteB?.['bot-b']).toBeUndefined();
+    await expect(readClientWallpaperFile(urlB)).rejects.toThrow();
+    expect((await listBlobFiles('client-wallpaper')).entries).toHaveLength(0);
+  });
+
+  it('refuses recycling when companion-wallpapers.json is unreadable or contains unsafe URLs', () => {
+    const file = path.join(h.dir, 'companion-wallpapers.json');
+    for (const content of [
+      '{broken',
+      '[]',
+      'null',
+      '{"bot-a":{"wallpaperId":"custom"}}',
+      '{"entries":{"bot-a":{"wallpaperId":"custom","customWallpaperUrl":"file:///private.png"}}}',
+    ]) {
+      fs.writeFileSync(file, content);
+      expect(() => readReferencedClientWallpaperUrls()).toThrow();
+    }
   });
 });

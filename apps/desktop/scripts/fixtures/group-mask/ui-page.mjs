@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { chatActionsInContent, checkChatActionPlacement, checkHeaderIconStates, readHeaderIconStyle } from '../header-icon-states.mjs';
 import { readFileSync } from 'node:fs';
 // Personal media is provided only by the local test command, never committed.
 const selfAvatar = process.env.CINDY_MASK_PREVIEW_AVATAR
@@ -8,9 +9,54 @@ export default {
   real: 'BotGroupChatView, BotGroupComposer, ChatThreadPanel, BotGroupSettingsDrawer, ChatGroupSettings, GroupMaskControls and GroupMaskSettings',
   notCovered: 'Audio capture, native voice shortcuts, server identity, real agent replies, persistence, private digest delivery and cross-device presence. All events are isolated fixture data.',
   stubs: { 'src/renderer/voice-input/workletUrl': 'export const getVoiceInputWorkletUrl = () => "";' },
-  cases: Object.fromEntries(['default', 'thread', 'paused', 'scheduled', 'manual', 'off', 'offline', 'unbound', 'error', 'loading', 'mention-read-error', 'mention-history'].map(name => [name, { about: `Personal stand-in: ${name}`, data: { selfAvatar } }])),
-  async ready(page) { await page.getByTestId('group-attention-hint').waitFor(); },
+  cases: Object.fromEntries(['default', 'thread', 'paused', 'scheduled', 'manual', 'off', 'offline', 'unbound', 'error', 'loading', 'mention-read-error', 'mention-history', 'header-icons', 'human-direct'].map(name => [name, { about: `Personal stand-in: ${name}`, data: { selfAvatar } }])),
+  async ready(page) { await page.getByTestId('bot-group-content-header').waitFor(); },
   async check(page, ui) {
+    // Regression: production group header had mixed titlebar-icon/text-tertiary
+    // buttons. Existing history cases exercise clicks, but not computed colours
+    // or keyboard/press feedback. Smallest input: one server group with history.
+    // Tier: isolated UI (real Chromium styles; jsdom cannot observe this bug).
+    if (ui.case === 'header-icons') {
+      const history = page.getByRole('button', { name: await ui.t('bots.groupChat.mask.catchup.title'), exact: true });
+      const topics = page.getByTestId('bot-group-threads-button');
+      const settings = page.getByRole('button', { name: await ui.t('bots.groupChat.settings.open'), exact: true });
+      const invite = page.getByTestId('chat-group-invite');
+      const controls = [invite, history, topics, settings];
+      await checkChatActionPlacement(page, ui, controls);
+      const header = page.getByTestId(chatActionsInContent(ui) ? 'bot-chat-content-actions' : 'bot-group-content-header');
+      const states = await checkHeaderIconStates(page, ui, { controls, header, widths: [32, 28, 28, 28] });
+      await invite.click();
+      await page.getByTestId('chat-group-invite-menu').waitFor();
+      await page.mouse.move(0, 0);
+      const selected = await readHeaderIconStyle(invite);
+      assert.equal(selected.color, states.hover[0].color, 'open invitation keeps the selected foreground after the pointer leaves');
+      assert.equal(selected.background, states.hover[0].background, 'open invitation keeps the selected face');
+      assert.notEqual(selected.background, states.default[0].background, 'selected invitation is visibly painted');
+      await ui.capture('header-invite-open', { locator: header });
+      await page.keyboard.press('Escape');
+      await topics.click();
+      assert.equal(await topics.getAttribute('aria-pressed'), 'true');
+      await ui.capture('header-topic-selected', { locator: header });
+      await topics.click();
+      await page.locator('[data-testid="bot-group-threads-button"][aria-pressed="false"]').waitFor();
+      await settings.click();
+      await page.getByRole('dialog').waitFor();
+      await page.getByRole('button', { name: await ui.t('bots.close'), exact: true }).click();
+      await history.click();
+      await page.locator('[role=dialog] [data-mention-message=question]').waitFor();
+      await page.keyboard.press('Escape');
+      assert.equal(await history.count(), 1, '@ history remains present after closing');
+      return;
+    }
+    if (ui.case === 'human-direct') {
+      const header = page.getByTestId('bot-group-content-header');
+      assert.equal(await header.getByRole('button').count(), 1, 'human direct chat has only its identity lockup');
+      assert.equal(await header.getByRole('button').isDisabled(), true);
+      assert.equal(await header.getByRole('button', { name: await ui.t('bots.groupChat.settings.open') }).count(), 0);
+      assert.equal(await page.getByTestId('bot-chat-content-actions').count(), 0);
+      await ui.capture('human-direct-header', { locator: header });
+      return;
+    }
     assert.equal(await page.getByTestId('group-mask-status').count(), 0);
     const inbox = page.getByTestId('group-attention-hint');
     if (ui.case === 'mention-history') {

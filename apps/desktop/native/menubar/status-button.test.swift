@@ -103,15 +103,136 @@ enum StatusButtonTests {
     }
     print("PASS: status button updates in Light and Dark")
 
-    // Usage page model list: a plugin engine (tokens, no value) used to be filtered out.
-    let listed = MBModelUsage.listed([
-      MBModelUsage(name: "Gemini", harness: "acp", money: 0, tokens: 29_000_000),
-      MBModelUsage(name: "Idle", harness: "codex", money: 0, tokens: 0),
-      MBModelUsage(name: "Claude", harness: "claude-code", money: 8, tokens: 1_000_000),
-      MBModelUsage(name: "GPT", harness: "codex", money: 0, tokens: 1_000_000),
-    ])
-    check(listed.map(\.name) == ["Claude", "Gemini", "GPT"], "token-only models listed after valued ones")
-    print("PASS: usage model list keeps token-only models")
+    // Integration: the production chart accessor must accept snapshots with three slots,
+    // and account for the fifth token slot and separate estimate on new snapshots.
+    let old = try! JSONDecoder().decode(MBDaily.self, from: Data(#"{"money":[1,2,0],"paid":1,"tokens":[10,20,0]}"#.utf8))
+    let plugin = try! JSONDecoder().decode(MBDaily.self, from: Data(#"{"money":[1,2,0],"paid":1,"tokens":[10,20,0,0,40],"acpEstimate":4,"acpMissingPrice":true}"#.utf8))
+    precondition(old.usage(at: 4, money: false) == 0 && old.usage(at: 4, money: true) == 0)
+    precondition(plugin.usage(at: 4, money: false) == 40 && plugin.usage(at: 4, money: true) == 4)
+    precondition(plugin.acpMissingPrice == true)
+    print("PASS: legacy and plugin usage chart amounts")
+
+    // Harness share rounding: independent rounding made [54.129, 57.548, 1.762] sum to 101%.
+    let shares = roundedSharePercents([54.129, 57.548, 1.762])
+    check(shares == [48, 51, 1], "largest-remainder shares sum to 100%, got \(shares)")
+    check(shares.reduce(0, +) == 100, "non-zero shares must total 100%")
+    check(roundedSharePercents([0, 0, 0]) == [0, 0, 0], "zero shares remain zero")
+    check(roundedSharePercents([1, 1, 1]) == [34, 33, 33], "equal three-way split totals 100%")
+    check(roundedSharePercents([52.5, 67.1, 0.933, 11.9]).reduce(0, +) == 100, "4-harness split totals 100%")
+
+    // Compact token formatting matches main snapshot formatter without "0K", "1000", "1000K", or "1000M".
+    check(Fmt.tokens(0) == "0", "0 tokens")
+    check(Fmt.tokens(520) == "520", "520 tokens")
+    check(Fmt.tokens(999.4) == "999", "999.4 stays 999")
+    check(Fmt.tokens(999.5) == "1.0K", "999.5 carries to 1.0K")
+    check(Fmt.tokens(12_400) == "12.4K", "12.4K tokens")
+    check(Fmt.tokens(99_949) == "99.9K", "99_949 stays 99.9K")
+    check(Fmt.tokens(99_950) == "100K", "99_950 carries to 100K")
+    check(Fmt.tokens(450_000) == "450K", "450K tokens")
+    check(Fmt.tokens(999_499) == "999K", "999_499 stays 999K")
+    check(Fmt.tokens(999_500) == "1.0M", "999_500 carries to 1.0M")
+    check(Fmt.tokens(12_400_000) == "12.4M", "12.4M tokens")
+    check(Fmt.tokens(99_950_000) == "100M", "99_950_000 carries to 100M")
+    check(Fmt.tokens(450_000_000) == "450M", "450M tokens")
+    check(Fmt.tokens(999_499_999) == "999M", "999_499_999 stays 999M")
+    check(Fmt.tokens(999_500_000) == "1.0B", "999_500_000 carries to 1.0B")
+    check(Fmt.tokens(132_500_000_000) == "132.5B", "132.5B tokens")
+
+    // Daily totals include extended token slots (auxiliary + ACP).
+    let dailyJson = #"{"money":[10,20,5],"paid":10,"tokens":[100,200,50,10,40],"acpEstimate":4.5}"#.data(using: .utf8)!
+    let daily = try JSONDecoder().decode(MBDaily.self, from: dailyJson)
+    check(abs(daily.totalTokens - 400) < 1e-9, "totalTokens must include all slots")
+    check(abs(daily.acpTokens - 40) < 1e-9, "acpTokens reads index 4")
+    let split = harnessTokenTotals([daily, old])
+    let splitValues = split.map { $0.value }
+    check(split.first { $0.key == "auxiliary" }?.value == 10, "auxiliary tokens appear in the split")
+    check(splitValues.reduce(0, +) == daily.totalTokens + old.totalTokens, "token split matches the displayed total")
+    check(roundedSharePercents(splitValues).reduce(0, +) == 100, "extended shares sum to 100%")
+    check(harnessTokenTotals([old]).map { $0.key } == ["codex", "claude-code", "pi"], "legacy days omit auxiliary and ACP")
+    print("PASS: usage harness shares, token formatting, and daily totals")
+
+    // Owner request 2026-12-05: the chart's model and engine tabs arrive per range as main sends
+    // them; a main process without them still yields the engine split from the harness slots.
+    // Entry: the scope JSON decoded as in production. Minimal failures: `breakdowns` rejected or
+    // dropped, a short day row read past its end, or the fallback losing the auxiliary slot.
+    let scopeJson = #"{"daily":[],"models":{},"note":"","breakdowns":{"models":{"30":{"slices":[{"id":"model:a","name":"A","color":"model1"},{"id":"other","name":"Other","color":"ink3"}],"tokens":[[3,1],[2]]}}}}"#
+    let scope = try JSONDecoder().decode(MBScopeData.self, from: scopeJson.data(using: .utf8)!)
+    let models = scope.breakdowns?["models"]?["30"]
+    check(models?.slices.map(\.name) == ["A", "Other"], "model tab slices decode in order")
+    check(models?.total(slice: 0) == 5 && models?.total(slice: 1) == 1, "slice totals tolerate short day rows")
+    let legacyScope = try JSONDecoder().decode(MBScopeData.self, from: #"{"daily":[],"models":{},"note":""}"#.data(using: .utf8)!)
+    check(legacyScope.breakdowns == nil, "older main sends no tabs")
+    let fallback = harnessBreakdown([daily], name: { "name:" + $0 })
+    check(fallback.slices.map(\.id) == ["codex", "claude-code", "pi", "acp", "auxiliary"], "fallback keeps every used harness slot")
+    check(fallback.slices.map(\.color) == ["codex", "claude", "pi", "acp", "ink3"], "fallback uses harness colors")
+    check(fallback.tokens == [[200, 100, 50, 40, 10]], "fallback rows follow slice order")
+    print("PASS: usage chart tabs and their fallback")
+
+    // Task list (same document, main page order): the menu bar count is the island's attention
+    // candidates, so the list must show every one of them. Entry: activities decoded as main
+    // sends them, then `TaskZone.groups`. Gap: nothing covered which group a task lands in.
+    // Minimal failure: a chat with an unread reply that is running again (`attention` with
+    // phase running) sat in the folded running row while the panel said "All caught up".
+    let activities = try JSONDecoder().decode([MBActivity].self, from: JSONSerialization.data(withJSONObject: [
+      ("ask", "needs-interaction", true), ("done", "completed", true), ("chat", "running", true),
+      ("busy", "running", false), ("seen", "completed", false),
+    ].map { (id: String, phase: String, attention: Bool) -> [String: Any] in
+      ["sessionId": id, "title": id, "logoSvg": "", "companion": false, "attention": attention, "phase": phase,
+       "preview": "", "status": "", "lastActivityAtMs": 1]
+    }))
+    let groups = TaskZone.groups(activities)
+    check(groups.waiting.map(\.id) == ["ask"], "waiting tasks")
+    check(groups.unread.map(\.id) == ["done", "chat"], "unread tasks include one that runs again")
+    check(groups.running.map(\.id) == ["busy"], "running tasks are listed once")
+    print("PASS: task groups")
+    try checkExpiringRefreshStaysInRoute()
+  }
+
+  static func checkExpiringRefreshStaysInRoute() throws {
+    let cell: [String: Any] = ["id": "account", "kind": "subscription", "logoSvg": "", "name": "Account",
+                              "level": "normal", "reserve": false, "emphasized": false, "when": "", "whenLevel": "normal",
+                              "accessibilityLabel": "Account"]
+    let leaf: [String: Any] = ["id": "account", "cell": cell, "title": "Account", "subtitle": "",
+                              "headlinePrimary": "", "headlineAlert": false, "childIds": []]
+    func item(_ id: String) -> [String: Any] {
+      ["id": id, "cell": cell, "title": id, "detailId": id, "resetsAtMs": 1]
+    }
+    func snapshot(parentExpiring: Bool) throws -> MBView {
+      var parent = leaf
+      parent["id"] = "provider"
+      parent["childIds"] = ["account"]
+      if parentExpiring { parent["expiringItems"] = [item("account")] }
+      var sibling = leaf
+      sibling["id"] = "sibling"
+      sibling["expiringItems"] = [item("sibling")]
+      // The quota alert is judged per layer like the expiring items: the scope's alert is about its own tubes.
+      let scope: [String: Any] = ["id": "merged", "label": "Providers", "headlinePrimary": "", "headlineAlert": false,
+                                  "nodeIds": ["provider", "sibling"],
+                                  "quotaAlert": ["level": "error", "badge": "1 used up", "detail": "Sibling resets in 3 days."],
+                                  "expiringItems": parentExpiring ? [item("account"), item("sibling")] : [item("sibling")]]
+      return try view(extra: ["routing": ["defaultScope": "merged", "scopes": [scope],
+                                          "nodes": ["provider": parent, "account": leaf, "sibling": sibling]],
+                              "expiringItems": [item("flat")]])
+    }
+
+    let store = MenubarStore()
+    let before = try snapshot(parentExpiring: true)
+    store.apply(before)
+    store.openRoute(before.routing!.nodes["provider"]!)
+    store.openExpiring()
+    check(store.routeLayer(before.routing!)?.expiringItems.map { $0.id } == ["account"], "drilled-in layer shows its own expiring accounts")
+    // Minimal failure: reading `parent?.quotaAlert ?? scope.quotaAlert` put the scope's
+    // "1 used up" (about a sibling tube) over a provider whose own accounts all have room.
+    check(store.routeLayer(before.routing!)?.quotaAlert == nil, "drilled-in layer never borrows the scope's quota alert")
+
+    let after = try snapshot(parentExpiring: false)
+    store.apply(after)
+    check(!store.showingExpiring && store.routePath == ["provider"], "cleared expiring quota returns to the same provider")
+    check(store.routeLayer(after.routing!)?.expiringItems.isEmpty == true, "drilled-in layer never borrows sibling expiring accounts")
+    store.popRoute(to: 0)
+    check(store.routeLayer(after.routing!)?.expiringItems.map { $0.id } == ["sibling"], "scope root still lists its expiring accounts")
+    check(store.routeLayer(after.routing!)?.quotaAlert?.badge == "1 used up", "scope root shows its own quota alert")
+    print("PASS: expiring refresh and quota alert stay in the selected route layer")
   }
 
   static func check(_ condition: @autoclosure () -> Bool, _ message: String) {
@@ -120,7 +241,8 @@ enum StatusButtonTests {
   }
 
   static func view(title: String = "42%", attention: Int = 0, headline: String = "Quota available",
-                   controlled: Bool = false, preview: String = "Working", activityTime: Double = 1) throws -> MBView {
+                   controlled: Bool = false, preview: String = "Working", activityTime: Double = 1,
+                   extra: [String: Any] = [:]) throws -> MBView {
     let json: [String: Any] = [
       "locale": "en", "moneySymbol": "$", "strings": [:] as [String: String],
       "statusTextByMode": ["lowest": title], "attentionCount": attention,
@@ -133,6 +255,6 @@ enum StatusButtonTests {
       "settings": ["enabled": true, "order": [], "hidden": [], "shown": [], "statusText": "lowest",
                    "lowAlert": false, "privacy": false, "scope": "local"] as [String: Any],
     ]
-    return try JSONDecoder().decode(MBView.self, from: JSONSerialization.data(withJSONObject: json))
+    return try JSONDecoder().decode(MBView.self, from: JSONSerialization.data(withJSONObject: json.merging(extra) { _, value in value }))
   }
 }

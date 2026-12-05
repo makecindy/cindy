@@ -2,7 +2,7 @@ import type { ModelImageInputCatalogModel } from '../../shared/modelImageInputOv
 import { effectiveGatewayModelCost } from '../../shared/modelPriceQuote.js';
 import { projectCurrentModelSources } from './model-source-snapshots.js';
 import { subscriptionImageModelId } from '../cindy-media/sharedSubscriptionImage.js';
-import type { ModelDisplayPricing } from '@cindy/model-providers';
+import type { ModelDisplayPricing, RealtimeVoiceDefaults } from '@cindy/model-providers';
 import {
   projectProviderMediaModels, projectSelectionAliases,
   isCustomRoutedProvider,
@@ -62,6 +62,7 @@ import {
   resolveModelNativeApi,
   resolveRecommendedAgent,
   projectXaiApiImageModels,
+  isClaudeSubscriptionProvider,
   isOpenAiSubscriptionProvider,
   providerCatalogId,
   type AgentKind,
@@ -80,6 +81,7 @@ import { selectDefaultModels } from './model-default-selection.js';
 import { codexApiModelMetadata } from './codex-api-model-capabilities.js';
 
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
+import { isCindyRealtimeAlias } from '../../shared/realtimeVoice.js';
 import {
   MANAGED_OLLAMA_PROVIDER_ID,
   ollamaModelRefsEqual,
@@ -219,6 +221,13 @@ export interface XdGatewayModelInfo {
   /** AIGateway 缓存 token 单价(per token);参与「免费」判定与价格展示。 */
   cacheReadInputTokenCost?: number;
   cacheCreationInputTokenCost?: number;
+  /** AIGateway 实时语音音频 token / 时长单价，供 Settings → Voice 实时估算每分钟费用。 */
+  inputCostPerAudioToken?: number;
+  outputCostPerAudioToken?: number;
+  inputCostPerAudioPerSecond?: number;
+  outputCostPerAudioPerSecond?: number;
+  inputCostPerSecond?: number;
+  outputCostPerSecond?: number;
   /** 进哪些 runtime tab；v3 由服务端完整下发。 */
   agents?: AgentKind[];
   name?: string;
@@ -260,6 +269,8 @@ export function isXdGatewaySilentSwitchTarget(model: XdGatewayModelInfo, agent: 
  * v3 必需字段在协议边界严格校验；这里不读取公共 Catalog，也不按模型 id 或固定常量补值。
  */
 let xdGatewayModels: XdGatewayModelInfo[] = [];
+/** 服务端 `/models` (V5 + `realtime_guides`) 下发的推荐实时语音两档默认目标；缺省或无权限时为 null。 */
+let xdRealtimeVoiceDefaults: RealtimeVoiceDefaults | null = null;
 /** 当前账号最近一次 `/models` 成功响应；false 时清单缺席不能作为模型不存在的 deny 证据。 */
 let xdGatewayModelsAuthoritative = false;
 /**
@@ -580,12 +591,20 @@ let revision = 0;
 
 /** Electron 相关副作用由 desktop host 注入，本模块继续保持纯状态容器。 */
 let changedListener: ((nextRevision: number) => void) | null = null;
+const catalogListeners = new Set<(nextRevision: number) => void>();
 
 function markChanged(): void {
   merged = null;
   effectiveRegistryMetaIndex = null;
   revision += 1;
   changedListener?.(revision);
+  for (const listener of catalogListeners) {
+    try {
+      listener(revision);
+    } catch {
+      /* Observers must not break catalog publication. */
+    }
+  }
 }
 
 /** additions-only:静态同 id first-wins；Codex 投影可显式要求按 sortOrder 稳定重排。 */
@@ -1185,6 +1204,9 @@ function projectXdGatewayMediaModels(
     }));
   const audioModels = gatewayModels
     .filter((model) =>
+      // Keep the dedicated voice aliases (including qualified variants) in the
+      // raw catalog for Settings → Voice, not in the provider's model list.
+      !isCindyRealtimeAlias(model.id.split(':', 1)[0]) &&
       ['audio_speech', 'audio_transcription', 'audio_generation', 'realtime'].includes(
         model.mode ?? '',
       ),
@@ -1942,11 +1964,13 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
   });
   // One working-default projection after discovery, Registry, custom/organization
   // connections and local additions. Never persist it as discovery or a user edit.
+  const OPENAI_DEFAULT_CONTEXT_WINDOW = 272_000;
+  const CLAUDE_DEFAULT_CONTEXT_WINDOW = 400_000;
   providers = providers.map(provider => ({
     ...provider,
     models: Object.fromEntries(Object.entries(provider.models).map(([agent, models]) => [
       agent, models?.map(model => {
-        if (!(model.contextWindow > 272_000) ||
+        if (!(model.contextWindow > OPENAI_DEFAULT_CONTEXT_WINDOW) ||
             (model.mode && model.mode !== 'chat' && model.mode !== 'responses')) return model;
         const metadataProviderId = providerCatalogId(provider);
         const rootId = metadataProviderId === 'openai'
@@ -1957,26 +1981,40 @@ function computeMerged(codexModels: readonly CatalogModel[] = discoveredCodex, c
         );
         const identity = matched?.entry.modelRef ?? findBaseModel(b.modelRegistry, rootId)?.id;
         // Known public identities take precedence, including other vendors using
-        // GPT-like aliases. Only unresolved GPT/Codex/o-series IDs fall back to
+        // GPT/Claude-like aliases. Only unresolved family IDs fall back to
         // family names before the next catalog release; protocol alone never
         // identifies a vendor, and arbitrary private namespaces remain excluded.
         const openAiModel = identity !== undefined
           ? identity.startsWith('openai/')
           : /^(?:(?:openai-codex|codex|openai|chatgpt)\/)?(?:gpt-|codex-|o\d+(?:[.-]|$))/.test(model.id);
-        if (!openAiModel || model.userModelConfig?.contextWindow !== undefined ||
+        const claudeModel = !openAiModel && (
+          identity !== undefined
+            ? identity.startsWith('anthropic/')
+            : /^(?:anthropic\/)?claude-/.test(model.id)
+        );
+        const defaultLimit = openAiModel
+          ? OPENAI_DEFAULT_CONTEXT_WINDOW
+          : claudeModel
+            ? CLAUDE_DEFAULT_CONTEXT_WINDOW
+            : undefined;
+        if (defaultLimit === undefined || !(model.contextWindow > defaultLimit) ||
+            model.userModelConfig?.contextWindow !== undefined ||
             (identity && localOverrides.baseModels?.[identity]?.contextWindow !== undefined) ||
             hasLocalContextWindowOverride(localOverrides, provider.id, rootId,
               agent as AgentKind, metadataProviderId) ||
             (rootId !== model.id && hasLocalContextWindowOverride(localOverrides,
               provider.id, model.id, agent as AgentKind, metadataProviderId))) return model;
         // Subscription working budgets are server-maintained per-agent defaults,
-        // separate from public model capacity. Other OpenAI connections retain
-        // the daily fallback. Pi follows the subscription Codex budget; route
-        // defaults and baseModels may contain capacity rather than a working budget.
-        const declaredWindow = isOpenAiSubscriptionProvider(provider)
+        // separate from public model capacity. Other connections retain the
+        // daily fallback (272K for OpenAI, 400K for Claude). Pi follows the
+        // native subscription harness budget; route defaults and baseModels
+        // may contain capacity rather than a working budget.
+        const declaredWindow = openAiModel && isOpenAiSubscriptionProvider(provider)
           ? matched?.entry.perAgent?.[agent === 'pi' ? 'codex' : agent as RootAgentKind]?.contextWindow
-          : undefined;
-        const contextWindow = Math.min(model.contextWindow, declaredWindow ?? 272_000);
+          : claudeModel && isClaudeSubscriptionProvider(provider)
+            ? matched?.entry.perAgent?.[agent === 'pi' ? 'claude-code' : agent as RootAgentKind]?.contextWindow
+            : undefined;
+        const contextWindow = Math.min(model.contextWindow, declaredWindow ?? defaultLimit);
         if (contextWindow === model.contextWindow) return model;
         // A working fallback is not evidence of physical capacity. Preserve a
         // declared maximum, or retain the original window only when verified.
@@ -2483,9 +2521,31 @@ export function setXdGatewayModels(
     authoritative?: boolean;
     preservePaymentRequiredRoutes?: boolean;
     suppressEmbeddingFallback?: boolean;
+    realtimeVoiceDefaults?: RealtimeVoiceDefaults | null;
   },
 ): void {
   xdGatewayModels = [...models];
+  if (options && 'realtimeVoiceDefaults' in options) {
+    xdRealtimeVoiceDefaults = options.realtimeVoiceDefaults
+      ? { ...options.realtimeVoiceDefaults }
+      : null;
+  } else if (models.length === 0) {
+    xdRealtimeVoiceDefaults = null;
+  } else if (xdRealtimeVoiceDefaults) {
+    const availableRealtime = new Set(
+      models
+        .filter((model) => model.mode === 'realtime' && model.availability === 'available')
+        .map((model) => model.id),
+    );
+    const pruned: RealtimeVoiceDefaults = {};
+    if (xdRealtimeVoiceDefaults.standard && availableRealtime.has(xdRealtimeVoiceDefaults.standard)) {
+      pruned.standard = xdRealtimeVoiceDefaults.standard;
+    }
+    if (xdRealtimeVoiceDefaults.pro && availableRealtime.has(xdRealtimeVoiceDefaults.pro)) {
+      pruned.pro = xdRealtimeVoiceDefaults.pro;
+    }
+    xdRealtimeVoiceDefaults = pruned.standard || pruned.pro ? pruned : null;
+  }
   if (options?.authoritative !== undefined) {
     xdGatewayModelsAuthoritative = options.authoritative;
   }
@@ -2510,6 +2570,11 @@ export function setXdGatewayModels(
 /** 同步读取最近一次完整 `/models` 快照，供 sendSync 配置面只读投影。 */
 export function getXdGatewayModels(): readonly XdGatewayModelInfo[] {
   return xdGatewayModels;
+}
+
+/** 同步读取服务端下发的实时语音两档推荐目标（仅 V5 + `realtime_guides` 携带）。 */
+export function getXdRealtimeVoiceDefaults(): RealtimeVoiceDefaults | null {
+  return xdRealtimeVoiceDefaults;
 }
 
 /** Main 派发边界查询最近一次明确的付费拒绝；不用于 Renderer 营销展示。 */
@@ -2559,6 +2624,15 @@ export function setActiveCatalogChangedListener(
   listener: ((nextRevision: number) => void) | null,
 ): void {
   changedListener = listener;
+}
+
+export function onActiveCatalogChanged(
+  listener: (nextRevision: number) => void,
+): () => void {
+  catalogListeners.add(listener);
+  return () => {
+    catalogListeners.delete(listener);
+  };
 }
 
 /**

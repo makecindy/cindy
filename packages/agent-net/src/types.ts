@@ -1,5 +1,6 @@
 import type { KeyObject } from 'node:crypto';
 import type { AgentNetUplink } from '@cindy/agent-net-relay/client';
+import type { PathRouteEvent } from './pathRouter.js';
 import type { AgentNetRtcRuntime } from './webrtcOverlay.js';
 export type PathPreference = 'auto' | 'direct' | 'relay';
 export type PeerRelayVia = RelayRoute['via'] | 'webrtc';
@@ -16,6 +17,24 @@ export interface PeerPathMetrics {
   peerRelayVia?: PeerRelayVia | null;
   /** Underlying direct transport (`'webrtc'` when direct P2P uses WebRTC DataChannel instead of native UDP). */
   directTransport?: 'udp' | 'webrtc';
+  /** Present while WebRTC carries traffic (P2P or TURN); null until that carrier has an RTT sample. */
+  webrtcRttMs?: number | null;
+}
+
+export interface PeerChannelSendGuard {
+  /** Checked synchronously right before handing bytes to the underlying native/WASM engine. */
+  isAuthorized(): boolean;
+  /** Framed replacement bytes (including 4-byte length prefix) if revoked, or null to drop. */
+  replacement: Uint8Array | null;
+  /** Original wire guard preserved if a partial-write stream reset re-queues a still-authorized item. */
+  wireGuard?: import('@cindy/device-link').WsWireGuard;
+}
+
+export interface PeerChannelResetItem {
+  bytes: Uint8Array;
+  guard?: PeerChannelSendGuard;
+  resend?: boolean;
+  handoffOnClose?: boolean;
 }
 
 export interface RosterEntry { id: string; dial: unknown; }
@@ -23,9 +42,13 @@ export interface PeerChannel {
   readonly remoteId: string;
   /** Bytes waiting for admission to the bounded core send buffer. */
   readonly bufferedAmount?: number;
-  send(bytes: Uint8Array): void;
-  onData(handler: (bytes: Uint8Array) => void): void;
+  send(bytes: Uint8Array, guard?: PeerChannelSendGuard, resend?: boolean, handoffOnClose?: boolean): void;
+  onData(handler: (bytes: Uint8Array, streamId?: number) => void): void;
   onClose(handler: () => void): void;
+  /** Fires before closing a channel whose data stream was reset mid-frame due to guard revocation. */
+  onStreamReset?(handler: (surviving: PeerChannelResetItem[]) => void): void;
+  /** Proactively scrubs revoked guarded frames held before peer capability negotiation, emitting replacements on primary DATA. */
+  scrubPendingGuarded?(): void;
   /** `bufferedAmount` went down because the core took queued bytes. Optional: channels without it never call back. */
   onDrain?(handler: () => void): void;
   close(options?: { drain?: boolean }): void;
@@ -46,8 +69,8 @@ export interface PeerChannel {
    */
   readonly sessionBodies?: boolean;
   path?(): 'direct' | 'relay' | null;
-  /** Live RTT of both direct and relay paths (when measured) plus the local path preference. */
-  pathMetrics?(): PeerPathMetrics;
+  /** Live RTT and preference. A passive read leaves standby probing and route observations to the transport. */
+  pathMetrics?(mode?: 'passive'): PeerPathMetrics;
   /** Change the local path preference (`auto` / `direct` / `relay`) and sync it with the peer on the control stream. */
   setPathPreference?(preference: PathPreference): void;
   /** The peer's authenticated direct UDP address while `path()` is `'direct'`, so a fast foreground resume can dial it first. */
@@ -151,6 +174,7 @@ export interface PortMapController {
   current(): PortMappingEntry | null;
   close(): Promise<void>;
 }
+export type DirectConnectBlocker = 'no-peer-candidates' | 'probes-unanswered' | 'auto-prefer-relay' | 'manual-prefer-relay';
 /** Non-sensitive connectivity diagnostics summary (contains only enums and counts — never raw IPs, ports, or keys). */
 export interface TransportDiagnostics {
   natMapping: NatMappingKind;
@@ -159,6 +183,57 @@ export interface TransportDiagnostics {
   portMapped: PortMapProtocol | null;
   localCandidates: number;
   publicCandidates: number;
+}
+/** Non-sensitive per-peer reason for remaining on relay (enums, counts, rounded RTT ms — never raw IPs, ports, or keys). */
+export interface PeerRelayDiagnostics {
+  peer: string;
+  reason: DirectConnectBlocker;
+  peerPublicCandidates: number;
+  peerLocalCandidates: number;
+  localPublicCandidates: number;
+  localLocalCandidates: number;
+  directRttMs?: number | null;
+  relayRttMs?: number | null;
+}
+/** Private addresses: LAN, carrier NAT, ULA, loopback, link-local. */
+export function isPrivateCandidateAddress(address: string): boolean {
+  if (address.includes(':')) return /^(::1?$|fe[89ab][0-9a-f]:|fc|fd)/i.test(address);
+  const [a, b] = address.split('.').map(Number);
+  return a === 10 || a === 127 || (a === 172 && b >= 16 && b < 32)
+    || (a === 192 && b === 168) || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254);
+}
+/** Whether an IPv6 literal is routable without a local interface scope (excludes loopback, unspecified, link-local, multicast, zone-scoped). */
+export function isUsableIpv6Candidate(address: string): boolean {
+  if (!address.includes(':') || address.includes('%')) return false;
+  if (address === '::' || address === '::1') return false;
+  if (/^(fe[89ab][0-9a-f]:|ff)/i.test(address)) return false;
+  return true;
+}
+/**
+ * Candidate probe priority rank:
+ * 0 = public IPv4 (STUN/NAT-PMP), 1 = global IPv6, 2 = private IPv4 (LAN/Tailscale), 3 = private IPv6 (ULA).
+ * Keeping public IPv4 first and global IPv6 second ensures direct IPv6 is probed in round 1 without starving IPv4.
+ */
+export function candidatePriorityRank(address: string): number {
+  const priv = isPrivateCandidateAddress(address);
+  const v6 = address.includes(':');
+  if (!priv && !v6) return 0;
+  if (!priv && v6) return 1;
+  if (priv && !v6) return 2;
+  return 3;
+}
+/**
+ * Short non-sensitive peer reference matching workerSocket.ts log formatting (device-link `shortDeviceRef`): eight identifying
+ * characters, after a readable prefix such as `dev-dev-` that development computers share (2026-12-03: every development peer
+ * logged as `dev-dev-`, so the stay-on-relay lines could not be told apart).
+ */
+export function shortPeerLogRef(deviceId: string): string {
+  const split = deviceId.lastIndexOf('-');
+  if (split > 0 && split <= 48) {
+    const tail = deviceId.slice(split + 1);
+    if (/^[a-f\d]{16,}$/i.test(tail)) return deviceId.slice(0, split + 1) + tail.slice(0, 8);
+  }
+  return deviceId.slice(0, 8);
 }
 /**
  * Classifies NAT mapping behavior from STUN responses observed on a single local UDP socket.
@@ -169,14 +244,20 @@ export interface TransportDiagnostics {
 export function classifyNatMapping(
   observations: readonly { address: string; port: number }[],
   localPort?: number | null,
+  localPortV6?: number | null,
 ): { natMapping: NatMappingKind; portPreserving: boolean | null } {
   if (!observations.length) return { natMapping: 'unknown', portPreserving: null };
-  const ips = new Set(observations.map((entry) => entry.address));
-  const ports = new Set(observations.map((entry) => entry.port));
-  const portPreserving = typeof localPort === 'number' && localPort > 0
-    ? observations.every((entry) => entry.port === localPort)
+  // Classify IPv4 NAT behavior separately when IPv4 observations exist so dual-stack IPv6 STUN replies
+  // never get misclassified as `multi-egress`.
+  const v4 = observations.filter((entry) => !entry.address.includes(':'));
+  const target = v4.length > 0 ? v4 : observations;
+  const expectedLocalPort = v4.length > 0 ? localPort : (localPortV6 ?? localPort);
+  const ips = new Set(target.map((entry) => entry.address));
+  const ports = new Set(target.map((entry) => entry.port));
+  const portPreserving = typeof expectedLocalPort === 'number' && expectedLocalPort > 0
+    ? target.every((entry) => entry.port === expectedLocalPort)
     : null;
-  if (observations.length === 1) return { natMapping: 'single-server', portPreserving };
+  if (target.length === 1) return { natMapping: 'single-server', portPreserving };
   if (ips.size > 1) return { natMapping: 'multi-egress', portPreserving };
   if (ports.size > 1) return { natMapping: 'symmetric', portPreserving: false };
   return { natMapping: 'cone', portPreserving };
@@ -188,6 +269,35 @@ export function formatTransportDiagnosticsLog(diagnostics: TransportDiagnostics)
     + ` stun=${diagnostics.stunResponses}`
     + ` portMap=${diagnostics.portMapped ?? 'none'}`
     + ` candidates=public:${diagnostics.publicCandidates},local:${diagnostics.localCandidates}`;
+}
+export function formatPeerRouteEventLog(peer: string, event: PathRouteEvent): string {
+  const action = event.kind === 'auto-switch'
+    ? `auto-switch to=${event.to}`
+    : `return-to-relay attempt=${event.attempt} offRelayMs=${Math.round(event.offRelayMs)}`;
+  const parts = [`agent-net peer ${shortPeerLogRef(peer)} ${action}`];
+  if (event.directRttMs !== null && Number.isFinite(event.directRttMs)) {
+    parts.push(`directRtt=${Math.round(event.directRttMs)}ms`);
+  }
+  if (event.relayRttMs !== null && Number.isFinite(event.relayRttMs)) {
+    parts.push(`relayRtt=${Math.round(event.relayRttMs)}ms`);
+  }
+  return parts.join(' ');
+}
+/** Formats non-sensitive per-peer stay-on-relay diagnostics for `onLog` (never IPs, ports, or keys). */
+export function formatPeerRelayDiagnosticsLog(info: PeerRelayDiagnostics): string {
+  const parts = [
+    `agent-net peer ${shortPeerLogRef(info.peer)} staying on relay`,
+    `(reason=${info.reason}`,
+  ];
+  if (typeof info.directRttMs === 'number' && Number.isFinite(info.directRttMs)) {
+    parts.push(`directRtt=${Math.round(info.directRttMs)}ms`);
+  }
+  if (typeof info.relayRttMs === 'number' && Number.isFinite(info.relayRttMs)) {
+    parts.push(`relayRtt=${Math.round(info.relayRttMs)}ms`);
+  }
+  parts.push(`peerCandidates=public:${info.peerPublicCandidates},local:${info.peerLocalCandidates}`);
+  parts.push(`localCandidates=public:${info.localPublicCandidates},local:${info.localLocalCandidates})`);
+  return parts.join(' ');
 }
 export interface Transport {
   readonly id: string;
@@ -264,22 +374,22 @@ export interface TransportOptions {
 }
 /** Early stream events are bounded by the core's receive credit; do not lose them during admission. */
 export class ChannelEvents {
-  private dataHandler: ((bytes: Uint8Array) => void) | null = null;
+  private dataHandler: ((bytes: Uint8Array, streamId?: number) => void) | null = null;
   private closeHandler: (() => void) | null = null;
-  private readonly early: Uint8Array[] = [];
+  private readonly early: Array<[Uint8Array, number | undefined]> = [];
   private closedEarly = false;
   closed = false;
-  onData(handler: (bytes: Uint8Array) => void): void {
+  onData(handler: (bytes: Uint8Array, streamId?: number) => void): void {
     this.dataHandler = handler;
-    for (const bytes of this.early.splice(0)) handler(bytes);
+    for (const [bytes, streamId] of this.early.splice(0)) handler(bytes, streamId);
   }
   onClose(handler: () => void): void {
     this.closeHandler = handler;
     if (this.closedEarly) handler();
   }
-  data(bytes: Uint8Array): void {
-    if (this.dataHandler) this.dataHandler(bytes);
-    else this.early.push(bytes);
+  data(bytes: Uint8Array, streamId?: number): void {
+    if (this.dataHandler) this.dataHandler(bytes, streamId);
+    else this.early.push([bytes, streamId]);
   }
   close(): void {
     if (this.closed) return;

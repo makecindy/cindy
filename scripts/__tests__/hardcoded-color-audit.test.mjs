@@ -170,8 +170,8 @@ test('old approved hljs and asset values are narrow, not file bypasses; retired 
   assert.deepEqual(objectPathAt(anonymous, anonymous.indexOf('"#fff"')), []);
   const css = fs.readFileSync(path.join(root,renderer,'styles/globals.css'),'utf8');
   const approvedSelectors = inspect(renderer+'styles/globals.css',css).filter(f=>f.rule==='bare-color' && f.disposition==='allowed');
-  // Composer Stop working glow palette (DESIGN §2, registered 2026-11-18), then the hljs pair.
-  assert.deepEqual(approvedSelectors.map(f=>f.value),['#32c850','#1eb9aa','#ff7828','#6446ff','#f032b4','#b428f0','#288cff','#ff3264','#ffffff','#000000','#2573ec','#c9d1d9']);
+  // Composer Stop working glow palette (DESIGN §2, registered 2026-11-18; dark-mode #000000 retired 2026-12-02), then the running-indicator hue slider / cat text (2026-12-01), then the hljs pair.
+  assert.deepEqual(approvedSelectors.map(f=>f.value),['#32c850','#1eb9aa','#ff7828','#6446ff','#f032b4','#b428f0','#288cff','#ff3264','#ffffff','hsl(0 80% 55%)','hsl(60 80% 55%)','hsl(120 80% 55%)','hsl(180 80% 55%)','hsl(240 80% 55%)','hsl(300 80% 55%)','hsl(359 80% 55%)','#92400e','#f5c27a','#2573ec','#c9d1d9']);
   for (const file of ['components/settings/AgentIslandSection.tsx', 'components/settings/WorkLouderCodexKeyboardLayout.tsx']) {
     const source = fs.readFileSync(path.join(root, renderer + file), 'utf8');
     const hits = inspect(renderer + file, source).filter(f => f.rule === 'bare-color');
@@ -346,13 +346,23 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
   const summary = workflow.jobs.verify.steps[0];
   const verifyDefaults = {
     $CHANGES_RESULT: 'success',
-    $CLIENT_REQUIRED: 'true',
     $VERIFY_CHECKS_RESULT: 'success',
+    $VERIFY_GUARDS_REQUIRED: 'true',
+    $VERIFY_GUARDS_RESULT: 'success',
+    $RUNNER_FULL_REQUIRED: 'true',
+    $LINUX_RUNNER_TESTS_RESULT: 'success',
+    $TYPECHECK_DESKTOP_MAIN_REQUIRED: 'true',
     $TYPECHECK_DESKTOP_MAIN_RESULT: 'success',
+    $TYPECHECK_DESKTOP_RENDERER_REQUIRED: 'true',
     $TYPECHECK_DESKTOP_RENDERER_RESULT: 'success',
+    $TYPECHECK_MOBILE_REQUIRED: 'true',
     $TYPECHECK_MOBILE_RESULT: 'success',
+    $DESKTOP_UNIT_MODE: 'full',
     $LINUX_UNIT_SHARDS_RESULT: 'success',
+    $LINUX_DESKTOP_TARGETED_RESULT: 'skipped',
+    $MOBILE_UNIT_REQUIRED: 'true',
     $LINUX_MOBILE_UNIT_RESULT: 'success',
+    $PACKAGES_UNIT_REQUIRED: 'true',
     $LINUX_PACKAGES_UNIT_RESULT: 'success',
     $HOST_REQUIRED: 'true',
     $HOST_REGRESSIONS_RESULT: 'success',
@@ -366,6 +376,8 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
     for (const target of [
       '$CHANGES_RESULT',
       '$VERIFY_CHECKS_RESULT',
+      '$VERIFY_GUARDS_RESULT',
+      '$LINUX_RUNNER_TESTS_RESULT',
       '$TYPECHECK_DESKTOP_MAIN_RESULT',
       '$TYPECHECK_DESKTOP_RENDERER_RESULT',
       '$TYPECHECK_MOBILE_RESULT',
@@ -388,12 +400,22 @@ test('worktree includes staged, unstaged and untracked source; commit mode exclu
     }
   }
   const docsOnly = {
-    $CLIENT_REQUIRED: 'false',
+    $VERIFY_GUARDS_REQUIRED: 'false',
+    $VERIFY_GUARDS_RESULT: 'skipped',
+    $RUNNER_FULL_REQUIRED: 'false',
+    $LINUX_RUNNER_TESTS_RESULT: 'skipped',
+    $TYPECHECK_DESKTOP_MAIN_REQUIRED: 'false',
     $TYPECHECK_DESKTOP_MAIN_RESULT: 'skipped',
+    $TYPECHECK_DESKTOP_RENDERER_REQUIRED: 'false',
     $TYPECHECK_DESKTOP_RENDERER_RESULT: 'skipped',
+    $TYPECHECK_MOBILE_REQUIRED: 'false',
     $TYPECHECK_MOBILE_RESULT: 'skipped',
+    $DESKTOP_UNIT_MODE: 'none',
     $LINUX_UNIT_SHARDS_RESULT: 'skipped',
+    $LINUX_DESKTOP_TARGETED_RESULT: 'skipped',
+    $MOBILE_UNIT_REQUIRED: 'false',
     $LINUX_MOBILE_UNIT_RESULT: 'skipped',
+    $PACKAGES_UNIT_REQUIRED: 'false',
     $LINUX_PACKAGES_UNIT_RESULT: 'skipped',
     $HOST_REQUIRED: 'false',
     $HOST_REGRESSIONS_RESULT: 'skipped',
@@ -494,24 +516,29 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   assert.match(colors.env.DESIGN_BASE_REF, /github\.event\.pull_request\.base\.sha/);
   assert.match(colors.env.DESIGN_HEAD_REF, /github\.sha/);
   assert.equal(checks['continue-on-error'], undefined);
-  assert.equal(checks.needs, undefined);
+  assert.equal(checks.needs, 'changes');
   assert.equal(checks.if, undefined);
   for (const node of [colors, checks.steps.find(s=>s.name==='Check design inventory registration')]) {
     assert.equal(node['continue-on-error'], undefined);
     assert.equal(node.if, undefined);
   }
   assert.equal(checks.steps.find(s=>s.name==='Check design inventory registration').run, 'pnpm check:design-inventory');
-  assert.ok(checks.steps.some(s=>s.run==='pnpm test:runner'));
+  assert.ok(checks.steps.some(s=>s.run==='pnpm test:runner:contracts'));
+  assert.ok(workflow.jobs['linux-runner-tests'].steps.some(s=>s.run==='pnpm test:runner'));
   assert.ok(pkg.scripts['test:runner'].includes('scripts/__tests__/hardcoded-color-audit.test.mjs'));
+  assert.ok(pkg.scripts['test:runner:contracts'].includes('scripts/__tests__/hardcoded-color-audit.test.mjs'));
   assert.equal(workflow.jobs.verify.name,'verify');
   assert.match(workflow.jobs.verify.if,/always\(\)/);
   assert.deepEqual(workflow.jobs.verify.needs,[
     'changes',
     'verify-checks',
+    'verify-guards',
+    'linux-runner-tests',
     'typecheck-desktop-main',
     'typecheck-desktop-renderer',
     'typecheck-mobile',
     'linux-unit-shards',
+    'linux-desktop-targeted',
     'linux-mobile-unit',
     'linux-packages-unit',
     'host-regressions',
@@ -524,7 +551,7 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
   assert.ok(host.steps.some(s => s.run === 'pnpm --filter @cindy/host test'));
   const windows=workflow.jobs['windows-unit'];
   assert.equal(windows.name,'Windows unit tests');
-  assert.deepEqual(windows.needs,['changes','windows-unit-shards','windows-mobile-unit','windows-packages-unit','windows-runner-checks']);
+  assert.deepEqual(windows.needs,['changes','windows-unit-shards','windows-desktop-targeted','windows-mobile-unit','windows-packages-unit','windows-runner-checks']);
   assert.match(windows.if,/always\(\)/);
   for(const name of ['linux-unit-shards','windows-unit-shards']) {
     const job=workflow.jobs[name];
@@ -533,44 +560,104 @@ test('CI design commands feed the existing verify job and preserve Windows aggre
     assert.deepEqual(shards,shards.map((_,i)=>i+1));
     assert.equal(job.strategy['fail-fast'],false);
     assert.equal(job.steps[0].with.lfs, true);
-    assert.ok(job.steps.some(s=>s.run==='pnpm run test:workspaces --tier unit --workspace desktop'));
+    assert.ok(job.steps.some(s=>s.run==='pnpm run test:desktop:ci'));
   }
   assert.equal(workflow.jobs['windows-runner-checks'].steps[0].with.filter, undefined);
   assert.ok(workflow.jobs['linux-packages-unit'].steps.some(s => s.run === 'pnpm install:ripgrep'));
-  // Companion DB regressions run once per OS: on Linux shard 1, and on Windows
-  // in the parallel one-off job instead of on a shard's critical path.
-  assert.ok(workflow.jobs['linux-unit-shards'].steps.some(s=>s.name==='Run companion database regressions' && s.if==='matrix.shard == 1'));
-  assert.ok(workflow.jobs['windows-runner-checks'].steps.some(s=>s.name==='Run companion database regressions' && s.if===undefined));
+  // Companion DB regressions run once per OS when Desktop companion DB is required.
+  assert.ok(workflow.jobs['linux-unit-shards'].steps.some(s=>s.name==='Run companion database regressions' && s.if==="matrix.shard == 1 && needs.changes.outputs.desktop_companion_db == 'true'"));
+  assert.ok(workflow.jobs['windows-runner-checks'].steps.some(s=>s.name==='Run companion database regressions' && s.if==="needs.changes.outputs.desktop_companion_db == 'true'"));
 
   const windowsGateVars = {
     $CHANGES_RESULT: 'success',
-    $CLIENT_REQUIRED: 'true',
+    $DESKTOP_UNIT_MODE: 'full',
     $WINDOWS_UNIT_SHARDS_RESULT: 'success',
+    $WINDOWS_DESKTOP_TARGETED_RESULT: 'skipped',
+    $MOBILE_UNIT_REQUIRED: 'true',
     $WINDOWS_MOBILE_UNIT_RESULT: 'success',
+    $PACKAGES_UNIT_REQUIRED: 'true',
     $WINDOWS_PACKAGES_UNIT_RESULT: 'success',
+    $WINDOWS_RUNNER_CHECKS_REQUIRED: 'true',
     $WINDOWS_RUNNER_CHECKS_RESULT: 'success',
   };
-  const renderGate = (script, overrides) =>
-    Object.entries({ ...windowsGateVars, ...overrides }).reduce((acc, [k, v]) => acc.replaceAll(k, v), script);
+  const renderGate = (script, baseVars, overrides) =>
+    Object.entries({ ...baseVars, ...overrides }).reduce((acc, [k, v]) => acc.replaceAll(k, v), script);
   for (const result of ['success', 'failure', 'cancelled', 'skipped']) {
     for (const target of ['$CHANGES_RESULT', '$WINDOWS_UNIT_SHARDS_RESULT', '$WINDOWS_MOBILE_UNIT_RESULT', '$WINDOWS_PACKAGES_UNIT_RESULT', '$WINDOWS_RUNNER_CHECKS_RESULT']) {
-      const run = runBash(renderGate(windows.steps[0].run, { [target]: result }));
+      const run = runBash(renderGate(windows.steps[0].run, windowsGateVars, { [target]: result }));
       if (!run) return t.skip('Git Bash is unavailable on this host');
       assert.equal(run.status === 0, result === 'success', `${target}=${result}`);
     }
   }
-  const docsOnly = {
-    $CLIENT_REQUIRED: 'false',
+  // Verify scoped, targeted, and none Desktop modes on windows-unit gate.
+  const scopedPass = runBash(renderGate(windows.steps[0].run, windowsGateVars, { $DESKTOP_UNIT_MODE: 'scoped' }));
+  if (!scopedPass) return t.skip('Git Bash is unavailable on this host');
+  assert.equal(scopedPass.status, 0);
+  const targetedPass = runBash(renderGate(windows.steps[0].run, windowsGateVars, {
+    $DESKTOP_UNIT_MODE: 'targeted',
     $WINDOWS_UNIT_SHARDS_RESULT: 'skipped',
+    $WINDOWS_DESKTOP_TARGETED_RESULT: 'success',
+  }));
+  assert.equal(targetedPass.status, 0);
+  const targetedFail = runBash(renderGate(windows.steps[0].run, windowsGateVars, {
+    $DESKTOP_UNIT_MODE: 'targeted',
+    $WINDOWS_UNIT_SHARDS_RESULT: 'skipped',
+    $WINDOWS_DESKTOP_TARGETED_RESULT: 'failure',
+  }));
+  assert.notEqual(targetedFail.status, 0);
+  const docsOnly = {
+    $DESKTOP_UNIT_MODE: 'none',
+    $WINDOWS_UNIT_SHARDS_RESULT: 'skipped',
+    $WINDOWS_DESKTOP_TARGETED_RESULT: 'skipped',
+    $MOBILE_UNIT_REQUIRED: 'false',
     $WINDOWS_MOBILE_UNIT_RESULT: 'skipped',
+    $PACKAGES_UNIT_REQUIRED: 'false',
     $WINDOWS_PACKAGES_UNIT_RESULT: 'skipped',
+    $WINDOWS_RUNNER_CHECKS_REQUIRED: 'false',
     $WINDOWS_RUNNER_CHECKS_RESULT: 'skipped',
   };
-  const skippedPass = runBash(renderGate(windows.steps[0].run, docsOnly));
-  if (!skippedPass) return t.skip('Git Bash is unavailable on this host');
+  const skippedPass = runBash(renderGate(windows.steps[0].run, windowsGateVars, docsOnly));
   assert.equal(skippedPass.status, 0);
-  const skippedFail = runBash(renderGate(windows.steps[0].run, { ...docsOnly, $WINDOWS_MOBILE_UNIT_RESULT: 'failure' }));
+  const skippedFail = runBash(renderGate(windows.steps[0].run, windowsGateVars, { ...docsOnly, $WINDOWS_MOBILE_UNIT_RESULT: 'failure' }));
   assert.notEqual(skippedFail.status, 0);
+
+  // Verify Linux aggregate `verify` gate covers all selective modes and rejects failures.
+  const verifyGateVars = {
+    $CHANGES_RESULT: 'success',
+    $VERIFY_CHECKS_RESULT: 'success',
+    $VERIFY_GUARDS_REQUIRED: 'true',
+    $VERIFY_GUARDS_RESULT: 'success',
+    $RUNNER_FULL_REQUIRED: 'false',
+    $LINUX_RUNNER_TESTS_RESULT: 'skipped',
+    $TYPECHECK_DESKTOP_MAIN_REQUIRED: 'true',
+    $TYPECHECK_DESKTOP_MAIN_RESULT: 'success',
+    $TYPECHECK_DESKTOP_RENDERER_REQUIRED: 'true',
+    $TYPECHECK_DESKTOP_RENDERER_RESULT: 'success',
+    $TYPECHECK_MOBILE_REQUIRED: 'false',
+    $TYPECHECK_MOBILE_RESULT: 'skipped',
+    $DESKTOP_UNIT_MODE: 'scoped',
+    $LINUX_UNIT_SHARDS_RESULT: 'success',
+    $LINUX_DESKTOP_TARGETED_RESULT: 'skipped',
+    $MOBILE_UNIT_REQUIRED: 'false',
+    $LINUX_MOBILE_UNIT_RESULT: 'skipped',
+    $PACKAGES_UNIT_REQUIRED: 'false',
+    $LINUX_PACKAGES_UNIT_RESULT: 'skipped',
+    $HOST_REQUIRED: 'false',
+    $HOST_REGRESSIONS_RESULT: 'skipped',
+  };
+  assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {})).status, 0);
+  assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, { $VERIFY_GUARDS_RESULT: 'failure' })).status, 0);
+  assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, { $RUNNER_FULL_REQUIRED: 'true', $LINUX_RUNNER_TESTS_RESULT: 'skipped' })).status, 0);
+  assert.equal(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+    $DESKTOP_UNIT_MODE: 'targeted',
+    $LINUX_UNIT_SHARDS_RESULT: 'skipped',
+    $LINUX_DESKTOP_TARGETED_RESULT: 'success',
+  })).status, 0);
+  assert.notEqual(runBash(renderGate(workflow.jobs.verify.steps[0].run, verifyGateVars, {
+    $DESKTOP_UNIT_MODE: 'unknown',
+    $LINUX_UNIT_SHARDS_RESULT: 'skipped',
+    $LINUX_DESKTOP_TARGETED_RESULT: 'skipped',
+  })).status, 0);
 });
 
 test('new off-scale radii block in Desktop renderer consumers; governed and dynamic values stay report-only', () => {

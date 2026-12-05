@@ -47,6 +47,16 @@ const searchContext = { platform: 'win32', region: 'cn', mode: 'cloud', membersh
 } as const;
 
 describe('settings discoverability regressions', () => {
+  // PR #14952: the key-sync title was missing from the searchable catalog and
+  // failed CI. Unit tier: real translations + production search, no host reads.
+  it('finds connection key replacement by its localized sync title before opening settings', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const lng of ['zh-CN', 'en']) {
+      const query = searchI18n.t('settings.providers.custom.keySync.title', { lng });
+      expect(searchSettings(documents, query).find(({ entry }) => entry.id === 'providers.connectionKeys')?.entry)
+        .toMatchObject({ tab: 'providers', targetId: 'settings-panel-providers' });
+    }
+  });
   it('finds the local API import entry by its titles and source app names before mounting settings', () => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
     for (const query of [
@@ -81,16 +91,18 @@ describe('settings discoverability regressions', () => {
   });
   it.each([undefined, { supported: false, enrolled: false }, { supported: true, enrolled: false }, { supported: true, enrolled: true }])(
     'indexes only rendered speaker-filter text for %j', (speakerFilter) => {
-      const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, speakerFilter });
-      for (const lng of ['zh-CN', 'en']) {
-        for (const [key, visible] of [
-          ['hint', speakerFilter?.supported !== false],
-          ['unsupported', speakerFilter?.supported === false],
-          ...['strictness.label', 'strictness.hint', 'strictness.options.relaxed', 'strictness.options.standard', 'strictness.options.strict']
-            .map((key) => [key, speakerFilter?.supported === true && speakerFilter.enrolled] as const),
-        ] as const) {
-          const query = searchI18n.t(`settings.voiceInput.speakerFilter.${key}`, { lng });
-          expect(searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.voiceInput.speakerFilter.label'), query).toBe(visible);
+      for (const platform of ['darwin', 'win32', 'linux'] as const) {
+        const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, platform, speakerFilter });
+        for (const lng of ['zh-CN', 'en']) {
+          for (const [key, visible] of [
+            ['hint', speakerFilter?.supported !== false],
+            ['unsupported', speakerFilter?.supported === false],
+            ...['strictness.label', 'strictness.hint', 'strictness.options.relaxed', 'strictness.options.standard', 'strictness.options.strict']
+              .map((key) => [key, speakerFilter?.supported === true && speakerFilter.enrolled] as const),
+          ] as const) {
+            const query = searchI18n.t(`settings.voiceInput.speakerFilter.${key}`, { lng });
+            expect(searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.voiceInput.speakerFilter.label'), `${platform}:${query}`).toBe(visible);
+          }
         }
       }
     },
@@ -200,16 +212,19 @@ describe('settings discoverability regressions', () => {
       }
     },
   );
-  // Unit regression (#8481): disabled refinement leaves both child controls
-  // unmounted. Query real translated labels instead of inspecting declarations.
+  // Unit regression (#8481): disabled refinement leaves dictation-only refinement
+  // instructions unmounted, while Personal Voice Dictionary stays visible for shared
+  // voice conversation and dictation use.
   it.each([false, true])('filters refinement children with refinementEnabled=%s', (voiceRefinementEnabled) => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, { ...searchContext, voiceRefinementEnabled });
     for (const lng of ['zh-CN', 'en']) {
-      for (const field of ['instructions', 'dictionary']) {
-        const id = `settings.voiceInput.refinement.${field}.label`;
-        const matches = searchSettings(documents, searchI18n.t(id, { lng }));
-        expect(matches.some(({ entry }) => entry.id === id)).toBe(voiceRefinementEnabled);
-      }
+      const instructionsId = 'settings.voiceInput.refinement.instructions.label';
+      const instructionsMatches = searchSettings(documents, searchI18n.t(instructionsId, { lng }));
+      expect(instructionsMatches.some(({ entry }) => entry.id === instructionsId)).toBe(voiceRefinementEnabled);
+
+      const dictionaryId = 'settings.voiceInput.refinement.dictionary.label';
+      const dictionaryMatches = searchSettings(documents, searchI18n.t(dictionaryId, { lng }));
+      expect(dictionaryMatches.some(({ entry }) => entry.id === dictionaryId)).toBe(true);
     }
     expect(documents.some(({ entry }) => entry.id === 'settings.voiceInput.refinement.enabled.label')).toBe(true);
   });
@@ -257,7 +272,7 @@ describe('settings discoverability regressions', () => {
     ['Qwen 实时 ASR', 'voiceInput.customAsrProtocol'],
     // Option descriptions must be searchable in the current locale and English.
     ['无需配置任何密钥', 'voiceInput.serviceSource'],
-    ['ASR-capable service', 'voiceInput.serviceSource'],
+    ['realtime ASR service', 'voiceInput.serviceSource'],
     ['系统默认浏览器', 'settings.linkOpen.web.label'],
   ])('finds %s without opening the page first', (query, id) => {
     const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
@@ -279,6 +294,58 @@ describe('settings discoverability regressions', () => {
         expect(searchSettings(documents, searchI18n.t(visibleKey, { lng })).map(({ entry }) => entry.id)).toContain(id);
         expect(searchSettings(documents, searchI18n.t(hiddenKey, { lng })).map(({ entry }) => entry.id)).not.toContain(id);
       }
+    }
+  });
+
+  // Production entry: buildSettingsSearchDocuments + searchSettings for VoiceInputSection shortcut row.
+  // Basis: Linux X11 enables global voice shortcuts (shows hint); Linux Wayland stays unsupported.
+  // Gap: platform-only test above assumed all Linux sessions show linuxUnsupported.
+  // Minimal failing input: { platform: 'linux', voiceGlobalShortcutSupported: true } searched by hint text.
+  // Tier: unit.
+  it.each([
+    { label: 'Linux X11', voiceGlobalShortcutSupported: true, visibleKey: 'settings.voiceInput.shortcut.hint', hiddenKey: 'settings.voiceInput.shortcut.linuxUnsupported' },
+    { label: 'Linux Wayland', voiceGlobalShortcutSupported: false, visibleKey: 'settings.voiceInput.shortcut.linuxUnsupported', hiddenKey: 'settings.voiceInput.shortcut.hint' },
+  ])('indexes the matching Linux voice shortcut description on $label', ({ voiceGlobalShortcutSupported, visibleKey, hiddenKey }) => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      voiceGlobalShortcutSupported,
+    });
+    for (const lng of ['zh-CN', 'en']) {
+      expect(searchSettings(documents, searchI18n.t(visibleKey, { lng })).map(({ entry }) => entry.id))
+        .toContain('settings.voiceInput.shortcut.label');
+      expect(searchSettings(documents, searchI18n.t(hiddenKey, { lng })).map(({ entry }) => entry.id))
+        .not.toContain('settings.voiceInput.shortcut.label');
+    }
+  });
+
+  // Production entry: buildSettingsSearchDocuments + searchSettings for Linux Wayland voice shortcut copy.
+  // Basis: X11 now supports global voice shortcuts; the unsupported description must explain the Wayland
+  // limitation and X11 (Xorg) login alternative instead of claiming the first Linux release lacks support.
+  // Gap: key-lookup tests above pass even when linuxUnsupported still contains stale "first Linux release" copy.
+  // Minimal failing input: Linux Wayland search for "Wayland" or "X11" in zh-CN / en.
+  // Tier: unit.
+  it('explains the Wayland limitation and X11 fallback in the Linux voice shortcut description', () => {
+    const waylandDocs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      voiceGlobalShortcutSupported: false,
+    });
+    const x11Docs = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext,
+      platform: 'linux',
+      voiceGlobalShortcutSupported: true,
+    });
+
+    for (const query of ['Wayland', 'X11', 'Xorg']) {
+      expect(searchSettings(waylandDocs, query).map(({ entry }) => entry.id))
+        .toContain('settings.voiceInput.shortcut.label');
+      expect(searchSettings(x11Docs, query).map(({ entry }) => entry.id))
+        .not.toContain('settings.voiceInput.shortcut.label');
+    }
+    for (const staleQuery of ['Linux 首版', 'first Linux release']) {
+      expect(searchSettings(waylandDocs, staleQuery).map(({ entry }) => entry.id))
+        .not.toContain('settings.voiceInput.shortcut.label');
     }
   });
 
@@ -382,6 +449,14 @@ describe('settings discoverability regressions', () => {
     const hiddenQuery = searchI18n.t('settings.shortcuts.items.close-tab-or-window.label');
     expect(searchSettings(documents, hiddenQuery).map(({ entry }) => entry.id))
       .not.toContain('shortcuts.close-tab-or-window');
+  });
+
+  it.each([true, false])('gates Linux screenshot search on X11 (%s)', (linuxX11) => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, {
+      ...searchContext, platform: 'linux', linuxX11,
+    });
+    const result = searchSettings(documents, '截图').some(({ entry }) => entry.id === 'shortcuts.region-screenshot');
+    expect(result).toBe(linuxX11);
   });
 
   // #8494: the English alias returned no shortcut row.
@@ -517,6 +592,18 @@ describe('settings search catalog', () => {
     expect(searchSettings(documents, 'remote host')[0]?.entry.id).toBe('remoteControl.ssh');
   });
 
+  // Regression (#14483): Windows users search the symptom ("托盘弹窗"), not the
+  // setting name ("托盘悬浮卡片"), and found no switch to turn the hover card off.
+  it('finds the Windows tray hover card switch by the wording users search for', () => {
+    const documents = buildSettingsSearchDocuments(searchI18n.t, TAB_IDS, searchContext);
+    for (const query of ['托盘弹窗', '悬停弹窗', '托盘自动弹出']) {
+      expect(
+        searchSettings(documents, query).some(({ entry }) => entry.id === 'settings.windowBehavior.trayCard.label'),
+        query,
+      ).toBe(true);
+    }
+  });
+
   it('keeps the declaration catalog complete and unique', () => {
     expect(validateSettingsSearchCatalog()).toEqual([]);
     expect(new Set(SETTINGS_SEARCH_MODULES.map(({ id }) => id)).size).toBe(
@@ -570,7 +657,15 @@ describe('settings search catalog', () => {
         region: 'global',
         mode: 'cloud',
         membershipKind: 'personal',
+        canAccessCloudInstances: true,
       });
+      // #14342 unit regression: title matches alone missed the old claim subtitle.
+      // A claim query must not lead an admitted user to a page without that action.
+      for (const query of ['领取', 'claim']) {
+        expect(searchSettings(documents, query).some(
+          ({ entry }) => entry.id === 'remoteControl.cloudInstances',
+        ), language + ': ' + query).toBe(false);
+      }
       for (const document of documents) {
         expect(
           searchSettings(documents, document.title).some(
@@ -631,5 +726,31 @@ describe('settings search catalog', () => {
       expect(ids(false)).toContain(id);
       expect(ids(true)).not.toContain(id);
     }
+  });
+
+  // Review (#14381): Linux tray card row only renders when StatusNotifierWatcher
+  // makes the tray card available; search visibility must follow the same flag.
+  // Minimal failing input: Linux context with linuxTrayCardAvailable omitted or false.
+  // Tier: unit.
+  it('indexes linuxTrayCardLabel only when linuxTrayCardAvailable is true on Linux', () => {
+    const ids = (override: Record<string, unknown> = {}) =>
+      buildSettingsSearchDocuments(t, TAB_IDS, {
+        platform: 'linux',
+        region: 'cn',
+        mode: 'cloud',
+        membershipKind: 'personal',
+        ...override,
+      }).map(({ entry }) => entry.id);
+
+    expect(ids()).not.toContain('settings.windowBehavior.linuxTrayCard.label');
+    expect(ids({ linuxTrayCardAvailable: false })).not.toContain(
+      'settings.windowBehavior.linuxTrayCard.label',
+    );
+    expect(ids({ linuxTrayCardAvailable: true })).toContain(
+      'settings.windowBehavior.linuxTrayCard.label',
+    );
+    expect(ids({ platform: 'win32', linuxTrayCardAvailable: true })).not.toContain(
+      'settings.windowBehavior.linuxTrayCard.label',
+    );
   });
 });

@@ -38,6 +38,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   preferredSystemLocale: readPreferredSystemLocale(),
   windowMinimize: (): void => ipcRenderer.send('window-minimize'),
   windowMaximize: (): void => ipcRenderer.send('window-maximize'),
+  onWindowMaximizedChange: (cb: (isMaximized: boolean) => void): (() => void) =>
+    onPayload('window-maximized-change', cb),
+  getWindowMaximizedState: (): Promise<boolean> =>
+    ipcRenderer.invoke('get-window-maximized-state'),
   windowClose: (): void => ipcRenderer.send('window-close'),
   logToMain: (
     level: 'trace' | 'debug' | 'info' | 'warn' | 'error' | 'fatal',
@@ -82,7 +86,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     state: () => ipcRenderer.invoke(REMOTE_VIEWER.STATE),
     request: (generation, request, attempt) =>
       ipcRenderer.invoke(REMOTE_VIEWER.REQUEST, generation, request, attempt),
-    ice: (generation, attempt) => ipcRenderer.invoke(REMOTE_VIEWER.ICE, generation, attempt),
+    ice: (generation, attempt, direct) =>
+      ipcRenderer.invoke(REMOTE_VIEWER.ICE, generation, attempt, direct),
     clipboard: (generation, action) =>
       ipcRenderer.invoke(REMOTE_VIEWER.CLIPBOARD, generation, action),
     close: (generation) => ipcRenderer.invoke(REMOTE_VIEWER.CLOSE, generation),

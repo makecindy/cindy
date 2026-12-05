@@ -8,14 +8,14 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useAuth } from '@/auth/AuthContext';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { createMobileMakerTransport } from '@/device-link/mobileMakerTransport';
 import { createCachedRemoteMediaQueue, remoteMediaDiskSource } from './cachedRemoteMediaQueue';
 import type { ResolveRemoteMediaFn } from './remoteMedia';
 
 export function useBotGroupRemoteMedia(deviceId: string): ResolveRemoteMediaFn {
   const auth = useAuth();
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
   const depsRef = useRef({ apiFetch: auth.apiFetch, invoke, userId: auth.user?.id });
   // Layout effect: thumbnails start fetching in their own effects and must see current deps.
   useLayoutEffect(() => {

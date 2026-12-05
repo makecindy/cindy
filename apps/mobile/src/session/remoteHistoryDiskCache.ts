@@ -5,10 +5,14 @@ import { HistoryDiskStore, HISTORY_DISK_ITEM_BYTES, historyValueBytes } from './
 import type { RemoteMessage } from './types';
 
 let store: Promise<HistoryDiskStore> | null = null;
+let loadedStore: HistoryDiskStore | null = null;
 let epoch = 0;
 const keyEpochs = new Map<string, number>();
 const disk = () => store ??= import('./historyDiskStoreExpo')
-  .then(({ createHistoryDiskIO }) => new HistoryDiskStore(createHistoryDiskIO()));
+  .then(({ createHistoryDiskIO }) => {
+    loadedStore = new HistoryDiskStore(createHistoryDiskIO());
+    return loadedStore;
+  });
 export function historyDiskAuthority(deviceId: string, sessionId: string) {
   const owner = getMobileAuthOwner();
   const realm = getActiveMobileSessionRealm();
@@ -118,6 +122,28 @@ function validItems(value: unknown, depth = 0): boolean {
         && (!item.children || validItems(item.children, depth + 1))
   ));
 }
+export function prefetchHistoryDiskIndex(): void {
+  void disk().then(cache => cache.warm()).catch(() => undefined);
+}
+
+/** Synchronous cache-hit check when a snapshot is parked or index.json is already warm. */
+export function peekHistoryDiskCached(authority: Authority): boolean {
+  if (!authority.current()) return false;
+  if (parkedHistoryWrites.has(authority.key)) return true;
+  return loadedStore?.peek(authority.key) === true;
+}
+
+/** Lightweight index-only check for whether this task has a cached history snapshot on disk. */
+export async function hasHistoryDisk(authority: Authority): Promise<boolean> {
+  if (!authority.current()) return false;
+  if (parkedHistoryWrites.has(authority.key)) return true;
+  try {
+    return await (await disk()).has(authority.key, authority.current);
+  } catch {
+    return false;
+  }
+}
+
 export async function readHistoryDisk(authority: Authority): Promise<HistoryViewSnapshot<RemoteMessage> | null> {
   if (!authority.current()) return null;
   try {

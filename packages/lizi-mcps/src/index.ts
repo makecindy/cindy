@@ -8,6 +8,7 @@
 
 export const VERSION = '0.0.0';
 
+export { ensureZodDefaultLocale } from './shared/zodLocale.js';
 export * from './types.js';
 export * from './host-tool-runtime.js';
 export type { HostToolCaller } from './tool-call-authority.js';
@@ -37,7 +38,7 @@ export * from './lizi_xdtHelperMcpServer.js';
 export * from './lizi_xdtHelperToolRegistry.js';
 export * from './xdt-helper/index.js';
 
-export { createCindyDocsMcpServer } from './cindy_docsMcpServer.js';
+export { createCindyDocsMcpServer, createCindyDocsHostTools } from './cindy_docsMcpServer.js';
 export * from './cindy_docsToolRegistry.js';
 export * from './cindy-docs/index.js';
 
@@ -60,3 +61,4 @@ export type { AppModelsRequest } from './xdt-helper/app_models.js';
 export { providerReadInputSchema, projectProviderReadError, type ProviderReadRequest, type ProviderReadCallbacks } from './xdt-helper/provider_reads.js';
 export { providerShareMembersInputSchema, providerShareModelAccessInputSchema, projectProviderSharingError, type ProviderSharingRequest } from './xdt-helper/provider_sharing.js';
 export { subscriptionUsageInputSchema, projectSubscriptionUsageError } from './xdt-helper/subscription_usage.js';
+export type { HostDiagnosticsLogArgs, HostDiagnosticsToolCallbacks } from './xdt-helper/host_diagnostics.js';

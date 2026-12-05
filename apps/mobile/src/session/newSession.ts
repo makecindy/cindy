@@ -9,6 +9,7 @@ import { collapseWorktreeDirForGrouping, sessionProjectDirectory } from '@cindy/
 import { isTeammateProjectPath } from '@cindy/maker-shared/teammate-project';
 import { normalizeProjectOrderPath } from '@cindy/maker-shared/project-order-sync';
 import { resolveProjectAliasForSessions, type ProjectAliasDisplayIndex } from '@cindy/maker-shared/project-alias-sync';
+import { remoteProjectAlias } from '@cindy/maker-shared/mobile-home';
 import {
   DEFAULT_DRAFT_SESSION_TITLE,
   deriveOptimisticSessionTitle,
@@ -26,8 +27,9 @@ import { isCindyAutoModelId } from '@cindy/model-providers/provider-identity';
 import { effectiveSourceIdForModel, movedCindyAutoSourceId, type ProviderView } from '@cindy/model-providers/registry';
 import { reconcileEffortForModel, type ProviderModelRow } from './providerModelSections';
 import type { RemoteSession } from './types';
+import type { NewSessionAgentKind, NewSessionRuntime, RecentWorkspaceOption } from './newSessionTypes';
 
-export type NewSessionAgentKind = 'claude-code' | 'codex' | 'pi';
+export type { NewSessionAgentKind, NewSessionRuntime, RecentWorkspaceOption } from './newSessionTypes';
 export type NewSessionWorkspaceKind = 'project' | 'dialogue';
 
 export const NEW_SESSION_AGENT_OPTIONS: readonly { kind: NewSessionAgentKind; label: string }[] = [
@@ -183,17 +185,23 @@ export function applyRemoteAgentPick(
 
 export interface CreateSessionResult {
   sessionId: string;
+  session?: RemoteSession;
   agentKind?: string;
   workDir?: string;
   capabilities?: unknown;
   usedProjectContext?: boolean;
 }
 
-export interface RecentWorkspaceOption {
-  workingDir: string;
-  title: string;
-  sessionCount: number;
-  lastActivityAt: string;
+/** Ordinary local non-collaborative dialogues can persist before lazy first-send startup. */
+export function shouldDeferDialogueRuntimeStart(
+  draft: Pick<NewSessionDraft, 'workspaceKind' | 'agentDeviceId' | 'pluginEngine'>,
+  options?: { hasPrecreatedWorktree?: boolean; hasOrcaEnable?: boolean },
+): boolean {
+  return draft.workspaceKind === 'dialogue'
+    && !draft.agentDeviceId
+    && !draft.pluginEngine
+    && !options?.hasPrecreatedWorktree
+    && !options?.hasOrcaEnable;
 }
 
 export interface NewSessionDeviceOption {
@@ -275,6 +283,7 @@ export interface NewSessionCreatePreview {
 
 export interface NewSessionDraftContentState {
   attachmentCount?: number;
+  failedAttachmentName?: string;
 }
 
 export function serializeNewSessionDeviceOptions(
@@ -356,6 +365,9 @@ export function validateNewSessionDraft(
     return i18n.t('session.new.enterProjectPath');
   }
   if (!(draft.pluginEngine?.model ?? draft.model).trim()) return i18n.t('session.new.enterModel');
+  if (content.failedAttachmentName !== undefined) {
+    return i18n.t('composer.attachments.retryUpload', { name: content.failedAttachmentName });
+  }
   if (!hasFirstMessagePayload(draft, content)) return i18n.t('session.new.enterFirstMessageOrAttachment');
   return null;
 }
@@ -538,16 +550,75 @@ export function buildRecentWorkspaceOptions(
     .slice(0, Math.max(0, limit));
 }
 
-export interface NewSessionRuntime {
-  agentKind: NewSessionAgentKind;
-  model: string;
-  effort: string;
-  /**
-   * 来源(供应商)id;null = 跟随被控端默认路由。跟随最近会话 / 取模型列表首项时连同
-   * model 一起带出 —— 只带 model 不带来源会把自定义供应商模型(如 deepseek-v4-flash)
-   * 回落到默认网关,网关无该裸 id → 400 Invalid model name(#1898)。
-   */
-  providerId: string | null;
+/** 被控端登记的项目行(`local-db:recent-workdirs:list` 的返回元素)。 */
+export interface RegisteredProjectRow {
+  path: string;
+  lastUsedAt: string;
+}
+
+/**
+ * 新建页的项目候选 = 会话推导的最近项目 + 被控端登记的项目目录(按项目目录去重)。
+ *
+ * 手机归档任务时把该任务移出本地会话,项目下的任务全部归档后,只从会话推导的清单里
+ * 就没有这个项目了,新建页选不到它(#13362)。被控端登记的项目目录与任务归档无关,
+ * 合并后这个项目仍能被选中新建任务。
+ *
+ * 会话列表还没到时(冷启动只有旧快照)用 `cached` 顶上:上游口径是「没有活的会话行
+ * 才用缓存」,登记目录到了不等于缓存里的项目就该消失。
+ *
+ * 完整清单不受快捷项的条数上限约束(快捷选择由调用方另取前几条)。
+ */
+export function buildNewSessionProjectOptions(input: {
+  sessions: readonly RemoteSession[];
+  deviceId?: string;
+  projectAliases?: ProjectAliasDisplayIndex;
+  registered?: readonly RegisteredProjectRow[];
+  /** 冷启动缓存里的最近项目(上一次打开新建页时的快照)。 */
+  cached?: readonly RecentWorkspaceOption[];
+}): RecentWorkspaceOption[] {
+  const sessionOptions = buildRecentWorkspaceOptions(
+    input.sessions,
+    input.deviceId,
+    Number.POSITIVE_INFINITY,
+    input.projectAliases,
+  );
+  const byPath = new Map<string, RecentWorkspaceOption>();
+  for (const option of sessionOptions) {
+    byPath.set(normalizeProjectOrderPath(option.workingDir), { ...option });
+  }
+  for (const row of input.registered ?? []) {
+    const path = row.path?.trim();
+    if (!path) continue;
+    // 与上面会话推导那条路同一个谓词:队友工作区只从队友进入,不进项目选择器。
+    if (isTeammateProjectPath(path)) continue;
+    const lastActivityAt = typeof row.lastUsedAt === 'string' ? row.lastUsedAt : '';
+    const key = normalizeProjectOrderPath(path);
+    const current = byPath.get(key);
+    if (current) {
+      // 同一个项目目录:保留会话侧的标题与任务数,只把更近的活跃时间补上。
+      if (lastActivityAt > current.lastActivityAt) current.lastActivityAt = lastActivityAt;
+      continue;
+    }
+    byPath.set(key, {
+      workingDir: path,
+      // 登记项目也可能被改过名:按「当前电脑 + 项目目录」取别名,取不到才用目录名,
+      // 免得归档掉最后一个任务后新建页显示原始目录名、和首页对不上。
+      title: remoteProjectAlias(input.projectAliases, input.deviceId, path) ?? projectTitle(path),
+      sessionCount: 0,
+      lastActivityAt,
+    });
+  }
+  // 会话列表还没到时(冷启动只有旧快照),冷启动缓存里的项目继续留着:上游口径是
+  // 「没有活的会话行才用缓存」,登记目录先到不等于缓存里的项目就该消失。
+  if (!sessionOptions.length) {
+    for (const option of input.cached ?? []) {
+      const key = normalizeProjectOrderPath(option.workingDir);
+      if (byPath.has(key)) continue;
+      byPath.set(key, { ...option });
+    }
+  }
+  return [...byPath.values()]
+    .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt) || a.workingDir.localeCompare(b.workingDir));
 }
 
 type NewSessionDefaultModel = {
@@ -1313,8 +1384,19 @@ export function normalizeCreateSessionResult(value: unknown): CreateSessionResul
   const record = value as Record<string, unknown>;
   const sessionId = record.sessionId;
   if (typeof sessionId !== 'string' || sessionId.length === 0) return null;
+  const candidate = record.session && typeof record.session === 'object' && !Array.isArray(record.session)
+    ? record.session as RemoteSession
+    : null;
+  const session = candidate
+    && candidate.id === sessionId
+    && typeof candidate.workingDir === 'string'
+    && candidate.workingDir.length > 0
+    && candidate.workingDir === record.workDir
+    ? candidate
+    : undefined;
   return {
     sessionId,
+    ...(session ? { session } : {}),
     agentKind: readString(record.agentKind),
     workDir: readString(record.workDir),
     capabilities: record.capabilities,

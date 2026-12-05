@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { EventEmitter } from 'node:events';
 import { useEffect } from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
@@ -8,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   dataOwnerId: 'local-v1' as string | null,
   listAllPrRefs: vi.fn(),
   onPrRefsChanged: vi.fn(() => () => undefined),
+  log: { warn: vi.fn(), debug: vi.fn() },
 }));
 
 vi.mock('@/contexts/AuthContext', () => ({
@@ -15,13 +17,15 @@ vi.mock('@/contexts/AuthContext', () => ({
 }));
 
 vi.mock('@/lib/logger', () => ({
-  createLogger: () => ({ warn: vi.fn(), debug: vi.fn() }),
+  createLogger: () => mocks.log,
 }));
 
-import { PrRefsProvider, usePrRefsForSession, usePrActions, usePrStatus, usePrStatuses, useTaskPrArchiveEligibility } from '../PrRefsContext';
+import { PrRefsProvider, useLocalPrAuthAlerts, usePrRefsForSession, usePrActions, usePrStatus, usePrStatuses, useTaskPrArchiveEligibility } from '../PrRefsContext';
 import { __testing as dataOwnerGenerationTesting, setDataOwnerGeneration } from '../dataOwnerGeneration';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { PR_STATUS_REFRESH_INTERVAL_MS } from '@/lib/prStatus';
+import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc';
+import { createRemoteReadBridge } from '../../../preload/remoteReadBridge';
 
 function RefCount() {
   return <div>{usePrRefsForSession('session-local').length}</div>;
@@ -979,4 +983,199 @@ it('rejects stale ownerStamp pushes and prevents an in-flight multi-batch query 
   await act(async () => fireEvent.click(screen.getByRole('button', { name: 'refresh' })));
   await waitFor(() => expect(screen.getByTestId('pr1').textContent).toBe('closed'));
   view.unmount();
+});
+
+it('only escalates expired configured GitLab credentials (including fallback no-token) and reports all expired hosts sorted', async () => {
+  const unconfigured = {
+    id: 'mr-unconfigured',
+    sessionId: 'sess-gl',
+    provider: 'gitlab' as const,
+    host: 'git.legacy.internal',
+    owner: 'team',
+    repo: 'app',
+    prNumber: 11,
+    url: 'https://git.legacy.internal/team/app/-/merge_requests/11',
+    firstSeenAt: 1,
+    lastSeenAt: 2,
+  };
+  const expired = {
+    id: 'mr-expired',
+    sessionId: 'sess-gl',
+    provider: 'gitlab' as const,
+    host: 'gitlab.configured.internal',
+    owner: 'team',
+    repo: 'api',
+    prNumber: 22,
+    url: 'https://gitlab.configured.internal/team/api/-/merge_requests/22',
+    firstSeenAt: 3,
+    lastSeenAt: 4,
+  };
+  const expiredFallbackError = {
+    id: 'mr-expired-fallback',
+    sessionId: 'sess-gl',
+    provider: 'gitlab' as const,
+    host: 'alpha.gitlab.internal',
+    owner: 'team',
+    repo: 'web',
+    prNumber: 33,
+    url: 'https://alpha.gitlab.internal/team/web/-/merge_requests/33',
+    firstSeenAt: 5,
+    lastSeenAt: 6,
+  };
+  let includeExpired = false;
+  let includeFallbackExpired = false;
+  const getPrStatuses = vi.fn(async (queries: Array<{ host?: string; owner: string; repo: string; prNumber: number; provider?: 'github' | 'gitlab' }>) =>
+    queries.map((q) => {
+      if (q.host === expired.host && includeExpired) {
+        return { ...q, ok: false as const, reason: 'glab-not-logged-in' as const, authExpired: true };
+      }
+      if (q.host === expiredFallbackError.host && includeFallbackExpired) {
+        return { ...q, ok: false as const, reason: 'no-token' as const, authExpired: true };
+      }
+      return { ...q, ok: false as const, reason: 'glab-missing' as const };
+    }),
+  );
+  window.electronAPI = {
+    gitContext: {
+      listAllPrRefs: vi.fn().mockResolvedValue([unconfigured, expired, expiredFallbackError]),
+      listPrRefs: vi.fn().mockResolvedValue([unconfigured, expired, expiredFallbackError]),
+      onPrRefsChanged: vi.fn(() => () => undefined),
+      onPrStatusChanged: vi.fn(() => () => undefined),
+      getPrStatuses,
+    },
+  } as unknown as typeof window.electronAPI;
+
+  const localIds = new Set(['sess-gl']);
+  function Probe() {
+    const { registerPrConsumer, fetchStatusesForSession } = usePrActions();
+    const auth = useLocalPrAuthAlerts(localIds);
+    useEffect(() => registerPrConsumer('sess-gl'), [registerPrConsumer]);
+    return (
+      <div>
+        <span data-testid="auth">{JSON.stringify(auth)}</span>
+        <button onClick={() => fetchStatusesForSession('sess-gl')}>refresh</button>
+      </div>
+    );
+  }
+
+  const view = render(
+    <PrRefsProvider>
+      <Probe />
+    </PrRefsProvider>,
+  );
+  await waitFor(() => expect(getPrStatuses).toHaveBeenCalledTimes(1));
+  expect(JSON.parse(screen.getByTestId('auth').textContent ?? '{}')).toEqual({});
+
+  includeExpired = true;
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'refresh' })));
+  await waitFor(() =>
+    expect(JSON.parse(screen.getByTestId('auth').textContent ?? '{}')).toEqual({
+      gitlab: {
+        reason: 'glab-not-logged-in',
+        affectedPrCount: 1,
+        host: 'gitlab.configured.internal',
+        hosts: ['gitlab.configured.internal'],
+      },
+    }),
+  );
+
+  includeFallbackExpired = true;
+  await act(async () => fireEvent.click(screen.getByRole('button', { name: 'refresh' })));
+  await waitFor(() =>
+    expect(JSON.parse(screen.getByTestId('auth').textContent ?? '{}')).toEqual({
+      gitlab: {
+        reason: 'glab-not-logged-in',
+        affectedPrCount: 2,
+        host: 'alpha.gitlab.internal',
+        hosts: ['alpha.gitlab.internal', 'gitlab.configured.internal'],
+      },
+    }),
+  );
+  view.unmount();
+});
+
+// 测试价值
+// - 生产入口与可观察结果：PrRefsProvider 的远程任务行注册、聚焦刷新、显式失效与迟到的同设备消费者，deviceLink.invoke
+//   走真实 preload `createRemoteReadBridge`；观察发往 main 的 device-link:invoke 次数、PrRefsContext 告警、行的失败标记
+//   与归档资格。
+// - Bug／规则依据：2026-12-04 Mac Studio 单日 108 组 `[WARN] [r:PrRefsContext] remote pr refs fetch failed` +
+//   main `[ERROR] Error occurred in handler for 'device-link:invoke'`，对端是没有 git-context handler 的 Cindy Host；
+//   remote-and-mobile-adaptation.md「桌面后台只读通道的缺失回执」。能力缺失只由 preload 按链路代次记忆，
+//   这里同时承接 #15459 两例的意图：同对端明确拒绝后不再发帧；可恢复的传输策略拒绝不记忆、下次照常发送。
+// - 现有覆盖缺口：相邻用例只用 fake invoke 模拟超时，未覆盖对端明确不支持时的重复发送与告警，
+//   也未确认此时任务保持失败标记、不会被判为可归档。
+// - 最小失败输入：同一 Host 上两个任务，聚焦刷新三轮，对端每次答 `channel 'git-context:pr-refs:list' not allowed remotely`；
+//   修复前发出 8 次、告警 8 次。
+// - tier：unit（jsdom + 进程内 EventEmitter 代替 ipcRenderer）。
+it('asks a Host without PR references once per link, keeps its tasks unarchivable and quiet, and still retries transient failures', async () => {
+  const focus = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+  mocks.dataOwnerId = 'host-owner';
+  mocks.log.warn.mockClear();
+  const ipcEvents = new EventEmitter();
+  const ref = (sessionId: string) => ({ id: `pr-${sessionId}`, sessionId, owner: 'a', repo: 'b', prNumber: 1,
+    url: 'https://github.com/a/b/pull/1', firstSeenAt: 1, lastSeenAt: 1 });
+  const transient = {
+    timeout: '[DEVICE_LINK_TIMEOUT] no result within 30000ms',
+    policy: '[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required',
+  };
+  let peer: 'host' | keyof typeof transient | 'upgraded' = 'host';
+  const fail = (message: string) => new Error(`Error invoking remote method 'device-link:invoke': Error: ${message}`);
+  const ipcInvoke = vi.fn(async (_method: string, request: { channel: string; args: unknown[] }) => {
+    if (peer === 'host') throw fail(`[DEVICE_LINK_CHANNEL_NOT_ALLOWED] channel '${request.channel}' not allowed remotely`);
+    if (peer !== 'upgraded') throw fail(transient[peer]);
+    const query = request.args[0] as { sessionId: string } | string;
+    return request.channel === 'git-context:pr-refs:list'
+      ? [ref(query as string)]
+      : [{ ...ref((query as { sessionId: string }).sessionId), ok: true, status: 'merged' }];
+  });
+  const bridge = createRemoteReadBridge({ invoke: ipcInvoke, on: ipcEvents.on.bind(ipcEvents) });
+  window.electronAPI = {
+    gitContext: { listAllPrRefs: async () => [], onPrRefsChanged: () => () => {} },
+    deviceLink: { invoke: bridge.invoke },
+  } as unknown as typeof window.electronAPI;
+  function Row({ sessionId }: { sessionId: string }) {
+    const { registerPrConsumer, invalidateRemotePrRefs } = usePrActions();
+    const { refreshError } = usePrStatuses(sessionId);
+    const { eligible } = useTaskPrArchiveEligibility(sessionId);
+    useEffect(() => registerPrConsumer(sessionId, 'host-device'), [registerPrConsumer, sessionId]);
+    return (
+      <button onClick={() => invalidateRemotePrRefs(sessionId)}>
+        {sessionId}:{refreshError ? 'stale' : 'fresh'}:{eligible ? 'archivable' : 'kept'}
+      </button>
+    );
+  }
+  const tree = (ids: string[]) => <PrRefsProvider>{ids.map((id) => <Row key={id} sessionId={id} />)}</PrRefsProvider>;
+  const refsWarnings = () => mocks.log.warn.mock.calls.filter(([message]) => message === 'remote pr refs fetch failed');
+  const refocus = () => act(async () => window.dispatchEvent(new Event('focus')));
+  const { rerender, unmount } = render(tree(['a', 'b']));
+  try {
+    await act(async () => {});
+    for (let round = 0; round < 3; round++) await refocus();
+    // 任务数据失效（PR 操作、协作卡更新）与同设备迟到的消费者都不改变对端能力，不再发出注定被拒的帧。
+    await act(async () => fireEvent.click(screen.getByText('a:stale:kept')));
+    rerender(tree(['a', 'b', 'c']));
+    await refocus();
+    expect(ipcInvoke).toHaveBeenCalledOnce();
+    expect(refsWarnings()).toHaveLength(0);
+    for (const id of ['a', 'b', 'c']) expect(screen.getByText(`${id}:stale:kept`)).toBeTruthy();
+
+    // 重连后重新探测；超时与本机传输策略拒绝都不记忆，照常告警并在下一次触发时重试。
+    ipcEvents.emit(DEVICE_LINK_PUSH.PEER_LINK_RESET, {}, { deviceId: 'host-device' });
+    let sends = 1;
+    for (const failure of ['timeout', 'policy', 'policy'] as const) {
+      peer = failure;
+      await refocus();
+      sends += 3;
+      expect(ipcInvoke).toHaveBeenCalledTimes(sends);
+      expect(refsWarnings()).toHaveLength(sends - 1);
+    }
+    peer = 'upgraded';
+    await refocus();
+    expect(await screen.findByText('a:fresh:archivable')).toBeTruthy();
+    expect(screen.getByText('b:fresh:archivable')).toBeTruthy();
+    expect(screen.getByText('c:fresh:archivable')).toBeTruthy();
+  } finally {
+    unmount();
+    focus.mockRestore();
+  }
 });

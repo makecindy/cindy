@@ -5,11 +5,14 @@
 import { isSessionActivityRunning } from '@cindy/maker-shared/session-activity';
 import type { AgentKind, ProviderView } from '@cindy/model-providers';
 import type { ModelGroupAgentKind, ModelGroupTraceQuota } from '../../shared/modelGroups.js';
+import { isRoutingQuotaPlan } from '../../shared/providerQuotaSource.js';
+import { pluginEngineKeyFromProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { isSubscriptionProvider } from '../../shared/subscriptionAccounts.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { getPluginModelPickerAgents, isPluginRouteHarnessInstalled } from '../cindy-brain/ghostModelPicker.js';
 import { remoteBackgroundInvoke } from '../device-link/index.js';
+import { onReceivedShareCatalogChanged, onProviderShareReceivedChanged } from '../device-link/providerShareGuest.js';
 import { remoteModelAccess } from '../device-link/remoteModelAccess.js';
 import { isSessionSharedTaskActive } from '../device-link/sharedTaskDispatch.js';
 import { getGoalController } from '../goal-host/index.js';
@@ -19,14 +22,30 @@ import { getDesktopProviderService } from '../maker-host/createDesktopProviderSe
 import { isRemoteProviderInvocationAllowed } from '../maker-host/remote-provider-access-store.js';
 import * as pluginEnginesIpc from '../maker-ipc/pluginEnginesIpc.js';
 import { readWorkerAgentLocations } from '../maker-ipc/workerAgentLocations.js';
+import { pluginEngineUsageWindows, subscriptionAccountUsageWindows } from '../menubar/collect.js';
+import type { MenubarSubscriptionInput, MenubarWindowInput, QuotaRoutingPoolAccount } from '../menubar/snapshot.js';
+import { coolingScope } from '../provider-group/cooling.js';
 import { isOpenAiGroupAccountUnavailable } from '../provider-group/localOpenAiAccounts.js';
 import { getProviderGroupRouter } from '../provider-group/runtime.js';
 import { fiveHourTightFor } from '../provider-group/scheduler.js';
-import { readProviderGroup } from '../provider-group/store.js';
-import { getQuotaOverviewService } from '../quota-overview/service.js';
-import { readDeviceProviderCatalog, readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.js';
+import { onProviderGroupChanged, readProviderGroup } from '../provider-group/store.js';
+import { quotaWindowsScheduleState } from '../provider-group/usage.js';
+import { registerMenubarRouteCatalogRefresh } from '../menubar/routeConfig.js';
+import { getQuotaOverviewService, type QuotaOverviewBuild } from '../quota-overview/service.js';
+import { readDeviceProviderCatalog } from '../remote-agent/controller/deviceCatalog.js';
+import { readRemotePluginEngines } from '../remote-agent/controller/deviceCatalog.desktop.js';
 import {
+  listPluginEnginePoolSources,
+  onPluginEngineAccountsChanged,
+  probeLocalPluginEngineCandidateAvailable,
+  readSessionBoundPluginEngineAccount,
+  warmPluginEnginePoolAccounts,
+} from '../plugin-engine-accounts/runtime.js';
+import {
+  isSubscriptionPoolAccountCooling,
   listSubscriptionPoolSources,
+  readCachedSubscriptionPoolUsage,
+  readSubscriptionPoolAccountCoolingScopes,
   readSessionBoundSubscriptionAccount,
   onSubscriptionAccountsChanged,
   readSubscriptionPool,
@@ -36,7 +55,14 @@ import { getGatewayModelPricing } from '../usage/modelPricing.js';
 import { getReferenceModelPricing } from '../usage/referenceModelPricing.js';
 import { createAutoUsageProfileStore, readLocalAutoUsageSamples } from './autoUsageProfile.js';
 import type { ModelGroupInnerQuota } from './pick.js';
-import { modelGroupQuotaKey, MODEL_GROUP_REMOTE_WAIT_MS, type ModelGroupLocalAccountFact } from './resolver.js';
+import {
+  modelGroupQuotaKey,
+  MODEL_GROUP_REMOTE_WAIT_MS,
+  scopedWindowApplies,
+  type ModelGroupLocalAccountFact,
+  type ModelGroupPoolQuotaFact,
+  type ModelGroupQuotaWindow,
+} from './resolver.js';
 import { createModelGroupRuntime, type ModelGroupRunningSession } from './runtimeCore.js';
 import type { SourceCatalogAccount } from './sourceRoutes.js';
 
@@ -48,40 +74,291 @@ const QUOTA_WAIT_MS = MODEL_GROUP_REMOTE_WAIT_MS;
 const QUOTA_COLD_WAIT_MS = 400;
 /** 已有这么新的额度快照时直接 0ms 返回，后台静默刷新（Stale-While-Revalidate）。 */
 const QUOTA_STALE_OK_MS = 5 * 60_000;
+/** switchOffer / 试一下检查跨电脑候选时，远端配额缓存超过此时间则刷新一次，避免按 10 分钟前的旧读数推荐已用完的电脑。 */
+const QUOTA_REMOTE_SWITCH_MAX_AGE_MS = 60_000;
+/** switchOffer / 试一下时本机缓存超过此时间则轻刷一次本地内存快照（不重查 SQLite/余额/远端），避免沿用几分钟前的旧读数。 */
+const QUOTA_LOCAL_SWITCH_MAX_AGE_MS = 5_000;
 const INNER_GROUP_TTL_MS = 60_000;
 const innerGroups = new Map<string, { at: number; value: Promise<ModelGroupInnerQuota | null> }>();
+const buildByQuotaMap = new WeakMap<ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>, QuotaOverviewBuild | null>();
+
+function clearInnerGroupCache(providerId?: string): void {
+  if (!providerId) {
+    innerGroups.clear();
+    return;
+  }
+  const needle = `\u0000${providerId}\u0000`;
+  for (const key of innerGroups.keys()) {
+    if (key.includes(needle)) innerGroups.delete(key);
+  }
+}
 
 const autoUsageProfileStore = createAutoUsageProfileStore({
   scope: () => activeOwnerScopeKey(),
   readSamples: (sinceMs, nowMs) => readLocalAutoUsageSamples(sinceMs, nowMs),
 });
 
-async function quotaWindows(options?: { cached?: boolean; dryRun?: boolean; passive?: boolean }) {
+function toModelGroupWindows(windows: readonly MenubarWindowInput[], source?: Pick<MenubarSubscriptionInput, 'family' | 'routingAgent'>): ModelGroupQuotaWindow[] {
+  return windows.map((window) => ({
+    usedPercent: window.usedPercent,
+    resetAtMs: window.resetsAtMs,
+    windowMs: window.windowMinutes * 60_000,
+    ...(source && isRoutingQuotaPlan(source.family) ? { plan: source.family, agent: source.routingAgent } : {}),
+    ...(window.models !== undefined ? { models: window.models } : {}),
+    ...(window.kind === 'scoped' ? { scopedTo: window.label ?? null } : {}),
+  }));
+}
+
+function filterPoolWindowsForModel(
+  windows: readonly ModelGroupQuotaWindow[],
+  source: { model: string; modelName: string; agentKind: ModelGroupAgentKind },
+): ModelGroupTraceQuota[] {
+  return windows
+    .filter((window) => source.agentKind === 'acp'
+      ? (window.models !== undefined
+          ? window.models.includes(source.model)
+          : !window.scopedTo || scopedWindowApplies(window.scopedTo, source.model, source.modelName))
+      : (!window.scopedTo || scopedWindowApplies(window.scopedTo, source.model, source.modelName)))
+    .map(({ usedPercent, resetAtMs, windowMs }) => ({ usedPercent, resetAtMs, windowMs }));
+}
+
+function subscriptionKindOf(view: ProviderView | undefined, providerId: string): 'anthropic' | 'openai' {
+  return (view?.subscriptionAccountPool ?? view?.subscriptionPool ?? providerId) === 'openai' ? 'openai' : 'anthropic';
+}
+
+function evaluatePoolQuota(
+  accounts: readonly QuotaRoutingPoolAccount[],
+  source: { model: string; modelName: string; agentKind: ModelGroupAgentKind },
+  now: number,
+  statusFromSnapshot = false,
+): ModelGroupPoolQuotaFact {
+  const usable = accounts.filter((account) => !account.paused && (account.status === 'ready' || account.status === 'limited'));
+  if (usable.length === 0) return { available: false, windows: null };
+  const normalizedModel = source.model.replace(/^chatgpt\//, '');
+  const modelScope = coolingScope(normalizedModel);
+  const evaluated = usable.map((account) => {
+    const applicable = filterPoolWindowsForModel(toModelGroupWindows(account.windows), source);
+    const state = applicable.length > 0 ? quotaWindowsScheduleState(applicable, now) : null;
+    const accountWideCool = account.coolingScopes?.[''];
+    const modelCool = modelScope ? account.coolingScopes?.[modelScope] : undefined;
+    const coolingUntil = Math.max(
+      typeof accountWideCool === 'number' && accountWideCool > now ? accountWideCool : 0,
+      typeof modelCool === 'number' && modelCool > now ? modelCool : 0,
+    );
+    const hasAccountLimitDetails = (source.agentKind === 'acp' && accountWideCool !== undefined)
+      || account.windows.some((window) => window.kind !== 'scoped' && window.models === undefined && window.usedPercent >= 100);
+    const statusLimited = account.status === 'limited' && !(statusFromSnapshot && hasAccountLimitDetails);
+    const limited = statusLimited || coolingUntil > now || state?.limited === true;
+    const resets = [
+      coolingUntil > now ? coolingUntil : null,
+      state?.limited ? state.resetAtMs : null,
+    ].filter((value): value is number => value !== null);
+    const unknownReset = (statusFromSnapshot && statusLimited) || (state?.limited && state.resetAtMs === null);
+    const limitedUntilMs = limited && !unknownReset && resets.length > 0 ? Math.max(...resets) : null;
+    return { account, applicable, state, limited, limitedUntilMs };
+  });
+  const ready = evaluated.filter((item) => !item.limited);
+  if (ready.length === 0) {
+    const soonest = evaluated.reduce((best, item) =>
+      (item.limitedUntilMs ?? Number.POSITIVE_INFINITY) < (best.limitedUntilMs ?? Number.POSITIVE_INFINITY) ? item : best);
+    return {
+      available: true,
+      windows: soonest.applicable.length > 0 ? soonest.applicable : null,
+      inner: {
+        limited: true,
+        limitedUntilMs: soonest.limitedUntilMs,
+        urgency: null,
+        fiveHourTight: false,
+        headroom: 0,
+      },
+    };
+  }
+  const preferred = ready.some((item) => !item.account.payAsYouGo)
+    ? ready.filter((item) => !item.account.payAsYouGo)
+    : ready;
+  if (preferred.every((item) => item.account.payAsYouGo === true)) {
+    return { available: true, windows: null, payAsYouGo: true };
+  }
+  const nonTight = preferred.filter((item) => !item.state?.fiveHourTight);
+  const band = nonTight.length > 0 ? nonTight : preferred;
+  const withWindows = band.filter((item) => item.applicable.length > 0);
+  if (withWindows.length === 0) {
+    return {
+      available: true,
+      windows: null,
+      inner: { limited: false, urgency: null, fiveHourTight: false, headroom: null },
+    };
+  }
+  const best = withWindows.reduce((top, item) => {
+    const topUrgency = top.state?.urgency;
+    const curUrgency = item.state?.urgency;
+    if (curUrgency !== null && curUrgency !== undefined && (topUrgency === null || topUrgency === undefined || curUrgency > topUrgency)) {
+      return item;
+    }
+    if ((curUrgency ?? null) === (topUrgency ?? null)) {
+      const topHeadroom = top.state?.headroom ?? -1;
+      const curHeadroom = item.state?.headroom ?? -1;
+      if (curHeadroom > topHeadroom) return item;
+    }
+    return top;
+  });
+  return { available: true, windows: best.applicable };
+}
+
+function readPoolQuota(
+  source: {
+    agentDeviceId?: string;
+    providerId: string;
+    model: string;
+    modelName: string;
+    agentKind: ModelGroupAgentKind;
+  },
+  now: number,
+  quota?: ReadonlyMap<string, readonly ModelGroupQuotaWindow[]>,
+): ModelGroupPoolQuotaFact | null {
+  const build = (quota ? buildByQuotaMap.get(quota) : undefined) ?? getQuotaOverviewService().latest();
+  const matchedPool = build?.routing?.pools.find(
+    (pool) => (pool.deviceId ?? undefined) === source.agentDeviceId && pool.providerId === source.providerId,
+  );
+
+  if (source.agentDeviceId) {
+    if (matchedPool) return evaluatePoolQuota(matchedPool.accounts, source, now, true);
+    // Compatibility fallback when a test supplies raw pooled MenubarSubscriptionInputs without `routing`.
+    if (build && !build.routing) {
+      const pooledInputs = (build.input.sources ?? []).filter(
+        (item): item is MenubarSubscriptionInput =>
+          item.kind === 'subscription'
+          && item.pooled === true
+          && item.device?.id === source.agentDeviceId
+          && item.lastSeenAtMs == null
+          && item.providerId === source.providerId,
+      );
+      if (pooledInputs.length >= 2) {
+        const accounts: QuotaRoutingPoolAccount[] = pooledInputs.map((item) => ({
+          id: item.id,
+          paused: false,
+          status: 'ready',
+          windows: item.windows,
+        }));
+        return evaluatePoolQuota(accounts, source, now);
+      }
+    }
+    return null;
+  }
+
+  // Local unflattened pool (single-account pool or manual custom route without accountId).
+  if (source.agentKind === 'acp') {
+    const live = listPluginEnginePoolSources?.(source.providerId, source.model) ?? null;
+    if (live !== null) {
+      if (live.length === 0) return { available: false, windows: null };
+      const prevById = new Map((matchedPool?.accounts ?? []).map((account) => [account.id, account]));
+      const accounts: QuotaRoutingPoolAccount[] = live.map((item) => {
+        const prev = prevById.get(item.id);
+        const structurallyUsable = item.admissible ?? item.usable;
+        const liveWindows = structurallyUsable && item.usage
+          ? pluginEngineUsageWindows(item.usage, now)
+          : [];
+        const windows = liveWindows.length > 0 ? liveWindows : (structurallyUsable ? (prev?.windows ?? []) : []);
+        const coolingScopes = structurallyUsable ? (item.coolingScopes ?? prev?.coolingScopes) : undefined;
+        return {
+          id: item.id,
+          paused: item.paused,
+          status: !structurallyUsable
+            ? 'unavailable'
+            : !item.usable && item.admissible === true
+              ? 'limited'
+              : 'ready',
+          windows,
+          ...(coolingScopes ? { coolingScopes } : {}),
+        };
+      });
+      return evaluatePoolQuota(accounts, source, now);
+    }
+    return matchedPool ? evaluatePoolQuota(matchedPool.accounts, source, now, true) : null;
+  }
+
+  const view = desktopModelGroupRuntime.localProviderView(source.providerId);
+  const isLocalSubPool = isSubscriptionProvider(source.providerId) || !!view?.subscriptionPool || !!view?.subscriptionAccountPool;
+  if (!isLocalSubPool) return null;
+  const kind = subscriptionKindOf(view, source.providerId);
+  const agent = source.agentKind === 'cc' ? 'claude-code' as const : source.agentKind;
+  const live = listSubscriptionPoolSources(source.providerId);
+  const apiBlocked = (apiConnectionId?: string) =>
+    Boolean(apiConnectionId && isOpenAiGroupAccountUnavailable(apiConnectionId, agent));
+  if (live !== null) {
+    if (live.length === 0) return { available: false, windows: null };
+    const prevById = new Map((matchedPool?.accounts ?? []).map((account) => [account.id, account]));
+    const normalized = source.model.replace(/^chatgpt\//, '');
+    const accounts: QuotaRoutingPoolAccount[] = live.map((item) => {
+      const prev = prevById.get(item.id);
+      const modelOk = !item.supportedModelIds || item.supportedModelIds.has(normalized);
+      const structurallyUsable = item.usable && modelOk && !apiBlocked(item.apiConnectionId);
+      const cooling = structurallyUsable && isSubscriptionPoolAccountCooling(source.providerId, item.id, source.model);
+      const liveCoolingScopes = cooling
+        ? (readSubscriptionPoolAccountCoolingScopes?.(source.providerId, item.id, now) ?? prev?.coolingScopes)
+        : undefined;
+      const liveWindows = structurallyUsable && !item.apiConnectionId
+        ? subscriptionAccountUsageWindows(kind, readCachedSubscriptionPoolUsage?.(source.providerId, item.id), now)
+        : [];
+      const windows = liveWindows.length > 0
+        ? liveWindows
+        : (structurallyUsable && !item.apiConnectionId ? (prev?.windows ?? []) : []);
+      return {
+        id: item.id,
+        paused: item.paused,
+        status: !structurallyUsable ? 'unavailable' : cooling ? 'limited' : 'ready',
+        windows,
+        ...(liveCoolingScopes ? { coolingScopes: liveCoolingScopes } : {}),
+        ...(item.apiConnectionId ? { payAsYouGo: true } : {}),
+      };
+    });
+    return evaluatePoolQuota(accounts, source, now);
+  }
+  return matchedPool ? evaluatePoolQuota(matchedPool.accounts, source, now, true) : null;
+}
+
+async function quotaWindows(options?: {
+  cached?: boolean;
+  dryRun?: boolean;
+  passive?: boolean;
+  freshQuota?: boolean;
+  hasRemote?: boolean;
+}) {
   const overview = getQuotaOverviewService();
   if (!options?.passive) overview.lease(QUOTA_LEASE_MS);
   const existing = overview.latest();
   const age = existing ? Date.now() - existing.builtAtMs : Number.POSITIVE_INFINITY;
+  const wantsFresh = options?.dryRun === true || options?.freshQuota === true;
+  const maxRemoteAgeMs = wantsFresh && options?.hasRemote ? QUOTA_REMOTE_SWITCH_MAX_AGE_MS : undefined;
+  const maxBuildAgeMs = wantsFresh ? QUOTA_LOCAL_SWITCH_MAX_AGE_MS : undefined;
+  const remoteStale = maxRemoteAgeMs !== undefined && overview.isRemoteStale?.(maxRemoteAgeMs) === true;
   let build = existing;
   if (options?.passive) {
     // A task's balance is supplemental. Its scoped account reads may update it,
     // but this path must not wake the global collection for every visible task.
   } else if (options?.cached) {
     if (!existing || existing.stale || age >= QUOTA_STALE_OK_MS) void overview.fresh(0);
-  } else if (existing && !existing.stale && age < QUOTA_STALE_OK_MS && !options?.dryRun) {
+  } else if (existing && !existing.stale && age < (maxBuildAgeMs ?? QUOTA_STALE_OK_MS) && !options?.dryRun && !remoteStale) {
     // 近期已有新鲜快照：0ms 直接用，后台异步刷新供下次使用，消灭选路卡顿。
     void overview.fresh(0);
   } else {
-    build = await overview.fresh(options?.dryRun ? QUOTA_WAIT_MS : QUOTA_COLD_WAIT_MS);
+    const freshOptions = maxRemoteAgeMs !== undefined || maxBuildAgeMs !== undefined
+      ? {
+          ...(maxRemoteAgeMs !== undefined ? { maxRemoteAgeMs } : {}),
+          ...(maxBuildAgeMs !== undefined ? { maxBuildAgeMs } : {}),
+        }
+      : undefined;
+    build = await overview.fresh(
+      wantsFresh ? QUOTA_WAIT_MS : QUOTA_COLD_WAIT_MS,
+      freshOptions,
+    );
   }
-  const byProvider = new Map<string, (ModelGroupTraceQuota & { scopedTo?: string | null })[]>();
-  for (const source of build?.input.sources ?? []) {
-    if (source.kind !== 'subscription' || (source.device && source.lastSeenAtMs != null)) continue;
-    const windows = source.windows.map((window) => ({
-      usedPercent: window.usedPercent,
-      resetAtMs: window.resetsAtMs,
-      windowMs: window.windowMinutes * 60_000,
-      ...(window.kind === 'scoped' ? { scopedTo: window.label ?? null } : {}),
-    }));
+  const byProvider = new Map<string, ModelGroupQuotaWindow[]>();
+  const sources = build?.routing?.subscriptions ?? build?.input.sources ?? [];
+  for (const source of sources) {
+    // The authorized Bailian display account may not own the model API key.
+    if (source.kind !== 'subscription' || source.family === 'bailian-personal' || (source.device && source.lastSeenAtMs != null)) continue;
+    const windows = toModelGroupWindows(source.windows, source);
     const location = source.shared ? source.id : source.device?.id;
     if (!location && source.pooled) {
       const prefix = `${source.providerId}:account:`;
@@ -100,8 +377,36 @@ async function quotaWindows(options?: { cached?: boolean; dryRun?: boolean; pass
       continue;
     }
     const key = modelGroupQuotaKey(location, source.providerId);
-    if (windows.length > 0 || !byProvider.has(key)) byProvider.set(key, windows);
+    if (source.routingAgent) {
+      if (windows.length > 0) byProvider.set(key, [...(byProvider.get(key) ?? []), ...windows]);
+    } else if (windows.length > 0 || !byProvider.has(key)) byProvider.set(key, windows);
   }
+  // Local pool accounts also populate directly from routing.pools (covers deduplicated accounts)
+  // and fall back to synchronous cached subscription usage when quota-overview is cold.
+  for (const pool of build?.routing?.pools ?? []) {
+    if (pool.deviceId) continue;
+    for (const account of pool.accounts) {
+      if (account.paused || (account.status !== 'ready' && account.status !== 'limited') || account.payAsYouGo) continue;
+      const windows = toModelGroupWindows(account.windows);
+      const accountKey = modelGroupQuotaKey(undefined, pool.providerId, account.id);
+      if (windows.length > 0 || !byProvider.has(accountKey)) byProvider.set(accountKey, windows);
+    }
+  }
+  const nowMs = Date.now();
+  for (const view of desktopModelGroupRuntime.localProviderViews()) {
+    if (!isSubscriptionProvider(view.id) && !view.subscriptionPool && !view.subscriptionAccountPool) continue;
+    const accounts = listSubscriptionPoolSources(view.id);
+    if (!accounts || accounts.length === 0) continue;
+    const kind = subscriptionKindOf(view, view.id);
+    for (const account of accounts) {
+      if (!account.usable || account.apiConnectionId) continue;
+      const cached = readCachedSubscriptionPoolUsage?.(view.id, account.id);
+      if (!cached) continue;
+      const windows = toModelGroupWindows(subscriptionAccountUsageWindows(kind, cached, nowMs));
+      if (windows.length > 0) byProvider.set(modelGroupQuotaKey(undefined, view.id, account.id), windows);
+    }
+  }
+  buildByQuotaMap.set(byProvider, build ?? null);
   return byProvider;
 }
 
@@ -116,10 +421,13 @@ function runningSessions(): ModelGroupRunningSession[] {
 }
 
 function accountDisplayLabel(label: string, index: number): string {
-  return label || (t('providerGroup.member.accountFallback' as never, { index: index + 1 } as never) as string);
+  return label || t('providerGroup.member.accountFallback').replaceAll('{{index}}', String(index + 1));
 }
 
-function readLocalAccounts(views: readonly ProviderView[]): ReadonlyMap<string, readonly SourceCatalogAccount[]> {
+function readLocalAccounts(
+  views: readonly ProviderView[],
+  pluginEngines?: readonly PluginEngineView[],
+): ReadonlyMap<string, readonly SourceCatalogAccount[]> {
   const map = new Map<string, readonly SourceCatalogAccount[]>();
   for (const view of views) {
     if (!view.connected || view.suspended || view.removed || view.subscriptionPoolAlias) continue;
@@ -131,10 +439,22 @@ function readLocalAccounts(views: readonly ProviderView[]): ReadonlyMap<string, 
       label: accountDisplayLabel(item.label, index),
     })));
   }
+  for (const engine of pluginEngines ?? []) {
+    if (engine.suspended || engine.availability.state === 'unavailable' || !engine.accounts?.methods.length) continue;
+    const raw = listPluginEnginePoolSources(engine.providerId);
+    if (!raw) continue;
+    map.set(engine.providerId, raw.map((item, index) => ({
+      ...item,
+      label: accountDisplayLabel(item.label, index),
+    })));
+  }
   return map;
 }
 
-async function warmLocalAccounts(views: readonly ProviderView[]): Promise<void> {
+async function warmLocalAccounts(
+  views: readonly ProviderView[],
+  pluginEngines?: readonly PluginEngineView[],
+): Promise<void> {
   const coldIds = views
     .filter((view) => view.connected && !view.suspended && !view.removed && !view.subscriptionPoolAlias
       && (isSubscriptionProvider(view.id) || !!view.subscriptionPool || !!view.subscriptionAccountPool))
@@ -144,11 +464,19 @@ async function warmLocalAccounts(views: readonly ProviderView[]): Promise<void> 
       return list.some((item) => !item.paused && !item.apiConnectionId && (!item.accountKey || !item.label));
     })
     .map((view) => view.id);
-  if (coldIds.length === 0) return;
-  await Promise.all(coldIds.map((providerId) => {
+  const coldPluginIds = (pluginEngines ?? [])
+    .filter((engine) => !engine.suspended && engine.availability.state !== 'unavailable' && !!engine.accounts?.methods.length)
+    .filter((engine) => {
+      const list = listPluginEnginePoolSources(engine.providerId);
+      if (!list || list.length < 2) return false;
+      return list.some((item) => !item.paused && (!item.accountKey || !item.label));
+    })
+    .map((engine) => engine.providerId);
+  if (coldIds.length === 0 && coldPluginIds.length === 0) return;
+  const warmOne = (run: () => Promise<unknown>) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
-    const warm = readSubscriptionPool(providerId).then(() => {
+    const warm = run().then(() => {
       if (settled) desktopModelGroupRuntime.refreshLocalAccounts();
     }, () => undefined);
     return Promise.race([
@@ -158,10 +486,26 @@ async function warmLocalAccounts(views: readonly ProviderView[]): Promise<void> 
       settled = true;
       clearTimeout(timer);
     });
-  }));
+  };
+  await Promise.all([
+    ...coldIds.map((providerId) => warmOne(() => readSubscriptionPool(providerId))),
+    ...coldPluginIds.map((providerId) => warmOne(() => warmPluginEnginePoolAccounts(providerId))),
+  ]);
 }
 
-function readLocalAccountFact(providerId: string, accountId: string, model: string, agent: AgentKind): ModelGroupLocalAccountFact | null {
+function readLocalAccountFact(providerId: string, accountId: string, model: string, agent: AgentKind | 'acp'): ModelGroupLocalAccountFact | null {
+  if (pluginEngineKeyFromProviderId(providerId)) {
+    const list = listPluginEnginePoolSources(providerId, model);
+    if (!list) return null;
+    const index = list.findIndex((item) => item.id === accountId);
+    if (index < 0) return null;
+    const item = list[index];
+    return {
+      available: item.usable,
+      label: accountDisplayLabel(item.label, index),
+      running: item.running,
+    };
+  }
   const list = listSubscriptionPoolSources(providerId);
   if (!list) return null;
   const index = list.findIndex((item) => item.id === accountId);
@@ -170,7 +514,8 @@ function readLocalAccountFact(providerId: string, accountId: string, model: stri
   const modelOk = !item.supportedModelIds || item.supportedModelIds.has(model.replace(/^chatgpt\//, ''));
   return {
     available: item.usable && modelOk
-      && (!item.apiConnectionId || !isOpenAiGroupAccountUnavailable(item.apiConnectionId, agent)),
+      && !isSubscriptionPoolAccountCooling(providerId, accountId, model)
+      && (!item.apiConnectionId || agent === 'acp' || !isOpenAiGroupAccountUnavailable(item.apiConnectionId, agent)),
     label: accountDisplayLabel(item.label, index),
     running: item.running,
     payAsYouGo: Boolean(item.apiConnectionId),
@@ -194,11 +539,24 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
           if (picked.kind === 'none') return null;
           if (picked.kind === 'unavailable') return { limited: !picked.full, urgency: null, fiveHourTight: false, headroom: null };
           const facts = picked.facts;
-          if (!facts) return null;
-          return { limited: false, urgency: facts.urgency ?? null, fiveHourTight: fiveHourTightFor(facts), headroom: facts.headroom ?? null };
+          return {
+            providerGroupMemberAvailable: true,
+            limited: false,
+            urgency: facts?.urgency ?? null,
+            fiveHourTight: facts ? fiveHourTightFor(facts) : false,
+            headroom: facts?.headroom ?? null,
+          };
         })
         .catch(() => null);
-      innerGroups.set(key, { at: Date.now(), value });
+      const entryRecord = { at: Date.now(), value };
+      innerGroups.set(key, entryRecord);
+      // Do not pin unavailable/null inner-group results for 60s: concurrent calls share
+      // the in-flight probe, then evict once settled so provider recovery is seen immediately.
+      void value.then((resolved) => {
+        if ((!resolved || resolved.limited) && innerGroups.get(key) === entryRecord) {
+          innerGroups.delete(key);
+        }
+      });
       for (const [entry, item] of innerGroups) {
         if (Date.now() - item.at >= INNER_GROUP_TTL_MS || (entry !== key && entry.startsWith(`${prefix}\u0000`))) innerGroups.delete(entry);
       }
@@ -206,8 +564,10 @@ function innerQuota(source: { providerId: string; model: string; agentKind: Mode
     })();
   }
   const view = desktopModelGroupRuntime.localProviderView(source.providerId);
-  if ((view?.subscriptionAccountKeys?.length ?? 0) < 2) return Promise.resolve(null);
-  return readSubscriptionPoolScheduling(source.providerId, source.model, { agent }).then((summary) => summary && {
+  if ((view?.subscriptionAccountKeys?.length ?? 0) < 2 && (listSubscriptionPoolSources(source.providerId)?.length ?? 0) < 2) {
+    return Promise.resolve(null);
+  }
+  return readSubscriptionPoolScheduling(source.providerId, source.model, { agent, excludeCreditsFallback: true }).then((summary) => summary && {
     limited: summary.accounts === 0 && !summary.full,
     urgency: summary.urgency,
     fiveHourTight: summary.fiveHourTight,
@@ -231,8 +591,26 @@ function ensurePluginEnginesSubscription(): void {
   pluginEnginesIpc.onPluginEnginesChanged?.(() => {
     desktopModelGroupRuntime.refreshLocalPluginEngines();
   });
+  onProviderGroupChanged((providerId) => {
+    clearInnerGroupCache(providerId);
+  });
   onSubscriptionAccountsChanged(() => {
+    clearInnerGroupCache();
     desktopModelGroupRuntime.refreshLocalAccounts();
+  });
+  onPluginEngineAccountsChanged(() => {
+    desktopModelGroupRuntime.refreshLocalAccounts();
+  });
+  onProviderShareReceivedChanged((changed) => {
+    if (!changed) return;
+    clearInnerGroupCache();
+    desktopModelGroupRuntime.invalidateRemoteCatalogs();
+    void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
+  });
+  onReceivedShareCatalogChanged(() => {
+    clearInnerGroupCache();
+    desktopModelGroupRuntime.invalidateRemoteCatalogs();
+    void desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
   });
 }
 
@@ -248,15 +626,35 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
     ensurePluginEnginesSubscription();
     return getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false, snapshotOnly: true });
   },
-  localAccounts: (views) => readLocalAccounts(views),
-  warmLocalAccounts: (views) => warmLocalAccounts(views),
+  localAccounts: (views, pluginEngines) => readLocalAccounts(views, pluginEngines),
+  warmLocalAccounts: (views, pluginEngines) => warmLocalAccounts(views, pluginEngines),
   // For a flat member, the individual account health is checked by localAccount.
-  // A standalone key has no account slot, so check its own connection directly.
-  localCandidateAvailable: (view, agent) => !!view.subscriptionAccountPool
-    || !isOpenAiGroupAccountUnavailable(view.id, agent) || !!readProviderGroup(view.id),
+  // For an unqualified local candidate (single-account pool, manual custom-route pool, or standalone key),
+  // check structural pool availability here; cooling and quota exhaustion flow through readPoolQuota as `limited`
+  // (so switchOffer skips them while resolve() preserves `why: 'limited'` and `soonest` wait-and-auto-resume).
+  localCandidateAvailable: (view, agent, model) => {
+    if (readProviderGroup(view.id)) return true;
+    if (isSubscriptionProvider(view.id) || view.subscriptionPool || view.subscriptionAccountPool) {
+      const poolAccounts = listSubscriptionPoolSources(view.id);
+      if (poolAccounts && poolAccounts.length > 0) {
+        const normalized = model.replace(/^chatgpt\//, '');
+        return poolAccounts.some((item) => item.usable
+          && (!item.supportedModelIds || item.supportedModelIds.has(normalized))
+          && (!item.apiConnectionId || !isOpenAiGroupAccountUnavailable(item.apiConnectionId, agent)));
+      }
+      if (poolAccounts !== null) return false;
+    }
+    return !isOpenAiGroupAccountUnavailable(view.id, agent);
+  },
   localAccount: readLocalAccountFact,
-  taskAccount: (sessionId, providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
-  pluginEngines: () => pluginEnginesIpc.listPluginEngineViews(),
+  localPluginEngineAvailable: (providerId, model, accountId, options) =>
+    probeLocalPluginEngineCandidateAvailable(providerId, model, accountId, options),
+  taskAccount: (sessionId, providerId) => (
+    pluginEngineKeyFromProviderId(providerId)
+      ? readSessionBoundPluginEngineAccount(sessionId, providerId)
+      : readSessionBoundSubscriptionAccount(sessionId, providerId)
+  ),
+  pluginEngines: () => pluginEnginesIpc.listPluginEngineViewsWithDetails(),
   localAgents: () => getPluginModelPickerAgents(),
   harnessInstalled: (agent, agentDeviceId) => isPluginRouteHarnessInstalled(agent, agentDeviceId, async (deviceId, name) => {
     const result = await remoteBackgroundInvoke(deviceId, 'maker:agent:status', [name]);
@@ -264,11 +662,16 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
     return result.result as { binaryReady?: boolean } | null | undefined;
   }),
   quotaWindows: (options) => quotaWindows(options),
+  poolQuota: readPoolQuota,
   innerQuota: (source) => innerQuota(source),
   usageProfile: (options) => (options?.dryRun ? autoUsageProfileStore.readForPreview(200) : autoUsageProfileStore.peek()),
   runningSessions: () => runningSessions(),
   onCommitPick: (candidate) => autoUsageProfileStore.recordPick(candidate),
-  onDispose: () => autoUsageProfileStore.dispose(),
+  onCatalogInvalidated: () => clearInnerGroupCache(),
+  onDispose: () => {
+    clearInnerGroupCache();
+    autoUsageProfileStore.dispose();
+  },
   remoteInvocable: isDesktopRemoteModelSourceAllowed,
   locations: () => readWorkerAgentLocations({ favoriteSources: true }),
   remoteViews: (agentDeviceId) => readDeviceProviderCatalog(remoteBackgroundInvoke, agentDeviceId),
@@ -283,6 +686,9 @@ export const desktopModelGroupRuntime = createModelGroupRuntime({
   },
   now: () => Date.now(),
 });
+
+// The quota panel draws merged providers; it asks for the catalog here because it cannot import this module.
+registerMenubarRouteCatalogRefresh(() => desktopModelGroupRuntime.refreshAutoModelGroupRoutes({ waitRemote: false }));
 
 export const resolver = desktopModelGroupRuntime.resolver;
 export const localProviderView = desktopModelGroupRuntime.localProviderView;

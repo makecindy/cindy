@@ -1,6 +1,6 @@
 import { Plus, ChevronUp } from 'lucide-react';
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { useChatReactions } from './useChatReactions';
+import { lazy, Suspense, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
+import { recentGroupReactions, type useChatReactions } from './useChatReactions';
 import { ReactionBadgeGlyph, ReactionGlyph } from './ChatReactionMotion';
 import { ChatReactionButton, type ReactorReads } from './ChatReactionButton';
 import { useTranslation } from 'react-i18next';
@@ -17,7 +17,6 @@ import type { BotGroupDetail, BotGroupMemberView, BotGroupMessageView } from '..
 export { chatErrorKey } from './chatError';
 
 const key = (name: string) => `bots.groupChat.server.${name}`;
-const quickReactions = ['👍', '❤️', '😂', '🎉', '👀', '🙏'];
 const FullReactionPicker = lazy(() => import('./FullReactionPicker'));
 const iconClass = 'flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[var(--text-tertiary)] hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)] disabled:opacity-50';
 
@@ -52,6 +51,7 @@ export const messageReactionRevision = (group: Pick<BotGroupDetail, 'reactionRev
 interface ChatMessageActionProps {
   pluginUi: PluginUiMessageCandidates;
   groupId?: string; shareScope: string; message: BotGroupMessageView; align?: 'left' | 'right';
+  toolbarPlacement?: 'side' | 'overlay';
   members?: readonly BotGroupMemberView[]; reactionRevision?: string | number;
   onQuote?: () => void;
   onReply?: () => void;
@@ -61,11 +61,24 @@ interface ChatMessageActionProps {
   controls: ReturnType<typeof useChatReactions>;
 }
 
-export function ChatMessageReactions({ groupId, message, members, reactionRevision, align = 'left', controls }: Pick<ChatMessageActionProps, 'groupId' | 'message' | 'members' | 'reactionRevision' | 'align' | 'controls'>) {
+export function ChatMessageReactions({ groupId, message, members, reactionRevision, align = 'left', inline = false, controls }: Pick<ChatMessageActionProps, 'groupId' | 'message' | 'members' | 'reactionRevision' | 'align' | 'controls'> & { inline?: boolean }) {
   const { t } = useTranslation();
   const { owner, reactions, gesture } = controls;
   const reactorReads: ReactorReads = useMemo(() => new Map(), [groupId, message.id, owner, reactionRevision]);
   if (!reactions.length) return null;
+  if (inline) {
+    return (
+      <div {...{ [SHARE_EXCLUDE_ATTR]: '' }} data-message-reactions="" data-inline=""
+        className="mt-1.5 flex flex-wrap items-center gap-1">
+        {reactions.map(reaction => (
+          <ChatReactionButton key={reaction.emoji} groupId={groupId} messageId={message.id} reads={reactorReads} reaction={reaction} revision={reactionRevision} members={members}
+            optimistic={!message.reactions?.includes(reaction)} compact disabled={!groupId}
+            gesture={gesture?.emoji === reaction.emoji ? gesture : undefined}
+            onFinishGesture={controls.finishGesture} onToggle={() => void controls.toggle(reaction.emoji)} />
+        ))}
+      </div>
+    );
+  }
   const stacked = reactions.length > 1;
   const renderBadges = (closeDetails?: () => void) => reactions.map(reaction => (
     <ChatReactionButton key={reaction.emoji} groupId={groupId} messageId={message.id} reads={reactorReads} reaction={reaction} revision={reactionRevision} members={members}
@@ -109,6 +122,9 @@ function ReactionDetailsPopover({ children, align, label, renderBadges }: {
 function ReactionPicker({ controls, onChoose }: { controls: ReturnType<typeof useChatReactions>; onChoose: (emoji: string, from?: DOMRect) => void }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
+  const owner = controls.owner.dataOwnerId;
+  useEffect(() => { void recentGroupReactions.load(owner); }, [owner]);
+  const quickReactions = useSyncExternalStore(recentGroupReactions.subscribe, () => recentGroupReactions.choices(owner));
   function choice(emoji: string) {
     const selected = controls.reactions.some(r => r.emoji === emoji && r.me);
     return <button key={emoji} type="button" aria-label={emoji} aria-pressed={selected}
@@ -134,13 +150,14 @@ function ReactionPicker({ controls, onChoose }: { controls: ReturnType<typeof us
   </>;
 }
 
-export function ChatMessageHoverActions({ groupId, shareScope, message, align = 'left', onQuote, onReply, replyCountShown, copyText, menuActions, controls, pluginUi }: ChatMessageActionProps) {
+export function ChatMessageHoverActions({ groupId, shareScope, message, align = 'left', toolbarPlacement = 'side', onQuote, onReply, replyCountShown, copyText, menuActions, controls, pluginUi }: ChatMessageActionProps) {
   const { t } = useTranslation();
   const [picker, setPicker] = useReactionPopover();
   return (
-    <BubbleHoverToolbar marker="data-bot-group-message-actions" side={align === 'right' ? 'left' : 'right'} open={picker}>
+    <BubbleHoverToolbar marker="data-bot-group-message-actions" side={align === 'right' ? 'left' : 'right'} placement={toolbarPlacement} open={picker}>
       <MessageActionBar pluginUi={pluginUi} copyText={copyText ?? message.content} menuActions={menuActions} createdAt={message.createdAt ? new Date(message.createdAt).toISOString() : undefined}
-        align={align} hovered simplifiedBotConversation compact
+        align={align} messageRole={message.authorKind === 'user' && message.isSelf !== false ? 'user' : 'assistant'}
+        hovered simplifiedBotConversation compact
         onShareAsImage={() => shareSelectionStore.enter(shareScope, message.id)}
         quoteAction={onQuote ? { onClick: onQuote, label: t(key('quoteReply')) } : undefined}
         replyAction={onReply ? { onClick: onReply, count: replyCountShown ? undefined : message.replyCount,
