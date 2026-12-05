@@ -406,6 +406,9 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
           path.join(home, '.local', 'share', 'pnpm', 'bin', 'lark-cli'),
         ]
       : [
+          // pnpm 10 global bin directories have no trailing `bin` segment.
+          path.join(home, '.local', 'share', 'pnpm', 'lark-cli'),
+          path.join(home, 'Library', 'pnpm', 'lark-cli'),
           path.join(home, '.local', 'share', 'pnpm', 'bin', 'lark-cli'),
           path.join(home, '.local', 'bin', 'lark-cli'),
           '/opt/homebrew/bin/lark-cli',

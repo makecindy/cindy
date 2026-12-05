@@ -235,6 +235,46 @@ describe('Feishu local CLI Node port', () => {
     });
   });
 
+  // 测试价值
+  // - 生产入口与可观察结果：用共享 Node 端口的 probeBinary() 在 Linux/macOS 的固定 pnpm 10 全局 bin 目录放入可执行文件，验证无需 managedBinaryPath 或 additionalBinaryPaths 也能识别并启动。
+  // - Bug／规则依据：pnpm 10 的全局可执行目录不含 `bin` 子层；固定候选漏掉这两个平台路径会让两端都报 LOCAL_CLI_NOT_INSTALLED。Codex P2（PR #11697 discussion_r4811310641）。
+  // - 现有覆盖缺口：既有 Windows .cmd 测试覆盖 Windows 固定候选，没有覆盖 POSIX pnpm 全局目录的对称路径。
+  // - 最小失败输入：platform=linux/darwin、managedBinaryPath=null、无任何 additionalBinaryPaths，仅在 pnpm bin 根目录放 lark-cli。
+  // - tier：unit（真实临时文件 + 进程内 spawn 桩，不扫描 PATH、不启动真实 CLI）。
+  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalNodePort.test.ts，<1s。
+  describe('POSIX pnpm global install candidates', () => {
+    const cases = [
+      { platform: 'linux', segments: ['.local', 'share', 'pnpm', 'lark-cli'] },
+      { platform: 'darwin', segments: ['Library', 'pnpm', 'lark-cli'] },
+    ];
+
+    it.each(cases)('finds the pnpm global CLI on $platform without extra bin segments', async ({ platform, segments }) => {
+      const spawnFn = fakeSpawn((_argv, _env, child) => {
+        setImmediate(() => {
+          child.stdout.emit('data', Buffer.from('1.0.57\n'));
+          child.emit('close', 0);
+        });
+      });
+      const { port, homeDir } = await createPort({
+        spawnFn,
+        initial: null,
+        platform,
+        managedBinaryPath: null,
+      });
+      const binary = path.join(homeDir, ...segments);
+      await fs.mkdir(path.dirname(binary), { recursive: true });
+      await fs.writeFile(binary, '', { mode: 0o755 });
+
+      const probe = await port.probeBinary();
+      expect(probe.installed).toBe(true);
+      expect(probe.binary_source).toBe('fixed-path');
+      expect(probe.version).toBe('1.0.57');
+      expect(spawnFn).toHaveBeenCalledTimes(1);
+      expect(spawnFn.mock.calls[0][0]).toBe(binary);
+      expect(spawnFn.mock.calls[0][1]).toEqual(['--version']);
+    });
+  });
+
   it('does not probe or project a terminal identity before setup', async () => {
     const spawnFn = fakeSpawn((argv, _env, child) => {
       setImmediate(() => {
