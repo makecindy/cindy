@@ -21,7 +21,10 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({ t: (key: string) => key }),
 }));
-vi.mock('@/components/ui/tooltip', () => ({ Tip: ({ children }: { children: ReactNode }) => children }));
+vi.mock('@/components/ui/tooltip', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/components/ui/tooltip')>(),
+  Tip: ({ children }: { children: ReactNode }) => children,
+}));
 vi.mock('@/features/device-link/useMachineSwitcher', () => ({ useEffectiveSelectedMachineId: () => 'all' }));
 vi.mock('@/hooks/useReducedMotion', () => ({ useReducedMotion: () => true }));
 vi.mock('@/hooks/useSidebarCardMode', () => ({ useSidebarMainViewMode: () => ({ mode: 'text' }) }));
@@ -356,10 +359,10 @@ describe('Sidebar group context menus', () => {
     p.allKnownProjects = p.projects;
     p.allProjectKeysForOrder = p.projects.map((project) => project.projectKey);
     const onSidebarContextMenu = vi.fn();
-    render(<div onContextMenu={onSidebarContextMenu}>
+    render(<ConfirmDialogProvider><div onContextMenu={onSidebarContextMenu}>
       <ProjectsSection {...p} />
       <span>Sidebar blank area</span>
-    </div>);
+    </div></ConfirmDialogProvider>);
     const header = screen.getByText('settings.cindyMake.title').closest<HTMLElement>('[role="button"]')!;
     const event = createEvent.contextMenu(header);
     fireEvent(header, event);
@@ -466,7 +469,8 @@ function groupHeader(root: HTMLElement = document.body) {
 }
 function deviceHeader(name: string) { return screen.getByText(name).closest('button')!; }
 function expectLamp(header: Element, phase: typeof phases[number] | null) {
-  expect(Boolean(header.querySelector('.session-status-breathing'))).toBe(phase === 'running');
+  const runningIndicator = '[data-sidebar-right-status="running"], .session-status-breathing';
+  expect(Boolean(header.querySelector(runningIndicator))).toBe(phase === 'running');
   for (const tone of ['awaiting', 'error', 'done']) {
     const expected = phase === 'needs-interaction' ? 'awaiting' : phase === 'completed' ? 'done' : phase;
     // All collapsed sidebar headers (project, session group, device) share SidebarRightStatusIndicator

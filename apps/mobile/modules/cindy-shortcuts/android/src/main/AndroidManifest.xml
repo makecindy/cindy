@@ -1,0 +1,75 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <application>
+    <activity
+      android:name="app.cindy.shortcuts.ShortcutLaunchActivity"
+      android:exported="true"
+      android:excludeFromRecents="true"
+      android:noHistory="true"
+      android:taskAffinity=""
+      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+      <intent-filter>
+        <action android:name="app.cindy.action.VOICE_NEW_TASK" />
+        <action android:name="app.cindy.action.VOICE_CALL" />
+        <action android:name="app.cindy.action.NEW_TASK" />
+        <action android:name="app.cindy.action.OPEN_DESTINATION" />
+        <category android:name="android.intent.category.DEFAULT" />
+      </intent-filter>
+    </activity>
+
+    <activity
+      android:name="app.cindy.shortcuts.ShortcutConfigureActivity"
+      android:exported="true"
+      android:excludeFromRecents="true"
+      android:taskAffinity=""
+      android:label="@string/cindy_shortcut_create_label"
+      android:icon="@drawable/ic_cindy_shortcut_voice_task"
+      android:theme="@android:style/Theme.Translucent.NoTitleBar">
+      <intent-filter>
+        <action android:name="android.intent.action.CREATE_SHORTCUT" />
+        <category android:name="android.intent.category.DEFAULT" />
+      </intent-filter>
+    </activity>
+
+    <service
+      android:name="app.cindy.shortcuts.CindyVoiceNewTaskTileService"
+      android:exported="true"
+      android:label="@string/cindy_tile_voice_new_task_label"
+      android:icon="@drawable/ic_cindy_tile_voice_task"
+      android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter>
+        <action android:name="android.service.quicksettings.action.QS_TILE" />
+      </intent-filter>
+      <meta-data
+        android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+        android:value="false" />
+    </service>
+
+    <service
+      android:name="app.cindy.shortcuts.CindyVoiceCallTileService"
+      android:exported="true"
+      android:label="@string/cindy_tile_voice_call_label"
+      android:icon="@drawable/ic_cindy_tile_voice_call"
+      android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter>
+        <action android:name="android.service.quicksettings.action.QS_TILE" />
+      </intent-filter>
+      <meta-data
+        android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+        android:value="false" />
+    </service>
+
+    <service
+      android:name="app.cindy.shortcuts.CindyPendingTasksTileService"
+      android:exported="true"
+      android:label="@string/cindy_tile_pending_tasks_label"
+      android:icon="@drawable/ic_cindy_tile_pending_tasks"
+      android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+      <intent-filter>
+        <action android:name="android.service.quicksettings.action.QS_TILE" />
+      </intent-filter>
+      <meta-data
+        android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+        android:value="false" />
+    </service>
+  </application>
+</manifest>

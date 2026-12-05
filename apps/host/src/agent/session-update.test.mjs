@@ -131,7 +131,7 @@ async function fixture(t, opts = {}) {
     },
     codexProxyAuthInjectionState: () => null,
     inputQueue: { contextRecoveryRollover: () => null, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
-      wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
+      isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
   // The move's ports as main.ts binds them; the executor is the fixture's: its turns still settling, and
@@ -617,7 +617,7 @@ function closeFixture(t) {
     contextWindowBudgetChangesEffectiveWindow: () => false,
     codexProxyAuthInjectionState: () => null,
     inputQueue: { contextRecoveryRollover: () => null, sessionDbAgentKind: () => 'cc', isTurnRunning: () => false,
-      wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
+      isHeldForDesktop: () => false, profileRouteStartupSignal: () => new AbortController().signal, wakeSession() {}, refreshQueuedRoute() {}, cancelUsageLimitWait() {} },
     log: quiet,
   });
   // Called detached, as a caller may destructure it: the subscription does not depend on `this`.
@@ -691,11 +691,11 @@ test('close convergence: after the owner runtime unsubscribes, a close is not se
   assert.equal(f.remembered(session.id), undefined);
 });
 
-// Rule: the Host refuses a task whose Agent runs on another computer with its remote execution refusal
+// Rule: the Host refuses non-scheduled tasks whose Agent runs on another computer
 // (send-preflight.ts assertHostTaskExecutionSupported: UNSUPPORTED_CAPABILITY), where the desktop hands
 // the change to that computer (handleSetModel → applyAgentDeviceRuntimeSelection). Gap: the Host's
 // binding threw a plain error, answered as an untyped 500. Such a row reaches the Host by migration.
-test('model change: a task whose Agent runs on another computer is refused as remote execution, with nothing changed', { timeout: 30_000 }, async t => {
+test('model change: a non-scheduled task on another computer is refused as remote execution, with nothing changed', { timeout: 30_000 }, async t => {
   const f = await fixture(t);
   await f.task('on-device');
   await f.database.drizzle.update(sessions).set({ agentDeviceId: 'other-computer' }).where(eq(sessions.id, 'on-device'));
@@ -1056,6 +1056,42 @@ test('task snooze: the Host update saves, rejects and clears the date like the d
     snoozedUntil: null,
     snoozedAt: null,
   });
+});
+
+// §3.2 DB: 2026-12-05 user decision, inbox Done is the only thing that settles a task that stays open.
+// - Production entry: /api/sessions/update with { inboxHandled: activityAt }, what desktop and phone send.
+// - Gap: this entry rejected the flag, so Done on a Node Host task could never leave Pending.
+// - Minimal failing input: retry an earlier activity timestamp after lastActivityAt changes.
+// - Contract: the Host stamps its own clock (no controller skew), publishes inboxHandledAt rather than
+//   the request flag, leaves updatedAt alone (the sidebar order), and writes nothing for invalid input.
+test('inbox Done: the Host update stamps its own time and publishes it instead of the flag', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const id = 'handled-task';
+  await f.task(id);
+  await f.database.drizzle.update(sessions).set({ updatedAt: 1, lastActivityAt: 2 }).where(eq(sessions.id, id));
+  const invoke = createHostService({ updateSession: lockSessionRoute(f.update) });
+  const update = patch => invoke('/api/sessions/update', { sessionId: id, patch });
+  const before = Date.now();
+  const inboxHandled = new Date(2).toISOString();
+  const { status, body: saved } = await update({ inboxHandled });
+  assert.equal(status, 200);
+  const row = await f.row(id);
+  assert.ok(row.inboxHandledAt >= before && row.inboxHandledAt <= Date.now());
+  assert.equal(saved.inboxHandledAt, new Date(row.inboxHandledAt).toISOString());
+  assert.equal(row.updatedAt, 1);
+  assert.deepEqual(movedEvents(f, id).at(-1).patch, { inboxHandledAt: saved.inboxHandledAt });
+
+  const pushes = f.events.length;
+  await f.database.drizzle.update(sessions).set({ lastActivityAt: 3 }).where(eq(sessions.id, id));
+  await assert.rejects(update({ inboxHandled }), { code: 'PRECONDITION_FAILED' });
+  for (const invalid of [false, 1, 'yes']) {
+    await assert.rejects(update({ title: 'Do not apply', inboxHandled: invalid }), {
+      code: 'INVALID_PARAMS',
+      message: '[INVALID_PARAMS] inboxHandled requires a standalone activity timestamp or null',
+    });
+  }
+  assert.deepEqual(await f.row(id), { ...row, lastActivityAt: 3 });
+  assert.equal(f.events.length, pushes);
 });
 
 // df520e3564: a send in an unregistered directory must neither add a project nor push a project refresh.
@@ -1442,4 +1478,37 @@ test('soft delete receipts settle through the Host and Device Link without repla
   await assertBlockedAfterBoundary(desktop, 'owner-delete', async () => {
     configureHostOwner({ userDataDir: f.profile, ownerId: 'other-owner-fixture' });
   });
+});
+
+// 2026-12-03 regression (Host parity, architecture-invariants.md §5): runtime-selection.ts wraps
+// broadcastSessionRuntimeProjection and previously forwarded only (id, baseline), dropping
+// opts ({ publishRowRoute: true }) when updateScheduledPreference(id, null) cleared a remote
+// scheduledModelBaseline. Production entry: createHostRuntimeSelection + createHostSessionUpdate.
+test('scheduled baseline clear on Host forwards publishRowRoute and publishes explicit local agentDeviceId', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const id = 'host-sched-clear';
+  await f.task(id);
+  f.runtime(id, { usage: { contextWindow: 200_000 } });
+  const remoteBaseline = JSON.stringify({
+    scopeId: 'sched-host',
+    agentKind: 'codex',
+    agentDeviceId: 'remote-mac',
+    model: 'gpt-5.4',
+    providerId: 'openai',
+    effort: 'high',
+    fastMode: false,
+  });
+  await f.database.drizzle.update(sessions).set({ scheduledModelBaseline: remoteBaseline }).where(eq(sessions.id, id));
+
+  await f.update(id, { model: 'small' });
+  assert.equal(intentOf(f)?.agentDeviceId, null, 'staged intent overrides the projected remote device');
+
+  f.events.length = 0;
+  await f.selection.applyPendingAgentSwitch(id);
+  assert.equal((await f.row(id)).scheduledModelBaseline, null, 'landing clears scheduledModelBaseline');
+  const routePatches = sessionPatchEvents(f, id).filter(event => Object.hasOwn(event.patch ?? {}, 'agentDeviceId'));
+  assert.ok(routePatches.length > 0, 'Host broadcastSessionRuntimeProjection must forward publishRowRoute');
+  const serialized = JSON.parse(JSON.stringify(routePatches.at(-1).patch));
+  assert.equal(serialized.agentDeviceId, null);
+  assert.equal(serialized.model, 'small');
 });

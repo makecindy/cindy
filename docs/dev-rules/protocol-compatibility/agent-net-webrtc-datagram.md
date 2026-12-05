@@ -14,6 +14,7 @@
   - `{"rtcSignal":{"v":1,"id":"<attemptId>","action":"answer","sdp":"..."}}`
   - `{"rtcSignal":{"v":1,"id":"<attemptId>","action":"close"}}`
 - **ICE 白名单校验**：`offer.iceServers` 为可选字段，接收端强制按主机白名单校验（仅允许 `stun.cloudflare.com`、`turn.cloudflare.com`、`*.turn.cloudflare.com`、`*.cindy.app`、`*.cindy.com.cn`，拒绝原始 IP 字面量与未知域名）；缺失或非法时回落免费 `stun:stun.cloudflare.com:3478`。
+- **ICE-TCP host 候选过滤**：`AgentNetWebRtcOverlay` 与 `createDomAgentNetRtcRuntime` 在 offer/answer 收发两端过滤 RFC 6544 `tcp` `typ host` 候选（`stripTcpHostCandidatesFromSdp`），保留全部 `udp` 候选（`host`/`srflx`/`prflx`/`relay`）与 `relay` 候选；避免向对端不可达私网/TUN 虚拟网卡（如移动端 VPN TUN）随机高位端口主动发起 TCP 连接触发 EDR 端口扫描告警，且对未升级旧端完全兼容。
 - **DataChannel 封装**：非有序不可靠二进制通道（label `agent-net-v1`，`{ ordered: false, maxRetransmits: 0 }`），避免在可靠 UDP 协议栈上叠加 SCTP 队头阻塞。首字节区分类型：`0x00` Agent-Net Noise 数据报、`0x01` 探活 ping（8 字节 nonce）、`0x02` pong、`0x03` 选路通告（`0 | 1`）。
 
 ## 选路、降级与兼容

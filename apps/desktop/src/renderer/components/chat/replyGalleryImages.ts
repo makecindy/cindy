@@ -92,9 +92,25 @@ export function replyImages(content: string, messageKey: string): ReplyImageRef[
   return images;
 }
 
-function cachedReplyImages(content: string, cache: ReplyImageCache, messageKey: string): ReplyImageRef[] {
+const EMPTY_REPLY_IMAGES: readonly ReplyImageRef[] = Object.freeze([]);
+
+function cachedReplyImages(
+  content: string,
+  cache: ReplyImageCache,
+  messageKey: string,
+): readonly ReplyImageRef[] {
+  // Fast-path replies without image or component syntax without entering the
+  // cache. Entries for image/component replies stay cached for as long as the
+  // reply remains loaded in the window (avoiding sequential-scan thrashing on
+  // long histories) and are pruned by collectTaskImageGallery when trimmed.
+  if (!content.includes('![') && !/<img/i.test(content) && !content.includes('cindy-ui')) {
+    if (cache.has(messageKey)) cache.delete(messageKey);
+    return EMPTY_REPLY_IMAGES;
+  }
   const cached = cache.get(messageKey);
-  if (cached?.content === content) return cached.images;
+  if (cached?.content === content) {
+    return cached.images;
+  }
   const images = replyImages(content, messageKey);
   cache.set(messageKey, { content, images });
   return images;

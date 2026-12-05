@@ -62,6 +62,12 @@ import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import * as ledger from '../../../desktop/src/main/cindy-media/ledger.js';
 import { createHeadlessPluginSandbox } from './chromium-sandbox.js';
 import type { HostChromiumReadiness } from './chromium-readiness.js';
+import {
+  buildGhostHostCapabilities,
+  type GhostHostCapabilitiesResult,
+  type GhostHostCatalogServiceEntry,
+  GHOST_FEATURE_MODELS_PUBLIC_PRICES,
+} from '@cindy/plugin-protocol';
 import { createHostNodeRuntimeBroker } from './node-process.js';
 import { createHostPluginSecrets } from './secrets.js';
 import { createHostPluginIdentity } from './identity.js';
@@ -73,7 +79,7 @@ import { hostOutbound } from '../outbound.mjs';
 import { prepareHostPluginAssets } from './assets.mjs';
 import type { GhostNodeRuntimeBrokerDeps } from '../../../desktop/src/main/cindy-brain/nodeRuntimeBroker.js';
 
-import { createRuntimePluginHost, type RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
+import { createRuntimePluginHost, setRuntimePluginDefaultsFrom, type RuntimePluginHostPorts } from '../../../desktop/src/main/cindy-brain/runtimePluginHostCore.js';
 import { summarizeLegacyPluginApprovals, type LegacyPluginApprovals } from './legacy-approvals.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import { withGhostInstallLock } from '../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
@@ -99,6 +105,16 @@ interface PluginRuntimeOptions {
   account?: PluginAccountPorts;
   confirmConnectionHost?(id: string, label: string, host: string): Promise<boolean>;
   appContext(): GhostAppContextResult;
+  /** Optional Tier 0 capability builder; defaults to honest headless baseline without host tool catalog. */
+  hostCapabilities?(ghost: InstalledGhost): GhostHostCapabilitiesResult;
+  hostVersion?: string;
+  catalogServicesForCapabilities?(): readonly GhostHostCatalogServiceEntry[];
+  hasScheduler?: boolean;
+  /** Whether a model registry is wired into the ghost host-tool ports. Gates
+   * the 'models.publicPrices' capability bit so plugins can feature-detect
+   * the model-prices channel before calling it. Accepts a lazy getter because
+   * the registry catalog loads after runtime construction. */
+  hasModelRegistry?: boolean | (() => boolean);
   getSession(id: string): Session | undefined;
   requestFileConfirmation: GhostGrantConfirmBridge['request'];
   publish(channel: string, payload: unknown): void;
@@ -174,6 +190,24 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const ghost = findGhost(id);
     return ghost && suspended.has(installedGhostStoragePart(ghost)) ? { ...ghost, enabled: false } : ghost;
   };
+  const getHostToolGhost = (id: string) => {
+    if (!current()) return null;
+    const target = options.manager.readInstalledInstanceTarget?.(id);
+    if (target === null) return null;
+    if (target) {
+      return suspended.has(target.instanceKey) ? { ...target, enabled: false } : target;
+    }
+    return getGhost(id);
+  };
+  const verifyPluginApp = typeof options.manager.readInstalledInstanceAppAuth === 'function'
+    ? (id: string) => {
+        if (!current()) return null;
+        const auth = options.manager.readInstalledInstanceAppAuth(id);
+        if (auth === undefined) return undefined;
+        if (!auth) return null;
+        return suspended.has(id) ? { ...auth, enabled: false } : auth;
+      }
+    : undefined;
   const revision = (ghost: InstalledGhost | null) => ghost
     ? JSON.stringify([ghost.dir, ghost.manifest.version, ghost.enabled, ghostInstallApprovalToken(ghost.approval)]) : '';
   const isCurrent = (ghost: InstalledGhost) => current() && ghost.enabled && revision(getGhost(installedGhostStoragePart(ghost))) === revision(ghost);
@@ -221,8 +255,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       && sameAppSession(scope as ActiveAppSession, getActiveAppSession()),
   };
   // The desktop managed Skill catalog (managedSkillsCore.ts) over this owner's plugins.
+  const listAvailableGhosts = () => listAvailableGhostsFrom(() => listInstalledGhostsForOwner(listingScope, () => options.manager));
   const managedSkills = createManagedSkills({
-    listAvailableGhosts: () => listAvailableGhostsFrom(() => listInstalledGhostsForOwner(listingScope, () => options.manager)),
+    listAvailableGhosts,
     getGhostManager: () => options.manager,
     loadGhostFirstPartyFactsForGhost: (id, purpose) => identity.loadFirstPartyFacts(id, purpose),
   });
@@ -408,6 +443,40 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       }
       if (request?.type === 'card-update') { cards.handleCardUpdate(id, payload); return Promise.resolve({ ok: true }); }
       if (request?.type === 'host-request' && request.kind === 'app-context') return Promise.resolve(options.appContext());
+      if (request?.type === 'host-request' && request.kind === 'capabilities') {
+        if (options.hostCapabilities) return Promise.resolve(options.hostCapabilities(ghost));
+        const hasScheduler = options.hasScheduler === true;
+        return Promise.resolve(buildGhostHostCapabilities({
+          hostVersion: options.hostVersion ?? '0.0.0',
+          hostKind: 'headless',
+          surfaces: {
+            card: true,
+            mcpApps: true,
+            nativeUi: false,
+            pick: false,
+            form: false,
+            mobileRelay: true,
+          },
+          features: {
+            'task.autoRenameGuard': false,
+            'task.contextSnapshot': true,
+            'scheduler.dedicatedSession': hasScheduler,
+            'scheduler.modelGroup': hasScheduler,
+            'scheduler.prTrigger': false,
+            'models.remoteRoutes': false,
+            [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: typeof options.hasModelRegistry === 'function'
+              ? options.hasModelRegistry()
+              : options.hasModelRegistry === true,
+            'tasks.hiddenTasks': false,
+            'tasks.pluginDefaultModel': false,
+            'card.liveSlots': true,
+            'card.taskArchive': true,
+            'card.copyLink': true,
+          },
+          manifest: ghost.manifest,
+          catalogServices: options.catalogServicesForCapabilities?.() ?? [],
+        }));
+      }
       if (request?.type === 'notify') return Promise.resolve(notify.handleNotify(id, payload));
       return Promise.reject(new Error('UNSUPPORTED_CAPABILITY: this Host service is not connected'));
     },
@@ -473,6 +542,12 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     } });
   const withSuspension = (ghost: InstalledGhost) =>
     suspended.has(installedGhostStoragePart(ghost)) ? { ...ghost, enabled: false } : ghost;
+  /** 花名册变化后刷新默认生效快照(宿主进程没有 Desktop 的花名册广播)。 */
+  const refreshRuntimePluginDefaults = () => {
+    try {
+      setRuntimePluginDefaultsFrom((current() ? identityLookup.availableGhosts() : []).map(withSuspension));
+    } catch { /* 花名册暂不可用时不阻塞安装状态通知 */ }
+  };
   const stampCurrent: RuntimePluginHostPorts['isGhostOwnerStampCurrent'] = stamp => {
     if (!current() || !stamp) return false;
     const active = getActiveDataOwnerPushStamp();
@@ -506,6 +581,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     modelRouteSources: options.modelRouteSources,
     log,
   });
+  refreshRuntimePluginDefaults();
   class HostGhostPipeDispatcher extends GhostPipeDispatcher {
     override async callGhostTool(request: Parameters<GhostPipeDispatcher['callGhostTool']>[0]) {
       const refusal = pluginPauseFailure();
@@ -697,6 +773,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           if (known.get(installedGhostStoragePart(ghost)) === revision(ghost)) startResident(ghost);
         }
         publish('ghosts:changed', { ghosts });
+        refreshRuntimePluginDefaults();
         publish('ghosts:runtime-changed', { states: runtime.listStates() });
         return true;
       } catch (error) {
@@ -724,7 +801,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     installationChanges = next.catch(() => {});
     return next;
   }
-  async function stopInstallation(key: string) {
+  async function stopInstallation(key: string, reason?: 'plugin-update') {
     // Gate new execution before stopping existing processes and revoking pages.
     suspended.add(key);
     taskPlugins.dropGhost(key);
@@ -733,7 +810,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     browserExtensions.reconcile(effectiveGhosts);
     reconcilePluginHarnesses(effectiveGhosts);
     runtime.stop(key);
-    await node.stopAndWait(key);
+    await node.stopAndWait(key, reason);
     await library.disposeGhost(key);
     await sandbox.revokeStale();
   }
@@ -864,7 +941,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       let committed = false;
       let safeToResume = true;
       try {
-        await stopInstallation(id);
+        await stopInstallation(id, 'plugin-update');
         check();
         if (requireInstallation(id, token).dir !== previous.dir)
           throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed');
@@ -916,10 +993,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     if (errors.length) throw new AggregateError(errors, 'Plugin runtime cleanup failed');
   }
   return {
-    list: () => options.manager.listAsync(), reconcile, cards, library, fsSlot, storage, network, secret, node, authorization,
+    list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, cards, library, fsSlot, storage, network, secret, node, authorization,
     browserExtensions, taskPlugins,
     legacyPluginApprovals: () => current() ? legacyApprovals : null,
-    manager: options.manager, getGhost, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
+    manager: options.manager, getGhost, getHostToolGhost, verifyPluginApp, current, assertCurrent, assertPluginAvailable, pluginPauseFailure, dispatcher, handoff, files,
     /** Built-in and approved plugin Skills, as Desktop's listCindyManagedSkills. */
     listManagedSkills: () => managedSkills.listCindyManagedSkills(),
     identity,

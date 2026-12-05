@@ -10,7 +10,7 @@
 > `packages/model-providers/src/**/unifiedSelection*`、`packages/device-link/src/**/modelFavorites*`、
 > `apps/desktop/src/renderer/state/modelFavorites.ts`、
 > `apps/desktop/scripts/fixtures/{model-selector-performance,model-selector-remote-repro,plugin-engines,model-selector-entries}/**`、
-> 各入口文件(见 §1.2「入口表」)：`apps/desktop/src/renderer/cindy-brain/{OneshotModelPinPicker,PluginTaskPrefs,PluginModelPickerHost}.tsx`、
+> 各入口文件(见 §1.2「入口表」)：`apps/desktop/src/renderer/cindy-brain/{GhostFormDialogHost,OneshotModelPinPicker,PluginTaskPrefs,PluginModelPickerHost}.tsx`、
 > `apps/desktop/src/renderer/components/chat/GhostCardModelSelect.tsx`、
 > `apps/desktop/src/renderer/components/settings/{HookWorkspacePrefsEditor,ImChatSettingsSection,ImDefaultSettingsSection,ModelGroupsSection,SubagentModelSection}.tsx`、
 > `apps/desktop/src/renderer/features/{bots/BotModelChainEditor,cc-agent/CreateWorkerPopover,cloud-settings/CloudImSettings,scheduler/components/ScheduleChips}.tsx`
@@ -50,12 +50,13 @@
 点按进入来源页查看账号明细。未绑定时暂停账号排除；既有任务仍遵守已记录绑定。
 **2026-11-30 起，任务所在电脑上的路由和有几个账号的供应商改写混合余额**（「剩余 N%」与快过期的小饼图，Desktop 与手机相同，
 规则见 [model-groups](model-groups.md) §3.5「别处的余额也写混合的」）；读不到混合余额时，以及别的电脑上的供应商，仍是本节的写法。
+**2026-12-04 用户裁决（多配额池隔离与用完不标红）**：含多个独立配额池的插件引擎（如 Antigravity 的 Gemini 与 Claude & GPT）保持单列表，分组标题与悬停明细只跟随当前选中或首个可见模型所属的单一池，不把无关池的余额或耗尽状态拼在同一标题里；单源视图中已用完的模型在自身次行用中性灰写明用完窗口与重置倒计时并轻微降暗行标题。模型选择器内所有「已用完／多久后重置（恢复）」均为不可行动的既成事实，顶栏、次行、悬停明细一律用中性灰且不重复追加「后恢复」行，左侧栏图标不再为已用完打红点（多池底条优先反映仍可用池的最低周余量）；快重置且预计有余量浪费的提醒保留不变。
 
 平均值是已知周剩余百分比按账号等权计算，不是精确总可用量；不同套餐的绝对额度上限未知，
 不得把平均值标成总额度。任一成员的周余量未知或已过重置点，汇总显示「余量待更新」，
 已知成员的明细仍可见。选择器只展示、不分配账号，账号在发出消息时才分配（2026-11-16 用户反馈）：读取中、查询失败或没有可展示账号时只显示供应商名，不写账号，也不借用默认账号；还没运行过的任务与新任务一样显示账号池预览（「N 个账号」与额度总览，只有一个账号时显示它的名字），不再显示「账号待分配」。
 
-**快重置且余量较多的轻提醒**：共用 `willLeaveQuotaUnused` / `resetTimeLevel`：按周窗口已消耗比例和已过去时间推算重置时仍有余量，且有效重置时刻在未来 24 小时内，
+**快重置且余量较多的轻提醒**：共用 `willLeaveQuotaUnused` / `resetTimeLevel`：按周窗口已消耗比例和已过去时间推算重置时仍有 10 个百分点以上的余量（不足 10 个百分点等于快用完了，不提醒；2026-12-04 用户裁决），且有效重置时刻在未来 24 小时内，
 供应商页签只显示小圆点提醒，不显示时钟图标；百分比后用中点分隔最早临期账号的当前余量与紧凑倒计时，整体为「57% · 80% 6h 后重置」（不足一小时显示分钟）；主列表不显示时钟，只有时间数字着色：24 小时内黄色，6 小时内红色，百分比、中点和文字保持中性，窄屏可换行，完整本地化说明保留在明细与无障碍标签。多个账号临期时按重置时间选最早的一项，其余账号在明细查看；该百分比属于该账号，不是池平均值或预计浪费量。主列表使用「后重置」句式，不增加额外箭头；不标「总余量」，因为等权百分比不代表各套餐绝对可用额度之和。悬浮／展开明细与无障碍标签保留「即将重置」，明细指出该账号余量与倒计时，并说明提醒条件。即使平均值未知，
 其它已知成员仍可触发提醒。未知时间、过期窗口、按当前速度预计会用完的窗口都不提醒；到点随本地展示时钟
 立即隐藏过期余量和该提醒，等待现有读取刷新。沿用现有周期平均速度的粗略估计，不保证实际消耗结果，
@@ -114,7 +115,7 @@ Mobile `useMobileModelQuotas`、`unifiedMobilePicker`；共享模型准入 `unif
   | `chat` | 输入框新任务草稿、已有任务（`ChatInput`，传 `quickConfig`：固定上限宽度、远程控制时底栏写电脑名） | 可点 | 完整配置，记「最近」 |
   | `task-config` | 定时任务、Worker、伙伴 / Bot、能建任务的插件「模型与任务」、分叉目标 | 可点 | 完整配置；Worker 与定时任务只对 Codex / Pi 存速度 |
   | `im-config` | IM 新对话默认、群聊模型、IM 项目与模型、云端 IM | 可点（无速度） | 引擎、模型、推理强度；不存速度 |
-  | `one-shot` | 插件发起的单次选模（卡片下拉、`cindy.pickModel`） | 可点 | 只对这一次请求有效 |
+  | `one-shot` | 插件发起的单次选模（卡片下拉、`cindy.pickModel`、`cindy.form` 的 `model` 字段） | 可点 | 只对这一次请求有效 |
   | `model-only` | 辅助模型、Subagent、只有快问快答的插件 | 说明文字 | 只存模型（快问快答是本机直发的一次性请求，不拉起引擎，不读推理强度与速度） |
   | `route-source` | 智能路由的来源 | 说明文字 | 只用目录推荐配置，不读个人收藏 |
 

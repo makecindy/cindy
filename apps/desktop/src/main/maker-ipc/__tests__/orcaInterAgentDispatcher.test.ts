@@ -18,7 +18,7 @@ import { testModelChoiceStore } from './helpers/modelChoiceStore.js';
 import { runModelGroupBeforeSend, type RunModelGroupBeforeSendPorts } from '../../model-groups/applyTurnRouting.js';
 import * as sessionBindings from '../../model-groups/sessionBindings.js';
 import { createOrcaWorkerReportQueue } from '../orcaWorkerReportQueue.js';
-import { AUTO_BRIDGE_BATCH_MAX_CHARS, AUTO_BRIDGE_BATCH_MAX_ITEMS } from '../orcaAutoBridgeBatch.js';
+import { QUEUED_TURN_BATCH, queuedSendClientIds, QUEUE_BATCH_MAX_CHARS as AUTO_BRIDGE_BATCH_MAX_CHARS, QUEUE_BATCH_MAX_ITEMS as AUTO_BRIDGE_BATCH_MAX_ITEMS } from '../queuedTurnBatch.js';
 
 const mocks = vi.hoisted(() => ({
   logger: {
@@ -622,6 +622,13 @@ describe('sender-chosen steering into an active turn', () => {
     })).toMatchObject({ ok: true, mode: 'steered' });
     expect(h.deps.hasSavedModelChoice).not.toHaveBeenCalled();
     expect(h.steer).toHaveBeenCalledOnce();
+  });
+  it('queues a silent report as its own turn instead of muting the active Lead turn', async () => {
+    const h = setup();
+    expect(await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...steerReport, silent: true }))
+      .toMatchObject({ ok: true, mode: 'queued', steerFallbackReason: 'STEER_UNSUPPORTED' });
+    expect(h.steer).not.toHaveBeenCalled();
+    expect(vi.mocked(h.deps.enqueueQueuedMessage).mock.calls[0]?.[1]).toMatchObject({ silent: true });
   });
   it('dispatches directly to an idle target without a fallback reason', async () => {
     const h = setup();
@@ -1854,7 +1861,7 @@ it.each(['rejected', 'throw', 'running'] as const)('keeps history for retry afte
 // 「消息派发与 auto-bridge」与用户批准的“仅系统兜底回报合批”。现有 dispatcher 测试只覆盖
 // 单条派发/插话，coordinator 手动 merge 测试不覆盖 drain 前自动合批。最小失败输入：两条连续
 // origin.autoBridge=true 的 Worker 回报；tier=unit，直接调用生产 coordinator/dispatcher。
-describe('Orca auto-bridge queue coalescing at dispatch', () => {
+describe('Orca reports in general next-turn batching', () => {
   const sid = 'lead-auto-bridge';
 
   function report(clientId: string, workerId: string, body: string, status: 'done' | 'error' = 'done'): AgentInputQueuedMessage {
@@ -1893,7 +1900,9 @@ describe('Orca auto-bridge queue coalescing at dispatch', () => {
           throw Object.assign(new Error('[SESSION_RUNNING] busy'), { code: 'SESSION_RUNNING' });
         }
         sent.push({ message, opts: sendOpts });
-        await sendOpts.persistUserMessage?.onPersisted?.();
+        for (const row of [sendOpts.persistUserMessage, ...(sendOpts[QUEUED_TURN_BATCH] ?? [])]) {
+          await row?.onPersisted?.();
+        }
         running = true;
         return { kind: 'session-dispatch', source: 'test', dispatched: true };
       },
@@ -1933,7 +1942,7 @@ describe('Orca auto-bridge queue coalescing at dispatch', () => {
   // by host coalescing. Legacy batch fixtures have no durable report metadata.
   // Minimal input: two cold Worker reports; a restart must retain the whole
   // batch and resume without a new user message, with every relationship intact.
-  it('retains durable member identities and automatically restores the coalesced report', async () => {
+  it('retains individual durable report identities across restore and dispatch', async () => {
     const h = createQueueHarness();
     await h.coordinator.ensureQueueRestored(sid);
     for (const workerId of ['backend', 'frontend']) {
@@ -1943,24 +1952,22 @@ describe('Orca auto-bridge queue coalescing at dispatch', () => {
         meta: { source: 'maker-ipc/auto-bridge', context: 'durable-batch' },
       });
     }
+    const snapshot = h.snapshots.at(-1)!;
+    expect(snapshot.map(item => [item.clientId, item.orcaReportDelivery?.workerId])).toEqual([
+      ['q-1', 'backend'], ['q-2', 'frontend'],
+    ]);
+    expect(snapshot.every(item => !item.mergedDeliveryClientIds && !item.orcaReportDelivery?.recoveryBlocked)).toBe(true);
     h.setRunning(false);
     h.coordinator.wakeSession(sid, 'idle');
     await vi.waitFor(() => expect(h.sent).toHaveLength(1));
-    const snapshot = h.snapshots.find(items => items[0]?.origin?.kind === 'orca'
-      && items[0].origin.autoBridgeBatchCount === 2);
-    expect(snapshot?.[0]?.orcaReportDelivery?.members).toEqual([
-      { clientId: 'q-1', workerId: 'backend', senderSessionId: 'backend-session' },
-      { clientId: 'q-2', workerId: 'frontend', senderSessionId: 'frontend-session' },
-    ]);
-    expect(snapshot?.[0]?.mergedDeliveryClientIds).toEqual(['q-2']);
-    const retained = JSON.parse(JSON.stringify(snapshot)) as AgentInputQueuedMessage[];
-    expect(retained[0]!.orcaReportDelivery!.recoveryBlocked).toBeUndefined();
-    const restarted = createQueueHarness({ restored: retained });
+    expect(queuedSendClientIds(h.sent[0]!.opts)).toEqual(['q-1', 'q-2']);
+    const restarted = createQueueHarness({ restored: snapshot });
     restarted.setRunning(false);
     await restarted.coordinator.ensureQueueRestored(sid);
     await vi.waitFor(() => expect(restarted.sent).toHaveLength(1));
     expect(sentText(restarted.sent[0]!.message)).toContain('backend complete');
     expect(sentText(restarted.sent[0]!.message)).toContain('frontend complete');
+    expect(queuedSendClientIds(restarted.sent[0]!.opts)).toEqual(['q-1', 'q-2']);
   });
 
   // #9346, unit: Worker-requested public merges must transfer durable IDs by
@@ -2023,20 +2030,21 @@ describe('Orca auto-bridge queue coalescing at dispatch', () => {
     expect(text).toContain(first.text);
     expect(text).toContain(second.text);
     expect(dispatched.opts.persistUserMessage?.clientId).toBe('r1');
-    expect(dispatched.opts.persistUserMessage?.origin).toMatchObject({ kind: 'orca', autoBridge: true, autoBridgeBatchCount: 2, senderLabel: '', senderSessionId: 'backend-session' });
+    expect(dispatched.opts.persistUserMessage?.origin).toMatchObject(first.origin!);
+    expect(dispatched.opts[QUEUED_TURN_BATCH]?.[0]?.origin).toMatchObject(second.origin!);
+    expect(queuedSendClientIds(dispatched.opts)).toEqual(['r1', 'r2']);
     // P1 回归：批次仍保留首条来源作 Host 团队授权证据（taskActionHost.readOrcaTeam 承重，见 taskActionAuthorization.test.ts）。
     expect(h.coordinator.getAcceptedInputProvenance(sid)).toMatchObject({ originKind: 'orca', orcaSenderSessionId: 'backend-session' });
     const persisted = JSON.parse(dispatched.opts.persistUserMessage?.content ?? '{}');
     expect(persisted.orcaSource).toBe('worker');
-    // 可见正文与单条一致：留 role 前缀、去 worker_id；worker_id 只在 agent text 里供路由。
-    expect(persisted.content).toContain('[From Orca Worker backend]');
-    expect(persisted.content).toContain('[From Orca Worker frontend]');
-    expect(persisted.content).not.toContain('(worker_id:');
-    expect(persisted.content).toContain('API ready');
-    expect(persisted.content).toContain('UI ready');
-    expect(persisted.content).toContain('异常终止');
+    // Each history row retains its own visible body, not the engine batch.
+    expect(persisted.content).toBe(JSON.parse(first.persistedContent).content);
+    const tailPersisted = JSON.parse(dispatched.opts[QUEUED_TURN_BATCH]![0]!.content);
+    expect(tailPersisted.content).toBe(JSON.parse(second.persistedContent).content);
+    expect(persisted.content + tailPersisted.content).not.toContain('(worker_id:');
     expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r3']);
-    expect(h.snapshots.some(items => items.length === 2 && items[0]?.clientId === 'r1' && items[0]?.origin?.kind === 'orca' && items[0].origin.autoBridgeBatchCount === 2)).toBe(true);
+    expect(h.snapshots.some(items => items.map(item => item.clientId).join(',') === 'r1,r2,r3')).toBe(true);
+    expect(h.discarded).not.toHaveBeenCalled();
   });
 
   it('stamps only host auto-bridge reports on queued and direct paths', async () => {
@@ -2070,8 +2078,12 @@ describe('Orca auto-bridge queue coalescing at dispatch', () => {
     const persisted = JSON.parse(h.sent[0]!.opts.persistUserMessage?.content ?? '{}');
     expect(persisted.content).not.toContain('(worker_id:');
     expect(persisted.content).toContain('first');
-    expect(persisted.content).toContain('second');
-    expect(h.sent[0]!.opts.persistUserMessage?.origin).toMatchObject({ autoBridgeBatchCount: 2, senderSessionId: 'w1-session' });
+    expect(persisted.content).not.toContain('second');
+    const tail = h.sent[0]!.opts[QUEUED_TURN_BATCH]![0]!;
+    expect(JSON.parse(tail.content).content).toContain('second');
+    expect(JSON.parse(tail.content).content).not.toContain('(worker_id:');
+    expect(h.sent[0]!.opts.persistUserMessage?.origin).toMatchObject({ senderSessionId: 'w1-session' });
+    expect(tail.origin).toMatchObject({ senderSessionId: 'w2-session' });
     expect(h.coordinator.getAcceptedInputProvenance(sid)).toMatchObject({ originKind: 'orca', orcaSenderSessionId: 'w1-session' });
   });
 
@@ -2109,23 +2121,47 @@ describe('Orca auto-bridge queue coalescing at dispatch', () => {
     expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r2']);
   });
 
-  it('flattens an existing batch when more auto reports are adjacent', async () => {
-    const h = createQueueHarness();
-    await h.coordinator.ensureQueueRestored(sid);
+  it('restores and dispatches a durable legacy batch unchanged', async () => {
     const first = report('r1', 'backend', 'first');
     const second = report('r2', 'frontend', 'second');
     const batchText = `[Auto-bridged batch: 2 worker reports]\n\n${first.text}\n\n---\n\n${second.text}`;
-    const batch = { ...first, text: batchText, persistedContent: JSON.stringify({ orcaSource: 'worker', content: batchText }), origin: { ...first.origin!, autoBridgeBatchCount: 2 } };
-    h.coordinator.enqueue(sid, batch);
-    h.coordinator.enqueue(sid, report('r3', 'tester', 'third'));
+    const batch: AgentInputQueuedMessage = { ...first, text: batchText,
+      persistedContent: JSON.stringify({ orcaSource: 'worker', content: 'first; second' }),
+      origin: { ...first.origin!, autoBridgeBatchCount: 2 } as AgentInputQueuedMessage['origin'],
+      durableDelivery: true, mergedDeliveryClientIds: ['r2'],
+      orcaReportDelivery: { workerId: 'backend', members: [
+        { clientId: 'r1', workerId: 'backend', senderSessionId: 'backend-session' },
+        { clientId: 'r2', workerId: 'frontend', senderSessionId: 'frontend-session' },
+      ] },
+    };
+    const h = createQueueHarness({ restored: [batch, report('r3', 'tester', 'third')] });
+    h.setRunning(false);
+    await h.coordinator.ensureQueueRestored(sid);
+    await vi.waitFor(() => expect(h.sent).toHaveLength(1));
+    expect(sentText(h.sent[0]!.message)).toBe(batchText);
+    expect(h.sent[0]!.opts.persistUserMessage?.origin).toMatchObject({ autoBridgeBatchCount: 2 });
+    expect(queuedSendClientIds(h.sent[0]!.opts)).toEqual(['r1']);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r3']);
+    expect(h.snapshots.some(rows => rows.some(row => row.clientId === 'r1'
+      && row.orcaReportDelivery?.members?.length === 2 && row.mergedDeliveryClientIds?.[0] === 'r2'))).toBe(true);
+  });
+
+  it('batches two assignments from the same Lead, not the next different sender', async () => {
+    const h = createQueueHarness();
+    await h.coordinator.ensureQueueRestored(sid);
+    for (const [id, sender] of [['a', 'lead'], ['b', 'lead'], ['c', 'other']]) {
+      const base = report(id!, sender!, id!);
+      const persistedContent = JSON.stringify({ orcaSource: 'lead', content: id });
+      h.coordinator.enqueue(sid, { ...base, text: `[From Orca Lead]\n${id}`, persistedContent,
+        chatMessage: { ...base.chatMessage, content: persistedContent },
+        origin: { kind: 'orca', senderLabel: 'Lead', senderSessionId: sender },
+        autoReviewUserText: { kind: 'delegated-continuation' } });
+    }
     h.setRunning(false);
     h.coordinator.wakeSession(sid, 'idle');
     await vi.waitFor(() => expect(h.sent).toHaveLength(1));
-    const text = sentText(h.sent[0]!.message);
-    expect(text.startsWith('[Auto-bridged batch: 3 worker reports]\n\n')).toBe(true);
-    expect(text).not.toContain('[Auto-bridged batch: 2 worker reports]');
-    expect(text).toContain('third');
-    expect(h.sent[0]!.opts.persistUserMessage?.origin).toMatchObject({ autoBridgeBatchCount: 3 });
+    expect(queuedSendClientIds(h.sent[0]!.opts)).toEqual(['a', 'b']);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['c']);
   });
 
   it('coalesces restored auto reports before a later user input', async () => {
@@ -2294,7 +2330,7 @@ describe('Orca auto-bridge queue coalescing at dispatch', () => {
     expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r2']);
   });
 
-  it('requeues a failed batch as one item and re-flattens it with a later report', async () => {
+  it('requeues every original row in a failed batch and includes a later report on retry', async () => {
     const h = createQueueHarness({ failFirstDispatch: 'session-running' });
     await h.coordinator.ensureQueueRestored(sid);
     h.coordinator.enqueue(sid, report('r1', 'backend', 'first'));
@@ -2303,8 +2339,7 @@ describe('Orca auto-bridge queue coalescing at dispatch', () => {
     h.coordinator.wakeSession(sid, 'idle');
     // 首次派发撞 SESSION_RUNNING：整批回队（不丢、不拆），无阻塞 recovery。
     await vi.waitFor(() => {
-      const origin = h.coordinator.getProjection(sid).pendingQueue[0]?.origin;
-      expect(origin?.kind === 'orca' ? origin.autoBridgeBatchCount : undefined).toBe(2);
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r1', 'r2']);
     });
     expect(h.sent).toHaveLength(0);
     h.coordinator.enqueue(sid, report('r3', 'tester', 'third'));
@@ -2316,7 +2351,7 @@ describe('Orca auto-bridge queue coalescing at dispatch', () => {
     expect(text).toContain('first');
     expect(text).toContain('second');
     expect(text).toContain('third');
-    expect(h.sent[0]!.opts.persistUserMessage?.origin).toMatchObject({ autoBridgeBatchCount: 3 });
+    expect(queuedSendClientIds(h.sent[0]!.opts)).toHaveLength(3);
   });
 
   it('keeps every worker_id out of the visible body when a requeued batch is re-merged', async () => {
@@ -2327,17 +2362,17 @@ describe('Orca auto-bridge queue coalescing at dispatch', () => {
     h.setRunning(false);
     h.coordinator.wakeSession(sid, 'idle');
     await vi.waitFor(() => {
-      const origin = h.coordinator.getProjection(sid).pendingQueue[0]?.origin;
-      expect(origin?.kind === 'orca' ? origin.autoBridgeBatchCount : undefined).toBe(2);
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r1', 'r2']);
     });
     h.coordinator.enqueue(sid, report('r3', 'w3', 'third'));
     h.coordinator.wakeSession(sid, 'retry');
     await vi.waitFor(() => expect(h.sent).toHaveLength(1));
-    const persisted = JSON.parse(h.sent[0]!.opts.persistUserMessage?.content ?? '{}');
-    expect(persisted.content).not.toContain('(worker_id:');
-    expect(persisted.content).toContain('first');
-    expect(persisted.content).toContain('second');
-    expect(persisted.content).toContain('third');
+    const persisted = [h.sent[0]!.opts.persistUserMessage!, ...h.sent[0]!.opts[QUEUED_TURN_BATCH]!]
+      .map(row => JSON.parse(row.content).content).join('\n');
+    expect(persisted).not.toContain('(worker_id:');
+    expect(persisted).toContain('first');
+    expect(persisted).toContain('second');
+    expect(persisted).toContain('third');
     const text = sentText(h.sent[0]!.message);
     expect(text).toContain('(worker_id: w1)');
     expect(text).toContain('(worker_id: w2)');
@@ -2372,7 +2407,7 @@ describe('Orca auto-bridge queue coalescing at dispatch', () => {
     expect(text.indexOf('beta')).toBeLessThan(text.indexOf('gamma'));
     expect(text.indexOf('(worker_id: backend)')).toBeLessThan(text.indexOf('(worker_id: frontend)'));
     expect(text.indexOf('(worker_id: frontend)')).toBeLessThan(text.indexOf('(worker_id: tester)'));
-    expect(h.sent[0]!.opts.persistUserMessage?.origin).toMatchObject({ autoBridgeBatchCount: 3 });
+    expect(queuedSendClientIds(h.sent[0]!.opts)).toHaveLength(3);
   });
 
   it('caps a batch at the item limit and leaves the rest for the next turn', async () => {
@@ -2382,7 +2417,7 @@ describe('Orca auto-bridge queue coalescing at dispatch', () => {
     h.setRunning(false);
     h.coordinator.wakeSession(sid, 'idle');
     await vi.waitFor(() => expect(h.sent).toHaveLength(1));
-    expect(h.sent[0]!.opts.persistUserMessage?.origin).toMatchObject({ autoBridgeBatchCount: AUTO_BRIDGE_BATCH_MAX_ITEMS });
+    expect(queuedSendClientIds(h.sent[0]!.opts)).toHaveLength(AUTO_BRIDGE_BATCH_MAX_ITEMS);
     expect(h.coordinator.getProjection(sid).pendingQueue.map(i => i.clientId)).toEqual([`r${AUTO_BRIDGE_BATCH_MAX_ITEMS + 1}`]);
   });
 
@@ -2394,15 +2429,15 @@ describe('Orca auto-bridge queue coalescing at dispatch', () => {
     h.coordinator.wakeSession(sid, 'idle');
     // 首派撞 SESSION_RUNNING：count=8 的批次整体回队为一行。
     await vi.waitFor(() => {
-      const origin = h.coordinator.getProjection(sid).pendingQueue[0]?.origin;
-      expect(origin?.kind === 'orca' ? origin.autoBridgeBatchCount : undefined).toBe(AUTO_BRIDGE_BATCH_MAX_ITEMS);
+      expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(
+        Array.from({ length: AUTO_BRIDGE_BATCH_MAX_ITEMS }, (_, i) => `r${i + 1}`));
     });
     expect(h.sent).toHaveLength(0);
     // 追加第 9 条：已满批次不得在 retry 时把它吸收进去（上限按真实报告数，而非队列行数）。
     h.coordinator.enqueue(sid, report('r9', 'w9', 'body 9'));
     h.coordinator.wakeSession(sid, 'retry');
     await vi.waitFor(() => expect(h.sent).toHaveLength(1));
-    expect(h.sent[0]!.opts.persistUserMessage?.origin).toMatchObject({ autoBridgeBatchCount: AUTO_BRIDGE_BATCH_MAX_ITEMS });
+    expect(queuedSendClientIds(h.sent[0]!.opts)).toHaveLength(AUTO_BRIDGE_BATCH_MAX_ITEMS);
     expect(h.coordinator.getProjection(sid).pendingQueue.map(i => i.clientId)).toEqual(['r9']);
   });
 
@@ -2464,7 +2499,7 @@ describe('Orca auto-bridge queue coalescing at dispatch', () => {
     h.setRunning(false);
     h.coordinator.wakeSession(sid, 'idle');
     await vi.waitFor(() => expect(h.sent).toHaveLength(1));
-    expect(h.sent[0]!.opts.persistUserMessage?.origin).toMatchObject({ autoBridgeBatchCount: expected });
+    expect(queuedSendClientIds(h.sent[0]!.opts)).toHaveLength(expected);
     expect(h.coordinator.getProjection(sid).pendingQueue.map(i => i.clientId)).toEqual([`r${expected + 1}`]);
     h.setRunning(false);
     h.coordinator.onTurnEvent(sid, 'done');
@@ -2484,5 +2519,29 @@ describe('Orca auto-bridge queue coalescing at dispatch', () => {
     expect(sentText(h.sent[0]!.message)).not.toContain('[Auto-bridged batch');
     expect(sentText(h.sent[0]!.message)).toContain('TAIL_SENTINEL');
     expect(h.coordinator.getProjection(sid).pendingQueue.map(i => i.clientId)).toEqual(['r2']);
+  });
+
+  // Unit: silent Orca reports must queue through the coordinator (stamping queued.silent = true)
+  // rather than taking the direct send path that bumps list activity via onDirectInputDispatched.
+  it('queues silent Orca worker reports with silent=true and skips direct activity bump', async () => {
+    const onDirectInputDispatched = vi.fn();
+    const h = createHarness({
+      onDirectInputDispatched,
+      shouldQueueNewTurn: vi.fn(() => false),
+    });
+    const res = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({
+      targetSessionId: 'target-session',
+      rawContent: 'routine status ok',
+      source: 'worker',
+      senderLabel: 'Worker',
+      workerId: 'worker-1',
+      silent: true,
+      meta: { source: 'orca', context: 'silent-report-test' },
+    });
+    expect(res).toMatchObject({ ok: true, mode: 'queued' });
+    expect(h.queuedItems).toHaveLength(1);
+    expect(h.queuedItems[0]).toMatchObject({ silent: true });
+    expect(h.liveSession.send).not.toHaveBeenCalled();
+    expect(onDirectInputDispatched).not.toHaveBeenCalled();
   });
 });

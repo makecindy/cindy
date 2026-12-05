@@ -62,6 +62,8 @@ describe('Button 样式合同', () => {
 
       expect(missing(cls, CONTRACT[variant]), `${variant} 缺失 token`).toEqual([]);
       expect(cls).toContain('rounded-full');
+      expect(cls).toContain('whitespace-nowrap');
+      expect(cls).toContain('[&_svg]:shrink-0');
       expect(cls).toContain('text-13');
       expect(cls).toContain('font-medium');
       for (const banned of FORBIDDEN) {
@@ -69,6 +71,13 @@ describe('Button 样式合同', () => {
       }
     });
   }
+
+  it('显式传入 whitespace-normal 时覆盖默认单行约束（多行确认按钮等例外）', () => {
+    render(<Button className="h-auto min-h-9 whitespace-normal py-1.5">Long action</Button>);
+    const cls = classOf('Long action');
+    expect(cls).toContain('whitespace-normal');
+    expect(cls).not.toContain('whitespace-nowrap');
+  });
 
   it('尺寸为 28 / 32 / 36 三档', () => {
     render(

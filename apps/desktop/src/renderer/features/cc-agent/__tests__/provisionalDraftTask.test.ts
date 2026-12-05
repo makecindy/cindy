@@ -7,7 +7,7 @@ const mocks = vi.hoisted(() => ({
   purgeSession: vi.fn(),
   preview: vi.fn(),
   previewCleared: vi.fn(),
-  discard: vi.fn(async () => ({ discarded: true })),
+  discard: vi.fn(async (): Promise<{ discarded: boolean; remaining?: boolean }> => ({ discarded: true })),
   commit: vi.fn(async () => ({ committed: true })),
 }));
 
@@ -29,8 +29,10 @@ import { getProvisionalDraftProjectTaskId } from '../lib/provisionalDraftTaskId'
 import {
   canOpenProvisionalDraftTask,
   composerDocPlainText,
+  detachMismatchedProvisionalDraftForSend,
   discardProvisionalDraftTask,
   ensureProvisionalDraftTask,
+  prepareProvisionalDraftForSend,
   previewProvisionalDraftTitle,
   ProvisionalDraftTaskBusyError,
   provisionalDraftTaskId,
@@ -206,6 +208,146 @@ describe('provisional draft task', () => {
       ProvisionalDraftTaskBusyError,
     );
     expect(provisionalDraftTaskId()).toBe('draft-1');
+  });
+
+  // Unit regression: when send settings diverge from an open provisional task whose
+  // discard is blocked behind an in-flight prewarm lock, minting a fresh id and
+  // retiring the old task in the background must let takeProvisionalDraftTask return
+  // immediately instead of blocking navigation/create.
+  it('mints a fresh session id and retires a mismatched provisional task without blocking send', async () => {
+    await ensureProvisionalDraftTask(args());
+    let releaseDiscard!: (value: { discarded: boolean }) => void;
+    mocks.discard.mockImplementationOnce(
+      () => new Promise((resolve) => { releaseDiscard = resolve; }),
+    );
+    const sendArgs = args({ model: 'model-b' });
+    const freshId = detachMismatchedProvisionalDraftForSend(sendArgs, () => 'fresh-2');
+    expect(freshId).toBe('fresh-2');
+    // New draft tabs must not attach to the retiring provisional id.
+    expect(provisionalDraftTaskIdForCurrentOwner()).toBeNull();
+
+    // takeProvisionalDraftTask for the fresh id resolves immediately while discard is still pending.
+    await expect(takeProvisionalDraftTask({ ...sendArgs, id: freshId })).resolves.toBeNull();
+    expect(mocks.discard).toHaveBeenCalledExactlyOnceWith('draft-1');
+
+    releaseDiscard({ discarded: true });
+    await vi.waitFor(() => expect(mocks.removeLocal).toHaveBeenCalledWith('draft-1'));
+    expect(provisionalDraftTaskId()).toBeNull();
+  });
+
+  it('keeps the original id when writableDirs bind picker grants to the draft id', async () => {
+    await ensureProvisionalDraftTask(args());
+    const kept = detachMismatchedProvisionalDraftForSend(
+      args({ model: 'model-b', writableDirs: ['/out'] }),
+      () => 'fresh-2',
+    );
+    expect(kept).toBe('draft-1');
+    expect(mocks.discard).not.toHaveBeenCalled();
+  });
+
+  // Unit regression: when optimistic navigation claims a matching provisional task
+  // before commit finishes, provisionalDraftTaskId() must clear synchronously (so
+  // SessionView does not redirect back to /new and empty-draft cleanup does not
+  // delete the task on unmount) while retaining sidebar project placement.
+  it('claims a matching provisional task synchronously without losing project placement or re-exposing draft id', async () => {
+    let releaseCreate!: () => void;
+    mocks.create.mockImplementationOnce(
+      (body: { id: string }) =>
+        new Promise((resolve) => {
+          releaseCreate = () => resolve({ id: body.id, workingDir: '/repo' });
+        }),
+    );
+    const opening = ensureProvisionalDraftTask(args());
+    const preparedId = prepareProvisionalDraftForSend(args(), () => 'fresh-2');
+    expect(preparedId).toBe('draft-1');
+    expect(provisionalDraftTaskId()).toBeNull();
+    // Even when the in-flight create resolves and calls notify(), the claimed task
+    // stays hidden from provisionalDraftTaskId() and keeps its project placement.
+    await vi.waitFor(() => expect(mocks.create).toHaveBeenCalled());
+    releaseCreate();
+    await opening;
+    expect(provisionalDraftTaskId()).toBeNull();
+    expect(provisionalDraftTaskIdForCurrentOwner()).toBeNull();
+    expect(getProvisionalDraftProjectTaskId()).toBe('draft-1');
+
+    const taken = await takeProvisionalDraftTask(args());
+    expect(taken?.id).toBe('draft-1');
+    expect(mocks.commit).toHaveBeenCalledWith('draft-1');
+  });
+
+  // Unit regression: retiring an in-flight ensureProvisionalDraftTask mid-create must
+  // discard immediately without flashing in sidebar, never trap failed discards as an
+  // unreachable ghost, protect claimed tasks from stray discard/title-clear, and let
+  // worktree sends (disallowReuse) mint a fresh id without touching claimedId.
+  it('discards an in-flight mismatched create without sidebar flash and recovers cleanly on failed discard', async () => {
+    let releaseCreate!: () => void;
+    mocks.create.mockImplementationOnce(
+      (body: { id: string }) =>
+        new Promise((resolve) => {
+          releaseCreate = () => resolve({ id: body.id, workingDir: '/repo' });
+        }),
+    );
+    const opening = ensureProvisionalDraftTask(args({ model: 'model-a' }));
+    await vi.waitFor(() => expect(mocks.create).toHaveBeenCalledTimes(1));
+
+    const freshId = prepareProvisionalDraftForSend(args({ model: 'model-b' }), () => 'fresh-2');
+    expect(freshId).toBe('fresh-2');
+
+    releaseCreate();
+    await opening;
+    await vi.waitFor(() => expect(mocks.discard).toHaveBeenCalledWith('draft-1'));
+    expect(mocks.prependCreated).not.toHaveBeenCalled();
+    expect(provisionalDraftTaskId()).toBeNull();
+    expect(provisionalDraftTaskIdForCurrentOwner()).toBeNull();
+
+    // If discarding a retired task fails (remaining: true), it must remain recoverable
+    // by the next draft page rather than becoming an unreachable ghost.
+    await ensureProvisionalDraftTask(args({ id: 'draft-2', model: 'model-a' }));
+    mocks.discard.mockResolvedValueOnce({ discarded: false, remaining: true });
+    expect(prepareProvisionalDraftForSend(args({ id: 'draft-2', model: 'model-b' }), () => 'fresh-3')).toBe('fresh-3');
+    await vi.waitFor(() => expect(mocks.discard).toHaveBeenCalledWith('draft-2'));
+    await Promise.resolve();
+    expect(provisionalDraftTaskIdForCurrentOwner()).toBe('draft-2');
+  });
+
+  it('protects claimed provisional tasks from stray discards and never claims when disallowReuse is set', async () => {
+    await ensureProvisionalDraftTask(args());
+    // Worktree send (disallowReuse: true) must retire the non-worktree task and mint a fresh id
+    // without claiming the old id.
+    const worktreeId = prepareProvisionalDraftForSend(args(), () => 'wt-2', { disallowReuse: true });
+    expect(worktreeId).toBe('wt-2');
+    await vi.waitFor(() => expect(mocks.discard).toHaveBeenCalledWith('draft-1'));
+
+    // Claimed task resists stray discard & title clear, and cleans up claimedId if pending create fails.
+    await ensureProvisionalDraftTask(args({ id: 'draft-3' }));
+    previewProvisionalDraftTitle('draft title');
+    mocks.previewCleared.mockClear();
+    expect(prepareProvisionalDraftForSend(args({ id: 'draft-3' }), () => 'fresh-4')).toBe('draft-3');
+    await discardProvisionalDraftTask();
+    previewProvisionalDraftTitle(null);
+    expect(mocks.discard).not.toHaveBeenCalledWith('draft-3');
+    expect(mocks.previewCleared).not.toHaveBeenCalled();
+    const taken = await takeProvisionalDraftTask(args({ id: 'draft-3' }));
+    expect(taken?.id).toBe('draft-3');
+
+    // Failed pending create that was claimed must release project placement on takeProvisionalDraftTask.
+    let rejectCreate!: (err: Error) => void;
+    let createEnteredResolve!: () => void;
+    const createEntered = new Promise<void>((resolve) => { createEnteredResolve = resolve; });
+    mocks.create.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => {
+        rejectCreate = reject;
+        createEnteredResolve();
+      }),
+    );
+    const failedOpen = ensureProvisionalDraftTask(args({ id: 'draft-4' }));
+    expect(prepareProvisionalDraftForSend(args({ id: 'draft-4' }), () => 'fresh-5')).toBe('draft-4');
+    expect(getProvisionalDraftProjectTaskId()).toBe('draft-4');
+    await createEntered;
+    rejectCreate(new Error('create failed'));
+    await failedOpen;
+    await expect(takeProvisionalDraftTask(args({ id: 'draft-4' }))).resolves.toBeNull();
+    expect(getProvisionalDraftProjectTaskId()).toBeNull();
   });
 
   it('fails the send instead of handing over a task whose account changed while committing', async () => {

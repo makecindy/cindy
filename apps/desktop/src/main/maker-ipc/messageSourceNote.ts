@@ -9,6 +9,7 @@ import {
 } from '@cindy/maker-shared/message-source';
 import { isSyntheticTriggerText } from '@cindy/maker-shared/synthetic-trigger';
 import { readForwardedRequestSource } from '../../shared/forwardedRequest.js';
+import { buildSilentTurnWireNote } from './turnNotificationState.js';
 
 /**
  * 发给模型的 `[消息来源]` 说明(谁发的:任务 / 伙伴 / 插件 / 共享任务成员)。
@@ -63,12 +64,14 @@ function forwardedRequestClause(receipt: unknown): { text: string; speaksForUser
  */
 export function buildWireMessageSourceNote(
   fields: WireMessageSourceFields | undefined,
-  opts: { visibleText?: string; autoResume?: boolean; sendToSession?: {
+  opts: { visibleText?: string; autoResume?: boolean; silentTurn?: boolean; sendToSession?: {
     agentKind: 'claude-code' | 'codex' | 'pi';
     supportsRemote: boolean;
   } } = {},
 ): string | null {
-  if (!fields || opts.autoResume) return null;
+  if (opts.autoResume) return null;
+  const silentNote = opts.silentTurn === true ? buildSilentTurnWireNote(opts.sendToSession) : null;
+  if (!fields) return silentNote;
   const sender = messageSourceSenderFromMeta(fields);
   // A request to the group's Cindy already says it is the owner's own request (its receipt only
   // carries the owner's words for review); a second clause would repeat it.
@@ -76,14 +79,16 @@ export function buildWireMessageSourceNote(
     ? forwardedRequestClause(fields.autoReviewUserText) : null;
   // Peer inputs are hidden from the timeline, but their owner evidence must
   // still reach the model. Other synthetic triggers remain unannotated.
-  if (!clause && opts.visibleText !== undefined && isSyntheticTriggerText(opts.visibleText.trimStart()))
+  if (!clause && !silentNote && opts.visibleText !== undefined && isSyntheticTriggerText(opts.visibleText.trimStart()))
     return null;
   // A verified hand-off opens with who sent it, then the host's verification; never "not the user" first.
   const note = buildMessageSourceNote(sender, { speaksForUser: clause?.speaksForUser === true });
   const replyHint = buildMessageSourceReplyHint(sender, opts.sendToSession);
   const withClause = clause ? `${note ?? '[消息来源] '}${clause.text}` : note;
-  if (!replyHint) return withClause;
-  return `${withClause ?? '[消息来源] 本条消息'}\n${replyHint}`;
+  const parts = [withClause, replyHint, silentNote].filter((part): part is string => Boolean(part));
+  if (parts.length === 0) return null;
+  if (!withClause && replyHint && !silentNote) return `[消息来源] 本条消息\n${replyHint}`;
+  return parts.join('\n');
 }
 
 /** 宽容读取主机透传的设备来源(未知平台 / 缺 id 返回 undefined)。 */

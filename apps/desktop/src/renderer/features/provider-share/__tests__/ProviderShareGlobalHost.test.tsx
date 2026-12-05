@@ -143,7 +143,13 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => { cleanup(); resetProviderShareStoreForTests(); resetPluginEnginesStoreForTests(); vi.restoreAllMocks(); });
+afterEach(() => {
+  cleanup();
+  resetProviderShareStoreForTests();
+  resetPluginEnginesStoreForTests();
+  localProviderGroupsTesting.reset();
+  vi.restoreAllMocks();
+});
 
 function LocationProbe() {
   const location = useLocation();
@@ -209,12 +215,17 @@ describe('ProviderShareGlobalHost', () => {
   });
 
   it('queues pending requests found at startup and approves from the dialog', async () => {
+    const groups = Promise.withResolvers<Record<string, never>>();
+    vi.mocked(window.electronAPI.providerGroup.command).mockReturnValueOnce(groups.promise);
     renderHost();
     const dialog = await screen.findByTestId('provider-share-approve-dialog');
     expect(dialog.textContent).toContain('providerShare.approve.title');
     expect(screen.getByTestId('provider-share-pairing-code').textContent).toBe('4827');
 
-    fireEvent.click(screen.getByRole('button', { name: 'providerShare.approve.approve' }));
+    await act(async () => { groups.resolve({}); });
+    const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
+    expect(approve.disabled).toBe(false);
+    fireEvent.click(approve);
     await waitFor(() => expect(screen.queryByTestId('provider-share-approve-dialog')).toBeNull());
     expect(bus.command).toHaveBeenCalledWith({ action: 'approve', requestId: 'req-1' });
     const { toast } = await import('@/lib/toast');
@@ -318,7 +329,9 @@ describe('ProviderShareGlobalHost', () => {
     expect(dialog.textContent).toContain('Kai');
     expect(dialog.textContent).toContain('providerShare.approve.calloutRemote:');
     expect(dialog.textContent).not.toContain('providerShare.approve.callout:');
-    fireEvent.click(screen.getByRole('button', { name: 'providerShare.approve.approve' }));
+    const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
+    await waitFor(() => expect(approve.disabled).toBe(false));
+    fireEvent.click(approve);
     await waitFor(() => expect(screen.queryByTestId('provider-share-approve-dialog')).toBeNull());
     expect(groupCommand).toHaveBeenCalledWith({
       action: 'remote-manage',
@@ -420,6 +433,7 @@ describe('ProviderShareGlobalHost', () => {
     await screen.findByTestId('provider-share-approve-dialog');
     const approve = screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement;
     expect(approve.disabled).toBe(true);
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
     await act(async () => finish({ xd: groupConfig }));
     await waitFor(() => expect(approve.disabled).toBe(false));
     expect(screen.getByTestId('provider-share-approve-dialog').textContent).toContain('providerShare.approve.calloutGroup:');
@@ -440,6 +454,7 @@ describe('ProviderShareGlobalHost', () => {
     await waitFor(() => expect(approve.disabled).toBe(false));
     expect(screen.getByTestId('provider-share-approve-dialog').textContent).toContain('providerShare.approve.callout:');
     await act(async () => changed());
+    await waitFor(() => expect(finish).toBeTypeOf('function'));
     expect(approve.disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'providerShare.approve.reject' }) as HTMLButtonElement).disabled).toBe(false);
     fireEvent.click(approve);
@@ -457,10 +472,10 @@ describe('ProviderShareGlobalHost', () => {
     });
     renderHost();
     await screen.findByTestId('provider-share-approve-dialog');
-    await waitFor(() => expect(window.electronAPI.providerGroup.command).toHaveBeenCalled());
+    expect((await screen.findByRole('status')).textContent).toBe('providerGroup.section.loadFailed');
+    expect(window.electronAPI.providerGroup.command).toHaveBeenCalled();
     expect((screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement).disabled).toBe(true);
     expect((screen.getByRole('button', { name: 'providerShare.approve.reject' }) as HTMLButtonElement).disabled).toBe(false);
-    expect(screen.getByRole('status').textContent).toBe('providerGroup.section.loadFailed');
     groups.mockResolvedValue({ xd: groupConfig });
     await act(async () => changed());
     await waitFor(() => expect((screen.getByRole('button', { name: 'providerShare.approve.approve' }) as HTMLButtonElement).disabled).toBe(false));

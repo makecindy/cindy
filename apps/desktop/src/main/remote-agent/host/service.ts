@@ -27,6 +27,7 @@ import type { Maker } from '@cindy/maker-core';
 import { hostedStartOptions } from './hostedStartOptions.js';
 export { hostedStartOptions } from './hostedStartOptions.js';
 
+import { getDeviceId } from '../../authManager.js';
 import { createLogger } from '../../logger.js';
 import {
   captureDataOwnerBroadcastScope,
@@ -36,7 +37,7 @@ import {
 import { revokeProviderShareControllers, setRemoteAgentHandler } from '../../device-link/dispatch.desktop.js';
 import { getSelfDeviceId, remoteBackgroundInvoke } from '../../device-link/index.js';
 import { withProviderShareGuestAccessSnapshot, getProviderShareHostLoadedSnapshot, onProviderShareHostChanged, ownedProviderShareGuestAccess, ownedProviderShareGuestDenial, providerShareGuestAccess, verifyProviderShareMemberGeneration } from '../../device-link/providerShareHost.js';
-import { admitAgentNetProviderStandby, applyProviderShareDelegation, beginAgentNetStandbyTurn, clearProviderShareDelegations, delegatedProviderShareGuestAccess, delegatedProviderShareLeases, delegatedProviderShareModelAllowed, delegatedProviderShareReceiptAuthority, delegatedProviderShareSessionAllowed, delegatedProviderShareTaskAccess, invalidateProviderShareDelegation, releaseUnusedAgentNetStandby, revokeDelegatedProviderShareGuest } from '../../device-link/providerShareDelegatedAccess.js';
+import { admitAgentNetProviderStandby, applyProviderShareDelegation, beginAgentNetStandbyTurn, clearProviderShareDelegations, delegatedProviderShareGuestAccess, delegatedProviderShareLeases, delegatedProviderShareModelAllowed, delegatedProviderShareReceiptAuthority, delegatedProviderShareSessionAllowed, delegatedProviderShareTaskAccess, invalidateProviderShareDelegation, locallyProvenProviderShareDelegation, releaseUnusedAgentNetStandby, revokeDelegatedProviderShareGuest } from '../../device-link/providerShareDelegatedAccess.js';
 import { agentNetSharingRoute } from '../../device-link/agentNetSharing.js';
 import { hasHostedLinkedProviderShare } from '../../device-link/agentNetLinkedShares.js';
 import { isTemporaryProviderMetadataFailure } from '../../device-link/providerMetadataContinuity.js';
@@ -53,7 +54,8 @@ import { bindGroupFastPolicy, bindLocalHostedGroupFastPolicy, groupFastPolicyFor
 import { groupFastPolicyStore } from '../../provider-group/fastPolicyStore.js';
 import { captureProviderManagementScope } from '../../provider-group/managementScope.js';
 import { createSubscriptionFastPolicy } from '../../maker-host/subscription-fast-policy.js';
-import { SUBSCRIPTION_ACCOUNTS_CHANNEL, parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
+import { SUBSCRIPTION_ACCOUNTS_CHANNEL, isPluginEngineProviderIdShape, parseSubscriptionSessionAccountView } from '../../../shared/subscriptionAccounts.js';
+import { canSwitchHostedPluginEngineAccount } from '../../plugin-engine-accounts/runtime.js';
 import { canSwitchHostedSubscriptionAccount } from '../../subscription-accounts/runtime.js';
 import { hostSessionIdFor } from './sessionIdentity.js';
 import { getSessionProvider } from '../../maker-host/session-provider-store.js';
@@ -297,6 +299,7 @@ export function installRemoteAgentHost(options: {
   });
   stopDelegationChecks = startProviderShareDelegationRechecks({
     leases: delegatedProviderShareLeases,
+    minRetryAt: providerShareDelegationRetryAt,
     async check(first) {
       const cloud = delegatedProviderShareLeases().find(item => item.peer === first.peer && item.sessionId === first.sessionId)?.lease.availability;
       if (cloud) {
@@ -382,19 +385,15 @@ export function installRemoteAgentHost(options: {
     }
     return { identity, location, access, joinedAt };
   };
-  // Removing M from the new-task pool does not move its native history. The
-  // durable location can retain only this exact guest/task/provider on M;
-  // current share, model, device and server/M authorization remain separate.
+  // Pausing or removing a group member must immediately stop serving existing direct
+  // guest tasks (revoking active delegations and forcing handoff/block on next turn).
   const directTargetAllowed = (route: Pick<ProviderShareDirectReceiptRoute,
     'ownerScope' | 'ownerDeviceId' | 'shareId' | 'memberId' | 'guestDeviceId' | 'sessionId'
-    | 'providerId' | 'executorDeviceId' | 'executorProviderId' | 'memberKey'>): boolean => {
-    if (readProviderGroup(route.providerId)?.members.some((member) => member.kind === 'device'
+    | 'providerId' | 'executorDeviceId' | 'executorProviderId' | 'memberKey'>): boolean =>
+    readProviderGroup(route.providerId)?.members.some((member) => member.kind === 'device'
+      && !member.paused
       && member.key === route.memberKey && member.agentDeviceId === route.executorDeviceId
-      && member.providerId === route.executorProviderId)) return true;
-    const saved = usage.findDirectTaskLocation(route);
-    return !!saved && saved.providerId === route.providerId && saved.memberKey === route.memberKey
-      && saved.executorDeviceId === route.executorDeviceId && saved.executorProviderId === route.executorProviderId;
-  };
+      && member.providerId === route.executorProviderId) === true;
   const liveDirectTargetAllowed = (route: NonNullable<ReturnType<typeof directRoutes.get>>) =>
     directTargetAllowed({ ...route, ownerScope: providerShareOwnerKey(), ownerDeviceId: getSelfDeviceId() ?? '',
       providerId: route.groupProviderId, executorProviderId: route.providerId });
@@ -788,6 +787,7 @@ export function installRemoteAgentHost(options: {
     if (!getProviderShareHostLoadedSnapshot() && settings.remoteControlEnabled) return;
     reconcilingJournal = true;
     try {
+      await usage.preload?.();
       type JournalRoute = ReturnType<typeof usage.listActiveDirectReceiptRoutes>[number];
       const rows = usage.listActiveDirectReceiptRoutes(providerShareOwnerKey())
         .filter((route) => route.ownerDeviceId === self);
@@ -1077,6 +1077,7 @@ export function installRemoteAgentHost(options: {
   (directRouteSweep as { unref?: () => void }).unref?.();
   const runsRoot = path.join(options.userDataDir, 'remote-agent');
   host = createRemoteAgentHost({
+    runtimeSelectionDeviceId: getSelfDeviceId,
     nativeHistory: createNativeHistoryTransfer(path.join(options.userDataDir, 'native-history-transfers'), nativeHistoryStorage(options.userDataDir)),
     fastPolicy: receiveGroupFastPolicy,
     prepareImageEvent: (sessionId, event, upstream, retainForRecovery) => prepareGeneratedImageTransport(`remote:${sessionId}`, event, { upstream, retainForRecovery, invoke: remoteBackgroundInvoke }),
@@ -1173,7 +1174,7 @@ export function installRemoteAgentHost(options: {
             context,
           );
         }
-        return resolveSharedProviderId(views, allowed, kind, model, providerId);
+        return resolveSharedProviderId(views, allowed, kind, model, providerId, context);
       },
       isAllowed: (providerId, controller, model, sessionId) => {
         const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;
@@ -1258,13 +1259,20 @@ export function installRemoteAgentHost(options: {
           current.agentDeviceId === member.agentDeviceId
           && (current.kind === 'device' || providerGroupReshare.allows(member.agentDeviceId, reshareKey)));
     },
-    canSwitchLocalAccount: async ({ providerId, hostSessionId, model }) => {
+    canSwitchLocalAccount: async ({ providerId, hostSessionId, model, nativeSessionId }) => {
+      if (isPluginEngineProviderIdShape(providerId)) {
+        return canSwitchHostedPluginEngineAccount(providerId, hostSessionId, model, nativeSessionId);
+      }
       if (readProviderGroup(providerId)?.autoSwitch === false) return false;
       return await canSwitchHostedSubscriptionAccount(providerId, hostSessionId, model)
         && readProviderGroup(providerId)?.autoSwitch !== false;
     },
     groupContinuity: hasProviderGroupContinuityHandler,
     directGuestExecution: {
+      async prepareDelegatedOpen(controller, sessionId) {
+        if (!delegatedProviderShareGuestAccess(controller) || locallyProvenProviderShareDelegation(controller)) return;
+        await prepareShareAvailability(controller, { opportunistic: true, sessionId });
+      },
       acceptDelegated: acceptShareAvailability,
       async beginDelegatedTurn(controller, sessionId, executionId, complete) {
         await beginShareAvailabilityTurn(controller, sessionId, executionId, complete);
@@ -1315,6 +1323,7 @@ export function installRemoteAgentHost(options: {
         }
       },
       async allocate(controller, request) {
+        await usage.preload?.();
         const preparing = request.op === 'standby-prepare';
         const requestedExecutor = request.op === 'allocate' ? request.preferredExecutorDeviceId : undefined;
         // New tasks may select the legacy relay path. Pinned history must
@@ -1430,11 +1439,25 @@ export function installRemoteAgentHost(options: {
           && group?.members.some(member => member.kind === 'device' && !member.paused && member.agentDeviceId !== selectedDevice);
         if (location && (location.agentKind !== request.agentKind
           || (requestedExecutor && requestedExecutor !== location.executorDeviceId))) return unavailable('history');
+        const activeDeviceMember = (
+          candidateGroup: ReturnType<typeof readProviderGroup>,
+          deviceId: string,
+          providerId?: string,
+          memberKey?: string,
+        ) => candidateGroup?.members.some((member) => member.kind === 'device'
+          && !member.paused
+          && member.agentDeviceId === deviceId
+          && (providerId === undefined || member.providerId === providerId)
+          && (memberKey === undefined || member.key === memberKey)) === true;
+        // Pausing or removing a group member must immediately block reopening or renewing
+        // existing direct tasks on it so the guest hands off to another member (or stops).
+        if (location && !activeDeviceMember(group, location.executorDeviceId, location.executorProviderId, location.memberKey)) {
+          return unavailable('history');
+        }
         const preferred = location?.executorDeviceId ?? requestedExecutor;
         // A live G→M task cannot be renewed on a newly selected M: its run and
         // reliable link remain on the original executor, including after O restarts.
-        if (preferred && !location && !group?.members.some((member) => member.kind === 'device'
-          && member.agentDeviceId === preferred)) return unavailable('history');
+        if (preferred && !location && !activeDeviceMember(group, preferred)) return unavailable('history');
         if (preferred && readDeviceLinkSettings().revokedControllers.includes(preferred)) return unavailable('denied');
         const retained = old && old.expiresAt > Date.now() && old.groupProviderId === access.providerId
           && old.agentKind === request.agentKind && old.model === request.model
@@ -1537,11 +1560,11 @@ export function installRemoteAgentHost(options: {
               || current.joinedAt !== joinedAt
               || current.location?.generation !== generation
               || readDeviceLinkSettings().revokedControllers.includes(selected.agentDeviceId)
-              || live.providerId !== access.providerId || !remoteModelAccess.allowsDelegatedExecution(live.providerId, request.model, live.memberId)
-              || (!location && !currentGroup?.members.some((member) => member.kind === 'device'
-                && member.key === selected.memberKey && member.agentDeviceId === selected.agentDeviceId
-                && member.providerId === selected.providerId))) {
+              || live.providerId !== access.providerId || !remoteModelAccess.allowsDelegatedExecution(live.providerId, request.model, live.memberId)) {
               throw sharedTaskRecoveryError('authorization', 'denied');
+            }
+            if (!activeDeviceMember(currentGroup, selected.agentDeviceId, selected.providerId, selected.memberKey)) {
+              throw sharedTaskRecoveryError('allocation', 'history');
             }
           };
           const { invoke } = groupRelay.connect(selected.agentDeviceId);
@@ -1829,6 +1852,7 @@ export function installRemoteAgentHost(options: {
         route.lastStatusAt = Date.now();
       },
       async release(controller, request) {
+        await usage.preload?.();
         const peer = parseProviderSharePeer(controller);
         const ownerDeviceId = getSelfDeviceId();
         if (peer?.role !== 'guest' || !ownerDeviceId) return;
@@ -1932,8 +1956,7 @@ export function installRemoteAgentHost(options: {
           && ownedProviderShareGuestAccess(controller)?.providerId === current.groupProviderId
           && isRemoteProviderInvocationAllowed(current.groupProviderId)
           && remoteModelAccess.allowsDelegatedExecution(current.groupProviderId, current.model, current.memberId)
-          && readProviderGroup(current.groupProviderId)?.autoSwitch === true
-          && (current.kind === 'historical' || liveDirectTargetAllowed(current.route))) {
+          && readProviderGroup(current.groupProviderId)?.autoSwitch === true) {
           return Promise.resolve({ token: previous.token, generation: current.generation });
         }
         const lastAttempt = directSwitchAttempts.get(key) ?? 0;
@@ -1962,8 +1985,7 @@ export function installRemoteAgentHost(options: {
               const live = directRoutes.get(key);
               return live === target.route
                 && (request.generation === undefined || live.generation === request.generation)
-                && target.route.expiresAt > Date.now()
-                && liveDirectTargetAllowed(target.route);
+                && target.route.expiresAt > Date.now();
             }
             const nowTarget = resolveSwitchTarget();
             return nowTarget?.kind === 'historical'
@@ -1999,19 +2021,25 @@ export function installRemoteAgentHost(options: {
           // Historical (expired-lease) restores failed before opening on M, so
           // always move off M instead of probing M for a same-machine account swap.
           let canChangeAccount = false;
-          if (target.kind === 'live' && (target.providerId === 'openai' || target.providerId === 'anthropic')) {
+          if (target.kind === 'live' && liveDirectTargetAllowed(target.route)
+            && (target.providerId === 'openai' || target.providerId === 'anthropic')) {
             let timer: ReturnType<typeof setTimeout> | undefined;
             try {
               const reply = await Promise.race([
                 remoteBackgroundInvoke(target.executorDeviceId, SUBSCRIPTION_ACCOUNTS_CHANNEL, [{
                   action: 'session', providerId: target.providerId,
-                  sessionId: hostSessionIdFor(controller, request.sessionId), model: target.model,
+                   routeProviderId: target.providerId,
+                   sessionId: hostSessionIdFor(controller, request.sessionId), model: target.model,
                 }]),
                 new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), 2000); }),
               ]);
               const view = reply?.ok ? parseSubscriptionSessionAccountView(reply.result, target.providerId) : null;
-              canChangeAccount = view?.state === 'bound' && view.account.blocked === true
-                && view.account.switchAvailable === true;
+              canChangeAccount = view?.state === 'bound'
+                ? (view.account.blocked === true || view.account.paused === true)
+                  && view.account.switchAvailable === true
+                  && (!view.replacementProviderId || view.replacementProviderId === target.providerId)
+                : view?.state === 'unavailable' && view.routeProviderId === target.providerId
+                  && view.replacementProviderId === target.providerId;
             } catch { /* Old/unreachable M: keep the established machine-switch path. */ }
             finally { if (timer) clearTimeout(timer); }
           }
@@ -2023,7 +2051,9 @@ export function installRemoteAgentHost(options: {
           if (canChangeAccount) {
             if (!valid()) return {};
             if (next?.kind === 'member' && next.agentDeviceId === target.executorDeviceId) {
-              const token = host?.issueDirectGroupSwitchToken(controller, request.sessionId, exclude, true);
+              const token = target.kind === 'live' && next.providerId === target.providerId && liveDirectTargetAllowed(target.route)
+                ? host?.issueDirectGroupSwitchToken(controller, request.sessionId, exclude, true)
+                : undefined;
               if (token) {
                 directSwitchIssued.set(key, { generation: target.generation,
                   executorDeviceId: target.executorDeviceId, at: Date.now(), token, ownerScope: providerShareOwnerKey() });
@@ -2046,6 +2076,7 @@ export function installRemoteAgentHost(options: {
         return work;
       },
       async switched(controller, sessionId, token) {
+        await usage.preload?.();
         const key = JSON.stringify([controller, sessionId]);
         while (allocations.has(key)) await allocations.get(key);
         let finish!: () => void;
@@ -2138,7 +2169,8 @@ export function installRemoteAgentHost(options: {
   });
   const purgeMemberControllers = createProviderShareMemberPurger({
     userDataDir: options.userDataDir, usage, current,
-    ownerScope: providerShareOwnerKey, ownerDeviceId: getSelfDeviceId,
+    ownerScope: providerShareOwnerKey,
+    ownerDeviceId: () => getSelfDeviceId() ?? (getDeviceId() || null),
     isCurrent: () => host === current, hasAccess: (controller) => ownedProviderShareGuestAccess(controller) !== null,
   });
   stopFastPolicySync = startGroupFastPolicySync();

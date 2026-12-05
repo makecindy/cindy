@@ -25,7 +25,7 @@ export interface NavRailEntry {
   /** scheduler 注入的自动化提问;导航条用更短的刻度与手动提问区分。 */
   isAutomation?: boolean;
   /**
-   * 提问的单行预览。不是原文首行:user 消息可能带 composer 引用标记行
+   * 提问的预览（本人最多两行，其他来源一行）。不是原文首行:user 消息可能带 composer 引用标记行
    * (`> <!-- cindy-composer-quote -->`),直接截原文会把内部标记裸奔进
    * 预览卡(2026-07-28 验收实锤)。派生时先经 resolveUserDisplayText 取
    * 显示文本(hook / Orca 消息与气泡正文同源),再剥引用标记行,并优先取
@@ -73,6 +73,9 @@ export const NAV_RAIL_ACTIVE_FUDGE_PX = 40;
 
 /** 回答摘要的最大长度(预览卡 CSS 再做 3 行 clamp,这里只防超长字符串)。 */
 export const NAV_RAIL_EXCERPT_MAX_CHARS = 200;
+
+/** 本人提问的预览与刻度读屏文案使用同一长度预算。 */
+export const NAV_RAIL_PROMPT_MAX_CHARS = 160;
 
 /**
  * 空闲补页的目标提问数。导航条是"整段对话的地图",而老会话打开时只加载
@@ -197,7 +200,12 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
       // images/files 字段的附件名(store 入库时已把封装解到顶层,content 即
       // 可见正文,PR #830 review)。
       const orca = parseOrcaCommunicationContent(m.content);
-      let preview = promptPreviewLine(resolveUserDisplayText(m, orca));
+      const fromHookChannel = Boolean(m.hookSource) && isHookSchedulerOrigin(m.automationOrigin);
+      // 群请求 / 话题插话照聊天署名写发言人：队友点名 Cindy 时同样带 groupRequest
+      // （chatServer 只给主人原话加核实戳），渲染侧没有可靠的本人标记。
+      const isOwn = !orca && !m.sourcePlugin && !m.sharedAuthorName
+        && (!m.automationOrigin || fromHookChannel) && isOwnImSender(m.hookSource?.origin);
+      let preview = promptPreviewLine(resolveUserDisplayText(m, orca), isOwn);
       const attachmentNames = [
         ...(m.images ?? []).map((image) =>
           'originalName' in image ? image.originalName : undefined,
@@ -205,14 +213,10 @@ export function deriveNavRailEntries(messages: readonly ChatMessage[]): NavRailE
         ...(m.files ?? []).map((file) => file.name),
       ].filter((name): name is string => Boolean(name));
       if (!preview) preview = attachmentNames.join(' · ');
+      if (isOwn) preview = preview.slice(0, NAV_RAIL_PROMPT_MAX_CHARS);
       const attachmentCount = (m.images?.length ?? 0) + (m.files?.length ?? 0);
       closeAnswerTurn();
       if (preview || attachmentCount > 0) {
-        const fromHookChannel = Boolean(m.hookSource) && isHookSchedulerOrigin(m.automationOrigin);
-        // 群请求 / 话题插话照聊天署名写发言人：队友点名 Cindy 时同样带 groupRequest
-        // （chatServer 只给主人原话加核实戳），渲染侧没有可靠的本人标记。
-        const isOwn = !orca && !m.sourcePlugin && !m.sharedAuthorName
-          && (!m.automationOrigin || fromHookChannel) && isOwnImSender(m.hookSource?.origin);
         entries.push({
           id: m.clientId,
           preview,
@@ -263,11 +267,13 @@ function isSealedAssistantAnswer(message: ChatMessage): boolean {
  * 时(如只输入 `[1,2,3]`)会被误当成附件封装 / SDK content blocks,预览解空、
  * 真实提问丢刻度,出场门槛也被算小(PR #830 review)。
  */
-export function promptPreviewLine(visibleText: string): string {
+export function promptPreviewLine(visibleText: string, isOwn = false): string {
   const lines = stripChatQuoteMarkerLines(visibleText).split('\n');
-  const own = lines.find((line) => line.trim() && !line.trimStart().startsWith('>'));
+  const ownLines = lines.filter((line) => line.trim() && !line.trimStart().startsWith('>'));
+  const own = isOwn ? ownLines.join(' ') : ownLines[0];
   const anyLine = lines.find((line) => line.trim()) ?? '';
-  return (own ?? anyLine).replace(/^\s*>\s?/, '').trim();
+  const preview = (own || anyLine).replace(/^\s*>\s?/, '').trim();
+  return isOwn ? preview.replace(/\s+/g, ' ').slice(0, NAV_RAIL_PROMPT_MAX_CHARS) : preview;
 }
 
 /**
@@ -289,6 +295,23 @@ export function normalizeExcerpt(raw: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, NAV_RAIL_EXCERPT_MAX_CHARS);
+}
+
+/** 过滤时鼠标命中的刻度按完整列表的下标吸附；等距优先更早的提问。 */
+export function nearestOwnNavIndex(entries: readonly NavRailEntry[], index: number): number {
+  for (let distance = 0; distance < entries.length; distance++) {
+    if (entries[index - distance]?.isOwn) return index - distance;
+    if (entries[index + distance]?.isOwn) return index + distance;
+  }
+  return -1;
+}
+
+/** 阅读位置按本人轮次归属，和未过滤时的“上一轮”语义一致。 */
+export function previousOwnNavIndex(entries: readonly NavRailEntry[], index: number): number {
+  for (let i = index; i >= 0; i--) {
+    if (entries[i]?.isOwn) return i;
+  }
+  return -1;
 }
 
 /**

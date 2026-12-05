@@ -97,6 +97,11 @@
   border-block: 1px solid var(--border-default);
 }
 
+.plugin-detail-tab-panel > .plugin-detail-hero-facts {
+  margin-block-start: 0;
+  border-block-start: 0;
+}
+
 .plugin-detail-hero-fact {
   display: flex;
   flex: 1;
@@ -180,6 +185,14 @@
     grid-column: 1 / -1;
   }
 
+  .plugin-detail-hero-container:has(> [role="tablist"]) .plugin-detail-identity-controls {
+    grid-column: 2;
+  }
+
+  .plugin-detail-hero-container:has(> [role="tablist"]) .plugin-detail-identity-enable {
+    margin-inline-start: 0;
+  }
+
   .plugin-detail-identity-enable:has([role="switch"]) {
     flex-shrink: 0;
   }
@@ -190,6 +203,10 @@
 
   .plugin-detail-identity-enable > label:has([role="switch"]) > span {
     display: none;
+  }
+
+  .plugin-detail-hero-container:has(> [role="tablist"]) .plugin-detail-identity-enable > label:has([role="switch"]) > span {
+    display: inline;
   }
 }
 

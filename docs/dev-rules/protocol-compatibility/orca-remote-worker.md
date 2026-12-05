@@ -8,6 +8,17 @@
 完成回复走原有自动回报。旧端不声明能力时停止创建，不切换引擎或工作电脑。
 不新增 channel 或中转帧，自建中转无需升级。回归见 `orcaRemoteWorkers.test.ts`、`orcaRemoteWorkerHost.test.ts` 和 `orcaRemoteWorkerRuntime.test.ts`。
 
+## Worker 模型身份展示（2026-12-02）
+
+协同列表的任务投影可选增加普通模型来源 `session.providerId`、托管路由名
+`session.modelGroupRouteName` 与用于显示实际运行模型的 `modelIdentity`。不写回派活或权限。
+跨电脑 Worker 复用现有的 `maker:list-active` v2 轮询：仅同账号 Lead 在
+`orcaWorkerModelSessionIds` 指定自己已绑定的任务时，回包对应行可选附上
+`workerModelIdentity`，未启动运行时的已绑定任务作为 idle 行返回；旧端忽略可选请求字段，
+新 Lead 在缺少身份时回退引擎图标与既有模型名。被控端按传输来源、未释放的 Worker 绑定及
+既有任务可见性逐项核对，普通列表、共享任务访客、供应商分享不返回这些身份字段。
+不新增通道、轮询周期或 relay 帧；自建中转仍按原业务载荷透明转发。
+
 ## 云端 Cindy 作为运行设备
 
 桌面 Lead 使用现有版本 1 的 `caps`、`models`、`open`、`archive` 和 `release`。
@@ -182,6 +193,7 @@ B 上的 Worker 是一条普通任务，`sessions.orca_remote_lead`(migration 01
   `supportsModelGroup`，再次确认支持才把组 ID 随已有 `open` 请求交给运行设备。组 ID 由任务运行
   电脑解析，凭据停留在宿主进程。未提供组 ID 时沿用原创建路径。旧宿主和旧执行设备继续支持具体
   模型，选组后若发现设备降级则停在创建之前。沿用原有同账号授权、幂等 ID 和中转载荷外壳。
+  - **2026-12-02 补充**：`maker:orca:remote-worker:models` 回包追加可选只读字段 `customRoutes`、`mergedProviderRoutes` 与 `modelGroups`（仅含脱敏后的模型简称与自定义路由说明，不含供应商连接名、邮箱、账号 ID 或设备 ID），供 `list_available_models(execution_device_id)` 同层优先展示执行电脑的自定义路由；旧执行端省略这些字段时自动兼容退化，旧 Lead 忽略新增字段。Agent 侧 `create_worker` / `create_workers` 现已放开 `execution_device_id` + `model_group` 组合：Lead 在线上传递非 `acp` 占位 `agentKind` 以兼容既有 `open` 解析器，执行端在 `modelGroup` 不可解析且无具体模型时 fail-closed 返回 `PROVIDER_ROUTE_UNAVAILABLE`，并在调用方显式指定 `effort` / `fastMode` 时优先保留调用方设置。不新增 channel 或中转帧，自建中转无需升级。
 
 - **A 驱动 B 的其余通道**全部是已有同账号 channel：`maker:input:enqueue`(按 `clientId` 幂等，
   `durableDelivery`)、`maker:input:get-projection`(投递回执)、`maker:list-active`、`local-db:sessions:get`、

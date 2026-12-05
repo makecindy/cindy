@@ -76,6 +76,7 @@ it.each([
     protocol: 'qwen-audio-realtime',
     url: `${expected}?model=${selected.modelId}`,
     headers: { authorization: 'Bearer test-only-key' },
+    diagnostics: { provider: 'dashscope', requestedModel: selected.modelId, credentialSource: 'byok' },
   });
   expect(deps.readKey).toHaveBeenCalledWith('byok', 'codex');
   expect(JSON.stringify(realtimeModels(deps))).not.toContain('test-only-key');
@@ -225,6 +226,7 @@ it('offers GLM Flash only from ordinary China API discovery and binds the model 
   expect(resolveRealtimeConnection(deps, { ...selected, modelId: id })).toEqual({
     protocol: 'glm-realtime', url: 'wss://open.bigmodel.cn/api/paas/v4/realtime',
     headers: { authorization: 'Bearer test-only-key' },
+    diagnostics: { provider: 'zhipu', requestedModel: id, credentialSource: 'byok' },
   });
   expect(realtimeModels(fixture(base, { id }).deps)).toEqual([]);
   for (const wrong of ['https://proxy.example', 'https://open.bigmodel.cn/api/coding/paas/v4']) {
@@ -312,6 +314,7 @@ it('exposes the dedicated cindy/realtime and cindy/realtime-pro aliases without 
     protocol: 'openai-realtime',
     url: 'wss://gateway.test/v1/realtime?model=cindy%2Frealtime',
     headers: { authorization: 'Bearer gateway-realtime-key' },
+    diagnostics: { provider: 'xd', requestedModel: CINDY_REALTIME_MODEL_ID, credentialSource: 'gateway' },
   });
   expect(
     resolveRealtimeConnection(deps, {
@@ -323,6 +326,7 @@ it('exposes the dedicated cindy/realtime and cindy/realtime-pro aliases without 
     protocol: 'openai-realtime',
     url: 'wss://gateway.test/v1/realtime?model=cindy%2Frealtime-pro',
     headers: { authorization: 'Bearer gateway-realtime-key' },
+    diagnostics: { provider: 'xd', requestedModel: CINDY_REALTIME_PRO_MODEL_ID, credentialSource: 'gateway' },
   });
   expect(
     realtimeModels({ ...deps, disabled: (p, id) => p === 'xd' && id === CINDY_REALTIME_MODEL_ID }).map(m => m.id),
@@ -464,6 +468,7 @@ it.each([
     protocol: 'openai-realtime',
     url: expectedUrl,
     headers: { authorization: 'Bearer gateway-realtime-key' },
+    diagnostics: { provider: 'xd', requestedModel: 'gpt-realtime-mini', credentialSource: 'gateway' },
   });
   expect(credentials).toEqual({ baseUrl, apiKey: 'gateway-realtime-key' });
 });
@@ -489,4 +494,143 @@ it('normalizes and persists Cindy AI Gateway realtime preferences without an age
   settings = normalizeVoiceInputSettings(JSON.parse(JSON.stringify(settings)));
   expect(companionVoicePreference(settings, 'buddy').previousRealtimeSelection).toEqual(gatewaySelection);
   expect(companionVoicePreference(settings, 'buddy').realtimeSelection).toBeUndefined();
+});
+
+it('attaches live per-minute cost estimates from Gateway pricing snapshots onto realtime aliases', () => {
+  const { deps } = gatewayRealtimeFixture([]);
+  const withLivePricing = realtimeModels({
+    ...deps,
+    gatewayModels: [
+      {
+        id: CINDY_REALTIME_MODEL_ID,
+        mode: 'realtime',
+        currency: 'CNY',
+        inputCostPerAudioToken: 0.00007,
+        outputCostPerAudioToken: 0.00014,
+        inputCostPerToken: 0.0000042,
+        outputCostPerToken: 0.0000168,
+        cacheReadInputTokenCost: 0.00000042,
+      },
+      {
+        id: CINDY_REALTIME_PRO_MODEL_ID,
+        mode: 'realtime',
+        currency: 'CNY',
+        costDiscount: 0.5,
+        inputCostPerAudioToken: 0.000224,
+        outputCostPerAudioToken: 0.000448,
+        inputCostPerToken: 0.000028,
+        outputCostPerToken: 0.000168,
+        cacheReadInputTokenCost: 0.0000028,
+      },
+    ],
+  });
+  expect(withLivePricing.find((m) => m.id === CINDY_REALTIME_MODEL_ID)?.estimatedPerMinute).toEqual({
+    tier: 'standard',
+    currency: 'CNY',
+    min: 0.13,
+    max: 0.31,
+    rangeLabel: '¥0.13–¥0.31',
+    source: 'live',
+  });
+  expect(withLivePricing.find((m) => m.id === CINDY_REALTIME_PRO_MODEL_ID)?.estimatedPerMinute).toEqual({
+    tier: 'pro',
+    currency: 'CNY',
+    min: 0.23,
+    max: 0.54,
+    rangeLabel: '¥0.23–¥0.54',
+    source: 'live',
+  });
+});
+
+it('resolves BYOK Google Gemini Live models over official endpoints with x-goog-api-key and excludes translate models', () => {
+  const discovered = parseModelsListResponse(
+    {
+      models: [
+        {
+          name: 'models/gemini-4-live',
+          displayName: 'Gemini 4 Live',
+          supportedGenerationMethods: ['bidiGenerateContent'],
+          inputTokenLimit: 131072,
+          outputTokenLimit: 65536,
+        },
+        {
+          name: 'models/gemini-3.8-live',
+          displayName: 'Gemini 3.8 Live',
+          supportedGenerationMethods: ['bidiGenerateContent'],
+          inputTokenLimit: 131072,
+          outputTokenLimit: 65536,
+        },
+        {
+          name: 'models/gemini-4-live-translate',
+          displayName: 'Gemini 4 Live Translate',
+          supportedGenerationMethods: ['bidiGenerateContent'],
+        },
+        {
+          name: 'models/gemini-4-neon',
+          displayName: 'Gemini 4 Neon',
+          supportedGenerationMethods: ['generateContent'],
+        },
+      ],
+    },
+    'https://generativelanguage.googleapis.com/v1beta/models',
+  )!;
+  const runtimeModels = mergeDiscoveredRuntimeModels([], discovered);
+  const provider = buildUserProvider({
+    id: 'google-byok',
+    name: 'Google Gemini API',
+    auth: { method: 'apiKey' },
+    runtimes: {
+      codex: {
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
+        wireProtocol: 'openai-chat',
+        catalogPresetId: 'google-gemini-api',
+        models: runtimeModels,
+      },
+      pi: {
+        baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+        wireProtocol: 'google-generative-ai',
+        catalogPresetId: 'google-gemini-api',
+        models: runtimeModels,
+      },
+    },
+  });
+  const deps = {
+    catalog: { ...BUNDLED_CATALOG, providers: [provider] },
+    gatewayAllowed: false,
+    gatewayConnection: () => ({ baseUrl: '', apiKey: '' }),
+    readKey: () => 'google-byok-secret',
+    disabled: () => false,
+  };
+  const models = realtimeModels(deps);
+  expect(models.map((m) => [m.id, m.agent, m.protocol, m.protocolLocked])).toEqual([
+    ['gemini-4-live', 'codex', 'gemini-live', true],
+    ['gemini-4-live', 'pi', 'gemini-live', true],
+    ['gemini-3.8-live', 'codex', 'gemini-live', true],
+    ['gemini-3.8-live', 'pi', 'gemini-live', true],
+  ]);
+  expect(models[0].systemVoices?.map((v) => v.id)).toContain('Puck');
+
+  const conn = resolveRealtimeConnection(deps, {
+    providerId: 'google-byok',
+    agent: 'codex',
+    modelId: 'gemini-4-live',
+    protocol: 'gemini-live',
+  });
+  expect(conn).toEqual({
+    url: 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent',
+    headers: { 'x-goog-api-key': 'google-byok-secret' },
+    protocol: 'gemini-live',
+    diagnostics: { provider: 'google', requestedModel: 'custom', credentialSource: 'byok' },
+  });
+  expect(conn.headers).not.toHaveProperty('authorization');
+
+  expect(isRealtimeModel({ id: 'gemini-4-live' })).toBe(true);
+  expect(isRealtimeModel({ id: 'gemini-3.8-live' })).toBe(true);
+  expect(isRealtimeModel({ id: 'gemini-4-live-translate', mode: 'realtime' })).toBe(false);
+  expect(isRealtimeModel({ id: 'gemini-3.5-transcribe-live', mode: 'realtime' })).toBe(false);
+  expect(
+    realtimeReferenceModels('https://generativelanguage.googleapis.com/v1beta/openai').map(
+      (m) => m.id,
+    ),
+  ).toEqual(['gemini-4-live', 'gemini-3.8-live']);
 });

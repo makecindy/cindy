@@ -220,6 +220,21 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('full Skill Hub bound to the selected computer', () => {
+  // #15444, unit: a remote read error already has a computer-scoped notice.
+  // A shared Local-tab view must not add a misleading local-device scan failure.
+  it('keeps remote read failures in the remote notice without a local scan error', async () => {
+    const original = mocks.invoke.getMockImplementation()!;
+    mocks.invoke.mockImplementation(async (device, channel, args) => {
+      if (args[0].actionId === 'management:snapshot') throw new Error('remote unavailable');
+      return original(device, channel, args);
+    });
+    render(page());
+    fireEvent.click(screen.getByRole('radio', { name: 'skillhub.home.local' }));
+    await screen.findByText('skillhub.remote.readFailed');
+    expect(screen.queryByText('skillhub.home.scanFailed')).toBeNull();
+    expect(mocks.localScan).not.toHaveBeenCalled();
+  });
+
   it('shows original market cards/categories and target installed state together', async () => {
     render(page());
     await screen.findByText('Public skill');

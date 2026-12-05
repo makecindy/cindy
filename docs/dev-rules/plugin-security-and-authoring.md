@@ -216,7 +216,7 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   提供对应的设置开关；能力表如实报告 `pdf: false`、`rawProtocol: false`，需要时告知用户可
   改用专用浏览器，由用户决定。大文件上传走分块，不依赖调试接口。新增权限不得改变 Chrome 的
   安装提示（`<all_urls>` 可加，`tabGroups` 只能做可选权限）。Agent 操作的页面显示红光边框与「Cindy 正在自动操作此页面」
-  标签，保持到最后一次动作后约 20 秒。新增 id 或新增 `pageControl` 视为权限变多，删减视为收权。
+  标签，保持到最后一次动作后约 20 秒；带任务归属时标签提供「查看任务」链接，点击可跳回 Cindy 中正在操作该页的任务。新增 id 或新增 `pageControl` 视为权限变多，删减视为收权。
 - 无配置的布尔能力只接受字面量 `true`：`notify`、`badge`、`confirm`、`form`、`fs`、`library`、
   `sessionContext`、`pick`、`workspace`。不用就省略，写 `false` 是无效清单。
 - `card: {}` 与 `agent: {}` 分别表示基础卡片能力和由真实用户点击触发 Agent 回合；
@@ -255,7 +255,7 @@ Library 请求同时绑定迁移代次和安装批准，根解析、排队及开
   普通定时任务读改不受影响，使用脚本仍需已批准的 `node` 能力；Agent 的工具分类与权限档保持原行为。
   调用方显式为插件实例与请求时 owner 快照，不绑定任务；整体安装批准授予的已声明能力直接进入共享 Host 处理器，不套用 Agent MCP Full/Auto/Ask 逐次策略，不自动弹原生框或插件权限卡，也不另加逐次许可或固定拒绝。真实 Agent 执行继续走自己的既有权限机制。
   每次调用及现有写入、返回和投递边界仍复核账号、安装目录与批准版本、启用状态、声明组和整体安装批准；保留 Host 业务准入，停用、卸载、批准失效与账号变化继续拒绝。
-  每次批准查询均重新读取和验证 receipt，不使用授权缓存或同步段去重。
+  批准事实每次现读盘校验 receipt（优先走单实例轻量目标读），禁止跨调用授权缓存、mtime 缓存或脱离当次调用的授权复用；跨 `await`、写入／变更执行点、返回及延迟投递边界必须重新读盘 fail-closed，同一同步段内（无 `await` 交错）允许复用刚读取并验明的批准事实，避免同段重复读盘（落实 [`host-capabilities-plan.md`](../host-capabilities-plan.md) Phase 2 ③）。
   需要目标任务的工具要求插件显式指定目标。插件用 `history` 读取标签、用 `control` 写入标签，省略必填的 `session_ids` 返回 `INVALID_ARGS`；按任务读取或修改标签时沿用 Agent 的伙伴任务过滤，标签删除确认绑定插件实例标识与账号快照。
   项目管理和应用默认模型以当前账号作用域执行。任务移动和批量改名使用显式 ID 并复用既有写入守卫。
   `set_current_session_title`、`create_task_worktree`、`get_shared_task_state` 和 `create_shared_task_invitation` 仅作用于调用任务，插件调用返回 `UNSUPPORTED_CAPABILITY`。
@@ -572,10 +572,12 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
   调用 `ghost_market_install` 安装选定的缺失插件，用户在「迁移助理」中选择并确认的
   市场插件（[新电脑设置](../product-rules/new-device-setup-migration.md)），或服务端为当前
   owner 下发 `defaultInstall`。安装成功默认启用。
-- **后台更新不降级**：市场按客户端兼容性筛选出的 `currentRelease` 可能比已装版本旧，
-  release ID 不同不代表版本更高。普通市场更新、自定义来源更新、默认下发接管和种子交还
-  商店时，按实际已装 manifest 的 SemVer 比较；候选更旧则保留当前安装与账本，不下载覆盖。
-  同版本修复和显式安装沿用既有流程；非 SemVer 历史版本保留原有判法，不猜测大小。
+- **市场更新不降级**：市场按客户端兼容性筛选或线上回退返回的 `currentRelease` 可能比已装版本旧，
+  release ID 不同不代表版本更高。官方市场与自定义来源的状态投影、批量更新、已批准实例的同源显式更新、
+  后台自动更新、默认下发接管和种子交还商店时，按实际已装 manifest 的 SemVer 比较；候选更旧则投影为
+  `installed`（不展示更新提示、不进入「全部更新」），并保留当前安装与账本、拒绝同源覆盖降级。
+  显式换源替换（`conflict`／自定义来源 `sourceSwitch`）、未批准回执恢复、同版本修复与非 SemVer
+  历史版本沿用既有流程，不猜测大小。
   实现与回归见 `main/plugin-market/service.ts`、`__tests__/service.test.ts` 与
   `__tests__/service-custom-sources.test.ts`（均在 `apps/desktop/src/` 下）。
 - **安装／更新确认**（`shared/ghostInstallConsent.ts` 判据，`main/cindy-brain/ghostInstallConsent.ts`
@@ -679,6 +681,14 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
 - 自动对账在 owner 稳定后的启动／登录切换、应用回前台、系统唤醒和 30 分钟周期触发。
   不新增持久化任务队列或“是否自动更新”设置；卸载写下的 opt-out 继续阻止默认安装复活，
   直到用户再次显式从市场安装。
+  后台先对账官方目录与已有缓存，再刷新距上次成功同步至少 30 分钟的自定义 Git 来源，
+  成功后只重新发现自定义来源并沿原安装策略对账，不再重复请求官方目录。普通页面快照不拉取 Git；
+  本地文件夹继续直接发现。
+  Git 刷新失败保留旧缓存，按 owner、来源及添加批次在进程内从 30 分钟起退避、最长 6 小时；
+  手动刷新不受退避影响，成功后清除该添加批次的失败预算；来源删除立即清理预算，
+  每轮后台刷新仅保留当前 owner/generation 的现存来源记录。真正的 Git 拉取在已有缓存对账之后
+  异步执行，认证初始化不等待它完成；后台异常被捕获记录，仍保留周期重试。
+  刷新复用来源锁与版本目录事务，慢仓库期间其它来源操作仍可能排队。
 - 当前组织的历史市场安装即使已指向当前 release，也须恢复遗漏的来源证明：有效批准与
   原始 manifest 仍匹配更新路由，且已完成旧迁移但缺包 SHA，或 `legacy-adopted` 记录与
   批准包 SHA 一致时，通过同一市场更新事务重新下载、校验并原位落位。仅补来源字段不能
@@ -974,6 +984,8 @@ owner、电子脑和安装批准代次。不新增权限组或批准记录，不
   - 快问快答（`cindy.text.oneshot`）不创建任务、没有 Agent 工具；沿用其统一轻量模型通道。
     模型依次取插件详情的「模型」字段（与插件新建任务共用、钉死不回落）、身份卡
     `oneshotModel` 声明、系统辅助模型链；每单现读，辅助模型改动后跟随默认的插件自动跟随。
+    用户钉选和解析成功的身份卡模型也复用辅助模型的[最少思考策略](../../apps/desktop/src/main/utility-model/utilityReasoningPlan.ts)：
+    支持思考的 Messages 模型首次请求尝试关闭思考；若参数被拒，优先尝试最低档，不更换供应商或模型。
   - `agent.run` 承接已有用户任务的继续／新建／分叉，保留原任务的交互与权限语义；
     真实点击票／后台关联授权不因共用模型校验而扩大。
   - `cindy.tasks` 创建并管理插件自己的普通任务，有独立的 tasks 声明、批准与持久回执；
@@ -1197,6 +1209,11 @@ UTF-8 字节计量；历史市场 release 入口 `validateStoredGhostManifest` �
   Approve 才能合并，**不看 diff 大小，也不因为「是 bugfix／纯技术改动」就放过**——#1080
   正是以 `fix` 身份、按纯技术改动被放过的。这条与本节前面的义务是一套：门只保证「有人
   看过存量影响」，看什么按上面逐条对。纯粹改插件面板视觉、纯文案／locale 不算基座。
+  **适用范围**：本节的白名单放行门与把关人确认**仅约束合入上游官方仓 `makecindy/cindy` 的 PR**，
+  不约束个人或下游 fork 仓库（目标仓库不是 `makecindy/cindy`）的自有分支合并或原样同步上游
+  已合并提交。fork 仓库是否需要审批、由谁合并，以该 fork 自身的分支保护与维护者指令为准；
+  Agent 不得以本节上游审批条款拒绝合并 fork 的上游同步 PR 或对抗 fork 维护者的明确合并授权。
+  当 fork 改动最终向 `makecindy/cindy` 提交 PR 合并时，再按本节走主仓白名单放行门。
 - **历史教训（本节的由来）**：2026-07-31 合入的批准 receipt 改造
   （`ghostInstallReceipt.ts`）把"无 receipt = 不构成运行授权"一次性作用到全部存量安装，
   只给随包内置插件留了自动补批准的路，市场与本地安装没有 backfill 路径，结果升级后用户
@@ -1539,6 +1556,7 @@ topic 路由；产品层多端语义见
    同步 `FORGE_GUIDE` 并在 PR 说明；漏同步 = P1。
 8. 第 7 节的已知缺口是否被触及？触及是否一并修复或留了正式跟踪？
 9. 新增 IPC／推送是否需要远程／手机版？需要就登记 device-link 白名单与 topic 路由。
+10. **宿主能力五问准入闸（见[`host-capabilities-plan.md`](../host-capabilities-plan.md)）**：大方向是宿主能力逐步放开（最终目标为所有界面都可通过插件修改、所有信息都可通过插件获取），但所有新增／扩展宿主能力必须过五问——① 通用不变量是否收回宿主、业务特化是否留在插件；② 是否归位到 Tier 0（零权事实）／Tier 1（绑定在途 `callId` 或 `card-action` 的当前任务窄作用域）／Tier 2（全账号自主）而非往 `session_context` 临时塞补丁或超范围索权；③ 是否复用主干通道与 `@cindy/plugin-protocol` 正本、未新增平行 `*Slot.ts` 或领域专属 `data-ghost-*`；④ Desktop、Node Host（`apps/host`）、Mobile／远程行为是否明确并接入 `cindy.host.capabilities()`；⑤ 是否满足存量无感升级并同步协议与作者手册。
 
 最小验证入口：
 

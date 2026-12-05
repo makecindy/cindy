@@ -12,8 +12,10 @@ custom environment or commercial support is not guaranteed.
 
 - Installation, dependencies, and development setup: read
   [README.md](README.md) and [CONTRIBUTING.en.md](CONTRIBUTING.en.md).
-- Security vulnerabilities, credentials, or exploitable details: follow
-  [SECURITY.en.md](SECURITY.en.md) and report privately.
+- Unpublicized high-impact security vulnerabilities, real credentials, or
+  directly exploitable details: follow [SECURITY.en.md](SECURITY.en.md) and
+  report privately (ordinary bugs, local races, and routine hardening go to
+  public issues or pull requests).
 - Ordinary bugs: open a GitHub issue with the version, platform, reproduction
   steps, and redacted logs.
 - Feature requests: use the feature request template and describe the use case
