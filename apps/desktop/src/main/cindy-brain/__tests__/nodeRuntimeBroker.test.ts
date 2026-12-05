@@ -11,7 +11,7 @@ import path from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { AgentStartupCleanupPendingError, AgentStartupStoppedError, createConsoleLogger } from '@cindy/maker-core';
 
 import { adaptPluginNodeProcess, mergeMissingEnv, pluginNodeEnvironment } from '../nodeRuntimeProcessAdapter';
@@ -4111,7 +4111,7 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
 
   // Review F, unit: the pending startup must report host revocation, not a child crash;
   // an otherwise identical ordinary crash keeps its existing startup failure.
-  it.each(['enterprise revocation', 'enterprise crash', 'ordinary crash'] as const)(
+  it.each(['enterprise revocation', 'enterprise update', 'enterprise crash', 'ordinary crash'] as const)(
     'keeps the startup classification for %s', async (scenario) => {
       const revoked = scenario === 'enterprise revocation';
       const enterprise = scenario !== 'ordinary crash';
@@ -4124,12 +4124,17 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
         } } : undefined).catch((error: unknown) => error);
         expect(spawned).toHaveLength(1);
         if (revoked) await broker.stopAndWait('node-ghost');
+        else if (scenario === 'enterprise update') await broker.stopAndWait('node-ghost', 'plugin-update');
         else spawned[0]!.proc.emit('exit', 1, null);
         const error = await starting;
         expect(error).toBeInstanceOf(AgentStartupStoppedError);
         if (revoked) {
           expect((error as Error).message).toBe(ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE);
+          expect(error).toMatchObject({ cause: { info: { hostStopReason: 'enterprise-model-relay-revoked' } } });
           expect(retire).toHaveBeenCalled();
+        } else if (scenario === 'enterprise update') {
+          expect(error).toMatchObject({ message: ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE });
+          expect((error as AgentStartupStoppedError).cause).not.toHaveProperty('info');
         } else {
           expect((error as Error).message).toContain('exited before it was ready');
         }

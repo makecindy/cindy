@@ -1,3 +1,4 @@
+import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON } from '@cindy/maker-shared/error-redaction';
 import type { SessionSendResult } from '@cindy/maker-core';
 import {
   assertSendDispatched,
@@ -14,6 +15,7 @@ export const HOST_SEND_FAILURE_CODES = [
   'WORKDIR_MISSING',
   'LAZY_CREATE_FAILED',
   'REHYDRATE_FAILED',
+  ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON,
   'SESSION_NOT_FOUND',
   'HOST_NOT_READY',
   'SESSION_RUNNING',

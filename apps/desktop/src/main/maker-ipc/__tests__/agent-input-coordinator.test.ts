@@ -35,7 +35,7 @@ import { authorizeGroupTool, registerGroupToolAuthority } from '../botGroupToolA
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { ScriptTarget, transpileModule } from 'typescript';
-import { AgentStartupStoppedError, ASYNC_QUESTION_ANSWER, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, appendAutoReviewUserIntent } from '@cindy/maker-core';
+import { AcpConnectionClosedError, AgentStartupCleanupPendingError, AgentStartupStoppedError, ASYNC_QUESTION_ANSWER, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT, appendAutoReviewUserIntent } from '@cindy/maker-core';
 import { REPLY_QUOTE_SOURCE_CONTENT } from '../chatReplyQuoteNote';
 import { AUTO_REVIEW_DELEGATED_CONTINUATION, restoreAutoReviewUserIntent, type AutoReviewHistoryMessage } from '../autoReviewUserIntent.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -54,6 +54,7 @@ import { createInterruptedTurnAutoResumeHooks } from '../interruptedTurnAutoResu
 import { ProviderGroupUsageLimitError, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { Session, SUPERSEDE_ASYNC_QUESTIONS } from '@cindy/maker-core';
 import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
+import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON, ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { classifyNetworkRecoveryReason } from '../networkRecoveryAutoResume.js';
 import { createSessionBindingLifecycle, createSessionCloseTeardown } from '../sessionBindingLifecycle.js';
 import { captureProductTurnFailureOwner, createDeferredProductTurnFailureGate } from '../productTurnFailureOwner.js';
@@ -2777,6 +2778,7 @@ it.each(['success', 'stop', 'clear'] as const)('ordinary permission admission pr
 
 function createHarness(opts?: {
   now?: () => number;
+  onNetworkRecoverableError?: AgentInputCoordinatorDeps['onNetworkRecoverableError'];
   workerInputs?: WeakSet<object>;
   isScheduledQuotaInput?: (item: AgentInputQueuedMessage) => boolean;
   canRestoreOrcaReport?: AgentInputCoordinatorDeps['canRestoreOrcaReport'];
@@ -2938,6 +2940,7 @@ function createHarness(opts?: {
   const rewindPersistedUserMessageAfterClear = vi.fn(async (_sessionId: string, _clientId: string) => {});
   const coordinator = new AgentInputCoordinator({
     now: opts?.now,
+    onNetworkRecoverableError: opts?.onNetworkRecoverableError,
     workerInputs: opts?.workerInputs,
     sendToSessionHint: opts?.sendToSessionHint,
     rewindPersistedUserMessageAfterClear,
@@ -17081,15 +17084,19 @@ describe('AgentInputCoordinator replaceQueuedMessage(Orca lead 排队消息修�
 // turn-error tests never enter the cold, unpersisted queue-head failure boundary.
 describe('Bot subscription startup admission', () => {
   function startupHarness(bot = true, opaque = false, rehydrate = false, quota = false,
-    routed?: { failure: string | Error; failingSources?: number }) {
+    routed?: { failure: string | Error; failingSources?: number; enterprise?: boolean }) {
     const scheduledQuotaInputs = new WeakSet<object>();
     const modelGroupOpts = new WeakSet<object>();
-    const h = createHarness({ isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts) });
+    const networkRecovery = vi.fn();
+    const h = createHarness({
+      isScheduledQuotaInput: item => scheduledQuotaInputs.has(item.createOpts), onNetworkRecoverableError: networkRecovery,
+    });
+    if (routed?.enterprise) h.setAgentKind('acp');
     const attemptCurrent = vi.spyOn(h.coordinator, 'isAutoResumeAttemptCurrent');
     const sid = 'startup-admission';
     let backup = false;
     const session: MakerSendTransactionSession = {
-      id: sid, instanceId: 'backup-runtime', agentKind: quota ? 'claude-code' : 'codex', workDir: '/repo', remoteHostId: null,
+      id: sid, instanceId: 'backup-runtime', agentKind: routed?.enterprise ? 'acp' : quota ? 'claude-code' : 'codex', workDir: '/repo', remoteHostId: null,
       stablePermissionModeState: { mode: 'ask', generation: 0 },
       stablePlanModeState: { enabled: true, generation: 0 },
       isTurnRunning: () => false,
@@ -17167,17 +17174,57 @@ describe('Bot subscription startup admission', () => {
     h.isResumableTurnErrorCandidate.mockImplementation(hooks.canRecoverTurn);
     h.onResumableTurnError.mockImplementation(hooks.onResumableTurnError);
     const item = makeItem('original', 'original task', { createOpts: {
-      agentKind: 'claude-code', model: 'claude-opus-5-5', workingDir: '/repo', planMode: true,
+      agentKind: routed?.enterprise ? 'acp' : 'claude-code', model: 'claude-opus-5-5', workingDir: '/repo', planMode: true,
     } });
     if (bot) botFallbackInputs.add(item.createOpts);
-    if (routed) modelGroupOpts.add(item.createOpts);
+    if (routed && !routed.enterprise) modelGroupOpts.add(item.createOpts);
     if (quota) {
       item.origin = { kind: 'scheduler', scheduleId: 'daily', scheduleName: 'Daily', runId: 'daily-run' };
       scheduledQuotaInputs.add(item.createOpts);
     }
-    return { ...h, sid, item, bootstrap, session, fallback, book, failure, attemptCurrent,
+    return { ...h, sid, item, bootstrap, session, fallback, book, failure, attemptCurrent, networkRecovery,
       setAvailable: () => { backup = true; } };
   }
+
+  // Unit: production send transaction + queue coordinator, bootstrap is the only
+  // startup failure injection. A revoked grant is a terminal error before the
+  // provider sees input; the ordinary bootstrap errors remain recoverable offline.
+  it.each([false, true])('publishes terminal enterprise startup revocation (rehydrate=%s)', async rehydrate => {
+    const cause = new AcpConnectionClosedError({ reason: 'closed-by-client', hostStopReason: 'enterprise-model-relay-revoked' });
+    const failure = rehydrate ? new AgentStartupCleanupPendingError(cause.message, { cause, whenStopped: Promise.resolve() })
+      : new AgentStartupStoppedError(cause);
+    const h = startupHarness(false, false, rehydrate, false, { failure, enterprise: true });
+    h.coordinator.enqueue(h.sid, h.item);
+    await flush();
+    const outcome = await h.sendToAgent.mock.results[0].value;
+    await flush();
+    expect(h.coordinator.getProjection(h.sid)).toMatchObject({
+      error: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE, errorReason: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON,
+      errorRetryText: null, networkRecoveryWait: null,
+    });
+    expect(outcome).toMatchObject({ accepted: false, code: ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON });
+    expect(h.networkRecovery).not.toHaveBeenCalled();
+    expect(h.session.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['first grant absent', new Error('This plugin engine has not been approved to use enterprise models.')],
+    ['natural exit', new AcpConnectionClosedError({ reason: 'peer-exited' })],
+    ['ordinary startup failure with identical text', new Error(ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE)],
+    ['plugin update first', new Error(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, {
+      cause: new AcpConnectionClosedError({ reason: 'closed-by-client', hostStopReason: 'enterprise-model-relay-revoked' }),
+    })],
+  ])('preserves ordinary enterprise startup failure for %s', async (_label, cause) => {
+    const h = startupHarness(false, false, false, false, { failure: new AgentStartupStoppedError(cause), enterprise: true });
+    h.coordinator.enqueue(h.sid, h.item);
+    await flush();
+    const outcome = await h.sendToAgent.mock.results[0].value;
+    await flush();
+    expect(outcome).toMatchObject({ code: 'LAZY_CREATE_FAILED' });
+    expect(h.coordinator.getProjection(h.sid).errorReason).toBeUndefined();
+    expect(h.coordinator.getProjection(h.sid).errorRetryText).toBe(h.item.text);
+    expect(h.networkRecovery).toHaveBeenCalledOnce();
+  });
 
   // Unit regression: #11082's proven-stopped startup receipt bypassed the quota
   // terminal path. Existing tests covered only running remote Schedule errors.

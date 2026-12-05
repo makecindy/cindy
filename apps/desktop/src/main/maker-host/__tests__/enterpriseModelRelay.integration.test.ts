@@ -5,7 +5,7 @@
 // Tier: integration, real loopback socket and controllable upstream transport.
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import type { AgentEvent, Logger } from '@cindy/maker-core';
+import { AcpConnectionClosedError, AgentStartupStoppedError, type AgentEvent, type Logger } from '@cindy/maker-core';
 import { modelGroupFailureScope } from '../../maker-ipc/botCandidateRecovery.js';
 import { isInterruptedTurnError } from '../../maker-ipc/interruptedTurnAutoResume.js';
 import { classifyNetworkRecoveryReason } from '../../maker-ipc/networkRecoveryAutoResume.js';
@@ -19,7 +19,7 @@ type Handle = Awaited<ReturnType<typeof openEnterpriseModelRelay>>;
 const model = 'example/chat';
 const upstreamKey = 'invalid-fixture-key';
 
-function fixture(outboundFetch: Ports['outboundFetch']) {
+function fixture(outboundFetch: Ports['outboundFetch'], revokeAtListen = false) {
   const state = { current: true, upstreamReady: true, changed: () => {} };
   const recordUsage = vi.fn();
   const open = () => openEnterpriseModelRelay({
@@ -28,7 +28,7 @@ function fixture(outboundFetch: Ports['outboundFetch']) {
     resolveUpstream: () => state.upstreamReady ? { url: 'https://example.invalid/v1/messages', key: upstreamKey } : null,
     outboundFetch,
     beginUsage: () => recordUsage,
-    watchAuthority: fn => { state.changed = fn; return () => { state.changed = () => {}; }; },
+    watchAuthority: fn => { if (revokeAtListen) state.current = false; state.changed = fn; return () => { state.changed = () => {}; }; },
   });
   return { open, state, recordUsage };
 }
@@ -83,6 +83,16 @@ describe('enterprise Messages relay over loopback', () => {
       } finally { await proxy.close(); }
     },
   );
+
+  it('returns typed startup revocation after the loopback is listening but before approval recheck', async () => {
+    const send = vi.fn<Ports['outboundFetch']>();
+    const stopped = await fixture(send, true).open().catch((error: unknown) => error);
+    expect(stopped).toBeInstanceOf(AgentStartupStoppedError);
+    const cause = (stopped as AgentStartupStoppedError).cause;
+    expect(cause).toBeInstanceOf(AcpConnectionClosedError);
+    expect(cause).toMatchObject({ info: { hostStopReason: 'enterprise-model-relay-revoked' } });
+    expect(send).not.toHaveBeenCalled();
+  });
 
   it.each([402, 403, 429])('does not classify an upstream %s as revocation', async (status) => {
     const send = vi.fn<Ports['outboundFetch']>().mockResolvedValue(new Response(null, { status }));

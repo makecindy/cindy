@@ -3,6 +3,7 @@ import { once } from 'node:events';
 import type { ServerResponse } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { AcpConnectionClosedError, AgentStartupStoppedError } from '@cindy/maker-core';
 import { createAnthropicCompatProxy } from '@cindy/anthropic-compat-proxy';
 import type { GhostEnterpriseModelRelayMetadata } from '@cindy/plugin-protocol';
 
@@ -408,7 +409,9 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
   timer.unref();
   if (!current()) {
     await close();
-    throw new Error('Enterprise model permission is no longer current');
+    throw new AgentStartupStoppedError(new AcpConnectionClosedError({
+      reason: 'closed-by-client', hostStopReason: 'enterprise-model-relay-revoked',
+    }));
   }
   return {
     url: proxy.url, token,

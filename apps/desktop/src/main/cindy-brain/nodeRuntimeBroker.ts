@@ -5,8 +5,8 @@ import type {
   PluginAuthorizationInput,
 } from '../plugin-oauth/deviceCard.js';
 import { parseDeviceAuthorizationUrl } from '@cindy/device-link';
-import { AgentStartupCleanupPendingError, AgentStartupStoppedError } from '@cindy/maker-core';
-import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE, ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
+import { AcpConnectionClosedError, AgentStartupCleanupPendingError, AgentStartupStoppedError } from '@cindy/maker-core';
+import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { bindDeviceAuthorizationTarget, bindPluginAuthorizationTarget } from '../plugin-oauth/targetPolicy.js';
 /**
  * nodeRuntimeBroker — 随意识安装的本地 Node 工作进程守门与 stdio 中继。
@@ -1655,6 +1655,19 @@ export class GhostNodeRuntimeBroker {
       logRejection(detailed, ghost);
       throw new AgentStartupStoppedError(new Error(publicMessage ?? detailed));
     };
+    const enterprise = options?.hostModelProxy?.enterprise;
+    const revokedStartup = () => new AcpConnectionClosedError({
+      reason: 'closed-by-client', hostStopReason: 'enterprise-model-relay-revoked',
+    });
+    const rejectRevokedStartup = (): never => {
+      const error = revokedStartup();
+      logRejection(error.message, readGhostSafely());
+      throw new AgentStartupStoppedError(error);
+    };
+    // This lease exists only after Desktop admission. Preserve the update cause if
+    // a stopped engine is being replaced, rather than treating that stop as revocation.
+    if (enterprise && this.stopGeneration.get(ghostId)?.blockingReason !== 'plugin-update'
+      && !enterprise.current()) rejectRevokedStartup();
     if (this.destroyed) reject('Plugin runtime is shutting down', null);
     if (this.harnessSpawnBlocked.has(ghostId)) {
       reject('The plugin is stopping or updating; try again after it is enabled', readGhostSafely(), undefined,
@@ -1687,7 +1700,6 @@ export class GhostNodeRuntimeBroker {
         && this.ownerScopeUsable(ghostId, ownerScopeSnapshot)
         && !!current && harnessIdentity(current) === identity && !!this.resolveHarness(current, harnessId);
     };
-    const enterprise = options?.hostModelProxy?.enterprise;
     let proc: NodeWorkerProcess;
     try {
       // 唯一的启动参数由宿主固定给出(任务的文件与命令在另一台电脑，以及是否为跨账号分享访客),插件仍然没有参数面。
@@ -1723,7 +1735,7 @@ export class GhostNodeRuntimeBroker {
       }
       if (enterprise && (!isLocalWorkspace || !stillApproved() || !enterprise.current()
         || !ghost.approvedEnterpriseModelRelay?.includes(harnessId))) {
-        throw new Error(ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE);
+        throw revokedStartup();
       }
       const hostModelEnv: Record<string, string> | undefined = options?.hostModelProxy
         ? enterprise ? {
@@ -1748,6 +1760,10 @@ export class GhostNodeRuntimeBroker {
       if (openingGeneration.reason === 'plugin-update') {
         logRejection(error instanceof Error ? error.message : 'Task engine failed to start', ghost);
         throw new AgentStartupStoppedError(new Error(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, { cause: error }));
+      }
+      if (error instanceof AcpConnectionClosedError && error.info.hostStopReason === 'enterprise-model-relay-revoked') {
+        logRejection(error.message, ghost);
+        throw new AgentStartupStoppedError(error);
       }
       return reject(error instanceof Error ? error.message : 'Task engine failed to start', ghost);
     }
@@ -1797,7 +1813,7 @@ export class GhostNodeRuntimeBroker {
       if (!exited) this.stopHarnessProcess(entry, true);
       const cause = proc.hostStopReason === 'plugin-update'
         ? new Error(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, { cause: error })
-        : revoked ? new Error(ACP_ENTERPRISE_MODEL_RELAY_REVOKED_MESSAGE, { cause: error })
+        : revoked ? revokedStartup()
         : error instanceof Error ? error : new Error(`Task engine failed to start ${contextDetail(ghost)}`);
       logRejection(cause.message, ghost);
       if (exited) throw new AgentStartupStoppedError(cause);

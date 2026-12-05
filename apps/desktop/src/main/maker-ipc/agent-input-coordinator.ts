@@ -58,7 +58,7 @@ import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
  * 它只提交 intent payload；排序、投递模式、回滚和持久化由本模块决定。
  */
 
-import { parseAgentErrorCode, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
+import { ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON, parseAgentErrorCode, redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import { isUnsupportedResponsesImageErrorPayload } from '@cindy/responses-chat-bridge';
 import { isPiImageInputUnsupportedError } from '../../shared/inputError.js';
 import { isAccountUsageLimitError } from './usageLimitAutoResume.js';
@@ -8317,6 +8317,35 @@ export class AgentInputCoordinator {
       else this.deps.onDiscardedQueuedMessage?.(sessionId, item);
       this.emit(sessionId);
       this.scheduleDrain(sessionId, 'runtime-plugin-skipped');
+      this.deps.onQueueEmptied?.(sessionId);
+      return;
+    }
+    if (result.kind === 'host-send' && result.code === ACP_ENTERPRISE_MODEL_RELAY_REVOKED_REASON) {
+      // A revoked grant cannot be restored by another attempt. Keep ordinary
+      // queued input, but do not issue a retry target or an automatic takeover.
+      latest.activeTurn = null;
+      this.clearCredentialSwitchWait(latest);
+      if (latest.remoteStartupLease?.clientId === item.clientId) {
+        this.cancelRemoteStartupLease(latest, { clearProjection: true });
+      }
+      if (item.autoResume) {
+        this.discardAutoResumeBeforeDispatch(sessionId, item);
+      } else if (!active.persisted && !latest.pendingQueue.some(q => q.clientId === item.clientId)) {
+        latest.pendingQueue = [item, ...latest.pendingQueue];
+        this.prependPendingCompactWaitClientId(latest, item.clientId);
+      }
+      this.notifyRejectedUserTurn(sessionId, item);
+      if (active.persisted) {
+        this.notifyUndispatchedUserTurn(sessionId, item, 'failed', result.message);
+        this.persistTerminalSendError(sessionId, result.message);
+        this.notifyPersistedSendRejected(sessionId, result.message, item);
+      }
+      latest.error = result.message;
+      latest.stickyError = null;
+      clearErrorProjectionSignals(latest);
+      setErrorProjectionSignals(latest, { reason: result.code });
+      latest.recovery = null;
+      this.emit(sessionId);
       this.deps.onQueueEmptied?.(sessionId);
       return;
     }
