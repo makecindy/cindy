@@ -3736,7 +3736,19 @@
         },
         "realtimeModel": {
           "label": "Realtime voice model",
-          "hint": "Used for full-duplex realtime voice calls."
+          "hint": "Used for full-duplex realtime voice calls.",
+          "tiers": {
+            "standard": "Default (Standard)",
+            "pro": "High quality (Pro)",
+            "custom": "Custom",
+            "customHint": "Pick any compatible Cindy AI or BYOK realtime voice model"
+          },
+          "tierOptionWithPrice": "{{model}} · About {{price}} / min",
+          "tierActiveHint": "Currently using {{model}}",
+          "tierActiveHintWithPrice": "Currently using {{model}} · About {{price}} / min, billed by usage",
+          "customModelLabel": "Custom model",
+          "customModelHint": "Choose from compatible Cindy AI realtime models or your own configured providers.",
+          "byokGroup": "Bring Your Own Key (BYOK)"
         },
         "speechModel": {
           "label": "Speech synthesis model",
@@ -14795,6 +14807,7 @@
         "add": "Add realtime audio models",
         "off": "Use text to speech",
         "proTitle": "Realtime Voice Pro",
+        "estimatedPerMinute": "About {{price}} / min",
         "standardCostHint": "Standard tier offers fast responses at lower cost, typically ~{{price}}/min (billed by actual token usage; varies with speech density and call length).",
         "proCostHint": "Pro tier offers stronger spoken understanding and instruction following, typically ~{{price}}/min (billed by actual token usage at a higher rate than Standard; varies with speech density and call length).",
         "standardOptionHint": "~{{price}}/min · Standard tier, fast response, billed by usage",
@@ -14900,6 +14913,7 @@
         "quota": "Quota or balance exhausted. Check your provider account or switch to another model.",
         "send": "This message was not accepted. Your text is kept below.",
         "speech": "Could not read the reply aloud. The text reply remains in the conversation.",
+        "guideOutdated": "The model’s voice settings changed. Open Voice settings and try again.",
         "speechTimeout": "Speech response timed out"
       },
       "voiceIdHint": "Enter a voice ID available to this provider account.",

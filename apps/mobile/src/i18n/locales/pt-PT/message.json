@@ -123,7 +123,8 @@
       "modeSpeech": "Síntese de voz",
       "modeSpeechShort": "Usa o modelo de chat com TTS",
       "restoreFollowGlobal": "Repor seguir global",
-      "companionOverrideFootnote": "Apenas modo e voz são guardados aqui. Modelos e velocidade ficam nas definições globais de voz."
+      "companionOverrideFootnote": "Apenas modo e voz são guardados aqui. Modelos e velocidade ficam nas definições globais de voz.",
+      "estimatedPerMinute": "Cerca de {{price}} / min consoante utilização"
     }
   },
   "piSubagentControl": {

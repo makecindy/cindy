@@ -3698,7 +3698,19 @@
         },
         "realtimeModel": {
           "label": "即時語音模型",
-          "hint": "供雙工即時語音對談之用。"
+          "hint": "供雙工即時語音對談之用。",
+          "tiers": {
+            "standard": "預設（標準檔）",
+            "pro": "高質（Pro 檔）",
+            "custom": "自定",
+            "customHint": "擇 Cindy AI 或自設之相容即時語音模型"
+          },
+          "tierOptionWithPrice": "{{model}} · 約 {{price}} / 分",
+          "tierActiveHint": "今用 {{model}}",
+          "tierActiveHintWithPrice": "今用 {{model}} · 約 {{price}} / 分，按實用計費",
+          "customModelLabel": "自定模型",
+          "customModelHint": "可擇 Cindy AI 明列之相容即時語音模型，或自設之供應商模型。",
+          "byokGroup": "自配模型（BYOK）"
         },
         "speechModel": {
           "label": "語音合成模型",
@@ -14726,6 +14738,7 @@
         "add": "增即時聲模型",
         "off": "用語音合成",
         "proTitle": "即時語音·上階",
+        "estimatedPerMinute": "約每分鐘 {{price}}",
         "standardCostHint": "常階應答迅捷而費省，通常約每分鐘 {{price}}（按實際 token 用量計費，隨對話疏密與時長浮動）。",
         "proCostHint": "上階（Pro）聽辨解意尤精，通常約每分鐘 {{price}}（按實際 token 用量計費，單價高於常階，隨對話疏密與時長浮動）。",
         "standardOptionHint": "通常約每分鐘 {{price}} · 常階，應答迅捷、按實耗計費",
@@ -14831,6 +14844,7 @@
         "quota": "限額或餘資不足，請察供方帳戶或易他模型。",
         "send": "此訊未獲接收，文已留。",
         "speech": "回覆朗讀未成，文字回覆仍留言談中。",
+        "guideOutdated": "模型之語音設定已變，請開啟語音設定再試。",
         "speechTimeout": "聲應逾時"
       },
       "voiceIdHint": "填該供方名籍可用之音色 ID。",
