@@ -353,24 +353,28 @@ it.each([
     catalogDeviceId: modelCatalogKey('share:selected', taskHost), rebalance: true });
   await expect(send('keep this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
     .resolves.toBe(false);
-  const code = failure.startsWith('REMOTE_AGENT_SHARE_') ? failure : 'REMOTE_AGENT_SHARE_UNAVAILABLE';
+  const description = failure.startsWith('REMOTE_AGENT_SHARE_') && failure !== 'REMOTE_AGENT_SHARE_UNAVAILABLE'
+    ? `chat.remoteError.${failure}` : 'logic.confirm.remoteModelUnavailableDescription';
   expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-    description: `chat.remoteError.${code}`, showCancel: false,
+    title: 'logic.confirm.remoteModelUnavailableTitle', description, showCancel: false,
   }));
   expect(navigate).not.toHaveBeenCalled();
   expect(recordRebalance).not.toHaveBeenCalled();
   expect(revalidate).not.toHaveBeenCalled();
 });
 
-it('rejects a cached Pi share on a typed status denial, then allows the next send after recovery', async () => {
+// Review #4808980544: cached Claude skipped both probes. Every selected share
+// needs a live status read; ordinary same-account Claude cache reuse stays covered elsewhere.
+it.each(['claude-code', 'codex', 'pi'] as const)(
+  'rejects a cached %s share on a typed status denial, then allows the next send after recovery', async (agentKind) => {
   const providers = { providers: [{ id: 'shared', name: 'Shared', connected: true,
-    agents: ['pi'], routing: { pi: {} }, models: { pi: [] } }] };
+    agents: [agentKind], routing: { [agentKind]: {} }, models: { [agentKind]: [] } }] };
   cachedProviders.mockReturnValue(providers);
   const invoke = vi.fn().mockRejectedValueOnce(new Error('[REMOTE_AGENT_SHARE_PAUSED] synthetic denial'))
     .mockResolvedValue({ binaryReady: true, authReady: true });
   vi.stubGlobal('electronAPI', { deviceLink: { invoke } });
   const { result } = renderHook(() => useVendorAuthGate());
-  const { send } = setup({ proceed: true, vendor: 'pi', gate: result.current, catalogDeviceId: 'share:selected' });
+  const { send } = setup({ proceed: true, vendor: agentKind, gate: result.current, catalogDeviceId: 'share:selected' });
   await expect(send('keep this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
     .resolves.toBe(false);
   expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -380,9 +384,22 @@ it('rejects a cached Pi share on a typed status denial, then allows the next sen
     .resolves.toBe(true);
   expect(confirm).toHaveBeenCalledOnce();
   expect(invoke.mock.calls).toEqual([
-    ['share:selected', 'maker:agent:status', ['pi']],
-    ['share:selected', 'maker:agent:status', ['pi']],
+    ['share:selected', 'maker:agent:status', [agentKind]],
+    ['share:selected', 'maker:agent:status', [agentKind]],
   ]);
+});
+
+it('keeps an unknown cached-share status failure neutral and restores the draft', async () => {
+  cachedProviders.mockReturnValue({ providers: [{ id: 'shared', name: 'Shared', connected: true,
+    agents: ['claude-code'], routing: { 'claude-code': {} }, models: { 'claude-code': [] } }] });
+  vi.stubGlobal('electronAPI', { deviceLink: { invoke: vi.fn().mockRejectedValue(new Error('read failed')) } });
+  const { result } = renderHook(() => useVendorAuthGate());
+  const { send } = setup({ proceed: true, vendor: 'claude-code', gate: result.current, catalogDeviceId: 'share:selected' });
+  await expect(send('keep this draft', 'model', '', 'ask', undefined, undefined, { literalText: true }))
+    .resolves.toBe(false);
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+    title: 'logic.confirm.remoteModelUnavailableTitle', description: 'logic.confirm.remoteModelUnavailableDescription',
+  }));
 });
 
 it('names Pi when a non-share remote device has no connected source', async () => {

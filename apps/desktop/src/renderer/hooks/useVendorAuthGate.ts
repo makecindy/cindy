@@ -257,21 +257,23 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
       // 必须 fail closed，否则模型选择器已经显示读取失败，发送门禁却仍会放行旧快照。
       const deviceId = options?.deviceId;
       if (deviceId) {
+        const sourceDeviceId = parseModelCatalogKey(deviceId)?.agentDeviceId ?? deviceId;
+        const selectedShare = isProviderShareAgentDeviceId(sourceDeviceId);
         const providerAgent: ProviderAgentKind =
           vendor === 'codex' ? 'codex' : vendor === 'pi' ? 'pi' : 'claude-code';
         const includeSuspended = options?.existingSessionRoute === true;
         // 模型选择器已读到的来源快照(被控端来源变化推送会令其失效)显示已有可用来源时直接复用:
         // provider:list 经隧道实测 1–5 秒,重拉一遍会整段挡在远程新建任务的第一步。
         // 快照缺失或显示未就绪时仍实时探测,旧快照只能放行、不能误弹「未连接」。
-        // cc 有来源快照时跳过 binary 查询以免挡住远程新建,缺失运行时由被控端启动任务报错兜底;
-        // codex / pi 仍需 agent:status 查二进制。
+        // 普通 cc 有来源快照时跳过 binary 查询；所选分享仍实时检查暂停/删除，
+        // 避免失效推送到达前信任旧快照。codex / pi 仍需 agent:status 查二进制。
         const cachedProviders = getCachedDeviceProviders(deviceId);
         const cachedSourceReady =
           cachedProviders !== null &&
           sourceReadyFromProviderList(cachedProviders, providerAgent, { includeSuspended }) ===
             true;
         const [statusRes, providersRes] = await Promise.allSettled([
-          cachedSourceReady && vendor === 'cc'
+          cachedSourceReady && vendor === 'cc' && !selectedShare
             ? Promise.resolve(null)
             : invokeModelCatalog(window.electronAPI.deviceLink, deviceId, 'maker:agent:status', [providerAgent]),
           cachedSourceReady
@@ -288,8 +290,6 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         const statusUnsupported =
           statusRes.status === 'rejected' &&
           isDeviceProvidersUnsupportedError(statusRes.reason);
-        const sourceDeviceId = parseModelCatalogKey(deviceId)?.agentDeviceId ?? deviceId;
-        const selectedShare = isProviderShareAgentDeviceId(sourceDeviceId);
         // Only classify the selected catalog. A missing sidebar row is not proof
         // of revocation; only the target's typed IPC denial can say paused/removed.
         const shareError = selectedShare
@@ -300,15 +300,16 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
           : null;
         if (
           shareError ||
+          (selectedShare && statusRes.status === 'rejected' && !statusUnsupported) ||
           providerProbe.status === 'error' ||
           (providerProbe.status === 'unsupported' &&
             statusRes.status === 'rejected' &&
             !statusUnsupported)
         ) {
           await confirm({
-            title: t(selectedShare ? 'providerShare.picker.unavailable' : 'newChat.modelSelector.remoteLoadFailedShort'),
+            title: t(selectedShare ? 'logic.confirm.remoteModelUnavailableTitle' : 'newChat.modelSelector.remoteLoadFailedShort'),
             description: shareError ?? t(selectedShare
-              ? 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE'
+              ? 'logic.confirm.remoteModelUnavailableDescription'
               : 'newChat.modelSelector.remoteLoadFailed'),
             confirmText: t('logic.confirm.gotIt'),
             showCancel: false,
@@ -332,8 +333,8 @@ export function useVendorAuthGate(): UseVendorAuthGateReturn {
         let title: string;
         let description: string;
         if (selectedShare && remoteReadiness === 'unauthenticated') {
-          title = t('providerShare.picker.unavailable');
-          description = t('chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE');
+          title = t('logic.confirm.remoteModelUnavailableTitle');
+          description = t('logic.confirm.remoteModelUnavailableDescription');
         } else if (remoteReadiness === 'binary-missing') {
           title = t(vendor === 'pi'
             ? 'logic.confirm.remotePiBinaryMissingTitle'

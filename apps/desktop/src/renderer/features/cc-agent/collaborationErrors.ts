@@ -72,11 +72,14 @@ export function workerAgentDeviceErrorMessage(
   switch (code) {
     case 'REMOTE_AGENT_DEVICE_UNREACHABLE':
       return t(options.sharedProvider
-        ? 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE'
+        ? 'logic.confirm.remoteModelUnavailableDescription'
         : 'chat.remoteError.REMOTE_AGENT_UNAVAILABLE');
+    case 'REMOTE_AGENT_SHARE_UNAVAILABLE':
+      return t(options.sharedProvider
+        ? 'logic.confirm.remoteModelUnavailableDescription'
+        : 'chat.remoteError.REMOTE_AGENT_SHARE_UNAVAILABLE');
     case 'REMOTE_AGENT_SHARE_PAUSED':
     case 'REMOTE_AGENT_SHARE_REMOVED':
-    case 'REMOTE_AGENT_SHARE_UNAVAILABLE':
     case 'REMOTE_AGENT_SHARE_LEGACY_DISABLED':
       return t(`chat.remoteError.${code}`);
     default:
