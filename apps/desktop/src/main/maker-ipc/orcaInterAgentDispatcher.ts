@@ -1082,10 +1082,11 @@ async function sendPersistedUserMessageToSession<TSessionMeta>(
   // Stop can occur during either preparation read. No await remains between
   // this guard and the actual send; a deferred report has not been handed off.
   if (params.shouldDefer?.()) return null;
+  // Strictly earlier than the new turn's started marker (see onDirectInputDispatched).
+  const interruptedAckAt = Math.max(0, Date.now() - 1);
   const result = await resolveCollabDispatchResult(
     async () => {
       params.onSendAttempt();
-      const interruptedAckAt = Math.max(0, Date.now() - 1);
       const sendResult = await session.send(outgoingMessage, {
         planMode: false,
         throwOnStartFailure: true,
