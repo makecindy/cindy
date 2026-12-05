@@ -532,7 +532,7 @@ describe('chat private media', () => {
     ['metadata-404', 'metadata', 'MEDIA_NOT_FOUND', 404, true],
     ['size-limit', 'size', 'INVALID_MEDIA_SIZE', undefined, true],
     ['download-404', 'download', 'MEDIA_DOWNLOAD_FAILED', 404, true],
-    ['download-403', 'download', 'MEDIA_DOWNLOAD_FAILED', 403, true],
+    ['download-403', 'download', 'MEDIA_DOWNLOAD_FAILED', 403, false],
     ['invalid-image', 'cache', 'INVALID_MEDIA_IMAGE', undefined, true],
     ['download-503', 'download', 'MEDIA_DOWNLOAD_FAILED', 503, false],
   ] as const)('logs redacted download failure (%s) without leaking filenames or signed URLs, and skips retrying permanent failures', async (kind, stage, code, status, permanent) => {
@@ -573,6 +573,24 @@ describe('chat private media', () => {
     await expect(media.download('room-1', 'media-1')).rejects.toThrow(code);
     expect(api).toHaveBeenCalledTimes(permanent ? 1 : 2);
     expect(log.warn).toHaveBeenCalledTimes(permanent ? 1 : 2);
+  });
+
+  it('gets a fresh signed URL after a storage 403 without a manual retry', async () => {
+    const expiredUrl = 'https://download.example.test/a?signature=expired';
+    const freshUrl = 'https://download.example.test/a?signature=fresh';
+    const metadata = { name: 'a.png', type: 'image/png', size: 3 };
+    const api = vi.fn()
+      .mockResolvedValueOnce({ ...metadata, url: expiredUrl })
+      .mockResolvedValueOnce({ ...metadata, url: freshUrl });
+    f.fetch.mockReset()
+      .mockResolvedValueOnce(new Response('Request has expired', { status: 403 }))
+      .mockResolvedValueOnce(new Response('png'));
+    f.ingest.mockResolvedValueOnce({ url: 'cindy-media://ok', mimeType: 'image/png' });
+    const media = createChatMedia(api as ChatApi, () => true, 'https://chat.example.test');
+
+    await expect(media.download('room', 'media')).rejects.toMatchObject({ status: 403 });
+    await expect(media.download('room', 'media')).resolves.toMatchObject({ url: 'cindy-media://ok' });
+    expect(f.fetch.mock.calls.map(([url]) => url)).toEqual([expiredUrl, freshUrl]);
   });
 
   it('retries transient room-API 403/401/CONVERSATION_NOT_FOUND and truncated streams, and lets forceRetry recheck permanent failures', async () => {

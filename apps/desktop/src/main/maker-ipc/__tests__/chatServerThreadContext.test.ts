@@ -1082,10 +1082,10 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(notices()[1].data).toEqual({ code: 'ATTACHMENTS_DOWNLOAD_FAILED' });
   });
 
-  it('advances non-ordinary mask lane attachmentAfter past permanent historical download failures while retrying transient ones', async () => {
+  it('advances mask lane attachment progress past permanent failures and recovers transient download and quote failures', async () => {
     const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
     onTestFinished(() => enabled.mockRestore());
-    const permBroken = post('永久坏图', { media: ['gone.png'] });
+    post('永久坏图', { media: ['gone.png'] });
     const notices = () => fixture.handle.mock.calls.flatMap(([route, method, body]) =>
       route === `/conversations/${roomId}/messages` && method === 'POST' ? body.content ?? [] : []);
     const maskQueue: FakeExecution[] = [];
@@ -1099,8 +1099,7 @@ describe('Chat Server Thread context reaches the Agent input', () => {
       }
       return handle(route, method, body, actor);
     });
-    const triggerMask = (text: string) => {
-      const request = post(text);
+    const triggerMask = (request: FakeMessage) => {
       request.authorId = uuid(++ids);
       const [execution] = trigger({ ...request, mentions: [bots[0].id] });
       queue.clear();
@@ -1113,7 +1112,7 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     fixture.download.mockRejectedValue(Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), { status: 404 }));
 
     // First mask turn hits permanent 404 historical attachment: no group notice, advances watermark on settle.
-    triggerMask('代答一');
+    triggerMask(post('代答一'));
     await vi.advanceTimersByTimeAsync(2000);
     expect(notices()).toHaveLength(0);
     expect(fixture.download).toHaveBeenCalledTimes(1);
@@ -1121,7 +1120,7 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(attachmentAfterOf()).toBeDefined();
 
     // Second mask turn does not re-scan the permanently broken historical file.
-    triggerMask('代答二');
+    triggerMask(post('代答二'));
     await vi.advanceTimersByTimeAsync(2000);
     expect(fixture.download).toHaveBeenCalledTimes(1);
     expect(notices()).toHaveLength(0);
@@ -1131,7 +1130,7 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     const flaky = post('网络抖动图', { media: ['flaky.png'] });
     const watermarkBefore = attachmentAfterOf();
     fixture.download.mockRejectedValueOnce(Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), { status: 503 }));
-    triggerMask('代答三');
+    triggerMask(post('代答三'));
     await vi.advanceTimersByTimeAsync(2000);
     expect(notices()).toHaveLength(0);
     expect(fixture.download).toHaveBeenCalledTimes(2);
@@ -1139,10 +1138,25 @@ describe('Chat Server Thread context reaches the Agent input', () => {
     expect(attachmentAfterOf()).toBe(watermarkBefore);
 
     fixture.download.mockResolvedValueOnce({ id: flaky.content[1].mediaId, name: 'flaky.png', category: 'image', mimeType: 'image/png', size: 1, url: 'cindy-media://blobs/flaky', path: null });
-    triggerMask('代答四');
+    triggerMask(post('代答四'));
     await vi.advanceTimersByTimeAsync(2000);
     expect(inputs('nova').at(-1)?.attachments?.map(a => a.id)).toEqual([flaky.content[1].mediaId]);
-    expect(permBroken.content[1].mediaId).toBeDefined();
+    await settle('nova', '代答回复 4');
+
+    const original = post('引用原图', { media: ['original.png'] });
+    const beforeQuote = attachmentAfterOf();
+    failNextRead.add(original.id);
+    triggerMask(quoting(post('看引用图'), original, { count: 1, name: 'original.png' }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova').at(-1)?.attachments).toEqual([]);
+    await settle('nova', '暂时没收到图片');
+    expect(attachmentAfterOf()).toBe(beforeQuote);
+
+    const originalMediaId = original.content[1].mediaId!;
+    fixture.download.mockResolvedValueOnce({ id: originalMediaId, name: 'original.png', category: 'image', mimeType: 'image/png', size: 1, url: 'cindy-media://blobs/original', path: null });
+    triggerMask(post('再看看'));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(inputs('nova').at(-1)?.attachments?.map(a => a.id)).toEqual([originalMediaId]);
   });
 
   // Review regression: a multi-speaker talk queue excluded explicitly quoted

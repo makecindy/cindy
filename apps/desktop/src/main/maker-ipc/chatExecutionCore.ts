@@ -644,11 +644,14 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
   }
   /** A turn shares one authorized read per quoted original between naming and execution. */
   function executionQuotes(s: Snapshot, history?: Promise<Message[]>) {
-    const reads = new Map<string, Promise<Message | undefined>>();
+    const reads = new Map<string, Promise<{ message: Message | undefined; failed: boolean }>>();
     function read(messageId: string) {
       let result = reads.get(messageId);
       if (!result) {
-        result = readMessage(s.room.id, messageId).catch(() => undefined);
+        result = readMessage(s.room.id, messageId).then(
+          message => ({ message, failed: false }),
+          () => ({ message: undefined, failed: true }),
+        );
         reads.set(messageId, result);
       }
       return result;
@@ -660,7 +663,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (own) return own;
       const quote = readBotGroupQuote(message.content);
       if (!quote) return '';
-      const original = await read(quote.messageId)
+      const original = (await read(quote.messageId)).message
         ?? (await history)?.find(m => m.id === quote.messageId)
         ?? s.messages.find(m => m.id === quote.messageId);
       if (!original) return strip(quote.excerpt);
@@ -798,7 +801,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       // Read only the directly quoted original through the room's authorized endpoint. Never
       // take media IDs from the quote snapshot, scan history or follow another quote from it.
       const quote = readBotGroupQuote(source.content);
-      const quotedMessage = quote ? availableQuotedOriginal(await quotes.read(quote.messageId), source) : undefined;
+      const quotedMessage = quote ? availableQuotedOriginal((await quotes.read(quote.messageId)).message, source) : undefined;
       if (!live() || run.settlement) throw new Error('STALE_EXECUTOR');
       selectReplyQuote(run, s.members, source, quotedMessage, []);
       // Files on the request and its direct quote take priority over its displayed background.
@@ -1103,7 +1106,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         const unseenRoot = root && !root.deleted && (!ordinary || !localAfter || BigInt(root.seq) > BigInt(localAfter));
         const sourceQuote = source && !source.deleted ? readBotGroupQuote(source.content) : null;
         const quote = sourceQuote ?? (unseenRoot ? readBotGroupQuote(root.content) : null);
-        const quoted = quote ? await quotes.read(quote.messageId) : undefined;
+        const quoteRead = quote ? await quotes.read(quote.messageId) : undefined;
+        const quoted = quoteRead?.message;
         const quotedMessage = quoted && quoted.threadRootId === null
           && BigInt(quoted.seq) <= BigInt(execution.context_seq) ? quoted : undefined;
         const focusMessages = [source, quotedMessage, thread?.root, ...(thread?.replies ?? [])].flatMap(message => message ? [message] : []);
@@ -1171,7 +1175,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         let next = 0;
         let skipped = 0;
         let explicitDownloadFailed = explicitMissingQuotedMedia;
-        let transientDownloadFailed = false;
+        // A failed lookup can hide the attachment before it even becomes a download candidate.
+        let transientAttachmentFailure = missingQuotedMedia && quoteRead?.failed === true;
         while (next < candidates.length && attachments.length + skipped < 40) {
           const window = candidates.slice(next, next + 40 - attachments.length - skipped);
           next += window.length;
@@ -1187,7 +1192,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
             else {
               missingAttachments.push(candidate.name);
               if (explicitMediaIds.has(candidate.mediaId)) explicitDownloadFailed = true;
-              if (!isPermanentMediaDownloadFailure(result.reason)) transientDownloadFailed = true;
+              if (!isPermanentMediaDownloadFailure(result.reason)) transientAttachmentFailure = true;
             }
           });
         }
@@ -1202,7 +1207,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
         // Ordinary lanes retire attempted history after successful settlement. Non-ordinary lanes
         // (plans, mask, digest) also advance past permanent download failures so one broken historical
         // file never stalls the watermark across turns or restarts.
-        if (ordinary || (!transientDownloadFailed && next >= candidates.length)) run.attachmentAfter = execution.context_seq;
+        if (ordinary || (!transientAttachmentFailure && next >= candidates.length)) run.attachmentAfter = execution.context_seq;
         return { history, source, threadRootId, thread, focusMessages, quotedMessage, attachments, missingAttachments, notice, mediaDelivery, earlyFailureSourceIds, earlyFailureRead };
       })();
       // Observed here so a read that fails after a failed setup is not an unhandled rejection.

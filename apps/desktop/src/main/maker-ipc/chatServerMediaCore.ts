@@ -47,11 +47,12 @@ export function isPermanentMediaDownloadFailure(error: unknown): boolean {
   if (typeof tagged === 'boolean') return tagged;
   if (PERMANENT_DOWNLOAD_CODES.has(error.message)) return true;
   const status = (error as { status?: unknown }).status;
+  // A 403 can be a room authorization refusal or an expired signed storage URL.
   if (typeof status === 'number' && Number.isInteger(status) && status >= 400 && status < 500
-    && ![401, 408, 429].includes(status)) {
+    && ![401, 403, 408, 429].includes(status)) {
     if (error instanceof ChatResponseError) {
-      // 403 / CONVERSATION_NOT_FOUND on the room API reflects membership or role, not a broken file.
-      return status !== 403 && error.message !== 'CONVERSATION_NOT_FOUND';
+      // A room can become visible again after membership changes.
+      return error.message !== 'CONVERSATION_NOT_FOUND';
     }
     return error.message === 'MEDIA_DOWNLOAD_FAILED';
   }
@@ -302,7 +303,7 @@ export function createChatMediaCore(ports: ChatMediaPorts, api: ChatApi, current
         stage = 'download';
         const downloadBytes = async (): Promise<Buffer> => {
           const response = await ports.fetch(signedUrl(media.url), { redirect: 'error', signal: AbortSignal.timeout(60000) });
-          // The status tells a file that is gone (4xx: never comes) from a failing server (retried).
+          // Keep the status so callers can distinguish a missing file from a retryable response.
           if (!response.ok || !response.body) throw Object.assign(new Error('MEDIA_DOWNLOAD_FAILED'), response.ok ? {} : { status: response.status });
           const chunks: Uint8Array[] = []; let received = 0;
           const reader = response.body.getReader();
