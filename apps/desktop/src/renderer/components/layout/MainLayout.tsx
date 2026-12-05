@@ -3,6 +3,8 @@ import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
 import { toast } from '@/lib/toast';
 import { openSettingsNavigation } from '@/lib/settingsNavigation';
 import { FirstRunGuide } from '@/features/first-run-guide/FirstRunGuide';
+import { DeliveryReceiptHost } from '@/features/cc-agent/sidebar/DeliveryReceiptHost';
+import { requestOpenDeliveryReceipt } from '@/features/cc-agent/sidebar/deliveryReceiptRequest';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { PerformanceTrace, openPerformanceTrace } from '@/components/performance-trace/PerformanceTrace';
 import { readInstalledGhostsSnapshot } from '@/cindy-brain/useInstalledGhosts';
@@ -947,7 +949,7 @@ export function MainLayout() {
   const handleDeepLinkPayload = useStableCallback(
     (
       payload:
-        | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string }
+        | { type: 'session'; id: string; deviceId?: string; messageClientId?: string; islandEntryId?: string; openDeliveryReceipt?: true }
         | { type: 'chat-message'; groupId: string; messageId: string; threadRootId?: string; conversationKind?: 'direct' }
         | { type: 'project'; workingDir: string }
         | { type: 'new-session'; workingDir: string }
@@ -1029,6 +1031,7 @@ export function MainLayout() {
       }
       if (payload.type === 'session') {
         navigateToSession(payload.id, payload.messageClientId, payload.islandEntryId, payload.deviceId);
+        if (payload.openDeliveryReceipt) requestOpenDeliveryReceipt(payload.id);
         return;
       }
       if (payload.type === 'project') {
@@ -2344,6 +2347,7 @@ export function MainLayout() {
     >
       <CompanionShortcutBindings />
       <FirstRunGuide />
+      <DeliveryReceiptHost />
       {!isSecondaryWindow() && <PrimaryWindowAgentIslandRemoteSync />}
       {!isSecondaryWindow() && <PrimaryWindowStartupToasts />}
       {!isSecondaryWindow() && (
