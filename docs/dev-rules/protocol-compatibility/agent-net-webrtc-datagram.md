@@ -21,6 +21,7 @@
 
 - **旧端降级**：旧版 Desktop / Mobile / Node Host 在控制流 `onControl` 中忽略未知键 `rtc`，且永远不会收到 `rtcSignal`，继续走既有 Relay / UDP 路径，零不兼容变更。
 - **RTT 择优与无感回退**：发起端在 DataChannel 打开后先经 `0x01`/`0x02` 测得实际往返，仅在 `rtcRttMs <= relayRttMs + 15ms`（或无基准）时切入 WebRTC；若 WebRTC 反而慢于原 Relay（如国内双端对称 NAT 绕行海外 TURN），立即关闭 TURN 并保持原 Relay。运行中断链或保活超时在 1 ms 内切回 Relay，不断会话。
+- **连续失败退避**：发起端按对端设备重试，前五次等待 5 / 10 / 20 / 40 / 60 秒，之后按 2 / 4 / 8 / 15 分钟上限并加随机抖动。控制流被替换时继承未到期的等待时间。同网回前台或中转重连只刷新传输；明确换网、本机地址变化或用户切到「直连」可提前协商。退避期间业务继续使用当前传输。WebRTC 接通但慢于中转仍按原有 60 秒冷却，容量不足也继续按短退避重试。
 - **自建中转策略与兼容**：用户选择「只用我的中继」（自建中转模式）时，Desktop 不安装第三方 WebRTC/TURN 响应端，确保流量绝不经过第三方 STUN/TURN；官方网络下 TURN 激活时控制流以 `{"relayVia":"webrtc"}` 上报，旧端忽略未知枚举值，`packages/agent-net-relay` 与 `packages/device-link-relay` 透传无感知。
 
 ## 实现与回归

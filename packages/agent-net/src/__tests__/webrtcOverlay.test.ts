@@ -132,6 +132,124 @@ function createLinkedRtcRuntimes(options: { oneWayDelayMs?: number; loadIceServe
   };
 }
 
+function createRejectedOfferFixture() {
+  const overlay = new AgentNetWebRtcOverlay({
+    role: 'initiator',
+    now: () => Date.now(),
+    runtime: {
+      create() {
+        return {
+          async offer() { return 'v=0'; },
+          async accept() { throw new Error('unexpected answer'); },
+          async answer() { throw new Error('unexpected answer'); },
+          send: () => false,
+          close() {},
+        };
+      },
+    },
+  });
+  const attempts = new Map<string, number[]>();
+  const attach = (deviceId: string) => {
+    const port: AgentNetRtcPeerPort = {
+      sendControl(message) {
+        const signal = parseAgentNetRtcSignal(message.rtcSignal);
+        if (signal?.action !== 'offer') return;
+        const times = attempts.get(deviceId) ?? [];
+        times.push(Date.now());
+        attempts.set(deviceId, times);
+        queueMicrotask(() => overlay.onControl(deviceId, {
+          rtcSignal: { v: 1, id: signal.id, action: 'close' },
+        }, port));
+      },
+      deliverDatagram() {},
+      relayRttMs: () => 50,
+    };
+    overlay.attachPeer(deviceId, port);
+    overlay.onControl(deviceId, {
+      rtc: [AGENT_NET_WEBRTC_CAPABILITY, AGENT_NET_WEBRTC_RESPONDER_CAPABILITY],
+    }, port);
+    return port;
+  };
+  return { overlay, attach, offers: (deviceId: string) => attempts.get(deviceId) ?? [] };
+}
+
+/** Regression (172.19.0.1 alert): a reachable relay with repeated WebRTC rejections
+ * used to send a new offer every minute. Verify real overlay signals on an in-memory
+ * control stream: normal recovery first, then jittered retries capped at 15 min.
+ * Minimum reproduction: six consecutive rejected offers. Tier: unit, fake timers.
+ */
+it('spaces sustained WebRTC failures out while keeping the initial retry delays', async () => {
+  vi.useFakeTimers();
+  const random = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+  const { overlay, attach, offers } = createRejectedOfferFixture();
+  try {
+    const start = Date.now();
+    attach('phone');
+    await vi.advanceTimersByTimeAsync(135_000);
+    expect(offers('phone').map(at => at - start)).toEqual([0, 5_000, 15_000, 35_000, 75_000, 135_000]);
+    for (const ceiling of [120_000, 240_000, 480_000, 900_000, 900_000]) {
+      const previous = offers('phone').at(-1)!;
+      const count = offers('phone').length;
+      const earliest = ceiling * 0.9;
+      await vi.advanceTimersByTimeAsync(previous + earliest - 1 - Date.now());
+      expect(offers('phone')).toHaveLength(count);
+      await vi.advanceTimersByTimeAsync(ceiling - earliest + 1);
+      expect(offers('phone')).toHaveLength(count + 1);
+      expect(offers('phone').at(-1)! - previous).toBeLessThan(ceiling);
+    }
+    expect(overlay.send('phone', Uint8Array.of(1))).toBe(false);
+  } finally {
+    overlay.close();
+    random.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+/** Regression: a replaced control stream could send a new offer during its
+ * device's existing cooldown. Verify on a detach/attach and a direct replacement,
+ * with a second peer and explicit wake-up events. Tier: unit, fake timers.
+ */
+it('keeps a device cooldown through control replacement and wakes on real changes', async () => {
+  vi.useFakeTimers();
+  const { overlay, attach, offers } = createRejectedOfferFixture();
+  try {
+    const oldPort = attach('first');
+    await vi.advanceTimersByTimeAsync(1_000);
+    overlay.detachPeer('first', oldPort);
+    attach('first');
+    const currentPort = attach('first');
+    attach('second');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(offers('first')).toHaveLength(1);
+    expect(offers('second')).toHaveLength(1);
+
+    // A change in automatic relay preference doesn't prove that the network changed.
+    overlay.setRelayPreferred('first', true, currentPort);
+    overlay.setRelayPreferred('first', false, currentPort);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(offers('first')).toHaveLength(1);
+
+    overlay.setDirectPreferred('first', true, currentPort);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(offers('first')).toHaveLength(2);
+    overlay.setDirectPreferred('first', true, currentPort);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(offers('first')).toHaveLength(2);
+    expect(offers('second')).toHaveLength(1);
+
+    overlay.networkChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(offers('first')).toHaveLength(3);
+    expect(offers('second')).toHaveLength(2);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(offers('first')).toHaveLength(4);
+    expect(offers('second')).toHaveLength(3);
+  } finally {
+    overlay.close();
+    vi.useRealTimers();
+  }
+});
+
 describe('validateAgentNetIceServers', () => {
   it('accepts Cloudflare STUN/TURN (UDP/TCP/TLS 443) and Cindy official hosts', () => {
     const valid = validateAgentNetIceServers([

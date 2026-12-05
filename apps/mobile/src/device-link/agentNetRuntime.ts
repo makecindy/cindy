@@ -158,8 +158,8 @@ export function mobileAgentNetRelayStalled(peer: string): void {
 }
 export function mobileAgentNetPeerConnectedAt(peer: string): number | null { return peerConnectedAt.get(peer) ?? null; }
 /**
- * The phone changed networks: connections send from the new address now and candidates are gathered again. `routeChanged`
- * (Wi-Fi ↔ cellular, lost and back) also replaces the relay connection, which may sit half-open on the old route.
+ * Refresh reachability on a foreground or network hint. A confirmed `routeChanged`
+ * (Wi-Fi ↔ cellular, lost and back) also replaces the relay connection and resets WebRTC backoff.
  */
 export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: boolean }): void {
   if (options?.routeChanged) {
@@ -168,7 +168,8 @@ export function notifyMobileAgentNetNetworkChanged(options?: { routeChanged?: bo
     lastKnownLocalIp = null;
   }
   const socket = live();
-  if (options?.routeChanged) socket?.replaceRelayConnection(); else socket?.networkChanged();
+  if (options?.routeChanged) socket?.replaceRelayConnection();
+  else socket?.networkChanged({ resetWebRtcBackoff: false });
 }
 
 // ─── Devices removed in Device Link (docs/dev-rules/protocol-compatibility/agent-net-device-removal.md) ─────────────

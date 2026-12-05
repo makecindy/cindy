@@ -35,6 +35,51 @@ it('does not offer TURN on an older relay-UDP engine before late relay discovery
   } finally { await transport.close(); }
 });
 
+/** A foreground/relay recovery hint still refreshes native UDP. It can wake the
+ * WebRTC overlay only when the address reread proves a change (e.g. Wi-Fi A → B).
+ * Minimum reproduction: two identical address sets followed by a changed one.
+ * Tier: unit, native command boundary faked, no wall-clock waits.
+ */
+it('keeps WebRTC backoff on native recovery hints until the local addresses change', async () => {
+  vi.useFakeTimers();
+  const local = generateIdentity('phone');
+  const commands: string[] = [];
+  const engine: NativeEnginePort = {
+    async command<T>(command: Record<string, unknown>) {
+      commands.push(String(command.op));
+      return (command.op === 'identity'
+        ? { deviceId: local.deviceId, transportKey: local.transportKey, udpPort: 42000 }
+        : command.op === 'poll' ? { packets: [], connections: [] } : undefined) as T;
+    },
+    async destroy() {},
+  };
+  let addresses = ['192.168.1.2', '2001:db8::2'];
+  const transport = await NativeTransport.create(engine, {
+    admit: () => true,
+    admittedPeers: () => [],
+    onIncoming() {},
+    webrtcRole: 'initiator',
+    webrtcRuntime: { create() { throw new Error('no peer connected'); } },
+  }, async () => addresses);
+  const wakeWebRtc = vi.spyOn(transport.webrtcOverlay!, 'networkChanged');
+  try {
+    addresses = ['2001:db8::2', '192.168.1.2'];
+    transport.networkChanged({ resetWebRtcBackoff: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(commands).toContain('migrate');
+    expect(wakeWebRtc).not.toHaveBeenCalled();
+
+    addresses = ['192.168.2.2', '2001:db8::2'];
+    transport.networkChanged({ resetWebRtcBackoff: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(wakeWebRtc).toHaveBeenCalledOnce();
+    expect(transport.candidates()).toContainEqual({ address: '192.168.2.2', port: 42000 });
+  } finally {
+    await transport.close();
+    vi.useRealTimers();
+  }
+});
+
 // Unit at the production NativeTransport IO boundary: a poll is still initializing
 // an existing peer when another peer starts dialing. The old snapshot cannot
 // declare that newer connection missing. The handover tests below never dial

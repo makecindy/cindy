@@ -3,7 +3,7 @@ import {
   SESSION_BODY_HEADER_BYTES, SESSION_BODY_KIND,
   SESSION_LANE_KINDS, SESSION_LANE_PRIORITY, candidatePriorityRank, classifyNatMapping, formatPeerRelayDiagnosticsLog,
   formatPeerRouteEventLog, formatTransportDiagnosticsLog, isPrivateCandidateAddress, isUsableIpv6Candidate,
-  type PeerChannel, type PeerChannelResetItem, type PeerChannelSendGuard, type PortMapController, type PortMappingEntry, type RosterEntry, type SessionBodyWriter, type SessionLaneName,
+  type NetworkChangeOptions, type PeerChannel, type PeerChannelResetItem, type PeerChannelSendGuard, type PortMapController, type PortMappingEntry, type RosterEntry, type SessionBodyWriter, type SessionLaneName,
   type SessionWire, type Transport, type TransportDiagnostics, type TransportOptions, type RelayRoute, type PathPreference, type PeerPathMetrics, type UdpRebindReason,
 } from './types.js';
 import { PathRouter, type PathRouteEvent } from './pathRouter.js';
@@ -653,9 +653,10 @@ export class NativeTransport implements Transport {
    * The phone changed networks: connections send from the new address now (the peer follows), STUN asks again, and the
    * local addresses are read again for the candidates.
    */
-  networkChanged(): void {
+  networkChanged(options?: NetworkChangeOptions): void {
     if (this.closed || !this.enhanced) return;
-    this.webrtcOverlay?.networkChanged();
+    const resetWebRtcBackoff = options?.resetWebRtcBackoff !== false;
+    if (resetWebRtcBackoff) this.webrtcOverlay?.networkChanged();
     const genBeforeMigrate = this.lastRebindGen;
     const migrate = this.call<{ udpPort?: unknown; udpPortV6?: unknown; rebound?: unknown }>({ op: 'migrate' });
     if (this.supports('udp-rebind')) {
@@ -686,6 +687,12 @@ export class NativeTransport implements Transport {
     this.refreshingAddresses = true;
     void this.readAddresses().then(addresses => {
       if (this.closed) return;
+      // A Wi-Fi → Wi-Fi change may first arrive as a foreground hint. A new nonempty
+      // address set is evidence of a route change; an empty read or reordered list is not.
+      if (!resetWebRtcBackoff && addresses.length > 0 && this.localAddresses.length > 0
+        && (addresses.length !== this.localAddresses.length || addresses.some(address => !this.localAddresses.includes(address)))) {
+        this.webrtcOverlay?.networkChanged();
+      }
       this.localAddresses = addresses;
       this.updateCandidates();
     }).catch(() => undefined).finally(() => { this.refreshingAddresses = false; });
