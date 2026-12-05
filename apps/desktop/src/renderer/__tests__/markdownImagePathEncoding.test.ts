@@ -113,7 +113,9 @@ describe('Markdown local image path encoding', () => {
   it.each(['xdt-image', 'xdt-file'].flatMap(scheme =>
     ['png', 'mp3', 'mp4'].map(extension => [scheme, extension])))('keeps hostless SSH %s %s media on its source host', (scheme, extension) => {
     const origin = { kind: 'ssh' as const, remoteHostId: 'remote', workdir: '/repo' };
-    expect(normalizeMarkdownImageSrc(`${scheme}:///tmp/100%.${extension}`, '/repo', true, origin)).toBeUndefined();
+    expect(normalizeMarkdownImageSrc(`${scheme}:///tmp/100%.${extension}`, '/repo', true, origin)).toBe(
+      `xdt-file://local/?path=${encodeURIComponent(`/tmp/100%.${extension}`)}`,
+    );
     expect(normalizeMarkdownImageSrc(`${scheme}:///repo/100%.${extension}`, '/repo', true, origin)).toBe(
       `xdt-file://local/?path=${encodeURIComponent(`/repo/100%.${extension}`)}`,
     );

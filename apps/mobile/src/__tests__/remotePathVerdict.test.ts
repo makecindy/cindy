@@ -25,6 +25,20 @@ describe('remotePathVerdict', () => {
     expect(peekRemotePathVerdict('dev', '/w', '/w/x')).toBe('nonfile');
   });
 
+  it('keeps a device-local result and two SSH session results separate for the same path', async () => {
+    const hostA = { deviceId: 'dev', remoteHostId: 'ssh-a', sessionId: 'session-a' };
+    const hostB = { ...hostA, remoteHostId: 'ssh-b' };
+    const otherSession = { ...hostA, sessionId: 'session-b' };
+    const workdir = '/w';
+    const absPath = '/w/same.txt';
+    await expect(verifyRemotePathCached('dev', workdir, absPath, statOf('missing'))).resolves.toBe('nonfile');
+    await expect(verifyRemotePathCached(hostA, workdir, absPath, statOf('file'))).resolves.toBe('file');
+    await expect(verifyRemotePathCached(hostB, workdir, absPath, statOf('dir'))).resolves.toBe('directory');
+    expect(peekRemotePathVerdict(otherSession, workdir, absPath)).toBeUndefined();
+    expect(peekRemotePathVerdict(hostA, workdir, absPath)).toBe('file');
+    expect(peekRemotePathVerdict('dev', workdir, absPath)).toBe('nonfile');
+  });
+
   it('stat 异常(断链等)→ unknown,不 throw', async () => {
     const stat = vi.fn(async () => {
       throw new Error('link down');

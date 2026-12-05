@@ -487,7 +487,7 @@ export function WallpaperPickerCard({
                 )}
                 aria-describedby={visibilityHintId}
               />
-              <span className="w-10 shrink-0 text-right font-mono text-12 text-[var(--settings-section-sublabel)]">
+              <span className="w-10 shrink-0 text-right text-12 tabular-nums text-[var(--settings-section-sublabel)]">
                 {Math.round(visibility * 100)}%
               </span>
             </div>
@@ -532,7 +532,7 @@ export function WallpaperPickerCard({
                     )}
                     aria-describedby={blurHintId}
                   />
-                  <span className="w-10 shrink-0 text-right font-mono text-12 text-[var(--settings-section-sublabel)]">
+                  <span className="w-10 shrink-0 text-right text-12 tabular-nums text-[var(--settings-section-sublabel)]">
                     {wallpaperBlur ?? 0}
                   </span>
                 </div>

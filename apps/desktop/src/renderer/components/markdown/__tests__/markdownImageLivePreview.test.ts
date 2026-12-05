@@ -15,6 +15,7 @@
 
 import { describe, expect, it } from 'vitest';
 import { Text } from '@codemirror/state';
+import { parseRemoteMediaUrl } from '../../../../shared/remoteMediaUrl';
 
 import {
   findImageTargets,
@@ -349,9 +350,6 @@ describe('resolveImageSrcToUrl', () => {
     expect(resolveImageSrcToUrl('img/a.png', '')).toBeNull();
   });
 
-  // Value: FileBodyView in remote device-link / SSH sessions must route image
-  // previews through cindy-remote-media:// and fail closed on SSH out-of-workdir
-  // paths so it never reads the controller's local filesystem.
   it('rewrites local/relative image paths for device-link and SSH remote origins', () => {
     const device = { kind: 'device' as const, deviceId: 'dev-1' };
     const ssh = { kind: 'ssh' as const, remoteHostId: 'host-1', workdir: '/srv/repo' };
@@ -362,8 +360,12 @@ describe('resolveImageSrcToUrl', () => {
     const sshInside = resolveImageSrcToUrl('../assets/shot.png', '/srv/repo/docs', ssh);
     expect(sshInside).toMatch(/^cindy-remote-media:\/\/m\//);
 
-    expect(resolveImageSrcToUrl('/etc/secret.png', '/srv/repo/docs', ssh)).toBeNull();
-    expect(resolveImageSrcToUrl('../../outside.png', '/srv/repo/docs', ssh)).toBeNull();
+    for (const [src, absolute] of [['/tmp/asset.png', '/tmp/asset.png'], ['../../outside.png', '/srv/outside.png']]) {
+      expect(parseRemoteMediaUrl(resolveImageSrcToUrl(src, '/srv/repo/docs', ssh) ?? '')).toEqual({
+        origin: ssh,
+        origUrl: `xdt-file://local/?path=${encodeURIComponent(absolute)}`,
+      });
+    }
     expect(resolveImageSrcToUrl('xdt-image://local/a.png', '/srv/repo/docs', ssh)).toBeNull();
   });
 });
