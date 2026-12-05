@@ -98,6 +98,11 @@ export interface XdtHelperToolSummary {
 export class XdtHelperToolRegistry {
   constructor(private readonly invalidArgs = new InvalidArgsFeedback()) {}
 
+  /** A shared non-MCP handler has no conversation in which an earlier schema was visible. */
+  static forUnattributedRequests(): XdtHelperToolRegistry {
+    return new XdtHelperToolRegistry(new InvalidArgsFeedback(() => undefined));
+  }
+
   private readonly tools = new Map<string, XdtHelperToolDef>();
   private readonly aliases = new Map<string, string>();
   private readonly compiledSchemas = new Map<string, z.ZodObject<z.ZodRawShape>>();
