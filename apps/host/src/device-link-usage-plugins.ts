@@ -54,6 +54,7 @@ import { getAllSpendDays, localDayKey } from '../../desktop/src/main/localDb/dai
 import { getModelUsageSince } from '../../desktop/src/main/localDb/dailyModelUsage.js';
 import { getSessionUsageSince } from '../../desktop/src/main/localDb/dailySessionUsage.js';
 import { readRemoteBotSessionAccessBatch } from '../../desktop/src/main/localDb/ipc/botRemoteSessionAccess.js';
+import { getActiveCatalog } from '../../desktop/src/main/maker-host/active-catalog.js';
 import { onClaudeSessionRouteChange, readClaudeSessionRoute } from '../../desktop/src/main/maker-host/claude-session-route-registry.js';
 import { isNativeProviderAuthBound } from '../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 import { codexAccountDisplayKey } from '../../desktop/src/main/maker-host/codex-auth-identity.js';
@@ -69,6 +70,7 @@ import {
   runPluginEngineAccountCommand,
 } from '../../desktop/src/main/plugin-engine-accounts/runtime.js';
 import { isAccountServiceUnreachable } from '../../desktop/src/main/subscription-accounts/accountServiceError.js';
+import { apiKeyPoolMembers, poolDispatchOrder } from '../../desktop/src/main/subscription-accounts/apiKeyMembers.js';
 import {
   parseSubscriptionAccountCommand,
   parseSubscriptionSessionAccountQuery,
@@ -417,7 +419,9 @@ function storedUsageToAccountUsage(provider: SubscriptionProvider, raw: unknown)
 
 export async function readDefaultSubscriptionPoolView(
   providerId: string,
-  { taskId, previewDefault = false }: { taskId?: string; previewDefault?: boolean } = {},
+  { taskId, previewDefault = false, includeApiKeyMembers = false }: {
+    taskId?: string; previewDefault?: boolean; includeApiKeyMembers?: boolean;
+  } = {},
 ): Promise<SubscriptionPoolView> {
   const ref = resolveSubscriptionPoolProvider(providerId);
   if (!ref) throw new Error('Unknown subscription provider');
@@ -468,10 +472,22 @@ export async function readDefaultSubscriptionPoolView(
   const boundAccountId = taskId
     ? readAccountBinding(`task:${taskId}`, ref.kind)?.accountId ?? null
     : undefined;
+  const apiKeyMembers = includeApiKeyMembers && ref.kind === 'openai' && !previewDefault
+    ? apiKeyPoolMembers(ref.providerId) : [];
+  if (apiKeyMembers.length) {
+    const providers = getActiveCatalog().providers;
+    for (const member of apiKeyMembers) {
+      accounts.push({
+        id: member.id, paused: member.paused, limit: member.limit, limitSet: member.limitSet,
+        weight: member.weight, identity: providers.find(provider => provider.id === member.connectionId)?.name ?? member.connectionId,
+        directory: '', apiKey: { connectionId: member.connectionId, checks: [] }, status: 'unavailable', running: 0,
+      });
+    }
+  }
   return {
     providerId: ref.providerId,
     kind: ref.kind,
-    configured: Boolean(pool && !isBuiltInDisconnected && providerMembers.length > 0),
+    configured: apiKeyMembers.length > 0 || Boolean(pool && !isBuiltInDisconnected && providerMembers.length > 0),
     ...(previewDefault ? {
       defaultAdded: !effectivePool.disconnected && !!defaultAccount
         && accounts.some(account => account.id === 'default' && account.status === 'ready'),
@@ -480,7 +496,7 @@ export async function readDefaultSubscriptionPoolView(
       ? effectivePool.strategy
       : (readProviderStrategy(ref.providerId) ?? effectivePool.strategy),
     ...(boundAccountId !== undefined ? { boundAccountId } : {}),
-    accounts,
+    accounts: apiKeyMembers.length ? poolDispatchOrder(ref.providerId, accounts) : accounts,
   };
 }
 

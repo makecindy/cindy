@@ -34,6 +34,7 @@ import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts'
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { activeOwnerScopeKey, beginAppSessionBoundary, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { apiKeyPoolMembers, saveApiKeyPoolMembers } from '../../../desktop/src/main/subscription-accounts/apiKeyMembers.ts';
 import {
   accountDirectory,
   readPool,
@@ -44,7 +45,7 @@ import { writeSubscriptionAccountName } from '../../../desktop/src/main/subscrip
 import { bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.ts';
 import { readPluginEnginePoolSnapshot, readPluginEnginePoolView, readPluginEngineSessionAccountSnapshot } from '../../../desktop/src/main/plugin-engine-accounts/runtime.ts';
 import { configurePluginHarnessRegistry, reconcilePluginHarnesses } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.ts';
-import { newPluginEngineAccountId } from '../../../desktop/src/main/plugin-engine-accounts/paths.ts';
+import { newPluginEngineAccountId, pluginEngineAccountRoot } from '../../../desktop/src/main/plugin-engine-accounts/paths.ts';
 import { updatePluginEnginePool, writePluginEngineBindings } from '../../../desktop/src/main/plugin-engine-accounts/store.ts';
 import { validateGhostManifest } from '../../../desktop/src/shared/ghost.ts';
 import {
@@ -366,12 +367,18 @@ test('plugin pool and bound session reads never start account or quota probes', 
     }] }),
     uiLocale: () => 'en',
     ownerScopeKey: activeOwnerScopeKey,
+    accountRoot: pluginEngineAccountRoot,
     spawn: async () => assert.fail('read must not start an engine'),
-    callAccount: async (_id, method) => {
+    callAccount: async (_id, method, { accountDir }) => {
       probes.push(method);
-      return { state: 'signed-in', identity: { email: 'plugin@example.test' } };
+      return accountDir
+        ? { state: 'signed-in', identity: { email: 'other@example.test' }, models: ['model-other', 'model-quota'] }
+        : { state: 'signed-in', identity: { email: 'plugin@example.test' }, models: ['model-original', 'model-quota'] };
     },
-    readUsage: async () => { probes.push('usage'); return { updatedAt: 1234 }; },
+    readUsage: async (_id, _harness, accountDir) => {
+      probes.push('usage');
+      return { updatedAt: Date.now(), windows: accountDir ? [] : [{ label: 'Quota', models: ['model-quota'], remainingPercent: 0 }] };
+    },
   });
   t.after(() => reconcilePluginHarnesses([]));
   const cold = h.fingerprint();
@@ -391,7 +398,7 @@ test('plugin pool and bound session reads never start account or quota probes', 
     ...current,
     accounts: [
       ...current.accounts.map(account => ({ ...account, lastConfirmedIdentity: 'plugin@example.test' })),
-      { id: secondId, paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'plugin@example.test' },
+      { id: secondId, paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'other@example.test' },
     ],
   }));
   await writePluginEngineBindings(engineKey, ['task:plugin-task'], 'default');
@@ -413,6 +420,13 @@ test('plugin pool and bound session reads never start account or quota probes', 
   assert.equal(cached.accounts[0].status, 'ready');
   assert.equal(cached.pluginEngine.statusReadOnly, true);
   assert.equal(cached.accounts[0].identity, 'plugin@example.test');
+  const request = { action: 'session', providerId, sessionId: 'plugin-task' };
+  for (const [model, canSwitch] of [['model-original', undefined], ['model-other', true], ['model-quota', true], ['model-neither', false]]) {
+    const { account } = await h.invokeSubscription({ ...request, model });
+    assert.equal(account.status, 'ready');
+    assert.equal(account.blocked, canSwitch === undefined ? undefined : true);
+    assert.equal(account.switchAvailable, canSwitch);
+  }
   assert.deepEqual(probes, []);
   assert.deepEqual(h.fingerprint(), confirmed);
 
@@ -421,6 +435,10 @@ test('plugin pool and bound session reads never start account or quota probes', 
     const expired = await h.invokeSubscription({ action: 'read', providerId });
     assert.equal(expired.accounts[0].status, 'unavailable');
     assert.equal(expired.pluginEngine.statusReadOnly, true);
+    const { account } = await h.invokeSubscription({ ...request, model: 'model-other' });
+    assert.equal(account.status, 'unavailable');
+    assert.equal(account.blocked, undefined);
+    assert.equal(account.switchAvailable, undefined);
     assert.deepEqual(probes, []);
     assert.deepEqual(h.fingerprint(), confirmed);
   } finally {
@@ -451,6 +469,32 @@ test('preview shows the native slot of an older empty pool without saving it', {
   const preview = await h.invokeSubscription({ action: 'preview', providerId: 'anthropic' });
   assert.deepEqual(preview.accounts.map(account => account.id), ['default']);
   assert.equal(preview.defaultAdded, false);
+  assert.deepEqual(h.fingerprint(), before);
+});
+
+test('Host pool reads preserve saved API-key members, mixed order and API-only pools', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const h = await createHarness(t);
+  const member = { connectionId: 'fixture-api', paused: true, weight: 3 };
+  const standalone = { connectionId: 'fixture-standalone' };
+  await updatePool('openai', pool => ({ ...pool, accounts: pool.accounts }));
+  await saveApiKeyPoolMembers('openai', [member], () => {}, [member.connectionId, 'default']);
+  await saveApiKeyPoolMembers(standalone.connectionId, [standalone], () => {});
+  const [saved] = apiKeyPoolMembers('openai');
+  await writeAccountBindings(['task:fixture-api-task'], 'openai', saved.id);
+  h.holdForDesktop();
+  const before = h.fingerprint();
+  const mixed = await h.invokeSubscription({ action: 'read', providerId: 'openai', taskId: 'fixture-api-task' });
+  assert.equal(mixed.configured, true);
+  assert.equal(mixed.boundAccountId, saved.id);
+  assert.deepEqual(mixed.accounts.map(account => account.id), [saved.id, 'default']);
+  assert.deepEqual(mixed.accounts[0].apiKey, { connectionId: member.connectionId, checks: [] });
+  assert.equal(mixed.accounts[0].paused, true);
+  assert.equal(mixed.accounts[0].weight, 3);
+  const apiOnly = await h.invokeSubscription({ action: 'read', providerId: standalone.connectionId });
+  assert.equal(apiOnly.configured, true);
+  assert.deepEqual(apiOnly.accounts.map(account => account.apiKey?.connectionId), [standalone.connectionId]);
+  const preview = await h.invokeSubscription({ action: 'preview', providerId: 'openai' });
+  assert.deepEqual(preview.accounts.map(account => account.id), ['default']);
   assert.deepEqual(h.fingerprint(), before);
 });
 

@@ -804,7 +804,7 @@ export function pluginUsageState(usage: GhostHarnessUsage | null | undefined, mo
   };
 }
 
-function accountCooling(state: RuntimeState, engineKey: string, accountId: string, model: string | undefined) {
+function accountCooling(state: Pick<RuntimeState, 'cooling'>, engineKey: string, accountId: string, model: string | undefined) {
   const scopes = currentCooling(state.cooling.get(accountKey(engineKey, accountId)), Date.now());
   const accountWide = scopes[''];
   const modelScope = model ? scopes[coolingScope(model)] : undefined;
@@ -948,7 +948,7 @@ export function readPluginEngineAccountBlocked(engineKey: string, accountId: str
   return !account || accountBlocked(state, engineKey, account, model);
 }
 
-function accountBlocked(state: RuntimeState, engineKey: string, account: PluginEngineAccountConfig, model: string | undefined): boolean {
+function accountBlocked(state: AccountViewState, engineKey: string, account: PluginEngineAccountConfig, model: string | undefined): boolean {
   if (accountCooling(state, engineKey, account.id, model)) return true;
   const key = accountKey(engineKey, account.id);
   const snapshot = state.status.get(key);
@@ -1881,7 +1881,7 @@ export function readPluginEnginePoolSnapshot(providerId: string, taskId?: string
 
 export function readPluginEngineSessionAccountSnapshot(
   providerId: string,
-  keys: { sessionId?: string; nativeSessionId?: string },
+  keys: { sessionId?: string; nativeSessionId?: string; model?: string },
 ): PluginEngineSessionAccountView {
   const state = cachedAccountRuntime();
   const ref = resolvePluginEngineProvider(providerId);
@@ -1893,9 +1893,17 @@ export function readPluginEngineSessionAccountSnapshot(
   if (!binding) return { providerId, state: 'unassigned' };
   const pool = effectivePluginEnginePool(ref.engineKey);
   const account = pool.accounts.find(entry => entry.id === binding.accountId);
-  if (!account) return { providerId, state: 'unavailable' };
-  const suffix = accountSuffix(pool, account.id);
+  const suffix = account ? accountSuffix(pool, account.id) : ref.suffix;
   const siblings = providerAccounts(pool, suffix);
+  const canReplace = () => siblings.some(candidate => {
+    if (candidate.id === binding.accountId || candidate.paused || hasActiveLogin(state, ref.engineKey, candidate.id)) return false;
+    const key = accountKey(ref.engineKey, candidate.id);
+    const snapshot = state.status.get(key);
+    return !snapshot?.failed && signedInFor(snapshot, candidate) && !accountBlocked(state, ref.engineKey, candidate, keys.model)
+      && (state.running.get(key)?.size ?? 0) < effectiveConcurrencyLimit(candidate);
+  });
+  if (!account) return { providerId, state: 'unavailable', switchAvailable: canReplace() };
+  const blocked = !account.paused && accountBlocked(state, ref.engineKey, account, keys.model);
   const displayed = displayedPluginEngineAccounts(state, ref.engineKey, siblings, suffix, account.id);
   return {
     providerId,
@@ -1905,6 +1913,7 @@ export function readPluginEngineSessionAccountSnapshot(
       number: displayed.indexOf(account) + 1,
       paused: account.paused,
       status: accountStatus(state, ref.engineKey, account),
+      ...(blocked ? { blocked: true as const, switchAvailable: canReplace() } : account.paused ? { switchAvailable: canReplace() } : {}),
     },
   };
 }
