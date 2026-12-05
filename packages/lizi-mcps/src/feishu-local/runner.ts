@@ -382,7 +382,11 @@ export class FeishuLocalRunner {
         return error('INVALID_ARGS', 'row_range must cover the target cell; re-read the whole containing range.', target!.target_device);
       }
       try {
-        handoff = await this.guarded(operation, () => this.port.resolveImage(input.image_ref, operation));
+        this.assertOperation(operation);
+        // Capture the handoff before the post-await owner assertion so every
+        // later exit, including an owner switch, reaches the finally cleanup.
+        handoff = await this.port.resolveImage(input.image_ref, operation);
+        this.assertOperation(operation);
       } catch (cause) {
         if (cause instanceof OperationOwnerChangedError) throw cause;
         return error('PATH_HANDOFF_REJECTED', 'The managed image reference could not be handed off.', target!.target_device);

@@ -749,5 +749,28 @@ describe('cindy_feishu_local MCP server', () => {
       expect(result.reason_code).toBe('SETUP_REQUIRED');
       expect(state.calls).toHaveLength(0);
     });
+
+    // 测试价值
+    // - 生产入口与可观察结果：set_cell_image 的 owner 在 resolveImage 返回后、post-await 断言前切换时，仍返回 SETUP_REQUIRED 并调用临时图片 handoff 的 cleanup；不会把私有图片留在共享 profile。
+    // - Bug／规则依据：资源交接后所有退出路径都必须释放；guarded() 的后置断言若发生在 handoff 赋值前，finally 看不到资源。Codex P2（PR #11697 discussion_r4812578196）。
+    // - 现有覆盖缺口：既有 owner 切换测试覆盖 CLI 不继续执行，但没有断言临时图片资源在所有 owner-changed 出口都释放。
+    // - 最小失败输入：resolveImage 返回 handoff 前把 A 切到 B；修复前 cleanup 调用数为 0。
+    // - tier：unit（fake port + cleanup spy，不创建真实文件、不启动 CLI）。
+    // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalMcpServer.test.ts，<1s。
+    it('cleans up the image handoff when the owner changes before the post-await check', async () => {
+      const { port, state } = makeFakePort();
+      const originalResolve = port.resolveImage;
+      port.resolveImage = async (ref, operation) => {
+        const handoff = await originalResolve(ref, operation);
+        operation?.assertCurrent();
+        state.ownerKey = 'owner-b';
+        return handoff;
+      };
+
+      const result = await callTool(port, 'set_cell_image', setImageBase);
+      expect(result.reason_code).toBe('SETUP_REQUIRED');
+      expect(state.cleanup).toHaveBeenCalledTimes(1);
+      expect(state.calls.some(call => call.argv.includes('+cells-set-image'))).toBe(false);
+    });
   });
 });
