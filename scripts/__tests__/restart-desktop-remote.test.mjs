@@ -17,6 +17,8 @@ import {
 	devEnvPrefix,
 	darwinStaleCliProxyBridgeUnset,
 	darwinStaleDevEnvUnset,
+	darwinDetachedTerminalGuardPrefix,
+	hasDetachTerminalEnv,
 	hasInteractiveTty,
 	hasIsolationIntent,
 	shouldLaunchInSystemTerminal,
@@ -2546,4 +2548,93 @@ test("macOS stale TTY cleanup targets only running terminal apps and short-circu
   });
   assert.ok(!scanFailureCalls.includes("osascript"), "unreadable process table must not touch any terminal app");
   assert.match(scanFailureWarnings.join("\n"), /Skipped macOS terminal cleanup/);
+});
+
+// Unit: interactive human shells can opt into detaching into a Ghostty / system terminal via
+// --detach-terminal or CINDY_DEV_TERMINAL_DETACH=1, while --reuse-terminal and CINDY_DEV_TERMINAL_SPAWNED=1
+// prevent unwanted extra tabs or recursive relaunches.
+// Minimal input: interactive PTY + detach flag/env + conflict argv. Tier: unit.
+test("interactive shells opt into detached system terminal without breaking reuse-terminal or recursion guard", () => {
+  const pty = { stdinIsTTY: true, stdoutIsTTY: true };
+
+  // Explicit --detach-terminal detaches an interactive macOS or Windows shell, never Linux.
+  assert.equal(shouldLaunchInSystemTerminal({ ...pty, detachTerminal: true, platform: "darwin", env: { TERM: "xterm-256color" } }), true);
+  assert.equal(shouldLaunchInSystemTerminal({ ...pty, detachTerminal: true, platform: "win32", env: {} }), true);
+  assert.equal(shouldLaunchInSystemTerminal({ ...pty, detachTerminal: true, platform: "linux", env: { TERM: "xterm-256color" } }), false);
+
+  // CINDY_DEV_TERMINAL_DETACH=1 detaches interactive shells, and is ignored once CINDY_DEV_TERMINAL_SPAWNED=1 is set.
+  assert.equal(hasDetachTerminalEnv({ CINDY_DEV_TERMINAL_DETACH: "1" }), true);
+  assert.equal(hasDetachTerminalEnv({ cindy_dev_terminal_detach: "true" }), true);
+  assert.equal(hasDetachTerminalEnv({ CINDY_DEV_TERMINAL_DETACH: "0" }), false);
+  assert.equal(hasDetachTerminalEnv({ CINDY_DEV_TERMINAL_DETACH: "1", CINDY_DEV_TERMINAL_SPAWNED: "1" }), false);
+  assert.equal(shouldLaunchInSystemTerminal({ ...pty, platform: "darwin", env: { TERM: "xterm-256color", CINDY_DEV_TERMINAL_DETACH: "1" } }), true);
+  assert.equal(
+    shouldLaunchInSystemTerminal({
+      ...pty,
+      platform: "darwin",
+      env: { TERM: "xterm-256color", CINDY_DEV_TERMINAL_DETACH: "1", CINDY_DEV_TERMINAL_SPAWNED: "1" },
+    }),
+    false,
+  );
+
+  // Supervised --reuse-terminal still wins over CINDY_DEV_TERMINAL_DETACH=1.
+  assert.equal(
+    shouldLaunchInSystemTerminal({
+      ...pty,
+      reuseTerminal: true,
+      platform: "darwin",
+      env: { TERM: "xterm-256color", CINDY_DEV_TERMINAL_DETACH: "1" },
+    }),
+    false,
+  );
+
+  // Combining --detach-terminal and --reuse-terminal is rejected before stopping any process.
+  assert.match(
+    desktopRestartArgvConflictMessage(["--detach-terminal", "--reuse-terminal"]) ?? "",
+    /--detach-terminal cannot be combined with --reuse-terminal/,
+  );
+
+  // Guard snippet unsets CINDY_DEV_TERMINAL_DETACH and exports CINDY_DEV_TERMINAL_SPAWNED=1;
+  // stripNonInteractiveAgentEnv also strips detach markers for Windows Start-Process.
+  assert.equal(
+    darwinDetachedTerminalGuardPrefix(),
+    "unset CINDY_DEV_TERMINAL_DETACH; export CINDY_DEV_TERMINAL_SPAWNED=1; ",
+  );
+  assert.deepEqual(
+    stripNonInteractiveAgentEnv({
+      PATH: "/usr/bin",
+      CINDY_DEV_TERMINAL_DETACH: "1",
+      CINDY_DEV_TERMINAL_SPAWNED: "1",
+    }),
+    { PATH: "/usr/bin" },
+  );
+});
+
+// Unit: launchDarwinDevTerminal honors sanitized explicit tabTitle and label overrides for
+// reuse across non-restart manual dev entrypoints.
+// Minimal input: injected osascript runner + custom tabTitle with control chars. Tier: unit.
+test("launchDarwinDevTerminal applies explicit sanitized tabTitle and label overrides", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "cindy-ghostty-title-"));
+  try {
+    const logs = [];
+    const calls = [];
+    const launched = launchDarwinDevTerminal("echo ok", {
+      dir,
+      env: { CINDY_DEV_TERMINAL: "ghostty" },
+      tabTitle: "Cindy Dev · wt\n\t· mobile",
+      label: "mobile",
+      existsSync: () => true,
+      runCommand: (cmd, args) => {
+        calls.push({ cmd, args });
+        return { status: 0, stdout: "created\n", stderr: "" };
+      },
+      logger: { log: (msg) => logs.push(msg), warn: () => {} },
+    });
+    assert.equal(launched.backend, "ghostty");
+    assert.equal(launched.tabTitle, "Cindy Dev · wt · mobile");
+    assert.equal(calls[0].args.at(-1), "Cindy Dev · wt · mobile");
+    assert.match(logs.join("\n"), /Opened mobile in a Ghostty tab \(Cindy Dev · wt · mobile\)/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

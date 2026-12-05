@@ -11,7 +11,7 @@ Desktop 在工作过程分组后追加待发项（`pendingQueueItems.ts`），�
 > **读取时机**：安装、启动、重启、调试或验证 `apps/desktop` 及其共享 packages 时，
 > 或修改 Desktop 开发启动脚本与单页 UI 验证工具（`ui:check`）之前
 > **适用路径**：`scripts/restart-desktop-remote.mjs`、`scripts/desktop-dev-runner.mjs`、
-> `scripts/desktop-dev-verdict.mjs`、`scripts/shared/desktop-dev-*.mjs`、
+> `scripts/desktop-dev-verdict.mjs`、`scripts/dev-terminal.mjs`、`scripts/shared/desktop-dev-*.mjs`、
 > `apps/desktop/scripts/ui-page/**`
 
 本文是 Desktop 开发命令及其使用条件的权威说明；可执行脚本以当前 checkout 的根
@@ -65,7 +65,7 @@ pnpm restart:desktop:remote -- --shared
 失败时把 `code` / `message` 交给用户。若有 `next=` 且用户没有点名必须共享，
 可以执行那条 next 命令重试。不要给启动命令接会吞退出码的管道。
 
-Agent 没有交互式人类终端时（无 TTY、或 `TERM=dumb` / 带 `ANTIGRAVITY_AGENT`、`CLAUDECODE`、`CODEX_CI`、`CODEX_THREAD_ID`、`CINDY_GHOST_ID` 等 Agent 伪终端标记，且未传 `--reuse-terminal`），dev 会在独立系统终端里运行（macOS 检测到 `/Applications/Ghostty.app` 或 `~/Applications/Ghostty.app` 时默认复用 Ghostty 现有窗口新开命名标签页、不抢焦点，可通过 `CINDY_DEV_TERMINAL=auto|ghostty|terminal` 显式切换；Ghostty 里的启动脚本固定用 `/bin/zsh` 执行、不依赖用户配置的交互 shell，外层 shell 在脚本结束后立即退出以便标签页自动关闭（不要改用 surface 的 `command` 模式，Ghostty 会保留已退出的表面）；只有在标签页创建之前失败时才回退 `Terminal.app`，创建后再出错不会重复启动；Windows 新开 `cmd` 窗口），确保 `restart:desktop:remote` 打印 `DESKTOP_DEV_VERDICT=ready` 后自己退出、不把开发版进程挂在 Agent 任务树下。macOS 上
+Agent 没有交互式人类终端时（无 TTY、或 `TERM=dumb` / 带 `ANTIGRAVITY_AGENT`、`CLAUDECODE`、`CODEX_CI`、`CODEX_THREAD_ID`、`CINDY_GHOST_ID` 等 Agent 伪终端标记，且未传 `--reuse-terminal`），dev 会在独立系统终端里运行（macOS 检测到 `/Applications/Ghostty.app` 或 `~/Applications/Ghostty.app` 时默认复用 Ghostty 现有窗口新开命名标签页、不抢焦点，可通过 `CINDY_DEV_TERMINAL=auto|ghostty|terminal` 显式切换；Ghostty 里的启动脚本固定用 `/bin/zsh` 执行、不依赖用户配置的交互 shell，外层 shell 在脚本结束后立即退出以便标签页自动关闭（不要改用 surface 的 `command` 模式，Ghostty 会保留已退出的表面）；只有在标签页创建之前失败时才回退 `Terminal.app`，创建后再出错不会重复启动；Windows 新开 `cmd` 窗口），确保 `restart:desktop:remote` 打印 `DESKTOP_DEV_VERDICT=ready` 后自己退出、不把开发版进程挂在 Agent 任务树下。平时开发者在交互式终端里手动启动时，也可以主动切进同一套 Ghostty 单窗口标签页：给 `restart:desktop:remote` / `restart:desktop:local` / `dev:host` / `mobile:sim:start` 传 `--detach-terminal`，或在 shell 中设置 `CINDY_DEV_TERMINAL_DETACH=1`（新开的标签页会自动清除该变量并写入 `CINDY_DEV_TERMINAL_SPAWNED=1` 防递归；受监督启动传入的 `--reuse-terminal` 始终优先，并与 `--detach-terminal` 互斥）；其他根 `package.json` 开发脚本也可通过 `pnpm dev:terminal <script> [args...]` 直接在命名 Ghostty 标签页中启动。macOS 上
 该窗口的输出同时写入当前 checkout 的 `apps/desktop/logs/dev-terminal.log`（每次启动覆盖，
 只保留前 8MB，足够覆盖启动过程；之后的运行日志看按天轮转的 `main-*.log`），窗口关掉后仍可查；启动失败时命令会直接打印日志末尾，verdict 带 `log=` 指向该文件。
 排查启动失败先读这份日志，不要靠反复重启猜原因。

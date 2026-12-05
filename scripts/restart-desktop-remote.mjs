@@ -781,16 +781,29 @@ export function hasInteractiveTty({
   return true;
 }
 
+export const DEV_TERMINAL_DETACH_ENV = 'CINDY_DEV_TERMINAL_DETACH';
+export const DEV_TERMINAL_SPAWNED_ENV = 'CINDY_DEV_TERMINAL_SPAWNED';
+export const DETACH_TERMINAL_ARG = '--detach-terminal';
+
+export function hasDetachTerminalEnv(env = process.env) {
+  if (isTruthyEnvFlag(readEnvIgnoreCase(env, DEV_TERMINAL_SPAWNED_ENV))) {
+    return false;
+  }
+  return isTruthyEnvFlag(readEnvIgnoreCase(env, DEV_TERMINAL_DETACH_ENV));
+}
+
 export function shouldLaunchInSystemTerminal({
   reuseTerminal = false,
+  detachTerminal = false,
   platform = process.platform,
   stdinIsTTY = process.stdin.isTTY,
   stdoutIsTTY = process.stdout.isTTY,
   env = process.env,
 } = {}) {
-  return !reuseTerminal
-    && !hasInteractiveTty({ stdinIsTTY, stdoutIsTTY, env })
-    && (platform === 'win32' || platform === 'darwin');
+  if (reuseTerminal) return false;
+  if (platform !== 'win32' && platform !== 'darwin') return false;
+  if (detachTerminal || hasDetachTerminalEnv(env)) return true;
+  return !hasInteractiveTty({ stdinIsTTY, stdoutIsTTY, env });
 }
 
 /** 清理不该透传给独立系统终端与 Electron 开发进程的 Agent 环境标记及旧 cli-proxy-bridge 代理。 */
@@ -799,10 +812,16 @@ export function stripNonInteractiveAgentEnv(env = process.env) {
   for (const [key, value] of Object.entries(withoutInheritedCliProxyBridgeEnv(env))) {
     const upper = key.toUpperCase();
     if (NON_INTERACTIVE_AGENT_ENV_KEY_SET.has(upper)) continue;
+    if (upper === DEV_TERMINAL_DETACH_ENV || upper === DEV_TERMINAL_SPAWNED_ENV) continue;
     if (upper === 'TERM' && typeof value === 'string' && value.trim().toLowerCase() === 'dumb') continue;
     cleaned[key] = value;
   }
   return cleaned;
+}
+
+/** macOS 独立终端标签页防递归前缀：在 /bin/zsh -li 加载 ~/.zshrc 之后清除脱钩开关并写入已派生标记。 */
+export function darwinDetachedTerminalGuardPrefix() {
+  return `unset ${DEV_TERMINAL_DETACH_ENV}; export ${DEV_TERMINAL_SPAWNED_ENV}=1; `;
 }
 
 // A supervised personal launch has a live input terminal, but redirects the
@@ -845,7 +864,7 @@ function cmdDoubleQuote(value) {
   return `"${value.replaceAll('"', '""')}"`;
 }
 
-function shellSingleQuote(value) {
+export function shellSingleQuote(value) {
   return `'${value.replaceAll("'", "'\\''")}'`;
 }
 
@@ -1417,9 +1436,9 @@ function packageManagerCommand(mode, startupArgs = []) {
   return `${shellSingleQuote(process.execPath)} ${shellSingleQuote(runnerPath)} ${shellSingleQuote(mode)}${startupArgs.map((arg) => ` ${shellSingleQuote(arg)}`).join('')}`;
 }
 
-function darwinEnvPrefix() {
+export function darwinEnvPrefix(env = process.env) {
   const corepackShimDir = path.resolve(path.dirname(process.execPath), '..', 'lib', 'node_modules', 'corepack', 'shims');
-  const pnpmExecPath = process.env.npm_execpath;
+  const pnpmExecPath = env?.npm_execpath;
   const preferredPathParts = [
     pnpmExecPath ? path.dirname(pnpmExecPath) : null,
     path.dirname(process.execPath),
@@ -1568,6 +1587,8 @@ export function launchDarwinDevTerminal(command, {
   mode = 'remote',
   rootDir: targetRoot = rootDir,
   env = process.env,
+  tabTitle: explicitTabTitle,
+  label = `desktop ${mode} dev`,
   dir = os.tmpdir(),
   existsSync = fs.existsSync,
   appPaths = defaultDarwinGhosttyAppPaths(),
@@ -1602,11 +1623,14 @@ export function launchDarwinDevTerminal(command, {
       removeScript();
       throw new Error('Failed to open Terminal.app');
     }
-    logger.log(`==> Opened desktop ${mode} dev in a new Terminal window.`);
+    logger.log(`==> Opened ${label} in a new Terminal window.`);
   };
 
   if (backend === 'ghostty') {
-    const tabTitle = formatDarwinTerminalTabTitle({ rootDir: targetRoot, mode, env });
+    const sanitizedExplicitTitle = typeof explicitTabTitle === 'string'
+      ? explicitTabTitle.replace(/[\r\n\t]+/g, ' ').trim()
+      : '';
+    const tabTitle = sanitizedExplicitTitle || formatDarwinTerminalTabTitle({ rootDir: targetRoot, mode, env });
     const result = runCommand(
       'osascript',
       osascriptLaunchDarwinGhosttyArgs(scriptPath, tabTitle),
@@ -1619,7 +1643,7 @@ export function launchDarwinDevTerminal(command, {
       if (result.error || result.status !== 0) {
         logger.warn(`==> Ghostty tab opened, but osascript exited abnormally: ${detail}`);
       }
-      logger.log(`==> Opened desktop ${mode} dev in a Ghostty tab (${tabTitle}).`);
+      logger.log(`==> Opened ${label} in a Ghostty tab (${tabTitle}).`);
       return { backend: 'ghostty', fallback: false, scriptPath, tabTitle };
     }
     if (explicit) {
@@ -1637,7 +1661,7 @@ export function launchDarwinDevTerminal(command, {
 
 function launchInSystemTerminal(mode, startupArgs) {
   if (process.platform === 'win32') {
-    const command = `cd /d ${cmdDoubleQuote(rootDir)} && ${devEnvPrefix()}${packageManagerCommand(mode, startupArgs)}`;
+    const command = `set "${DEV_TERMINAL_SPAWNED_ENV}=1" && cd /d ${cmdDoubleQuote(rootDir)} && ${devEnvPrefix()}${packageManagerCommand(mode, startupArgs)}`;
     const script = [
       "Start-Process -FilePath 'cmd.exe'",
       `-ArgumentList @('/c', ${psSingleQuote(command)})`,
@@ -1660,7 +1684,7 @@ function launchInSystemTerminal(mode, startupArgs) {
     fs.mkdirSync(path.dirname(logPath), { recursive: true });
     fs.rmSync(logPath, { force: true });
     fs.rmSync(`${logPath}.fifo`, { force: true });
-    const command = `${darwinEnvPrefix()}${darwinStaleDevEnvUnset()}${darwinStaleCliProxyBridgeUnset()}cd ${shellSingleQuote(rootDir)} && ${darwinTerminalLoggedCommand(packageManagerCommand(mode, startupArgs), logPath, { envPrefix: devEnvPrefix() })}; exitCode=$?; exit $exitCode`;
+    const command = `${darwinEnvPrefix()}${darwinDetachedTerminalGuardPrefix()}${darwinStaleDevEnvUnset()}${darwinStaleCliProxyBridgeUnset()}cd ${shellSingleQuote(rootDir)} && ${darwinTerminalLoggedCommand(packageManagerCommand(mode, startupArgs), logPath, { envPrefix: devEnvPrefix() })}; exitCode=$?; exit $exitCode`;
     launchDarwinDevTerminal(command, { mode });
     console.log(`==> Dev terminal output is also written to ${logPath}`);
     return logPath;
@@ -1671,10 +1695,10 @@ function launchInSystemTerminal(mode, startupArgs) {
   return null;
 }
 
-function startDesktopDev(mode, reuseTerminal = false, startupArgs = [], handoffLogPath) {
+function startDesktopDev(mode, reuseTerminal = false, startupArgs = [], handoffLogPath, detachTerminal = false) {
   console.log(`==> Starting desktop ${mode} dev...`);
 
-  if (shouldLaunchInSystemTerminal({ reuseTerminal })) {
+  if (shouldLaunchInSystemTerminal({ reuseTerminal, detachTerminal })) {
     return launchInSystemTerminal(mode, startupArgs) ?? null;
   }
 
@@ -1857,7 +1881,11 @@ async function main() {
     console.log(`==> Isolated sandbox from worktree: ${parseIsolationName(isolatedArg)}`);
   }
   const waitReady = argv.includes('--wait-ready');
+  const detachTerminal = argv.includes(DETACH_TERMINAL_ARG);
   const { reuseTerminal, coldBuildTimeoutMs } = resolveDesktopLaunchPolicy(argv);
+  if (detachTerminal && reuseTerminal) {
+    throw new Error('--detach-terminal cannot be combined with --reuse-terminal');
+  }
   // Fail before the stop stage if the requested terminal has disappeared.
   if (reuseTerminal) currentDarwinTerminal();
   const preserveRunning = argv.includes('--preserve-running');
@@ -2270,8 +2298,13 @@ async function main() {
     ? [`--endpoints-file=${path.resolve(rootDir, startupConfig.endpointManifestFile)}`]
     : [];
   if (handoffProfile) startupArgs.push(...handoffElectronArgs(handoffProfile, handoffId));
-  const terminalLogPath = startDesktopDev(mode, reuseTerminal, startupArgs,
-    handoffProfile ? path.join(handoffProfile, 'dev-terminal-' + handoffId + '.log') : undefined);
+  const terminalLogPath = startDesktopDev(
+    mode,
+    reuseTerminal,
+    startupArgs,
+    handoffProfile ? path.join(handoffProfile, 'dev-terminal-' + handoffId + '.log') : undefined,
+    detachTerminal,
+  );
   // 所有非 ready 的结论（启动失败、超时、ready 后进程退出导致的 WHOAMI_MISMATCH）
   // 都先打印终端日志末尾，并在 verdict 里带上 log=。
   const printFailedVerdict = (verdict) => {
