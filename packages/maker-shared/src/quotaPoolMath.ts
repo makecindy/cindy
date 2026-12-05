@@ -142,6 +142,7 @@ export interface ExtractedAccountQuotaState {
   shortWindow: QuotaPoolWindow | null;
   /** Every live limit of the account, so a second cycle window keeps capping a projected level. */
   levelWindows: QuotaLevelWindow[];
+  singleCapacityScope: boolean;
   /** Canonical capacity key for a scoped quota group; null for the whole account. */
   quotaGroupKey: string | null;
   /** Matched primary capacity estimate for this account (and model pool, if applicable). */
@@ -333,7 +334,7 @@ function extractWindowsFromUsage(
   usage: BalanceAccountUsage,
   nowMs: number,
   model?: PluginQuotaModelRef | null,
-): { windows: QuotaPoolWindow[]; pluginGroupName: string | null; capacityPerGroup: boolean; quotaGroupKey?: string | null } {
+): { windows: QuotaPoolWindow[]; pluginGroupName: string | null; capacityPerGroup: boolean; quotaGroupKey?: string | null; singleCapacityScope?: boolean } {
   const reported = usage.plugin?.windows;
   if (reported?.length) {
     const isLive = (w: PluginQuotaWindow): boolean =>
@@ -345,8 +346,8 @@ function extractWindowsFromUsage(
     const capacityGroups = reported.filter(isLive).map((w) => parsePluginQuotaWindowLabel(w.label).groupName);
     const capacityPerGroup = capacityIsPerQuotaGroup(capacityGroups);
     const capacityGroupName = capacityIsOnePool(capacityGroups) ? null : selected.groupName ?? null;
-    const live = selected.windows
-      .filter(isLive)
+    const selectedLive = selected.windows.filter(isLive);
+    const live = selectedLive
       .map((w): QuotaPoolWindow => {
         const mins = effectivePluginWindowMinutes(w) ?? WEEK_MINUTES;
         return {
@@ -359,7 +360,12 @@ function extractWindowsFromUsage(
           groupKey: model ? '' : quotaWindowGroupKey(w),
         };
       });
-    return { windows: live, pluginGroupName: capacityGroupName, capacityPerGroup };
+    return {
+      windows: live,
+      pluginGroupName: capacityGroupName,
+      capacityPerGroup,
+      singleCapacityScope: new Set(selectedLive.map(quotaWindowGroupKey)).size === 1,
+    };
   }
 
   if (usage.claude) {
@@ -447,6 +453,7 @@ export function extractAccountQuotaState(
   let pluginGroupName = input.capacityGroupName ?? null;
   let scopedQuotaGroupKey = input.quotaGroupKey ?? null;
   let capacityPerGroup = false;
+  let singleCapacityScope = true;
 
   if (input.windows && input.windows.length > 0) {
     rawWindows = input.windows.filter(
@@ -458,6 +465,7 @@ export function extractAccountQuotaState(
     pluginGroupName = extracted.pluginGroupName;
     scopedQuotaGroupKey = extracted.quotaGroupKey ?? null;
     capacityPerGroup = extracted.capacityPerGroup;
+    singleCapacityScope = extracted.singleCapacityScope ?? true;
   } else if (finite(input.remainingPercent)) {
     const resetsAtMs = finite(input.resetsAtMs) && input.resetsAtMs > 0 ? input.resetsAtMs : null;
     if (resetsAtMs !== null && resetsAtMs <= nowMs) return null;
@@ -543,6 +551,7 @@ export function extractAccountQuotaState(
     mainWindow,
     shortWindow,
     levelWindows,
+    singleCapacityScope: singleCapacityScope && groups.size === 1,
     quotaGroupKey,
     primaryEstimate,
     shortEstimate,
@@ -582,28 +591,27 @@ function levelWindowsOf(member: LevelMember): readonly QuotaLevelWindow[] {
   return windows;
 }
 
-function shortPercentAt(windows: readonly QuotaLevelWindow[], nowMs: number, cutoff: number): number | null {
-  let remaining: number | null = null;
+function quotaLimitsAt(windows: readonly QuotaLevelWindow[], nowMs: number, cutoff: number): { cycle: number; short: number | null } {
+  let cycle = 100;
+  let short: number | null = null;
   for (const window of windows) {
-    if (window.cycle) continue;
     const percent = resetsWithin(window, nowMs, cutoff) ? 100 : clampPercent(window.remainingPercent);
-    remaining = remaining === null ? percent : Math.min(remaining, percent);
+    if (window.cycle) cycle = Math.min(cycle, percent);
+    else short = short === null ? percent : Math.min(short, percent);
   }
-  return remaining;
+  return { cycle, short };
 }
 
 function quotaQuantityAt(
-  level: MemberLevel,
-  shortPercent: number | null,
+  limits: ReturnType<typeof quotaLimitsAt>,
   full: number | null,
   shortFull: number | null,
 ): number | null {
-  const cycleQuantity = full === null ? null : full * (level.cycle / 100);
-  if (shortPercent === null) return cycleQuantity;
-  if (level.usable === 0 || shortPercent === 0) return 0;
-  if (cycleQuantity === null) return null;
-  if (shortFull !== null) return Math.min(cycleQuantity, shortFull * (shortPercent / 100));
-  return shortPercent < level.cycle ? null : cycleQuantity;
+  const cycleQuantity = full === null ? null : full * (limits.cycle / 100);
+  if (limits.short === null) return cycleQuantity;
+  if (limits.cycle === 0 || limits.short === 0) return 0;
+  if (cycleQuantity === null || shortFull === null) return null;
+  return Math.min(cycleQuantity, shortFull * (limits.short / 100));
 }
 
 /**
@@ -616,15 +624,8 @@ export function quotaLevelAfterResets(
   atMs: number,
   nowMs: number,
 ): MemberLevel {
-  const cutoff = atMs + QUOTA_RECOVERY_CLUSTER_MS;
-  let cycle = 100;
-  let usable = 100;
-  for (const window of windows) {
-    const level = resetsWithin(window, nowMs, cutoff) ? 100 : clampPercent(window.remainingPercent);
-    if (window.cycle) cycle = Math.min(cycle, level);
-    usable = Math.min(usable, level);
-  }
-  return { cycle, usable: Math.min(cycle, usable) };
+  const { cycle, short } = quotaLimitsAt(windows, nowMs, atMs + QUOTA_RECOVERY_CLUSTER_MS);
+  return { cycle, usable: Math.min(cycle, short ?? 100) };
 }
 
 function memberLevelAt(member: LevelMember, atMs: number, nowMs: number): MemberLevel {
@@ -756,13 +757,17 @@ export function computeQuotaRecoveryForecast(
       const level = levels[index]!;
       const previousLevel = previousLevels[index]!;
       const gain = displayed(level, throttled) - displayed(previousLevel, previousThrottled);
-      const windows = useShortCapacity ? levelWindowsOf(member) : [];
-      const previousShort = shortPercentAt(windows, nowMs, previousCutoff);
-      const nextShort = shortPercentAt(windows, nowMs, cutoff);
+      const windows = levelWindowsOf(member);
+      const beforeLimits = windows.length > 0 ? quotaLimitsAt(windows, nowMs, previousCutoff) : { cycle: previousLevel.cycle, short: null };
+      const afterLimits = windows.length > 0 ? quotaLimitsAt(windows, nowMs, cutoff) : { cycle: level.cycle, short: null };
+      if (!useShortCapacity) {
+        beforeLimits.short = null;
+        afterLimits.short = null;
+      }
       const quantityDelta = (full: number | null, shortFull: number | null): number | null => {
-        if (previousLevel.cycle === level.cycle && previousShort === nextShort) return 0;
-        const before = quotaQuantityAt(previousLevel, previousShort, full, shortFull);
-        const after = quotaQuantityAt(level, nextShort, full, shortFull);
+        if (beforeLimits.cycle === afterLimits.cycle && beforeLimits.short === afterLimits.short) return 0;
+        const before = quotaQuantityAt(beforeLimits, full, shortFull);
+        const after = quotaQuantityAt(afterLimits, full, shortFull);
         return before === null || after === null ? null : Math.max(0, after - before);
       };
       const tokens = quantityDelta(member.fullTokens, member.shortFullTokens);
@@ -970,16 +975,13 @@ export function computeWeightedQuotaPool(
       calibratedMemberCount += 1;
     }
 
-    const fullTokens = resolved.fullTokens;
+    const fullTokens = state.singleCapacityScope ? resolved.fullTokens : null;
+    const shortFullTokens = state.singleCapacityScope ? resolved.shortFullTokens : null;
     const remainingTokens =
       fullTokens !== null ? Math.round(fullTokens * (state.cycleRemainingPercent / 100)) : null;
-    const shortRemaining = shortPercentAt(state.levelWindows, nowMs, nowMs);
-    const usableQuantity = quotaQuantityAt(
-      { cycle: state.cycleRemainingPercent, usable: state.usableNowPercent },
-      shortRemaining,
-      fullTokens,
-      resolved.shortFullTokens,
-    );
+    const usableQuantity = state.singleCapacityScope
+      ? quotaQuantityAt(quotaLimitsAt(state.levelWindows, nowMs, nowMs), fullTokens, shortFullTokens)
+      : null;
     const usableTokens = usableQuantity === null ? null : Math.round(usableQuantity);
 
     return {
@@ -992,12 +994,12 @@ export function computeWeightedQuotaPool(
       sharePercent: Math.round(resolved.share * 100),
       share: resolved.share,
       weightSource: resolved.source,
-      fullUsd: resolved.fullUsd,
+      fullUsd: state.singleCapacityScope ? resolved.fullUsd : null,
       fullTokens,
       remainingTokens,
       usableTokens,
-      shortFullTokens: resolved.shortFullTokens,
-      shortFullUsd: resolved.shortFullUsd,
+      shortFullTokens,
+      shortFullUsd: state.singleCapacityScope ? resolved.shortFullUsd : null,
       mainWindow: state.mainWindow,
       shortWindow: state.shortWindow,
       levelWindows: state.levelWindows,

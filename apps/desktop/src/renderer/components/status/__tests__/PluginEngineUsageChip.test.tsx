@@ -211,7 +211,8 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
     const recovery = screen.getByTestId('quota-recovery');
     expect(recovery.textContent).toContain('+30%');
     expect(within(recovery).getByText(expected)).toBeTruthy();
-    expect(within(recovery).getByText(calibrated ? '~140M tokens · Refill' : 'Refill')).toBeTruthy();
+    expect(recovery.textContent).toContain('+70%');
+    expect(within(recovery).getByText(calibrated ? '~0 tokens · Refill' : 'Refill')).toBeTruthy();
   });
 
   it('keeps reset-pending windows visible with pulse ellipsis instead of showing stale percentages', async () => {

@@ -16,6 +16,7 @@ import {
   CAPACITY_FIVE_HOUR_POOL_KEY,
   CAPACITY_WEEKLY_POOL_KEY,
   capacityGroupPoolKey,
+  capacityShortPoolKey,
   computeCapacityEstimate,
   computeWeightedEffectiveTokens,
   normalizeCapacityPlanTier,
@@ -105,6 +106,7 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     { cycle: 5, shortTokens: 800_000_000, expected: 50_000_000 },
     { cycle: 5, shortTokens: 100_000_000, expected: 10_000_000 },
     { cycle: 80, shortTokens: null, expected: null },
+    { cycle: 5, shortTokens: null, expected: null },
   ])('bounds immediately usable tokens by each window’s own capacity ($cycle, $shortTokens)', ({ cycle, shortTokens, expected }) => {
     const pool = computeWeightedQuotaPool([{
       id: 'claude', name: 'Claude', family: 'claude',
@@ -115,6 +117,59 @@ describe('quotaPoolMath & upgraded subscriptionCapacity', () => {
     }], NOW);
     expect(pool.members[0]?.usableTokens).toBe(expected);
     expect(pool.totalUsableTokens).toBe(expected);
+  });
+
+  it.each([
+    { shortPercent: 0, shortTokens: null, shortUsd: null, usable: 0, deltaTokens: null, deltaUsd: null },
+    { shortPercent: 0, shortTokens: 100_000_000, shortUsd: null, usable: 0, deltaTokens: 100_000_000, deltaUsd: null },
+    { shortPercent: 0, shortTokens: null, shortUsd: 50, usable: 0, deltaTokens: null, deltaUsd: 50 },
+    { shortPercent: 100, shortTokens: null, shortUsd: null, usable: null, deltaTokens: null, deltaUsd: null },
+  ])('does not infer a missing short capacity from a known percentage ($shortPercent, $shortTokens, $shortUsd)', ({ shortPercent, shortTokens, shortUsd, usable, deltaTokens, deltaUsd }) => {
+    const pool = computeWeightedQuotaPool([{
+      id: 'account', name: 'Claude', family: 'claude',
+      usage: { claude: {
+        fiveHour: { utilization: 100 - shortPercent, resetsAt: (NOW + HOUR) / 1000 },
+        sevenDay: { utilization: 20, resetsAt: (NOW + DAY) / 1000 },
+      } },
+      capacity: [
+        readyEst({ fullTokens: 1_000_000_000, fullUsd: 500 }),
+        readyEst({ poolKey: CAPACITY_FIVE_HOUR_POOL_KEY, windowMinutes: 300, fullTokens: shortTokens, fullUsd: shortUsd }),
+      ],
+    }], NOW);
+    expect(pool.totalUsableTokens).toBe(usable);
+    expect(pool.recovery.nextWave).toMatchObject({ deltaTokens, deltaUsd });
+  });
+
+  it.each([false, true])('keeps absolute quantities scoped when an account spans independent groups (reversed: %s)', (reversed) => {
+    const claudeKey = capacityGroupPoolKey('Claude Models');
+    const geminiKey = capacityGroupPoolKey('Gemini Models');
+    const windows = [
+      { label: 'Claude Models · weekly', windowMinutes: 10_080, remainingPercent: 40, resetsAt: NOW + DAY },
+      { label: 'Claude Models · 5h', windowMinutes: 300, remainingPercent: 30, resetsAt: NOW + 2 * HOUR },
+      { label: 'Gemini Models · weekly', windowMinutes: 10_080, remainingPercent: 90, resetsAt: NOW + DAY },
+      { label: 'Gemini Models · 5h', windowMinutes: 300, remainingPercent: 10, resetsAt: NOW + HOUR },
+    ];
+    const member = {
+      id: 'engine', name: 'Antigravity', family: 'plugin:agy',
+      usage: { plugin: { windows: reversed ? [...windows].reverse() : windows } },
+      capacity: [
+        readyEst({ poolKey: claudeKey, fullTokens: 1_000_000_000, fullUsd: 500 }),
+        readyEst({ poolKey: capacityShortPoolKey(claudeKey), windowMinutes: 300, fullTokens: 100_000_000, fullUsd: 50 }),
+        readyEst({ poolKey: geminiKey, fullTokens: 200_000_000, fullUsd: 100 }),
+        readyEst({ poolKey: capacityShortPoolKey(geminiKey), windowMinutes: 300, fullTokens: 20_000_000, fullUsd: 10 }),
+      ],
+    };
+    const account = computeWeightedQuotaPool([member], NOW);
+    expect(account).toMatchObject({ usableNowPercent: 10, cycleRemainingPercent: 40, totalUsableTokens: null, totalFullUsd: null });
+    expect(account.recovery.nextWave).toMatchObject({ projectedPercent: 30, deltaTokens: null, deltaUsd: null });
+    expect(account.recovery.cadence).toMatchObject({ shortTypicalTokens: null, cycleTotalTokens: null });
+
+    const claude = computeWeightedQuotaPool([{ ...member, model: { id: 'claude-opus-5-5' } }], NOW);
+    expect(claude).toMatchObject({ usableNowPercent: 30, totalUsableTokens: 30_000_000 });
+    expect(claude.recovery.nextWave).toMatchObject({ projectedPercent: 40, deltaTokens: 70_000_000, deltaUsd: 35 });
+    const gemini = computeWeightedQuotaPool([{ ...member, model: { id: 'gemini-4-neon' } }], NOW);
+    expect(gemini).toMatchObject({ usableNowPercent: 10, totalUsableTokens: 2_000_000 });
+    expect(gemini.recovery.nextWave).toMatchObject({ projectedPercent: 90, deltaTokens: 18_000_000, deltaUsd: 9 });
   });
 
   it('models 5h throttling as dual-layer usableNow vs cycleRemaining and forecasts 5h unlock wave', () => {
