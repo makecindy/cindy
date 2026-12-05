@@ -1,26 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { SkillhubMarketService, normalizeSkillhubSlugs, skillhubIpcError, type SkillhubMarketFetcher } from '../marketService';
-import { ServerApiError } from '../../serverApiClient.desktop';
-import type { ApiFetchOptions } from '../../serverApiClient.desktop';
+import { ServerApiError, type ApiFetchOptions } from '../../serverApiClient';
 import type { HubSkillInfoForDesktop } from '../infoMapping';
-
-vi.mock('../../serverApiClient.desktop', async () => {
-  class MockServerApiError extends Error {
-    constructor(
-      public readonly code: string,
-      public readonly statusCode: number,
-      message: string,
-    ) {
-      super(message);
-      this.name = 'ServerApiError';
-    }
-  }
-  return {
-    ServerApiError: MockServerApiError,
-    serverApiFetch: vi.fn(),
-  };
-});
 
 type FetchCall = { path: string; opts?: Omit<ApiFetchOptions, 'baseUrl'> };
 

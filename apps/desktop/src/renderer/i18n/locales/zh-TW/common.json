@@ -2466,6 +2466,24 @@
         "aria": "切換任務列表顯示方式"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "桌布輪播清單",
+          "import": "加入本機檔案",
+          "add": "加入內建桌布",
+          "current": "目前桌布",
+          "remove": "移除",
+          "next": "下一張",
+          "stop": "停止輪播",
+          "order": "播放順序",
+          "sequence": "依序",
+          "random": "隨機",
+          "trigger": "切換時機",
+          "manual": "手動切換",
+          "interval": "定時切換",
+          "startup": "啟動時切換",
+          "minutes": "間隔（分鐘）",
+          "error": "無法更新桌布輪播清單。"
+        },
         "title": "桌布",
         "description": "為整個應用程式選擇 Cindy 場景、自己的圖片或影片，主題保持獨立。",
         "reset": "恢復預設",
@@ -17418,6 +17436,15 @@
     "verificationFailed": "暫時無法確認 ChatGPT 登入是否已恢復，請重新檢測。"
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "正在自動重試",
+      "retryCurrentSource": "正在重試目前的來源",
+      "sourceSwitched": "已切換至其他來源",
+      "tryAnotherSource": "正在嘗試其他來源…",
+      "retryRecord": "自動重試",
+      "retrySucceeded": "自動重試成功",
+      "retryFailed": "自動重試未成功"
+    },
     "pluginModelRoute": {
       "routed": "為這個任務選了",
       "kept": {
@@ -17805,6 +17832,8 @@
       "attachmentAccessDeniedRecovery": "請將檔案另存到「下載」或其他可存取的資料夾，移除原附件，再用附件按鈕加入副本後傳送。",
       "providerSafetyRefusalWithProvider": "{{provider}} 的安全政策攔截了本次回覆。如需繼續，請調整請求內容後再傳送",
       "overloadRetryingWithProvider": "{{provider}} 暫時繁忙，正在自動重試（{{attempt}}/{{maxAttempts}}）…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} 暫時繁忙，正在自動重試…",
+      "overloadRetryingNoCount": "模型服務繁忙，正在自動重試…",
       "overloadBusyWithProvider": "{{provider}} 暫時繁忙，目前沒有可用容量。可點擊「重試」，或換一個模型。",
       "overloadBusyNoRetryWithProvider": "{{provider}} 暫時繁忙，目前沒有可用容量。可稍後重試，或換一個模型。",
       "streamInterruptedWithProvider": "{{provider}} 回傳回覆時中途斷線，可點擊「重試」。",
@@ -19453,7 +19482,8 @@
         "running": "執行中",
         "needsAttention": "等待你處理",
         "done": "已完成 — 點選檢視",
-        "error": "任務出錯 — 點選檢視"
+        "error": "任務出錯 — 點選檢視",
+        "autoContinuePending": "等待自動繼續"
       },
       "scheduleBinding": {
         "label": "已繫結自動化",
@@ -20419,6 +20449,35 @@
     "ultra": "極致"
   },
   "scheduler": {
+    "feishuConfirm": "確認將此計畫的後續結果傳送至「{{name}}」",
+    "feishuUnavailable": "結果保留在這台電腦。請檢查原來的飛書連線及連結的對話。",
+    "feishuConfirmChanged": "計畫或連結的對話已變更，請重新開啟詳情確認。",
+    "feishuDelivery": {
+      "SILENT": "靜默執行，未傳送",
+      "boundConversation": "「{{name}}」連結的飛書對話",
+      "owner": "與機器人主人的私聊",
+      "sent": "{{kind}}已送達飛書。",
+      "failed": "{{kind}}未送達飛書。{{reason}}",
+      "unknown": "{{kind}}的送達狀態不明，請查看原對話。",
+      "text": "文字",
+      "card": "卡片",
+      "CONFIRM": "尚未授權，或計畫或連結的對話已變更。請在計畫詳情確認。",
+      "UNSUPPORTED": "目前的伺服器尚不支援排程建立卡片。",
+      "INVALID_ARGS": "卡片參數不正確。",
+      "BINDING_MISMATCH": "連結的飛書對話已變更，請重新確認。",
+      "BOUND_SCOPE_UNAVAILABLE": "原飛書對話無法使用。",
+      "NOT_CHAT_MEMBER": "主人已離開群組，或機器人無權查看成員。",
+      "RATE_LIMITED": "傳送過於頻繁。",
+      "IDEMPOTENCY_CONFLICT": "重試同一次傳送時內容已變更。",
+      "CARD_UNAVAILABLE": "伺服器無法傳送這張卡片。",
+      "CARD_PERMISSION_MISSING_STORE_APP": "商店應用缺少卡片寫入權限。",
+      "CARD_PERMISSION_MISSING_ORG_APP": "企業自建應用缺少卡片寫入權限。",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "個人機器人缺少卡片寫入權限。",
+      "api": "飛書拒絕請求（{{code}}）。",
+      "FAILED": "飛書未接受此次傳送。",
+      "CONNECTION": "原機器人無法連線。",
+      "topic": "話題"
+    },
     "remotePiNotFoundHint": "本輪任務在所選遠端電腦上執行時，Pi 回報了此錯誤。請在該電腦上查看 Pi 記錄並檢查模型連線。",
     "billingWait": "正在等待點數或訂閱恢復。恢復後，使用此連線成功傳送一則訊息，即可繼續執行排程任務。",
     "prTrigger": {

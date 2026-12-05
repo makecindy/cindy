@@ -7,6 +7,7 @@ import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import type { SubscriptionAccountUsage } from '../../../shared/subscriptionAccounts';
 import { useModelPickerAccount, type ModelPickerAccountInfo } from './ModelPickerAccount';
 import type { ProviderView } from '@cindy/model-providers';
+import { isSourceRouteProviderId } from '../../../shared/modelGroups';
 import { providerUsageReaderSource, providerWeeklyQuotaSource } from '../../../shared/providerQuotaSource';
 import type { MobileCodexRateLimitsResult } from '@cindy/maker-shared/device-link-contract';
 import { matchCodexBucketForModel } from '@cindy/maker-shared/codex-usage-buckets';
@@ -224,7 +225,10 @@ export function useProviderUsageSnapshots(
   const selfDeviceId = useOptionalAuthDeviceId();
   const local = scope.deviceId === null || scope.deviceId === selfDeviceId;
   const remoteDeviceId = local ? null : scope.deviceId;
-  const source = local && isStepFunPlanProvider(provider) ? 'stepfun-plan' : providerWeeklyQuotaSource(provider);
+  const source =
+    !isSourceRouteProviderId(provider.id) && local && isStepFunPlanProvider(provider)
+      ? 'stepfun-plan'
+      : providerWeeklyQuotaSource(provider);
   const pickerAccount = useModelPickerAccount(provider.id, scope.deviceId);
   const { snapshot: localCodex } = useCodexRateLimits(local && reader === 'codex' && !pickerAccount, provider.id);
   const localWeb = useAccountUsage(

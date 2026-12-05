@@ -262,6 +262,75 @@ it("reads an independent subscription's account pool, not the default login", as
   expect(view.quotas['openai-sub-second']).toMatchObject({ accountIdentity: 'second@example.test', remaining: 80 });
 });
 
+// Regression (unit): synthetic `sroute:` providers never own a per-provider usage or pool endpoint.
+it("skips synthetic sroute: providers when reading mobile model quotas", async () => {
+  await mount([
+    {
+      ...providers[0],
+      id: 'sroute:auto:openai',
+      source: 'user',
+      auth: { method: 'oauth', native: 'codex' },
+      subscriptionPool: 'openai',
+    },
+  ]);
+  expect(h.invoke).not.toHaveBeenCalled();
+});
+
+// Regression (unit): created subscription pool providers (production shape: oauth without auth.native)
+// read their quota from maker:subscription-accounts and never fall through to per-provider usage channels.
+it("reads created subscriptionPool providers from pool only and never falls through to per-provider channels", async () => {
+  const createdOpenAi = {
+    id: 'openai-sub-pool',
+    connected: true,
+    auth: { method: 'oauth' },
+    subscriptionPool: 'openai',
+  } as ProviderView;
+  const createdAnthropic = {
+    id: 'anthropic-sub-pool',
+    connected: true,
+    auth: { method: 'oauth' },
+    subscriptionPool: 'anthropic',
+  } as ProviderView;
+  h.invoke.mockImplementation(async (_device, channel, args) => {
+    if (channel !== 'maker:subscription-accounts') throw new Error(`unexpected channel ${channel}`);
+    const providerId = (args?.[0] as { providerId?: string } | undefined)?.providerId;
+    if (providerId === 'openai-sub-pool') {
+      return {
+        providerId,
+        kind: 'openai',
+        configured: false,
+        accounts: [],
+      };
+    }
+    return {
+      providerId,
+      kind: 'anthropic',
+      configured: true,
+      accounts: [{
+        identity: 'team-claude@example.test',
+        status: 'ready',
+        paused: false,
+        running: 0,
+        limit: 4,
+        usage: { claude: { sevenDay: { utilization: 25, resetsAt: 4 * 86400 } } },
+      }],
+    };
+  });
+  await mount([createdOpenAi, createdAnthropic]);
+  expect(h.invoke).toHaveBeenCalledWith('host', 'maker:subscription-accounts', [
+    { action: 'read', providerId: 'openai-sub-pool' },
+  ]);
+  expect(h.invoke).toHaveBeenCalledWith('host', 'maker:subscription-accounts', [
+    { action: 'read', providerId: 'anthropic-sub-pool' },
+  ]);
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(view.quotas['anthropic-sub-pool']).toMatchObject({
+    accountIdentity: 'team-claude@example.test',
+    remaining: 75,
+  });
+  expect(view.quotas['openai-sub-pool']).toBeUndefined();
+});
+
 // Unit: useMobileModelQuotas must read account usage for selectable plugin engines with
 // reportsUsage=true and ignore engines that do not report usage or are unavailable.
 it("reads usage for selectable reporting plugin engines through the shared usage channel", async () => {

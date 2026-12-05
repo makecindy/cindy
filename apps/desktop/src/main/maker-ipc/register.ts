@@ -1063,6 +1063,7 @@ import {
   forgetSilentContinuationProjection,
   hasAssistantProgressAfterMessage,
   getRecoveryContextSnapshot,
+  listInterruptedPendingRows,
   markSessionTurnEnded,
   markSessionTurnEndedAfterBarrier,
 } from '../localDb/sessionActiveTurn.js';
@@ -1544,10 +1545,12 @@ import {
 import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME, type SavedNetworkRecoveryWait } from './networkRecoveryStore.js';
 import { getClientEndpoint } from '../clientEndpointsService.js';
 import { listInterruptedResumeCandidateRows } from '../localDb/interruptedResumeCandidates.js';
+import { readHostAutoContinueInterruption } from '../localDb/sessionInterruptionBoot.js';
 import {
   StartupInterruptedAutoResumeRunner,
   type StartupInterruptedAutoResumeSummary,
 } from './startupInterruptedAutoResume.js';
+import { StartupAutoContinuePending } from './startupAutoContinuePending.js';
 import { type MakerSessionCreateOpts, createSessionStderrOptions, isSessionRunningError } from './sessionRequest.js';
 import { createScheduledSessionBootstrap, type ScheduledSessionBootstrap } from './scheduledSessionBootstrap.js';
 import {
@@ -2857,11 +2860,33 @@ export function hasSavedOrActiveUsageLimitWait(sessionId: string): boolean {
 // networkRecoveryAutoResume（24h 上限），不再用阻塞弹窗卡住无人值守流程。
 let activeStartupAutoResumeRunner: StartupInterruptedAutoResumeRunner | null = null;
 let orcaInterAgentDispatcherHolder: OrcaInterAgentDispatcher | null = null;
+/** Continues an interrupted Worker through its Lead's dispatch lifecycle; installed with the team service. */
+let startupOrcaWorkerContinuationHolder:
+  | ((sessionId: string, assertCurrent: () => Promise<void>, enqueue: (item: AgentInputQueuedMessage) => boolean) => Promise<boolean>)
+  | null = null;
 let startupAutoResumeState: {
   scope: string;
   promise: Promise<StartupInterruptedAutoResumeSummary>;
 } | null = null;
 let startupAutoResumeReadyScope: string | null = null;
+
+/** Presents the startup batch as "waiting to continue" instead of red; installed by bootstrap. */
+export const startupAutoContinuePending = new StartupAutoContinuePending({
+  currentScope: activeOwnerScopeKey,
+  isEnabled: () =>
+    readInterruptedTurnAutoResumeSettings().enabled &&
+    !(!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1'),
+  readBootInterruption: async (sessionId) => (await listInterruptedPendingRows({ sessionId }))[0]?.startedAt ?? null,
+  broadcastPatch: (sessionId, patch) => broadcastSessionPatched(sessionId, patch),
+  setTimer: (fn, delayMs) => {
+    const timer = setTimeout(fn, delayMs);
+    timer.unref?.();
+    return timer;
+  },
+  clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+  log: (message, fields) => log.info(message, fields),
+});
+
 let startupAutoResumeReadyDeferred: {
   promise: Promise<StartupInterruptedAutoResumeSummary>;
   resolve: (summary: StartupInterruptedAutoResumeSummary) => void;
@@ -2923,6 +2948,22 @@ function buildStartupContinueQueuedItem(
   };
 }
 
+/**
+ * A Worker continues only through its Lead's dispatch path, which rehydrates it with the stored
+ * permission mode and Orca options, marks it running and keeps the report to the Lead. Workers of
+ * an ended team, run on another computer, or with restored inputs (which that path would queue the
+ * continuation behind) are left to their Lead.
+ */
+async function isStartupContinuableOrcaWorker(sessionId: string): Promise<boolean> {
+  if (!startupOrcaWorkerContinuationHolder || agentInputCoordinatorHolder?.hasPendingQueuedWork(sessionId) !== false) {
+    return false;
+  }
+  const link = await getWorkerLink({ workerSessionId: sessionId });
+  if (!link) return false;
+  const worker = (await listWorkersByLead(link.leadSessionId)).find((candidate) => candidate.sessionId === sessionId);
+  return !!worker && !worker.executionDevice && !worker.session.agentDeviceId;
+}
+
 async function isStartupInterruptedCandidateEligible(sessionId: string): Promise<boolean> {
   const coordinator = agentInputCoordinatorHolder;
   if (!coordinator) return false;
@@ -2939,9 +2980,10 @@ async function isStartupInterruptedCandidateEligible(sessionId: string): Promise
   ) {
     return false;
   }
-  if (row.orcaRole === 'worker' || !!parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
+  if (parseOrcaRemoteLead(row.orcaRemoteLead)) return false;
   if (isSessionSharedTaskActive(sessionId)) return false;
   if (await goalOwnsUsageLimitProbe?.(sessionId).catch(() => false)) return false;
+  if (row.orcaRole === 'worker' && !(await isStartupContinuableOrcaWorker(sessionId))) return false;
   if (row.source === 'bot') {
     const companion = await readCompanionFailoverSnapshot(sessionId);
     if (!isActiveCompanionFailoverSession(companion)) return false;
@@ -2954,7 +2996,9 @@ async function parkInterruptedSessionForNetworkRecovery(sessionId: string): Prom
   if (!coordinator || networkRecoverySuspended) return false;
   const scope = activeOwnerScopeKey();
   const row = await getSessionRowSnapshot(sessionId);
-  if (!row || row.status !== 'active' || !row.workingDir || !row.activeTurnStartedAt || scope !== activeOwnerScopeKey()) {
+  // The network wait replays a plain continuation, not the Lead's Worker dispatch.
+  if (!row || row.status !== 'active' || !row.workingDir || !row.activeTurnStartedAt || row.orcaRole === 'worker'
+    || scope !== activeOwnerScopeKey()) {
     return false;
   }
   await coordinator.ensureQueueRestored(sessionId);
@@ -3045,12 +3089,36 @@ async function resumeStartupInterruptedSessionNow(sessionId: string): Promise<bo
   if (!row || row.status !== 'active' || !row.workingDir || scope !== activeOwnerScopeKey()) {
     return false;
   }
-  const queued = buildStartupContinueQueuedItem(row);
   const generation = coordinator.getGeneration(sessionId);
-  const isCurrent = () => coordinator === agentInputCoordinatorHolder && scope === activeOwnerScopeKey()
-    && coordinator.getGeneration(sessionId) === generation && coordinator.canResumeStartupInterruptedTurn(sessionId);
+  const isOwnerCurrent = () => coordinator === agentInputCoordinatorHolder && scope === activeOwnerScopeKey()
+    && coordinator.getGeneration(sessionId) === generation;
+  const isCurrent = () => isOwnerCurrent() && coordinator.canResumeStartupInterruptedTurn(sessionId);
+  const noteDispatchStarting = () => {
+    const startedAt = readHostAutoContinueInterruption(row.source, {
+      ...row,
+      clearedAt: row.clearedAt == null ? null : new Date(row.clearedAt).toISOString(),
+      hiddenAt: row.hiddenAt == null ? null : new Date(row.hiddenAt).toISOString(),
+    });
+    if (startedAt !== null) startupAutoContinuePending.noteDispatchStarting(sessionId, startedAt);
+  };
+  if (row.orcaRole === 'worker') {
+    const continueWorker = startupOrcaWorkerContinuationHolder;
+    if (!continueWorker || !isCurrent()) return false;
+    return continueWorker(sessionId, async () => {
+      if (!isOwnerCurrent() || isAppSessionBoundaryPending() || coordinator.getLastUserActionAt(sessionId) !== null) {
+        throw new Error('Startup continuation was superseded');
+      }
+    }, (item) => {
+      if (isAppSessionBoundaryPending() || !isCurrent() || !coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) return false;
+      noteDispatchStarting();
+      return true;
+    });
+  }
+  const queued = buildStartupContinueQueuedItem(row);
   const enqueue = (item: AgentInputQueuedMessage) => {
-    if (!isCurrent() || !coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) {
+    if (!isCurrent()) throw new Error('Startup continuation was superseded');
+    noteDispatchStarting();
+    if (!coordinator.enqueueStartupInterruptedContinuation(sessionId, item)) {
       throw new Error('Startup continuation was superseded');
     }
   };
@@ -3069,6 +3137,7 @@ async function resumeStartupInterruptedSessionNow(sessionId: string): Promise<bo
 export function cancelStartupInterruptedAutoResume(): void {
   activeStartupAutoResumeRunner?.cancel();
   activeStartupAutoResumeRunner = null;
+  startupAutoContinuePending.cancel();
   startupAutoResumeState = null;
   startupAutoResumeReadyDeferred?.resolve({ mode: 'none', count: 0 });
   startupAutoResumeReadyDeferred = null;
@@ -3088,6 +3157,7 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     return summary;
   };
   if (!agentInputCoordinatorHolder || (!app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1')) {
+    startupAutoContinuePending.decide(scope, []);
     const fallback = Promise.resolve<StartupInterruptedAutoResumeSummary>({ mode: 'none', count: 0 }).then(settleDeferred);
     startupAutoResumeState = { scope, promise: fallback };
     return fallback;
@@ -3109,9 +3179,12 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     isAutoResumeStopped: hasStartupAutoResumeStopped,
     probeConnectivity: probeHostOutboundConnectivity,
     isStillEligible: async (sessionId) =>
-      scope === activeOwnerScopeKey() && isStartupInterruptedCandidateEligible(sessionId),
+      scope === activeOwnerScopeKey() && (await isStartupInterruptedCandidateEligible(sessionId)) && scope === activeOwnerScopeKey(),
     resumeSessionNow: resumeStartupInterruptedSessionNow,
     parkForNetworkRecovery: parkInterruptedSessionForNetworkRecovery,
+    onBatchScheduled: (sessionIds) => startupAutoContinuePending.decide(scope, sessionIds),
+    onDispatchSettled: (sessionId, continued) =>
+      continued ? startupAutoContinuePending.noteDispatched(sessionId) : startupAutoContinuePending.release(sessionId),
     setTimer: (fn, delayMs) => {
       const timer = setTimeout(fn, delayMs);
       timer.unref?.();
@@ -3126,6 +3199,11 @@ export function runStartupInterruptedAutoResumeForActiveOwner(): Promise<Startup
     .catch((error): StartupInterruptedAutoResumeSummary => {
       log.warn('startup interrupted auto-resume failed', { error: String(error) });
       return { mode: 'none', count: 0 };
+    })
+    .then((summary) => {
+      // Offline, none or failed: nothing is being continued now, so every interruption shows red.
+      startupAutoContinuePending.decide(scope, []);
+      return summary;
     })
     .then(settleDeferred);
   startupAutoResumeState = { scope, promise };
@@ -20033,6 +20111,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       workerId,
       delivery,
       imagePaths,
+      hostContinuation,
       dispatchMeta,
       onAccepted,
       onAcceptedRollback,
@@ -20046,6 +20125,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         workerId,
         ...(delivery ? { delivery } : {}),
         ...(imagePaths ? { imagePaths } : {}),
+        ...(hostContinuation ? { hostContinuation } : {}),
         meta: dispatchMeta,
         onAccepted,
         onAcceptedRollback,
@@ -20141,6 +20221,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     log,
   }));
   orcaTeamServiceForEvents = orcaTeamService;
+  startupOrcaWorkerContinuationHolder = async (sessionId, assertCurrent, enqueue) => {
+    const result = await orcaTeamService.dispatchWorkerTask({
+      targetSessionId: sessionId,
+      message: CONTINUE_AFTER_APP_EXIT_PROMPT,
+      hostContinuation: enqueue,
+      dispatchMeta: { source: 'maker-ipc/startup-auto-continue', context: 'worker interrupted by app exit' },
+    }, assertCurrent);
+    return result.dispatched || result.queued === true;
+  };
   orcaWorkerReportQueueForBridge = createOrcaWorkerReportQueue({
     getSessionQueueSnapshot: orcaQueueHostDeps.getSessionQueueSnapshot,
     ensureQueueRestored: orcaQueueHostDeps.ensureWorkerQueueRestored,

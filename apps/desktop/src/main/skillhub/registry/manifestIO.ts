@@ -5,7 +5,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { app } from 'electron';
+import { getUserDataDir } from '../../userDataPath';
 import { RegistryError, type StoredManifest } from './types.js';
 import { sanitizeSkillName } from './derivations.js';
 
@@ -14,7 +14,7 @@ import { createLogger, maskPath } from '../../logger';
 const log = createLogger('manifestIO');
 
 export function manifestsRoot(): string {
-  return path.join(app.getPath('userData'), 'skillhub', 'manifests');
+  return path.join(getUserDataDir(), 'skillhub', 'manifests');
 }
 
 export function manifestPath(skillName: string): string {

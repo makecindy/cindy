@@ -276,6 +276,12 @@ async function setupBatch3Harness(t, opts = {}) {
   });
 
   const bindings = createHostIpcBindings({
+    skillhub: {
+      getMaker: () => { throw new Error('Unused SkillHub route'); },
+      getManagedSkillRoots: () => [], isOwnerCurrent: () => true,
+      isOwnerBoundaryPending: () => false, assertWritable: () => {}, profileHoldGeneration: () => 0,
+      fetch: () => async () => { throw new Error('Unused SkillHub route'); },
+    },
     getLiveSession: () => undefined,
     getContextLiveSession: () => undefined,
     getUserDataDir: () => profileDir,

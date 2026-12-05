@@ -212,6 +212,7 @@ export function useMobileModelQuotas(
               key: quotaKey(catalog.deviceId, provider.id),
               source,
               poolKind: provider.subscriptionAccountPool ?? provider.subscriptionPool,
+              createdPool: Boolean(provider.subscriptionPool),
               identity: provider.openAiAccount ?? provider.subscriptionAccount,
             },
           ]
@@ -313,10 +314,11 @@ export function useMobileModelQuotas(
         deviceId: string;
         source: QuotaSource;
         poolKind?: "openai" | "anthropic";
+        createdPool?: boolean;
       }[];
       const values: QuotaValues = {};
       await Promise.all(
-        items.map(async ({ id, source, key, deviceId: sourceDeviceId, poolKind }) => {
+        items.map(async ({ id, source, key, deviceId: sourceDeviceId, poolKind, createdPool }) => {
           try {
             const sourceTaskId =
               sourceDeviceId === deviceId ? taskId : undefined;
@@ -412,6 +414,7 @@ export function useMobileModelQuotas(
                 return;
               }
             }
+            if (createdPool) return;
             const channel =
               source === "codex"
                 ? "maker:usage:codex-rate-limits"

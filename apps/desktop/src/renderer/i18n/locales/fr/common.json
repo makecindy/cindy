@@ -2551,6 +2551,24 @@
         "aria": "Changer le style de la liste des sessions"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Liste de fonds d’écran",
+          "import": "Ajouter des fichiers locaux",
+          "add": "Ajouter un fond intégré",
+          "current": "Fond actuel",
+          "remove": "Retirer",
+          "next": "Fond suivant",
+          "stop": "Arrêter la lecture",
+          "order": "Ordre de lecture",
+          "sequence": "Dans l’ordre",
+          "random": "Aléatoire",
+          "trigger": "Changer de fond",
+          "manual": "Manuellement",
+          "interval": "À intervalles réguliers",
+          "startup": "Au démarrage",
+          "minutes": "Intervalle (minutes)",
+          "error": "Impossible de mettre à jour la liste."
+        },
         "title": "Fond d'écran",
         "description": "Choisissez une scène Cindy, une image ou une vidéo pour toute l'application, indépendamment du thème.",
         "reset": "Réinitialiser",
@@ -17668,6 +17686,15 @@
     "verificationFailed": "Cindy n'a pas pu confirmer le rétablissement de la connexion ChatGPT. Vérifiez à nouveau."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "Nouvelle tentative en cours",
+      "retryCurrentSource": "Nouvelle tentative avec la source actuelle",
+      "sourceSwitched": "Passage à une autre source effectué",
+      "tryAnotherSource": "Essai avec une autre source…",
+      "retryRecord": "Nouvelle tentative automatique",
+      "retrySucceeded": "Nouvelle tentative automatique réussie",
+      "retryFailed": "Échec de la nouvelle tentative automatique"
+    },
     "pluginModelRoute": {
       "routed": "a choisi pour cette tâche",
       "kept": {
@@ -18038,6 +18065,8 @@
       "attachmentAccessDeniedRecovery": "Enregistrez une copie dans Téléchargements ou dans un autre dossier accessible, retirez la pièce jointe d'origine et ajoutez la copie à l'aide du bouton de pièce jointe avant de renvoyer.",
       "providerSafetyRefusalWithProvider": "La politique de sécurité de {{provider}} a bloqué cette réponse. Modifiez votre demande puis réessayez.",
       "overloadRetryingWithProvider": "{{provider}} est temporairement saturé. Nouvelle tentative automatique ({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} est temporairement saturé. Nouvelle tentative automatique…",
+      "overloadRetryingNoCount": "Le service du modèle est occupé. Nouvelle tentative automatique en cours…",
       "overloadBusyWithProvider": "{{provider}} est temporairement saturé et sans capacité disponible. Cliquez sur « Réessayer » ou changez de modèle.",
       "overloadBusyNoRetryWithProvider": "{{provider}} est temporairement saturé et sans capacité disponible. Réessayez plus tard ou changez de modèle.",
       "streamInterruptedWithProvider": "Le flux de réponse de {{provider}} a été interrompu en cours de route. Cliquez sur « Réessayer ».",
@@ -19760,7 +19789,8 @@
         "running": "En cours d'exécution",
         "needsAttention": "En attente de votre saisie",
         "done": "Terminée : cliquez pour voir",
-        "error": "Échec : cliquez pour voir"
+        "error": "Échec : cliquez pour voir",
+        "autoContinuePending": "En attente de reprise automatique"
       },
       "scheduleBinding": {
         "label": "Liée à une automatisation",
@@ -20789,6 +20819,35 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "feishuConfirm": "Confirmer l’envoi des prochains résultats à {{name}}",
+    "feishuUnavailable": "Les résultats restent sur cet ordinateur. Vérifiez la connexion Feishu et la conversation associée.",
+    "feishuConfirmChanged": "Le plan ou son association a changé. Rouvrez les détails.",
+    "feishuDelivery": {
+      "SILENT": "Exécution silencieuse. Aucun envoi.",
+      "boundConversation": "Conversation Feishu liée à {{name}}",
+      "owner": "Conversation privée avec le propriétaire du bot",
+      "sent": "Livraison à Feishu effectuée : {{kind}}.",
+      "failed": "Échec de la livraison à Feishu : {{kind}}. {{reason}}",
+      "unknown": "Livraison incertaine : {{kind}}. Vérifiez la conversation d’origine.",
+      "text": "Texte",
+      "card": "Carte",
+      "CONFIRM": "Autorisation manquante ou plan ou association modifiés. Confirmez dans les détails du plan.",
+      "UNSUPPORTED": "Ce serveur ne permet pas encore de créer des cartes planifiées.",
+      "INVALID_ARGS": "Les paramètres de la carte sont incorrects.",
+      "BINDING_MISMATCH": "L’association a changé. Confirmez de nouveau.",
+      "BOUND_SCOPE_UNAVAILABLE": "La conversation d’origine est indisponible.",
+      "NOT_CHAT_MEMBER": "Le propriétaire a quitté le groupe ou le bot ne peut pas consulter ses membres.",
+      "RATE_LIMITED": "Envois trop fréquents.",
+      "IDEMPOTENCY_CONFLICT": "Le contenu a changé lors du nouvel essai.",
+      "CARD_UNAVAILABLE": "Le serveur n’a pas pu envoyer la carte.",
+      "CARD_PERMISSION_MISSING_STORE_APP": "L’application de la boutique ne peut pas écrire de cartes.",
+      "CARD_PERMISSION_MISSING_ORG_APP": "L’application de l’entreprise ne peut pas écrire de cartes.",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "Le bot personnel ne peut pas écrire de cartes.",
+      "api": "Feishu a rejeté la demande ({{code}}).",
+      "FAILED": "Feishu a refusé l’envoi.",
+      "CONNECTION": "La connexion au bot d’origine est indisponible.",
+      "topic": "Sujet"
+    },
     "remotePiNotFoundHint": "La session Pi sur l’ordinateur distant sélectionné a signalé cette erreur pendant le tour. Vérifiez les journaux Pi et la connexion au modèle sur cet ordinateur.",
     "billingWait": "En attente du rétablissement du crédit ou de l’abonnement. Une fois l’accès rétabli, envoyez un message via cette connexion pour reprendre les tâches planifiées.",
     "prTrigger": {

@@ -2466,6 +2466,24 @@
         "aria": "易差事列表之顯式"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "壁紙輪顯",
+          "import": "添本機圖影",
+          "add": "添內置壁紙",
+          "current": "今所示",
+          "remove": "移除",
+          "next": "下一幅",
+          "stop": "止輪顯",
+          "order": "次序",
+          "sequence": "依次",
+          "random": "隨機",
+          "trigger": "更替之時",
+          "manual": "手更",
+          "interval": "定時",
+          "startup": "啟時",
+          "minutes": "間隔（分）",
+          "error": "壁紙之列未能更新。"
+        },
         "title": "桌布",
         "description": "為全應用擇 Cindy 之景、自家之圖或影，與主題各自獨立。",
         "reset": "復預設",
@@ -17418,6 +17436,15 @@
     "verificationFailed": "暫未能確知 ChatGPT 登入已復否，請再察。"
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "正自重試",
+      "retryCurrentSource": "正重試此來源",
+      "sourceSwitched": "已易其源",
+      "tryAnotherSource": "正試他源…",
+      "retryRecord": "自動重試",
+      "retrySucceeded": "自試已成",
+      "retryFailed": "自試未成"
+    },
     "teammateProcess": {
       "empty": "此番無可示之處理記錄",
       "unavailable": "未能讀取處理記錄",
@@ -17797,6 +17824,8 @@
       "attachmentAccessDeniedRecovery": "請將卷另存至「下載」或他可存取之卷匣，移除原附件，再以附件鈕加入副本後遣之。",
       "providerSafetyRefusalWithProvider": "{{provider}} 之安策阻此覆。欲續，請修所請再發",
       "overloadRetryingWithProvider": "{{provider}} 暫繁，方自重試（{{attempt}}/{{maxAttempts}}）…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} 暫繁，方自重試…",
+      "overloadRetryingNoCount": "模型服務繁忙，方自動再試…",
       "overloadBusyWithProvider": "{{provider}} 暫繁，無餘力可承。可點「重試」，或更他型。",
       "overloadBusyNoRetryWithProvider": "{{provider}} 暫繁，無餘力可承。可少頃再試，或更他型。",
       "streamInterruptedWithProvider": "{{provider}} 傳覆中斷，可點「重試」。",
@@ -19453,7 +19482,8 @@
         "running": "方行",
         "needsAttention": "候君處置",
         "done": "已畢 — 點而覽之",
-        "error": "差事有謬 — 點而覽之"
+        "error": "差事有謬 — 點而覽之",
+        "autoContinuePending": "候自續"
       },
       "scheduleBinding": {
         "label": "已繫自運",
@@ -20419,6 +20449,35 @@
     "ultra": "窮極"
   },
   "scheduler": {
+    "feishuConfirm": "確認後，遣此計之果至「{{name}}」",
+    "feishuUnavailable": "其果存於本機。請察飛書連線及所繫對話。",
+    "feishuConfirmChanged": "計畫或所繫對話已變，請重啟詳情確認。",
+    "feishuDelivery": {
+      "SILENT": "靜默，未發",
+      "boundConversation": "{{name}}所繫飛書之談",
+      "owner": "與機器人主人私語",
+      "sent": "{{kind}}已達飛書。",
+      "failed": "{{kind}}未達飛書。{{reason}}",
+      "unknown": "{{kind}}達否未明，請察原對話。",
+      "text": "文字",
+      "card": "卡片",
+      "CONFIRM": "尚未許可，或計畫、綁定有變。請於詳情確認。",
+      "UNSUPPORTED": "此服務尚不能依時建卡。",
+      "INVALID_ARGS": "卡片參數有誤。",
+      "BINDING_MISMATCH": "綁定已變，請再確認。",
+      "BOUND_SCOPE_UNAVAILABLE": "原對話已不可用。",
+      "NOT_CHAT_MEMBER": "主人已離群，或機器人無權察群員。",
+      "RATE_LIMITED": "傳送過頻。",
+      "IDEMPOTENCY_CONFLICT": "重發時內容有變。",
+      "CARD_UNAVAILABLE": "服務未能發此卡。",
+      "CARD_PERMISSION_MISSING_STORE_APP": "商店應用無權寫卡。",
+      "CARD_PERMISSION_MISSING_ORG_APP": "企業自建應用無權寫卡。",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "個人機器人無權寫卡。",
+      "api": "飛書拒此請求（{{code}}）。",
+      "FAILED": "飛書未納此次傳送。",
+      "CONNECTION": "原機器人連線不可用。",
+      "topic": "話題"
+    },
     "remotePiNotFoundHint": "所選遠端之機，Pi 於此輪報錯。請閱彼機 Pi 誌，並查模型連線。",
     "billingWait": "待籌或訂閱恢復。恢復後，以此連線發訊成功，定時任務即復行。",
     "prTrigger": {

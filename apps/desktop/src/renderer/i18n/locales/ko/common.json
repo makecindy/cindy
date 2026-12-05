@@ -2466,6 +2466,24 @@
         "aria": "세션 목록 표시 방식 전환"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "배경화면 목록",
+          "import": "로컬 파일 추가",
+          "add": "기본 배경화면 추가",
+          "current": "현재 배경화면",
+          "remove": "삭제",
+          "next": "다음 배경화면",
+          "stop": "재생 중지",
+          "order": "재생 순서",
+          "sequence": "순차",
+          "random": "무작위",
+          "trigger": "전환 시점",
+          "manual": "수동",
+          "interval": "일정 간격",
+          "startup": "시작할 때",
+          "minutes": "간격(분)",
+          "error": "배경화면 목록을 업데이트할 수 없습니다."
+        },
         "title": "배경화면",
         "description": "앱 전체에 Cindy 배경이나 내 이미지 또는 동영상을 적용하세요. 테마는 별도로 선택할 수 있습니다.",
         "reset": "기본값으로 복원",
@@ -17418,6 +17436,15 @@
     "verificationFailed": "ChatGPT 로그인이 복구되었는지 확인할 수 없습니다. 다시 확인해 주세요."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "자동으로 재시도 중",
+      "retryCurrentSource": "현재 소스로 다시 시도 중",
+      "sourceSwitched": "다른 소스로 전환했어요",
+      "tryAnotherSource": "다른 소스로 시도 중…",
+      "retryRecord": "자동 재시도",
+      "retrySucceeded": "자동 재시도 성공",
+      "retryFailed": "자동 재시도 실패"
+    },
     "pluginModelRoute": {
       "routed": "이(가) 이 작업에 선택한 모델:",
       "kept": {
@@ -17806,6 +17833,8 @@
       "attachmentAccessDeniedRecovery": "다운로드 등 접근 가능한 폴더에 사본을 저장하고, 원본 첨부 파일을 제거한 뒤 첨부 버튼으로 사본을 추가하여 다시 전송하세요.",
       "providerSafetyRefusalWithProvider": "{{provider}}의 안전 정책으로 이번 응답이 차단되었습니다. 요청 내용을 조정한 뒤 다시 보내세요.",
       "overloadRetryingWithProvider": "{{provider}}가 일시적으로 혼잡합니다. 자동 재시도 중({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}}가 일시적으로 혼잡합니다. 자동 재시도 중…",
+      "overloadRetryingNoCount": "모델 서비스가 혼잡합니다. 자동으로 다시 시도하는 중입니다…",
       "overloadBusyWithProvider": "{{provider}}가 일시적으로 혼잡해 가용 용량이 없습니다. 「다시 시도」를 누르거나 다른 모델로 전환하세요.",
       "overloadBusyNoRetryWithProvider": "{{provider}}가 일시적으로 혼잡해 가용 용량이 없습니다. 잠시 후 다시 시도하거나 다른 모델로 전환하세요.",
       "streamInterruptedWithProvider": "{{provider}}의 응답 스트림이 도중에 중단되었습니다. 「다시 시도」를 누르세요.",
@@ -19453,7 +19482,8 @@
         "running": "실행 중",
         "needsAttention": "입력 대기 중",
         "done": "완료 — 클릭하여 확인",
-        "error": "오류 — 클릭하여 확인"
+        "error": "오류 — 클릭하여 확인",
+        "autoContinuePending": "자동으로 계속하기를 기다리는 중"
       },
       "scheduleBinding": {
         "label": "자동화에 연결됨",
@@ -20419,6 +20449,35 @@
     "ultra": "극한"
   },
   "scheduler": {
+    "feishuConfirm": "이후 결과를 {{name}}에 보내도록 확인",
+    "feishuUnavailable": "결과는 이 컴퓨터에 보관됩니다. 기존 Feishu 연결과 대화 연결을 확인하세요.",
+    "feishuConfirmChanged": "계획이나 연결이 변경되었습니다. 세부 정보를 다시 열어 확인하세요.",
+    "feishuDelivery": {
+      "SILENT": "무음 실행으로 전송하지 않았습니다.",
+      "boundConversation": "{{name}}에 연결된 Feishu 대화",
+      "owner": "봇 소유자와의 개인 대화",
+      "sent": "{{kind}} 전송 완료 (Feishu).",
+      "failed": "{{kind}} 전송 실패 (Feishu). {{reason}}",
+      "unknown": "{{kind}} 도착 여부를 알 수 없습니다. 원래 대화를 확인하세요.",
+      "text": "텍스트",
+      "card": "카드",
+      "CONFIRM": "권한이 없거나 계획 또는 연결이 바뀌었습니다. 계획 세부 정보에서 확인하세요.",
+      "UNSUPPORTED": "이 서버는 예약된 카드 생성을 아직 지원하지 않습니다.",
+      "INVALID_ARGS": "카드 매개변수가 올바르지 않습니다.",
+      "BINDING_MISMATCH": "연결이 변경되었습니다. 다시 확인하세요.",
+      "BOUND_SCOPE_UNAVAILABLE": "원래 대화를 사용할 수 없습니다.",
+      "NOT_CHAT_MEMBER": "소유자가 그룹을 떠났거나 봇에 멤버 조회 권한이 없습니다.",
+      "RATE_LIMITED": "너무 자주 보내고 있습니다.",
+      "IDEMPOTENCY_CONFLICT": "재시도 중 내용이 변경되었습니다.",
+      "CARD_UNAVAILABLE": "서버가 카드를 보낼 수 없습니다.",
+      "CARD_PERMISSION_MISSING_STORE_APP": "스토어 앱에 카드 쓰기 권한이 없습니다.",
+      "CARD_PERMISSION_MISSING_ORG_APP": "조직 앱에 카드 쓰기 권한이 없습니다.",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "개인 봇에 카드 쓰기 권한이 없습니다.",
+      "api": "Feishu가 요청을 거부했습니다({{code}}).",
+      "FAILED": "Feishu가 전송을 거부했습니다.",
+      "CONNECTION": "기존 봇에 연결할 수 없습니다.",
+      "topic": "주제"
+    },
     "remotePiNotFoundHint": "선택한 원격 컴퓨터의 Pi 세션이 이번 실행 중에 이 오류를 보고했습니다. 해당 컴퓨터에서 Pi 로그와 모델 연결을 확인하세요.",
     "billingWait": "크레딧 또는 구독 복구를 기다리는 중입니다. 복구 후 이 연결로 메시지를 보내면 예약 작업이 재개됩니다.",
     "prTrigger": {

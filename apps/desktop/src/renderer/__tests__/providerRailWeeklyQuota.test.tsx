@@ -62,6 +62,7 @@ import {
   localCodexQuotaView,
   remoteCodexQuotaView,
   weeklyQuota,
+  providerUsageReaderSource,
   providerWeeklyQuotaSource,
   useProviderWeeklyQuota,
 } from '@/components/new-chat/useProviderWeeklyQuota';
@@ -1292,5 +1293,32 @@ describe('shared provider rail weekly quota', () => {
     } finally {
       random.mockRestore();
     }
+  });
+});
+
+describe('synthetic source-route rail guard', () => {
+  it('excludes sroute: entries from quota source classification and rail fallback reads', () => {
+    reads.codex.mockReturnValue({ snapshot: null });
+    reads.remoteCodex.mockReturnValue(null);
+    const virtualCodex = provider('sroute:auto:openai', {
+      source: 'user',
+      auth: { method: 'oauth', native: 'codex' },
+    });
+    expect(providerWeeklyQuotaSource(virtualCodex)).toBeNull();
+    expect(providerUsageReaderSource(virtualCodex)).toBeNull();
+
+    render(
+      <UnifiedModelRail
+        items={[{ kind: 'provider', providerId: virtualCodex.id }]}
+        active={{ kind: 'all' }}
+        providers={[virtualCodex]}
+        providerLabel={() => 'OpenAI'}
+        onSelect={() => {}}
+        providerUsage={{ deviceId: null }}
+        routeUsageMember={() => null}
+      />,
+    );
+    expect(reads.codex).not.toHaveBeenCalledWith(true, virtualCodex.id);
+    expect(reads.remoteCodex).not.toHaveBeenCalledWith(expect.anything(), virtualCodex.id, expect.anything());
   });
 });

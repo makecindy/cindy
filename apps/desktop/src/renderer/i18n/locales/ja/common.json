@@ -2466,6 +2466,24 @@
         "aria": "セッションリストの表示を切り替える"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "壁紙リスト",
+          "import": "ローカルファイルを追加",
+          "add": "内蔵壁紙を追加",
+          "current": "現在の壁紙",
+          "remove": "削除",
+          "next": "次の壁紙",
+          "stop": "再生を停止",
+          "order": "再生順",
+          "sequence": "順番",
+          "random": "ランダム",
+          "trigger": "切り替え",
+          "manual": "手動",
+          "interval": "一定間隔",
+          "startup": "起動時",
+          "minutes": "間隔（分）",
+          "error": "壁紙リストを更新できませんでした。"
+        },
         "title": "壁紙",
         "description": "アプリ全体に Cindy の壁紙や自分の画像・動画を設定できます。テーマは独立して選べます。",
         "reset": "デフォルトに戻す",
@@ -17418,6 +17436,15 @@
     "verificationFailed": "ChatGPT ログインが復旧したか確認できませんでした。再確認してください。"
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "自動で再試行中",
+      "retryCurrentSource": "現在のソースで再試行中",
+      "sourceSwitched": "別のソースに切り替えました",
+      "tryAnotherSource": "別のソースを試しています…",
+      "retryRecord": "自動再試行",
+      "retrySucceeded": "自動再試行に成功しました",
+      "retryFailed": "自動再試行に失敗しました"
+    },
     "pluginModelRoute": {
       "routed": "がこのタスクに選んだモデル：",
       "kept": {
@@ -17806,6 +17833,8 @@
       "attachmentAccessDeniedRecovery": "「ダウンロード」などアクセス可能なフォルダーにコピーを保存し、元の添付ファイルを削除してから、添付ボタンでコピーを追加し、再送信してください。",
       "providerSafetyRefusalWithProvider": "{{provider}} の安全ポリシーによりこの返信がブロックされました。リクエスト内容を調整して再送信してください。",
       "overloadRetryingWithProvider": "{{provider}} が一時的に混雑しています。自動再試行中（{{attempt}}/{{maxAttempts}}）…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} が一時的に混雑しています。自動再試行中…",
+      "overloadRetryingNoCount": "モデルサービスが混雑しています。自動で再試行しています…",
       "overloadBusyWithProvider": "{{provider}} が一時的に混雑しており、空き容量がありません。「再試行」を押すか、別のモデルに切り替えてください。",
       "overloadBusyNoRetryWithProvider": "{{provider}} が一時的に混雑しており、空き容量がありません。しばらくしてから再試行するか、別のモデルに切り替えてください。",
       "streamInterruptedWithProvider": "{{provider}} からの応答ストリームが途中で中断されました。「再試行」を押してください。",
@@ -19453,7 +19482,8 @@
         "running": "実行中",
         "needsAttention": "操作待ち",
         "done": "完了 — クリックして確認",
-        "error": "エラー — クリックして確認"
+        "error": "エラー — クリックして確認",
+        "autoContinuePending": "自動で続行するのを待っています"
       },
       "scheduleBinding": {
         "label": "自動化タスクと連携中",
@@ -20419,6 +20449,35 @@
     "ultra": "究極"
   },
   "scheduler": {
+    "feishuConfirm": "今後の結果を「{{name}}」に送ることを確認",
+    "feishuUnavailable": "結果はこの端末に保存されます。元の飛書接続とチャットの紐付けを確認してください。",
+    "feishuConfirmChanged": "プランまたは紐付けが変わりました。詳細を開き直してください。",
+    "feishuDelivery": {
+      "SILENT": "サイレント実行のため、送信しませんでした。",
+      "boundConversation": "{{name}} に紐づいた Feishu チャット",
+      "owner": "ボットの所有者との個別チャット",
+      "sent": "{{kind}}を飛書に送信しました。",
+      "failed": "{{kind}}を飛書に送信できませんでした。{{reason}}",
+      "unknown": "{{kind}}の送達は未確認です。元のチャットを確認してください。",
+      "text": "テキスト",
+      "card": "カード",
+      "CONFIRM": "未承認、またはプランや紐付けが変わりました。プラン詳細で確認してください。",
+      "UNSUPPORTED": "このサーバーはまだスケジュールからのカード作成に対応していません。",
+      "INVALID_ARGS": "カードの引数が無効です。",
+      "BINDING_MISMATCH": "紐付けが変わりました。再度確認してください。",
+      "BOUND_SCOPE_UNAVAILABLE": "元のチャットを利用できません。",
+      "NOT_CHAT_MEMBER": "所有者が退会したか、ボットにメンバーの確認権限がありません。",
+      "RATE_LIMITED": "送信頻度が高すぎます。",
+      "IDEMPOTENCY_CONFLICT": "再送時に内容が変わりました。",
+      "CARD_UNAVAILABLE": "サーバーがカードを送信できません。",
+      "CARD_PERMISSION_MISSING_STORE_APP": "ストアアプリにカード書き込み権限がありません。",
+      "CARD_PERMISSION_MISSING_ORG_APP": "組織アプリにカード書き込み権限がありません。",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "個人ボットにカード書き込み権限がありません。",
+      "api": "飛書がリクエストを拒否しました（{{code}}）。",
+      "FAILED": "飛書が送信を拒否しました。",
+      "CONNECTION": "元のボットに接続できません。",
+      "topic": "トピック"
+    },
     "remotePiNotFoundHint": "選択したリモートコンピューターの Pi セッションが、このターンの実行中にエラーを報告しました。そのコンピューターで Pi のログとモデルの接続を確認してください。",
     "billingWait": "クレジットまたはサブスクリプションの回復を待っています。回復後、この接続でメッセージを送信すると、スケジュールされたタスクが再開します。",
     "prTrigger": {

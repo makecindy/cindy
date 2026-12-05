@@ -2504,6 +2504,24 @@
         "aria": "Switch session list style"
       },
       "wallpaper": {
+        "playlist": {
+          "title": "Wallpaper playlist",
+          "import": "Add local files",
+          "add": "Add built-in wallpaper",
+          "current": "Current wallpaper",
+          "remove": "Remove",
+          "next": "Next wallpaper",
+          "stop": "Stop playlist",
+          "order": "Playback order",
+          "sequence": "In order",
+          "random": "Random",
+          "trigger": "Switch wallpapers",
+          "manual": "Manually",
+          "interval": "At intervals",
+          "startup": "On startup",
+          "minutes": "Interval (minutes)",
+          "error": "Could not update the wallpaper playlist."
+        },
         "title": "Wallpaper",
         "description": "Choose a Cindy scene, image or video for the whole app, independently of the theme.",
         "reset": "Reset",
@@ -17505,6 +17523,15 @@
     "verificationFailed": "Cindy couldn’t confirm whether the ChatGPT sign-in has recovered. Check again."
   },
   "chat": {
+    "routeRecovery": {
+      "retrying": "Retrying automatically",
+      "retryCurrentSource": "Retrying the current source",
+      "sourceSwitched": "Switched to another source",
+      "tryAnotherSource": "Trying another source…",
+      "retryRecord": "Automatic retry",
+      "retrySucceeded": "Automatic retry succeeded",
+      "retryFailed": "Automatic retry failed"
+    },
     "pluginModelRoute": {
       "routed": "chose for this task",
       "kept": {
@@ -17898,6 +17925,8 @@
       "attachmentAccessDeniedRecovery": "Save a copy to Downloads or another accessible folder, remove the original attachment, and add the copy using the attachment button before sending again.",
       "providerSafetyRefusalWithProvider": "{{provider}}'s safety policy blocked this reply. Adjust your request and try sending again.",
       "overloadRetryingWithProvider": "{{provider}} is temporarily busy. Retrying automatically ({{attempt}}/{{maxAttempts}})…",
+      "overloadRetryingNoCountWithProvider": "{{provider}} is temporarily busy. Retrying automatically…",
+      "overloadRetryingNoCount": "The model service is busy. Retrying automatically…",
       "overloadBusyWithProvider": "{{provider}} is temporarily busy and has no available capacity. Click Retry or switch to another model.",
       "overloadBusyNoRetryWithProvider": "{{provider}} is temporarily busy and has no available capacity. Try again later or switch to another model.",
       "streamInterruptedWithProvider": "The reply stream from {{provider}} was interrupted mid-response. Click Retry to try again.",
@@ -19554,7 +19583,8 @@
         "running": "Running",
         "needsAttention": "Awaiting your input",
         "done": "Completed — click to view",
-        "error": "Failed — click to view"
+        "error": "Failed — click to view",
+        "autoContinuePending": "Waiting to continue automatically"
       },
       "scheduleBinding": {
         "label": "Bound to automation",
@@ -20545,6 +20575,35 @@
     "ultra": "Ultra"
   },
   "scheduler": {
+    "feishuConfirm": "Confirm sending future results to {{name}}",
+    "feishuUnavailable": "Results stay on this computer. Check the original Feishu connection and chat binding.",
+    "feishuConfirmChanged": "The plan or its Feishu binding changed. Reopen the details to confirm.",
+    "feishuDelivery": {
+      "SILENT": "Silent run. Nothing sent.",
+      "boundConversation": "Feishu chat linked to {{name}}",
+      "owner": "Private chat with the bot owner",
+      "sent": "{{kind}} delivered to Feishu.",
+      "failed": "{{kind}} not delivered to Feishu. {{reason}}",
+      "unknown": "Delivery of {{kind}} is unconfirmed. Check the original chat.",
+      "text": "Text",
+      "card": "Card",
+      "CONFIRM": "Delivery needs confirmation because permission is missing or the plan or binding changed. Confirm in the plan details.",
+      "UNSUPPORTED": "This server does not support scheduled card creation yet.",
+      "INVALID_ARGS": "The card parameters are invalid.",
+      "BINDING_MISMATCH": "The Feishu binding changed. Confirm again.",
+      "BOUND_SCOPE_UNAVAILABLE": "The original Feishu chat is unavailable.",
+      "NOT_CHAT_MEMBER": "The owner left the group or the bot cannot check its members.",
+      "RATE_LIMITED": "Messages are being sent too frequently.",
+      "IDEMPOTENCY_CONFLICT": "The content changed while retrying the same send.",
+      "CARD_UNAVAILABLE": "The server could not send this card.",
+      "CARD_PERMISSION_MISSING_STORE_APP": "The store app lacks card write permission.",
+      "CARD_PERMISSION_MISSING_ORG_APP": "The organization app lacks card write permission.",
+      "CARD_PERMISSION_MISSING_PERSONAL_APP": "The personal bot lacks card write permission.",
+      "api": "Feishu rejected the request ({{code}}).",
+      "FAILED": "Feishu did not accept this send.",
+      "CONNECTION": "The original bot connection is unavailable.",
+      "topic": "Topic"
+    },
     "remotePiNotFoundHint": "The Pi session on the selected remote computer reported this error during the turn. Check the Pi logs and model connection on that computer.",
     "billingWait": "Waiting for credits or subscription recovery. After restoring access, send a message using this connection to resume scheduled runs.",
     "prTrigger": {

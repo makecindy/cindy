@@ -199,7 +199,8 @@ export function UnifiedModelRail({
                 })
           : undefined;
         // 合并整个供应商的路由：额度按排在最前、没停用的那个成员显示，悬停写明是谁的(它自己没有账号)。
-        const routeMember = item.kind === 'provider' && isSourceRouteProviderId(item.providerId)
+        const isSourceRoute = item.kind === 'provider' && isSourceRouteProviderId(item.providerId);
+        const routeMember = isSourceRoute
           ? routeUsageMember?.(item.providerId) ?? null : null;
         const routeMemberShare = routeMember && isProviderShareAgentDeviceId(routeMember.agentDeviceId) ? routeMember.agentDeviceId : null;
         // 只认任务所在电脑上的格：别的电脑上的供应商与引擎按那台电脑自己读到的显示。读不到混合余额时走下面原来的写法。
@@ -319,7 +320,7 @@ export function UnifiedModelRail({
               }
               label={label}
               customProviderName={provider?.customName}
-              accountIdentity={routeMember ? undefined : accountIdentity}
+              accountIdentity={isSourceRoute ? undefined : accountIdentity}
               {...(routeMemberName
                 ? { groupNote: t('modelGroups.picker.quotaOf', { name: routeMemberName }) }
                 : groupNote ? { groupNote } : {})}
@@ -328,7 +329,7 @@ export function UnifiedModelRail({
               itemKey={key}
               onClick={() => onSelect(item)}
               disabled={interactionDisabled}
-              provider={providerUsage ? (routeMember ? (routeMemberShare ? undefined : routeMember.provider) : usageProvider) : undefined}
+              provider={providerUsage ? (isSourceRoute ? (routeMember && !routeMemberShare ? routeMember.provider : undefined) : usageProvider) : undefined}
               pluginEngine={pluginEngineQuotaTarget}
               usageDeviceId={
                 routeMember
