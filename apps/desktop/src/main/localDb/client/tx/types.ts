@@ -1287,6 +1287,8 @@ export interface WechatPromoteTaskAttachmentsResult {
   promotedFiles: number;
 }
 
+export const WECHAT_CONTEXT_BATCH_SIZE = 100;
+
 export interface WechatRefreshOutboxContextsArgs {
   bindingEpoch: string;
   peerId: string;

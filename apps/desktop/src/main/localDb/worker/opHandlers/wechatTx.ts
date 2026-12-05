@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 
 import type Database from 'better-sqlite3';
 
+import { WECHAT_CONTEXT_BATCH_SIZE } from '../../client/tx/types.js';
 import type {
   WechatActivateBindingEpochResult,
   WechatCancelForCommandResult,
@@ -871,7 +872,7 @@ export function wechatRefreshOutboxContexts(
   const peerId = expectString(payload.peerId, 'peerId', 512);
   const now = expectTimestamp(payload.now, 'now');
   const contexts = expectArray(payload.contexts, 'contexts');
-  enforceArrayLimit(contexts, 'contexts', 100);
+  enforceArrayLimit(contexts, 'contexts', WECHAT_CONTEXT_BATCH_SIZE);
 
   return db.transaction(() => {
     const updateContext = db.prepare(

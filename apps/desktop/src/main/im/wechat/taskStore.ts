@@ -1,4 +1,5 @@
 import type { DbClient } from '../../localDb/client/DbClient.js';
+import { WECHAT_CONTEXT_BATCH_SIZE } from '../../localDb/client/tx/types.js';
 import type {
   WechatActivateBindingEpochResult,
   WechatCancelForCommandResult,
@@ -309,30 +310,36 @@ export class WechatTaskStore {
     contextToken: string;
     now: number;
   }): Promise<void> {
-    const rows = await this.#db.query<{ taskId: string }>(
-      `SELECT DISTINCT i.id AS taskId
-       FROM wechat_inbox i
-       INNER JOIN wechat_outbox o
-         ON o.binding_epoch = i.binding_epoch AND o.task_id = i.id
-       WHERE i.binding_epoch = ? AND i.peer_id = ? AND i.status IN ('delivery_pending', 'expired')
-         AND o.status = 'pending'`,
-      [args.bindingEpoch, args.peerId],
-    );
-    if (rows.length === 0) return;
-    await this.#db.tx('wechatRefreshOutboxContexts', {
-      bindingEpoch: args.bindingEpoch,
-      peerId: args.peerId,
-      now: args.now,
-      contexts: rows.map(({ taskId }) => ({
-        taskId,
-        context: encryptWechatContextToken(
-          args.contextToken,
-          this.#dataKey,
-          args.bindingEpoch,
+    let afterTaskId = '';
+    for (;;) {
+      const rows = await this.#db.query<{ taskId: string }>(
+        `SELECT DISTINCT i.id AS taskId
+         FROM wechat_inbox i
+         INNER JOIN wechat_outbox o
+           ON o.binding_epoch = i.binding_epoch AND o.task_id = i.id
+         WHERE i.binding_epoch = ? AND i.peer_id = ? AND i.status IN ('delivery_pending', 'expired')
+           AND o.status = 'pending' AND i.id > ?
+         ORDER BY i.id LIMIT ?`,
+        [args.bindingEpoch, args.peerId, afterTaskId, WECHAT_CONTEXT_BATCH_SIZE],
+      );
+      if (rows.length === 0) return;
+      await this.#db.tx('wechatRefreshOutboxContexts', {
+        bindingEpoch: args.bindingEpoch,
+        peerId: args.peerId,
+        now: args.now,
+        contexts: rows.map(({ taskId }) => ({
           taskId,
-        ),
-      })),
-    });
+          context: encryptWechatContextToken(
+            args.contextToken,
+            this.#dataKey,
+            args.bindingEpoch,
+            taskId,
+          ),
+        })),
+      });
+      if (rows.length < WECHAT_CONTEXT_BATCH_SIZE) return;
+      afterTaskId = rows[rows.length - 1]!.taskId;
+    }
   }
 
   releaseDispatch(bindingEpoch: string, taskId: string): Promise<boolean> {

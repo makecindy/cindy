@@ -300,3 +300,38 @@ it('delivers a queued image expiry through its own context before the accepted t
     vi.useRealTimers();
   }
 });
+
+// #15771, DB tier: expired receipts outlive the live queue limit. One more
+// than the worker transaction limit must still recover on the next peer token.
+it('refreshes all 101 queued expiry receipts when the peer sends a new token', async () => {
+  const { sql, db } = await openWechatTestDb();
+  const { WechatTaskStore } = await import('../../im/wechat/taskStore');
+  const store = new WechatTaskStore(db, Buffer.alloc(32, 3));
+  const bindingEpoch = 'epoch';
+  try {
+    await store.activateBindingEpoch({ bindingEpoch, expectedActiveEpoch: null, now: 1 });
+    let cursor = '';
+    for (let offset = 0; offset < 101; offset += 20) {
+      const messages = Array.from({ length: Math.min(20, 101 - offset) }, (_, index) => {
+        const id = String(offset + index);
+        return { id, platformMessageId: id, platformSeq: offset + index, peerId: 'owner',
+          receivedAt: 100, platformCreatedAt: 100, sessionId: 'old-session', conversationEpoch: 0,
+          payloadJson: '{}', contextToken: 'old-token' };
+      });
+      const nextCursor = String(offset);
+      await store.commitPollBatch({ bindingEpoch, expectedCursor: cursor, nextCursor, now: 100, messages });
+      await db.tx('wechatExpirePendingTasks', { bindingEpoch, now: 1_800_100, expiryNotice: 'Expired' });
+      cursor = nextCursor;
+    }
+    await store.refreshPendingOutboxContext({ bindingEpoch, peerId: 'owner', contextToken: 'fresh-token', now: 1_800_101 });
+    const first = await store.listDueOutbox(bindingEpoch, 1_800_101, 100);
+    expect(first).toHaveLength(100);
+    for (const item of first) await store.markOutboxDelivered(bindingEpoch, item.id, 1_800_101);
+    const remaining = await store.listDueOutbox(bindingEpoch, 1_800_101);
+    expect(remaining).toHaveLength(1);
+    expect([...first, ...remaining].every(item => item.contextToken === 'fresh-token')).toBe(true);
+  } finally {
+    store.destroy();
+    sql.close();
+  }
+});
