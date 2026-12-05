@@ -266,7 +266,7 @@ import {
   readCodexRolloutModelProvider,
   sanitizeCodexForkRolloutFileInPlace,
 } from './rollout-sanitize.js';
-import { hasCurrentTeammateInstructions, rememberDeliveredTeammateInstructions, teammateRuntimeInstructionItem } from './teammate-runtime-instructions.js';
+import { hasCurrentTeammateInstructions, rememberDeliveredTeammateInstructions, teammateRuntimeInstructionItem, userPromptInstructionItem } from './teammate-runtime-instructions.js';
 import { CodexHistoryRecoveryRequiredError, isCodexHistoryRecoveryRequired } from './history-recovery.js';
 import { CodexForkError, type CodexForkStage } from './fork-error.js';
 import { resolveForkTurnAnchor } from './fork-turn-anchor.js';
@@ -1984,6 +1984,8 @@ export class CodexAgent extends BaseAgent {
   readonly capabilities: Capabilities;
   /** Teammate instruction marker this process put into each recent thread (bounded); cleared by a compaction it sees. */
   private readonly deliveredTeammateInstructions = new Map<string, string>();
+  /** Host user-prompt marker this process injected into each recent thread (bounded); cleared by a compaction it sees. */
+  private readonly deliveredUserPromptInstructions = new Map<string, string>();
 
   /**
    * Hosts keyed by target — `'local'` 或 `remote:<remoteHostId>`。每个 target
@@ -4892,7 +4894,10 @@ assertRouteCurrent();
      */
     const handleCompactBoundary = (): void => {
       // Compaction may drop earlier developer items; the next resume re-delivers the teammate block.
-      if (sdkSessionId) this.deliveredTeammateInstructions.delete(sdkSessionId);
+      if (sdkSessionId) {
+        this.deliveredTeammateInstructions.delete(sdkSessionId);
+        this.deliveredUserPromptInstructions.delete(sdkSessionId);
+      }
       nativeRecovery?.publish('codex', 'contextCompaction', {});
       compactionStormTracker.noteCompaction();
       memoryFlushController?.onCompactBoundary();
@@ -8440,8 +8445,34 @@ assertRouteCurrent();
         }
         if (useProxyChannel) {
           codexProductPromptDelivery = { threadId, historyHasProductPrompt: false };
-        } else if (shouldSendNativeDeveloperInstructions) {
-          codexProductPromptDelivery = { threadId, historyHasProductPrompt: true };
+        } else if (shouldSendNativeDeveloperInstructions && developerInstructions && !opts.botRuntimeProfile) {
+          // Native resume ignores the developerInstructions override (observed on
+          // Codex 0.145 and 0.166), so merely claiming delivery here would leave the
+          // model on the stale prompt. Append the refreshed value to the native
+          // history through the same channel the teammate baseline uses. A failed
+          // injection downgrades the delivery flag so the next resume retries it.
+          // botRuntimeProfile threads are covered by the teammate delivery below —
+          // injecting the same joined text twice would be noise.
+          const current = userPromptInstructionItem(developerInstructions);
+          if (this.deliveredUserPromptInstructions.get(threadId) !== current.marker) {
+            try {
+              assertCurrentHost('thread/inject_items');
+              await host.request(Method.ThreadInjectItems, { threadId, items: [current.item] }, {
+                timeoutMs: CRITICAL_THREAD_RPC_TIMEOUT_MS,
+              });
+              assertCurrentHost('thread/inject_items');
+              rememberDeliveredTeammateInstructions(this.deliveredUserPromptInstructions, threadId, current.marker);
+            } catch (e) {
+              log.warn('user prompt injection after resume failed; next resume retries', {
+                threadId,
+                error: e instanceof Error ? e.message : String(e),
+              });
+              codexProductPromptDelivery = { threadId, historyHasProductPrompt: false };
+            }
+          }
+          if (codexProductPromptDelivery === undefined) {
+            codexProductPromptDelivery = { threadId, historyHasProductPrompt: true };
+          }
         }
         sdkSessionId = threadId;
         workspacePermissionProfileActive = currentWorkspacePermissionProfile() !== undefined;
