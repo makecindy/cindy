@@ -41,6 +41,7 @@
  * - 实测耗时:单文件 vitest run 用时 612ms(用例 526ms + 126ms)。
  */
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
@@ -131,14 +132,14 @@ const readTextFilePreview = vi.fn();
 const chatFetch = vi.fn();
 const readCached = vi.fn();
 
-function Harness({ message }: { message?: ChatMessage }) {
+function Harness({ message, result }: { message?: ChatMessage; result?: string }) {
   return (
     <ChatSessionFileProvider
       value={{ sessionId: SESSION_ID, workingDir: WORKDIR, origin: LOCAL_FILE_ORIGIN }}
     >
       <FilePreviewLightboxProvider>
         {message ? (
-          <AgentActionRow pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} message={message} />
+          <AgentActionRow pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} message={message} toolResult={result} />
         ) : null}
       </FilePreviewLightboxProvider>
     </ChatSessionFileProvider>
@@ -146,7 +147,7 @@ function Harness({ message }: { message?: ChatMessage }) {
 }
 
 /** 远程会话:文稿预览的取回走 chatFetch + readCached。 */
-function RemoteHarness({ message }: { message?: ChatMessage }) {
+function RemoteHarness({ message, result }: { message?: ChatMessage; result?: string }) {
   return (
     <ChatSessionFileProvider
       value={{
@@ -157,7 +158,7 @@ function RemoteHarness({ message }: { message?: ChatMessage }) {
     >
       <FilePreviewLightboxProvider>
         {message ? (
-          <AgentActionRow pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} message={message} />
+          <AgentActionRow pluginUi={EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES} message={message} toolResult={result} />
         ) : null}
       </FilePreviewLightboxProvider>
     </ChatSessionFileProvider>
@@ -224,6 +225,33 @@ it.each(['notes.txt', 'notes.txt ', ' notes.txt'])('reads the literal ACP filena
   const target = '/repo/' + name;
   await waitFor(() => expect(readTextFilePreview).toHaveBeenCalledWith({ filePath: target }));
   expect(await screen.findByText(files.get(target)!)).toBeTruthy();
+});
+
+it.each([Harness, RemoteHarness])('opens ACP directory output independently of path preview', async View => {
+  const user = userEvent.setup();
+  const row = { ...mkTool('read-target', 'Inspect', {}), acp: { kind: 'read' } };
+  const result = 'Directory contents: component.ts';
+  const view = render(<View message={row} result={result} />);
+  const primary = screen.getByRole('button');
+  await user.click(primary);
+  expect(screen.getByText(result)).toBeTruthy();
+  view.rerender(<View message={{ ...row, toolInput: { path: '/repo/src' } }} result={result} />);
+  const toggle = screen.getByRole('button', { name: i18n.t('bots.collab.collapseResult') });
+  await user.click(toggle);
+  expect(screen.queryByText(result)).toBeNull();
+  toggle.focus();
+  await user.keyboard('{Enter}');
+  expect(screen.getByText(result)).toBeTruthy();
+  await user.keyboard(' ');
+  expect(screen.queryByText(result)).toBeNull();
+  expect(readTextFilePreview).not.toHaveBeenCalled();
+  expect(chatFetch).not.toHaveBeenCalled();
+  view.rerender(<View message={{ ...row, toolInput: { path: '/repo/Makefile' } }} result="file contents" />);
+  await user.click(toggle);
+  await user.click(primary);
+  await waitFor(() => expect(screen.getByText('v1')).toBeTruthy());
+  if (View === Harness) expect(readTextFilePreview).toHaveBeenCalledWith({ filePath: '/repo/Makefile' });
+  else expect(chatFetch).toHaveBeenCalled();
 });
 
 // #15873: the keyed row keeps local disclosure state across a late tool update.

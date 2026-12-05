@@ -1018,7 +1018,9 @@ export function AgentActionRow({
   const chipFilePath = filePath || singleFileChange?.movePath || singleFileChange?.path || '';
   // v10:命令类工具走就地展开；Claude/Codex 文件编辑统一走 diff lightbox。
   const [expanded, setExpanded] = useState(false);
-  const isInlineExpand = expanded || (!readPreviewPath(descriptor, message) && !isFilePathTool && !isFileChange);
+  const previewPath = readPreviewPath(descriptor, message);
+  const hasResultToggle = message.acp?.kind === 'read' && !!previewPath && !!userFacingToolResult && !onActivateOverride;
+  const isInlineExpand = expanded || (!previewPath && !isFilePathTool && !isFileChange);
 
   const [lightbox, setLightbox] = useState<LightboxState>({ kind: 'none' });
   const triggerRef = useRef<HTMLElement | null>(null);
@@ -1037,13 +1039,13 @@ export function AgentActionRow({
    *   - Claude/Codex 文件编辑 → 同一个 diff lightbox
    *   - Read → 文稿/图片 lightbox
    */
-  const onActivate = async (anchor: HTMLElement) => {
+  const onActivate = async (anchor: HTMLElement, showResult = false) => {
     if (onActivateOverride) {
       onActivateOverride();
       return;
     }
     // An open detail stays dismissible if this same tool row gains a preview target.
-    if (expanded) {
+    if (expanded && (showResult || !hasResultToggle)) {
       setExpanded(false);
       return;
     }
@@ -1070,6 +1072,10 @@ export function AgentActionRow({
               : resolved;
         }
       }
+    }
+    if (showResult) {
+      setExpanded(true);
+      return;
     }
     const diffPayload = buildDiffPayload(activeDescriptor, activeInput, asyncDiff ?? syncDiff);
     if (diffPayload) {
@@ -1252,7 +1258,7 @@ export function AgentActionRow({
       <ToolActivityButton
         status={status}
         timelineState={timelineState}
-        chevronExpanded={isInlineExpand && expanded}
+        chevronExpanded={!hasResultToggle && isInlineExpand && expanded}
         onClick={(e) => {
           const anchor = e.currentTarget;
           if (chipFilePath) fileChipMenu.onActivate(e, () => onActivate(anchor));
@@ -1265,7 +1271,7 @@ export function AgentActionRow({
         }}
         onContextMenu={onRowContextMenu}
         onKeyDown={onRowKeyDown}
-        aria-expanded={isInlineExpand && !onActivateOverride ? expanded : undefined}
+        aria-expanded={!hasResultToggle && isInlineExpand && !onActivateOverride ? expanded : undefined}
         aria-label={
           ghostInfo
             ? `${rowVerbLabel} ${ghostInfo.name} ${ghostInfo.tool}`
@@ -1293,6 +1299,16 @@ export function AgentActionRow({
           </span>
         )}
       </ToolActivityButton>
+      {hasResultToggle && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          className="self-start ml-[30px] text-12 text-[var(--text-secondary)] hover:underline"
+          onClick={event => void onActivate(event.currentTarget, true)}
+        >
+          {t(expanded ? 'bots.collab.collapseResult' : 'bots.collab.expandResult')}
+        </button>
+      )}
       {rawCommand && !expanded && (
         <div
           data-agent-action-raw-command="true"
