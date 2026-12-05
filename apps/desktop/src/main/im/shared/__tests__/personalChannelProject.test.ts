@@ -29,7 +29,7 @@ vi.mock('../../defaultSettingsStore', () => ({
 vi.mock('../controlProjects', () => ({
   listProjectsForControl: vi.fn(async () => mocks.projects),
 }));
-vi.mock('../../defaultSessionSettings', () => ({ getImDefaultEffortFor: () => 'high' }));
+vi.mock('../../defaultSessionSettings', () => ({ getImDefaultEffortFor: () => 'high', isImEffortAcceptedByModel: () => true }));
 
 import { personalChannelProjectDefaults, personalChannelProjectDir, setImProjectPorts } from '../imProjectPorts';
 import {
