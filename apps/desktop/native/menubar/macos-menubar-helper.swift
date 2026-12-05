@@ -163,14 +163,24 @@ struct MBModelUsage: Decodable, Equatable {
   }
 }
 
-extension MBModelUsage {
-  /// The usage page's model list: ranked by tokens first (since subscription users care about
-  /// real usage volume across all harnesses, including unpriced ACP models), falling back to
-  /// money for 0-token fee rows such as media generation.
-  static func listed(_ models: [MBModelUsage], limit: Int = 5) -> [MBModelUsage] {
-    Array(models.filter { $0.tokens > 0 || $0.money > 0 }
-      .sorted { $0.tokens != $1.tokens ? $0.tokens > $1.tokens : $0.money > $1.money }
-      .prefix(limit))
+/// One stacked layer of the usage chart and its legend entry.
+struct MBUsageSlice: Decodable, Equatable {
+  let id: String
+  let name: String
+  let color: String
+}
+
+/// Tokens of one 7/30/90-day range: one row per day, oldest first, one value per slice.
+struct MBUsageBreakdown: Decodable, Equatable {
+  let slices: [MBUsageSlice]
+  let tokens: [[Double]]
+
+  func value(day: Int, slice: Int) -> Double {
+    tokens.indices.contains(day) && tokens[day].indices.contains(slice) ? tokens[day][slice] : 0
+  }
+
+  func total(slice: Int) -> Double {
+    tokens.indices.reduce(0) { $0 + value(day: $1, slice: slice) }
   }
 }
 
@@ -186,6 +196,31 @@ struct MBActivity: Decodable, Identifiable, Equatable {
   let status: String
   let startedAtMs: Double?
   let lastActivityAtMs: Double
+}
+
+/// One of the account's devices (`MenubarDevice`): main orders them and resolves names.
+struct MBDevice: Decodable, Identifiable, Equatable {
+  let id: String
+  let name: String
+  /// "computer", "laptop", "phone" or "tablet".
+  let kind: String
+  let system: String
+  let online: Bool
+  let busy: Bool
+  let isSelf: Bool
+  let controlling: Bool
+  let lastSeenAtMs: Double?
+  /// Key into `MBView.deviceIcons`; optional for older main, which sends only the kind.
+  let icon: String?
+
+  var symbol: String {
+    switch kind {
+    case "laptop": return "laptopcomputer"
+    case "phone": return "iphone"
+    case "tablet": return "ipad"
+    default: return "desktopcomputer"
+    }
+  }
 }
 
 struct MBDaily: Decodable, Equatable {
@@ -241,6 +276,8 @@ struct MBScopeData: Decodable, Equatable {
   let monthSummary: [String]?
   let daily: [MBDaily]
   let models: [String: [MBModelUsage]]
+  /// Chart tabs ("models", "engines") by range ("7", "30", "90"); absent from older main processes.
+  let breakdowns: [String: [String: MBUsageBreakdown]]?
   let note: String
   /// Which devices "All devices" covers and how fresh each is: the tooltip of the scope caption.
   let devicesNote: String?
@@ -348,7 +385,11 @@ struct MBView: Decodable, Equatable {
   let attentionCount: Int?
   let activities: [MBActivity]?
   let remotelyControlled: Bool?
-  let remoteControllerNames: [String]?
+  /// Optional for older main: without it the header shows no devices chip.
+  let devices: [MBDevice]?
+  /// The devices' icons by `MBDevice.icon`: an SVG document or `cindy:mark` drawn as a template,
+  /// or the user's PNG as a data URL drawn as is.
+  let deviceIcons: [String: String]?
   let updatedAtMs: Double?
   let headlinePrimary: String
   let headlineSecondary: String?
@@ -507,6 +548,12 @@ enum Palette {
   static var codex2: Color { shared("codex2", dynamic(hex(0x7A9DFF, 0.45), hex(0x7A9DFF, 0.40))) }
   static var acp: Color { shared("acp", dynamic(hex(0x7C3AED), hex(0xA78BFA))) }
   static var pi: Color { shared("pi", dynamic(hex(0x14B8A6), hex(0x2DD4BF))) }
+  /// Usage chart categories, the `--usage-model-1` … `--usage-model-5` seed values.
+  static var model1: Color { shared("model1", dynamic(hex(0x14B8A6), hex(0x2DD4BF))) }
+  static var model2: Color { shared("model2", dynamic(hex(0xF43F5E), hex(0xFB7185))) }
+  static var model3: Color { shared("model3", dynamic(hex(0x8B5CF6), hex(0xA78BFA))) }
+  static var model4: Color { shared("model4", dynamic(hex(0x6366F1), hex(0x818CF8))) }
+  static var model5: Color { shared("model5", dynamic(hex(0xF59E0B), hex(0xFBBF24))) }
 
   static func named(_ name: String?) -> Color {
     switch name {
@@ -524,6 +571,11 @@ enum Palette {
     case "codex2": return codex2
     case "pi": return pi
     case "acp": return acp
+    case "model1": return model1
+    case "model2": return model2
+    case "model3": return model3
+    case "model4": return model4
+    case "model5": return model5
     default: return ink
     }
   }
@@ -888,12 +940,19 @@ enum Page: Equatable {
   case detail(String)
   case usage
   case manage
+  case devices
 }
 
+/// The list under the usage chart. Models left it on 2026-12-05: the chart's Models tab shows them.
 enum UsageList: String {
-  case models
   case tasks
   case plans
+}
+
+/// The usage chart's tabs: which models used the tokens, and which engines ran them.
+enum UsageLens: String {
+  case models
+  case engines
 }
 
 @MainActor
@@ -904,7 +963,8 @@ final class MenubarStore: ObservableObject {
   @Published var fillToken = 0
   @Published var refreshing = false
   @Published var usageRange = 30
-  @Published var usageList: UsageList = .models
+  @Published var usageList: UsageList = .tasks
+  @Published var usageLens: UsageLens = .models
   /// The unread list shows every task instead of the first few.
   @Published var tasksExpanded = false
   @Published var runningExpanded = false
@@ -919,6 +979,10 @@ final class MenubarStore: ObservableObject {
   @Published var usageContentHeight: CGFloat = 0
   /// Natural height of the manage page; the panel takes it instead of the main page's height.
   @Published var manageContentHeight: CGFloat = 0
+  /// Natural height of the devices page; the panel takes it instead of the main page's height.
+  @Published var devicesContentHeight: CGFloat = 0
+  /// Offline devices stay folded under their heading until asked for; every opening folds them again.
+  @Published var offlineDevicesShown = false
   @Published var shakeId: String?
   /// Set when the panel opens on a short screen (13–14" laptops at default scaling): tubes,
   /// rings and the task list tighten so the main page stays well clear of the Dock.
@@ -966,6 +1030,7 @@ final class MenubarStore: ObservableObject {
   func resetMainPage() {
     tasksExpanded = false
     runningExpanded = false
+    offlineDevicesShown = false
   }
 
   /// A running task shows its clock, any other how long ago it last moved.
@@ -973,7 +1038,12 @@ final class MenubarStore: ObservableObject {
     if activity.phase == "running", let started = activity.startedAtMs {
       return Fmt.clock(max(0, now.timeIntervalSince1970 - started / 1000))
     }
-    let minutes = max(0, Int((now.timeIntervalSince1970 - activity.lastActivityAtMs / 1000) / 60))
+    return ago(activity.lastActivityAtMs, now: now)
+  }
+
+  /// "5m ago", in the same words as the task list.
+  func ago(_ ms: Double, now: Date) -> String {
+    let minutes = max(0, Int((now.timeIntervalSince1970 - ms / 1000) / 60))
     if minutes < 1 { return s("activityNow") }
     if minutes < 60 { return s("activityMinutes", ["n": String(minutes)]) }
     if minutes < 1440 { return s("activityHours", ["n": String(minutes / 60)]) }
@@ -991,6 +1061,8 @@ final class MenubarStore: ObservableObject {
     }
     if case .detail(let id) = page, next.details[id] == nil { page = .main }
     if next.gate != nil, page == .usage { page = .main }
+    // Signed out, or the account's devices gone with device link: nothing left to list.
+    if page == .devices, next.gate != nil || (next.devices ?? []).isEmpty { page = .main }
     reconcileRoute(next.routing)
     let activeExpiring: [MBExpiringItem] = next.routing.flatMap { routeLayer($0)?.expiringItems } ?? next.expiringItems ?? []
     if showingExpiring && activeExpiring.isEmpty { showingExpiring = false }
@@ -1384,6 +1456,14 @@ final class StatusController: NSObject, NSWindowDelegate {
         self.layoutPanel(for: .manage, animated: true)
       }
       .store(in: &cancellables)
+    store.$devicesContentHeight
+      .removeDuplicates()
+      .receive(on: RunLoop.main)
+      .sink { [weak self] _ in
+        guard let self, self.isOpen, self.store.page == .devices else { return }
+        self.layoutPanel(for: .devices, animated: true)
+      }
+      .store(in: &cancellables)
     store.$detailContentHeight
       .removeDuplicates()
       .receive(on: RunLoop.main)
@@ -1594,6 +1674,7 @@ final class StatusController: NSObject, NSWindowDelegate {
     if case .detail = page { natural = max(natural, store.detailContentHeight) }
     if page == .usage, store.usageContentHeight > 0 { natural = store.usageContentHeight }
     if page == .manage, store.manageContentHeight > 0 { natural = store.manageContentHeight }
+    if page == .devices, store.devicesContentHeight > 0 { natural = store.devicesContentHeight }
     let height = min(maxHeight, natural)
     return NSRect(x: x, y: top - height, width: width, height: height).insetBy(dx: -PanelGlass.bleed, dy: -PanelGlass.bleed)
   }
@@ -1787,6 +1868,11 @@ struct PanelRoot: View {
       }
       if store.page == .manage {
         ManagePage(store: store, view: view, controller: controller)
+          .frame(width: store.narrowWidth)
+          .transition(.move(edge: .trailing).combined(with: .opacity))
+      }
+      if store.page == .devices {
+        DevicesPage(store: store, view: view, controller: controller)
           .frame(width: store.narrowWidth)
           .transition(.move(edge: .trailing).combined(with: .opacity))
       }
@@ -2534,57 +2620,56 @@ struct HatchPattern: Shape {
 
 // MARK: - Main page
 
-/// A quiet status strip, tied to the same state and color as the menu-bar dot.
-struct RemoteControlStatus: View {
-  let title: String
-  let detail: String
-  let names: [String]
-  let actionLabel: String
-  let action: () -> Void
+/// Header chip for the account's devices: how many others are online, and the menu-bar dot's orange
+/// while one of them controls this computer. Opens the devices page.
+struct DeviceChip: View {
+  @ObservedObject var store: MenubarStore
+  let devices: [MBDevice]
   @State private var hovering = false
 
-  private var description: String { names.isEmpty ? detail : names.joined(separator: " · ") }
+  private var others: Int { devices.filter { $0.online && !$0.isSelf }.count }
+  private var controllers: [String] { devices.filter(\.controlling).map(\.name) }
+
+  private var summary: String {
+    var lines: [String] = []
+    if !controllers.isEmpty {
+      lines.append(store.s("devicesControlledHelp", ["names": controllers.joined(separator: " · ")]))
+    }
+    lines.append(others > 0 ? store.s("devicesOtherOnline", ["n": String(others)]) : store.s("devicesNoneOnline"))
+    return lines.joined(separator: "\n")
+  }
 
   var body: some View {
-    Button(action: action) {
-      HStack(alignment: .center, spacing: 10) {
-        Image(systemName: "desktopcomputer")
-          .font(.system(size: 16, weight: .regular))
-          .foregroundStyle(Palette.ink2)
-          .frame(width: 32, height: 32)
-          .background(Circle().fill(Palette.ink5))
-          .overlay(alignment: .topTrailing) {
-            Circle().fill(Palette.remoteControl)
-              .frame(width: 6, height: 6)
-              .offset(x: -1, y: 1)
-          }
-          .accessibilityHidden(true)
-        VStack(alignment: .leading, spacing: 3) {
-          Text(title)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(Palette.ink)
-          Text(description)
-            .font(.system(size: 11))
-            .foregroundStyle(Palette.ink2)
-            .lineSpacing(2)
-            .lineLimit(2)
+    Button { store.go(.devices) } label: {
+      HStack(spacing: 4) {
+        Image(systemName: "macbook.and.iphone")
+          .font(.system(size: 12, weight: .medium))
+        if others > 0 {
+          Text(String(others))
+            .font(.system(size: 12, weight: .semibold))
+            .monospacedDigit()
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        Image(systemName: "chevron.right")
-          .font(.system(size: 10, weight: .medium))
-          .foregroundStyle(hovering ? Palette.ink2 : Palette.ink3)
-          .accessibilityHidden(true)
       }
-      .padding(10)
-      .background(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).fill(hovering ? Palette.ink5 : .clear))
-      .contentShape(Rectangle())
+      .padding(.horizontal, others > 0 ? 9 : 0)
+      .frame(minWidth: 28, minHeight: 28)
+      .foregroundStyle(hovering ? Palette.ink : Palette.ink2)
+      .glassBacking(in: Capsule(), interactive: true) { Capsule().fill(hovering ? Palette.ink5 : .clear) }
+      // Where the menu-bar icon carries it: the upper-left corner.
+      .overlay(alignment: .topLeading) {
+        if !controllers.isEmpty {
+          Circle().fill(Palette.remoteControl)
+            .frame(width: 6, height: 6)
+            .offset(x: 2, y: 2)
+            .accessibilityHidden(true)
+        }
+      }
+      .contentShape(Capsule())
     }
-    .buttonStyle(PressScaleStyle())
+    .buttonStyle(.plain)
     .onHover { value in withAnimation(Motion.quick) { hovering = value } }
-    .help(description + "\n" + actionLabel)
-    .accessibilityLabel(title + ", " + description)
-    .accessibilityHint(actionLabel)
+    .help(summary)
+    .accessibilityLabel(store.s("devicesTitle"))
+    .accessibilityValue(summary)
   }
 }
 
@@ -2634,22 +2719,12 @@ struct MainPage: View {
             .padding(.leading, 8)
         }
         Spacer(minLength: 0)
-        if view.routing != nil {
-          IconButton(systemName: "slider.horizontal.3", label: store.s("routingManage")) {
-            controller.emitAndClose(["type": "open-routing-settings"])
-          }
+        if let devices = view.devices, !devices.isEmpty {
+          DeviceChip(store: store, devices: devices)
         }
       }
       .frame(minHeight: 28)
       .padding(EdgeInsets(top: 10, leading: 18, bottom: 0, trailing: 10))
-      if view.remotelyControlled == true {
-        RemoteControlStatus(
-          title: store.s("remoteControlTitle"), detail: store.s("remoteControlBody"),
-          names: view.remoteControllerNames ?? [], actionLabel: store.s("settings")
-        ) { controller.emitAndClose(["type": "open-remote-control-settings"]) }
-          .padding(EdgeInsets(top: 0, leading: 8, bottom: 4, trailing: 8))
-        Hairline().padding(.horizontal, 18)
-      }
     }
   }
 
@@ -2769,15 +2844,6 @@ struct GatePage: View {
     VStack(alignment: .leading, spacing: 0) {
       Wordmark().frame(height: 13)
         .padding(EdgeInsets(top: 18, leading: 18, bottom: 0, trailing: 18))
-
-      if store.view?.remotelyControlled == true {
-        RemoteControlStatus(
-          title: store.s("remoteControlTitle"), detail: store.s("remoteControlBody"),
-          names: store.view?.remoteControllerNames ?? [], actionLabel: store.s("settings")
-        ) { controller.emitAndClose(["type": "open-remote-control-settings"]) }
-          .padding(EdgeInsets(top: 8, leading: 8, bottom: 4, trailing: 8))
-        Hairline().padding(.horizontal, 18)
-      }
 
       Image(systemName: "person.crop.circle")
         .font(.system(size: 26, weight: .regular))
@@ -4479,7 +4545,7 @@ struct SpendRow: View {
     // Older main sends only the two lines of the former card.
     let line = data?.monthLine ?? (data?.monthSummary ?? []).joined(separator: " · ")
     Button {
-      store.usageList = .models
+      store.usageList = .tasks
       store.go(.usage)
     } label: {
       HStack(spacing: 8) {
@@ -4538,7 +4604,7 @@ struct Sparkline: Shape {
 struct UsagePoint: Identifiable {
   let id: String
   let date: Date
-  let harness: String
+  let slice: String
   let value: Double
 }
 
@@ -4555,30 +4621,38 @@ func harnessTokenTotals(_ daily: [MBDaily]) -> [(key: String, value: Double)] {
   }
 }
 
+/// The engine tab from the harness slots, for a main process that sends no breakdowns.
+func harnessBreakdown(_ daily: [MBDaily], name: (String) -> String) -> MBUsageBreakdown {
+  let order = harnessTokenTotals(daily).compactMap { total in usageTokenOrder.first { $0.key == total.key } }
+  return MBUsageBreakdown(
+    slices: order.map { harness in
+      MBUsageSlice(id: harness.key, name: name(harness.key),
+        color: harness.key == "claude-code" ? "claude" : harness.key == "auxiliary" ? "ink3" : harness.key)
+    },
+    tokens: daily.map { day in order.map { day.tokenAt($0.index) } }
+  )
+}
+
 struct UsageChart: View {
   let days: [String]
-  let daily: [MBDaily]
-  let money: Bool
+  /// Slices stack bottom to top in their order.
+  let breakdown: MBUsageBreakdown
   @Binding var selection: Int?
   var axisLabels: [(Int, String)] = []
 
   var body: some View {
-    let count = min(days.count, daily.count)
+    let count = min(days.count, breakdown.tokens.count)
     let dates = days.suffix(count).map(Fmt.day)
-    let rows = Array(daily.suffix(count))
-    let chartOrder = money ? usageMoneyOrder : usageTokenOrder
-    let points = chartOrder.flatMap { harness in
+    let offset = breakdown.tokens.count - count
+    let slices = Array(breakdown.slices.enumerated())
+    let points = slices.flatMap { index, slice in
       (0..<count).map { i in
-        UsagePoint(
-          id: "\(harness.key)-\(i)",
-          date: dates[i],
-          harness: harness.key,
-          value: rows[i].usage(at: harness.index, money: money)
-        )
+        UsagePoint(id: "\(slice.id)-\(i)", date: dates[i], slice: slice.id,
+          value: breakdown.value(day: offset + i, slice: index))
       }
     }
     let totals = (0..<count).map { i in
-      chartOrder.reduce(0) { $0 + rows[i].usage(at: $1.index, money: money) }
+      slices.reduce(0) { $0 + breakdown.value(day: offset + i, slice: $1.offset) }
     }
     let maxTotal = max(totals.max() ?? 0, 0.0001) * 1.08
     Chart {
@@ -4588,7 +4662,7 @@ struct UsageChart: View {
           y: .value("Value", point.value),
           stacking: .standard
         )
-        .foregroundStyle(by: .value("Harness", point.harness))
+        .foregroundStyle(by: .value("Slice", point.slice))
         .interpolationMethod(.monotone)
       }
       ForEach(0..<count, id: \.self) { i in
@@ -4610,13 +4684,10 @@ struct UsageChart: View {
           }
       }
     }
-    .chartForegroundStyleScale([
-      "codex": gradient(Palette.codex),
-      "claude-code": gradient(Palette.claude),
-      "pi": gradient(Palette.pi),
-      "acp": gradient(Palette.acp),
-      "auxiliary": gradient(Palette.ink3),
-    ])
+    .chartForegroundStyleScale(
+      domain: breakdown.slices.map(\.id),
+      range: breakdown.slices.map { gradient(Palette.named($0.color)) }
+    )
     .chartLegend(.hidden)
     .chartYAxis(.hidden)
     .chartYScale(domain: 0...maxTotal)
@@ -5073,7 +5144,7 @@ struct UsagePage: View {
     let range = store.usageRange
     let days = Array(view.usage.days.suffix(range))
     let daily = Array((data?.daily ?? []).suffix(range))
-    let byHarness = harnessTokenTotals(daily)
+    let breakdown = breakdown(data: data, daily: daily, range: range)
     let totalTokens = daily.reduce(0) { $0 + $1.totalTokens }
     VStack(spacing: 0) {
       header
@@ -5086,40 +5157,44 @@ struct UsagePage: View {
       // Only the body scrolls, so back and the range switch stay in reach on long task lists.
       TrackedScroll(offset: $offset, contentHeight: $contentHeight) {
         VStack(alignment: .leading, spacing: 0) {
-          summary(days: days, daily: daily, totalTokens: totalTokens)
+          summary(days: days, daily: daily, breakdown: breakdown, totalTokens: totalTokens)
             .padding(.horizontal, 18)
-          UsageChart(days: days, daily: daily, money: false, selection: $selection)
-            .frame(height: store.short ? 84 : 100)
-            .padding(EdgeInsets(top: 12, leading: 18, bottom: 0, trailing: 18))
-          dateRange(days: days)
-            .padding(EdgeInsets(top: 4, leading: 18, bottom: 0, trailing: 18))
-          harnessSplit(items: byHarness)
-            .padding(EdgeInsets(top: 14, leading: 18, bottom: 0, trailing: 18))
-          let plans = view.usage.plans ?? []
-          let effectiveList: UsageList = store.usageList == .plans && plans.isEmpty ? .models : store.usageList
-          if plans.isEmpty {
-            Picker("", selection: $store.usageList) {
-              Text(store.s("listModels", ["n": String(range)])).tag(UsageList.models)
-              Text(store.s("listTasks")).tag(UsageList.tasks)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .controlSize(.small)
-            .fixedSize()
-            .padding(EdgeInsets(top: 16, leading: 14, bottom: 4, trailing: 14))
-          } else {
+          // Models lead; the engine split is one tap away. Older main sends only engines.
+          if data?.breakdowns != nil {
             HStack(spacing: 14) {
-              usageListTab(.models, title: store.s("listModels", ["n": String(range)]), active: effectiveList == .models)
-              usageListTab(.tasks, title: store.s("listTasks"), active: effectiveList == .tasks)
-              usageListTab(.plans, title: store.s("listPlans"), active: effectiveList == .plans)
+              textTab(store.s("lensModels"), active: store.usageLens == .models) { store.usageLens = .models }
+              textTab(store.s("lensEngines"), active: store.usageLens == .engines) { store.usageLens = .engines }
               Spacer(minLength: 0)
             }
-            .padding(EdgeInsets(top: 14, leading: 18, bottom: 4, trailing: 18))
+            .padding(EdgeInsets(top: 8, leading: 18, bottom: 0, trailing: 18))
           }
+          UsageChart(days: days, breakdown: breakdown, selection: $selection)
+            .frame(height: store.short ? 84 : 100)
+            .padding(EdgeInsets(top: data?.breakdowns != nil ? 6 : 12, leading: 18, bottom: 0, trailing: 18))
+          dateRange(days: days)
+            .padding(EdgeInsets(top: 4, leading: 18, bottom: 0, trailing: 18))
+          split(breakdown)
+            .padding(EdgeInsets(top: 14, leading: 18, bottom: 0, trailing: 18))
+          let plans = view.usage.plans ?? []
+          let effectiveList: UsageList = plans.isEmpty ? .tasks : store.usageList
+          // Today's tasks, and plan capacity when there is any. A single list is titled, not tabbed.
+          HStack(spacing: 14) {
+            if plans.isEmpty {
+              Text(store.s("listTasks"))
+                .foregroundStyle(Palette.ink)
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+                .frame(minHeight: 28)
+                .accessibilityAddTraits(.isHeader)
+            } else {
+              textTab(store.s("listTasks"), active: effectiveList == .tasks) { store.usageList = .tasks }
+              textTab(store.s("listPlans"), active: effectiveList == .plans) { store.usageList = .plans }
+            }
+            Spacer(minLength: 0)
+          }
+          .padding(EdgeInsets(top: 14, leading: 18, bottom: 4, trailing: 18))
           Group {
-            if effectiveList == .models {
-              modelList(data?.models[String(range)] ?? [])
-            } else if effectiveList == .tasks {
+            if effectiveList == .tasks {
               taskList
             } else {
               planList(plans)
@@ -5142,6 +5217,14 @@ struct UsagePage: View {
     .onChange(of: contentHeight) { report() }
     .onChange(of: headerHeight) { report() }
     .onChange(of: store.usageRange) { selection = nil }
+  }
+
+  /// The selected tab's split for this range, or the harness slots from an older main process.
+  private func breakdown(data: MBScopeData?, daily: [MBDaily], range: Int) -> MBUsageBreakdown {
+    if let tabs = data?.breakdowns, let current = tabs[store.usageLens.rawValue]?[String(range)] {
+      return current
+    }
+    return harnessBreakdown(daily, name: harnessName)
   }
 
   /// Sizes the panel to the whole page; it only scrolls when the screen is shorter.
@@ -5169,19 +5252,22 @@ struct UsagePage: View {
     .padding(EdgeInsets(top: 12, leading: 10, bottom: 8, trailing: 14))
   }
 
-  /// The total tokens, or the hovered day's token total and its harness split.
+  /// The total tokens, or the hovered day's token total and its split in the selected tab.
   @ViewBuilder
-  private func summary(days: [String], daily: [MBDaily], totalTokens: Double) -> some View {
+  private func summary(days: [String], daily: [MBDaily], breakdown: MBUsageBreakdown, totalTokens: Double) -> some View {
     VStack(alignment: .leading, spacing: 2) {
       if let selection, selection < daily.count {
         let row = daily[selection]
         let date = Fmt.day(days[selection])
+        let day = breakdown.tokens.count - daily.count + selection
         bigTokenNumber(Fmt.tokens(row.totalTokens))
         caption(Fmt.monthDay(date, locale: store.locale) + " " + Fmt.weekday(date, locale: store.locale))
-        let present = harnessTokenTotals([row]).filter { $0.value > 0 }
+        let present = breakdown.slices.enumerated()
+          .map { (name: $0.element.name, value: breakdown.value(day: day, slice: $0.offset)) }
+          .filter { $0.value > 0 }
         caption(present.isEmpty
           ? (row.totalTokens > 0 ? "\(Fmt.tokens(row.totalTokens)) \(store.s("tokenUnit"))" : store.s("noUsage"))
-          : present.map { "\(harnessName($0.key)) \(Fmt.tokens($0.value))" }.joined(separator: " · "))
+          : present.map { "\($0.name) \(Fmt.tokens($0.value))" }.joined(separator: " · "))
       } else {
         bigTokenNumber(Fmt.tokens(totalTokens))
         let hasTokenCaption = store.strings["wideCaptionTokens"] != nil
@@ -5235,19 +5321,22 @@ struct UsagePage: View {
     return parts.joined(separator: " · ")
   }
 
-  /// One thin bar and harness token shares: 3 columns in one row, or a two-column grid with extra categories.
+  /// One thin bar and token shares: 3 columns in one row, or a two-column grid with more slices.
   @ViewBuilder
-  private func harnessSplit(items: [(key: String, value: Double)]) -> some View {
+  private func split(_ breakdown: MBUsageBreakdown) -> some View {
+    let items = breakdown.slices.enumerated().map { (slice: $0.element, value: breakdown.total(slice: $0.offset)) }
     let shares = roundedSharePercents(items.map(\.value))
     VStack(alignment: .leading, spacing: 8) {
-      HarnessBar(values: items.map { ($0.key, $0.value) })
+      HarnessBar(values: items.map { (Palette.named($0.slice.color), $0.value) })
         .frame(height: 4)
-      if items.count <= 3 {
+      if items.isEmpty {
+        caption(store.s("noUsage"))
+      } else if items.count <= 3 {
         HStack(alignment: .top, spacing: 0) {
-          ForEach(Array(items.enumerated()), id: \.element.key) { position, item in
+          ForEach(Array(items.enumerated()), id: \.element.slice.id) { position, item in
             if position > 0 { Spacer(minLength: 10) }
-            harnessCell(key: item.key, share: shares[position], tokens: item.value)
-              .fixedSize()
+            splitCell(item.slice, share: shares[position], tokens: item.value)
+              .fixedSize(horizontal: false, vertical: true)
           }
         }
       } else {
@@ -5256,8 +5345,8 @@ struct UsagePage: View {
           alignment: .leading,
           spacing: 8
         ) {
-          ForEach(Array(items.enumerated()), id: \.element.key) { position, item in
-            harnessCell(key: item.key, share: shares[position], tokens: item.value)
+          ForEach(Array(items.enumerated()), id: \.element.slice.id) { position, item in
+            splitCell(item.slice, share: shares[position], tokens: item.value)
               .fixedSize(horizontal: false, vertical: true)
           }
         }
@@ -5271,11 +5360,11 @@ struct UsagePage: View {
     return key == "acp" ? "ACP" : key.uppercased()
   }
 
-  private func harnessCell(key: String, share: Int, tokens: Double) -> some View {
+  private func splitCell(_ slice: MBUsageSlice, share: Int, tokens: Double) -> some View {
     VStack(alignment: .leading, spacing: 1) {
       HStack(spacing: 5) {
-        Circle().fill(Palette.harness(key)).frame(width: 6, height: 6)
-        Text(harnessName(key)).lineLimit(1)
+        Circle().fill(Palette.named(slice.color)).frame(width: 6, height: 6)
+        Text(slice.name).lineLimit(1).truncationMode(.tail)
         Text("\(share)%")
           .foregroundStyle(Palette.ink3)
           .fixedSize()
@@ -5305,36 +5394,8 @@ struct UsagePage: View {
   }
 
   @ViewBuilder
-  private func modelList(_ models: [MBModelUsage]) -> some View {
-    let rows = MBModelUsage.listed(models)
-    VStack(spacing: 0) {
-      if rows.isEmpty {
-        emptyRow(store.s("noUsage"))
-      }
-      ForEach(Array(rows.enumerated()), id: \.offset) { _, model in
-        HStack(spacing: 8) {
-          Circle().fill(Palette.harness(model.harness)).frame(width: 6, height: 6)
-          HStack(spacing: 4) {
-            Text(model.name)
-            if model.harness == "acp" {
-              Text(model.engineName ?? store.s("harness.acp")).foregroundStyle(Palette.ink3)
-            }
-          }
-          .lineLimit(1)
-          .truncationMode(.tail)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          Text(model.tokens > 0 ? Fmt.tokens(model.tokens) : (model.money > 0 ? Fmt.money(model.money) : "—")).fontWeight(.semibold)
-        }
-        .font(.system(size: 12))
-        .monospacedDigit()
-        .padding(.horizontal, 8)
-        .frame(height: 26)
-      }
-    }
-  }
-
-  private func usageListTab(_ tab: UsageList, title: String, active: Bool) -> some View {
-    Button { store.usageList = tab } label: {
+  private func textTab(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
       Text(title)
         .foregroundStyle(active ? Palette.ink : Palette.ink3)
         .font(.system(size: 12, weight: .medium))
@@ -5517,7 +5578,7 @@ struct UsageTaskRow: View {
 /// Capsule segments in harness order. Each segment is its own capsule, so rounding comes from
 /// a single shape per segment and tiny shares keep a readable minimum width.
 struct HarnessBar: View {
-  let values: [(String, Double)]
+  let values: [(Color, Double)]
 
   var body: some View {
     GeometryReader { geometry in
@@ -5532,7 +5593,7 @@ struct HarnessBar: View {
       HStack(spacing: 2) {
         ForEach(Array(present.enumerated()), id: \.offset) { index, item in
           let width = raw[index] <= minimum ? minimum : raw[index] - deficit * (raw[index] / max(flexible, 0.0001))
-          Capsule().fill(Palette.harness(item.0)).frame(width: max(minimum, width))
+          Capsule().fill(item.0).frame(width: max(minimum, width))
         }
       }
     }
@@ -5540,6 +5601,249 @@ struct HarnessBar: View {
 }
 
 // MARK: - Manage page
+
+/// The account's devices, opened from the header chip: this computer and whoever controls it first,
+/// the other online devices, then the offline ones folded under their heading.
+struct DevicesPage: View {
+  @ObservedObject var store: MenubarStore
+  let view: MBView
+  let controller: StatusController
+  @State private var offset: CGFloat = 0
+  @State private var contentHeight: CGFloat = 0
+  @State private var headerHeight: CGFloat = 0
+
+  private var devices: [MBDevice] { view.devices ?? [] }
+
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack(spacing: 4) {
+        IconButton(systemName: "chevron.left", label: store.s("back")) { store.go(.main) }
+        Text(store.s("devicesTitle")).font(.system(size: 13, weight: .bold)).lineLimit(1)
+        Spacer(minLength: 0)
+      }
+      .padding(EdgeInsets(top: 12, leading: 10, bottom: 8, trailing: 14))
+      .background(GeometryReader { g in
+        Color.clear
+          .onAppear { headerHeight = g.size.height }
+          .onChange(of: g.size.height) { _, h in headerHeight = h }
+      })
+      EdgeLine(visible: offset > 2)
+      TrackedScroll(offset: $offset, contentHeight: $contentHeight) {
+        content
+      }
+    }
+    .onChange(of: contentHeight) { report() }
+    .onChange(of: headerHeight) { report() }
+  }
+
+  /// Sizes the panel to the whole page; it only scrolls when the screen is shorter.
+  private func report() {
+    guard contentHeight > 0 else { return }
+    let natural = (headerHeight + contentHeight + 1).rounded(.up)
+    if abs(store.devicesContentHeight - natural) > 0.5 { store.devicesContentHeight = natural }
+  }
+
+  private var content: some View {
+    let online = devices.filter(\.online)
+    let offline = devices.filter { !$0.online }
+    let controllers = devices.filter(\.controlling).map(\.name)
+    return VStack(alignment: .leading, spacing: 0) {
+      heading(store.s("devicesOnline"), online.count)
+      VStack(spacing: 0) {
+        ForEach(online) { DeviceRow(store: store, device: $0, icon: iconSource($0), controllers: controllers) }
+      }
+      .padding(.horizontal, 8)
+      if !offline.isEmpty {
+        Button {
+          withAnimation(Motion.quick) { store.offlineDevicesShown.toggle() }
+        } label: {
+          heading(store.s("devicesOffline"), offline.count, expanded: store.offlineDevicesShown)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint(store.offlineDevicesShown ? store.s("collapseTasks") : store.s("expand"))
+        if store.offlineDevicesShown {
+          VStack(spacing: 0) {
+            ForEach(offline) { DeviceRow(store: store, device: $0, icon: iconSource($0), controllers: controllers) }
+          }
+          .padding(.horizontal, 8)
+          .transition(.opacity)
+        }
+      }
+      SettingsLinkRow(title: store.s("devicesManage")) {
+        controller.emitAndClose(["type": "open-device-management"])
+      }
+      .padding(EdgeInsets(top: 14, leading: 12, bottom: 12, trailing: 12))
+    }
+    .frame(width: store.narrowWidth, alignment: .leading)
+  }
+
+  private func iconSource(_ device: MBDevice) -> String? {
+    guard let key = device.icon else { return nil }
+    return view.deviceIcons?[key]
+  }
+
+  /// A section title with its count; `expanded` adds the disclosure chevron after the count.
+  private func heading(_ title: String, _ count: Int, expanded: Bool? = nil) -> some View {
+    HStack(alignment: .center, spacing: 6) {
+      Text(title).font(.system(size: 11.5, weight: .medium)).foregroundStyle(Palette.ink3).lineLimit(1)
+      Spacer(minLength: 0)
+      Text(String(count)).font(.system(size: 11)).foregroundStyle(Palette.ink3).monospacedDigit()
+      if let expanded {
+        Image(systemName: "chevron.right")
+          .font(.system(size: 9, weight: .semibold))
+          .foregroundStyle(Palette.ink3)
+          .rotationEffect(.degrees(expanded ? 90 : 0))
+          .frame(width: 10)
+          .accessibilityHidden(true)
+      }
+    }
+    .padding(EdgeInsets(top: 12, leading: 18, bottom: 4, trailing: 18))
+  }
+}
+
+/// One device: its icon, name, and one quiet line saying what it is doing.
+struct DeviceRow: View {
+  @ObservedObject var store: MenubarStore
+  let device: MBDevice
+  /// The icon Cindy shows for this device elsewhere; nil draws the kind's symbol.
+  let icon: String?
+  /// Names of the devices controlling this computer, for this computer's own line.
+  let controllers: [String]
+
+  /// The line under the name, and whether it carries the menu-bar dot's orange.
+  private var status: (text: String, controlled: Bool)? {
+    if device.isSelf {
+      if !controllers.isEmpty {
+        return (store.s("deviceControlledBy", ["names": controllers.joined(separator: " · ")]), true)
+      }
+      return device.system.isEmpty ? nil : (device.system, false)
+    }
+    if device.controlling { return (store.s("deviceControlling"), true) }
+    let state: String
+    if device.online {
+      state = store.s(device.busy ? "deviceBusy" : "deviceOnline")
+    } else if let seen = device.lastSeenAtMs {
+      state = store.s("deviceSeen", ["time": store.ago(seen, now: Date())])
+    } else {
+      state = store.s("devicesOffline")
+    }
+    return ([device.system, state].filter { !$0.isEmpty }.joined(separator: " · "), false)
+  }
+
+  var body: some View {
+    HStack(spacing: 10) {
+      DeviceIconView(source: icon, symbol: device.symbol)
+        .frame(width: 30, height: 30)
+        .background(Circle().fill(Palette.ink5))
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 2) {
+        HStack(spacing: 6) {
+          Text(device.name)
+            .font(.system(size: 12.5, weight: .medium))
+            .lineLimit(1)
+            .truncationMode(.middle)
+          // Hide personal information already names this computer "This computer".
+          if device.isSelf, device.name != store.s("deviceThisComputer") {
+            Text(store.s("deviceThisComputer"))
+              .font(.system(size: 10, weight: .medium))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+              .padding(.horizontal, 5)
+              .frame(height: 16)
+              .overlay(Capsule().strokeBorder(Palette.ink4, lineWidth: 0.5))
+              .fixedSize()
+          }
+        }
+        if let status {
+          HStack(spacing: 5) {
+            if status.controlled {
+              Circle().fill(Palette.remoteControl).frame(width: 6, height: 6).accessibilityHidden(true)
+            }
+            Text(status.text)
+              .font(.system(size: 11))
+              .foregroundStyle(Palette.ink3)
+              .lineLimit(1)
+              .truncationMode(.tail)
+          }
+        }
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .padding(.horizontal, 10)
+    .padding(.vertical, 6)
+    .opacity(device.online ? 1 : 0.6)
+    .accessibilityElement(children: .combine)
+  }
+}
+
+/// A device's icon at the app's tile size: a 16pt glyph tinted like the panel's symbols, or the
+/// user's picture with 25% corners; without either, the kind's symbol.
+struct DeviceIconView: View {
+  let source: String?
+  let symbol: String
+
+  var body: some View {
+    if let source, let picture = DeviceIcons.picture(source) {
+      Image(nsImage: picture)
+        .resizable()
+        .interpolation(.high)
+        .aspectRatio(contentMode: .fill)
+        .frame(width: 16, height: 16)
+        .clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous))
+    } else if let source, Logos.image(source) != nil {
+      LogoView(svg: source, size: 16, color: Palette.ink2)
+    } else {
+      Image(systemName: symbol)
+        .font(.system(size: 14, weight: .regular))
+        .foregroundStyle(Palette.ink2)
+    }
+  }
+}
+
+enum DeviceIcons {
+  private static let prefix = "data:image/png;base64,"
+  private static var cache: [String: NSImage] = [:]
+
+  /// The user's uploaded picture; nil for anything that is not a PNG data URL.
+  static func picture(_ source: String) -> NSImage? {
+    guard source.hasPrefix(prefix) else { return nil }
+    if let cached = cache[source] { return cached }
+    guard let data = Data(base64Encoded: String(source.dropFirst(prefix.count))),
+          let image = NSImage(data: data) else { return nil }
+    // A handful of devices at most; a new picture for the same device replaces nothing worth keeping.
+    if cache.count > 64 { cache.removeAll() }
+    cache[source] = image
+    return image
+  }
+}
+
+/// A full-width quiet row that leaves the panel for a page in Cindy.
+struct SettingsLinkRow: View {
+  let title: String
+  let action: () -> Void
+  @State private var hovering = false
+
+  var body: some View {
+    Button(action: action) {
+      HStack(spacing: 8) {
+        Text(title).font(.system(size: 12.5, weight: .medium)).lineLimit(1)
+        Spacer(minLength: 0)
+        Image(systemName: "arrow.up.right")
+          .font(.system(size: 10, weight: .semibold))
+          .foregroundStyle(hovering ? Palette.ink2 : Palette.ink3)
+          .accessibilityHidden(true)
+      }
+      .padding(.horizontal, 14)
+      .frame(height: 36)
+      .background(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).fill(hovering ? Palette.ink5 : Palette.tile))
+      .overlay(RoundedRectangle(cornerRadius: PanelDesign.metric("tileRadius", 14), style: .circular).strokeBorder(Palette.line, lineWidth: 0.5))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(PressScaleStyle())
+    .onHover { value in withAnimation(Motion.quick) { hovering = value } }
+  }
+}
 
 struct ManagePage: View {
   @ObservedObject var store: MenubarStore
@@ -5968,6 +6272,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       let value = args[index + 1]
       if value == "usage" || value == "wide" { page = .usage }
       if value == "manage" { page = .manage }
+      if value == "devices" { page = .devices }
       if value.hasPrefix("detail:") { page = .detail(String(value.dropFirst(7))) }
     }
     if args.contains("--short") { controller?.forceShort = true }
@@ -5995,6 +6300,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     if let index = args.firstIndex(of: "--record-lead"), index + 1 < args.count, let value = Double(args[index + 1]) { recordLead = value }
     if let index = args.firstIndex(of: "--list"), index + 1 < args.count, args[index + 1] == "tasks" {
       store.usageList = .tasks
+    }
+    if let index = args.firstIndex(of: "--lens"), index + 1 < args.count, args[index + 1] == "engines" {
+      store.usageLens = .engines
     }
     var snapshotPath: String?
     if let index = args.firstIndex(of: "--snapshot"), index + 1 < args.count {

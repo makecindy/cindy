@@ -100,7 +100,7 @@ Cindy 记忆目前**没有自动整理**：没有定时任务，任务结束时�
 - **范围键不可信**：页面带回的范围键每次都对照 `listScopes()` 校验，不在列表里就拒绝，不为任意
   路径打开存储。打开存储时跳过总开关检查，所以关着也能看、改、删。
 - **不刷新运行中的任务**：这里改完不通知任何任务。界面写「下次 Agent 会话生效」，不写「新建任务
-  才生效」（见[命名规则](task-and-conversation-naming.md)）。
+  才生效」。
 - **只在本机**：`maker:memory-entries:scopes / list / read / update / delete` 只接受本机可信窗口，
   不进设备互联白名单；手机和远程控制端没有这个页面。要开放给它们时
   走 Remote Resource，不直接放行这些通道（[远程与手机适配](../dev-rules/remote-and-mobile-adaptation.md)）。

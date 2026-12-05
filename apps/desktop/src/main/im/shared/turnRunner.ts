@@ -62,8 +62,12 @@ import { hasSessionPermissionUpdates } from '@cindy/maker-core';
  * 放在这一层(desktop main)而不是 @cindy/im: 传输层没有 locale、也不该持有产品措辞。
  * 与个人 bot 其它控制文案同口径, 跟随界面语言, 发送时现取。
  */
-function groupApprovalOwnerDmNote(): string {
-  return imText('imBot.text.shared.turn.groupApprovalOwnerDm');
+function groupApprovalOwnerDmOptions(sourceMessageId?: string) {
+  return {
+    deliverToOwnerDm: true,
+    ownerDmNote: imText('imBot.text.shared.turn.groupApprovalOwnerDm'),
+    ...(sourceMessageId !== undefined ? { ownerDmSourceMessageId: sourceMessageId } : {}),
+  };
 }
 
 import { eq } from 'drizzle-orm';
@@ -3484,14 +3488,7 @@ export function createTurnRunner(
         // 留在原 lane(它们在群里可见是合理的), 命令卡与会话选择卡更不能转 —— 那会让
         // 回调落到私聊锁上。
         ...(req.kind === 'permission'
-          ? {
-              deliverToOwnerDm: true,
-              ownerDmNote: groupApprovalOwnerDmNote(),
-              // 迁移路径同样按业务 turn 取来源消息(可能没有进行中的 turn)。
-              ...(migratedSourceMessageId !== undefined
-                ? { ownerDmSourceMessageId: migratedSourceMessageId }
-                : {}),
-            }
+          ? groupApprovalOwnerDmOptions(migratedSourceMessageId)
           : {}),
       });
       messageId = result.messageId;
@@ -5750,6 +5747,7 @@ export function createTurnRunner(
         return { kind, behavior: 'deny', reason: denyReason ?? 'no_card' };
       }
 
+      const ownerDmSourceMessageId = sessionStates.get(localSessionId)?.queue[0]?.userMessageId ?? undefined;
       if (req.kind === 'permission' && sharedPermission) {
         const permissionSpec = spec;
         const permissionUi = adapter.ui.cards.permission;
@@ -5762,7 +5760,7 @@ export function createTurnRunner(
             await finalizeActiveStream(localSessionId);
             const sent = await output.im.sendInteractiveCard(userId, permissionSpec, {
               threadTs: scopeKey,
-              deliverToOwnerDm: true,
+              ...groupApprovalOwnerDmOptions(ownerDmSourceMessageId),
             });
             if (!sharedPermission.decision && userId.startsWith('g/') && permissionUi.dmRoutedNotice) {
               const notice = permissionUi.dmRoutedNotice;
@@ -5787,10 +5785,6 @@ export function createTurnRunner(
       // (eventually resolved) interaction card — not into the pre-existing card
       // that sits above it. Without this, the user sees the conclusion stream
       // into a card chronologically older than the "✅ 已选择" patch.
-      // 深链身份必须在 finalizeActiveStream **之后**照样可用: 它取自本 turn 的
-      // userMessageId(业务事实), 与流式 handle 生命周期无关 —— 传输层猜不出这个。
-      const ownerDmSourceMessageId =
-        sessionStates.get(localSessionId)?.queue[0]?.userMessageId ?? undefined;
       await finalizeActiveStream(localSessionId);
 
       let messageId: string;
@@ -5799,11 +5793,7 @@ export function createTurnRunner(
           threadTs: scopeKey,
           // 同上: 只有 permission 卡转宿主私聊
           ...(req.kind === 'permission'
-            ? {
-                deliverToOwnerDm: true,
-                ownerDmNote: groupApprovalOwnerDmNote(),
-                ...(ownerDmSourceMessageId !== undefined ? { ownerDmSourceMessageId } : {}),
-              }
+            ? groupApprovalOwnerDmOptions(ownerDmSourceMessageId)
             : {}),
         });
         messageId = result.messageId;

@@ -465,6 +465,9 @@ export function startDesktopCaptureHost(api: DesktopCaptureApi): () => void {
         stream = captured;
         const rtc = new RTCPeerConnection({
           iceServers: command.iceServers ?? REMOTE_DESKTOP_ICE_SERVERS,
+          ...(command.iceTransportPolicy
+            ? { iceTransportPolicy: command.iceTransportPolicy }
+            : {}),
           bundlePolicy: 'max-bundle',
         });
         peer = rtc;

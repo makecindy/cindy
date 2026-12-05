@@ -46,7 +46,7 @@ export interface CompanionModelGroup {
   id: string; name: string; note?: string; sources: number; effort?: string;
   /** True when enabled sources have differing custom efforts (or an older host omitted route.effort with non-uniform sources). */
   mixedEffort?: boolean;
-  /** Host route-level default effort (used as fallback for per-source candidate matching on settled sessions). */
+  /** Host route-level default effort, shown in a new task before a source is picked. */
   routeEffort?: string;
   /** Enabled candidate-level effort overrides for matching a settled running session's per-source default. */
   candidateEfforts?: CompanionModelGroupCandidateEffort[];
@@ -68,12 +68,12 @@ function sanitizeGroupNote(value: unknown): string | undefined {
   return cleaned || undefined;
 }
 
-const GROUP_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+export const MODEL_GROUP_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
 function sanitizeGroupEffort(value: unknown): string | undefined {
   if (!string(value, 32)) return undefined;
   const trimmed = value.trim();
   if (!trimmed) return undefined;
-  if (GROUP_EFFORTS.has(trimmed)) return trimmed;
+  if (MODEL_GROUP_EFFORTS.some(effort => effort === trimmed)) return trimmed;
   if (trimmed === 'minimal') return 'low';
   if (trimmed === 'ultra') return 'max';
   return undefined;

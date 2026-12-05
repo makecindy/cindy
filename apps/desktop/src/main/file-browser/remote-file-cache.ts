@@ -86,7 +86,7 @@ export async function writeVersionedRemoteFile(
 export interface RemoteFileIdentity {
   /** Capture before any await so a switched account cannot share an in-flight read. */
   scope?: string;
-  transport: 'ssh' | 'device';
+  transport: 'ssh' | 'device' | 'device-ssh';
   /** SSH hostId 或 device-link deviceId。 */
   endpointId: string;
   workdir: string;
@@ -100,6 +100,20 @@ export type FetchProgressFn = (
   total: number,
   phase?: 'upload' | 'download',
 ) => void;
+
+export function deviceSshCachePathIdentity(
+  deviceId: string,
+  ssh: { remoteHostId: string; sessionId: string; workdir: string },
+  absPath: string,
+  baseDir = '',
+): Pick<RemoteFileIdentity, 'transport' | 'endpointId' | 'workdir' | 'relPath'> {
+  return {
+    transport: 'device-ssh',
+    endpointId: JSON.stringify([deviceId, ssh.remoteHostId, ssh.sessionId, ssh.workdir]),
+    workdir: baseDir,
+    relPath: absPath,
+  };
+}
 
 /** 取回执行体:把远端文件完整写到 destPath(临时路径),完成返回。 */
 export type FetchExecutor = (

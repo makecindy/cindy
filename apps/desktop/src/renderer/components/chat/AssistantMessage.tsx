@@ -371,19 +371,20 @@ export const AssistantMessage = memo(function AssistantMessage({
   // 私聊话题：只有本机伙伴主对话里的消息能开话题（cindy-bots-runtime.md「私聊话题」）。
   const dmThread = useBotDmThreadForMessage(simplifiedBotConversation && !sharedGuest ? currentSessionId : undefined, messageClientId);
 
+  const copyText = !isStreaming && showActionBar ? richAnswerText(content) : '';
   const actionBar = !isStreaming && showActionBar ? (
     <MessageActionBar
       pluginUi={pluginUi}
       sessionId={currentSessionId}
       clientId={messageClientId}
       createdAt={createdAt}
-      copyText={richAnswerText(content)}
+      copyText={copyText}
       copyLinkText={messageDeepLink}
       align="left"
       hovered={hovered}
       simplifiedBotConversation={simplifiedBotConversation}
-      readAloudMessage={simplifiedBotConversation && !ghostReplyPending && currentSessionId && messageClientId
-        ? { sessionId: currentSessionId, messageId: messageClientId }
+      readAloudMessage={!sharedGuest && !ghostReplyPending && currentSessionId && messageClientId
+        ? { sessionId: currentSessionId, messageId: messageClientId, text: displayContent === content ? copyText : richAnswerText(displayContent) }
         : undefined}
       companionFooter={botBubble}
       replyAction={dmThread && botBubble ? {

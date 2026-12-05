@@ -74,6 +74,8 @@ const IDEMPOTENT_RETRY_METHODS = new Set<string>([
   'readFile',
   'readFileChunk',
   'stat',
+  'statAbs',
+  'readFileChunkAbs',
   'listAllFiles',
   'watchStart',
   'watchStop',
