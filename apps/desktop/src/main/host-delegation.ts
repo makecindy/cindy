@@ -558,7 +558,7 @@ export interface HostEventBridgeInput {
   readonly onInteractionRequest?: (payload: unknown) => void;
   readonly onInteractionDismissed?: (payload: unknown) => void;
   readonly onAuthChanged?: (payload: unknown) => void;
-  readonly onPluginPush?: (channel: string, payload: unknown) => void;
+  readonly onPluginPush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
   readonly onError?: (error: unknown) => void;
   readonly onConnectionState?: (state: HostConnectionState) => void;
   readonly beforeEvents?: (signal: AbortSignal) => Promise<void>;
@@ -588,7 +588,7 @@ export function startHostEventBridge(input: HostEventBridgeInput): (() => void) 
       } else if (payload?.type === 'auth_changed') {
         input.onAuthChanged?.(payload);
       } else if (payload?.type === 'plugin_push') {
-        input.onPluginPush?.(payload.channel, payload.payload);
+        input.onPluginPush?.(payload.channel, payload.payload, payload.ownerStamp);
       } else if (payload?.type === 'settings_changed') {
         input.onSettingsChanged?.(payload.domain, payload.value);
       } else if (payload?.type === 'appearance_changed') {

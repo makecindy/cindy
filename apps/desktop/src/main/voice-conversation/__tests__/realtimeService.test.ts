@@ -5,6 +5,7 @@ import WebSocket, { WebSocketServer } from 'ws';
 import { VoiceConversationService } from '../service.js';
 import { hasVoiceConversationLease } from '../lease.js';
 import { SpeechError } from '../speechError.js';
+import { nativeVoiceCallInstructions, type NativeVoiceCallReference } from '@cindy/maker-core';
 import type { CompanionCallDialogue } from '../dialogue.js';
 import { BUNDLED_CATALOG, buildUserProvider } from '@cindy/model-providers';
 import { CINDY_REALTIME_MODEL_ID } from '../../../shared/realtimeVoice.js';
@@ -23,10 +24,12 @@ async function fixture(
   rejectStatus?: number,
   extraDeps?: { realtimeDialRetryDelaysMs?: readonly number[] },
 ) {
+  const handshakeLocales: (string | undefined)[] = [];
   const server = new WebSocketServer({
     host: '127.0.0.1',
     port: 0,
-    verifyClient: (_info, done) => {
+    verifyClient: ({ req }, done) => {
+      handshakeLocales.push(req.headers['accept-language']);
       if (rejectStatus === undefined) done(true);
       else done(false, rejectStatus, 'fixture-response', { 'X-Fixture': 'fixture-header' });
     },
@@ -39,7 +42,7 @@ async function fixture(
   const dialogue = {
     start: vi.fn(async () => {}),
     end: vi.fn(async () => {}),
-    nativeContext: () => 'companion',
+    nativeContext: vi.fn<() => string | NativeVoiceCallReference>(() => 'companion'),
     beginNativeTurn: vi.fn(),
     nativeTurn: vi.fn(() => true),
     nativeHandoff: vi.fn(async () => true),
@@ -100,6 +103,7 @@ async function fixture(
     dialogue,
     selection,
     received,
+    handshakeLocales,
     server,
     send: (e: object) => peer.send(JSON.stringify(e)),
   };
@@ -164,7 +168,9 @@ it.each([401, 503])('logs only bounded route details on an HTTP %i WebSocket ref
     gatewayConnection: () => ({ baseUrl, apiKey: 'fixture-gateway-key' }),
   }, selection);
 
+  f.dialogue.nativeContext.mockReturnValue({ companionName: 'Cindy', identity: '', locale: 'ja' });
   await expect(f.service.start(1, selection)).rejects.toThrow('realtime_unavailable');
+  expect(f.handshakeLocales).toEqual([gateway ? 'ja' : undefined]);
   expect(f.deps.log.warn).toHaveBeenCalledExactlyOnceWith('realtime session disconnected', {
     callId: selection.callId,
     provider: gateway ? 'xd' : 'custom',
@@ -239,7 +245,16 @@ it('cancels a realtime audition before audio and releases the socket and voice l
   expect(hasVoiceConversationLease()).toBe(false);
 });
 
-it('runs native call and preview for an agentless Cindy AI Gateway realtime selection', async () => {
+// Unit, loopback: the gateway must see the call prompt locale, not a desktop
+// default, and must never see a wildcard or locale header on a preview.
+it.each([
+  { locale: 'zh-TW', header: 'zh-TW' },
+  { locale: 'zh_CN', header: 'zh-CN' },
+  { locale: '', header: undefined },
+  { locale: undefined, header: undefined },
+  { locale: '*', header: undefined },
+  { locale: 'en\r\nother: value', header: undefined },
+])('sends the gateway handshake locale for calls only ($locale)', async ({ locale, header }) => {
   const f = await fixture('openai-realtime');
   const gatewaySelection = {
     mode: 'realtime' as const,
@@ -250,6 +265,13 @@ it('runs native call and preview for an agentless Cindy AI Gateway realtime sele
     botId: 'buddy',
     sessionId: 'canonical',
   };
+  const connection = f.deps.realtimeConnection();
+  f.deps.realtimeConnection = () => ({
+    ...connection,
+    diagnostics: { provider: 'xd', requestedModel: gatewaySelection.modelId, credentialSource: 'gateway' },
+  });
+  const reference = { companionName: 'Cindy', identity: '', locale };
+  f.dialogue.nativeContext.mockReturnValue(reference);
   const preview = f.service.startPreview(1, { ...gatewaySelection, previewId: 'gw-sample', text: 'Hi' });
   await vi.waitFor(() => expect(f.received.map(e => e.type)).toEqual([
     'session.update', 'conversation.item.create', 'response.create',
@@ -263,6 +285,8 @@ it('runs native call and preview for an agentless Cindy AI Gateway realtime sele
   expect(hasVoiceConversationLease()).toBe(true);
   const sessionUpdates = f.received.filter((e) => e.type === 'session.update');
   expect(sessionUpdates).toHaveLength(2);
+  expect(f.handshakeLocales).toEqual([undefined, header]);
+  expect(sessionUpdates[1].session.instructions).toBe(nativeVoiceCallInstructions(reference));
   expect(sessionUpdates[0].session.audio.input).toEqual({ turn_detection: null });
   expect(sessionUpdates[1].session.audio.input.transcription).toBeUndefined();
   expect(sessionUpdates[0].session.audio.output.speed).toBe(1.1);
@@ -278,12 +302,16 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
   if (!address || typeof address === 'string') throw new Error('listener');
   const received: any[] = [];
   const peers: WebSocket[] = [];
+  const handshakeLocales: (string | undefined)[] = [];
+  const controllerLocale = 'zh-CN';
+  let callLocale = 'en';
   let nativeResultCb: ((taskId: string, text: string) => void) | undefined;
   let dropNextConnection = false;
   let holdNextSessionUpdate: (() => void) | undefined;
   let releaseNextSessionUpdate: (() => void) | undefined;
-  server.on('connection', (socket) => {
+  server.on('connection', (socket, request) => {
     peers.push(socket);
+    handshakeLocales.push(request.headers['accept-language']);
     if (dropNextConnection) {
       dropNextConnection = false;
       socket.terminate();
@@ -309,10 +337,10 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
   const dialogue = {
     start: vi.fn(async () => {}),
     end: vi.fn(async () => {}),
-    nativeContext: () => ({ companionName: 'Cindy', locale: 'zh-CN', identity: '你是 Cindy' }),
+    nativeContext: () => ({ companionName: 'Cindy', locale: callLocale, identity: '你是 Cindy' }),
     nativeReconnectContext: vi.fn(() => ({
       companionName: 'Cindy',
-      locale: 'zh-CN',
+      locale: callLocale,
       identity: '你是 Cindy',
       callResumeTurns: [
         { role: 'user', content: '查一下这周的 PR' },
@@ -330,14 +358,16 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
     hasDictation: () => false,
     assertCompanion: async () => {},
     models: () => [],
-    createDialogue: (_sel, _emitRecord, onResult) => {
+    createDialogue: (_sel, _emitRecord, onResult, _onProgress, locale) => {
       nativeResultCb = onResult;
+      callLocale = locale ?? 'en';
       return dialogue as unknown as CompanionCallDialogue;
     },
     realtimeConnection: () => ({
       protocol: 'openai-realtime',
       url: `ws://127.0.0.1:${address.port}`,
       headers: {},
+      diagnostics: { provider: 'xd', requestedModel: CINDY_REALTIME_MODEL_ID, credentialSource: 'gateway' },
     }),
     realtimeReconnectDelaysMs: [15, 15, 15],
     createProvider: vi.fn(async (): Promise<never> => {
@@ -365,7 +395,7 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
     sessionId: 'canonical',
     callId: 'reconnect-call',
   };
-  await service.start(1, selection);
+  await service.start(1, selection, { locale: controllerLocale });
 
   // Force attempt 1 to fail dial and pause attempt 2 right before session.updated
   // so we deterministically exercise the mid-reconnect window (including muting mid-reconnect).
@@ -417,6 +447,9 @@ it('auto-reconnects a dropped realtime call in place with call context, muted st
   expect(dialogue.nativeReconnectContext).toHaveBeenCalled();
   const sessionUpdates = received.filter((e) => e.type === 'session.update');
   expect(sessionUpdates).toHaveLength(2);
+  expect(handshakeLocales).toEqual([controllerLocale, controllerLocale, controllerLocale]);
+  expect(sessionUpdates[0].session.instructions).toBe(nativeVoiceCallInstructions(dialogue.nativeContext()));
+  expect(sessionUpdates[1].session.instructions).toBe(nativeVoiceCallInstructions(dialogue.nativeReconnectContext()));
   expect(sessionUpdates[1].session.instructions).toContain('查一下这周的 PR');
   // Buffered task result delivered immediately after reconnect.
   const deliveredResult = received.find((e) => e.item?.content?.[0]?.text?.includes('本周合并了 3 个 PR'));
@@ -1059,6 +1092,8 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
     | 'preview-response-failed-quota';
   let mode: Mode = 'accept';
   let upgradeAttempts = 0;
+  const handshakeLocales: (string | undefined)[] = [];
+  const callLocale = 'fr';
   const peers: WebSocket[] = [];
   const wss = new WebSocketServer({ noServer: true });
   wss.on('connection', (socket) => {
@@ -1093,6 +1128,7 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
   const httpServer = createServer();
   httpServer.on('upgrade', (req, socket, head) => {
     upgradeAttempts += 1;
+    handshakeLocales.push(req.headers['accept-language']);
     if (mode === 'quota-429') {
       const body = Buffer.from(quotaBody, 'utf8');
       socket.write(
@@ -1162,8 +1198,7 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
   const dialogue = {
     start: vi.fn(async () => {}),
     end: vi.fn(async () => {}),
-    nativeContext: () => 'Cindy',
-    nativeReconnectContext: () => 'Cindy',
+    nativeContext: () => ({ companionName: 'Cindy', identity: '', locale: callLocale }),
     beginNativeTurn: vi.fn(),
     nativeTurn: vi.fn(() => true),
     nativeHandoff: vi.fn(async () => true),
@@ -1182,6 +1217,7 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
       protocol: 'openai-realtime',
       url: `ws://127.0.0.1:${address.port}`,
       headers: {},
+      diagnostics: { provider: 'xd', requestedModel: 'cindy/realtime-pro', credentialSource: 'gateway' },
     }),
     realtimeDialRetryDelaysMs: [0],
     realtimeReconnectDelaysMs: [0, 0, 0],
@@ -1274,6 +1310,7 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
   upgradeAttempts = 0;
   await service.start(1, { ...baseSelection, callId: 'transient-429-call' });
   expect(upgradeAttempts).toBe(2);
+  expect(handshakeLocales.slice(-2)).toEqual([callLocale, callLocale]);
   expect(emit).not.toHaveBeenCalledWith(
     1,
     expect.objectContaining({ event: expect.objectContaining({ type: 'error' }) }),
@@ -1287,6 +1324,7 @@ it('stops retrying on gateway 429 quota or x-should-retry=false refusals and ret
   upgradeAttempts = 0;
   await service.start(1, { ...baseSelection, callId: 'nova-1011-call' });
   expect(upgradeAttempts).toBe(2);
+  expect(handshakeLocales.slice(-2)).toEqual([callLocale, callLocale]);
   expect(emit).not.toHaveBeenCalledWith(
     1,
     expect.objectContaining({ event: expect.objectContaining({ type: 'error' }) }),

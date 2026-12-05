@@ -77,6 +77,7 @@ const SESSION_FIELD_WHITELIST = [
   'snoozedUntil',
   'snoozedAt',
   'archivedAt',
+  'inboxHandledAt',
   'preview',
   'userSendAt',
   'lastActivityAt',

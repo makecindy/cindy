@@ -23,6 +23,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   _clearRemotePathVerdictCache,
   peekRemotePathVerdict,
+  peekRemotePathVerdictForRender,
   remotePathVerdictKey,
   subscribeRemotePathVerdictChange,
   verifyRemotePathCached,
@@ -99,6 +100,36 @@ describe('unknown 的生命周期(不变量 A)', () => {
 });
 
 describe('确定态仍是无 TTL 永久缓存(切走再回来不闪烁)', () => {
+  it('isolates same-path verdicts, in-flight reads and notifications by SSH host and session', async () => {
+    const hostA = { ...ORIGIN, ssh: { remoteHostId: 'ssh-a', sessionId: 'session-a' } };
+    const hostB = { ...ORIGIN, ssh: { remoteHostId: 'ssh-b', sessionId: 'session-a' } };
+    const otherSession = { ...hostA, ssh: { ...hostA.ssh, sessionId: 'session-b' } };
+    const chatStat = stubChatStat(async () => ({ verdict: 'nonfile' }));
+    const keys: string[] = [];
+    subscribeRemotePathVerdictChange((key) => keys.push(key));
+    await expect(verify()).resolves.toBe('nonfile');
+
+    let completeHostA!: (result: { verdict: string }) => void;
+    chatStat.mockImplementationOnce(() => new Promise((resolve) => { completeHostA = resolve; }));
+    chatStat.mockResolvedValueOnce({ verdict: 'directory' });
+    chatStat.mockRejectedValueOnce(new Error('offline'));
+    const checking = verifyRemotePathCached(hostA, WORKDIR, ABS);
+    expect(verifyRemotePathCached(hostA, WORKDIR, ABS)).toBe(checking);
+    await expect(verifyRemotePathCached(hostB, WORKDIR, ABS)).resolves.toBe('directory');
+    await expect(verifyRemotePathCached(otherSession, WORKDIR, ABS)).resolves.toBe('unknown');
+    completeHostA({ verdict: 'file' });
+    await expect(checking).resolves.toBe('file');
+
+    expect(chatStat).toHaveBeenCalledTimes(4);
+    expect([ORIGIN, hostA, hostB, otherSession].map((origin) =>
+      peekRemotePathVerdictForRender(origin, WORKDIR, ABS),
+    )).toEqual(['nonfile', 'file', 'directory', 'unknown']);
+    expect(keys).toEqual([ORIGIN, hostB, otherSession, hostA].map((origin) =>
+      remotePathVerdictKey(origin, WORKDIR, ABS),
+    ));
+    expect(new Set(keys).size).toBe(4);
+  });
+
   it('file / directory / nonfile 都进 peek,且远超 TTL 后也不再打 IPC', async () => {
     for (const [wire, expected] of [
       ['file', 'file'],

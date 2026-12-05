@@ -813,8 +813,10 @@ sessionRunningRetry 就停。每次因 replacement 关闭而重新入队都计�
 - **边界**：命令结束到自动续跑那一轮开始之间保留 5 秒，列表不会先闪成已结束；续跑没来到点熄灭，
   关闭任务进程立即熄灭。主进程在任务表变化、回合收尾和回退提交（`maker-orchestration/rewind.ts`，
   关闭旧 Query 时 agent 同步清表）后读 `Session.listBackgroundTasks()`，不靠事件配对（Query 换代
-  会不带事件地清表），读取入口统一在 `maker-host/claude-background-command-work-sync.ts`。这份快照只覆盖
-  Agent 进程在本机的 Claude Code 任务；SSH 远程工作区、device-link 控制端的任务列表和手机任务列表尚未接入。
+  会不带事件地清表），读取入口统一在 `maker-host/claude-background-command-work-sync.ts`。这份快照覆盖
+  Agent 进程在本机的 Claude Code 任务，并同步经后台工作监听写入 Agent Island 与 Node Host 活动追踪器
+  （`apps/host/src/agent/session-status-activity.ts`），使本机岛面、device-link 控制端与手机任务列表一致显示为运行中；
+  SSH 远程工作区尚未接入。
 - **Agent 在其他电脑上运行的任务（2026-12-02）**：插件引擎（如 Antigravity）、远程 Claude Code 等经
   `cindy_exec` 在本机执行器里起的后台命令，工具调用立即返回、Agent 的任务表里没有它，命令退出后由执行器
   唤醒会话续跑（`remote-agent/controller/backgroundJobWakeup.ts`）。此前从回合结束到唤醒之间任务显示空闲。
@@ -1026,8 +1028,8 @@ Cindy reviewer 与 Codex native reviewer 使用同一份范围语义，但接入
 Agent developer 指令不会进入原生审批摘要，因此通过线程级 `auto_review.policy` 内联
 Markdown 接入；在创建或恢复线程时预装，不依赖初始权限模式，后续切到 Auto 即可使用。
 不修改用户配置文件，不改 sandbox／审批者，不覆盖用户或项目自定义策略，
-管理员策略仍由原生优先处理。当前覆盖已验证的 Codex 0.145.0、0.153.4、0.156.0、0.159.2、0.166.0 与 0.167.2，完整保留各版本
-默认租户策略；0.159.2 与 0.166.0 的原生 reviewer 请求已于 2026-11-03 抓取，0.167.2 于 2026-11-21 抓取，租户策略
+管理员策略仍由原生优先处理。当前覆盖已验证的 Codex 0.145.0、0.153.4、0.156.0、0.159.2、0.166.0、0.167.2 与 0.174.0，完整保留各版本
+默认租户策略；0.159.2 与 0.166.0 的原生 reviewer 请求已于 2026-11-03 抓取，0.167.2 于 2026-11-21 抓取，0.174.0 于 2026-12-05 抓取，租户策略
 与 0.153.4 逐行一致，因此复用同一文件。未知版本保留原生策略，不能拿旧版本策略覆盖新默认。
 `native-auto-review-policy.test.ts` 同时检查打包 pin 在已核验版本表内，升级运行时不能只改 pin。原生行为验证见
 `agents/codex/native-auto-review-policy.native.test.ts`（`packages/maker-core/src/` 下），

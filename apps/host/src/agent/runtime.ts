@@ -63,6 +63,7 @@ import { createClaudeModelResolvers, createCodexModelResolvers, createPiModelRes
 import { isNativeProviderAuthBound, bindNativeProviderAuth, unbindNativeProviderAuth } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
 
 import { GatewayCodexRestartService } from '../../../desktop/src/main/maker-ipc/gatewayCodexRestart.js';
+import { createHostDeferredCodexRestart } from './codex-deferred-restart.js';
 import { createDeferredRestartSettledWake } from '../../../desktop/src/main/maker-ipc/deferredRestartQueueWiring.js';
 import { refreshCodexGatewayRuntime } from '../../../desktop/src/main/maker-host/codexGatewayRefresh.js';
 import { isLocalSessionBusy, prepareLocalCodexCredentialModeSwitch } from '../../../desktop/src/main/maker-host/codex-credential-switch.js';
@@ -729,7 +730,11 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
     reloadCodexSkills: workingDir => codex ? codex.listAgentSkills({ workingDir, forceReload: true }) : Promise.resolve(),
     // Assembled below; no session starts before the graph is returned.
-    beforeLocalCodexSessionStart: () => gatewayRestart.flushBeforeLocalCodexSessionStart(),
+    beforeLocalCodexSessionStart: async () => {
+      const hadGatewayRestart = await gatewayRestart.flushBeforeLocalCodexSessionStart();
+      const hadDeferredRestart = await codexDeferred.service.flushBeforeLocalCodexSessionStart();
+      return hadGatewayRestart || hadDeferredRestart;
+    },
   });
   // Model lists derived from the selectable catalog, as the desktop injects them.
   const availableModels = (agent: AgentKind) => ({ availableModels: deriveAvailableModels(modelContext.getSelectableCatalog(), agent) });
@@ -1180,6 +1185,25 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     onQueueGateReleased: createDeferredRestartSettledWake({ wakeSession: options.wakeSession ?? (() => {}) }),
     logger: LOGGER,
   });
+  const codexDeferred = createHostDeferredCodexRestart({
+    maker,
+    codex,
+    isCurrent: () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending(),
+    isSessionInTurn: options.isSessionInTurn ?? (() => false),
+    wakeSession: options.wakeSession ?? (() => {}),
+    prepareCodexMcp: mcpProviders.length > 0
+      ? () => options.mcpRuntime.prepareCodexMcp({ mcpProviders, logger: LOGGER })
+      : undefined,
+    shutdownCodexEnvironment: () => options.mcpRuntime.shutdownCodexEnvironment(),
+    onAfterFinalize: () => {
+      options.codexRuntime?.proxy.clearCodexProxyAuthInjection();
+      options.codexRuntime?.subscriptions.bridge.clearChatgptBridgeCredentialCache();
+      if (owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending()) {
+        options.codexRuntime?.publishRuntimeRoute();
+      }
+    },
+    logger: LOGGER,
+  });
   piPackages.attachMaker(maker);
   // What context recovery reads from this graph (context-recovery-assembly.ts): the configured
   // verified window of a route, as in Desktop; the learned Pi cache
@@ -1219,7 +1243,9 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     if (kind !== 'acp') return Boolean(agents[kind]);
     try { maker.getCapabilities('acp'); return true; } catch { return false; }
   };
-  return { maker, agent, codex, pi, gatewayRestart, capabilitiesByAgent, instances: agents, autoReview, piPackages, piKernel,
+  return { maker, agent, codex, pi, gatewayRestart, deferredCodexRestart: codexDeferred.service,
+    applyCodexSpawnConfigChangeWithRestart: codexDeferred.applyCodexSpawnConfigChangeWithRestart,
+    capabilitiesByAgent, instances: agents, autoReview, piPackages, piKernel,
     contextRecovery, modelContext, modelWindow, disposePluginEngines, hasEngine,
     refreshModels: () => refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog()),
     agents: Object.keys(agents) as AgentKind[] };

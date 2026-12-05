@@ -26,9 +26,9 @@ import { isXaiWeeklyUsageCurrent } from '@cindy/maker-shared/subscription-usage'
 import { isSessionActivityRunning, type SessionActivitySnapshot } from '@cindy/maker-shared/session-activity';
 import type { SubscriptionCapacityEstimate } from '@cindy/maker-shared/subscription-capacity';
 
-import type { MenubarUsageScope, MenubarUsageScopeData } from '../../shared/menubarQuota.js';
+import type { MenubarColor, MenubarUsageScope, MenubarUsageScopeData } from '../../shared/menubarQuota.js';
 import { sessionProviderSource } from '../../shared/sessionProviderSource.js';
-import { isPluginEngineKind, pluginEngineProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
+import { isPluginEngineKind, pluginEngineKeyFromProviderId, pluginEngineProviderId, type PluginEngineView } from '../../shared/pluginEngines.js';
 import { providerUsageReaderSource } from '../../shared/providerQuotaSource.js';
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountUsage, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
 import { isGeneratedSubscriptionProviderName } from '../../shared/subscriptionProviderName.js';
@@ -56,6 +56,7 @@ import {
   type MenubarModelSeries,
   type MenubarModelUsageInput,
   type MenubarUsageScopeInput,
+  type MenubarUsageSliceInput,
   type MenubarWalletPools,
   type MenubarWindowInput,
   type QuotaRoutingPoolAccount,
@@ -264,11 +265,12 @@ export async function collectMenubarInputs(deps: MenubarCollectDeps): Promise<Me
 
   const today = (allUsage ?? localUsage)?.todayKey ?? localDayKey(deps.nowMs);
   const days = dayKeysEndingAt(today, MENUBAR_USAGE_DAYS);
+  const resolveEngine = usageEngineResolver(pluginEngines, usageModelResolver());
   const usage: MenubarUsageInput = {
     days,
     scopes: {
-      local: usageScope(localUsage, days, [{ name: deps.selfDeviceName, isSelf: true, syncedAtMs: null }], modelNames),
-      all: usageScope(allUsage ?? localUsage, days, devicesOf(allUsage, deps.selfDeviceName), modelNames),
+      local: usageScope(localUsage, days, [{ name: deps.selfDeviceName, isSelf: true, syncedAtMs: null }], modelNames, resolveEngine),
+      all: usageScope(allUsage ?? localUsage, days, devicesOf(allUsage, deps.selfDeviceName), modelNames, resolveEngine),
     },
   };
 
@@ -924,11 +926,13 @@ export function usageScope(
   days: readonly string[],
   devices: MenubarUsageScopeInput['devices'],
   modelNames: ReadonlyMap<string, string> = new Map(),
+  resolveEngine: UsageEngineResolver = usageEngineResolver([]),
 ): MenubarUsageScopeInput {
   const label = (row: UsageHistoryPayload['modelDaily'][number]) =>
     row.modelLabel ?? modelNames.get(usageModelIdentity(row.model)) ?? formatModelShort(row.model);
   const scope = emptyScope(days, devices);
   scope.currency = payload?.totals?.today?.currency;
+  scope.breakdowns = usageBreakdowns([], days.length);
   if (!payload) return scope;
   // History covers 90 days here. Daily spend is independent of model-level estimates.
   const month = new Set(days.slice(-30));
@@ -938,41 +942,223 @@ export function usageScope(
   }
   scope.monthAmounts = monthAmounts;
   const indexOfDay = new Map(days.map((day, index) => [day, index]));
-  const windows: Array<keyof MenubarUsageScopeData['models']> = ['7', '30', '90'];
-  const modelRows: Record<string, MenubarModelUsageInput[]> = { '7': [], '30': [], '90': [] };
+  const entries: UsageChartEntry[] = [];
+  const listed: Array<{ index: number; row: MenubarModelUsageInput }> = [];
   for (const row of payload.modelDaily) {
     const index = indexOfDay.get(row.day);
     if (index === undefined) continue;
     if (month.has(row.day)) monthAmounts.estimated += finite(row.subscriptionEstimateMoney?.amount);
     const daily = scope.daily[index];
+    const tokens = finite(row.tokens);
+    const modelKey = usageModelIdentity(row.model);
     if (row.agentKind === 'auxiliary') {
-      daily.tokens[3] = (daily.tokens[3] ?? 0) + finite(row.tokens);
+      daily.tokens[3] = (daily.tokens[3] ?? 0) + tokens;
+      entries.push({ index, modelKey, name: label(row), engineId: AUXILIARY_SLICE, tokens });
       continue;
     }
     const harness = harnessOf(row.agentKind);
     const money = finite(row.money?.amount);
+    const engine = harness === 'acp' ? resolveEngine(row) : undefined;
     if (harness === 'acp') {
       // Keep the three built-in slots and the existing auxiliary slot stable for older clients.
       if (row.acpHasEstimate) daily.acpEstimate = (daily.acpEstimate ?? 0) + money;
       if (row.acpMissingPrice || !row.acpHasEstimate) daily.acpMissingPrice = true;
       daily.tokens[3] ??= 0;
-      daily.tokens[4] = (daily.tokens[4] ?? 0) + finite(row.tokens);
+      daily.tokens[4] = (daily.tokens[4] ?? 0) + tokens;
     } else {
       const slot = HARNESSES.indexOf(harness);
       daily.money[slot] += money;
-      daily.tokens[slot] += finite(row.tokens);
+      daily.tokens[slot] += tokens;
       daily.paid += finite(row.apiMoney?.amount);
     }
-    const age = days.length - 1 - index;
-    for (const window of windows) {
-      if (age < Number(window)) {
-        modelRows[window].push({ name: label(row), harness, modelKey: usageModelIdentity(row.model), engineName: row.engineName, providerId: row.providerId, money, tokens: finite(row.tokens) });
+    entries.push({ index, modelKey, name: label(row), engineId: engine ? engineSliceId(engine.id) : harness, engineName: engine?.name, tokens });
+    listed.push({ index, row: { name: label(row), harness, modelKey, engineName: row.engineName, providerId: row.providerId, money, tokens } });
+  }
+  nameUsageEngines(entries);
+  scope.breakdowns = usageBreakdowns(entries, days.length);
+  const windows: Array<keyof MenubarUsageScopeData['models']> = ['7', '30', '90'];
+  for (const window of windows) {
+    const first = days.length - Number(window);
+    scope.models[window] = topModels(listed.filter((entry) => entry.index >= first).map(({ row }) => row));
+  }
+  scope.modelSeries = modelSeries(payload, indexOfDay, days.length, label);
+  return scope;
+}
+
+/** Models with their own color in the usage chart; the rest stack as "Other". */
+const CHART_MODELS = 5;
+const MODEL_COLORS: readonly MenubarColor[] = ['model1', 'model2', 'model3', 'model4', 'model5'];
+/** By tokens over the whole history, so an engine keeps its color when the range changes. */
+const PLUGIN_ENGINE_COLORS: readonly MenubarColor[] = ['acp', 'model5', 'model2', 'model4'];
+const BUILT_IN_ENGINES: ReadonlyArray<{ id: MenubarHarness; color: MenubarColor }> = [
+  { id: 'codex', color: 'codex' }, { id: 'claude-code', color: 'claude' }, { id: 'pi', color: 'pi' },
+];
+const OTHER_SLICE = 'other';
+/** Darker than auxiliary requests (`ink3`), which stack right above Other. */
+const OTHER_COLOR: MenubarColor = 'ink2';
+const AUXILIARY_SLICE = 'auxiliary';
+const AUXILIARY_COLOR: MenubarColor = 'ink3';
+/** Plugin engines past the four with their own color. */
+const MORE_PLUGIN_ENGINES_COLOR: MenubarColor = 'fill2';
+/** A plugin engine that neither the row nor this computer's installed engines can name. */
+const GENERIC_PLUGIN_ENGINE = 'acp';
+
+interface UsageChartEntry {
+  index: number;
+  modelKey: string;
+  name: string;
+  /** A built-in harness, `auxiliary`, or a plugin engine slice id. */
+  engineId: string;
+  engineName?: string;
+  tokens: number;
+}
+
+const modelSliceId = (modelKey: string) => `model:${modelKey}`;
+const engineSliceId = (engineId: string) => engineId === GENERIC_PLUGIN_ENGINE ? GENERIC_PLUGIN_ENGINE : `engine:${engineId}`;
+
+/**
+ * Rows of one engine carry its name only since Cindy started saving it, and rows routed through
+ * another computer's model may never have it. They take the name another row of the same engine
+ * has; an engine no row can name joins the generic plugin engine, so the legend shows one
+ * "plugin engine" rather than one per unnamed id.
+ */
+function nameUsageEngines(entries: UsageChartEntry[]): void {
+  const names = new Map<string, string>();
+  for (const entry of entries) {
+    if (entry.engineName && !names.has(entry.engineId)) names.set(entry.engineId, entry.engineName);
+  }
+  for (const entry of entries) {
+    if (!entry.engineId.startsWith('engine:')) continue;
+    const name = names.get(entry.engineId);
+    if (name) entry.engineName = name;
+    else entry.engineId = GENERIC_PLUGIN_ENGINE;
+  }
+}
+
+/** `acp-plugin:<key>~<suffix>` (accounts taken out of the engine) and `acp-plugin:<key>@<host>` run `acp-plugin:<key>`. */
+function baseEngineProviderId(providerId: string): string {
+  const key = pluginEngineKeyFromProviderId(providerId.replace(/^(acp-plugin:[^@]+)~[a-z0-9]{8}(?=@)/, '$1'));
+  if (!key) return providerId;
+  const suffix = key.indexOf('~', key.lastIndexOf(':'));
+  return pluginEngineProviderId(suffix > 0 ? key.slice(0, suffix) : key);
+}
+
+/** Names the engine of a plugin engine usage row. */
+export type UsageEngineResolver = (row: { model: string; providerId?: string; engineName?: string }) => { id: string; name?: string };
+
+/**
+ * Rows written before Cindy recorded the engine only carry the model id. Those are matched to the
+ * one installed engine that offers that model; an engine's account providers count as the engine.
+ * `resolveModel` is the usage history's own model resolver, which also drops effort, date and tier
+ * suffixes from ids the catalog does not know, so engine models are matched by both ids.
+ */
+export function usageEngineResolver(
+  engines: readonly Pick<PluginEngineView, 'key' | 'providerId' | 'name' | 'models' | 'disabledModels' | 'accountProviderOf'>[],
+  resolveModel: (raw: string) => { model: string } = (raw) => ({ model: usageModelIdentity(raw) }),
+): UsageEngineResolver {
+  const byKey = new Map(engines.map((engine) => [engine.key, engine]));
+  const base = (engine: (typeof engines)[number]) => (engine.accountProviderOf && byKey.get(engine.accountProviderOf)) || engine;
+  const byProvider = new Map(engines.map((engine) => [engine.providerId, base(engine)]));
+  const byName = new Map<string, Set<(typeof engines)[number]>>();
+  const byModel = new Map<string, Set<(typeof engines)[number]>>();
+  for (const engine of engines) {
+    const named = byName.get(engine.name) ?? new Set();
+    named.add(base(engine));
+    byName.set(engine.name, named);
+    for (const model of [...engine.models, ...(engine.disabledModels ?? [])]) {
+      for (const key of new Set([usageModelIdentity(model.id), usageModelIdentity(resolveModel(model.id).model)])) {
+        const offering = byModel.get(key) ?? new Set();
+        offering.add(base(engine));
+        byModel.set(key, offering);
       }
     }
   }
-  for (const window of windows) scope.models[window] = topModels(modelRows[window]);
-  scope.modelSeries = modelSeries(payload, indexOfDay, days.length, label);
-  return scope;
+  return (row) => {
+    if (row.providerId) {
+      const id = baseEngineProviderId(row.providerId);
+      const installed = byProvider.get(row.providerId) ?? byProvider.get(id);
+      if (installed) return { id: installed.providerId, name: installed.name };
+      return { id, ...(row.engineName ? { name: row.engineName } : {}) };
+    }
+    if (row.engineName) {
+      const named = byName.get(row.engineName);
+      if (named?.size === 1) {
+        const [engine] = named;
+        return { id: engine.providerId, name: engine.name };
+      }
+      return named ? { id: GENERIC_PLUGIN_ENGINE } : { id: `name:${row.engineName}`, name: row.engineName };
+    }
+    const offering = byModel.get(usageModelIdentity(row.model));
+    if (offering?.size === 1) {
+      const [engine] = offering;
+      return { id: engine.providerId, name: engine.name };
+    }
+    return { id: GENERIC_PLUGIN_ENGINE };
+  };
+}
+
+/**
+ * The usage chart's tabs for each 7/30/90-day window. Models: the five with the most tokens in
+ * the window, then everything else, then auxiliary requests. Engines: Codex, Claude Code and Pi
+ * always, each plugin engine and auxiliary requests when they used tokens in the window. Both tabs
+ * add up to the same total.
+ */
+function usageBreakdowns(entries: readonly UsageChartEntry[], dayCount: number): NonNullable<MenubarUsageScopeInput['breakdowns']> {
+  const engineTotals = new Map<string, { name?: string; tokens: number }>();
+  for (const entry of entries) {
+    if (entry.engineId === AUXILIARY_SLICE || BUILT_IN_ENGINES.some((engine) => engine.id === entry.engineId)) continue;
+    const total = engineTotals.get(entry.engineId) ?? { tokens: 0 };
+    total.tokens += entry.tokens;
+    total.name ??= entry.engineName;
+    engineTotals.set(entry.engineId, total);
+  }
+  const pluginEngines = [...engineTotals.entries()]
+    .sort((a, b) => b[1].tokens - a[1].tokens || a[0].localeCompare(b[0]))
+    .map(([id, total], rank): MenubarUsageSliceInput => ({
+      id, ...(total.name ? { name: total.name } : {}), color: PLUGIN_ENGINE_COLORS[rank] ?? MORE_PLUGIN_ENGINES_COLOR,
+    }));
+  const split = (slices: MenubarUsageSliceInput[], first: number, length: number, column: (entry: UsageChartEntry) => number) => {
+    const tokens = Array.from({ length }, () => new Array<number>(slices.length).fill(0));
+    for (const entry of entries) {
+      if (entry.index < first || entry.tokens <= 0) continue;
+      const at = column(entry);
+      if (at >= 0) tokens[entry.index - first][at] += entry.tokens;
+    }
+    return { slices, tokens };
+  };
+  const result = { models: {}, engines: {} } as NonNullable<MenubarUsageScopeInput['breakdowns']>;
+  for (const window of ['7', '30', '90'] as const) {
+    const length = Math.min(Number(window), dayCount);
+    const first = dayCount - length;
+    const models = new Map<string, { name: string; tokens: number }>();
+    const engines = new Map<string, number>();
+    for (const entry of entries) {
+      if (entry.index < first || entry.tokens <= 0) continue;
+      engines.set(entry.engineId, (engines.get(entry.engineId) ?? 0) + entry.tokens);
+      if (entry.engineId === AUXILIARY_SLICE) continue;
+      const model = models.get(entry.modelKey) ?? { name: entry.name, tokens: 0 };
+      model.tokens += entry.tokens;
+      models.set(entry.modelKey, model);
+    }
+    const auxiliary = (engines.get(AUXILIARY_SLICE) ?? 0) > 0 ? [{ id: AUXILIARY_SLICE, color: AUXILIARY_COLOR }] : [];
+    const ranked = [...models.entries()].sort((a, b) => b[1].tokens - a[1].tokens || a[0].localeCompare(b[0]));
+    const top = ranked.slice(0, CHART_MODELS);
+    const modelSlices: MenubarUsageSliceInput[] = top.map(([key, model], rank) => ({ id: modelSliceId(key), name: model.name, color: MODEL_COLORS[rank] }));
+    if (ranked.length > top.length) modelSlices.push({ id: OTHER_SLICE, color: OTHER_COLOR });
+    modelSlices.push(...auxiliary);
+    // Auxiliary requests are Cindy's own background work, not a model the user chose: one layer, as on the Engines tab.
+    const modelColumn = new Map(top.map(([key], rank) => [key, rank]));
+    result.models[window] = split(modelSlices, first, length, (entry) =>
+      entry.engineId === AUXILIARY_SLICE ? modelSlices.length - 1 : modelColumn.get(entry.modelKey) ?? top.length);
+    const engineSlices: MenubarUsageSliceInput[] = [
+      ...BUILT_IN_ENGINES,
+      ...pluginEngines.filter((engine) => (engines.get(engine.id) ?? 0) > 0),
+      ...auxiliary,
+    ];
+    const engineColumn = new Map(engineSlices.map((slice, at) => [slice.id, at]));
+    result.engines[window] = split(engineSlices, first, length, (entry) => engineColumn.get(entry.engineId) ?? -1);
+  }
+  return result;
 }
 
 const SERIES_MODELS = 5;

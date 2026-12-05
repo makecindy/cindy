@@ -254,10 +254,18 @@ const STUB_BINDINGS_DEPS = {
     maxEffectiveWindow: null, effectiveWindowsReported: true,
   }),
   listProviderViews: async () => [],
+  listProviderIds: () => [],
+  withAvailabilityPolicyMutation: async (_providerId, run) => run(),
+  setRemoteProviderInvocationEnabled: async () => {},
+  refreshCustomProviders: async () => {},
+  hasCodexRuntime: () => false,
   assertReviewSettingsUnlocked: async () => {},
   updateSessionContextWindowBudget: async () => {},
   refreshContextSettings: async () => {},
   broadcastProviderChanged: () => {},
+  broadcastModelFavoritesChanged: () => {},
+  broadcastReferenceModelPricingChanged: () => {},
+  getUsageService: () => null,
 };
 
 test('Host bindings mirror the registry families, and the production table binds every entry once', { timeout: TEST_TIMEOUT_MS }, () => {
@@ -278,6 +286,13 @@ test('Host bindings mirror the registry families, and the production table binds
 test('every object in a registered result has a shape table equal to the registry schema', { timeout: TEST_TIMEOUT_MS }, () => {
   const objectTables = (schema, at, out = {}) => {
     if (schema.type === 'array') return objectTables(schema.items, `${at}[]`, out);
+    if (schema.type === 'record') return objectTables(schema.values, `${at}[*]`, out);
+    if (schema.type === 'oneOf') {
+      for (let i = 0; i < schema.variants.length; i += 1) {
+        objectTables(schema.variants[i], `${at}|${i}`, out);
+      }
+      return out;
+    }
     if (schema.type !== 'object') return out;
     out[at] = Object.fromEntries(Object.entries(schema.properties)
       .map(([key, property]) => [key, property.optional ? 'optional' : 'required']));

@@ -1285,6 +1285,12 @@
       "settings": "操持",
       "sound": "声",
       "showConnectionInfo": "于画面显连线之讯",
+      "connectionRoute": "择路",
+      "routeAuto": "自动",
+      "routeDirect": "直连",
+      "routeRelay": "中继",
+      "connectionRouteHint": "自动依网路情形择路；跨境直连滞涩时可改走中继。",
+      "connectionRouteRelayUnavailable": "今网路未设中继，已自退为直连。",
       "fullscreen": "满屏",
       "exitFullscreen": "出满屏",
       "fps": "帧率",
@@ -1900,7 +1906,7 @@
       "deviceOnline": "在线",
       "deviceBusy": "忙",
       "deviceSeen": "{{time}}在线",
-      "devicesRemoteSettings": "远程操控之设",
+      "devicesManage": "理设备",
       "gateTitle": "登门后观余量",
       "gateBody": "于 Cindy 中登门，或择「略登门」，此处即显订阅余量与今日耗用。",
       "settings": "掌理",
@@ -1927,7 +1933,8 @@
       "range7": "7 日",
       "range30": "30 日",
       "range90": "90 日",
-      "listModels_other": "近 {{n}} 日模型",
+      "lensModels": "模型",
+      "lensEngines": "引擎",
       "listTasks": "本机今日差事",
       "today": "今日",
       "manageTitle": "掌理",
@@ -5511,6 +5518,31 @@
         "description": "此机所存之 Bot ID、Secret 与 owner 之系，将尽清除。",
         "confirm": "解系",
         "cancel": "罢"
+      },
+      "qr": {
+        "description": "以企微扫码一举创设机枢，允诺后自存凭证并通连。",
+        "scanned": "已扫码，请于企微端允诺创建…",
+        "connecting": "正接通企微机枢…",
+        "openLink": "于浏览器启码页",
+        "cancel": "罢止",
+        "begin": "扫码创建并接通",
+        "retry": "重制二维码",
+        "qrAlt": "企微机枢创建二维码",
+        "expiresIn": "二维码尚余 {{seconds}} 秒",
+        "switchToManual": "已有现成机枢？手录 Bot ID 与 Secret",
+        "switchToQr": "改以企微扫码一键创建",
+        "openConsole": "启企微管理台 ↗"
+      },
+      "saved": {
+        "errorHeading": "企微机枢接通未成",
+        "conflictNote": "凭证已存，然此 Bot ID 方为他机所占。",
+        "errorNote": "机枢之约尚在，特一时未通，可径行重连。",
+        "reconnect": "重连"
+      },
+      "lifecycleAnnouncement": {
+        "label": "上下线之告",
+        "cellLabel": "讯之告",
+        "hint": "上下线时，向 Bot 遣告讯"
       }
     },
     "telegramBot": {
@@ -13507,7 +13539,10 @@
         "label": "点名同伴",
         "allBots": "诸同伴",
         "groupBuddyTag": "群中同伴",
-        "allBotsHint": "仅同伴"
+        "allBotsHint": "仅同伴",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "启私谈",
+        "copyName": "录其名"
       },
       "composer": {
         "label": "群议之讯",
@@ -15158,7 +15193,15 @@
           "attachmentsOmitted_other": "⚠️ 尚有 {{count}} 件附件未遣（企业微信每次至多遣 {{max}} 件）。",
           "filesRejected_other": "⚠️ 有 {{count}} 卷附件未遣（不在当前工作目录内，或无从核验）。",
           "imagesUnresolved_other": "⚠️ 有 {{count}} 幅图未遣（图已不存，或不可读）。",
-          "attachmentsFailed_other": "⚠️ 有 {{count}} 件附件遣送未成，请稍后再试。"
+          "attachmentsFailed_other": "⚠️ 有 {{count}} 件附件遣送未成，请稍后再试。",
+          "cardPrevPage": "前页",
+          "cardNextPage": "次页",
+          "cardPageDesc": "第 {{current}}/{{total}} 页",
+          "thinking": "思索中…",
+          "lifecycleOnline": "🟢 Cindy 企微机枢已上线，传言即可叙谈。",
+          "lifecycleOffline": "⚪ Cindy 企微机枢已下线。",
+          "welcomeBound": "安好！Cindy 企微机枢已备妥，直传讯息即可启谈，发 /help 可览诸令。",
+          "welcomeUnbound": "安好！传一言即可定本机之主并启用 Cindy，发 /help 可览诸令。"
         }
       },
       "telegram": {
@@ -15465,12 +15508,16 @@
       "wecom": {
         "slash": {
           "new": "🌱 新差事已启，前文已清。",
-          "help": "🤖 可用之令：\n\n/new         新开差事\n/stop        止今之差事\n/exctr       罢接管\n/help        览说明\n\n差事方行时，遣 `!stop` 可止之，并清待发之讯。",
-          "unknownCommand": "未识之令 `{{cmd}}`。可用之令：/new、/stop、/exctr、/help",
+          "help": "🤖 可用之令：\n\n/new         新开差事\n/project     移至某案之目录行事（于 bot 此端运行，不接掌桌面端）\n/model       换一模型登场\n/permission  调权柄之式（auto / bypass / ask 等）\n/session     列桌面端近日差事，择其一即接掌续谈\n/ctr         远程接掌桌面端之某案（接掌中再遣，可径换差事）\n/exctr       罢接管\n/settings    览今之案、Agent、模型、思之深浅、权柄\n/stop        止今之差事\n/help        览说明\n\n差事方行时，遣 `!stop` 可止之，并清待发之讯。",
+          "unknownCommand": "未识之令 `{{cmd}}`。可用之令：/new、/project、/model、/permission、/session、/ctr、/exctr、/settings、/stop、/help",
           "detachedBySlash": "🚪 接管已罢，后讯归企业微信言谈。",
           "detachedByRevoke": "⚠️ 桌面端已收回接管，后讯归企业微信言谈。",
           "notAttached": "今无接管之差事。",
-          "companionManagedCommand": "🧭 此连线已付同伴，模型、权柄与工作目录皆从同伴之设。请于 Cindy 同伴之设中改之。"
+          "companionManagedCommand": "🧭 此连线已付同伴，模型、权柄与工作目录皆从同伴之设。请于 Cindy 同伴之设中改之。",
+          "settings": "⚙️ 今之所设\n\n案：{{workspace}}\nAgent：{{agent}}\n模型：{{model}}\n思之深浅：{{effort}}\n权柄：{{permission}}\n\n欲改则遣 /project、/model、/permission～",
+          "settingsCompanion": "⚙️ 今之所设（同伴）\n\n案：{{workspace}}\nAgent：{{agent}}\n模型：{{model}}\n思之深浅：{{effort}}\n权柄：{{permission}}\n\n模型、权柄与工作目录皆从同伴之设，请于 Cindy 之同伴规制中修之。",
+          "companionDmNew": "🧭 此乃同伴之主言谈，一以贯之，不另开差事。欲易话头，径言即可；需别办之事，同伴自开幕后差事。",
+          "companionLaneNew": "🌱 已为此群另启言谈，前文收之，从头来过~"
         },
         "agent": {
           "completedNoText": "✅ 差事已毕（此轮无文字）",
@@ -15512,7 +15559,13 @@
           },
           "ask": {
             "noOptionsHint": "_请径以文字覆之。_",
-            "resolved": "✅ 已择：{{option}}"
+            "resolved": "✅ 已择：{{option}}",
+            "multi": {
+              "title": "❓ 数事待君确认",
+              "multiSelectHint": "（可多择）",
+              "submitLabel": "呈答",
+              "selectedMark": "✅ "
+            }
           },
           "plan": {
             "title": "📋 行事之计",
@@ -15560,7 +15613,25 @@
             "sessionBusyOldCardPlaceholder": "⏳ 此差事方行，请稍后再试。",
             "sessionBusyPrompt": "⏳ **{{sessionTitle}}** 方行，请待此轮毕。",
             "takeoverLoadingPrompt": "⏳ 方接管 **{{sessionTitle}}**…",
-            "newSessionWelcomePrompt": "✨ 已于 **{{workspaceName}}** 新开差事，可遣首令。"
+            "newSessionWelcomePrompt": "✨ 已于 **{{workspaceName}}** 新开差事，可遣首令。",
+            "recentSessions": {
+              "title": "🕑 近日差事",
+              "hint": "点其一即接掌续谈（诸案依时序列）· 欲依案择之用 /ctr · 🚪 退出以罢",
+              "emptyBody": "_桌面端尚无活跃之差事~ 请先于桌面端开其一再来_"
+            }
+          },
+          "project": {
+            "title": "📂 移案之目录",
+            "hint": "**当前**：{{name}}\n择一案，其后之讯即于彼目录行事（上下文重开，模型与权柄之设仍存）",
+            "emptyBody": "_桌面端尚无活跃之案工作区~ 请先于桌面端启一案再来_",
+            "btnDialogue": "💬 归言谈",
+            "btnCancel": "🚪 罢",
+            "resolvedPick": "📂 已移至 **{{name}}** —— 新上下文已备，径遣令即行。欲归寻常言谈，遣 /project 择「归言谈」",
+            "resolvedDialogue": "💬 已归言谈目录，上下文重始~",
+            "resolvedCancel": "🚪 未移，一仍其旧",
+            "switchFailed": "❌ 未能移：{{reason}}（目录或已迁移或删除）",
+            "attachedUnsupported": "🎮 君方以 /ctr 接掌桌面端之差事——接掌之际，讯径入彼差事，无须 /project。欲移案，先以 `/exctr` 罢接掌",
+            "dialogueName": "言谈（托管目录）"
           }
         },
         "interaction": {
@@ -16321,7 +16392,7 @@
         "free": "限时无偿",
         "discount": "省 {{percent}}%",
         "perMillion": "模型标准之价",
-        "fixedFx": "按定汇 1 USD = 6.7 CNY 约计",
+        "fixedFx": "按参考汇率约计",
         "subscriptionEstimate": "价值估算，非实际帐单",
         "discountedVsStandard": "折扣之中，较标准价省 {{percent}}%"
       },
@@ -17467,6 +17538,27 @@
         "search_other": "寻索 {{count}} 次",
         "list_one": "列目录 {{count}} 次",
         "list_other": "列目录 {{count}} 次"
+      },
+      "rhythm": {
+        "label": "劳作节律",
+        "phase": "第 {{index}} 段，凡 {{total}} 段",
+        "running": "方行",
+        "steps_one": "凡 {{count}} 步",
+        "steps_other": "凡 {{count}} 步",
+        "kind": {
+          "thinking": "思",
+          "looking": "阅",
+          "acting": "行",
+          "editing": "改",
+          "failed": "谬"
+        },
+        "edited": "改 {{files}}",
+        "editedMore_one": "改 {{files}} 等 {{count}} 卷",
+        "editedMore_other": "改 {{files}} 等 {{count}} 卷",
+        "failedStep": "谬：{{step}}",
+        "openPhase": "点之即至此段",
+        "openFailure": "点之以观谬误之步",
+        "openFirstFailure": "观首谬之步"
       }
     },
     "agentTask": {
@@ -17601,6 +17693,7 @@
       "failed": "图生成未成，请再试"
     },
     "errorBanner": {
+      "companionModelRequired": "请为此言谈择可用模型，或于主力电脑「规制 → 模型供方 → 智能路由 → 同伴之模型」设定后，重试原消息。",
       "codexHelperUnavailable": "此差事已启用 cindy_helper，然今不可用；差事结果或无法回传。",
       "codexHelperUnverified": "未能核实此差事之 cindy_helper 是否可用；差事结果或无法回传。",
       "requestFormatError": "应用程序所发请求格式有谬，此答未能竟。",
@@ -17920,6 +18013,8 @@
       "fetchFailed": "自远程取卷未成",
       "notFound": "远程无此卷",
       "outsideWorkdir": "此卷在差事工作目录之外，远程差事暂不能访问；可把交付副本置差事目录而后开之",
+      "forbidden": "限于安防之规，此远端路径不可访问",
+      "dirOutsideWorkdir": "此目录在差事工作目录之外，不可于侧栏文件浏览器中定位；可右击择「取下至此机」",
       "staleCopy": "远程连接不可用，已示此机旧存副本(或非最新)",
       "staleBadge": "旧存副本",
       "downloadToLocal": "取下至此机",
@@ -19724,6 +19819,7 @@
           }
         },
         "snoozeFailed": "未能保存稍后处理时间，请检查连接并确认任务所属电脑已更新。",
+        "completeFailed": "未能保存「完成」，请检查连接后重试。",
         "hours": "{{count}} 小时后",
         "hours_one": "{{count}} 小时后",
         "hours_other": "{{count}} 小时后",
@@ -20203,7 +20299,20 @@
         "fetchingRemote": "方取下 {{percent}}%（{{received}} / {{total}} · {{speed}}）",
         "readErrorOffline": "与远程设备之连接已断，此卷尚无此机缓存。复连后再试",
         "readErrorRemoteFsUnavailable": "远程环境尚未初始化，请先于差事中遣一讯",
-        "fetchingRemoteUpload": "远程方备（上呈中转 {{percent}}%，{{received}} / {{total}} · {{speed}}）"
+        "fetchingRemoteUpload": "远程方备（上呈中转 {{percent}}%，{{received}} / {{total}} · {{speed}}）",
+        "spreadsheet": {
+          "viewModeAria": "表览之式",
+          "tableView": "表格",
+          "sourceView": "原文",
+          "loading": "方载表格预览…",
+          "emptySheet": "此表为空",
+          "emptyFile": "此卷为空",
+          "sheetListAria": "工作表录",
+          "dimensions": "{{rows}} 行 · {{cols}} 列",
+          "truncatedNotice": "仅呈前 {{shownRows}} 行、前 {{shownCols}} 列（凡 {{totalRows}} 行、{{totalCols}} 列）",
+          "truncatedRowsNotice": "仅呈前 {{shownRows}} 行（凡 {{totalRows}} 行）",
+          "truncatedColsNotice": "仅呈前 {{shownCols}} 列（凡 {{totalCols}} 列）"
+        }
       },
       "sessionTabs": {
         "newSession": "新开差事",
@@ -21786,6 +21895,8 @@
       "catalogEmpty": "此类技艺，暂付阙如",
       "local": "本地技艺",
       "localEmpty": "本地尚无技艺傍身",
+      "scanIncomplete": "部分技艺未能载入，已载入者仍可用",
+      "scanFailed": "本地技艺未能载入",
       "installed": "已装",
       "globalScope": "全域",
       "sourceSkillhub": "SkillHub",
@@ -22533,7 +22644,7 @@
       "upstreamResponseIdleTimeout": "模型久无所应，此轮已自断，以免空待无期。已成之工具调用皆存，径遣下一讯即可续之。",
       "codexHistoryOversized": "图之历史过巨，未能自复。请遣「继续」，Cindy 当接续今之差事。",
       "codexHistoryOversizedRemote": "此段历史中有过巨之图，远程压缩遣之不出。请于行 Codex 之机开此差事再遣，Cindy 将自略其图而续之。",
-      "codexCompactionNotConverging": "Codex 屡压上下文，而所占不减，此轮已止，免陷循环。占其地者乃固定说明与工具定义，压缩不能去。请新开一差事续之。",
+      "codexCompactionNotConverging": "Codex 屡压上下文，而所报占用未显减，此轮已自动止，免陷循环。其因未明。",
       "codexCompactionNotConvergingModelSwitch": "Codex 屡压上下文，而所占不减，此轮已止。此差事中途易过模型，Codex 仍依易前之上下文上限而断。请易回原模型，或新开一差事再续。",
       "turnNoEventTimeout": "此轮久无进展（模型、工具与后台处理程序俱寂），已自断以免空待无期。径遣下一讯即可续之。",
       "toolUseLoopDetected": "模型重复调用工具过多，Cindy 已止此轮，以免陷无尽循环。遣新讯即可续之。",
@@ -26091,19 +26202,30 @@
   "shortcuts": {
     "palette": {
       "title": "令盘",
-      "placeholder": "寻差事，或键 > 行诸令…",
+      "placeholder": "寻差事与案，或键 > 行诸令…",
+      "projectTasksPlaceholder": "于 {{project}} 中寻差事…",
       "commandsPlaceholder": "键令名…",
       "empty": "无相合之差事或令",
+      "emptyProjects": "无相合之案",
+      "emptyProjectTasks": "此案无相合之差事",
       "completeTask": "毕当前差事",
       "archiveTask": "归档当前差事",
       "openShortcutSettings": "自定捷径",
       "openAutomations": "往自动差事",
       "openSkills": "往技艺",
-      "commandPrefixHint": "键 > 独列诸令",
+      "projectTaskCount_one": "{{count}} 件差事",
+      "projectTaskCount_other": "{{count}} 件差事",
+      "exitProject": "离案 {{project}}",
+      "openProject": "阅 {{project}} 之差事",
+      "prefixHint": "键 > 独列诸令，键 @ 独列诸案",
       "footerNavigate": "择",
       "footerRun": "行",
+      "footerLocateProject": "定位其案",
+      "footerOpenProject": "阅差事",
+      "footerBack": "返",
       "footerClose": "阖",
       "sections": {
+        "projects": "诸案",
         "tasks": "差事",
         "commands": "诸令"
       }

@@ -1,5 +1,9 @@
 import { REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES } from '@cindy/device-link';
-import type { DesktopVideoIceConfig, RemoteDesktopRequest } from '@cindy/device-link';
+import type {
+  DesktopVideoIceConfig,
+  RemoteDesktopConnectionRoute,
+  RemoteDesktopRequest,
+} from '@cindy/device-link';
 
 export const REMOTE_VIEWER = {
   OPEN: 'remote-desktop-viewer:open',
@@ -53,7 +57,12 @@ export interface LiveScreenEmbedBridge {
     request: RemoteDesktopRequest,
     mediaAttempt?: string,
   ): Promise<unknown>;
-  ice(embedId: string, generation: number, mediaAttempt: string): Promise<DesktopVideoIceConfig>;
+  ice(
+    embedId: string,
+    generation: number,
+    mediaAttempt: string,
+    direct?: boolean,
+  ): Promise<DesktopVideoIceConfig>;
   close(embedId: string): Promise<void>;
   channelReply(
     embedId: string,
@@ -119,6 +128,7 @@ export interface RemoteViewerPreferences {
   clipboardSync: boolean;
   lockOnExit: boolean;
   idleTimeoutMinutes: number;
+  connectionRoute: RemoteDesktopConnectionRoute;
 }
 export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   audio: true,
@@ -127,6 +137,7 @@ export const DEFAULT_VIEWER_PREFERENCES: RemoteViewerPreferences = {
   clipboardSync: false,
   lockOnExit: true,
   idleTimeoutMinutes: REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
+  connectionRoute: 'auto',
 };
 export interface RemoteViewerSafety {
   privacyActive: boolean;
@@ -198,7 +209,7 @@ export interface RemoteDesktopViewerApi {
     request: RemoteDesktopRequest,
     mediaAttempt?: string,
   ): Promise<unknown>;
-  ice(generation: number, mediaAttempt: string): Promise<DesktopVideoIceConfig>;
+  ice(generation: number, mediaAttempt: string, direct?: boolean): Promise<DesktopVideoIceConfig>;
   clipboard(generation: number, action: 'copy' | 'paste'): Promise<void>;
   close(generation: number): Promise<void>;
   fullscreen(): Promise<void>;
