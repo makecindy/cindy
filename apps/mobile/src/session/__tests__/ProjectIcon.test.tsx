@@ -11,7 +11,7 @@ vi.mock("react-native", () => ({
   View: ({ children }: any) => <div>{children}</div>,
 }));
 vi.mock("lucide-react-native", () => ({ Folder: () => null }));
-vi.mock("../projectSymbolIcons", () => ({ projectSymbolIcons: {} }));
+vi.mock("../projectSymbolIcons", () => ({ projectSymbolIcon: () => () => null }));
 vi.mock("@/components/AppText", () => ({
   Text: ({ children }: any) => <span>{children}</span>,
 }));
