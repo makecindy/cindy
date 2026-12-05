@@ -51,7 +51,7 @@ describe('host interruption evidence on serialized session rows', () => {
   it('serves an interruption that is being continued automatically as waiting, and as red once released', () => {
     setSessionInterruptionBootAtForTests(2000);
     const pending = new Set(['s-1']);
-    setHostAutoContinuePendingRegistry({ isPending: (id) => pending.has(id), noteTurnEnded: () => false });
+    setHostAutoContinuePendingRegistry({ isPending: (id) => pending.has(id), noteTurnEnded: () => false, noteVisibilityLost: () => false });
     const row = sessionRow({ source: 'desktop', activeTurnStartedAt: 1000, lastTurnEndedAt: 900 });
 
     const waiting = sessionToCamel(row);
@@ -74,7 +74,7 @@ describe('host interruption evidence on serialized session rows', () => {
     { source: 'desktop', hiddenAt: 950 },
   ] as const)('preserves interruption evidence for sessions outside the auto-continue list: %j', (patch) => {
     setSessionInterruptionBootAtForTests(2000);
-    setHostAutoContinuePendingRegistry({ isPending: () => true, noteTurnEnded: () => false });
+    setHostAutoContinuePendingRegistry({ isPending: () => true, noteTurnEnded: () => false, noteVisibilityLost: () => false });
     const session = sessionToCamel(sessionRow({ activeTurnStartedAt: 1000, lastTurnEndedAt: 900, ...patch }));
     expect(session.interruptedTurnStartedAt).toBe(1000);
     expect(session.autoContinuePending).toBeUndefined();

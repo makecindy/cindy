@@ -22,7 +22,7 @@ export const STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS = 120_000;
 export interface StartupAutoContinuePendingDeps {
   currentScope(): string;
   isEnabled(): boolean;
-  /** Host truth: the current owner's still-pending interruptions from before this boot. */
+  /** Host truth: a still-pending interruption eligible for the current owner's alerts. */
   readBootInterruption(sessionId: string): Promise<number | null>;
   broadcastPatch(sessionId: string, patch: Record<string, unknown>): void;
   setTimer(fn: () => void, delayMs: number): unknown;
@@ -144,6 +144,13 @@ export class StartupAutoContinuePending {
     return (entry !== undefined && entry.phase !== 'scheduled') || observed != null;
   }
 
+  /** Drop a stale alert projection, not a scheduled or dispatched continuation. */
+  noteVisibilityLost(sessionId: string): boolean {
+    if (this.scope !== this.deps.currentScope()) return false;
+    if (this.batch.get(sessionId)?.phase === 'releasing') return this.batch.delete(sessionId);
+    return this.provisional.get(sessionId) != null && this.provisional.delete(sessionId);
+  }
+
   /** Owner boundary or quit: the runner is gone; the next owner decides afresh. */
   cancel(): void {
     this.clearDecisionTimer();
@@ -183,7 +190,7 @@ export class StartupAutoContinuePending {
   }
 
   private async reveal(sessionId: string, entry: BatchEntry): Promise<void> {
-    let startedAt = entry.interruption;
+    let startedAt: number | null = null;
     try {
       startedAt = await this.deps.readBootInterruption(sessionId);
     } catch (error) {

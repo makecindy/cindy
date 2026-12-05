@@ -209,7 +209,7 @@ it('only suppresses visible pre-boot errors and records the exact interruption i
   });
   setSessionInterruptionBootAtForTests(200);
   const isPending = vi.fn(() => true);
-  setHostAutoContinuePendingRegistry({ isPending, noteTurnEnded: () => false });
+  setHostAutoContinuePendingRegistry({ isPending, noteTurnEnded: () => false, noteVisibilityLost: () => false });
   sqlite.exec('CREATE TABLE messages (session_id TEXT, role TEXT, content TEXT, created_at INTEGER, rewind_at INTEGER)');
   const rows = new Map([
     ['visible', facts({ startedAt: 199 })],

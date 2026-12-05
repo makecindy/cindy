@@ -126,28 +126,28 @@ describe('StartupAutoContinuePending', () => {
     expect(h.patches).toEqual([]);
   });
 
-  it('keeps the current interruption through visibility changes until failure, timeout or a real acknowledgement', async () => {
-    const h = createHarness([{ sessionId: 'unchanged', startedAt: 1000 }, { sessionId: 'returned', startedAt: 1000 }]);
+  it('does not restore alerts outside the visible list at decision, dispatch failure or timeout', async () => {
+    const visible = ['excluded', 'timed-out', 'failed'].map((sessionId) => ({ sessionId, startedAt: 1000 }));
+    const h = createHarness(visible);
     setHostAutoContinuePendingRegistry(h.registry);
     onTestFinished(() => setHostAutoContinuePendingRegistry(null));
-    expect(h.isPending('unchanged')).toBe(true);
-    expect(h.isPending('returned')).toBe(true);
-    expect(noteHostAutoContinueSessionPatch('unchanged', { lastTurnEndedAt: 999 })).toBe(false);
-    expect(noteHostAutoContinueSessionPatch('unchanged', { lastTurnEndedAt: null })).toBe(false);
-    expect(noteHostAutoContinueSessionPatch('returned', { hiddenAt: new Date(1100).toISOString() })).toBe(false);
-    h.registry.decide('owner-a', ['unchanged', 'returned']);
-    expect(h.isPending('unchanged')).toBe(true);
-    expect(h.isPending('returned')).toBe(true);
-    h.registry.noteDispatched('unchanged');
-    expect(noteHostAutoContinueSessionPatch('unchanged', { status: 'archived' })).toBe(false);
-    h.registry.release('returned');
-    await h.flush();
-    expect(h.patches).toEqual([['returned', { interruptedTurnStartedAt: 1000, autoContinuePending: false }]]);
-    expect(h.isPending('returned')).toBe(false);
-    expect(h.isPending('unchanged')).toBe(true);
+    for (const { sessionId } of visible) expect(h.isPending(sessionId)).toBe(true);
+    expect(noteHostAutoContinueSessionPatch('timed-out', { lastTurnEndedAt: 999 })).toBe(false);
+    expect(noteHostAutoContinueSessionPatch('timed-out', { lastTurnEndedAt: null })).toBe(false);
+    visible.shift();
+    expect(noteHostAutoContinueSessionPatch('excluded', { status: 'archived' })).toBe(true);
+    h.registry.decide('owner-a', ['timed-out', 'failed']);
+    expect(h.patches).toEqual([]);
+
+    h.registry.noteDispatched('timed-out');
+    visible.shift();
+    expect(noteHostAutoContinueSessionPatch('timed-out', { status: 'archived' })).toBe(false);
+    h.registry.release('failed');
+    visible.shift();
+    expect(noteHostAutoContinueSessionPatch('failed', { hiddenAt: new Date(1100).toISOString() })).toBe(true);
     await h.advanceBy(STARTUP_AUTO_CONTINUE_DISPATCH_MAX_MS);
-    expect(h.patches.at(-1)).toEqual(['unchanged', { interruptedTurnStartedAt: 1000, autoContinuePending: false }]);
-    expect(h.isPending('unchanged')).toBe(false);
+    expect(h.patches).toEqual([['timed-out', { autoContinuePending: false }]]);
+    expect(h.isPending('timed-out')).toBe(false);
   });
 
   it('does not re-show an interruption acknowledged while a dispatch release is reading it', async () => {
@@ -217,7 +217,7 @@ describe('StartupAutoContinuePending', () => {
     ]);
   });
 
-  it('restores the hidden interruption when a release read fails, unless it was acknowledged or the owner changed', async () => {
+  it('drops waiting without inventing a red alert when a release cannot verify visibility', async () => {
     const h = createHarness([
       { sessionId: 'failed', startedAt: 1000 }, { sessionId: 'acknowledged', startedAt: 900 },
     ], {
@@ -232,7 +232,7 @@ describe('StartupAutoContinuePending', () => {
     h.registry.release('acknowledged');
     expect(h.registry.noteTurnEnded('acknowledged')).toBe(true);
     await h.flush();
-    expect(h.patches).toEqual([['failed', { interruptedTurnStartedAt: 1000, autoContinuePending: false }]]);
+    expect(h.patches).toEqual([['failed', { autoContinuePending: false }]]);
 
     h.switchOwner('owner-b');
     h.registry.decide('owner-b', ['other']);

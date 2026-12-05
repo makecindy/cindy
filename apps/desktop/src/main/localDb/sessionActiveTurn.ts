@@ -639,10 +639,9 @@ export interface InterruptedBotTaskLink {
 }
 
 export async function listInterruptedPendingRows(
-  options: { includeBotTasks?: boolean; releasingSessionId?: string } = {},
+  options: { includeBotTasks?: boolean; sessionId?: string } = {},
 ): Promise<{ sessionId: string; startedAt: number; botTask?: InterruptedBotTaskLink }[]> {
   const db = getDbClient().drizzle;
-  const { releasingSessionId } = options;
   // 只统计桌面 sidebar 可见来源(含 feishu/slack 等 IM 渠道)——
   // 不可见来源的红点无处展示也无法清除。
   const listedSource = inArray(sessions.source, DESKTOP_TASK_LIST_SESSION_SOURCES);
@@ -669,9 +668,9 @@ export async function listInterruptedPendingRows(
     .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId))
     .where(
       and(
-        releasingSessionId === undefined
-          ? and(eq(sessions.status, 'active'), isNull(sessions.hiddenAt))
-          : and(eq(sessions.id, releasingSessionId), inArray(sessions.status, ['active', 'archived'])),
+        options.sessionId === undefined ? undefined : eq(sessions.id, options.sessionId),
+        eq(sessions.status, 'active'),
+        isNull(sessions.hiddenAt),
         options.includeBotTasks
           ? or(listedSource, and(eq(sessions.source, 'bot'), visibleBotRole))
           : listedSource,

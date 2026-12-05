@@ -386,6 +386,22 @@ describe('usePendingAlertAttention (派生收敛)', () => {
     expect(clearMock).toHaveBeenCalledWith('resuming', { intent: 'explicit' });
   });
 
+  it('隐藏或归档时取消中断红点，旧首拉结果不会重新标记', async () => {
+    let finishInitial!: (ids: string[]) => void;
+    interruptedPendingMock.mockReturnValueOnce(new Promise<string[]>((resolve) => { finishInitial = resolve; }));
+    renderHook(() => usePendingAlertAttention());
+    patchedListeners[0]!({ sessionId: 'archived', patch: { interruptedTurnStartedAt: 1000, autoContinuePending: false } });
+    expect(addMock).toHaveBeenCalledWith('archived', 'error');
+    patchedListeners[0]!({ sessionId: 'archived', patch: { status: 'archived' } });
+    patchedListeners[0]!({ sessionId: 'hidden', patch: { hiddenAt: new Date(1200).toISOString() } });
+    expect(clearMock).toHaveBeenCalledWith('archived', { intent: 'explicit' });
+    addMock.mockClear();
+    finishInitial(['archived', 'hidden', 'visible']);
+    await vi.waitFor(() => expect(addMock).toHaveBeenCalledWith('visible', 'error'));
+    expect(addMock).not.toHaveBeenCalledWith('archived', 'error');
+    expect(addMock).not.toHaveBeenCalledWith('hidden', 'error');
+  });
+
   // 同一回归的启动时序：旧首拉结果迟于续跑回执返回，不得把已经恢复的任务重新打红点。
   it('首拉尚未返回时收到续跑确认，也会复核并丢弃过期错误尾行', async () => {
     let finishInitial!: (ids: string[]) => void;
