@@ -680,23 +680,36 @@ export class PrStatusService {
         const readSource = (q: PrStatusQuery) => reads.get(repoKey(q))!.source;
         const mapped: Array<{ result: PrStatusResult; forbiddenBackoff?: boolean }> =
           new Array(items.length);
-        for (const [token, indexes] of byToken) {
+        // Groups are independent accounts: run them together instead of one after another,
+        // so one slow account does not delay the repositories of the others (审查 P2).
+        await Promise.all([...byToken].map(async ([token, indexes]) => {
           try {
             const batchResults = await fetchPrBatch(token, indexes.map((idx) => items[idx]!.q));
-            indexes.forEach((idx, n) => {
+            await Promise.all(indexes.map(async (idx, n) => {
               const { q } = items[idx]!;
               const item = batchResults[n];
-              mapped[idx] = !item
-                ? { result: { ok: false, ...prStatusQuery(q), reason: 'fetch-failed' } }
-                : item.ok
-                  ? { result: this.buildOkResult(q, item.remote) }
-                  : this.mapFetchError(q, item.error, readSource(q));
-            });
+              if (!item) {
+                mapped[idx] = { result: { ok: false, ...prStatusQuery(q), reason: 'fetch-failed' } };
+                return;
+              }
+              if (item.ok) {
+                mapped[idx] = { result: this.buildOkResult(q, item.remote) };
+                return;
+              }
+              // A batch 404 is the same evidence a single read gets: a private repository the
+              // active account cannot see. Route it through the account recovery path instead
+              // of caching "not found" without ever asking another local account (审查 P2).
+              if ((item.error as { status?: unknown } | undefined)?.status === 404 && q.provider !== 'gitlab') {
+                mapped[idx] = await this.fetchOne(q);
+                return;
+              }
+              mapped[idx] = this.mapFetchError(q, item.error, readSource(q));
+            }));
           } catch (err) {
             // A failing group fails only its own entries; the other accounts still read.
             for (const idx of indexes) mapped[idx] = this.mapFetchError(items[idx]!.q, err, readSource(items[idx]!.q));
           }
-        }
+        }));
         // A repository whose credential could not be read keeps its own failure: another
         // repository's `gh auth token` timeout must not blank a readable PR beside it.
         for (const [idx, reason] of unreadable) {

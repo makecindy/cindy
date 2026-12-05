@@ -2577,6 +2577,38 @@ describe('PR follow watch', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：`getStatuses` 的批量分支；批量查询对私有仓库返回 404 时,
+  //   要像单条读一样换本机另一个账号再读,不能直接记成 not-found。
+  // - Bug／规则依据：#12767 审查 P2：批量路径绕过了 `fetchOne` 的账号恢复。
+  // - 现有覆盖缺口：既有批量用例只覆盖成功、凭证缺失与跨仓库 token；没有 404 恢复。
+  // - 最小失败输入：批量对 cindy 的 PR 回 404,`recoverToken` 提供可读的另一个账号。
+  // - tier：unit（纯内存替身）。
+  it('recovers a batched 404 through another local account instead of caching not-found', async () => {
+    const batchSpy = vi.fn(async (_token: string, qs: readonly typeof Q[]) => qs.map(() => (
+      { ok: false as const, error: Object.assign(new Error('Not Found'), { status: 404 }) }
+    )));
+    const singleSpy = vi.fn(async (token: string) => {
+      if (token === 'ghp_active') throw Object.assign(new Error('Not Found'), { status: 404 });
+      return remote({ title: 'read by the other account' });
+    });
+    const svc = new PrStatusService({
+      readToken: async () => ({ ok: true, token: 'ghp_active', source: 'gh-cli' }),
+      fetchPr: singleSpy,
+      fetchPrBatch: batchSpy,
+      recoverToken: async () => ({ ok: true, token: 'ghp_other' }),
+    });
+    const results = await svc.getStatuses([
+      { owner: 'makecindy', repo: 'cindy', prNumber: 7 },
+      { owner: 'makecindy', repo: 'cindy', prNumber: 8 },
+    ] as never);
+    expect(results.map((r) => r.ok)).toEqual([true, true]);
+    expect(results[0].ok && results[0].title).toBe('read by the other account');
+    expect(batchSpy).toHaveBeenCalledTimes(1);
+    // Both 404s go through the single-read recovery; the alternate token is used for each.
+    expect(singleSpy.mock.calls.map((call) => call[0]).filter((token) => token === 'ghp_other')).toHaveLength(2);
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：PrFollowWatch.observe / notify / notifySessionIdle；验证目标会话忙时零 runNow 空转、
   //   连续 deferred 指数退避（60s→120s→240s）、会话空闲事件立即唤醒、以及已合并且已处理/超宽限期 PR 停止循环唤醒。
   // - Bug／规则依据：线上 xdt#550 / #14116 / #14119 忙态顺延每 60s 反复触发 preRunHook 烧干 GraphQL 配额。
