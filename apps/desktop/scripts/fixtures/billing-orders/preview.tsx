@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { mountPage, type UiPageContext } from '../../ui-page/harness';
 import { BillingSettingsSection, OrderHistoryCard } from '../../../src/renderer/features/billing/BillingPage';
-import type { BillingPaymentHistoryRecord } from '../../../src/shared/billing';
+import type { BillingPaymentHistoryRecord, BillingRefundRequest } from '../../../src/shared/billing';
 
 const base: BillingPaymentHistoryRecord = {
   recordId: 'SUBSCRIPTION_INVOICE:invoice_cycle_fixture', sourceType: 'SUBSCRIPTION_INVOICE',
@@ -12,7 +12,12 @@ const base: BillingPaymentHistoryRecord = {
   paidAt: '2026-10-30T08:15:00.000Z', createdAt: '2026-10-29T08:00:00.000Z',
   periodStartAt: '2026-11-01T08:00:00.000Z', periodEndAt: '2026-12-01T08:00:00.000Z',
   refundSummary: { status: 'UNREFUNDED', refundedMinor: 0, refundedAmount: '0.00' },
+  refundRequest: null,
 };
+const refundRequest = (status: BillingRefundRequest['status'], message: string | null = null): BillingRefundRequest => ({
+  id: `rr_${status.toLowerCase()}`, status, reason: '买错了套餐', message, refundedAmount: null,
+  createdAt: '2026-12-01T08:00:00.000Z', updatedAt: '2026-12-01T09:00:00.000Z',
+});
 const topup: BillingPaymentHistoryRecord = {
   ...base, recordId: 'CREDIT_TOPUP:topup_fixture', sourceType: 'CREDIT_TOPUP', sourceId: 'topup_fixture',
   subscriptionId: null, productName: null, billingReason: null, amountPaidMinor: 1100, amount: '11.00',
@@ -30,7 +35,14 @@ function Preview({ ctx }: { ctx: UiPageContext }) {
       </main>
     );
   }
-  const records = ctx.case === 'legacy' ? [
+  const records: BillingPaymentHistoryRecord[] = ctx.case.startsWith('request-progress') ? [
+      { ...base, refundRequest: refundRequest('SUBMITTED') },
+      { ...topup, refundRequest: refundRequest('REFUNDING') },
+      { ...base, recordId: 'SUBSCRIPTION_INVOICE:rejected_fixture', sourceId: 'rejected_fixture', amount: '40.00', amountPaidMinor: 4000,
+        refundRequest: refundRequest('REJECTED', 'This plan has already used most of its credits this month, so it isn’t eligible for a refund.') },
+      { ...topup, recordId: 'CREDIT_TOPUP:refunded_fixture', sourceId: 'refunded_fixture',
+        refundSummary: { status: 'REFUNDED', refundedMinor: 1100, refundedAmount: '11.00' }, refundRequest: refundRequest('REFUNDED') },
+    ] : ctx.case === 'legacy' ? [
       { ...topup, provider: null, paidAt: null, amount: null, amountPaidMinor: null,
         refundSummary: { status: null, refundedMinor: 100, refundedAmount: '1.00' } },
       { ...base, amount: '0.00', amountPaidMinor: 0, productName: null },
@@ -51,6 +63,7 @@ function Preview({ ctx }: { ctx: UiPageContext }) {
         loading={false} error={error}
         onNext={() => setPage(2)} onPrevious={page > 1 ? () => setPage(1) : undefined}
         onRetry={() => setError(false)}
+        onRefresh={() => undefined}
       />
     </main>
   );
@@ -72,6 +85,9 @@ void mountPage({
         scale: 9, observedAt: '2026-11-05T08:00:00.000Z',
       }),
       listPaymentHistory: async () => ({ records: [base, topup], nextCursor: 'earlier_fixture' }),
+      // 场景里的服务端还没有应用内退款申请：提交后退回邮件申请（refund-* 场景走的就是这条路）。
+      createRefundRequest: async () => ({ ok: false, reason: 'UNSUPPORTED' }),
+      cancelRefundRequest: async () => ({ ok: false, reason: 'NOT_AVAILABLE' }),
     },
   },
   render: (ctx) => <Preview ctx={ctx} />,

@@ -34,7 +34,7 @@ describe('paid history projection', () => {
   it('projects settled invoice data and removes private provider fields', () => {
     const record = historyRecord({ quantity: 1 });
     expect(projectBillingPaymentHistory({ records: [{ ...record, providerSnapshot: { private: true } }], nextCursor: 'next_page' }))
-      .toEqual({ records: [record], nextCursor: 'next_page' });
+      .toEqual({ records: [{ ...record, refundRequest: null }], nextCursor: 'next_page' });
   });
 
   it('preserves legacy unknown amounts and payment times', () => {
@@ -44,7 +44,7 @@ describe('paid history projection', () => {
       refundSummary: { status: null, refundedMinor: 100, refundedAmount: '1.00' },
     });
     expect(projectBillingPaymentHistory({ records: [record], nextCursor: null }).records)
-      .toEqual([{ ...record, quantity: 1 }]);
+      .toEqual([{ ...record, quantity: 1, refundRequest: null }]);
   });
 
   // 带 includeGiftCards 的新服务端会混入礼品卡订单；张数缺失就说不清这笔买了几张，整页按异常处理。
@@ -72,6 +72,28 @@ describe('paid history projection', () => {
     { refundSummary: { status: 'REFUNDED', refundedMinor: -1, refundedAmount: '0' } },
   ])('fails the entire page rather than silently dropping a malformed paid record: %j', (overrides) => {
     expect(() => projectBillingPaymentHistory({ records: [historyRecord(), historyRecord(overrides)], nextCursor: null })).toThrow();
+  });
+
+  // 订单行附带最近一次退款申请（docs §6.4）：旧服务端没有该字段、或新服务端出现本版不认识的状态时，
+  // 只是这一行不显示申请进度，订单记录照常可读。最小输入：缺字段 / 未知状态；tier: unit。
+  it('attaches the latest refund request and degrades an unknown one to none', () => {
+    const request = {
+      id: 'rr_1', sourceType: 'SUBSCRIPTION_INVOICE', sourceId: 'invoice_1', status: 'REJECTED', reason: '不需要了',
+      message: '该账单已使用大部分额度', refundedAmount: null, createdAt: now, updatedAt: now,
+    };
+    const page = projectBillingPaymentHistory({
+      records: [
+        historyRecord({ refundRequest: request }),
+        historyRecord({ recordId: 'CREDIT_TOPUP:o2', sourceType: 'CREDIT_TOPUP', sourceId: 'o2', refundRequest: { ...request, status: 'LATER_STATE' } }),
+        historyRecord({ recordId: 'CREDIT_TOPUP:o3', sourceType: 'CREDIT_TOPUP', sourceId: 'o3' }),
+      ],
+      nextCursor: null,
+    });
+    expect(page.records.map((record) => record.refundRequest)).toEqual([
+      { id: 'rr_1', status: 'REJECTED', reason: '不需要了', message: '该账单已使用大部分额度', refundedAmount: null, createdAt: now, updatedAt: now },
+      null,
+      null,
+    ]);
   });
 
   it('rejects unbounded cursors at the main-process boundary', () => {

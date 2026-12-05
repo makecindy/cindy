@@ -8,6 +8,7 @@ import type {
   BillingOrderList,
   BillingPaymentHistory,
   BillingPaymentHistoryRecord,
+  BillingRefundRequest,
   BillingPaymentAction,
   BillingPaymentOrder,
   BillingPaymentOrderStatus,
@@ -44,6 +45,7 @@ import { BILLING_CURRENCY } from '../../shared/billingCurrency.js';
 import { isAllowedBillingRedirectUrl, isAllowedStripeBillingPortalUrl } from './paymentRedirect.js';
 
 const MAX_ID_LENGTH = 128;
+export const MAX_PAYMENT_HISTORY_ID_LENGTH = 191;
 const MAX_NAME_LENGTH = 128;
 const MAX_GIFT_SENDER_LENGTH = 80;
 const MAX_CURSOR_LENGTH = 512;
@@ -854,7 +856,7 @@ export function projectBillingPaymentHistory(value: unknown): BillingPaymentHist
       ? raw.sourceType : null;
     // 旧服务端不下发张数：那时只有充值和订阅账单，各算一笔。
     const quantity = raw.quantity === undefined && sourceType !== 'GIFT_CARD' ? 1 : orderQuantity(raw.quantity);
-    const sourceId = boundedString(raw.sourceId, 191);
+    const sourceId = boundedString(raw.sourceId, MAX_PAYMENT_HISTORY_ID_LENGTH);
     const subscriptionId = nullable(raw.subscriptionId, (input) => boundedString(input, 191));
     const productName = nullable(raw.productName, (input) => boundedString(input, 256));
     const billingReason = nullable(raw.billingReason, (input) => boundedString(input, 64));
@@ -891,11 +893,44 @@ export function projectBillingPaymentHistory(value: unknown): BillingPaymentHist
       amount, amountPaidMinor: raw.amountPaidMinor, currency: recordCurrency,
       paidAt, createdAt, periodStartAt, periodEndAt,
       refundSummary: { status: refundStatus, refundedMinor: refund.refundedMinor, refundedAmount },
+      refundRequest: historyRefundRequest(raw.refundRequest),
       ...(taxInvoice !== undefined ? { taxInvoice } : {}),
     };
   });
   // A malformed paid record is a failed page, never a silently incomplete history.
   return { records, nextCursor, ...(hasTaxInvoiceField ? { taxInvoiceSupported: true } : {}) };
+}
+
+/**
+ * 订单行附带的最近一次退款申请。旧服务端没有该字段；新服务端将来加了本版不认识的状态时，
+ * 只让这一行不显示申请进度，不让整页订单记录读取失败。
+ */
+function historyRefundRequest(value: unknown): BillingRefundRequest | null {
+  if (value === undefined || value === null) return null;
+  try {
+    return projectBillingRefundRequest(value);
+  } catch {
+    return null;
+  }
+}
+
+const REFUND_REQUEST_STATUSES = new Set<BillingRefundRequest['status']>([
+  'SUBMITTED', 'WAITING_INVOICE_VOID', 'REFUNDING', 'REFUNDED', 'REJECTED', 'ESCALATED', 'CANCELED',
+]);
+
+/** 退款申请（用户可见字段）。未知状态视为响应无效，不猜测进度。 */
+export function projectBillingRefundRequest(value: unknown): BillingRefundRequest {
+  if (!isRecord(value)) invalidResponse();
+  const id = boundedString(value.id, MAX_PAYMENT_HISTORY_ID_LENGTH);
+  const status = typeof value.status === 'string' && REFUND_REQUEST_STATUSES.has(value.status as BillingRefundRequest['status'])
+    ? value.status as BillingRefundRequest['status'] : null;
+  const reason = boundedString(value.reason, 1000);
+  const message = nullable(value.message, (input) => boundedString(input, 1000));
+  const refundedAmount = nullable(value.refundedAmount, decimal);
+  const createdAt = isoTime(value.createdAt);
+  const updatedAt = isoTime(value.updatedAt);
+  if (!id || !status || !reason || message === undefined || refundedAmount === undefined || !createdAt || !updatedAt) invalidResponse();
+  return { id, status, reason, message, refundedAmount, createdAt, updatedAt };
 }
 
 const FACE_CODE_PATTERN = /^[a-z][a-z0-9_-]{0,31}$/;
