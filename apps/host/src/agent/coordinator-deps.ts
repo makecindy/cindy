@@ -214,6 +214,8 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): AgentInputCoor
     isLiveTurnRunning: id => executor.isSettling(id) ? undefined : deps.getMaker()?.getSession(id)?.isTurnRunning?.(),
     isLiveSessionPresent: id => !!deps.getMaker()?.getSession(id),
     // Read on every queue projection, which must not throw.
+    // The desktop IPC pair is not exposed by the standalone Host HTTP transport yet.
+    supportsQueueSteerAll: false,
     supportsSameTurnSteer: id => deps.getMaker()?.getSession(id)?.capabilities?.sameTurnSteer?.supported ?? null,
     getTurnGeneration: id => deps.getMaker()?.getSession(id)?.getTurnGeneration?.() ?? null,
     getTurnSessionIdentity: id => (deps.getMaker()?.getSession(id) as object | undefined) ?? null,

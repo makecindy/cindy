@@ -273,6 +273,8 @@ const CORE_INVOKE_CHANNELS: readonly string[] = [
   'maker:input:set-interaction-lock',
   'maker:input:set-edit-lock',
   'maker:input:set-hold',
+  'maker:input:preview-queue-steer',
+  'maker:input:execute-queue-steer',
   'maker:input:clear-session',
   // device-link:auth error 重试失败/放弃时控制端调此补落被控端 DB;被控端 main 执行无 sender 依赖。
   'maker:persist-turn-error-deferred',
@@ -906,6 +908,8 @@ export const REMOTE_REVIEW_EXTERNAL_INPUT_CHANNELS: ReadonlySet<string> = new Se
   'maker:input:set-interaction-lock',
   'maker:input:set-edit-lock',
   'maker:input:set-hold',
+  'maker:input:preview-queue-steer',
+  'maker:input:execute-queue-steer',
   'maker:input:clear-session',
 ]);
 
@@ -1054,6 +1058,9 @@ export const PUSH_FORWARD_ALLOWLIST: ReadonlySet<string> = new Set([
  * client-agnostic:mobile/web 控制端应使用同一映射(与 allowlist 同为协议契约)。
  */
 export const INVOKE_TIMEOUT_OVERRIDES_MS: Readonly<Record<string, number>> = {
+  // Each queued input waits for the existing provider steer ACK in order.
+  // Keep a multi-row request from timing out at the ordinary 30s control budget.
+  'maker:input:execute-queue-steer': 120_000,
   // Evidence collection may include git diff and bounded artifact reads before
   // the host can acknowledge the newly-created Reviewer session.
   'maker:review:start': 90_000,

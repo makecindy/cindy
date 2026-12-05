@@ -426,6 +426,7 @@ import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { listActiveRunsForSession } from '@/features/learn/useLearnRun';
 import { subscribeLearnEvents } from '@/features/learn/learnTransport';
 import { getUserPrompt } from '@/lib/userPromptStore';
+import { QueueSteerAllButton } from '@/components/new-chat/QueueSteerAllButton';
 import { makerApiForSticky } from '@/lib/makerTransport';
 import {
   consumePending,
@@ -2240,6 +2241,7 @@ function CCAgentSessionContent({
     unsentInputs,
     steeringQueueClientIds,
     steerUnsupported,
+    queueSteerEligibleCount,
     queuePaused,
     queueEditLocks,
     queueInteractionLocks,
@@ -7089,6 +7091,8 @@ function CCAgentSessionContent({
   );
   const providersContextValue = useMemo(() => ({ providers }), [providers]);
   const pendingMcpSetup = useMcpSetupRequest(sessionId ?? null, !remoteDeviceId && !readOnly);
+  const [queueSteerRetainedSession, setQueueSteerRetainedSession] = useState<string | null>(null);
+  const queueSteerAvailable = queueSteerEligibleCount >= 2 && visiblePendingQueue.filter(row => row.origin?.kind === 'session').length >= 2 && !readOnly && !remoteWritesBlocked && !steerUnsupported && !queuePaused && !queueAbortPending;
   const messageStreamEl = (
     <BotChatQuoteProvider value={botChatQuote}>
     <MessageReadAloudContext.Provider value={messageReadAloud.value}>
@@ -7109,6 +7113,9 @@ function CCAgentSessionContent({
           <span>{t('newChat.pendingQueue.pausedFooter')}</span>
           <button type="button" disabled={readOnly} onClick={resumeQueue} className="min-h-8 rounded-lg px-2 hover:bg-[var(--surface-hover)]">{t('newChat.pendingQueue.resumeAction')}</button>
         </div>}
+        {sessionId && (queueSteerAvailable || queueSteerRetainedSession === sessionId) && (
+          <QueueSteerAllButton key={sessionId} sessionId={sessionId} queue={visiblePendingQueue} available={queueSteerAvailable} permissionMode={session?.permissionMode} onRetain={(running) => setQueueSteerRetainedSession((current) => running ? sessionId : current === sessionId ? null : current)} />
+        )}
         {steerUnsupported && visiblePendingQueue.length > 0 && agentStatus.isRunning && !queuePaused && !queueAbortPending && (
           <div role="status" className="flex min-h-8 items-center py-2 text-12 text-[var(--text-secondary)]">
             {t('newChat.pendingQueue.steerUnsupportedNotice')}
