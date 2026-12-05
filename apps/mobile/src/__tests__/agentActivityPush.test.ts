@@ -546,3 +546,34 @@ it("deduplicates identical registrations even when native dictionary keys arrive
     expect(fetchMock).toHaveBeenCalledTimes(1);
   } finally { sync.dispose(); }
 });
+
+// Unit, mobile Live Activity filters: when local Home filters pause cloud APNs,
+// the syncer must yield ownership immediately, send DELETE once (even as local
+// activity tokens rotate), and resume PUT once filters are cleared.
+it("pauses cloud APNs with a single deduplicated DELETE while filtered and resumes PUT when cleared", async () => {
+  const opts = options();
+  fixture.native.getPushRegistration
+    .mockResolvedValueOnce({ ...registration(), activityId: "act-1", updateToken: "upd-1" })
+    .mockResolvedValueOnce({ ...registration(), activityId: "act-2", updateToken: "upd-2" })
+    .mockResolvedValue({ ...registration(), activityId: "act-2", updateToken: "upd-2" });
+  const pausedSync = startActivityPushSync({ ...opts, paused: true });
+  try {
+    expect(opts.onRegistered).toHaveBeenCalledWith(false);
+    await pausedSync.sync();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenLastCalledWith(
+      "https://global.example.test/api/device-link/live-activity",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+    await pausedSync.sync(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  } finally { pausedSync.dispose(); }
+
+  const resumedSync = startActivityPushSync({ ...opts, paused: false });
+  try {
+    await resumedSync.sync();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1]![1]).toMatchObject({ method: "PUT" });
+    expect(opts.onRegistered).toHaveBeenLastCalledWith(true);
+  } finally { resumedSync.dispose(); }
+});

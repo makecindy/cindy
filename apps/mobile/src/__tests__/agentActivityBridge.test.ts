@@ -8,12 +8,14 @@ import {
   receiveHostTaskActivity,
 } from '@/widgets/foregroundTaskActivity';
 import { AgentActivityBridge } from '@/widgets/AgentActivityBridge';
+import { saveHomeViewPreferences } from '@/session/homeViewPreferenceStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
 import type { AgentActivityNative, ActivityPushRegistration } from '@/widgets/agentActivityPush';
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 
 const mock = vi.hoisted(() => ({
+  storage: new Map<string, string>(),
   auth: { initialized: true, isAuthenticated: true, user: { id: 'account-a' }, accountGeneration: 1, getAccessToken: async () => 'test-token' },
   native: { setState: vi.fn(), markStale: vi.fn() } as AgentActivityNative & { setState: ReturnType<typeof vi.fn>; markStale: ReturnType<typeof vi.fn> },
   link: {
@@ -46,6 +48,13 @@ vi.mock('react-i18next', async (importOriginal) => ({
   ...await importOriginal<typeof import('react-i18next')>(),
   useTranslation: () => ({ t: mock.t }),
 }));
+vi.mock('@react-native-async-storage/async-storage', () => ({
+  default: {
+    getItem: vi.fn(async (key: string) => mock.storage.get(key) ?? null),
+    setItem: vi.fn(async (key: string, value: string) => { mock.storage.set(key, value); }),
+    removeItem: vi.fn(async (key: string) => { mock.storage.delete(key); }),
+  },
+}));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => mock.auth }));
 vi.mock('@/device-link/DeviceLinkContext', () => ({ useDeviceLink: () => mock.link }));
 
@@ -55,6 +64,7 @@ let container: HTMLDivElement;
 beforeEach(() => {
   vi.useFakeTimers();
   vi.clearAllMocks();
+  mock.storage.clear();
   mock.appState.currentState = "active";
   mock.appStateListeners.clear();
   remoteSessionStore.clear();
@@ -486,4 +496,116 @@ it('coalesces rapid running-to-running foreground host updates onto one trailing
   await act(() => vi.advanceTimersByTime(FOREGROUND_ACTIVITY_MIN_WRITE_INTERVAL_MS));
   expect(write).toHaveBeenCalledTimes(2);
   expect(JSON.parse(write.mock.calls[1]![1])).toMatchObject({ status: 'running', runningCount: 7, title: 'a-3' });
+});
+
+// Unit (real bridge + preference store): turning on Mobile Home hide/filter settings must
+// immediately pause cloud APNs (DELETE), stop unfiltered foreground host writes, and project
+// only visible sessions onto the Live Activity; clearing filters resumes cloud APNs (PUT).
+it('pauses cloud APNs and applies Mobile Home hide/filter changes immediately, then resumes when cleared', async () => {
+  const scope = JSON.stringify(['https://example.test', 'account-a']);
+  setMobileAuthOwner('account-a', 'global');
+  vi.stubGlobal('__DEV__', true);
+  const fetchMock = vi.fn<typeof fetch>(async () => ({ ok: true, status: 200 } as Response));
+  vi.stubGlobal('fetch', fetchMock);
+  mock.native.configureAccount = vi.fn(async () => {});
+  mock.native.getPushRegistration = vi.fn(async () => ({
+    accountScope: scope, enabled: true, startToken: 'start', updateToken: 'update',
+    activityId: 'active', dismissed: false, supportsInputPushToken: true,
+  }));
+  const write = mock.native.updateForeground = vi.fn();
+  Object.assign(mock.link, {
+    readDeviceList: async () => ({
+      devices: [{ deviceId: 'mac-a', online: true, platform: 'darwin', remoteControlEnabled: true }],
+    }),
+    invoke: vi.fn(async () => ({
+      schemaVersion: 1, revision: 1, runningCount: 2, waitingCount: 0, unreadCount: 0,
+      selected: { sessionId: 'auto-1', title: 'Auto run', status: 'running' },
+    })),
+    subscribe: async () => {},
+    unsubscribe: async () => {},
+  });
+  const autoRow: RemoteSession = {
+    id: 'auto-1', userId: '', title: 'Auto run', source: 'scheduler',
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  const normalRow: RemoteSession = {
+    id: 'normal-1', userId: '', title: 'Normal task',
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', [autoRow, normalRow]);
+  remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: autoRow.id, phase: 'running', attention: false,
+  });
+  remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: normalRow.id, phase: 'running', attention: false,
+  });
+
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'PUT' });
+  expect(JSON.parse(write.mock.calls.at(-1)![1])).toMatchObject({ runningCount: 2, title: 'Auto run' });
+  expect(mock.native.setState).not.toHaveBeenCalled();
+
+  // Enable hideAutomations in Home preferences: cloud APNs unregisters via DELETE and local
+  // filtered sync immediately replaces the Live Activity with only the visible normal task.
+  await act(async () => {
+    await saveHomeViewPreferences({ hideAutomations: true }, 'tasks');
+  });
+  expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'DELETE' });
+  expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0])).toMatchObject({
+    accountId: scope,
+    state: { status: 'running', title: 'Normal task', count: 1, runningCount: 1 },
+  });
+
+  // Hide all remaining tasks via archived-only view: Live Activity ends immediately.
+  await act(async () => {
+    await saveHomeViewPreferences({ statusFilter: 'archived' }, 'tasks');
+  });
+  expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+
+  // Clear filters: cloud APNs registration resumes via PUT.
+  await act(async () => {
+    await saveHomeViewPreferences({ hideAutomations: false, statusFilter: 'active' }, 'tasks');
+  });
+  expect(fetchMock.mock.calls.at(-1)![1]).toMatchObject({ method: 'PUT' });
+});
+
+// Unit (real bridge + single-device scope): selecting an online idle computer must end
+// the Live Activity even when another unselected computer is offline with active rows.
+it('does not retain stale activity for an offline computer excluded by selectedDevice', async () => {
+  const macARow: RemoteSession = {
+    id: 'a-1', userId: '', title: 'Mac A task',
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  const macBRow: RemoteSession = {
+    id: 'b-1', userId: '', title: 'Mac B offline task',
+    workingDir: '/repo/b', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', [macARow]);
+  remoteSessionStore.setDeviceSessions('mac-b', 'Mac B', [macBRow]);
+  remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: macARow.id, phase: 'running', attention: false,
+  });
+  mock.link.getPresenceAvailability.mockImplementation((id: string) => id === 'mac-a');
+  await saveHomeViewPreferences({ selectedDevice: { deviceId: 'mac-a', name: 'Mac A' } }, 'tasks');
+
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0])).toMatchObject({
+    state: { status: 'running', title: 'Mac A task', count: 1 },
+  });
+
+  // Mac A finishes while Mac B stays offline: because Mac B is outside selectedDevice,
+  // Live Activity ends cleanly instead of staying stale.
+  remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: macARow.id, phase: 'completed', attention: false,
+  });
+  await act(() => vi.advanceTimersByTime(1000));
+  expect(mock.native.setState).toHaveBeenLastCalledWith(null);
 });
