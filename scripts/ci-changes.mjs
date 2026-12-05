@@ -256,6 +256,7 @@ export function docsOnlyCiChanges() {
 
 function isStaticOnlyPath(file) {
 	return (
+		file.startsWith("apps/docs/") ||
 		/^docs\/.+\.md$/.test(file) ||
 		/^(?:README|CONTRIBUTING|CHANGELOG)(?:\.[^/]+)?\.md$/.test(file) ||
 		/^(?:AGENTS|CONTRIBUTORS|REVIEW|SECURITY)\.md$/.test(file) ||

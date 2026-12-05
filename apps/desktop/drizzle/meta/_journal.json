@@ -1230,8 +1230,15 @@
     {
       "idx": 175,
       "version": "6",
+      "when": 1796440632098,
+      "tag": "0175_yummy_ozymandias",
+      "breakpoints": true
+    },
+    {
+      "idx": 176,
+      "version": "6",
       "when": 1796390229210,
-      "tag": "0175_schedule_resident_lifecycle",
+      "tag": "0176_schedule_resident_lifecycle",
       "breakpoints": true
     }
   ]

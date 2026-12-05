@@ -111,6 +111,8 @@ export interface HostUsageRecordingOptions {
   isProfileHeld(): boolean;
   /** The owner database now (main.ts: getCurrentDbClientSnapshot). */
   getOwner?: () => CurrentDbClientSnapshot | null;
+  /** Forward broadcaster window sends (`usage:*`) to attached local Desktop clients over `/events`. */
+  onUsagePush?: (channel: string, payload: unknown, ownerStamp?: unknown) => void;
 }
 
 export function createHostUsageRecording(options: HostUsageRecordingOptions) {
@@ -170,8 +172,19 @@ export function createHostUsageRecording(options: HostUsageRecordingOptions) {
       return current ? track(write(args, current)) : Promise.resolve(dropped);
     };
 
+  const syntheticUsageWindows = options.onUsagePush
+    ? [{
+        isDestroyed: () => false,
+        webContents: {
+          send: (channel: string, payload?: unknown, ownerStamp?: unknown) => {
+            options.onUsagePush!(channel, payload, ownerStamp);
+          },
+        },
+      }]
+    : [];
   bindUsageBroadcastPorts({
-    getAllWindows: () => [],
+    getAllWindows: () => syntheticUsageWindows,
+    isTrustedAppRendererWindow: () => Boolean(options.onUsagePush),
     getGatewayModelPricing: () => options.pricing.getGatewayModelPricing(),
   });
   bindTurnUsagePorts({

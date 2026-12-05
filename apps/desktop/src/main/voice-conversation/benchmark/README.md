@@ -50,6 +50,10 @@ pnpm benchmark:voice-conductor --live \
   --md /tmp/voice-bench.md
 ```
 
+When the direct endpoint is Cindy AI Gateway, add `--gateway` to send the benchmark's call locale.
+The authenticated `--cdp` path identifies the gateway automatically. Third-party direct endpoints
+do not receive this header by default.
+
 ### 2b. Live Gemini Live (`BidiGenerateContent`, e.g. `gemini-4-live`)
 
 ```bash

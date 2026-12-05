@@ -30,7 +30,8 @@ import { readPool } from '../../../desktop/src/main/subscription-accounts/store.
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { createCatalogCache } from '../../../desktop/src/main/maker-host/catalogCache.js';
 import { readModelCatalogOverrides } from '../../../desktop/src/main/maker-host/model-catalog-override-store.js';
-import { readProviderConnectionIcons } from '../../../desktop/src/main/maker-host/provider-presentation-store.js';
+import { readProviderConnectionIcons, readProviderPresentation } from '../../../desktop/src/main/maker-host/provider-presentation-store.js';
+import { readProviderRunLocation } from '../../../desktop/src/main/maker-host/provider-run-location-store.js';
 import { readModelDisableOverrides } from '../../../desktop/src/main/maker-host/model-disable-store.js';
 import { hasClaudeNativeLogin } from '../../../desktop/src/main/maker-host/claude-native-auth.js';
 import { isNativeProviderAuthBound } from '../../../desktop/src/main/maker-host/nativeProviderAuthBinding.js';
@@ -65,6 +66,8 @@ export function createHostCodexAccounts(
 /** Owner-bound configuration and the existing encrypted header migration. */
 export function createHostProviderConfig(options: { profileDir: string; ownerId: string; openExternal(url: string): Promise<void>;
   gatewayConnected?(): boolean; getCodexBinary?(): string | null; getClaudeBinary?(): string | null; publish?(channel: string, payload: unknown): void;
+  /** Optional remote-invocation predicate shared with `maker:provider:remote-access:set` & plugin engines. */
+  getRemoteProviderInvocationEnabled?(providerId: string): boolean;
   /** Coexistence plan A: whether a Cindy desktop app running on its own uses this profile (xai-held-login.ts). */
   isProfileHeld?(): boolean; credentials: {
   decrypt(value: string): string; read(key: string): string | null;
@@ -221,6 +224,7 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
       const service = createProviderService({
         getCatalog: getActiveCatalog,
         getProviderConnectionIcons: readProviderConnectionIcons,
+        getProviderPresentation: readProviderPresentation,
         getModelAccess: readModelDisableOverrides,
         connection: { xd: () => gatewayConnected, anthropic: hasClaudeNativeLogin,
           openai: async () => {
@@ -236,7 +240,14 @@ export function createHostProviderConfig(options: { profileDir: string; ownerId:
         builtinApiKeyConnected: id => isBuiltinApiKeyProviderId(id) && Boolean(builtinStore.get(id)?.trim()),
       });
       const views = await service.listProviders({ allowSideEffects: false }); check();
-      return views.map(withoutProviderHeaderCredentials);
+      return views.map(provider => {
+        const safe = withoutProviderHeaderCredentials(provider);
+        const runLocation = readProviderRunLocation(provider.id);
+        const located = runLocation ? { ...safe, runLocation } : safe;
+        return options.getRemoteProviderInvocationEnabled
+          ? { ...located, remoteInvocationEnabled: options.getRemoteProviderInvocationEnabled(provider.id) }
+          : located;
+      });
     },
   };
   setCustomProviderKeyReader(readKey);

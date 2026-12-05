@@ -337,7 +337,8 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0172_goal_network_recovery_budget.sql',
         '0173_session_im_channel.sql',
         '0174_spicy_secret_warriors.sql',
-        '0175_schedule_resident_lifecycle.sql',
+        '0175_yummy_ozymandias.sql',
+        '0176_schedule_resident_lifecycle.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
@@ -1419,6 +1420,40 @@ describeMigrationReplay('migration replay', () => {
       });
     } finally {
       cleanup();
+    }
+  });
+
+  // Migration tier: 0175 + companion backfill (2026-12-05 user decision: reading never settles a
+  // task, only inbox Done does). Without the backfill every open task bound to an automation, and
+  // every read pin, would flood Pending right after upgrading. Active tasks count as handled up to
+  // what they last showed; deleted/archived rows stay NULL; a reduced schema without the activity
+  // columns still upgrades (minimal failing input: the plain SQL backfill on such a database).
+  it('backfills sessions.inbox_handled_at in migration 0175 so upgrading leaves Pending as it was', () => {
+    for (const full of [true, false]) {
+      const { db, cleanup } = createTempDb();
+      try {
+        db.exec(`
+          CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+          CREATE TABLE migration_history (seq INTEGER PRIMARY KEY, file_name TEXT NOT NULL, content_hash TEXT NOT NULL, applied_at INTEGER NOT NULL);
+          CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL${full ? ', user_send_at INTEGER, last_activity_at INTEGER' : ''});
+        `);
+        if (full) {
+          db.exec(`INSERT INTO sessions VALUES
+            ('followed', 'active', 10, 20), ('sent-only', 'active', 30, NULL), ('fresh', 'active', NULL, NULL),
+            ('archived', 'archived', 10, 20), ('deleted', 'deleted', 10, 20)`);
+        } else {
+          db.exec("INSERT INTO sessions VALUES ('followed', 'active')");
+        }
+        const replay = runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion: 174 });
+        expect(replay.applied.map((migration) => migration.seq)).toEqual([175]);
+        expect(Object.fromEntries((db.prepare('SELECT id, inbox_handled_at FROM sessions ORDER BY id').all() as
+          Array<{ id: string; inbox_handled_at: number | null }>).map(row => [row.id, row.inbox_handled_at])))
+          .toEqual(full
+            ? { archived: null, deleted: null, followed: 20, fresh: null, 'sent-only': 30 }
+            : { followed: null });
+      } finally {
+        cleanup();
+      }
     }
   });
 });
