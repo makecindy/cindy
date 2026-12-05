@@ -4049,6 +4049,10 @@ class CindyMcpGateway {
       ? this.unavailableServers.get(canonicalServerName)
       : undefined;
     const unavailableServers = this.unavailable();
+    const ghostEntryAvailable = !this.unavailableServers.has('cindy')
+      && this.tools.has(mcpGatewayKey('cindy', 'ghost_info'))
+      && this.tools.has(mcpGatewayKey('cindy', 'ghost_call'));
+    const ghostHint = 'Ghost plugin IDs are not MCP server names. If you meant a Ghost plugin, first inspect with cindy_mcp_list_tools({"server":"cindy","tool":"ghost_info"}), then call cindy_mcp_call_tool with server="cindy", tool="ghost_info" and args={"ghost_id":"<plugin ID>"} to check its current availability. Use ghost_call through server="cindy" for plugin tools after inspecting its schema.';
     let payload: unknown;
     if (toolName && !serverName) {
       payload = {
@@ -4104,6 +4108,13 @@ class CindyMcpGateway {
         requested: serverName,
         availableServers: this.availableServers(),
         unavailableServers,
+        ...(canonicalServerName && this.clients.has(canonicalServerName)
+          && !(this.botMemoryFacadeEnabled && canonicalServerName === 'cindy_memory')
+          ? { hint: 'This MCP server is registered but currently exposes no tools.' }
+          : !canonicalServerName && ghostEntryAvailable ? {
+            hint: ghostHint,
+            suggested: { server: 'cindy', tool: 'ghost_info', args: { ghost_id: serverName } },
+          } : {}),
       };
     } else {
       const query = typeof input.query === 'string' ? input.query.trim().toLowerCase() : '';
@@ -4120,9 +4131,10 @@ class CindyMcpGateway {
         offset,
         ...(offset + page.length < matches.length ? { nextOffset: offset + page.length } : {}),
         availableServers: this.availableServers(),
-        hint: query && matches.length === 0 && tools.length > 0
+        hint: (query && matches.length === 0 && tools.length > 0
           ? 'No tools matched the query. Omit query or try a shorter keyword and start at offset 0. Browse by a known server, or pass exact server and tool to inspect its schema.'
-          : 'Use query or server to narrow results; follow nextOffset for more. Inspect an exact server and tool for the complete description and input schema.',
+          : 'Use query or server to narrow results; follow nextOffset for more. Inspect an exact server and tool for the complete description and input schema.')
+          + (!serverName && ghostEntryAvailable ? ' ' + ghostHint : ''),
         ...(unavailableServers.length > 0 ? { unavailableServers } : {}),
       };
     }
