@@ -13502,7 +13502,10 @@
         "label": "点名伙伴",
         "allBots": "所有伙伴",
         "groupBuddyTag": "群伙伴",
-        "allBotsHint": "仅伙伴"
+        "allBotsHint": "仅伙伴",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "打开私聊",
+        "copyName": "复制名称"
       },
       "composer": {
         "label": "群聊消息",
