@@ -111,8 +111,10 @@ function objectFingerprint(repo) {
   return { loose: loose.sort(), packs };
 }
 
-async function hostHarness(context, root) {
+async function hostHarness(context, prefix) {
   const t = lifoCleanup(context);
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const profile = path.join(root, 'profile');
   fs.mkdirSync(profile, { recursive: true });
   configureUserDataDir(profile);
@@ -144,15 +146,15 @@ async function hostHarness(context, root) {
   const server = createHostServer({ instanceId: 'git-worktree-guards', token, probe: () => ({}),
     isOwnerReady: () => true, ipcRoute: route, webAuth, events, getAuthState: () => ({ ...owner, canEnterApp: true }) });
   server.listen(0, '127.0.0.1');
-  await once(server, 'listening');
   t.after(() => { server.close(); server.closeAllConnections(); });
+  await once(server, 'listening');
   const baseUrl = 'http://127.0.0.1:' + server.address().port;
   const proxy = createHostIpcProxy({ instanceId: 'git-worktree-guards', token, baseUrl,
     readOwner: () => ({ ...windowOwner, canEnterApp: true }), applyAuthState: state => { windowOwner = state; } });
   const invoke = (name, args, signal) => proxy.invoke(findHostIpcEntry(name), args,
     { id: 'doc', signal: signal ?? new AbortController().signal });
   return {
-    t, profile, db, lifecycle, logs, invoke,
+    t, root, profile, db, lifecycle, logs, invoke,
     setHeld: value => { held = value; },
     setDbOwner: userId => setCurrentDbClient(client, userId),
     insertSession: (id, workingDir, remoteHostId = null) => db.prepare(
@@ -162,9 +164,8 @@ async function hostHarness(context, root) {
 }
 
 test('host Git reads never modify the repository or the profile', { timeout: 30_000 }, async context => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-guards-')));
-  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const harness = await hostHarness(context, root);
+  const harness = await hostHarness(context, 'cindy-git-guards-');
+  const { root } = harness;
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);
   const git = gitIn(repo);
@@ -297,9 +298,8 @@ test('host Git reads never modify the repository or the profile', { timeout: 30_
 });
 
 test('cancelling a browse request stops dispatching Git children', { timeout: 20_000, skip: process.platform === 'win32' && 'a .cmd Git fixture cannot be started by execFile without a shell' }, async context => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-cancel-')));
-  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const harness = await hostHarness(context, root);
+  const harness = await hostHarness(context, 'cindy-git-cancel-');
+  const { root } = harness;
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);
   const git = gitIn(repo);
@@ -374,9 +374,8 @@ test('cancelling a browse request stops dispatching Git children', { timeout: 20
 
 
 test('a partial clone read never fetches objects', { timeout: 30_000 }, async context => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-partial-')));
-  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const harness = await hostHarness(context, root);
+  const harness = await hostHarness(context, 'cindy-git-partial-');
+  const { root } = harness;
   const source = path.join(root, 'source');
   fs.mkdirSync(source);
   const sourceGit = gitIn(source);
@@ -406,9 +405,8 @@ test('a partial clone read never fetches objects', { timeout: 30_000 }, async co
 });
 
 test('old Git treats a promisor-only clone as partial and never fetches objects', { timeout: 60_000, skip: process.platform === 'win32' && 'PATH shims cannot be launched by execFile on Windows' }, async context => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-promisor-')));
-  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const harness = await hostHarness(context, root);
+  const harness = await hostHarness(context, 'cindy-git-promisor-');
+  const { root } = harness;
   const source = path.join(root, 'source');
   fs.mkdirSync(source);
   const sourceGit = gitIn(source);
@@ -473,9 +471,8 @@ test('an unprovable partial-clone probe is unknown and is not cached as complete
 });
 
 test('a warmed complete-repository read is re-probed after a filtered fetch', { timeout: 60_000, skip: process.platform === 'win32' && 'PATH shims cannot be launched by execFile on Windows' }, async context => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-warm-cache-')));
-  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const harness = await hostHarness(context, root);
+  const harness = await hostHarness(context, 'cindy-git-warm-cache-');
+  const { root } = harness;
   const source = path.join(root, 'source');
   fs.mkdirSync(source);
   const sourceGit = gitIn(source);
@@ -529,9 +526,8 @@ test('a warmed complete-repository read is re-probed after a filtered fetch', { 
 });
 
 test('branch-sync-status refuses a repository whose common dir is outside the account', { timeout: 30_000 }, async context => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-branch-scope-')));
-  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const harness = await hostHarness(context, root);
+  const harness = await hostHarness(context, 'cindy-git-branch-scope-');
+  const { root } = harness;
   const outside = path.join(root, 'outside-repo');
   fs.mkdirSync(outside);
   const outsideGit = gitIn(outside);
@@ -561,9 +557,8 @@ test('a sibling directory named ..notes stays inside the authorized root', () =>
 });
 
 test('SSH sessions do not authorize local paths, and repository identity is verified', { timeout: 30_000 }, async context => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-scope-')));
-  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const harness = await hostHarness(context, root);
+  const harness = await hostHarness(context, 'cindy-git-scope-');
+  const { root } = harness;
   const outside = path.join(root, 'remote-project');
   fs.mkdirSync(outside);
   gitIn(outside)('init', '-b', 'main');
@@ -575,9 +570,8 @@ test('SSH sessions do not authorize local paths, and repository identity is veri
 });
 
 test('a repository path containing a colon still preflights diverged branches', { timeout: 30_000 }, async context => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-colon-')));
-  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const harness = await hostHarness(context, root);
+  const harness = await hostHarness(context, 'cindy-git-colon-');
+  const { root } = harness;
   // Windows forbids a colon in a file name, so the colon case only has meaning on POSIX.
   const repo = path.join(root, process.platform === 'win32' ? 'Packed-Colon' : 'Packed:Colon');
   fs.mkdirSync(repo);
@@ -608,9 +602,8 @@ test('a repository path containing a colon still preflights diverged branches', 
 });
 
 test('a missing object is reported as unknown instead of internal', { timeout: 30_000 }, async context => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-missing-')));
-  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const harness = await hostHarness(context, root);
+  const harness = await hostHarness(context, 'cindy-git-missing-');
+  const { root } = harness;
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);
   const git = gitIn(repo);
@@ -642,9 +635,8 @@ test('a missing object is reported as unknown instead of internal', { timeout: 3
 });
 
 test('a .git file cannot hand this account another repository', { timeout: 20_000 }, async context => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-gitfile-')));
-  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const harness = await hostHarness(context, root);
+  const harness = await hostHarness(context, 'cindy-git-gitfile-');
+  const { root } = harness;
   const outside = path.join(root, 'outside');
   fs.mkdirSync(outside);
   const outsideGit = gitIn(outside);
@@ -666,9 +658,8 @@ test('a .git file cannot hand this account another repository', { timeout: 20_00
 });
 
 test('Host reads resolve paths off the request thread', { timeout: 20_000 }, async context => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-async-recheck-')));
-  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const harness = await hostHarness(context, root);
+  const harness = await hostHarness(context, 'cindy-git-async-recheck-');
+  const { root } = harness;
   const repo = path.join(root, 'repo');
   fs.mkdirSync(repo);
   const git = gitIn(repo);
@@ -709,9 +700,8 @@ test('Host reads resolve paths off the request thread', { timeout: 20_000 }, asy
 });
 
 test('a differently cased spelling of an authorized path is accepted', { timeout: 20_000 }, async context => {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-git-case-')));
-  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const harness = await hostHarness(context, root);
+  const harness = await hostHarness(context, 'cindy-git-case-');
+  const { root } = harness;
   const repo = path.join(root, 'Repo');
   fs.mkdirSync(repo);
   const git = gitIn(repo);
