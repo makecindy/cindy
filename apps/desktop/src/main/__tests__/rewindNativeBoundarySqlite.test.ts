@@ -279,12 +279,12 @@ describe('Codex rewind native boundary SQL (#4994)', () => {
     insertSession();
     insertMessage({ id: 'target', role: 'user', createdAt: 1000 });
     insertMessage({ id: 'target-result', role: 'assistant', createdAt: 2000, agentMeta: oldAnchorMeta });
-    const marker = { queuedBatchHeadClientId: 'report-a', delivery: 'turn', origin: { kind: 'orca' } };
+    const marker = { queuedBatchHeadClientId: 'report-a', delivery: 'turn' };
     insertMessage({ id: 'report-a', role: 'user', createdAt: 3000,
-      content: JSON.stringify({ orcaSource: 'worker', content: 'first report' }), agentMeta: JSON.stringify(marker),
+      content: JSON.stringify({ orcaSource: 'worker', content: 'first report' }), agentMeta: JSON.stringify({ ...marker, origin: { kind: 'orca', senderSessionId: 'worker-A', senderLabel: 'A' } }),
       ...(headDeleted ? { rewindAt: 3500 } : {}) });
     insertMessage({ id: 'report-b', role: 'user', createdAt: 3100,
-      content: JSON.stringify({ orcaSource: 'worker', content: 'second report' }), agentMeta: JSON.stringify(marker) });
+      content: JSON.stringify({ orcaSource: 'worker', content: 'second report' }), agentMeta: JSON.stringify({ ...marker, origin: { kind: 'orca', senderSessionId: 'worker-B', senderLabel: 'B' } }) });
     insertMessage({ id: 'report-result', role: 'assistant', createdAt: 4000 });
     // Legacy controllers or direct tool actions cannot target a batch member.
     for (const id of headDeleted ? ['report-b'] : ['report-a', 'report-b']) {
