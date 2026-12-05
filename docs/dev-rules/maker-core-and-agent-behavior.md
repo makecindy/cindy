@@ -1052,6 +1052,8 @@ per-workdir MEMORY.md index 快照 → per-call userPrompt，见 `claude-code/in
 - 在会话中途增删或重排 tool 定义、MCP server 注册。
 - 破坏 MEMORY.md「会话启动时快照、rewind 不刷新」的语义。
 
+同轮插话的普通输入在共享 `Session.steer` 调原生 handle 时追加固定的 `(Steer note: …)`，只说明该输入进入运行中的 turn：最终回复同时考虑原请求与新增内容，若新内容替代旧要求则按新要求说明变化。Desktop／Host、协同、任务间消息和 IM 共用此路径；不改 system prompt、来源、用户原文、落库、排队重试或审核意图（审核仍用追加前的 `AUTO_REVIEW_SOURCE_CONTENT`）。原生斜杠命令保持原样，空输入不因此变成有效输入。宿主内部直接向 provider 发出的控制信号不属于普通插话。
+
 ### 3.2 性能／返回速度
 
 event loop（`AsyncQueue`）与 translator 是**每事件／每 token 都过一遍的热路径**。禁止在

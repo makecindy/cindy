@@ -1517,7 +1517,7 @@ export class Session {
     const loopIntent = appendAutoReviewUserIntent(previousLoopIntent, autoReviewSourceContent, handleOpts);
     try {
       this.toolLoopUserIntent = loopIntent;
-      await this.handle.steer(msg, { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
+      await this.handle.steer(withSteerContextNote(msg), { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
       if (opts?.[SUPERSEDE_ASYNC_QUESTIONS] && !opts[ASYNC_QUESTION_ANSWER]) this.asyncUserQuestions.expire('superseded', pendingQuestions);
     } catch (error) {
       if (this.getTurnGeneration() === steerTurnGeneration && this.toolLoopUserIntent === loopIntent) {
@@ -4354,6 +4354,38 @@ export class Session {
  */
 export function generateSessionId(): string {
   return randomUUID();
+}
+
+// Fixed, host-authored per-input context, not part of any system prompt or user intent.
+const STEER_CONTEXT_NOTE =
+  '(Steer note: This message arrived during the current turn. In your final response, account for both the original request and this input. '
+  + 'If it changes or replaces earlier instructions, follow the updated request and explain what changed. '
+  + 'If it adds separate information or work, cover both with an appropriate level of detail. Do not silently omit either.)';
+
+function withSteerContextNote(message: UserMessage): UserMessage {
+  const { content } = message;
+  const firstText = typeof content === 'string' ? content : content.find((block) => block.type === 'text')?.text;
+  // Native slash commands are not ordinary model inputs. Preserve the entire
+  // command (including its arguments) rather than changing the engine's parser.
+  if (firstText?.trimStart().startsWith('/')) return message;
+  // Do not turn an empty input into a valid non-empty message.
+  if (typeof content === 'string' ? !content.trim()
+    : !content.some((block) => block.type !== 'text' || block.text.trim())) return message;
+
+  // The note is constant; never interpolate sender data into it. Neutralize
+  // its reserved delimiter in untrusted text, like an Orca Queue note, without
+  // modifying the original message, source fields or other content.
+  const escapeNote = (text: string) => text.replace(/\(Steer note:/gi, (prefix) => `（${prefix.slice(1)}`);
+  const suffix = `\n\n---\n${STEER_CONTEXT_NOTE}`;
+  return {
+    ...message,
+    content: typeof content === 'string'
+      ? escapeNote(content) + suffix
+      : [
+          ...content.map((block) => block.type === 'text' ? { ...block, text: escapeNote(block.text) } : block),
+          { type: 'text', text: suffix },
+        ],
+  };
 }
 
 /**
