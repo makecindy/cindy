@@ -9666,7 +9666,9 @@
         "exported": "Exported the .cindy file for “{{name}}”",
         "exportFailed": "Couldn’t export “{{name}}” — try again",
         "projectDisabled": "Turned off “{{name}}” for this project",
-        "projectEnabled": "“{{name}}” now follows the global setting in this project"
+        "projectEnabled": "“{{name}}” now follows the global setting in this project",
+        "updateScheduled": "Scheduled “{{name}}” to update once active tasks finish",
+        "scheduledUpdateFailed": "Couldn’t update “{{name}}” as scheduled. Try updating again."
       },
       "panelError": {
         "crashed": "This plugin crashed",
@@ -9785,7 +9787,11 @@
         "sourceChangedIsolated": "This update comes from a different source than the installed version. Existing accounts and data are archived separately; connect your accounts again after updating.",
         "marketSourceChanged": "This update switches to the version from the plugin market. Existing accounts and data are archived separately. Connect your accounts again after updating.",
         "runningEngineTasksWarning": "Active tasks using this plugin’s engine: {{count}}. Updating restarts the engine and interrupts those tasks.",
-        "confirmUpdateRunningEngine": "Interrupt and update"
+        "confirmUpdateRunningEngine": "Interrupt and update",
+        "runningEngineTasksWarningDeferrable": "Active tasks using this plugin’s engine: {{count}}. Updating now interrupts those tasks, or you can update automatically once they finish.",
+        "deferUpdateAfterTasks": "Update after tasks",
+        "updateScheduled": "Scheduled",
+        "updateScheduledAria": "“{{name}}” is scheduled to update to v{{version}} once active tasks finish"
       },
       "trust": {
         "official": "Official Cindy plugin",

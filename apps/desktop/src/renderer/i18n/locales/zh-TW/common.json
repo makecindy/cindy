@@ -9605,7 +9605,9 @@
         "exported": "已匯出「{{name}}」的 .cindy 檔案",
         "exportFailed": "匯出「{{name}}」失敗，請重試",
         "projectDisabled": "已在此專案停用「{{name}}」",
-        "projectEnabled": "「{{name}}」在此專案恢復跟隨全域設定"
+        "projectEnabled": "「{{name}}」在此專案恢復跟隨全域設定",
+        "updateScheduled": "已安排在目前任務結束後更新「{{name}}」",
+        "scheduledUpdateFailed": "「{{name}}」未能按計畫更新，請重試。"
       },
       "panelError": {
         "crashed": "這個插件崩潰了",
@@ -9724,7 +9726,11 @@
         "sourceChangedIsolated": "這次更新的來源與已安裝的版本不同。舊帳號和資料會隔離保留，需要重新連接帳號。",
         "marketSourceChanged": "這次更新會改為插件市場裡的版本。舊帳號和資料會隔離保留，需要重新連接帳號。",
         "runningEngineTasksWarning": "目前有 {{count}} 個任務正在使用此插件的引擎。更新會重啟引擎並中斷這些任務。",
-        "confirmUpdateRunningEngine": "中斷任務並更新"
+        "confirmUpdateRunningEngine": "中斷任務並更新",
+        "runningEngineTasksWarningDeferrable": "目前有 {{count}} 個任務正在使用此插件的引擎。立即更新會中斷這些任務，也可以等任務結束後自動更新。",
+        "deferUpdateAfterTasks": "任務結束後更新",
+        "updateScheduled": "待更新",
+        "updateScheduledAria": "「{{name}}」將在目前任務結束後更新到 v{{version}}"
       },
       "trust": {
         "official": "Cindy 官方插件",

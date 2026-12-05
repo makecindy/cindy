@@ -9605,7 +9605,9 @@
         "exported": "「{{name}}」の .cindy ファイルを書き出しました",
         "exportFailed": "「{{name}}」を書き出せませんでした。もう一度お試しください",
         "projectDisabled": "「{{name}}」をこのプロジェクトで無効にしました",
-        "projectEnabled": "「{{name}}」はこのプロジェクトでグローバル設定に従います"
+        "projectEnabled": "「{{name}}」はこのプロジェクトでグローバル設定に従います",
+        "updateScheduled": "現在のタスク完了後に「{{name}}」を更新するよう予約しました",
+        "scheduledUpdateFailed": "「{{name}}」を予定どおり更新できませんでした。もう一度更新してください。"
       },
       "panelError": {
         "crashed": "このプラグインはクラッシュしました",
@@ -9724,7 +9726,11 @@
         "sourceChangedIsolated": "この更新はインストール済みのバージョンとは別のソースから取得されています。既存のアカウントとデータは別に保管されるため、更新後にアカウントを接続し直してください。",
         "marketSourceChanged": "この更新でプラグインマーケットのバージョンに切り替わります。既存のアカウントとデータは別に保管されます。更新後にアカウントを接続し直してください。",
         "runningEngineTasksWarning": "このプラグインのエンジンを使用中のタスクが {{count}} 件あります。更新するとエンジンが再起動され、これらのタスクは中断されます。",
-        "confirmUpdateRunningEngine": "中断して更新"
+        "confirmUpdateRunningEngine": "中断して更新",
+        "runningEngineTasksWarningDeferrable": "このプラグインのエンジンを使用中のタスクが {{count}} 件あります。今すぐ更新すると中断されますが、完了後に自動更新することもできます。",
+        "deferUpdateAfterTasks": "完了後に更新",
+        "updateScheduled": "更新待機中",
+        "updateScheduledAria": "「{{name}}」は現在のタスク完了後に v{{version}} へ更新されます"
       },
       "trust": {
         "official": "Cindy 公式プラグイン",
