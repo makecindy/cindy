@@ -1656,9 +1656,9 @@
       "scopeRoutes": "智慧路由",
       "left": "{{name}} 還剩 {{n}}%。",
       "unread": "{{name}} 還沒讀到餘量。",
-      "expiring_other": "{{count}} 份配額快過期，還沒用完",
-      "expiringShort": "快過期",
-      "expiringBadge_other": "{{count}} 份快過期",
+      "expiring_other": "{{count}} 份配額即將回滿，盡情用",
+      "expiringShort": "盡情用",
+      "expiringBadge_other": "{{count}} 份盡情用",
       "accounts_other": "{{count}} 個帳號",
       "sources_other": "{{count}} 個來源",
       "models_other": "{{count}} 個模型",
@@ -1723,6 +1723,7 @@
       "full": "滿格。",
       "relaxed": "節奏寬鬆。",
       "onPace": "節奏正常。",
+      "useFreely": "{{window}}還剩 {{n}}%，{{duration}}後回滿，盡情用。",
       "windowRefresh": "{{window}}週期{{at}}更新",
       "usedUpWithResets_other": "還有 {{n}} 次額度重置可用，用一次立即回滿。"
     },
@@ -1804,7 +1805,12 @@
       "capacityDetailCache": "依公開 API 參考價與本機 {{samples}} 次配額變化（累計 {{delta}}%，快取命中約 {{cache}}%）估算，自動排除其他裝置用量干擾。",
       "capacityWarmingProgress": "已取樣 {{current}}% / {{target}}%",
       "capacityWarmingEmpty": "需繼續使用以校準",
-      "capacityWarmingDetail": "本機累計觀測到 {{target}}% 配額消耗後將自動顯示估算，僅於本機計算。"
+      "capacityWarmingDetail": "本機累計觀測到 {{target}}% 配額消耗後將自動顯示估算，僅於本機計算。",
+      "nextRecovery": "下一階段恢復",
+      "nextRecoveryUnlock": "解鎖 +{{percent}}%",
+      "nextRecoveryRefill": "恢復 +{{percent}}%",
+      "nextRecoverySub": "{{duration}}後 · 約 {{tokens}} tokens",
+      "nextRecoverySubPlain": "{{duration}}後"
     },
     "action": {
       "newTask": "用 {{name}} 開新任務",
@@ -5915,6 +5921,7 @@
       },
       "emptySlot": "未選擇",
       "customHint": "輕量文字按所選順序嘗試；內建審核無法使用時，也用於自動審核備援。所選供應商會收到審核上下文，包括訊息與引用內容、Agent 的公開文字（僅作參考）、任務與操作詳情及攔截記錄、身分與權限、檔案路徑和作業系統。",
+      "claudeSubscriptionHint": "Claude 訂閱適用於內建 Claude Code 引擎。若要在此使用 Claude 模型，請選擇已設定 API 金鑰的相容供應商。API 用量與訂閱分開計費。",
       "signInHint": "登入 Cindy 後可使用自動推薦；未登入時請在自訂中選擇已設定的其他供應商模型。",
       "chooseAgent": "選擇 Agent",
       "backToAgents": "返回選擇 Agent",
@@ -25773,8 +25780,8 @@
     "quotaAverage": "平均餘量 {{percent}}%",
     "quotaUpdating": "餘量待更新",
     "quotaResetSoon": "即將重設",
-    "quotaAverageHint": "每週限額 · 各帳號等權平均",
-    "quotaResetHint": "依目前使用速度，重設時可能仍有餘量：24 小時內為黃色，6 小時內為紅色。",
+    "quotaAverageHint": "每週限額 · 依方案容量加權",
+    "quotaResetHint": "依目前使用速度，重設時還會有餘量，盡情用。",
     "capacity": {
       "weeklyLabel": "週滿額參考",
       "monthlyLabel": "月滿額參考",
@@ -26123,12 +26130,21 @@
     "balance": {
       "current": "正在使用",
       "sources": "全部來源",
-      "expiringShort": "快過期",
-      "expiringTitle_one": "{{count}} 份配額快過期，還沒用完",
-      "expiringTitle_other": "{{count}} 份配額快過期，還沒用完",
+      "expiringShort": "盡情用",
+      "expiringTitle_one": "{{count}} 份配額即將回滿，盡情用",
+      "expiringTitle_other": "{{count}} 份配額即將回滿，盡情用",
       "expiringMore_one": "另有 {{count}} 份",
       "expiringMore_other": "另有 {{count}} 份",
-      "expiringHint": "重置後不保留，趁現在多用。"
+      "cycleRemaining": "週期餘量 {{percent}}%",
+      "tokensRemaining": "約 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "已校準約 {{remaining}} tokens",
+      "recoveryTitle": "下一階段恢復",
+      "recoveryKindUnlock": "解鎖",
+      "recoveryKindRefill": "重置",
+      "recoveryWaveTokens": "約 {{tokens}} tokens",
+      "memberShare": "佔 {{percent}}%",
+      "expiringTotal": "佔總量 {{percent}}%",
+      "expiringTotalTokens": "佔總量 {{percent}}% · 約 {{tokens}} tokens"
     }
   },
   "projectSettings": {

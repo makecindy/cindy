@@ -1656,9 +1656,9 @@
       "scopeRoutes": "스마트 라우팅",
       "left": "{{name}}에 {{n}}% 남았어요.",
       "unread": "{{name}}의 남은 양을 아직 읽지 못했어요.",
-      "expiring_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
-      "expiringShort": "곧 만료",
-      "expiringBadge_other": "{{count}}개 곧 만료",
+      "expiring_other": "할당량 {{count}}개가 곧 다시 채워집니다. 마음껏 사용하세요",
+      "expiringShort": "마음껏 사용",
+      "expiringBadge_other": "{{count}}개 마음껏 사용",
       "accounts_other": "계정 {{count}}개",
       "sources_other": "소스 {{count}}개",
       "models_other": "모델 {{count}}개",
@@ -1723,6 +1723,7 @@
       "full": "가득 찼어요.",
       "relaxed": "속도에 여유가 있어요.",
       "onPace": "속도가 적당해요.",
+      "useFreely": "{{window}} 할당량이 {{n}}% 남았고 {{duration}} 후 다시 채워져요. 마음껏 사용하세요.",
       "windowRefresh": "{{window}} 구간은 {{at}}에 갱신",
       "usedUpWithResets_other": "초기화를 {{n}}회 더 쓸 수 있어요. 쓰면 바로 다시 채워져요."
     },
@@ -1804,7 +1805,12 @@
       "capacityDetailCache": "공개 API 참고가와 이 기기의 {{samples}}회 할당량 변화(누적 {{delta}}%, 캐시 적중 {{cache}}%)로 로컬 추정합니다. 다른 기기 사용량은 보정에서 제외됩니다.",
       "capacityWarmingProgress": "{{current}}% / {{target}}% 수집됨",
       "capacityWarmingEmpty": "로컬 사용량으로 보정 중",
-      "capacityWarmingDetail": "이 기기에서 누적 {{target}}% 할당량 소모가 관측되면 추정치가 표시됩니다."
+      "capacityWarmingDetail": "이 기기에서 누적 {{target}}% 할당량 소모가 관측되면 추정치가 표시됩니다.",
+      "nextRecovery": "다음 회복 예정",
+      "nextRecoveryUnlock": "+{{percent}}% 해제",
+      "nextRecoveryRefill": "+{{percent}}% 회복",
+      "nextRecoverySub": "{{duration}} 후 · 약 {{tokens}} tokens",
+      "nextRecoverySubPlain": "{{duration}} 후"
     },
     "action": {
       "newTask": "{{name}}(으)로 새 작업 시작",
@@ -5915,6 +5921,7 @@
       },
       "emptySlot": "선택 안 함",
       "customHint": "선택한 순서대로 시도하며, 내장 모델을 사용할 수 없을 때는 자동 리뷰에도 사용합니다. 선택한 제공자에게 메시지와 참조 콘텐츠, Agent의 공개 텍스트(참고용), 작업·동작의 상세 정보(차단된 동작 포함), 요청자의 신원과 권한, 파일 경로, 운영 체제를 포함한 리뷰 맥락이 전송됩니다.",
+      "claudeSubscriptionHint": "Claude 구독은 내장 Claude Code 엔진에서 사용할 수 있습니다. 여기서 Claude 모델을 사용하려면 API 키가 설정된 호환 제공자를 선택하세요. API 사용 요금은 구독과 별도로 청구됩니다.",
       "signInHint": "Cindy에 로그인하면 자동 추천을 사용할 수 있습니다. 로그인하지 않은 상태에서는 「사용자 지정」에서 설정된 다른 제공자의 모델을 선택하세요.",
       "chooseAgent": "Agent 선택",
       "backToAgents": "Agent 선택으로 돌아가기",
@@ -25773,8 +25780,8 @@
     "quotaAverage": "평균 잔여량 {{percent}}%",
     "quotaUpdating": "잔여량 업데이트 대기",
     "quotaResetSoon": "곧 초기화",
-    "quotaAverageHint": "주간 할당량 · 계정별 동일 가중 평균",
-    "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남을 수 있습니다. 24시간 이내는 노란색, 6시간 이내는 빨간색입니다.",
+    "quotaAverageHint": "주간 할당량 · 플랜 용량 기준 가중 평균",
+    "quotaResetHint": "현재 사용 속도라면 초기화 시 할당량이 남습니다. 마음껏 사용하세요.",
     "capacity": {
       "weeklyLabel": "주간 용량 참고",
       "monthlyLabel": "월간 용량 참고",
@@ -26128,12 +26135,21 @@
     "balance": {
       "current": "사용 중",
       "sources": "전체 소스",
-      "expiringShort": "곧 만료",
-      "expiringTitle_one": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
-      "expiringTitle_other": "할당량 {{count}}개가 다 쓰지 못한 채 곧 초기화됩니다",
+      "expiringShort": "마음껏 사용",
+      "expiringTitle_one": "할당량 {{count}}개가 곧 다시 채워집니다. 마음껏 사용하세요",
+      "expiringTitle_other": "할당량 {{count}}개가 곧 다시 채워집니다. 마음껏 사용하세요",
       "expiringMore_one": "{{count}}개 더",
       "expiringMore_other": "{{count}}개 더",
-      "expiringHint": "초기화되면 남지 않습니다. 지금 더 사용하세요."
+      "cycleRemaining": "주기 남은 비율 {{percent}}%",
+      "tokensRemaining": "약 {{remaining}} / {{total}} tokens",
+      "tokensRemainingPartial": "보정됨 약 {{remaining}} tokens",
+      "recoveryTitle": "다음 회복 예정",
+      "recoveryKindUnlock": "해제",
+      "recoveryKindRefill": "초기화",
+      "recoveryWaveTokens": "약 {{tokens}} tokens",
+      "memberShare": "비중 {{percent}}%",
+      "expiringTotal": "전체의 {{percent}}%",
+      "expiringTotalTokens": "전체의 {{percent}}% · 약 {{tokens}} tokens"
     }
   },
   "projectSettings": {

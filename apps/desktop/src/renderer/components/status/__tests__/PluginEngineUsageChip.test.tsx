@@ -12,10 +12,11 @@
  * - 最小失败输入与 tier：unit(jsdom)；Gemini 任务显示 Claude and GPT 组、仅显示单窗口、整段文字被染红、
  *   或 reset-pending 窗口被直接隐藏。
  */
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, render, screen, within } from '@testing-library/react';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { capacityGroupPoolKey, capacityShortPoolKey } from '@cindy/maker-shared/subscription-capacity';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { PluginEngineUsageChip } from '../PluginEngineUsageChip';
 import { pluginEngineUsageAccount } from '../pluginEngineUsageAccount';
@@ -74,6 +75,9 @@ async function makeI18n(lng: 'en' | 'zh-CN' = 'zh-CN') {
           'todaySpend.unit.second': 's',
           'providerAccountUsage.kimi.limit_5h': '5h',
           'providerAccountUsage.kimi.limit_7d': '7d',
+          'modelGroups.balance.recoveryKindUnlock': 'Unlock',
+          'modelGroups.balance.recoveryKindRefill': 'Refill',
+          'modelGroups.balance.recoveryWaveTokens': '~{{tokens}} tokens',
         },
       },
     },
@@ -155,6 +159,60 @@ describe('PluginEngineUsageChip parity with TodaySpendChip', () => {
       ['Claude and GPT models · 5 小时限额', 300],
       ['Claude and GPT models · 每周限额', 10080],
     ]);
+  });
+
+  it.each([
+    { layout: 'separate pools', includeClaude: true, calibrated: true, expected: '~20M tokens · Unlock' },
+    { layout: 'uncalibrated active pool', includeClaude: true, calibrated: false, expected: 'Unlock' },
+    { layout: 'one named group stored as a whole-account pool', includeClaude: false, calibrated: true, expected: '~20M tokens · Unlock' },
+  ])('forecasts recovery with the active model’s capacity ($layout)', async ({ includeClaude, calibrated, expected }) => {
+    vi.useFakeTimers();
+    const now = new Date('2026-11-27T00:00:00.000Z').getTime();
+    vi.setSystemTime(now);
+    setDataOwnerGeneration('parity-chip-recovery');
+    const claudePool = capacityGroupPoolKey('Claude Models');
+    const geminiPool = includeClaude ? capacityGroupPoolKey('Gemini Models') : 'weekly';
+    const snapshot = {
+      updatedAt: now,
+      windows: [
+        ...(includeClaude ? [
+          { label: 'Claude Models · weekly', windowMinutes: 10_080, remainingPercent: 80, resetsAt: now + 432_000_000 },
+          { label: 'Claude Models · 5h', windowMinutes: 300, remainingPercent: 60, resetsAt: now + 7_200_000 },
+        ] : []),
+        { label: 'Gemini Models · weekly', windowMinutes: 10_080, remainingPercent: 30, resetsAt: now + 432_000_000 },
+        { label: 'Gemini Models · 5h', windowMinutes: 300, remainingPercent: 0, resetsAt: now + 7_200_000 },
+      ],
+    };
+    const estimates = [
+      ...(includeClaude ? [
+        { poolKey: claudePool, windowMinutes: 10_080, fullUsd: 500, fullTokens: 1_000_000_000 },
+        { poolKey: capacityShortPoolKey(claudePool), windowMinutes: 300, fullUsd: 50, fullTokens: 100_000_000 },
+      ] : []),
+      ...(calibrated ? [
+        { poolKey: geminiPool, windowMinutes: 10_080, fullUsd: 100, fullTokens: 200_000_000 },
+        { poolKey: capacityShortPoolKey(geminiPool), windowMinutes: 300, fullUsd: 10, fullTokens: 20_000_000 },
+      ] : []),
+    ].map((estimate) => ({ ...estimate, status: 'ready' }));
+    vi.stubGlobal('electronAPI', { maker: {
+      getPluginEngineUsage: vi.fn(async () => snapshot),
+      usage: { getSubscriptionCapacity: vi.fn(async () => estimates) },
+    } });
+    const i18n = await makeI18n('en');
+
+    render(
+      <I18nextProvider i18n={i18n}>
+        <PluginEngineUsageChip engineKey="agy-parity-recovery:agy" name="Antigravity" deviceId={null}
+          modelId="gemini-4-neon" running={false} />
+      </I18nextProvider>,
+    );
+    await act(async () => { await Promise.resolve(); });
+    await act(async () => { screen.getByTestId('task-usage-trigger').focus(); });
+
+    const recovery = screen.getByTestId('quota-recovery');
+    expect(recovery.textContent).toContain('+30%');
+    expect(within(recovery).getByText(expected)).toBeTruthy();
+    expect(recovery.textContent).toContain('+70%');
+    expect(within(recovery).getByText(calibrated ? '~0 tokens · Refill' : 'Refill')).toBeTruthy();
   });
 
   it('keeps reset-pending windows visible with pulse ellipsis instead of showing stale percentages', async () => {

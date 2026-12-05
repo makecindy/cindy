@@ -55,7 +55,7 @@ import { useSessionUsageMoney, type SessionUsageMoney } from '@/hooks/useSession
 import { useSessionTokens } from '@/hooks/useSessionTokens';
 import { useUsageCostDetails } from '@/hooks/useUsageCostDetails';
 import { attachCapacityNotesToCard, useSubscriptionCapacity } from '@/hooks/useSubscriptionCapacity';
-import { codexLimitBucketKey, GENERIC_BUCKET_KEYS } from '@cindy/maker-shared/codex-usage-buckets';
+import { codexLimitBucketKey, codexScopedQuotaGroupKey } from '@cindy/maker-shared/codex-usage-buckets';
 import { UsageCostDetails } from './UsageCostDetails';
 import { useChatDisplaySnapshot } from '@/components/chat/ChatDisplaySnapshotContext';
 import {
@@ -164,6 +164,7 @@ import {
   strongerQuotaLevel,
   type QuotaLevel,
 } from '@cindy/maker-shared/quota-level';
+import { computeWeightedQuotaPool, quotaPoolWindowsFromCodexBucket, type WeightedQuotaPoolResult } from '@cindy/maker-shared/quota-pool-math';
 import { QUOTA_TEXT_COLOR_CLASSES } from './QuotaBar';
 import { MixedBalanceHeader, mixedBalanceSections, mixedBalanceSegments } from './MixedBalanceCard';
 import type { RouteBalance } from '@/features/model-groups/relationGraph';
@@ -1266,6 +1267,7 @@ export function TodaySpendChip({
             : modelId,
         )
       : localAccountUsage;
+  const codexQuotaGroupKey = usesCodexQuotaForm ? codexScopedQuotaGroupKey([codexLimitBucketKey(accountUsage)]) : null;
   // 重置次数属于默认账号；任务用的是账号池里的其他账号时不显示。
   const {
     snapshot: codexRateLimits,
@@ -1796,7 +1798,11 @@ export function TodaySpendChip({
 
   // 窗口 reset 时点列表以值签名 memo —— chipWindows 数组身份每次渲染都变
   // (含滚动动画的每一帧), 直接进 tick effect 依赖会让定时器反复重建。
-  const resetsAtSignature = chipWindows.map((window) => window.resetsAtMs ?? 'na').join(',');
+  const mixedRecoveryAtMs = mixed?.pool?.recovery.nextWave?.atMs ?? null;
+  const resetsAtSignature = [
+    ...chipWindows.map((window) => window.resetsAtMs ?? 'na'),
+    ...(mixedRecoveryAtMs !== null ? [mixedRecoveryAtMs] : []),
+  ].join(',');
   const chipResetsAtMsList = React.useMemo(
     () =>
       resetsAtSignature === ''
@@ -1806,7 +1812,7 @@ export function TodaySpendChip({
   );
 
   React.useEffect(() => {
-    // 订阅形态 (codex-oauth / cc+chatgpt bridge / claude 订阅 / 智谱 Coding Plan) 的
+    // 订阅形态 (codex-oauth / cc+chatgpt bridge / claude 订阅 / 智谱 Coding Plan) 及多账号恢复预报的
     // reset 倒计时文案需要随时间走动: 常态分钟级 tick 足够; 任一窗口进入最后一分钟切秒级
     // tick, 让「59秒 → 1秒」逐秒跳动。setTimeout 链每次 tick 后按最新窗口重估下一次延迟。
     if (
@@ -1817,6 +1823,7 @@ export function TodaySpendChip({
       && !usesMimoTokenPlanForm
       && !usesKimiCodingForm
       && !quotaPopoverOpen
+      && mixedRecoveryAtMs === null
     ) {
       return undefined;
     }
@@ -1833,6 +1840,7 @@ export function TodaySpendChip({
     usesMimoTokenPlanForm,
     usesKimiCodingForm,
     quotaPopoverOpen,
+    mixedRecoveryAtMs,
     windowLabelNowMs,
     chipResetsAtMsList,
   ]);
@@ -2043,7 +2051,7 @@ export function TodaySpendChip({
             : identityProvider?.subscriptionAccount?.identity;
       }
       if (!isAnyRemoteSession && !mixed && !usesDeepSeekAccountForm && localSubscriptionCapacity.length > 0
-        && (!usesCodexQuotaForm || GENERIC_BUCKET_KEYS.has(codexLimitBucketKey(accountUsage)))) {
+        && !codexQuotaGroupKey) {
         account = attachCapacityNotesToCard(
           account,
           localSubscriptionCapacity,
@@ -2138,10 +2146,52 @@ export function TodaySpendChip({
   if (mixed) {
     // 路由或有几个账号的供应商：指示器只写这条路由一共剩多少和任务价值，单个账号的窗口、限流与「快用完」不写在外面
     // (由路由去换)。悬停卡片最上面是路由的数，下面仍是正在用的这个账号和它各窗口的余额(MixedBalanceCard.tsx)。
-    labelNode = renderSegmentedLabel([...mixedBalanceSegments(mixed, t), ...(sessionSegment ? [sessionSegment] : [])]);
+    labelNode = renderSegmentedLabel([...mixedBalanceSegments(mixed, t, windowLabelNowMs), ...(sessionSegment ? [sessionSegment] : [])]);
     account = account.windows.length > 0 || account.identity
       ? { ...account, title: t('modelGroups.balance.current') }
       : { windows: [] };
+  }
+
+  let singleAccountPool: WeightedQuotaPoolResult | null = null;
+  if (!mixed && account.windows.length > 0) {
+    const claudePoolUsage = isClaudeSubscription && claudeSubscriptionUsage ? { claude: claudeSubscriptionUsage } : undefined;
+    const poolWindows = usesCodexQuotaForm ? quotaPoolWindowsFromCodexBucket(accountUsage, windowLabelNowMs)
+      : claudePoolUsage ? undefined : account.windows.flatMap((row) => {
+      const windowMinutes = row.capacityWindow?.windowMinutes ?? row.paceWindowMinutes;
+      if (typeof windowMinutes !== 'number' || !Number.isFinite(windowMinutes) || windowMinutes <= 0) return [];
+      return [{
+        label: row.title,
+        remainingPercent: Math.max(0, Math.min(100, 100 - row.window.utilization)),
+        windowMinutes,
+        resetsAtMs:
+          typeof row.window.resetsAt === 'number' && Number.isFinite(row.window.resetsAt) && row.window.resetsAt > 0
+            ? row.window.resetsAt * 1000
+            : null,
+      }];
+    });
+    if (poolWindows?.length || claudePoolUsage) {
+      const computed = computeWeightedQuotaPool(
+        [
+          {
+            id: account.identity ?? capacityProviderId ?? 'current',
+            name: account.identity ?? account.title ?? 'current',
+            family: capacityProviderId ?? null,
+            capacity: localSubscriptionCapacity ?? undefined,
+            quotaGroupKey: codexQuotaGroupKey,
+            windows: poolWindows,
+            usage: claudePoolUsage,
+            model: modelId ? { id: modelId } : undefined,
+          },
+        ],
+        windowLabelNowMs,
+      );
+      if (
+        computed.shortThrottled
+        || (computed.usableNowPercent !== null && computed.usableNowPercent <= 50 && computed.recovery.waves.length > 0)
+      ) {
+        singleAccountPool = computed;
+      }
+    }
   }
 
   if (
@@ -2287,6 +2337,7 @@ export function TodaySpendChip({
           <QuotaHoverCard
             header={mixed ? <MixedBalanceHeader balance={mixed} t={t} nowMs={windowLabelNowMs} /> : undefined}
             sections={mixed ? mixedBalanceSections(mixed, t) : undefined}
+            pool={singleAccountPool}
             account={codexQuotaReadFailed || remoteCodexRefresh.failed ? {
               ...account,
               refreshFailure: liveRemoteCodex
