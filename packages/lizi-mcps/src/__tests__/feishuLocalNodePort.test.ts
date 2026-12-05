@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createNodeFeishuLocalPort } from '../feishu-local/nodePort.js';
-import type { FeishuLocalNodeLauncherChild } from '../feishu-local/nodePort.js';
+import type { FeishuLocalNodeLauncherChild, NodeFeishuLocalPortOptions } from '../feishu-local/nodePort.js';
 
 const MAX_OUTPUT_BYTES = 1024 * 1024;
 const roots: string[] = [];
@@ -45,6 +45,7 @@ async function createPort(options: {
   managedBinaryPath?: string | null;
   additionalBinaryPaths?: string[];
   nodeLauncher?: NodeLauncher;
+  resolveManagedImage?: NodeFeishuLocalPortOptions['resolveManagedImage'];
 }) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-feishu-local-node-port-'));
   roots.push(root);
@@ -87,7 +88,7 @@ async function createPort(options: {
     ...(options.managedBinaryPath === null ? {} : { managedBinaryPath: options.managedBinaryPath ?? binary }),
     ...(options.additionalBinaryPaths ? { additionalBinaryPaths: options.additionalBinaryPaths } : {}),
     ...(options.nodeLauncher ? { nodeLauncher: options.nodeLauncher } : {}),
-    resolveManagedImage: async () => null,
+    resolveManagedImage: options.resolveManagedImage ?? (async () => null),
     spawnFn: options.spawnFn as never,
   });
   return {
@@ -534,6 +535,81 @@ describe('Feishu local CLI Node port', () => {
       expect(result.reasonCode).toBe('SETUP_REQUIRED');
       expect(credentials.writes).toEqual([]);
       expect(credentials.value).toBe(archive('fixture-owner-b'));
+    });
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：从真实共享 Node 端口发起 CLI 与 resolveImage，检查 Windows 大小写混写的 LARKSUITE_CLI_* 覆盖不会进入子进程；并让 owner 在 fs.copyFile 的显式 gate 上切换，验证临时过户目录在失败返回前被清理。
+  // - Bug／规则依据：Windows env key 大小写不敏感；owner 绑定变化时迟到的私有图片不得留在 profileDir。Codex P1/P2（PR #11697 discussion_r4811701456 / r4811701462）。
+  // - 现有覆盖缺口：既有 env 测试只覆盖精确大写前缀；既有 owner 测试只覆盖凭证/CLI，不覆盖临时图片文件的生命周期。
+  // - 最小失败输入：win32 + `larksuite_cli_home` / `Larksuite_Cli_Profile`；或 owner 在 copyFile 期间切换。
+  // - tier：unit（进程内 env、fs.copyFile 与 owner binding 桩，显式 Promise gate，不启动真实 CLI）。
+  // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalNodePort.test.ts，<1s。
+  describe('owner-scoped environment and image lifecycle', () => {
+    it('strips LARKSUITE_CLI overrides case-insensitively on Windows', async () => {
+      vi.stubEnv('larksuite_cli_home', 'parent-lower');
+      vi.stubEnv('Larksuite_Cli_Profile', 'parent-mixed');
+      vi.stubEnv('LARKSUITE_CLI_HOME', 'parent-upper');
+      const spawnFn = fakeSpawn((_argv, _env, child) => {
+        setImmediate(() => child.emit('close', 0));
+      });
+      const { port } = await createPort({ spawnFn, initial: null, platform: 'win32' });
+      await port.runCli({ argv: ['--version'], withCredential: false });
+      expect(spawnFn).toHaveBeenCalledTimes(1);
+      const env = spawnFn.mock.calls[0][2].env as Record<string, string | undefined>;
+      expect(env).not.toHaveProperty('larksuite_cli_home');
+      expect(env).not.toHaveProperty('Larksuite_Cli_Profile');
+      expect(env).not.toHaveProperty('LARKSUITE_CLI_HOME');
+    });
+
+    it('preserves case-sensitive POSIX env keys outside the exact CLI prefix', async () => {
+      vi.stubEnv('larksuite_cli_home', 'posix-fixture');
+      const spawnFn = fakeSpawn((_argv, _env, child) => {
+        setImmediate(() => child.emit('close', 0));
+      });
+      const { port } = await createPort({ spawnFn, initial: null, platform: 'linux' });
+      await port.runCli({ argv: ['--version'], withCredential: false });
+      const env = spawnFn.mock.calls[0][2].env as Record<string, string | undefined>;
+      expect(env.larksuite_cli_home).toBe('posix-fixture');
+    });
+
+    it('removes temporary image bytes when owner validation fails after copy', async () => {
+      let markCopyStarted!: () => void;
+      let releaseCopy!: () => void;
+      const copyStarted = new Promise<void>(resolve => { markCopyStarted = resolve; });
+      const copyGate = new Promise<void>(resolve => { releaseCopy = resolve; });
+      const originalCopyFile = fs.copyFile.bind(fs);
+      const copySpy = vi.spyOn(fs, 'copyFile').mockImplementation(async (src, dest, mode) => {
+        markCopyStarted();
+        await copyGate;
+        return originalCopyFile(src, dest, mode);
+      });
+      let fixtureImage = '';
+      const { port, root } = await createPort({
+        spawnFn: fakeSpawn(() => {}),
+        initial: null,
+        resolveManagedImage: async () => ({ absPath: fixtureImage, mimeType: 'image/png' }),
+      });
+      fixtureImage = path.join(root, 'fixture.png');
+      await fs.writeFile(fixtureImage, 'fixture-image-bytes');
+      let owner = 'owner-a';
+      const operation = {
+        ownerKey: owner,
+        assertCurrent: () => {
+          if (owner !== 'owner-a') throw new Error('OWNER_SCOPE_CHANGED');
+        },
+      };
+      try {
+        const running = port.resolveImage('cindy-media://blobs/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.png', operation);
+        await copyStarted;
+        owner = 'owner-b';
+        releaseCopy();
+        await expect(running).rejects.toThrow();
+        const tempDirs = (await fs.readdir(root)).filter(name => name.startsWith('feishu-local-image-'));
+        expect(tempDirs).toHaveLength(0);
+      } finally {
+        copySpy.mockRestore();
+      }
     });
   });
 });

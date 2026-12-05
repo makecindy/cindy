@@ -55,8 +55,10 @@ export async function assertManagedImageGrant(
   const active = deps ?? defaultDeps();
   assertOwner(binding);
   if (!resolved.blobHash) {
+    // Session-image and resize-cache paths have no owner ledger entry.
+    // Only content-addressed blob refs can prove the initiating owner's grant.
     assertOwner(binding);
-    return;
+    throw new Error('MEDIA_NOT_GRANTED');
   }
   const hash = resolved.blobHash;
   const origin = await active.chatAttachmentOrigin(hash, active.db);

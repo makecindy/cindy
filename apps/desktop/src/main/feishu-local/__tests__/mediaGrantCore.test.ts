@@ -30,6 +30,11 @@ describe('Feishu Local CLI managed image grant', () => {
     await expect(assertManagedImageGrant({ blobHash }, undefined, deps())).rejects.toThrow('MEDIA_OWNER_BINDING_REQUIRED');
   });
 
+  it('rejects cached-image references without owner-bound blob provenance', async () => {
+    const binding = { ownerKey: 'owner-b', assertCurrent: () => {} };
+    await expect(assertManagedImageGrant({}, binding, deps())).rejects.toThrow('MEDIA_NOT_GRANTED');
+  });
+
   it('accepts chat-provenance blobs and explicit owner ledger grants', async () => {
     const binding = { ownerKey: 'owner-a', assertCurrent: () => {} };
     await expect(assertManagedImageGrant({ blobHash }, binding, deps({

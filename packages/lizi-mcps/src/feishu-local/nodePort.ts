@@ -163,8 +163,14 @@ function configDir(home: string, platform: string): string {
 
 function baseEnv(home: string, platform: string): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = {};
+  const windows = platform === 'win32';
   for (const [key, value] of Object.entries(process.env)) {
-    if (!key.startsWith('LARKSUITE_CLI_')) env[key] = value;
+    // Windows environment keys are case-insensitive; mixed-case terminal
+    // overrides must not survive into the owner-scoped CLI environment.
+    const cliOverride = windows
+      ? key.toUpperCase().startsWith('LARKSUITE_CLI_')
+      : key.startsWith('LARKSUITE_CLI_');
+    if (!cliOverride) env[key] = value;
   }
   env.HOME = home;
   env.XDG_CONFIG_HOME = path.join(home, '.config');
@@ -635,15 +641,21 @@ export function createNodeFeishuLocalPort(options: NodeFeishuLocalPortOptions): 
       assertOperation(operation);
       if (!resolved || !resolved.mimeType.startsWith('image/')) throw new Error('managed image reference rejected');
       const tempDir = await fs.mkdtemp(path.join(options.profileDir, 'feishu-local-image-'));
-      const basename = path.basename(resolved.absPath).replace(/[^A-Za-z0-9._-]/g, '_');
-      const relativePath = basename || 'image.png';
-      await fs.copyFile(resolved.absPath, path.join(tempDir, relativePath));
-      assertOperation(operation);
-      return {
-        cwd: tempDir,
-        relativePath,
-        async cleanup() { await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {}); },
-      };
+      try {
+        assertOperation(operation);
+        const basename = path.basename(resolved.absPath).replace(/[^A-Za-z0-9._-]/g, '_');
+        const relativePath = basename || 'image.png';
+        await fs.copyFile(resolved.absPath, path.join(tempDir, relativePath));
+        assertOperation(operation);
+        return {
+          cwd: tempDir,
+          relativePath,
+          async cleanup() { await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {}); },
+        };
+      } catch (error) {
+        await fs.rm(tempDir, { recursive: true, force: true }).catch(() => {});
+        throw error;
+      }
     },
 
     async requestSetup(input: FeishuLocalSetupInput) {
