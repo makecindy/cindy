@@ -55,6 +55,13 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
   return {
     'skillhub:uninstall': ([input], ctx) => service.uninstall(ctx, input as NativeUninstallInput),
     'skillhub:retry-uninstall-cleanup': ([token], ctx) => service.retryUninstall(ctx, token as string),
+    'skillhub:rename-local': ([input], ctx) => service.renameSkill(ctx, input as Parameters<typeof service.renameSkill>[1]),
+    'skillhub:write-file': ([input], ctx) => service.writeFile(ctx, input as Parameters<typeof service.writeFile>[1]),
+    'skillhub:sync': read((input: Parameters<SkillhubMarketService['sync']>[0], ctx) =>
+      service.syncMarket(ctx, () => market(ctx).sync(input, { signal: ctx.signal }))),
+    'skillhub:reconcile-mine-registry': ([input], ctx) => service.reconcileRegistry(ctx, (input as {
+      items: Parameters<typeof service.reconcileRegistry>[1];
+    }).items),
     'skillhub:compare-published': async ([input], ctx) => {
       const { absolutePath, skillId, includeDiff } = input as SkillhubPublishComparisonParams;
       const before = await service.requireSkill(ctx, absolutePath, skillId);
@@ -219,6 +226,19 @@ export const SKILLHUB_RESULT_FIELDS: import('./index.js').HostIpcResultFields = 
     'result.sources[]': {'kind': 'required', 'scope': 'required', 'projectRoot': 'optional', 'path': 'required', 'status': 'required'},
     'result.sources[].status': {'state': 'required', 'count': 'optional', 'message': 'optional'},
     'result.pendingCleanups[]': {'token': 'required', 'name': 'required'},
+  },
+  'skillhub:reconcile-mine-registry': {
+    'result': {'success': 'required', 'added': 'required', 'flipped': 'required', 'failures': 'required'},
+    'result.failures[]': {'name': 'required', 'error': 'required'},
+  },
+  'skillhub:rename-local': {
+    'result': {'success': 'required', 'error': 'optional', 'newAbsolutePath': 'optional'},
+  },
+  'skillhub:sync': {
+    'result': {'success': 'required', 'error': 'optional', 'results': 'optional', 'availableUninstalledCount': 'optional'},
+  },
+  'skillhub:write-file': {
+    'result': {'success': 'required', 'error': 'optional'},
   },
   'skillhub:set-enabled': {
     'result': {'cindyEnabled': 'required'},

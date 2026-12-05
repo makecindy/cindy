@@ -18,7 +18,8 @@ import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
-import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
+import { SKILLHUB_LOCAL_STATE_CHANGED } from '@cindy/maker-shared/host-channel-contract';
+import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_MANIFEST_PATH, HOST_IPC_PATH_PREFIX, hostIpcPath, isHostGhostMirrorPush } from '@cindy/maker-shared/host-ipc-registry';
 
 const JSON_HEADERS = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
 const HOST_PROMPT_BUFFER_BYTES = 1024 * 1024;
@@ -349,7 +350,9 @@ export function createHostServer(input) {
         if (!isWebAuthorized(request, deps)) {
           send(response, 401, { error: 'unauthorized' }); return;
         }
-        const body = await readJson(request);
+        // A 1 MiB Skill body can expand to six times its size in JSON escapes.
+        const skillEdit = url.pathname === hostIpcPath('skillhub:write-file') && isTrustedNativeClient();
+        const body = await readJson(request, skillEdit ? 6 * (1024 * 1024 + 32768) + 4096 : undefined);
         if (url.pathname === '/api/auth/logout') {
           const result = await logout();
           send(response, 200, result, { 'set-cookie': 'cindy_host_web=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' });
@@ -409,8 +412,11 @@ export function createHostServer(input) {
         const native = isTrustedNativeClient();
         const writeEvent = event => {
           // Preserve the shared cursor sequence without disclosing a private channel or payload.
+          // SkillHub local-state pushes stay visible to web clients but never carry the owner stamp.
           const visible = !native && event.type === 'plugin_push' && isHostGhostMirrorPush(event.channel)
-            ? { type: 'host_event_hidden', seq: event.seq } : event;
+            ? { type: 'host_event_hidden', seq: event.seq }
+            : !native && event.type === 'plugin_push' && event.channel === SKILLHUB_LOCAL_STATE_CHANGED
+              ? { ...event, ownerStamp: undefined } : event;
           const idLine = event.seq != null ? `id: ${event.seq}\n` : '';
           response.write(`${idLine}data: ${JSON.stringify(visible)}\n\n`);
         };

@@ -403,6 +403,24 @@ describe('application-owned session lifecycle', () => {
     } finally { await maker.shutdown(); }
     expect(handle.close).toHaveBeenCalledOnce();
   });
+  it('does not start an agent on another computer when preparation sets hard read-only access', async () => {
+    const startDeviceAgentSession = vi.fn(async () => createHandle({ id: 'must-not-launch' }));
+    const maker = new Maker({
+      agents: {},
+      storage: createStorage(),
+      logger: createLogger(),
+      startDeviceAgentSession,
+      lifecycleHooks: { prepareStartOptions: (_, opts) => { opts.readOnlyTools = true; } },
+    });
+    try {
+      await expect(maker.createSession({
+        id: 'group-readonly', agentKind: 'codex', model: 'm', workingDir: '/repo', agentDeviceId: 'device-one',
+      })).rejects.toThrow('Read-only project access requires a supported local engine');
+      expect(startDeviceAgentSession).not.toHaveBeenCalled();
+    } finally {
+      await maker.shutdown();
+    }
+  });
   it('routes an application session to its selected device without requiring a local engine', async () => {
     const storage = createStorage(), handle = createHandle({ id: 'remote-native' });
     const startDeviceAgentSession = vi.fn(async () => handle);

@@ -54,6 +54,13 @@ const marketSkill = object({
 });
 const contents = result({ content: optional(text) });
 const usage = object({ name, mdPath: optional(absolutePath) });
+// Desktop sends the raw renderer shape: a slug may be a string or an object with catalogScope.
+// Its market service normalizes the list and chunks upstream calls (100 each), so the wire has no
+// per-array cap; the Host request body limit bounds how many refs one call can carry.
+const syncRef = { type: 'oneOf', variants: [
+  object({ slug: bounded(128), catalogScope: optional(catalogScope) }),
+  bounded(128),
+] } as const;
 const read = { contractVersion: 1, audience: ['local'], access: 'read', sender: 'trusted-app-renderer' } as const;
 
 /** Native windows use the generic route. The browser shim does not expose these channels. */
@@ -95,15 +102,25 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
   { ...read, channel: 'skillhub:read-raw', params: [object({ filePath: absolutePath })], result: contents },
   { ...read, channel: 'skillhub:read-sibling-file', params: [object({ filePath: absolutePath })], result: contents },
   { ...read, channel: 'skillhub:read-skill', params: [object({ mdPath: absolutePath })], result: contents },
+  { ...read, channel: 'skillhub:reconcile-mine-registry', access: 'write', params: [object({ items: array(object({
+    name, absolutePath, version: { type: 'string', maxLength: 128 }, authorId: bounded(512), folderHash: optional(bounded(256)),
+  }), 2500) })], result: object({ success: boolean, added: number, flipped: number,
+    failures: array(object({ name: text, error: text })) }) },
   { ...read, channel: 'skillhub:registry:get-by-name', params: [object({ name })], result: result({
     manifest: optional(nullable(object({ schemaVersion: number, skillName: text, installs: { type: 'record', values: install } }))),
   }) },
+  { ...read, channel: 'skillhub:rename-local', access: 'write', params: [object({ absolutePath, newName: name })],
+    result: result({ newAbsolutePath: optional(absolutePath) }) },
   { ...read, channel: 'skillhub:retry-uninstall-cleanup', access: 'write', params: [bounded(64)],
     result: object({ complete: boolean, source: optional(text) }) },
   { ...read, channel: 'skillhub:scan', params: [optional(object({ projects: optional(array(object({ projectRoot: absolutePath, hash: bounded(512) }), 500)) }))],
     result: result({ skills: optional(array(skill)), sources: optional(array(source)),
       pendingCleanups: optional(array(object({ token: text, name: text }))), learnSkillEnabled: optional(boolean) }) },
   { ...read, channel: 'skillhub:set-enabled', access: 'write', params: [object({ ...entity, enabled: boolean })], result: object({ cindyEnabled: boolean }) },
+  { ...read, channel: 'skillhub:sync', params: [optional(object({
+    skills: optional({ type: 'array', items: syncRef }),
+    slugs: optional({ type: 'array', items: bounded(128) }),
+  }))], result: result({ results: optional(array(json)), availableUninstalledCount: optional(number) }) },
   { ...read, channel: 'skillhub:uninstall', access: 'write', params: [{ type: 'oneOf', variants: [
     object({ phase: choice('prepare'), ...entity, identity: bounded(512) }),
     object({ phase: choice('claim', 'begin'), token: bounded(64), identity: bounded(512), nonce: bounded(64) }),
@@ -112,4 +129,6 @@ export const SKILLHUB_IPC: readonly HostIpcEntry[] = [
     parentIdentity: optional(text), stageIdentity: optional(text), expiresAt: optional(number), cleanupToken: optional(text) }) },
   { ...read, channel: 'skillhub:validate-frontmatter', params: [object({ content: { type: 'string', maxLength: 1_048_576 }, kind: choice('skill', 'command', 'agent', 'sibling') })],
     result: result({ issues: optional(array(object({ field: text, message: text }))) }) },
+  { ...read, channel: 'skillhub:write-file', access: 'write', params: [object({ filePath: absolutePath, content: { type: 'string', maxLength: 1_048_576 } })],
+    result: result({}) },
 ];

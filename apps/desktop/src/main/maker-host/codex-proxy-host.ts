@@ -4172,7 +4172,7 @@ function resolveCodexCustomProviderRoutingDecision(
 
 function createTransformRequestChain(
   frozenAuthInjection?: CodexProxyAuthInjection,
-  execAdapter = createCodexResponsesCompatibilityAdapter(),
+  execAdapter = createCodexResponsesCompatibilityAdapter({ logger: log }),
   pricing: XaiRequestPricing = new Map(),
   /** 是否是供应商分享受邀者的 proxy，沿用分享来源隔离与请求转换规则。 */
   guest = false,
@@ -4391,7 +4391,7 @@ async function createCodexProxyHandle(
   guestProviderId?: string,
   guestSessionId?: string,
 ): Promise<ProxyHandle> {
-  const execAdapter = createCodexResponsesCompatibilityAdapter();
+  const execAdapter = createCodexResponsesCompatibilityAdapter({ logger: log });
   let alive = true;
   let proxyHandle: ProxyHandle | null = null;
   let guestWsFallbackToHttp = false;
