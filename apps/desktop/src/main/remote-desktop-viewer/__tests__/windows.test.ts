@@ -7,6 +7,7 @@ const fixture = vi.hoisted(() => ({
   calls: [] as any[],
   owner: 'a:1',
   debug: vi.fn(),
+  loadIce: vi.fn(async (_peerDeviceId?: string) => ({ kind: 'stun' as const })),
   canUseDeviceLink: true,
   persistedMode: 'cloud',
   /** The viewer's 「断开后保护这台电脑」 choice. */
@@ -58,7 +59,9 @@ vi.mock('../../device-link/index', () => ({
     return { ok: true, result: { lease: 'lease-' + args[0] } };
   }),
 }));
-vi.mock('../../remote-desktop/iceConfig', () => ({ loadDesktopVideoIceConfig: async () => ({ kind: 'stun' }) }));
+vi.mock('../../remote-desktop/iceConfig', () => ({
+  loadDesktopVideoIceConfig: (peerDeviceId?: string) => fixture.loadIce(peerDeviceId),
+}));
 vi.mock('../../security/trustedAppRenderer', () => ({
   assertTrustedAppRendererEvent: () => {},
   isTrustedTopLevelCindyRendererEvent: (event: any) => event.senderFrame === event.sender.mainFrame,
@@ -134,6 +137,7 @@ afterEach(() => {
   fixture.lockOnExit = false;
   fixture.persistedMode = 'cloud';
   fixture.debug.mockClear();
+  fixture.loadIce.mockClear();
   vi.restoreAllMocks();
 });
 const event = (win: any) => ({ sender: win.webContents, senderFrame: win.webContents.mainFrame });
@@ -771,4 +775,49 @@ it('reuses the same window when switching a handoff view to another handoff or w
   releaseStop();
   await expect(nextStart).resolves.toEqual({ lease: 'lease-a' });
   expect(fixture.calls.filter((c) => c[2][0].op === 'start')).toHaveLength(3);
+});
+
+// Unit (§3.2): REMOTE_VIEWER.ICE with direct=true registers beginMedia and authorizes offers
+// without fetching TURN config from the server, while rejecting non-boolean direct flags.
+it('registers direct media attempts via REMOTE_VIEWER.ICE without loading TURN config', async () => {
+  const sender: any = { id: 100 };
+  manager = new RemoteDesktopViewerWindows((value) => value === sender);
+  manager.register();
+  manager.open(sender, { deviceId: 'a', name: 'Studio' });
+  const win = fixture.windows[0];
+  call(REMOTE_VIEWER.READY, win);
+  call(REMOTE_VIEWER.PRESENTED, win);
+  const { generation } = call(REMOTE_VIEWER.STATE, win);
+  await call(REMOTE_VIEWER.REQUEST, win, generation, { op: 'start', displayId: 'screen' });
+
+  await expect(call(REMOTE_VIEWER.ICE, win, generation, '1', 'yes')).rejects.toThrow(
+    'Invalid direct flag',
+  );
+  await expect(call(REMOTE_VIEWER.ICE, win, generation, '1')).resolves.toEqual({ kind: 'stun' });
+  expect(fixture.loadIce).toHaveBeenCalledTimes(1);
+
+  fixture.loadIce.mockClear();
+  await expect(call(REMOTE_VIEWER.ICE, win, generation, '2', true)).resolves.toEqual({
+    kind: 'stun',
+  });
+  expect(fixture.loadIce).not.toHaveBeenCalled();
+
+  await expect(
+    call(
+      REMOTE_VIEWER.REQUEST,
+      win,
+      generation,
+      { op: 'offer', lease: 'lease-a', sdp: 'old' },
+      '1',
+    ),
+  ).rejects.toThrow('DESKTOP_VIDEO_STOPPED');
+  await expect(
+    call(
+      REMOTE_VIEWER.REQUEST,
+      win,
+      generation,
+      { op: 'offer', lease: 'lease-a', sdp: 'direct-offer', iceRoute: 'direct' },
+      '2',
+    ),
+  ).resolves.toBeDefined();
 });

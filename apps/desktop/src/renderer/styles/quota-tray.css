@@ -138,6 +138,9 @@ kbd { font: inherit; opacity: .45; }
 .device-row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; }
 .device-row[data-online=false] { opacity: .6; }
 .device-icon { display: grid; place-items: center; width: 30px; height: 30px; flex: none; border-radius: 50%; background: var(--ink5); color: var(--ink2); }
+/* Same size as the app's device tiles: a 16px glyph, or the user's picture with 25% corners. */
+.device-icon > .logo { width: 16px; height: 16px; }
+.device-image { width: 16px; height: 16px; border-radius: 25%; object-fit: cover; }
 .device-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
 .device-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .device-name strong { font-size: 12.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

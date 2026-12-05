@@ -5,7 +5,7 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
-  - "docs/product-rules/goal-mode.md"
+  - "apps/desktop/src/main/goal-host/controller.ts"
   - "docs/faq.md"
 verified: 2026-12-02
 verifiedRevision: 7a8d18b075a118e4c82581007b34f2eb9711ef92

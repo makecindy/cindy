@@ -63,7 +63,9 @@
     "all": "Todos",
     "allHint": "Apenas pessoas",
     "label": "Mencionar um amigo",
-    "avatarHint": "Menciona este amigo no fim do rascunho.",
+    "memberAction": "@ {{name}}",
+    "copyName": "Copiar nome",
+    "avatarHint": "Abre o menu do membro. Toque e segure para mencioná-lo.",
     "allBots": "Todos os amigos",
     "groupBuddyTag": "Amigo do grupo",
     "allBotsHint": "Apenas amigos"
