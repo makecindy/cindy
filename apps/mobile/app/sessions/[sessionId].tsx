@@ -230,8 +230,9 @@ import {
   discardPendingSideChat,
   readPendingSideChatIds,
   readPendingSideChats,
+  readSideChatCreationSession,
   removePendingSideChatId,
-  runSideChatCreation,
+  retrySideChatCreation,
   sideChatErrorKey,
   startSideChatCreation,
   subscribePendingSideChats,
@@ -11645,8 +11646,16 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     const targetIdentity = sessionSubscriptionIdentity;
     const { rpcDeviceId, shardId } = resolveSessionWriteDevices(row.id, row, deviceId)
       ?? { rpcDeviceId: deviceId, shardId: deviceId };
+    const deferCommit = options?.deferCommit;
     sideChatClosingIdsRef.current.add(row.id);
     if (isClosingCurrent) setSideChatClosing(true);
+    const finishClosing = () => {
+      sideChatClosingIdsRef.current.delete(row.id);
+      if (isClosingCurrent && sessionSubscriptionIdentityRef.current === targetIdentity) {
+        setSideChatClosing(false);
+      }
+    };
+    let commitDeferred = false;
     let confirmedNotified = false;
     const notifyConfirmed = () => {
       if (confirmedNotified) return;
@@ -11659,6 +11668,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         parentId,
         shardId,
         maker,
+        readLocalSession: (targetId) => readSideChatCreationSession(targetId, [deviceId, shardId]),
         invokePatchMeta: (targetId, patch) => invoke<RemoteSession>(
           rpcDeviceId,
           'local-db:sessions:patch-meta',
@@ -11666,7 +11676,12 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ),
         confirm: (kind) => confirmSideChatClose(kind, notifyConfirmed),
         isCurrent,
-        deferCommit: options?.deferCommit,
+        deferCommit: deferCommit && ((commit) => {
+          deferCommit(() => {
+            try { commit(); } finally { finishClosing(); }
+          });
+          commitDeferred = true;
+        }),
         cancelOutbox: async (targetId, targetShardId) => {
           await cancelSideChatOutboxRecords(targetId, deviceId);
           if (targetShardId !== deviceId) {
@@ -11674,10 +11689,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           }
         },
         discardPending: async (child, targetShardId, discardOpts) => {
-          await discardPendingSideChat(child, deviceId, discardOpts);
-          if (targetShardId !== deviceId) {
-            await discardPendingSideChat(child, targetShardId, { applyStoreRemoval: false });
-          }
+          await Promise.all((targetShardId === deviceId ? [deviceId] : [deviceId, targetShardId])
+            .map((targetDeviceId) => discardPendingSideChat(child, targetDeviceId, discardOpts)));
         },
         removePendingId: async (targetShardId, targetParentId, targetChildId) => {
           await removePendingSideChatId(deviceId, targetParentId, targetChildId);
@@ -11692,42 +11705,31 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         applyClosedStatus: (targetShardId, targetSessionId, status) => {
           const stillOnTarget = isClosingCurrent
             && sessionSubscriptionIdentityRef.current === targetIdentity;
-          if (!stillOnTarget) {
-            remoteSessionStore.applySessionPatch(targetShardId, targetSessionId, { status });
-            return;
-          }
-          const advance = prepareSessionRemovalAdvance?.({
+          const advance = stillOnTarget ? prepareSessionRemovalAdvance({
             sessionId: targetSessionId,
             deviceId,
             source: row.source,
-          }, { includeArchived: row.status === 'archived', onNoNext: goBackToHome });
+          }, {
+            returnToParent: () => router.dismissTo({
+              pathname: '/sessions/[sessionId]',
+              params: { sessionId: parentId, deviceId, deviceName },
+            }),
+          }) : null;
           remoteSessionStore.applySessionPatch(targetShardId, targetSessionId, { status });
-          if (advance) {
-            if (parentId) {
-              openCollabSession(parentId);
-              advance.cancel();
-            } else {
-              advance.commit();
-            }
-          } else if (row.source !== 'side-chat' || targetShardId !== deviceId) {
-            goBackToHome();
-          }
+          advance?.commit();
         },
       });
     } finally {
-      sideChatClosingIdsRef.current.delete(row.id);
-      if (isClosingCurrent && sessionSubscriptionIdentityRef.current === targetIdentity) {
-        setSideChatClosing(false);
-      }
+      if (!commitDeferred) finishClosing();
     }
   }, [
     confirmSideChatClose,
     deviceId,
-    goBackToHome,
+    deviceName,
     invoke,
     maker,
-    openCollabSession,
     prepareSessionRemovalAdvance,
+    router,
     sessionId,
     sessionSubscriptionIdentity,
   ]);
@@ -13483,8 +13485,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
               {sideChatPending && currentSession?.sideChatCreationError && (
                 <ErrorNotice message={t(currentSession.sideChatCreationError)} actions={<>
                   <ErrorNoticeAction label={t('session.screen.retry')} onPress={() => {
-                    if (isMobileAuthOwnerCurrent(outboxOwner)) {
-                      void runSideChatCreation(currentSession, { deviceId, deviceName }, maker, { cleanupDiscarded: cleanupDiscardedSideChat });
+                    if (isMobileAuthOwnerCurrent(outboxOwner) && !sideChatClosingIdsRef.current.has(sessionId)) {
+                      void retrySideChatCreation(sessionId, { deviceId, deviceName }, maker, { cleanupDiscarded: cleanupDiscardedSideChat });
                     }
                   }} />
                   {canCloseCurrentSideChat ? (

@@ -9,7 +9,7 @@ import {
   readPendingSideChatIds,
   readPendingSideChats,
   resolveSideChatMenuAction,
-  runSideChatCreation,
+  retrySideChatCreation,
   startSideChatCreation,
   subscribePendingSideChats,
 } from '@/session/sideChatCreation';
@@ -52,7 +52,7 @@ it('opens a writable child before the fork replies, retains the draft and binds 
   }));
   saveComposerDraft(preview.id, '追问');
   await vi.waitFor(() => expect(maker.createSideChat).toHaveBeenCalledExactlyOnceWith(parent.id, preview.id));
-  await runSideChatCreation(preview, device, maker);
+  await retrySideChatCreation(preview.id, device, maker);
   expect(maker.createSideChat).toHaveBeenCalledOnce();
   expect((await readPendingSideChats(parent, device.deviceId, noHostChildren)).map(row => row.id)).toEqual([preview.id]);
   maker.acknowledge(preview.id);
@@ -70,8 +70,9 @@ it('recovers a failed fork after leaving, then retries it without creating a sec
   expect(await readPendingSideChats(parent, 'other-device', noHostChildren)).toEqual([]);
   const [restored] = await readPendingSideChats(parent, device.deviceId, noHostChildren);
   expect(restored).toMatchObject({ id: preview.id, pendingLocalCreation: true, sideChatCreationError: 'session.sideChat.createFailed' });
+  remoteSessionStore.upsertDeviceSession(device.deviceId, device.deviceName, restored);
   const retry = slowFork();
-  const finished = runSideChatCreation(restored, device, retry);
+  const finished = retrySideChatCreation(restored.id, device, retry);
   await vi.waitFor(() => expect(retry.createSideChat).toHaveBeenCalledExactlyOnceWith(parent.id, preview.id));
   retry.acknowledge(preview.id);
   await finished;
@@ -155,6 +156,8 @@ it('discards a failed pending draft offline, clears its draft text, and notifies
     expect(remoteSessionStore.getSessions()).toEqual([]);
     expect(await readPendingSideChatIds(device.deviceId, parent.id, noHostChildren)).toEqual([]);
     expect(await readPendingSideChats(parent, device.deviceId, noHostChildren)).toEqual([]);
+    await retrySideChatCreation(preview.id, device, failed);
+    expect(failed.createSideChat).toHaveBeenCalledOnce();
   } finally {
     unsubscribe();
   }

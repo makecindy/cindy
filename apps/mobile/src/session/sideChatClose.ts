@@ -19,6 +19,7 @@ export interface CloseMobileSideChatParams {
   parentId: string;
   shardId: string;
   maker: Pick<MobileMakerTransport, 'getSession'>;
+  readLocalSession: (sessionId: string) => RemoteSession | undefined;
   invokePatchMeta: (
     sessionId: string,
     patch: Record<string, unknown>,
@@ -70,10 +71,11 @@ export async function closeMobileSideChat(
   params: CloseMobileSideChatParams,
 ): Promise<SideChatCloseOutcome> {
   const {
-    row,
+    row: selection,
     parentId,
     shardId,
     maker,
+    readLocalSession,
     invokePatchMeta,
     confirm,
     isCurrent,
@@ -84,7 +86,9 @@ export async function closeMobileSideChat(
     clearDraft,
     applyClosedStatus,
   } = params;
-  const childId = row.id;
+  const childId = selection.id;
+  let row = selection.pendingLocalCreation ? (readLocalSession(childId) ?? selection) : selection;
+  if (!matchesSideChat(row, childId, parentId)) return 'cancelled';
 
   const commitStoreStatus = (status: 'deleted' | 'archived') => {
     const commit = () => {
@@ -108,11 +112,17 @@ export async function closeMobileSideChat(
 
   if (row.pendingLocalCreation) {
     if (!(await confirm('pending')) || !isCurrent()) return 'cancelled';
-    if (cancelOutbox) await cancelOutbox(childId, shardId).catch(() => {});
-    await discardPending(row, shardId, { applyStoreRemoval: false });
-    if (!isCurrent()) return 'cancelled';
-    commitStoreStatus('deleted');
-    return 'closed';
+    row = readLocalSession(childId) ?? row;
+    if (!matchesSideChat(row, childId, parentId)) return 'cancelled';
+    if (row.pendingLocalCreation) {
+      await discardPending(row, shardId, { applyStoreRemoval: false });
+      if (!isCurrent()) return 'cancelled';
+      if (cancelOutbox) await cancelOutbox(childId, shardId).catch(() => {});
+      if (!isCurrent()) return 'cancelled';
+      clearDraft(childId);
+      commitStoreStatus('deleted');
+      return 'closed';
+    }
   }
 
   const archivePromoted = async (

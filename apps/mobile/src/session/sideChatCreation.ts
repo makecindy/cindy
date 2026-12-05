@@ -89,7 +89,23 @@ export function startSideChatCreation(
   return child;
 }
 
-export async function runSideChatCreation(
+export function readSideChatCreationSession(childId: string, deviceIds: readonly string[]): RemoteSession | undefined {
+  return remoteSessionStore.getSessions().find(row => row.id === childId
+    && deviceIds.some(deviceId => row.deviceLinkDeviceId === deviceId || row.canonicalDeviceId === deviceId));
+}
+
+export async function retrySideChatCreation(
+  childId: string,
+  device: Device,
+  maker: Maker,
+  options?: RunSideChatCreationOptions,
+): Promise<void> {
+  const child = readSideChatCreationSession(childId, [device.deviceId]);
+  if (!child?.sideChatCreationError || child.status !== 'active') return;
+  await runSideChatCreation(child, device, maker, options);
+}
+
+async function runSideChatCreation(
   child: RemoteSession,
   device: Device,
   maker: Maker,
@@ -101,7 +117,7 @@ export async function runSideChatCreation(
   const { deviceId, deviceName } = device;
   const key = storageKey(owner, deviceId, parentId);
   const operation = operationKey(key, owner, child.id);
-  if (running.has(operation)) return;
+  if (running.has(operation) || discarded.has(operation)) return;
   running.add(operation);
   const pending = { ...child, sideChatCreationError: undefined };
   remoteSessionStore.upsertDeviceSession(deviceId, deviceName, pending);
@@ -130,8 +146,7 @@ export async function runSideChatCreation(
   } catch (error) {
     if (!isMobileAuthOwnerCurrent(owner) || discarded.has(operation)) return;
     // The host list may already have confirmed this child while its creation reply was in transit.
-    const mirrored = remoteSessionStore.getSessions().find(row => row.id === child.id
-      && (row.deviceLinkDeviceId === deviceId || row.canonicalDeviceId === deviceId));
+    const mirrored = readSideChatCreationSession(child.id, [deviceId]);
     if (!mirrored || mirrored.pendingLocalCreation) {
       remoteSessionStore.upsertDeviceSession(deviceId, deviceName, { ...pending, sideChatCreationError: sideChatErrorKey(error) });
       return;

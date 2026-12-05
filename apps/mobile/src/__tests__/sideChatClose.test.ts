@@ -39,6 +39,7 @@ function makeParams(
     maker: {
       getSession: vi.fn(async () => row),
     },
+    readLocalSession: vi.fn(() => undefined),
     invokePatchMeta: vi.fn(async () => ({ ...row, status: 'deleted' as const })),
     confirm: vi.fn(async () => true),
     isCurrent: () => true,
@@ -156,14 +157,35 @@ describe('closeMobileSideChat', () => {
 
   it('discards an unconfirmed local draft offline without calling host RPCs', async () => {
     const pending = makeSession({ pendingLocalCreation: true, sideChatCreationError: 'session.sideChat.createFailed' });
-    const params = makeParams({ row: pending });
+    const cancelOutbox = vi.fn(async () => {});
+    const params = makeParams({ row: pending, cancelOutbox });
     await expect(closeMobileSideChat(params)).resolves.toBe('closed');
     expect(params.confirm).toHaveBeenCalledExactlyOnceWith('pending');
     expect(params.maker.getSession).not.toHaveBeenCalled();
     expect(params.invokePatchMeta).not.toHaveBeenCalled();
     expect(params.cancelOutbox).toHaveBeenCalledExactlyOnceWith('child-1', 'device-1');
     expect(params.discardPending).toHaveBeenCalledExactlyOnceWith(pending, 'device-1', { applyStoreRemoval: false });
+    expect(params.discardPending).toHaveBeenCalledBefore(cancelOutbox);
     expect(params.applyClosedStatus).toHaveBeenCalledExactlyOnceWith('device-1', 'child-1', 'deleted');
+  });
+
+  it('asks again before deleting a host child that was created during draft-discard confirmation', async () => {
+    const pending = makeSession({ pendingLocalCreation: true });
+    const ready = makeSession();
+    let local = pending;
+    const params = makeParams({
+      row: pending,
+      readLocalSession: () => local,
+      confirm: vi.fn(async () => { local = ready; return true; }),
+      maker: { getSession: vi.fn(async () => ready) },
+    });
+    await expect(closeMobileSideChat(params)).resolves.toBe('closed');
+    expect(params.confirm).toHaveBeenNthCalledWith(1, 'pending');
+    expect(params.confirm).toHaveBeenNthCalledWith(2, 'unpromoted');
+    expect(params.discardPending).not.toHaveBeenCalled();
+    expect(params.invokePatchMeta).toHaveBeenCalledExactlyOnceWith('child-1', {
+      status: 'deleted', deleteTarget: 'side-chat',
+    });
   });
 
   it('defers store removal until a native sheet finishes dismissing when deferCommit is supplied', async () => {
