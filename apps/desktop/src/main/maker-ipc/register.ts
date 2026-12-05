@@ -197,10 +197,13 @@ import { createTeammateDirectory } from './teammateDirectory.js';
 import { MANAGED_LLAMACPP_PROVIDER_ID, llamaCppModelPreset, llamaCppMaxContextSize } from '../../shared/llamaCpp.js';
 import { getManagedLlamaCppService } from '../local-model-runtime/llamaCppService.js';
 import { ensureManagedLlamaCppProvider } from '../local-model-runtime/managedLlamaCppProvider.js';
+import { phoneDiagnosticRequests, type PhoneDiagnosticSnapshot } from '../phone-diagnostics/service.js';
+import { CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1, isScopedPeer } from '@cindy/device-link';
+import { controllerHasTopic, controllerSupports } from '../device-link/subscriptions.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import { countMachineRunningTasks } from '../machines/directory.js';
 import { configureLocalMachineActivity, readLocalMachineStatus } from '../machines/localStatus.js';
-import { getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
+import { getControllerName, getHostSourceDevice, getLocalDeviceDisplayName, getRemoteLinkCloseEpoch, getSelfDeviceId, isPeerLocallyOffline, isPeerRestarting, onPeerRestartRecovered, onRemotePushChannel, remoteBackgroundInvoke, remoteInvoke as invokeBotPeer, setRemoteInputPeerReadyListener } from '../device-link/index.js';
 import { getAppCapabilities } from '../appCapabilities.js';
 import { readDeviceProviderCatalog, readDeviceProviderViews, resolveDeviceHandoffWindow, type DeviceProviderCatalogRead } from '../remote-agent/controller/deviceCatalog.js';
 import { readRemotePluginEngines, readRemoteProviderRoute } from '../remote-agent/controller/deviceCatalog.desktop.js';
@@ -1184,7 +1187,7 @@ import { dbToMakerAgentKind, dbToMakerEngineKind, makerToDbAgentKind, makerToDbE
 import { normalizeSessionContextWindowBoundsRoute } from '../../shared/sessionContextWindowBounds.js';
 import { readWorkflowProgressForSession } from '../workflow-progress/reader.js';
 import { readSessionBackgroundTaskOutputTail } from '../background-task-output/reader.js';
-import { AgentInputCoordinator, markManualSchedulerContinuation, SESSION_REWIND_INPUT_LOCK_ID } from './agent-input-coordinator.desktop.js';
+import { AgentInputCoordinator, type DirectInputRecoveryReceipt, markManualSchedulerContinuation, SESSION_REWIND_INPUT_LOCK_ID } from './agent-input-coordinator.desktop.js';
 import { applyQueueHold } from './queueHoldHandler.js';
 import { createAutomaticContinueEligibility, createScheduledQuotaDispatchGuard, isQuotaScheduleCurrent, isActiveCompanionFailoverSession } from './automaticContinueEligibility.js';
 import { bindSilentStopContinuationGeneration } from './silentStopContinuationBinding.js';
@@ -5239,6 +5242,7 @@ type RecoverableInteractionSnapshot =
   | RenameSessionsConfirmInteractionSnapshot
   | GhostGrantConfirmInteractionSnapshot
   | InputHandoffSnapshot
+  | PhoneDiagnosticSnapshot
   | McpSetupRequest;
 
 type PendingInteractionSnapshotEntry = {
@@ -6056,6 +6060,7 @@ export function getHandoffProvisioningService(): HandoffProvisioningService | nu
 }
 
 onAppSessionInvalidated(() => {
+  phoneDiagnosticRequests.clear();
   libraryExtraDirSyncCoalescer.invalidate();
   libraryExtraDirSyncGeneration += 1;
   handoffProvisioningHolder?.onOwnerChanged();
@@ -6585,6 +6590,31 @@ export function getSessionLastUserActionAt(sessionId: string): number | null {
 /** Runtime-only attribution; queued or rejected steering cannot take ownership. */
 export function getSessionActiveInputClientIds(sessionId: string): string[] {
   return agentInputCoordinatorHolder?.getActiveInputClientIds(sessionId) ?? [];
+}
+
+/** Request a phone-only card without waiting for a response from the phone. */
+export function requestPhoneDiagnosticLogs(sessionId: string, purpose: string) {
+  const fallback = 'Ask the owner to export the diagnostic logs from Settings → Developer → Debug logs on their phone.';
+  const unavailable = { ok: false as const, errorCode: 'PHONE_UNAVAILABLE', message: 'No usable phone is viewing this task after sending its current message. ' + fallback };
+  if (isAppSessionBoundaryPending()) return unavailable;
+  const source = agentInputCoordinatorHolder?.getPhoneDiagnosticInputSource(sessionId);
+  if (source?.kind === 'guest' || (source?.kind === 'mobile' && isScopedPeer(source.device.deviceId)))
+    return { ok: false as const, errorCode: 'NOT_SAME_ACCOUNT', message: 'The controller is not a same-account device. ' + fallback };
+  if (!source || source.kind !== 'mobile') return unavailable;
+  const deviceId = source.device.deviceId;
+  if (!controllerHasTopic(deviceId, `session:${sessionId}`)) return unavailable;
+  if (!controllerSupports(deviceId, CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1))
+    return { ok: false as const, errorCode: 'PHONE_UNSUPPORTED', message: 'This mobile version does not support diagnostic requests. ' + fallback };
+  const previous = phoneDiagnosticRequests.target(sessionId);
+  const request = phoneDiagnosticRequests.request(sessionId, deviceId, purpose, getLocalDeviceDisplayName());
+  const ownerStamp = getActiveDataOwnerPushStamp();
+  if (previous && previous.deviceId !== deviceId) {
+    tapWindowBroadcast(MAKER_PUSH.INTERACTION_DISMISSED, {
+      sessionId, requestId: previous.request.requestId, reason: 'superseded', phoneDiagnosticTarget: previous.deviceId,
+    }, ownerStamp);
+  }
+  tapWindowBroadcast(MAKER_PUSH.INTERACTION_REQUEST, { sessionId, request, phoneDiagnosticTarget: deviceId }, ownerStamp);
+  return { ok: true as const, message: `Sent a diagnostic request to ${getControllerName(deviceId) ?? source.device.name ?? 'your phone'}. The phone will ask the owner to enable recording or confirm upload based on its local state.` };
 }
 
 /** Runtime-only attribution; queued or rejected steering cannot take ownership. */
@@ -14736,7 +14766,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       // A retried host wake keeps its route, like a queued one (coordinator retry boundary).
       if (recoveryItem) stampHostWakeInput(session.id, recoveryItem);
-      let revokeRecovery: (() => void) | undefined;
+      let revokeRecovery: DirectInputRecoveryReceipt | undefined;
       const pendingHandoff = await agentHandoffPending.peek(session.id);
       const withHandoff: UserMessage = pendingHandoff
         ? (prependHandoffToUserMessage(
@@ -14797,7 +14827,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           },
         });
         const { dispatched } = toSessionDispatchOutcome(sendResult, 'send_to_session');
-        if (!dispatched) revokeRecovery?.();
+        if (dispatched) revokeRecovery?.confirm?.();
+        else revokeRecovery?.();
         if (turnChangeSetStarted && !dispatched) {
           clearPendingTurnChangeSets(session.id);
         }
@@ -15003,6 +15034,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const item = await buildSessionControlInputItem({ targetSessionId: session.id, clientId, meta: session, message,
             persistedContent: persistedContent ?? message, origin: queuedOrigin,
             autoReviewUserText: params.autoReviewUserText, taskActionDeliveryGuard: params.taskActionDeliveryGuard });
+          if (item.createOpts.orcaRole && sourcePlugin) item.sourcePlugin = sourcePlugin;
           await tagDirectSessionModelGroupInput(session.id, item.createOpts);
           await tagDirectSessionBotFallbackInput(session.id, item.createOpts);
           return item;
@@ -19476,6 +19508,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (item.createOpts.orcaRole === 'worker') workerInputs.add(item.createOpts);
         return inputCoordinator.rememberDirectWorkerInput(runtime, generation, item, signal);
       },
+      rememberDirectLeadReport: (runtime, generation, item, signal) =>
+        inputCoordinator.rememberDirectLeadReport(runtime, generation, item, signal),
     },
     prepareRestoredReportAcceptance: prepareRestoredOrcaReportAcceptance,
     onDirectInputDispatched: sessionId => touchSessionActivityInDb(sessionId),
@@ -24589,7 +24623,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : null,
     claimExternalAutomaticRecovery: (sessionId) =>
       interruptedTurnAutoResumeGuard.claimExternalAutomaticRecovery(sessionId).action === 'allow',
-    onUsageLimitedTurnError: (sessionId, signals, item, candidateToken) => {
+    onUsageLimitedTurnError: (sessionId, signals, item, candidateToken, providerGroupOnly) => {
       let schedulerPending: SchedulerAutoResumePending | undefined;
       if (item.origin?.kind === 'scheduler' && item.origin.runId) {
         // Claim synchronously, before the runner consumes this error. Reset-time
@@ -24604,13 +24638,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         waitForUsageLimitAfterGroup(sessionId, signals, token, recovery, schedulerPending);
       // Restored provenance is not a live runner. Re-arm quota or network waiting without
       // rebinding its expired run or entering immediate provider-group recovery.
-      if (item.origin?.kind !== 'scheduler' && inputCoordinator.scheduledQuotaOrigin(sessionId)) {
+      if (!providerGroupOnly && item.origin?.kind !== 'scheduler' && inputCoordinator.scheduledQuotaOrigin(sessionId)) {
         void waitForUsageLimitAfterGroup(sessionId, signals, candidateToken);
         return;
       }
       // 供应商组分配的任务先试自动换电脑，不换时由它交回额度重置后自动继续。
       if (!providerGroupService || signals.providerGroupUsageLimit || !mixedProviderCanRetryTurn(sessionId, signals, workerInputs.has(item.createOpts))) {
-        void waitForReset(candidateToken);
+        if (providerGroupOnly) {
+          interruptedTurnAutoResumeGuard.releaseExternalAutomaticRecovery(sessionId);
+          const holdId = inputCoordinator.getProviderGroupSwitchHoldId(sessionId);
+          if (holdId !== null) releaseProviderGroupHeld(sessionId, holdId);
+        } else void waitForReset(candidateToken);
         return;
       }
       // Provider-group recovery shares the interrupted-turn budget. Once it is
@@ -24621,12 +24659,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const groupBudgetExhausted = schedulerPending && holdId === null
         ? interruptedTurnAutoResumeGuard.claimExternalAutomaticRecovery(sessionId).action !== 'allow'
         : interruptedTurnAutoResumeGuard.isBudgetExhausted(sessionId);
-      if (groupBudgetExhausted) {
+      if (!providerGroupOnly && groupBudgetExhausted) {
         void waitForReset(candidateToken);
         return;
       }
       // 先不呈现的那次错误：换成了丢掉，不换了先放出来再交回原有处理；一直没有结局时到点放出来。
-      let hooks: ProviderGroupTurnErrorHooks = { fallback: (token, recovery) => { void waitForReset(token, recovery); } };
+      let hooks: ProviderGroupTurnErrorHooks = {
+        fallback: (token, recovery) => { if (!providerGroupOnly) void waitForReset(token, recovery); },
+      };
       let holdTimer: ReturnType<typeof setTimeout> | undefined;
       if (holdId !== null) {
         // 久久没有结局时到点放出来。每次重试、开始换电脑时重新计时：等原电脑恢复本身就可能要一两分钟，
@@ -27232,6 +27272,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.RESOLVE_INTERACTION,
     async (event, requestId: unknown, decision: unknown) => {
       if (typeof requestId !== 'string') throwIpcError('INVALID_PARAMS', 'requestId required');
+      if (decision && typeof decision === 'object' && (decision as Record<string, unknown>).kind === 'phone_diagnostics') {
+        const context = getDeviceLinkInvokeContext();
+        const action = (decision as Record<string, unknown>).action;
+        return { accepted: !!context && !context.sharedTask && !isScopedPeer(context.controllerDeviceId)
+          && (action === 'declined' || action === 'uploaded')
+          && phoneDiagnosticRequests.finish(requestId, context.controllerDeviceId) };
+      }
       if (
         isPluginSetupInteractionDecision(decision) &&
         !parseGhostSetupInteractionCommand(decision)
@@ -27374,6 +27421,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     if (typeof sessionId !== 'string' || !sessionId) return [];
     let pending = getPendingInteractionsForSession(sessionId);
     const deviceLinkContext = getDeviceLinkInvokeContext();
+    if (deviceLinkContext && !deviceLinkContext.sharedTask && !isScopedPeer(deviceLinkContext.controllerDeviceId)
+        && controllerSupports(deviceLinkContext.controllerDeviceId, CONTROLLER_CAPABILITY_PHONE_DIAGNOSTICS_V1)) {
+      const request = phoneDiagnosticRequests.snapshot(sessionId, deviceLinkContext.controllerDeviceId);
+      if (request) pending.push({ request });
+    }
     // Owner-only input, unpublished feedback/identity, and host file grants stay out of guest snapshots.
     if (deviceLinkContext?.sharedTask)
       pending = pending.filter(
