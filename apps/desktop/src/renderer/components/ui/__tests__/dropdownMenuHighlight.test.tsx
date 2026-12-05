@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
 
+import { useState } from 'react';
+import { flushSync } from 'react-dom';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -940,6 +942,178 @@ describe('shared dropdown menu glide highlight', () => {
       expect(customAnchor!.style.top).toBe('55px');
     } finally {
       host.remove();
+    }
+  });
+
+  // 回归测试（#15856）：默认 DropdownMenu 关闭并播放 animate-float-out 退场动画期间
+  // （Radix Presence 仍挂载 DismissableLayer，data-state="closed"），再次左键点击触发器
+  // 必须重新打开并保持 open=true，不能被同一 pointerdown 冒泡到 document 的 onDismiss() 撤销。
+  // 同时验证退场期外部按钮点击不重复触发关闭、打开态外部点击仍防穿透、打开态右键触发器仍关闭。
+  it('reopens a default DropdownMenu when its trigger is clicked during the close animation', () => {
+    vi.useFakeTimers();
+    const origGetComputedStyle = window.getComputedStyle.bind(window);
+    const computedStyleSpy = vi
+      .spyOn(window, 'getComputedStyle')
+      .mockImplementation((el: Element, pseudo?: string | null) => {
+        const computed = origGetComputedStyle(el, pseudo);
+        if (el instanceof HTMLElement && el.hasAttribute('data-radix-menu-content')) {
+          return new Proxy(computed, {
+            get(target, prop) {
+              if (prop === 'animationName') {
+                return el.getAttribute('data-state') === 'closed' ? 'float-out' : 'float-in';
+              }
+              const value = Reflect.get(target, prop);
+              return typeof value === 'function' ? value.bind(target) : value;
+            },
+          });
+        }
+        return computed;
+      });
+    try {
+      const openChanges: boolean[] = [];
+      const outsideEvents: Event[] = [];
+      const onOutsideClick = vi.fn();
+      const onItemSelect = vi.fn();
+
+      function ReopenFixture() {
+        const [open, setOpen] = useState(false);
+        return (
+          <div>
+            <button type="button" onClick={onOutsideClick}>
+              Outside Button
+            </button>
+            <DropdownMenu
+              open={open}
+              onOpenChange={(next) => {
+                openChanges.push(next);
+                setOpen(next);
+              }}
+            >
+              <DropdownMenuTrigger>Menu Trigger</DropdownMenuTrigger>
+              <DropdownMenuContent
+                onPointerDownOutside={(event) => {
+                  outsideEvents.push(event.detail.originalEvent);
+                }}
+              >
+                <DropdownMenuItem onSelect={onItemSelect}>Check for updates</DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+        );
+      }
+
+      render(<ReopenFixture />);
+      const trigger = screen.getByRole('button', { name: 'Menu Trigger' });
+      const outsideBtn = screen.getByRole('button', { name: 'Outside Button' });
+
+      // 1. 打开菜单，推进 0ms 让 Radix DismissableLayer 挂上 document pointerdown 监听。
+      fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false });
+      fireEvent.click(trigger, { button: 0 });
+      act(() => {
+        vi.advanceTimersByTime(0);
+      });
+      expect(screen.getByRole('menu').getAttribute('data-state')).toBe('open');
+
+      // 2. 点击菜单项关闭：菜单进入退场动画（data-state="closed" 但 Presence 仍挂载）。
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Check for updates' }));
+      expect(onItemSelect).toHaveBeenCalledTimes(1);
+      const exitingMenu = screen.getByRole('menu');
+      expect(exitingMenu.getAttribute('data-state')).toBe('closed');
+
+      // 模拟真实 Chromium 原生输入事件时序：
+      // 浏览器在每个独立 DOM 监听器返回、JS 调用栈清空后执行一次微任务检查点；
+      // 因此 #root 上的 React 19 离散 pointerdown 触发 setOpen(true) 并经微任务提交后，
+      // 同一原生 pointerdown 才继续冒泡到 document 上的 Radix DismissableLayer。
+      // jsdom 的同步 dispatchEvent 不会在监听器之间执行微任务检查点，在 document.body
+      // 冒泡阶段 flushSync(() => {}) 还原这一浏览器边界。
+      const dispatchBrowserEvent = (target: EventTarget, event: Event) => {
+        const checkpoint = () => {
+          flushSync(() => {});
+        };
+        document.body.addEventListener(event.type, checkpoint, { once: true });
+        const g = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
+        const prevActEnv = g.IS_REACT_ACT_ENVIRONMENT;
+        g.IS_REACT_ACT_ENVIRONMENT = false;
+        try {
+          target.dispatchEvent(event);
+        } finally {
+          document.body.removeEventListener(event.type, checkpoint);
+          g.IS_REACT_ACT_ENVIRONMENT = prevActEnv;
+        }
+        act(() => {});
+      };
+
+      openChanges.length = 0;
+      outsideEvents.length = 0;
+      const reopenPointerDown = new MouseEvent('pointerdown', {
+        bubbles: true,
+        cancelable: true,
+        button: 0,
+        ctrlKey: false,
+      });
+      dispatchBrowserEvent(trigger, reopenPointerDown);
+      fireEvent.pointerUp(trigger, { button: 0 });
+      fireEvent.click(trigger, { button: 0 });
+
+      expect(openChanges).toEqual([true]);
+      expect(outsideEvents).toContain(reopenPointerDown);
+      expect(screen.getByRole('menu').getAttribute('data-state')).toBe('open');
+
+      // 4. 打开态左键点击外部按钮：关闭菜单且不穿透；随后在退场动画期间立即点触发器仍能重开。
+      openChanges.length = 0;
+      fireEvent.pointerDown(outsideBtn, { button: 0 });
+      fireEvent.mouseDown(outsideBtn, { button: 0 });
+      fireEvent.pointerUp(outsideBtn, { button: 0 });
+      fireEvent.mouseUp(outsideBtn, { button: 0 });
+      fireEvent.click(outsideBtn, { button: 0 });
+      expect(onOutsideClick).not.toHaveBeenCalled();
+      expect(screen.getByRole('menu').getAttribute('data-state')).toBe('closed');
+
+      openChanges.length = 0;
+      dispatchBrowserEvent(
+        trigger,
+        new MouseEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          ctrlKey: false,
+        }),
+      );
+      fireEvent.click(trigger, { button: 0 });
+      expect(openChanges).toEqual([true]);
+      expect(screen.getByRole('menu').getAttribute('data-state')).toBe('open');
+
+      // 5. 打开态右键点击触发器（不触发 Trigger.onOpenToggle）：仍应由 DismissableLayer 关闭菜单。
+      openChanges.length = 0;
+      dispatchBrowserEvent(
+        trigger,
+        new MouseEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          button: 2,
+          ctrlKey: false,
+        }),
+      );
+      expect(openChanges).toEqual([false]);
+      expect(screen.getByRole('menu').getAttribute('data-state')).toBe('closed');
+
+      // 6. 退场期间点击外部按钮：不应再次派发多余的 onOpenChange(false)，且点击正常到达外部按钮。
+      openChanges.length = 0;
+      dispatchBrowserEvent(
+        outsideBtn,
+        new MouseEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          ctrlKey: false,
+        }),
+      );
+      fireEvent.click(outsideBtn, { button: 0 });
+      expect(openChanges).toEqual([]);
+      expect(onOutsideClick).toHaveBeenCalledTimes(1);
+    } finally {
+      computedStyleSpy.mockRestore();
+      vi.useRealTimers();
     }
   });
 });

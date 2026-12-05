@@ -364,6 +364,21 @@ const DropdownMenuContent = React.forwardRef<
     const callbacksRef = React.useRef({ onPointerDownOutside, onInteractOutside });
     callbacksRef.current = { onPointerDownOutside, onInteractOutside };
 
+    const getContainingTrigger = React.useCallback(
+      (target: EventTarget | null): HTMLElement | null => {
+        if (!(target instanceof Node)) return null;
+        const trigger = outsideGuard.triggerRef.current;
+        if (trigger?.contains(target)) return trigger;
+        const labelledBy = contentElRef.current?.getAttribute('aria-labelledby');
+        if (labelledBy) {
+          const labelledTrigger = document.getElementById(labelledBy);
+          if (labelledTrigger?.contains(target)) return labelledTrigger;
+        }
+        return null;
+      },
+      [outsideGuard.triggerRef],
+    );
+
     React.useEffect(() => {
       if (!outsideGuard.open || !outsideGuard.blockOutsideClick) return;
       const isInsideMenuOrTrigger = (target: EventTarget | null): boolean => {
@@ -372,14 +387,7 @@ const DropdownMenuContent = React.forwardRef<
         if (content?.contains(target)) return true;
         // 含子菜单（DropdownMenuSubContent）与任意打开中的 Radix 菜单内容。
         if (target instanceof Element && target.closest('[data-radix-menu-content]')) return true;
-        const trigger = outsideGuard.triggerRef.current;
-        if (trigger?.contains(target)) return true;
-        const labelledBy = content?.getAttribute('aria-labelledby');
-        if (labelledBy) {
-          const labelledTrigger = document.getElementById(labelledBy);
-          if (labelledTrigger?.contains(target)) return true;
-        }
-        return false;
+        return getContainingTrigger(target) !== null;
       };
 
       const dispatchOutsideDismiss = (originalEvent: PointerEvent | MouseEvent): boolean => {
@@ -414,7 +422,7 @@ const DropdownMenuContent = React.forwardRef<
       return () => {
         document.removeEventListener('pointerdown', onDocumentPointerDown, true);
       };
-    }, [outsideGuard]);
+    }, [outsideGuard, getContainingTrigger]);
 
     return (
       <DropdownMenuPrimitive.Portal container={portalContainer}>
@@ -422,7 +430,26 @@ const DropdownMenuContent = React.forwardRef<
           ref={mergedRef}
           {...{ [MENU_PANEL_ATTR]: '' }}
           sideOffset={sideOffset}
-          onPointerDownOutside={onPointerDownOutside}
+          onPointerDownOutside={(event) => {
+            onPointerDownOutside?.(event);
+            if (!outsideGuard.blockOutsideClick) return;
+            const originalEvent = event.detail.originalEvent;
+            const trigger = getContainingTrigger(originalEvent.target);
+            const isPrimaryTriggerPress =
+              trigger !== null &&
+              !trigger.hasAttribute('data-disabled') &&
+              !(trigger instanceof HTMLButtonElement && trigger.disabled) &&
+              originalEvent.button === 0 &&
+              !originalEvent.ctrlKey;
+            // 默认菜单走 modal={false} + capture guard；关闭播放 animate-float-out 退场动画期间，
+            // Radix Presence 仍保持 DismissableLayer 挂载。若此时左键点击触发器重开，Trigger 的
+            // onPointerDown 会先切换 open=true，同一 pointerdown 随后冒泡到 document 时若不阻止
+            // Radix 默认关闭，onDismiss() 会立刻把 open 撤销回 false（#15856）。
+            // 退场期间或主按键点击启用态触发器（交由 Trigger.onPointerDown 切换）时阻止 onDismiss()。
+            if (!outsideGuard.open || isPrimaryTriggerPress) {
+              event.preventDefault();
+            }
+          }}
           onFocusOutside={(event) => {
             onFocusOutside?.(event);
             // 与 Radix MenuRootContentModal 对齐：默认菜单不因异步/程序化焦点回退（如上一个
