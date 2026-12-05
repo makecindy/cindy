@@ -16,6 +16,7 @@
 import { redactSensitiveText } from '@cindy/maker-shared/error-redaction';
 import type { Logger } from '../../interfaces/logger.js';
 
+import { describeExtensionLoadFailure } from './extension-load-diagnostics.js';
 import type { PiDisconnectReason, PiTransport } from './transport.js';
 
 export { attachJsonlReader } from './transport.js';
@@ -64,6 +65,8 @@ export interface PiRpcSpawnOptions {
   /** RPC loss without confirmed executor exit. Runtime cleanup still needs close(). */
   onDisconnect?: (reason: PiDisconnectReason) => void;
   onStderrLine?: (line: string) => void;
+  /** Local filesystem diagnostics are only valid when Pi runs on this machine. */
+  localExtensionDiagnostics?: boolean;
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
@@ -207,9 +210,13 @@ export class PiRpcProcess {
   }
 
   private createExitError(message: string): Error {
-    return new Error(this.startupStderr
-      ? `${message}\nPi startup stderr:\n${this.startupStderr}`
-      : message);
+    if (!this.startupStderr) return new Error(message);
+    // 仅为本机执行器附加本机临时卷信息；错误本身不证明失败发生在该卷。
+    const diagnostics = this.opts.localExtensionDiagnostics
+      ? describeExtensionLoadFailure(this.startupStderr)
+      : null;
+    const head = `${message}\nPi startup stderr:\n${this.startupStderr}`;
+    return new Error(diagnostics ? `${head}\n${diagnostics}` : head);
   }
 
   get isClosed(): boolean {

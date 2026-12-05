@@ -649,6 +649,10 @@ Pi CLI 管理入口、内核自更新与旧工具兼容的执行边界见
 - [x] **prompt cache**:Pi 子进程默认注入 `PI_CACHE_RETENTION=long`；明确拒收该可选字段的
       provider 由 compat 自愈学习并关掉该字段(见下条)。已用 ChatGPT 订阅实例确认 `cacheRead`
       命中会端到端落库与展示。
+- [x] **扩展转译缓存不依赖系统临时目录**：Pi 任务应能在系统临时卷用户配额耗尽时加载内置扩展，
+      不依赖向系统临时卷写入转译缓存。当前实现给 Pi 子进程注入 `JITI_FS_CACHE=0`，关闭 jiti
+      文件缓存。扩展加载遇到 `EDQUOT` / `ENOSPC` 时，本机会话附带临时卷剩余空间与小写入探针
+      仅供参考，不据此推断失败位置；远程会话保留原错误，不采集控制端磁盘数据。
 - [x] **provider compat 自愈**：缓存字段恢复中，Chat Completions / Responses 的最终请求实际含
       `prompt_cache_key` 或 `prompt_cache_retention`，且收到可靠的 HTTP 400 时，原生请求
       wrapper 可只移除这两个字段对照一次。明确拒收缓存字段与未知原因的可靠 400 均可进入；
