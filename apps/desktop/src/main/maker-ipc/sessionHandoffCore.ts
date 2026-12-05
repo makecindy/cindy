@@ -10,7 +10,7 @@ import { DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link';
 import type { IpcHandlerRegistry } from './ipcHandlerRegistry.js';
 import { sanitizeSourceName } from '@cindy/maker-shared/message-source';
 import { buildSessionCreatedBy } from '../../shared/sessionOrigin.js';
-import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
+import type { AgentInputQueuedMessage, QuietTurnArchiveInput } from '../../shared/agentInputQueue.js';
 import { getDeviceLinkInvokeContext } from '../device-link/invoke-context.js';
 import { hasRemoteBotSessionLookup } from '../device-link/remoteBotSessionBoundary.js';
 import { requireObject, throwIpcError } from '../utils/ipcValidate.js';
@@ -64,6 +64,8 @@ export interface SessionHandoffSendParams {
   sourcePlugin?: AgentInputQueuedMessage['sourcePlugin'];
   inheritTargetPlanMode?: true;
   resumeWithStoredPermissionMode: true;
+  silent?: boolean;
+  quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
 }
 
 export type SessionHandoffSendResult =
@@ -96,6 +98,7 @@ export interface SessionHandoffControlDeps {
       harness?: AgentKind;
       agentDeviceId?: string | null;
       model?: string;
+      modelGroup?: string;
       providerId?: string | null;
       effort?: Effort | null;
       fastMode?: boolean | 'ultrafast';
@@ -188,6 +191,7 @@ const sessionControlRuntimePatchSchema = z.object({
   harness: z.enum(['claude-code', 'codex', 'pi']).optional(),
   agentDeviceId: z.string().min(1).max(256).nullable().optional(),
   model: z.string().min(1).max(256).optional(),
+  modelGroup: z.string().trim().min(1).max(64).optional(),
   providerId: z.string().min(1).max(256).nullable().optional(),
   effort: z.enum(EFFORT_VALUES).nullable().optional(),
   fastMode: z.union([z.boolean(), z.literal('ultrafast')]).optional(),
@@ -251,6 +255,7 @@ export function createSessionHandoffHandler(deps: {
   sendTaskReturn?(params: SessionHandoffSendParams, assertAccess: () => void): Promise<SessionHandoffSendResult>;
   create?: ReturnType<typeof createRemoteSessionOpener>;
   supportsPluginEngineCreate?: boolean;
+  supportsModelGroupCreate?: boolean;
   supportsAsyncWorktreeCreate?: boolean;
   refineTitle?(sessionId: string, subject: string, initialTitle: string): void;
   listProjects?(options: { includeHidden: boolean; offset: number; limit: number }): Promise<unknown>;
@@ -283,6 +288,10 @@ export function createSessionHandoffHandler(deps: {
     if (request.requestSource !== undefined && (!requestSource || !matchesForwardedRequest(requestSource, body)))
       throwIpcError('INVALID_PARAMS', 'Request source does not match the forwarded body');
     const message = body;
+    if (request.silent !== undefined && typeof request.silent !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'silent must be a boolean');
+    }
+    const silent = request.silent === true;
     const { plugin, senderPluginId, senderSessionId, senderSessionTitle, senderPluginName, actor } =
       parseHandoffSender(request.sender, request.requestSource !== undefined);
     if (typeof request.taskActionReceipt !== 'string' || !deps.validate) {
@@ -329,11 +338,15 @@ export function createSessionHandoffHandler(deps: {
             deviceName: controllerDeviceName,
           })
         : null;
+      const createOptions = {
+        ...(createdBySession ? { createdBySession } : {}),
+        ...(silent ? { silentPendingArchive: true } : {}),
+      };
       const opened = await deps.create!(
         targetSessionId,
         initial,
         taskActionDeliveryGuard,
-        createdBySession ? { createdBySession } : undefined,
+        Object.keys(createOptions).length > 0 ? createOptions : undefined,
       );
       if (!opened.ok) {
         if (opened.errorCode !== 'DELIVERY_UNKNOWN') await taskActionDeliveryGuard.onSettled().catch(() => undefined);
@@ -356,6 +369,19 @@ export function createSessionHandoffHandler(deps: {
         ...(senderSessionTitle ? { senderSessionTitle } : {}),
       } as NonNullable<AgentInputQueuedMessage['origin']> }),
       resumeWithStoredPermissionMode: true,
+      ...(silent
+        ? {
+            silent: true,
+            ...(creation
+              ? {
+                  quietArchiveOnSilentComplete: {
+                    startedAtMs: Date.now(),
+                    createdForSilentDispatch: true,
+                  },
+                }
+              : {}),
+          }
+        : {}),
     };
     let result: SessionHandoffSendResult;
     if (!creation && !plugin && deps.sendTaskReturn) {
@@ -499,6 +525,17 @@ async function handleRemoteSessionControlAction(
     const parsedPatch = sessionControlRuntimePatchSchema.safeParse(request.patch);
     if (!parsedPatch.success || Object.keys(parsedPatch.data).length === 0) {
       throwIpcError('INVALID_PARAMS', 'Invalid runtime patch');
+    }
+    if (
+      parsedPatch.data.modelGroup !== undefined
+      && (
+        parsedPatch.data.harness !== undefined
+        || parsedPatch.data.agentDeviceId !== undefined
+        || parsedPatch.data.model !== undefined
+        || parsedPatch.data.providerId !== undefined
+      )
+    ) {
+      throwIpcError('INVALID_PARAMS', 'modelGroup cannot be combined with harness, model, providerId, or agentDeviceId');
     }
     if (parsedPatch.data.harness !== undefined && !parsedPatch.data.model?.trim()) {
       throwIpcError('INVALID_PARAMS', 'harness requires a target model');
@@ -679,8 +716,16 @@ async function handleRemoteSessionControlAction(
  * 不经 preload 暴露。只有已认证的同账号 device-link 隧道能派发；共享任务对端不可用。
  * 隐藏伙伴任务的可见性检查由 dispatch 在可见性查询就绪后执行，未就绪时这里直接拒绝。
  */
-/** plainRequestBody: this host accepts the agent's own text with a checked hand-off receipt (2026-11-05). */
-export const SESSION_HANDOFF_CAPABILITY = { taskActionVersion: 1, plainRequestBody: 1, pluginCaller: 1 } as const;
+/**
+ * plainRequestBody: this host accepts the agent's own text with a checked hand-off receipt (2026-11-05).
+ * silentDelivery: this host honors `request.silent === true` (turn-level silence + quiet auto-archive for remote silent creates).
+ */
+export const SESSION_HANDOFF_CAPABILITY = {
+  taskActionVersion: 1,
+  plainRequestBody: 1,
+  pluginCaller: 1,
+  silentDelivery: 1,
+} as const;
 
 export function registerSessionHandoffHandlers(
   registry: IpcHandlerRegistry,
@@ -702,10 +747,11 @@ export function registerSessionHandoffHandlers(
       // every host that can create accepts it; senders must not send the key without this bit.
       ...(deps.create ? { ordinaryCreateVersion: 1, ordinaryCreateBaseRef: 1 } : {}),
       ...(deps.create && deps.supportsPluginEngineCreate ? { ordinaryCreatePluginEngine: 1 } : {}),
+      ...(deps.create && deps.supportsModelGroupCreate ? { ordinaryCreateModelGroup: 1 } : {}),
       ...(deps.create && deps.supportsAsyncWorktreeCreate ? { ordinaryCreateAsyncWorktree: 1 } : {}),
       ...(deps.create && deps.refineTitle ? { ordinaryCreateAutoTitle: 1 } : {}),
       ...(deps.listProjects ? { projectCatalogVersion: 1 } : {}),
-      ...(deps.sessionControl ? { sessionControlVersion: 1 } : {}),
+      ...(deps.sessionControl ? { sessionControlVersion: 1, sessionControlModelGroup: 1 } : {}),
       ...(deps.hostDiagnostics ? { hostDiagnosticsVersion: 1 } : {}),
     };
     if (request.action === 'host-diagnostics-plugins') {

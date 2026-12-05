@@ -2808,6 +2808,7 @@ export interface AgentSessionHandle {
   ): () => void;
   /** Codex-only: 当前会话绑定的 app-server host 是否经 loopback proxy 出口。 */
   readonly codexProxyActive?: boolean;
+  readonly appliedClaudeToolSearch?: string;
   /** Local runtime identity, never serialized to the remote wire protocol. */
   readonly codexHostKey?: string;
   /**
@@ -2990,6 +2991,8 @@ export interface AgentSessionHandle {
       effort?: Effort;
       remoteRuntimeAxes?: RemoteRuntimeAxes;
       remoteRuntimeWireModelId?: string;
+      /** Local scheduler ownership check. Never serialized to the executor. */
+      assertScheduledModelCurrent?: () => void;
       thinkingEnabled?: boolean;
       /**
        * 本任务级工作上下文预算（tokens）；host 已按目标路由的目录上限与模型级上限

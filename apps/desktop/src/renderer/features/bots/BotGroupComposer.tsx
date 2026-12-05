@@ -62,6 +62,7 @@ import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts
 import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
 import type { UseAttachmentsReturn } from '@/hooks/useAttachments';
 import { resolveComposerEnterIntent, useComposerSendShortcutPreference } from '@/hooks/useComposerSendShortcutPreference';
+import { isMultilineComposerText } from '@/components/new-chat/composerDocState';
 import {
   areAttachedFileSnapshotsEqual,
   captureDraftDiscardToken,
@@ -124,7 +125,7 @@ import { VoiceInputButton } from '@/voice-input/VoiceInputButton';
 import { isVoiceInputShortcutMatch } from '@/voice-input/shortcut';
 import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
-import { botGroupInputElement, type BotGroupInitialPaste, type BotGroupTextInput } from './botGroupTextInput';
+import { botGroupInputElement, registerBotGroupMemberMention, type BotGroupInitialPaste, type BotGroupTextInput } from './botGroupTextInput';
 import { isLongPasteText } from '@/components/new-chat/longPasteText';
 
 const BotGroupTextEditor = lazy(() => import('./BotGroupTextEditor').then(module => ({ default: module.BotGroupTextEditor })));
@@ -190,6 +191,8 @@ const NO_ATTACHMENTS: BotGroupComposerAttachments = {
 
 export interface BotGroupComposerHandle {
   mentionReplyAuthor(authorId: string | null): void;
+  mentionMember(memberId: string): boolean;
+  focus(): void;
 }
 
 export function BotGroupComposer({
@@ -337,7 +340,28 @@ export function BotGroupComposer({
     allowMentionAll,
     allowMentionAllBots,
   });
-  useImperativeHandle(ref, () => ({ mentionReplyAuthor: mention.mentionReplyAuthor }));
+  const mentionMemberRef = useRef((memberId: string): boolean => {
+    const mentioned = mention.mentionMember(memberId);
+    if (mentioned) groupMask?.participate();
+    return mentioned;
+  });
+  mentionMemberRef.current = (memberId: string): boolean => {
+    const mentioned = mention.mentionMember(memberId);
+    if (mentioned) groupMask?.participate();
+    return mentioned;
+  };
+  useImperativeHandle(ref, () => ({
+    mentionReplyAuthor: mention.mentionReplyAuthor,
+    mentionMember: (memberId: string) => mentionMemberRef.current(memberId),
+    focus: () => textareaRef.current?.focus(),
+  }));
+  useEffect(() => {
+    if (thread || conversationKind === 'direct') return;
+    return registerBotGroupMemberMention(groupId, {
+      mentionMember: (memberId) => mentionMemberRef.current(memberId),
+      focus: () => textareaRef.current?.focus(),
+    });
+  }, [groupId, thread, conversationKind]);
   const attachmentsRef = useRef(attachmentState.attachments);
   attachmentsRef.current = attachmentState.attachments;
   const quoteRef = useRef(quote?.view ?? null);
@@ -762,10 +786,17 @@ export function BotGroupComposer({
       onQuoteChange(null);
       return;
     }
+    const isMultiline =
+      event.key === 'Enter' &&
+      sendShortcutPreference === 'smart' &&
+      (textareaRef.current?.isMultiline
+        ? textareaRef.current.isMultiline()
+        : isMultilineComposerText(voice.displayText));
     const enterIntent = resolveComposerEnterIntent(event.nativeEvent, sendShortcutPreference, {
       // Group delivery already owns interruption; it has no separate queue/steer shortcut.
       turnRunning: false,
       platform: window.electronAPI?.platform,
+      multiline: isMultiline,
     });
     if (enterIntent === 'ignore') {
       event.preventDefault();

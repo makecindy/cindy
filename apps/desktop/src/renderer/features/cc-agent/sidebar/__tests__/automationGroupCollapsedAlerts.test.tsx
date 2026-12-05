@@ -38,9 +38,8 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty' as const, init: () => {} },
 }));
 
-vi.mock('react-router-dom', () => ({
-  useNavigate: () => vi.fn(),
-}));
+const { navigate } = vi.hoisted(() => ({ navigate: vi.fn() }));
+vi.mock('react-router-dom', () => ({ useNavigate: () => navigate }));
 
 // 子行探针:只登记「哪些运行被渲染成行」,不拖进 SessionItem 的全套依赖。
 vi.mock('../SessionItem', () => ({
@@ -246,7 +245,20 @@ afterEach(() => {
 });
 
 beforeEach(() => {
+  navigate.mockClear();
   for (const id of ALL_IDS) clearSessionAttention(id, { intent: 'explicit' });
+});
+
+it('opens the remote device automation settings from its group header', () => {
+  render(createElement(GroupHarness, {
+    sessions: [makeRun(0)],
+    notifications: [],
+    urgentSessionIds: new Set<string>(),
+    initialCollapsed: true,
+    deviceLinkDeviceId: 'studio',
+  }));
+  fireEvent.click(screen.getByRole('button', { name: 'ccAgent.sidebar.scheduleBinding.viewTask' }));
+  expect(navigate).toHaveBeenCalledWith('/device-settings?deviceId=studio&tab=schedules', expect.any(Object));
 });
 
 describe('AutomationSessionGroupItem — 收起态的未处理告警', () => {

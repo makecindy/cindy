@@ -468,7 +468,10 @@ export class VoiceConversationController {
           if (wasReconnecting && !this.suspendedForDictation) this.deps.playCue?.('reconnected');
           return;
         }
-        if (event.type === 'error' && this.realtime) { this.fail('connection'); return; }
+        if (event.type === 'error' && this.realtime) {
+          this.fail(event.text === 'quota' ? 'quota' : 'connection');
+          return;
+        }
         if (event.type === 'realtime-input-start') {
           this.realtimeInputs.set(event.itemId, { captureVersion: this.captureVersion, question: this.questionContext() });
           event = { type: 'speech-started' };
@@ -632,8 +635,16 @@ export class VoiceConversationController {
       this.updateMessages(this.latestMessages);
       void this.runOpeningPrompt(epoch, result.callId);
     } catch (error) {
-      if (current())
-        this.fail(extractIpcError(error)?.code === 'VOICE_CONVERSATION_BUSY' ? 'busy' : 'connection');
+      if (current()) {
+        const code = extractIpcError(error)?.code;
+        this.fail(
+          code === 'VOICE_CONVERSATION_BUSY'
+            ? 'busy'
+            : code === 'VOICE_QUOTA_EXCEEDED'
+              ? 'quota'
+              : 'connection',
+        );
+      }
     }
   }
 

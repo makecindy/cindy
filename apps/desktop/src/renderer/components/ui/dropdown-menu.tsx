@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { createPortal } from 'react-dom';
 import * as DropdownMenuPrimitive from '@radix-ui/react-dropdown-menu';
 
 import { cn } from '@/lib/utils';
@@ -45,9 +46,221 @@ type PanelHighlightProps = {
   hoverHighlight?: boolean;
 };
 
-const DropdownMenu = DropdownMenuPrimitive.Root;
+type DropdownMenuOutsideGuardContextValue = {
+  /** Whether the menu is currently open (Content stays mounted in React while Presence hides it). */
+  open: boolean;
+  /** True for default <DropdownMenu> (modal omitted): use Radix modal={false} + capture guard. */
+  blockOutsideClick: boolean;
+  close: () => void;
+  triggerRef: React.MutableRefObject<HTMLElement | null>;
+};
 
-const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger;
+const DropdownMenuOutsideGuardContext = React.createContext<DropdownMenuOutsideGuardContextValue>({
+  open: false,
+  blockOutsideClick: false,
+  close: () => {},
+  triggerRef: { current: null },
+});
+
+/**
+ * 消费同一外部点击手势的后续 mousedown / pointerup / mouseup / click（在 DropdownMenuContent
+ * 卸载后依然生效，避免 pointerdown 关菜单后松手触发底层按钮的 onClick，长按超过任意时长同样不穿透）。
+ * 手势持续期间保持拦截，收到 click / pointercancel / window blur / 下一次新 pointerdown 或
+ * 松手后的下一宏任务即解除；若起始节点已卸载或事件落在新打开的菜单内也立即自愈解除。
+ */
+let disarmPendingSwallow: (() => void) | null = null;
+function armOutsideClickSwallow(downTarget: EventTarget | null): void {
+  disarmPendingSwallow?.();
+  if (typeof document === 'undefined') return;
+  let releaseTimer: ReturnType<typeof setTimeout> | null = null;
+  const disarm = () => {
+    if (releaseTimer !== null) {
+      clearTimeout(releaseTimer);
+      releaseTimer = null;
+    }
+    document.removeEventListener('mousedown', swallowMouseDown, true);
+    document.removeEventListener('pointerup', swallowRelease, true);
+    document.removeEventListener('mouseup', swallowRelease, true);
+    document.removeEventListener('pointercancel', swallowCancel, true);
+    document.removeEventListener('click', swallowClick, true);
+    document.removeEventListener('pointerdown', onNextPointerDown, true);
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('blur', disarm);
+    }
+    if (disarmPendingSwallow === disarm) disarmPendingSwallow = null;
+  };
+  const isStaleOrMenu = (target: EventTarget | null): boolean => {
+    if (downTarget instanceof Node && !downTarget.isConnected) return true;
+    if (target instanceof Element && target.closest('[data-radix-menu-content]')) return true;
+    return false;
+  };
+  const schedulePostReleaseDisarm = () => {
+    if (releaseTimer !== null) return;
+    // pointerup / mouseup 之后，浏览器在同一手势尾部派发 click；若拖离未产生 click 则在下一宏任务解除。
+    releaseTimer = setTimeout(disarm, 0);
+  };
+  const swallowMouseDown = (event: Event) => {
+    if (isStaleOrMenu(event.target)) {
+      disarm();
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  const swallowRelease = (event: Event) => {
+    if (isStaleOrMenu(event.target)) {
+      disarm();
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    schedulePostReleaseDisarm();
+  };
+  const swallowCancel = (event: Event) => {
+    if (!isStaleOrMenu(event.target)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+    disarm();
+  };
+  const swallowClick = (event: Event) => {
+    if (isStaleOrMenu(event.target)) {
+      disarm();
+      return;
+    }
+    // 按 UI Events 规范，同一次按下-松手生成的 click 目标必为 downTarget 与 upTarget 的最近公共祖先，
+    // 因此必然与 downTarget 存在包含关系；互不相交的独立合成 click 不属于本次手势，直接解除并放行。
+    if (
+      downTarget instanceof Node &&
+      event.target instanceof Node &&
+      !event.target.contains(downTarget) &&
+      !downTarget.contains(event.target)
+    ) {
+      disarm();
+      return;
+    }
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    disarm();
+  };
+  const onNextPointerDown = () => {
+    // 新一轮按下立即解除旧手势吞噬，不拦截新的交互。
+    disarm();
+  };
+  document.addEventListener('mousedown', swallowMouseDown, true);
+  document.addEventListener('pointerup', swallowRelease, true);
+  document.addEventListener('mouseup', swallowRelease, true);
+  document.addEventListener('pointercancel', swallowCancel, true);
+  document.addEventListener('click', swallowClick, true);
+  document.addEventListener('pointerdown', onNextPointerDown, true);
+  if (typeof window !== 'undefined') {
+    window.addEventListener('blur', disarm);
+  }
+  disarmPendingSwallow = disarm;
+}
+
+// 默认对 Radix 传 modal={false}，同时启用轻量 capture 阶段外部点击拦截：
+// - Radix modal={true} 会在打开瞬间往 <head> 注入 RemoveScroll <style> 并给 document.body 写
+//   继承属性 pointer-events:none，导致 Floating UI 测距与 FocusScope.autoFocusOnMount 连续
+//   触发两次全文档样式重算（2k-4k 节点）与全文档重排；
+// - 省略 modal 时使用非模态底层 + capture 拦截器消费关闭当次的外部 pointerdown/click，
+//   既做到零全文档样式失效，又阻止外部点击穿透误触底层按钮；
+// - 显式传 modal={false}（如悬停菜单）不加拦截；显式传 modal={true} 保持 Radix 原生模态。
+function DropdownMenu({
+  modal,
+  open: openProp,
+  defaultOpen,
+  onOpenChange,
+  ...props
+}: React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Root>) {
+  const isControlled = openProp !== undefined;
+  const [uncontrolledOpen, setUncontrolledOpen] = React.useState(defaultOpen ?? false);
+  const open = isControlled ? openProp : uncontrolledOpen;
+  const triggerRef = React.useRef<HTMLElement | null>(null);
+
+  const handleOpenChange = React.useCallback(
+    (next: boolean) => {
+      if (!isControlled) setUncontrolledOpen(next);
+      onOpenChange?.(next);
+    },
+    [isControlled, onOpenChange],
+  );
+
+  const close = React.useCallback(() => {
+    handleOpenChange(false);
+  }, [handleOpenChange]);
+
+  const guardContext = React.useMemo<DropdownMenuOutsideGuardContextValue>(
+    () => ({
+      open,
+      blockOutsideClick: modal === undefined,
+      close,
+      triggerRef,
+    }),
+    [open, modal, close],
+  );
+
+  return (
+    <DropdownMenuOutsideGuardContext.Provider value={guardContext}>
+      <DropdownMenuPrimitive.Root
+        modal={modal === true}
+        open={open}
+        onOpenChange={handleOpenChange}
+        {...props}
+      />
+    </DropdownMenuOutsideGuardContext.Provider>
+  );
+}
+
+/**
+ * 视口坐标锚点：把 0x0 的 position:fixed 触发器 portal 到 document.body（或指定全屏宿主），
+ * 避免外层滚动容器加 contain:layout 后改变 fixed 的包含块、导致右键菜单坐标偏移。
+ */
+function DropdownMenuFixedAnchor({
+  x,
+  y,
+  portalContainer,
+}: {
+  x: number;
+  y: number;
+  portalContainer?: HTMLElement | null;
+}) {
+  const trigger = (
+    <DropdownMenuPrimitive.Trigger asChild>
+      <span
+        aria-hidden
+        data-fixed-menu-anchor=""
+        style={{
+          position: 'fixed',
+          left: x,
+          top: y,
+          width: 0,
+          height: 0,
+          pointerEvents: 'none',
+        }}
+      />
+    </DropdownMenuPrimitive.Trigger>
+  );
+  if (typeof document === 'undefined' || !document.body) return trigger;
+  return createPortal(trigger, portalContainer ?? document.body);
+}
+
+const DropdownMenuTrigger = React.forwardRef<
+  React.ComponentRef<typeof DropdownMenuPrimitive.Trigger>,
+  React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Trigger>
+>((props, forwardedRef) => {
+  const { triggerRef } = React.useContext(DropdownMenuOutsideGuardContext);
+  const mergedRef = React.useCallback(
+    (node: React.ComponentRef<typeof DropdownMenuPrimitive.Trigger> | null) => {
+      triggerRef.current = node;
+      if (typeof forwardedRef === 'function') forwardedRef(node);
+      else if (forwardedRef) forwardedRef.current = node;
+    },
+    [forwardedRef, triggerRef],
+  );
+  return <DropdownMenuPrimitive.Trigger ref={mergedRef} {...props} />;
+});
+DropdownMenuTrigger.displayName = DropdownMenuPrimitive.Trigger.displayName;
 
 const DropdownMenuGroup = DropdownMenuPrimitive.Group;
 
@@ -122,26 +335,117 @@ const DropdownMenuContent = React.forwardRef<
     /** Optional top-layer host, e.g. a menu above native fullscreen media. */
     portalContainer?: HTMLElement | null;
   }
->(({ className, sideOffset = 4, hoverHighlight = true, children, portalContainer, ...props }, ref) => (
-  <DropdownMenuPrimitive.Portal container={portalContainer}>
-    <DropdownMenuPrimitive.Content
-      ref={useMenuPanel(ref, { highlight: hoverHighlight })}
-      {...{ [MENU_PANEL_ATTR]: '' }}
-      sideOffset={sideOffset}
-      className={cn(
-        'relative z-dropdown min-w-[8rem] overflow-hidden rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1 text-[var(--cmd-palette-item-text)] shadow-[shadow:var(--shadow-menu)]',
-        'origin-[var(--radix-dropdown-menu-content-transform-origin)] data-[state=open]:animate-float-in data-[state=closed]:animate-float-out',
-        className,
-      )}
-      {...props}
-    >
-      <MenuHighlightContext.Provider value={hoverHighlight}>
-        {hoverHighlight && <MenuHighlightLayer />}
-        {children}
-      </MenuHighlightContext.Provider>
-    </DropdownMenuPrimitive.Content>
-  </DropdownMenuPrimitive.Portal>
-));
+>(
+  (
+    {
+      className,
+      sideOffset = 4,
+      hoverHighlight = true,
+      children,
+      portalContainer,
+      onPointerDownOutside,
+      onFocusOutside,
+      onInteractOutside,
+      ...props
+    },
+    ref,
+  ) => {
+    const outsideGuard = React.useContext(DropdownMenuOutsideGuardContext);
+    const contentElRef = React.useRef<HTMLDivElement | null>(null);
+    const menuPanelRef = useMenuPanel(ref, { highlight: hoverHighlight });
+    const mergedRef = React.useCallback(
+      (node: HTMLDivElement | null) => {
+        contentElRef.current = node;
+        menuPanelRef(node);
+      },
+      [menuPanelRef],
+    );
+
+    const callbacksRef = React.useRef({ onPointerDownOutside, onInteractOutside });
+    callbacksRef.current = { onPointerDownOutside, onInteractOutside };
+
+    React.useEffect(() => {
+      if (!outsideGuard.open || !outsideGuard.blockOutsideClick) return;
+      const isInsideMenuOrTrigger = (target: EventTarget | null): boolean => {
+        if (!(target instanceof Node)) return false;
+        const content = contentElRef.current;
+        if (content?.contains(target)) return true;
+        // 含子菜单（DropdownMenuSubContent）与任意打开中的 Radix 菜单内容。
+        if (target instanceof Element && target.closest('[data-radix-menu-content]')) return true;
+        const trigger = outsideGuard.triggerRef.current;
+        if (trigger?.contains(target)) return true;
+        const labelledBy = content?.getAttribute('aria-labelledby');
+        if (labelledBy) {
+          const labelledTrigger = document.getElementById(labelledBy);
+          if (labelledTrigger?.contains(target)) return true;
+        }
+        return false;
+      };
+
+      const dispatchOutsideDismiss = (originalEvent: PointerEvent | MouseEvent): boolean => {
+        const customEvent = new CustomEvent('dismissableLayer.pointerDownOutside', {
+          bubbles: false,
+          cancelable: true,
+          detail: { originalEvent },
+        }) as unknown as Parameters<NonNullable<typeof onPointerDownOutside>>[0];
+        callbacksRef.current.onPointerDownOutside?.(customEvent);
+        callbacksRef.current.onInteractOutside?.(customEvent);
+        if (customEvent.defaultPrevented) return false;
+        outsideGuard.close();
+        return true;
+      };
+
+      const onDocumentPointerDown = (event: PointerEvent) => {
+        if (isInsideMenuOrTrigger(event.target)) return;
+        // 右键（含 macOS Ctrl+左键）允许关闭旧菜单并把 contextmenu 正常送达新目标，
+        // 保持跨行/跨元素右键重定位右键菜单的交互流畅。
+        const isContextClick = event.button === 2 || (event.button === 0 && event.ctrlKey);
+        if (isContextClick) {
+          outsideGuard.close();
+          return;
+        }
+        if (!dispatchOutsideDismiss(event)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        armOutsideClickSwallow(event.target);
+      };
+
+      document.addEventListener('pointerdown', onDocumentPointerDown, true);
+      return () => {
+        document.removeEventListener('pointerdown', onDocumentPointerDown, true);
+      };
+    }, [outsideGuard]);
+
+    return (
+      <DropdownMenuPrimitive.Portal container={portalContainer}>
+        <DropdownMenuPrimitive.Content
+          ref={mergedRef}
+          {...{ [MENU_PANEL_ATTR]: '' }}
+          sideOffset={sideOffset}
+          onPointerDownOutside={onPointerDownOutside}
+          onFocusOutside={(event) => {
+            onFocusOutside?.(event);
+            // 与 Radix MenuRootContentModal 对齐：默认菜单不因异步/程序化焦点回退（如上一个
+            // 弹窗关闭后的 requestAnimationFrame(returnFocus)）而意外关闭。
+            if (outsideGuard.blockOutsideClick) event.preventDefault();
+          }}
+          onInteractOutside={onInteractOutside}
+          className={cn(
+            'relative z-dropdown min-w-[8rem] overflow-hidden rounded-xl border border-[var(--cmd-palette-border)] bg-[var(--cmd-palette-bg)] p-1 text-[var(--cmd-palette-item-text)] shadow-[shadow:var(--shadow-menu)]',
+            'origin-[var(--radix-dropdown-menu-content-transform-origin)] data-[state=open]:animate-float-in data-[state=closed]:animate-float-out',
+            className,
+          )}
+          {...props}
+        >
+          <MenuHighlightContext.Provider value={hoverHighlight}>
+            {hoverHighlight && <MenuHighlightLayer />}
+            {children}
+          </MenuHighlightContext.Provider>
+        </DropdownMenuPrimitive.Content>
+      </DropdownMenuPrimitive.Portal>
+    );
+  },
+);
 DropdownMenuContent.displayName = DropdownMenuPrimitive.Content.displayName;
 
 const DropdownMenuItem = React.forwardRef<
@@ -304,6 +608,7 @@ DropdownMenuShortcut.displayName = 'DropdownMenuShortcut';
 
 export {
   DropdownMenu,
+  DropdownMenuFixedAnchor,
   DropdownMenuTrigger,
   DropdownMenuContent,
   DropdownMenuItem,

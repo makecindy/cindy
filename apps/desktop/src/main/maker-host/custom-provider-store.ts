@@ -203,6 +203,10 @@ function isCatalogPresetId(value: unknown): value is string {
   return typeof value === 'string' && value.length > 0;
 }
 
+function isClaudeMessagesRuntime(agent: string, wireProtocol: unknown): boolean {
+  return agent === 'claude-code' && (wireProtocol === undefined || wireProtocol === 'anthropic-messages');
+}
+
 function validateRuntime(agent: string, rt: unknown): ValidationResult {
   if (!rt || typeof rt !== 'object') return invalid(`runtime '${agent}' must be an object`);
   const r = rt as Record<string, unknown>;
@@ -224,6 +228,12 @@ function validateRuntime(agent: string, rt: unknown): ValidationResult {
   }
   if (r.requestPath !== undefined && !isProviderRequestPath(r.requestPath)) {
     return invalid(`runtime '${agent}' requestPath invalid`);
+  }
+  if (r.supportsDeferredTools !== undefined && typeof r.supportsDeferredTools !== 'boolean') {
+    return invalid('supportsDeferredTools must be a boolean');
+  }
+  if (r.supportsDeferredTools === true && !isClaudeMessagesRuntime(agent, r.wireProtocol)) {
+    return invalid('supportsDeferredTools requires a Claude Code Messages route');
   }
   if (r.supportsImageGeneration !== undefined && typeof r.supportsImageGeneration !== 'boolean') {
     return invalid(`runtime '${agent}' supportsImageGeneration must be a boolean`);
@@ -651,6 +661,9 @@ function normalizeRuntime(
     ...(rt.catalogPresetId ? { catalogPresetId: rt.catalogPresetId } : {}),
   };
   if (rt.wireProtocol) out.wireProtocol = rt.wireProtocol;
+  if (rt.supportsDeferredTools === true && isClaudeMessagesRuntime(agent, rt.wireProtocol)) {
+    out.supportsDeferredTools = true;
+  }
   if (agent === 'codex' && rt.supportsImageGeneration === true) {
     out.supportsImageGeneration = true;
   }
@@ -950,6 +963,9 @@ function parseRuntimes(raw: string): Partial<Record<AgentKind, CustomProviderRun
       // 历史持久化记录时把旧语义物化，避免运行时重新猜测或按供应商穷举兼容。
       entry.wireProtocol = 'openai-chat';
     }
+    if (r.supportsDeferredTools === true && isClaudeMessagesRuntime(agent, r.wireProtocol)) {
+      entry.supportsDeferredTools = true;
+    }
     if (agent === 'codex' && r.supportsImageGeneration === true) {
       entry.supportsImageGeneration = true;
     }
@@ -1042,11 +1058,13 @@ export async function updateCustomProvider(
   id: string,
   config: CustomProviderConfig,
   now: number = Date.now(),
+  options?: { assertWritable?: () => void },
 ): Promise<CustomProviderConfig | null> {
   const db = getDbClient().drizzle;
   for (let attempt = 0; attempt < 3; attempt++) {
     const existing = await db.select().from(customProviders).where(eq(customProviders.id, id)).get();
     if (!existing) return null;
+    options?.assertWritable?.();
     const previous = rowToConfig(existing);
     const c = invalidateEditedProviderMetadata(previous, normalizeConfig({ ...config, id }));
     const nativeAccount = previous.auth?.native === 'codex' || c.auth?.native === 'codex';

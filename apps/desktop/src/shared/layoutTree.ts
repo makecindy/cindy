@@ -652,8 +652,9 @@ export function ensureTabGroupPane(layout: Layout, groupId: TabGroupId): LayoutO
  * 在分割内把 amount 份额从 fromIndex child 转移给 toIndex child(引擎分割线
  * 拖宽的提交操作 —— 只动缝两侧的邻居,其余 children 份额不受影响;与
  * setSplitChildFraction 的"全体按比例重分"语义不同)。
- * 双方转移后都必须仍 ≥ MIN_SPLIT_CHILD_FRACTION,否则拒绝(调用方应预先按像素
- * 下限夹取 amount);恰好夹到边界的转移**必须放行**,判定带浮点容差。
+ * 被收窄的一侧转移后必须仍 ≥ MIN_SPLIT_CHILD_FRACTION,否则拒绝(调用方应预先按像素
+ * 下限夹取 amount);变宽的一侧不受下限约束(它可能本就低于下限,变宽是走向合法);
+ * 恰好夹到边界的转移**必须放行**,判定带浮点容差。
  */
 export function transferSplitFraction(
   layout: Layout,
@@ -683,7 +684,10 @@ export function transferSplitFraction(
   const to = split.children[toIndex];
   // 容差:夹到下限的合法转移不能被浮点残差判死(见 FRACTION_TOLERANCE)。
   const floor = MIN_SPLIT_CHILD_FRACTION - FRACTION_TOLERANCE;
-  if (from.fraction - amount < floor || to.fraction + amount < floor) {
+  // 下限只约束被收窄的一侧(amount > 0 收窄 from,< 0 收窄 to)。加装页签组等操作按比例让出
+  // 份额,可能把已有一侧压到下限以下;把它拖宽是在走向合法,不能因为「拖宽后仍低于下限」被拒。
+  const shrunk = amount > 0 ? from.fraction - amount : to.fraction + amount;
+  if (shrunk < floor) {
     return {
       layout,
       applied: false,

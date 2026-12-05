@@ -4,11 +4,13 @@ import { useAuth } from '@/auth/AuthContext';
 import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { MOBILE_MAX_ATTACHMENTS } from './attachments';
 import {
+  abandonIncomingShareBatch,
   consumeIncomingShareBatch,
   deleteIncomingSharedFiles,
   incomingShareText,
   selectIncomingShareUploadCandidates,
   useIncomingShareBatchForDestination,
+  type IncomingShareBatch,
 } from './incomingShare';
 import type { useMobileLocalAttachments } from './useMobileLocalAttachments';
 import type { NewSessionDeviceOption } from './newSession';
@@ -18,6 +20,8 @@ import { useTranslation } from 'react-i18next';
 export function useIncomingShareComposer(options: {
   destination: string | readonly string[];
   ready: boolean;
+  /** The stable resource destination being handed over to a replacement task. */
+  canonicalRedirect?: Readonly<{ current: string | null }>;
   deviceSelection?: { selectedId: string; select(option: NewSessionDeviceOption): void };
   attachmentsSupported?: boolean;
   appendText(text: string): void;
@@ -37,6 +41,29 @@ export function useIncomingShareComposer(options: {
   const pendingCount = options.getPendingUploadCount();
   const selectedDeviceId = options.deviceSelection?.selectedId;
   const selectDevice = options.deviceSelection?.select;
+  const pendingBatch = useRef<IncomingShareBatch | null>(null);
+
+  useEffect(() => {
+    const previous = pendingBatch.current;
+    const currentDestinations = typeof latest.current.destination === 'string'
+      ? [latest.current.destination]
+      : latest.current.destination;
+    if (previous?.destination && !currentDestinations.includes(previous.destination)) {
+      pendingBatch.current = null;
+      abandonIncomingShareBatch(previous.id, previous.payloads);
+    }
+    // A background route can observe the same batch, but did not receive the handoff.
+    if (focused) pendingBatch.current = batch;
+  }, [batch, destinationKey, focused]);
+
+  useEffect(() => () => {
+    const abandoned = pendingBatch.current;
+    pendingBatch.current = null;
+    if (abandoned && abandoned.destination !== latest.current.canonicalRedirect?.current) {
+      abandonIncomingShareBatch(abandoned.id, abandoned.payloads);
+    }
+  }, []);
+
   useEffect(() => {
     const target = latest.current;
     const translate = translateRef.current;
@@ -64,12 +91,15 @@ export function useIncomingShareComposer(options: {
         break;
       } catch {
         if (attempt === 1) {
+          // Keep the native snapshot recoverable. An asynchronous clear could
+          // succeed after this editor stops accepting shares or is suspended.
           target.onError(translate('composer.upload.shareReceiveFailed'));
           return;
         }
       }
     }
     if (!consumed) return;
+    if (pendingBatch.current === batch) pendingBatch.current = null;
     const text = incomingShareText(batch.payloads);
     if (text) target.appendText(text);
     if (selection.candidates.length) target.enqueueUploads(selection.candidates.map((candidate, index) => ({

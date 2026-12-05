@@ -1,4 +1,29 @@
 {
+  "phoneDiagnostics": {
+    "metaPrefix": "“",
+    "metaSuffix": "”에서 · 민감 정보 제거",
+    "recordingInfo": "연결·오디오 기기 등 로그만 기록, 채팅 제외. 최대 {{mb}} MB, {{days}}일 보관.",
+    "recordingStatus": "기록 중 · {{size}}",
+    "reproduceHint": "문제를 재현한 뒤 돌아와 “재현 완료, 업로드”를 누르세요",
+    "estimateSize": "약 {{size}} KB",
+    "recent": "최근 30분",
+    "all": "전체({{days}}일 이내)",
+    "reproducedUpload": "재현 완료, 업로드",
+    "autoClose": "24시간 후 자동으로 기록 중지",
+    "noUpload": "업로드 안 함",
+    "noThanks": "나중에",
+    "enable": "기록 시작",
+    "upload": "업로드",
+    "working": "준비 중…",
+    "uploading": "업로드 중…",
+    "sending": "작업으로 전송 중…",
+    "failed": "완료하지 못했습니다. 다시 시도하세요.",
+    "retry": "다시 시도",
+    "messageRecent": "휴대폰 진단 로그 (최근 30분)",
+    "messageAll": "휴대폰 진단 로그 (전체 기록)",
+    "messageSinceEnabled": "휴대폰 진단 로그 (기록 시작 이후)",
+    "fileName": "휴대폰 진단 로그 {{time}}.ndjson.gz"
+  },
   "permission": {
     "install": "설치",
     "installSourceUnverified": "이 컴퓨터가 이 사용자 지정 마켓의 저장소 정보를 보내지 않아 휴대폰에서 설치할 수 없습니다. 그 컴퓨터에서 Cindy를 업데이트하고 이 마켓을 새로 고친 뒤 Agent가 다시 시도하게 할 수 있습니다. 여기서는 거부만 할 수 있으며, 설치하려면 컴퓨터에서 확인하세요.",
@@ -172,6 +197,10 @@
       "title": "원격 요청을 처리해야 합니다",
       "label": "요청"
     },
+    "phone_diagnostics": {
+      "title": "휴대폰 진단 로그",
+      "label": "진단 로그"
+    },
     "input_handoff": {
       "title": "대리 입력이 필요합니다",
       "label": "대리 입력"
@@ -181,6 +210,7 @@
     "readError": "되감기 미리보기를 읽을 수 없습니다. 다시 동기화한 후 시도하세요.",
     "noFilesNote": "이 메시지 이후 프로젝트 파일 변경이 감지되지 않았습니다. 계속하면 이후 채팅이 삭제됩니다.",
     "conversationOnlyNote": "사용할 수 있는 Git 저장 지점이 없어 프로젝트 파일을 복원할 수 없습니다. 계속하면 이 메시지 이후의 채팅이 삭제되고 파일은 이전 상태로 돌아가지 않습니다.",
+    "queuedBatchMessages": "같은 턴에서 함께 취소될 메시지:",
     "gitSafetyDisabledNote": "Git 안전 저장 지점이 비활성화되어 프로젝트 파일을 복원할 수 없습니다. 컴퓨터 설정에서 켜세요. 계속하면 이 메시지 이후의 채팅이 삭제됩니다.",
     "moreFiles": "파일 {{count}}개 더",
     "stats": "파일 {{count}}개 · +{{insertions}} / -{{deletions}} 줄",
@@ -213,6 +243,17 @@
     "fromWorkerNamed": "Worker 「{{role}}」에서 온 메시지",
     "fromWorker": "Worker에서 온 메시지",
     "fromWorkerBatch": "시스템이 반환한 Worker 결과 {{count}}개",
+    "sender": {
+      "lead": "Lead",
+      "worker": "Worker",
+      "workers": "Worker 보고 {{count}}개",
+      "task": "다른 작업",
+      "autoDone": "Worker 완료 후 자동으로 반환됨",
+      "autoFailed": "Worker 비정상 종료 · 자동으로 반환됨",
+      "openTask": "작업 열기",
+      "expand": "전체 보기",
+      "collapse": "접기"
+    },
     "emptyMessageBody": "(빈 메시지)"
   },
   "contextSheet": {
@@ -224,7 +265,8 @@
       "complete": "완료됨",
       "budgetLimited": "한도 도달",
       "usageLimited": "사용량 제한됨",
-      "capacityLimited": "모델 서비스 혼잡"
+      "capacityLimited": "모델 서비스 혼잡",
+      "networkWaiting": "네트워크 복구 대기 중"
     },
     "goalLabel": "목표",
     "goalObjectiveAccessibility": "목표 내용",
@@ -249,7 +291,8 @@
     "enablePhotoPermission": "사진 접근 켜기",
     "enable": "켜기",
     "icloudTimeout": "사진이 아직 iCloud에서 다운로드 중이며 시간이 초과되었습니다. 네트워크를 확인하고 다시 시도하세요.",
-    "photoNotReadable": "이 사진은 지금 읽을 수 없습니다(iCloud에서 다운로드가 완료되지 않았을 수 있습니다). 나중에 다시 시도하세요."
+    "photoNotReadable": "이 사진은 지금 읽을 수 없습니다(iCloud에서 다운로드가 완료되지 않았을 수 있습니다). 나중에 다시 시도하세요.",
+    "goalNetworkHint": "네트워크 또는 프록시를 일시적으로 사용할 수 없습니다. 복구되면 목표가 자동으로 재개됩니다"
   },
   "pluginSetup": {
     "remoteDesktop": "데스크톱 열기",

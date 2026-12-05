@@ -25,6 +25,7 @@ import { readAttachedWorktreeBranch } from './attachedBranch';
 import { gitExec, GitExecError } from './gitExec';
 import { ensureManagedWorktreeExcluded } from './managedWorktreeExclude';
 import {
+  buildMultiboxGitEnv,
   buildMultiboxRestoreArgs,
   deferCarriedMultiboxConfig,
   logMultiboxAddResult,
@@ -284,7 +285,7 @@ async function addRestoredWorktree(
   // Errors stay visible, never retried as a plain `git worktree add`.
   if (await shouldUseMultibox(baseRepo, { purpose: 'restore' })) {
     const { stdout } = await withMultiboxHeavyOpQueue(
-      () => gitExec(buildMultiboxRestoreArgs(worktreePath, branch), baseRepo),
+      () => gitExec(buildMultiboxRestoreArgs(worktreePath, branch), baseRepo, { extraEnv: buildMultiboxGitEnv() }),
       { baseRepo },
     );
     const parsed = parseMultiboxAddResult(stdout);

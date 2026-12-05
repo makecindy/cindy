@@ -36,7 +36,11 @@ import {
 } from '@cindy/maker-shared/agent-task';
 import { isSyntheticTriggerText, parseInputHandoffEndRecord } from '@cindy/maker-shared/synthetic-trigger';
 import {
-  asyncQuestionReplyDisplayText, isAnsweredAsyncQuestionClientId, isAsyncQuestionReplyClientId,
+  answeredAsyncQuestionRequestId,
+  asyncQuestionReplyDisplayText,
+  isAnsweredAsyncQuestionClientId,
+  isAsyncQuestionReplyClientId,
+  placeAnsweredAsyncQuestionsAtReplies,
 } from '@cindy/maker-shared/interaction';
 import {
   isHookSchedulerOrigin,
@@ -66,6 +70,7 @@ import {
   type OrcaCollabCard,
 } from '@/session/orcaCollab';
 import { isMobileImPlatform, orcaAutoBridgeBatchCount, type MobileImPlatform } from '@/session/messageSourceLabels';
+import { isOrcaMessageSender, readMessageSender, type MessageSender } from '@cindy/maker-shared/message-sender';
 import {
   parseMobilePersistedSessionReferenceMetadata,
   type MobilePersistedSessionReferenceMetadata,
@@ -78,10 +83,8 @@ import {
   readAgentInputReferences,
   type AgentInputReference,
 } from '@cindy/maker-shared/agent-input-projection';
-import {
-  normalizeRemoteMoney,
-  type RemoteMoney,
-} from '@/session/remoteMoney';
+import { readTurnCost, remoteMessageCompletesTurn, type RemoteMoney } from '@cindy/maker-shared/remote-turn-cost';
+export { remoteMessageCompletesTurn } from '@cindy/maker-shared/remote-turn-cost';
 import {
   localizeAgentError,
   localizeUnclassifiedAgentError,
@@ -160,6 +163,11 @@ export interface NormalizedRemoteMessage {
   modelMismatch?: { selected: string; actual: string; providerName?: string };
   /** Orca 协同卡片(Lead 派活 / Lead↔worker 互发消息);存在时由 MessageRenderer 渲染成专属卡片而非普通气泡。 */
   orcaCard?: OrcaCollabCard;
+  /**
+   * 宿主盖章(agentMeta.origin.kind='orca')的 Orca 互发消息的发送方:与 orcaCard 同时存在,渲染层优先按它画成
+   * 回复侧「发送方一行 + 正文预览」;只有信封、没有宿主来源的旧行没有它,保持原协同卡片。
+   */
+  agentSender?: MessageSender;
   /** Structured settled ask_user classification for rich history card & safe expired follow-up. */
   askUserCard?: {
     requestId?: string;
@@ -320,12 +328,49 @@ export function normalizeRemoteMessages(
       return typeof message.content === 'string' && message.content.trim() ? 'prose' : 'other';
     },
   );
-  const toolResultPairing = buildMessageToolResultPairing(sorted, {
+  const relocatedAskCreatedAt = new WeakMap<RemoteMessage, string>();
+  const ordered = placeAnsweredAsyncQuestionsAtReplies(
+    sorted,
+    (message) => {
+      if (message.role === 'ask_user') {
+        const content = readRecord(message.content);
+        const requestId = readString(content?.requestId);
+        if (content?.status === 'answered' && requestId) {
+          return {
+            kind: 'answered-ask',
+            requestId,
+            optimisticTail: message.agentMeta?.optimisticAsyncAnswer === true,
+          };
+        }
+        return null;
+      }
+      if (message.role === 'user') {
+        const requestId = answeredAsyncQuestionRequestId(message.clientId);
+        return requestId ? { kind: 'answer-reply', requestId } : null;
+      }
+      return null;
+    },
+    (askRow, replyRow) => {
+      if (replyRow?.createdAt) {
+        relocatedAskCreatedAt.set(askRow, replyRow.createdAt);
+      } else {
+        const autoReview = readRecord(askRow.agentMeta?.autoReviewUserText);
+        const acceptedAt = typeof autoReview?.acceptedAt === 'number' && Number.isFinite(autoReview.acceptedAt)
+          ? autoReview.acceptedAt
+          : null;
+        if (acceptedAt !== null) {
+          relocatedAskCreatedAt.set(askRow, new Date(acceptedAt).toISOString());
+        }
+      }
+      return askRow;
+    },
+  );
+  const toolResultPairing = buildMessageToolResultPairing(ordered, {
     contentToPreview: toolResultContentToPreview,
   });
 
   const result: NormalizedRemoteMessage[] = [];
-  for (const message of sorted) {
+  for (const message of ordered) {
     if (message.role === 'tool_result') continue;
     if (message.role === 'assistant') {
       const call = readVoiceCallRecord(message.agentMeta?.voiceCall);
@@ -423,7 +468,7 @@ export function normalizeRemoteMessages(
     }
 
     if (message.role === 'ask_user') {
-      const ask = normalizeAskUser(message, options.pendingQuestionIds);
+      const ask = normalizeAskUser(message, options.pendingQuestionIds, relocatedAskCreatedAt.get(message));
       if (ask) result.push(ask);
       continue;
     }
@@ -586,6 +631,7 @@ export function normalizeRemoteMessages(
         orcaAutoBridgeBatchCount(orcaOrigin),
       );
       if (reportCard) {
+        const agentSender = readMessageSender(message.content, message.agentMeta);
         result.push({
           key: messageNormalizeKey(message),
           source: message,
@@ -596,6 +642,7 @@ export function normalizeRemoteMessages(
           label: reportCard.variant === 'report' ? 'orca:report' : 'user',
           body: reportCard.body,
           orcaCard: reportCard,
+          ...(isOrcaMessageSender(agentSender) ? { agentSender } : {}),
           align: 'agent',
           createdAt: message.createdAt,
           ...(orcaAutoBridgeBatchCount(orcaOrigin) ? {} : readSessionOrigin(message)),
@@ -975,7 +1022,11 @@ function normalizeGoalCard(message: RemoteMessage): NormalizedRemoteMessage | nu
   };
 }
 
-function normalizeAskUser(message: RemoteMessage, pendingQuestionIds?: ReadonlySet<string>): NormalizedRemoteMessage | null {
+function normalizeAskUser(
+  message: RemoteMessage,
+  pendingQuestionIds?: ReadonlySet<string>,
+  createdAtOverride?: string,
+): NormalizedRemoteMessage | null {
   const content = readRecord(message.content);
   if (!content) return null;
   const withdrawalReason = content.status === 'cancelled' ? readString(content.withdrawalReason) : undefined;
@@ -1031,7 +1082,7 @@ function normalizeAskUser(message: RemoteMessage, pendingQuestionIds?: ReadonlyS
       classification,
     },
     align: 'agent',
-    createdAt: message.createdAt,
+    createdAt: createdAtOverride ?? message.createdAt,
   };
 }
 
@@ -1171,85 +1222,6 @@ function readTimestamp(value: unknown): number | null {
   if (typeof value !== 'string' || !value) return null;
   const timestamp = new Date(value).getTime();
   return Number.isFinite(timestamp) ? timestamp : null;
-}
-
-/**
- * agentMeta 里一对「金额 + 旧版 USD 数字 + 估算标记」→ 操作行可显示的金额投影。
- * 用户轮累计与当前 segment 走同一个实现,免得两处各写一份判据后漂移。
- */
-function projectTurnMoney(
-  money: unknown,
-  legacyUsd: unknown,
-  isEstimateFlag: boolean,
-): Pick<NormalizedRemoteMessage, 'turnMoney' | 'turnCostUsd'> | null {
-  const normalized = normalizeRemoteMoney(money);
-  if (normalized && normalized.amount > 0) {
-    const isEstimate = isEstimateFlag || normalized.kind === 'value-estimate';
-    // NormalizedRemoteMessage is a display projection, not the accounting record. Fold the
-    // separate wire flag into turnMoney so visible text and accessibility cannot choose
-    // different estimate semantics for mixed actual-cost + value-estimate user-turn totals.
-    const displayMoney: RemoteMoney = isEstimate
-      ? { ...normalized, approximate: true, kind: 'value-estimate' }
-      : normalized;
-    return {
-      turnMoney: displayMoney,
-      ...(displayMoney.currency === 'USD' ? { turnCostUsd: displayMoney.amount } : {}),
-    };
-  }
-  const cost = readNumber(legacyUsd);
-  if (cost === null || cost <= 0) return null;
-  return {
-    turnMoney: {
-      amount: cost,
-      currency: 'USD',
-      approximate: isEstimateFlag,
-      kind: isEstimateFlag ? 'value-estimate' : 'actual-cost',
-    },
-    turnCostUsd: cost,
-  };
-}
-
-/** Same completion boundary for normalization and streaming-prefix invalidation. */
-export function remoteMessageCompletesTurn(
-  message: RemoteMessage,
-  turnCost = readTurnCost(message),
-): boolean {
-  if (message.agentMeta?.failedSamplingAttempt) return false;
-  return message.role === 'assistant' && (
-    message.agentMeta?.turnCompleted === true
-    || (turnCost.turnMoney?.amount ?? 0) > 0
-    // Usage without a price is also written only when the turn ends.
-    || turnCost.turnTotalTokens !== undefined
-  );
-}
-
-function readTurnCost(
-  message: RemoteMessage,
-): Pick<
-  NormalizedRemoteMessage,
-  'turnMoney' | 'turnCostUsd' | 'turnTotalTokens'
-> {
-  if (message.role !== 'assistant') return {};
-  // 用量与金额分开读:桌面算不出报价的轮次只落 turnUsageDetails,操作行退回显示 token。
-  const totalTokens = readNumber(readRecord(message.agentMeta?.turnUsageDetails)?.totalTokens);
-  const usage: Pick<NormalizedRemoteMessage, 'turnTotalTokens'> =
-    totalTokens !== null && totalTokens > 0 ? { turnTotalTokens: totalTokens } : {};
-  // 整轮累计优先于当前 segment(与桌面 MessageActionBar 的 displayedMoney 同口径):
-  // 一次用户请求含多个自动续跑 segment 时,操作行只挂在收尾正文上,而它要承载整轮总额;
-  // 收尾 segment 缺报价的轮次更是只有 userTurnCost。两者独立判定,不互为前提
-  // (不变量正本见 apps/desktop/src/shared/turnCostPayload.ts)。
-  const projected =
-    projectTurnMoney(
-      message.agentMeta?.userTurnCost,
-      message.agentMeta?.userTurnCostUsd,
-      message.agentMeta?.userTurnCostIsEstimate === true,
-    ) ??
-    projectTurnMoney(
-      message.agentMeta?.turnCost,
-      message.agentMeta?.turnCostUsd,
-      message.agentMeta?.turnCostIsEstimate === true,
-    );
-  return projected ? { ...usage, ...projected } : usage;
 }
 
 // 桌面 main 在 turn 结束检测到模型被供应商改派时写 agentMeta.modelMismatch =

@@ -672,7 +672,7 @@ function JobLog({ job }: { job: SelfHostedRelayDeployJobView }) {
       <ol className="flex max-h-40 select-text flex-col gap-1 overflow-y-auto text-[var(--text-secondary)]" aria-label={t(`${DEPLOY}.logs`)}>
         {logs.map((entry, index) => (
           <li key={`${entry.at}-${index}`} className="flex items-start gap-3 leading-[1.5]">
-            <span className="shrink-0 font-mono tabular-nums text-[var(--text-tertiary)]">
+            <span className="shrink-0 tabular-nums text-[var(--text-tertiary)]">
               {formatDuration(Math.max(0, Math.floor((entry.at - (job.startedAt ?? entry.at)) / 1_000)))}
             </span>
             <span className="min-w-0 break-words">
@@ -1823,7 +1823,9 @@ export function RelayServicePanel({ controller }: { controller: SelfHostedRelayC
             <span aria-hidden>·</span>
             <StatusLabel status={deploymentStatus.status} checking={deploymentStatus.checking} />
             <IconAction label={t(`${MANAGE}.check`)} disabled={deploymentStatus.checking} onClick={deploymentStatus.refresh}>
-              <RefreshCw aria-hidden size={12} className={cn(deploymentStatus.checking && 'animate-spin motion-reduce:animate-none')} />
+              <span className={cn('inline-flex shrink-0', deploymentStatus.checking && 'animate-spinner motion-reduce:animate-none')}>
+                <RefreshCw aria-hidden size={12} />
+              </span>
             </IconAction>
           </>
         ) : null}

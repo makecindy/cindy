@@ -8,13 +8,22 @@ export interface PluginNodeProcess extends Pick<NodeJS.EventEmitter, 'on' | 'rem
   postMessage(message: unknown): void;
   kill(): boolean;
 }
-export function pluginNodeEnvironment(ghostId: string, inherited: NodeJS.ProcessEnv = process.env, inheritEnv = false): NodeJS.ProcessEnv {
+export function pluginNodeEnvironment(
+  ghostId: string,
+  inherited: NodeJS.ProcessEnv = process.env,
+  inheritEnv = false,
+  platform: NodeJS.Platform = process.platform,
+): NodeJS.ProcessEnv {
   if (inheritEnv) return { ...inherited, CINDY_GHOST_ID: ghostId };
   // 不继承 API key / token 等宿主环境变量。Node 本身仍有用户级本机权限，
   // 这里只是在“无意泄露宿主秘密”和“系统运行必需变量”之间取最小集合。
   const inheritedKeys = [
     'PATH',
+    'PATHEXT',
+    'ComSpec',
     'SystemRoot',
+    'SystemDrive',
+    'ProgramData',
     'WINDIR',
     'TMPDIR',
     'TEMP',
@@ -55,7 +64,8 @@ export function pluginNodeEnvironment(ghostId: string, inherited: NodeJS.Process
     // 靠 cwd=tmpdir 阻断,但绝对路径仍可达;减少攻击面)。
   };
   for (const key of inheritedKeys) {
-    if (inherited[key] !== undefined) env[key] = inherited[key];
+    const value = readInheritedEnv(inherited, key, platform);
+    if (value !== undefined) env[key] = value;
   }
 
 return env;
@@ -88,6 +98,30 @@ export function mergeMissingEnv(
     }
   }
   return env;
+}
+
+/**
+ * Windows 的环境变量名大小写不敏感，但调用方常把 `process.env` 复制成普通对象后交进来
+ * (Desktop 为剥离继承的代理这么做)；复制会保留宿主原始拼写，常见的是 `Path`。此时按白名单
+ * 的规范拼写 `PATH` 直接取值会整项漏掉，插件 Node worker 就丢失系统路径——
+ * `spawn node` / `spawn taskkill` 一律 ENOENT(Issue 15390)。Windows 上按大小写不敏感匹配
+ * 并保留白名单拼写写回；POSIX 的环境变量名大小写敏感，保持精确匹配。
+ */
+function readInheritedEnv(
+  inherited: NodeJS.ProcessEnv,
+  key: string,
+  platform: NodeJS.Platform,
+): string | undefined {
+  const exact = inherited[key];
+  if (exact !== undefined || platform !== 'win32') return exact;
+  const lowered = key.toLowerCase();
+  for (const candidate of Object.keys(inherited)) {
+    if (candidate.toLowerCase() === lowered) {
+      const value = inherited[candidate];
+      if (value !== undefined) return value;
+    }
+  }
+  return undefined;
 }
 
 export function adaptPluginNodeProcess(

@@ -2,4 +2,4 @@ blank_issues_enabled: false
 contact_links:
   - name: Security vulnerability
     url: https://github.com/makecindy/cindy/security/advisories/new
-    about: Do not disclose security vulnerabilities publicly.
+    about: Report unpublicized high-impact security vulnerabilities privately (ordinary bugs and routine hardening can be posted publicly).
