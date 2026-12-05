@@ -194,6 +194,7 @@ vi.mock('@cindy/maker-core', async (importOriginal) => {
     parseOverloadError: actual.parseOverloadError,
     parseOverloadRetryProgress: actual.parseOverloadRetryProgress,
     parseTerminalRateLimitRetryProgress: actual.parseTerminalRateLimitRetryProgress,
+    TERMINAL_RATE_LIMIT_RETRY_REASON: actual.TERMINAL_RATE_LIMIT_RETRY_REASON,
     parseToolLoopErrorDetails: actual.parseToolLoopErrorDetails,
     UPSTREAM_OVERLOAD_REASON: actual.UPSTREAM_OVERLOAD_REASON,
     UPSTREAM_STREAM_INTERRUPTED_REASON: actual.UPSTREAM_STREAM_INTERRUPTED_REASON,
