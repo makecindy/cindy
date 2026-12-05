@@ -86,6 +86,7 @@ export function publishAgentEvent(hub, sessionId, event, fields) {
 
 export function createTurnExecutor(deps) {
   const turns = new Map();
+  const pendingGoalTurns = new Map();
 
   const histories = new Map();
   const bindings = new Map();
@@ -169,13 +170,34 @@ export function createTurnExecutor(deps) {
     return history;
   }
 
+  function assertGoalMarkerCanBeReplaced(id) {
+    const goalTurn = pendingGoalTurns.get(id);
+    if (goalTurn && !goalTurn.goalEndDurable) {
+      throwIpcError('PRECONDITION_FAILED', 'Resume the task to finish saving the previous Goal turn');
+    }
+  }
+
   async function retryHistoryWrites(id, history, turn) {
     await history.retryFailedWrites();
     if (turn) turn.persistenceError = null;
-    if (turn?.terminal && !turn.interruptedByShutdown) {
+    if (!turn?.terminal || turn.interruptedByShutdown) return;
+    if (turn.assertMarkerCurrent) {
+      if (turn.withdrawnOnBoundary || turn.goalEndDurable || turns.get(id) !== turn || deps.isProfileHeld?.()) return;
+      await markGoalTurnEnded(id, turn);
+    } else {
       deps.assertCurrent();
       await deps.markEnded?.(id, turn.endedAt);
     }
+  }
+
+  async function markGoalTurnEnded(id, turn) {
+    const check = () => {
+      turn.assertMarkerCurrent();
+      if (turns.get(id) !== turn) throw new Error('Goal turn marker was replaced');
+    };
+    check();
+    await deps.markEnded(id, turn.endedAt, check);
+    turn.goalEndDurable = true;
   }
 
   // The Git baseline of one turn, settled as the desktop's event delivery settles it
@@ -309,9 +331,19 @@ export function createTurnExecutor(deps) {
     history.preserveTurnPersistStateForBackground(sessionId);
     history.resetTurnPersistState(sessionId);
     turn.settlement = history.drain().then(async () => {
-      if (!history.hasFailedWrites() && !turn.persistenceError && !turn.interruptedByShutdown && deps.isCurrent()) {
-        try { await deps.markEnded?.(sessionId, turn.endedAt); }
-        catch (failure) { turn.persistenceError = errorText(failure); deps.onPersistenceError(sessionId, turn.persistenceError); }
+      if (!history.hasFailedWrites() && !turn.persistenceError && !turn.interruptedByShutdown
+        && !turn.withdrawnOnBoundary && deps.isCurrent()
+        && (!turn.assertMarkerCurrent || !deps.isProfileHeld?.())) {
+        try {
+          if (turn.assertMarkerCurrent) await markGoalTurnEnded(sessionId, turn);
+          else await deps.markEnded?.(sessionId, turn.endedAt);
+        }
+        catch (failure) {
+          if (!turn.assertMarkerCurrent || (!deps.isProfileHeld?.() && deps.isCurrent() && !deps.isStoppingRuntime())) {
+            turn.persistenceError = errorText(failure);
+            deps.onPersistenceError(sessionId, turn.persistenceError);
+          }
+        }
       }
       // Only after a done, as the desktop; not awaited, so the turn's end is not held by the read. The
       // pinned card summary that follows it there is not generated on the Host (release table 甲 13).
@@ -891,8 +923,9 @@ export function createTurnExecutor(deps) {
         providerId: runtimeOverride ? undefined : opts.providerId,
         updateProviderId: async (targetSessionId, providerId) => {
           deps.assertCurrent();
+          const update = db.update(sessions).set({ providerId }).where(eq(sessions.id, targetSessionId));
           assertAccess?.();
-          await db.update(sessions).set({ providerId }).where(eq(sessions.id, targetSessionId));
+          update.run();
         },
         readProviderId: async (targetSessionId) => {
           const [pRow] = await db
@@ -1283,6 +1316,7 @@ export function createTurnExecutor(deps) {
   // instance and generation (listen), and the shared transaction's hooks read it (turns.get), so
   // every dispatch, an input's send or a context recovery's replay, opens one.
   function openTurn(sessionId, createOpts, sendOpts, clientId) {
+    assertGoalMarkerCanBeReplaced(sessionId);
     // Until this turn reserves its own generation, events of the previous one are recognised by theirs.
     const group = deps.groupInput?.(sessionId);
     const turn = { running: true, terminal: false, dbKind: dbKind(createOpts.agentKind),
@@ -1494,22 +1528,51 @@ export function createTurnExecutor(deps) {
       const turn = turns.get(id);
       if (turn?.direct && turn.running) await finish(id, turn);
     },
-    async beginHostTurn(id) {
+    reserveGoalTurn(id, session, generation) {
+      const turn = turns.get(id);
+      if (!turn?.direct || turn.session !== session || !turn.running || turn.terminal) {
+        throw new Error('Goal turn reservation is no longer current');
+      }
+      turn.generation = generation;
+      const { promise: settled, resolve } = Promise.withResolvers();
+      turn.goalReservation = { session, generation, settled };
+      turn.confirmGoalSettlement = resolve;
+      pendingGoalTurns.set(id, turn);
+      return turn.goalReservation;
+    },
+    pendingGoalSettlement(id) {
+      const turn = pendingGoalTurns.get(id);
+      return turn?.terminal && !turn.running ? turn.goalReservation : undefined;
+    },
+    confirmGoalSettlement(id, reservation) {
+      const turn = pendingGoalTurns.get(id);
+      if (turn?.goalReservation !== reservation || !turn.goalEndDurable) return;
+      pendingGoalTurns.delete(id);
+      turn.confirmGoalSettlement();
+    },
+    discardGoalSettlement(id) {
+      pendingGoalTurns.delete(id);
+    },
+    async beginHostTurn(id, assertAdmission, assertMarkerCurrent) {
       deps.assertCurrent();
       const session = deps.getMaker()?.getSession(id);
       if (!session) throw new Error('Host Session is unavailable');
+      // Both IM and the Goal path arrive with the task's route lock held.
+      // Preserve the failed turn's marker so resume can retry that exact write.
+      assertGoalMarkerCanBeReplaced(id);
       const previous = turns.get(id);
       const generation = session.getTurnGeneration?.();
       if (previous?.running) {
         if (previous.session === session && previous.generation === generation) return;
         throw new Error('Host turn is already running');
       }
-      const turn = { session, generation, direct: true, running: true, terminal: false, dbKind: dbKind(session.agentKind) };
+      const turn = { session, generation, direct: true, running: true, terminal: false,
+        dbKind: dbKind(session.agentKind), assertMarkerCurrent };
       turns.set(id, turn);
       listen(id, session);
       historyFor(id).noteTurnStarted(id);
       turn.preparing = (async () => {
-        await deps.markStarted?.(id);
+        await deps.markStarted?.(id, assertAdmission);
         deps.assertCurrent();
         if (turns.get(id) !== turn || deps.getMaker()?.getSession(id) !== session) throw new Error('Host Session was replaced');
       })();
@@ -1518,10 +1581,12 @@ export function createTurnExecutor(deps) {
       // A failed Session.send rolls back its reserved generation. Compare our
       // captured record instead of the Session's live generation after the send.
       return async () => {
-        if (turns.get(id) !== turn || turn.session !== session || turn.generation !== generation
-          || !turn.running || turn.terminal) return;
+        if (turns.get(id) !== turn || turn.session !== session
+          || (!assertAdmission && turn.generation !== generation) || !turn.running || turn.terminal) return;
         const live = deps.getMaker()?.getSession(id);
         if (live && live !== session) return;
+        try { assertAdmission?.(); }
+        catch { turn.withdrawnOnBoundary = true; }
         await finish(id, turn);
       };
     },
@@ -1564,7 +1629,7 @@ export function createTurnExecutor(deps) {
         if (!start.agentDeviceId) await deps.admitLocalRoute(start);
         deps.assertCurrent(); await assertCurrent();
         session = await maker.createSession({ ...start });
-        await persistStartedSessionProvider(session, start, undefined, runtimeOverride);
+        await persistStartedSessionProvider(session, start, assertCurrent, runtimeOverride);
         rememberLiveSessionSettings(session, start);
       }
       deps.assertCurrent(); await assertCurrent();
@@ -1659,6 +1724,7 @@ export function createTurnExecutor(deps) {
     async retryPersistence(id) {
       const turn = turns.get(id);
       if (!turn) return;
+      if (turn.goalReservation) await turn.settlement;
       const history = historyFor(id);
       await history.drain();
       await retryHistoryWrites(id, history, turn);
@@ -1694,6 +1760,7 @@ export function createTurnExecutor(deps) {
       setSessionEffort(id, null);
       await deps.getMaker()?.closeSession?.(id);
       turns.delete(id);
+      pendingGoalTurns.delete(id);
     },
   };
 }

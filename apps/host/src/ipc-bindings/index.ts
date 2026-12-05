@@ -43,6 +43,7 @@ import {
   makerCoreSettingsIpcBindings,
   type MakerCoreSettingsDeps,
 } from './maker-core-settings.js';
+import { MAKER_GOAL_RESULT_FIELDS, makerGoalIpcBindings, type MakerGoalDeps } from './maker-goal.js';
 import {
   MAKER_MCP_RESULT_FIELDS,
   makerMcpIpcBindings,
@@ -128,6 +129,7 @@ export const HOST_IPC_RESULT_FIELDS: HostIpcResultFields = {
   ...MAKER_COMPACTION_RESULT_FIELDS,
   ...MAKER_CONTEXT_WINDOW_RESULT_FIELDS,
   ...MAKER_CORE_SETTINGS_RESULT_FIELDS,
+  ...MAKER_GOAL_RESULT_FIELDS,
   ...MAKER_MCP_RESULT_FIELDS,
   ...MAKER_MODEL_FAVORITES_RESULT_FIELDS,
   ...MAKER_MODEL_SETTINGS_RESULT_FIELDS,
@@ -151,6 +153,7 @@ export type HostIpcBindingsDeps =
   & MakerCompactionDeps
   & MakerContextWindowDeps
   & MakerCoreSettingsDeps
+  & MakerGoalDeps
   & MakerMcpDeps
   & MakerModelFavoritesDeps
   & MakerModelSettingsDeps
@@ -173,6 +176,7 @@ export function createHostIpcFamilyBindings(deps: HostIpcBindingsDeps): Record<s
     'maker-compaction': makerCompactionIpcBindings(deps),
     'maker-context-window': makerContextWindowIpcBindings(deps),
     'maker-core-settings': makerCoreSettingsIpcBindings(deps),
+    'maker-goal': makerGoalIpcBindings(deps),
     'maker-mcp': makerMcpIpcBindings(deps),
     'maker-model-favorites': makerModelFavoritesIpcBindings(deps),
     'maker-model-settings': makerModelSettingsIpcBindings(deps),

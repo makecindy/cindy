@@ -1,0 +1,613 @@
+/*
+ * 生产入口：真实 HTTP、Goal IPC 绑定、Host 输入协调器和 SQLite。
+ * 覆盖缺口：桌面 Goal 测试不经过 Host 受理、结算、Stop 和撤权边界。
+ * 最小失败输入：一条历史目标、一次受理回执或终态、一次同步进入 hold 或切号。
+ * tier：进程内联调，使用临时目录、回环端口和替身 SDK。
+ */
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { eq } from 'drizzle-orm';
+import {
+  findHostIpcEntry, HOST_IPC_FAMILIES, HOST_INSTANCE_HEADER, HOST_IPC_CONTRACT_HEADER, hostIpcFingerprint, hostIpcPath,
+} from '@cindy/maker-shared/host-ipc-registry';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.ts';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { messages, sessionGoals, sessions } from '../../../desktop/src/main/localDb/schema.ts';
+import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
+import { acquireSendToSessionLock, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.ts';
+import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEnded, drainSessionActiveTurnWrites } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.ts';
+import { createHostGoalRuntime } from '../agent/goal-runtime.ts';
+import { createInputQueue } from '../agent/input-queue.mjs';
+import { holdError } from '../agent/profile-hold.ts';
+import { createHostRuntimeSelection, hostRuntimeSelectionQueueHooks } from '../agent/runtime-selection.ts';
+import { createEventHub } from '../events.mjs';
+import { createHostIpcRoute } from '../ipc-route.mjs';
+import { createHostMessageStore } from '../message-store.ts';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { createHostServer } from '../server.mjs';
+import { createHostService } from '../service.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { createWebAuth } from '../web-auth.mjs';
+import { makerGoalIpcBindings } from './maker-goal.ts';
+
+const TASK = 'goal-fixture';
+const OTHER_TASK = 'ordinary-task';
+const INSTANCE = 'goal-host-fixture';
+const TOKEN = 'fixture-token';
+const logger = { info() {}, warn() {}, error() {} };
+const deferred = () => Promise.withResolvers();
+
+async function fixture(context) {
+  const t = lifoCleanup(context);
+  const root = mkdtempSync(path.join(os.tmpdir(), 'cindy-goal-http-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  configureUserDataDir(root);
+  configureAppDataDir(path.join(root, 'app-data'));
+  let onRouteWait = () => {};
+  setSessionRouteLockImplementation((id, run, stage, signal) => {
+    onRouteWait(id);
+    return withSendToSessionLock(id, run, stage, signal);
+  });
+  t.after(() => setSessionRouteLockImplementation(null));
+  const layout = hostRuntimeLayout();
+  async function database(ownerId) {
+    const opened = await openOwnerDatabase({
+      userDataDir: root, ownerId, isPackaged: false, drizzleDir: layout.drizzleDir,
+      sqliteVecExtPath: layout.sqliteVecPath,
+    });
+    const client = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => opened.db.close() });
+    t.after(() => client.dispose());
+    client.drizzle.insert(sessions).values([TASK, OTHER_TASK].map(id => ({
+      id, status: 'active', title: 'Fixture', agentKind: 'cc', model: 'fixture-model',
+      providerId: 'xd', workingDir: root, workspaceKind: 'directory', createdAt: 1, updatedAt: 1,
+    }))).run();
+    const bytes = () => [opened.db.name, opened.db.name + '-wal'].map(file => readFileSync(file, { flag: 'r' }));
+    return { client, bytes, sqlite: opened.db };
+  }
+  const a = await database('a');
+  const b = await database('b');
+  let stamp = { dataOwnerId: 'a', ownerGeneration: 1 };
+  setCurrentDbClient(a.client, 'a');
+  t.after(() => clearCurrentDbClient());
+
+  const events = createEventHub();
+  const pushes = [];
+  const maker = createFakeMaker();
+  const row = { id: TASK, status: 'active', agentKind: 'claude-code', workingDir: root, model: 'fixture-model', providerId: 'xd' };
+  const live = await maker.createSession(row);
+  const providerSend = live.send.bind(live);
+  let receive = async () => undefined;
+  let providerReceipt = async result => result;
+  let rejectProvider = () => false;
+  let settleHistory = async () => {};
+  let onMarkerAttempt = () => {};
+  let persistAssistant = () => {};
+  let settle = outcome => outcome;
+  let onAbort = () => {};
+  const abort = live.abort.bind(live);
+  live.send = async (message, options) => {
+    if (rejectProvider()) return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+    return providerReceipt(await providerSend(message, {
+      ...options,
+      beforeProviderStart: () => receive(options),
+    }));
+  };
+  live.abort = async () => { onAbort(); await abort(); };
+  const insertMessage = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: events.publish });
+  // The old queue's DB lease survives until its production teardown. The
+  // route's owner stamp and Goal's current DB can advance while a reply waits.
+  const queueOwner = getCurrentDbClientSnapshot();
+  const pendingHandoff = { peek: async () => null, consume() {} };
+  const queueHooks = hostRuntimeSelectionQueueHooks(() => selection, { isSessionRestarting: () => false });
+  const queue = createInputQueue({
+    ...queueHooks,
+    getMaker: () => maker, getOwner: () => queueOwner, readSession: async id => ({ ...row, id }),
+    admitLocalRoute: async () => {}, readAuthorizationHistory: async () => [], sent: () => {},
+    hub: events, loadQueueSnapshot: async () => [], loadClearBoundary: async () => null,
+    persistMessage: (id, body, options) => {
+      if (body.role === 'assistant') persistAssistant();
+      return insertMessage(id, body, options);
+    },
+    onSessionSettled: async id => settle(await queueHooks.onSessionSettled(id)),
+    markStarted: markSessionTurnStartedDurable,
+    markEnded: async (id, endedAt, assertAdmission) => {
+      await settleHistory();
+      if (assertAdmission) {
+        try { return await markGoalTurnEndedDurable(id, endedAt, assertAdmission); }
+        finally { onMarkerAttempt(); }
+      }
+      markSessionTurnEnded(id, endedAt);
+      await drainSessionActiveTurnWrites(id);
+    },
+    beforeGoalStop: id => goal.beforeStop(id),
+    goalInputIdle: id => goal.inputIdle(id),
+    retireGoals: () => goal.retire(),
+  });
+  maker.getSessionMeta = async id => id === TASK ? { ...row, workDir: root } : null;
+  const selection = createHostRuntimeSelection({
+    getMaker: () => maker, getMakerIfReady: () => maker, inputQueue: queue,
+    publish: events.publish, createDbMessage: insertMessage, pendingHandoff,
+    listProviderViews: async () => [], resolveConfiguredContextWindow: () => null,
+    codexProxyAuthInjectionState: () => null, log: { ...logger, debug() {} },
+  });
+  const goal = createHostGoalRuntime({
+    input: queue, getSession: maker.getSession, getOwner: getCurrentDbClientSnapshot,
+    ownerStamp: () => stamp, isReady: () => true, logger, insertMessage,
+    pendingHandoff,
+    getDefaults: () => ({ maxTurns: 3, budgetTokens: null, noProgressLimit: 3 }),
+    publish: (payload, ownerStamp) => {
+      const event = { type: 'plugin_push', channel: 'maker:goal:status-changed', payload, ownerStamp };
+      pushes.push(event);
+      events.publish(event);
+    },
+  });
+  t.after(() => queue.dispose());
+  const logs = [];
+  const assertWritable = () => { const hold = queue.profileHoldReason(); if (hold) throw holdError(hold); };
+  const route = createHostIpcRoute({
+    instanceId: INSTANCE, entries: HOST_IPC_FAMILIES['maker-goal'], readOwnerStamp: () => stamp, bindings: makerGoalIpcBindings({ goal }),
+    assertWritable, log: item => logs.push(item),
+  });
+  const service = createHostService({ input: queue, profileHold: queue.profileHoldReason });
+  const server = createHostServer({
+    instanceId: INSTANCE, token: TOKEN, probe: () => ({}), isOwnerReady: () => true, ipcRoute: route,
+    webAuth: createWebAuth(), events, service, getAuthState: () => ({ ...stamp, canEnterApp: true }),
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const base = 'http://127.0.0.1:' + server.address().port;
+  const headers = { authorization: 'Bearer ' + TOKEN, [HOST_INSTANCE_HEADER]: INSTANCE };
+  async function post(url, body, extraHeaders = {}) {
+    const reply = await fetch(base + url, {
+      method: 'POST', headers: { ...headers, ...extraHeaders, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    return { status: reply.status, body: await reply.json() };
+  }
+  function invoke(name, args) {
+    const channel = 'maker:goal:' + name;
+    return post(hostIpcPath(channel), { owner: stamp, args }, {
+      [HOST_IPC_CONTRACT_HEADER]: hostIpcFingerprint(findHostIpcEntry(channel)),
+    });
+  }
+  return {
+    a, b, live, maker, queue, pushes, logs,
+    set: (objective = 'Check fixture output') => invoke('set', [{ sessionId: TASK, objective }]),
+    read: () => invoke('get-status', [TASK]),
+    stop: (id = TASK) => post('/api/input/stop', { sessionId: id }),
+    resume: () => post('/api/input/resume', { sessionId: TASK }),
+    connect: signal => fetch(base + '/events', { headers, signal }),
+    gate(gate) { receive = gate; },
+    gateReceipt(gate) { providerReceipt = gate; },
+    rejectSend(reject) { rejectProvider = reject; },
+    gateHistory(gate) { settleHistory = gate; },
+    onMarkerAttempt(fn) { onMarkerAttempt = fn; },
+    gateAssistant(gate) { persistAssistant = gate; },
+    gateSettlement(gate) { settle = gate; },
+    onRouteWait(fn) { onRouteWait = fn; },
+    onAbort(fn) { onAbort = fn; },
+    switchAccount() {
+      queue.beginStop();
+      stamp = { dataOwnerId: 'b', ownerGeneration: 2 };
+      setCurrentDbClient(b.client, 'b');
+    },
+  };
+}
+
+function terminal(live, status = 'continue', generation = live.generation) {
+  const identity = { sessionInstanceId: live.instanceId, sessionTurnGeneration: generation,
+    turnOrigin: live.getCurrentTurnOrigin(), turnScope: 'foreground' };
+  live.emit({ type: 'text', data: { text: JSON.stringify({ goal_status: status, reason: 'fixture' }) }, ...identity });
+  live.emit({ type: 'done', data: {}, ...identity });
+}
+
+async function readGoalPush(response) {
+  const decoder = new TextDecoder();
+  const reader = response.body.getReader();
+  let buffer = '';
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) assert.fail('Goal event stream ended before the status push');
+      buffer += decoder.decode(value, { stream: true });
+      let boundary = buffer.indexOf('\n\n');
+      while (boundary >= 0) {
+        const frame = buffer.slice(0, boundary);
+        buffer = buffer.slice(boundary + 2);
+        const json = frame.split('\n').find(line => line.startsWith('data: '));
+        if (json) {
+          const event = JSON.parse(json.slice(6));
+          if (event.channel === 'maker:goal:status-changed') return event;
+        }
+        boundary = buffer.indexOf('\n\n');
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+}
+
+test('cold status is observation, and an accepted goal continues after the window disconnects', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const { drizzle: db } = f.a.client;
+  db.insert(sessionGoals).values({
+    sessionId: TASK, objective: 'Dormant fixture', status: 'active', agentKind: 'claude-code', startedAt: 1, updatedAt: 1,
+  }).run();
+  const stream = new AbortController();
+  const response = await f.connect(stream.signal);
+  assert.equal(response.status, 200);
+  assert.equal((await f.read()).body.result.objective, 'Dormant fixture');
+  assert.equal(f.live.sent.length, 0);
+  assert.equal(f.pushes.length, 0);
+  const entered = deferred();
+  const allow = deferred();
+  f.gate(() => { entered.resolve(); return allow.promise; });
+  const setting = f.set();
+  await Promise.race([entered.promise, setting.then(reply => assert.fail(JSON.stringify(reply)))]);
+  assert.equal((await f.read()).body.result.objective, 'Dormant fixture');
+  assert.equal(db.select().from(messages).all().length, 0);
+  allow.resolve();
+  assert.equal((await setting).status, 200);
+  assert.equal((await f.read()).body.result.objective, 'Check fixture output');
+  const push = await readGoalPush(response);
+  assert.equal(push.payload.goal.status, 'active');
+  assert.deepEqual(push.ownerStamp, { dataOwnerId: 'a', ownerGeneration: 1 });
+  stream.abort();
+  const next = deferred();
+  const off = f.maker.onSent(() => next.resolve());
+  terminal(f.live);
+  await next.promise;
+  off();
+  assert.equal(f.live.sent.length, 2);
+  assert.equal((await f.read()).body.result.turnsUsed, 1);
+  assert.equal(f.logs.some(item => item.outcome === 'result_mismatch'), false);
+  let stopped = false;
+  f.onAbort(() => { stopped = true; terminal(f.live); });
+  assert.equal((await f.stop()).status, 200);
+  assert.equal(stopped, true);
+  assert.equal((await f.read()).body.result?.status, 'paused');
+  const marker = f.a.sqlite.prepare('SELECT active_turn_started_at, last_turn_ended_at FROM sessions WHERE id = ?').get(TASK);
+  assert.ok(marker.last_turn_ended_at >= marker.active_turn_started_at);
+  assert.equal(f.live.sent.length, 2);
+});
+
+test('hold during the first dispatch leaves the Goal row and messages untouched', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const entered = deferred();
+  const allow = deferred();
+  f.gate(() => { entered.resolve(); return allow.promise; });
+  const setting = f.set();
+  await Promise.race([entered.promise, setting.then(reply => assert.fail(JSON.stringify(reply)))]);
+  f.queue.holdForDesktop('fixture hold');
+  const before = f.a.bytes();
+  allow.resolve();
+  const result = await setting;
+  assert.equal(result.status, 409);
+  assert.equal((await f.read()).body.result, null);
+  assert.deepEqual(f.a.bytes(), before);
+  assert.equal(f.live.sent.length, 0);
+  assert.equal(f.a.client.drizzle.select().from(messages).all().length, 0);
+  assert.deepEqual(f.pushes, []);
+});
+
+test('owner switch refuses a prepared Goal with 409 and leaves both owners without the Goal', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const entered = deferred();
+  const allow = deferred();
+  f.gate(() => { entered.resolve(); return allow.promise; });
+  const setting = f.set();
+  await Promise.race([entered.promise, setting.then(reply => assert.fail(JSON.stringify(reply)))]);
+  f.switchAccount();
+  const beforeA = f.a.bytes();
+  const beforeB = f.b.bytes();
+  allow.resolve();
+  const result = await setting;
+  assert.equal(result.status, 409);
+  assert.equal(result.body.error.code, 'owner_scope_changed');
+  assert.deepEqual(f.a.bytes(), beforeA);
+  assert.deepEqual(f.b.bytes(), beforeB);
+  for (const { client } of [f.a, f.b]) {
+    assert.equal(client.drizzle.select().from(sessionGoals).where(eq(sessionGoals.sessionId, TASK)).get(), undefined);
+  }
+  assert.equal(f.live.sent.length, 0);
+  assert.deepEqual(f.pushes, []);
+});
+
+test('a fast terminal before the acceptance receipt waits for both the Goal and history commits', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const started = deferred();
+  const receipt = deferred();
+  const finishing = deferred();
+  const history = deferred();
+  f.gateReceipt(result => { started.resolve(); return receipt.promise.then(() => result); });
+  f.gateHistory(() => { finishing.resolve(); return history.promise; });
+  const setting = f.set();
+  await Promise.race([started.promise, setting.then(reply => assert.fail(JSON.stringify(reply)))]);
+  terminal(f.live, 'complete');
+  await finishing.promise;
+  assert.equal((await f.read()).body.result, null);
+  assert.equal(f.pushes.length, 0);
+  receipt.resolve();
+  assert.equal((await setting).status, 200);
+  assert.equal((await f.read()).body.result?.status, 'active');
+  assert.equal(f.live.sent.length, 1);
+  const stream = new AbortController();
+  t.after(() => stream.abort());
+  const response = await f.connect(stream.signal);
+  history.resolve();
+  assert.equal((await readGoalPush(response)).payload.goal, null);
+  assert.equal((await f.read()).body.result, null);
+  assert.equal(f.live.sent.length, 1);
+});
+
+test('a hold queued from the insert builder cannot overtake the authorized synchronous Goal SQL', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const db = f.a.client.drizzle;
+  const insert = db.insert.bind(db);
+  const boundary = deferred();
+  db.insert = table => {
+    const builder = insert(table);
+    if (table === sessionGoals) {
+      queueMicrotask(() => {
+        f.queue.holdForDesktop('fixture hold at Goal insert');
+        const status = db.select().from(sessionGoals).where(eq(sessionGoals.sessionId, TASK)).get()?.status;
+        boundary.resolve({ bytes: f.a.bytes(), status });
+      });
+    }
+    return builder;
+  };
+  t.after(() => { db.insert = insert; });
+  const setting = f.set();
+  const atHold = await Promise.race([boundary.promise, setting.then(reply => assert.fail(JSON.stringify(reply)))]);
+  await setting;
+  assert.equal(atHold.status, 'active');
+  assert.equal((await f.read()).body.result?.status, 'active');
+  assert.deepEqual(f.a.bytes(), atHold.bytes);
+  assert.deepEqual(f.pushes, []);
+  assert.equal(db.select().from(messages).all().length, 0);
+});
+
+test('Goal waits for the task send lock and rechecks authority there', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  const release = await acquireSendToSessionLock(TASK);
+  const waiting = deferred();
+  f.onRouteWait(id => { if (id === TASK) waiting.resolve(); });
+  const setting = f.set();
+  try {
+    await Promise.race([waiting.promise, setting.then(reply => assert.fail(JSON.stringify(reply)))]);
+    assert.equal(f.live.sent.length, 0);
+    f.queue.holdForDesktop('fixture hold while waiting for the task lock');
+  } finally {
+    release();
+  }
+  assert.equal((await setting).status, 409);
+  assert.equal((await f.read()).body.result, null);
+  assert.equal(f.live.sent.length, 0);
+  assert.deepEqual(f.pushes, []);
+});
+
+
+test('late terminal and completion text from before Stop cannot settle a new Goal', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  assert.equal((await f.set()).status, 200);
+  const oldGeneration = f.live.generation;
+  assert.equal((await f.stop()).status, 200);
+  assert.equal((await f.set('Replacement objective')).status, 200);
+  terminal(f.live, 'complete', oldGeneration);
+  // The actual new turn's verdict takes precedence over any late old frame.
+  const next = deferred();
+  t.after(f.maker.onSent(() => next.resolve()));
+  const stream = new AbortController();
+  t.after(() => stream.abort());
+  const response = await f.connect(stream.signal);
+  terminal(f.live);
+  const push = await readGoalPush(response);
+  assert.equal(push.payload.goal?.objective, 'Replacement objective');
+  assert.equal(push.payload.goal?.turnsUsed, 1);
+  await next.promise;
+  assert.equal(f.live.sent.length, 3);
+});
+
+for (const failure of ['assistant history', 'SQL end marker', 'coordinator settlement']) {
+  test('Goal waits for retry after failed ' + failure, { timeout: 10_000 }, async t => {
+    const f = await fixture(t);
+    assert.equal((await f.set()).status, 200);
+    const settled = deferred();
+    let fail = true;
+    f.gateSettlement(outcome => {
+      settled.resolve();
+      return failure === 'coordinator settlement' && fail ? false : outcome;
+    });
+    if (failure === 'assistant history') {
+      f.gateAssistant(() => { if (fail) throw new Error('fixture EIO writing assistant history'); });
+    }
+    if (failure === 'SQL end marker') {
+      f.a.sqlite.exec(`
+        CREATE TEMP TRIGGER fail_goal_marker BEFORE UPDATE OF last_turn_ended_at ON sessions
+        BEGIN SELECT RAISE(FAIL, 'fixture EIO writing the turn end marker'); END
+      `);
+    }
+    const pushesBefore = f.pushes.length;
+    const continueGoal = failure === 'coordinator settlement';
+    terminal(f.live, continueGoal ? 'continue' : 'complete');
+    await settled.promise;
+    const state = (await f.read()).body.result;
+    assert.equal(state?.status, 'active');
+    assert.equal(state.turnsUsed, 0);
+    assert.equal(f.live.sent.length, 1);
+    assert.equal(f.pushes.length, pushesBefore);
+    if (continueGoal) {
+      const stillPending = await f.resume();
+      assert.equal(stillPending.status, 409);
+      assert.equal((await f.read()).body.result?.turnsUsed, 0);
+    }
+    if (failure === 'SQL end marker') {
+      assert.equal(f.a.sqlite.prepare('SELECT last_turn_ended_at FROM sessions WHERE id = ?')
+        .get(TASK).last_turn_ended_at, null);
+      f.a.sqlite.exec('DROP TRIGGER fail_goal_marker');
+    }
+    fail = false;
+    const stream = new AbortController();
+    t.after(() => stream.abort());
+    const response = await f.connect(stream.signal);
+    assert.equal((await f.resume()).status, 200);
+    const update = (await readGoalPush(response)).payload.goal;
+    if (continueGoal) assert.equal(update?.turnsUsed, 1);
+    else assert.equal(update, null);
+  });
+}
+
+test('a duplicate set during the continuation debounce leaves the accepted Goal running', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  assert.equal((await f.set()).status, 200);
+  const stream = new AbortController();
+  t.after(() => stream.abort());
+  const response = await f.connect(stream.signal);
+  terminal(f.live);
+  assert.equal((await readGoalPush(response)).payload.goal?.turnsUsed, 1);
+  const next = deferred();
+  t.after(f.maker.onSent(() => next.resolve()));
+  // If an erroneous replacement reaches the provider, it is refused. A
+  // continuation of the original Goal remains possible with the same provider.
+  let replacing = true;
+  let rejectedAttempts = 0;
+  f.rejectSend(() => {
+    if (!replacing) return false;
+    rejectedAttempts++;
+    return true;
+  });
+  const replacement = await f.set('Rejected replacement');
+  replacing = false;
+  assert.equal(replacement.status, 409);
+  assert.equal(replacement.body.error.code, 'PRECONDITION_FAILED');
+  assert.equal(rejectedAttempts, 0);
+  await next.promise;
+  assert.equal(f.live.sent.length, 2);
+  assert.equal((await f.read()).body.result?.objective, 'Check fixture output');
+});
+
+test('busy and pre-dispatch refusal are typed preconditions', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  f.rejectSend(() => true);
+  const refused = await f.set();
+  assert.equal(refused.status, 409);
+  assert.equal(refused.body.error.code, 'PRECONDITION_FAILED');
+  assert.equal((await f.read()).body.result, null);
+  f.live.running = true;
+  const busy = await f.set();
+  assert.equal(busy.status, 409);
+  assert.equal(busy.body.error.code, 'PRECONDITION_FAILED');
+  f.live.running = false;
+});
+
+test('stopping an ordinary task does not read Goal storage while another task has an accepted Goal', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  assert.equal((await f.set()).status, 200);
+  const task = await f.maker.createSession({ id: OTHER_TASK, agentKind: 'claude-code' });
+  await task.send('ordinary input');
+  const db = f.a.client.drizzle;
+  const select = db.select.bind(db);
+  db.select = (...args) => {
+    const builder = select(...args);
+    const from = builder.from.bind(builder);
+    builder.from = table => {
+      if (table === sessionGoals) throw new Error('fixture EIO reading Goal storage');
+      return from(table);
+    };
+    return builder;
+  };
+  t.after(() => { db.select = select; });
+  assert.equal((await f.stop(OTHER_TASK)).status, 200);
+  assert.equal(task.aborted, 1);
+  assert.equal(f.live.isTurnRunning(), true);
+});
+
+
+test('an unsettled Goal keeps its turn marker when IM attempts a direct turn under the send lock', { timeout: 10_000 }, async t => {
+  const f = await fixture(t);
+  assert.equal((await f.set()).status, 200);
+  const marker = f.a.sqlite.prepare('SELECT active_turn_started_at, last_turn_ended_at FROM sessions WHERE id = ?');
+  const settled = deferred();
+  f.gateSettlement(outcome => { settled.resolve(); return outcome; });
+  f.a.sqlite.exec(`
+    CREATE TEMP TRIGGER fail_goal_marker BEFORE UPDATE OF last_turn_ended_at ON sessions
+    BEGIN SELECT RAISE(FAIL, 'fixture EIO writing the turn end marker'); END
+  `);
+  terminal(f.live, 'complete');
+  await settled.promise;
+  assert.equal(marker.get(TASK).last_turn_ended_at, null);
+  const before = marker.get(TASK);
+  const failedResume = await f.resume();
+  assert.ok(failedResume.status >= 400);
+  assert.deepEqual(marker.get(TASK), before);
+  f.a.sqlite.exec('DROP TRIGGER fail_goal_marker');
+  const sendIm = () => withSendToSessionLock(TASK, async () => {
+    await f.queue.beginImTurnUnderSendLock(TASK);
+    return f.live.send('ordinary IM input', { origin: { kind: 'user', surface: 'im' } });
+  });
+  await assert.rejects(sendIm, /PRECONDITION_FAILED.*Goal/);
+  assert.deepEqual(marker.get(TASK), before);
+  assert.equal(f.live.sent.length, 1);
+
+  const stream = new AbortController();
+  t.after(() => stream.abort());
+  const response = await f.connect(stream.signal);
+  assert.equal((await f.resume()).status, 200);
+  assert.equal((await readGoalPush(response)).payload.goal, null);
+  assert.ok(marker.get(TASK).last_turn_ended_at >= before.active_turn_started_at);
+  assert.equal((await sendIm()).accepted, true);
+  assert.equal(f.live.sent.length, 2);
+});
+
+for (const boundary of ['while the ended writer waits', 'inside the ended UPDATE builder']) {
+  test('owner drain revokes a Goal end marker ' + boundary, { timeout: 10_000 }, async t => {
+    const f = await fixture(t);
+    assert.equal((await f.set()).status, 200);
+    const marker = f.a.sqlite.prepare('SELECT last_turn_ended_at FROM sessions WHERE id = ?');
+    assert.equal(marker.get(TASK).last_turn_ended_at, null);
+    const pushes = f.pushes.length;
+    const reached = deferred();
+    const attempted = deferred();
+    f.onMarkerAttempt(attempted.resolve);
+    if (boundary === 'while the ended writer waits') {
+      const release = deferred();
+      t.after(release.resolve);
+      f.gateHistory(() => { reached.resolve(); return release.promise; });
+      terminal(f.live);
+      await reached.promise;
+      f.queue.beginStop();
+      release.resolve();
+    } else {
+      const db = f.a.client.drizzle;
+      const update = db.update.bind(db);
+      db.update = table => {
+        const builder = update(table);
+        if (table === sessions) {
+          const set = builder.set.bind(builder);
+          builder.set = values => {
+            if (Object.hasOwn(values, 'lastTurnEndedAt')) {
+              f.queue.beginStop();
+              reached.resolve();
+            }
+            return set(values);
+          };
+        }
+        return builder;
+      };
+      t.after(() => { db.update = update; });
+      terminal(f.live);
+      await reached.promise;
+    }
+    await attempted.promise;
+    assert.equal(marker.get(TASK).last_turn_ended_at, null);
+    assert.equal((await f.read()).body.result?.turnsUsed, 0);
+    assert.equal(f.pushes.length, pushes);
+  });
+}

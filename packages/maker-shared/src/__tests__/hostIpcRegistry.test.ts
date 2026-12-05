@@ -57,6 +57,8 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:git-safety:get': '2448cdd9b94fe15e',
   'maker:git-safety:reset': 'f5e26a3943a014d5',
   'maker:git-safety:set': '693f1a219c7ba11b',
+  'maker:goal:get-status': '23027d0fc3db1397',
+  'maker:goal:set': '59174df3fdd20fc5',
   'maker:im-default-settings:get': '192f0ba31601c6c6',
   'maker:im-default-settings:reset': '36b41552f0bc2779',
   'maker:im-default-settings:set': '2f99cf797f957f96',
