@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { compactAcpToolInput, describeToolUse } from '@cindy/maker-shared/tool-use-descriptor';
+import { collectGeneratedFiles } from '@/lib/generatedFiles';
 import type { Message } from '@/lib/ccAgent.types';
 
 vi.mock('@/lib/messageService', () => ({
@@ -1735,6 +1736,9 @@ describe('makerChatStore active view tracking', () => {
       { file_path: '/repo/src/large.ts', content: bigFileBody },
       new Date(BASE_TIME.getTime() + 1000).toISOString(),
     );
+    if (excerpt) Object.assign(oldWrite.content as object, {
+      acpKind: 'edit', acpLocations: [{ path: '/repo/src/generated.ts' }],
+    });
     const oldWriteResult = dbToolResultMessage(
       sessionId,
       'old-write-res',
@@ -1882,7 +1886,9 @@ describe('makerChatStore active view tracking', () => {
 
     // Older completed persisted Write + DB-recoverable (<=8KB) result were slimmed while preserving metadata.
     expect(compactedWrite?.payloadCompacted).toBe(true);
-    expect(compactedWrite?.toolInput).toEqual({ file_path: '/repo/src/large.ts' });
+    expect(compactedWrite?.toolInput).toEqual(excerpt ? undefined : { file_path: '/repo/src/large.ts' });
+    expect(collectGeneratedFiles([compactedWrite!, compactedRes!], '/repo').map(file => file.path))
+      .toEqual([excerpt ? '/repo/src/generated.ts' : '/repo/src/large.ts']);
     expect(compactedRes?.payloadCompacted).toBe(true);
     expect(compactedRes?.content.length).toBeLessThan(recoverableStdout.length);
     expect(compactedParallel?.payloadCompacted).toBe(true);

@@ -543,7 +543,8 @@ export function describeToolUse(
     }
     const path = acp.path ?? acpArgumentPath(inp);
     if (acp.kind === 'read' || acp.kind === 'edit') {
-      return { kind: 'file', toolName, action: acp.kind, filePath: path ?? '', fileName: path ? basenameRemotePath(path) || path : '' };
+      const action = acp.kind === 'edit' && (toolName === 'Write' || toolName === 'write') ? 'create' : acp.kind;
+      return { kind: 'file', toolName, action, filePath: path ?? '', fileName: path ? basenameRemotePath(path) || path : '' };
     }
     if (acp.kind === 'search') {
       const pattern = readNonEmptyString(inp?.pattern) ?? readNonEmptyString(inp?.query) ?? readNonEmptyString(inp?.Query) ?? '';
