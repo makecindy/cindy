@@ -1419,6 +1419,27 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   ), [historyView.view]);
   const handoff = useMemo(() => historyHandoff.reconcile(historyView.snapshot, rawMessages),
     [historyHandoff, rawMessages, historyView.snapshot]);
+  const rawFallbackLoggedKeyRef = useRef('');
+  useEffect(() => {
+    if (!deviceId || !sessionId) return;
+    const taskKey = `${deviceId}:${sessionId}`;
+    if (
+      !historyView.cacheRestoring
+      && !historyView.snapshot.ready
+      && !isHistoryViewUnavailable(historyView.snapshot.error)
+      && rawMessages.length > 0
+      && rawFallbackLoggedKeyRef.current !== taskKey
+    ) {
+      rawFallbackLoggedKeyRef.current = taskKey;
+      const newestCreatedAtMs = Date.parse(rawMessages[rawMessages.length - 1]?.createdAt ?? '');
+      mobileDebugLog('info', 'recovery', 'history raw fallback shown', {
+        hostRef: deviceId.slice(0, 8),
+        sessionRef: sessionId.slice(0, 8),
+        rawCount: rawMessages.length,
+        newestAgeMs: Number.isFinite(newestCreatedAtMs) ? Math.max(0, Date.now() - newestCreatedAtMs) : null,
+      });
+    }
+  }, [deviceId, sessionId, historyView.cacheRestoring, historyView.snapshot.ready, historyView.snapshot.error, rawMessages]);
   const messages = handoff.messages;
   const messageStructureToken = remoteSessionStore.getSessionMessageStructureToken(sessionId);
   const filteredMessageIndexes = useMemo(() => new Set(sideChatBoundary === undefined ? [] : messages.keys()), [messages, sideChatBoundary]);
@@ -8166,7 +8187,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           // 启动失败(LEARN_BUSY / CHANNEL_NOT_ALLOWED 等):恢复草稿供用户重试。
           restoreDraftAfterFailure();
         }
-        remoteSessionStore.appendLocalSystemCard(sessionId, 'learn', cardData);
+        remoteSessionStore.appendLocalSystemCard(sessionId, 'learn', cardData, undefined, deviceId);
         if (!independent) voiceDictionaryLearningTrackerRef.current?.flush();
         // 成功时草稿已在乐观第一拍清空;失败时上方已恢复——两路都跟到底部。
         requestMessageListFollowLatest();
@@ -8201,7 +8222,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
             session: sessionAtSend,
           });
         }
-        remoteSessionStore.appendLocalSystemCard(sessionId, localSystemCommand, data);
+        remoteSessionStore.appendLocalSystemCard(sessionId, localSystemCommand, data, undefined, deviceId);
         if (!independent) voiceDictionaryLearningTrackerRef.current?.flush();
         // 草稿已在乐观第一拍清空,这里只需跟到底部。
         requestMessageListFollowLatest();
