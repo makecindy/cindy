@@ -3273,17 +3273,21 @@
         "localHint": "未ログイン状態では Cindy アカウントサービスを使用しません。リアルタイム ASR 対応サービスと専用の音声認証情報を設定してください。",
         "ariaLabel": "音声サービスソースの選択",
         "options": {
-          "cindy": "Cindy 公式サービス",
-          "byok": "カスタム音声サービス"
+          "cindy": "Cindy デフォルト",
+          "byok": "カスタム"
         },
         "optionDescriptions": {
           "cindy": "Cindy のログイン情報を使用し、キーの設定は不要です",
-          "byok": "ASR 対応サービスと専用の音声認証情報を使用します"
+          "byok": "Cindy AI のモデルまたは任意のリアルタイム ASR サービスを選択",
+          "cindyWithModel": "現在 {{model}} を使用中 · キー設定不要"
         },
         "asr": {
           "label": "認識モデル",
           "hint": "音声をテキストに変換する ASR モデル。",
-          "ariaLabel": "音声認識モデルの選択"
+          "ariaLabel": "音声認識モデルの選択",
+          "byokGroup": "独自サービス（BYOK）",
+          "cindyModel": "{{model}} · Cindy AI ゲートウェイ",
+          "cindyModelWithPrice": "{{model}} · 約 {{price}} / 分"
         },
         "connectionTest": {
           "action": "接続をテスト",
@@ -3358,7 +3362,8 @@
           "codexRealtimeUnsupported": "Codex ログインはリアルタイム音声認識には使用できません。対応する ASR サービスを選択してください。"
         },
         "manageProviders": "モデルプロバイダーを開く",
-        "reset": "既定に戻す"
+        "reset": "既定に戻す",
+        "activeDefaultHint": "現在 {{model}} を使用中 · Cindy が既定の音声認識モデルを自動更新します。キー設定は不要です。"
       },
       "historyToggle": {
         "show": "履歴を表示",
@@ -6601,6 +6606,11 @@
           "action": "更新",
           "updating": "更新中…",
           "installing": "ダウンロード完了、インストール中…",
+          "autoUpdated": "v{{version}} に自動更新しました",
+          "permissionNotice": {
+            "title": "コンピュータ自動操作の再許可が必要です",
+            "body": "cua-driver を v{{version}} に自動更新しました。コンピュータ自動操作を続けるには、macOS で権限を再度許可する必要があります。クリックして設定を開きます。"
+          },
           "toast": {
             "success": "cua-driver を最新バージョンに更新しました",
             "failed": "cua-driver の更新に失敗しました。しばらくしてからもう一度お試しください。"
@@ -9272,6 +9282,10 @@
         "shortcut": "既存の「{{name}}」と競合したため既定キーを譲りました。クリックして再設定できます。",
         "voice": "音声入力ショートカットと競合したため既定キーを譲りました。クリックして再設定できます。"
       },
+      "openCompanion": {
+        "label": "仲間との会話を開く",
+        "description": "この仲間のメインの会話を開き、メッセージ入力欄にカーソルを移します。"
+      },
       "quickSwitchRange": {
         "label": "表示中のタスク 1–9 へすばやく切替",
         "description": "修飾キー長押しで番号を表示。展開すると個別に設定・削除できます",
@@ -9283,6 +9297,10 @@
         "terminalPreferCtrl": {
           "label": "内蔵ターミナルで Ctrl ショートカットを優先する",
           "description": "ターミナルにフォーカス中、Shell・Vim・Tmux の Ctrl+B/C/E/K/N/F/R などを優先し、Ctrl+` のみ抜けるキーとして維持します。"
+        },
+        "vimMode": {
+          "label": "Vim モード",
+          "description": "入力外または Normal モードで f を押すとクリック可能な要素のナビゲーションヒントを表示します。チャット入力欄で Esc を押すと Normal モードに入り、w/b/e/$/^/d/y/c などの操作が使えます。"
         },
         "voiceInput": {
           "label": "音声入力ショートカット",
@@ -17253,6 +17271,9 @@
       "directDoneToast": "worktree を {{count}} 件整理し、約 {{size}} を解放しました",
       "directNothingRemoved": "選択した worktree は現在自動整理できません",
       "directFailed": "worktree の整理に失敗しました"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -22607,7 +22628,7 @@
       "upstreamResponseIdleTimeout": "モデルから長時間応答がなかったため、無限待機を避けるためこのターンを自動中断しました。完了したツール呼び出しは保持されています。次のメッセージを送信して続行できます。",
       "codexHistoryOversized": "画像の履歴が大きすぎて、自動では再開できません。「続けて」と送ると、Cindy が現在のタスクを再開します。",
       "codexHistoryOversizedRemote": "履歴に過大な画像があり、リモート圧縮を完了できません。Codex を実行している端末でこのタスクを開いて再送信してください。Cindy が画像を省略して続けます。",
-      "codexCompactionNotConverging": "Codex がコンテキストの圧縮を繰り返してもサイズが下がらないため、無限ループを避けるためにこのターンを停止しました。減らない分は固定の説明とツール定義です。新しいセッションを開始して続けてください。",
+      "codexCompactionNotConverging": "Codex がコンテキストの圧縮を繰り返しても報告されたサイズが十分に減らなかったため、ループを防ぐためにこのターンを自動的に停止しました。原因はまだ特定されていません。",
       "codexCompactionNotConvergingModelSwitch": "Codex がコンテキストの圧縮を繰り返してもサイズが下がらないため、このターンを停止しました。このタスクは途中でモデルを切り替えており、Codex は切り替え前の上限で判断しています。元のモデルに戻すか、新しいセッションを開始して続けてください。",
       "turnNoEventTimeout": "このターンは長時間まったく進展がなかったため（モデル・ツール・バックグラウンド処理のすべてが無反応）、無限待機を避けるため自動中断しました。次のメッセージを送信して続行できます。",
       "toolUseLoopDetected": "モデルがツール呼び出しを繰り返したため、無限ループを防ぐためこのターンを停止しました。新しいメッセージを送信して続行できます。",
@@ -25622,6 +25643,7 @@
     "failed": "アカウントの取得または更新ができませんでした。CLI のログインとネットワーク接続を確認して、もう一度お試しください。",
     "unreachable": "アカウントサービスに接続できないため、ログイン状態を確認できません。ネットワークを確認して、もう一度お試しください。",
     "openDirectory": "アカウントフォルダーを開く",
+    "claudeSettingsDirectoryHint": "ユーザーフックはこのディレクトリの settings.json から読み込まれます。Cindy は ~/.claude を含むアカウントディレクトリ間でフックを自動同期しません。",
     "openDirectoryFailed": "アカウントフォルダーを開けませんでした。移動または削除された可能性があります。",
     "loginAgain": "再ログイン",
     "login": "ログイン",
@@ -25786,8 +25808,8 @@
       "autoBalance": "他のソースの余裕が少ないため負荷分散で選択",
       "autoBalanceQuota": "クォータの余裕と負荷を考慮して優先（残り {{left}}%）",
       "lessBusy": "他のソースが実行中のため空いているこちらを先に使用",
-      "paygFallback": "サブスクリプションや共有ソースが使えないため従量課金へフォールバック",
-      "paygReserve": "従量課金ソース（他のソースが使えないときの予備）",
+      "paygFallback": "主力と予備が利用できないため、従量課金のフォールバックを使用",
+      "paygReserve": "従量課金のフォールバック。主力と予備が利用できないときに使用",
       "standbyQuotaNeutral": "残り {{left}}%、{{reset}} にリセット予定（今回は見送り）",
       "secondaryFallback": "主力ソースが利用不可または逼迫しているため、予備ソースを使用",
       "secondaryReserve": "予備段階。主力ソースが使える間は温存",
@@ -25887,8 +25909,7 @@
       "tier": "優先度",
       "tierAria": "「{{name}}」の優先度",
       "tierHint": "「主力 → 予備 → フォールバック」の順で選び、同じ段階内は配額と負荷で自動的に振り分けます。",
-      "tierDefault": "デフォルト",
-      "tierFollowSource": "ソースに従う",
+      "sourceTierHint": "各ソースの初期設定は「主力」です。個別に「予備」または「フォールバック」に変更できます。",
       "tierOptions": {
         "primary": "主力",
         "secondary": "予備",
@@ -26322,5 +26343,37 @@
     "allow": "リモートターミナルを許可",
     "allowHint": "同じアカウントのデバイスから、現在のシステムユーザー権限でこのコンピューターの対話型シェルを開くことを許可します。共有タスクのゲストには公開されません。オフにすると実行中のリモートターミナルをすべて終了します。",
     "saveError": "リモートターミナル設定を更新できませんでした。もう一度お試しください。"
+  },
+  "vimium": {
+    "hintsOverlayAria": "クイックナビゲーションヒント",
+    "help": {
+      "title": "Vim モードショートカット",
+      "footerHint": "? または Esc で閉じます。Normal モードでも Enter で送信できます。",
+      "groups": {
+        "navigation": "ナビゲーションとスクロール",
+        "motions": "入力欄のモードと移動",
+        "editing": "入力欄の編集"
+      },
+      "items": {
+        "hints": "クリック可能な要素のヒントを表示（Esc でキャンセル）",
+        "scrollMain": "メイン表示を上下にスクロール",
+        "scrollHalfPage": "メイン表示を半画面ずつ上下にスクロール",
+        "scrollSidebar": "左サイドバーを上下にスクロール",
+        "toggleHelp": "このショートカット一覧を表示 / 非表示",
+        "enterNormal": "Normal モードへ移行（再押しで実行中タスクを停止）",
+        "enterInsert": "Insert モードへ移行",
+        "moveCharLine": "左 / 下 / 上 / 右へ移動",
+        "moveWord": "次の単語 / 前の単語 / 単語末（W/B/E は空白区切り）",
+        "moveLineEdge": "行頭 / 最初の非空白文字 / 行末",
+        "moveDocEdge": "先頭 / 末尾へ移動",
+        "delete": "範囲削除 / 行削除 / 行末まで削除",
+        "yank": "範囲コピー / 行コピー",
+        "change": "範囲変更 / 行変更 / 行末まで変更して Insert へ",
+        "deleteChar": "カーソル文字 / 直前文字を削除 / 1文字置換",
+        "paste": "カーソル後 / 前に貼り付け",
+        "undoRedo": "元に戻す / やり直す",
+        "countPrefix": "回数指定で繰り返し実行"
+      }
+    }
   }
 }

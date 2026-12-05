@@ -33,6 +33,11 @@ import {
   type ModelFavoritesHostApi,
 } from '../shared/modelFavoritesSync';
 import { invokeOpenPath } from './openPath';
+import {
+  AUTH_STARTUP_HINTS_SYNC_CHANNEL,
+  type DesktopActiveOrgSplash,
+  type DesktopAuthStartupHints,
+} from '../shared/orgSplash';
 import { REMOTE_PLUGIN_SETTINGS_STATUS } from '../shared/remotePluginSettings.js';
 import {
   COPY_PNG_TO_CLIPBOARD_CHANNEL,
@@ -496,11 +501,15 @@ type VoiceInputModelSelectionWire = {
 };
 type VoiceInputModelSelectionResultWire = {
   selection: VoiceInputModelSelectionWire;
+  defaultAsrProvider?: VoiceInputProviderKind;
   asrProfiles: Array<{
     id: VoiceInputProviderKind;
     model: string;
+    displayName?: string;
+    source?: 'cindy' | 'byok' | 'local';
     mode: VoiceInputAsrMode;
     auth: 'api-key' | 'codex' | 'local';
+    pricing?: { unit: 'audio-second'; usd: number } | { unit: 'audio-minute'; usd: number };
   }>;
   refinerProfiles: Array<{
     id: VoiceInputRefinerProviderKind;
@@ -1228,6 +1237,7 @@ interface ComputerDriverInstallResult {
   stdout: string;
   stderr: string;
   status: ComputerDriverStatus;
+  updateSource?: 'background' | 'status-only';
 }
 
 type ComputerDriverPermissionGrantResult = ComputerDriverInstallResult & { continueToScreenRecording?: boolean };
@@ -1237,9 +1247,12 @@ interface ComputerDriverUpdateCheck {
   latestVersion: string | null;
   updateAvailable: boolean;
   updating: boolean;
+  updatingInBackground?: true;
   checkStatus?: 'success' | 'error';
   checkedAt?: number;
   checkError?: { kind: 'rate_limited' | 'network' };
+  /** The latest background update in this app run. */
+  autoUpdated?: { fromVersion: string; version: string; at: number; permissionsNeedAttention: boolean };
 }
 
 const appDisplayVersionInfo = ipcRenderer.sendSync('get-app-display-version-info') as {
@@ -1276,6 +1289,15 @@ const readMicrophonePermissionSnapshot = createMicrophonePermissionSnapshot();
 const voiceInputDataSnapshot = createVoiceInputDataSnapshot();
 
 const remoteReads = createRemoteReadBridge(ipcRenderer);
+let authStartupHints: DesktopAuthStartupHints | null | undefined;
+function readAuthStartupHints(): DesktopAuthStartupHints | null {
+  if (authStartupHints === undefined) {
+    const hints = ipcRenderer.sendSync(AUTH_STARTUP_HINTS_SYNC_CHANNEL, true) as DesktopAuthStartupHints | null;
+    authStartupHints = hints ?? null;
+  }
+  return authStartupHints;
+}
+
 contextBridge.exposeInMainWorld('electronAPI', {
   /** Same opaque owner key as owners/<scope>; never persist the raw account id in renderer preferences. */
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
@@ -2806,7 +2828,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   /** 首启亮色门会话线索:主进程是否持有存量会话(持久化 refresh token / local
    * 模式)。sendSync——renderer bootstrap 在首帧前判定「真首启」用,异步赶不上。 */
   authHasPersistedSessionHintSync: (): boolean =>
-    ipcRenderer.sendSync('auth:has-persisted-session-hint-sync') === true,
+    readAuthStartupHints()?.hasPersistedSession === true,
+  /** 企业定制启动图与首启会话线索共用首帧快照。 */
+  authGetOrgSplashSync: (): DesktopActiveOrgSplash | null =>
+    readAuthStartupHints()?.orgSplash ?? null,
   authInitialize: (): Promise<{
     user: unknown;
     mode: 'signed-out' | 'local' | 'cloud';

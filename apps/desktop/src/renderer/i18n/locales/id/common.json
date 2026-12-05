@@ -3308,17 +3308,21 @@
         "localHint": "Ketika belum login, layanan akun Cindy tidak dipakai; hubungkan layanan yang mendukung ASR real-time dan atur kredensial suara terpisah.",
         "ariaLabel": "Pilihan sumber layanan suara",
         "options": {
-          "cindy": "Layanan resmi Cindy",
-          "byok": "Layanan suara kustom"
+          "cindy": "Default Cindy",
+          "byok": "Kustom"
         },
         "optionDescriptions": {
           "cindy": "Memakai login akun Cindy, tidak perlu mengatur kunci apa pun",
-          "byok": "Memakai layanan berkemampuan ASR dan kredensial suaranya sendiri"
+          "byok": "Pilih model Cindy AI atau layanan ASR waktu nyata milik Anda sendiri",
+          "cindyWithModel": "Saat ini {{model}} · Tanpa konfigurasi kunci"
         },
         "asr": {
           "label": "Model pengenalan",
           "hint": "Model ASR yang dipakai untuk ucapan ke teks.",
-          "ariaLabel": "Pilihan model pengenalan suara"
+          "ariaLabel": "Pilihan model pengenalan suara",
+          "byokGroup": "Layanan sendiri (BYOK)",
+          "cindyModel": "{{model}} · Gateway Cindy AI",
+          "cindyModelWithPrice": "{{model}} · Sekitar {{price}} / mnt"
         },
         "connectionTest": {
           "action": "Uji koneksi",
@@ -3393,7 +3397,8 @@
           "codexRealtimeUnsupported": "Login Codex tidak bisa dipakai untuk pengenalan suara real-time. Pilih layanan ASR yang didukung."
         },
         "manageProviders": "Buka penyedia model",
-        "reset": "Pulihkan default"
+        "reset": "Pulihkan default",
+        "activeDefaultHint": "Saat ini menggunakan {{model}} · Cindy mengelola dan memperbarui model pengenalan default secara otomatis, tanpa perlu kunci."
       },
       "historyToggle": {
         "show": "Tampilkan riwayat terbaru",
@@ -6648,6 +6653,11 @@
           "action": "Perbarui",
           "updating": "Memperbarui…",
           "installing": "Unduhan selesai, memasang…",
+          "autoUpdated": "Diperbarui otomatis ke versi {{version}}",
+          "permissionNotice": {
+            "title": "Otomasi komputer perlu izin lagi",
+            "body": "cua-driver diperbarui otomatis ke versi {{version}}. macOS meminta izin diberikan ulang agar otomasi komputer bisa dilanjutkan. Klik untuk membuka Pengaturan."
+          },
           "toast": {
             "success": "cua-driver diperbarui ke versi terbaru",
             "failed": "Gagal memperbarui cua-driver, coba lagi nanti"
@@ -9319,6 +9329,10 @@
         "shortcut": "Tombol default mengalah pada pintasan “{{name}}” yang sudah kamu tetapkan. Klik untuk menetapkan tombol baru.",
         "voice": "Tombol default mengalah pada pintasan input suara kamu. Klik untuk menetapkan tombol baru."
       },
+      "openCompanion": {
+        "label": "Buka percakapan rekan",
+        "description": "Buka percakapan utama rekan ini dan letakkan kursor di kolom pesan."
+      },
       "quickSwitchRange": {
         "label": "Beralih cepat ke Tugas yang terlihat 1–9",
         "description": "Tahan Mod untuk menampilkan lencana slot di bilah samping; perluas untuk menyesuaikan atau mengosongkan setiap slot",
@@ -9330,6 +9344,10 @@
         "terminalPreferCtrl": {
           "label": "Izinkan terminal bawaan menerima pintasan Ctrl terlebih dahulu",
           "description": "Pertahankan tombol Shell, Vim, dan Tmux (Ctrl+B, C, E, K, N, F, R) di dalam terminal, dan sisihkan Ctrl+` untuk keluar."
+        },
+        "vimMode": {
+          "label": "Mode Vim",
+          "description": "Tekan f di luar area ketik (atau saat mode Normal) untuk menampilkan label navigasi cepat elemen yang bisa diklik; tekan Esc di kotak obrolan untuk masuk ke mode Normal (w, b, e, $, ^, d, y, c)."
         },
         "voiceInput": {
           "label": "Pintasan input suara",
@@ -17323,6 +17341,9 @@
       "directDoneToast": "Membersihkan {{count}} worktree, membebaskan ~{{size}}",
       "directNothingRemoved": "worktree terpilih tidak dapat dibersihkan dengan aman",
       "directFailed": "Gagal membersihkan worktree"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -22700,7 +22721,7 @@
       "upstreamResponseIdleTimeout": "Model tidak merespons lama sekali, jadi giliran ini dihentikan otomatis agar tidak menunggu tanpa henti. Panggilan tool yang sudah selesai tetap tersimpan — kirim pesan berikutnya untuk melanjutkan.",
       "codexHistoryOversized": "Riwayat gambar terlalu besar, jadi tidak bisa dilanjutkan otomatis. Kirim “Lanjutkan”, dan Cindy akan menyelesaikan tugas yang sedang berjalan.",
       "codexHistoryOversizedRemote": "Riwayat tugas ini memuat gambar yang terlalu besar, jadi pemadatan jarak jauh tidak bisa diselesaikan. Buka tugas di komputer yang menjalankan Codex, lalu kirim lagi; Cindy akan melewati gambar tersebut dan melanjutkan.",
-      "codexCompactionNotConverging": "Codex berulang kali memadatkan konteks, tetapi ukurannya tidak turun, jadi giliran ini dihentikan agar tidak berulang terus. Ruang itu dipakai instruksi tetap dan definisi tool yang tidak bisa dihapus dengan pemadatan. Mulai tugas baru untuk melanjutkan.",
+      "codexCompactionNotConverging": "Codex berulang kali memadatkan konteks, tetapi ukuran yang dilaporkan tidak cukup berkurang, sehingga giliran ini dihentikan secara otomatis untuk menghindari perulangan. Penyebabnya belum diketahui.",
       "codexCompactionNotConvergingModelSwitch": "Codex berulang kali memadatkan konteks, tetapi ukurannya tidak turun, jadi giliran ini dihentikan. Tugas ini sempat berganti model, dan Codex masih memakai batas konteks sebelum pergantian. Kembali ke model awal, atau mulai tugas baru untuk melanjutkan.",
       "turnNoEventTimeout": "Giliran ini tidak menunjukkan kemajuan lama sekali (model, tool, dan proses latar semuanya diam), jadi dihentikan otomatis agar tidak menunggu tanpa henti. Kirim pesan berikutnya untuk melanjutkan.",
       "toolUseLoopDetected": "Model memanggil tool berulang kali terlalu banyak, jadi Cindy menghentikan giliran ini untuk menghindari perulangan tanpa henti. Kirim pesan baru untuk melanjutkan.",
@@ -25732,6 +25753,7 @@
     "failed": "Akun ini tidak bisa dibaca atau diperbarui. Periksa login CLI dan koneksi, lalu coba lagi.",
     "unreachable": "Layanan akun sementara tidak dapat dihubungi sehingga status login tidak bisa dipastikan. Periksa jaringan lalu coba lagi.",
     "openDirectory": "Buka folder akun",
+    "claudeSettingsDirectoryHint": "Hook pengguna dibaca dari settings.json di direktori ini. Cindy tidak menyinkronkan hook secara otomatis antar direktori akun, termasuk ~/.claude.",
     "openDirectoryFailed": "Folder akun tidak bisa dibuka. Mungkin sudah dipindahkan atau dihapus.",
     "loginAgain": "Masuk lagi",
     "login": "Masuk",
@@ -25897,8 +25919,8 @@
       "autoBalance": "Mengambil beban saat sumber lain ketat atau sibuk",
       "autoBalanceQuota": "Diseimbangkan berdasarkan sisa kuota dan beban ({{left}}% kuota tersisa)",
       "lessBusy": "Sumber lain sedang menjalankan tugas, jadi yang menganggur ini didahulukan",
-      "paygFallback": "Langganan dan sumber bersama tidak tersedia, mundur ke bayar-per-pakai",
-      "paygReserve": "Cadangan bayar-per-pakai; hanya dipakai saat sumber lain tidak tersedia",
+      "paygFallback": "Sumber utama dan cadangan tidak tersedia, jadi sumber darurat bayar per pemakaian digunakan",
+      "paygReserve": "Sumber darurat bayar per pemakaian, digunakan saat sumber berprioritas lebih tinggi tidak tersedia",
       "standbyQuotaNeutral": "{{left}}% kuotanya tersisa dan reset {{reset}}; tidak dipilih kali ini",
       "secondaryFallback": "Sumber utama tidak tersedia atau menipis, beralih ke sumber cadangan",
       "secondaryReserve": "Tingkat cadangan; disimpan selama sumber utama tersedia",
@@ -25998,8 +26020,7 @@
       "tier": "Prioritas",
       "tierAria": "Prioritas untuk “{{name}}”",
       "tierHint": "Menggunakan Utama, lalu Cadangan, lalu Darurat. Di dalam tingkat yang sama, dipilih berdasarkan kuota dan beban.",
-      "tierDefault": "Bawaan",
-      "tierFollowSource": "Ikuti sumber",
+      "sourceTierHint": "Setiap sumber awalnya diatur ke Utama. Anda dapat mengubahnya menjadi Cadangan atau Darurat secara terpisah.",
       "tierOptions": {
         "primary": "Utama",
         "secondary": "Cadangan",
@@ -26435,5 +26456,37 @@
     "allow": "Izinkan terminal jarak jauh",
     "allowHint": "Izinkan perangkat dengan akun yang sama untuk membuka shell interaktif di komputer ini dengan izin pengguna lokal Anda. Tidak pernah tersedia untuk tamu tugas bersama. Mematikannya segera menutup semua terminal jarak jauh yang aktif.",
     "saveError": "Tidak dapat memperbarui pengaturan terminal jarak jauh. Coba lagi."
+  },
+  "vimium": {
+    "hintsOverlayAria": "Label navigasi cepat",
+    "help": {
+      "title": "Pintasan Mode Vim",
+      "footerHint": "Tekan ? atau Esc untuk menutup. Enter tetap mengirim pesan di mode Normal.",
+      "groups": {
+        "navigation": "Navigasi & Gulir",
+        "motions": "Mode Input & Pergerakan",
+        "editing": "Pengeditan Input"
+      },
+      "items": {
+        "hints": "Tampilkan label navigasi yang bisa diklik (Esc untuk batal)",
+        "scrollMain": "Gulir tampilan utama ke bawah / atas",
+        "scrollHalfPage": "Gulir tampilan utama setengah halaman ke bawah / atas",
+        "scrollSidebar": "Gulir bilah samping kiri ke bawah / atas",
+        "toggleHelp": "Tampilkan atau sembunyikan panduan pintasan ini",
+        "enterNormal": "Masuk ke mode Normal (tekan lagi untuk hentikan tugas)",
+        "enterInsert": "Masuk ke mode Insert",
+        "moveCharLine": "Pindah kiri / bawah / atas / kanan",
+        "moveWord": "Kata berikutnya / sebelumnya / akhir kata (W/B/E per spasi)",
+        "moveLineEdge": "Awal baris / karakter pertama / akhir baris",
+        "moveDocEdge": "Awal / akhir dokumen",
+        "delete": "Hapus rentang / baris / sampai akhir baris",
+        "yank": "Salin rentang / baris",
+        "change": "Ubah rentang / baris / sampai akhir baris",
+        "deleteChar": "Hapus di / sebelum kursor / ganti karakter",
+        "paste": "Tempel setelah / sebelum kursor",
+        "undoRedo": "Urungkan / ulangi",
+        "countPrefix": "Ulangi tindakan N kali"
+      }
+    }
   }
 }

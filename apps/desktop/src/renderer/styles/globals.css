@@ -397,6 +397,29 @@ html:lang(ko) {
 .ProseMirror {
   caret-color: var(--caret-accent);
 }
+.ProseMirror[data-vim-mode='normal'] {
+  caret-color: transparent;
+}
+.ProseMirror[data-vim-mode='normal'] .vim-normal-cursor {
+  background-color: var(--accent-cta-bg);
+  color: var(--accent-pure-cta-fg);
+  border-radius: 2px;
+}
+.ProseMirror[data-vim-mode='normal'] .vim-normal-cursor-node {
+  outline: 1.5px solid var(--accent-cta-bg);
+  outline-offset: 1px;
+  border-radius: 4px;
+}
+.ProseMirror[data-vim-mode='normal'] .vim-normal-cursor-eol {
+  display: inline-block;
+  width: 0.55em;
+  height: 1.15em;
+  vertical-align: text-bottom;
+  background-color: var(--accent-cta-bg);
+  border-radius: 2px;
+  opacity: 0.85;
+  pointer-events: none;
+}
 .cm-editor .cm-content {
   caret-color: var(--caret-accent) !important;
 }
@@ -4263,6 +4286,48 @@ html:is([data-theme='cindy-light'], [data-theme='cindy-dark']):is([data-wallpape
     max(0.9, calc(1 - var(--background-visibility, 0))));
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
+}
+
+/* 新建任务页切换工作目录自动恢复记忆模型时的一次性胶囊描边轻提示：
+   纯语义强调色实线描边（无渐变、无投影，DESIGN.md §2、§6），时长走动效 token（§14.4），
+   并在减弱动效与强制高对比度模式下正确降级。 */
+.model-selector-change-cue {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1.5px solid var(--accent-emphasis);
+  pointer-events: none;
+  opacity: 0;
+  animation: model-selector-change-cue calc(3 * var(--motion-enter)) var(--motion-ease-move) both;
+}
+
+@keyframes model-selector-change-cue {
+  0% {
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.92;
+  }
+  48% {
+    opacity: 0.92;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-selector-change-cue {
+    animation: none;
+    opacity: 0;
+  }
+}
+
+@media (forced-colors: active) {
+  .model-selector-change-cue {
+    border-color: Highlight;
+    forced-color-adjust: none;
+  }
 }
 
 /* 软件渲染 / GPU 回退模式：移除 CSS backdrop-filter 并回退不透明面板底色，

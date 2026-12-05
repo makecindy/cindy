@@ -3358,17 +3358,21 @@
         "localHint": "Os serviços da conta Cindy ficam indisponíveis sem login; conecte um serviço ASR em tempo real com credenciais de voz separadas.",
         "ariaLabel": "Origem do serviço de voz",
         "options": {
-          "cindy": "Serviço oficial do Cindy",
-          "byok": "Serviço de voz personalizado"
+          "cindy": "Padrão Cindy",
+          "byok": "Personalizado"
         },
         "optionDescriptions": {
           "cindy": "Usa seu login do Cindy, sem chaves para configurar",
-          "byok": "Usa um serviço compatível com ASR e credenciais de voz próprias"
+          "byok": "Escolha um modelo da Cindy AI ou seu próprio serviço ASR em tempo real",
+          "cindyWithModel": "Atualmente {{model}} · Sem chaves para configurar"
         },
         "asr": {
           "label": "Modelo de reconhecimento",
           "hint": "Modelo ASR usado para transcrição de fala em texto.",
-          "ariaLabel": "Modelo de reconhecimento de fala"
+          "ariaLabel": "Modelo de reconhecimento de fala",
+          "byokGroup": "Serviços próprios (BYOK)",
+          "cindyModel": "{{model}} · Gateway Cindy AI",
+          "cindyModelWithPrice": "{{model}} · Cerca de {{price}} / min"
         },
         "connectionTest": {
           "action": "Testar conexão",
@@ -3443,7 +3447,8 @@
           "codexRealtimeUnsupported": "O login do Codex não pode ser usado para reconhecimento de fala em tempo real. Escolha um serviço ASR compatível."
         },
         "manageProviders": "Abrir provedores de modelos",
-        "reset": "Restaurar padrão"
+        "reset": "Restaurar padrão",
+        "activeDefaultHint": "Usando atualmente {{model}} · A Cindy gerencia e atualiza o modelo padrão automaticamente, sem chaves para configurar."
       },
       "historyToggle": {
         "show": "Mostrar histórico recente",
@@ -6741,6 +6746,11 @@
           "action": "Atualizar",
           "updating": "Atualizando…",
           "installing": "Download concluído, instalando…",
+          "autoUpdated": "Atualizado automaticamente para v{{version}}",
+          "permissionNotice": {
+            "title": "A automação do computador precisa de permissão novamente",
+            "body": "O cua-driver foi atualizado automaticamente para v{{version}}. O macOS exige que as permissões sejam concedidas novamente para continuar a automação do computador. Clique para abrir as Configurações."
+          },
           "toast": {
             "success": "cua-driver atualizado para a versão mais recente",
             "failed": "Falha ao atualizar cua-driver. Tente novamente mais tarde."
@@ -9428,6 +9438,10 @@
         "shortcut": "O atalho padrão cedeu lugar à sua configuração “{{name}}”. Clique para atribuir outra tecla.",
         "voice": "O atalho padrão cedeu lugar ao atalho de entrada de voz. Clique para atribuir outra tecla."
       },
+      "openCompanion": {
+        "label": "Abrir conversa do amigo",
+        "description": "Abre a conversa principal deste amigo e posiciona o cursor no campo de mensagem."
+      },
       "quickSwitchRange": {
         "label": "Alternância rápida para tarefas visíveis 1–9",
         "description": "Segure Mod para ver os números na barra lateral; expanda para personalizar cada posição",
@@ -9439,6 +9453,10 @@
         "terminalPreferCtrl": {
           "label": "Priorizar atalhos Ctrl no terminal integrado",
           "description": "Mantém teclas do Shell, Vim e Tmux (Ctrl+B, C, E, K, N, F, R) no terminal e reserva Ctrl+` para sair."
+        },
+        "vimMode": {
+          "label": "Modo Vim",
+          "description": "Pressione f fora de campos de texto (ou no modo Normal) para exibir marcadores de navegação rápida; pressione Esc na caixa de chat para entrar no modo Normal (w, b, e, $, ^, d, y, c)."
         },
         "voiceInput": {
           "label": "Atalho de entrada de voz",
@@ -17499,6 +17517,9 @@
       "directDoneToast": "{{count}} Worktree(s) limpo(s), liberados ~{{size}}",
       "directNothingRemoved": "Os Worktrees selecionados não podem ser limpos com segurança",
       "directFailed": "Não foi possível limpar os Worktrees"
+    },
+    "vim": {
+      "normalBadge": "NORMAL"
     }
   },
   "onboarding": {
@@ -22997,7 +23018,7 @@
       "upstreamResponseIdleTimeout": "O modelo ficou sem responder por muito tempo, então este turno foi interrompido para evitar uma espera indefinida. As chamadas de ferramentas concluídas foram preservadas — envie a próxima mensagem para continuar.",
       "codexHistoryOversized": "O histórico de imagens é grande demais para retomar automaticamente. Envie “Continuar”, e o Cindy retomará a tarefa atual.",
       "codexHistoryOversizedRemote": "O histórico desta tarefa inclui imagens grandes demais, então a compactação remota não pode ser concluída. Abra a tarefa na máquina que executa o Codex e envie novamente; o Cindy omitirá essas imagens lá.",
-      "codexCompactionNotConverging": "O Codex continuou compactando o contexto, mas o tamanho não diminuiu, então este turno foi interrompido para evitar um loop. As instruções fixas e as definições de ferramentas estão ocupando esse espaço, e a compactação não pode removê-las. Inicie uma nova tarefa para continuar.",
+      "codexCompactionNotConverging": "O Codex compactou o contexto repetidamente sem reduzir o suficiente o tamanho informado, então este turno foi interrompido automaticamente para evitar um loop. A causa ainda não foi determinada.",
       "codexCompactionNotConvergingModelSwitch": "O Codex continuou compactando o contexto, mas o tamanho não diminuiu, então este turno foi interrompido. Esta tarefa trocou de modelo, e o Codex ainda está usando o limite de contexto anterior. Volte ao modelo original ou inicie uma nova tarefa.",
       "turnNoEventTimeout": "Este turno ficou sem atividade por muito tempo (modelo, ferramentas e processos em segundo plano estavam todos inativos), então foi interrompido para evitar uma espera indefinida. Envie a próxima mensagem para continuar.",
       "toolUseLoopDetected": "O modelo repetiu uma chamada de ferramenta muitas vezes, então o Cindy interrompeu este turno para evitar um loop infinito. Envie uma nova mensagem para continuar.",
@@ -26072,6 +26093,7 @@
     "failed": "Não foi possível ler ou atualizar a conta. Verifique o login da CLI e a conexão de rede e tente novamente.",
     "unreachable": "Não foi possível conectar ao serviço da conta, então não dá para confirmar o login. Verifique a conexão de rede e tente novamente.",
     "openDirectory": "Abrir pasta da conta",
+    "claudeSettingsDirectoryHint": "Os hooks do usuário são lidos de settings.json neste diretório. O Cindy não sincroniza hooks automaticamente entre diretórios de contas, incluindo ~/.claude.",
     "openDirectoryFailed": "Não foi possível abrir a pasta da conta. Ela pode ter sido movida ou excluída.",
     "loginAgain": "Entrar novamente",
     "login": "Entrar",
@@ -26239,8 +26261,8 @@
       "autoBalance": "Assumindo a carga enquanto outras fontes estão apertadas ou ocupadas",
       "autoBalanceQuota": "Balanceada por folga de cota e carga ({{left}}% de cota restante)",
       "lessBusy": "Outras fontes estão executando tarefas, então esta livre vai primeiro",
-      "paygFallback": "Assinaturas e fontes compartilhadas indisponíveis; usando pagamento por uso",
-      "paygReserve": "Reserva de pagamento por uso; usada apenas quando outras fontes não estiverem disponíveis",
+      "paygFallback": "As fontes principais e de reserva estão indisponíveis. Uma fonte de contingência cobrada por uso será usada.",
+      "paygReserve": "Fonte de contingência cobrada por uso, usada quando as fontes de maior prioridade estão indisponíveis",
       "standbyQuotaNeutral": "Restam {{left}}% da cota, redefinida {{reset}}; não escolhida desta vez",
       "secondaryFallback": "Fontes principais indisponíveis ou apertadas; usando fonte reserva",
       "secondaryReserve": "Nível reserva; guardado enquanto houver fontes principais disponíveis",
@@ -26340,8 +26362,7 @@
       "tier": "Prioridade",
       "tierAria": "Prioridade de “{{name}}”",
       "tierHint": "Usa Principal, depois Reserva e por fim Contingência. No mesmo nível, escolhe por cota e carga.",
-      "tierDefault": "Padrão",
-      "tierFollowSource": "Seguir fonte",
+      "sourceTierHint": "Cada fonte começa no nível Principal. Você pode alterá-la para Reserva ou Contingência.",
       "tierOptions": {
         "primary": "Principal",
         "secondary": "Reserva",
@@ -26786,5 +26807,37 @@
     "allow": "Permitir terminal remoto",
     "allowHint": "Permita que seus dispositivos conectados à mesma conta abram um shell interativo neste computador com suas permissões de usuário locais. Nunca disponível para convidados de tarefas compartilhadas. Desativar encerra imediatamente os terminais remotos ativos.",
     "saveError": "Não foi possível atualizar a configuração de terminal remoto. Tente novamente."
+  },
+  "vimium": {
+    "hintsOverlayAria": "Marcadores de navegação rápida",
+    "help": {
+      "title": "Atalhos do Modo Vim",
+      "footerHint": "Pressione ? ou Esc para fechar. Enter continua enviando mensagens no modo Normal.",
+      "groups": {
+        "navigation": "Navegação e rolagem",
+        "motions": "Modo de entrada e movimentos",
+        "editing": "Edição na caixa de texto"
+      },
+      "items": {
+        "hints": "Mostrar marcadores clicáveis de navegação (Esc para cancelar)",
+        "scrollMain": "Rolar visualização principal para baixo / cima",
+        "scrollHalfPage": "Rolar meia página para baixo / cima",
+        "scrollSidebar": "Rolar barra lateral esquerda para baixo / cima",
+        "toggleHelp": "Mostrar ou ocultar este guia de atalhos",
+        "enterNormal": "Entrar no modo Normal (pressione de novo para parar a tarefa)",
+        "enterInsert": "Entrar no modo Insert",
+        "moveCharLine": "Mover esquerda / baixo / cima / direita",
+        "moveWord": "Próxima palavra / anterior / fim da palavra (W/B/E por espaço)",
+        "moveLineEdge": "Início da linha / primeiro caractere / fim da linha",
+        "moveDocEdge": "Início / fim do documento",
+        "delete": "Excluir intervalo / linha / até o fim da linha",
+        "yank": "Copiar intervalo / linha",
+        "change": "Alterar intervalo / linha / até o fim da linha",
+        "deleteChar": "Excluir sob / antes do cursor / substituir caractere",
+        "paste": "Colar depois / antes do cursor",
+        "undoRedo": "Desfazer / refazer",
+        "countPrefix": "Repetir ação N vezes"
+      }
+    }
   }
 }
