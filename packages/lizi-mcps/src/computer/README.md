@@ -193,28 +193,32 @@ The changes are general routing rules, not answers to benchmark items.
   `unverified_steps`; the batch outcome is `unknown` / `verify_state`. Without
   `observe`, the batch reads once at the end (`postcheck`). Refusals, errors,
   thrown `outcomeUnknown`, partial input and `suspected_noop` still stop it.
-  If a later step is refused, the batch preserves that error and still reads
-  back once for earlier unconfirmed steps when the window is observable.
+  If a later step is refused after earlier steps were delivered, the batch
+  preserves that error and still reads back once when the window is observable.
+  Targeted text input (to an element index or token) is checked against the
+  pre-batch observation only while every earlier step was text entry, so a run
+  of form fields still fits one batch; after a click, key chord, menu or other
+  step that can change the window, it is refused (`STALE_SNAPSHOT`) and needs
+  the fresh read. Focused text input still uses the live focus check.
 - **Carried-forward postcheck.** The automatic read after an action asks the
   driver for a diff against the session's latest observation of that window
   (`since: <driver snapshot>`). When the driver answers `no_change`, or a diff
-  with no `reindexed:` line, every unchanged row keeps its index, so the tracker
+  with no added, removed or reindexed rows, the tracker
   re-registers the previous tokens and secure-field metadata under the new
-  driver snapshot (`WindowSnapshotTracker.carryForward`). Added and removed rows
-  are allowed only when the diff lists every one of them (`+`/`-` lines match
-  `diff_counts`) and no added row is text entry (text field/area, search field,
-  combo box, web area, secure/password, UIA Edit/Document, AT-SPI entry): removed
-  indices lose their token and secure mark, and added indices become addressable
-  by token. A diff cannot refresh screen positions, so these tokens are usable
+  driver snapshot (`WindowSnapshotTracker.carryForward`).
+  A diff cannot refresh screen positions, so these tokens are usable
   for non-text actions only; targeted text input needs a fresh window observation.
   The postcheck then returns a usable `snapshot_id` and
   `reusable_snapshot: true`; `no_visible_change: true` marks `no_change`, with a
-  hint that text rows do not show selection or focus. Anything else (a reindex, an
-  added text-entry row, unlisted rows, a fallback read, another baseline, or a
+  hint that text rows do not show selection or focus. Anything else (row changes,
+  a fallback read, another baseline, or a
   window already re-read) stays evidence only, and its `tree_diff` loses the
   driver's "Use element_tokens …" sentence, which names tokens Cindy has not
   registered. On the fixed build, Calculator's AllClear → Clear swap (`+ [8]` /
-  `- [8]`) sent two of four bench tasks into `STALE_SNAPSHOT` through that sentence.
+  `- [8]`) sent two of four bench tasks into `STALE_SNAPSHOT` through that sentence;
+  such a swap now costs one fresh read instead. Rows the diff adds or removes are
+  not carried: carrying them needed a role classifier for new text rows, and the
+  saving was one read.
   Carry-forward never runs when another read has claimed the window since the
   action invalidated it.
 - **No second read after an attached one.** An unconfirmed driver action ends

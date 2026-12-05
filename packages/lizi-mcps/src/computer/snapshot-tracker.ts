@@ -133,17 +133,12 @@ export class WindowSnapshotTracker {
    * row, so every observed element keeps its index. The driver retires the old
    * id on each read; issue a new generation under its new id with the same
    * indices and secure marks, but without the baseline's screen positions.
-   * `rows` lists indices the diff removed (token and
-   * password mark forgotten, since the index may now name another element) and
-   * added (addressable by token but without a frame, so the caller must only add
-   * rows it has checked are not text entry). Only when no other read or action
-   * claimed the window since the caller invalidated it.
+   * Only when no other read or action claimed the window since invalidation.
    */
   carryForward(
     sessionId: string | undefined,
     fromSnapshotId: string,
     driverSnapshotId: string,
-    rows: { removed?: readonly number[]; added?: readonly number[] } = {},
   ): string | undefined {
     const sessionKey = sessionId ?? '';
     const from = this.metaById.get(fromSnapshotId);
@@ -153,18 +148,14 @@ export class WindowSnapshotTracker {
     const window = this.latestByWindow.get(from.windowKey);
     if (!window || window.snapshotId !== undefined) return undefined;
     const prefix = `${from.driverSnapshotId}:`;
-    const changed = new Set([...(rows.removed ?? []), ...(rows.added ?? [])]);
     const elements = new Map<string, number>();
     for (const [token, index] of from.elements ?? []) {
       // Tokens in another shape cannot be re-addressed; snapshot_id + element_index still works.
-      if (token.startsWith(prefix) && !changed.has(index)) {
+      if (token.startsWith(prefix)) {
         elements.set(`${driverSnapshotId}:${token.slice(prefix.length)}`, index);
       }
     }
-    for (const index of rows.added ?? []) elements.set(`${driverSnapshotId}:${index}`, index);
-    // A password mark is dropped only for a row the diff removed; an added index keeps it (fail closed).
-    const removed = new Set(rows.removed ?? []);
-    const secureElements = new Set([...(from.secureElements ?? [])].filter((index) => !removed.has(index)));
+    const secureElements = new Set(from.secureElements ?? []);
     const id = this.record(sessionId, from.pid, from.windowId, window.scope);
     this.registerAlias(id, driverSnapshotId);
     const meta = this.metaById.get(id);

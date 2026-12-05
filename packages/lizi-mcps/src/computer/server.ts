@@ -221,8 +221,13 @@ interface ReplayTrajectoryAction {
 interface ComputerDispatchOptions {
   pathWorkingDirOverride?: string;
   preAuthorizedOutsidePaths?: Map<string, AuthorizedOutsidePath>;
-  /** A run_steps step: the batch reads once at the end, so no per-step postcheck or batching advice. */
-  batchStep?: boolean;
+  /**
+   * A run_steps step: the batch reads once at the end, so no per-step postcheck or
+   * batching advice. `after_window_step` marks a step after an earlier one in the
+   * batch that can change the window (anything but text entry), so the pre-batch
+   * observation no longer vouches for targeted text input.
+   */
+  batchStep?: 'text_only_so_far' | 'after_window_step';
 }
 
 type ComputerMcpTextResult = ReturnType<typeof textResult>;
@@ -512,9 +517,6 @@ async function resolveReplayBoundPath(
   return resolved;
 }
 
-/** Diff rows that take text (AX/UIA/AT-SPI roles, password marks): never carried without a full read. */
-const TEXT_ENTRY_ROW = /secure|password|密码|text ?field|text ?area|search ?field|combo ?box|web ?area|\bedit\b|\bentry\b|\bdocument\b|\bterminal\b/i;
-
 export function createComputerMcpServer(
   deps: ComputerMcpDeps,
   options: ComputerMcpServerOptions = {},
@@ -629,7 +631,7 @@ export function createComputerMcpServer(
       sessionId,
     );
     if (staleResult) return staleResult;
-    const secureFieldResult = await checkSecureField(name as ComputerMcpToolName, parsedData, sessionId);
+    const secureFieldResult = await checkSecureField(name as ComputerMcpToolName, parsedData, sessionId, dispatchOptions?.batchStep);
     if (secureFieldResult) return secureFieldResult;
     const blockedChord = blockedSessionHotkey(name as ComputerMcpToolName, parsedData);
     if (blockedChord) {
@@ -1189,21 +1191,17 @@ export function createComputerMcpServer(
         ? read.data as Record<string, unknown>
         : undefined;
       const { snapshot_id: _snapshotId, elements: _elements, ...evidence } = data ?? {};
-      const carry = data && baseline?.driverSnapshotId
-        ? carriedSnapshot(data, baseline.driverSnapshotId)
+      const carried = data && baseline?.driverSnapshotId
+        ? carriedSnapshotId(data, baseline.driverSnapshotId)
         : undefined;
-      const carried = carry?.snapshotId;
-      const snapshotId = carry && baseline
-        ? snapshotTracker.carryForward(context.sessionId, baseline.snapshotId, carry.snapshotId, carry)
+      const snapshotId = carried && baseline
+        ? snapshotTracker.carryForward(context.sessionId, baseline.snapshotId, carried)
         : undefined;
       if (snapshotId && carried) {
         const unchanged = data?.since_status === 'no_change';
-        const structural = (carry.added.length + carry.removed.length) > 0;
         const reuseHint = unchanged
           ? `Nothing in the observed rows changed after this action. Changes in selection or focus may not be visible here; check before repeating input. Rows keep their [N].`
-          : structural
-            ? 'The diff lists added (+) and removed (-) rows without shifting the others.'
-            : 'Only row values changed; every row keeps its [N].';
+          : 'Only row values changed; every row keeps its [N].';
         return {
           ...read,
           data: { ...evidence, snapshot_id: carried },
@@ -1219,7 +1217,7 @@ export function createComputerMcpServer(
       if (typeof evidence.tree_diff === 'string') {
         evidence.tree_diff = evidence.tree_diff.replace(/[ \t]*Use element_tokens\b[^\n]*/, '');
       }
-      // Rows shifted, a text-entry row appeared, or the diff was incomplete or
+      // Rows were added, removed or shifted, or the diff was incomplete or
       // impossible: this read is evidence only. Strip driver snapshot_id /
       // structured elements so callers cannot copy an unregistered id into a later
       // element_token.
@@ -1228,39 +1226,23 @@ export function createComputerMcpServer(
         data: data ? evidence : read.data,
         reusable_snapshot: false,
         next_step: "get_window_state",
-        hint: "Post-action evidence only: rows were reindexed, a new text-entry row appeared, or the diff against your last read was incomplete or impossible, so earlier indices do not carry over and snapshot_id is omitted. Pass observe:{} on the action or call get_window_state for fresh element tokens.",
+        hint: "Post-action evidence only: the row structure changed or a stable diff was unavailable. Pass observe:{} on the action or call get_window_state for fresh element tokens.",
       };
     }
     return read;
   }
 
   /**
-   * The driver's new snapshot id when its diff against `since` proves every
-   * unchanged row kept its index: no change, changed values, or added/removed
-   * rows with nothing reindexed. Added and removed rows count only when the diff
-   * lists every one of them and no added row is text entry: an added row has no
-   * frame or password mark to check typing against, so a new field needs a full
-   * read. Anything else (fallback reads, counts missing, a reindex) is not
-   * carried, so an index can never silently move to another element.
+   * Carry only when the diff against `since` confirms there were no structural changes.
    */
-  function carriedSnapshot(
-    data: Record<string, unknown>,
-    since: string,
-  ): { snapshotId: string; added: number[]; removed: number[] } | undefined {
+  function carriedSnapshotId(data: Record<string, unknown>, since: string): string | undefined {
     const snapshotId = data.snapshot_id;
     if (data.since !== since || typeof snapshotId !== 'string' || snapshotId.length === 0) return undefined;
-    if (data.since_status === 'no_change') return { snapshotId, added: [], removed: [] };
+    if (data.since_status === 'no_change') return snapshotId;
     if (data.since_status !== 'diff' || typeof data.tree_diff !== 'string') return undefined;
-    if (/^reindexed:/m.test(data.tree_diff)) return undefined;
     const counts = data.diff_counts as Record<string, unknown> | undefined;
-    const lines = data.tree_diff.split('\n');
-    const addedRows = lines.filter((line) => line.startsWith('+ '));
-    const removedRows = lines.filter((line) => line.startsWith('- '));
-    if (counts?.added !== addedRows.length || counts.removed !== removedRows.length) return undefined;
-    if (addedRows.some((line) => TEXT_ENTRY_ROW.test(line))) return undefined;
-    const indexOf = (line: string) => /^[+-] \[(\d+)\]/.exec(line)?.[1];
-    const indices = (rows: string[]) => rows.map(indexOf).filter((n): n is string => n !== undefined).map(Number);
-    return { snapshotId, added: indices(addedRows), removed: indices(removedRows) };
+    if (counts?.added !== 0 || counts.removed !== 0 || /^[ \t]*(?:reindexed:|[+-][ \t])/m.test(data.tree_diff)) return undefined;
+    return snapshotId;
   }
 
   function invalidateWindowSnapshot(
@@ -1872,6 +1854,7 @@ export function createComputerMcpServer(
     let firstErrorCode: string | undefined;
     let outcomeUnknownError = false;
     let windowUnresolved = false;
+    let windowStepDelivered = false;
     const unverifiedSteps: number[] = [];
 
     for (const [index, step] of preparedSteps.entries()) {
@@ -1899,7 +1882,7 @@ export function createComputerMcpServer(
       attempted += 1;
       const result = await handleCallTool(step.tool, step.args, signal, {
         ...dispatchOptions,
-        batchStep: true,
+        batchStep: windowStepDelivered ? 'after_window_step' : 'text_only_so_far',
       });
       const payload = JSON.parse(result.content[0].text) as {
         ok?: boolean;
@@ -1941,6 +1924,7 @@ export function createComputerMcpServer(
         break;
       }
       succeeded += 1;
+      if (!isTextEntryStep(step.tool, step.args)) windowStepDelivered = true;
       if (index < preparedSteps.length - 1 && delayMs > 0) {
         const completedDelay = await waitForReplayDelay(delayMs, signal);
         if (!completedDelay) {
@@ -1971,7 +1955,7 @@ export function createComputerMcpServer(
     const canReadBack = !signal?.aborted
       && !windowUnresolved
       && firstErrorCode !== 'REQUEST_CANCELLED'
-      && (failed === 0 || outcomeUnknownError);
+      && (succeeded > 0 || outcomeUnknownError);
     let observation: Record<string, unknown> | undefined;
     if (observe && canReadBack) {
       const read = await handleCallTool(
@@ -2282,6 +2266,13 @@ export function createComputerMcpServer(
     );
   }
 
+  /** Text entry: the steps the password-field guard checks, and the only ones a batch treats as leaving the window's layout alone. */
+  function isTextEntryStep(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
+    return name === 'type_text'
+      || name === 'set_value'
+      || (name === 'press_key' && isPrintableKeyPress(parsedData));
+  }
+
   function isPrintableKeyPress(parsedData: Record<string, unknown>): boolean {
     const key = typeof parsedData.key === 'string' ? parsedData.key : '';
     if (key.length === 0) return false;
@@ -2304,11 +2295,9 @@ export function createComputerMcpServer(
     name: ComputerMcpToolName,
     parsedData: Record<string, unknown>,
     sessionId: string | undefined,
+    batchStep: ComputerDispatchOptions['batchStep'],
   ) {
-    const isTextInput = name === 'type_text'
-      || name === 'set_value'
-      || (name === 'press_key' && isPrintableKeyPress(parsedData));
-    if (!isTextInput) return null;
+    if (!isTextEntryStep(name, parsedData)) return null;
     const pid = parsedData.pid as number;
     let snapshotId = typeof parsedData.snapshot_id === 'string' ? parsedData.snapshot_id : undefined;
     let index = typeof parsedData.element_index === 'number' ? parsedData.element_index : undefined;
@@ -2337,7 +2326,7 @@ export function createComputerMcpServer(
     if (index !== undefined && snapshotTracker.isSecureElement(sessionId, pid, windowId, index, snapshotId)) {
       return secureRefusal();
     }
-    if (index !== undefined && ((windowId === undefined && snapshotId === undefined)
+    if (index !== undefined && (batchStep === 'after_window_step' || (windowId === undefined && snapshotId === undefined)
       || snapshotTracker.isCarried(sessionId, pid, windowId, snapshotId))) {
       return textResult({
         ok: false,

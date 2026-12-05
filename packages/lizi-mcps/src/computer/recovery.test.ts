@@ -97,10 +97,8 @@ describe("bounded Computer Use recovery", () => {
 
   // Bench 2026-12-05: about 30 of 112 calls were full re-reads straight after a postcheck,
   // because the automatic diff never authorized element actions. Unit MCP entry: a diff that
-  // proves every unchanged row kept its index carries the read's tokens (and password-field
-  // marks) to the driver's new snapshot; a reindex, an added text-entry row, rows the diff
-  // does not list, another baseline or a fallback read does not, so an index can never land
-  // on a different element.
+  // proves every row kept its index carries its tokens and password-field marks. Structural
+  // changes and incomplete evidence cannot authorize element actions.
   const unchanged = { since: 's1', since_status: 'no_change', tree_diff: 'no change since s1' };
   const valuesOnly = {
     since: 's1', since_status: 'diff', diff_counts: { added: 0, changed: 1, removed: 0 },
@@ -109,9 +107,10 @@ describe("bounded Computer Use recovery", () => {
   it.each<{ label: string; diff: Record<string, unknown>; reusable: boolean }>([
     { label: 'no change', diff: unchanged, reusable: true },
     { label: 'values only', diff: valuesOnly, reusable: true },
-    { label: 'button added', diff: { ...valuesOnly, diff_counts: { added: 1, changed: 0, removed: 0 }, tree_diff: 'since s1: 1 added\n+ [2] AXButton "Back"' }, reusable: true },
-    { label: 'unindexed row removed', diff: { ...valuesOnly, diff_counts: { added: 0, changed: 0, removed: 1 }, tree_diff: 'since s1: 1 removed\n- AXStaticText "Saved"' }, reusable: true },
-    { label: 'text field added', diff: { ...valuesOnly, diff_counts: { added: 1, changed: 0, removed: 0 }, tree_diff: 'since s1: 1 added\n+ [2] AXTextField "Code"' }, reusable: false },
+    { label: 'button added', diff: { ...valuesOnly, diff_counts: { added: 1, changed: 0, removed: 0 }, tree_diff: 'since s1: 1 added\n+ [2] AXButton "Back"' }, reusable: false },
+    { label: 'unindexed row removed', diff: { ...valuesOnly, diff_counts: { added: 0, changed: 0, removed: 1 }, tree_diff: 'since s1: 1 removed\n- AXStaticText "Saved"' }, reusable: false },
+    { label: 'text view added', diff: { ...valuesOnly, diff_counts: { added: 1, changed: 0, removed: 0 }, tree_diff: 'since s1: 1 added\n+ [2] AXTextView "Code"' }, reusable: false },
+    { label: 'indented addition contradicts counts', diff: { ...valuesOnly, tree_diff: 'since s1: 0 added\n  + [2] AXTextView "Code"' }, reusable: false },
     { label: 'added rows not all listed', diff: { ...valuesOnly, diff_counts: { added: 2, changed: 0, removed: 0 }, tree_diff: 'since s1: 2 added\n+ [2] AXButton "Back"' }, reusable: false },
     { label: 'rows reindexed', diff: { ...valuesOnly, tree_diff: `${valuesOnly.tree_diff}\nreindexed: [1-1] -> [2-2]` }, reusable: false },
     { label: 'counts missing', diff: { ...valuesOnly, diff_counts: undefined }, reusable: false },
@@ -155,46 +154,77 @@ describe("bounded Computer Use recovery", () => {
   // Bench 2026-12-05 (fixed build): Calculator swaps AllClear for Clear at the same index after
   // a digit, the driver diffs `+ [8] / - [8]` and its header says to use the new tokens; two of
   // four tasks then hit STALE_SNAPSHOT because Cindy had not registered them. Unit MCP entry:
-  // the new token names the added row and the removed row's password mark is forgotten; an
-  // evidence-only read drops the driver's token advice instead.
-  it('carries an index the diff swapped to a new row, and strips token advice from evidence', async () => {
+  // the swap stays evidence-only and the driver no longer advertises unregistered tokens.
+  it('strips token advice when a diff swaps two rows at the same index', async () => {
     const header = 'since s1: 1 added, 1 changed, 1 removed. Use element_tokens s2:N for + and ~ rows and unchanged rows; - ids are from s1.';
     const swap = {
       since: 's1', since_status: 'diff', diff_counts: { added: 1, changed: 1, removed: 1 },
       tree_diff: `${header}\n+ [8] AXButton (清除) [id=Clear actions=[press]]\n~ AXStaticText = "85" (编辑字段)\n- [8] AXSecureTextField (旧)`,
     };
-    const field = { ...swap, tree_diff: `${header}\n+ [8] AXTextField (code)\n~ AXStaticText = "85" (编辑字段)\n- [8] AXButton (全部清除)` };
-    const start = async (diff: Record<string, unknown>) => {
-      let reads = 0;
-      const dispatch = vi.fn(async (name: string) => name === 'click' || name === 'set_value'
-        ? { effect: 'unverifiable' }
-        : ++reads === 1
-          ? {
-              snapshot_id: 's1',
-              elements: [
-                { element_index: 0, element_token: 's1:0', role: 'AXButton' },
-                { element_index: 8, element_token: 's1:8', role: 'AXSecureTextField' },
-              ],
-            }
-          : { snapshot_id: `s${reads}`, ...diff });
-      const call = await harness(dispatch);
-      await call('get_window_state', { pid: 1, window_id: 2 });
-      return { call, dispatch, result: await call('click', { pid: 1, element_token: 's1:0' }) };
-    };
+    const dispatch = vi.fn(async (name: string, args: Record<string, unknown>) => name === 'click'
+      ? { effect: 'unverifiable' }
+      : args.since === 's1' ? { snapshot_id: 's2', ...swap } : { snapshot_id: 's1', elements: [{ element_index: 8, element_token: 's1:8', role: 'AXButton' }] });
+    const call = await harness(dispatch);
+    await call('get_window_state', { pid: 1, window_id: 2 });
+    const result = await call('click', { pid: 1, element_token: 's1:8' });
+    expect(result.postcheck).toMatchObject({ reusable_snapshot: false });
+    expect(result.postcheck.data.tree_diff).not.toContain('Use element_tokens');
+    expect(result.postcheck.data.tree_diff).toContain('+ [8] AXButton');
+    expect(await call('click', { pid: 1, element_token: 's2:8' })).toMatchObject({ errorCode: 'STALE_SNAPSHOT' });
+  });
 
-    const carried = await start(swap);
-    expect(carried.result.postcheck).toMatchObject({ reusable_snapshot: true, data: { snapshot_id: 's2' } });
-    expect(carried.result.postcheck.hint).toContain('added (+) and removed (-)');
-    const before = carried.dispatch.mock.calls.length;
-    expect(await carried.call('set_value', { pid: 1, window_id: 2, element_token: 's2:8', value: 'x' })).toMatchObject({ errorCode: 'STALE_SNAPSHOT' });
-    expect(await carried.call('click', { pid: 1, window_id: 2, element_token: 's2:8' })).toMatchObject({ ok: true });
-    expect(carried.dispatch.mock.calls[before]).toEqual(['click', expect.objectContaining({ element_token: 's2:8' }), expect.any(Object)]);
+  // Review 2026-12-05 (Bugbot): a batch kept checking targeted text against the pre-batch
+  // observation after a step that may have changed the window. Unit MCP entry: after a click,
+  // key chord or menu step, targeted text is refused and the batch reads back once; a run of
+  // text entry (the Safari form batch in the bench) still dispatches with the password probe.
+  it('keeps a run of targeted text entry in one batch until a window step', async () => {
+    const field = (index: number) => ({ element_index: index, element_token: `s1:${index}`, role: 'AXTextField', frame: { x: 20, y: 10 + 30 * index, w: 20, h: 10 } });
+    let reads = 0;
+    const dispatch = vi.fn(async (name: string) => name === 'get_window_state'
+      ? reads++ === 0 ? { snapshot_id: 's1', elements: [field(0), field(1), { element_index: 2, element_token: 's1:2', role: 'AXRadioButton' }] } : { snapshot_id: 's2', elements: [] }
+      : { effect: 'unverifiable' });
+    const isSecureTarget = vi.fn(async () => false);
+    const call = await harness(dispatch, isSecureTarget);
+    const window = { pid: 1, window_id: 2 };
+    await call('get_window_state', window);
+    const result = await call('run_steps', {
+      ...window, observe: {},
+      steps: [
+        { tool: 'set_value', args: { element_token: 's1:0', value: 'Ada' } },
+        { tool: 'type_text', args: { element_index: 1, text: 'Lovelace' } },
+        { tool: 'click', args: { element_token: 's1:2' } },
+        { tool: 'set_value', args: { element_token: 's1:0', value: 'x' } },
+      ],
+    });
+    expect(result).toMatchObject({ errorCode: 'STALE_SNAPSHOT', data: { succeeded: 3, stopped_at_step: 3 }, observation: { ok: true } });
+    expect(dispatch.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'set_value', 'type_text', 'click', 'get_window_state']);
+    expect(isSecureTarget).toHaveBeenCalledTimes(2);
+  });
 
-    const evidence = await start(field);
-    expect(evidence.result.postcheck).toMatchObject({ reusable_snapshot: false });
-    expect(evidence.result.postcheck.data.tree_diff).not.toContain('Use element_tokens');
-    expect(evidence.result.postcheck.data.tree_diff).toContain('+ [8] AXTextField');
-    expect(await evidence.call('click', { pid: 1, element_token: 's2:8' })).toMatchObject({ errorCode: 'STALE_SNAPSHOT' });
+  it.each([
+    { effect: 'unverifiable', tool: 'set_value', args: { element_token: 's1:0', value: 'x' }, status: 'unknown' },
+    { effect: 'unverifiable', tool: 'type_text', args: { element_index: 0, text: 'x' }, status: 'unknown' },
+    { effect: 'confirmed', tool: 'press_key', args: { element_index: 0, key: 'x' }, status: 'failed' },
+  ])('requires a fresh read before targeted $tool after a $effect batch step', async ({ effect, tool, args, status }) => {
+    let reads = 0;
+    const dispatch = vi.fn(async (name: string) => name === 'get_window_state'
+      ? { snapshot_id: `s${++reads}`, elements: [{ element_index: 0, element_token: `s${reads}:0`, role: 'AXTextField', frame: { x: 20, y: 10, w: 20, h: 10 } }] }
+      : { effect });
+    const isSecureTarget = vi.fn(async () => false);
+    const call = await harness(dispatch, isSecureTarget);
+    const window = { pid: 1, window_id: 2 };
+    await call('get_window_state', window);
+    const result = await call('run_steps', {
+      ...window, observe: {},
+      steps: [{ tool: 'click', args: { x: 2, y: 3 } }, { tool, args }],
+    });
+    expect(result).toMatchObject({
+      ok: false, errorCode: 'STALE_SNAPSHOT', outcome: { status },
+      data: { succeeded: 1, failed: 1, stopped_at_step: 1 },
+      observation: { ok: true, data: { snapshot_id: 's2' } },
+    });
+    expect(isSecureTarget).not.toHaveBeenCalled();
+    expect(dispatch.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'click', 'get_window_state']);
   });
 
   it('requires a full observation for targeted text after a diff without fresh frames', async () => {
