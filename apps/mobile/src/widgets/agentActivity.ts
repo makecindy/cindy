@@ -1,5 +1,5 @@
 import { isSharedTaskPeer, type HostTaskActivityCompanion } from '@cindy/device-link';
-import { isTeammateOwnInboxTask, taskInboxSection } from '@cindy/maker-shared/live-task-priority';
+import { isTeammateOwnInboxTask, taskInboxSection, taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import { matchesPluginSessionSource } from '@cindy/maker-shared/mcp-apps';
 import {
   isSessionProjectNotificationsMuted,
@@ -135,15 +135,15 @@ export function hasActiveMobileLiveActivityFilters(scope: MobileLiveActivityFilt
 }
 
 /**
- * Whether a session is visible under the user's current Mobile Home device, status, hide and
- * content-filter settings. Matches HomeSurface / applyHomeContentFilters:
+ * Eligibility from the Home row alone, shared by fresh publication and offline retention.
+ * Inbox rules that require fresh activity signals are evaluated separately.
  * - selectedDeviceId and tasks-mode statusFilter='archived' apply to all tasks (including pinned).
  * - Content/hide filters apply to non-pinned tasks; pinned rows remain visible in the Pinned section.
  * - Project filter applies to project groups & dialogues, not shared-task peers.
  */
 export function matchesMobileLiveActivityScope(
   session: RemoteSession,
-  scope: MobileLiveActivityFilterScope,
+  scope: MobileLiveActivityFilterScope | undefined,
   options?: {
     nowMs?: number;
     visibleWorkerIds?: ReadonlySet<string>;
@@ -151,7 +151,12 @@ export function matchesMobileLiveActivityScope(
     cindyTeammateIds?: ReadonlySet<string>;
   },
 ): boolean {
+  if (
+    session.status !== 'active' || session.cacheSeeded || session.pendingLocalCreation ||
+    !session.deviceLinkDeviceId
+  ) return false;
   if (session.orcaRole === 'worker' && !options?.visibleWorkerIds?.has(session.id)) return false;
+  if (!scope) return true;
   if (scope.taskListMode === 'tasks' && scope.statusFilter === 'archived') return false;
   if (scope.selectedDeviceId !== null) {
     const deviceKey = session.canonicalDeviceId ?? session.deviceLinkDeviceId ?? null;
@@ -161,6 +166,9 @@ export function matchesMobileLiveActivityScope(
   }
   // Pinned tasks remain visible in the Home Pinned section regardless of content/hide filters.
   if (session.pinnedAt) return true;
+
+  const nowMs = options?.nowMs ?? Date.now();
+  if (scope.taskListMode === 'inbox' && taskSnoozeUntil(session) > nowMs) return false;
 
   const { filters } = scope;
   if (filters.hideAutomations && isAutomationSidebarSession(session)) return false;
@@ -187,7 +195,6 @@ export function matchesMobileLiveActivityScope(
   if (!matchesVendorFilter(session, filters.vendorFilter)) return false;
 
   if (filters.lastActivityFilter !== 'all') {
-    const nowMs = options?.nowMs ?? Date.now();
     const cutoff = nowMs - LAST_ACTIVITY_DAYS[filters.lastActivityFilter] * DAY_MS;
     const lastActivityAt = getSessionListActivityAt(session) ?? session.updatedAt ?? session.createdAt;
     if (activityMsFromIso(lastActivityAt) < cutoff) return false;
@@ -214,20 +221,9 @@ export function projectAgentActivity(
 ): AgentActivityState | null {
   const nowMs = options?.nowMs ?? Date.now();
   const scope = options?.scope;
+  const eligibility = { ...options, nowMs };
   const candidates = sessions.flatMap(session => {
-    if (
-      session.status !== 'active'
-      || session.cacheSeeded
-      || session.pendingLocalCreation
-      || !session.deviceLinkDeviceId
-    ) return [];
-    if (session.orcaRole === 'worker' && !options?.visibleWorkerIds?.has(session.id)) return [];
-    if (scope && !matchesMobileLiveActivityScope(session, scope, {
-      nowMs,
-      visibleWorkerIds: options?.visibleWorkerIds,
-      cloudTeammateIds: options?.cloudTeammateIds,
-      cindyTeammateIds: options?.cindyTeammateIds,
-    })) return [];
+    if (!matchesMobileLiveActivityScope(session, scope, eligibility)) return [];
 
     const activity = read(session);
     const running = Boolean(options?.isRunning?.(session)) || activity?.phase === 'running';

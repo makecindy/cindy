@@ -10,6 +10,7 @@ import {
 } from '@/widgets/foregroundTaskActivity';
 import { AgentActivityBridge } from '@/widgets/AgentActivityBridge';
 import { saveHomeViewPreferences } from '@/session/homeViewPreferenceStore';
+import { queueMobileOfflineInboxSnooze, removeMobileOfflineInboxIntent } from '@/session/offlineInboxIntents';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import type { RemoteSession } from '@/session/types';
 import type { AgentActivityNative, ActivityPushRegistration } from '@/widgets/agentActivityPush';
@@ -722,6 +723,90 @@ it.each([false, true])('links the waiting Orca row to the right question (Lead a
     root.render(createElement(AgentActivityBridge));
   });
   expect(mock.native.setState).not.toHaveBeenCalled();
+});
+
+// The old bridge projected only online rows, making a cached Lead disappear
+// from the ownership calculation and promoting its Worker into the Live Activity.
+it('keeps Orca ownership across either computer disconnecting', async () => {
+  const lead: RemoteSession = {
+    id: 'lead-task', userId: '', title: 'Lead task', orcaRole: 'lead',
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  const worker: RemoteSession = {
+    ...lead, id: 'worker-task', title: 'Worker question', orcaRole: 'worker', orcaHasPendingQuestion: true,
+    orcaRemoteLead: {
+      leadDeviceId: 'lead-mac', leadDeviceName: 'Lead Mac',
+      leadSessionId: lead.id, leadTitle: lead.title, workerLabel: 'worker',
+    },
+  };
+  const select = (id: string) => saveHomeViewPreferences({ selectedDevice: { deviceId: id, name: id } }, 'tasks');
+  remoteSessionStore.setDeviceSessions('lead-mac', 'Lead Mac', [lead]);
+  remoteSessionStore.setDeviceSessions('worker-mac', 'Worker Mac', [worker]);
+  await select('lead-mac');
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.title).toBe(lead.title);
+
+  const disconnect = async (device: string) => {
+    mock.link.getConnectionState.mockImplementation(id => ({ status: id === device ? 'offline' : 'online' }));
+    mock.link.presenceVersion++;
+    await act(() => {
+      remoteSessionStore.markDevicesOffline([device]);
+      root.render(createElement(AgentActivityBridge));
+    });
+  };
+  await disconnect('worker-mac');
+  // A cached question may identify a Worker, but may not publish an online Lead's activity.
+  expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+  const writesBeforeScopeChange = mock.native.setState.mock.calls.length;
+  await disconnect('lead-mac');
+  await act(() => select('worker-mac'));
+  expect(mock.native.setState.mock.calls.slice(writesBeforeScopeChange).filter(([state]) => state !== null)).toEqual([]);
+
+  await act(async () => {
+    remoteSessionStore.setDeviceSessions('lead-mac', 'Lead Mac', []);
+    await vi.advanceTimersByTimeAsync(1_000);
+  });
+  expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.title).toBe(worker.title);
+});
+
+// The real offline queue updates the Home snapshot without new host activity.
+// An explicit snooze must end unpinned Inbox content, not the Pinned section.
+it.each([false, true])('applies a queued Inbox snooze while offline (pinned=%s)', async pinned => {
+  const row: RemoteSession = {
+    id: 'offline-snooze', userId: '', title: 'Inbox task',
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    pinnedAt: pinned ? '2026-06-10T10:00:00.000Z' : null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+  };
+  remoteSessionStore.setDeviceSessions('mac-a', 'Mac A', [row]);
+  remoteSessionStore.applyRemotePush('mac-a', SESSION_ACTIVITY_CHANNEL, {
+    sessionId: row.id, phase: 'running', attention: false,
+  });
+  await saveHomeViewPreferences({ taskListMode: 'inbox' });
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(JSON.parse(mock.native.setState.mock.lastCall![0]).state.title).toBe(row.title);
+  mock.native.setState.mockClear();
+
+  mock.link.getConnectionState.mockImplementation(() => ({ status: 'offline' }));
+  mock.link.presenceVersion++;
+  await act(() => {
+    remoteSessionStore.markDevicesOffline(['mac-a']);
+    root.render(createElement(AgentActivityBridge));
+  });
+  expect(mock.native.setState).not.toHaveBeenCalled();
+
+  try {
+    const until = new Date(Date.now() + 3_600_000).toISOString();
+    await act(() => queueMobileOfflineInboxSnooze('account-a', 'mac-a', row.id, row, until));
+    expect(remoteSessionStore.getHomeSessions().find(task => task.id === row.id)?.snoozedUntil).toBe(until);
+    if (pinned) expect(mock.native.setState).not.toHaveBeenCalled();
+    else expect(mock.native.setState.mock.calls).toEqual([[null]]);
+  } finally {
+    await act(() => removeMobileOfflineInboxIntent('account-a', 'mac-a', row.id));
+  }
 });
 
 // Unit, #15784 r4810223674: a single bridge storage rejection at startup

@@ -369,9 +369,12 @@ export function AgentActivityBridge() {
               "sessions",
             ]) !== null),
       );
+      const onlineRows = new Set(online);
+      // Connection state limits fresh question signals, not Home's Lead/Worker ownership.
       const { pendingCounts, visibleWorkers, workerTargets } = projectOrcaQuestionRows(
-        online,
+        sessions,
         remoteSessionStore,
+        (session) => onlineRows.has(session) && !session.cacheSeeded && !session.pendingLocalCreation,
       );
       const state = projectAgentActivity(
         online,
@@ -418,7 +421,6 @@ export function AgentActivityBridge() {
       if (state) return JSON.stringify({ accountId: scope, state });
       if (!narrowed || scopeKey === lastLive?.scopeKey) {
         if (!narrowed && status !== "online") return undefined;
-        const onlineRows = new Set(online);
         const readCachedVisibleWorkers = () => {
           // Older hosts supply a question only in live state, which is cleared
           // at disconnect. Reuse the last displayed question only to check its
@@ -436,11 +438,9 @@ export function AgentActivityBridge() {
         };
         let cachedVisibleWorkers: ReadonlySet<string> | undefined;
         if (sessions.some((session) => {
-          if (onlineRows.has(session) || session.status !== "active" ||
-              !session.deviceLinkDeviceId || session.cacheSeeded || session.pendingLocalCreation ||
-              (narrowed && !isLastLiveRow(session))) return false;
+          if (onlineRows.has(session) || (narrowed && !isLastLiveRow(session))) return false;
           if (session.orcaRole === "worker") {
-            // An online-only roster cannot identify a visible, disconnected Worker.
+            // Cached signals can only retain content, never publish or renew it.
             cachedVisibleWorkers ??= readCachedVisibleWorkers();
           }
           return matchesMobileLiveActivityScope(session, currentScope, {
