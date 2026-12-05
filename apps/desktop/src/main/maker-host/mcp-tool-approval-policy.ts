@@ -272,6 +272,11 @@ export function getDesktopMcpToolApprovalPolicy(
   if (serverName === 'cindy_discord') {
     return toolName === 'status' || toolName === 'list_tools' ? 'auto-approve' : 'prompt-each-time';
   }
+  // Unified IM outbound multiplexes target discovery and cross-channel external sends.
+  // Discovery auto-approves; every message/file write (and Codex calls omitting toolName) prompts each time.
+  if (serverName === 'cindy_im') {
+    return toolName === 'list_targets' ? 'auto-approve' : 'prompt-each-time';
+  }
   // Recipes can write through an authenticated profile or be overridden by L2.
   // Route the exact invocation through the existing session flow, never trust
   // caller-supplied access metadata or reuse a server grant. Full Access/Auto/Ask
