@@ -205,10 +205,6 @@ import type {
   ChannelModelGroupOverloadFallbackOptions,
   ChannelModelGroupOverloadFallbackResult,
 } from '../../maker-ipc/channelModelGroupFallback.js';
-import type {
-  CleanSafetyRefusalRetryRequest,
-  CleanSafetyRefusalRetryResult,
-} from '../../maker-ipc/safetyRefusalCleanRetry.js';
 import { CONTINUE_AFTER_ERROR_PROMPT } from '../../../shared/interruptedTurn';
 import { resolveSessionErrorContext } from './sessionProviderLabel';
 import { createTurnPresenter, DEFAULT_PRESENTER_POLICY, type TurnPresenter } from './turnPresenter';
@@ -858,11 +854,6 @@ export interface ImTurnRunnerDeps {
     sessionId: string,
     options: ChannelModelGroupOverloadFallbackOptions,
   ) => Promise<ChannelModelGroupOverloadFallbackResult>;
-  /** 安全护栏拒绝后在 send 锁外拆除脏原生会话并按干净历史重建上下文。 */
-  prepareCleanSafetyRefusalRetry?: (
-    sessionId: string,
-    request: CleanSafetyRefusalRetryRequest,
-  ) => Promise<CleanSafetyRefusalRetryResult | null>;
   /** 新用户消息被受理时重置本轮智能路由已访问来源记录（重试不调用）。 */
   startSessionRuntimeFallbackTurn?: (sessionId: string) => void;
   /**
@@ -2577,9 +2568,7 @@ export function createTurnRunner(
               : {}),
             accountUnavailable: decision.accountUnavailable,
             providerGroupExhausted: decision.providerGroupExhausted,
-            ...(decision.excludeCurrentModel ? { excludeCurrentModel: true as const } : {}),
-            ...(decision.forceCleanSession ? { forceCleanSession: true as const } : {}),
-            fallbackReason: decision.fallbackReason ?? decision.cause,
+            fallbackReason: decision.cause,
             allowBotFallback: decision.allowBotFallback,
             isCurrent: () =>
               sessionStates.get(rowId) === state && !item.turn.stopRequested && !state.disposalIntent,
@@ -2761,9 +2750,7 @@ export function createTurnRunner(
                 : {}),
               accountUnavailable: decision.accountUnavailable,
               providerGroupExhausted: decision.providerGroupExhausted,
-              ...(decision.excludeCurrentModel ? { excludeCurrentModel: true as const } : {}),
-              ...(decision.forceCleanSession ? { forceCleanSession: true as const } : {}),
-              fallbackReason: decision.fallbackReason ?? decision.cause,
+              fallbackReason: decision.cause,
               allowBotFallback: decision.allowBotFallback,
               isCurrent: () =>
                 sessionStates.get(rowId) === state && !item.turn.stopRequested && !state.disposalIntent,
@@ -4934,9 +4921,6 @@ export function createTurnRunner(
         providerGroupExhausted: decision.providerGroupExhausted,
         cause: decision.cause,
         allowBotFallback: decision.allowBotFallback,
-        excludeCurrentModel: decision.excludeCurrentModel,
-        forceCleanSession: decision.forceCleanSession,
-        fallbackReason: decision.fallbackReason,
       });
       return;
     }
@@ -4951,7 +4935,6 @@ export function createTurnRunner(
         mode: 'retry-same-source',
         maxAttempts: decision.maxAttempts,
         requireAccountSwitch: decision.requireAccountSwitch,
-        cleanRebuild: decision.cleanRebuild,
       });
     }, delayMs);
     turn.overloadRetryTimer.unref?.();
@@ -4971,10 +4954,6 @@ export function createTurnRunner(
       cause?: ModelGroupSwitchCause;
       allowBotFallback?: boolean;
       requireAccountSwitch?: boolean;
-      cleanRebuild?: true;
-      excludeCurrentModel?: true;
-      forceCleanSession?: true;
-      fallbackReason?: string;
     },
   ): Promise<void> {
     const rowId = state.makerSession.id;
@@ -4996,7 +4975,7 @@ export function createTurnRunner(
     try {
       let retryHandoff: string | undefined;
       let sourceSwitch: { from: string; to: string } | undefined;
-      let useContinuationPrompt = turn.hadOutput || turn.forceContinuationOnRetry;
+      const useContinuationPrompt = turn.hadOutput || turn.forceContinuationOnRetry;
       if (plan.mode === 'switch-model-group') {
         const hasImages =
           item.attachments.some((att) => att.kind === 'image') ||
@@ -5011,18 +4990,12 @@ export function createTurnRunner(
           fallbackResult = deps.tryModelGroupOverloadFallback
             ? await deps.tryModelGroupOverloadFallback(rowId, {
                 hasImages,
-                ...((!useContinuationPrompt || plan.forceCleanSession) && item.prePersistedUserMessage?.clientId
+                ...(!useContinuationPrompt && item.prePersistedUserMessage?.clientId
                   ? { retryClientId: item.prePersistedUserMessage.clientId }
                   : {}),
                 ...(plan.accountUnavailable ? { accountUnavailable: true } : {}),
                 ...(plan.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
-                ...(plan.excludeCurrentModel ? { excludeCurrentModel: true as const } : {}),
-                ...(plan.forceCleanSession ? { forceCleanSession: true as const } : {}),
-                ...(plan.fallbackReason
-                  ? { fallbackReason: plan.fallbackReason }
-                  : plan.cause && plan.cause !== 'overload'
-                    ? { fallbackReason: plan.cause }
-                    : {}),
+                ...(plan.cause && plan.cause !== 'overload' ? { fallbackReason: plan.cause } : {}),
                 ...(plan.allowBotFallback ? { allowBotFallback: true } : {}),
                 isCurrent: isStillCurrent,
               })
@@ -5038,11 +5011,6 @@ export function createTurnRunner(
           turn.overloadRetryPending = false;
           await handleTurnErrorAsync(state, userId, errData);
           return;
-        }
-        if (fallbackResult.cleanReplayOriginal === true) {
-          useContinuationPrompt = false;
-          turn.hadOutput = false;
-          turn.forceContinuationOnRetry = false;
         }
         turn.sameSourceOverloadRetryCount = 0;
         sourceSwitch = fallbackResult.sourceSwitch;
@@ -5061,29 +5029,6 @@ export function createTurnRunner(
         }
         await refreshSessionAfterPendingAgentSwitch(state, rowId, userId, { forceRefresh: true });
       } else {
-        let preparedCleanRebuild = false;
-        if (plan.cleanRebuild && deps.prepareCleanSafetyRefusalRetry) {
-          const cleanSuppression = { expectedSession: state.makerSession, anyForSession: true };
-          expectedSessionCloses.set(rowId, cleanSuppression);
-          try {
-            const cleanRetry = await deps.prepareCleanSafetyRefusalRetry(rowId, {
-              sourceUserClientId: item.prePersistedUserMessage?.clientId ?? '',
-              attemptToken: Date.now(),
-              isCurrent: isStillCurrent,
-            });
-            if (!isStillCurrent()) return;
-            if (cleanRetry?.rebuilt) {
-              preparedCleanRebuild = true;
-              if (cleanRetry.mode === 'replay-original') {
-                useContinuationPrompt = false;
-                turn.hadOutput = false;
-                turn.forceContinuationOnRetry = false;
-              }
-            }
-          } finally {
-            expectedSessionCloses.delete(rowId);
-          }
-        }
         const retryOption =
           !useContinuationPrompt && item.prePersistedUserMessage?.clientId
             ? {
@@ -5125,7 +5070,7 @@ export function createTurnRunner(
           state,
           rowId,
           userId,
-          preparedUnhealthy || preparedCleanRebuild ? { forceRefresh: true } : undefined,
+          preparedUnhealthy ? { forceRefresh: true } : undefined,
         );
       }
       if (!isStillCurrent()) return;

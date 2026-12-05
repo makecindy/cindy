@@ -62,7 +62,6 @@ import {
   type DbAgentKind,
   type HandoffSourceMessage,
 } from './agentHandoff.js';
-import { planCleanSafetyRefusalHistory } from './safetyRefusalCleanRetry.js';
 import { modelGroupBindingMatchesTarget, unbindModelGroupSession, type PendingModelGroupTarget } from '../model-groups/sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { redactLocalPathText } from './coldPiRehydrationFailure.js';
@@ -530,8 +529,6 @@ export interface SessionAgentSwitchResult {
   pendingSwitchRevision?: number;
   /** 同引擎请求已被更晚的意图写入/撤销超车，renderer 必须丢弃旧选择。 */
   sameEngineSuperseded?: boolean;
-  /** 仅限 `forceCleanSession`：已核实被拒轮次无副作用，调用方可安全克隆重发原用户消息。 */
-  cleanReplayOriginal?: boolean;
 }
 
 /** 登记的切换意图(下一条消息发送时刻执行;effort/fastMode 由 renderer 按目标引擎解析好带入)。 */
@@ -1151,11 +1148,6 @@ export async function performSessionAgentSwitch(
      * 只在 applyNow 且 Agent 在另一台电脑上时生效。
      */
     forceRelocation?: boolean;
-    /**
-     * 仅限 main 内部(不接受 IPC 传入)：安全拒答换模型时强制新建干净原生会话，
-     * 即使同引擎同位置也不复用旧线程或停泊历史，并从交接里剥离失败轮的脏碎片。
-     */
-    forceCleanSession?: boolean;
     retryClientId?: string;
     /** Length of the next input, known only to the internal send path. */
     nextInputChars?: number;
@@ -1426,8 +1418,7 @@ export async function performSessionAgentSwitch(
     !agentDeviceChanges && params.forceRelocation === true && params.applyNow === true && targetAgentDeviceId !== null;
   const relocating = agentDeviceChanges || forcedRelocation;
   const subscriptionAccountChanges = params.applyNow === true && params.localSubscriptionAccount?.changes === true;
-  const cleanSessionRebuild = params.applyNow === true && params.forceCleanSession === true;
-  const rebuildingRoute = relocating || providerConnectionChanges || subscriptionAccountChanges || cleanSessionRebuild;
+  const rebuildingRoute = relocating || providerConnectionChanges || subscriptionAccountChanges;
   // 协同任务点了别处的供应商组、组又选回当前位置：同引擎原地换模型在发送时要用点选时核对过的窗口，
   // 而这次点选按换电脑登记、没有窗口确认，换到更小窗口的模型时会一直卡在发送前。用户已确认过按交接
   // 重新开始，这里照此全量交接重建，不走原地换模型。
@@ -1647,16 +1638,8 @@ export async function performSessionAgentSwitch(
   const parked = deps.findParkedEngineSession && toDbKind !== 'acp' && !rebuildingRoute && !orcaGroupReturnRebuild
     ? await readBeforeAgentSwitch(deps.findParkedEngineSession(sessionId, toDbKind, currentAgentDeviceId), signal)
     : null;
-  const rawSourceMessages = await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId), signal);
+  const fullSourceMessages = await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId), signal);
   throwIfAgentSwitchAborted(signal);
-  const cleanPlan = cleanSessionRebuild
-    ? planCleanSafetyRefusalHistory(
-        rawSourceMessages,
-        params.retryClientId,
-      )
-    : null;
-  const fullSourceMessages = cleanPlan ? cleanPlan.cleanHistory : rawSourceMessages;
-  const cleanReplayOriginal = cleanPlan && params.retryClientId ? cleanPlan.mode === 'replay-original' : undefined;
   const fromEngineName = fromDbKind === 'acp'
     ? deps.describePluginEngine?.(row.providerId) ?? PLUGIN_ENGINE_FALLBACK_LABEL
     : null;
@@ -1694,9 +1677,7 @@ export async function performSessionAgentSwitch(
     ...(await readBeforeAgentSwitch(switchCompanionRecall(deps, sessionId), signal)),
   };
   let full: ReturnType<typeof buildHandoff> | undefined;
-  const buildFullHandoff = () => full ??= (cleanPlan && fullSourceMessages.length === 0
-    ? { handoff: '', handoffCoverage: 'complete' as const }
-    : buildHandoff(fullSourceMessages, handoffOptsBase));
+  const buildFullHandoff = () => full ??= buildHandoff(fullSourceMessages, handoffOptsBase);
   let replay: ReturnType<typeof buildHandoff>;
   if (parked) {
     const deltaMessages = await readBeforeAgentSwitch(deps.listMessagesForHandoff(sessionId, {
@@ -1798,7 +1779,7 @@ export async function performSessionAgentSwitch(
       deps.setSessionProvider(sessionId, row.providerId);
       assertTransferCurrent();
     };
-    if (builtinTarget && relocating && !forcedRelocation && !cleanSessionRebuild && fromDbKind === toDbKind && deps.relocateNativeHistory) {
+    if (builtinTarget && relocating && !forcedRelocation && fromDbKind === toDbKind && deps.relocateNativeHistory) {
       // Close flushes the last native ID. Never snapshot the pre-close ID after a native fork/compact.
       const fresh = await deps.getSessionRow(sessionId);
       assertTransferCurrent();
@@ -1905,8 +1886,8 @@ export async function performSessionAgentSwitch(
             ...(typeof params.effort === 'string' && params.effort ? { effort: params.effort } : {}),
             ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast') ? { fastMode: params.fastMode } : {}),
             ...(permissionMode ? { permissionMode } : {}),
-            // 同机换连接／组选回／安全拒答干净重建的当前位置在另一台电脑时也带上位置：提交按它判断窗口该查哪台的目录，不能拿本机目录。
-            ...(agentDeviceChanges || ((orcaGroupReturnRebuild || providerConnectionChanges || cleanSessionRebuild) && targetAgentDeviceId)
+            // 同机换连接／组选回的当前位置在另一台电脑时也带上位置：提交按它判断窗口该查哪台的目录，不能拿本机目录。
+            ...(agentDeviceChanges || ((orcaGroupReturnRebuild || providerConnectionChanges) && targetAgentDeviceId)
               ? { agentDeviceId: targetAgentDeviceId }
               : {}),
           }, ...(modelChoiceCommit ? [modelChoiceCommit] as const : []));
@@ -2203,7 +2184,6 @@ export async function performSessionAgentSwitch(
       engineReady,
       ...(bootstrapError !== undefined ? { bootstrapError } : {}),
       ...(retryPending ? { retryPending: true } : {}),
-      ...(cleanReplayOriginal !== undefined ? { cleanReplayOriginal } : {}),
     };
   });
 }

@@ -22,8 +22,8 @@ export const MODEL_GROUPS_IPC = {
   /** 撞配额或来源不可用时同一条路线里还能接着用的下一个来源；没有为 null。 */
   SWITCH_OFFER: 'model-groups:switch-offer',
   /**
-   * 用户点了横幅「换到 X 继续」(§6.1)，由宿主用自动接替同一条切换立即换到这个来源(含跨位置、账号槽位与
-   * 安全拒答干净重建)，不登记「下一条消息再换」。本机与同账号 owner 远程控制端共用；旧主机不支持时控制端退回选择器。
+   * 本机任务：用户点了横幅「换到 X 继续」(§6.1)，由 main 用自动接替同一条切换立即换到这个来源(含跨位置与账号槽位)，
+   * 不登记「下一条消息再换」。只给本机界面用，不进远程通道；远程控制的任务仍走选择器换模型。
    */
   APPLY_SWITCH_OFFER: 'model-groups:apply-switch-offer',
   /**
@@ -35,7 +35,7 @@ export const MODEL_GROUPS_IPC = {
 
 /**
  * 同账号本人控制的手机与电脑可以远程调用的模型组接口(model-groups.md §6.3)：读模式、按模式选来源、
- * 提交选路记录、读写/解除任务托管绑定、查/应用换源提议、写说明。改模式(SET)只在本机。
+ * 提交选路记录、读写/解除任务托管绑定、查撞配额换源提议、写说明。改模式(SET)只在本机。
  * 协议约定见 docs/dev-rules/protocol-compatibility/model-groups-remote-pickers.md。
  */
 export const MODEL_GROUPS_REMOTE_CHANNELS = [
@@ -46,7 +46,6 @@ export const MODEL_GROUPS_REMOTE_CHANNELS = [
   MODEL_GROUPS_IPC.UNBIND_SESSION,
   MODEL_GROUPS_IPC.GET_SESSION_BINDING,
   MODEL_GROUPS_IPC.SWITCH_OFFER,
-  MODEL_GROUPS_IPC.APPLY_SWITCH_OFFER,
   MODEL_GROUPS_IPC.ROUTE_NOTE,
 ] as const;
 

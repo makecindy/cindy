@@ -2612,7 +2612,6 @@ const runtimeSelection = createHostRuntimeSelection({
   modelGroups: hostModelGroups,
   log: createLogger('runtime-selection'),
 });
-hostModelGroups.setFallbackRunner(runtimeSelection.maybeApplySessionRuntimeFallback);
 const hostSessionControl = createHostSessionControl({
   input: inputQueue,
   runtime: runtimeSelection,

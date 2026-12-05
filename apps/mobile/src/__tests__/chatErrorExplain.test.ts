@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { i18n } from '@/i18n';
-import { isTransientRetryableAgentError, localizeAgentError } from '@/session/agentErrorI18n';
+import { localizeAgentError } from '@/session/agentErrorI18n';
 import {
   buildMobileChatErrorExplain,
   isMobileQuotaExhaustedError,
@@ -36,8 +36,6 @@ describe('mobile chatErrorExplain & provider attribution', () => {
 
     expect(localizeAgentError('provider-safety-refusal', null, 'blocked', undefined, undefined, { providerId: 'anthropic' }))
       .toContain('Anthropic 的安全策略拦截了本次回复');
-    expect(isTransientRetryableAgentError('blocked', 'provider-safety-refusal')).toBe(true);
-    expect(isTransientRetryableAgentError("API Error: Opus 5.5's safeguards flagged this message. Details: [reasoning_extraction]")).toBe(true);
     expect(resolveMobileErrorExplain({ message: 'blocked', reason: 'provider-safety-refusal', providerId: 'anthropic' }, t))
       .toMatchObject({ title: '为什么回复被拦截', summary: expect.stringContaining('Anthropic') });
 

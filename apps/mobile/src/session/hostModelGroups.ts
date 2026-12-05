@@ -464,7 +464,6 @@ export function useHostModelGroupSwitchOffer(
   maker: Pick<MakerTransport, 'getModelGroupSwitchOffer'> | null | undefined,
   refreshKey: string,
   providerGroupExhausted = false,
-  excludeCurrentModel = false,
 ): HostModelGroupSwitchOffer | null {
   const [offer, setOffer] = useState<HostModelGroupSwitchOffer | null>(null);
   useEffect(() => {
@@ -473,14 +472,10 @@ export function useHostModelGroupSwitchOffer(
       return;
     }
     let cancelled = false;
-    const options =
-      providerGroupExhausted || excludeCurrentModel
-        ? {
-            ...(providerGroupExhausted ? { providerGroupExhausted: true } : {}),
-            ...(excludeCurrentModel ? { excludeCurrentModel: true } : {}),
-          }
-        : undefined;
-    void maker.getModelGroupSwitchOffer(sessionId, options)
+    void maker.getModelGroupSwitchOffer(
+      sessionId,
+      providerGroupExhausted ? { providerGroupExhausted: true } : undefined,
+    )
       .then((raw) => {
         if (!cancelled) setOffer(parseHostModelGroupSwitchOffer(raw));
       })
@@ -488,7 +483,7 @@ export function useHostModelGroupSwitchOffer(
         if (!cancelled) setOffer(null);
       });
     return () => { cancelled = true; };
-  }, [enabled, sessionId, maker, refreshKey, providerGroupExhausted, excludeCurrentModel]);
+  }, [enabled, sessionId, maker, refreshKey, providerGroupExhausted]);
   return offer;
 }
 

@@ -535,10 +535,9 @@ describe('model group failure handling', () => {
     ['an engine that would not start', { reason: 'agent-start-failed' }, 'model'],
     ['a prompt too long for any source', { errorStatus: 400, message: 'prompt too long' }, null],
     ['a structured context error', { reason: 'turn-failed', codexErrorInfo: 'contextWindowExceeded' }, null],
-    ['a statusless content block', { reason: 'turn-failed', message: 'content_policy_violation' }, 'safety-refusal'],
-    ['a misalignment policy block', { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403 }, 'safety-refusal'],
-    ['a provider safety refusal reason', { reason: 'provider-safety-refusal', errorStatus: 403, message: 'Output blocked by content filtering policy' }, 'safety-refusal'],
-    ['an Anthropic Opus safeguards refusal with sdkError invalid_request', { reason: 'provider-safety-refusal', sdkError: 'invalid_request', message: "API Error: Opus 5.5's safeguards flagged this message. Details: [reasoning_extraction]" }, 'safety-refusal'],
+    ['a statusless content block', { reason: 'turn-failed', message: 'content_policy_violation' }, null],
+    ['a misalignment policy block', { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403 }, null],
+    ['a provider safety refusal reason', { reason: 'provider-safety-refusal', errorStatus: 403, message: 'Output blocked by content filtering policy' }, null],
     ['a rejected approval', { reason: 'acp-request-failed', message: 'User denied permission' }, null],
     ['a transient ACP upstream entity-not-found 404 without status', { reason: 'acp-request-failed', message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, 'transient'],
     ['a transient ACP upstream entity-not-found 404 with status', { reason: 'acp-request-failed', errorStatus: 404, message: 'ACP session/prompt failed (-32603): NOT_FOUND (code 404): Requested entity was not found.' }, 'transient'],
@@ -550,13 +549,7 @@ describe('model group failure handling', () => {
     expect(modelGroupFailureScope(signals as never)).toBe(scope);
   });
 
-  function groupHarness(
-    policy: 'enabled' | 'disabled' | null = 'enabled',
-    interruptedResumeEnabled = true,
-    isBot = false,
-    prepareCleanSafetyRefusalRetry?: (sessionId: string, request: unknown) => Promise<{ mode: 'replay-original' | 'continue'; rebuilt: boolean } | null>,
-  ) {
-    const effectivePolicy = policy ?? undefined;
+  function groupHarness(policy: 'enabled' | 'disabled' = 'enabled', interruptedResumeEnabled = true, isBot = false) {
     const item = { clientId: 'input', createOpts: {} };
     const botFallbackInputs = new WeakSet<object>();
     if (isBot) botFallbackInputs.add(item.createOpts);
@@ -565,7 +558,7 @@ describe('model group failure handling', () => {
     const fallback = vi.fn(async (..._args: unknown[]): Promise<Record<string, unknown>> => ({ session: null, outcome: 'unchanged' }));
     const log = { debug: vi.fn(), info: vi.fn(), warn: vi.fn() };
     const guard = new InterruptedTurnAutoResumeGuard({
-      isEnabled: () => effectivePolicy === 'disabled' || interruptedResumeEnabled,
+      isEnabled: () => policy === 'disabled' || interruptedResumeEnabled,
       log,
       random: () => 0.5,
     });
@@ -580,7 +573,6 @@ describe('model group failure handling', () => {
       inputCoordinator: { isExecutionPaused: vi.fn(() => false), isAutoResumeAttemptCurrent: vi.fn(() => true),
         autoRetryLastError: resume },
       interruptedTurnAutoResumeGuard: guard,
-      ...(prepareCleanSafetyRefusalRetry ? { prepareCleanSafetyRefusalRetry } : {}),
       maybeApplySessionRuntimeFallback: fallback,
       autoResumeBookkeeping: {
         beginAttempt: vi.fn(), finalizeSuppressedError: finalize,
@@ -596,7 +588,7 @@ describe('model group failure handling', () => {
       log,
       botFallbackInputs,
       modelGroupInputs: {
-        get: (opts: object) => opts === item.createOpts ? effectivePolicy : undefined,
+        get: (opts: object) => opts === item.createOpts ? policy : undefined,
         isInterruptedTurnAutoResumeEnabled: () => interruptedResumeEnabled,
       },
       providerGroupHeldErrors: { stash: vi.fn() }, providerGroupHeldTerminals: { stash: vi.fn() },
@@ -604,25 +596,14 @@ describe('model group failure handling', () => {
       autoResumeAttemptToken: () => null,
     } as never);
     let lastResume: unknown;
-    const fail = async (
-      signals: Record<string, unknown>,
-      onContinuedInput = false,
-      itemOverrides?: Record<string, unknown>,
-    ) => {
-      const failedItem = {
-        ...item,
-        ...(onContinuedInput ? { autoResume: true, autoResumeInfo: lastResume } : {}),
-        ...(itemOverrides ?? {}),
-      };
-      const beforeCalls = fallback.mock.calls.length;
+    const fail = async (signals: Record<string, unknown>, onContinuedInput = false) => {
+      const failedItem = onContinuedInput ? { ...item, autoResume: true, autoResumeInfo: lastResume } : item;
       const progress = (hooks.onResumableTurnError as (...args: unknown[]) => unknown)('s', signals, failedItem);
       lastResume = progress;
       if (!progress) return null;
       await scheduled.shift()!();
-      const call = fallback.mock.calls.length > beforeCalls ? fallback.mock.calls.at(-1) : undefined;
-      return call
-        ? { progress, requireRouteChange: call[3], recovery: call[5] as { retrySameSource?: boolean; accountUnavailable: boolean; excludeCurrentModel?: boolean; forceCleanSession?: boolean } }
-        : { progress, requireRouteChange: false, recovery: undefined };
+      const call = fallback.mock.calls.at(-1)!;
+      return { progress, requireRouteChange: call[3], recovery: call[5] as { retrySameSource?: boolean; accountUnavailable: boolean } };
     };
     return { fail, fallback, delays, resume, finalize, log, noteProgress: () => guard.noteProgress('s', lastDispatchedToken) };
   }
@@ -648,7 +629,7 @@ describe('model group failure handling', () => {
     for (let i = 0; i < 6; i += 1) {
       // The third failure switches source; the group then fails transiently on the new one too.
       h.fallback.mockResolvedValueOnce({ session: null, outcome: i % 3 === 2 ? 'switched' : 'unchanged' });
-      sameSource.push((await h.fail({ errorStatus: 503 }))?.recovery?.retrySameSource === true);
+      sameSource.push((await h.fail({ errorStatus: 503 }))!.recovery.retrySameSource === true);
     }
     expect(sameSource).toEqual([true, true, false, true, true, false]);
     expect(h.resume).toHaveBeenCalledTimes(6);
@@ -723,186 +704,16 @@ describe('model group failure handling', () => {
     { codexErrorInfo: 'misalignmentPolicyViolation', errorStatus: 403, message: 'Forbidden' },
     { reason: 'provider-safety-refusal', errorStatus: 403, message: 'Output blocked by content filtering policy' },
     { errorStatus: 403, message: '{"error":{"code":"safety_violation","message":"Blocked"}}' },
-    { reason: 'provider-safety-refusal', sdkError: 'invalid_request', message: "API Error: Opus 5.5's safeguards flagged this message. Details: [reasoning_extraction]" },
-  ])('does 1 clean same-model retry then switches to a different model at 0ms for safety refusal (%j)', async (signals) => {
-    const cleanRetry = vi.fn(async () => ({ mode: 'replay-original' as const, rebuilt: true }));
-    const h = groupHarness('enabled', true, false, cleanRetry);
-    expect(isBotCandidateUnavailable(signals)).toBe(true);
-
-    // Attempt 1: clean retry on current model at 500ms without invoking model switch.
-    const first = await h.fail(signals);
-    expect(first).toMatchObject({ progress: { recoveryAction: 'retry-source', attempt: 1, maxAttempts: 1 }, requireRouteChange: false, recovery: undefined });
-    expect(h.delays).toEqual([500]);
-    expect(cleanRetry).toHaveBeenCalledTimes(1);
-    expect(h.fallback).not.toHaveBeenCalled();
-    expect(h.resume).toHaveBeenLastCalledWith('s', 1, { forceReplayOriginal: true });
-
-    // Attempt 2: still refused -> 0ms switch to a different model without banning the connection.
-    h.fallback.mockResolvedValueOnce({
-      session: null,
-      outcome: 'switched',
-      sourceSwitch: { from: 'Opus 5.5 · Anthropic', to: 'GPT-5.4 · OpenAI' },
-      cleanReplayOriginal: true,
-    });
-    const second = await h.fail(signals);
-    expect(second).toMatchObject({
-      progress: { recoveryAction: 'switch-source' },
-      requireRouteChange: true,
-      recovery: {
-        retrySameSource: false,
-        accountUnavailable: false,
-        excludeCurrentModel: true,
-        forceCleanSession: true,
-      },
-    });
-    expect(h.delays).toEqual([500, 0]);
-    expect(h.fallback).toHaveBeenCalledWith(
-      's',
-      2,
-      2,
-      true,
-      expect.any(Function),
-      expect.objectContaining({
-        retrySameSource: false,
-        accountUnavailable: false,
-        excludeCurrentModel: true,
-        forceCleanSession: true,
-        retryClientId: 'input',
-      }),
-      'provider-safety-refusal',
-      'input',
-    );
-    expect(h.resume).toHaveBeenLastCalledWith('s', 2, {
-      agentSwitch: { from: 'Opus 5.5 · Anthropic', to: 'GPT-5.4 · OpenAI', cause: 'failed' },
-      forceReplayOriginal: true,
-    });
-  });
-
-  it('caps single-model (and auto-switch disabled) safety refusal at 1 clean retry then surfaces error', async () => {
-    const cleanRetry = vi.fn(async () => ({ mode: 'continue' as const, rebuilt: true }));
-    const h = groupHarness('disabled', true, false, cleanRetry);
-    const signals = { reason: 'provider-safety-refusal', message: 'Output blocked by content filtering policy' };
-    expect(await h.fail(signals)).toMatchObject({ progress: { recoveryAction: 'retry', attempt: 1, maxAttempts: 1 }, requireRouteChange: false, recovery: undefined });
-    expect(h.delays).toEqual([500]);
-    expect(cleanRetry).toHaveBeenCalledTimes(1);
-    // Completed side effects ('continue' mode) must not forceReplayOriginal.
-    expect(h.resume).toHaveBeenLastCalledWith('s', 1);
-    // Second refusal exhausts single-model retry budget.
+  ])('never treats a provider safety refusal as a replaceable candidate or auto-resumable failure (%j)', async (signals) => {
+    const h = groupHarness();
+    expect(isBotCandidateUnavailable(signals)).toBe(false);
     expect(await h.fail(signals)).toBeNull();
-    expect(h.resume).toHaveBeenCalledTimes(1);
-  });
-
-  it('keeps safety-refusal retry budget across partial output so single-model stops at 1 and smart routing still switches on attempt 2', async () => {
-    const signals = { reason: 'provider-safety-refusal', message: 'API Error: Opus 5.5 safeguards flagged this message' };
-
-    // Single-model: partial text/tool_use during retry #1 must not grant extra retries.
-    const singleClean = vi.fn(async () => ({ mode: 'replay-original' as const, rebuilt: true }));
-    const single = groupHarness('disabled', true, false, singleClean);
-    expect(await single.fail(signals)).toMatchObject({ progress: { recoveryAction: 'retry', attempt: 1, maxAttempts: 1 }, requireRouteChange: false, recovery: undefined });
-    expect(single.noteProgress()).toBe(true);
-    expect(await single.fail(signals)).toBeNull();
-    expect(single.resume).toHaveBeenCalledTimes(1);
-
-    // Smart routing: partial output during retry #1 must still advance to attempt 2 and switch models.
-    const routedClean = vi.fn(async () => ({ mode: 'replay-original' as const, rebuilt: true }));
-    const routed = groupHarness('enabled', true, false, routedClean);
-    expect(await routed.fail(signals)).toMatchObject({ progress: { recoveryAction: 'retry-source', attempt: 1, maxAttempts: 1 }, requireRouteChange: false, recovery: undefined });
-    expect(routed.noteProgress()).toBe(true);
-    routed.fallback.mockResolvedValueOnce({
-      session: null,
-      outcome: 'switched',
-      sourceSwitch: { from: 'Opus 5.5 · Anthropic', to: 'GPT-5.4 · OpenAI' },
-      cleanReplayOriginal: true,
-    });
-    expect(await routed.fail(signals)).toMatchObject({
-      requireRouteChange: true,
-      recovery: {
-        retrySameSource: false,
-        excludeCurrentModel: true,
-        forceCleanSession: true,
-      },
-    });
-    expect(routed.delays).toEqual([500, 0]);
-  });
-
-  it('never replays a synthetic continue item as replay-original when a continuation hits safety refusal', async () => {
-    const cleanRetry = vi.fn(async () => ({ mode: 'replay-original' as const, rebuilt: true }));
-    const h = groupHarness('enabled', true, false, cleanRetry);
-    const signals = { reason: 'provider-safety-refusal', message: 'Output blocked by content filtering policy' };
-
-    await h.fail(signals, false, {
-      clientId: 'continue-2',
-      retrySourceClientId: 'orig-user-1',
-      originalSyntheticTrigger: 'continue',
-    });
-    expect(cleanRetry).toHaveBeenCalledWith(
-      's',
-      expect.objectContaining({ sourceUserClientId: 'continue-2' }),
-    );
-    expect(h.resume).toHaveBeenLastCalledWith('s', 1);
-
-    h.fallback.mockResolvedValueOnce({
-      session: null,
-      outcome: 'switched',
-      sourceSwitch: { from: 'Opus 5.5 · Anthropic', to: 'GPT-5.4 · OpenAI' },
-      cleanReplayOriginal: true,
-    });
-    await h.fail(signals, true, {
-      clientId: 'continue-2',
-      retrySourceClientId: 'orig-user-1',
-      originalSyntheticTrigger: 'continue',
-    });
-    expect(h.fallback).toHaveBeenCalledWith(
-      's',
-      2,
-      2,
-      true,
-      expect.any(Function),
-      expect.objectContaining({
-        excludeCurrentModel: true,
-        forceCleanSession: true,
-        retryClientId: 'continue-2',
-      }),
-      'provider-safety-refusal',
-      'continue-2',
-    );
-    expect(h.resume).toHaveBeenLastCalledWith('s', 2, {
-      agentSwitch: { from: 'Opus 5.5 · Anthropic', to: 'GPT-5.4 · OpenAI', cause: 'failed' },
-    });
-  });
-
-  it('does 1 clean same-model retry before switching a Bot fallback chain on safety refusal', async () => {
-    const cleanRetry = vi.fn(async () => ({ mode: 'replay-original' as const, rebuilt: true }));
-    const h = groupHarness(null, true, true, cleanRetry);
-    const signals = { reason: 'provider-safety-refusal', message: 'Output blocked by content filtering policy' };
-
-    // Attempt 1: clean retry same model (no fallback call yet).
-    expect(await h.fail(signals)).toMatchObject({ progress: { recoveryAction: 'retry-source', attempt: 1, maxAttempts: 1 }, requireRouteChange: false, recovery: undefined });
-    expect(h.delays).toEqual([500]);
-    expect(cleanRetry).toHaveBeenCalledTimes(1);
-    expect(h.fallback).not.toHaveBeenCalled();
-
-    // Attempt 2: switch bot candidate at 0ms; if single-route bot returns unchanged, stop and surface error.
-    h.fallback.mockResolvedValueOnce({ session: null, outcome: 'unchanged' });
-    await h.fail(signals);
-    expect(h.delays).toEqual([500, 0]);
-    expect(h.fallback).toHaveBeenCalledWith(
-      's',
-      2,
-      2,
-      true,
-      expect.any(Function),
-      undefined,
-      'provider-safety-refusal',
-      'input',
-    );
-    expect(h.resume).toHaveBeenCalledTimes(1);
-    expect(h.finalize).toHaveBeenCalledWith('s', 2, { surfaceBanner: true });
+    expect(h.resume).not.toHaveBeenCalled();
   });
 
   it('leaves a deterministic failure visible even if it carries an ordinarily retryable status', async () => {
     const h = groupHarness();
-    expect(await h.fail({ codexErrorInfo: 'contextWindowExceeded', errorStatus: 503 })).toBeNull();
+    expect(await h.fail({ codexErrorInfo: 'cyberPolicy', errorStatus: 503 })).toBeNull();
     expect(h.resume).not.toHaveBeenCalled();
   });
 

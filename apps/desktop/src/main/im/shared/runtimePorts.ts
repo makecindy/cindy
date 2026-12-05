@@ -46,7 +46,6 @@ export interface ImRuntimePorts {
       canUseModelGroupOverloadFallback?: typeof sessionControl.canUseModelGroupOverloadFallback;
       canUseBotRuntimeFallback?: typeof sessionControl.canUseBotRuntimeFallback;
       tryChannelModelGroupOverloadFallback?: typeof sessionControl.tryChannelModelGroupOverloadFallback;
-      prepareCleanSafetyRefusalRetry?: typeof sessionControl.prepareCleanSafetyRefusalRetry;
     };
   persistUserMessage: typeof persistence.persistUserMessage;
   readAutoReviewHistory?(sessionId: string): Promise<AutoReviewHistory>;

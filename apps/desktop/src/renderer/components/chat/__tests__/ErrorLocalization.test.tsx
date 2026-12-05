@@ -660,12 +660,8 @@ it.each(['live', 'tail', 'history'] as const)(
     expect(screen.getByText(zhCN.chat.errorBanner.providerSafetyRefusal)).toBeTruthy();
     expect(screen.getByText(/Output blocked by upstream safety policy/)).toBeTruthy();
     expect(screen.queryByText(/sk-secret-value-12345/)).toBeNull();
-    if (surface === 'live') {
-      expect(screen.getByTitle(zhCN.chat.errorBanner.retryTitle)).toBeTruthy();
-      expect(screen.getByText('换到其他模型继续')).toBeTruthy();
-    } else if (surface === 'tail') {
-      expect(screen.getByTitle(zhCN.chat.errorBanner.retryTitle)).toBeTruthy();
-    }
+    expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+    expect(screen.queryByText('换到其他模型继续')).toBeNull();
     expect(screen.queryByText(zhCN.sharedTaskRecovery.choose)).toBeNull();
     fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
     expect(screen.getByText(/safety_violation/)).toBeTruthy();
@@ -699,19 +695,13 @@ it.each(['live', 'tail', 'history'] as const)(
             onDismiss={vi.fn()}
           />
         ) : (
-          <ErrorMessageCard message={cyberRefusal} reason="turn-failed" onRetry={retry} />
+          <ErrorMessageCard message={cyberRefusal} reason="turn-failed" />
         )}
       </I18nextProvider>,
     );
     expect(screen.getByText(zhCN.chat.errorBanner.providerSafetyRefusal)).toBeTruthy();
-    if (surface === 'live') {
-      expect(screen.getByTitle(zhCN.chat.errorBanner.retryTitle)).toBeTruthy();
-      expect(screen.getByText('换到其他模型继续')).toBeTruthy();
-    } else if (surface === 'tail') {
-      expect(screen.getByTitle(zhCN.chat.errorBanner.retryTitle)).toBeTruthy();
-    } else {
-      expect(screen.getByText(zhCN.chat.errorBanner.retry)).toBeTruthy();
-    }
+    expect(screen.queryByTitle(zhCN.chat.errorBanner.retryTitle)).toBeNull();
+    expect(screen.queryByText('换到其他模型继续')).toBeNull();
     expect(screen.queryByText(cyberRefusal)).toBeNull();
     fireEvent.click(screen.getByText(zhCN.chat.errorBanner.networkShowRaw));
     expect(screen.getByText(cyberRefusal)).toBeTruthy();

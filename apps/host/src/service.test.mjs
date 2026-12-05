@@ -98,8 +98,7 @@ const REFUSED = {
     '/api/settings/layout/reset', '/api/settings/sidebar/set', '/api/settings/shortcuts/set', '/api/project-info/set',
     '/api/project-info/auto-icon', '/api/project-aliases/set', '/api/project-aliases/delete', '/api/right-sidebar-tabs/upsert',
     '/api/browser-backend/set-kind', '/api/task-tags/execute', '/api/model-groups/set', '/api/model-groups/commit',
-    '/api/model-groups/bind-session', '/api/model-groups/unbind-session', '/api/model-groups/apply-switch-offer',
-    '/api/model-groups/route-note'],
+    '/api/model-groups/bind-session', '/api/model-groups/unbind-session', '/api/model-groups/route-note'],
   // Reads that change something: a failed embedded-browser probe recovers the backend (health-service.ts).
   'reads that write': ['/api/browser-backend/get-health'],
   'plugins and accounts': ['/api/ghosts/set-enabled', '/api/plugin-engines/set-remote-use', '/api/plugin-engines/set-prefs',

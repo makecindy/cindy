@@ -432,12 +432,6 @@ export function createInputQueue(deps) {
       history: id => executor.autoResumeHistory(id),
       getSession: id => deps.getMaker()?.getSession(id),
       closeSessionForRebuild: id => executor.closeRuntime(id),
-      prepareCleanSafetyRefusalRetry: deps.prepareCleanSafetyRefusalRetry
-        ? (id, request) => deps.prepareCleanSafetyRefusalRetry(id, {
-            ...request,
-            drainPersistQueue: () => executor.autoResumeHistory(id).drain(),
-          })
-        : undefined,
       createDbMessage: (id, input, options) => deps.persistMessage?.(id, input, options),
       onTakeoverReleased: (id, reason) => releaseResumeOrigin(id, reason),
       onSuppressedErrorSurfaced: (id, detail) => {

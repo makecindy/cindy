@@ -26,7 +26,6 @@ import {
   modelGroupResolveResultFromRemote,
   modelGroupSelectionForOwner,
   modelGroupsConfigFromRemote,
-  type ModelGroupApplySwitchOfferResult,
   type ModelGroupResolveRequest,
   type ModelGroupResolveResult,
   type ModelGroupRouteNote,
@@ -485,47 +484,17 @@ export async function getDeviceModelGroupSessionBinding(
 export async function getDeviceModelGroupSwitchOffer(
   deviceId: string,
   sessionId: string,
-  hint?: { providerGroupExhausted?: boolean; excludeCurrentModel?: boolean },
+  hint?: { providerGroupExhausted?: boolean },
 ): Promise<ModelGroupSwitchOffer | null> {
   try {
-    // providerGroupExhausted / excludeCurrentModel 是追加字段：旧主机忽略，照旧给出提议。
+    // providerGroupExhausted 是追加字段：旧主机忽略，照旧给出提议。
     const reply = await invoke<ModelGroupSwitchOffer | null>(deviceId, MODEL_GROUPS_IPC.SWITCH_OFFER, [{
-      sessionId,
-      ...(hint?.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
-      ...(hint?.excludeCurrentModel ? { excludeCurrentModel: true } : {}),
+      sessionId, ...(hint?.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
     }]);
     return reply && typeof reply === 'object' ? reply : null;
   } catch (err) {
     log.warn('device model group switch offer unavailable', err);
     return null;
-  }
-}
-
-/**
- * 请被控电脑立即应用横幅换源提议（含安全拒答的干净重建与路由绑定）。
- * 返回 `null` 仅表示旧被控端未开放该通道，调用方可降级回选择器路径；其它错误返回 `'failed'`。
- */
-export async function applyDeviceModelGroupSwitchOffer(
-  deviceId: string,
-  sessionId: string,
-  offer: ModelGroupSwitchOffer,
-  hint?: { providerGroupExhausted?: boolean; excludeCurrentModel?: boolean },
-): Promise<ModelGroupApplySwitchOfferResult | null> {
-  try {
-    const reply = await invoke<ModelGroupApplySwitchOfferResult>(deviceId, MODEL_GROUPS_IPC.APPLY_SWITCH_OFFER, [{
-      sessionId,
-      offer,
-      ...(hint?.providerGroupExhausted ? { providerGroupExhausted: true } : {}),
-      ...(hint?.excludeCurrentModel ? { excludeCurrentModel: true } : {}),
-    }]);
-    return reply === 'switched' || reply === 'stale' || reply === 'failed' ? reply : 'failed';
-  } catch (err) {
-    if (extractRemoteOptionalReadMiss(err, MODEL_GROUPS_IPC.APPLY_SWITCH_OFFER) !== null) {
-      log.warn('device model group switch offer apply unsupported on peer; falling back to picker', err);
-      return null;
-    }
-    log.warn('device model group switch offer apply failed', err);
-    return 'failed';
   }
 }
 

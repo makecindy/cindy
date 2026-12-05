@@ -48,8 +48,6 @@ export interface HostAutoResumePorts {
   getSession(sessionId: string): Session | null | undefined;
   /** Explicitly closes a still-live broken ACP runtime before auto-resume rebuilds it. */
   closeSessionForRebuild?(sessionId: string): Promise<void>;
-  /** Rebuilds a clean native session before retrying a safety-refused turn on the same model. */
-  prepareCleanSafetyRefusalRetry?: InterruptedTurnAutoResumeHookPorts<Session>['prepareCleanSafetyRefusalRetry'];
   /** Writes a user row (the Host's message store). */
   createDbMessage: CreateDbMessage;
   /** The product-turn failure gate and finalizer of this runtime (product-turn.ts); read when used. */
@@ -199,7 +197,6 @@ export function createHostAutoResume(ports: HostAutoResumePorts) {
     pendingContinuationOnlyAutoResumeRebuilds: new WeakMap<Session, number>(),
     pendingRuntimeRebuildAutoResumes: new WeakMap<Session, number>(),
     closeSessionForRebuild: ports.closeSessionForRebuild,
-    prepareCleanSafetyRefusalRetry: ports.prepareCleanSafetyRefusalRetry,
     maybeApplySessionRuntimeFallback: ports.maybeApplySessionRuntimeFallback ?? (async () => UNCHANGED_ROUTE),
     pendingSessionRuntimeFallbackRebuilds,
     // Provider-group tasks are refused at admission (see above).

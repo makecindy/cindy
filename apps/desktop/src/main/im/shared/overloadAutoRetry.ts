@@ -30,20 +30,16 @@
 import { formatModelSourceSwitch } from '@cindy/maker-shared/agent-input-projection';
 import { UPSTREAM_OVERLOAD_REASON } from '@cindy/maker-core';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
-import { extractNonSecretErrorSignals, PROVIDER_SAFETY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
+import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
 import { classifyTurnOverload, classifyTurnUsageLimit } from '../../goal-host/usageLimit.js';
 import { isBillingDepletionError, isClaudeUsageLimitMessage } from '../../../shared/usageLimitRecovery.js';
 import { readImRuntimePorts } from './runtimePorts.js';
 import {
-  SAFETY_REFUSAL_MAX_CONSECUTIVE_ATTEMPTS,
-  SAFETY_REFUSAL_RETRY_DELAY_MS,
   interruptedTurnResumeDelayMs,
   isContinuationOnlyAutoResumeReason,
-  isSafetyRefusalTurnSignals,
   type InterruptedTurnErrorSignals,
 } from '../../maker-ipc/interruptedTurnAutoResume.js';
 import {
-  MODEL_GROUP_SAFETY_REFUSAL_SAME_SOURCE_RETRIES,
   MODEL_GROUP_SAME_SOURCE_RETRIES,
   isBotCandidateUnavailable,
   modelGroupFailureScope,
@@ -417,8 +413,6 @@ export type ChannelFallbackRecoveryDecision =
       forceContinuation: boolean;
       /** 非过载账号限额 / 计费耗尽触发的同池换号重试：发送前若未能实际切号，不再在原耗尽账号上重发。 */
       requireAccountSwitch?: boolean;
-      /** 上游安全护栏拒绝触发的干净同模型重试：重试前拆掉被拒原生会话并剔除脏上下文。 */
-      cleanRebuild?: true;
     }
   | {
       action: 'switch-model-group';
@@ -429,12 +423,6 @@ export type ChannelFallbackRecoveryDecision =
       cause: ModelGroupSwitchCause;
       allowBotFallback: boolean;
       forceContinuation: boolean;
-      /** 安全护栏拒绝后必须切到其他模型（跳过同 model ID 的其他账号/设备）。 */
-      excludeCurrentModel?: true;
-      /** 强制重建干净原生会话（含同引擎同设备切换）。 */
-      forceCleanSession?: true;
-      /** 可选的细粒度归因 reason（如 `provider-safety-refusal`）。 */
-      fallbackReason?: string;
     };
 
 /**
@@ -503,45 +491,6 @@ export function decideChannelFallbackRecovery(input: {
   const totalAttempt = input.totalAttempt ?? input.sameSourceAttempt;
   const maxTotalAttempts = input.maxTotalAttempts ?? CHANNEL_OVERLOAD_MODEL_GROUP_MAX_TOTAL_ATTEMPTS;
   if (totalAttempt >= maxTotalAttempts) return { action: 'stop' };
-
-  if (isSafetyRefusalTurnSignals(signals)) {
-    const canSwitchModel = input.modelGroupAutoSwitch === true || input.botFallback === true;
-    const maxSameSource = input.maxSameSourceAttempts ?? (
-      canSwitchModel
-        ? MODEL_GROUP_SAFETY_REFUSAL_SAME_SOURCE_RETRIES
-        : SAFETY_REFUSAL_MAX_CONSECUTIVE_ATTEMPTS
-    );
-    const sameModelAllowed =
-      !input.fromStartupFailure &&
-      (input.modelGroupAutoSwitch === true || isOverloadAutoRetryEnabled()) &&
-      input.sameSourceAttempt < maxSameSource;
-    if (sameModelAllowed) {
-      return {
-        action: 'retry-same-source',
-        attempt: input.sameSourceAttempt + 1,
-        maxAttempts: maxSameSource,
-        delayMs: SAFETY_REFUSAL_RETRY_DELAY_MS,
-        forceContinuation,
-        cleanRebuild: true,
-      };
-    }
-    if (canSwitchModel) {
-      return {
-        action: 'switch-model-group',
-        delayMs: 0,
-        maxTotalAttempts,
-        accountUnavailable: false,
-        providerGroupExhausted: false,
-        cause: 'failed',
-        allowBotFallback: input.botFallback === true,
-        forceContinuation,
-        excludeCurrentModel: true,
-        forceCleanSession: true,
-        fallbackReason: PROVIDER_SAFETY_REFUSAL_REASON,
-      };
-    }
-    return { action: 'stop' };
-  }
 
   if (input.modelGroupAutoSwitch === true) {
     const scope = modelGroupFailureScope(signals);

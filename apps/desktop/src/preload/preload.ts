@@ -1658,19 +1658,14 @@ contextBridge.exposeInMainWorld('electronAPI', {
     /** 读取任务当前是否处于智能路由持续托管状态及所属路由信息。 */
     getSessionBinding: (request: { sessionId: string }): Promise<import('../shared/modelGroups').ModelGroupSessionBindingView | null> =>
       ipcRenderer.invoke('model-groups:get-session-binding', request),
-    /** 撞配额或安全拦截时同一条路线里还能接着用的下一个来源；没有为 null。 */
-    switchOffer: (request: {
-      sessionId: string;
-      providerGroupExhausted?: boolean;
-      excludeCurrentModel?: boolean;
-    }): Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null> =>
+    /** 撞配额时同一条路线里还能接着用的下一个来源；没有为 null。 */
+    switchOffer: (request: { sessionId: string; providerGroupExhausted?: boolean }): Promise<import('../shared/modelGroups').ModelGroupSwitchOffer | null> =>
       ipcRenderer.invoke('model-groups:switch-offer', request),
     /** 本机任务：用户点了横幅「换到 X 继续」，由 main 立即换到这个来源(与自动接替同一条切换)。 */
     applySwitchOffer: (request: {
       sessionId: string;
       offer: import('../shared/modelGroups').ModelGroupSwitchOffer;
       providerGroupExhausted?: boolean;
-      excludeCurrentModel?: boolean;
     }): Promise<import('../shared/modelGroups').ModelGroupApplySwitchOfferResult> =>
       ipcRenderer.invoke('model-groups:apply-switch-offer', request),
   },

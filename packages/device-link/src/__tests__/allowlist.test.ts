@@ -79,8 +79,7 @@ describe('REMOTE_INVOKE_ALLOWLIST', () => {
     // model-groups.md §6.3：读、选路、提交、记绑定、代写说明在被控端执行；改模式只在本机。
     // 放开 set 等于让手机或另一台电脑改写这台电脑的全局配置。
     for (const channel of [
-      'model-groups:get', 'model-groups:resolve', 'model-groups:commit', 'model-groups:bind-session',
-      'model-groups:switch-offer', 'model-groups:apply-switch-offer', 'model-groups:route-note',
+      'model-groups:get', 'model-groups:resolve', 'model-groups:commit', 'model-groups:bind-session', 'model-groups:route-note',
     ]) {
       expect(REMOTE_INVOKE_ALLOWLIST.has(channel)).toBe(true);
     }

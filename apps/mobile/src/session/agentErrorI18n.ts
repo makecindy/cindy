@@ -37,13 +37,13 @@ function isRequestContextOverflow(message: string, reason: unknown): boolean {
 }
 
 /**
- * 临时的供应商故障(繁忙、回复中途中断、安全护栏误判、上游 5xx、网络不可达):用户关掉尾部提示后，
- * 历史错误卡仍给这类失败留「重试」入口(对齐桌面 ErrorMessageCard)。被限流或账号引导替换正文的失败不算，
- * 重试与正文无关。
+ * 临时的供应商故障(繁忙、回复中途中断、上游 5xx、网络不可达):用户关掉尾部提示后，历史错误卡
+ * 仍给这类失败留「重试」入口(对齐桌面 ErrorMessageCard)。被安全策略、限流或账号
+ * 引导替换正文的失败不算，重试与正文无关。
  */
 export function isTransientRetryableAgentError(message: string, reason?: unknown): boolean {
   const reasonStr = typeof reason === 'string' ? reason : undefined;
-  if (isProviderSafetyRefusalError(message, reasonStr)) return true;
+  if (isProviderSafetyRefusalError(message, reasonStr)) return false;
   if (parseGeminiInputRateLimit(message) !== null) return false;
   if (localizeSubscriptionAccountError(message, i18n.t, i18n.resolvedLanguage ?? i18n.language)) return false;
   return reasonStr === 'UPSTREAM_OVERLOADED' || reasonStr === 'acp-overloaded'

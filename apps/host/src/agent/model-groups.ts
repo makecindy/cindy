@@ -1,13 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { and, asc, eq } from 'drizzle-orm';
-import { PROVIDER_SAFETY_REFUSAL_REASON } from '@cindy/maker-shared/error-redaction';
 import type { ProviderView } from '@cindy/model-providers';
 import { dbToMakerEngineKind, makerToDbEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import {
   modelGroupCandidateKey,
-  type ModelGroupApplySwitchOfferResult,
   type ModelGroupSessionBindingView,
-  type ModelGroupSwitchOffer,
 } from '../../../desktop/src/shared/modelGroups.js';
 import type { ModelPricingCatalog } from '../../../desktop/src/shared/regionalMoney.js';
 import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
@@ -194,52 +191,6 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
   };
 
-  type FallbackRunner = (
-    sessionId: string,
-    episodeAttempt: number,
-    attemptToken: number,
-    requireRouteChange?: boolean,
-    isCurrent?: () => boolean,
-    groupRecovery?: ModelGroupRecovery,
-    fallbackReason?: string,
-  ) => Promise<{ outcome: string }>;
-  let fallbackRunner: FallbackRunner | null = null;
-
-  async function applySwitchOffer(
-    sessionId: string,
-    expected: ModelGroupSwitchOffer,
-    hint: { providerGroupExhausted?: boolean; excludeCurrentModel?: boolean },
-  ): Promise<ModelGroupApplySwitchOfferResult> {
-    if (!fallbackRunner) return 'failed';
-    const runFallback = fallbackRunner;
-    return runOutsideDeviceLinkInvokeContext(async () => {
-      const latest = await runtime.readModelGroupRecoveryOffer(sessionId, undefined, hint).catch(() => null);
-      const sameOffer = !!latest && latest.agentKind === expected.agentKind
-        && latest.providerId === expected.providerId && latest.model === expected.model
-        && (latest.agentDeviceId ?? null) === (expected.agentDeviceId ?? null)
-        && (latest.accountId ?? null) === (expected.accountId ?? null)
-        && latest.selection.type === expected.selection.type && latest.selection.id === expected.selection.id;
-      if (!sameOffer || !latest) return 'stale';
-      const fallback = await runFallback(sessionId, 1, Date.now(), true, () => true, {
-        retrySameSource: false,
-        accountUnavailable: !hint.excludeCurrentModel,
-        hasImages: false,
-        manual: true,
-        manualOffer: latest,
-        ...(hint.providerGroupExhausted ? { providerGroupExhausted: true as const } : {}),
-        ...(hint.excludeCurrentModel ? { excludeCurrentModel: true as const, forceCleanSession: true as const } : {}),
-      }, hint.excludeCurrentModel ? PROVIDER_SAFETY_REFUSAL_REASON : undefined).catch((error: unknown) => {
-        log.warn('model group switch offer apply failed', { sessionId, error: error instanceof Error ? error.message : String(error) });
-        return null;
-      });
-      if (fallback?.outcome !== 'switched') {
-        log.warn('model group switch offer not applied', { sessionId, outcome: fallback?.outcome ?? 'error' });
-        return 'failed';
-      }
-      return 'switched';
-    });
-  }
-
   const handlers = createModelGroupHandlers({
     runtime: () => runtime,
     isDeviceLink: () => isDeviceLinkInvoke(),
@@ -247,7 +198,6 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
     readPendingSessionTarget: (sessionId) => ports.readPendingSessionTarget?.(sessionId) ?? null,
     markPendingModelGroupPick: (sessionId, pickedKey) => ports.markPendingModelGroupPick?.(sessionId, pickedKey),
-    applySwitchOffer,
     routeNotePorts,
   });
 
@@ -380,17 +330,6 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     }));
 
     if (
-      recovery.manualOffer && (
-        !offer
-        || modelGroupCandidateKey(offer) !== modelGroupCandidateKey(recovery.manualOffer)
-        || offer.selection.type !== recovery.manualOffer.selection.type
-        || offer.selection.id !== recovery.manualOffer.selection.id
-      )
-    ) {
-      return { candidate: null };
-    }
-
-    if (
       !offer
       || offer.agentDeviceId
       || offer.agentKind === 'acp'
@@ -435,9 +374,6 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
 
   return {
     handlers,
-    setFallbackRunner: (runner: FallbackRunner | null) => {
-      fallbackRunner = runner;
-    },
     sessionStart,
     refresh: () => runtime.refreshAutoModelGroupRoutes({ waitRemote: false }),
     projectBinding,

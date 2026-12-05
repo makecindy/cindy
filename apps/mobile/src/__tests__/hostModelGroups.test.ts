@@ -820,33 +820,6 @@ describe('host model group strategies', () => {
       sessionId: 'sess-acc',
       providerGroupExhausted: true,
     }]);
-
-    await maker.getModelGroupSwitchOffer('sess-acc', { excludeCurrentModel: true });
-    expect(invoke).toHaveBeenCalledWith('desk', 'model-groups:switch-offer', [{
-      sessionId: 'sess-acc',
-      excludeCurrentModel: true,
-    }]);
-
-    (invoke as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce('switched');
-    await expect(maker.applyModelGroupSwitchOffer({
-      sessionId: 'sess-acc',
-      offer: { ...offer! },
-      excludeCurrentModel: true,
-    })).resolves.toBe('switched');
-    expect(invoke).toHaveBeenCalledWith('desk', 'model-groups:apply-switch-offer', [{
-      sessionId: 'sess-acc',
-      offer: { ...offer! },
-      excludeCurrentModel: true,
-    }]);
-
-    (invoke as unknown as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
-      new Error("[CHANNEL_NOT_ALLOWED] channel 'model-groups:apply-switch-offer' not allowed remotely"),
-    );
-    await expect(maker.applyModelGroupSwitchOffer({
-      sessionId: 'sess-acc',
-      offer: { ...offer! },
-      excludeCurrentModel: true,
-    })).resolves.toBeNull();
   });
 
   // 合并插件引擎（ACP）供应商路由 + 隐式挂接边界（sameModelsOnly / hidden parent）+ sroute: 身份还原。tier: unit。

@@ -158,7 +158,6 @@ export function createImOrchestrator(
     canSwitchTaskAccount, canUseBotRuntimeFallback, canUseModelGroupOverloadFallback,
     prepareUnhealthySessionForSend, registerSwitchedSessionVendorOptionsResolver,
     startSessionRuntimeFallbackTurn, tryChannelModelGroupOverloadFallback,
-    prepareCleanSafetyRefusalRetry,
   } = runtime.sessionControl;
   const instanceKey = options.instanceKey ?? adapter.channel;
   if (registry.has(instanceKey)) {
@@ -249,9 +248,6 @@ export function createImOrchestrator(
       : {}),
     ...(tryChannelModelGroupOverloadFallback
       ? { tryModelGroupOverloadFallback: (sessionId, opts) => tryChannelModelGroupOverloadFallback(sessionId, opts) }
-      : {}),
-    ...(prepareCleanSafetyRefusalRetry
-      ? { prepareCleanSafetyRefusalRetry: (sessionId, req) => prepareCleanSafetyRefusalRetry(sessionId, req) }
       : {}),
     ...(startSessionRuntimeFallbackTurn
       ? { startSessionRuntimeFallbackTurn: (sessionId) => startSessionRuntimeFallbackTurn(sessionId) }
