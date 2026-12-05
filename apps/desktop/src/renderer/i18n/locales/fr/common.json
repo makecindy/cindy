@@ -22151,6 +22151,8 @@
       "catalogEmpty": "Aucun skill dans cette catégorie",
       "local": "Skills locaux",
       "localEmpty": "Aucun skill local",
+      "scanIncomplete": "Certains skills n’ont pas pu être chargés. Les skills disponibles sont affichés ci-dessous.",
+      "scanFailed": "Impossible de charger les skills locaux.",
       "installed": "Installé",
       "globalScope": "Global",
       "sourceSkillhub": "SkillHub",

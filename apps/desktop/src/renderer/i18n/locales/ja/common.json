@@ -21773,6 +21773,8 @@
       "catalogEmpty": "このカテゴリにはスキルがありません",
       "local": "ローカルスキル",
       "localEmpty": "ローカルスキルはまだありません",
+      "scanIncomplete": "一部のスキルを読み込めませんでした。読み込めたスキルは引き続き使用できます。",
+      "scanFailed": "ローカルスキルを読み込めませんでした。",
       "installed": "インストール済み",
       "globalScope": "グローバル",
       "sourceSkillhub": "SkillHub",

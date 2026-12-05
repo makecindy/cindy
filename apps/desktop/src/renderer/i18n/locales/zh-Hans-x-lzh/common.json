@@ -21773,6 +21773,8 @@
       "catalogEmpty": "此类技艺，暂付阙如",
       "local": "本地技艺",
       "localEmpty": "本地尚无技艺傍身",
+      "scanIncomplete": "部分技艺未能载入，已载入者仍可用",
+      "scanFailed": "本地技艺未能载入",
       "installed": "已装",
       "globalScope": "全域",
       "sourceSkillhub": "SkillHub",

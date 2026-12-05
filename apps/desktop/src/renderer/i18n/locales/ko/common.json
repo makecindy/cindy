@@ -21773,6 +21773,8 @@
       "catalogEmpty": "이 카테고리에 스킬이 없습니다",
       "local": "로컬 스킬",
       "localEmpty": "아직 로컬 스킬이 없습니다",
+      "scanIncomplete": "일부 스킬을 불러오지 못했습니다. 불러온 스킬은 계속 사용할 수 있습니다.",
+      "scanFailed": "로컬 스킬을 불러오지 못했습니다.",
       "installed": "설치됨",
       "globalScope": "전역",
       "sourceSkillhub": "SkillHub",
