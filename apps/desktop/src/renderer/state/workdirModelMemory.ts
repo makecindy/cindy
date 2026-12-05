@@ -34,6 +34,7 @@ import {
 } from '../../shared/workingDir';
 import { dbToMakerAgentKind, normalizeDbAgentKind } from '../../shared/agentKindConversion';
 import { getModel, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
+import type { NewMakerDraft } from './newMakerDraft';
 
 const STORAGE_KEY = 'xdt:workdirModelMemory:v1';
 const WORKDIR_SLOT_LIMIT = 100;
@@ -617,10 +618,141 @@ export function buildBuiltinWorkdirModelChoice(input: WorkdirBuiltinChoiceFields
   });
 }
 
+/**
+ * 切回已记忆的本机项目目录时，仅作用于当前项目草稿的内存叠加层：
+ * - 不修改全局持久化 `newMakerDraft`（`vendor` / `lastByVendor` / `modelChosenByVendor` / `sourcePinned` / `modelGroup` / `pluginModel` / `pluginEngine`）
+ * - 切到无目录对话（`workingDir === null`）、未有记忆的其他项目、远程目标或换账号时自动失效，全局默认与无目录对话保持原值不变。
+ */
+export interface RestoredWorkdirDraftState {
+  ownerGeneration: number;
+  workdirKey: string;
+  kind: WorkdirModelChoice['kind'];
+  builtin?: WorkdirBuiltinChoiceFields;
+  modelGroup?: ModelGroupSelection | null;
+  pluginModel?: NewMakerDraft['pluginModel'];
+  pluginEngine?: NewMakerDraft['pluginEngine'];
+}
+
+let activeRestoredWorkdirOverlay: RestoredWorkdirDraftState | null = null;
+
+export function getRestoredWorkdirDraftState(
+  ownerGeneration: number,
+  workdirKey: string | null,
+): RestoredWorkdirDraftState | null {
+  if (!workdirKey || !activeRestoredWorkdirOverlay) return null;
+  if (
+    activeRestoredWorkdirOverlay.ownerGeneration !== ownerGeneration ||
+    activeRestoredWorkdirOverlay.workdirKey !== workdirKey
+  ) {
+    return null;
+  }
+  return activeRestoredWorkdirOverlay;
+}
+
+export function setRestoredWorkdirDraftState(next: RestoredWorkdirDraftState | null): void {
+  activeRestoredWorkdirOverlay = next;
+}
+
+/**
+ * 将项目目录自动恢复的模型配置叠加到草稿视图上，而不改写持久化的全局 `savedDraft`。
+ * `restored` 为 null 时原样返回 `savedDraft`（保持引用相等）。
+ */
+export function applyWorkdirDraftModel(
+  savedDraft: NewMakerDraft,
+  restored: RestoredWorkdirDraftState | null,
+): NewMakerDraft {
+  if (!restored) return savedDraft;
+  const withBuiltin = (
+    base: NewMakerDraft,
+    builtin: WorkdirBuiltinChoiceFields,
+    opts: { modelGroup: ModelGroupSelection | null; sourcePinned: boolean },
+  ): NewMakerDraft => {
+    const { modelSelectionPending: _pending, ...prevVendorPrefs } = base.lastByVendor[builtin.vendor];
+    return {
+      ...base,
+      vendor: builtin.vendor,
+      pluginModel: null,
+      modelGroup: opts.modelGroup,
+      pluginEngine: null,
+      pluginEngineSourcePinned: false,
+      sourcePinned: opts.sourcePinned,
+      modelChosenByVendor: {
+        ...base.modelChosenByVendor,
+        [builtin.vendor]: true,
+      },
+      lastByVendor: {
+        ...base.lastByVendor,
+        [builtin.vendor]: {
+          ...prevVendorPrefs,
+          model: builtin.model,
+          providerId: builtin.providerId,
+          ...(builtin.effort ? { effort: builtin.effort } : {}),
+        },
+      },
+      ...(builtin.effort
+        ? { effortByModel: { ...base.effortByModel, [builtin.model]: builtin.effort } }
+        : {}),
+      ...(builtin.fastMode !== undefined
+        ? { fastModeByModel: { ...base.fastModeByModel, [builtin.model]: builtin.fastMode } }
+        : {}),
+    };
+  };
+
+  if (restored.kind === 'builtin' && restored.builtin) {
+    return withBuiltin(savedDraft, restored.builtin, {
+      modelGroup: null,
+      sourcePinned: true,
+    });
+  }
+  if (restored.kind === 'model-group') {
+    const modelGroup = restored.modelGroup ?? null;
+    if (restored.pluginEngine) {
+      return {
+        ...savedDraft,
+        modelGroup,
+        pluginModel: null,
+        pluginEngine: restored.pluginEngine,
+        pluginEngineSourcePinned: false,
+      };
+    }
+    if (restored.builtin) {
+      return withBuiltin(savedDraft, restored.builtin, {
+        modelGroup,
+        sourcePinned: false,
+      });
+    }
+    return {
+      ...savedDraft,
+      modelGroup,
+      pluginModel: null,
+      pluginEngine: null,
+      pluginEngineSourcePinned: false,
+      sourcePinned: false,
+    };
+  }
+  if (restored.kind === 'plugin-model') {
+    return {
+      ...savedDraft,
+      pluginModel: restored.pluginModel ?? null,
+      modelGroup: null,
+      pluginEngine: null,
+      pluginEngineSourcePinned: false,
+    };
+  }
+  return {
+    ...savedDraft,
+    pluginEngine: restored.pluginEngine ?? null,
+    pluginEngineSourcePinned: true,
+    pluginModel: null,
+    modelGroup: null,
+  };
+}
+
 export function setWorkdirModelMemoryOwner(ownerId: string | null): void {
   const normalized = normalizeOwnerId(ownerId);
   if (activeDataOwnerId === normalized) return;
   activeDataOwnerId = normalized;
+  activeRestoredWorkdirOverlay = null;
   emit();
 }
 
@@ -646,6 +778,7 @@ const removeStorageListener = (() => {
 export function __resetForTest(): void {
   activeDataOwnerId = null;
   lastWrittenAt = 0;
+  activeRestoredWorkdirOverlay = null;
   fallbackSlots.clear();
   listeners.clear();
 }

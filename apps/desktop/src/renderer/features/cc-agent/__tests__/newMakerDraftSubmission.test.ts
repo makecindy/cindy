@@ -508,9 +508,12 @@ async function submit(options: {
     setAlternateModel: vi.fn(),
     setAlternateDraftModel,
     localAlternate,
+    activeRestoredWorkdir: null,
     localModelIssueText: options.localModelIssueText ?? null,
     rememberedPluginEngineDeviceId: runInNewContext(pluginEngineSelectionCode, {
       applyAlternateDraftModel,
+      applyWorkdirDraftModel: workdirModelMemory.applyWorkdirDraftModel,
+      activeRestoredWorkdir: null,
       isDeviceLinkDraft: !!options.deviceId,
       effectiveRemoteHostId: options.remoteHostId,
       savedDraft: {
@@ -2536,7 +2539,7 @@ describe('homepage submission to Main admission and first-message handoff', () =
       const remoteHostId = target === 'SSH' ? 'fixture-host' : undefined;
       for (const vendors of [['cc'], ['cc', 'pi']]) {
         runInNewContext(executable('catalogRefresh'), {
-          availableAgentsLoaded: true, localAlternate: null, availableVendors: new Set(vendors),
+          availableAgentsLoaded: true, localAlternate: null, activeRestoredWorkdir: null, availableVendors: new Set(vendors),
           usesDeviceCatalog: target === 'Device Link', effectiveRemoteHostId: remoteHostId,
           fallbackUnavailableVendor: draftStore.fallbackUnavailableVendor,
         })();
@@ -3020,6 +3023,8 @@ describe('controlled-computer plugin engine submission', () => {
       resolveDraftPluginSourceRoute,
       rememberLocalWorkdirModelChoice: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(),
+      activeRestoredWorkdir: null,
+      setRestoredWorkdirModel: vi.fn(),
     });
     const localProps = buildLocalProps();
     localProps.onSelectEffort({
@@ -3093,6 +3098,8 @@ describe('controlled-computer plugin engine submission', () => {
       resolveDraftPluginSourceRoute,
       rememberLocalWorkdirModelChoice: vi.fn(),
       clearPendingLocalWorkdirModelRestore: vi.fn(),
+      activeRestoredWorkdir: null,
+      setRestoredWorkdirModel: vi.fn(),
     });
     const controlledProps = buildControlledProps();
     controlledProps.onSelectEffort({
@@ -3362,6 +3369,8 @@ describe('controlled-computer plugin engine submission', () => {
           resolveDraftPluginSourceRoute,
           rememberLocalWorkdirModelChoice: vi.fn(),
           clearPendingLocalWorkdirModelRestore: vi.fn(),
+          activeRestoredWorkdir: null,
+          setRestoredWorkdirModel: vi.fn(),
         })();
       };
 
@@ -3502,6 +3511,8 @@ describe('controlled-computer plugin engine submission', () => {
           resolveDraftPluginSourceRoute,
           rememberLocalWorkdirModelChoice: vi.fn(),
           clearPendingLocalWorkdirModelRestore: vi.fn(),
+          activeRestoredWorkdir: null,
+          setRestoredWorkdirModel: vi.fn(),
         })();
         const current = store.getDraft();
         const modelGroups = runInNewContext(executable('modelGroupsProps'), {
@@ -3741,12 +3752,15 @@ describe('local plugin engine merged source route submission', () => {
 
 // 测试价值
 // - 生产入口与可观察结果：真实联动 NewMakerDraftRoute 的 pluginEnginesProps、modelGroupsProps、
-//   prepareLocalWorkdirModelRestore、buildRestoredWorkdirChoicePlan 及异步目录补恢复 effect
+//   prepareLocalWorkdirModelRestore、buildRestoredWorkdirChoicePlan、applyWorkdirDraftModel 及异步目录补恢复 effect
 //   与真实 newMakerDraft / workdirModelMemory 存储。
 // - 规则/Bug 依据：PR #15395 评审意见 —— 1) 合并插件引擎路由选路由并调档后切回目录不得退化成单成员锁死；
-//   2) 异步加载慢时切目录不得丢弃合法插件记忆，加载就绪后需补做恢复并在手动改选/切目录/切账号后取消。
-// - 现有覆盖缺口：此前单测分别测了存储与组件，未覆盖目录切换 → 选择/调档 → 切走再切回目录与异步补恢复的联动。
-// - 最小失败输入：1) 选合并插件引擎路由并调档 high → 切去 repo-b 再切回 repo-a；2) pluginModelsLoaded=false 时切目录再异步就绪。
+//   2) 异步加载慢时切目录不得丢弃合法插件记忆，加载就绪后需补做恢复并在手动改选/切目录/切账号后取消；
+//   3) 目录记忆自动恢复仅作用于当前项目草稿叠加层，不得改写全局 newMakerDraft 默认（含 vendor / lastByVendor / modelChosenByVendor / sourcePinned），
+//      切去无目录对话或尚无记忆的其他目录时全局默认保持原值。
+// - 现有覆盖缺口：此前单测分别测了存储与组件，未覆盖目录切换 → 选择/调档 → 切走再切回目录、异步补恢复与项目恢复不污染无目录全局默认的联动。
+// - 最小失败输入：1) 选合并插件引擎路由并调档 high → 切去 repo-b 再切回 repo-a 并在恢复态调档；2) pluginModelsLoaded=false 时切目录再异步就绪；
+//   3) 在无目录默认（modelChosenByVendor={}）下切到记住 codex 的项目 B，再切回无目录对话与未记忆项目 C。
 // - tier：unit（真实回调 + 真实 store + 内存 localStorage）。
 describe('per-workdir model memory end-to-end linkage', () => {
   function makeStorage() {
@@ -3761,7 +3775,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
     };
   }
 
-  it('preserves merged local plugin-engine route across select, effort tune, and switching back', async () => {
+  it('preserves merged local plugin-engine route across select, effort tune, and switching back without mutating global default', async () => {
     const storage = makeStorage();
     vi.stubGlobal('window', { localStorage: storage });
     vi.stubGlobal('localStorage', storage);
@@ -3799,29 +3813,52 @@ describe('per-workdir model memory end-to-end linkage', () => {
 
       const repoA = '/work/repo-merged-a';
       const repoB = '/work/repo-merged-b';
+      const ownerGen = { dataOwnerId: 'owner-1', generation: 1 };
       draftStore.patchDraft({ workingDir: repoA });
 
       const dirPickBeforeSignatureRef = { current: null as string | null };
       const pendingWorkdirRestoreRef = { current: null as { workdirKey: string; ownerGeneration: { dataOwnerId: string | null; generation: number }; choice: workdirModelMemory.WorkdirModelChoice } | null };
-      const clearPendingLocalWorkdirModelRestore = () => {
+      let restoredWorkdirModel: workdirModelMemory.RestoredWorkdirDraftState | null = null;
+      const setRestoredWorkdirModel = (next: workdirModelMemory.RestoredWorkdirDraftState | null) => {
+        restoredWorkdirModel = next;
+        workdirModelMemory.setRestoredWorkdirDraftState(next);
+      };
+      const effectiveDraft = () => {
+        const saved = draftStore.getDraft();
+        const key = saved.workingDir ? workdirModelMemory.normalizeWorkdirMemoryKey(saved.workingDir) : null;
+        const active =
+          restoredWorkdirModel &&
+          restoredWorkdirModel.ownerGeneration === ownerGen.generation &&
+          key != null &&
+          restoredWorkdirModel.workdirKey === key
+            ? restoredWorkdirModel
+            : null;
+        return workdirModelMemory.applyWorkdirDraftModel(saved, active);
+      };
+      const clearPendingLocalWorkdirModelRestore = (options?: { keepRestoredOverlay?: boolean }) => {
         dirPickBeforeSignatureRef.current = null;
         pendingWorkdirRestoreRef.current = null;
+        if (!options?.keepRestoredOverlay) setRestoredWorkdirModel(null);
       };
-      const rememberLocalWorkdirModelChoice = (choice: workdirModelMemory.WorkdirModelChoice | null) => {
-        clearPendingLocalWorkdirModelRestore();
+      const rememberLocalWorkdirModelChoice = (
+        choice: workdirModelMemory.WorkdirModelChoice | null,
+        options?: { keepRestoredOverlay?: boolean },
+      ) => {
+        clearPendingLocalWorkdirModelRestore(options);
         const dir = draftStore.getDraft().workingDir;
         if (dir) workdirModelMemory.setWorkdirModelChoice(dir, choice, { ownerId: 'owner-1' });
       };
 
-      const buildPluginProps = () =>
-        runInNewContext(executable('pluginEnginesProps'), {
+      const buildPluginProps = () => {
+        const currentEffective = effectiveDraft();
+        return runInNewContext(executable('pluginEnginesProps'), {
           pluginEnginesAllowed: true,
           controlledPluginEnginesAllowed: false,
           effectiveDeviceLinkDeviceId: null,
           pluginEngineList: [engine],
           pluginEngineDevices: [],
           pluginEngineChoices: [engine],
-          activePluginEngine: resolveActivePluginEngine([engine], draftStore.getDraft().pluginEngine, 'default'),
+          activePluginEngine: resolveActivePluginEngine([engine], currentEffective.pluginEngine, 'default'),
           dlPluginEngine: null,
           readPluginEngineCatalogues: vi.fn(),
           setAlternateModel: vi.fn(),
@@ -3845,13 +3882,16 @@ describe('per-workdir model memory end-to-end linkage', () => {
           resolveDraftPluginSourceRoute,
           rememberLocalWorkdirModelChoice,
           clearPendingLocalWorkdirModelRestore,
+          activeRestoredWorkdir: restoredWorkdirModel,
+          setRestoredWorkdirModel,
         })();
+      };
 
       const buildGroupProps = () =>
         runInNewContext(executable('modelGroupsProps'), {
           modelGroupsAllowed: true,
           modelGroupsConfig: mergedConfig,
-          effectiveDisplayModelGroup: draftStore.getDraft().modelGroup,
+          effectiveDisplayModelGroup: effectiveDraft().modelGroup,
           navigate: vi.fn(),
           isDeviceLinkDraft: false,
           effectiveRemoteHostId: null,
@@ -3869,7 +3909,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
           resolveActivePluginEngine,
           attachedSourceRouteForPluginEngine,
           buildBuiltinWorkdirModelChoice: workdirModelMemory.buildBuiltinWorkdirModelChoice,
-          sourcePinnedForRouting: draftStore.getDraft().sourcePinned,
+          sourcePinnedForRouting: effectiveDraft().sourcePinned,
           unresolvedDraftPluginEngine: false,
           rememberLocalWorkdirModelChoice,
           clearPendingLocalWorkdirModelRestore,
@@ -3892,9 +3932,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
         pluginEngine: { providerId: engine.providerId, modelId: 'gemini-3-pro', effort: 'high' },
       });
 
-      const ownerGen = { dataOwnerId: 'owner-1', generation: 1 };
-
-      // 3. 切换到 repo-b 并选单成员，再切回 repo-a：完整恢复合并路由（sourcePinned=false）及 high 档位
+      // 3. 切换到 repo-b 并选单成员，再切回 repo-a：通过项目叠加层完整恢复合并路由及 high 档位，同时不改写全局 savedDraft
       draftStore.patchDraft({ workingDir: repoB, modelGroup: null, pluginEngine: null, sourcePinned: true });
       const selectabilityCtx: workdirModelMemory.WorkdirModelSelectabilityContext = {
         providers: [],
@@ -3912,6 +3950,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
         pluginEngines: [engine],
       };
       const buildPlan = runInNewContext(executable('buildRestoredWorkdirChoicePlan'), {
+        dataOwnerGeneration: ownerGen.generation,
         workdirModelSelectabilityContext: selectabilityCtx,
         isWorkdirPluginEngineChoiceSelectable: workdirModelMemory.isWorkdirPluginEngineChoiceSelectable,
         attachedSourceRouteForPluginEngine,
@@ -3919,15 +3958,6 @@ describe('per-workdir model memory end-to-end linkage', () => {
         getDraftPermissionPreference: draftStore.getDraftPermissionPreference,
         rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
         isPluginEnginePermissionModeId,
-        dbToMakerAgentKind,
-        normalizeDbAgentKind,
-        setDraftFavoriteAnchor: vi.fn(),
-        switchVendor: draftStore.switchVendor,
-        patchVendorPrefs: draftStore.patchVendorPrefs,
-        setProviderModelEffort: vi.fn(),
-        setEffortForModel: vi.fn(),
-        setProviderModelFast: vi.fn(),
-        setFastModeForModel: vi.fn(),
       });
       const prepareRestore = runInNewContext(executable('prepareLocalWorkdirModelRestore'), {
         clearPendingLocalWorkdirModelRestore,
@@ -3942,29 +3972,49 @@ describe('per-workdir model memory end-to-end linkage', () => {
         shownModelSignature: 'builtin:cc:anthropic:claude-sonnet-4-6:high:false',
         setAlternateModel: vi.fn(),
         buildRestoredWorkdirChoicePlan: buildPlan,
+        setRestoredWorkdirModel,
       });
 
       const restored = prepareRestore(
         { deviceId: null, remoteHostId: null, workingDir: repoA },
         { deviceChanged: false, workingDirChanged: true },
       );
+      expect(restored.draftFields).toEqual({});
       draftStore.patchDraft({ workingDir: repoA, ...restored.draftFields });
       restored.afterPatch?.();
 
-      expect(draftStore.getDraft().modelGroup).toEqual(mergedRoute);
-      expect(draftStore.isDraftSourcePinned(draftStore.getDraft())).toBe(false);
-      expect(draftStore.getDraft().pluginEngineSourcePinned).toBe(false);
-      expect(draftStore.getDraft().pluginEngine).toEqual(expect.objectContaining({
+      // 全局持久化草稿未被项目恢复覆盖
+      expect(draftStore.getDraft().modelGroup).toBeNull();
+      expect(draftStore.getDraft().pluginEngine).toBeNull();
+      expect(draftStore.getDraft().sourcePinned).toBe(true);
+
+      // 当前项目叠加草稿完整恢复合并路由与 high 档位
+      const overlaid = effectiveDraft();
+      expect(overlaid.modelGroup).toEqual(mergedRoute);
+      expect(draftStore.isDraftSourcePinned(overlaid)).toBe(false);
+      expect(overlaid.pluginEngineSourcePinned).toBe(false);
+      expect(overlaid.pluginEngine).toEqual(expect.objectContaining({
         providerId: engine.providerId,
         modelId: 'gemini-3-pro',
         effort: 'high',
       }));
+
+      // 4. 在自动恢复的合并插件引擎路由上再次调档为 low：原地更新项目叠加层与目录记忆，仍不污染全局草稿
+      expect(buildPluginProps().onSelectEffort({ providerId: engine.providerId, modelId: 'gemini-3-pro', effort: 'low' })).toBe(true);
+      expect(effectiveDraft().pluginEngine?.effort).toBe('low');
+      expect(effectiveDraft().modelGroup).toEqual(mergedRoute);
+      expect(draftStore.getDraft().pluginEngine).toBeNull();
+      expect(workdirModelMemory.getWorkdirModelChoice(repoA)).toEqual({
+        kind: 'model-group',
+        modelGroup: mergedRoute,
+        pluginEngine: { providerId: engine.providerId, modelId: 'gemini-3-pro', effort: 'low' },
+      });
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it('defers plugin memory restore while catalog is loading, restores once settled, and cancels on manual change', () => {
+  it('defers plugin memory restore while catalog is loading, restores once settled without mutating global draft, and cancels on manual change', () => {
     const storage = makeStorage();
     vi.stubGlobal('window', { localStorage: storage });
     vi.stubGlobal('localStorage', storage);
@@ -3988,9 +4038,15 @@ describe('per-workdir model memory end-to-end linkage', () => {
           choice: workdirModelMemory.WorkdirModelChoice;
         } | null,
       };
-      const clearPendingLocalWorkdirModelRestore = () => {
+      let restoredWorkdirModel: workdirModelMemory.RestoredWorkdirDraftState | null = null;
+      const setRestoredWorkdirModel = (next: workdirModelMemory.RestoredWorkdirDraftState | null) => {
+        restoredWorkdirModel = next;
+        workdirModelMemory.setRestoredWorkdirDraftState(next);
+      };
+      const clearPendingLocalWorkdirModelRestore = (options?: { keepRestoredOverlay?: boolean }) => {
         dirPickBeforeSignatureRef.current = null;
         pendingWorkdirRestoreRef.current = null;
+        if (!options?.keepRestoredOverlay) setRestoredWorkdirModel(null);
       };
       const makeCtx = (loaded: boolean): workdirModelMemory.WorkdirModelSelectabilityContext => ({
         providers: [],
@@ -4010,6 +4066,7 @@ describe('per-workdir model memory end-to-end linkage', () => {
 
       const makePlan = (ctx: workdirModelMemory.WorkdirModelSelectabilityContext) =>
         runInNewContext(executable('buildRestoredWorkdirChoicePlan'), {
+          dataOwnerGeneration: ownerGen.generation,
           workdirModelSelectabilityContext: ctx,
           isWorkdirPluginEngineChoiceSelectable: workdirModelMemory.isWorkdirPluginEngineChoiceSelectable,
           attachedSourceRouteForPluginEngine,
@@ -4017,15 +4074,6 @@ describe('per-workdir model memory end-to-end linkage', () => {
           getDraftPermissionPreference: draftStore.getDraftPermissionPreference,
           rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
           isPluginEnginePermissionModeId,
-          dbToMakerAgentKind,
-          normalizeDbAgentKind,
-          setDraftFavoriteAnchor: vi.fn(),
-          switchVendor: draftStore.switchVendor,
-          patchVendorPrefs: draftStore.patchVendorPrefs,
-          setProviderModelEffort: vi.fn(),
-          setEffortForModel: vi.fn(),
-          setProviderModelFast: vi.fn(),
-          setFastModeForModel: vi.fn(),
         });
 
       // 1. 切目录时插件模型列表仍在加载：记为 pending，而不是当作不可用丢弃
@@ -4043,19 +4091,22 @@ describe('per-workdir model memory end-to-end linkage', () => {
         shownModelSignature: 'builtin:cc:anthropic:claude-sonnet-4-6:high:false',
         setAlternateModel: vi.fn(),
         buildRestoredWorkdirChoicePlan: makePlan(loadingCtx),
+        setRestoredWorkdirModel,
       });
       const immediate = prepareRestore(
         { deviceId: null, remoteHostId: null, workingDir: repoPlugin },
         { deviceChanged: false, workingDirChanged: true },
       );
       draftStore.patchDraft({ workingDir: repoPlugin, ...immediate.draftFields });
+      immediate.afterPatch?.();
+      expect(restoredWorkdirModel).toBeNull();
       expect(draftStore.getDraft().pluginModel).toBeNull();
       expect(pendingWorkdirRestoreRef.current).toMatchObject({
         workdirKey: repoPlugin,
         choice: pluginChoice,
       });
 
-      // 2. 目录与账号一致且用户未手动改选，列表加载完成后补做恢复并记录提示前签名
+      // 2. 目录与账号一致且用户未手动改选，列表加载完成后补做恢复到项目叠加层并记录提示前签名，不改写全局草稿
       const readyCtx = makeCtx(true);
       runInNewContext(executable('deferredWorkdirRestore'), {
         pendingWorkdirRestoreRef,
@@ -4071,14 +4122,16 @@ describe('per-workdir model memory end-to-end linkage', () => {
         shownModelSignature: 'builtin:cc:anthropic:claude-sonnet-4-6:high:false',
         setAlternateModel: vi.fn(),
         buildRestoredWorkdirChoicePlan: makePlan(readyCtx),
-        patchDraft: draftStore.patchDraft,
+        setRestoredWorkdirModel,
       })();
-      expect(draftStore.getDraft().pluginModel).toEqual({ pluginId: 'acme.router', modelId: 'auto-smart' });
+      expect(workdirModelMemory.applyWorkdirDraftModel(draftStore.getDraft(), restoredWorkdirModel).pluginModel)
+        .toEqual({ pluginId: 'acme.router', modelId: 'auto-smart' });
+      expect(draftStore.getDraft().pluginModel).toBeNull();
       expect(dirPickBeforeSignatureRef.current).toBe('builtin:cc:anthropic:claude-sonnet-4-6:high:false');
       expect(pendingWorkdirRestoreRef.current).toBeNull();
 
       // 3. 若在加载期间用户已手动改选，则取消补恢复，绝不回滚用户选择
-      draftStore.patchDraft({ pluginModel: null });
+      setRestoredWorkdirModel(null);
       prepareRestore(
         { deviceId: null, remoteHostId: null, workingDir: repoPlugin },
         { deviceChanged: false, workingDirChanged: true },
@@ -4099,9 +4152,182 @@ describe('per-workdir model memory end-to-end linkage', () => {
         shownModelSignature: 'builtin:cc:anthropic:claude-sonnet-4-6:high:false',
         setAlternateModel: vi.fn(),
         buildRestoredWorkdirChoicePlan: makePlan(readyCtx),
-        patchDraft: draftStore.patchDraft,
+        setRestoredWorkdirModel,
       })();
+      expect(restoredWorkdirModel).toBeNull();
       expect(draftStore.getDraft().pluginModel).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('restores a project built-in model strictly as a project overlay without mutating global or no-workdir defaults', () => {
+    const storage = makeStorage();
+    vi.stubGlobal('window', { localStorage: storage });
+    vi.stubGlobal('localStorage', storage);
+    draftStore.__resetForTest();
+    workdirModelMemory.__resetForTest();
+    workdirModelMemory.setWorkdirModelMemoryOwner('owner-1');
+    try {
+      const repoB = '/work/repo-builtin-b';
+      const repoC = '/work/repo-unremembered-c';
+      const ownerGen = { dataOwnerId: 'owner-1', generation: 3 };
+
+      // 初始全局默认（未显式选过模型，无目录对话状态）
+      const initialSaved = draftStore.getDraft();
+      expect(initialSaved.vendor).toBe('cc');
+      expect(initialSaved.modelChosenByVendor).toEqual({});
+      expect(initialSaved.defaultTupleCustomized).toBe(false);
+      expect(initialSaved.defaultTupleSelectionCustomized).toBe(false);
+      expect(initialSaved.sourcePinned).toBe(false);
+
+      // 项目 B 记住了内置 Codex 模型（含高档位、Fast、收藏锚点）
+      workdirModelMemory.setWorkdirModelChoice(
+        repoB,
+        {
+          kind: 'builtin',
+          vendor: 'codex',
+          model: 'gpt-5.4',
+          providerId: 'openai',
+          effort: 'high',
+          fastMode: true,
+          favoriteUid: 'fav-repo-b',
+        },
+        { ownerId: 'owner-1' },
+      );
+
+      const codexProvider: ProviderView = {
+        id: 'openai',
+        name: 'OpenAI',
+        source: 'builtin',
+        connected: true,
+        suspended: false,
+        agents: ['codex'],
+        models: {
+          codex: [{ id: 'gpt-5.4', name: 'GPT-5.4', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' }],
+        },
+      } as unknown as ProviderView;
+
+      const ctx: workdirModelMemory.WorkdirModelSelectabilityContext = {
+        providers: [codexProvider],
+        providersLoaded: true,
+        availableVendors: new Set(['cc', 'codex']),
+        availableAgentsLoaded: true,
+        modelGroupsAllowed: true,
+        modelGroupsLoaded: true,
+        modelGroupsConfig: { routes: [], sourceRoutes: [] },
+        pluginModelsAllowed: true,
+        pluginModelsLoaded: true,
+        pluginModels: [],
+        pluginEnginesAllowed: true,
+        pluginEnginesLoaded: true,
+        pluginEngines: [],
+      };
+
+      const dirPickBeforeSignatureRef = { current: null as string | null };
+      const pendingWorkdirRestoreRef = { current: null };
+      const restoredWorkdirRef = { current: null as workdirModelMemory.RestoredWorkdirDraftState | null };
+      const setRestoredWorkdirModel = (next: workdirModelMemory.RestoredWorkdirDraftState | null) => {
+        restoredWorkdirRef.current = next;
+        workdirModelMemory.setRestoredWorkdirDraftState(next);
+      };
+      const clearPendingLocalWorkdirModelRestore = (options?: { keepRestoredOverlay?: boolean }) => {
+        dirPickBeforeSignatureRef.current = null;
+        pendingWorkdirRestoreRef.current = null;
+        if (!options?.keepRestoredOverlay) setRestoredWorkdirModel(null);
+      };
+      const buildPlan = runInNewContext(executable('buildRestoredWorkdirChoicePlan'), {
+        dataOwnerGeneration: ownerGen.generation,
+        workdirModelSelectabilityContext: ctx,
+        isWorkdirPluginEngineChoiceSelectable: workdirModelMemory.isWorkdirPluginEngineChoiceSelectable,
+        attachedSourceRouteForPluginEngine,
+        isWorkdirBuiltinChoiceSelectable: workdirModelMemory.isWorkdirBuiltinChoiceSelectable,
+        getDraftPermissionPreference: draftStore.getDraftPermissionPreference,
+        rebaseDraftFromStorage: draftStore.rebaseDraftFromStorage,
+        isPluginEnginePermissionModeId,
+      });
+      const prepareRestore = runInNewContext(executable('prepareLocalWorkdirModelRestore'), {
+        clearPendingLocalWorkdirModelRestore,
+        effectiveAgentDeviceId: undefined,
+        getWorkdirModelChoice: workdirModelMemory.getWorkdirModelChoice,
+        evaluateWorkdirModelChoiceSelectability: workdirModelMemory.evaluateWorkdirModelChoiceSelectability,
+        workdirModelSelectabilityContext: ctx,
+        normalizeWorkdirMemoryKey: workdirModelMemory.normalizeWorkdirMemoryKey,
+        pendingWorkdirRestoreRef,
+        getDataOwnerGeneration: () => ownerGen,
+        dirPickBeforeSignatureRef,
+        shownModelSignature: 'builtin:cc::claude-sonnet-4-6:medium:false',
+        setAlternateModel: vi.fn(),
+        buildRestoredWorkdirChoicePlan: buildPlan,
+        setRestoredWorkdirModel,
+      });
+
+      // 1. 切入项目 B：叠加层生效，而全局持久化草稿与 localStorage 均保持未改写
+      const toRepoB = prepareRestore(
+        { deviceId: null, remoteHostId: null, workingDir: repoB },
+        { deviceChanged: false, workingDirChanged: true },
+      );
+      expect(toRepoB.draftFields).toEqual({});
+      draftStore.patchDraft({ workingDir: repoB, ...toRepoB.draftFields });
+      toRepoB.afterPatch?.();
+
+      const projectBDraft = workdirModelMemory.applyWorkdirDraftModel(draftStore.getDraft(), restoredWorkdirRef.current);
+      expect(projectBDraft.vendor).toBe('codex');
+      expect(projectBDraft.lastByVendor.codex).toMatchObject({
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        effort: 'high',
+      });
+      expect(projectBDraft.sourcePinned).toBe(true);
+      expect(projectBDraft.fastModeByModel['gpt-5.4']).toBe(true);
+      expect(restoredWorkdirRef.current?.builtin?.favoriteUid).toBe('fav-repo-b');
+
+      // 全局持久化 store 完全未被污染（不切 vendor、不打 modelChosenByVendor、不改 lastByVendor / sourcePinned）
+      const savedAfterB = draftStore.getDraft();
+      expect(savedAfterB.vendor).toBe('cc');
+      expect(savedAfterB.lastByVendor.cc.model).toBe(initialSaved.lastByVendor.cc.model);
+      expect(savedAfterB.lastByVendor.codex).toEqual(initialSaved.lastByVendor.codex);
+      expect(savedAfterB.modelChosenByVendor).toEqual({});
+      expect(savedAfterB.defaultTupleCustomized).toBe(false);
+      expect(savedAfterB.defaultTupleSelectionCustomized).toBe(false);
+      expect(savedAfterB.sourcePinned).toBe(false);
+      expect(savedAfterB.effortByModel).toEqual({});
+      expect(savedAfterB.fastModeByModel).toEqual({});
+
+      // 2. 切回无目录对话（workingDir: null）：叠加层清除，无目录默认保持原值不变
+      const toDialogue = prepareRestore(
+        { deviceId: null, remoteHostId: null, workingDir: null },
+        { deviceChanged: false, workingDirChanged: true },
+      );
+      draftStore.patchDraft({ workingDir: null, explicitNoProject: true, ...toDialogue.draftFields });
+      toDialogue.afterPatch?.();
+      expect(restoredWorkdirRef.current).toBeNull();
+      const dialogueDraft = workdirModelMemory.applyWorkdirDraftModel(draftStore.getDraft(), restoredWorkdirRef.current);
+      expect(dialogueDraft.vendor).toBe('cc');
+      expect(dialogueDraft.lastByVendor.cc.model).toBe(initialSaved.lastByVendor.cc.model);
+      expect(dialogueDraft.modelChosenByVendor).toEqual({});
+      expect(dialogueDraft.sourcePinned).toBe(false);
+
+      // 3. 切入尚无记忆的项目 C：同样沿用未改写的全局默认，而不是项目 B 的记忆
+      const backToB = prepareRestore(
+        { deviceId: null, remoteHostId: null, workingDir: repoB },
+        { deviceChanged: false, workingDirChanged: true },
+      );
+      draftStore.patchDraft({ workingDir: repoB, ...backToB.draftFields });
+      backToB.afterPatch?.();
+      expect(restoredWorkdirRef.current?.builtin?.model).toBe('gpt-5.4');
+
+      const toRepoC = prepareRestore(
+        { deviceId: null, remoteHostId: null, workingDir: repoC },
+        { deviceChanged: false, workingDirChanged: true },
+      );
+      draftStore.patchDraft({ workingDir: repoC, ...toRepoC.draftFields });
+      toRepoC.afterPatch?.();
+      expect(restoredWorkdirRef.current).toBeNull();
+      const projectCDraft = workdirModelMemory.applyWorkdirDraftModel(draftStore.getDraft(), restoredWorkdirRef.current);
+      expect(projectCDraft.vendor).toBe('cc');
+      expect(projectCDraft.lastByVendor.cc.model).toBe(initialSaved.lastByVendor.cc.model);
+      expect(projectCDraft.modelChosenByVendor).toEqual({});
     } finally {
       vi.unstubAllGlobals();
     }

@@ -209,19 +209,22 @@ import {
   getProviderModelEffort,
   getProviderModelFast,
   hasAnyProviderModelOverride,
-  setProviderModelEffort,
   setProviderModelFast,
   useProviderModelMemoryVersion,
 } from '@/state/providerModelMemory';
 import {
+  applyWorkdirDraftModel,
   buildBuiltinWorkdirModelChoice,
   evaluateWorkdirModelChoiceSelectability,
   formatWorkdirModelCueSignature,
+  getRestoredWorkdirDraftState,
   getWorkdirModelChoice,
   isWorkdirBuiltinChoiceSelectable,
   isWorkdirPluginEngineChoiceSelectable,
   normalizeWorkdirMemoryKey,
+  setRestoredWorkdirDraftState,
   setWorkdirModelChoice,
+  type RestoredWorkdirDraftState,
   type WorkdirModelChoice,
   type WorkdirModelSelectabilityContext,
 } from '@/state/workdirModelMemory';
@@ -905,10 +908,38 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const localAlternate = alternateModel?.ownerGeneration === dataOwnerGeneration &&
     !savedDraft.deviceLinkDeviceId && !savedDraft.remoteHostId && !savedDraft.agentDeviceId
     ? alternateModel : null;
-  const draft = applyAlternateDraftModel(savedDraft, localAlternate);
+  const currentLocalWorkdirKey =
+    !savedDraft.deviceLinkDeviceId &&
+    !savedDraft.remoteHostId &&
+    !savedDraft.agentDeviceId &&
+    savedDraft.workingDir != null
+      ? normalizeWorkdirMemoryKey(savedDraft.workingDir)
+      : null;
+  const [restoredWorkdirModel, setRestoredWorkdirModelState] = useState<RestoredWorkdirDraftState | null>(
+    () => getRestoredWorkdirDraftState(dataOwnerGeneration, currentLocalWorkdirKey),
+  );
+  const setRestoredWorkdirModel = useCallback((next: RestoredWorkdirDraftState | null) => {
+    setRestoredWorkdirDraftState(next);
+    setRestoredWorkdirModelState(next);
+  }, []);
+  const activeRestoredWorkdir =
+    !localAlternate &&
+    restoredWorkdirModel &&
+    restoredWorkdirModel.ownerGeneration === dataOwnerGeneration &&
+    currentLocalWorkdirKey != null &&
+    restoredWorkdirModel.workdirKey === currentLocalWorkdirKey
+      ? restoredWorkdirModel
+      : null;
+  const draft = applyWorkdirDraftModel(
+    applyAlternateDraftModel(savedDraft, localAlternate),
+    activeRestoredWorkdir,
+  );
   useEffect(() => {
     if (alternateModel && !localAlternate) setAlternateModel(null);
   }, [alternateModel, localAlternate]);
+  useEffect(() => {
+    if (restoredWorkdirModel && !activeRestoredWorkdir) setRestoredWorkdirModel(null);
+  }, [restoredWorkdirModel, activeRestoredWorkdir, setRestoredWorkdirModel]);
   const location = useLocation();
   const activeDraftPage = useRef<object | null>(null);
   useLayoutEffect(() => {
@@ -1368,13 +1399,19 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     config: MODEL_GROUPS_DEFAULTS,
   });
   const [modelChangeCue, setModelChangeCue] = useState(0);
-  const clearPendingLocalWorkdirModelRestore = useCallback(() => {
-    dirPickBeforeSignatureRef.current = null;
-    pendingWorkdirRestoreRef.current = null;
-  }, []);
+  const clearPendingLocalWorkdirModelRestore = useCallback(
+    (options?: { keepRestoredOverlay?: boolean }) => {
+      dirPickBeforeSignatureRef.current = null;
+      pendingWorkdirRestoreRef.current = null;
+      if (!options?.keepRestoredOverlay) {
+        setRestoredWorkdirModel(null);
+      }
+    },
+    [setRestoredWorkdirModel],
+  );
   const rememberLocalWorkdirModelChoice = useCallback(
-    (choice: WorkdirModelChoice | null) => {
-      clearPendingLocalWorkdirModelRestore();
+    (choice: WorkdirModelChoice | null, options?: { keepRestoredOverlay?: boolean }) => {
+      clearPendingLocalWorkdirModelRestore(options);
       if (!localProjectWorkingDir) return;
       setWorkdirModelChoice(localProjectWorkingDir, choice, { ownerId: dataOwnerId });
     },
@@ -1684,6 +1721,52 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           });
           return;
         }
+        const restoredEngine = activeRestoredWorkdir?.pluginEngine;
+        const sameRestoredEngine =
+          Boolean(restoredEngine)
+          && restoredEngine!.providerId === selection.providerId
+          && (restoredEngine!.deviceId ?? null) === (selection.deviceId ?? null)
+          && restoredEngine!.modelId === selection.modelId;
+        if (activeRestoredWorkdir && sameRestoredEngine && restoredEngine) {
+          const effort = selection.effort ?? restoredEngine.effort;
+          const nextEngine: PluginEngineSelection = {
+            ...restoredEngine,
+            ...(effort ? { effort } : {}),
+          };
+          setRestoredWorkdirModel({
+            ...activeRestoredWorkdir,
+            pluginEngine: nextEngine,
+          });
+          if (activeRestoredWorkdir.kind === 'model-group' && activeRestoredWorkdir.modelGroup && !nextEngine.deviceId) {
+            rememberLocalWorkdirModelChoice(
+              {
+                kind: 'model-group',
+                modelGroup: activeRestoredWorkdir.modelGroup,
+                pluginEngine: {
+                  providerId: nextEngine.providerId,
+                  modelId: nextEngine.modelId,
+                  ...(effort ? { effort } : {}),
+                },
+              },
+              { keepRestoredOverlay: true },
+            );
+          } else if (!nextEngine.deviceId) {
+            rememberLocalWorkdirModelChoice(
+              {
+                kind: 'plugin-engine',
+                pluginEngine: {
+                  providerId: nextEngine.providerId,
+                  modelId: nextEngine.modelId,
+                  ...(effort ? { effort } : {}),
+                },
+              },
+              { keepRestoredOverlay: true },
+            );
+          } else {
+            clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
+          }
+          return true;
+        }
         const currentDraft = getDraft();
         const previous = currentDraft.pluginEngine;
         const sameLocal =
@@ -1777,6 +1860,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       forgetRemoteAlternateDraftModel,
       rememberLocalWorkdirModelChoice,
       clearPendingLocalWorkdirModelRestore,
+      activeRestoredWorkdir,
+      setRestoredWorkdirModel,
     ],
   );
   // 模型组：本机与 SSH 草稿列本机的模式；远程控制另一台电脑时列那台的模式，由那台按自己的规则选(model-groups.md §6.3)，
@@ -2152,7 +2237,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const savedDraftPrefs = savedDraft.lastByVendor[savedDraft.vendor];
   const silentSwitchDraftTuple = useMemo(
     () =>
-      catalogDeviceId || savedDraft.remoteHostId || savedDraft.pluginEngine || localAlternate
+      catalogDeviceId || savedDraft.remoteHostId || savedDraft.pluginEngine || localAlternate || activeRestoredWorkdir
         ? null
         : resolveSilentSwitchDraftTuple({
             providers: localProviders,
@@ -2163,7 +2248,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             model: savedDraftPrefs.model,
             providerId: savedDraftPrefs.providerId ?? null,
           }),
-    [catalogDeviceId, savedDraft.remoteHostId, savedDraft.pluginEngine, localAlternate, localProviders,
+    [catalogDeviceId, savedDraft.remoteHostId, savedDraft.pluginEngine, localAlternate, activeRestoredWorkdir, localProviders,
       localProvidersLoading, availableVendors, availableAgentsLoaded, savedDraft.vendor, savedDraftPrefs.model,
       savedDraftPrefs.providerId],
   );
@@ -2326,6 +2411,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
    */
   const draftModelChosenByUser =
     !!localAlternate ||
+    !!activeRestoredWorkdir?.builtin ||
     !!sshCodexDraftHostId ||
     draft.modelChosenByVendor[draft.vendor] === true ||
     (!usesDeviceCatalog && !effectiveRemoteHostId && savedDraft.defaultTupleSelectionCustomized);
@@ -2487,11 +2573,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       : undefined;
     return resolveNewMakerDraftEffort({
       currentEffort: chatPrefs.effort,
-      presetEffort: getProviderModelEffort(
-        capabilityAgentKind,
-        effectiveSourceId,
-        calibratedDraftModel,
-      ),
+      presetEffort:
+        activeRestoredWorkdir?.builtin?.effort ??
+        getProviderModelEffort(
+          capabilityAgentKind,
+          effectiveSourceId,
+          calibratedDraftModel,
+        ),
       efforts: model?.efforts ?? [],
       defaultEffort: model?.defaultEffort ?? null,
       // An absent model entry means the catalog is still loading; an existing Pi/Ollama
@@ -2508,6 +2596,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     calibratedDraftModel,
     chatPrefs.effort,
     modelPresetVersion,
+    activeRestoredWorkdir?.builtin?.effort,
   ]);
 
   // 草稿 live fast 读 per-(agent, 来源, 模型) 记忆(与下拉行 fastOnOf / 会话 resolveFast 同口径,
@@ -3615,14 +3704,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       ? draftInitialFastMode
       : false
     : supportsFastMode
-      ? sshCodexDraftHostId ? (sshDraftSelection?.fastMode ?? false) : localAlternate?.fast ?? resolveDraftFast(calibratedDraftModel)
+      ? sshCodexDraftHostId
+        ? (sshDraftSelection?.fastMode ?? false)
+        : localAlternate?.fast ?? activeRestoredWorkdir?.builtin?.fastMode ?? resolveDraftFast(calibratedDraftModel)
       : false;
 
   const localModelIssue = !usesDeviceCatalog && !effectiveRemoteHostId &&
     !activePluginEngine && !activePluginModel && !effectiveDisplayModelGroup &&
-    (savedDraft.defaultTupleSelectionCustomized || localAlternate)
+    (savedDraft.defaultTupleSelectionCustomized || localAlternate || activeRestoredWorkdir?.builtin)
     ? savedDraftModelIssue({
-        selectionPending: !localAlternate && savedDraft.lastByVendor[savedDraft.vendor].modelSelectionPending,
+        selectionPending: !localAlternate && !activeRestoredWorkdir?.builtin && savedDraft.lastByVendor[savedDraft.vendor].modelSelectionPending,
         agent: capabilityAgentKind,
         engineAvailable: availableVendors.has(persistedAgentKind),
         enginesLoaded: availableAgentsLoaded,
@@ -3764,7 +3855,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // 不一致就回落模型行。深度 / Fast 直接读实时值，不在锚点里复制第二份快照。
   // 不做「不符就删槽」的 effect：目录 / 远端 seed 未到时的短暂失配不能抹掉历史选择。
   // 收藏修改不会自动覆盖旧草稿；显式选普通模型行时才清掉该锚点。
-  const selectedFavoriteUid = localAlternate ? localAlternate.favoriteUid : draftFavoriteAnchor?.uid ?? null;
+  const selectedFavoriteUid = localAlternate
+    ? localAlternate.favoriteUid
+    : activeRestoredWorkdir?.builtin
+      ? (activeRestoredWorkdir.builtin.favoriteUid ?? null)
+      : draftFavoriteAnchor?.uid ?? null;
 
   const shownModelSignature = useMemo(
     () =>
@@ -3836,59 +3931,16 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
 
   const buildRestoredWorkdirChoicePlan = useCallback(
     (
+      workdirKey: string,
       restoredWorkdirChoice: WorkdirModelChoice,
-    ): {
-      draftFields: Partial<NewMakerDraft>;
-      afterPatch?: () => void;
-    } => {
-      const applyBuiltinFields = (builtin: {
-        vendor: MakerVendor;
-        model: string;
-        providerId: string | null;
-        effort?: Effort;
-        fastMode?: boolean | 'ultrafast';
-        favoriteUid?: string | null;
-      }) => {
-        const restoredAgent = dbToMakerAgentKind(normalizeDbAgentKind(builtin.vendor));
-        setDraftFavoriteAnchor(
-          normalizeDbAgentKind(builtin.vendor),
-          builtin.favoriteUid && builtin.providerId
-            ? {
-                uid: builtin.favoriteUid,
-                wireModelId: builtin.model,
-                providerId: builtin.providerId,
-              }
-            : null,
-        );
-        switchVendor(builtin.vendor, { userSelected: true });
-        patchVendorPrefs(builtin.vendor, {
-          model: builtin.model,
-          providerId: builtin.providerId,
-          ...(builtin.effort ? { effort: builtin.effort } : {}),
-        });
-        if (builtin.effort) {
-          if (builtin.providerId) {
-            setProviderModelEffort(restoredAgent, builtin.providerId, builtin.model, builtin.effort);
-          }
-          setEffortForModel(builtin.model, builtin.effort);
-        }
-        if (builtin.fastMode !== undefined) {
-          if (builtin.providerId) {
-            setProviderModelFast(restoredAgent, builtin.providerId, builtin.model, builtin.fastMode);
-          }
-          setFastModeForModel(builtin.model, builtin.fastMode);
-        }
-      };
-
+    ): RestoredWorkdirDraftState => {
       if (restoredWorkdirChoice.kind === 'builtin') {
+        const { kind: _kind, ...builtin } = restoredWorkdirChoice;
         return {
-          draftFields: {
-            pluginModel: null,
-            modelGroup: null,
-            pluginEngine: null,
-            sourcePinned: true,
-          },
-          afterPatch: () => applyBuiltinFields(restoredWorkdirChoice),
+          ownerGeneration: dataOwnerGeneration,
+          workdirKey,
+          kind: 'builtin',
+          builtin,
         };
       }
       if (restoredWorkdirChoice.kind === 'model-group') {
@@ -3920,58 +3972,59 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             ),
         );
         return {
-          draftFields: {
-            modelGroup: restoredWorkdirChoice.modelGroup,
-            sourcePinned: false,
-            pluginModel: null,
-            pluginEngine:
-              canRestorePluginEngine && restoredWorkdirChoice.pluginEngine
-                ? {
-                    providerId: restoredWorkdirChoice.pluginEngine.providerId,
-                    modelId: restoredWorkdirChoice.pluginEngine.modelId,
-                    ...(isPluginEnginePermissionModeId(carriedPermission)
-                      ? { permissionMode: carriedPermission }
-                      : {}),
-                    ...(restoredWorkdirChoice.pluginEngine.effort
-                      ? { effort: restoredWorkdirChoice.pluginEngine.effort }
-                      : {}),
-                  }
-                : null,
-          },
+          ownerGeneration: dataOwnerGeneration,
+          workdirKey,
+          kind: 'model-group',
+          modelGroup: restoredWorkdirChoice.modelGroup,
+          pluginModel: null,
+          pluginEngine:
+            canRestorePluginEngine && restoredWorkdirChoice.pluginEngine
+              ? {
+                  providerId: restoredWorkdirChoice.pluginEngine.providerId,
+                  modelId: restoredWorkdirChoice.pluginEngine.modelId,
+                  ...(isPluginEnginePermissionModeId(carriedPermission)
+                    ? { permissionMode: carriedPermission }
+                    : {}),
+                  ...(restoredWorkdirChoice.pluginEngine.effort
+                    ? { effort: restoredWorkdirChoice.pluginEngine.effort }
+                    : {}),
+                }
+              : null,
           ...(canRestoreBuiltin && restoredWorkdirChoice.builtin
-            ? { afterPatch: () => applyBuiltinFields(restoredWorkdirChoice.builtin!) }
+            ? { builtin: restoredWorkdirChoice.builtin }
             : {}),
         };
       }
       if (restoredWorkdirChoice.kind === 'plugin-model') {
         return {
-          draftFields: {
-            pluginModel: restoredWorkdirChoice.pluginModel,
-            modelGroup: null,
-            pluginEngine: null,
-          },
+          ownerGeneration: dataOwnerGeneration,
+          workdirKey,
+          kind: 'plugin-model',
+          pluginModel: restoredWorkdirChoice.pluginModel,
+          modelGroup: null,
+          pluginEngine: null,
         };
       }
       const carriedPermission = getDraftPermissionPreference(rebaseDraftFromStorage());
       return {
-        draftFields: {
-          pluginEngine: {
-            providerId: restoredWorkdirChoice.pluginEngine.providerId,
-            modelId: restoredWorkdirChoice.pluginEngine.modelId,
-            ...(isPluginEnginePermissionModeId(carriedPermission)
-              ? { permissionMode: carriedPermission }
-              : {}),
-            ...(restoredWorkdirChoice.pluginEngine.effort
-              ? { effort: restoredWorkdirChoice.pluginEngine.effort }
-              : {}),
-          },
-          pluginModel: null,
-          modelGroup: null,
-          sourcePinned: true,
+        ownerGeneration: dataOwnerGeneration,
+        workdirKey,
+        kind: 'plugin-engine',
+        pluginEngine: {
+          providerId: restoredWorkdirChoice.pluginEngine.providerId,
+          modelId: restoredWorkdirChoice.pluginEngine.modelId,
+          ...(isPluginEnginePermissionModeId(carriedPermission)
+            ? { permissionMode: carriedPermission }
+            : {}),
+          ...(restoredWorkdirChoice.pluginEngine.effort
+            ? { effort: restoredWorkdirChoice.pluginEngine.effort }
+            : {}),
         },
+        pluginModel: null,
+        modelGroup: null,
       };
     },
-    [workdirModelSelectabilityContext],
+    [dataOwnerGeneration, workdirModelSelectabilityContext],
   );
 
   const prepareLocalWorkdirModelRestore = useCallback(
@@ -3979,7 +4032,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       req: { deviceId: string | null; remoteHostId?: string | null; workingDir: string | null },
       flags: { deviceChanged: boolean; workingDirChanged: boolean },
     ): { draftFields: Partial<NewMakerDraft>; afterPatch?: () => void } => {
-      clearPendingLocalWorkdirModelRestore();
+      if (!flags.deviceChanged && !flags.workingDirChanged) {
+        clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
+        return { draftFields: {} };
+      }
+      clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
       const shouldRestoreLocalWorkdirModel =
         !flags.deviceChanged &&
         flags.workingDirChanged &&
@@ -3990,26 +4047,41 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       const savedWorkdirChoice = shouldRestoreLocalWorkdirModel
         ? getWorkdirModelChoice(req.workingDir)
         : null;
-      if (!savedWorkdirChoice || !req.workingDir) return { draftFields: {} };
+      const workdirKey = req.workingDir ? normalizeWorkdirMemoryKey(req.workingDir) : null;
+      if (!savedWorkdirChoice || !workdirKey) {
+        return {
+          draftFields: {},
+          afterPatch: () => setRestoredWorkdirModel(null),
+        };
+      }
       const status = evaluateWorkdirModelChoiceSelectability(
         savedWorkdirChoice,
         workdirModelSelectabilityContext,
       );
       if (status === 'loading') {
-        const workdirKey = normalizeWorkdirMemoryKey(req.workingDir);
-        if (workdirKey) {
-          pendingWorkdirRestoreRef.current = {
-            workdirKey,
-            ownerGeneration: getDataOwnerGeneration(),
-            choice: savedWorkdirChoice,
-          };
-        }
-        return { draftFields: {} };
+        pendingWorkdirRestoreRef.current = {
+          workdirKey,
+          ownerGeneration: getDataOwnerGeneration(),
+          choice: savedWorkdirChoice,
+        };
+        return {
+          draftFields: {},
+          afterPatch: () => setRestoredWorkdirModel(null),
+        };
       }
-      if (status !== 'selectable') return { draftFields: {} };
+      if (status !== 'selectable') {
+        return {
+          draftFields: {},
+          afterPatch: () => setRestoredWorkdirModel(null),
+        };
+      }
       dirPickBeforeSignatureRef.current = shownModelSignature;
       setAlternateModel(null);
-      return buildRestoredWorkdirChoicePlan(savedWorkdirChoice);
+      const restored = buildRestoredWorkdirChoicePlan(workdirKey, savedWorkdirChoice);
+      return {
+        draftFields: {},
+        afterPatch: () => setRestoredWorkdirModel(restored),
+      };
     },
     [
       clearPendingLocalWorkdirModelRestore,
@@ -4018,6 +4090,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       shownModelSignature,
       setAlternateModel,
       buildRestoredWorkdirChoicePlan,
+      setRestoredWorkdirModel,
     ],
   );
 
@@ -4046,9 +4119,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     if (status !== 'selectable') return;
     dirPickBeforeSignatureRef.current = shownModelSignature;
     setAlternateModel(null);
-    const plan = buildRestoredWorkdirChoicePlan(pending.choice);
-    patchDraft(plan.draftFields);
-    plan.afterPatch?.();
+    setRestoredWorkdirModel(buildRestoredWorkdirChoicePlan(pending.workdirKey, pending.choice));
   }, [
     isDeviceLinkDraft,
     effectiveRemoteHostId,
@@ -4059,6 +4130,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     shownModelSignature,
     setAlternateModel,
     buildRestoredWorkdirChoicePlan,
+    setRestoredWorkdirModel,
   ]);
 
   // 仅当切换本机工作目录自动恢复记忆模型且胶囊实际显示的模型配置发生变化时，触发一次性描边轻提示。
@@ -4087,7 +4159,15 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     ? localAlternate.favoriteUid && localAlternate.prefs.providerId
       ? { uid: localAlternate.favoriteUid, wireModelId: localAlternate.prefs.model, providerId: localAlternate.prefs.providerId }
       : null
-    : draftFavoriteAnchor;
+    : activeRestoredWorkdir?.builtin
+      ? activeRestoredWorkdir.builtin.favoriteUid && activeRestoredWorkdir.builtin.providerId
+        ? {
+            uid: activeRestoredWorkdir.builtin.favoriteUid,
+            wireModelId: activeRestoredWorkdir.builtin.model,
+            providerId: activeRestoredWorkdir.builtin.providerId,
+          }
+        : null
+      : draftFavoriteAnchor;
   const carryDraftFavoriteAnchorToSession = useCallback(
     (
       newSessionId: string,
@@ -4630,21 +4710,22 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // ChatInput 的 initial* 由父级传入,vendor 切换后 ChatInput 重新 mount(key 变化)
   // 自动 pickup 新 vendor 的 lastByVendor 值。
   const handleVendorChange = useCallback((next: MakerVendor) => {
+    clearPendingLocalWorkdirModelRestore();
     setRemoteDraftPluginEngine(null);
     markDefaultTupleCustomized();
     switchVendor(next, { userSelected: true });
-  }, []);
+  }, [clearPendingLocalWorkdirModelRestore]);
 
   // 当前草稿选中的 vendor 变为不可用(如 Pi 未注册 / 被控端无 Pi)时,coerce 到首个可用来源
   // (优先 cc),避免 tablist 卡在被隐藏段、且防止创建出注定 requireAgent 报错的会话。
   // 只在已加载可用性后收敛;fallback 一定可见,收敛一次即稳定(switchVendor 同值早返,不成环)。
   useEffect(() => {
-    if (!availableAgentsLoaded || localAlternate) return;
+    if (!availableAgentsLoaded || localAlternate || activeRestoredWorkdir) return;
     fallbackUnavailableVendor(availableVendors, {
       // 直连 SSH 读到的仍是本机注册列表，短暂缺项时保留用户手选的引擎。
       differentCatalog: usesDeviceCatalog,
     });
-  }, [availableAgentsLoaded, availableVendors, usesDeviceCatalog, localAlternate]);
+  }, [availableAgentsLoaded, availableVendors, usesDeviceCatalog, localAlternate, activeRestoredWorkdir]);
 
   // ─── 用户在 ChatInput 改 model/effort/permission 后,落进当前 vendor 的 prefs ──
   // 权限 / 计划模式不是默认模型 tuple：按界面 Harness 的槽写，但不改变 storage 中最新
@@ -4715,6 +4796,23 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         }
         return;
       }
+      if (activeRestoredWorkdir?.builtin) {
+        const nextBuiltin = {
+          ...activeRestoredWorkdir.builtin,
+          model: newModelId,
+          favoriteUid: null,
+        };
+        setRestoredWorkdirModel({
+          ...activeRestoredWorkdir,
+          kind: 'builtin',
+          modelGroup: null,
+          builtin: nextBuiltin,
+        });
+        rememberLocalWorkdirModelChoice(buildBuiltinWorkdirModelChoice(nextBuiltin), {
+          keepRestoredOverlay: true,
+        });
+        return;
+      }
       if (!localAlternate) {
         markDefaultTupleCustomized();
         rememberLocalWorkdirModelChoice(
@@ -4740,6 +4838,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       deviceDraftDefaults,
       patchActiveTuplePrefs,
       localAlternate,
+      activeRestoredWorkdir,
+      setRestoredWorkdirModel,
       capabilityAgentKind,
       pushActiveDraftPref, dlSel, deviceLinkInitial, effectiveDeviceLinkDeviceId, catalogDeviceId,
       agentCatalogProviders,
@@ -4768,6 +4868,25 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       }
       if (localAlternate) {
         setAlternateModel({ ...localAlternate, fast: enabled });
+        return;
+      }
+      if (activeRestoredWorkdir?.builtin) {
+        const nextBuiltin = { ...activeRestoredWorkdir.builtin, fastMode: enabled };
+        setRestoredWorkdirModel({ ...activeRestoredWorkdir, builtin: nextBuiltin });
+        if (activeRestoredWorkdir.kind === 'model-group' && activeRestoredWorkdir.modelGroup) {
+          rememberLocalWorkdirModelChoice(
+            {
+              kind: 'model-group',
+              modelGroup: activeRestoredWorkdir.modelGroup,
+              builtin: nextBuiltin,
+            },
+            { keepRestoredOverlay: true },
+          );
+        } else {
+          rememberLocalWorkdirModelChoice(buildBuiltinWorkdirModelChoice(nextBuiltin), {
+            keepRestoredOverlay: true,
+          });
+        }
         return;
       }
       markDefaultTupleCustomized(false);
@@ -4815,6 +4934,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       draftInitialEffort,
       selectedFavoriteUid,
       rememberLocalWorkdirModelChoice,
+      activeRestoredWorkdir,
+      setRestoredWorkdirModel,
     ],
   );
   const handleEffortDidChange = useCallback(
@@ -4828,6 +4949,25 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         setDlSel((prev) => (prev ? { ...prev, effort: newEffort } : prev));
         if (localAlternate) patchActiveTuplePrefs({ effort: newEffort });
         pushActiveDraftPref({ effort: newEffort }); // 选中模型 effort 写穿被控端
+        return;
+      }
+      if (activeRestoredWorkdir?.builtin) {
+        const nextBuiltin = { ...activeRestoredWorkdir.builtin, effort: newEffort };
+        setRestoredWorkdirModel({ ...activeRestoredWorkdir, builtin: nextBuiltin });
+        if (activeRestoredWorkdir.kind === 'model-group' && activeRestoredWorkdir.modelGroup) {
+          rememberLocalWorkdirModelChoice(
+            {
+              kind: 'model-group',
+              modelGroup: activeRestoredWorkdir.modelGroup,
+              builtin: nextBuiltin,
+            },
+            { keepRestoredOverlay: true },
+          );
+        } else {
+          rememberLocalWorkdirModelChoice(buildBuiltinWorkdirModelChoice(nextBuiltin), {
+            keepRestoredOverlay: true,
+          });
+        }
         return;
       }
       if (!localAlternate) {
@@ -4852,6 +4992,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       patchSshDraftSelection,
       usesDeviceCatalog,
       localAlternate,
+      activeRestoredWorkdir,
+      setRestoredWorkdirModel,
       patchActiveTuplePrefs,
       pushActiveDraftPref,
       activePluginEngine,
@@ -4870,10 +5012,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   // 切回 Opus 4.7 默认 Effort 退化成 Low 的问题)。device-link 不写本地 per-model 记忆。
   const handleRememberedEffortChange = useCallback(
     (modelId: string, effort: Effort) => {
-      if (usesDeviceCatalog || sshCodexDraftHostId) return;
+      if (usesDeviceCatalog || sshCodexDraftHostId || activeRestoredWorkdir) return;
       setEffortForModel(modelId, effort);
     },
-    [usesDeviceCatalog, sshCodexDraftHostId],
+    [usesDeviceCatalog, sshCodexDraftHostId, activeRestoredWorkdir],
   );
   const handlePermissionModeDidChange = useCallback(
     (newMode: PermissionMode) => {
@@ -4929,6 +5071,23 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         if (localAlternate) patchActiveTuplePrefs({ providerId: newProviderId });
         return;
       }
+      if (activeRestoredWorkdir?.builtin) {
+        const nextBuiltin = {
+          ...activeRestoredWorkdir.builtin,
+          providerId: newProviderId,
+          favoriteUid: null,
+        };
+        setRestoredWorkdirModel({
+          ...activeRestoredWorkdir,
+          kind: 'builtin',
+          modelGroup: null,
+          builtin: nextBuiltin,
+        });
+        rememberLocalWorkdirModelChoice(buildBuiltinWorkdirModelChoice(nextBuiltin), {
+          keepRestoredOverlay: true,
+        });
+        return;
+      }
       if (!localAlternate) {
         markDefaultTupleCustomized();
         if (!activePluginEngine && !activePluginModel && !activeModelGroup) {
@@ -4950,6 +5109,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       sshCodexDraftHostId,
       usesDeviceCatalog,
       localAlternate,
+      activeRestoredWorkdir,
+      setRestoredWorkdirModel,
       patchActiveTuplePrefs,
       activePluginEngine,
       activePluginModel,
@@ -6061,7 +6222,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         ...(selection.effort ? { effort: selection.effort } : {}),
         permissionMode: enginePermissionMode,
       };
-      clearPendingLocalWorkdirModelRestore();
+      clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
       markSendInFlight(true);
       let optimisticTitleSessionId: string | null = null;
       let remoteOptimisticTitleSessionId: string | null = null;
@@ -7029,7 +7190,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       const isCurrentDataOwner = () =>
         dataOwnerAtSend.dataOwnerId === dataOwnerId &&
         isDataOwnerGenerationCurrent(dataOwnerAtSend);
-      clearPendingLocalWorkdirModelRestore();
+      clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
 
       const sendBaseRoute = { persistedAgentKind, model, submittedEffort, providerId, effectiveFastMode };
       // 选着的是某条供应商路由成员的模型但没记路由(旧草稿、最近、收藏)：照样按那条路由选成员(implicitSourceRouteSelection)。
@@ -8755,7 +8916,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         const isCurrentDataOwner = () =>
           dataOwnerAtGoal.dataOwnerId === dataOwnerId &&
           isDataOwnerGenerationCurrent(dataOwnerAtGoal);
-        clearPendingLocalWorkdirModelRestore();
+        clearPendingLocalWorkdirModelRestore({ keepRestoredOverlay: true });
         const branchView = wtCheckoutBranchViewRef.current;
         const baseWorkingDir = effectiveWorkingDir?.trim() || undefined;
         const displayedBranch =

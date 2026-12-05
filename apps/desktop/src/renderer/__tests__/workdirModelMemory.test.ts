@@ -594,4 +594,48 @@ describe('workdirModelMemory · 三态目录可用性校验与提示签名', () 
     });
     expect(mergedEngineSig).not.toBe(pinnedEngineSig);
   });
+
+  it('applyWorkdirDraftModel 仅叠加当前项目草稿，不修改全局 savedDraft，换账号或换目录自动失效', async () => {
+    const draftStore = await import('../state/newMakerDraft');
+    draftStore.__resetForTest();
+    const saved = draftStore.getDraft();
+    expect(m.applyWorkdirDraftModel(saved, null)).toBe(saved);
+
+    const builtinOverlay = {
+      ownerGeneration: 2,
+      workdirKey: '/work/repo-b',
+      kind: 'builtin' as const,
+      builtin: {
+        vendor: 'codex' as const,
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        effort: 'high' as const,
+        fastMode: true as const,
+        favoriteUid: 'fav-b',
+      },
+    };
+    const overlaidBuiltin = m.applyWorkdirDraftModel(saved, builtinOverlay);
+    expect(overlaidBuiltin.vendor).toBe('codex');
+    expect(overlaidBuiltin.lastByVendor.codex).toMatchObject({
+      model: 'gpt-5.4',
+      providerId: 'openai',
+      effort: 'high',
+    });
+    expect(overlaidBuiltin.sourcePinned).toBe(true);
+    expect(overlaidBuiltin.modelChosenByVendor.codex).toBe(true);
+    expect(overlaidBuiltin.fastModeByModel['gpt-5.4']).toBe(true);
+    // 原始 savedDraft 完整不可变
+    expect(saved.vendor).toBe('cc');
+    expect(saved.modelChosenByVendor).toEqual({});
+    expect(saved.sourcePinned).toBe(false);
+
+    // 内存叠加槽按 (ownerGeneration, workdirKey) 匹配并在切换账号时清空
+    m.setRestoredWorkdirDraftState(builtinOverlay);
+    expect(m.getRestoredWorkdirDraftState(2, '/work/repo-b')).toEqual(builtinOverlay);
+    expect(m.getRestoredWorkdirDraftState(2, '/work/repo-c')).toBeNull();
+    expect(m.getRestoredWorkdirDraftState(2, null)).toBeNull();
+    expect(m.getRestoredWorkdirDraftState(3, '/work/repo-b')).toBeNull();
+    m.setWorkdirModelMemoryOwner('owner-other');
+    expect(m.getRestoredWorkdirDraftState(2, '/work/repo-b')).toBeNull();
+  });
 });
