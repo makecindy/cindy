@@ -67,6 +67,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   mock.storage.clear();
   mock.appState.currentState = "active";
+  mock.t = key => key;
   mock.appStateListeners.clear();
   remoteSessionStore.clear();
   mock.auth = { initialized: true, isAuthenticated: true, user: { id: 'account-a' }, accountGeneration: 1, getAccessToken: async () => 'test-token' };
@@ -327,7 +328,7 @@ it('keeps stale recovery bounded across connection changes in the mounted bridge
 // activity whose computer went away was greyed out at once and then stayed for
 // hours. The cases above use a native build without expiry reporting. Mount the
 // real bridge: unconfirmed content stays as it is until its stale date, then ends.
-it('keeps unconfirmed content until it expires, then ends it instead of leaving it greyed out', async () => {
+it.each(['tasks', 'inbox'] as const)('keeps unconfirmed %s content until it expires', async mode => {
   setMobileAuthOwner('account-a', 'global');
   vi.stubGlobal('__DEV__', true);
   vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 503 } as Response)));
@@ -349,12 +350,28 @@ it('keeps unconfirmed content until it expires, then ends it instead of leaving 
   remoteSessionStore.applyRemotePush('desktop', SESSION_ACTIVITY_CHANNEL, {
     sessionId: row.id, phase: 'running', attention: false,
   });
+  await saveHomeViewPreferences({ taskListMode: mode });
   await act(() => root.render(createElement(AgentActivityBridge)));
   expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state.status).toBe('running');
+  if (mode === 'inbox') {
+    mock.t = key => `online:${key}`;
+    await act(() => root.render(createElement(AgentActivityBridge)));
+    expect(JSON.parse(mock.native.setState.mock.calls.at(-1)![0]).state.detail)
+      .toBe('online:devices.companions.avatarStatus.running');
+  }
   mock.native.setState.mockClear();
   mock.link.getConnectionState.mockImplementation(() => ({ status: 'offline' }));
   mock.link.presenceVersion++;
   await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(mock.native.setState).not.toHaveBeenCalled();
+
+  // #15784 r4810962561: changing language cannot invalidate an unchanged
+  // Inbox scope or renew its activity without a live host confirmation.
+  if (mode === 'inbox') {
+    mock.t = key => `offline:${key}`;
+    await act(() => root.render(createElement(AgentActivityBridge)));
+    expect(mock.native.setState).not.toHaveBeenCalled();
+  }
   await act(() => vi.advanceTimersByTimeAsync(60_000));
   expect(mock.native.markStale).not.toHaveBeenCalled();
   expect(mock.native.setState).not.toHaveBeenCalled();

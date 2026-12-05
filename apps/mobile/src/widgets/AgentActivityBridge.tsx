@@ -175,6 +175,7 @@ export function AgentActivityBridge() {
     projectAliases,
     cloudTeammateIds,
     cindyTeammateIds,
+    translate: t,
   });
   filterContextRef.current = {
     filterScope,
@@ -183,6 +184,7 @@ export function AgentActivityBridge() {
     projectAliases,
     cloudTeammateIds,
     cindyTeammateIds,
+    translate: t,
   };
   const [registered, setRegistered] = useState<{
     key: string;
@@ -351,6 +353,7 @@ export function AgentActivityBridge() {
       const {
         filterScope: currentScope, filterScopeKey: scopeKey, filtersActive: narrowed,
         projectAliases: aliases, cloudTeammateIds: cloudIds, cindyTeammateIds: cindyIds,
+        translate,
       } = filterContextRef.current;
       const nowMs = Date.now();
       const sessions = remoteSessionStore.getHomeSessions();
@@ -378,10 +381,10 @@ export function AgentActivityBridge() {
             session.deviceLinkDeviceId,
           ),
         {
-          attention: t("devices.companions.avatarStatus.awaiting"),
-          running: t("devices.companions.avatarStatus.running"),
-          completed: t("devices.companions.avatarStatus.done"),
-          error: t("devices.companions.avatarStatus.error"),
+          attention: translate("devices.companions.avatarStatus.awaiting"),
+          running: translate("devices.companions.avatarStatus.running"),
+          completed: translate("devices.companions.avatarStatus.done"),
+          error: translate("devices.companions.avatarStatus.error"),
         },
         (session) => {
           // The displayed row stays the Lead even when Home routes its tap to
@@ -396,7 +399,7 @@ export function AgentActivityBridge() {
             queryParams: { deviceId: target.deviceLinkDeviceId! },
           });
         },
-        t("devices.liveActivity.waitingForUpdate"),
+        translate("devices.liveActivity.waitingForUpdate"),
         {
           scope: currentScope,
           nowMs,
@@ -494,13 +497,13 @@ export function AgentActivityBridge() {
     scope,
     preferencesHydrated,
     localEnabled,
-    t,
   ]);
   useEffect(() => refreshLocal.current(), [
     status, getConnectionState, getPresenceAvailability, getSubscriptionIdentity, presenceVersion,
   ]);
+  // Locale changes refresh labels without resetting the local retention or expiry state.
   useEffect(() => refreshLocal.current(true), [
-    filterScope, projectAliases, cloudTeammateIds, cindyTeammateIds,
+    filterScope, projectAliases, cloudTeammateIds, cindyTeammateIds, t,
   ]);
   return null;
 }
