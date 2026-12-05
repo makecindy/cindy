@@ -2677,3 +2677,29 @@ export const githubObservations = sqliteTable('github_observations', {
   state: text('state').notNull(),
   updatedAt: integer('updated_at').notNull(),
 });
+
+/**
+ * 常驻执行体租约（automation-resident-supervisor）。
+ *
+ * 每个 resident 自动化一行，记录当前执行体代次与活性；监督器通过 generation
+ * 做 CAS 抢占（库里的代次领先 → 旧执行体自我停止）。重启历史只保留滑动窗口
+ * 内的毫秒时间戳 JSON（上限 32 条），用于「一小时内重启超过上限」熔断判定。
+ */
+export const scheduleResidentLeases = sqliteTable('schedule_resident_leases', {
+  scheduleId: text('schedule_id')
+    .primaryKey()
+    .references(() => schedules.id, { onDelete: 'cascade' }),
+  generation: integer('generation').notNull().default(0),
+  state: text('state', {
+    enum: ['starting', 'ready', 'busy', 'backoff', 'circuit_open', 'stopping', 'stopped', 'completed', 'failed'],
+  })
+    .notNull()
+    .default('stopped'),
+  pid: integer('pid'),
+  startedAt: integer('started_at'),
+  lastActiveAt: integer('last_active_at').notNull().default(0),
+  restartCount: integer('restart_count').notNull().default(0),
+  restartTimestamps: text('restart_timestamps').notNull().default('[]'),
+  lastError: text('last_error'),
+  updatedAt: integer('updated_at').notNull().default(0),
+});

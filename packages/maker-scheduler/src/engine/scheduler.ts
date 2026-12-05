@@ -30,6 +30,7 @@ import {
   resolveResidentConfig,
   residentConfigEquals,
   SCRIPT_CAPABILITIES,
+  SCHEDULER_SUSPEND_GAP_MS,
 } from '../types.js';
 import {
   isTransientPrecheckHookFailure,
@@ -540,7 +541,7 @@ export const RUN_HEARTBEAT_STALE_MS = 60_000;
  * 醒来瞬间所有实例的心跳都停留在睡前——必须先给 owner 一个完整过期窗口续心跳，
  * 再恢复僵尸清扫，否则会把对方仍然活着的 run 误判成僵尸。
  */
-const SUSPEND_GAP_MS = 30_000;
+const SUSPEND_GAP_MS = SCHEDULER_SUSPEND_GAP_MS;
 
 /**
  * 老版本(无心跳字段)写入的 'running' 行在运行期清扫里的过期窗口(按 firedAt)。

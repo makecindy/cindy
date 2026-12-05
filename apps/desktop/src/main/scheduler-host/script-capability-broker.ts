@@ -1,4 +1,5 @@
 import { projectForScheduledTask, type ScheduleProjectLookup } from './scheduleProject.js';
+import type { ResidentLeaseStore } from './resident-lease-store.js';
 import { readGithub } from '../git-context/githubReadRuntime';
 import { createHash, randomUUID } from 'node:crypto';
 import { isAbsolute } from 'node:path';
@@ -33,6 +34,8 @@ export interface SchedulerScriptRuntime {
   restoreArchivedSessionForSend: typeof import('../localDb/ipc/sessions').restoreArchivedSessionForSend;
   /** 自动化自身状态文件存储（state.get/state.set）；未装配时两项能力不可用。 */
   residentStateStore?: ResidentStateStoreShape | (() => ResidentStateStoreShape | undefined);
+  /** 代次凭证：能力调用必须持有当前租约代次（spec「代次凭证」）。 */
+  residentLeaseStore?: ResidentLeaseStore | (() => ResidentLeaseStore | undefined);
   settings?: {
     captureScope(): () => void;
     deviceId(): string;
@@ -320,6 +323,18 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
    * cardService.finalizeCall 幂等:被提前 finalize 的调用之后正常交卷不受影响
    * (dispatcher 配对账本独立)。
    */
+  /** 代次校验：调用方声明的代次必须等于当前租约；不符即拒（旧代次调不动任何工具）。 */
+  private async assertResidentGeneration(context: { schedule: Schedule; generation?: number }): Promise<void> {
+    if (context.generation === undefined) return;
+    const raw = this.runtime.residentLeaseStore;
+    const store = typeof raw === 'function' ? raw() : raw;
+    if (!store) return;
+    const lease = await store.read(context.schedule.id);
+    if (!lease || lease.generation !== context.generation) {
+      fail('STALE_GENERATION', `resident generation ${context.generation} is no longer current`);
+    }
+  }
+
   finalizeActiveCalls(runId: string): void {
     const bucket = this.activeScriptCallIds.get(runId);
     if (!bucket || bucket.size === 0) return;
@@ -331,7 +346,7 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
   async call(
     request: ScriptCapabilityCall,
     granted: ReadonlySet<ScriptCapability>,
-    context: { schedule: Schedule; runId?: string },
+    context: { schedule: Schedule; runId?: string; generation?: number },
   ): Promise<unknown> {
     const params = request.params;
     // runId 维度隔离:scheduler 并发跑多个 schedule 时,broker 单例的在途
@@ -620,6 +635,7 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
         };
       }
       case 'state.get': {
+        await this.assertResidentGeneration(context);
         requireCapability(granted, 'state.get');
         const store = resolveResidentStateStore(this.runtime);
         if (!store) fail('UNSUPPORTED_CAPABILITY', 'Automation state is unavailable on this host');
@@ -629,6 +645,7 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
         return { key, found, value: found ? (state[key] ?? null) : null };
       }
       case 'state.set': {
+        await this.assertResidentGeneration(context);
         requireCapability(granted, 'state.set');
         const store = resolveResidentStateStore(this.runtime);
         if (!store) fail('UNSUPPORTED_CAPABILITY', 'Automation state is unavailable on this host');

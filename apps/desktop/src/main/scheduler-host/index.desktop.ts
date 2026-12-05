@@ -1,8 +1,10 @@
 import { projectForNewTask } from '../mcp-integrations/projectManagementCore.js';
 import * as path from 'node:path';
 import { ResidentStateStore } from './resident-state-store.js';
+import { DrizzleResidentLeaseStore } from './resident-lease-store.js';
+import { ResidentSupervisor } from './resident-supervisor.js';
 import { modelGroupSessionStart } from '../model-groups/sessionStart.desktop.js';
-import { app } from 'electron';
+import { app, Notification } from 'electron';
 import { warnMissingHookNode } from './missing-hook-node.desktop.js';
 import './pre-run-hook.desktop.js';
 import type { BrowserWindow } from 'electron';
@@ -85,6 +87,11 @@ export interface StartSchedulerDeps extends SchedulerHostStartDeps {
 }
 
 const quietRunLog = createLogger('scheduler-host');
+
+/** 应用退出时等待执行体收尾的预算：与既有退出重扫预算同值（2.5s），不新设时限。 */
+const RESIDENT_QUIT_BUDGET_MS = 2_500;
+
+let residentSupervisor: ResidentSupervisor | null = null;
 
 const desktop = createSchedulerHost<StartSchedulerDeps>({
   createStorage: getDb => new DrizzleScheduleStorage(getDb),
@@ -184,12 +191,35 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
         cancelAutoResume: cancelSchedulerAutoResume,
       },
     });
+    const leaseStore = new DrizzleResidentLeaseStore(deps.getDb);
+    const broker = new SchedulerScriptCapabilityBroker({
+      residentLeaseStore: leaseStore,
+      projectForNewTask,
+      resolveDefaultModelRoute: resolveDefaultScheduleRoute,
+      residentStateStoreFactory: () => new ResidentStateStore(path.join(app.getPath('userData'), 'automation-state')),
+    });
+    const supervisor = new ResidentSupervisor({
+      leaseStore,
+      logger: deps.logger,
+      callCapability: ({ schedule, generation, runId, method, params }) => broker.call(
+        { method, params },
+        new Set(schedule.scriptConfig?.capabilities ?? []),
+        { schedule, runId, generation },
+      ),
+      expireSchedule: (schedule) => {
+        // 复用既有「到期」出口：写过去时刻的截止时间，引擎下一轮 tick 正常过期。
+        const scheduler = getSchedulerIfInitialized();
+        return scheduler ? scheduler.update(schedule.id, { expireAt: Date.now() }).then(() => undefined) : undefined;
+      },
+      notify: ({ schedule, reason }) => {
+        if (!Notification.isSupported()) return;
+        new Notification({ title: schedule.name, body: reason }).show();
+      },
+    });
+    residentSupervisor = supervisor;
     const scriptRunner = new ScriptScheduleRunner({
-      broker: new SchedulerScriptCapabilityBroker({
-        projectForNewTask,
-        resolveDefaultModelRoute: resolveDefaultScheduleRoute,
-        residentStateStoreFactory: () => new ResidentStateStore(path.join(app.getPath('userData'), 'automation-state')),
-      }),
+      residentSupervisor: supervisor,
+      broker,
       logger: deps.logger,
       notifier,
       getDb: deps.getDb,
@@ -217,14 +247,18 @@ const desktop = createSchedulerHost<StartSchedulerDeps>({
   getTeammateProjectState: ownTeammateProjectState,
   touchUserSendInDb: (...args) => touchUserSendInDb(...args),
   isPassive: () => !app.isPackaged && process.env.XDT_SCHEDULER_PASSIVE === '1',
+  ensureResidentExecutor: input => residentSupervisor!.ensure(input),
+  releaseResidentExecutor: input => residentSupervisor!.release(input),
   dialogueWorkspaceRoots: () => dialogueWorkspaceRoots(),
   beforeAutomaticTimers: (active, deps) => warnMissingHookNode(active, deps.getMainWindow(), companionHomes.snapshot().demotedBotIds),
   onStarted(scheduler, deps, passive) {
     startRewoundSchedulerPromptCleanup({ logger: deps.logger });
+    void residentSupervisor?.sweepOrphans().catch(error => deps.logger.warn?.('[scheduler-host] resident orphan sweep failed (non-fatal)', { error: String(error) }));
     if (!passive) void startScheduleWebhooks(scheduler, deps.logger).catch(error =>
       deps.logger.warn?.(`[scheduler-host] schedule webhooks failed to start (non-fatal): ${String(error)}`));
   },
   async beforeReset() {
+    await residentSupervisor?.shutdown(RESIDENT_QUIT_BUDGET_MS);
     stopRewoundSchedulerPromptCleanup();
     await stopScheduleWebhooks();
   },

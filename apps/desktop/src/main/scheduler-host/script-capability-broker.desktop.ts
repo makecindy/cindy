@@ -2,6 +2,7 @@ import { findTrustedXdGhostForScript, getGhostCardService, getGhostPipeDispatche
 import { tryGetOrcaCollabService } from '../maker-ipc/register.js';
 import { getSessionRowSnapshotStrict, restoreArchivedSessionForSend } from '../localDb/ipc/sessions';
 import { type ResidentStateStoreShape } from './resident-state-store';
+import type { ResidentLeaseStore } from './resident-lease-store';
 import { SchedulerScriptCapabilityBroker as SharedBroker } from './script-capability-broker';
 import { readSubscriptionUsage } from '../subscription-accounts/runtime.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
@@ -18,9 +19,10 @@ export class SchedulerScriptCapabilityBroker extends SharedBroker {
       residentStateStore?: ResidentStateStoreShape;
       /** 惰性工厂：首次状态调用才构造（装配点不必在测试环境触达 app.getPath）。 */
       residentStateStoreFactory?: () => ResidentStateStoreShape;
+      residentLeaseStore?: ResidentLeaseStore;
     } = {},
   ) {
-    const { residentStateStore, residentStateStoreFactory, ...rest } = deps;
+    const { residentStateStore, residentStateStoreFactory, residentLeaseStore, ...rest } = deps;
     let lazyStore: ResidentStateStoreShape | undefined;
     const resolveStore = (): ResidentStateStoreShape | undefined => {
       if (residentStateStore !== undefined) return residentStateStore;

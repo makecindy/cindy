@@ -65,6 +65,9 @@ export interface SchedulerHostRuntime<Deps extends SchedulerHostStartDeps> {
   onStarted(scheduler: Scheduler, deps: Deps, passive: boolean): void;
   /** Wraps the runner, e.g. to skip a teammate project's automations on a computer it was handed away from. */
   wrapRunner?(runner: ScheduleRunner): ScheduleRunner;
+  /** Resident lifecycle hooks (implemented by the resident supervisor on the host). */
+  ensureResidentExecutor?: ScheduleRunner['ensureResidentExecutor'];
+  releaseResidentExecutor?: ScheduleRunner['releaseResidentExecutor'];
   wrapInterruptedRunner?(runner: ScheduleRunner): ScheduleRunner;
   automationAccount?: Parameters<typeof withPluginAutomationHost>[1];
   captureFireContext?: () => () => void;
@@ -194,6 +197,9 @@ export function createSchedulerHost<Deps extends SchedulerHostStartDeps>(runtime
     };
     const primaryGuard = withPluginAutomationHost(baseRunner, runtime.automationAccount);
     const runner = runtime.wrapRunner ? runtime.wrapRunner(primaryGuard) : primaryGuard;
+    // 包装器只转发 fire；持续运行的两个钩子挂在最外层，引擎才能看见。
+    if (runtime.ensureResidentExecutor) runner.ensureResidentExecutor = runtime.ensureResidentExecutor;
+    if (runtime.releaseResidentExecutor) runner.releaseResidentExecutor = runtime.releaseResidentExecutor;
 
     // 双开让位开关:同一台机器同时跑 dev + release(共用同一 userData/DB)时,
     // 给其中一个实例(通常 dev)设 XDT_SCHEDULER_PASSIVE=1 → 本实例不参与自动触发
