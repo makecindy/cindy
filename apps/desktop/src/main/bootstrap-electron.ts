@@ -542,7 +542,7 @@ import { createIpcChannelUsage, registeredIpcChannels, tapIpcChannelUsage } from
 import { hasRecentWorkdir, listRecentWorkdirs } from './localDb/ipc/recentWorkdirs';
 import { getActiveCatalog } from './maker-host/active-catalog';
 import { resolveSessionContextWindow } from '../shared/sessionContextWindow';
-import { resumeDeletedPiSubagentCleanup, setStartupAutoResumeSummaryReader, setWorktreePathInDb } from './localDb/ipc/sessions';
+import { resumeDeletedPiSubagentCleanup, setStartupAutoResumeCoveredReader, setStartupAutoResumeSummaryReader, setWorktreePathInDb } from './localDb/ipc/sessions';
 import { setHostAutoContinuePendingRegistry } from './localDb/sessionInterruptionBoot';
 import {
   didMigrateLegacyDataForUser,
@@ -1067,6 +1067,7 @@ import {
   runStartupInterruptedAutoResumeForActiveOwner,
   cancelStartupInterruptedAutoResume,
   getStartupInterruptedAutoResumeSummary,
+  listStartupAutoResumeCoveredSessionIds,
   startupAutoContinuePending,
   clearWorkingDirectoryRecoveryForOwnerBoundary,
   disposeRemoteStartupRecoveriesForOwnerBoundary,
@@ -11464,6 +11465,8 @@ app.on('ready', async () => {
       ? async () => ({ mode: 'disabled', count: 0 })
       : getStartupInterruptedAutoResumeSummary,
   );
+  // Host client mode keeps every candidate in the dialog (no local auto-resume to defer to).
+  setStartupAutoResumeCoveredReader(hostClientMode ? null : listStartupAutoResumeCoveredSessionIds);
   // Same boundary: only this process's runner continues interruptions, so only it may present
   // them as "waiting to continue" instead of red.
   setHostAutoContinuePendingRegistry(hostClientMode ? null : startupAutoContinuePending);
