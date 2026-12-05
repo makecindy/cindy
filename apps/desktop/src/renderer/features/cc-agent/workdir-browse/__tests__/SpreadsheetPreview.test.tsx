@@ -12,7 +12,7 @@
  */
 
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, cleanup } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, cleanup, act } from '@testing-library/react';
 
 import { parseDelimitedPreview } from '../lib/csvParser';
 import { delimiterForSpreadsheetPath, isCsvPath, isXlsxPath } from '../lib/spreadsheetExt';
@@ -162,10 +162,13 @@ describe('FileBodyView spreadsheet integration', () => {
   });
 
   it('renders XLSX preview, switches worksheets with cache reuse, and falls back on error', async () => {
+    let finishThirdSheet!: (data: unknown) => void;
+    const pendingThirdSheet = new Promise((resolve) => { finishThirdSheet = resolve; });
     readSpreadsheetPreviewMock.mockImplementation(async ({ sheetIndex = 0 }: { sheetIndex?: number }) => {
+      if (sheetIndex === 2) return pendingThirdSheet;
       if (sheetIndex === 0) {
         return {
-          sheetNames: ['一月', '二月'],
+          sheetNames: ['一月', '二月', '三月'],
           sheetIndex: 0,
           sheetName: '一月',
           rows: [
@@ -179,7 +182,7 @@ describe('FileBodyView spreadsheet integration', () => {
         };
       }
       return {
-        sheetNames: ['一月', '二月'],
+        sheetNames: ['一月', '二月', '三月'],
         sheetIndex: 1,
         sheetName: '二月',
         rows: [
@@ -217,12 +220,28 @@ describe('FileBodyView spreadsheet integration', () => {
     expect(screen.getByRole('tab', { name: '二月' }).getAttribute('aria-selected')).toBe('true');
     expect(readSpreadsheetPreviewMock).toHaveBeenCalledTimes(2);
 
-    // Switch back to sheet 1 ("一月"): served from sheet cache without a 3rd IPC
+    // PR #15715: a late third-sheet response must not undo a cached selection.
+    // The previous unit case only switched after each request had finished.
+    fireEvent.click(screen.getByRole('tab', { name: '三月' }));
     fireEvent.click(screen.getByRole('tab', { name: '一月' }));
     await waitFor(() => {
       expect(screen.getByRole('cell', { name: '华东' })).toBeTruthy();
     });
-    expect(readSpreadsheetPreviewMock).toHaveBeenCalledTimes(2);
+    expect(readSpreadsheetPreviewMock).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      finishThirdSheet({
+        sheetNames: ['一月', '二月', '三月'],
+        sheetIndex: 2,
+        sheetName: '三月',
+        rows: [['三月数据']],
+        totalRows: 1,
+        totalColumns: 1,
+        truncatedRows: false,
+        truncatedColumns: false,
+      });
+    });
+    expect(screen.getByRole('cell', { name: '华东' })).toBeTruthy();
 
     // Corrupt workbook falls back cleanly to UnrenderablePlaceholder
     readSpreadsheetPreviewMock.mockRejectedValueOnce(new Error('[INVALID_PARAMS] invalid archive'));

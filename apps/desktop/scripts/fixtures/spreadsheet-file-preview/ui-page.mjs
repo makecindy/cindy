@@ -5,6 +5,7 @@ export default {
   entry: './fixture.tsx',
   cases: {
     default: { about: 'CSV defaults to tabular view and switches to raw source cleanly' },
+    multiline: { about: 'Long CSV measures wrapped rows before virtual scrolling' },
     xlsx: { about: 'XLSX renders grid with column letters and switches between worksheets' },
   },
   viewport: { width: 720, height: 520 },
@@ -14,6 +15,27 @@ export default {
     await page.locator('table').waitFor({ state: 'visible' });
   },
   async check(page, ui) {
+    if (ui.case === 'multiline') {
+      const cell = page.getByRole('cell', { name: '仓库 1', exact: true });
+      await cell.waitFor({ state: 'visible' });
+      const table = page.locator('table');
+      // Once the first window is measured, move it offscreen. A fixed estimate
+      // would shrink the table as those known tall rows turn into a spacer.
+      const heightBefore = await table.evaluate((el) => el.getBoundingClientRect().height);
+      await table.evaluate((el) => { el.parentElement.scrollTop = 3600; });
+      await page.waitForFunction(() => !Array.from(document.querySelectorAll('tbody td'))
+        .some((cell) => cell.textContent === '仓库 1'));
+      const spacerHeight = await table.locator('tbody tr').first().evaluate((el) => {
+        const firstRow = el.nextElementSibling?.querySelector('th');
+        const rowsBefore = Number(firstRow?.textContent) - 2;
+        return el.getBoundingClientRect().height - rowsBefore * 30;
+      });
+      assert.ok(spacerHeight > 0, 'top spacer includes measured multiline rows');
+      const heightAfter = await table.evaluate((el) => el.getBoundingClientRect().height);
+      assert.ok(heightAfter >= heightBefore, 'measured rows retain their height offscreen');
+      return;
+    }
+
     if (ui.case === 'xlsx') {
       await page.getByRole('cell', { name: '华东', exact: true }).waitFor({ state: 'visible' });
       assert.equal(

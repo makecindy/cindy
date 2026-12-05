@@ -41,6 +41,15 @@ const ExcelJS = require(workerData.exceljsPath);
 const MAX_XLSX_UNCOMPRESSED_BYTES = 128 * 1024 * 1024;
 const MAX_XLSX_COMPRESSION_RATIO = 100;
 const MAX_XLSX_ZIP_ENTRIES = 4096;
+const MAX_PREVIEW_PAYLOAD_BYTES = 8 * 1024 * 1024;
+
+// Structured cloning can repeat text that the workbook stores only once.
+// Charge per occurrence, allowing three bytes per UTF-16 code unit and room
+// for the string prefix and container slot. This is a conservative budget,
+// not a claim about the exact wire encoding.
+function previewStringCost(text) {
+  return 16 + text.length * 3;
+}
 
 function findSignature(bytes, signature, start, end) {
   for (let i = end - 4; i >= start; i -= 1) {
@@ -189,20 +198,36 @@ parentPort.on('message', async (task) => {
     const totalColumns = Math.max(worksheet.columnCount || 0, worksheet.actualColumnCount || 0);
     const rowLimit = Math.min(totalRows, task.maxRows);
     const colLimit = Math.min(totalColumns, task.maxColumns);
+    let remaining = MAX_PREVIEW_PAYLOAD_BYTES - 256 - previewStringCost(worksheet.name);
+    for (const name of sheetNames) {
+      remaining -= previewStringCost(name);
+    }
+    // Even a workbook with no data rows still returns worksheet metadata.
+    if (remaining < 0) {
+      const error = new Error('Worksheet metadata exceeds its size limit');
+      error.code = 'PRECONDITION_FAILED';
+      throw error;
+    }
     const rows = [];
-    for (let r = 1; r <= rowLimit; r += 1) {
+    rowLoop: for (let r = 1; r <= rowLimit; r += 1) {
       const row = worksheet.getRow(r);
       const cells = [];
+      remaining -= 16;
+      if (remaining < 0) break;
       for (let c = 1; c <= colLimit; c += 1) {
         const cell = row.getCell(c);
         // Avoid repeating merged-region values across every slave cell.
-        if (cell.isMerged && cell.master !== cell) {
-          cells.push('');
-        } else {
-          cells.push(formatCellValue(cell.value));
-        }
+        const text = cell.isMerged && cell.master !== cell ? '' : formatCellValue(cell.value);
+        remaining -= previewStringCost(text);
+        if (remaining < 0) break rowLoop;
+        cells.push(text);
       }
       rows.push(cells);
+    }
+    if (remaining < 0 && rows.length === 0) {
+      const error = new Error('Worksheet preview exceeds its size limit');
+      error.code = 'PRECONDITION_FAILED';
+      throw error;
     }
     parentPort.postMessage({
       id: task.id,
@@ -213,7 +238,7 @@ parentPort.on('message', async (task) => {
         rows,
         totalRows,
         totalColumns,
-        truncatedRows: totalRows > rowLimit,
+        truncatedRows: totalRows > rows.length,
         truncatedColumns: totalColumns > colLimit,
       },
     });

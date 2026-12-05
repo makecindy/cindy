@@ -22,6 +22,7 @@ import { SpreadsheetTable } from './SpreadsheetTable';
 import { UnrenderablePlaceholder } from './UnrenderablePlaceholder';
 
 const log = createLogger('XlsxPreview');
+const MAX_CACHED_SHEETS = 4;
 
 export interface XlsxPreviewProps {
   workdir: string;
@@ -65,13 +66,14 @@ export function XlsxPreview({
         sheetCacheRef.current = { key: fileKey, sheets: new Map() };
       }
 
+      // Cached selections also supersede any worksheet request still in flight.
+      const reqId = ++requestIdRef.current;
       const cached = sheetCacheRef.current.sheets.get(sheetIndex);
       if (cached) {
         setState({ kind: 'ready', data: cached, switchingSheet: false });
         return;
       }
 
-      const reqId = ++requestIdRef.current;
       if (isInitial) {
         setState({ kind: 'loading' });
       } else {
@@ -90,7 +92,12 @@ export function XlsxPreview({
         .then((data) => {
           if (requestIdRef.current !== reqId) return;
           if (sheetCacheRef.current.key === fileKey) {
-            sheetCacheRef.current.sheets.set(data.sheetIndex, data);
+            const sheets = sheetCacheRef.current.sheets;
+            if (!sheets.has(data.sheetIndex) && sheets.size >= MAX_CACHED_SHEETS) {
+              const oldest = sheets.keys().next();
+              if (!oldest.done) sheets.delete(oldest.value);
+            }
+            sheets.set(data.sheetIndex, data);
           }
           setState({ kind: 'ready', data, switchingSheet: false });
         })

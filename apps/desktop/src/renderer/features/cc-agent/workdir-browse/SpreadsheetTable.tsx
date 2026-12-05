@@ -177,13 +177,18 @@ export function SpreadsheetTable({
     }
     event.preventDefault();
     tabButtonsRef.current.get(nextIndex)?.focus();
-    if (nextIndex !== activeSheetIndex) onSelectSheet(nextIndex);
+    if (sheetLoading || nextIndex !== activeSheetIndex) onSelectSheet(nextIndex);
   };
 
   const renderRow = (row: readonly string[], bodyIndex: number, key: number) => {
     const displayRowNumber = headerMode === 'first-row' ? bodyIndex + 2 : bodyIndex + 1;
     return (
-      <tr key={key} className="hover:bg-[var(--surface-hover)]">
+      <tr
+        key={key}
+        data-index={shouldVirtualize ? bodyIndex : undefined}
+        ref={shouldVirtualize ? virtualizer.measureElement : undefined}
+        className="hover:bg-[var(--surface-hover)]"
+      >
         <th
           scope="row"
           className={cn(
@@ -251,7 +256,10 @@ export function SpreadsheetTable({
       <div
         ref={scrollRef}
         data-text-lightbox-search-root={searchRoot ? '' : undefined}
-        className="relative isolate min-h-0 flex-1 overflow-auto"
+        className={cn(
+          'relative isolate min-h-0 flex-1 overflow-auto',
+          shouldVirtualize && '[overflow-anchor:none]',
+        )}
       >
         {sheetLoading ? (
           <div className="flex h-full min-h-[120px] w-full items-center justify-center">
@@ -350,7 +358,7 @@ export function SpreadsheetTable({
                   aria-selected={selected}
                   tabIndex={selected ? 0 : -1}
                   onClick={() => {
-                    if (index !== activeSheetIndex) onSelectSheet?.(index);
+                    if (sheetLoading || index !== activeSheetIndex) onSelectSheet?.(index);
                   }}
                   onKeyDown={(e) => handleSheetKeyDown(e, index)}
                   className={cn(

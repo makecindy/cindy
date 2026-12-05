@@ -7,6 +7,7 @@
  * - tier：unit（内存 Buffer 注入 `ReadSpreadsheetPreviewDeps`，不触碰真实磁盘或外网）
  */
 
+import { createHash } from 'node:crypto';
 import ExcelJS from 'exceljs';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
@@ -131,6 +132,29 @@ describe('readSpreadsheetPreview', () => {
     expect(res.totalColumns).toBe(4);
     expect(res.truncatedRows).toBe(true);
     expect(res.truncatedColumns).toBe(true);
+  });
+
+  // PR #15715: the dimension tests do not cover the worker's text budget.
+  // A dense but ordinary report within the row and column limits must yield a
+  // shorter, rectangular preview and keep its real dimensions (unit, same worker).
+  it('bounds formatted worksheet output at complete rows', async () => {
+    const workbook = new ExcelJS.Workbook();
+    const sheet = workbook.addWorksheet('Report');
+    for (let row = 0; row < 100; row += 1) {
+      sheet.addRow(Array.from({ length: 60 }, (_, col) => {
+        const ref = createHash('sha256').update(`${row}:${col}`).digest('hex');
+        return `Reference ${ref}\n` + 'Inventory checked and reconciled. '.repeat(14);
+      }));
+    }
+    const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+    const data = await readSpreadsheetPreview({ filePath: ABS }, makeDeps(buffer));
+    expect(data.totalRows).toBe(100);
+    expect(data.totalColumns).toBe(60);
+    expect(data.truncatedRows).toBe(true);
+    expect(data.truncatedColumns).toBe(false);
+    expect(data.rows.length).toBeGreaterThan(0);
+    expect(data.rows.length).toBeLessThan(data.totalRows);
+    expect(data.rows.every((row) => row.length === data.totalColumns)).toBe(true);
   });
 
   it('enforces params validation, path policy, and rejects corrupt archives', async () => {

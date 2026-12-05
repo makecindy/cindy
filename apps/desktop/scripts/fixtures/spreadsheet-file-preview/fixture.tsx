@@ -9,6 +9,11 @@ const csvContent = [
   '杭州,4,21500,重点客户',
 ].join('\n');
 
+const multilineCsv = [
+  '地点,备注',
+  ...Array.from({ length: 230 }, (_, i) => `仓库 ${i + 1},"第一行\n第二行\n第三行"`),
+].join('\n');
+
 const xlsxSheets = [
   {
     sheetNames: ['一月', '二月', '季度汇总'],
@@ -82,8 +87,8 @@ mountPage({
           content={{
             kind: 'text',
             relPath: 'sample.csv',
-            content: csvContent,
-            size: csvContent.length,
+            content: ctx.case === 'multiline' ? multilineCsv : csvContent,
+            size: ctx.case === 'multiline' ? multilineCsv.length : csvContent.length,
             mtimeMs: 1700000000000,
             truncated: false,
           }}

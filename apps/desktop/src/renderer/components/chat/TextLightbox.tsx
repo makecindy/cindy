@@ -206,10 +206,16 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   const onRefreshedRef = useRef(onRefreshed);
   onRefreshedRef.current = onRefreshed;
 
-  const [showSource, setShowSource] = useState(false);
+  const targetLine = initialLine != null && Number.isFinite(initialLine) && initialLine >= 1
+    ? Math.floor(initialLine)
+    : null;
+  // Citation line numbers refer to physical source lines, not parsed table rows.
+  const csvTargetLine = isCsv ? targetLine : null;
+  const [showSource, setShowSource] = useState(csvTargetLine !== null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reset the view when opening another file.
   useEffect(() => {
-    setShowSource(false);
-  }, [filePath]);
+    setShowSource(csvTargetLine !== null);
+  }, [filePath, csvTargetLine]);
   const csvTable = useMemo(() => {
     if (!isCsv || loadState.phase !== 'ready') return null;
     return parseDelimitedPreview(loadState.content, {
@@ -459,18 +465,20 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
   }, [filePath, remoteOrigin, sessionFileCtx.workingDir, t, retry, refreshToken]);
 
 
+  const showingCsvTable = isCsv && !showSource;
   useEffect(() => {
-    if (!contentReady || loadState.phase !== 'ready') return;
-    if (initialLine == null || !Number.isFinite(initialLine) || initialLine <= 0) return;
+    if (loadState.phase !== 'ready' || targetLine === null || showingCsvTable) return;
 
-    const line = Math.floor(initialLine);
+    const line = targetLine;
     const scrollKey = `${filePath}:${line}:${renderable.kind}`;
     if (initialLineScrollKeyRef.current === scrollKey) return;
-    initialLineScrollKeyRef.current = scrollKey;
 
     if (renderable.kind !== 'markdown') {
       const raf = requestAnimationFrame(() => {
-        editorRef.current?.scrollToLine(line);
+        const editor = editorRef.current;
+        if (!editor) return;
+        editor.scrollToLine(line);
+        initialLineScrollKeyRef.current = scrollKey;
       });
       return () => cancelAnimationFrame(raf);
     }
@@ -487,11 +495,12 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
         const targetRect = target.getBoundingClientRect();
         const scrollerRect = scroller.getBoundingClientRect();
         scroller.scrollTop = targetRect.top - scrollerRect.top + scroller.scrollTop;
+        initialLineScrollKeyRef.current = scrollKey;
       }
     });
 
     return () => cancelAnimationFrame(raf);
-  }, [contentReady, filePath, initialLine, loadState.phase, renderable.kind]);
+  }, [filePath, loadState.phase, renderable.kind, showingCsvTable, targetLine]);
 
   // F3 toolbar：点击文件名复制完整路径；F4：点击右侧 Copy 复制全文。
   async function copyPath() {
@@ -816,8 +825,7 @@ function TextDocumentLightbox({ filePath, fileName, initialLine, triggerRef, onC
 
         {contentReady &&
           loadState.phase === 'ready' &&
-          isCsv &&
-          !showSource &&
+          showingCsvTable &&
           csvTable && (
             <div className="min-h-0 flex-1">
               <SpreadsheetTable
