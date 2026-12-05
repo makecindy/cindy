@@ -55,6 +55,7 @@ function harness(result: unknown, reject = false, sharedTaskId: string | undefin
     archiveBlockedByRunning, confirmTaskArchive: confirmDialog,
     viewedSessionIdRef: { current: 'other' }, viewedSessionId: 'other',
     resolveSessionRemovalRedirect: vi.fn(), unarchiveSession: vi.fn(),
+    guardedNavigate: vi.fn(),
     runSessionAction: async (id: string, action: string, options: { prepareArchive?: (isCurrent: () => boolean) => Promise<boolean> }) => {
       if (options.prepareArchive && !(await options.prepareArchive(() => true))) return;
       const { prepareArchive: _, ...confirmedOptions } = options;
@@ -214,7 +215,7 @@ describe('sidebar inbox Done with a bound automation', () => {
       sessionsByIdRef: { current: new Map([['task', session]]) }, attachedSessionIdsRef: { current: new Set() },
       isRemoteSessionWriteBlocked: () => false, archiveBlockedByRunning: () => false,
       shouldKeepCompletedTaskActive, markSessionsRead, markCompletedTaskHandled,
-      viewedSessionIdRef: { current: 'task' }, handleSessionClick, navigate, pickSessionIdAfterRemoval,
+      viewedSessionIdRef: { current: 'task' }, handleSessionClick, navigate, guardedNavigate: navigate, pickSessionIdAfterRemoval,
       sidebarScrollRef: { current: { querySelector: () => ({ isConnected: true }) } },
       getVisibleInboxTargets: vi.fn(() => targets(remaining)).mockReturnValueOnce(targets(rows)),
       isSessionRemovalRouteCurrent: () => current,
@@ -405,6 +406,7 @@ describe('archive preserves the current task until preflight and confirmation fi
       confirmTaskArchive: confirmDialog,
       viewedSessionIdRef: { current: 'task' }, viewedSessionId: 'task',
       resolveSessionRemovalRedirect: vi.fn(), unarchiveSession: vi.fn(),
+    guardedNavigate: vi.fn(),
       runSessionAction: async (id: string, action: string, options: { prepareArchive?: (isCurrent: () => boolean) => Promise<boolean> }) => {
         rowVisible = false;
         if (options.prepareArchive && !(await options.prepareArchive(() => true))) {

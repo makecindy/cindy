@@ -32,7 +32,7 @@ describe('sidebar 顶部 + New 单按钮(delayed-create)', () => {
   it("通用新建进入 /cc-agent/new,并带 generic workspace 提示", () => {
     // sidebar 重构后 expanded 态的“+ New”上移到 shell 的 SidebarTopNav;
     // CCAgentSidebarUpper 内只剩 CollapsedView(rail 态)自带的 handleNewCCS 一处。
-    const matches = sidebarSource.match(/navigate\(['`]\/cc-agent\/new['`],\s*\{\s*state:\s*makeGenericNewMakerRouteState\(location.pathname\)\s*\}\)/g);
+    const matches = sidebarSource.match(/guardedNavigate\(['`]\/cc-agent\/new['`],\s*\{\s*state:\s*makeGenericNewMakerRouteState\(location.pathname\)\s*\}\)/g);
     expect(matches).not.toBeNull();
     expect(matches!.length).toBeGreaterThanOrEqual(1);
     expect(sidebarSource).toContain("function makeNewMakerRouteState(workspacePrompt: 'generic' | 'dialogue')");
@@ -97,7 +97,7 @@ describe('Project 行内 + 也对标统一 New(delayed-create)', () => {
     // 断言关键字段而非整块字面量(对格式 / 字段增减鲁棒)。
     expect(sidebarSource).toContain('workingDir: project.workingDir');
     expect(sidebarSource).toContain('deviceLinkDeviceId: project.deviceLinkDeviceId');
-    expect(sidebarSource).toMatch(/navigate\(['`]\/cc-agent\/new['`],\s*\{\s*state:\s*makeNewMakerRouteState\('dialogue'\)\s*\}\)/);
+    expect(sidebarSource).toMatch(/guardedNavigate\(['`]\/cc-agent\/new['`],\s*\{\s*state:\s*makeNewMakerRouteState\('dialogue'\)\s*\}\)/);
   });
 
 
