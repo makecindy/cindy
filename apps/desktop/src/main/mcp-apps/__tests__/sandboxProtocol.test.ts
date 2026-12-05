@@ -100,6 +100,8 @@ describe('MCP App local protocol isolation', () => {
     try {
       await mkdir(path.join(dir, 'web'));
       await writeFile(path.join(dir, 'web', 'data.json'), '[1]');
+      const wasmHeader = Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0);
+      await writeFile(path.join(dir, 'web', 'module.wasm'), wasmHeader);
       await writeFile(path.join(dir, 'web', 'main.js'), 'private fixture');
       await writeFile(path.join(dir, 'web', 'ghost.json'), '{}');
       await writeFile(path.join(dir, 'web', '.cindy-trust.json'), '{}');
@@ -136,6 +138,10 @@ describe('MCP App local protocol isolation', () => {
       supplyMcpAppDocument(document, 'renderer:1', undefined, undefined, undefined, fresh);
       callback.mockClear();
       state.beforeHeaders!({ url, method: 'GET', webContentsId: 1, frame: { url: origin + fresh.entryPath }, requestHeaders: {} } as never, callback);
+      const module = await read('module.wasm');
+      expect(module.status).toBe(200);
+      expect(module.headers.get('Content-Type')).toBe('application/wasm');
+      expect(new Uint8Array(await module.arrayBuffer())).toEqual(wasmHeader);
       expect((await read('oversize.json')).status).toBe(413);
       pauseOnRead = true;
       expect((await read('data.json')).status).toBe(404);

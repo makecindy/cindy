@@ -449,6 +449,6 @@ await publish();
 
 ## 本机页面加载随包静态文件
 
-在 `mcpApps.ui.resources[]` 声明 `"file":"ui/pages/board.html","assetRoot":"ui"`，页面即可用相对 URL 加载该子目录内的 JS 模块、CSS、字体、图片和 JSON。目录必须是包含入口的包内子目录。入口和声明目录沿用清单路径规则。目录内的资源名也支持中文、带重音的字母和词间空格。请在 URL 中使用打包时的文件名拼写，以便在区分 Unicode 写法的文件系统上读取同一文件。只把准备公开给该页面的前端产物放进去。隐藏文件、链接、ghost.json 和 main.js 不供应。目录内每个文件限 4 MiB。每次打开页面累计供应上限为 32 MiB（含入口 HTML，重复请求静态文件也计入）。超限返回 HTTP 413。
+在 `mcpApps.ui.resources[]` 声明 `"file":"ui/pages/board.html","assetRoot":"ui"`，页面即可用相对 URL 加载该子目录内的 JS 模块、CSS、字体、图片、JSON 和 WebAssembly 文件（`.wasm`，`application/wasm`）。目录必须是包含入口的包内子目录。入口和声明目录沿用清单路径规则。目录内的资源名也支持中文、带重音的字母和词间空格。请在 URL 中使用打包时的文件名拼写，以便在区分 Unicode 写法的文件系统上读取同一文件。只把准备公开给该页面的前端产物放进去。隐藏文件、链接、ghost.json 和 main.js 不供应。目录内每个文件限 4 MiB。每次打开页面累计供应上限为 32 MiB（含入口 HTML，重复请求静态文件也计入）。超限返回 HTTP 413。
 
 SDK 连接后可检查 `app.getHostCapabilities()?.experimental?.['cindy/package-assets']`。初始加载保留内联的能力检测或降级内容。手机、远程电脑和旧宿主需使用单文件页面。只支持多文件的插件发布时，将 `minCindyVersion` 设为实际首个支持该能力的发行版本。设置或调整目录沿用页面原有批准，联网域与页面工具仍单独核对。
