@@ -1,3 +1,4 @@
+import { memberContextMenuHandlers } from './BotGroupMemberContextMenu';
 import { WorkGroupBlock } from '@/components/chat/WorkGroupBlock';
 import { RunningSparkle } from '@/components/icons/RunningSparkle';
 import { EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES } from '@/cindy-brain/PluginUiContributions';
@@ -5,7 +6,7 @@ import { useNavigate } from 'react-router-dom';
 import { standardSessionRoute } from '@/lib/orcaSessionIdentity';
 /** Group progress stays with the timeline. Each execution opens its original standard
  * task, locally or on its authenticated home computer; confirmations stay inline. */
-import { useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
+import { useState, type MouseEvent as ReactMouseEvent } from 'react';
 import { canMentionBotGroupMember } from '@cindy/maker-shared/botGroupPresentation';
 import { useTranslation } from 'react-i18next';
 
@@ -88,43 +89,28 @@ export function BotGroupSpeakingLine({
     return <BotGroupSpeakerInteraction speaker={speaker} />;
   }
   const canMention = Boolean(onMentionMember) && canMentionBotGroupMember(member, { assistantEnabled, readOnly });
-  const canMenu = Boolean(onMemberContextMenu && member.isSelf !== true);
+  const menu = memberContextMenuHandlers(member, onMemberContextMenu);
   const mention = canMention ? () => onMentionMember!(member.botId) : undefined;
   const keepComposerFocus = mention ? (event: ReactMouseEvent<HTMLElement>) => {
     if (event.button === 0) event.preventDefault();
   } : undefined;
-  const handleContextMenu = canMenu ? (event: ReactMouseEvent<HTMLElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    onMemberContextMenu!(member, event.clientX, event.clientY, event.currentTarget);
-  } : undefined;
-  const handleKeyDown = canMenu ? (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
-    event.preventDefault();
-    const rect = event.currentTarget.getBoundingClientRect();
-    onMemberContextMenu!(member, rect.left + 10, rect.bottom, event.currentTarget);
-  } : undefined;
-  const mentionLabel = t('bots.groupChat.mention.memberAction', { name: speaker.displayName });
+  const actionLabel = t(mention ? 'bots.groupChat.mention.memberAction' : 'bots.list.moreActions', { name: speaker.displayName });
   return (
     <article data-testid="bot-group-speaking" data-activity={speakerActivity} className="mt-3.5 flex min-w-0 items-start gap-2.5">
       <div className="flex h-7 w-7 shrink-0 items-center justify-end">
-        {mention ? (
+        {mention || menu ? (
           <button
             type="button"
-            aria-label={mentionLabel}
-            aria-haspopup={canMenu ? 'menu' : undefined}
+            aria-label={actionLabel}
+            aria-haspopup={menu ? 'menu' : undefined}
             onMouseDown={keepComposerFocus}
-            onClick={mention}
-            onContextMenu={handleContextMenu}
-            onKeyDown={handleKeyDown}
+            onClick={mention ?? menu?.openAtTrigger}
+            onContextMenu={menu?.onContextMenu}
+            onKeyDown={menu?.onKeyDown}
             className="inline-flex shrink-0 cursor-pointer rounded-full outline-none transition-opacity duration-[var(--motion-fast)] hover:opacity-85 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           >
             <BotAvatar bot={member} size="sm" />
           </button>
-        ) : handleContextMenu ? (
-          <span onContextMenu={handleContextMenu} className="inline-flex shrink-0">
-            <BotAvatar bot={member} size="sm" />
-          </span>
         ) : (
           <BotAvatar bot={member} size="sm" />
         )}
@@ -132,21 +118,21 @@ export function BotGroupSpeakingLine({
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         {showStatus ? (
           <p role="status" aria-live="polite" className="flex min-w-0 items-center gap-1.5 text-13 leading-5">
-            {mention ? (
+            {mention || menu ? (
               <button
                 type="button"
-                aria-label={mentionLabel}
-                aria-haspopup={canMenu ? 'menu' : undefined}
+                aria-label={actionLabel}
+                aria-haspopup={menu ? 'menu' : undefined}
                 onMouseDown={keepComposerFocus}
-                onClick={mention}
-                onContextMenu={handleContextMenu}
-                onKeyDown={handleKeyDown}
+                onClick={mention ?? menu?.openAtTrigger}
+                onContextMenu={menu?.onContextMenu}
+                onKeyDown={menu?.onKeyDown}
                 className="shrink-0 cursor-pointer rounded-lg font-medium text-[var(--text-primary)] outline-none hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
               >
                 {speaker.displayName}
               </button>
             ) : (
-              <span onContextMenu={handleContextMenu} className="shrink-0 font-medium text-[var(--text-primary)]">{speaker.displayName}</span>
+              <span className="shrink-0 font-medium text-[var(--text-primary)]">{speaker.displayName}</span>
             )}
             {queued ? <span className="text-[var(--text-secondary)]">{t('bots.groupChat.progress.queued')}</span> : !waiting ? (
               <span className="flex min-w-0 items-center gap-1 text-[var(--text-secondary)]">
@@ -304,42 +290,27 @@ function BotGroupSingleProgressStrip({
     </span> : null}
   </span>;
   const canMention = Boolean(onMentionMember) && canMentionBotGroupMember(member, { assistantEnabled, readOnly });
-  const canMenu = Boolean(onMemberContextMenu && member && member.isSelf !== true);
+  const menu = memberContextMenuHandlers(member, onMemberContextMenu);
   const mention = canMention && member ? () => onMentionMember!(member.botId) : undefined;
   const keepComposerFocus = mention ? (event: ReactMouseEvent<HTMLElement>) => {
     if (event.button === 0) event.preventDefault();
   } : undefined;
-  const handleContextMenu = canMenu && member ? (event: ReactMouseEvent<HTMLElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    onMemberContextMenu!(member, event.clientX, event.clientY, event.currentTarget);
-  } : undefined;
-  const handleKeyDown = canMenu && member ? (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
-    event.preventDefault();
-    const rect = event.currentTarget.getBoundingClientRect();
-    onMemberContextMenu!(member, rect.left + 10, rect.bottom, event.currentTarget);
-  } : undefined;
   return <div data-testid="bot-group-work" className="mt-3 flex min-w-0 items-start gap-2.5">
     {member ? (
       <div className="flex h-8 w-7 shrink-0 items-center">
-        {mention ? (
+        {mention || menu ? (
           <button
             type="button"
-            aria-label={t('bots.groupChat.mention.memberAction', { name })}
-            aria-haspopup={canMenu ? 'menu' : undefined}
+            aria-label={t(mention ? 'bots.groupChat.mention.memberAction' : 'bots.list.moreActions', { name })}
+            aria-haspopup={menu ? 'menu' : undefined}
             onMouseDown={keepComposerFocus}
-            onClick={mention}
-            onContextMenu={handleContextMenu}
-            onKeyDown={handleKeyDown}
+            onClick={mention ?? menu?.openAtTrigger}
+            onContextMenu={menu?.onContextMenu}
+            onKeyDown={menu?.onKeyDown}
             className="inline-flex shrink-0 cursor-pointer rounded-full outline-none transition-opacity duration-[var(--motion-fast)] hover:opacity-85 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
           >
             <BotAvatar bot={member} size="sm" />
           </button>
-        ) : handleContextMenu ? (
-          <span onContextMenu={handleContextMenu} className="inline-flex shrink-0">
-            <BotAvatar bot={member} size="sm" />
-          </span>
         ) : (
           <BotAvatar bot={member} size="sm" />
         )}

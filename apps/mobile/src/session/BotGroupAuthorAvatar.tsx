@@ -48,6 +48,8 @@ export function BotGroupAuthorAvatar({ deviceId, identity, online, style, member
     onLongPress={mention}>
     <View style={style}>{avatar}</View>
   </Pressable>;
+  // iOS MenuView takes the long press for its own menu and has no imperative show command.
+  // Keep the avatar in charge of both gestures so a long press can mention immediately.
   return <AnchoredPullDownMenu style={styles.anchor} open={menuOpen} onOpenChange={setMenuOpen}
     actions={[{ id: 'mention', title: mentionLabel }, { id: 'copy', title: t('groupChat.mention.copyName') }]}
     onAction={id => {

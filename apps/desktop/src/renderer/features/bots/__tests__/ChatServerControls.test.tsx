@@ -1722,7 +1722,11 @@ describe('chat interaction controls', () => {
       await screen.findByText('Root message');
       expect(screen.queryByTestId('bot-group-author-avatar-mention')).toBeNull();
       expect(screen.queryByTestId('bot-group-author-name-mention')).toBeNull();
-      fireEvent.contextMenu(screen.getByText('Human'), { clientX: 80, clientY: 90 });
+      // Unit, #15735: the read-only avatar and name remain separate native keyboard targets.
+      const triggers = screen.getAllByRole('button', { name: 'bots.list.moreActions' });
+      expect(triggers).toHaveLength(2);
+      act(() => triggers[1]!.focus());
+      fireEvent.keyDown(triggers[1]!, { key: 'F10', shiftKey: true });
       const menu = await screen.findByTestId('bot-group-member-context-menu');
       expect(within(menu).queryByRole('menuitem', { name: 'bots.groupChat.mention.memberAction' })).toBeNull();
       expect(within(menu).getByRole('menuitem', { name: 'bots.groupChat.mention.copyName' })).toBeTruthy();

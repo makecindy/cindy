@@ -1,3 +1,4 @@
+import { memberContextMenuHandlers } from './BotGroupMemberContextMenu';
 import { BotGroupProcess } from './BotGroupProcess';
 import { Bot, FileText } from 'lucide-react';
 import { canMentionBotGroupMember, groupShareSpeaker } from '@cindy/maker-shared/botGroupPresentation';
@@ -32,7 +33,6 @@ import {
   useState,
   useLayoutEffect,
   useRef,
-  type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -805,70 +805,55 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
     assistantEnabled: props.assistantEnabled,
     readOnly: props.readOnly,
   });
-  const canOpenMemberMenu = !sharing && Boolean(props.onMemberContextMenu && authorMember && authorMember.isSelf !== true);
+  const menu = memberContextMenuHandlers(authorMember, sharing ? undefined : props.onMemberContextMenu);
   const mentionAuthor = canMentionAuthor && authorMember ? () => props.onMentionMember!(authorMember.botId) : undefined;
   const keepComposerFocus = mentionAuthor ? (event: ReactMouseEvent<HTMLElement>) => {
     if (event.button === 0) event.preventDefault();
   } : undefined;
-  const handleAuthorContextMenu = canOpenMemberMenu && authorMember ? (event: ReactMouseEvent<HTMLElement>) => {
-    event.preventDefault();
-    event.stopPropagation();
-    props.onMemberContextMenu!(authorMember, event.clientX, event.clientY, event.currentTarget);
-  } : undefined;
-  const handleAuthorKeyDown = canOpenMemberMenu && authorMember ? (event: ReactKeyboardEvent<HTMLElement>) => {
-    if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
-    event.preventDefault();
-    const rect = event.currentTarget.getBoundingClientRect();
-    props.onMemberContextMenu!(authorMember, rect.left + 10, rect.bottom, event.currentTarget);
-  } : undefined;
-  const authorMentionLabel = t('bots.groupChat.mention.memberAction', { name: resolvedAuthorName });
+  const authorActionLabel = t(mentionAuthor ? 'bots.groupChat.mention.memberAction' : 'bots.list.moreActions', { name: resolvedAuthorName });
   const authorAvatarNode = attribution ? <>
     <span {...{ [SHARE_EXCLUDE_ATTR]: '' }} className="contents">
       <GroupMaskMessageAvatar
         messageId={message.id}
         attribution={attribution}
-        ariaHasPopup={canOpenMemberMenu ? 'menu' : undefined}
+        ariaHasPopup={menu ? 'menu' : undefined}
         onMouseDown={keepComposerFocus}
-        onClick={mentionAuthor}
-        onContextMenu={handleAuthorContextMenu}
-        onKeyDown={handleAuthorKeyDown}
+        onClick={mentionAuthor ?? menu?.openAtTrigger}
+        onContextMenu={menu?.onContextMenu}
+        onKeyDown={menu?.onKeyDown}
       />
     </span>
     {exportAuthor && <span {...{ [SHARE_IDENTITY_ATTR]: 'show' }} style={{ display: 'none' }} className="inline-flex">
       <BotAvatar bot={attribution.self} size="sm" />
     </span>}
-  </> : mentionAuthor ? (
+  </> : mentionAuthor || menu ? (
     <button
       type="button"
-      data-testid="bot-group-author-avatar-mention"
-      aria-label={authorMentionLabel}
-      aria-haspopup={canOpenMemberMenu ? 'menu' : undefined}
+      data-testid={mentionAuthor ? 'bot-group-author-avatar-mention' : undefined}
+      aria-label={authorActionLabel}
+      aria-haspopup={menu ? 'menu' : undefined}
       onMouseDown={keepComposerFocus}
-      onClick={mentionAuthor}
-      onContextMenu={handleAuthorContextMenu}
-      onKeyDown={handleAuthorKeyDown}
+      onClick={mentionAuthor ?? menu?.openAtTrigger}
+      onContextMenu={menu?.onContextMenu}
+      onKeyDown={menu?.onKeyDown}
       className="inline-flex shrink-0 cursor-pointer rounded-full outline-none transition-opacity duration-[var(--motion-fast)] hover:opacity-85 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
     >
       <BotAvatar bot={resolvedAvatar} size="sm" />
     </button>
-  ) : handleAuthorContextMenu ? (
-    <span onContextMenu={handleAuthorContextMenu} className="inline-flex shrink-0">
-      <BotAvatar bot={resolvedAvatar} size="sm" />
-    </span>
   ) : <BotAvatar bot={resolvedAvatar} size="sm" />;
   const authorHeaderContent = (
     <>
-      {mentionAuthor ? (
+      {mentionAuthor || menu ? (
         <button
           type="button"
-          data-testid="bot-group-author-name-mention"
-          aria-label={authorMentionLabel}
-          aria-haspopup={canOpenMemberMenu ? 'menu' : undefined}
+          data-testid={mentionAuthor ? 'bot-group-author-name-mention' : undefined}
+          aria-label={authorActionLabel}
+          aria-haspopup={menu ? 'menu' : undefined}
           title={thread ? resolvedAuthorName : undefined}
           onMouseDown={keepComposerFocus}
-          onClick={mentionAuthor}
-          onContextMenu={handleAuthorContextMenu}
-          onKeyDown={handleAuthorKeyDown}
+          onClick={mentionAuthor ?? menu?.openAtTrigger}
+          onContextMenu={menu?.onContextMenu}
+          onKeyDown={menu?.onKeyDown}
           className="min-w-0 cursor-pointer truncate rounded-lg text-left text-13 font-medium leading-[1.54] text-[var(--text-primary)] outline-none hover:underline focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
         >
           {resolvedAuthorName}
@@ -876,7 +861,6 @@ function BotGroupTimelineItemImpl(props: BotGroupTimelineItemProps) {
       ) : (
         <span
           title={thread ? resolvedAuthorName : undefined}
-          onContextMenu={handleAuthorContextMenu}
           className="min-w-0 truncate text-13 font-medium leading-5 text-[var(--text-primary)]"
         >
           {resolvedAuthorName}

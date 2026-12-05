@@ -92,7 +92,7 @@ export function GroupMaskMessageAvatar({
   messageId: string;
   attribution?: { self: GroupMaskIdentity; companion: GroupMaskIdentity };
   onMouseDown?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
-  onClick?: () => void;
+  onClick?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   onContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   onKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
   ariaHasPopup?: 'menu';

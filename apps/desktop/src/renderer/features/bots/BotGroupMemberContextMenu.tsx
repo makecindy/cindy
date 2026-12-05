@@ -2,7 +2,7 @@
  * 群聊时间线与话题里右键头像／名字弹出的成员菜单：首项为 `@ 名字`，自己的伙伴提供「打开私聊」，
  * 并提供「复制名称」。一个时间线只挂一个菜单，避免每条消息各自持有浮层实例。
  */
-import { useRef } from 'react';
+import { useRef, type KeyboardEvent, type MouseEvent, type SyntheticEvent } from 'react';
 import { AtSign, Copy, MessageSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -23,6 +23,33 @@ export interface BotGroupMemberContextMenuState {
   x: number;
   y: number;
   origin: HTMLElement | null;
+}
+
+/** A menu-only member can still activate the button with Enter or Space. */
+export function memberContextMenuHandlers(
+  member: BotGroupMemberView | undefined,
+  show: ((member: BotGroupMemberView, x: number, y: number, origin: HTMLElement) => void) | undefined,
+) {
+  if (!member || member.isSelf || !show) return undefined;
+  const openAtTrigger = (event: SyntheticEvent<HTMLElement>) => {
+    const origin = event.currentTarget;
+    const rect = origin.getBoundingClientRect();
+    show(member, rect.left + 10, rect.bottom, origin);
+  };
+  return {
+    openAtTrigger,
+    onContextMenu(event: MouseEvent<HTMLElement>) {
+      event.preventDefault();
+      event.stopPropagation();
+      show(member, event.clientX, event.clientY, event.currentTarget);
+    },
+    onKeyDown(event: KeyboardEvent<HTMLElement>) {
+      if (event.key !== 'ContextMenu' && !(event.key === 'F10' && event.shiftKey)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      openAtTrigger(event);
+    },
+  };
 }
 
 const settingsKey = (name: string) => `bots.groupChat.server.settings.${name}`;
