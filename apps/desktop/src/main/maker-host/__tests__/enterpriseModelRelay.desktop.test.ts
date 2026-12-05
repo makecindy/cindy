@@ -14,6 +14,8 @@ const state = vi.hoisted(() => ({
   providers: [] as Provider[],
   generations: new Map<string, number>(),
   enterpriseApproval: true,
+  pluginEnabled: true,
+  installedInstanceId: 'fixture-plugin',
   organization: 'org-fixture' as string | null,
   beforeWatch: undefined as (() => void) | undefined,
   fetch: vi.fn(),
@@ -28,15 +30,16 @@ vi.mock('../../appSessionState.js', () => ({
 }));
 vi.mock('../../authManager.js', () => ({ onAuthStateChange: () => () => {} }));
 vi.mock('../../cindy-brain/index.js', () => ({
-  findGhostForInstanceId: () => ({
-    enabled: true, dir: '/fixtures/enterprise-plugin', approval: { state: 'approved', revision: '1' },
+  findGhostForInstanceId: (id: string) => id === 'fixture-plugin' ? ({
+    instanceKey: state.installedInstanceId, manifest: { id: 'fixture-plugin' },
+    enabled: state.pluginEnabled, dir: '/fixtures/enterprise-plugin', approval: { state: 'approved', revision: '1' },
     approvedEnterpriseModelRelay: state.enterpriseApproval ? ['droid'] : [],
-  }),
+  }) : null,
   readEnterpriseModelRelayOrganization: () => state.organization,
 }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   getPluginHarnessRegistry: () => ({
-    list: () => [{ key: harnessKey, ghostId: 'fixture-plugin', harnessId: 'droid', name: 'Factory Droid', enterpriseModelRelay: true }],
+    list: () => state.pluginEnabled ? [{ key: harnessKey, ghostId: 'fixture-plugin', harnessId: 'droid', name: 'Factory Droid', enterpriseModelRelay: true }] : [],
     onChange: () => { state.beforeWatch?.(); return () => {}; },
   }),
 }));
@@ -89,12 +92,14 @@ const initial = {
   id: providerId, name: 'Enterprise fixture', connectionRevision: 1,
   models: [selectedModel],
 };
+type ProviderFixture = typeof initial & { imageBinding?: ByokProvider['imageBinding'] };
+
 async function setupAuthority() {
   const runtime = createByokRuntime();
   const owner = { scope: 'fixture-owner', organizationId: 'org-fixture' };
   runtime.setOwner(owner);
   let revision = 0;
-  async function sync(provider: typeof initial & { imageBinding?: ByokProvider['imageBinding'] } = initial, apiKey = 'invalid-fixture-key') {
+  async function sync(provider: ProviderFixture = initial, apiKey = 'invalid-fixture-key') {
     state.fetch.mockResolvedValueOnce({ schemaVersion: 1, organizationId: 'org-fixture', revision: String(++revision), providers: [provider] })
       .mockResolvedValueOnce({ schemaVersion: 1, organizationId: 'org-fixture', credentials: [{
         providerId, connectionRevision: 1, status: 'ready', endpoint: 'https://gateway.fixture.example/v1', apiKey,
@@ -123,6 +128,8 @@ describe('Desktop enterprise relay authority and accounting', () => {
     state.generations.clear();
     state.providers = [];
     state.enterpriseApproval = true;
+    state.pluginEnabled = true;
+    state.installedInstanceId = 'fixture-plugin';
     state.organization = 'org-fixture';
     state.beforeWatch = undefined;
   });
@@ -135,7 +142,7 @@ describe('Desktop enterprise relay authority and accounting', () => {
     { cause: 'an image binding change', next: { ...initial, imageBinding: {
       enabled: true, modelId: 'image', wireModel: 'image', litellmModel: 'byok-fixture/image', supportsEdit: true,
     } } },
-  ])('keeps a running relay for $cause but revokes it on real key rotation', async ({ next }) => {
+  ] satisfies { cause: string; next: ProviderFixture }[])('keeps a running relay for $cause but revokes it on real key rotation', async ({ next }) => {
     const { relay, sync } = await setup();
     const before = state.generations.get(providerId);
     await sync(next);
@@ -149,7 +156,12 @@ describe('Desktop enterprise relay authority and accounting', () => {
   // runtime, relay startup and the queue/send transaction. Revoke one live
   // credential generation after the listener opens; ordinary coordinator
   // fixtures inject the resulting error and cannot see the next preflight.
-  it('retains a revoked input across retries through Desktop relay preflight', async () => {
+  // Also exercise a disabled install whose approved receipt is still present
+  // but no longer appears in the runtime list. Do not open a second listener.
+  it.each([
+    { scenario: 'credentials remain revoked', disabled: false },
+    { scenario: 'the approved plugin is disabled', disabled: true },
+  ])('retains a revoked input across Desktop relay retries when $scenario', async ({ disabled }) => {
     const authority = await setupAuthority();
     const actual = await vi.importActual<typeof import('../enterpriseModelRelay.js')>('../enterpriseModelRelay.js');
     state.opened.mockImplementationOnce(actual.openEnterpriseModelRelay)
@@ -161,6 +173,7 @@ describe('Desktop enterprise relay authority and accounting', () => {
     const sid = 'fixture-task';
     const workingDir = '/fixtures/task';
     const provider = pluginEngineHostRoutedProviderId(harnessKey, providerId);
+    const createOpts = { agentKind: 'acp' as const, workingDir, model: modelId, providerId: provider };
     const send = vi.fn<MakerSendTransactionSession['send']>(async (_message, opts) => {
       await opts?.beforeProviderStart?.();
       await opts?.onAccepted?.();
@@ -181,6 +194,7 @@ describe('Desktop enterprise relay authority and accounting', () => {
       statDirectory: async () => ({ isDirectory: () => true }), readSessionWorkingDirFromDb: async () => workingDir,
       isOrcaMcpHydrated: () => true, buildCreateOptsWithStderr: opts => opts,
       synthesizeOrcaVendorOptionsFromDb: async () => false, readSessionExtraDirsFromDb: async () => [],
+      readWorkingDirectoryRecoveryCreateOpts: async () => createOpts,
       withRehydrateCloseSuppressed: async (_id, fn) => fn(),
       async bootstrapSession(opts) {
         const key = pluginEngineKeyFromProviderId(opts.providerId);
@@ -213,9 +227,9 @@ describe('Desktop enterprise relay authority and accounting', () => {
     });
     const item = {
       clientId: 'original', text: 'original task', persistedContent: 'original task',
-      model: modelId, workingDir, providerId: provider,
+      model: modelId, workingDir, providerId: provider, effort: 'medium', permissionMode: 'default',
       chatMessage: { clientId: 'original', role: 'user' as const, content: 'original task', isStreaming: false },
-      createOpts: { agentKind: 'acp' as const, workingDir, model: modelId, providerId: provider },
+      createOpts,
     };
     const retained = () => {
       const projection = coordinator.getProjection(sid);
@@ -238,6 +252,10 @@ describe('Desktop enterprise relay authority and accounting', () => {
       await attempts[0];
       await flush();
       const first = retained();
+      if (disabled) {
+        await authority.restore();
+        state.pluginEnabled = false;
+      }
       await retry(first);
       await flush();
       expect(attempts).toHaveLength(2);
@@ -248,7 +266,8 @@ describe('Desktop enterprise relay authority and accounting', () => {
       expect(send).not.toHaveBeenCalled();
       expect(state.opened).toHaveBeenCalledOnce(); // persistent revocation never opens a listener
 
-      await authority.restore();
+      if (disabled) state.pluginEnabled = true;
+      else await authority.restore();
       await retry(second);
       await flush();
       expect(attempts).toHaveLength(3);
@@ -278,6 +297,20 @@ describe('Desktop enterprise relay authority and accounting', () => {
     state.enterpriseApproval = false;
     const refused = openDesktopEnterpriseModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task');
     await expect(refused).rejects.toThrow('The selected enterprise model connection is not available.');
+    await expect(refused).rejects.not.toBeInstanceOf(AgentStartupStoppedError);
+    expect(state.opened).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { scenario: 'a disabled replacement lacks enterprise approval', instanceId: 'fixture-plugin', approved: false },
+    { scenario: 'a different instance has the same logical ID and an approval', instanceId: '_ns__other__fixture-plugin', approved: true },
+  ])('keeps an ordinary startup refusal when $scenario', async ({ instanceId, approved }) => {
+    await setupAuthority();
+    state.pluginEnabled = false;
+    state.installedInstanceId = instanceId;
+    state.enterpriseApproval = approved;
+    const refused = openDesktopEnterpriseModelRelay(harnessKey, { providerId, model: modelId }, 'fixture-task');
+    await expect(refused).rejects.toThrow('This plugin engine has not been approved to use enterprise models.');
     await expect(refused).rejects.not.toBeInstanceOf(AgentStartupStoppedError);
     expect(state.opened).not.toHaveBeenCalled();
   });

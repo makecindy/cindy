@@ -337,7 +337,7 @@ it('asks for task engines as their own permission and records only the engines t
   // Unit, plugin security §§3/5: ordinary harness receipts cannot supply enterprise approval.
   const legacyRelayManifest = withNode([{ ...dsh, enterpriseModelRelay: { protocol: 'anthropic-messages' } }]);
   const previouslyInstalled = { ...installed(legacyRelayManifest), approvedHarnesses: ['dsh'] };
-  const relayPrompt = userPrompt(true);
+  const relayPrompt = vi.fn<GhostInstallConsentPrompt>(async () => true);
   const relayPolicy = { mode: 'prompt' as const, initiator: 'user' as const, origin: 'forge' as const, prompt: relayPrompt };
   const relayDecision = await obtainGhostInstallConsent(relayPolicy, previouslyInstalled, legacyRelayManifest, reviewedDigest);
   expect(relayPrompt.mock.calls[0][0].facts).toMatchObject({

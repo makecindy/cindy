@@ -312,14 +312,14 @@ it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process cras
     const expired = scenario === 'idle expiry';
     const { promise: upstreamAborted, resolve: markAborted } = Promise.withResolvers<void>();
     const send = vi.fn<Ports['outboundFetch']>().mockImplementation(async (_url, init) => {
-      init.signal!.addEventListener('abort', markAborted, { once: true });
+      init.signal!.addEventListener('abort', () => markAborted(), { once: true });
       return new Response(new ReadableStream({
         start(controller) { controller.enqueue(new TextEncoder().encode(': ping\n\n')); },
       }), { headers: { 'content-type': 'text/event-stream' } });
     });
     const { open, state } = fixture(send);
     const proxy = await open();
-    const logger = { child: () => logger, debug() {}, info() {}, warn() {}, error() {} } as Logger;
+    const logger: Logger = { child: () => logger, trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {} };
     const child = new EventEmitter();
     const stdout = new PassThrough();
     const stderr = new PassThrough();
@@ -336,7 +336,13 @@ it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process cras
           } else if (request.id != null) {
             const result = request.method === 'initialize'
               ? { protocolVersion: 1, agentCapabilities: {}, authMethods: [] }
-              : { sessionId: 'native-fixture-session' };
+              : {
+                  sessionId: 'native-fixture-session',
+                  configOptions: [{
+                    id: 'model', name: 'Model', category: 'model', type: 'select',
+                    currentValue: model, options: [{ value: model, name: 'Fixture model' }],
+                  }],
+                };
             reply({ id: request.id, result });
           }
         });
@@ -356,7 +362,7 @@ it.each(['streaming revocation', 'idle revocation', 'idle expiry', 'process cras
     let restoreClock: (() => void) | undefined;
     try {
       const handle = await agent.startSession({
-        sessionId: 'fixture-task', workingDir: process.cwd(), providerId: 'acp-plugin:org__fixture:engine@byok-fixture',
+        sessionId: 'fixture-task', workingDir: process.cwd(), model, providerId: 'acp-plugin:org__fixture:engine@byok-fixture',
       });
       const events: AgentEvent[] = [];
       const drained = (async () => { for await (const event of handle.events()) events.push(event); })();

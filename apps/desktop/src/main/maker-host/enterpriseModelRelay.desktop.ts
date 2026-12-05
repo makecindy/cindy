@@ -1,12 +1,14 @@
 import { isByokProviderId, isModelDisabled, isProviderDisabled } from '@cindy/model-providers';
 
 import { pluginEngineHostRoutedProviderId } from '../../shared/pluginEngines.js';
+import { installedGhostStoragePart } from '../../shared/pluginIdentity.js';
 import { activeOwnerScopeKey, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
 import { onAuthStateChange } from '../authManager.js';
 import { findGhostForInstanceId, readEnterpriseModelRelayOrganization } from '../cindy-brain/index.js';
 import { getPluginHarnessRegistry } from '../cindy-brain/pluginHarnesses.js';
 import { captureDataOwnerBroadcastScope } from '../device-link/broadcast-tap.js';
 import { readByokCredential, readByokInferenceBase, readByokRelayAuthority, readReadyByokOrganization } from '../model-access/byokCredentials.js';
+import { parsePluginEngineProviderId } from '../plugin-engine-accounts/ids.js';
 import { recordModelTurnUsage, rebroadcastTodaySpend } from '../usageBroadcaster.js';
 import { companyExecutionReporting, companyModelTokens, startCompanyUsage } from '../usage/companyTokenFacts.js';
 import { turnUsageAdmission } from '../usage/turnUsageAdmission.js';
@@ -29,9 +31,13 @@ export async function openDesktopEnterpriseModelRelay(
   const registry = getPluginHarnessRegistry();
   const harness = registry.list().find(item => item.key === harnessKey);
   const ghost = harness && findGhostForInstanceId(harness.ghostId);
-  // Only this engine's prior enterprise approval can distinguish revocation
-  // from a first-time refusal. It is evidence for classification, not access.
-  const hadApproval = harness && ghost?.approvedEnterpriseModelRelay?.includes(harness.harnessId) === true;
+  // A disabled plugin disappears from the registry, but its current owner's
+  // install receipt remains. Match the exact instance (not a logical ID alias).
+  // This read is only for error classification; it cannot authorize a relay.
+  const ref = harness ?? parsePluginEngineProviderId(`acp-plugin:${harnessKey}`);
+  const priorInstall = harness ? ghost : ref && findGhostForInstanceId(ref.ghostId);
+  const hadApproval = !!ref && !!priorInstall && installedGhostStoragePart(priorInstall) === ref.ghostId
+    && priorInstall.approvedEnterpriseModelRelay?.includes(ref.harnessId) === true;
   const denied = (message: string) => hadApproval ? enterpriseModelRelayRevokedStartupError() : new Error(message);
   if (isAppSessionBoundaryPending()) throw denied(localTaskRequired);
   const organization = harness?.enterpriseModelRelay && ghost && readEnterpriseModelRelayOrganization(harness.ghostId);
