@@ -193,4 +193,19 @@ describe('senderMessageAnchor', () => {
       readSessionSenderMessageAnchor(db, 's-cleared', { candidateClientIds: ['u-old', 'u-rewound'] }),
     ).resolves.toBe('u-live');
   });
+
+  it('anchors a captured retry only to a visible message from the same turn', async () => {
+    insertSession('worker');
+    insertMessage({ sessionId: 'worker', clientId: 'original', role: 'user', content: 'Run tests', rewindAt: 2_000 });
+    insertMessage({ sessionId: 'worker', clientId: 'retry', role: 'user', content: 'Run tests' });
+    insertMessage({ sessionId: 'worker', clientId: 'next-turn', role: 'user', content: 'Different assignment' });
+    setSessionSenderAnchorCandidateReader(() => ['next-turn']);
+
+    await expect(readSessionSenderMessageAnchor(db, 'worker', {
+      candidateClientIds: ['original', 'retry'], capturedTurnOnly: true,
+    })).resolves.toBe('retry');
+    await expect(readSessionSenderMessageAnchor(db, 'worker', {
+      candidateClientIds: ['original'], capturedTurnOnly: true,
+    })).resolves.toBeUndefined();
+  });
 });

@@ -61,6 +61,9 @@ function setup(deliverReport?: OrcaRemoteWorkerBridgeDeps['deliverReport']) {
   const captureSettlement = vi.fn((_proxy: string, _inputs: readonly string[]) => settled);
   const activeInputIds = ['input-a'];
   const getActiveInputClientIds = vi.fn(() => activeInputIds);
+  const visibleInputIds = new Set(['input-a']);
+  const resolveReportSenderMessageClientId = vi.fn(async (_sessionId: string, ids: readonly string[]) =>
+    ids.find(id => visibleInputIds.has(id)));
   const getAcceptedInputProvenance = vi.fn<() => { originKind?: string } | null>(() => ({ originKind: 'orca' }));
   const provider = createOrcaWorkerBridgeMcpProvider({
     getMaker: () => ({ getSession: () => leadSession }) as unknown as Maker,
@@ -108,6 +111,7 @@ function setup(deliverReport?: OrcaRemoteWorkerBridgeDeps['deliverReport']) {
     remoteInvoke,
     getActiveInputClientIds,
     getAcceptedInputProvenance,
+    resolveReportSenderMessageClientId,
     listWorkers: vi.fn(),
     activeTeamId: vi.fn(),
     invokeTool: vi.fn(),
@@ -144,6 +148,7 @@ function setup(deliverReport?: OrcaRemoteWorkerBridgeDeps['deliverReport']) {
     settled,
     captureSettlement,
     activeInputIds,
+    visibleInputIds,
     getActiveInputClientIds,
     getAcceptedInputProvenance,
     remoteInvoke,
@@ -177,6 +182,18 @@ describe('cross-device Worker bridge', () => {
       senderMessageClientId: 'input-a',
     }));
     expect(s.captureSettlement).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('settles both retry inputs but only anchors a visible execution row (%s)', async (visibleRetry) => {
+    const s = setup();
+    s.activeInputIds.splice(0, 1, 'visible-retry', 'rewound-original');
+    if (visibleRetry) s.visibleInputIds.add('visible-retry');
+
+    const result = await s.executionProvider.invokeTool(s.ctx, 'send_to_lead', s.request.args);
+
+    expect(result.isError).toBe(false);
+    expect(s.dispatch.mock.calls[0][0].senderMessageClientId).toBe(visibleRetry ? 'visible-retry' : undefined);
+    expect(s.captureSettlement).toHaveBeenCalledWith('proxy-1', ['visible-retry', 'rewound-original']);
   });
   // PR #6659 discussion_r4336139384: a persisted remote link does not authorize
   // execution-device user turns. Existing tests checked root Agent identity only.

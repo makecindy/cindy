@@ -21,6 +21,11 @@
 
 ## 云端 Cindy 作为运行设备
 
+主动回报的 `…:bridge` 请求可选携带 `senderMessageClientId`：执行设备仅从发出该回报的输入中选择
+仍可见的消息，Lead 用它做来源定位；`reportedInputClientIds` 仍只用于回报结算，不作定位兜底。
+旧 Lead 忽略新字段，新 Lead 收到旧请求或无效锚点时仍投递回报，仅打开来源任务。自动回报只从
+既有历史读取里对上且可见的输入行取锚点。不新增通道、网络往返或 relay 帧，两端可任意顺序升级。
+
 桌面 Lead 使用现有版本 1 的 `caps`、`models`、`open`、`archive` 和 `release`。
 云端沿用同账号 Device Link 授权，来源电脑取传输层盖章的设备号。任务与来源标记同一次写入。
 打开或更新的回执写后失联时以原任务 ID 核对。明确返回 `DELIVERY_UNKNOWN` 时，Lead 保留创建收据，

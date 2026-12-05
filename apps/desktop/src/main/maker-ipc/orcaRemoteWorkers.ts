@@ -774,7 +774,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
       sendAutoBridgeToLead: (lead, message, workerId, report, reportClientId, sourceMessageClientId) => report
         ? runtime.runReportDelivery(report.proxySessionId, report.inputClientIds,
           async (clientId, onRejected) => {
-            const remoteAnchor = report.inputClientIds.at(-1);
+            const remoteAnchor = report.senderMessageClientId;
             const result = remoteAnchor
               ? await base.sendAutoBridgeToLead(lead, message, workerId, undefined, clientId, remoteAnchor)
               : await base.sendAutoBridgeToLead(lead, message, workerId, undefined, clientId);

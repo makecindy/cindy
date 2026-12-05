@@ -26,6 +26,7 @@ import type {
   AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
 import type { HistoryCursor, HistoryMessage, HistoryPage } from '../localDb/chatHistoryReader.js';
+import { isVisibleSenderAnchorRow } from './senderMessageAnchor.js';
 
 export interface RemoteWorkerRef {
   workerId: string;
@@ -51,6 +52,7 @@ export interface RemoteWorkerReportContext {
   proxySessionId: string;
   inputClientIds: string[];
   messageId?: string;
+  senderMessageClientId?: string;
 }
 type ReportDelivery = NonNullable<OrcaRemotePendingReport['delivery']>;
 type SettleReport = (commit: (markWorkerDone: boolean) => Promise<boolean>) => Promise<void>;
@@ -430,6 +432,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     text: string;
     terminalError: boolean;
     complete: boolean;
+    senderMessageClientId?: string;
   }> {
     const inputs = new Set(clientIds);
     for (let pageIndex = 0; pageIndex < REPORT_HISTORY_MAX_PAGES; pageIndex += 1) {
@@ -467,6 +470,9 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
               text: scan.reply?.text ?? '',
               terminalError: !scan.newerInput && scan.terminalError,
               complete: true,
+              ...(isVisibleSenderAnchorRow({ ...item, clientId: item.clientId, content: textOf(item.content) })
+                ? { senderMessageClientId: item.clientId }
+                : {}),
             };
           }
           // 倒序先遇到的非 Lead 输入及其回复属于插话，不能用来收尾派活。
@@ -489,6 +495,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     messageId: string | null,
     awaiting: AwaitingReport,
     inputClientIds: string[],
+    senderMessageClientId?: string,
   ) {
     if (!current(state) || state.awaiting !== awaiting) return;
     state.inTurn = false;
@@ -496,6 +503,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     if (!(await awaiting.terminalHandler!(turn, {
       proxySessionId: state.ref.proxySessionId, inputClientIds: [...inputClientIds],
       ...(messageId ? { messageId } : {}),
+      ...(senderMessageClientId ? { senderMessageClientId } : {}),
     })) || !current(state) || state.awaiting !== awaiting) return;
     await persist(state, awaiting, messageId ?? undefined);
     deps.onWorkerStateChanged(state.ref.leadSessionId);
@@ -595,6 +603,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
         last.id,
         awaiting,
         clientIds,
+        last.senderMessageClientId,
       );
       return;
     }

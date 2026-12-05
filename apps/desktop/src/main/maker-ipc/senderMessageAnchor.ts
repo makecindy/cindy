@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNull } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, isNull, type SQL } from 'drizzle-orm';
 
 import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
@@ -148,6 +148,7 @@ export async function readSessionSenderMessageAnchor(
     explicitClientId?: string | null;
     /** Local candidates validated against DB visibility; falls back to registered live-turn reader when omitted. */
     candidateClientIds?: ReadonlyArray<string | null | undefined>;
+    capturedTurnOnly?: boolean;
   },
 ): Promise<string | undefined> {
   const explicit = sanitizeSourceMessageClientId(options?.explicitClientId);
@@ -162,6 +163,25 @@ export async function readSessionSenderMessageAnchor(
     if (!sessionRow) return undefined;
     const clearedAtMs = sessionRow.clearedAt ?? null;
     const visibleConds = clearedAtMs === null ? [] : [gt(messages.createdAt, clearedAtMs)];
+    const selectVisibleRows = (condition: SQL) => db
+      .select({
+        clientId: messages.clientId,
+        role: messages.role,
+        content: messages.content,
+        agentMeta: messages.agentMeta,
+      })
+      .from(messages)
+      .where(and(eq(messages.sessionId, sessionId), isNull(messages.rewindAt), ...visibleConds, condition));
+    if (options?.capturedTurnOnly) {
+      const candidateIds = [...new Set(options.candidateClientIds?.flatMap((value) => {
+        const clientId = sanitizeSourceMessageClientId(value);
+        return clientId ? [clientId] : [];
+      }))];
+      if (!candidateIds.length) return undefined;
+      const rows = await selectVisibleRows(inArray(messages.clientId, candidateIds));
+      const visibleIds = new Set(rows.filter(isVisibleSenderAnchorRow).map((row) => row.clientId));
+      return candidateIds.find((id) => visibleIds.has(id));
+    }
     const liveCandidates = registeredCandidateReader?.(sessionId) ?? [];
     const candidateClientIds = options?.candidateClientIds
       ? [...options.candidateClientIds, ...liveCandidates]
@@ -169,42 +189,11 @@ export async function readSessionSenderMessageAnchor(
     return await resolveSenderMessageAnchor({
       candidateClientIds,
       readMessageByClientId: async (clientId) => {
-        const [row] = await db
-          .select({
-            clientId: messages.clientId,
-            role: messages.role,
-            content: messages.content,
-            agentMeta: messages.agentMeta,
-          })
-          .from(messages)
-          .where(
-            and(
-              eq(messages.sessionId, sessionId),
-              eq(messages.clientId, clientId),
-              isNull(messages.rewindAt),
-              ...visibleConds,
-            ),
-          )
-          .limit(1);
+        const [row] = await selectVisibleRows(eq(messages.clientId, clientId)).limit(1);
         return row ?? null;
       },
       readRecentMessages: async () =>
-        db
-          .select({
-            clientId: messages.clientId,
-            role: messages.role,
-            content: messages.content,
-            agentMeta: messages.agentMeta,
-          })
-          .from(messages)
-          .where(
-            and(
-              eq(messages.sessionId, sessionId),
-              inArray(messages.role, ['user', 'assistant']),
-              isNull(messages.rewindAt),
-              ...visibleConds,
-            ),
-          )
+        selectVisibleRows(inArray(messages.role, ['user', 'assistant']))
           .orderBy(desc(messages.createdAt), desc(messageRowid))
           .limit(RECENT_ANCHOR_SCAN_LIMIT),
     });

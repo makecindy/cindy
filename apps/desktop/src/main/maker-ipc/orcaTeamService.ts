@@ -20,6 +20,7 @@ import {
   type SessionQueueHoldGate,
 } from './sessionQueueControl.js';
 import type { OrcaSteerFallbackReason } from './orcaInterAgentDispatcher.js';
+import type { RemoteWorkerReportContext } from './orcaRemoteWorkerRuntime.js';
 
 /**
  * OrcaTeamService 只接管已存在 worker 的派活、释放、归档与 auto-bridge。
@@ -344,7 +345,7 @@ export interface WorkerTerminalTurnParams {
   capture?: WorkerTerminalTurnCapture;
   /** Visible message clientId of the ending Worker turn, used as the auto-bridge source jump anchor. */
   sourceMessageClientId?: string;
-  remoteReport?: { proxySessionId: string; inputClientIds: string[]; messageId?: string };
+  remoteReport?: RemoteWorkerReportContext;
 }
 
 /** INPUT_STOP / ABORT_SESSION 记录的手动中断快照，用来让 terminal handler 静默收尾。 */
