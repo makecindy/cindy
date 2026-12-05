@@ -21706,6 +21706,7 @@
       "runDeleted": "Exécution supprimée",
       "restarted": "Redémarrée",
       "runFailed": "Échec de l'exécution : {{error}}",
+      "runOutcomeUnknown": "Résultat de l'exécution inconnu — consultez l'historique.",
       "actionFailed": "Échec de l'action : {{error}}",
       "renameFailed": "Échec du renommage : {{error}}",
       "deleteFailed": "Échec de la suppression : {{error}}",
