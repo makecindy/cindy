@@ -5,7 +5,6 @@ import { ORCA_AUTO_BRIDGE_FAILURE_MARKER } from '@cindy/maker-shared/message-sen
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import type { OrcaStructuredWorkerReport } from '@cindy/orca-workflow';
 import { createHostSendFailure } from '../maker-host/send-outcome.js';
-import type { OrcaHostNoticeKind } from '../../shared/orcaHostNotice.js';
 import type {
   CollabDispatchFailureOutcome,
   CollabDispatchQueuedOutcome,
@@ -578,7 +577,6 @@ export interface OrcaTeamServiceDeps {
     workerId: string,
     report?: WorkerTerminalTurnParams['remoteReport'],
     reportClientId?: string,
-    hostNotice?: OrcaHostNoticeKind,
   ): Promise<{ accepted: boolean; reportRejected?: true; deliveryUnknown?: true }>;
   /** 补派一轮仍无凭据时的升级：落一张会话内纠正卡（不进模型）+ 红点 + 既有通知通道。 */
   /** 能力开关，缺省开启；关闭后完全不判定也不修改结果。 */
@@ -2946,7 +2944,6 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         '',
         undefined,
         undefined,
-        'dispatch-claim',
       )
       .catch(() => ({ accepted: false }));
     deps.log.info('orca turn gate reminder', {

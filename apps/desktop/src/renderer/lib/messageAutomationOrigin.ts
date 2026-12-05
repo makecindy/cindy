@@ -1,4 +1,3 @@
-import type { OrcaHostNoticeKind } from '../../shared/orcaHostNotice';
 import type {
   MessageAutomationOrigin,
   MessageSchedulerOrigin,
@@ -28,15 +27,13 @@ export function toMessageAutomationOrigin(origin: unknown): MessageAutomationOri
   const senderSessionId = readNonEmptyString(value.senderSessionId);
   if (value.kind === 'orca') {
     const orcaSenderLabel = readNonEmptyString(value.senderLabel);
-    const orcaHostNotice = readNonEmptyString(value.hostNotice) as OrcaHostNoticeKind | undefined;
     const orcaAutoBridge = value.autoBridge === true;
-    if (!senderSessionId && !orcaSenderLabel && !orcaHostNotice && !orcaAutoBridge) return undefined;
+    if (!senderSessionId && !orcaSenderLabel && !orcaAutoBridge) return undefined;
     return {
       kind: 'session',
       orca: true,
       ...(senderSessionId ? { senderSessionId } : {}),
       ...(orcaSenderLabel ? { orcaSenderLabel } : {}),
-      ...(orcaHostNotice ? { orcaHostNotice } : {}),
       ...(orcaAutoBridge ? { orcaAutoBridge: true } : {}),
     };
   }

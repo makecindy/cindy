@@ -18665,8 +18665,6 @@
       "orcaFromWorker": "Message du Worker",
       "orcaFromWorkerBatch": "Rapport système : {{count}} résultats de Worker",
       "orcaFromWorkerNamed": "Message du Worker « {{role}} »",
-      "orcaFromHost": "Message de l’hôte (Orca host)",
-      "orcaHostNoticeDispatchClaim": "Cette réponse cite un résultat d'envoi que le protocole ne renvoie jamais ; le Lead a été prié de le corriger.",
       "agentSender": {
         "lead": "Lead",
         "worker": "Worker",

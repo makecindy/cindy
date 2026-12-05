@@ -20099,12 +20099,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       workerId,
       _report,
       reportClientId,
-      hostNotice,
     ) => {
       const result = await dispatchInterAgentMessage({
         targetSessionId: leadSessionId,
         ...(reportClientId ? { reportClientId } : {}),
-        ...(hostNotice ? { hostNotice } : {}),
         rawContent: message,
         source: 'worker',
         senderLabel: workerId ? 'Worker' : 'Orca host',

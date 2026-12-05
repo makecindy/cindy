@@ -18410,8 +18410,6 @@
       "orcaFromWorker": "Worker 之訊",
       "orcaFromWorkerBatch": "系統所報 Worker 結果凡 {{count}}",
       "orcaFromWorkerNamed": "Worker「{{role}}」之訊",
-      "orcaFromHost": "宿主（Orca host）來訊",
-      "orcaHostNoticeDispatchClaim": "此覆引一派發值，協議不返之，已請 Lead 正之。",
       "agentSender": {
         "lead": "Lead",
         "worker": "Worker",

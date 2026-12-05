@@ -82,8 +82,6 @@ import { assertHostOrcaRouteSupported, assertHostTaskExecutionSupported } from '
 import { getNewMakerWorktreeBranchPreference } from './worktree-branch-preferences.js';
 import type { createHostRuntimeSelection } from './runtime-selection.js';
 import type { createHostModelGroups } from './model-groups.js';
-import type { UtilityTextResult } from '../../../desktop/src/shared/utilityTextResult.js';
-import { setDispatchJudgeModel } from '../../../desktop/src/main/maker-ipc/orcaTurnGate.js';
 
 const log = createLogger('host-orca');
 type InputQueue = ReturnType<typeof createInputQueue>;
@@ -106,18 +104,12 @@ interface HostOrcaPorts {
   remoteInvoke(deviceId: string, channel: string, args: unknown[], assertRequestCurrent?: () => void): Promise<InvokeResultPayload>;
   listDevices(): Promise<{ devices: import('../../../desktop/src/shared/deviceLinkIpc.js').DeviceLinkDeviceView[] }>;
   hasConfirmationChannel(sessionId: string): boolean;
-  /** L1 派发判定的辅助模型端口：Host 用自己的 autoReview one-shot。缺席时判定按不可用放行。 */
-  requestUtilityText?(prompt: string, opts: { signal: AbortSignal }): Promise<UtilityTextResult>;
   confirmationTimeoutMs?: number;
   t(key: string): string;
   publish(event: Record<string, unknown>): void;
 }
 
 export function createHostOrca(ports: HostOrcaPorts) {
-  const requestUtilityText = ports.requestUtilityText;
-  setDispatchJudgeModel(requestUtilityText
-    ? ({ prompt, signal }) => requestUtilityText(prompt, { signal })
-    : null);
   const owner = getCurrentDbClientSnapshot();
   const controllerAuthority = new AsyncLocalStorage<() => void>();
   const agentPreferenceChange = new AsyncLocalStorage<{ confirmedUpgrade: boolean }>();
@@ -506,7 +498,6 @@ export function createHostOrca(ports: HostOrcaPorts) {
     },
     markWorkerIdleIfStatus: store.markWorkerIdleIfStatus,
     restoreWorkerDoneIfIdle: store.restoreWorkerDoneIfIdle,
-    setWorkerLatestReport: store.setWorkerLatestReport,
     closeWorkerSession: closeWorker,
     closeWorkerSessionIfIdle: async (id, lockHeld) =>
       (!lockHeld && hasSessionRouteLock(id)) ? false : await (maker().getSession(id)?.closeIfIdle() ?? true),

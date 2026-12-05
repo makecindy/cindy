@@ -18476,8 +18476,6 @@
       "orcaFromWorker": "Nachricht vom Worker",
       "orcaFromWorkerBatch": "Systemrückmeldung: {{count}} Worker-Ergebnisse",
       "orcaFromWorkerNamed": "Nachricht vom Worker „{{role}}“",
-      "orcaFromHost": "Nachricht von Cindy (Orca host)",
-      "orcaHostNoticeDispatchClaim": "Diese Antwort nennt ein Übergabe-Ergebnis, das das Protokoll nie zurückgibt; der Lead wurde um Korrektur gebeten.",
       "agentSender": {
         "lead": "Lead",
         "worker": "Worker",
