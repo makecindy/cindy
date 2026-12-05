@@ -115,7 +115,6 @@ import { PluginEngineIcon } from '@/components/icons/PluginEngineIcon';
 import {
   isPluginEngineEffort,
   pluginEngineHostProviderIdFromProviderId,
-  pluginEngineKeyFromProviderId,
 } from '../../../shared/pluginEngines';
 import {
   PluginEngineSessionPanel,
@@ -128,7 +127,7 @@ import {
 import {
   pluginEngineModelRows,
   PLUGIN_ENGINE_DEFAULT_MODEL,
-  isSamePluginEngineChoice,
+  findPluginEngineForDisplay,
   pluginEngineModelName,
   resolvePluginEngineEffort,
   type PluginEngineChoice,
@@ -5672,12 +5671,7 @@ export function ModelSelector({
         // 存下的是用户建的路由(设置项、草稿)：它此刻解析到插件引擎也只是预览，按钮写路由名，不写引擎里的模型。
         const active = shownModelGroupRow ? null : pluginEngines?.active;
         if (!active) return null;
-        const hostProviderId = pluginEngineHostProviderIdFromProviderId(active.providerId);
-        const engine = hostProviderId
-          ? pluginEngines?.engines.find((item) =>
-              item.key === pluginEngineKeyFromProviderId(active.providerId)
-              && (item.deviceId ?? null) === (active.deviceId ?? null))
-          : pluginEngines?.engines.find((item) => isSamePluginEngineChoice(item, active));
+        const engine = findPluginEngineForDisplay(pluginEngines?.engines, active);
         return {
           name: activeSourceRouteName
             ?? (engine
