@@ -317,6 +317,7 @@ test('cancelling a browse request stops dispatching Git children', { timeout: 20
   const shimDir = path.join(root, 'shim');
   fs.mkdirSync(shimDir);
   const logFile = path.join(root, 'git-calls.log');
+  const probeStarted = logFile + '.started';
   // A cross-platform fake Git: a Node script (shebang uses process.execPath, plus a .cmd shim on
   // Windows) that records each dispatch and stalls on the first repository read.
   const fakeGitScript = [
@@ -325,6 +326,7 @@ test('cancelling a browse request stops dispatching Git children', { timeout: 20
     'const args = process.argv.slice(2);',
     'fs.appendFileSync(process.env.GIT_CALL_LOG, args.join(" ") + "\\n");',
     'if (args.join(" ").includes("--git-common-dir") || args.join(" ").includes("check-ref-format")) {',
+    "  fs.writeFileSync(process.env.GIT_CALL_LOG + '.started', '');",
     '  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5000);',
     '}',
     'const result = spawnSync(process.env.GIT_REAL_BINARY, args, { stdio: "inherit" });',
@@ -338,21 +340,18 @@ test('cancelling a browse request stops dispatching Git children', { timeout: 20
       '@"' + process.execPath + '" "' + fakeGit + '" %*\r\n');
   }
   const originalPath = process.env.PATH;
+  const controller = new AbortController();
+  const watcher = fs.watch(root);
   process.env.GIT_CALL_LOG = logFile;
   process.env.GIT_REAL_BINARY = realGit;
   process.env.PATH = shimDir + path.delimiter + (originalPath ?? '');
   try {
-    const controller = new AbortController();
+    const probeSignal = AbortSignal.any([controller.signal, AbortSignal.timeout(8_000)]);
+    const waitForProbe = async () => {
+      while (!fs.existsSync(probeStarted)) await once(watcher, 'change', { signal: probeSignal });
+    };
     const pending = harness.invoke('worktree:branch-sync-status', [{ baseRepo: repo, branch: 'main' }], controller.signal);
-    if (!fs.existsSync(logFile)) {
-      await new Promise(resolve => {
-        const watcher = fs.watch(root, (_event, name) => {
-          if (name !== 'git-calls.log') return;
-          watcher.close();
-          resolve();
-        });
-      });
-    }
+    await Promise.race([waitForProbe(), pending.then(() => assert.fail('Git probe did not stall'))]);
     controller.abort(new Error('cancelled by the window'));
     await assert.rejects(pending);
     const callsAtCancel = fs.readFileSync(logFile, 'utf8').trim().split('\n');
@@ -366,6 +365,8 @@ test('cancelling a browse request stops dispatching Git children', { timeout: 20
     assert.match(callsAtCancel[0], /--git-common-dir|check-ref-format/);
     assert.deepEqual(callsAfter, callsAtCancel, 'no Git child is dispatched after cancellation');
   } finally {
+    controller.abort();
+    watcher.close();
     if (originalPath === undefined) delete process.env.PATH; else process.env.PATH = originalPath;
     delete process.env.GIT_CALL_LOG;
     delete process.env.GIT_REAL_BINARY;
