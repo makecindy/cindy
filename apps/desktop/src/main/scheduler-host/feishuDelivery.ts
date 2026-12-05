@@ -195,6 +195,8 @@ export async function beginScheduledFeishuDelivery(schedule: Schedule, runId: st
     } else if (!approved && !report.text && !report.card) report.text = 'CONFIRM';
     if (!report.text && !report.card) return;
     await saveRunDelivery(runId, report, owner);
+    // The runner retains its own execution error. An acknowledged text fallback adds no delivery error.
+    if (report.text === 'sent' && (report.card === 'CARD_SCHEDULE_UNSUPPORTED' || report.card === 'UNSUPPORTED')) return;
     if (approved && Object.values(report).some(code => code !== 'sent')) return deliverySummary(report);
   } };
 }

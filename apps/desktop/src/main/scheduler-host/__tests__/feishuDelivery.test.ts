@@ -12,7 +12,7 @@ import type { FeishuIM } from '@cindy/im';
 import type { FeishuToolTransport } from '../../im/shared/channelToolScope';
 import { attachPersonalCards, runFeishuCard } from '../../im/feishu/personalCards';
 import { authorizeSavedSchedule, beginScheduledFeishuDelivery, confirmFeishuDelivery, feishuDeliveryPreview } from '../feishuDelivery';
-import { readRunDeliveries } from '../feishuDeliveryStore';
+import { deliverySummary, readRunDeliveries } from '../feishuDeliveryStore';
 
 // Unit: the bound runner and the model's real card entry share the same persistent grant.
 // A legacy plan or one intervening rebind must never put a single message on the wire.
@@ -86,8 +86,10 @@ it('requires confirmation for an old plan, including after detach and rebind to 
   expect(await feishuDeliveryPreview(schedule)).toMatchObject({ state: 'confirm' });
 });
 
+// Unit, #15755: exercise the real card and run completion entries. An unsupported card
+// with acknowledged text used to fail the run; permission and uncertain outcomes still must.
 it.each([
-  ['CARD_SCHEDULE_UNSUPPORTED', '不支持定时任务'], ['OUTCOME_UNKNOWN', '送达状态未知'],
+  ['CARD_SCHEDULE_UNSUPPORTED', '不支持定时任务'], ['UNSUPPORTED', '不支持定时任务'], ['OUTCOME_UNKNOWN', '送达状态未知'],
   ['CARD_SEND_UNKNOWN', '送达状态未知'], ['INVALID_ARGS', '参数'], ['BINDING_MISMATCH', '绑定已变更'],
   ['BOUND_SCOPE_UNAVAILABLE', '对话已不可用'], ['NOT_CHAT_MEMBER', '查询群成员'], ['RATE_LIMITED', '太频繁'],
   ['IDEMPOTENCY_CONFLICT', '内容发生变化'], ['CARD_UNAVAILABLE', '无法发送'],
@@ -103,8 +105,11 @@ it.each([
       await expect(runFeishuCard({ ...card, operationId: 'another' }, host)).rejects.toThrow('CARD_DELIVERY_UNKNOWN');
     }
     const error = await current.finish('文字说明');
-    expect(error).toContain('文字已送达飞书');
-    expect(error).toContain(reason);
+    const summary = deliverySummary(readRunDeliveries()(runId)!);
+    expect(summary).toContain('文字已送达飞书');
+    expect(summary).toContain(reason);
+    if (code === 'CARD_SCHEDULE_UNSUPPORTED' || code === 'UNSUPPORTED') expect(error).toBeUndefined();
+    else expect(error).toBe(summary);
     expect(send).toHaveBeenCalledTimes(1);
     expect(apply).toHaveBeenCalledTimes(1);
   } finally { current.release(); }
