@@ -121,6 +121,7 @@ const LOCKED_FINGERPRINTS: Record<string, string> = {
   'maker:session-runtime-fallback:get': '5d6d963faf33b1aa',
   'maker:session-runtime-fallback:reset': 'fb53e85fe7df2f3b',
   'maker:session-runtime-fallback:set': 'd3b1fccf233795fa',
+  'maker:session:turn-active': 'd77203a0d1cb0183',
   'maker:set-context-window-budget': 'cd012c3c7c83316e',
   'maker:side-chat:list:v1': '6190d57f7d39b3a1',
   'maker:silent-encrypted-retry:get': '5f92ec46a6a2d3e5',
