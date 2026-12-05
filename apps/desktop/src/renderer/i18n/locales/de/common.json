@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "Tarifkontingent"
+      "allowance": "Tarifkontingent",
+      "resetsAt": "Zurücksetzung {{at}}",
+      "expiresAt": "Läuft ab am {{at}}",
+      "expiresIn": "Läuft in {{time}} ab"
     },
     "bailian": {
       "dashboard": "Bailian-Kontingent öffnen",
@@ -1704,6 +1707,7 @@
       "lastsDays": "Noch ~{{n}} T",
       "lastsDaysShort": "{{n}} T",
       "resetsIn": "Zurücksetzung in {{duration}}",
+      "expiresAt": "Verfällt am {{date}}",
       "credits": "Credits"
     },
     "a11y": {

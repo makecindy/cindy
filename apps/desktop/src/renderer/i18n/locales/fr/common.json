@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "Quota du forfait"
+      "allowance": "Quota du forfait",
+      "resetsAt": "Réinitialisation le {{at}}",
+      "expiresAt": "Expire le {{at}}",
+      "expiresIn": "Expire dans {{time}}"
     },
     "bailian": {
       "dashboard": "Ouvrir le tableau de bord Bailian",
@@ -1736,6 +1739,7 @@
       "lastsDays": "~{{n}} j restants",
       "lastsDaysShort": "{{n}} j",
       "resetsIn": "Réinitialisation dans {{duration}}",
+      "expiresAt": "Expire le {{date}}",
       "credits": "crédits"
     },
     "a11y": {
