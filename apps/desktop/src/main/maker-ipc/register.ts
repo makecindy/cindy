@@ -1187,7 +1187,7 @@ import { dbToMakerAgentKind, dbToMakerEngineKind, makerToDbAgentKind, makerToDbE
 import { normalizeSessionContextWindowBoundsRoute } from '../../shared/sessionContextWindowBounds.js';
 import { readWorkflowProgressForSession } from '../workflow-progress/reader.js';
 import { readSessionBackgroundTaskOutputTail } from '../background-task-output/reader.js';
-import { AgentInputCoordinator, markManualSchedulerContinuation, SESSION_REWIND_INPUT_LOCK_ID } from './agent-input-coordinator.desktop.js';
+import { AgentInputCoordinator, type DirectInputRecoveryReceipt, markManualSchedulerContinuation, SESSION_REWIND_INPUT_LOCK_ID } from './agent-input-coordinator.desktop.js';
 import { applyQueueHold } from './queueHoldHandler.js';
 import { createAutomaticContinueEligibility, createScheduledQuotaDispatchGuard, isQuotaScheduleCurrent, isActiveCompanionFailoverSession } from './automaticContinueEligibility.js';
 import { bindSilentStopContinuationGeneration } from './silentStopContinuationBinding.js';
@@ -14766,7 +14766,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       });
       // A retried host wake keeps its route, like a queued one (coordinator retry boundary).
       if (recoveryItem) stampHostWakeInput(session.id, recoveryItem);
-      let revokeRecovery: (() => void) | undefined;
+      let revokeRecovery: DirectInputRecoveryReceipt | undefined;
       const pendingHandoff = await agentHandoffPending.peek(session.id);
       const withHandoff: UserMessage = pendingHandoff
         ? (prependHandoffToUserMessage(
@@ -14827,7 +14827,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           },
         });
         const { dispatched } = toSessionDispatchOutcome(sendResult, 'send_to_session');
-        if (!dispatched) revokeRecovery?.();
+        if (dispatched) revokeRecovery?.confirm?.();
+        else revokeRecovery?.();
         if (turnChangeSetStarted && !dispatched) {
           clearPendingTurnChangeSets(session.id);
         }
@@ -15033,6 +15034,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const item = await buildSessionControlInputItem({ targetSessionId: session.id, clientId, meta: session, message,
             persistedContent: persistedContent ?? message, origin: queuedOrigin,
             autoReviewUserText: params.autoReviewUserText, taskActionDeliveryGuard: params.taskActionDeliveryGuard });
+          if (item.createOpts.orcaRole && sourcePlugin) item.sourcePlugin = sourcePlugin;
           await tagDirectSessionModelGroupInput(session.id, item.createOpts);
           await tagDirectSessionBotFallbackInput(session.id, item.createOpts);
           return item;
@@ -19506,6 +19508,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         if (item.createOpts.orcaRole === 'worker') workerInputs.add(item.createOpts);
         return inputCoordinator.rememberDirectWorkerInput(runtime, generation, item, signal);
       },
+      rememberDirectLeadReport: (runtime, generation, item, signal) =>
+        inputCoordinator.rememberDirectLeadReport(runtime, generation, item, signal),
     },
     prepareRestoredReportAcceptance: prepareRestoredOrcaReportAcceptance,
     onDirectInputDispatched: sessionId => touchSessionActivityInDb(sessionId),
@@ -24619,7 +24623,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         : null,
     claimExternalAutomaticRecovery: (sessionId) =>
       interruptedTurnAutoResumeGuard.claimExternalAutomaticRecovery(sessionId).action === 'allow',
-    onUsageLimitedTurnError: (sessionId, signals, item, candidateToken) => {
+    onUsageLimitedTurnError: (sessionId, signals, item, candidateToken, providerGroupOnly) => {
       let schedulerPending: SchedulerAutoResumePending | undefined;
       if (item.origin?.kind === 'scheduler' && item.origin.runId) {
         // Claim synchronously, before the runner consumes this error. Reset-time
@@ -24634,13 +24638,17 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         waitForUsageLimitAfterGroup(sessionId, signals, token, recovery, schedulerPending);
       // Restored provenance is not a live runner. Re-arm quota or network waiting without
       // rebinding its expired run or entering immediate provider-group recovery.
-      if (item.origin?.kind !== 'scheduler' && inputCoordinator.scheduledQuotaOrigin(sessionId)) {
+      if (!providerGroupOnly && item.origin?.kind !== 'scheduler' && inputCoordinator.scheduledQuotaOrigin(sessionId)) {
         void waitForUsageLimitAfterGroup(sessionId, signals, candidateToken);
         return;
       }
       // 供应商组分配的任务先试自动换电脑，不换时由它交回额度重置后自动继续。
       if (!providerGroupService || signals.providerGroupUsageLimit || !mixedProviderCanRetryTurn(sessionId, signals, workerInputs.has(item.createOpts))) {
-        void waitForReset(candidateToken);
+        if (providerGroupOnly) {
+          interruptedTurnAutoResumeGuard.releaseExternalAutomaticRecovery(sessionId);
+          const holdId = inputCoordinator.getProviderGroupSwitchHoldId(sessionId);
+          if (holdId !== null) releaseProviderGroupHeld(sessionId, holdId);
+        } else void waitForReset(candidateToken);
         return;
       }
       // Provider-group recovery shares the interrupted-turn budget. Once it is
@@ -24651,12 +24659,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       const groupBudgetExhausted = schedulerPending && holdId === null
         ? interruptedTurnAutoResumeGuard.claimExternalAutomaticRecovery(sessionId).action !== 'allow'
         : interruptedTurnAutoResumeGuard.isBudgetExhausted(sessionId);
-      if (groupBudgetExhausted) {
+      if (!providerGroupOnly && groupBudgetExhausted) {
         void waitForReset(candidateToken);
         return;
       }
       // 先不呈现的那次错误：换成了丢掉，不换了先放出来再交回原有处理；一直没有结局时到点放出来。
-      let hooks: ProviderGroupTurnErrorHooks = { fallback: (token, recovery) => { void waitForReset(token, recovery); } };
+      let hooks: ProviderGroupTurnErrorHooks = {
+        fallback: (token, recovery) => { if (!providerGroupOnly) void waitForReset(token, recovery); },
+      };
       let holdTimer: ReturnType<typeof setTimeout> | undefined;
       if (holdId !== null) {
         // 久久没有结局时到点放出来。每次重试、开始换电脑时重新计时：等原电脑恢复本身就可能要一两分钟，
