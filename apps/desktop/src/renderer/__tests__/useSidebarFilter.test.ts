@@ -12,6 +12,7 @@
  *   4. persist 往返：status / projects / groupBy / lastActivity / sortBy
  */
 
+import fc from 'fast-check';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import { __testing as vintageTesting } from '@/features/cc-agent/lib/sidebarInstallVintage';
@@ -75,6 +76,7 @@ import {
   moveManualProjectOrder,
   normalizeManualPinnedOrder,
   mergeVisibleReorder,
+  applyVisibleProjectReorder,
   snapshotManualProjectOrder,
   type FilterProjects,
 } from '@/features/cc-agent/hooks/helpers/sidebarFilterCore';
@@ -427,8 +429,8 @@ describe('taskInfoFields（任务行右侧信息复选）', () => {
   beforeEach(() => installMemoryLocalStorage());
   afterEach(() => uninstallLocalStorage());
 
-  it("defaults to time and the row identifiers when storage is empty", () => {
-    expect(loadTaskInfoFields()).toEqual(['time', 'harness', 'project', 'teammate']);
+  it('defaults to time and project icon when storage is empty', () => {
+    expect(loadTaskInfoFields()).toEqual(['time', 'project']);
   });
 
   it('空数组是合法状态（用户显式全不选），不回落默认', () => {
@@ -436,31 +438,68 @@ describe('taskInfoFields（任务行右侧信息复选）', () => {
     expect(loadTaskInfoFields()).toEqual([]);
   });
 
-  it('persist → load round-trips and drops illegal / duplicate entries', () => {
-    persistTaskInfoFields(['pr', 'worktree', 'tokens', 'cost', 'time']);
-    expect(loadTaskInfoFields()).toEqual(['pr', 'worktree', 'tokens', 'cost', 'time']);
+  it('persist → load round-trips all fields and drops illegal / duplicate entries', () => {
+    persistTaskInfoFields([
+      'pr',
+      'worktree',
+      'tokens',
+      'cost',
+      'time',
+      'project',
+      'projectName',
+      'automation',
+      'remote',
+    ]);
+    expect(loadTaskInfoFields()).toEqual([
+      'pr',
+      'worktree',
+      'tokens',
+      'cost',
+      'time',
+      'project',
+      'projectName',
+      'automation',
+      'remote',
+    ]);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify(['time', 'bogus', 'time', 42, 'cost']));
-    expect(loadTaskInfoFields()).toEqual(['time', 'cost', 'harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['time', 'cost', 'project']);
+  });
+
+  it('升级迁移：v2 旧默认集合静默收敛为精简默认，显式自定义完整保留', () => {
+    localStorage.setItem(
+      TASK_INFO_KEY,
+      JSON.stringify({ version: 2, fields: ['time', 'harness', 'project', 'teammate'] }),
+    );
+    expect(loadTaskInfoFields()).toEqual(['time', 'project']);
+
+    localStorage.setItem(
+      TASK_INFO_KEY,
+      JSON.stringify({ version: 2, fields: ['pr', 'harness', 'project', 'teammate'] }),
+    );
+    expect(loadTaskInfoFields()).toEqual(['pr', 'harness', 'project', 'teammate']);
+
+    localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 2, fields: [] }));
+    expect(loadTaskInfoFields()).toEqual([]);
   });
 
   it('标签不再是任务信息项：旧存储里的 tags 静默丢弃，其余选择与顺序保留', () => {
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify(['cost', 'time', 'pr']));
-    expect(loadTaskInfoFields()).toEqual(['cost', 'time', 'pr', 'harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['cost', 'time', 'pr', 'project']);
     localStorage.setItem(TASK_INFO_KEY, '[]');
-    expect(loadTaskInfoFields()).toEqual(['harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['project']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify(['time', 'tags']));
-    expect(loadTaskInfoFields()).toEqual(['time', 'harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['time', 'project']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 1, fields: ['tags', 'time'] }));
-    expect(loadTaskInfoFields()).toEqual(['time', 'harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['time', 'project']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ version: 1, fields: ['tags'] }));
-    expect(loadTaskInfoFields()).toEqual(['harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['project']);
   });
 
   it('falls back to default on broken JSON or shape mismatch', () => {
     localStorage.setItem(TASK_INFO_KEY, '{not-json');
-    expect(loadTaskInfoFields()).toEqual(['time', 'harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['time', 'project']);
     localStorage.setItem(TASK_INFO_KEY, JSON.stringify({ fields: ['cost'] }));
-    expect(loadTaskInfoFields()).toEqual(['time', 'harness', 'project', 'teammate']);
+    expect(loadTaskInfoFields()).toEqual(['time', 'project']);
   });
 
   it('nextTaskInfoAfterToggle toggles membership and allows empty', () => {
@@ -936,6 +975,72 @@ describe('项目拖拽(机器过滤态):mergeVisibleReorder + normalizeManualPro
     // setManualProjectOrder 内部会再归一化一次 → 必须幂等(不追加、不打乱)。
     expect(normalizeManualProjectOrder(merged, all)).toEqual([p2, h1, p1, h2]);
   });
+
+  // 折叠溢出下的项目拖拽：非溢出保持原槽位；溢出时按单次移动插到相邻可见项前后，
+  // 防止豁免项拖到头部把原末位可见项推到隐藏项之后，或下拖错提豁免项。
+  it.each([
+    {
+      name: '非溢出态保持隐藏项原槽位',
+      full: ['a', 'h', 'b', 'c'],
+      before: ['a', 'b', 'c'],
+      after: ['c', 'a', 'b'],
+      collapsedScope: undefined,
+      move: { movedId: 'c', oldIndex: 2, newIndex: 0 },
+      expected: ['c', 'h', 'a', 'b'],
+    },
+    {
+      name: '溢出态上拖豁免项到顶部时，原末位可见项留在隐藏项之前',
+      full: ['p1', 'p2', 'h1', 'h2', 'p5', 'h3'],
+      before: ['p1', 'p2', 'p5'],
+      after: ['p5', 'p1', 'p2'],
+      collapsedScope: ['p1', 'p2', 'h1', 'h2', 'p5', 'h3'],
+      move: { movedId: 'p5', oldIndex: 2, newIndex: 0 },
+      expected: ['p5', 'p1', 'p2', 'h1', 'h2', 'h3'],
+    },
+    {
+      name: '溢出态下拖到豁免项之后时，保留范围外项目的槽位',
+      full: ['p1', 'p2', 'outside', 'h1', 'h2', 'p5', 'h3'],
+      before: ['p1', 'p2', 'p5'],
+      after: ['p1', 'p5', 'p2'],
+      collapsedScope: ['p1', 'p2', 'h1', 'h2', 'p5', 'h3'],
+      move: { movedId: 'p2', oldIndex: 1, newIndex: 2 },
+      expected: ['p1', 'h1', 'outside', 'h2', 'p5', 'p2', 'h3'],
+    },
+    {
+      name: '溢出态上拖豁免项到原末位可见项之前（带 move 方向）',
+      full: ['p1', 'p2', 'h1', 'h2', 'p5', 'h3'],
+      before: ['p1', 'p2', 'p5'],
+      after: ['p1', 'p5', 'p2'],
+      collapsedScope: ['p1', 'p2', 'h1', 'h2', 'p5', 'h3'],
+      move: { movedId: 'p5', oldIndex: 2, newIndex: 1 },
+      expected: ['p1', 'p5', 'p2', 'h1', 'h2', 'h3'],
+    },
+    {
+      name: '溢出态缺少 move 参数时自动从前后列表推导单次移动',
+      full: ['p1', 'p2', 'p3', 'h1', 'p5'],
+      before: ['p1', 'p2', 'p3', 'p5'],
+      after: ['p5', 'p1', 'p2', 'p3'],
+      collapsedScope: ['p1', 'p2', 'p3', 'h1', 'p5'],
+      move: undefined,
+      expected: ['p5', 'p1', 'p2', 'p3', 'h1'],
+    },
+    {
+      name: '溢出态含不在全量中的新项时回退到 mergeVisibleReorder',
+      full: ['p1', 'p2'],
+      before: ['p1', 'p2'],
+      after: ['p2', 'p1', 'p3'],
+      collapsedScope: ['p1', 'p2', 'p3'],
+      move: undefined,
+      expected: ['p2', 'p1', 'p3'],
+    },
+  ])('$name', ({ full, before, after, collapsedScope, move, expected }) => {
+    expect(
+      applyVisibleProjectReorder(full, before, after, {
+        collapsedScope,
+        move,
+      }),
+    ).toEqual(expected);
+  });
 });
 
 describe('Harness filter persistence', () => {
@@ -1019,5 +1124,221 @@ describe('creator filter selection and owner persistence', () => {
   it('recovers from an invalid saved choice', () => {
     localStorage.setItem(ownerKey(CREATORS_KEY), '{');
     expect(loadCreators(OWNER_ID)).toBe('all');
+  });
+});
+
+/*
+ * 测试价值（properties from fix history）
+ * - 生产入口与可观察结果：项目筛选 reducer（nextProjectsAfterToggle / includeProjectInFilter /
+ *   removeProjectsFromFilter）、手动项目顺序（normalizeManualProjectOrder / moveManualProjectOrder）、
+ *   拖拽合并（mergeVisibleReorder / applyVisibleProjectReorder）；用户看到的已筛选项目集合与侧栏
+ *   项目行顺序。
+ * - Bug／规则依据：897de9031f8（保留 Windows 项目身份）、2ccfd30389b（文件夹选择器恢复已移除项目，
+ *   reducer 按比较键折叠 Windows 拼写）、e9208834366（设备分组与折叠溢出下手动排序失效）。
+ * - 现有覆盖缺口：样例只覆盖一两种拼写和固定的可见子集；没有任意拼写混合、任意操作序列、
+ *   折叠时可见项散布在完整序中的输入。
+ * - 最小失败输入：toggle `C:\\Work\\Repo` 后再 toggle `c:/work/repo/`（旧实现留下两条）；
+ *   折叠溢出时在 [A,X,B] 只见 [A,B] 拖 B 到 A 前（旧合并把 A 挤过 X）。
+ * - tier：unit（纯函数，node 环境）；实测耗时：整文件约 1.5 s。
+ */
+describe('properties from fix history', () => {
+  // Logical projects. Windows paths are case-insensitive local identities; POSIX paths keep case.
+  const CANONICAL = ['C:/Work/Repo', 'C:/Work/Other', '/home/u/Repo', '/home/u/repo'] as const;
+  const DIALOGUE = CANONICAL.length;
+  const spellingArb = (index: number): fc.Arbitrary<string> => {
+    if (index === DIALOGUE) return fc.constant(DIALOGUE_FILTER_KEY);
+    const path = CANONICAL[index];
+    if (!/^[A-Z]:/.test(path)) return fc.boolean().map((slash) => (slash ? `${path}/` : path));
+    return fc
+      .tuple(
+        fc.array(fc.boolean(), { minLength: path.length, maxLength: path.length }),
+        fc.array(fc.constantFrom('/', '\\'), { minLength: 4, maxLength: 4 }),
+        fc.boolean(),
+      )
+      .map(([upper, seps, trailing]) => {
+        let sepIndex = 0;
+        const chars = [...path].map((ch, i) => (ch === '/' ? seps[sepIndex++ % seps.length] : upper[i] ? ch.toUpperCase() : ch.toLowerCase()));
+        return chars.join('') + (trailing ? seps[3] : '');
+      });
+  };
+  const projectArb = fc.integer({ min: 0, max: DIALOGUE }).chain((index) => spellingArb(index).map((raw) => ({ index, raw })));
+  // Independent identity oracle: which logical project does a stored entry denote?
+  const identityOf = (entry: string): number => {
+    if (entry === DIALOGUE_FILTER_KEY) return DIALOGUE;
+    const path = entry.replace(/^local:/, '').replace(/\\/g, '/').replace(/\/+$/, '');
+    const index = CANONICAL.findIndex((canonical) =>
+      /^[A-Z]:/.test(canonical) ? canonical.toLowerCase() === path.toLowerCase() : canonical === path);
+    if (index < 0) throw new Error(`unexpected entry ${entry}`);
+    return index;
+  };
+
+  type Op =
+    | { kind: 'toggle'; project: { index: number; raw: string } }
+    | { kind: 'include'; project: { index: number; raw: string } }
+    | { kind: 'remove'; projects: { index: number; raw: string }[] };
+  const opArb: fc.Arbitrary<Op> = fc.oneof(
+    fc.record({ kind: fc.constant('toggle' as const), project: projectArb }),
+    fc.record({ kind: fc.constant('include' as const), project: projectArb }),
+    fc.record({ kind: fc.constant('remove' as const), projects: fc.array(projectArb, { maxLength: 2 }) }),
+  );
+
+  // 897de9031f8 / 2ccfd30389b: on Windows every spelling of a project is one filter identity.
+  it('project filter reducers match a set-of-identities model for any Windows spelling mix', () => {
+    fc.assert(
+      fc.property(
+        fc.oneof(fc.constant('all' as const), fc.array(projectArb, { minLength: 1, maxLength: 4 })),
+        fc.array(opArb, { maxLength: 8 }),
+        (initial, ops) => {
+          let filter: FilterProjects = initial === 'all' ? 'all' : initial.map((p) => p.raw);
+          let model: number[] | 'all' = initial === 'all' ? 'all' : [...new Set(initial.map((p) => p.index))];
+          for (const op of ops) {
+            if (op.kind === 'toggle') {
+              filter = nextProjectsAfterToggle(filter, op.project.raw, 'win32');
+              if (model === 'all') model = [op.project.index];
+              else if (model.includes(op.project.index)) {
+                model = model.filter((index) => index !== op.project.index);
+                if (model.length === 0) model = 'all';
+              } else model = [...model, op.project.index];
+            } else if (op.kind === 'include') {
+              filter = includeProjectInFilter(filter, op.project.raw, 'win32');
+              if (model !== 'all' && !model.includes(op.project.index)) model = [...model, op.project.index];
+            } else {
+              const hidden = op.projects.filter((p) => p.index !== DIALOGUE);
+              filter = removeProjectsFromFilter(filter, new Set(op.projects.map((p) => p.raw)), 'win32');
+              if (model !== 'all' && hidden.length > 0) {
+                const gone = new Set(hidden.map((p) => p.index));
+                model = model.filter((index) => !gone.has(index));
+                if (model.length === 0) model = 'all';
+              }
+            }
+            if (model === 'all') expect(filter).toBe('all');
+            else {
+              expect(filter).not.toBe('all');
+              // A no-op hide keeps legacy duplicate spellings; the selected identities are what count.
+              expect([...new Set((filter as string[]).map(identityOf))]).toEqual(model);
+              for (const index of model) {
+                const stored = new Set(filter as string[]);
+                const probe = index === DIALOGUE ? DIALOGUE_FILTER_KEY : `local:${CANONICAL[index].toLowerCase()}`;
+                if (index !== DIALOGUE && !/^[A-Z]:/.test(CANONICAL[index])) continue;
+                expect(projectFilterIncludes(stored, probe, 'win32')).toBe(true);
+              }
+            }
+          }
+        },
+      ),
+      { seed: 0x9b01, numRuns: 300 },
+    );
+  });
+
+  const realProjectArb = projectArb.filter((p) => p.index !== DIALOGUE);
+
+  // 897de9031f8: the manual order holds each active project exactly once, keeps the remembered
+  // relative order, appends newcomers, and is idempotent; a move only moves the dragged project.
+  it('manual project order normalizes to the active identities and moves only the dragged project', () => {
+    fc.assert(
+      fc.property(
+        fc.array(realProjectArb, { maxLength: 6 }),
+        fc.array(realProjectArb, { maxLength: 6 }),
+        realProjectArb,
+        realProjectArb,
+        fc.constantFrom('before' as const, 'after' as const),
+        (prev, active, source, target, position) => {
+          const normalized = normalizeManualProjectOrder(prev.map((p) => p.raw), active.map((p) => p.raw), 'win32');
+          const ids = normalized.map(identityOf);
+          const activeIds = [...new Set(active.map((p) => p.index))];
+          expect([...ids].sort()).toEqual([...activeIds].sort());
+          const remembered = [...new Set(prev.map((p) => p.index))].filter((index) => activeIds.includes(index));
+          expect(ids).toEqual([...remembered, ...activeIds.filter((index) => !remembered.includes(index))]);
+          expect(normalizeManualProjectOrder(normalized, active.map((p) => p.raw), 'win32')).toEqual(normalized);
+
+          const moved = moveManualProjectOrder(prev.map((p) => p.raw), active.map((p) => p.raw), source.raw, target.raw, position, 'win32');
+          const movedIds = moved.map(identityOf);
+          if (!ids.includes(source.index) || !ids.includes(target.index) || source.index === target.index) {
+            expect(movedIds).toEqual(ids);
+            return;
+          }
+          expect(movedIds.filter((index) => index !== source.index)).toEqual(ids.filter((index) => index !== source.index));
+          const delta = position === 'before' ? 1 : -1;
+          expect(movedIds.indexOf(source.index) + delta).toBe(movedIds.indexOf(target.index));
+        },
+      ),
+      { seed: 0x9b02, numRuns: 300 },
+    );
+  });
+
+  // mergeVisibleReorder: hidden entries keep their slots; visible entries appear exactly in the new
+  // order (entries new to the order spill past the end).
+  it('mergeVisibleReorder keeps hidden slots and fills visible slots in the new order', () => {
+    fc.assert(
+      fc.property(
+        fc.uniqueArray(fc.integer({ min: 0, max: 9 }), { maxLength: 8 }),
+        fc.uniqueArray(fc.integer({ min: 0, max: 12 }), { maxLength: 8 }),
+        (fullIds, visibleIds) => {
+          const full = fullIds.map(String);
+          const visibleNew = visibleIds.map(String);
+          const merged = mergeVisibleReorder(full, visibleNew);
+          const visible = new Set(visibleNew);
+          full.forEach((id, i) => {
+            if (!visible.has(id)) expect(merged[i]).toBe(id);
+          });
+          const inFull = new Set(full);
+          expect(merged.filter((id) => visible.has(id))).toEqual(visibleNew);
+          expect(merged).toHaveLength(full.length + visibleNew.filter((id) => !inFull.has(id)).length);
+        },
+      ),
+      { seed: 0x9b03, numRuns: 300 },
+    );
+  });
+
+  // e9208834366: with the device section's overflow collapsed, the visible projects are scattered
+  // through the section's manual order. A drag moves only the dragged project next to its new
+  // visible neighbour; hidden and other-device projects keep their places.
+  it('applyVisibleProjectReorder with collapsed overflow moves only the dragged project', () => {
+    const scenarioArb = fc
+      .uniqueArray(fc.integer({ min: 0, max: 20 }), { minLength: 2, maxLength: 9 })
+      .chain((fullIds) =>
+        fc.tuple(
+          fc.constant(fullIds.map((id) => `p${id}`)),
+          fc.array(fc.boolean(), { minLength: fullIds.length, maxLength: fullIds.length }),
+          fc.array(fc.boolean(), { minLength: fullIds.length, maxLength: fullIds.length }),
+          fc.nat(),
+          fc.nat(),
+        ),
+      )
+      .map(([full, inScope, isVisible, from, to]) => {
+        const scope = full.filter((_, i) => inScope[i]);
+        const visibleBefore = scope.filter((id) => isVisible[full.indexOf(id)]);
+        return { full, scope, visibleBefore, from, to };
+      })
+      .filter(({ visibleBefore }) => visibleBefore.length >= 2)
+      .map((scenario) => {
+        const oldIndex = scenario.from % scenario.visibleBefore.length;
+        let newIndex = scenario.to % (scenario.visibleBefore.length - 1);
+        if (newIndex >= oldIndex) newIndex += 1;
+        const visibleNew = scenario.visibleBefore.slice();
+        const [movedId] = visibleNew.splice(oldIndex, 1);
+        visibleNew.splice(newIndex, 0, movedId);
+        return { ...scenario, movedId, oldIndex, newIndex, visibleNew };
+      });
+    fc.assert(
+      fc.property(scenarioArb, ({ full, scope, visibleBefore, visibleNew, movedId, oldIndex, newIndex }) => {
+        const result = applyVisibleProjectReorder(full, visibleBefore, visibleNew, {
+          collapsedScope: scope,
+          move: { movedId, oldIndex, newIndex },
+        });
+        const inScope = new Set(scope);
+        full.forEach((id, i) => {
+          if (!inScope.has(id)) expect(result[i]).toBe(id);
+        });
+        const scopedAfter = result.filter((id) => inScope.has(id));
+        expect(scopedAfter.filter((id) => id !== movedId)).toEqual(scope.filter((id) => id !== movedId));
+        if (newIndex < oldIndex) {
+          expect(scopedAfter.indexOf(movedId) + 1).toBe(scopedAfter.indexOf(visibleNew[newIndex + 1]));
+        } else {
+          expect(scopedAfter.indexOf(movedId) - 1).toBe(scopedAfter.indexOf(visibleNew[newIndex - 1]));
+        }
+      }),
+      { seed: 0x9b04, numRuns: 300 },
+    );
   });
 });

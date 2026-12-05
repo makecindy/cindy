@@ -7,6 +7,66 @@
 > `apps/desktop/src/main/{remote-agent,remote-ssh}/**`、`apps/desktop/src/main/remote-desktop*/**`、
 > `apps/mobile/src/remote-desktop/**`、`apps/desktop/src/preload/preload.ts`
 
+## Agent-Net 对端瞬断：丢在断掉连接上的 link-open 重发，手机等对端重拨（2026-12-03）
+
+Nara 2026-12-02 iOS 回前台日志（Nara #100、#88）：同账号电脑的 Agent-Net 连接断了、电脑在目录里仍在线，socket 先报它
+离线（`presence(false)`），再报路径为空，随后重拨。手机端两处跟着出错：
+
+- 写在断掉连接上的 link-open 随它丢了。#14692 只在「旧连接还在、被对端重拨换掉」时报 `LINK_OPEN_LOST`；「先断后连」时
+  旧连接已从 peers 删掉，新连接接上时不报，调用方等满请求超时（手机 15 秒，`SYNC_TIMEOUT`）。现在
+  `packages/agent-net/src/portableSocket.ts` 接上新连接、此前没有连接可换时，若这个对端最新一条未回答的 link-open 写在别的
+  （已断）连接上，同样以本地通知报给 `DeviceLinkClient`，由它按原规则只在调用方仍在等时以原请求号重发一次；断线期间排队、
+  在新连接上首次写出的不报。
+- 断线那一两秒里的请求在 Provider 入口就以 `DEVICE_OFFLINE` 失败（之后靠重试与上线补齐），会话层本来会等的重拨
+  （`sessionWait`）根本走不到；电脑重拨超过 5 秒宽限时，它的任务与目录镜像被清掉。现在
+  `apps/mobile/src/device-link/agentNetPeerReconnect.ts` 判定「只因本机连接断了才离线」：可用性为 false、判定来自 presence
+  （不是关闭远控）、未撤权、不是跨账号对端、本机 Agent-Net 目录仍有它在线（`mobileAgentNetPeerState === 'online'`）。
+  这时 `invoke`／`openLink`／`reopenLink` 先等它回来，最多 `AGENT_NET_PEER_RECONNECT_WAIT_MS`（5 秒），之后照旧检查；
+  离线镜像清理同样推迟，但不超过首次离线起的 `PRESENCE_WIPE_MAX_LIFETIME_MS`（30 秒）。
+
+故障半径三问：① 证据是本机 Agent-Net 目录对这一台电脑仍在线、只是本机这条连接断了，不涉及其它对端；目录报它离线、对方
+关闭远控、撤权、换连接、退后台或换账号都立刻结束等待，各自按原路快速失败或硬清理（关闭远控仍立即清镜像，撤权照旧清）；
+② 只延后这台电脑的请求失败与镜像清理，上限 5 秒／30 秒；不发请求、不加轮询、不唤醒后台，重拨仍由 socket 自己的退避负责；
+等待中的请求只能发到它开始时的那条连接与那个账号，换了就以 `NOT_CONNECTED` 结束、不发出；用户主动关闭只唤醒该设备的旧请求，
+以 `LINK_NOT_OPEN` 结束；即使等完才关闭，尚未发出的握手也不会重新建链。重发的 link-open 同一请求号、
+只此一次，被控端对重复请求号原样应答（#14692）；③ `packages/agent-net/src/__tests__/portableSocket.test.ts`「resends a
+waiting link-open after its connection closes and the peer dials again」经真实 `DeviceLinkClient` 与 socket 复现生产顺序
+（修复前新连接上没有 link-open）；`historyViewProvider.test.tsx`「Provider Agent-Net peer redial window」经真实 Provider
+验证等到重拨后发出、目录离线／关闭远控／撤权立即结束、5 秒上限、换账号不串号（修复前等重拨的一格立即 `DEVICE_OFFLINE`），
+以及主动关闭在等待中或首次发送前都不会让旧请求重新建链；
+`presenceRecovery.test.ts`「defers cleanup while the connection is being redialed …」验证镜像清理推迟与 30 秒上限。
+只改客户端本地行为，不改 wire 格式，中继与自建中转无需改动。
+
+## 远端供应商重启静默等待与自动恢复（2026-12-02）
+
+远端供应商电脑（含分享供应商、同账号未编组远端电脑，以及内置引擎与插件引擎 `acp`）重启时，控制端此前忽略宿主机发出的
+`link-close('shutdown')`；未入组远端任务跳过发送前等待、插件引擎探测只查内置 `maker:provider:list` 立即报不可用、
+快速重启后的直连分享 `ACCESS_REVOKED` 在未先观测到 `DEVICE_OFFLINE` 时直接终结任务，导致用户频繁遭遇阻塞式
+“无法在原电脑上恢复任务”切机弹窗。现在拆成四段有界闭环：
+
+- **有通知快速路径**：宿主退出只向活跃控制端（上限 64）同步发送既有 `link-close('shutdown')`；控制端
+  `peerRestartNotice.ts` 记录 2 分钟窗口并订阅上线／建链即时唤醒。`RemoteAgentPoller` 在重启窗口内对直连
+  `ACCESS_REVOKED` 进入既有 2 分钟授权恢复窗口并由上线事件即时唤醒；`probeSharedTask` 仅在收到重启通知时对
+  `offline` 有界重试并支持即时唤醒；`provider-group/directory.ts` 对 `acp` 插件引擎改走 `PLUGIN_ENGINES_INVOKE.LIST`
+  探测；`provider-group/service.ts` 在发送前对未入组远端／分享任务仅在“收到重启通知或本地已知刚离线”时静默等待（健康在线发送零额外 RPC）。
+- **无通知兜底**：宿主机异常崩溃、老版本未发通知或空转链路早已关闭导致首次 `LAZY_CREATE_FAILED` 时，
+  `remoteStartupRestartRecovery.ts` 仅对尚未被远端受理的队首输入（`queue-head`）做有界退避重试（无通知最多 5 次、
+  有通知最多 6 次）并在对端上线时即时唤醒，期间展示低调重连／重启状态条而不弹窗；遇到拒绝、分享暂停／移除、额度、
+  模型或历史错误，或用户 Stop／新输入／切会话时立即失败放行，不重复发消息。协议兼容见
+  [远程 Agent 协议记录](protocol-compatibility/remote-agent.md)。
+
+故障半径三问：① 证据分两层：有通知路径基于对端显式点对点 `link-close('shutdown')`（按 `peerId` 与对应 `share:<shareId>` 隔离，
+2 分钟到期、上线或终态关闭立即清除）；无通知路径基于单条远程会话队首启动时的明确临时传输／离线错误码
+（`isRemoteStartupRestartRecoverableError` 白名单，显式排除 `ACCESS_REVOKED`、`REMOTE_DISABLED`、分享暂停／移除、
+`denied`/`history`/`budget`/`capacity` 等终态），均不扩大到其他设备或无关会话；② 宿主退出仅对当前活跃控制端发点对点关闭帧（上限 64，空闲时 0 帧，不拉慢关闭），
+控制端在线健康发送零额外探测，重试与等待均带确定上限、即时唤醒与 Stop／新输入／关闭取消护栏，不修改服务端、中继协议、
+其他电脑连接或插件引擎的内置供应商组隔离边界；③ 回归测试驱动真实生产入口：
+`peerRestartNotice.test.ts`（别名与唤醒）、`providerShareDispatch.test.ts`（活跃控制端优先级、64 上限与空闲零发包）、
+`poll.test.ts`（快速重启 `ACCESS_REVOKED` 授权恢复与即时唤醒）、`sharedTaskRecovery.test.ts`（有通知重试与无通知仍快速失败）、
+`provider-group/directory.test.ts`（`acp` 插件引擎探测）、`provider-group/service.test.ts`（未入组远端发送前静默等待与 `acp` 进程重启恢复）、
+`remoteStartupRestartRecovery.test.ts`（无通知 5 次／有通知 6 次、上线即时唤醒与终态快速失败），
+以及 `autoResumePresentation.test.ts`、`SystemCard.i18n.test.tsx` 与 Host `device-link.test.mjs`。
+
 ## 被移除的设备：开着时关掉 Agent-Net，打开时先重新加入（2026-11-26）
 
 被删后重新登录的手机 Device Link 照常，但不在账号设备列表里，同账号电脑在 Agent-Net 上都拦它；它打开 Agent-Net 后把这些电脑
@@ -113,7 +173,16 @@ readiness，不能因为尚未过启动画面而向控制端报“没有 handler
 对象不存在、本机加密／信任传输策略拦截、非 owner 或共享任务作用域拒绝、Host 模式不支持、权限拒绝、背压及超时均原样返回，下次读取仍发送。
 延迟在启动画面后注册的插件引擎列表与 `maker:model-context-limit:get` 不记缺 handler，以便同一连接在启动完成后读取。对端重连、版本或已协商能力变化后可再次探测，
 不增加定时器、不重开其它设备连接。旧端无需升级；手机版不走 Electron 后台刷新入口。
-回归：Desktop preload 的 `remoteReadBridge.test.ts`、renderer 的 `useCodexContextWindow.test.tsx` 与 `remoteModelGroups.test.tsx`。
+侧栏 PR 徽标与任务顶栏的 git-context 只读族（`get-for-session`、`pr-refs:list`、`pr-status`、`mr-status`）及远程任务
+状态栏后台模式（`maker:session-background-activity`、`maker:session-background-tasks:list`）同样只记远端明确拒绝：
+Cindy Host 没有这些 handler，按建链前定好的注册表答 `not allowed remotely`；此前每个任务每 15–90 秒及每次聚焦都经
+中转被拒一次（2026-12-04 Mac Studio 单日 108 次 PR 引用读取）。PR 调用方遇到这类回执只降为 debug，失败标记照旧保留，
+归档判定仍 fail-closed；后台模式本就按空状态降级。`local-db:sessions:get-many` 不记：Host 按请求形态放行（projection 可读、
+数组拒绝），数组被拒是控制端改走逐条读取的兼容信号，按通道记忆会误挡其它形态。
+能力缺失只在 preload 这一处按链路代次记忆，调用方不再另设组件级退避或 TTL：任务数据失效（PR 操作、协作卡刷新）
+不改变对端能力，不应重探；两套记忆并存会让失效边界互相打架。
+回归：Desktop preload 的 `remoteReadBridge.test.ts`、renderer 的 `useCodexContextWindow.test.tsx`、`remoteModelGroups.test.tsx`
+与 `PrRefsContext.localOwner.test.tsx`。
 
 ## 远程模型目录统一读取口径（2026-11-23）
 
@@ -143,6 +212,12 @@ readiness，不能因为尚未过启动画面而向控制端报“没有 handler
 - **手机来源页保留分享行**：分享者电脑离线、或刚上线还在连接供应商时，分享来的供应商读成未连接、没有模型。
   Mobile 来源页仍在原位置列出这条分享（`RemoteAgentCatalog.shareSource`），离线时打开后显示「对方电脑不在线」
   说明，与 Desktop 选择器保留分享条目一致。
+- **瞬时离线与后台重同步保留有界缓存（2026-12-01）**：远控电脑短暂离线（`action === 'disconnect'`／
+  `onPeerLinkReset({ offline: true })`、Mobile `markOfflineDeviceMirrors`）或收到目录变化推送重拉期间，
+  只使新鲜缓存失效并递增代际，在原主机信任期内保留模块级有界展示快照（`displayCache`，受同一
+  `MetadataSnapshotExpiry` 约束，旧端未返回预算时从请求开始计 30 分钟）；已挂载与新打开的选择器继续
+  展示并允许使用已缓存模型。已知传输目标离线时跳过目录读取，恢复在线后由重连、打开选择器或回到前台触发静默重读。
+  明确关闭远控、撤权、设备移除、切号登出、预算到期与永久错误仍立即清空新鲜缓存与展示快照。
 - **清单变化推送不清空显示**：分享者上线/离线时被控电脑推一次分享清单变化。Mobile 仍立即作废缓存并重读，但屏幕
   上已有的分享行留到这次重读有结果（最多 12 秒，`SHARE_CHANGE_DISPLAY_HOLD_MS`）；重读失败或超时退回作废后的
   状态，不留无界旧清单。此前这一来回（Android 实测约 2 秒）会让分享消失再出现。
@@ -158,6 +233,24 @@ Mobile `remoteAgentCatalogs.ts`、`useRemoteAgentCatalogs.ts`、`UnifiedModelPic
 `metadataContinuity.test.ts`、`providerMetadataContinuity.test.ts`（「shared catalog fresh window」）、
 `controlledModelCatalog.test.ts`，Mobile `remoteAgentCatalogs.test.ts`、`remoteAgentCatalogsProviderShare.test.tsx`、
 `unifiedMobilePicker.test.tsx`。
+
+## 核心退到中转后快速回探直连（2026-12-03）
+
+同一局域网的新旧客户端一天记录了 519 次路径切换。旧端（v0.1.150）在约 200ms 内重新连回直连。其核心在连续 2 次超时且静默
+100ms 后可以退回中转，现场约 120ms 的 Wi-Fi 尖峰符合这个条件；新版 #14467 已把门槛提高到 3 次超时且静默 300ms。
+按核心规则推断，空闲的新端收到从中转来的包、直连又「安静且无在途」时也可能跟到中转，随后要等常规重探（10 秒起，之后
+20／40／60 秒）才再验直连。新端日志中两次切换相隔整整 30 秒来自每个对端的日志限频（`PATH_MOVE_LOG_INTERVAL_MS`），
+仅凭这两行无法推算在中转上停留的时长。
+
+`pathRouter.ts` 看到核心自己退到中转、而选路偏好允许直连时，约 1 秒后就把刚在用的直连再验一轮。自动模式先测速，验证通过且
+代价合适才回切。短时间连续回退时等待翻倍到常规重探间隔，直连稳定满 60 秒后从头算。本机换网会取消旧网络排队的快速回探并
+重置退避。限频后的日志在观察到多次切换时附上次数。旧端沿用自己的退路门槛，升级到带 #14467 的核心后才使用新门槛。
+
+故障半径三问：① 证据是这一条连接的核心自己把数据路径从直连换到中转、而本机与对端都没有要中转（选路偏好为直连或自动且
+未选中转），只涉及这一个对端；② 只多发一轮路径验证（每个候选最多 4 个验证包，约 3 秒放弃），验证通过才由核心按代价换回直连，
+没通过就留在中转、照常走常规重探，不缩短核心判断直连断了的门槛、不推迟退回中转，选路要中转、对端要中转、手动中转时都不回探，
+不新增服务器请求；③ `relayUdp.test.ts`「re-validates the direct path about a second after the core falls back …」驱动真实
+`PathRouter`（修复前退回中转后要等常规重探，用例里 8 秒后才第一次测直连，断言要求 1 秒），`workerSocket.test.ts` 的路径日志用例断言限频后一行写出切换次数。
 
 ## 手机 Agent-Net 冷启动并行与前台直连快恢复（2026-11-22）
 
@@ -258,7 +351,9 @@ RPC 准入不计模型任务席位。调度中保留完整 peer 身份，取消�
 
 ## 远程慢请求的两端诊断（2026-11-18）
 
-`maker:create-session` 在被控端要等 Agent 真正起来才回结果。Codex 的 `thread/start` 会先等
+`maker:create-session` 通常在被控端等 Agent 真正起来才回结果。带 `deferRuntimeStart: true`
+的新普通对话例外：先持久创建，首条输入再懒启动；混合版本降级与限定条件见
+[发送路径](protocol-compatibility/agent-prewarm-and-remote-send-path.md)。Codex 的 `thread/start` 会先等
 一次上游预热请求，实测两次各约 40 秒，同机当天 Codex 建会话中位数 8 秒、14 次超过 30 秒、
 最长 71 秒；控制端等待预算已放宽到 2 分钟（见协议契约表 `INVOKE_TIMEOUT_OVERRIDES_MS`）。
 当时两端日志对不上：被控端结果被丢弃时不留记录，控制端也不记晚到的结果。
@@ -678,14 +773,28 @@ Agent-Net 节点（独立线程、核心端点、中继上行和所有对端的�
 - Agent-Net 选连接（`packages/agent-net/src/portableSocket.ts`，Desktop 与手机共用）：对端只在没有到本机的连接时才拨号；
   本机已有连接建立超过 10 秒仍收到它的新拨号，说明对端换了端点，立即换用新连接，不再等旧连接超时。10 秒内的同时拨号
   仍只留首选拨号方那一条。
+- 2026-12-01 补充：Device Link 只按原 seq 重放可靠帧，link-open 是请求，写在被换掉的连接上就随它丢了。iPhone 挂起期间
+  电脑丢掉了连接，回前台后的 link-open 写在旧连接上；电脑重拨后只收到可靠帧，全部按「建链前」丢弃，等满 30 秒请求超时
+  （Nara 诊断 `SYNC_TIMEOUT`）。现在对端重拨换掉连接时（过了同时拨号窗口，或换掉它自己先前拨入的连接），socket 把写在旧
+  连接上、还没回答的最新一条 link-open 以本地通知 `LINK_OPEN_LOST`（不上 wire）报给本机 `DeviceLinkClient`；客户端只在
+  调用方仍在等时以原请求号重发一次：已取消（`closeLink` 先移除等待，与 link-close 是否发出无关）、已被回绝或应答、按任一
+  时钟已过期、已重发过的都不发；重发写不进去（积压满）也不让原请求失败。invoke 不重发（可能已经执行）。
+- 同一 link-open 两份都送到时（原件没丢），被控端的 `sendLinkAccept` 对当前入站链路已应答过的请求号原样重发同一个 accept：
+  不新开链路代次、不丢可丢弃前缀、不再等新的确认，并返回 `true` 告诉调用方这只是重发；Desktop `handleLinkOpen` 据此（而非
+  链路代次：互控时出站方向的 accept 也推进它）在该控制端仍是这条请求建起的活动链路、连接与连接代次未变时不清历史视图、
+  不重装订阅，只把记录的链路代次原位更新，入站控制端守卫照常有效；已失活（如 presence 下线）或连接已换则照常重新激活。已发布的旧版被控端仍按新请求处理第二份：accept 推高
+  `transportBaseSeq`，控制端只认第一份，被控端到控制端方向（推送等）停到链路确认超时后的既有恢复；更新被控端后消失。
 
 故障半径三问：① 证据是单个对端：它的确认超时，并看它自己是否仍在送达；② 只作用于这一个对端的链路或这一条加密连接，
-不拆节点，其它对端和中继上行不受影响；对端仍在送达时什么也不做，安静时只复位它；换用新连接时旧连接里没送达的数据由
-Device Link 按原 seq 重放，重放沿用原有预算；③ `packages/device-link/src/__tests__/client.test.ts` 用两台出站对端（一台持续
-送达、一台静默）验证只复位静默的那台、共享连接不拆、送达那台的请求在原链路完成；
-`packages/agent-net/src/__tests__/portableSocket.test.ts` 验证旧连接超过窗口后对端再拨入立即换用，同时拨号仍只留一条。
-两条用例去掉修复时都失败。不改 wire 值，新旧版本任意组合兼容：只更新一端时，更新的一端不再拆节点、更快认新连接，另一端
-行为不变。中继只转发数据报，自建中转与官方中转都无需改动。
+不拆节点，其它对端和中继上行不受影响；对端仍在送达时什么也不做，安静时只复位它；换用新连接时旧连接里没送达的可靠帧由
+Device Link 按原 seq 重放，重放沿用原有预算；对端重拨换掉连接时只重发这个对端最新一个调用方仍在等的 link-open，同一请求号、
+只此一次，被控端对重复的请求号只原样重发 accept、不动链路状态；③ `packages/device-link/src/__tests__/client.test.ts`
+用两台出站对端（一台持续送达、一台静默）验证只复位静默的那台、共享连接不拆、送达那台的请求在原链路完成；
+`packages/agent-net/src/__tests__/portableSocket.test.ts` 验证旧连接超过窗口后对端再拨入立即换用、只报最新未回答的
+link-open（invoke、较旧与已应答的不报），同时拨号仍只留一条；`client.test.ts` 的「link-open lost with a replaced
+connection」验证只在调用方仍在等时重发一次、被控端对重复请求号原样应答，`dispatchSendSafety.test.ts` 验证重复的同一
+link-open 不清历史视图。各用例去掉修复时都失败。不改 wire 格式，新旧版本任意组合可互通：只更新一端时，更新的一端不再拆节点、
+更快认新连接；新控制端配旧被控端时仍有上一条所说的确认停顿。中继只转发数据报，自建中转与官方中转都无需改动。
 
 ### 中继转发的数据报走 UDP
 
@@ -2025,6 +2134,15 @@ Mobile 伙伴任务卡的列表外补读由 `companionTaskReads.ts` 按账号、
   不依赖队列达到 48 条才触发。直连接上、把仍未确认的中继帧改走直连之前也记录一次同样的
   队头现场（`send` / `moved-to-direct`，独立分桶，不占撤链证据的采样名额）；否则撤链时
   只能看到「已搬走、还没写出」，无法判断原本哪条中继帧挡住了后续直连帧的累计 ACK。
+- `heartbeat` / `heartbeat-summary`：中转心跳由中转直接回复，不经过对端，也不走可靠通道。
+  定时心跳和网络探测发出的 ping 按发送顺序与 pong 配对测往返。单次往返至少 3 秒记
+  `heartbeat`／`slow`；发新 ping 时仍有未回复的记 `heartbeat`／`overdue`，带最老一个的等待时长和
+  未回复数量（超过 8 个只计数不留时间戳，记为 `untracked`）。在线期间每 5 分钟、以及连接断开
+  时各记一条 `heartbeat-summary`（样本数、中位数、最大值、逾期和丢弃次数），没有任何数据的
+  窗口不写。各阶段的传输现场附 `relayRttMs`（当前连接最近一次心跳往返）。心跳也慢，说明这条
+  中转连接本身慢；心跳正常而业务 ACK 慢，问题在可靠层或对端。官方中转和自建中转都按收到顺序
+  直接回 pong；Agent-Net 的 `PortableSocket` 在本机直接回 pong，跑在它上面的客户端测到的是本机
+  回环，不代表网络路径，这时看 `AgentNetWorkerSocket.relayRttMs`。
 
 按 request 前八位关联两端；同一现场拆行时用 `instance + event + part` 拼回，`parts` 用于检查是否缺片。
 各阶段（准入原因、请求／执行／发送结果分桶）每 30 秒保留前四次，随后汇总 `suppressed`；
@@ -2281,7 +2399,7 @@ review 按此检查：功能类 PR 缺这段说明 = P1。
 
 ### 同一台电脑的旧可靠连接与新会话同时存在
 
-同账号 Device Link 等待恢复时，新的任务列表、单条及批量会话读取、待恢复会话和运行中任务查询可以在已认证的 Agent-Net 会话上发出，回包按请求来路交付。旧连接上尚待确认的写入和回执继续在原处恢复。等旧连接没有待发帧、也没有业务请求等结果时，下次控制握手可以交给新会话，再按原订阅流程建订阅。跨账号连接仍按分享资源绑定。对同一台电脑的同一轮拨号共用等待；同会话、相同握手内容和超时预算的并发建链共享一次握手。
+同账号 Device Link 等待恢复时，新的任务列表、单条及批量会话读取、待恢复会话和运行中任务查询可以在已认证的 Agent-Net 会话上发出，回包按请求来路交付。旧连接上尚待确认的写入和回执继续在原处恢复。等旧连接没有待发帧、也没有业务请求等结果时，下次控制握手可以交给新会话，再按原订阅流程建订阅。跨账号连接仍按分享资源绑定。对同一台电脑的同一轮拨号共用等待；同会话、相同握手内容的并发建链跨超时预算共享一次在途握手，各调用者按自身剩余预算独立等待超时，较短握手先超时时较长调用者沿剩余预算自动续开，不因超时参数不同撕裂共享握手或重复递增链路代次。被控端按 `requestId` 有界保留并发入站 `link-open` 能力与 `resumeOnly` 声明，避免重叠建链互相覆盖导致 `agentNetInvokeEpoch` 丢失。
 
 即使 Device Link 显示就绪，同账号设备的可靠窗口、发送缓冲或发送配额也可能阻塞。只在发送端确认本次调用一片都没写出时，任务快照、资源目录（manifest、list、get）与新远程桌面连接的能力、认证协商和启动请求可以交给同一设备当前已认证的 Agent-Net 会话。能在入队前判断就不占序号；已占序号的先撤下原业务帧，同序号保留 skip。只切这一次调用，已发出的分片、结果未知的请求、旧订阅和其他设备继续走原路。新桌面连接在备用会话上取得的租约，其信令、输入和停止跟随同一会话；等待发送时复核取消、显式断开和会话身份。故障证据与动作限于这台设备的一个请求，沿用现有协议和被控端权限检查。
 

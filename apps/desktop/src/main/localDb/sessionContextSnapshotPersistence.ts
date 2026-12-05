@@ -11,6 +11,7 @@
  */
 import { sql } from 'drizzle-orm';
 import { getDbClient } from './client/current';
+import { invalidateSessionGetFlight } from './ipc/sessionGetSingleFlight.js';
 import { sessions } from './schema';
 
 type OwnerScope = ReturnType<typeof import('../device-link/broadcast-tap.js').captureDataOwnerBroadcastScope>;
@@ -47,11 +48,16 @@ export async function recordSessionContextSnapshotWith(
       updates.contextWindow = Math.floor(contextWindow);
       updates.contextWindowRuntime = updates.contextWindow;
     }
-    await db
-      .update(sessions)
-      .set(updates)
-      .where(sql`${sessions.id} = ${sessionId}`)
-      .run();
+    invalidateSessionGetFlight(sessionId);
+    try {
+      await db
+        .update(sessions)
+        .set(updates)
+        .where(sql`${sessions.id} = ${sessionId}`)
+        .run();
+    } finally {
+      invalidateSessionGetFlight(sessionId);
+    }
     // 回读保证广播的是 DB 最终值 (而非入参 —— contextWindow 可能没改)
     const row = await db
       .select({

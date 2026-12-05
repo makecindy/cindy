@@ -15,9 +15,23 @@
  * 故意不复用 useDeviceLinkSettings:那是设置页数据层,带 30s 轮询 + 一堆写操作回调,常驻侧边栏太重。
  */
 
-import { useSyncExternalStore } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 
 let devices: DeviceLinkDeviceView[] | null = null;
+let devicesUpdatedAt = 0;
+let cachedForApi: object | null = null;
+let cachedOwner: DataOwnerGeneration | null = null;
+subscribeDataOwnerGeneration(() => {
+  cachedOwner = null;
+  cachedForApi = null;
+  devicesUpdatedAt = 0;
+});
 // Membership outlives display rows: a partial/expired directory cannot prove a cached peer is gone.
 let registeredDeviceIds: ReadonlySet<string> | null = null;
 const subs = new Set<() => void>();
@@ -61,6 +75,7 @@ let initialRequestSettled = false;
  * offline unless their data path is verified), so it cannot settle connectivity.
  */
 let directoryAuthoritative = false;
+let accountDirectory = false;
 /**
  * 加载代次:**每次 refresh 发起**与**每次清空(登出 / relay stop)**都自增,作废所有更早的在途
  * listDevices 响应 —— 只有"最新一次操作"的响应能落地(同 remoteProjectsStore 的 snapshotEpoch 思路)。
@@ -220,6 +235,8 @@ function setDevices(
   next: DeviceLinkDeviceView[],
   budget: { requestedAt: { wall: number; mono: number }; remainingMs: number } | undefined,
   source: 'complete' | 'partial' | 'stale',
+  coversAccount: boolean,
+  captureMeta?: { api: object | null; owner: DataOwnerGeneration },
 ): boolean {
   const authoritative = source === 'complete';
   // 按 deviceId 稳定排序,避免服务端返回顺序抖动触发无谓重渲染。
@@ -244,8 +261,16 @@ function setDevices(
   }
   const settledChanged = !initialRequestSettled;
   const requestChanged = setRequestState('ready', null);
-  const authorityChanged = directoryAuthoritative !== authoritative;
+  const authorityChanged = directoryAuthoritative !== authoritative || accountDirectory !== coversAccount;
   directoryAuthoritative = authoritative;
+  accountDirectory = coversAccount;
+  const resolvedOwner = captureMeta?.owner ?? getDataOwnerGeneration();
+  const resolvedApi = captureMeta ? captureMeta.api : (typeof window !== 'undefined' ? (window.electronAPI?.deviceLink ?? null) : null);
+  if (resolvedApi && isDataOwnerGenerationCurrent(resolvedOwner)) {
+    cachedForApi = resolvedApi;
+    cachedOwner = resolvedOwner;
+    devicesUpdatedAt = Date.now();
+  }
   if (!devicesChanged && !membershipChanged && !settledChanged && !requestChanged && !authorityChanged) return true;
   devices = sorted;
   initialRequestSettled = true;
@@ -272,8 +297,12 @@ function clearDevices(): void {
     || directoryAuthoritative;
   registeredDeviceIds = null;
   directoryAuthoritative = false;
+  accountDirectory = false;
   if (!changed) return;
   devices = null;
+  devicesUpdatedAt = 0;
+  cachedForApi = null;
+  cachedOwner = null;
   initialRequestSettled = true;
   subs.forEach((fn) => fn());
 }
@@ -376,6 +405,7 @@ export function renameDeviceLinkDevice(deviceId: string, name: string): void {
   const next = applyDeviceRename(devices, deviceId, name);
   if (next === devices) return; // 引用未变 = 无需改动
   devices = next as DeviceLinkDeviceView[];
+  devicesUpdatedAt = Date.now();
   subs.forEach((fn) => fn());
 }
 
@@ -383,6 +413,10 @@ export function renameDeviceLinkDevice(deviceId: string, name: string): void {
  * snapshot may not otherwise trigger a directory refresh. */
 export function removeDeviceLinkDevice(deviceId: string): void {
   loadGeneration += 1;
+  // A delete receipt is scoped to the selected relay. Wait for the already
+  // scheduled directory refresh before using absence for account-wide consumers.
+  const hadAccountDirectory = accountDirectory;
+  accountDirectory = false;
   removalSubs.forEach(fn => fn(deviceId));
   const membershipChanged = registeredDeviceIds?.has(deviceId);
   if (membershipChanged) {
@@ -393,8 +427,9 @@ export function removeDeviceLinkDevice(deviceId: string): void {
   const previous = devices;
   if (devices?.some(device => device.deviceId === deviceId)) {
     devices = devices.filter(device => device.deviceId !== deviceId);
+    devicesUpdatedAt = Date.now();
   }
-  if (devices !== previous || membershipChanged) subs.forEach(fn => fn());
+  if (devices !== previous || membershipChanged || hadAccountDirectory) subs.forEach(fn => fn());
   refreshImpl?.();
 }
 
@@ -525,9 +560,11 @@ function ensureStarted(): void {
 
     try {
       const requestedAt = { wall: Date.now(), mono: performance.now() };
+      const ownerAtStart = getDataOwnerGeneration();
+      const apiAtStart = typeof window !== 'undefined' ? (window.electronAPI?.deviceLink ?? null) : null;
       const result = await window.electronAPI.deviceLink.listDevices();
       // 期间发生过清空(stop / 登出)或更晚的 refresh → 本次响应已陈旧,丢弃。
-      if (gen !== loadGeneration) {
+      if (gen !== loadGeneration || !isDataOwnerGenerationCurrent(ownerAtStart)) {
         finishRefresh(gen, background);
         return;
       }
@@ -557,6 +594,8 @@ function ensureStarted(): void {
         list,
         result.displayBudget ? { requestedAt, remainingMs: result.displayBudget.remainingMs } : undefined,
         source,
+        result.accountDirectory === true,
+        { api: apiAtStart, owner: ownerAtStart },
       );
       // A source already retired cannot be refreshed into validity by another
       // stale answer. Keep the normal retry cadence instead of a tight loop.
@@ -689,9 +728,75 @@ export function useDeviceLinkDeviceList(): DeviceLinkDeviceView[] | null {
   return useSyncExternalStore(subscribe, getSnapshot);
 }
 
+/** 设备图标需要的目录字段；只读一台设备，供侧栏每行按需订阅。 */
+export interface DeviceLinkDeviceIconInputs {
+  deviceId: string;
+  platform: string | null;
+  modelLabel: string | null;
+  osVersion: string | null;
+  app: string | null;
+  name: string | null;
+}
+
+/**
+ * 按设备读取图标输入（`'self'` = 本机）。返回值是字段拼成的字符串键：目录重拉但这台设备的
+ * 图标字段没变时快照相同，任务行不会因此重渲染。
+ */
+export function useDeviceLinkDeviceIconInputs(
+  target: string | 'self' | null | undefined,
+): DeviceLinkDeviceIconInputs | null {
+  const key = useSyncExternalStore(subscribe, () => {
+    if (!target) return null;
+    const device = getSnapshot()?.find((entry) =>
+      target === 'self' ? entry.isSelf : entry.deviceId === target,
+    );
+    if (!device) return null;
+    return JSON.stringify([
+      device.deviceId,
+      device.platform ?? null,
+      device.deviceInfo?.modelLabel ?? null,
+      device.deviceInfo?.osVersion ?? null,
+      device.app ?? null,
+      (device.isSelf ? device.selfName || device.name : device.name) ?? null,
+    ]);
+  });
+  return useMemo(() => {
+    if (key === null) return null;
+    const [deviceId, platform, modelLabel, osVersion, app, name] = JSON.parse(key) as [
+      string,
+      string | null,
+      string | null,
+      string | null,
+      string | null,
+      string | null,
+    ];
+    return { deviceId, platform, modelLabel, osVersion, app, name };
+  }, [key]);
+}
+
+/** 同步读取当前已缓存的全量设备快照（仅在同一 deviceLink bridge 与当前账号代次上有效），供弹窗首帧零闪烁预热。 */
+export function getCachedDeviceLinkDeviceList(
+  api?: object | null,
+): { devices: DeviceLinkDeviceView[]; updatedAt: number; authoritative: boolean } | null {
+  const snap = getSnapshot();
+  if (!snap || !cachedForApi || !cachedOwner || !isDataOwnerGenerationCurrent(cachedOwner)) return null;
+  const targetApi = api ?? (typeof window !== 'undefined' ? window.electronAPI?.deviceLink ?? null : null);
+  if (!targetApi || targetApi !== cachedForApi) return null;
+  return { devices: snap, updatedAt: devicesUpdatedAt, authoritative: directoryAuthoritative };
+}
+
 /** Null until the first complete directory. Partial reads can confirm presence only. */
 export function useRegisteredDeviceIds(): ReadonlySet<string> | null {
   return useSyncExternalStore(subscribe, () => registeredDeviceIds);
+}
+
+/** Only a fresh, complete account directory can prove a device left the account. */
+export function useAccountRegisteredDeviceIds(): ReadonlySet<string> | null {
+  return useSyncExternalStore(subscribe, () =>
+    accountDirectory && requestState.status === 'ready' && getAuthoritativeSnapshot()
+      ? registeredDeviceIds
+      : null,
+  );
 }
 
 function getInitialRequestSettledSnapshot(): boolean {

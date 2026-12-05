@@ -50,7 +50,16 @@ const {
   },
 }));
 
+// These settings regressions don't exercise task-list loading; use the existing empty-cache boundary.
+vi.mock('@/components/settings/useProviderTasksInUse', () => ({
+  useProviderTasksInUse: () => ({
+    rows: [],
+    summary: { counts: { running: 0, awaiting: 0, error: 0, idle: 0 }, total: 0, truncated: false, status: 'idle', count: 0 },
+  }),
+}));
+
 vi.mock('react-i18next', () => ({
+  Trans: ({ i18nKey }: { i18nKey: string }) => i18nKey,
   useTranslation: () => ({
     t: (key: string) => key,
     i18n: { language: 'zh-CN', resolvedLanguage: 'zh-CN' },
@@ -303,6 +312,66 @@ it('keeps the manual refresh action after the first OpenCode Go quota snapshot',
 
   await screen.findByText('OpenCode Go');
   expect(screen.getByRole('button', { name: 'providerAccountUsage.kimi.refresh' })).toBeTruthy();
+});
+
+// 测试价值
+// - 生产入口与可观察结果：ProviderAccountUsageModule → QuotaHoverCard；保留的 Bailian 余量明确标记为过期，断开操作可用。
+// - Bug 依据：PR #14976 当前 head 的 review #4774910172。
+// - 现有覆盖缺口：现有设置页 stale 提示只覆盖 Kimi/OpenCodeGo/Command Code。
+// - 最小失败输入与 tier：Bailian ready + stale 快照；unit。
+it('marks a retained Bailian quota snapshot as stale in provider settings', async () => {
+  (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI = {
+    maker: {
+      fetchProviderAccountUsage: vi.fn(async () => ({
+        status: 'ready',
+        stale: true,
+        snapshot: { kind: 'bailian-personal-quota', usedPercent: 37, resetsAt: null, fetchedAt: Date.now() },
+      })),
+      onBailianQuotaChanged: vi.fn(() => () => undefined),
+      setBailianQuotaConnection: vi.fn(async () => ({ status: 'ready' })),
+    },
+  } as unknown as typeof window.electronAPI;
+
+  render(<ProviderAccountUsageModule provider={{
+    id: 'personal-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: {
+      upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: 'aliyun-bailian-token-plan-cn', usagePresetId: 'aliyun-bailian-token-plan-cn',
+      authStrategy: 'api-key-header',
+    } },
+  } as ProviderView} />);
+
+  const status = await screen.findByTestId('quota-status');
+  expect(status.textContent).toContain('providerAccountUsage.kimi.stale');
+  expect(screen.getByTestId('quota-window')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'providerAccountUsage.bailian.disconnect' })).toBeTruthy();
+});
+
+// 测试价值
+// - 生产入口与可观察结果：ProviderAccountUsageModule → QuotaHoverCard; no credentials explains the missing Bailian account connection.
+// - Bug 依据：PR #14976 当前 review #4775002929。
+// - 现有覆盖缺口：Bailian 的未连接态沿用通用 API Key 错误文案。
+// - 最小失败输入与 tier：Bailian unavailable/no-credentials；unit。
+it('explains that Bailian must be connected without blaming the model API key', async () => {
+  (window as unknown as { electronAPI: { maker: Record<string, unknown> } }).electronAPI = {
+    maker: {
+      fetchProviderAccountUsage: vi.fn(async () => ({ status: 'unavailable', error: 'no-credentials' })),
+      onBailianQuotaChanged: vi.fn(() => () => undefined),
+      setBailianQuotaConnection: vi.fn(async () => ({ status: 'ready' })),
+    },
+  } as unknown as typeof window.electronAPI;
+
+  render(<ProviderAccountUsageModule provider={{
+    id: 'personal-bailian', source: 'user', connected: true, auth: { method: 'apiKey' },
+    routing: { codex: {
+      upstream: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+      catalogPresetId: 'aliyun-bailian-token-plan-cn', usagePresetId: 'aliyun-bailian-token-plan-cn',
+      authStrategy: 'api-key-header',
+    } },
+  } as ProviderView} />);
+
+  expect(await screen.findByText('providerAccountUsage.bailian.error.no-credentials')).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'providerAccountUsage.bailian.connect' })).toBeTruthy();
 });
 
 describe('ProvidersSection — Cindy AI 账户资产模块', () => {

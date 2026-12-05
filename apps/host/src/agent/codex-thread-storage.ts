@@ -33,6 +33,10 @@ export function createHostCodexThreadStorage(options: {
   };
   return {
     readCodexThreadStorageReadOnly: (threadId: string) => checkAfter(() => storage.readCodexThreadStorageReadOnly(threadId)),
+    locateCodexChild: (parent: string, child: string) => checkAfter(async () => {
+      const root = await storage.readCodexThreadStorageReadOnly(parent);
+      return root && local.locateChildRollout(root, child);
+    }),
     /** Whether a thread's native history is too large to resume (context recovery, as codex-local-sessions.ts). */
     classifyCodexHistoryOversized: (threadId: string, located?: { rolloutPath?: string }) =>
       checkAfter(() => local.classifyCodexHistoryOversized(threadId, located)),

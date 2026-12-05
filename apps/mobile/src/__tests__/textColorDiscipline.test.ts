@@ -67,8 +67,7 @@ const REGISTERED_TEXT_COLOR_USES = new Set([
   'src/session/BotGroupMessageText.tsx mention groupMentionText',
   // DESIGN.md §2 / mobile-design-guide.md §3: enterprise-viewer External group/member badge reuses groupMentionText.
   'src/session/BotGroupExternalBadge.tsx label groupMentionText',
-  // DESIGN.md §2: Mobile group chat Telegram-style quote author, topic-reply title & active reaction count reuse groupMentionText (user decision 2026-11-27).
-  'src/session/BotGroupQuote.tsx author groupMentionText',
+  // DESIGN.md §2: Mobile topic-reply title & active reaction count reuse groupMentionText (user decision 2026-11-27).
   'src/session/BotGroupReactions.tsx countMine groupMentionText',
   'src/session/ChatThreadSummary.tsx topicExcerpt groupMentionText',
 ]);
@@ -89,7 +88,6 @@ const KNOWN_TEXT_COLOR_DEBT = new Map<string, number>([
   ['src/session/SessionUsageSummary.tsx quotaWarn quotaBarWarn', 1], // 额度条专用色,规范写明不用于百分比文字
   ['src/session/SessionUsageSummary.tsx quotaCrit quotaBarCrit', 1], // 同上
   ['src/session/BotGroupCreateSheet.tsx nameError statusError', 1], // statusError 仅限状态点 / 徽标,成段错误文案应为 errorText
-  ['src/session/ContextSheetCollabView.tsx inline statusError', 1], // 同上
   ['src/session/CompanionListRow.tsx unreadCount botUnread', 1], // 规范只登记 botUnread 用于未读点,计数文字未登记
   ['src/session/ContextSheetGoalView.tsx textColor prop statusRecording', 1], // 目标视图操作按钮文字用录制状态色,该 token 定义只供状态指示
   ['src/session/InteractionPanel.tsx inline statusReady', 1], // 就绪阶段文字用品牌 teal,规范只登记了状态点

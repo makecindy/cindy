@@ -1,6 +1,6 @@
 import { sharedTurnReceipt } from '../remote-agent/sharedTurnValue.js';
 import { companyModelTokens, takeCompanyTurn, type CaptureCompanyUsage } from '../usage/companyTokenFacts.js';
-import { captureTurnUsageContext, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
+import { captureTurnUsageContext, sshTokenAttribution, tokenAttribution, turnBillingSource, type TurnUsageContext } from './turnUsageContextCore.js';
 import { isTerminalAgentErrorEvent, type AgentEvent, type Session } from '@cindy/maker-core';
 
 import { aggregateTurnUsageDetails, buildTurnUsageDetails, type TurnUsageDetails } from '../../shared/turnUsageDetails.js';
@@ -29,8 +29,8 @@ import {
 } from '../usage/turnCostCalculator.js';
 import { isExclusiveXaiModelId } from '../../shared/subscriptionModels.js';
 import { isCodexGatewayWireModel } from '@cindy/model-providers';
-import { sumMoneyByCurrency, type RegionalMoney } from '../../shared/regionalMoney.js';
-import { recordProviderAccountActivity, triggerClaudeSubscriptionUsageRefresh, triggerXaiSubscriptionUsageRefresh } from './turnUsagePorts.js';
+import { sumMoneyByCurrency, type MoneyCurrency, type RegionalMoney } from '../../shared/regionalMoney.js';
+import { recordProviderAccountActivity, recordSubscriptionCapacityTurn, triggerClaudeSubscriptionUsageRefresh, triggerXaiSubscriptionUsageRefresh } from './turnUsagePorts.js';
 import { isClaudeSubscriptionProviderId } from '../maker-host/subscription-account-kind.js';
 import {
   rebroadcastCodexTodayUsage,
@@ -44,7 +44,15 @@ export interface RecordSessionCodexTurnUsageDeps {
   readonly turnUsageContextBySession: Map<string, TurnUsageContext>;
   readonly turnModelPromiseBySession: Map<string, Promise<string>>;
   readonly readSessionModelForUsage: (sessionId: string) => Promise<string>;
-  readonly unpricedSubscriptionValueMarker: () => RegionalMoney;
+  readonly unpricedSubscriptionValueMarker: (currency?: MoneyCurrency) => RegionalMoney;
+}
+
+function safeGetReferenceModelPricing(): ReturnType<typeof getReferenceModelPricing> | null {
+  try {
+    return getReferenceModelPricing();
+  } catch {
+    return null;
+  }
 }
 
 // A tool-only continuation may finish without another assistant row. Only the same
@@ -281,23 +289,45 @@ export function recordSessionCodexTurnUsage(
         model: turnModel,
       });
       const tokenRows = receiptDetails?.perModelTokens ?? [];
+      const subscriptionValueProviderId =
+        isCodexSubscriptionAccessRoute && sessionProvider != null ? sessionProvider : 'openai';
+      const subscriptionPricing = isSubscriptionValue ? safeGetReferenceModelPricing() : null;
       await Promise.all(
-        tokenRows.map((row) =>
-          recordModelTurnUsage({
+        tokenRows.map(async (row) => {
+          const rowModel = normalizeModelIdForPricing(row.model);
+          let quotedMoney: RegionalMoney | null = null;
+          let subscriptionMoney: RegionalMoney | undefined;
+          if (isSubscriptionValue) {
+            const rowIsBudgetRoute =
+              (sessionProvider == null || sessionProvider === 'xd') &&
+              isCodexGatewayWireModel(rowModel);
+            const quoteModel = rowIsBudgetRoute ? rowModel : isCodexBudgetRoute ? pricingModel : rowModel;
+            const price = subscriptionPricing
+              ? isCodexXaiProviderRoute
+                ? getSubscriptionDirectValuePrice(quoteModel, 'codex', subscriptionPricing)
+                : getCodexProviderSubscriptionValuePrice(subscriptionValueProviderId, quoteModel, subscriptionPricing)
+              : undefined;
+            const rowSegments = newSegments.filter(
+              (segment) => (segment.model ?? turnModel) === row.model,
+            );
+            quotedMoney = computePriceQuoteTurnMoney(row, price, rowSegments);
+            subscriptionMoney = quotedMoney ?? deps.unpricedSubscriptionValueMarker(price?.currency);
+          }
+          await recordModelTurnUsage({
             sessionId: session.id,
             agentKind: 'codex',
             model: isRemoteCodexSession
-              ? normalizeModelIdForPricing(row.model)
+              ? rowModel
               : isSubscriptionValue
-                ? codexSubscriptionUsageModelKey(normalizeModelIdForPricing(row.model))
-                : codexApiUsageModelKey(normalizeModelIdForPricing(row.model)),
+                ? codexSubscriptionUsageModelKey(rowModel)
+                : codexApiUsageModelKey(rowModel),
             recordedAt,
-            attribution: isRemoteCodexSession
+            attribution: session.agentDeviceId
               ? undefined
               : {
-                  ...tokenAttribution(row, turnContext),
+                  ...(session.remoteHostId ? sshTokenAttribution : tokenAttribution(row, turnContext)),
                   ...(!(
-                    execution &&
+                    (execution || session.remoteHostId) &&
                     newSegments
                       .filter((segment) => (segment.model ?? turnModel) === row.model)
                       .every((segment) => segment.model && segment.modelConfirmed === true)
@@ -305,73 +335,86 @@ export function recordSessionCodexTurnUsage(
                     ? { modelUnconfirmed: true }
                     : {}),
                 },
-            money: isSubscriptionValue ? deps.unpricedSubscriptionValueMarker() : undefined,
+            money: subscriptionMoney,
             inputTokensDelta: row.inputTokens,
             outputTokensDelta: row.outputTokens,
             cacheReadTokensDelta: row.cacheReadTokens,
             cacheCreateTokensDelta: row.cacheCreateTokens,
-          }),
-        ),
+          });
+          if (!isRemoteCodexSession && isSubscriptionValue) {
+            recordSubscriptionCapacityTurn({
+              sessionId: session.id,
+              agentKind: 'codex',
+              providerId: isCodexXaiProviderRoute ? 'xai' : sessionProvider,
+              model: rowModel,
+              billingRoute: 'subscription',
+              money: quotedMoney,
+              tokens: row,
+              atMs: recordedAt,
+            });
+          }
+        }),
       ).finally(() => rebroadcastCodexTodayUsage());
 
-      try {
-        const pricing = isSubscriptionValue
-          ? getReferenceModelPricing()
-          : hasEffectiveGatewayRoute
+      if (!isSubscriptionValue) {
+        try {
+          const pricing = hasEffectiveGatewayRoute
             ? await getGatewayModelPricingForModel()
             : usesReferencePriceEstimate
               ? getReferenceModelPricing()
               : null;
-        const subscriptionValueProviderId =
-          isCodexSubscriptionAccessRoute && sessionProvider != null ? sessionProvider : 'openai';
-        const values: RegionalMoney[] = [];
-        for (const row of tokenRows) {
-          const rowModel = normalizeModelIdForPricing(row.model);
-          const rowIsBudgetRoute =
-            (sessionProvider == null || sessionProvider === 'xd') &&
-            isCodexGatewayWireModel(rowModel);
-          const quoteModel = rowIsBudgetRoute ? rowModel : isCodexBudgetRoute ? pricingModel : rowModel;
-          const price =
-            isSubscriptionValue && isCodexXaiProviderRoute
-              ? getSubscriptionDirectValuePrice(quoteModel, 'codex', pricing)
-              : isSubscriptionValue
-                ? getCodexProviderSubscriptionValuePrice(subscriptionValueProviderId, quoteModel, pricing)
-                : hasEffectiveGatewayRoute
-                  ? getModelPriceQuote(pricing, 'xd', quoteModel)
-                  : usesReferencePriceEstimate
-                    ? getModelPriceQuote(pricing, sessionProvider, quoteModel, 'codex')
-                    : undefined;
-          const rowSegments = newSegments.filter(
-            (segment) => (segment.model ?? turnModel) === row.model,
-          );
-          const money = computePriceQuoteTurnMoney(row, price, rowSegments);
-          if (!money) continue;
-          if (isSubscriptionValue || price?.source === 'gateway') {
-            await recordModelTurnUsage({
-              sessionId: session.id,
-              agentKind: 'codex',
-              model: isSubscriptionValue
-                ? codexSubscriptionUsageModelKey(rowModel)
-                : codexApiUsageModelKey(rowModel),
-              recordedAt,
-              money,
-              inputTokensDelta: 0,
-              outputTokensDelta: 0,
-              cacheReadTokensDelta: 0,
-              cacheCreateTokensDelta: 0,
-            });
+          const values: RegionalMoney[] = [];
+          for (const row of tokenRows) {
+            const rowModel = normalizeModelIdForPricing(row.model);
+            const rowIsBudgetRoute =
+              (sessionProvider == null || sessionProvider === 'xd') &&
+              isCodexGatewayWireModel(rowModel);
+            const quoteModel = rowIsBudgetRoute ? rowModel : isCodexBudgetRoute ? pricingModel : rowModel;
+            const price = hasEffectiveGatewayRoute
+              ? getModelPriceQuote(pricing, 'xd', quoteModel)
+              : usesReferencePriceEstimate
+                ? getModelPriceQuote(pricing, sessionProvider, quoteModel, 'codex')
+                : undefined;
+            const rowSegments = newSegments.filter(
+              (segment) => (segment.model ?? turnModel) === row.model,
+            );
+            const money = computePriceQuoteTurnMoney(row, price, rowSegments);
+            if (!isRemoteCodexSession && usesReferencePriceEstimate) {
+              recordSubscriptionCapacityTurn({
+                sessionId: session.id,
+                agentKind: 'codex',
+                providerId: isCodexXaiProviderRoute ? 'xai' : sessionProvider,
+                model: rowModel,
+                billingRoute: 'provider-api',
+                money,
+                tokens: row,
+                atMs: recordedAt,
+              });
+            }
+            if (!money) continue;
+            if (price?.source === 'gateway') {
+              await recordModelTurnUsage({
+                sessionId: session.id,
+                agentKind: 'codex',
+                model: codexApiUsageModelKey(rowModel),
+                recordedAt,
+                money,
+                inputTokensDelta: 0,
+                outputTokensDelta: 0,
+                cacheReadTokensDelta: 0,
+                cacheCreateTokensDelta: 0,
+              });
+            }
+            values.push(money);
           }
-          values.push(money);
+          const actualAmounts = sumMoneyByCurrency(values.filter((m) => m.kind === 'actual-cost'));
+          for (const amount of actualAmounts) {
+            void recordTurnSpend(amount);
+            void recordSessionTurnSpend(session.id, amount);
+          }
+        } catch {
+          // Token rows were already committed above; pricing failure only skips cost.
         }
-        const actualAmounts = isSubscriptionValue
-          ? []
-          : sumMoneyByCurrency(values.filter((m) => m.kind === 'actual-cost'));
-        for (const amount of actualAmounts) {
-          void recordTurnSpend(amount);
-          void recordSessionTurnSpend(session.id, amount);
-        }
-      } catch {
-        // Token rows were already committed above; pricing failure only skips cost.
       }
     })();
     return;
@@ -421,6 +464,8 @@ export function recordSessionCodexTurnUsage(
         codexSegmentTotals.outputTokens === completionTokens &&
         codexSegmentTotals.cacheReadTokens === cachedTokens &&
         codexSegmentTotals.cacheCreateTokens === cacheCreationTokens;
+      const useSegmentModels = codexSegmentsReliable &&
+        Boolean(execution || (session.remoteHostId && !session.agentDeviceId));
       const unrecordedSegments = codexSegmentsReliable
         ? codexUsageSegments.filter((segment) =>
             segment.id ? rememberCodexReceiptId(session, segment.id) : true,
@@ -550,7 +595,7 @@ export function recordSessionCodexTurnUsage(
         if (isSubscriptionValue && !billing.providerId) billing.providerId = isCodexXaiProviderRoute ? 'xai' : 'openai';
         const turnUsageDetails = buildTurnUsageDetails({
           ...billing,
-          perModelTokens: execution && codexSegmentsReliable
+          perModelTokens: useSegmentModels
             ? codexUsageSegments.map(segment => ({ ...billing, ...segment, model: segment.model ?? turnModel }))
             : [{ ...billing, model: turnModel, inputTokens: promptTokens, outputTokens: completionTokens, cacheReadTokens: cachedTokens, cacheCreateTokens: cacheCreationTokens }],
           inputTokens: promptTokens,
@@ -568,7 +613,7 @@ export function recordSessionCodexTurnUsage(
           : partialReceiptOverlap
             ? (buildTurnUsageDetails({
                 ...billing,
-                perModelTokens: execution
+                perModelTokens: useSegmentModels
                   ? unrecordedSegments.map(segment => ({ ...billing, ...segment, model: segment.model ?? turnModel }))
                   : [{ ...billing, model: turnModel, inputTokens: ledgerPromptTokens, outputTokens: ledgerCompletionTokens, cacheReadTokens: ledgerCachedTokens, cacheCreateTokens: ledgerCacheCreationTokens }],
                 inputTokens: ledgerPromptTokens,
@@ -578,24 +623,47 @@ export function recordSessionCodexTurnUsage(
                 model: turnModel,
               })?.perModelTokens ?? [])
             : tokenRows;
+        const subscriptionValueProviderId =
+          isCodexSubscriptionAccessRoute && sessionProvider != null ? sessionProvider : 'openai';
         if (ledgerTokenRows.length > 0) {
           const ledgerSegmentsForConfirm = partialReceiptOverlap ? unrecordedSegments : codexUsageSegments;
-          await Promise.all(ledgerTokenRows.map(row => recordModelTurnUsage({
-            sessionId: session.id, agentKind: 'codex',
-            model: isRemoteCodexSession ? normalizeModelIdForPricing(row.model)
-              : isSubscriptionValue ? codexSubscriptionUsageModelKey(normalizeModelIdForPricing(row.model))
-                : codexApiUsageModelKey(normalizeModelIdForPricing(row.model)),
-            recordedAt, attribution: isRemoteCodexSession ? undefined : {
-              ...tokenAttribution(row, turnContext),
-              ...(!(execution && codexSegmentsReliable && ledgerSegmentsForConfirm
-                .filter(segment => (segment.model ?? turnModel) === row.model)
-                .every(segment => segment.model && segment.modelConfirmed === true))
-                ? { modelUnconfirmed: true } : {}),
-            },
-            money: isSubscriptionValue ? deps.unpricedSubscriptionValueMarker() : undefined,
-            inputTokensDelta: row.inputTokens, outputTokensDelta: row.outputTokens,
-            cacheReadTokensDelta: row.cacheReadTokens, cacheCreateTokensDelta: row.cacheCreateTokens,
-          }))).finally(() => rebroadcastCodexTodayUsage());
+          const subscriptionPricing = isSubscriptionValue ? safeGetReferenceModelPricing() : null;
+          await Promise.all(ledgerTokenRows.map(row => {
+            const rowModel = normalizeModelIdForPricing(row.model);
+            let subscriptionMoney: RegionalMoney | undefined;
+            if (isSubscriptionValue) {
+              const quoteModel = isCodexBudgetRoute ? pricingModel : rowModel;
+              const price = subscriptionPricing
+                ? isCodexXaiProviderRoute
+                  ? getSubscriptionDirectValuePrice(quoteModel, 'codex', subscriptionPricing)
+                  : getCodexProviderSubscriptionValuePrice(subscriptionValueProviderId, quoteModel, subscriptionPricing)
+                : undefined;
+              const segments = codexSegmentsReliable
+                ? execution
+                  ? ledgerSegmentsForConfirm.filter(segment => (segment.model ?? turnModel) === row.model)
+                  : ledgerSegmentsForConfirm
+                : [];
+              subscriptionMoney =
+                computePriceQuoteTurnMoney(row, price, segments) ??
+                deps.unpricedSubscriptionValueMarker(price?.currency);
+            }
+            return recordModelTurnUsage({
+              sessionId: session.id, agentKind: 'codex',
+              model: isRemoteCodexSession ? rowModel
+                : isSubscriptionValue ? codexSubscriptionUsageModelKey(rowModel)
+                  : codexApiUsageModelKey(rowModel),
+              recordedAt, attribution: session.agentDeviceId ? undefined : {
+                ...(session.remoteHostId ? sshTokenAttribution : tokenAttribution(row, turnContext)),
+                ...(!(useSegmentModels && ledgerSegmentsForConfirm
+                  .filter(segment => (segment.model ?? turnModel) === row.model)
+                  .every(segment => segment.model && segment.modelConfirmed === true))
+                  ? { modelUnconfirmed: true } : {}),
+              },
+              money: subscriptionMoney,
+              inputTokensDelta: row.inputTokens, outputTokensDelta: row.outputTokens,
+              cacheReadTokensDelta: row.cacheReadTokens, cacheCreateTokensDelta: row.cacheCreateTokens,
+            });
+          })).finally(() => rebroadcastCodexTodayUsage());
         }
 
         // Codex SDK 不报 $, 用价格表折算。普通模型 + oauth(订阅)显示为 token 价值;api 模式和 codex/
@@ -629,8 +697,6 @@ export function recordSessionCodexTurnUsage(
                 : null;
           // 订阅估值按显式来源取各自的日期定价路由:内置 anthropic 走 Anthropic
           // registry 参考价(含 codex 侧价格覆盖),默认/openai 保持 OpenAI 价表。
-          const subscriptionValueProviderId =
-            isCodexSubscriptionAccessRoute && sessionProvider != null ? sessionProvider : 'openai';
           const perModelCost = [];
           const ledgerCostValues: RegionalMoney[] = [];
           for (const row of tokenRows) {
@@ -653,15 +719,27 @@ export function recordSessionCodexTurnUsage(
                 : codexUsageSegments
               : [];
             const money = computePriceQuoteTurnMoney(row, price, segments);
+            if (!allSegmentsAlreadyRecorded && !partialReceiptOverlap && !isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
+              recordSubscriptionCapacityTurn({
+                sessionId: session.id,
+                agentKind: 'codex',
+                providerId: isCodexXaiProviderRoute ? 'xai' : sessionProvider,
+                model: rowModel,
+                billingRoute: isSubscriptionValue ? 'subscription' : 'provider-api',
+                money,
+                tokens: row,
+                atMs: recordedAt,
+              });
+            }
             if (!money) continue;
             // Only gateway sale prices are actual API spend. Reference quotes
             // remain message-only estimates so history cannot reclassify them.
-            if (!allSegmentsAlreadyRecorded && !partialReceiptOverlap && (isSubscriptionValue || price?.source === 'gateway')) {
+            // Subscription values were already written atomically with their tokens above.
+            if (!allSegmentsAlreadyRecorded && !partialReceiptOverlap && !isSubscriptionValue && price?.source === 'gateway') {
               await recordModelTurnUsage({
                 sessionId: session.id,
                 agentKind: 'codex',
-                model: isSubscriptionValue ? codexSubscriptionUsageModelKey(rowModel)
-                  : codexApiUsageModelKey(rowModel),
+                model: codexApiUsageModelKey(rowModel),
                 recordedAt,
                 money,
                 inputTokensDelta: 0,
@@ -692,13 +770,24 @@ export function recordSessionCodexTurnUsage(
                 ? unrecordedSegments.filter(segment => (segment.model ?? turnModel) === row.model)
                 : unrecordedSegments;
               const money = computePriceQuoteTurnMoney(row, price, segments);
+              if (!isRemoteCodexSession && (isSubscriptionValue || usesReferencePriceEstimate)) {
+                recordSubscriptionCapacityTurn({
+                  sessionId: session.id,
+                  agentKind: 'codex',
+                  providerId: isCodexXaiProviderRoute ? 'xai' : sessionProvider,
+                  model: rowModel,
+                  billingRoute: isSubscriptionValue ? 'subscription' : 'provider-api',
+                  money,
+                  tokens: row,
+                  atMs: recordedAt,
+                });
+              }
               if (!money) continue;
-              if (isSubscriptionValue || price?.source === 'gateway') {
+              if (!isSubscriptionValue && price?.source === 'gateway') {
                 await recordModelTurnUsage({
                   sessionId: session.id,
                   agentKind: 'codex',
-                  model: isSubscriptionValue ? codexSubscriptionUsageModelKey(rowModel)
-                    : codexApiUsageModelKey(rowModel),
+                  model: codexApiUsageModelKey(rowModel),
                   recordedAt,
                   money,
                   inputTokensDelta: 0,

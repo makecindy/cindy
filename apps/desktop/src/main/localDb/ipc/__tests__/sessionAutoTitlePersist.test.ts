@@ -77,9 +77,17 @@ function createDb(initialTitle: string): void {
       tag_id TEXT NOT NULL,
       PRIMARY KEY (session_id, tag_id)
     );
+    CREATE TABLE plugin_task_requests (
+      id TEXT PRIMARY KEY,
+      plugin_id TEXT,
+      operation TEXT,
+      payload TEXT
+    );
     CREATE TABLE sessions (
       id TEXT PRIMARY KEY NOT NULL,
       title TEXT NOT NULL DEFAULT 'New Maker',
+      title_source TEXT,
+      im_channel TEXT,
       working_dir TEXT,
       project_dir TEXT,
       model TEXT NOT NULL DEFAULT 'claude-sonnet-4-6',

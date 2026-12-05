@@ -1,3 +1,4 @@
+import { isHostFeishuCompanionLane } from '../feishu-companion-routes.js';
 import type WebSocket from 'ws';
 import { eq } from 'drizzle-orm';
 import type { EngineKind } from '@cindy/maker-core';
@@ -188,12 +189,12 @@ export function createHostCompanionAssembly(ports: {
 }
 
 /** The same authoritative task projection feeds turn preparation, the handoff and the mobile input route. */
-export function createHostSessionReader(companionCanRun: (botId: string) => boolean) {
-  return async (sessionId: string, { forHandoff = false, forUserInput = false, allowInactive = false } = {}) => {
+export function createHostSessionReader(companionCanRun: (botId: string) => boolean, groupCanStart?: (sessionId: string) => boolean) {
+  return async (sessionId: string, { forHandoff = false, forUserInput = false, allowInactive = false, forFeishuCard = false } = {}) => {
     const snapshot = getCurrentDbClientSnapshot();
     if (!snapshot) throw new Error('Host account changed');
     const db = snapshot.client.drizzle;
-    const [stored] = await db.select({ row: sessions, botId: botSessionLinks.botId, role: botSessionLinks.role,
+    const [stored] = await db.select({ row: sessions, botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey,
       archivedAt: botSessionLinks.archivedAt, profileStatus: botProfiles.status, profileHidden: botProfiles.hiddenAt })
       .from(sessions).leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
       .leftJoin(botProfiles, eq(botProfiles.id, botSessionLinks.botId)).where(eq(sessions.id, sessionId)).limit(1);
@@ -206,17 +207,23 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
     if (!stored || !task || (!allowInactive && task.status !== 'active' && !(forUserInput && task.status === 'archived')))
       throw new Error('session is not active');
     const { botId } = stored;
-    const companionEligible = task.source === 'bot' && !!botId && stored.role === 'canonical' && stored.archivedAt == null
+    const permittedRole = stored.role === 'canonical' || (forFeishuCard || !forHandoff && !forUserInput) && isHostFeishuCompanionLane(stored);
+    const companionEligible = task.source === 'bot' && !!botId && permittedRole && stored.archivedAt == null
       && stored.profileStatus === 'active' && stored.profileHidden == null && task.hiddenAt == null && task.status === 'active';
     const companionReady = companionEligible && companionCanRun(botId);
     if (forHandoff && (task.source === 'bot' || botId) && !companionReady) return null;
     const storedKind = task.agentKind;
     const agentKind: EngineKind = storedKind === 'acp' ? 'acp'
       : storedKind === 'codex' ? 'codex' : storedKind === 'pi' ? 'pi' : 'claude-code';
+    const groupLane = task.source === 'bot' && !!botId && stored.role === 'group' && stored.archivedAt == null
+      && task.status === 'active' && stored.profileStatus === 'active';
     return {
-      id: task.id, status: task.status, source: task.source, botId, companionEligible, companionReady,
+      id: task.id, status: task.status, source: task.source, botId, companionEligible, companionReady, groupLane,
+      groupReady: groupLane && groupCanStart?.(sessionId) === true,
       remoteHostId: task.remoteHostId, agentDeviceId: task.agentDeviceId, orcaRole: task.orcaRole, orcaRemoteLead: task.orcaRemoteLead,
       agentKind, model: task.model, workingDir: task.workingDir, workspaceKind: task.workspaceKind,
+      projectDir: task.projectDir,
+      ...(groupLane ? { companion: { taskProjectDir: task.projectDir ?? (task.workspaceKind === 'project' ? task.workingDir : null) } } : {}),
       providerId: task.providerId, sdkSessionId: task.sdkSessionId,
       effort: task.effort, permissionMode: task.permissionMode, fastMode: task.fastMode, planModeEnabled: task.planModeEnabled,
     };

@@ -14,6 +14,7 @@
  */
 
 import { z } from 'zod';
+import { ensureZodDefaultLocale } from './shared/zodLocale.js';
 
 /**
  * Category 分两类:
@@ -50,6 +51,7 @@ export type XdtHelperToolCategory =
   | 'skills'
   | 'app_update'
   | 'bots'
+  | 'groups'
   | 'github'
   | 'settings'
   | 'terminal'
@@ -95,6 +97,7 @@ export interface XdtHelperToolSummary {
 export class XdtHelperToolRegistry {
   private readonly tools = new Map<string, XdtHelperToolDef>();
   private readonly aliases = new Map<string, string>();
+  private readonly compiledSchemas = new Map<string, z.ZodObject<z.ZodRawShape>>();
 
   /** Accept saved legacy calls without advertising a second set of names to the model. */
   registerAlias(alias: string, name: string): void {
@@ -115,6 +118,7 @@ export class XdtHelperToolRegistry {
     if (this.tools.has(def.name) || this.aliases.has(def.name)) {
       throw new Error(`[cindyHelperToolRegistry] duplicate tool name: ${def.name}`);
     }
+    this.compiledSchemas.delete(def.name);
     this.tools.set(def.name, def as unknown as XdtHelperToolDef);
   }
 
@@ -171,7 +175,12 @@ export class XdtHelperToolRegistry {
     // strict:未知字段直接判失败(而非默默剥掉)。否则 agent 传了拼错 / 不支持的字段会
     // "返回成功、实际忽略",误导其以为生效(典型:camelCase 写成 sessionIds 而非 session_ids)。
     // 失败分支已带 schema + hint,agent 可据此自纠重试。
-    const objSchema = z.strictObject(def.inputShape);
+    ensureZodDefaultLocale();
+    let objSchema = this.compiledSchemas.get(def.name);
+    if (!objSchema) {
+      objSchema = z.strictObject(def.inputShape);
+      this.compiledSchemas.set(def.name, objSchema);
+    }
     const parsed = objSchema.safeParse(rawArgs ?? {});
     if (!parsed.success) {
       let jsonSchema: unknown;

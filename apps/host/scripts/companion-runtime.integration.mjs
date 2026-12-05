@@ -3,6 +3,7 @@ import test from 'node:test';
 import os from 'node:os';
 import path from 'node:path';
 import { lstat, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import WebSocket, { WebSocketServer } from 'ws';
 import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL, COMPANION_CLOUD_FLUSH_CHANNEL,
@@ -50,20 +51,25 @@ import { createHostMessageStore } from '../src/message-store.ts';
 import { createHostScheduler } from '../src/agent/scheduler.ts';
 import { teammateWorkspaceDir } from '../../desktop/src/main/maker-ipc/botProjectMemory.ts';
 
-const until = async (check, reason) => {
-  const end = Date.now() + 5000;
+const until = async (check, reason, timeoutMs = 5000) => {
+  const end = Date.now() + timeoutMs;
   while (!check()) {
     if (Date.now() > end) assert.fail(reason);
     await new Promise(resolve => setTimeout(resolve, 15));
   }
 };
 
+// These fixtures materialize real Host profiles, Git workspaces and schedules.
+// CI #14598 hit the old 5s wait; a Windows one-CPU control completed the same
+// installation in 22.6s. Bound preparation separately from behavior checks.
+const INSTALL_FIXTURE_TIMEOUT_MS = 30_000;
+
 // Test value (§3.2): start and send through Host assembly, queue and Device Link.
 // B2 N1/N3 and P3 need one handed-over actor, an expiring proof, and a claim
 // held across a stream bounce. Read-only and dispatcher tests cannot observe
 // the wire version, the queued turn, the mirror write, or auth event wiring.
 // Tier: integration, real Host composition, migrated SQLite and local WebSockets.
-test('starts a handed-over companion with its canonical task and fences a move on the owner stream', async t => {
+export async function exerciseHostCompanion(t, ready) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'cindy-companion-runtime-'));
   const owner = 'companion-start-fixture';
   configureAppDataDir(home);
@@ -499,7 +505,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
         // native directory watches alive when the profile is removed first.
         const closedWatchers = await disposeBotSkillRuntimeCache();
         await rm(home, { recursive: true, force: true });
-        if (sent.length > 0) {
+        if (process.platform === 'win32' && sent.length > 0) {
           assert.ok(closedWatchers > 0, 'teardown awaited the real startup directory watchers');
         }
       }
@@ -526,7 +532,8 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assembly.refresh();
   await until(() => assembly.runtime(), 'Host did not mount the companion runtime');
   runtime = assembly.runtime();
-  await until(() => subscribed && runtime.canRun(actor.externalId), 'Host did not take over the registered actor');
+  await until(() => subscribed && runtime.canRun(actor.externalId),
+    'Host did not take over the registered actor', INSTALL_FIXTURE_TIMEOUT_MS);
   assert.deepEqual(await invoke(COMPANION_CLOUD_CAPS_CHANNEL), { companionCloud: 2, companionCloudReceive: 3 });
   projectAutomation = true;
   assert.deepEqual(await invoke(COMPANION_CLOUD_CAPS_CHANNEL), { companionCloud: 2, companionCloudReceive: 4 });
@@ -537,6 +544,9 @@ test('starts a handed-over companion with its canonical task and fences a move o
   assert.match(await readFile(path.join(botProfileDir(ownerScopedUserDataPath(), actor.externalId), 'SOUL.md'), 'utf8'), /Fixture companion identity/);
   assert.equal(preferences.get('companion.install.v1').value.deviceId, 'node-fixture');
   assert.equal(projectEvents.length, 1, 'the installed project alias emits the same event used by remote sidebars');
+  if (ready) return ready({ home, ownerId: owner, canonical, botId: actor.externalId, assembly, maker, input, client: db,
+    moveHome: async target => { actor.homeDeviceId = target; entry.invalidate(); await runtime.refresh(); },
+  });
   const mirrored = text => [...imported.values()].filter(row => row.content?.[0]?.text === text).length;
   const persistWithoutPush = (clientId, text) => persistMessage(canonical, {
     clientId, role: 'assistant', createdAt: Date.now(), content: { text },
@@ -1041,7 +1051,8 @@ test('starts a handed-over companion with its canonical task and fences a move o
     imported.clear();
     dropMove = false;
     changed(actorChanged);
-    await until(() => runtime.canRun(id), 'Host did not install the deletion fixture');
+    await until(() => runtime.canRun(id),
+      'Host did not install the deletion fixture', INSTALL_FIXTURE_TIMEOUT_MS);
     return deleteFixture(id);
   };
   const retireAtDesktop = async () => {
@@ -1273,4 +1284,7 @@ test('starts a handed-over companion with its canonical task and fences a move o
     assert.ok((await engine.list()).some(schedule => schedule.id === fixture.scheduleId));
     await lstat(fixture.definitionPath);
   });
-});
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url))
+  test('starts a handed-over companion with its canonical task and fences a move on the owner stream', t => exerciseHostCompanion(t));

@@ -23,6 +23,7 @@ export const SETUP_MIGRATION_IPC = {
   STATE: 'setup-migration:state',
   DISMISS: 'setup-migration:dismiss',
   FIRST_RUN_GUIDE: 'setup-migration:first-run-guide',
+  RELOAD_RESUME: 'setup-migration:reload-resume',
   PROGRESS: 'setup-migration:progress',
   /** Renderer → Main: this window can answer interface-preference reads for another computer. */
   HOST_READY: 'setup-migration:host-ready',
@@ -44,15 +45,30 @@ export const SETUP_MIGRATION_RENDERER_PREF_KEYS: readonly string[] = [
   'notifications.feishuEnabled',
   'notifications.wecomGroupEnabled',
   'notifications.agentIslandEnabled',
+  'notifications.agentIslandLiveActivity',
   'notifications.agentIslandSubtleReminders',
   'notifications.agentIslandSoundSettings',
   'notifications.agentIslandMascotSkin',
   'chat.streamFadePreference',
+  'chat.runningIndicatorStyle',
+  'chat.runningIndicatorOrbColor',
+  'chat.runningIndicatorSparkleColor',
   'chat.messageNavRail.enabled',
   'chat.sendShortcutPreference',
   'chat.followUpBehavior',
   'chat.linkOpenPreference',
   'chat.webLinkOpenPreference',
+  'bots.chat.showReplyTarget',
+  'fileBrowser.showIgnoredDirs',
+  'home.usageDashboard.enabled',
+  'worktree.modelNaming.enabled',
+  'sidebar.cardMode',
+  'sidebar.mainListMode',
+  'sidebar.collapse.dialogueLimit',
+  'sidebar.collapse.projectLimit',
+  'sidebar.collapse.projectSessionLimit',
+  'chip.metrics.selected',
+  'cindy.richAnswer.viewState.v1',
   // The window-behavior settings file only caches this for macOS window creation; the
   // switch and the Windows click handling read this key, so both must move together.
   'input.swallowActivationClick',
@@ -136,6 +152,8 @@ export interface SetupMigrationSkillItem extends ItemBase {
   version: string | null;
   catalogScope: 'market' | 'team' | null;
   enabledOnSource: boolean;
+  /** True when a local/handwritten skill will be transferred encrypted after source confirmation (v2+). */
+  localTransfer?: true;
 }
 
 export interface SetupMigrationSettingsItem extends ItemBase {
@@ -211,10 +229,12 @@ export type SetupMigrationChecklistKind =
   | 'provider-connection'
   | 'provider-sign-in'
   | 'local-model'
+  | 'local-mcp'
   | 'mcp-token'
   | 'builtin-key'
   | 'im-channel'
   | 'computer-use'
+  | 'android-automation'
   | 'remote-desktop'
   | 'ssh'
   | 'ssh-host';
@@ -232,6 +252,10 @@ export interface SetupMigrationChecklistItem {
   done?: boolean;
   /** This run copied the known non-URL MCP credentials; not inferred from an old token. */
   mcpCredentialsCopied?: true;
+  /** This run copied the full custom provider connection (including URL credentials). */
+  providerConnectionCopied?: true;
+  /** SSH host was added locally before connectivity verification failed; require ready status to auto-complete. */
+  sshAddedUnverified?: true;
 }
 
 export interface SetupMigrationPlan {
@@ -288,6 +312,8 @@ export interface SetupMigrationProgress {
   total: number;
   /** While the other computer is asked: the code shown there, so the person can compare. */
   confirmCode?: string;
+  /** Epoch ms when the confirmation prompt on the other computer times out. */
+  confirmDeadlineAt?: number;
 }
 
 export interface SetupMigrationState {
@@ -296,6 +322,28 @@ export interface SetupMigrationState {
     finishedAt: number;
     checklist: SetupMigrationChecklistItem[];
   } | null;
+  /** True when a returning user signed in while all other desktops were unreachable. */
+  pendingMigrationOffer?: boolean;
+}
+
+/** Non-secret counts of the first ready source probed during returning-user sign-in detection. */
+export interface SetupMigrationPreviewSummary {
+  deviceId: string;
+  name: string;
+  platform: string;
+  plugins: number;
+  skills: number;
+  providers: number;
+  mcpServers: number;
+  sshHosts: number;
+  settings: number;
+}
+
+export interface SetupMigrationFirstRunGuideOptions {
+  /** Re-probe devices from the guide's migration step without consuming the one-time gate. */
+  recheck?: boolean;
+  /** Only check whether a deferred returning-user offer now has a ready computer online. */
+  pendingOnly?: boolean;
 }
 
 /** Main's one-time answer after a sign-in (or entering local mode) on this computer. */
@@ -306,23 +354,38 @@ export interface SetupMigrationFirstRunGuide {
   migration: boolean;
   /** Data of an earlier app version was brought over during this sign-in. */
   legacyMigrated: boolean;
+  /** Other desktops exist on this account (even if currently offline / remote-control-off). */
+  hasOtherDesktops?: boolean;
+  /** Summary of the first ready source computer found during detection. */
+  recommendedSource?: SetupMigrationPreviewSummary | null;
+  /** Other desktop computers discovered during detection (including unavailable ones). */
+  otherDesktops?: SetupMigrationSource[];
 }
 
 export type SetupMigrationDismissRequest =
   | { kind: 'checklist-item'; id: string }
-  | { kind: 'checklist' };
+  | { kind: 'checklist' }
+  | { kind: 'pending-offer' };
+
+export type SetupMigrationReloadResume =
+  | { action: 'guide'; manual: boolean; migration: boolean; legacyMigrated: boolean; hasOtherDesktops: boolean }
+  | { action: 'open-item'; itemId: string }
+  | { action: 'walkthrough'; itemIds: string[] }
+  | { action: 'checklist-banner' };
 
 export interface SetupMigrationApi {
   sources(): Promise<SetupMigrationSource[]>;
-  preview(deviceId: string): Promise<SetupMigrationPlan>;
+  preview(deviceId: string, options?: { forceRefresh?: boolean }): Promise<SetupMigrationPlan>;
   apply(request: SetupMigrationApplyRequest): Promise<SetupMigrationApplyResponse>;
   state(): Promise<SetupMigrationState>;
   dismiss(request: SetupMigrationDismissRequest): Promise<SetupMigrationState>;
   /**
    * Ask after a sign-in or local-mode entry made in this run (not a session restored at
-   * startup). Main answers `show: true` at most once per account on this computer.
+   * startup). Main answers `show: true` at most once per account on this computer unless
+   * `recheck` or `pendingOnly` is requested.
    */
-  firstRunGuide(): Promise<SetupMigrationFirstRunGuide>;
+  firstRunGuide(options?: SetupMigrationFirstRunGuideOptions): Promise<SetupMigrationFirstRunGuide>;
+  reloadResume(generation: number, resume?: SetupMigrationReloadResume): Promise<SetupMigrationReloadResume | null>;
   onProgress(listener: (progress: SetupMigrationProgress) => void): () => void;
   host: {
     ready(): void;

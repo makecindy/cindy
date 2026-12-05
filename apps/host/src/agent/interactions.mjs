@@ -86,6 +86,7 @@ export function createInteractionBroker(deps) {
               : request;
           const entry = { binding, request, boundaryRequest, persistId, resolve };
           pending.set(request.requestId, entry);
+          deps.onPendingInteraction?.(sessionId);
           if (shared) bindSharedPermission(entry, shared);
           deps.hub.publish({ type: 'interaction_request', sessionId,
             request: { ...boundaryRequest, ...(persistId ? { persistId } : {}) } });
@@ -113,6 +114,14 @@ export function createInteractionBroker(deps) {
     allowHostPage(sessionId, requestId) {
       const binding = bindings.get(sessionId);
       if (binding?.isCurrent()) allowHostPagePermission(binding.session, requestId);
+    },
+
+    // Sidebar status needs only the existence of a current request. Keep the card and tool input in the broker.
+    hasPending(sessionId) {
+      for (const { binding } of pending.values()) {
+        if (binding.sessionId === sessionId && binding.isCurrent()) return true;
+      }
+      return false;
     },
 
     pending(sessionId) {
@@ -168,6 +177,19 @@ export function createInteractionBroker(deps) {
         if (decision.inProgress === true) return entry.request.isBlocking === false;
         if (!decision.answers || typeof decision.answers !== 'object' || Array.isArray(decision.answers)
           || Object.values(decision.answers).some(answer => typeof answer !== 'string')) return false;
+        if (decision.skippedKeys !== undefined && (!Array.isArray(decision.skippedKeys)
+          || decision.skippedKeys.some(key => typeof key !== 'string'))) return false;
+        const { answeredBy: _ignoredClientResponder, skippedKeys: rawSkipped, ...sanitized } = decision;
+        const skippedKeys = Array.isArray(rawSkipped)
+          ? [...new Set(rawSkipped.map(key => key.trim()).filter(Boolean))]
+          : undefined;
+        const emptyWithoutSkips = Object.keys(sanitized.answers).length === 0 && !skippedKeys?.length;
+        return settle(entry, {
+          ...sanitized,
+          kind,
+          ...(skippedKeys?.length ? { skippedKeys } : {}),
+          ...(emptyWithoutSkips ? { dismissed: true } : {}),
+        }, 'resolved');
       } else if (decision.behavior !== 'allow' && decision.behavior !== 'deny') return false;
       return settle(entry, { ...decision, kind }, 'resolved');
     },

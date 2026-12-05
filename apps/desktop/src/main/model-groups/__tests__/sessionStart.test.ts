@@ -12,6 +12,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import type { ModelGroupResolveRequest, ModelGroupResolveResult } from '../../../shared/modelGroups';
+import { modelGroupSwitchOfferModelLabel } from '../../../shared/modelGroupRouteNoteText';
 
 vi.mock('../../logger.js', () => ({ createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }) }));
 
@@ -47,6 +48,7 @@ describe('a mode picks the first source of a new task and is settled when its fi
     const { value } = ports(routed());
     const start = createModelGroupSessionStart({ ...value, resolve: async () => { throw new Error('catalog read failed'); } });
     await expect(start.prepare('daily', { keptModelName: 'gpt-saved' })).resolves.toBeNull();
+    await expect(start.prepare('daily', { keptModelName: 'gpt-saved', throwOnResolveError: true })).rejects.toThrow('catalog read failed');
   });
 
   it('gives the entry the picked source and settles only at dispatch, under that message, once', async () => {
@@ -99,7 +101,7 @@ describe('a mode picks the first source of a new task and is settled when its fi
     const kept = ports({ outcome: 'unavailable', groupName: 'Daily mode', trace: [] });
     const start = createModelGroupSessionStart(kept.value);
     const prepared = await start.prepare('daily', { keptModelName: 'gpt-saved' });
-    expect(prepared).toEqual({ token: 'tok-1' });
+    expect(prepared).toEqual({ token: 'tok-1', unavailable: { outcome: 'unavailable', groupName: 'Daily mode', trace: [] } });
     start.attach('task-1', prepared!.token);
     start.dispatched('task-1', 'msg-1');
     expect(kept.calls.bind).not.toHaveBeenCalled();
@@ -149,5 +151,34 @@ describe('a mode picks the first source of a new task and is settled when its fi
     start.dispatched('s-flat', 'user-1');
     expect(innerChoice).not.toHaveBeenCalled();
     expect(base.calls.writeNote.mock.calls[0]?.[1]?.modelName).toBe('GPT-6.2 · OpenAI · second@example.com · Codex');
+  });
+
+  // 2026-12-03 回归：
+  // - 生产入口与结果：modelGroupSwitchOfferModelLabel 格式化「换到 X 继续」横幅按钮与失败提示，
+  //   跨电脑或分享来源必须带出位置名，本机来源保持原样。
+  // - 回归依据：CCAgentSessionView 此前直接拼 `${offer.modelName} · ${offer.sourceName}` 丢掉了 agentDeviceId，
+  //   导致跨电脑推荐在横幅上看起来像本机已用完的同名供应商。
+  // - 最小输入：本机/另一台电脑/分享三条 offer；tier: unit。
+  it('formats switch-offer labels with the remote computer or share location name', () => {
+    const t = (key: string, values?: Record<string, unknown>) =>
+      key === 'newChat.modelSelector.unified.railRemoteProvider'
+        ? `${values?.provider} · ${values?.device}`
+        : key;
+    const locationName = (id: string) => (id === 'share:s1' ? '来自 Dash 的分享' : 'Mac mini');
+    expect(modelGroupSwitchOfferModelLabel(
+      { modelName: 'Fable 5.2', sourceName: 'Anthropic · sub2@huang.co' },
+      locationName,
+      t,
+    )).toBe('Fable 5.2 · Anthropic · sub2@huang.co');
+    expect(modelGroupSwitchOfferModelLabel(
+      { modelName: 'Fable 5.2', sourceName: 'Anthropic', agentDeviceId: 'dev-mini' },
+      locationName,
+      t,
+    )).toBe('Fable 5.2 · Anthropic · Mac mini');
+    expect(modelGroupSwitchOfferModelLabel(
+      { modelName: 'Fable 5.2', sourceName: 'Anthropic', agentDeviceId: 'share:s1' },
+      locationName,
+      t,
+    )).toBe('Fable 5.2 · Anthropic · 来自 Dash 的分享');
   });
 });

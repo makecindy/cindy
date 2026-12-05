@@ -3,6 +3,7 @@ import {
   AGENT_NET_WEBRTC_CHANNEL_LABEL,
   AGENT_NET_WEBRTC_MAX_DATAGRAM_BYTES,
   DEFAULT_CLOUDFLARE_STUN_SERVERS,
+  stripTcpHostCandidatesFromSdp,
   type AgentNetIceServer,
   type AgentNetRtcRoute,
   type AgentNetRtcRuntime,
@@ -227,16 +228,16 @@ export function createDomAgentNetRtcRuntime(options: DomAgentNetRtcRuntimeOption
               maxRetransmits: 0,
             }),
           );
-          return gather(peer, await peer.createOffer());
+          return stripTcpHostCandidatesFromSdp(await gather(peer, await peer.createOffer()));
         },
         async accept(sdp, iceServers) {
           const peer = ensurePeer(iceServers);
-          await peer.setRemoteDescription({ type: 'offer', sdp });
-          return gather(peer, await peer.createAnswer());
+          await peer.setRemoteDescription({ type: 'offer', sdp: stripTcpHostCandidatesFromSdp(sdp) });
+          return stripTcpHostCandidatesFromSdp(await gather(peer, await peer.createAnswer()));
         },
         async answer(sdp) {
           if (closed || !pc) throw new Error('RTC_SESSION_CLOSED');
-          await pc.setRemoteDescription({ type: 'answer', sdp });
+          await pc.setRemoteDescription({ type: 'answer', sdp: stripTcpHostCandidatesFromSdp(sdp) });
         },
         send(frame) {
           if (closed || !dc) return false;

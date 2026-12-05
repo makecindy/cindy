@@ -6,6 +6,7 @@ import type {
 } from '../plugin-oauth/deviceCard.js';
 import { parseDeviceAuthorizationUrl } from '@cindy/device-link';
 import { AgentStartupCleanupPendingError, AgentStartupStoppedError } from '@cindy/maker-core';
+import { ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE } from '@cindy/maker-shared/error-redaction';
 import { bindDeviceAuthorizationTarget, bindPluginAuthorizationTarget } from '../plugin-oauth/targetPolicy.js';
 /**
  * nodeRuntimeBroker — 随意识安装的本地 Node 工作进程守门与 stdio 中继。
@@ -51,7 +52,12 @@ import { isGhostOwnerScopeUsable, type GhostOwnerScope } from './ghostOwnerScope
 import {
   GHOST_HARNESS_ACCOUNT_DIR_ARG,
   GHOST_HARNESS_GUEST_WORKSPACE_ARG,
+  GHOST_HARNESS_HOST_MODEL_ID_ENV,
+  GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV,
+  GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV,
+  GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV,
   GHOST_HARNESS_REMOTE_WORKSPACE_ARG,
+  type GhostHarnessModelProtocol,
 } from '@cindy/plugin-protocol';
 
 const DEFAULT_IDLE_TIMEOUT_MS = 2 * 60_000;
@@ -86,7 +92,7 @@ const EXIT_STDERR_LOOKBACK_MS = 5_000;
 const MAX_REQUEST_TIMEOUT_MS = 120_000;
 const MAX_PENDING_REQUESTS = 32;
 const MAX_REQUEST_BYTES = 256 * 1024;
-const MAX_STDIO_LINE_BYTES = 1024 * 1024;
+const MAX_STDIO_LINE_BYTES = 4 * 1024 * 1024;
 const MCP_PROTOCOL_VERSION = '2025-06-18';
 
 interface NodeWorkerReadable {
@@ -106,6 +112,8 @@ export interface NodeWorkerProcess {
   stderr: NodeWorkerReadable;
   /** 宿主日志消费者须隐藏原始 stderr；不改变字节流或业务中继。 */
   redactStderr?: boolean;
+  /** Host-only stop context, bound to this process; never supplied by the plugin. */
+  hostStopReason?: 'plugin-update';
   pid?: number;
   killed?: boolean;
   /** Confirm OS absence and emit the existing exit lifecycle once, when supported. */
@@ -156,6 +164,22 @@ export interface NodeRuntimeStartAttemptContext {
   observedScreenState: NodeRuntimeObservedScreenState;
 }
 
+export interface GhostNodePluginRuntimeDiagnostics {
+  workerEntries: string[];
+  startingWorkerEntries: string[];
+  harnessProcessCount: number;
+  harnessSpawnBlocked: boolean;
+  stopped: boolean;
+  liveProcessCount: number;
+}
+
+export interface GhostNodeRuntimeDiagnosticsSnapshot {
+  destroyed: boolean;
+  byGhost: Record<string, GhostNodePluginRuntimeDiagnostics>;
+}
+
+export type ResolvePluginChildExtraEnv = (baseEnv: NodeJS.ProcessEnv) => Record<string, string> | undefined;
+
 export interface GhostNodeRuntimeBrokerDeps {
   getGhost(id: string): InstalledGhost | null;
   /** 宿主要求这个实例暂不启动时返回原因(如换库后缓存没清掉、需要重启应用)。 */
@@ -196,7 +220,17 @@ export interface GhostNodeRuntimeBrokerDeps {
     ghostId: string,
     args: string[],
     inheritEnv?: boolean,
+    harnessProxy?: string,
+    resolveExtraEnv?: ResolvePluginChildExtraEnv,
+    overrideEnv?: Readonly<Record<string, string>>,
   ) => NodeWorkerProcess;
+  /** Desktop local ACP only. Resolve the loopback listener before the synchronous checked fork. */
+  prepareLocalHarnessProxy?: () => Promise<string | undefined> | undefined;
+  /**
+   * Local ACP harness spawns only (skipped for remote/guest workspaces and non-harness workers).
+   * Resolves toolchain thread caps against the prepared child env without overwriting existing keys.
+   */
+  resolveLocalHarnessExtraEnv?: ResolvePluginChildExtraEnv;
   sendToGhost?: (ghostId: string, payload: GhostPipeEventPush) => void;
   /** Optional host activity timestamp hook for idle-time update cooldowns. */
   onActivity?(ghostId: string): void;
@@ -621,6 +655,16 @@ export class GhostNodeRuntimeBroker {
     return 'off';
   }
 
+  isRunningInstall(ghost: InstalledGhost): boolean {
+    for (const { ghost: loaded, startupPhase, stoppingStartedAt } of this.workers.values()) {
+      if (!startupPhase && stoppingStartedAt === undefined &&
+          GhostNodeRuntimeBroker.instanceId(loaded) === GhostNodeRuntimeBroker.instanceId(ghost) &&
+          loaded.approval.state === 'approved' && ghost.approval.state === 'approved' &&
+          loaded.approval.revision === ghost.approval.revision) return true;
+    }
+    return false;
+  }
+
   /** Whether any Node worker of this plugin currently has in-flight RPCs or autonomous host/network requests. */
   hasPendingRequestsFor(ghostId: string): boolean {
     for (const entry of this.workers.values()) {
@@ -655,6 +699,22 @@ export class GhostNodeRuntimeBroker {
     if (ghost.manifest.node.protocol === 'mcp-stdio') await this.ensureMcpInitialized(entry);
   }
 
+  /**
+   * Best-effort pre-warm for an on-demand Node worker before latency-sensitive
+   * runtime hooks (`will-model-request` / `did-tool-result`) fire. Respects
+   * explicit stop, approval, and start-block state without clearing `stoppedGhosts`.
+   */
+  async warmOnDemand(ghost: InstalledGhost): Promise<void> {
+    if (this.destroyed || !ghost.enabled || ghost.approval.state !== 'approved' || !ghost.manifest.node) return;
+    const id = GhostNodeRuntimeBroker.instanceId(ghost);
+    if (this.stoppedGhosts.has(id) || this.stateOf(id) === 'running') return;
+    if ((this.deps.startBlockedReason?.(id) ?? null) !== null) return;
+    const ownerScopeSnapshot = this.captureOwnerScope();
+    const entry = await this.ensureWorker(ghost, ghost.manifest.node.entry, ownerScopeSnapshot);
+    this.assertOwnerScopeUsable(id, ownerScopeSnapshot);
+    if (ghost.manifest.node.protocol === 'mcp-stdio') await this.ensureMcpInitialized(entry);
+  }
+
   /** main.js 的 node-request 入口。 */
   async handleRequest(
     ghostId: string,
@@ -669,14 +729,14 @@ export class GhostNodeRuntimeBroker {
     // getGhost 确认插件当前已启用——这是按需插件的"后更新/重启边界",
     // 清除 stop() 留下的停止标记,使按需进程可以恢复启动。
     this.stoppedGhosts.delete(ghostId);
-    const requestGeneration = this.stopGeneration.get(ghostId) ?? 0;
+    const requestGeneration = this.stopGeneration.get(ghostId)?.value ?? 0;
     const requestManifest = JSON.stringify(ghost.manifest);
     const requestDirectory = ghost.dir;
     const requestStillCurrent = (): boolean => {
       const current = this.deps.getGhost(ghostId);
       return !this.destroyed && current?.enabled === true
         && current.dir === requestDirectory
-        && (this.stopGeneration.get(ghostId) ?? 0) === requestGeneration
+        && (this.stopGeneration.get(ghostId)?.value ?? 0) === requestGeneration
         && JSON.stringify(current.manifest) === requestManifest;
     };
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
@@ -860,6 +920,10 @@ export class GhostNodeRuntimeBroker {
             if (!resolved.ok) {
               clearHostSecrets(hostSecrets);
               if (resolved.error === 'HOST_INJECTION_REQUIRED') return errorResult('HOST_INJECTION_REQUIRED', 'Use cindy.fetch for reused accounts');
+              // NETWORK also covers resolver timeouts. Keep the existing Node error
+              // envelope and never expose resolver details or invalidate the account.
+              if (resolved.error === 'NETWORK') return errorResult('INTERNAL', 'OAuth 令牌刷新网络连接失败或超时，请检查网络或代理后重试');
+              if (resolved.error === 'REFRESH_FAILED') return errorResult('INTERNAL', 'OAuth 令牌暂时刷新失败，请稍后重试');
               return errorResult('PERMISSION_DENIED', '账号不可用，请在插件详情页检查授权');
             }
             value = resolved.accessToken;
@@ -1037,11 +1101,16 @@ export class GhostNodeRuntimeBroker {
     const id = GhostNodeRuntimeBroker.instanceId(entry.ghost);
     const current = () => this.workerHostCurrent(entry);
     const denied = { isError: true, content: [{ type: 'text', text: '{"ok":false,"errorCode":"PERMISSION_DENIED"}' }] };
+    const callId = message.rpcId ? entry.pending.get(message.rpcId)?.callId : undefined;
+    const forwarded = {
+      type: message.type, server: message.server, tool: message.tool, args: message.args,
+      ...(callId ? { callId } : {}),
+    };
     this.clearIdleTimer(entry);
     entry.hostToolRequests += 1;
     this.deps.onActivity?.(id);
     try {
-      const result = current() && this.deps.hostToolRequest ? await this.deps.hostToolRequest(id, message, current) : denied;
+      const result = current() && this.deps.hostToolRequest ? await this.deps.hostToolRequest(id, forwarded, current) : denied;
       this.replyToWorker(entry, { type: 'node-host-result', reqId: message.reqId, ok: true, result: current() ? result : denied });
     } catch {
       this.replyToWorker(entry, { type: 'node-host-result', reqId: message.reqId, ok: true, result: denied });
@@ -1458,6 +1527,71 @@ export class GhostNodeRuntimeBroker {
   }
 
   /**
+   * 只读运行态诊断快照(供同账号主控/跨电脑诊断使用)。
+   * 只返回进程计数、入口相对路径与启动闸状态，绝不含凭证、环境变量或宿主绝对路径。
+   */
+  getDiagnosticsSnapshot(): GhostNodeRuntimeDiagnosticsSnapshot {
+    const byGhost: Record<string, GhostNodePluginRuntimeDiagnostics> = Object.create(null);
+    const ensure = (ghostId: string): GhostNodePluginRuntimeDiagnostics => {
+      let item = byGhost[ghostId];
+      if (!item) {
+        item = {
+          workerEntries: [],
+          startingWorkerEntries: [],
+          harnessProcessCount: 0,
+          harnessSpawnBlocked: false,
+          stopped: false,
+          liveProcessCount: 0,
+        };
+        byGhost[ghostId] = item;
+      }
+      return item;
+    };
+    for (const [key, entry] of this.workers) {
+      const sep = key.indexOf('::');
+      const ghostId = sep >= 0 ? key.slice(0, sep) : GhostNodeRuntimeBroker.instanceId(entry.ghost);
+      const item = ensure(ghostId);
+      if (!item.workerEntries.includes(entry.entryRel)) item.workerEntries.push(entry.entryRel);
+    }
+    for (const key of this.startingWorkers.keys()) {
+      const sep = key.indexOf('::');
+      if (sep <= 0) continue;
+      const ghostId = key.slice(0, sep);
+      const entryRel = key.slice(sep + 2);
+      const item = ensure(ghostId);
+      if (entryRel && !item.startingWorkerEntries.includes(entryRel)) item.startingWorkerEntries.push(entryRel);
+    }
+    for (const [ghostId, set] of this.harnessProcesses) {
+      ensure(ghostId).harnessProcessCount = set.size;
+    }
+    for (const ghostId of this.harnessSpawnBlocked) {
+      ensure(ghostId).harnessSpawnBlocked = true;
+    }
+    for (const ghostId of this.stoppedGhosts) {
+      ensure(ghostId).stopped = true;
+    }
+    for (const [ghostId, set] of this.liveProcesses) {
+      ensure(ghostId).liveProcessCount = set.size;
+    }
+    return { destroyed: this.destroyed, byGhost };
+  }
+
+  /**
+   * Returns OS PIDs of currently live ACP plugin harness processes (dedicated per-task
+   * raw-stdio child processes; never includes shared JSON-RPC plugin workers).
+   */
+  listHarnessProcessPids(): number[] {
+    const pids: number[] = [];
+    for (const entries of this.harnessProcesses.values()) {
+      for (const entry of entries) {
+        const pid = entry.proc.pid;
+        if (typeof pid === 'number' && Number.isInteger(pid) && pid > 0) pids.push(pid);
+      }
+    }
+    return pids;
+  }
+
+  /**
    * 以原样 stdio 模式启动插件声明的任务执行引擎入口(Cindy 主进程发起,一个任务一个进程)。
    *
    * 与 childSpawn 走同一条 utilityProcess「原样 stdio」通道(`spawnChildProcess`),但不经
@@ -1476,29 +1610,80 @@ export class GhostNodeRuntimeBroker {
   async spawnHarness(
     ghostId: string,
     harnessId: string,
-    options?: { remoteWorkspace?: boolean; guestWorkspace?: boolean; accountDir?: string },
+    options?: {
+      remoteWorkspace?: boolean;
+      guestWorkspace?: boolean;
+      accountDir?: string;
+      hostModelProxy?: { url: string; token: string; protocol: GhostHarnessModelProtocol; modelId: string };
+    },
   ): Promise<NodeWorkerProcess> {
-    const logRejection = (reason: string): void => {
-      this.deps.log?.warn('ghost harness spawn rejected', { ghostId, harnessId, reason });
+    const readGhostSafely = (): InstalledGhost | null => {
+      try {
+        return this.deps.getGhost(ghostId);
+      } catch {
+        return null;
+      }
     };
-    const reject = (reason: string): never => {
-      logRejection(reason);
-      throw new AgentStartupStoppedError(new Error(reason));
+    const contextDetail = (ghost: InstalledGhost | null, extra?: string): string => {
+      const pluginName = ghost?.manifest.name?.trim();
+      const parts = [
+        pluginName && pluginName !== ghostId ? `plugin=${pluginName}` : null,
+        `ghostId=${ghostId}`,
+        `harness=${harnessId}`,
+        options?.remoteWorkspace ? 'remoteWorkspace=true' : null,
+        extra ?? null,
+      ].filter((part): part is string => Boolean(part));
+      return `(${parts.join(', ')})`;
     };
-    if (this.destroyed) reject('Plugin runtime is shutting down');
+    const logRejection = (reason: string, ghost: InstalledGhost | null): void => {
+      this.deps.log?.warn('ghost harness spawn rejected', {
+        ghostId,
+        harnessId,
+        pluginName: ghost?.manifest.name ?? null,
+        enabled: ghost?.enabled ?? null,
+        approvalState: ghost?.approval?.state ?? null,
+        harnessSpawnBlocked: this.harnessSpawnBlocked.has(ghostId),
+        remoteWorkspace: options?.remoteWorkspace === true,
+        reason,
+      });
+    };
+    const reject = (reason: string, ghost: InstalledGhost | null, extra?: string, publicMessage?: string): never => {
+      const detailed = `${reason} ${contextDetail(ghost, extra)}`;
+      logRejection(detailed, ghost);
+      throw new AgentStartupStoppedError(new Error(publicMessage ?? detailed));
+    };
+    if (this.destroyed) reject('Plugin runtime is shutting down', null);
     if (this.harnessSpawnBlocked.has(ghostId)) {
-      reject('The plugin is stopping or updating; try again after it is enabled');
+      reject('The plugin is stopping or updating; try again after it is enabled', readGhostSafely(), undefined,
+        this.stopGeneration.get(ghostId)?.blockingReason === 'plugin-update'
+          ? ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE : undefined);
     }
     const ownerScopeSnapshot = this.captureOwnerScope();
-    if (!this.ownerScopeUsable(ghostId, ownerScopeSnapshot)) reject('Plugin owner boundary changed');
+    if (!this.ownerScopeUsable(ghostId, ownerScopeSnapshot)) {
+      reject('Plugin owner boundary changed', readGhostSafely());
+    }
     const ghost = this.deps.getGhost(ghostId);
     const resolved = ghost ? this.resolveHarness(ghost, harnessId) : null;
     if (!ghost || !resolved) {
-      return reject('This task engine is not enabled, approved and declared by the plugin');
+      return reject(
+        'This task engine is not enabled, approved and declared by the plugin',
+        ghost,
+        `enabled=${ghost?.enabled ?? false}, approval=${ghost?.approval?.state ?? 'missing'}`,
+      );
     }
     const identity = harnessIdentity(ghost);
-    const generation = this.stopGeneration.get(ghostId) ?? 0;
+    // Keep this opening's epoch: later stops/resumes must not overwrite its first cause.
+    const openingGeneration = this.stopGeneration.get(ghostId) ?? { value: 0 };
+    this.stopGeneration.set(ghostId, openingGeneration);
+    const generation = openingGeneration.value;
 
+    const stillApproved = (): boolean => {
+      const current = this.deps.getGhost(ghostId);
+      return !this.destroyed && !this.harnessSpawnBlocked.has(ghostId)
+        && (this.stopGeneration.get(ghostId)?.value ?? 0) === generation
+        && this.ownerScopeUsable(ghostId, ownerScopeSnapshot)
+        && !!current && harnessIdentity(current) === identity && !!this.resolveHarness(current, harnessId);
+    };
     let proc: NodeWorkerProcess;
     try {
       // 唯一的启动参数由宿主固定给出(任务的文件与命令在另一台电脑，以及是否为跨账号分享访客),插件仍然没有参数面。
@@ -1511,9 +1696,45 @@ export class GhostNodeRuntimeBroker {
             : []),
         ...(options?.accountDir ? [GHOST_HARNESS_ACCOUNT_DIR_ARG, options.accountDir] : []),
       ];
-      proc = this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs, ghost.manifest.node?.inheritEnv === true);
+      const isLocalWorkspace = !options?.remoteWorkspace && !options?.guestWorkspace;
+      const pendingProxy = isLocalWorkspace
+        ? this.deps.prepareLocalHarnessProxy?.() : undefined;
+      const harnessProxy = pendingProxy ? await pendingProxy : undefined;
+      if (pendingProxy && !stillApproved()) throw new Error('The plugin changed while the task engine was starting');
+      let resolveExtraEnv: ResolvePluginChildExtraEnv | undefined;
+      if (isLocalWorkspace && this.deps.resolveLocalHarnessExtraEnv) {
+        resolveExtraEnv = (baseEnv) => {
+          try {
+            return this.deps.resolveLocalHarnessExtraEnv?.(baseEnv);
+          } catch (error) {
+            this.deps.log?.warn('failed to resolve local harness extra env (ignored)', {
+              ghostId,
+              harnessId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+            return undefined;
+          }
+        };
+      }
+      const hostModelEnv = options?.hostModelProxy
+        ? {
+            [GHOST_HARNESS_HOST_MODEL_PROXY_URL_ENV]: options.hostModelProxy.url,
+            [GHOST_HARNESS_HOST_MODEL_PROXY_TOKEN_ENV]: options.hostModelProxy.token,
+            [GHOST_HARNESS_HOST_MODEL_PROTOCOL_ENV]: options.hostModelProxy.protocol,
+            [GHOST_HARNESS_HOST_MODEL_ID_ENV]: options.hostModelProxy.modelId,
+          }
+        : undefined;
+      proc = hostModelEnv
+        ? this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
+            ghost.manifest.node?.inheritEnv === true, harnessProxy, resolveExtraEnv, hostModelEnv)
+        : this.deps.spawnChildProcess(resolved.entryPath, resolved.root, ghostId, entryArgs,
+            ghost.manifest.node?.inheritEnv === true, harnessProxy, resolveExtraEnv);
     } catch (error) {
-      return reject(error instanceof Error ? error.message : 'Task engine failed to start');
+      if (openingGeneration.reason === 'plugin-update') {
+        logRejection(error instanceof Error ? error.message : 'Task engine failed to start', ghost);
+        throw new AgentStartupStoppedError(new Error(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, { cause: error }));
+      }
+      return reject(error instanceof Error ? error.message : 'Task engine failed to start', ghost);
     }
     // fork 已产生真实 OS 进程:先记账再等握手,stop/stopAndWait 在启动空窗内也能收掉它。
     this.trackLiveProcess(ghostId, proc);
@@ -1542,26 +1763,23 @@ export class GhostNodeRuntimeBroker {
           this.clearTimer(startTimer);
           outcome();
         };
-        const startTimer = this.setTimer(() => settle(() => fail(new Error('Task engine start timed out'))), DEFAULT_START_TIMEOUT_MS);
+        const startTimer = this.setTimer(() => settle(() => fail(new Error(`Task engine start timed out ${contextDetail(ghost)}`))), DEFAULT_START_TIMEOUT_MS);
         startTimer.unref?.();
         proc.once('spawn', () => settle(resolve));
         proc.once('error', (error) => settle(() => fail(error)));
-        proc.once('exit', (code) => settle(() => fail(new Error(`Task engine exited before it was ready (code=${code})`))));
+        proc.once('exit', (code) => settle(() => fail(new Error(`Task engine exited before it was ready (code=${code}) ${contextDetail(ghost)}`))));
       });
       // Recheck admission after the handshake, before yielding the process.
-      const current = this.deps.getGhost(ghostId);
-      if (
-        this.destroyed || exited || entry.stopping || this.harnessSpawnBlocked.has(ghostId)
-        || (this.stopGeneration.get(ghostId) ?? 0) !== generation
-        || !this.ownerScopeUsable(ghostId, ownerScopeSnapshot)
-        || !current || harnessIdentity(current) !== identity || !this.resolveHarness(current, harnessId)
-      ) {
-        throw new Error('The plugin changed while the task engine was starting');
+      if (exited || entry.stopping || !stillApproved()) {
+        throw new Error(`The plugin changed while the task engine was starting ${contextDetail(ghost)}`);
       }
     } catch (error) {
       if (!exited) this.stopHarnessProcess(entry, true);
-      const cause = error instanceof Error ? error : new Error('Task engine failed to start');
-      logRejection(cause.message);
+      // With a real child, only an accepted update signal explains its stop.
+      const cause = proc.hostStopReason === 'plugin-update'
+        ? new Error(ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE, { cause: error })
+        : error instanceof Error ? error : new Error(`Task engine failed to start ${contextDetail(ghost)}`);
+      logRejection(cause.message, ghost);
       if (exited) throw new AgentStartupStoppedError(cause);
       throw new AgentStartupCleanupPendingError(cause.message, {
         cause,
@@ -1623,15 +1841,29 @@ export class GhostNodeRuntimeBroker {
     if (processes.size === 0) this.harnessProcesses.delete(entry.ghostId);
   }
 
-  private stopHarnessProcess(entry: HarnessProcEntry, force = false): void {
+  private stopHarnessProcess(entry: HarnessProcEntry, force = false, reason?: 'plugin-update'): void {
     if (entry.stopping) return;
     entry.stopping = true;
+    const kill = (signal: NodeJS.Signals): void => {
+      const previousReason = entry.proc.hostStopReason;
+      let signalled = false;
+      try {
+        if (reason) entry.proc.hostStopReason = reason;
+        signalled = entry.proc.kill(signal);
+      } finally {
+        // A rejected/throwing kill is not evidence that an update stopped this process.
+        if (reason && !signalled) {
+          if (previousReason) entry.proc.hostStopReason = previousReason;
+          else delete entry.proc.hostStopReason;
+        }
+      }
+    };
     try {
-      entry.proc.kill(force ? 'SIGKILL' : 'SIGTERM');
+      kill(force ? 'SIGKILL' : 'SIGTERM');
       entry.hardKillTimer = this.setTimer(() => {
         entry.hardKillTimer = null;
         try {
-          entry.proc.kill('SIGKILL');
+          kill('SIGKILL');
         } catch {
           // already gone
         }
@@ -1643,14 +1875,16 @@ export class GhostNodeRuntimeBroker {
   }
 
   /** 停用、更新或卸载一个插件时立即停止其名下**全部** Node 进程。 */
-  stop(ghostId: string): void {
-    this.stopGeneration.set(ghostId, (this.stopGeneration.get(ghostId) ?? 0) + 1);
+  stop(ghostId: string, reason?: 'plugin-update'): void {
+    const previousGeneration = this.stopGeneration.get(ghostId);
+    if (previousGeneration) previousGeneration.reason = reason;
+    this.stopGeneration.set(ghostId, { value: (previousGeneration?.value ?? 0) + 1, blockingReason: reason });
     this.cancelProcessDrainWaiters(ghostId);
     this.stoppedGhosts.add(ghostId);
     this.harnessSpawnBlocked.add(ghostId);
     this.deps.onStopped?.(ghostId);
     for (const harness of [...(this.harnessProcesses.get(ghostId) ?? [])]) {
-      this.stopHarnessProcess(harness);
+      this.stopHarnessProcess(harness, false, reason);
     }
     for (const starting of [...(this.startingChildren.get(ghostId) ?? [])]) {
       this.stopStartingChild(starting);
@@ -1668,7 +1902,7 @@ export class GhostNodeRuntimeBroker {
    * 仍可能被占用而让 rename 报 EPERM。已 fork 但尚未 ready 的 child 也在
    * 等待集合内；先订阅 exit、再 stop，避免在两步之间漏掉极快退出的事件。
    */
-  async stopAndWait(ghostId: string): Promise<void> {
+  async stopAndWait(ghostId: string, reason?: 'plugin-update'): Promise<void> {
     // 先封住新的 child spawn；这段没有 await，随后快照可覆盖所有已 fork 的进程。
     this.stoppedGhosts.add(ghostId);
     this.reconcileProcessExits(ghostId);
@@ -1677,8 +1911,8 @@ export class GhostNodeRuntimeBroker {
     // 仍必须等待同一 OS 进程，不能绕过 Windows 文件锁保护。
     const processes = new Set(this.liveProcesses.get(ghostId) ?? []);
     const exited = [...processes].map((process) => this.waitForProcessExit(process, ghostId));
-    this.stop(ghostId);
-    const generation = this.stopGeneration.get(ghostId) ?? 0;
+    this.stop(ghostId, reason);
+    const generation = this.stopGeneration.get(ghostId)?.value ?? 0;
     try {
       await Promise.all(exited);
     } catch (error) {
@@ -1703,7 +1937,7 @@ export class GhostNodeRuntimeBroker {
     void Promise.all(exits).then(() => {
       // 放到下一轮：失败的那次更新/卸载先走完自己的 finally，释放变更锁。
       this.setTimer(() => {
-        if (this.destroyed || (this.stopGeneration.get(ghostId) ?? 0) !== generation) return;
+        if (this.destroyed || (this.stopGeneration.get(ghostId)?.value ?? 0) !== generation) return;
         this.deps.onStopSettledLate?.(ghostId);
       }, 0);
     });
@@ -1751,11 +1985,11 @@ export class GhostNodeRuntimeBroker {
    */
   whenProcessesExited(ghostId: string, onDrained: () => void): void {
     if (this.destroyed) return;
-    const generation = this.stopGeneration.get(ghostId) ?? 0;
+    const generation = this.stopGeneration.get(ghostId)?.value ?? 0;
     this.reconcileProcessExits(ghostId);
     const pending = new Set(this.liveProcesses.get(ghostId) ?? []);
     const invokeSafely = (): void => {
-      if (this.destroyed || (this.stopGeneration.get(ghostId) ?? 0) !== generation) return;
+      if (this.destroyed || (this.stopGeneration.get(ghostId)?.value ?? 0) !== generation) return;
       try {
         onDrained();
       } catch (error) {
@@ -1953,7 +2187,11 @@ export class GhostNodeRuntimeBroker {
   /** stop(ghostId) 置入:在途重试检测到后立即中止,不继续拉新进程。 */
   private readonly stoppedGhosts = new Set<string>();
   /** 阻止刷新 OAuth 令牌期间跨停用/升级边界交付旧调用。 */
-  private readonly stopGeneration = new Map<string, number>();
+  private readonly stopGeneration = new Map<string, {
+    value: number;
+    reason?: 'plugin-update';
+    blockingReason?: 'plugin-update';
+  }>();
 
   /** 每次 handleExit 递增,settleExit 仅在世代未推进时发布 crashed。 */
   private readonly exitGen = new Map<string, number>();
@@ -2521,7 +2759,7 @@ export class GhostNodeRuntimeBroker {
     }
     // 只限制“还没遇到换行的一条消息”，同一 chunk 里很多合法短消息不会误伤。
     if (Buffer.byteLength(entry.stdoutBuffer, 'utf8') > MAX_STDIO_LINE_BYTES) {
-      this.failProtocol(entry, 'Node stdout 单行超过 1MB');
+      this.failProtocol(entry, 'Node stdout 单行超过 4MB');
     }
   }
 

@@ -85,6 +85,17 @@ function sameSingleWatchedPr(schedule: Schedule, trigger?: ScheduleRunTrigger): 
   return watched.length === 1 && watched[0]!.url.toLowerCase() === trigger.detail.toLowerCase();
 }
 
+function collectExemptRunIds(opts?: { exemptRunId?: string; exemptRunIds?: readonly string[] }): ReadonlySet<string> {
+  const exempt = new Set<string>();
+  if (opts?.exemptRunId) exempt.add(opts.exemptRunId);
+  if (opts?.exemptRunIds) {
+    for (const runId of opts.exemptRunIds) {
+      if (runId) exempt.add(runId);
+    }
+  }
+  return exempt;
+}
+
 function stableJson(value: unknown): string {
   if (value === undefined) return 'null';
   if (value === null || typeof value !== 'object') return JSON.stringify(value);
@@ -293,6 +304,8 @@ export interface SchedulerOptions {
   canTick?: () => boolean;
   /** Launcher-specific capabilities; omitted where all schedule paths are assembled. */
   assertScheduleAvailable?: (schedule: Schedule) => void;
+  /** Inspect loaded schedules once before automatic dispatch begins. */
+  beforeAutomaticTimers?: (active: Iterable<Schedule>) => Promise<void>;
   /** Skip definitions this launcher cannot own before changing their automatic timing. */
   canManageAutomaticSchedule?: (schedule: Schedule) => boolean;
   clock?: Clock;
@@ -622,6 +635,7 @@ interface ReplanWriteReceipt {
 }
 
 interface InflightAttempt extends SchedulerInflightRun {
+  completionNotificationRequested?: boolean;
   lastLongRunningLogAt?: number;
   /** 卡死判定命中并已发出 abort 的时刻；用于计算强制收回槽位的宽限。 */
   stallAbortedAt?: number;
@@ -684,6 +698,7 @@ export class Scheduler extends EventEmitter {
   private readonly captureFireContext?: () => () => void;
   private readonly canTick?: SchedulerOptions['canTick'];
   private readonly assertScheduleAvailable?: SchedulerOptions['assertScheduleAvailable'];
+  private readonly beforeAutomaticTimers?: SchedulerOptions['beforeAutomaticTimers'];
   private readonly canManageAutomaticSchedule?: SchedulerOptions['canManageAutomaticSchedule'];
   private readonly clock: Clock;
   private readonly logger?: Logger;
@@ -769,6 +784,14 @@ export class Scheduler extends EventEmitter {
   private readonly scheduleMutationTails = new Map<string, Promise<void>>();
   private tickHandle: ReturnType<typeof setInterval> | null = null;
   private started = false;
+  /**
+   * stop() 已开始、尚未再次 start()。与 `started` 分开:实例构造后、start() 完成前
+   * runNow 照常可用(被动实例、启动期手动触发),只有 stop() 之后才拒收新的触发。
+   * 退出时 stop() 在同步阶段先于 Maker 拒绝建会话执行;不设这道栅栏,stop 之后
+   * 才到的自动触发(PR 状态监听、Webhook)会登记新 run、跑完检查脚本再撞上
+   * 「Maker is shutting down」,被记成执行失败并弹出运行受阻告警。
+   */
+  private stopRequested = false;
   // In-flight run 心跳定时器:inflight registry 非空时运行(fireOne / runNow /
   // passive 实例的手动触发都靠它续租),清空时停,见 startHeartbeatLoopIfNeeded。
   private heartbeatHandle: ReturnType<typeof setInterval> | null = null;
@@ -957,6 +980,7 @@ export class Scheduler extends EventEmitter {
     this.captureFireContext = opts.captureFireContext;
     this.canTick = opts.canTick;
     this.assertScheduleAvailable = opts.assertScheduleAvailable;
+    this.beforeAutomaticTimers = opts.beforeAutomaticTimers;
     this.canManageAutomaticSchedule = opts.canManageAutomaticSchedule;
     this.clock = opts.clock ?? { now: () => Date.now() };
     this.logger = opts.logger;
@@ -1004,6 +1028,7 @@ export class Scheduler extends EventEmitter {
 
   async start(): Promise<void> {
     if (this.started) return;
+    this.stopRequested = false;
     // 隔离名单只描述本次运行周期里看到的存量坏记录。stop() 后再 start()
     // 必须从持久化事实重新判定，不能把已删除或已修正任务的 id 带进新周期。
     this.invalidScheduleIds.clear();
@@ -1093,6 +1118,11 @@ export class Scheduler extends EventEmitter {
       }
       this.activeSchedules.set(current.id, current);
     }
+    try {
+      await this.beforeAutomaticTimers?.(this.activeSchedules.values());
+    } catch (error) {
+      this.logger?.warn?.('scheduler: startup notice failed', error);
+    }
     // 刚做完全量加载,视作一次已完成的 DB 同步。
     this.lastDbSyncAt = now;
     const tickHandle = setInterval(() => {
@@ -1109,6 +1139,7 @@ export class Scheduler extends EventEmitter {
   }
 
   async stop(options?: { interrupted?: boolean }): Promise<void> {
+    this.stopRequested = true;
     if (this.tickHandle) {
       clearInterval(this.tickHandle);
       this.tickHandle = null;
@@ -2531,6 +2562,13 @@ export class Scheduler extends EventEmitter {
     const automaticRunNow = Boolean(
       options?.webhook || (options?.deferToCaller && options?.trigger?.source === 'pr-status'),
     );
+    // stop() 之后不再接新 run:自动触发交回调用方自己的队列(无副作用、可重试,
+    // 下次启动由 PR 监听 / Webhook 队列重新对账);手动触发直接报错,与
+    // runNowInner 里「登记期间被 stop」的守卫同一语义。
+    if (this.stopRequested) {
+      if (automaticRunNow) return { runId, deferred: true };
+      throw new Error(`scheduler stopped; refusing runNow (scheduleId=${id})`);
+    }
     if (automaticRunNow && (this.inflightByschedule.has(id)
       || this.countSlotsInUse() >= this.maxConcurrentRuns)) return { runId, deferred: true };
     this.beginInflightAttempt({
@@ -3130,6 +3168,17 @@ export class Scheduler extends EventEmitter {
     } else if ((patch as { agentDeviceId?: string | null }).agentDeviceId === null) {
       updates.agentDeviceId = undefined;
     }
+    // A fresh ACP task needs an explicit startup route. Binding it to an existing
+    // task without selecting a model should follow that task's current route.
+    const routeFields = ['modelAgentKind', 'model', 'providerId', 'effort', 'fastMode',
+      'modelAgentDeviceId', 'agentDeviceId', 'modelGroup'] as const;
+    if (existing.modelAgentKind === 'acp' && !existing.targetSessionId && !existing.persistentSession
+      && patch.targetSessionId && !patch.persistentSession
+      && !routeFields.some(key => Object.prototype.hasOwnProperty.call(patch, key))
+      && (patch.agentKind === undefined || patch.agentKind === existing.agentKind)) {
+      for (const key of routeFields) updates[key] = undefined;
+      updates.fastMode = false;
+    }
     const candidate: Schedule = { ...existing, ...updates };
     validateScheduleExecutionShape(
       candidate,
@@ -3283,13 +3332,13 @@ export class Scheduler extends EventEmitter {
     return { retryMs, count };
   }
 
-  async pause(id: string, opts?: { exemptRunId?: string; internalRoutine?: true }): Promise<Schedule> {
+  async pause(id: string, opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true }): Promise<Schedule> {
     return this.serializeScheduleMutation(id, () => this.pauseUnlocked(id, opts));
   }
 
   private async pauseUnlocked(
     id: string,
-    opts?: { exemptRunId?: string; internalRoutine?: true },
+    opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true },
   ): Promise<Schedule> {
     const schedule = await this.storage.get(id);
     if (!schedule || (schedule.source === 'bot' && !opts?.internalRoutine))
@@ -3297,9 +3346,9 @@ export class Scheduler extends EventEmitter {
     // 先中断这条 schedule 名下所有 in-flight run。pause 语义 = 立刻停 + 不再触发,
     // in-flight 跑完才算停就跟用户预期不符(且老行为还会更新 lastFinishedAt 把 schedule
     // 数据弄脏)。abort 触发后 fireOne 的 wasAborted 分支会自己把 run 标 'aborted'。
-    // exemptRunId:调用方自己所在的 run(agent 在任务内 pause 自己的 schedule)不 abort,
+    // exemptRunId(s):调用方自己所在的 run(agent 或插件代调在任务内 pause 自己的 schedule)不 abort,
     // 让它自然跑完 —— 语义与豁免理由见 abortInflightAndWait。
-    await this.abortInflightAndWait(id, opts?.exemptRunId);
+    await this.abortInflightAndWait(id, collectExemptRunIds(opts));
     const updated = await this.storage.update(id, { status: 'paused', updatedAt: this.clock.now() });
     if (!updated) throw new Error(`Schedule not found: ${id}`);
     // pause 是**排期语义**的改动(用户改主意了,这条任务不再按原排期跑),这一版不再是
@@ -3366,8 +3415,8 @@ export class Scheduler extends EventEmitter {
   }
 
   async delete(id: string): Promise<void>;
-  async delete(id: string, opts: { exemptRunId?: string; internalRoutine?: true } | undefined): Promise<ScheduleClosureFailure | undefined>;
-  async delete(id: string, opts?: { exemptRunId?: string; internalRoutine?: true }): Promise<ScheduleClosureFailure | void> {
+  async delete(id: string, opts: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true } | undefined): Promise<ScheduleClosureFailure | undefined>;
+  async delete(id: string, opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true }): Promise<ScheduleClosureFailure | void> {
     return this.serializeScheduleMutation(id, () => this.deleteUnlocked(id, opts));
   }
 
@@ -3394,7 +3443,7 @@ export class Scheduler extends EventEmitter {
     }
   }
 
-  private async deleteUnlocked(id: string, opts?: { exemptRunId?: string; internalRoutine?: true }): Promise<ScheduleClosureFailure | undefined> {
+  private async deleteUnlocked(id: string, opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true }): Promise<ScheduleClosureFailure | undefined> {
     const schedule = await this.storage.get(id);
     if (!schedule || (schedule.source === 'bot' && !opts?.internalRoutine))
       throw new Error(`Schedule not found: ${id}`);
@@ -3402,16 +3451,26 @@ export class Scheduler extends EventEmitter {
     // in-flight run 会继续跑到底(原行为),用户点删除后看到的是"还在跑"。
     // abort + 等待逻辑见 abortInflightAndWait。
     //
-    // exemptRunId:调用方自己所在的 run 不 abort。典型场景是心跳任务收口 ——
-    // agent 在任务 run 内调 schedule_delete 删除自己的 schedule,若不豁免,
+    // exemptRunId(s):调用方自己所在的 run 不 abort。典型场景是心跳任务收口 ——
+    // agent 或插件代调在任务 run 内调 schedule_delete 删除自己的 schedule,若不豁免,
     // delete 会 abort 发起删除的这轮 run 自己:turn 被强杀(收尾汇报被掐断、
     // in-flight 的 delete 工具调用被 SDK 以 rejection 收场,尽管删除已成功)、
     // run 被记 aborted 而非 success。豁免后该 run 自然跑完;它的 run 行随
     // schedule 级联删除,结束时 updateRun 落在已删行上是 no-op(storage 容错),
     // fireOne 尾部对 schedule 行的重排 update 同样 no-op —— 均无副作用。
-    await this.abortInflightAndWait(id, opts?.exemptRunId);
-    const runId = opts?.exemptRunId;
-    const ownSession = runId && this.inflightByschedule.get(id)?.has(runId) && this.runIdToSessionId.get(runId);
+    const exempt = collectExemptRunIds(opts);
+    await this.abortInflightAndWait(id, exempt);
+    const inflight = this.inflightByschedule.get(id);
+    let matchedRunId: string | undefined;
+    if (inflight && exempt.size > 0) {
+      for (const runId of exempt) {
+        if (inflight.has(runId)) {
+          matchedRunId = runId;
+          break;
+        }
+      }
+    }
+    const ownSession = matchedRunId ? this.runIdToSessionId.get(matchedRunId) : undefined;
     // Only the task ending its own follow-up gets a receipt. An ordinary delete
     // retains no run history. A diagnostic read must never prevent cleanup.
     const previousFailure = ownSession
@@ -3497,6 +3556,11 @@ export class Scheduler extends EventEmitter {
     return this.passive;
   }
 
+  /** stop() has begun (app quit / account switch); no new run may start on this instance. */
+  isStopping(): boolean {
+    return this.stopRequested;
+  }
+
   /** A run started now would get a slot under maxConcurrentRuns (run-now itself never waits for one). */
   hasFreeSlot(): boolean {
     return this.countSlotsInUse() < this.maxConcurrentRuns;
@@ -3549,6 +3613,8 @@ export class Scheduler extends EventEmitter {
     const scheduleId = this.findInflightScheduleId(runId);
     if (!scheduleId) return false;
     this.silencedRuns.add(runId);
+    const attempt = this.inflightAttempts.get(runId);
+    if (attempt) attempt.completionNotificationRequested = false;
     const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
     if (sessionId) this.emitEvent({ type: 'silenced', scheduleId, runId, sessionId });
     return true;
@@ -3558,13 +3624,17 @@ export class Scheduler extends EventEmitter {
    * 静默运行中的单条 in-flight run 主动请求提醒用户。成功后该 run 恢复普通
    * completion 路径:success 不再自动置 readAt,runner 会按通知渠道提醒。
    */
-  notifyRun(runId: string): boolean {
+  notifyRun(runId: string, options?: { overrideProjectMute?: boolean }): boolean {
     if (!this.inflightControllers.has(runId)) return false;
     const scheduleId = this.findInflightScheduleId(runId);
     if (!scheduleId) return false;
-    this.silencedRuns.delete(runId);
-    const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
-    if (sessionId) this.emitEvent({ type: 'notified', scheduleId, runId, sessionId });
+    const wasSilenced = this.silencedRuns.delete(runId);
+    const attempt = this.inflightAttempts.get(runId);
+    if (attempt && options?.overrideProjectMute) attempt.completionNotificationRequested = true;
+    if (wasSilenced) {
+      const sessionId = this.runIdToSessionId.get(runId) ?? this.runIdToBoundSessionId.get(runId);
+      if (sessionId) this.emitEvent({ type: 'notified', scheduleId, runId, sessionId });
+    }
     return true;
   }
 
@@ -3583,6 +3653,10 @@ export class Scheduler extends EventEmitter {
   /** run 是否被标记静默(runner 在完成通知前查询)。 */
   isRunSilenced(runId: string): boolean {
     return this.silencedRuns.has(runId);
+  }
+
+  isRunCompletionNotificationRequested(runId: string): boolean {
+    return this.inflightAttempts.get(runId)?.completionNotificationRequested === true;
   }
 
   /** run 是否为静默期内的瞬时前置检查故障(quietRunArchive 在异常出口查询)。 */
@@ -4085,11 +4159,11 @@ export class Scheduler extends EventEmitter {
    * 等待它则互相死锁(run 等 delete 返回,delete 等 run settle,只能靠 5s 超时脱困)。
    * 传入的 exemptRunId 若不属于本 schedule 的 in-flight set,filter 不命中,天然无影响。
    */
-  private async abortInflightAndWait(scheduleId: string, exemptRunId?: string): Promise<void> {
+  private async abortInflightAndWait(scheduleId: string, exempt?: ReadonlySet<string>): Promise<void> {
     const set = this.inflightByschedule.get(scheduleId);
     if (!set || set.size === 0) return;
     // 复制 runIds 防迭代中 set 被 fireOne finally 改写。
-    const runIds = Array.from(set).filter((runId) => runId !== exemptRunId);
+    const runIds = Array.from(set).filter((runId) => !exempt?.has(runId));
     if (runIds.length === 0) return;
     for (const runId of runIds) {
       this.inflightControllers.get(runId)?.abort();
@@ -4101,7 +4175,7 @@ export class Scheduler extends EventEmitter {
       if (!current) return 0;
       let n = 0;
       for (const runId of current) {
-        if (runId !== exemptRunId) n += 1;
+        if (!exempt?.has(runId)) n += 1;
       }
       return n;
     };

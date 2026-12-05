@@ -177,6 +177,49 @@ export class GhostPipeDispatcher {
   }
 
   /**
+   * Host-verified session ID for a specific live in-flight tool call into `ghostId`.
+   * Unlike `getPendingCallSessionId`, does not require Node `cancellationBound` so
+   * logic-page tools (e.g. `follow_card` / `pr_card`) can bind scheduler stop/pause
+   * self-exemption to their exact originating call.
+   */
+  pendingCallSessionIdFor(ghostId: string, callId: string): string | null {
+    const entry = this.pending.get(callId);
+    if (
+      !entry ||
+      entry.ghostId !== ghostId ||
+      !entry.sessionId ||
+      entry.lifetime.signal.aborted ||
+      entry.sourceSignal?.aborted ||
+      !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)
+    ) {
+      return null;
+    }
+    return entry.sessionId;
+  }
+
+  /**
+   * Host-verified session IDs currently awaiting an in-flight tool call into `ghostId`.
+   * Used only by scheduler stop/pause self-exemption so a plugin closing its own
+   * schedule inside a scheduled run does not abort the awaiting turn.
+   */
+  pendingCallSessionIdsFor(ghostId: string): string[] {
+    const sessionIds = new Set<string>();
+    for (const entry of this.pending.values()) {
+      if (
+        entry.ghostId !== ghostId ||
+        !entry.sessionId ||
+        entry.lifetime.signal.aborted ||
+        entry.sourceSignal?.aborted ||
+        !this.ownerScopeUsable(ghostId, entry.ownerScopeSnapshot)
+      ) {
+        continue;
+      }
+      sessionIds.add(entry.sessionId);
+    }
+    return [...sessionIds];
+  }
+
+  /**
    * 派活主入口(ghost 总机的 callGhostTool 回调)。
    * 永不 reject——一切失败都折叠成结构化 GhostToolCallResult。
    */
@@ -627,7 +670,9 @@ export class GhostPipeDispatcher {
       ? { ok: true, result: p.result ?? null, ...(shown.images.length ? { images: shown.images } : {}) }
       : {
           ok: false,
-          errorCode: isGhostPluginErrorCode(p.errorCode) ? p.errorCode : 'INTERNAL',
+          // 已经交卷说明插件执行过；这是插件侧失败（参数/校验/业务拒绝），不是宿主故障。
+          // 没给可用码时不能落 INTERNAL，否则 agent 会把插件侧失败当成宿主/传输层故障。
+          errorCode: isGhostPluginErrorCode(p.errorCode) ? p.errorCode : 'PLUGIN_TOOL_ERROR',
           message: typeof p.message === 'string' ? p.message : '插件执行失败',
         };
     this.settle(p.callId, result);

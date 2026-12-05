@@ -545,6 +545,18 @@ describe('feishu group lane adapter hooks', () => {
     expect(scopeMocks.utilityText).not.toHaveBeenCalled();
   });
 
+  // Unit: desktop should still offer its real image lookup tool when a recent image is missing.
+  it('keeps the desktop image lookup suggestion when a history attachment cannot be downloaded', async () => {
+    fetchChatHistoryPage.mockResolvedValueOnce(
+      historyPage([historyEntry({
+        messageId: 'om_image',
+        attachments: [{ kind: 'image', imageKey: 'img_k1' }],
+      })]),
+    );
+    const desktop = await adapter.prepareAgentTurnText?.(groupEvent());
+    expect(desktop?.agentText).toContain('cindy_group_history');
+  });
+
   it('prepareAgentTurnText: 群主流 @ 开新话题时按 groupContextLane(群主流)拉上下文', async () => {
     fetchChatHistoryPage.mockResolvedValueOnce(
       historyPage([historyEntry({ messageId: 'om_h1', threadId: '', text: '群主流背景' })]),
@@ -870,6 +882,7 @@ describe('feishu group lane adapter hooks', () => {
       im: fakeIm,
       botId: 'cli_abc',
       laneUserId: 'g/oc_g1/omt_t1',
+      respondent: 'ou_owner',
       chatId: 'oc_g1',
       threadId: 'omt_t1',
       chatKind: 'group',
@@ -882,7 +895,7 @@ describe('feishu group lane adapter hooks', () => {
       adapter.channelToolScopeFor?.(
         groupEvent({ senderId: 'g/oc_g1', speaker: { id: 'ou_alice', name: 'Alice', isOwner: false } }),
       ),
-    ).toMatchObject({ chatKind: 'group', threadId: '', requesterIsOwner: false });
+    ).toMatchObject({ chatKind: 'group', threadId: '', requesterIsOwner: false, respondent: 'ou_alice' });
     // 私聊: 没有 speaker 时按 TOFU owner open_id 判定; 外部用户私聊(speaker 非 owner)不是主人。
     expect(
       adapter.channelToolScopeFor?.(groupEvent({ senderId: 'ou_owner', chatId: 'oc_p2p', speaker: undefined })),

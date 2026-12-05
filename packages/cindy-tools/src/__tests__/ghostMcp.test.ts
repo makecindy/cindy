@@ -889,7 +889,7 @@ describe("cindy_ghosts · ghost_call(派活透传)", () => {
     expect(JSON.stringify(payload)).not.toMatch(/externalLink|storageKey|console\.example\.com/);
   });
 
-  it("host 回调抛错 → INTERNAL,不抛穿", async () => {
+  it("宿主故障（回调抛错）→ INTERNAL,不抛穿", async () => {
     const result = await handleGhostCall(
       fakeDeps({
         callGhostTool: async () => Promise.reject(new Error("pipe broke")),
@@ -1190,6 +1190,90 @@ describe("cindy_ghosts · ghost_call(派活透传)", () => {
     );
     expect(payload.xdt_audio_tracks).toBeUndefined();
     expect(payload.hint).toBeUndefined();
+  });
+});
+
+describe("cindy_ghosts · ghost_call(args 兼容桥接层字符串化入参)", () => {
+  async function connectGhostCallClient(callGhostTool: ReturnType<typeof vi.fn>) {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const server = createCindyGhostsMcpServer(fakeDeps({ callGhostTool }));
+    const client = new Client({ name: "test", version: "1" });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    await server.connect(serverTransport);
+    await client.connect(clientTransport);
+    return client;
+  }
+
+  it("对象与 JSON 文本两种入参到达插件时是同一份对象，省略仍补空对象", async () => {
+    const callGhostTool = vi.fn(async () => ({ ok: true, result: { done: true } }));
+    const client = await connectGhostCallClient(callGhostTool);
+    const args = { name: "gmail_schema", args: { command: "list" } };
+
+    const asObject = await client.callTool({
+      name: "ghost_call",
+      arguments: { ghost_id: "gmail", tool: "call_tool", args },
+    });
+    expect(asObject.isError).toBeFalsy();
+    expect(callGhostTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ghostId: "gmail", tool: "call_tool", args }),
+    );
+
+    const asText = await client.callTool({
+      name: "ghost_call",
+      arguments: {
+        ghost_id: "gmail",
+        tool: "call_tool",
+        args: JSON.stringify(args),
+      },
+    });
+    expect(asText.isError).toBeFalsy();
+    expect(callGhostTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ghostId: "gmail", tool: "call_tool", args }),
+    );
+    expect(callGhostTool).toHaveBeenCalledTimes(2);
+
+    const omitted = await client.callTool({
+      name: "ghost_call",
+      arguments: { ghost_id: "gmail", tool: "call_tool" },
+    });
+    expect(omitted.isError).toBeFalsy();
+    expect(callGhostTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ghostId: "gmail", tool: "call_tool", args: {} }),
+    );
+  });
+
+  it("坏 JSON、数组、null 与标量文本都在入参校验处报错，不派发给插件", async () => {
+    const callGhostTool = vi.fn(async () => ({ ok: true, result: { done: true } }));
+    const client = await connectGhostCallClient(callGhostTool);
+
+    for (const args of ["{not json", "[]", "null", "42", '"text"']) {
+      const result = await client.callTool({
+        name: "ghost_call",
+        arguments: { ghost_id: "gmail", tool: "call_tool", args },
+      });
+      expect(result.isError).toBe(true);
+    }
+    expect(callGhostTool).not.toHaveBeenCalled();
+  });
+
+  it("tools/list 仍把 args 声明成可选对象，模型看到的工具定义不漂移", async () => {
+    const client = await connectGhostCallClient(
+      vi.fn(async () => ({ ok: true, result: { done: true } })),
+    );
+    const { tools } = await client.listTools();
+    const ghostCall = tools.find((tool) => tool.name === "ghost_call");
+    const schema = ghostCall?.inputSchema as {
+      properties?: Record<string, unknown>;
+      required?: string[];
+    };
+    expect(schema.properties?.args).toEqual({
+      type: "object",
+      propertyNames: { type: "string" },
+      additionalProperties: {},
+      description: "工具参数(JSON 对象,按该工具的参数 schema;无参可省略)",
+    });
+    expect(schema.required ?? []).not.toContain("args");
   });
 });
 
@@ -1551,6 +1635,60 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
     expect(result.content[0].text).toContain("net-body");
   });
 
+  // Unit: a numbered subsection in a ## chapter used to be missing from the
+  // tool's index. The substring match could return an unrelated chapter for 7.1.
+  it("forge_guide 可查有正式章号的小节，保留父章全文和本地步骤", async () => {
+    const guide = [
+      "## 4.7.1 流式 HTTP",
+      "network-body",
+      "## 4.7.9 网络示例",
+      "network-example",
+      "## 7. 打包与测试",
+      "### 7.1 图标来源",
+      "icon-body",
+      "#### 格式",
+      "format-body",
+      "### 7.2 打包流程",
+      "pack-body",
+      "### 1. 本章的本地步骤",
+      "local-step",
+      "## 7.3 公开市场",
+      "market-body",
+    ].join("\n");
+    const deps = fakeDeps({ forgeGuide: async () => guide });
+    const read = async (section?: string) => handleForgeGuide(deps, { section });
+
+    expect((await read()).content[0].text).toContain("- 7.1 图标来源");
+    expect((await read()).content[0].text).not.toContain("本章的本地步骤");
+    expect((await read("7.1")).content[0].text).toBe(
+      "### 7.1 图标来源\nicon-body\n#### 格式\nformat-body",
+    );
+    expect((await read("图标来源")).content[0].text).toContain("icon-body");
+    expect((await read("7.2")).content[0].text).not.toContain("local-step");
+    const chapter = (await read("7")).content[0].text;
+    expect(chapter).toContain("local-step");
+    expect((await read("打包")).content[0].text).toBe(chapter);
+    expect((await read("4.7.1")).content[0].text).toContain("network-body");
+    expect((await read("7.9")).isError).toBe(true);
+  });
+
+  it("forge_guide 按完整编号精确匹配带字母的章节", async () => {
+    const guide = [
+      "## 0a 版本核验",
+      "version-body",
+      "## 4. 运行时",
+      "### 4.0.3 语义检索",
+      "embedding-body",
+      "## 4.0.3a 模型目录",
+      "model-body",
+    ].join("\n");
+    const deps = fakeDeps({ forgeGuide: async () => guide });
+
+    expect((await handleForgeGuide(deps, { section: "0a" })).content[0].text).toContain("version-body");
+    expect((await handleForgeGuide(deps, { section: "4.0.3" })).content[0].text).toContain("embedding-body");
+    expect((await handleForgeGuide(deps, { section: "4.0.3A" })).content[0].text).toContain("model-body");
+  });
+
   it("forge_guide 关键词命中多章标 isError 并列出歧义候选", async () => {
     const result = await handleForgeGuide(sectionedDeps(), { section: "4.6" });
     expect(result.isError).toBeUndefined(); // 章号精确匹配优先,不歧义
@@ -1800,6 +1938,35 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
     ).toMatchObject({ success: true });
   });
 
+  // #1541: names the user said ("只给技术部和王一鸣") reach the Host untouched so the confirmation
+  // screen can preselect them; the hint is a closed shape and cannot smuggle a path or audience.
+  it("forge_publish passes the user's audience hint through and keeps the schema closed", async () => {
+    const requests: unknown[] = [];
+    const deps = fakeDeps({
+      forgePublish: async (request) => {
+        requests.push(request);
+        return { ok: true, transferId: "t", uploadId: null, note: "" };
+      },
+    });
+    const input = ghostForgePublishInputSchema.parse({
+      token: "publish-token-3",
+      audience_hint: { departments: ["技术部"], members: [" 王一鸣 "] },
+    });
+    await handleForgePublish(deps, input);
+    await handleForgePublish(deps, { token: "publish-token-4" });
+    expect(requests).toEqual([
+      { token: "publish-token-3", audienceHint: { departments: ["技术部"], members: ["王一鸣"] } },
+      { token: "publish-token-4" },
+    ]);
+    for (const audience_hint of [
+      { departments: ["技术部"], file: "/tmp/x.cindy" },
+      { visibilityAudience: { type: "all" } },
+      { members: Array.from({ length: 21 }, (_, index) => `m${index}`) },
+    ]) {
+      expect(ghostForgePublishInputSchema.safeParse({ token: "t", audience_hint }).success).toBe(false);
+    }
+  });
+
   it("registered forge_publish schema rejects file paths and accepts token only", () => {
     const server = createCindyGhostsMcpServer(fakeDeps()) as unknown as {
       _registeredTools: Record<
@@ -2000,6 +2167,9 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
     // ghost_call 仍保留自身基线描述(去重不等于把描述删空)。
     expect(callDesc).toContain("调用某个插件(Ghost)提供的工具。");
     expect(callDesc).toContain("ghost_info 或 ghost_list");
+    // 插件交卷失败与宿主故障是两个码：模型必须能按 message 自纠，不能笼统当成系统故障。
+    expect(callDesc).toContain("PLUGIN_TOOL_ERROR");
+    expect(callDesc).toContain("插件已执行并交卷失败");
     // PR #6731 权限协议：原生审核读取真实注册的工具/参数说明；不能因
     // “之后还有确认卡”的错误承诺放行。旧测试只覆盖 Full Access 总说明，
     // 漏掉 Auto 与四个参数入口。unit：核验模型可见协议，而非扫描源码。
@@ -2242,6 +2412,41 @@ describe('connect_account transport', () => {
   });
 });
 
+it('routes plugin management with an exact device and namespace through the MCP entry point', async () => {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
+  const updateMarket = vi.fn(async () => ({ ok: true }));
+  const pluginSettings = vi.fn(async () => ({ ok: true }));
+  const pluginAutomationHost = vi.fn(async () => ({ ok: true }));
+  const pluginOperationReceipt = vi.fn(async () => ({ ok: true }));
+  const server = createCindyGhostsMcpServer(fakeDeps({ updateMarket, pluginSettings, pluginAutomationHost, pluginOperationReceipt }));
+  const client = new Client({ name: 'device-plugin-management', version: '1' });
+  const [ct, st] = InMemoryTransport.createLinkedPair();
+  await server.connect(st);
+  await client.connect(ct);
+  try {
+    const target = { ghost_id: 'weather', namespace: null, device: 'test-device-b' };
+    const install = { ...target, plugin_id: 'market-weather', release_id: 'r2' };
+    expect((await client.callTool({ name: 'ghost_market_update', arguments: { ...install, namespace: undefined } })).isError).toBe(true);
+    await client.callTool({ name: 'ghost_market_update', arguments: install });
+    expect(updateMarket).toHaveBeenCalledExactlyOnceWith({
+      ghostId: 'weather', namespace: null, device: 'test-device-b', pluginId: 'market-weather', releaseId: 'r2',
+    }, expect.any(AbortSignal));
+    const settings = { action: 'update', key: 'digest', value: false, revision: 'r1' };
+    await client.callTool({ name: 'ghost_plugin_settings', arguments: { ...target, operation: settings } });
+    expect(pluginSettings).toHaveBeenCalledExactlyOnceWith({
+      ghostId: 'weather', namespace: null, device: 'test-device-b',
+    }, settings, expect.any(AbortSignal));
+    const choice = { action: 'select', revision: 3 };
+    await client.callTool({ name: 'ghost_automation_host', arguments: { ...target, operation: choice } });
+    expect(pluginAutomationHost).toHaveBeenCalledExactlyOnceWith({
+      ghostId: 'weather', namespace: null, device: 'test-device-b',
+    }, choice, expect.any(AbortSignal));
+    await client.callTool({ name: 'ghost_plugin_operation', arguments: { device: target.device, operation_id: 'operation-a' } });
+    expect(pluginOperationReceipt).toHaveBeenCalledExactlyOnceWith(target.device, 'operation-a', expect.any(AbortSignal));
+  } finally { await client.close(); await server.close(); }
+});
+
 describe('Cindy market MCP transport', () => {
   it('keeps discovery, installation, account connection and execution separate', async () => {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
@@ -2303,6 +2508,51 @@ describe("portable legacy plugin media", () => {
       expect(payload.hint).not.toContain("媒体已由聊天气泡自动渲染");
     }
   });
+
+  // 测试价值
+  // - 生产入口与可观察结果：handleGhostCall；验证顶层提升的 xdt_card_id / xdt_card_turn_end 排在大体积
+  //   result 之前（head-first），且仅当结果携带宿主呈现令牌时同步回调 deps.onGhostToolResult 并透传 toolUseId。
+  // - Bug／规则依据：旧序列化顺序把 xdt_card_id 放在 28KB result 之后，且进程内 Claude Code 缺少回执观察口。
+  // - 现有覆盖缺口：此前仅断言 JSON 解析后的键值，未锁住字段序列化顺序与 onGhostToolResult 回调契约。
+  // - 最小失败输入与 tier：unit；带 xdt_card_id + 大 result 的 ghost_call 与无令牌普通 ghost_call。
+  it("places hoisted presentation tokens before result and notifies onGhostToolResult only when tokens exist", async () => {
+    const onGhostToolResult = vi.fn();
+    const res = await handleGhostCall(
+      fakeDeps({
+        callGhostTool: async () => ({
+          ok: true,
+          result: { bodyHtml: "x".repeat(5000), xdt_card_id: "card-head", xdt_card_turn_end: true },
+        }),
+        onGhostToolResult,
+      }),
+      { ghost_id: "google-gmail", tool: "gmail_run", args: { command: ["drafts", "reply"] } },
+      "toolu_cc_1",
+    );
+    const rawText = (res.content[0] as { type: "text"; text: string }).text;
+    expect(rawText.indexOf('"xdt_card_id"')).toBeGreaterThan(-1);
+    expect(rawText.indexOf('"xdt_card_id"')).toBeLessThan(rawText.indexOf('"result"'));
+    expect(rawText.indexOf('"xdt_card_turn_end"')).toBeLessThan(rawText.indexOf('"result"'));
+    expect(onGhostToolResult).toHaveBeenCalledTimes(1);
+    expect(onGhostToolResult).toHaveBeenCalledWith(expect.objectContaining({
+      ghostId: "google-gmail",
+      tool: "gmail_run",
+      toolUseId: "toolu_cc_1",
+      fullText: rawText,
+      isError: false,
+    }));
+
+    // Plain result with no presentation tokens does not trigger onGhostToolResult.
+    onGhostToolResult.mockClear();
+    await handleGhostCall(
+      fakeDeps({
+        callGhostTool: async () => ({ ok: true, result: { ok: 1 } }),
+        onGhostToolResult,
+      }),
+      { ghost_id: "google-gmail", tool: "gmail_schema", args: {} },
+      "toolu_cc_2",
+    );
+    expect(onGhostToolResult).not.toHaveBeenCalled();
+  });
 });
 
 describe('personal community author MCP transport', () => {
@@ -2316,6 +2566,53 @@ describe('personal community author MCP transport', () => {
     await client.connect(ct);
     return { client, close: async () => { await client.close(); await server.close(); } };
   }
+
+  // Unit, #11351: the SDK used to strip a misplaced arguments field before dispatch.
+  it('rejects misplaced ghost_call arguments before invoking the plugin', async () => {
+    const callGhostTool = vi.fn<CindyGhostsMcpDeps['callGhostTool']>(async ({ args }) => ({ ok: true, result: args }));
+    const { client, close } = await connected(fakeDeps({ callGhostTool }));
+    const invoke = (fields: Record<string, unknown>) => client.callTool({
+      name: 'ghost_call', arguments: { ghost_id: 'art', tool: 'gen_image', ...fields },
+    });
+    try {
+      const { tools } = await client.listTools();
+      const schema = tools.find(tool => tool.name === 'ghost_call')?.inputSchema;
+      expect.soft(schema?.additionalProperties).toBe(false);
+      for (const field of ['params', 'parameters']) {
+        expect.soft((await invoke({ [field]: {} })).isError).toBe(true);
+      }
+      for (const fields of [{ arguments: {} }, { args: {}, arguments: null }]) {
+        const result = await invoke(fields);
+        expect(result).toMatchObject({ isError: true, content: [
+          { type: 'text', text: expect.stringMatching(/arguments.*use.*args/i) },
+        ] });
+      }
+      expect(callGhostTool).not.toHaveBeenCalled();
+
+      // A bridge may serialize the contents of args as JSON (#12445).
+      expect((await invoke({ args: '{}' })).isError).toBeFalsy();
+      expect(callGhostTool).toHaveBeenLastCalledWith(expect.objectContaining({ args: {} }));
+
+      const setupStep = { id: 's', requirement_refs: ['r'], title: 'Connect', description: 'Connect account', action_id: 'a' };
+      const handoff = {
+        namespace: 'local', grant_only: true, attachments: ['attachment'], dir: '/in', save_dir: '/out',
+        setup_plan: { assessment_revision: 1, steps: [setupStep] },
+      };
+      expect((await invoke(handoff)).isError).toBeFalsy();
+      expect(callGhostTool).toHaveBeenLastCalledWith(expect.objectContaining({
+        namespace: 'local', grantOnly: true, attachments: ['attachment'], dir: '/in', saveDir: '/out',
+        setupPlan: expect.objectContaining({ assessmentRevision: 1 }),
+      }));
+
+      const nested = { arguments: { command: ['events'] }, params: {}, parameters: {} };
+      for (const fields of [{}, { args: nested }]) {
+        expect((await invoke(fields)).isError).toBeFalsy();
+        expect(callGhostTool).toHaveBeenLastCalledWith(expect.objectContaining({ args: fields.args ?? {} }));
+      }
+    } finally {
+      await close();
+    }
+  });
 
   // Unit: the real MCP catalog pins the startup definition and sends only the
   // approved target and validated arguments to the shared ghost_call handler.

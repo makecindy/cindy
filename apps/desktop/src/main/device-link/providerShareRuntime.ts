@@ -24,6 +24,7 @@ import { remoteAgentLimitUsage, revalidateRemoteModelAccess } from './dispatch.d
  * Renderer 的命令通道。账号操作只接受本机应用窗口，不能经设备互联从别的电脑调用。
  */
 import { app, BrowserWindow, ipcMain, Notification } from 'electron';
+import { showLocalDesktopNotification } from '../localDesktopNotification.js';
 import { PROVIDER_MEDIA_FIELDS } from '@cindy/model-providers';
 
 import {
@@ -95,9 +96,9 @@ import {
   normalizeModelIdForPricing,
 } from '../usage/turnCostCalculator.js';
 import { rememberIssuedClipboardText } from '../textClipboard.js';
-import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
+import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../appSessionState.js';
 import { normalizeProviderShareMemberNote, PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH } from '../../shared/providerShareMemberNote.js';
-import { providerShareMemberNotes } from './providerShareMemberNotes.js';
+import { providerShareMemberNotes, providerShareReceivedNotes } from './providerShareMemberNotes.js';
 import { exportProviderShareRoster } from './providerShareRosterExport.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { readProviderManagementShares } from '../provider-group/managementClient.js';
@@ -115,7 +116,7 @@ import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { tapWindowBroadcast } from './broadcast-tap.js';
 import { MAKER_PUSH } from '../maker-ipc/channels.js';
 import { broadcast as broadcastLocal } from './index.js';
-import { isAgentNetProviderShare, providerShareApi, providerShareLinkFor, providerShareOwnerKey } from './providerShareApi.js';
+import { isAgentNetProviderShare, isLegacyProviderShareAvailabilityAllowed, providerShareApi, providerShareLinkFor, providerShareOwnerKey } from './providerShareApi.js';
 import { configureProviderShareApprovalWindows } from './providerShareApprovalWindows.js';
 import {
   findReceivedShare,
@@ -125,8 +126,10 @@ import {
   isReceivedSharesReady,
   getReceivedSharesSnapshot,
   leaveProviderShare,
+  notifyReceivedShareCatalogChanged,
   previewProviderShare,
   parseProviderShareAgentDeviceId,
+  providerShareDirectoryRegion,
   refreshReceivedShares,
   resolveRemoteAgentTargetWhenReady,
   sendProviderShareRequest,
@@ -150,6 +153,7 @@ import {
   applyLocalRequestDecision,
   clearProviderShareRequestQuiet,
   ensureProviderSharePeerKnown,
+  getProviderShareHostCompleteSnapshot,
   getProviderShareHostSnapshot,
   getProviderShareQuietRequestIds,
   getProviderShareWatchedRequests,
@@ -191,7 +195,6 @@ let directForgetWork: Promise<void> | null = null;
 let directForgetAgain = false;
 let directForgetCursor = 0;
 let directForgetEpoch = 0;
-const liveNotifications = new Set<Notification>();
 let notificationSequence = 0;
 
 function emit(channel: string, payload: unknown): void {
@@ -216,8 +219,11 @@ function appInForeground(): boolean {
 async function notify(title: string, body: string, onClick: () => void): Promise<void> {
   if (appInForeground() || !Notification.isSupported()) return;
   try {
-    const { getDesktopNotificationsEnabled } = await import('../notificationService.js');
-    if (!getDesktopNotificationsEnabled()) return;
+    const [{ getDesktopNotificationsEnabled }, { isLocalPrivacyScreenActive }] = await Promise.all([
+      import('../notificationService.js'),
+      import('../remote-desktop/privacyScreenPresence.js'),
+    ]);
+    if (!getDesktopNotificationsEnabled() || isLocalPrivacyScreenActive()) return;
   } catch {
     return;
   }
@@ -226,18 +232,15 @@ async function notify(title: string, body: string, onClick: () => void): Promise
   const sequence = ++notificationSequence;
   const trace = (phase: string) => log.info('share notification lifecycle', { sequence, phase });
   trace('created');
-  liveNotifications.add(notification);
-  const release = () => liveNotifications.delete(notification);
   notification.on('show', () => trace('show'));
   notification.on('click', () => {
     trace('click');
     focusMainWindow();
     onClick();
-    release();
   });
-  notification.on('close', () => { trace('close'); release(); });
-  notification.on('failed', () => { trace('failed'); release(); });
-  notification.show();
+  notification.on('close', () => trace('close'));
+  notification.on('failed', () => trace('failed'));
+  showLocalDesktopNotification(notification);
 }
 
 function format(template: string, values: Record<string, string>): string {
@@ -363,33 +366,54 @@ const reshareEvents: ProviderShareReshareEvents = {
 };
 
 /** 设备互联连上(本实例持有连接)时启动；断开、登出或失去持有权时停止。 */
+const POLICY_CHANGE_DEBOUNCE_MS = 500;
+const MAX_AVAILABILITY_SHARE_SNAPSHOTS = 2048;
 let stopAvailabilityPublisher: (() => void) | undefined;
 let availabilityPublishing = false;
-let availabilityPublishPending = false;
+let availabilityPendingPublish = false;
+let availabilityPendingGuests = false;
+let availabilityPendingUsage = false;
 let availabilityPublisherEpoch = 0;
 let availabilitySnapshot: string | undefined;
 let availabilityShareSnapshots = new Map<string, string>();
-function queueAvailabilityPublish(): void {
+function queueAvailabilitySync(reasons: { publish?: boolean; guests?: boolean; usage?: boolean }): void {
   if (!running) return;
-  availabilityPublishPending = true;
+  if (reasons.publish) availabilityPendingPublish = true;
+  if (reasons.guests) availabilityPendingGuests = true;
+  if (reasons.usage) availabilityPendingUsage = true;
+  if (!availabilityPendingPublish && !availabilityPendingGuests && !availabilityPendingUsage) return;
   if (availabilityPublishing) return;
   availabilityPublishing = true;
   void (async () => {
     try {
-      while (running && availabilityPublishPending) {
-        availabilityPublishPending = false;
+      while (running && (availabilityPendingPublish || availabilityPendingGuests || availabilityPendingUsage)) {
+        const doPublish = availabilityPendingPublish;
+        const doGuests = availabilityPendingGuests;
+        const doUsage = availabilityPendingUsage;
+        availabilityPendingPublish = false;
+        availabilityPendingGuests = false;
+        availabilityPendingUsage = false;
         const epoch = availabilityPublisherEpoch;
         const selfDeviceId = getDeviceId();
         const shares = getProviderShareHostSnapshot();
+        const legacyAllowed = isLegacyProviderShareAvailabilityAllowed();
         // 原生 Agent-Net V2/V3 分享走直连备用机制，不在旧 device-link-server 存在记录；
-        // 旧 V1 分享（含改走 Agent-Net 链路的 linked shares）不进此路由表，继续同步。
-        const standbyShares = shares.filter(share =>
-          !pluginEngineKeyFromProviderId(share.providerId)
-          && !isAgentNetProviderShare(share.shareId)
-          && (!share.hostDeviceId || !selfDeviceId || share.hostDeviceId === selfDeviceId),
-        );
-        for (const work of [refreshStandbyGuests, () => publishShareAvailability(standbyShares), flushStandbyUsage,
-          ...standbyShares.map(share => () => importStandbyUsage(share.shareId))]) {
+        // 旧 V1 分享（含改走 Agent-Net 链路的 linked shares）在允许 legacy 时继续同步。
+        const standbyShares = legacyAllowed
+          ? shares.filter(share =>
+            !pluginEngineKeyFromProviderId(share.providerId)
+            && !isAgentNetProviderShare(share.shareId)
+            && (!share.hostDeviceId || !selfDeviceId || share.hostDeviceId === selfDeviceId),
+          )
+          : [];
+        const tasks: Array<() => Promise<void>> = [];
+        if (doGuests && legacyAllowed) tasks.push(refreshStandbyGuests);
+        if (doPublish && standbyShares.length > 0) tasks.push(() => publishShareAvailability(standbyShares));
+        if (doUsage && legacyAllowed) {
+          tasks.push(flushStandbyUsage);
+          for (const share of standbyShares) tasks.push(() => importStandbyUsage(share.shareId));
+        }
+        for (const work of tasks) {
           if (!running || epoch !== availabilityPublisherEpoch) break;
           try { await work(); }
           catch (error) { log.warn('shared standby synchronization unavailable', { error: String(error) }); }
@@ -424,21 +448,39 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
     }
   };
   syncSharedPluginCatalogs({ notify: false });
-  const queuePolicyChangePublish = () => {
-    resetStandbyPublishBackoff({ kind: 'bad_request' });
-    queueAvailabilityPublish();
+  let policyDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+  const queuePolicyChangePublish = (providerId?: string) => {
+    if (providerId) {
+      const affectedShareIds = getProviderShareHostSnapshot()
+        .filter(share => share.providerId === providerId && share.shareId)
+        .map(share => share.shareId);
+      for (const shareId of affectedShareIds) {
+        resetStandbyPublishBackoff({ kind: 'bad_request', shareId });
+        resetStandbyPublishBackoff({ kind: 'conflict', shareId });
+      }
+    } else {
+      resetStandbyPublishBackoff({ kind: 'bad_request' });
+      resetStandbyPublishBackoff({ kind: 'conflict' });
+    }
+    if (!running) return;
+    if (policyDebounceTimer) clearTimeout(policyDebounceTimer);
+    policyDebounceTimer = setTimeout(() => {
+      policyDebounceTimer = null;
+      queueAvailabilitySync({ publish: true });
+    }, POLICY_CHANGE_DEBOUNCE_MS);
+    policyDebounceTimer.unref?.();
   };
-  const stopGroup = onProviderGroupChanged(() => {
+  const stopGroup = onProviderGroupChanged((providerId) => {
     invalidateSharedProviderCatalogCache();
-    queuePolicyChangePublish();
+    queuePolicyChangePublish(providerId);
   });
   const stopModels = remoteModelAccess.subscribe(() => {
     invalidateSharedProviderCatalogCache();
     queuePolicyChangePublish();
   });
-  const stopAccess = onRemoteProviderAccessChanged(() => {
+  const stopAccess = onRemoteProviderAccessChanged((providerId) => {
     invalidateSharedProviderCatalogCache();
-    queuePolicyChangePublish();
+    queuePolicyChangePublish(providerId);
     syncSharedPluginCatalogs();
   });
   const stopPluginRegistry = getPluginHarnessRegistry().onChange(() => syncSharedPluginCatalogs());
@@ -446,15 +488,25 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   // The owner renamed or turned off a shared engine (or some of its models) in Settings → Model providers:
   // friends it is shared with read its list again. Plugin engine shares have no cloud standby to publish.
   const stopPluginSettings = onPluginEnginePrefsChanged(() => syncSharedPluginCatalogs());
-  const stopSettings = onDeviceLinkSettingChanged(key => { if (key === 'remoteControlEnabled') queuePolicyChangePublish(); });
-  const timer = setInterval(queueAvailabilityPublish, 60_000);
+  const stopSettings = onDeviceLinkSettingChanged(key => {
+    if (key === 'remoteControlEnabled' || key === 'disabledControlDeviceIds' || key === 'revokedControllers') {
+      queuePolicyChangePublish();
+    }
+  });
+  const timer = setInterval(() => queueAvailabilitySync({ publish: true, guests: true, usage: true }), 60_000);
   timer.unref?.();
   availabilitySnapshot = undefined;
   availabilityShareSnapshots = new Map();
   availabilityPublisherEpoch += 1;
   stopAvailabilityPublisher = () => {
     availabilityPublisherEpoch += 1;
-    availabilityPublishPending = false;
+    availabilityPendingPublish = false;
+    availabilityPendingGuests = false;
+    availabilityPendingUsage = false;
+    if (policyDebounceTimer) {
+      clearTimeout(policyDebounceTimer);
+      policyDebounceTimer = null;
+    }
     availabilityShareSnapshots = new Map();
     pluginCatalogSnapshots.clear();
     clearInterval(timer); stopGroup(); stopModels(); stopAccess(); stopPluginRegistry(); stopPluginModels(); stopPluginSettings(); stopSettings();
@@ -513,14 +565,20 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
       }, member.joinedAt);
     },
     changed() {
-      // Polling also emits unchanged snapshots. Only permission/identity changes
-      // need an immediate full pass; periodic refresh still checks executor health.
-      const currentShares = getProviderShareHostSnapshot();
+      // Polling also emits unchanged snapshots (and multi-origin/SQL reads may reorder
+      // shares or members). Canonicalize order and retain per-share summaries across
+      // transient partial omissions so polling jitter never resets exponential backoff.
+      const currentShares = [...getProviderShareHostSnapshot()]
+        .sort((a, b) => (a.shareId ?? '').localeCompare(b.shareId ?? ''));
       const nextByShare = new Map<string, string>();
       const snapshot = JSON.stringify(currentShares.map(share => {
         const summary = {
           shareId: share.shareId, hostDeviceId: share.hostDeviceId, providerId: share.providerId,
-          members: share.members.map(member => [member.memberId, member.joinedAt, member.status]),
+          members: [...share.members]
+            .map(member => [member.memberId, member.joinedAt, member.status] as const)
+            .sort((a, b) => String(a[0]).localeCompare(String(b[0]))
+              || String(a[1]).localeCompare(String(b[1]))
+              || String(a[2]).localeCompare(String(b[2]))),
         };
         if (share.shareId) nextByShare.set(share.shareId, JSON.stringify(summary));
         return summary;
@@ -528,14 +586,18 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
       if (snapshot !== availabilitySnapshot) {
         for (const [shareId, serialized] of nextByShare) {
           if (availabilityShareSnapshots.get(shareId) !== serialized) {
+            availabilityShareSnapshots.delete(shareId);
+            if (availabilityShareSnapshots.size >= MAX_AVAILABILITY_SHARE_SNAPSHOTS) {
+              availabilityShareSnapshots.delete(availabilityShareSnapshots.keys().next().value!);
+            }
+            availabilityShareSnapshots.set(shareId, serialized);
             resetStandbyPublishBackoff({ shareId });
             resetStandbyUsageBackoff({ shareId });
           }
         }
-        availabilityShareSnapshots = nextByShare;
         availabilitySnapshot = snapshot;
         syncSharedPluginCatalogs({ notify: false });
-        queueAvailabilityPublish();
+        queueAvailabilitySync({ publish: true, usage: true });
       }
       emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
     },
@@ -587,6 +649,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
   startProviderShareGuest({
     catalogChanged(deviceId) {
       emit(DEVICE_LINK_PUSH.REMOTE_PUSH, { deviceId, channel: 'maker:provider:changed', payload: {} });
+      notifyReceivedShareCatalogChanged(deviceId);
       notifyControlledModelCatalogChanged();
     },
     changed(received, changed) {
@@ -878,7 +941,9 @@ async function ownerState(range: ProviderShareUsageRange, includeUsage = true): 
   if (!running) return { ready: false, ...scope, shares: [] };
   const estimate = includeUsage ? createUsageEstimator() : null;
   const shares = getProviderShareHostSnapshot();
-  const usage = includeUsage ? getProviderShareUsageStore()?.query(new Set(shares.map((share) => share.shareId)), range) ?? [] : [];
+  const usageStore = includeUsage ? getProviderShareUsageStore() : null;
+  if (usageStore) await usageStore.preload?.();
+  const usage = usageStore ? usageStore.query(new Set(shares.map((share) => share.shareId)), range) : [];
   const reshares = listProviderShareReshares();
   const notes = providerShareMemberNotes.read();
   const runningTasks = new Map<string, number>();
@@ -1056,7 +1121,9 @@ async function usageHistory(providerId: string): Promise<ProviderUsageHistoryVie
   const shares = running ? getProviderShareHostSnapshot().filter((share) => share.providerId === providerId) : [];
   const memberKeys = new Set(shares.flatMap((share) => share.members.map((member) => JSON.stringify([share.shareId, member.memberId]))));
   // 多取一行作为裁剪哨兵，使上层知道历史未完整展开；删除的成员在展开前就排除。
-  const members = getProviderShareUsageStore()?.history(new Set(shares.map((share) => share.shareId)), {
+  const usageStore = getProviderShareUsageStore();
+  if (usageStore) await usageStore.preload?.();
+  const members = usageStore?.history(new Set(shares.map((share) => share.shareId)), {
     maxRows: USAGE_HISTORY_MAX_ROWS + 1,
     memberKeys,
   }) ?? [];
@@ -1181,8 +1248,46 @@ function insightsFailureCode(error: { code: unknown; message?: string }): IpcErr
     : 'DEVICE_LINK_UNAVAILABLE';
 }
 
-async function execute(command: ProviderShareCommand, assertCurrent: () => void = () => undefined): Promise<unknown> {
+function requireCompleteProviderShareSnapshot() {
+  const shares = getProviderShareHostCompleteSnapshot();
+  if (!shares) throwIpcError('DEVICE_LINK_NOT_CONNECTED', 'Provider share authority unavailable');
+  return shares;
+}
+
+/** Persist a member setting only for the same completely confirmed incarnation. */
+function captureProviderShareMemberWrite(memberId: string, providerId?: string): () => void {
+  const read = () => {
+    for (const share of requireCompleteProviderShareSnapshot()) {
+      if (providerId !== undefined && share.providerId !== providerId) continue;
+      const member = share.members.find(item => item.memberId === memberId);
+      if (member) return { share, member };
+    }
+    throwIpcError('NOT_FOUND', 'This shared provider member is no longer available');
+  };
+  const { share: original, member } = read();
+  const identity = { shareId: original.shareId, providerId: original.providerId, hostDeviceId: original.hostDeviceId, joinedAt: member.joinedAt };
+  return () => {
+    const share = requireCompleteProviderShareSnapshot().find(row => row.shareId === identity.shareId);
+    const current = share?.members.find(row => row.memberId === memberId);
+    if (!share || !current) throwIpcError('NOT_FOUND', 'This shared provider member is no longer available');
+    if (share.providerId !== identity.providerId || share.hostDeviceId !== identity.hostDeviceId || current.joinedAt !== identity.joinedAt) {
+      throwIpcError('PRECONDITION_FAILED', 'Provider share membership changed');
+    }
+  };
+}
+
+async function execute(command: ProviderShareCommand, assertCurrent: () => void = () => undefined, membershipFresh = false): Promise<unknown> {
   assertCurrent();
+  if (command.action === 'approve' || command.action === 'reject' || command.action === 'set-member') {
+    requireRunning();
+    if (!membershipFresh) {
+      const assertOwner = captureProviderManagementScope();
+      await refreshProviderShareHost('management');
+      assertOwner();
+      assertCurrent();
+    }
+    requireCompleteProviderShareSnapshot();
+  }
   switch (command.action) {
     case 'get-fast-policy':
     case 'set-fast-policy': {
@@ -1215,11 +1320,13 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     case 'get-model-access':
     case 'set-model-access': {
       const assertOwner = captureProviderManagementScope();
-      const assertScope = () => { assertCurrent(); assertOwner(); };
+      let assertMember: () => void = () => undefined;
+      const assertScope = () => { assertCurrent(); assertOwner(); assertMember(); };
       if (command.memberId) {
         requireRunning();
         await refreshProviderShareHost('management');
         assertScope();
+        if (command.action === 'set-model-access') assertMember = captureProviderShareMemberWrite(command.memberId, command.providerId);
         const found = getProviderShareHostSnapshot().some((share) => share.providerId === command.providerId
           && share.members.some((member) => member.memberId === command.memberId));
         if (!found) throwIpcError('NOT_FOUND', 'This shared provider member is no longer available');
@@ -1384,7 +1491,7 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
       requireRunning();
       const result = await providerShareApi.setMember(command.memberId, command.status);
       assertCurrent();
-      applyLocalMemberChange(command.memberId, result.status);
+      applyLocalMemberChange(command.memberId, result.status, result.authorityCommit);
       void refreshProviderShareHost('member');
       return { ok: true };
     }
@@ -1395,9 +1502,8 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
       await refreshProviderShareHost('management');
       assertCurrent();
       assertOwner();
-      const member = getProviderShareHostSnapshot().some((share) => share.members.some((item) => item.memberId === command.memberId));
-      if (!member) throwIpcError('NOT_FOUND', 'This shared provider member is no longer available');
-      await providerShareMemberNotes.set(command.memberId, command.note, () => { assertCurrent(); assertOwner(); });
+      const assertMember = captureProviderShareMemberWrite(command.memberId);
+      await providerShareMemberNotes.set(command.memberId, command.note, () => { assertCurrent(); assertOwner(); assertMember(); });
       emit(PROVIDER_SHARE_IPC.OWNED_CHANGED, null);
       return { ok: true };
     }
@@ -1436,10 +1542,10 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
     case 'get-credential-consent':
       return { skip: isProviderShareCredentialConsentSkipped(command.shareId) };
     case 'set-credential-consent': {
-      // 只能对现在还在名单里的分享设置；分享的区域记下来，清理时按已确认区域判断。
+      // 只能对现在还在名单里的分享设置；记录它实际所属的权威名单区域，清理时按已确认区域判断。
       const share = findReceivedShare(command.shareId);
       if (!share) throwIpcError('NOT_FOUND', 'This shared provider is no longer available');
-      await setProviderShareCredentialConsentFromIpc(command.shareId, share.owner.region, command.skip);
+      await setProviderShareCredentialConsentFromIpc(command.shareId, providerShareDirectoryRegion(share), command.skip);
       return { skip: isProviderShareCredentialConsentSkipped(command.shareId) };
     }
   }
@@ -1478,6 +1584,7 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
     requireRunning();
     await refreshProviderShareHost('management');
     assertCurrent();
+    requireCompleteProviderShareSnapshot();
     const shares = getProviderShareHostSnapshot();
     const found = command.action === 'set-member'
       ? shares.some((share) => share.members.some((member) => member.memberId === command.memberId))
@@ -1495,7 +1602,7 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
   // A committed server mutation must finish owner-local revocation/cleanup even
   // if the caller stops while REST is in flight. Its result is still withheld.
   const committedCleanup = command.action === 'approve' || command.action === 'reject' || command.action === 'set-member';
-  const result = await execute(command, committedCleanup ? assertOwner : assertCurrent);
+  const result = await execute(command, committedCleanup ? assertOwner : assertCurrent, committedCleanup);
   assertCurrent();
   if (command.action === 'owned') {
     const { ready, shares, includeUsage } = result as ProviderShareOwnerState;
@@ -1592,7 +1699,38 @@ async function receivedCatalogs(args: unknown[]): Promise<{ ready: boolean; shar
   };
 }
 
+function receivedNoteCaller(event: Electron.IpcMainInvokeEvent, owner: unknown) {
+  if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Received notes are local only');
+  assertTrustedAppRendererEvent(event);
+  if (!isDataOwnerPushStamp(owner) || !owner.dataOwnerId) throwIpcError('INVALID_PARAMS', 'Missing note owner');
+  const assertScope = captureProviderManagementScope();
+  const assertCurrent = () => {
+    assertScope();
+    assertTrustedAppRendererEvent(event);
+    const current = getActiveDataOwnerPushStamp();
+    if (current.dataOwnerId !== owner.dataOwnerId || current.ownerGeneration !== owner.ownerGeneration)
+      throwIpcError('PRECONDITION_FAILED', 'The account changed');
+  };
+  assertCurrent();
+  return assertCurrent;
+}
+
 export function registerProviderShareIpc(): void {
+  ipcMain.handle(PROVIDER_SHARE_IPC.READ_NOTES, async (event, owner: unknown) => {
+    const assertCurrent = receivedNoteCaller(event, owner);
+    const notes = await providerShareReceivedNotes.readStrict();
+    assertCurrent();
+    return notes;
+  });
+  ipcMain.handle(PROVIDER_SHARE_IPC.SET_NOTE, async (event, owner: unknown, id: unknown, raw: unknown) => {
+    const assertCurrent = receivedNoteCaller(event, owner);
+    const shareId = text(id, 'shareId', 128);
+    if (typeof raw !== 'string' || raw.length > PROVIDER_SHARE_MEMBER_NOTE_MAX_LENGTH)
+      throwIpcError('INVALID_PARAMS', 'Invalid note');
+    await providerShareReceivedNotes.set(shareId, normalizeProviderShareMemberNote(raw), assertCurrent);
+    assertCurrent();
+    broadcastLocal(PROVIDER_SHARE_IPC.NOTES_CHANGED, owner);
+  });
   ipcMain.handle(PROVIDER_SHARE_IPC.EXPORT_ROSTER, exportProviderShareRoster);
   // 受邀者对每个分享的本机偏好(「信任 {分享者}」)：按当前账号存放，读写时解析。
   configureProviderShareGuestPrefs({ resolvePath: () => ownerScopedUserDataPath('provider-share-guest-prefs.json') });

@@ -49,8 +49,9 @@ final class UnreadableFileURLProvider: NSItemProvider {
 // A modern provider can vend bytes without implementing legacy loadItem
 // or supplying a temporary file for loadFileRepresentation.
 final class BytesProvider: NSItemProvider {
+  var legacyItem: NSSecureCoding?
   override func loadItem(forTypeIdentifier identifier: String, options: [AnyHashable: Any]? = nil, completionHandler: NSItemProvider.CompletionHandler? = nil) {
-    completionHandler?(nil, CocoaError(.fileReadUnsupportedScheme))
+    completionHandler?(legacyItem, legacyItem == nil ? CocoaError(.fileReadUnsupportedScheme) : nil)
   }
   override func loadFileRepresentation(forTypeIdentifier identifier: String, completionHandler: @escaping (URL?, Error?) -> Void) -> Progress {
     completionHandler(nil, CocoaError(.fileReadUnsupportedScheme))
@@ -62,6 +63,7 @@ struct SharePayload { let type: ShareType; let value: String; let mimeType: Stri
 final class Adapter {
   var requireProviderCallback = false
   func parse(_ provider: NSItemProvider) async -> SharePayload? { await parseProvider(provider) }
+  func isAuxiliaryUnsupported(_ provider: NSItemProvider) -> Bool { isAuxiliaryUnsupportedProvider(provider) }
   func copyRegular(from url: URL, to dest: URL) throws -> Bool { try Self.copyRegularFile(from: url, to: dest) }
   func streamCopy(from src: URL, to dest: URL) throws { try Self.streamCopyFile(from: src, to: dest) }
   func copyAndProcessFile(url: URL, type: ShareType) -> SharePayload? {
@@ -104,6 +106,19 @@ final class Adapter {
         precondition(try! Data(contentsOf: file) == bytes)
       }
     }
+    let article = URL(string: "https://mp.weixin.qq.com/s/example")!
+    let unusableItems: [NSSecureCoding?] = [nil, "" as NSString, URL(string: "relative/article")! as NSURL,
+                                           URL(fileURLWithPath: "/tmp/preview") as NSURL]
+    for item in unusableItems {
+      let articleProvider = BytesProvider()
+      articleProvider.legacyItem = item
+      articleProvider.registerDataRepresentation(forTypeIdentifier: UTType.url.identifier, visibility: .all) { done in
+        done(article.dataRepresentation, nil); return nil
+      }
+      let received = await adapter.parse(articleProvider)
+      precondition(received?.type == .url && received?.value == article.absoluteString)
+    }
+    print("PASS: article URL bytes survive unavailable, empty, relative and file URL items")
     print("PASS: text, photos and documents available only as data representations")
     // Byte-only providers bypass loadItem. Native UTF-16 accepts a BOM, while
     // the external representation defaults to big-endian without one.
@@ -405,6 +420,55 @@ final class Adapter {
       try! adapter.streamCopy(from: realTarget, to: streamedDest)
       precondition(try! Data(contentsOf: streamedDest) == largeBytes)
       print("PASS: bare path file-url, plain-text file URL, public.data file over text preview, and symlink/stream copy")
+    }
+    // Safari preprocessing envelope with missing URL must fall back to UTType.url
+    // instead of saving a .plist file attachment.
+    do {
+      let emptySafari = NSItemProvider()
+      emptySafari.registerItem(forTypeIdentifier: UTType.propertyList.identifier, loadHandler: { done, _, _ in
+        done?([NSExtensionJavaScriptPreprocessingResultsKey: ["title": "Fallback Page", "url": ""]] as NSDictionary, nil)
+      })
+      emptySafari.registerItem(forTypeIdentifier: UTType.url.identifier, loadHandler: { done, _, _ in
+        done?(NSURL(string: "https://example.com/fallback-url")!, nil)
+      })
+      guard let fallback = await adapter.parse(emptySafari) else { fatalError("Empty Safari envelope failed to fall back") }
+      precondition(fallback.type == .url && fallback.value == "https://example.com/fallback-url", "Safari envelope turned into plist attachment")
+
+      // Rich-text preview (RTF/HTML) paired with plain-text stays text; standalone HTML stays a file.
+      let richNote = NSItemProvider()
+      richNote.registerDataRepresentation(forTypeIdentifier: UTType.rtf.identifier, visibility: .all) { done in
+        done(Data("{\\\\rtf1 Note preview}".utf8), nil); return nil
+      }
+      richNote.registerDataRepresentation(forTypeIdentifier: UTType.html.identifier, visibility: .all) { done in
+        done(Data("<p>Note preview</p>".utf8), nil); return nil
+      }
+      richNote.registerItem(forTypeIdentifier: UTType.plainText.identifier, loadHandler: { done, _, _ in
+        done?("Plain note body" as NSString, nil)
+      })
+      guard let notePayload = await adapter.parse(richNote) else { fatalError("Rich note failed") }
+      precondition(notePayload.type == .text && notePayload.value == "Plain note body", "Rich text preview turned plain note into file")
+
+      let standaloneHtml = NSItemProvider()
+      standaloneHtml.suggestedName = "report.html"
+      standaloneHtml.registerDataRepresentation(forTypeIdentifier: UTType.html.identifier, visibility: .all) { done in
+        done(Data("<h1>Report</h1>".utf8), nil); return nil
+      }
+      guard let htmlPayload = await adapter.parse(standaloneHtml), htmlPayload.type == .file else {
+        fatalError("Standalone HTML should remain a file")
+      }
+
+      // Auxiliary private metadata provider with no exportable UTI is recognized as skippable.
+      let aux = NSItemProvider()
+      aux.registerItem(forTypeIdentifier: "com.example.private-link-metadata", loadHandler: { done, _, _ in
+        done?(nil, nil)
+      })
+      precondition(adapter.isAuxiliaryUnsupported(aux), "Private non-exportable metadata should be classified as auxiliary")
+      let realMedia = NSItemProvider()
+      realMedia.registerDataRepresentation(forTypeIdentifier: UTType.mpeg4Movie.identifier, visibility: .all) { done in
+        done(nil, nil); return nil
+      }
+      precondition(!adapter.isAuxiliaryUnsupported(realMedia), "Exportable media provider must not be classified as auxiliary")
+      print("PASS: Safari empty-URL fallback, rich-text preview filtering, and auxiliary provider classification")
     }
     print("PASS: concrete Markdown/source files and plain text previews")
   }

@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import fc from 'fast-check';
 import {
   computeTextareaContinuation,
   computeTextareaBackspace,
@@ -127,5 +128,92 @@ describe('computeTextareaBackspace', () => {
 
   it('有选区 → null', () => {
     expect(computeTextareaBackspace('1. ', 0, 3)).toBeNull();
+  });
+});
+
+/*
+ * 测试价值（修复历史 → 性质）
+ * - 生产入口与可观察结果：computeTextareaContinuation / computeTextareaBackspace（所有原生
+ *   textarea 输入框的 Enter 接续与退格）；用户看到的是换行后补出的列表前缀、空项退出时
+ *   被删掉的文字和光标落点。
+ * - Bug 依据：5ef716c3d73（只含零宽字符的项当成有内容，Enter 无法退出列表）、
+ *   a91af0fd30e（空项退格连同上一行换行一起删）、2ada3b4508f（三位以上数字加顿号被当序号）。
+ * - 现有覆盖缺口：上方用例只用普通空格当「空」，只测一两个数字；这里对不可见字符全集、
+ *   任意前后文与全部序号位数生成输入。
+ * - 最小失败输入：`- \u200b`、`x\n- ` 光标在末尾退格、`100、x`。
+ * - tier：unit（纯字符串）。实测耗时：整文件约 0.3 秒。
+ */
+describe('properties from fix history', () => {
+  const opts = (seed: number, numRuns = 200) => ({ seed, numRuns });
+  const indent = fc.constantFrom('', '  ', '\t');
+  const prefix = fc.oneof(
+    fc.tuple(fc.constantFrom('-', '+', '*', '•'), fc.constantFrom(' ', '  ', '\t')).map(([m, s]) => `${m}${s}`),
+    fc.tuple(fc.integer({ min: 1, max: 999_999 }), fc.constantFrom('.', ')'), fc.constantFrom(' ', '\t')).map(([n, m, s]) => `${n}${m}${s}`),
+    fc.integer({ min: 1, max: 98 }).map((n) => `${n}、`),
+    fc.constantFrom('- [ ] ', '* [x] ', '> '),
+  );
+  // Whitespace, format (Cf) and control characters render nothing.
+  const invisible = fc
+    .array(fc.constantFrom(' ', '\t', '\u00a0', '\u200b', '\u200c', '\u200d', '\u2060', '\ufeff', '\u00ad', '\u3000'), { maxLength: 4 })
+    .map((c) => c.join(''));
+  const visible = fc.constantFrom('x', '中', 'todo', '😀');
+  const before = fc.array(fc.constantFrom('plain', '- a', '1. b', ''), { maxLength: 3 }).map((l) => (l.length ? `${l.join('\n')}\n` : ''));
+  const after = fc.array(fc.constantFrom('next', '2. c', ''), { maxLength: 2 }).map((l) => (l.length ? `\n${l.join('\n')}` : ''));
+
+  // 5ef716c3d73: an item whose body is only invisible characters is empty — Enter exits
+  // (removing the prefix, keeping both neighbours) instead of continuing the list.
+  it('Enter exits an item whose body renders nothing, and continues any visible body', () => {
+    fc.assert(
+      fc.property(before, indent, prefix, invisible, after, (head, ind, pre, body, tail) => {
+        const line = `${ind}${pre}${body}`;
+        const value = `${head}${line}${tail}`;
+        const caret = head.length + line.length;
+        expect(computeTextareaContinuation(value, caret, caret)).toEqual({ value: `${head}${tail}`, caret: head.length });
+      }),
+      opts(0x2c01, 300),
+    );
+    fc.assert(
+      fc.property(before, indent, prefix, invisible, visible, after, (head, ind, pre, body, text, tail) => {
+        const line = `${ind}${pre}${body}${text}`;
+        const value = `${head}${line}${tail}`;
+        const caret = head.length + line.length;
+        const edit = computeTextareaContinuation(value, caret, caret);
+        expect(edit).not.toBeNull();
+        // Continue inserts exactly one newline plus a new prefix at the caret, nothing else.
+        const inserted = edit!.value.slice(caret, edit!.caret);
+        expect(edit!.value).toBe(`${value.slice(0, caret)}${inserted}${value.slice(caret)}`);
+        expect(inserted.startsWith(`\n${ind}`)).toBe(true);
+        expect(inserted.slice(1).trim()).not.toBe('');
+      }),
+      opts(0x2c02, 300),
+    );
+  });
+
+  // a91af0fd30e: Backspace at the end of an empty item removes only its prefix; the line
+  // break before it (and everything else) stays.
+  it('Backspace on an empty item removes only that prefix and keeps the line', () => {
+    fc.assert(
+      fc.property(before, indent, prefix, invisible, after, (head, ind, pre, body, tail) => {
+        const line = `${ind}${pre}${body}`;
+        const value = `${head}${line}${tail}`;
+        const caret = head.length + line.length;
+        expect(computeTextareaBackspace(value, caret, caret)).toEqual({ value: `${head}${tail}`, caret: head.length });
+      }),
+      opts(0x2c03, 300),
+    );
+  });
+
+  // 2ada3b4508f: ideographic-comma ordinals stop at two digits; longer digit runs are IDs
+  // or amounts in running text and never trigger list continuation.
+  it('CJK ordinals continue only up to two digits', () => {
+    fc.assert(
+      fc.property(fc.integer({ min: 1, max: 999_999_999 }), visible, (n, text) => {
+        const value = `${n}、${text}`;
+        const edit = computeTextareaContinuation(value, value.length, value.length);
+        if (n <= 99) expect(edit?.value).toBe(`${value}\n${n + 1}、`);
+        else expect(edit).toBeNull();
+      }),
+      opts(0x2c04, 300),
+    );
   });
 });

@@ -35,7 +35,7 @@ import {
   registerSshReloadConfigTool,
 } from './ssh/index.js';
 import type { SshMcpDeps } from './types.js';
-import type { HostToolMcpServer } from './host-tool-runtime.js';
+import type { HostToolMcpServer, HostToolRuntime } from './host-tool-runtime.js';
 
 const D_LIST_TOOLS =
   '探索 cindy_ssh 可用工具（渐进式发现入口）。不传 category → 返回所有类目+每个类目工具数量。' +
@@ -141,12 +141,7 @@ function registerCallToolEntry(
 
 // ── Factory ────────────────────────────────────────────────────────────────
 
-export function createSshMcpServer(deps: SshMcpDeps): HostToolMcpServer {
-  const server = new McpServer({
-    name: 'cindy_ssh',
-    version: '1.0.0',
-  });
-
+function createSshRegistry(deps: SshMcpDeps): SshToolRegistry {
   const registry = new SshToolRegistry();
 
   // 注册顺序 = list_tools 里的位次。读优先 → 写在后。
@@ -157,13 +152,38 @@ export function createSshMcpServer(deps: SshMcpDeps): HostToolMcpServer {
   registerSshReloadConfigTool(registry, deps);
   registerSshManageHostTools(registry, deps);
 
+  return registry;
+}
+
+function buildSshHostTools(
+  registry: SshToolRegistry,
+  close: () => Promise<void>,
+): HostToolRuntime {
+  return {
+    list: () => registry.list().map(({ name, category }) => ({ name, category })),
+    describe: (name: string) => {
+      const tool = registry.get(name);
+      return tool ? { name: tool.name, category: tool.category } : undefined;
+    },
+    call: (name: string, args?: Record<string, unknown>) => registry.call(name, args),
+    close,
+  };
+}
+
+export function createSshHostTools(deps: SshMcpDeps): HostToolRuntime {
+  return buildSshHostTools(createSshRegistry(deps), async () => {});
+}
+
+export function createSshMcpServer(deps: SshMcpDeps): HostToolMcpServer {
+  const server = new McpServer({
+    name: 'cindy_ssh',
+    version: '1.0.0',
+  });
+
+  const registry = createSshRegistry(deps);
+
   registerListToolsEntry(server, registry);
   registerCallToolEntry(server, registry);
 
-  return Object.assign(server, { hostTools: {
-    list: () => registry.list().map(({ name, category }) => ({ name, category })),
-    describe: (name: string) => registry.list().find(tool => tool.name === name),
-    call: (name: string, args?: Record<string, unknown>) => registry.call(name, args),
-    close: () => server.close(),
-  } });
+  return Object.assign(server, { hostTools: buildSshHostTools(registry, () => server.close()) });
 }

@@ -1,3 +1,4 @@
+import { imQuestionRespondent } from '../shared/questionPresentation.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { captureImContext } from '../../../shared/imMessageSource';
 /**
@@ -52,6 +53,8 @@ export interface FeishuAdapterPorts {
   contextFailureDetail(error: string): string;
   /** Describe the channel tools actually available in this runtime. */
   channelToolsHint?(service: 'feishu' | 'lark'): string;
+  /** Host runtimes do not expose the desktop-only group history MCP. */
+  historyMediaToolsAvailable?: boolean;
 }
 
 /** lane userId 含 `/`, 会话 id 场景统一替换成 `-`(telegram 同款)。 */
@@ -328,6 +331,7 @@ export function buildFeishuAdapterCore(
       return {
         channel: 'feishu',
         im: feishuIm,
+        respondent: lane ? event.speaker?.id : imQuestionRespondent(event),
         botId: event.contextId,
         laneUserId: event.senderId,
         chatId: lane ? lane.chatId : event.chatId,
@@ -416,6 +420,7 @@ export function buildFeishuAdapterCore(
         reservedImages: [...event.attachments, ...contextAttachments].filter((a) => a.kind === 'image').length,
         reservedFiles: [...event.attachments, ...contextAttachments].filter((a) => a.kind !== 'image').length,
         reservedMessages: safeReply ? 1 : 0,
+        historyMediaToolsAvailable: ports.historyMediaToolsAvailable,
         deps: {
           fetchPage: (args) => feishuIm.fetchChatHistoryPage(args),
           download: (messageId, refs) => feishuIm.downloadMessageAttachments(messageId, refs),

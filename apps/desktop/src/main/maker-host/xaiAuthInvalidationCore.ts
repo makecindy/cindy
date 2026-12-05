@@ -1,4 +1,3 @@
-
 import {
   createXaiAuthInvalidationObserver,
   createXaiBridgeAuthInvalidator,
@@ -8,8 +7,9 @@ import {
 export function createXaiAuthInvalidationHost(ports: {
   peekGrokAccessToken: typeof import('./grok-oauth-login.desktop.js').peekGrokAccessToken;
   recoverGrokAuthAfterRejection: typeof import('./grok-oauth-login.desktop.js').recoverGrokAuthAfterRejection;
+  setGrokAuthInvalidatedHandler: typeof import('./grok-oauth-login.desktop.js').setGrokAuthInvalidatedHandler;
 }) {
-const { peekGrokAccessToken, recoverGrokAuthAfterRejection } = ports;
+const { peekGrokAccessToken, recoverGrokAuthAfterRejection, setGrokAuthInvalidatedHandler } = ports;
 
 
 /**
@@ -17,28 +17,20 @@ const { peekGrokAccessToken, recoverGrokAuthAfterRejection } = ports;
  *
  * 用注入而不是直接 import maker-host/index 的 broadcast:那条路会在
  * index → proxy host → 本模块 之间成环。与 claude adapter 的
- * setOnInvalidatedBroadcast / setClaudeOAuthInvalidGrantHandler 同一模式。
+ * setOnInvalidatedBroadcast 同一模式。
+ *
+ * 通知由 grok 服务的统一失效出口发出 —— 常规到期刷新被作废与这里的强制收口都经它,
+ * 所以回调转交给服务保存,本模块不再按 recover 结果自行通知(否则强制路径会通知两次)。
  */
-let _onLoggedOut: (providerId: string) => void = () => {}; function setXaiAuthInvalidatedHandler(cb: (providerId: string) => void): void {
-  _onLoggedOut = cb;
+function setXaiAuthInvalidatedHandler(cb: (providerId: string) => void): void {
+  setGrokAuthInvalidatedHandler(cb);
 }
 
 /** 全局唯一的 xAI 凭证收口入口(两条 agent 链路共用)。 */
 const createForAccount = (providerId: string) => createXaiBridgeAuthInvalidator({
   getCurrentAccessToken: async () => peekGrokAccessToken(providerId),
-  recover: async (_reason, failedAccessToken) => {
-    const outcome = await recoverGrokAuthAfterRejection(failedAccessToken, providerId);
-    // 自动登出必须和手动登出一样即时反映到 UI,否则用户仍停在「显示已连接」的假状态 ——
-    // 那正是本模块要消灭的东西。广播失败不影响凭证收口结论。
-    if (outcome === 'logged_out') {
-      try {
-        _onLoggedOut(providerId);
-      } catch {
-        /* 广播是尽力而为:UI 最迟在下次 listProviders 现读时纠正 */
-      }
-    }
-    return outcome;
-  },
+  recover: async (_reason, failedAccessToken) =>
+    await recoverGrokAuthAfterRejection(failedAccessToken, providerId),
 });
 
 const invalidators = new Map<string, ReturnType<typeof createForAccount>>(); function invalidateXaiBridgeAuth(input: Parameters<ReturnType<typeof createForAccount>>[0], providerId = 'xai') {

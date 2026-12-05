@@ -3,19 +3,56 @@
  * migration and the shared home-level Skill links, under the stable-owner projection boundary
  * (release table row 25, 25b). Moved unchanged from `DesktopClaudeAuthAdapter.ensureSharedGlobalSkills`
  * and `runEnsureSharedGlobalSkills` (auth-adapters.ts) so the Node Host runs the same code; the
- * desktop binds the Electron values, the Host binds its own. The 30-second completion cache and the
+ * desktop binds the Electron values, the Host binds its own. The 60-second completion cache and the
  * once-per-set persistent warnings stay per instance, as they were per adapter instance.
  */
+import { promises as fsp } from 'node:fs';
+import path from 'node:path';
 import { getActiveAppSession, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { assertGhostSkillProjectionBoundaryStableForOwner, withSharedGlobalSkillProjectionMutation } from '../authBoundaryQuarantine.js';
 import { createLogger } from '../logger.js';
-import { migrateBuiltInGlobalSkillLinks, prepareBuiltInSkills } from './built-in-skills.js';
+import {
+  builtInSkillsRoot,
+  sharedBuiltInSkillsRoot,
+} from './built-in-skill-activation.js';
+import {
+  migrateBuiltInGlobalSkillLinks,
+  prepareBuiltInSkills,
+} from './built-in-skills.js';
 import { PreparationCache } from './preparation-cache.js';
 import {
   prepareSharedGlobalSkillLinks,
   SHARED_GLOBAL_SKILL_SYNC_DISABLED_NOTICE,
   sharedGlobalSkillLinksFingerprint,
 } from './shared-global-skills.js';
+
+const BUILT_IN_MANIFEST_FILE = '.cindy-system-skills.json';
+const BUILT_IN_ACTIVE_LINK = '.active';
+/** Owner, settings, top-level root mtimes, and built-in manifest/.active are in the key. */
+const SHARED_SKILLS_PREPARATION_TTL_MS = 60_000;
+
+async function builtInManifestFingerprint(userDataDir: string, appDataDir: string): Promise<string | null> {
+  const root = appDataDir ? sharedBuiltInSkillsRoot(appDataDir) : builtInSkillsRoot(userDataDir);
+  if (!root) return null;
+  const manifestPath = path.join(root, BUILT_IN_MANIFEST_FILE);
+  const activePath = path.join(root, BUILT_IN_ACTIVE_LINK);
+  const [manifestStamp, activeStamp] = await Promise.all([
+    fsp.stat(manifestPath, { bigint: true }).then(
+      (stat) => `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`,
+      () => null,
+    ),
+    fsp.lstat(activePath, { bigint: true }).then(
+      async (stat) => {
+        const target = stat.isSymbolicLink() ? await fsp.readlink(activePath).catch(() => null) : null;
+        return `${stat.dev}:${stat.ino}:${stat.mtimeNs}:${stat.ctimeNs}:${target ?? ''}`;
+      },
+      () => null,
+    ),
+  ]);
+  return manifestStamp === null && activeStamp === null
+    ? null
+    : `${manifestStamp ?? ''}|${activeStamp ?? ''}`;
+}
 
 /**
  * Same scope as the adapter's: these warnings carry user-chosen Skill names and absolute paths and
@@ -52,22 +89,34 @@ export interface SharedGlobalSkillsPreparationPorts {
 export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPreparationPorts): {
   ensureSharedGlobalSkills(): Promise<void>;
 } {
-  const sharedSkillsPreparation = new PreparationCache(30_000);
+  const sharedSkillsPreparation = new PreparationCache(SHARED_SKILLS_PREPARATION_TTL_MS);
   /** Last reported set of persistent projection warnings; each set is logged once. */
   let reportedPersistentSkillWarnings = '[]';
 
+  async function readFingerprint(): Promise<string> {
+    // Run sequentially so peak filesystem concurrency stays strictly <= 4 lanes (§8.7).
+    const linksFingerprint = await sharedGlobalSkillLinksFingerprint();
+    const manifestStamp = await builtInManifestFingerprint(ports.userDataDir(), ports.appDataDir());
+    return JSON.stringify([linksFingerprint, manifestStamp]);
+  }
+
   async function ensureSharedGlobalSkills(): Promise<void> {
     const scope = ports.preparationScope();
-    // The opt-in setting and root listings are part of the key so a cached completion
-    // never hides a crossAgentSyncEnabled toggle or an added/removed global skill.
-    const key = JSON.stringify([scope.key, await sharedGlobalSkillLinksFingerprint()]);
-    await sharedSkillsPreparation.ensure(key, async () => {
-      const success = await runEnsureSharedGlobalSkills(scope.ownerId);
-      return success && scope.current();
+    // The opt-in setting, root listings, and built-in manifest/.active stamp are part of the
+    // key so a cached completion never hides a crossAgentSyncEnabled toggle, an added/removed
+    // global skill, or a built-in bundle update.
+    const fingerprint = await readFingerprint();
+    const keyFor = (value: string) => JSON.stringify([scope.key, value]);
+    await sharedSkillsPreparation.ensure(keyFor(fingerprint), async () => {
+      const verified = await runEnsureSharedGlobalSkills(scope, fingerprint);
+      return verified !== null && scope.current() ? keyFor(verified) : false;
     });
   }
 
-  async function runEnsureSharedGlobalSkills(ownerId: string | null): Promise<boolean> {
+  async function runEnsureSharedGlobalSkills(
+    scope: ReturnType<typeof preparationScope>, initialFingerprint: string,
+  ): Promise<string | null> {
+    const { ownerId } = scope;
     try {
       const result = await withSharedGlobalSkillProjectionMutation(ownerId, async () => {
         // Bundle publication keeps every managed Agent link on one stable
@@ -78,25 +127,33 @@ export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPre
           userDataDir: ports.userDataDir(),
           appDataDir: ports.appDataDir(),
         });
-        const migrationWarnings = preparedBuiltIns.projectionSafe
-          ? await migrateBuiltInGlobalSkillLinks({ userDataDir: ports.userDataDir(), appDataDir: ports.appDataDir() })
-          : [];
-        const sharedProjection = await prepareSharedGlobalSkillLinks({
-          assertOwnerStable: () => assertGhostSkillProjectionBoundaryStableForOwner(ownerId),
-        });
-        const persistentWarnings = [
-          ...(preparedBuiltIns.persistentWarnings ?? []),
-          ...sharedProjection.persistentWarnings,
-        ];
-        const persistent = new Set(persistentWarnings);
-        return {
-          warnings: [
+        let before = initialFingerprint;
+        for (let pass = 0; ; pass++) {
+          const migrationWarnings = preparedBuiltIns.projectionSafe
+            ? await migrateBuiltInGlobalSkillLinks({ userDataDir: ports.userDataDir(), appDataDir: ports.appDataDir() })
+            : [];
+          const sharedProjection = await prepareSharedGlobalSkillLinks({
+            assertOwnerStable: () => assertGhostSkillProjectionBoundaryStableForOwner(ownerId),
+          });
+          const persistentWarnings = [
+            ...(preparedBuiltIns.persistentWarnings ?? []),
+            ...sharedProjection.persistentWarnings,
+          ];
+          const persistent = new Set(persistentWarnings);
+          const warnings = [
             ...preparedBuiltIns.warnings.filter((warning) => !persistent.has(warning)),
             ...migrationWarnings,
             ...sharedProjection.warnings.filter((warning) => !persistent.has(warning)),
-          ],
-          persistentWarnings,
-        };
+          ];
+          if (warnings.length || !scope.current()) {
+            return { warnings, persistentWarnings, verified: null };
+          }
+          const after = await readFingerprint();
+          if (before === after) return { warnings, persistentWarnings, verified: after };
+          // Recheck migration and links against the changed roots once, under the same lease.
+          if (pass === 1 || !scope.current()) return { warnings, persistentWarnings, verified: null };
+          before = after;
+        }
       });
       for (const warning of result.warnings) {
         assetPrepLog.warn('shared global skill warning', { warning });
@@ -114,12 +171,12 @@ export function createSharedGlobalSkillsPreparation(ports: SharedGlobalSkillsPre
           }
         }
       }
-      return result.warnings.length === 0;
+      return result.verified;
     } catch (error) {
       assetPrepLog.warn('prepare shared global skills failed', {
         error: error instanceof Error ? error.message : String(error),
       });
-      return false;
+      return null;
     }
   }
 

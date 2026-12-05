@@ -2,7 +2,7 @@
  * 群聊输入框里的 @ 点名：纯文本解析，不依赖 React 与 IPC。
  *
  * 输入框是普通 textarea，点名以 `@名字 ` 的形式留在正文里。发送时以正文为准重新解析。
- * 一个 @ 只指向一个身份：从候选里选的按记下的 botId；手打的名字先按完整显示名找，
+ * 一个 @ 只指向一个身份：从候选里选的按记下的 botId；手打的名字先按完整名（显示名或旧完整名）找，
  * 没有人叫这个完整名字时才按短名（昵称／原名）找，仍对应多位成员就谁也不点名，
  * 由输入框提示从列表选择。成员离群后仍保留显式目标，由宿主拒绝失效目标。
  * 宿主按解析结果决定谁回答（docs/product-rules/bot-group-chat.md §4.1）。
@@ -20,6 +20,8 @@ export interface BotGroupMentionMember {
   /** Chat Server's undecorated name, so an existing @name still resolves. */
   displayName?: string;
   nickname?: string | null;
+  /** Alternate full names (not short aliases), e.g. 「伙伴名 (主人)」 from earlier messages. */
+  aliases?: readonly string[];
 }
 
 /** An explicitly picked mention; `label` is the text after `@`. */
@@ -64,20 +66,20 @@ interface LabelEntry {
   label: string;
   all: boolean;
   allBots?: boolean;
-  /** Members whose full display name is this label. */
+  /** Members whose current or legacy full name is this label. */
   botIds: string[];
   /** Members this label is only a short name (nickname / undecorated name) of. */
   aliasIds: string[];
 }
 
 /**
- * Who an unpicked `@label` names: exactly one identity or nobody. A member whose full name
+ * Who an unpicked `@label` names: exactly one identity or nobody. A member whose current or legacy full name
  * is the label wins over members it is only a short name of (「@Cindy」 is the member named
  * 「Cindy」, not 「Cindy (Chris)」); a label several members still share names none of them.
  */
 function typedTargets(entry: LabelEntry): { botIds: string[]; ambiguous: boolean } {
-  const owners = entry.botIds.length ? entry.botIds : entry.aliasIds;
-  return owners.length > 1 ? { botIds: [], ambiguous: true } : { botIds: owners, ambiguous: false };
+  const candidates = entry.botIds.length ? entry.botIds : entry.aliasIds;
+  return candidates.length > 1 ? { botIds: [], ambiguous: true } : { botIds: candidates, ambiguous: false };
 }
 
 function buildLabelEntries(
@@ -95,15 +97,17 @@ function buildLabelEntries(
     if (label) byLabel.set(label, { label, all: false, allBots: true, botIds: [], aliasIds: [] });
   }
   for (const member of members) {
-    const name = member.name.trim();
-    for (const raw of [member.name, member.nickname || member.displayName || '']) {
+    const add = (raw: string, full: boolean) => {
       const label = raw.trim();
-      if (!label || byLabel.get(label)?.all || byLabel.get(label)?.allBots) continue;
+      if (!label || byLabel.get(label)?.all || byLabel.get(label)?.allBots) return;
       const entry = byLabel.get(label) ?? { label, all: false, botIds: [], aliasIds: [] };
-      const owners = label === name ? entry.botIds : entry.aliasIds;
+      const owners = full ? entry.botIds : entry.aliasIds;
       if (!owners.includes(member.botId)) owners.push(member.botId);
       byLabel.set(label, entry);
-    }
+    };
+    add(member.name, true);
+    for (const alias of member.aliases ?? []) add(alias, true);
+    add(member.nickname || member.displayName || '', false);
   }
   // 最长优先：`@小满满` 不能先被 `@小满` 截走。
   return [...byLabel.values()].sort((a, b) => b.label.length - a.label.length);
@@ -371,6 +375,47 @@ export function botGroupMentionRanges(text: string, rawLabel: string): { start: 
     if (isMentionStart(text, start) && endsAtBoundary(label, text[end])) ranges.push({ start, end });
   }
   return ranges;
+}
+
+/** Localized broadcast mention labels the composer can insert, plus common typed forms. */
+export const BOT_GROUP_BROADCAST_MENTION_LABELS = [
+  '所有人', '所有伙伴', '所有夥伴', '诸人', '诸同伴', '众人', '諸人', '諸同伴', '眾人',
+  '全員', 'すべての仲間', '모두', '모든 동반자', 'Everyone', 'All buddies',
+  'Alle', 'Alle Freunde', 'Todos', 'Todos los amigos', 'Todos os amigos',
+  'Tout le monde', 'Tous les amis', 'Semua orang', 'Semua Rekan',
+  'all', 'all bots', 'bots',
+] as const;
+
+const LEADING_MENTION_SEPARATORS = /^[\s,，:：、]+/;
+
+/**
+ * Strip leading `@member` / broadcast mentions from a group message before using it as a
+ * task title seed (e.g. `@小助理 排查 429` -> `排查 429`), while leaving mid-sentence
+ * mentions and arbitrary `@scope/pkg` or `@decorator` tokens untouched.
+ */
+export function stripLeadingBotGroupMentions(
+  text: string,
+  input: {
+    members: readonly BotGroupMentionMember[];
+    allLabels?: readonly string[];
+    allBotLabels?: readonly string[];
+  },
+): string {
+  const entries = buildLabelEntries(input.members, input.allLabels ?? [], input.allBotLabels);
+  let rest = text.trim();
+  while (rest.startsWith('@') || rest.startsWith('＠')) {
+    const entry = entries.find((candidate) => {
+      const len = candidate.label.length;
+      const next = rest[1 + len];
+      if (next === '/' || !endsAtBoundary(candidate.label, next)) return false;
+      return candidate.all || candidate.allBots
+        ? rest.slice(1, 1 + len).toLocaleLowerCase() === candidate.label.toLocaleLowerCase()
+        : rest.startsWith(candidate.label, 1);
+    });
+    if (!entry) break;
+    rest = rest.slice(1 + entry.label.length).replace(LEADING_MENTION_SEPARATORS, '');
+  }
+  return rest;
 }
 
 /** Split message text so `@name` tokens can be shown as mention chips. */

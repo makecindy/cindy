@@ -1,26 +1,33 @@
-import { useMemo, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Check } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
 import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover';
-import { ModelSelectorContent } from '@/components/new-chat/ModelSelector';
+import { ModelRouteSelectorContent } from '@/components/new-chat/ModelRouteSelector';
 import { previewModelGroup, useModelGroups } from '@/features/model-groups/modelGroupsClient';
-import type { ModelGroupSelection } from '../../../shared/modelGroups';
+import { resolveDeviceModelGroup, useDeviceModelGroups } from '@/features/model-groups/remoteModelGroups';
+import { MODEL_GROUPS_DEFAULTS, type ModelGroupSelection } from '../../../shared/modelGroups';
+import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { useTransientModelPickerPreferences } from '@/components/new-chat/modelPickerPreferences';
-import { useProviderShareAgentDevices } from '@/features/provider-share/useProviderShareAgentDevices';
 import { useModelPickerAgents } from '@/hooks/useAvailableAgents';
-import { useSelectableDevices } from '@/hooks/useControllableDevices';
 import { usePluginModelPickerEngines } from '@/hooks/usePluginModelPickerEngines';
 import { PLUGIN_ENGINE_DEFAULT_MODEL } from '@/lib/pluginEngineSelection';
+import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import type { Effort } from '@/lib/userPreferences.types';
 import type { GhostCardModelSelection } from '../../../shared/ghost';
 
+type MergedPickContext = { effort?: string; taskEffort?: true; fastMode?: true | 'ultrafast' };
+
 /**
  * 插件卡内的模型下拉框(data-ghost-model-select):锚在被点按钮下方,内容与输入框的
- * 模型选择器同一套,也列出同账号其他电脑和分享来的供应商。选中模型即收起;改推理强度 /
- * 快速模式在收起时一并交回。只改这次的草稿,不写用户自己的模型偏好。
+ * 模型选择器同一套,也列出卡片宿主电脑可调用的其他电脑和分享来的供应商。远端卡片通过
+ * `deviceId` 直接工作在宿主电脑坐标系下(读取宿主的供应商目录、插件引擎与智能路由),
+ * 不经控制端本地视角改写。选中模型或实时解析智能路由后收起;改推理强度 / 快速模式在
+ * 收起时一并交回。只改这次的草稿,不写用户自己的模型偏好。
  */
 export function GhostCardModelSelect({
   rect,
+  deviceId,
   initial,
   clearOption,
   onSelect,
@@ -28,35 +35,30 @@ export function GhostCardModelSelect({
 }: {
   /** 被点按钮在卡片锚容器内的位置。 */
   rect: { top: number; left: number; width: number; height: number };
+  /** 卡片所属宿主电脑；省略表示本机卡片。传入后 initial 与 onSelect 均采用宿主坐标系。 */
+  deviceId?: string;
   initial: GhostCardModelSelection | null;
   /** 可选顶部恢复默认项（如「跟随当前任务」），点击后直接派发插件声明的 clearAction。 */
   clearOption?: { label: string; selected: boolean; onSelect: () => void };
   onSelect(route: GhostCardModelSelection): void;
   onClose(): void;
 }) {
+  const { t } = useTranslation();
   const [route, setRoute] = useState(initial);
   const draft = useRef(initial);
   const closed = useRef(false);
+  const selectionSequence = useRef(0);
   // A model row was chosen (even the current one): that is a decision to dispatch, unlike an outside click.
   const picked = useRef(false);
   const isAcpRoute = route?.agentKind === 'acp';
-  const agentDeviceId = isAcpRoute ? null : (route?.agentDeviceId ?? null);
-  const preferenceStore = useTransientModelPickerPreferences();
-  const { config: modelGroupsConfig } = useModelGroups();
+  const preferenceStore = useTransientModelPickerPreferences(deviceId);
+  const localGroups = useModelGroups(!deviceId);
+  const remoteGroups = useDeviceModelGroups(deviceId ?? null, !!deviceId);
+  const modelGroupsConfig = deviceId ? (remoteGroups.config ?? MODEL_GROUPS_DEFAULTS) : localGroups.config;
+  const modelGroupsAvailable = !deviceId || !!remoteGroups.config;
   const agents = useModelPickerAgents(
     route?.agentKind === 'cc' ? 'claude-code' : (route?.agentKind === 'codex' || route?.agentKind === 'pi' ? route.agentKind : 'codex'),
-  );
-  // 远程位置与新建任务同一份:在线的同账号电脑(当前选中的离线电脑也保留),加上收到的分享。
-  const { devices: selectable } = useSelectableDevices();
-  const { devices: shares } = useProviderShareAgentDevices([agentDeviceId]);
-  const devices = useMemo(
-    () => [
-      ...selectable
-        .filter((device) => device.online || device.deviceId === agentDeviceId)
-        .map(({ deviceId, name }) => ({ deviceId, name })),
-      ...shares,
-    ],
-    [selectable, shares, agentDeviceId],
+    modelCatalogKey((isAcpRoute ? undefined : route?.agentDeviceId) ?? deviceId, deviceId),
   );
   const update = (next: GhostCardModelSelection | null) => {
     draft.current = next;
@@ -78,6 +80,7 @@ export function GhostCardModelSelect({
   const pluginEngines = usePluginModelPickerEngines({
     enabled: true,
     allowRemote: true,
+    hostDeviceId: deviceId,
     active: route,
     onSelect: (selection) => {
       picked.current = true;
@@ -89,9 +92,25 @@ export function GhostCardModelSelect({
       return true;
     },
   });
-  const pickGroup = async (selection: ModelGroupSelection) => {
-    const preview = await previewModelGroup(selection);
-    if (preview?.outcome !== 'routed') return;
+  const pickGroup = async (
+    selection: ModelGroupSelection,
+    context?: MergedPickContext,
+  ): Promise<boolean> => {
+    const sequence = ++selectionSequence.current;
+    const routeContext = context && Object.keys(context).length > 0 ? context : undefined;
+    let preview: Awaited<ReturnType<typeof previewModelGroup>> | null;
+    try {
+      preview = deviceId
+        ? await resolveDeviceModelGroup(deviceId, selection, routeContext, undefined, { dryRun: true })
+        : await previewModelGroup(selection, routeContext);
+    } catch {
+      preview = null;
+    }
+    if (closed.current || sequence !== selectionSequence.current) return false;
+    if (preview?.outcome !== 'routed') {
+      toast.error(t('chat.ghostCall.modelSelectFailed'));
+      return false;
+    }
     const isAcp = preview.route.agentKind === 'acp';
     picked.current = true;
     update({
@@ -103,6 +122,7 @@ export function GhostCardModelSelect({
       ...(preview.route.agentDeviceId ? { agentDeviceId: preview.route.agentDeviceId } : {}),
       modelGroup: selection.id,
     });
+    return true;
   };
   const close = () => {
     if (closed.current) return;
@@ -149,28 +169,28 @@ export function GhostCardModelSelect({
             </button>
           </div>
         ) : null}
-        <ModelSelectorContent
+        <ModelRouteSelectorContent
           purpose="one-shot"
           preferenceStore={preferenceStore}
+          deviceId={deviceId}
+          agentDeviceId={isAcpRoute ? undefined : route?.agentDeviceId}
           modelId={isAcpRoute ? '' : (route?.model ?? '')}
           currentProviderId={isAcpRoute ? null : (route?.providerId ?? null)}
           vendorKey={route?.agentKind === 'acp' ? undefined : route?.agentKind}
           effort={isAcpRoute ? ('' as Effort) : ((route?.effort ?? '') as Effort)}
           fastMode={isAcpRoute ? false : (route?.fastMode ?? false)}
           unifiedAgents={agents}
-          modelGroups={{
-            config: modelGroupsConfig,
-            active: route?.modelGroup && modelGroupsConfig.routes.some((r) => r.id === route.modelGroup)
-              ? { type: 'route', id: route.modelGroup }
-              : null,
-            onSelect: (selection) => { void pickGroup(selection); },
-            onAttach: (selection) => {
-              if (!draft.current) return;
-              picked.current = true;
-              update({ ...draft.current, modelGroup: selection.id });
+          readModelGroupDevices={deviceId ? remoteGroups.read : undefined}
+          {...(modelGroupsAvailable ? {
+            modelGroups: {
+              config: modelGroupsConfig,
+              active: route?.modelGroup && modelGroupsConfig.routes.some((r) => r.id === route.modelGroup)
+                ? { type: 'route', id: route.modelGroup }
+                : null,
+              onSelect: (selection) => pickGroup(selection),
+              onPickMerged: (selection, context) => pickGroup(selection, context),
             },
-          }}
-          remoteAgent={{ devices, selectedDeviceId: agentDeviceId }}
+          } : {})}
           pluginEngines={pluginEngines}
           onDismiss={close}
           onModelChange={() => false}

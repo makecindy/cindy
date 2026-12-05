@@ -37,6 +37,8 @@ import { createPluginRegistry } from '../../../desktop/src/main/maker-host/plugi
 import { CODEX_DISABLED_BUILTIN_PLUGIN_IDS_KEY } from '../../../desktop/src/main/mcp-integrations/codexBuiltinToolPolicy.js';
 import type { createHostCompanionStart } from './companion-start.js';
 import type { HostModelContext } from './model-context.js';
+import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { collectGroupCollaborationSkillMount, isGroupCindyTask } from '../../../desktop/src/main/maker-ipc/groupCollaborationSkill.js';
 
 export interface HostStartOptionsPorts {
   modelContext: HostModelContext;
@@ -54,7 +56,7 @@ export interface HostStartOptionsPorts {
    * Runs a pending restart of the shared Codex runtime before a local Codex session joins it, as the
    * desktop's start hook does (maker-host/index.ts setBeforeLocalCodexSessionStartHook).
    */
-  beforeLocalCodexSessionStart?: () => Promise<void>;
+  beforeLocalCodexSessionStart?: () => Promise<unknown>;
 }
 
 function providerNotReady(): Error {
@@ -160,6 +162,11 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
       await ports.companion!.hydrate(sessionId, createOpts, companionAuthority);
       return;
     }
+    if (isGroupCindyTask(sessionId)) {
+      const mount = await collectGroupCollaborationSkillMount(getUserDataDir()).catch(() => null);
+      if (!ownerCurrent()) throw providerNotReady();
+      if (mount) opts.hostSkills = [mount];
+    }
     // Plugins the user disabled for this workdir.
     const disabledPluginIds = [...new Set(createPluginRegistry().getDisabledRuntimePluginIds(opts.workingDir))];
     opts.vendorOptions = {
@@ -190,6 +197,8 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     readStoredSessionContextWindowBudget: budget.readStoredSessionContextWindowBudget,
     /** Whether a budget change changes a route's effective window (the budget core, as the desktop's). */
     contextWindowBudgetChangesEffectiveWindow: budget.contextWindowBudgetChangesEffectiveWindow,
+    /** Authoritative session context window bounds (model-context-settings.ts), on the Host's ports. */
+    resolveSessionContextWindowBounds: budget.resolveSessionContextWindowBounds,
     prepareStartOptions,
     onBeforeStart,
     async onStartFailed({ sessionId, options, runtimeMayBeAlive, error }: SessionStartFailureContext): Promise<void> {

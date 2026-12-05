@@ -1,3 +1,4 @@
+import { isHostFeishuCompanionLane } from '../feishu-companion-routes.js';
 import fs from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -33,6 +34,7 @@ export function createHostCompanionStart(ports: {
   builtinNames(): CatalogPorts['builtinNames'];
   customServers(): Promise<CatalogPorts['customServers']>;
   authority(botId: string): boolean;
+  groupLaneAdmission?(sessionId: string): (() => void) | null;
   reconcile(botId: string, assertCurrent: () => void): Promise<{ from: number; to: number } | null>;
 }) {
   const pending = new Map<string, { snapshot: BotProfileRuntimeSnapshot; check(): void }>();
@@ -79,18 +81,23 @@ export function createHostCompanionStart(ports: {
   async function prepare(id: string, opts: CreateSessionOptions) {
     const owner = getCurrentDbClientSnapshot();
     if (!owner) return null;
-    const [row] = await owner.client.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, source: sessions.source })
+    const [row] = await owner.client.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role, routeKey: botSessionLinks.routeKey, source: sessions.source })
       .from(sessions).leftJoin(botSessionLinks, and(eq(sessions.id, botSessionLinks.sessionId), isNull(botSessionLinks.archivedAt)))
       .where(eq(sessions.id, id)).limit(1);
     if (!row || (!row.botId && row.source !== 'bot')) return null;
     const botId = row.botId;
+    const groupAccess = row.role === 'group' ? ports.groupLaneAdmission?.(id) : undefined;
     const check = () => {
-      if (getCurrentDbClientSnapshot() !== owner || !botId || row.role !== 'canonical' || row.source !== 'bot' || !ports.authority(botId))
+      if (getCurrentDbClientSnapshot() !== owner || !botId || row.source !== 'bot'
+        || (!groupAccess && (!isHostFeishuCompanionLane(row) || !ports.authority(botId))))
         throwIpcError('PRECONDITION_FAILED', 'Companion home is unavailable');
+      groupAccess?.();
     };
     check();
     opts.id ??= id;
-    await ports.reconcile(botId!, check);
+    // Group input already holds the server lease. A home move fences new claims,
+    // while a leased turn keeps running under its original account and epoch.
+    if (!groupAccess) await ports.reconcile(botId!, check);
     check();
     await prepareBotWorkspaceRuntime(opts as MakerSessionCreateOpts);
     check();

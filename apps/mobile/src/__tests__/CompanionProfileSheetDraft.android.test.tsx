@@ -18,7 +18,7 @@ vi.mock('react-native', async () => {
     },
   };
 });
-vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }) }));
+vi.mock('expo-router', () => ({ useRouter: () => ({ push: vi.fn() }), useIsFocused: () => true }));
 vi.mock('expo-crypto', () => ({ randomUUID: () => 'test-id' }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
 vi.mock('lucide-react-native', () => Object.fromEntries(['AudioLines','Brain','Camera','Check','ChevronRight','Clock3','FileText','Hand','History','Info','Link2','MessageCircle','Monitor','Search','Settings2','Sparkles','UserRound'].map(key => [key, () => null])));
@@ -77,7 +77,7 @@ it('keeps a host-disabled action read-only like iOS', async () => {
   h.read.mockResolvedValue({ resource, panels: [profilePanel(true)] });
   await render(); await openProfile();
   expect(h.inputs.Name.editable).toBe(false);
-  expect(h.buttons['devices.companionProfile.save'].disabled).toBe(true);
+  expect(h.sheet.trailingAction).toMatchObject({ label: 'devices.common.save', disabled: true });
 });
 
 it('asks to discard an offline draft on back instead of trapping the page', async () => {

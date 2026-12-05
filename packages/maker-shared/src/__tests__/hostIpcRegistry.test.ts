@@ -28,8 +28,41 @@ import {
  * editing this table. Keys stay sorted (checked below).
  */
 const LOCKED_FINGERPRINTS: Record<string, string> = {
+  'database-size-warning:get-settings': 'd8cd1e0bdb6fb8f4',
+  'database-size-warning:get-status': 'e0c6c82236a92e97',
+  'database-size-warning:measure': 'c9bd9ed1d781ef24',
+  'database-size-warning:reset-settings': '3788a2987f6c1e1b',
+  'database-size-warning:set-settings': '243ee38faa168f76',
+  'maker:codex-compaction:get': '9cda9ed92449f337',
+  'maker:codex-compaction:set': 'c2a4617a5d991d86',
+  'maker:compaction:get-pct': 'c7eea16dc291e64a',
+  'maker:compaction:get-state': '929b4ff642e1719d',
+  'maker:compaction:reset-pct': 'b8c59c548d8942ca',
+  'maker:compaction:set-pct': '5585fff9b5b34012',
+  'maker:get-context-window-bounds': 'be91ae223a3e7c65',
+  'maker:git-safety:get': '2448cdd9b94fe15e',
+  'maker:git-safety:reset': 'f5e26a3943a014d5',
+  'maker:git-safety:set': '693f1a219c7ba11b',
+  'maker:model-compaction:set': '3c4e3e30f9b5e184',
+  'maker:model-context-limit:get': 'f9a43507a388e86c',
+  'maker:model-context-limit:reset': '6026794afc913e9f',
+  'maker:model-context-limit:set': '3dcf3af413195da2',
+  'maker:pi-compaction:get-pct': 'd4ffbe75be6def92',
+  'maker:pi-compaction:get-state': '557409bb81bc8cd5',
+  'maker:pi-compaction:reset-pct': '1363be37356a62f2',
+  'maker:pi-compaction:set-pct': '3e763e7a05d2e44a',
+  'maker:session-background-activity': '271ba90bc46486f6',
+  'maker:session-background-activity:list': '7f25b8d92705de17',
   'maker:session-background-tasks:list': '57eb48ca440d1aa0',
+  'maker:session-background-work:list': 'e7589629eec3386b',
+  'maker:session-runtime-fallback:get': '5d6d963faf33b1aa',
+  'maker:session-runtime-fallback:reset': 'fb53e85fe7df2f3b',
+  'maker:session-runtime-fallback:set': 'd3b1fccf233795fa',
+  'maker:set-context-window-budget': 'cd012c3c7c83316e',
   'maker:side-chat:list:v1': '6190d57f7d39b3a1',
+  'maker:silent-encrypted-retry:get': '5f92ec46a6a2d3e5',
+  'maker:silent-encrypted-retry:reset': 'a12ca518bd949bb6',
+  'maker:silent-encrypted-retry:set': 'c42a726aaca7a6cb',
 };
 
 const sorted = (values: readonly string[]) => [...values].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -43,8 +76,8 @@ describe('host IPC registry', () => {
     }
     // New entries must be locked here too, so the next edit to them is caught.
     expect(Object.keys(actual).sort()).toEqual(Object.keys(LOCKED_FINGERPRINTS).sort());
-    // Batch 1a: local reads only; remote/web audiences and writes need their own design.
-    expect(HOST_IPC_ENTRIES.every((entry) => entry.access === 'read' && entry.audience.join() === 'local')).toBe(true);
+    // Local audience only on the generic route; read and write entries both have defined replay rules.
+    expect(HOST_IPC_ENTRIES.every((entry) => (entry.access === 'read' || entry.access === 'write') && entry.audience.join() === 'local')).toBe(true);
   });
 
   it('keeps every registration point sorted and every channel registered once', () => {
@@ -105,5 +138,62 @@ describe('host IPC registry', () => {
     expect(checkHostIpcValue(entry.result, { tasks: [] })).toBe('value.pendingContinuations must be a finite number');
     expect(checkHostIpcValue(entry.result, { tasks: [], pendingContinuations: 0.5 }))
       .toBe('value.pendingContinuations must be an integer');
+  });
+
+  it('validates void results, nullable values, and write entries without perturbing existing fingerprints', () => {
+    const writeEntry: HostIpcEntry = {
+      channel: 'test:write:v1',
+      contractVersion: 1,
+      audience: ['local'],
+      access: 'write',
+      sender: 'trusted-app-renderer',
+      params: [{ type: 'string', nonBlank: true, nullable: true }],
+      result: { type: 'void' },
+    };
+    expect(checkHostIpcArgs(writeEntry, [null])).toBeNull();
+    expect(checkHostIpcArgs(writeEntry, ['ok'])).toBeNull();
+    expect(checkHostIpcArgs(writeEntry, ['   '])).toBe('argument 1 must not be blank');
+    expect(checkHostIpcArgs(writeEntry, [42])).toBe('argument 1 must be a string');
+    expect(checkHostIpcValue(writeEntry.result, undefined)).toBeNull();
+    expect(checkHostIpcValue(writeEntry.result, null)).toBe('value must be undefined');
+    expect(checkHostIpcValue(writeEntry.result, {})).toBe('value must be undefined');
+    // Nullable changes the contract shape, so it must change the fingerprint.
+    const nonNullable: HostIpcEntry = { ...writeEntry, params: [{ type: 'string', nonBlank: true }] };
+    expect(hostIpcFingerprint(nonNullable)).not.toBe(hostIpcFingerprint(writeEntry));
+
+    // Optional + nullable object property accepts absent, undefined, null, or valid string.
+    const optionalNullableObj = {
+      type: 'object' as const,
+      properties: { note: { type: 'string' as const, optional: true, nullable: true } },
+    };
+    expect(checkHostIpcValue(optionalNullableObj, {})).toBeNull();
+    expect(checkHostIpcValue(optionalNullableObj, { note: undefined })).toBeNull();
+    expect(checkHostIpcValue(optionalNullableObj, { note: null })).toBeNull();
+    expect(checkHostIpcValue(optionalNullableObj, { note: 'ok' })).toBeNull();
+    expect(checkHostIpcValue(optionalNullableObj, { note: 1 })).toBe('value.note must be a string');
+
+    // Nullable array items allow null elements while rejecting undefined or wrong types.
+    const nullableItems = { type: 'array' as const, items: { type: 'string' as const, nullable: true } };
+    expect(checkHostIpcValue(nullableItems, ['a', null])).toBeNull();
+    expect(checkHostIpcValue(nullableItems, [undefined])).toBe('value[0] must be a string');
+    expect(checkHostIpcValue(nullableItems, [1])).toBe('value[0] must be a string');
+  });
+
+  it('supports optional trailing positional arguments and forbids required params after optional ones', () => {
+    for (const entry of HOST_IPC_ENTRIES) {
+      let sawOptional = false;
+      for (const param of entry.params) {
+        if (param.optional) sawOptional = true;
+        else expect(sawOptional, `${entry.channel}: required param after optional param`).toBe(false);
+      }
+    }
+    const bounds = findHostIpcEntry('maker:get-context-window-bounds')!;
+    expect(checkHostIpcArgs(bounds, ['sess-1'])).toBeNull();
+    expect(checkHostIpcArgs(bounds, ['sess-1', undefined])).toBeNull();
+    expect(checkHostIpcArgs(bounds, ['sess-1', null])).toBeNull();
+    expect(checkHostIpcArgs(bounds, ['sess-1', { agent: 'codex', model: 'gpt-5', providerId: null }])).toBeNull();
+    expect(checkHostIpcArgs(bounds, [])).toMatch(/expected 1\.\.2 argument/);
+    expect(checkHostIpcArgs(bounds, ['sess-1', null, 'extra'])).toMatch(/expected 1\.\.2 argument/);
+    expect(checkHostIpcArgs(bounds, ['sess-1', 42])).toBe('argument 2 must be an object');
   });
 });

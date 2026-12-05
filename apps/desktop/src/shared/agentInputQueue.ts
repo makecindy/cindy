@@ -18,7 +18,7 @@ import { stripChatQuoteMarkerLines } from '@cindy/maker-shared/chat-quotes';
 import type { SharedTaskAuthor } from '@cindy/maker-shared';
 import type { MessageSourceDevice, MessageSourceGroupRequest, MessageSourceGroupThread, MessageSourcePlugin, MessageSourcePluginReply } from '@cindy/maker-shared/message-source';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
-import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
 import { MENTION_TOKEN_SPLIT, parseMentionToken } from '@cindy/maker-shared/mention-ref';
 import {
   formatAnnotationRegion,
@@ -237,6 +237,11 @@ export interface AutoResumeInfo {
    * 旧端忽略该字段，显示成「重新连接中」。
    */
   groupSwitchPending?: AutoResumeGroupSwitch;
+  /**
+   * 只出现在进行中等待行：已收到对端供应商重启通知，静默等待其恢复并自动重试。
+   * 旧端忽略该字段，退回既有的「重新连接中 attempt/maxAttempts」。
+   */
+  providerRestarting?: true;
 }
 
 export interface AutoResumeGroupSwitch {
@@ -265,13 +270,26 @@ export interface AutoResumeAgentReconnect {
 /** 账号额度重置后自动继续时 `AutoResumeInfo.reason` 的取值（活动行据此换文案）。 */
 export const USAGE_LIMIT_RESET_AUTO_RESUME_REASON = 'usage-limit-reset';
 
+/** 网络或远端设备恢复后自动继续时 `AutoResumeInfo.reason` 的取值（活动行据此换文案）。 */
+export const NETWORK_RECOVERY_AUTO_RESUME_REASON = 'network-recovery';
+
 /**
  * 普通任务撞上账号 5 小时 / 周限额后的等待计划：错误照常呈现，用户可随时自己处理；
- * 到 `resumeAt` 仍无人处理时被控端自动继续该任务。仅在本次运行内有效（不落盘）。
+ * 到 `resumeAt` 仍无人处理时被控端自动继续该任务。
  */
 export interface AgentInputUsageLimitWait {
   /** 预计自动继续的时刻（unix ms，已含重置后的缓冲）。 */
   resumeAt: number;
+}
+
+/** 断网或远端执行设备不可达时的持久等待计划：恢复连通后错峰自动继续，最长等待 24 小时。 */
+export type AgentInputNetworkRecoveryReason = 'network' | 'remote-device';
+
+export interface AgentInputNetworkRecoveryWait {
+  /** 最晚等待截止时刻（unix ms），超时后停止自动等待并保留手动重试。 */
+  expiresAt: number;
+  /** 等待原因：本机网络/代理/上游不可达，或远端执行电脑离线。 */
+  reason?: AgentInputNetworkRecoveryReason;
 }
 
 /**
@@ -301,13 +319,32 @@ export interface RecoveryCheckpoint {
   }>;
 }
 
+export const FEISHU_CARD_REPLY = Symbol('official-feishu-card-reply');
 /** Same-process model source prefix; cannot be supplied by JSON or survive queue persistence. */
 export const HOST_ONLY_AGENT_PREFIX = Symbol('host-only-agent-prefix');
 
+/** Host-owned quiet-archive intent attached to a preset-silent queued turn. */
+export interface QuietTurnArchiveInput {
+  /** Host epoch ms when the silent task or turn started. */
+  startedAtMs: number;
+  /** True when the session was newly created exclusively for this silent dispatch. */
+  createdForSilentDispatch: boolean;
+  /** Prior `archived_at` when an archived task is restored for a quiet turn. */
+  priorArchivedAt?: number | null;
+}
+
 export interface AgentInputQueuedMessage {
+  /** Host-owned preset silence flag: suppresses completion notifications, unread dot, list bump and inbox entry. */
+  silent?: true;
+  /** Host-owned auto-archive intent when a preset-silent turn finishes silently (never puts task into Pending). */
+  quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
+  /** Absolute start deadline of a session delivery, preserved across queue restore. */
+  expiresAtMs?: number;
   /** A recovered direct agent message retains the original turn's lack of account authority. */
   directSessionRecovery?: { permissionMode: string | null; planMode: boolean };
   waitingForRemoteAccount?: true;
+  /** Projection only. The host still owns this queued batch member even if its user row exists. */
+  pendingBatchDispatch?: true;
   /** Rejection marker only. The positive authorization is a Main-only, non-persisted guard. */
   taskActionRequiresAuthorization?: true;
   /** Main-owned delegation receipt; stripped from renderer/device-link input. */
@@ -319,9 +356,19 @@ export interface AgentInputQueuedMessage {
   autoReviewUserText?: string | AgentRequestReceipt;
   /** Host-owned text-only input; retained by queue persistence and retry. */
   toolsDisabled?: boolean;
+  /** Local receipt for sending this exact input's final back to its official Feishu card. */
+  feishuCardReply?: { cardId: string; inputDigest: string };
+  /** Host-verified Feishu group input. Rebuild its restrictive policy when the turn actually runs. */
+  feishuGuestScope?: 'mutating' | 'destructive';
   clientId: string;
   /** Opt-in: a cancelled delivery ID must never become a fresh enqueue on reconnect. */
   durableDelivery?: true;
+  /**
+   * 用户设置的停点: 这一条及其之后的排队消息不再自动派发(queue-head-held),
+   * 当前轮照常执行完。队列里至多一条,由 coordinator 的 hold/release 原子维护;
+   * 随队列快照持久化,旧快照没有该字段即视为未挂起。
+   */
+  held?: true;
   /** Host-owned merged delivery identities survive edits without granting recovery. */
   mergedDeliveryClientIds?: string[];
   /** Main-only persistence fence retained by edits; never grants automatic recovery. */
@@ -330,6 +377,8 @@ export interface AgentInputQueuedMessage {
   orcaReportDelivery?: {
     workerId: string;
     recoveryBlocked?: true;
+    /** The host retained this report across an unacknowledged same-turn send. */
+    steerUnconfirmed?: true;
     /** Host-coalesced reports retain every delivery and relationship identity. */
     members?: Array<{ clientId: string; workerId: string; senderSessionId: string }>;
   };
@@ -631,6 +680,11 @@ export interface AgentInputProjection extends InputDeliveryProjection {
    * 老被控端缺省该字段,消费方按 null 处理(退化成只有错误、没有自动继续)。
    */
   usageLimitWait?: AgentInputUsageLimitWait | null;
+  /**
+   * 断网／远端设备不可达等待中(与 `error` 同时存在:错误照常显示,横幅附「网络恢复后自动继续 · 取消」)。
+   * 老被控端缺省该字段,消费方按 null 处理(退化成只有错误、没有自动继续)。
+   */
+  networkRecoveryWait?: AgentInputNetworkRecoveryWait | null;
 }
 
 export type AgentInputMakerMessage =
@@ -656,7 +710,8 @@ export function sanitizeQueuedMessageForPersistence(
   item: AgentInputQueuedMessage,
 ): AgentInputQueuedMessage {
   const transientUsageResume = !item.autoResume
-    && item.autoResumeInfo?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON;
+    && (item.autoResumeInfo?.reason === USAGE_LIMIT_RESET_AUTO_RESUME_REASON
+      || item.autoResumeInfo?.reason === NETWORK_RECOVERY_AUTO_RESUME_REASON);
   let changed = transientUsageResume;
   let persistedContent = item.persistedContent;
   let agentReferences = item.agentReferences;
@@ -766,7 +821,7 @@ export function canEditQueuedMessage(
     && origin !== 'orca' && origin !== 'scheduler' && origin !== 'session'
     && !entry.sourcePlugin?.pluginId
     && !entry.text.startsWith(UI_ACTION_TRIGGER_PREFIX)
-    && !isAnsweredAsyncQuestionClientId(entry.clientId);
+    && !isHiddenPendingQueueClientId(entry.clientId);
 }
 
 export function updateQueuedMessageText(
@@ -1250,6 +1305,12 @@ export function deriveAutoTitleSeed(
   return described ? { text: described, isUserText: false } : null;
 }
 
+export function orcaDuplicateNotice(item: AgentInputQueuedMessage): string {
+  const queuedAt = new Date(item.hostAcceptedAtMs ?? NaN);
+  const timestamp = Number.isFinite(queuedAt.getTime()) ? ` Originally queued at ${queuedAt.toISOString()}.` : '';
+  return `[Possible duplicate.${timestamp} Prior delivery was not acknowledged.]`;
+}
+
 export function buildMakerUserMessage(
   queued: AgentInputQueuedMessage,
   sessionReferenceContexts: AgentInputSessionReferenceContext[] = [],
@@ -1328,9 +1389,13 @@ export function buildMakerUserMessage(
     });
   }
   const first = blocks[0];
-  return blocks.length === 1 && first?.type === 'text'
+  const message: AgentInputMakerMessage = blocks.length === 1 && first?.type === 'text'
     ? { type: 'user', content: first.text as string }
     : { type: 'user', content: blocks };
+  if (queued.origin?.kind === 'orca' && queued.orcaReportDelivery?.steerUnconfirmed) {
+    return appendNoteToMakerUserMessage(message, orcaDuplicateNotice(queued));
+  }
+  return message;
 }
 
 /**

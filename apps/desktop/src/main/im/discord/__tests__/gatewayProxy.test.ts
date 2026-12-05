@@ -5,6 +5,7 @@ import type { Duplex } from 'node:stream';
 import tls from 'node:tls';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer, type WebSocket } from 'ws';
+import type { DiscordHistoryMessage } from '@cindy/im';
 
 import {
   createLoopbackCertificate,
@@ -33,6 +34,9 @@ vi.mock('electron', async (importOriginal) => {
 vi.mock('../../../host-settings/managementAuthorization', () => ({ openManagementAuthorization: vi.fn() }));
 vi.mock('../../../host-settings/managementCalls', () => ({ registerCloudImCall: vi.fn() }));
 vi.mock('../../../localDb/client/current', () => ({ getDbClient: vi.fn() }));
+vi.mock('../../../accountScopeBridge', () => ({
+  imHostAccountScope: { capture: () => 'fixture-account', isCurrent: () => true },
+}));
 vi.mock('../../shared/personalChannelIpc', () => ({ clearPersonalChannelState: vi.fn() }));
 vi.mock('../../wechat/WechatIM', () => ({
   WechatIM: class { async setCompatibilityDisabled() {} },
@@ -51,6 +55,8 @@ vi.mock('../../ownerScopedStorage', async (importOriginal) => ({
     write: (key: string, value: string) => Boolean(secrets.set(key, value)),
     isAvailable: () => true,
   },
+  ownerScopedImSecretRevision: () => 'fixture-revision',
+  ownerScopedImUserDataPath: (...parts: string[]) => ['/tmp/cindy-discord-gateway-proxy-test', ...parts].join('/'),
 }));
 
 vi.mock('../../../logger', async (importOriginal) => ({
@@ -75,6 +81,7 @@ const proxyKeys = ['HTTPS_PROXY', 'https_proxy', 'HTTP_PROXY', 'http_proxy', 'AL
 describe('Desktop Discord Gateway proxy (loopback integration)', () => {
   const direct: string[] = [];
   const connects: string[] = [];
+  const cdnPaths: string[] = [];
   const tunnels = new Set<Duplex>();
   const gateway = new WebSocketServer({ noServer: true });
   let active: WebSocket | undefined;
@@ -114,6 +121,16 @@ describe('Desktop Discord Gateway proxy (loopback integration)', () => {
   beforeAll(async () => {
     certificate = await createLoopbackCertificate(fixtureHosts);
     target = createTlsServer(certificate, (request, response) => {
+      if (request.url === '/cdn/redirect') {
+        cdnPaths.push(request.url);
+        response.writeHead(302, { location: `https://${initialHost}:${targetPort}/cdn/file.txt` }).end();
+        return;
+      }
+      if (request.url === '/cdn/file.txt') {
+        cdnPaths.push(request.url);
+        response.writeHead(200, { 'content-type': 'text/plain' }).end('fixture attachment');
+        return;
+      }
       if (request.url !== '/api/v10/gateway/bot' || request.headers.authorization !== 'Bot ' + token) {
         response.writeHead(404).end();
         return;
@@ -153,7 +170,7 @@ describe('Desktop Discord Gateway proxy (loopback integration)', () => {
     vi.unstubAllEnvs();
     vi.restoreAllMocks();
     secrets.clear();
-    logLines.length = direct.length = connects.length = resumes = 0;
+    logLines.length = direct.length = connects.length = cdnPaths.length = resumes = 0;
     active = undefined;
   });
 
@@ -228,6 +245,51 @@ describe('Desktop Discord Gateway proxy (loopback integration)', () => {
     } finally {
       unsubscribe();
       await im.dispose();
+    }
+  });
+
+  // Production entry: the desktop personal Discord assembly's historical
+  // attachment downloader. Minimal failure input: a Discord CDN 302. The
+  // guarded fetch must reject it before the target is requested (unit tier).
+  it('desktop Discord history attachments reject CDN redirects without a proxy', async () => {
+    for (const key of proxyKeys) vi.stubEnv(key, undefined);
+    resolveProxy.mockResolvedValue('DIRECT');
+    const dial = tls.connect;
+    vi.spyOn(tls, 'connect').mockImplementation((...args: unknown[]) => {
+      const options = args[0] as tls.ConnectionOptions;
+      const hostname = options?.servername;
+      if (!hostname || !fixtureHosts.includes(hostname)) throw new Error('Unexpected TLS route in Discord fixture');
+      if (!options.socket) direct.push(hostname);
+      args[0] = {
+        ...options, ca: certificate.cert,
+        ...(!options.socket && { host: '127.0.0.1', port: targetPort }),
+      };
+      return Reflect.apply(dial, tls, args);
+    });
+    secrets.set('discord-bot-token', token);
+    secrets.set('discord-bot-lifecycle-announcement', 'false');
+    const history: DiscordHistoryMessage = {
+      id: 'history-attachment',
+      channelId: '222222222222222222',
+      author: { id: '333333333333333333', name: 'Fixture user', bot: false },
+      text: '', timestamp: Date.now(), contentUnavailable: false,
+      attachments: [{
+        id: 'attachment-1', name: 'proof.txt', size: 16, contentType: 'text/plain',
+        url: `https://${restHost}:${targetPort}/cdn/redirect`,
+      }],
+    };
+    const captureTools = vi.spyOn(discordIm, 'captureTools').mockReturnValue({
+      assertCurrent: () => undefined,
+    } as never);
+    try {
+      await discordIm.init();
+      const result = await discordIm.downloadHistoryAttachments('g/111111111111111111/222222222222222222', history);
+      expect(result.attachments).toEqual([]);
+      expect(result.unsupported).toEqual([{ type: 'download', label: 'proof.txt' }]);
+      expect(cdnPaths).toEqual(['/cdn/redirect']);
+    } finally {
+      captureTools.mockRestore();
+      await discordIm.dispose();
     }
   });
 });

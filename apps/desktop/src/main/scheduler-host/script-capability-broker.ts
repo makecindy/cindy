@@ -234,7 +234,7 @@ const SCRIPT_METHOD_CATALOG: ReadonlyArray<{
   { method: 'jira.add_comment', capability: 'jira.comment', params: '{issue_key, body_text | body_adf}', description: '向 Jira issue 添加评论;body_text 纯文本与 body_adf(ADF 文档对象,支持 @mention)恰好二选一' },
   { method: 'feishu.recent_chats', capability: 'feishu.read', params: '{count?≤50}', description: '按活跃时间倒序列最近飞书会话' },
   { method: 'feishu.recent_messages', capability: 'feishu.read', params: '{chat_id, count?≤50, start_time?}', description: '拉指定飞书会话最近消息(新→旧,start_time 增量)' },
-  { method: 'sessions.dispatch', capability: 'sessions.dispatch', params: '{message, title?, target_session_id?, idempotency_key?}', description: '创建或唤醒 Cindy 会话并投递消息' },
+  { method: 'sessions.dispatch', capability: 'sessions.dispatch', params: '{message, title?, target_session_id?, idempotency_key?, silent?}', description: '创建或唤醒 Cindy 会话并投递消息（silent=true 时本轮静默，正常完成不进收件箱待处理）' },
 ];
 
 /**
@@ -255,28 +255,33 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
 
   /** 新建任务的配置:模型留空时按新建任务口径实时解析,不写死型号。 */
   private async createDefaultsFor(schedule: Schedule) {
-    if (schedule.modelAgentDeviceId ?? schedule.agentDeviceId) {
+    const modelGroup = schedule.modelGroup?.trim() || undefined;
+    const hasRemoteFallback = Boolean(schedule.modelAgentDeviceId ?? schedule.agentDeviceId);
+    if (!modelGroup && hasRemoteFallback) {
       fail('PRECONDITION_FAILED', 'script execution does not support remote model sources; select a local model before switching modes');
     }
     const scheduleAgentKind = schedule.modelAgentKind ?? schedule.agentKind;
     // 插件引擎不用于脚本执行(保存时已拒绝)；旧数据走到这里也明确拒绝，不当成内置引擎。
-    if (scheduleAgentKind === 'acp') fail('PRECONDITION_FAILED', 'script execution does not support plugin engines');
-    const agentKind: AgentKind = scheduleAgentKind;
-    const explicitProviderId = schedule.providerId?.trim() || null;
-    const dynamicDefaultRoute = !schedule.model?.trim()
-      ? await this.deps.resolveDefaultModelRoute?.(agentKind, explicitProviderId) ?? null
+    if (!modelGroup && scheduleAgentKind === 'acp') fail('PRECONDITION_FAILED', 'script execution does not support plugin engines');
+    const fallbackAgentKind: AgentKind | null = scheduleAgentKind === 'acp' ? null : scheduleAgentKind;
+    const canUseSavedFallback = !hasRemoteFallback && fallbackAgentKind !== null;
+    const explicitProviderId = canUseSavedFallback ? (schedule.providerId?.trim() || null) : null;
+    const savedModel = canUseSavedFallback ? (schedule.model?.trim() || '') : '';
+    const dynamicDefaultRoute = !savedModel && canUseSavedFallback
+      ? await this.deps.resolveDefaultModelRoute?.(fallbackAgentKind, explicitProviderId) ?? null
       : null;
-    const model = schedule.model?.trim() || dynamicDefaultRoute?.model;
-    if (!model) fail('PRECONDITION_FAILED', `${agentKind} has no connected model source`);
+    const model = savedModel || dynamicDefaultRoute?.model || '';
+    if (!model && !modelGroup) fail('PRECONDITION_FAILED', `${scheduleAgentKind} has no connected model source`);
     return {
-      agentKind,
+      agentKind: fallbackAgentKind ?? 'codex',
       model,
       providerId: explicitProviderId ?? dynamicDefaultRoute?.providerId ?? null,
-      effort: schedule.effort as DispatchEffort | undefined,
-      fastMode: (schedule.fastMode ?? false),
+      effort: canUseSavedFallback ? (schedule.effort as DispatchEffort | undefined) : undefined,
+      fastMode: canUseSavedFallback ? (schedule.fastMode ?? false) : false,
       workingDir: schedule.workingDir ?? '',
       ...await projectForScheduledTask(schedule, this.deps.projectForNewTask),
       permissionMode: 'bypassPermissions' as const,
+      ...(modelGroup && schedule.primaryHostKey?.trim() ? { modelGroupLocalOnly: true as const } : {}),
     };
   }
 
@@ -501,6 +506,8 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           'effort',
           'fast_mode',
           'model',
+          'model_group',
+          'origin',
           'permission_mode',
           'provider_id',
           'use_worktree',
@@ -516,6 +523,11 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
         }
         const targetSessionId = schedule.targetSessionId ?? requestedTarget;
         const message = requireString(params, 'message');
+        const rawSilent = params.silent;
+        if (rawSilent !== undefined && typeof rawSilent !== 'boolean') {
+          fail('INVALID_ARGS', 'silent must be a boolean');
+        }
+        const silent = rawSilent === true;
         const deliveryKey = params.idempotency_key;
         if (deliveryKey !== undefined && (typeof deliveryKey !== 'string' || !deliveryKey.trim() || deliveryKey.length > 512 || !targetSessionId))
           fail('INVALID_ARGS', 'idempotency_key requires a target and 1–512 characters');
@@ -523,20 +535,47 @@ export class SchedulerScriptCapabilityBroker implements ScriptCapabilityBroker {
           ? `schedule-delivery:${createHash('sha256').update(JSON.stringify([schedule.id, targetSessionId, deliveryKey])).digest('hex')}` : undefined;
         // Bound owners are restored once at fire admission. A later archive must
         // not be undone by the same run. Unbound scripts first choose their target here.
+        let restoredFromArchive: { startedAtMs: number; priorArchivedAt: number | null } | undefined;
         if (targetSessionId && !schedule.targetSessionId) {
           const target = await this.runtime.getSessionRowSnapshotStrict(targetSessionId);
           // Use the dispatcher's Review policy before any lifecycle mutation.
           await assertReviewSessionExternalInputAllowed(targetSessionId, () => target?.source ?? null);
           if (target && !isManagedScheduledTarget(target)) {
+            if (silent && target.status === 'archived') {
+              restoredFromArchive = {
+                startedAtMs: Date.now(),
+                priorArchivedAt: target.archivedAt ?? null,
+              };
+            }
             await this.runtime.restoreArchivedSessionForSend(targetSessionId);
           }
         }
+        const modelGroup = !targetSessionId ? schedule.modelGroup?.trim() || undefined : undefined;
+        // 脚本轮次会在派发后立即收口且可一次派发多个会话，不附带 runId，避免把
+        // 独立会话的限额/断链恢复错绑到已结束的脚本 run 上。
+        const origin = {
+          kind: 'scheduler' as const,
+          scheduleId: schedule.id,
+          scheduleName: schedule.name,
+        };
         const result = await service.sendToSession({
           targetSessionId,
           deliveryClientId,
           message,
           title: typeof params.title === 'string' ? params.title : undefined,
           useWorktree: false,
+          origin,
+          ...(silent ? { silent: true } : {}),
+          ...(restoredFromArchive
+            ? {
+                quietArchiveOnSilentComplete: {
+                  startedAtMs: restoredFromArchive.startedAtMs,
+                  createdForSilentDispatch: false,
+                  priorArchivedAt: restoredFromArchive.priorArchivedAt,
+                },
+              }
+            : {}),
+          ...(modelGroup ? { modelGroup } : {}),
           // 投递到已有任务时沿用该任务自己的配置,只有新建任务才需要默认路由。
           ...(targetSessionId
             ? { [AUTO_REVIEW_DELEGATED_CONTINUATION]: true as const }
