@@ -255,7 +255,7 @@ it('delivers a queued image expiry through its own context before the accepted t
   transport.sendMessage = send;
   const credentials = { bindingEpoch, botToken: 'synthetic', ilinkBotId: 'bot', userId: 'owner',
     baseUrl: 'https://example.invalid', boundAt: now };
-  const im = new WechatIM(deps({ publishExpiry, getDbClient: () => db, createTransport: () => transport, now: () => now,
+  const im = new WechatIM(deps({ getDbClient: () => db, createTransport: () => transport, now: () => now,
     host: host({ secretRead: name => name === 'wechat_data_key_v1' ? key.toString('base64')
       : name === 'wechat_credentials_epoch' ? JSON.stringify(credentials) : null }) }));
   let finish!: () => void;
@@ -264,7 +264,7 @@ it('delivers a queued image expiry through its own context before the accepted t
     await args.beforeProviderStart();
     return { kind: 'accepted', terminal };
   });
-  im.attachTurnRuntime({ runner: { dispatchAgentTurn, stopActiveTurn: vi.fn() } } as never);
+  im.attachTurnRuntime({ publishExpiry, runner: { dispatchAgentTurn, stopActiveTurn: vi.fn() } } as never);
   try {
     await im.init();
     await vi.waitFor(() => expect(sql.prepare("SELECT status FROM wechat_inbox WHERE id='first'").pluck().get()).toBe('accepted_running'));
@@ -276,7 +276,7 @@ it('delivers a queued image expiry through its own context before the accepted t
     const receipt = send.mock.calls[0]![0];
     expect(publishExpiry).toHaveBeenCalledExactlyOnceWith([expect.objectContaining({
       id: receipt.clientId, sessionId: 'old-session', text: receipt.text, createdAt: now,
-    })], 1);
+    })]);
     await store.refreshPendingOutboxContext({ bindingEpoch, peerId: 'owner', contextToken: 'new-context', now });
     await vi.advanceTimersByTimeAsync(1_000);
     expect(send.mock.calls.map(([input]) => [input.contextToken, input.clientId])).toEqual([

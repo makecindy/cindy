@@ -134,6 +134,7 @@ interface PendingWechatInteraction {
 }
 
 interface TurnRuntime {
+  publishExpiry(rows: WechatExpiryHistoryRow[]): void;
   runner: ImTurnRunner;
   repo: ImSessionRepo;
   config: ImOrchestratorConfig;
@@ -147,7 +148,6 @@ interface TurnRuntime {
 export interface WechatIMDeps {
   host: IMHost;
   getDbClient(): DbClient;
-  publishExpiry(rows: WechatExpiryHistoryRow[], generation: number): Promise<void>;
   createTransport(args: {
     credentials: StoredWechatCredentials | null;
     onAuthorizationEvent?: (event: WechatAuthorizationEvent) => void;
@@ -241,7 +241,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
               bindingEpoch: binding.bindingEpoch, now: this.#now(),
               errorCode: 'COMPANION_DELETED', cancelPending: true,
             });
-            await this.#publishExpiryHistory(stopped?.history, generation);
+            this.#publishExpiryHistory(stopped?.history, generation);
             // Retaining task history must not retain cancelled inbox files.
             // Promoted attachments belong to that history and stay untouched.
             const released = await db.query<{ absPath: string }>(
@@ -347,7 +347,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
         now: this.#now(),
         errorCode: 'PROCESS_RESTARTED',
       });
-      await this.#publishExpiryHistory(stopped?.history, generation);
+      this.#publishExpiryHistory(stopped?.history, generation);
     }
     if (!this.#isCompatibilityRevisionAllowed(revision)) return;
     await this.#stopEpoch();
@@ -1612,10 +1612,10 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     await this.#flushCurrentOutbox(task.bindingEpoch);
   }
 
-  async #publishExpiryHistory(history: WechatExpiryHistoryRow[] | undefined, generation: number | null): Promise<void> {
+  #publishExpiryHistory(history: WechatExpiryHistoryRow[] | undefined, generation: number | null): void {
     if (!history?.length || generation === null || !this.#isGenerationCurrent(generation)) return;
     try {
-      await this.#deps.publishExpiry(history, generation);
+      this.#turnRuntime?.publishExpiry(history);
     } catch (error) {
       this.log.warn('WeChat expiry history notification failed', { code: machineErrorCode(error) });
     }
@@ -1638,7 +1638,7 @@ export class WechatIM extends BaseIM implements RichChannelIM {
           now,
           expiryNotice: imText('imBot.text.wechat.reply.queueExpired'),
         });
-        await this.#publishExpiryHistory(scan?.history, generation);
+        this.#publishExpiryHistory(scan?.history, generation);
         // A poll that inserted another message during the scan invalidated the deadline.
         this.#nextExpiryCheckAt = Math.min(this.#nextExpiryCheckAt, scan?.nextExpiryAt ?? Infinity);
       }
