@@ -25,7 +25,7 @@ import {
   type InputDeliveryProjection,
   REMOTE_AGENT_CHANNEL, REMOTE_AGENT_PLUGIN_ENGINE_KIND, SESSION_ACTIVITY_CHANNEL, SESSION_DELETE_STATUS_CHANNEL, TASK_ACTIVITY_SNAPSHOT,
   PLUGIN_COLLECTION, PLUGIN_ENGINES_CHANGED_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL,
-  DeviceLinkClient, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
+  DeviceLinkClient, DeviceLinkError, RoutedDeviceLinkClient, isProviderSharePeer, isScopedPeer, resolveRemoteInvokeTimeoutMs, SSH_ACCESS_ANNOUNCE_CHANNEL,
   type DeviceInfo, type DeviceLinkClientOptions, type DeviceLinkPeerRouteStateChanged, type DeviceView, type LinkAcceptPayload, type MachineStatus,
   REMOTE_RESOURCE_MANIFEST_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL,
   parseRemoteResourceManifestRequest, parseRemoteCollectionListRequest, parseRemoteResourceGetRequest, parseRemoteActionInvokeRequest,
@@ -817,14 +817,19 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     return assertOutbound;
   }
 
-  async function invokeSameAccountDevice(peer: string, channel: string, args: unknown[], forRemoteAgent: boolean, assertRequestCurrent?: () => void, noResultCache?: boolean) {
+  async function invokeSameAccountDevice(peer: string, channel: string, args: unknown[], forRemoteAgent: boolean, assertRequestCurrent?: () => void, noResultCache?: boolean, cancelBeforeWrite?: AbortSignal) {
     const assertOutbound = captureSameAccountDeviceAccess(peer, forRemoteAgent);
     const check = () => { assertOutbound(); assertRequestCurrent?.(); };
     check();
-    await openReceiptLink(peer);
+    if (cancelBeforeWrite) {
+      cancelBeforeWrite.throwIfAborted();
+      if (!client.isLinkReady(peer) || client.needsLinkRecovery(peer)) {
+        throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires an existing ready link');
+      }
+    } else await openReceiptLink(peer);
     check();
     const result = await client.invoke(peer, { channel, args }, resolveRemoteInvokeTimeoutMs(channel, args, 'desktop'),
-      { preSend: check, background: true, noResultCache });
+      { preSend: check, background: true, noResultCache, cancelBeforeWrite });
     // A poll can contain new requests for files, commands or MCP on this
     // computer. Recheck the same authority before the poller consumes them.
     if (forRemoteAgent && channel === REMOTE_AGENT_CHANNEL && (args[0] as { op?: unknown } | null)?.op === 'poll') check();
@@ -2287,8 +2292,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent);
     },
     captureRemoteAgentAccess: (peer: string) => captureSameAccountDeviceAccess(peer, true),
-    invokeRemoteAgent(peer: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void; noResultCache?: boolean }) {
-      return invokeSameAccountDevice(peer, channel, args, true, options?.beforeDispatch, options?.noResultCache);
+    invokeRemoteAgent(peer: string, channel: string, args: unknown[], options?: { beforeDispatch?: () => void; noResultCache?: boolean; cancelBeforeWrite?: AbortSignal }) {
+      return invokeSameAccountDevice(peer, channel, args, true, options?.beforeDispatch, options?.noResultCache, options?.cancelBeforeWrite);
     },
     async invokeOrcaWorkerBridge(peer: string, args: unknown[]) {
       const assertOwner = () => {

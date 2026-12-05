@@ -112,7 +112,25 @@ export function routeSessionPeers(target: DeviceLinkClient, links: AgentNetSessi
     target.closeLink?.(dst, 'transport-timeout');
   };
   target.onPeerSendProgress?.((peer) => tryRetireSupersededTarget(peer));
-  const invoke: Routed['invoke'] = (dst, payload, timeoutMs, options) => {
+  const invoke: Routed['invoke'] = async (dst, payload, timeoutMs, options) => {
+    if (options?.cancelBeforeWrite) {
+      options.cancelBeforeWrite.throwIfAborted();
+      // Agent-Net admission cannot cancel this signal. Never wait for a
+      // session, transfer the request to it, or bypass an already-owned route.
+      const ready = () => !outboundBySession(dst) && target.isLinkReady(dst) && !target.needsLinkRecovery(dst);
+      if (!ready()) throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry requires a ready Device Link route');
+      const generation = target.getPeerLinkGeneration(dst);
+      return target.invoke(dst, payload, timeoutMs, {
+        ...options,
+        canRerouteBeforeWrite: undefined,
+        beforeDispatch: () => {
+          options.beforeDispatch?.();
+          if (!ready() || target.getPeerLinkGeneration(dst) !== generation) {
+            throw new DeviceLinkError('LINK_NOT_OPEN', 'guarded retry route changed before admission');
+          }
+        },
+      });
+    }
     // Live display thumbnails require synchronous transport-layer send authorization
     // right before wire write (no async worker/native send queue or retransmission).
     // Always route them via Device Link (`target`), even when Agent-Net owns the control link.

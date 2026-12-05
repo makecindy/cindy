@@ -12,12 +12,13 @@ export default {
     'recovery-narrow': { about: 'History handoff model picker and description at 320px', viewport: { width: 320, height: 820 } },
     default: { about: 'Task using a shared model: fork from a user message or an assistant reply' },
     ssh: { about: 'SSH workspaces still hide the unsupported fork action' },
+    'task-read-aloud': { about: 'Read and stop a completed ordinary task reply' },
     companion: { about: 'Completed companion replies retain read-aloud and stop in the persistent message footer' },
     'companion-narrow': { about: 'Reply, read-aloud and more remain accessible below a long reply at 320 px', viewport: { width: 320, height: 520 } },
     'companion-thread': { about: '2026-10-29: native private reply in a 320px topic retains full width and accessible actions below', viewport: { width: 640, height: 520 } },
   },
   async check(page, ui) {
-    if (ui.case.startsWith('companion')) {
+    if (ui.case.startsWith('companion') || ui.case === 'task-read-aloud') {
       const read = page.getByRole('button', { name: await ui.t('bots.voiceMode.readAloud'), exact: true });
       assert.equal(await read.count(), 1);
       if (ui.case === 'companion-thread') {
@@ -38,7 +39,8 @@ export default {
         assert.ok(layout.unused < 10 && layout.inside && layout.below && layout.inViewport,
           'private topic uses its column with accessible message actions below the bubble');
       }
-      await page.locator('[data-bot-reply-bubble]').hover();
+      if (ui.case === 'task-read-aloud') await page.getByText('先收好桌面上的文件', { exact: false }).last().hover();
+      else await page.locator('[data-bot-reply-bubble]').hover();
       await read.click();
       const stop = page.getByRole('button', { name: await ui.t('bots.voiceMode.stopReadAloud'), exact: true });
       assert.equal(await stop.getAttribute('aria-pressed'), 'true');

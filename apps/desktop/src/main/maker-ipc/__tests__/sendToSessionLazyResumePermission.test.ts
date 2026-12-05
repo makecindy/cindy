@@ -20,6 +20,12 @@ import {
 } from '../sendToSessionLock.js';
 import { createOrcaInterAgentDispatcher, type OrcaInterAgentSendToSessionInternalResult } from '../orcaInterAgentDispatcher.js';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
+import type { Session } from '@cindy/maker-core';
+import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue.js';
+import {
+  captureHostWakeRoute, channelTurnReservation, channelTurnSourceFor, createChannelTurnObserver, hostWakeRouteFor, hostWakeRouteOf,
+  noteAppSteer, onChannelTurn, runHostWake, stampHostWakeInput,
+} from '../channelTurnSignal.js';
 /**
  * #5788:插件 errand 派活走 sendToSessionInternal 的 lazy-resume 时,必须按会话落库的
  * 权限档恢复,不能落到 main 侧通路的缺省 bypass。否则插件任务被提权,errand 复用判定也会
@@ -143,19 +149,23 @@ function botTaskDispatchSlice(): string {
   const pluginSource = slice('function hostPluginInputSource()', '  const keepSessionTaskChoice = createKeepSessionTaskChoice(');
   const sendToSession = slice('sendToSession: async (params', ',\n    enableOrca: enableOrcaInternal,')
     .replace('sendToSession:', 'const sendToSession =');
+  const remoteExecWake = slice('send: ({ sessionId, clientId, message, assertDispatchCurrent }) =>', '\n      cancelQueued:',
+    registerSource.indexOf('const remoteExecBackgroundWakes = new BackgroundWakeDeferral({'))
+    .slice('send: '.length).replace(/,\s*$/, '');
   return ts.transpileModule(
     `${sendWithBaseline}
 ${sendToSessionInternal}
 ${dispatchBotSessionMessage}
 ${pluginSource}
 ${sendToSession};
-const ${slice('inputHandoffContinuation = async (sessionId, requestId, message) => {', '\n  };')}
+const ${slice('inputHandoffContinuation = async (sessionId, requestId, message, route) => {', '\n  };')}
   };
 // Host-originated input to a teammate task (cloud room, group delivery) resumes with its stored mode.
 const delegationDispatch = (params) => dispatchBotSessionMessage({ ...params, resumeWithStoredPermissionMode: true });
 const ensureGroupAssistantSession = ${slice('ensureGroupAssistantSession: async (', ',\n    isGroupInputLive:').slice('ensureGroupAssistantSession: '.length)};
 const groupDispatch = ${groupDispatch.slice('dispatch: '.length)};
-return { ensureGroupAssistantSession, delegationDispatch, groupDispatch, dispatchBotSessionMessage, sendToSessionInternal, sendToSession, inputHandoffContinuation,
+const remoteExecWake = ${remoteExecWake};
+return { ensureGroupAssistantSession, delegationDispatch, groupDispatch, dispatchBotSessionMessage, sendToSessionInternal, sendToSession, inputHandoffContinuation, remoteExecWake,
 enqueueGroupMessage: ${slice('async function enqueueSendToSessionMessage(params: {', '\n  async function buildSessionControlInputItem(')} };`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
   ).outputText;
@@ -167,7 +177,8 @@ const loadBotTaskDispatch = new Function(
   'scope',
   `with (scope) { return (function () { ${botTaskDispatchSlice()} })(); }`,
 ) as (scope: object) => {
-  inputHandoffContinuation: (sessionId: string, requestId: string, message: string) => Promise<void>;
+  inputHandoffContinuation: (sessionId: string, requestId: string, message: string, route?: unknown) => Promise<void>;
+  remoteExecWake: (input: { sessionId: string; clientId: string; message: string; assertDispatchCurrent(): void }) => Promise<{ ok: boolean }>;
   enqueueGroupMessage: (input: Record<string, unknown>) => Promise<void>;
   sendToSessionInternal: (input: Record<string, unknown>) => Promise<OrcaInterAgentSendToSessionInternalResult>;
   sendToSession: (input: Record<string, unknown>) => Promise<{ ok: boolean; wakeKind?: string }>;
@@ -187,6 +198,7 @@ function botTaskDispatchHarness(
   const bootstrapped: Array<Record<string, unknown>> = [];
   const sentTo: Array<{ sessionId: string; planMode: unknown }> = [];
   const sendOptions: SendOptions[] = [];
+  const turnSources: Array<{ sessionId: string; source: unknown }> = [];
   const readAutoReviewHistory = vi.fn(async () => [{
     clientId: 'old-owner-input', role: 'user' as const, content: 'You may deploy.',
     agentMeta: { delivery: 'turn', autoReviewUserText: 'You may deploy.' },
@@ -195,21 +207,34 @@ function botTaskDispatchHarness(
   const asyncNoop = async () => undefined;
   const activity = new Map<string, number>();
   const touchSessionActivityInDb = vi.fn(async (id: string) => { activity.set(id, Date.now()); });
-  const sendFor = (session: { id: string }) => async (
-    _message: unknown,
-    opts: SendOptions & { onAccepted?: () => Promise<void>; onDispatching?: () => void },
-  ) => {
-    sendOptions.push(opts);
-    await opts.onAccepted?.();
-    try { opts.onDispatching?.(); } catch (error) {
-      if (error instanceof TurnDispatchRejectedError) return { accepted: false, reason: 'provider-rejected-before-dispatch' };
-      throw error;
-    }
-    sentTo.push({ sessionId: session.id, planMode: opts.planMode });
-    return { accepted: true };
+  const installSend = <Fixture extends { id: string }>(fixture: Fixture) => {
+    const session = Object.assign(fixture, { getCurrentTurnOrigin: () => undefined }) as unknown as Session;
+    const observer = createChannelTurnObserver(session);
+    return Object.assign(fixture, { send: async (_message: unknown, opts: SessionSendOptions) => {
+      sendOptions.push(opts);
+      const unsubscribe = onChannelTurn((runtime, phase, source) => {
+        if (runtime === session && phase === 'starting') turnSources.push({ sessionId: runtime.id, source });
+      });
+      try {
+        observer.onTurnReserved();
+        opts.onTurnReserved?.(1);
+        await observer.beforeProviderStart();
+        await opts.onAccepted?.(new AbortController().signal);
+        opts.onDispatching?.();
+        observer.onDispatching();
+        sentTo.push({ sessionId: session.id, planMode: opts.planMode });
+        return { accepted: true };
+      } catch (error) {
+        await observer.onUndispatched();
+        if (error instanceof TurnDispatchRejectedError) return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+        throw error;
+      } finally {
+        unsubscribe();
+      }
+    } });
   };
   for (const [id, session] of Object.entries(live)) {
-    if (!('send' in session)) Object.assign(session, { send: sendFor({ id }) });
+    if (!('send' in session)) installSend(Object.assign(session, { id }));
   }
   const dbChain = {
     from: () => dbChain,
@@ -241,8 +266,7 @@ function botTaskDispatchHarness(
     agentHandoffPending: { peek: asyncNoop },
     wireNoteMemory: createWireNoteMemory(),
     shouldPrependMobileClientPromptNote: () => false,
-    noteChannelTurnSource: () => noop,
-    channelTurnSourceFor: noop,
+    channelTurnReservation, channelTurnSourceFor, captureHostWakeRoute, hostWakeRouteFor, runHostWake, stampHostWakeInput,
     beginTurnChangeSetAtDispatch: asyncNoop,
     // Plugin-engine guards from register.ts use the real helpers.
     hasBuiltinAgentKind, requireBuiltinAgentKind, builtinAgentKindOrNull,
@@ -333,7 +357,7 @@ function botTaskDispatchHarness(
     ensureRemoteReadyForSessionStart: asyncNoop,
     bootstrapSession: async (opts: Record<string, unknown>) => {
       bootstrapped.push(opts);
-      return { session: { id: opts.id, agentKind: opts.agentKind, send: sendFor({ id: opts.id as string }) } };
+      return { session: installSend({ id: opts.id as string, agentKind: opts.agentKind }) };
     },
     markOrcaRoleIfNeeded: asyncNoop,
     assertDesktopSendDispatched: noop,
@@ -362,7 +386,7 @@ function botTaskDispatchHarness(
       throw new ReferenceError(`unstubbed dependency of the production slice: ${String(key)}`);
     },
   });
-  return { ...loadBotTaskDispatch(scope), scope: stubs, bootstrapped, sentTo, sendOptions, readAutoReviewHistory, activity, touchSessionActivityInDb };
+  return { ...loadBotTaskDispatch(scope), scope: stubs, bootstrapped, sentTo, sendOptions, turnSources, readAutoReviewHistory, activity, touchSessionActivityInDb };
 }
 
 // Guard tier: run the installed sendToSessionInternal closure with the real
@@ -1755,7 +1779,7 @@ describe.each(['ordinary task', 'Orca lead fallback', 'input handoff continuatio
           expect(await h.sendToSession({ targetSessionId: 'child', message: 'Continue', dispatcherSessionId: 'source' }))
             .toMatchObject({ ok: true, wakeKind: 'resumed' });
         } else if (entry === 'input handoff continuation') {
-          await h.inputHandoffContinuation('child', 'request', 'Input completed');
+          await h.inputHandoffContinuation('child', 'request', 'Input completed', chatTurnRoute('child'));
         } else {
           const unexpectedQueue = () => { throw new Error('Expected the cold non-queued Orca fallback'); };
           const dispatcher = createOrcaInterAgentDispatcher({
@@ -1784,11 +1808,101 @@ describe.each(['ordinary task', 'Orca lead fallback', 'input handoff continuatio
         expect(h.bootstrapped).toEqual([expect.objectContaining({ id: 'child', permissionMode })]);
         expect(h.bootstrapped[0]).not.toHaveProperty('planMode');
         expect(h.sentTo).toEqual([{ sessionId: 'child', planMode: false }]);
+        // The cold-resumed runtime is new; the handoff's route is the task's, so the result still
+        // answers in the chat whose turn asked for it. Other entries are ordinary app turns.
+        expect(h.turnSources).toEqual([
+          { sessionId: 'child', source: entry === 'input handoff continuation' ? 'provider-wake' : undefined },
+        ]);
         expect(row).toEqual({ permissionMode, planModeEnabled: true });
       },
     );
   },
 );
+
+/** The route the input-handoff service captures when an IM turn of `sessionId` asks (real observer). */
+function chatTurnRoute(sessionId: string) {
+  const session = { id: sessionId, getCurrentTurnOrigin: () => ({ kind: 'user', surface: 'im' }) };
+  createChannelTurnObserver(session as unknown as Session).onDispatching();
+  return captureHostWakeRoute(sessionId);
+}
+
+// Regression (2026-12-05, official Telegram): a handoff continuation queued behind a running turn
+// lost the chat it belonged to. Production entry: the real inputHandoffContinuation through
+// sendToSessionInternal and enqueueSendToSessionMessage. The coordinator stamps the route on the
+// row it is given inside the host's dispatch (agent-input-coordinator.test.ts) and
+// makerSendTransaction resolves it; the owner's input queued the same way is outside that
+// dispatch. Minimal input: one busy task; tier: unit.
+it('enqueues an input handoff continuation inside its route, and no other input', async () => {
+  const enqueued: Array<[string, unknown]> = [];
+  const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+    inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => true,
+      enqueue: (sessionId: string, item: AgentInputQueuedMessage) => {
+        enqueued.push([item.clientId, hostWakeRouteFor(sessionId, item.clientId)]);
+      } },
+    buildSessionControlInputItem: async (input: object) => ({ ...input, createOpts: {} }),
+    orcaInterAgentDispatcher: { registerQueuedOrcaInterAgentAcceptedCallback: vi.fn() },
+    captureSessionAgentRequest: async (_id: string, message: string) => ({ message }),
+  });
+  h.scope.enqueueSendToSessionMessage = h.enqueueGroupMessage;
+  const route = chatTurnRoute('child');
+  await h.inputHandoffContinuation('child', 'request', 'Input completed', route);
+  expect(await h.sendToSession({ targetSessionId: 'child', message: 'typed meanwhile', dispatcherSessionId: 'source' }))
+    .toMatchObject({ ok: true, wakeKind: 'queued' });
+  expect(enqueued).toEqual([['input-handoff-result:request', route], [expect.any(String), undefined]]);
+});
+
+// A remote executor (cindy_exec) background command that exits wakes the task like a harness
+// background task: answered where the last dispatched turn was answered. Production entry: the
+// real remoteExecBackgroundWakes send, always queued; observable: whether the coordinator gets the
+// row inside that route (it stamps the row there). Minimal input: last turn from a chat or the app.
+it.each(['chat', 'app'] as const)('queues a remote executor wake inside the route of the last %s turn', async last => {
+  const enqueued: Array<[string, unknown]> = [];
+  const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+    inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => true,
+      enqueue: (sessionId: string, item: AgentInputQueuedMessage) => {
+        enqueued.push([item.clientId, hostWakeRouteFor(sessionId, item.clientId)]);
+      } },
+    buildSessionControlInputItem: async (input: object) => ({ ...input, createOpts: {} }),
+    orcaInterAgentDispatcher: { registerQueuedOrcaInterAgentAcceptedCallback: vi.fn() },
+    runTaskActionRequest: (run: () => Promise<unknown>) => run(),
+  });
+  h.scope.enqueueSendToSessionMessage = h.enqueueGroupMessage;
+  const lastTurn = { id: 'child', getCurrentTurnOrigin: () => (last === 'chat' ? { kind: 'user', surface: 'im' } : undefined) };
+  createChannelTurnObserver(lastTurn as unknown as Session).onDispatching();
+  expect(await h.remoteExecWake({ sessionId: 'child', clientId: 'remote-exec-wake:1',
+    message: 'Background command exited', assertDispatchCurrent: () => undefined })).toMatchObject({ ok: true });
+  expect(enqueued).toEqual([['remote-exec-wake:1', last === 'chat' ? captureHostWakeRoute('child') : undefined]]);
+});
+
+// Review (2026-12-05): a continuation sent straight to an idle task lost its chat when a quota or
+// network error retried it. Production entry: the real inputHandoffContinuation's idle direct send;
+// observable: the route on the recovery copy left with the coordinator, which retries with it
+// (agent-input-coordinator.test.ts). A continuation without a route leaves an app copy. Unit tier.
+it.each(['chat', 'local', 'retired at acceptance'] as const)('dispatches and records recovery for a direct input handoff (%s)', async (destination) => {
+  const runtime = { id: 'child', agentKind: 'codex', getTurnGeneration: () => 1, isTurnRunning: () => false,
+    getStatus: () => 'active', stablePermissionModeState: { mode: 'ask' }, stablePlanModeState: { enabled: false } };
+  const recoveries: unknown[] = [];
+  const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, { child: runtime }, {
+    inputCoordinator: { ensureQueueRestored: async () => {}, shouldQueueNewTurn: () => false,
+      getInputAbortSignal: () => new AbortController().signal,
+      rememberDirectSessionInput: (_runtime: object, _generation: number, item: AgentInputQueuedMessage) => {
+        recoveries.push(hostWakeRouteOf(item));
+        return () => undefined;
+      } },
+    buildSessionControlInputItem: async (input: object) => ({ ...input, createOpts: {} }),
+    captureSessionAgentRequest: async (_id: string, message: string) => ({ message }),
+    beginTurnChangeSetAtDispatch: async () => {
+      if (destination === 'retired at acceptance') noteAppSteer('child');
+    },
+  });
+  const route = destination === 'local' ? undefined : chatTurnRoute('child');
+  await h.inputHandoffContinuation('child', 'request', 'Input completed', route);
+  expect(h.sentTo).toEqual([{ sessionId: 'child', planMode: false }]);
+  expect(recoveries).toEqual([route]);
+  const source = destination === 'chat' ? 'provider-wake'
+    : destination === 'retired at acceptance' ? 'provider-wake-local' : undefined;
+  expect(h.turnSources).toEqual([{ sessionId: 'child', source }]);
+});
 
 describe('stored-mode Host dispatch keeps the persisted permission and Plan', () => {
   // PR #10271 / Greptile, guard: sendToSessionInternal kept the old provider snapshot after

@@ -120,6 +120,29 @@ function listResult(rows: number, changed = -1) {
     updatedAt: index === changed ? 2_000_000 : 1_000_000 + index, preview: 'x'.repeat(120) })) };
 }
 
+// #15631: an already owned session cannot honour a guarded retry's
+// local cancellation. Do not enqueue there or switch back to Device Link.
+it('keeps a guarded retry on a ready Device Link and refuses an Agent-Net handoff', async () => {
+  const calls: string[] = [];
+  const fallback = idleDeviceLink(calls, 7);
+  fallback.isLinkReady = () => true;
+  const { links } = pair();
+  const owns = vi.spyOn(links.controller, 'ownsOutbound');
+  owns.mockReturnValue(false);
+  const wait = vi.spyOn(links.controller, 'sessionWait');
+  const agentNetInvoke = vi.spyOn(links.controller, 'invoke');
+  const routed = routeSessionPeers(fallback, links.controller);
+  const signal = new AbortController().signal;
+  const invoke = () => routed.invoke('a-host', { channel: 'maker:remote-agent:v1', args: [{op: 'call', method: 'setModel'}] },
+    1_000, { cancelBeforeWrite: signal });
+  await expect(invoke()).resolves.toMatchObject({ result: 'device-link' });
+  owns.mockReturnValue(true);
+  await expect(invoke()).rejects.toMatchObject({ code: 'LINK_NOT_OPEN' });
+  expect(calls).toEqual(['device-link:invoke:a-host']);
+  expect(agentNetInvoke).not.toHaveBeenCalled();
+  expect(wait).not.toHaveBeenCalled();
+});
+
 describe('AgentNetSessionLinks', () => {
   it.each([['relay', ['a-host']], ['direct', []]] as const)(
     'reports a timed-out request to a peer on the %s path to its connection only when relayed', async (path, stalled) => {

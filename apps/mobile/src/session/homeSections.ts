@@ -744,6 +744,7 @@ export function buildInboxHomeSections(
   nowMs: number,
   extraFollowingSessionKeys?: ReadonlySet<string>,
   projectAliases?: ProjectAliasesByDevice,
+  inboxCompletePreviewIds?: ReadonlySet<string>,
 ): HomeSection[] {
   const original = buildHomeSections(home, false, true, {
     groupDialogue: false, groupCindyMake: false, sortBy: 'priority', priorityContext,
@@ -778,6 +779,7 @@ export function buildInboxHomeSections(
           projectMuted: isSessionProjectNotificationsMuted(task, projectAliases),
         }, nowMs);
         if (!group) continue;
+        if (group === 'inbox' && inboxCompletePreviewIds?.has(task.id)) continue;
         const offlineIntent = getMobileOfflineInboxIntent(
           (task as RemoteSession).canonicalDeviceId ?? task.deviceLinkDeviceId,
           task.id,
