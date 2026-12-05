@@ -9,9 +9,12 @@ import { PluginAppFiles } from '../pluginFiles.js';
 import { createPluginAppTransport, PLUGIN_PAGE_TICKET } from '../pluginServer.js';
 import {
   createPageProgressRelay,
+  restorePluginPageSession,
   withPluginPageTicket,
   type PluginPageCall,
 } from '../pluginPageCall.js';
+import { createSessionOptionsReconciler, type SessionExecutionRow } from '../../maker-ipc/sessionOptionsReconciler.js';
+import type { MakerSessionCreateOpts } from '../../maker-ipc/sessionRequest.js';
 
 // Production SDK + virtual server, not a mock transport. Existing HTTP host tests cannot
 // protect the new main.js dispatch authority. Minimal failure: an app call without a
@@ -374,3 +377,167 @@ it.each([
     expect(result).toEqual(expected);
   },
 );
+
+// Regression (docs/dev-rules/acp-plugin-harness.md §2, §6): a cold plugin-page restore
+// starts from queued createOpts where plugin engines ('acp') were collapsed to 'claude-code'
+// and providerId was omitted. Reconciling via createSessionOptionsReconciler must restore the
+// persisted engine kind, providerId (including ~suffix and three-state null/undefined), and
+// execution fields before bootstrap, without regressing builtin engines or failing open.
+describe('restorePluginPageSession reconciliation', () => {
+  it.each([
+    {
+      label: 'plugin engine (acp) with account-suffixed providerId',
+      queuedAgentKind: 'claude-code' as const,
+      row: {
+        agentKind: 'acp',
+        model: 'gemini-4-neon',
+        providerId: 'acp-plugin:antigravity:agy~a1b2c3d4',
+        sdkSessionId: 'acp-native-1',
+        effort: 'high',
+        fastMode: false,
+        permissionMode: 'bypassPermissions',
+        planModeEnabled: false,
+        agentDeviceId: null,
+        remoteHostId: null,
+      } satisfies SessionExecutionRow,
+      expectedAgentKind: 'acp',
+      expectedProviderId: 'acp-plugin:antigravity:agy~a1b2c3d4',
+    },
+    {
+      label: 'builtin claude-code with explicit custom providerId',
+      queuedAgentKind: 'claude-code' as const,
+      row: {
+        agentKind: 'cc',
+        model: 'claude-sonnet-4-6',
+        providerId: 'custom-claude',
+        sdkSessionId: 'cc-native-1',
+        effort: 'medium',
+        fastMode: true,
+        permissionMode: 'ask',
+        planModeEnabled: true,
+        agentDeviceId: null,
+        remoteHostId: null,
+      } satisfies SessionExecutionRow,
+      expectedAgentKind: 'claude-code',
+      expectedProviderId: 'custom-claude',
+    },
+    {
+      label: 'builtin codex with explicit null providerId',
+      queuedAgentKind: 'codex' as const,
+      row: {
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: null,
+        sdkSessionId: 'codex-native-1',
+        effort: undefined,
+        fastMode: false,
+        permissionMode: 'bypassPermissions',
+        planModeEnabled: false,
+        agentDeviceId: null,
+        remoteHostId: null,
+      } satisfies SessionExecutionRow,
+      expectedAgentKind: 'codex',
+      expectedProviderId: null,
+    },
+    {
+      label: 'builtin pi with undefined providerId',
+      queuedAgentKind: 'pi' as const,
+      row: {
+        agentKind: 'pi',
+        model: 'pi-default',
+        providerId: undefined,
+        sdkSessionId: 'pi-native-1',
+        effort: undefined,
+        fastMode: false,
+        permissionMode: 'ask',
+        planModeEnabled: false,
+        agentDeviceId: null,
+        remoteHostId: null,
+      } satisfies SessionExecutionRow,
+      expectedAgentKind: 'pi',
+      expectedProviderId: undefined,
+    },
+  ])('reconciles queued options from DB before bootstrap for $label', async ({
+    queuedAgentKind,
+    row,
+    expectedAgentKind,
+    expectedProviderId,
+  }) => {
+    const reconcile = createSessionOptionsReconciler({
+      log: { warn: vi.fn() },
+      readSession: async () => row,
+    });
+    const bootstrapped: MakerSessionCreateOpts[] = [];
+    const restored = await restorePluginPageSession('s-page-1', {
+      getSession: () => undefined,
+      getMeta: async () => ({ workDir: '/tmp/workspace' }),
+      buildCreateOpts: async (_id, meta) => ({
+        agentKind: queuedAgentKind,
+        workingDir: meta.workDir,
+        model: 'stale-model',
+        resumeSessionId: 'stale-sdk-id',
+        permissionMode: 'ask' as const,
+      }),
+      reconcileCreateOpts: async (id, opts) => {
+        const co: MakerSessionCreateOpts = { ...opts };
+        await reconcile(id, co);
+        return co;
+      },
+      bootstrap: async (opts) => {
+        bootstrapped.push(opts);
+        return { id: opts.id, agentKind: opts.agentKind, providerId: opts.providerId };
+      },
+      assertCurrent: async () => {},
+    });
+
+    expect(bootstrapped).toHaveLength(1);
+    expect(bootstrapped[0]).toMatchObject({
+      id: 's-page-1',
+      agentKind: expectedAgentKind,
+      model: row.model,
+      resumeSessionId: row.sdkSessionId,
+      planMode: row.planModeEnabled,
+    });
+    expect(bootstrapped[0]!.providerId).toBe(expectedProviderId);
+    expect(restored).toEqual({
+      id: 's-page-1',
+      agentKind: expectedAgentKind,
+      providerId: expectedProviderId,
+    });
+  });
+
+  it('fails closed without bootstrapping when DB reconciliation throws or grant expires after reconcile', async () => {
+    const failingReconcile = createSessionOptionsReconciler({
+      log: { warn: vi.fn() },
+      readSession: async () => { throw new Error('db unavailable'); },
+    });
+    const bootstrap = vi.fn(async (opts: MakerSessionCreateOpts) => ({ id: opts.id! }));
+    await expect(restorePluginPageSession('s-fail', {
+      getSession: () => undefined,
+      getMeta: async () => ({ workDir: '/tmp/workspace' }),
+      buildCreateOpts: async (_id, meta) => ({ agentKind: 'claude-code' as const, workingDir: meta.workDir, model: 'stale-model' }),
+      reconcileCreateOpts: async (id, opts) => {
+        const co: MakerSessionCreateOpts = { ...opts };
+        await failingReconcile(id, co);
+        return co;
+      },
+      bootstrap,
+      assertCurrent: async () => {},
+    })).rejects.toThrow('db unavailable');
+    expect(bootstrap).not.toHaveBeenCalled();
+
+    let current = true;
+    await expect(restorePluginPageSession('s-stale', {
+      getSession: () => undefined,
+      getMeta: async () => ({ workDir: '/tmp/workspace' }),
+      buildCreateOpts: async (_id, meta) => ({ agentKind: 'claude-code' as const, workingDir: meta.workDir, model: 'stale-model' }),
+      reconcileCreateOpts: async (_id, opts) => {
+        current = false;
+        return { ...opts, agentKind: 'acp' as const, providerId: 'acp-plugin:antigravity:agy' };
+      },
+      bootstrap,
+      assertCurrent: async () => { if (!current) throw new Error('MCP_APP_CALL_NOT_AUTHORIZED'); },
+    })).rejects.toThrow('MCP_APP_CALL_NOT_AUTHORIZED');
+    expect(bootstrap).not.toHaveBeenCalled();
+  });
+});
