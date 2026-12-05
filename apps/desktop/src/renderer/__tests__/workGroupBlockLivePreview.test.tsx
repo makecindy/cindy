@@ -443,6 +443,30 @@ describe('WorkGroupBlock — running latest-three preview', () => {
   });
 
   // 测试价值
+  // - 生产入口与可观察结果：focusAnnotationPreviewForHost 跳过 openTail 常驻叙述中的预览，
+  //   外层摘要可以折叠；同一节点去掉常驻标记后仍按祖先链阻止折叠。
+  // - Bug／规则依据：#11952 round 57 review PRRT_kwDOTgdRUs7AF0_R。
+  // - 现有覆盖缺口：上一轮只覆盖后代预览必须阻止折叠，没有区分常驻 tail。
+  // - 最小失败输入：ancestor hosts 命中 outer + persistent narration=true -> 查询 outer。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('allows summary collapse for previews in persistent narration', () => {
+    const preview = document.body.appendChild(document.createElement('div'));
+    preview.dataset.previewAnnotationUnsaved = 'true';
+    preview.dataset.workGroupPreview = 'work:inner';
+    preview.dataset.previewAncestorHosts = JSON.stringify(['work:outer', 'work:inner']);
+    preview.dataset.previewPersistentNarration = 'true';
+    preview.tabIndex = -1;
+    try {
+      expect(focusAnnotationPreviewForHost('work:outer')).toBe(false);
+      delete preview.dataset.previewPersistentNarration;
+      expect(focusAnnotationPreviewForHost('work:outer')).toBe(true);
+      expect(document.activeElement).toBe(preview);
+    } finally {
+      preview.remove();
+    }
+  });
+
+  // 测试价值
   // - 生产入口与可观察结果：journal 分支的 WorkGroupBlock；正文预览不阻挡无关工具段，
   //   段内预览只阻挡该段收起，记录级预览仍阻挡记录标题收起。
   // - Bug／规则依据：#11952 round 49 review PRRT_kwDOTgdRUs7ABIW1 与 round 51 PRRT_kwDOTgdRUs7ACjUS。

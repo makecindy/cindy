@@ -153,6 +153,7 @@ export function AttachmentCollectionPreview({
                   {...item.image}
                   trackPresence={false}
                   onClose={close}
+                  leaveGuardRef={leaveGuardRef}
                   pendingSourceRef={pendingSourceRef}
                   onLeaveSettled={onLeaveSettled}
                 />

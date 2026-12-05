@@ -36,6 +36,7 @@ import { AttachmentCollectionPreview } from '@/components/chat/AttachmentCollect
 import {
   AttachmentCollectionContext,
   type AttachmentCollectionItem,
+  type PreviewLeaveGuard,
 } from '@/components/chat/AttachmentCollectionContext';
 import {
   ImageGalleryContext,
@@ -863,6 +864,67 @@ describe('ImageLightbox annotate mode', () => {
       );
     });
     await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull());
+    expect(lightboxImage().getAttribute('src')).toBe(NEXT_SRC);
+  });
+
+  // 测试价值
+  // - 生产入口与可观察结果：外部文件宿主的 leaveGuardRef 在集合 A→B 翻页后仍指向 B 的
+  //   当前守卫；带未保存笔迹调用它会弹出 B 的离开确认，而不是被初始页 cleanup 清空。
+  // - Bug／规则依据：#11952 round 57 review PRRT_kwDOTgdRUs7AF0_O。
+  // - 现有覆盖缺口：上一轮只验证宿主换源走当前集合守卫，未验证外部跨类型替换使用的 ref。
+  // - 最小失败输入：附件集合 A/B -> 翻到 B 并画一笔 -> 调用外部 leaveGuardRef。
+  // - tier：unit；复用现有 jsdom 文件，单独运行低于 5s。
+  it('publishes the active collection leave guard to the external host', async () => {
+    const leaveGuardRef: { current: PreviewLeaveGuard | null } = { current: null };
+    const items: AttachmentCollectionItem[] = [
+      {
+        id: 'a', name: 'a.png', source: SRC, kind: 'image', media: true,
+        image: { annotationEdit: { onSave: vi.fn(), onDraftChange: vi.fn() } },
+      },
+      {
+        id: 'b', name: 'b.png', source: NEXT_SRC, kind: 'image', media: true,
+        image: { annotationEdit: { onSave: vi.fn(), onDraftChange: vi.fn() } },
+      },
+    ];
+    render(
+      <ConfirmDialogProvider>
+        <AttachmentCollectionContext.Provider value={items}>
+          <ImageLightbox
+            src={SRC}
+            onClose={vi.fn()}
+            leaveGuardRef={leaveGuardRef}
+            annotationEdit={{ onSave: vi.fn(), onDraftChange: vi.fn() }}
+          />
+        </AttachmentCollectionContext.Provider>
+      </ConfirmDialogProvider>,
+    );
+    loadImage(lightboxImage());
+    expect(leaveGuardRef.current).toBeTruthy();
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: label('attachmentPreview.next') }));
+    });
+    await waitFor(() => expect(lightboxImage().getAttribute('src')).toBe(NEXT_SRC));
+    loadImage(lightboxImage());
+    expect(leaveGuardRef.current).toBeTruthy();
+
+    openAnnotate();
+    drawStroke({ x: 10, y: 10 }, { x: 50, y: 50 });
+    const leave = vi.fn();
+    let guardPromise: Promise<unknown> | undefined;
+    act(() => {
+      guardPromise = leaveGuardRef.current?.(leave);
+    });
+    const dialog = await screen.findByRole('alertdialog');
+    await act(async () => {
+      fireEvent.click(
+        within(dialog).getByRole('button', {
+          name: label('chat.media.annotateDiscardConfirmCancel'),
+        }),
+      );
+      await guardPromise;
+    });
+    expect(leave).not.toHaveBeenCalled();
     expect(lightboxImage().getAttribute('src')).toBe(NEXT_SRC);
   });
 

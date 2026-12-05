@@ -136,6 +136,7 @@ export function ChatImageView({
   // 'image' = 2D 预览图 lightbox; 'model' = `<model-viewer>` 3D lightbox。
   // 同一个 state 槽位避免两种 lightbox 同时出现 (且统一受 scroll-lock 影响)。
   const [lightboxOpen, setLightboxOpen] = useState<'image' | 'model' | null>(null);
+  const [imageRequestId, setImageRequestId] = useState(0);
   const previewTriggerRef = useRef<HTMLImageElement>(null);
   const longImageHintId = useId();
   const [imageSize, setImageSize] = useState<{ src: string; width: number; height: number } | null>(null);
@@ -261,6 +262,7 @@ export function ChatImageView({
             // 打 image lightbox 前,在被点的这张图上做个临时标记,让 lightbox
             // 精确定位到用户点的这张(而不是按 src 搜到的第一张)。model 路径
             // 不进 gallery,不标记。
+            setImageRequestId((id) => id + 1);
             setLightboxOpen(next);
           }}
           onContextMenu={(e) => {
@@ -354,6 +356,7 @@ export function ChatImageView({
           <ImageLightbox
             filename={filename}
             src={annotationSourceUrl}
+            requestId={imageRequestId}
             initialItemId={itemId}
             initialStrokes={annotationStrokes}
             annotationFallbackSrc={displaySrc}
@@ -365,6 +368,7 @@ export function ChatImageView({
           <ImageLightbox
             filename={filename}
             src={displaySrc}
+            requestId={imageRequestId}
             initialItemId={itemId}
             galleryOccurrence={galleryOccurrence}
             enableGallery

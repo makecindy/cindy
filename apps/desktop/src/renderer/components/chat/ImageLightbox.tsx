@@ -159,6 +159,7 @@ import {
 import {
   AttachmentCollectionContext,
   MessageStreamPreviewScope,
+  PersistentWorkGroupPreviewScope,
   PreviewHostScope,
   WorkGroupPreviewAncestors,
   WorkGroupPreviewScope,
@@ -654,7 +655,6 @@ export function ImageLightbox(props: ImageLightboxProps) {
   // An external preview host owns the same leave guard when it needs to settle
   // annotation changes before switching viewer kind.
   const contentLeaveGuardRef = props.leaveGuardRef ?? ownContentLeaveGuardRef;
-  const collectionLeaveGuardRef = useRef<PreviewLeaveGuard | null>(null);
   const liveCollection = useContext(AttachmentCollectionContext);
   const liveCollectionRef = useRef(liveCollection);
   liveCollectionRef.current = liveCollection;
@@ -687,7 +687,9 @@ export function ImageLightbox(props: ImageLightboxProps) {
         : readOnlyCollectionItem(item);
     });
   }, [openingCollection, liveCollection]);
-  const activeLeaveGuardRef = items && !browsesSession ? collectionLeaveGuardRef : contentLeaveGuardRef;
+  // One published guard serves both source retargets and external host
+  // replacements, including non-initial collection pages.
+  const activeLeaveGuardRef = contentLeaveGuardRef;
   const [sourceToken, setSourceToken] = useState(0);
   const onSourceChangeCancelledRef = useRef(props.onSourceChangeCancelled);
   onSourceChangeCancelledRef.current = props.onSourceChangeCancelled;
@@ -873,7 +875,7 @@ export function ImageLightbox(props: ImageLightboxProps) {
       source={activeSource.annotationFallbackSrc ?? activeSource.src}
       initialItemId={props.initialItemId}
       onClose={props.onClose}
-      leaveGuardRef={collectionLeaveGuardRef}
+      leaveGuardRef={contentLeaveGuardRef}
       pendingSourceRef={pendingSourceRef}
       onLeaveSettled={requestSettleAfterLeave}
       initial={(imageProps) => (
@@ -1312,6 +1314,7 @@ function ImageLightboxContent({
   const messageStreamTrimHost = useContext(MessageStreamPreviewScope);
   const workGroupPreviewId = useContext(WorkGroupPreviewScope);
   const workGroupAncestors = useContext(WorkGroupPreviewAncestors);
+  const persistentWorkGroupPreview = useContext(PersistentWorkGroupPreviewScope);
   const previewHostId = useContext(PreviewHostScope);
   const previewAncestorHosts = useMemo(
     () =>
@@ -2390,6 +2393,7 @@ function ImageLightboxContent({
       data-preview-ancestor-hosts={
         previewAncestorHosts.length ? JSON.stringify(previewAncestorHosts) : undefined
       }
+      data-preview-persistent-narration={persistentWorkGroupPreview ? 'true' : undefined}
       role="dialog"
       aria-modal={false}
       tabIndex={-1}

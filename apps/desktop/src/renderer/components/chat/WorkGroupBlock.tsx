@@ -81,7 +81,12 @@ import {
   ACTIVITY_ROW_RADIUS_CLASS,
 } from './activityRowChrome';
 import { AgentActionRow } from './AgentActionRow';
-import { PreviewHostScope, WorkGroupPreviewAncestors, WorkGroupPreviewScope } from './AttachmentCollectionContext';
+import {
+  PersistentWorkGroupPreviewScope,
+  PreviewHostScope,
+  WorkGroupPreviewAncestors,
+  WorkGroupPreviewScope,
+} from './AttachmentCollectionContext';
 import { focusAnnotationPreviewForHost } from './messageStreamAnnotationGuard';
 import { WorkStepSheen } from './ToolActivityRow';
 import { ThinkingCard, formatDuration } from './ThinkingCard';
@@ -1598,22 +1603,24 @@ function ActivityWorkGroupBlock({
           {tailChildren.length > 0 && (
             // The phase the turn is on (or stopped on) stays out of the fold, at the stream's own
             // indentation, so a phase change never remounts it inside a collapsing container.
-            <div className="mt-2 flex min-w-0 flex-col gap-2" data-work-fold-tail="">
-              {tailChildren.map((child) => (
-                <Fragment key={child.key}>
-                  <ExpandedWorkGroupChild
-                    pluginUi={pluginUi}
-                    child={child}
-                    compact={compact}
-                    onExpandSummary={isStreaming && !effectiveExpanded ? onToggle : undefined}
-                    expandRequestKey={
-                      child.key === phaseReveal?.key ? phaseReveal.requestKey : undefined
-                    }
-                    highlightClientId={highlightClientId}
-                  />
-                </Fragment>
-              ))}
-            </div>
+            <PersistentWorkGroupPreviewScope.Provider value={true}>
+              <div className="mt-2 flex min-w-0 flex-col gap-2" data-work-fold-tail="">
+                {tailChildren.map((child) => (
+                  <Fragment key={child.key}>
+                    <ExpandedWorkGroupChild
+                      pluginUi={pluginUi}
+                      child={child}
+                      compact={compact}
+                      onExpandSummary={isStreaming && !effectiveExpanded ? onToggle : undefined}
+                      expandRequestKey={
+                        child.key === phaseReveal?.key ? phaseReveal.requestKey : undefined
+                      }
+                      highlightClientId={highlightClientId}
+                    />
+                  </Fragment>
+                ))}
+              </div>
+            </PersistentWorkGroupPreviewScope.Provider>
           )}
         </div>
       </div>
