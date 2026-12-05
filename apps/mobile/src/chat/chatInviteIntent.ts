@@ -35,6 +35,17 @@ function invitationLink(path: string): string | null {
   return parseChatInvitationShareId(path) ? path.trim() : null;
 }
 
+/** Stable clipboard identity: public addresses ignore native/HTTPS host spelling,
+ * and share references ignore which host delivered the same ID. */
+export function chatInviteDedupeKey(link: string): string {
+  const address = parseGroupPublicAddress(link);
+  if (address) return `public-group:${address}`;
+  const shareId = parseChatInvitationShareId(link);
+  if (shareId) return `chat-invite:${shareId}`;
+  const token = parseChatInvitationToken(link);
+  return token ? `chat-invite:${token}` : link;
+}
+
 function sameInvitation(left: string | undefined, right: string): boolean {
   if (left === right) return true;
   const shareId = parseChatInvitationShareId(left ?? '');
