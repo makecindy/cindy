@@ -1645,3 +1645,235 @@ it('exposes sourceRoutesPayload and attaches merged source routes for Orca Worke
     act(() => { setMobileAuthOwner(null); });
   }
 });
+
+// 回归(unit)：手机端尚无宿主模型记忆时默认跟随 Lead 模型（内置 / 插件引擎 / 自定义智能路由），
+// 不会被 listAvailableAgents 拉回默认 lastAgent。
+it('follows leadModel (built-in, plugin engine, or custom model group) when host has no saved Worker selection', async () => {
+  const host = {
+    ...fakeMaker(),
+    listAvailableAgents: async () => ['codex', 'claude-code'],
+    getCapabilities: async (agent: string) => ({
+      availableModels: agent === 'claude-code'
+        ? [{ id: 'claude-opus-5-5', efforts: ['high'], defaultEffort: 'high', supportsFastMode: false }]
+        : [{ id: 'xai/grok-4.7', efforts: ['high'], defaultEffort: 'high', supportsFastMode: false }],
+    }),
+    orca: {
+      ...oldComputer(),
+      getWorkerRoles: async () => ({
+        roles: [{ role: 'reviewer' }],
+        defaults: {
+          agent: 'codex',
+          permission: 'bypassPermissions',
+          agents: {
+            codex: { model: 'xai/grok-4.7', effort: 'high', fast: false, providerId: null },
+            'claude-code': { model: 'claude-opus-4-7', effort: 'high', fast: false, providerId: null },
+            pi: { model: 'pi-model', effort: 'high', fast: false, providerId: null },
+          },
+        },
+      }),
+    },
+  } as unknown as MobileMakerTransport;
+
+  let leadModel: Parameters<typeof useOrcaWorkerForm>[0]['leadModel'] = {
+    agent: 'claude-code',
+    model: 'claude-opus-5-5',
+    effort: 'high',
+    fast: false,
+    providerId: 'anthropic',
+  };
+  function LeadDefaultProbe() {
+    latest = useOrcaWorkerForm({
+      maker: host,
+      prefsScope: 'acct-lead',
+      taskHostDeviceId: 'task-pc',
+      active: true,
+      setSheetOpen: () => undefined,
+      modelGroupSelectable: true,
+      leadModel,
+    });
+    return null;
+  }
+
+  await act(async () => { root.render(<LeadDefaultProbe />); });
+  await act(async () => { latest!.reset(); await flush(); });
+  expect(latest!.form.agent).toBe('claude-code');
+  expect(latest!.form.model).toMatchObject({ id: 'claude-opus-5-5', providerId: 'anthropic' });
+
+  // Plugin engine Lead
+  leadModel = { agent: 'acp', model: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy', effort: 'high' };
+  await act(async () => { root.render(<LeadDefaultProbe />); });
+  await act(async () => { latest!.reset(); await flush(); });
+  expect(latest!.form.agent).toBe('acp');
+  expect(latest!.form.model).toMatchObject({ id: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy', effort: 'high' });
+
+  // Custom smart route Lead
+  leadModel = {
+    agent: 'claude-code',
+    model: 'claude-opus-5-5',
+    providerId: 'anthropic',
+    modelGroup: { id: 'route-aesthetic', name: '顶级审美', isSourceRoute: false },
+  };
+  await act(async () => { root.render(<LeadDefaultProbe />); });
+  await act(async () => { latest!.reset(); await flush(); });
+  expect(latest!.form.model).toBeNull();
+  expect(latest!.form.modelGroup).toEqual({ id: 'route-aesthetic', name: '顶级审美' });
+});
+
+// 回归(unit)：手机端提交插件引擎（含合并来源路由 onAttach 不清空 acp）与自定义智能路由后，
+// 写回宿主机角色与上次选择记忆并在重开时恢复，不污染旧版 lastAgent/agents 槽。
+it('remembers plugin engine (with merged source route) and custom model group on host and restores on reopen', async () => {
+  const { setMobileAuthOwner } = await import('@/auth/authOwnerGeneration');
+  const { resetHostModelGroupsCacheForTests } = await import('@/session/hostModelGroups');
+  let hostState: {
+    roles: Array<{ role: string; pluginEngine?: unknown; model?: unknown; modelGroup?: string }>;
+    defaults: {
+      agent: 'codex' | 'claude-code' | 'pi';
+      permission: 'auto' | 'bypassPermissions';
+      agents: Record<'codex' | 'claude-code' | 'pi', { model: string; effort: string; fast: boolean; providerId: null }>;
+      pluginEngine?: unknown;
+      model?: unknown;
+      modelGroup?: string;
+    };
+  } = {
+    roles: [{ role: 'reviewer' }],
+    defaults: {
+      agent: 'codex',
+      permission: 'bypassPermissions',
+      agents: {
+        codex: { model: 'gpt-5.5', effort: 'high', fast: false, providerId: null },
+        'claude-code': { model: 'claude-opus-4-7', effort: 'high', fast: false, providerId: null },
+        pi: { model: 'pi-model', effort: 'high', fast: false, providerId: null },
+      },
+    },
+  };
+  const applyWorkerRoles = vi.fn(async (mutation: Record<string, unknown>) => {
+    if (mutation.kind === 'remember' && typeof mutation.role === 'string') {
+      const choice = mutation.choice as Record<string, unknown> | undefined;
+      hostState = {
+        roles: [
+          {
+            role: mutation.role,
+            ...(mutation.pluginEngine ? { pluginEngine: mutation.pluginEngine } : {}),
+            ...(mutation.model ? { model: mutation.model } : {}),
+            ...(typeof mutation.modelGroup === 'string' ? { modelGroup: mutation.modelGroup } : {}),
+          },
+          ...hostState.roles.filter((item) => item.role !== mutation.role),
+        ],
+        defaults: {
+          ...hostState.defaults,
+          pluginEngine: choice?.pluginEngine ?? undefined,
+          model: choice?.route ?? undefined,
+          modelGroup: typeof choice?.modelGroup === 'string' ? choice.modelGroup : undefined,
+        },
+      };
+    }
+    return { ok: true };
+  });
+  const maker = {
+    ...fakeMaker(),
+    orca: {
+      ...oldComputer(),
+      getWorkerRoles: async () => hostState,
+      applyWorkerRoles,
+    },
+    listPluginEngines: async () => [{
+      key: 'agy:agy',
+      providerId: 'acp-plugin:agy:agy',
+      ghostId: 'agy',
+      harnessId: 'agy',
+      name: 'Antigravity',
+      availability: { state: 'available' },
+      models: [{ id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' }],
+      permissionModes: [{ id: 'auto' }, { id: 'bypassPermissions' }],
+      defaultPermissionMode: 'auto',
+    }],
+    listModelGroups: vi.fn(async () => ({
+      routes: [{ id: 'route-aesthetic', name: '顶级审美', strategy: 'priority', candidates: [] }],
+      sourceRoutes: [{ id: 'merged-agy', name: 'Antigravity', sources: [{ providerId: 'acp-plugin:agy:agy' }] }],
+      expandedRoutes: [{
+        id: 'src:merged-agy:gemini-4-neon',
+        name: 'Gemini 4 Neon',
+        parent: { id: 'merged-agy', name: 'Antigravity' },
+        candidates: [{ agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-neon' }],
+      }],
+    })),
+  } as unknown as MobileMakerTransport;
+
+  setMobileAuthOwner('orca-full-route-memory-owner');
+  resetHostModelGroupsCacheForTests();
+  try {
+    function RouteMemoryProbe() {
+      latest = useOrcaWorkerForm({
+        maker,
+        prefsScope: 'acct-route',
+        taskHostDeviceId: 'task-pc',
+        active: true,
+        setSheetOpen: () => undefined,
+        modelGroupSelectable: true,
+        leadModel: { agent: 'claude-code', model: 'claude-opus-5-5', providerId: 'anthropic' },
+      });
+      return null;
+    }
+    await act(async () => { root.render(<RouteMemoryProbe />); await flush(); });
+    await act(async () => { latest!.reset(); await flush(); });
+    await act(async () => { latest!.modelPicker.openPicker(); await flush(); });
+
+    // 1. Pick plugin engine + attach merged source route -> acp must remain intact and valid.
+    act(() => {
+      latest!.modelPicker.pluginEngines!.onSelect({
+        providerId: 'acp-plugin:agy:agy',
+        modelId: 'gemini-4-neon',
+        effort: 'high',
+      });
+      latest!.modelPicker.modelGroups!.onAttach!('src:merged-agy:gemini-4-neon');
+    });
+    expect(latest!.form.agent).toBe('acp');
+    expect(latest!.form.model).toMatchObject({ id: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy', effort: 'high' });
+    expect(latest!.form.modelGroup).toEqual({ id: 'src:merged-agy:gemini-4-neon', name: 'Gemini 4 Neon' });
+    expect(latest!.valid).toBe(true);
+
+    await act(async () => { latest!.remember(latest!.submission); await flush(); });
+    const expectedPlugin = {
+      providerId: 'acp-plugin:agy:agy',
+      model: 'gemini-4-neon',
+      effort: 'high',
+      agentDeviceId: null,
+      modelGroup: 'src:merged-agy:gemini-4-neon',
+    };
+    expect(applyWorkerRoles).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: 'remember',
+      role: 'reviewer',
+      pluginEngine: expectedPlugin,
+      choice: { agent: 'codex', route: null, pluginEngine: expectedPlugin, modelGroup: null },
+    }));
+
+    // Reopen immediately -> restores remembered plugin engine + merged source route (does not revert to Lead),
+    // and omits agentDeviceId on hosts without supportsOrcaWorkerAgentDevice so submission stays valid.
+    await act(async () => { latest!.reset(); await flush(); });
+    expect(latest!.form.agent).toBe('acp');
+    expect(latest!.form.agentDeviceId).toBeUndefined();
+    expect(latest!.form.model).toMatchObject({ id: 'gemini-4-neon', providerId: 'acp-plugin:agy:agy', effort: 'high' });
+    expect(latest!.form.modelGroup?.id).toBe('src:merged-agy:gemini-4-neon');
+    expect(latest!.valid).toBe(true);
+
+    // 2. Pick custom smart route -> remembers modelGroup and restores on reopen.
+    await act(async () => { latest!.modelPicker.openPicker(); await flush(); });
+    act(() => { latest!.modelPicker.modelGroups!.onSelect('route-aesthetic'); });
+    expect(latest!.form.model).toBeNull();
+    expect(latest!.form.modelGroup).toEqual({ id: 'route-aesthetic', name: '顶级审美' });
+    await act(async () => { latest!.remember(latest!.submission); await flush(); });
+    expect(applyWorkerRoles).toHaveBeenLastCalledWith(expect.objectContaining({
+      kind: 'remember',
+      role: 'reviewer',
+      modelGroup: 'route-aesthetic',
+      choice: { agent: 'claude-code', route: null, pluginEngine: null, modelGroup: 'route-aesthetic' },
+    }));
+
+    await act(async () => { latest!.reset(); await flush(); });
+    expect(latest!.form.model).toBeNull();
+    expect(latest!.form.modelGroup?.id).toBe('route-aesthetic');
+  } finally {
+    resetHostModelGroupsCacheForTests();
+    act(() => { setMobileAuthOwner(null); });
+  }
+});

@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
   deviceCatalogues: new Map<string, Array<Record<string, unknown>> | null>(),
   readRemoteCatalogues: vi.fn(),
   deviceCatalogueKeys: [] as string[],
+  localSettledCalls: [] as boolean[],
 }));
 
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
@@ -56,14 +57,20 @@ vi.mock('@/features/provider-share/useProviderShareAgentDevices', () => ({
 }));
 vi.mock('@/hooks/usePluginEngines', () => ({
   usePluginEngines: () => [],
+  usePluginEnginesSettled: (enabled = true) => {
+    mocks.localSettledCalls.push(enabled);
+    return enabled;
+  },
   useRemotePluginEngines: (deviceId: string | undefined) => ({
     engines: deviceId ? mocks.remoteHostEngines : [],
+    settled: !!deviceId,
     refresh: vi.fn(),
   }),
   useDevicesPluginEngines: (keys: readonly string[]) => {
     mocks.deviceCatalogueKeys = [...keys];
     return {
       catalogues: mocks.deviceCatalogues,
+      settled: new Map(keys.map((key) => [key, mocks.deviceCatalogues.get(key) !== null && mocks.deviceCatalogues.get(key) !== undefined] as const)),
       read: mocks.readRemoteCatalogues,
     };
   },
@@ -82,6 +89,7 @@ describe('usePickerPluginEngines', () => {
     mocks.remoteHostEngines = [];
     mocks.deviceCatalogues = new Map();
     mocks.deviceCatalogueKeys = [];
+    mocks.localSettledCalls = [];
     mocks.readRemoteCatalogues.mockReset();
   });
 
@@ -103,6 +111,7 @@ describe('usePickerPluginEngines', () => {
     expect(mocks.shareCalls).toEqual([{ keep: [], host: undefined }]);
     expect(mocks.locationCalls).toEqual([{ host: undefined, self: 'self-mac' }]);
     expect(mocks.deviceCatalogueKeys).toEqual([]);
+    expect(mocks.localSettledCalls).toEqual([false]);
     expect(mocks.readRemoteCatalogues).not.toHaveBeenCalled();
   });
 
