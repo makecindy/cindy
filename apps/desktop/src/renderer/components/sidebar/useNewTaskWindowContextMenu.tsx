@@ -13,9 +13,9 @@ import { linkMenuPosition } from '@/components/chat/linkInteraction';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuFixedAnchor,
   DropdownMenuItem,
   DropdownMenuShortcut,
-  DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
 import { getSidebarNewWindowShortcutKey } from '@/lib/sidebarNewWindowActivation';
@@ -65,20 +65,7 @@ export function useNewTaskWindowContextMenu(onOpenInNewWindow: () => void): {
         if (!open) setMenuPos(null);
       }}
     >
-      <DropdownMenuTrigger asChild>
-        <span
-          aria-hidden
-          data-fixed-menu-anchor=""
-          style={{
-            position: 'fixed',
-            left: menuPos?.x ?? 0,
-            top: menuPos?.y ?? 0,
-            width: 0,
-            height: 0,
-            pointerEvents: 'none',
-          }}
-        />
-      </DropdownMenuTrigger>
+      <DropdownMenuFixedAnchor x={menuPos?.x ?? 0} y={menuPos?.y ?? 0} />
       <DropdownMenuContent
         align="start"
         sideOffset={2}

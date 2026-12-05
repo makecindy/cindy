@@ -23,6 +23,8 @@ export interface StatusBarStyleInput {
   stageTheme: ThemeMode;
   /** True for any route rendered inside the login brand stage (`(auth)` or `add-account`). */
   inAuthGroup: boolean;
+  /** Optional status bar icon style configured for an active enterprise custom splash screen. */
+  customSplashStatusBarStyle?: ResolvedStatusBarStyle | null;
 }
 
 /**
@@ -46,11 +48,15 @@ export function resolveStatusBarStyle({
   showNativeBridge,
   stageTheme,
   inAuthGroup,
+  customSplashStatusBarStyle = null,
 }: StatusBarStyleInput): ResolvedStatusBarStyle {
   // While Android's solid red native splash bridge covers the viewport, keep
   // white status bar icons regardless of light/dark preference.
   if (platform === 'android' && splashActive && showNativeBridge) {
     return 'light';
+  }
+  if (splashActive && customSplashStatusBarStyle) {
+    return customSplashStatusBarStyle;
   }
   const effectiveTheme = splashActive || inAuthGroup ? stageTheme : mode;
   return effectiveTheme === 'dark' ? 'light' : 'dark';

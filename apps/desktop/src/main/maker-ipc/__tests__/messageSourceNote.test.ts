@@ -303,4 +303,19 @@ describe('delivery-path wiring (source contract)', () => {
     expect(snapshot[HOST_ONLY_AGENT_PREFIX]).toBeUndefined();
     expect(JSON.stringify(snapshot)).not.toMatch(/Group source|group-1|lane-1/);
   });
+
+  // Unit: preset-silent sends must include [静默轮次] on wire for both cross-session and Orca/plain inputs.
+  it('appends [静默轮次] note when silentTurn is true even without a message-source sender', () => {
+    const withSource = buildWireMessageSourceNote(
+      { origin: { kind: 'session', senderSessionId: 'parent-1', senderSessionTitle: 'Parent' } },
+      { silentTurn: true, sendToSession: { agentKind: 'claude-code', supportsRemote: false } },
+    );
+    expect(withSource).toContain('[消息来源]');
+    expect(withSource).toContain('[静默轮次]');
+    expect(withSource).toContain('notify_current_turn');
+
+    const orcaOnly = buildWireMessageSourceNote({}, { silentTurn: true });
+    expect(orcaOnly).toContain('[静默轮次]');
+    expect(orcaOnly).toContain('notify_current_turn');
+  });
 });

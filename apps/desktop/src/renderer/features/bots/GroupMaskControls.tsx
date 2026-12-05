@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { ChevronRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
@@ -80,14 +80,31 @@ function MaskIndicator({ mask, onTakeOver }: { mask: GroupMaskPresentation; onTa
   </Popover>;
 }
 
-export function GroupMaskMessageAvatar({ messageId, attribution: supplied }: { messageId: string; attribution?: { self: GroupMaskIdentity; companion: GroupMaskIdentity } }) {
+export function GroupMaskMessageAvatar({
+  messageId,
+  attribution: supplied,
+  onMouseDown,
+  onClick,
+  onContextMenu,
+  onKeyDown,
+  ariaHasPopup,
+}: {
+  messageId: string;
+  attribution?: { self: GroupMaskIdentity; companion: GroupMaskIdentity };
+  onMouseDown?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  onClick?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  onContextMenu?: (event: ReactMouseEvent<HTMLButtonElement>) => void;
+  onKeyDown?: (event: ReactKeyboardEvent<HTMLButtonElement>) => void;
+  ariaHasPopup?: 'menu';
+}) {
   const mask = useGroupMask();
   const { t } = useTranslation();
   const attribution = supplied ?? mask?.attributions[messageId];
   if (!attribution) return null;
   const label = t(key('attribution'), { name: attribution.companion.name, owner: attribution.self.name });
-  return <Tip text={label}><button type="button" aria-label={label}
-    className="rounded-full outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]">
+  return <Tip text={label}><button type="button" aria-label={label} aria-haspopup={ariaHasPopup}
+    onMouseDown={onMouseDown} onClick={onClick} onContextMenu={onContextMenu} onKeyDown={onKeyDown}
+    className={onClick ? 'cursor-pointer rounded-full outline-none transition-opacity duration-[var(--motion-fast)] hover:opacity-85 focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]' : 'rounded-full outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]'}>
     <GroupMaskAvatar {...attribution} />
   </button></Tip>;
 }

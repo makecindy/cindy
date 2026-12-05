@@ -3,6 +3,7 @@ import type { DeviceLinkContextValue } from '@/device-link/DeviceLinkContext';
 import type { MobileHomePresentation } from './mobileHome';
 
 export interface HomeProjectMachineIdentity {
+  deviceId: string;
   displayLabel: string;
   disconnected: boolean;
   hideLabel: boolean;
@@ -29,6 +30,7 @@ export function buildHomeProjectMachineIdentities(
     if (!project.deviceId) continue;
     const name = deviceName(project);
     identities.set(project.key, {
+      deviceId: project.deviceId,
       displayLabel: deviceDisplayName(project.deviceId, name, devices),
       // A remounted list paints cached projects before its device roster arrives.
       // Missing/stale roster rows and failed list reads are not connection evidence.

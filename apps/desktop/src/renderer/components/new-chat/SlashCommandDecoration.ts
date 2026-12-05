@@ -23,6 +23,7 @@ const META_KEY = 'slashCommandDecoration';
 
 export type SlashCommandRosterItem = Pick<UnifiedCommand, 'name' | 'description'> & {
   runtimeCommandName?: string;
+  buddyLabel?: string;
 };
 export type SlashCommandRoster = ReadonlyArray<SlashCommandRosterItem>;
 
@@ -134,7 +135,13 @@ function buildDecorations(doc: PMNode, commands: SlashCommandRoster): Decoration
   const decorations: Decoration[] = [];
   for (const match of matches) {
     const token = doc.textBetween(match.from, match.to);
-    const prefixLength = slashCommandRuntimePrefixLength(token, match.command);
+    const { command } = match;
+    // Keep the full invocation in the document for drafts, editing, and sending.
+    const buddyPrefixLength =
+      command.buddyLabel && token.toLowerCase().endsWith(command.name.toLowerCase())
+        ? token.length - command.name.length + command.name.indexOf(':')
+        : 0;
+    const prefixLength = buddyPrefixLength || slashCommandRuntimePrefixLength(token, command);
     if (prefixLength > 0) {
       decorations.push(
         Decoration.inline(match.from + 1, match.from + 1 + prefixLength, {
@@ -142,7 +149,21 @@ function buildDecorations(doc: PMNode, commands: SlashCommandRoster): Decoration
         }),
       );
     }
-    decorations.push(Decoration.inline(match.from, match.to, slashPillAttrs(match.command)));
+    if (buddyPrefixLength && command.buddyLabel) {
+      const skillName = command.name.slice(command.name.indexOf(':') + 1);
+      const labelPrefix = command.buddyLabel.slice(0, -skillName.length);
+      if (labelPrefix) {
+        decorations.push(
+          Decoration.widget(match.from + 1 + buddyPrefixLength, (view) => {
+            const label = view.dom.ownerDocument.createElement('span');
+            label.className = 'slash-cmd-pill slash-cmd-buddy-label';
+            label.textContent = labelPrefix;
+            return label;
+          }, { side: -1, ignoreSelection: true, key: labelPrefix }),
+        );
+      }
+    }
+    decorations.push(Decoration.inline(match.from, match.to, slashPillAttrs(command)));
   }
   return DecorationSet.create(doc, decorations);
 }

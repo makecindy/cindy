@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { CloudBotAuthorization } from '../CloudBotAuthorization';
 import { createTrialCloudSettingsClient } from '../trialClient';
 vi.mock('react-i18next', async (original) => ({
@@ -26,6 +26,60 @@ beforeEach(() => {
 });
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 afterEach(cleanup);
+
+// 云授权票据完全在进程内产生：把 run 的结果挡在闸门后，由用例自己放行。
+// 断言不再依赖 Testing Library 的查询窗口有多长——高负载 runner 上一次调度停顿
+// 就能让任何墙钟窗口误报（#14272 Codex 复评）。
+//
+// 测试价值：
+// - 生产入口与可观察结果：真实渲染 CloudBotAuthorization，走真实的 useCloudAuthorization
+//   与 trial 客户端；可观察结果是「云授权完成」按钮出现在官方机器人卡上。
+// - 规则依据：#14272（主干 CI 偶发红）与 Codex 复评（改写后的测试不得再靠墙钟窗口）。
+// - 覆盖缺口：改写前这条用例靠 Testing Library 的 1s 查询窗口判定「票据没出现」，
+//   高负载 runner 上会把调度停顿误报成行为错误。
+// - 最小失败输入：闸门不放行（mutation）→ 断言在 20 轮内失败；放行即转绿。
+// - tier：unit（jsdom）；实测该文件 21 项通过，测试耗时 4.4s（含一条真实 2s 结算等待）。
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((yes) => {
+    resolve = yes;
+  });
+  return { promise, resolve };
+}
+
+/** 把客户端的 run 结果挡在闸门后；返回放行闸门的方法。 */
+function gateRunOperations(
+  client: ReturnType<typeof createTrialCloudSettingsClient>,
+): { manage: MockInstance<typeof client.manage>; release: () => void } {
+  const original = client.manage.bind(client);
+  const gate = deferred<void>();
+  const manage = vi.spyOn(client, 'manage').mockImplementation(async (command) => {
+    if (command.operation !== 'run') return original(command);
+    const value = await original(command);
+    await gate.promise;
+    return value;
+  });
+  return { manage, release: () => gate.resolve() };
+}
+
+/**
+ * 推进 React 与异步链直到断言成立：每轮一个宏任务边界，轮次是上限而不是墙钟，
+ * 因此高负载 runner 上的调度停顿只会让用例多走几轮，不会误报失败。
+ */
+async function flushUntil(assertion: () => void, rounds = 20): Promise<void> {
+  for (let round = 0; ; round += 1) {
+    try {
+      assertion();
+      return;
+    } catch (error) {
+      if (round >= rounds - 1) throw error;
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+    }
+  }
+}
+
 describe('cloud IM authorization', () => {
   it.each(['Slack', 'Telegram', 'X'])(
     'connects and cancels %s with cloud tickets and no local API',
@@ -40,17 +94,22 @@ describe('cloud IM authorization', () => {
           },
         ),
       });
-      const client = createTrialCloudSettingsClient(),
-        manage = vi.spyOn(client, 'manage');
+      const client = createTrialCloudSettingsClient();
+      const { manage, release } = gateRunOperations(client);
       const props = { client, online: true, active: true, name: 'Cloud', trial: true };
       const view = render(<CloudBotAuthorization deviceId="cloud-test-device" {...props} />);
       const toggle = await screen.findByRole('switch', { name: label });
       fireEvent.click(toggle);
-      const complete = await screen.findByRole('button', {
-        name: 'cloudSettings.authTrialComplete',
+      await act(async () => {
+        release();
       });
-      fireEvent.click(complete);
-      await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+      await flushUntil(() =>
+        expect(
+          screen.getByRole('button', { name: 'cloudSettings.authTrialComplete' }),
+        ).toBeTruthy(),
+      );
+      fireEvent.click(screen.getByRole('button', { name: 'cloudSettings.authTrialComplete' }));
+      await flushUntil(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
       expect(manage.mock.calls.filter(([c]) => c.operation === 'run')).toHaveLength(1);
       expect(manage.mock.calls[0][0]).toMatchObject({ section: 'bots' });
       view.rerender(<CloudBotAuthorization deviceId="cloud-test-device" {...props} online={false} />);
@@ -136,7 +195,7 @@ it.each([
 // No cloud-only switch may skip the native flow, and no local controller may run.
 it('uses native WeChat authorization and a single unbind confirmation', async () => {
   const client = createTrialCloudSettingsClient();
-  const manage = vi.spyOn(client, 'manage');
+  const { manage, release } = gateRunOperations(client);
   render(<CloudBotAuthorization deviceId="cloud-test-device" client={client} online active name="Cloud" trial />);
   fireEvent.click(await screen.findByText('settings.wechatBot.title'));
   expect(screen.queryByRole('switch', { name: 'settings.wechatBot.title' })).toBeNull();
@@ -148,12 +207,19 @@ it('uses native WeChat authorization and a single unbind confirmation', async ()
   await waitFor(() => expect(confirms.confirm).toHaveBeenCalledTimes(1));
   expect(manage.mock.calls.some(([c]) => c.operation === 'run')).toBe(false);
   fireEvent.click(authorize);
-  await screen.findByText('settings.wechatBot.waiting.heading');
-  fireEvent.click(await screen.findByRole('button', { name: 'cloudSettings.authTrialComplete' }));
-  const unbind = await screen.findByRole('button', { name: 'settings.wechatBot.actions.unbind' });
+  await act(async () => {
+    release();
+  });
+  await flushUntil(() =>
+    expect(screen.getByText('settings.wechatBot.waiting.heading')).toBeTruthy(),
+  );
+  fireEvent.click(screen.getByRole('button', { name: 'cloudSettings.authTrialComplete' }));
+  await flushUntil(() =>
+    expect(screen.getByRole('button', { name: 'settings.wechatBot.actions.unbind' })).toBeTruthy(),
+  );
   expect(confirms.confirm).toHaveBeenCalledTimes(2);
-  fireEvent.click(unbind);
-  await waitFor(() =>
+  fireEvent.click(screen.getByRole('button', { name: 'settings.wechatBot.actions.unbind' }));
+  await flushUntil(() =>
     expect(manage.mock.calls.filter(([c]) => c.operation === 'run')).toHaveLength(2),
   );
   expect(confirms.confirm).toHaveBeenCalledTimes(3);

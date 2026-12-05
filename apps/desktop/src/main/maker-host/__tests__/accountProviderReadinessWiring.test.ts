@@ -138,6 +138,16 @@ describe('account provider readiness wiring', () => {
     expect(routeGate).toBeGreaterThan(bootstrapSession);
     expect(routeResolution).toBeGreaterThan(routeGate);
 
+    const prepareSession = makerIpcSource.indexOf('prepareSession: async (o) =>');
+    const prepareGate = makerIpcSource.indexOf(
+      'await options.waitForAccountProviderModelsReady()',
+      prepareSession,
+    );
+    const prepareCreate = makerIpcSource.indexOf('await createUserSession(', prepareSession);
+    expect(prepareSession).toBeGreaterThanOrEqual(0);
+    expect(prepareGate).toBeGreaterThan(prepareSession);
+    expect(prepareCreate).toBeGreaterThan(prepareGate);
+
     const prepareStartOptions = makerHostSource.indexOf('prepareStartOptions: async');
     const hostGate = makerHostSource.indexOf(
       'await ensureCurrentAccountProviderReadiness()',

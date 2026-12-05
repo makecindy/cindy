@@ -16,6 +16,7 @@ import { connectionArtworkFields, type ConnectionArtwork } from '@cindy/model-pr
 import type { ProviderPickerModel } from '@cindy/device-link';
 import { createLogger } from '../logger.js';
 import { mediaErrorForLog } from '../cindy-media/mediaRequestLog.js';
+import { subscriptionProviderContainerName } from '../../shared/subscriptionProviderName.js';
 
 import {
   buildRegistry,
@@ -449,7 +450,21 @@ export function createProviderService(deps: ProviderServiceDeps): ProviderServic
                     ),
                   ],
             },
-    ).map(provider => deps.projectProvider?.(provider) ?? provider).concat(autoSourceIdentities);
+    ).map((provider) => {
+      const projected = deps.projectProvider?.(provider) ?? provider;
+      // A multi-account subscription pool whose name is still an auto-generated single-account
+      // label ("OpenAI · first@example.com") projects as the clean brand ("OpenAI").
+      if (
+        !projected.customName
+        && !projected.subscriptionPoolAlias
+        && (projected.subscriptionAccountKeys?.length ?? 0) >= 2
+        && (projected.subscriptionAccountPool || projected.subscriptionPool)
+      ) {
+        const cleaned = subscriptionProviderContainerName(projected);
+        if (cleaned && cleaned !== projected.name) return { ...projected, name: cleaned };
+      }
+      return projected;
+    }).concat(autoSourceIdentities);
   }
 
   return {

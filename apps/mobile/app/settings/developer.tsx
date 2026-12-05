@@ -18,7 +18,7 @@ import {
 } from '@/config/devServerEnvironment';
 import { useDevServerEnvironment } from '@/config/useDevServerEnvironment';
 import { diagnosticUploadConfigured, uploadMobileDiagnostics } from '@/debug/mobileDiagnosticUpload';
-import { clearDiagnostics, diagnosticsEnabled, exportDiagnostics, hydrateDiagnostics, setDiagnosticsEnabled } from '@/debug/localDiagnostics';
+import { clearDiagnostics, diagnosticsEnabled, exportDiagnostics, hydrateDiagnostics, setDiagnosticsEnabled, subscribeDiagnosticsRecording } from '@/debug/localDiagnostics';
 import { SimpleStackHeader, simpleScrollInsetProps, simpleScrollScreenSafeAreaEdges } from '@/platform/chrome';
 import { ActionInfoRow, InfoRow, SettingsGroup, SettingsSwitchRow } from '@/session/SettingsGroupRows';
 import { buildMobileDebugRows, type MobileSettingsRow } from '@/settings/mobileSettings';
@@ -51,14 +51,19 @@ export default function DeveloperSettingsScreen() {
   const localLogsLock = useRef(false);
   useEffect(() => {
     let mounted = true;
+    const syncRecording = () => {
+      if (mounted) setLocalLogsEnabled(diagnosticsEnabled());
+    };
+    const unsubscribe = subscribeDiagnosticsRecording(syncRecording);
     void hydrateDiagnostics().then(() => {
       if (mounted) {
-        setLocalLogsEnabled(diagnosticsEnabled());
+        syncRecording();
         setLocalLogsReady(true);
       }
     });
     return () => {
       mounted = false;
+      unsubscribe();
     };
   }, []);
   // 上传日志沿用隐私政策同意事实;store 是本机唯一真相,订阅以免设置页改动后本页陈旧。

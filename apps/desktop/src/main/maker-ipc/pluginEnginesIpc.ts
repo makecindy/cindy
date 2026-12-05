@@ -233,6 +233,12 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
     ...(disabledModels.length > 0 ? { disabledModels } : {}),
     ...(settings.modelEfforts ? { modelEfforts: settings.modelEfforts } : {}),
     ...(harness.accounts ? { accounts: { methods: harness.accounts.methods.map((method) => ({ ...method })) } } : {}),
+    ...(harness.hostModelRouting ? {
+      hostModelRouting: {
+        protocols: [...harness.hostModelRouting.protocols],
+        ...(harness.hostModelRouting.providers ? { providers: [...harness.hostModelRouting.providers] } : {}),
+      },
+    } : {}),
   };
 }
 
@@ -244,11 +250,18 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
 function separateProviderViews(harness: PluginHarness): PluginEngineView[] {
   if (!harness.accounts?.methods.length || !accountProvidersAccess) return [];
   const baseName = defaultProviderNameOf(harness);
-  return accountProvidersAccess.list(harness.key).map(({ suffix, identity }, index) => ({
-    ...toView(harness, `${harness.key}~${suffix}`, identity ? `${baseName} · ${identity}` : `${baseName} ${index + 2}`),
-    accountProviderOf: harness.key,
-    remoteUse: { supported: false, enabled: false, shareSupported: false },
-  }));
+  return accountProvidersAccess.list(harness.key).map(({ suffix, identity }, index) => {
+    const { hostModelRouting: _omitHostModelRouting, ...view } = toView(
+      harness,
+      `${harness.key}~${suffix}`,
+      identity ? `${baseName} · ${identity}` : `${baseName} ${index + 2}`,
+    );
+    return {
+      ...view,
+      accountProviderOf: harness.key,
+      remoteUse: { supported: false, enabled: false, shareSupported: false },
+    };
+  });
 }
 
 export function listPluginEngineViews(): PluginEngineView[] {

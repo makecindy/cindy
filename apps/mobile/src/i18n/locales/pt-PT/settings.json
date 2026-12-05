@@ -595,7 +595,12 @@
     "sourceShort_local": "Pasta local",
     "sourceHint_local": "Introduza um nome para criar uma pasta ou escolha uma existente.",
     "chooseExistingFolder": "Escolher pasta existente",
-    "changeMainDirectory": "Alterar"
+    "changeMainDirectory": "Alterar",
+    "muteNotifications": "Silenciar notificações",
+    "unmuteNotifications": "Permitir notificações",
+    "muteNotificationsHint": "As tarefas deste projeto ficam silenciosas por predefinição: conclusões normais não enviam notificações, não mostram ponto de não lido nem entram em Pendentes. Erros e confirmações continuam a alertar normalmente.",
+    "muteFailed": "Não foi possível atualizar a definição de notificações do projeto. Tente novamente.",
+    "mutedBadge": "Silenciado"
   },
   "navigation": {
     "unavailable": "Não foi possível abrir as definições do computador de destino. Verifique se está online e permite controlo remoto; atualize o Cindy se tiver uma versão antiga."
@@ -637,6 +642,12 @@
     "configureRealtimeFallback": "Configurar voz em tempo real de reserva",
     "restoreDefaults": "Repor definições de voz predefinidas",
     "sharedSectionTitle": "Reconhecimento partilhado",
-    "sharedSectionHint": "Dicionário pessoal e filtro vocal aplicam-se tanto a chamadas como ao ditado."
+    "sharedSectionHint": "Dicionário pessoal e filtro vocal aplicam-se tanto a chamadas como ao ditado.",
+    "realtimeTierStandard": "Predefinido (Padrão)",
+    "realtimeTierPro": "Alta qualidade (Pro)",
+    "realtimeTierCustom": "Personalizado",
+    "realtimeTierCustomHint": "Escolha um modelo de voz em tempo real da Cindy AI ou BYOK compatível",
+    "realtimeTierOptionWithPrice": "{{model}} · cerca de {{price}} / min",
+    "realtimeCustomModelTitle": "Modelo de voz em tempo real personalizado"
   }
 }
