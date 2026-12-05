@@ -1297,6 +1297,12 @@
       "settings": "Steuerung",
       "sound": "Ton",
       "showConnectionInfo": "Verbindungsinfos im Bild anzeigen",
+      "connectionRoute": "Routenwahl",
+      "routeAuto": "Auto",
+      "routeDirect": "Direkt",
+      "routeRelay": "Relay",
+      "connectionRouteHint": "Auto richtet sich nach dem Netzwerk. Bei stockender direkter Verbindung über Regionen hinweg zu Relay wechseln.",
+      "connectionRouteRelayUnavailable": "In diesem Netzwerk ist kein Relay konfiguriert. Es wird auf eine direkte Verbindung zurückgegriffen.",
       "fullscreen": "Vollbild",
       "exitFullscreen": "Vollbild beenden",
       "fps": "Bildrate",
@@ -1897,7 +1903,7 @@
       "deviceOnline": "Online",
       "deviceBusy": "Beschäftigt",
       "deviceSeen": "Zuletzt online: {{time}}",
-      "devicesRemoteSettings": "Einstellungen für Fernsteuerung",
+      "devicesManage": "Geräte verwalten",
       "gateTitle": "Anmelden, um zu sehen, was übrig ist",
       "gateBody": "Melde dich bei Cindy an oder wähle „Anmeldung überspringen“. Dann zeigt dieses Panel dein Abonnementkontingent und die heutige Nutzung an.",
       "settings": "Verwalten",
@@ -3305,17 +3311,21 @@
         "localHint": "Ohne Anmeldung sind die Cindy-Kontodienste nicht verfügbar. Verbinde einen Echtzeit-ASR-Dienst mit separaten Zugangsdaten für die Spracheingabe.",
         "ariaLabel": "Quelle des Sprachdienstes",
         "options": {
-          "cindy": "Offizieller Cindy-Dienst",
-          "byok": "Benutzerdefinierter Sprachdienst"
+          "cindy": "Cindy-Standard",
+          "byok": "Benutzerdefiniert"
         },
         "optionDescriptions": {
           "cindy": "Verwendet deine Cindy-Anmeldung, keine Schlüssel einzurichten",
-          "byok": "Verwendet einen ASR-fähigen Dienst mit eigenen Sprachdienst-Zugangsdaten"
+          "byok": "Cindy-AI-Modell oder eigenen Echtzeit-ASR-Dienst wählen",
+          "cindyWithModel": "Aktuell {{model}} · Keine Schlüssel erforderlich"
         },
         "asr": {
           "label": "Erkennungsmodell",
           "hint": "ASR-Modell zur Umwandlung von Sprache in Text.",
-          "ariaLabel": "Spracherkennungsmodell"
+          "ariaLabel": "Spracherkennungsmodell",
+          "byokGroup": "Eigene Dienste (BYOK)",
+          "cindyModel": "{{model}} · Cindy AI Gateway",
+          "cindyModelWithPrice": "{{model}} · Ca. {{price}} / Min."
         },
         "connectionTest": {
           "action": "Verbindung testen",
@@ -3390,7 +3400,8 @@
           "codexRealtimeUnsupported": "Die Codex-Anmeldung kann nicht für die Echtzeit-Spracherkennung verwendet werden. Wähle einen unterstützten ASR-Dienst."
         },
         "manageProviders": "Modellanbieter öffnen",
-        "reset": "Auf Standard zurücksetzen"
+        "reset": "Auf Standard zurücksetzen",
+        "activeDefaultHint": "Aktuell verwendet: {{model}} · Cindy aktualisiert das Standard-Erkennungsmodell automatisch, ohne Schlüsselkonfiguration."
       },
       "historyToggle": {
         "show": "Letzten Verlauf anzeigen",
@@ -6657,6 +6668,11 @@
           "action": "Aktualisieren",
           "updating": "Wird aktualisiert…",
           "installing": "Download abgeschlossen, Installation läuft…",
+          "autoUpdated": "Automatisch auf v{{version}} aktualisiert",
+          "permissionNotice": {
+            "title": "Computerautomatisierung braucht erneut Berechtigungen",
+            "body": "cua-driver wurde automatisch auf v{{version}} aktualisiert. Damit die Computerautomatisierung weiterläuft, musst du die Berechtigungen in macOS erneut erteilen. Klicke, um die Einstellungen zu öffnen."
+          },
           "toast": {
             "success": "cua-driver auf die neueste Version aktualisiert",
             "failed": "cua-driver konnte nicht aktualisiert werden. Bitte versuche es später erneut."
@@ -9327,6 +9343,10 @@
       "yielded": {
         "shortcut": "Standardtaste wich deiner bestehenden Belegung „{{name}}“. Zum Zuweisen klicken.",
         "voice": "Standardtaste wich deinem Spracheingabe-Kürzel. Zum Zuweisen klicken."
+      },
+      "openCompanion": {
+        "label": "Chat mit dem Freund öffnen",
+        "description": "Öffnet den Hauptchat dieses Freundes und setzt den Cursor ins Nachrichtenfeld."
       },
       "quickSwitchRange": {
         "label": "Schnellwechsel zu sichtbaren Aufgaben 1–9",
@@ -13565,7 +13585,10 @@
         "label": "Freund erwähnen",
         "allBots": "Alle Freunde",
         "groupBuddyTag": "Gruppenfreund",
-        "allBotsHint": "Nur Freunde"
+        "allBotsHint": "Nur Freunde",
+        "memberAction": "@ {{name}}",
+        "openDirectChat": "Direktchat öffnen",
+        "copyName": "Namen kopieren"
       },
       "composer": {
         "label": "Gruppenchat-Nachricht",
@@ -16425,7 +16448,7 @@
         "free": "Für kurze Zeit kostenlos",
         "discount": "{{percent}} % sparen",
         "perMillion": "Standardpreise des Modells",
-        "fixedFx": "Geschätzt zum festen Kurs von 1 USD = 6,7 CNY",
+        "fixedFx": "Geschätzt zum Referenzwechselkurs",
         "subscriptionEstimate": "Geschätzter Wert, keine tatsächliche Rechnung",
         "discountedVsStandard": "Reduziert · {{percent}} % unter Standardpreis"
       },
@@ -17713,6 +17736,7 @@
       "failed": "Bild konnte nicht generiert werden – versuch es erneut"
     },
     "errorBanner": {
+      "companionModelRequired": "Wähle ein verfügbares Modell für diesen Chat oder richte das Modell deines Freundes unter Einstellungen → Modellanbieter → Intelligentes Routing auf seinem Hauptcomputer ein. Versuche dann die ursprüngliche Nachricht erneut.",
       "codexHelperUnavailable": "cindy_helper ist für diese Aufgabe aktiviert, aber nicht verfügbar. Das Aufgabenergebnis kann möglicherweise nicht übermittelt werden.",
       "codexHelperUnverified": "Es konnte nicht geprüft werden, ob cindy_helper für diese Aufgabe verfügbar ist. Das Aufgabenergebnis kann möglicherweise nicht übermittelt werden.",
       "requestFormatError": "Die App hat eine ungültige Anfrage gesendet. Daher konnte diese Antwort nicht abgeschlossen werden.",
@@ -22727,7 +22751,7 @@
       "upstreamResponseIdleTimeout": "Das Modell hat lange nicht mehr geantwortet. Daher wurde diese Runde unterbrochen, um endloses Warten zu vermeiden. Abgeschlossene Tool-Aufrufe bleiben erhalten — sende die nächste Nachricht, um fortzufahren.",
       "codexHistoryOversized": "Der Bildverlauf ist zu groß für eine automatische Fortsetzung. Sende „Fortsetzen“, damit Cindy die aktuelle Aufgabe wieder aufnimmt.",
       "codexHistoryOversizedRemote": "Der Verlauf dieser Aufgabe enthält zu große Bilder, sodass die Remote-Komprimierung nicht abgeschlossen werden kann. Öffne die Aufgabe auf dem Computer, auf dem Codex läuft, und sende erneut; Cindy lässt diese Bilder dort weg.",
-      "codexCompactionNotConverging": "Codex hat den Kontext wiederholt komprimiert, ohne ihn zu verkleinern. Daher wurde diese Runde gestoppt, um eine Schleife zu vermeiden. Die festen Anweisungen und Tool-Definitionen belegen diesen Platz und lassen sich durch Komprimierung nicht entfernen. Starte eine neue Aufgabe, um fortzufahren.",
+      "codexCompactionNotConverging": "Codex hat den Kontext wiederholt komprimiert, ohne die gemeldete Größe ausreichend zu verringern. Daher wurde diese Runde automatisch gestoppt, um eine Schleife zu vermeiden. Die Ursache wurde noch nicht ermittelt.",
       "codexCompactionNotConvergingModelSwitch": "Codex hat den Kontext wiederholt komprimiert, ohne ihn zu verkleinern. Daher wurde diese Runde gestoppt. Bei dieser Aufgabe wurde das Modell gewechselt, aber Codex verwendet weiterhin das vorherige Kontextlimit. Wechsle zum ursprünglichen Modell zurück oder starte eine neue Aufgabe.",
       "turnNoEventTimeout": "Diese Runde zeigte lange keine Aktivität (Modell, Tools und Hintergrundprozesse waren alle inaktiv). Daher wurde sie unterbrochen, um endloses Warten zu vermeiden. Sende die nächste Nachricht, um fortzufahren.",
       "toolUseLoopDetected": "Das Modell hat einen Tool-Aufruf zu oft wiederholt. Cindy hat diese Runde gestoppt, um eine Endlosschleife zu verhindern. Sende eine neue Nachricht, um fortzufahren.",
@@ -25759,6 +25783,7 @@
     "failed": "Das Konto konnte nicht gelesen oder aktualisiert werden. Prüfe die CLI-Anmeldung und die Netzwerkverbindung und versuche es erneut.",
     "unreachable": "Der Kontodienst ist nicht erreichbar, daher lässt sich die Anmeldung nicht bestätigen. Prüfe die Netzwerkverbindung und versuche es erneut.",
     "openDirectory": "Kontoordner öffnen",
+    "claudeSettingsDirectoryHint": "Benutzer-Hooks werden aus settings.json in diesem Verzeichnis gelesen. Cindy synchronisiert Hooks nicht automatisch zwischen Kontoverzeichnissen, einschließlich ~/.claude.",
     "openDirectoryFailed": "Der Kontoordner konnte nicht geöffnet werden. Er wurde möglicherweise verschoben oder gelöscht.",
     "loginAgain": "Erneut anmelden",
     "login": "Anmelden",
@@ -25924,8 +25949,8 @@
       "autoBalance": "Übernimmt Last, da andere Quellen knapp oder ausgelastet sind",
       "autoBalanceQuota": "Nach Kontingent und Auslastung bevorzugt gewählt (noch {{left}} % Kontingent)",
       "lessBusy": "Andere Quellen führen Aufgaben aus, daher startet diese freie Quelle zuerst",
-      "paygFallback": "Abos und geteilte Quellen nicht verfügbar – Ausweichen auf nutzungsbasierte Quelle",
-      "paygReserve": "Nutzungsbasierte Reserve; wird nur genutzt, wenn andere Quellen ausfallen",
+      "paygFallback": "Primär- und Reservequellen sind nicht verfügbar. Die nutzungsbasierte Notfallquelle übernimmt.",
+      "paygReserve": "Nutzungsbasierte Notfallquelle für den Fall, dass Primär- und Reservequellen nicht verfügbar sind",
       "standbyQuotaNeutral": "Noch {{left}} % Kontingent, Zurücksetzung am {{reset}} – diesmal nicht gewählt",
       "secondaryFallback": "Primäre Quellen nicht verfügbar oder knapp – Ausweichen auf Reservequelle",
       "secondaryReserve": "Reservestufe; bleibt ungenutzt, solange primäre Quellen verfügbar sind",
@@ -26025,8 +26050,7 @@
       "tier": "Prioritätsstufe",
       "tierAria": "Prioritätsstufe für „{{name}}“",
       "tierHint": "Nutzt zuerst Primär, dann Reserve, dann Notfall. Innerhalb einer Stufe wird nach Kontingent und Auslastung gewählt.",
-      "tierDefault": "Standard",
-      "tierFollowSource": "Quelle folgen",
+      "sourceTierHint": "Jede Quelle ist zunächst primär. Du kannst sie einzeln auf Reserve oder Notfall setzen.",
       "tierOptions": {
         "primary": "Primär",
         "secondary": "Reserve",

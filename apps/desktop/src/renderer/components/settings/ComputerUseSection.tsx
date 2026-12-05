@@ -890,19 +890,30 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
   // resume 路径传 joinOnly:若 main 侧安装在 IPC 到达前恰好完成,只读状态
   // 刷新,绝不误起一次新安装(用户没点按钮不该有安装发生)。
   const joinDriverUpdate = useCallback(
-    async (joinOnly: boolean) => {
+    async (intent: 'manual' | 'resume-manual' | 'resume-background') => {
       try {
         let nextStatus: ComputerDriverStatus | null = null;
         let updateSucceeded = false;
         try {
           const result = await window.electronAPI.maker.computer.updateDriver(
-            joinOnly ? { joinOnly: true } : undefined,
+            intent === 'manual' ? undefined : { joinOnly: true },
           );
+          const statusOnly = result.updateSource === 'status-only';
+          const background = result.updateSource === 'background' || (statusOnly && intent === 'resume-background');
+          if (background) {
+            if (!computerUseSectionMountedRef.current) return;
+            setComputerStatus(result.status);
+            if (!statusOnly && result.ok) setDriverUpdate(null);
+            if (!result.ok && intent === 'manual') {
+              toast.error(t('settings.computerUse.directControl.update.toast.failed'));
+            }
+            return;
+          }
           nextStatus = result.status;
-          updateSucceeded = true;
+          updateSucceeded = !statusOnly && result.ok;
         } catch (err) {
           log.warn('computer driver update failed', err);
-          if (!computerUseSectionMountedRef.current) return;
+          if (!computerUseSectionMountedRef.current || intent === 'resume-background') return;
           toast.error(t('settings.computerUse.directControl.update.toast.failed'));
           // A nonzero installer exit does not mean the old binary is still on disk.
           try {
@@ -977,6 +988,18 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
     [refreshDriverUpdateCheck, setComputerEnabled, t],
   );
 
+  // One join per install: the opening check and a progress broadcast can both
+  // report the same running update, and each join reprobes permissions.
+  const driverUpdateJoinActiveRef = useRef(false);
+  const joinRunningDriverUpdate = useCallback((background: boolean) => {
+    if (driverUpdateJoinActiveRef.current) return;
+    driverUpdateJoinActiveRef.current = true;
+    setDriverUpdatePending(true);
+    void joinDriverUpdate(background ? 'resume-background' : 'resume-manual').finally(() => {
+      driverUpdateJoinActiveRef.current = false;
+    });
+  }, [joinDriverUpdate]);
+
   useEffect(() => {
     if (!computerStatus?.installed || driverUpdateCheckedRef.current) return;
     driverUpdateCheckedRef.current = true;
@@ -989,8 +1012,7 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
         if (result.updating) {
           // 上次面板关闭前发起的更新还在 main 侧跑:恢复「更新中」态并以
           // join-only 语义重挂结果(安装恰好已完成时只读状态,不起新安装)。
-          setDriverUpdatePending(true);
-          void joinDriverUpdate(true);
+          joinRunningDriverUpdate(result.updatingInBackground === true);
         }
       })
       .catch((err) => {
@@ -1003,12 +1025,29 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
       // request settles. Let the next effect consume the shared main check.
       if (!settled) driverUpdateCheckedRef.current = false;
     };
-  }, [computerStatus?.installed, joinDriverUpdate, refreshDriverUpdateCheck]);
+  }, [computerStatus?.installed, joinRunningDriverUpdate, refreshDriverUpdateCheck]);
+
+  // A background update can start while this page is open. Join it the same way
+  // as an update that was already running when the page opened.
+  useEffect(() => {
+    if (!computerStatus?.installed || driverUpdatePending) return;
+    return window.electronAPI.maker.computer.onUpdateProgress((progress) => {
+      if (progress.phase !== 'done') {
+        joinRunningDriverUpdate(progress.background === true);
+      } else if (!driverUpdateJoinActiveRef.current) {
+        // Finished before this page saw it start: drop the stale offer quietly.
+        void refreshDriverUpdateCheck();
+      }
+    });
+  }, [computerStatus?.installed, driverUpdatePending, joinRunningDriverUpdate, refreshDriverUpdateCheck]);
 
   const handleUpdateDriver = useCallback(() => {
-    if (driverUpdatePending || driverCheckPending) return;
+    if (driverUpdatePending || driverCheckPending || driverUpdateJoinActiveRef.current) return;
+    driverUpdateJoinActiveRef.current = true;
     setDriverUpdatePending(true);
-    void joinDriverUpdate(false);
+    void joinDriverUpdate('manual').finally(() => {
+      driverUpdateJoinActiveRef.current = false;
+    });
   }, [driverUpdatePending, driverCheckPending, joinDriverUpdate]);
 
   const persistComputerEnabled = useCallback(
@@ -1922,7 +1961,12 @@ export function ComputerUseSection({ workingDir }: ComputerUseSectionProps) {
                                     : driverCheckFailed
                                       ? t('settings.computerUse.directControl.update.checkFailed')
                                       : driverUpdate
-                                        ? t('settings.computerUse.directControl.update.upToDate')
+                                        ? driverUpdate.autoUpdated &&
+                                          driverUpdate.autoUpdated.version === driverUpdate.currentVersion
+                                          ? t('settings.computerUse.directControl.update.autoUpdated', {
+                                              version: driverUpdate.autoUpdated.version,
+                                            })
+                                          : t('settings.computerUse.directControl.update.upToDate')
                                         : t('settings.computerUse.directControl.update.notChecked')}
                             </span>
                           </>

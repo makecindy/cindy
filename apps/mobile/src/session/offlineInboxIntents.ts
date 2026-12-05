@@ -18,6 +18,7 @@ import {
 } from '@cindy/maker-shared/offline-inbox-intent';
 import {
   isDeviceUnresponsiveRemoteError,
+  isTaskBusyArchiveBlockedError,
   isTransientRemoteError,
 } from '@cindy/maker-shared/device-link-contract';
 import { isExplicitRemoteNotFoundError } from '@/session/newSessionWorktree';
@@ -494,7 +495,7 @@ export function replayMobileOfflineInboxIntentsForDevice(
         if (isTransientReplayError(err)) continue;
         await safeRemoveIntent(intent.sessionId);
         if (!isExplicitRemoteNotFoundError(err)) {
-          deps.notifyRejected(intent, 'preflight-unknown');
+          deps.notifyRejected(intent, isTaskBusyArchiveBlockedError(err) ? 'running' : 'preflight-unknown');
         }
       }
     }

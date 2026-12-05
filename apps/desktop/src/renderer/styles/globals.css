@@ -4265,6 +4265,48 @@ html:is([data-theme='cindy-light'], [data-theme='cindy-dark']):is([data-wallpape
   -webkit-backdrop-filter: none;
 }
 
+/* 新建任务页切换工作目录自动恢复记忆模型时的一次性胶囊描边轻提示：
+   纯语义强调色实线描边（无渐变、无投影，DESIGN.md §2、§6），时长走动效 token（§14.4），
+   并在减弱动效与强制高对比度模式下正确降级。 */
+.model-selector-change-cue {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1.5px solid var(--accent-emphasis);
+  pointer-events: none;
+  opacity: 0;
+  animation: model-selector-change-cue calc(3 * var(--motion-enter)) var(--motion-ease-move) both;
+}
+
+@keyframes model-selector-change-cue {
+  0% {
+    opacity: 0;
+  }
+  18% {
+    opacity: 0.92;
+  }
+  48% {
+    opacity: 0.92;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .model-selector-change-cue {
+    animation: none;
+    opacity: 0;
+  }
+}
+
+@media (forced-colors: active) {
+  .model-selector-change-cue {
+    border-color: Highlight;
+    forced-color-adjust: none;
+  }
+}
+
 /* 软件渲染 / GPU 回退模式：移除 CSS backdrop-filter 并回退不透明面板底色，
    避免 SwiftShader/CPU 光栅化与透明/浮层模糊叠加造成黑块或严重卡顿。 */
 html[data-gpu-fallback='true'] .mcp-app-fullscreen::backdrop,
