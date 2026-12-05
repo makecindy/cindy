@@ -119,7 +119,8 @@ export const APP_SHORTCUT_IDS = [
 
 const COMPANION_SHORTCUT_PREFIX = 'open-companion:' as const;
 export type CompanionShortcutId = `${typeof COMPANION_SHORTCUT_PREFIX}${string}`;
-export type AppShortcutId = (typeof APP_SHORTCUT_IDS)[number] | CompanionShortcutId;
+type BuiltInShortcutId = (typeof APP_SHORTCUT_IDS)[number];
+export type AppShortcutId = BuiltInShortcutId | CompanionShortcutId;
 
 export function companionShortcutId(botId: string): CompanionShortcutId {
   return `${COMPANION_SHORTCUT_PREFIX}${botId}`;
@@ -151,8 +152,8 @@ export const SWITCH_SESSION_SHORTCUT_IDS = [
   'switch-session-9',
 ] as const satisfies readonly AppShortcutId[];
 
-export interface AppShortcutDefinition {
-  id: AppShortcutId;
+export interface AppShortcutDefinition<Id extends AppShortcutId = AppShortcutId> {
+  id: Id;
   scope: AppShortcutScope;
   /** 设置页与速查表分组。 */
   group: AppShortcutGroup;
@@ -212,7 +213,7 @@ function modCombo(code: string, platform: string, extra: ComboModifiers = {}): A
 
 // 数组顺序即各分组内的默认展示顺序。所有新增带默认组合的条目一律设
 // yieldsToUserBindings: true, 确保老用户已有改绑（含框选截图与语音输入）始终胜出。
-export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
+export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition<BuiltInShortcutId>> = [
   // ── 全局与导航 (navigation) ─────────────────────────────────────────────
   {
     id: 'command-palette',
@@ -749,7 +750,7 @@ export const APP_SHORTCUT_DEFINITIONS: ReadonlyArray<AppShortcutDefinition> = [
   // 对话切换 9 槽位 (见 SWITCH_SESSION_SHORTCUT_IDS 注释)。保持 hiddenInSettings
   // 避免设置搜索刷屏，在设置页「全局与导航」组内以可展开子组供用户逐槽改绑。
   ...SWITCH_SESSION_SHORTCUT_IDS.map(
-    (id, index): AppShortcutDefinition => ({
+    (id, index): AppShortcutDefinition<BuiltInShortcutId> => ({
       id,
       scope: 'app',
       group: 'navigation',
