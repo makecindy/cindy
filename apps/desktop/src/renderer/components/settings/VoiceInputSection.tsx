@@ -45,7 +45,7 @@ import { useVoiceInputHistory } from '@/hooks/useVoiceInputHistory';
 import { getAppShortcutCombos, getAppShortcutOverrides } from '@/lib/appShortcutStore';
 import { toast } from '@/lib/toast';
 import {
-  APP_SHORTCUT_DEFINITIONS,
+  shortcutDefinitionsWithOverrides,
   getAppShortcutDefinition,
   type AppShortcutId,
 } from '../../../shared/appShortcuts';
@@ -1327,7 +1327,7 @@ export function VoiceInputSection({ modelSelection }: VoiceInputSectionProps) {
     // 默认,用户显式录制获胜 —— 与 findAppShortcutConflict 对 app 快捷键
     // 改绑的放行同一规则,否则存量语音绑定能赢、新录制却被卡死。
     const overrides = getAppShortcutOverrides();
-    return APP_SHORTCUT_DEFINITIONS.filter(
+    return shortcutDefinitionsWithOverrides(overrides).filter(
       (def) => !(def.yieldsToUserBindings && overrides[def.id] === undefined),
     ).map((def) => ({
       id: def.id,

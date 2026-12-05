@@ -19,9 +19,20 @@ afterAll(() => {
 });
 
 const storeState = vi.hoisted(() => ({
+  platform: 'darwin',
   overrides: {} as AppShortcutOverrides,
   voiceShortcut: null as import('@/voice-input/shortcut').VoiceInputShortcut | null,
   listeners: new Set<() => void>(),
+}));
+
+vi.mock('@/features/bots/botStore', () => ({
+  useBotProfiles: () => ['A', 'B'].map(id => ({
+    id, name: `Buddy ${id}`, status: 'active',
+    sessions: [{ id: `main-${id}`, role: 'canonical', status: 'active' }],
+  })),
+}));
+vi.mock('@/features/bots/companionCloudStore', () => ({
+  useCompanionCloud: () => ({ enabled: false, demotedBotIds: [] }),
 }));
 
 vi.mock('react-i18next', () => ({
@@ -37,10 +48,10 @@ vi.mock('@/lib/logger', () => ({
 
 vi.mock('@/lib/appShortcutStore', () => ({
   getAppShortcutCombos: (id: AppShortcutId) =>
-    getEffectiveAppShortcuts(storeState.overrides, 'darwin').get(id) ?? [],
+    getEffectiveAppShortcuts(storeState.overrides, storeState.platform).get(id) ?? [],
   getAppShortcutGlobalFailures: () => [],
   getAppShortcutOverrides: () => storeState.overrides,
-  getAppShortcutPlatform: () => 'darwin',
+  getAppShortcutPlatform: () => storeState.platform,
   getAppShortcutLinuxX11: () => false,
   subscribeAppShortcuts: (cb: () => void) => {
     storeState.listeners.add(cb);
@@ -118,6 +129,7 @@ describe('KeyboardShortcutsSection redesign', () => {
   });
 
   beforeEach(() => {
+    storeState.platform = 'darwin';
     storeState.overrides = {};
     storeState.voiceShortcut = null;
     storeState.listeners.clear();
@@ -164,6 +176,27 @@ describe('KeyboardShortcutsSection redesign', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'settings.shortcuts.filter.unset' }));
     expect(document.getElementById('settings-shortcut-command-palette')).toBeNull();
     expect(document.getElementById('settings-shortcut-rename-task')).toBeTruthy();
+  });
+
+  // #15768, unit. Real recording rows must preserve two independent Buddy bindings
+  // when the user cancels a collision with an existing visible-task shortcut.
+  it('records two Windows Buddy shortcuts and keeps both after cancelling a task-slot conflict', async () => {
+    storeState.platform = 'win32';
+    render(<KeyboardShortcutsSection />);
+    const record = (name: string, code: string) => {
+      fireEvent.click(screen.getByRole('button', { name: `settings.shortcuts.editAria:Buddy ${name}` }));
+      fireEvent.keyDown(window, { code, key: code.slice(-1), ctrlKey: true, altKey: code !== 'Digit1' });
+    };
+    record('A', 'KeyJ');
+    record('B', 'KeyL');
+    record('B', 'Digit1');
+    fireEvent.click(await screen.findByRole('button', { name: 'settings.shortcuts.cancel' }));
+    expect(storeState.overrides).toEqual({
+      'open-companion:A': expect.objectContaining({ code: 'KeyJ' }),
+      'open-companion:B': expect.objectContaining({ code: 'KeyL' }),
+    });
+    expect(getEffectiveAppShortcuts(storeState.overrides, 'win32').get('switch-session-1'))
+      .toEqual([expect.objectContaining({ ctrl: true, code: 'Digit1' })]);
   });
 
   it('offers one-click conflict replacement when recording collides with another rebindable shortcut', async () => {

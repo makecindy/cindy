@@ -9266,6 +9266,10 @@
         "shortcut": "预设之键与「{{name}}」相冲而避让，点右可另定",
         "voice": "预设之键与声入捷径相冲而避让，点右可另定"
       },
+      "openCompanion": {
+        "label": "启同伴之谈",
+        "description": "启此同伴主谈，置游标于书讯处。"
+      },
       "quickSwitchRange": {
         "label": "速赴第 1–9 可见差事",
         "description": "长按修饰键显侧栏序号，展之可逐项自定或除",

@@ -43,6 +43,10 @@ import {
   Trash2,
 } from 'lucide-react';
 
+import { useBotProfiles } from '@/features/bots/botStore';
+import { withoutShadowedBots } from '@/features/bots/companionCloudPresentation';
+import { useCompanionCloud } from '@/features/bots/companionCloudStore';
+import { botOpenRoute } from '@/features/bots/botNavigation';
 import { cn } from '@/lib/utils';
 import {
   SettingsBlock,
@@ -57,6 +61,8 @@ import {
   SWITCH_SESSION_SHORTCUT_IDS,
   appShortcutCombosEqual,
   comboToElectronAccelerator,
+  companionShortcutId,
+  isCompanionShortcutId,
   createAppShortcutComboFromEvent,
   findInteractiveAppShortcutConflict,
   findYieldedAppShortcutReason,
@@ -292,12 +298,17 @@ export function KeyboardShortcutsSection({
     [mutationErrorMessage],
   );
 
+  const profiles = useBotProfiles();
+  const cloud = useCompanionCloud();
+  const companionNames = useMemo(() => new Map(withoutShadowedBots(profiles, cloud)
+    .filter(bot => botOpenRoute(bot).state)
+    .map(bot => [companionShortcutId(bot.id), bot.name] as const)), [profiles, cloud]);
   const platformDefs = useMemo(
     () =>
-      APP_SHORTCUT_DEFINITIONS.filter((def) =>
+      [...APP_SHORTCUT_DEFINITIONS, ...Array.from(companionNames.keys(), getAppShortcutDefinition)].filter((def) =>
         isAppShortcutAvailableOnPlatform(def.id, platform, linuxX11),
       ),
-    [linuxX11, platform],
+    [companionNames, linuxX11, platform],
   );
 
   const hasAnyOverride = Object.keys(overrides).length > 0;
@@ -307,8 +318,11 @@ export function KeyboardShortcutsSection({
   );
 
   const itemLabel = useCallback(
-    (def: AppShortcutDefinition) => t(def.labelKey, { defaultValue: def.id }),
-    [t],
+    (def: AppShortcutDefinition) => {
+      const name = isCompanionShortcutId(def.id) && companionNames.get(def.id);
+      return name || t(def.labelKey, { defaultValue: def.id });
+    },
+    [companionNames, t],
   );
 
   const voiceShortcut = getVoiceInputSettings().shortcut;
@@ -616,7 +630,7 @@ export function KeyboardShortcutsSection({
   const renderShortcutRow = (def: AppShortcutDefinition) => {
     const setting = appShortcutSettings[def.id];
     const controlSetting =
-      'pluginName' in def
+      'pluginName' in def || isCompanionShortcutId(def.id)
         ? keyboardShortcutsSettings.shortcuts
         : def.hiddenInSettings
           ? keyboardShortcutsSettings.shortcuts

@@ -9422,6 +9422,10 @@
         "shortcut": "El atajo predeterminado cedió ante tu asignación «{{name}}». Haz clic para asignar otra tecla.",
         "voice": "El atajo predeterminado cedió ante tu atajo de entrada de voz. Haz clic para asignar otra tecla."
       },
+      "openCompanion": {
+        "label": "Abrir el chat del amigo",
+        "description": "Abre su conversación principal y sitúa el cursor en el campo del mensaje."
+      },
       "quickSwitchRange": {
         "label": "Cambio rápido a tareas visibles 1–9",
         "description": "Mantén Mod para ver los números en la barra lateral; despliega para personalizar cada posición",
