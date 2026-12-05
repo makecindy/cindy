@@ -14,6 +14,7 @@
  * 所有函数不抛错——任何 IO / 解析失败都返回 null(非 git 目录是常态而非异常)。
  */
 
+import { constants } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import path from 'node:path';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
@@ -150,12 +151,58 @@ export async function mayBeInsideLinkedWorktree(workdir: string): Promise<boolea
 }
 
 /**
+ * A linked worktree's gitdir reaches the main repository through its commondir file; a plain
+ * checkout is its own common dir. Missing or unreadable files fall back to the gitdir itself.
+ */
+export async function resolveGitCommonDir(gitDir: string): Promise<string> {
+  const content = await fs.readFile(path.join(gitDir, 'commondir'), 'utf8').catch(() => null);
+  const value = content?.split(/\r?\n/, 1)[0]?.trim();
+  return value ? path.resolve(gitDir, value) : gitDir;
+}
+
+export interface ReadGitHeadOptions {
+  /**
+   * Host reads: refuse to deliver a HEAD whose Git directory lands outside the account's
+   * authorized roots. The walk up ancestors and the gitdir pointer are both unverified paths.
+   */
+  authorizeGitDir?: (gitDir: string) => Promise<boolean>;
+}
+
+/**
  * 一步到位:workdir → 当前 HEAD 信息。非 git 目录返回 null。
  */
-export async function readGitHead(workdir: string): Promise<GitHeadInfo | null> {
-  const loc = await resolveHeadLocation(workdir);
+export async function readGitHead(
+  workdir: string,
+  options?: ReadGitHeadOptions,
+): Promise<GitHeadInfo | null> {
+  const authorize = options?.authorizeGitDir;
+  const loc = authorize
+    ? await runBoundedWorkdirOperation(workdir, 'git-head-location:' + workdir, 5_000, () => resolveHeadLocation(workdir))
+      .catch(() => null)
+    : await resolveHeadLocation(workdir);
   if (!loc) return null;
-  const content = await fs.readFile(loc.headPath, 'utf8').catch(() => null);
+  let content: string | null;
+  if (authorize) {
+    const gitDir = await runBoundedWorkdirOperation(loc.gitDir, 'git-head-realpath:' + loc.gitDir, 5_000, () => fs.realpath(loc.gitDir))
+      .catch(() => null);
+    if (!gitDir || !(await authorize(gitDir))) return null;
+    content = await runBoundedWorkdirOperation(gitDir, 'git-head-read:' + gitDir, 5_000, async () => {
+      const headPath = path.join(gitDir, 'HEAD');
+      if (!(await fs.lstat(headPath)).isFile()) return null;
+      const file = await fs.open(headPath, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      try {
+        const stat = await file.stat();
+        if (!stat.isFile() || stat.size > 4096) return null;
+        const data = Buffer.alloc(4097);
+        const { bytesRead } = await file.read(data, 0, data.length, 0);
+        return bytesRead <= 4096 ? data.toString('utf8', 0, bytesRead) : null;
+      } finally {
+        await file.close();
+      }
+    }).catch(() => null);
+  } else {
+    content = await fs.readFile(loc.headPath, 'utf8').catch(() => null);
+  }
   if (content === null) return null;
   return parseHeadContent(content);
 }

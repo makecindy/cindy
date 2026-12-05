@@ -54,6 +54,13 @@ export interface WorktreeMeta {
   multiboxEnv?: Record<string, string>;
   /** Multibox 创建或恢复时返回的告警（例如跨 Unity 主版本跳过 `Client/Library/`）。 */
   multiboxWarnings?: string[];
+
+  /**
+   * Stable account that created this registration. Written at creation so a registry shared by
+   * every account on this Host can be projected back onto one owner; the generation is not
+   * stored because a re-login on the same device keeps the same account.
+   */
+  ownerStamp?: { dataOwnerId: string };
 }
 
 export type WorktreeErrorKind =

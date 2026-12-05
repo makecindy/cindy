@@ -47,7 +47,10 @@
   },
   "providerAccountUsage": {
     "stepFunPlan": {
-      "allowance": "요금제 한도"
+      "allowance": "요금제 한도",
+      "resetsAt": "초기화 시각 {{at}}",
+      "expiresAt": "만료 시각 {{at}}",
+      "expiresIn": "{{time}} 후 만료"
     },
     "bailian": {
       "dashboard": "바이롄 사용량 페이지 열기",
@@ -1680,6 +1683,7 @@
       "lastsDays": "약 {{n}}일",
       "lastsDaysShort": "{{n}}일",
       "resetsIn": "{{duration}} 후 초기화",
+      "expiresAt": "{{date}}에 만료",
       "credits": "credits"
     },
     "a11y": {
