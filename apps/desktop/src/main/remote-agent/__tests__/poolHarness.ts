@@ -155,8 +155,10 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     tagDirectSessionModelGroupInput: none, tagDirectSessionBotFallbackInput: none,
     ...ports,
   };
+  // A declared function would shadow a caller-supplied direct-send port.
+  const directSend = 'sendUserMessageWithAwaitedGitBaseline' in ports ? '' : compiledDirectSend;
   const collab = new Function(...Object.keys(bindings), `${compiledSendToSessionInternal}
-    ${compiledDirectSend}
+    ${directSend}
     ${compiledEnqueueSessionMessage}
     ${compiledCollabSendToSession}`)(...Object.values(bindings));
   const sendToSession: SendToSessionCallback = new Function('tryGetOrcaCollabService', compiledToolAdapter)(() => collab);
