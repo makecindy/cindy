@@ -303,7 +303,8 @@ export async function openEnterpriseModelRelay(ports: EnterpriseModelRelayPorts)
             const contentType = response.headers.get('content-type') ?? 'application/json';
             const sse = /^text\/event-stream\b/i.test(contentType);
             const reader = response.body.getReader();
-            const decoder = new TextDecoder('utf8', { ignoreBOM: true });
+            // SSE ignores one BOM at the start only, even when it arrives in chunks.
+            const decoder = new TextDecoder('utf8', { ignoreBOM: !sse });
             const usage: Usage = {};
             let observation = '';
             const jsonUsage = sse ? undefined : observeJsonUsage();

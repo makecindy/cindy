@@ -183,6 +183,32 @@ describe('enterprise Messages relay over loopback', () => {
     } finally { await proxy.close(); }
   });
 
+  // SSE permits one BOM at stream start. A data-only error frame must still be
+  // recognized and redacted, even if the UTF-8 BOM arrives in separate chunks.
+  it('sanitizes a BOM-prefixed data-only first SSE error frame', async () => {
+    const marker = 'upstream-fixture-marker';
+    const normal = ': preserve interior \uFEFF intact\n\n';
+    const bytes = new TextEncoder().encode('\uFEFFdata: ' + JSON.stringify({
+      type: 'error', error: { type: 'overloaded_error', message: marker },
+    }) + '\n\n' + normal);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(bytes.subarray(0, 1));
+        controller.enqueue(bytes.subarray(1));
+        controller.close();
+      },
+    });
+    const proxy = await fixture(async () => new Response(stream, {
+      headers: { 'content-type': 'text/event-stream' },
+    })).open();
+    try {
+      const result = await (await request(proxy)).text();
+      expect(result).not.toContain(marker);
+      expect(result).toMatch(/^event: error\ndata: /);
+      expect(result.endsWith(normal)).toBe(true);
+    } finally { await proxy.close(); }
+  });
+
   it.each([
     { header: '12', forwarded: '12' },
     { header: 'Sat, 05 Dec 2026 12:00:00 GMT', forwarded: 'Sat, 05 Dec 2026 12:00:00 GMT' },
