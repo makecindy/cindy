@@ -285,12 +285,14 @@ class DuplexClient:
         raise RpcError(error.get("code", "INTERNAL"), error.get("message", "host call failed"))
 
     def emit_complete(self, result_text: str, primary_session_id: str | None = None) -> None:
-        if self._started and self.lifecycle == "resident":
+        # 常驻拦截在首个动作也必须生效:emit_complete 可能是脚本的第一帧动作,
+        # 此时尚未读取 start(_started=False),先行的短路会让它漏成合法 complete。
+        self._ensure_started()
+        if self.lifecycle == "resident":
             raise RpcError(
                 "BAD_FRAME",
                 "resident scripts must not call emit_complete; stop/EOF already sends it",
             )
-        self._ensure_started()
         self._write_frame({
             "type": "complete",
             "resultText": result_text,
@@ -403,17 +405,21 @@ class DuplexClient:
         self._event_worker.start()
 
     def _shutdown_event_loop(self) -> None:
-        """停事件工作线程与心跳线程:在途事件最多再等 EVENT_DRAIN_TIMEOUT_S。"""
-        if self._event_worker is not None:
-            self._event_queue.put(None)
-            self._event_worker.join(timeout=EVENT_DRAIN_TIMEOUT_S)
-            self._event_worker = None
+        """停事件工作线程与心跳线程:先落出站闸,再等最多 EVENT_DRAIN_TIMEOUT_S。
+
+        顺序必须先关再等:在途事件收尾可能耗时到排水上限,期间完成的事件结果
+        与心跳帧都会写出,违背 stop/EOF 的终态语义(EOF 必须静默,stop 只发 complete)。
+        """
         self._stop_requested = True
         self._completed = True
         if self._heartbeat_thread is not None:
             self._heartbeat_stop.set()
             self._heartbeat_thread.join(timeout=1.0)
             self._heartbeat_thread = None
+        if self._event_worker is not None:
+            self._event_queue.put(None)
+            self._event_worker.join(timeout=EVENT_DRAIN_TIMEOUT_S)
+            self._event_worker = None
 
     def _start_heartbeat(self, interval_ms: int) -> None:
         if self._heartbeat_thread is not None:

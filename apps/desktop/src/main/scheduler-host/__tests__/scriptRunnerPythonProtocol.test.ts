@@ -7,7 +7,7 @@
  * 机器上没有可用的 python 时整组 skip(不阻塞无 Python 的 CI 环境)。
  */
 import { spawn, spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -119,6 +119,15 @@ function stubBroker(): ScriptCapabilityBroker {
       throw Object.assign(new Error('unexpected method'), { code: 'METHOD_NOT_FOUND' });
     },
   };
+}
+
+async function waitFor(predicate: () => boolean, timeoutMs = 10_000): Promise<void> {
+  const started = Date.now();
+  while (!predicate()) {
+    if (Date.now() - started > timeoutMs) throw new Error('waitFor timeout');
+    // real-wait: 轮询真实子进程产生的帧/文件，间隔与上限都只是调度与兜底
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
 }
 
 describe.skipIf(!PYTHON)('script automation Python client', () => {
@@ -369,6 +378,8 @@ describe.skipIf(!PYTHON)('resident Python client event loop', () => {
           continue; // 协议外杂音:由宿主纪律单测负责,这里忽略
         }
         frames.push(frame);
+        // 能力调用与帧到达共用同一个拼接出口：跨块帧在这里已经完整，不会再被丢。
+        answerCalls(frame);
         const matched = waiters.findIndex((w) => w.predicate(frame));
         if (matched !== -1) {
           const [waiter] = waiters.splice(matched, 1);
@@ -422,17 +433,6 @@ describe.skipIf(!PYTHON)('resident Python client event loop', () => {
         });
       }
     };
-    child.stdout?.on('data', (chunk: string) => {
-      for (const line of chunk.split('\n')) {
-        if (!line.trim()) continue;
-        try {
-          answerCalls(JSON.parse(line) as Record<string, unknown>);
-        } catch {
-          // partial line; frame parser above owns assembly
-        }
-      }
-    });
-
     try {
       send({
         type: 'start',
@@ -591,4 +591,118 @@ describe.skipIf(!PYTHON)('resident Python client event loop', () => {
     expect(exitCode, JSON.stringify(frames)).toBe(0);
     expect(frames.some((f) => f.type === 'complete')).toBe(false);
   }, 30_000);
+
+  it('suppresses late event results when host EOF arrives mid-event', async () => {
+    if (!PYTHON) return;
+    writeFileSync(
+      path.join(tmp, 'eof_inflight.py'),
+      [
+        'import os',
+        'import time',
+        'import maker_client',
+        '',
+        'def handle(event):',
+        "    open(os.path.join(os.getcwd(), 'inflight.marker'), 'w', encoding='utf-8').write('1')",
+        '    time.sleep(1.0)',
+        '    return {"summary": "late result"}',
+        '',
+        'maker_client.run_events(handle)',
+      ].join('\n'),
+    );
+    const child = spawn(PYTHON!.executable, ['-S', 'eof_inflight.py'], {
+      cwd: tmp,
+      env: { ...process.env, PYTHONUTF8: '1', PYTHONNOUSERSITE: '1' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const frames: Record<string, unknown>[] = [];
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      for (const line of chunk.split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          frames.push(JSON.parse(line) as Record<string, unknown>);
+        } catch {
+          // 杂音忽略
+        }
+      }
+    });
+    const exited = new Promise<number | null>((resolve) => {
+      child.once('exit', (code) => resolve(code));
+    });
+    child.stdin?.write(`${JSON.stringify({
+      protocol: 'cindy-script/1',
+      type: 'start',
+      context: { scheduleId: 's', scheduleName: 'n', runId: 'r', firedAt: 1, workingDir: tmp },
+      lifecycle: 'resident',
+      heartbeatIntervalMs: 60_000,
+    })}\n`);
+    await waitFor(() => frames.some((f) => f.type === 'ready'));
+    child.stdin?.write(`${JSON.stringify({
+      protocol: 'cindy-script/1',
+      type: 'event',
+      seq: 9,
+      runId: 'r',
+      trigger: 'manual',
+      firedAt: 1,
+    })}\n`);
+    // real-wait: 等真实子进程进入 handler（marker 落盘），确保 EOF 发生在事件执行中
+    await waitFor(() => existsSync(path.join(tmp, 'inflight.marker')));
+    child.stdin?.end();
+    const exitCode = await Promise.race([
+      exited,
+      // real-wait: 等真实 Python 子进程完成排水退出，10s 仅为超时兜底
+      new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 10_000)),
+    ]);
+    expect(exitCode, `frames=${JSON.stringify(frames)}`).toBe(0);
+    expect(frames.filter((f) => f.type === 'event_result')).toHaveLength(0);
+    expect(frames.some((f) => f.type === 'complete')).toBe(false);
+  }, 30_000);
+
+  it('rejects emit_complete as the first protocol action of a resident script', async () => {
+    if (!PYTHON) return;
+    writeFileSync(
+      path.join(tmp, 'resident_complete_first.py'),
+      ['import maker_client', '', 'maker_client.emit_complete("forbidden")'].join('\n'),
+    );
+    const child = spawn(PYTHON!.executable, ['-S', 'resident_complete_first.py'], {
+      cwd: tmp,
+      env: { ...process.env, PYTHONUTF8: '1', PYTHONNOUSERSITE: '1' },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    const frames: Record<string, unknown>[] = [];
+    const stderr: string[] = [];
+    child.stdout?.setEncoding('utf8');
+    child.stdout?.on('data', (chunk: string) => {
+      for (const line of chunk.split('\n')) {
+        if (!line.trim()) continue;
+        try {
+          frames.push(JSON.parse(line) as Record<string, unknown>);
+        } catch {
+          // 杂音忽略
+        }
+      }
+    });
+    child.stderr?.on('data', (chunk: Buffer) => stderr.push(chunk.toString('utf8')));
+    const exited = new Promise<number | null>((resolve) => {
+      child.once('exit', (code) => resolve(code));
+    });
+    child.stdin?.write(`${JSON.stringify({
+      protocol: 'cindy-script/1',
+      type: 'start',
+      context: { scheduleId: 's', scheduleName: 'n', runId: 'r', firedAt: 1, workingDir: tmp },
+      lifecycle: 'resident',
+      heartbeatIntervalMs: 1000,
+    })}\n`);
+    child.stdin?.end();
+    const exitCode = await Promise.race([
+      exited,
+      // real-wait: 等真实 Python 子进程因本地 BAD_FRAME 退出，8s 仅为超时兜底
+      new Promise<'timeout'>((resolve) => setTimeout(() => resolve('timeout'), 8_000)),
+    ]);
+    expect(exitCode).not.toBe(0);
+    expect(frames.some((f) => f.type === 'complete')).toBe(false);
+    expect(stderr.join('')).toContain('BAD_FRAME');
+  }, 20_000);
 });
