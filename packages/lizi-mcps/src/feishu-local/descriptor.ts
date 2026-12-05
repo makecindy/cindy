@@ -320,9 +320,34 @@ export function parseCellValues(stdout: string): unknown[][] | null {
   return null;
 }
 
+const FINGERPRINT_METADATA_KEYS = new Set([
+  'style', 'format', 'textStyle', 'cellStyle', 'data_validation', 'comment', 'formula',
+]);
+
+function canonicalFingerprintCell(cell: unknown, depth = 0): unknown {
+  if (!cell || typeof cell !== 'object' || Array.isArray(cell)) return cell;
+  if (depth > 4) return null;
+  const record = cell as Record<string, unknown>;
+  // Style/formula projections wrap the same cell value in metadata. The row
+  // guard compares the value projection so include flags cannot invalidate it.
+  if (Object.prototype.hasOwnProperty.call(record, 'value')) {
+    return canonicalFingerprintCell(record.value, depth + 1);
+  }
+  const projection: Record<string, unknown> = {};
+  for (const key of Object.keys(record).sort()) {
+    if (FINGERPRINT_METADATA_KEYS.has(key)) continue;
+    projection[key] = canonicalFingerprintCell(record[key], depth + 1);
+  }
+  return projection;
+}
+
+export function canonicalCellProjection(values: unknown[][]): unknown[][] {
+  return values.map(row => row.map(cell => canonicalFingerprintCell(cell)));
+}
+
 export function rowHash(values: unknown[][]): string {
   let hash = 0x811c9dc5;
-  const text = JSON.stringify(values);
+  const text = JSON.stringify(canonicalCellProjection(values));
   for (let i = 0; i < text.length; i += 1) {
     hash ^= text.charCodeAt(i);
     hash = Math.imul(hash, 0x01000193) >>> 0;

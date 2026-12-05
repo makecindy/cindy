@@ -19,6 +19,7 @@ interface FakeState {
   probe: FeishuLocalBinaryProbe;
   auth: FeishuLocalAuthState;
   imageReadback: unknown[][];
+  styleProjection: boolean;
   verifyClear: boolean;
   verifyFormats: boolean;
   updateChecks: number;
@@ -42,6 +43,7 @@ function makeFakePort(): { port: FeishuLocalHostPort; state: FakeState } {
     probe: { installed: true, binary_source: 'fixed-path', version: '1.0.57', version_supported: true },
     auth: { state: 'ready', identity_alias: 'Fixture User', scopes: [...FEISHU_LOCAL_REQUIRED_SCOPES] },
     imageReadback: [[{ type: 'embed-image', file_token: 'fixture-image-token' }]],
+    styleProjection: false,
     verifyClear: true,
     verifyFormats: true,
     updateChecks: 0,
@@ -75,6 +77,9 @@ function makeFakePort(): { port: FeishuLocalHostPort; state: FakeState } {
         const range = index >= 0 ? argv[index + 1] : '';
         const includeIndex = argv.indexOf('--include');
         const include = includeIndex >= 0 ? argv[includeIndex + 1] ?? '' : '';
+        if (state.styleProjection && include.includes('style')) {
+          return okJson({ values: [[{ value: 'identity', style: { bold: true } }]] });
+        }
         if (range === 'A85:K85' || range === 'A92:K92') return okJson({ values: [['identity']] });
         if (range === 'I92') return okJson({ values: state.imageReadback });
         if (range === 'I85') {
@@ -771,6 +776,46 @@ describe('cindy_feishu_local MCP server', () => {
       expect(result.reason_code).toBe('SETUP_REQUIRED');
       expect(state.cleanup).toHaveBeenCalledTimes(1);
       expect(state.calls.some(call => call.argv.includes('+cells-set-image'))).toBe(false);
+    });
+
+    // 测试价值
+    // - 生产入口与可观察结果：read_cells 请求 style projection 时返回的 row_hash 仍能直接用于 set_cell_image 与 clear_cells 的 dry-run；两条写路径都不会因同一行不同投影误报 ROW_CHANGED。
+    // - Bug／规则依据：row fingerprint 必须哈希单元格值的规范投影，而不是把 include 带来的样式/公式元数据一起序列化。Codex P2（PR #11697 discussion_r4812771492）。
+    // - 现有覆盖缺口：既有测试只用默认 value projection 计算 rowHash，没有覆盖 style-inclusive read → write guard 的对称路径。
+    // - 最小失败输入：read_cells 返回 `[{ value:'identity', style:{bold:true} }]`，写守卫默认读取 `[['identity']]`；修复前 hash 不同并返回 ROW_CHANGED。
+    // - tier：unit（fake port + 真实 MCP 入口，不启动 CLI 或写入真实表格）。
+    // - 实测耗时：pnpm --filter @cindy/mcps exec vitest run src/__tests__/feishuLocalMcpServer.test.ts，<1s。
+    it('accepts a style-inclusive row fingerprint for both write guards', async () => {
+      const { port, state } = makeFakePort();
+      state.styleProjection = true;
+      const styleRead = await callTool(port, 'read_cells', {
+        spreadsheet: 'fixture-token',
+        sheet: { sheet_id: 'sheet-fixture' },
+        range: 'A92:K92',
+        include: ['style'],
+      });
+      expect(styleRead.ok).toBe(true);
+      expect(styleRead.row_hash).toBe(rowHash([['identity']]));
+
+      const setImage = await callTool(port, 'set_cell_image', {
+        ...setImageBase,
+        expected_row_hash: styleRead.row_hash,
+      });
+      expect(setImage.reason_code).toBe('OK');
+
+      const clearRead = await callTool(port, 'read_cells', {
+        spreadsheet: 'fixture-token',
+        sheet: { sheet_id: 'sheet-fixture' },
+        range: 'A85:K85',
+        include: ['style'],
+      });
+      expect(clearRead.row_hash).toBe(rowHash([['identity']]));
+      const clear = await callTool(port, 'clear_cells', {
+        ...clearBase,
+        expected_row_hash: clearRead.row_hash,
+        dry_run: true,
+      });
+      expect(clear.reason_code).toBe('OK');
     });
   });
 });
