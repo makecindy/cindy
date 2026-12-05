@@ -12,6 +12,7 @@ const RING_SIZE = 20 * ICON_SCALE + RING_WIDTH;
 const LIGHT_SIZE = 6;
 const LIGHT_MIN_OPACITY = 0.25;
 const LIGHT_MIN_SCALE = 0.6;
+const BRIGHT_PHASE = 0.5;
 
 /**
  * 计划卡片里进行中的那一步：圆环内一颗光点，替代旋转 spinner（对齐桌面 InlinePlanCard）。
@@ -22,12 +23,9 @@ const LIGHT_MIN_SCALE = 0.6;
 export function PlanStepLight({ animated, color }: { animated: boolean; color: string }) {
   const viewable = useContext(MessageListItemViewableContext) !== false;
   const breathing = useLoopingAnimation(animated && viewable);
-  const [phase] = useState(() => new Animated.Value(1));
+  const [phase] = useState(() => new Animated.Value(BRIGHT_PHASE));
   useEffect(() => {
-    if (!breathing) {
-      phase.setValue(1);
-      return;
-    }
+    if (!breathing) return;
     phase.setValue(0);
     const loop = Animated.loop(Animated.timing(phase, {
       duration: motionDuration.planStepBreath,
@@ -39,19 +37,18 @@ export function PlanStepLight({ animated, color }: { animated: boolean; color: s
     loop.start();
     return () => {
       loop.stop();
-      phase.setValue(1);
+      phase.setValue(BRIGHT_PHASE);
     };
   }, [breathing, phase]);
   const breath = useMemo(() => ({
-    opacity: phase.interpolate({ inputRange: [0, 0.5, 1], outputRange: [LIGHT_MIN_OPACITY, 1, LIGHT_MIN_OPACITY] }),
-    transform: [{ scale: phase.interpolate({ inputRange: [0, 0.5, 1], outputRange: [LIGHT_MIN_SCALE, 1, LIGHT_MIN_SCALE] }) }],
+    opacity: phase.interpolate({ inputRange: [0, BRIGHT_PHASE, 1], outputRange: [LIGHT_MIN_OPACITY, 1, LIGHT_MIN_OPACITY] }),
+    transform: [{ scale: phase.interpolate({ inputRange: [0, BRIGHT_PHASE, 1], outputRange: [LIGHT_MIN_SCALE, 1, LIGHT_MIN_SCALE] }) }],
   }), [phase]);
-  const breathStyle = breathing ? breath : null;
   return (
     <View style={styles.slot} testID="message.todoStepLight">
       <View style={[styles.ring, { borderColor: color }]}>
         <Animated.View
-          style={[styles.light, { backgroundColor: color }, breathStyle]}
+          style={[styles.light, { backgroundColor: color }, breath]}
           testID={breathing ? 'message.todoStepLight.breathing' : 'message.todoStepLight.steady'}
         />
       </View>

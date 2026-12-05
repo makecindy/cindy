@@ -8,6 +8,8 @@ const h = vi.hoisted(() => ({
   loopStart: vi.fn(),
   loopStop: vi.fn(),
   timing: vi.fn(),
+  phase: 0,
+  readDot: undefined as (() => { opacity: number; scale: number }) | undefined,
 }));
 
 vi.mock('react-native', () => ({
@@ -16,12 +18,21 @@ vi.mock('react-native', () => ({
   View: ({ children, testID }: any) => el('div', { 'data-testid': testID }, children),
   Animated: {
     Value: class {
-      setValue() {}
-      interpolate() {
-        return 0;
+      constructor(value: number) { h.phase = value; }
+      setValue(value: number) { h.phase = value; }
+      interpolate({ inputRange, outputRange }: { inputRange: number[]; outputRange: number[] }) {
+        return () => {
+          const segment = h.phase < inputRange[1] ? 0 : 1;
+          const fraction = (h.phase - inputRange[segment]) / (inputRange[segment + 1] - inputRange[segment]);
+          return outputRange[segment] + fraction * (outputRange[segment + 1] - outputRange[segment]);
+        };
       }
     },
-    View: ({ testID }: any) => el('i', { 'data-testid': testID }),
+    View: ({ style, testID }: { style: ({ opacity?: () => number; transform?: { scale: () => number }[] } | null)[]; testID: string }) => {
+      const pose = style.find(entry => entry?.opacity);
+      if (pose) h.readDot = () => ({ opacity: pose.opacity!(), scale: pose.transform![0].scale() });
+      return el('i', { 'data-testid': testID });
+    },
     timing: (_value: unknown, config: unknown) => {
       h.timing(config);
       return {};
@@ -54,6 +65,7 @@ describe('PlanStepLight', () => {
     h.loopStart.mockClear();
     h.loopStop.mockClear();
     h.timing.mockClear();
+    h.readDot = undefined;
     host = document.createElement('div');
     root = createRoot(host);
   });
@@ -74,10 +86,12 @@ describe('PlanStepLight', () => {
 
   it('rests lit without a loop once the agent stops', () => {
     act(() => root.render(el(PlanStepLight, { animated: true, color: '#000' })));
+    expect(h.readDot?.()).toEqual({ opacity: 0.25, scale: 0.6 });
     act(() => root.render(el(PlanStepLight, { animated: false, color: '#000' })));
 
     expect(lightState()).toBe('message.todoStepLight.steady');
     expect(h.loopStop).toHaveBeenCalledTimes(1);
+    expect(h.readDot?.()).toEqual({ opacity: 1, scale: 1 });
   });
 
   it('holds still with reduced motion on or still unknown', () => {
