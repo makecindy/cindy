@@ -159,6 +159,7 @@ import {
 import { collectOutboundAttachments, buildHookPromptNote, hasOutboundRefs, resolveRelativeImageRefs } from './outbound.js';
 import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.js';
 import { readWindowUserPrompt } from '../maker-host/userPromptWindowRead.js';
+import { whenColdCodexMarkerSweepSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
 import { imText } from '../im/shared/imText.js';
 import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
 
@@ -1383,6 +1384,10 @@ export function createMakerHookSessionRunner(
           // 重建与普通恢复都必须接住最新自定义指令：该路径不走
           // bootstrapSession 的 admit 终读，这里同边界补读（先代数后值）。
           // 普通恢复此前沿用请求快照，保存后的第一次恢复会拿旧值。
+          // 读值前先等冷清扫落定：未落定时 Maker.createSessionOnce 按 DB 里
+          // 仍为 true 的行标记省略重建指令，发布后清标记无法补投
+          // （review PRRT_kwDOTgdRUs6_-UF6）。
+          await whenColdCodexMarkerSweepSettled();
           try {
             const resolved = await readImRuntimePorts()
               .maker()
@@ -1481,6 +1486,23 @@ export function createMakerHookSessionRunner(
         fenceRetired = retired === 'closed';
       }
       if (fenceRetired) {
+        // 提示词保存可能落在 fenceRetired 判定与重建之间：重读最新值与代数，
+        // 否则用旧代数重建的实例会被发布栅栏立刻软退役，首个 hook turn 发给
+        // 正在关闭的实例（review PRRT_kwDOTgdRUs6_-UF-）。读取失败沿用
+        // fenceRetired 触发时的旧值。
+        try {
+          const refreshed = await readImRuntimePorts()
+            .maker()
+            .readLatestStartupUserPrompt(readWindowUserPrompt);
+          if (typeof refreshed.userPrompt === 'string') {
+            (createOpts as { userPrompt?: string }).userPrompt = refreshed.userPrompt;
+            (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration =
+              refreshed.generation;
+          } else {
+            delete (createOpts as { userPrompt?: string }).userPrompt;
+            delete (createOpts as { startupUserPromptGeneration?: number }).startupUserPromptGeneration;
+          }
+        } catch { /* 读取失败沿用触发时的旧值 */ }
         try {
           session = req.isNew
             ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {
@@ -1499,6 +1521,11 @@ export function createMakerHookSessionRunner(
             void ports.removeWorktree(req.sessionId).catch(() => undefined);
           }
           return fail(err instanceof Error ? err.message : String(err));
+        }
+        // 重建期间再次落地的保存可能已把新实例软退役：发布点栅栏接管后本实例
+        // 正在关闭，投递会丢回复 —— 终止本次执行，下次触发重走完整获取路径。
+        if (session.hasStartedClosing?.()) {
+          return fail(imText('imBot.text.hook.run.rebuiltButRetired'));
         }
       }
 

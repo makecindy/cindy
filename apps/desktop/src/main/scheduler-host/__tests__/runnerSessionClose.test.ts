@@ -300,6 +300,37 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
     expect(isHeadlessGhostSetupTurn('scheduler-session')).toBe(false);
   });
 
+  it('启动提示词栅栏退役：重建前重读最新提示词与代数再 createSession（PRRT_kwDOTgdRUs6_-UF-）', async () => {
+    const retired = createSessionHarness();
+    const rebuilt = createSessionHarness();
+    (retired.session as unknown as { hasStartedClosing: () => boolean }).hasStartedClosing = () => true;
+    const { runner, maker } = createRunnerHarness(retired.session, {
+      readCurrentUserPrompt: async () => 'PROMPT-V2',
+    });
+    (maker as unknown as { readLatestStartupUserPrompt: unknown }).readLatestStartupUserPrompt = vi.fn(
+      async () => ({ userPrompt: 'PROMPT-V2', generation: 41 }),
+    );
+    const created: Session[] = [];
+    (maker.createSession as ReturnType<typeof vi.fn>).mockImplementation(async () => {
+      created.push(created.length === 0 ? retired.session : rebuilt.session);
+      return created[created.length - 1];
+    });
+
+    const firePromise = runner.fire(baseSchedule(), createFireContext());
+    await vi.waitFor(() => {
+      expect(rebuilt.session.send).toHaveBeenCalled();
+    });
+    rebuilt.emit({ type: 'done', data: {} });
+    await firePromise;
+
+    expect(created).toEqual([retired.session, rebuilt.session]);
+    // 重建请求带重读后的最新值，不是首轮捕获的旧代数
+    expect((maker.createSession as ReturnType<typeof vi.fn>).mock.calls[1]?.[0]).toMatchObject({
+      userPrompt: 'PROMPT-V2',
+      startupUserPromptGeneration: 41,
+    });
+  });
+
   it('收尾时会话上有新 turn 在跑(用户接管)→ 让位不关', async () => {
     const h = createSessionHarness();
     const { runner, closeSession } = createRunnerHarness(h.session);

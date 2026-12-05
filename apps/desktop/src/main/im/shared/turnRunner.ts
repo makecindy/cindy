@@ -227,6 +227,7 @@ import {
 } from './permissionModeControl';
 import { adoptStagedInboundFiles } from './inboundFileStaging';
 import { readWindowUserPrompt } from '../../maker-host/userPromptWindowRead.js';
+import { whenColdCodexMarkerSweepSettled } from '../../maker-host/user-prompt-runtime-invalidation.js';
 import { enqueueAskCardPatch } from './askCardPatchQueue';
 import { needsAskMultiCard } from './interactionCardModel';
 
@@ -2914,6 +2915,12 @@ export function createTurnRunner(
       // 自定义提示词保存后：直发重建不走 bootstrapSession 的 admit 终读，
       // 这里同边界补读（先代数后值）并把最新指令带进重建的启动参数；读取
       // 失败沿用「不带注入」的旧行为，由发布点栅栏/下次发送收敛。
+      // 读值前先等冷清扫落定：未落定时 Maker.createSessionOnce 会按 DB 里
+      // 仍为 true 的行标记省略重建指令，发布后清标记无法补投
+      // （review PRRT_kwDOTgdRUs6_-UF6）。远程/设备会话无本机清扫等待。
+      if (agentKind !== 'acp' && !row.remoteHostId && !row.agentDeviceId) {
+        await whenColdCodexMarkerSweepSettled();
+      }
       let rebuiltPromptPatch: { userPrompt?: string; startupUserPromptGeneration?: number } = {};
       try {
         const latestPrompt = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
@@ -3304,6 +3311,10 @@ export function createTurnRunner(
       startupUserPromptGeneration?: number;
     } = {};
     if (row.agentKind !== 'acp' && !row.remoteHostId && !row.agentDeviceId) {
+      // 读值前先等冷清扫落定，否则 Maker.createSessionOnce 按 DB 里仍为
+      // true 的行标记省略重建指令，发布后清标记无法补投
+      // （review PRRT_kwDOTgdRUs6_-UF6）。
+      await whenColdCodexMarkerSweepSettled();
       try {
         const latestPrompt = await maker.readLatestStartupUserPrompt(readWindowUserPrompt);
         if (typeof latestPrompt.userPrompt === 'string') {

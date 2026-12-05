@@ -396,6 +396,13 @@ export interface MakerScheduleRunnerDeps {
    * 同口径：先捕获启动代数再读值，发布点栅栏兜底。
    */
   readCurrentUserPrompt?: () => Promise<string | undefined>;
+  /**
+   * 冷 Codex 标记清扫落定等待（Electron 通道在宿主层注入；Node Host 无此
+   * 通道时不注入、不等）。提示词读值/重建前等待，否则 Maker
+   * createSessionOnce 按 DB 里仍为 true 的行标记省略重建指令，发布后
+   * 清标记无法补投（review PRRT_kwDOTgdRUs6_-UF6/-UF-）。
+   */
+  waitForStartupPromptSweep?: () => Promise<void>;
   /** Use the ordinary task startup funnel, including provider-group allocation.
    * The funnel may update the options to the member it actually selected. */
   bootstrapSession?: (options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void) => ReturnType<Maker['createSession']>;
@@ -723,6 +730,25 @@ export class MakerScheduleRunner implements ScheduleRunner {
     private readonly deps: MakerScheduleRunnerDeps,
     private readonly runtime: SchedulerRunnerRuntime,
   ) {}
+
+  /**
+   * 读最新启动提示词并捕获代数（先代数后值）。读取失败返回空 patch（保持
+   * 原启动选项，由保存即退役与发布点栅栏收敛）。仅本机普通任务调用。
+   */
+  private async readStartupPromptPatch(): Promise<{
+    userPrompt?: string;
+    startupUserPromptGeneration?: number;
+  }> {
+    const reader = this.deps.readCurrentUserPrompt;
+    if (!reader) return {};
+    try {
+      const latest = await this.deps.maker.readLatestStartupUserPrompt(reader);
+      if (typeof latest.userPrompt === 'string') {
+        return { userPrompt: latest.userPrompt, startupUserPromptGeneration: latest.generation };
+      }
+    } catch { /* 读取失败保持原状 */ }
+    return {};
+  }
 
   private createSession(options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void): ReturnType<Maker['createSession']> {
     signal?.throwIfAborted();
@@ -2510,13 +2536,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
     // 原状，由保存即退役与发布点栅栏收敛。
     let promptPatch: { userPrompt?: string; startupUserPromptGeneration?: number } = {};
     if (this.deps.readCurrentUserPrompt) {
-      try {
-        const reader = this.deps.readCurrentUserPrompt;
-        const latest = await this.deps.maker.readLatestStartupUserPrompt(reader);
-        if (typeof latest.userPrompt === 'string') {
-          promptPatch = { userPrompt: latest.userPrompt, startupUserPromptGeneration: latest.generation };
-        }
-      } catch { /* 读取失败保持原状 */ }
+      await this.deps.waitForStartupPromptSweep?.();
+      promptPatch = await this.readStartupPromptPatch();
     }
     const createSessionOpts = {
       ...promptPatch,
@@ -2976,7 +2997,19 @@ export class MakerScheduleRunner implements ScheduleRunner {
         || (await session.closeAfterCurrentTurn?.({ soft: true })) === 'closed'
       ) {
         this.deps.logger.info?.('[runner] startup prompt retired, rebuilding runtime before scheduled dispatch', { sessionId: session.id });
-        session = await this.deps.maker.createSession({ ...createSessionOpts });
+        // 提示词保存可能落在栅栏判定与重建之间：重读最新值与代数，否则用旧
+        // 代数重建的实例会被发布栅栏立刻软退役，本轮派发丢回复
+        // （review PRRT_kwDOTgdRUs6_-UF-）。重建前先等冷清扫落定，否则
+        // Maker.createSessionOnce 按 DB 里仍为 true 的行标记省略重建指令。
+        await this.deps.waitForStartupPromptSweep?.();
+        const refreshedPromptPatch = await this.readStartupPromptPatch();
+        session = await this.deps.maker.createSession({
+          ...createSessionOpts,
+          ...refreshedPromptPatch,
+          ...(typeof refreshedPromptPatch.userPrompt !== 'string'
+            ? { userPrompt: undefined, startupUserPromptGeneration: undefined }
+            : {}),
+        });
         // 同 recycle 重建:wireSessionToIpc 按 Session 实例幂等,换实例需重接。
         this.runtime.wireSessionToIpc(session);
       }
