@@ -5372,8 +5372,8 @@ export function MessageStream({
       document.removeEventListener('visibilitychange', acknowledge);
     };
   }, [onBotReadThrough, historyLoaded, isNearBottom, isSessionStreaming, allRenderItems]);
-  /** 上一次 render 已见过的 clientId 集合，用于 O(n) diff 出"首次出现"的消息。 */
-  const prevMessageIdsRef = useRef<Set<string>>(new Set());
+  /** 已加载历史的消息基线，null 表示尚未载入初始历史。 */
+  const prevMessageIdsRef = useRef<Set<string> | null>(null);
 
   // ── 意图解除 auto-follow ──
   // wheel 上滚 / 触摸下拉 / PageUp 等历史导航键只有用户能产生(程序化 scrollTop
@@ -6047,6 +6047,7 @@ export function MessageStream({
   //   - 计数规则抽成纯函数 collectUnreadKeys（见 unreadCount.ts）：新 clientId 才计、
   //     贴底不计、同一回合的回复只算一条；#2194 起非本端发送的 user 也计。
   useEffect(() => {
+    if (!historyLoaded) return;
     const prev = prevMessageIdsRef.current;
     const currentIds = new Set<string>();
     for (const m of messages) currentIds.add(m.clientId);
@@ -6066,7 +6067,7 @@ export function MessageStream({
       });
     }
     prevMessageIdsRef.current = currentIds;
-  }, [messages, isLocalUserSend]);
+  }, [historyLoaded, messages, isLocalUserSend]);
 
   // ── Synchronous pin-to-bottom on every relevant change. ──
   // useLayoutEffect fires before paint, so a new message / bottomPadding change
