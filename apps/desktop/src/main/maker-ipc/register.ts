@@ -1578,6 +1578,7 @@ import {
   deviceWorkerRoutingContext,
   localAvailableModels,
   readOrcaWorkerProviderRoutingContext,
+  readOrcaWorkerProviderRoutingContextSnapshot,
   sshCodexWorkerRoutingContext,
 } from './orcaProviderRoutingContext.js';
 import {
@@ -17602,6 +17603,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     availableAgents: () => maker.listAvailableAgents(),
     availableModels: agent => maker.getCapabilities(agent).availableModels,
     readProviderRouting: () => getProviderRoutingContext(),
+    readFastProviderRouting: () =>
+      readOrcaWorkerProviderRoutingContextSnapshot({
+        providerService: getDesktopProviderService({ allowSideEffects: false }),
+        getCatalog: getActiveCatalog,
+      }),
     hasCindyAiApiKey: () => readClaudeApiKey() != null,
   });
   setSessionOpeningModelAdmission(async (body, sourceSessionId) => {

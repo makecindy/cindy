@@ -5523,6 +5523,31 @@
         "description": "Bot ID, Secret, dan penautan pemilik yang tersimpan di komputer ini akan dihapus.",
         "confirm": "Lepas ikatan",
         "cancel": "Batal"
+      },
+      "qr": {
+        "description": "Pindai dengan WeCom untuk membuat bot pintar dalam satu klik. Setelah dikonfirmasi, kredensial disimpan dan terhubung otomatis.",
+        "scanned": "Terpindai. Konfirmasi pembuatan di WeCom…",
+        "connecting": "Menghubungkan bot WeCom…",
+        "openLink": "Buka halaman QR di browser",
+        "cancel": "Batal",
+        "begin": "Pindai QR untuk buat & hubungkan",
+        "retry": "Buat kode QR baru",
+        "qrAlt": "Kode QR penyiapan bot WeCom",
+        "expiresIn": "Kode QR kedaluwarsa dalam {{seconds}} detik",
+        "switchToManual": "Sudah punya bot? Masukkan Bot ID dan Secret secara manual",
+        "switchToQr": "Gunakan kode QR WeCom saja",
+        "openConsole": "Buka Konsol Admin WeCom ↗"
+      },
+      "saved": {
+        "errorHeading": "Koneksi bot WeCom gagal",
+        "conflictNote": "Kredensial bot tersimpan, tetapi Bot ID ini sedang digunakan di perangkat lain.",
+        "errorNote": "Tautan bot tetap tersimpan, tetapi gagal terhubung. Hubungkan ulang tanpa melepas tautan.",
+        "reconnect": "Hubungkan ulang"
+      },
+      "lifecycleAnnouncement": {
+        "label": "Pemberitahuan online/offline",
+        "cellLabel": "Notifikasi pesan",
+        "hint": "Kirim pesan notifikasi ke Bot ketika terhubung/terputus"
       }
     },
     "telegramBot": {
@@ -15182,7 +15207,15 @@
           "imagesUnresolved_other": "⚠️ {{count}} gambar tidak terkirim (gambarnya sudah tidak ada atau tidak bisa dibaca).",
           "imagesUnresolved_one": "⚠️ {{count}} gambar tidak dikirim (sudah tidak ada atau tidak dapat dibaca).",
           "attachmentsFailed_other": "⚠️ {{count}} lampiran gagal terkirim. Coba lagi nanti.",
-          "attachmentsFailed_one": "⚠️ {{count}} lampiran gagal dikirim. Coba lagi nanti."
+          "attachmentsFailed_one": "⚠️ {{count}} lampiran gagal dikirim. Coba lagi nanti.",
+          "cardPrevPage": "Sebelumnya",
+          "cardNextPage": "Berikutnya",
+          "cardPageDesc": "Halaman {{current}}/{{total}}",
+          "thinking": "Sedang berpikir…",
+          "lifecycleOnline": "🟢 Bot WeCom Cindy sudah online. Kirim pesan untuk mulai.",
+          "lifecycleOffline": "⚪ Bot WeCom Cindy sedang offline.",
+          "welcomeBound": "Halo! Bot WeCom Cindy sudah siap. Kirim pesan untuk mulai atau /help untuk melihat semua perintah.",
+          "welcomeUnbound": "Halo! Kirim satu pesan untuk menautkan diri Anda sebagai pemilik komputer ini dan mulai menggunakan Cindy, atau kirim /help untuk semua perintah."
         }
       },
       "telegram": {
@@ -15490,12 +15523,16 @@
       "wecom": {
         "slash": {
           "new": "🌱 Tugas baru sudah dimulai. Konteks sebelumnya sudah dikosongkan.",
-          "help": "🤖 Perintah yang tersedia:\n\n/new         Mulai tugas baru\n/stop        Hentikan tugas saat ini\n/exctr       Akhiri pengambilalihan yang ada\n/help        Lihat bantuan\n\nSaat tugas berjalan, kirim `!stop` untuk menghentikannya dan mengosongkan pesan yang mengantre.",
-          "unknownCommand": "Perintah `{{cmd}}` tidak dikenali. Perintah yang tersedia: /new, /stop, /exctr, /help",
+          "help": "🤖 Perintah yang tersedia:\n\n/new         Mulai tugas baru\n/project     Kerjakan di direktori proyek (jalan di bot, tanpa mengambil alih desktop)\n/model       Ganti model\n/permission  Atur mode izin (auto / bypass / ask, dll.)\n/session     Tampilkan tugas desktop terbaru; pilih satu untuk diambil alih dan dilanjutkan\n/ctr         Ambil alih proyek di desktop dari jauh (kirim lagi saat mengambil alih untuk langsung ganti tugas)\n/exctr       Akhiri pengambilalihan yang ada\n/settings    Lihat proyek, Agent, model, tingkat penalaran, dan izin saat ini\n/stop        Hentikan tugas saat ini\n/help        Lihat bantuan\n\nSaat tugas berjalan, kirim `!stop` untuk menghentikannya dan mengosongkan pesan yang mengantre.",
+          "unknownCommand": "Perintah `{{cmd}}` tidak dikenali. Perintah yang tersedia: /new, /project, /model, /permission, /session, /ctr, /exctr, /settings, /stop, /help",
           "detachedBySlash": "🚪 Pengambilalihan sudah diakhiri. Pesan berikutnya kembali ke obrolan WeCom ini.",
           "detachedByRevoke": "⚠️ Pengambilalihan ditarik kembali di Cindy Desktop. Pesan berikutnya kembali ke obrolan WeCom ini.",
           "notAttached": "Saat ini tidak ada tugas yang sedang diambil alih.",
-          "companionManagedCommand": "🧭 Koneksi ini sudah diserahkan ke Rekan, jadi model, izin, dan direktori kerja mengikuti pengaturan Rekan. Ubah di pengaturan Rekan di Cindy."
+          "companionManagedCommand": "🧭 Koneksi ini sudah diserahkan ke Rekan, jadi model, izin, dan direktori kerja mengikuti pengaturan Rekan. Ubah di pengaturan Rekan di Cindy.",
+          "settings": "⚙️ Pengaturan saat ini\n\nProyek: {{workspace}}\nAgent: {{agent}}\nModel: {{model}}\nTingkat penalaran: {{effort}}\nIzin: {{permission}}\n\nUntuk mengubahnya, kirim /project, /model, atau /permission~",
+          "settingsCompanion": "⚙️ Pengaturan saat ini (Rekan)\n\nProyek: {{workspace}}\nAgent: {{agent}}\nModel: {{model}}\nTingkat penalaran: {{effort}}\nIzin: {{permission}}\n\nModel, izin, dan direktori kerja mengikuti pengaturan Rekan. Ubah di pengaturan Rekan di Cindy.",
+          "companionDmNew": "🧭 Ini obrolan utama Rekan-mu, yang terus berlanjut dan tidak membuka sesi baru. Kalau mau ganti topik, katakan saja; untuk pekerjaan terpisah, Rekan akan membuka tugas latar belakang sendiri.",
+          "companionLaneNew": "🌱 Obrolan baru sudah dimulai untuk grup ini. Konteks sebelumnya sudah disimpan, ayo mulai dari awal~"
         },
         "agent": {
           "completedNoText": "✅ Tugas selesai (tidak ada output teks pada giliran ini)",
@@ -15538,7 +15575,13 @@
           },
           "ask": {
             "noOptionsHint": "_Balas dengan teks saja._",
-            "resolved": "✅ Dipilih: {{option}}"
+            "resolved": "✅ Dipilih: {{option}}",
+            "multi": {
+              "title": "❓ Ada beberapa hal yang perlu dikonfirmasi",
+              "multiSelectHint": " (bisa pilih lebih dari satu)",
+              "submitLabel": "Kirim jawaban",
+              "selectedMark": "✅ "
+            }
           },
           "plan": {
             "title": "📋 Rencana",
@@ -15586,7 +15629,25 @@
             "sessionBusyOldCardPlaceholder": "⏳ Tugas itu masih berjalan. Coba lagi nanti.",
             "sessionBusyPrompt": "⏳ **{{sessionTitle}}** sedang berjalan. Tunggu sampai giliran ini selesai.",
             "takeoverLoadingPrompt": "⏳ Mengambil alih **{{sessionTitle}}**…",
-            "newSessionWelcomePrompt": "✨ Tugas baru dibuat di **{{workspaceName}}**. Kirim instruksi pertama."
+            "newSessionWelcomePrompt": "✨ Tugas baru dibuat di **{{workspaceName}}**. Kirim instruksi pertama.",
+            "recentSessions": {
+              "title": "🕑 Sesi terkini",
+              "hint": "Klik satu untuk diambil alih dan dilanjutkan (urut waktu lintas proyek) · pakai /ctr untuk memilih per proyek · 🚪 Keluar membatalkan",
+              "emptyBody": "_Belum ada sesi aktif di desktop~ Mulai dulu satu di desktop, lalu kembali ke sini_"
+            }
+          },
+          "project": {
+            "title": "📂 Ganti direktori proyek",
+            "hint": "**Saat ini**: {{name}}\nPilih proyek, dan pesan berikutnya akan dikerjakan di direktori itu (konteks dibuka ulang; pengaturan model dan izin dipertahankan)",
+            "emptyBody": "_Belum ada workspace proyek yang aktif di desktop~ Buka dulu satu proyek di desktop, lalu kembali ke sini_",
+            "btnDialogue": "💬 Kembali ke obrolan",
+            "btnCancel": "🚪 Batal saja",
+            "resolvedPick": "📂 Sudah beralih ke **{{name}}** — konteks baru sudah siap, kirim instruksi untuk mulai. Untuk kembali ke obrolan biasa, kirim /project lalu pilih “Kembali ke obrolan”",
+            "resolvedDialogue": "💬 Sudah kembali ke direktori obrolan, konteks dimulai ulang~",
+            "resolvedCancel": "🚪 Tidak berganti, keadaan sekarang dipertahankan",
+            "switchFailed": "❌ Gagal berganti: {{reason}} (direktorinya mungkin sudah dipindahkan atau dihapus)",
+            "attachedUnsupported": "🎮 Kamu sedang mengambil alih sesi desktop lewat /ctr — selama mengambil alih, pesan langsung masuk ke sesi itu, jadi /project tidak perlu. Untuk berganti proyek, kirim `/exctr` untuk keluar dari pengambilalihan dulu",
+            "dialogueName": "Obrolan (direktori terkelola)"
           }
         },
         "interaction": {
@@ -21866,6 +21927,8 @@
       "catalogEmpty": "Belum ada Skill di kategori ini",
       "local": "Skill lokal",
       "localEmpty": "Belum ada Skill lokal",
+      "scanIncomplete": "Sebagian Skill tidak dapat dimuat. Skill yang tersedia ditampilkan di bawah.",
+      "scanFailed": "Skill lokal tidak dapat dimuat.",
       "installed": "Terpasang",
       "globalScope": "Global",
       "sourceSkillhub": "SkillHub",

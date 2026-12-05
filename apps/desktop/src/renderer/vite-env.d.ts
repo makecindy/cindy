@@ -640,6 +640,22 @@ interface FeishuBotRegistrationStatusPayload {
   error?: string;
 }
 
+interface WecomBotRegistrationBeginResult {
+  ok: boolean;
+  scode?: string;
+  verificationUrl?: string;
+  qrPageUrl?: string;
+  expiresIn?: number;
+  runId?: number;
+  error?: string;
+}
+
+interface WecomBotRegistrationStatusPayload {
+  status: 'pending' | 'scanned' | 'success' | 'expired' | 'cancelled' | 'error';
+  runId?: number;
+  error?: string;
+}
+
 /** Auth state pushed from main → renderer via 'auth:state-change'. */
 interface AuthStateChangePayload {
   user: AuthUser | null;
@@ -2808,6 +2824,15 @@ interface ElectronAPI {
         payload: import('../shared/botImConnection').BotImFeishuRegistrationStatus,
       ) => void,
     ) => () => void;
+    wecomRegistrationBegin?: (payload: {
+      botId: string;
+    }) => Promise<import('../shared/botImConnection').BotImWecomRegistrationBeginResult>;
+    wecomRegistrationCancel?: (runId?: number) => Promise<{ ok: true }>;
+    onWecomRegistrationStatus?: (
+      listener: (
+        payload: import('../shared/botImConnection').BotImWecomRegistrationStatus,
+      ) => void,
+    ) => () => void;
     onChanged: (
       listener: (payload: import('../shared/botImConnection').BotImConnectionListPayload) => void,
     ) => () => void;
@@ -2845,28 +2870,41 @@ interface ElectronAPI {
       status: WecomBotTransportStatus;
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }>;
     setConfig: (payload: { botId: string; secret: string }) => Promise<{
       status: WecomBotTransportStatus;
       saveErrorStatus?: WecomBotTransportStatus;
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }>;
     reconnect: () => Promise<{
       status: WecomBotTransportStatus;
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }>;
     disconnect: () => Promise<{
       status: WecomBotTransportStatus;
       botId: string | null;
       ownerUserId: string | null;
+      lifecycleAnnouncement?: boolean;
     }>;
+    setLifecycleAnnouncement?: (
+      enabled: boolean,
+    ) => Promise<{ ok: true; lifecycleAnnouncement: boolean }>;
+    registrationBegin?: () => Promise<WecomBotRegistrationBeginResult>;
+    registrationCancel?: (runId?: number) => Promise<{ ok: true }>;
+    onRegistrationStatus?: (
+      callback: (payload: WecomBotRegistrationStatusPayload) => void,
+    ) => () => void;
     onStatusChange: (
       callback: (update: {
         status: WecomBotTransportStatus;
         botId: string | null;
         ownerUserId: string | null;
+        lifecycleAnnouncement?: boolean;
       }) => void,
     ) => () => void;
   };
