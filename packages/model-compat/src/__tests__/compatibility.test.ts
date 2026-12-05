@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Readable } from 'node:stream';
 import { createCodexResponsesCompatibilityAdapter, normalizeProviderRequest, prepareResponsesCompatibility, resolveProviderCompatibilityProfile, sanitizeXaiTools, hasCacheOnlySearchProhibition } from '../index';
 
@@ -442,6 +442,41 @@ describe('request-owned Responses compatibility', () => {
     expect(response.output[0]).toMatchObject({ type: 'custom_tool_call', call_id: 'a', name: 'exec', input: 'text("你好")' });
     expect(response.output[1]).toMatchObject({ type: 'function_call', call_id: 'b', namespace: 'files', name: 'read' });
     expect(input.tools[1]!.type).toBe('namespace');
+  });
+
+  // Fingerprint 5f6758cf87bdd605, unit: a function-only gateway model returned the Code Mode
+  // call with an object `input`. The production chain must hand it to Codex as raw custom input
+  // instead of failing the stream mid-response, and report its shape once through the logger.
+  it.each(['application/json', 'text/event-stream'])('restores malformed Code Mode arguments without failing the response (%s)', async contentType => {
+    const logger = { warn: vi.fn() };
+    const adapter = createCodexResponsesCompatibilityAdapter({ logger });
+    const route = { harness: 'codex', protocol: 'openai-responses', upstreamBase: 'https://gateway.example/v1', model: 'deepseek/deepseek-flash' } as const;
+    const request = adapter.adaptRequest({ model: route.model, tools: [
+      { type: 'custom', name: 'exec', description: 'Run JavaScript' },
+      { type: 'custom', name: 'apply_patch', description: 'Apply a patch' },
+    ] }, 3, route, true) as { tools: Array<{ name: string }> };
+    const args = '{"input":{"code":"text(1)"}}';
+    const item = { type: 'function_call', id: 'fc_a', call_id: 'a', name: request.tools[0]!.name, arguments: args };
+    const events = [
+      { type: 'response.output_item.added', output_index: 0, item: { ...item, arguments: '' } },
+      { type: 'response.function_call_arguments.delta', output_index: 0, item_id: item.id, delta: args },
+      { type: 'response.function_call_arguments.done', output_index: 0, item_id: item.id, arguments: args },
+      { type: 'response.output_item.done', output_index: 0, item },
+      { type: 'response.completed', response: { output: [item] } },
+    ];
+    const sse = contentType === 'text/event-stream';
+    const wire = sse ? events.map(event => `data: ${JSON.stringify(event)}\n\n`).join('') : JSON.stringify({ output: [item] });
+    const transformed = await responseText(adapter.createResponseTransform(3, { contentType, contentEncoding: '' })!, wire);
+    const restored = { type: 'custom_tool_call', id: 'ctc_a', call_id: 'a', name: 'exec', input: args };
+    if (sse) {
+      const frames = transformed.split('\n').filter(line => line.startsWith('data: ')).map(line => JSON.parse(line.slice(6)));
+      expect(frames.find(frame => frame.type === 'response.custom_tool_call_input.done')).toMatchObject({ item_id: 'ctc_a', input: args });
+      expect(frames.at(-1).response.output).toEqual([restored]);
+    } else {
+      expect(JSON.parse(transformed).output).toEqual([restored]);
+    }
+    expect(logger.warn).toHaveBeenCalledTimes(1);
+    expect(logger.warn.mock.calls[0]![1]).toMatchObject({ reqId: 3, tool: 'exec', shape: 'non-string-input', fields: ['input:object(1)'] });
   });
 
   it('keeps native GPT namespaces and no-op response bodies unchanged', () => {

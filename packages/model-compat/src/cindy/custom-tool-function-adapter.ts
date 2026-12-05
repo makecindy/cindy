@@ -2,9 +2,10 @@ import { Buffer } from 'node:buffer';
 import { Transform, type TransformCallback } from 'node:stream';
 import { TextDecoder } from 'node:util';
 
+import { unwrapFreeformToolInput } from '../upstream/responses/apply-patch-envelope.js';
 import { shortenResponsesItemId } from './proxy/transform.js';
 import { ChatBridgeToolContext, type ChatBridgeToolSpec } from './tool-context.js';
-import type { ResponsesRequest } from './types.js';
+import type { ChatBridgeLogger, ResponsesRequest } from './types.js';
 
 const MAX_PENDING_BYTES = 16 * 1024 * 1024;
 const MAX_PENDING_REQUESTS = 256;
@@ -33,18 +34,47 @@ function stringifyInput(value: unknown): string {
   return serialized;
 }
 
-function unwrapArguments(value: unknown): string {
-  if (typeof value !== 'string') throw new Error('adapted custom tool call has no function arguments');
+const MAX_DIAGNOSTIC_FIELDS = 8;
+// Field names are model text and may themselves carry user data, so only names that describe
+// where a model put its tool input are logged verbatim.
+const DIAGNOSTIC_FIELD_NAMES = new Set([
+  'input', 'code', 'patch', 'command', 'cmd', 'script', 'source', 'content', 'text', 'arguments', 'args',
+]);
+
+function jsonType(value: unknown): string {
+  return value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+}
+
+/**
+ * Describes arguments that are not a `{input:string}` envelope for the malformed-call
+ * diagnostic: top-level field names, JSON types and lengths only. Argument text never reaches
+ * the log, and field names outside the fixed diagnostic set are redacted.
+ */
+function describeArgumentsShape(argumentsText: unknown): Record<string, unknown> {
+  if (typeof argumentsText !== 'string') return { shape: 'missing-arguments' };
+  const base = { argumentsLength: argumentsText.length };
+  if (!argumentsText.trim()) return { ...base, shape: 'empty' };
   let parsed: unknown;
   try {
-    parsed = JSON.parse(value);
+    parsed = JSON.parse(argumentsText);
   } catch {
-    throw new Error('adapted custom tool call arguments are not valid JSON');
+    return { ...base, shape: 'non-json' };
   }
-  if (!isObject(parsed) || typeof parsed.input !== 'string') {
-    throw new Error('adapted custom tool call arguments have no string input');
-  }
-  return parsed.input;
+  if (!isObject(parsed)) return { ...base, shape: `json-${jsonType(parsed)}` };
+  const record = parsed;
+  const names = Object.keys(record);
+  return {
+    ...base,
+    shape: Object.hasOwn(record, 'input') ? 'non-string-input' : 'missing-input',
+    fieldCount: names.length,
+    fields: names.slice(0, MAX_DIAGNOSTIC_FIELDS).map((name) => {
+      const value = record[name];
+      const length = typeof value === 'string' || Array.isArray(value) ? value.length
+        : isObject(value) ? Object.keys(value).length : undefined;
+      const label = DIAGNOSTIC_FIELD_NAMES.has(name) ? name : '<redacted>';
+      return `${label}:${jsonType(value)}${length === undefined ? '' : `(${length})`}`;
+    }),
+  };
 }
 
 /**
@@ -135,8 +165,14 @@ function customToolEvent(event: Record<string, unknown>): Record<string, unknown
 
 interface AdaptedCall {
   spec: ChatBridgeToolSpec;
+  callId?: string;
   arguments: string;
   input?: string;
+}
+
+export interface ResponsesCustomToolFunctionAdapterOptions {
+  /** Receives one shape-only WARN per adapted call whose arguments are not `{input:string}`. */
+  logger?: Pick<ChatBridgeLogger, 'warn'>;
 }
 
 /**
@@ -144,20 +180,45 @@ interface AdaptedCall {
  *
  * SSE frames may split UTF-8, JSON, and parallel function arguments across chunks, so `pending`
  * holds incomplete framing while `calls` tracks each output index until its matching done event.
- * Non-streaming JSON is buffered until EOF. Invalid adapted arguments and oversized buffers fail
- * explicitly because passing a function call through would make Codex execute the wrong protocol.
+ * Non-streaming JSON is buffered until EOF. Oversized buffers fail explicitly. Every adapted call is
+ * restored as a custom tool call, never passed through as a function call Codex would execute
+ * under the wrong protocol. Arguments that are not a `{input:string}` envelope become the raw
+ * custom input, as in the Anthropic bridge and the upstream repair: the tool handles them like any
+ * other input (typically returning an error the model can act on) instead of the whole response
+ * failing.
  */
 class CustomToolResponseTransform extends Transform {
   private readonly decoder = new TextDecoder();
   private readonly calls = new Map<number, AdaptedCall>();
+  private readonly reportedCallIds = new Set<string>();
   private pending = '';
   private responseArgumentBytes = 0;
 
   constructor(
     private readonly specs: ReadonlyMap<string, ChatBridgeToolSpec>,
     private readonly sse: boolean,
+    private readonly requestId: number,
+    private readonly logger: Pick<ChatBridgeLogger, 'warn'> | undefined,
   ) {
     super();
+  }
+
+  private restoreInput(argumentsText: unknown, spec: ChatBridgeToolSpec, callId: unknown): string {
+    const input = unwrapFreeformToolInput(argumentsText);
+    // A real envelope's input is strictly shorter than its JSON text, so the shared unwrapper
+    // returns the text itself (or '' when it is missing) exactly when it fell back.
+    if (typeof argumentsText === 'string' && input !== argumentsText) return input;
+    // SSE restores the same call again from output_item.done and the terminal response.
+    const id = typeof callId === 'string' ? callId : undefined;
+    if (id === undefined || !this.reportedCallIds.has(id)) {
+      if (id !== undefined) this.reportedCallIds.add(id);
+      this.logger?.warn?.('adapted custom tool call arguments are not an {input:string} envelope; restoring them as raw custom tool input', {
+        reqId: this.requestId,
+        tool: spec.name,
+        ...describeArgumentsShape(argumentsText),
+      });
+    }
+    return input;
   }
 
   private rewriteItem(item: unknown, call?: AdaptedCall): Record<string, unknown> | null {
@@ -168,7 +229,7 @@ class CustomToolResponseTransform extends Transform {
       ...item,
       type: 'custom_tool_call',
       name: spec.name,
-      input: call?.input ?? unwrapArguments(call?.arguments ?? item.arguments),
+      input: call?.input ?? this.restoreInput(call?.arguments ?? item.arguments, spec, item.call_id),
     };
     delete next.arguments;
     return normalizeToolItemId(next);
@@ -196,6 +257,7 @@ class CustomToolResponseTransform extends Transform {
       this.responseArgumentBytes = nextArgumentBytes;
       this.calls.set(index, {
         spec,
+        ...(typeof event.item.call_id === 'string' ? { callId: event.item.call_id } : {}),
         arguments: argumentsText,
       });
       const item: Record<string, unknown> = {
@@ -218,7 +280,9 @@ class CustomToolResponseTransform extends Transform {
       return [];
     }
     if (event.type === 'response.function_call_arguments.done' && call) {
-      call.input = unwrapArguments(typeof event.arguments === 'string' ? event.arguments : call.arguments);
+      call.input = this.restoreInput(
+        typeof event.arguments === 'string' ? event.arguments : call.arguments, call.spec, call.callId,
+      );
       const delta: Record<string, unknown> = {
         ...customToolEvent(event), type: 'response.custom_tool_call_input.delta', delta: call.input,
       };
@@ -322,6 +386,7 @@ export interface ResponsesCustomToolFunctionAdapter {
 /** Symmetric adapter for Responses providers that only accept function tools. */
 export function createResponsesCustomToolFunctionAdapter(
   customToolNames: readonly string[],
+  options: ResponsesCustomToolFunctionAdapterOptions = {},
 ): ResponsesCustomToolFunctionAdapter {
   const selected = new Set(customToolNames);
   const responseSpecs = new Map<number, {
@@ -421,7 +486,7 @@ export function createResponsesCustomToolFunctionAdapter(
       if (!sse && !contentType.includes('application/json')) {
         throw new Error(`custom tool response has unsupported content type '${response.contentType}'`);
       }
-      return new CustomToolResponseTransform(specs, sse);
+      return new CustomToolResponseTransform(specs, sse, requestId, options.logger);
     },
   };
 }
