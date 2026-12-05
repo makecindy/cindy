@@ -828,6 +828,7 @@ import {
   setWorkerFocus,
   updateWorkerIdentity,
   updateWorkerStatus,
+  setWorkerLatestReport,
 } from '../localDb/orcaTeamStore.js';
 import {
   botLifecycleEvents,
@@ -1340,6 +1341,7 @@ import {
   createOrcaUiAssignmentHistoryGate,
 } from './orcaUiAssignmentHistoryGate.js';
 import { orcaModelDiscoveryFailure, throwOrcaServiceFailure } from './orcaServiceFailure.js';
+import type { OrcaStructuredWorkerReport } from '@cindy/orca-workflow';
 import {
   captureOrcaDeliveryBaselines,
   createOrcaTeamService,
@@ -1359,6 +1361,7 @@ import {
   type WorkerTerminalTurnCapture,
   rebaseRestoredWorkerTerminal,
 } from './orcaTeamService.js';
+import { installDesktopDispatchJudgeModel } from './orcaTurnGateModel.js';
 import {
   agentDeviceCatalogFailure,
   buildOrcaLeadSessionSnapshot,
@@ -3839,7 +3842,10 @@ function requireInteger(value: unknown, key: CollaborationSettingKey): number {
   return value;
 }
 
-function validateCollaborationSettingValue(key: CollaborationSettingKey, value: unknown): number {
+function validateCollaborationSettingValue(
+  key: CollaborationSettingKey,
+  value: unknown,
+): number {
   const next = requireInteger(value, key);
   const current = readCollaborationSettings();
   if (key === 'workerIdleReleaseMinutes') {
@@ -4728,6 +4734,18 @@ export function captureLocalWorkerReport(
 ): (accepted: boolean, receipt?: WorkerReportReceipt) => Promise<void> {
   if (!orcaTeamServiceForEvents) throw new Error('Orca team service is not initialized');
   return orcaTeamServiceForEvents.captureLocalWorkerReport(sessionId);
+}
+
+/**
+ * 只落库、不派发、不结算的结构化进度回报。progress 走这里，因此不占 Lead 的 turn 或队列。
+ * 身份已由 bridge 的 resolveWorkerLink 核实，这里只按 sessionId 找归属 worker。
+ */
+export async function recordWorkerReport(
+  sessionId: string,
+  report: OrcaStructuredWorkerReport,
+): Promise<void> {
+  if (!orcaTeamServiceForEvents) throw new Error('Orca team service is not initialized');
+  await orcaTeamServiceForEvents.recordWorkerReport(sessionId, report);
 }
 
 /** Worker 管理自己排在 Lead 队列里的回报；bridge 核实 Worker 身份后经这里进入宿主队列。 */
@@ -19899,6 +19917,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       inputCoordinator.mergeQueuedMessagesAtomically(sessionId, clientIds, buildReplacement).merged,
   };
 
+  // L1 派发判定：桌面注入自己的辅助模型链（Host 走它自己的 ports）。
+  installDesktopDispatchJudgeModel();
   const orcaTeamService = createOrcaTeamService(orcaRemoteWorkers.wrapTeamDeps({
     captureControlAuthority: async () => (await captureOrcaTaskAuthority()).assertCurrent,
     // Queued dispatch acceptance and terminal-time retries land after this turn is gone.
@@ -19916,6 +19936,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     // 归档 / 显式 idle 会释放 runtime；先取消未落地的后台预热，避免释放后被重新拉起。
     cancelWorkerResume: (sessionId) => orcaWorkerResumeScheduler.cancel(sessionId),
     updateWorkerStatus,
+    setWorkerLatestReport,
     updateWorkerIdentity,
     markWorkerIdle: async (workerId) => {
       const now = Date.now();
@@ -20077,18 +20098,26 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     ...orcaQueueHostDeps,
     steerStoredQueuedMessage: steerStoredControlMessage,
     moveQueuedMessage: moveStoredControlMessage,
-    sendAutoBridgeToLead: async (leadSessionId, message, workerId, _report, reportClientId) => {
+    // 宿主 -> Lead 队列的唯一盖章入口：Worker 回报与派单主张纠正文都从这里进队列，
+    // 合批归属只有这一处，别的入口不得自行盖 autoBridge（见 orcaAutoBridgeBatch.contract）。
+    sendAutoBridgeToLead: async (
+      leadSessionId,
+      message,
+      workerId,
+      _report,
+      reportClientId,
+    ) => {
       const result = await dispatchInterAgentMessage({
         targetSessionId: leadSessionId,
         ...(reportClientId ? { reportClientId } : {}),
         rawContent: message,
         source: 'worker',
-        senderLabel: 'Worker',
-        workerId,
+        senderLabel: workerId ? 'Worker' : 'Orca host',
+        ...(workerId ? { workerId } : {}),
         autoBridge: true,
         meta: {
           source: 'maker-ipc/auto-bridge',
-          context: `worker_auto_bridge/${leadSessionId}/${workerId}`,
+          context: `auto_bridge/${leadSessionId}/${workerId ?? 'host'}`,
         },
       });
       return { accepted: result.ok, ...(!result.ok && result.reportRejected ? { reportRejected: true as const } : {}) };
@@ -20110,6 +20139,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     },
     reportWithdrawalStanding: (workerSessionId, queuedMessageId) =>
       orcaTeamService.workerReportWithdrawalStanding(workerSessionId, queuedMessageId),
+    onReportContentMutated: (workerSessionId, queuedMessageIds) =>
+      orcaTeamService.workerReportQueuedContentMutated(workerSessionId, queuedMessageIds),
     adoptQueuedReport: (workerSessionId, queuedMessageId) =>
       orcaTeamService.adoptWorkerQueuedReport(workerSessionId, queuedMessageId),
     log,
