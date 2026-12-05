@@ -1796,6 +1796,17 @@ function installHostClientMode(): boolean {
       }
     },
     onPluginPush: (channel, payload, ownerStamp) => {
+      if (channel === 'skillhub:usage-analytics-refreshed') {
+        const current = projectWindowOwnerStamp();
+        const stamp = ownerStamp as Partial<typeof current> | undefined;
+        if (!isAppSessionBoundaryPending() && current?.dataOwnerId && stamp?.dataOwnerId === current.dataOwnerId
+          && stamp.ownerGeneration === current.ownerGeneration) {
+          for (const win of BrowserWindow.getAllWindows()) {
+            if (isTrustedAppRendererWindow(win)) win.webContents.send(channel, {});
+          }
+        }
+        return;
+      }
       // Pushes the windows take as they come from the local main process; the recent projects push is the
       // one updateSessionInDb sends after a move (sessions.ts broadcastRecentWorkdirsChanged).
       if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify',

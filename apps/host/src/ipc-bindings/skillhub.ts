@@ -25,13 +25,15 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
   const service = createSkillhubIpcService(skillhub);
   const market = (ctx: HostIpcHandlerContext) => new SkillhubMarketService({ fetch: skillhub.fetch(ctx) });
   const fail = (err: unknown) => ({ success: false, error: err instanceof Error ? err.message : String(err) });
+  const isReadGuardError = (err: unknown) => err instanceof Error && 'code' in err
+    && (err.code === 'PERMISSION_DENIED' || err.code === 'PRECONDITION_FAILED');
   function read<T>(fn: (input: T, ctx: HostIpcHandlerContext) => unknown, onError: (err: unknown) => unknown = fail): HostIpcBinding {
     return async ([input], ctx) => {
       service.assertCurrent(ctx);
       try { return await fn(input as T, ctx); }
       catch (err) {
         service.assertCurrent(ctx);
-        if (err instanceof Error && 'code' in err && (err.code === 'PERMISSION_DENIED' || err.code === 'PRECONDITION_FAILED')) throw err;
+        if (isReadGuardError(err)) throw err;
         return onError(err);
       }
     };
@@ -63,7 +65,7 @@ export function skillhubIpcBindings({ skillhub }: SkillhubIpcDeps): Record<strin
         return result;
       } catch (err) {
         service.assertCurrent(ctx);
-        if (err instanceof Error && 'code' in err && err.code === 'PERMISSION_DENIED') throw err;
+        if (isReadGuardError(err)) throw err;
         const transient = err instanceof ServerApiError
           && (err.statusCode === 0 || err.statusCode === 408 || err.statusCode === 429 || err.statusCode >= 500);
         return { status: 'unavailable', ...(transient ? { reason: 'service' } : {}) };

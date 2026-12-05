@@ -83,17 +83,20 @@ describe('host settings CAS and pure inspection', () => {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 
-  it.skipIf(process.platform === 'win32')('leaves a preexisting temporary symlink and its target untouched', async () => {
+  it('leaves a preexisting temporary symlink and its target untouched', async () => {
     const { dir, file, store } = createTempStore();
     try {
-      const sentinel = path.join(dir, 'sentinel');
+      const target = path.join(dir, 'target');
+      fs.mkdirSync(target);
+      const sentinel = path.join(target, 'sentinel');
       fs.writeFileSync(sentinel, 'keep');
-      fs.symlinkSync(sentinel, file + '.tmp');
+      fs.symlinkSync(target, file + '.tmp', 'junction');
       await store.updateAtomic(() => ({ limit: 9 }));
       expect(JSON.parse(fs.readFileSync(file, 'utf8'))).toEqual({ limit: 9 });
       expect(fs.readFileSync(sentinel, 'utf8')).toBe('keep');
-      expect(fs.readlinkSync(file + '.tmp')).toBe(sentinel);
-      expect(fs.readdirSync(dir).sort()).toEqual(['sentinel', 'settings.json', 'settings.json.tmp']);
+      expect(fs.lstatSync(file + '.tmp').isSymbolicLink()).toBe(true);
+      expect(fs.realpathSync(file + '.tmp')).toBe(fs.realpathSync(target));
+      expect(fs.readdirSync(dir).sort()).toEqual(['settings.json', 'settings.json.tmp', 'target']);
     } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 

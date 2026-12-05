@@ -2648,6 +2648,8 @@ const ipcRoute = createHostIpcRoute({
       verifySkillSnapshot: expected => plugins?.verifySkillSnapshot(expected) ?? Promise.resolve(false),
       assertWritable: assertHostIpcWritable,
       profileHoldGeneration: inputQueue.profileHoldGeneration,
+      onUsageRefreshed: ownerStamp => eventHub.publish({ type: 'plugin_push',
+        channel: 'skillhub:usage-analytics-refreshed', payload: {}, ownerStamp }),
       fetch: createSkillhubMarketFetcher(serverApi, () =>
         readAuthEndpoints(account.realm === 'cn' || account.realm === 'global' ? account.realm : resolveHostRegion()).cindySkillHubApiBaseUrl),
     },

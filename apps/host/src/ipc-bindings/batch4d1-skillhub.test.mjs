@@ -139,6 +139,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     loadGhostFirstPartyFactsForGhost: () => assert.fail('Plugin identity lookup must remain passive'),
   });
   const sandboxHome = path.join(root, 'home');
+  context.mock.method(os, 'homedir', () => sandboxHome);
   const day = new Date().toISOString().slice(0, 10).replaceAll('-', '/');
   const transcript = path.join(sandboxHome, '.codex', 'sessions', day, 'rollout-fixture-session.jsonl');
   fs.mkdirSync(path.dirname(transcript), { recursive: true });
@@ -148,6 +149,8 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   } }));
   let afterPluginApprovalCheck = () => {};
   let readTranscript = (file, signal) => fs.promises.readFile(file, { encoding: 'utf8', signal });
+  let usageRefreshed = Promise.withResolvers();
+  let usageRefreshEvents = 0;
   const bindings = skillhubIpcBindings({ skillhub: {
     getMaker: () => ({ listCustomizations: async ({ workingDirs }) => {
       await discover();
@@ -173,6 +176,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
       readTranscriptFile: (file, signal) => readTranscript(file, signal) },
     isOwnerCurrent: stamp => stamp.dataOwnerId === owner.dataOwnerId && stamp.ownerGeneration === owner.ownerGeneration,
     isOwnerBoundaryPending: () => false, assertWritable, profileHoldGeneration: () => holdGeneration, fetch: () => fetch,
+    onUsageRefreshed: stamp => { usageRefreshEvents++; usageRefreshed.resolve(stamp); },
   } });
   const logs = [];
   const route = createHostIpcRoute({ instanceId: 'fixture-host', readOwnerStamp: () => owner,
@@ -286,8 +290,9 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   assert.equal((await invoke('set-enabled', [toggle])).body.error.code, 'OWNER_CHANGED');
   projectRead = () => {};
   assert.equal((await invoke('read-raw', [{ filePath: mdPath }])).body.error?.code, 'PERMISSION_DENIED');
-  assert.deepEqual(fileTree(root).filter(([file]) => file !== 'profile/usage.sqlite'),
-    afterHold.filter(([file]) => file !== 'profile/usage.sqlite'));
+  const dbRelative = path.relative(root, dbFile);
+  assert.deepEqual(fileTree(root).filter(([file]) => file !== dbRelative),
+    afterHold.filter(([file]) => file !== dbRelative));
   await call('scan', scan);
   setProjectActive(false);
   assert.equal((await invoke('read-raw', [{ filePath: mdPath }])).body.error?.code, 'PERMISSION_DENIED');
@@ -313,7 +318,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   assert.equal((await call('scan', scan)).skills.find(skill => skill.name === 'fixture').cindyEnabled, false);
   // Renew the same path's grant while an actual filesystem read is paused.
   await writeSnapshot(absolutePath, 'fixture');
-  for (const [channel, params] of [['get-folder-hash', selection], ['get-snapshot-diff', { ...selection, name: 'fixture' }]]) {
+  for (const [channel, params] of [['get-folder-hash', selection], ['get-snapshot-diff', { ...selection, name: 'fixture' }], ['compare-published', selection]]) {
     const entered = Promise.withResolvers();
     const resume = Promise.withResolvers();
     const readdir = fs.promises.readdir;
@@ -434,10 +439,14 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   const diagnosis = 'get-usage-diagnosis-context';
   const summary = 'get-usage-summary';
   const run = (channel, signal) => invoke(channel, [usage], undefined, 'doc-a', signal);
-  const checkSummary = ({ body }, label, count = 1) => {
+  const checkSummary = ({ body }, label, count = 1, refreshing = false) => {
     assert.equal(body.result?.success, true, label);
     assert.equal(body.result.summary.totalUseCount, count, label);
-    assert.equal(body.result.refreshing, false, label + ': refreshing must be false');
+    assert.equal(body.result.refreshing, refreshing, label);
+  };
+  const checkDiagnosis = ({ body }, label) => {
+    assert.equal(body.result?.success, true, label);
+    assert.equal(body.result.context.summary.totalUseCount, 1, label);
   };
   const resetIndex = () => {
     sqlite.exec('DELETE FROM migration_meta; DELETE FROM skill_usage_sources; DELETE FROM skill_usage_exposures');
@@ -462,20 +471,15 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     return { stages, reads: () => reads };
   }
   const firstRead = gatedReads(1);
-  let summaryReturned = false;
-  const firstSummary = run(summary).finally(() => { summaryReturned = true; });
+  const firstSummary = run(summary);
   await firstRead.stages[0].entered.promise;
   try {
-    await new Promise(setImmediate);
-    assert.equal(summaryReturned, false, 'summary waits for transcript indexing');
-    // Keep demand alive while reading the cold cache during hold.
-    held = true;
-    const beforeHeldSummary = fileTree(root);
-    checkSummary(await run(summary), 'hold uses cold cache during active refresh', 0);
-    assert.deepEqual(fileTree(root), beforeHeldSummary);
-    held = false;
+    checkSummary(await firstSummary, 'cold cache returns before indexing', 0, true);
+    checkSummary(await run(summary), 'second summary shares the flight', 0, true);
+    assert.equal(usageRefreshEvents, 0, 'completion is not emitted before indexing');
   } finally { firstRead.stages[0].resume.resolve(); }
-  checkSummary(await firstSummary, 'cold summary');
+  assert.deepEqual(await usageRefreshed.promise, owner);
+  assert.equal(usageRefreshEvents, 1, 'the shared flight emits one completion');
   let discoveries = 0;
   // Make the transcript dirty. If the completed-run throttle fails, it is read again.
   fs.appendFileSync(transcript, '\n');
@@ -489,6 +493,16 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   assert.deepEqual(fileTree(root), afterRefresh);
   held = false;
 
+  client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(client, owner.dataOwnerId);
+  usageRefreshed = Promise.withResolvers();
+  const { stages: [warmRead] } = gatedReads(1);
+  try {
+    checkSummary(await run(summary), 'warm cache returns before rereading transcripts', 1, true);
+    await warmRead.entered.promise;
+  } finally { warmRead.resume.resolve(); }
+  assert.deepEqual(await usageRefreshed.promise, owner);
+
   for (const scenario of ['hold release', 'cancel one', 'cancel all', 'abandoned']) {
     resetIndex();
     const needsSecondRead = scenario !== 'cancel one';
@@ -496,7 +510,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     const before = fileTree(root);
     const a = new AbortController();
     const b = new AbortController();
-    const first = run(scenario === 'cancel one' ? diagnosis : summary, a.signal);
+    const first = run(diagnosis, a.signal);
     let second;
     try {
       const oldSignal = await oldRead.entered.promise;
@@ -505,18 +519,18 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
         holdGeneration++;
         checkSummary(await run(summary), 'hold before release', 0);
         held = false;
-        second = run(summary);
+        second = run(diagnosis);
       } else {
-        if (scenario !== 'abandoned') second = run(summary, b.signal);
+        if (scenario !== 'abandoned') second = run(diagnosis, b.signal);
         a.abort();
         assert.equal((await first).body.error?.code, 'ABORTED', 'A returns before transcript release');
         if (scenario === 'cancel all') {
           b.abort();
           assert.equal((await second).body.error?.code, 'ABORTED', 'B returns before transcript release');
           assert.deepEqual(fileTree(root), before, 'all cancelled before the first write');
-          second = run(summary);
+          second = run(diagnosis);
         } else if (scenario === 'abandoned') {
-          second = run(summary);
+          second = run(diagnosis);
         }
       }
       if (needsSecondRead) {
@@ -526,7 +540,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
         assert.equal(oldSignal?.aborted, true, scenario + ': old transcript receives abort');
         assert.deepEqual(fileTree(root), before, scenario + ': old refresh did not write');
         newRead.resume.resolve();
-        checkSummary(await second, scenario);
+        checkDiagnosis(await second, scenario);
         const afterNew = fileTree(root);
         if (scenario === 'abandoned') oldRead.error = new Error('fixture late read rejection');
         oldRead.resume.resolve();
@@ -536,7 +550,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
       } else {
         assert.equal(oldSignal?.aborted, false, 'cancel one: B keeps the shared read alive');
         oldRead.resume.resolve();
-        checkSummary(await second, scenario);
+        checkDiagnosis(await second, scenario);
       }
       if (scenario === 'hold release') await first;
       assert.equal(reads(), needsSecondRead ? 2 : 1);
@@ -559,7 +573,7 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   });
   readTranscript = file => fs.promises.readFile(file, 'utf8');
   const writingRequest = new AbortController();
-  const interruptedWrite = run(summary, writingRequest.signal);
+  const interruptedWrite = run(diagnosis, writingRequest.signal);
   try {
     await writing.promise;
     writingRequest.abort();
@@ -567,31 +581,29 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
     client = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
     setCurrentDbClient(client, owner.dataOwnerId);
     const nextQueries = context.mock.method(client, 'queryOne');
-    const fresh = run(summary);
+    const fresh = run(diagnosis);
     await new Promise(setImmediate);
     assert.equal(nextQueries.mock.callCount(), 0, 'fresh client waits for an entered SQLite write');
     finishWrite.resolve();
-    checkSummary(await fresh, 'fresh client after write drain');
+    checkDiagnosis(await fresh, 'fresh client after write drain');
   } finally { finishWrite.resolve(); gatedWriter.mock.restore(); }
 
-  // After the action takes its read grant, revoke the project during refresh
-  // and the plugin during aggregation. Exercise both response shapes.
+  // Revoke read grants during diagnosis refresh and during both aggregations.
   const assertWithheld = ({ body }, code, label) => {
     assert.equal(body.error?.code, code, label);
     assert.equal(body.result, undefined, label + ': no derived data');
   };
   const activePrivate = (await call('scan', scan)).skills.find(skill => skill.name === 'private' && skill.scope === 'global');
+  resetIndex();
+  const { stages: [reading] } = gatedReads(1);
+  const pending = invoke(diagnosis, [{ name: 'fixture', mdPath }]);
+  try {
+    await reading.entered.promise;
+    setProjectActive(false);
+    reading.resume.resolve();
+    assertWithheld(await pending, 'PERMISSION_DENIED', 'diagnosis: project revoked during refresh');
+  } finally { reading.resume.resolve(); setProjectActive(true); }
   for (const channel of [summary, diagnosis]) {
-    resetIndex();
-    const { stages: [reading] } = gatedReads(1);
-    const pending = invoke(channel, [{ name: 'fixture', mdPath }]);
-    try {
-      await reading.entered.promise;
-      setProjectActive(false);
-      reading.resume.resolve();
-      assertWithheld(await pending, 'PERMISSION_DENIED', channel + ': project revoked during refresh');
-    } finally { reading.resume.resolve(); setProjectActive(true); }
-
     held = true;
     const originalQuery = client.query;
     const stub = context.mock.method(client, 'query', async (sql, params) => {
@@ -616,7 +628,22 @@ test('SkillHub route serves every contract and refuses stale or held mutations',
   } finally { rescan.mock.restore(); held = false; }
 
   const firstOwnerId = owner.dataOwnerId;
-  owner = { dataOwnerId: 'fixture-owner-b', ownerGeneration: 3 };
+  resetIndex();
+  const beforeSwitchEvents = usageRefreshEvents;
+  const beforeSwitchFiles = fileTree(root);
+  const { stages: [oldOwnerRead] } = gatedReads(1);
+  try {
+    checkSummary(await run(summary), 'old owner can read cached summary', 0, true);
+    const oldOwnerSignal = await oldOwnerRead.entered.promise;
+    const release = beginAppSessionBoundary();
+    owner = { dataOwnerId: 'fixture-owner-b', ownerGeneration: 3 };
+    release();
+    assert.equal(oldOwnerSignal.aborted, true);
+  } finally { oldOwnerRead.resume.resolve(); }
+  await oldOwnerRead.finished.promise;
+  await new Promise(setImmediate);
+  assert.equal(usageRefreshEvents, beforeSwitchEvents, 'an old owner refresh cannot notify the new owner');
+  assert.deepEqual(fileTree(root), beforeSwitchFiles, 'the old owner flight did not write');
   assertWithheld(await invoke('read-raw', [{ filePath: mdPath }]), 'PERMISSION_DENIED', 'old document after owner switch');
   const other = pluginFixture(owner.dataOwnerId, 'Second owner approved body');
   await other.approve();

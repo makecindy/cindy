@@ -213,7 +213,10 @@ function startLocalSkillUsageAnalyticsRefresh(
     state.promise = runLocalSkillUsageAnalyticsRefresh(database, options).then(completed => {
       if (completed) state.lastBackgroundRefreshFinishedAt = Date.now();
     }, error => {
-      if (!options.signal?.aborted) throw error;
+      if (!options.signal?.aborted) {
+        state.lastBackgroundRefreshFinishedAt = Date.now();
+        throw error;
+      }
     }).finally(() => {
       state.promise = null;
       activeRefreshCount -= 1;

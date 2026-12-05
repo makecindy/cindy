@@ -32,6 +32,7 @@ interface SkillhubPorts {
   isOwnerBoundaryPending?(): boolean;
   assertWritable(): void;
   profileHoldGeneration(): number;
+  onUsageRefreshed(owner: HostIpcHandlerContext['owner']): void;
   getBuiltInSkills?: () => ReturnType<typeof builtInSkillDescriptors>;
   getProjectRoots?: typeof listAllowedSkillhubProjectRoots;
   getProjectRootsSync?: typeof listAllowedSkillhubProjectRootsSync;
@@ -134,7 +135,7 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
   const getProjectRootsSync = ports.getProjectRootsSync ?? listAllowedSkillhubProjectRootsSync;
   type Scan = { owner: HostIpcHandlerContext['owner']; grants?: SkillScanGrants };
   const scans = new Map<string, Scan>();
-  type UsageDemand = { canWrite: () => boolean; waiters: Set<AbortSignal>; controller: AbortController };
+  type UsageDemand = { canWrite: () => boolean; waiters: Set<AbortSignal>; controller: AbortController; background: boolean };
   type UsageFlight = { demand: UsageDemand; promise: Promise<void> };
   // Host has one live profile. Keep the write drain across DB client epochs.
   let usageFlight: UsageFlight | undefined;
@@ -327,13 +328,39 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
 
   // A stopped flight cannot start writing again as conditions change.
   function canContinue(demand: UsageDemand): boolean {
-    if (!demand.controller.signal.aborted && (!demand.canWrite() || ![...demand.waiters].some(waiter => !waiter.aborted))) {
+    if (!demand.controller.signal.aborted && (!demand.canWrite()
+      || (!demand.background && ![...demand.waiters].some(waiter => !waiter.aborted)))) {
       demand.controller.abort();
     }
     return !demand.controller.signal.aborted;
   }
 
-  async function refreshUsage(client: CurrentDbClientSnapshot['client'], canWrite: () => boolean, signal: AbortSignal, force: boolean) {
+  function startUsageFlight(client: CurrentDbClientSnapshot['client'], canWrite: () => boolean, signal?: AbortSignal) {
+    const demand: UsageDemand = { canWrite, waiters: new Set(signal ? [signal] : []),
+      controller: new AbortController(), background: !signal };
+    const start = signal ? refreshLocalSkillUsageAnalytics : requestLocalSkillUsageAnalyticsRefresh;
+    const promise = start(client, { ...ports.usageDiscovery, signal: demand.controller.signal,
+      canWrite: () => canContinue(demand) });
+    if (!promise) return undefined;
+    const flight: UsageFlight = { demand, promise: promise.finally(() => {
+      if (usageFlight === flight) usageFlight = undefined;
+    }) };
+    usageFlight = flight;
+    return flight;
+  }
+
+  function scheduleUsageRefresh(client: CurrentDbClientSnapshot['client'], canWrite: () => boolean, notify: () => void) {
+    const active = usageFlight;
+    if (active && !canContinue(active.demand)) return false;
+    if (active?.demand.background) return true;
+    const flight = active ?? startUsageFlight(client, canWrite);
+    if (!flight) return false;
+    flight.demand.background = true;
+    void flight.promise.then(notify, notify);
+    return true;
+  }
+
+  async function refreshUsage(client: CurrentDbClientSnapshot['client'], canWrite: () => boolean, signal: AbortSignal) {
     signal.throwIfAborted();
     let joined: UsageDemand | undefined;
     let abort: ReturnType<typeof addAbortListener> | undefined;
@@ -347,22 +374,10 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
           await Promise.race([active.promise.catch(() => {}), cancelled]);
           continue;
         }
-        if (active) {
-          joined = active.demand;
-          joined.waiters.add(signal);
-          await Promise.race([active.promise, cancelled]);
-          return;
-        }
-        const demand = { canWrite, waiters: new Set([signal]), controller: new AbortController() };
-        const start = force ? refreshLocalSkillUsageAnalytics : requestLocalSkillUsageAnalyticsRefresh;
-        const promise = start(client, { ...ports.usageDiscovery, signal: demand.controller.signal,
-          canWrite: () => canContinue(demand) });
-        if (!promise) return;
-        const flight: UsageFlight = { demand, promise: promise.finally(() => {
-          if (usageFlight === flight) usageFlight = undefined;
-        }) };
-        usageFlight = flight;
-        joined = demand;
+        const flight = active ?? startUsageFlight(client, canWrite, signal);
+        if (!flight) return;
+        joined = flight.demand;
+        joined.waiters.add(signal);
         await Promise.race([flight.promise, cancelled]);
         return;
       }
@@ -390,27 +405,35 @@ export function createSkillhubIpcService(ports: SkillhubPorts) {
     const writable = () => {
       try { ports.assertWritable(); return true; } catch { return false; }
     };
-    const canWrite = () => isOwnerCurrent(ctx.owner) && !isOwnerBoundaryPending()
-      && getCurrentDbClientSnapshot() === snapshot && holdGeneration === ports.profileHoldGeneration() && writable();
+    const isSnapshotCurrent = () => isOwnerCurrent(ctx.owner) && !isOwnerBoundaryPending()
+      && getCurrentDbClientSnapshot() === snapshot;
+    const canWrite = () => isSnapshotCurrent() && holdGeneration === ports.profileHoldGeneration() && writable();
     const assertSnapshot = () => {
       assertCurrent(ctx);
       if (getCurrentDbClientSnapshot() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Skill usage database changed; retry');
     };
     assertSnapshot();
-    if (canWrite()) {
-      try { await refreshUsage(client, canWrite, ctx.signal, diagnosis); }
+    if (diagnosis && canWrite()) {
+      try { await refreshUsage(client, canWrite, ctx.signal); }
       catch (err) {
         assertSnapshot();
-        if (diagnosis) throw err;
+        throw err;
       }
     }
     assertSnapshot();
-    const result = diagnosis
-      ? await getLocalSkillUsageDiagnosisContext({ ...input, skillPath: params.mdPath, readOnly: true })
-      : { ...await getLocalSkillUsageSummary(input), refreshing: false };
+    if (diagnosis) {
+      const result = await getLocalSkillUsageDiagnosisContext({ ...input, skillPath: params.mdPath, readOnly: true });
+      if (source) await requireSameReadGrant(ctx, source);
+      assertSnapshot();
+      return result;
+    }
+    const result = await getLocalSkillUsageSummary(input);
     if (source) await requireSameReadGrant(ctx, source);
     assertSnapshot();
-    return result;
+    const refreshing = canWrite() && scheduleUsageRefresh(client, canWrite, () => {
+      if (isSnapshotCurrent()) ports.onUsageRefreshed(ctx.owner);
+    });
+    return { ...result, refreshing };
   }
 
   return { assertCurrent, scan, readGrant, requireSkill, requireSameSkill, setEnabled, usage };

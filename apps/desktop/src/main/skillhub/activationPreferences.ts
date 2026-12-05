@@ -149,7 +149,7 @@ export async function clearSkillActivationSnapshot(snapshot: SkillActivationSnap
     delete discoveryPaths[key];
     delete revisions[key];
     return { disabledPaths: value.disabledPaths.filter((item) => item !== key), discoveryPaths, revisions };
-  });
+  }, { assertWritable: assertCurrent });
 }
 
 export async function setCindySkillEnabled(source: string, enabled: boolean, canMutate: () => boolean = () => true, discoveryPaths: readonly string[] = []): Promise<void> {
