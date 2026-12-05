@@ -2712,29 +2712,19 @@ function toFeishuApiError(err: unknown): FeishuApiError {
   return new FeishuApiError({ msg: err instanceof Error ? err.message : String(err) });
 }
 
-const NON_JSON_CALL_API_ERROR =
-  'Binary or non-JSON response is not supported by call_api; use cindy_group_history.get_images or dedicated media tools instead.';
+const BINARY_CALL_API_ERROR =
+  'Binary or corrupted media response is not supported by call_api; use cindy_group_history.get_images or dedicated media tools instead.';
 
-function normalizeJsonApiResponse(res: unknown): Record<string, unknown> {
+// eslint-disable-next-line no-control-regex
+const BINARY_MEDIA_TEXT_RE = /[\uFFFD\x00-\x08\x0E-\x1F]/;
+
+function rejectBinaryApiResponse(res: unknown): Record<string, unknown> {
   if (res === null || res === undefined || res === '') return {};
   if (Buffer.isBuffer(res) || ArrayBuffer.isView(res) || res instanceof ArrayBuffer) {
-    throw new FeishuApiError({ httpStatus: 200, msg: NON_JSON_CALL_API_ERROR });
+    throw new FeishuApiError({ httpStatus: 200, msg: BINARY_CALL_API_ERROR });
   }
-  if (typeof res === 'string') {
-    const trimmed = res.trim();
-    if (trimmed.startsWith('{')) {
-      try {
-        const parsed = JSON.parse(trimmed) as unknown;
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          return parsed as Record<string, unknown>;
-        }
-      } catch {
-      }
-    }
-    throw new FeishuApiError({ httpStatus: 200, msg: NON_JSON_CALL_API_ERROR });
-  }
-  if (typeof res !== 'object' || Array.isArray(res)) {
-    throw new FeishuApiError({ httpStatus: 200, msg: NON_JSON_CALL_API_ERROR });
+  if (typeof res === 'string' && BINARY_MEDIA_TEXT_RE.test(res)) {
+    throw new FeishuApiError({ httpStatus: 200, msg: BINARY_CALL_API_ERROR });
   }
   return res as Record<string, unknown>;
 }
@@ -2764,8 +2754,8 @@ export async function callApi(args: {
       ...(args.params ? { params: args.params } : {}),
       ...(args.data !== undefined ? { data: args.data } : {}),
     });
-    const normalized = normalizeJsonApiResponse(res);
-    return unwrapApiResponse(normalized as { code?: number; msg?: string }) as Record<string, unknown>;
+    const checked = rejectBinaryApiResponse(res);
+    return unwrapApiResponse(checked as { code?: number; msg?: string }) as Record<string, unknown>;
   } catch (err) {
     const failure = toFeishuApiError(err);
     const creds = S().creds;
