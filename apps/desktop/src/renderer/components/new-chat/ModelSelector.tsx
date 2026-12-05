@@ -805,6 +805,8 @@ export interface ModelSelectorBaseProps {
   switchWaitingForCompaction?: boolean;
   /** Nonzero request from a keyboard shortcut to toggle the picker open/closed. */
   toggleRequest?: number;
+  /** Incrementing nonce to play a one-shot accent border cue on the trigger pill (e.g. per-workdir auto-switch). */
+  changeCue?: number;
   /** 可选快捷键提示（来自 useAppShortcutDisplay('open-model-picker')，仅在快捷键生效的输入框传入）。 */
   shortcut?: string;
   draftModelPending?: boolean;
@@ -4808,6 +4810,7 @@ export function ModelSelector({
   switchWaitingForCompaction = false,
   openRequest = 0,
   toggleRequest = 0,
+  changeCue = 0,
   shortcut,
   onOpenRequestConsumed,
   pluginModels,
@@ -6143,6 +6146,75 @@ export function ModelSelector({
     };
   })();
   const splitEffortTrigger = effortShortcut !== null;
+  const splitPillChromeActive = morphEnabled && splitEffortTrigger;
+  const seenChangeCueRef = useRef(changeCue);
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState<boolean>(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+      : false,
+  );
+  const [playingCue, setPlayingCue] = useState<number | null>(null);
+  const changeCueOverlayRef = useRef<HTMLSpanElement | null>(null);
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+    const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const sync = (matches: boolean) => {
+      setPrefersReducedMotion(matches);
+      if (matches) setPlayingCue(null);
+    };
+    sync(mql.matches);
+    const onChange = (event: MediaQueryListEvent) => sync(event.matches);
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', onChange);
+      return () => mql.removeEventListener('change', onChange);
+    }
+    if (typeof mql.addListener === 'function') {
+      mql.addListener(onChange);
+      return () => mql.removeListener(onChange);
+    }
+  }, []);
+  useEffect(() => {
+    if (changeCue === seenChangeCueRef.current) return;
+    seenChangeCueRef.current = changeCue;
+    const reducedNow =
+      prefersReducedMotion ||
+      (typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+        ? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+        : false);
+    if (changeCue > 0 && !reducedNow) {
+      setPlayingCue(changeCue);
+    } else {
+      setPlayingCue(null);
+    }
+  }, [changeCue, prefersReducedMotion]);
+  useEffect(() => {
+    const el = changeCueOverlayRef.current;
+    if (!el || playingCue === null) return;
+    const onAnimationCancel = (event: Event) => {
+      if (event.target !== event.currentTarget) return;
+      const animationName = (event as AnimationEvent).animationName;
+      if (animationName && animationName !== 'model-selector-change-cue') return;
+      setPlayingCue((current) => (current === playingCue ? null : current));
+    };
+    el.addEventListener('animationcancel', onAnimationCancel);
+    return () => {
+      el.removeEventListener('animationcancel', onAnimationCancel);
+    };
+  }, [playingCue]);
+  const changeCueOverlay = playingCue !== null && !prefersReducedMotion ? (
+    <span
+      ref={changeCueOverlayRef}
+      key={playingCue}
+      className="model-selector-change-cue"
+      data-testid="model-selector-change-cue"
+      aria-hidden="true"
+      onAnimationEnd={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.animationName && event.animationName !== 'model-selector-change-cue') return;
+        setPlayingCue((current) => (current === playingCue ? null : current));
+      }}
+    />
+  ) : null;
   const effortMenuLabel = t('newChat.modelSelector.effortLabel');
   const effortShortcutLabel = effortShortcut?.kind === 'route' && !isManagedCustomRoute
     ? effortShortcut.title
@@ -6217,6 +6289,7 @@ export function ModelSelector({
       title={useShortcutTip ? undefined : triggerNativeTitle}
       className={cn(
         'flex min-w-0 max-w-full items-center gap-1 transition-colors',
+        !splitPillChromeActive && 'relative',
         isFieldTrigger
           ? cn(
               // pill 而非 8px:DESIGN.md §4 Select & Dropdown 规定单行 select trigger 同单行输入,胶囊形。
@@ -6701,6 +6774,7 @@ export function ModelSelector({
           isFieldTrigger && 'ml-auto',
         )}
       />
+      {!splitPillChromeActive && changeCueOverlay}
     </button>
   );
 
@@ -6862,7 +6936,7 @@ export function ModelSelector({
         panelAriaLabel={ariaLabel}
         {...(restoreFocusTarget ? { restoreFocusTarget } : {})}
         trigger={effortShortcut ? (
-          <span className={cn('inline-flex h-[30px] min-w-0 max-w-full items-center', toolbarPillChrome)}>
+          <span className={cn('relative inline-flex h-[30px] min-w-0 max-w-full items-center', toolbarPillChrome)}>
             {trigger}
             <ComposerEffortTrigger
               shortcut={effortShortcut}
@@ -6877,6 +6951,7 @@ export function ModelSelector({
                 if (openRef.current) setOpenWithoutAutoRefresh(false);
               }}
             />
+            {changeCueOverlay}
           </span>
         ) : trigger}
       >
