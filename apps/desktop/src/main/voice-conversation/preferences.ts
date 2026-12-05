@@ -536,6 +536,22 @@ function resolveCatalogRealtime(
   };
 }
 
+/**
+ * Normalize a saved custom realtime selection before a settings surface shows
+ * or edits it. Mirrors the tier path: a non-empty voice the current guide no
+ * longer supports belongs to a previous vendor, so its speed resets as well.
+ * A selection whose model is absent stays intact here; callers decide whether
+ * it is still listed.
+ */
+export function resolveSavedRealtimeSelection(
+  saved: RealtimeVoiceSelection | null | undefined,
+  models: readonly RealtimeVoiceModel[],
+): RealtimeVoiceSelection | null {
+  const normalized = normalizeRealtimeVoiceSelection(saved);
+  if (!normalized) return null;
+  return resolveCatalogRealtime(normalized, models)?.selection ?? normalized;
+}
+
 function resolveCatalogSpeech(
   saved: VoiceConversationSelection | null,
   models: readonly VoiceConversationModel[],

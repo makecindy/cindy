@@ -13,7 +13,7 @@ import {
 import { normalizeVoiceInputSettings } from '../../../shared/voiceInputData.js';
 import type { VoiceConversationEvent, VoiceConversationModel } from '../../../shared/voiceConversation.js';
 import type { CompanionCallDialogue } from '../dialogue.js';
-import { companionVoicePreference } from '../preferences.js';
+import { companionVoicePreference, resolveEffectiveVoiceCallConfig } from '../preferences.js';
 import { RemoteVoiceCallBridge, resolveRemoteRealtimeSelection } from '../remoteBridge.js';
 import { VoiceConversationService } from '../service.js';
 
@@ -190,7 +190,9 @@ describe('RemoteVoiceCallBridge', () => {
       },
       models,
     );
-    expect(saved?.selection.voice).toBe('coral');
+    // The guide only supports marin, so a stale coral voice would make a
+    // speed-only save look successful while dialing reset it.
+    expect(saved?.selection.voice).toBe('marin');
     expect(resolveRemoteRealtimeSelection({
       selection: null,
       customized: true,
@@ -1323,5 +1325,94 @@ describe('RemoteVoiceCallBridge', () => {
       modelId: 'qwen-audio-3.1-realtime-plus',
       voice: 'Cherry',
     });
+  });
+
+  it('normalizes custom realtime selections against the current guide before phone edits', async () => {
+    const guide = {
+      voices: [{ id: 'marin', name: 'Marin' }],
+      defaultVoiceId: 'marin',
+      speed: { min: 0.85, default: 1, max: 1.5 },
+      tools: { supported: true },
+      inputTranscription: { supported: false },
+    };
+    const customModel: RealtimeVoiceModel = {
+      id: 'qwen-audio-custom',
+      name: 'Qwen Custom',
+      providerId: 'xd',
+      providerName: 'Cindy AI',
+      protocol: 'openai-realtime',
+      protocolLocked: true,
+      realtimeVoice: guide,
+    };
+    const staleSelection: RealtimeVoiceSelection = {
+      mode: 'realtime',
+      providerId: 'xd',
+      modelId: customModel.id,
+      protocol: 'openai-realtime',
+      voice: 'Cherry',
+      speed: 1.4,
+    };
+    let currentSettings = normalizeVoiceInputSettings({
+      defaultRealtimeSelection: staleSelection,
+      previousDefaultRealtimeSelection: { ...staleSelection, speed: 1.1 },
+    });
+    const bridge = new RemoteVoiceCallBridge({
+      service: { isBusy: () => false } as unknown as VoiceConversationService,
+      assertCompanion: async () => {},
+      isChangingAccount: () => false,
+      readPreference: () => ({
+        selection: null,
+        customized: true,
+        sentencePlayback: true,
+        realtimeSelection: { ...staleSelection, speed: 1.2 },
+      }),
+      readSettings: () => currentSettings,
+      writeGlobalSettings: async (patch) => {
+        const { globalVoicePreference, updateGlobalRealtimePreference } = await import('../preferences.js');
+        if (patch.realtimeSelection !== undefined) {
+          currentSettings = normalizeVoiceInputSettings({
+            ...currentSettings,
+            ...updateGlobalRealtimePreference(currentSettings, patch.realtimeSelection),
+          });
+        }
+        return globalVoicePreference(currentSettings);
+      },
+      realtimeModels: () => [customModel],
+      speechModels: () => [],
+    });
+    bridges.push(bridge);
+
+    const initial = (await bridge.handleInvoke('mobile-1', { op: 'get-settings' }, vi.fn())) as any;
+    expect(initial.globalRealtimeSelection).toMatchObject({
+      modelId: customModel.id,
+      voice: 'marin',
+      speed: 1,
+    });
+    expect(initial.previousSelection).toMatchObject({ voice: 'marin', speed: 1 });
+
+    const companion = (await bridge.handleInvoke(
+      'mobile-1',
+      { op: 'get-settings', botId: 'bot-1' },
+      vi.fn(),
+    )) as any;
+    expect(companion.selection).toMatchObject({ voice: 'marin', speed: 1 });
+
+    const updated = (await bridge.handleInvoke(
+      'mobile-1',
+      {
+        op: 'set-settings',
+        scope: 'global',
+        realtimeSelection: { ...initial.globalRealtimeSelection, speed: 1.25 },
+      },
+      vi.fn(),
+    )) as any;
+    expect(updated.globalRealtimeSelection).toMatchObject({ voice: 'marin', speed: 1.25 });
+
+    const effective = resolveEffectiveVoiceCallConfig({
+      settings: currentSettings,
+      realtimeModels: [customModel],
+      speechModels: [],
+    });
+    expect(effective.realtimeSelection).toMatchObject({ voice: 'marin', speed: 1.25 });
   });
 });

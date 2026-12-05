@@ -53,6 +53,7 @@ import {
   companionVoiceOverride,
   globalVoicePreference,
   resolveEffectiveVoiceCallConfig,
+  resolveSavedRealtimeSelection,
 } from './preferences.js';
 import type { Logger } from '../logger.js';
 import type { VoiceCallSender, VoiceConversationService } from './service.js';
@@ -269,18 +270,10 @@ export function resolveRemoteRealtimeSelection(
   models: readonly RealtimeVoiceModel[],
 ): { selection: RealtimeVoiceSelection; modelName: string } | null {
   if (preference.realtimeSelection) {
-    const saved = preference.realtimeSelection;
+    const saved = resolveSavedRealtimeSelection(preference.realtimeSelection, models);
+    if (!saved) return null;
     const matched = models.find((m) => voiceModelKey(m) === voiceModelKey(saved));
-    if (matched) {
-      return {
-        selection: {
-          ...saved,
-          protocol: matched.protocolLocked && matched.protocol ? matched.protocol : saved.protocol,
-        },
-        modelName: matched.name,
-      };
-    }
-    return null;
+    return matched ? { selection: saved, modelName: matched.name } : null;
   }
   const gatewayDefault = models.find(
     (m) => m.providerId === 'xd' && m.pickerVisible !== false && m.protocol !== undefined,
@@ -521,13 +514,14 @@ export class RemoteVoiceCallBridge {
     const activeTierDefault = globalPref.realtimeSelection
       ? defaultConfig.realtimeSelection
       : globalEffective.realtimeSelection;
+    const previousRealtime = botId
+      ? (companionPref?.previousRealtimeSelection ?? globalPref.previousRealtimeSelection)
+      : globalPref.previousRealtimeSelection;
     return {
       models: rtModels.map(toRemoteModelOption),
-      selection: toRemoteSelection(listed(savedRealtime)),
+      selection: toRemoteSelection(listed(resolveSavedRealtimeSelection(savedRealtime, rtModels))),
       previousSelection: toRemoteSelection(
-        botId
-          ? (companionPref?.previousRealtimeSelection ?? globalPref.previousRealtimeSelection)
-          : globalPref.previousRealtimeSelection,
+        resolveSavedRealtimeSelection(previousRealtime, rtModels),
       ),
       resolvedDefault: toRemoteSelection(savedRealtime && !listed(savedRealtime) ? null : activeTierDefault),
       speechModels: spModels.map(toRemoteSpeechModelOption),
@@ -539,7 +533,9 @@ export class RemoteVoiceCallBridge {
         ? { globalRealtimeTierVoicePreferences: globalPref.realtimeTierVoicePreferences }
         : {}),
       globalRealtimeSelection: toRemoteSelection(listed(
-        globalPref.realtimeSelection ?? (botId ? globalEffective.realtimeSelection : null),
+        globalPref.realtimeSelection
+          ? resolveSavedRealtimeSelection(globalPref.realtimeSelection, rtModels)
+          : (botId ? globalEffective.realtimeSelection : null),
       )),
       globalSpeechSelection: toRemoteSpeechSelection(globalPref.speechSelection),
       resolvedSpeechDefault: toRemoteSpeechSelection(defaultConfig.speechSelection),
