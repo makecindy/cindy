@@ -44,11 +44,12 @@ const NON_SESSION_SEGMENTS = new Set(['new', 'new-dialogue', 'scheduled', 'files
  * 「右栏在场」要等它自己的 effect，冷启动首帧读不到，不能用作「启动落在哪个路由」
  * 的判据。启动恢复与从无侧栏路由落地是两条不同的路，见 `useSidebarPresentation`。
  */
-export function isTaskSessionRoute(pathname: string): boolean {
+export function isTaskSessionRoute(pathname: string, search = ''): boolean {
   if (BOT_SESSION_ROUTE.test(pathname)) return true;
   // 服务器群聊 `/bots/groups/:id` 自己声明右栏宿主（虚拟任务 `bot-group:<id>`），
-  // 冷开或从列表进入时跟任务会话一样有可恢复的右栏记忆。
-  if (BOT_GROUP_CHAT_ROUTE.test(pathname)) return true;
+  // 冷开或从列表进入时跟任务会话一样有可恢复的右栏记忆。私聊形态
+  // (`?conversationKind=direct`) 与 legacy 本地群不声明宿主，按普通页面处理。
+  if (BOT_GROUP_CHAT_ROUTE.test(pathname) && !isDirectConversationSearch(search)) return true;
   // 远程伙伴的首页对话 `/bots/remote/:deviceId/:botId` 在线时直接渲染带右栏的
   // CCAgentSessionView（RemoteBotSessionView），没有 /session/:id 后缀也是任务会话。
   if (REMOTE_BOT_HOME_ROUTE.test(pathname)) return true;
@@ -83,6 +84,11 @@ const REMOTE_BOT_HOME_ROUTE = /^\/bots\/remote\/[^/]+\/[^/]+$/;
 /** 服务器群聊：`/bots/groups/:groupId`，`BotGroupChatView` 用 `bot-group:<id>` 声明右栏宿主。 */
 const BOT_GROUP_CHAT_ROUTE = /^\/bots\/groups\/[^/]+$/;
 
+/** 群聊里的私聊形态：同一个路由，但视图不声明右栏宿主(`BotGroupChatView` 的 `direct`)。 */
+function isDirectConversationSearch(search: string): boolean {
+  return new URLSearchParams(search).get('conversationKind') === 'direct';
+}
+
 /**
  * 启动时先停在这些路径只是重定向：`/` 交给 MainEntryRedirect，`/cc-agent` 交给
  * CCAgentIndexRedirect 恢复上次的任务，副窗的 `/cc-agent/boot` 交给
@@ -115,10 +121,10 @@ export function isTaskSessionHandoffRoute(pathname: string): boolean {
   return TRANSIENT_STARTUP_PATTERNS.some((pattern) => pattern.test(pathname));
 }
 
-export function isTasklessPageRoute(pathname: string): boolean {
+export function isTasklessPageRoute(pathname: string, search = ''): boolean {
   if (!pathname || TRANSIENT_STARTUP_PATHS.has(pathname)) return false;
   if (TRANSIENT_STARTUP_PATTERNS.some((pattern) => pattern.test(pathname))) return false;
-  return !isTaskSessionRoute(pathname);
+  return !isTaskSessionRoute(pathname, search);
 }
 
 /** Hold the old layout while native geometry crosses the IPC/compositor boundary. */

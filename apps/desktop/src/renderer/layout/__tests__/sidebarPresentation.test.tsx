@@ -343,8 +343,12 @@ it('reads the startup route from the URL, not from the sidebar declaration', () 
   expect(isTasklessPageRoute('/bots/remote/dev-a/bot-a')).toBe(false);
   expect(isTasklessPageRoute('/bots/bot-a/session/session-a')).toBe(false);
   expect(isTasklessPageRoute('/bots/remote/dev-a/bot-a/session/session-a')).toBe(false);
-  // 服务器群聊自己声明右栏宿主（虚拟任务 bot-group:<id>），冷开也算任务上下文。
+  // 服务器群聊自己声明右栏宿主（虚拟任务 bot-group:<id>），冷开也算任务上下文；
+  // 私聊形态 (?conversationKind=direct) 不声明宿主，仍按普通页面处理。
   expect(isTaskSessionRoute('/bots/groups/group-a')).toBe(true);
+  expect(isTaskSessionRoute('/bots/groups/group-a', '?conversationKind=direct')).toBe(false);
+  expect(isTasklessPageRoute('/bots/groups/group-a', '?conversationKind=direct')).toBe(true);
+  expect(isTasklessPageRoute('/bots/groups/group-a')).toBe(false);
   expect(isTaskSessionRoute('/bots/groups')).toBe(false);
   // 伙伴列表与伙伴历史仍是页面/跳转，不是任务会话。
   expect(isTaskSessionRoute('/bots')).toBe(false);

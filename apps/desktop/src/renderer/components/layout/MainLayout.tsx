@@ -2719,10 +2719,12 @@ export function MainLayout() {
                 detached: rsbDetached,
                 collapsed: isRightSidebarCollapsed,
                 lastNamedGlobalPageClosed,
-                // 网关路由（orca / 伙伴历史）下一帧就是任务，别在中间帧把窗口收窄。
-                taskSessionRoute: isTaskSessionRoute(location.pathname) || isTaskSessionHandoffRoute(location.pathname),
+                // 网关路由（orca / 伙伴历史）下一帧就是任务，别在中间帧把窗口收窄；
+                // 群聊要看 query，私聊形态不声明右栏宿主，按普通页面收窄。
+                taskSessionRoute: isTaskSessionRoute(location.pathname, location.search)
+                  || isTaskSessionHandoffRoute(location.pathname),
               })}
-              rightTabsTasklessRoute={isTasklessPageRoute(location.pathname)}
+              rightTabsTasklessRoute={isTasklessPageRoute(location.pathname, location.search)}
               rightTabsCollapsed={
                 !rightSidebarMounted || isRightSidebarCollapsed || rightSidebarForceCollapsed
               }
